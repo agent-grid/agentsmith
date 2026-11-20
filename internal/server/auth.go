@@ -57,8 +57,23 @@ func toLower(s string) string {
 	return string(b)
 }
 
-// passwordAlphabet leaves out look-alike characters (0/O, 1/l/I).
-const passwordAlphabet = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+// passwordAlphabet is a-z, A-Z and 2-9 without look-alikes (0/O, 1/l/I).
+var passwordAlphabet = func() string {
+	var b []byte
+	add := func(from, to byte) {
+		for c := from; c <= to; c++ {
+			switch c {
+			case 'l', 'I', 'O':
+				continue
+			}
+			b = append(b, c)
+		}
+	}
+	add('a', 'z')
+	add('A', 'Z')
+	add('2', '9')
+	return string(b)
+}()
 
 // generatePassword returns a random password of passwordLen characters.
 func generatePassword() (string, error) {

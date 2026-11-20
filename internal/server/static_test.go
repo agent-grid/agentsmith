@@ -66,9 +66,23 @@ func TestInstallScript(t *testing.T) {
 	}
 	writeDist(t, e.srv.Cfg.DataDir, map[string]string{"install.sh": "#!/bin/sh\nset -eu\n  AGENTSMITH_BASE_URL=\"${AGENTSMITH_BASE_URL:-@@BASE_URL@@}\" # marker\necho done\n"})
 	resp, out = e.do("GET", "/install.sh", nil)
-	want := "#!/bin/sh\nset -eu\nAGENTSMITH_BASE_URL=\"${AGENTSMITH_BASE_URL:-http://127.0.0.1:7878/dl}\"\necho done\n"
+	want := "#!/bin/sh\nset -eu\nAGENTSMITH_BASE_URL='http://127.0.0.1:7878/dl'\necho done\n"
 	if resp.StatusCode != http.StatusOK || string(out) != want {
 		t.Fatalf("installer: %d\n%s\nwant\n%s", resp.StatusCode, out, want)
+	}
+	// /dl serves the raw file exactly as make dist wrote it.
+	if _, raw := e.do("GET", "/dl/install.sh", nil); !strings.Contains(string(raw), "@@BASE_URL@@") {
+		t.Fatalf("/dl/install.sh was altered: %q", raw)
+	}
+	// A public_url that cannot sit inside single quotes is refused.
+	for _, bad := range []string{"http://a'b", `http://a\b`, "http://a\nb"} {
+		if _, err := renderInstallScript([]byte("@@BASE_URL@@\n"), bad); err == nil {
+			t.Errorf("unsafe public url %q accepted", bad)
+		}
+	}
+	e.srv.Cfg.PublicURL = "http://x'; rm -rf ~; '"
+	if resp, out := e.do("GET", "/install.sh", nil); resp.StatusCode != http.StatusInternalServerError || strings.Contains(string(out), "rm -rf") {
+		t.Fatalf("unsafe public url served: %d %q", resp.StatusCode, out)
 	}
 }
 

@@ -174,3 +174,19 @@ func TestSecurityHeaders(t *testing.T) {
 		}
 	}
 }
+
+func TestGeneratedPasswords(t *testing.T) {
+	if len(passwordAlphabet) != 57 {
+		t.Fatalf("alphabet has %d characters", len(passwordAlphabet))
+	}
+	for _, c := range "0O1lI" {
+		if bytes.ContainsRune([]byte(passwordAlphabet), c) {
+			t.Fatalf("alphabet contains look-alike %q", c)
+		}
+	}
+	a, _ := generatePassword()
+	b, _ := generatePassword()
+	if len(a) != passwordLen || a == b {
+		t.Fatalf("passwords %d chars, distinct=%v", len(a), a != b)
+	}
+}

@@ -17,7 +17,9 @@ import (
 
 const baseURLMarker = "@@BASE_URL@@"
 
-var distNameRE = regexp.MustCompile(`^(agentsmith-(darwin|linux)-(amd64|arm64)|checksums\.txt)$`)
+// distNameRE is what /dl serves from <data-dir>/dist, exactly as `make dist`
+// writes it: the four binaries, checksums.txt and the raw install.sh.
+var distNameRE = regexp.MustCompile(`^(agentsmith-(darwin|linux)-(amd64|arm64)|checksums\.txt|install\.sh)$`)
 
 // uiFS is the embedded UI rooted at web/static.
 var uiFS = func() fs.FS {
@@ -36,16 +38,22 @@ func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte("ok\n"))
 }
 
-// renderInstallScript replaces the line holding the marker with the preset
-// base URL.
-func renderInstallScript(script []byte, publicURL string) []byte {
+// errUnsafePublicURL means public_url cannot be put in single quotes safely.
+var errUnsafePublicURL = errors.New("public_url contains a quote, backslash or newline")
+
+// renderInstallScript replaces the line holding the marker with
+// AGENTSMITH_BASE_URL='<public_url>/dl'.
+func renderInstallScript(script []byte, publicURL string) ([]byte, error) {
+	if strings.ContainsAny(publicURL, "'\\\n\r") {
+		return nil, errUnsafePublicURL
+	}
 	lines := bytes.Split(script, []byte("\n"))
 	for i, l := range lines {
 		if bytes.Contains(l, []byte(baseURLMarker)) {
-			lines[i] = []byte(`AGENTSMITH_BASE_URL="${AGENTSMITH_BASE_URL:-` + publicURL + `/dl}"`)
+			lines[i] = []byte("AGENTSMITH_BASE_URL='" + publicURL + "/dl'")
 		}
 	}
-	return bytes.Join(lines, []byte("\n"))
+	return bytes.Join(lines, []byte("\n")), nil
 }
 
 // handleInstallScript: GET /install.sh.
@@ -58,9 +66,15 @@ func (s *Server) handleInstallScript(w http.ResponseWriter, r *http.Request) {
 			"On the server: run `make dist` (or unpack a release) and copy dist/ into the server's data dir as dist/.\n"))
 		return
 	}
+	script, err := renderInstallScript(b, s.Cfg.PublicURL)
+	if err != nil {
+		s.Log.Error("refusing to serve install.sh", "err", err)
+		http.Error(w, "install.sh is not served: the server's public_url is not safe to embed in a shell script; fix it in server.json", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
-	http.ServeContent(w, r, "install.sh", time.Time{}, bytes.NewReader(renderInstallScript(b, s.Cfg.PublicURL)))
+	http.ServeContent(w, r, "install.sh", time.Time{}, bytes.NewReader(script))
 }
 
 // handleDownload: GET /dl/{name}. Only the four binaries and checksums.txt.
@@ -82,8 +96,11 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ct := "application/octet-stream"
-	if name == "checksums.txt" {
+	switch name {
+	case "checksums.txt":
 		ct = "text/plain; charset=utf-8"
+	case "install.sh":
+		ct = "text/x-shellscript; charset=utf-8"
 	}
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Cache-Control", "no-cache")
