@@ -86,9 +86,12 @@ export function view(ctx, c) {
 
   // Hints
   const hints = c.hints || [];
-  main.appendChild(ui.panel('Hints', hints.length
-    ? h('ul', { class: 'hints' }, hints.map(x => h('li', null, hintPill(x.level), h('span', null, x.text))))
-    : h('p', { class: 'muted', style: 'margin:0' }, 'No hints for this window.')));
+  const allOk = hints.every(x => x.level === 'ok');
+  main.appendChild(ui.panel('Hints', [
+    hints.length
+      ? h('ul', { class: 'hints' }, hints.map(x => h('li', null, hintPill(x.level), h('span', null, x.text))))
+      : h('p', { class: 'muted', style: 'margin:0' }, 'No hints for this window.'),
+    allOk ? h('p', { class: 'small muted', style: 'margin:8px 0 0' }, 'All runners green. This briefing is over.') : null]));
 
   // Pools
   const grid = h('div', { class: 'grid-even' });

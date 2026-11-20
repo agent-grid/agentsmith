@@ -1,31 +1,47 @@
 // Status pills: every status has its own shape and a word, never colour alone.
 import { h, s } from './dom.js';
 
-// Shapes are 10x10 SVGs drawn with currentColor.
+// Shapes from the brand kit (BRAND.md "Job statuses"), 12x12, drawn with
+// currentColor: check in a circle, cross in a square, half-filled ring,
+// hollow circle, dash in a square, triangle with a bang.
+const SW = { stroke: 'currentColor', 'stroke-width': 1.4, fill: 'none' };
 const SHAPES = {
-  // filled circle
-  pass: () => [s('circle', { cx: 5, cy: 5, r: 4, fill: 'currentColor' })],
-  // X
-  fail: () => [s('path', { d: 'M1.5 1.5 L8.5 8.5 M8.5 1.5 L1.5 8.5', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round' })],
-  // play triangle
-  running: () => [s('path', { d: 'M2 1 L9 5 L2 9 Z', fill: 'currentColor' })],
-  // hollow circle
-  queued: () => [s('circle', { cx: 5, cy: 5, r: 3.5, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5 })],
-  // triangle with notch
-  warn: () => [s('path', { d: 'M5 0.8 L9.5 9 L0.5 9 Z', fill: 'currentColor' })],
-  // hollow square
-  offline: () => [s('rect', { x: 1.5, y: 1.5, width: 7, height: 7, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5 })],
-  // short bar
-  cancelled: () => [s('rect', { x: 1, y: 4, width: 8, height: 2, fill: 'currentColor' })],
-  // chevrons
-  skipped: () => [s('path', { d: 'M1.5 2 L4.5 5 L1.5 8 M5.5 2 L8.5 5 L5.5 8', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.4 })],
-  // diamond
-  neutral: () => [s('path', { d: 'M5 1 L9 5 L5 9 L1 5 Z', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.4 })],
+  pass: () => [
+    s('circle', { cx: 6, cy: 6, r: 5.2, ...SW }),
+    s('path', { d: 'M3.6 6.2 L5.3 7.9 L8.5 4.4', ...SW, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }),
+  ],
+  fail: () => [
+    s('rect', { x: 0.9, y: 0.9, width: 10.2, height: 10.2, rx: 1.5, ...SW }),
+    s('path', { d: 'M4 4 L8 8 M8 4 L4 8', ...SW, 'stroke-linecap': 'round' }),
+  ],
+  running: () => [
+    s('circle', { cx: 6, cy: 6, r: 5.2, ...SW }),
+    s('path', { d: 'M6 2.2 A3.8 3.8 0 0 1 6 9.8 Z', fill: 'currentColor' }),
+  ],
+  queued: () => [s('circle', { cx: 6, cy: 6, r: 5.2, ...SW })],
+  offline: () => [
+    s('rect', { x: 0.9, y: 0.9, width: 10.2, height: 10.2, rx: 1.5, ...SW }),
+    s('path', { d: 'M3.5 6 H8.5', ...SW, 'stroke-linecap': 'round' }),
+  ],
+  warn: () => [
+    s('path', { d: 'M6 1 L11.2 10.6 H0.8 Z', ...SW, 'stroke-linejoin': 'round' }),
+    s('path', { d: 'M6 4.4 V7.2', ...SW, 'stroke-linecap': 'round' }),
+    s('circle', { cx: 6, cy: 8.9, r: 0.75, fill: 'currentColor' }),
+  ],
+  // Not in the brand set; muted colour plus their own word.
+  cancelled: () => [
+    s('rect', { x: 0.9, y: 0.9, width: 10.2, height: 10.2, rx: 1.5, ...SW }),
+    s('path', { d: 'M3.5 8.5 L8.5 3.5', ...SW, 'stroke-linecap': 'round' }),
+  ],
+  skipped: () => [
+    s('circle', { cx: 6, cy: 6, r: 5.2, ...SW, 'stroke-dasharray': '2 1.6' }),
+  ],
+  neutral: () => [s('path', { d: 'M6 0.9 L11.1 6 L6 11.1 L0.9 6 Z', ...SW })],
 };
 
 export function icon(kind) {
   const make = SHAPES[kind] || SHAPES.neutral;
-  return s('svg', { width: 10, height: 10, viewBox: '0 0 10 10', 'aria-hidden': 'true' }, make());
+  return s('svg', { width: 12, height: 12, viewBox: '0 0 12 12', 'aria-hidden': 'true' }, make());
 }
 
 export function pill(kind, word, title) {

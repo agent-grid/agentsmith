@@ -1,6 +1,7 @@
 // Login: one admin password. Holds no data.
 import { h } from '../dom.js';
 import { api } from '../api.js';
+import { wordmark } from '../theme.js';
 
 export const refreshMs = 0;
 export const redrawOnResize = false;
@@ -22,7 +23,7 @@ export function view(ctx) {
   const msg = h('div', { class: 'msg', role: 'alert' });
   const btn = h('button', { class: 'btn primary', type: 'submit', style: 'width:100%;margin-top:4px' }, 'Sign in');
   const form = h('form', { class: 'login' },
-    h('div', { class: 'brand' }, 'agentsmith'),
+    h('div', { class: 'brand' }, wordmark()),
     h('div', { class: 'field' }, h('label', { for: 'pw' }, 'Admin password'), pw,
       h('div', { class: 'help' }, 'Printed once by agentsmith server init. Reset it with agentsmith server passwd.')),
     btn, msg,

@@ -30,7 +30,7 @@ export function view(ctx, data) {
   if (!items.length) {
     main.appendChild(ui.panel('No machines yet', ui.stateBox({
       title: 'No machines have enrolled',
-      body: ['Go to Settings → Add machine to create a one-line join command, then paste it on the CI machine. It appears here within 15 s.'],
+      body: ['Go to Settings → Add machine to create a one-line join command, then paste it on the CI machine. It appears here within 15 s.', 'No agents in the field yet. Run agentsmith join on a machine you own.'],
       actions: [h('a', { href: '#/settings?add=1', class: 'btn primary' }, 'Add machine')],
     })));
     return;

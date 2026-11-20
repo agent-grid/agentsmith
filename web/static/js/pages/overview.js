@@ -31,7 +31,7 @@ export function view(ctx, d) {
   if (d.machines.total === 0) {
     main.appendChild(ui.panel('No machines yet', ui.stateBox({
       title: 'Add your first machine',
-      body: ['Each CI machine runs the agentsmith agent and reports in every 10 s. Create a join command in Settings and paste it on the machine; it appears here within 15 s.'],
+      body: ['Create a join command in Settings → Add machine and paste it on the CI machine. It appears here within 15 s.', 'No agents in the field yet. Run agentsmith join on a machine you own.'],
       actions: [h('a', { href: '#/settings?add=1', class: 'btn primary' }, 'Add machine')],
     })));
   }
@@ -111,7 +111,7 @@ export function view(ctx, d) {
   // Running now
   const live = d.running || [];
   main.appendChild(ui.panel(`Running now · ${running} running, ${queued} waiting`,
-    live.length ? ui.jobsTable(live, { compact: true }) : ui.stateBox({ title: 'Nothing running', body: 'No jobs are running or waiting for a runner right now.' }),
+    live.length ? ui.jobsTable(live, { compact: true }) : ui.stateBox({ title: 'Nothing running', body: ['No jobs are running or waiting for a runner right now.', 'Queue empty. Nothing to report. Nothing at all.'] }),
     { flush: true }));
 
   main.appendChild(ui.panel('Last 20 jobs',

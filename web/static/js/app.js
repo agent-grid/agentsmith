@@ -3,6 +3,7 @@
 import { h, clear } from './dom.js';
 import { api, ApiError } from './api.js';
 import * as ui from './ui.js';
+import { theme, setTheme, themeLabel, wordmark } from './theme.js';
 
 const NAV = [
   ['overview', 'Overview'],
@@ -27,6 +28,7 @@ const PAGES = {
 };
 
 const root = document.getElementById('app');
+
 let current = null; // { key, page, ctx }
 let seq = 0;
 
@@ -65,11 +67,17 @@ function shell(navKey) {
     try { await api.logout(); } catch { /* ignore */ }
     location.hash = '#/login';
   } }, 'Sign out');
+  const toggle = h('button', { class: 'btn link small theme-toggle', type: 'button' }, themeLabel());
+  toggle.addEventListener('click', () => {
+    setTheme(theme() === 'dark' ? 'light' : 'dark');
+    toggle.textContent = themeLabel();
+  });
   const foot = h('div', { class: 'side-foot' },
     api.mode ? h('span', { class: 'badge', title: 'Data is generated in the browser. Open with ?mock=0 to use the server.' }, 'mock data') : null,
+    toggle,
     logout);
   const side = h('aside', { class: 'side' },
-    h('div', { class: 'brand' }, 'agentsmith'),
+    h('a', { class: 'brand', href: '#/overview', 'aria-label': 'Agent Smith, overview' }, wordmark()),
     h('nav', { class: 'nav' }, NAV.map(([k, label]) => h('a', { href: `#/${k}`, class: k === navKey ? 'active' : null }, label))),
     foot);
   clear(root).appendChild(h('div', { class: 'shell' }, side, main));
@@ -165,7 +173,7 @@ async function route() {
     },
   };
   current = { key: r.key, page: mod, ctx };
-  if (mod.title) document.title = `${mod.title(ctx)} · agentsmith`;
+  if (mod.title) document.title = `${mod.title(ctx)} · Agent Smith`;
   await ctx.reload();
   if (my === seq) schedule();
 }

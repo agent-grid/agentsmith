@@ -34,15 +34,15 @@ function chartPanel(main, label, points, opts) {
 export function view(ctx, m) {
   const main = ctx.main;
   const win = m.window || ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS);
-  document.title = `${m.display_name} · agentsmith`;
+  document.title = `${m.display_name} · Agent Smith`;
   main.appendChild(ui.pageHead(ctx,
     h('div', { class: 'row' }, ui.crumbs([['Machines', '#/machines'], [m.display_name]]), machinePill(m.status)),
     ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS)));
 
   if (m.status === 'offline') {
     main.appendChild(h('div', { class: 'banner warn' }, pill('offline', 'offline'),
-      h('span', null, 'No heartbeat in the last 30 s. Last seen '), ago(m.last_seen_at),
-      h('span', null, '. Check that the agent service is running on the machine.')));
+      h('span', null, `No heartbeat in the last 30 s. ${m.display_name} has gone dark. Last check-in `), ago(m.last_seen_at),
+      h('span', null, '. Check power and network, then run '), h('code', null, 'agentsmith status'), h('span', null, ' on the machine.')));
   }
 
   // Facts + actions
