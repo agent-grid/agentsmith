@@ -1,0 +1,994 @@
+// In-browser mock of /api/ui (SPEC.md §5.2) for ?mock=1. Every response
+// matches internal/api/types.go: field names, nullability and envelopes.
+// Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
+import { ApiError } from './api.js';
+
+// ---------------------------------------------------------------------------
+// Deterministic randomness
+
+function mulberry32(seed) {
+  return function () {
+    seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rnd = mulberry32(20261120);
+const pick = arr => arr[Math.floor(rnd() * arr.length)];
+const between = (a, b) => a + rnd() * (b - a);
+const gauss = () => {
+  let u = 0, v = 0;
+  while (u === 0) u = rnd();
+  while (v === 0) v = rnd();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+};
+const hex = n => Array.from({ length: n }, () => Math.floor(rnd() * 16).toString(16)).join('');
+// smooth deterministic noise in [-1, 1] from a number
+const wobble = x => Math.sin(x * 12.9898) * 0.5 + Math.sin(x * 0.37 + 1.3) * 0.5;
+
+const iso = ms => new Date(Math.round(ms / 1000) * 1000).toISOString().replace('.000Z', 'Z');
+const S = 1000, MIN = 60 * S, HOUR = 60 * MIN, DAY = 24 * HOUR;
+const GiB = 1024 ** 3;
+
+const T0 = Date.now();
+const HISTORY_DAYS = 10;
+const DATA_START = T0 - HISTORY_DAYS * DAY;
+const PUBLIC_URL = 'https://agentsmith.example.com';
+
+// ---------------------------------------------------------------------------
+// Fleet
+
+const MACHINES = [
+  {
+    id: 'm-7f3a1c20', display_name: 'mini-1', perf: 1.0, idle: 6, disk_total: 494 * GiB, disk_used: 211 * GiB,
+    host: { hostname: 'mini-1', os: 'darwin', arch: 'arm64', cpu_model: 'Apple M2 Pro', cores: 10, mem_total: 32 * GiB, kernel: 'Darwin 24.6.0', uptime_s: 0, agent_version: '0.1.0' },
+    offlineSince: null,
+  },
+  {
+    id: 'm-2b9e4d71', display_name: 'mini-2', perf: 1.22, idle: 5, disk_total: 228 * GiB, disk_used: 149 * GiB,
+    host: { hostname: 'mini-2', os: 'darwin', arch: 'arm64', cpu_model: 'Apple M2', cores: 8, mem_total: 16 * GiB, kernel: 'Darwin 24.6.0', uptime_s: 0, agent_version: '0.1.0' },
+    offlineSince: null,
+  },
+  {
+    id: 'm-c41d8e09', display_name: 'box-1', perf: 0.92, idle: 3, disk_total: 160 * GiB, disk_used: 71 * GiB,
+    host: { hostname: 'box-1', os: 'linux', arch: 'amd64', cpu_model: 'AMD EPYC 7B13', cores: 8, mem_total: 16 * GiB, kernel: '6.8.0-49-generic', uptime_s: 0, agent_version: '0.1.0' },
+    offlineSince: null,
+  },
+  {
+    id: 'm-5e0f6a3b', display_name: 'box-2', perf: 1.38, idle: 4, disk_total: 80 * GiB, disk_used: 66 * GiB,
+    host: { hostname: 'box-2', os: 'linux', arch: 'amd64', cpu_model: 'Intel Xeon E-2276G', cores: 4, mem_total: 8 * GiB, kernel: '6.1.0-26-amd64', uptime_s: 0, agent_version: '0.1.0' },
+    offlineSince: T0 - 3 * HOUR - 17 * MIN,
+  },
+].map((m, i) => ({ ...m, created_at: DATA_START - (2 + i) * HOUR, revoked: false }));
+
+const MAC = ['self-hosted', 'macOS', 'ARM64'];
+const LNX = ['self-hosted', 'Linux', 'X64'];
+
+// RunnerState fields + machine. failingSince: runner stops listening.
+const RUNNERS = [
+  { machine: 'mini-1', root_hash: '3f9c2a7e1b04', name: 'mini-1-a1b2', scope: 'acme/web', github_runner_id: 101, managed: true, version: '2.321.0', labels: [...MAC, 'mac-fleet'] },
+  { machine: 'mini-1', root_hash: '8d21e0c4f7a9', name: 'ci-mac-legacy', scope: 'acme/api', github_runner_id: 57, managed: false, github_labels: [...MAC] },
+  { machine: 'mini-2', root_hash: 'c0ffee12ab34', name: 'mini-2-c3d4', scope: 'acme/web', github_runner_id: 102, managed: true, version: '2.321.0', labels: [...MAC, 'mac-fleet'] },
+  { machine: 'mini-2', root_hash: '5e6f7a8b9c0d', name: '', managed: false },
+  { machine: 'box-1', root_hash: 'a41b2c3d4e5f', name: 'box-1-e5f6', scope: 'acme/api', github_runner_id: 103, managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'] },
+  { machine: 'box-1', root_hash: '9a0b1c2d3e4f', name: 'box-1-9a0b', scope: 'acme/web', github_runner_id: 104, managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'] },
+  { machine: 'box-1', root_hash: '7c8d9e0f1a2b', name: 'box-1-7c8d', scope: 'acme/web', github_runner_id: 105, managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'], failingSince: T0 - 2 * DAY },
+  { machine: 'box-2', root_hash: '1f2e3d4c5b6a', name: 'box-2-1f2e', scope: 'acme/web', github_runner_id: 106, managed: true, version: '2.320.0', labels: [...LNX, 'linux-fleet'] },
+  { machine: 'box-2', root_hash: '6b5a4c3d2e1f', name: 'ci-linux-2', scope: 'acme/api', github_runner_id: 61, managed: false, github_labels: [...LNX] },
+];
+
+const machineByName = name => MACHINES.find(m => m.display_name === name || m.host.hostname === name);
+const runnerMachine = r => MACHINES.find(m => m.host.hostname === r.machine);
+
+// ---------------------------------------------------------------------------
+// Workflows. kind: mac | linux | hosted | other. stage 2 jobs start after stage 1.
+
+const WORKFLOWS = {
+  'acme/web': {
+    CI: [
+      { name: 'lint', kind: 'linux', base: 70, stage: 1 },
+      { name: 'unit (linux)', kind: 'linux', base: 290, stage: 1 },
+      { name: 'unit (macos)', kind: 'mac', base: 340, stage: 1 },
+      { name: 'build', kind: 'linux', base: 230, stage: 2 },
+      { name: 'e2e (safari)', kind: 'mac', base: 560, stage: 2, skipOnPR: 0.15 },
+    ],
+    Deploy: [
+      { name: 'deploy', kind: 'hosted', base: 170, stage: 1 },
+      { name: 'smoke', kind: 'other', base: 110, stage: 2 },
+    ],
+  },
+  'acme/api': {
+    Tests: [
+      { name: 'go test', kind: 'linux', base: 380, stage: 1 },
+      { name: 'race', kind: 'linux', base: 610, stage: 1 },
+      { name: 'ios-client', kind: 'mac', base: 470, stage: 1 },
+    ],
+    Release: [
+      { name: 'package (darwin)', kind: 'mac', base: 290, stage: 1 },
+      { name: 'package (linux)', kind: 'linux', base: 220, stage: 1 },
+      { name: 'publish', kind: 'hosted', base: 85, stage: 2 },
+    ],
+  },
+};
+
+const BRANCHES = ['feat/login-form', 'fix/cache-key', 'chore/deps', 'feat/billing-export', 'fix/flaky-e2e', 'agent/refactor-auth', 'agent/add-metrics', 'docs/readme', 'agent/retry-queue', 'feat/dark-mode'];
+// Attacker-influenced strings render as text, never markup.
+const HOSTILE_BRANCH = 'fix/"><img src=x onerror=alert(1)>';
+
+// ---------------------------------------------------------------------------
+// Simulation: runs → jobs, assigned to runners with real contention.
+
+const runnerFree = new Map(); // runner name → ms when free
+function eligibleRunners(repo, kind, at) {
+  return RUNNERS.filter(r => {
+    if (!r.name || r.scope !== repo) return false;
+    const m = runnerMachine(r);
+    if (m.offlineSince && at >= m.offlineSince - 10 * MIN) return false;
+    if (r.failingSince && at >= r.failingSince) return false;
+    const os = m.host.os;
+    return (kind === 'mac' && os === 'darwin') || (kind === 'linux' && os === 'linux');
+  });
+}
+
+let nextRunID = 11873400000;
+let nextJobID = 33150000000;
+const RUNS = [];
+const JOBS = [];
+
+function simulateRun(repo, workflow, at, event, branch, sha) {
+  const run = { id: nextRunID += Math.floor(between(3, 40)), repo, workflow, event, branch, sha, created: at, attempt: rnd() < 0.04 ? 2 : 1 };
+  RUNS.push(run);
+  const defs = WORKFLOWS[repo][workflow];
+  let stage1End = at;
+  const stages = [1, 2];
+  for (const stage of stages) {
+    const created = stage === 1 ? at + between(1, 4) * S : stage1End + between(2, 8) * S;
+    for (const d of defs.filter(x => x.stage === stage)) {
+      const job = {
+        id: nextJobID += Math.floor(between(2, 30)), run_id: run.id, run_attempt: run.attempt, repo, workflow, name: d.name,
+        branch, event, head_sha: sha, created, kind: d.kind,
+      };
+      if (event === 'pull_request' && d.skipOnPR && rnd() < d.skipOnPR) {
+        job.skipped = true; job.start = created; job.end = created;
+        JOBS.push(job);
+        continue;
+      }
+      let perf = 1, runner = null, machine = null, labels;
+      let start = created + between(2, 9) * S;
+      if (d.kind === 'mac' || d.kind === 'linux') {
+        labels = d.kind === 'mac' ? MAC : LNX;
+        const cands = eligibleRunners(repo, d.kind, created);
+        if (cands.length) {
+          cands.sort((a, b) => (runnerFree.get(a.name) || 0) - (runnerFree.get(b.name) || 0));
+          runner = cands[0];
+          machine = runnerMachine(runner);
+          perf = machine.perf;
+          start = Math.max(start, (runnerFree.get(runner.name) || 0) + between(1, 4) * S);
+        }
+      } else if (d.kind === 'hosted') {
+        labels = ['ubuntu-latest'];
+        perf = 1.45;
+        start = created + between(4, 25) * S;
+      } else {
+        labels = ['self-hosted', 'staging'];
+        perf = 1.1;
+        start = created + between(2, 40) * S;
+      }
+      let dur = d.base * perf * Math.exp(gauss() * 0.13);
+      const roll = rnd();
+      let conclusion = 'success';
+      if (roll < 0.055) { conclusion = 'failure'; dur *= between(0.3, 0.9); }
+      else if (roll < 0.07) { conclusion = 'cancelled'; dur *= between(0.1, 0.6); }
+      else if (roll < 0.075) { conclusion = 'timed_out'; dur = d.base * 3; }
+      Object.assign(job, { start, end: start + dur * S, conclusion, labels, runner, machine });
+      if (runner) runnerFree.set(runner.name, job.end);
+      stage1End = Math.max(stage1End, job.end);
+      JOBS.push(job);
+    }
+  }
+}
+
+function diurnal(ms) {
+  const h = new Date(ms).getUTCHours();
+  return 0.45 + 0.55 * Math.max(0, Math.sin(((h - 6) / 24) * Math.PI * 2));
+}
+
+(function generate() {
+  const events = [];
+  for (const [repo, perDay] of [['acme/web', [3, 7]], ['acme/api', [2, 4]]]) {
+    for (let d = HISTORY_DAYS; d >= 0; d--) {
+      const merges = Math.round(between(perDay[0], perDay[1]));
+      for (let i = 0; i < merges; i++) {
+        let at = T0 - d * DAY - between(0, DAY);
+        if (at < DATA_START + HOUR) continue;
+        if (rnd() > diurnal(at) + 0.25) at -= between(2, 6) * HOUR;
+        if (at > T0 - 25 * MIN || at < DATA_START + HOUR) continue;
+        let branch = pick(BRANCHES);
+        if (repo === 'acme/web' && d === 3 && i === 0) branch = HOSTILE_BRANCH;
+        const prRuns = rnd() < 0.5 ? 1 : 2;
+        for (let p = 0; p < prRuns; p++) {
+          const pat = at - between(20, 150) * MIN * (prRuns - p);
+          if (pat > DATA_START) events.push({ repo, at: pat, event: 'pull_request', branch, sha: hex(40) });
+        }
+        events.push({ repo, at, event: 'push', branch: 'main', sha: hex(40) });
+      }
+    }
+  }
+  // Current activity: a burst of PRs so some jobs are running and some wait.
+  events.push({ repo: 'acme/web', at: T0 - 7 * MIN, event: 'pull_request', branch: 'agent/add-metrics', sha: hex(40) });
+  events.push({ repo: 'acme/web', at: T0 - 4 * MIN, event: 'pull_request', branch: 'feat/dark-mode', sha: hex(40) });
+  events.push({ repo: 'acme/web', at: T0 - 90 * S, event: 'pull_request', branch: 'agent/retry-queue', sha: hex(40) });
+  events.push({ repo: 'acme/api', at: T0 - 5 * MIN, event: 'pull_request', branch: 'fix/cache-key', sha: hex(40) });
+  events.push({ repo: 'acme/web', at: T0 - 12 * MIN, event: 'push', branch: 'main', sha: hex(40) });
+  events.sort((a, b) => a.at - b.at);
+  for (const e of events) {
+    const wfs = Object.keys(WORKFLOWS[e.repo]);
+    simulateRun(e.repo, wfs[0], e.at, e.event, e.branch, e.sha);
+    if (e.event === 'push' && (e.repo === 'acme/web' || rnd() < 0.35)) {
+      simulateRun(e.repo, wfs[1], e.at + between(1, 3) * S, 'push', 'main', e.sha);
+    }
+  }
+  // Defence in depth: one non-GitHub URL that must not become a link.
+  const victim = JOBS.find(j => j.repo === 'acme/api' && j.created < T0 - 4 * DAY && !j.skipped);
+  if (victim) victim.badURL = true;
+})();
+
+// ---------------------------------------------------------------------------
+// Job view at time `now`
+
+function jobAt(j, now) {
+  if (j.created > now) return null;
+  const out = {
+    id: j.id, run_id: j.run_id, repo: j.repo, workflow: j.workflow, name: j.name,
+    branch: j.branch, event: j.event, head_sha: j.head_sha,
+    status: 'completed', created_at: iso(j.created), started_at: null, completed_at: null,
+    queue_s: null, duration_s: null, runner_id: null,
+  };
+  if (j.run_attempt > 1) out.run_attempt = j.run_attempt;
+  out.html_url = j.badURL ? 'javascript:alert(1)' : `https://github.com/${j.repo}/actions/runs/${j.run_id}/job/${j.id}`;
+  if (j.skipped) {
+    out.conclusion = 'skipped';
+    out.started_at = out.completed_at = iso(j.created);
+    return out;
+  }
+  if (j.labels) out.labels = j.labels;
+  if (j.start > now) {
+    out.status = 'queued';
+    return out;
+  }
+  out.started_at = iso(j.start);
+  out.queue_s = Math.round((j.start - j.created) / S);
+  if (j.kind === 'hosted') {
+    out.runner_id = 900000 + (j.id % 5000);
+    out.runner_name = `GitHub Actions ${(j.id % 90) + 10}`;
+    out.runner_group = 'GitHub Actions';
+    out.ran_on = 'hosted';
+  } else if (j.kind === 'other') {
+    out.runner_id = 4401;
+    out.runner_name = 'staging-runner-1';
+    out.runner_group = 'Default';
+    out.ran_on = 'other';
+  } else if (j.runner) {
+    out.runner_id = j.runner.github_runner_id;
+    out.runner_name = j.runner.name;
+    out.runner_group = 'Default';
+    out.ran_on = 'fleet';
+    const m = j.machine;
+    out.machine_id = m.id;
+    out.machine_name = m.display_name;
+  }
+  if (j.end > now) {
+    out.status = 'in_progress';
+    return out;
+  }
+  out.completed_at = iso(j.end);
+  out.duration_s = Math.round((j.end - j.start) / S);
+  out.conclusion = j.conclusion;
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// State
+
+const state = {
+  authed: sessionStorage.getItem('agentsmith.mock.authed') !== '0',
+  settings: {
+    watched_repos: ['acme/web', 'acme/api'],
+    poll_interval_s: 60,
+    backfill_hours: 72,
+    price_per_minute_usd: { linux: 0.006, macos: 0.062, windows: 0.010 },
+    merges_per_day_target: 0,
+    github_token_set: true,
+    public_url: PUBLIC_URL,
+  },
+};
+
+function scenarioData(mode) {
+  if (mode === 'empty') {
+    return { machines: [], runners: [], jobs: [] };
+  }
+  return { machines: MACHINES.filter(m => !m.revoked), runners: RUNNERS.filter(r => !runnerMachine(r).revoked), jobs: JOBS };
+}
+
+const WIN = { '1h': 3600, '24h': 86400, '7d': 7 * 86400, '14d': 14 * 86400, '30d': 30 * 86400 };
+function windowOf(q, def = '24h') {
+  const w = q.get('window') || def;
+  if (!(w in WIN)) throw new ApiError(400, 'bad_request', 'window must be one of 1h, 24h, 7d, 14d, 30d');
+  return w;
+}
+
+// ---------------------------------------------------------------------------
+// Analytics helpers
+
+function pctl(values, p) {
+  const v = values.filter(x => typeof x === 'number').sort((a, b) => a - b);
+  if (!v.length) return null;
+  const idx = (p / 100) * (v.length - 1);
+  const lo = Math.floor(idx), hi = Math.ceil(idx);
+  return Math.round((v[lo] + (v[hi] - v[lo]) * (idx - lo)) * 10) / 10;
+}
+const round1 = v => (v === null || v === undefined ? null : Math.round(v * 10) / 10);
+
+function successPct(jobs) {
+  let ok = 0, all = 0;
+  for (const j of jobs) {
+    if (j.status !== 'completed') continue;
+    if (j.conclusion === 'success') { ok++; all++; }
+    else if (j.conclusion === 'failure' || j.conclusion === 'timed_out') all++;
+  }
+  return all ? round1((ok / all) * 100) : null;
+}
+
+function summary(jobs) {
+  const done = jobs.filter(j => j.status === 'completed');
+  return {
+    count: jobs.length,
+    success_pct: successPct(jobs),
+    minutes: round1(done.reduce((a, j) => a + (j.duration_s || 0), 0) / 60),
+    queue_p50_s: pctl(jobs.map(j => j.queue_s), 50),
+    queue_p95_s: pctl(jobs.map(j => j.queue_s), 95),
+    duration_p50_s: pctl(done.map(j => j.duration_s), 50),
+    duration_p95_s: pctl(done.map(j => j.duration_s), 95),
+  };
+}
+
+// Raw jobs that count in a window (created in it, not skipped), as views.
+function jobsInWindow(data, from, now) {
+  const out = [];
+  for (const j of data.jobs) {
+    if (j.created < from || j.created > now) continue;
+    const v = jobAt(j, now);
+    if (v) out.push(v);
+  }
+  return out;
+}
+
+function machineOnline(m, now) {
+  return !m.offlineSince || now < m.offlineSince;
+}
+
+function runnerListening(r, at) {
+  const m = runnerMachine(r);
+  if (!machineOnline(m, at) || at < DATA_START) return false;
+  if (r.failingSince && at >= r.failingSince) return false;
+  return true;
+}
+
+function overlap(a0, a1, b0, b1) {
+  return Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
+}
+
+// Average busy runners on machines (null = all) in [b0, b1).
+function busyAvg(data, b0, b1, machineIds, now) {
+  let busy = 0;
+  for (const j of data.jobs) {
+    if (!j.machine || j.skipped) continue;
+    if (machineIds && !machineIds.has(j.machine.id)) continue;
+    if (j.start >= b1 || j.start > now) continue;
+    const end = Math.min(j.end, now);
+    if (end <= b0) continue;
+    busy += overlap(j.start, end, b0, b1);
+  }
+  return busy / (b1 - b0);
+}
+
+function onlineAvg(data, b0, b1, machineIds) {
+  const mid = (b0 + b1) / 2;
+  let n = 0;
+  for (const r of data.runners) {
+    const m = runnerMachine(r);
+    if (machineIds && !machineIds.has(m.id)) continue;
+    if (runnerListening(r, mid)) n++;
+  }
+  return n;
+}
+
+function bucketSize(win) {
+  return win === '1h' || win === '24h' ? 5 * MIN : HOUR;
+}
+
+function buckets(win, now, size) {
+  size = size || bucketSize(win);
+  const span = WIN[win] * S;
+  const end = Math.floor(now / size) * size + size;
+  const start = end - Math.ceil(span / size) * size;
+  const out = [];
+  for (let b = start; b < end; b += size) out.push([b, Math.min(b + size, now)]);
+  return out;
+}
+
+function cpuFor(m, busyFrac, b0) {
+  return Math.max(0.5, Math.min(100, m.idle + busyFrac * 78 + wobble(b0 / 600000 + m.perf) * 4));
+}
+
+function utilFrom(series) {
+  let busy = 0, online = 0, covered = 0;
+  for (const p of series) {
+    busy += p.busy; online += p.online;
+    if (p.online > 0) covered++;
+  }
+  return { util: online > 0 ? round1((busy / online) * 100) : null, coverage: series.length ? round1((covered / series.length) * 100) : 0 };
+}
+
+// ---------------------------------------------------------------------------
+// Endpoints
+
+function me() {
+  return { authenticated: true, version: '0.1.0-mock', public_url: PUBLIC_URL };
+}
+
+function githubStatus(mode, now) {
+  if (mode === 'empty' || !state.settings.github_token_set) {
+    return { configured: false, watched_repos: state.settings.watched_repos.length };
+  }
+  return {
+    configured: true,
+    watched_repos: state.settings.watched_repos.length,
+    last_success_at: iso(now - 23 * S),
+    rate_remaining: 4812,
+  };
+}
+
+function priceFor(m) {
+  const p = state.settings.price_per_minute_usd;
+  return m.host.os === 'darwin' ? p.macos : m.host.os === 'windows' ? p.windows : p.linux;
+}
+
+function overview(q, mode) {
+  const win = windowOf(q);
+  const now = Date.now();
+  const from = now - WIN[win] * S;
+  const data = scenarioData(mode);
+  const machines = data.machines;
+  const status = m => machineStatus(data, m, now);
+  const mc = { total: machines.length, online: 0, busy: 0, offline: 0 };
+  for (const m of machines) {
+    const st = status(m);
+    if (st === 'offline') mc.offline++;
+    else { mc.online++; if (st === 'busy') mc.busy++; }
+  }
+  const rc = { total: data.runners.length, online: 0, busy: 0, offline: 0 };
+  for (const r of data.runners) {
+    if (runnerListening(r, now)) {
+      rc.online++;
+      if (runnerBusy(data, r, now)) rc.busy++;
+    } else rc.offline++;
+  }
+  const all = jobsInWindow(data, from, now);
+  const fleet = all.filter(j => j.ran_on === 'fleet' && j.conclusion !== 'skipped');
+  const size = bucketSize(win);
+  const series = buckets(win, now, size).map(([b0, b1]) => {
+    const online = onlineAvg(data, b0, b1, null);
+    const busy = online ? busyAvg(data, b0, b1, null, now) : 0;
+    const started = data.jobs.filter(j => j.machine && !j.skipped && j.start >= b0 && j.start < b1 && j.start <= now).length;
+    let cpu = null;
+    const ms = machines.filter(m => b0 >= DATA_START && machineOnline(m, b0));
+    if (ms.length) {
+      cpu = round1(ms.reduce((a, m) => {
+        const ids = new Set([m.id]);
+        const on = onlineAvg(data, b0, b1, ids);
+        return a + cpuFor(m, on ? busyAvg(data, b0, b1, ids, now) / on : 0, b0);
+      }, 0) / ms.length);
+    }
+    return { b0, online, busy, started, cpu };
+  });
+  const { util, coverage } = utilFrom(series);
+  let cost = 0;
+  for (const j of fleet) {
+    if (j.status !== 'completed' || !j.duration_s) continue;
+    const m = machines.find(x => x.id === j.machine_id);
+    if (m) cost += Math.ceil(j.duration_s / 60) * priceFor(m);
+  }
+  const minutesOn = kind => round1(all.filter(j => j.ran_on === kind && j.status === 'completed').reduce((a, j) => a + (j.duration_s || 0), 0) / 60);
+  const live = data.jobs.map(j => (j.created <= now && j.created >= now - DAY ? jobAt(j, now) : null)).filter(j => j && j.status !== 'completed');
+  live.sort((a, b) => (a.status === b.status ? b.created_at.localeCompare(a.created_at) : a.status === 'in_progress' ? -1 : 1));
+  const recent = data.jobs
+    .filter(j => j.end <= now && j.end >= now - 30 * DAY)
+    .sort((a, b) => b.end - a.end)
+    .slice(0, 20)
+    .map(j => jobAt(j, now));
+  return {
+    window: win,
+    machines: mc,
+    runners: rc,
+    jobs: summary(fleet),
+    utilization_pct: util,
+    coverage_pct: coverage,
+    est_cloud_cost_usd: Math.round(cost * 100) / 100,
+    hosted_minutes: minutesOn('hosted'),
+    other_minutes: minutesOn('other'),
+    running: live,
+    recent,
+    timeseries: series.map(p => ({ t: iso(p.b0), jobs_started: p.started, busy_runners: round1(p.busy * 10) / 10, online_runners: round1(p.online), cpu_pct: p.cpu })),
+    github: githubStatus(mode, now),
+  };
+}
+
+function runnerBusy(data, r, now) {
+  if (!r.name) return false;
+  return data.jobs.some(j => j.runner === r && j.start <= now && j.end > now);
+}
+
+function machineStatus(data, m, now) {
+  if (!machineOnline(m, now)) return 'offline';
+  return data.runners.some(r => runnerMachine(r) === m && runnerListening(r, now) && runnerBusy(data, r, now)) ? 'busy' : 'online';
+}
+
+function machineView(data, m, now) {
+  const online = machineOnline(m, now);
+  const lastSeen = online ? now - Math.floor(between(1, 9)) * S : m.offlineSince;
+  const ids = new Set([m.id]);
+  const rs = data.runners.filter(r => runnerMachine(r) === m);
+  const rOnline = rs.filter(r => runnerListening(r, lastSeen)).length;
+  const rBusy = rs.filter(r => runnerListening(r, lastSeen) && runnerBusy(data, r, lastSeen)).length;
+  const counts = { total: rs.length, online: online ? rOnline : 0, busy: online ? rBusy : 0, offline: rs.length - (online ? rOnline : 0) };
+  // last 24 h, hourly
+  const hours = buckets('24h', now, HOUR).slice(-24);
+  const spark = [];
+  let busySum = 0, onSum = 0;
+  for (const [b0, b1] of hours) {
+    if (!machineOnline(m, b0) || b0 < DATA_START) continue;
+    const on = onlineAvg(data, b0, b1, ids);
+    const busy = on ? busyAvg(data, b0, b1, ids, now) : 0;
+    busySum += busy; onSum += on;
+    spark.push(round1(cpuFor(m, on ? busy / on : 0, b0)));
+  }
+  const busyFrac = rOnline ? rBusy / rOnline : 0;
+  const cpu = cpuFor(m, busyFrac, lastSeen);
+  const memPct = 38 + busyFrac * 30 + wobble(lastSeen / 900000) * 5;
+  return {
+    id: m.id,
+    display_name: m.display_name,
+    host: { ...m.host, uptime_s: Math.round((lastSeen - m.created_at) / S) + 86400 * 3 },
+    status: machineStatus(data, m, now),
+    created_at: iso(m.created_at),
+    last_seen_at: iso(lastSeen),
+    latest: {
+      t: iso(lastSeen),
+      cpu_pct: round1(cpu),
+      load1: round1((cpu / 100) * m.host.cores * 1.1),
+      load5: round1((cpu / 100) * m.host.cores * 0.9),
+      load15: round1((cpu / 100) * m.host.cores * 0.8),
+      mem_used: Math.round((m.host.mem_total * memPct) / 100),
+      swap_used: m.host.os === 'darwin' ? Math.round(1.2 * GiB) : 0,
+      disk_total: m.disk_total,
+      disk_used: m.disk_used,
+      runners_online: counts.online,
+      runners_busy: counts.busy,
+    },
+    runners: counts,
+    utilization_pct: onSum ? round1((busySum / onSum) * 100) : null,
+    cpu_spark: spark,
+  };
+}
+
+function machinesList(mode) {
+  const data = scenarioData(mode);
+  const now = Date.now();
+  return { items: data.machines.map(m => machineView(data, m, now)) };
+}
+
+function findMachine(mode, id) {
+  const data = scenarioData(mode);
+  const m = data.machines.find(x => x.id === id);
+  if (!m) throw new ApiError(404, 'not_found', 'No machine with that id.');
+  return { data, m };
+}
+
+function machineDetail(id, q, mode) {
+  const win = windowOf(q);
+  const { data, m } = findMachine(mode, id);
+  const now = Date.now();
+  const base = machineView(data, m, now);
+  const ids = new Set([m.id]);
+  const size = win === '1h' ? MIN : win === '24h' ? 5 * MIN : HOUR;
+  const series = [];
+  for (const [b0, b1] of buckets(win, now, size)) {
+    if (b0 < DATA_START || !machineOnline(m, b0)) continue;
+    const on = onlineAvg(data, b0, b1, ids);
+    const busy = on ? busyAvg(data, b0, b1, ids, now) : 0;
+    const cpu = cpuFor(m, on ? busy / on : 0, b0);
+    series.push({
+      t: iso(b0),
+      cpu_pct: round1(cpu),
+      cpu_max_pct: round1(Math.min(100, cpu * 1.35 + 4)),
+      mem_pct: round1(38 + (on ? busy / on : 0) * 30 + wobble(b0 / 900000) * 5),
+      load1: round1((cpu / 100) * m.host.cores * 1.1),
+      busy_runners: round1(busy),
+    });
+  }
+  const lastSeen = Date.parse(base.last_seen_at);
+  const runnerList = data.runners.filter(r => runnerMachine(r) === m).map(r => {
+    const listening = runnerListening(r, lastSeen);
+    const st = { root_hash: r.root_hash, listener: listening, busy: listening && runnerBusy(data, r, lastSeen), managed: r.managed };
+    if (r.name) st.name = r.name;
+    if (r.scope) st.scope = r.scope;
+    if (r.github_runner_id) st.github_runner_id = r.github_runner_id;
+    if (r.failingSince && now >= r.failingSince) st.failing = true;
+    if (r.managed) { st.version = r.version; st.labels = r.labels; }
+    const out = { ...st, machine_id: m.id, last_seen_at: iso(lastSeen) };
+    if (r.name && r.github_runner_id) {
+      out.github_labels = r.labels || r.github_labels;
+      out.github_status = listening ? 'online' : 'offline';
+    }
+    return out;
+  });
+  const recent = data.jobs
+    .filter(j => j.machine === m && j.start <= now)
+    .sort((a, b) => b.created - a.created || b.id - a.id)
+    .slice(0, 25)
+    .map(j => jobAt(j, now));
+  return { ...base, window: win, series, runner_list: runnerList, recent_jobs: recent };
+}
+
+function renameMachine(id, body, mode) {
+  const { data, m } = findMachine(mode, id);
+  const name = (body && typeof body.display_name === 'string' ? body.display_name : '').trim();
+  if (!name || name.length > 64) throw new ApiError(400, 'bad_request', 'display_name must be 1 to 64 characters.');
+  m.display_name = name;
+  return machineView(data, m, Date.now());
+}
+
+function revokeMachine(id, mode) {
+  const { m } = findMachine(mode, id);
+  m.revoked = true;
+  return null;
+}
+
+function encodeCursor(n) { return btoa(`o:${n}`); }
+function decodeCursor(c) {
+  try {
+    const s = atob(c);
+    if (!s.startsWith('o:')) throw new Error();
+    const n = parseInt(s.slice(2), 10);
+    if (!(n >= 0)) throw new Error();
+    return n;
+  } catch {
+    throw new ApiError(400, 'bad_request', 'Invalid cursor.');
+  }
+}
+
+function jobsList(q, mode) {
+  const data = scenarioData(mode);
+  const now = Date.now();
+  const limit = Math.min(200, Math.max(1, parseInt(q.get('limit') || '50', 10) || 50));
+  const offset = q.get('cursor') ? decodeCursor(q.get('cursor')) : 0;
+  const f = k => q.get(k) || '';
+  const want = {
+    repo: f('repo'), workflow: f('workflow'), name: f('name'), machine: f('machine'),
+    ran_on: f('ran_on'), status: f('status'), conclusion: f('conclusion'), branch: f('branch'),
+  };
+  const rows = [];
+  for (const j of data.jobs) {
+    const v = jobAt(j, now);
+    if (!v) continue;
+    if (want.repo && v.repo !== want.repo) continue;
+    if (want.workflow && v.workflow !== want.workflow) continue;
+    if (want.name && v.name !== want.name) continue;
+    if (want.machine && v.machine_id !== want.machine) continue;
+    if (want.ran_on && v.ran_on !== want.ran_on) continue;
+    if (want.status && v.status !== want.status) continue;
+    if (want.conclusion && v.conclusion !== want.conclusion) continue;
+    if (want.branch && v.branch !== want.branch) continue;
+    rows.push(v);
+  }
+  rows.sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id);
+  const items = rows.slice(offset, offset + limit);
+  const out = { items };
+  if (offset + limit < rows.length) out.next_cursor = encodeCursor(offset + limit);
+  return out;
+}
+
+function rollupStats(jobs) {
+  const done = jobs.filter(j => j.status === 'completed');
+  return {
+    runs: new Set(jobs.map(j => j.run_id)).size,
+    jobs: jobs.length,
+    success_pct: successPct(jobs),
+    p50_s: pctl(done.map(j => j.duration_s), 50),
+    p95_s: pctl(done.map(j => j.duration_s), 95),
+    minutes: round1(done.reduce((a, j) => a + (j.duration_s || 0), 0) / 60),
+    queue_p95_s: pctl(jobs.map(j => j.queue_s), 95),
+  };
+}
+
+function groupBy(arr, key) {
+  const m = new Map();
+  for (const x of arr) {
+    const k = key(x);
+    if (!m.has(k)) m.set(k, []);
+    m.get(k).push(x);
+  }
+  return m;
+}
+
+function shareName(j) {
+  if (j.ran_on === 'fleet') return j.machine_name;
+  if (j.ran_on === 'hosted') return 'GitHub-hosted';
+  if (j.ran_on === 'other') return 'other';
+  return null;
+}
+
+function repos(q, mode) {
+  const win = windowOf(q, '7d');
+  const now = Date.now();
+  const data = scenarioData(mode);
+  const all = jobsInWindow(data, now - WIN[win] * S, now).filter(j => j.conclusion !== 'skipped');
+  const byRepo = groupBy(all, j => j.repo);
+  const names = mode === 'empty' ? [] : [...new Set([...state.settings.watched_repos, ...byRepo.keys()])];
+  const items = names.map(repo => {
+    const rj = byRepo.get(repo) || [];
+    const workflows = [...groupBy(rj, j => j.workflow)].map(([workflow, wj]) => ({
+      workflow,
+      stats: rollupStats(wj),
+      jobs: [...groupBy(wj, j => j.name)].map(([name, jj]) => ({
+        name,
+        stats: rollupStats(jj),
+        machines: [...groupBy(jj.filter(j => shareName(j)), shareName)].map(([machine_name, mj]) => ({
+          machine_name,
+          count: mj.length,
+          p50_s: pctl(mj.filter(j => j.status === 'completed').map(j => j.duration_s), 50),
+        })).sort((a, b) => b.count - a.count),
+      })).sort((a, b) => b.stats.minutes - a.stats.minutes),
+    })).sort((a, b) => b.stats.minutes - a.stats.minutes);
+    return { repo, stats: rollupStats(rj), workflows };
+  });
+  return { items };
+}
+
+function benchmarks(q, mode) {
+  const win = windowOf(q, '7d');
+  const now = Date.now();
+  const data = scenarioData(mode);
+  const all = jobsInWindow(data, now - WIN[win] * S, now).filter(j => j.ran_on === 'fleet' && j.status === 'completed');
+  const ok = all.filter(j => j.conclusion === 'success');
+  const pairs = [...groupBy(ok, j => `${j.repo}\u0000${j.workflow}`)].map(([k, js]) => {
+    const [repo, workflow] = k.split('\u0000');
+    return { repo, workflow, jobs: js.length };
+  }).sort((a, b) => b.jobs - a.jobs);
+  let repo = q.get('repo') || '';
+  let workflow = q.get('workflow') || '';
+  if (!repo || !workflow) {
+    if (pairs.length) { repo = pairs[0].repo; workflow = pairs[0].workflow; }
+  }
+  const sel = ok.filter(j => j.repo === repo && j.workflow === workflow);
+  const allSel = all.filter(j => j.repo === repo && j.workflow === workflow);
+  const machineSet = new Set();
+  const rows = [...groupBy(sel, j => j.name)].map(([job, js]) => {
+    const cells = {};
+    for (const [mname, mj] of groupBy(js, j => j.machine_name)) {
+      if (mj.length < 3) continue;
+      const durs = mj.map(j => j.duration_s);
+      cells[mname] = {
+        n: mj.length,
+        p50_s: pctl(durs, 50),
+        p90_s: pctl(durs, 90),
+        success_pct: successPct(allSel.filter(j => j.name === job && j.machine_name === mname)),
+        ratio: 1,
+      };
+      machineSet.add(mname);
+    }
+    const names = Object.keys(cells);
+    let fastest = '';
+    if (names.length) {
+      fastest = names.reduce((a, b) => (cells[b].p50_s < cells[a].p50_s ? b : a));
+      const min = cells[fastest].p50_s;
+      for (const n of names) cells[n].ratio = Math.round((cells[n].p50_s / min) * 100) / 100;
+    }
+    const row = { job, cells };
+    if (fastest) row.fastest = fastest;
+    return row;
+  }).filter(r => Object.keys(r.cells).length > 0).sort((a, b) => a.job.localeCompare(b.job));
+  return { window: win, repo, workflow, options: pairs, machines: [...machineSet].sort(), rows };
+}
+
+function capacity(q, mode) {
+  const win = windowOf(q, '7d');
+  const now = Date.now();
+  const from = now - WIN[win] * S;
+  const data = scenarioData(mode);
+  const effFrom = Math.max(from, DATA_START);
+  const days = Math.max(1 / 24, (now - effFrom) / DAY);
+  const all = jobsInWindow(data, from, now).filter(j => j.conclusion !== 'skipped');
+  const merges = new Set(data.jobs.filter(j => j.event === 'push' && j.branch === 'main' && j.created >= from && j.created <= now).map(j => j.head_sha)).size;
+  const mergesPerDay = mode === 'empty' ? 0 : round1(merges / days);
+  const target = state.settings.merges_per_day_target > 0 ? state.settings.merges_per_day_target : mergesPerDay;
+  const hours = buckets(win, now, HOUR);
+  const pool = (name, machines) => {
+    const ids = new Set(machines.map(m => m.id));
+    let onSum = 0, busySum = 0, peak = null;
+    for (const [b0, b1] of hours) {
+      const on = onlineAvg(data, b0, b1, ids);
+      const busy = on ? busyAvg(data, b0, b1, ids, now) : 0;
+      onSum += on; busySum += busy;
+      if (on > 0) peak = Math.max(peak ?? 0, (busy / on) * 100);
+    }
+    const onAvg = hours.length ? onSum / hours.length : 0;
+    const minutes = all.filter(j => j.ran_on === 'fleet' && ids.has(j.machine_id) && j.status === 'completed').reduce((a, j) => a + j.duration_s / 60, 0);
+    const perMerge = merges ? minutes / merges : null;
+    const available = onAvg * 1440;
+    const load = perMerge !== null && available > 0 ? (target * perMerge / available) * 100 : null;
+    const headroom = perMerge ? (0.7 * available) / perMerge : null;
+    return {
+      name,
+      machines: machines.length,
+      runners_online_avg: round1(onAvg),
+      merges_per_day_observed: mergesPerDay,
+      runner_minutes_per_merge: round1(perMerge),
+      runner_minutes_per_day_used: round1(minutes / days),
+      runner_minutes_per_day_available: Math.round(available),
+      load_pct: round1(load),
+      headroom_merges_per_day: round1(headroom),
+      utilization_pct: onSum ? round1((busySum / onSum) * 100) : null,
+      peak_hour_utilization_pct: round1(peak),
+    };
+  };
+  const fleet = pool('fleet', data.machines);
+  const pools = ['darwin', 'linux'].map(os => [os, data.machines.filter(m => m.host.os === os)]).filter(([, ms]) => ms.length).map(([os, ms]) => pool(os, ms));
+  // critical path: busiest PR-triggered workflow
+  const pr = all.filter(j => j.event === 'pull_request');
+  const byWf = [...groupBy(pr, j => `${j.repo}\u0000${j.workflow}`)].sort((a, b) => new Set(b[1].map(j => j.run_id)).size - new Set(a[1].map(j => j.run_id)).size);
+  let critical = '', criticalP95 = null;
+  if (byWf.length) {
+    const [key, js] = byWf[0];
+    critical = key.split('\u0000')[1];
+    const walls = [...groupBy(js, j => j.run_id)].map(([, rj]) => {
+      if (rj.some(j => j.status !== 'completed')) return null;
+      const start = Math.min(...rj.map(j => Date.parse(j.created_at)));
+      const end = Math.max(...rj.map(j => Date.parse(j.completed_at)));
+      return (end - start) / S;
+    });
+    criticalP95 = pctl(walls, 95);
+  }
+  const queueByLabels = [...groupBy(all.filter(j => j.labels), j => j.labels.join(','))].map(([, js]) => ({
+    labels: js[0].labels,
+    jobs: js.length,
+    queue_p50_s: pctl(js.map(j => j.queue_s), 50),
+    queue_p95_s: pctl(js.map(j => j.queue_s), 95),
+  })).sort((a, b) => b.jobs - a.jobs);
+  const hints = [];
+  const qp95 = pctl(all.filter(j => j.ran_on === 'fleet').map(j => j.queue_s), 95);
+  if (fleet.load_pct !== null && fleet.load_pct > 70) hints.push({ level: 'bad', text: `At ${target} merges a day the fleet would be ${fleet.load_pct}% loaded. Above 70% jobs start to queue; add runners.` });
+  for (const p of pools) {
+    if (p.peak_hour_utilization_pct !== null && p.peak_hour_utilization_pct > 85) hints.push({ level: 'warn', text: `The ${p.name} pool hit ${Math.round(p.peak_hour_utilization_pct)}% utilization in its busiest hour. Jobs wait at peak times.` });
+    if (p.machines === 1) hints.push({ level: 'warn', text: `The ${p.name} pool has one machine. If it goes down, its jobs wait.` });
+  }
+  if (qp95 !== null && qp95 > 120) hints.push({ level: 'warn', text: `Queue time p95 is ${Math.round(qp95)} s. Jobs wait more than two minutes for a runner at the slow end.` });
+  if (criticalP95 !== null && criticalP95 > 600) hints.push({ level: 'warn', text: `The ${critical} workflow takes ${Math.round(criticalP95 / 60)} min at p95 from start to last job. That bounds how fast a PR can merge.` });
+  const hostedMin = all.filter(j => j.ran_on === 'hosted' || j.ran_on === 'other').reduce((a, j) => a + (j.duration_s || 0) / 60, 0);
+  if (hostedMin > 0) hints.push({ level: 'warn', text: `${Math.round(hostedMin)} job minutes ran on GitHub-hosted or other runners. That work is still on someone's meter.` });
+  if (!hints.length && mode !== 'empty') hints.push({ level: 'ok', text: 'The fleet has headroom at the current merge rate.' });
+  const out = {
+    window: win,
+    merges_per_day_target: target,
+    fleet,
+    pools,
+    critical_path_p95_s: criticalP95,
+    queue_by_labels: queueByLabels,
+    hints,
+  };
+  if (critical) out.critical_workflow = critical;
+  return out;
+}
+
+const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+function putSettings(body) {
+  const b = body || {};
+  const s = state.settings;
+  if (!Array.isArray(b.watched_repos) || !b.watched_repos.every(r => typeof r === 'string' && REPO_RE.test(r))) {
+    throw new ApiError(400, 'bad_request', 'watched_repos must be a list of owner/repo.');
+  }
+  if (!(b.poll_interval_s >= 30 && b.poll_interval_s <= 3600)) throw new ApiError(400, 'bad_request', 'poll_interval_s must be 30 to 3600.');
+  if (!(b.backfill_hours >= 1 && b.backfill_hours <= 336)) throw new ApiError(400, 'bad_request', 'backfill_hours must be 1 to 336.');
+  const prices = b.price_per_minute_usd || {};
+  for (const k of Object.keys(prices)) {
+    if (!['linux', 'macos', 'windows'].includes(k) || !(prices[k] >= 0)) throw new ApiError(400, 'bad_request', 'Prices must be numbers of 0 or more for linux, macos and windows.');
+  }
+  if (!(b.merges_per_day_target >= 0)) throw new ApiError(400, 'bad_request', 'merges_per_day_target must be 0 or more.');
+  s.watched_repos = [...new Set(b.watched_repos)];
+  s.poll_interval_s = b.poll_interval_s;
+  s.backfill_hours = b.backfill_hours;
+  s.price_per_minute_usd = { ...s.price_per_minute_usd, ...prices };
+  s.merges_per_day_target = b.merges_per_day_target;
+  return { ...s };
+}
+
+function getSettings(mode) {
+  if (mode === 'empty') return { ...state.settings, watched_repos: [], github_token_set: false };
+  return { ...state.settings, price_per_minute_usd: { ...state.settings.price_per_minute_usd } };
+}
+
+function joinToken(body) {
+  const b = body || {};
+  const ttl = b.ttl_minutes || 60;
+  const uses = b.uses || 1;
+  if (!(ttl >= 1 && ttl <= 10080)) throw new ApiError(400, 'bad_request', 'ttl_minutes must be 1 to 10080.');
+  if (!(uses >= 1 && uses <= 50)) throw new ApiError(400, 'bad_request', 'uses must be 1 to 50.');
+  if (b.runner) {
+    if (!state.settings.watched_repos.includes(b.runner.repo)) throw new ApiError(400, 'bad_request', 'The runner repo must be on the watch list.');
+    const c = b.runner.count || 1;
+    if (!(c >= 1 && c <= 8)) throw new ApiError(400, 'bad_request', 'count must be 1 to 8.');
+  }
+  const token = 'asj_MOCK0NOT0A0REAL0TOKEN0' + hex(8).toUpperCase();
+  return {
+    token,
+    expires_at: iso(Date.now() + ttl * MIN),
+    command: `curl -fsSL ${PUBLIC_URL}/install.sh | AGENTSMITH_JOIN_TOKEN=${token} sh -s -- --join ${PUBLIC_URL}`,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Router
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+export async function handle(method, path, body, mode) {
+  await sleep(90 + Math.random() * 140);
+  const url = new URL(path, 'http://mock.invalid');
+  const p = url.pathname;
+  const q = url.searchParams;
+  const route = `${method} ${p}`;
+
+  if (route === 'POST /api/ui/login') {
+    if (!body || !body.password) throw new ApiError(400, 'bad_request', 'Enter the admin password.');
+    if (body.password === 'wrong') throw new ApiError(401, 'unauthorized', 'Wrong password.');
+    state.authed = true;
+    sessionStorage.setItem('agentsmith.mock.authed', '1');
+    return me();
+  }
+  if (route === 'POST /api/ui/logout') {
+    state.authed = false;
+    sessionStorage.setItem('agentsmith.mock.authed', '0');
+    return null;
+  }
+  if (!state.authed) throw new ApiError(401, 'unauthorized', 'Sign in to continue.');
+  if (route === 'GET /api/ui/me') return me();
+  if (mode === 'error') throw new ApiError(500, 'internal', 'Mock error: the server could not load this data.');
+
+  if (route === 'GET /api/ui/overview') return overview(q, mode);
+  if (route === 'GET /api/ui/machines') return machinesList(mode);
+  let m = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
+  if (m && method === 'GET') return machineDetail(decodeURIComponent(m[1]), q, mode);
+  if (m && method === 'PATCH') return renameMachine(decodeURIComponent(m[1]), body, mode);
+  m = p.match(/^\/api\/ui\/machines\/([^/]+)\/revoke$/);
+  if (m && method === 'POST') return revokeMachine(decodeURIComponent(m[1]), mode);
+  if (route === 'GET /api/ui/jobs') return jobsList(q, mode);
+  if (route === 'GET /api/ui/repos') return repos(q, mode);
+  if (route === 'GET /api/ui/benchmarks') return benchmarks(q, mode);
+  if (route === 'GET /api/ui/capacity') return capacity(q, mode);
+  if (route === 'GET /api/ui/settings') return getSettings(mode);
+  if (route === 'PUT /api/ui/settings') return putSettings(body);
+  if (route === 'PUT /api/ui/settings/github-token') {
+    if (!body || typeof body.token !== 'string' || body.token.trim().length < 10) throw new ApiError(400, 'bad_request', 'That does not look like a GitHub token.');
+    state.settings.github_token_set = true;
+    return null;
+  }
+  if (route === 'DELETE /api/ui/settings/github-token') {
+    state.settings.github_token_set = false;
+    return null;
+  }
+  if (route === 'POST /api/ui/join-tokens') return joinToken(body);
+  throw new ApiError(404, 'not_found', `No mock for ${route}.`);
+}

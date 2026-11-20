@@ -1,0 +1,105 @@
+// API client for /api/ui (SPEC.md §5.2). In mock mode (?mock=1, persisted in
+// sessionStorage) every call is answered by js/mock.js instead of the network.
+
+export class ApiError extends Error {
+  constructor(status, code, message) {
+    super(message || code || `HTTP ${status}`);
+    this.status = status;
+    this.code = code || 'error';
+  }
+}
+
+const MOCK_KEY = 'agentsmith.mock';
+
+// ?mock=1 turns mock mode on, ?mock=empty / ?mock=error pick a scenario,
+// ?mock=0 turns it off. The choice persists for the tab.
+export function mockMode() {
+  try {
+    const q = new URLSearchParams(location.search);
+    if (q.has('mock')) {
+      const v = q.get('mock');
+      if (v === '0' || v === 'off') sessionStorage.removeItem(MOCK_KEY);
+      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error'].includes(v) ? v : '1');
+    }
+    return sessionStorage.getItem(MOCK_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+const MODE = mockMode();
+let mockModule = null;
+
+async function realCall(method, path, body) {
+  const init = {
+    method,
+    credentials: 'same-origin',
+    cache: 'no-store',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+  };
+  if (body !== undefined) init.body = JSON.stringify(body);
+  let res;
+  try {
+    res = await fetch(path, init);
+  } catch (e) {
+    throw new ApiError(0, 'network', 'Could not reach the server.');
+  }
+  if (res.status === 204) return null;
+  let data = null;
+  const text = await res.text();
+  if (text) {
+    try { data = JSON.parse(text); } catch { data = null; }
+  }
+  if (!res.ok) {
+    const err = data && data.error ? data.error : {};
+    throw new ApiError(res.status, err.code || 'http_' + res.status, err.message || `Request failed (${res.status}).`);
+  }
+  return data;
+}
+
+async function call(method, path, body) {
+  try {
+    if (MODE) {
+      if (!mockModule) mockModule = await import('./mock.js');
+      return await mockModule.handle(method, path, body, MODE);
+    }
+    return await realCall(method, path, body);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401 && !path.endsWith('/login')) {
+      window.dispatchEvent(new CustomEvent('as:unauthorized'));
+    }
+    throw e;
+  }
+}
+
+function qs(params) {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params || {})) {
+    if (v !== undefined && v !== null && v !== '') q.set(k, String(v));
+  }
+  const str = q.toString();
+  return str ? `?${str}` : '';
+}
+
+const enc = encodeURIComponent;
+
+export const api = {
+  mode: MODE,
+  login: password => call('POST', '/api/ui/login', { password }),
+  logout: () => call('POST', '/api/ui/logout', {}),
+  me: () => call('GET', '/api/ui/me'),
+  overview: window => call('GET', `/api/ui/overview${qs({ window })}`),
+  machines: () => call('GET', '/api/ui/machines'),
+  machine: (id, window) => call('GET', `/api/ui/machines/${enc(id)}${qs({ window })}`),
+  renameMachine: (id, displayName) => call('PATCH', `/api/ui/machines/${enc(id)}`, { display_name: displayName }),
+  revokeMachine: id => call('POST', `/api/ui/machines/${enc(id)}/revoke`, {}),
+  jobs: params => call('GET', `/api/ui/jobs${qs(params)}`),
+  repos: window => call('GET', `/api/ui/repos${qs({ window })}`),
+  benchmarks: (repo, workflow, window) => call('GET', `/api/ui/benchmarks${qs({ repo, workflow, window })}`),
+  capacity: window => call('GET', `/api/ui/capacity${qs({ window })}`),
+  settings: () => call('GET', '/api/ui/settings'),
+  saveSettings: s => call('PUT', '/api/ui/settings', s),
+  setToken: token => call('PUT', '/api/ui/settings/github-token', { token }),
+  clearToken: () => call('DELETE', '/api/ui/settings/github-token', {}),
+  createJoinToken: req => call('POST', '/api/ui/join-tokens', req),
+};

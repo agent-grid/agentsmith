@@ -1,0 +1,174 @@
+// Shared view pieces: page header, window picker, cards, tables, states.
+import { h, na, ago, fmtDur, elapsed, ghLink, shortSHA, fmtAgo, isNum } from './dom.js';
+import { jobPill, ranOnWord } from './status.js';
+import { api } from './api.js';
+
+export const WINDOWS = ['1h', '24h', '7d', '14d', '30d'];
+
+export function windowOf(ctx, def = '24h') {
+  const w = ctx.query.get('window');
+  return WINDOWS.includes(w) ? w : def;
+}
+
+export function windowPicker(ctx, current) {
+  return h('div', { class: 'seg', role: 'group', 'aria-label': 'Time window' },
+    WINDOWS.map(w => h('button', {
+      type: 'button',
+      class: w === current ? 'on' : null,
+      'aria-pressed': w === current ? 'true' : 'false',
+      onclick: () => ctx.setQuery({ window: w }),
+    }, w)));
+}
+
+export function pageHead(ctx, title, ...right) {
+  const updated = h('span', { class: 'updated', 'data-updated': '1' });
+  const head = h('div', { class: 'page-head' },
+    typeof title === 'string' ? h('h1', null, title) : title,
+    h('span', { class: 'spacer' }),
+    ...right,
+    updated);
+  if (ctx.page_refresh !== false) startUpdatedClock(updated);
+  return head;
+}
+
+let clockT = null;
+function startUpdatedClock(el) {
+  const at = Date.now();
+  clearInterval(clockT);
+  const paint = () => {
+    if (!el.isConnected) { clearInterval(clockT); return; }
+    el.textContent = `updated ${fmtAgo(new Date(at).toISOString())}`;
+  };
+  paint();
+  clockT = setInterval(paint, 5000);
+}
+
+export function crumbs(items) {
+  const out = [];
+  items.forEach(([label, href], i) => {
+    if (i) out.push(h('span', { class: 'faint' }, '/'));
+    out.push(href ? h('a', { href }, label) : h('span', { class: 'mono', style: 'color:var(--as-text)' }, label));
+  });
+  return h('div', { class: 'crumbs' }, out);
+}
+
+export function loading(text = 'Loading…') {
+  return h('div', { class: 'loading', role: 'status' }, text);
+}
+
+export function stateBox({ title, body, actions, kind }) {
+  return h('div', { class: ['state', kind] },
+    h('h3', null, title),
+    Array.isArray(body) ? body.map(b => h('p', null, b)) : body ? h('p', null, body) : null,
+    actions && actions.length ? h('div', { class: 'actions' }, actions) : null);
+}
+
+export function errorBox(err, retry) {
+  const msg = err && err.message ? err.message : 'Something went wrong.';
+  const code = err && err.code ? ` (${err.code})` : '';
+  return h('div', { class: 'panel' }, stateBox({
+    kind: 'error',
+    title: 'Could not load this page',
+    body: [msg + code, 'The data on this page is not shown because the request failed. Try again, or check that the server is running.'],
+    actions: [h('button', { class: 'btn', type: 'button', onclick: retry }, 'Retry')],
+  }));
+}
+
+// A failed background refresh keeps the old data and says it is stale.
+export function flashStale(main, err) {
+  let b = main.querySelector('[data-stale]');
+  if (!b) {
+    b = h('div', { class: 'banner warn', 'data-stale': '1', role: 'status' });
+    main.insertBefore(b, main.firstChild);
+  }
+  b.textContent = `Refresh failed: ${err && err.message ? err.message : 'unknown error'}. Showing the last data loaded.`;
+}
+
+export function card({ label, big, sub, note, extra, title }) {
+  return h('div', { class: 'card', title: title || null },
+    h('div', { class: 'label' }, label),
+    h('div', { class: 'big' }, big),
+    sub ? h('div', { class: 'sub' }, sub) : null,
+    extra || null,
+    note ? h('div', { class: 'note' }, note) : null);
+}
+
+export function panel(title, body, { right, flush } = {}) {
+  return h('section', { class: 'panel' },
+    h('div', { class: 'panel-head' }, h('h2', null, title), h('span', { class: 'spacer' }), right || null),
+    h('div', { class: ['panel-body', flush ? 'flush' : null] }, body));
+}
+
+// Generic table. cols: [{label, num, cell: row => node|string}]
+export function table(cols, rows, { onRow, rowHref } = {}) {
+  const thead = h('thead', null, h('tr', null, cols.map(c => h('th', { class: c.num ? 'num' : null, title: c.title || null }, c.label))));
+  const tbody = h('tbody', null, rows.map(r => {
+    const tr = h('tr', { class: onRow || rowHref ? 'clickable' : null },
+      cols.map(c => {
+        const v = c.cell(r);
+        if (v instanceof HTMLTableCellElement) return v;
+        return h('td', { class: [c.num ? 'num' : null, c.cls || null] }, v === null || v === undefined || v === '' ? na() : v);
+      }));
+    if (rowHref) {
+      tr.addEventListener('click', e => {
+        if (e.target.closest('a,button')) return;
+        location.hash = rowHref(r);
+      });
+    }
+    return tr;
+  }));
+  return h('div', { class: 'table-wrap' }, h('table', { class: 't' }, thead, tbody));
+}
+
+export const QUEUE_HELP = 'Queue time: time from GitHub creating the job to a runner starting it.';
+
+export function durCell(job) {
+  if (job.status === 'in_progress' && job.started_at) {
+    return h('span', { class: 'muted', title: 'elapsed, still running' }, fmtDur(elapsed(job.started_at)) + ' …');
+  }
+  return isNum(job.duration_s) ? fmtDur(job.duration_s) : na();
+}
+
+export function queueCell(job) {
+  if (job.status === 'queued' || job.status === 'waiting' || job.status === 'pending') {
+    return h('span', { class: 'muted', title: 'waiting so far' }, fmtDur(elapsed(job.created_at)) + ' …');
+  }
+  return isNum(job.queue_s) ? fmtDur(job.queue_s) : na();
+}
+
+export function ranOnCell(job) {
+  if (job.ran_on === 'fleet' && job.machine_id) {
+    return h('a', { href: `#/machines/${encodeURIComponent(job.machine_id)}` }, job.machine_name || job.machine_id);
+  }
+  const w = ranOnWord(job);
+  if (w) return h('span', { class: 'muted' }, w);
+  return h('span', { class: 'faint' }, 'not started');
+}
+
+export function jobNameCell(job) {
+  return h('td', { class: 'trunc', title: `${job.name} · run ${job.run_id}${job.run_attempt ? ' attempt ' + job.run_attempt : ''}` }, ghLink(job.html_url, job.name));
+}
+
+// Standard jobs table used by Overview, Jobs and Machine detail.
+export function jobsTable(jobs, { compact = false } = {}) {
+  const cols = [
+    { label: 'Result', cell: j => jobPill(j) },
+    { label: 'Job', cell: j => jobNameCell(j) },
+    { label: 'Repo', cell: j => h('span', { class: 'mono' }, j.repo), cls: 'trunc' },
+    { label: 'Workflow', cell: j => j.workflow, cls: 'trunc' },
+    { label: 'Branch', cell: j => h('span', { class: 'mono', title: j.head_sha ? shortSHA(j.head_sha) : null }, j.branch || ''), cls: 'trunc' },
+    { label: 'Ran on', cell: j => ranOnCell(j) },
+    { label: 'Queue', num: true, title: QUEUE_HELP, cell: j => queueCell(j) },
+    { label: 'Duration', num: true, cell: j => durCell(j) },
+    { label: compact ? 'Created' : 'Started', num: true, cell: j => compact ? ago(j.created_at) : ago(j.started_at) },
+  ];
+  return table(cols, jobs);
+}
+
+export function mutedLink(href, text) {
+  return h('a', { href }, text);
+}
+
+export function isMock() {
+  return !!api.mode;
+}
