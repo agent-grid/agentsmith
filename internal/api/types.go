@@ -144,6 +144,8 @@ type Me struct {
 	Demo          bool   `json:"demo,omitempty"`
 }
 
+// Counts: Online includes Busy (busy is a subset of online); Offline =
+// Total − Online.
 type Counts struct {
 	Total   int `json:"total"`
 	Online  int `json:"online"`
