@@ -1,0 +1,3 @@
+# Reviewed false positives. One fingerprint per line, with the reason above it.
+# internal/server/auth.go: passwordAlphabet is the character set for generated passwords, not a secret.
+9537f0f95d5e1c80b243fe42b0143459bc4cadbe:internal/server/auth.go:generic-api-key:61
