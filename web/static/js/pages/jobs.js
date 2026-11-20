@@ -102,13 +102,17 @@ export function view(ctx, d) {
       btn.addEventListener('click', async () => {
         btn.disabled = true;
         btn.textContent = 'Loading…';
+        // Pause before awaiting, so a background refresh that lands meanwhile
+        // cannot replace the table this page is appended to.
+        const wasPaused = ctx.paused;
+        ctx.paused = true;
         try {
           const page = await api.jobs({ ...f, window: d.window, limit: PAGE, cursor: next });
           items = items.concat(page.items || []);
           next = page.next_cursor || '';
-          ctx.paused = true; // keep the loaded pages; refresh would reset them
-          paint();
+          paint(); // stays paused: a refresh would drop the loaded pages
         } catch (e) {
+          ctx.paused = wasPaused;
           btn.disabled = false;
           btn.textContent = 'Load more';
           more.appendChild(h('span', { class: 'msg err' }, e.message));

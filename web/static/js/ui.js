@@ -51,7 +51,7 @@ export function crumbs(items) {
   const out = [];
   items.forEach(([label, href], i) => {
     if (i) out.push(h('span', { class: 'faint' }, '/'));
-    out.push(href ? h('a', { href }, label) : h('span', { class: 'mono', style: 'color:var(--as-text)' }, label));
+    out.push(href ? h('a', { href }, label) : h('span', { class: 'mono', style: 'color:var(--as-text)', 'data-crumb-current': '1' }, label));
   });
   return h('div', { class: 'crumbs' }, out);
 }
@@ -121,13 +121,14 @@ export function panel(title, body, { right, flush } = {}) {
 
 // Generic table. cols: [{label, num, cell: row => node|string}]
 export function table(cols, rows, { onRow, rowHref, rowClass } = {}) {
-  const thead = h('thead', null, h('tr', null, cols.map(c => h('th', { class: c.num ? 'num' : null, title: c.title || null }, c.label))));
+  // c.opt: a less important column, hidden on narrow screens (app.css .opt).
+  const thead = h('thead', null, h('tr', null, cols.map(c => h('th', { class: [c.num ? 'num' : null, c.opt ? 'opt' : null], title: c.title || null }, c.label))));
   const tbody = h('tbody', null, rows.map(r => {
     const tr = h('tr', { class: [onRow || rowHref ? 'clickable' : null, rowClass ? rowClass(r) : null] },
       cols.map(c => {
         const v = c.cell(r);
         if (v instanceof HTMLTableCellElement) return v;
-        return h('td', { class: [c.num ? 'num' : null, c.cls || null] }, v === null || v === undefined || v === '' ? na() : v);
+        return h('td', { class: [c.num ? 'num' : null, c.cls || null, c.opt ? 'opt' : null] }, v === null || v === undefined || v === '' ? na() : v);
       }));
     if (rowHref) {
       tr.addEventListener('click', e => {

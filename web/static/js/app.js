@@ -154,7 +154,9 @@ async function route() {
     paused: false,
     data: null,
     // Re-run load() and view(). quiet: keep the current content while loading.
-    async reload({ quiet = false } = {}) {
+    // quiet: keep the current content while loading. force: an explicit
+    // refresh after the user's own save, which skips the busy guard.
+    async reload({ quiet = false, force = false } = {}) {
       const mine = seq;
       if (!quiet) {
         clear(main).appendChild(ui.loading());
@@ -162,7 +164,7 @@ async function route() {
       try {
         const data = await mod.load(ctx);
         if (mine !== seq) return;
-        if (quiet && (ctx.paused || isTyping(main))) return; // the user is busy; keep the page
+        if (quiet && !force && (ctx.paused || isTyping(main))) return; // the user is busy; keep the page
         ctx.data = data;
         const y = window.scrollY;
         clear(main);
@@ -177,7 +179,8 @@ async function route() {
           return;
         }
         clear(main);
-        if (mod.title) main.appendChild(ui.pageHead(ctx, mod.title(ctx)));
+        // No freshness stamp: nothing was loaded.
+        if (mod.title) main.appendChild(ui.pageHead({ ...ctx, page_refresh: false }, mod.title(ctx)));
         main.appendChild(ui.errorBox(e, () => ctx.reload()));
       }
     },

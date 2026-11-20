@@ -40,16 +40,16 @@ export function view(ctx, data) {
   }
   const online = items.filter(m => m.status !== 'offline').length;
   const cols = [
-    { label: 'Name', cls: 'nowrap', cell: m => h('span', null,
+    { label: 'Machine', cls: 'nowrap', cell: m => h('span', null,
       h('a', { href: `#/machines/${encodeURIComponent(m.id)}` }, m.display_name || m.host.hostname || m.id),
-      m.status === 'offline' ? h('div', { class: 'small faint' }, 'figures at last check-in') : null) },
-    { label: 'OS / arch', cell: m => h('span', { class: 'mono nowrap' }, `${osLabel(m.host.os)} ${m.host.arch || ''}`) },
+      h('div', { class: 'small faint mono' }, `${osLabel(m.host.os)} ${m.host.arch || ''}`),
+      m.status === 'offline' ? h('div', { class: 'small faint' }, 'CPU, RAM, disk, load: last check-in') : null) },
     { label: 'Status', cell: m => machinePill(m.status) },
-    { label: 'Busy / online / total', num: true, title: 'runners; online includes busy', cell: m => h('span', { class: 'nowrap' }, `${m.runners.busy} / ${m.runners.online} / ${m.runners.total}`) },
+    { label: ['Runners', h('div', { class: 'faint' }, 'busy / online / total')], num: true, title: 'online includes busy', cell: m => h('span', { class: 'nowrap' }, `${m.runners.busy} / ${m.runners.online} / ${m.runners.total}`) },
     { label: 'CPU', num: true, cell: m => (m.latest ? usage(m.latest.cpu_pct, null, m.status === 'offline') : na()) },
     { label: 'RAM', num: true, cell: m => (m.latest ? usage(pctOf(m.latest.mem_used, m.host.mem_total), `${fmtBytes(m.latest.mem_used)} of ${fmtBytes(m.host.mem_total)}`, m.status === 'offline') : na()) },
     { label: 'Disk', num: true, cell: m => (m.latest ? usage(pctOf(m.latest.disk_used, m.latest.disk_total), `${fmtBytes(m.latest.disk_used)} of ${fmtBytes(m.latest.disk_total)}`, m.status === 'offline') : na()) },
-    { label: 'Load 1/5/15', num: true, cell: m => (m.latest ? h('span', { class: 'nowrap', title: `${m.host.cores} cores` }, `${fmtNum(m.latest.load1, 1)} ${fmtNum(m.latest.load5, 1)} ${fmtNum(m.latest.load15, 1)}`) : na()) },
+    { label: 'Load 1/5/15', num: true, opt: true, cell: m => (m.latest ? h('span', { class: 'nowrap', title: `${m.host.cores} cores` }, `${fmtNum(m.latest.load1, 1)} ${fmtNum(m.latest.load5, 1)} ${fmtNum(m.latest.load15, 1)}`) : na()) },
     { label: 'Util 24h', num: true, title: 'busy runner-seconds ÷ online runner-seconds, last 24 h', cell: m => (isNum(m.utilization_pct) ? usage(m.utilization_pct, null, m.status === 'offline') : na()) },
     { label: 'Last seen', num: true, cell: m => ago(m.last_seen_at) },
     { label: 'CPU 24h', title: 'hourly averages, oldest first', cell: m => (m.cpu_spark && m.cpu_spark.length > 1 ? sparkline(m.cpu_spark, { width: 72 }) : na()) },

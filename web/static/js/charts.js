@@ -165,11 +165,19 @@ export function sparkline(values, { width = 84, height = 20, max = 100 } = {}) {
 // page. render(box) appends one SVG sized to the box.
 const slots = new Set();
 export function chartSlot(box, render) {
+  // Prune charts from earlier renders (the page re-renders every 10-30 s and
+  // a tab can stay open for days).
+  for (const old of slots) if (!old.box.isConnected) slots.delete(old);
   const slot = { box, render };
   slots.add(slot);
   render(box);
   return box;
 }
+// Live chart count, for checking that old renders are pruned.
+export function chartSlotCount() {
+  return slots.size;
+}
+
 export function redrawCharts() {
   for (const slot of [...slots]) {
     if (!slot.box.isConnected) { slots.delete(slot); continue; }

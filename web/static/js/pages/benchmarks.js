@@ -49,7 +49,6 @@ export function view(ctx, b) {
       h('a', { href: `#/machines/${encodeURIComponent(m.id)}` }, m.display_name),
       m.os ? h('span', { class: 'faint', style: 'margin-left:6px' }, osLabel(m.os)) : null))));
   const tbody = h('tbody', null, rows.map(r => {
-    const present = Object.keys(r.cells || {}).length;
     return h('tr', null,
       h('td', { class: 'trunc', title: r.job }, r.job),
       machines.map(m => {

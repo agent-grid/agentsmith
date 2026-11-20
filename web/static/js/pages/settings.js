@@ -92,7 +92,7 @@ function tokenField(ctx, { kind, label, isSet, help }) {
       await api.setToken(token, kind);
       input.value = '';
       say(msg, 'ok', 'Saved. The token is stored on the server and never shown again.');
-      setTimeout(() => ctx.reload({ quiet: true }), 900);
+      setTimeout(() => ctx.reload({ quiet: true, force: true }), 900);
     } catch (err) {
       say(msg, 'err', err.message);
     } finally {
@@ -116,8 +116,12 @@ function tokenField(ctx, { kind, label, isSet, help }) {
       try {
         await api.clearToken(kind);
         say(msg, 'ok', 'Removed.');
-        setTimeout(() => ctx.reload({ quiet: true }), 700);
+        setTimeout(() => ctx.reload({ quiet: true, force: true }), 700);
       } catch (err) {
+        // Disarm: a failed removal must not leave a one-click removal behind.
+        armed = false;
+        clearBtn.classList.remove('armed');
+        clearBtn.textContent = 'Remove';
         say(msg, 'err', err.message);
         clearBtn.disabled = false;
       }

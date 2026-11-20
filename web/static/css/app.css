@@ -70,6 +70,11 @@ table.t a:hover, .crumbs a:hover { color: var(--as-link); border-bottom-color: v
 
 /* Cards */
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 8px; margin-bottom: 14px; }
+@media (max-width: 1400px) {
+  .cards:not(.four) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .opt { display: none; }
+}
+.card .sub .pill { white-space: normal; }
 .attention { border: 1px solid var(--as-border-strong); border-left: 3px solid var(--as-warn); background: var(--as-surface); border-radius: var(--as-radius); padding: 6px 14px; margin-bottom: 12px; }
 .attention-item { display: flex; gap: 10px; align-items: center; padding: 4px 0; flex-wrap: wrap; }
 .attention-item + .attention-item { border-top: 1px solid var(--as-border); }

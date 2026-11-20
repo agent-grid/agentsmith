@@ -94,7 +94,7 @@ export function view(ctx, c) {
     hints.length
       ? h('ul', { class: 'hints' }, hints.map(x => h('li', null, hintPill(x.level), h('span', null, x.text))))
       : h('p', { class: 'muted', style: 'margin:0' }, 'No hints for this window.'),
-    allOk ? h('p', { class: 'small muted', style: 'margin:8px 0 0' }, 'All runners green. This briefing is over.') : null]));
+    allOk ? h('p', { class: 'small muted', style: 'margin:8px 0 0' }, 'No capacity warnings in this window. This briefing is over.') : null]));
 
   // Whole fleet first: it answers "are we near saturation". Then the pools.
   main.appendChild(poolCard(fleet, target));

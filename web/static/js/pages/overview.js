@@ -10,6 +10,14 @@ export const title = () => 'Overview';
 
 // A job waiting longer than this makes the attention strip.
 const WAIT_ALERT_S = 60;
+// Overview.running is the live list: active jobs from the last 72 h,
+// independent of the window, capped by the server at this many.
+const LIVE_CAP = 200;
+
+// "12", or "200+" when the live list hit the cap and counts are lower bounds.
+function liveCount(n, capped) {
+  return capped ? `${n}+` : String(n);
+}
 // Machine details are only fetched for online machines with runners down,
 // to name failing runners; a healthy fleet costs no extra requests.
 const MAX_DETAIL_FETCHES = 8;
@@ -57,10 +65,15 @@ function attentionItems(d, machines, details) {
       }
     }
   }
-  const waiting = (d.running || []).filter(j => j.status !== 'in_progress');
+  const live = d.running || [];
+  const capped = live.length >= LIVE_CAP;
+  const waiting = live.filter(j => j.status !== 'in_progress');
   const oldest = waiting.reduce((a, j) => Math.max(a, elapsed(j.created_at) || 0), 0);
   if (waiting.length && oldest > WAIT_ALERT_S) {
-    items.push([pill('queued', 'waiting'), h('a', { href: '#/jobs?status=queued' }, `${waiting.length} job${waiting.length > 1 ? 's' : ''} waiting for a runner`),
+    const words = `${liveCount(waiting.length, capped)} job${waiting.length > 1 ? 's' : ''} waiting for a runner`;
+    // The Jobs status filter takes one value; link only when it covers all of them.
+    const allQueued = waiting.every(j => j.status === 'queued');
+    items.push([pill('queued', 'waiting'), allQueued ? h('a', { href: '#/jobs?status=queued' }, words) : words,
       `, oldest ${fmtDur(oldest)}`]);
   }
   if (d.github.configured && d.github.last_error) {
@@ -96,8 +109,10 @@ export function view(ctx, data) {
   }
 
   const m = d.machines, r = d.runners, j = d.jobs;
-  const waiting = (d.running || []).filter(x => x.status !== 'in_progress');
-  const running = (d.running || []).length - waiting.length;
+  const live = d.running || [];
+  const capped = live.length >= LIVE_CAP;
+  const waiting = live.filter(x => x.status !== 'in_progress');
+  const running = live.length - waiting.length;
   const oldest = waiting.reduce((a, x) => Math.max(a, elapsed(x.created_at) || 0), 0);
   const utilHot = isNum(d.utilization_pct) && d.utilization_pct > 70;
 
@@ -115,9 +130,10 @@ export function view(ctx, data) {
     }),
     ui.card({
       label: 'Waiting now',
-      big: String(waiting.length),
-      sub: waiting.length ? [pill('queued', `oldest ${fmtDur(oldest)}`)] : [h('span', null, 'none waiting')],
-      note: `${running} running`,
+      big: liveCount(waiting.length, capped),
+      sub: waiting.length ? [pill('queued', 'oldest'), h('span', null, fmtDur(oldest))] : [h('span', null, 'none waiting')],
+      note: `${liveCount(running, capped)} running · live`,
+      title: 'Live: active jobs right now, whatever window is picked.',
     }),
     ui.card({
       label: 'Queue time p50',
@@ -172,9 +188,8 @@ export function view(ctx, data) {
     chartBox.appendChild(ui.stateBox({ title: 'No samples in this window', body: 'Machines send stats every 10 s once the agent is running.' }));
   }
 
-  // Running now
-  const live = d.running || [];
-  main.appendChild(ui.panel(`Running now · ${running} running, ${waiting.length} waiting`,
+  // Running now: live, independent of the window.
+  main.appendChild(ui.panel(`Live now · ${liveCount(running, capped)} running, ${liveCount(waiting.length, capped)} waiting${capped ? ` (first ${LIVE_CAP} shown)` : ''}`,
     live.length ? ui.jobsTable(live, { compact: true }) : ui.stateBox({ title: 'Nothing running', body: ['No jobs are running or waiting for a runner right now.', 'Queue empty. Nothing to report. Nothing at all.'] }),
     { flush: true }));
 

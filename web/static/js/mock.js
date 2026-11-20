@@ -2,6 +2,7 @@
 // matches internal/api/types.go: field names, nullability and envelopes.
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { ApiError } from './api.js';
+import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
 
 // ---------------------------------------------------------------------------
 // Deterministic randomness
@@ -552,8 +553,10 @@ function overview(q, mode) {
     if (m) cost += Math.ceil(j.duration_s / 60) * priceFor(m);
   }
   const minutesOn = kind => round1(all.filter(j => j.ran_on === kind && j.status === 'completed').reduce((a, j) => a + (j.duration_s || 0), 0) / 60);
-  const live = data.jobs.map(j => (j.created <= now && j.created >= now - DAY ? jobAt(j, now) : null)).filter(j => j && j.status !== 'completed');
+  // Live: active jobs from the last 72 h, independent of the window, capped at 200.
+  const live = data.jobs.map(j => (j.created <= now && j.created >= now - 3 * DAY ? jobAt(j, now) : null)).filter(j => j && j.status !== 'completed');
   live.sort((a, b) => (a.status === b.status ? b.created_at.localeCompare(a.created_at) : a.status === 'in_progress' ? -1 : 1));
+  live.splice(200);
   const recent = data.jobs
     .filter(j => !j.skipped && j.end <= now && j.end >= now - 30 * DAY)
     .sort((a, b) => b.end - a.end)
@@ -586,13 +589,20 @@ function machineStatus(data, m, now) {
   return data.runners.some(r => runnerMachine(r) === m && runnerListening(r, now) && runnerBusy(data, r, now)) ? 'busy' : 'online';
 }
 
+// The last check-in, on a whole second (as it serialises), and for an
+// offline machine strictly before it went dark. The sample and the runner
+// snapshot both use this one instant.
+function lastCheckIn(m, now) {
+  if (machineOnline(m, now)) return Math.floor(now / S) * S - ((Math.floor(now / S) % 9) + 1) * S;
+  return Math.floor((m.offlineSince - 2 * S) / S) * S;
+}
+
 function machineView(data, m, now) {
   const online = machineOnline(m, now);
-  const lastSeen = online ? now - Math.floor(between(1, 9)) * S : m.offlineSince;
+  const lastSeen = lastCheckIn(m, now);
   const ids = new Set([m.id]);
   const rs = data.runners.filter(r => runnerMachine(r) === m);
-  // Runner counts from the last sample: for an offline machine, just before it went dark.
-  const at = online ? lastSeen : lastSeen - 5 * S;
+  const at = lastSeen;
   const rOnline = rs.filter(r => runnerListening(r, at)).length;
   const rBusy = rs.filter(r => runnerListening(r, at) && runnerBusy(data, r, at)).length;
   const counts = { total: rs.length, online: online ? rOnline : 0, busy: online ? rBusy : 0, offline: rs.length - (online ? rOnline : 0) };
@@ -672,7 +682,7 @@ function machineDetail(id, q, mode) {
       busy_runners: round1(busy),
     });
   }
-  const lastSeen = Date.parse(base.last_seen_at);
+  const lastSeen = lastCheckIn(m, now);
   const runnerList = data.runners.filter(r => runnerMachine(r) === m).map(r => {
     const listening = runnerListening(r, lastSeen);
     const st = { root_hash: r.root_hash, listener: listening, busy: listening && runnerBusy(data, r, lastSeen), managed: r.managed };
@@ -944,8 +954,8 @@ function capacity(q, mode) {
     if (p.peak_hour_utilization_pct !== null && p.peak_hour_utilization_pct > 85) hints.push({ level: 'warn', text: `The ${p.name} pool hit ${Math.round(p.peak_hour_utilization_pct)}% utilization in its busiest hour. Jobs wait at peak times.` });
     if (p.machines === 1) hints.push({ level: 'warn', text: `The ${p.name} pool has one machine. If it goes down, its jobs wait.` });
   }
-  if (qp95 !== null && qp95 > 120) hints.push({ level: 'warn', text: `Queue time p95 is ${Math.round(qp95)} s. Jobs wait more than two minutes for a runner at the slow end.` });
-  if (criticalP95 !== null && criticalP95 > 600) hints.push({ level: 'warn', text: `Workflow wall time p95 for ${critical} is ${Math.round(criticalP95 / 60)} min (first job created to last job done, per attempt).` });
+  if (qp95 !== null && qp95 > 120) hints.push({ level: 'warn', text: `Queue time p95 is ${fmtDur(qp95)}. Jobs wait more than two minutes for a runner at the slow end.` });
+  if (criticalP95 !== null && criticalP95 > 600) hints.push({ level: 'warn', text: `Workflow wall time p95 for ${critical} is ${fmtDur(criticalP95)} (first job created to last job done, per attempt).` });
   const minsOn = kind => all.filter(j => j.ran_on === kind).reduce((a, j) => a + (j.duration_s || 0) / 60, 0);
   const hostedMin = minsOn('hosted'), otherMin = minsOn('other');
   if (hostedMin > 0) hints.push({ level: 'warn', text: `${Math.round(hostedMin)} job minutes ran on GitHub-hosted runners, which bill per minute.` });

@@ -136,9 +136,17 @@ function manageBox(ctx, m) {
     if (!name) { msg.className = 'msg err'; msg.textContent = 'Enter a name.'; return; }
     save.disabled = true;
     try {
-      await api.renameMachine(m.id, name);
+      // Apply the PATCH response in place: a refresh would be held back by
+      // the focus guard while the cursor is still in this field.
+      const saved = await api.renameMachine(m.id, name);
+      const shown = (saved && saved.display_name) || name;
+      m.display_name = shown;
+      if (ctx.data) ctx.data.display_name = shown;
+      const crumb = ctx.main.querySelector('[data-crumb-current]');
+      if (crumb) crumb.textContent = shown;
+      document.title = `${shown} · Agent Smith`;
+      input.value = shown;
       msg.className = 'msg ok'; msg.textContent = 'Renamed.';
-      ctx.reload({ quiet: true });
     } catch (err) {
       msg.className = 'msg err'; msg.textContent = err.message;
     } finally { save.disabled = false; }
@@ -166,6 +174,11 @@ function manageBox(ctx, m) {
       await api.revokeMachine(m.id);
       location.hash = '#/machines';
     } catch (err) {
+      // Disarm: a failed revoke must not leave a one-click revoke behind.
+      armed = false;
+      revoke.classList.remove('armed');
+      revoke.textContent = 'Revoke machine';
+      ctx.paused = false;
       rmsg.className = 'msg err'; rmsg.textContent = err.message;
       revoke.disabled = false;
     }
