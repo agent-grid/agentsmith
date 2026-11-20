@@ -143,9 +143,9 @@ The Go types in `internal/api/types.go` are the contract. Every endpoint below r
 | Method | Path | Auth | Request → Response |
 |---|---|---|---|
 | POST | `/api/agent/v1/enroll` | join token in body | `EnrollRequest` → `EnrollResponse` |
+| POST | `/api/agent/v1/heartbeat` | `Authorization: Bearer asa_…` | `Heartbeat` → `HeartbeatResponse` |
 
 Enroll answers 502 `bad_gateway` with a fixed message when a runner spec is attached and GitHub refuses to mint the registration token; the join token is not consumed, so the agent can retry.
-| POST | `/api/agent/v1/heartbeat` | `Authorization: Bearer asa_…` | `Heartbeat` → `HeartbeatResponse` |
 
 `Heartbeat.runners` is a full snapshot when `runners_ok` is true; the server replaces that machine's runner set. When false (discovery failed) the server keeps what it had.
 
