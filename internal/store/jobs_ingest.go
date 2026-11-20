@@ -13,6 +13,11 @@ import (
 	"github.com/agent-grid/agentsmith/internal/github"
 )
 
+var (
+	ErrInvalidPollRun = errors.New("workflow run missing an ID or timestamp")
+	ErrInvalidPollJob = errors.New("workflow job missing a creation timestamp")
+)
+
 type RepoPoll struct {
 	DefaultBranch string
 	FirstPoll     *time.Time
@@ -89,6 +94,9 @@ func (s *Store) SaveRunPage(ctx context.Context, repo string, runs []github.Run)
 }
 
 func upsertPollRun(ctx context.Context, db pollRunExecutor, repo string, run github.Run) error {
+	if run.ID <= 0 || run.Created.IsZero() || run.Updated.IsZero() {
+		return ErrInvalidPollRun
+	}
 	_, err := db.ExecContext(ctx, `INSERT INTO runs(id,repo,workflow_id,workflow_name,event,head_branch,head_sha,status,
 	conclusion,run_attempt,actor,html_url,created_at,run_started_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 	ON CONFLICT(id) DO UPDATE SET repo=excluded.repo,workflow_id=excluded.workflow_id,workflow_name=excluded.workflow_name,
@@ -168,7 +176,7 @@ func upsertPollJob(ctx context.Context, tx *sql.Tx, repo string, run github.Run,
 		job.RunnerID = nil
 	}
 	if job.Created.IsZero() {
-		return errors.New("GitHub job is missing created_at")
+		return ErrInvalidPollJob
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO jobs(id,run_id,run_attempt,repo,workflow_name,name,head_branch,
 	head_sha,event,status,conclusion,created_at,started_at,completed_at,runner_id,runner_name,runner_group_name,labels_json,html_url)

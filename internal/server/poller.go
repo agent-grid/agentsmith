@@ -208,10 +208,11 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 			return
 		}
 		for _, run := range runs {
+			if repo.refreshed[run.ID] {
+				continue
+			}
 			if run.Status != "completed" {
-				if !repo.refreshed[run.ID] {
-					repo.active = append(repo.active, run)
-				}
+				repo.active = append(repo.active, run)
 			} else if !run.Created.Before(repo.liveFrom) &&
 				!maxTime(run.Created, run.Updated).Before(p.now.Add(-liveJobHorizon)) {
 				repo.recent = append(repo.recent, run)
@@ -501,7 +502,8 @@ func (p *pollCycle) record(repo, operation string, err error) bool {
 			}
 			return true
 		}
-	case errors.Is(err, github.ErrPagination), errors.Is(err, github.ErrDecode), errors.Is(err, github.ErrTransport):
+	case errors.Is(err, github.ErrPagination), errors.Is(err, github.ErrDecode), errors.Is(err, github.ErrTransport),
+		errors.Is(err, store.ErrInvalidPollRun), errors.Is(err, store.ErrInvalidPollJob):
 		category = err.Error()
 	}
 	p.status.LastError = fmt.Sprintf("%s: %s: %s", repo, operation, category)
