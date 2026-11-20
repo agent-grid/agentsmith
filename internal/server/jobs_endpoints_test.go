@@ -32,7 +32,7 @@ func TestJobsEndpointsPaginationAndNulls(t *testing.T) {
 	completed := started.Add(65 * time.Second)
 	id := int64(100)
 	run := github.Run{ID: 10, Name: "Checks", Branch: "main", Created: created, Updated: now, Status: "in_progress", Attempt: 1}
-	if _, err := s.Store.UpsertPollRun(ctx, "acme/web", run); err != nil {
+	if err := s.Store.UpsertPollRun(ctx, "acme/web", run); err != nil {
 		t.Fatal(err)
 	}
 	jobs := []github.Job{
@@ -105,10 +105,12 @@ func TestJobsDashboardContract(t *testing.T) {
 	for i, status := range []string{"in_progress", "queued", "waiting", "pending", "requested", "completed"} {
 		insert(30+i, "", status, now.Add(-time.Minute+time.Duration(i)*time.Second), nil)
 	}
+	insert(41, "build-1", "pending", now.Add(-8*24*time.Hour), nil)
+	insert(42, "build-1", "pending", now.Add(-31*24*time.Hour), nil)
 	request := jobEndpointRequests(t, s)
 	var overview api.Overview
 	decodeEndpoint(t, request("/api/ui/overview?window=1h"), &overview)
-	if len(overview.Recent) != 20 || len(overview.Running) != 4 || len(overview.Timeseries) != 60 {
+	if len(overview.Recent) != 20 || len(overview.Running) != 5 || len(overview.Timeseries) != 60 {
 		t.Fatalf("overview has %d recent jobs, %d active jobs and %d points", len(overview.Recent), len(overview.Running), len(overview.Timeseries))
 	}
 	for i, job := range overview.Recent {
@@ -117,7 +119,7 @@ func TestJobsDashboardContract(t *testing.T) {
 		}
 	}
 	for i, job := range overview.Running {
-		if job.ID != int64(33-i) {
+		if job.ID != int64(34-i) {
 			t.Fatalf("active job %d has id %d", i, job.ID)
 		}
 	}
@@ -138,6 +140,30 @@ func TestJobsDashboardContract(t *testing.T) {
 			t.Fatalf("partial filter %q matched jobs", query)
 		}
 	}
+	decodeEndpoint(t, request("/api/ui/jobs?repo=ACME/WEB&status=pending&machine=build-1"), &page)
+	if len(page.Items) != 1 || page.Items[0].ID != 41 {
+		t.Fatalf("default jobs window returned %+v", page)
+	}
+	decodeEndpoint(t, request("/api/ui/jobs?status=pending&machine=build-1&window=7d"), &page)
+	if len(page.Items) != 0 {
+		t.Fatal("7d jobs filter returned an older job")
+	}
+	if response := request("/api/ui/jobs?window=2d"); response.Code != http.StatusBadRequest {
+		t.Fatal("invalid jobs window accepted")
+	}
+	decodeEndpoint(t, request("/api/ui/overview?window=30d"), &overview)
+	if overview.Window != "7d" || len(overview.Timeseries) != 168 || len(overview.Running) != 5 {
+		t.Fatal("overview did not clamp the whole window")
+	}
+	var wide, narrow api.Capacity
+	decodeEndpoint(t, request("/api/ui/capacity?window=30d"), &wide)
+	decodeEndpoint(t, request("/api/ui/capacity?window=7d"), &narrow)
+	w, _ := json.Marshal(wide)
+	n, _ := json.Marshal(narrow)
+	if string(w) != string(n) {
+		t.Fatal("capacity did not clamp the whole window")
+	}
+
 	jobs, err := s.recentJobsForMachine(ctx, "build-1", 2)
 	if err != nil || len(jobs) != 2 || jobs[0].ID != 21 || jobs[1].ID != 20 {
 		t.Fatalf("machine recent jobs = %+v, error = %v", jobs, err)

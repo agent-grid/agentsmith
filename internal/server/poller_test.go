@@ -48,7 +48,7 @@ func TestPollerRetriesCompletedRerunAndThrottles(t *testing.T) {
 			t.Error("GitHub REST request headers are incomplete")
 		}
 		step := phase.Load()
-		w.Header().Set("X-RateLimit-Remaining", "42")
+		w.Header().Set("X-RateLimit-Remaining", "4200")
 		run := github.Run{ID: 11, Name: "Checks", Event: "pull_request", Branch: "topic", Created: start.Add(-time.Hour),
 			Updated: start.Add(-time.Minute), Status: "completed", Attempt: 1}
 		if step >= 1 {
@@ -157,8 +157,12 @@ func TestPollerRetriesCompletedRerunAndThrottles(t *testing.T) {
 	poll()
 	poll()
 	status, err := s.Store.JobGitHubStatus(ctx)
-	if err != nil || status.NextRetryAt != nil || !strings.Contains(status.LastError, "HTTP 403") {
+	if err != nil || status.NextRetryAt != nil || status.LastError != "" || status.LastSuccessAt == nil {
 		t.Fatalf("runner permission status = %+v, error = %v", status, err)
+	}
+	var runnersStatus runnerPollStatus
+	if _, err := s.Store.GetState(ctx, "github_runners_status/acme/web", &runnersStatus); err != nil || !strings.Contains(runnersStatus.Error, "HTTP 403") {
+		t.Fatalf("optional runner status = %+v, error = %v", runnersStatus, err)
 	}
 	phase.Store(4)
 	poll()

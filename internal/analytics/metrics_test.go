@@ -144,13 +144,14 @@ func TestCapacityUsesSharedMergesAndHeadroomBeyondTarget(t *testing.T) {
 			{Repo: "acme/api", Workflow: "Build", Seconds: 1200}},
 	}
 	got := Capacity(in)
-	if got.Window != "7d" || got.Fleet.MergesPerDayObserved != 1 || got.Fleet.RunnerMinutesAvailable != 2880 || len(got.Pools) != 2 ||
+	if got.Window != "7d" || got.Fleet.MergesPerDayObserved != 1 || len(got.Pools) != 2 ||
 		got.Pools[0].MergesPerDayObserved != 1 || got.WallWorkflow != "Checks" || len(got.QueueByLabels) != 1 || len(got.Hints) == 0 {
 		t.Fatalf("capacity = %+v", got)
 	}
+	nearMetric(t, &got.Fleet.RunnerMinutesAvailable, 20.0/(14*60))
 	nearMetric(t, got.Fleet.RunnerMinutesPerMerge, 180)
-	nearMetric(t, got.Fleet.HeadroomMergesPerDay, -.8)
-	nearMetric(t, got.Pools[0].LoadPct, 100)
+	nearMetric(t, got.Fleet.HeadroomMergesPerDay, .7*got.Fleet.RunnerMinutesAvailable/180-12)
+	nearMetric(t, got.Pools[0].LoadPct, 100*12*120/got.Pools[0].RunnerMinutesAvailable)
 	nearMetric(t, got.WallP95S, 699)
 	nearMetric(t, got.QueueByLabels[0].QueueP95S, 139.5)
 }
@@ -164,5 +165,39 @@ func nearMetric(t *testing.T, got *float64, want float64) {
 	}
 	if math.Abs(*got-want) > 1e-9 {
 		t.Fatalf("got %v, want %v", *got, want)
+	}
+}
+
+func TestBenchmarksDefaultUsesEligiblePairs(t *testing.T) {
+	var jobs []store.JobRecord
+	for i := range 12 {
+		job := api.Job{Repo: "acme/web", Workflow: "Busy but too small", Name: "test", MachineID: "build-1", RanOn: api.RanOnFleet, Conclusion: "failure"}
+		if i >= 9 {
+			job.Workflow = "Comparable"
+			job.Conclusion = "success"
+			job.DurationS = metric(25)
+		}
+		jobs = append(jobs, store.JobRecord{Job: job})
+	}
+	out := Benchmarks(jobs, "7d", "", "")
+	if out.Workflow != "Comparable" || len(out.Options) != 1 || len(out.Rows) != 1 {
+		t.Fatalf("default benchmark = %+v", out)
+	}
+	out = Benchmarks(jobs, "7d", "acme/web", "Busy but too small")
+	if len(out.Rows) != 0 || out.Workflow != "Busy but too small" {
+		t.Fatal("explicit comparison did not keep the requested pair")
+	}
+}
+
+func TestCapacityQueueHintDoesNotUseHostedJobs(t *testing.T) {
+	out := Capacity(CapacityInput{JobWindow: time.Hour, Jobs: []store.JobRecord{
+		{Job: api.Job{RanOn: api.RanOnHosted, QueueS: metric(900)}},
+		{Job: api.Job{RanOn: api.RanOnFleet, QueueS: metric(10)}},
+	}})
+	if len(out.Hints) != 0 {
+		t.Fatalf("hosted queue generated hints: %+v", out.Hints)
+	}
+	if len(out.QueueByLabels) != 1 || out.QueueByLabels[0].Jobs != 2 {
+		t.Fatalf("queue breakdown = %+v", out.QueueByLabels)
 	}
 }

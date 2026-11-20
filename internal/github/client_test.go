@@ -47,9 +47,17 @@ func TestRunsSplitsFullTenthPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runs, err := client.Runs(t.Context(), "acme/web", start, end)
-	if err != nil || len(runs) != 2 || runs[0].ID == runs[1].ID || splits.Load() != 2 {
-		t.Fatalf("split result count %d, splits %d, error %v", len(runs), splits.Load(), err)
+	listing := NewRunListing(start, end)
+	var count int
+	for len(listing.Slices) > 0 {
+		runs, err := client.RunPage(t.Context(), "acme/web", &listing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		count += len(runs)
+	}
+	if count != 1002 || splits.Load() != 2 || listing.Truncated {
+		t.Fatalf("persisted %d runs across %d splits, truncation %v", count, splits.Load(), listing.Truncated)
 	}
 	if client.Remaining == nil || *client.Remaining != 7 {
 		t.Fatal("missing remaining budget")
@@ -64,6 +72,8 @@ func TestRetryAt(t *testing.T) {
 		err   HTTPError
 		delay time.Duration
 	}{
+		{"headerless 429", HTTPError{Status: 429}, time.Minute},
+		{"body rate limit", HTTPError{Status: 403, RateLimitedBody: true, Remaining: &remaining}, time.Minute},
 		{"permission", HTTPError{Status: 403, Remaining: &remaining, Reset: now.Add(time.Hour)}, 0},
 		{"primary", HTTPError{Status: 403, Remaining: &zero, Reset: now.Add(time.Hour)}, time.Hour},
 		{"retry seconds", HTTPError{Status: 429, RetryAfter: "75"}, 75 * time.Second},
@@ -76,5 +86,56 @@ func TestRetryAt(t *testing.T) {
 				t.Fatalf("retry %v, throttled %v", retry, ok)
 			}
 		})
+	}
+}
+
+func TestFullLeafAndIncompletePagination(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var response any
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/jobs"):
+			response = map[string]any{"total_count": 2, "jobs": []Job{{ID: 1}}}
+		case strings.HasSuffix(r.URL.Path, "/runners"):
+			response = map[string]any{"total_count": 2, "runners": []Runner{{ID: 1}, {ID: 1}}}
+		default:
+			response = map[string]any{"total_count": 1200, "workflow_runs": make([]Run, 100)}
+		}
+		if err := json.NewEncoder(w).Encode(response); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer fake.Close()
+	client, err := New(fake.URL, "asa_TESTTOKEN", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listing := NewRunListing(start, start.Add(5*time.Minute))
+	page, err := client.RunPage(t.Context(), "acme/web", &listing)
+	if err != nil || len(page) != 100 || len(listing.Slices) != 0 || !listing.Truncated {
+		t.Fatalf("full leaf stored %d rows, listing %+v, error %v", len(page), listing, err)
+	}
+	if _, err := client.Jobs(t.Context(), "acme/web", 1); err != ErrPagination {
+		t.Fatalf("missing jobs page got %v", err)
+	}
+	if _, err := client.Runners(t.Context(), "acme/web"); err != ErrPagination {
+		t.Fatalf("duplicate runners got %v", err)
+	}
+}
+
+func TestRateLimitBodyReadIsBounded(t *testing.T) {
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(strings.Repeat("x", 4096) + " rate limit"))
+	}))
+	defer fake.Close()
+	client, err := New(fake.URL, "asa_TESTTOKEN", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Repo(t.Context(), "acme/web")
+	failure, ok := err.(*HTTPError)
+	if !ok || failure.RateLimitedBody {
+		t.Fatal("body beyond the first 4 KiB changed classification")
 	}
 }

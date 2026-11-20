@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -17,14 +18,28 @@ type Client struct {
 	token, version string
 	http           *http.Client
 	// Polling calls are sequential. Remaining reflects the latest response.
-	Remaining *int
+	Remaining     *int
+	BeforeRequest func(context.Context) error
+	AfterResponse func(context.Context, Rate, *HTTPError) error
 }
 
+type Rate struct {
+	Remaining *int
+	Reset     time.Time
+}
+
+var (
+	ErrTransport  = errors.New("GitHub transport error")
+	ErrDecode     = errors.New("invalid GitHub response")
+	ErrPagination = errors.New("incomplete GitHub pagination")
+)
+
 type HTTPError struct {
-	Status     int
-	RetryAfter string
-	Reset      time.Time
-	Remaining  *int
+	Status          int
+	RateLimitedBody bool
+	RetryAfter      string
+	Reset           time.Time
+	Remaining       *int
 }
 
 func (e *HTTPError) Error() string { return fmt.Sprintf("GitHub returned HTTP %d", e.Status) }
@@ -34,7 +49,7 @@ func (e *HTTPError) RetryAt(now time.Time) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	exhausted := e.Remaining != nil && *e.Remaining == 0
-	if e.RetryAfter == "" && !exhausted {
+	if e.Status != 429 && e.RetryAfter == "" && !exhausted && !e.RateLimitedBody {
 		return time.Time{}, false
 	}
 	var retry time.Time
@@ -139,39 +154,6 @@ func (c *Client) Registration(ctx context.Context, repo string) (out Registratio
 	return
 }
 
-func (c *Client) Runs(ctx context.Context, repo string, from, to time.Time) ([]Run, error) {
-	u := c.endpoint(repo, "/actions/runs")
-	if u == nil {
-		return nil, errors.New("invalid GitHub repository")
-	}
-	u.RawQuery = url.Values{"per_page": {"100"}, "created": {from.UTC().Format(time.RFC3339) + ".." + to.UTC().Format(time.RFC3339)}}.Encode()
-	var runs []Run
-	for page := 1; u != nil && page <= 10; page++ {
-		var body struct {
-			Runs []Run `json:"workflow_runs"`
-		}
-		next, err := c.request(ctx, "GET", u, &body)
-		if err != nil {
-			return nil, err
-		}
-		if page == 10 && (len(body.Runs) >= 100 || next != nil) {
-			if to.Sub(from) <= 5*time.Minute {
-				return nil, errors.New("GitHub run listing exceeded 1,000 results in a five-minute window")
-			}
-			middle := from.Add(to.Sub(from) / 2).Truncate(time.Second)
-			newer, err := c.Runs(ctx, repo, middle.Add(time.Second), to)
-			if err != nil {
-				return nil, err
-			}
-			older, err := c.Runs(ctx, repo, from, middle)
-			return append(newer, older...), err
-		}
-		runs = append(runs, body.Runs...)
-		u = next
-	}
-	return runs, nil
-}
-
 func (c *Client) Jobs(ctx context.Context, repo string, id int64) ([]Job, error) {
 	u := c.endpoint(repo, fmt.Sprintf("/actions/runs/%d/jobs", id))
 	if u == nil {
@@ -180,9 +162,10 @@ func (c *Client) Jobs(ctx context.Context, repo string, id int64) ([]Job, error)
 	u.RawQuery = "filter=all&per_page=100"
 	return pages(ctx, c, u, func(body struct {
 		Items []Job `json:"jobs"`
-	}) []Job {
-		return body.Items
-	})
+		Total *int  `json:"total_count"`
+	}) ([]Job, *int) {
+		return body.Items, body.Total
+	}, func(job Job) int64 { return job.ID })
 }
 
 func (c *Client) Runners(ctx context.Context, repo string) ([]Runner, error) {
@@ -193,16 +176,19 @@ func (c *Client) Runners(ctx context.Context, repo string) ([]Runner, error) {
 	u.RawQuery = "per_page=100"
 	return pages(ctx, c, u, func(body struct {
 		Items []Runner `json:"runners"`
-	}) []Runner {
-		return body.Items
-	})
+		Total *int     `json:"total_count"`
+	}) ([]Runner, *int) {
+		return body.Items, body.Total
+	}, func(runner Runner) int64 { return runner.ID })
 }
 
-func pages[T, B any](ctx context.Context, c *Client, u *url.URL, items func(B) []T) ([]T, error) {
+func pages[T, B any](ctx context.Context, c *Client, u *url.URL, items func(B) ([]T, *int), id func(T) int64) ([]T, error) {
 	var out []T
+	var expected *int
+	ids := make(map[int64]bool)
 	for seen := map[string]bool{}; u != nil; {
 		if seen[u.String()] {
-			return nil, errors.New("GitHub pagination loop")
+			return nil, ErrPagination
 		}
 		seen[u.String()] = true
 		var body B
@@ -210,8 +196,25 @@ func pages[T, B any](ctx context.Context, c *Client, u *url.URL, items func(B) [
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, items(body)...)
+		page, total := items(body)
+		if total != nil {
+			if expected != nil && *expected != *total {
+				return nil, ErrPagination
+			}
+			expected = total
+		}
+		for _, item := range page {
+			if key := id(item); key <= 0 || ids[key] {
+				return nil, ErrPagination
+			} else {
+				ids[key] = true
+			}
+		}
+		out = append(out, page...)
 		u = next
+	}
+	if expected != nil && len(out) != *expected {
+		return nil, ErrPagination
 	}
 	return out, nil
 }
@@ -232,8 +235,8 @@ func validSegment(s string) bool {
 }
 
 func (c *Client) request(ctx context.Context, method string, u *url.URL, dst any) (*url.URL, error) {
-	if u == nil {
-		return nil, errors.New("invalid GitHub repository")
+	if u == nil || u.User != nil || u.Scheme != c.base.Scheme || u.Host != c.base.Host {
+		return nil, ErrPagination
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
 	if err != nil {
@@ -243,24 +246,42 @@ func (c *Client) request(ctx context.Context, method string, u *url.URL, dst any
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	req.Header.Set("User-Agent", "agentsmith/"+c.version)
+	if c.BeforeRequest != nil {
+		if err := c.BeforeRequest(ctx); err != nil {
+			return nil, err
+		}
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, errors.New("GitHub request failed")
+		return nil, ErrTransport
 	}
 	defer resp.Body.Close()
-	c.Remaining = nil
+	var rate Rate
 	if n, err := strconv.Atoi(resp.Header.Get("X-RateLimit-Remaining")); err == nil && n >= 0 {
-		c.Remaining = &n
+		rate.Remaining = &n
 	}
+	if n, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+		rate.Reset = time.Unix(n, 0).UTC()
+	}
+	c.Remaining = rate.Remaining
+	var failure *HTTPError
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		failure := &HTTPError{Status: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After"), Remaining: c.Remaining}
-		if n, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
-			failure.Reset = time.Unix(n, 0).UTC()
+		failure = &HTTPError{Status: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After"), Remaining: rate.Remaining, Reset: rate.Reset}
+		if failure.Status == 403 && failure.RetryAfter == "" && (rate.Remaining == nil || *rate.Remaining != 0) {
+			prefix, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			failure.RateLimitedBody = strings.Contains(strings.ToLower(string(prefix)), "rate limit")
 		}
+	}
+	if c.AfterResponse != nil {
+		if err := c.AfterResponse(ctx, rate, failure); err != nil {
+			return nil, err
+		}
+	}
+	if failure != nil {
 		return nil, failure
 	}
 	if err := json.NewDecoder(resp.Body).Decode(dst); err != nil {
-		return nil, errors.New("could not decode GitHub response")
+		return nil, ErrDecode
 	}
 	for _, header := range resp.Header.Values("Link") {
 		for _, link := range strings.Split(header, ",") {
@@ -270,7 +291,7 @@ func (c *Client) request(ctx context.Context, method string, u *url.URL, dst any
 			}
 			next, err := u.Parse(target[1:])
 			if err != nil || next.User != nil || next.Scheme != c.base.Scheme || next.Host != c.base.Host {
-				return nil, errors.New("invalid GitHub pagination link")
+				return nil, ErrPagination
 			}
 			return next, nil
 		}

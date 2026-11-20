@@ -141,10 +141,6 @@ func Benchmarks(jobs []store.JobRecord, window, repo, workflow string) api.Bench
 	out := api.Benchmarks{Window: window, Repo: repo, Workflow: workflow, Options: []api.BenchOption{}, Machines: []api.MachineRef{}, Rows: []api.BenchmarkRow{}}
 	best := 0
 	for key, d := range data {
-		if (repo == "" || repo == key.repo) && (workflow == "" || workflow == key.workflow) &&
-			(d.count > best || (d.count == best && (key.repo < out.Repo || (key.repo == out.Repo && key.workflow < out.Workflow)))) {
-			best, out.Repo, out.Workflow = d.count, key.repo, key.workflow
-		}
 		enough := false
 		for _, row := range d.jobs {
 			for _, c := range row {
@@ -152,6 +148,10 @@ func Benchmarks(jobs []store.JobRecord, window, repo, workflow string) api.Bench
 			}
 		}
 		if enough {
+			if (repo == "" || repo == key.repo) && (workflow == "" || workflow == key.workflow) &&
+				(d.count > best || (d.count == best && (key.repo < out.Repo || (key.repo == out.Repo && key.workflow < out.Workflow)))) {
+				best, out.Repo, out.Workflow = d.count, key.repo, key.workflow
+			}
 			out.Options = append(out.Options, api.BenchOption{Repo: key.repo, Workflow: key.workflow, Jobs: d.count})
 		}
 	}

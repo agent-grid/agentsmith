@@ -27,10 +27,14 @@ func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) 
 	query := `SELECT j.id,j.run_id,j.run_attempt,j.repo,j.workflow_name,j.name,j.head_branch,j.event,j.head_sha,j.status,
 		j.conclusion,j.created_at,j.started_at,j.completed_at,j.runner_id,j.runner_name,j.runner_group_name,
 		j.ran_on,COALESCE(j.machine_id,''),COALESCE(m.display_name,''),COALESCE(m.os,''),j.labels_json,j.html_url
-		FROM jobs j LEFT JOIN machines m ON j.machine_id=m.id WHERE j.conclusion<>'skipped'`
+		FROM jobs j`
+	if !q.From.IsZero() && (q.Machine != "" || q.Status != "" || q.ActiveOnly || q.CompletedNewestFirst) {
+		query += " INDEXED BY jobs_by_created"
+	}
+	query += " LEFT JOIN machines m ON j.machine_id=m.id WHERE j.conclusion<>'skipped'"
 	var args []any
 	for _, filter := range []struct{ column, value string }{
-		{"repo", q.Repo}, {"workflow_name", q.Workflow}, {"name", q.Name}, {"machine_id", q.Machine},
+		{"repo", strings.ToLower(q.Repo)}, {"workflow_name", q.Workflow}, {"name", q.Name}, {"machine_id", q.Machine},
 		{"ran_on", q.RanOn}, {"status", q.Status}, {"conclusion", q.Conclusion}, {"head_branch", q.Branch},
 	} {
 		if filter.value != "" {
@@ -51,7 +55,7 @@ func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) 
 		args = append(args, q.CursorTime.Unix(), q.CursorID)
 	}
 	if q.ActiveOnly {
-		query += " AND j.status IN ('in_progress','queued','waiting','pending')"
+		query += " AND j.status IN ('in_progress','queued','waiting','pending','requested')"
 	}
 	if q.CompletedNewestFirst {
 		query += " AND j.status='completed' AND j.completed_at IS NOT NULL ORDER BY j.completed_at DESC,j.id DESC"
@@ -175,6 +179,7 @@ func (s *Store) JobMachines(ctx context.Context) ([]api.MachineRef, error) {
 }
 
 func (s *Store) JobMergeCount(ctx context.Context, repos []string, from, to time.Time) (int, error) {
+	repos = CanonicalJobRepos(repos)
 	if len(repos) == 0 {
 		return 0, nil
 	}
@@ -185,7 +190,7 @@ func (s *Store) JobMergeCount(ctx context.Context, repos []string, from, to time
 	}
 	var count int
 	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM (
-	SELECT DISTINCT runs.repo,runs.head_sha FROM runs JOIN repos ON repos.full_name=runs.repo
+	SELECT DISTINCT runs.repo,runs.head_sha,date(runs.created_at,'unixepoch') FROM runs JOIN repos ON repos.full_name=runs.repo
 	WHERE runs.event='push' AND runs.head_branch=repos.default_branch AND repos.default_branch<>'' AND runs.head_sha<>''
 	AND runs.created_at BETWEEN ? AND ? AND runs.repo IN (`+placeholders+`))`, args...).Scan(&count)
 	return count, err
@@ -224,9 +229,9 @@ func (s *Store) JobWorkflowAttempts(ctx context.Context, from, to time.Time) ([]
 }
 
 func (s *Store) JobStarts(ctx context.Context, from, to time.Time, bucket time.Duration) (map[int]int, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT (started_at-?)/?, COUNT(*) FROM jobs
-	WHERE started_at BETWEEN ? AND ? AND conclusion<>'skipped' GROUP BY 1`,
-		from.Unix(), int64(bucket/time.Second), from.Unix(), to.Unix())
+	rows, err := s.DB.QueryContext(ctx, `SELECT (started_at-?)/?, COUNT(*) FROM jobs INDEXED BY jobs_by_created
+	WHERE created_at BETWEEN ? AND ? AND started_at BETWEEN ? AND ? AND conclusion<>'skipped' GROUP BY 1`,
+		from.Unix(), int64(bucket/time.Second), from.Unix(), to.Unix(), from.Unix(), to.Unix())
 	if err != nil {
 		return nil, err
 	}

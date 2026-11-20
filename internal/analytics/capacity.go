@@ -49,7 +49,9 @@ func Capacity(in CapacityInput) api.Capacity {
 		if job.Conclusion == "skipped" {
 			continue
 		}
-		queues.Add(job.Job)
+		if job.RanOn == api.RanOnFleet {
+			queues.Add(job.Job)
+		}
 		if job.DurationS == nil {
 			continue
 		}
@@ -95,27 +97,17 @@ func Capacity(in CapacityInput) api.Capacity {
 func capacityPool(name string, n int, minutes, days, observed, target float64, samples []WeightedSample) api.CapacityPool {
 	p := api.CapacityPool{Name: name, Machines: n, MergesPerDayObserved: observed, RunnerMinutesPerDay: minutes / days,
 		UtilizationPct: Totals(samples).Utilization()}
-	type totals struct{ seconds, online float64 }
-	machines := make(map[string]totals)
+	p.RunnersOnlineAvg = Totals(samples).Online / (days * 86400)
 	hours := make(map[time.Time]SampleTotals)
 	for _, sample := range samples {
 		if sample.Online == nil || sample.Busy == nil {
 			continue
 		}
-		m := machines[sample.MachineID]
-		m.seconds += sample.RunnerSeconds
-		m.online += float64(*sample.Online) * sample.RunnerSeconds
-		machines[sample.MachineID] = m
 		hour := sample.T.Truncate(time.Hour)
 		h := hours[hour]
 		h.Online += float64(*sample.Online) * sample.RunnerSeconds
 		h.Busy += float64(*sample.Busy) * sample.RunnerSeconds
 		hours[hour] = h
-	}
-	for _, m := range machines {
-		if m.seconds > 0 {
-			p.RunnersOnlineAvg += m.online / m.seconds
-		}
 	}
 	for _, h := range hours {
 		v := h.Utilization()

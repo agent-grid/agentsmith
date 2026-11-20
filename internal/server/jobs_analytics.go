@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/analytics"
@@ -26,7 +27,7 @@ func (s *Server) repos(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, api.List[api.RepoRollup]{Items: analytics.Repos(jobs, settings.WatchedRepos)})
+	writeJSON(w, http.StatusOK, api.List[api.RepoRollup]{Items: analytics.Repos(jobs, store.CanonicalJobRepos(settings.WatchedRepos))})
 }
 
 func (s *Server) benchmarks(w http.ResponseWriter, r *http.Request) {
@@ -41,27 +42,23 @@ func (s *Server) benchmarks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	params := r.URL.Query()
-	writeJSON(w, http.StatusOK, analytics.Benchmarks(jobs, window, params.Get("repo"), params.Get("workflow")))
+	writeJSON(w, http.StatusOK, analytics.Benchmarks(jobs, window, strings.ToLower(params.Get("repo")), params.Get("workflow")))
 }
 
 func (s *Server) capacity(w http.ResponseWriter, r *http.Request) {
-	window, d, ok := parseWindow(w, r, "7d")
+	window, d, ok := jobDashboardWindow(w, r, "7d")
 	if !ok {
 		return
 	}
 	ctx := r.Context()
 	now := s.Now().UTC()
 	from := now.Add(-d)
-	sampleWindow := d
-	if d > 7*24*time.Hour {
-		window, sampleWindow = "7d", 7*24*time.Hour
-	}
 	jobs, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now})
 	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}
-	samples, err := s.Store.JobSamples(ctx, now.Add(-sampleWindow), now)
+	samples, err := s.Store.JobSamples(ctx, from, now)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -88,4 +85,12 @@ func (s *Server) capacity(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, analytics.Capacity(analytics.CapacityInput{Window: window, JobWindow: d, Jobs: jobs,
 		Samples: samples, Machines: machines, Attempts: attempts, Merges: merges, Target: settings.MergesPerDayTarget}))
+}
+
+func jobDashboardWindow(w http.ResponseWriter, r *http.Request, def string) (string, time.Duration, bool) {
+	name, d, ok := parseWindow(w, r, def)
+	if d > windows["7d"] {
+		return "7d", windows["7d"], ok
+	}
+	return name, d, ok
 }

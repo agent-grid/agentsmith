@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -12,19 +14,21 @@ import (
 )
 
 type jobsState struct {
-	wake       chan struct{}
-	githubBase string
-	cycles     int
+	wake         chan struct{}
+	githubBase   string
+	cycles       int
+	budgetMu     sync.Mutex
+	requestLimit int
 }
 
 func (s *Server) initJobs() error {
-	s.jobs = &jobsState{wake: make(chan struct{}, 1)}
+	s.jobs = &jobsState{wake: make(chan struct{}, 1), requestLimit: hourlyGitHubRequests}
 	s.mux.HandleFunc("GET /api/ui/jobs", s.requireSession(s.listJobs))
 	s.mux.HandleFunc("GET /api/ui/overview", s.requireSession(s.overview))
 	s.mux.HandleFunc("GET /api/ui/repos", s.requireSession(s.repos))
 	s.mux.HandleFunc("GET /api/ui/benchmarks", s.requireSession(s.benchmarks))
 	s.mux.HandleFunc("GET /api/ui/capacity", s.requireSession(s.capacity))
-	return nil
+	return s.Store.NormalizeJobRepos(context.Background())
 }
 
 func (s *Server) startJobs(ctx context.Context) {
@@ -60,7 +64,8 @@ func (s *Server) mintRegistrationToken(ctx context.Context, repo string) (string
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	reg, err := client.Registration(ctx, repo)
+	s.configureGitHubBudget(client, budgetKey(token), nil)
+	reg, err := client.Registration(ctx, strings.ToLower(repo))
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("mint runner registration token: %w", err)
 	}
@@ -68,7 +73,7 @@ func (s *Server) mintRegistrationToken(ctx context.Context, repo string) (string
 }
 
 func (s *Server) onRunnersChanged(ctx context.Context, machineID string) {
-	if err := s.Store.RetryAttribution(ctx, s.Now()); err != nil && ctx.Err() == nil {
+	if err := s.Store.RetryAttribution(ctx, machineID, s.Now()); err != nil && ctx.Err() == nil {
 		s.Log.Warn("could not retry job attribution")
 	}
 }

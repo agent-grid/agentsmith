@@ -14,8 +14,13 @@ import (
 )
 
 func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
+	_, d, ok := parseWindow(w, r, "30d")
+	if !ok {
+		return
+	}
 	params := r.URL.Query()
 	q := store.JobQuery{
+		From: s.Now().UTC().Add(-d),
 		Repo: params.Get("repo"), Workflow: params.Get("workflow"), Name: params.Get("name"),
 		Machine: params.Get("machine"), RanOn: params.Get("ran_on"), Status: params.Get("status"),
 		Conclusion: params.Get("conclusion"), Branch: params.Get("branch"),
@@ -60,15 +65,14 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
-	window, d, ok := parseWindow(w, r, "24h")
+	window, d, ok := jobDashboardWindow(w, r, "24h")
 	if !ok {
 		return
 	}
 	ctx := r.Context()
 	now := s.Now().UTC()
 	from := now.Add(-d)
-	sampleWindow := min(d, 7*24*time.Hour)
-	samples, err := s.Store.JobSamples(ctx, now.Add(-sampleWindow), now)
+	samples, err := s.Store.JobSamples(ctx, from, now)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -78,12 +82,12 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	recent, err := s.Store.QueryJobs(ctx, store.JobQuery{CompletedNewestFirst: true, Limit: 20})
+	recent, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now, CompletedNewestFirst: true, Limit: 20})
 	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}
-	running, err := s.Store.QueryJobs(ctx, store.JobQuery{ActiveOnly: true})
+	running, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now, ActiveOnly: true, Limit: 200})
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -94,7 +98,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	machinesSeen, err := s.Store.JobSampleMachineCount(ctx, now.Add(-sampleWindow), now)
+	machinesSeen, err := s.Store.JobSampleMachineCount(ctx, from, now)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -109,7 +113,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	status.Configured, status.WatchedRepos = settings.GitHubTokenSet, len(settings.WatchedRepos)
+	status.Configured, status.WatchedRepos = settings.GitHubTokenSet, len(store.CanonicalJobRepos(settings.WatchedRepos))
 	machines, runners, err := s.Store.JobFleetCounts(ctx, now)
 	if err != nil {
 		s.internalError(w, r, err)
@@ -120,7 +124,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	weights := analytics.Weights(samples)
 	totals := analytics.Totals(weights)
 	totals.Machines = machinesSeen
-	out.UtilizationPct, out.CoveragePct = totals.Utilization(), totals.Coverage(sampleWindow)
+	out.UtilizationPct, out.CoveragePct = totals.Utilization(), totals.Coverage(d)
 	var fleet analytics.Population
 	for _, job := range records {
 		switch job.RanOn {
@@ -191,7 +195,7 @@ func (s *Server) recentJobsForMachine(ctx context.Context, machineID string, lim
 	if machineID == "" || limit <= 0 {
 		return []api.Job{}, nil
 	}
-	records, err := s.Store.QueryJobs(ctx, store.JobQuery{Machine: machineID, Limit: limit})
+	records, err := s.Store.QueryJobs(ctx, store.JobQuery{Machine: machineID, From: s.Now().UTC().Add(-windows["30d"]), Limit: limit})
 	if err != nil {
 		return nil, err
 	}

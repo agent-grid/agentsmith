@@ -63,7 +63,7 @@ func TestJobAttribution(t *testing.T) {
 		{"new", "", "", "other", 0},
 	}
 	run := github.Run{ID: 555, Attempt: 1, Created: now, Updated: now, Status: "completed"}
-	if _, err := st.UpsertPollRun(ctx, "acme/web", run); err != nil {
+	if err := st.UpsertPollRun(ctx, "acme/web", run); err != nil {
 		t.Fatal(err)
 	}
 	var jobs []github.Job
@@ -92,8 +92,36 @@ func TestJobAttribution(t *testing.T) {
 		verify(i, tc.machine, tc.ranOn)
 	}
 	runner("build-2", "d", "new", "acme/web", nil)
-	if err := st.RetryAttribution(ctx, now); err != nil {
+	if err := st.RetryAttribution(ctx, "build-2", now); err != nil {
 		t.Fatal(err)
 	}
 	verify(len(cases)-1, "build-2", "fleet")
+}
+
+func TestHeartbeatAttributionLeavesUnchangedHostedJobsAlone(t *testing.T) {
+	ctx := t.Context()
+	st, err := Open(Memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	now := time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := st.DB.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("INSERT INTO machines(id,display_name,created_at,last_seen_at) VALUES ('build-1','Build',?,?)", now.Unix(), now.Unix())
+	// Include a matching name with an incompatible scope, to cover both the
+	// narrowed target set and the final no-op check.
+	exec(`INSERT INTO runners(machine_id,root_hash,name,scope,first_seen_at,last_seen_at)
+		VALUES ('build-1','a','hosted-1','acme/api',?,?)`, now.Unix(), now.Unix())
+	exec(`WITH RECURSIVE seq(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM seq WHERE id<4000)
+		INSERT INTO jobs(id,run_id,repo,name,status,created_at,runner_name,runner_group_name,ran_on)
+		SELECT id,1,'acme/web','test','completed',?,'hosted-1','GitHub Actions','hosted' FROM seq`, now.Unix())
+	exec(`CREATE TRIGGER fail_job_update BEFORE UPDATE ON jobs BEGIN SELECT RAISE(ABORT,'unexpected job update'); END`)
+	if err := st.RetryAttribution(ctx, "build-1", now); err != nil {
+		t.Fatal(err)
+	}
 }
