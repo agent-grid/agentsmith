@@ -40,9 +40,12 @@ archives:
       - README.md
 
 checksum:
-  # "<sha256>  <file>" lines, the format install.sh verifies against.
+  # "<sha256>  <file>" lines, the format install.sh verifies against. Covers
+  # every artifact, plus install.sh, which is attached as a release extra.
   name_template: checksums.txt
   algorithm: sha256
+  extra_files:
+    - glob: ./scripts/install.sh
 
 nfpms:
   - id: packages
@@ -77,15 +80,9 @@ homebrew_casks:
     repository:
       owner: agent-grid
       name: homebrew-tap
-    # Off until the repositories are public. See packaging/README.md.
+    # Off until the repositories are public and the cask has been checked
+    # with Homebrew. See packaging/README.md.
     skip_upload: true
-    hooks:
-      post:
-        # The binaries are not notarized; clear the quarantine flag Homebrew sets.
-        install_steps: |
-          if OS.mac?
-            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/agentsmith"]
-          end
 
 release:
   prerelease: auto

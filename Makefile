@@ -3,7 +3,7 @@
 #   make build   bin/agentsmith for this machine
 #   make test    go test -race ./...
 #   make lint    gofmt check + go vet
-#   make dist    four static binaries, checksums.txt and install.sh in dist/
+#   make dist    four standalone binaries (no cgo), checksums.txt and install.sh in dist/
 #
 # VERSION defaults to `git describe`; override with `make dist VERSION=v1.2.3`.
 
