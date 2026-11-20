@@ -24,7 +24,7 @@ Non-goals for v0: executing jobs ourselves (GitHub's runner does that), autoscal
 
 ## 2. Core flows
 
-1. **Dashboard (2 min).** Install the binary, `agentsmith server init --tailscale` (or `--listen`/`--public-url`), `sudo agentsmith service install server --user <service-user>`. Init prints the URL and the admin password once.
+1. **Dashboard (2 min).** Install the binary, `agentsmith server init --tailscale` (or `--listen`/`--public-url`), copy the release files (four binaries, `checksums.txt`, `install.sh`) into `<data-dir>/dist` so the server can hand them to new machines, then `sudo agentsmith service install server --user <service-user> --data-dir <data-dir>`. Init prints the URL and the admin password once.
 2. **Connect GitHub.** Paste a token into Settings (write-only) or pipe it to `agentsmith server github set-token`. Add repos to watch as `owner/repo`.
 3. **Add a machine (one command).** Settings → Add machine shows:
    `curl -fsSL <public-url>/install.sh | AGENTSMITH_JOIN_TOKEN=asj_… sh -s -- --join <public-url>`
