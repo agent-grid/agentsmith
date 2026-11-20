@@ -1,0 +1,40 @@
+name: Self-hosted canary
+
+# Proves that a newly joined machine takes a job: dispatch it from the Actions
+# tab with the unique label of the machine's runner. It stays in the repo as
+# the acceptance test for adding machines. Only collaborators with write access
+# can dispatch it. No checkout, no secrets, no third-party actions, no token
+# permissions. The input is used only in runs-on, never in a shell line.
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner_label:
+        description: Label of the runner to test (use the new runner's unique label)
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  canary:
+    runs-on: ${{ inputs.runner_label }}
+    timeout-minutes: 5
+    steps:
+      - name: Machine
+        shell: sh
+        run: |
+          uname -a
+          if command -v nproc >/dev/null 2>&1; then
+            echo "cpus: $(nproc)"
+          else
+            echo "cpus: $(sysctl -n hw.ncpu)"
+          fi
+          if [ -r /proc/meminfo ]; then
+            awk '/^MemTotal:/ { printf "memory: %d MiB\n", $2 / 1024 }' /proc/meminfo
+          else
+            echo "memory: $(( $(sysctl -n hw.memsize) / 1048576 )) MiB"
+          fi
+      - name: Canary
+        shell: sh
+        run: echo "canary ok on $RUNNER_NAME"
