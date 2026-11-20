@@ -151,8 +151,14 @@ func TestJobsDashboardContract(t *testing.T) {
 	if response := request("/api/ui/jobs?window=2d"); response.Code != http.StatusBadRequest {
 		t.Fatal("invalid jobs window accepted")
 	}
+	insert(43, "", "in_progress", now.Add(-2*time.Hour), nil)
+	insert(44, "", "queued", now.Add(-73*time.Hour), nil)
+	decodeEndpoint(t, request("/api/ui/overview?window=1h"), &overview)
+	if len(overview.Running) != 6 || overview.Running[5].ID != 43 {
+		t.Fatal("active jobs did not use the independent 72-hour window")
+	}
 	decodeEndpoint(t, request("/api/ui/overview?window=30d"), &overview)
-	if overview.Window != "7d" || len(overview.Timeseries) != 168 || len(overview.Running) != 5 {
+	if overview.Window != "7d" || len(overview.Timeseries) != 168 || len(overview.Running) != 6 {
 		t.Fatal("overview did not clamp the whole window")
 	}
 	var wide, narrow api.Capacity
@@ -178,6 +184,21 @@ func TestJobsDashboardContract(t *testing.T) {
 	if len(repos.Items) != 2 || repos.Items[0].Repo != "acme/api" || repos.Items[0].Stats != (api.RollupStats{}) ||
 		repos.Items[0].Workflows == nil || len(repos.Items[0].Workflows) != 0 {
 		t.Fatalf("watched repo without jobs = %+v", repos.Items)
+	}
+}
+
+func TestOverviewActiveJobsAreCapped(t *testing.T) {
+	s := jobTestServer(t, true)
+	created := s.Now().Add(-2 * time.Hour).Unix()
+	if _, err := s.Store.DB.ExecContext(t.Context(), `WITH RECURSIVE seq(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM seq WHERE id<205)
+		INSERT INTO jobs(id,run_id,repo,name,status,created_at)
+		SELECT id,1,'acme/web','test','queued',? FROM seq`, created); err != nil {
+		t.Fatal(err)
+	}
+	var overview api.Overview
+	decodeEndpoint(t, jobEndpointRequests(t, s)("/api/ui/overview?window=1h"), &overview)
+	if len(overview.Running) != 200 || overview.Running[0].ID != 205 || overview.Running[199].ID != 6 {
+		t.Fatal("active jobs cap did not retain the newest 200 jobs")
 	}
 }
 

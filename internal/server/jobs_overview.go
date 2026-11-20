@@ -87,7 +87,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	running, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now, ActiveOnly: true, Limit: 200})
+	running, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-72 * time.Hour), To: now, ActiveOnly: true, Limit: 200})
 	if err != nil {
 		s.internalError(w, r, err)
 		return
