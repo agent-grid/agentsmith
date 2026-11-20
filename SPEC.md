@@ -143,6 +143,8 @@ The Go types in `internal/api/types.go` are the contract. Every endpoint below r
 | Method | Path | Auth | Request → Response |
 |---|---|---|---|
 | POST | `/api/agent/v1/enroll` | join token in body | `EnrollRequest` → `EnrollResponse` |
+
+Enroll answers 502 `bad_gateway` with a fixed message when a runner spec is attached and GitHub refuses to mint the registration token; the join token is not consumed, so the agent can retry.
 | POST | `/api/agent/v1/heartbeat` | `Authorization: Bearer asa_…` | `Heartbeat` → `HeartbeatResponse` |
 
 `Heartbeat.runners` is a full snapshot when `runners_ok` is true; the server replaces that machine's runner set. When false (discovery failed) the server keeps what it had.
@@ -169,7 +171,7 @@ The Go types in `internal/api/types.go` are the contract. Every endpoint below r
 
 ### 5.3 Unauthenticated
 
-`GET /healthz` → `ok`. `GET /install.sh` → the installer with `AGENTSMITH_BASE_URL` preset to `<public_url>/dl`. `GET /dl/{name}` → a file from `<data-dir>/dist/` whose name matches `agentsmith-(darwin|linux)-(amd64|arm64)` or `checksums.txt`. Everything else that is not `/api/` serves the embedded UI (the login page needs no session; it holds no data).
+`GET /healthz` → `ok`. `GET /install.sh` → the installer with `AGENTSMITH_BASE_URL` preset to `<public_url>/dl`. `GET /dl/{name}` → a file from `<data-dir>/dist/` whose name matches `agentsmith-(darwin|linux)-(amd64|arm64)`, `checksums.txt` or `install.sh` (the raw installer, so `checksums.txt` and the files it lists can be verified from one place). Files must be regular files inside `dist/`; symlinks are refused. Everything else that is not `/api/` serves the embedded UI (the login page needs no session; it holds no data).
 
 ## 6. Metric definitions
 
@@ -226,7 +228,7 @@ agentsmith version
 
 ## 9. Distribution
 
-- **`scripts/install.sh`** (POSIX sh): detect OS/arch, download `agentsmith-<os>-<arch>` and `checksums.txt` from `AGENTSMITH_BASE_URL` (default: the GitHub release download URL; the server presets its own `/dl`), verify SHA-256, install to `/usr/local/bin` (sudo when needed) or `~/.local/bin`. With `--join URL`: run `agentsmith join` (token from `AGENTSMITH_JOIN_TOKEN`), then install the agent service (system service when `sudo -n` works or the user confirms, else user service).
+- **`scripts/install.sh`** (POSIX sh): detect OS/arch, download `agentsmith-<os>-<arch>` and `checksums.txt` from `AGENTSMITH_BASE_URL` (default: the GitHub release download URL; the server presets its own `/dl`), verify SHA-256, install to `/usr/local/bin` (sudo when needed) or `~/.local/bin`. With `--join URL`: run `agentsmith join` (token from `AGENTSMITH_JOIN_TOKEN`), then install the agent service (system service when `sudo -n true` works, else a user service). Managed runners refuse to run as root, so on a machine where you are root, join as an ordinary user or create one first.
 - **`make dist`** cross-compiles the four binaries plus `checksums.txt` into `dist/`; copying that directory into the server's data dir is what makes `/dl` work.
 - **GoReleaser** (`.goreleaser.yaml`): the same four binaries, tarballs, checksums, `.deb`/`.rpm` through nfpm, and a Homebrew formula for a tap repo (publishing switched on when the repo goes public). A release workflow runs on tags.
 
