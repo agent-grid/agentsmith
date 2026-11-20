@@ -101,10 +101,14 @@ func (a *agentLoop) reload() {
 		log.Print("could not reload enrolled agent.json")
 		return
 	}
-	if cfg.MachineID != a.cfg.MachineID || cfg.ServerURL != a.cfg.ServerURL {
+	endpointChanged := cfg.MachineID != a.cfg.MachineID || cfg.ServerURL != a.cfg.ServerURL
+	if endpointChanged {
 		a.queued = nil
 	}
-	a.cfg, a.cfgFile, a.revoked = cfg, version, false
+	if endpointChanged || cfg.AgentToken != a.cfg.AgentToken {
+		a.revoked = false
+	}
+	a.cfg, a.cfgFile = cfg, version
 }
 
 func (a *agentLoop) send(ctx context.Context, beat api.Heartbeat) {

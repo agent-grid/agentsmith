@@ -78,7 +78,7 @@ func verifyWrapper(ctx context.Context, root string, record wrapperPID) (bool, e
 }
 
 func isWrapperCommand(root, command string) bool {
-	for _, prefix := range []string{"/bin/bash ", "bash ", "/bin/sh -c " + privateExec + " agentsmith ", "/bin/sh ", "sh ", ""} {
+	for _, prefix := range []string{"/bin/bash ", "bash ", "/bin/sh ", "sh ", ""} {
 		path, ok := strings.CutPrefix(command, prefix)
 		if ok && filepath.IsAbs(path) && (filepath.Base(path) == "run.sh" || filepath.Base(path) == "run-helper.sh") &&
 			physicalRoot(filepath.Dir(path)) == physicalRoot(root) {
@@ -115,13 +115,6 @@ func validateRunnerDir(root string) error {
 		}
 	}
 	return nil
-}
-
-const privateExec = `umask 077; exec "$@"`
-
-// exec preserves the script's PID as the leader of its own process group.
-func privateScriptArgs(script string, args ...string) []string {
-	return append([]string{"-c", privateExec, "agentsmith", script}, args...)
 }
 
 func killStartedGroup(cmd *exec.Cmd) error {

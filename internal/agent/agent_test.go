@@ -35,6 +35,7 @@ func TestJoinAndHeartbeat(t *testing.T) {
 	var mu sync.Mutex
 	var beats []api.Heartbeat
 	reply := http.StatusOK
+	expectedBearer := bearer
 	setReply := func(status int) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -59,7 +60,10 @@ func TestJoinAndHeartbeat(t *testing.T) {
 			json.NewEncoder(w).Encode(api.EnrollResponse{MachineID: machineID, AgentToken: bearer, ServerTime: now})
 		case "/api/agent/v1/heartbeat":
 			var beat api.Heartbeat
-			if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer "+bearer ||
+			mu.Lock()
+			expected := expectedBearer
+			mu.Unlock()
+			if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer "+expected ||
 				json.NewDecoder(r.Body).Decode(&beat) != nil {
 				t.Error("invalid heartbeat request")
 				w.WriteHeader(http.StatusBadRequest)
@@ -149,7 +153,6 @@ func TestJoinAndHeartbeat(t *testing.T) {
 	if strings.Count(logs.String(), "credential revoked; run agentsmith join again") != 1 {
 		t.Fatal("revocation message was not logged exactly once")
 	}
-	setReply(http.StatusOK)
 	if err := config.Update(home, func(cfg *config.Config) error {
 		cfg.DisplayName = "build-2"
 		return nil
@@ -157,6 +160,20 @@ func TestJoinAndHeartbeat(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.tick(t.Context(), revokedAt.Add(6*time.Minute))
+	if len(received()) != 3 || !a.revoked {
+		t.Fatal("agent retried a revoked credential after a metadata edit")
+	}
+	const replacement = "asa_REPLACEMENT"
+	if err := config.Update(home, func(cfg *config.Config) error {
+		cfg.AgentToken = replacement
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	expectedBearer, reply = replacement, http.StatusOK
+	mu.Unlock()
+	a.tick(t.Context(), revokedAt.Add(7*time.Minute))
 	if len(received()) != 4 || a.revoked || len(a.queued) != 0 {
 		t.Fatal("agent did not resume after agent.json changed")
 	}
@@ -234,7 +251,7 @@ func TestPlainHTTPBypassesProxy(t *testing.T) {
 	}
 }
 
-func TestAgentStartupSetsPrivateUmask(t *testing.T) {
+func TestAgentStartupPreservesUmask(t *testing.T) {
 	if os.Args[len(os.Args)-1] == "agent-umask-fixture" {
 		syscall.Umask(0022)
 		// There is no enrollment in the fixture, so Main returns before starting its loop.
@@ -245,12 +262,12 @@ func TestAgentStartupSetsPrivateUmask(t *testing.T) {
 			t.Fatal(err)
 		}
 		info, err := os.Stat("agent-created-file")
-		if err != nil || info.Mode().Perm() != 0600 {
-			t.Fatal("agent startup did not set umask 0077")
+		if err != nil || info.Mode().Perm() != 0644 {
+			t.Fatal("agent startup changed the inherited umask")
 		}
 		return
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestAgentStartupSetsPrivateUmask$", "--", "agent-umask-fixture")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAgentStartupPreservesUmask$", "--", "agent-umask-fixture")
 	cmd.Dir = t.TempDir()
 	cmd.Env = append(cmd.Environ(), "AGENTSMITH_HOME="+filepath.Join(cmd.Dir, "unconfigured"))
 	if out, err := cmd.CombinedOutput(); err != nil {

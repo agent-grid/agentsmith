@@ -22,7 +22,6 @@ func Main(args []string) error {
 	if len(args) != 0 && (len(args) != 1 || args[0] != "run") {
 		return errors.New("usage: agentsmith agent [run]")
 	}
-	syscall.Umask(0077)
 	home, err := config.Home()
 	if err != nil {
 		return err
@@ -63,9 +62,7 @@ func JoinMain(args []string) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-	return join(ctx, home, args, os.Stdin, os.Stdout)
+	return join(context.Background(), home, args, os.Stdin, os.Stdout)
 }
 
 func join(ctx context.Context, home string, args []string, stdin io.Reader, out io.Writer) error {
@@ -101,6 +98,8 @@ func join(ctx context.Context, home string, args []string, stdin io.Reader, out 
 	if token == "" {
 		return errors.New("join token required")
 	}
+	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer cancel()
 	if err := config.EnsureHome(home); err != nil {
 		return err
 	}

@@ -133,7 +133,7 @@ func startRunner(root string) error {
 	defer record.Close()
 	defer os.Remove(record.Name())
 
-	cmd := exec.Command("/bin/sh", privateScriptArgs(script)...)
+	cmd := exec.Command(script)
 	cmd.Dir = root
 	cmd.Env = runnerEnv()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

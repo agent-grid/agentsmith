@@ -27,7 +27,13 @@ func TestServiceReinstallAndIdempotentUninstall(t *testing.T) {
 				}
 				apply := func(action string) error {
 					if platform == "launchd" {
-						return applyLaunchd(ctl, action, "system", path, u)
+						return applyLaunchd(ctl, func(args ...string) ([]byte, error) {
+							calls = append(calls, args[0])
+							if data, err := os.ReadFile(args[1]); err != nil || !strings.Contains(string(data), "/opt/agentsmith") {
+								t.Fatal("lint did not receive the replacement plist")
+							}
+							return nil, nil
+						}, action, "system", path, u)
 					}
 					return applySystemd(ctl, action, path, u, io.Discard)
 				}
@@ -37,7 +43,7 @@ func TestServiceReinstallAndIdempotentUninstall(t *testing.T) {
 				if err := apply("install"); err != nil {
 					t.Fatal(err)
 				}
-				want := []string{"bootout system/dev.agentsmith." + role, "bootstrap system " + path}
+				want := []string{"-lint", "bootout system/dev.agentsmith." + role, "bootstrap system " + path}
 				if platform == "systemd" {
 					want = []string{"daemon-reload", "enable agentsmith-" + role + ".service", "restart agentsmith-" + role + ".service"}
 				}
@@ -78,5 +84,51 @@ func TestServiceMkdirCreatesPrivateParents(t *testing.T) {
 		if err != nil || info.Mode().Perm() != 0700 {
 			t.Fatal("service install did not make every created path private")
 		}
+	}
+}
+
+func TestLaunchdLeavesCurrentJobOnLintFailureAndRestoresOnBootstrapFailure(t *testing.T) {
+	for _, failure := range []string{"lint", "bootstrap"} {
+		t.Run(failure, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "unit.plist")
+			const previous = "previous service definition"
+			if err := os.WriteFile(path, []byte(previous), 0644); err != nil {
+				t.Fatal(err)
+			}
+			activationErr := errors.New("fixture activation failure")
+			var calls []string
+			lint := func(args ...string) ([]byte, error) {
+				calls = append(calls, "lint")
+				if failure == "lint" {
+					return nil, activationErr
+				}
+				return nil, nil
+			}
+			ctl := func(args ...string) ([]byte, error) {
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				calls = append(calls, args[0])
+				if args[0] == "bootout" && string(data) != previous {
+					t.Fatal("working definition was replaced before bootout")
+				}
+				if args[0] == "bootstrap" && string(data) != previous {
+					return nil, activationErr
+				}
+				return nil, nil
+			}
+			u := unit{role: "agent", binary: "/opt/agentsmith"}
+			if err := applyLaunchd(ctl, lint, "install", "system", path, u); !errors.Is(err, activationErr) {
+				t.Fatalf("expected activation failure, got %v", err)
+			}
+			want := []string{"lint"}
+			if failure == "bootstrap" {
+				want = []string{"lint", "bootout", "bootstrap", "bootstrap"}
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != previous || !reflect.DeepEqual(calls, want) {
+				t.Fatalf("previous service was not preserved or restored: calls %v", calls)
+			}
+		})
 	}
 }

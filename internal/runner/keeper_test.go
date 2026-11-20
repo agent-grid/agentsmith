@@ -128,6 +128,14 @@ func TestDetachedFixtureWrapperIsRecordedAndVerified(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\n: > private-file\n/bin/sleep 1\nexit 0\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	probe := filepath.Join(root, "inherited-mode")
+	if err := os.WriteFile(probe, nil, 0666); err != nil {
+		t.Fatal(err)
+	}
+	mode, err := os.Stat(probe)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := startRunner(root); err != nil {
 		t.Fatal(err)
 	}
@@ -149,8 +157,8 @@ func TestDetachedFixtureWrapperIsRecordedAndVerified(t *testing.T) {
 	protected := filepath.Join(root, "private-file")
 	waitForFixtureFile(t, protected)
 	info, err := os.Stat(protected)
-	if err != nil || info.Mode().Perm() != 0600 {
-		t.Fatal("detached runner did not get a private umask")
+	if err != nil || info.Mode().Perm() != mode.Mode().Perm() {
+		t.Fatal("detached runner did not preserve the inherited umask")
 	}
 	record.Start++
 	verified, err := verifyWrapper(t.Context(), root, record)

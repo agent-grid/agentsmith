@@ -152,7 +152,7 @@ func launchd(action string, u unit, target *user.User, uid uint32) error {
 			return err
 		}
 	}
-	if err := applyLaunchd(ctl, action, domain, path, u); err != nil {
+	if err := applyLaunchd(ctl, serviceCommand("/usr/bin/plutil"), action, domain, path, u); err != nil {
 		return err
 	}
 	switch action {
@@ -164,7 +164,7 @@ func launchd(action string, u unit, target *user.User, uid uint32) error {
 	return nil
 }
 
-func applyLaunchd(ctl serviceControl, action, domain, path string, u unit) error {
+func applyLaunchd(ctl, plist serviceControl, action, domain, path string, u unit) error {
 	label := domain + "/" + u.launchLabel()
 	if action == "status" {
 		if _, err := ctl("print", label); err != nil {
@@ -172,22 +172,59 @@ func applyLaunchd(ctl serviceControl, action, domain, path string, u unit) error
 		}
 		return nil
 	}
-	out, err := ctl("bootout", label)
-	if err != nil && !serviceAbsent(out, "no such process", "could not find service", "not loaded") {
-		return err
-	}
 	if action == "uninstall" {
+		if err := bootoutLaunchd(ctl, label); err != nil {
+			return err
+		}
 		err := os.Remove(path)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return err
 	}
-	if err := writeUnit(path, renderPlist(u)); err != nil {
+
+	previous, err := os.ReadFile(path)
+	hadPrevious := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	_, err = ctl("bootstrap", domain, path)
-	return err
+	staged, err := stageUnit(path, renderPlist(u))
+	if err != nil {
+		return err
+	}
+	defer os.Remove(staged)
+	if _, err := plist("-lint", staged); err != nil {
+		return err
+	}
+	if err := bootoutLaunchd(ctl, label); err != nil {
+		return err
+	}
+	if err := os.Rename(staged, path); err != nil {
+		if hadPrevious {
+			_, restartErr := ctl("bootstrap", domain, path)
+			return errors.Join(err, restartErr)
+		}
+		return err
+	}
+	if _, err := ctl("bootstrap", domain, path); err != nil {
+		if !hadPrevious {
+			return errors.Join(err, os.Remove(path))
+		}
+		if restoreErr := writeUnit(path, previous); restoreErr != nil {
+			return errors.Join(err, fmt.Errorf("restore previous plist: %w", restoreErr))
+		}
+		_, restartErr := ctl("bootstrap", domain, path)
+		return errors.Join(err, restartErr)
+	}
+	return nil
+}
+
+func bootoutLaunchd(ctl serviceControl, label string) error {
+	out, err := ctl("bootout", label)
+	if err != nil && !serviceAbsent(out, "no such process", "could not find service", "not loaded") {
+		return err
+	}
+	return nil
 }
 
 func makeLogs(u unit, target *user.User, uid uint32) error {
@@ -302,21 +339,33 @@ func serviceAbsent(out []byte, messages ...string) bool {
 }
 
 func writeUnit(path string, contents []byte) error {
-	file, err := os.CreateTemp(filepath.Dir(path), ".agentsmith-*")
+	staged, err := stageUnit(path, contents)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(file.Name())
+	defer os.Remove(staged)
+	return os.Rename(staged, path)
+}
+
+func stageUnit(path string, contents []byte) (staged string, err error) {
+	file, err := os.CreateTemp(filepath.Dir(path), ".agentsmith-*.tmp")
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		if err != nil {
+			file.Close()
+			os.Remove(file.Name())
+		}
+	}()
 	if _, err := file.Write(contents); err != nil {
-		file.Close()
-		return err
+		return "", err
 	}
 	if err := file.Chmod(0644); err != nil {
-		file.Close()
-		return err
+		return "", err
 	}
 	if err := file.Close(); err != nil {
-		return err
+		return "", err
 	}
-	return os.Rename(file.Name(), path)
+	return file.Name(), nil
 }

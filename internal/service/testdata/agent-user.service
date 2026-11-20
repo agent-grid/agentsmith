@@ -8,7 +8,6 @@ Environment="AGENTSMITH_HOME=/home/runner/.agentsmith"
 Restart=always
 RestartSec=5s
 KillMode=process
-UMask=0077
 
 [Install]
 WantedBy=default.target

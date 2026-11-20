@@ -2,6 +2,7 @@ package runner
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -20,7 +22,7 @@ import (
 )
 
 func TestRejectUnsafeLabels(t *testing.T) {
-	for _, label := range []string{"-help", "two words", "qa\t", "qa\u00a0ci", "qa,ci"} {
+	for _, label := range []string{"-help", "two words", "qa\tci", "qa\u00a0ci", "qa,ci"} {
 		spec := api.RunnerSpec{Repo: "acme/web", Labels: []string{label}}
 		if err := validateLabels(spec); err == nil {
 			t.Errorf("provisioning accepted label %q", label)
@@ -31,7 +33,11 @@ func TestRejectUnsafeLabels(t *testing.T) {
 			}
 		}
 	}
-	if err := validateLabels(api.RunnerSpec{Labels: []string{"qa-1", "ci.fast", "_test"}}); err != nil {
+	labels := splitLabels(" qa-1, ci.fast, _test ")
+	if strings.Join(labels, ",") != "qa-1,ci.fast,_test" {
+		t.Fatal("CLI did not trim each label")
+	}
+	if err := validateLabels(api.RunnerSpec{Labels: labels}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -64,6 +70,60 @@ func TestInstallCleansFailedConfigurations(t *testing.T) {
 				}
 			} else if err == nil || !strings.Contains(err.Error(), tc.message) || len(entries) != 0 || !errors.Is(cfgErr, os.ErrNotExist) {
 				t.Fatalf("failed installation left directory or config state: %v", err)
+			}
+		})
+	}
+}
+
+func TestInstallPreservesRecoverableRunnerDirectory(t *testing.T) {
+	for _, tc := range []struct {
+		name, script string
+		saveFailure  bool
+	}{
+		{"configure failed after writing settings", ": > .runner; exit 1", false},
+		{"local save failed after configure", ": > .runner", true},
+		{"missing dependencies", "printf '%s\n' ./bin/installdependencies.sh; exit 1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dependencies := tc.name == "missing dependencies"
+			if dependencies && runtime.GOOS != "linux" {
+				t.Skip("dependency hint is Linux-only")
+			}
+			home := filepath.Join(t.TempDir(), "agent")
+			runners := filepath.Join(home, "runners")
+			if err := config.MakePrivateDirs(runners); err != nil {
+				t.Fatal(err)
+			}
+			if tc.saveFailure {
+				if err := os.Mkdir(filepath.Join(home, ".config.lock"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			archive, _ := makeArchive(t, []archiveEntry{{tar.TypeReg, "config.sh", "#!/bin/sh\n" + tc.script + "\n", 0700}})
+			var out bytes.Buffer
+			if err := installRunner(t.Context(), home, archive, "1.2.3", api.RunnerSpec{Repo: "acme/web"}, "TEST_REGISTRATION_TOKEN", &out); err == nil {
+				t.Fatal("fixture install should fail")
+			}
+			entries, err := os.ReadDir(runners)
+			if err != nil || len(entries) != 1 {
+				t.Fatal("recoverable runner directory was removed")
+			}
+			name := entries[0].Name()
+			root := filepath.Join(runners, name)
+			if dependencies {
+				if !strings.Contains(out.String(), strconv.Quote(root)) || !strings.Contains(out.String(), "sudo ./bin/installdependencies.sh") {
+					t.Fatal("dependency hint does not point to the retained directory")
+				}
+			} else {
+				if _, err := os.Stat(filepath.Join(root, ".runner")); err != nil {
+					t.Fatal("runner settings were removed")
+				}
+				if !strings.Contains(out.String(), strconv.Quote(name)) || !strings.Contains(out.String(), "acme/web → Settings → Actions → Runners") {
+					t.Fatal("missing GitHub recovery instructions for the runner")
+				}
+			}
+			if _, err := config.Load(home); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("failed runner was recorded as managed")
 			}
 		})
 	}
@@ -125,7 +185,7 @@ func TestConfigCancellationKillsChildren(t *testing.T) {
 func TestWrapperPIDWriteRollbackKillsChildren(t *testing.T) {
 	root := t.TempDir()
 	script := fixtureScript(t, root, "run.sh", sleepingChild)
-	cmd := exec.Command("/bin/sh", privateScriptArgs(script)...)
+	cmd := exec.Command(script)
 	cmd.Dir = root
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
@@ -157,7 +217,7 @@ func TestStopWrapperSignalsOnlyVerifiedGroup(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			script := fixtureScript(t, root, "run.sh", "trap ': > interrupted; "+tc.onInterrupt+"' INT\n: > ready\nwhile :; do :; done")
-			cmd := exec.Command("/bin/sh", privateScriptArgs(script)...)
+			cmd := exec.Command(script)
 			cmd.Dir = root
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 			if err := cmd.Start(); err != nil {

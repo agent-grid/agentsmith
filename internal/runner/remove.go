@@ -193,7 +193,7 @@ func stopWrapperAfter(ctx context.Context, root string, grace time.Duration) err
 	if err != nil {
 		return err
 	}
-	if err := signalGroup(record.PID, syscall.SIGINT); err != nil {
+	if err := signalVerifiedGroup(record.PID, syscall.SIGINT); err != nil {
 		return err
 	}
 	if gone, err := waitForGroup(ctx, record.PID, grace); err != nil || gone {
@@ -208,7 +208,7 @@ func stopWrapperAfter(ctx context.Context, root string, grace time.Duration) err
 		}
 		return errors.New("could not verify remaining runner process group")
 	}
-	if err := signalGroup(record.PID, syscall.SIGKILL); err != nil {
+	if err := signalVerifiedGroup(record.PID, syscall.SIGKILL); err != nil {
 		return err
 	}
 	gone, err := waitForGroup(ctx, record.PID, 5*time.Second)
@@ -257,12 +257,13 @@ func hasOriginalMember(group int, members map[int]processIdentity) bool {
 	return false
 }
 
-func signalGroup(pgid int, sig syscall.Signal) error {
+func signalVerifiedGroup(pgid int, sig syscall.Signal) error {
 	if pgid <= 1 {
 		return errors.New("invalid runner process group")
 	}
 	err := syscall.Kill(-pgid, sig)
-	if errors.Is(err, syscall.ESRCH) {
+	// macOS can return EPERM while the verified group contains only zombies.
+	if errors.Is(err, syscall.ESRCH) || errors.Is(err, syscall.EPERM) {
 		return nil
 	}
 	return err
@@ -273,7 +274,7 @@ func groupAlive(pgid int) (bool, error) {
 		return false, errors.New("invalid runner process group")
 	}
 	switch err := syscall.Kill(-pgid, 0); {
-	case err == nil:
+	case err == nil || errors.Is(err, syscall.EPERM):
 		return true, nil
 	case errors.Is(err, syscall.ESRCH):
 		return false, nil

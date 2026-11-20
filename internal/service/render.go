@@ -59,7 +59,9 @@ func renderPlist(u unit) []byte {
 		writeXMLString(&b, "    ", u.home)
 	}
 	b.WriteString("  </dict>\n")
-	b.WriteString("  <key>Umask</key>\n  <integer>63</integer>\n")
+	if u.role == "server" {
+		b.WriteString("  <key>Umask</key>\n  <integer>63</integer>\n")
+	}
 	b.WriteString("  <key>KeepAlive</key>\n  <true/>\n")
 	b.WriteString("  <key>RunAtLoad</key>\n  <true/>\n")
 	b.WriteString("  <key>AbandonProcessGroup</key>\n  <true/>\n")
@@ -106,7 +108,11 @@ func renderSystemd(u unit) []byte {
 		writeSystemdArg(&b, "AGENTSMITH_HOME="+u.home)
 		b.WriteByte('\n')
 	}
-	b.WriteString("Restart=always\nRestartSec=5s\nKillMode=process\nUMask=0077\n\n[Install]\n")
+	b.WriteString("Restart=always\nRestartSec=5s\nKillMode=process\n")
+	if u.role == "server" {
+		b.WriteString("UMask=0077\n")
+	}
+	b.WriteString("\n[Install]\n")
 	if u.system {
 		b.WriteString("WantedBy=multi-user.target\n")
 	} else {

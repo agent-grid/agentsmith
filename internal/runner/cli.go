@@ -26,8 +26,6 @@ func Main(args []string) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
 	switch args[0] {
 	case "list":
 		if len(args) != 1 {
@@ -37,7 +35,7 @@ func Main(args []string) error {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		processes, err := ListProcesses(ctx)
+		processes, err := ListProcesses(context.Background())
 		if err != nil {
 			return errors.New("runner discovery failed")
 		}
@@ -60,11 +58,7 @@ func Main(args []string) error {
 		if *count < 1 {
 			return errors.New("runner count must be between 1 and 8")
 		}
-		if *labels != "" {
-			for label := range strings.SplitSeq(*labels, ",") {
-				spec.Labels = append(spec.Labels, label)
-			}
-		}
+		spec.Labels = splitLabels(*labels)
 		if err := validateLabels(spec); err != nil {
 			return err
 		}
@@ -78,6 +72,8 @@ func Main(args []string) error {
 				return err
 			}
 		}
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
 		return Add(ctx, home, spec, token, *checksum, os.Stdout)
 	case "remove":
 		if len(args) < 2 {
@@ -99,11 +95,23 @@ func Main(args []string) error {
 				return err
 			}
 		}
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
 		remove := removal{list: ListProcesses, stop: stopWrapper, unregister: unregisterRunner}
 		return remove.run(ctx, home, args[1], token, *force, os.Stdout)
 	default:
 		return errors.New("usage: agentsmith runner list|observe|add|remove")
 	}
+}
+
+func splitLabels(raw string) []string {
+	var labels []string
+	if raw != "" {
+		for label := range strings.SplitSeq(raw, ",") {
+			labels = append(labels, strings.TrimSpace(label))
+		}
+	}
+	return labels
 }
 
 func observe(home string, args []string) error {

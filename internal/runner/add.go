@@ -217,6 +217,9 @@ func verifyRelease(path string, expected []byte) error {
 	return nil
 }
 
+var errRunnerDependencies = errors.New("runner dependencies are missing")
+var errRunnerSettings = errors.New("config.sh did not create a regular .runner file")
+
 var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
 
 func installRunner(ctx context.Context, home, archive, version string, spec api.RunnerSpec, token string, out io.Writer) error {
@@ -239,16 +242,35 @@ func installRunner(ctx context.Context, home, archive, version string, spec api.
 		return errors.Join(fmt.Errorf("extract runner archive: %w", err), os.RemoveAll(root))
 	}
 	if err := configureRunner(ctx, root, name, spec, token, out); err != nil {
-		return errors.Join(fmt.Errorf("configure %s: %w", name, err), os.RemoveAll(root))
+		configErr := fmt.Errorf("configure %s: %w", name, err)
+		_, settingsErr := os.Lstat(filepath.Join(root, ".runner"))
+		if !errors.Is(settingsErr, os.ErrNotExist) {
+			printRegistrationRecovery(out, spec.Repo, name)
+			fmt.Fprintf(out, "Kept runner directory %q for recovery. No managed entry was saved.\n", root)
+			return configErr
+		}
+		if errors.Is(err, errRunnerDependencies) {
+			fmt.Fprintf(out, "From the retained runner directory %q, run sudo ./bin/installdependencies.sh.\n", root)
+			return configErr
+		}
+		if errors.Is(err, errRunnerSettings) {
+			printRegistrationRecovery(out, spec.Repo, name)
+		}
+		return errors.Join(configErr, os.RemoveAll(root))
 	}
 	if err := config.Update(home, func(cfg *config.Config) error {
 		cfg.Managed = append(cfg.Managed, config.Managed{Name: name, Repo: spec.Repo, Version: version, Labels: spec.Labels})
 		return nil
 	}); err != nil {
+		printRegistrationRecovery(out, spec.Repo, name)
 		return fmt.Errorf("runner %s registered, but could not save it: %w", name, err)
 	}
 	fmt.Fprintf(out, "Managed runner added: %s\n", name)
 	return nil
+}
+
+func printRegistrationRecovery(out io.Writer, repo, name string) {
+	fmt.Fprintf(out, "Runner %q may be registered on GitHub. Remove it in %s → Settings → Actions → Runners.\n", name, repo)
 }
 
 func configureRunner(ctx context.Context, root, name string, spec api.RunnerSpec, token string, out io.Writer) error {
@@ -264,7 +286,7 @@ func configureRunner(ctx context.Context, root, name string, spec api.RunnerSpec
 		return err
 	}
 	if info, err := os.Lstat(filepath.Join(root, ".runner")); err != nil || !info.Mode().IsRegular() {
-		return errors.New("config.sh did not create a regular .runner file")
+		return errRunnerSettings
 	}
 	return nil
 }
@@ -293,7 +315,7 @@ func runConfig(ctx context.Context, root string, args []string, token string, ou
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	masked := &maskedOutput{out: out, token: token}
-	cmd := exec.CommandContext(ctx, "/bin/sh", privateScriptArgs(script, args...)...)
+	cmd := exec.CommandContext(ctx, "/bin/sh", append([]string{"-c", `umask 077; exec "$@"`, "agentsmith", script}, args...)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return killStartedGroup(cmd) }
 	cmd.Dir = root
@@ -312,7 +334,7 @@ func runConfig(ctx context.Context, root string, args []string, token string, ou
 	}
 	if runErr != nil {
 		if runtime.GOOS == "linux" && masked.missingDependencies {
-			fmt.Fprintln(out, "Runner dependencies are missing. From the new runner directory, run sudo ./bin/installdependencies.sh.")
+			return errRunnerDependencies
 		}
 		return errors.New("config.sh failed")
 	}
