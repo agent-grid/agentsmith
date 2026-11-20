@@ -98,6 +98,7 @@ mkdir -p "$www/fake"
 cat >"$work/fake-agentsmith" <<'EOF'
 #!/bin/sh
 log=${FAKE_LOG:-${AGENTSMITH_HOME:?}/fake.log}
+mkdir -p "${log%/*}"
 via=""
 if [ "${FAKE_VIA_SUDO:-}" = 1 ] || [ -n "${SUDO_USER:-}" ]; then via="sudo "; fi
 home=home-missing
@@ -408,7 +409,7 @@ for sh in $shells; do
 		ah=$(fresh_dir)/agent-home
 		inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_EXPECT_HOME="$ah" \
 			AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" -- --join http://dashboard.example.com:7878 --allow-http --name build-1
-		check "--join, no passwordless sudo: join then user service" eval '[ "$rc" = 0 ] && no_token_in_output &&
+		check "--join, no passwordless sudo: join then user service" eval '[ "$rc" = 0 ] && no_token_in_output && ! has "$out" "cannot open" &&
 			log_is "join token-ok home-ok http://dashboard.example.com:7878 - --allow-http --name build-1" "service install agent home-ok no-token"'
 
 		dir=$(fresh_dir)

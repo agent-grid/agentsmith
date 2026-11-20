@@ -225,7 +225,9 @@ root_owned() { # path
 }
 
 file_sum() { # file; prints nothing when it does not exist
-	cksum <"$1" 2>/dev/null || true
+	if [ -f "$1" ]; then
+		cksum <"$1" 2>/dev/null || true
+	fi
 }
 
 join_machine() { # bin; sets $runner_failed
