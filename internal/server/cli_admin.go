@@ -1,0 +1,200 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"math"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+// openAdmin loads server.json and the database for an admin command.
+func openAdmin(dataDir string) (Config, *store.Store, error) {
+	dir, err := resolveDataDir(dataDir)
+	if err != nil {
+		return Config{}, nil, err
+	}
+	cfg, err := loadConfig(dir)
+	if err != nil {
+		return cfg, nil, err
+	}
+	st, err := openStore(dir)
+	return cfg, st, err
+}
+
+func (c *cli) passwd(args []string) error {
+	fs := c.flagSet("passwd")
+	dataDir := fs.String("data-dir", "", "data directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	_, st, err := openAdmin(*dataDir)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	pw := ""
+	if !c.stdinTTY() {
+		if pw, err = c.readSecretStdin(1024); err != nil {
+			return err
+		}
+	}
+	generated := pw == ""
+	if generated {
+		if pw, err = generatePassword(); err != nil {
+			return err
+		}
+	} else if len(pw) < 8 || len(pw) > 72 {
+		return errors.New("the password must be 8–72 bytes")
+	}
+	if err := setAdminPassword(context.Background(), st, pw); err != nil {
+		return err
+	}
+	if generated {
+		fmt.Fprintf(c.stdout, "New admin password: %s\n", pw)
+	}
+	fmt.Fprintln(c.stdout, "Admin password updated; existing sessions were logged out.")
+	return nil
+}
+
+func (c *cli) tokenCreate(args []string) error {
+	fs := c.flagSet("token create")
+	dataDir := fs.String("data-dir", "", "data directory")
+	ttl := fs.Duration("ttl", time.Hour, "token lifetime (max 168h)")
+	uses := fs.Int("uses", 1, "how many machines may join with it (max 50)")
+	repo := fs.String("runner-repo", "", "create managed runners for this owner/repo on join (must be watched)")
+	labels := fs.String("runner-labels", "", "comma-separated custom runner labels")
+	count := fs.Int("runner-count", 1, "runners per machine (1–8)")
+	noDefault := fs.Bool("no-default-labels", false, "drop the self-hosted/OS/arch labels")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, st, err := openAdmin(*dataDir)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	req := api.JoinTokenRequest{TTLMinutes: int(math.Ceil(ttl.Minutes())), Uses: *uses}
+	if req.TTLMinutes < 1 {
+		return errors.New("--ttl must be at least 1m")
+	}
+	if *repo != "" {
+		spec := api.RunnerSpec{Repo: *repo, Count: *count, NoDefaultLabels: *noDefault}
+		for _, l := range strings.Split(*labels, ",") {
+			if l = strings.TrimSpace(l); l != "" {
+				spec.Labels = append(spec.Labels, l)
+			}
+		}
+		req.Runner = &spec
+	} else if *labels != "" || *noDefault {
+		return errors.New("--runner-labels and --no-default-labels need --runner-repo")
+	}
+	srv, err := New(cfg, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		return err
+	}
+	out, err := srv.createJoinToken(context.Background(), req)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stderr, "Join token created; it expires %s. Run this on the new machine:\n", out.ExpiresAt.Format(time.RFC3339))
+	fmt.Fprintln(c.stdout, out.Command)
+	return nil
+}
+
+func (c *cli) githubSetToken(args []string) error {
+	fs := c.flagSet("github set-token")
+	dataDir := fs.String("data-dir", "", "data directory")
+	provision := fs.Bool("provision", false, "set the optional provision token (runner registration only)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	_, st, err := openAdmin(*dataDir)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if c.stdinTTY() {
+		fmt.Fprintln(c.stderr, "Paste the GitHub token, then press Enter and Ctrl-D:")
+	}
+	raw, err := c.readSecretStdin(4096)
+	if err != nil {
+		return err
+	}
+	tok, err := cleanGitHubToken(raw)
+	if err != nil {
+		return err
+	}
+	key, kind := store.SecretGitHubToken, "poll"
+	if *provision {
+		key, kind = store.SecretGitHubProvisionToken, "provision"
+	}
+	if err := st.PutSecret(context.Background(), key, tok); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "GitHub %s token saved. A running server uses it from its next poll cycle.\n", kind)
+	return nil
+}
+
+func (c *cli) watch(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: agentsmith server watch add|remove|list [owner/repo]")
+	}
+	verb := args[0]
+	fs := c.flagSet("watch " + verb)
+	dataDir := fs.String("data-dir", "", "data directory")
+	pos, err := parseInterspersed(fs, args[1:])
+	if err != nil {
+		return err
+	}
+	_, st, err := openAdmin(*dataDir)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	ctx := context.Background()
+	cur, err := st.Settings(ctx)
+	if err != nil {
+		return err
+	}
+	switch verb {
+	case "list":
+		for _, r := range cur.WatchedRepos {
+			fmt.Fprintln(c.stdout, r)
+		}
+		return nil
+	case "add", "remove":
+		if len(pos) != 1 {
+			return fmt.Errorf("usage: agentsmith server watch %s owner/repo", verb)
+		}
+		repo := strings.TrimSpace(pos[0])
+		if !validRepo(repo) {
+			return fmt.Errorf("%q is not owner/repo", repo)
+		}
+		if verb == "add" {
+			cur.WatchedRepos = append(cur.WatchedRepos, repo)
+		} else {
+			if !slices.Contains(cur.WatchedRepos, repo) {
+				return fmt.Errorf("%s is not watched", repo)
+			}
+			cur.WatchedRepos = slices.DeleteFunc(cur.WatchedRepos, func(r string) bool { return r == repo })
+		}
+		next, err := normalizeSettings(cur)
+		if err != nil {
+			return err
+		}
+		if err := st.SaveSettings(ctx, next); err != nil {
+			return err
+		}
+		fmt.Fprintf(c.stdout, "Watching %d repos.\n", len(next.WatchedRepos))
+		return nil
+	}
+	return fmt.Errorf("unknown watch command %q (add, remove, list)", verb)
+}

@@ -1,0 +1,166 @@
+package server
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"strconv"
+	"time"
+)
+
+// tailscaleMacCLI is the CLI inside the macOS app bundle, used when
+// `tailscale` is not on PATH.
+const tailscaleMacCLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+
+// tailscaleIPv4 asks `tailscale ip -4` for this machine's address.
+func tailscaleIPv4() (string, error) {
+	var bins []string
+	if p, err := exec.LookPath("tailscale"); err == nil {
+		bins = append(bins, p)
+	}
+	if _, err := os.Stat(tailscaleMacCLI); err == nil {
+		bins = append(bins, tailscaleMacCLI)
+	}
+	for _, bin := range bins {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		out, err := exec.CommandContext(ctx, bin, "ip", "-4").Output()
+		cancel()
+		if err != nil {
+			continue
+		}
+		sc := bufio.NewScanner(bytes.NewReader(out))
+		for sc.Scan() {
+			if ip := net.ParseIP(string(bytes.TrimSpace(sc.Bytes()))); ip != nil && ip.To4() != nil {
+				return ip.String(), nil
+			}
+		}
+	}
+	return "", errors.New("could not read this machine's Tailscale IPv4 address with `tailscale ip -4`; is Tailscale installed and connected?")
+}
+
+type initOptions struct {
+	Tailscale    bool
+	Listen       string
+	PublicURL    string
+	InsecureHTTP bool
+	DataDir      string
+	Force        bool
+}
+
+// initServer writes server.json, creates the database and sets a fresh
+// admin password, which it returns.
+func (c *cli) initServer(o initOptions) (Config, string, error) {
+	var cfg Config
+	if o.Tailscale && o.Listen != "" {
+		return cfg, "", errors.New("use either --tailscale or --listen, not both")
+	}
+	dir, err := resolveDataDir(o.DataDir)
+	if err != nil {
+		return cfg, "", err
+	}
+	cfg.DataDir = dir
+	cfg.Listen = o.Listen
+	if o.Tailscale {
+		ip, err := c.tailscaleIP()
+		if err != nil {
+			return cfg, "", err
+		}
+		cfg.Listen = net.JoinHostPort(ip, strconv.Itoa(defaultPort))
+		cfg.PlainHTTPOK = true // Tailscale encrypts the transport
+	}
+	if cfg.Listen == "" {
+		cfg.Listen = defaultListen
+	}
+	if err := validListen(cfg.Listen); err != nil {
+		return cfg, "", err
+	}
+	pub := o.PublicURL
+	if pub == "" {
+		host, _, _ := net.SplitHostPort(cfg.Listen)
+		if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+			return cfg, "", errors.New("--public-url is required when listening on all interfaces")
+		}
+		pub = "http://" + cfg.Listen
+	}
+	if cfg.PublicURL, err = normalizePublicURL(pub); err != nil {
+		return cfg, "", err
+	}
+	if o.InsecureHTTP {
+		cfg.PlainHTTPOK = true
+	}
+	if cfg.plainHTTPRefused() {
+		return cfg, "", fmt.Errorf("refusing: %s is plain HTTP to a non-loopback address. "+
+			"Plain HTTP is only safe over an encrypted overlay (Tailscale, WireGuard); if that is the case, say so with --insecure-http. "+
+			"Otherwise use an https --public-url and run the server with --tls-cert/--tls-key", cfg.PublicURL)
+	}
+	if _, err := os.Stat(configPath(dir)); err == nil && !o.Force {
+		return cfg, "", fmt.Errorf("%s already exists; pass --force to overwrite it (this also resets the admin password)", configPath(dir))
+	}
+	if err := saveConfig(cfg); err != nil {
+		return cfg, "", err
+	}
+	st, err := openStore(dir)
+	if err != nil {
+		return cfg, "", err
+	}
+	defer st.Close()
+	pw, err := generatePassword()
+	if err != nil {
+		return cfg, "", err
+	}
+	if err := setAdminPassword(context.Background(), st, pw); err != nil {
+		return cfg, "", err
+	}
+	return cfg, pw, nil
+}
+
+// setAdminPassword stores the bcrypt hash and logs every session out.
+func setAdminPassword(ctx context.Context, st interface {
+	SetAdminPasswordHash(context.Context, string) error
+	DeleteAllSessions(context.Context) error
+}, pw string) error {
+	h, err := hashPassword(pw)
+	if err != nil {
+		return err
+	}
+	if err := st.SetAdminPasswordHash(ctx, h); err != nil {
+		return err
+	}
+	return st.DeleteAllSessions(ctx)
+}
+
+func (c *cli) init(args []string) error {
+	fs := c.flagSet("init")
+	var o initOptions
+	fs.BoolVar(&o.Tailscale, "tailscale", false, "bind only this machine's Tailscale IPv4 address, port 7878")
+	fs.StringVar(&o.Listen, "listen", "", "listen address host:port (default "+defaultListen+")")
+	fs.StringVar(&o.PublicURL, "public-url", "", "URL browsers and agents use (default http://<listen>)")
+	fs.BoolVar(&o.InsecureHTTP, "insecure-http", false, "allow a plain-HTTP public URL on a non-loopback address (encrypted overlay only)")
+	fs.StringVar(&o.DataDir, "data-dir", "", "data directory (default ~/.agentsmith/server, /var/lib/agentsmith as root)")
+	fs.BoolVar(&o.Force, "force", false, "overwrite an existing server.json and reset the admin password")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	cfg, pw, err := c.initServer(o)
+	if err != nil {
+		return err
+	}
+	if cfg.plainHTTPPublic() {
+		fmt.Fprintf(c.stderr, "warning: %s is plain HTTP; use it only over an encrypted overlay such as Tailscale or WireGuard\n", cfg.PublicURL)
+	}
+	fmt.Fprintf(c.stdout, "Agent Smith server initialised in %s\n\n", cfg.DataDir)
+	fmt.Fprintf(c.stdout, "  URL:       %s\n", cfg.PublicURL)
+	fmt.Fprintf(c.stdout, "  Listen:    %s\n", cfg.Listen)
+	fmt.Fprintf(c.stdout, "  Password:  %s\n\n", pw)
+	fmt.Fprintf(c.stdout, "The admin password is shown only once. Reset it with: agentsmith server passwd\n")
+	fmt.Fprintf(c.stdout, "Start the server with: agentsmith server run --data-dir %s\n", cfg.DataDir)
+	return nil
+}
