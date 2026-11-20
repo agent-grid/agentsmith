@@ -23,7 +23,7 @@ table.t a:hover, .crumbs a:hover { color: var(--as-link); border-bottom-color: v
 .hidden { display: none !important; }
 
 /* Shell */
-.shell { display: grid; grid-template-columns: 188px 1fr; min-height: 100vh; }
+.shell { display: grid; grid-template-columns: 188px 1fr; min-height: 100vh; background: linear-gradient(90deg, var(--as-surface) 0 187px, var(--as-border) 187px 188px, transparent 188px); }
 .shell.no-nav { grid-template-columns: 1fr; }
 .side {
   border-right: 1px solid var(--as-border);

@@ -651,7 +651,7 @@ function machineDetail(id, q, mode) {
     const out = { ...st, machine_id: m.id, last_seen_at: iso(lastSeen) };
     if (r.name && r.github_runner_id) {
       out.github_labels = r.labels || r.github_labels;
-      out.github_status = listening ? 'online' : 'offline';
+      out.github_status = listening && machineOnline(m, now) ? 'online' : 'offline';
     }
     return out;
   });
@@ -960,7 +960,7 @@ function joinToken(body) {
     const c = b.runner.count || 1;
     if (!(c >= 1 && c <= 8)) throw new ApiError(400, 'bad_request', 'count must be 1 to 8.');
   }
-  const token = 'asj_MOCK0NOT0A0REAL0TOKEN0' + hex(8).toUpperCase();
+  const token = 'asj_TESTTOKEN'; // obviously fake
   return {
     token,
     expires_at: iso(Date.now() + ttl * MIN),

@@ -41,8 +41,8 @@ export function view(ctx, m) {
 
   if (m.status === 'offline') {
     main.appendChild(h('div', { class: 'banner warn' }, pill('offline', 'offline'),
-      h('span', null, `No heartbeat in the last 30 s. ${m.display_name} has gone dark. Last check-in `), ago(m.last_seen_at),
-      h('span', null, '. Check power and network, then run '), h('code', null, 'agentsmith status'), h('span', null, ' on the machine.')));
+      h('span', null, `No heartbeat in the last 30 s. ${m.display_name} has gone dark. Last check-in `, ago(m.last_seen_at),
+        '. Check power and network, then run ', h('code', null, 'agentsmith status'), ' on the machine.')));
   }
 
   // Facts + actions
@@ -97,8 +97,8 @@ export function view(ctx, m) {
     { label: 'State', cell: r => runnerPill(r, machineOnline) },
     { label: 'Kind', cell: r => r.managed ? h('span', { title: 'created and kept alive by agentsmith' }, 'managed') : h('span', { class: 'muted', title: 'found on the machine; read-only' }, 'observed') },
     { label: 'Scope', cell: r => r.scope ? h('span', { class: 'mono' }, r.scope) : null, cls: 'trunc' },
-    { label: 'Listener', cell: r => (r.listener ? 'yes' : 'no') },
-    { label: 'Busy', cell: r => (r.busy ? 'yes' : 'no') },
+    { label: 'Listener', title: machineOnline ? null : 'at the last heartbeat', cell: r => h('span', { class: machineOnline ? null : 'muted' }, r.listener ? 'yes' : 'no') },
+    { label: 'Busy', title: machineOnline ? null : 'at the last heartbeat', cell: r => h('span', { class: machineOnline ? null : 'muted' }, r.busy ? 'yes' : 'no') },
     { label: 'Labels', cell: r => {
       const labels = (r.labels && r.labels.length ? r.labels : r.github_labels) || [];
       return labels.length ? h('span', null, labels.map(l => h('span', { class: 'tag' }, l))) : null;

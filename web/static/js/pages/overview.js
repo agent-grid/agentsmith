@@ -24,9 +24,7 @@ export function view(ctx, d) {
   // Empty / setup states first: they tell the operator what to do next.
   if (!d.github.configured) {
     main.appendChild(h('div', { class: 'banner warn' }, pill('warn', 'No GitHub token'),
-      h('span', null, 'Jobs come from the GitHub API. Paste a token in '),
-      h('a', { href: '#/settings' }, 'Settings → GitHub token'),
-      h('span', null, '.')));
+      h('span', null, 'Jobs come from the GitHub API. Paste a token in ', h('a', { href: '#/settings' }, 'Settings → GitHub token'), '.')));
   }
   if (d.machines.total === 0) {
     main.appendChild(ui.panel('No machines yet', ui.stateBox({
@@ -95,7 +93,7 @@ export function view(ctx, d) {
     right: legend([['online', 'online'], ['busy', 'busy']]),
   });
   main.appendChild(p);
-  if (d.timeseries && d.timeseries.length) {
+  if (d.timeseries && d.timeseries.some(p => p.online_runners > 0)) {
     chartBox.appendChild(utilBars(chartBox, d.timeseries, {
       height: 170,
       onHover: pt => {

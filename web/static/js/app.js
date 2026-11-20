@@ -121,6 +121,7 @@ async function route() {
   const r = resolve(parsed);
   if (r.key === 'notfound') {
     const main = shell(null);
+    document.title = 'Not found · Agent Smith';
     main.appendChild(ui.stateBox({ title: 'Page not found', body: 'That address does not match a page.', actions: [h('a', { href: '#/overview', class: 'btn' }, 'Go to Overview')] }));
     current = null;
     return;
