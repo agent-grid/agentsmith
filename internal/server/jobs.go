@@ -28,6 +28,10 @@ func (s *Server) initJobs() error {
 }
 
 func (s *Server) startJobs(ctx context.Context) {
+	if s.Cfg.Demo {
+		go s.keepDemoAlive(ctx)
+		return
+	}
 	go s.pollLoop(ctx)
 }
 
@@ -75,5 +79,3 @@ func (s *Server) onSettingsChanged(ctx context.Context) {
 	default:
 	}
 }
-
-func (s *Server) seedDemo(ctx context.Context) error { return nil }
