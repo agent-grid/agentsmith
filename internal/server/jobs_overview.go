@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"net/http"
@@ -77,12 +78,12 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	recent, err := s.Store.QueryJobs(ctx, store.JobQuery{Limit: 20})
+	recent, err := s.Store.QueryJobs(ctx, store.JobQuery{CompletedNewestFirst: true, Limit: 20})
 	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}
-	running, err := s.Store.QueryJobs(ctx, store.JobQuery{Status: "in_progress"})
+	running, err := s.Store.QueryJobs(ctx, store.JobQuery{ActiveOnly: true})
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -183,6 +184,18 @@ func overviewSeries(from time.Time, d time.Duration, starts map[int]int, samples
 		}
 	}
 	return points
+}
+
+// recentJobsForMachine returns the latest jobs assigned to one machine.
+func (s *Server) recentJobsForMachine(ctx context.Context, machineID string, limit int) ([]api.Job, error) {
+	if machineID == "" || limit <= 0 {
+		return []api.Job{}, nil
+	}
+	records, err := s.Store.QueryJobs(ctx, store.JobQuery{Machine: machineID, Limit: limit})
+	if err != nil {
+		return nil, err
+	}
+	return jobItems(records), nil
 }
 
 func jobItems(records []store.JobRecord) []api.Job {

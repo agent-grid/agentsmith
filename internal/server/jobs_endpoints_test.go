@@ -11,6 +11,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 func TestJobsEndpointsPaginationAndNulls(t *testing.T) {
@@ -71,7 +72,7 @@ func TestJobsEndpointsPaginationAndNulls(t *testing.T) {
 	decodeEndpoint(t, request("/api/ui/overview?window=1h"), &overview)
 	if overview.Window != "1h" || len(overview.Timeseries) != 60 || overview.Jobs.Count != 1 || overview.EstCloudCost != .124 ||
 		overview.UtilizationPct != nil || overview.Machines.Busy != 1 || overview.Runners.Busy != 1 ||
-		len(overview.Recent) != 2 || overview.Running == nil {
+		len(overview.Recent) != 1 || overview.Recent[0].ID != 2 || len(overview.Running) != 1 || overview.Running[0].ID != 1 {
 		t.Fatal("unexpected overview data")
 	}
 	for _, url := range []string{"/api/ui/jobs?cursor=broken", "/api/ui/jobs?limit=0", "/api/ui/overview?window=10m"} {
@@ -80,6 +81,77 @@ func TestJobsEndpointsPaginationAndNulls(t *testing.T) {
 		if resp.Code != http.StatusBadRequest || json.Unmarshal(resp.Body.Bytes(), &envelope) != nil || envelope.Error.Code != "bad_request" {
 			t.Fatalf("error response for %s = %d %s", url, resp.Code, resp.Body)
 		}
+	}
+}
+
+func TestJobsDashboardContract(t *testing.T) {
+	s := jobTestServer(t, true)
+	ctx := t.Context()
+	now := s.Now()
+	if err := s.Store.PutSetting(ctx, store.SettingWatchedRepos, []string{"acme/web", "acme/api"}); err != nil {
+		t.Fatal(err)
+	}
+	insert := func(id int, machine, status string, created time.Time, completedAt any) {
+		t.Helper()
+		if _, err := s.Store.DB.ExecContext(ctx, `INSERT INTO jobs(id,run_id,repo,name,head_branch,status,created_at,completed_at,machine_id)
+			VALUES (?,1,'acme/web','Test unit','main',?,?,?,NULLIF(?,''))`, id, status, created.Unix(), completedAt, machine); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 1; i <= 21; i++ {
+		// Job 1 was created first and completed last.
+		insert(i, "build-1", "completed", now.Add(-time.Hour+time.Duration(i)*time.Second), now.Add(-time.Duration(i)*time.Second).Unix())
+	}
+	for i, status := range []string{"in_progress", "queued", "waiting", "pending", "requested", "completed"} {
+		insert(30+i, "", status, now.Add(-time.Minute+time.Duration(i)*time.Second), nil)
+	}
+	request := jobEndpointRequests(t, s)
+	var overview api.Overview
+	decodeEndpoint(t, request("/api/ui/overview?window=1h"), &overview)
+	if len(overview.Recent) != 20 || len(overview.Running) != 4 || len(overview.Timeseries) != 60 {
+		t.Fatalf("overview has %d recent jobs, %d active jobs and %d points", len(overview.Recent), len(overview.Running), len(overview.Timeseries))
+	}
+	for i, job := range overview.Recent {
+		if job.ID != int64(i+1) {
+			t.Fatalf("recent job %d has id %d", i, job.ID)
+		}
+	}
+	for i, job := range overview.Running {
+		if job.ID != int64(33-i) {
+			t.Fatalf("active job %d has id %d", i, job.ID)
+		}
+	}
+	for _, point := range overview.Timeseries {
+		if point.CPUPct != nil {
+			t.Fatal("empty sample bucket has CPU data")
+		}
+	}
+
+	var page api.List[api.Job]
+	decodeEndpoint(t, request("/api/ui/jobs?machine=build-1&name=Test+unit&branch=main&limit=1"), &page)
+	if len(page.Items) != 1 || page.Items[0].ID != 21 {
+		t.Fatalf("jobs filtered by machine, name and branch = %+v", page)
+	}
+	for _, query := range []string{"name=Test", "branch=mai", "machine=Build"} {
+		decodeEndpoint(t, request("/api/ui/jobs?"+query), &page)
+		if len(page.Items) != 0 {
+			t.Fatalf("partial filter %q matched jobs", query)
+		}
+	}
+	jobs, err := s.recentJobsForMachine(ctx, "build-1", 2)
+	if err != nil || len(jobs) != 2 || jobs[0].ID != 21 || jobs[1].ID != 20 {
+		t.Fatalf("machine recent jobs = %+v, error = %v", jobs, err)
+	}
+	jobs, err = s.recentJobsForMachine(ctx, "build-2", 2)
+	if err != nil || jobs == nil || len(jobs) != 0 {
+		t.Fatalf("empty machine jobs = %+v, error = %v", jobs, err)
+	}
+
+	var repos api.List[api.RepoRollup]
+	decodeEndpoint(t, request("/api/ui/repos"), &repos)
+	if len(repos.Items) != 2 || repos.Items[0].Repo != "acme/api" || repos.Items[0].Stats != (api.RollupStats{}) ||
+		repos.Items[0].Workflows == nil || len(repos.Items[0].Workflows) != 0 {
+		t.Fatalf("watched repo without jobs = %+v", repos.Items)
 	}
 }
 

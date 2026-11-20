@@ -15,6 +15,7 @@ type JobQuery struct {
 	From, To, CursorTime                                             time.Time
 	CursorID                                                         int64
 	Limit                                                            int
+	ActiveOnly, CompletedNewestFirst                                 bool
 }
 
 type JobRecord struct {
@@ -49,7 +50,14 @@ func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) 
 		query += " AND (j.created_at,j.id)<(?,?)"
 		args = append(args, q.CursorTime.Unix(), q.CursorID)
 	}
-	query += " ORDER BY j.created_at DESC,j.id DESC"
+	if q.ActiveOnly {
+		query += " AND j.status IN ('in_progress','queued','waiting','pending')"
+	}
+	if q.CompletedNewestFirst {
+		query += " AND j.status='completed' AND j.completed_at IS NOT NULL ORDER BY j.completed_at DESC,j.id DESC"
+	} else {
+		query += " ORDER BY j.created_at DESC,j.id DESC"
+	}
 	if q.Limit > 0 {
 		query += " LIMIT ?"
 		args = append(args, q.Limit)
