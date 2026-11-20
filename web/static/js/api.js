@@ -61,7 +61,11 @@ async function call(method, path, body) {
   try {
     if (MODE) {
       if (!mockModule) mockModule = await import('./mock.js');
-      return await mockModule.handle(method, path, body, MODE);
+      // Re-read the scenario each call so a tab can switch it (e.g. to
+      // "error" to see how a failed background refresh looks).
+      let mode = MODE;
+      try { mode = sessionStorage.getItem(MOCK_KEY) || MODE; } catch { /* keep MODE */ }
+      return await mockModule.handle(method, path, body, mode);
     }
     return await realCall(method, path, body);
   } catch (e) {

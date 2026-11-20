@@ -85,7 +85,8 @@ export function flashStale(main, err) {
     b = h('div', { class: 'banner warn', 'data-stale': '1', role: 'status' });
     main.insertBefore(b, main.firstChild);
   }
-  b.textContent = `Refresh failed: ${err && err.message ? err.message : 'unknown error'}. Showing the last data loaded.`;
+  const why = (err && err.message ? err.message : 'unknown error').replace(/\.+$/, '');
+  b.textContent = `Refresh failed: ${why}. Showing the last data loaded.`;
 }
 
 export function card({ label, big, sub, note, extra, title }) {

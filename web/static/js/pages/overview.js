@@ -101,7 +101,6 @@ export function view(ctx, d) {
         tip.textContent = `${t}  busy ${fmtNum(pt.busy_runners, 1)} of ${fmtNum(pt.online_runners, 1)} online  ·  ${pt.jobs_started} jobs started  ·  cpu ${isNum(pt.cpu_pct) ? fmtPct(pt.cpu_pct, 0) : 'n/a'}`;
       },
     }));
-    tip.textContent = 'Hover a bar for details. Busy runners are drawn inside online runners.';
   } else {
     chartBox.appendChild(ui.stateBox({ title: 'No samples in this window', body: 'Machines send stats every 10 s once the agent is running.' }));
   }

@@ -61,12 +61,11 @@ export function view(ctx, b) {
           h('span', null, fmtDur(c.p50_s)),
           fastest
             ? h('span', { class: 'mark' }, '◆ fastest')
-            : h('span', { class: 'ratio' }, isNum(c.ratio) ? `${c.ratio.toFixed(2)}×` : 'n/a'),
+            : h('span', { class: 'ratio', title: 'p50 ÷ the fastest p50 for this job' }, isNum(c.ratio) ? `${c.ratio.toFixed(2)}×` : 'n/a'),
           h('div', { class: 'small faint' }, `p90 ${fmtDur(c.p90_s)} · n=${c.n}`));
       }));
   }));
   main.appendChild(ui.panel(`${b.repo} · ${b.workflow} · p50 per machine`,
     h('div', { class: 'table-wrap' }, h('table', { class: 't' }, thead, tbody)),
     { flush: true, right: picker }));
-  main.appendChild(h('p', { class: 'small muted' }, 'Ratio is this machine\'s p50 divided by the fastest p50 for the job. Empty cells: fewer than 3 successful runs there.'));
 }
