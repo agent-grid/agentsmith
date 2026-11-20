@@ -14,9 +14,13 @@
   <string>runner</string>
   <key>EnvironmentVariables</key>
   <dict>
+    <key>HOME</key>
+    <string>/home/runner</string>
     <key>AGENTSMITH_HOME</key>
     <string>/home/runner/.agentsmith</string>
   </dict>
+  <key>Umask</key>
+  <integer>63</integer>
   <key>KeepAlive</key>
   <true/>
   <key>RunAtLoad</key>

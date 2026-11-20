@@ -15,10 +15,10 @@ func TestServiceDefinitions(t *testing.T) {
 		unit   unit
 		render func(unit) []byte
 	}{
-		{"agent-daemon.plist", unit{role: "agent", binary: binary, account: "runner", home: home, system: true}, renderPlist},
-		{"server-launchagent.plist", unit{role: "server", binary: binary, account: "runner", home: home, dataDir: "/home/runner/data <project>"}, renderPlist},
-		{"agent-user.service", unit{role: "agent", binary: binary, account: "runner", home: home}, renderSystemd},
-		{"server-system.service", unit{role: "server", binary: binary, account: "runner", home: home, dataDir: "/home/runner/data % $project", system: true}, renderSystemd},
+		{"agent-daemon.plist", unit{role: "agent", binary: binary, account: "runner", home: home, accountHome: "/home/runner", system: true}, renderPlist},
+		{"server-launchagent.plist", unit{role: "server", binary: binary, account: "runner", home: home, accountHome: "/home/runner", dataDir: "/home/runner/data <project>"}, renderPlist},
+		{"agent-user.service", unit{role: "agent", binary: binary, account: "runner", home: home, accountHome: "/home/runner"}, renderSystemd},
+		{"server-system.service", unit{role: "server", binary: binary, account: "runner", home: home, accountHome: "/home/runner", dataDir: "/home/runner/data % $project", system: true}, renderSystemd},
 	} {
 		t.Run(tc.golden, func(t *testing.T) {
 			want, err := os.ReadFile(filepath.Join("testdata", tc.golden))

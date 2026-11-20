@@ -70,14 +70,26 @@ func ManagedRoot(home, name string) string {
 	return filepath.Join(home, "runners", name)
 }
 
+// physicalRoot is used for identity only. Operations keep the configured path.
+func physicalRoot(root string) string {
+	root = filepath.Clean(root)
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		return resolved
+	} else if !os.IsNotExist(err) || filepath.Dir(root) == root {
+		return root
+	}
+	return filepath.Join(physicalRoot(filepath.Dir(root)), filepath.Base(root))
+}
+
 func Snapshot(home string, cfg config.Config, processes []Process) []Local {
 	byRoot := make(map[string]*Local)
 	rootInfo := func(root string) *Local {
-		if byRoot[root] == nil {
-			digest := sha256.Sum256([]byte(root))
-			byRoot[root] = &Local{Root: root, RunnerState: api.RunnerState{RootHash: hex.EncodeToString(digest[:6])}}
+		key := physicalRoot(root)
+		if byRoot[key] == nil {
+			digest := sha256.Sum256([]byte(key))
+			byRoot[key] = &Local{Root: root, RunnerState: api.RunnerState{RootHash: hex.EncodeToString(digest[:6])}}
 		}
-		return byRoot[root]
+		return byRoot[key]
 	}
 
 	for _, observed := range cfg.Observe {
@@ -89,6 +101,7 @@ func Snapshot(home string, cfg config.Config, processes []Process) []Local {
 	for _, managed := range cfg.Managed {
 		if root := ManagedRoot(home, managed.Name); root != "" {
 			local := rootInfo(root)
+			local.Root = root
 			local.Managed, local.Name, local.Scope = true, managed.Name, managed.Repo
 			local.Labels, local.Version = managed.Labels, managed.Version
 			local.Removing = managed.State == config.Removing
@@ -108,7 +121,7 @@ func Snapshot(home string, cfg config.Config, processes []Process) []Local {
 		}
 		local := listeners[process.PPID]
 		if local == nil {
-			local = byRoot[process.Root]
+			local = byRoot[physicalRoot(process.Root)]
 		}
 		if local != nil && local.Listener {
 			local.Busy = true
@@ -116,7 +129,7 @@ func Snapshot(home string, cfg config.Config, processes []Process) []Local {
 	}
 
 	wanted := make(map[string]bool)
-	for _, local := range byRoot {
+	for key, local := range byRoot {
 		identity, ok := readIdentity(local.Root)
 		if ok {
 			if identity.ID != 0 {
@@ -130,7 +143,7 @@ func Snapshot(home string, cfg config.Config, processes []Process) []Local {
 			}
 		}
 		if local.Name == "" && !local.Managed {
-			wanted[local.Root] = true
+			wanted[key] = true
 		}
 	}
 	for root, identity := range systemdIdentities(wanted) {

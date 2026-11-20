@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
@@ -43,13 +44,8 @@ func Add(ctx context.Context, home string, spec api.RunnerSpec, token, checksum 
 	if !validRepo(spec.Repo) || count < 1 || count > 8 {
 		return errors.New("runner add requires --repo owner/repo and a count between 1 and 8")
 	}
-	if len(spec.Labels) > 64 || (spec.NoDefaultLabels && len(spec.Labels) == 0) {
-		return errors.New("provide 1 to 64 custom labels when default labels are disabled")
-	}
-	for _, label := range spec.Labels {
-		if len(label) == 0 || len(label) > 256 || strings.ContainsAny(label, ",\r\n\x00") {
-			return errors.New("invalid runner label")
-		}
+	if err := validateLabels(spec); err != nil {
+		return err
 	}
 	if token == "" || len(token) > 4096 || strings.ContainsAny(token, " \t\r\n\x00") {
 		return errors.New("a valid runner registration token is required")
@@ -96,6 +92,20 @@ func Add(ctx context.Context, home string, spec api.RunnerSpec, token, checksum 
 	for i := 0; i < count; i++ {
 		if err := installRunner(ctx, home, archive, version, spec, token, out); err != nil {
 			return fmt.Errorf("runner %d of %d: %w", i+1, count, err)
+		}
+	}
+	return nil
+}
+
+var customLabel = regexp.MustCompile(`^[A-Za-z0-9_.][A-Za-z0-9_.-]*$`)
+
+func validateLabels(spec api.RunnerSpec) error {
+	if len(spec.Labels) > 64 || (spec.NoDefaultLabels && len(spec.Labels) == 0) {
+		return errors.New("provide 1 to 64 custom labels when default labels are disabled")
+	}
+	for _, label := range spec.Labels {
+		if len(label) > 256 || !customLabel.MatchString(label) {
+			return errors.New("invalid runner label")
 		}
 	}
 	return nil
@@ -226,13 +236,10 @@ func installRunner(ctx context.Context, home, archive, version string, spec api.
 		return fmt.Errorf("create exclusive runner directory: %w", err)
 	}
 	if err := extractArchive(archive, root); err != nil {
-		os.RemoveAll(root)
-		return fmt.Errorf("extract runner archive: %w", err)
+		return errors.Join(fmt.Errorf("extract runner archive: %w", err), os.RemoveAll(root))
 	}
 	if err := configureRunner(ctx, root, name, spec, token, out); err != nil {
-		// Configuration can fail after contacting GitHub. Keep the directory
-		// available without letting the keeper start an incomplete runner.
-		return fmt.Errorf("configure %s: %w; runner directory retained", name, err)
+		return errors.Join(fmt.Errorf("configure %s: %w", name, err), os.RemoveAll(root))
 	}
 	if err := config.Update(home, func(cfg *config.Config) error {
 		cfg.Managed = append(cfg.Managed, config.Managed{Name: name, Repo: spec.Repo, Version: version, Labels: spec.Labels})
@@ -253,11 +260,25 @@ func configureRunner(ctx context.Context, root, name string, spec api.RunnerSpec
 		args = append(args, "--no-default-labels")
 	}
 
-	return runConfig(ctx, root, args, token, out)
+	if err := runConfig(ctx, root, args, token, out); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(filepath.Join(root, ".runner")); err != nil || !info.Mode().IsRegular() {
+		return errors.New("config.sh did not create a regular .runner file")
+	}
+	return nil
 }
 
 func unregisterRunner(ctx context.Context, root, token string, out io.Writer) error {
-	return runConfig(ctx, root, []string{"remove", "--unattended"}, token, out)
+	// Upstream accepts the removal token through the environment and doesn't
+	// allow --unattended on remove. The child has no interactive stdin.
+	if err := runConfig(ctx, root, []string{"remove"}, token, out); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(filepath.Join(root, ".runner")); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("config.sh remove did not clear .runner")
+	}
+	return nil
 }
 
 func runConfig(ctx context.Context, root string, args []string, token string, out io.Writer) error {
@@ -272,14 +293,22 @@ func runConfig(ctx context.Context, root string, args []string, token string, ou
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	masked := &maskedOutput{out: out, token: token}
-	cmd := exec.CommandContext(ctx, script, args...)
+	cmd := exec.CommandContext(ctx, "/bin/sh", privateScriptArgs(script, args...)...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return killStartedGroup(cmd) }
 	cmd.Dir = root
 	cmd.Env = append(runnerEnv(), "ACTIONS_RUNNER_INPUT_TOKEN="+token)
 	cmd.Stdout, cmd.Stderr = masked, masked
 	cmd.WaitDelay = 2 * time.Second
 	runErr := cmd.Run()
+	if errors.Is(runErr, exec.ErrWaitDelay) {
+		_ = killStartedGroup(cmd)
+	}
 	if err := masked.flush(); err != nil {
 		return errors.New("could not display runner configuration output")
+	}
+	if masked.unrecognizedArgument {
+		return errors.New("config.sh reported an unrecognized command or argument")
 	}
 	if runErr != nil {
 		if runtime.GOOS == "linux" && masked.missingDependencies {
@@ -292,11 +321,12 @@ func runConfig(ctx context.Context, root string, args []string, token string, ou
 
 // maskedOutput retains possible token prefixes across writes from either stream.
 type maskedOutput struct {
-	out                 io.Writer
-	token               string
-	pending             string
-	tail                string
-	missingDependencies bool
+	out                  io.Writer
+	token                string
+	pending              string
+	tail                 string
+	missingDependencies  bool
+	unrecognizedArgument bool
 }
 
 func (m *maskedOutput) Write(p []byte) (int, error) {
@@ -328,7 +358,8 @@ func (m *maskedOutput) output(data string) error {
 	hint := "installdependencies.sh"
 	message := m.tail + strings.ToLower(data)
 	m.missingDependencies = m.missingDependencies || strings.Contains(message, hint)
-	m.tail = message[max(0, len(message)-len(hint)+1):]
+	m.unrecognizedArgument = m.unrecognizedArgument || strings.Contains(message, "unrecognized command") || strings.Contains(message, "unrecognized argument") || strings.Contains(message, "does not recognize the command-line")
+	m.tail = message[max(0, len(message)-len("does not recognize the command-line")+1):]
 	_, err := io.WriteString(m.out, data)
 	return err
 }

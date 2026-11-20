@@ -41,10 +41,12 @@ func (k *Keeper) Reconcile(ctx context.Context, home string, roots []Local) {
 	managed := make(map[string]bool)
 	for i := range roots {
 		r := &roots[i]
-		if !r.Managed || r.Removing || r.Root != ManagedRoot(home, filepath.Base(r.Root)) {
+		root := ManagedRoot(home, filepath.Base(r.Root))
+		if !r.Managed || r.Removing || root == "" || physicalRoot(r.Root) != physicalRoot(root) {
 			continue
 		}
-		managed[r.Root] = true
+		r.Root = root
+		managed[root] = true
 		if !r.Listener && ctx.Err() == nil {
 			k.keepRunning(ctx, home, r, now)
 		}
@@ -57,7 +59,7 @@ func (k *Keeper) Reconcile(ctx context.Context, home string, roots []Local) {
 }
 
 func (k *Keeper) keepRunning(ctx context.Context, home string, r *Local, now time.Time) {
-	lock, err := lockRunner(home, r.Root)
+	lock, err := lockRunner(home, filepath.Base(r.Root))
 	if err != nil {
 		return
 	}
@@ -83,9 +85,10 @@ func (k *Keeper) keepRunning(ctx context.Context, home string, r *Local, now tim
 	if alive {
 		return
 	}
+	key := physicalRoot(r.Root)
 	processes, err := k.list(ctx)
 	if err != nil || slices.ContainsFunc(processes, func(p Process) bool {
-		return !p.Worker && p.Root == r.Root
+		return !p.Worker && physicalRoot(p.Root) == key
 	}) {
 		return
 	}
@@ -130,7 +133,7 @@ func startRunner(root string) error {
 	defer record.Close()
 	defer os.Remove(record.Name())
 
-	cmd := exec.Command(script)
+	cmd := exec.Command("/bin/sh", privateScriptArgs(script)...)
 	cmd.Dir = root
 	cmd.Env = runnerEnv()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -142,27 +145,27 @@ func startRunner(root string) error {
 	defer func() {
 		go func() { _ = cmd.Wait() }()
 	}()
+	return saveWrapperPID(cmd, record, filepath.Join(root, pidFile))
+}
+
+func saveWrapperPID(cmd *exec.Cmd, record *os.File, path string) (err error) {
+	defer func() {
+		if err != nil && !errors.Is(err, syscall.ESRCH) {
+			_ = killStartedGroup(cmd)
+		}
+	}()
 	pid := cmd.Process.Pid
 	info, err := kernelProcess(pid)
 	if err != nil {
-		if !errors.Is(err, syscall.ESRCH) {
-			_ = cmd.Process.Kill()
-		}
 		return err
 	}
 	if err := json.NewEncoder(record).Encode(wrapperPID{PID: pid, Start: info.start}); err != nil {
-		_ = cmd.Process.Kill()
 		return err
 	}
 	if err := record.Close(); err != nil {
-		_ = cmd.Process.Kill()
 		return err
 	}
-	if err := os.Rename(record.Name(), filepath.Join(root, pidFile)); err != nil {
-		_ = cmd.Process.Kill()
-		return err
-	}
-	return nil
+	return os.Rename(record.Name(), path)
 }
 
 func runnerEnv() []string {

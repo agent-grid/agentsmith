@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -23,24 +25,11 @@ type agentLoop struct {
 	client  client
 	queued  []api.Sample
 	revoked bool
-	retryAt time.Time
+	cfgFile os.FileInfo
 }
 
 func (a *agentLoop) tick(ctx context.Context, now time.Time) {
-	if cfg, err := config.Load(a.home); err == nil && checkEnrollment(cfg) == nil {
-		if cfg.MachineID != a.cfg.MachineID || cfg.ServerURL != a.cfg.ServerURL {
-			a.queued = nil
-		}
-		if cfg.AgentToken != a.cfg.AgentToken {
-			a.revoked, a.retryAt = false, time.Time{}
-		}
-		a.cfg = cfg
-	} else {
-		log.Print("could not reload enrolled agent.json")
-		if err == nil {
-			return
-		}
-	}
+	a.reload()
 
 	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -71,7 +60,7 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 	} else {
 		log.Printf("stats sample failed: %v", err)
 	}
-	if ctx.Err() != nil || now.Before(a.retryAt) {
+	if ctx.Err() != nil || a.revoked {
 		return
 	}
 
@@ -99,10 +88,26 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 			beat.Runners = beat.Runners[:0]
 		}
 	}
-	a.send(ctx, now, beat)
+	a.send(ctx, beat)
 }
 
-func (a *agentLoop) send(ctx context.Context, now time.Time, beat api.Heartbeat) {
+func (a *agentLoop) reload() {
+	info, err := os.Lstat(filepath.Join(a.home, "agent.json"))
+	if err == nil && a.cfgFile != nil && info.ModTime().Equal(a.cfgFile.ModTime()) && os.SameFile(info, a.cfgFile) {
+		return
+	}
+	cfg, version, err := config.LoadVersion(a.home)
+	if err != nil || checkEnrollment(cfg) != nil {
+		log.Print("could not reload enrolled agent.json")
+		return
+	}
+	if cfg.MachineID != a.cfg.MachineID || cfg.ServerURL != a.cfg.ServerURL {
+		a.queued = nil
+	}
+	a.cfg, a.cfgFile, a.revoked = cfg, version, false
+}
+
+func (a *agentLoop) send(ctx context.Context, beat api.Heartbeat) {
 	base, err := parseServerURL(a.cfg.ServerURL, a.cfg.AllowHTTP)
 	if err != nil {
 		log.Print("invalid server transport configuration")
@@ -113,14 +118,9 @@ func (a *agentLoop) send(ctx context.Context, now time.Time, beat api.Heartbeat)
 	switch {
 	case err == nil:
 		a.queued = a.queued[:0]
-		a.revoked, a.retryAt = false, time.Time{}
 	case status == http.StatusUnauthorized:
-		if !a.revoked {
-			log.Print("credential revoked; run agentsmith join again")
-		}
-		a.revoked, a.retryAt = true, now.Add(5*time.Minute)
-	case a.revoked:
-		a.retryAt = now.Add(5 * time.Minute)
+		log.Print("credential revoked; run agentsmith join again")
+		a.revoked = true
 	case ctx.Err() == nil:
 		log.Printf("heartbeat failed: %v", err)
 	}

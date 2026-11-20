@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
@@ -93,5 +94,25 @@ func TestRemoveBusyAndObservedRunner(t *testing.T) {
 	}
 	if err := r.run(t.Context(), home, "build-2-abcd", "", true, io.Discard); err == nil {
 		t.Fatal("removed an unmanaged runner")
+	}
+}
+
+func TestRemoveRefusesBusyPhysicalRoot(t *testing.T) {
+	home, root := keeperFixture(t)
+	link := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(filepath.Dir(home), link); err != nil {
+		t.Fatal(err)
+	}
+	r := removal{
+		list: func(context.Context) ([]Process, error) {
+			return []Process{{PID: 11, Root: root}, {PID: 12, PPID: 11, Root: root, Worker: true}}, nil
+		},
+		stop: func(context.Context, string) error {
+			t.Fatal("removal tried to signal a busy runner reached through an alias")
+			return nil
+		},
+	}
+	if err := r.run(t.Context(), filepath.Join(link, filepath.Base(home)), filepath.Base(root), "", false, io.Discard); err == nil || !strings.Contains(err.Error(), "runner is busy") {
+		t.Fatalf("expected a refusal for a busy physical root, got %v", err)
 	}
 }

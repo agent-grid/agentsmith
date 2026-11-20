@@ -34,7 +34,7 @@ func (r removal) run(ctx context.Context, home, name, token string, force bool, 
 	if managedIndex(cfg, name) < 0 {
 		return errors.New("runner is not managed by agentsmith")
 	}
-	lock, err := lockRunner(home, root)
+	lock, err := lockRunner(home, name)
 	if err != nil {
 		return err
 	}
@@ -145,14 +145,15 @@ func (r removal) runnerActivity(ctx context.Context, root string) (listener, bus
 	if err != nil {
 		return false, false, errors.New("could not verify runner activity")
 	}
+	key := physicalRoot(root)
 	listeners := make(map[int]bool)
 	for _, proc := range processes {
-		if proc.Root == root && !proc.Worker {
+		if physicalRoot(proc.Root) == key && !proc.Worker {
 			listeners[proc.PID] = true
 		}
 	}
 	for _, proc := range processes {
-		if proc.Worker && (proc.Root == root || listeners[proc.PPID]) {
+		if proc.Worker && (physicalRoot(proc.Root) == key || listeners[proc.PPID]) {
 			busy = true
 		}
 	}
@@ -160,6 +161,10 @@ func (r removal) runnerActivity(ctx context.Context, root string) (listener, bus
 }
 
 func stopWrapper(ctx context.Context, root string) error {
+	return stopWrapperAfter(ctx, root, 10*time.Second)
+}
+
+func stopWrapperAfter(ctx context.Context, root string, grace time.Duration) error {
 	record, err := readWrapper(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -191,7 +196,7 @@ func stopWrapper(ctx context.Context, root string) error {
 	if err := signalGroup(record.PID, syscall.SIGINT); err != nil {
 		return err
 	}
-	if gone, err := waitForGroup(ctx, record.PID, 10*time.Second); err != nil || gone {
+	if gone, err := waitForGroup(ctx, record.PID, grace); err != nil || gone {
 		return err
 	}
 	// The wrapper may have exited since SIGINT. Require a kernel-verified

@@ -3,6 +3,7 @@ Description=Agent Smith agent
 
 [Service]
 ExecStart=:"/opt/Agent Smith & Tools/agentsmith" "agent" "run"
+Environment="HOME=/home/runner"
 Environment="AGENTSMITH_HOME=/home/runner/.agentsmith"
 Restart=always
 RestartSec=5s

@@ -78,12 +78,11 @@ func verifyWrapper(ctx context.Context, root string, record wrapperPID) (bool, e
 }
 
 func isWrapperCommand(root, command string) bool {
-	for _, script := range []string{"run.sh", "run-helper.sh"} {
-		path := filepath.Join(root, script)
-		for _, prefix := range []string{"", "/bin/bash ", "bash ", "/bin/sh ", "sh "} {
-			if command == prefix+path {
-				return true
-			}
+	for _, prefix := range []string{"/bin/bash ", "bash ", "/bin/sh -c " + privateExec + " agentsmith ", "/bin/sh ", "sh ", ""} {
+		path, ok := strings.CutPrefix(command, prefix)
+		if ok && filepath.IsAbs(path) && (filepath.Base(path) == "run.sh" || filepath.Base(path) == "run-helper.sh") &&
+			physicalRoot(filepath.Dir(path)) == physicalRoot(root) {
+			return true
 		}
 	}
 	return false
@@ -101,11 +100,11 @@ func wrapperAlive(ctx context.Context, root string) (bool, error) {
 }
 
 // Lock files live beside runner directories so removal does not unlink a held lock.
-func lockRunner(home, root string) (*os.File, error) {
-	if root != ManagedRoot(home, filepath.Base(root)) {
-		return nil, errors.New("invalid managed runner root")
+func lockRunner(home, name string) (*os.File, error) {
+	if !managedName.MatchString(name) {
+		return nil, errors.New("invalid managed runner name")
 	}
-	return config.Lock(filepath.Dir(root), filepath.Base(root), true)
+	return config.Lock(filepath.Join(home, "runners"), name, true)
 }
 
 func validateRunnerDir(root string) error {
@@ -116,4 +115,23 @@ func validateRunnerDir(root string) error {
 		}
 	}
 	return nil
+}
+
+const privateExec = `umask 077; exec "$@"`
+
+// exec preserves the script's PID as the leader of its own process group.
+func privateScriptArgs(script string, args ...string) []string {
+	return append([]string{"-c", privateExec, "agentsmith", script}, args...)
+}
+
+func killStartedGroup(cmd *exec.Cmd) error {
+	pid := cmd.Process.Pid
+	if pid <= 1 {
+		return errors.New("invalid child process group")
+	}
+	if err := syscall.Kill(-pid, syscall.SIGKILL); errors.Is(err, syscall.ESRCH) {
+		return os.ErrProcessDone
+	} else {
+		return err
+	}
 }

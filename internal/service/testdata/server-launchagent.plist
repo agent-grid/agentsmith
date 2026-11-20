@@ -12,6 +12,13 @@
     <string>--data-dir</string>
     <string>/home/runner/data &lt;project&gt;</string>
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>/home/runner</string>
+  </dict>
+  <key>Umask</key>
+  <integer>63</integer>
   <key>KeepAlive</key>
   <true/>
   <key>RunAtLoad</key>

@@ -52,7 +52,7 @@ func Home() (string, error) {
 }
 
 func EnsureHome(home string) error {
-	if err := os.MkdirAll(home, 0700); err != nil {
+	if err := MakePrivateDirs(home); err != nil {
 		return err
 	}
 	info, err := os.Lstat(home)
@@ -65,24 +65,50 @@ func EnsureHome(home string) error {
 	return nil
 }
 
+// MakePrivateDirs leaves existing parents alone and gives each new directory
+// mode 0700, even when the inherited umask masks owner permissions.
+func MakePrivateDirs(path string) error {
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		return nil
+	}
+	parent := filepath.Dir(path)
+	if parent != path {
+		if err := MakePrivateDirs(parent); err != nil {
+			return err
+		}
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		if info, statErr := os.Stat(path); errors.Is(err, os.ErrExist) && statErr == nil && info.IsDir() {
+			return nil
+		}
+		return err
+	}
+	return os.Chmod(path, 0700)
+}
+
 func Load(home string) (Config, error) {
+	cfg, _, err := LoadVersion(home)
+	return cfg, err
+}
+
+func LoadVersion(home string) (Config, os.FileInfo, error) {
 	var cfg Config
 	file, err := os.OpenFile(filepath.Join(home, "agent.json"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return cfg, err
+		return cfg, nil, err
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return cfg, err
+		return cfg, nil, err
 	}
 	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() > 1<<20 {
-		return cfg, errors.New("agent.json must be a regular file with permissions 0600 and at most 1 MiB")
+		return cfg, nil, errors.New("agent.json must be a regular file with permissions 0600 and at most 1 MiB")
 	}
 	if err := json.NewDecoder(file).Decode(&cfg); err != nil {
-		return Config{}, errors.New("invalid agent.json")
+		return Config{}, nil, errors.New("invalid agent.json")
 	}
-	return cfg, nil
+	return cfg, info, nil
 }
 
 // Update serializes read-modify-write operations across processes.

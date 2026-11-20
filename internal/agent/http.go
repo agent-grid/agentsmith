@@ -15,16 +15,22 @@ import (
 )
 
 type client struct {
-	http *http.Client
+	http  *http.Client
+	plain *http.Client
 }
 
 func newClient() client {
-	return client{http: &http.Client{
+	standard := &http.Client{
 		Timeout: 10 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
-	}}
+	}
+	direct := *standard
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	direct.Transport = transport
+	return client{http: standard, plain: &direct}
 }
 
 func parseServerURL(raw string, allowHTTP bool) (*url.URL, error) {
@@ -65,7 +71,11 @@ func (c client) request(ctx context.Context, base *url.URL, path, token string, 
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := c.http.Do(req)
+	transport := c.http
+	if base.Scheme == "http" {
+		transport = c.plain
+	}
+	resp, err := transport.Do(req)
 	if err != nil {
 		return 0, errors.New("server request failed")
 	}

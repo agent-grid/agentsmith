@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"github.com/agent-grid/agentsmith/internal/agent/config"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -52,6 +53,21 @@ func TestKeeperRateLimit(t *testing.T) {
 			t.Fatalf("at %s: starts=%d failing=%t, want %d/%t", tc.offset, count, roots[0].Failing, tc.count, tc.failing)
 		}
 	}
+
+	remove := removal{
+		list: emptyProcessList,
+		stop: func(context.Context, string) error {
+			cfg, err := config.Load(home)
+			if err != nil || cfg.Managed[0].State != config.Removing {
+				t.Fatal("failing runner was not marked removing before stop")
+			}
+			return nil
+		},
+	}
+	if err := remove.run(t.Context(), home, filepath.Base(root), "", false, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+
 }
 
 func TestKeeperWaitsForRecordedWrapper(t *testing.T) {
@@ -109,7 +125,7 @@ func emptyProcessList(context.Context) ([]Process, error) { return nil, nil }
 func TestDetachedFixtureWrapperIsRecordedAndVerified(t *testing.T) {
 	_, root := keeperFixture(t)
 	script := filepath.Join(root, "run.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\n/bin/sleep 1\nexit 0\n"), 0700); err != nil {
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n: > private-file\n/bin/sleep 1\nexit 0\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := startRunner(root); err != nil {
@@ -130,9 +146,32 @@ func TestDetachedFixtureWrapperIsRecordedAndVerified(t *testing.T) {
 	if err != nil || !alive {
 		t.Fatalf("temporary wrapper could not be verified: alive=%t, error=%v", alive, err)
 	}
+	protected := filepath.Join(root, "private-file")
+	waitForFixtureFile(t, protected)
+	info, err := os.Stat(protected)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("detached runner did not get a private umask")
+	}
 	record.Start++
 	verified, err := verifyWrapper(t.Context(), root, record)
 	if err != nil || verified {
 		t.Fatal("a stale PID record was accepted")
 	}
+}
+
+func TestKeeperFindsListenerByPhysicalRootUnderLock(t *testing.T) {
+	home, root := keeperFixture(t)
+	link := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(filepath.Dir(home), link); err != nil {
+		t.Fatal(err)
+	}
+	keeper := NewKeeper()
+	keeper.list = func(context.Context) ([]Process, error) {
+		return []Process{{PID: 11, Root: ManagedRoot(filepath.Join(link, filepath.Base(home)), filepath.Base(root))}}, nil
+	}
+	keeper.start = func(string) error {
+		t.Fatal("keeper bypassed an existing listener via a path alias")
+		return nil
+	}
+	keeper.Reconcile(t.Context(), home, []Local{{Root: root, RunnerState: api.RunnerState{Managed: true}}})
 }

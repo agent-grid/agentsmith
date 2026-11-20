@@ -6,11 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -72,7 +77,7 @@ func TestJoinAndHeartbeat(t *testing.T) {
 	}))
 	defer server.Close()
 	var printed bytes.Buffer
-	if err := join(t.Context(), home, []string{server.URL, "-", "--name", machineID},
+	if err := join(t.Context(), home, []string{server.URL, "-", "--allow-http", "--name", machineID},
 		strings.NewReader(joinToken+"\n"), &printed); err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +85,7 @@ func TestJoinAndHeartbeat(t *testing.T) {
 		t.Fatal("join printed a credential")
 	}
 	cfg, err := config.Load(home)
-	if err != nil || cfg.MachineID != machineID || cfg.DisplayName != machineID || cfg.AgentToken != bearer || cfg.AllowHTTP {
+	if err != nil || cfg.MachineID != machineID || cfg.DisplayName != machineID || cfg.AgentToken != bearer || !cfg.AllowHTTP {
 		t.Fatal("saved enrollment is incorrect")
 	}
 	listErr := errors.New("fixture ps failure")
@@ -124,6 +129,10 @@ func TestJoinAndHeartbeat(t *testing.T) {
 		t.Fatal("acknowledged samples remain queued")
 	}
 
+	var logs bytes.Buffer
+	previousLog := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(previousLog)
 	setReply(http.StatusUnauthorized)
 	revokedAt := now.Add(20 * time.Second)
 	a.tick(t.Context(), revokedAt)
@@ -131,11 +140,25 @@ func TestJoinAndHeartbeat(t *testing.T) {
 		a.tick(t.Context(), revokedAt.Add(time.Duration(i)*10*time.Second))
 	}
 	if len(received()) != 3 || len(a.queued) != 30 {
-		t.Fatal("revocation did not back off while queueing samples")
+		t.Fatal("revocation did not pause heartbeats while queueing samples")
 	}
 	a.tick(t.Context(), revokedAt.Add(5*time.Minute))
-	if len(received()) != 4 {
-		t.Fatal("revoked agent did not retry after five minutes")
+	if len(received()) != 3 || len(a.queued) != 31 {
+		t.Fatal("revoked agent retried or stopped local sampling")
+	}
+	if strings.Count(logs.String(), "credential revoked; run agentsmith join again") != 1 {
+		t.Fatal("revocation message was not logged exactly once")
+	}
+	setReply(http.StatusOK)
+	if err := config.Update(home, func(cfg *config.Config) error {
+		cfg.DisplayName = "build-2"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a.tick(t.Context(), revokedAt.Add(6*time.Minute))
+	if len(received()) != 4 || a.revoked || len(a.queued) != 0 {
+		t.Fatal("agent did not resume after agent.json changed")
 	}
 }
 
@@ -168,5 +191,69 @@ func TestQueueKeepsNewest60Samples(t *testing.T) {
 	}
 	if len(a.queued) != 60 || a.queued[0].T.Unix() != 13 || a.queued[59].T.Unix() != 72 {
 		t.Fatal("queue did not retain the newest 60 samples in order")
+	}
+}
+
+func TestPlainHTTPBypassesProxy(t *testing.T) {
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/agent/v1/enroll":
+			var req api.EnrollRequest
+			if json.NewDecoder(r.Body).Decode(&req) != nil || req.JoinToken != "asj_TESTTOKEN" {
+				t.Error("direct connection did not receive enroll request")
+			}
+		case "/api/agent/v1/heartbeat":
+			if r.Header.Get("Authorization") != "Bearer asa_TESTTOKEN" {
+				t.Error("direct connection did not receive heartbeat authentication")
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer destination.Close()
+
+	c := newClient()
+	plain := c.plain.Transport.(*http.Transport)
+	if plain.Proxy != nil {
+		t.Fatal("plain HTTP transport installed a proxy selector")
+	}
+	plain.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if address != "example.com:80" {
+			t.Errorf("dialed unexpected address: %q", address)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, destination.Listener.Addr().String())
+	}
+	base, err := parseServerURL("http://example.com", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.request(t.Context(), base, "/api/agent/v1/enroll", "", api.EnrollRequest{JoinToken: "asj_TESTTOKEN"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.request(t.Context(), base, "/api/agent/v1/heartbeat", "asa_TESTTOKEN", api.Heartbeat{}, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgentStartupSetsPrivateUmask(t *testing.T) {
+	if os.Args[len(os.Args)-1] == "agent-umask-fixture" {
+		syscall.Umask(0022)
+		// There is no enrollment in the fixture, so Main returns before starting its loop.
+		if err := Main(nil); err == nil {
+			t.Fatal("unenrolled test agent started")
+		}
+		if err := os.WriteFile("agent-created-file", nil, 0666); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat("agent-created-file")
+		if err != nil || info.Mode().Perm() != 0600 {
+			t.Fatal("agent startup did not set umask 0077")
+		}
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAgentStartupSetsPrivateUmask$", "--", "agent-umask-fixture")
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(cmd.Environ(), "AGENTSMITH_HOME="+filepath.Join(cmd.Dir, "unconfigured"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("umask fixture failed: %v\n%s", err, out)
 	}
 }

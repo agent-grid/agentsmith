@@ -6,6 +6,7 @@ Wants=network-online.target
 [Service]
 User=runner
 ExecStart=:"/opt/Agent Smith & Tools/agentsmith" "server" "run" "--data-dir" "/home/runner/data %% $project"
+Environment="HOME=/home/runner"
 Restart=always
 RestartSec=5s
 KillMode=process

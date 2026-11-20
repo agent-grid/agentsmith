@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"unicode"
 
@@ -24,7 +26,8 @@ func Main(args []string) error {
 	if err != nil {
 		return err
 	}
-	ctx := context.Background()
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
 	switch args[0] {
 	case "list":
 		if len(args) != 1 {
@@ -53,6 +56,18 @@ func Main(args []string) error {
 		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || (*stdin != "" && *stdin != "-") {
 			return errors.New("invalid runner add options; use --token - to read from stdin")
 		}
+		spec := api.RunnerSpec{Repo: *repo, NoDefaultLabels: *noDefault, Count: *count}
+		if *count < 1 {
+			return errors.New("runner count must be between 1 and 8")
+		}
+		if *labels != "" {
+			for label := range strings.SplitSeq(*labels, ",") {
+				spec.Labels = append(spec.Labels, label)
+			}
+		}
+		if err := validateLabels(spec); err != nil {
+			return err
+		}
 		if os.Geteuid() == 0 {
 			return errors.New("runner add must run as the runner's non-root user")
 		}
@@ -61,15 +76,6 @@ func Main(args []string) error {
 			token, err = config.ReadToken(os.Stdin)
 			if err != nil {
 				return err
-			}
-		}
-		spec := api.RunnerSpec{Repo: *repo, NoDefaultLabels: *noDefault, Count: *count}
-		if *count < 1 {
-			return errors.New("runner count must be between 1 and 8")
-		}
-		if *labels != "" {
-			for label := range strings.SplitSeq(*labels, ",") {
-				spec.Labels = append(spec.Labels, strings.TrimSpace(label))
 			}
 		}
 		return Add(ctx, home, spec, token, *checksum, os.Stdout)
@@ -116,13 +122,11 @@ func observe(home string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if resolved, err := filepath.EvalSymlinks(root); err == nil {
-		root = resolved
-	}
+	key := physicalRoot(root)
 	record := config.Observed{Root: root, Name: *name, Repo: *repo, ID: *id}
 	return config.Update(home, func(cfg *config.Config) error {
 		for i := range cfg.Observe {
-			if cfg.Observe[i].Root == root {
+			if physicalRoot(cfg.Observe[i].Root) == key {
 				cfg.Observe[i] = record
 				return nil
 			}

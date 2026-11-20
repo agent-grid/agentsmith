@@ -78,5 +78,5 @@ func unitWorkingDirectory(path string) string {
 	if scanner.Err() != nil || !filepath.IsAbs(root) {
 		return ""
 	}
-	return filepath.Clean(root)
+	return physicalRoot(root)
 }

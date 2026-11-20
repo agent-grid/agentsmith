@@ -22,11 +22,12 @@ func Main(args []string) error {
 	if len(args) != 0 && (len(args) != 1 || args[0] != "run") {
 		return errors.New("usage: agentsmith agent [run]")
 	}
+	syscall.Umask(0077)
 	home, err := config.Home()
 	if err != nil {
 		return err
 	}
-	cfg, err := config.Load(home)
+	cfg, cfgFile, err := config.LoadVersion(home)
 	if err != nil {
 		return err
 	}
@@ -42,7 +43,7 @@ func Main(args []string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	loop := agentLoop{
-		home: home, cfg: cfg, sample: stats.New(ctx, home).Sample, list: runner.ListProcesses,
+		home: home, cfg: cfg, cfgFile: cfgFile, sample: stats.New(ctx, home).Sample, list: runner.ListProcesses,
 		keeper: runner.NewKeeper(), client: newClient(),
 	}
 	ticker := time.NewTicker(10 * time.Second)
@@ -62,7 +63,9 @@ func JoinMain(args []string) error {
 	if err != nil {
 		return err
 	}
-	return join(context.Background(), home, args, os.Stdin, os.Stdout)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	return join(ctx, home, args, os.Stdin, os.Stdout)
 }
 
 func join(ctx context.Context, home string, args []string, stdin io.Reader, out io.Writer) error {

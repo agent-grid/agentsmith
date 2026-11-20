@@ -79,3 +79,19 @@ func TestConcurrentUpdates(t *testing.T) {
 		t.Fatal("concurrent config update lost a record")
 	}
 }
+
+func TestEnsureHomeCreatesEveryNewParentPrivate(t *testing.T) {
+	base := t.TempDir()
+	outer := filepath.Join(base, "outer")
+	middle := filepath.Join(outer, "middle")
+	home := filepath.Join(middle, "agent")
+	if err := EnsureHome(home); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{outer, middle, home} {
+		info, err := os.Stat(path)
+		if err != nil || info.Mode().Perm() != 0700 {
+			t.Fatal("a newly created agent home parent was not private")
+		}
+	}
+}

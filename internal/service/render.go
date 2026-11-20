@@ -10,12 +10,13 @@ import (
 )
 
 type unit struct {
-	role    string
-	binary  string
-	account string
-	home    string
-	dataDir string
-	system  bool
+	role        string
+	binary      string
+	account     string
+	accountHome string
+	home        string
+	dataDir     string
+	system      bool
 }
 
 func (u unit) args() []string {
@@ -50,12 +51,15 @@ func renderPlist(u unit) []byte {
 	if u.system {
 		writePlistString(&b, "UserName", u.account)
 	}
+	b.WriteString("  <key>EnvironmentVariables</key>\n  <dict>\n")
+	b.WriteString("    <key>HOME</key>\n")
+	writeXMLString(&b, "    ", u.accountHome)
 	if u.role == "agent" {
-		b.WriteString("  <key>EnvironmentVariables</key>\n  <dict>\n")
 		b.WriteString("    <key>AGENTSMITH_HOME</key>\n")
 		writeXMLString(&b, "    ", u.home)
-		b.WriteString("  </dict>\n")
 	}
+	b.WriteString("  </dict>\n")
+	b.WriteString("  <key>Umask</key>\n  <integer>63</integer>\n")
 	b.WriteString("  <key>KeepAlive</key>\n  <true/>\n")
 	b.WriteString("  <key>RunAtLoad</key>\n  <true/>\n")
 	b.WriteString("  <key>AbandonProcessGroup</key>\n  <true/>\n")
@@ -94,6 +98,8 @@ func renderSystemd(u unit) []byte {
 		}
 		writeSystemdArg(&b, arg)
 	}
+	b.WriteString("\nEnvironment=")
+	writeSystemdArg(&b, "HOME="+u.accountHome)
 	b.WriteByte('\n')
 	if u.role == "agent" {
 		b.WriteString("Environment=")

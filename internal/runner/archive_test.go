@@ -39,6 +39,7 @@ set -eu
 [ "${10}" = --no-default-labels ] || exit 1
 printf '%s' TEST_REGISTRATION_
 printf '%s\n' TOKEN
+: > .runner
 `
 	archive, digest := makeArchive(t, []archiveEntry{
 		{tar.TypeDir, "bin.2.0.0", "", 0750},
@@ -77,6 +78,10 @@ printf '%s\n' TOKEN
 	var out bytes.Buffer
 	if err := configureRunner(t.Context(), root, "build-1-abcd", spec, token, &out); err != nil {
 		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(root, ".runner"))
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("configure did not give generated files a private umask")
 	}
 	if out.String() != "[redacted]\n" {
 		t.Fatal("configuration output did not mask its token")

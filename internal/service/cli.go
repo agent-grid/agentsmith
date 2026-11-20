@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/agent-grid/agentsmith/internal/agent/config"
 )
 
 const usage = "usage: agentsmith service install|uninstall|status server|agent [--user USER] [--data-dir DIR]"
@@ -96,7 +98,8 @@ func (u *unit) installPaths(target *user.User, dataDir string) error {
 	if err != nil {
 		return err
 	}
-	u.home = filepath.Join(target.HomeDir, ".agentsmith")
+	u.accountHome = target.HomeDir
+	u.home = filepath.Join(u.accountHome, ".agentsmith")
 	if u.role == "agent" {
 		if override := os.Getenv("AGENTSMITH_HOME"); override != "" {
 			u.home, err = filepath.Abs(override)
@@ -140,52 +143,73 @@ func launchd(action string, u unit, target *user.User, uid uint32) error {
 		dir = filepath.Join(target.HomeDir, "Library", "LaunchAgents")
 	}
 	path := filepath.Join(dir, u.launchLabel()+".plist")
-	label := domain + "/" + u.launchLabel()
-	switch action {
-	case "status":
-		if err := exec.Command("/bin/launchctl", "print", label).Run(); err != nil {
-			return errors.New("service is unavailable in the selected launchd domain")
-		}
-		fmt.Printf("Loaded %s\n", u.launchLabel())
-		return nil
-	case "uninstall":
-		if err := command("/bin/launchctl", "bootout", label); err != nil {
-			return err
-		}
-		return os.Remove(path)
-	case "install":
+	ctl := serviceCommand("/bin/launchctl")
+	if action == "install" {
 		if err := makeLogs(u, target, uid); err != nil {
 			return err
 		}
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			return err
 		}
-		if err := writeUnit(path, renderPlist(u)); err != nil {
-			return err
-		}
-		if err := command("/bin/launchctl", "bootstrap", domain, path); err != nil {
-			return err
-		}
+	}
+	if err := applyLaunchd(ctl, action, domain, path, u); err != nil {
+		return err
+	}
+	switch action {
+	case "install":
 		fmt.Printf("Installed %s\n", u.launchLabel())
+	case "status":
+		fmt.Printf("Loaded %s\n", u.launchLabel())
 	}
 	return nil
+}
+
+func applyLaunchd(ctl serviceControl, action, domain, path string, u unit) error {
+	label := domain + "/" + u.launchLabel()
+	if action == "status" {
+		if _, err := ctl("print", label); err != nil {
+			return errors.New("service is unavailable in the selected launchd domain")
+		}
+		return nil
+	}
+	out, err := ctl("bootout", label)
+	if err != nil && !serviceAbsent(out, "no such process", "could not find service", "not loaded") {
+		return err
+	}
+	if action == "uninstall" {
+		err := os.Remove(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if err := writeUnit(path, renderPlist(u)); err != nil {
+		return err
+	}
+	_, err = ctl("bootstrap", domain, path)
+	return err
 }
 
 func makeLogs(u unit, target *user.User, uid uint32) error {
 	dir := filepath.Join(u.home, "logs")
 	if !u.system || uid == 0 {
-		return os.MkdirAll(dir, 0700)
+		return config.MakePrivateDirs(dir)
 	}
 	gid, err := strconv.ParseUint(target.Gid, 10, 32)
 	if err != nil {
 		return errors.New("invalid service user group ID")
 	}
-	cmd := exec.Command("/bin/mkdir", "-p", "-m", "700", dir)
+	cmd := privateMkdir(dir)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: uint32(gid), Groups: []uint32{uint32(gid)}}}
 	if err := cmd.Run(); err != nil {
 		return errors.New("could not create service log directory as the service user")
 	}
 	return nil
+}
+
+func privateMkdir(dir string) *exec.Cmd {
+	// mkdir -m with -p applies the explicit mode only to the final component.
+	return exec.Command("/bin/sh", "-c", `umask 077; exec /bin/mkdir -p "$1"`, "agentsmith", dir)
 }
 
 func systemd(action string, u unit, target *user.User) error {
@@ -200,39 +224,81 @@ func systemd(action string, u unit, target *user.User) error {
 		dir = filepath.Join(configDir, "systemd", "user")
 	}
 	path := filepath.Join(dir, u.unitName())
-	systemctl := func(args ...string) error {
-		return command("/usr/bin/systemctl", append(scope, args...)...)
-	}
-	switch action {
-	case "status":
-		return systemctl("is-active", u.unitName())
-	case "uninstall":
-		if err := systemctl("disable", "--now", u.unitName()); err != nil {
-			return err
-		}
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return systemctl("daemon-reload")
-	case "install":
+	ctl := serviceCommand("/usr/bin/systemctl", scope...)
+	if action == "install" {
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			return err
 		}
-		if err := writeUnit(path, renderSystemd(u)); err != nil {
-			return err
-		}
-		if err := systemctl("daemon-reload"); err != nil {
-			return err
-		}
-		if err := systemctl("enable", "--now", u.unitName()); err != nil {
-			return err
-		}
+	}
+	if err := applySystemd(ctl, action, path, u, os.Stdout); err != nil {
+		return err
+	}
+	if action == "install" {
 		fmt.Printf("Installed %s\n", u.unitName())
 		if !u.system {
 			fmt.Printf("For startup without a login, run loginctl enable-linger %s.\n", target.Username)
 		}
 	}
 	return nil
+}
+
+func applySystemd(ctl serviceControl, action, path string, u unit, stdout io.Writer) error {
+	name := u.unitName()
+	switch action {
+	case "status":
+		out, err := ctl("is-active", name)
+		_, _ = stdout.Write(out)
+		return err
+	case "uninstall":
+		out, err := ctl("disable", "--now", name)
+		if err != nil && !serviceAbsent(out, "does not exist", "not loaded", "not found") {
+			return err
+		}
+		if err := os.Remove(path); errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		_, err = ctl("daemon-reload")
+		return err
+	case "install":
+		if err := writeUnit(path, renderSystemd(u)); err != nil {
+			return err
+		}
+		if _, err := ctl("daemon-reload"); err != nil {
+			return err
+		}
+		if _, err := ctl("enable", name); err != nil {
+			return err
+		}
+		_, err := ctl("restart", name)
+		return err
+	}
+	return nil
+}
+
+type serviceControl func(args ...string) ([]byte, error)
+
+func serviceCommand(binary string, prefix ...string) serviceControl {
+	return func(args ...string) ([]byte, error) {
+		cmd := exec.Command(binary, append(append([]string(nil), prefix...), args...)...)
+		cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return out, fmt.Errorf("%s failed: %w: %s", filepath.Base(binary), err, strings.TrimSpace(string(out)))
+		}
+		return out, nil
+	}
+}
+
+func serviceAbsent(out []byte, messages ...string) bool {
+	message := strings.ToLower(string(out))
+	for _, absent := range messages {
+		if strings.Contains(message, absent) {
+			return true
+		}
+	}
+	return false
 }
 
 func writeUnit(path string, contents []byte) error {
@@ -253,13 +319,4 @@ func writeUnit(path string, contents []byte) error {
 		return err
 	}
 	return os.Rename(file.Name(), path)
-}
-
-func command(name string, args ...string) error {
-	cmd := exec.Command(name, args...)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%s failed: %w", name, err)
-	}
-	return nil
 }
