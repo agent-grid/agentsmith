@@ -95,9 +95,10 @@ func Capacity(in CapacityInput) api.Capacity {
 }
 
 func capacityPool(name string, n int, minutes, days, observed, target float64, samples []WeightedSample) api.CapacityPool {
+	totals := Totals(samples)
 	p := api.CapacityPool{Name: name, Machines: n, MergesPerDayObserved: observed, RunnerMinutesPerDay: minutes / days,
-		UtilizationPct: Totals(samples).Utilization()}
-	p.RunnersOnlineAvg = Totals(samples).Online / (days * 86400)
+		UtilizationPct: totals.Utilization()}
+	p.RunnersOnlineAvg = totals.Online / (days * 86400)
 	hours := make(map[time.Time]SampleTotals)
 	for _, sample := range samples {
 		if sample.Online == nil || sample.Busy == nil {

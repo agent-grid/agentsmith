@@ -299,11 +299,14 @@ func (p *pollCycle) listPage(repo *repoCycle, historical bool) (stop, advanced b
 		p.record(repo.name, "save listing progress", err)
 		return true, false
 	}
+	var note string
 	if listing.Truncated {
-		note := "workflow runs truncated in a five-minute listing window"
+		note = "workflow runs truncated in a five-minute listing window"
 		p.status.LastError = repo.name + ": " + note
+	}
+	if note != "" || (!historical && len(listing.Slices) == 0) {
 		if err := p.server.Store.SaveRepoPoll(p.ctx, repo.name, p.now, note); err != nil {
-			p.record(repo.name, "store listing note", err)
+			p.record(repo.name, "store repository poll result", err)
 			return true, false
 		}
 	}

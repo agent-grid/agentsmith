@@ -17,6 +17,7 @@ type githubBudget struct {
 	Minutes           map[int64]int
 	Remaining         *int
 	Reset             time.Time
+	ResetFromHeader   bool
 	RetryAt           time.Time
 	RetryReason       string
 	SecondaryFailures int
@@ -109,19 +110,22 @@ func (b *githubBudget) observeRate(now time.Time, rate github.Rate) {
 	if rate.Remaining == nil {
 		return
 	}
-	reset := rate.Reset
-	if !reset.After(now) {
-		reset = b.Reset
-		if !reset.After(now) {
-			reset = now.Add(time.Hour)
+	if rate.Reset.After(now) {
+		if b.ResetFromHeader && b.Reset.After(rate.Reset) {
+			return
 		}
+		if !b.ResetFromHeader || rate.Reset.After(b.Reset) {
+			b.Remaining = rate.Remaining
+		}
+		b.Reset, b.ResetFromHeader = rate.Reset, true
+	} else if !b.Reset.After(now) {
+		b.Reset, b.ResetFromHeader = now.Add(time.Hour), false
 	}
 	// Preserve the low-water mark within a reset window. Another request may
 	// have already reserved a slot or returned a newer balance.
-	if b.Remaining == nil || !b.Reset.After(now) || reset.After(b.Reset) || *rate.Remaining < *b.Remaining {
+	if b.Remaining == nil || *rate.Remaining < *b.Remaining {
 		b.Remaining = rate.Remaining
 	}
-	b.Reset = maxTime(b.Reset, reset)
 }
 
 func (b *githubBudget) pause(now time.Time, limit int) *githubPause {

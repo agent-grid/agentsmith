@@ -230,8 +230,8 @@ func (s *Store) JobWorkflowAttempts(ctx context.Context, from, to time.Time) ([]
 
 func (s *Store) JobStarts(ctx context.Context, from, to time.Time, bucket time.Duration) (map[int]int, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT (started_at-?)/?, COUNT(*) FROM jobs INDEXED BY jobs_by_created
-	WHERE created_at BETWEEN ? AND ? AND started_at BETWEEN ? AND ? AND conclusion<>'skipped' GROUP BY 1`,
-		from.Unix(), int64(bucket/time.Second), from.Unix(), to.Unix(), from.Unix(), to.Unix())
+	WHERE created_at BETWEEN ? AND ? AND started_at BETWEEN ? AND ? AND conclusion<>'skipped' GROUP BY 1 LIMIT ?`,
+		from.Unix(), int64(bucket/time.Second), from.Unix(), to.Unix(), from.Unix(), to.Unix(), int(to.Sub(from)/bucket)+1)
 	if err != nil {
 		return nil, err
 	}
