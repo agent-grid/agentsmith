@@ -1,10 +1,20 @@
-# Agent Smith
+<p align="center">
+  <img src="brand/hero.svg" alt="Agent Smith: classified compute, declassified costs" width="880">
+</p>
 
-Run your GitHub Actions CI on hardware you own, and see whether the fleet keeps up.
+<p align="center">
+  <strong>Run GitHub Actions on your own hardware.</strong><br>
+  One open-source binary, <code>agentsmith</code>, supervises self-hosted runners on your Mac minis, Hetzner and VPS boxes and shows the whole fleet on one dashboard.
+</p>
 
-Agent Smith is the open-source, run-on-your-own-hardware alternative to per-minute cloud CI runners, from the team behind AgentGrid. It is one static binary, `agentsmith`: on each CI machine it supervises GitHub Actions self-hosted runners and reports machine stats; on one machine it hosts a dashboard for the whole fleet. GitHub's own runner still executes the jobs; Agent Smith puts runners on your machines and shows you utilization, queue time, per-machine speed and remaining capacity.
+<p align="center">
+  Grown out of <strong>AgentGrid</strong>, the agent tool, for teams whose agents merge a hundred PRs a day.<br>
+  Think of it as the open-source Blacksmith: Blacksmith bills by the minute; Agent Smith bills you <code>[REDACTED]</code>. It is zero.
+</p>
 
-The name is a nod to The Matrix (many identical agents, everywhere at once), and a friendly wink at the hosted runner services that already have "smith" in their names. This one runs on your machines.
+## What it is
+
+Agent Smith is one static binary, `agentsmith`, with two roles. On each CI machine it supervises GitHub Actions self-hosted runners and reports machine stats; on one machine it hosts a dashboard for the whole fleet. GitHub's own runner still executes the jobs: Agent Smith puts runners on your machines and tells you whether they keep up, with utilization, queue time, per-machine speed and remaining capacity.
 
 ```
 Overview · last 24 h                                         GitHub poll: ok, 41 s ago
@@ -242,4 +252,6 @@ Apache-2.0. See [LICENSE](LICENSE).
 
 ---
 
-Agent Smith is an independent open-source project. It is not affiliated with GitHub, with any hosted CI provider, or with any film studio.
+Agent Smith is an independent open-source project. It is not affiliated with GitHub, Blacksmith or any film studio.
+
+The bundled fonts, IBM Plex and Bricolage Grotesque ([`web/static/brand/fonts`](web/static/brand/fonts)), are licensed under the SIL Open Font License.
