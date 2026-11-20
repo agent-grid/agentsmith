@@ -1,0 +1,99 @@
+package store
+
+import (
+	"database/sql"
+	"testing"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/github"
+)
+
+func TestJobAttribution(t *testing.T) {
+	ctx := t.Context()
+	st, err := Open(Memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	now := time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := st.DB.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, m := range []struct {
+		name string
+		seen time.Time
+	}{
+		{"build-1", now}, {"build-2", now}, {"build-3", now.Add(-73 * time.Hour)}, {"build-4", now.Add(-73 * time.Hour)},
+	} {
+		exec("INSERT INTO machines(id,display_name,created_at,last_seen_at) VALUES (?,?,?,?)", m.name, m.name, m.seen.Unix(), m.seen.Unix())
+	}
+	runner := func(machine, root, name, scope string, id any) {
+		exec(`INSERT INTO runners(machine_id,root_hash,name,scope,github_runner_id,first_seen_at,last_seen_at) VALUES (?,?,?,?,?,?,?)`,
+			machine, root, name, scope, id, now.Unix(), now.Unix())
+	}
+	runner("build-1", "1", "exact", "ACME", 21)
+	runner("build-2", "2", "exact", "acme/api", 21)
+	runner("build-1", "3", "unique", "acme/web", nil)
+	runner("build-1", "4", "unique", "acme/web", nil)
+	runner("build-1", "5", "ambiguous", "acme", nil)
+	runner("build-2", "6", "ambiguous", "acme/web", nil)
+	runner("build-3", "7", "stale", "acme/web", nil)
+	runner("build-4", "8", "wrong-scope", "acme/api", 22)
+	runner("build-1", "9", "conflict", "acme/web", 33)
+	runner("build-2", "a", "conflict", "acme", 33)
+	runner("build-1", "b", "exact-stale", "acme/web", 44)
+	runner("build-4", "c", "exact-stale", "acme/web", 45)
+	cases := []struct {
+		name, group, machine, ranOn string
+		runnerID                    int64
+	}{
+		{"exact", "GitHub Actions", "build-1", "fleet", 21},
+		{"unique", "", "build-1", "fleet", 61},
+		{"ambiguous", "", "", "other", 0},
+		{"stale", "", "", "other", 0},
+		{"wrong-scope", "", "", "other", 22},
+		{"conflict", "", "", "other", 33},
+		{"exact-stale", "", "build-4", "fleet", 45},
+		{"hosted", "GitHub Actions", "", "hosted", 53},
+		{"external", "", "", "other", 54},
+		{"", "", "", "", 0},
+		{"new", "", "", "other", 0},
+	}
+	run := github.Run{ID: 555, Attempt: 1, Created: now, Updated: now, Status: "completed"}
+	if _, err := st.UpsertPollRun(ctx, "acme/web", run); err != nil {
+		t.Fatal(err)
+	}
+	var jobs []github.Job
+	for i, tc := range cases {
+		var id *int64
+		if tc.runnerID != 0 {
+			id = &tc.runnerID
+		}
+		jobs = append(jobs, github.Job{ID: int64(i + 1), RunnerName: tc.name, RunnerGroup: tc.group, RunnerID: id, Created: now})
+	}
+	if err := st.SavePollJobs(ctx, "acme/web", run, jobs, now); err != nil {
+		t.Fatal(err)
+	}
+	verify := func(i int, machine, ranOn string) {
+		t.Helper()
+		var actualMachine sql.NullString
+		var actualRanOn string
+		if err := st.DB.QueryRowContext(ctx, "SELECT machine_id,ran_on FROM jobs WHERE id=?", i+1).Scan(&actualMachine, &actualRanOn); err != nil {
+			t.Fatal(err)
+		}
+		if actualMachine.String != machine || actualMachine.Valid != (machine != "") || actualRanOn != ranOn {
+			t.Errorf("%q attributed to %v / %q, want %q / %q", cases[i].name, actualMachine, actualRanOn, machine, ranOn)
+		}
+	}
+	for i, tc := range cases {
+		verify(i, tc.machine, tc.ranOn)
+	}
+	runner("build-2", "d", "new", "acme/web", nil)
+	if err := st.RetryAttribution(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	verify(len(cases)-1, "build-2", "fleet")
+}

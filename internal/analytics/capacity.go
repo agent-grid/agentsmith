@@ -24,6 +24,9 @@ type CapacityInput struct {
 
 func Capacity(in CapacityInput) api.Capacity {
 	days := in.JobWindow.Hours() / 24
+	if days <= 0 {
+		days = 1
+	}
 	observed := float64(in.Merges) / days
 	target := in.Target
 	if target == 0 {

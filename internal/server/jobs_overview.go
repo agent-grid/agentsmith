@@ -87,6 +87,17 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
+	bucket := bucketFor(d)
+	starts, err := s.Store.JobStarts(ctx, from, now, bucket)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	machinesSeen, err := s.Store.JobSampleMachineCount(ctx, now.Add(-sampleWindow), now)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
 		s.internalError(w, r, err)
@@ -107,6 +118,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	out := api.Overview{Window: window, Machines: machines, Runners: runners, GitHub: status, Recent: jobItems(recent), Running: jobItems(running)}
 	weights := analytics.Weights(samples)
 	totals := analytics.Totals(weights)
+	totals.Machines = machinesSeen
 	out.UtilizationPct, out.CoveragePct = totals.Utilization(), totals.Coverage(sampleWindow)
 	var fleet analytics.Population
 	for _, job := range records {
@@ -121,21 +133,19 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	out.Jobs = fleet.Summary()
-	out.Timeseries = overviewSeries(from, d, records, weights)
+	out.Timeseries = overviewSeries(from, d, starts, weights)
 	writeJSON(w, http.StatusOK, out)
 }
 
-func overviewSeries(from time.Time, d time.Duration, jobs []store.JobRecord, samples []analytics.WeightedSample) []api.OverviewPt {
+func overviewSeries(from time.Time, d time.Duration, starts map[int]int, samples []analytics.WeightedSample) []api.OverviewPt {
 	bucket := bucketFor(d)
 	points := make([]api.OverviewPt, int(d/bucket))
 	for i := range points {
 		points[i].T = from.Add(time.Duration(i) * bucket)
 	}
 	index := func(t time.Time) int { return min(int(t.Sub(from)/bucket), len(points)-1) }
-	for _, job := range jobs {
-		if job.StartedAt != nil && !job.StartedAt.Before(from) && !job.StartedAt.After(from.Add(d)) {
-			points[index(*job.StartedAt)].JobsStarted++
-		}
+	for i, count := range starts {
+		points[min(i, len(points)-1)].JobsStarted += count
 	}
 	type machinePoint struct{ Seconds, Online, Busy, CPU, CPUSeconds float64 }
 	grouped := make([]map[string]machinePoint, len(points))

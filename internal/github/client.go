@@ -180,7 +180,9 @@ func (c *Client) Jobs(ctx context.Context, repo string, id int64) ([]Job, error)
 	u.RawQuery = "filter=all&per_page=100"
 	return pages(ctx, c, u, func(body struct {
 		Items []Job `json:"jobs"`
-	}) []Job { return body.Items })
+	}) []Job {
+		return body.Items
+	})
 }
 
 func (c *Client) Runners(ctx context.Context, repo string) ([]Runner, error) {
@@ -191,7 +193,9 @@ func (c *Client) Runners(ctx context.Context, repo string) ([]Runner, error) {
 	u.RawQuery = "per_page=100"
 	return pages(ctx, c, u, func(body struct {
 		Items []Runner `json:"runners"`
-	}) []Runner { return body.Items })
+	}) []Runner {
+		return body.Items
+	})
 }
 
 func pages[T, B any](ctx context.Context, c *Client, u *url.URL, items func(B) []T) ([]T, error) {
@@ -265,7 +269,7 @@ func (c *Client) request(ctx context.Context, method string, u *url.URL, dst any
 				continue
 			}
 			next, err := u.Parse(target[1:])
-			if err != nil || next.User != nil || next.Scheme != c.base.Scheme || next.Host != c.base.Host || next.Path != u.Path {
+			if err != nil || next.User != nil || next.Scheme != c.base.Scheme || next.Host != c.base.Host {
 				return nil, errors.New("invalid GitHub pagination link")
 			}
 			return next, nil

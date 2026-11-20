@@ -36,13 +36,6 @@ func (s *Server) startJobs(ctx context.Context) {
 }
 
 func (s *Server) mintRegistrationToken(ctx context.Context, repo string) (string, time.Time, error) {
-	settings, err := s.Store.Settings(ctx)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	if !store.JobWatched(settings.WatchedRepos, repo) {
-		return "", time.Time{}, errors.New("runner repository must be on the watch list")
-	}
 	token, found, err := s.Store.GetSecret(ctx, store.SecretGitHubProvisionToken)
 	if err != nil {
 		return "", time.Time{}, err
@@ -55,6 +48,13 @@ func (s *Server) mintRegistrationToken(ctx context.Context, repo string) (string
 	}
 	if token == "" {
 		return "", time.Time{}, errors.New("no GitHub token is configured for runner registration")
+	}
+	settings, err := s.Store.Settings(ctx)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if !store.JobWatched(settings.WatchedRepos, repo) {
+		return "", time.Time{}, errors.New("runner repository must be on the watch list")
 	}
 	client, err := github.New(s.jobs.githubBase, token, api.Version)
 	if err != nil {
