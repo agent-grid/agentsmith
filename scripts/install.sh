@@ -5,8 +5,11 @@
 # verifies its SHA-256 against checksums.txt and installs it. With --join it
 # also enrolls the machine with a dashboard and installs the agent service.
 #
-#   curl -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh
-#   curl -fsSL <server-url>/install.sh | AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join <server-url>
+#   curl -fsSL <server-url>/install.sh | AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join <server-url> [--allow-http]
+#   curl --proto '=https' --proto-redir '=https' -fsSL \
+#     https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh
+#
+# (The GitHub release URL works anonymously once the repository is public.)
 #
 # Options:
 #   --join URL      enroll with the dashboard at URL, then install the agent
@@ -24,12 +27,14 @@
 #   AGENTSMITH_VERSION      release tag to install from GitHub (default: latest)
 #   AGENTSMITH_INSTALL_DIR  install directory (default: /usr/local/bin, using
 #                           sudo when needed, else ~/.local/bin)
+#   AGENTSMITH_HOME         agent home (default: ~/.agentsmith); passed to
+#                           join and to the service install explicitly
 #   AGENTSMITH_JOIN_TOKEN   join token for --join (never pass it as an argument;
 #                           leave it unset to be prompted instead)
 #
-# For the dashboard server (GET /install.sh, SPEC.md §5.3): serve this file
-# with one line inserted right after the shebang (or replacing the
-# "# @@BASE_URL@@" marker line, which is equivalent):
+# For the dashboard server (GET /install.sh, SPEC.md §5.3): line 2 of this
+# file is the base URL marker, the only line that contains it. Serve the file
+# with that line replaced by (or with this line inserted after the shebang):
 #
 #   AGENTSMITH_BASE_URL='<public_url>/dl'
 #
@@ -43,6 +48,10 @@ set -eu
 
 say() {
 	printf 'agentsmith: %s\n' "$*"
+}
+
+warn() {
+	printf 'agentsmith: warning: %s\n' "$*" >&2
 }
 
 die() {
@@ -63,7 +72,8 @@ Install the agentsmith binary, and optionally enroll this machine.
   --name NAME     display name for this machine on the dashboard
 
 Environment: AGENTSMITH_BASE_URL, AGENTSMITH_VERSION, AGENTSMITH_INSTALL_DIR,
-AGENTSMITH_JOIN_TOKEN. See the comments at the top of this script.
+AGENTSMITH_HOME, AGENTSMITH_JOIN_TOKEN. See the comments at the top of this
+script.
 EOF
 }
 
@@ -80,23 +90,24 @@ cleanup() {
 	fi
 }
 
+have() {
+	command -v "$1" >/dev/null 2>&1
+}
+
 have_tty() {
 	(: </dev/tty) 2>/dev/null
 }
 
-# Reads the join token from the terminal without echo into $join_token.
+# Reads the join token from the terminal into $join_token. Echo is turned off
+# before the prompt appears, and the exit trap restores it on interruption.
 prompt_join_token() {
-	printf 'Join token (input hidden): ' >/dev/tty
 	tty_state=$(stty -g </dev/tty) || die "cannot read the terminal settings"
 	stty -echo </dev/tty
+	printf 'Join token (input hidden): ' >/dev/tty
 	IFS= read -r join_token </dev/tty || join_token=""
 	stty "$tty_state" </dev/tty
 	tty_state=""
 	printf '\n' >/dev/tty
-}
-
-have() {
-	command -v "$1" >/dev/null 2>&1
 }
 
 detect_platform() {
@@ -119,11 +130,33 @@ detect_platform() {
 	fi
 }
 
+# Checks there is a downloader that can keep HTTPS downloads on HTTPS.
+check_downloader() {
+	if have curl; then
+		return 0
+	fi
+	have wget || die "need curl or wget"
+	case "$base_url" in
+	https://*)
+		wget --help 2>&1 | grep -q -- --https-only ||
+			die "need curl, or a wget with --https-only, to download over HTTPS"
+		;;
+	esac
+}
+
+# An https URL never follows a redirect to plain http. Plain http is only used
+# when the base URL itself is http (a dashboard on a private overlay).
 download() { # url file
 	if have curl; then
-		curl -fsSL --retry 2 -o "$2" "$1"
+		case "$1" in
+		https://*) curl -fsSL --retry 2 --proto '=https' --proto-redir '=https' -o "$2" "$1" ;;
+		*) curl -fsSL --retry 2 -o "$2" "$1" ;;
+		esac
 	else
-		wget -q -O "$2" "$1"
+		case "$1" in
+		https://*) wget -q --https-only -O "$2" "$1" ;;
+		*) wget -q -O "$2" "$1" ;;
+		esac
 	fi
 }
 
@@ -183,8 +216,21 @@ clear_quarantine() { # file
 	fi
 }
 
-join_and_install_service() { # bin
+# True when PATH (following symlinks) is owned by root and not writable by its
+# group or others, so no unprivileged account can replace what root will run.
+root_owned() { # path
+	# shellcheck disable=SC2012 # only the mode and owner fields are read
+	ls -ldL "$1" 2>/dev/null |
+		awk '{ exit !($3 == "root" && substr($1, 6, 1) != "w" && substr($1, 9, 1) != "w") }'
+}
+
+file_sum() { # file; prints nothing when it does not exist
+	cksum <"$1" 2>/dev/null || true
+}
+
+join_machine() { # bin; sets $runner_failed
 	bin=$1
+	runner_failed=0
 	set -- join "$join_url" -
 	if [ "$allow_http" = 1 ]; then
 		set -- "$@" --allow-http
@@ -192,38 +238,70 @@ join_and_install_service() { # bin
 	if [ -n "$join_name" ]; then
 		set -- "$@" --name "$join_name"
 	fi
+	agent_json=$agent_home/agent.json
+	before=$(file_sum "$agent_json")
 	say "enrolling with $join_url"
-	# The token goes to agentsmith on stdin ("-"): never in argv, never in the
-	# child's environment, never printed. printf is a shell builtin, so the
-	# token does not appear in the process list either.
-	if ! printf '%s\n' "$join_token" | "$bin" "$@"; then
-		die "join failed; agentsmith is installed at $bin but this machine is not enrolled"
+	# The token goes to agentsmith on stdin ("-"): never in argv, never in an
+	# environment, never printed. printf is a shell builtin, so the token does
+	# not appear in the process list either.
+	if printf '%s\n' "$join_token" | AGENTSMITH_HOME=$agent_home "$bin" "$@"; then
+		join_token=""
+		return 0
 	fi
 	join_token=""
+	after=$(file_sum "$agent_json")
+	if [ -n "$after" ] && [ "$after" != "$before" ]; then
+		# `agentsmith join` saves the enrollment before it sets up a runner from
+		# the token's runner spec, so this failure was the runner only.
+		runner_failed=1
+		warn "this machine is enrolled, but creating its runner failed (see the error above)"
+		warn "installing the agent service anyway; add the runner later with: $bin runner add --repo OWNER/REPO --token -"
+		return 0
+	fi
+	die "join failed; agentsmith is installed at $bin but this machine is not enrolled"
+}
 
+install_service() { # bin
+	bin=$1
 	user=$(id -un)
 	if [ "$(id -u)" = 0 ]; then
 		say "installing the agent service (system service running as root)"
-		say "note: managed runners refuse to run as root; prefer a regular account"
-		"$bin" service install agent --user "$user" </dev/null ||
-			die "service install failed; enrollment is saved, retry with: $bin service install agent --user $user"
-	elif have sudo && sudo -n true </dev/null >/dev/null 2>&1; then
-		say "installing the agent service (system service running as $user)"
-		sudo "$bin" service install agent --user "$user" </dev/null ||
-			die "service install failed; enrollment is saved, retry with: sudo $bin service install agent --user $user"
-	else
-		say "installing the agent service (user service; passwordless sudo is not available)"
-		"$bin" service install agent </dev/null ||
-			die "service install failed; enrollment is saved, retry with: $bin service install agent"
-		if [ "$os" = linux ]; then
-			say "note: a user service stops when you log out. To keep it running, run once:"
-			printf '  sudo loginctl enable-linger %s\n' "$user"
-		fi
+		AGENTSMITH_HOME=$agent_home "$bin" service install agent --user "$user" </dev/null ||
+			die "service install failed; the enrollment is saved in $agent_home; retry with: AGENTSMITH_HOME=$agent_home $bin service install agent --user $user"
+		return 0
 	fi
-	say "done; this machine should appear on the dashboard within 15 seconds"
+	# A system service runs the binary as root, so only use one when root owns
+	# the binary and its directory, and passwordless sudo allows exactly this
+	# command. Anything else gets a user service.
+	set -- env AGENTSMITH_HOME="$agent_home" "$bin" service install agent --user "$user"
+	if root_owned "$install_dir" && root_owned "$bin" && have sudo &&
+		sudo -n -l "$@" </dev/null >/dev/null 2>&1; then
+		say "installing the agent service (system service running as $user)"
+		sudo -n "$@" </dev/null ||
+			die "service install failed; the enrollment is saved in $agent_home; retry with: sudo $*"
+		return 0
+	fi
+	say "installing the agent service (user service)"
+	AGENTSMITH_HOME=$agent_home "$bin" service install agent </dev/null ||
+		die "service install failed; the enrollment is saved in $agent_home; retry with: AGENTSMITH_HOME=$agent_home $bin service install agent"
+	if [ "$os" = linux ]; then
+		say "note: a user service stops when you log out. To keep it running, run once:"
+		printf '  sudo loginctl enable-linger %s\n' "$user"
+	else
+		say "note: a LaunchAgent runs only while $user is logged in; on a headless Mac, turn on automatic login for $user"
+	fi
 }
 
 main() {
+	# The join token passes through shell variables: no tracing, no
+	# auto-export. Read it first, then drop it from the environment before any
+	# other command runs.
+	set +x +a
+	unset join_token
+	join_token=${AGENTSMITH_JOIN_TOKEN:-}
+	unset AGENTSMITH_JOIN_TOKEN
+
+	join_set=0
 	join_url=""
 	join_name=""
 	allow_http=0
@@ -231,10 +309,12 @@ main() {
 		case "$1" in
 		--join)
 			[ $# -ge 2 ] || die "--join needs a URL"
+			join_set=1
 			join_url=$2
 			shift 2
 			;;
 		--join=*)
+			join_set=1
 			join_url=${1#--join=}
 			shift
 			;;
@@ -265,15 +345,15 @@ main() {
 	trap 'exit 130' INT
 	trap 'exit 143' TERM HUP
 
-	# Take the join token out of the environment; it only ever reaches
-	# `agentsmith join`, on stdin.
-	join_token=${AGENTSMITH_JOIN_TOKEN:-}
-	unset AGENTSMITH_JOIN_TOKEN
-	if [ -n "$join_url" ]; then
+	agent_home=${AGENTSMITH_HOME:-${HOME:?HOME is not set}/.agentsmith}
+	if [ "$join_set" = 1 ]; then
 		case "$join_url" in
 		http://?* | https://?*) ;;
 		*) die "--join needs an http:// or https:// URL" ;;
 		esac
+		if [ "$(id -u)" = 0 ]; then
+			warn "running as root: this machine will enroll, but managed runners refuse to run as root, so no runner can be created here; run the installer as a regular account to get managed runners"
+		fi
 		if [ -z "$join_token" ]; then
 			have_tty || die "--join needs a join token: set AGENTSMITH_JOIN_TOKEN, or run from a terminal to be prompted for it"
 			prompt_join_token
@@ -299,7 +379,7 @@ main() {
 	esac
 
 	detect_platform
-	have curl || have wget || die "need curl or wget"
+	check_downloader
 	have sha256sum || have shasum || die "need sha256sum or shasum to verify the download"
 	have awk || die "need awk"
 
@@ -338,8 +418,13 @@ main() {
 		;;
 	esac
 
-	if [ -n "$join_url" ]; then
-		join_and_install_service "$bin"
+	if [ "$join_set" = 1 ]; then
+		join_machine "$bin"
+		install_service "$bin"
+		if [ "$runner_failed" = 1 ]; then
+			die "enrolled and the agent service is installed, but the runner was not created (see the warning above)"
+		fi
+		say "done; this machine should appear on the dashboard within 15 seconds"
 	fi
 }
 
