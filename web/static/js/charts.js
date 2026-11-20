@@ -124,7 +124,7 @@ export function lineChart(container, points, { height = 140, max, fmt = v => v.t
       svg.appendChild(s('path', { class: 'area', d: ad }));
     }
     if (a.length === 1) {
-      svg.appendChild(s('circle', { cx: a[0][0].toFixed(1), cy: a[0][1].toFixed(1), r: 1.5, fill: 'var(--as-chart-line)' }));
+      svg.appendChild(s('circle', { class: 'dot', cx: a[0][0].toFixed(1), cy: a[0][1].toFixed(1), r: 1.5 }));
     } else {
       svg.appendChild(s('path', { class: 'line', d: a.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ') }));
     }
@@ -159,6 +159,23 @@ export function sparkline(values, { width = 84, height = 20, max = 100 } = {}) {
   });
   svg.appendChild(s('path', { class: 'line', d: d.trim() }));
   return svg;
+}
+
+// Charts register here so a window resize redraws only the charts, never the
+// page. render(box) appends one SVG sized to the box.
+const slots = new Set();
+export function chartSlot(box, render) {
+  const slot = { box, render };
+  slots.add(slot);
+  render(box);
+  return box;
+}
+export function redrawCharts() {
+  for (const slot of [...slots]) {
+    if (!slot.box.isConnected) { slots.delete(slot); continue; }
+    while (slot.box.firstChild) slot.box.removeChild(slot.box.firstChild);
+    slot.render(slot.box);
+  }
 }
 
 export function legend(items) {

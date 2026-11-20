@@ -29,17 +29,20 @@ function headroomText(p) {
 
 function poolCard(p, target) {
   const load = p.load_pct;
+  const loadLevel = ui.levelOf(load, 70, 100);
+  const peakLevel = ui.levelOf(p.peak_hour_utilization_pct, 85, Infinity);
+  const past = isNum(p.headroom_merges_per_day) && p.headroom_merges_per_day < 0;
   return h('section', { class: 'panel' },
     h('div', { class: 'panel-head' }, h('h2', null, poolName(p)), h('span', { class: 'spacer' }),
       h('span', { class: 'small muted' }, `${p.machines} machine${p.machines === 1 ? '' : 's'} · ${n1(p.runners_online_avg)} runners online on average`)),
     h('div', { class: 'panel-body' },
       h('div', { class: 'cards four', style: 'margin-bottom:12px' },
-        ui.card({ label: 'Load at target', big: isNum(load) ? [fmtNum(load, 0), h('span', { class: 'unit' }, '%')] : na(),
-          extra: h('div', { class: 'bar' }, pbar(load, isNum(load) && load > 70 ? (load > 100 ? 'fail' : 'warn') : null)) }),
-        ui.card({ label: 'Headroom, merges/day', big: isNum(p.headroom_merges_per_day) ? fmtNum(p.headroom_merges_per_day, 1) : na(),
-          sub: isNum(p.headroom_merges_per_day) && p.headroom_merges_per_day < 0 ? [h('span', { style: 'color:var(--as-fail)' }, 'past 70% load')] : null }),
+        ui.card({ label: 'Load at target', big: isNum(load) ? [fmtNum(load, 0), h('span', { class: 'unit' }, '%'), loadLevel ? ui.flag(loadLevel, loadLevel === 'fail' ? 'above 100%' : 'above 70%') : null] : na(),
+          extra: h('div', { class: 'bar' }, pbar(load, loadLevel)) }),
+        ui.card({ label: 'Headroom, merges/day', big: isNum(p.headroom_merges_per_day) ? [fmtNum(p.headroom_merges_per_day, 1), past ? ui.flag('fail', 'already past 70% load') : null] : na(),
+          sub: past ? [h('span', null, 'already past 70% load')] : null }),
         ui.card({ label: 'Utilization', big: isNum(p.utilization_pct) ? [fmtNum(p.utilization_pct, 0), h('span', { class: 'unit' }, '%')] : na(),
-          sub: [h('span', null, `peak hour ${fmtPct(p.peak_hour_utilization_pct, 0)}`)] }),
+          sub: [h('span', null, `peak hour ${fmtPct(p.peak_hour_utilization_pct, 0)}`, peakLevel ? ui.flag('warn', 'busiest hour above 85%') : null)] }),
         ui.card({ label: 'Runner min / merge', big: n1(p.runner_minutes_per_merge) }),
       ),
       h('div', { class: 'sentences' },
@@ -77,27 +80,27 @@ export function view(ctx, c) {
     h('p', null, 'Observed: ', strong(`${n1(observed)} merges/day (default-branch pushes)`), '. Target: ', strong(`${n1(target)} merges/day`),
       usingObserved ? ' (no target set, so the observed rate is used; set one in ' : ' (from ', h('a', { href: '#/settings' }, 'Settings'), ').'),
     h('p', null, 'At the target the fleet would be ', strong(isNum(fleet.load_pct) ? `${fmtNum(fleet.load_pct, 0)}% loaded` : 'n/a loaded'),
-      '. Above about 70% jobs start to wait for runners at busy times.'),
+      '. Above about 70% jobs start to wait for runners at busy times. These are averages and hide bursts; see queue time by label set below for the waits jobs actually saw.'),
     h('p', null, headroomText(fleet)),
     h('p', null, 'Workflow wall time p95',
       c.wall_workflow ? [' for ', strong(c.wall_workflow), ' (the busiest PR-triggered workflow)'] : '',
       ': ', strong(isNum(c.wall_p95_s) ? fmtDur(c.wall_p95_s) : 'n/a'),
-      '. That is from its first job created to its last job done, per attempt; it is wall time, not a dependency critical path. A PR cannot merge faster than this.'))));
+      '. That is from the first job created to the last job done in one attempt; it is wall time, not a dependency critical path.'))));
 
   // Hints
   const hints = c.hints || [];
-  const allOk = hints.every(x => x.level === 'ok');
+  const allOk = hints.length > 0 && hints.every(x => x.level === 'ok');
   main.appendChild(ui.panel('Hints', [
     hints.length
       ? h('ul', { class: 'hints' }, hints.map(x => h('li', null, hintPill(x.level), h('span', null, x.text))))
       : h('p', { class: 'muted', style: 'margin:0' }, 'No hints for this window.'),
     allOk ? h('p', { class: 'small muted', style: 'margin:8px 0 0' }, 'All runners green. This briefing is over.') : null]));
 
-  // Pools
+  // Whole fleet first: it answers "are we near saturation". Then the pools.
+  main.appendChild(poolCard(fleet, target));
   const grid = h('div', { class: 'grid-even' });
   main.appendChild(grid);
   for (const p of c.pools || []) grid.appendChild(poolCard(p, target));
-  main.appendChild(poolCard(fleet, target));
 
   // Queue by label set
   const q = c.queue_by_labels || [];
@@ -106,7 +109,7 @@ export function view(ctx, c) {
       { label: 'runs-on labels', cell: x => h('span', null, (x.labels || []).map(l => h('span', { class: 'tag' }, l))) },
       { label: 'Jobs', num: true, cell: x => fmtNum(x.jobs) },
       { label: 'Queue p50', num: true, cell: x => fmtDur(x.queue_p50_s) },
-      { label: 'Queue p95', num: true, cell: x => h('span', { style: isNum(x.queue_p95_s) && x.queue_p95_s > 120 ? 'color:var(--as-warn)' : null }, fmtDur(x.queue_p95_s)) },
+      { label: 'Queue p95', num: true, cell: x => h('span', null, fmtDur(x.queue_p95_s), ui.levelOf(x.queue_p95_s, 120, Infinity) ? ui.flag('warn', 'above 2 minutes') : null) },
     ], q)
     : ui.stateBox({ title: 'No queue data', body: 'No jobs started in this window.' }),
     { flush: true, right: h('span', { class: 'small muted' }, ui.QUEUE_HELP) }));

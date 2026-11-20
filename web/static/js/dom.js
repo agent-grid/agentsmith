@@ -97,23 +97,21 @@ export function isNum(v) {
   return typeof v === 'number' && Number.isFinite(v);
 }
 
+// Round to the smallest unit shown first, then split, so 299.6 s is "5m 00s",
+// never "4m 60s".
 export function fmtDur(sec) {
   if (!isNum(sec)) return NA;
-  if (sec < 0) sec = 0;
-  if (sec < 60) return `${Math.round(sec)}s`;
-  if (sec < 3600) {
-    const m = Math.floor(sec / 60);
-    const r = Math.round(sec - m * 60);
-    return `${m}m ${String(r).padStart(2, '0')}s`;
+  const s = Math.max(0, Math.round(sec));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) {
+    return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
   }
-  if (sec < 86400) {
-    const hr = Math.floor(sec / 3600);
-    const m = Math.round((sec - hr * 3600) / 60);
-    return `${hr}h ${String(m).padStart(2, '0')}m`;
+  const mins = Math.round(s / 60);
+  if (mins < 24 * 60) {
+    return `${Math.floor(mins / 60)}h ${String(mins % 60).padStart(2, '0')}m`;
   }
-  const d = Math.floor(sec / 86400);
-  const hr = Math.round((sec - d * 86400) / 3600);
-  return `${d}d ${hr}h`;
+  const hours = Math.round(s / 3600);
+  return `${Math.floor(hours / 24)}d ${hours % 24}h`;
 }
 
 export function fmtPct(v, digits = 0) {

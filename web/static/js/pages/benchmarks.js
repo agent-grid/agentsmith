@@ -55,7 +55,7 @@ export function view(ctx, b) {
       machines.map(m => {
         const c = (r.cells || {})[m.id];
         if (!c) return h('td', { class: 'num faint', title: 'fewer than 3 successful runs on this machine' }, '');
-        const fastest = present > 1 && r.fastest === m.id;
+        const fastest = r.fastest === m.id;
         const tip = `n=${c.n} · p50 ${fmtDur(c.p50_s)} · p90 ${fmtDur(c.p90_s)} · success ${isNum(c.success_pct) ? fmtPct(c.success_pct, 1) : 'n/a'}`;
         return h('td', { class: ['num', fastest ? 'fastest' : null], title: tip },
           h('span', null, fmtDur(c.p50_s)),

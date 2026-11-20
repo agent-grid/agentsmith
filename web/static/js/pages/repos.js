@@ -24,9 +24,13 @@ function winQS(ctx) {
   return w ? `?window=${enc(w)}` : '';
 }
 
+// Success below 95% warns and below 80% is bad, with the shape next to it.
 function successCell(v) {
   if (!isNum(v)) return na();
-  return h('span', { class: 'cellbar' }, h('span', null, fmtPct(v, 1)), pbar(v, v < 80 ? 'fail' : v < 95 ? 'warn' : null));
+  const level = ui.levelOf(v, 95, 80, false);
+  return h('span', { class: 'cellbar' },
+    h('span', null, fmtPct(v, 1), level ? ui.flag(level, level === 'fail' ? 'below 80%' : 'below 95%') : null),
+    pbar(v, level));
 }
 
 // Columns shared by every level.
@@ -98,7 +102,7 @@ export function view(ctx, data) {
     main.appendChild(ui.panel(workflow, ui.stateBox({ title: 'No jobs in this window', body: `No ${workflow} jobs in the last ${win}.`, actions: [h('a', { href: repoHref(full, ctx), class: 'btn' }, `Back to ${full}`)] })));
     return;
   }
-  const jobsHref = j => `#/jobs?repo=${enc(full)}&workflow=${enc(workflow)}&name=${enc(j.name)}`;
+  const jobsHref = j => `#/jobs?repo=${enc(full)}&workflow=${enc(workflow)}&name=${enc(j.name)}&window=${enc(win)}`;
   const cols = [
     { label: 'Job', cell: j => h('a', { href: jobsHref(j) }, j.name), cls: 'trunc' },
     ...statCols(j => j.stats),
@@ -106,21 +110,22 @@ export function view(ctx, data) {
   ];
   main.appendChild(ui.panel(`Jobs in ${workflow} · ${win}`, ui.table(cols, w.jobs), {
     flush: true,
-    right: h('a', { href: `#/benchmarks?repo=${enc(full)}&workflow=${enc(workflow)}`, class: 'small' }, 'Compare machines'),
+    right: h('a', { href: `#/benchmarks?repo=${enc(full)}&workflow=${enc(workflow)}&window=${enc(win)}`, class: 'small' }, 'Compare machines'),
   }));
 }
 
-// Machine split: count and p50 per machine, with a thin proportional bar.
+// Machine split: jobs and p50 per machine, with a thin proportional bar.
+// Fixed column widths (.split in app.css) so rows line up across jobs.
 function machineSplit(shares) {
   if (!shares || !shares.length) return na();
   const total = shares.reduce((a, s) => a + s.count, 0) || 1;
-  return h('div', { style: 'display:grid;grid-template-columns:max-content 64px max-content max-content;gap:2px 8px;align-items:center' },
+  return h('div', { class: 'split' },
     shares.map(s => [
       s.machine_id
-        ? h('a', { href: `#/machines/${enc(s.machine_id)}`, class: 'small' }, s.machine_name)
-        : h('span', { class: 'small muted' }, s.machine_name === 'other' ? 'other (unclassified)' : s.machine_name),
+        ? h('a', { href: `#/machines/${enc(s.machine_id)}`, class: 'small split-name', title: s.machine_name }, s.machine_name)
+        : h('span', { class: 'small muted split-name' }, s.machine_name === 'other' ? 'other (unclassified)' : s.machine_name),
       pbar((s.count / total) * 100),
-      h('span', { class: 'num small' }, `${s.count}×`),
-      h('span', { class: 'num small muted', title: 'p50 duration' }, isNum(s.p50_s) ? fmtDur(s.p50_s) : 'n/a'),
+      h('span', { class: 'num small' }, `${s.count} job${s.count === 1 ? '' : 's'}`),
+      h('span', { class: 'num small muted', title: 'p50 duration' }, isNum(s.p50_s) ? `p50 ${fmtDur(s.p50_s)}` : 'p50 n/a'),
     ]));
 }

@@ -4,6 +4,7 @@ import { h, clear } from './dom.js';
 import { api, ApiError } from './api.js';
 import * as ui from './ui.js';
 import { theme, setTheme, themeLabel, wordmark } from './theme.js';
+import { redrawCharts } from './charts.js';
 
 const NAV = [
   ['overview', 'Overview'],
@@ -63,10 +64,23 @@ function resolve({ parts }) {
 
 function shell(navKey) {
   const main = h('main', { class: 'main', id: 'main' });
-  const logout = h('button', { class: 'btn link small', type: 'button', onclick: async () => {
-    try { await api.logout(); } catch { /* ignore */ }
+  const outMsg = h('div', { class: 'msg err small', role: 'alert' });
+  const logout = h('button', { class: 'btn link small', type: 'button' }, 'Sign out');
+  logout.addEventListener('click', async () => {
+    logout.disabled = true;
+    outMsg.textContent = '';
+    try {
+      await api.logout();
+    } catch (e) {
+      // 401: the session is already gone, which is what we wanted.
+      if (!(e instanceof ApiError && e.status === 401)) {
+        outMsg.textContent = `Not signed out: ${e.message}`;
+        logout.disabled = false;
+        return;
+      }
+    }
     location.hash = '#/login';
-  } }, 'Sign out');
+  });
   const toggle = h('button', { class: 'btn link small theme-toggle', type: 'button' }, themeLabel());
   toggle.addEventListener('click', () => {
     setTheme(theme() === 'dark' ? 'light' : 'dark');
@@ -75,7 +89,8 @@ function shell(navKey) {
   const foot = h('div', { class: 'side-foot' },
     api.mode ? h('span', { class: 'badge', title: 'Data is generated in the browser. Open with ?mock=0 to use the server.' }, 'mock data') : null,
     toggle,
-    logout);
+    logout,
+    outMsg);
   const side = h('aside', { class: 'side' },
     h('a', { class: 'brand', href: '#/overview', 'aria-label': 'Agent Smith, overview' }, wordmark()),
     h('nav', { class: 'nav' }, NAV.map(([k, label]) => h('a', { href: `#/${k}`, class: k === navKey ? 'active' : null }, label))),
@@ -90,6 +105,11 @@ function loginShell() {
   return main;
 }
 
+function isTyping(main) {
+  const active = document.activeElement;
+  return !!active && main.contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName);
+}
+
 let timer = null;
 function schedule() {
   clearTimeout(timer);
@@ -100,9 +120,7 @@ function schedule() {
 async function tick() {
   if (!current) return;
   const ctx = current.ctx;
-  const active = document.activeElement;
-  const typing = active && ctx.main.contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName);
-  if (document.hidden || ctx.paused || typing) { schedule(); return; }
+  if (document.hidden || ctx.paused || isTyping(ctx.main)) { schedule(); return; }
   await ctx.reload({ quiet: true });
   schedule();
 }
@@ -144,6 +162,7 @@ async function route() {
       try {
         const data = await mod.load(ctx);
         if (mine !== seq) return;
+        if (quiet && (ctx.paused || isTyping(main))) return; // the user is busy; keep the page
         ctx.data = data;
         const y = window.scrollY;
         clear(main);
@@ -187,17 +206,12 @@ window.addEventListener('as:unauthorized', () => {
   }
 });
 
+// Resize redraws charts only; page state (loaded pages, drafts, armed
+// buttons, the stale banner) stays as it is.
 let resizeT = null;
 window.addEventListener('resize', () => {
   clearTimeout(resizeT);
-  resizeT = setTimeout(() => {
-    if (current && current.ctx.data && current.page.redrawOnResize !== false) {
-      const y = window.scrollY;
-      clear(current.ctx.main);
-      current.page.view(current.ctx, current.ctx.data);
-      window.scrollTo(0, y);
-    }
-  }, 150);
+  resizeT = setTimeout(redrawCharts, 150);
 });
 
 route();

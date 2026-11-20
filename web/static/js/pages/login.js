@@ -4,7 +4,6 @@ import { api } from '../api.js';
 import { wordmark } from '../theme.js';
 
 export const refreshMs = 0;
-export const redrawOnResize = false;
 export const title = () => 'Sign in';
 
 export async function load() {

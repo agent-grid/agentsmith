@@ -32,6 +32,9 @@ const S = 1000, MIN = 60 * S, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const GiB = 1024 ** 3;
 
 const T0 = Date.now();
+// ?mock=healthy: the same fleet with every machine and runner up and no
+// backlog. Read once, because the history is simulated at load.
+const HEALTHY = (() => { try { return sessionStorage.getItem('agentsmith.mock') === 'healthy'; } catch { return false; } })();
 const HISTORY_DAYS = 10;
 const DATA_START = T0 - HISTORY_DAYS * DAY;
 const PUBLIC_URL = 'https://agentsmith.example.com';
@@ -46,7 +49,7 @@ const MACHINES = [
     offlineSince: null,
   },
   {
-    id: 'm-2b9e4d71', display_name: 'mini-2', perf: 1.22, idle: 5, disk_total: 228 * GiB, disk_used: 149 * GiB,
+    id: 'm-2b9e4d71', display_name: 'mini-2', perf: 1.22, idle: 5, discoveryFailed: true, disk_total: 228 * GiB, disk_used: 149 * GiB,
     host: { hostname: 'mini-2', os: 'darwin', arch: 'arm64', cpu_model: 'Apple M2', cores: 8, mem_total: 16 * GiB, kernel: 'Darwin 24.6.0', uptime_s: 0, agent_version: '0.1.0' },
     offlineSince: null,
   },
@@ -58,7 +61,7 @@ const MACHINES = [
   {
     id: 'm-5e0f6a3b', display_name: 'box-2', perf: 1.38, idle: 4, disk_total: 80 * GiB, disk_used: 66 * GiB,
     host: { hostname: 'box-2', os: 'linux', arch: 'amd64', cpu_model: 'Intel Xeon E-2276G', cores: 4, mem_total: 8 * GiB, kernel: '6.1.0-26-amd64', uptime_s: 0, agent_version: '0.1.0' },
-    offlineSince: T0 - 3 * HOUR - 17 * MIN,
+    offlineSince: HEALTHY ? null : T0 - 3 * HOUR - 17 * MIN,
   },
 ].map((m, i) => ({ ...m, created_at: DATA_START - (2 + i) * HOUR, revoked: false }));
 
@@ -73,7 +76,7 @@ const RUNNERS = [
   { machine: 'mini-2', root_hash: '5e6f7a8b9c0d', name: '', managed: false },
   { machine: 'box-1', root_hash: 'a41b2c3d4e5f', name: 'box-1-e5f6', scope: 'acme/api', github_runner_id: 103, managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'] },
   { machine: 'box-1', root_hash: '9a0b1c2d3e4f', name: 'box-1-9a0b', scope: 'acme/web', github_runner_id: 104, managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'] },
-  { machine: 'box-1', root_hash: '7c8d9e0f1a2b', name: 'box-1-7c8d', scope: 'acme/web', github_runner_id: 105, managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'], failingSince: T0 - 2 * DAY },
+  { machine: 'box-1', root_hash: '7c8d9e0f1a2b', name: 'box-1-7c8d', scope: 'acme/web', github_runner_id: 105, managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'], failingSince: HEALTHY ? undefined : T0 - 2 * DAY },
   { machine: 'box-2', root_hash: '1f2e3d4c5b6a', name: 'box-2-1f2e', scope: 'acme/web', github_runner_id: 106, managed: true, version: '2.320.0', labels: [...LNX, 'linux-fleet'] },
   { machine: 'box-2', root_hash: '6b5a4c3d2e1f', name: 'ci-linux-2', scope: 'acme/api', github_runner_id: 61, managed: false, github_labels: [...LNX] },
 ];
@@ -218,11 +221,15 @@ function diurnal(ms) {
     }
   }
   // Current activity: a burst of PRs so some jobs are running and some wait.
-  events.push({ repo: 'acme/web', at: T0 - 7 * MIN, event: 'pull_request', branch: 'agent/add-metrics', sha: hex(40) });
-  events.push({ repo: 'acme/web', at: T0 - 4 * MIN, event: 'pull_request', branch: 'feat/dark-mode', sha: hex(40) });
-  events.push({ repo: 'acme/web', at: T0 - 90 * S, event: 'pull_request', branch: 'agent/retry-queue', sha: hex(40) });
-  events.push({ repo: 'acme/api', at: T0 - 5 * MIN, event: 'pull_request', branch: 'fix/cache-key', sha: hex(40) });
-  events.push({ repo: 'acme/web', at: T0 - 12 * MIN, event: 'push', branch: 'main', sha: hex(40) });
+  if (HEALTHY) {
+    events.push({ repo: 'acme/web', at: T0 - 3 * MIN, event: 'pull_request', branch: 'feat/dark-mode', sha: hex(40) });
+  } else {
+    events.push({ repo: 'acme/web', at: T0 - 7 * MIN, event: 'pull_request', branch: 'agent/add-metrics', sha: hex(40) });
+    events.push({ repo: 'acme/web', at: T0 - 4 * MIN, event: 'pull_request', branch: 'feat/dark-mode', sha: hex(40) });
+    events.push({ repo: 'acme/web', at: T0 - 90 * S, event: 'pull_request', branch: 'agent/retry-queue', sha: hex(40) });
+    events.push({ repo: 'acme/api', at: T0 - 5 * MIN, event: 'pull_request', branch: 'fix/cache-key', sha: hex(40) });
+    events.push({ repo: 'acme/web', at: T0 - 12 * MIN, event: 'push', branch: 'main', sha: hex(40) });
+  }
   events.sort((a, b) => a.at - b.at);
   for (const e of events) {
     const wfs = Object.keys(WORKFLOWS[e.repo]);
@@ -295,6 +302,7 @@ function jobAt(j, now) {
 
 const state = {
   authed: sessionStorage.getItem('agentsmith.mock.authed') !== '0',
+  cur: null, // settings of the current scenario, set per request
   settings: {
     watched_repos: ['acme/web', 'acme/api'],
     poll_interval_s: 60,
@@ -306,6 +314,8 @@ const state = {
     public_url: PUBLIC_URL,
   },
 };
+// The empty scenario has its own settings, so setup can leave the empty state.
+state.emptySettings = { ...state.settings, watched_repos: [], github_token_set: false, provision_token_set: false, price_per_minute_usd: { ...state.settings.price_per_minute_usd } };
 
 function scenarioData(mode) {
   if (mode === 'empty') {
@@ -425,27 +435,48 @@ function bucketSize(win) {
   return win === '1h' || win === '24h' ? 5 * MIN : HOUR;
 }
 
+// Buckets covering [now - window, now), clipped at both ends so the oldest
+// partial bucket is kept. Each is [b0, b1, alignedStart].
 function buckets(win, now, size) {
   size = size || bucketSize(win);
-  const span = WIN[win] * S;
-  const end = Math.floor(now / size) * size + size;
-  const start = end - Math.ceil(span / size) * size;
+  const from = now - WIN[win] * S;
   const out = [];
-  for (let b = start; b < end; b += size) out.push([b, Math.min(b + size, now)]);
+  for (let b = Math.floor(from / size) * size; b < now; b += size) {
+    const b0 = Math.max(b, from), b1 = Math.min(b + size, now);
+    if (b1 > b0) out.push([b0, b1, b]);
+  }
   return out;
+}
+
+// Sample-based numbers cover at most 7 days (SPEC §6); echo the effective window.
+function sampleWindow(win) {
+  return win === '14d' || win === '30d' ? '7d' : win;
+}
+
+// Did machine m report samples at b0? Offline time and time before the
+// history starts have none.
+function hasSamples(m, b0) {
+  return b0 >= DATA_START && b0 >= m.created_at && machineOnline(m, b0);
 }
 
 function cpuFor(m, busyFrac, b0) {
   return Math.max(0.5, Math.min(100, m.idle + busyFrac * 78 + wobble(b0 / 600000 + m.perf) * 4));
 }
 
-function utilFrom(series) {
-  let busy = 0, online = 0, covered = 0;
+// Utilization weights each bucket by its length. Coverage is observed
+// machine-seconds / (window x machines), so one chatty host cannot hide gaps
+// on another (SPEC §6).
+function utilFrom(series, machines) {
+  let busy = 0, online = 0, seen = 0, possible = 0;
   for (const p of series) {
-    busy += p.busy; online += p.online;
-    if (p.online > 0) covered++;
+    const dt = p.b1 - p.b0;
+    busy += p.busy * dt; online += p.online * dt;
+    for (const m of machines) {
+      possible += dt;
+      if (hasSamples(m, p.b0)) seen += dt;
+    }
   }
-  return { util: online > 0 ? round1((busy / online) * 100) : null, coverage: series.length ? round1((covered / series.length) * 100) : 0 };
+  return { util: online > 0 ? round1((busy / online) * 100) : null, coverage: possible ? round1((seen / possible) * 100) : 0 };
 }
 
 // ---------------------------------------------------------------------------
@@ -456,24 +487,24 @@ function me() {
 }
 
 function githubStatus(mode, now) {
-  if (mode === 'empty' || !state.settings.github_token_set) {
-    return { configured: false, watched_repos: state.settings.watched_repos.length };
+  if (!state.cur.github_token_set) {
+    return { configured: false, watched_repos: state.cur.watched_repos.length };
   }
   return {
     configured: true,
-    watched_repos: state.settings.watched_repos.length,
+    watched_repos: state.cur.watched_repos.length,
     last_success_at: iso(now - 23 * S),
     rate_remaining: 4812,
   };
 }
 
 function priceFor(m) {
-  const p = state.settings.price_per_minute_usd;
+  const p = state.cur.price_per_minute_usd;
   return m.host.os === 'darwin' ? p.macos : m.host.os === 'windows' ? p.windows : p.linux;
 }
 
 function overview(q, mode) {
-  const win = windowOf(q);
+  const win = sampleWindow(windowOf(q));
   const now = Date.now();
   const from = now - WIN[win] * S;
   const data = scenarioData(mode);
@@ -495,7 +526,7 @@ function overview(q, mode) {
   const all = jobsInWindow(data, from, now);
   const fleet = all.filter(j => j.ran_on === 'fleet' && j.conclusion !== 'skipped');
   const size = bucketSize(win);
-  const series = buckets(win, now, size).map(([b0, b1]) => {
+  const series = buckets(win, now, size).map(([b0, b1, bt]) => {
     const online = onlineAvg(data, b0, b1, null);
     const busy = online ? busyAvg(data, b0, b1, null, now) : 0;
     let started = 0;
@@ -511,9 +542,9 @@ function overview(q, mode) {
         return a + cpuFor(m, on ? busyAvg(data, b0, b1, ids, now) / on : 0, b0);
       }, 0) / ms.length);
     }
-    return { b0, online, busy, started, cpu };
+    return { b0, b1, bt, online, busy, started, cpu };
   });
-  const { util, coverage } = utilFrom(series);
+  const { util, coverage } = utilFrom(series, machines);
   let cost = 0;
   for (const j of fleet) {
     if (j.status !== 'completed' || !j.duration_s) continue;
@@ -524,7 +555,7 @@ function overview(q, mode) {
   const live = data.jobs.map(j => (j.created <= now && j.created >= now - DAY ? jobAt(j, now) : null)).filter(j => j && j.status !== 'completed');
   live.sort((a, b) => (a.status === b.status ? b.created_at.localeCompare(a.created_at) : a.status === 'in_progress' ? -1 : 1));
   const recent = data.jobs
-    .filter(j => j.end <= now && j.end >= now - 30 * DAY)
+    .filter(j => !j.skipped && j.end <= now && j.end >= now - 30 * DAY)
     .sort((a, b) => b.end - a.end)
     .slice(0, 20)
     .map(j => jobAt(j, now));
@@ -540,7 +571,7 @@ function overview(q, mode) {
     other_minutes: minutesOn('other'),
     running: live,
     recent,
-    timeseries: series.map(p => ({ t: iso(p.b0), jobs_started: p.started, busy_runners: Math.round(p.busy * 100) / 100, online_runners: round1(p.online), cpu_pct: p.cpu })),
+    timeseries: series.map(p => ({ t: iso(p.bt), jobs_started: p.started, busy_runners: Math.round(p.busy * 100) / 100, online_runners: round1(p.online), cpu_pct: p.cpu })),
     github: githubStatus(mode, now),
   };
 }
@@ -564,14 +595,14 @@ function machineView(data, m, now) {
   const rBusy = rs.filter(r => runnerListening(r, lastSeen) && runnerBusy(data, r, lastSeen)).length;
   const counts = { total: rs.length, online: online ? rOnline : 0, busy: online ? rBusy : 0, offline: rs.length - (online ? rOnline : 0) };
   // last 24 h, hourly
-  const hours = buckets('24h', now, HOUR).slice(-24);
+  const hours = buckets('24h', now, HOUR);
   const spark = [];
   let busySum = 0, onSum = 0;
   for (const [b0, b1] of hours) {
-    if (!machineOnline(m, b0) || b0 < DATA_START) continue;
+    if (!hasSamples(m, b0)) continue;
     const on = onlineAvg(data, b0, b1, ids);
     const busy = on ? busyAvg(data, b0, b1, ids, now) : 0;
-    busySum += busy; onSum += on;
+    busySum += busy * (b1 - b0); onSum += on * (b1 - b0);
     spark.push(round1(cpuFor(m, on ? busy / on : 0, b0)));
   }
   const busyFrac = rOnline ? rBusy / rOnline : 0;
@@ -594,9 +625,9 @@ function machineView(data, m, now) {
       swap_used: m.host.os === 'darwin' ? Math.round(1.2 * GiB) : 0,
       disk_total: m.disk_total,
       disk_used: m.disk_used,
-      // null when runner discovery failed at that tick (box-2's last one did)
-      runners_online: m.offlineSince ? null : counts.online,
-      runners_busy: m.offlineSince ? null : counts.busy,
+      // null when runner discovery failed at that tick (mini-2's last one did)
+      runners_online: m.discoveryFailed ? null : rOnline,
+      runners_busy: m.discoveryFailed ? null : rBusy,
     },
     runners: counts,
     utilization_pct: onSum ? round1((busySum / onSum) * 100) : null,
@@ -618,20 +649,20 @@ function findMachine(mode, id) {
 }
 
 function machineDetail(id, q, mode) {
-  const win = windowOf(q);
+  const win = sampleWindow(windowOf(q));
   const { data, m } = findMachine(mode, id);
   const now = Date.now();
   const base = machineView(data, m, now);
   const ids = new Set([m.id]);
   const size = win === '1h' ? MIN : win === '24h' ? 5 * MIN : HOUR;
   const series = [];
-  for (const [b0, b1] of buckets(win, now, size)) {
-    if (b0 < DATA_START || !machineOnline(m, b0)) continue;
+  for (const [b0, b1, bt] of buckets(win, now, size)) {
+    if (!hasSamples(m, b0)) continue;
     const on = onlineAvg(data, b0, b1, ids);
     const busy = on ? busyAvg(data, b0, b1, ids, now) : 0;
     const cpu = cpuFor(m, on ? busy / on : 0, b0);
     series.push({
-      t: iso(b0),
+      t: iso(bt),
       cpu_pct: round1(cpu),
       cpu_max_pct: round1(Math.min(100, cpu * 1.35 + 4)),
       mem_pct: round1(38 + (on ? busy / on : 0) * 30 + wobble(b0 / 900000) * 5),
@@ -694,6 +725,9 @@ function jobsList(q, mode) {
   const data = scenarioData(mode);
   const now = Date.now();
   const limit = Math.min(200, Math.max(1, parseInt(q.get('limit') || '50', 10) || 50));
+  const w = q.get('window');
+  if (w && !(w in WIN)) throw new ApiError(400, 'bad_request', 'window must be one of 1h, 24h, 7d, 14d, 30d');
+  const from = w ? now - WIN[w] * S : -Infinity;
   const offset = q.get('cursor') ? decodeCursor(q.get('cursor')) : 0;
   const f = k => q.get(k) || '';
   const want = {
@@ -702,6 +736,7 @@ function jobsList(q, mode) {
   };
   const rows = [];
   for (const j of data.jobs) {
+    if (j.skipped || j.created < from) continue; // skipped jobs are excluded everywhere (SPEC §6)
     const v = jobAt(j, now);
     if (!v) continue;
     if (want.repo && v.repo !== want.repo) continue;
@@ -757,7 +792,7 @@ function repos(q, mode) {
   const data = scenarioData(mode);
   const all = jobsInWindow(data, now - WIN[win] * S, now).filter(j => j.conclusion !== 'skipped');
   const byRepo = groupBy(all, j => j.repo);
-  const names = mode === 'empty' ? [] : [...new Set([...state.settings.watched_repos, ...byRepo.keys()])];
+  const names = [...new Set([...state.cur.watched_repos, ...byRepo.keys()])];
   const items = names.map(repo => {
     const rj = byRepo.get(repo) || [];
     const workflows = [...groupBy(rj, j => j.workflow)].map(([workflow, wj]) => ({
@@ -766,9 +801,9 @@ function repos(q, mode) {
       jobs: [...groupBy(wj, j => j.name)].map(([name, jj]) => ({
         name,
         stats: rollupStats(jj),
-        machines: [...groupBy(jj.filter(j => shareName(j)), shareName)].map(([machine_name, mj]) => {
+        machines: [...groupBy(jj.filter(j => shareName(j)), j => j.machine_id || shareName(j))].map(([, mj]) => {
           const share = {
-            machine_name,
+            machine_name: shareName(mj[0]),
             count: mj.length,
             p50_s: pctl(mj.filter(j => j.status === 'completed').map(j => j.duration_s), 50),
           };
@@ -788,7 +823,10 @@ function benchmarks(q, mode) {
   const data = scenarioData(mode);
   const all = jobsInWindow(data, now - WIN[win] * S, now).filter(j => j.ran_on === 'fleet' && j.status === 'completed');
   const ok = all.filter(j => j.conclusion === 'success');
-  const pairs = [...groupBy(ok, j => `${j.repo}\u0000${j.workflow}`)].map(([k, js]) => {
+  // Options: pairs where at least one job has 3+ successful runs on a machine.
+  const qualifying = new Set([...groupBy(ok, j => `${j.repo}\u0000${j.workflow}\u0000${j.name}\u0000${j.machine_id}`)]
+    .filter(([, js]) => js.length >= 3).map(([k]) => k.split('\u0000').slice(0, 2).join('\u0000')));
+  const pairs = [...groupBy(ok, j => `${j.repo}\u0000${j.workflow}`)].filter(([k]) => qualifying.has(k)).map(([k, js]) => {
     const [repo, workflow] = k.split('\u0000');
     return { repo, workflow, jobs: js.length };
   }).sort((a, b) => b.jobs - a.jobs);
@@ -842,18 +880,19 @@ function capacity(q, mode) {
   const all = jobsInWindow(data, from, now).filter(j => j.conclusion !== 'skipped');
   const merges = new Set(data.jobs.filter(j => j.event === 'push' && j.branch === 'main' && j.created >= from && j.created <= now).map(j => j.head_sha)).size;
   const mergesPerDay = mode === 'empty' ? 0 : round1(merges / days);
-  const target = state.settings.merges_per_day_target > 0 ? state.settings.merges_per_day_target : mergesPerDay;
+  const target = state.cur.merges_per_day_target > 0 ? state.cur.merges_per_day_target : mergesPerDay;
   const hours = buckets(win, now, HOUR);
   const pool = (name, machines) => {
     const ids = new Set(machines.map(m => m.id));
-    let onSum = 0, busySum = 0, peak = null;
+    let onSum = 0, busySum = 0, total = 0, peak = null;
     for (const [b0, b1] of hours) {
+      const dt = b1 - b0;
       const on = onlineAvg(data, b0, b1, ids);
       const busy = on ? busyAvg(data, b0, b1, ids, now) : 0;
-      onSum += on; busySum += busy;
+      onSum += on * dt; busySum += busy * dt; total += dt;
       if (on > 0) peak = Math.max(peak ?? 0, (busy / on) * 100);
     }
-    const onAvg = hours.length ? onSum / hours.length : 0;
+    const onAvg = total ? onSum / total : 0;
     const minutes = all.filter(j => j.ran_on === 'fleet' && ids.has(j.machine_id) && j.status === 'completed').reduce((a, j) => a + j.duration_s / 60, 0);
     const perMerge = merges ? minutes / merges : null;
     const available = onAvg * 1440;
@@ -904,9 +943,11 @@ function capacity(q, mode) {
     if (p.machines === 1) hints.push({ level: 'warn', text: `The ${p.name} pool has one machine. If it goes down, its jobs wait.` });
   }
   if (qp95 !== null && qp95 > 120) hints.push({ level: 'warn', text: `Queue time p95 is ${Math.round(qp95)} s. Jobs wait more than two minutes for a runner at the slow end.` });
-  if (criticalP95 !== null && criticalP95 > 600) hints.push({ level: 'warn', text: `The ${critical} workflow's wall time is ${Math.round(criticalP95 / 60)} min at p95, from its first job created to its last job done. A PR cannot merge faster than that.` });
-  const hostedMin = all.filter(j => j.ran_on === 'hosted' || j.ran_on === 'other').reduce((a, j) => a + (j.duration_s || 0) / 60, 0);
-  if (hostedMin > 0) hints.push({ level: 'warn', text: `${Math.round(hostedMin)} job minutes ran on GitHub-hosted or other runners. That work is still on someone's meter.` });
+  if (criticalP95 !== null && criticalP95 > 600) hints.push({ level: 'warn', text: `Workflow wall time p95 for ${critical} is ${Math.round(criticalP95 / 60)} min (first job created to last job done, per attempt).` });
+  const minsOn = kind => all.filter(j => j.ran_on === kind).reduce((a, j) => a + (j.duration_s || 0) / 60, 0);
+  const hostedMin = minsOn('hosted'), otherMin = minsOn('other');
+  if (hostedMin > 0) hints.push({ level: 'warn', text: `${Math.round(hostedMin)} job minutes ran on GitHub-hosted runners, which bill per minute.` });
+  if (otherMin > 0) hints.push({ level: 'warn', text: `${Math.round(otherMin)} job minutes ran on other runners this dashboard cannot see (unclassified).` });
   if (!hints.length && mode !== 'empty') hints.push({ level: 'ok', text: 'The fleet has headroom at the current merge rate.' });
   const out = {
     window: win,
@@ -925,7 +966,7 @@ const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 function putSettings(body) {
   const b = body || {};
-  const s = state.settings;
+  const s = state.cur;
   if (!Array.isArray(b.watched_repos) || !b.watched_repos.every(r => typeof r === 'string' && REPO_RE.test(r))) {
     throw new ApiError(400, 'bad_request', 'watched_repos must be a list of owner/repo.');
   }
@@ -944,9 +985,8 @@ function putSettings(body) {
   return { ...s };
 }
 
-function getSettings(mode) {
-  if (mode === 'empty') return { ...state.settings, watched_repos: [], github_token_set: false, provision_token_set: false };
-  return { ...state.settings, price_per_minute_usd: { ...state.settings.price_per_minute_usd } };
+function getSettings() {
+  return { ...state.cur, watched_repos: [...state.cur.watched_repos], price_per_minute_usd: { ...state.cur.price_per_minute_usd } };
 }
 
 function joinToken(body) {
@@ -956,7 +996,7 @@ function joinToken(body) {
   if (!(ttl >= 1 && ttl <= 10080)) throw new ApiError(400, 'bad_request', 'ttl_minutes must be 1 to 10080.');
   if (!(uses >= 1 && uses <= 50)) throw new ApiError(400, 'bad_request', 'uses must be 1 to 50.');
   if (b.runner) {
-    if (!state.settings.watched_repos.includes(b.runner.repo)) throw new ApiError(400, 'bad_request', 'The runner repo must be on the watch list.');
+    if (!state.cur.watched_repos.includes(b.runner.repo)) throw new ApiError(400, 'bad_request', 'The runner repo must be on the watch list.');
     const c = b.runner.count || 1;
     if (!(c >= 1 && c <= 8)) throw new ApiError(400, 'bad_request', 'count must be 1 to 8.');
   }
@@ -975,6 +1015,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 export async function handle(method, path, body, mode) {
   await sleep(90 + Math.random() * 140);
+  state.cur = mode === 'empty' ? state.emptySettings : state.settings;
   const url = new URL(path, 'http://mock.invalid');
   const p = url.pathname;
   const q = url.searchParams;
@@ -1007,7 +1048,7 @@ export async function handle(method, path, body, mode) {
   if (route === 'GET /api/ui/repos') return repos(q, mode);
   if (route === 'GET /api/ui/benchmarks') return benchmarks(q, mode);
   if (route === 'GET /api/ui/capacity') return capacity(q, mode);
-  if (route === 'GET /api/ui/settings') return getSettings(mode);
+  if (route === 'GET /api/ui/settings') return getSettings();
   if (route === 'PUT /api/ui/settings') return putSettings(body);
   if (p === '/api/ui/settings/github-token' && (method === 'PUT' || method === 'DELETE')) {
     const kind = q.get('kind') || (body && body.kind) || 'poll';
@@ -1015,9 +1056,9 @@ export async function handle(method, path, body, mode) {
     const field = kind === 'provision' ? 'provision_token_set' : 'github_token_set';
     if (method === 'PUT') {
       if (!body || typeof body.token !== 'string' || body.token.trim().length < 10) throw new ApiError(400, 'bad_request', 'That does not look like a GitHub token.');
-      state.settings[field] = true;
+      state.cur[field] = true;
     } else {
-      state.settings[field] = false;
+      state.cur[field] = false;
     }
     return null;
   }

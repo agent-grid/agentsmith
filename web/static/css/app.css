@@ -69,7 +69,16 @@ table.t a:hover, .crumbs a:hover { color: var(--as-link); border-bottom-color: v
 .seg button.on { color: var(--as-selected-fg); background: var(--as-selected-bg); }
 
 /* Cards */
-.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(134px, 1fr)); gap: 8px; margin-bottom: 14px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 8px; margin-bottom: 14px; }
+.attention { border: 1px solid var(--as-border-strong); border-left: 3px solid var(--as-warn); background: var(--as-surface); border-radius: var(--as-radius); padding: 6px 14px; margin-bottom: 12px; }
+.attention-item { display: flex; gap: 10px; align-items: center; padding: 4px 0; flex-wrap: wrap; }
+.attention-item + .attention-item { border-top: 1px solid var(--as-border); }
+.flag { display: inline-flex; align-items: center; margin-left: 6px; vertical-align: middle; }
+.flag.warn { color: var(--as-warn); }
+.flag.fail { color: var(--as-fail); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+tr.offline-row td.num, tr.offline-row td.dim { color: var(--as-text-muted); }
+tr.offline-row .pbar > i { background: var(--as-offline); }
 .ghline { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; padding: 8px 14px; font-size: 12px; color: var(--as-text-muted); }
 .ghline .mono { color: var(--as-text); }
 .card {
@@ -144,6 +153,8 @@ table.t tr.clickable { cursor: pointer; }
 .pbar.warn > i { background: var(--as-warn); }
 .pbar.fail > i { background: var(--as-fail); }
 .cellbar { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
+.split { display: grid; grid-template-columns: 9.5em 64px 5.5em 6.5em; gap: 2px 8px; align-items: center; }
+.split-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; justify-self: start; max-width: 100%; }
 table.t .pbar { width: 44px; }
 .cards.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 @media (max-width: 1500px) { .grid-even .cards.four { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -157,6 +168,7 @@ table.t .pbar { width: 44px; }
 .chart .line { fill: none; stroke: var(--as-chart-line); stroke-width: 1.5; }
 .chart .line2 { fill: none; stroke: var(--as-text-muted); stroke-width: 1; stroke-dasharray: 3 3; }
 .chart .area { fill: var(--as-chart-line); opacity: 0.08; }
+.chart .dot { fill: var(--as-chart-line); }
 .spark { display: block; }
 .spark .line { fill: none; stroke: var(--as-text-muted); stroke-width: 1.2; }
 .chart-tip { color: var(--as-text-muted); font-family: var(--as-font-mono); font-size: 11px; min-height: 16px; margin-top: 4px; }

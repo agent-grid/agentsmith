@@ -1,7 +1,7 @@
 // Machine detail: charts, runners, recent jobs, rename, revoke.
-import { h, fmtPct, fmtBytes, fmtNum, fmtDur, isNum, na, ago, osLabel, clear } from '../dom.js';
+import { h, fmtPct, fmtBytes, fmtNum, fmtDur, isNum, na, ago, osLabel, elapsed } from '../dom.js';
 import { api } from '../api.js';
-import { lineChart } from '../charts.js';
+import { lineChart, chartSlot } from '../charts.js';
 import { machinePill, runnerPill, pill } from '../status.js';
 import * as ui from '../ui.js';
 
@@ -21,13 +21,11 @@ function chartPanel(main, label, points, opts) {
     box.appendChild(ui.stateBox({ title: 'No samples in this window', body: 'The agent sends stats every 10 s while it is running.' }));
     return p;
   }
-  box.appendChild(lineChart(box, points, {
+  chartSlot(box, b => b.appendChild(lineChart(b, points, {
     height: 130,
-    from: opts.from,
-    to: opts.to,
     ...opts,
     onHover: pt => { tip.textContent = `${new Date(pt.t).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}  ${opts.tip(pt)}`; },
-  }));
+  })));
   return p;
 }
 
@@ -40,9 +38,11 @@ export function view(ctx, m) {
     ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS)));
 
   if (m.status === 'offline') {
+    const gone = m.last_seen_at ? fmtDur(elapsed(m.last_seen_at)) : null;
     main.appendChild(h('div', { class: 'banner warn' }, pill('offline', 'offline'),
-      h('span', null, `No heartbeat in the last 30 s. ${m.display_name} has gone dark. Last check-in `, ago(m.last_seen_at),
-        '. Check power and network, then run ', h('code', null, 'agentsmith status'), ' on the machine.')));
+      h('span', null,
+        gone ? [`${m.display_name} has been offline for ${gone} (last check-in `, ago(m.last_seen_at), '). '] : `${m.display_name} has never checked in. `,
+        'Check power and network, then run ', h('code', null, 'agentsmith status'), ' on the machine.')));
   }
 
   // Facts + actions
@@ -59,9 +59,11 @@ export function view(ctx, m) {
     ['Enrolled', ago(m.created_at)],
     ['Last seen', ago(m.last_seen_at)],
     ['Disk', latest ? `${fmtBytes(latest.disk_used)} of ${fmtBytes(latest.disk_total)}` : null],
-    ['Runners now', latest && isNum(latest.runners_online) && isNum(latest.runners_busy)
-      ? `${latest.runners_busy} busy of ${latest.runners_online} online`
-      : h('span', { class: 'na', title: 'Runner discovery failed at the last sample' }, 'n/a (discovery failed at last sample)')],
+    [m.status === 'offline' ? 'Runners at last check-in' : 'Runners now', !latest
+      ? h('span', { class: 'na' }, 'n/a (no sample yet)')
+      : isNum(latest.runners_online) && isNum(latest.runners_busy)
+        ? `${latest.runners_busy} busy of ${latest.runners_online} online`
+        : h('span', { class: 'na' }, 'unknown: runner discovery failed at the last sample')],
     ['Utilization 24h', isNum(m.utilization_pct) ? fmtPct(m.utilization_pct, 1) : null],
   ];
   const dl = h('dl', { class: 'kv' }, facts.map(([k, v]) => [h('dt', null, k), h('dd', null, v === null || v === undefined || v === '' ? na() : v)]));

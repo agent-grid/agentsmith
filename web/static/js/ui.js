@@ -1,6 +1,6 @@
 // Shared view pieces: page header, window picker, cards, tables, states.
 import { h, na, ago, fmtDur, elapsed, ghLink, shortSHA, fmtAgo, isNum } from './dom.js';
-import { jobPill, ranOnWord } from './status.js';
+import { jobPill, ranOnWord, icon } from './status.js';
 import { api } from './api.js';
 
 export const WINDOWS = ['1h', '24h', '7d', '14d', '30d'];
@@ -39,12 +39,12 @@ let clockT = null;
 function startUpdatedClock(el) {
   const at = Date.now();
   clearInterval(clockT);
-  const paint = () => {
-    if (!el.isConnected) { clearInterval(clockT); return; }
-    el.textContent = `updated ${fmtAgo(new Date(at).toISOString())}`;
-  };
+  const paint = () => { el.textContent = `updated ${fmtAgo(new Date(at).toISOString())}`; };
   paint();
-  clockT = setInterval(paint, 5000);
+  clockT = setInterval(() => {
+    if (!el.isConnected) { clearInterval(clockT); return; }
+    paint();
+  }, 5000);
 }
 
 export function crumbs(items) {
@@ -89,6 +89,21 @@ export function flashStale(main, err) {
   b.textContent = `Refresh failed: ${why}. Showing the last data loaded.`;
 }
 
+// A threshold judgement next to a value: the warn or fail shape plus a word
+// for screen readers and a tooltip, so it is never colour alone.
+export function flag(level, why) {
+  const kind = level === 'fail' ? 'fail' : 'warn';
+  return h('span', { class: ['flag', kind], title: why || null },
+    icon(kind), h('span', { class: 'sr' }, kind === 'fail' ? ` bad${why ? ': ' + why : ''}` : ` warning${why ? ': ' + why : ''}`));
+}
+
+// level for a value against warn/fail thresholds; higherIsWorse picks the direction.
+export function levelOf(v, warnAt, failAt, higherIsWorse = true) {
+  if (!isNum(v)) return null;
+  if (higherIsWorse) return v > failAt ? 'fail' : v > warnAt ? 'warn' : null;
+  return v < failAt ? 'fail' : v < warnAt ? 'warn' : null;
+}
+
 export function card({ label, big, sub, note, extra, title }) {
   return h('div', { class: 'card', title: title || null },
     h('div', { class: 'label' }, label),
@@ -105,10 +120,10 @@ export function panel(title, body, { right, flush } = {}) {
 }
 
 // Generic table. cols: [{label, num, cell: row => node|string}]
-export function table(cols, rows, { onRow, rowHref } = {}) {
+export function table(cols, rows, { onRow, rowHref, rowClass } = {}) {
   const thead = h('thead', null, h('tr', null, cols.map(c => h('th', { class: c.num ? 'num' : null, title: c.title || null }, c.label))));
   const tbody = h('tbody', null, rows.map(r => {
-    const tr = h('tr', { class: onRow || rowHref ? 'clickable' : null },
+    const tr = h('tr', { class: [onRow || rowHref ? 'clickable' : null, rowClass ? rowClass(r) : null] },
       cols.map(c => {
         const v = c.cell(r);
         if (v instanceof HTMLTableCellElement) return v;
@@ -161,7 +176,7 @@ export function jobsTable(jobs, { compact = false } = {}) {
     { label: 'Job', cell: j => jobNameCell(j) },
     { label: 'Repo', cell: j => h('span', { class: 'mono' }, j.repo), cls: 'trunc' },
     { label: 'Workflow', cell: j => j.workflow, cls: 'trunc' },
-    { label: 'Branch', cell: j => h('span', { class: 'mono', title: j.head_sha ? shortSHA(j.head_sha) : null }, j.branch || ''), cls: 'trunc' },
+    { label: 'Branch', cell: j => (j.branch ? h('span', { class: 'mono', title: j.head_sha ? shortSHA(j.head_sha) : null }, j.branch) : null), cls: 'trunc' },
     { label: 'Ran on', cell: j => ranOnCell(j) },
     { label: 'Queue', num: true, title: QUEUE_HELP, cell: j => queueCell(j) },
     { label: 'Duration', num: true, cell: j => durCell(j) },

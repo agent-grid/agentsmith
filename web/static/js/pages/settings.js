@@ -6,13 +6,41 @@ import { pill } from '../status.js';
 import * as ui from '../ui.js';
 
 export const refreshMs = 0; // forms: no auto-refresh
-export const redrawOnResize = false;
 export const title = () => 'Settings';
 
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 export async function load() {
   return api.settings();
+}
+
+// One current settings object for the page. Writes go through write(): one
+// at a time (every save button is disabled while one is in flight), and the
+// saved result is what every panel repaints from.
+function makeStore(st) {
+  const buttons = new Set();
+  const listeners = new Set();
+  let busy = false;
+  return {
+    st,
+    button(b) { buttons.add(b); b.disabled = busy; return b; },
+    onChange(fn) { listeners.add(fn); },
+    get busy() { return busy; },
+    async write(patch) {
+      if (busy) throw new Error('Another save is still running. Try again in a moment.');
+      busy = true;
+      for (const b of buttons) b.disabled = true;
+      try {
+        const out = await api.saveSettings({ ...st, ...patch });
+        Object.assign(st, out);
+        for (const fn of listeners) fn(st);
+        return st;
+      } finally {
+        busy = false;
+        for (const b of buttons) b.disabled = false;
+      }
+    },
+  };
 }
 
 function msgEl() {
@@ -31,10 +59,11 @@ export function view(ctx, st) {
   const left = h('div'), right = h('div');
   grid.append(left, right);
 
+  const store = makeStore(st);
   left.appendChild(tokenPanel(ctx, st));
-  left.appendChild(reposPanel(ctx, st));
-  left.appendChild(numbersPanel(ctx, st));
-  right.appendChild(addMachinePanel(ctx, st));
+  left.appendChild(reposPanel(ctx, store));
+  left.appendChild(numbersPanel(ctx, store));
+  right.appendChild(addMachinePanel(ctx, store));
   right.appendChild(ui.panel('Server', h('dl', { class: 'kv' },
     h('dt', null, 'Public URL'), h('dd', null, st.public_url || 'n/a'),
     h('dt', null, 'Poll interval'), h('dd', null, `${st.poll_interval_s} s`),
@@ -72,10 +101,17 @@ function tokenField(ctx, { kind, label, isSet, help }) {
   });
   let clearBtn = null;
   if (isSet) {
-    let armed = false;
+    let armed = false, armT = null;
     clearBtn = h('button', { class: 'btn danger', type: 'button' }, 'Remove');
     clearBtn.addEventListener('click', async () => {
-      if (!armed) { armed = true; clearBtn.classList.add('armed'); clearBtn.textContent = 'Click again to remove'; return; }
+      if (!armed) {
+        armed = true;
+        clearBtn.classList.add('armed');
+        clearBtn.textContent = 'Click again to remove';
+        armT = setTimeout(() => { armed = false; clearBtn.classList.remove('armed'); clearBtn.textContent = 'Remove'; }, 6000);
+        return;
+      }
+      clearTimeout(armT);
       clearBtn.disabled = true;
       try {
         await api.clearToken(kind);
@@ -110,37 +146,36 @@ function tokenPanel(ctx, st) {
     })));
 }
 
-function reposPanel(ctx, st) {
-  let repos = (st.watched_repos || []).slice();
+function reposPanel(ctx, store) {
   const list = h('ul', { class: 'list-edit' });
   const msg = msgEl();
   const input = h('input', { type: 'text', class: 'mono', placeholder: 'owner/repo', 'aria-label': 'Repo to watch', style: 'flex:1', autocomplete: 'off', spellcheck: 'false' });
   const save = async next => {
     try {
-      const out = await api.saveSettings({ ...st, watched_repos: next });
-      repos = out.watched_repos || next;
-      st.watched_repos = repos;
+      await store.write({ watched_repos: next });
       say(msg, 'ok', 'Saved. New repos are picked up on the next poll.');
-      paint();
     } catch (err) {
       say(msg, 'err', err.message);
     }
   };
   const paint = () => {
+    const repos = store.st.watched_repos || [];
     list.textContent = '';
     if (!repos.length) {
       list.appendChild(h('li', null, h('span', { class: 'muted' }, 'No repos watched yet. Add one below as owner/repo.')));
     }
     for (const r of repos) {
-      const rm = h('button', { class: 'btn link small', type: 'button', 'aria-label': `Stop watching ${r}` }, 'remove');
+      const rm = store.button(h('button', { class: 'btn link small', type: 'button', 'aria-label': `Stop watching ${r}` }, 'remove'));
       rm.addEventListener('click', () => save(repos.filter(x => x !== r)));
       list.appendChild(h('li', null, h('span', { class: 'mono' }, r), rm));
     }
   };
   paint();
-  const form = h('form', { class: 'row' }, input, h('button', { class: 'btn', type: 'submit' }, 'Add'));
+  store.onChange(paint);
+  const form = h('form', { class: 'row' }, input, store.button(h('button', { class: 'btn', type: 'submit' }, 'Add')));
   form.addEventListener('submit', e => {
     e.preventDefault();
+    const repos = store.st.watched_repos || [];
     const v = input.value.trim().replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/$/, '');
     if (!REPO_RE.test(v)) { say(msg, 'err', 'Use the form owner/repo, for example acme/web.'); return; }
     if (repos.includes(v)) { say(msg, 'err', `${v} is already watched.`); return; }
@@ -151,7 +186,8 @@ function reposPanel(ctx, st) {
     h('p', { class: 'help small faint', style: 'margin:6px 0 0' }, 'Jobs are read from these repos through the GitHub API. Whole-org watch is not supported yet.')));
 }
 
-function numbersPanel(ctx, st) {
+function numbersPanel(ctx, store) {
+  const st = store.st;
   const prices = st.price_per_minute_usd || {};
   const msg = msgEl();
   const priceInput = (k, label) => h('div', { class: 'field', style: 'margin:0' },
@@ -167,7 +203,7 @@ function numbersPanel(ctx, st) {
       h('label', { for: 'target' }, 'Merges per day target'),
       target,
       h('div', { class: 'help' }, '0 uses the observed rate (default-branch pushes per day). Capacity estimates load and headroom at this target.')),
-    h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'submit' }, 'Save'), msg));
+    h('div', { class: 'row' }, store.button(h('button', { class: 'btn primary', type: 'submit' }, 'Save')), msg));
   form.addEventListener('submit', async e => {
     e.preventDefault();
     const p = {};
@@ -181,8 +217,7 @@ function numbersPanel(ctx, st) {
     const t = Number(target.value);
     if (!Number.isFinite(t) || t < 0) { say(msg, 'err', 'The target must be 0 or more.'); return; }
     try {
-      const out = await api.saveSettings({ ...st, price_per_minute_usd: { ...prices, ...p }, merges_per_day_target: t });
-      Object.assign(st, out);
+      await store.write({ price_per_minute_usd: { ...(store.st.price_per_minute_usd || {}), ...p }, merges_per_day_target: t });
       say(msg, 'ok', 'Saved.');
     } catch (err) {
       say(msg, 'err', err.message);
@@ -191,13 +226,22 @@ function numbersPanel(ctx, st) {
   return ui.panel('Prices and target', form);
 }
 
-function addMachinePanel(ctx, st) {
+function addMachinePanel(ctx, store) {
   const body = h('div');
-  const repos = st.watched_repos || [];
   const ttl = h('select', { id: 'jt-ttl' }, [[15, '15 minutes'], [60, '1 hour'], [240, '4 hours'], [1440, '1 day'], [10080, '7 days']].map(([v, t]) => h('option', { value: v, selected: v === 60 }, t)));
   const uses = h('input', { id: 'jt-uses', type: 'number', min: 1, max: 50, value: 1, class: 'mono', style: 'width:80px' });
   const want = h('input', { type: 'checkbox', id: 'jt-runner' });
-  const repo = h('select', { id: 'jt-repo', disabled: !repos.length }, repos.length ? repos.map(r => h('option', { value: r }, r)) : h('option', { value: '' }, 'watch a repo first'));
+  const repo = h('select', { id: 'jt-repo' });
+  const fillRepos = () => {
+    const repos = store.st.watched_repos || [];
+    const keep = repo.value;
+    repo.textContent = '';
+    if (!repos.length) repo.appendChild(h('option', { value: '' }, 'watch a repo first'));
+    for (const r of repos) repo.appendChild(h('option', { value: r, selected: r === keep }, r));
+    repo.disabled = !repos.length;
+  };
+  fillRepos();
+  store.onChange(fillRepos);
   const labels = h('input', { id: 'jt-labels', type: 'text', class: 'mono', placeholder: 'mac-fleet, fast', style: 'width:100%' });
   const count = h('input', { id: 'jt-count', type: 'number', min: 1, max: 8, value: 1, class: 'mono', style: 'width:80px' });
   const noDefault = h('input', { type: 'checkbox', id: 'jt-nodefault' });
@@ -238,7 +282,7 @@ function addMachinePanel(ctx, st) {
     try {
       const res = await api.createJoinToken(req);
       out.textContent = '';
-      out.appendChild(commandBox(res));
+      out.appendChild(commandBox(res, req.uses));
     } catch (err) {
       // e.g. 403 when the server is on plain HTTP without the admin's opt-in:
       // show the server's message as-is.
@@ -255,7 +299,7 @@ function addMachinePanel(ctx, st) {
   return p;
 }
 
-function commandBox(res) {
+function commandBox(res, uses) {
   const pre = h('pre', { class: 'mono' }, res.command);
   const copy = h('button', { class: 'btn', type: 'button' }, 'Copy');
   copy.addEventListener('click', async () => {
@@ -267,17 +311,18 @@ function commandBox(res) {
       r.selectNodeContents(pre);
       const s = window.getSelection();
       s.removeAllRanges(); s.addRange(r);
-      copy.textContent = 'Selected: press ⌘C';
+      copy.textContent = 'Selected: press Ctrl+C or ⌘C';
     }
     setTimeout(() => { copy.textContent = 'Copy'; }, 2500);
   });
   const exp = new Date(res.expires_at);
+  const when = Number.isNaN(exp.getTime()) ? 'n/a' : exp.toLocaleString('en-GB', { hour12: false });
+  const n = uses || 1;
+  const usesText = n === 1 ? 'The token is single-use' : `The token works for up to ${n} machines`;
   return h('div', { style: 'margin-top:14px' },
-    h('div', { class: 'flabel muted small' }, 'Run this on the new machine'),
+    h('div', { class: 'flabel muted small' }, n === 1 ? 'Run this on the new machine' : `Run this on each new machine (up to ${n})`),
     h('div', { class: 'cmd' }, pre, copy),
-    h('p', { class: 'small', style: 'margin:4px 0' }, pill('warn', 'shown once'),
-      ` This command is shown only now. It expires at ${Number.isNaN(exp.getTime()) ? 'n/a' : exp.toLocaleString('en-GB', { hour12: false })}.`),
+    h('p', { class: 'small', style: 'margin:4px 0' }, pill('warn', 'shown once'), ' This command is shown only now.'),
     h('p', { class: 'small muted', style: 'margin:4px 0' },
-      'The token is single-use and expires. To keep it out of shell history, run the same command without the AGENTSMITH_JOIN_TOKEN= part and paste the token when the installer asks.'));
+      `${usesText} and expires at ${when}. To keep it out of shell history, run the same command without the AGENTSMITH_JOIN_TOKEN= part and paste the token when the installer asks.`));
 }
-

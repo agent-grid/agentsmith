@@ -20,13 +20,15 @@ function filtersOf(ctx) {
 
 export async function load(ctx) {
   const f = filtersOf(ctx);
+  const win = ui.windowOf(ctx, '24h');
   const [jobs, repos, machines] = await Promise.allSettled([
-    api.jobs({ ...f, limit: PAGE }),
-    api.repos('30d'),
+    api.jobs({ ...f, window: win, limit: PAGE }),
+    api.repos(win),
     api.machines(),
   ]);
   if (jobs.status === 'rejected') throw jobs.reason;
   return {
+    window: win,
     filters: f,
     items: jobs.value.items || [],
     next: jobs.value.next_cursor || '',
@@ -47,7 +49,7 @@ function select(name, label, options, value, onChange) {
 export function view(ctx, d) {
   const main = ctx.main;
   const f = d.filters;
-  main.appendChild(ui.pageHead(ctx, 'Jobs'));
+  main.appendChild(ui.pageHead(ctx, 'Jobs', ui.windowPicker(ctx, d.window)));
   const set = (k, v) => {
     const next = { [k]: v };
     if (k === 'repo') { next.workflow = ''; next.name = ''; }
@@ -73,13 +75,13 @@ export function view(ctx, d) {
     select('machine', 'Machine', d.machines.map(m => [m.id, m.display_name]), f.machine, v => set('machine', v)),
     select('ran_on', 'Ran on', [['fleet', 'fleet'], ['hosted', 'GitHub-hosted'], ['other', 'other (unclassified)']], f.ran_on, v => set('ran_on', v)),
     select('status', 'Status', [['queued', 'queued'], ['in_progress', 'running'], ['completed', 'completed'], ['waiting', 'waiting'], ['pending', 'pending']], f.status, v => set('status', v)),
-    select('conclusion', 'Result', [['success', 'success'], ['failure', 'failure'], ['cancelled', 'cancelled'], ['timed_out', 'timed out'], ['skipped', 'skipped']], f.conclusion, v => set('conclusion', v)),
+    select('conclusion', 'Result', [['success', 'success'], ['failure', 'failure'], ['cancelled', 'cancelled'], ['timed_out', 'timed out']], f.conclusion, v => set('conclusion', v)),
     branchForm,
     any ? h('div', { class: 'field' }, h('label', null, ' '), h('button', { class: 'btn', type: 'button', onclick: () => ctx.setQuery(Object.fromEntries(FILTERS.map(k => [k, '']))) }, 'Clear filters')) : null);
 
   const body = h('div');
   const more = h('div', { style: 'padding:10px 14px', class: 'row' });
-  const p = ui.panel('Jobs', [bar, body, more], { flush: true, right: h('span', { class: 'small muted' }, ui.QUEUE_HELP) });
+  const p = ui.panel(`Jobs created in the last ${d.window}`, [bar, body, more], { flush: true, right: h('span', { class: 'small muted' }, ui.QUEUE_HELP) });
   main.appendChild(p);
 
   let items = d.items.slice();
@@ -101,7 +103,7 @@ export function view(ctx, d) {
         btn.disabled = true;
         btn.textContent = 'Loading…';
         try {
-          const page = await api.jobs({ ...f, limit: PAGE, cursor: next });
+          const page = await api.jobs({ ...f, window: d.window, limit: PAGE, cursor: next });
           items = items.concat(page.items || []);
           next = page.next_cursor || '';
           ctx.paused = true; // keep the loaded pages; refresh would reset them

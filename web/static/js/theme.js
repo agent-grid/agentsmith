@@ -11,7 +11,6 @@ export function setTheme(t) {
   document.documentElement.setAttribute('data-theme', t);
   try { localStorage.setItem(THEME_KEY, t); } catch { /* ignore */ }
   for (const img of document.querySelectorAll('img[data-wordmark]')) img.setAttribute('src', wordmarkSrc());
-  window.dispatchEvent(new Event('resize')); // redraw charts
 }
 export function themeLabel() {
   return theme() === 'dark' ? 'Light theme' : 'Dark theme';
