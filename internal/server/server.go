@@ -1,0 +1,103 @@
+// Package server is the dashboard server (SPEC.md §3–§6).
+//
+// File ownership, so the two halves of the server can be built in parallel
+// without colliding:
+//
+//	server.go, httpx.go   shared and frozen (ask the lead for changes)
+//	fleet.go, auth*.go, agentapi*.go, static*.go, settings*.go, cli*.go,
+//	middleware*.go        the fleet half (issue #1)
+//	jobs.go, jobs_*.go, poller*.go, analytics handlers, demo*.go
+//	                      the jobs half (issue #2)
+//
+// The two halves meet only at the seams declared in this file.
+package server
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+// Config is the server's runtime configuration (server.json plus flags).
+type Config struct {
+	DataDir   string `json:"-"`
+	Listen    string `json:"listen"`     // host:port
+	PublicURL string `json:"public_url"` // what browsers and agents use; no trailing slash
+	TLSCert   string `json:"tls_cert,omitempty"`
+	TLSKey    string `json:"tls_key,omitempty"`
+	Demo      bool   `json:"-"` // in-memory database with seeded fake data, loopback only
+}
+
+// Server holds everything a request handler needs.
+type Server struct {
+	Cfg   Config
+	Store *store.Store
+	Log   *slog.Logger
+	Now   func() time.Time // injectable clock for tests
+
+	mux *http.ServeMux
+
+	fleet *fleetState // owned by the fleet half (fleet.go)
+	jobs  *jobsState  // owned by the jobs half (jobs.go)
+}
+
+// New wires routes. It starts nothing; call Start for background work.
+func New(cfg Config, st *store.Store, log *slog.Logger) (*Server, error) {
+	if log == nil {
+		log = slog.Default()
+	}
+	s := &Server{Cfg: cfg, Store: st, Log: log, Now: time.Now, mux: http.NewServeMux()}
+	if err := s.initFleet(); err != nil {
+		return nil, err
+	}
+	if err := s.initJobs(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// Handler returns the root handler with the common middleware applied.
+func (s *Server) Handler() http.Handler {
+	return s.wrap(s.mux)
+}
+
+// Start launches background loops (janitor, GitHub poller). They stop when
+// ctx is cancelled.
+func (s *Server) Start(ctx context.Context) {
+	s.startFleet(ctx)
+	s.startJobs(ctx)
+}
+
+// ---------------------------------------------------------------------------
+// Seams between the two halves. Each is implemented in the owning half's
+// file; the other half only calls it.
+//
+// Implemented by the fleet half (fleet.go and friends):
+//
+//	func (s *Server) initFleet() error                 // registers its routes on s.mux
+//	func (s *Server) startFleet(ctx context.Context)   // janitor etc.
+//	func (s *Server) wrap(h http.Handler) http.Handler // security headers, recover, body limits
+//	func (s *Server) requireSession(next http.HandlerFunc) http.HandlerFunc
+//	    // 401 {error:{code:"unauthorized"}} without a valid session; also
+//	    // enforces the Origin and Content-Type rules on state-changing methods.
+//
+// Implemented by the jobs half (jobs.go and friends):
+//
+//	func (s *Server) initJobs() error                 // registers overview/jobs/repos/benchmarks/capacity
+//	func (s *Server) startJobs(ctx context.Context)   // GitHub poller
+//	func (s *Server) mintRegistrationToken(ctx context.Context, repo string) (token string, expiresAt time.Time, err error)
+//	    // used by enrollment when a join token carries a runner spec
+//	func (s *Server) onRunnersChanged(ctx context.Context, machineID string)
+//	    // called after a heartbeat changed a machine's runner set: retry job attribution
+//	func (s *Server) onSettingsChanged(ctx context.Context)
+//	    // called after settings or the GitHub token changed: wake the poller
+//	func (s *Server) seedDemo(ctx context.Context) error
+//	    // fills an empty database with fake machines, samples, runs and jobs
+//
+// Both halves read settings through s.Store.Settings and the GitHub token
+// through s.Store.GetSecret(ctx, store.SecretGitHubToken). The jobs half may
+// read (never write) the machines, runners and samples tables with its own
+// queries in store/jobs_*.go; "online" always means store.OnlineAfter.
