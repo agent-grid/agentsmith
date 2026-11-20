@@ -1,250 +1,272 @@
 # Agent Smith — v0 spec
 
-Status: draft v0.1 (review round 1 of 2) · Owner: team lead · Target: working deploy on a real fleet the same day.
+Status: v0.2 (review round 2 of 2) · Target: working deploy on a real fleet the same day.
 
 ## 1. Problem and goal
 
-Cloud CI is billed per minute. When AI agents open and merge PRs all day, CI minutes grow with merges, not with headcount — teams have seen monthly CI bills go from under $100 to over $1,000 in a week. CI does not need five nines or low latency. It needs cheap CPU and RAM, and capacity that keeps up with the merge rate.
+Cloud CI is billed per minute. When AI agents open and merge PRs all day, CI minutes grow with merges, not with headcount: a bill can go from under $100 to over $1,000 in a week. CI does not need five nines or low latency. It needs cheap CPU and RAM, and capacity that keeps up with the merge rate.
 
-A month is 43,800 minutes. A $10/month VPS, a Hetzner box or a Mac mini you already own runs CI for every one of them at a fixed cost. GitHub already supports self-hosted runners; what is missing is the boring part: installing and supervising runners on many machines for many repos, and seeing whether the fleet is healthy, busy, saturated or wasted.
+A month is 43,800 minutes. A $10/month VPS, a Hetzner box or a Mac mini you already own runs CI for every one of them at a fixed cost. GitHub already supports self-hosted runners. What is missing is the boring part: putting runners on many machines for many repos, and seeing whether the fleet is healthy, busy, saturated or wasted.
 
 **Agent Smith v0** is one static binary, `agentsmith`, with two roles:
 
-- `agentsmith agent` runs on every CI machine. It installs, adopts and supervises GitHub Actions self-hosted runners (several repos/orgs per machine) and reports machine stats and runner activity to the server.
+- `agentsmith agent` runs on every CI machine. It reports machine stats and the state of every GitHub Actions runner on the machine, and it creates and keeps alive the runners you ask it to manage (any number of repos per machine).
 - `agentsmith server` runs on one primary machine. It hosts the dashboard: fleet health, jobs, utilization, queue time, per-machine benchmarks and capacity hints.
 
-Success for v0: the dashboard runs on a real Mac mini, the Mac mini and at least one Linux box report into it, real jobs from a real org appear with their machine, duration and queue time, and a fresh VM can be joined with two commands and take a job.
+**Acceptance for v0**
 
-Non-goals for v0: running jobs ourselves (GitHub's runner does that), autoscaling or VM provisioning, ephemeral VM isolation, a hosted SaaS, billing.
+1. The dashboard runs on a real Mac mini behind a login, reachable over a private network.
+2. That Mac mini and one Linux box report in. Their existing runners appear, observe-only, with live busy state. Nothing about those runners changes.
+3. Real jobs from a watched repo appear with machine, duration and queue time.
+4. A fresh VM joins with one pasted command, gets a managed runner for a test repo with a unique label, and completes a job dispatched to that label.
 
-## 2. Users and core flows
+Non-goals for v0: executing jobs ourselves (GitHub's runner does that), autoscaling, VM-per-job isolation, a hosted service, billing.
 
-1. **Set up the dashboard (2 min).** `curl -fsSL <install-url> | sh`, then `agentsmith server init` (creates data dir, admin password, prints the dashboard URL and a join command), then `agentsmith service install server`.
-2. **Connect GitHub.** Paste a GitHub token in Settings (or `agentsmith server github set-token`, reads stdin) and list the orgs/repos to watch. The server polls GitHub for runs and jobs.
-3. **Add a machine (1 min).** On the new machine: install the binary, `agentsmith join <server-url> <join-token>`, `agentsmith service install agent`. The machine appears in the fleet within 15 s.
-4. **Add runners.** `agentsmith runner add --repo owner/name` or `--org org`, `--labels l1,l2`, `--count N`. The agent asks the server for a short-lived registration token; the machine never holds the GitHub token.
-5. **Adopt existing runners.** The agent scans runner roots for existing `actions-runner` installs and reports them, read-only. Nothing about an existing runner changes unless the operator runs `agentsmith runner adopt`.
-6. **Use it in a workflow.** Replace `runs-on: ubuntu-latest` with `runs-on: [self-hosted, linux, x64]` or a custom label such as `runs-on: [self-hosted, agentsmith, linux]`.
+## 2. Core flows
+
+1. **Dashboard (2 min).** Install the binary, `agentsmith server init --tailscale` (or `--listen`/`--public-url`), `sudo agentsmith service install server --user <service-user>`. Init prints the URL and the admin password once.
+2. **Connect GitHub.** Paste a token into Settings (write-only) or pipe it to `agentsmith server github set-token`. Add repos to watch as `owner/repo`.
+3. **Add a machine (one command).** Settings → Add machine shows:
+   `curl -fsSL <public-url>/install.sh | AGENTSMITH_JOIN_TOKEN=asj_… sh -s -- --join <public-url>`
+   The server itself serves the installer and binaries, so a new machine needs no GitHub access to enroll. The script installs the binary, enrolls, and installs the agent service. The machine appears within 15 s.
+4. **Give it a runner.** Either tick "create a runner" when creating the join token (repo, labels, count), or later run `agentsmith runner add --repo owner/repo --labels x --token -` with a GitHub registration token on stdin.
+5. **Existing runners.** The agent finds runners that already run on the machine and reports them. It never starts, stops, reconfigures or deletes a runner it did not create.
+6. **Use it.** `runs-on: [self-hosted, linux, x64]` or a custom label such as `runs-on: [self-hosted, my-fleet]`.
 
 ## 3. Architecture
 
 ```
-          GitHub API (poll: runs, jobs, runners; mint registration tokens)
-                 ▲
-                 │ HTTPS, server-held token
-┌────────────────┴─────────────────┐        ┌─────────────────────────┐
-│ agentsmith server                │◀──────▶│ browser (dashboard, auth)│
-│  HTTP API + embedded web UI      │        └─────────────────────────┘
-│  SQLite (WAL)                    │
-│  GitHub poller                   │◀───── heartbeats (every 10 s) ─────┐
-└──────────────────────────────────┘                                    │
-                                          ┌─────────────────────────────┴┐
-                                          │ agentsmith agent (each host)  │
-                                          │  stats sampler (gopsutil)     │
-                                          │  runner discovery + supervisor│
-                                          │  job detection (runner _diag) │
-                                          └───────────────────────────────┘
+          GitHub REST API (runs, jobs, runners; registration tokens)
+                 ▲  server-held token
+┌────────────────┴─────────────────┐        ┌──────────────────────────┐
+│ agentsmith server                │◀──────▶│ browser (session login)  │
+│  JSON API + embedded web UI      │        └──────────────────────────┘
+│  SQLite (WAL) · GitHub poller    │◀── heartbeat every 10 s (bearer) ──┐
+│  serves /install.sh and /dl/*    │                                    │
+└──────────────────────────────────┘        ┌───────────────────────────┴──┐
+                                            │ agentsmith agent (each host) │
+                                            │  stats sampler               │
+                                            │  runner discovery (ps)       │
+                                            │  managed-runner keeper       │
+                                            └──────────────────────────────┘
 ```
 
-- **Language:** Go, single static binary, `CGO_ENABLED=0`. SQLite via `modernc.org/sqlite` (pure Go). Stats via `github.com/shirou/gopsutil/v4`. No other heavy deps; standard `net/http` with Go 1.22+ routing patterns.
-- **UI:** static HTML + CSS + vanilla JS (ES modules) embedded with `embed.FS`, no build step. Charts are hand-drawn inline SVG (sparklines, bars, stacked utilization). The UI calls the JSON API below.
-- **Data dir:** server `~/.agentsmith/server/` (macOS/Linux user install) or `/var/lib/agentsmith` (root install); agent config `~/.agentsmith/agent.json`. Files `0600`, dirs `0700`. Override with `--data-dir` / `AGENTSMITH_HOME`.
-- **Default port:** `7878`.
+- **Go**, one static binary, `CGO_ENABLED=0`, for darwin and linux on amd64 and arm64. SQLite through `modernc.org/sqlite`. `golang.org/x/crypto/bcrypt`. `gopsutil/v4` for stats where it works without cgo, shell fallbacks otherwise. Standard `net/http` (Go 1.22 routing patterns), `flag`, `log/slog`. No other dependencies without the lead's approval.
+- **UI:** static HTML, CSS and vanilla JS modules embedded with `embed.FS` (`web/static`). No build step, no CDN or external requests. Charts are inline SVG. All colours and fonts are CSS variables in one file, so a palette swap is one edit.
+- **Paths:** server data dir `--data-dir` (default `~/.agentsmith/server`, or `/var/lib/agentsmith` when root) holding `server.json`, `agentsmith.db` and optional `dist/`. Agent home `~/.agentsmith/` holding `agent.json`, `runners/`, `cache/`, `logs/`. Override with `AGENTSMITH_HOME`. Dirs `0700`, files `0600`.
+- **Default port** 7878.
 
-### 3.1 Where job data comes from
+### 3.1 Jobs come from the GitHub API
 
-Two sources, merged on the server:
+The agent never reads job content. The server polls GitHub for each watched repo (explicit `owner/repo` list; whole-org watch is deferred).
 
-1. **GitHub API (primary, needs a token).** The poller lists workflow runs per watched repo (`GET /repos/{o}/{r}/actions/runs?per_page=100`, newest first, stop at last-seen `updated_at`; plus a re-check of every run still `queued`/`in_progress`), then jobs per run (`GET .../runs/{id}/jobs?filter=all`, includes attempts). Each job carries `created_at`, `started_at`, `completed_at`, `status`, `conclusion`, `runner_name`, `labels`, `workflow_name`, `head_branch`, `run_attempt`, `html_url`. Queue time = `started_at - created_at`. Org repos are listed via `GET /orgs/{org}/repos` when a whole org is watched. Default poll interval 60 s, honouring `ETag`/`If-None-Match` and the rate-limit headers (back off when `x-ratelimit-remaining < 200`). Backfill on first connect: last 7 days.
-2. **Agent (secondary, no token).** For each runner the agent reports `busy` (a `Runner.Worker` child process exists for that runner root) and, when parsable, the current job from the newest `_diag/Worker_*.log` (job display name, repo, run id). This gives live busy state between polls and attributes jobs on machines whose repos aren't watched yet.
+Each cycle (default every 60 s, one request budget per token):
 
-Job → machine attribution: GitHub's `runner_name` is matched to the runner names agents report (`.runner` file `agentName`). Unmatched runner names (GitHub-hosted runners, or machines without an agent) are shown as "GitHub-hosted" (when `runner_name` starts with `GitHub Actions`) or "unknown machine". Including GitHub-hosted jobs is deliberate: the dashboard shows what is still running on paid minutes.
+1. `GET /repos/{o}/{r}/actions/runs?per_page=100&created=>={now − 24 h}`, following `Link` pagination (cap 10 pages). On first sight of a repo the window is `backfill_hours` (default 72).
+2. For every listed run whose `updated_at` or `run_attempt` differs from the stored row, and for every stored run that is not `completed` (fetched by id if it fell out of the window): upsert the run, then `GET /repos/{o}/{r}/actions/runs/{id}/jobs?filter=all&per_page=100` with pagination and upsert jobs by job id. A run gets one final jobs fetch when it reaches `completed`.
+3. Every 5 cycles: `GET /repos/{o}/{r}/actions/runners?per_page=100` for runner id, name, labels, status and busy. A 403 or 404 here is recorded and ignored; job ingestion continues and labels stay unknown.
 
-### 3.2 Runner supervision
+Known limit: a re-run of a run created more than 24 h ago is not picked up. Nullable job fields (`runner_id`, `runner_name`, `started_at`, `completed_at`, `head_branch`, `workflow_name`) are stored as NULL and never invented. `workflow_name`, `event`, `head_branch` and `head_sha` fall back to the parent run.
 
-- **Discovery:** scan runner roots (default: `~/actions-runner*`, `~/actions-runners/*`, `~/runners/*`, `/opt/actions-runner*`, `/opt/actions-runners/*`, `/home/*/actions-runner*` when root, plus any `runner_roots` in agent config). A directory is a runner if it has `.runner` (JSON: `agentName`, `gitHubUrl`, `poolName`, `workFolder`) and `run.sh`/`config.sh`. Never read or report `.credentials*`, `.runner` secrets fields, or `.env` values.
-- **State per runner:** `name`, `scope` (repo or org URL from `gitHubUrl`, sent as `owner/repo` or `org`), labels (from GitHub runners API when the server has a token; otherwise unknown), `service` (installed/running/stopped/none — launchd `actions.runner.*` label via `launchctl print`/`launchctl list`, systemd `actions.runner.*.service` via `systemctl is-active`), `listener` (Runner.Listener process with cwd/argv under the root), `busy`, `managed` (true only if created or adopted by agentsmith), `version` (from `bin/Runner.Listener --version` cached, or `.runner` metadata if present).
-- **Managed runners** live in `~/.agentsmith/runners/<scope-slug>-<n>/`. `runner add`:
-  1. resolve latest `actions/runner` release for this OS/arch (GitHub releases API; checksum verified against the release body's SHA-256 list),
-  2. ask the server `POST /api/agent/v1/registration-token {scope}`; the server calls `POST /repos/{o}/{r}/actions/runners/registration-token` or `/orgs/{org}/...` with its token and returns `{token, expires_at}` (token is never logged or stored),
-  3. run `config.sh --unattended --url ... --token <reg token: config.sh only accepts it as an argument, so it is passed to the child process directly and never logged> --name <host>-<scope-slug>-<n> --labels self-hosted,agentsmith,<os>,<arch>,<extra> --work _work --replace`,
-  4. install the service with the runner's own `svc.sh install && svc.sh start` (launchd on macOS, systemd on Linux; `sudo` needed on Linux),
-  5. record it in agent config as managed.
-- **Supervision loop (managed runners only):** if the service is installed but stopped for > 60 s, `svc.sh start` it; max 5 restarts/hour per runner, then mark `failing` and stop trying. Adopted-but-unmanaged runners are observe-only — the agent never restarts, reconfigures or removes them.
-- `runner remove <name>`: `svc.sh stop && svc.sh uninstall`, then `config.sh remove --token <removal token from server>`, then delete the dir. Managed runners only.
-- `runner adopt <path>`: marks an existing runner as managed (enables auto-restart). Explicit only.
-- `runner list`: local table of discovered runners and their state.
+Rate limits: on 403/429 honour `Retry-After` and `x-ratelimit-reset`, set `next_retry_at`, and skip cycles until then. In-progress runs are refreshed before backfill. `GitHubStatus` exposes `last_success_at`, `next_retry_at`, `last_error`, `rate_remaining`, so stale data is visible. No ETag handling in v0.
 
-Multiple repos/orgs per machine are supported naturally: each runner root is bound to one scope; a machine can have any number of roots. `--count N` creates N runners for one scope (parallel jobs on one machine). The capacity guidance in the README: one runner per ~2 vCPU + 4 GB RAM for typical Node/Go builds; Mac mini users usually run 2–4.
+**Which machine ran a job.** `jobs.runner_id` is matched to a runner an agent reported with the same `github_runner_id` (and a compatible scope). If the agent could not read the id, the fallback is `runner_name` when exactly one live machine reports that name. Anything else is `machine_id = NULL`. Attribution is retried for unattributed jobs of the last 72 h whenever a machine reports a runner for the first time. `ran_on` is `fleet` (attributed), `hosted` (`runner_group_name == "GitHub Actions"`), or `other` (some runner we do not see: a third-party runner service, or a machine without an agent). Showing `hosted` and `other` is deliberate: that is the work still on someone's meter.
+
+### 3.2 Runners on a machine
+
+Two kinds, never mixed up:
+
+- **Observed**: found on the machine, created by someone else. Read-only. The agent never executes anything inside an observed runner's directory and never signals its processes.
+- **Managed**: created by `agentsmith runner add` (or by a join token with a runner spec) under `~/.agentsmith/runners/<name>/`. The agent keeps its listener running.
+
+**Discovery (every 10 s, no privileges needed).** Run `ps -A -ww -o pid=,ppid=,user=,args=` (works on macOS and Linux, shows other users' commands). A listener is a process whose executable path ends in `/bin/Runner.Listener`; its runner root is the parent of `bin`. A worker is a process whose executable ends in `/bin/Runner.Worker` and whose parent pid is that listener (fallback: same root). `listener` = a listener process exists for the root. `busy` = it has a worker.
+
+The set of roots = roots seen in `ps` ∪ managed roots ∪ `observe` entries in `agent.json`. For each root, identity comes from, in order:
+1. `<root>/.runner` if readable: decode only `agentId`, `agentName`, `gitHubUrl` (tolerate a UTF-8 BOM and missing fields). Never open `.credentials*`, `.env`, `.path` or `_diag`.
+2. An `observe` entry (`agentsmith runner observe <root> --name NAME [--repo o/r]`), for runners owned by another OS user whose files the agent cannot read.
+3. Linux only, best effort: a systemd unit named `actions.runner.<scope>.<name>.service` whose `WorkingDirectory` is the root.
+4. Otherwise the runner is reported with an empty name; the UI shows "unnamed runner" with a hint to map it.
+
+Only `root_hash` (first 12 hex of SHA-256 of the absolute root) leaves the machine, never the path.
+
+**`agentsmith runner add --repo o/r [--labels a,b] [--no-default-labels] [--count N] [--token -]`** (refuses to run as root):
+1. Registration token from stdin (`--token -`), `AGENTSMITH_RUNNER_TOKEN`, or the provision block of the enroll response. The agent's long-lived credential cannot mint tokens.
+2. Resolve the latest `actions/runner` release (`api.github.com/repos/actions/runner/releases/latest`), pick `actions-runner-{osx|linux}-{x64|arm64}-<ver>.tar.gz`, download to `cache/`, verify SHA-256 against the asset's `digest`. No digest and no `--sha256` means stop.
+3. Name `<hostname-slug>-<4 hex>`; create `runners/<name>/` exclusively (fail if it exists), extract.
+4. `./config.sh --unattended --url https://github.com/<o>/<r> --name <name> --work _work [--labels …] [--no-default-labels]` with the token in the child's `ACTIONS_RUNNER_INPUT_TOKEN` environment variable, never in argv. No `--replace`. Output is shown with the token masked. If the runner's dependency check fails on Linux, print the `sudo ./bin/installdependencies.sh` hint.
+5. Append to `agent.json` `managed`. The running agent picks it up on its next tick.
+
+**Keeping managed runners alive.** Each tick, for each managed runner with no listener process: start `<root>/run.sh` detached (own session, output appended to `<root>/agentsmith-run.log`). At most 5 starts per hour per runner; after that it is reported `failing` until the agent restarts or `runner add/remove` touches it. The agent never stops or restarts a live listener, so an agent upgrade does not kill jobs (the agent's service unit leaves children alone, see §8).
+
+**`agentsmith runner remove NAME [--token -]`**: managed only. Stops the listener (SIGINT, then SIGKILL after 10 s), runs `config.sh remove` with a removal token if one is given, deletes the directory, updates `agent.json`.
+
+**`agentsmith runner list`**: local table.
+
+Cut from v0: adopting or restarting observed runners, `svc.sh`, org-scoped registration, runner auto-update control.
 
 ### 3.3 Machine stats
 
-Agent samples every 10 s: CPU % (total), cores, load1/5/15, RAM total/used, swap used, disk total/used for `/` and the runner work volume, uptime, OS, arch, kernel, CPU model, agent version. Sent in every heartbeat (latest sample + the samples since the last successful send, max 60). Server stores raw samples for 48 h and 1-minute rollups (avg/max) for 30 days; a janitor deletes older rows hourly.
+Every 10 s: CPU % (all cores), load 1/5/15, memory used, swap used, disk total/used of the volume holding the agent home, plus `runners_online` and `runners_busy` from the same tick. Host facts (OS, arch, CPU model, cores, RAM, kernel, uptime, agent version) ride in every heartbeat. If a send fails, samples queue (max 60) and go with the next heartbeat.
+
+Server keeps raw samples 7 days and buckets at query time. A janitor runs hourly.
 
 ## 4. Security model
 
-Threat model: the dashboard sits on a private network (Tailscale or LAN). Attackers we defend against: other hosts on the LAN, a stolen/leaked agent credential, a malicious PR running on a runner (it can read the runner's user files — see "known limits"), and leaking secrets via UI, logs or API.
+The dashboard is for a private network (Tailscale, WireGuard or a trusted LAN). We defend against: other hosts on the network, a leaked join token or agent credential, a CI job on a runner trying to reach Agent Smith's secrets, and secrets leaking through UI, logs or API.
 
-- **Bind address (safe default).** `server init` writes `listen` as: the machine's Tailscale IPv4 (first address in `100.64.0.0/10` on a `utun*`/`tailscale*` interface) if present, else `127.0.0.1`. Binding `0.0.0.0` or a LAN IP requires an explicit `--listen` and prints a warning that traffic is plain HTTP unless `--tls-cert/--tls-key` are set. TLS is supported via those flags (operator-provided cert, e.g. `tailscale cert`).
-- **Dashboard auth.** One admin user in v0. `server init` generates a random 20-char password, prints it once, stores a bcrypt (cost 12) hash; `server passwd` resets it (reads stdin). Login creates a session: 32 random bytes, cookie `as_session` (`HttpOnly`, `SameSite=Strict`, `Secure` when TLS, `Path=/`), server stores SHA-256 of the session id, 14-day expiry, logout deletes it. Login is rate-limited (5 failures / 5 min per IP, then 429). All `/api/ui/*` routes require a session; all state-changing UI requests also require `Origin`/`Referer` to match the host (CSRF) and `Content-Type: application/json`.
-- **Agent enrollment.** `server token create [--ttl 24h] [--uses 1]` (or the UI "Add machine" button) creates a join token: `asj_` + 32 random bytes base32; server stores only SHA-256, with expiry and remaining uses. `agentsmith join <url> <token>` calls `POST /api/agent/v1/enroll {join_token, hostname, os, arch}` and receives a per-agent credential `asa_` + 32 random bytes; server stores SHA-256 only; the agent writes it to `agent.json` with mode `0600`. Join tokens can also be given via `AGENTSMITH_JOIN_TOKEN` env or stdin (`-`) so they don't land in shell history. Every agent request sends `Authorization: Bearer asa_...`. Agents can be revoked in the UI (machine page → Revoke), which deletes the credential hash; subsequent requests get 401 and the agent logs "revoked, run join again".
-- **Agent credential scope.** An agent credential can only: post heartbeats for its own machine id, and request registration/removal tokens for scopes in the server's allowlist (the watched orgs/repos). It cannot read dashboard data.
-- **GitHub token.** Held only by the server, stored in the SQLite `secrets` table and never returned by any API (the UI only shows "configured · last used · scopes/expiry if known"). The DB file is `0600`. Recommended token: fine-grained PAT with Actions: read (+ Administration: read/write for repo runners, or org Self-hosted runners: read/write for org runners). Registration tokens (valid 1 h) are passed to the agent once and to `config.sh` as a child-process argument; they are never logged, stored or shown.
-- **Logging.** A redacting log helper masks anything matching `asj_*`, `asa_*`, `gh[pousr]_*`, `github_pat_*` and the `Authorization` header. No request bodies are logged.
-- **API outputs.** No secrets, no environment variables, no runner `.env` contents, no file contents beyond the `.runner` fields listed above.
-- **Known limits (documented in README).** Self-hosted runners run untrusted PR code with the runner user's permissions. Do not attach self-hosted runners to public repos that accept fork PRs. Run runners as a dedicated user where possible. The agent runs as that same user, so a job could read `agent.json`; the agent credential's limited scope bounds that damage. Plain HTTP on a LAN is sniffable — use Tailscale or TLS.
+- **Bind and URL.** Default listen is `127.0.0.1:7878`. `server init --tailscale` asks the local `tailscale ip -4` and binds only that address. Any other address needs an explicit `--listen`. `public_url` (flag `--public-url`, stored in `server.json`) is what join commands and the installer use. Plain HTTP to a non-loopback address prints a warning at init and start: use it only over an encrypted overlay. `--tls-cert/--tls-key` turn on HTTPS.
+- **Agent side of transport.** `join` and the agent refuse a plain `http://` server that is not loopback unless enrolled with `--allow-http` (the generated join command adds it when `public_url` is http). With https the certificate is always verified.
+- **Dashboard login.** One admin. `server init` generates a 24-character password, prints it once, stores bcrypt (cost 12). `server passwd` resets (stdin or generated). Session: 32 random bytes in cookie `as_session` (`HttpOnly`, `SameSite=Strict`, `Path=/`, `Secure` under TLS); the server stores only its SHA-256; 14-day expiry; logout deletes it. Login: 5 failures per 5 min per client IP, then 429. Constant-time comparisons.
+- **Browser boundary.** Everything under `/api/ui/` except `POST /api/ui/login` needs a session. Every state-changing request, login included, must carry an `Origin` equal to `public_url`'s origin or to `scheme://Host` of the request, and `Content-Type: application/json`; otherwise 403. Responses carry `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a CSP of `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:`. The UI writes all dynamic text with `textContent` and only links to `https://github.com/…` URLs. Runner, branch, workflow and job names are attacker-influenced strings.
+- **Enrollment.** Join token: `asj_` + 32 random bytes (base32), stored as SHA-256 with expiry (default 1 h) and uses (default 1). Enroll is one transaction: check expiry and uses, decrement, create machine and credential. The agent credential is `asa_` + 32 random bytes, stored as SHA-256 server-side and in `agent.json` (`0600`) on the machine. The token is read from `AGENTSMITH_JOIN_TOKEN` or stdin (`-`); passing it as an argument works but is discouraged. Responses that carry tokens set `Cache-Control: no-store`.
+- **Agent credential = heartbeat only.** It authenticates heartbeats for its own machine (the machine id comes from the credential, never from the body). It cannot read dashboard data and cannot mint GitHub tokens. Revoking a machine in the UI deletes the credential; the agent then gets 401 and stops sending.
+- **Runner provisioning.** A registration token is minted only (a) at enroll time, when the admin created the join token with a runner spec, for exactly that repo, and (b) by the operator on their own (`--token -`). The repo must be on the watch list. The token is handed to `config.sh` through the environment and is never logged, stored or shown.
+- **GitHub token.** Lives only in the server's SQLite `secrets` table (`0600` file in a `0700` dir). No API returns it; Settings shows only "configured". Recommended: a fine-grained PAT with `Actions: read` on watched repos, `Administration: read` to list runners (optional), and `Administration: write` only on repos where the server should create runners.
+- **Process isolation.** Run the server under an OS account that no CI job runs as; otherwise a job can read the database. Same for the agent where possible; when the agent shares an account with its managed runners, a job can read `agent.json`, and the damage is bounded to forged heartbeats for that one machine.
+- **Input bounds.** Heartbeat body ≤ 256 KiB, ≤ 120 samples, ≤ 128 runners, strings ≤ 256 bytes, sample timestamps clamped to ±5 min of receipt for liveness (liveness uses server receipt time). Samples dedupe on `(machine_id, t)`. Other JSON bodies ≤ 64 KiB.
+- **Logs.** No request bodies, no `Authorization` header, no subprocess environment. A redactor masks `asj_…`, `asa_…`, `gh[pousr]_…`, `github_pat_…`. GitHub registration tokens have no recognisable prefix, so they are never passed to a logger at all.
+- **Known limits (README).** A self-hosted runner executes whatever a workflow says, as the runner's OS user. Do not attach runners to public repos that run fork PRs. The served `/install.sh` and `/dl/*` are unauthenticated and trust the same channel as the dashboard.
 
-## 5. API (contract between agent, server and UI)
+## 5. API contract
 
-All JSON. Times are RFC 3339 UTC. IDs are strings.
+The Go types in `internal/api/types.go` are the contract. Every endpoint below returns exactly the named type as JSON. Rules:
 
-### 5.1 Agent API (`Authorization: Bearer asa_...`, except enroll)
+- Times: RFC 3339 UTC strings. Durations: seconds as numbers, suffix `_s`. Bytes: integers. Percentages: 0–100 numbers, suffix `_pct`.
+- Machine ids are strings. GitHub ids (run, job, runner) are JSON integers.
+- Unknown or not-yet-observed values are `null` or omitted, never `0` or `""` standing in for "unknown".
+- Lists are `{ "items": [...], "next_cursor": "…" }`; `next_cursor` is absent on the last page.
+- Errors are `{ "error": { "code": "snake_case", "message": "human text" } }` with a fitting status (400 `bad_request`, 401 `unauthorized`, 403 `forbidden`, 404 `not_found`, 429 `rate_limited`, 500 `internal`).
+- `window` query values: `1h`, `24h`, `7d`, `14d`, `30d`.
 
-| Method | Path | Body → Response |
-|---|---|---|
-| POST | `/api/agent/v1/enroll` | `{join_token, hostname, os, arch, cpu_model, cores, mem_total}` → `{machine_id, agent_token, server_time}` |
-| POST | `/api/agent/v1/heartbeat` | `Heartbeat` → `{server_time, desired: {}}` |
-| POST | `/api/agent/v1/registration-token` | `{scope}` → `{token, expires_at}` (403 if scope not allowlisted) |
-| POST | `/api/agent/v1/removal-token` | `{scope}` → `{token, expires_at}` |
+### 5.1 Agent API
 
-```jsonc
-// Heartbeat
-{
-  "agent_version": "0.1.0",
-  "hostname": "build-1",            // display name, editable in UI
-  "os": "darwin", "arch": "arm64", "cpu_model": "...", "cores": 10, "mem_total": 17179869184,
-  "samples": [{ "t": "...", "cpu_pct": 41.2, "load1": 3.1, "load5": 2.4, "load15": 2.0,
-                "mem_used": 9e9, "swap_used": 0, "disk_total": 5e11, "disk_used": 2e11 }],
-  "runners": [{ "name": "build-1-acme-web-1", "scope": "acme/web", "root_hash": "sha256-prefix",
-                "service": "running", "listener": true, "busy": true, "managed": false,
-                "version": "2.330.0",
-                "current_job": { "name": "test (ubuntu)", "repo": "acme/web", "run_id": 123, "started_at": "..." } }]
-}
-```
+| Method | Path | Auth | Request → Response |
+|---|---|---|---|
+| POST | `/api/agent/v1/enroll` | join token in body | `EnrollRequest` → `EnrollResponse` |
+| POST | `/api/agent/v1/heartbeat` | `Authorization: Bearer asa_…` | `Heartbeat` → `HeartbeatResponse` |
+
+`Heartbeat.runners` is a full snapshot when `runners_ok` is true; the server replaces that machine's runner set. When false (discovery failed) the server keeps what it had.
 
 ### 5.2 UI API (session cookie)
 
-| Method | Path | Purpose |
+| Method | Path | Response |
 |---|---|---|
-| POST | `/api/ui/login` `{password}` · `/api/ui/logout` | session |
-| GET | `/api/ui/overview?window=24h` | fleet + jobs summary cards |
-| GET | `/api/ui/machines` | list with status, current stats, runner counts |
-| GET | `/api/ui/machines/{id}?window=24h` | detail: stats series, runners, recent jobs, utilization |
-| PATCH | `/api/ui/machines/{id}` `{display_name}` · POST `/api/ui/machines/{id}/revoke` | manage |
-| GET | `/api/ui/jobs?repo=&workflow=&machine=&status=&branch=&limit=&before=` | job list (paginated by `before` cursor) |
-| GET | `/api/ui/repos?window=7d` | per-repo rollup → workflows → jobs (drill-down) |
-| GET | `/api/ui/benchmarks?repo=&workflow=&window=14d` | per job name × machine: n, p50, p90 duration, success % |
-| GET | `/api/ui/capacity?window=7d` | capacity model (below) |
-| GET/PUT | `/api/ui/settings` | watched orgs/repos, poll interval, per-minute price table, merges/day target |
-| PUT | `/api/ui/settings/github-token` `{token}` | write-only; response never includes it |
-| POST | `/api/ui/join-tokens` `{ttl, uses}` → `{token, command}` | shown once |
+| POST | `/api/ui/login` body `LoginRequest` | `Me` |
+| POST | `/api/ui/logout` | 204 |
+| GET | `/api/ui/me` | `Me` (401 when logged out) |
+| GET | `/api/ui/overview?window=` | `Overview` |
+| GET | `/api/ui/machines` | `List[Machine]` |
+| GET | `/api/ui/machines/{id}?window=` | `MachineDetail` |
+| PATCH | `/api/ui/machines/{id}` body `MachinePatch` | `Machine` |
+| POST | `/api/ui/machines/{id}/revoke` | 204 |
+| GET | `/api/ui/jobs?repo=&workflow=&name=&machine=&ran_on=&status=&conclusion=&branch=&limit=&cursor=` | `List[Job]` (newest first by `created_at`, then id) |
+| GET | `/api/ui/repos?window=` | `List[RepoRollup]` (repo → workflows → jobs) |
+| GET | `/api/ui/benchmarks?repo=&workflow=&window=` | `Benchmarks` (empty repo/workflow → the busiest pair) |
+| GET | `/api/ui/capacity?window=` | `Capacity` |
+| GET / PUT | `/api/ui/settings` | `Settings` |
+| PUT / DELETE | `/api/ui/settings/github-token` body `SetTokenRequest` | 204 |
+| POST | `/api/ui/join-tokens` body `JoinTokenRequest` | `JoinTokenResponse` |
 
-Overview response shape:
-```jsonc
-{ "machines": {"total": 3, "online": 3, "busy": 1, "offline": 0},
-  "runners": {"total": 9, "online": 8, "busy": 3},
-  "jobs": {"window": "24h", "count": 412, "success_pct": 91.3, "minutes": 3810,
-           "queue_p50_s": 8, "queue_p95_s": 95, "duration_p50_s": 210, "duration_p95_s": 640},
-  "utilization_pct": 37.5,
-  "est_cloud_cost_usd": 61.20,                // what these minutes would cost on GitHub-hosted
-  "hosted_minutes": 120,                      // jobs that still ran on GitHub-hosted runners
-  "timeseries": [{ "t": "...", "jobs": 12, "busy_runners": 2, "online_runners": 8, "cpu_pct": 33 }] }
-```
+### 5.3 Unauthenticated
 
-## 6. Metrics definitions
+`GET /healthz` → `ok`. `GET /install.sh` → the installer with `AGENTSMITH_BASE_URL` preset to `<public_url>/dl`. `GET /dl/{name}` → a file from `<data-dir>/dist/` whose name matches `agentsmith-(darwin|linux)-(amd64|arm64)` or `checksums.txt`. Everything else that is not `/api/` serves the embedded UI (the login page needs no session; it holds no data).
 
-- **Machine online:** heartbeat within the last 30 s. **Busy:** any runner busy.
-- **Runner online:** service running and listener process present (agent view). GitHub's runner API `status`/`busy` overrides when available and fresher.
-- **Utilization % (window):** Σ job run time on self-hosted runners (from completed + in-progress jobs, clipped to the window) ÷ Σ runner-online time in the window (from heartbeats: runners online × seconds). Shown fleet-wide and per machine.
-- **Queue time:** `started_at − created_at` per job, p50/p95, split by label set (so a starved label like `macos` stands out).
-- **Benchmark:** for jobs with identical (repo, workflow, job name), duration p50/p90 and success % grouped by machine, only `conclusion=success` for duration; highlight the fastest machine and show each machine's ratio to it.
-- **Capacity hint:** from the last 7 days: `runs_per_day` of each workflow, `runner_minutes_per_run` (Σ job durations per run), fleet `runner_minutes_per_day_available` (online runners × 1440). Required = target merges/day (setting, default = observed) × runner-minutes per merge (the workflows triggered by a push/PR, average). Show: current load %, headroom ("~N more merges/day before saturation"), and a warning when p95 queue time > 2 min or utilization > 70%, or when the critical path (p95 run wall-clock) > 10 min.
-- **Est. cloud cost:** self-hosted job minutes × configurable GitHub price per minute by OS (defaults: Linux 2-core $0.008, macOS $0.08, Windows $0.016), rounded up per job to the minute like GitHub bills.
+## 6. Metric definitions
 
-## 7. Dashboard pages (v0)
+- **Machine online:** a heartbeat received in the last 30 s. **Busy:** online and at least one runner busy. **Offline:** otherwise. Revoked machines are hidden from counts.
+- **Runner online:** its listener process exists at the last heartbeat of an online machine.
+- **Utilization % (window):** busy runner-seconds ÷ online runner-seconds, both from the same samples (`runners_busy`, `runners_online`, each sample worth the gap to the previous one, capped at 30 s). Fleet-wide and per machine. `coverage_pct` says how much of the window had samples at all.
+- **Queue time:** `started_at − created_at`, only for jobs that started, both timestamps present, and not negative. It is the wait between GitHub creating the job and a runner picking it up; the UI says so. p50 and p95, overall and per label set.
+- **Duration:** `completed_at − started_at` for completed jobs. Running jobs show elapsed time separately and stay out of percentiles. Skipped jobs are excluded everywhere.
+- **Success %:** `success ÷ (success + failure + timed_out)`; cancelled is left out.
+- **Benchmark:** for one (repo, workflow, job name): n, p50 and p90 duration and success % per machine, successful runs only, machines with n ≥ 3. `ratio` = p50 ÷ the lowest p50. The page states the caveat: different commits and cache states, so compare medians over many runs.
+- **Capacity (estimate, labelled as one).** Per pool (machines grouped by OS) and fleet-wide, over the window:
+  - `merges_per_day_observed` = distinct `head_sha` of `push` runs on each watched repo's default branch, per day.
+  - `runner_minutes_per_merge` = fleet job minutes ÷ merges (so PR runs before the merge are counted in).
+  - `runner_minutes_per_day_available` = average online runners × 1,440.
+  - `load_pct` at the target merges/day (setting; default = observed) = target × minutes per merge ÷ available.
+  - `headroom_merges_per_day` = merges/day at which load reaches 70%.
+  - `peak_hour_utilization_pct` = the busiest hour's utilization.
+  - `critical_path_p95_s` = p95 wall-clock of completed runs of the busiest PR-triggered workflow (`run_started_at` → last job `completed_at`).
+  - Hints, as plain sentences, fire when: load > 70%, peak hour > 85%, queue p95 > 120 s, critical path p95 > 600 s, a pool has one machine, or hosted/other minutes > 0.
+- **Estimated cloud cost:** fleet job minutes, each job rounded up to a whole minute, × a per-minute price by OS from Settings. Defaults are example list prices for the smallest GitHub-hosted runners (linux 0.006, macos 0.062, windows 0.010 USD) and the UI calls the result an estimate and links to the price table.
 
-Dark, dense, readable, mono numerals. Left nav: Overview · Machines · Jobs · Repos · Benchmarks · Capacity · Settings.
+## 7. Dashboard
 
-1. **Overview:** cards — machines online/busy, runners busy/total, jobs (24 h) with success %, utilization %, queue p50/p95, est. cloud cost saved; chart of busy vs online runners over 24 h; "Running now" list; last 20 jobs.
-2. **Machines:** table — name, OS/arch, status dot, runners busy/total, CPU %, RAM %, disk %, load, last seen, 24 h CPU sparkline. **Machine detail:** CPU/RAM/load charts (1 h / 24 h / 7 d), runner table (scope, service, busy, managed, version), recent jobs, utilization %.
-3. **Jobs:** filterable table (repo, workflow, machine, status, branch) — job name, repo, workflow, branch, machine, queued, duration, result, started; link to GitHub.
-4. **Repos:** repo → workflows (runs, success %, p50/p95 duration, minutes) → jobs (same plus machine split). Breadcrumb drill-down.
-5. **Benchmarks:** pick repo + workflow; matrix of job name × machine with p50 duration, fastest highlighted, ratio.
-6. **Capacity:** the capacity model as plain sentences plus numbers; per-label queue p95.
-7. **Settings:** GitHub token (write-only), watched orgs/repos, price table, merges/day target, "Add machine" (creates join token, shows the one-line command once), revoke machines.
-8. **Login** page.
+Dark, dense, numbers in a monospace face with tabular figures. Neutral greys, one accent variable, status colours as variables (pass, fail, running, queued, warn, offline); every status also has a shape or a word, never colour alone. Left nav: Overview · Machines · Jobs · Repos · Benchmarks · Capacity · Settings.
+
+1. **Overview:** cards (machines online/busy, runners busy/online, jobs in window with success %, utilization %, queue p50/p95, estimated cloud cost, minutes still on hosted/other); busy vs online runners over time; running now; last 20 jobs; GitHub poll status.
+2. **Machines:** table (name, OS/arch, status, runners busy/total, CPU, RAM, disk, load, utilization, last seen, CPU sparkline). **Machine detail:** CPU, memory, load and busy-runner charts (1 h / 24 h / 7 d), runners (name, scope, observed/managed, listener, busy, labels), recent jobs, rename, revoke.
+3. **Jobs:** filterable, paginated table (job, repo, workflow, branch, ran on, queue, duration, result, started) linking to GitHub.
+4. **Repos:** repo → workflow → job drill-down with runs, success %, p50/p95, minutes, queue p95, machine split.
+5. **Benchmarks:** repo and workflow pickers; job × machine matrix of p50, fastest marked, ratio.
+6. **Capacity:** the model in sentences and numbers, per pool, with hints.
+7. **Settings:** GitHub token (write-only), watched repos, prices, merges/day target, Add machine (join token with optional runner spec; command shown once).
+8. **Login.** Empty states say what to do next (no machines → the add-machine command; no token → where to paste it).
+
+The UI also runs with `?mock=1`, which swaps the API client for in-browser generated data matching `internal/api`, so it can be developed and shown before the server exists. `agentsmith server --demo` runs the real server on an in-memory database seeded with fake machines and jobs.
 
 ## 8. CLI
 
 ```
-agentsmith server init [--listen ADDR] [--data-dir DIR]     # creates DB, admin password, prints URL + join cmd
-agentsmith server [run] [--listen ADDR] [--tls-cert F --tls-key F]
-agentsmith server passwd                                    # reads new password from stdin or generates
-agentsmith server token create [--ttl 24h] [--uses 1]
-agentsmith server github set-token                          # reads stdin
-agentsmith join <server-url> <join-token|->                 # enroll this machine
-agentsmith agent [run]                                      # foreground agent loop
-agentsmith runner list | add --repo o/r|--org o [--labels a,b] [--count N] | remove NAME | adopt PATH
-agentsmith service install|uninstall|status server|agent   # launchd (macOS) / systemd (Linux)
-agentsmith status                                           # agent: config, server reachability, runners
+agentsmith server init [--tailscale | --listen ADDR] [--public-url URL] [--data-dir DIR]
+agentsmith server [run] [--data-dir DIR] [--listen ADDR] [--tls-cert F --tls-key F] [--demo]
+agentsmith server passwd | token create [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels a,b --runner-count N --no-default-labels]
+agentsmith server github set-token            # stdin
+agentsmith server watch add|remove|list [owner/repo]
+agentsmith join <server-url> [<join-token>|-] [--allow-http] [--name NAME]
+agentsmith agent [run]
+agentsmith runner list | add … | remove NAME | observe ROOT --name NAME [--repo o/r]
+agentsmith service install|uninstall|status server|agent [--user USER]
+agentsmith status
 agentsmith version
 ```
 
-Services: macOS user install uses a LaunchAgent `~/Library/LaunchAgents/dev.agentsmith.<role>.plist` (KeepAlive, logs to `~/.agentsmith/logs/`); with `sudo`, a LaunchDaemon in `/Library/LaunchDaemons` running as the invoking user (`UserName`) so it survives logout. Linux uses a systemd unit `agentsmith-<role>.service` (system unit with `User=` when root, else `systemctl --user` + a note about `loginctl enable-linger`).
+**Services.** As root: macOS LaunchDaemon `dev.agentsmith.<role>` with `UserName` (from `--user`, default `SUDO_USER`), `KeepAlive`, `AbandonProcessGroup` (so managed runners survive an agent restart); Linux systemd unit `agentsmith-<role>.service` with `User=`, `Restart=always`, `KillMode=process`. Not root: macOS LaunchAgent in `~/Library/LaunchAgents`; Linux `systemctl --user` unit plus a note about `loginctl enable-linger`. Logs go to `<home>/logs/<role>.log` on macOS and the journal on Linux.
 
 ## 9. Distribution
 
-- **GoReleaser** builds `darwin/{arm64,amd64}`, `linux/{amd64,arm64}` tarballs, `checksums.txt`, and `.deb`/`.rpm` via nfpm, on tag push.
-- **install.sh** (`curl -fsSL .../install.sh | sh`): detects OS/arch, downloads the latest release tarball, verifies SHA-256 against `checksums.txt`, installs to `/usr/local/bin` (sudo if needed) or `~/.local/bin`. Env overrides: `AGENTSMITH_VERSION`, `AGENTSMITH_INSTALL_DIR`, `GITHUB_TOKEN` (needed while the repo is private). Never pipes anything else to a shell.
-- **Homebrew:** GoReleaser `brews` section targeting a tap repo `agent-grid/homebrew-tap`, enabled when the repo goes public. A formula template is committed now.
-- **apt:** `.deb` attached to releases now (`dpkg -i`); a hosted apt repo is deferred.
+- **`scripts/install.sh`** (POSIX sh): detect OS/arch, download `agentsmith-<os>-<arch>` and `checksums.txt` from `AGENTSMITH_BASE_URL` (default: the GitHub release download URL; the server presets its own `/dl`), verify SHA-256, install to `/usr/local/bin` (sudo when needed) or `~/.local/bin`. With `--join URL`: run `agentsmith join` (token from `AGENTSMITH_JOIN_TOKEN`), then install the agent service (system service when `sudo -n` works or the user confirms, else user service).
+- **`make dist`** cross-compiles the four binaries plus `checksums.txt` into `dist/`; copying that directory into the server's data dir is what makes `/dl` work.
+- **GoReleaser** (`.goreleaser.yaml`): the same four binaries, tarballs, checksums, `.deb`/`.rpm` through nfpm, and a Homebrew formula for a tap repo (publishing switched on when the repo goes public). A release workflow runs on tags.
 
 ## 10. Repo layout
 
 ```
-cmd/agentsmith/main.go          # CLI dispatch (std flag package, subcommands)
-internal/api/                   # shared JSON types (Heartbeat, Overview, ...) — the contract
-internal/server/                # http server, routes, auth, sessions, settings
-internal/store/                 # SQLite schema, migrations, queries, rollups
-internal/github/                # GitHub API client + poller (runs, jobs, runners, reg tokens)
-internal/analytics/             # utilization, queue, benchmark, capacity computations
-internal/agent/                 # agent loop, heartbeat client, enrollment, config
-internal/runner/                # discovery, state, add/remove/adopt, supervision, _diag parsing
-internal/stats/                 # gopsutil sampler
-internal/service/               # launchd/systemd install
-internal/redact/                # secret redaction for logs
-web/                            # embedded UI: index.html, app.js, pages/*.js, style.css
-scripts/install.sh
-packaging/                      # goreleaser, nfpm, brew formula template
-.github/workflows/ci.yml        # go vet, go test -race, gofmt check, gitleaks, build matrix
+cmd/agentsmith/main.go     CLI dispatch
+internal/api/              the JSON contract (types only)
+internal/server/           HTTP server, routes, auth, sessions, settings, installer endpoints, demo seed
+internal/store/            SQLite schema, migrations, queries
+internal/github/           REST client and poller
+internal/analytics/        utilization, percentiles, benchmarks, capacity
+internal/agent/            agent loop, heartbeat client, join, config file
+internal/runner/           discovery, add/remove/observe, keeper
+internal/stats/            sampler
+internal/service/          launchd and systemd install
+internal/redact/           log redaction
+web/                       embed.go + static/ (index.html, css, js)
+scripts/install.sh · Makefile · .goreleaser.yaml · packaging/
+.github/workflows/ci.yml   gofmt, vet, test -race, 4-target build, gitleaks
 ```
 
-### 10.1 Storage schema (SQLite, WAL)
-
-`machines(id, display_name, hostname, os, arch, cpu_model, cores, mem_total, agent_version, token_hash, created_at, last_seen_at, revoked_at)`
-`runners(id, machine_id, name, scope, service, listener, busy, managed, version, labels_json, last_seen_at)` — unique (machine_id, name)
-`samples(machine_id, t, cpu_pct, load1, load5, load15, mem_used, swap_used, disk_total, disk_used)` — PK (machine_id, t)
-`samples_1m(...)` avg/max rollups · `runner_online_1m(machine_id, minute, online_runners, busy_runners)` for utilization
-`repos(full_name, watched, last_polled_at, etag)` · `runs(id, repo, workflow_name, workflow_id, event, head_branch, head_sha, status, conclusion, run_attempt, created_at, updated_at, html_url, actor)`
-`jobs(id, run_id, repo, workflow_name, name, status, conclusion, created_at, started_at, completed_at, runner_name, runner_id, labels_json, run_attempt, html_url, machine_id NULL)` — indexes on (repo, workflow_name, name), (machine_id, started_at), (completed_at)
-`join_tokens(hash, expires_at, uses_left, created_at)` · `sessions(hash, expires_at)` · `secrets(key, value)` · `settings(key, value_json)` · `schema_migrations(version)`
+Tables: `machines`, `runners` (unique on machine + root_hash), `samples` (PK machine + t), `repos`, `runs`, `jobs` (indexes on repo/workflow/name, machine/started_at, created_at), `gh_runners`, `join_tokens`, `sessions`, `secrets`, `settings`, `schema_migrations`.
 
 ## 11. Testing
 
-- Unit: store queries, analytics math (utilization clipping, percentiles, capacity), redaction, `.runner`/`_diag` parsing (fixtures with fake names), auth (session, CSRF, rate limit, token hashing), GitHub poller against an `httptest` fake.
-- Integration: `go test` spins up the server on a random port, enrolls an agent with a fake runner root, sends heartbeats, asserts the UI API.
-- CI: `go vet`, `gofmt -l`, `go test -race ./...`, `go build` for all four targets, gitleaks. Target < 3 min.
-- Manual/E2E: dashboard on the Mac mini, agents on the Mac mini and a Linux box, fresh VM join + `runner add` + a test workflow job lands on it.
+- Unit: store, analytics maths, redaction, `ps` and `.runner` parsing (fake fixtures), auth (session, origin check, rate limit, token hashing, enroll atomicity), poller against an `httptest` GitHub fake covering a re-run, a queued job with no runner, and a matrix that spans two pages.
+- Integration: start the server on a random port, enroll, heartbeat with a fake runner, assert UI API responses.
+- CI under 3 min: gofmt, vet, `go test -race`, four-target build, gitleaks.
+- Live: acceptance list in §1. The VM test uses a private test repo, a runner registered with `--no-default-labels` and one unique label, and a `workflow_dispatch` workflow that targets only that label, so no production job can land on it.
 
-## 12. Cut for v0 (deferred)
+## 12. Deferred
 
-Webhook ingestion (needs a public URL) · multi-user / SSO / RBAC · Cloudflare/relay remote access · auto TLS · ephemeral/JIT runners and VM-per-job isolation · autoscaling and cloud provisioning (Hetzner API) · cache server / artifact cache metrics · Windows agent · hosted apt repo · Homebrew tap publishing (until public) · alerting (Slack/email) · cost tracking of the hardware itself (amortization inputs) beyond the cloud-cost estimate · log streaming from jobs · runner auto-update management · per-team quotas · `runs-on` migration tooling.
+Webhooks · whole-org watch and org-scoped runners · adopting or restarting runners we did not create · multi-user, SSO, roles · relay or tunnel access · automatic TLS · ephemeral and just-in-time runners, VM-per-job · autoscaling and provisioning · cache and artifact metrics · Windows agent · hosted apt repo and published Homebrew tap · alerts · hardware cost and amortization inputs · job log viewing · rollup tables and long retention · ETag polling · server-minted tokens for already-enrolled machines · re-runs older than 24 h.
 
-## 13. Build plan (parallel)
+## 13. Build plan
 
-0. Lead: repo skeleton — `go.mod`, `cmd/agentsmith` dispatch stubs, `internal/api` types from §5, CI, LICENSE (Apache-2.0), CLAUDE.md/AGENTS.md. Merged first so workers branch from it.
-1. **Server core:** store + migrations, auth/sessions/join tokens, agent API, UI API, GitHub poller, analytics.
-2. **Web UI:** all pages in §7 against the API in §5 (develop against a `-demo` seed flag that fills the DB with fake data).
-3. **Agent:** stats, discovery, `_diag` parsing, heartbeat, join, runner add/remove/adopt, supervision, service install.
-4. **Packaging + docs:** GoReleaser, install.sh, nfpm, brew template, README.
-5. **Security review** of 1–4, then deploy and VM verification.
+0. Lead: skeleton, `internal/api`, CI, license, agent rules (done before workers branch).
+1. **Server:** store, auth, agent API, UI API, GitHub poller, analytics, installer endpoints, demo seed, `server` CLI.
+2. **Web UI:** all pages against §5 with mock mode.
+3. **Agent:** stats, discovery, heartbeat, join, runner add/remove/observe, keeper, `service`, `status`.
+4. **Packaging and docs:** `install.sh`, Makefile, GoReleaser, README.
+5. Security review, deploy, VM acceptance.

@@ -1,0 +1,413 @@
+// Package api is the JSON contract shared by the agent, the server and the
+// web UI (SPEC.md §5). It holds types only.
+//
+// Rules: times are RFC 3339 UTC; durations are seconds with suffix _s; bytes
+// are integers; percentages are 0–100 with suffix _pct; unknown values are
+// null or omitted (pointer or omitempty), never a zero standing in for
+// "unknown". A change here is a contract change: update SPEC.md and every
+// consumer in the same PR.
+package api
+
+import "time"
+
+// Version is the binary version, set at build time with
+// -ldflags "-X github.com/agent-grid/agentsmith/internal/api.Version=…".
+var Version = "0.0.0-dev"
+
+// ---------------------------------------------------------------------------
+// Shared envelopes
+
+// List is the envelope for every list response.
+type List[T any] struct {
+	Items      []T    `json:"items"`
+	NextCursor string `json:"next_cursor,omitempty"`
+}
+
+// ErrorResponse is the body of every non-2xx JSON response.
+type ErrorResponse struct {
+	Error ErrorBody `json:"error"`
+}
+
+// ErrorBody codes: bad_request, unauthorized, forbidden, not_found,
+// rate_limited, internal.
+type ErrorBody struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// ---------------------------------------------------------------------------
+// Agent API (/api/agent/v1)
+
+// Host describes a machine. Sent on enroll and in every heartbeat.
+type Host struct {
+	Hostname     string `json:"hostname"`
+	OS           string `json:"os"`   // runtime.GOOS: "darwin" or "linux"
+	Arch         string `json:"arch"` // runtime.GOARCH: "amd64" or "arm64"
+	CPUModel     string `json:"cpu_model,omitempty"`
+	Cores        int    `json:"cores"`
+	MemTotal     uint64 `json:"mem_total"` // bytes
+	Kernel       string `json:"kernel,omitempty"`
+	UptimeS      uint64 `json:"uptime_s,omitempty"`
+	AgentVersion string `json:"agent_version"`
+}
+
+// EnrollRequest is sent by `agentsmith join`.
+type EnrollRequest struct {
+	JoinToken   string `json:"join_token"`
+	DisplayName string `json:"display_name,omitempty"` // defaults to host.hostname
+	Host        Host   `json:"host"`
+}
+
+// EnrollResponse carries the per-agent credential, shown once. Served with
+// Cache-Control: no-store.
+type EnrollResponse struct {
+	MachineID  string           `json:"machine_id"`
+	AgentToken string           `json:"agent_token"` // "asa_…"
+	ServerTime time.Time        `json:"server_time"`
+	Provision  *RunnerProvision `json:"provision,omitempty"` // set when the join token had a runner spec
+}
+
+// RunnerSpec asks for managed runners on the joining machine.
+type RunnerSpec struct {
+	Repo            string   `json:"repo"`                        // "owner/repo"; must be on the watch list
+	Labels          []string `json:"labels,omitempty"`            // custom labels
+	NoDefaultLabels bool     `json:"no_default_labels,omitempty"` // drop self-hosted/OS/arch labels
+	Count           int      `json:"count,omitempty"`             // default 1, max 8
+}
+
+// RunnerProvision is a RunnerSpec plus a GitHub registration token minted at
+// enroll time. Never log or store RegistrationToken.
+type RunnerProvision struct {
+	RunnerSpec
+	URL               string    `json:"url"` // https://github.com/owner/repo
+	RegistrationToken string    `json:"registration_token"`
+	ExpiresAt         time.Time `json:"expires_at"`
+}
+
+// Sample is one stats sample (every 10 s).
+type Sample struct {
+	T             time.Time `json:"t"`
+	CPUPct        float64   `json:"cpu_pct"`
+	Load1         float64   `json:"load1"`
+	Load5         float64   `json:"load5"`
+	Load15        float64   `json:"load15"`
+	MemUsed       uint64    `json:"mem_used"`
+	SwapUsed      uint64    `json:"swap_used"`
+	DiskTotal     uint64    `json:"disk_total"`
+	DiskUsed      uint64    `json:"disk_used"`
+	RunnersOnline int       `json:"runners_online"` // listeners alive at this tick
+	RunnersBusy   int       `json:"runners_busy"`   // of those, with a worker
+}
+
+// RunnerState is one GitHub Actions runner as seen by the agent.
+type RunnerState struct {
+	RootHash       string   `json:"root_hash"`                  // first 12 hex of sha256(abs runner root); stable key
+	Name           string   `json:"name,omitempty"`             // runner name; empty when it could not be determined
+	Scope          string   `json:"scope,omitempty"`            // "owner/repo" or "org"
+	GitHubRunnerID int64    `json:"github_runner_id,omitempty"` // .runner agentId when readable
+	Listener       bool     `json:"listener"`                   // Runner.Listener process alive
+	Busy           bool     `json:"busy"`                       // Runner.Worker child alive
+	Managed        bool     `json:"managed"`                    // created by agentsmith
+	Failing        bool     `json:"failing,omitempty"`          // keeper gave up restarting
+	Version        string   `json:"version,omitempty"`          // managed runners only
+	Labels         []string `json:"labels,omitempty"`           // managed runners only (agent knows what it set)
+}
+
+// Heartbeat is POSTed every 10 s with Authorization: Bearer asa_….
+type Heartbeat struct {
+	SentAt    time.Time     `json:"sent_at"`
+	Host      Host          `json:"host"`
+	Samples   []Sample      `json:"samples"`    // since the last successful send, oldest first, max 60
+	RunnersOK bool          `json:"runners_ok"` // false: discovery failed, ignore Runners
+	Runners   []RunnerState `json:"runners"`    // full snapshot when RunnersOK
+}
+
+// HeartbeatResponse is the server's reply.
+type HeartbeatResponse struct {
+	ServerTime time.Time `json:"server_time"`
+}
+
+// ---------------------------------------------------------------------------
+// UI API (/api/ui)
+
+type LoginRequest struct {
+	Password string `json:"password"`
+}
+
+// Me is returned by login and GET /api/ui/me.
+type Me struct {
+	Authenticated bool   `json:"authenticated"`
+	Version       string `json:"version"`
+	PublicURL     string `json:"public_url"`
+	Demo          bool   `json:"demo,omitempty"`
+}
+
+type Counts struct {
+	Total   int `json:"total"`
+	Online  int `json:"online"`
+	Busy    int `json:"busy"`
+	Offline int `json:"offline"`
+}
+
+type Overview struct {
+	Window         string       `json:"window"`
+	Machines       Counts       `json:"machines"`
+	Runners        Counts       `json:"runners"`
+	Jobs           JobSummary   `json:"jobs"`            // jobs that ran on the fleet
+	UtilizationPct *float64     `json:"utilization_pct"` // null without samples
+	CoveragePct    float64      `json:"coverage_pct"`    // share of the window with samples
+	EstCloudCost   float64      `json:"est_cloud_cost_usd"`
+	HostedMinutes  float64      `json:"hosted_minutes"` // ran_on = hosted
+	OtherMinutes   float64      `json:"other_minutes"`  // ran_on = other
+	Running        []Job        `json:"running"`
+	Recent         []Job        `json:"recent"`
+	Timeseries     []OverviewPt `json:"timeseries"`
+	GitHub         GitHubStatus `json:"github"`
+}
+
+type JobSummary struct {
+	Count        int      `json:"count"`
+	SuccessPct   *float64 `json:"success_pct"`
+	Minutes      float64  `json:"minutes"`
+	QueueP50S    *float64 `json:"queue_p50_s"`
+	QueueP95S    *float64 `json:"queue_p95_s"`
+	DurationP50S *float64 `json:"duration_p50_s"`
+	DurationP95S *float64 `json:"duration_p95_s"`
+}
+
+// OverviewPt is one time bucket (5 min for 1h/24h, 1 h for longer windows).
+type OverviewPt struct {
+	T             time.Time `json:"t"`
+	JobsStarted   int       `json:"jobs_started"`
+	BusyRunners   float64   `json:"busy_runners"`   // average
+	OnlineRunners float64   `json:"online_runners"` // average
+	CPUPct        *float64  `json:"cpu_pct"`        // fleet average
+}
+
+type GitHubStatus struct {
+	Configured    bool       `json:"configured"`
+	WatchedRepos  int        `json:"watched_repos"`
+	LastSuccessAt *time.Time `json:"last_success_at,omitempty"`
+	NextRetryAt   *time.Time `json:"next_retry_at,omitempty"`
+	LastError     string     `json:"last_error,omitempty"`
+	RateRemaining *int       `json:"rate_remaining,omitempty"`
+}
+
+// Machine status values.
+const (
+	MachineOnline  = "online"
+	MachineBusy    = "busy"
+	MachineOffline = "offline"
+)
+
+type Machine struct {
+	ID             string     `json:"id"`
+	DisplayName    string     `json:"display_name"`
+	Host           Host       `json:"host"`
+	Status         string     `json:"status"`
+	CreatedAt      time.Time  `json:"created_at"`
+	LastSeenAt     *time.Time `json:"last_seen_at"`
+	Latest         *Sample    `json:"latest"`
+	Runners        Counts     `json:"runners"`
+	UtilizationPct *float64   `json:"utilization_pct"` // last 24 h
+	CPUSpark       []float64  `json:"cpu_spark"`       // last 24 h, hourly averages, oldest first
+}
+
+type MachinePatch struct {
+	DisplayName string `json:"display_name"`
+}
+
+type MachineDetail struct {
+	Machine
+	Window     string     `json:"window"`
+	Series     []SamplePt `json:"series"`
+	RunnerList []Runner   `json:"runner_list"`
+	RecentJobs []Job      `json:"recent_jobs"`
+}
+
+// SamplePt is one bucket of machine stats (averages unless noted).
+type SamplePt struct {
+	T           time.Time `json:"t"`
+	CPUPct      float64   `json:"cpu_pct"`
+	CPUMaxPct   float64   `json:"cpu_max_pct"`
+	MemPct      float64   `json:"mem_pct"`
+	Load1       float64   `json:"load1"`
+	BusyRunners float64   `json:"busy_runners"`
+}
+
+// Runner is a RunnerState plus what the server knows.
+type Runner struct {
+	RunnerState
+	MachineID    string    `json:"machine_id"`
+	GitHubLabels []string  `json:"github_labels,omitempty"` // from GitHub's runner list, when permitted
+	GitHubStatus string    `json:"github_status,omitempty"` // "online" / "offline" per GitHub
+	LastSeenAt   time.Time `json:"last_seen_at"`
+}
+
+// RanOn values.
+const (
+	RanOnFleet  = "fleet"  // attributed to a machine with an agent
+	RanOnHosted = "hosted" // GitHub-hosted runner
+	RanOnOther  = "other"  // a runner we cannot see
+)
+
+// Job mirrors a GitHub workflow job plus attribution. Status and Conclusion
+// use GitHub's values.
+type Job struct {
+	ID          int64      `json:"id"`
+	RunID       int64      `json:"run_id"`
+	RunAttempt  int        `json:"run_attempt,omitempty"`
+	Repo        string     `json:"repo"`
+	Workflow    string     `json:"workflow"`
+	Name        string     `json:"name"`
+	Branch      string     `json:"branch,omitempty"`
+	Event       string     `json:"event,omitempty"`
+	HeadSHA     string     `json:"head_sha,omitempty"`
+	Status      string     `json:"status"`               // queued | in_progress | completed | waiting | pending
+	Conclusion  string     `json:"conclusion,omitempty"` // success | failure | cancelled | skipped | timed_out | …
+	CreatedAt   time.Time  `json:"created_at"`
+	StartedAt   *time.Time `json:"started_at"`
+	CompletedAt *time.Time `json:"completed_at"`
+	QueueS      *float64   `json:"queue_s"`    // started_at − created_at
+	DurationS   *float64   `json:"duration_s"` // completed_at − started_at
+	RunnerID    *int64     `json:"runner_id"`
+	RunnerName  string     `json:"runner_name,omitempty"`
+	RunnerGroup string     `json:"runner_group,omitempty"`
+	RanOn       string     `json:"ran_on,omitempty"` // RanOn*; empty until a runner picked it up
+	MachineID   string     `json:"machine_id,omitempty"`
+	MachineName string     `json:"machine_name,omitempty"`
+	Labels      []string   `json:"labels,omitempty"`
+	HTMLURL     string     `json:"html_url,omitempty"`
+}
+
+type RollupStats struct {
+	Runs       int      `json:"runs"`
+	Jobs       int      `json:"jobs"`
+	SuccessPct *float64 `json:"success_pct"`
+	P50S       *float64 `json:"p50_s"`
+	P95S       *float64 `json:"p95_s"`
+	Minutes    float64  `json:"minutes"`
+	QueueP95S  *float64 `json:"queue_p95_s"`
+}
+
+// RepoRollup powers the Repos drill-down: repo → workflows → jobs.
+type RepoRollup struct {
+	Repo      string           `json:"repo"`
+	Stats     RollupStats      `json:"stats"`
+	Workflows []WorkflowRollup `json:"workflows"`
+}
+
+type WorkflowRollup struct {
+	Workflow string      `json:"workflow"`
+	Stats    RollupStats `json:"stats"`
+	Jobs     []JobRollup `json:"jobs"`
+}
+
+type JobRollup struct {
+	Name     string         `json:"name"`
+	Stats    RollupStats    `json:"stats"`
+	Machines []MachineShare `json:"machines"`
+}
+
+// MachineShare is how much of a job ran where. MachineName is a display
+// name, "GitHub-hosted" or "other".
+type MachineShare struct {
+	MachineName string   `json:"machine_name"`
+	Count       int      `json:"count"`
+	P50S        *float64 `json:"p50_s"`
+}
+
+type Benchmarks struct {
+	Window   string         `json:"window"`
+	Repo     string         `json:"repo"`
+	Workflow string         `json:"workflow"`
+	Options  []BenchOption  `json:"options"`  // pairs with enough data, for the pickers
+	Machines []string       `json:"machines"` // column order (display names)
+	Rows     []BenchmarkRow `json:"rows"`
+}
+
+type BenchOption struct {
+	Repo     string `json:"repo"`
+	Workflow string `json:"workflow"`
+	Jobs     int    `json:"jobs"`
+}
+
+type BenchmarkRow struct {
+	Job     string                   `json:"job"`
+	Cells   map[string]BenchmarkCell `json:"cells"`             // keyed by machine display name
+	Fastest string                   `json:"fastest,omitempty"` // machine display name
+}
+
+type BenchmarkCell struct {
+	N          int      `json:"n"`
+	P50S       float64  `json:"p50_s"`
+	P90S       float64  `json:"p90_s"`
+	SuccessPct *float64 `json:"success_pct"`
+	Ratio      float64  `json:"ratio"` // p50 ÷ fastest p50; 1 for the fastest
+}
+
+// Capacity is an estimate (SPEC.md §6).
+type Capacity struct {
+	Window             string         `json:"window"`
+	MergesPerDayTarget float64        `json:"merges_per_day_target"`
+	Fleet              CapacityPool   `json:"fleet"`
+	Pools              []CapacityPool `json:"pools"` // by OS
+	CriticalWorkflow   string         `json:"critical_workflow,omitempty"`
+	CriticalPathP95S   *float64       `json:"critical_path_p95_s"`
+	QueueByLabels      []LabelQueue   `json:"queue_by_labels"`
+	Hints              []Hint         `json:"hints"`
+}
+
+type CapacityPool struct {
+	Name                   string   `json:"name"` // "fleet", "darwin", "linux"
+	Machines               int      `json:"machines"`
+	RunnersOnlineAvg       float64  `json:"runners_online_avg"`
+	MergesPerDayObserved   float64  `json:"merges_per_day_observed"`
+	RunnerMinutesPerMerge  *float64 `json:"runner_minutes_per_merge"`
+	RunnerMinutesPerDay    float64  `json:"runner_minutes_per_day_used"`
+	RunnerMinutesAvailable float64  `json:"runner_minutes_per_day_available"`
+	LoadPct                *float64 `json:"load_pct"` // at the target
+	HeadroomMergesPerDay   *float64 `json:"headroom_merges_per_day"`
+	UtilizationPct         *float64 `json:"utilization_pct"`
+	PeakHourUtilizationPct *float64 `json:"peak_hour_utilization_pct"`
+}
+
+type LabelQueue struct {
+	Labels    []string `json:"labels"`
+	Jobs      int      `json:"jobs"`
+	QueueP50S *float64 `json:"queue_p50_s"`
+	QueueP95S *float64 `json:"queue_p95_s"`
+}
+
+// Hint levels: "ok", "warn", "bad".
+type Hint struct {
+	Level string `json:"level"`
+	Text  string `json:"text"`
+}
+
+type Settings struct {
+	WatchedRepos       []string           `json:"watched_repos"`         // "owner/repo"
+	PollIntervalS      int                `json:"poll_interval_s"`       // 30–3600
+	BackfillHours      int                `json:"backfill_hours"`        // 1–336
+	PricePerMinuteUSD  map[string]float64 `json:"price_per_minute_usd"`  // keys: linux, macos, windows
+	MergesPerDayTarget float64            `json:"merges_per_day_target"` // 0 = use observed
+	GitHubTokenSet     bool               `json:"github_token_set"`      // read-only
+	PublicURL          string             `json:"public_url"`            // read-only
+}
+
+type SetTokenRequest struct {
+	Token string `json:"token"`
+}
+
+type JoinTokenRequest struct {
+	TTLMinutes int         `json:"ttl_minutes,omitempty"` // default 60, max 10080
+	Uses       int         `json:"uses,omitempty"`        // default 1, max 50
+	Runner     *RunnerSpec `json:"runner,omitempty"`
+}
+
+// JoinTokenResponse is shown once. Served with Cache-Control: no-store.
+type JoinTokenResponse struct {
+	Token     string    `json:"token"` // "asj_…"
+	ExpiresAt time.Time `json:"expires_at"`
+	Command   string    `json:"command"` // one-line install-and-join command
+}
