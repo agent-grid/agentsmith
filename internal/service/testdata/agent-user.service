@@ -1,0 +1,13 @@
+[Unit]
+Description=Agent Smith agent
+
+[Service]
+ExecStart=:"/opt/Agent Smith & Tools/agentsmith" "agent" "run"
+Environment="AGENTSMITH_HOME=/home/runner/.agentsmith"
+Restart=always
+RestartSec=5s
+KillMode=process
+UMask=0077
+
+[Install]
+WantedBy=default.target

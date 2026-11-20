@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.agentsmith.agent</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/Agent Smith &amp; Tools/agentsmith</string>
+    <string>agent</string>
+    <string>run</string>
+  </array>
+  <key>UserName</key>
+  <string>runner</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>AGENTSMITH_HOME</key>
+    <string>/home/runner/.agentsmith</string>
+  </dict>
+  <key>KeepAlive</key>
+  <true/>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>AbandonProcessGroup</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/home/runner/.agentsmith/logs/agent.log</string>
+  <key>StandardErrorPath</key>
+  <string>/home/runner/.agentsmith/logs/agent.log</string>
+</dict>
+</plist>
