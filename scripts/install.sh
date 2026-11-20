@@ -10,7 +10,9 @@
 #
 # Options:
 #   --join URL      enroll with the dashboard at URL, then install the agent
-#                   service. The join token is read from AGENTSMITH_JOIN_TOKEN.
+#                   service. The join token is read from AGENTSMITH_JOIN_TOKEN,
+#                   or, when that is unset, prompted for on the terminal
+#                   without echo (keeps it out of shell history).
 #   --allow-http    passed to `agentsmith join` (plain HTTP over an encrypted
 #                   overlay network only)
 #   --name NAME     passed to `agentsmith join` (display name of this machine)
@@ -22,7 +24,8 @@
 #   AGENTSMITH_VERSION      release tag to install from GitHub (default: latest)
 #   AGENTSMITH_INSTALL_DIR  install directory (default: /usr/local/bin, using
 #                           sudo when needed, else ~/.local/bin)
-#   AGENTSMITH_JOIN_TOKEN   join token for --join (never pass it as an argument)
+#   AGENTSMITH_JOIN_TOKEN   join token for --join (never pass it as an argument;
+#                           leave it unset to be prompted instead)
 #
 # For the dashboard server (GET /install.sh, SPEC.md §5.3): serve this file
 # with one line inserted right after the shebang (or replacing the
@@ -53,9 +56,9 @@ Install the agentsmith binary, and optionally enroll this machine.
 
   sh install.sh [--join URL [--allow-http] [--name NAME]]
 
-  --join URL      enroll with the dashboard at URL (token from the
-                  AGENTSMITH_JOIN_TOKEN environment variable), then install
-                  the agent service
+  --join URL      enroll with the dashboard at URL, then install the agent
+                  service. The join token comes from AGENTSMITH_JOIN_TOKEN,
+                  or is prompted for on the terminal without echo.
   --allow-http    allow a plain http:// dashboard URL (encrypted overlay only)
   --name NAME     display name for this machine on the dashboard
 
@@ -65,10 +68,31 @@ EOF
 }
 
 tmp_dir=""
+tty_state=""
 cleanup() {
+	if [ -n "$tty_state" ]; then
+		stty "$tty_state" </dev/tty 2>/dev/null || true
+		tty_state=""
+		printf '\n' >/dev/tty 2>/dev/null || true
+	fi
 	if [ -n "$tmp_dir" ]; then
 		rm -rf "$tmp_dir"
 	fi
+}
+
+have_tty() {
+	(: </dev/tty) 2>/dev/null
+}
+
+# Reads the join token from the terminal without echo into $join_token.
+prompt_join_token() {
+	printf 'Join token (input hidden): ' >/dev/tty
+	tty_state=$(stty -g </dev/tty) || die "cannot read the terminal settings"
+	stty -echo </dev/tty
+	IFS= read -r join_token </dev/tty || join_token=""
+	stty "$tty_state" </dev/tty
+	tty_state=""
+	printf '\n' >/dev/tty
 }
 
 have() {
@@ -161,7 +185,7 @@ clear_quarantine() { # file
 
 join_and_install_service() { # bin
 	bin=$1
-	set -- join "$join_url"
+	set -- join "$join_url" -
 	if [ "$allow_http" = 1 ]; then
 		set -- "$@" --allow-http
 	fi
@@ -169,9 +193,10 @@ join_and_install_service() { # bin
 		set -- "$@" --name "$join_name"
 	fi
 	say "enrolling with $join_url"
-	# The token reaches agentsmith only through its environment; it is never
-	# an argument and never printed.
-	if ! AGENTSMITH_JOIN_TOKEN=$join_token "$bin" "$@" </dev/null; then
+	# The token goes to agentsmith on stdin ("-"): never in argv, never in the
+	# child's environment, never printed. printf is a shell builtin, so the
+	# token does not appear in the process list either.
+	if ! printf '%s\n' "$join_token" | "$bin" "$@"; then
 		die "join failed; agentsmith is installed at $bin but this machine is not enrolled"
 	fi
 	join_token=""
@@ -236,8 +261,12 @@ main() {
 		esac
 	done
 
-	# Take the join token out of the environment so only `agentsmith join`
-	# ever sees it.
+	trap cleanup EXIT
+	trap 'exit 130' INT
+	trap 'exit 143' TERM HUP
+
+	# Take the join token out of the environment; it only ever reaches
+	# `agentsmith join`, on stdin.
 	join_token=${AGENTSMITH_JOIN_TOKEN:-}
 	unset AGENTSMITH_JOIN_TOKEN
 	if [ -n "$join_url" ]; then
@@ -245,7 +274,11 @@ main() {
 		http://?* | https://?*) ;;
 		*) die "--join needs an http:// or https:// URL" ;;
 		esac
-		[ -n "$join_token" ] || die "--join needs the join token in the AGENTSMITH_JOIN_TOKEN environment variable"
+		if [ -z "$join_token" ]; then
+			have_tty || die "--join needs a join token: set AGENTSMITH_JOIN_TOKEN, or run from a terminal to be prompted for it"
+			prompt_join_token
+			[ -n "$join_token" ] || die "no join token entered"
+		fi
 	elif [ "$allow_http" = 1 ] || [ -n "$join_name" ]; then
 		die "--allow-http and --name only apply with --join"
 	fi
@@ -272,9 +305,6 @@ main() {
 
 	asset=agentsmith-$os-$arch
 	tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/agentsmith.XXXXXX") || die "cannot create a temporary directory"
-	trap cleanup EXIT
-	trap 'exit 130' INT
-	trap 'exit 143' TERM HUP
 
 	say "downloading $asset from $base_url"
 	download "$base_url/$asset" "$tmp_dir/$asset" || die "download failed: $base_url/$asset"

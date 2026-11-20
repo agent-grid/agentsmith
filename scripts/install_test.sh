@@ -99,11 +99,12 @@ version)
 	;;
 join)
 	shift
-	if [ -n "${AGENTSMITH_JOIN_TOKEN:-}" ] && [ "$AGENTSMITH_JOIN_TOKEN" = "${FAKE_EXPECT_TOKEN:-}" ]; then
-		t=token-ok
-	else
-		t=token-wrong
+	t=token-wrong
+	if [ "${2:-}" = - ]; then
+		IFS= read -r got || true
+		if [ "$got" = "${FAKE_EXPECT_TOKEN:-}" ]; then t=token-ok; fi
 	fi
+	if [ -n "${AGENTSMITH_JOIN_TOKEN:-}" ]; then t="$t env-leaked"; fi
 	echo "${via}join $t $*" >>"$log"
 	if [ "${FAKE_JOIN_FAIL:-0}" = 1 ]; then
 		echo "error: enroll: join token expired" >&2
@@ -191,7 +192,13 @@ inst() {
 		set -- "$@" "$sh" "$installer"
 	fi
 	rc=0
-	env PATH="$fakebin:$PATH" FAKE_LOG="$log" "$@" >"$out" 2>&1 </dev/null || rc=$?
+	no_tty env PATH="$fakebin:$PATH" FAKE_LOG="$log" "$@" >"$out" 2>&1 </dev/null || rc=$?
+}
+
+# Runs a command in a new session, so it has no controlling terminal and
+# install.sh cannot prompt even when this test runs in one.
+no_tty() {
+	python3 -I -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$@"
 }
 
 fresh_dir() {
@@ -284,7 +291,33 @@ for sh in $shells; do
 
 	dir=$(fresh_dir)
 	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" -- --join http://dashboard.example.com:7878
-	check "--join without AGENTSMITH_JOIN_TOKEN fails before downloading" eval '[ "$rc" != 0 ] && has "$out" "AGENTSMITH_JOIN_TOKEN" && nothing_installed "$dir"'
+	check "--join without a token or a terminal fails before downloading" eval '[ "$rc" != 0 ] &&
+		has "$out" "set AGENTSMITH_JOIN_TOKEN, or run from a terminal" && nothing_installed "$dir"'
+
+	# No AGENTSMITH_JOIN_TOKEN but a terminal: install.sh prompts without echo.
+	# script(1) gives it a pseudo-terminal; the token is typed after a delay so
+	# it arrives after echo is off.
+	if [ "$(id -u)" != 0 ] && command -v script >/dev/null 2>&1; then
+		dir=$(fresh_dir)
+		n=$((n + 1))
+		out=$work/out.$n
+		log=$work/log.$n
+		: >"$log"
+		ttyrun=$work/tty-run.$n.sh
+		# shellcheck disable=SC2016 # expanded when the wrapper runs
+		printf '#!/bin/sh\nexec "$TTY_SH" "$TTY_INSTALLER" --join https://dashboard.example.com\n' >"$ttyrun"
+		set -- env PATH="$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" \
+			FAKE_LOG="$log" FAKE_EXPECT_TOKEN="$token" TTY_SH="$sh" TTY_INSTALLER="$installer"
+		rc=0
+		if [ "$(uname -s)" = Darwin ]; then
+			{ sleep 2; printf '%s\n' "$token"; } | "$@" script -q /dev/null sh "$ttyrun" >"$out" 2>&1 || rc=$?
+		else
+			{ sleep 2; printf '%s\n' "$token"; } | "$@" script -q -e -c "sh '$ttyrun'" /dev/null >"$out" 2>&1 || rc=$?
+		fi
+		check "--join without a token on a terminal: prompts without echo, token on stdin" eval '[ "$rc" = 0 ] &&
+			has "$out" "Join token (input hidden)" && no_token_in_output &&
+			log_is "join token-ok https://dashboard.example.com -" "service install agent no-token"'
+	fi
 
 	dir=$(fresh_dir)
 	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_JOIN_TOKEN="$token" -- --join dashboard.example.com
@@ -295,26 +328,26 @@ for sh in $shells; do
 		inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_JOIN_TOKEN="$token" FAKE_EXPECT_TOKEN="$token" \
 			-- --join http://dashboard.example.com:7878 --allow-http --name build-1
 		check "--join, no passwordless sudo: join then user service" eval '[ "$rc" = 0 ] && no_token_in_output &&
-			log_is "join token-ok http://dashboard.example.com:7878 --allow-http --name build-1" "service install agent no-token"'
+			log_is "join token-ok http://dashboard.example.com:7878 - --allow-http --name build-1" "service install agent no-token"'
 
 		dir=$(fresh_dir)
 		inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_JOIN_TOKEN="$token" FAKE_EXPECT_TOKEN="$token" FAKE_SUDO=nopasswd \
 			-- --join=https://dashboard.example.com
 		check "--join, passwordless sudo: join then system service for this user" eval '[ "$rc" = 0 ] && no_token_in_output &&
-			log_is "join token-ok https://dashboard.example.com" "sudo service install agent --user $me no-token"'
+			log_is "join token-ok https://dashboard.example.com -" "sudo service install agent --user $me no-token"'
 	else
 		dir=$(fresh_dir)
 		inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_JOIN_TOKEN="$token" FAKE_EXPECT_TOKEN="$token" \
 			-- --join http://dashboard.example.com:7878 --allow-http --name build-1
 		check "--join as root: join then system service" eval '[ "$rc" = 0 ] && no_token_in_output &&
-			log_is "join token-ok http://dashboard.example.com:7878 --allow-http --name build-1" "service install agent --user $me no-token"'
+			log_is "join token-ok http://dashboard.example.com:7878 - --allow-http --name build-1" "service install agent --user $me no-token"'
 	fi
 
 	dir=$(fresh_dir)
 	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_JOIN_TOKEN="$token" FAKE_EXPECT_TOKEN="$token" FAKE_JOIN_FAIL=1 \
 		-- --join https://dashboard.example.com
 	check "a failed join exits non-zero and installs no service" eval '[ "$rc" != 0 ] && has "$out" "join failed" && has "$out" "join token expired" &&
-		no_token_in_output && log_is "join token-ok https://dashboard.example.com"'
+		no_token_in_output && log_is "join token-ok https://dashboard.example.com -"'
 
 	# The dashboard serves install.sh with one line inserted after the shebang.
 	served=$work/served-install.sh
