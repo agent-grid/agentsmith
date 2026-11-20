@@ -59,7 +59,9 @@ func (r removal) run(ctx context.Context, home, name, token string, force bool, 
 		// unless a previous attempt had already put it into removal.
 		if !wasRemoving {
 			if restoreErr := config.Update(home, func(cfg *config.Config) error {
-				cfg.Managed[managedIndex(*cfg, name)].State = ""
+				if i := managedIndex(*cfg, name); i >= 0 {
+					cfg.Managed[i].State = ""
+				}
 				return nil
 			}); restoreErr != nil {
 				return fmt.Errorf("runner remains marked removing: %w", restoreErr)
@@ -99,7 +101,11 @@ func (r removal) run(ctx context.Context, home, name, token string, force bool, 
 				if err := r.unregister(ctx, root, token, out); err != nil {
 					return fmt.Errorf("unregister failed; runner remains marked removing: %w", err)
 				}
-				if err := os.WriteFile(marker, nil, 0600); err != nil {
+				file, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+				if err != nil {
+					return err
+				}
+				if err := file.Close(); err != nil {
 					return err
 				}
 			} else if err != nil {

@@ -70,3 +70,18 @@ func TestIdentityPrecedence(t *testing.T) {
 		t.Fatal("runner identity was not merged with its mapping")
 	}
 }
+
+func TestSystemdIdentity(t *testing.T) {
+	dir := t.TempDir()
+	data, err := os.ReadFile(filepath.Join("testdata", "service-unit.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "actions.runner.acme.build-1.service"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	got := scanSystemdUnits([]string{dir}, map[string]bool{"/home/runner/build one": true})
+	if got["/home/runner/build one"] != (identity{Name: "build-1", Scope: "acme"}) {
+		t.Fatalf("unexpected systemd identity: %#v", got)
+	}
+}

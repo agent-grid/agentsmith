@@ -42,7 +42,7 @@ func TestKeeperRateLimit(t *testing.T) {
 		{5 * time.Second, false, 5, false},
 		{6 * time.Second, false, 5, true},
 		{time.Hour, false, 5, true},
-		{time.Hour + time.Second, false, 6, false},
+		{time.Hour + time.Second, false, 5, true},
 	} {
 		now = epoch.Add(tc.offset)
 		managed.Listener = tc.listener
@@ -105,3 +105,34 @@ func keeperFixture(t *testing.T) (home, root string) {
 }
 
 func emptyProcessList(context.Context) ([]Process, error) { return nil, nil }
+
+func TestDetachedFixtureWrapperIsRecordedAndVerified(t *testing.T) {
+	_, root := keeperFixture(t)
+	script := filepath.Join(root, "run.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n/bin/sleep 1\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := startRunner(root); err != nil {
+		t.Fatal(err)
+	}
+	record, err := readWrapper(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		timeout, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if gone, err := waitForGroup(timeout, record.PID, 2*time.Second); err != nil || !gone {
+			t.Error("temporary fixture wrapper did not exit naturally")
+		}
+	})
+	alive, err := wrapperAlive(t.Context(), root)
+	if err != nil || !alive {
+		t.Fatalf("temporary wrapper could not be verified: alive=%t, error=%v", alive, err)
+	}
+	record.Start++
+	verified, err := verifyWrapper(t.Context(), root, record)
+	if err != nil || verified {
+		t.Fatal("a stale PID record was accepted")
+	}
+}

@@ -21,13 +21,18 @@ type Keeper struct {
 	start   func(string) error
 	list    func(context.Context) ([]Process, error)
 	alive   func(context.Context, string) (bool, error)
-	history map[string][]time.Time
+	history map[string]restartHistory
+}
+
+type restartHistory struct {
+	at      []time.Time
+	failing bool
 }
 
 func NewKeeper() *Keeper {
 	return &Keeper{
 		now: time.Now, start: startRunner, list: ListProcesses, alive: wrapperAlive,
-		history: make(map[string][]time.Time),
+		history: make(map[string]restartHistory),
 	}
 }
 
@@ -85,18 +90,20 @@ func (k *Keeper) keepRunning(ctx context.Context, home string, r *Local, now tim
 		return
 	}
 
-	at := k.history[r.Root]
-	for len(at) > 0 && now.Sub(at[0]) >= time.Hour {
-		at = at[1:]
+	history := k.history[r.Root]
+	for len(history.at) > 0 && now.Sub(history.at[0]) >= time.Hour {
+		history.at = history.at[1:]
 	}
-	k.history[r.Root] = at
-	if len(at) >= 5 {
+	defer func() { k.history[r.Root] = history }()
+	if history.failing || len(history.at) >= 5 {
+		history.failing = true
 		r.Failing = true
 		return
 	}
-	k.history[r.Root] = append(at, now)
+	history.at = append(history.at, now)
 	if err := k.start(r.Root); err != nil {
-		r.Failing = len(at) == 4
+		history.failing = len(history.at) == 5
+		r.Failing = history.failing
 		log.Printf("could not start managed runner %s", r.RootHash)
 	}
 }
@@ -138,6 +145,9 @@ func startRunner(root string) error {
 	pid := cmd.Process.Pid
 	info, err := kernelProcess(pid)
 	if err != nil {
+		if !errors.Is(err, syscall.ESRCH) {
+			_ = cmd.Process.Kill()
+		}
 		return err
 	}
 	if err := json.NewEncoder(record).Encode(wrapperPID{PID: pid, Start: info.start}); err != nil {

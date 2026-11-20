@@ -38,7 +38,7 @@ func readWrapper(root string) (wrapperPID, error) {
 	if err != nil {
 		return record, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > 1024 ||
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() > 1024 ||
 		json.NewDecoder(io.LimitReader(file, 1024)).Decode(&record) != nil ||
 		record.PID <= 1 || record.Start <= 0 {
 		return wrapperPID{}, errors.New("invalid managed wrapper PID record")

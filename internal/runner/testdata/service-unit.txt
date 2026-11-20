@@ -1,0 +1,5 @@
+[Unit]
+Description=GitHub Actions Runner
+[Service]
+WorkingDirectory="/home/runner/build one"
+ExecStart=/home/runner/unused/runsvc.sh

@@ -151,14 +151,14 @@ func PrintTable(out io.Writer, local []Local) {
 			kind = "managed"
 		}
 		switch {
+		case r.Removing:
+			state = "removing"
 		case r.Busy:
 			state = "busy"
 		case r.Listener:
 			state = "online"
 		case r.Failing:
 			state = "failing"
-		case r.Removing:
-			state = "removing"
 		}
 		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", printable(name), printable(r.Scope), kind, state, printable(r.Root))
 	}

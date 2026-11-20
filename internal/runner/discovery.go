@@ -115,7 +115,7 @@ func Snapshot(home string, cfg config.Config, processes []Process) []Local {
 		}
 	}
 
-	out := make([]Local, 0, len(byRoot))
+	wanted := make(map[string]bool)
 	for _, local := range byRoot {
 		identity, ok := readIdentity(local.Root)
 		if ok {
@@ -129,6 +129,19 @@ func Snapshot(home string, cfg config.Config, processes []Process) []Local {
 				local.Scope = identity.Scope
 			}
 		}
+		if local.Name == "" && !local.Managed {
+			wanted[local.Root] = true
+		}
+	}
+	for root, identity := range systemdIdentities(wanted) {
+		local := byRoot[root]
+		local.Name = identity.Name
+		if local.Scope == "" {
+			local.Scope = identity.Scope
+		}
+	}
+	out := make([]Local, 0, len(byRoot))
+	for _, local := range byRoot {
 		out = append(out, *local)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Root < out[j].Root })

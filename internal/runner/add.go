@@ -51,7 +51,7 @@ func Add(ctx context.Context, home string, spec api.RunnerSpec, token, checksum 
 			return errors.New("invalid runner label")
 		}
 	}
-	if token == "" || strings.ContainsAny(token, " \t\r\n\x00") {
+	if token == "" || len(token) > 4096 || strings.ContainsAny(token, " \t\r\n\x00") {
 		return errors.New("a valid runner registration token is required")
 	}
 	if err := config.EnsureHome(home); err != nil {
@@ -68,7 +68,15 @@ func Add(ctx context.Context, home string, spec api.RunnerSpec, token, checksum 
 		}
 	}
 
-	client := &http.Client{Timeout: 3 * time.Minute}
+	client := &http.Client{
+		Timeout: 3 * time.Minute,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 || req.URL.Scheme != "https" || req.URL.User != nil {
+				return errors.New("unsafe GitHub runner release redirect")
+			}
+			return nil
+		},
+	}
 	version, asset, err := resolveRelease(ctx, client)
 	if err != nil {
 		return err

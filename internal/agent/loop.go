@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"net/http"
 	"strings"
@@ -44,8 +45,9 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	processes, discoveryErr := a.list(probe)
-	local := runner.Snapshot(a.home, a.cfg, processes)
+	var local []runner.Local
 	if discoveryErr == nil {
+		local = runner.Snapshot(a.home, a.cfg, processes)
 		a.keeper.Reconcile(probe, a.home, local)
 	} else {
 		log.Print("runner discovery failed")
@@ -90,6 +92,11 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 				state.Labels = append(state.Labels, wireString(label))
 			}
 			beat.Runners = append(beat.Runners, state)
+		}
+		if data, err := json.Marshal(beat); err == nil && len(data) > 256<<10 {
+			log.Print("runner snapshot exceeds heartbeat size limit")
+			beat.RunnersOK = false
+			beat.Runners = beat.Runners[:0]
 		}
 	}
 	a.send(ctx, now, beat)
