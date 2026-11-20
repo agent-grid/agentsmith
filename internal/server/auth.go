@@ -9,6 +9,7 @@ import (
 	"errors"
 	"math/big"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -98,57 +99,98 @@ func hashPassword(pw string) (string, error) {
 	return string(h), err
 }
 
-// dummyHash makes a login without a stored password take as long as one with.
-var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("agentsmith-no-password"), bcrypt.MinCost)
+// dummyHash is compared against when no admin password is stored, at the
+// same bcrypt cost as a real hash, so the response time does not reveal
+// whether the server was initialised.
+var (
+	dummyOnce sync.Once
+	dummyHash []byte
+)
 
-// loginLimiter counts failed logins per client IP.
+func noPasswordHash() []byte {
+	dummyOnce.Do(func() {
+		dummyHash, _ = bcrypt.GenerateFromPassword([]byte("agentsmith-no-password"), bcryptCost)
+	})
+	return dummyHash
+}
+
+// loginLimiter bounds login attempts per client IP: failures in the window
+// plus attempts still being checked may not exceed loginMaxFails.
 type loginLimiter struct {
-	mu    sync.Mutex
-	fails map[string][]time.Time
+	mu sync.Mutex
+	by map[string]*loginState
 }
 
-func newLoginLimiter() *loginLimiter { return &loginLimiter{fails: map[string][]time.Time{}} }
+type loginState struct {
+	fails    []time.Time // oldest first
+	inflight int
+}
 
-// blocked reports whether ip has used up its failures; retry is when the
-// oldest counted failure leaves the window.
-func (l *loginLimiter) blocked(ip string, now time.Time) (bool, time.Duration) {
+func newLoginLimiter() *loginLimiter { return &loginLimiter{by: map[string]*loginState{}} }
+
+// admit reserves an attempt for ip before any body reading or bcrypt work.
+// When the budget is used up it returns ok=false and when to retry;
+// otherwise the caller must call done exactly once.
+func (l *loginLimiter) admit(ip string, now time.Time) (ok bool, retry time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	f := l.prune(ip, now)
-	if len(f) >= loginMaxFails {
-		return true, f[0].Add(loginFailWindow).Sub(now)
+	st := l.state(ip, now)
+	if len(st.fails)+st.inflight >= loginMaxFails {
+		retry = loginFailWindow
+		if len(st.fails) > 0 {
+			retry = st.fails[0].Add(loginFailWindow).Sub(now)
+		}
+		return false, max(retry, time.Second)
 	}
-	return false, 0
+	st.inflight++
+	return true, 0
 }
 
-func (l *loginLimiter) fail(ip string, now time.Time) {
+// done releases an admitted attempt, recording a failure at `at` in order.
+func (l *loginLimiter) done(ip string, failed bool, at time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.fails[ip] = append(l.prune(ip, now), now)
+	st := l.by[ip]
+	if st == nil {
+		st = &loginState{}
+		l.by[ip] = st
+	}
+	if st.inflight > 0 {
+		st.inflight--
+	}
+	if failed {
+		i, _ := slices.BinarySearchFunc(st.fails, at, func(a, b time.Time) int { return a.Compare(b) })
+		st.fails = slices.Insert(st.fails, i, at)
+	}
+	if len(st.fails) == 0 && st.inflight == 0 {
+		delete(l.by, ip)
+	}
 }
 
-// prune drops failures outside the window; the caller holds mu.
-func (l *loginLimiter) prune(ip string, now time.Time) []time.Time {
-	f := l.fails[ip]
+// state returns ip's state with failures outside the window dropped; the
+// caller holds mu.
+func (l *loginLimiter) state(ip string, now time.Time) *loginState {
+	st := l.by[ip]
+	if st == nil {
+		st = &loginState{}
+		l.by[ip] = st
+	}
 	i := 0
-	for i < len(f) && now.Sub(f[i]) >= loginFailWindow {
+	for i < len(st.fails) && now.Sub(st.fails[i]) >= loginFailWindow {
 		i++
 	}
-	f = f[i:]
-	if len(f) == 0 {
-		delete(l.fails, ip)
-		return nil
-	}
-	l.fails[ip] = f
-	return f
+	st.fails = st.fails[i:]
+	return st
 }
 
-// sweep forgets every IP whose failures have all aged out.
+// sweep forgets every IP with no recent failures and nothing in flight.
 func (l *loginLimiter) sweep(now time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for ip := range l.fails {
-		l.prune(ip, now)
+	for ip := range l.by {
+		if st := l.state(ip, now); len(st.fails) == 0 && st.inflight == 0 {
+			delete(l.by, ip)
+		}
 	}
 }
 
@@ -177,32 +219,36 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip, now := clientIP(r), s.Now()
-	if blocked, retry := s.fleet.logins.blocked(ip, now); blocked {
+	ok, retry := s.fleet.logins.admit(ip, now)
+	if !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many failed logins; try again later")
 		return
 	}
+	failed := true
+	defer func() { s.fleet.logins.done(ip, failed, s.Now()) }()
 	var req api.LoginRequest
-	if !readJSON(w, r, &req, maxJSONBody) {
+	if !readObject(w, r, &req, maxJSONBody) {
 		return
 	}
 	hash, found, err := s.Store.AdminPasswordHash(r.Context())
 	if err != nil {
+		failed = false
 		s.internalError(w, r, err)
 		return
 	}
-	ok := false
+	match := false
 	if found && len(req.Password) <= 72 {
-		ok = bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)) == nil
+		match = bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)) == nil
 	} else {
-		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(req.Password))
+		_ = bcrypt.CompareHashAndPassword(noPasswordHash(), []byte(req.Password))
 	}
-	if !ok {
-		s.fleet.logins.fail(ip, now)
+	if !match {
 		s.Log.Warn("login failed", "ip", ip)
 		writeError(w, http.StatusUnauthorized, "unauthorized", "wrong password")
 		return
 	}
+	failed = false
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		s.internalError(w, r, err)

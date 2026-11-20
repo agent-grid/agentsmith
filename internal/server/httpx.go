@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,11 +18,19 @@ const (
 	maxHeartbeatBody = 256 << 10
 )
 
-// writeJSON writes v as JSON with the given status.
+// writeJSON writes v as JSON with the given status. It encodes to a buffer
+// first, so an encoding failure becomes a 500 envelope rather than a status
+// already sent with an empty body.
 func writeJSON(w http.ResponseWriter, status int, v any) {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(v); err != nil {
+		buf.Reset()
+		_ = json.NewEncoder(&buf).Encode(api.ErrorResponse{Error: api.ErrorBody{Code: "internal", Message: "internal error"}})
+		status = http.StatusInternalServerError
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(buf.Bytes())
 }
 
 // writeError writes the standard error envelope. code is one of:

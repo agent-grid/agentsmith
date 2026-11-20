@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/agent-grid/agentsmith/web"
@@ -31,6 +33,29 @@ var uiFS = func() fs.FS {
 }()
 
 func (s *Server) distDir() string { return filepath.Join(s.Cfg.DataDir, "dist") }
+
+// errNotDist means a requested distribution file is missing, a symlink, or
+// not a regular file, or the dist dir itself is a symlink.
+var errNotDist = errors.New("not a distribution file")
+
+// openDist opens <data-dir>/dist/<name> without following symlinks: the dist
+// dir must be a real directory and the file a regular file.
+func (s *Server) openDist(name string) (*os.File, fs.FileInfo, error) {
+	dir := s.distDir()
+	if di, err := os.Lstat(dir); err != nil || !di.IsDir() {
+		return nil, nil, errNotDist
+	}
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, nil, errNotDist
+	}
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, nil, errNotDist
+	}
+	return f, fi, nil
+}
 
 // handleHealthz: GET /healthz.
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
@@ -58,7 +83,12 @@ func renderInstallScript(script []byte, publicURL string) ([]byte, error) {
 
 // handleInstallScript: GET /install.sh.
 func (s *Server) handleInstallScript(w http.ResponseWriter, r *http.Request) {
-	b, err := os.ReadFile(filepath.Join(s.distDir(), "install.sh"))
+	f, _, err := s.openDist("install.sh")
+	var b []byte
+	if err == nil {
+		b, err = io.ReadAll(io.LimitReader(f, 1<<20))
+		f.Close()
+	}
 	if err != nil {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusNotFound)
@@ -84,17 +114,12 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	f, err := os.Open(filepath.Join(s.distDir(), name))
+	f, fi, err := s.openDist(name)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() {
-		http.NotFound(w, r)
-		return
-	}
 	ct := "application/octet-stream"
 	switch name {
 	case "checksums.txt":

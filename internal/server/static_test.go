@@ -120,3 +120,44 @@ type apiErr struct {
 		Code string `json:"code"`
 	} `json:"error"`
 }
+
+func TestDistRefusesSymlinks(t *testing.T) {
+	e := newTestEnv(t)
+	outside := filepath.Join(t.TempDir(), "private.txt")
+	if err := os.WriteFile(outside, []byte("PRIVATE"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeDist(t, e.srv.Cfg.DataDir, map[string]string{"checksums.txt": "sums\n"})
+	dist := filepath.Join(e.srv.Cfg.DataDir, "dist")
+	for _, name := range []string{"agentsmith-linux-amd64", "install.sh"} {
+		if err := os.Symlink(outside, filepath.Join(dist, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dist, "agentsmith-linux-arm64"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"/dl/agentsmith-linux-amd64", "/dl/install.sh", "/install.sh", "/dl/agentsmith-linux-arm64"} {
+		resp, out := e.do("GET", p, nil)
+		if resp.StatusCode != http.StatusNotFound || strings.Contains(string(out), "PRIVATE") {
+			t.Errorf("%s: %d %q", p, resp.StatusCode, out)
+		}
+	}
+	e.mustStatus(http.StatusOK, "GET", "/dl/checksums.txt", nil)
+
+	// A symlinked dist dir is refused as a whole.
+	real := filepath.Join(t.TempDir(), "real-dist")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(real, "checksums.txt"), []byte("sums\n"), 0o644)
+	if err := os.RemoveAll(dist); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, dist); err != nil {
+		t.Fatal(err)
+	}
+	if resp, _ := e.do("GET", "/dl/checksums.txt", nil); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("symlinked dist dir served: %d", resp.StatusCode)
+	}
+}

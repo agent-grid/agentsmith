@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -53,7 +54,32 @@ func (s *Store) AdminPasswordHash(ctx context.Context) (hash string, found bool,
 	return hash, found, err
 }
 
-// SetAdminPasswordHash stores the bcrypt hash of the admin password.
+// SetAdminPasswordHash stores the bcrypt hash of the admin password and
+// deletes every session, in one transaction: either both happen or neither.
 func (s *Store) SetAdminPasswordHash(ctx context.Context, hash string) error {
-	return s.PutSetting(ctx, SettingAdminPassword, hash)
+	raw, err := json.Marshal(hash)
+	if err != nil {
+		return err
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := putSettingTx(ctx, tx, SettingAdminPassword, raw); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// putSettingTx upserts one settings row inside tx (the same SQL as PutSetting).
+func putSettingTx(ctx context.Context, tx *sql.Tx, key string, valueJSON []byte) error {
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+		key, string(valueJSON), time.Now().Unix())
+	return err
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -35,14 +36,26 @@ func (s *Store) ApplyHeartbeat(ctx context.Context, machineID string, now time.T
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// Liveness and host facts come from the newest receipt: a heartbeat that
+	// commits after a later one never moves last_seen_at backwards.
 	h := hb.Host
 	res, err := tx.ExecContext(ctx,
 		`UPDATE machines SET hostname = ?, os = ?, arch = ?, cpu_model = ?, cores = ?, mem_total = ?, kernel = ?,
 		        uptime_s = ?, agent_version = ?, last_seen_at = ?
-		 WHERE id = ? AND revoked_at IS NULL AND token_hash IS NOT NULL`,
+		 WHERE id = ? AND revoked_at IS NULL AND token_hash IS NOT NULL
+		   AND (last_seen_at IS NULL OR last_seen_at <= ?)`,
 		h.Hostname, h.OS, h.Arch, h.CPUModel, h.Cores, clampU64(h.MemTotal), h.Kernel,
-		clampU64(h.UptimeS), h.AgentVersion, Unix(now), machineID)
-	if err := oneRow(res, err); err != nil {
+		clampU64(h.UptimeS), h.AgentVersion, Unix(now), machineID, Unix(now))
+	if err := oneRow(res, err); errors.Is(err, ErrNotFound) {
+		var live int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM machines WHERE id = ? AND revoked_at IS NULL AND token_hash IS NOT NULL`, machineID).Scan(&live); err != nil {
+			return out, err
+		}
+		if live == 0 {
+			return out, ErrNotFound
+		}
+	} else if err != nil {
 		return out, err
 	}
 

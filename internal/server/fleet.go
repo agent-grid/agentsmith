@@ -246,7 +246,7 @@ func (s *Server) handleMachineDetail(w http.ResponseWriter, r *http.Request) {
 // handleMachinePatch: PATCH /api/ui/machines/{id} body MachinePatch.
 func (s *Server) handleMachinePatch(w http.ResponseWriter, r *http.Request) {
 	var p api.MachinePatch
-	if !readJSON(w, r, &p, maxJSONBody) {
+	if !readObject(w, r, &p, maxJSONBody) {
 		return
 	}
 	name := strings.TrimSpace(p.DisplayName)

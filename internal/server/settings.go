@@ -62,7 +62,7 @@ func validRepo(repo string) bool {
 func normalizeSettings(in api.Settings) (api.Settings, error) {
 	var repos []string
 	for _, r := range in.WatchedRepos {
-		r = strings.TrimSpace(r)
+		r = strings.ToLower(strings.TrimSpace(r)) // GitHub names are case-insensitive
 		if !validRepo(r) {
 			return in, inputErrorf("watched repo %q is not owner/repo", r)
 		}
@@ -116,7 +116,7 @@ func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
 // handleSettingsPut: PUT /api/ui/settings. Replaces the editable fields.
 func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 	var in api.Settings
-	if !readJSON(w, r, &in, maxJSONBody) {
+	if !readObject(w, r, &in, maxJSONBody) {
 		return
 	}
 	in, err := normalizeSettings(in)
@@ -125,7 +125,7 @@ func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if err := s.Store.SaveSettings(ctx, in); err != nil {
+	if err := s.Store.ReplaceSettings(ctx, in); err != nil {
 		s.internalError(w, r, err)
 		return
 	}
@@ -174,7 +174,7 @@ func cleanGitHubToken(tok string) (string, error) {
 // The token is never echoed or logged.
 func (s *Server) handleGitHubTokenPut(w http.ResponseWriter, r *http.Request) {
 	var req api.SetTokenRequest
-	if !readJSON(w, r, &req, maxJSONBody) {
+	if !readObject(w, r, &req, maxJSONBody) {
 		return
 	}
 	key, err := tokenSecretKey(r.URL.Query().Get("kind"), req.Kind)
@@ -214,14 +214,14 @@ func (s *Server) handleGitHubTokenDelete(w http.ResponseWriter, r *http.Request)
 
 // errPlainHTTP is returned when join tokens are refused because the server
 // would send agents over plain HTTP without the admin having allowed it.
-var errPlainHTTP = errors.New("refusing to create a join token: public_url is plain http on a non-loopback address and plain HTTP was not allowed; " +
-	"re-run `agentsmith server init` with --tailscale or --insecure-http (only over an encrypted overlay), or serve HTTPS with --tls-cert/--tls-key and an https public URL")
+var errPlainHTTP = errors.New("refusing to create a join token: agents would reach this server over plain HTTP across the network and that was not allowed; " +
+	"re-run `agentsmith server init` with --tailscale or --insecure-http (only over an encrypted overlay), or serve HTTPS with --tls-cert/--tls-key")
 
 // createJoinToken validates req, stores a new join token and returns it with
 // the install command. Validation failures are inputErrors.
 func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) (api.JoinTokenResponse, error) {
 	var out api.JoinTokenResponse
-	if s.Cfg.plainHTTPRefused() {
+	if s.Cfg.transportRefused() {
 		return out, errPlainHTTP
 	}
 	ttl := req.TTLMinutes
@@ -241,12 +241,12 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 	specJSON := ""
 	if req.Runner != nil {
 		spec := *req.Runner
-		spec.Repo = strings.TrimSpace(spec.Repo)
+		spec.Repo = strings.ToLower(strings.TrimSpace(spec.Repo))
 		st, err := s.Store.Settings(ctx)
 		if err != nil {
 			return out, err
 		}
-		if !slices.Contains(st.WatchedRepos, spec.Repo) {
+		if !slices.ContainsFunc(st.WatchedRepos, func(r string) bool { return strings.EqualFold(r, spec.Repo) }) {
 			return out, inputErrorf("runner repo %q must be on the watch list", spec.Repo)
 		}
 		if spec.Count == 0 {
@@ -283,9 +283,11 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 	return api.JoinTokenResponse{Token: tok, ExpiresAt: exp.UTC(), Command: joinCommand(s.Cfg.PublicURL, tok)}, nil
 }
 
-// joinCommand is the one-line install-and-join command.
+// joinCommand is the one-line install-and-join command. Both URLs are
+// single-quoted (public_url never holds a quote; see normalizePublicURL), so
+// bracketed IPv6 hosts survive shells that glob.
 func joinCommand(publicURL, token string) string {
-	cmd := fmt.Sprintf("curl -fsSL %s/install.sh | AGENTSMITH_JOIN_TOKEN=%s sh -s -- --join %s", publicURL, token, publicURL)
+	cmd := fmt.Sprintf("curl -fsSL '%s/install.sh' | AGENTSMITH_JOIN_TOKEN=%s sh -s -- --join '%s'", publicURL, token, publicURL)
 	if strings.HasPrefix(publicURL, "http://") {
 		cmd += " --allow-http"
 	}
@@ -295,7 +297,7 @@ func joinCommand(publicURL, token string) string {
 // handleJoinTokenCreate: POST /api/ui/join-tokens.
 func (s *Server) handleJoinTokenCreate(w http.ResponseWriter, r *http.Request) {
 	var req api.JoinTokenRequest
-	if !readJSON(w, r, &req, maxJSONBody) {
+	if !readObject(w, r, &req, maxJSONBody) {
 		return
 	}
 	out, err := s.createJoinToken(r.Context(), req)

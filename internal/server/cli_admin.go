@@ -21,6 +21,9 @@ func openAdmin(dataDir string) (Config, *store.Store, error) {
 	if err != nil {
 		return Config{}, nil, err
 	}
+	if err := securePaths(dir); err != nil {
+		return Config{}, nil, err
+	}
 	cfg, err := loadConfig(dir)
 	if err != nil {
 		return cfg, nil, err
@@ -118,14 +121,15 @@ func (c *cli) githubSetToken(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	// A terminal would echo the token into scrollback: accept piped input only.
+	if c.stdinTTY() {
+		return errors.New("refusing to read a token from the terminal (it would echo); pipe it in, e.g. `pbpaste | agentsmith server github set-token`")
+	}
 	_, st, err := openAdmin(*dataDir)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	if c.stdinTTY() {
-		fmt.Fprintln(c.stderr, "Paste the GitHub token, then press Enter and Ctrl-D:")
-	}
 	raw, err := c.readSecretStdin(4096)
 	if err != nil {
 		return err
@@ -162,12 +166,12 @@ func (c *cli) watch(args []string) error {
 	}
 	defer st.Close()
 	ctx := context.Background()
-	cur, err := st.Settings(ctx)
-	if err != nil {
-		return err
-	}
 	switch verb {
 	case "list":
+		cur, err := st.Settings(ctx)
+		if err != nil {
+			return err
+		}
 		for _, r := range cur.WatchedRepos {
 			fmt.Fprintln(c.stdout, r)
 		}
@@ -176,26 +180,27 @@ func (c *cli) watch(args []string) error {
 		if len(pos) != 1 {
 			return fmt.Errorf("usage: agentsmith server watch %s owner/repo", verb)
 		}
-		repo := strings.TrimSpace(pos[0])
+		repo := strings.ToLower(strings.TrimSpace(pos[0]))
 		if !validRepo(repo) {
-			return fmt.Errorf("%q is not owner/repo", repo)
+			return fmt.Errorf("%q is not owner/repo", pos[0])
 		}
-		if verb == "add" {
-			cur.WatchedRepos = append(cur.WatchedRepos, repo)
-		} else {
-			if !slices.Contains(cur.WatchedRepos, repo) {
-				return fmt.Errorf("%s is not watched", repo)
+		// Only watched_repos is read and written, in one transaction.
+		next, err := st.UpdateWatchedRepos(ctx, func(cur []string) ([]string, error) {
+			if verb == "add" {
+				cur = append(cur, repo)
+			} else {
+				if !slices.ContainsFunc(cur, func(r string) bool { return strings.EqualFold(r, repo) }) {
+					return nil, fmt.Errorf("%s is not watched", repo)
+				}
+				cur = slices.DeleteFunc(cur, func(r string) bool { return strings.EqualFold(r, repo) })
 			}
-			cur.WatchedRepos = slices.DeleteFunc(cur.WatchedRepos, func(r string) bool { return r == repo })
-		}
-		next, err := normalizeSettings(cur)
+			n, err := normalizeSettings(api.Settings{WatchedRepos: cur, PollIntervalS: 60, BackfillHours: 72})
+			return n.WatchedRepos, err
+		})
 		if err != nil {
 			return err
 		}
-		if err := st.SaveSettings(ctx, next); err != nil {
-			return err
-		}
-		fmt.Fprintf(c.stdout, "Watching %d repos.\n", len(next.WatchedRepos))
+		fmt.Fprintf(c.stdout, "Watching %d repos.\n", len(next))
 		return nil
 	}
 	return fmt.Errorf("unknown watch command %q (add, remove, list)", verb)

@@ -2,11 +2,17 @@ package server
 
 import (
 	"bytes"
+	"math"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/agent-grid/agentsmith/internal/api"
 )
@@ -115,17 +121,143 @@ func TestLoginRateLimit(t *testing.T) {
 	l := newLoginLimiter()
 	now := time.Now()
 	for i := 0; i < loginMaxFails; i++ {
-		l.fail("192.0.2.1", now)
+		if ok, _ := l.admit("192.0.2.1", now); !ok {
+			t.Fatal("admitted too few")
+		}
+		l.done("192.0.2.1", true, now)
 	}
-	if b, _ := l.blocked("192.0.2.1", now); !b {
+	if ok, _ := l.admit("192.0.2.1", now); ok {
 		t.Fatal("first IP not blocked")
 	}
-	if b, _ := l.blocked("192.0.2.2", now); b {
+	if ok, _ := l.admit("192.0.2.2", now); !ok {
 		t.Fatal("second IP blocked")
 	}
+	l.done("192.0.2.2", false, now)
 	l.sweep(now.Add(loginFailWindow))
-	if len(l.fails) != 0 {
+	if len(l.by) != 0 {
 		t.Fatal("sweep kept stale entries")
+	}
+}
+
+func TestLoginLimiterCountsInFlight(t *testing.T) {
+	l := newLoginLimiter()
+	now := time.Now()
+	for i := 0; i < loginMaxFails; i++ {
+		if ok, _ := l.admit("192.0.2.1", now); !ok {
+			t.Fatalf("attempt %d refused", i)
+		}
+	}
+	// Five attempts are still being checked: a sixth is refused at admission.
+	if ok, retry := l.admit("192.0.2.1", now); ok || retry <= 0 {
+		t.Fatal("in-flight attempts not counted")
+	}
+	// Failures recorded out of order are kept oldest first.
+	l.done("192.0.2.1", true, now.Add(3*time.Second))
+	l.done("192.0.2.1", true, now.Add(1*time.Second))
+	l.done("192.0.2.1", true, now.Add(2*time.Second))
+	l.done("192.0.2.1", false, now)
+	l.done("192.0.2.1", false, now)
+	st := l.by["192.0.2.1"]
+	if st.inflight != 0 || len(st.fails) != 3 || !st.fails[0].Before(st.fails[1]) || !st.fails[1].Before(st.fails[2]) {
+		t.Fatalf("state: %+v", st)
+	}
+	// The oldest failure leaving the window frees exactly one slot.
+	later := now.Add(loginFailWindow + time.Second + 500*time.Millisecond)
+	if ok, _ := l.admit("192.0.2.1", later); !ok {
+		t.Fatal("slot not freed")
+	}
+}
+
+func TestLoginRateLimitParallel(t *testing.T) {
+	e := newTestEnv(t)
+	const n = 20
+	codes := make(chan int, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req, _ := http.NewRequest("POST", e.ts.URL+"/api/ui/login", strings.NewReader(`{"password":"wrong"}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Origin", e.ts.URL)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			resp.Body.Close()
+			codes <- resp.StatusCode
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	unauthorized := 0
+	for c := range codes {
+		if c == http.StatusUnauthorized {
+			unauthorized++
+		} else if c != http.StatusTooManyRequests {
+			t.Errorf("status %d", c)
+		}
+	}
+	if unauthorized > loginMaxFails {
+		t.Fatalf("%d parallel attempts reached the password check, want ≤ %d", unauthorized, loginMaxFails)
+	}
+}
+
+func TestPasswordResetLogsOutAtomically(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+	e.mustStatus(http.StatusOK, "GET", "/api/ui/me", nil)
+	if err := setAdminPassword(t.Context(), e.st, "another-password-9"); err != nil {
+		t.Fatal(err)
+	}
+	e.mustStatus(http.StatusUnauthorized, "GET", "/api/ui/me", nil)
+	e.mustStatus(http.StatusUnauthorized, "POST", "/api/ui/login", api.LoginRequest{Password: testPassword})
+	e.mustStatus(http.StatusOK, "POST", "/api/ui/login", api.LoginRequest{Password: "another-password-9"})
+
+	// The hash write and the session purge share one transaction: when the
+	// purge cannot run, the password does not change either.
+	if _, err := e.st.DB.Exec(`CREATE TRIGGER block_purge BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'blocked'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := setAdminPassword(t.Context(), e.st, "third-password-77"); err == nil {
+		t.Fatal("reset succeeded although the session purge failed")
+	}
+	if _, err := e.st.DB.Exec(`DROP TRIGGER block_purge`); err != nil {
+		t.Fatal(err)
+	}
+	e.mustStatus(http.StatusOK, "GET", "/api/ui/me", nil)
+	h, _, _ := e.st.AdminPasswordHash(t.Context())
+	if bcrypt.CompareHashAndPassword([]byte(h), []byte("another-password-9")) != nil {
+		t.Fatal("password changed without the purge")
+	}
+}
+
+func TestNullBodiesRejected(t *testing.T) {
+	e := newTestEnv(t)
+	e.mustStatus(http.StatusBadRequest, "POST", "/api/ui/login", "null")
+	e.login()
+	for _, c := range []struct{ method, path string }{
+		{"POST", "/api/ui/join-tokens"}, {"PUT", "/api/ui/settings"}, {"PUT", "/api/ui/settings/github-token"},
+		{"PATCH", "/api/ui/machines/m_x"}, {"POST", "/api/agent/v1/enroll"},
+	} {
+		for _, body := range []string{"null", "[]", `"x"`, "1"} {
+			if resp, out := e.do(c.method, c.path, body); resp.StatusCode != http.StatusBadRequest {
+				t.Errorf("%s %s %s: %d %s", c.method, c.path, body, resp.StatusCode, out)
+			}
+		}
+	}
+	er := e.mustEnroll()
+	if code, _ := e.heartbeat(er.AgentToken, "null"); code != http.StatusBadRequest {
+		t.Fatalf("null heartbeat: %d", code)
+	}
+}
+
+func TestWriteJSONEncodingFailure(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeJSON(rec, http.StatusOK, map[string]float64{"x": math.Inf(1)})
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), `"internal"`) {
+		t.Fatalf("got %d %q", rec.Code, rec.Body.String())
 	}
 }
 

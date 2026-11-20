@@ -9,7 +9,9 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -58,6 +60,8 @@ type initOptions struct {
 	Listen       string
 	PublicURL    string
 	InsecureHTTP bool
+	TLSCert      string
+	TLSKey       string
 	DataDir      string
 	Force        bool
 }
@@ -89,6 +93,22 @@ func (c *cli) initServer(o initOptions) (Config, string, error) {
 	if err := validListen(cfg.Listen); err != nil {
 		return cfg, "", err
 	}
+	if (o.TLSCert == "") != (o.TLSKey == "") {
+		return cfg, "", errors.New("--tls-cert and --tls-key go together")
+	}
+	for _, f := range []string{o.TLSCert, o.TLSKey} {
+		if f == "" {
+			continue
+		}
+		abs, err := filepath.Abs(f)
+		if err != nil {
+			return cfg, "", err
+		}
+		if _, err := os.Stat(abs); err != nil {
+			return cfg, "", fmt.Errorf("TLS file: %w", err)
+		}
+	}
+	cfg.TLSCert, cfg.TLSKey = absOrEmpty(o.TLSCert), absOrEmpty(o.TLSKey)
 	pub := o.PublicURL
 	if pub == "" {
 		host, _, _ := net.SplitHostPort(cfg.Listen)
@@ -96,22 +116,31 @@ func (c *cli) initServer(o initOptions) (Config, string, error) {
 			return cfg, "", errors.New("--public-url is required when listening on all interfaces")
 		}
 		pub = "http://" + cfg.Listen
+		if cfg.TLSCert != "" {
+			pub = "https://" + cfg.Listen
+		}
 	}
 	if cfg.PublicURL, err = normalizePublicURL(pub); err != nil {
 		return cfg, "", err
 	}
+	if cfg.TLSCert != "" && strings.HasPrefix(cfg.PublicURL, "http://") {
+		return cfg, "", fmt.Errorf("with --tls-cert the public URL must be https, not %s", cfg.PublicURL)
+	}
 	if o.InsecureHTTP {
 		cfg.PlainHTTPOK = true
 	}
-	if cfg.plainHTTPRefused() {
-		return cfg, "", fmt.Errorf("refusing: %s is plain HTTP to a non-loopback address. "+
+	if cfg.transportRefused() {
+		return cfg, "", fmt.Errorf("refusing: %s. "+
 			"Plain HTTP is only safe over an encrypted overlay (Tailscale, WireGuard); if that is the case, say so with --insecure-http. "+
-			"Otherwise use an https --public-url and run the server with --tls-cert/--tls-key", cfg.PublicURL)
+			"Otherwise give --tls-cert/--tls-key and an https --public-url", cfg.transportProblem())
 	}
 	if _, err := os.Stat(configPath(dir)); err == nil && !o.Force {
 		return cfg, "", fmt.Errorf("%s already exists; pass --force to overwrite it (this also resets the admin password)", configPath(dir))
 	}
-	if err := saveConfig(cfg); err != nil {
+	if err := ensurePrivateDir(dir); err != nil {
+		return cfg, "", err
+	}
+	if err := securePaths(dir); err != nil {
 		return cfg, "", err
 	}
 	st, err := openStore(dir)
@@ -126,22 +155,34 @@ func (c *cli) initServer(o initOptions) (Config, string, error) {
 	if err := setAdminPassword(context.Background(), st, pw); err != nil {
 		return cfg, "", err
 	}
+	// server.json last: a failed init leaves nothing that needs --force.
+	if err := saveConfig(cfg); err != nil {
+		return cfg, "", err
+	}
 	return cfg, pw, nil
 }
 
-// setAdminPassword stores the bcrypt hash and logs every session out.
+// setAdminPassword stores the bcrypt hash and logs every session out, in one
+// transaction (store.SetAdminPasswordHash).
 func setAdminPassword(ctx context.Context, st interface {
 	SetAdminPasswordHash(context.Context, string) error
-	DeleteAllSessions(context.Context) error
 }, pw string) error {
 	h, err := hashPassword(pw)
 	if err != nil {
 		return err
 	}
-	if err := st.SetAdminPasswordHash(ctx, h); err != nil {
-		return err
+	return st.SetAdminPasswordHash(ctx, h)
+}
+
+func absOrEmpty(p string) string {
+	if p == "" {
+		return ""
 	}
-	return st.DeleteAllSessions(ctx)
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return p
+	}
+	return abs
 }
 
 func (c *cli) init(args []string) error {
@@ -150,7 +191,9 @@ func (c *cli) init(args []string) error {
 	fs.BoolVar(&o.Tailscale, "tailscale", false, "bind only this machine's Tailscale IPv4 address, port 7878")
 	fs.StringVar(&o.Listen, "listen", "", "listen address host:port (default "+defaultListen+")")
 	fs.StringVar(&o.PublicURL, "public-url", "", "URL browsers and agents use (default http://<listen>)")
-	fs.BoolVar(&o.InsecureHTTP, "insecure-http", false, "allow a plain-HTTP public URL on a non-loopback address (encrypted overlay only)")
+	fs.BoolVar(&o.InsecureHTTP, "insecure-http", false, "allow plain HTTP across the network (encrypted overlay only)")
+	fs.StringVar(&o.TLSCert, "tls-cert", "", "TLS certificate file (PEM), stored in server.json")
+	fs.StringVar(&o.TLSKey, "tls-key", "", "TLS key file (PEM), stored in server.json")
 	fs.StringVar(&o.DataDir, "data-dir", "", "data directory (default ~/.agentsmith/server, /var/lib/agentsmith as root)")
 	fs.BoolVar(&o.Force, "force", false, "overwrite an existing server.json and reset the admin password")
 	if err := fs.Parse(args); err != nil {
@@ -163,8 +206,8 @@ func (c *cli) init(args []string) error {
 	if err != nil {
 		return err
 	}
-	if cfg.plainHTTPPublic() {
-		fmt.Fprintf(c.stderr, "warning: %s is plain HTTP; use it only over an encrypted overlay such as Tailscale or WireGuard\n", cfg.PublicURL)
+	if p := cfg.transportProblem(); p != "" {
+		fmt.Fprintf(c.stderr, "warning: %s; use plain HTTP only over an encrypted overlay such as Tailscale or WireGuard\n", p)
 	}
 	fmt.Fprintf(c.stdout, "Agent Smith server initialised in %s\n\n", cfg.DataDir)
 	fmt.Fprintf(c.stdout, "  URL:       %s\n", cfg.PublicURL)

@@ -83,11 +83,36 @@ func validListen(addr string) error {
 // installer: scheme, host and optional port only.
 var publicURLRE = regexp.MustCompile(`^https?://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?$`)
 
-// normalizePublicURL trims a trailing slash and validates the result.
+var dottedQuadRE = regexp.MustCompile(`^[0-9.]+$`)
+
+// normalizePublicURL trims a trailing slash and validates the result: the
+// shape above, a port in 1–65535, a bracketed host that parses as IPv6 and a
+// numeric host that parses as IPv4.
 func normalizePublicURL(raw string) (string, error) {
 	u := strings.TrimRight(strings.TrimSpace(raw), "/")
+	bad := fmt.Errorf("public URL %q must look like http(s)://host[:port] with no path", raw)
 	if !publicURLRE.MatchString(u) {
-		return "", fmt.Errorf("public URL %q must look like http(s)://host[:port] with no path", raw)
+		return "", bad
+	}
+	pu, err := url.Parse(u)
+	if err != nil {
+		return "", bad
+	}
+	if p := pu.Port(); p != "" {
+		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
+			return "", fmt.Errorf("public URL %q has an invalid port", raw)
+		}
+	}
+	host := pu.Hostname()
+	switch {
+	case strings.HasPrefix(pu.Host, "["):
+		if ip := net.ParseIP(host); ip == nil || ip.To4() != nil {
+			return "", fmt.Errorf("public URL %q has an invalid IPv6 address", raw)
+		}
+	case dottedQuadRE.MatchString(host):
+		if ip := net.ParseIP(host); ip == nil || ip.To4() == nil {
+			return "", fmt.Errorf("public URL %q has an invalid IPv4 address", raw)
+		}
 	}
 	return u, nil
 }
@@ -99,10 +124,31 @@ func (c Config) plainHTTPPublic() bool {
 	return err == nil && u.Scheme == "http" && !isLoopbackHost(u.Hostname())
 }
 
-// plainHTTPRefused reports whether join tokens must be refused: agents would
-// talk plain HTTP across the network and the admin never allowed that.
-func (c Config) plainHTTPRefused() bool {
-	return c.plainHTTPPublic() && !c.PlainHTTPOK
+// transportProblem describes where plain HTTP would cross the network with
+// this effective configuration (listener, TLS and advertised URL), or "".
+func (c Config) transportProblem() string {
+	if c.TLSCert == "" && !isLoopbackListen(c.Listen) {
+		return "the server would listen on " + c.Listen + " without TLS"
+	}
+	if c.plainHTTPPublic() {
+		return "public_url " + c.PublicURL + " is plain HTTP to a non-loopback host"
+	}
+	return ""
+}
+
+// transportRefused reports whether plain HTTP would cross the network and the
+// admin has not allowed it. `server run` refuses to start and join tokens are
+// refused (UI and CLI) when it is true.
+func (c Config) transportRefused() bool {
+	return c.transportProblem() != "" && !c.PlainHTTPOK
+}
+
+// httpsPublicURL turns an http public_url into https, for a TLS listener.
+func httpsPublicURL(u string) string {
+	if rest, ok := strings.CutPrefix(u, "http://"); ok {
+		return "https://" + rest
+	}
+	return u
 }
 
 func configPath(dataDir string) string { return filepath.Join(dataDir, configFileName) }
@@ -163,6 +209,45 @@ func ensurePrivateDir(dir string) error {
 		return err
 	}
 	return os.Chmod(dir, 0o700)
+}
+
+// securePaths tightens an existing data dir to 0700 and server.json and the
+// database files to 0600. It refuses a dir owned by another user unless
+// running as root, and refuses a symlinked dir.
+func securePaths(dir string) error {
+	fi, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("no %s in %s: run `agentsmith server init` first (or pass --data-dir)", configFileName, dir)
+	}
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return fmt.Errorf("%s must be a directory, not a symlink", dir)
+	}
+	if uid, ok := ownerUID(fi); ok && uid != os.Geteuid() && os.Geteuid() != 0 {
+		return fmt.Errorf("%s is owned by another user; run as that user", dir)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return err
+	}
+	for _, name := range []string{configFileName, dbFileName, dbFileName + "-wal", dbFileName + "-shm"} {
+		p := filepath.Join(dir, name)
+		fi, err := os.Lstat(p)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !fi.Mode().IsRegular() {
+			return fmt.Errorf("%s must be a regular file", p)
+		}
+		if err := os.Chmod(p, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // openStore opens <dataDir>/agentsmith.db.

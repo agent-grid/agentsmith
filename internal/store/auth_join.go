@@ -60,14 +60,17 @@ type NewMachine struct {
 }
 
 // EnrollMachine consumes one use of the join token and creates the machine,
-// in one transaction. It returns ErrJoinToken when the token is unknown,
-// expired or has no uses left at the moment of the write.
-func (s *Store) EnrollMachine(ctx context.Context, joinHash string, now time.Time, m NewMachine) error {
-	tx, err := s.DB.BeginTx(ctx, nil)
+// in one transaction. Expiry is checked against clock() read after the write
+// lock is held, so time spent waiting (or minting) cannot stretch a token's
+// life. It returns ErrJoinToken when the token is unknown, expired or has no
+// uses left at the moment of the write.
+func (s *Store) EnrollMachine(ctx context.Context, joinHash string, clock func() time.Time, m NewMachine) error {
+	tx, err := s.DB.BeginTx(ctx, nil) // _txlock=immediate: the write lock is held from here
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	now := clock()
 	res, err := tx.ExecContext(ctx,
 		`UPDATE join_tokens SET uses_left = uses_left - 1 WHERE hash = ? AND expires_at > ? AND uses_left > 0`,
 		joinHash, Unix(now))

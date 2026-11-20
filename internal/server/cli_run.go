@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -33,6 +34,7 @@ func (c *cli) run(args []string) error {
 	tlsCert := fs.String("tls-cert", "", "TLS certificate file (PEM)")
 	tlsKey := fs.String("tls-key", "", "TLS key file (PEM)")
 	demo := fs.Bool("demo", false, "in-memory database with fake data, loopback only, password \"demo\"")
+	insecure := fs.Bool("insecure-http", false, "allow plain HTTP across the network for this run (encrypted overlay only)")
 	debug := fs.Bool("debug", false, "log every request")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -62,31 +64,48 @@ func (c *cli) run(args []string) error {
 			return errors.New("--demo only listens on a loopback address")
 		}
 		cfg.PublicURL = "http://" + cfg.Listen
-		if st, err = store.Open(store.Memory); err != nil {
-			return err
-		}
 	} else {
 		dir, err := resolveDataDir(*dataDir)
 		if err != nil {
 			return err
 		}
+		if err := securePaths(dir); err != nil {
+			return err
+		}
 		if cfg, err = loadConfig(dir); err != nil {
 			return err
 		}
-		if *listen != "" {
-			cfg.Listen = *listen
+		// plain_http_ok was given for the stored address only.
+		if *listen != "" && *listen != cfg.Listen {
+			cfg.Listen, cfg.PlainHTTPOK = *listen, false
 		}
 		if err := validListen(cfg.Listen); err != nil {
 			return err
 		}
-		if st, err = openStore(dir); err != nil {
-			return err
-		}
 	}
-	defer st.Close()
 	if *tlsCert != "" {
 		cfg.TLSCert, cfg.TLSKey = *tlsCert, *tlsKey
 	}
+	if *insecure {
+		cfg.PlainHTTPOK = true
+	}
+	if cfg.TLSCert != "" && strings.HasPrefix(cfg.PublicURL, "http://") {
+		cfg.PublicURL = httpsPublicURL(cfg.PublicURL)
+		fmt.Fprintf(c.stderr, "note: TLS is on, so the public URL is %s\n", cfg.PublicURL)
+	}
+	if cfg.transportRefused() {
+		return fmt.Errorf("refusing to start: %s and plain HTTP was not allowed. "+
+			"Use it only over an encrypted overlay and say so (`server init --tailscale` or --insecure-http, or `server run --insecure-http`), "+
+			"or serve HTTPS with --tls-cert/--tls-key", cfg.transportProblem())
+	}
+	if cfg.Demo {
+		if st, err = store.Open(store.Memory); err != nil {
+			return err
+		}
+	} else if st, err = openStore(cfg.DataDir); err != nil {
+		return err
+	}
+	defer st.Close()
 
 	log := newLogger(c.stderr, *debug)
 	srv, err := New(cfg, st, log)
@@ -105,14 +124,8 @@ func (c *cli) run(args []string) error {
 		}
 	}
 	tls := cfg.TLSCert != ""
-	if !tls && !isLoopbackListen(cfg.Listen) {
-		if cfg.PlainHTTPOK {
-			log.Warn("serving plain HTTP on a non-loopback address; use it only over an encrypted overlay such as Tailscale or WireGuard", "listen", cfg.Listen)
-		} else {
-			log.Warn("serving plain HTTP on a non-loopback address without plain_http_ok; join tokens are disabled until you re-run `server init` with --tailscale or --insecure-http, or serve TLS", "listen", cfg.Listen)
-		}
-	} else if cfg.plainHTTPRefused() {
-		log.Warn("public_url is plain HTTP on a non-loopback address without plain_http_ok; join tokens are disabled", "public_url", cfg.PublicURL)
+	if p := cfg.transportProblem(); p != "" {
+		log.Warn("plain HTTP crosses the network: "+p+"; use it only over an encrypted overlay such as Tailscale or WireGuard", "listen", cfg.Listen)
 	}
 
 	// Bind exactly the stored address; on failure exit non-zero so the

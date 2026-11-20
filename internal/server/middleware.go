@@ -1,11 +1,12 @@
 package server
 
 import (
+	"bytes"
+	"encoding/json"
 	"mime"
 	"net"
 	"net/http"
 	"net/url"
-	"runtime/debug"
 	"strings"
 	"time"
 )
@@ -52,7 +53,8 @@ func (s *Server) wrap(h http.Handler) http.Handler {
 				if v == http.ErrAbortHandler {
 					panic(v)
 				}
-				s.Log.Error("panic serving request", "method", r.Method, "path", r.URL.Path, "panic", v, "stack", string(debug.Stack()))
+				// The panic value may hold request data: log a fixed line only.
+				s.Log.Error("panic serving request", "method", r.Method, "path", r.URL.Path)
 				if rec.status == 0 {
 					writeError(rec, http.StatusInternalServerError, "internal", "internal error")
 				}
@@ -70,6 +72,24 @@ func (s *Server) wrap(h http.Handler) http.Handler {
 		}()
 		h.ServeHTTP(rec, r)
 	})
+}
+
+// readObject is readJSON for struct requests: the body must be a JSON object,
+// so `null` (which would decode into a zero value) is a 400.
+func readObject(w http.ResponseWriter, r *http.Request, dst any, limit int64) bool {
+	var raw json.RawMessage
+	if !readJSON(w, r, &raw, limit) {
+		return false
+	}
+	if t := bytes.TrimLeft(raw, " \t\r\n"); len(t) == 0 || t[0] != '{' {
+		badRequest(w, "request body must be a JSON object")
+		return false
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		badRequest(w, "invalid JSON body")
+		return false
+	}
+	return true
 }
 
 // clientIP is the host part of r.RemoteAddr. Forwarded headers are ignored

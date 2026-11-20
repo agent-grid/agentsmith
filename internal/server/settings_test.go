@@ -1,10 +1,13 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,7 +53,7 @@ func TestSettingsValidation(t *testing.T) {
 	}
 
 	s := validSettings()
-	s.WatchedRepos = []string{"acme/web", " acme/api ", "acme/web"}
+	s.WatchedRepos = []string{"acme/web", " Acme/API ", "ACME/Web", "acme/api"}
 	s.BackfillHours = 168
 	s.PricePerMinuteUSD = map[string]float64{"macos": 0.08}
 	s.MergesPerDayTarget = 25
@@ -134,12 +137,16 @@ func TestJoinTokens(t *testing.T) {
 	if d := jt.ExpiresAt.Sub(e.now()); d < 59*time.Minute || d > 61*time.Minute {
 		t.Fatalf("default ttl: %v", d)
 	}
-	want := "curl -fsSL http://127.0.0.1:7878/install.sh | AGENTSMITH_JOIN_TOKEN=" + jt.Token + " sh -s -- --join http://127.0.0.1:7878 --allow-http"
+	want := "curl -fsSL 'http://127.0.0.1:7878/install.sh' | AGENTSMITH_JOIN_TOKEN=" + jt.Token + " sh -s -- --join 'http://127.0.0.1:7878' --allow-http"
 	if jt.Command != want {
 		t.Fatalf("command:\n%s\nwant\n%s", jt.Command, want)
 	}
 	if got := joinCommand("https://ci.example.com", "asj_TESTTOKEN"); strings.Contains(got, "--allow-http") {
 		t.Fatalf("https command has --allow-http: %s", got)
+	}
+	if got := joinCommand("http://[2001:db8::1]:7878", "asj_TESTTOKEN"); !strings.Contains(got, "curl -fsSL 'http://[2001:db8::1]:7878/install.sh' |") ||
+		!strings.Contains(got, "--join 'http://[2001:db8::1]:7878' --allow-http") {
+		t.Fatalf("IPv6 command not quoted: %s", got)
 	}
 
 	bad := map[string]api.JoinTokenRequest{
@@ -158,11 +165,11 @@ func TestJoinTokens(t *testing.T) {
 		}
 	}
 	e.mustStatus(http.StatusOK, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{TTLMinutes: 10080, Uses: 50,
-		Runner: &api.RunnerSpec{Repo: "acme/web", Labels: []string{"fleet-test", "gpu.big_1"}, Count: 8, NoDefaultLabels: true}})
+		Runner: &api.RunnerSpec{Repo: "ACME/web", Labels: []string{"fleet-test", "gpu.big_1"}, Count: 8, NoDefaultLabels: true}})
 	var specJSON string
 	_ = e.st.DB.QueryRow(`SELECT runner_spec_json FROM join_tokens WHERE uses_left = 50`).Scan(&specJSON)
 	var spec api.RunnerSpec
-	if err := json.Unmarshal([]byte(specJSON), &spec); err != nil || spec.Count != 8 || !spec.NoDefaultLabels || len(spec.Labels) != 2 {
+	if err := json.Unmarshal([]byte(specJSON), &spec); err != nil || spec.Repo != "acme/web" || spec.Count != 8 || !spec.NoDefaultLabels || len(spec.Labels) != 2 {
 		t.Fatalf("stored spec %q: %v", specJSON, err)
 	}
 }
@@ -177,10 +184,61 @@ func TestJoinTokensRefusedOverUnapprovedPlainHTTP(t *testing.T) {
 	}
 	e.srv.Cfg.PlainHTTPOK = true
 	jt := decode[api.JoinTokenResponse](t, e.mustStatus(http.StatusOK, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{}))
-	if !strings.HasSuffix(jt.Command, " --join http://build-1.example.com:7878 --allow-http") {
+	if !strings.HasSuffix(jt.Command, " --join 'http://build-1.example.com:7878' --allow-http") {
 		t.Fatalf("command: %s", jt.Command)
 	}
 	e.srv.Cfg.PlainHTTPOK = false
 	e.srv.Cfg.PublicURL = "https://build-1.example.com"
 	e.mustStatus(http.StatusOK, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{})
+
+	// The policy follows the actual listener too: an https URL in front of a
+	// plain-HTTP non-loopback listener is still plain HTTP on the network.
+	e.srv.Cfg.Listen = "192.0.2.10:7878"
+	e.mustStatus(http.StatusForbidden, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{})
+	e.srv.Cfg.TLSCert, e.srv.Cfg.TLSKey = "/srv/tls/cert.pem", "/srv/tls/key.pem"
+	e.mustStatus(http.StatusOK, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{})
+}
+
+func TestSettingsWritesAreAtomic(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+	s := validSettings()
+	s.PollIntervalS = 120
+	e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", s)
+	// A failing write in the middle leaves every value as it was.
+	if _, err := e.st.DB.Exec(`CREATE TRIGGER block_backfill BEFORE UPDATE ON settings WHEN NEW.key = 'backfill_hours'
+		BEGIN SELECT RAISE(ABORT, 'blocked'); END`); err != nil {
+		t.Fatal(err)
+	}
+	s2 := s
+	s2.WatchedRepos, s2.PollIntervalS, s2.BackfillHours = []string{"acme/api"}, 300, 24
+	if resp, _ := e.do("PUT", "/api/ui/settings", s2); resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("blocked write: %d", resp.StatusCode)
+	}
+	got := decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
+	if got.PollIntervalS != 120 || len(got.WatchedRepos) != 1 || got.WatchedRepos[0] != "acme/web" {
+		t.Fatalf("partial write: %+v", got)
+	}
+	if _, err := e.st.DB.Exec(`DROP TRIGGER block_backfill`); err != nil {
+		t.Fatal(err)
+	}
+	// The watch-list update touches only watched_repos, atomically.
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, err := e.st.UpdateWatchedRepos(context.Background(), func(cur []string) ([]string, error) {
+				return append(cur, fmt.Sprintf("acme/repo-%d", i)), nil
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	got = decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
+	if len(got.WatchedRepos) != 9 || got.PollIntervalS != 120 {
+		t.Fatalf("concurrent watch edits lost an update: %+v", got)
+	}
 }

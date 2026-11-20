@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -96,12 +97,16 @@ func TestEnrollRunnerSpecFailureKeepsUse(t *testing.T) {
 	st := decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
 	st.WatchedRepos = []string{"acme/web"}
 	e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", st)
-	jt := e.joinToken(api.JoinTokenRequest{Runner: &api.RunnerSpec{Repo: "acme/web", Labels: []string{"fleet-test"}}})
+	jt := e.joinToken(api.JoinTokenRequest{Runner: &api.RunnerSpec{Repo: "Acme/Web", Labels: []string{"fleet-test"}}})
 
 	// No GitHub token is configured, so minting fails: 502 and the use is kept.
 	resp, out := e.do("POST", "/api/agent/v1/enroll", api.EnrollRequest{JoinToken: jt.Token, Host: testHost("build-1")}, withoutHeader("Origin"))
-	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(out), "acme/web") {
-		t.Fatalf("enroll with failing mint: %d %s", resp.StatusCode, out)
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("enroll with failing mint: %d", resp.StatusCode)
+	}
+	if eb := decode[api.ErrorResponse](t, out).Error; eb.Code != "bad_gateway" ||
+		eb.Message != "GitHub refused to create a runner registration token; the join token was not used" {
+		t.Fatalf("502 body: %+v", eb)
 	}
 	tok, err := e.st.UsableJoinToken(context.Background(), hashToken(jt.Token), e.now())
 	if err != nil || tok.UsesLeft != 1 {
@@ -153,8 +158,7 @@ func TestHeartbeatAuthAndBounds(t *testing.T) {
 		"long runner label": func(h *api.Heartbeat) {
 			h.Runners = []api.RunnerState{{RootHash: "abc", Labels: []string{strings.Repeat("l", maxString+1)}}}
 		},
-		"missing root hash":  func(h *api.Heartbeat) { h.Runners = []api.RunnerState{{Name: "x"}} },
-		"negative run count": func(h *api.Heartbeat) { h.Samples = []api.Sample{sampleAt(now, intp(-1), intp(0))} },
+		"missing root hash": func(h *api.Heartbeat) { h.Runners = []api.RunnerState{{Name: "x"}} },
 	}
 	for name, mutate := range bad {
 		hb := ok
@@ -393,4 +397,111 @@ func TestJanitor(t *testing.T) {
 	if sessions != 0 {
 		t.Fatalf("expired session kept")
 	}
+}
+
+func TestEnrollExpiryCheckedAtWrite(t *testing.T) {
+	e := newTestEnv(t)
+	ctx := context.Background()
+	now := e.now()
+	hash := hashToken("asj_TESTTOKENexpiry000000")
+	if err := e.st.CreateJoinToken(ctx, store.JoinToken{Hash: hash, CreatedAt: now, ExpiresAt: now.Add(time.Minute), UsesLeft: 1}); err != nil {
+		t.Fatal(err)
+	}
+	// Usable when checked before the write...
+	if _, err := e.st.UsableJoinToken(ctx, hash, now); err != nil {
+		t.Fatal(err)
+	}
+	// ...but the clock read inside the write transaction is past expiry.
+	late := func() time.Time { return now.Add(2 * time.Minute) }
+	err := e.st.EnrollMachine(ctx, hash, late, store.NewMachine{ID: "m_late", DisplayName: "build-1", TokenHash: "x"})
+	if !errors.Is(err, store.ErrJoinToken) {
+		t.Fatalf("enroll after expiry: %v", err)
+	}
+	if tok, err := e.st.UsableJoinToken(ctx, hash, now); err != nil || tok.UsesLeft != 1 {
+		t.Fatalf("use consumed: %+v %v", tok, err)
+	}
+}
+
+func TestHeartbeatIgnoresRunnersWhenNotOK(t *testing.T) {
+	e := newTestEnv(t)
+	er := e.mustEnroll()
+	now := e.now()
+	bogus := []api.RunnerState{{Name: strings.Repeat("n", maxString+1)}, {RootHash: ""}}
+	hb := api.Heartbeat{SentAt: now, Host: testHost("build-1"), RunnersOK: false, Runners: bogus,
+		Samples: []api.Sample{sampleAt(now, intp(1), intp(0))}}
+	if code, out := e.heartbeat(er.AgentToken, hb); code != http.StatusOK {
+		t.Fatalf("runners_ok=false with junk runners: %d %s", code, out)
+	}
+	if s, _ := e.st.LatestSample(context.Background(), er.MachineID); s == nil {
+		t.Fatal("sample dropped")
+	}
+	// The count bound still applies.
+	hb.Runners = make([]api.RunnerState, maxRunners+1)
+	if code, _ := e.heartbeat(er.AgentToken, hb); code != http.StatusBadRequest {
+		t.Fatalf("too many ignored runners: %d", code)
+	}
+}
+
+func TestLivenessNeverMovesBackwards(t *testing.T) {
+	e := newTestEnv(t)
+	er := e.mustEnroll()
+	ctx := context.Background()
+	t1 := e.now().Truncate(time.Second)
+	newer := testHost("build-1")
+	newer.AgentVersion = "0.0.2"
+	if _, err := e.st.ApplyHeartbeat(ctx, er.MachineID, t1, api.Heartbeat{SentAt: t1, Host: newer}); err != nil {
+		t.Fatal(err)
+	}
+	// An earlier receipt that commits later keeps neither its time nor its host facts.
+	older := testHost("build-1")
+	older.AgentVersion = "0.0.1"
+	if _, err := e.st.ApplyHeartbeat(ctx, er.MachineID, t1.Add(-20*time.Second), api.Heartbeat{SentAt: t1, Host: older,
+		Samples: []api.Sample{sampleAt(t1.Add(-20*time.Second), intp(1), intp(0))}}); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := e.st.GetMachine(ctx, er.MachineID)
+	if m.LastSeenAt == nil || !m.LastSeenAt.Equal(t1) || m.Host.AgentVersion != "0.0.2" {
+		t.Fatalf("liveness/host moved backwards: %v %q", m.LastSeenAt, m.Host.AgentVersion)
+	}
+	if s, _ := e.st.LatestSample(ctx, er.MachineID); s == nil {
+		t.Fatal("the late heartbeat's sample was dropped")
+	}
+	// A revoked machine still fails, even for an old receipt.
+	if err := e.st.RevokeMachine(ctx, er.MachineID, t1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.ApplyHeartbeat(ctx, er.MachineID, t1.Add(-time.Minute), api.Heartbeat{SentAt: t1}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("revoked: %v", err)
+	}
+}
+
+func TestHeartbeatNumbersSanitised(t *testing.T) {
+	e := newTestEnv(t)
+	er := e.mustEnroll()
+	now := e.now().Truncate(time.Second)
+	wild := api.Sample{T: now, CPUPct: 1e308, Load1: -5, Load5: 1e300, Load15: 2, MemUsed: 1 << 63, SwapUsed: 1, DiskTotal: 1 << 62, DiskUsed: 1,
+		RunnersOnline: intp(2), RunnersBusy: intp(9)}
+	neg := api.Sample{T: now.Add(-10 * time.Second), CPUPct: -3, RunnersOnline: intp(1 << 30), RunnersBusy: intp(1)}
+	h := testHost("build-1")
+	h.MemTotal = 1 << 63
+	if code, out := e.heartbeat(er.AgentToken, api.Heartbeat{SentAt: now, Host: h, Samples: []api.Sample{neg, wild}}); code != http.StatusOK {
+		t.Fatalf("%d %s", code, out)
+	}
+	s, _ := e.st.LatestSample(context.Background(), er.MachineID)
+	if s.CPUPct != 100 || s.Load1 != 0 || s.Load5 != maxLoad || s.MemUsed != maxBytes || s.DiskTotal != maxBytes || *s.RunnersBusy != 2 {
+		t.Fatalf("not clamped: %+v busy=%d", s, *s.RunnersBusy)
+	}
+	// The fleet responses stay valid JSON inside the contract.
+	e.login()
+	list := decode[api.List[api.Machine]](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines", nil))
+	m := list.Items[0]
+	if m.UtilizationPct == nil || *m.UtilizationPct < 0 || *m.UtilizationPct > 100 {
+		t.Fatalf("utilization %v", m.UtilizationPct)
+	}
+	for _, v := range m.CPUSpark {
+		if v < 0 || v > 100 {
+			t.Fatalf("spark %v", m.CPUSpark)
+		}
+	}
+	e.mustStatus(http.StatusOK, "GET", "/api/ui/machines/"+er.MachineID+"?window=1h", nil)
 }
