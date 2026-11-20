@@ -1,0 +1,69 @@
+/* Agent Smith design tokens (Redacted). Light is the default; dark follows the OS unless data-theme is set.
+   The accent is UI-only (links and focus). Job statuses have their own colours and are always paired with a shape.
+   Every text/background pair below meets WCAG AA (>= 4.5:1) on --as-bg and --as-surface in its theme. */
+
+:root, [data-theme="light"] {
+  color-scheme: light;
+  /* neutrals */
+  --as-bg:        #F6F7F8;  /* Document   */
+  --as-surface:   #FFFFFF;
+  --as-sunken:    #ECEEF1;  /* Folder     */
+  --as-border:    #D5D9DF;
+  --as-border-strong: #B4BAC3;
+  --as-text:      #0B0C0E;  /* Redaction  18.2:1 on bg */
+  --as-muted:     #555A63;  /* Carbon      6.5:1 on bg */
+  --as-mark:      #0B0C0E;
+  /* accent: links and focus only, never the mark, never a status */
+  --as-accent:    #2B45F0;  /* Clearance Blue 6.1:1 on bg */
+  --as-focus:     0 0 0 2px var(--as-bg), 0 0 0 4px var(--as-accent);
+  /* job statuses (contrast on bg) */
+  --as-pass:      #0B7A55;  /* 5.0:1  check in circle   */
+  --as-fail:      #C0263F;  /* 5.5:1  cross in square    */
+  --as-running:   #6B3FD0;  /* 6.0:1  half-filled ring   */
+  --as-queued:    #3F6587;  /* 5.7:1  hollow circle      */
+  --as-offline:   #6A6F78;  /* 4.7:1  dash in square     */
+  --as-warn:      #866A00;  /* 4.8:1  triangle with bang */
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --as-bg:        #121418;  /* Night File */
+  --as-surface:   #1A1D23;
+  --as-sunken:    #0D0F12;
+  --as-border:    #2A2F38;
+  --as-border-strong: #3B414C;
+  --as-text:      #ECEEF1;  /* 15.9:1 */
+  --as-muted:     #9AA0AA;  /*  7.0:1 */
+  --as-mark:      #F6F7F8;
+  --as-accent:    #8C9BFF;  /*  7.2:1 */
+  --as-pass:      #3CCB95;  /*  8.9:1 */
+  --as-fail:      #FF6E6E;  /*  6.8:1 */
+  --as-running:   #C79BFF;  /*  8.4:1 */
+  --as-queued:    #8FB0D0;  /*  8.2:1 */
+  --as-offline:   #7F858F;  /*  5.0:1 */
+  --as-warn:      #DDBE45;  /* 10.1:1 */
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --as-bg: #121418; --as-surface: #1A1D23; --as-sunken: #0D0F12;
+    --as-border: #2A2F38; --as-border-strong: #3B414C;
+    --as-text: #ECEEF1; --as-muted: #9AA0AA; --as-mark: #F6F7F8; --as-accent: #8C9BFF;
+    --as-pass: #3CCB95; --as-fail: #FF6E6E; --as-running: #C79BFF;
+    --as-queued: #8FB0D0; --as-offline: #7F858F; --as-warn: #DDBE45;
+  }
+}
+
+:root {
+  /* type: all OFL */
+  --as-font-display: "Bricolage Grotesque", "IBM Plex Sans Condensed", system-ui, sans-serif; /* headings only */
+  --as-font-ui:      "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --as-font-mono:    "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;   /* data only: hostnames, numbers, logs */
+  --as-text-xs: 11px; --as-text-sm: 12px; --as-text-md: 13px; --as-text-lg: 15px; --as-text-xl: 20px; --as-text-2xl: 28px;
+  --as-leading: 1.4;
+  /* shape and space */
+  --as-radius-sm: 3px; --as-radius: 6px; --as-radius-lg: 10px;
+  --as-space-1: 4px; --as-space-2: 8px; --as-space-3: 12px; --as-space-4: 16px; --as-space-6: 24px;
+  --as-row: 28px; /* dense table row */
+}
