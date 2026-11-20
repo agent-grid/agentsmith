@@ -56,7 +56,13 @@ func Open(path string) (*Store, error) {
 		if err := os.Chmod(path, 0o600); err != nil {
 			return nil, err
 		}
-		dsn = "file:" + filepath.ToSlash(path)
+		// Escape the path so '?', '#' or '%' in a directory name cannot change
+		// which file SQLite opens.
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return nil, err
+		}
+		dsn = (&url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}).String()
 	}
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout(5000)")

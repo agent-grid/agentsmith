@@ -143,6 +143,8 @@ The Go types in `internal/api/types.go` are the contract. Every endpoint below r
 | Method | Path | Auth | Request → Response |
 |---|---|---|---|
 | POST | `/api/agent/v1/enroll` | join token in body | `EnrollRequest` → `EnrollResponse` |
+
+Enroll answers 502 `bad_gateway` with a fixed message when a runner spec is attached and GitHub refuses to mint the registration token; the join token is not consumed, so the agent can retry.
 | POST | `/api/agent/v1/heartbeat` | `Authorization: Bearer asa_…` | `Heartbeat` → `HeartbeatResponse` |
 
 `Heartbeat.runners` is a full snapshot when `runners_ok` is true; the server replaces that machine's runner set. When false (discovery failed) the server keeps what it had.
@@ -169,7 +171,7 @@ The Go types in `internal/api/types.go` are the contract. Every endpoint below r
 
 ### 5.3 Unauthenticated
 
-`GET /healthz` → `ok`. `GET /install.sh` → the installer with `AGENTSMITH_BASE_URL` preset to `<public_url>/dl`. `GET /dl/{name}` → a file from `<data-dir>/dist/` whose name matches `agentsmith-(darwin|linux)-(amd64|arm64)` or `checksums.txt`. Everything else that is not `/api/` serves the embedded UI (the login page needs no session; it holds no data).
+`GET /healthz` → `ok`. `GET /install.sh` → the installer with `AGENTSMITH_BASE_URL` preset to `<public_url>/dl`. `GET /dl/{name}` → a file from `<data-dir>/dist/` whose name matches `agentsmith-(darwin|linux)-(amd64|arm64)`, `checksums.txt` or `install.sh` (the raw installer, so `checksums.txt` and the files it lists can be verified from one place). Files must be regular files inside `dist/`; symlinks are refused. Everything else that is not `/api/` serves the embedded UI (the login page needs no session; it holds no data).
 
 ## 6. Metric definitions
 
