@@ -1,0 +1,81 @@
+package store
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestOpenMemoryAndDefaults(t *testing.T) {
+	s, err := Open(Memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+
+	got, err := s.Settings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PollIntervalS != 60 || got.BackfillHours != 72 || got.GitHubTokenSet || len(got.WatchedRepos) != 0 {
+		t.Fatalf("unexpected defaults: %+v", got)
+	}
+	if got.PricePerMinuteUSD["linux"] <= 0 {
+		t.Fatalf("missing default prices: %+v", got.PricePerMinuteUSD)
+	}
+
+	got.WatchedRepos = []string{"acme/web"}
+	got.PollIntervalS = 120
+	if err := s.SaveSettings(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutSecret(ctx, SecretGitHubToken, "test-token"); err != nil {
+		t.Fatal(err)
+	}
+	again, err := s.Settings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.PollIntervalS != 120 || len(again.WatchedRepos) != 1 || !again.GitHubTokenSet {
+		t.Fatalf("settings did not round-trip: %+v", again)
+	}
+}
+
+func TestOpenFilePermissionsAndReopen(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data dir")
+	path := filepath.Join(dir, "agentsmith.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutState(context.Background(), "k", map[string]int{"a": 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("db mode = %v, want 0600", fi.Mode().Perm())
+	}
+	di, _ := os.Stat(dir)
+	if di.Mode().Perm() != 0o700 {
+		t.Fatalf("dir mode = %v, want 0700", di.Mode().Perm())
+	}
+
+	s2, err := Open(path) // migrations must be idempotent
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	var v map[string]int
+	found, err := s2.GetState(context.Background(), "k", &v)
+	if err != nil || !found || v["a"] != 1 {
+		t.Fatalf("state did not persist: found=%v v=%v err=%v", found, v, err)
+	}
+}
