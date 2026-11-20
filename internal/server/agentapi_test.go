@@ -505,3 +505,35 @@ func TestHeartbeatNumbersSanitised(t *testing.T) {
 	}
 	e.mustStatus(http.StatusOK, "GET", "/api/ui/machines/"+er.MachineID+"?window=1h", nil)
 }
+
+func TestPanicAndMintLogsCarryNoPayload(t *testing.T) {
+	e := newTestEnv(t)
+	logs := e.captureLogs()
+	const sentinel = "SENTINEL-panic-payload-7f3a"
+	e.srv.mux.HandleFunc("GET /test-panic", func(http.ResponseWriter, *http.Request) { panic(sentinel) })
+	resp, out := e.do("GET", "/test-panic", nil)
+	if resp.StatusCode != http.StatusInternalServerError || decode[api.ErrorResponse](t, out).Error.Code != "internal" {
+		t.Fatalf("panic response: %d %s", resp.StatusCode, out)
+	}
+	if l := logs.String(); !strings.Contains(l, "panic serving request") || !strings.Contains(l, "/test-panic") || strings.Contains(l, sentinel) {
+		t.Fatalf("panic log:\n%s", l)
+	}
+
+	// Whatever the mint seam returns stays out of the log and the response.
+	_, _, mintErr := e.srv.mintRegistrationToken(context.Background(), "acme/web")
+	if mintErr == nil {
+		t.Skip("mint succeeds without a GitHub token; nothing to assert")
+	}
+	e.login()
+	st := decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
+	st.WatchedRepos = []string{"acme/web"}
+	e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", st)
+	jt := e.joinToken(api.JoinTokenRequest{Runner: &api.RunnerSpec{Repo: "acme/web"}})
+	resp, out = e.do("POST", "/api/agent/v1/enroll", api.EnrollRequest{JoinToken: jt.Token, Host: testHost("build-1")}, withoutHeader("Origin"))
+	if resp.StatusCode != http.StatusBadGateway || strings.Contains(string(out), mintErr.Error()) {
+		t.Fatalf("mint failure response: %d", resp.StatusCode)
+	}
+	if l := logs.String(); !strings.Contains(l, "category=github_mint") || strings.Contains(l, mintErr.Error()) {
+		t.Fatalf("mint log carries the upstream error:\n%s", l)
+	}
+}

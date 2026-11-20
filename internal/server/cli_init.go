@@ -143,21 +143,27 @@ func (c *cli) initServer(o initOptions) (Config, string, error) {
 	if err := securePaths(dir); err != nil {
 		return cfg, "", err
 	}
+	// server.json first (atomic temp + rename). If it cannot be written, the
+	// old password and sessions are untouched.
+	if err := c.writeConfig(cfg); err != nil {
+		return cfg, "", fmt.Errorf("writing %s: %w (the admin password was not changed)", configPath(dir), err)
+	}
+	// Then the password and the session purge, in one transaction.
+	notChanged := func(err error) error {
+		return fmt.Errorf("%s was written, but setting the admin password failed: %w. "+
+			"Any previous admin password still works; re-run `agentsmith server init --force` or `agentsmith server passwd`", configPath(dir), err)
+	}
 	st, err := openStore(dir)
 	if err != nil {
-		return cfg, "", err
+		return cfg, "", notChanged(err)
 	}
 	defer st.Close()
 	pw, err := generatePassword()
 	if err != nil {
-		return cfg, "", err
+		return cfg, "", notChanged(err)
 	}
 	if err := setAdminPassword(context.Background(), st, pw); err != nil {
-		return cfg, "", err
-	}
-	// server.json last: a failed init leaves nothing that needs --force.
-	if err := saveConfig(cfg); err != nil {
-		return cfg, "", err
+		return cfg, "", notChanged(err)
 	}
 	return cfg, pw, nil
 }

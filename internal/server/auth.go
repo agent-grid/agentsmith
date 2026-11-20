@@ -25,6 +25,7 @@ const (
 	loginMaxFails   = 5
 	loginFailWindow = 5 * time.Minute
 	passwordLen     = 24
+	inflightRetry   = 5 * time.Second // Retry-After while the budget is held by attempts in flight
 )
 
 // bcryptCost is a variable so tests can lower it; production uses 12.
@@ -136,8 +137,9 @@ func (l *loginLimiter) admit(ip string, now time.Time) (ok bool, retry time.Dura
 	defer l.mu.Unlock()
 	st := l.state(ip, now)
 	if len(st.fails)+st.inflight >= loginMaxFails {
-		retry = loginFailWindow
-		if len(st.fails) > 0 {
+		// Attempts in flight finish within seconds; failures age out of the window.
+		retry = inflightRetry
+		if st.inflight == 0 && len(st.fails) > 0 {
 			retry = st.fails[0].Add(loginFailWindow).Sub(now)
 		}
 		return false, max(retry, time.Second)

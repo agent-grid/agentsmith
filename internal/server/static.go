@@ -45,7 +45,14 @@ func (s *Server) openDist(name string) (*os.File, fs.FileInfo, error) {
 	if di, err := os.Lstat(dir); err != nil || !di.IsDir() {
 		return nil, nil, errNotDist
 	}
-	f, err := os.OpenFile(filepath.Join(dir, name), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	path := filepath.Join(dir, name)
+	// Lstat first so FIFOs, devices and symlinks are refused without being
+	// opened (opening a FIFO would block). O_NOFOLLOW|O_NONBLOCK and the
+	// fstat below cover a swap between the two calls.
+	if li, err := os.Lstat(path); err != nil || !li.Mode().IsRegular() {
+		return nil, nil, errNotDist
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, nil, errNotDist
 	}

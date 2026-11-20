@@ -29,6 +29,7 @@ func newTestCLI(stdin string) *testCLI {
 			stdin: strings.NewReader(stdin), stdout: out, stderr: errOut,
 			stdinTTY:    func() bool { return false },
 			tailscaleIP: func() (string, error) { return "", errors.New("no tailscale in tests") },
+			writeConfig: saveConfig,
 		},
 		out: out, errOut: errOut,
 	}
@@ -433,5 +434,76 @@ func TestWatchLowercases(t *testing.T) {
 	}
 	if err := newTestCLI("").main([]string{"watch", "remove", "ACME/Web", "--data-dir", dir}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// seedSession stores one session and returns the admin hash and session hash.
+func seedSession(t *testing.T, dir string) (adminHash, sessHash string) {
+	t.Helper()
+	st, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	sessHash = hashToken("TESTSESSION-sentinel-00000000000000000000")
+	if err := st.CreateSession(context.Background(), sessHash, time.Now(), time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	adminHash, _, _ = st.AdminPasswordHash(context.Background())
+	return adminHash, sessHash
+}
+
+func assertPasswordAndSessionKept(t *testing.T, dir, adminHash, sessHash string) {
+	t.Helper()
+	st, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if h, _, _ := st.AdminPasswordHash(context.Background()); h != adminHash {
+		t.Fatal("admin password changed by a failed init --force")
+	}
+	if ok, _ := st.SessionValid(context.Background(), sessHash, time.Now()); !ok {
+		t.Fatal("sessions purged by a failed init --force")
+	}
+}
+
+func TestInitForceConfigWriteFailureKeepsPassword(t *testing.T) {
+	dir := initForTest(t)
+	adminHash, sessHash := seedSession(t, dir)
+	c := newTestCLI("")
+	c.writeConfig = func(Config) error { return errors.New("injected rename failure") }
+	err := c.main([]string{"init", "--force", "--data-dir", dir, "--listen", "127.0.0.1:9998"})
+	if err == nil || !strings.Contains(err.Error(), "admin password was not changed") {
+		t.Fatalf("config write failure: %v", err)
+	}
+	if strings.Contains(c.out.String(), "Password:") {
+		t.Fatal("printed a password that was never set")
+	}
+	assertPasswordAndSessionKept(t, dir, adminHash, sessHash)
+	if cfg := readConfigFile(t, dir); cfg["listen"] != "127.0.0.1:7878" {
+		t.Fatalf("server.json changed: %v", cfg)
+	}
+}
+
+func TestInitForcePasswordFailureAfterConfig(t *testing.T) {
+	dir := initForTest(t)
+	adminHash, sessHash := seedSession(t, dir)
+	st, _ := openStore(dir)
+	if _, err := st.DB.Exec(`CREATE TRIGGER block_purge BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'blocked'); END`); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	c := newTestCLI("")
+	err := c.main([]string{"init", "--force", "--data-dir", dir, "--listen", "127.0.0.1:9998"})
+	if err == nil || !strings.Contains(err.Error(), "previous admin password still works") {
+		t.Fatalf("password failure after config: %v", err)
+	}
+	if strings.Contains(c.out.String(), "Password:") {
+		t.Fatal("printed a password that was never set")
+	}
+	assertPasswordAndSessionKept(t, dir, adminHash, sessHash)
+	if cfg := readConfigFile(t, dir); cfg["listen"] != "127.0.0.1:9998" {
+		t.Fatalf("server.json not written first: %v", cfg)
 	}
 }

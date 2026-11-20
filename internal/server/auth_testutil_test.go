@@ -194,3 +194,29 @@ func (e *testEnv) runnerCount(machineID string) int {
 	}
 	return n
 }
+
+// syncBuffer is a goroutine-safe log sink.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// captureLogs routes the server log (redacted, as in production) to a buffer.
+// Call it before the first request.
+func (e *testEnv) captureLogs() *syncBuffer {
+	b := &syncBuffer{}
+	e.srv.Log = newLogger(b, true)
+	return b
+}

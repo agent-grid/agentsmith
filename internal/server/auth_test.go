@@ -147,9 +147,10 @@ func TestLoginLimiterCountsInFlight(t *testing.T) {
 			t.Fatalf("attempt %d refused", i)
 		}
 	}
-	// Five attempts are still being checked: a sixth is refused at admission.
-	if ok, retry := l.admit("192.0.2.1", now); ok || retry <= 0 {
-		t.Fatal("in-flight attempts not counted")
+	// Five attempts are still being checked: a sixth is refused at admission,
+	// with a short Retry-After because in-flight attempts finish quickly.
+	if ok, retry := l.admit("192.0.2.1", now); ok || retry <= 0 || retry > inflightRetry {
+		t.Fatalf("in-flight attempts: ok=%v retry=%v", ok, retry)
 	}
 	// Failures recorded out of order are kept oldest first.
 	l.done("192.0.2.1", true, now.Add(3*time.Second))

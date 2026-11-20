@@ -27,6 +27,8 @@ type cli struct {
 	stdinTTY func() bool
 	// tailscaleIP returns this machine's Tailscale IPv4 address.
 	tailscaleIP func() (string, error)
+	// writeConfig persists server.json (saveConfig; replaceable in tests).
+	writeConfig func(Config) error
 }
 
 func osCLI() *cli {
@@ -37,6 +39,7 @@ func osCLI() *cli {
 			return err == nil && fi.Mode()&os.ModeCharDevice != 0
 		},
 		tailscaleIP: tailscaleIPv4,
+		writeConfig: saveConfig,
 	}
 }
 
