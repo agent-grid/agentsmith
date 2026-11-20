@@ -591,8 +591,10 @@ function machineView(data, m, now) {
   const lastSeen = online ? now - Math.floor(between(1, 9)) * S : m.offlineSince;
   const ids = new Set([m.id]);
   const rs = data.runners.filter(r => runnerMachine(r) === m);
-  const rOnline = rs.filter(r => runnerListening(r, lastSeen)).length;
-  const rBusy = rs.filter(r => runnerListening(r, lastSeen) && runnerBusy(data, r, lastSeen)).length;
+  // Runner counts from the last sample: for an offline machine, just before it went dark.
+  const at = online ? lastSeen : lastSeen - 5 * S;
+  const rOnline = rs.filter(r => runnerListening(r, at)).length;
+  const rBusy = rs.filter(r => runnerListening(r, at) && runnerBusy(data, r, at)).length;
   const counts = { total: rs.length, online: online ? rOnline : 0, busy: online ? rBusy : 0, offline: rs.length - (online ? rOnline : 0) };
   // last 24 h, hourly
   const hours = buckets('24h', now, HOUR);
