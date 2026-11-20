@@ -26,9 +26,14 @@ type Config struct {
 	DataDir   string `json:"-"`
 	Listen    string `json:"listen"`     // host:port
 	PublicURL string `json:"public_url"` // what browsers and agents use; no trailing slash
-	TLSCert   string `json:"tls_cert,omitempty"`
-	TLSKey    string `json:"tls_key,omitempty"`
-	Demo      bool   `json:"-"` // in-memory database with seeded fake data, loopback only
+	// PlainHTTPOK records the admin's explicit statement that plain HTTP to
+	// PublicURL is acceptable (set by `server init --tailscale` or
+	// `--insecure-http`). Without it, and without TLS, a non-loopback server
+	// refuses to create join tokens.
+	PlainHTTPOK bool   `json:"plain_http_ok,omitempty"`
+	TLSCert     string `json:"tls_cert,omitempty"`
+	TLSKey      string `json:"tls_key,omitempty"`
+	Demo        bool   `json:"-"` // in-memory database with seeded fake data, loopback only
 }
 
 // Server holds everything a request handler needs.

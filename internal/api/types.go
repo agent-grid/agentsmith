@@ -86,17 +86,19 @@ type RunnerProvision struct {
 
 // Sample is one stats sample (every 10 s).
 type Sample struct {
-	T             time.Time `json:"t"`
-	CPUPct        float64   `json:"cpu_pct"`
-	Load1         float64   `json:"load1"`
-	Load5         float64   `json:"load5"`
-	Load15        float64   `json:"load15"`
-	MemUsed       uint64    `json:"mem_used"`
-	SwapUsed      uint64    `json:"swap_used"`
-	DiskTotal     uint64    `json:"disk_total"`
-	DiskUsed      uint64    `json:"disk_used"`
-	RunnersOnline int       `json:"runners_online"` // listeners alive at this tick
-	RunnersBusy   int       `json:"runners_busy"`   // of those, with a worker
+	T         time.Time `json:"t"`
+	CPUPct    float64   `json:"cpu_pct"`
+	Load1     float64   `json:"load1"`
+	Load5     float64   `json:"load5"`
+	Load15    float64   `json:"load15"`
+	MemUsed   uint64    `json:"mem_used"`
+	SwapUsed  uint64    `json:"swap_used"`
+	DiskTotal uint64    `json:"disk_total"`
+	DiskUsed  uint64    `json:"disk_used"`
+	// Runner counts from the same tick. Both are null when runner discovery
+	// failed at that tick; such samples are left out of utilization.
+	RunnersOnline *int `json:"runners_online"` // runners alive at this tick
+	RunnersBusy   *int `json:"runners_busy"`   // of those, with a worker
 }
 
 // RunnerState is one GitHub Actions runner as seen by the agent.
@@ -115,7 +117,7 @@ type RunnerState struct {
 
 // Heartbeat is POSTed every 10 s with Authorization: Bearer asa_….
 type Heartbeat struct {
-	SentAt    time.Time     `json:"sent_at"`
+	SentAt    time.Time     `json:"sent_at"` // a runner snapshot older than the stored one is ignored
 	Host      Host          `json:"host"`
 	Samples   []Sample      `json:"samples"`    // since the last successful send, oldest first, max 60
 	RunnersOK bool          `json:"runners_ok"` // false: discovery failed, ignore Runners
@@ -309,9 +311,10 @@ type JobRollup struct {
 	Machines []MachineShare `json:"machines"`
 }
 
-// MachineShare is how much of a job ran where. MachineName is a display
-// name, "GitHub-hosted" or "other".
+// MachineShare is how much of a job ran where. MachineID is set for fleet
+// machines; MachineName is the display name, "GitHub-hosted" or "other".
 type MachineShare struct {
+	MachineID   string   `json:"machine_id,omitempty"`
 	MachineName string   `json:"machine_name"`
 	Count       int      `json:"count"`
 	P50S        *float64 `json:"p50_s"`
@@ -322,8 +325,14 @@ type Benchmarks struct {
 	Repo     string         `json:"repo"`
 	Workflow string         `json:"workflow"`
 	Options  []BenchOption  `json:"options"`  // pairs with enough data, for the pickers
-	Machines []string       `json:"machines"` // column order (display names)
+	Machines []MachineRef   `json:"machines"` // column order
 	Rows     []BenchmarkRow `json:"rows"`
+}
+
+type MachineRef struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"display_name"`
+	OS          string `json:"os,omitempty"`
 }
 
 type BenchOption struct {
@@ -334,26 +343,27 @@ type BenchOption struct {
 
 type BenchmarkRow struct {
 	Job     string                   `json:"job"`
-	Cells   map[string]BenchmarkCell `json:"cells"`             // keyed by machine display name
-	Fastest string                   `json:"fastest,omitempty"` // machine display name
+	Cells   map[string]BenchmarkCell `json:"cells"`             // keyed by machine id; machines with n < 3 are absent
+	Fastest string                   `json:"fastest,omitempty"` // machine id with the lowest p50
 }
 
 type BenchmarkCell struct {
-	N          int      `json:"n"`
+	N          int      `json:"n"` // successful jobs with a valid duration
 	P50S       float64  `json:"p50_s"`
 	P90S       float64  `json:"p90_s"`
-	SuccessPct *float64 `json:"success_pct"`
-	Ratio      float64  `json:"ratio"` // p50 ÷ fastest p50; 1 for the fastest
+	SuccessPct *float64 `json:"success_pct"` // over success + failure + timed_out on this machine
+	Ratio      *float64 `json:"ratio"`       // p50 ÷ fastest p50; 1 for the fastest; null if that p50 is 0
 }
 
-// Capacity is an estimate (SPEC.md §6).
+// Capacity is an estimate (SPEC.md §6). Sample-based numbers use at most the
+// last 7 days; Window echoes the effective window.
 type Capacity struct {
 	Window             string         `json:"window"`
 	MergesPerDayTarget float64        `json:"merges_per_day_target"`
 	Fleet              CapacityPool   `json:"fleet"`
-	Pools              []CapacityPool `json:"pools"` // by OS
-	CriticalWorkflow   string         `json:"critical_workflow,omitempty"`
-	CriticalPathP95S   *float64       `json:"critical_path_p95_s"`
+	Pools              []CapacityPool `json:"pools"`                   // by OS
+	WallWorkflow       string         `json:"wall_workflow,omitempty"` // busiest PR-triggered workflow
+	WallP95S           *float64       `json:"wall_p95_s"`              // p95 wall time of one attempt of it
 	QueueByLabels      []LabelQueue   `json:"queue_by_labels"`
 	Hints              []Hint         `json:"hints"`
 }
@@ -362,12 +372,12 @@ type CapacityPool struct {
 	Name                   string   `json:"name"` // "fleet", "darwin", "linux"
 	Machines               int      `json:"machines"`
 	RunnersOnlineAvg       float64  `json:"runners_online_avg"`
-	MergesPerDayObserved   float64  `json:"merges_per_day_observed"`
+	MergesPerDayObserved   float64  `json:"merges_per_day_observed"` // fleet-wide proxy: default-branch push SHAs per day
 	RunnerMinutesPerMerge  *float64 `json:"runner_minutes_per_merge"`
 	RunnerMinutesPerDay    float64  `json:"runner_minutes_per_day_used"`
 	RunnerMinutesAvailable float64  `json:"runner_minutes_per_day_available"`
-	LoadPct                *float64 `json:"load_pct"` // at the target
-	HeadroomMergesPerDay   *float64 `json:"headroom_merges_per_day"`
+	LoadPct                *float64 `json:"load_pct"`                // 0–100+, at the target
+	HeadroomMergesPerDay   *float64 `json:"headroom_merges_per_day"` // merges/day beyond the target before load reaches 70%; negative when already past it
 	UtilizationPct         *float64 `json:"utilization_pct"`
 	PeakHourUtilizationPct *float64 `json:"peak_hour_utilization_pct"`
 }
@@ -388,15 +398,21 @@ type Hint struct {
 type Settings struct {
 	WatchedRepos       []string           `json:"watched_repos"`         // "owner/repo"
 	PollIntervalS      int                `json:"poll_interval_s"`       // 30–3600
-	BackfillHours      int                `json:"backfill_hours"`        // 1–336
+	BackfillHours      int                `json:"backfill_hours"`        // 1–168
 	PricePerMinuteUSD  map[string]float64 `json:"price_per_minute_usd"`  // keys: linux, macos, windows
 	MergesPerDayTarget float64            `json:"merges_per_day_target"` // 0 = use observed
 	GitHubTokenSet     bool               `json:"github_token_set"`      // read-only
+	ProvisionTokenSet  bool               `json:"provision_token_set"`   // read-only; optional second token used only to register runners
 	PublicURL          string             `json:"public_url"`            // read-only
 }
 
+// SetTokenRequest sets a GitHub token. Kind "poll" (default) is the read
+// token the poller uses; "provision" is an optional token used only to mint
+// runner registration tokens (falls back to the poll token when unset).
+// PUT and DELETE /api/ui/settings/github-token take ?kind=poll|provision.
 type SetTokenRequest struct {
 	Token string `json:"token"`
+	Kind  string `json:"kind,omitempty"`
 }
 
 type JoinTokenRequest struct {

@@ -11,7 +11,10 @@ import (
 )
 
 // Secret keys.
-const SecretGitHubToken = "github_token"
+const (
+	SecretGitHubToken          = "github_token"           // poller token (read)
+	SecretGitHubProvisionToken = "github_provision_token" // optional; only for runner registration tokens
+)
 
 // Setting keys. The value of each is JSON.
 const (
@@ -135,6 +138,11 @@ func (s *Store) Settings(ctx context.Context) (api.Settings, error) {
 		return out, err
 	}
 	out.GitHubTokenSet = found
+	_, found, err = s.GetSecret(ctx, SecretGitHubProvisionToken)
+	if err != nil {
+		return out, err
+	}
+	out.ProvisionTokenSet = found
 	return out, nil
 }
 
