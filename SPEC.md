@@ -161,7 +161,7 @@ Enroll answers 502 `bad_gateway` with a fixed message when a runner spec is atta
 | GET | `/api/ui/machines/{id}?window=` | `MachineDetail` |
 | PATCH | `/api/ui/machines/{id}` body `MachinePatch` | `Machine` |
 | POST | `/api/ui/machines/{id}/revoke` | 204 |
-| GET | `/api/ui/jobs?repo=&workflow=&name=&machine=&ran_on=&status=&conclusion=&branch=&limit=&cursor=` | `List[Job]` (newest first by `created_at`, then id) |
+| GET | `/api/ui/jobs?window=&repo=&workflow=&name=&machine=&ran_on=&status=&conclusion=&branch=&limit=&cursor=` | `List[Job]` (newest first by `created_at`, then id; `window` filters on `created_at`, default 30d; `machine` is a machine id; `name` and `branch` are exact) |
 | GET | `/api/ui/repos?window=` | `List[RepoRollup]` (repo → workflows → jobs) |
 | GET | `/api/ui/benchmarks?repo=&workflow=&window=` | `Benchmarks` (empty repo/workflow → the busiest pair) |
 | GET | `/api/ui/capacity?window=` | `Capacity` |
