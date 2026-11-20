@@ -104,7 +104,9 @@ func (c *cli) tokenCreate(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.stderr, "Join token created; it expires %s. Run this on the new machine:\n", out.ExpiresAt.Format(time.RFC3339))
+	// stdout is for scripts: the token alone on line 1, the command on line 2.
+	fmt.Fprintf(c.stderr, "Join token created; it expires %s. Run the command below on the new machine.\n", out.ExpiresAt.Format(time.RFC3339))
+	fmt.Fprintln(c.stdout, out.Token)
 	fmt.Fprintln(c.stdout, out.Command)
 	return nil
 }

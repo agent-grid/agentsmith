@@ -1,0 +1,318 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"golang.org/x/crypto/bcrypt"
+
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+type testCLI struct {
+	*cli
+	out, errOut *bytes.Buffer
+}
+
+func newTestCLI(stdin string) *testCLI {
+	out, errOut := &bytes.Buffer{}, &bytes.Buffer{}
+	return &testCLI{
+		cli: &cli{
+			stdin: strings.NewReader(stdin), stdout: out, stderr: errOut,
+			stdinTTY:    func() bool { return false },
+			tailscaleIP: func() (string, error) { return "", errors.New("no tailscale in tests") },
+		},
+		out: out, errOut: errOut,
+	}
+}
+
+var passwordLineRE = regexp.MustCompile(`(?m)^  Password:  ([A-Za-z0-9]{24})$`)
+
+func readConfigFile(t *testing.T, dir string) map[string]any {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, configFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func storedPasswordMatches(t *testing.T, dir, pw string) bool {
+	t.Helper()
+	st, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	h, found, err := st.AdminPasswordHash(context.Background())
+	if err != nil || !found {
+		t.Fatalf("no stored password: %v", err)
+	}
+	return bcrypt.CompareHashAndPassword([]byte(h), []byte(pw)) == nil
+}
+
+func TestInitDefaultsAndForce(t *testing.T) {
+	t.Setenv("HOME", t.TempDir()) // a service account's home; the data dir comes from the flag
+	dir := filepath.Join(t.TempDir(), "srv")
+	c := newTestCLI("")
+	if err := c.main([]string{"init", "--data-dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	out := c.out.String()
+	m := passwordLineRE.FindStringSubmatch(out)
+	if m == nil || !strings.Contains(out, "  URL:       http://127.0.0.1:7878\n") {
+		t.Fatalf("init output:\n%s", out)
+	}
+	if !storedPasswordMatches(t, dir, m[1]) {
+		t.Fatal("printed password does not match the stored hash")
+	}
+	for path, want := range map[string]os.FileMode{dir: 0o700, filepath.Join(dir, configFileName): 0o600, filepath.Join(dir, dbFileName): 0o600} {
+		fi, err := os.Stat(path)
+		if err != nil || fi.Mode().Perm() != want {
+			t.Fatalf("%s: mode %v, want %v (%v)", filepath.Base(path), fi.Mode().Perm(), want, err)
+		}
+	}
+	cfg := readConfigFile(t, dir)
+	if cfg["listen"] != "127.0.0.1:7878" || cfg["public_url"] != "http://127.0.0.1:7878" || cfg["plain_http_ok"] != nil {
+		t.Fatalf("server.json: %v", cfg)
+	}
+	if c.errOut.Len() != 0 {
+		t.Fatalf("unexpected warning: %s", c.errOut)
+	}
+
+	if err := newTestCLI("").main([]string{"init", "--data-dir", dir}); err == nil || !strings.Contains(err.Error(), "--force") {
+		t.Fatalf("second init: %v", err)
+	}
+	c2 := newTestCLI("")
+	if err := c2.main([]string{"init", "--data-dir", dir, "--force", "--listen", "127.0.0.1:9999"}); err != nil {
+		t.Fatal(err)
+	}
+	m2 := passwordLineRE.FindStringSubmatch(c2.out.String())
+	if m2 == nil || m2[1] == m[1] || !storedPasswordMatches(t, dir, m2[1]) || storedPasswordMatches(t, dir, m[1]) {
+		t.Fatal("--force did not reset the password")
+	}
+}
+
+func TestInitPlainHTTPRules(t *testing.T) {
+	base := t.TempDir()
+	dir := func(name string) string { return filepath.Join(base, name) }
+
+	err := newTestCLI("").main([]string{"init", "--data-dir", dir("a"), "--listen", "192.0.2.10:7878"})
+	if err == nil || !strings.Contains(err.Error(), "--insecure-http") {
+		t.Fatalf("non-loopback http without the flag: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir("a"), configFileName)); err == nil {
+		t.Fatal("refused init still wrote server.json")
+	}
+
+	c := newTestCLI("")
+	if err := c.main([]string{"init", "--data-dir", dir("b"), "--listen", "192.0.2.10:7878", "--insecure-http"}); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := readConfigFile(t, dir("b")); cfg["plain_http_ok"] != true || cfg["public_url"] != "http://192.0.2.10:7878" {
+		t.Fatalf("server.json: %v", cfg)
+	}
+	if !strings.Contains(c.errOut.String(), "warning") {
+		t.Fatal("no plain-HTTP warning")
+	}
+
+	if err := newTestCLI("").main([]string{"init", "--data-dir", dir("c"), "--listen", "0.0.0.0:7878"}); err == nil || !strings.Contains(err.Error(), "--public-url") {
+		t.Fatalf("all interfaces without public url: %v", err)
+	}
+	if err := newTestCLI("").main([]string{"init", "--data-dir", dir("d"), "--listen", "0.0.0.0:7878", "--public-url", "https://ci.example.com/"}); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := readConfigFile(t, dir("d")); cfg["public_url"] != "https://ci.example.com" || cfg["plain_http_ok"] != nil {
+		t.Fatalf("server.json: %v", cfg)
+	}
+	for _, bad := range []string{"ftp://ci.example.com", "https://ci.example.com/x", "https://ci.example.com?a=$(id)", "http://ci example.com"} {
+		if err := newTestCLI("").main([]string{"init", "--data-dir", dir("e"), "--public-url", bad}); err == nil {
+			t.Errorf("public url %q accepted", bad)
+		}
+	}
+}
+
+func TestInitTailscale(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "srv")
+	c := newTestCLI("")
+	c.tailscaleIP = func() (string, error) { return "192.0.2.7", nil }
+	if err := c.main([]string{"init", "--tailscale", "--data-dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := readConfigFile(t, dir)
+	if cfg["listen"] != "192.0.2.7:7878" || cfg["public_url"] != "http://192.0.2.7:7878" || cfg["plain_http_ok"] != true {
+		t.Fatalf("server.json: %v", cfg)
+	}
+	if err := newTestCLI("").main([]string{"init", "--tailscale", "--listen", "127.0.0.1:1", "--data-dir", dir}); err == nil {
+		t.Fatal("--tailscale with --listen accepted")
+	}
+	bad := newTestCLI("")
+	if err := bad.main([]string{"init", "--tailscale", "--data-dir", filepath.Join(t.TempDir(), "x")}); err == nil {
+		t.Fatal("tailscale failure ignored")
+	}
+}
+
+func initForTest(t *testing.T, args ...string) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "srv")
+	if err := newTestCLI("").main(append([]string{"init", "--data-dir", dir}, args...)); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestTokenCreateOutput(t *testing.T) {
+	dir := initForTest(t)
+	c := newTestCLI("")
+	if err := c.main([]string{"token", "create", "--data-dir", dir, "--ttl", "2h", "--uses", "3"}); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimRight(c.out.String(), "\n"), "\n")
+	if len(lines) != 2 || !joinTokenRE.MatchString(lines[0]) {
+		t.Fatalf("stdout:\n%s", c.out)
+	}
+	if !strings.HasPrefix(lines[1], "curl -fsSL http://127.0.0.1:7878/install.sh | AGENTSMITH_JOIN_TOKEN="+lines[0]+" sh -s -- --join ") {
+		t.Fatalf("command: %s", lines[1])
+	}
+	st, _ := openStore(dir)
+	tok, err := st.UsableJoinToken(context.Background(), hashToken(lines[0]), timeNow())
+	st.Close()
+	if err != nil || tok.UsesLeft != 3 {
+		t.Fatalf("stored token: %+v %v", tok, err)
+	}
+
+	if err := newTestCLI("").main([]string{"token", "create", "--data-dir", dir, "--runner-repo", "acme/web"}); err == nil {
+		t.Fatal("runner repo off the watch list accepted")
+	}
+	if err := newTestCLI("").main([]string{"watch", "add", "acme/web", "--data-dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	c = newTestCLI("")
+	if err := c.main([]string{"token", "create", "--data-dir", dir, "--runner-repo", "acme/web", "--runner-labels", "fleet-test, gpu", "--runner-count", "2", "--no-default-labels"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A non-loopback plain-HTTP config without plain_http_ok refuses.
+	b, _ := json.Marshal(Config{Listen: "192.0.2.10:7878", PublicURL: "http://192.0.2.10:7878"})
+	if err := os.WriteFile(filepath.Join(dir, configFileName), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := newTestCLI("").main([]string{"token", "create", "--data-dir", dir}); err == nil || !strings.Contains(err.Error(), "insecure-http") {
+		t.Fatalf("unapproved plain http: %v", err)
+	}
+}
+
+func TestGitHubSetTokenCLI(t *testing.T) {
+	dir := initForTest(t)
+	const tok = "ghp_TESTTOKENcli0000000000000000000000"
+	c := newTestCLI(tok + "\n")
+	if err := c.main([]string{"github", "set-token", "--provision", "--data-dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(c.out.String()+c.errOut.String(), "TESTTOKEN") {
+		t.Fatal("token echoed")
+	}
+	st, _ := openStore(dir)
+	defer st.Close()
+	ctx := context.Background()
+	if v, found, _ := st.GetSecret(ctx, store.SecretGitHubProvisionToken); !found || v != tok {
+		t.Fatal("provision token not stored")
+	}
+	if _, found, _ := st.GetSecret(ctx, store.SecretGitHubToken); found {
+		t.Fatal("poll token set by --provision")
+	}
+	if err := newTestCLI("").main([]string{"github", "set-token", "--data-dir", dir}); err == nil {
+		t.Fatal("empty token accepted")
+	}
+}
+
+func TestWatchCLI(t *testing.T) {
+	dir := initForTest(t)
+	for _, args := range [][]string{{"add", "acme/web"}, {"add", "acme/api"}, {"add", "acme/web"}, {"remove", "acme/api"}} {
+		if err := newTestCLI("").main(append(append([]string{"watch"}, args...), "--data-dir", dir)); err != nil {
+			t.Fatalf("watch %v: %v", args, err)
+		}
+	}
+	c := newTestCLI("")
+	if err := c.main([]string{"watch", "list", "--data-dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	if c.out.String() != "acme/web\n" {
+		t.Fatalf("list: %q", c.out)
+	}
+	if err := newTestCLI("").main([]string{"watch", "add", "not a repo", "--data-dir", dir}); err == nil {
+		t.Fatal("bad repo accepted")
+	}
+	if err := newTestCLI("").main([]string{"watch", "remove", "acme/zzz", "--data-dir", dir}); err == nil {
+		t.Fatal("removing an unwatched repo succeeded")
+	}
+}
+
+func TestPasswdCLI(t *testing.T) {
+	dir := initForTest(t)
+	c := newTestCLI("a-new-password-1\n")
+	if err := c.main([]string{"passwd", "--data-dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(c.out.String(), "a-new-password-1") || !storedPasswordMatches(t, dir, "a-new-password-1") {
+		t.Fatal("stdin password not stored or echoed")
+	}
+	c = newTestCLI("")
+	if err := c.main([]string{"passwd", "--data-dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`New admin password: ([A-Za-z0-9]{24})`).FindStringSubmatch(c.out.String())
+	if m == nil || !storedPasswordMatches(t, dir, m[1]) {
+		t.Fatalf("generated password: %q", c.out)
+	}
+	if err := newTestCLI("short\n").main([]string{"passwd", "--data-dir", dir}); err == nil {
+		t.Fatal("short password accepted")
+	}
+}
+
+func TestDefaultDataDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AGENTSMITH_HOME", home)
+	if d, _ := defaultDataDir(); d != filepath.Join(home, "server") {
+		t.Fatalf("AGENTSMITH_HOME: %s", d)
+	}
+	t.Setenv("AGENTSMITH_HOME", "")
+	t.Setenv("HOME", home)
+	if os.Geteuid() != 0 {
+		if d, _ := defaultDataDir(); d != filepath.Join(home, ".agentsmith", "server") {
+			t.Fatalf("HOME: %s", d)
+		}
+	}
+	if d, _ := resolveDataDir("/srv/agentsmith"); d != "/srv/agentsmith" {
+		t.Fatalf("flag: %s", d)
+	}
+}
+
+func TestRunRefusesBadConfig(t *testing.T) {
+	if err := newTestCLI("").main([]string{"run", "--data-dir", filepath.Join(t.TempDir(), "none")}); err == nil || !strings.Contains(err.Error(), "server init") {
+		t.Fatalf("missing config: %v", err)
+	}
+	if err := newTestCLI("").main([]string{"--demo", "--listen", "192.0.2.1:7878"}); err == nil || !strings.Contains(err.Error(), "loopback") {
+		t.Fatalf("demo on non-loopback: %v", err)
+	}
+	if err := newTestCLI("").main([]string{"run", "--tls-cert", "x"}); err == nil {
+		t.Fatal("cert without key accepted")
+	}
+	// The stored address is bound as is; a bind failure is a clear error.
+	dir := initForTest(t, "--listen", "192.0.2.123:7878", "--insecure-http")
+	err := newTestCLI("").main([]string{"run", "--data-dir", dir})
+	if err == nil || !strings.Contains(err.Error(), "cannot listen on 192.0.2.123:7878") {
+		t.Fatalf("bind failure: %v", err)
+	}
+}

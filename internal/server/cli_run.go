@@ -115,9 +115,12 @@ func (c *cli) run(args []string) error {
 		log.Warn("public_url is plain HTTP on a non-loopback address without plain_http_ok; join tokens are disabled", "public_url", cfg.PublicURL)
 	}
 
+	// Bind exactly the stored address; on failure exit non-zero so the
+	// service manager restarts us (e.g. Tailscale not up yet after boot).
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
-		return err
+		return fmt.Errorf("cannot listen on %s: %w (is another server running, or did this machine's address change? "+
+			"fix the address with `agentsmith server init --force ...` or --listen)", cfg.Listen, err)
 	}
 	hs := &http.Server{
 		Handler:           srv.Handler(),

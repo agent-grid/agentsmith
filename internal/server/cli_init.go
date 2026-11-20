@@ -13,18 +13,28 @@ import (
 	"time"
 )
 
-// tailscaleMacCLI is the CLI inside the macOS app bundle, used when
-// `tailscale` is not on PATH.
-const tailscaleMacCLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+// tailscaleFallbacks are tried, in order, after `tailscale` on PATH:
+// Homebrew on Apple silicon and Intel, then the macOS app bundle's CLI.
+var tailscaleFallbacks = []string{
+	"/opt/homebrew/bin/tailscale",
+	"/usr/local/bin/tailscale",
+	"/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+}
 
-// tailscaleIPv4 asks `tailscale ip -4` for this machine's address.
+// tailscaleIPv4 asks `tailscale ip -4` for this machine's address. Only
+// `server init --tailscale` calls it; `server run` never does.
 func tailscaleIPv4() (string, error) {
 	var bins []string
 	if p, err := exec.LookPath("tailscale"); err == nil {
 		bins = append(bins, p)
 	}
-	if _, err := os.Stat(tailscaleMacCLI); err == nil {
-		bins = append(bins, tailscaleMacCLI)
+	for _, p := range tailscaleFallbacks {
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			bins = append(bins, p)
+		}
+	}
+	if len(bins) == 0 {
+		return "", errors.New("tailscale CLI not found on PATH, in /opt/homebrew/bin, /usr/local/bin or the Tailscale app; install Tailscale or use --listen")
 	}
 	for _, bin := range bins {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -40,7 +50,7 @@ func tailscaleIPv4() (string, error) {
 			}
 		}
 	}
-	return "", errors.New("could not read this machine's Tailscale IPv4 address with `tailscale ip -4`; is Tailscale installed and connected?")
+	return "", errors.New("`tailscale ip -4` returned no IPv4 address; is Tailscale connected?")
 }
 
 type initOptions struct {

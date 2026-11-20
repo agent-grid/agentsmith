@@ -1,0 +1,397 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+func TestEnrollAtomicUnderConcurrency(t *testing.T) {
+	e := newTestEnv(t)
+	jt := e.joinToken(api.JoinTokenRequest{Uses: 1})
+	const n = 16
+	codes := make([]int, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			body, _ := json.Marshal(api.EnrollRequest{JoinToken: jt.Token, Host: testHost(fmt.Sprintf("build-%d", i))})
+			resp, err := http.Post(e.ts.URL+"/api/agent/v1/enroll", "application/json", strings.NewReader(string(body)))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			resp.Body.Close()
+			codes[i] = resp.StatusCode
+		}(i)
+	}
+	wg.Wait()
+	ok := 0
+	for _, c := range codes {
+		switch c {
+		case http.StatusOK:
+			ok++
+		case http.StatusUnauthorized:
+		default:
+			t.Errorf("unexpected status %d", c)
+		}
+	}
+	var machines int
+	_ = e.st.DB.QueryRow(`SELECT COUNT(*) FROM machines`).Scan(&machines)
+	if ok != 1 || machines != 1 {
+		t.Fatalf("successes = %d, machines = %d; want exactly 1", ok, machines)
+	}
+}
+
+func TestEnrollUsesExpiryAndResponse(t *testing.T) {
+	e := newTestEnv(t)
+	jt := e.joinToken(api.JoinTokenRequest{Uses: 2, TTLMinutes: 5})
+	resp, out := e.do("POST", "/api/agent/v1/enroll", api.EnrollRequest{JoinToken: jt.Token, DisplayName: "build-a", Host: testHost("h")}, withoutHeader("Origin"))
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("enroll: %d cache=%q %s", resp.StatusCode, resp.Header.Get("Cache-Control"), out)
+	}
+	er := decode[api.EnrollResponse](t, out)
+	if !strings.HasPrefix(er.MachineID, "m_") || !strings.HasPrefix(er.AgentToken, "asa_") || er.Provision != nil {
+		t.Fatalf("enroll response: %+v", er)
+	}
+	m, err := e.st.GetMachine(context.Background(), er.MachineID)
+	if err != nil || m.DisplayName != "build-a" || m.Host.Cores != 4 {
+		t.Fatalf("stored machine %+v err %v", m, err)
+	}
+	if code, _ := e.enroll(jt.Token); code != http.StatusOK {
+		t.Fatalf("second use: %d", code)
+	}
+	if code, _ := e.enroll(jt.Token); code != http.StatusUnauthorized {
+		t.Fatalf("third use: %d", code)
+	}
+	jt2 := e.joinToken(api.JoinTokenRequest{TTLMinutes: 5})
+	e.advance(6 * time.Minute)
+	if code, _ := e.enroll(jt2.Token); code != http.StatusUnauthorized {
+		t.Fatalf("expired token: %d", code)
+	}
+	for _, tok := range []string{"", "asj_TESTTOKENunknown000000", "asa_TESTTOKEN", strings.Repeat("a", 300)} {
+		if code, _ := e.enroll(tok); code != http.StatusUnauthorized {
+			t.Fatalf("token %q: %d", tok[:min(len(tok), 12)], code)
+		}
+	}
+	// Over-long host strings are rejected.
+	h := testHost(strings.Repeat("x", maxString+1))
+	if resp, _ := e.do("POST", "/api/agent/v1/enroll", api.EnrollRequest{JoinToken: jt2.Token, Host: h}, withoutHeader("Origin")); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("long hostname: %d", resp.StatusCode)
+	}
+}
+
+func TestEnrollRunnerSpecFailureKeepsUse(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+	st := decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
+	st.WatchedRepos = []string{"acme/web"}
+	e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", st)
+	jt := e.joinToken(api.JoinTokenRequest{Runner: &api.RunnerSpec{Repo: "acme/web", Labels: []string{"fleet-test"}}})
+
+	// No GitHub token is configured, so minting fails: 502 and the use is kept.
+	resp, out := e.do("POST", "/api/agent/v1/enroll", api.EnrollRequest{JoinToken: jt.Token, Host: testHost("build-1")}, withoutHeader("Origin"))
+	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(out), "acme/web") {
+		t.Fatalf("enroll with failing mint: %d %s", resp.StatusCode, out)
+	}
+	tok, err := e.st.UsableJoinToken(context.Background(), hashToken(jt.Token), e.now())
+	if err != nil || tok.UsesLeft != 1 {
+		t.Fatalf("use consumed after a mint failure: %+v %v", tok, err)
+	}
+	var machines int
+	_ = e.st.DB.QueryRow(`SELECT COUNT(*) FROM machines`).Scan(&machines)
+	if machines != 0 {
+		t.Fatalf("machine created despite mint failure")
+	}
+
+	// Removing the repo from the watch list makes the spec unusable: 403.
+	st.WatchedRepos = []string{}
+	e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", st)
+	if resp, _ := e.do("POST", "/api/agent/v1/enroll", api.EnrollRequest{JoinToken: jt.Token, Host: testHost("build-1")}, withoutHeader("Origin")); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("unwatched repo: %d", resp.StatusCode)
+	}
+}
+
+func TestHeartbeatAuthAndBounds(t *testing.T) {
+	e := newTestEnv(t)
+	er := e.mustEnroll()
+	now := e.now()
+	ok := api.Heartbeat{SentAt: now, Host: testHost("build-1"), RunnersOK: true}
+	if code, out := e.heartbeat(er.AgentToken, ok); code != http.StatusOK {
+		t.Fatalf("heartbeat: %d %s", code, out)
+	}
+	if code, _ := e.heartbeat("asa_TESTTOKENunknown0000", ok); code != http.StatusUnauthorized {
+		t.Fatalf("unknown credential: %d", code)
+	}
+	if resp, _ := e.do("POST", "/api/agent/v1/heartbeat", ok, withoutHeader("Origin")); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("no credential: %d", resp.StatusCode)
+	}
+	if resp, _ := e.do("POST", "/api/agent/v1/heartbeat", ok, withHeader("Authorization", er.AgentToken)); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("credential without Bearer: %d", resp.StatusCode)
+	}
+
+	bad := map[string]func(*api.Heartbeat){
+		"too many samples": func(h *api.Heartbeat) { h.Samples = make([]api.Sample, maxSamples+1) },
+		"too many runners": func(h *api.Heartbeat) {
+			for i := 0; i <= maxRunners; i++ {
+				h.Runners = append(h.Runners, api.RunnerState{RootHash: fmt.Sprintf("%012x", i)})
+			}
+		},
+		"long host string": func(h *api.Heartbeat) { h.Host.CPUModel = strings.Repeat("c", maxString+1) },
+		"long runner name": func(h *api.Heartbeat) {
+			h.Runners = []api.RunnerState{{RootHash: "abc", Name: strings.Repeat("n", maxString+1)}}
+		},
+		"long runner label": func(h *api.Heartbeat) {
+			h.Runners = []api.RunnerState{{RootHash: "abc", Labels: []string{strings.Repeat("l", maxString+1)}}}
+		},
+		"missing root hash":  func(h *api.Heartbeat) { h.Runners = []api.RunnerState{{Name: "x"}} },
+		"negative run count": func(h *api.Heartbeat) { h.Samples = []api.Sample{sampleAt(now, intp(-1), intp(0))} },
+	}
+	for name, mutate := range bad {
+		hb := ok
+		hb.Runners, hb.Samples = nil, nil
+		mutate(&hb)
+		if code, out := e.heartbeat(er.AgentToken, hb); code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", name, code, out)
+		}
+	}
+	// Exactly at the bounds is fine.
+	hb := ok
+	for i := 0; i < maxSamples; i++ {
+		hb.Samples = append(hb.Samples, sampleAt(now.Add(-time.Duration(i)*10*time.Second), intp(1), intp(0)))
+	}
+	if code, out := e.heartbeat(er.AgentToken, hb); code != http.StatusOK {
+		t.Fatalf("120 samples: %d %s", code, out)
+	}
+	// Bodies over 256 KiB are refused.
+	huge := `{"sent_at":"` + now.Format(time.RFC3339) + `","host":{"hostname":"` + strings.Repeat("x", maxHeartbeatBody) + `"}}`
+	if code, _ := e.heartbeat(er.AgentToken, huge); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("huge body: %d", code)
+	}
+}
+
+func TestHeartbeatSnapshotSemantics(t *testing.T) {
+	e := newTestEnv(t)
+	er := e.mustEnroll()
+	t0 := e.now()
+	a := api.RunnerState{RootHash: "aaaaaaaaaaaa", Name: "build-1-a", Scope: "acme/web", GitHubRunnerID: 11, Listener: true}
+	b := api.RunnerState{RootHash: "bbbbbbbbbbbb", Name: "build-1-b", Scope: "acme/web", Listener: true, Busy: true, Managed: true, Labels: []string{"fleet-test"}}
+	send := func(sent time.Time, ok bool, runners ...api.RunnerState) {
+		t.Helper()
+		hb := api.Heartbeat{SentAt: sent, Host: testHost("build-1"), RunnersOK: ok, Runners: runners}
+		if code, out := e.heartbeat(er.AgentToken, hb); code != http.StatusOK {
+			t.Fatalf("heartbeat: %d %s", code, out)
+		}
+	}
+	send(t0, true, a, b)
+	if n := e.runnerCount(er.MachineID); n != 2 {
+		t.Fatalf("runners = %d, want 2", n)
+	}
+	// runners_ok false keeps the set, whatever the list says.
+	send(t0.Add(10*time.Second), false)
+	if n := e.runnerCount(er.MachineID); n != 2 {
+		t.Fatalf("runners_ok=false changed the set: %d", n)
+	}
+	// A new snapshot replaces the set.
+	send(t0.Add(20*time.Second), true, a)
+	if n := e.runnerCount(er.MachineID); n != 1 {
+		t.Fatalf("snapshot did not replace: %d", n)
+	}
+	// A snapshot older than the stored one is ignored, but the heartbeat
+	// still updates liveness and samples.
+	e.advance(time.Minute)
+	stale := api.Heartbeat{SentAt: t0.Add(15 * time.Second), Host: testHost("build-1"), RunnersOK: true,
+		Runners: []api.RunnerState{a, b}, Samples: []api.Sample{sampleAt(e.now(), intp(1), intp(0))}}
+	if code, _ := e.heartbeat(er.AgentToken, stale); code != http.StatusOK {
+		t.Fatal(code)
+	}
+	if n := e.runnerCount(er.MachineID); n != 1 {
+		t.Fatalf("stale snapshot applied: %d", n)
+	}
+	m, _ := e.st.GetMachine(context.Background(), er.MachineID)
+	if m.LastSeenAt == nil || e.now().Sub(*m.LastSeenAt) > 2*time.Second {
+		t.Fatalf("stale heartbeat did not update last_seen_at: %v", m.LastSeenAt)
+	}
+	if s, _ := e.st.LatestSample(context.Background(), er.MachineID); s == nil {
+		t.Fatal("stale heartbeat's sample dropped")
+	}
+	// Duplicate root hashes: last one wins.
+	a2 := a
+	a2.Busy = true
+	send(e.now(), true, a, a2)
+	runners, _ := e.st.ListRunners(context.Background(), er.MachineID)
+	if len(runners) != 1 || !runners[0].Busy {
+		t.Fatalf("duplicate roots: %+v", runners)
+	}
+}
+
+// fakeJobs records onRunnersChanged calls by watching the runners table is
+// not possible from here (the seam belongs to the jobs half), so this test
+// checks the store's change detection that drives it.
+func TestRunnerChangeDetection(t *testing.T) {
+	e := newTestEnv(t)
+	er := e.mustEnroll()
+	ctx := context.Background()
+	a := api.RunnerState{RootHash: "aaaaaaaaaaaa", Name: "build-1-a", Scope: "acme/web", Listener: true}
+	apply := func(sent time.Time, rs ...api.RunnerState) store.HeartbeatResult {
+		t.Helper()
+		res, err := e.st.ApplyHeartbeat(ctx, er.MachineID, e.now(), api.Heartbeat{SentAt: sent, Host: testHost("build-1"), RunnersOK: true, Runners: rs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	t0 := e.now()
+	if !apply(t0, a).RunnersChanged {
+		t.Fatal("new runner not reported as a change")
+	}
+	a.Busy = true
+	if apply(t0.Add(time.Second), a).RunnersChanged {
+		t.Fatal("busy flip reported as a change")
+	}
+	a.GitHubRunnerID = 42
+	if !apply(t0.Add(2*time.Second), a).RunnersChanged {
+		t.Fatal("github id change not reported")
+	}
+	a.Name = "renamed"
+	if !apply(t0.Add(3*time.Second), a).RunnersChanged {
+		t.Fatal("rename not reported")
+	}
+	if res := apply(t0.Add(time.Second), a); res.SnapshotApplied || res.RunnersChanged {
+		t.Fatalf("stale snapshot: %+v", res)
+	}
+}
+
+func TestHeartbeatSamples(t *testing.T) {
+	e := newTestEnv(t)
+	er := e.mustEnroll()
+	now := e.now().Truncate(time.Second)
+	hb := api.Heartbeat{SentAt: now, Host: testHost("build-1"), Samples: []api.Sample{
+		sampleAt(now.Add(6*time.Minute), intp(1), intp(1)),   // too far in the future: dropped
+		sampleAt(now.Add(4*time.Minute), intp(1), intp(1)),   // within +5 min: kept at its own time
+		sampleAt(now.Add(-8*24*time.Hour), intp(1), intp(1)), // older than 7 days: dropped
+		sampleAt(now.Add(-time.Hour), nil, nil),              // discovery failed: NULL counts
+		sampleAt(now.Add(-time.Hour), intp(9), intp(9)),      // duplicate time: ignored
+		sampleAt(now.Add(-6*24*time.Hour), intp(2), intp(1)), // old but within 7 days: kept
+	}}
+	if code, out := e.heartbeat(er.AgentToken, hb); code != http.StatusOK {
+		t.Fatalf("%d %s", code, out)
+	}
+	rows, err := e.st.DB.Query(`SELECT t, runners_online FROM samples WHERE machine_id = ? ORDER BY t`, er.MachineID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	type row struct {
+		t      int64
+		online *int
+	}
+	var got []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.t, &r.online); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, r)
+	}
+	if len(got) != 3 {
+		t.Fatalf("stored %d samples, want 3: %+v", len(got), got)
+	}
+	if got[0].t != now.Add(-6*24*time.Hour).Unix() || got[1].t != now.Add(-time.Hour).Unix() || got[2].t != now.Add(4*time.Minute).Unix() {
+		t.Fatalf("sample times not kept as sent: %+v", got)
+	}
+	if got[1].online != nil {
+		t.Fatalf("nil runner counts not stored as NULL")
+	}
+}
+
+func TestUtilization(t *testing.T) {
+	u := func(ts int64, on, busy *int) store.UtilSample { return store.UtilSample{T: ts, Online: on, Busy: busy} }
+	if utilization(nil) != nil {
+		t.Fatal("no samples should be null")
+	}
+	if utilization([]store.UtilSample{u(0, intp(0), intp(0))}) != nil {
+		t.Fatal("no online runners should be null")
+	}
+	// First sample 10 s, then gaps capped at 30 s, null-count samples skipped.
+	got := utilization([]store.UtilSample{
+		u(0, intp(2), intp(2)),    // 10 s: busy 20, online 20
+		u(10, nil, nil),           // skipped
+		u(20, intp(2), intp(0)),   // gap 20 s: busy 0, online 40
+		u(1000, intp(2), intp(1)), // gap capped at 30 s: busy 30, online 60
+	})
+	want := 50.0 / 120.0 * 100
+	if got == nil || *got < want-1e-9 || *got > want+1e-9 {
+		t.Fatalf("utilization = %v, want %v", got, want)
+	}
+	spark := cpuSpark([]store.UtilSample{{T: 0, CPUPct: 10}, {T: 10, CPUPct: 30}, {T: 7200, CPUPct: 50}})
+	if len(spark) != 2 || spark[0] != 20 || spark[1] != 50 {
+		t.Fatalf("spark = %v", spark)
+	}
+}
+
+func TestRevoke(t *testing.T) {
+	e := newTestEnv(t)
+	er := e.mustEnroll()
+	hb := api.Heartbeat{SentAt: e.now(), Host: testHost("build-1"), RunnersOK: true,
+		Runners: []api.RunnerState{{RootHash: "aaaaaaaaaaaa", Name: "build-1-a", Listener: true}}}
+	if code, _ := e.heartbeat(er.AgentToken, hb); code != http.StatusOK {
+		t.Fatal(code)
+	}
+	e.mustStatus(http.StatusNoContent, "POST", "/api/ui/machines/"+er.MachineID+"/revoke", nil)
+	if code, _ := e.heartbeat(er.AgentToken, hb); code != http.StatusUnauthorized {
+		t.Fatalf("heartbeat after revoke: %d", code)
+	}
+	list := decode[api.List[api.Machine]](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines", nil))
+	if len(list.Items) != 0 {
+		t.Fatalf("revoked machine listed: %+v", list.Items)
+	}
+	e.mustStatus(http.StatusNotFound, "GET", "/api/ui/machines/"+er.MachineID, nil)
+	e.mustStatus(http.StatusNotFound, "POST", "/api/ui/machines/"+er.MachineID+"/revoke", nil)
+	e.mustStatus(http.StatusNotFound, "PATCH", "/api/ui/machines/"+er.MachineID, api.MachinePatch{DisplayName: "x"})
+	if n := e.runnerCount(er.MachineID); n != 0 {
+		t.Fatalf("runners kept after revoke: %d", n)
+	}
+	var tokenHash *string
+	_ = e.st.DB.QueryRow(`SELECT token_hash FROM machines WHERE id = ?`, er.MachineID).Scan(&tokenHash)
+	if tokenHash != nil {
+		t.Fatal("credential hash kept after revoke")
+	}
+}
+
+func TestJanitor(t *testing.T) {
+	e := newTestEnv(t)
+	er := e.mustEnroll()
+	ctx := context.Background()
+	now := e.now()
+	_, err := e.st.ApplyHeartbeat(ctx, er.MachineID, now, api.Heartbeat{SentAt: now, Host: testHost("b"),
+		Samples: []api.Sample{sampleAt(now.Add(-7*24*time.Hour+time.Minute), intp(1), intp(0)), sampleAt(now, intp(1), intp(0))}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = e.st.CreateJoinToken(ctx, store.JoinToken{Hash: "expired", CreatedAt: now, ExpiresAt: now.Add(time.Minute), UsesLeft: 1})
+	e.advance(2 * time.Minute) // the old sample is now older than 7 days; the token expired
+	e.srv.runJanitor(ctx)
+	var samples, tokens, sessions int
+	_ = e.st.DB.QueryRow(`SELECT COUNT(*) FROM samples`).Scan(&samples)
+	_ = e.st.DB.QueryRow(`SELECT COUNT(*) FROM join_tokens`).Scan(&tokens) // the used-up enroll token goes too
+	_ = e.st.DB.QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&sessions)
+	if samples != 1 || tokens != 0 || sessions != 1 {
+		t.Fatalf("after janitor: samples=%d tokens=%d sessions=%d", samples, tokens, sessions)
+	}
+	e.advance(sessionTTL)
+	e.srv.runJanitor(ctx)
+	_ = e.st.DB.QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&sessions)
+	if sessions != 0 {
+		t.Fatalf("expired session kept")
+	}
+}
