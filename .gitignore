@@ -1,0 +1,8 @@
+.agent-grid/
+codedb.snapshot
+/dist/
+/bin/
+*.db
+*.db-*
+.env
+.env.*
