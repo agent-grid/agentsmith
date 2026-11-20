@@ -25,6 +25,7 @@ CREATE TABLE machines (
   agent_version TEXT NOT NULL DEFAULT '',
   created_at    INTEGER NOT NULL,
   last_seen_at  INTEGER,                  -- server receipt time of the last heartbeat
+  runners_sent_at INTEGER,                -- sent_at of the heartbeat whose runner snapshot is stored
   revoked_at    INTEGER
 );
 
@@ -58,8 +59,8 @@ CREATE TABLE samples (
   swap_used      INTEGER NOT NULL,
   disk_total     INTEGER NOT NULL,
   disk_used      INTEGER NOT NULL,
-  runners_online INTEGER NOT NULL,
-  runners_busy   INTEGER NOT NULL,
+  runners_online INTEGER,                 -- NULL when discovery failed at that tick
+  runners_busy   INTEGER,
   PRIMARY KEY (machine_id, t)
 ) WITHOUT ROWID;
 
@@ -88,8 +89,10 @@ CREATE TABLE runs (
   created_at         INTEGER NOT NULL,
   run_started_at     INTEGER,
   updated_at         INTEGER NOT NULL,
-  jobs_fetched_at    INTEGER,
-  final_jobs_fetched INTEGER NOT NULL DEFAULT 0
+  -- Set only after every page of the run's jobs was stored. The run needs a
+  -- jobs sync while either differs from updated_at / run_attempt.
+  jobs_synced_updated_at INTEGER,
+  jobs_synced_attempt    INTEGER
 );
 CREATE INDEX runs_by_repo_created ON runs(repo, created_at);
 CREATE INDEX runs_by_status ON runs(status);
