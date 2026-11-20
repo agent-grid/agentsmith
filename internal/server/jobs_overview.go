@@ -155,12 +155,12 @@ func overviewSeries(from time.Time, d time.Duration, starts map[int]int, samples
 			grouped[i] = make(map[string]machinePoint)
 		}
 		current := grouped[i][sample.MachineID]
-		current.CPU += sample.CPU * sample.Seconds
-		current.CPUSeconds += sample.Seconds
+		current.CPU += sample.CPU * sample.ObservedSeconds
+		current.CPUSeconds += sample.ObservedSeconds
 		if sample.Online != nil && sample.Busy != nil {
-			current.Seconds += sample.Seconds
-			current.Online += float64(*sample.Online) * sample.Seconds
-			current.Busy += float64(*sample.Busy) * sample.Seconds
+			current.Seconds += sample.RunnerSeconds
+			current.Online += float64(*sample.Online) * sample.RunnerSeconds
+			current.Busy += float64(*sample.Busy) * sample.RunnerSeconds
 		}
 		grouped[i][sample.MachineID] = current
 	}

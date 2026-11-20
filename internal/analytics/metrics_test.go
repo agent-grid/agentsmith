@@ -51,7 +51,7 @@ func TestWeightedUtilizationAndCoverage(t *testing.T) {
 			{MachineID: "a", T: start.Add(55 * time.Second)},
 			{MachineID: "a", T: start.Add(60 * time.Second), Online: &two, Busy: &zero},
 			{MachineID: "b", T: start.Add(time.Minute), Online: &one, Busy: &zero},
-		}, metric(70), 30},
+		}, metric(7000.0 / 110), 30},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			totals := Totals(Weights(tc.samples))

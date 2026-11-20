@@ -103,13 +103,13 @@ func capacityPool(name string, n int, minutes, days, observed, target float64, s
 			continue
 		}
 		m := machines[sample.MachineID]
-		m.seconds += sample.Seconds
-		m.online += float64(*sample.Online) * sample.Seconds
+		m.seconds += sample.RunnerSeconds
+		m.online += float64(*sample.Online) * sample.RunnerSeconds
 		machines[sample.MachineID] = m
 		hour := sample.T.Truncate(time.Hour)
 		h := hours[hour]
-		h.Online += float64(*sample.Online) * sample.Seconds
-		h.Busy += float64(*sample.Busy) * sample.Seconds
+		h.Online += float64(*sample.Online) * sample.RunnerSeconds
+		h.Busy += float64(*sample.Busy) * sample.RunnerSeconds
 		hours[hour] = h
 	}
 	for _, m := range machines {

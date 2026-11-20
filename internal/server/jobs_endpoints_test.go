@@ -143,7 +143,7 @@ func TestDemoMakesEachJobsEndpointUseful(t *testing.T) {
 
 func jobEndpointRequests(t *testing.T, s *Server) func(string) *httptest.ResponseRecorder {
 	t.Helper()
-	const session = "asa_TESTSESSION"
+	const session = "asa_TESTSESSION_NOT_A_REAL_SESSION_TOKEN"
 	hash := sha256.Sum256([]byte(session))
 	now := s.Now()
 	// Add a session that works whether or not the fleet middleware is present.

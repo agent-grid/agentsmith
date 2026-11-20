@@ -80,23 +80,33 @@ func (s SampleTotals) Coverage(window time.Duration) float64 {
 
 type WeightedSample struct {
 	store.JobSample
-	Seconds float64
+	ObservedSeconds float64
+	RunnerSeconds   float64
 }
 
-// Weights derives time gaps independently for each machine. Samples must be
-// chronological within a machine. Unknown runner counts still observe the host.
+// Weights derives gaps independently for each machine. Unknown runner counts
+// still observe the host but do not advance the runner utilization series.
 func Weights(samples []store.JobSample) []WeightedSample {
 	previous := make(map[string]time.Time)
+	previousRunner := make(map[string]time.Time)
 	out := make([]WeightedSample, 0, len(samples))
 	for _, sample := range samples {
-		dt := 10.0
-		if prev, ok := previous[sample.MachineID]; ok {
-			dt = min(30, max(0, sample.T.Sub(prev).Seconds()))
-		}
+		weighted := WeightedSample{JobSample: sample, ObservedSeconds: sampleSeconds(previous[sample.MachineID], sample.T)}
 		previous[sample.MachineID] = sample.T
-		out = append(out, WeightedSample{JobSample: sample, Seconds: dt})
+		if sample.Online != nil && sample.Busy != nil {
+			weighted.RunnerSeconds = sampleSeconds(previousRunner[sample.MachineID], sample.T)
+			previousRunner[sample.MachineID] = sample.T
+		}
+		out = append(out, weighted)
 	}
 	return out
+}
+
+func sampleSeconds(previous, current time.Time) float64 {
+	if previous.IsZero() {
+		return 10
+	}
+	return min(30, max(0, current.Sub(previous).Seconds()))
 }
 
 func Totals(samples []WeightedSample) SampleTotals {
@@ -104,10 +114,10 @@ func Totals(samples []WeightedSample) SampleTotals {
 	seen := make(map[string]bool)
 	for _, sample := range samples {
 		seen[sample.MachineID] = true
-		out.Observed += sample.Seconds
+		out.Observed += sample.ObservedSeconds
 		if sample.Online != nil && sample.Busy != nil {
-			out.Online += float64(*sample.Online) * sample.Seconds
-			out.Busy += float64(*sample.Busy) * sample.Seconds
+			out.Online += float64(*sample.Online) * sample.RunnerSeconds
+			out.Busy += float64(*sample.Busy) * sample.RunnerSeconds
 		}
 	}
 	out.Machines = len(seen)
