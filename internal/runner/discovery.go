@@ -1,0 +1,185 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"github.com/agent-grid/agentsmith/internal/agent/config"
+	"github.com/agent-grid/agentsmith/internal/api"
+)
+
+type Process struct {
+	PID    int
+	PPID   int
+	Root   string
+	Worker bool
+}
+
+type Local struct {
+	Root     string
+	Removing bool
+	api.RunnerState
+}
+
+var processLine = regexp.MustCompile(`^[ \t]*([0-9]+)[ \t]+([0-9]+)[ \t]+\S+[ \t]+(/.*?)/bin(?:\.[^/]+)?/Runner\.(Listener|Worker)(?:[ \t]|$)`)
+
+func ParsePS(data []byte) []Process {
+	var processes []Process
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		fields := processLine.FindSubmatch(line)
+		if fields == nil {
+			continue
+		}
+		pid, pidErr := strconv.Atoi(string(fields[1]))
+		ppid, ppidErr := strconv.Atoi(string(fields[2]))
+		if pidErr != nil || ppidErr != nil || pid <= 0 {
+			continue
+		}
+		processes = append(processes, Process{PID: pid, PPID: ppid, Root: filepath.Clean(string(fields[3])), Worker: string(fields[4]) == "Worker"})
+	}
+	return processes
+}
+
+func ListProcesses(ctx context.Context) ([]Process, error) {
+	out, err := exec.CommandContext(ctx, "ps", "-A", "-ww", "-o", "pid=,ppid=,user=,args=").Output()
+	if err != nil {
+		return nil, err
+	}
+	return ParsePS(out), nil
+}
+
+var managedName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*-[a-f0-9]{4}$`)
+
+func ManagedRoot(home, name string) string {
+	if !managedName.MatchString(name) {
+		return ""
+	}
+	return filepath.Join(home, "runners", name)
+}
+
+func Snapshot(home string, cfg config.Config, processes []Process) []Local {
+	byRoot := make(map[string]*Local)
+	rootInfo := func(root string) *Local {
+		if byRoot[root] == nil {
+			digest := sha256.Sum256([]byte(root))
+			byRoot[root] = &Local{Root: root, RunnerState: api.RunnerState{RootHash: hex.EncodeToString(digest[:6])}}
+		}
+		return byRoot[root]
+	}
+
+	for _, observed := range cfg.Observe {
+		if filepath.IsAbs(observed.Root) {
+			local := rootInfo(filepath.Clean(observed.Root))
+			local.Name, local.Scope, local.GitHubRunnerID = observed.Name, observed.Repo, observed.ID
+		}
+	}
+	for _, managed := range cfg.Managed {
+		if root := ManagedRoot(home, managed.Name); root != "" {
+			local := rootInfo(root)
+			local.Managed, local.Name, local.Scope = true, managed.Name, managed.Repo
+			local.Labels, local.Version = managed.Labels, managed.Version
+			local.Removing = managed.State == config.Removing
+		}
+	}
+	listeners := make(map[int]*Local)
+	for _, process := range processes {
+		if !process.Worker {
+			local := rootInfo(process.Root)
+			local.Listener = true
+			listeners[process.PID] = local
+		}
+	}
+	for _, process := range processes {
+		if !process.Worker {
+			continue
+		}
+		local := listeners[process.PPID]
+		if local == nil {
+			local = byRoot[process.Root]
+		}
+		if local != nil && local.Listener {
+			local.Busy = true
+		}
+	}
+
+	out := make([]Local, 0, len(byRoot))
+	for _, local := range byRoot {
+		identity, ok := readIdentity(local.Root)
+		if ok {
+			if identity.ID != 0 {
+				local.GitHubRunnerID = identity.ID
+			}
+			if identity.Name != "" {
+				local.Name = identity.Name
+			}
+			if identity.Scope != "" {
+				local.Scope = identity.Scope
+			}
+		}
+		out = append(out, *local)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Root < out[j].Root })
+	return out
+}
+
+type identity struct {
+	ID    int64
+	Name  string
+	Scope string
+}
+
+func readIdentity(root string) (identity, bool) {
+	file, err := os.OpenFile(filepath.Join(root, ".runner"), os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return identity{}, false
+	}
+	defer file.Close()
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() || info.Size() > 64<<10 {
+		return identity{}, false
+	}
+	data, err := io.ReadAll(io.LimitReader(file, 64<<10))
+	if err != nil {
+		return identity{}, false
+	}
+	return parseIdentity(data)
+}
+
+func parseIdentity(data []byte) (identity, bool) {
+	var raw struct {
+		ID   int64  `json:"agentId"`
+		Name string `json:"agentName"`
+		URL  string `json:"gitHubUrl"`
+	}
+	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
+	if json.Unmarshal(data, &raw) != nil {
+		return identity{}, false
+	}
+	var scope string
+	if parsed, err := url.Parse(raw.URL); err == nil && parsed.Scheme == "https" && strings.EqualFold(parsed.Host, "github.com") {
+		candidate := strings.Trim(parsed.Path, "/")
+		if validRepo(candidate) || repoPart.MatchString(candidate) {
+			scope = candidate
+		}
+	}
+	return identity{ID: max(raw.ID, 0), Name: raw.Name, Scope: scope}, true
+}
+
+var repoPart = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]*$`)
+
+func validRepo(repo string) bool {
+	owner, name, ok := strings.Cut(repo, "/")
+	return ok && repoPart.MatchString(owner) && repoPart.MatchString(name)
+}

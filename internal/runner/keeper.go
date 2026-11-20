@@ -1,0 +1,174 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/agent/config"
+)
+
+type Keeper struct {
+	now     func() time.Time
+	start   func(string) error
+	list    func(context.Context) ([]Process, error)
+	alive   func(context.Context, string) (bool, error)
+	history map[string][]time.Time
+}
+
+func NewKeeper() *Keeper {
+	return &Keeper{
+		now: time.Now, start: startRunner, list: ListProcesses, alive: wrapperAlive,
+		history: make(map[string][]time.Time),
+	}
+}
+
+func (k *Keeper) Reconcile(ctx context.Context, home string, roots []Local) {
+	now := k.now()
+	managed := make(map[string]bool)
+	for i := range roots {
+		r := &roots[i]
+		if !r.Managed || r.Removing || r.Root != ManagedRoot(home, filepath.Base(r.Root)) {
+			continue
+		}
+		managed[r.Root] = true
+		if !r.Listener && ctx.Err() == nil {
+			k.keepRunning(ctx, home, r, now)
+		}
+	}
+	for root := range k.history {
+		if !managed[root] {
+			delete(k.history, root)
+		}
+	}
+}
+
+func (k *Keeper) keepRunning(ctx context.Context, home string, r *Local, now time.Time) {
+	lock, err := lockRunner(home, r.Root)
+	if err != nil {
+		return
+	}
+	defer lock.Close()
+
+	// Recheck both sources while locked. Another agent may have started a
+	// wrapper or a remove command may have changed the config since the scan.
+	cfg, err := config.Load(home)
+	if err != nil || !slices.ContainsFunc(cfg.Managed, func(m config.Managed) bool {
+		return m.Name == filepath.Base(r.Root) && m.State != config.Removing
+	}) {
+		return
+	}
+	if err := validateRunnerDir(r.Root); err != nil {
+		return
+	}
+	alive, err := k.alive(ctx, r.Root)
+	if err != nil {
+		r.Failing = true
+		log.Printf("could not verify managed runner %s", r.RootHash)
+		return
+	}
+	if alive {
+		return
+	}
+	processes, err := k.list(ctx)
+	if err != nil || slices.ContainsFunc(processes, func(p Process) bool {
+		return !p.Worker && p.Root == r.Root
+	}) {
+		return
+	}
+
+	at := k.history[r.Root]
+	for len(at) > 0 && now.Sub(at[0]) >= time.Hour {
+		at = at[1:]
+	}
+	k.history[r.Root] = at
+	if len(at) >= 5 {
+		r.Failing = true
+		return
+	}
+	k.history[r.Root] = append(at, now)
+	if err := k.start(r.Root); err != nil {
+		r.Failing = len(at) == 4
+		log.Printf("could not start managed runner %s", r.RootHash)
+	}
+}
+
+func startRunner(root string) error {
+	script := filepath.Join(root, "run.sh")
+	if info, err := os.Lstat(script); err != nil || !info.Mode().IsRegular() {
+		return errors.New("managed runner script is missing or invalid")
+	}
+
+	output, err := os.OpenFile(filepath.Join(root, "agentsmith-run.log"),
+		os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	if err != nil {
+		return err
+	}
+	defer output.Close()
+	if info, err := output.Stat(); err != nil || !info.Mode().IsRegular() {
+		return errors.New("managed runner log is not a regular file")
+	}
+	record, err := os.CreateTemp(root, ".agentsmith-pid-*")
+	if err != nil {
+		return err
+	}
+	defer record.Close()
+	defer os.Remove(record.Name())
+
+	cmd := exec.Command(script)
+	cmd.Dir = root
+	cmd.Env = runnerEnv()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Stdout, cmd.Stderr = output, output
+	// A nil Stdin connects the child to the null device.
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	defer func() {
+		go func() { _ = cmd.Wait() }()
+	}()
+	pid := cmd.Process.Pid
+	info, err := kernelProcess(pid)
+	if err != nil {
+		return err
+	}
+	if err := json.NewEncoder(record).Encode(wrapperPID{PID: pid, Start: info.start}); err != nil {
+		_ = cmd.Process.Kill()
+		return err
+	}
+	if err := record.Close(); err != nil {
+		_ = cmd.Process.Kill()
+		return err
+	}
+	if err := os.Rename(record.Name(), filepath.Join(root, pidFile)); err != nil {
+		_ = cmd.Process.Kill()
+		return err
+	}
+	return nil
+}
+
+func runnerEnv() []string {
+	env := make([]string, 0)
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		switch key {
+		case "HOME", "USER", "LOGNAME", "PATH", "LANG", "LANGUAGE", "TZ", "TMPDIR",
+			"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+			"SSL_CERT_FILE", "SSL_CERT_DIR":
+			env = append(env, entry)
+		default:
+			if strings.HasPrefix(key, "LC_") {
+				env = append(env, entry)
+			}
+		}
+	}
+	return env
+}
