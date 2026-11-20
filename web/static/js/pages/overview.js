@@ -75,7 +75,7 @@ export function view(ctx, d) {
       label: 'Est. cloud cost',
       big: fmtUSD(d.est_cloud_cost_usd),
       sub: [h('a', { href: '#/settings' }, 'price table')],
-      note: 'Estimate: what the fleet job minutes would cost on GitHub-hosted runners.',
+      note: 'Estimate at GitHub-hosted list prices.',
     }),
     ui.card({
       label: 'Still on a meter',

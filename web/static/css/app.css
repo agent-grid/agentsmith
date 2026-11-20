@@ -141,6 +141,9 @@ table.t tr.clickable { cursor: pointer; }
 .pbar.warn > i { background: var(--as-warn); }
 .pbar.fail > i { background: var(--as-fail); }
 .cellbar { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
+table.t .pbar { width: 44px; }
+.cards.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 1500px) { .grid-even .cards.four { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 /* Charts */
 .chart { display: block; width: 100%; }

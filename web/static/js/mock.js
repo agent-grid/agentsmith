@@ -175,7 +175,7 @@ function simulateRun(repo, workflow, at, event, branch, sha) {
         perf = 1.1;
         start = created + between(2, 40) * S;
       }
-      let dur = d.base * perf * Math.exp(gauss() * 0.13);
+      let dur = d.base * (d.kind === 'mac' ? 1.5 : d.kind === 'linux' ? 1.25 : 1) * perf * Math.exp(gauss() * 0.13);
       const roll = rnd();
       let conclusion = 'success';
       if (roll < 0.055) { conclusion = 'failure'; dur *= between(0.3, 0.9); }
@@ -196,9 +196,11 @@ function diurnal(ms) {
 
 (function generate() {
   const events = [];
-  for (const [repo, perDay] of [['acme/web', [6, 11]], ['acme/api', [4, 7]]]) {
+  for (const [repo, perDay] of [['acme/web', [13, 19]], ['acme/api', [7, 11]]]) {
     for (let d = HISTORY_DAYS; d >= 0; d--) {
-      const merges = Math.round(between(perDay[0], perDay[1]));
+      // The merge rate grows over the history: agents merge more every day.
+      const ramp = 0.35 + 0.65 * (1 - d / HISTORY_DAYS);
+      const merges = Math.round(between(perDay[0], perDay[1]) * ramp);
       for (let i = 0; i < merges; i++) {
         let at = T0 - d * DAY - between(0, DAY);
         if (at < DATA_START + HOUR) continue;
@@ -380,11 +382,25 @@ function overlap(a0, a1, b0, b1) {
   return Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
 }
 
+// Fleet jobs sorted by start, for fast overlap queries.
+const FLEET = JOBS.filter(j => j.machine && !j.skipped).sort((a, b) => a.start - b.start);
+const MAX_DUR = FLEET.reduce((a, j) => Math.max(a, j.end - j.start), 0);
+function firstStartAtOrAfter(t) {
+  let lo = 0, hi = FLEET.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (FLEET[mid].start < t) lo = mid + 1; else hi = mid;
+  }
+  return lo;
+}
+
 // Average busy runners on machines (null = all) in [b0, b1).
 function busyAvg(data, b0, b1, machineIds, now) {
+  if (!data.jobs.length) return 0;
   let busy = 0;
-  for (const j of data.jobs) {
-    if (!j.machine || j.skipped) continue;
+  for (let i = firstStartAtOrAfter(b0 - MAX_DUR); i < FLEET.length; i++) {
+    const j = FLEET[i];
+    if (j.start >= b1) break;
     if (machineIds && !machineIds.has(j.machine.id)) continue;
     if (j.start >= b1 || j.start > now) continue;
     const end = Math.min(j.end, now);
@@ -482,7 +498,10 @@ function overview(q, mode) {
   const series = buckets(win, now, size).map(([b0, b1]) => {
     const online = onlineAvg(data, b0, b1, null);
     const busy = online ? busyAvg(data, b0, b1, null, now) : 0;
-    const started = data.jobs.filter(j => j.machine && !j.skipped && j.start >= b0 && j.start < b1 && j.start <= now).length;
+    let started = 0;
+    if (data.jobs.length) {
+      for (let i = firstStartAtOrAfter(b0); i < FLEET.length && FLEET[i].start < b1; i++) if (FLEET[i].start <= now) started++;
+    }
     let cpu = null;
     const ms = machines.filter(m => b0 >= DATA_START && machineOnline(m, b0));
     if (ms.length) {

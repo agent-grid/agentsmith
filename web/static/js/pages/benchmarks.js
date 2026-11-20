@@ -29,7 +29,7 @@ export function view(ctx, b) {
 
   const key = o => `${o.repo}\u0000${o.workflow}`;
   const sel = h('select', { 'aria-label': 'Repo and workflow' },
-    options.map(o => h('option', { value: key(o), selected: o.repo === b.repo && o.workflow === b.workflow }, `${o.repo} · ${o.workflow} (${o.jobs} runs)`)));
+    options.map(o => h('option', { value: key(o), selected: o.repo === b.repo && o.workflow === b.workflow }, `${o.repo} · ${o.workflow} (${o.jobs} jobs)`)));
   sel.addEventListener('change', () => {
     const [repo, workflow] = sel.value.split('\u0000');
     ctx.setQuery({ repo, workflow });
