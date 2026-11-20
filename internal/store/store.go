@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite" // pure-Go SQLite driver, registered as "sqlite"
@@ -27,6 +28,8 @@ const OnlineAfter = 30 * time.Second
 // Memory is the path that opens a private in-memory database.
 const Memory = ":memory:"
 
+var memSeq atomic.Int64
+
 // Store wraps the database handle. Queries live in the files listed above.
 type Store struct {
 	DB *sql.DB
@@ -37,7 +40,9 @@ type Store struct {
 func Open(path string) (*Store, error) {
 	var dsn string
 	if path == Memory {
-		dsn = "file:agentsmith?mode=memory&cache=shared"
+		// A unique name per Open: each in-memory store is private, even
+		// when several are open in one process (tests).
+		dsn = fmt.Sprintf("file:agentsmith-%d?mode=memory&cache=shared", memSeq.Add(1))
 	} else {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return nil, err
