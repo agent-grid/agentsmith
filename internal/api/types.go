@@ -29,7 +29,7 @@ type ErrorResponse struct {
 }
 
 // ErrorBody codes: bad_request, unauthorized, forbidden, not_found,
-// rate_limited, internal.
+// rate_limited, internal, bad_gateway (502: GitHub refused or failed).
 type ErrorBody struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -144,6 +144,8 @@ type Me struct {
 	Demo          bool   `json:"demo,omitempty"`
 }
 
+// Counts: Online includes Busy (busy is a subset of online); Offline =
+// Total − Online.
 type Counts struct {
 	Total   int `json:"total"`
 	Online  int `json:"online"`
