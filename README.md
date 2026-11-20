@@ -14,7 +14,7 @@
 
 ## What it is
 
-Agent Smith is one static binary, `agentsmith`, with two roles. On each CI machine it supervises GitHub Actions self-hosted runners and reports machine stats; on one machine it hosts a dashboard for the whole fleet. GitHub's own runner still executes the jobs: Agent Smith puts runners on your machines and tells you whether they keep up, with utilization, queue time, per-machine speed and remaining capacity.
+Agent Smith is one standalone binary, `agentsmith` (built without cgo), with two roles. On each CI machine it supervises GitHub Actions self-hosted runners and reports machine stats; on one machine it hosts a dashboard for the whole fleet. GitHub's own runner still executes the jobs: Agent Smith puts runners on your machines and tells you whether they keep up, with utilization, queue time, per-machine speed and remaining capacity.
 
 ```
 Overview · last 24 h                                         GitHub poll: ok, 41 s ago
@@ -50,7 +50,7 @@ A month has 43,800 minutes (730 hours × 60). A machine you pay a flat $10 a mon
 | 50 % | 21,900 | $0.0005 | $131.40 |
 | 10 % | 4,380 | $0.0023 | $26.28 |
 
-$0.006 per minute is roughly the list price of the smallest GitHub-hosted Linux runner at the time of writing. Hosted prices change and larger runners cost more; check [GitHub's runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing) for current numbers. Even a box that sits idle 90 % of the time is cheaper per minute of CI than the per-minute rate, and you can run it on a machine you already have.
+$0.006 per minute is the list price of GitHub's standard two-core Linux x64 hosted runner at the time of writing; the table compares against that runner. Hosted prices change, and other sizes and architectures cost more or less; check [GitHub's runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing) for current numbers. Even a box that sits idle 90 % of the time is cheaper per minute of CI than the per-minute rate, and you can run it on a machine you already have.
 
 The catch is capacity. About 100 merges a day is one merge every 14 minutes or so. Two numbers decide whether a fleet keeps up:
 
@@ -59,19 +59,33 @@ The catch is capacity. About 100 merges a day is one merge every 14 minutes or s
 
 Those are the numbers the dashboard puts first.
 
-## Quickstart (about 2 minutes)
+## Quickstart
 
-You need one machine for the dashboard (a Mac or Linux box on a private network such as Tailscale) and one or more CI machines. The dashboard machine can also be a CI machine.
+You need one machine for the dashboard (a Mac or Linux box on a private network such as Tailscale) and one or more CI machines. The dashboard machine can also be a CI machine. Each CI machine installs itself from the dashboard, so the dashboard needs the release files first.
 
-**1. Install the binary** on the dashboard machine:
+**1. Get the release files.** You need the four binaries (`agentsmith-darwin-amd64`, `agentsmith-darwin-arm64`, `agentsmith-linux-amd64`, `agentsmith-linux-arm64`), `checksums.txt` and `install.sh` in one directory, `dist/`. Either build them from a clone (Go and `make`, see [Building from source](#building-from-source)):
 
 ```sh
-curl -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh
+make dist
 ```
 
-The installer verifies the binary's SHA-256 before installing it to `/usr/local/bin` (or `~/.local/bin`). Or [build from source](#building-from-source).
+or download a release. While the repository is private, that needs the GitHub CLI signed in with access to it:
 
-**2. Create the dashboard.** Run this as the OS account that will run the dashboard; pick one that no CI job runs as.
+```sh
+gh release download --repo agent-grid/agentsmith --dir dist \
+  --pattern 'agentsmith-*' --pattern checksums.txt --pattern install.sh
+```
+
+Once the repository is public, anonymous downloads from `https://github.com/agent-grid/agentsmith/releases/latest/download/` work too.
+
+**2. Install the binary on the dashboard machine.** Pick the file for this machine (`darwin` or `linux`, `amd64` or `arm64`), check it against `checksums.txt` (use `sha256sum -c -` on Linux), and install it:
+
+```sh
+(cd dist && grep ' agentsmith-linux-amd64$' checksums.txt | shasum -a 256 -c -)
+sudo install -m 0755 dist/agentsmith-linux-amd64 /usr/local/bin/agentsmith
+```
+
+**3. Create the dashboard.** Run this as the OS account that will run the dashboard; pick one that no CI job runs as.
 
 ```sh
 agentsmith server init --tailscale
@@ -79,7 +93,16 @@ agentsmith server init --tailscale
 
 `--tailscale` binds the dashboard to this machine's Tailscale address only. For another private network use `--listen ADDR` and `--public-url URL`. Plain HTTP beyond loopback needs your explicit opt-in: `--tailscale` records it, and for another encrypted overlay you pass `--insecure-http`. Without that opt-in or TLS (`--tls-cert`, `--tls-key` on `agentsmith server`), the dashboard warns and refuses to create join tokens. Init prints the dashboard URL and the admin password, once.
 
-**3. Run it as a service:**
+**4. Give the dashboard the files to serve.** The dashboard serves `/install.sh` and `/dl/*` from `<data-dir>/dist/`. The data directory is `~/.agentsmith/server` of the account that runs the dashboard (`/var/lib/agentsmith` when it runs as root), unless you passed `--data-dir`:
+
+```sh
+mkdir -p ~/.agentsmith/server/dist
+cp dist/agentsmith-* dist/checksums.txt dist/install.sh ~/.agentsmith/server/dist/
+```
+
+Do the same after each upgrade, so new machines get the current version.
+
+**5. Run it as a service:**
 
 ```sh
 sudo agentsmith service install server --user <service-user>
@@ -87,7 +110,7 @@ sudo agentsmith service install server --user <service-user>
 
 Open `<server-url>` (for example `http://dashboard.example.com:7878`) and log in.
 
-**4. Connect GitHub.** A fine-grained personal access token has one repository selection and one permission set, so least privilege takes two tokens:
+**6. Connect GitHub.** A fine-grained personal access token has one repository selection and one permission set, so least privilege takes two tokens:
 
 - a **poll token**: `Actions: read` on the repos you want to watch, plus `Administration: read` if you want runner labels;
 - an optional **provision token**: `Administration: write` on only the repos where the dashboard may register runners.
@@ -101,28 +124,32 @@ agentsmith server github set-token --provision < provision-token.txt
 
 Then add repos to watch, in Settings or with `agentsmith server watch add acme/web`.
 
-**5. Add a machine.** Settings → Add machine creates a one-time join token and shows a command to paste on the new machine:
+**7. Add a machine.** Settings → Add machine creates a one-time join token and shows a command to paste on the new machine. Run it as the regular account that should own the runners, not as root: managed runners refuse to run as root.
 
 ```sh
-curl -fsSL <server-url>/install.sh | AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join <server-url>
+curl -fsSL <server-url>/install.sh | AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join <server-url> --allow-http
 ```
 
-The dashboard serves the installer and the binaries itself, so the new machine needs no GitHub access. The script installs `agentsmith`, enrolls the machine and installs the agent service. The machine shows up within 15 seconds. When the dashboard URL is plain `http://`, the generated command includes `--allow-http`.
+The command includes `--allow-http` when the dashboard URL is plain `http://`. The new machine needs no GitHub access: the script downloads `agentsmith` from the dashboard, checks its SHA-256, enrolls the machine and installs the agent service. The machine shows up within 15 seconds.
 
-The pasted command leaves the join token (single-use, valid for one hour) in your shell history. To avoid that, leave out `AGENTSMITH_JOIN_TOKEN=…` and the installer asks for the token on the terminal without echoing it:
+The agent runs as a system service when the binary is in a root-owned directory (`/usr/local/bin`, installed with sudo) and passwordless sudo allows the service install. Otherwise it runs as a user service: on Linux, run `sudo loginctl enable-linger <user>` once so it survives logout; on macOS it runs while that user is logged in.
+
+The pasted command leaves the join token (single-use, valid for one hour) in your shell history. To avoid that, remove only `AGENTSMITH_JOIN_TOKEN=asj_...` from the generated command and keep everything else, including `--allow-http` if it is there. The installer then asks for the token without echoing it:
 
 ```sh
-curl -fsSL <server-url>/install.sh | sh -s -- --join <server-url>
+curl -fsSL <server-url>/install.sh | sh -s -- --join <server-url> --allow-http
 ```
 
-**6. Give it a runner.** Either tick "create a runner" when you create the join token (repo, labels, count), or run this on the machine with a registration token on stdin:
+**8. Give it a runner.** Either tick "create a runner" when you create the join token (repo, labels, count), or run this on the machine with a registration token on stdin:
 
 ```sh
 gh api -X POST repos/acme/web/actions/runners/registration-token --jq .token \
   | agentsmith runner add --repo acme/web --labels my-fleet --token -
 ```
 
-**7. Check that it takes a job.** This repository ships [`.github/workflows/selfhosted-canary.yml`](.github/workflows/selfhosted-canary.yml), a manual workflow with one input, `runner_label`. Copy it into the repo the runner serves, run it from the Actions tab with the new runner's unique label, and the job prints the machine's OS, CPU count and memory, then `canary ok on <runner name>`. It needs no secrets and no token permissions, and only collaborators with write access can run it.
+If the join token's runner could not be created, the installer still installs the agent service, says so, and exits non-zero; add the runner with the command above.
+
+**9. Check that it takes a job.** This repository ships [`.github/workflows/selfhosted-canary.yml`](.github/workflows/selfhosted-canary.yml), a manual workflow with one input, `runner_label`. Copy it into the repo the runner serves and run it from the Actions tab with the new runner's unique label. The job prints the machine's OS, architecture, CPU count and memory, then `canary ok`. It needs no secrets and no token permissions, and only collaborators with write access can run it.
 
 ## Use it in a workflow
 
@@ -172,12 +199,13 @@ Runners created with `agentsmith runner add` (or by a join token with a runner s
 
 The dashboard is meant for a private network: Tailscale, WireGuard or a trusted LAN.
 
-- **Private by default.** The server listens on `127.0.0.1:7878` unless told otherwise; `--tailscale` binds only the Tailscale address. Any other address needs an explicit `--listen`. Plain HTTP beyond loopback needs the admin's explicit opt-in (`--tailscale`, or `--insecure-http` for another encrypted overlay); without it or TLS (`--tls-cert`, `--tls-key`) the server warns and refuses to create join tokens.
+- **Private by default.** The server listens on loopback port 7878 unless told otherwise; `--tailscale` binds only the Tailscale address. Any other address needs an explicit `--listen`. Plain HTTP beyond loopback needs the admin's explicit opt-in (`--tailscale`, or `--insecure-http` for another encrypted overlay); without it or TLS (`--tls-cert`, `--tls-key`) the server warns and refuses to create join tokens.
+- **Agent transport.** `agentsmith join` and the agent refuse a plain `http://` dashboard that is not loopback unless enrolled with `--allow-http`. Over HTTPS the certificate is always verified. The installer never follows a redirect from HTTPS to plain HTTP.
 - **Login.** One admin account. The password is generated at init and stored as a bcrypt hash; `agentsmith server passwd` resets it. Sessions are `HttpOnly`, `SameSite=Strict` cookies, and logins are rate-limited.
 - **Join tokens** expire (default 1 hour) and are single-use by default. The server stores only their hash. The installer takes the token from `AGENTSMITH_JOIN_TOKEN` or prompts for it without echo, hands it to `agentsmith join` on stdin, and never prints it. The pasted add-machine command puts the token in shell history; use the prompt to avoid that.
 - **The agent credential only sends heartbeats** for its own machine. It cannot read dashboard data or mint GitHub tokens. Revoking a machine in the UI cuts it off.
 - **GitHub tokens** live only in the server's database (a `0600` file in a `0700` directory). No API returns them; Settings shows only whether each is configured. Use two fine-grained tokens for least privilege, because one token has a single repository selection and permission set: a poll token (`Actions: read` on watched repos, plus `Administration: read` for runner labels) and an optional provision token (`Administration: write` on only the repos where the server may register runners). Registration tokens for new runners go to the runner's `config.sh` through its environment and are never logged or stored.
-- **Separate OS accounts.** Run the dashboard under an account that no CI job runs as, or a job could read its database. The agent and its managed runners share one OS account and are one trust domain: a job can read and rewrite the agent's config and interfere with sibling runners on that account, though what it gains from Agent Smith is limited to forged heartbeats for that one machine. Keep that account without sudo, and keep the server under a different account.
+- **Separate OS accounts.** Run the dashboard under an account that no CI job runs as, or a job could read its database. The agent and its managed runners share one OS account and are one trust domain: a job can read and rewrite the agent's config and interfere with sibling runners on that account, though what it gains from Agent Smith is limited to forged heartbeats for that one machine. Keep that account without sudo, and keep the server under a different account. Keep the dashboard's binary, data directory and service files unwritable by any account that runs CI jobs. The installer only sets up a system service (which runs the binary as root) when root owns the binary and its directory.
 
 Known limits:
 
@@ -229,15 +257,15 @@ cd agentsmith
 make build      # bin/agentsmith
 make test       # go test -race ./...
 make lint       # gofmt and go vet
-make dist       # dist/: four static binaries, checksums.txt and install.sh
+make dist       # dist/: four standalone binaries, checksums.txt and install.sh
 ```
 
-`make dist` builds `agentsmith-<os>-<arch>` for darwin and linux on amd64 and arm64. Copy `dist/` into the dashboard's data directory (`<data-dir>/dist/`) and the dashboard serves those binaries to new machines from `/dl`. Set the version with `make dist VERSION=v0.1.0`.
+`make dist` builds `agentsmith-<os>-<arch>` for darwin and linux on amd64 and arm64. Copy the files in `dist/` into the dashboard's `<data-dir>/dist/` (Quickstart step 4) and the dashboard serves them to new machines at `/install.sh` and `/dl`. Set the version with `make dist VERSION=v0.1.0`.
 
 The installer on its own:
 
 ```sh
-AGENTSMITH_BASE_URL=http://127.0.0.1:8000 AGENTSMITH_INSTALL_DIR="$HOME/bin" sh scripts/install.sh
+AGENTSMITH_BASE_URL=http://localhost:8000 AGENTSMITH_INSTALL_DIR="$HOME/bin" sh scripts/install.sh
 ```
 
 `AGENTSMITH_BASE_URL` points at any directory holding the binaries and `checksums.txt`; `AGENTSMITH_VERSION` picks a GitHub release tag; `AGENTSMITH_INSTALL_DIR` sets the destination. `sh scripts/install_test.sh` tests the installer against a local HTTP server. Release packaging is described in [packaging/README.md](packaging/README.md).

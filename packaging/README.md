@@ -1,18 +1,34 @@
 # Packaging and releases
 
-Releases are built by [GoReleaser](https://goreleaser.com) from `.goreleaser.yaml` and published by `.github/workflows/release.yml` when a `v*` tag is pushed.
+Releases are built by [GoReleaser](https://goreleaser.com) from `.goreleaser.yaml` and published by `.github/workflows/release.yml` when a `v*` tag is pushed. The workflow runs the tests in a read-only job; only the publishing job can write to the repository, and no job keeps a git credential on disk. Its actions are pinned to commit SHAs.
 
 ## What a release contains
 
 | Artifact | Used by |
 |---|---|
-| `agentsmith-<os>-<arch>` for darwin and linux, amd64 and arm64 (raw static binaries) | `scripts/install.sh`, which downloads exactly these names |
-| `checksums.txt` (`<sha256>  <file>` lines for every artifact) | `install.sh` refuses to install a binary whose hash is missing or different |
-| `install.sh` | `curl -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh \| sh` |
+| `agentsmith-<os>-<arch>` for darwin and linux, amd64 and arm64 (standalone binaries built without cgo) | `scripts/install.sh`, which downloads exactly these names, and the dashboard's `/dl` |
+| `checksums.txt` (`<sha256>  <file>` lines for every artifact, including `install.sh`) | `install.sh` refuses to install a binary whose hash is missing or different |
+| `install.sh` | the dashboard's `/install.sh`, and direct installs from GitHub once the repository is public |
 | `agentsmith_<version>_<os>_<arch>.tar.gz` (binary, LICENSE, README) | the Homebrew cask |
 | `.deb` and `.rpm` (binary at `/usr/bin/agentsmith`) | `dpkg -i` / `rpm -i`; they enable or start no service |
 
-The version stamped into the binary (`agentsmith version`) is `git describe --tags --always --dirty`, the same string `make dist` uses.
+The version stamped into the binary (`agentsmith version`) is the `git describe` string (`v0.1.0` on a tag), the same one `make dist` uses for a clean checkout.
+
+## Deploy a release to a dashboard
+
+New machines install from the dashboard, which serves `/install.sh` and `/dl/*` from `<data-dir>/dist/`. The data directory is `~/.agentsmith/server` of the account that runs the dashboard, `/var/lib/agentsmith` when it runs as root, or whatever `--data-dir` says. Put the four binaries, `checksums.txt` and `install.sh` there, either from a release:
+
+```sh
+gh release download v0.1.0 --repo agent-grid/agentsmith --dir dist \
+  --pattern 'agentsmith-*' --pattern checksums.txt --pattern install.sh
+```
+
+(the GitHub CLI needs access while the repository is private), or from a source build with `make dist`. Then:
+
+```sh
+mkdir -p ~/.agentsmith/server/dist
+cp dist/agentsmith-* dist/checksums.txt dist/install.sh ~/.agentsmith/server/dist/
+```
 
 ## Cut a release
 
@@ -25,11 +41,19 @@ The version stamped into the binary (`agentsmith version`) is `git describe --ta
    ```
 
 3. The Release workflow runs the tests, then GoReleaser builds everything and creates the GitHub release with the artifacts above. Tags with a pre-release suffix (`v0.2.0-rc.1`) are marked as pre-releases.
-4. Check the release page, then try the installer against it on a scratch machine:
+4. Check the exact tag you cut, not "latest" (which skips pre-releases). Download it as above, verify it, and install from it on a scratch machine through a local server:
 
    ```sh
-   curl -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh
-   agentsmith version
+   (cd dist && sha256sum -c --ignore-missing checksums.txt)   # shasum -a 256 on macOS
+   python3 -m http.server 8000 --bind localhost --directory dist &
+   AGENTSMITH_BASE_URL=http://localhost:8000 AGENTSMITH_INSTALL_DIR="$(mktemp -d)" sh dist/install.sh
+   ```
+
+   Once the repository is public, the direct path works too:
+
+   ```sh
+   curl --proto '=https' --proto-redir '=https' -fsSL \
+     https://github.com/agent-grid/agentsmith/releases/download/v0.1.0/install.sh | AGENTSMITH_VERSION=v0.1.0 sh
    ```
 
 To build the same artifacts locally without publishing:
@@ -39,11 +63,14 @@ goreleaser check
 goreleaser release --snapshot --clean    # output in dist/
 ```
 
-`make dist` remains the quick path for a dashboard's own `/dl` directory: four binaries, `checksums.txt` and `install.sh`, nothing else.
-
 ## Switch on the Homebrew tap
 
-The `homebrew_casks` section targets the tap repository `agent-grid/homebrew-tap` with `skip_upload: true`, so releases build the cask but do not push it. When the repositories are public:
+The `homebrew_casks` section targets the tap repository `agent-grid/homebrew-tap` with `skip_upload: true`, so releases build the cask but do not push it. Before switching it on:
+
+1. Check the generated cask with Homebrew on a Mac: build a snapshot, then `brew install --cask ./dist/homebrew/Casks/agentsmith.rb` and `brew audit --cask --strict` on it in a scratch tap.
+2. The binaries are not signed or notarized, so macOS may refuse to run a cask-installed `agentsmith` until the quarantine flag is cleared. The cask has no hook for that. Until the binaries are notarized, point macOS users at `install.sh`, which clears the flag, or document `xattr -d com.apple.quarantine "$(brew --prefix)/bin/agentsmith"`.
+
+Then:
 
 1. Create `agent-grid/homebrew-tap` (public, with a default branch).
 2. Create a fine-grained token with `Contents: read and write` on that repository only, and add it to this repository's Actions secrets as `HOMEBREW_TAP_GITHUB_TOKEN`.
@@ -53,7 +80,7 @@ The `homebrew_casks` section targets the tap repository `agent-grid/homebrew-tap
    token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
    ```
 
-4. In `.github/workflows/release.yml`, pass the secret to the GoReleaser step:
+4. In `.github/workflows/release.yml`, pass the secret to the GoReleaser step of the release job:
 
    ```yaml
    env:
@@ -62,8 +89,6 @@ The `homebrew_casks` section targets the tap repository `agent-grid/homebrew-tap
    ```
 
 5. Cut a release. Users then install with `brew install --cask agent-grid/tap/agentsmith`.
-
-The binaries are not signed or notarized; the cask clears the quarantine flag after install so macOS runs them.
 
 ## Before publishing .deb and .rpm
 
