@@ -21,6 +21,9 @@ func (s *Server) initJobs() error {
 	s.jobs = &jobsState{wake: make(chan struct{}, 1)}
 	s.mux.HandleFunc("GET /api/ui/jobs", s.requireSession(s.listJobs))
 	s.mux.HandleFunc("GET /api/ui/overview", s.requireSession(s.overview))
+	s.mux.HandleFunc("GET /api/ui/repos", s.requireSession(s.repos))
+	s.mux.HandleFunc("GET /api/ui/benchmarks", s.requireSession(s.benchmarks))
+	s.mux.HandleFunc("GET /api/ui/capacity", s.requireSession(s.capacity))
 	return nil
 }
 

@@ -182,3 +182,35 @@ func (s *Store) JobMergeCount(ctx context.Context, repos []string, from, to time
 	AND runs.created_at BETWEEN ? AND ? AND runs.repo IN (`+placeholders+`))`, args...).Scan(&count)
 	return count, err
 }
+
+type WorkflowAttempt struct {
+	Repo, Workflow string
+	Seconds        float64
+}
+
+// JobWorkflowAttempts groups complete, non-skipped PR job sets at attempt
+// granularity, including jobs finishing after the attempt's creation window.
+func (s *Store) JobWorkflowAttempts(ctx context.Context, from, to time.Time) ([]WorkflowAttempt, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT j.repo,MAX(j.workflow_name),MAX(j.completed_at)-MIN(j.created_at)
+	FROM jobs j WHERE j.event IN ('pull_request','pull_request_target') AND j.conclusion<>'skipped'
+	AND EXISTS (SELECT 1 FROM runs r WHERE r.id=j.run_id)
+	AND (j.run_id,j.run_attempt) IN (
+		SELECT run_id,run_attempt FROM jobs WHERE created_at BETWEEN ? AND ?
+	) GROUP BY j.repo,j.run_id,j.run_attempt
+	HAVING COUNT(CASE WHEN j.status='completed' AND j.completed_at IS NOT NULL THEN 1 END)=COUNT(*)
+	AND MIN(j.created_at) BETWEEN ? AND ? AND MAX(j.completed_at)>=MIN(j.created_at) AND MAX(j.completed_at)<=?`,
+		from.Unix(), to.Unix(), from.Unix(), to.Unix(), to.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []WorkflowAttempt
+	for rows.Next() {
+		var attempt WorkflowAttempt
+		if err := rows.Scan(&attempt.Repo, &attempt.Workflow, &attempt.Seconds); err != nil {
+			return nil, err
+		}
+		out = append(out, attempt)
+	}
+	return out, rows.Err()
+}

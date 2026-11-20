@@ -1,0 +1,207 @@
+package analytics
+
+import (
+	"cmp"
+	"slices"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+type jobGroup struct {
+	pop  Population
+	runs map[int64]bool
+}
+
+func group() *jobGroup { return &jobGroup{runs: make(map[int64]bool)} }
+func (g *jobGroup) add(job api.Job) {
+	g.runs[job.RunID] = true
+	g.pop.Add(job)
+}
+func (g *jobGroup) rollup() api.RollupStats {
+	s := g.pop.Summary()
+	return api.RollupStats{Runs: len(g.runs), Jobs: s.Count, SuccessPct: s.SuccessPct, P50S: s.DurationP50S,
+		P95S: s.DurationP95S, Minutes: s.Minutes, QueueP95S: s.QueueP95S}
+}
+
+func Repos(jobs []store.JobRecord, watched []string) []api.RepoRollup {
+	type jobNode struct {
+		total    *jobGroup
+		machines map[api.MachineRef]*jobGroup
+	}
+	type workflowNode struct {
+		total *jobGroup
+		jobs  map[string]*jobNode
+	}
+	type repoNode struct {
+		total     *jobGroup
+		workflows map[string]*workflowNode
+	}
+	repos := make(map[string]*repoNode)
+	for _, repo := range watched {
+		repos[repo] = &repoNode{group(), make(map[string]*workflowNode)}
+	}
+	for _, job := range jobs {
+		if job.Conclusion == "skipped" {
+			continue
+		}
+		r := repos[job.Repo]
+		if r == nil {
+			r = &repoNode{group(), make(map[string]*workflowNode)}
+			repos[job.Repo] = r
+		}
+		w := r.workflows[job.Workflow]
+		if w == nil {
+			w = &workflowNode{group(), make(map[string]*jobNode)}
+			r.workflows[job.Workflow] = w
+		}
+		j := w.jobs[job.Name]
+		if j == nil {
+			j = &jobNode{group(), make(map[api.MachineRef]*jobGroup)}
+			w.jobs[job.Name] = j
+		}
+		r.total.add(job.Job)
+		w.total.add(job.Job)
+		j.total.add(job.Job)
+		if job.MachineName != "" || job.MachineID != "" {
+			m := api.MachineRef{ID: job.MachineID, DisplayName: job.MachineName}
+			if j.machines[m] == nil {
+				j.machines[m] = group()
+			}
+			j.machines[m].add(job.Job)
+		}
+	}
+	items := make([]api.RepoRollup, 0, len(repos))
+	for name, r := range repos {
+		repo := api.RepoRollup{Repo: name, Stats: r.total.rollup(), Workflows: make([]api.WorkflowRollup, 0, len(r.workflows))}
+		for name, w := range r.workflows {
+			workflow := api.WorkflowRollup{Workflow: name, Stats: w.total.rollup(), Jobs: make([]api.JobRollup, 0, len(w.jobs))}
+			for name, j := range w.jobs {
+				job := api.JobRollup{Name: name, Stats: j.total.rollup(), Machines: make([]api.MachineShare, 0, len(j.machines))}
+				for m, g := range j.machines {
+					job.Machines = append(job.Machines, api.MachineShare{MachineID: m.ID, MachineName: m.DisplayName, Count: g.pop.Count, P50S: Percentile(g.pop.Durations, .50)})
+				}
+				slices.SortFunc(job.Machines, func(a, b api.MachineShare) int {
+					if n := cmp.Compare(a.MachineName, b.MachineName); n != 0 {
+						return n
+					}
+					return cmp.Compare(a.MachineID, b.MachineID)
+				})
+				workflow.Jobs = append(workflow.Jobs, job)
+			}
+			slices.SortFunc(workflow.Jobs, func(a, b api.JobRollup) int { return cmp.Compare(a.Name, b.Name) })
+			repo.Workflows = append(repo.Workflows, workflow)
+		}
+		slices.SortFunc(repo.Workflows, func(a, b api.WorkflowRollup) int { return cmp.Compare(a.Workflow, b.Workflow) })
+		items = append(items, repo)
+	}
+	slices.SortFunc(items, func(a, b api.RepoRollup) int { return cmp.Compare(a.Repo, b.Repo) })
+	return items
+}
+
+func Benchmarks(jobs []store.JobRecord, window, repo, workflow string) api.Benchmarks {
+	type pair struct{ repo, workflow string }
+	type cell struct {
+		pop       Population
+		durations []float64
+	}
+	type dataset struct {
+		count int
+		jobs  map[string]map[string]*cell
+	}
+	data := make(map[pair]*dataset)
+	machines := make(map[string]api.MachineRef)
+	for _, job := range jobs {
+		if job.RanOn != api.RanOnFleet || job.MachineID == "" || job.Conclusion == "skipped" {
+			continue
+		}
+		key := pair{job.Repo, job.Workflow}
+		d := data[key]
+		if d == nil {
+			d = &dataset{jobs: make(map[string]map[string]*cell)}
+			data[key] = d
+		}
+		d.count++
+		row := d.jobs[job.Name]
+		if row == nil {
+			row = make(map[string]*cell)
+			d.jobs[job.Name] = row
+		}
+		c := row[job.MachineID]
+		if c == nil {
+			c = &cell{}
+			row[job.MachineID] = c
+		}
+		c.pop.Add(job.Job)
+		if job.Conclusion == "success" && job.DurationS != nil {
+			c.durations = append(c.durations, *job.DurationS)
+		}
+		machines[job.MachineID] = api.MachineRef{ID: job.MachineID, DisplayName: job.MachineName, OS: job.OS}
+	}
+	out := api.Benchmarks{Window: window, Repo: repo, Workflow: workflow, Options: []api.BenchOption{}, Machines: []api.MachineRef{}, Rows: []api.BenchmarkRow{}}
+	best := 0
+	for key, d := range data {
+		if (repo == "" || repo == key.repo) && (workflow == "" || workflow == key.workflow) &&
+			(d.count > best || (d.count == best && (key.repo < out.Repo || (key.repo == out.Repo && key.workflow < out.Workflow)))) {
+			best, out.Repo, out.Workflow = d.count, key.repo, key.workflow
+		}
+		enough := false
+		for _, row := range d.jobs {
+			for _, c := range row {
+				enough = enough || len(c.durations) >= 3
+			}
+		}
+		if enough {
+			out.Options = append(out.Options, api.BenchOption{Repo: key.repo, Workflow: key.workflow, Jobs: d.count})
+		}
+	}
+	slices.SortFunc(out.Options, func(a, b api.BenchOption) int {
+		if n := cmp.Compare(a.Repo, b.Repo); n != 0 {
+			return n
+		}
+		return cmp.Compare(a.Workflow, b.Workflow)
+	})
+	d := data[pair{out.Repo, out.Workflow}]
+	if d == nil {
+		return out
+	}
+	used := make(map[string]bool)
+	for name, cells := range d.jobs {
+		row := api.BenchmarkRow{Job: name, Cells: make(map[string]api.BenchmarkCell)}
+		var fastest float64
+		for id, c := range cells {
+			if len(c.durations) < 3 {
+				continue
+			}
+			p50 := *Percentile(c.durations, .50)
+			p90 := *Percentile(c.durations, .90)
+			row.Cells[id] = api.BenchmarkCell{N: len(c.durations), P50S: p50, P90S: p90, SuccessPct: Percent(float64(c.pop.Success), float64(c.pop.Decided))}
+			if row.Fastest == "" || p50 < fastest || (p50 == fastest && id < row.Fastest) {
+				row.Fastest, fastest = id, p50
+			}
+			used[id] = true
+		}
+		if len(row.Cells) == 0 {
+			continue
+		}
+		if fastest > 0 {
+			for id, c := range row.Cells {
+				ratio := c.P50S / fastest
+				c.Ratio = &ratio
+				row.Cells[id] = c
+			}
+		}
+		out.Rows = append(out.Rows, row)
+	}
+	for id := range used {
+		out.Machines = append(out.Machines, machines[id])
+	}
+	slices.SortFunc(out.Machines, func(a, b api.MachineRef) int {
+		if n := cmp.Compare(a.DisplayName, b.DisplayName); n != 0 {
+			return n
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	slices.SortFunc(out.Rows, func(a, b api.BenchmarkRow) int { return cmp.Compare(a.Job, b.Job) })
+	return out
+}
