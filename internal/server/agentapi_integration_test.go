@@ -13,8 +13,6 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 )
 
-func timeNow() time.Time { return time.Now() }
-
 // TestIntegrationEnrollHeartbeatMachines runs the real flow: init, serve,
 // log in, create a join token, enroll, heartbeat with one fake runner, then
 // read the machines list and the machine detail through the UI API.

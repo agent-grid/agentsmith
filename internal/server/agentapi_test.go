@@ -234,9 +234,8 @@ func TestHeartbeatSnapshotSemantics(t *testing.T) {
 	}
 }
 
-// fakeJobs records onRunnersChanged calls by watching the runners table is
-// not possible from here (the seam belongs to the jobs half), so this test
-// checks the store's change detection that drives it.
+// TestRunnerChangeDetection checks the change detection that decides when
+// the heartbeat calls onRunnersChanged (a seam the jobs half implements).
 func TestRunnerChangeDetection(t *testing.T) {
 	e := newTestEnv(t)
 	er := e.mustEnroll()

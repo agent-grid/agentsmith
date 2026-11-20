@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -186,7 +187,7 @@ func TestTokenCreateOutput(t *testing.T) {
 		t.Fatalf("command: %s", lines[1])
 	}
 	st, _ := openStore(dir)
-	tok, err := st.UsableJoinToken(context.Background(), hashToken(lines[0]), timeNow())
+	tok, err := st.UsableJoinToken(context.Background(), hashToken(lines[0]), time.Now())
 	st.Close()
 	if err != nil || tok.UsesLeft != 3 {
 		t.Fatalf("stored token: %+v %v", tok, err)
