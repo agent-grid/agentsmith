@@ -139,6 +139,10 @@ join)
 service)
 	if [ -n "${AGENTSMITH_JOIN_TOKEN:-}" ]; then t=token-leaked; else t=no-token; fi
 	echo "${via}$* $home $t" >>"$log"
+	if [ "${FAKE_SERVICE_FAIL:-0}" = 1 ]; then
+		echo "error: launchctl bootstrap failed" >&2
+		exit 1
+	fi
 	;;
 *)
 	echo "fake agentsmith: unexpected $*" >>"$log"
@@ -156,17 +160,25 @@ fakebin=$work/fakebin
 mkdir -p "$fakebin"
 cat >"$fakebin/sudo" <<'EOF'
 #!/bin/sh
-# FAKE_SUDO=nopasswd: passwordless sudo, minus the privileges; -l allows any
-# command. Anything else: every call fails like sudo without a terminal.
+# FAKE_SUDO=nopasswd: passwordless sudo, minus the privileges.
+# FAKE_SUDO=listonly: `sudo -l` allows any command, but running one needs a
+# password (sudoers with mixed rules). Anything else: every call needs a
+# password.
+if [ "${1:-}" = -n ]; then shift; fi
+if [ "${1:-}" = -l ] && [ "${FAKE_SUDO:-deny}" != deny ]; then exit 0; fi
 if [ "${FAKE_SUDO:-deny}" != nopasswd ]; then
 	echo "sudo: a password is required" >&2
 	exit 1
 fi
-if [ "${1:-}" = -n ]; then shift; fi
-if [ "${1:-}" = -l ]; then exit 0; fi
 FAKE_VIA_SUDO=1 exec "$@"
 EOF
 chmod 0755 "$fakebin/sudo"
+
+# An ls that reports every path as root-owned and not group or world
+# writable, to reach the system-service branch without being root.
+mkdir -p "$work/rootls"
+printf '#!/bin/sh\nfor a; do last=$a; done\necho "drwxr-xr-x  2 root  wheel  64 Jan  1 00:00 $last"\n' >"$work/rootls/ls"
+chmod 0755 "$work/rootls/ls"
 
 mkdir -p "$work/uname-os" "$work/uname-arch"
 printf '#!/bin/sh\ncase "$1" in -s) echo FreeBSD ;; *) echo amd64 ;; esac\n' >"$work/uname-os/uname"
@@ -178,28 +190,14 @@ mkdir -p "$work/fakecurl"
 printf '#!/bin/sh\necho "$*" >>"$FAKE_DL_LOG"\nexit 22\n' >"$work/fakecurl/curl"
 chmod 0755 "$work/fakecurl/curl"
 
-# A PATH without curl, with a wget that does (gnu) or does not (busybox)
-# offer --https-only.
-for kind in gnu busybox; do
-	d=$work/nocurl-$kind
-	mkdir -p "$d"
-	for c in uname sysctl awk mktemp grep sha256sum shasum rm id cat tr; do
-		p=$(command -v "$c" 2>/dev/null) && ln -s "$p" "$d/$c"
-	done
-	help="Usage: wget [OPTION]... [URL]..."
-	if [ "$kind" = gnu ]; then help="$help
-       --https-only                only follow secure HTTPS links"; fi
-	{
-		echo '#!/bin/sh'
-		echo 'if [ "$1" = --help ]; then cat <<HELP'
-		echo "$help"
-		echo 'HELP'
-		echo 'exit 0; fi'
-		echo 'echo "$*" >>"$FAKE_DL_LOG"'
-		echo 'exit 1'
-	} >"$d/wget"
-	chmod 0755 "$d/wget"
+# A PATH without curl, with a wget that records its arguments and fails.
+d=$work/nocurl
+mkdir -p "$d"
+for c in uname sysctl awk mktemp grep sha256sum shasum rm id cat tr; do
+	p=$(command -v "$c" 2>/dev/null) && ln -s "$p" "$d/$c"
 done
+printf '#!/bin/sh\necho "$*" >>"$FAKE_DL_LOG"\nexit 1\n' >"$d/wget"
+chmod 0755 "$d/wget"
 
 # --- HTTP server ----------------------------------------------------------------
 port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
@@ -360,13 +358,15 @@ for sh in $shells; do
 
 	dir=$(fresh_dir)
 	dl=$work/dl.$n
-	inst PATH="$work/nocurl-gnu" FAKE_DL_LOG="$dl" AGENTSMITH_BASE_URL="https://downloads.example.com/agentsmith" AGENTSMITH_INSTALL_DIR="$dir"
-	check "wget: an https base URL uses --https-only" eval '[ "$rc" != 0 ] && has "$dl" "--https-only" && nothing_installed "$dir"'
+	inst PATH="$work/nocurl" FAKE_DL_LOG="$dl" AGENTSMITH_BASE_URL="https://downloads.example.com/agentsmith" AGENTSMITH_INSTALL_DIR="$dir"
+	check "wget only: an https base URL is refused before any download" eval '[ "$rc" != 0 ] &&
+		has "$out" "need curl to download over HTTPS" && [ ! -s "$dl" ] && nothing_installed "$dir"'
 
 	dir=$(fresh_dir)
 	dl=$work/dl.$n
-	inst PATH="$work/nocurl-busybox" FAKE_DL_LOG="$dl" AGENTSMITH_BASE_URL="https://downloads.example.com/agentsmith" AGENTSMITH_INSTALL_DIR="$dir"
-	check "wget without --https-only: refuses an https base URL" eval '[ "$rc" != 0 ] && has "$out" "wget with --https-only" && [ ! -s "$dl" ]'
+	inst PATH="$work/nocurl" FAKE_DL_LOG="$dl" AGENTSMITH_BASE_URL="http://dashboard.example.com:7878/dl" AGENTSMITH_INSTALL_DIR="$dir"
+	check "wget only: a plain http base URL downloads with wget" eval '[ "$rc" != 0 ] &&
+		has "$dl" "http://dashboard.example.com:7878/dl/$asset" && nothing_installed "$dir"'
 
 	dir=$(fresh_dir)
 	inst PATH="$work/uname-os:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/good" AGENTSMITH_INSTALL_DIR="$dir"
@@ -418,6 +418,28 @@ for sh in $shells; do
 			AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=nopasswd -- --join="$url"
 		check "--join, passwordless sudo but a user-owned binary: user service, never run as root" eval '[ "$rc" = 0 ] &&
 			no_token_in_output && log_is "join token-ok home-ok $url -" "service install agent home-ok no-token"'
+
+		dir=$(fresh_dir)
+		ah=$(fresh_dir)/agent-home
+		inst PATH="$work/rootls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" \
+			FAKE_EXPECT_HOME="$ah" AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=nopasswd -- --join "$url"
+		check "root-owned binary, sudo -n runs the command: system service for this user" eval '[ "$rc" = 0 ] &&
+			no_token_in_output && log_is "join token-ok home-ok $url -" "sudo service install agent --user $me home-ok no-token"'
+
+		dir=$(fresh_dir)
+		ah=$(fresh_dir)/agent-home
+		inst PATH="$work/rootls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" \
+			FAKE_EXPECT_HOME="$ah" AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=listonly -- --join "$url"
+		check "root-owned binary, sudo -l allows but sudo -n needs a password: falls back to a user service" eval '[ "$rc" = 0 ] &&
+			has "$out" "installing a user service instead" && log_is "join token-ok home-ok $url -" "service install agent home-ok no-token"'
+
+		dir=$(fresh_dir)
+		ah=$(fresh_dir)/agent-home
+		inst PATH="$work/rootls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" \
+			FAKE_EXPECT_HOME="$ah" AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=nopasswd FAKE_SERVICE_FAIL=1 -- --join "$url"
+		check "root-owned binary, the service install fails under sudo: stops with its error, no fallback" eval '[ "$rc" != 0 ] &&
+			has "$out" "launchctl bootstrap failed" && has "$out" "service install failed" &&
+			log_is "join token-ok home-ok $url -" "sudo service install agent --user $me home-ok no-token"'
 
 		dir=$(fresh_dir)
 		ah=$(fresh_dir)/agent-home

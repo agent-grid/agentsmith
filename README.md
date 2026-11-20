@@ -78,11 +78,13 @@ gh release download --repo agent-grid/agentsmith --dir dist \
 
 Once the repository is public, anonymous downloads from `https://github.com/agent-grid/agentsmith/releases/latest/download/` work too.
 
-**2. Install the binary on the dashboard machine.** Pick the file for this machine (`darwin` or `linux`, `amd64` or `arm64`), check it against `checksums.txt` (use `sha256sum -c -` on Linux), and install it:
+**2. Install the binary on the dashboard machine.** Pick the file for this machine (`darwin` or `linux`, `amd64` or `arm64`). The commands below install it only if its line in `checksums.txt` exists and matches; on macOS, use `shasum -a 256 -c` in place of `sha256sum -c`:
 
 ```sh
-(cd dist && grep ' agentsmith-linux-amd64$' checksums.txt | shasum -a 256 -c -)
-sudo install -m 0755 dist/agentsmith-linux-amd64 /usr/local/bin/agentsmith
+(cd dist &&
+  grep ' agentsmith-linux-amd64$' checksums.txt > agentsmith.sha256 &&
+  sha256sum -c agentsmith.sha256 &&
+  sudo install -m 0755 agentsmith-linux-amd64 /usr/local/bin/agentsmith)
 ```
 
 **3. Create the dashboard.** Run this as the OS account that will run the dashboard; pick one that no CI job runs as.
@@ -127,17 +129,20 @@ Then add repos to watch, in Settings or with `agentsmith server watch add acme/w
 **7. Add a machine.** Settings → Add machine creates a one-time join token and shows a command to paste on the new machine. Run it as the regular account that should own the runners, not as root: managed runners refuse to run as root.
 
 ```sh
+# https:// dashboard
+curl --proto '=https' --proto-redir '=https' -fsSL <server-url>/install.sh | AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join <server-url>
+# plain http:// dashboard on an encrypted overlay
 curl -fsSL <server-url>/install.sh | AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join <server-url> --allow-http
 ```
 
-The command includes `--allow-http` when the dashboard URL is plain `http://`. The new machine needs no GitHub access: the script downloads `agentsmith` from the dashboard, checks its SHA-256, enrolls the machine and installs the agent service. The machine shows up within 15 seconds.
+For an `https://` dashboard, `--proto '=https' --proto-redir '=https'` stops curl from following a redirect to plain HTTP before the installer even starts; the installer applies the same rule to its own downloads, and needs curl for them. For a plain `http://` dashboard the command adds `--allow-http`, and the installer can use curl or wget. The new machine needs no GitHub access: the script downloads `agentsmith` from the dashboard, checks its SHA-256, enrolls the machine and installs the agent service. The machine shows up within 15 seconds.
 
-The agent runs as a system service when the binary is in a root-owned directory (`/usr/local/bin`, installed with sudo) and passwordless sudo allows the service install. Otherwise it runs as a user service: on Linux, run `sudo loginctl enable-linger <user>` once so it survives logout; on macOS it runs while that user is logged in.
+The agent runs as a system service when the binary is in a root-owned directory (`/usr/local/bin`, installed with sudo) and sudo runs the service install without a password. If sudo declines, the installer says so and installs a user service. Otherwise it runs as a user service: on Linux, run `sudo loginctl enable-linger <user>` once so it survives logout; on macOS it runs while that user is logged in.
 
 The pasted command leaves the join token (single-use, valid for one hour) in your shell history. To avoid that, remove only `AGENTSMITH_JOIN_TOKEN=asj_...` from the generated command and keep everything else, including `--allow-http` if it is there. The installer then asks for the token without echoing it:
 
 ```sh
-curl -fsSL <server-url>/install.sh | sh -s -- --join <server-url> --allow-http
+curl --proto '=https' --proto-redir '=https' -fsSL <server-url>/install.sh | sh -s -- --join <server-url>
 ```
 
 **8. Give it a runner.** Either tick "create a runner" when you create the join token (repo, labels, count), or run this on the machine with a registration token on stdin:
@@ -149,7 +154,7 @@ gh api -X POST repos/acme/web/actions/runners/registration-token --jq .token \
 
 If the join token's runner could not be created, the installer still installs the agent service, says so, and exits non-zero; add the runner with the command above.
 
-**9. Check that it takes a job.** This repository ships [`.github/workflows/selfhosted-canary.yml`](.github/workflows/selfhosted-canary.yml), a manual workflow with one input, `runner_label`. Copy it into the repo the runner serves and run it from the Actions tab with the new runner's unique label. The job prints the machine's OS, architecture, CPU count and memory, then `canary ok`. It needs no secrets and no token permissions, and only collaborators with write access can run it.
+**9. Check that it takes a job.** This repository ships [`.github/workflows/selfhosted-canary.yml`](.github/workflows/selfhosted-canary.yml), a manual workflow with one input, `runner_label`. Copy it into the repo the runner serves and run it from the Actions tab with the new runner's unique label. Its own steps print the machine's OS, architecture, CPU count and memory, then `canary ok`. It needs no secrets and no token permissions, and only collaborators with write access can run it. Use it only in a private repository: GitHub's runner itself writes the runner name and the machine name into every job's "Set up job" log, and logs of public repositories are public.
 
 ## Use it in a workflow
 
@@ -200,7 +205,7 @@ Runners created with `agentsmith runner add` (or by a join token with a runner s
 The dashboard is meant for a private network: Tailscale, WireGuard or a trusted LAN.
 
 - **Private by default.** The server listens on loopback port 7878 unless told otherwise; `--tailscale` binds only the Tailscale address. Any other address needs an explicit `--listen`. Plain HTTP beyond loopback needs the admin's explicit opt-in (`--tailscale`, or `--insecure-http` for another encrypted overlay); without it or TLS (`--tls-cert`, `--tls-key`) the server warns and refuses to create join tokens.
-- **Agent transport.** `agentsmith join` and the agent refuse a plain `http://` dashboard that is not loopback unless enrolled with `--allow-http`. Over HTTPS the certificate is always verified. The installer never follows a redirect from HTTPS to plain HTTP.
+- **Agent transport.** `agentsmith join` and the agent refuse a plain `http://` dashboard that is not loopback unless enrolled with `--allow-http`. Over HTTPS the certificate is always verified. The installer downloads from an `https://` URL only with curl, which it tells to refuse any redirect to plain HTTP; wget, which cannot refuse that, is used only for a plain `http://` dashboard URL. Fetch the installer itself the same way, with `curl --proto '=https' --proto-redir '=https' -fsSL` for an `https://` URL.
 - **Login.** One admin account. The password is generated at init and stored as a bcrypt hash; `agentsmith server passwd` resets it. Sessions are `HttpOnly`, `SameSite=Strict` cookies, and logins are rate-limited.
 - **Join tokens** expire (default 1 hour) and are single-use by default. The server stores only their hash. The installer takes the token from `AGENTSMITH_JOIN_TOKEN` or prompts for it without echo, hands it to `agentsmith join` on stdin, and never prints it. The pasted add-machine command puts the token in shell history; use the prompt to avoid that.
 - **The agent credential only sends heartbeats** for its own machine. It cannot read dashboard data or mint GitHub tokens. Revoking a machine in the UI cuts it off.

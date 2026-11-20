@@ -4,9 +4,10 @@ name: Self-hosted canary
 # tab with the unique label of the machine's runner. It stays in the repo as
 # the acceptance test for adding machines. Only collaborators with write access
 # can dispatch it. No checkout, no secrets, no third-party actions, no token
-# permissions. The input is used only in runs-on, never in a shell line. The
-# log shows OS, architecture, CPU count and memory only: no hostname and no
-# runner name, which can be derived from the hostname.
+# permissions. The input is used only in runs-on, never in a shell line. Its
+# own steps print OS, architecture, CPU count and memory only, but GitHub's
+# runner writes the runner name and the machine name into the "Set up job"
+# log of every job, so keep this workflow in private repositories only.
 
 on:
   workflow_dispatch:

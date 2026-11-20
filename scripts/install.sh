@@ -5,11 +5,16 @@
 # verifies its SHA-256 against checksums.txt and installs it. With --join it
 # also enrolls the machine with a dashboard and installs the agent service.
 #
-#   curl -fsSL <server-url>/install.sh | AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join <server-url> [--allow-http]
+#   curl --proto '=https' --proto-redir '=https' -fsSL <server-url>/install.sh |
+#     AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join <server-url>
+#   curl -fsSL <server-url>/install.sh |             # plain http dashboard
+#     AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join <server-url> --allow-http
 #   curl --proto '=https' --proto-redir '=https' -fsSL \
 #     https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh
 #
 # (The GitHub release URL works anonymously once the repository is public.)
+# Downloads from an https:// base URL need curl; wget is only used for a plain
+# http:// dashboard URL.
 #
 # Options:
 #   --join URL      enroll with the dashboard at URL, then install the agent
@@ -130,22 +135,20 @@ detect_platform() {
 	fi
 }
 
-# Checks there is a downloader that can keep HTTPS downloads on HTTPS.
+# HTTPS downloads need curl: it can refuse a redirect to plain http, and wget
+# cannot (its --https-only applies to recursive downloads only). wget is used
+# only when the base URL itself is plain http (a dashboard on a private
+# overlay network).
 check_downloader() {
 	if have curl; then
 		return 0
 	fi
-	have wget || die "need curl or wget"
 	case "$base_url" in
-	https://*)
-		wget --help 2>&1 | grep -q -- --https-only ||
-			die "need curl, or a wget with --https-only, to download over HTTPS"
-		;;
+	https://*) die "need curl to download over HTTPS (wget cannot refuse a redirect to plain http)" ;;
 	esac
+	have wget || die "need curl or wget"
 }
 
-# An https URL never follows a redirect to plain http. Plain http is only used
-# when the base URL itself is http (a dashboard on a private overlay).
 download() { # url file
 	if have curl; then
 		case "$1" in
@@ -153,10 +156,7 @@ download() { # url file
 		*) curl -fsSL --retry 2 -o "$2" "$1" ;;
 		esac
 	else
-		case "$1" in
-		https://*) wget -q --https-only -O "$2" "$1" ;;
-		*) wget -q -O "$2" "$1" ;;
-		esac
+		wget -q -O "$2" "$1"
 	fi
 }
 
@@ -224,6 +224,12 @@ root_owned() { # path
 		awk '{ exit !($3 == "root" && substr($1, 6, 1) != "w" && substr($1, 9, 1) != "w") }'
 }
 
+# True when sudo itself declined to run a command (password needed, terminal
+# needed, or not permitted), judging by its messages under LC_ALL=C.
+sudo_declined() { # stderr-file
+	grep -E -q '^sudo: |is not allowed to execute|not in the sudoers|may not run sudo' "$1"
+}
+
 file_sum() { # file; prints nothing when it does not exist
 	if [ -f "$1" ]; then
 		cksum <"$1" 2>/dev/null || true
@@ -272,16 +278,25 @@ install_service() { # bin
 			die "service install failed; the enrollment is saved in $agent_home; retry with: AGENTSMITH_HOME=$agent_home $bin service install agent --user $user"
 		return 0
 	fi
-	# A system service runs the binary as root, so only use one when root owns
-	# the binary and its directory, and passwordless sudo allows exactly this
-	# command. Anything else gets a user service.
-	set -- env AGENTSMITH_HOME="$agent_home" "$bin" service install agent --user "$user"
-	if root_owned "$install_dir" && root_owned "$bin" && have sudo &&
-		sudo -n -l "$@" </dev/null >/dev/null 2>&1; then
+	# A system service runs the binary as root, so only try one when root owns
+	# the binary and its directory. `sudo -l` is no answer (sudoers can list a
+	# command it will not run without a password), so run the command itself
+	# with sudo -n. If sudo declines, fall back to a user service; if the
+	# service install itself fails, stop with its error.
+	if root_owned "$install_dir" && root_owned "$bin" && have sudo; then
+		set -- env AGENTSMITH_HOME="$agent_home" "$bin" service install agent --user "$user"
 		say "installing the agent service (system service running as $user)"
-		sudo -n "$@" </dev/null ||
+		sudo_err=$tmp_dir/sudo.err
+		if LC_ALL=C sudo -n "$@" </dev/null 2>"$sudo_err"; then
+			cat "$sudo_err" >&2
+			return 0
+		fi
+		if sudo_declined "$sudo_err"; then
+			say "sudo will not run that without a password; installing a user service instead"
+		else
+			cat "$sudo_err" >&2
 			die "service install failed; the enrollment is saved in $agent_home; retry with: sudo $*"
-		return 0
+		fi
 	fi
 	say "installing the agent service (user service)"
 	AGENTSMITH_HOME=$agent_home "$bin" service install agent </dev/null ||
