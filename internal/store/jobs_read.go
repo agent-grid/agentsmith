@@ -1,0 +1,184 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+)
+
+type JobQuery struct {
+	Repo, Workflow, Name, Machine, RanOn, Status, Conclusion, Branch string
+	From, To, CursorTime                                             time.Time
+	CursorID                                                         int64
+	Limit                                                            int
+}
+
+type JobRecord struct {
+	api.Job
+	OS string
+}
+
+func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) {
+	query := `SELECT j.id,j.run_id,j.run_attempt,j.repo,j.workflow_name,j.name,j.head_branch,j.event,j.head_sha,j.status,
+		j.conclusion,j.created_at,j.started_at,j.completed_at,j.runner_id,j.runner_name,j.runner_group_name,
+		j.ran_on,COALESCE(j.machine_id,''),COALESCE(m.display_name,''),COALESCE(m.os,''),j.labels_json,j.html_url
+		FROM jobs j LEFT JOIN machines m ON j.machine_id=m.id WHERE j.conclusion<>'skipped'`
+	var args []any
+	for _, filter := range []struct{ column, value string }{
+		{"repo", q.Repo}, {"workflow_name", q.Workflow}, {"name", q.Name}, {"machine_id", q.Machine},
+		{"ran_on", q.RanOn}, {"status", q.Status}, {"conclusion", q.Conclusion}, {"head_branch", q.Branch},
+	} {
+		if filter.value != "" {
+			query += " AND j." + filter.column + "=?"
+			args = append(args, filter.value)
+		}
+	}
+	if !q.From.IsZero() {
+		query += " AND j.created_at>=?"
+		args = append(args, q.From.Unix())
+	}
+	if !q.To.IsZero() {
+		query += " AND j.created_at<=?"
+		args = append(args, q.To.Unix())
+	}
+	if !q.CursorTime.IsZero() {
+		query += " AND (j.created_at,j.id)<(?,?)"
+		args = append(args, q.CursorTime.Unix(), q.CursorID)
+	}
+	query += " ORDER BY j.created_at DESC,j.id DESC"
+	if q.Limit > 0 {
+		query += " LIMIT ?"
+		args = append(args, q.Limit)
+	}
+	rows, err := s.DB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]JobRecord, 0)
+	for rows.Next() {
+		item, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func scanJob(rows *sql.Rows) (JobRecord, error) {
+	var job JobRecord
+	var created int64
+	var started, completed, id sql.NullInt64
+	var labels string
+	err := rows.Scan(&job.ID, &job.RunID, &job.RunAttempt, &job.Repo, &job.Workflow, &job.Name, &job.Branch,
+		&job.Event, &job.HeadSHA, &job.Status, &job.Conclusion, &created, &started, &completed, &id, &job.RunnerName,
+		&job.RunnerGroup, &job.RanOn, &job.MachineID, &job.MachineName, &job.OS, &labels, &job.HTMLURL)
+	if err != nil {
+		return job, err
+	}
+	job.CreatedAt, job.StartedAt, job.CompletedAt = Time(created), NullTime(started), NullTime(completed)
+	if id.Valid {
+		job.RunnerID = &id.Int64
+	}
+	if started.Valid && started.Int64 >= created {
+		queue := float64(started.Int64 - created)
+		job.QueueS = &queue
+	}
+	if job.Status == "completed" && started.Valid && completed.Valid && completed.Int64 >= started.Int64 {
+		duration := float64(completed.Int64 - started.Int64)
+		job.DurationS = &duration
+	}
+	switch job.RanOn {
+	case api.RanOnHosted:
+		job.MachineName = "GitHub-hosted"
+	case api.RanOnOther:
+		job.MachineName = "other"
+	}
+	err = json.Unmarshal([]byte(labels), &job.Labels)
+	return job, err
+}
+
+type JobSample struct {
+	MachineID, OS string
+	T             time.Time
+	CPU           float64
+	Online, Busy  *int
+}
+
+func (s *Store) JobSamples(ctx context.Context, from, to time.Time) ([]JobSample, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT m.id,m.os,s.t,s.cpu_pct,s.runners_online,s.runners_busy
+		FROM machines m JOIN samples s ON m.id=s.machine_id
+		WHERE m.revoked_at IS NULL AND s.t BETWEEN ? AND ? ORDER BY m.id,s.t`, from.Unix(), to.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var samples []JobSample
+	for rows.Next() {
+		var sample JobSample
+		var t int64
+		if err := rows.Scan(&sample.MachineID, &sample.OS, &t, &sample.CPU, &sample.Online, &sample.Busy); err != nil {
+			return nil, err
+		}
+		sample.T = Time(t)
+		samples = append(samples, sample)
+	}
+	return samples, rows.Err()
+}
+
+func (s *Store) JobFleetCounts(ctx context.Context, now time.Time) (api.Counts, api.Counts, error) {
+	cutoff := now.Add(-OnlineAfter).Unix()
+	var machines, runners api.Counts
+	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(CASE WHEN m.last_seen_at>=? THEN 1 END),
+		COUNT(CASE WHEN m.last_seen_at>=? AND EXISTS(SELECT 1 FROM runners r WHERE r.machine_id=m.id AND r.listener=1 AND r.busy=1) THEN 1 END)
+		FROM machines m WHERE revoked_at IS NULL`, cutoff, cutoff).Scan(&machines.Total, &machines.Online, &machines.Busy)
+	if err != nil {
+		return machines, runners, err
+	}
+	err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(CASE WHEN m.last_seen_at>=? AND r.listener=1 THEN 1 END),
+		COUNT(CASE WHEN m.last_seen_at>=? AND r.listener=1 AND r.busy=1 THEN 1 END)
+		FROM runners r JOIN machines m ON m.id=r.machine_id WHERE m.revoked_at IS NULL`, cutoff, cutoff).
+		Scan(&runners.Total, &runners.Online, &runners.Busy)
+	machines.Offline = machines.Total - machines.Online
+	runners.Offline = runners.Total - runners.Online
+	return machines, runners, err
+}
+
+func (s *Store) JobMachines(ctx context.Context) ([]api.MachineRef, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,display_name,os FROM machines WHERE revoked_at IS NULL ORDER BY display_name,id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]api.MachineRef, 0)
+	for rows.Next() {
+		var m api.MachineRef
+		if err := rows.Scan(&m.ID, &m.DisplayName, &m.OS); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) JobMergeCount(ctx context.Context, repos []string, from, to time.Time) (int, error) {
+	if len(repos) == 0 {
+		return 0, nil
+	}
+	placeholders := strings.Repeat("?,", len(repos)-1) + "?"
+	args := []any{from.Unix(), to.Unix()}
+	for _, repo := range repos {
+		args = append(args, repo)
+	}
+	var count int
+	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM (
+	SELECT DISTINCT runs.repo,runs.head_sha FROM runs JOIN repos ON repos.full_name=runs.repo
+	WHERE runs.event='push' AND runs.head_branch=repos.default_branch AND repos.default_branch<>'' AND runs.head_sha<>''
+	AND runs.created_at BETWEEN ? AND ? AND runs.repo IN (`+placeholders+`))`, args...).Scan(&count)
+	return count, err
+}
