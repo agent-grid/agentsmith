@@ -22,7 +22,7 @@ Usage:
   agentsmith server passwd | token create | github set-token
   agentsmith join <server-url> <join-token|->
   agentsmith agent [run]
-  agentsmith runner list | add | remove | adopt
+  agentsmith runner list | add | remove | observe
   agentsmith service install|uninstall|status server|agent
   agentsmith status
   agentsmith version
