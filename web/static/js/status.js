@@ -81,6 +81,6 @@ export function hintPill(level) {
 export function ranOnWord(job) {
   if (job.ran_on === 'fleet') return job.machine_name || 'fleet';
   if (job.ran_on === 'hosted') return 'GitHub-hosted';
-  if (job.ran_on === 'other') return 'other';
+  if (job.ran_on === 'other') return 'other (unclassified)';
   return '';
 }

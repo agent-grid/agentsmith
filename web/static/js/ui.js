@@ -5,14 +5,18 @@ import { api } from './api.js';
 
 export const WINDOWS = ['1h', '24h', '7d', '14d', '30d'];
 
-export function windowOf(ctx, def = '24h') {
+export function windowOf(ctx, def = '24h', windows = WINDOWS) {
   const w = ctx.query.get('window');
-  return WINDOWS.includes(w) ? w : def;
+  return windows.includes(w) ? w : def;
 }
 
-export function windowPicker(ctx, current) {
+// Sample-based pages (utilization, capacity, machine charts) offer up to 7d:
+// the server keeps samples for 7 days.
+export const SAMPLE_WINDOWS = ['1h', '24h', '7d'];
+
+export function windowPicker(ctx, current, windows = WINDOWS) {
   return h('div', { class: 'seg', role: 'group', 'aria-label': 'Time window' },
-    WINDOWS.map(w => h('button', {
+    windows.map(w => h('button', {
       type: 'button',
       class: w === current ? 'on' : null,
       'aria-pressed': w === current ? 'true' : 'false',
@@ -142,7 +146,7 @@ export function ranOnCell(job) {
   }
   const w = ranOnWord(job);
   if (w) return h('span', { class: 'muted' }, w);
-  return h('span', { class: 'faint' }, 'not started');
+  return h('span', { class: 'faint nowrap' }, 'not started');
 }
 
 export function jobNameCell(job) {

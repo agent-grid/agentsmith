@@ -85,53 +85,62 @@ export function utilBars(container, points, { height = 180, onHover } = {}) {
   return svg;
 }
 
-// Line chart for one series. points: [{t, v}], v may be null.
-export function lineChart(container, points, { height = 140, max, fmt = v => v.toFixed(0), area = true, onHover } = {}) {
+// Line chart for one series, positioned by time. points: [{t, v}], v may be
+// null. The line breaks where samples are missing (a gap of more than 2.5
+// buckets), so an offline machine shows a gap, not a zero.
+export function lineChart(container, points, { height = 140, max, fmt = v => v.toFixed(0), area = true, onHover, from, to } = {}) {
   const width = Math.max(260, container.clientWidth || 400);
   const left = 34, right = 6, top = 8, bottom = 20;
   const plotW = width - left - right;
   const plotH = height - top - bottom;
   const svg = frame(width, height);
   const vals = points.map(p => p.v).filter(isNum);
-  const maxV = isNum(max) ? max : niceMax(Math.max(0.001, ...vals));
+  const maxV = isNum(max) ? Math.max(max, ...vals) : niceMax(Math.max(0.001, ...vals));
   yAxis(svg, maxV, left, top, plotH, width, fmt);
   const n = points.length;
   if (n === 0) return svg;
-  const xAt = i => left + (n === 1 ? plotW / 2 : (i / (n - 1)) * plotW);
+  const ts = points.map(p => Date.parse(p.t));
+  const t0 = isNum(from) ? from : ts[0];
+  const t1 = isNum(to) ? to : ts[n - 1];
+  const span = Math.max(1, t1 - t0);
+  const xAt = t => left + Math.max(0, Math.min(1, (t - t0) / span)) * plotW;
   const yAt = v => top + plotH - (Math.min(v, maxV) / maxV) * plotH;
-  let d = '';
-  let segStart = -1;
-  const areas = [];
+  const steps = [];
+  for (let i = 1; i < n; i++) steps.push(ts[i] - ts[i - 1]);
+  steps.sort((a, b) => a - b);
+  const step = steps.length ? steps[Math.floor(steps.length / 2)] : span;
+  const segs = [];
   let cur = [];
   points.forEach((p, i) => {
-    if (isNum(p.v)) {
-      d += `${segStart === -1 || !isNum(points[i - 1]?.v) ? 'M' : 'L'}${xAt(i).toFixed(1)} ${yAt(p.v).toFixed(1)} `;
-      if (segStart === -1) segStart = i;
-      cur.push([xAt(i), yAt(p.v)]);
-    } else if (cur.length) {
-      areas.push(cur); cur = [];
-    }
+    const gap = i > 0 && ts[i] - ts[i - 1] > step * 2.5;
+    if (!isNum(p.v) || gap) { if (cur.length) segs.push(cur); cur = []; }
+    if (isNum(p.v)) cur.push([xAt(ts[i]), yAt(p.v)]);
   });
-  if (cur.length) areas.push(cur);
-  if (area) {
-    for (const a of areas) {
-      if (a.length < 2) continue;
-      const base = top + plotH;
+  if (cur.length) segs.push(cur);
+  const base = top + plotH;
+  for (const a of segs) {
+    if (area && a.length > 1) {
       const ad = `M${a[0][0].toFixed(1)} ${base} ` + a.map(([x, y]) => `L${x.toFixed(1)} ${y.toFixed(1)}`).join(' ') + ` L${a[a.length - 1][0].toFixed(1)} ${base} Z`;
       svg.appendChild(s('path', { class: 'area', d: ad }));
     }
+    if (a.length === 1) {
+      svg.appendChild(s('circle', { cx: a[0][0].toFixed(1), cy: a[0][1].toFixed(1), r: 1.5, fill: 'var(--as-chart-line)' }));
+    } else {
+      svg.appendChild(s('path', { class: 'line', d: a.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ') }));
+    }
   }
-  svg.appendChild(s('path', { class: 'line', d: d.trim() }));
   if (onHover) {
-    const step = n > 1 ? plotW / (n - 1) : plotW;
+    const w = Math.max(1, (step / span) * plotW);
     points.forEach((p, i) => {
-      const hit = s('rect', { x: (xAt(i) - step / 2).toFixed(1), y: top, width: Math.max(1, step).toFixed(1), height: plotH, fill: 'transparent' });
+      const hit = s('rect', { x: (xAt(ts[i]) - w / 2).toFixed(1), y: top, width: w.toFixed(1), height: plotH, fill: 'transparent' });
       hit.addEventListener('mouseenter', () => onHover(p));
       svg.appendChild(hit);
     });
   }
-  for (const tk of xTicks(points, plotW, left)) {
-    svg.appendChild(s('text', { x: xAt(tk.idx).toFixed(1), y: height - 5, 'text-anchor': tk.idx === 0 ? 'start' : tk.idx === n - 1 ? 'end' : 'middle' }, tk.label));
+  const count = Math.max(2, Math.min(7, Math.floor(plotW / 120)));
+  for (let i = 0; i < count; i++) {
+    const t = t0 + (span * i) / (count - 1);
+    svg.appendChild(s('text', { x: xAt(t).toFixed(1), y: height - 5, 'text-anchor': i === 0 ? 'start' : i === count - 1 ? 'end' : 'middle' }, tickLabel(t, span)));
   }
   return svg;
 }

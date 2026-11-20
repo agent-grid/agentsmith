@@ -66,13 +66,15 @@ a:hover { border-bottom-color: var(--as-accent); }
 .seg button.on { color: var(--as-accent-contrast); background: var(--as-accent); }
 
 /* Cards */
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(172px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(134px, 1fr)); gap: 8px; margin-bottom: 14px; }
+.ghline { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; padding: 8px 14px; font-size: 12px; color: var(--as-text-muted); }
+.ghline .mono { color: var(--as-text); }
 .card {
   background: var(--as-surface); border: 1px solid var(--as-border); border-radius: var(--as-radius);
   padding: 12px 14px 12px; min-width: 0;
 }
 .card .label { color: var(--as-text-muted); font-size: 12px; margin-bottom: 4px; display: flex; gap: 6px; align-items: center; }
-.card .big { font-family: var(--as-font-mono); font-variant-numeric: tabular-nums; font-size: 26px; font-weight: 500; line-height: 1.15; letter-spacing: -0.01em; white-space: nowrap; }
+.card .big { font-family: var(--as-font-mono); font-variant-numeric: tabular-nums; font-size: 24px; font-weight: 500; line-height: 1.15; letter-spacing: -0.01em; white-space: nowrap; }
 .card .big .unit { font-size: 14px; color: var(--as-text-muted); margin-left: 2px; }
 .card .big .of { font-size: 16px; color: var(--as-text-muted); }
 .card .sub { color: var(--as-text-muted); font-size: 12px; margin-top: 6px; font-family: var(--as-font-mono); font-variant-numeric: tabular-nums; display: flex; flex-wrap: wrap; gap: 2px 10px; }

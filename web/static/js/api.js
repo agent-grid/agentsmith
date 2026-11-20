@@ -99,7 +99,9 @@ export const api = {
   capacity: window => call('GET', `/api/ui/capacity${qs({ window })}`),
   settings: () => call('GET', '/api/ui/settings'),
   saveSettings: s => call('PUT', '/api/ui/settings', s),
-  setToken: token => call('PUT', '/api/ui/settings/github-token', { token }),
-  clearToken: () => call('DELETE', '/api/ui/settings/github-token', {}),
+  // kind: 'poll' (the poller's read token) or 'provision' (optional, only
+  // used to register runners).
+  setToken: (token, kind = 'poll') => call('PUT', `/api/ui/settings/github-token${qs({ kind })}`, { token, kind }),
+  clearToken: (kind = 'poll') => call('DELETE', `/api/ui/settings/github-token${qs({ kind })}`, { token: '', kind }),
   createJoinToken: req => call('POST', '/api/ui/join-tokens', req),
 };

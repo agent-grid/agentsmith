@@ -196,7 +196,7 @@ function diurnal(ms) {
 
 (function generate() {
   const events = [];
-  for (const [repo, perDay] of [['acme/web', [3, 7]], ['acme/api', [2, 4]]]) {
+  for (const [repo, perDay] of [['acme/web', [6, 11]], ['acme/api', [4, 7]]]) {
     for (let d = HISTORY_DAYS; d >= 0; d--) {
       const merges = Math.round(between(perDay[0], perDay[1]));
       for (let i = 0; i < merges; i++) {
@@ -300,6 +300,7 @@ const state = {
     price_per_minute_usd: { linux: 0.006, macos: 0.062, windows: 0.010 },
     merges_per_day_target: 0,
     github_token_set: true,
+    provision_token_set: false,
     public_url: PUBLIC_URL,
   },
 };
@@ -520,7 +521,7 @@ function overview(q, mode) {
     other_minutes: minutesOn('other'),
     running: live,
     recent,
-    timeseries: series.map(p => ({ t: iso(p.b0), jobs_started: p.started, busy_runners: round1(p.busy * 10) / 10, online_runners: round1(p.online), cpu_pct: p.cpu })),
+    timeseries: series.map(p => ({ t: iso(p.b0), jobs_started: p.started, busy_runners: Math.round(p.busy * 100) / 100, online_runners: round1(p.online), cpu_pct: p.cpu })),
     github: githubStatus(mode, now),
   };
 }
@@ -574,8 +575,9 @@ function machineView(data, m, now) {
       swap_used: m.host.os === 'darwin' ? Math.round(1.2 * GiB) : 0,
       disk_total: m.disk_total,
       disk_used: m.disk_used,
-      runners_online: counts.online,
-      runners_busy: counts.busy,
+      // null when runner discovery failed at that tick (box-2's last one did)
+      runners_online: m.offlineSince ? null : counts.online,
+      runners_busy: m.offlineSince ? null : counts.busy,
     },
     runners: counts,
     utilization_pct: onSum ? round1((busySum / onSum) * 100) : null,
@@ -745,11 +747,15 @@ function repos(q, mode) {
       jobs: [...groupBy(wj, j => j.name)].map(([name, jj]) => ({
         name,
         stats: rollupStats(jj),
-        machines: [...groupBy(jj.filter(j => shareName(j)), shareName)].map(([machine_name, mj]) => ({
-          machine_name,
-          count: mj.length,
-          p50_s: pctl(mj.filter(j => j.status === 'completed').map(j => j.duration_s), 50),
-        })).sort((a, b) => b.count - a.count),
+        machines: [...groupBy(jj.filter(j => shareName(j)), shareName)].map(([machine_name, mj]) => {
+          const share = {
+            machine_name,
+            count: mj.length,
+            p50_s: pctl(mj.filter(j => j.status === 'completed').map(j => j.duration_s), 50),
+          };
+          if (mj[0].machine_id) share.machine_id = mj[0].machine_id;
+          return share;
+        }).sort((a, b) => b.count - a.count),
       })).sort((a, b) => b.stats.minutes - a.stats.minutes),
     })).sort((a, b) => b.stats.minutes - a.stats.minutes);
     return { repo, stats: rollupStats(rj), workflows };
@@ -777,34 +783,38 @@ function benchmarks(q, mode) {
   const machineSet = new Set();
   const rows = [...groupBy(sel, j => j.name)].map(([job, js]) => {
     const cells = {};
-    for (const [mname, mj] of groupBy(js, j => j.machine_name)) {
+    for (const [mid, mj] of groupBy(js, j => j.machine_id)) {
       if (mj.length < 3) continue;
       const durs = mj.map(j => j.duration_s);
-      cells[mname] = {
+      cells[mid] = {
         n: mj.length,
         p50_s: pctl(durs, 50),
         p90_s: pctl(durs, 90),
-        success_pct: successPct(allSel.filter(j => j.name === job && j.machine_name === mname)),
-        ratio: 1,
+        success_pct: successPct(allSel.filter(j => j.name === job && j.machine_id === mid)),
+        ratio: null,
       };
-      machineSet.add(mname);
+      machineSet.add(mid);
     }
-    const names = Object.keys(cells);
+    const ids = Object.keys(cells);
     let fastest = '';
-    if (names.length) {
-      fastest = names.reduce((a, b) => (cells[b].p50_s < cells[a].p50_s ? b : a));
+    if (ids.length) {
+      fastest = ids.reduce((a, b) => (cells[b].p50_s < cells[a].p50_s ? b : a));
       const min = cells[fastest].p50_s;
-      for (const n of names) cells[n].ratio = Math.round((cells[n].p50_s / min) * 100) / 100;
+      for (const id of ids) cells[id].ratio = min > 0 ? Math.round((cells[id].p50_s / min) * 100) / 100 : null;
     }
     const row = { job, cells };
     if (fastest) row.fastest = fastest;
     return row;
   }).filter(r => Object.keys(r.cells).length > 0).sort((a, b) => a.job.localeCompare(b.job));
-  return { window: win, repo, workflow, options: pairs, machines: [...machineSet].sort(), rows };
+  const machines = data.machines.filter(m => machineSet.has(m.id))
+    .sort((a, b) => a.display_name.localeCompare(b.display_name))
+    .map(m => ({ id: m.id, display_name: m.display_name, os: m.host.os }));
+  return { window: win, repo, workflow, options: pairs, machines, rows };
 }
 
 function capacity(q, mode) {
-  const win = windowOf(q, '7d');
+  let win = windowOf(q, '7d');
+  if (win === '14d' || win === '30d') win = '7d'; // samples are kept 7 days; echo the effective window
   const now = Date.now();
   const from = now - WIN[win] * S;
   const data = scenarioData(mode);
@@ -829,7 +839,7 @@ function capacity(q, mode) {
     const perMerge = merges ? minutes / merges : null;
     const available = onAvg * 1440;
     const load = perMerge !== null && available > 0 ? (target * perMerge / available) * 100 : null;
-    const headroom = perMerge ? (0.7 * available) / perMerge : null;
+    const headroom = perMerge ? (0.7 * available) / perMerge - target : null;
     return {
       name,
       machines: machines.length,
@@ -853,7 +863,7 @@ function capacity(q, mode) {
   if (byWf.length) {
     const [key, js] = byWf[0];
     critical = key.split('\u0000')[1];
-    const walls = [...groupBy(js, j => j.run_id)].map(([, rj]) => {
+    const walls = [...groupBy(js, j => `${j.run_id}:${j.run_attempt || 1}`)].map(([, rj]) => {
       if (rj.some(j => j.status !== 'completed')) return null;
       const start = Math.min(...rj.map(j => Date.parse(j.created_at)));
       const end = Math.max(...rj.map(j => Date.parse(j.completed_at)));
@@ -875,7 +885,7 @@ function capacity(q, mode) {
     if (p.machines === 1) hints.push({ level: 'warn', text: `The ${p.name} pool has one machine. If it goes down, its jobs wait.` });
   }
   if (qp95 !== null && qp95 > 120) hints.push({ level: 'warn', text: `Queue time p95 is ${Math.round(qp95)} s. Jobs wait more than two minutes for a runner at the slow end.` });
-  if (criticalP95 !== null && criticalP95 > 600) hints.push({ level: 'warn', text: `The ${critical} workflow takes ${Math.round(criticalP95 / 60)} min at p95 from start to last job. That bounds how fast a PR can merge.` });
+  if (criticalP95 !== null && criticalP95 > 600) hints.push({ level: 'warn', text: `The ${critical} workflow's wall time is ${Math.round(criticalP95 / 60)} min at p95, from its first job created to its last job done. A PR cannot merge faster than that.` });
   const hostedMin = all.filter(j => j.ran_on === 'hosted' || j.ran_on === 'other').reduce((a, j) => a + (j.duration_s || 0) / 60, 0);
   if (hostedMin > 0) hints.push({ level: 'warn', text: `${Math.round(hostedMin)} job minutes ran on GitHub-hosted or other runners. That work is still on someone's meter.` });
   if (!hints.length && mode !== 'empty') hints.push({ level: 'ok', text: 'The fleet has headroom at the current merge rate.' });
@@ -884,11 +894,11 @@ function capacity(q, mode) {
     merges_per_day_target: target,
     fleet,
     pools,
-    critical_path_p95_s: criticalP95,
+    wall_p95_s: criticalP95,
     queue_by_labels: queueByLabels,
     hints,
   };
-  if (critical) out.critical_workflow = critical;
+  if (critical) out.wall_workflow = critical;
   return out;
 }
 
@@ -901,7 +911,7 @@ function putSettings(body) {
     throw new ApiError(400, 'bad_request', 'watched_repos must be a list of owner/repo.');
   }
   if (!(b.poll_interval_s >= 30 && b.poll_interval_s <= 3600)) throw new ApiError(400, 'bad_request', 'poll_interval_s must be 30 to 3600.');
-  if (!(b.backfill_hours >= 1 && b.backfill_hours <= 336)) throw new ApiError(400, 'bad_request', 'backfill_hours must be 1 to 336.');
+  if (!(b.backfill_hours >= 1 && b.backfill_hours <= 168)) throw new ApiError(400, 'bad_request', 'backfill_hours must be 1 to 168.');
   const prices = b.price_per_minute_usd || {};
   for (const k of Object.keys(prices)) {
     if (!['linux', 'macos', 'windows'].includes(k) || !(prices[k] >= 0)) throw new ApiError(400, 'bad_request', 'Prices must be numbers of 0 or more for linux, macos and windows.');
@@ -916,7 +926,7 @@ function putSettings(body) {
 }
 
 function getSettings(mode) {
-  if (mode === 'empty') return { ...state.settings, watched_repos: [], github_token_set: false };
+  if (mode === 'empty') return { ...state.settings, watched_repos: [], github_token_set: false, provision_token_set: false };
   return { ...state.settings, price_per_minute_usd: { ...state.settings.price_per_minute_usd } };
 }
 
@@ -980,13 +990,16 @@ export async function handle(method, path, body, mode) {
   if (route === 'GET /api/ui/capacity') return capacity(q, mode);
   if (route === 'GET /api/ui/settings') return getSettings(mode);
   if (route === 'PUT /api/ui/settings') return putSettings(body);
-  if (route === 'PUT /api/ui/settings/github-token') {
-    if (!body || typeof body.token !== 'string' || body.token.trim().length < 10) throw new ApiError(400, 'bad_request', 'That does not look like a GitHub token.');
-    state.settings.github_token_set = true;
-    return null;
-  }
-  if (route === 'DELETE /api/ui/settings/github-token') {
-    state.settings.github_token_set = false;
+  if (p === '/api/ui/settings/github-token' && (method === 'PUT' || method === 'DELETE')) {
+    const kind = q.get('kind') || (body && body.kind) || 'poll';
+    if (kind !== 'poll' && kind !== 'provision') throw new ApiError(400, 'bad_request', 'kind must be poll or provision.');
+    const field = kind === 'provision' ? 'provision_token_set' : 'github_token_set';
+    if (method === 'PUT') {
+      if (!body || typeof body.token !== 'string' || body.token.trim().length < 10) throw new ApiError(400, 'bad_request', 'That does not look like a GitHub token.');
+      state.settings[field] = true;
+    } else {
+      state.settings[field] = false;
+    }
     return null;
   }
   if (route === 'POST /api/ui/join-tokens') return joinToken(body);

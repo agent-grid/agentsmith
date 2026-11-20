@@ -9,7 +9,7 @@ export const refreshMs = 10000;
 export const title = () => 'Overview';
 
 export async function load(ctx) {
-  return api.overview(ui.windowOf(ctx));
+  return api.overview(ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS));
 }
 
 function n(v, digits = 0) {
@@ -18,8 +18,8 @@ function n(v, digits = 0) {
 
 export function view(ctx, d) {
   const main = ctx.main;
-  const win = d.window || ui.windowOf(ctx);
-  main.appendChild(ui.pageHead(ctx, 'Overview', ui.windowPicker(ctx, win)));
+  const win = d.window || ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS);
+  main.appendChild(ui.pageHead(ctx, 'Overview', ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS)));
 
   // Empty / setup states first: they tell the operator what to do next.
   if (!d.github.configured) {
@@ -72,10 +72,10 @@ export function view(ctx, d) {
       note: 'Time from GitHub creating the job to a runner starting it.',
     }),
     ui.card({
-      label: 'Est. cloud cost avoided',
+      label: 'Est. cloud cost',
       big: fmtUSD(d.est_cloud_cost_usd),
       sub: [h('a', { href: '#/settings' }, 'price table')],
-      note: 'Estimate: fleet job minutes at hosted list prices.',
+      note: 'Estimate: what the fleet job minutes would cost on GitHub-hosted runners.',
     }),
     ui.card({
       label: 'Still on a meter',
@@ -85,6 +85,8 @@ export function view(ctx, d) {
     }),
   );
   main.appendChild(cards);
+  const gl = githubLine(d.github);
+  if (gl) main.appendChild(gl);
 
   // Utilization over time
   const tip = h('div', { class: 'chart-tip' }, ' ');
@@ -106,14 +108,11 @@ export function view(ctx, d) {
     chartBox.appendChild(ui.stateBox({ title: 'No samples in this window', body: 'Machines send stats every 10 s once the agent is running.' }));
   }
 
-  // Running now + GitHub status
-  const grid = h('div', { class: 'grid-2' });
-  main.appendChild(grid);
+  // Running now
   const live = d.running || [];
-  grid.appendChild(ui.panel(`Running now · ${running} running, ${queued} waiting`,
+  main.appendChild(ui.panel(`Running now · ${running} running, ${queued} waiting`,
     live.length ? ui.jobsTable(live, { compact: true }) : ui.stateBox({ title: 'Nothing running', body: 'No jobs are running or waiting for a runner right now.' }),
     { flush: true }));
-  grid.appendChild(ui.panel('GitHub poll', githubBox(d.github)));
 
   main.appendChild(ui.panel('Last 20 jobs',
     (d.recent || []).length ? ui.jobsTable(d.recent) : ui.stateBox({
@@ -126,21 +125,17 @@ export function view(ctx, d) {
     { flush: true, right: h('a', { href: '#/jobs', class: 'small' }, 'All jobs') }));
 }
 
-function githubBox(g) {
-  if (!g.configured) {
-    return ui.stateBox({
-      title: 'Not connected',
-      body: 'Paste a GitHub token in Settings. A fine-grained token with Actions: read on the watched repos is enough to see jobs.',
-      actions: [h('a', { href: '#/settings', class: 'btn primary' }, 'Add token')],
-    });
-  }
-  const rows = [
-    ['Status', g.last_error ? pill('fail', 'error') : g.next_retry_at ? pill('warn', 'backing off') : pill('pass', 'polling')],
-    ['Watched repos', String(g.watched_repos)],
-    ['Last success', g.last_success_at ? ago(g.last_success_at) : na()],
-    ['Rate remaining', isNum(g.rate_remaining) ? fmtNum(g.rate_remaining) : na()],
-  ];
-  if (g.next_retry_at) rows.push(['Next retry', ago(g.next_retry_at)]);
-  const dl = h('dl', { class: 'kv' }, rows.map(([k, v]) => [h('dt', null, k), h('dd', null, v)]));
-  return h('div', null, dl, g.last_error ? h('p', { class: 'small', style: 'color:var(--as-fail);margin:10px 0 0' }, g.last_error) : null);
+// One-line GitHub poll status: stale data must be visible.
+function githubLine(g) {
+  if (!g.configured) return null;
+  const item = (k, v) => h('span', null, k + ' ', v);
+  const status = g.last_error ? pill('fail', 'error') : g.next_retry_at ? pill('warn', 'backing off') : pill('pass', 'polling');
+  return h('section', { class: 'panel' }, h('div', { class: 'ghline' },
+    h('strong', { style: 'color:var(--as-text);font-weight:600' }, 'GitHub poll'),
+    status,
+    item('watched repos', h('span', { class: 'mono' }, String(g.watched_repos))),
+    item('last success', g.last_success_at ? ago(g.last_success_at) : na()),
+    item('rate remaining', h('span', { class: 'mono' }, isNum(g.rate_remaining) ? fmtNum(g.rate_remaining) : 'n/a')),
+    g.next_retry_at ? item('next retry', h('span', { class: 'mono', title: g.next_retry_at }, new Date(g.next_retry_at).toLocaleTimeString('en-GB', { hour12: false }))) : null,
+    g.last_error ? h('span', { style: 'color:var(--as-fail)' }, g.last_error) : null));
 }
