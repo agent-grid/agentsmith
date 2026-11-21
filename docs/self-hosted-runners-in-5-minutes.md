@@ -235,7 +235,7 @@ flowchart TB
   NET --> OK
 ```
 
-1. **Private repos only.** A public repo cannot switch off workflows for fork pull requests; approval only adds a click before a stranger's code runs on your machine. GitHub recommends self-hosted runners only for private repos.
+1. **Private or internal repos only.** A public repo cannot switch off workflows for fork pull requests; approval only adds a click before a stranger's code runs on your machine. GitHub recommends self-hosted runners only for private repos.
 2. **Trust every workflow author and the code they run.** That includes code a workflow checks out from a fork. In a private repo, leave "Run workflows from fork pull requests" off unless everyone with read access is trusted.
 3. **One dedicated OS account per repo or trust level.** Runners in one account can read and rewrite each other's files. Give that account no sudo, no `gh` or PAT login, no SSH keys and no other credentials: every job can read them. Do admin work (registration tokens, `gh`) from a different account or machine.
 4. **Plain HTTP only over an encrypted overlay.** Agent Smith's dashboard and installer may use `http://` only on Tailscale, WireGuard or similar; otherwise use HTTPS.

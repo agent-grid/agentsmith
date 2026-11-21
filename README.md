@@ -19,7 +19,7 @@ Give your coding agent a shell on the CI machine (an admin account, not the acco
 ```text
 Install Agent Smith on this machine and add it to my fleet at <dashboard-url>.
 Follow https://github.com/agent-grid/agentsmith/blob/main/docs/agents.md step by step.
-Put the runners in a dedicated OS account with no sudo and no GitHub login; only private repos.
+Put the runners in a dedicated OS account with no sudo and no GitHub login; only private or internal repos.
 Ask me for the repo, the runner label and the join token file; never put a token on a command line.
 ```
 
