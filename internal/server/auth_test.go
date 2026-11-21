@@ -234,6 +234,41 @@ func TestPasswordResetLogsOutAtomically(t *testing.T) {
 	}
 }
 
+// A reset that commits between a login's bcrypt check and its session insert
+// must leave that login without a session (#27).
+func TestLoginRacingPasswordResetGetsNoSession(t *testing.T) {
+	e := newTestEnv(t)
+	resets := 0
+	e.srv.loginVerified = func() {
+		resets++
+		if err := setAdminPassword(t.Context(), e.st, "another-password-9"); err != nil {
+			t.Error(err)
+		}
+	}
+	resp, _ := e.do("POST", "/api/ui/login", api.LoginRequest{Password: testPassword})
+	if resp.StatusCode != http.StatusUnauthorized || resets != 1 {
+		t.Fatalf("login racing a reset: status %d after %d resets, want 401 after 1", resp.StatusCode, resets)
+	}
+	for _, c := range resp.Cookies() {
+		if c.Name == sessionCookie && c.Value != "" {
+			t.Fatal("a session cookie was issued for the old password")
+		}
+	}
+	var sessions int
+	if err := e.st.DB.QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&sessions); err != nil {
+		t.Fatal(err)
+	}
+	if sessions != 0 {
+		t.Fatalf("%d sessions survived the reset, want 0", sessions)
+	}
+	e.mustStatus(http.StatusUnauthorized, "GET", "/api/ui/me", nil)
+
+	// Without an interleaved reset the same seam lets the login through.
+	e.srv.loginVerified = func() {}
+	e.mustStatus(http.StatusOK, "POST", "/api/ui/login", api.LoginRequest{Password: "another-password-9"})
+	e.mustStatus(http.StatusOK, "GET", "/api/ui/me", nil)
+}
+
 func TestNullBodiesRejected(t *testing.T) {
 	e := newTestEnv(t)
 	e.mustStatus(http.StatusBadRequest, "POST", "/api/ui/login", "null")
