@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -99,9 +100,13 @@ func normalizePublicURL(raw string) (string, error) {
 		return "", bad
 	}
 	if p := pu.Port(); p != "" {
-		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
 			return "", fmt.Errorf("public URL %q has an invalid port", raw)
 		}
+		// Store the canonical port (":08960" → ":8960"): browsers send it that
+		// way in Host and Origin, and both are compared with public_url.
+		u = strings.TrimSuffix(u, ":"+p) + ":" + strconv.Itoa(n)
 	}
 	host := pu.Hostname()
 	switch {
@@ -109,6 +114,10 @@ func normalizePublicURL(raw string) (string, error) {
 		if ip := net.ParseIP(host); ip == nil || ip.To4() != nil {
 			return "", fmt.Errorf("public URL %q has an invalid IPv6 address", raw)
 		}
+		// Store the canonical form ([0:0:0:0:0:0:0:1] → [::1]): browsers send
+		// it that way in Host and Origin, and both are compared with public_url.
+		canon := netip.MustParseAddr(host).String()
+		u = strings.Replace(u, "["+host+"]", "["+canon+"]", 1)
 	case dottedQuadRE.MatchString(host):
 		if ip := net.ParseIP(host); ip == nil || ip.To4() == nil {
 			return "", fmt.Errorf("public URL %q has an invalid IPv4 address", raw)
@@ -171,6 +180,9 @@ func loadConfig(dataDir string) (Config, error) {
 		cfg.Listen = defaultListen
 	}
 	if cfg.PublicURL, err = normalizePublicURL(cfg.PublicURL); err != nil {
+		return cfg, fmt.Errorf("%s: %w", configPath(dataDir), err)
+	}
+	if err := validateGitHubApp(cfg.GitHubAppClientID, cfg.GitHubAppSlug); err != nil {
 		return cfg, fmt.Errorf("%s: %w", configPath(dataDir), err)
 	}
 	return cfg, nil

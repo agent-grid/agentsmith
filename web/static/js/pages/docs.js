@@ -223,7 +223,7 @@ export function view(ctx, sections) {
   }
   const table = h('table', { class: 't docs-drift', 'aria-label': 'Version drift' },
     h('tbody', null, DRIFT.map(([k, v]) => h('tr', null, h('th', { scope: 'row' }, k), h('td', null, v)))));
-  ctx.main.appendChild(h('section', { class: 'panel', 'data-scope': 'docs:drift' },
+  ctx.main.appendChild(h('section', { class: 'panel docs-drift-panel', 'data-scope': 'docs:drift' },
     h('div', { class: 'panel-head' },
       h('h3', null, h('span', { class: 'docs-title' }, 'Version drift',
         kit.infoTip('Today’s behaviour; agent and server versions are not negotiated.', { label: 'About version drift', key: 'docs:drift' }))),

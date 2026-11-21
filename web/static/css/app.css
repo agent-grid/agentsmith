@@ -385,6 +385,22 @@ tr.cap-fleet .cap-pool strong { font-weight: 600; }
 }
 .bench-badge.fast { color: var(--as-pass); border-color: color-mix(in srgb, var(--as-pass) 45%, transparent); }
 
+/* Settings → GitHub panel */
+.gh-line { margin-bottom: 8px; }
+.gh-code {
+  font-size: 20px; letter-spacing: 0.12em; padding: 4px 10px; border: 1px solid var(--as-border-strong);
+  border-radius: var(--as-radius-sm); background: var(--as-bg); user-select: text; white-space: nowrap;
+}
+.gh-line a { overflow-wrap: anywhere; }
+.gh-warn { margin: 8px 0; }
+.gh-warn .pill { white-space: normal; }
+.gh-sources { margin: 8px 0; }
+.gh-tokens { margin-top: 12px; border-top: 1px solid var(--as-border); padding-top: 8px; }
+.gh-tokens > summary { cursor: pointer; color: var(--as-text-muted); font-size: 12px; margin-bottom: 8px; }
+.gh-repos { margin: 12px 0 4px; }
+.gh-repo-list { max-height: 260px; overflow: auto; border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); padding: 4px 8px; margin: 6px 0 8px; }
+.gh-repo { padding: 3px 0; font-size: 12.5px; }
+
 /* How it works (pages/docs.js): pre-rendered diagrams, one light and one dark
    file each; only the current theme's is shown (and, being lazy, loaded). A
    diagram fits its panel, never above 1:1; a wider one zooms to 1:1 on click
@@ -392,7 +408,7 @@ tr.cap-fleet .cap-pool strong { font-weight: 600; }
 .docs-toc { display: flex; flex-wrap: wrap; gap: 4px; margin: -4px 0 8px; }
 .docs-section { font-family: var(--as-font-display); font-size: 15px; font-weight: 600; margin: 18px 0 8px; }
 .docs-fig { scroll-margin-top: 12px; }
-.panel-head h3 { font-size: 13px; font-weight: 600; margin: 0; }
+.docs-fig .panel-head h3, .docs-drift-panel .panel-head h3 { font-size: 13px; font-weight: 600; margin: 0; }
 .panel-head .docs-title { display: inline-flex; align-items: center; gap: 4px; }
 .docs-cap { min-width: 0; }
 .docs-body { overflow-x: auto; }

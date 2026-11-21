@@ -117,7 +117,11 @@ sudo agentsmith service install server --user <service-user>
 
 Open `<server-url>` (for example `http://dashboard.example.com:7878`) and log in.
 
-**6. Connect GitHub.** A fine-grained personal access token has one repository selection and one permission set, so least privilege takes two tokens:
+**6. Connect GitHub.** With a GitHub App configured, Settings → GitHub → **Connect GitHub** shows a short code. Enter it at `https://github.com/login/device`, approve, confirm the account the dashboard shows, then tick the repos to watch. Enter only a code you just requested on your own dashboard, never one someone sends you. The app is read-only (Actions, Administration and Metadata: read) and never registers runners; the provision token below stays the only way to do that.
+
+Whoever owns an app registration can, by creating a private key, act as any of its installations within the granted read permissions. Install it with "Only select repositories". If your org does not accept that trust, register your own app (device flow on, user-token expiration on, no webhook, no callback URL) and set it with `agentsmith server init --github-app-client-id <id> --github-app-slug <slug>` or the `github_app_client_id` and `github_app_slug` keys in `server.json`. Disconnect removes the connection from the dashboard only: revoke the grant under GitHub → Settings → Applications → Authorized GitHub Apps.
+
+Without an app, use tokens ("Use a token instead"). A fine-grained personal access token has one repository selection and one permission set, so least privilege takes two tokens:
 
 - a **poll token**: `Actions: read` on the repos you want to watch, plus `Administration: read` if you want runner labels;
 - an optional **provision token**: `Administration: write` on only the repos where the dashboard may register runners.

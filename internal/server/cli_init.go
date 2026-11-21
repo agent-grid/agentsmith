@@ -64,6 +64,8 @@ type initOptions struct {
 	TLSKey       string
 	DataDir      string
 	Force        bool
+	AppClientID  string
+	AppSlug      string
 }
 
 // initServer writes server.json, creates the database and sets a fresh
@@ -129,6 +131,10 @@ func (c *cli) initServer(o initOptions) (Config, string, error) {
 	if o.InsecureHTTP {
 		cfg.PlainHTTPOK = true
 	}
+	if err := validateGitHubApp(o.AppClientID, o.AppSlug); err != nil {
+		return cfg, "", err
+	}
+	cfg.GitHubAppClientID, cfg.GitHubAppSlug = o.AppClientID, o.AppSlug
 	if cfg.transportRefused() {
 		return cfg, "", fmt.Errorf("refusing: %s. "+
 			"Plain HTTP is only safe over an encrypted overlay (Tailscale, WireGuard); if that is the case, say so with --insecure-http. "+
@@ -201,6 +207,8 @@ func (c *cli) init(args []string) error {
 	fs.StringVar(&o.TLSCert, "tls-cert", "", "TLS certificate file (PEM), stored in server.json")
 	fs.StringVar(&o.TLSKey, "tls-key", "", "TLS key file (PEM), stored in server.json")
 	fs.StringVar(&o.DataDir, "data-dir", "", "data directory (default ~/.agentsmith/server, /var/lib/agentsmith as root)")
+	fs.StringVar(&o.AppClientID, "github-app-client-id", "", "your own GitHub App's client ID (with --github-app-slug; default: the built-in app)")
+	fs.StringVar(&o.AppSlug, "github-app-slug", "", "your own GitHub App's slug, as in github.com/apps/<slug>")
 	fs.BoolVar(&o.Force, "force", false, "overwrite an existing server.json and reset the admin password")
 	if err := fs.Parse(args); err != nil {
 		return err
