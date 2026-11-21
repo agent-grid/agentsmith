@@ -260,6 +260,8 @@ function numbersPanel(ctx, store) {
   };
   auto.addEventListener('change', sync);
   set.addEventListener('change', () => { sync(); target.focus(); });
+  // An edit makes an earlier "Saved." untrue: clear it.
+  for (const el of [auto, set, target]) el.addEventListener('input', () => say(msg, '', ''));
   // Repaint from the saved value only after this panel's own save: a save
   // from another panel must not discard an unsaved draft here.
   reset();
