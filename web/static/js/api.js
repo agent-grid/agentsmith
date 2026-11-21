@@ -99,7 +99,12 @@ export const api = {
   machines: () => call('GET', '/api/ui/machines').then(noteMachines),
   machine: (id, window) => call('GET', `/api/ui/machines/${enc(id)}${qs({ window })}`).then(noteMachines),
   renameMachine: (id, displayName) => call('PATCH', `/api/ui/machines/${enc(id)}`, { display_name: displayName }),
-  revokeMachine: id => call('POST', `/api/ui/machines/${enc(id)}/revoke`, {}),
+  // force revokes a machine that is not drained (SPEC.md §3.4); 409 otherwise.
+  revokeMachine: (id, force = false) => call('POST', `/api/ui/machines/${enc(id)}/revoke`, force ? { force: true } : {}),
+  // Drain (SPEC.md §3.4): until is 'reboot' or 'undrain'. PUT starts a drain,
+  // changes until, or drains again after a local undrain; DELETE undrains.
+  drainMachine: (id, until) => call('PUT', `/api/ui/machines/${enc(id)}/drain`, { until }),
+  undrainMachine: id => call('DELETE', `/api/ui/machines/${enc(id)}/drain`, {}),
   jobs: params => call('GET', `/api/ui/jobs${qs(params)}`),
   repos: window => call('GET', `/api/ui/repos${qs({ window })}`),
   benchmarks: (repo, workflow, window) => call('GET', `/api/ui/benchmarks${qs({ repo, workflow, window })}`),

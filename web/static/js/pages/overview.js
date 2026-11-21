@@ -9,6 +9,7 @@ import { pill, icon, jobPill } from '../status.js';
 import * as ui from '../ui.js';
 import * as kit from '../kit/index.js';
 import { osIcon } from '../icons/platform.js';
+import * as dr from '../drain.js';
 
 export const refreshMs = 10000;
 export const title = () => 'Overview';
@@ -38,7 +39,9 @@ export async function load(ctx) {
     api.overview(ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS)),
     api.machines().then(r => r.items || [], () => null),
   ]);
-  const suspects = (machines || []).filter(m => m.status !== 'offline' && m.runners.offline > 0).slice(0, MAX_DETAIL_FETCHES);
+  // A machine with a drain has its own Draining row: its stopped runners
+  // are expected, not a problem to name here.
+  const suspects = (machines || []).filter(m => !m.drain && m.status !== 'offline' && m.runners.offline > 0).slice(0, MAX_DETAIL_FETCHES);
   const details = await Promise.all(suspects.map(m => api.machine(m.id, '1h').catch(() => null)));
   return { ov, machines, details: details.filter(Boolean) };
 }
@@ -66,6 +69,8 @@ function attentionItems(d, machines, details, ls) {
   const items = [];
   for (const m of machines || []) {
     if (m.status !== 'offline') continue;
+    // Listed under Draining instead (SPEC §7).
+    if (m.drain) continue;
     // A refused machine is offline by the one "current" rule; the agent
     // line below counts it, so it is not listed twice.
     if (m.agent && m.agent.rejected) continue;
@@ -171,20 +176,43 @@ function githubBanner() {
     kit.action({ label: 'Connect GitHub', href: '#/settings', icon: 'plug', small: true }));
 }
 
+// Draining (SPEC §7): one row per machine with a drain, its one-line state,
+// "last known" when stale.
+function drainingRows(d, machines) {
+  const list = d.draining || [];
+  if (!list.length) return null;
+  const byId = new Map((machines || []).map(m => [m.id, m]));
+  return h('section', { class: 'attention draining', 'aria-label': 'Draining', 'data-scope': 'draining' },
+    h('h2', { class: 'draining-head' }, `Draining · ${list.length}`),
+    list.map(sum => {
+      const m = byId.get(sum.machine_id);
+      return h('div', { class: 'attention-item', 'data-scope': `drain:${sum.machine_id}` },
+        h('span', { class: ['att-shape', dr.summaryKind(sum, m)] }, icon(dr.summaryKind(sum, m))),
+        h('span', { class: 'att-what' }, m ? osIcon(m.host && m.host.os) : null,
+          h('a', { href: machineHref(sum.machine_id) }, h('strong', null, sum.machine_name)),
+          h('span', null, dr.summaryLine(sum, m))),
+        sum.stale ? h('span', { class: 'att-meta' }, 'last known') : null,
+        sum.until ? h('span', { class: 'att-meta' }, dr.untilWords(sum.until)) : null,
+        h('span', { class: 'spacer' }),
+        kit.action(viewMachine(sum.machine_id)));
+    }));
+}
+
 function liveRow(d, ls) {
   const m = d.machines, r = d.runners;
   const offlineChip = (n, what) => (n > 0 ? pill('offline', `${n} ${what} offline`) : null);
+  const drainingChip = n => (n > 0 ? pill('running', `${n} draining`) : null);
   return kit.statRow({
     title: 'Live now',
     tiles: [
       kit.statTile({
         label: 'Machines online', value: m.online, of: `of ${m.total}`, href: '#/machines',
-        sub: offlineChip(m.offline, m.offline > 1 ? 'machines' : 'machine'),
-        info: 'Online: a heartbeat in the last 30 s.',
+        sub: [offlineChip(m.offline, m.offline > 1 ? 'machines' : 'machine'), drainingChip(m.draining)],
+        info: ['Online: a heartbeat in the last 30 s.', 'Draining machines are counted only as draining.'],
       }),
       kit.statTile({
         label: 'Busy runners', value: r.busy, of: `of ${r.online} online`,
-        sub: offlineChip(r.offline, r.offline > 1 ? 'runners' : 'runner'),
+        sub: [offlineChip(r.offline, r.offline > 1 ? 'runners' : 'runner'), drainingChip(r.draining)],
         meter: kit.gauge({ value: r.online ? (r.busy / r.online) * 100 : null, label: 'Busy runners, share of online' }),
         info: 'Runners running a job now, out of runners whose listener is up.',
       }),
@@ -373,6 +401,8 @@ export function view(ctx, data) {
 
   const items = attentionItems(d, machines, details, ls);
   if (items.length) main.appendChild(attention(items));
+  const draining = drainingRows(d, machines);
+  if (draining) main.appendChild(draining);
 
   main.appendChild(liveRow(d, ls));
   main.appendChild(windowRow(ctx, d, win));

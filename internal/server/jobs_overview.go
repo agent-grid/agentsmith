@@ -98,7 +98,12 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	machinesSeen, err := s.Store.JobSampleMachineCount(ctx, from, now)
+	machinesSeen, err := s.Store.JobSampleMachines(ctx, from, now)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	intervals, err := s.Store.DrainIntervals(ctx, from, now)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -127,10 +132,18 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out.Agents = s.agentCounts(machineRows)
-	weights := analytics.Weights(samples)
+	// Drain intervals leave utilization, coverage and the runner series;
+	// job minutes and the CPU series are kept whole (SPEC.md §6).
+	drains := analytics.NewDrains(intervals, now)
+	weights := analytics.WeightsClipped(samples, drains)
 	totals := analytics.Totals(weights)
-	totals.Machines = machinesSeen
+	totals.ExcludeDrains(machinesSeen, drains, now, d)
 	out.UtilizationPct, out.CoveragePct = totals.Utilization(), totals.Coverage(d)
+	out.Draining, err = s.drainSummaries(ctx, now)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
 	var fleet analytics.Population
 	for _, job := range records {
 		switch job.RanOn {
@@ -165,8 +178,9 @@ func overviewSeries(from time.Time, d time.Duration, starts map[int]int, samples
 			grouped[i] = make(map[string]machinePoint)
 		}
 		current := grouped[i][sample.MachineID]
-		current.CPU += sample.CPU * sample.ObservedSeconds
-		current.CPUSeconds += sample.ObservedSeconds
+		// CPU is a host chart: drains do not clip it.
+		current.CPU += sample.CPU * sample.HostSeconds
+		current.CPUSeconds += sample.HostSeconds
 		if sample.Online != nil && sample.Busy != nil {
 			current.Seconds += sample.RunnerSeconds
 			current.Online += float64(*sample.Online) * sample.RunnerSeconds

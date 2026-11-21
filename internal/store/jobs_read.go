@@ -143,22 +143,48 @@ func (s *Store) JobSamples(ctx context.Context, from, to time.Time) ([]JobSample
 	return samples, rows.Err()
 }
 
+// JobFleetCounts counts machines and runners for the Overview. A machine
+// whose intent is drain (any state, overridden included) and its runners
+// count as Draining and nowhere else, so Total = Online + Offline + Draining
+// (SPEC.md §6). Revoked machines are left out.
 func (s *Store) JobFleetCounts(ctx context.Context, now time.Time) (api.Counts, api.Counts, error) {
 	cutoff := now.Add(-OnlineAfter).Unix()
 	var machines, runners api.Counts
-	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(CASE WHEN `+CurrentSQL+` THEN 1 END),
-		COUNT(CASE WHEN `+CurrentSQL+` AND EXISTS(SELECT 1 FROM runners r WHERE r.machine_id=m.id AND r.listener=1 AND r.busy=1) THEN 1 END)
-		FROM machines m WHERE revoked_at IS NULL`, cutoff, cutoff).Scan(&machines.Total, &machines.Online, &machines.Busy)
+	const serving = `m.drain_desired <> 'drain'`
+	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(CASE WHEN `+serving+` AND `+CurrentSQL+` THEN 1 END),
+		COUNT(CASE WHEN `+serving+` AND `+CurrentSQL+` AND EXISTS(SELECT 1 FROM runners r WHERE r.machine_id=m.id AND r.listener=1 AND r.busy=1) THEN 1 END),
+		COUNT(CASE WHEN NOT (`+serving+`) THEN 1 END)
+		FROM machines m WHERE revoked_at IS NULL`, cutoff, cutoff).Scan(&machines.Total, &machines.Online, &machines.Busy, &machines.Draining)
 	if err != nil {
 		return machines, runners, err
 	}
-	err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(CASE WHEN `+CurrentSQL+` AND r.listener=1 THEN 1 END),
-		COUNT(CASE WHEN `+CurrentSQL+` AND r.listener=1 AND r.busy=1 THEN 1 END)
+	err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(CASE WHEN `+serving+` AND `+CurrentSQL+` AND r.listener=1 THEN 1 END),
+		COUNT(CASE WHEN `+serving+` AND `+CurrentSQL+` AND r.listener=1 AND r.busy=1 THEN 1 END),
+		COUNT(CASE WHEN NOT (`+serving+`) THEN 1 END)
 		FROM runners r JOIN machines m ON m.id=r.machine_id WHERE m.revoked_at IS NULL`, cutoff, cutoff).
-		Scan(&runners.Total, &runners.Online, &runners.Busy)
-	machines.Offline = machines.Total - machines.Online
-	runners.Offline = runners.Total - runners.Online
+		Scan(&runners.Total, &runners.Online, &runners.Busy, &runners.Draining)
+	machines.Offline = machines.Total - machines.Online - machines.Draining
+	runners.Offline = runners.Total - runners.Online - runners.Draining
 	return machines, runners, err
+}
+
+// JobDrainingMachines returns the machines whose intent is drain, revoked
+// ones left out.
+func (s *Store) JobDrainingMachines(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM machines WHERE revoked_at IS NULL AND drain_desired = 'drain'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]bool)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) JobMachines(ctx context.Context) ([]api.MachineRef, error) {
@@ -247,10 +273,23 @@ func (s *Store) JobStarts(ctx context.Context, from, to time.Time, bucket time.D
 	return counts, rows.Err()
 }
 
-func (s *Store) JobSampleMachineCount(ctx context.Context, from, to time.Time) (int, error) {
-	var count int
-	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM machines m WHERE m.revoked_at IS NULL AND (
-	m.last_seen_at BETWEEN ? AND ? OR EXISTS(SELECT 1 FROM samples s WHERE s.machine_id=m.id AND s.t BETWEEN ? AND ?))`,
-		from.Unix(), to.Unix(), from.Unix(), to.Unix()).Scan(&count)
-	return count, err
+// JobSampleMachines returns the machines that checked in or sent samples in
+// [from, to], revoked ones left out: the machines coverage is counted over.
+func (s *Store) JobSampleMachines(ctx context.Context, from, to time.Time) ([]string, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT m.id FROM machines m WHERE m.revoked_at IS NULL AND (
+	m.last_seen_at BETWEEN ? AND ? OR EXISTS(SELECT 1 FROM samples s WHERE s.machine_id=m.id AND s.t BETWEEN ? AND ?)) ORDER BY m.id`,
+		from.Unix(), to.Unix(), from.Unix(), to.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }

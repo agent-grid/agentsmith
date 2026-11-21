@@ -67,34 +67,59 @@ func Percent(n, d float64) *float64 {
 type SampleTotals struct {
 	Observed, Online, Busy float64
 	Machines               int
+	// Drained is the drain time inside the window, summed over Machines;
+	// it leaves the coverage denominator (SPEC.md §6).
+	Drained float64
 }
 
 func (s SampleTotals) Utilization() *float64 { return Percent(s.Busy, s.Online) }
+
+// Coverage is observed machine-seconds ÷ (window × machines − drained
+// machine-seconds), at most 100; 0 when no machine-second is eligible.
 func (s SampleTotals) Coverage(window time.Duration) float64 {
-	p := Percent(s.Observed, window.Seconds()*float64(s.Machines))
+	p := Percent(s.Observed, window.Seconds()*float64(s.Machines)-s.Drained)
 	if p == nil {
 		return 0
 	}
 	return min(100, *p)
 }
 
+// ExcludeDrains sets Machines to the machines given and Drained to their
+// drain time inside [to − window, to).
+func (s *SampleTotals) ExcludeDrains(machines []string, drains Drains, to time.Time, window time.Duration) {
+	s.Machines, s.Drained = len(machines), 0
+	for _, id := range machines {
+		s.Drained += drains.Inside(id, to.Add(-window), to)
+	}
+}
+
 type WeightedSample struct {
 	store.JobSample
+	// ObservedSeconds and RunnerSeconds leave out drain time; HostSeconds is
+	// the whole span, for the host charts (CPU), which drains do not clip.
 	ObservedSeconds float64
 	RunnerSeconds   float64
+	HostSeconds     float64
 }
 
 // Weights derives gaps independently for each machine. Unknown runner counts
 // still observe the host but do not advance the runner utilization series.
 func Weights(samples []store.JobSample) []WeightedSample {
+	return WeightsClipped(samples, nil)
+}
+
+// WeightsClipped is Weights with each span's part inside one of its
+// machine's drain intervals dropped, by time, before weighting.
+func WeightsClipped(samples []store.JobSample, drains Drains) []WeightedSample {
 	previous := make(map[string]time.Time)
 	previousRunner := make(map[string]time.Time)
 	out := make([]WeightedSample, 0, len(samples))
 	for _, sample := range samples {
-		weighted := WeightedSample{JobSample: sample, ObservedSeconds: sampleSeconds(previous[sample.MachineID], sample.T)}
+		host := sampleSeconds(previous[sample.MachineID], sample.T)
+		weighted := WeightedSample{JobSample: sample, HostSeconds: host, ObservedSeconds: drains.eligible(sample.MachineID, sample.T, host)}
 		previous[sample.MachineID] = sample.T
 		if sample.Online != nil && sample.Busy != nil {
-			weighted.RunnerSeconds = sampleSeconds(previousRunner[sample.MachineID], sample.T)
+			weighted.RunnerSeconds = drains.eligible(sample.MachineID, sample.T, sampleSeconds(previousRunner[sample.MachineID], sample.T))
 			previousRunner[sample.MachineID] = sample.T
 		}
 		out = append(out, weighted)

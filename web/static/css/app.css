@@ -425,3 +425,10 @@ tr.cap-fleet .cap-pool strong { font-weight: 600; }
 @media (prefers-color-scheme: light) { :root:not([data-theme]) .docs-v.dark { display: none; } }
 @media (prefers-color-scheme: dark) { :root:not([data-theme]) .docs-v.light { display: none; } }
 .docs-drift th { width: 180px; text-align: left; font-weight: 500; color: var(--as-text-muted); }
+/* Overview Draining rows (SPEC §7): the attention row layout, a neutral edge */
+.attention.draining { border-left-color: var(--as-running); }
+.draining-head { margin: 4px 0 2px; font-size: 12px; font-weight: 600; color: var(--as-text-muted); }
+.att-shape.running { color: var(--as-running); }
+.att-shape.pass { color: var(--as-pass); }
+.att-shape.neutral { color: var(--as-offline); }
+.stat-sub .pill + .pill { margin-left: 8px; }
