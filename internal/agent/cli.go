@@ -3,12 +3,10 @@ package agent
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -16,6 +14,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/runner"
 	"github.com/agent-grid/agentsmith/internal/stats"
+	"github.com/agent-grid/agentsmith/internal/version"
 )
 
 func Main(args []string) error {
@@ -39,12 +38,18 @@ func Main(args []string) error {
 	}
 	defer lock.Close()
 
+	// SIGTERM cancels ctx. A keeper pass in flight still finishes: once a
+	// wrapper has started, its pid record is written whatever ctx says, and the
+	// loop returns only between ticks.
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	now := time.Now()
 	loop := agentLoop{
 		home: home, cfg: cfg, cfgFile: cfgFile, sample: stats.New(ctx, home).Sample, list: runner.ListProcesses,
-		keeper: runner.NewKeeper(), client: newClient(),
+		keeper: runner.NewKeeper(), client: newClient(), started: now,
 	}
+	// agent.state is written at start, before the first heartbeat.
+	loop.setState(now, config.ServerState{State: config.StateStarting})
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -55,91 +60,6 @@ func Main(args []string) error {
 		case <-ticker.C:
 		}
 	}
-}
-
-func JoinMain(args []string) error {
-	home, err := config.Home()
-	if err != nil {
-		return err
-	}
-	return join(context.Background(), home, args, os.Stdin, os.Stdout)
-}
-
-func join(ctx context.Context, home string, args []string, stdin io.Reader, out io.Writer) error {
-	if len(args) == 0 {
-		return errors.New("usage: agentsmith join <url> [token|-] [--allow-http] [--name N]")
-	}
-	serverURL := args[0]
-	args = args[1:]
-	token := ""
-	if len(args) > 0 && (args[0] == "-" || !strings.HasPrefix(args[0], "-")) {
-		token, args = args[0], args[1:]
-	}
-	flags := flag.NewFlagSet("join", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	allowHTTP := flags.Bool("allow-http", false, "")
-	name := flags.String("name", "", "")
-	if flags.Parse(args) != nil || flags.NArg() != 0 {
-		return errors.New("invalid join options")
-	}
-	base, err := parseServerURL(serverURL, *allowHTTP)
-	if err != nil {
-		return err
-	}
-	switch token {
-	case "-":
-		token, err = config.ReadToken(stdin)
-		if err != nil {
-			return err
-		}
-	case "":
-		token = strings.TrimSpace(os.Getenv("AGENTSMITH_JOIN_TOKEN"))
-	}
-	if token == "" {
-		return errors.New("join token required")
-	}
-	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-	if err := config.EnsureHome(home); err != nil {
-		return err
-	}
-	joinLock, err := config.Lock(home, "join", true)
-	if err != nil {
-		return err
-	}
-	defer joinLock.Close()
-	if _, err := config.Load(home); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-
-	var response api.EnrollResponse
-	request := api.EnrollRequest{JoinToken: token, DisplayName: wireString(*name), Host: hostForWire(stats.Host(ctx))}
-	_, err = newClient().request(ctx, base, "/api/agent/v1/enroll", "", request, &response)
-	if err != nil {
-		return fmt.Errorf("enroll: %w", err)
-	}
-	if response.MachineID == "" || response.AgentToken == "" {
-		return errors.New("incomplete enrollment response")
-	}
-	err = config.Update(home, func(cfg *config.Config) error {
-		cfg.ServerURL, cfg.AllowHTTP, cfg.DisplayName = base.String(), *allowHTTP, *name
-		cfg.MachineID, cfg.AgentToken = response.MachineID, response.AgentToken
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("save enrollment: %w", err)
-	}
-	fmt.Fprintln(out, "Enrollment saved.")
-	if response.Provision != nil {
-		p := response.Provision
-		if !p.ExpiresAt.IsZero() && time.Now().After(p.ExpiresAt) {
-			return errors.New("enrolled, but runner provisioning token expired")
-		}
-		if err := runner.Add(ctx, home, p.RunnerSpec, p.RegistrationToken, "", out); err != nil {
-			return fmt.Errorf("enrolled, but runner provisioning failed: %w", err)
-		}
-	}
-	return nil
 }
 
 func StatusMain(args []string) error {
@@ -159,6 +79,7 @@ func StatusMain(args []string) error {
 	}
 	base, _ := parseServerURL(cfg.ServerURL, cfg.AllowHTTP)
 	fmt.Printf("Server: %s\nMachine: %s\n", base, cfg.MachineID)
+	printState(os.Stdout, home)
 	ctx := context.Background()
 	_, healthErr := newClient().request(ctx, base, "/healthz", "", nil, nil)
 	if healthErr != nil {
@@ -172,6 +93,40 @@ func StatusMain(args []string) error {
 	}
 	runner.PrintTable(os.Stdout, runner.Snapshot(home, cfg, processes))
 	return healthErr
+}
+
+// printState shows agent.state. Its strings pass the untrusted-version check
+// again on the way out, since the file lives in an account CI jobs share.
+func printState(out io.Writer, home string) {
+	state, _, err := config.ReadState(home)
+	if errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintln(out, "Agent: no agent.state (the agent has not started, or predates it)")
+		return
+	}
+	if err != nil {
+		fmt.Fprintln(out, "Agent: agent.state is unreadable")
+		return
+	}
+	fmt.Fprintf(out, "Agent: pid %d, %s, protocol %d, started %s\n", state.PID, version.Untrusted(state.Version),
+		state.ProtocolVersion, state.StartedAt.UTC().Format(time.RFC3339))
+	server := state.Server
+	switch server.State {
+	case config.StateStarting, config.StateOK, config.StateUnreachable, config.StateRevoked:
+		fmt.Fprintf(out, "Server state: %s since %s", server.State, server.Since.UTC().Format(time.RFC3339))
+		if server.Version != "" {
+			fmt.Fprintf(out, " (server %s, protocol %d-%d)", version.Untrusted(server.Version), server.ProtocolMin, server.ProtocolMax)
+		}
+		fmt.Fprintln(out)
+	case config.StateUpgradeRequired:
+		reason := "unknown"
+		if server.Reason == api.ReasonAgentTooOld || server.Reason == api.ReasonAgentTooNew {
+			reason = server.Reason
+		}
+		fmt.Fprintf(out, "Server state: upgrade required (%s) since %s, server %s; run: %s\n",
+			reason, server.Since.UTC().Format(time.RFC3339), version.Untrusted(server.Version), remedy(reason))
+	default:
+		fmt.Fprintln(out, "Server state: unknown")
+	}
 }
 
 func checkEnrollment(cfg config.Config) error {
