@@ -33,10 +33,10 @@ func (s *Server) initJobs() error {
 
 func (s *Server) startJobs(ctx context.Context) {
 	if s.Cfg.Demo {
-		go s.keepDemoAlive(ctx)
+		s.goBackground(func() { s.keepDemoAlive(ctx) })
 		return
 	}
-	go s.pollLoop(ctx)
+	s.goBackground(func() { s.pollLoop(ctx) })
 }
 
 func (s *Server) mintRegistrationToken(ctx context.Context, repo string) (string, time.Time, error) {

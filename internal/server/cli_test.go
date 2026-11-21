@@ -5,9 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
+	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -412,6 +416,64 @@ func TestRunTransportPolicy(t *testing.T) {
 	}
 }
 
+// goroutinesIn returns the stacks of goroutines with a frame whose function
+// name contains one of frames. "created by" lines are skipped, so a
+// goroutine that is only unwinding after its work does not count.
+func goroutinesIn(frames ...string) []string {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	var out []string
+	for _, g := range strings.Split(string(buf), "\n\n") {
+	lines:
+		for _, line := range strings.Split(g, "\n") {
+			if strings.HasPrefix(line, "created by ") {
+				continue
+			}
+			for _, f := range frames {
+				if strings.Contains(line, f) {
+					out = append(out, g)
+					break lines
+				}
+			}
+		}
+	}
+	return out
+}
+
+// assertRunCleanedUp fails unless, at the moment it is called, no goroutine
+// is running a Server loop (they can touch the store, so they must be gone
+// before run returns), run's serve goroutine is gone too (it may take a
+// moment to unwind after reporting), and the data dir can be removed.
+func assertRunCleanedUp(t *testing.T, dir string) {
+	t.Helper()
+	if left := goroutinesIn("internal/server.(*Server)"); len(left) > 0 {
+		t.Fatalf("%d background goroutine(s) outlived run:\n%s", len(left), strings.Join(left, "\n\n"))
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for left := goroutinesIn("internal/server.(*cli)"); len(left) > 0; left = goroutinesIn("internal/server.(*cli)") {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d run goroutine(s) outlived run:\n%s", len(left), strings.Join(left, "\n\n"))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if dir == "" {
+		return
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatalf("data dir: %v", err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("data dir came back after removal: %v", err)
+	}
+}
+
 func TestRunTLSFixesHTTPPublicURL(t *testing.T) {
 	dir := initForTest(t, "--listen", "127.0.0.1:65530")
 	c := newTestCLI("")
@@ -422,6 +484,100 @@ func TestRunTLSFixesHTTPPublicURL(t *testing.T) {
 	}
 	if !strings.Contains(c.errOut.String(), "the public URL is https://127.0.0.1:65530") {
 		t.Fatalf("public URL not switched to https:\n%s", c.errOut)
+	}
+	assertRunCleanedUp(t, "")
+}
+
+// Regression for #62: when serving fails, run must stop and wait for the
+// janitor and poller before closing the store, or they write SQLite files
+// into the data dir after run returns.
+func TestRunServeErrorStopsBackgroundWork(t *testing.T) {
+	dir := initForTest(t, "--listen", "127.0.0.1:65530")
+	missing := filepath.Join(t.TempDir(), "missing.pem")
+	err := newTestCLI("").main([]string{"run", "--data-dir", dir, "--listen", freeAddr(t), "--tls-cert", missing, "--tls-key", missing})
+	// The error must come from loading the certificate inside ServeTLS,
+	// after the background loops started, not from an earlier bind failure.
+	if err == nil || !strings.Contains(err.Error(), "missing.pem") {
+		t.Fatalf("run with a missing certificate: %v, want a certificate load error", err)
+	}
+	assertRunCleanedUp(t, dir)
+}
+
+// On SIGINT, run shuts down gracefully and leaves no background loop behind.
+func TestRunSignalStopsBackgroundWork(t *testing.T) {
+	// Catch SIGINT in the test too, so a signal can never kill the test
+	// binary even if run has already returned and dropped its handler.
+	sigc := make(chan os.Signal, 1)
+	signal.Notify(sigc, os.Interrupt)
+	defer signal.Stop(sigc)
+	addr := freeAddr(t)
+	dir := initForTest(t, "--listen", addr)
+	done := make(chan error, 1)
+	go func() { done <- newTestCLI("").main([]string{"run", "--data-dir", dir}) }()
+
+	// Signal only once the server answers: run has registered its signal
+	// handler by then, so the signal cannot kill the test binary.
+	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		resp, err := client.Get("http://" + addr + "/healthz")
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				break
+			}
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("run returned before serving: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("server never became healthy: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// The healthy answer must be from this run, not another process that
+	// took the port after a failed bind.
+	select {
+	case err := <-done:
+		t.Fatalf("run returned before the signal: %v", err)
+	default:
+	}
+	p, err := os.FindProcess(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("graceful shutdown: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("run did not return after SIGINT")
+	}
+	assertRunCleanedUp(t, dir)
+}
+
+// Server.Wait returns once the context given to Start is cancelled, with
+// every loop gone: janitor and poller, or janitor and demo refresh.
+func TestServerWaitStopsBackgroundLoops(t *testing.T) {
+	for _, demo := range []bool{false, true} {
+		s := jobTestServer(t, demo)
+		ctx, cancel := context.WithCancel(t.Context())
+		s.Start(ctx)
+		cancel()
+		waited := make(chan struct{})
+		go func() { s.Wait(); close(waited) }()
+		select {
+		case <-waited:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("demo=%v: Wait did not return after cancel", demo)
+		}
+		assertRunCleanedUp(t, "")
 	}
 }
 
@@ -533,4 +689,15 @@ func TestInitForcePasswordFailureAfterConfig(t *testing.T) {
 	if cfg := readConfigFile(t, dir); cfg["listen"] != "127.0.0.1:9998" {
 		t.Fatalf("server.json not written first: %v", cfg)
 	}
+}
+
+// freeAddr returns a loopback address that was free a moment ago.
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().String()
 }
