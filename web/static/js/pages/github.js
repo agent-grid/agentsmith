@@ -37,10 +37,9 @@ const DEVICE_ERRORS = {
   client_id_changed: 'The app changed. Connect again.',
 };
 
-// info(text, label): the kit InfoTip, shaped { btn, line } for this panel
-// (line is always empty: the text lives in the tip's popover).
+// info(text, label): the kit InfoTip for one detail in this panel.
 function info(text, label = 'More info') {
-  return { btn: kit.infoTip(text, { label }), line: null };
+  return { btn: kit.infoTip(text, { label }) };
 }
 
 function ghHref(url, text) {
@@ -82,7 +81,7 @@ export function githubPanel(ctx, store, tokenFields) {
     return [h('dl', { class: 'kv gh-sources' },
       h('dt', null, 'Polling'), h('dd', null, SOURCE_WORD[s.polling] || 'none'),
       h('dt', null, 'Runner list'), h('dd', null, SOURCE_WORD[s.runners] || 'none'),
-      h('dt', null, 'Registration'), h('dd', null, h('span', null, SOURCE_WORD[s.registration] || 'none'), ' ', i.btn)), i.line];
+      h('dt', null, 'Registration'), h('dd', null, h('span', null, SOURCE_WORD[s.registration] || 'none'), ' ', i.btn))];
   }
 
   function paintIdle(msgText) {
@@ -121,7 +120,7 @@ export function githubPanel(ctx, store, tokenFields) {
           ? 'The refresh token expired.'
           : 'GitHub rejected the refresh token: it may have been used elsewhere, or the server stopped mid-refresh. Reconnect, and revoke the grant on GitHub if you did not expect this.';
       const i = info(why, 'Why');
-      body.append(line(pill('warn', 'Reconnect needed'), conn.login ? h('span', { class: 'mono' }, `@${conn.login}`) : null, i.btn), i.line,
+      body.append(line(pill('warn', 'Reconnect needed'), conn.login ? h('span', { class: 'mono' }, `@${conn.login}`) : null, i.btn),
         line(connect, disconnectButton()), msg, ...sourcesLine(), tokens());
       return;
     }
@@ -253,7 +252,7 @@ export function githubPanel(ctx, store, tokenFields) {
     const done = h('button', { class: 'btn', type: 'button' }, 'Done');
     done.addEventListener('click', reload);
     body.append(
-      line(pill('offline', 'Disconnected here'), i.btn), i.line,
+      line(pill('offline', 'Disconnected here'), i.btn),
       line(h('span', { class: 'muted small' }, `Polling now uses: ${next}`)),
       line(ghHref(REVOKE_URL, 'Revoke on GitHub'), h('span', { class: 'faint' }, '·'), ghHref(INSTALLS_URL, 'Uninstall the app')),
       line(done));
@@ -310,7 +309,7 @@ export function githubPanel(ctx, store, tokenFields) {
       const others = [...watched].filter(r => !shown.some(s => s.full_name === r));
       if (others.length) {
         const i = info(`Watched but not visible to the app: ${others.join(', ')}. Saving keeps them.`, 'Other watched repos');
-        list.append(line(h('span', { class: 'faint small' }, `${others.length} other watched`), i.btn), i.line);
+        list.append(line(h('span', { class: 'faint small' }, `${others.length} other watched`), i.btn));
       }
       if (!shown.length && !res.error) list.append(h('div', { class: 'muted small' }, 'No repos.'));
       save.disabled = store.busy || !shown.length;
