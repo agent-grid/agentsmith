@@ -99,6 +99,7 @@ table.t a:hover, .crumbs a:hover { color: var(--as-link); border-bottom-color: v
 .seg button:last-child { border-right: 0; }
 .seg button:hover { color: var(--as-text); background: var(--as-surface-2); }
 .seg button.on { color: var(--as-selected-fg); background: var(--as-selected-bg); }
+.seg button:focus-visible { box-shadow: inset 0 0 0 2px var(--as-accent); } /* .seg clips an outer ring */
 
 /* Cards */
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 8px; margin-bottom: 14px; }
@@ -288,13 +289,17 @@ td.fastest { background: color-mix(in srgb, var(--as-pass) 10%, transparent); }
 .ratio { color: var(--as-text-muted); font-size: 11px; margin-left: 6px; }
 
 /* Forced colors (Windows high contrast): box-shadow rings and fills are
-   dropped, so focus becomes a system-colour outline and the checked theme a
-   Highlight fill plus a border, not background alone. */
+   dropped, so focus becomes a system-colour outline and the checked segment
+   a Highlight fill. */
 @media (forced-colors: active) {
   input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
   .nav a:focus-visible { outline-offset: -2px; }
   .nav a.active { border-left-color: Highlight; }
-  .theme-switch button { border: 0; }
-  .theme-switch button.on, .seg button.on { forced-color-adjust: none; background: Highlight; color: HighlightText; outline: 2px solid CanvasText; outline-offset: -2px; }
-  .theme-switch button.on:focus-visible, .seg button.on:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; box-shadow: none; border: 2px solid CanvasText; }
+  /* Segmented controls: selected = solid Highlight fill; focus = an inset
+     outline (never clipped by .seg's overflow, never changes size);
+     selected + focused = the fill with a HighlightText ring inside it. */
+  .theme-switch button.on, .seg button.on { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .seg button, .seg button:focus-visible { border-right-color: CanvasText; } /* Chrome tints a focused button's border */
+  .theme-switch button:focus-visible, .seg button:focus-visible { outline: 2px solid ButtonText; outline-offset: -4px; box-shadow: none; }
+  .theme-switch button.on:focus-visible, .seg button.on:focus-visible { outline-color: HighlightText; }
 }
