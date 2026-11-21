@@ -199,7 +199,7 @@ func isHex64(s string) bool {
 
 // buildManifest computes the manifest from scratch.
 func (s *Server) buildManifest(selfSHA, ownTarget string) api.Manifest {
-	info := serverInfo()
+	info := s.serverInfo()
 	m := api.Manifest{Version: info.Version, ProtocolVersion: info.ProtocolVersion, ProtocolMin: info.ProtocolMin,
 		Dist: api.DistMissing, Installer: api.InstallerMissing, Files: []api.ManifestFile{}}
 	names := []string{"install.sh"}

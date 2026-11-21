@@ -126,7 +126,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	out.Agents = agentCounts(machineRows)
+	out.Agents = s.agentCounts(machineRows)
 	weights := analytics.Weights(samples)
 	totals := analytics.Totals(weights)
 	totals.Machines = machinesSeen

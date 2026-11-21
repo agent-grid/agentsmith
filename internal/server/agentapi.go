@@ -91,7 +91,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	if reason := windowReason(protocol); reason != "" {
 		s.Log.Info("enroll refused: agent protocol outside window", "reason", reason, "agent_protocol", protocol)
-		writeUpgradeRequired(w, reason, protocol)
+		writeUpgradeRequired(w, s.serverInfo(), reason, protocol)
 		return
 	}
 	var req api.EnrollRequest
@@ -172,7 +172,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Log.Info("machine enrolled", "machine_id", id, "name", name, "runner_spec", prov != nil)
 	w.Header().Set("Cache-Control", "no-store")
-	info := serverInfo()
+	info := s.serverInfo()
 	writeJSON(w, http.StatusOK, api.EnrollResponse{MachineID: id, AgentToken: cred, ServerTime: s.Now().UTC(), Provision: prov, Server: &info})
 }
 
@@ -307,7 +307,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 			s.internalError(w, r, err)
 			return
 		}
-		writeUpgradeRequired(w, reason, protocol)
+		writeUpgradeRequired(w, s.serverInfo(), reason, protocol)
 		return
 	}
 	var hb api.Heartbeat
@@ -354,6 +354,6 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if res.RunnersChanged {
 		s.onRunnersChanged(r.Context(), id)
 	}
-	info := serverInfo()
+	info := s.serverInfo()
 	writeJSON(w, http.StatusOK, api.HeartbeatResponse{ServerTime: now.UTC(), Server: &info})
 }

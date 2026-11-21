@@ -192,7 +192,7 @@ func (s *Server) buildMachine(ctx context.Context, m store.MachineRow, rc store.
 	out := api.Machine{
 		ID: m.ID, DisplayName: m.DisplayName, Host: m.Host, CreatedAt: m.CreatedAt,
 		LastSeenAt: m.LastSeenAt, Status: api.MachineOffline,
-		Agent: agentInfo(m),
+		Agent: s.agentInfo(m),
 	}
 	on := s.online(m, now)
 	out.Runners.Total = rc.Total

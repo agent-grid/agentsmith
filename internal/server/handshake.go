@@ -16,9 +16,22 @@ import (
 	"github.com/agent-grid/agentsmith/internal/version"
 )
 
+// demoServerVersion stands in for an unordered build version (a dev build)
+// under --demo, so the demo fleet can show every drift marker.
+const demoServerVersion = "v0.4.0"
+
+// buildVersion is the server's build version as agents and the dashboard see
+// it: api.Version, except a dev build under --demo.
+func (s *Server) buildVersion() string {
+	if s.Cfg.Demo && !version.Orderable(api.Version) {
+		return demoServerVersion
+	}
+	return api.Version
+}
+
 // serverInfo is this server's build version and protocol window.
-func serverInfo() api.ServerInfo {
-	return api.ServerInfo{Version: api.Version, ProtocolVersion: api.ProtocolVersion, ProtocolMin: api.ProtocolMin}
+func (s *Server) serverInfo() api.ServerInfo {
+	return api.ServerInfo{Version: s.buildVersion(), ProtocolVersion: api.ProtocolVersion, ProtocolMin: api.ProtocolMin}
 }
 
 // readRawObject reads a body of at most limit bytes that must be one JSON
@@ -83,8 +96,7 @@ func windowReason(protocol int) string {
 // writeUpgradeRequired writes the fixed 426 body. The message is a template
 // filled with integers and this server's own version; nothing the agent sent
 // is echoed.
-func writeUpgradeRequired(w http.ResponseWriter, reason string, protocol int) {
-	info := serverInfo()
+func writeUpgradeRequired(w http.ResponseWriter, info api.ServerInfo, reason string, protocol int) {
 	var msg string
 	if reason == api.ReasonAgentTooOld {
 		msg = fmt.Sprintf("agent protocol %d is older than this server accepts (%d to %d); upgrade the agent to server version %s",
@@ -119,7 +131,7 @@ func refusedAgentVersion(members map[string]json.RawMessage) *string {
 
 // handleInfo: GET /api/agent/v1/info (no auth). Independent of dist/.
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, serverInfo())
+	writeJSON(w, http.StatusOK, s.serverInfo())
 }
 
 // handleCredential: GET /api/agent/v1/credential. A read-only check of the
@@ -132,25 +144,25 @@ func (s *Server) handleCredential(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, api.CredentialCheck{MachineID: id, Server: serverInfo()})
+	writeJSON(w, http.StatusOK, api.CredentialCheck{MachineID: id, Server: s.serverInfo()})
 }
 
 // agentInfo is Machine.agent for a stored machine.
-func agentInfo(m store.MachineRow) api.AgentInfo {
+func (s *Server) agentInfo(m store.MachineRow) api.AgentInfo {
 	return api.AgentInfo{
 		Version:         m.Host.AgentVersion,
 		ProtocolVersion: max(m.ProtocolVersion, 1),
-		Drift:           version.Compare(m.Host.AgentVersion, api.Version),
+		Drift:           version.Compare(m.Host.AgentVersion, s.buildVersion()),
 		Rejected:        m.Rejected,
 	}
 }
 
 // agentCounts is Overview.agents over machines that are not revoked. One
 // machine can be in two counts (behind and refused).
-func agentCounts(rows []store.MachineRow) api.AgentCounts {
+func (s *Server) agentCounts(rows []store.MachineRow) api.AgentCounts {
 	var c api.AgentCounts
 	for _, m := range rows {
-		switch agentInfo(m).Drift {
+		switch s.agentInfo(m).Drift {
 		case api.DriftBehind:
 			c.Behind++
 		case api.DriftAhead:

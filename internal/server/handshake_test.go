@@ -118,13 +118,13 @@ func TestProtocolWindowTable(t *testing.T) {
 		if code == http.StatusOK {
 			var resp api.EnrollResponse
 			_ = json.Unmarshal(out, &resp)
-			if resp.Server == nil || *resp.Server != serverInfo() {
+			if resp.Server == nil || *resp.Server != e.srv.serverInfo() {
 				t.Errorf("enroll %s: server info %+v", c.name, resp.Server)
 			}
 		}
 		if code == http.StatusUpgradeRequired {
 			body := decode[api.UpgradeRequired](t, out)
-			if body.Error.Code != "upgrade_required" || body.Reason != api.ReasonAgentTooNew || body.Server != serverInfo() {
+			if body.Error.Code != "upgrade_required" || body.Reason != api.ReasonAgentTooNew || body.Server != e.srv.serverInfo() {
 				t.Errorf("%s: 426 body %+v", c.name, body)
 			}
 		}
@@ -134,7 +134,7 @@ func TestProtocolWindowTable(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatal(code)
 	}
-	if resp := decode[api.HeartbeatResponse](t, out); resp.Server == nil || *resp.Server != serverInfo() {
+	if resp := decode[api.HeartbeatResponse](t, out); resp.Server == nil || *resp.Server != e.srv.serverInfo() {
 		t.Fatalf("heartbeat reply server: %+v", resp.Server)
 	}
 }
@@ -490,7 +490,7 @@ func TestCredentialCheckIsReadOnly(t *testing.T) {
 		t.Fatalf("credential: %d %s", resp.StatusCode, out)
 	}
 	cc := decode[api.CredentialCheck](t, out)
-	if cc.MachineID != er.MachineID || cc.Server != serverInfo() {
+	if cc.MachineID != er.MachineID || cc.Server != e.srv.serverInfo() {
 		t.Fatalf("credential check: %+v", cc)
 	}
 	for _, auth := range []string{"", "Bearer asa_TESTTOKENunknown0000", er.AgentToken, "Bearer asj_TESTTOKEN"} {
@@ -517,7 +517,7 @@ func TestInfoNeedsNoAuthAndNoDist(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("info: %d %s", resp.StatusCode, out)
 	}
-	if got := decode[api.ServerInfo](t, out); got != serverInfo() || got.ProtocolMin != api.ProtocolVersion-1 {
+	if got := decode[api.ServerInfo](t, out); got != e.srv.serverInfo() || got.ProtocolMin != api.ProtocolVersion-1 {
 		t.Fatalf("info: %+v", got)
 	}
 }
