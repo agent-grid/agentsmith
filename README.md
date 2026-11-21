@@ -152,9 +152,9 @@ Then add repos to watch, in Settings or with `agentsmith server watch add acme/w
 
 ```sh
 # https:// dashboard
-as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 '<server-url>/install.sh') && printf '%s\n' "$as_sh" | AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join '<server-url>'
+as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' '<server-url>/install.sh') && case $as_sh in *200) printf '%s\n' "${as_sh%200}" | AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join '<server-url>';; *) echo 'agentsmith: install.sh was not served with HTTP 200' >&2; false;; esac
 # plain http:// dashboard on an encrypted overlay
-as_sh=$(curl -fsS --noproxy '*' -L --max-redirs 0 '<server-url>/install.sh') && printf '%s\n' "$as_sh" | AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join '<server-url>' --allow-http
+as_sh=$(curl -fsS --noproxy '*' -L --max-redirs 0 -w '%{http_code}' '<server-url>/install.sh') && case $as_sh in *200) printf '%s\n' "${as_sh%200}" | AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join '<server-url>' --allow-http;; *) echo 'agentsmith: install.sh was not served with HTTP 200' >&2; false;; esac
 ```
 
 The command fetches the whole installer into `as_sh` and runs it only when curl succeeded, so a failed or cut-off download runs nothing. `-L --max-redirs 0` turns any redirect into an error, so the script can only come from the dashboard you named. For an `https://` dashboard `--proto '=https'` keeps curl on HTTPS; the installer keeps its own downloads on the dashboard's origin with no redirects, and needs curl for them. For a plain `http://` dashboard the command adds `--allow-http`, and `--noproxy '*'` keeps the download on the overlay instead of any configured proxy; the installer does the same for its own downloads (curl `--noproxy '*'`, or wget `--no-proxy`). The new machine needs no GitHub access: the script downloads `agentsmith` from the dashboard, checks its SHA-256, enrolls the machine and installs the agent service. The machine shows up within 15 seconds.
@@ -164,7 +164,7 @@ The agent runs as a system service when the binary is in a root-owned directory 
 The pasted command leaves the join token (single-use, valid for one hour) in your shell history. To avoid that, remove only `AGENTSMITH_JOIN_TOKEN=asj_...` from the generated command and keep everything else, including `--allow-http` if it is there. The installer then asks for the token without echoing it:
 
 ```sh
-as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 '<server-url>/install.sh') && printf '%s\n' "$as_sh" | sh -s -- --join '<server-url>'
+as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' '<server-url>/install.sh') && case $as_sh in *200) printf '%s\n' "${as_sh%200}" | sh -s -- --join '<server-url>';; *) echo 'agentsmith: install.sh was not served with HTTP 200' >&2; false;; esac
 ```
 
 **8. Give it a runner.** Either tick "create a runner" when you create the join token (repo, labels, count), or run this on the machine with a registration token on stdin:

@@ -92,10 +92,10 @@ Stop and ask if `sudo -l -U` lists any rule, an admin group shows up, the accoun
 DASHBOARD_URL=https://dashboard.example.com:7878
 umask 077
 d=$(mktemp -d) &&
-  curl -fsS --proto '=https' -L --max-redirs 0 "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
+  test "$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' -o "$d/install.sh" "$DASHBOARD_URL/install.sh")" = 200 &&
   echo "installer: $d/install.sh"
 # plain http:// dashboard, only on a confirmed encrypted overlay, instead of the curl line above:
-#   curl -fsS --noproxy '*' -L --max-redirs 0 "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
+#   test "$(curl -fsS --noproxy '*' -L --max-redirs 0 -w '%{http_code}' -o "$d/install.sh" "$DASHBOARD_URL/install.sh")" = 200 &&
 ```
 
 Read the installer (it is short). Then set `d` to the directory printed above and install. This removes only that directory:
@@ -129,11 +129,11 @@ gh auth status 2>&1 | head -n 3    # must not be logged in
 DASHBOARD_URL=https://dashboard.example.com:7878
 umask 077
 d=$(mktemp -d) &&
-  curl -fsS --proto '=https' -L --max-redirs 0 "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
+  test "$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' -o "$d/install.sh" "$DASHBOARD_URL/install.sh")" = 200 &&
   AGENTSMITH_INSTALL_DIR="$HOME/.local/bin" sh "$d/install.sh"
 rc=$?; rm -rf "$d"; (exit "$rc")
 # plain http:// dashboard on a confirmed encrypted overlay, instead of the curl line above (keep the &&):
-#   curl -fsS --noproxy '*' -L --max-redirs 0 "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
+#   test "$(curl -fsS --noproxy '*' -L --max-redirs 0 -w '%{http_code}' -o "$d/install.sh" "$DASHBOARD_URL/install.sh")" = 200 &&
 ```
 
 In path B the agent runs as a user service. On Linux it stops at logout until the admin runs `sudo loginctl enable-linger ci-web` once. On macOS it runs only while `ci-web` is logged in; use path A for an always-on Mac.
@@ -243,7 +243,7 @@ DASHBOARD_URL=https://dashboard.example.com:7878
 umask 077
 log=$(mktemp)
 d=$(mktemp -d) &&
-  curl -fsS --proto '=https' -L --max-redirs 0 "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
+  test "$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' -o "$d/install.sh" "$DASHBOARD_URL/install.sh")" = 200 &&
   AGENTSMITH_INSTALL_DIR="$HOME/.local/bin" sh "$d/install.sh" --non-interactive \
     --join "$DASHBOARD_URL" --join-token-file ~/.agentsmith-join-token --name build-1 > "$log" 2>&1
 rc=$?
@@ -251,7 +251,7 @@ cat "$log"
 if [ "$rc" -eq 0 ] || grep -q '^Enrollment saved\.' "$log"; then rm -f ~/.agentsmith-join-token; fi
 rm -rf "$d" "$log"; (exit "$rc")
 # plain http:// dashboard on a confirmed encrypted overlay, instead of the curl line above (keep the &&):
-#   curl -fsS --noproxy '*' -L --max-redirs 0 "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
+#   test "$(curl -fsS --noproxy '*' -L --max-redirs 0 -w '%{http_code}' -o "$d/install.sh" "$DASHBOARD_URL/install.sh")" = 200 &&
 #   and add --allow-http after --name build-1.
 ```
 

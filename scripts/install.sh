@@ -9,14 +9,13 @@
 #
 # The dashboard shows these commands. The script is fetched in full from that
 # one origin (a redirect is an error, never a body) and runs only when the
-# fetch succeeded:
+# fetch succeeded with a final HTTP 200 (curl appends the status):
 #
-#   as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 '<server-url>/install.sh') &&
-#     printf '%s\n' "$as_sh" | AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join '<server-url>'
-#   as_sh=$(curl -fsS --noproxy '*' -L --max-redirs 0 '<server-url>/install.sh') &&   # plain http dashboard
-#     printf '%s\n' "$as_sh" | AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join '<server-url>' --allow-http
-#   as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 '<server-url>/install.sh') &&
-#     printf '%s\n' "$as_sh" | sh -s -- --upgrade '<server-url>'
+#   as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' '<server-url>/install.sh') &&
+#     case $as_sh in *200) printf '%s\n' "${as_sh%200}" | AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join '<server-url>';;
+#     *) echo 'agentsmith: install.sh was not served with HTTP 200' >&2; false;; esac
+#   (plain http dashboard: --noproxy '*' instead of --proto '=https', and --allow-http after the URL)
+#   (upgrade: the same, with `sh -s -- --upgrade '<server-url>'` and no token)
 #   curl --proto '=https' --proto-redir '=https' -fsSL \
 #     https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh
 #
