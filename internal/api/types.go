@@ -435,3 +435,94 @@ type JoinTokenResponse struct {
 	ExpiresAt time.Time `json:"expires_at"`
 	Command   string    `json:"command"` // one-line install-and-join command
 }
+
+// ---------------------------------------------------------------------------
+// CLI --json output (SPEC.md §8). Each command prints one of these objects on
+// stdout; human logs go to stderr. A failed --json command prints
+// {"error":{"code","message"}} instead, unless its result already says what
+// failed (join with runner_error, status, doctor).
+
+// ServerInitResult is `agentsmith server init --json`. Password is present
+// only when it was generated and not written to --password-file.
+type ServerInitResult struct {
+	DataDir      string `json:"data_dir"`
+	PublicURL    string `json:"public_url"`
+	Listen       string `json:"listen"`
+	PasswordFile string `json:"password_file,omitempty"`
+	Password     string `json:"password,omitempty"`
+}
+
+// AddedRunner is one managed runner created by `runner add` or `join`.
+type AddedRunner struct {
+	Name    string   `json:"name"`
+	Repo    string   `json:"repo"`
+	Labels  []string `json:"labels,omitempty"`
+	Version string   `json:"version"`
+}
+
+// RunnerAddResult is `agentsmith runner add --json`.
+type RunnerAddResult struct {
+	Runners []AddedRunner `json:"runners"`
+}
+
+// JoinResult is `agentsmith join --json`. RunnerError is set when the
+// machine enrolled but the join token's runner could not be created (exit 1).
+type JoinResult struct {
+	ServerURL   string        `json:"server_url"`
+	MachineID   string        `json:"machine_id"`
+	DisplayName string        `json:"display_name,omitempty"`
+	Runners     []AddedRunner `json:"runners,omitempty"`
+	RunnerError string        `json:"runner_error,omitempty"`
+}
+
+// Local runner states, as `runner list` shows them.
+const (
+	LocalOnline   = "online"
+	LocalBusy     = "busy"
+	LocalOffline  = "offline"
+	LocalFailing  = "failing"
+	LocalRemoving = "removing"
+)
+
+// LocalRunner is one runner root on this machine (`runner list --json`
+// items, `status --json` runners). Root is the local path; it never leaves
+// the machine in a heartbeat.
+type LocalRunner struct {
+	RunnerState
+	State string `json:"state"` // online, busy, offline, failing, removing
+	Root  string `json:"root"`
+}
+
+// StatusResult is `agentsmith status --json`. RunnersOK is false when
+// runner discovery failed; Runners is then empty.
+type StatusResult struct {
+	ServerURL       string        `json:"server_url"`
+	MachineID       string        `json:"machine_id"`
+	DisplayName     string        `json:"display_name,omitempty"`
+	ServerReachable bool          `json:"server_reachable"`
+	RunnersOK       bool          `json:"runners_ok"`
+	Runners         []LocalRunner `json:"runners"`
+}
+
+// Doctor check statuses.
+const (
+	CheckOK   = "ok"
+	CheckWarn = "warn"
+	CheckFail = "fail"
+)
+
+// DoctorCheck is one doctor finding. Fix is a one-line next step, set for
+// warn and fail.
+type DoctorCheck struct {
+	Name    string `json:"name"`
+	Status  string `json:"status"` // ok, warn, fail
+	Message string `json:"message"`
+	Fix     string `json:"fix,omitempty"`
+}
+
+// DoctorReport is `agentsmith doctor --json` and `agentsmith server doctor
+// --json`. OK is false when any check failed (exit 6).
+type DoctorReport struct {
+	OK     bool          `json:"ok"`
+	Checks []DoctorCheck `json:"checks"`
+}

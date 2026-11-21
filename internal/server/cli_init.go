@@ -13,6 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/cliutil"
 )
 
 // tailscaleFallbacks are tried, in order, after `tailscale` on PATH:
@@ -64,6 +67,11 @@ type initOptions struct {
 	TLSKey       string
 	DataDir      string
 	Force        bool
+	// Password is the admin password to set; empty means generate one.
+	Password string
+	// beforeSet runs with the password before it is stored (writes
+	// --password-file, so a failed write leaves the old password in place).
+	beforeSet func(pw string) error
 }
 
 // initServer writes server.json, creates the database and sets a fresh
@@ -158,9 +166,16 @@ func (c *cli) initServer(o initOptions) (Config, string, error) {
 		return cfg, "", notChanged(err)
 	}
 	defer st.Close()
-	pw, err := generatePassword()
-	if err != nil {
-		return cfg, "", notChanged(err)
+	pw := o.Password
+	if pw == "" {
+		if pw, err = generatePassword(); err != nil {
+			return cfg, "", notChanged(err)
+		}
+	}
+	if o.beforeSet != nil {
+		if err := o.beforeSet(pw); err != nil {
+			return cfg, "", notChanged(err)
+		}
 	}
 	if err := setAdminPassword(context.Background(), st, pw); err != nil {
 		return cfg, "", notChanged(err)
@@ -202,11 +217,22 @@ func (c *cli) init(args []string) error {
 	fs.StringVar(&o.TLSKey, "tls-key", "", "TLS key file (PEM), stored in server.json")
 	fs.StringVar(&o.DataDir, "data-dir", "", "data directory (default ~/.agentsmith/server, /var/lib/agentsmith as root)")
 	fs.BoolVar(&o.Force, "force", false, "overwrite an existing server.json and reset the admin password")
-	if err := fs.Parse(args); err != nil {
+	pwStdin := fs.Bool("password-stdin", false, "read the admin password (8-72 bytes) from stdin instead of generating one")
+	pwFile := fs.String("password-file", "", "write the generated admin password to this file (mode 0600) instead of printing it")
+	asJSON := fs.Bool("json", false, "print one JSON object")
+	if err := c.parse(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
-		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+		return cliutil.Usagef("unexpected argument %q; run `agentsmith server init -h`", fs.Arg(0))
+	}
+	pw, err := c.passwordInput(*pwStdin, *pwFile)
+	if err != nil {
+		return err
+	}
+	o.Password = pw
+	if *pwFile != "" {
+		o.beforeSet = func(pw string) error { return cliutil.WriteSecretFile(*pwFile, pw) }
 	}
 	cfg, pw, err := c.initServer(o)
 	if err != nil {
@@ -215,11 +241,52 @@ func (c *cli) init(args []string) error {
 	if p := cfg.transportProblem(); p != "" {
 		fmt.Fprintf(c.stderr, "warning: %s; use plain HTTP only over an encrypted overlay such as Tailscale or WireGuard\n", p)
 	}
+	shown := !*pwStdin && *pwFile == ""
+	if *asJSON {
+		res := api.ServerInitResult{DataDir: cfg.DataDir, PublicURL: cfg.PublicURL, Listen: cfg.Listen}
+		if *pwFile != "" {
+			res.PasswordFile = absOrEmpty(*pwFile)
+		}
+		if shown {
+			res.Password = pw
+		}
+		return cliutil.WriteJSON(c.stdout, res)
+	}
 	fmt.Fprintf(c.stdout, "Agent Smith server initialised in %s\n\n", cfg.DataDir)
 	fmt.Fprintf(c.stdout, "  URL:       %s\n", cfg.PublicURL)
 	fmt.Fprintf(c.stdout, "  Listen:    %s\n", cfg.Listen)
-	fmt.Fprintf(c.stdout, "  Password:  %s\n\n", pw)
-	fmt.Fprintf(c.stdout, "The admin password is shown only once. Reset it with: agentsmith server passwd\n")
+	switch {
+	case shown:
+		fmt.Fprintf(c.stdout, "  Password:  %s\n\n", pw)
+		fmt.Fprintf(c.stdout, "The admin password is shown only once. Reset it with: agentsmith server passwd\n")
+	case *pwFile != "":
+		fmt.Fprintf(c.stdout, "  Password:  written to %s (mode 0600)\n\n", absOrEmpty(*pwFile))
+	default:
+		fmt.Fprintf(c.stdout, "  Password:  the one given on stdin\n\n")
+	}
 	fmt.Fprintf(c.stdout, "Start the server with: agentsmith server run --data-dir %s\n", cfg.DataDir)
 	return nil
+}
+
+// passwordInput reads --password-stdin. It refuses a terminal (the password
+// would echo) and combining it with --password-file. An empty result means
+// "generate one".
+func (c *cli) passwordInput(fromStdin bool, file string) (string, error) {
+	if !fromStdin {
+		return "", nil
+	}
+	if file != "" {
+		return "", cliutil.Usagef("use either --password-stdin or --password-file, not both")
+	}
+	if c.stdinTTY() {
+		return "", cliutil.Usagef("--password-stdin refuses a terminal (the password would echo); pipe it in, e.g. `agentsmith server init --password-stdin < pwfile`")
+	}
+	pw, err := c.readSecretStdin(1024)
+	if err != nil {
+		return "", err
+	}
+	if len(pw) < 8 || len(pw) > 72 {
+		return "", cliutil.Usagef("the password on stdin must be 8-72 bytes")
+	}
+	return pw, nil
 }

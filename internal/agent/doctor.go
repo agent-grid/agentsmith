@@ -1,0 +1,397 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/agent/config"
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/cliutil"
+	"github.com/agent-grid/agentsmith/internal/runner"
+	"github.com/agent-grid/agentsmith/internal/service"
+	"github.com/agent-grid/agentsmith/internal/stats"
+)
+
+// githubProbeURL answers without a token and does not count against the
+// anonymous rate limit.
+const githubProbeURL = "https://api.github.com/rate_limit"
+
+// doctor holds every input of `agentsmith doctor`, so tests can fake them.
+// Every probe is read-only. The one request with an effect is a heartbeat
+// that carries host facts and no samples and says runners_ok=false, so the
+// server keeps the runner set it has.
+type doctor struct {
+	home         string
+	executable   func() (string, error)
+	lookPath     func(string) (string, error)
+	service      func(context.Context) service.Probe
+	agentRunning func(home string) bool
+	client       client
+	host         func(context.Context) api.Host
+	list         func(context.Context) ([]runner.Process, error)
+	alive        func(context.Context, string) (bool, error)
+	github       func(context.Context) (int, error)
+	now          func() time.Time
+}
+
+func DoctorMain(args []string) error {
+	home, err := config.Home()
+	if err != nil {
+		return err
+	}
+	d := doctor{
+		home: home, executable: os.Executable, lookPath: exec.LookPath,
+		service:      func(ctx context.Context) service.Probe { return service.ProbeService(ctx, "agent") },
+		agentRunning: agentLockHeld, client: newClient(), host: stats.Host,
+		list: runner.ListProcesses, alive: runner.ManagedAlive, github: probeGitHub, now: time.Now,
+	}
+	return d.main(context.Background(), args, osStreams())
+}
+
+func (d doctor) main(ctx context.Context, args []string, std streams) error {
+	flags := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	asJSON := flags.Bool("json", false, "print one JSON object")
+	if err := cliutil.Parse(flags, args, std.stdout); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return cliutil.Usagef("usage: agentsmith doctor [--json]")
+	}
+	report := d.run(ctx)
+	if *asJSON {
+		if err := cliutil.WriteJSON(std.stdout, report); err != nil {
+			return err
+		}
+	} else {
+		PrintReport(std.stdout, report)
+	}
+	return ReportError(report)
+}
+
+// ReportError is the exit status of a doctor report: exit 6 when a check
+// failed. The report itself is already on stdout.
+func ReportError(report api.DoctorReport) error {
+	failed := 0
+	for _, c := range report.Checks {
+		if c.Status == api.CheckFail {
+			failed++
+		}
+	}
+	if failed == 0 {
+		return nil
+	}
+	return cliutil.MarkReported(cliutil.Errorf(cliutil.CheckFailed, "doctor: %d check(s) failed; apply the fix lines above, then run doctor again", failed))
+}
+
+// PrintReport writes a doctor report as an aligned table with fix lines.
+func PrintReport(w io.Writer, report api.DoctorReport) {
+	table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	for _, c := range report.Checks {
+		fmt.Fprintf(table, "%s\t%s\t%s\n", c.Status, c.Name, c.Message)
+		if c.Fix != "" {
+			fmt.Fprintf(table, "\t\tfix: %s\n", c.Fix)
+		}
+	}
+	_ = table.Flush()
+}
+
+type checks []api.DoctorCheck
+
+func (c *checks) add(name, status, message, fix string) {
+	if status == api.CheckOK {
+		fix = ""
+	}
+	*c = append(*c, api.DoctorCheck{Name: name, Status: status, Message: message, Fix: fix})
+}
+
+func (d doctor) run(ctx context.Context) api.DoctorReport {
+	var out checks
+	d.checkBinary(&out)
+	cfg, enrolled := d.checkInstall(&out)
+	d.checkService(ctx, &out)
+	if enrolled {
+		d.checkServer(ctx, &out, cfg)
+	}
+	d.checkRunners(ctx, &out, cfg)
+	d.checkGitHub(ctx, &out)
+	report := api.DoctorReport{OK: true, Checks: out}
+	for _, c := range out {
+		if c.Status == api.CheckFail {
+			report.OK = false
+		}
+	}
+	return report
+}
+
+func (d doctor) checkBinary(out *checks) {
+	const name = "install.binary"
+	self, err := d.executable()
+	if err == nil {
+		self, err = filepath.EvalSymlinks(self)
+	}
+	if err != nil {
+		out.add(name, api.CheckWarn, "agentsmith "+api.Version+"; cannot resolve this binary's path", "reinstall with install.sh")
+		return
+	}
+	msg := fmt.Sprintf("agentsmith %s at %s", api.Version, self)
+	onPath, err := d.lookPath("agentsmith")
+	if err != nil {
+		out.add(name, api.CheckWarn, msg+"; agentsmith is not on PATH", "add "+filepath.Dir(self)+" to PATH")
+		return
+	}
+	if resolved, err := filepath.EvalSymlinks(onPath); err == nil && resolved != self {
+		out.add(name, api.CheckWarn, msg+"; PATH runs "+resolved+" instead",
+			"remove the other copy or put "+filepath.Dir(self)+" first on PATH")
+		return
+	}
+	out.add(name, api.CheckOK, msg, "")
+}
+
+// checkInstall checks the agent home and agent.json modes and enrollment.
+func (d doctor) checkInstall(out *checks) (config.Config, bool) {
+	fi, err := os.Lstat(d.home)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		out.add("install.home", api.CheckFail, d.home+" does not exist; this machine is not enrolled", joinHintFix)
+		out.add("install.config", api.CheckFail, "no agent.json", joinHintFix)
+		return config.Config{}, false
+	case err != nil:
+		out.add("install.home", api.CheckFail, "cannot read "+d.home+": "+errors.Unwrap(err).Error(), "check the permissions of "+filepath.Dir(d.home))
+		return config.Config{}, false
+	case !fi.IsDir():
+		out.add("install.home", api.CheckFail, d.home+" is not a directory", "move it aside, then enroll again with `agentsmith join`")
+		return config.Config{}, false
+	case fi.Mode().Perm() != 0o700:
+		out.add("install.home", api.CheckFail, fmt.Sprintf("%s has mode %04o, want 0700", d.home, fi.Mode().Perm()), "chmod 700 "+d.home)
+	default:
+		out.add("install.home", api.CheckOK, d.home+" (0700)", "")
+	}
+
+	cfg, err := config.Load(d.home)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		out.add("install.config", api.CheckFail, "no agent.json; this machine is not enrolled", joinHintFix)
+		return cfg, false
+	case err != nil:
+		file := filepath.Join(d.home, "agent.json")
+		out.add("install.config", api.CheckFail, file+": "+err.Error(), "chmod 600 "+file+" (or enroll again with `agentsmith join`)")
+		return cfg, false
+	}
+	if err := checkEnrollment(cfg); err != nil {
+		out.add("install.config", api.CheckFail, cliutil.Line(err), joinHintFix)
+		return cfg, false
+	}
+	out.add("install.config", api.CheckOK, "enrolled as machine "+cfg.MachineID+" with "+cfg.ServerURL, "")
+	return cfg, true
+}
+
+const joinHintFix = "create a join token on the server (`agentsmith server token create`), then pipe it to `agentsmith join <server-url> -`"
+
+func (d doctor) checkService(ctx context.Context, out *checks) {
+	const name = "service"
+	p := d.service(ctx)
+	running := d.agentRunning(d.home)
+	install := "agentsmith service install agent (with sudo for a system service)"
+	switch {
+	case p.Manager == "":
+		if running {
+			out.add(name, api.CheckWarn, "an agent is running; service management is not supported on this OS", "keep the agent running with your own supervisor")
+		} else {
+			out.add(name, api.CheckFail, "no agent is running; service management is not supported on this OS", "run `agentsmith agent run` under your own supervisor")
+		}
+	case !p.Installed && running:
+		out.add(name, api.CheckWarn, "an agent is running, but no "+p.Manager+" service "+p.Name+" is installed; it stops at logout or reboot", install)
+	case !p.Installed:
+		out.add(name, api.CheckFail, "no "+p.Manager+" service "+p.Name+" is installed and no agent is running", install)
+	case p.Running || running:
+		out.add(name, api.CheckOK, fmt.Sprintf("%s %s service %s is running", p.Manager, scopeName(p), p.Name), "")
+	default:
+		msg := fmt.Sprintf("%s %s service %s is installed but not running", p.Manager, scopeName(p), p.Name)
+		if p.Detail != "" {
+			msg += " (" + p.Detail + ")"
+		}
+		out.add(name, api.CheckFail, msg, p.RestartHint()+"; logs: "+p.LogHint(d.home))
+	}
+}
+
+func scopeName(p service.Probe) string {
+	if p.System {
+		return "system"
+	}
+	return "user"
+}
+
+func (d doctor) checkServer(ctx context.Context, out *checks, cfg config.Config) {
+	base, err := parseServerURL(cfg.ServerURL, cfg.AllowHTTP)
+	if err != nil {
+		return
+	}
+	if _, err := d.client.request(ctx, base, "/healthz", "", nil, nil); err != nil {
+		out.add("server.health", api.CheckFail, "cannot reach "+base.String()+"/healthz",
+			"check that the server runs (`agentsmith service status server` on its host) and that this machine can reach "+base.Host)
+		return
+	}
+	out.add("server.health", api.CheckOK, base.String()+" is reachable", "")
+
+	// A normal heartbeat: real host facts, no samples, and runners_ok=false so
+	// the server keeps the runner set the agent last reported.
+	beat := api.Heartbeat{SentAt: d.now().UTC(), Host: hostForWire(d.host(ctx)), Samples: []api.Sample{}, Runners: []api.RunnerState{}}
+	var reply api.HeartbeatResponse
+	status, err := d.client.request(ctx, base, "/api/agent/v1/heartbeat", cfg.AgentToken, beat, &reply)
+	switch {
+	case err == nil:
+		out.add("server.auth", api.CheckOK, "the server accepted this machine's credential (machine "+cfg.MachineID+")", "")
+	case status == http.StatusUnauthorized:
+		out.add("server.auth", api.CheckFail, "the server refused this machine's credential (revoked or unknown)", joinHintFix)
+	case status == 0:
+		out.add("server.auth", api.CheckFail, "the heartbeat did not reach the server", "check the network path to "+base.Host+" and retry")
+	default:
+		out.add("server.auth", api.CheckFail, fmt.Sprintf("the server answered the heartbeat with HTTP %d", status), "check the server log on its host")
+	}
+}
+
+func (d doctor) checkRunners(ctx context.Context, out *checks, cfg config.Config) {
+	processes, err := d.list(ctx)
+	if err != nil {
+		out.add("runners.discovery", api.CheckFail, "runner discovery failed: `ps` did not run", "make sure ps is on PATH for this user")
+		return
+	}
+	local := runner.Snapshot(d.home, cfg, processes)
+	managed := 0
+	for _, r := range local {
+		if r.Managed {
+			managed++
+		}
+	}
+	msg := fmt.Sprintf("%d runner(s): %d managed, %d observed", len(local), managed, len(local)-managed)
+	out.add("runners.discovery", api.CheckOK, msg, "")
+	for _, r := range local {
+		name := r.Name
+		if name == "" {
+			name = r.RootHash
+		}
+		check := "runner:" + printableName(name)
+		if !r.Managed {
+			d.observedRunner(out, check, r)
+			continue
+		}
+		d.managedRunner(ctx, out, check, name, r)
+	}
+}
+
+// observedRunner reports a runner the agent did not create. Never touches it.
+func (d doctor) observedRunner(out *checks, check string, r runner.Local) {
+	state := runner.ToAPI([]runner.Local{r})[0].State
+	if r.Name == "" {
+		out.add(check, api.CheckWarn, "observed (read-only), "+state+", name unknown",
+			"map it: agentsmith runner observe "+r.Root+" --name NAME [--repo owner/repo]")
+		return
+	}
+	out.add(check, api.CheckOK, "observed (read-only), "+state+scopeSuffix(r), "")
+}
+
+func (d doctor) managedRunner(ctx context.Context, out *checks, check, name string, r runner.Local) {
+	switch {
+	case r.Removing:
+		out.add(check, api.CheckWarn, "managed, marked for removal", "finish it: agentsmith runner remove "+name)
+		return
+	case r.Listener:
+		state := "online"
+		if r.Busy {
+			state = "busy"
+		}
+		out.add(check, api.CheckOK, "managed, "+state+scopeSuffix(r), "")
+		return
+	}
+	if fi, err := os.Lstat(r.Root); err != nil || !fi.IsDir() {
+		out.add(check, api.CheckFail, "managed, but its directory "+r.Root+" is missing",
+			"drop the entry: agentsmith runner remove "+name+" --force, then add a new runner")
+		return
+	}
+	alive, err := d.alive(ctx, r.Root)
+	log := filepath.Join(r.Root, "agentsmith-run.log")
+	switch {
+	case err != nil:
+		out.add(check, api.CheckFail, "managed, offline; its recorded process could not be verified", "see "+log)
+	case alive:
+		out.add(check, api.CheckWarn, "managed, run.sh is running but the listener is not connected yet",
+			"wait a minute (the runner retries and self-updates); if it persists see "+log)
+	default:
+		out.add(check, api.CheckFail, "managed, offline",
+			"make sure the agent service runs (it restarts managed runners within 10 s); see "+log)
+	}
+}
+
+func scopeSuffix(r runner.Local) string {
+	if r.Scope == "" {
+		return ""
+	}
+	return " for " + printableName(r.Scope)
+}
+
+func printableName(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+func (d doctor) checkGitHub(ctx context.Context, out *checks) {
+	const name = "github.api"
+	status, err := d.github(ctx)
+	switch {
+	case err != nil:
+		out.add(name, api.CheckFail, "cannot reach api.github.com over HTTPS",
+			"allow outbound HTTPS to api.github.com and github.com (behind a proxy, set HTTPS_PROXY)")
+	case status >= 500:
+		out.add(name, api.CheckWarn, fmt.Sprintf("api.github.com answered HTTP %d", status), "retry later; see https://www.githubstatus.com")
+	default:
+		out.add(name, api.CheckOK, "api.github.com is reachable over HTTPS", "")
+	}
+}
+
+// probeGitHub makes one anonymous HTTPS request to the GitHub API.
+func probeGitHub(ctx context.Context) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, githubProbeURL, nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	resp.Body.Close()
+	return resp.StatusCode, nil
+}
+
+// agentLockHeld reports whether a running agent holds <home>/.agent.lock.
+// It opens the lock read-only and never creates it; a shared probe lock is
+// released at once.
+func agentLockHeld(home string) bool {
+	f, err := os.OpenFile(filepath.Join(home, ".agent.lock"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		return errors.Is(err, syscall.EWOULDBLOCK)
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false
+}

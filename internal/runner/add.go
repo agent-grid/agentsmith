@@ -23,6 +23,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/cliutil"
 )
 
 const latestRelease = "https://api.github.com/repos/actions/runner/releases/latest"
@@ -33,34 +34,36 @@ type releaseAsset struct {
 	Digest string `json:"digest"`
 }
 
-func Add(ctx context.Context, home string, spec api.RunnerSpec, token, checksum string, out io.Writer) error {
+// Add creates spec.Count managed runners and returns the ones it saved,
+// including those created before a later one failed.
+func Add(ctx context.Context, home string, spec api.RunnerSpec, token, checksum string, out io.Writer) ([]api.AddedRunner, error) {
 	if os.Geteuid() == 0 {
-		return errors.New("runner add must run as the runner's non-root user")
+		return nil, errors.New("runner add must run as the runner's non-root user, not root; rerun it as that user")
 	}
 	count := spec.Count
 	if count == 0 {
 		count = 1
 	}
 	if !validRepo(spec.Repo) || count < 1 || count > 8 {
-		return errors.New("runner add requires --repo owner/repo and a count between 1 and 8")
+		return nil, cliutil.Usagef("runner add requires --repo owner/repo and a count between 1 and 8")
 	}
 	if err := validateLabels(spec); err != nil {
-		return err
+		return nil, cliutil.Wrap(cliutil.Usage, err)
 	}
 	if token == "" || len(token) > 4096 || strings.ContainsAny(token, " \t\r\n\x00") {
-		return errors.New("a valid runner registration token is required")
+		return nil, cliutil.Usagef("a GitHub runner registration token is required: pipe it to --token -, or pass --token-file FILE")
 	}
 	if err := config.EnsureHome(home); err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := config.Load(home); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return nil, err
 	}
 	cache := filepath.Join(home, "cache")
 	runners := filepath.Join(home, "runners")
 	for _, dir := range []string{cache, runners} {
 		if err := config.EnsureHome(dir); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -75,26 +78,29 @@ func Add(ctx context.Context, home string, spec api.RunnerSpec, token, checksum 
 	}
 	version, asset, err := resolveRelease(ctx, client)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	expected, err := expectedDigest(asset, checksum)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	archive, err := downloadRelease(ctx, client, cache, asset.URL)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer os.Remove(archive)
 	if err := verifyRelease(archive, expected); err != nil {
-		return err
+		return nil, err
 	}
+	var added []api.AddedRunner
 	for i := 0; i < count; i++ {
-		if err := installRunner(ctx, home, archive, version, spec, token, out); err != nil {
-			return fmt.Errorf("runner %d of %d: %w", i+1, count, err)
+		name, err := installRunner(ctx, home, archive, version, spec, token, out)
+		if err != nil {
+			return added, fmt.Errorf("runner %d of %d: %w", i+1, count, err)
 		}
+		added = append(added, api.AddedRunner{Name: name, Repo: spec.Repo, Labels: spec.Labels, Version: version})
 	}
-	return nil
+	return added, nil
 }
 
 var customLabel = regexp.MustCompile(`^[A-Za-z0-9_.][A-Za-z0-9_.-]*$`)
@@ -222,7 +228,7 @@ var errRunnerSettings = errors.New("config.sh did not create a regular .runner f
 
 var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
 
-func installRunner(ctx context.Context, home, archive, version string, spec api.RunnerSpec, token string, out io.Writer) error {
+func installRunner(ctx context.Context, home, archive, version string, spec api.RunnerSpec, token string, out io.Writer) (string, error) {
 	hostname, _ := os.Hostname()
 	slug := strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(hostname), "-"), "-")
 	if slug == "" {
@@ -231,15 +237,15 @@ func installRunner(ctx context.Context, home, archive, version string, spec api.
 	slug = strings.TrimRight(slug[:min(40, len(slug))], "-")
 	var suffix [2]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
-		return err
+		return "", err
 	}
 	name := slug + "-" + hex.EncodeToString(suffix[:])
 	root := ManagedRoot(home, name)
 	if err := os.Mkdir(root, 0700); err != nil {
-		return fmt.Errorf("create exclusive runner directory: %w", err)
+		return "", fmt.Errorf("create exclusive runner directory: %w", err)
 	}
 	if err := extractArchive(archive, root); err != nil {
-		return errors.Join(fmt.Errorf("extract runner archive: %w", err), os.RemoveAll(root))
+		return "", errors.Join(fmt.Errorf("extract runner archive: %w", err), os.RemoveAll(root))
 	}
 	if err := configureRunner(ctx, root, name, spec, token, out); err != nil {
 		configErr := fmt.Errorf("configure %s: %w", name, err)
@@ -250,23 +256,23 @@ func installRunner(ctx context.Context, home, archive, version string, spec api.
 		}
 		if !errors.Is(settingsErr, os.ErrNotExist) {
 			fmt.Fprintf(out, "Kept runner directory %q for recovery. No managed entry was saved.\n", root)
-			return configErr
+			return "", configErr
 		}
 		if errors.Is(err, errRunnerDependencies) {
 			fmt.Fprintf(out, "From the retained runner directory %q, run sudo ./bin/installdependencies.sh.\n", root)
-			return configErr
+			return "", configErr
 		}
-		return errors.Join(configErr, os.RemoveAll(root))
+		return "", errors.Join(configErr, os.RemoveAll(root))
 	}
 	if err := config.Update(home, func(cfg *config.Config) error {
 		cfg.Managed = append(cfg.Managed, config.Managed{Name: name, Repo: spec.Repo, Version: version, Labels: spec.Labels})
 		return nil
 	}); err != nil {
 		printRegistrationRecovery(out, spec.Repo, name)
-		return fmt.Errorf("runner %s registered, but could not save it: %w", name, err)
+		return "", fmt.Errorf("runner %s registered, but could not save it: %w", name, err)
 	}
 	fmt.Fprintf(out, "Managed runner added: %s\n", name)
-	return nil
+	return name, nil
 }
 
 func printRegistrationRecovery(out io.Writer, repo, name string) {

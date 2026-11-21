@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -158,7 +159,7 @@ func loadConfig(dataDir string) (Config, error) {
 	var cfg Config
 	b, err := os.ReadFile(configPath(dataDir))
 	if errors.Is(err, os.ErrNotExist) {
-		return cfg, fmt.Errorf("no %s in %s: run `agentsmith server init` first (or pass --data-dir)", configFileName, dataDir)
+		return cfg, cliutil.Errorf(cliutil.NotConfigured, "no %s in %s: run `agentsmith server init` first (or pass --data-dir)", configFileName, dataDir)
 	}
 	if err != nil {
 		return cfg, err
@@ -217,7 +218,7 @@ func ensurePrivateDir(dir string) error {
 func securePaths(dir string) error {
 	fi, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("no %s in %s: run `agentsmith server init` first (or pass --data-dir)", configFileName, dir)
+		return cliutil.Errorf(cliutil.NotConfigured, "no %s in %s: run `agentsmith server init` first (or pass --data-dir)", configFileName, dir)
 	}
 	if err != nil {
 		return err

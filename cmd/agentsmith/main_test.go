@@ -1,0 +1,55 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestRunExitCodesAndErrors(t *testing.T) {
+	t.Setenv("AGENTSMITH_HOME", filepath.Join(t.TempDir(), "agent"))
+	cases := []struct {
+		args     []string
+		code     int
+		jsonCode string
+	}{
+		{[]string{"version"}, 0, ""},
+		{[]string{"help"}, 0, ""},
+		{[]string{"bogus"}, 2, ""},
+		{[]string{"status", "--bogus"}, 2, ""},
+		{[]string{"status"}, 3, ""},
+		{[]string{"status", "--json"}, 3, "not_configured"},
+		{[]string{"runner", "list", "--bogus", "--json"}, 2, "usage"},
+		{[]string{"server", "token", "create", "--json", "--data-dir", filepath.Join(t.TempDir(), "none")}, 3, "not_configured"},
+		{[]string{"server", "nope"}, 2, ""},
+		{[]string{"service", "nope", "agent"}, 2, ""},
+	}
+	for _, tc := range cases {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if got := run(tc.args, &stdout, &stderr); got != tc.code {
+				t.Fatalf("exit %d, want %d; stderr: %s", got, tc.code, &stderr)
+			}
+			if tc.code == 0 {
+				return
+			}
+			if lines := strings.Count(stderr.String(), "\n"); lines != 1 || !strings.HasPrefix(stderr.String(), "agentsmith: error: ") {
+				t.Fatalf("stderr is not one error line: %q", &stderr)
+			}
+			if tc.jsonCode == "" {
+				if stdout.Len() != 0 {
+					t.Fatalf("unexpected stdout: %q", &stdout)
+				}
+				return
+			}
+			var obj struct {
+				Error struct{ Code, Message string } `json:"error"`
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &obj); err != nil || obj.Error.Code != tc.jsonCode || obj.Error.Message == "" {
+				t.Fatalf("stdout = %q, want an error object with code %q", &stdout, tc.jsonCode)
+			}
+		})
+	}
+}

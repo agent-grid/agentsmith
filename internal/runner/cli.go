@@ -16,11 +16,13 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/cliutil"
 )
 
 func Main(args []string) error {
+	usage := cliutil.Usagef("usage: agentsmith runner list|observe|add|remove; run `agentsmith help`")
 	if len(args) == 0 {
-		return errors.New("usage: agentsmith runner list|observe|add|remove")
+		return usage
 	}
 	home, err := config.Home()
 	if err != nil {
@@ -28,8 +30,13 @@ func Main(args []string) error {
 	}
 	switch args[0] {
 	case "list":
-		if len(args) != 1 {
-			return errors.New("usage: agentsmith runner list")
+		flags := quietFlags("runner list")
+		asJSON := flags.Bool("json", false, "print one JSON object")
+		if err := cliutil.Parse(flags, args[1:], os.Stdout); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 {
+			return cliutil.Usagef("usage: agentsmith runner list [--json]")
 		}
 		cfg, err := config.Load(home)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -37,61 +44,89 @@ func Main(args []string) error {
 		}
 		processes, err := ListProcesses(context.Background())
 		if err != nil {
-			return errors.New("runner discovery failed")
+			return errors.New("runner discovery failed: `ps` did not run; check that ps is on PATH")
 		}
-		PrintTable(os.Stdout, Snapshot(home, cfg, processes))
+		local := Snapshot(home, cfg, processes)
+		if *asJSON {
+			return cliutil.WriteJSON(os.Stdout, api.List[api.LocalRunner]{Items: ToAPI(local)})
+		}
+		PrintTable(os.Stdout, local)
 		return nil
 	case "observe":
 		return observe(home, args[1:])
 	case "add":
-		flags := quietFlags("add")
-		repo := flags.String("repo", "", "")
-		labels := flags.String("labels", "", "")
-		noDefault := flags.Bool("no-default-labels", false, "")
-		count := flags.Int("count", 1, "")
-		stdin := flags.String("token", "", "")
-		checksum := flags.String("sha256", "", "")
-		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || (*stdin != "" && *stdin != "-") {
-			return errors.New("invalid runner add options; use --token - to read from stdin")
+		flags := quietFlags("runner add")
+		repo := flags.String("repo", "", "GitHub repository owner/repo")
+		labels := flags.String("labels", "", "comma-separated custom labels")
+		noDefault := flags.Bool("no-default-labels", false, "drop the self-hosted/OS/arch labels")
+		count := flags.Int("count", 1, "runners to create (1-8)")
+		stdin := flags.String("token", "", "\"-\" reads the registration token from stdin")
+		tokenFile := flags.String("token-file", "", "read the registration token from this file")
+		checksum := flags.String("sha256", "", "trusted SHA-256 of the runner archive when the release has no digest")
+		asJSON := flags.Bool("json", false, "print one JSON object; runner output goes to stderr")
+		if err := cliutil.Parse(flags, args[1:], os.Stdout); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 || (*stdin != "" && *stdin != "-") {
+			return cliutil.Usagef("invalid runner add options; pass the registration token with --token - (stdin) or --token-file FILE, never as an argument")
+		}
+		if *stdin != "" && *tokenFile != "" {
+			return cliutil.Usagef("use either --token - or --token-file, not both")
 		}
 		spec := api.RunnerSpec{Repo: *repo, NoDefaultLabels: *noDefault, Count: *count}
-		if *count < 1 {
-			return errors.New("runner count must be between 1 and 8")
+		if *count < 1 || *count > 8 {
+			return cliutil.Usagef("--count must be between 1 and 8")
 		}
 		spec.Labels = splitLabels(*labels)
 		if err := validateLabels(spec); err != nil {
-			return err
+			return cliutil.Wrap(cliutil.Usage, err)
 		}
 		if os.Geteuid() == 0 {
-			return errors.New("runner add must run as the runner's non-root user")
+			return errors.New("runner add must run as the runner's non-root user, not root; rerun it as that user")
 		}
-		token := strings.TrimSpace(os.Getenv("AGENTSMITH_RUNNER_TOKEN"))
-		if *stdin == "-" {
-			token, err = config.ReadToken(os.Stdin)
-			if err != nil {
-				return err
-			}
+		token, err := readRunnerToken(*stdin, *tokenFile)
+		if err != nil {
+			return err
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		return Add(ctx, home, spec, token, *checksum, os.Stdout)
-	case "remove":
-		if len(args) < 2 {
-			return errors.New("usage: agentsmith runner remove NAME [--token -] [--force]")
+		var out io.Writer = os.Stdout
+		if *asJSON {
+			out = os.Stderr
 		}
-		flags := quietFlags("remove")
-		stdin := flags.String("token", "", "")
-		force := flags.Bool("force", false, "")
-		if flags.Parse(args[2:]) != nil || flags.NArg() != 0 || (*stdin != "" && *stdin != "-") {
-			return errors.New("invalid runner remove options; use --token - to read from stdin")
+		added, err := Add(ctx, home, spec, token, *checksum, out)
+		if *asJSON && (err == nil || len(added) > 0) {
+			if added == nil {
+				added = []api.AddedRunner{}
+			}
+			if werr := cliutil.WriteJSON(os.Stdout, api.RunnerAddResult{Runners: added}); werr != nil {
+				return werr
+			}
+			if err != nil {
+				return cliutil.MarkReported(err)
+			}
+		}
+		return err
+	case "remove":
+		if len(args) < 2 || strings.HasPrefix(args[1], "-") {
+			return cliutil.Usagef("usage: agentsmith runner remove NAME [--token - | --token-file FILE] [--force]")
+		}
+		flags := quietFlags("runner remove")
+		stdin := flags.String("token", "", "\"-\" reads a removal token from stdin")
+		tokenFile := flags.String("token-file", "", "read the removal token from this file")
+		force := flags.Bool("force", false, "remove even while the runner is busy")
+		if err := cliutil.Parse(flags, args[2:], os.Stdout); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 || (*stdin != "" && *stdin != "-") || (*stdin != "" && *tokenFile != "") {
+			return cliutil.Usagef("invalid runner remove options; pass the removal token with --token - (stdin) or --token-file FILE")
 		}
 		if os.Geteuid() == 0 {
-			return errors.New("runner remove must run as the runner's non-root user")
+			return errors.New("runner remove must run as the runner's non-root user, not root; rerun it as that user")
 		}
 		var token string
-		if *stdin == "-" {
-			token, err = config.ReadToken(os.Stdin)
-			if err != nil {
+		if *stdin != "" || *tokenFile != "" {
+			if token, err = readRunnerToken(*stdin, *tokenFile); err != nil {
 				return err
 			}
 		}
@@ -100,8 +135,49 @@ func Main(args []string) error {
 		remove := removal{list: ListProcesses, stop: stopWrapper, unregister: unregisterRunner}
 		return remove.run(ctx, home, args[1], token, *force, os.Stdout)
 	default:
-		return errors.New("usage: agentsmith runner list|observe|add|remove")
+		return usage
 	}
+}
+
+// readRunnerToken reads a GitHub runner token from stdin ("-"), a file, or
+// AGENTSMITH_RUNNER_TOKEN, in that order.
+func readRunnerToken(stdin, file string) (string, error) {
+	switch {
+	case stdin == "-":
+		if cliutil.IsTerminal(os.Stdin) {
+			return "", cliutil.Usagef("--token - reads stdin, which is a terminal; pipe the token in or use --token-file FILE")
+		}
+		token, err := config.ReadToken(os.Stdin)
+		return token, cliutil.Wrap(cliutil.Usage, err)
+	case file != "":
+		return cliutil.ReadSecretFile(file, 4096)
+	}
+	return strings.TrimSpace(os.Getenv("AGENTSMITH_RUNNER_TOKEN")), nil
+}
+
+// ToAPI converts local runners to their --json form.
+func ToAPI(local []Local) []api.LocalRunner {
+	out := make([]api.LocalRunner, 0, len(local))
+	for _, r := range local {
+		state := r.RunnerState
+		state.Name, state.Scope = printable(state.Name), printable(state.Scope)
+		out = append(out, api.LocalRunner{RunnerState: state, State: localState(r), Root: r.Root})
+	}
+	return out
+}
+
+func localState(r Local) string {
+	switch {
+	case r.Removing:
+		return api.LocalRemoving
+	case r.Busy:
+		return api.LocalBusy
+	case r.Listener:
+		return api.LocalOnline
+	case r.Failing:
+		return api.LocalFailing
+	}
+	return api.LocalOffline
 }
 
 func splitLabels(raw string) []string {
@@ -116,7 +192,7 @@ func splitLabels(raw string) []string {
 
 func observe(home string, args []string) error {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return errors.New("usage: agentsmith runner observe ROOT --name NAME [--repo owner/repo] [--id GITHUB_RUNNER_ID]")
+		return cliutil.Usagef("usage: agentsmith runner observe ROOT --name NAME [--repo owner/repo] [--id GITHUB_RUNNER_ID]")
 	}
 	flags := quietFlags("observe")
 	name := flags.String("name", "", "")
@@ -124,7 +200,7 @@ func observe(home string, args []string) error {
 	id := flags.Int64("id", 0, "")
 	if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || strings.TrimSpace(*name) == "" ||
 		*id < 0 || len(*name) > 256 || (*repo != "" && !validRepo(*repo)) || len(*repo) > 256 {
-		return errors.New("observe requires --name NAME and an optional --repo owner/repo")
+		return cliutil.Usagef("observe requires --name NAME and an optional --repo owner/repo")
 	}
 	root, err := filepath.Abs(args[0])
 	if err != nil {
@@ -158,19 +234,9 @@ func PrintTable(out io.Writer, local []Local) {
 		if name == "" {
 			name = "(unnamed runner)"
 		}
-		kind, state := "observed", "offline"
+		kind, state := "observed", localState(r)
 		if r.Managed {
 			kind = "managed"
-		}
-		switch {
-		case r.Removing:
-			state = "removing"
-		case r.Busy:
-			state = "busy"
-		case r.Listener:
-			state = "online"
-		case r.Failing:
-			state = "failing"
 		}
 		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", printable(name), printable(r.Scope), kind, state, printable(r.Root))
 	}

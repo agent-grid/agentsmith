@@ -145,3 +145,40 @@ func NullTime(v sql.NullInt64) *time.Time {
 	t := Time(v.Int64)
 	return &t
 }
+
+// OpenQueryOnly opens an existing database for inspection (`server doctor`):
+// no file is created, no migration runs, and SQLite refuses every write
+// (PRAGMA query_only). It fails when the schema is not the one this binary
+// expects.
+func OpenQueryOnly(path string) (*Store, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	q := url.Values{}
+	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "query_only(1)")
+	dsn := (&url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}).String() + "?" + q.Encode()
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	var have int
+	if err := db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&have); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("read schema version: %w", err)
+	}
+	if have != len(migrations) {
+		_ = db.Close()
+		return nil, fmt.Errorf("database schema v%d, this binary expects v%d; start the server once with this binary to migrate", have, len(migrations))
+	}
+	return &Store{DB: db}, nil
+}

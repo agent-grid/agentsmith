@@ -1,0 +1,272 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/cliutil"
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+func TestInitPasswordStdin(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "srv")
+	c := newTestCLI("a-chosen-password\n")
+	if err := c.main([]string{"init", "--data-dir", dir, "--password-stdin"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(c.out.String()+c.errOut.String(), "a-chosen-password") || passwordLineRE.MatchString(c.out.String()) {
+		t.Fatalf("password echoed:\n%s", c.out)
+	}
+	if !storedPasswordMatches(t, dir, "a-chosen-password") {
+		t.Fatal("stdin password not stored")
+	}
+
+	for name, input := range map[string]string{"empty": "", "short": "short\n"} {
+		c := newTestCLI(input)
+		err := c.main([]string{"init", "--data-dir", filepath.Join(t.TempDir(), "srv"), "--password-stdin"})
+		if cliutil.Code(err) != cliutil.Usage {
+			t.Errorf("%s password: exit %d (%v), want 2", name, cliutil.Code(err), err)
+		}
+	}
+
+	c = newTestCLI("a-chosen-password\n")
+	c.stdinTTY = func() bool { return true }
+	if err := c.main([]string{"init", "--data-dir", filepath.Join(t.TempDir(), "srv"), "--password-stdin"}); cliutil.Code(err) != cliutil.Usage {
+		t.Fatalf("terminal stdin: %v, want a usage error", err)
+	}
+}
+
+func TestInitPasswordFileAndJSON(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "srv")
+	pwFile := filepath.Join(t.TempDir(), "admin-password")
+	c := newTestCLI("")
+	if err := c.main([]string{"init", "--data-dir", dir, "--password-file", pwFile, "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	var res api.ServerInitResult
+	if err := json.Unmarshal(c.out.Bytes(), &res); err != nil {
+		t.Fatalf("stdout is not one JSON object: %v\n%s", err, c.out)
+	}
+	if res.DataDir != dir || res.PublicURL != "http://127.0.0.1:7878" || res.Listen != defaultListen || res.PasswordFile != pwFile || res.Password != "" {
+		t.Fatalf("init --json = %+v", res)
+	}
+	fi, err := os.Stat(pwFile)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("password file mode: %v %v", fi, err)
+	}
+	b, _ := os.ReadFile(pwFile)
+	pw := strings.TrimSpace(string(b))
+	if len(pw) != 24 || !storedPasswordMatches(t, dir, pw) || strings.Contains(c.out.String(), pw) {
+		t.Fatal("password file does not hold the stored password, or it was printed")
+	}
+
+	// Without a file, --json carries the generated password (shown once).
+	c = newTestCLI("")
+	if err := c.main([]string{"init", "--data-dir", filepath.Join(t.TempDir(), "srv"), "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(c.out.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"data_dir", "public_url", "listen", "password"} {
+		if _, ok := raw[k]; !ok {
+			t.Errorf("init --json lacks %q", k)
+		}
+	}
+
+	// Both password flags at once: a usage error, nothing written.
+	other := filepath.Join(t.TempDir(), "srv")
+	err = newTestCLI("a-chosen-password").main([]string{"init", "--data-dir", other, "--password-stdin", "--password-file", pwFile})
+	if cliutil.Code(err) != cliutil.Usage {
+		t.Fatalf("both flags: %v", err)
+	}
+	if _, err := os.Stat(other); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a refused init created the data dir")
+	}
+}
+
+func TestPasswdFlags(t *testing.T) {
+	dir := initForTest(t)
+	c := newTestCLI("another-password-2\n")
+	if err := c.main([]string{"passwd", "--data-dir", dir, "--password-stdin"}); err != nil {
+		t.Fatal(err)
+	}
+	if !storedPasswordMatches(t, dir, "another-password-2") || strings.Contains(c.out.String(), "another-password-2") {
+		t.Fatal("passwd --password-stdin")
+	}
+	pwFile := filepath.Join(t.TempDir(), "pw")
+	c = newTestCLI("")
+	if err := c.main([]string{"passwd", "--data-dir", dir, "--password-file", pwFile}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(pwFile)
+	if pw := strings.TrimSpace(string(b)); !storedPasswordMatches(t, dir, pw) || strings.Contains(c.out.String(), pw) {
+		t.Fatal("passwd --password-file")
+	}
+}
+
+func TestTokenCreateJSON(t *testing.T) {
+	dir := initForTest(t)
+	c := newTestCLI("")
+	if err := c.main([]string{"token", "create", "--data-dir", dir, "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(c.out.Bytes(), &raw); err != nil {
+		t.Fatalf("stdout is not one JSON object: %v", err)
+	}
+	if len(raw) != 3 || !joinTokenRE.MatchString(raw["token"].(string)) || raw["expires_at"] == "" ||
+		!strings.Contains(raw["command"].(string), "--join 'http://127.0.0.1:7878'") {
+		t.Fatalf("token create --json has unexpected fields (%d)", len(raw))
+	}
+}
+
+func TestGitHubSetTokenFile(t *testing.T) {
+	dir := initForTest(t)
+	const tok = "ghp_TESTTOKENfile000000000000000000000"
+	f := filepath.Join(t.TempDir(), "gh")
+	if err := os.WriteFile(f, []byte(tok+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := newTestCLI("")
+	c.stdinTTY = func() bool { return true } // a terminal is fine when the token comes from a file
+	if err := c.main([]string{"github", "set-token", "--data-dir", dir, "--token-file", f}); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := openStore(dir)
+	defer st.Close()
+	if v, found, _ := st.GetSecret(context.Background(), store.SecretGitHubToken); !found || v != tok {
+		t.Fatal("token from file not stored")
+	}
+	if err := newTestCLI("").main([]string{"github", "set-token", "--data-dir", dir, tok}); cliutil.Code(err) != cliutil.Usage || strings.Contains(err.Error(), tok) {
+		t.Fatal("a token argument was not refused as a usage error, or was echoed")
+	}
+}
+
+func TestServerUsageAndNotConfigured(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "none")
+	cases := map[string]struct {
+		args []string
+		code int
+	}{
+		"unknown flag":       {[]string{"init", "--bogus"}, cliutil.Usage},
+		"unknown command":    {[]string{"frobnicate"}, cliutil.Usage},
+		"extra argument":     {[]string{"token", "create", "extra", "--data-dir", missing}, cliutil.Usage},
+		"no server.json":     {[]string{"token", "create", "--data-dir", missing}, cliutil.NotConfigured},
+		"watch without repo": {[]string{"watch", "add", "--data-dir", missing}, cliutil.Usage},
+	}
+	for name, tc := range cases {
+		c := newTestCLI("")
+		err := c.main(tc.args)
+		if cliutil.Code(err) != tc.code {
+			t.Errorf("%s: exit %d (%v), want %d", name, cliutil.Code(err), err, tc.code)
+		}
+		if c.errOut.Len() != 0 {
+			t.Errorf("%s: flag package wrote to stderr: %q", name, c.errOut)
+		}
+	}
+	c := newTestCLI("")
+	if err := c.main([]string{"init", "-h"}); cliutil.Code(err) != cliutil.OK || !strings.Contains(c.out.String(), "-password-stdin") {
+		t.Fatalf("init -h: %v %q", err, c.out)
+	}
+}
+
+func doctorCheck(report api.DoctorReport, name string) api.DoctorCheck {
+	for _, c := range report.Checks {
+		if c.Name == name {
+			return c
+		}
+	}
+	return api.DoctorCheck{}
+}
+
+func TestServerDoctor(t *testing.T) {
+	healthy := func(context.Context, string) error { return nil }
+
+	t.Run("not initialised", func(t *testing.T) {
+		c := newTestCLI("")
+		c.health = healthy
+		err := c.main([]string{"doctor", "--data-dir", filepath.Join(t.TempDir(), "none"), "--json"})
+		if cliutil.Code(err) != cliutil.CheckFailed || !cliutil.Reported(err) {
+			t.Fatalf("want exit 6, got %v", err)
+		}
+		var report api.DoctorReport
+		if json.Unmarshal(c.out.Bytes(), &report) != nil || report.OK || doctorCheck(report, "server.data_dir").Status != api.CheckFail {
+			t.Fatalf("report: %s", c.out)
+		}
+	})
+
+	t.Run("fresh init", func(t *testing.T) {
+		dir := initForTest(t)
+		c := newTestCLI("")
+		c.health = healthy
+		if err := c.main([]string{"doctor", "--data-dir", dir, "--json"}); err != nil {
+			t.Fatalf("doctor: %v\n%s", err, c.out)
+		}
+		var report api.DoctorReport
+		if err := json.Unmarshal(c.out.Bytes(), &report); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{
+			"server.data_dir": api.CheckOK, "server.config": api.CheckOK, "server.transport": api.CheckOK,
+			"server.health": api.CheckOK, "github.token": api.CheckWarn, "github.watch": api.CheckWarn, "server.dist": api.CheckWarn,
+		}
+		for name, status := range want {
+			got := doctorCheck(report, name)
+			if got.Status != status || (status != api.CheckOK && got.Fix == "") {
+				t.Errorf("%s = %+v, want %s with a fix", name, got, status)
+			}
+		}
+	})
+
+	t.Run("token and repo set, server down, loose modes", func(t *testing.T) {
+		dir := initForTest(t)
+		if err := newTestCLI("ghp_TESTTOKENdoc0000000000000000000000\n").main([]string{"github", "set-token", "--data-dir", dir}); err != nil {
+			t.Fatal(err)
+		}
+		if err := newTestCLI("").main([]string{"watch", "add", "acme/web", "--data-dir", dir}); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Join(dir, configFileName), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		c := newTestCLI("")
+		c.health = func(context.Context, string) error { return errors.New("no answer") }
+		err := c.main([]string{"doctor", "--data-dir", dir})
+		if cliutil.Code(err) != cliutil.CheckFailed {
+			t.Fatalf("want exit 6, got %v", err)
+		}
+		out := c.out.String()
+		for _, want := range []string{"fail  server.data_dir", "fail  server.health", "ok    github.token", "ok    github.watch", "fix: "} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output lacks %q:\n%s", want, out)
+			}
+		}
+		if strings.Contains(out, "TESTTOKEN") {
+			t.Fatal("doctor printed the GitHub token")
+		}
+		// Read-only: the loose mode is reported, not fixed.
+		if fi, _ := os.Stat(filepath.Join(dir, configFileName)); fi.Mode().Perm() != 0o644 {
+			t.Fatal("doctor changed a file mode")
+		}
+	})
+
+	t.Run("refused transport", func(t *testing.T) {
+		dir := initForTest(t)
+		b, _ := json.Marshal(Config{Listen: "192.0.2.10:7878", PublicURL: "http://192.0.2.10:7878"})
+		if err := os.WriteFile(filepath.Join(dir, configFileName), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		report := serverDoctor(context.Background(), dir, healthy)
+		if doctorCheck(report, "server.transport").Status != api.CheckFail || report.OK {
+			t.Fatalf("transport: %+v", doctorCheck(report, "server.transport"))
+		}
+	})
+}

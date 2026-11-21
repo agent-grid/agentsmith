@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -35,7 +35,17 @@ func openAdmin(dataDir string) (Config, *store.Store, error) {
 func (c *cli) passwd(args []string) error {
 	fs := c.flagSet("passwd")
 	dataDir := fs.String("data-dir", "", "data directory")
-	if err := fs.Parse(args); err != nil {
+	pwStdin := fs.Bool("password-stdin", false, "read the new password (8-72 bytes) from stdin")
+	pwFile := fs.String("password-file", "", "write the generated password to this file (mode 0600) instead of printing it")
+	if err := c.parse(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		// Never echo the argument: it may be a password.
+		return cliutil.Usagef("unexpected argument: the password goes on stdin with --password-stdin, never in the arguments")
+	}
+	pw, err := c.passwordInput(*pwStdin, *pwFile)
+	if err != nil {
 		return err
 	}
 	_, st, err := openAdmin(*dataDir)
@@ -43,10 +53,14 @@ func (c *cli) passwd(args []string) error {
 		return err
 	}
 	defer st.Close()
-	pw := ""
-	if !c.stdinTTY() {
+	// Without flags, piped stdin still sets the password (the original
+	// interface); an empty or terminal stdin generates one.
+	if !*pwStdin && *pwFile == "" && !c.stdinTTY() {
 		if pw, err = c.readSecretStdin(1024); err != nil {
 			return err
+		}
+		if pw != "" && (len(pw) < 8 || len(pw) > 72) {
+			return cliutil.Usagef("the password must be 8-72 bytes")
 		}
 	}
 	generated := pw == ""
@@ -54,13 +68,19 @@ func (c *cli) passwd(args []string) error {
 		if pw, err = generatePassword(); err != nil {
 			return err
 		}
-	} else if len(pw) < 8 || len(pw) > 72 {
-		return errors.New("the password must be 8–72 bytes")
+	}
+	if *pwFile != "" {
+		if err := cliutil.WriteSecretFile(*pwFile, pw); err != nil {
+			return fmt.Errorf("%w; the admin password was not changed", err)
+		}
 	}
 	if err := setAdminPassword(context.Background(), st, pw); err != nil {
 		return err
 	}
-	if generated {
+	switch {
+	case *pwFile != "":
+		fmt.Fprintf(c.stdout, "New admin password written to %s (mode 0600).\n", absOrEmpty(*pwFile))
+	case generated:
 		fmt.Fprintf(c.stdout, "New admin password: %s\n", pw)
 	}
 	fmt.Fprintln(c.stdout, "Admin password updated; existing sessions were logged out.")
@@ -76,8 +96,12 @@ func (c *cli) tokenCreate(args []string) error {
 	labels := fs.String("runner-labels", "", "comma-separated custom runner labels")
 	count := fs.Int("runner-count", 1, "runners per machine (1–8)")
 	noDefault := fs.Bool("no-default-labels", false, "drop the self-hosted/OS/arch labels")
-	if err := fs.Parse(args); err != nil {
+	asJSON := fs.Bool("json", false, "print one JSON object {token, expires_at, command}")
+	if err := c.parse(fs, args); err != nil {
 		return err
+	}
+	if fs.NArg() > 0 {
+		return cliutil.Usagef("unexpected argument %q; run `agentsmith server token create -h`", fs.Arg(0))
 	}
 	cfg, st, err := openAdmin(*dataDir)
 	if err != nil {
@@ -86,7 +110,7 @@ func (c *cli) tokenCreate(args []string) error {
 	defer st.Close()
 	req := api.JoinTokenRequest{TTLMinutes: int(math.Ceil(ttl.Minutes())), Uses: *uses}
 	if req.TTLMinutes < 1 {
-		return errors.New("--ttl must be at least 1m")
+		return cliutil.Usagef("--ttl must be at least 1m")
 	}
 	if *repo != "" {
 		spec := api.RunnerSpec{Repo: *repo, Count: *count, NoDefaultLabels: *noDefault}
@@ -97,7 +121,7 @@ func (c *cli) tokenCreate(args []string) error {
 		}
 		req.Runner = &spec
 	} else if *labels != "" || *noDefault {
-		return errors.New("--runner-labels and --no-default-labels need --runner-repo")
+		return cliutil.Usagef("--runner-labels and --no-default-labels need --runner-repo")
 	}
 	srv, err := New(cfg, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
@@ -106,6 +130,9 @@ func (c *cli) tokenCreate(args []string) error {
 	out, err := srv.createJoinToken(context.Background(), req)
 	if err != nil {
 		return err
+	}
+	if *asJSON {
+		return cliutil.WriteJSON(c.stdout, out)
 	}
 	// stdout is for scripts: the token alone on line 1, the command on line 2.
 	fmt.Fprintf(c.stderr, "Join token created; it expires %s. Run the command below on the new machine.\n", out.ExpiresAt.Format(time.RFC3339))
@@ -118,19 +145,29 @@ func (c *cli) githubSetToken(args []string) error {
 	fs := c.flagSet("github set-token")
 	dataDir := fs.String("data-dir", "", "data directory")
 	provision := fs.Bool("provision", false, "set the optional provision token (runner registration only)")
-	if err := fs.Parse(args); err != nil {
+	tokenFile := fs.String("token-file", "", "read the token from this file instead of stdin")
+	if err := c.parse(fs, args); err != nil {
 		return err
 	}
+	if fs.NArg() > 0 {
+		// Never echo the argument: it may be the token itself.
+		return cliutil.Usagef("unexpected argument: the token goes on stdin or in --token-file, never in the arguments")
+	}
 	// A terminal would echo the token into scrollback: accept piped input only.
-	if c.stdinTTY() {
-		return errors.New("refusing to read a token from the terminal (it would echo); pipe it in, e.g. `pbpaste | agentsmith server github set-token`")
+	if *tokenFile == "" && c.stdinTTY() {
+		return cliutil.Usagef("refusing to read a token from the terminal (it would echo); pipe it in, e.g. `pbpaste | agentsmith server github set-token`, or use --token-file FILE")
 	}
 	_, st, err := openAdmin(*dataDir)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	raw, err := c.readSecretStdin(4096)
+	var raw string
+	if *tokenFile != "" {
+		raw, err = cliutil.ReadSecretFile(*tokenFile, 4096)
+	} else {
+		raw, err = c.readSecretStdin(4096)
+	}
 	if err != nil {
 		return err
 	}
@@ -151,7 +188,7 @@ func (c *cli) githubSetToken(args []string) error {
 
 func (c *cli) watch(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: agentsmith server watch add|remove|list [owner/repo]")
+		return cliutil.Usagef("usage: agentsmith server watch add|remove|list [owner/repo]")
 	}
 	verb := args[0]
 	fs := c.flagSet("watch " + verb)
@@ -159,6 +196,14 @@ func (c *cli) watch(args []string) error {
 	pos, err := parseInterspersed(fs, args[1:])
 	if err != nil {
 		return err
+	}
+	switch {
+	case verb != "list" && verb != "add" && verb != "remove":
+		return cliutil.Usagef("unknown watch command %q (add, remove, list)", verb)
+	case verb == "list" && len(pos) != 0:
+		return cliutil.Usagef("usage: agentsmith server watch list")
+	case verb != "list" && len(pos) != 1:
+		return cliutil.Usagef("usage: agentsmith server watch %s owner/repo", verb)
 	}
 	_, st, err := openAdmin(*dataDir)
 	if err != nil {
@@ -178,11 +223,11 @@ func (c *cli) watch(args []string) error {
 		return nil
 	case "add", "remove":
 		if len(pos) != 1 {
-			return fmt.Errorf("usage: agentsmith server watch %s owner/repo", verb)
+			return cliutil.Usagef("usage: agentsmith server watch %s owner/repo", verb)
 		}
 		repo := strings.ToLower(strings.TrimSpace(pos[0]))
 		if !validRepo(repo) {
-			return fmt.Errorf("%q is not owner/repo", pos[0])
+			return cliutil.Usagef("%q is not owner/repo", pos[0])
 		}
 		// Only watched_repos is read and written, in one transaction.
 		next, err := st.UpdateWatchedRepos(ctx, func(cur []string) ([]string, error) {
@@ -203,5 +248,5 @@ func (c *cli) watch(args []string) error {
 		fmt.Fprintf(c.stdout, "Watching %d repos.\n", len(next))
 		return nil
 	}
-	return fmt.Errorf("unknown watch command %q (add, remove, list)", verb)
+	return cliutil.Usagef("unknown watch command %q (add, remove, list)", verb)
 }

@@ -82,7 +82,7 @@ func TestJoinAndHeartbeat(t *testing.T) {
 	defer server.Close()
 	var printed bytes.Buffer
 	if err := join(t.Context(), home, []string{server.URL, "-", "--allow-http", "--name", machineID},
-		strings.NewReader(joinToken+"\n"), &printed); err != nil {
+		streams{stdin: strings.NewReader(joinToken + "\n"), stdout: &printed, stderr: &printed}); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(printed.String(), bearer) || strings.Contains(printed.String(), joinToken) {

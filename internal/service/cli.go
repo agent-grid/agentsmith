@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
+	"github.com/agent-grid/agentsmith/internal/cliutil"
 )
 
 const usage = "usage: agentsmith service install|uninstall|status server|agent [--user USER] [--data-dir DIR]"
@@ -26,18 +27,18 @@ var accountName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_.-]*$`)
 
 func Main(args []string) error {
 	if len(args) < 2 || (args[1] != "server" && args[1] != "agent") {
-		return errors.New(usage)
+		return cliutil.Usagef("%s", usage)
 	}
 	action, role := args[0], args[1]
 	if action != "install" && action != "uninstall" && action != "status" {
-		return errors.New(usage)
+		return cliutil.Usagef("%s", usage)
 	}
 	flags := flag.NewFlagSet("service", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	account := flags.String("user", "", "")
 	dataDir := flags.String("data-dir", "", "")
 	if flags.Parse(args[2:]) != nil || flags.NArg() != 0 || (*dataDir != "" && (action != "install" || role != "server")) {
-		return errors.New(usage)
+		return cliutil.Usagef("%s", usage)
 	}
 
 	system := os.Geteuid() == 0

@@ -224,27 +224,32 @@ Known limits:
 
 ```
 agentsmith server init [--tailscale | --listen ADDR] [--public-url URL] [--insecure-http] [--data-dir DIR]
+                       [--password-stdin | --password-file F] [--json]
 agentsmith server [run] [--data-dir DIR] [--listen ADDR] [--tls-cert F --tls-key F] [--demo]
-agentsmith server passwd | token create [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels a,b --runner-count N --no-default-labels]
-agentsmith server github set-token [--provision]   # stdin
+agentsmith server passwd [--password-stdin | --password-file F]
+agentsmith server token create [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels a,b --runner-count N --no-default-labels] [--json]
+agentsmith server github set-token [--provision] [--token-file F]   # else stdin
 agentsmith server watch add|remove|list [owner/repo]
-agentsmith join <server-url> [<join-token>|-] [--allow-http] [--name NAME]
+agentsmith server doctor [--json]
+agentsmith join <server-url> [-] [--token-file F] [--allow-http] [--name NAME] [--json]
 agentsmith agent [run]
-agentsmith runner list | add … | remove NAME | observe ROOT --name NAME [--repo o/r] [--id N]
+agentsmith runner list [--json] | add … [--json] | remove NAME | observe ROOT --name NAME [--repo o/r] [--id N]
 agentsmith service install|uninstall|status server|agent [--user USER]
-agentsmith status
+agentsmith status [--json]
+agentsmith doctor [--json]
 agentsmith version
 ```
 
 | Command | What it does |
 |---|---|
-| `server init` | Creates the dashboard's config, data directory and admin password (printed once). `--insecure-http` opts in to plain HTTP beyond loopback on an encrypted overlay. |
+| `server init` | Creates the dashboard's config, data directory and admin password (printed once; `--password-stdin` sets your own, `--password-file F` writes it to a `0600` file instead). `--insecure-http` opts in to plain HTTP beyond loopback on an encrypted overlay. |
 | `server [run]` | Runs the dashboard. `--demo` uses an in-memory database with fake machines and jobs. |
-| `server passwd` | Resets the admin password (from stdin, or generated). |
+| `server passwd` | Resets the admin password (from stdin, or generated; same `--password-*` flags as init). |
 | `server token create` | Creates a join token, optionally with a runner spec for the new machine. |
-| `server github set-token [--provision]` | Stores the poll token, or with `--provision` the provision token, read from stdin. |
+| `server github set-token [--provision]` | Stores the poll token, or with `--provision` the provision token, read from stdin or `--token-file`. |
 | `server watch add\|remove\|list` | Manages the list of watched `owner/repo`s. |
-| `join` | Enrolls this machine with a dashboard. The token comes from `AGENTSMITH_JOIN_TOKEN` or stdin (`-`). |
+| `server doctor` | Checks the server's config, data dir modes, listen/TLS policy, health, GitHub token and `dist/`, without changing anything. |
+| `join` | Enrolls this machine with a dashboard. The token comes from stdin (`-`), `--token-file` or `AGENTSMITH_JOIN_TOKEN`. |
 | `agent [run]` | Runs the agent: stats, runner discovery, heartbeats, managed-runner keeper. |
 | `runner list` | Lists the runners on this machine. |
 | `runner add --repo o/r [--labels a,b] [--no-default-labels] [--count N] [--token -]` | Downloads, verifies and registers a managed runner. Refuses to run as root. |
@@ -252,7 +257,10 @@ agentsmith version
 | `runner observe ROOT --name NAME [--repo o/r] [--id N]` | Names a runner the agent cannot identify on its own; `--id` is its GitHub runner id. |
 | `service install\|uninstall\|status server\|agent [--user USER]` | Manages the launchd or systemd service. As root it installs a system service running as `USER`; otherwise a per-user service. |
 | `status` | Shows this machine's enrollment, dashboard reachability and runners. |
+| `doctor` | Checks the install, service, server connectivity and credential, runners and GitHub reachability; prints a fix for each problem. Read-only. |
 | `version` | Prints the version. |
+
+Every command runs without prompts. `--json` prints one JSON object on stdout. Exit codes: 0 ok, 1 error, 2 usage, 3 not configured, 4 server unreachable, 5 auth refused, 6 doctor found a failing check (SPEC.md §8).
 
 ## Building from source
 

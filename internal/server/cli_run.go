@@ -36,7 +36,7 @@ func (c *cli) run(args []string) error {
 	demo := fs.Bool("demo", false, "in-memory database with fake data, loopback only, password \"demo\"")
 	insecure := fs.Bool("insecure-http", false, "allow plain HTTP across the network for this run (encrypted overlay only)")
 	debug := fs.Bool("debug", false, "log every request")
-	if err := fs.Parse(args); err != nil {
+	if err := c.parse(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

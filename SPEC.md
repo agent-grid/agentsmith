@@ -24,7 +24,7 @@ Non-goals for v0: executing jobs ourselves (GitHub's runner does that), autoscal
 
 ## 2. Core flows
 
-1. **Dashboard (2 min).** Install the binary, `agentsmith server init --tailscale` (or `--listen`/`--public-url`), copy the release files (four binaries, `checksums.txt`, `install.sh`) into `<data-dir>/dist` so the server can hand them to new machines, then `sudo agentsmith service install server --user <service-user> --data-dir <data-dir>`. Init prints the URL and the admin password once.
+1. **Dashboard (2 min).** Install the binary, `agentsmith server init --tailscale` (or `--listen`/`--public-url`), copy the release files (four binaries, `checksums.txt`, `install.sh`) into `<data-dir>/dist` so the server can hand them to new machines, then `sudo agentsmith service install server --user <service-user> --data-dir <data-dir>`. Init prints the URL and the admin password once (or takes it from `--password-stdin`, or writes it `0600` to `--password-file`).
 2. **Connect GitHub.** Paste a token into Settings (write-only) or pipe it to `agentsmith server github set-token`. Add repos to watch as `owner/repo`.
 3. **Add a machine (one command).** Settings → Add machine shows:
    `curl -fsSL <public-url>/install.sh | AGENTSMITH_JOIN_TOKEN=asj_… sh -s -- --join <public-url>` (plus `--allow-http` when the dashboard is plain HTTP on a private overlay)
@@ -116,9 +116,9 @@ The dashboard is for a private network (Tailscale, WireGuard or a trusted LAN). 
 
 - **Bind and URL.** Default listen is `127.0.0.1:7878`. `server init --tailscale` asks the local `tailscale ip -4` and binds only that address. Any other address needs an explicit `--listen`. `public_url` (flag `--public-url`, stored in `server.json`) is what join commands and the installer use. Plain HTTP to a non-loopback address is only for an encrypted overlay, and the admin has to say so: `server init --tailscale` records `plain_http_ok`, any other non-loopback http URL needs `--insecure-http`. Without that approval or TLS, `server run` refuses to start on a non-loopback address (and join tokens are refused); a `--listen` override that differs from the stored address needs `run --insecure-http` again. `--tls-cert/--tls-key` turn on HTTPS.
 - **Agent side of transport.** `join` and the agent refuse a plain `http://` server that is not loopback unless enrolled with `--allow-http` (the generated join command adds it when `public_url` is http). With https the certificate is always verified.
-- **Dashboard login.** One admin. `server init` generates a 24-character password, prints it once, stores bcrypt (cost 12). `server passwd` resets (stdin or generated). Session: 32 random bytes in cookie `as_session` (`HttpOnly`, `SameSite=Strict`, `Path=/`, `Secure` under TLS); the server stores only its SHA-256; 14-day expiry; logout deletes it. Login: 5 failures per 5 min per client IP, then 429. Constant-time comparisons.
+- **Dashboard login.** One admin. `server init` generates a 24-character password, prints it once, stores bcrypt (cost 12); `--password-stdin` sets a chosen one instead and `--password-file F` writes the generated one to a `0600` file without printing it. `server passwd` resets (stdin or generated, same flags). Session: 32 random bytes in cookie `as_session` (`HttpOnly`, `SameSite=Strict`, `Path=/`, `Secure` under TLS); the server stores only its SHA-256; 14-day expiry; logout deletes it. Login: 5 failures per 5 min per client IP, then 429. Constant-time comparisons.
 - **Browser boundary.** Everything under `/api/ui/` except `POST /api/ui/login` needs a session. Every state-changing request, login included, must carry an `Origin` equal to `public_url`'s origin or to `scheme://Host` of the request, and `Content-Type: application/json`; otherwise 403. Responses carry `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a CSP of `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:`. The UI writes all dynamic text with `textContent` and only links to `https://github.com/…` URLs. Runner, branch, workflow and job names are attacker-influenced strings.
-- **Enrollment.** Join token: `asj_` + 32 random bytes (base32), stored as SHA-256 with expiry (default 1 h) and uses (default 1). Enroll is one transaction: check expiry and uses, decrement, create machine and credential. The agent credential is `asa_` + 32 random bytes, stored as SHA-256 server-side and in `agent.json` (`0600`) on the machine. The token is read from `AGENTSMITH_JOIN_TOKEN` or stdin (`-`); passing it as an argument works but is discouraged. The pasted one-line command puts a single-use, one-hour token in shell history; the installer also accepts no token and then prompts for it on the terminal without echo. Responses that carry tokens set `Cache-Control: no-store`. A join token with a runner spec is single-use and lasts at most 1 hour: creating one with other uses or TTL is refused with 400, and enroll refuses a stored one that exceeds those limits with 403.
+- **Enrollment.** Join token: `asj_` + 32 random bytes (base32), stored as SHA-256 with expiry (default 1 h) and uses (default 1). Enroll is one transaction: check expiry and uses, decrement, create machine and credential. The agent credential is `asa_` + 32 random bytes, stored as SHA-256 server-side and in `agent.json` (`0600`) on the machine. The token is read from stdin (`-`), a file (`--token-file`) or `AGENTSMITH_JOIN_TOKEN`; passing it as an argument works but is discouraged and prints a warning. The pasted one-line command puts a single-use, one-hour token in shell history; the installer also takes `--join-token-file`, or no token, and then prompts for it on the terminal without echo (never under `--non-interactive` or without a terminal). Responses that carry tokens set `Cache-Control: no-store`. A join token with a runner spec is single-use and lasts at most 1 hour: creating one with other uses or TTL is refused with 400, and enroll refuses a stored one that exceeds those limits with 403.
 - **Agent credential = heartbeat only.** It authenticates heartbeats for its own machine (the machine id comes from the credential, never from the body). It cannot read dashboard data and cannot mint GitHub tokens. Revoking a machine in the UI deletes the credential; the agent then gets 401 and stops sending.
 - **Runner provisioning.** A registration token is minted only (a) at enroll time, when the admin created the join token with a runner spec, for exactly that repo, and (b) by the operator on their own (`--token -`). The repo must be on the watch list. The token is handed to `config.sh` through the environment and is never logged, stored or shown.
 - **GitHub token.** Lives only in the server's SQLite `secrets` table (`0600` file in a `0700` dir). No API returns it; Settings shows only "configured". A fine-grained PAT has one repository selection and one permission set, so least privilege needs two tokens: the poll token (`Actions: read` on the watched repos, plus `Administration: read` if you want runner labels) and an optional provision token (`Administration: write` on only the repos where the server may register runners). Registration tokens are minted with the provision token, falling back to the poll token.
@@ -214,23 +214,81 @@ The UI also runs with `?mock=1`, which swaps the API client for in-browser gener
 
 ```
 agentsmith server init [--tailscale | --listen ADDR] [--public-url URL] [--tls-cert F --tls-key F] [--insecure-http] [--force] [--data-dir DIR]
+                       [--password-stdin | --password-file F] [--json]
 agentsmith server [run] [--data-dir DIR] [--listen ADDR] [--tls-cert F --tls-key F] [--insecure-http] [--demo]
-agentsmith server passwd | token create [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels a,b --runner-count N --no-default-labels]
-agentsmith server github set-token [--provision]   # stdin
+agentsmith server passwd [--password-stdin | --password-file F]
+agentsmith server token create [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels a,b --runner-count N --no-default-labels] [--json]
+agentsmith server github set-token [--provision] [--token-file F]   # else stdin
 agentsmith server watch add|remove|list [owner/repo]
-agentsmith join <server-url> [<join-token>|-] [--allow-http] [--name NAME]
+agentsmith server doctor [--data-dir DIR] [--json]
+agentsmith join <server-url> [-] [--token-file F] [--allow-http] [--name NAME] [--json]
 agentsmith agent [run]
-agentsmith runner list | add … | remove NAME | observe ROOT --name NAME [--repo o/r] [--id N]
+agentsmith runner list [--json] | add --repo o/r [--labels a,b] [--count N] [--no-default-labels] [--token - | --token-file F] [--json]
+agentsmith runner remove NAME [--token - | --token-file F] [--force] | observe ROOT --name NAME [--repo o/r] [--id N]
 agentsmith service install|uninstall|status server|agent [--user USER]
-agentsmith status
+agentsmith status [--json]
+agentsmith doctor [--json]
 agentsmith version
 ```
+
+**Scripted use.** Every command an install needs (`install.sh`, `server init`, `server token create`, `join`, `runner add`, `status`, `doctor`) runs without prompts or a terminal.
+
+- **Secrets in.** Secrets come in on stdin or from a file, never as arguments:
+  - join token: `join URL -`, `--token-file`, `AGENTSMITH_JOIN_TOKEN`;
+  - runner token: `--token -`, `--token-file`, `AGENTSMITH_RUNNER_TOKEN`;
+  - GitHub token: stdin or `--token-file`;
+  - admin password: `--password-stdin`.
+
+  A command that reads a secret from stdin refuses a terminal, where it would echo. Secret files must be regular files, not symlinks. The only argument form left, `join URL TOKEN`, still works but is discouraged and warns.
+- **Secrets out.** A generated admin password goes to stdout once, or with `--password-file F` into a file created `0600`, never following a symlink. A join token goes to stdout, because it is the result of `token create`.
+- **`--json` output.** `--json` prints exactly one JSON object on stdout; human logs and runner output go to stderr. The shapes are Go types in `internal/api` (`ServerInitResult`, `JoinTokenResponse`, `JoinResult`, `RunnerAddResult`, `List[LocalRunner]`, `StatusResult`, `DoctorReport`), and their field names are stable. When a `--json` command fails before it has a result, stdout carries `{"error":{"code","message"}}` instead, where code is `usage`, `not_configured`, `unreachable`, `auth_refused`, `check_failed` or `error`. `join`, `runner add`, `status` and `doctor` print their result even when they then exit non-zero, because the result says what failed (`runner_error`, `server_reachable`, failed checks). `server init --json` includes `password` only when the password was generated and not written to a file.
+- **Errors.** An error is one line on stderr, `agentsmith: error: …`, that ends with the next step.
+
+| Exit | Meaning |
+|---|---|
+| 0 | OK (also `-h`) |
+| 1 | Any other failure |
+| 2 | Usage: unknown command or flag, a missing or conflicting argument, a secret missing or offered on a terminal. Nothing was changed |
+| 3 | Not configured: no enrollment in `agent.json`, or no `server.json` / data dir. Run `join` or `server init` |
+| 4 | The dashboard server could not be reached (`join`, `status`) |
+| 5 | The server refused the join token (401/403 on enroll) |
+| 6 | `doctor` / `server doctor`: at least one check is `fail` |
+
+`install.sh` exits 0, 1 or 2. When `agentsmith join` fails with 2–5, it passes that code through.
+
+**`agentsmith doctor [--json]`** (agent machine) prints one line per check, `ok`, `warn` or `fail`, with a one-line `fix` for each `warn` and `fail`, and exits 6 if any check failed. It is read-only, apart from one normal heartbeat. That heartbeat carries host facts, no samples and `runners_ok: false`, so the server keeps its runner set. Checks:
+
+| Check | What it looks at |
+|---|---|
+| `install.binary` | This binary's path and version. Warns when `agentsmith` is not on PATH or PATH resolves to another copy |
+| `install.home` | The agent home exists and is `0700` |
+| `install.config` | `agent.json` is `0600`, valid and enrolled |
+| `service` | The launchd plist or systemd unit is present and running (`launchctl print` / `systemctl is-active`); a running agent is detected through its lock |
+| `server.health` | `GET /healthz` |
+| `server.auth` | The heartbeat above is accepted; 401 means a revoked credential |
+| `runners.discovery` | `ps` works |
+| `runner:<name>` | Per runner. A managed runner is `ok` with a listener, `warn` while only `run.sh` lives or while it is being removed, and `fail` when it is offline or its directory is gone. Observed runners are listed read-only: never probed or signalled, `warn` only when they have no name |
+| `github.api` | One anonymous HTTPS request to `api.github.com/rate_limit`; no token is sent |
+
+When the machine is not enrolled, the server checks are left out.
+
+**`agentsmith server doctor [--json]`** (server host) has the same output and exit codes. It reads without changing anything: unlike other server commands it does not tighten modes, and it opens the database query-only, with no migration. Checks:
+
+| Check | What it looks at |
+|---|---|
+| `server.data_dir` | The data dir is `0700`, owned by the user running doctor (or root), not a symlink; its files are `0600` |
+| `server.config` | `server.json` parses |
+| `server.transport` | The listen and TLS policy of §4: plain HTTP to a non-loopback address must be approved; TLS files load; the certificate is `warn` 14 days before expiry |
+| `server.health` | `GET <public_url>/healthz` |
+| `github.token` | The poll token is present, never shown; the provision token is noted |
+| `github.watch` | At least one watched repo |
+| `server.dist` | The installer, `checksums.txt` and the four binaries are in `dist/` |
 
 **Services.** As root: macOS LaunchDaemon `dev.agentsmith.<role>` with `UserName` (from `--user`, default `SUDO_USER`), `KeepAlive`, `AbandonProcessGroup` (so managed runners survive an agent restart); Linux systemd unit `agentsmith-<role>.service` with `User=`, `Restart=always`, `KillMode=process`. Not root: macOS LaunchAgent in `~/Library/LaunchAgents`; Linux `systemctl --user` unit plus a note about `loginctl enable-linger`. Logs go to `<home>/logs/<role>.log` on macOS and the journal on Linux.
 
 ## 9. Distribution
 
-- **`scripts/install.sh`** (POSIX sh): detect OS/arch, download `agentsmith-<os>-<arch>` and `checksums.txt` from `AGENTSMITH_BASE_URL` (default: the GitHub release download URL; the server presets its own `/dl`), verify SHA-256, install to `/usr/local/bin` (sudo when needed) or `~/.local/bin`. With `--join URL`: run `agentsmith join` (token from `AGENTSMITH_JOIN_TOKEN`), then install the agent service (system service when `sudo -n true` works, else a user service). Managed runners refuse to run as root, so on a machine where you are root, join as an ordinary user or create one first.
+- **`scripts/install.sh`** (POSIX sh): detect OS/arch, download `agentsmith-<os>-<arch>` and `checksums.txt` from `AGENTSMITH_BASE_URL` (default: the GitHub release download URL; the server presets its own `/dl`), verify SHA-256, install to `/usr/local/bin` (sudo when needed) or `~/.local/bin`. With `--join URL`: run `agentsmith join` (token from `--join-token-file` or `AGENTSMITH_JOIN_TOKEN`, handed over on stdin), then install the agent service (system service when `sudo -n` works, else a user service). `--non-interactive` (or `AGENTSMITH_NONINTERACTIVE=1`, or no terminal) never prompts: a missing token is an error and every sudo runs with `-n`. Managed runners refuse to run as root, so on a machine where you are root, join as an ordinary user or create one first.
 - **`make dist`** cross-compiles the four binaries plus `checksums.txt` into `dist/`; copying that directory into the server's data dir is what makes `/dl` work.
 - **GoReleaser** (`.goreleaser.yaml`): the same four binaries, tarballs, checksums, `.deb`/`.rpm` through nfpm, and a Homebrew formula for a tap repo (publishing switched on when the repo goes public). A release workflow runs on tags.
 
@@ -243,7 +301,8 @@ internal/server/           HTTP server, routes, auth, sessions, settings, instal
 internal/store/            SQLite schema, migrations, queries
 internal/github/           REST client and poller
 internal/analytics/        utilization, percentiles, benchmarks, capacity
-internal/agent/            agent loop, heartbeat client, join, config file
+internal/agent/            agent loop, heartbeat client, join, status, doctor, config file
+internal/cliutil/          exit codes, one-line errors, --json output, secret files
 internal/runner/           discovery, add/remove/observe, keeper
 internal/stats/            sampler
 internal/service/          launchd and systemd install
