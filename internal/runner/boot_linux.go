@@ -8,8 +8,11 @@ func bootID() (string, error) {
 }
 
 // ProcHidden reads /proc's mount options: hidepid hides other users'
-// processes. Options that cannot be read count as hidden.
-func ProcHidden() (bool, error) {
+// processes. Options that cannot be read count as hidden. It is a variable,
+// as on darwin (where it is nil), so callers can test it for nil on every OS.
+var ProcHidden = procHidden
+
+func procHidden() (bool, error) {
 	data, err := os.ReadFile("/proc/self/mounts")
 	if err != nil {
 		return true, err
