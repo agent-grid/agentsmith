@@ -210,8 +210,13 @@ func (r *run) locate() (int, bool) {
 		if binary == "" {
 			binary = env.Executable
 		}
-		if env.Euid == 0 && filepath.Base(binary) != "agentsmith" {
-			return r.fail(ExitRefused, "as root the binary to replace must be named agentsmith"), false
+		// Without a unit nothing names the installed file, so never guess: a
+		// downloaded agentsmith-<os>-<arch> run from a temp dir is not it.
+		if filepath.Base(binary) != "agentsmith" {
+			if opts.Binary == "" {
+				return r.fail(ExitUsage, "no agent service names the binary to replace; pass --binary PATH (the installed agentsmith)"), false
+			}
+			return r.fail(ExitRefused, "the binary to replace must be named agentsmith"), false
 		}
 	}
 	if env.Euid != 0 {

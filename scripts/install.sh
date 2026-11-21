@@ -709,7 +709,8 @@ upgrade_agent() {
 		protected_copy "$downloaded"
 		as_root /bin/sh -c "$root_script" sh run "$install_dir" "$stage" "$want" "$@" --binary "$install_dir/agentsmith" </dev/null || rc=$?
 	else
-		"$downloaded" "$@" </dev/null || rc=$?
+		# Name the installed file: without a service unit, upgrade cannot know it.
+		"$downloaded" "$@" --binary "$install_dir/agentsmith" </dev/null || rc=$?
 	fi
 	if [ "$rc" != 0 ]; then
 		printf 'agentsmith: error: the upgrade did not complete (exit %s); see the message above\n' "$rc" >&2

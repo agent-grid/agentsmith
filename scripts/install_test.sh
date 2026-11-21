@@ -731,21 +731,21 @@ for sh in $shells; do
 			FAKE_EXPECT_HOME="$ah" AGENTSMITH_JOIN_TOKEN="$token" FAKE_CHECK=enrolled -- --join "$url"
 		check "--join on an enrolled machine: no token used, no enroll, upgrade runs, agent.json unchanged" eval '[ "$rc" = 0 ] &&
 			no_token_in_output && has "$out" "join token was not used and will expire" && has "$out" "no runner was created" &&
-			log_is "upgrade --server $url --sha256 $fake_sum no-token from=download" && agent_json_unchanged && nothing_installed "$dir" &&
+			log_is "upgrade --server $url --sha256 $fake_sum --binary $dir/agentsmith no-token from=download" && agent_json_unchanged && nothing_installed "$dir" &&
 			has "$log.check" "check $url from=download"'
 
 		dir=$(fresh_dir)
 		enrolled_home
 		inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_CHECK=enrolled -- --join "$url"
 		check "--join on an enrolled machine without a token or a terminal: no prompt, upgrades" eval '[ "$rc" = 0 ] &&
-			! has "$out" "Join token" && log_is "upgrade --server $url --sha256 $fake_sum no-token from=download" && agent_json_unchanged'
+			! has "$out" "Join token" && log_is "upgrade --server $url --sha256 $fake_sum --binary $dir/agentsmith no-token from=download" && agent_json_unchanged'
 
 		dir=$(fresh_dir)
 		enrolled_home
 		inst PATH="$work/oldbin:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" \
 			FAKE_CHECK=enrolled -- --upgrade http://dashboard.example.com:7878 --allow-http --allow-downgrade
 		check "--upgrade: the downloaded binary drives, not an older agentsmith on PATH" eval '[ "$rc" = 0 ] &&
-			log_is "upgrade --server http://dashboard.example.com:7878 --sha256 $fake_sum --allow-http --allow-downgrade no-token from=download" &&
+			log_is "upgrade --server http://dashboard.example.com:7878 --sha256 $fake_sum --allow-http --allow-downgrade --binary $dir/agentsmith no-token from=download" &&
 			has "$log.check" "check http://dashboard.example.com:7878 --allow-http from=download" && agent_json_unchanged'
 
 		dir=$(fresh_dir)
@@ -807,7 +807,7 @@ for sh in $shells; do
 		inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_CHECK=enrolled \
 			-- --join "$url" --join-token-file "$td/token" --non-interactive
 		check "--join-token-file is never read on an enrolled machine; it upgrades" eval '[ "$rc" = 0 ] &&
-			log_is "upgrade --server $url --sha256 $fake_sum no-token from=download" && agent_json_unchanged'
+			log_is "upgrade --server $url --sha256 $fake_sum --binary $dir/agentsmith no-token from=download" && agent_json_unchanged'
 
 		for bad in "--upgrade $url --join-token-file /dev/null" "--upgrade $url --re-enroll" "--upgrade $url --name build-1" \
 			"--join $url --allow-downgrade" "--allow-downgrade" "--re-enroll" "--join $url --upgrade $url"; do

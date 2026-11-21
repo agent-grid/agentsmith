@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -123,6 +124,24 @@ func TestNoUnit(t *testing.T) {
 	h.env.Executable = h.binary
 	if code := h.run("--server", h.srv.URL); code != ExitOK || h.digest("agentsmith") != sum(newBin) || h.mgr.restarts != 0 {
 		t.Fatalf("no unit: %d", code)
+	}
+}
+
+// TestNoUnitNeverGuessesTheBinary: the installer runs the downloaded
+// agentsmith-<os>-<arch> from a temp dir. Without a unit and without --binary
+// that file is not the installed one, so upgrade must not report success.
+// With --binary the installed file is replaced from the downloaded copy.
+func TestNoUnitNeverGuessesTheBinary(t *testing.T) {
+	h := newHarness(t, oldBin, "v0.4.0", newBin)
+	h.noUnit = true
+	downloaded := filepath.Join(t.TempDir(), "agentsmith-"+runtime.GOOS+"-"+runtime.GOARCH)
+	writeExec(t, downloaded, newBin, 0o755)
+	h.env.Executable = downloaded
+	if code := h.run("--server", h.srv.URL); code != ExitUsage || h.digest("agentsmith") != sum(oldBin) {
+		t.Fatalf("guessed the binary: exit %d, %s", code, h.out.String())
+	}
+	if code := h.run("--server", h.srv.URL, "--binary", h.binary); code != ExitOK || h.digest("agentsmith") != sum(newBin) || h.digest("agentsmith.prev") != sum(oldBin) {
+		t.Fatalf("--binary: exit %d, %s", code, h.out.String())
 	}
 }
 
