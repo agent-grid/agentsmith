@@ -385,21 +385,26 @@ func upgradeCommand(publicURL string) string {
 //     body and exit 0). For https, --proto refuses any other scheme; for
 //     plain http (an approved overlay), --noproxy sends the request straight
 //     to the overlay address.
-//   - The script is fetched in full into a variable and run only when curl
-//     exits 0, so a refused redirect, an HTTP error or a cut-off download
-//     executes nothing.
+//   - The script is fetched in full into a variable with curl's final HTTP
+//     status appended (-w '%{http_code}', always three digits), and runs only
+//     when curl exits 0 and that status is exactly 200. A refused redirect,
+//     a 3xx without a Location (curl exits 0 there), any other 2xx, an HTTP
+//     error or a cut-off download executes nothing. The status is stripped
+//     before the script runs. POSIX sh, bash and zsh read the line alike;
+//     the failure branch uses `false`, never `exit`, so a pasted line cannot
+//     close the user's shell.
 func bootstrapCommand(publicURL, env, mode string) string {
 	plain := strings.HasPrefix(publicURL, "http://")
-	fetch := "curl -fsS --proto '=https' -L --max-redirs 0"
+	fetch := "curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}'"
 	if plain {
-		fetch = "curl -fsS --noproxy '*' -L --max-redirs 0"
+		fetch = "curl -fsS --noproxy '*' -L --max-redirs 0 -w '%{http_code}'"
 	}
-	cmd := fmt.Sprintf(`as_sh=$(%s '%s/install.sh') && printf '%%s\n' "$as_sh" | %ssh -s -- %s '%s'`,
+	cmd := fmt.Sprintf(`as_sh=$(%s '%s/install.sh') && case $as_sh in *200) printf '%%s\n' "${as_sh%%200}" | %ssh -s -- %s '%s'`,
 		fetch, publicURL, env, mode, publicURL)
 	if plain {
 		cmd += " --allow-http"
 	}
-	return cmd
+	return cmd + `;; *) echo 'agentsmith: install.sh was not served with HTTP 200' >&2; false;; esac`
 }
 
 // safeForQuotes reports whether s can sit inside single quotes in a shell.

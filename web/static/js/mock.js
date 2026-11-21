@@ -45,8 +45,9 @@ const PROTOCOL = 2, PROTOCOL_MIN = 1;
 // The bootstrap prefix the server's join and upgrade commands share: the
 // script is fetched from this origin only (no redirect) and runs only when
 // the fetch succeeded.
-const fetchScript = url => `as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 '${url}/install.sh') && printf '%s\\n' "$as_sh" |`;
-const UPGRADE_COMMAND = `${fetchScript(PUBLIC_URL)} sh -s -- --upgrade '${PUBLIC_URL}'`;
+const fetchScript = url => `as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' '${url}/install.sh') && case $as_sh in *200) printf '%s\\n' "\${as_sh%200}" |`;
+const fetchScriptEnd = `;; *) echo 'agentsmith: install.sh was not served with HTTP 200' >&2; false;; esac`;
+const UPGRADE_COMMAND = `${fetchScript(PUBLIC_URL)} sh -s -- --upgrade '${PUBLIC_URL}'${fetchScriptEnd}`;
 
 // ---------------------------------------------------------------------------
 // Fleet
@@ -1165,7 +1166,7 @@ function joinToken(body) {
   return {
     token,
     expires_at: iso(Date.now() + ttl * MIN),
-    command: `${fetchScript(PUBLIC_URL)} AGENTSMITH_JOIN_TOKEN=${token} sh -s -- --join '${PUBLIC_URL}'`,
+    command: `${fetchScript(PUBLIC_URL)} AGENTSMITH_JOIN_TOKEN=${token} sh -s -- --join '${PUBLIC_URL}'${fetchScriptEnd}`,
   };
 }
 
