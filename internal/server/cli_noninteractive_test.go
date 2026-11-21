@@ -311,7 +311,7 @@ func TestPasswordFileNeverOverwritten(t *testing.T) {
 }
 
 func TestMisplacedSecretsAreNotEchoed(t *testing.T) {
-	const secret = "MyPassw0rdTEST"
+	const secret = "xxxxSENTINELxxxx"
 	missing := filepath.Join(t.TempDir(), "none")
 	cases := [][]string{
 		{"init", "--data-dir", missing, "--password-stdin", secret, "--json"},
@@ -508,7 +508,7 @@ func TestServerDoctorRefusesRootOnForeignDataDir(t *testing.T) {
 }
 
 func TestNoEchoOfURLUserinfoOrFlagSyntax(t *testing.T) {
-	const secret = "s3cretTESTpw"
+	const secret = "xxxxSENTINELxxxx"
 	missing := filepath.Join(t.TempDir(), "srv")
 	cases := [][]string{
 		{"init", "--data-dir", missing, "--public-url", "http://admin:" + secret + "@ci.example.com"},
@@ -722,7 +722,7 @@ func TestPasswordFilePathResolvesBeforeCheck(t *testing.T) {
 }
 
 func TestWatchVerbAndTLSPathNotEchoed(t *testing.T) {
-	const secret = "s3cretTESTwatch"
+	const secret = "xxxxSENTINELxxxx"
 	missing := filepath.Join(t.TempDir(), "srv")
 	for _, args := range [][]string{
 		{"watch", secret, "--bogus"},

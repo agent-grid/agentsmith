@@ -207,16 +207,16 @@ func TestParseDoesNotEchoFlagValues(t *testing.T) {
 	fs := flag.NewFlagSet("agentsmith demo", flag.ContinueOnError)
 	fs.Bool("password-stdin", false, "")
 	fs.Int("count", 1, "")
-	for _, arg := range []string{"--password-stdin=MyPassw0rdTEST", "--count=MyPassw0rdTEST"} {
+	for _, arg := range []string{"--password-stdin=xxxxSENTINELxxxx", "--count=xxxxSENTINELxxxx"} {
 		err := Parse(fs, []string{arg}, io.Discard, io.Discard)
-		if Code(err) != Usage || strings.Contains(err.Error(), "MyPassw0rdTEST") || !strings.Contains(err.Error(), "invalid value for -") {
+		if Code(err) != Usage || strings.Contains(err.Error(), "xxxxSENTINELxxxx") || !strings.Contains(err.Error(), "invalid value for -") {
 			t.Errorf("%s: %v", arg, err)
 		}
 	}
 }
 
 func TestFlagErrorsNameOnlyKnownFlags(t *testing.T) {
-	const secret = "s3cretTESTvalue"
+	const secret = "xxxxSENTINELxxxx"
 	for arg, want := range map[string]string{
 		"---password-file=" + secret: "invalid flag syntax",
 		"--" + secret:                "unknown flag",
