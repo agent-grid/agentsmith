@@ -10,7 +10,8 @@ import { lucide } from '../icons/lucide.js';
 
 export const title = () => 'How it works';
 
-const DIR = 'docs/diagrams';
+// Absolute: dom.js allows exactly /docs/diagrams/NN-name.light|dark.svg as a link.
+const DIR = '/docs/diagrams';
 
 // file: the NN-name stem of docs/diagrams/NN-name.{light,dark}.svg.
 // docs/docs_test.go checks that every rendered diagram is listed here.

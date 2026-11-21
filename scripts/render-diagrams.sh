@@ -6,9 +6,11 @@
 #
 #   scripts/render-diagrams.sh
 #
-# Needs Node.js (npx). Uses a pinned @mermaid-js/mermaid-cli, which drives a
-# headless Chromium. The output is checked for scripts, foreignObject and
-# external references; any hit fails the run.
+# Needs Node.js (npx) and Go. Uses a pinned @mermaid-js/mermaid-cli, which
+# drives a headless Chromium. The output then goes through the same SVG check
+# CI runs (go test ./docs -run TestDiagramsAreSafe: an XML parse with an
+# element allowlist, no event handlers, fragment-only references); if it
+# fails, the new SVGs are deleted and the run fails.
 set -euo pipefail
 
 MMDC_VERSION="12.2.0"
@@ -33,6 +35,7 @@ names=(
 )
 
 command -v npx >/dev/null || { echo "render-diagrams: npx (Node.js) is required" >&2; exit 1; }
+command -v go >/dev/null || { echo "render-diagrams: go is required for the SVG check" >&2; exit 1; }
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -137,11 +140,15 @@ for name in "${names[@]}"; do
         "$a$v$z";
       }ge;
     ' "$src" >"$dst"
-    if grep -Eiq '<script|foreignObject|(href|src)="(https?:)?//|url\((["'"'"'])?(https?:)?//|@import|\son[a-z]+=' "$dst"; then
-      echo "render-diagrams: $dst has a script, foreignObject or external reference" >&2
-      exit 1
-    fi
   done
 done
+
+# docs/embed.go embeds docs/diagrams at build time, so the test sees the
+# files just written.
+if ! (cd "$root" && go test -count=1 ./docs -run '^TestDiagramsAreSafe$'); then
+  rm -f "$out"/*.svg
+  echo "render-diagrams: the rendered SVGs failed the safety check; deleted them from docs/diagrams/" >&2
+  exit 1
+fi
 
 echo "render-diagrams: wrote $((i * 2)) SVGs to docs/diagrams/"
