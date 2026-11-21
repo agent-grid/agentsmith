@@ -20,8 +20,8 @@ import (
 	"github.com/agent-grid/agentsmith/internal/runner"
 )
 
-// fakeServer records every request by path and answers with handler.
-type fakeServer struct {
+// fakeHandshakeServer records every request by path and answers with handler.
+type fakeHandshakeServer struct {
 	mu      sync.Mutex
 	hits    map[string]int
 	bodies  map[string][]string
@@ -30,9 +30,9 @@ type fakeServer struct {
 	*httptest.Server
 }
 
-func newFakeServer(t *testing.T, handler func(w http.ResponseWriter, r *http.Request)) *fakeServer {
+func newFakeHandshakeServer(t *testing.T, handler func(w http.ResponseWriter, r *http.Request)) *fakeHandshakeServer {
 	t.Helper()
-	f := &fakeServer{hits: map[string]int{}, bodies: map[string][]string{}, auth: map[string][]string{}, handler: handler}
+	f := &fakeHandshakeServer{hits: map[string]int{}, bodies: map[string][]string{}, auth: map[string][]string{}, handler: handler}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
@@ -48,13 +48,13 @@ func newFakeServer(t *testing.T, handler func(w http.ResponseWriter, r *http.Req
 	return f
 }
 
-func (f *fakeServer) count(path string) int {
+func (f *fakeHandshakeServer) count(path string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.hits[path]
 }
 
-func (f *fakeServer) total() int {
+func (f *fakeHandshakeServer) total() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	n := 0
@@ -64,7 +64,7 @@ func (f *fakeServer) total() int {
 	return n
 }
 
-func (f *fakeServer) setHandler(h func(w http.ResponseWriter, r *http.Request)) {
+func (f *fakeHandshakeServer) setHandler(h func(w http.ResponseWriter, r *http.Request)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.handler = h
@@ -84,7 +84,7 @@ func refusal(reason, serverVersion string) api.UpgradeRequired {
 	}
 }
 
-func enrolledHome(t *testing.T, serverURL string) string {
+func enrolledHandshakeHome(t *testing.T, serverURL string) string {
 	t.Helper()
 	home := filepath.Join(t.TempDir(), "agent")
 	if err := config.Update(home, func(cfg *config.Config) error {
@@ -124,7 +124,7 @@ func captureLog(t *testing.T) *bytes.Buffer {
 }
 
 func TestRequestsCarryProtocolVersion(t *testing.T) {
-	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+	srv := newFakeHandshakeServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/agent/v1/enroll":
 			writeJSONReply(w, 200, api.EnrollResponse{MachineID: "m_build1", AgentToken: "asa_TESTTOKEN"})
@@ -133,7 +133,7 @@ func TestRequestsCarryProtocolVersion(t *testing.T) {
 		}
 	})
 	home := filepath.Join(t.TempDir(), "agent")
-	if err := join(t.Context(), home, []string{srv.URL, "-"}, strings.NewReader("asj_TESTTOKEN\n"), io.Discard); err != nil {
+	if err := join(t.Context(), home, []string{srv.URL, "-"}, ioStreams(strings.NewReader("asj_TESTTOKEN\n"), io.Discard)); err != nil {
 		t.Fatal(err)
 	}
 	ticks := 0
@@ -173,7 +173,7 @@ func TestReadUpgradeRequiredBounds(t *testing.T) {
 		{"unknown reason", []byte(`{"error":{"code":"upgrade_required"},"reason":"something","server":{"version":"v1.0.0"}}`), true, "unknown", "v1.0.0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+			srv := newFakeHandshakeServer(t, func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusUpgradeRequired)
 				w.Write(tc.body)
 			})
@@ -194,7 +194,7 @@ func TestRefusedAgentBacksOffAndKeepsKeeping(t *testing.T) {
 	var mu sync.Mutex
 	reply := 426
 	serverVersion := "v0.5.0"
-	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+	srv := newFakeHandshakeServer(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		status, sv := reply, serverVersion
 		mu.Unlock()
@@ -213,7 +213,7 @@ func TestRefusedAgentBacksOffAndKeepsKeeping(t *testing.T) {
 		mu.Unlock()
 	}
 	logs := captureLog(t)
-	home := enrolledHome(t, srv.URL)
+	home := enrolledHandshakeHome(t, srv.URL)
 	ticks := 0
 	a := testLoop(t, home, &ticks)
 	start := time.Now()
@@ -288,18 +288,18 @@ func TestAgentAboveProtocol2PreflightsLegacyServer(t *testing.T) {
 	previous := protocolVersion
 	protocolVersion = 3
 	t.Cleanup(func() { protocolVersion = previous })
-	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+	srv := newFakeHandshakeServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	})
 	logs := captureLog(t)
 
 	home := filepath.Join(t.TempDir(), "agent")
-	err := join(t.Context(), home, []string{srv.URL, "-"}, strings.NewReader("asj_TESTTOKEN\n"), io.Discard)
+	err := join(t.Context(), home, []string{srv.URL, "-"}, ioStreams(strings.NewReader("asj_TESTTOKEN\n"), io.Discard))
 	if err == nil || srv.count("/api/agent/v1/enroll") != 0 || srv.count("/api/agent/v1/info") != 1 {
 		t.Fatalf("join against a legacy server: err=%v hits=%v", err, srv.hits)
 	}
 
-	home = enrolledHome(t, srv.URL)
+	home = enrolledHandshakeHome(t, srv.URL)
 	ticks := 0
 	a := testLoop(t, home, &ticks)
 	for i := 0; i < 3; i++ {

@@ -1,0 +1,24 @@
+# Agent Smith
+
+> Agent Smith runs GitHub Actions on your own hardware. One open-source Go binary, `agentsmith`, supervises GitHub Actions self-hosted runners on macOS and Linux machines (`agentsmith agent`) and hosts a fleet dashboard on one of them (`agentsmith server`) showing machines, runners, jobs, utilization, queue time, benchmarks and capacity.
+
+GitHub's own runner executes the jobs; Agent Smith installs and keeps managed runners alive, observes runners it did not create without touching them, and reports to a dashboard meant for a private network (Tailscale, WireGuard or a trusted LAN with TLS). Secrets go on stdin or in a file, never as command-line arguments. Attach self-hosted runners only to private repositories whose workflow authors and code you trust, in a dedicated OS account per repo or trust level with no sudo and no GitHub login.
+
+To add a machine to a fleet, follow docs/agents.md.
+
+## Docs
+
+- [Agent runbook](https://github.com/agent-grid/agentsmith/blob/main/docs/agents.md): end-to-end steps for an AI agent: prerequisites, install, join with a token, add a runner, verify a job ran, switch `runs-on`, exit codes, troubleshooting
+- [Self-hosted runners in 5 minutes](https://github.com/agent-grid/agentsmith/blob/main/docs/self-hosted-runners-in-5-minutes.md): diagram-first primer on runners, labels and `runs-on`, repo vs org runners, registration tokens, persistent vs ephemeral runners, security basics
+- [README](https://github.com/agent-grid/agentsmith/blob/main/README.md): what it is, quickstart for the dashboard and machines, workflow YAML, security model, CLI reference
+- [How Agent Smith works](https://github.com/agent-grid/agentsmith/blob/main/docs/how-it-works.md): architecture, processes, stats, storage, multi-machine flow and security, in diagrams
+
+## Skills
+
+- [agentsmith-setup skill](https://github.com/agent-grid/agentsmith/blob/main/skills/agentsmith-setup/SKILL.md): installable agent skill covering install, join, add a runner, verify a job, switch `runs-on`, troubleshooting
+
+## Optional
+
+- [SPEC.md](https://github.com/agent-grid/agentsmith/blob/main/SPEC.md): v0 specification: scope, API contract, metric definitions, security model
+- [Packaging](https://github.com/agent-grid/agentsmith/blob/main/packaging/README.md): release packaging
+- [Canary workflow](https://github.com/agent-grid/agentsmith/blob/main/.github/workflows/selfhosted-canary.yml): manual workflow that proves a runner takes a job

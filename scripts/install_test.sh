@@ -136,6 +136,10 @@ join)
 		echo "error: enroll: join token expired" >&2
 		exit 1
 		;;
+	auth)
+		echo "error: the server refused the join token" >&2
+		exit 5
+		;;
 	runner)
 		mkdir -p "$AGENTSMITH_HOME"
 		echo '{"machine_id":"m-1"}' >"$AGENTSMITH_HOME/agent.json"
@@ -257,6 +261,20 @@ chmod 0755 "$work/rootls/ls"
 mkdir -p "$work/oldbin"
 printf '#!/bin/sh\necho "OLD $*" >>"$FAKE_LOG"\nexit 2\n' >"$work/oldbin/agentsmith"
 chmod 0755 "$work/oldbin/agentsmith"
+
+# An ls that shifts the inode it reports for /dev/fd/N by one, to stand in
+# for a token file swapped between the checks and the open.
+mkdir -p "$work/swapls"
+real_ls=$(command -v ls)
+{
+	echo '#!/bin/sh'
+	echo 'for a; do last=$a; done'
+	echo 'case "$last" in'
+	printf '/dev/fd/*) "%s" "$@" | awk '"'"'{ $1 = $1 + 1; print }'"'"' ;;\n' "$real_ls"
+	printf '*) exec "%s" "$@" ;;\n' "$real_ls"
+	echo 'esac'
+} >"$work/swapls/ls"
+chmod 0755 "$work/swapls/ls"
 
 mkdir -p "$work/uname-os" "$work/uname-arch"
 printf '#!/bin/sh\ncase "$1" in -s) echo FreeBSD ;; *) echo amd64 ;; esac\n' >"$work/uname-os/uname"
@@ -554,7 +572,15 @@ for sh in $shells; do
 
 	dir=$(fresh_dir)
 	inst AGENTSMITH_BASE_URL="$base/good" AGENTSMITH_INSTALL_DIR="$dir" -- --bogus
-	check "rejects an unknown argument" eval '[ "$rc" != 0 ] && has "$out" "unknown argument: --bogus" && nothing_installed "$dir"'
+	check "rejects an unknown argument with exit 2" eval '[ "$rc" = 2 ] && has "$out" "unexpected argument" && nothing_installed "$dir"'
+
+	dir=$(fresh_dir)
+	inst AGENTSMITH_BASE_URL="$base/good" AGENTSMITH_INSTALL_DIR="$dir" -- --join "$url" "$token"
+	check "a misplaced positional token is refused without repeating it" eval '[ "$rc" = 2 ] && no_token_in_output && nothing_installed "$dir"'
+
+	dir=$(fresh_dir)
+	inst AGENTSMITH_BASE_URL="$base/good" AGENTSMITH_INSTALL_DIR="$dir" -- --join-token-file /dev/null
+	check "rejects --join-token-file without --join with exit 2" eval '[ "$rc" = 2 ] && nothing_installed "$dir"'
 
 	dir=$(fresh_dir)
 	inst AGENTSMITH_BASE_URL="$base/good" AGENTSMITH_INSTALL_DIR="$dir" -- --name build-1
@@ -577,8 +603,71 @@ for sh in $shells; do
 
 	dir=$(fresh_dir)
 	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" -- --join "$url"
-	check "--join without a token or a terminal fails before installing anything" eval '[ "$rc" != 0 ] &&
-		has "$out" "set AGENTSMITH_JOIN_TOKEN, or run from a terminal" && nothing_installed "$dir" && [ ! -s "$log" ]'
+	check "--join without a token or a terminal fails with exit 2 before installing anything" eval '[ "$rc" = 2 ] &&
+		has "$out" "set AGENTSMITH_JOIN_TOKEN or pass --join-token-file" && nothing_installed "$dir" && [ ! -s "$log" ]'
+
+	dir=$(fresh_dir)
+	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" -- --join "$url" --join-token-file "$dir/nope"
+	check "--join-token-file that does not exist fails with exit 2 before installing, path not repeated" eval '[ "$rc" = 2 ] &&
+		has "$out" "must name a regular file" && ! has "$out" "$dir/nope" && nothing_installed "$dir"'
+
+	dir=$(fresh_dir)
+	tf=$(fresh_dir)/token
+	printf '%s\n' "$token" >"$tf"
+	chmod 600 "$tf"
+	chmod 600 "$tf"
+	ln -s "$tf" "$tf.link"
+	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" -- --join "$url" --join-token-file "$tf.link"
+	check "--join-token-file refuses a symlink with exit 2" eval '[ "$rc" = 2 ] && has "$out" "not a symlink" && nothing_installed "$dir"'
+
+	dir=$(fresh_dir)
+	tf=$(fresh_dir)/token
+	printf '%s\n' "$token" >"$tf"
+	chmod 644 "$tf"
+	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" -- --join "$url" --join-token-file "$tf"
+	check "--join-token-file refuses a group/world-readable file with exit 2 before installing" eval '[ "$rc" = 2 ] &&
+		has "$out" "accessible to group or others" && nothing_installed "$dir"'
+
+	dir=$(fresh_dir)
+	tf=$(fresh_dir)/token
+	printf '%s\n' "$token" >"$tf"
+	chmod 640 "$tf"
+	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" -- --join "$url" --join-token-file "$tf"
+	check "--join-token-file refuses a group-readable file" eval '[ "$rc" = 2 ] && nothing_installed "$dir"'
+
+	dir=$(fresh_dir)
+	td=$(fresh_dir)
+	printf '%s\n' "$token" >"$td/token"
+	chmod 600 "$td/token"
+	chmod 777 "$td"
+	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" -- --join "$url" --join-token-file "$td/token"
+	chmod 700 "$td"
+	check "--join-token-file in a directory others can write is refused" eval '[ "$rc" = 2 ] &&
+		has "$out" "not be writable by group or others" && nothing_installed "$dir"'
+
+	dir=$(fresh_dir)
+	td=$(fresh_dir)
+	mkfifo "$td/token"
+	chmod 600 "$td/token"
+	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" -- --join "$url" --join-token-file "$td/token"
+	check "--join-token-file refuses a FIFO without blocking" eval '[ "$rc" = 2 ] && has "$out" "regular file" && nothing_installed "$dir"'
+
+	# An ls that reports another inode for the open descriptor: the file was
+	# swapped between the checks and the open.
+	dir=$(fresh_dir)
+	tf=$(fresh_dir)/token
+	printf '%s\n' "$token" >"$tf"
+	chmod 600 "$tf"
+	inst PATH="$work/swapls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" -- --join "$url" --join-token-file "$tf"
+	check "--join-token-file: a different file behind the open descriptor is refused" eval '[ "$rc" = 2 ] &&
+		has "$out" "changed while it was read" && no_token_in_output && nothing_installed "$dir"'
+
+	dir=$(fresh_dir)
+	tf=$(fresh_dir)/token
+	printf '%s\n' "$token" >"$tf"
+	chmod 600 "$tf"
+	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_JOIN_TOKEN="$token" -- --join "$url" --join-token-file "$tf"
+	check "AGENTSMITH_JOIN_TOKEN and --join-token-file together fail with exit 2" eval '[ "$rc" = 2 ] && has "$out" "not both" && nothing_installed "$dir"'
 
 	if [ "$(id -u)" != 0 ]; then
 		dir=$(fresh_dir)
@@ -606,8 +695,8 @@ for sh in $shells; do
 		ah=$(fresh_dir)/agent-home
 		inst PATH="$work/rootls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" \
 			FAKE_EXPECT_HOME="$ah" AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=listonly -- --join "$url"
-		check "root-owned binary, sudo -l allows but sudo -n needs a password: falls back to a user service" eval '[ "$rc" = 0 ] &&
-			has "$out" "installing a user service instead" && log_is "join token-ok home-ok $url -" "service install agent home-ok no-token"'
+		check "root-owned install dir, no terminal and sudo needs a password: stops, nothing installed or run" eval '[ "$rc" != 0 ] &&
+			nothing_installed "$dir" && [ ! -s "$log" ] && [ -z "$(ls -A "$dir")" ]'
 
 		dir=$(fresh_dir)
 		ah=$(fresh_dir)/agent-home
@@ -707,6 +796,36 @@ for sh in $shells; do
 		check "a failed enrollment check stops and changes nothing" eval '[ "$rc" != 0 ] && has "$out" "could not tell whether" &&
 			[ ! -s "$log" ] && agent_json_unchanged'
 
+		# A token file is read only when the machine needs a token: on an
+		# enrolled machine even a FIFO (which would block a read) is never
+		# opened.
+		dir=$(fresh_dir)
+		enrolled_home
+		td=$(fresh_dir)
+		mkfifo "$td/token"
+		chmod 600 "$td/token"
+		inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_CHECK=enrolled \
+			-- --join "$url" --join-token-file "$td/token" --non-interactive
+		check "--join-token-file is never read on an enrolled machine; it upgrades" eval '[ "$rc" = 0 ] &&
+			log_is "upgrade --server $url --sha256 $fake_sum no-token from=download" && agent_json_unchanged'
+
+		for bad in "--upgrade $url --join-token-file /dev/null" "--upgrade $url --re-enroll" "--upgrade $url --name build-1" \
+			"--join $url --allow-downgrade" "--allow-downgrade" "--re-enroll" "--join $url --upgrade $url"; do
+			dir=$(fresh_dir)
+			# shellcheck disable=SC2086 # $bad is a list of arguments
+			inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" -- $bad
+			check "usage error exits 2 before any download: $bad" eval '[ "$rc" = 2 ] && nothing_installed "$dir" && [ ! -s "$log" ] && [ ! -s "$log.check" ]'
+		done
+
+		# Non-interactive root steps use sudo -n: a sudo that needs a password
+		# stops the upgrade before anything is copied or run.
+		dir=$(fresh_dir)
+		enrolled_home
+		inst PATH="$work/rootls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" \
+			FAKE_SUDO=listonly FAKE_CHECK=enrolled AGENTSMITH_NONINTERACTIVE=1 -- --upgrade "$url"
+		check "non-interactive root upgrade runs root steps with sudo -n; a password prompt stops it" eval '[ "$rc" != 0 ] &&
+			has "$out" "with sudo -n" && [ ! -s "$log" ] && [ -z "$(ls -A "$dir")" ] && agent_json_unchanged'
+
 		# --- Finding 2: root runs only bytes it has checked ---------------------
 		# The fake ls makes $dir and its ancestors look root-owned, so these
 		# reach the root branches through the fake sudo.
@@ -789,6 +908,29 @@ for sh in $shells; do
 
 	dir=$(fresh_dir)
 	ah=$(fresh_dir)/agent-home
+	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_EXPECT_HOME="$ah" \
+		AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_JOIN_FAIL=auth -- --join "$url"
+	check "a join refused by the server passes exit 5 through and installs no service" eval '[ "$rc" = 5 ] &&
+		has "$out" "join failed" && no_token_in_output && log_is "join token-ok home-ok $url -"'
+
+	dir=$(fresh_dir)
+	ah=$(fresh_dir)/agent-home
+	tf=$(fresh_dir)/token
+	printf '%s\n' "$token" >"$tf"
+	chmod 600 "$tf"
+	chmod 600 "$tf"
+	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_EXPECT_HOME="$ah" \
+		FAKE_TOKEN_SUM="$token_sum" -- --join "$url" --join-token-file "$tf" --non-interactive
+	if [ "$(id -u)" = 0 ]; then
+		svc="service install agent --user $me home-ok no-token"
+	else
+		svc="service install agent home-ok no-token"
+	fi
+	check "--join-token-file: the token from the file goes to join on stdin" eval '[ "$rc" = 0 ] && no_token_in_output &&
+		log_is "join token-ok home-ok $url -" "$svc"'
+
+	dir=$(fresh_dir)
+	ah=$(fresh_dir)/agent-home
 	mkdir -p "$ah"
 	echo '{"machine_id":"m-0"}' >"$ah/agent.json"
 	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_EXPECT_HOME="$ah" \
@@ -832,6 +974,31 @@ for sh in $shells; do
 		check "--join without a token on a terminal: prompts without echo, token on stdin" eval '[ "$rc" = 0 ] &&
 			has "$out" "Join token (input hidden)" && no_token_in_output &&
 			log_is "join token-ok home-ok https://dashboard.example.com -" "$svc"'
+
+		dir=$(fresh_dir)
+		on_tty "sleep 1" '"$TTY_SH" "$TTY_INSTALLER" --join https://dashboard.example.com --non-interactive' \
+			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir"
+		check "--non-interactive on a terminal: no prompt, fails with exit 2" eval '! has "$out" "Join token (input hidden)" &&
+			has "$out" "--join needs a join token" && nothing_installed "$dir"'
+
+		dir=$(fresh_dir)
+		on_tty "sleep 1" '"$TTY_SH" "$TTY_INSTALLER" --join https://dashboard.example.com' \
+			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_NONINTERACTIVE=1
+		check "AGENTSMITH_NONINTERACTIVE=1 on a terminal: no prompt" eval '! has "$out" "Join token (input hidden)" &&
+			has "$out" "--join needs a join token" && nothing_installed "$dir"'
+
+		if [ "$(id -u)" != 0 ]; then
+			dir=$(fresh_dir)
+			ah=$(fresh_dir)/agent-home
+			log=$work/log.tty.$n
+			: >"$log"
+			on_tty "sleep 1" '"$TTY_SH" "$TTY_INSTALLER" --join https://dashboard.example.com' \
+				PATH="$work/rootls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" \
+				FAKE_EXPECT_HOME="$ah" FAKE_LOG="$log" AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=listonly
+			check "root-owned dir on a terminal: interactive sudo installs, sudo -n declines the service: user service" eval '[ "$rc" = 0 ] &&
+				installed_matches "$dir" "$www/fake/$asset" && has "$out" "installing a user service instead" &&
+				log_is "join token-ok home-ok https://dashboard.example.com -" "service install agent home-ok no-token"'
+		fi
 
 		# Ctrl-C at the prompt: the installer exits and the terminal echoes again.
 		dir=$(fresh_dir)

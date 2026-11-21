@@ -16,6 +16,19 @@
   <strong><a href="docs/how-it-works.md">How it works</a></strong>: architecture, data flow, storage and security in ten diagrams.
 </p>
 
+## For AI agents
+
+Give your coding agent a shell on the CI machine (an admin account, not the account that will run jobs) and paste this, with your dashboard's URL:
+
+```text
+Install Agent Smith on this machine and add it to my fleet at <dashboard-url>.
+Follow https://github.com/agent-grid/agentsmith/blob/main/docs/agents.md step by step.
+Put the runners in a dedicated OS account with no sudo and no GitHub login; only private or internal repos.
+Ask me for the repo, the runner label and the join token file; never put a token on a command line.
+```
+
+The [agent runbook](docs/agents.md) covers install, join, adding a runner, proving a job runs and switching `runs-on`. The same steps come as a skill in [`skills/agentsmith-setup`](skills/agentsmith-setup/SKILL.md), and [`llms.txt`](llms.txt) indexes the docs. New to self-hosted runners? Start with [Self-hosted runners in 5 minutes](docs/self-hosted-runners-in-5-minutes.md).
+
 ## What it is
 
 Agent Smith is one standalone binary, `agentsmith` (built without cgo), with two roles. On each CI machine it supervises GitHub Actions self-hosted runners and reports machine stats; on one machine it hosts a dashboard for the whole fleet. GitHub's own runner still executes the jobs: Agent Smith puts runners on your machines and tells you whether they keep up, with utilization, queue time, per-machine speed and remaining capacity.
@@ -218,7 +231,7 @@ The dashboard is meant for a private network: Tailscale, WireGuard or a trusted 
 - **Join tokens** expire (default 1 hour) and are single-use by default. The server stores only their hash. The installer takes the token from `AGENTSMITH_JOIN_TOKEN` or prompts for it without echo, hands it to `agentsmith join` on stdin, and never prints it. The pasted add-machine command puts the token in shell history; use the prompt to avoid that.
 - **The agent credential only sends heartbeats** for its own machine. It cannot read dashboard data or mint GitHub tokens. Revoking a machine in the UI cuts it off.
 - **GitHub tokens** live only in the server's database (a `0600` file in a `0700` directory). No API returns them; Settings shows only whether each is configured. Use two fine-grained tokens for least privilege, because one token has a single repository selection and permission set: a poll token (`Actions: read` on watched repos, plus `Administration: read` for runner labels) and an optional provision token (`Administration: write` on only the repos where the server may register runners). Registration tokens for new runners go to the runner's `config.sh` through its environment and are never logged or stored.
-- **Separate OS accounts.** Run the dashboard under an account that no CI job runs as, or a job could read its database. The agent and its managed runners share one OS account and are one trust domain: a job can read and rewrite the agent's config and interfere with sibling runners on that account, though what it gains from Agent Smith is limited to forged heartbeats for that one machine. Keep that account without sudo, and keep the server under a different account. Keep the dashboard's binary, data directory and service files unwritable by any account that runs CI jobs. Run the installer as the account that should own the agent and its runners, not as root: run as root, the agent service runs as root.
+- **Separate OS accounts.** Run the dashboard under an account that no CI job runs as, or a job could read its database. The agent and its managed runners share one OS account and are one trust domain: a job can read and rewrite the agent's config and interfere with sibling runners on that account, though what it gains from Agent Smith is limited to forged heartbeats for that one machine. Keep that account without sudo, and keep the server under a different account. Keep the dashboard's binary, data directory and service files unwritable by any account that runs CI jobs. Run the installer as the account that should own the agent and its runners, not as root: run as root, the agent service runs as root, and a root agent only observes runners; it never starts managed ones. The agent refuses to start when its home, or any directory above it, is owned by another account or writable by group or others (so not under `/tmp`).
 - **No fork-PR repos.** Never attach runners to public repos that run workflows from fork pull requests.
 - **One account per repo.** Put managed runners for different repos under separate OS accounts or machines; runners sharing an account can tamper with each other.
 
@@ -233,29 +246,34 @@ Known limits:
 
 ```
 agentsmith server init [--tailscale | --listen ADDR] [--public-url URL] [--insecure-http] [--data-dir DIR]
+                       [--password-stdin | --password-file F] [--json]
 agentsmith server [run] [--data-dir DIR] [--listen ADDR] [--tls-cert F --tls-key F] [--demo]
-agentsmith server passwd | token create [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels a,b --runner-count N --no-default-labels]
-agentsmith server github set-token [--provision]   # stdin
+agentsmith server passwd [--password-stdin | --password-file F]
+agentsmith server token create [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels a,b --runner-count N --no-default-labels] [--json]
+agentsmith server github set-token [--provision] [--token-file F]   # else stdin
 agentsmith server watch add|remove|list [owner/repo]
-agentsmith join <server-url> [<join-token>|-] [--allow-http] [--name NAME] [--re-enroll]
+agentsmith server doctor [--json]
+agentsmith join <server-url> [-] [--token-file F] [--allow-http] [--name NAME] [--json] [--re-enroll]
 agentsmith join --check <server-url> [--allow-http]
 agentsmith agent [run]
-agentsmith runner list | add … | remove NAME | observe ROOT --name NAME [--repo o/r] [--id N]
+agentsmith runner list [--json] | add … [--json] | remove NAME | observe ROOT --name NAME [--repo o/r] [--id N]
 agentsmith service install|uninstall|status server|agent [--user USER]
-agentsmith status
+agentsmith status [--json]
+agentsmith doctor [--json]
 agentsmith upgrade [--server URL [--allow-http]] [--check] [--allow-downgrade] [--sha256 HEX] [--force] | --rollback
 agentsmith version [--features]
 ```
 
 | Command | What it does |
 |---|---|
-| `server init` | Creates the dashboard's config, data directory and admin password (printed once). `--insecure-http` opts in to plain HTTP beyond loopback on an encrypted overlay. |
+| `server init` | Creates the dashboard's config, data directory and admin password (printed once; `--password-stdin` sets your own, `--password-file F` writes it to a `0600` file instead). `--insecure-http` opts in to plain HTTP beyond loopback on an encrypted overlay. |
 | `server [run]` | Runs the dashboard. `--demo` uses an in-memory database with fake machines and jobs. |
-| `server passwd` | Resets the admin password (from stdin, or generated). |
+| `server passwd` | Resets the admin password (from stdin, or generated; same `--password-*` flags as init). |
 | `server token create` | Creates a join token, optionally with a runner spec for the new machine. |
-| `server github set-token [--provision]` | Stores the poll token, or with `--provision` the provision token, read from stdin. |
+| `server github set-token [--provision]` | Stores the poll token, or with `--provision` the provision token, read from stdin or `--token-file`. |
 | `server watch add\|remove\|list` | Manages the list of watched `owner/repo`s. |
-| `join` | Enrolls this machine with a dashboard. The token comes from `AGENTSMITH_JOIN_TOKEN` or stdin (`-`). On a machine already enrolled with that dashboard it changes nothing; `--re-enroll` makes a new identity. `join --check` prints `none`, `enrolled`, `revoked`, `unverified` or `other` and changes nothing. |
+| `server doctor` | Checks the server's config, data dir modes, listen/TLS policy, health, GitHub token and `dist/`, without changing anything. |
+| `join` | Enrolls this machine with a dashboard. The token comes from stdin (`-`), `--token-file` or `AGENTSMITH_JOIN_TOKEN`. On a machine already enrolled with that dashboard it changes nothing; `--re-enroll` makes a new identity. `join --check` prints `none`, `enrolled`, `revoked`, `unverified` or `other` and changes nothing. |
 | `agent [run]` | Runs the agent: stats, runner discovery, heartbeats, managed-runner keeper. |
 | `runner list` | Lists the runners on this machine. |
 | `runner add --repo o/r [--labels a,b] [--no-default-labels] [--count N] [--token -]` | Downloads, verifies and registers a managed runner. Refuses to run as root. |
@@ -263,8 +281,11 @@ agentsmith version [--features]
 | `runner observe ROOT --name NAME [--repo o/r] [--id N]` | Names a runner the agent cannot identify on its own; `--id` is its GitHub runner id. |
 | `service install\|uninstall\|status server\|agent [--user USER]` | Manages the launchd or systemd service. As root it installs a system service running as `USER`; otherwise a per-user service. |
 | `status` | Shows this machine's enrollment, dashboard reachability, the agent's state (`agent.state`) and runners. |
+| `doctor` | Checks the install, service, server connectivity and credential, runners and GitHub reachability; prints a fix for each problem. Read-only. |
 | `upgrade` | Makes the agent binary the dashboard's own build and restarts only the agent service; runners keep running. `--check` only reports. `--rollback` swaps back to `agentsmith.prev`. See SPEC.md §9.1. |
 | `version` | Prints the version. `--features` lists optional features this build supports. |
+
+Every command runs without prompts. `--json` prints one JSON object on stdout. Exit codes: 0 ok, 1 error, 2 usage, 3 not configured, 4 server unreachable, 5 auth refused, 6 doctor found a failing check (SPEC.md §8). `upgrade` differs: 3 means the new binary did not start and the old one is restored, 4 means the upgrade could not be confirmed or restored (SPEC.md §9.1).
 
 ## Building from source
 

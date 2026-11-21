@@ -17,9 +17,9 @@ import (
 
 // credentialServer answers the credential check with status (and machine id
 // for 200) and enrolls with a fresh identity.
-func credentialServer(t *testing.T, status int, machineID string) *fakeServer {
+func credentialServer(t *testing.T, status int, machineID string) *fakeHandshakeServer {
 	t.Helper()
-	return newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+	return newFakeHandshakeServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/agent/v1/credential":
 			if r.Method != http.MethodGet {
@@ -50,7 +50,7 @@ func readFile(t *testing.T, path string) []byte {
 func checkWord(t *testing.T, home string, args ...string) (string, error) {
 	t.Helper()
 	var out bytes.Buffer
-	err := join(t.Context(), home, append([]string{"--check"}, args...), failingReader{t}, &out)
+	err := join(t.Context(), home, append([]string{"--check"}, args...), ioStreams(failingReader{t}, &out))
 	return strings.TrimSpace(out.String()), err
 }
 
@@ -79,7 +79,7 @@ func TestJoinCheckClassifies(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := credentialServer(t, tc.status, tc.id)
-			home := enrolledHome(t, srv.URL+"/")
+			home := enrolledHandshakeHome(t, srv.URL+"/")
 			before := readFile(t, filepath.Join(home, "agent.json"))
 			entriesBefore, _ := os.ReadDir(home)
 			got, err := checkWord(t, home, srv.URL, "--allow-http")
@@ -118,7 +118,7 @@ func TestJoinCheckSendsNothingForNoneAndOther(t *testing.T) {
 	if got, err := checkWord(t, unenrolled, srv.URL, "--allow-http"); err != nil || got != EnrollNone {
 		t.Fatalf("no credential: %q %v", got, err)
 	}
-	other := enrolledHome(t, "https://ci.example.com")
+	other := enrolledHandshakeHome(t, "https://ci.example.com")
 	if got, err := checkWord(t, other, srv.URL, "--allow-http"); err != nil || got != EnrollOther {
 		t.Fatalf("other server: %q %v", got, err)
 	}
@@ -129,7 +129,7 @@ func TestJoinCheckSendsNothingForNoneAndOther(t *testing.T) {
 
 func TestJoinCheckNetworkFailureIsAnError(t *testing.T) {
 	srv := credentialServer(t, 200, "m_build1")
-	home := enrolledHome(t, srv.URL)
+	home := enrolledHandshakeHome(t, srv.URL)
 	srv.Close()
 	if got, err := checkWord(t, home, srv.URL, "--allow-http"); err == nil || got != "" {
 		t.Fatalf("network failure classified as %q", got)
@@ -181,10 +181,10 @@ func TestSameServer(t *testing.T) {
 
 func TestJoinOnEnrolledMachineChangesNothing(t *testing.T) {
 	srv := credentialServer(t, 200, "m_build1")
-	home := enrolledHome(t, srv.URL)
+	home := enrolledHandshakeHome(t, srv.URL)
 	before := readFile(t, filepath.Join(home, "agent.json"))
 	var out bytes.Buffer
-	if err := join(t.Context(), home, []string{srv.URL, "-", "--allow-http"}, failingReader{t}, &out); err != nil {
+	if err := join(t.Context(), home, []string{srv.URL, "-", "--allow-http"}, ioStreams(failingReader{t}, &out)); err != nil {
 		t.Fatal(err)
 	}
 	if srv.count("/api/agent/v1/enroll") != 0 || !bytes.Equal(before, readFile(t, filepath.Join(home, "agent.json"))) {
@@ -197,14 +197,14 @@ func TestJoinOnEnrolledMachineChangesNothing(t *testing.T) {
 
 func TestJoinUnverifiedAndOtherStop(t *testing.T) {
 	srv := credentialServer(t, 404, "")
-	home := enrolledHome(t, srv.URL)
+	home := enrolledHandshakeHome(t, srv.URL)
 	before := readFile(t, filepath.Join(home, "agent.json"))
-	err := join(t.Context(), home, []string{srv.URL, "-", "--allow-http"}, failingReader{t}, io.Discard)
+	err := join(t.Context(), home, []string{srv.URL, "-", "--allow-http"}, ioStreams(failingReader{t}, io.Discard))
 	if err == nil || !strings.Contains(err.Error(), "--re-enroll") {
 		t.Fatalf("unverified: %v", err)
 	}
-	other := enrolledHome(t, "https://ci.example.com")
-	if err := join(t.Context(), other, []string{srv.URL, "-", "--allow-http"}, failingReader{t}, io.Discard); err == nil {
+	other := enrolledHandshakeHome(t, "https://ci.example.com")
+	if err := join(t.Context(), other, []string{srv.URL, "-", "--allow-http"}, ioStreams(failingReader{t}, io.Discard)); err == nil {
 		t.Fatal("join to another server did not stop")
 	}
 	if srv.count("/api/agent/v1/enroll") != 0 || !bytes.Equal(before, readFile(t, filepath.Join(home, "agent.json"))) {
@@ -214,7 +214,7 @@ func TestJoinUnverifiedAndOtherStop(t *testing.T) {
 
 func TestJoinRevokedEnrollsAndDropsDrain(t *testing.T) {
 	srv := credentialServer(t, 401, "")
-	home := enrolledHome(t, srv.URL)
+	home := enrolledHandshakeHome(t, srv.URL)
 	if err := config.Update(home, func(cfg *config.Config) error {
 		cfg.Drain = []byte(`{"desired":"drain","rev":5}`)
 		cfg.Managed = []config.Managed{{Name: "build-1-abcd", Repo: "acme/web"}}
@@ -222,7 +222,7 @@ func TestJoinRevokedEnrollsAndDropsDrain(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := join(t.Context(), home, []string{srv.URL, "-", "--allow-http"}, strings.NewReader("asj_TESTTOKEN\n"), io.Discard); err != nil {
+	if err := join(t.Context(), home, []string{srv.URL, "-", "--allow-http"}, ioStreams(strings.NewReader("asj_TESTTOKEN\n"), io.Discard)); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.Load(home)
@@ -234,8 +234,8 @@ func TestJoinRevokedEnrollsAndDropsDrain(t *testing.T) {
 func TestJoinReEnrollNeverSendsOldCredential(t *testing.T) {
 	old := credentialServer(t, 200, "m_build1")
 	fresh := credentialServer(t, 200, "m_build1")
-	home := enrolledHome(t, old.URL)
-	if err := join(t.Context(), home, []string{fresh.URL, "-", "--allow-http", "--re-enroll"}, strings.NewReader("asj_TESTTOKEN\n"), io.Discard); err != nil {
+	home := enrolledHandshakeHome(t, old.URL)
+	if err := join(t.Context(), home, []string{fresh.URL, "-", "--allow-http", "--re-enroll"}, ioStreams(strings.NewReader("asj_TESTTOKEN\n"), io.Discard)); err != nil {
 		t.Fatal(err)
 	}
 	if old.total() != 0 || fresh.count("/api/agent/v1/credential") != 0 || fresh.count("/api/agent/v1/enroll") != 1 {
@@ -274,7 +274,7 @@ func TestStatusPrintsStateWithoutForgedText(t *testing.T) {
 func TestConcurrentJoinsEnrollOnce(t *testing.T) {
 	var mu sync.Mutex
 	enrolled := ""
-	srv := newFakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+	srv := newFakeHandshakeServer(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch r.URL.Path {
@@ -296,7 +296,7 @@ func TestConcurrentJoinsEnrollOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs[i] = join(t.Context(), home, []string{srv.URL, "-", "--allow-http"}, strings.NewReader("asj_TESTTOKEN\n"), io.Discard)
+			errs[i] = join(t.Context(), home, []string{srv.URL, "-", "--allow-http"}, ioStreams(strings.NewReader("asj_TESTTOKEN\n"), io.Discard))
 		}()
 	}
 	wg.Wait()
@@ -308,4 +308,8 @@ func TestConcurrentJoinsEnrollOnce(t *testing.T) {
 	if srv.count("/api/agent/v1/enroll") != 1 {
 		t.Fatalf("concurrent joins enrolled %d times", srv.count("/api/agent/v1/enroll"))
 	}
+}
+
+func ioStreams(stdin io.Reader, stdout io.Writer) streams {
+	return streams{stdin: stdin, stdout: stdout, stderr: io.Discard}
 }

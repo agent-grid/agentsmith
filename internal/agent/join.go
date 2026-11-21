@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/runner"
 	"github.com/agent-grid/agentsmith/internal/stats"
 )
@@ -36,23 +36,27 @@ const (
 // ~/.agentsmith.
 var FindHome = config.Home
 
-const joinUsage = "usage: agentsmith join <url> [token|-] [--allow-http] [--name N] [--re-enroll] | agentsmith join --check <url> [--allow-http]"
+const joinUsage = "usage: agentsmith join <server-url> [-] [--token-file FILE] [--allow-http] [--name NAME] [--re-enroll] [--json] | agentsmith join --check <server-url> [--allow-http]"
 
 func JoinMain(args []string) error {
 	home, err := FindHome()
 	if err != nil {
 		return err
 	}
-	return join(context.Background(), home, args, os.Stdin, os.Stdout)
+	return join(context.Background(), home, args, osStreams())
 }
 
-func join(ctx context.Context, home string, args []string, stdin io.Reader, out io.Writer) error {
+func join(ctx context.Context, home string, args []string, std streams) error {
+	if isHelp(args) {
+		fmt.Fprintln(std.stdout, joinUsage+"\n  The join token comes from stdin (-), --token-file (mode 0600) or AGENTSMITH_JOIN_TOKEN.\n  --check prints none, other, enrolled, revoked or unverified and changes nothing.")
+		return flag.ErrHelp
+	}
 	check := len(args) > 0 && args[0] == "--check"
 	if check {
 		args = args[1:]
 	}
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return errors.New(joinUsage)
+		return cliutil.Usagef("%s", joinUsage)
 	}
 	serverURL := args[0]
 	args = args[1:]
@@ -61,16 +65,26 @@ func join(ctx context.Context, home string, args []string, stdin io.Reader, out 
 		token, args = args[0], args[1:]
 	}
 	flags := flag.NewFlagSet("join", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	allowHTTP := flags.Bool("allow-http", false, "")
-	name := flags.String("name", "", "")
-	reEnroll := flags.Bool("re-enroll", false, "")
-	if flags.Parse(args) != nil || flags.NArg() != 0 || (check && (*name != "" || *reEnroll)) {
-		return errors.New(joinUsage)
+	allowHTTP := flags.Bool("allow-http", false, "allow a plain http:// server on an encrypted overlay network")
+	name := flags.String("name", "", "display name of this machine")
+	tokenFile := flags.String("token-file", "", "read the join token from this file")
+	asJSON := flags.Bool("json", false, "print one JSON object; logs go to stderr")
+	reEnroll := flags.Bool("re-enroll", false, "enroll under a new identity even when already enrolled")
+	if err := cliutil.Parse(flags, args, std.stdout, std.stderr); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return cliutil.Usagef("unexpected extra argument; %s", joinUsage) // never echoed: it may be a token
+	}
+	if check && (*name != "" || *reEnroll || *tokenFile != "" || *asJSON) {
+		return cliutil.Usagef("%s", joinUsage)
 	}
 	base, err := parseServerURL(serverURL, *allowHTTP)
 	if err != nil {
-		return err
+		return cliutil.Wrap(cliutil.Usage, err)
+	}
+	if token != "" && *tokenFile != "" {
+		return cliutil.Usagef("give the join token once: on stdin (-), with --token-file, or in AGENTSMITH_JOIN_TOKEN")
 	}
 	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -82,10 +96,14 @@ func join(ctx context.Context, home string, args []string, stdin io.Reader, out 
 		if err != nil {
 			return err
 		}
-		fmt.Fprintln(out, state)
+		fmt.Fprintln(std.stdout, state)
 		return nil
 	}
 
+	log := std.stdout
+	if *asJSON {
+		log = std.stderr
+	}
 	if err := config.EnsureHome(home); err != nil {
 		return err
 	}
@@ -93,7 +111,7 @@ func join(ctx context.Context, home string, args []string, stdin io.Reader, out 
 	// concurrent joins enroll once.
 	joinLock, err := config.Lock(home, "join", false)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w; another join is running for %s, wait for it to finish", err, home)
 	}
 	defer joinLock.Close()
 	if !*reEnroll {
@@ -103,10 +121,14 @@ func join(ctx context.Context, home string, args []string, stdin io.Reader, out 
 		}
 		switch state {
 		case EnrollEnrolled:
+			// The token is not read: nothing changes.
 			if os.Geteuid() == 0 {
-				fmt.Fprintln(out, "Already enrolled with this server; nothing changed.")
+				fmt.Fprintln(log, "Already enrolled with this server; nothing changed.")
 			} else {
-				fmt.Fprintf(out, "Already enrolled with this server as %s; nothing changed.\n", cfg.MachineID)
+				fmt.Fprintf(log, "Already enrolled with this server as %s; nothing changed.\n", cfg.MachineID)
+			}
+			if *asJSON {
+				return cliutil.WriteJSON(std.stdout, api.JoinResult{ServerURL: base.String(), MachineID: cfg.MachineID, DisplayName: cfg.DisplayName})
 			}
 			return nil
 		case EnrollUnverified:
@@ -116,22 +138,31 @@ func join(ctx context.Context, home string, args []string, stdin io.Reader, out 
 		}
 	}
 
-	switch token {
-	case "-":
-		token, err = config.ReadToken(stdin)
+	switch {
+	case token == "-":
+		if std.stdinTTY {
+			return cliutil.Usagef("`join URL -` reads the token from stdin, which is a terminal; pipe it in, or use --token-file FILE or AGENTSMITH_JOIN_TOKEN")
+		}
+		token, err = config.ReadToken(std.stdin)
 		if err != nil {
+			return cliutil.Wrap(cliutil.Usage, err)
+		}
+	case token != "":
+		fmt.Fprintln(std.stderr, "agentsmith: warning: a join token in the arguments lands in shell history and the process list; pipe it to `join URL -` or use --token-file next time")
+	case *tokenFile != "":
+		if token, err = cliutil.ReadSecretFile(*tokenFile, 4096); err != nil {
 			return err
 		}
-	case "":
+	default:
 		token = strings.TrimSpace(os.Getenv("AGENTSMITH_JOIN_TOKEN"))
 	}
 	if token == "" {
-		return errors.New("join token required")
+		return cliutil.Usagef("join token required: pipe it to `agentsmith join URL -`, pass --token-file FILE, or set AGENTSMITH_JOIN_TOKEN (create one with `agentsmith server token create`)")
 	}
 	if protocolVersion > 2 {
 		refused, err := preflight(ctx, c, base)
 		if err != nil {
-			return fmt.Errorf("server info: %w", err)
+			return cliutil.Errorf(cliutil.Unreachable, "server info: %v", err)
 		}
 		if refused != nil {
 			return fmt.Errorf("this agent speaks protocol %d, which the server (%s) cannot read; %s", protocolVersion, refused.ServerVersion, remedy(refused.Reason))
@@ -143,16 +174,16 @@ func join(ctx context.Context, home string, args []string, stdin io.Reader, out 
 		ProtocolVersion: protocolVersion, JoinToken: token,
 		DisplayName: wireString(*name), Host: hostForWire(stats.Host(ctx)),
 	}
-	_, err = c.request(ctx, base, "/api/agent/v1/enroll", "", request, &response)
+	status, err := c.request(ctx, base, "/api/agent/v1/enroll", "", request, &response)
 	var refused *upgradeRequiredError
 	if errors.As(err, &refused) {
 		return fmt.Errorf("enroll: the server (%s) refused this agent (%s); %s", refused.ServerVersion, refused.Reason, remedy(refused.Reason))
 	}
 	if err != nil {
-		return fmt.Errorf("enroll: %w", err)
+		return enrollError(base.String(), status, err)
 	}
 	if response.MachineID == "" || response.AgentToken == "" {
-		return errors.New("incomplete enrollment response")
+		return errors.New("incomplete enrollment response; check that the URL points at an Agent Smith server")
 	}
 	err = config.Update(home, func(cfg *config.Config) error {
 		cfg.ServerURL, cfg.AllowHTTP, cfg.DisplayName = base.String(), *allowHTTP, *name
@@ -164,17 +195,32 @@ func join(ctx context.Context, home string, args []string, stdin io.Reader, out 
 	if err != nil {
 		return fmt.Errorf("save enrollment: %w", err)
 	}
-	fmt.Fprintln(out, "Enrollment saved.")
+	fmt.Fprintln(log, "Enrollment saved.")
+	result := api.JoinResult{ServerURL: base.String(), MachineID: response.MachineID, DisplayName: *name}
+	var runnerErr error
 	if response.Provision != nil {
 		p := response.Provision
 		if !p.ExpiresAt.IsZero() && time.Now().After(p.ExpiresAt) {
-			return errors.New("enrolled, but runner provisioning token expired")
-		}
-		if err := runner.Add(ctx, home, p.RunnerSpec, p.RegistrationToken, "", out); err != nil {
-			return fmt.Errorf("enrolled, but runner provisioning failed: %w", err)
+			runnerErr = errors.New("enrolled, but the runner registration token expired; add the runner with `agentsmith runner add --repo " + p.Repo + " --token -`")
+		} else {
+			result.Runners, runnerErr = runner.Add(ctx, home, p.RunnerSpec, p.RegistrationToken, "", log)
+			if runnerErr != nil {
+				// %v, not %w: the machine did enroll, so this is exit 1 whatever
+				// code the runner error carried.
+				runnerErr = cliutil.Errorf(cliutil.Failure, "enrolled, but runner provisioning failed: %v; retry with `agentsmith runner add --repo %s --token -`", runnerErr, p.Repo)
+			}
 		}
 	}
-	return nil
+	if runnerErr != nil {
+		result.RunnerError = cliutil.Line(runnerErr)
+	}
+	if *asJSON {
+		if err := cliutil.WriteJSON(std.stdout, result); err != nil {
+			return err
+		}
+		return cliutil.MarkReported(runnerErr)
+	}
+	return runnerErr
 }
 
 // classify answers join --check for target (SPEC.md §9.1 "Detection"). Nothing

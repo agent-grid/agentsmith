@@ -126,6 +126,9 @@ func LoadVersion(home string) (Config, os.FileInfo, error) {
 	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() > 1<<20 {
 		return cfg, nil, errors.New("agent.json must be a regular file with permissions 0600 and at most 1 MiB")
 	}
+	if err := SystemTrust().CheckInfo(file.Name(), info); err != nil {
+		return cfg, nil, err
+	}
 	if err := json.NewDecoder(file).Decode(&cfg); err != nil {
 		return Config{}, nil, errors.New("invalid agent.json")
 	}
