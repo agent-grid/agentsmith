@@ -79,6 +79,10 @@ func TestIntegrationEnrollHeartbeatMachines(t *testing.T) {
 	if m.UtilizationPct == nil || *m.UtilizationPct != 100 || len(m.CPUSpark) == 0 {
 		t.Fatalf("utilization %v spark %v", m.UtilizationPct, m.CPUSpark)
 	}
+	if len(m.SparkT) != len(m.CPUSpark) || len(m.MemSpark) != len(m.CPUSpark) || len(m.DiskSpark) != len(m.CPUSpark) ||
+		m.MemSpark[len(m.MemSpark)-1] != 50 || m.SparkT[len(m.SparkT)-1].After(now) {
+		t.Fatalf("sparks t=%v mem=%v disk=%v", m.SparkT, m.MemSpark, m.DiskSpark)
+	}
 
 	d := decode[api.MachineDetail](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines/"+er.MachineID+"?window=1h", nil))
 	if d.Window != "1h" || len(d.Series) == 0 || d.Series[0].CPUPct != 50 || d.Series[0].MemPct != 50 || d.Series[0].BusyRunners != 1 {

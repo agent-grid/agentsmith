@@ -316,3 +316,27 @@ td.fastest { background: color-mix(in srgb, var(--as-pass) 10%, transparent); }
   .theme-switch button:focus-visible, .seg button:focus-visible { outline: 2px solid ButtonText; outline-offset: -4px; box-shadow: none; }
   .theme-switch button.on:focus-visible, .seg button.on:focus-visible { outline-color: HighlightText; }
 }
+
+/* Capacity and Benchmarks (pages/capacity.js, pages/benchmarks.js) */
+.cap-title { display: flex; align-items: center; gap: 8px; }
+.cap-title .tag { margin: 0; }
+.att-shape.pass { color: var(--as-pass); }
+.statusline.cap-ok { gap: 8px; }
+.stat-sub .tag { margin: 0; }
+.cap-trunc { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.cap-pool { display: inline-flex; align-items: center; gap: 6px; }
+.cap-pool strong { font-weight: 500; }
+tr.cap-fleet td { font-weight: 600; }
+tr.cap-fleet .cap-pool strong { font-weight: 600; }
+.cap-load { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.cap-load .gauge { width: 72px; }
+.cap-load .mono { min-width: 3.2em; text-align: right; }
+.bench-pick { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.bench-pick select { min-width: 240px; }
+.bench-cell { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.bench-p50 { font-family: var(--as-font-mono); font-variant-numeric: tabular-nums; font-size: 13.5px; font-weight: 500; }
+.bench-badge {
+  font-family: var(--as-font-mono); font-size: 10.5px; color: var(--as-text-muted);
+  border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); padding: 0 4px; line-height: 16px;
+}
+.bench-badge.fast { color: var(--as-pass); border-color: color-mix(in srgb, var(--as-pass) 45%, transparent); }

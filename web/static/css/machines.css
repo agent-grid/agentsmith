@@ -1,0 +1,93 @@
+/* Machines and machine detail (pages/machines.js, machine.js).
+ * Colours and fonts come only from tokens.css. */
+
+/* Table header sub-label and InfoTip in a header */
+table.t th .th-sub { font-weight: 400; font-size: 10.5px; color: var(--as-text-faint); }
+.th-tip { display: inline-flex; align-items: center; gap: 4px; }
+
+/* Resource cell: 24 h trend + current % on one 0–100% scale (issue #69) */
+table.t td.trend-td { padding-top: 4px; padding-bottom: 4px; }
+.trend-cell { display: inline-flex; align-items: center; gap: 6px; justify-content: flex-end; }
+.trend-now { min-width: 4ch; text-align: right; font-family: var(--as-font-mono); font-variant-numeric: tabular-nums; }
+.trend-flag { display: inline-flex; width: 12px; }
+.trend-flag .flag { margin-left: 0; }
+.trend-cell.stale .trend-now { color: var(--as-text-muted); }
+.spark.trend { overflow: visible; }
+.spark.trend .base { stroke: var(--as-border-strong); stroke-width: 1; }
+.spark.trend .line { fill: none; stroke: var(--as-chart-line); stroke-width: 1.3; stroke-linejoin: round; }
+.spark.trend .dot { fill: var(--as-chart-line); }
+.spark.trend.muted .line { stroke: var(--as-offline); }
+.spark.trend.muted .dot { fill: var(--as-offline); }
+.spark.trend .cursor { fill: var(--as-text-muted); pointer-events: none; }
+.spark.trend:focus-visible { outline: none; box-shadow: var(--as-focus); border-radius: 2px; }
+.spark-tip {
+  position: fixed; z-index: 60; pointer-events: none; white-space: nowrap;
+  background: var(--as-surface); color: var(--as-text); border: 1px solid var(--as-border-strong);
+  border-radius: var(--as-radius-sm); box-shadow: 0 4px 14px rgb(0 0 0 / 0.16);
+  padding: 4px 8px; font-family: var(--as-font-mono); font-size: 11.5px; font-variant-numeric: tabular-nums;
+}
+.spark-tip[hidden] { display: none; }
+.spark-tip-sub { color: var(--as-text-muted); font-size: 10.5px; }
+
+/* Offline row: status pill plus a muted "last seen" badge (D16) */
+.status-cell { display: inline-flex; align-items: center; gap: 8px; }
+.seen-badge {
+  font-size: 11px; color: var(--as-text-muted); white-space: nowrap;
+  border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); padding: 0 5px;
+}
+
+/* Detail header: breadcrumb above an H1 (D19) */
+.mhead { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.mhead .crumbs { font-size: 12px; }
+.mhead-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.mhead-row h1 { margin: 0; }
+.trouble-steps {
+  margin: -6px 0 14px; padding: 8px 14px 8px 32px; font-size: 12.5px;
+  background: var(--as-surface); border: 1px solid var(--as-border); border-radius: var(--as-radius);
+}
+.trouble-steps[hidden] { display: none; }
+.trouble-steps li + li { margin-top: 2px; }
+
+/* Chart card: latest value beside the label (D21) */
+.chart-latest { font-family: var(--as-font-mono); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+/* Runner inventory (D25) */
+.runner-name { display: inline-flex; align-items: center; gap: 4px; }
+.chip { display: inline-block; font-size: 11.5px; border: 1px solid var(--as-border-strong); border-radius: var(--as-radius-sm); padding: 0 6px; white-space: nowrap; }
+.chip.quiet { border-color: var(--as-border); color: var(--as-text-muted); }
+
+/* Manage menu (D20) */
+.menu { position: relative; display: inline-flex; }
+.menu-pop {
+  position: absolute; right: 0; top: calc(100% + 4px); z-index: 40; min-width: 190px; padding: 4px;
+  background: var(--as-surface); border: 1px solid var(--as-border-strong); border-radius: var(--as-radius);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.18); display: flex; flex-direction: column;
+}
+.menu-pop[hidden] { display: none; }
+.menu-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: var(--as-radius-sm);
+  background: transparent; text-align: left; cursor: pointer; font-size: 12.5px;
+}
+.menu-item .ico { width: 14px; height: 14px; color: var(--as-text-muted); }
+.menu-item:hover, .menu-item:focus-visible { background: var(--as-surface-2); box-shadow: none; }
+.menu-item.danger, .menu-item.danger .ico { color: var(--as-fail); }
+
+/* Dialogs: rename, host details, disconnect (D27) */
+.dlg {
+  width: min(420px, calc(100vw - 32px)); padding: 18px; color: var(--as-text);
+  background: var(--as-surface); border: 1px solid var(--as-border-strong); border-radius: var(--as-radius);
+  box-shadow: 0 12px 40px rgb(0 0 0 / 0.3);
+}
+.dlg::backdrop { background: rgb(0 0 0 / 0.45); }
+.dlg h2 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
+.dlg-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.dlg-form { display: flex; flex-direction: column; gap: 6px; }
+.dlg-form input { width: 100%; }
+.dlg-facts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.dlg-facts li { display: flex; align-items: center; gap: 8px; }
+.dlg-facts li svg:first-child { color: var(--as-text-muted); }
+.btn.danger-solid { background: var(--as-fail); color: var(--as-bg); border-color: var(--as-fail); }
+.btn.danger-solid:hover { opacity: 0.9; }
+
+/* Offline machine: the "Last reported" snapshot reads as old data (D23) */
+.stat-row.stale .stat-value { color: var(--as-text-muted); }

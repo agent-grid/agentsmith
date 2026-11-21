@@ -36,7 +36,9 @@ export function pageHead(ctx, title, ...right) {
   const fresh = ctx.page_refresh !== false;
   const updated = fresh ? h('span', { class: 'updated', 'data-updated': '1' }) : null;
   const head = h('div', { class: 'page-head', 'data-scope': 'page-head' },
-    typeof title === 'string' ? h('h1', null, title) : [h('h1', { class: 'sr' }, document.title.split(' · ')[0]), title],
+    typeof title === 'string' ? h('h1', null, title)
+      : title.querySelector && title.querySelector('h1') ? title // a title block with its own h1 (chip, InfoTip)
+        : [h('h1', { class: 'sr' }, document.title.split(' · ')[0]), title],
     h('span', { class: 'spacer' }),
     ...right,
     updated);

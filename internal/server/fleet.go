@@ -118,25 +118,57 @@ func utilization(samples []store.UtilSample) *float64 {
 	return &v
 }
 
-// cpuSpark is the hourly CPU average over the samples, oldest first; hours
-// without samples are left out.
-func cpuSpark(samples []store.UtilSample) []float64 {
-	out := []float64{}
+// sparks holds a machine's hourly sparklines (api.Machine.SparkT and the
+// three series aligned with it).
+type sparks struct {
+	T              []time.Time
+	CPU, Mem, Disk []float64
+}
+
+// hourlySparks averages the samples per clock hour in one pass, oldest first;
+// hours without samples are left out. Memory is a percentage of memTotal, so
+// it is empty when memTotal is unknown (0). Disk is used ÷ total per sample;
+// it is empty when any sample lacks a disk total, so the series stay aligned
+// and free of nulls.
+func hourlySparks(samples []store.UtilSample, memTotal uint64) sparks {
+	out := sparks{T: []time.Time{}, CPU: []float64{}, Mem: []float64{}, Disk: []float64{}}
+	diskOK := true
 	var hour int64 = -1
-	var sum float64
+	var cpu, mem, disk float64
 	var n int
-	for _, sm := range samples {
-		h := sm.T / 3600
-		if h != hour && n > 0 {
-			out = append(out, sum/float64(n))
-			sum, n = 0, 0
+	flush := func() {
+		if n == 0 {
+			return
 		}
-		hour = h
-		sum += sm.CPUPct
+		k := float64(n)
+		out.T = append(out.T, time.Unix(hour*3600, 0).UTC())
+		out.CPU = append(out.CPU, cpu/k)
+		out.Mem = append(out.Mem, mem/k)
+		out.Disk = append(out.Disk, disk/k)
+		cpu, mem, disk, n = 0, 0, 0, 0
+	}
+	for _, sm := range samples {
+		if h := sm.T / 3600; h != hour {
+			flush()
+			hour = h
+		}
+		cpu += sm.CPUPct
+		if memTotal > 0 {
+			mem += min(100, float64(sm.MemUsed)/float64(memTotal)*100)
+		}
+		if sm.DiskTotal > 0 {
+			disk += min(100, float64(sm.DiskUsed)/float64(sm.DiskTotal)*100)
+		} else {
+			diskOK = false
+		}
 		n++
 	}
-	if n > 0 {
-		out = append(out, sum/float64(n))
+	flush()
+	if memTotal == 0 {
+		out.Mem = []float64{}
+	}
+	if !diskOK {
+		out.Disk = []float64{}
 	}
 	return out
 }
@@ -166,12 +198,13 @@ func (s *Server) buildMachine(ctx context.Context, m store.MachineRow, rc store.
 		return out, err
 	}
 	out.Latest = latest
-	samples, err := s.Store.UtilSamples(ctx, m.ID, now.Add(-utilWindow))
+	samples, err := s.Store.UtilSamples(ctx, m.ID, now.Add(-utilWindow), now)
 	if err != nil {
 		return out, err
 	}
 	out.UtilizationPct = utilization(samples)
-	out.CPUSpark = cpuSpark(samples)
+	sp := hourlySparks(samples, m.Host.MemTotal)
+	out.SparkT, out.CPUSpark, out.MemSpark, out.DiskSpark = sp.T, sp.CPU, sp.Mem, sp.Disk
 	return out, nil
 }
 
