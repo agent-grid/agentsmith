@@ -45,7 +45,11 @@ next="" prev=""
 # and the new one is not in place, put the old set back; drop leftovers.
 cleanup() {
   if [ -n "$prev" ] && [ -d "$prev" ] && [ ! -d "$out" ]; then
-    mv "$prev" "$out" || true
+    if ! mv "$prev" "$out"; then
+      echo "render-diagrams: could not restore docs/diagrams/. The previous set is intact at $prev." >&2
+      echo "render-diagrams: restore it with: mv '$prev' '$out'   (or: git checkout -- docs/diagrams)" >&2
+      return
+    fi
   fi
   [ -n "$next" ] && rm -rf "$next"
   rm -rf "$tmp"
