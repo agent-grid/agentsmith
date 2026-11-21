@@ -74,6 +74,29 @@ check "good set: docs/diagrams/ is replaced" '[ "$(sums "$dir")" != "$before" ] 
 check "good set: same file count" '[ "$(ls "$dir"/docs/diagrams/*.svg | wc -l)" -eq "$count" ]'
 check "good set: go build ./... still works" '(cd "$dir" && go build ./...)'
 
+# readonly: a protected SVG in the old set does not stop the swap, and the
+# new set is complete.
+dir=$(scratch readonly)
+chmod 0444 "$dir/docs/diagrams/01-architecture.light.svg"
+count=$(ls "$dir"/docs/diagrams/*.svg | wc -l)
+rc=0
+PATH="$work/bin:$PATH" FAKE_MMDC_MODE=good bash "$dir/scripts/render-diagrams.sh" >"$work/readonly.log" 2>&1 || rc=$?
+check "readonly file: the run succeeds" '[ "$rc" -eq 0 ]'
+check "readonly file: the new set is complete" '[ "$(ls "$dir"/docs/diagrams/*.svg | wc -l)" -eq "$count" ] && grep -q "fake 3" "$dir/docs/diagrams/03-agent-tick.light.svg"'
+check "readonly file: go build ./... still works" '(cd "$dir" && go build ./...)'
+
+# unpublishable: docs/ is not writable, so publishing fails; the old set
+# stays complete and byte-identical.
+dir=$(scratch unpublishable)
+before=$(sums "$dir")
+chmod 0555 "$dir/docs"
+rc=0
+PATH="$work/bin:$PATH" FAKE_MMDC_MODE=good bash "$dir/scripts/render-diagrams.sh" >"$work/unpub.log" 2>&1 || rc=$?
+chmod 0755 "$dir/docs"
+check "unpublishable: the run fails" '[ "$rc" -ne 0 ]'
+check "unpublishable: docs/diagrams/ is unchanged" '[ "$(sums "$dir")" = "$before" ]'
+check "unpublishable: go build ./... still works" '(cd "$dir" && go build ./...)'
+
 if [ "$fails" -ne 0 ]; then
 	echo "--- bad.log"; cat "$work/bad.log"
 	echo "--- good.log"; cat "$work/good.log"

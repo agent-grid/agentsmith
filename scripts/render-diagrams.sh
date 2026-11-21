@@ -150,9 +150,25 @@ if ! (cd "$root" && AGENTSMITH_DIAGRAMS_DIR="$stage" go test -count=1 ./docs -ru
   exit 1
 fi
 
-# The whole set passed: replace the old files (names may have changed).
-mkdir -p "$out"
-rm -f "$out"/*.svg
-mv "$stage"/*.svg "$out"/
+# The whole set passed: swap the directory in with renames only, so a failure
+# at any point leaves either the old set or the new set complete, never a mix.
+# The new set is copied next to docs/diagrams/ first so both renames stay on
+# one filesystem.
+parent=$(dirname "$out")
+next="$parent/.diagrams.new.$$"
+prev="$parent/.diagrams.old.$$"
+rm -rf "$next" "$prev"
+mkdir "$next"
+cp "$stage"/*.svg "$next"/
+if [ -d "$out" ]; then
+  mv "$out" "$prev"
+fi
+if ! mv "$next" "$out"; then
+  [ -d "$prev" ] && mv "$prev" "$out"
+  rm -rf "$next"
+  echo "render-diagrams: could not publish the new SVGs; docs/diagrams/ is unchanged" >&2
+  exit 1
+fi
+rm -rf "$prev" 2>/dev/null || echo "render-diagrams: published; could not remove $prev, delete it by hand" >&2
 
 echo "render-diagrams: wrote $((i * 2)) SVGs to docs/diagrams/"
