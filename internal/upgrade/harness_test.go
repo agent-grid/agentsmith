@@ -23,6 +23,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/service"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // fakeBinary is a shell script standing in for an agentsmith build.
@@ -158,7 +159,7 @@ func newHarness(t *testing.T, installed []byte, serverVer string, served []byte)
 	}
 	uid64, _ := strconv.ParseUint(me.Uid, 10, 32)
 	h := &harness{t: t, uid: uint32(uid64)}
-	base := t.TempDir()
+	base := trustedTempDir(t)
 	h.dir = filepath.Join(base, "bin")
 	h.home = filepath.Join(base, "home")
 	os.MkdirAll(h.dir, 0755)
@@ -257,4 +258,12 @@ func trustAs(euid int) config.Trust {
 	t := config.SystemTrust()
 	t.EUID = euid
 	return t
+}
+
+// trustedTempDir is a fixture directory whose whole path passes the agent's
+// trust rule. Go's temp dir is the sticky, world-writable /tmp on Ubuntu,
+// which the protected-path checks rightly refuse (testutil).
+func trustedTempDir(t *testing.T) string {
+	t.Helper()
+	return testutil.TrustedTempDir(t, config.SystemTrust().CheckPath)
 }

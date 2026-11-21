@@ -198,7 +198,7 @@ func TestNoUnit(t *testing.T) {
 func TestNoUnitNeverGuessesTheBinary(t *testing.T) {
 	h := newHarness(t, oldBin, "v0.4.0", newBin)
 	h.noUnit = true
-	downloaded := filepath.Join(t.TempDir(), "agentsmith-"+runtime.GOOS+"-"+runtime.GOARCH)
+	downloaded := filepath.Join(trustedTempDir(t), "agentsmith-"+runtime.GOOS+"-"+runtime.GOARCH)
 	writeExec(t, downloaded, newBin, 0o755)
 	h.env.Executable = downloaded
 	if code := h.run("--server", h.srv.URL); code != ExitUsage || h.digest("agentsmith") != sum(oldBin) {
@@ -333,7 +333,7 @@ func TestPackageOwnedPaths(t *testing.T) {
 }
 
 func TestStagedVersionRunIsClean(t *testing.T) {
-	dir := t.TempDir()
+	dir := trustedTempDir(t)
 	script := filepath.Join(dir, "probe")
 	writeExec(t, script, []byte("#!/bin/sh\npwd\nenv | sort\n"), 0755)
 	t.Setenv("AGENTSMITH_SECRET_PROBE", "asa_TESTTOKEN")
