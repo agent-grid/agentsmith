@@ -2,6 +2,7 @@ package upgrade
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -517,5 +518,30 @@ func TestF5UnreadableDrainFailsClosed(t *testing.T) {
 	h.writeConfig(`{"server_url":"` + h.srv.URL + `","drain":"garbage"}`)
 	if code := h.run(); code != ExitRefused || h.mgr.restarts != 0 {
 		t.Fatal(code)
+	}
+}
+
+// TestF4JournalMatchingNothingStops: a journal whose target digest is on no
+// entry in the directory cannot be settled. The run stops with exit 4 before
+// any decision and leaves every file, the journal included, in place.
+func TestF4JournalMatchingNothingStops(t *testing.T) {
+	h := newHarness(t, oldBin, "v0.4.0", newBin)
+	unknown := strings.Repeat("ab", 32)
+	data, err := json.Marshal(journal{Op: opReplace, Phase: "linked", Live: sum(oldBin), Target: unknown, WantPrev: sum(oldBin), Temps: []string{tempPrefix + "gone"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jpath := filepath.Join(filepath.Dir(h.binary), journalName)
+	if err := os.WriteFile(jpath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := h.run(); code != ExitUnconfirmed {
+		t.Fatalf("exit %d: %s", code, h.out.String())
+	}
+	if h.digest("agentsmith") != sum(oldBin) || h.mgr.restarts != 0 {
+		t.Fatal("a journal that matches nothing changed the binary or restarted the agent")
+	}
+	if got, err := os.ReadFile(jpath); err != nil || string(got) != string(data) {
+		t.Fatalf("journal not left in place: %v", err)
 	}
 }
