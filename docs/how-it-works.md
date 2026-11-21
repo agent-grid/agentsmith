@@ -442,15 +442,16 @@ The first column is what the code does today. The second is the design in [SPEC.
 |---|---|---|
 | Compatibility check | none: the server accepts any agent version | `protocol_version` (integer) in enroll and heartbeat; a server at protocol S accepts S and S − 1 |
 | Agents without `protocol_version` | every agent | legacy, counted as protocol 1: accepted by a protocol-2 server, refused from protocol 3 |
-| Outside the window | cannot happen | 426 `upgrade_required` with the reason, the server's version and its window; the join token is not consumed |
-| While refused | | runners keep running untouched; the server stores only the agent's version, protocol and the reason; the agent logs once and retries every 5 minutes |
+| Outside the window | cannot happen | 426 `upgrade_required` with the reason, the server's version and its window; the join token is not consumed and no registration token is minted |
+| While refused | | runners keep running untouched; the machine counts as offline at once; the server stores only the agent's version, protocol and the reason; the agent logs once and retries every 5 minutes |
 | Agent version on the dashboard | `host.agent_version`, shown on the machine page | also on Machines, with a "behind server" or "ahead of server" marker, and "Upgrade required" for a refused machine |
 | Unknown JSON fields | ignored, on both the server and the agent | same |
 | Missing JSON fields | zero or null: a heartbeat without `runners_ok` counts as a failed runner scan, so its runner list is ignored; missing runner counts are stored as null | same |
-| Upgrade command | none | `agentsmith upgrade`: the server's own build from `/dl`, SHA-256 checked, replaced by rename with `agentsmith.prev` kept, then a restart of the agent service only |
+| Upgrade command | none | `agentsmith upgrade`: the server's own build from `/dl`, SHA-256 checked, replaced by rename with `agentsmith.prev` kept, then a graceful restart of the agent service only; the old binary is put back if the new agent does not start |
 | Machine identity on upgrade | | kept: `agent.json` is not written |
 | Runners during an agent upgrade | | untouched; no drain needed |
-| Install one-liner on an enrolled machine | replaces the binary and restarts the agent service, but enrolls as a new machine (new machine id and credential in `agent.json`); the old entry stays offline until revoked | upgrades in place when the machine is enrolled with that server and its credential is live; the join token is not sent |
+| Install one-liner on an enrolled machine | replaces the binary and restarts the agent service, but enrolls as a new machine (new machine id and credential in `agent.json`); the old entry stays offline until revoked | upgrades in place when the machine is enrolled with that server and a read-only check finds its credential live; the join token is not sent |
+| Agent credential | heartbeats for its own machine only | also one read-only check of itself (`GET /api/agent/v1/credential`) that writes nothing |
 | Order | | server first, then agents |
 
 ---

@@ -283,9 +283,10 @@ Every `/api/ui/github/` call needs a session (401) and, for writes, the browser-
 
 §9.1 defines these; none is in `internal/api` yet:
 
-- Agent API: `protocol_version` in `EnrollRequest` and `Heartbeat`, `server` (`ServerInfo`) in both responses, and the 426 `upgrade_required` reply (`UpgradeRequired`).
+- Agent API: `protocol_version` in `EnrollRequest` and `Heartbeat`, `server` (`ServerInfo`) in both responses, the 426 `upgrade_required` reply (`UpgradeRequired`), and `GET /api/agent/v1/credential` → `CredentialCheck`, a read-only check of the agent credential.
 - UI API: `Machine.agent`, `Overview.agents` and `GET /api/ui/release` → `Release`.
-- Unauthenticated: `GET /dl/manifest.json`.
+- Unauthenticated: `GET /api/agent/v1/info` → `ServerInfo`, and `GET /dl/manifest.json`.
+- When built, §4 "Agent credential = heartbeat only" gains that one read-only check, and README "Known limits" gains the upgrade trust note.
 
 ## 6. Metric definitions
 
@@ -337,12 +338,12 @@ agentsmith agent [run]
 agentsmith runner list | add … | remove NAME | observe ROOT --name NAME [--repo o/r] [--id N]
 agentsmith service install|uninstall|status server|agent [--user USER]
 agentsmith status
+agentsmith upgrade [--server URL [--allow-http]] [--check] [--allow-downgrade] [--sha256 HEX] | --rollback   # §9.1, not built
+agentsmith join --check <server-url> | join … --re-enroll                                                   # §9.1, not built
 agentsmith version
 ```
 
 **Services.** As root: macOS LaunchDaemon `dev.agentsmith.<role>` with `UserName` (from `--user`, default `SUDO_USER`), `KeepAlive`, `AbandonProcessGroup` (so managed runners survive an agent restart); Linux systemd unit `agentsmith-<role>.service` with `User=`, `Restart=always`, `KillMode=process`. Not root: macOS LaunchAgent in `~/Library/LaunchAgents`; Linux `systemctl --user` unit plus a note about `loginctl enable-linger`. Logs go to `<home>/logs/<role>.log` on macOS and the journal on Linux.
-
-**Designed, not built (§9.1):** `agentsmith upgrade`, `agentsmith join --check` and `--re-enroll`, and `install.sh --upgrade URL`.
 
 ## 9. Distribution
 
@@ -352,28 +353,37 @@ agentsmith version
 
 ### 9.1 Version drift and agent upgrade
 
-Status: designed, not built (issue #77). Until it ships, "Version drift" in `docs/how-it-works.md` says what the code does. Agent Smith's own upgrades need no drain (#78): nothing in this section stops, restarts or reconfigures a runner.
+Status: designed, not built (issue #77). Until it ships, "Version drift" in `docs/how-it-works.md` says what the code does. Agent Smith's own upgrades need no drain (#78): nothing in this section stops, restarts or reconfigures a runner. That claim counts as proven only when the four live tests under "Tests to write" pass.
 
 #### Versions
 
 - **Build version** (`api.Version`): the `git describe` string stamped at build time. Used for display, the drift marker and the downgrade rule.
 - **Protocol version** (`api.ProtocolVersion`, an integer): the agent API wire format. It goes up by one only when one side would misread the other: a field removed or renamed, a meaning or unit changed, a field made required, a new reply the peer must act on. A new optional field whose absence has a defined meaning is not a bump.
-- **Numbering:** agents built before this design send no `protocol_version`. That is **legacy** and counts as protocol 1. This design is protocol 2: protocol 1 plus the handshake below, with no other wire change.
-- **Window:** a server at protocol S accepts agents at S and S − 1 and refuses every other value. An agent speaks only its own protocol; only the server reads two generations.
+- **Numbering:** agents built before this design send no `protocol_version`. That is **legacy** and counts as protocol 1; the server turns a missing or zero value into 1 as it reads the request. This design is protocol 2: protocol 1 plus the handshake below, with no other wire change.
+- **Window:** a server at protocol S accepts agents at S and S − 1 and refuses every other value. An agent speaks only its own protocol; only the server reads two generations. The overlap lasts one protocol bump, however many builds are released in between.
   - Legacy agents work against a protocol-2 server. The first server at protocol 3 refuses them.
   - An agent above S is outside the window too: the server cannot read it.
 - **Ordering build versions** (new package `internal/version`; `internal/api` stays types only):
   - Ordered form: `v<major>.<minor>.<patch>`, then optionally `-<n>-g<hex>` (n commits past the tag), then optionally `-dirty`. The leading `v` is optional.
   - Compare `(major, minor, patch, n)`; higher is newer. Equal tuples are `same` when the strings are identical, otherwise `different`.
   - Any other string (a bare commit, `0.0.0-dev`, a pre-release tag, a snapshot) is `unknown`: never called newer or older.
+  - A version string says nothing about the bytes: two builds can share a string and differ. Only an equal SHA-256 shows that two files are the same build.
+- **Version strings from a server are untrusted on the agent.** A version in a heartbeat reply, a 426, `info` or the manifest is accepted only as `[A-Za-z0-9._+-]`, 1 to 64 bytes. Anything else is shown as `invalid` and ordered as `unknown`. It reaches logs, `agent.state`, `agentsmith status` and `upgrade --check`, so no newline or escape sequence may pass. Any command the agent prints is built from its own configuration, never from a reply.
 
-#### Heartbeat and enroll additions (version handshake)
+#### Agent API additions (version handshake)
 
 Kept apart from the drain fields of #78: the two sets share no key and neither reads the other.
 
-- **Request:** `Heartbeat` and `EnrollRequest` gain a top-level integer `protocol_version`. Absent or 0 means legacy (1).
-- **Response:** `HeartbeatResponse` and `EnrollResponse` gain `server`, a `ServerInfo`: `version` (the server's build version), `protocol_version` (S) and `protocol_min` (S − 1). A reply without `server` comes from a legacy server, which checks nothing: an agent above protocol 2 treats such a reply as `agent_too_new`.
-- **`server` is information only.** The agent logs it and shows it in `agentsmith status`. Nothing in any server reply makes an agent download, replace or run anything.
+- **Request:** `Heartbeat` and `EnrollRequest` gain a top-level integer `protocol_version`.
+- **Response:** `HeartbeatResponse` and `EnrollResponse` gain `server`, a `ServerInfo`: `version` (the server's build version), `protocol_version` (S) and `protocol_min` (S − 1).
+- **`server` is information, never an instruction.** The agent logs it and shows it in `agentsmith status`. Nothing in any server reply makes an agent download, replace or run anything. With #78, a heartbeat reply holds the time, `server` (information, optional) and `drain` (the one instruction, optional; §3.4 of that design):
+  ```json
+  { "server_time": "2026-11-21T12:00:00Z",
+    "server": { "version": "v0.4.0", "protocol_version": 2, "protocol_min": 1 },
+    "drain": { "desired": "serve", "rev": 0 } }
+  ```
+- **`GET /api/agent/v1/info`** (no auth) → `ServerInfo`. It does not depend on `dist/`. A legacy server answers 404.
+- **`GET /api/agent/v1/credential`** (`Authorization: Bearer asa_…`) → 200 `CredentialCheck` (`machine_id`, `server`), or 401. It writes nothing: no `last_seen_at`, host facts, runner snapshot, refusal or drain effect. It tells a credential only what the status of its own heartbeat already tells it. A legacy server answers 404.
 - **Outside the window:** 426 with the fixed body `UpgradeRequired`, a superset of the error envelope:
   ```json
   { "error": { "code": "upgrade_required", "message": "…" },
@@ -382,50 +392,87 @@ Kept apart from the drain fields of #78: the two sets share no key and neither r
   ```
   - `reason` is `agent_too_old` (below `protocol_min`) or `agent_too_new` (above `protocol_version`).
   - The message is a fixed template filled with integers and the server's own version. Nothing the agent sent is echoed.
-- **Two rules that never change across protocols:** the request body is a JSON object with a top-level integer `protocol_version`, and the out-of-window reply is this 426 body.
-- **Order of checks:**
-  - Heartbeat: credential (401), body size and JSON (400), window (426), then today's validation. The server reads `protocol_version` and `host.agent_version` before anything else in the body, so a body it cannot otherwise parse still gets the 426.
-  - Enroll: join token (401), window (426), then the rest. A 426 does not consume the join token and creates no machine.
+  - It never carries `drain` (see "With drain").
+- **Frozen across protocols:**
+  - Every request body is a JSON object with a top-level integer `protocol_version`.
+  - The enroll token is the top-level string `join_token`; the heartbeat credential is the bearer header.
+  - The out-of-window reply is this 426 body.
+- **Heartbeat, in order:**
+  1. Credential (401).
+  2. The body is at most 256 KiB and a JSON object (400).
+  3. A minimal envelope: `protocol_version` is absent or a non-negative integer (400).
+  4. Window (426).
+  5. Today's decoding and validation (400).
+- **Enroll, in order:**
+  1. The body is at most 64 KiB and a JSON object; `join_token` is a string; `protocol_version` as above (400).
+  2. The join token is usable (401).
+  3. Window (426).
+  4. Everything else as today.
+  - The window is checked before a registration token is minted and before the machine is created, and the enroll transaction still re-checks the token's uses. A 426 consumes nothing, mints nothing and creates nothing.
+- **400 or 426.** 400 is only for a body that is too large, is not a JSON object, or has a wrongly typed `protocol_version` or `join_token`. A well-formed object outside the window gets 426 whatever else it holds. For a 426 the server reads one more thing: `host.agent_version`, when it is a string of at most 256 bytes. Any other `host` shape is ignored and never prevents the 426.
+- **Reading a 426 on the agent.** Today's client drops every non-2xx body. The new one reads at most 4 KiB of a 426. A malformed 426 body still counts as `upgrade_required`, with the details unknown.
+- **Legacy servers.** A legacy server checks nothing, refuses nothing, and its dashboard shows none of this.
+  - A protocol-2 agent is compatible with it and needs no preflight. A reply without `server` means a legacy server.
+  - An agent above protocol 2 calls `info` before its first enroll or heartbeat to a server URL: at start, and when `agent.json` changes the server. On a 404, or a window that does not hold its protocol, it refuses locally as `agent_too_new` and sends no join token, no credential and no snapshot.
+  - The remedy is the order: server first.
 
 **While a machine is refused**
 
 | | What happens |
 |---|---|
 | Runners, on the machine | Nothing changes. The agent keeps its 10 s tick: discovery, sampling, and the keeper for managed runners. Observed runners stay untouched. Jobs keep running and new ones are picked up. |
-| Agent | Logs one line on entering the state: reason, server version and window, its own version and protocol, and the command to run. It logs again only when the reason or server version changes, and once when heartbeats are accepted again. It then sends one heartbeat every 5 minutes instead of every 10 s, so a server upgrade or rollback clears the state without a restart. Samples queue as usual (max 60). It never upgrades itself. |
+| Agent | Logs one line on entering the state: reason, server version and window, its own version and protocol, and the command to run. It logs again only when the reason or server version changes, and once when heartbeats are accepted again. It backs off sending to one heartbeat every 5 minutes; a change of credential, machine id or server URL in `agent.json`, or a restart, ends the backoff at once. Samples queue as usual (max 60). A 401 during the backoff means revoked, as today. It never upgrades itself. |
 | Legacy agent | Knows nothing of 426: it logs "heartbeat failed" every tick and retries every 10 s. That cannot be changed after the fact. |
-| Server stores | Only `agent_version`, `protocol_version`, the reason, when the refusals began and when the last one was. |
-| Server ignores | Samples, the runner snapshot, the other host facts, `last_seen_at`. |
+| Server stores | Only `protocol_version`, `agent_version` when readable, the reason, when the refusals began and when the last one was. |
+| Server ignores | Samples, the runner snapshot, the other host facts, `last_seen_at`, and any drain report. |
 | Server keeps | The machine, its credential (a refusal is not a revoke), its history, and its runner rows as last accepted, so GitHub jobs are still attributed to it by runner id. |
-| Dashboard | `status` stays `offline` (no accepted heartbeat, §6) and `agent.rejected` is set; the row reads "Upgrade required", not "Offline". Its time is unobserved, so it lowers `coverage_pct` and counts as no capacity. |
-| Recovery | The first accepted heartbeat clears the refusal and carries the queued samples (the last 10 minutes at most). Earlier time stays a gap. |
+| Dashboard | Offline at once (rule below) with `agent.rejected` set; the row reads "Upgrade required", not "Offline". |
+| Recovery | The first accepted heartbeat clears the refusal. An agent that kept running (the server moved) delivers its queued samples, the last 10 minutes at most. An agent that was upgraded restarted and lost its queue, so the whole refusal stays a gap. |
 
-A 401 still means revoked and is handled as today.
+**One rule for "current".** A machine is current when its last accepted heartbeat is at most 30 s old **and** no refusal was recorded at or after it. `Machine.status`, the machine counts and the runner counts use this one rule on Machines, machine detail and Overview. So a machine refused one second after a busy heartbeat is offline with no online or busy runners at once.
 
-**Storage.** `machines` gains `protocol_version`, `rejected_reason`, `rejected_since` and `rejected_last_at`, in one migration. The schema is otherwise frozen, so this needs the lead's go-ahead and a migration number that does not collide with #78's.
+- **History is separate.** Samples already stored keep counting for their own time. From the refusal on the machine is unobserved: it lowers `coverage_pct` and adds no capacity.
+- **Competing receipts.** Each heartbeat is applied in one transaction, and only while the credential is live.
+  - An accepted one clears the refusal only when its receipt time is later than the last refusal.
+  - A refused one is recorded only when its receipt time is not earlier than the last accepted heartbeat.
+  - In the same second the refusal wins; the next accepted heartbeat clears it.
+  - A revoke clears the refusal, and nothing received later brings a revoked machine back.
+- **Not a security boundary.** The protocol is self-reported. A stolen credential can make its own row read "Upgrade required" until the real agent's next heartbeat, which adds nothing to what §4 already allows.
 
-**Agent state file.** `<home>/agent.state` (JSON, `0600`, written by temp file and rename): pid, build version, protocol, start time, and the server state (`ok`, `unreachable`, `upgrade_required` with its reason and the server version, `revoked`) with the time it began. Written at start, before the first heartbeat, and on each change of server state. `agentsmith status` prints it; `agentsmith upgrade` reads it to confirm a restart.
+**Storage.** One append-only migration adds `protocol_version`, `rejected_reason`, `rejected_since` and `rejected_last_at` to `machines`. Existing rows read as protocol 1 with no refusal; identities, runner rows and history are untouched.
+
+- **Numbering with #78.** `migrations` is indexed by position, and the store refuses a database newer than the binary. Each feature appends exactly one migration. The one merged first is v2; the other is rebased to v3 before it merges. Two different v2s never ship.
+- The schema is frozen, so both need the lead's go-ahead.
+
+**Agent state file.** `<home>/agent.state` (JSON, `0600`, written by temp file and rename): pid, build version, protocol, start time, and the server state (`ok`, `unreachable`, `upgrade_required` with its reason and the server version, `revoked`) with the time it began. Written at start, before the first heartbeat, and on each change of server state. `agentsmith status` prints it. It shows that the agent loop started; it is never the source of a version for a decision.
 
 #### Dashboard
 
 - **API:**
-  - `Machine` gains `agent`: `version` (same as `host.agent_version`), `protocol_version` (1 for legacy), `drift` (`current` | `behind` | `ahead` | `different` | `unknown`, the server's comparison of the two build versions) and `rejected` (`reason`, `since`, `last_at`; present only while the latest heartbeat attempt was refused).
-  - `Overview` gains `agents`: counts of `behind`, `ahead` and `rejected` machines (revoked ones left out).
-  - `GET /api/ui/release` → `Release`: `version`, `protocol_version`, `protocol_min`, `dist` (below) and `upgrade_command` (empty unless `dist` is `current`).
-- **Machines table:** an Agent column with the version and a marker in words, never colour alone: "behind server", "ahead of server", "different build". No marker when current. A refused machine shows "Upgrade required" as its status.
+  - `Machine` gains `agent`: `version` (same as `host.agent_version`), `protocol_version` (1 for legacy), `drift` (`current` | `behind` | `ahead` | `different` | `unknown`, the server's comparison of the two build version strings) and `rejected` (`reason`, `since`, `last_at`; present only while the latest heartbeat attempt was refused).
+  - `drift` and `rejected` are independent. A machine can be behind and refused, and both show.
+  - `Overview` gains `agents`: counts of `behind`, `ahead` and `rejected` machines (revoked ones left out). One machine can be in two counts.
+  - `GET /api/ui/release` → `Release`: `version`, `protocol_version`, `protocol_min`, `dist` and `installer` (below), `targets` (the OS/arch pairs with a verified file) and `upgrade_command` (empty when no command applies).
+- **Machines table:** an Agent column with the version and a marker in words, never colour alone: "behind server", "ahead of server", "different build", "unknown build". No marker when current. A refused machine shows "Upgrade required" as its status, with its last accepted heartbeat and its last refused contact as two separate times.
 - **Above the table,** only when something is off: "2 of 5 agents are behind this server (v0.4.0)" with the upgrade command and a copy button.
-- **Machine detail:** the Agent row shows version, protocol and marker. A refused machine shows the reason in one line, when it began, the last attempt and the command.
+- **Machine detail:** the Agent row shows version, protocol and marker. A refused machine shows the reason in one line, when it began, the last attempt and the remedy.
 - **Overview:** one hint line when any agent is behind or refused.
-- **The command** is the installer line, because it also works on agents that predate `agentsmith upgrade`:
-  `curl -fsSL <public-url>/install.sh | sh -s -- --upgrade <public-url>` (plus `--allow-http` on a plain-HTTP dashboard). It carries no token.
-- **`dist` not `current`:** in place of the command, one line says why agents cannot upgrade from this server and what to copy where.
+- **The command** is the installer line, because it also works on agents that predate `agentsmith upgrade`. The function that builds the join command (`joinCommand`) builds it too: the same fetch prefix, both URLs single-quoted, and `--allow-http` only for an `http://` `public_url`. It carries no token.
+  - HTTPS: `curl -fsSL --proto '=https' --proto-redir '=https' '<public-url>/install.sh' | sh -s -- --upgrade '<public-url>'`
+  - HTTP: `curl -fsSL --noproxy '*' '<public-url>/install.sh' | sh -s -- --upgrade '<public-url>' --allow-http`
+- **No command is shown when it could not work:**
+  - `dist` is not `current`, or `installer` is not `ok`: one line says what to copy where.
+  - The machine's OS/arch is not in `targets`.
+  - The reason is `agent_too_new`: the installer would refuse the downgrade. The row says "Upgrade this server, or run `agentsmith upgrade --allow-downgrade` on the machine".
+- **Mock and demo** data include a behind, an ahead, an unknown and a refused machine.
 
 #### What `/dl` offers
 
-`GET /dl/manifest.json` (no auth; generated by the server, never a file in `dist/`):
+`GET /dl/manifest.json` (no auth). It is an exact route of its own, generated by the server and never read from `dist/`:
 
 ```json
-{ "version": "v0.4.0", "protocol_version": 3, "protocol_min": 2, "dist": "current",
+{ "version": "v0.4.0", "protocol_version": 3, "protocol_min": 2,
+  "dist": "current", "installer": "ok",
   "files": [ { "name": "agentsmith-linux-amd64", "sha256": "…", "size": 12345678 } ] }
 ```
 
@@ -434,71 +481,146 @@ A 401 still means revoked and is handled as today.
   - `inconsistent`: a binary in `dist/` does not hash to its `checksums.txt` entry, or the server's own OS/arch has no entry.
   - `stale`: consistent, but the entry for the server's own OS/arch is not the SHA-256 of the running server executable.
   - `current`: consistent, and that entry equals the SHA-256 of the running server executable.
-- **How it is computed:** the server hashes its own executable once at start. It hashes the binaries in `dist/` at start and again when a file's size, mtime or inode changes (checked at most once a minute). `checksums.txt` is parsed by the installer's rule: exactly one 64-hex entry per name.
-- **`files`** is filled only when `current`, and lists only the binaries that hash to their entry.
-- **Why `current` means "the server's own build":** one `make dist` or one release writes the four binaries and `checksums.txt` together. When the entry for the server's own target equals the running executable, `dist/` is that same build, and the same `checksums.txt` covers the other targets. This catches a `dist/` nobody refreshed after a server upgrade. It is no defence against someone who can write `dist/` (see Security).
+- **How it is computed:**
+  - The server hashes its own executable once at start.
+  - It hashes the binaries in `dist/` at start, and again when the size, mtime or inode of a binary or of `checksums.txt` changes (checked at most once a minute). Files are opened under the `/dl` rules: regular files, no symlinks.
+  - `checksums.txt` is parsed by the installer's rule: exactly one 64-hex entry per name. `make dist` lists the four binaries; a release also lists archives, packages and `install.sh`. Only the four binary names and `install.sh` are looked up, and nothing else is advertised.
+- **`files`** is filled only when `current`, with the binaries that hash to their entry. A target that is absent is left out; machines on it get no command.
+- **`installer`** is separate from `dist`, so a current binary cannot advertise a script that does not work:
+  - `ok`: `dist/install.sh` exists, carries the installer-level marker line at level 2 or higher (level 2 adds `--upgrade`), and hashes to its `checksums.txt` entry when the file lists it.
+  - `missing` or `stale` otherwise.
+- **What `current` proves:** the server's own target in `dist/` is byte for byte the running server, and every listed file matches the `checksums.txt` beside it. That the other targets are the same build rests on `dist/` holding one coherent release, which is how `make dist` and a release write it. `upgrade` also requires the staged binary to report the manifest's version. This catches a `dist/` nobody refreshed after a server upgrade. It is no defence against someone who can write `dist/` (see Security).
 - **Consequence:** install the server binary from the same `dist/` you serve. A server built apart from its `dist/` shows `stale`, and agents cannot upgrade from it.
-- `GET /dl/{name}` and `GET /install.sh` are unchanged.
+- **Reserved for signed releases:** the `/dl` name list gains `checksums.txt.sig`, and the manifest gets an optional `signature` field. Both are unused now, so adding signatures later is not a protocol bump.
+- `GET /dl/{name}` and `GET /install.sh` otherwise behave as today.
 
 #### `agentsmith upgrade`
 
 ```
-agentsmith upgrade [--server URL [--allow-http]] [--check] [--allow-downgrade] [--sha256 HEX] [--binary PATH] [--user USER]
-agentsmith upgrade --rollback [--binary PATH] [--user USER]
+agentsmith upgrade [--server URL [--allow-http]] [--check] [--allow-downgrade] [--sha256 HEX] [--force] [--binary PATH] [--user USER]
+agentsmith upgrade --rollback [--force] [--binary PATH] [--user USER]
 ```
 
 It makes the agent binary on this machine the server's own build, then restarts only the agent service. It never enrolls: `agent.json` is not written, so the machine id, the credential and the `managed` and `observe` lists stay as they are.
+
+Replace, restart and recovery are one serialized operation. An exclusive lock on the binary's directory is taken before any decision and held until the restart is confirmed or the old binary is back. The binary and `agentsmith.prev` are checked again under the lock just before each rename. Leftover staged files from a crashed run are removed under it.
 
 1. **Find the binary and the agent service.** A unit file gives the binary path (already symlink-resolved by `service install`), the service account and the agent home. A unit that is not in the form `service install` writes is refused.
    - *Root, with a system unit:* that unit (root-owned) gives all three. A `--binary` that names another file is refused.
    - *Root, without one:* the binary is `--binary PATH`, default the running executable; the file must be named `agentsmith`. The agent may be a user service of `--user USER` (default `SUDO_USER`): it is restarted as that user, and only when its unit names the same binary. Root never takes a path to replace from a file that another account can write.
    - *Not root:* the user unit gives all three. If a system unit exists, or the binary's directory is not writable, stop and print the `sudo` form.
    - *No unit at all:* the binary is replaced and nothing is restarted.
-2. **Refuse early:**
-   - The unit lacks `KillMode=process` (systemd) or `AbandonProcessGroup` (launchd): stop and print the `service install agent` fix. Every unit written so far has them.
-   - The binary lives under `/usr/bin` or a Homebrew prefix: a package manager owns it, so stop and name that tool.
-   - Root, and the binary or its directory is not owned by root or is writable by group or others.
+   - *Ambiguous* (a system unit and a user unit for the agent, or a unit the manager does not know): stop before changing anything.
+2. **Preflight the service as loaded, not only as written.** Anything that does not match stops here, with the `service install agent` fix, before a byte is replaced.
+   - *systemd*, from `systemctl show` on the right manager (system, or the service account's user manager). These are effective values, so drop-ins count: `KillMode=process`; `ExecStart` is this binary with `agent run`; the expected `User`; no `ExecStop` or `ExecStopPost`; `NeedDaemonReload=no`.
+   - *launchd*, in the right domain (`system`, or `gui/<uid>`): the plist on disk is exactly what `service install` renders for this unit, so `AbandonProcessGroup` is set; and `launchctl print` shows the same program and arguments for the loaded job.
+   - *Root path safety:* every directory from `/` down to the binary's directory is owned by root and not writable by group or others, and the binary is a regular file owned by root. All link, rename, chmod and chown calls go through one handle on that directory (`os.Root`), so a swapped directory cannot redirect them.
+   - *Package-owned binary:* never replaced. That is a path the package database owns (`dpkg -S`, `rpm -qf`), a path inside a Homebrew `Cellar` or `Caskroom`, or one under `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/nix/store`, `/snap`, `/opt/homebrew` or `/home/linuxbrew/.linuxbrew`. A regular file at `/usr/local/bin/agentsmith` written by the installer stays upgradable, also where Intel Homebrew shares that prefix.
 3. **Pick the server.**
    - Not root: `server_url` and `allow_http` from `agent.json`.
-   - Root: `--server URL` is required. `agent.json` is writable by the account that runs CI jobs, so root never takes the download address from it.
+   - Root: `--server URL` is required. `agent.json` is writable by the account that runs CI jobs, so root takes neither the download address, nor the plain-HTTP approval, nor a digest from it: `--allow-http` and `--sha256` count only as flags.
    - A `--server` that is not the server in `agent.json` is refused: upgrade follows the enrolled server. This guards against a typo; it is not a security control.
    - Transport rules are those of `join` and the heartbeat: HTTPS with a verified certificate, or plain HTTP only with `allow_http` and never through a proxy. Redirects are not followed. No `Authorization` header is sent.
-4. **Read `/dl/manifest.json`** (at most 64 KiB) and decide:
-   - `dist` is not `current`, or no file for this OS/arch: stop.
-   - The installed file already has the manifest's SHA-256: nothing to replace. If the running agent reports another version, or none (legacy), go to step 8; otherwise print "up to date" and exit 0.
-   - The server's version is `older` than the installed binary's, or the two cannot be ordered (`different`, `unknown`): stop, unless `--allow-downgrade`.
-   - `--sha256 HEX`: the manifest's digest for this file must equal it, else stop. This is the out-of-band check (the release's `checksums.txt`, read somewhere else).
-   - `--check` prints the decision and stops here.
-5. **Stage.** Create `.agentsmith-upgrade-<random>` in the binary's own directory with `O_EXCL|O_NOFOLLOW`, mode `0600`. Download `/dl/agentsmith-<os>-<arch>` into it, stopping at the manifest's `size` (at most 256 MiB); a shorter or longer body fails. Fsync. If the running `upgrade` executable itself has the manifest's SHA-256 (the installer runs the fresh binary), copy it and skip the download.
-6. **Verify.** The staged file's SHA-256 must equal the manifest's; only then is it made executable. Then run `<staged> version`, as the service account when root, and require the manifest's version. Any failure deletes the staged file and changes nothing.
-7. **Replace atomically.** One upgrade at a time (an exclusive lock on the directory). Make `agentsmith.prev` a hard link to the current binary (linked under a temporary name, then renamed over any old `.prev`), set the staged file to the old binary's mode and owner (`0755`), and rename it over the binary. The path always names a complete binary. The new file is a new inode: running processes keep the old one, and macOS never sees a signed binary change under a running process.
-8. **Restart only the agent service** through its manager: `systemctl [--user] restart agentsmith-agent.service`, or `launchctl kickstart -k <domain>/dev.agentsmith.agent`. The unit file is not edited. No other service is touched, so on a machine that also runs the dashboard the server keeps running.
-9. **Confirm, or roll back.** Wait up to 60 s for the service to be running and for `agent.state` to show a new pid and the new version. The test is that the new agent started, not that the server accepted it, so a server outage does not undo an upgrade. If it fails: rename `agentsmith.prev` back over the binary, restart again, and exit non-zero saying which version is running.
+4. **Read `/dl/manifest.json`** (at most 64 KiB) and decide. `--sha256` is checked first on every path, and `--check` prints the decision and exits on every path, including the two that replace nothing.
+   - `dist` is not `current`, or there is no file for this OS/arch: stop.
+   - `--sha256 HEX` is given and is not the manifest's digest for this file: stop. This is the out-of-band check (the release's `checksums.txt`, read somewhere else).
+   - The installed file already has the manifest's SHA-256: **restart only**. Nothing is replaced, no flag is needed, and this run owns no backup. This is also the path after a package manager updated the file. Skip to step 8, unless the service manager shows the live agent already running that file; then print "up to date" and exit 0. When it cannot tell, it restarts.
+   - Otherwise **replace**. The installed version comes from running the installed binary with `version` (as the service account when root), never from `agent.state`. If the server's version is `older`, or the two cannot be ordered (`different`, `unknown`, or equal strings with different bytes): stop, unless `--allow-downgrade`.
+5. **Stage.** Create `.agentsmith-upgrade-<random>` in the binary's own directory with `O_EXCL|O_NOFOLLOW`, mode `0600`. Download `/dl/agentsmith-<os>-<arch>` into it, stopping at the manifest's `size` (at most 256 MiB); a shorter or longer body fails. Fsync. If the running `upgrade` executable itself has the manifest's SHA-256, nothing is downloaded: it is copied into the staged file, or, when it already sits in that directory (the installer's protected copy, hashed before root ran it), it is the staged file.
+6. **Verify.** The staged file's SHA-256 must equal the manifest's; only then is it made executable. Then run `<staged> version` and require the manifest's version: as the service account with only its own groups when root, with a clean environment, no inherited file descriptors, working directory `/` and a 10 s timeout. Any failure deletes the staged file and changes nothing.
+7. **Replace atomically.** Make `agentsmith.prev` a hard link to the current binary (linked under a temporary name, then renamed over any old `.prev`). Give the staged file the old binary's owner and mode exactly `0755`: no setuid, setgid or sticky bit and no group or other write is carried over. Rename it over the binary. Fsync the directory after each published name. The path always names a complete binary. The new file is a new inode: running processes keep the old one, and macOS never sees a signed binary change under a running process.
+8. **Restart only the agent service, gracefully.** The unit file is not edited and no other service is touched, so on a machine that also runs the dashboard the server keeps running.
+   - systemd: `systemctl [--user] restart agentsmith-agent.service`. It sends SIGTERM to the agent's main process and waits.
+   - launchd: `launchctl kill SIGTERM <domain>/dev.agentsmith.agent`; `KeepAlive` starts it again. If the old process is still there after 20 s, `launchctl kickstart -k`, and the output says the stop was forced.
+   - The agent, on SIGTERM, finishes the keeper pass in flight, including writing `agentsmith.pid` for a wrapper it has just started, and then exits.
+9. **Confirm.** Wait up to 60 s.
+   - From the service manager: a main pid that differs from the one before the restart, started after it, whose executable is the target file where the OS exposes that (`/proc/<pid>/exe`, `proc_pidpath`).
+   - And, when the binary now installed is this design or later: `agent.state` with that same pid and the expected version. A legacy binary writes no `agent.state`; it is confirmed by the manager alone, and the output says so.
+   - The test is that the new agent started, not that the server accepted it, so a server outage does not undo an upgrade.
 
-`--rollback` swaps the binary and `agentsmith.prev` (link, rename, rename, so the path is never empty), restarts and confirms the same way. It needs no network. The downgrade rule does not apply: it is an explicit local action with a binary that ran here before. One `.prev` is kept: the binary before the last replace.
+**When confirmation fails**
+
+| Case | What `upgrade` does |
+|---|---|
+| Replaced by this run | Restores: validates `agentsmith.prev` under the lock, renames it back over the binary, restarts, and confirms the same way. |
+| Restart only | Never touches the binary or `agentsmith.prev`, so on a shared server and agent binary no unrelated old file lands under the dashboard's path. Reports the failure. |
+| No service | Nothing to confirm: done when the file on disk has the manifest's SHA-256. |
+
+| Exit | Meaning |
+|---|---|
+| 0 | Upgraded, restarted or already up to date, and confirmed. |
+| 1 | Refused, or failed before anything changed. |
+| 2 | Usage error. |
+| 3 | The new binary did not start; the previous one is restored and confirmed. The message says the machine runs the **old** version. |
+| 4 | Not confirmed and not restored, or the restore itself could not be confirmed. The message says what is on disk and whether an agent is running. |
+
+- **`--rollback`** swaps the binary and `agentsmith.prev` (link, rename, rename, so the path is never empty) under the same lock, restarts and confirms the same way. It needs no network. `agentsmith.prev` must pass the same checks as the binary: a regular file with the expected owner, mode `0755` and, as root, the path safety above. The downgrade rule does not apply: it is an explicit local action with a binary that ran here before. It restores nothing by itself if that binary fails.
+- **One `.prev`** is kept: the binary before the last replace.
+- **After a crash** the path names a complete binary at every point. A second run that finds the binary already at the manifest's digest is the restart-only case: no automatic restore, and `--rollback` is there for the operator.
 
 **Why runners are unaffected, with no drain**
 
 - The binary is replaced by rename. `run.sh` wrappers, listeners and workers never execute `agentsmith`.
-- The restart signals only the agent's own process (`KillMode=process`, `AbandonProcessGroup`). Each wrapper has been in its own session since it started (§3.2).
+- The restart signals only the agent's own process (`KillMode=process`, `AbandonProcessGroup`), which step 2 checks on the loaded service. Each wrapper has been in its own session since it started (§3.2). On systemd a separate session is no protection by itself; `KillMode=process` is.
 - What the keeper needs is on disk (`agentsmith.pid`: pid and start time) or read again from `ps`. The new agent recognises live wrappers and starts nothing.
+- The one gap is between starting a wrapper and writing its pid record. A stop that lands there would leave a wrapper the next keeper cannot see, and it would start a second one. The graceful stop in step 8 closes it: the agent exits only after the pass in flight has written its records. A forced stop or a crash can still hit it; that is today's behaviour, not new.
 - Lost with the old process: restart counters (a `failing` runner gets five new attempts, as after any agent restart) and unsent samples.
 - A wrapper that dies during the restart (seconds) is started on the new agent's first tick.
 - Observed runners are not touched by any step.
 
+#### With drain (#78)
+
+- **A refused heartbeat does nothing for drain.** The server ignores its drain report and its `rebooted` flag. The 426 carries no order and acknowledges no `rev`. A refusal never undrains. The agent keeps its stored drain state.
+- **After an upgrade** the new agent reads the stored drain and boot state before its first keeper pass (#78's rule), so a draining machine is still draining.
+- **`join` on an enrolled machine** changes nothing, so the stored drain stays. A new identity (`--re-enroll`, or enrolling after a revoke) drops it, as #78 says.
+- **Counted once.** A machine that is draining and refused counts as `draining` and nowhere else, with its drain interval left out of both sides of `coverage_pct` (#78's rule). Its row still shows "Upgrade required" and the remedy.
+- **A binary that predates drain ignores the stored drain,** and its keeper would start the runners again. `upgrade` cannot tell whether an older binary knows drain, so while `agent.json` holds `desired: drain` it never starts an older one unasked:
+  - `--rollback` and `--allow-downgrade` refuse unless `--force`;
+  - a failed upgrade is not restored automatically. The new binary stays in place: it either runs and honours the drain, or does not run at all, so no runner starts. The exit is 4 with "this machine is draining". The operator undrains, upgrades again, or forces the rollback.
+
 #### `install.sh` and `join` on an enrolled machine
 
-- **`join` decides** (`agentsmith join --check URL [--allow-http]` prints one word and changes nothing):
-  - `none`: no `agent.json`, or one without a machine id and credential.
-  - `enrolled`: `agent.json` names this server and the credential is live.
-  - `revoked`: `agent.json` names this server and the server answers 401.
-  - `other`: `agent.json` names another server.
-- **Same server:** scheme, host (case-insensitive; IPs in canonical form) and effective port are equal.
-- **Live credential:** one heartbeat with no samples and `runners_ok: false`. 200 or 426 means live, 401 means revoked. Anything else is an error: stop, never guess. This stays inside what the credential can already do: like any heartbeat it updates `last_seen_at` and the host facts, and the runner set is kept. The join token is not read or sent.
-- **`agentsmith join URL`** on an `enrolled` machine prints the machine id, changes nothing and exits 0. On `other` it stops. `--re-enroll` forces a new identity in both cases. `none` and `revoked` enroll as today (`managed` and `observe` are kept, as today).
-- **`install.sh --upgrade URL [--allow-http]`** (new; no token): download and verify as today, then run the downloaded binary's `upgrade --server URL`. A machine that is not `enrolled` with URL is an error.
-- **`install.sh --join URL`:** `none` and `revoked` behave as today. `enrolled` behaves as `--upgrade URL`: no enroll request, and the join token is never sent. The script says the token is unused and will expire, and that any runner it would have created was not created (`agentsmith runner add` does that). `other` stops unless `--re-enroll` is passed.
-- **Root.** When the upgrade needs root (a system service, or a root-owned binary), the script copies the verified file into the root-owned target directory under a temporary name with `sudo install`, and root runs that copy with `--binary <dir>/agentsmith`. Root never runs the file in the user's temp directory.
+**Detection.** `agentsmith join --check URL [--allow-http]` prints one word. It changes nothing, on the machine or on the server.
+
+1. **Find the agent home from the installed service first:** the system agent unit (its account and `AGENTSMITH_HOME`), else the caller's user unit, else `AGENTSMITH_HOME` or `~/.agentsmith`. So an installer run from another account cannot take an enrolled machine for a fresh one.
+   - More than one candidate, or an agent home that exists and cannot be read: stop with an error that names the account to run as.
+2. **Compare the server.** A URL with userinfo, a query or a fragment is rejected. Same server means equal scheme, host (case-insensitive; IPs in canonical form), effective port and path (a trailing slash aside).
+3. **Classify:**
+   - `none`: no `agent.json`, or one without a machine id and credential.
+   - `other`: `agent.json` names another server.
+   - Same server: ask `GET /api/agent/v1/credential`. 200 with this machine id is `enrolled`. 401 is `revoked`. 404 (a server that predates the call) is `unverified`. Anything else, a network error included, is an error: stop, never guess.
+- **What is sent:** nothing at all for `none` and `other`. The credential goes only to the server that issued it. The join token is never read.
+- **As root,** files in the agent home and a user's unit are untrusted input: opened without following links and without blocking (a FIFO must not hang root), required to be regular files owned by the service account and of bounded size. That does not cover a symlinked agent-home directory, so root never prints what it read from them.
+
+**`agentsmith join URL`** takes the join lock first and holds it across the check and the enrollment.
+
+| Check says | `join` does |
+|---|---|
+| `none`, `revoked` | Enrolls as today (`managed` and `observe` are kept, as today). |
+| `enrolled` | Prints the machine id, changes nothing, exits 0. The token is not read. |
+| `unverified` | Changes nothing and exits non-zero: the identity is kept, its credential could not be checked, and `--re-enroll` enrolls again. |
+| `other` | Stops. |
+| any, with `--re-enroll` | Enrolls under a new identity. The old credential is never sent to the new server. |
+
+**`install.sh`**
+
+- **Order:** refuse plain HTTP without `--allow-http`; download and verify; run the check; only then prompt for a token, install the binary or touch a service. No token is asked for or sent on the upgrade path.
+- **`--upgrade URL [--allow-http] [--allow-downgrade]`** (new; no token): the machine must be `enrolled` with URL. It runs the downloaded binary's `upgrade --server URL`.
+- **`--join URL`:**
+  - `none`, `revoked`: as today.
+  - `enrolled`: as `--upgrade URL`. The script says the token is unused and will expire, and that any runner it would have created was not created (`agentsmith runner add` does that).
+  - `unverified`: stops and changes nothing, with the same message as `join`.
+  - `other`: stops unless `--re-enroll` is passed.
+- **Transport, from the first byte.**
+  - The pasted command pins the script fetch (see Dashboard).
+  - With `--join` or `--upgrade`, nothing is fetched over plain HTTP unless `--allow-http` was passed.
+  - When the server preset the base URL, every download stays on that origin: redirects are not followed, and plain HTTP bypasses proxies.
+  - Downloads from the GitHub release keep today's HTTPS-only redirects.
+- **Root runs only bytes it has checked.** When root is needed (a system service, or a root-owned binary):
+  1. The script has the digest D of the file it verified, from the `checksums.txt` of the selected origin.
+  2. `sudo install -m 0755` copies the file into the root-owned target directory under a fresh temporary name. From here no other account can change it.
+  3. One `sudo` call runs the system shell and hash tool: it hashes that protected copy, compares it with D, and only on a match executes it as `upgrade --server URL --sha256 D --binary <dir>/agentsmith`. A mismatch removes the copy and stops.
+  - Root never executes a file from the user's temp directory. The same check runs before `service install` on a fresh install.
 - **Existing service only.** The upgrade path never runs `service install`, so it cannot add a user service beside a system one or the reverse.
 - **`install.sh` with neither flag** is unchanged: it installs the binary. If an agent service exists it adds a note that the running agent keeps the old binary until restarted.
 
@@ -506,12 +628,12 @@ It makes the agent binary on this machine the server's own build, then restarts 
 
 Server first, then agents. The server reads S and S − 1, so agents on the previous protocol keep reporting after it moves. `/dl` offers only the server's own build, so `upgrade` never puts an agent ahead of its server.
 
-1. Copy `agentsmith.db` aside. Migrations only go forward, and an older binary refuses a newer schema.
-2. Get the release into one `dist/`. Install the server binary from it and copy the whole directory to `<data-dir>/dist/`.
-3. Restart the server service. Agents queue samples meanwhile (10 minutes at most) and runners are unaffected.
-4. At start the server logs each machine whose last reported protocol is outside the new window.
-5. Upgrade agents in any order, one machine at a time or all at once. No drain.
-6. Move the server across the next protocol bump only when no agent is still on S − 1. The Machines page shows who is.
+1. **Before a protocol bump,** check Machines: no agent may still be on S − 1, or the new server refuses it.
+2. **Back up the database consistently.** Stop the server and copy `agentsmith.db` with its `-wal` and `-shm` files, or take an online copy with SQLite's backup. A plain copy of a live WAL database is not a backup. Migrations only go forward and an older binary refuses a newer schema, so going back means the old binary together with this copy.
+3. Get the release into one `dist/`. Install the server binary from it and copy the whole directory to `<data-dir>/dist/`.
+4. Start the server. Agents queued samples meanwhile (10 minutes at most) and runners were unaffected.
+5. At start the server logs each machine whose last reported protocol is outside the new window.
+6. Upgrade agents in any order, one machine at a time or all at once. No drain.
 
 | Moment | Dashboard |
 |---|---|
@@ -520,76 +642,124 @@ Server first, then agents. The server reads S and S − 1, so agents on the prev
 | Agents done | No markers and no summary line. |
 | `dist/` not refreshed | `dist` is `stale`: the line says agents cannot upgrade from this server, and no command is shown. |
 | Server skipped a protocol with agents left behind | Those machines show "Upgrade required" with `agent_too_old`. The installer line fixes them. |
-| Server rolled back | Agents show "ahead of server". Those above its protocol show "Upgrade required" with `agent_too_new`: `agentsmith upgrade --allow-downgrade`, or move the server forward again. |
+| Server rolled back | Agents show "ahead of server". Those above its protocol show "Upgrade required" with `agent_too_new`, and the row names both remedies: move the server forward again, or `agentsmith upgrade --allow-downgrade` on the machine. |
 
-On a machine that runs both the dashboard and an agent from one binary, step 2 already replaced the file: `agentsmith upgrade` there replaces nothing and restarts the agent service only.
+On a machine that runs both the dashboard and an agent from one binary, step 3 already replaced the file: `agentsmith upgrade` there is the restart-only case and restarts the agent service only.
 
 #### Security
 
 - **Trust chain for the binary.**
   - *Which server:* a URL the operator typed (the installer line, `--server`), or `agent.json` for an unprivileged run. Never `agent.json` for root.
   - *Channel:* over HTTPS the certificate authenticates the server. Over plain HTTP the only protection is the overlay (WireGuard, Tailscale): it encrypts the traffic and ties the server's address to the server's key, so no other host can read or alter the download. What is left to trust is whoever can reassign that address: the overlay's admin or control plane. Plain HTTP on any other network has no protection, which is why it needs `--allow-http` and an overlay the admin approved (§4). This is the trust the first install and every heartbeat already rest on.
+  - *First hop:* the pasted command is built by the function that builds the join command, so the script fetch is pinned the same way, and the script keeps its downloads on that origin.
   - *Checksum:* from `/dl/manifest.json`, which the server builds from `dist/checksums.txt`. It travels the same channel as the binary, so it proves nothing about who sent it. It proves the download is complete and is the file that `checksums.txt` names.
-  - *So:* whoever controls the server host or its `dist/` decides what an upgrading agent runs, exactly as at install. `--sha256` is the one check that does not depend on the server.
+  - *So:* whoever controls the server host or its `dist/` decides what an upgrading agent runs, exactly as at install.
+  - *`--sha256`* is the one check that does not depend on the server, and only for a local `agentsmith upgrade --sha256`. The dashboard's command pipes a script from the server into `sh`, so there it adds nothing. README "Known limits" will say: upgrading from the dashboard trusts the server exactly as installing does.
 - **What cannot start an upgrade.** The dashboard has no upload and no "upgrade" action, and `dist/` is filled only from the server's filesystem. A stolen admin session or agent credential therefore can neither start an upgrade nor change what one installs. Upgrades start on the machine, from its operator.
 - **Downgrade.** `upgrade` refuses a server build that is older than the installed one, or that cannot be ordered against it, unless `--allow-downgrade`.
   - It stops a rolled-back or mislabelled server from quietly moving the fleet back to an older build.
-  - The manifest's version must be what the staged binary itself reports.
-  - It is not a defence against whoever controls the server or the channel: they can serve any binary under any version. It becomes one only with signed releases (below).
+  - The manifest's version must be what the staged binary itself reports, and the installed version is read from the installed binary, never from `agent.state`, which the CI account could forge to make an older build look like an upgrade.
+  - It is not a defence against whoever controls the server or the channel: they can serve any binary under any version. Signed releases would authenticate the release; stopping a replay of an older signed release also needs this local comparison.
+- **Signed releases are deferred, with two conditions.** They must ship before any automatic or dashboard-triggered upgrade exists. And the names they need are reserved now (`checksums.txt.sig`, the manifest's `signature`).
 - **Root.**
-  - Root replaces only a root-owned binary in a root-owned directory that group and others cannot write.
-  - Root treats the agent home as untrusted input: it reads `agent.json` and `agent.state` without following links, as regular files of bounded size, and writes nothing there. A forged `agent.state` can at worst skip a rollback.
+  - Root replaces only a root-owned regular file, in a directory whose every ancestor is root-owned and closed to group and others, through one directory handle. `--rollback` checks `agentsmith.prev` the same way.
+  - Root executes only the installed root-owned binary, or the installer's protected copy after hashing it. A staged file is run only after its checksum passed, and then as the service account.
+  - Root treats the agent home and a user's unit as untrusted input (see Detection): read-only, no links followed, never blocking, bounded, never printed. Root writes nothing there.
+  - The service account can make a root upgrade fail: it can kill the new agent (same uid) or block `agent.state`, and the confirm step then restores the old binary. That keeps a machine on its old version; it gives the account nothing it could not already do to its own agent. Exit 3 says the machine runs the old version.
 - **File modes.**
-  - Installed binary and `agentsmith.prev`: the mode and owner of the binary they replace (`0755`).
+  - Installed binary and `agentsmith.prev`: the owner of the binary they replace, mode exactly `0755`.
   - Staged file: `0600` until its SHA-256 is verified.
   - `agent.state`: `0600` in the `0700` agent home.
   - `agent.json`: untouched.
-- **No new credential power.**
-  - The agent credential still only authenticates heartbeats for its own machine.
-  - The upgrade's requests (`/dl/manifest.json`, `/dl/<binary>`) send no credential, and no join token is involved.
-  - The liveness check in `join --check` is an ordinary heartbeat.
-  - A refused heartbeat can change only that machine's own version fields.
-  - The 426 body and the manifest disclose the server's version and window: to an authenticated agent, and to anyone who can already fetch the binary from `/dl`.
-- **Input bounds.** A refused heartbeat is read under the same 256 KiB limit, and its `agent_version` under the 256-byte string limit.
+- **Credential power.**
+  - The agent credential authenticates heartbeats for its own machine and, new, `GET /api/agent/v1/credential`: a read-only check of that same credential that writes nothing and returns its own machine id.
+  - `GET /api/agent/v1/info` and `/dl/manifest.json` need no credential. They disclose the server's version and window, which anyone who can fetch the binary from `/dl` already has.
+  - The upgrade's requests send no credential, and no join token is involved.
+  - A refused heartbeat can change only that machine's own version fields and its refusal.
+  - A 426 comes only after a valid credential or join token, and an enroll 426 does not consume the token.
+- **Input bounds.** A refused heartbeat is read under the same 256 KiB limit, and its `agent_version` under the 256-byte string limit. A 426 body is read up to 4 KiB and the manifest up to 64 KiB.
 
 #### Tests to write
 
-- **Unit**
-  - `internal/version`: an ordering table covering tags, commits past a tag, `-dirty`, bare commits, `0.0.0-dev` and pre-releases.
-  - Window table for enroll and heartbeat with the agent at missing, S − 2, S − 1, S and S + 1: status, the 426 body, and a message that echoes no agent input.
-  - Enroll 426 leaves the join token's uses unchanged and creates no machine.
-  - Heartbeat check order: a bad credential gets 401 whatever the protocol; an otherwise unparseable body with an out-of-window protocol gets 426.
-  - A refused heartbeat stores no samples, no runner snapshot, no host facts and no `last_seen_at`. It keeps the runner rows and records version, protocol, reason and both times. The next accepted heartbeat clears them.
-  - `Machine.agent.drift` for each relation; `Overview.agents` counts; revoked machines left out.
-  - `dist` states `missing`, `inconsistent`, `stale` and `current`; `files` empty unless `current`; a re-hash after a file changes.
-  - Agent on 426: one log line across many ticks; a 5-minute retry; the keeper still runs; recovery logs once; `agent.state` content and mode.
-  - Agent against a legacy server (a reply without `server`).
+- **Wire and storage**
+  - `internal/version`: an ordering table covering tags, commits past a tag, `-dirty`, bare commits, `0.0.0-dev`, pre-releases, and equal strings.
+  - Window table for enroll and heartbeat with the agent at missing, zero, S − 2, S − 1, S and S + 1: status, the 426 body, and a message that echoes no agent input.
+  - 400 against 426: an oversized body, a non-object, a wrongly typed `protocol_version` or `join_token` get 400; a well-formed body with an unknown `host` shape and an out-of-window protocol gets 426.
+  - Enroll 426: the join token's uses are unchanged, no machine exists, and no GitHub registration token was minted.
+  - A bad credential gets 401 whatever the protocol.
+  - A refused heartbeat stores no samples, no runner snapshot, no host facts, no `last_seen_at` and no drain report. It keeps the runner rows and records version, protocol, reason and both times. The next accepted heartbeat clears them.
+  - Receipts: accept then refuse, refuse then accept, both in the same second, and a revoke racing each.
+  - `GET /api/agent/v1/credential`: 200, 401, and no row changed by either. `GET /api/agent/v1/info` with `dist/` missing.
+  - A real legacy agent binary against a server at S = 2 and at S = 3.
+  - An agent above protocol 2 against a legacy server: `info` answers 404 and no enroll or heartbeat is sent.
+  - Agent on 426: the body is read within 4 KiB; a malformed 426; one log line across many ticks; the 5-minute backoff; the backoff ends on an `agent.json` change; a 401 during the backoff; the keeper still runs; recovery logs once; `agent.state` content and mode.
+  - A server version with a newline or an escape sequence is shown as `invalid`.
+  - Migration: open a populated v1 database, apply each migration in order, reopen; credentials, runner rows and attribution are intact. Restore a backup beside the old binary.
+- **Fleet and dashboard**
+  - Table, detail and Overview right after a busy machine gets a 426, and after recovery: offline, no online or busy runners, then back.
+  - `drift` for each relation; `agents` counts with one machine in two of them; revoked machines left out.
+  - Samples delivered after a refusal ends: backfilled when the agent kept running, a gap after an upgrade.
+  - The upgrade command and the join command share the fetch prefix and the quoting, for HTTP and for HTTPS.
+  - No command when `dist` is not `current`, when `installer` is not `ok`, for a machine whose target is missing, and for `agent_too_new`.
+  - Mock and demo data cover behind, ahead, unknown and refused.
+- **`dist` and the manifest**
+  - `missing`, `inconsistent`, `stale` and `current`; `files` empty unless `current`.
+  - A re-hash after a binary changes, and after only `checksums.txt` changes.
+  - Both real layouts: `make dist` and a release with archives, packages and an `install.sh` entry. Nothing beyond the four binaries is advertised.
+  - A missing target; a missing `install.sh`; an old `install.sh` without the level marker.
 - **`upgrade` against a fake server and a fake service manager**
   - Happy path: the binary is replaced, `.prev` is the old one, the restart is called once, and `agent.json` is byte-identical.
-  - Nothing replaced on: a checksum mismatch, a short or long body, a redirect, a manifest over the limit, `dist` not `current`, a missing OS/arch, a `--sha256` mismatch.
-  - Downgrade: refused when older, `different` or `unknown`; allowed with `--allow-downgrade`.
-  - Already current: no replace; a restart only when the running agent reports another version.
-  - Rollback when the new agent never writes `agent.state`; `--rollback`; the path names a complete binary at every step.
-  - Root: `--server` required; a binary or directory not owned by root is refused; nothing is written in the agent home; a symlinked `agent.json` is not followed.
+  - Nothing replaced on: a checksum mismatch, a short or long body, a redirect, a manifest over the limit, `dist` not `current`, a missing OS/arch, a `--sha256` mismatch (also when the bytes are already identical).
+  - Downgrade: refused when older, `different`, `unknown`, or the same string with different bytes; allowed with `--allow-downgrade`; an exact digest match needs no flag.
+  - `--check` changes nothing on every path, including a pending restart.
+  - Restart only: no replace, no restore when it fails, `.prev` untouched even when stale or missing; a shared server and agent binary.
+  - No unit: done when the digest matches.
+  - Two upgraders at once; an upgrade against a rollback; a crash and a retry at each published rename; the path names a complete binary at every step.
+  - Restore after the new agent never starts: exit 3 and the old version named. A restore that cannot be confirmed: exit 4.
+  - Confirmation rejects a stale `agent.state` with the right version and the wrong pid.
+  - `--rollback` offline to a real legacy binary is confirmed by the manager alone. A `.prev` with a wrong owner or mode is refused.
+  - Root: `--server` required; `--allow-http` and a digest from `agent.json` are ignored; a writable ancestor directory, or a binary or directory not owned by root, is refused; nothing is written in the agent home; a symlinked or FIFO `agent.json` neither is followed nor blocks.
+  - The staged `version` run has a clean environment, no inherited descriptors and a timeout.
   - Plain HTTP without `allow_http` is refused; no `Authorization` header on `/dl` requests.
-  - A unit without `KillMode=process` or `AbandonProcessGroup` is refused; a package-managed path is refused; the service kind is the existing one and no unit file is written.
-  - Modes: staged `0600`, installed `0755`, owner preserved.
-- **`join --check` and `scripts/install_test.sh`**
-  - `none`, `enrolled`, `revoked`, `other`, and a network failure.
-  - `--join` on an enrolled machine: no enroll request reaches the fake server, the token is never sent, the binary is replaced, `agent.json` is unchanged.
-  - `--join` on a revoked machine enrolls; on another server it stops without `--re-enroll`.
+  - Preflight: a drop-in that changes `KillMode`, an `ExecStop`, a pending daemon reload, an edited plist, a loaded job with other arguments, both unit kinds present. Each stops before anything is replaced.
+  - Package-owned paths are refused; a regular file in `/usr/local/bin` beside an Intel Homebrew prefix is upgraded; a package-owned file already at the digest is restarted only.
+  - Modes: staged `0600`, installed exactly `0755` from a `0777` or setuid original, owner preserved.
+- **`join --check`, `join` and `scripts/install_test.sh`**
+  - `none`, `enrolled`, `revoked`, `unverified`, `other`, a network failure, a different machine id in the answer.
+  - No request reaches the server for `none` and `other`. No check changes any row, so a stopped machine stays offline and a refusal stays recorded.
+  - The agent home is found from a system unit when the caller is another account; an unreadable home and two candidates stop.
+  - A URL with userinfo, a query or a fragment is rejected; a base path is compared.
+  - Two `join` runs at once enroll once.
+  - `--join` on an enrolled machine: no token prompt without a terminal, no enroll request, the token is never sent, the binary is replaced, `agent.json` is unchanged.
+  - `--join` on a revoked machine enrolls; on `unverified` it stops and changes nothing; on another server it stops without `--re-enroll`.
   - `--upgrade` on a machine that is not enrolled fails.
+  - Plain HTTP without `--allow-http` fetches nothing; a redirect off the preset origin is refused.
+  - Root: the protected copy is hashed before root executes it, and a file swapped between the first verification and the copy is caught.
   - An old binary without `upgrade` on PATH: the downloaded one drives.
 - **A managed runner survives an agent upgrade mid-job**
-  - Integration (CI, no GitHub): a fake managed runner whose `run.sh` starts a fake `Runner.Listener` and `Runner.Worker` that record every signal they receive. Start the agent, run `upgrade`, then assert: the same wrapper, listener and worker pids and start times; no signal recorded; no second wrapper; and the next heartbeat reports the runner busy under the new version and the same machine id.
+  - Integration (CI, no GitHub): a fake managed runner whose `run.sh` starts a fake `Runner.Listener` and `Runner.Worker` that record every signal they receive. Start the agent, wait until the worker is seen busy, run `upgrade`, then assert: the same wrapper, listener and worker pids and start times; no signal recorded; no second wrapper; exactly one new agent pid; and the next heartbeat reports the runner busy under the new version and the same machine id.
+  - The keeper gap, made deterministic: stop the agent between a wrapper's start and its pid record. With the graceful stop the record is written and no second wrapper starts.
   - systemd (CI job on Linux): the same with the agent installed as a real system unit and as a user unit, so `KillMode=process` is what is tested.
-  - Live (canary VM and the Mac, once a GitHub token exists): dispatch the canary workflow with a step that sleeps two minutes; run `agentsmith upgrade` while it runs. The job must succeed, the listener and worker pids must not change, the machine keeps its id, the dashboard shows the new version, and the job is attributed to the same machine. Run it for a LaunchDaemon, a LaunchAgent, a systemd system unit and a user unit. The canary workflow needs a sleep input for this.
+  - Live (canary VM and the Mac, once a GitHub token exists), for a LaunchDaemon, a LaunchAgent, a systemd system unit and a user unit: dispatch the canary workflow with a bounded sleep, wait for the worker, run `agentsmith upgrade`. The job must succeed, the listener and worker pids and start times must not change, the machine keeps its id, the dashboard shows the new version, the job is attributed to the same machine, and a co-located server keeps its pid. The canary workflow needs a sleep input for this.
   - Observed runner: its pid and start time are unchanged across the same upgrade.
+- **With drain (#78)**
+  - An active drain survives an upgrade: nothing starts before the stored state is read.
+  - A 426 during a drain changes no drain state on either side.
+  - `--rollback` and a failed upgrade on a draining machine start no runner.
+  - A machine that is draining and refused is counted once.
+
+#### Open questions for the owner
+
+1. **One read-only call for the agent credential.** `join` needs to know whether a credential is still live without changing fleet state, and a heartbeat cannot do that. The design adds `GET /api/agent/v1/credential`, the first thing the credential can do besides a heartbeat (§4 says heartbeat only). *Recommended:* add it. *Otherwise:* no network check; `join` keeps the local identity, and a revoked machine needs `--re-enroll`.
+2. **Migration numbers with #78.** *Recommended:* one appended migration per feature, v2 for whichever merges first, v3 for the other after a rebase. Needs the lead's go-ahead, since the schema is frozen.
+3. **A failed upgrade on a draining machine.** *Recommended:* do not restore automatically; leave the agent down and the runners stopped (exit 4). *Otherwise:* restore, and accept that a binary that predates drain puts the machine back in service. Needs agreement with #78.
+4. **When signed releases ship.** They are deferred, reserved for, and required before any automatic upgrade. *Recommended:* with the first public release.
 
 #### Not in this design
 
-- **Automatic or dashboard-triggered upgrades.** They would let the server run code on agents, which nothing can do today.
-- **Signed releases** (a project key in the binary, a signature over `checksums.txt`). They would give authenticity and a real downgrade defence, but only for release builds, not for a self-built `dist/`.
+- **Automatic or dashboard-triggered upgrades.** They would let the server run code on agents, which nothing can do today. Signed releases come first.
+- **Signed releases** (a project key in the binary, a signature over `checksums.txt` that holds the version). They cover release builds, not a self-built `dist/`.
+- **Pinning the server URL for root.** If it is ever pinned, the value must come from an operator flag at `service install`, never from `agent.json`.
 - **A server upgrade command.**
 - **Pre-release ordering.**
 
@@ -620,7 +790,6 @@ Tables: `machines`, `runners` (unique on machine + root_hash), `samples` (PK mac
 - Integration: start the server on a random port, enroll, heartbeat with a fake runner, assert UI API responses.
 - CI under 3 min: gofmt, vet, `go test -race`, four-target build, gitleaks.
 - Live: acceptance list in §1. The VM test uses a private test repo, a runner registered with `--no-default-labels` and one unique label, and a `workflow_dispatch` workflow that targets only that label, so no production job can land on it.
-- Version drift and upgrade (designed, not built): the list in §9.1, including a managed runner that survives an agent upgrade mid-job.
 
 ## 12. Deferred
 
