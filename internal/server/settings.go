@@ -217,6 +217,41 @@ func (s *Server) handleGitHubTokenDelete(w http.ResponseWriter, r *http.Request)
 var errPlainHTTP = errors.New("refusing to create a join token: agents would reach this server over plain HTTP across the network and that was not allowed; " +
 	"re-run `agentsmith server init` with --tailscale or --insecure-http (only over an encrypted overlay), or serve HTTPS with --tls-cert/--tls-key")
 
+// A join token with a runner spec mints a GitHub registration token for the
+// watched repo on every use, so it is single-use and short-lived: whoever
+// sees the join command could otherwise register their own runners.
+const (
+	runnerJoinUses       = 1
+	runnerJoinTTLMinutes = 60
+)
+
+// runnerJoinPolicy tags each runner-spec join token with the rules it was
+// issued under. Enroll accepts only tokens carrying the current value, and
+// startup deletes the rest (store.DeleteRunnerJoinTokensNotIssuedUnder),
+// independent of timestamps or of which binary wrote the row.
+const runnerJoinPolicy = 1
+
+// storedRunnerSpec is what join_tokens.runner_spec_json holds: the public
+// spec plus the issuance tag. The tag never reaches the API.
+type storedRunnerSpec struct {
+	api.RunnerSpec
+	IssuedUnder int `json:"issued_under,omitempty"` // runnerJoinPolicy; absent on older rows
+}
+
+// runnerJoinSpec decodes a stored runner-spec token for enrollment. ok is
+// false, and the token must be refused, when it was not issued under the
+// current policy, exceeds the limits (defence in depth) or does not decode.
+func runnerJoinSpec(jt store.JoinToken) (spec api.RunnerSpec, ok bool) {
+	var st storedRunnerSpec
+	if err := json.Unmarshal([]byte(jt.RunnerSpecJSON), &st); err != nil || st.IssuedUnder != runnerJoinPolicy {
+		return spec, false
+	}
+	if jt.UsesLeft > runnerJoinUses || jt.ExpiresAt.Sub(jt.CreatedAt) > runnerJoinTTLMinutes*time.Minute {
+		return spec, false
+	}
+	return st.RunnerSpec, true
+}
+
 // createJoinToken validates req, stores a new join token and returns it with
 // the install command. Validation failures are inputErrors.
 func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) (api.JoinTokenResponse, error) {
@@ -240,6 +275,13 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 	}
 	specJSON := ""
 	if req.Runner != nil {
+		if uses != runnerJoinUses {
+			return out, inputErrorf("a join token that creates a runner must be single-use (uses 1): it registers a runner on your repo")
+		}
+		if ttl > runnerJoinTTLMinutes {
+			return out, inputErrorf("a join token that creates a runner must expire within %d minutes (ttl_minutes 1–%d): it registers a runner on your repo",
+				runnerJoinTTLMinutes, runnerJoinTTLMinutes)
+		}
 		spec := *req.Runner
 		spec.Repo = strings.ToLower(strings.TrimSpace(spec.Repo))
 		st, err := s.Store.Settings(ctx)
@@ -263,7 +305,7 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 				return out, inputErrorf("runner label %q must match [A-Za-z0-9_.-]{1,64}", l)
 			}
 		}
-		b, err := json.Marshal(spec)
+		b, err := json.Marshal(storedRunnerSpec{RunnerSpec: spec, IssuedUnder: runnerJoinPolicy})
 		if err != nil {
 			return out, err
 		}

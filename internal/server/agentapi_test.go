@@ -5,13 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -123,6 +129,173 @@ func TestEnrollRunnerSpecFailureKeepsUse(t *testing.T) {
 	e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", st)
 	if resp, _ := e.do("POST", "/api/agent/v1/enroll", api.EnrollRequest{JoinToken: jt.Token, Host: testHost("build-1")}, withoutHeader("Origin")); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("unwatched repo: %d", resp.StatusCode)
+	}
+}
+
+// Runner-spec join_tokens rows as stored: tagged with the current issuance
+// policy, and as written by earlier versions (no tag).
+const (
+	taggedSpec = `{"repo":"acme/web","count":1,"issued_under":1}`
+	legacySpec = `{"repo":"acme/web","count":1}`
+)
+
+// fakeRegistration points minting at a fake GitHub and counts registration
+// token requests.
+func (e *testEnv) fakeRegistration() *atomic.Int32 {
+	e.t.Helper()
+	var mints atomic.Int32
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/repos/acme/web/actions/runners/registration-token" {
+			mints.Add(1)
+			testJSON(e.t, w, github.Registration{Token: "asa_TESTREGISTRATION", Expires: e.now().Add(time.Hour)})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	e.t.Cleanup(fake.Close)
+	e.srv.jobs.githubBase = fake.URL
+	if err := e.st.PutSecret(context.Background(), store.SecretGitHubToken, "asa_TESTTOKEN"); err != nil {
+		e.t.Fatal(err)
+	}
+	return &mints
+}
+
+// A stored runner-spec token that lacks the current issuance tag (written by
+// an earlier version, possibly multi-use and partly used) or exceeds the
+// limits is refused at enroll, before any registration token is minted.
+func TestEnrollRefusesBroadRunnerSpecToken(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+	e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", validSettings())
+	mints := e.fakeRegistration()
+	ctx, now := context.Background(), e.now()
+	cases := map[string]store.JoinToken{
+		"two uses":   {CreatedAt: now, ExpiresAt: now.Add(30 * time.Minute), UsesLeft: 2, RunnerSpecJSON: taggedSpec},
+		"61 minutes": {CreatedAt: now, ExpiresAt: now.Add(61 * time.Minute), UsesLeft: 1, RunnerSpecJSON: taggedSpec},
+		"seven days": {CreatedAt: now, ExpiresAt: now.Add(7 * 24 * time.Hour), UsesLeft: 1, RunnerSpecJSON: taggedSpec},
+		// Originally two uses, one already used, written by an older server
+		// after this one started: the timestamps look current.
+		"untagged":     {CreatedAt: now, ExpiresAt: now.Add(30 * time.Minute), UsesLeft: 1, RunnerSpecJSON: legacySpec},
+		"other policy": {CreatedAt: now, ExpiresAt: now.Add(30 * time.Minute), UsesLeft: 1, RunnerSpecJSON: `{"repo":"acme/web","issued_under":2}`},
+		"string tag":   {CreatedAt: now, ExpiresAt: now.Add(30 * time.Minute), UsesLeft: 1, RunnerSpecJSON: `{"repo":"acme/web","issued_under":"1"}`},
+		"malformed":    {CreatedAt: now, ExpiresAt: now.Add(30 * time.Minute), UsesLeft: 1, RunnerSpecJSON: `{"repo":`},
+	}
+	i := 0
+	for name, jt := range cases {
+		i++
+		token := fmt.Sprintf("asj_TESTTOKENbroad%07d", i)
+		jt.Hash = hashToken(token)
+		if err := e.st.CreateJoinToken(ctx, jt); err != nil {
+			t.Fatal(err)
+		}
+		resp, out := e.do("POST", "/api/agent/v1/enroll", api.EnrollRequest{JoinToken: token, Host: testHost("build-1")}, withoutHeader("Origin"))
+		eb := decode[api.ErrorResponse](t, out).Error
+		if resp.StatusCode != http.StatusForbidden || eb.Code != "forbidden" ||
+			eb.Message != "this join token creates a runner but is not single-use and short-lived; create a new join token" {
+			t.Errorf("%s: %d %+v", name, resp.StatusCode, eb)
+		}
+		if tok, err := e.st.UsableJoinToken(ctx, jt.Hash, now); err != nil || tok.UsesLeft != jt.UsesLeft {
+			t.Errorf("%s: use consumed (uses left %d, want %d): %v", name, tok.UsesLeft, jt.UsesLeft, err)
+		}
+	}
+	if n := mints.Load(); n != 0 {
+		t.Fatalf("%d registration tokens minted for refused join tokens", n)
+	}
+	var machines int
+	_ = e.st.DB.QueryRow(`SELECT COUNT(*) FROM machines`).Scan(&machines)
+	if machines != 0 {
+		t.Fatalf("machine created from a refused token")
+	}
+
+	// Control: a token issued through the API carries the tag, enrolls and
+	// reaches the fake GitHub once; the tag stays out of the provision.
+	jt := e.joinToken(api.JoinTokenRequest{Runner: &api.RunnerSpec{Repo: "acme/web"}})
+	var stored string
+	_ = e.st.DB.QueryRow(`SELECT runner_spec_json FROM join_tokens WHERE hash = ?`, hashToken(jt.Token)).Scan(&stored)
+	if stored != taggedSpec {
+		t.Fatalf("stored spec: %s", stored)
+	}
+	resp, out := e.do("POST", "/api/agent/v1/enroll", api.EnrollRequest{JoinToken: jt.Token, Host: testHost("build-1")}, withoutHeader("Origin"))
+	if resp.StatusCode != http.StatusOK || mints.Load() != 1 || strings.Contains(string(out), "issued_under") {
+		t.Fatalf("tagged runner token: %d, mints %d", resp.StatusCode, mints.Load())
+	}
+	if er := decode[api.EnrollResponse](t, out); er.Provision == nil || er.Provision.Repo != "acme/web" || er.Provision.Count != 1 {
+		t.Fatalf("provision: %+v", er.Provision)
+	}
+
+	// The same broad shape without a runner spec still enrolls.
+	plain := "asj_TESTTOKENplain0000000"
+	if err := e.st.CreateJoinToken(ctx, store.JoinToken{Hash: hashToken(plain), CreatedAt: now, ExpiresAt: now.Add(7 * 24 * time.Hour), UsesLeft: 50}); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := e.enroll(plain); code != http.StatusOK {
+		t.Fatalf("plain broad token: %d", code)
+	}
+}
+
+// Every start removes runner-spec join tokens without the current issuance
+// tag, whatever their timestamps: a two-use legacy token that already
+// enrolled once (uses_left 1), and one an older server wrote after this
+// version first started. Tagged and plain tokens survive restarts.
+func TestRunnerJoinPolicyUpgrade(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, dbFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	now := time.Now()
+	put := func(token string, jt store.JoinToken) {
+		t.Helper()
+		jt.Hash = hashToken(token)
+		if err := st.CreateJoinToken(ctx, jt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	usable := func(token string) bool {
+		_, err := st.UsableJoinToken(ctx, hashToken(token), now)
+		return err == nil
+	}
+	start := func() *Server {
+		t.Helper()
+		srv, err := New(Config{DataDir: dir, Listen: "127.0.0.1:7878", PublicURL: "http://127.0.0.1:7878"}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return srv
+	}
+	const legacy, tagged, plain, late = "asj_TESTTOKENlegacy000000", "asj_TESTTOKENtagged000000", "asj_TESTTOKENplain0000000", "asj_TESTTOKENlate00000000"
+	put(legacy, store.JoinToken{CreatedAt: now, ExpiresAt: now.Add(20 * time.Minute), UsesLeft: 1, RunnerSpecJSON: legacySpec})
+	put(tagged, store.JoinToken{CreatedAt: now, ExpiresAt: now.Add(time.Hour), UsesLeft: 1, RunnerSpecJSON: taggedSpec})
+	put(plain, store.JoinToken{CreatedAt: now, ExpiresAt: now.Add(time.Hour), UsesLeft: 3})
+
+	srv := start()
+	if usable(legacy) || !usable(tagged) || !usable(plain) {
+		t.Fatalf("after first start: legacy %v tagged %v plain %v", usable(legacy), usable(tagged), usable(plain))
+	}
+
+	// An older server still running writes another untagged token: enroll
+	// refuses it without contacting GitHub, and the next start removes it.
+	put(late, store.JoinToken{CreatedAt: now.Add(time.Minute), ExpiresAt: now.Add(30 * time.Minute), UsesLeft: 1, RunnerSpecJSON: legacySpec})
+	e := &testEnv{t: t, srv: srv, st: st}
+	srv.Now = e.now
+	e.ts = httptest.NewServer(srv.Handler())
+	defer e.ts.Close()
+	e.client = &http.Client{}
+	if err := st.PutSetting(ctx, store.SettingWatchedRepos, []string{"acme/web"}); err != nil {
+		t.Fatal(err)
+	}
+	mints := e.fakeRegistration()
+	if code, _ := e.enroll(late); code != http.StatusForbidden || mints.Load() != 0 {
+		t.Fatalf("late untagged token: %d, mints %d", code, mints.Load())
+	}
+	start()
+	if usable(late) || !usable(tagged) || !usable(plain) {
+		t.Fatalf("after restart: late %v tagged %v plain %v", usable(late), usable(tagged), usable(plain))
+	}
+	if code, _ := e.enroll(tagged); code != http.StatusOK || mints.Load() != 1 {
+		t.Fatalf("tagged token after restart: %d, mints %d", code, mints.Load())
 	}
 }
 

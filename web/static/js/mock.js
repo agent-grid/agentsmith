@@ -1008,6 +1008,8 @@ function joinToken(body) {
   if (!(ttl >= 1 && ttl <= 10080)) throw new ApiError(400, 'bad_request', 'ttl_minutes must be 1 to 10080.');
   if (!(uses >= 1 && uses <= 50)) throw new ApiError(400, 'bad_request', 'uses must be 1 to 50.');
   if (b.runner) {
+    if (uses !== 1) throw new ApiError(400, 'bad_request', 'a join token that creates a runner must be single-use (uses 1): it registers a runner on your repo');
+    if (ttl > 60) throw new ApiError(400, 'bad_request', 'a join token that creates a runner must expire within 60 minutes (ttl_minutes 1–60): it registers a runner on your repo');
     if (!state.cur.watched_repos.includes(b.runner.repo)) throw new ApiError(400, 'bad_request', 'The runner repo must be on the watch list.');
     const c = b.runner.count || 1;
     if (!(c >= 1 && c <= 8)) throw new ApiError(400, 'bad_request', 'count must be 1 to 8.');

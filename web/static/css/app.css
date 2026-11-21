@@ -197,6 +197,7 @@ input[type=text], input[type=password], input[type=number], select, textarea {
 }
 input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible { outline: none; box-shadow: var(--as-focus); }
 input.mono { font-family: var(--as-font-mono); }
+input:disabled, select:disabled { color: var(--as-text-muted); background: var(--as-surface-2); cursor: not-allowed; }
 .btn {
   background: var(--as-surface-2); color: var(--as-text); border: 1px solid var(--as-border-strong);
   border-radius: var(--as-radius-sm); padding: 5px 12px; cursor: pointer; white-space: nowrap;

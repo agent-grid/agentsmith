@@ -29,6 +29,19 @@ func (s *Store) CreateJoinToken(ctx context.Context, t JoinToken) error {
 	return err
 }
 
+// DeleteRunnerJoinTokensNotIssuedUnder deletes every runner-spec join token
+// whose runner_spec_json lacks "issued_under": policy (the server writes that
+// tag; rows from earlier versions have none). It returns how many it deleted.
+func (s *Store) DeleteRunnerJoinTokensNotIssuedUnder(ctx context.Context, policy int) (int64, error) {
+	res, err := s.DB.ExecContext(ctx,
+		`DELETE FROM join_tokens WHERE runner_spec_json <> ''
+		 AND (CASE WHEN json_valid(runner_spec_json) THEN json_extract(runner_spec_json, '$.issued_under') END) IS NOT ?`, policy)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // UsableJoinToken returns the join token with this hash when it exists, has
 // not expired at now and has uses left; otherwise ErrJoinToken. It does not
 // consume a use: EnrollMachine does that atomically.

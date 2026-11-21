@@ -29,6 +29,15 @@ type fleetState struct {
 
 func (s *Server) initFleet() error {
 	s.fleet = &fleetState{logins: newLoginLimiter()}
+	// Runner-spec tokens from earlier versions may be multi-use and partly
+	// used, which uses_left cannot show: drop every one without the tag.
+	deleted, err := s.Store.DeleteRunnerJoinTokensNotIssuedUnder(context.Background(), runnerJoinPolicy)
+	if err != nil {
+		return err
+	}
+	if deleted > 0 {
+		s.Log.Warn("removed runner join tokens issued before the single-use, one-hour limit", "count", deleted)
+	}
 	m := s.mux
 
 	m.HandleFunc("GET /healthz", s.handleHealthz)

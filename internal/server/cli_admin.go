@@ -70,8 +70,8 @@ func (c *cli) passwd(args []string) error {
 func (c *cli) tokenCreate(args []string) error {
 	fs := c.flagSet("token create")
 	dataDir := fs.String("data-dir", "", "data directory")
-	ttl := fs.Duration("ttl", time.Hour, "token lifetime (max 168h)")
-	uses := fs.Int("uses", 1, "how many machines may join with it (max 50)")
+	ttl := fs.Duration("ttl", time.Hour, "token lifetime (max 168h; max 1h with --runner-repo)")
+	uses := fs.Int("uses", 1, "how many machines may join with it (max 50; must be 1 with --runner-repo)")
 	repo := fs.String("runner-repo", "", "create managed runners for this owner/repo on join (must be watched)")
 	labels := fs.String("runner-labels", "", "comma-separated custom runner labels")
 	count := fs.Int("runner-count", 1, "runners per machine (1–8)")
