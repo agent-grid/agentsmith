@@ -138,18 +138,18 @@ func TestJoinTokens(t *testing.T) {
 	if d := jt.ExpiresAt.Sub(e.now()); d < 59*time.Minute || d > 61*time.Minute {
 		t.Fatalf("default ttl: %v", d)
 	}
-	want := "curl -fsSL --noproxy '*' 'http://127.0.0.1:7878/install.sh' | AGENTSMITH_JOIN_TOKEN=" + jt.Token + " sh -s -- --join 'http://127.0.0.1:7878' --allow-http"
+	want := `as_sh=$(curl -fsS --noproxy '*' -L --max-redirs 0 'http://127.0.0.1:7878/install.sh') && printf '%s\n' "$as_sh" | AGENTSMITH_JOIN_TOKEN=` + jt.Token + ` sh -s -- --join 'http://127.0.0.1:7878' --allow-http`
 	if jt.Command != want {
 		t.Fatalf("command:\n%s\nwant\n%s", jt.Command, want)
 	}
-	// https: the bootstrap fetch refuses any non-https hop, redirects included.
+	// https: the bootstrap fetch refuses any other scheme and every redirect.
 	if got, want := joinCommand("https://ci.example.com", "asj_TESTTOKEN"),
-		"curl -fsSL --proto '=https' --proto-redir '=https' 'https://ci.example.com/install.sh' | AGENTSMITH_JOIN_TOKEN=asj_TESTTOKEN sh -s -- --join 'https://ci.example.com'"; got != want {
+		`as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 'https://ci.example.com/install.sh') && printf '%s\n' "$as_sh" | AGENTSMITH_JOIN_TOKEN=asj_TESTTOKEN sh -s -- --join 'https://ci.example.com'`; got != want {
 		t.Fatalf("https command:\n%s\nwant\n%s", got, want)
 	}
 	// http (approved overlay): no proxy, quoted IPv6, --allow-http.
 	if got, want := joinCommand("http://[2001:db8::1]:7878", "asj_TESTTOKEN"),
-		"curl -fsSL --noproxy '*' 'http://[2001:db8::1]:7878/install.sh' | AGENTSMITH_JOIN_TOKEN=asj_TESTTOKEN sh -s -- --join 'http://[2001:db8::1]:7878' --allow-http"; got != want {
+		`as_sh=$(curl -fsS --noproxy '*' -L --max-redirs 0 'http://[2001:db8::1]:7878/install.sh') && printf '%s\n' "$as_sh" | AGENTSMITH_JOIN_TOKEN=asj_TESTTOKEN sh -s -- --join 'http://[2001:db8::1]:7878' --allow-http`; got != want {
 		t.Fatalf("http command:\n%s\nwant\n%s", got, want)
 	}
 

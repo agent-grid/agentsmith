@@ -146,14 +146,14 @@ func (s *Store) JobSamples(ctx context.Context, from, to time.Time) ([]JobSample
 func (s *Store) JobFleetCounts(ctx context.Context, now time.Time) (api.Counts, api.Counts, error) {
 	cutoff := now.Add(-OnlineAfter).Unix()
 	var machines, runners api.Counts
-	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(CASE WHEN m.last_seen_at>=? THEN 1 END),
-		COUNT(CASE WHEN m.last_seen_at>=? AND EXISTS(SELECT 1 FROM runners r WHERE r.machine_id=m.id AND r.listener=1 AND r.busy=1) THEN 1 END)
+	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(CASE WHEN `+CurrentSQL+` THEN 1 END),
+		COUNT(CASE WHEN `+CurrentSQL+` AND EXISTS(SELECT 1 FROM runners r WHERE r.machine_id=m.id AND r.listener=1 AND r.busy=1) THEN 1 END)
 		FROM machines m WHERE revoked_at IS NULL`, cutoff, cutoff).Scan(&machines.Total, &machines.Online, &machines.Busy)
 	if err != nil {
 		return machines, runners, err
 	}
-	err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(CASE WHEN m.last_seen_at>=? AND r.listener=1 THEN 1 END),
-		COUNT(CASE WHEN m.last_seen_at>=? AND r.listener=1 AND r.busy=1 THEN 1 END)
+	err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(CASE WHEN `+CurrentSQL+` AND r.listener=1 THEN 1 END),
+		COUNT(CASE WHEN `+CurrentSQL+` AND r.listener=1 AND r.busy=1 THEN 1 END)
 		FROM runners r JOIN machines m ON m.id=r.machine_id WHERE m.revoked_at IS NULL`, cutoff, cutoff).
 		Scan(&runners.Total, &runners.Online, &runners.Busy)
 	machines.Offline = machines.Total - machines.Online

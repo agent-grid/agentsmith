@@ -1,8 +1,10 @@
 package store
 
-// The schema is shared by every server package. It is frozen for v0: if you
-// need a column or index, ask the lead rather than adding a migration, so two
-// branches never race on this file.
+// The schema is shared by every server package. Migrations are append-only:
+// each feature adds exactly one migration at the end of the list and never
+// edits an earlier one or another feature's columns. #77 (version drift) is
+// v2; drain (#78) takes v3. A number is a place in the list, so if two
+// features land the other way round, the second renumbers before it merges.
 //
 // Conventions: every timestamp is INTEGER unix seconds (UTC); NULL means
 // "unknown / not yet", never 0. Booleans are INTEGER 0/1. JSON columns end in
@@ -171,5 +173,14 @@ CREATE TABLE state (
   value_json TEXT NOT NULL,
   updated_at INTEGER NOT NULL
 );
+`,
+
+	// v2: version handshake (#77, SPEC.md §9.1). Existing rows read as
+	// protocol 1 (legacy) with no refusal.
+	`
+ALTER TABLE machines ADD COLUMN protocol_version INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE machines ADD COLUMN rejected_reason  TEXT NOT NULL DEFAULT '';  -- agent_too_old | agent_too_new | ''
+ALTER TABLE machines ADD COLUMN rejected_since   INTEGER;                   -- first refusal of the current run; NULL when not refused
+ALTER TABLE machines ADD COLUMN rejected_last_at INTEGER;                   -- latest refusal; NULL when not refused
 `,
 }
