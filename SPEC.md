@@ -112,7 +112,7 @@ Server keeps raw samples 7 days and buckets at query time. A janitor runs hourly
 
 ### 3.4 Draining a machine
 
-Status: design for issue #78, not built yet.
+Status: built (issue #78). The design went through review in #101; "As built" at the end of this section lists what the build settled. The live canary tests below have not been run yet.
 
 Drain takes one machine out of service for a reboot, an OS upgrade or removal. The machine stops taking new jobs, running jobs finish, and the dashboard then says whether it is safe to reboot. Agent Smith's own upgrade needs no drain and must stay that way: restarting the agent never touches a runner (§3.2, §8), and nothing here changes that.
 
@@ -509,6 +509,15 @@ serving ──drain──▶ pending ──agent reports this rev──▶ drain
    - **Default:** as in §10.
    - **If overridden:** only the two numbers change. Both migrations are additive and independent.
 
+**As built (#78).** What the build settled that the design left open:
+
+- **Reports.** A local undrain reports `serving` with `override`. The server marks a stored state `stale` when the machine is offline or its latest accepted heartbeat stored no report (a failed scan, an older snapshot). An agent that says `drained` before the ready streak holds shows `idle` with reason `quiet`. An `idle` or `drained` report while GitHub shows a job in progress shows `draining` with reason `github_job`.
+- **Reboots.** The return is weighed on the heartbeat that ends the 30 s silence. With `until: reboot`, a new boot without that silence sets reason `rebooted` and becomes the baseline, so a later network blip with the same boot never returns the machine; only a boot after a real silence does.
+- **The agent.** One `ps` per tick feeds discovery and drain. A managed listener is checked against its pid record every tick while draining; one the record does not vouch for is `listening`, never signalled. Removing runners, a root agent's runners and roots that fail the ownership check report `job`, `listening`, `wrapper` or `stopped` like observed ones. A failed reservation write sends nothing; a signal whose syscall fails leaves the reservation unsent, so it reads `uncertain` and is never retried.
+- **`agent.json` `drain`:** `desired`, `rev`, `override`, `machine_id` and `stops` (each with `rev`, `runner`, `pid`, `start`, `at`, `log_size`, `sent`, `interrupted`). A new instruction drops the stops of other revs; the server keeps them with the drain's history row. `agent undrain` on an unreadable value writes an override, so the keeper runs again.
+- **The CLI.** `server drain` and `server undrain` exit 1 for every data directory and machine problem, as the table in §8 says. `server watch` checks the data directory's owner the same way.
+- **Demo.** `server --demo` shows one draining machine (`mini-2`).
+
 [r-run]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutroot/run.sh#L13-L30
 [r-runtrap]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutroot/run.sh#L89-L93
 [r-helper]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutroot/run-helper.sh.template#L36-L81
@@ -553,7 +562,7 @@ The dashboard is for a private network (Tailscale, WireGuard or a trusted LAN). 
 - **Agent credential = heartbeat only.** It authenticates heartbeats for its own machine (the machine id comes from the credential, never from the body). It cannot read dashboard data and cannot mint GitHub tokens. Revoking a machine in the UI deletes the credential; the agent then gets 401 and stops sending.
 - **The only instruction to an agent.** A heartbeat reply holds the time, `server` (information, never an instruction; #77, §9.1) and `drain` (the one instruction: `serve` or `drain`, §3.4). Both are optional on the wire: a server that predates either leaves it out. Nothing in any reply makes an agent download, replace or run anything. `drain` names no runner, path or command. The agent can act on it only by not starting its managed runners and by sending one SIGINT to one that is idle, never SIGKILL. That stop is best effort (§3.4). The credential gains no new call, and §3.4 lists what its heartbeats can now affect.
 - **Runner provisioning.** A registration token is minted only (a) at enroll time, when the admin created the join token with a runner spec, for exactly that repo, and (b) by the operator on their own (`--token -`). The repo must be on the watch list. The token is handed to `config.sh` through the environment and is never logged, stored or shown.
-- **What a heartbeat response may carry (§9.1).** The informational `server` object (the server's version and protocol window) and, once drain (#78) is built, the drain instruction, which is the only instruction a server gives an agent. `server` is never an instruction, and nothing in any reply makes an agent download, replace or run anything. The agent credential also has one read-only call, `GET /api/agent/v1/credential`, which checks only itself, returns its own machine id and the public `ServerInfo`, and writes nothing.
+- **What a heartbeat response may carry (§9.1).** The informational `server` object (the server's version and protocol window) and the drain instruction (§3.4), which is the only instruction a server gives an agent. `server` is never an instruction, and nothing in any reply makes an agent download, replace or run anything. The agent credential also has one read-only call, `GET /api/agent/v1/credential`, which checks only itself, returns its own machine id and the public `ServerInfo`, and writes nothing.
 - **GitHub token.** Lives only in the server's SQLite `secrets` table (`0600` file in a `0700` dir). No API returns it; Settings shows only "configured". A fine-grained PAT has one repository selection and one permission set, so least privilege needs two tokens: the poll token (`Actions: read` on the watched repos, plus `Administration: read` if you want runner labels) and an optional provision token (`Administration: write` on only the repos where the server may register runners). Registration tokens are minted with the provision token, falling back to the poll token.
 - **Connect GitHub (device flow).** See §4.1. The app connection is read-only; the provision PAT stays the only way to register runners, and the pasted poll PAT stays as a fallback.
 - **Process isolation.** Run the server under an OS account that no CI job runs as; otherwise a job can read the database. The agent and its managed runners share an account, so treat them as one trust domain: a job there can read and rewrite `agent.json`, replace runner files and interfere with sibling runners on that account. What it gains from Agent Smith is bounded to forged heartbeats for that one machine. Keep that account without sudo, and keep the server's credentials, binary and service files unwritable by any account that runs jobs.
@@ -686,7 +695,7 @@ Enroll answers 502 `bad_gateway` with a fixed message when a runner spec is atta
 
 `Heartbeat.runners` is a full snapshot when `runners_ok` is true; the server replaces that machine's runner set. When false (discovery failed) the server keeps what it had.
 
-**Drain (§3.4, not built yet).** Types to add to `internal/api`:
+**Drain (§3.4).** Types in `internal/api`:
 
 ```go
 // HeartbeatResponse.Drain: the only instruction a server gives an agent.
@@ -751,7 +760,7 @@ Every `/api/ui/github/` call needs a session (401) and, for writes, the browser-
 
 `Machine.agent` (`AgentInfo`) holds the agent's `version`, `protocol_version`, `drift` and `rejected`; `Overview.agents` (`AgentCounts`) counts `behind`, `ahead` and `rejected` machines (§9.1, Dashboard).
 
-**Drain in the UI API (§3.4, not built yet).** Both writes need a session (401) and the browser-write rules (403), like every other admin write.
+**Drain in the UI API (§3.4).** Both writes need a session (401) and the browser-write rules (403), like every other admin write.
 
 ```go
 type DrainRequest struct {
@@ -767,6 +776,7 @@ type MachineDrain struct {
 	State            string        `json:"state"`                 // "pending" | "draining" | "idle" | "drained" | "overridden"
 	Reason           string        `json:"reason,omitempty"`      // see the list below
 	Until            string        `json:"until"`                 // "reboot" | "undrain"
+	Rev              int64         `json:"rev"`                   // the drain's rev; server drain --wait gives up when it changes
 	RequestedAt      time.Time     `json:"requested_at"`
 	RequestedBy      string        `json:"requested_by"`          // "dashboard" | "cli"
 	ReportedAt       *time.Time    `json:"reported_at,omitempty"` // the report this state rests on
@@ -808,7 +818,9 @@ type DrainSummary struct {
 - **`interrupted`** is true when the agent reported it, or when `jobs` holds a job that was in progress within 30 s of `signalled_at`.
 - **Stops outlive runners:** a stop is kept with the drain's history row, so `runners` still lists it after the runner is gone.
 - `Machine` gains `drain *MachineDrain` and `returning` (an undrain the agent has not reported yet). `Overview` gains `draining []DrainSummary`. `CapacityPool` gains `machines_draining`.
-- `Counts` gains `draining`: machines with a drain, or runners on such machines. They are left out of `online`, `busy` and `offline`, so `total = online + offline + draining`.
+- `Counts` gains `draining`: machines with a drain, or runners on such machines. In `Overview.machines` and `Overview.runners` they are left out of `online`, `busy` and `offline`, so `total = online + offline + draining`. `Machine.runners` keeps the machine's live counts with `draining` 0; the drain chip carries the state.
+- `DrainRunner.state` is empty while the drain is `pending`: the agent's runner states belong to another rev.
+- Revoke takes a `MachineRevoke` body; a request without one is 400.
 - `Machine.status` keeps its three values; drain is a second fact beside it.
 
 `Machine` sparklines: `spark_t` lists the start of each clock hour in the last 24 h that has samples, oldest first; `cpu_spark`, `mem_spark` and `disk_spark` hold that hour's average CPU %, memory % (of `host.mem_total`) and disk % (used ÷ total per sample), index for index. Hours without samples are left out of all four arrays, so the series have no nulls; the UI places points by `spark_t` and leaves gaps. They are built in one pass over the machine's samples. `mem_spark` is `[]` when `host.mem_total` is unknown, and `disk_spark` is `[]` when any sample in the window lacks a disk total.
@@ -836,7 +848,9 @@ type DrainSummary struct {
   - **Clipping:** a sample stands for the span from the previous sample to itself (capped at 30 s; 10 s for the first). The part of that span inside one of the machine's drain intervals is dropped, by time, before weighting. Samples carry their own time, so late ones clip the same way.
   - **Applies to:** utilization (fleet, pool and machine), `runners_online_avg`, available runner-minutes, the peak hour and the Overview runner series.
   - **Coverage:** the denominator is, per machine, the window minus the union of that machine's drain intervals, whether or not it sent samples then. The numerator is clipped the same way. Two machines over 60 s, one of them drained for 30 s, give 90 machine-seconds.
-  - **Nothing eligible:** when no eligible time is left, the value is null and the UI shows "No data", never 0.
+  - **Nothing eligible:** when no eligible time is left, utilization and the peak hour are null and the UI shows "No data", never 0. `coverage_pct` and `runners_online_avg` are plain numbers in the contract, so they read 0 then.
+  - **`runners_online_avg`:** per machine, its online runner-seconds ÷ its eligible time (the window minus its drain intervals), summed over the pool's machines. A drain counts as neither lost nor available capacity; offline time still counts as no runner online. Available runner-minutes stay that average × 1,440.
+  - **Overlapping intervals** of one machine are merged before clipping, so no time is dropped twice.
   - **Kept whole:** job minutes, and the CPU, memory and disk charts and series.
 - **Runner online:** its listener process exists at the last heartbeat of an online machine.
 - **Utilization % (window):** busy runner-seconds ÷ online runner-seconds, both from the same samples (`runners_busy`, `runners_online`, each sample worth the gap to the previous one, capped at 30 s; samples with null counts are skipped). Fleet-wide and per machine. `coverage_pct` = observed machine-seconds ÷ (window × machines), so one chatty host cannot hide gaps on another. Samples are kept 7 days: sample-based numbers (utilization, runner-minutes available, peak hour) use at most the last 7 days, and the response echoes the effective window.
@@ -860,7 +874,7 @@ type DrainSummary struct {
 Dark, dense, numbers in a monospace face with tabular figures. The sidebar has a light / dark / system theme switch (system, the default, follows the OS; the choice is remembered in the browser). Icons are a vendored subset of Lucide (ISC), drawn inline with `currentColor`; machines show a neutral platform glyph (not a vendor logo) beside their OS. Neutral greys, one accent variable, status colours as variables (pass, fail, running, queued, warn, offline); every status also has a shape or a word, never colour alone. Left nav: Overview · Machines · Jobs · Repos · Benchmarks · Capacity · Settings.
 
 1. **Overview:** cards (machines online/busy, runners busy/online, jobs in window with success %, utilization %, queue p50/p95, job minutes that ran outside the fleet on hosted/other runners); busy vs online runners over time; running now; last 20 jobs; GitHub poll status. With a drain anywhere (§3.4): the machines card adds "1 draining", and a Draining row lists each such machine with its one-line state, marked "last known" when stale.
-2. **Machines:** table (name, OS/arch, status with "last seen" for offline machines, busy of online runners, CPU, RAM and disk each as a 24 h sparkline on a shared 0–100% scale plus the current %, 24 h utilization). Hovering or focusing a sparkline shows the hour and its value; an hour-less series draws only the baseline. Offline rows show last-known values muted and no current runner counts. **Machine detail:** H1 with status; tiles for CPU, memory, disk and busy runners ("Now", or one timestamped "Last reported" snapshot when offline); CPU, memory, load and average-busy-runner charts with their latest value (1 h / 24 h / 7 d; one empty row when the window has no samples); runners (name, status, managed or read-only, labels; scope, GitHub status, version and directory id behind an info button); recent jobs. A Manage menu holds Rename, Host details and Disconnect (revoke, confirmed in a dialog with Cancel). **Drain (§3.4, not built yet):**
+2. **Machines:** table (name, OS/arch, status with "last seen" for offline machines, busy of online runners, CPU, RAM and disk each as a 24 h sparkline on a shared 0–100% scale plus the current %, 24 h utilization). Hovering or focusing a sparkline shows the hour and its value; an hour-less series draws only the baseline. Offline rows show last-known values muted and no current runner counts. **Machine detail:** H1 with status; tiles for CPU, memory, disk and busy runners ("Now", or one timestamped "Last reported" snapshot when offline); CPU, memory, load and average-busy-runner charts with their latest value (1 h / 24 h / 7 d; one empty row when the window has no samples); runners (name, status, managed or read-only, labels; scope, GitHub status, version and directory id behind an info button); recent jobs. A Manage menu holds Rename, Host details and Disconnect (revoke, confirmed in a dialog with Cancel). **Drain (§3.4):**
    - **Table:** the status cell adds a drain chip with the one-line state from §3.4, a shape and a word, never colour alone.
    - **Manage menu:** Drain, or Undrain while a drain exists.
    - **Drain dialog:** two choices, "Until the next reboot" and "Until I undrain", neither preselected. Above the button, one line: "Waits for running jobs to finish; never stops a running job". Drain stays disabled until a choice is picked. Cancel.
@@ -962,7 +976,7 @@ When the machine is not enrolled, the server checks are left out. Paths and name
 | `github.watch` | At least one watched repo |
 | `server.dist` | The installer, `checksums.txt` and the four binaries are in `dist/` |
 
-**Drain and undrain (§3.4, not built yet).**
+**Drain and undrain (§3.4).**
 
 - **`server drain` and `server undrain`** run on the dashboard machine and write the server's database, like `server watch`. The running server picks the change up at the machine's next heartbeat. The CLI rules of §3.4 apply: the data directory's owner, an existing database, how the machine is chosen, and names stripped of control characters.
 - **Output:** `server drain` records the request and prints the state on one line, for example `draining: 2 jobs running`.
@@ -1237,7 +1251,7 @@ Replace, restart and recovery are one serialized operation. An exclusive lock on
   - restart only: the installed file is checked, including after a package manager replaced it, and on a co-located host whose operator rolled the shared server binary back on disk while the running agent still honoured the drain;
   - `--rollback`: `.prev` is checked;
   - a failed upgrade is not restored automatically when `.prev` fails the guard. The new binary stays in place: it either runs and honours the drain, or does not run at all, so no runner starts. The exit is 4 with "this machine is draining". The operator undrains, upgrades again, or forces the rollback.
-- Until drain ships, no build lists `drain`, so on a draining machine every start under the upgrader needs `--force`. The guard reads the stored field only; it needs nothing from #78's code.
+- Drain has shipped (#78): this build lists `drain` in `version --features`. A binary built before it does not, so the guard still holds for a rollback to one. The guard reads the stored field only.
 
 #### `install.sh` and `join` on an enrolled machine
 
@@ -1499,12 +1513,13 @@ scripts/install.sh · Makefile · .goreleaser.yaml · packaging/
 .github/workflows/ci.yml   gofmt, vet, test -race, 4-target build, gitleaks
 ```
 
-**Drain (§3.4, not built yet)** adds one additive migration:
+**Drain (§3.4)** adds one additive migration, v3:
 
 - **`machines`:**
   - the intent: `drain_desired` (default `serve`), `drain_until`, `drain_rev` (default 0), `drain_requested_at`, `drain_requested_by`, `drain_until_changed_at`;
-  - the reboot guard: `drain_boot`, `drain_silence_at`;
-  - the agent's last report, NULL until one arrives: `drain_reported_rev`, `drain_reported_state`, `drain_reported_at`, `drain_reported_flags`, `drained_at`;
+  - the reboot guard: `drain_boot` (the baseline), `drain_silence_at` (when the last 30 s silence ended), `drain_reported_boot` (the latest reported boot, which becomes the baseline when `until` changes to `reboot`);
+  - `drain_capable`: the last heartbeat carried a drain report. It tells "Agent too old to drain" from "Waiting for agent acknowledgement" while no report for the rev is stored;
+  - the agent's last report, NULL until one arrives: `drain_reported_rev`, `drain_reported_state`, `drain_reported_at`, `drain_reported_flags` (bits: 1 override, 2 limited view, 4 rebooted), `drained_at`;
   - the ready streak (§3.4): `drain_ready_rev`, `drain_ready_scans` (default 0), `drain_ready_sent_at` (the agent's `sent_at` of the last scan counted) and `drain_ready_at` (when the server received it). The heartbeat transaction writes them, so the streak and its end are durable.
 - **`runners`:** `drain`, `signalled_at`, `interrupted`.
 - **`drains`** (id, machine_id, rev, requested_at, until, drained_at, ended_at, end_reason): at most one open row per machine, by a partial unique index, plus an index on machine and time.

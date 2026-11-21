@@ -457,6 +457,20 @@ What the code does, per [SPEC.md §9.1](../SPEC.md#91-version-drift-and-agent-up
 | Agent credential | heartbeats for its own machine, and one read-only check of itself (`GET /api/agent/v1/credential`) that writes nothing |
 | Order | server first, then agents |
 
+**Draining a machine**
+
+What the code does, per [SPEC.md §3.4](../SPEC.md#34-draining-a-machine) ([#78](https://github.com/agent-grid/agentsmith/issues/78)). The live canary tests of §3.4 have not been run yet.
+
+| Topic | Behaviour |
+|---|---|
+| Start | Manage → Drain on the machine page, or `agentsmith server drain <machine> --until reboot\|undrain [--wait]` on the dashboard host |
+| What it promises | waits for running jobs to finish; never stops a running job; best effort for a job that arrives in the instant an idle runner is stopped |
+| Managed runners | the keeper starts nothing; an idle runner gets one SIGINT after two idle ticks and a fresh check under its lock; never SIGKILL |
+| Runners not ours | observed runners, and listeners the pid record does not vouch for, are never signalled; they are listed under "stop these yourself" |
+| Safe to reboot | only `drained`: two ordered clean scans for the current drain, the last at most 30 s old, and no job in progress on GitHub |
+| End | Undrain on the dashboard, `agentsmith server undrain`, the next reboot with `--until reboot`, or `agentsmith agent undrain` on the machine |
+| Capacity | time inside a drain is left out of utilization, available minutes and coverage; job minutes still count |
+
 ---
 
 ## 5. Security model in one picture
