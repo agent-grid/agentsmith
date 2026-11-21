@@ -961,3 +961,54 @@ func TestHostCheckCanonicalPorts(t *testing.T) {
 		}
 	}
 }
+
+// IP literals compare canonically (net/netip), never as text and never via
+// DNS: an expanded IPv6 public_url or listen address matches the compressed
+// Host a browser sends. An IPv4-mapped IPv6 Host is the IPv4 address it maps
+// (so [::ffff:127.0.0.1] matches 127.0.0.1); a zone never matches.
+func TestHostCheckCanonicalIPs(t *testing.T) {
+	if got, err := normalizePublicURL("http://[0:0:0:0:0:0:0:1]:08961"); err != nil || got != "http://[::1]:8961" {
+		t.Fatalf("normalizePublicURL: %q %v", got, err)
+	}
+	if got, err := normalizePublicURL("https://[2001:DB8:0:0:0:0:0:10]"); err != nil || got != "https://[2001:db8::10]" {
+		t.Fatalf("normalizePublicURL: %q %v", got, err)
+	}
+	if got, err := normalizePublicURL("http://ci.example.com:8961"); err != nil || got != "http://ci.example.com:8961" {
+		t.Fatalf("hostname changed: %q %v", got, err)
+	}
+	e := newTestEnv(t)
+	_, port, _ := splitHostPort(e.ts.Listener.Addr().String())
+	cases := []struct {
+		publicURL, listen string
+		host              string
+		ok                bool
+	}{
+		// Expanded IPv6 public_url (as written by hand) vs the compressed Host.
+		{"http://[2001:db8:0:0:0:0:0:10]:" + port, "127.0.0.1:" + port, "[2001:db8::10]:" + port, true},
+		{"http://[2001:db8:0:0:0:0:0:10]:" + port, "127.0.0.1:" + port, "[2001:DB8:0:0:0:0:0:10]:" + port, true},
+		{"http://[2001:db8:0:0:0:0:0:10]:" + port, "127.0.0.1:" + port, "[2001:db8::11]:" + port, false},
+		// Expanded loopback listen address.
+		{"http://ci.example.com:" + port, "[0:0:0:0:0:0:0:1]:" + port, "[::1]:" + port, true},
+		// IPv4-mapped IPv6 is the IPv4 address.
+		{"http://ci.example.com:" + port, "127.0.0.1:" + port, "[::ffff:127.0.0.1]:" + port, true},
+		{"http://ci.example.com:" + port, "[::ffff:192.0.2.10]:" + port, "192.0.2.10:" + port, true},
+		// Zones never match; hostnames stay exact.
+		{"http://ci.example.com:" + port, "127.0.0.1:" + port, "[fe80::1%25eth0]:" + port, false},
+		{"http://ci.example.com:" + port, "127.0.0.1:" + port, "CI.example.com:" + port, true},
+		{"http://ci.example.com:" + port, "127.0.0.1:" + port, "ci.example.com.:" + port, false},
+		{"http://ci.example.com:" + port, "127.0.0.1:" + port, "evil.example.com:" + port, false},
+	}
+	for _, tc := range cases {
+		e.srv.Cfg.PublicURL, e.srv.Cfg.Listen = tc.publicURL, tc.listen
+		req, _ := http.NewRequest("GET", e.ts.URL+"/healthz", nil)
+		req.Host = tc.host
+		resp, err := e.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if (resp.StatusCode == http.StatusOK) != tc.ok {
+			t.Errorf("public %s listen %s Host %q: %d", tc.publicURL, tc.listen, tc.host, resp.StatusCode)
+		}
+	}
+}

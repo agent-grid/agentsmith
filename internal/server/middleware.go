@@ -6,6 +6,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -194,12 +195,35 @@ func (s *Server) hostAllowed(r *http.Request) bool {
 	} else if port = numericPort(portText); port == 0 {
 		return false
 	}
+	if name = canonicalHostName(name); name == "" {
+		return false
+	}
 	for _, a := range s.allowedHosts() {
 		if a.name == name && (a.port == port || (port == 0 && (a.port == 80 || a.port == 443))) {
 			return true
 		}
 	}
 	return false
+}
+
+// canonicalHostName is how Host check names compare. An IP literal becomes
+// its canonical text (net/netip): an expanded IPv6 address matches the
+// compressed form browsers send, and an IPv4-mapped IPv6 address
+// (::ffff:127.0.0.1) is the IPv4 address it maps. A zone (fe80::1%eth0) is
+// refused: "" never matches. Anything else is a host name, compared exactly
+// in lower case and never looked up in DNS.
+func canonicalHostName(name string) string {
+	name = strings.ToLower(strings.Trim(name, "[]"))
+	if addr, err := netip.ParseAddr(name); err == nil {
+		if addr.Zone() != "" {
+			return ""
+		}
+		return addr.Unmap().String()
+	}
+	if strings.Contains(name, "%") {
+		return ""
+	}
+	return name
 }
 
 // numericPort parses a port as a number, so ":08960" and ":8960" are the same
@@ -234,13 +258,17 @@ func (s *Server) allowedHosts() []hostPort {
 			}
 		}
 		if port != 0 {
-			out = append(out, hostPort{strings.ToLower(u.Hostname()), port})
+			if name := canonicalHostName(u.Hostname()); name != "" {
+				out = append(out, hostPort{name, port})
+			}
 		}
 	}
 	if h, ps, err := net.SplitHostPort(s.Cfg.Listen); err == nil {
 		if p := numericPort(ps); p != 0 {
 			if ip := net.ParseIP(h); h != "" && (ip == nil || !ip.IsUnspecified()) {
-				out = append(out, hostPort{strings.ToLower(h), p})
+				if name := canonicalHostName(h); name != "" {
+					out = append(out, hostPort{name, p})
+				}
 			}
 			for _, lb := range []string{"localhost", "127.0.0.1", "::1"} {
 				out = append(out, hostPort{lb, p})

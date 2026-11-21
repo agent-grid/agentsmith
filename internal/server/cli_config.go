@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -113,6 +114,10 @@ func normalizePublicURL(raw string) (string, error) {
 		if ip := net.ParseIP(host); ip == nil || ip.To4() != nil {
 			return "", fmt.Errorf("public URL %q has an invalid IPv6 address", raw)
 		}
+		// Store the canonical form ([0:0:0:0:0:0:0:1] → [::1]): browsers send
+		// it that way in Host and Origin, and both are compared with public_url.
+		canon := netip.MustParseAddr(host).String()
+		u = strings.Replace(u, "["+host+"]", "["+canon+"]", 1)
 	case dottedQuadRE.MatchString(host):
 		if ip := net.ParseIP(host); ip == nil || ip.To4() == nil {
 			return "", fmt.Errorf("public URL %q has an invalid IPv4 address", raw)
