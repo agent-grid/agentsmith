@@ -354,7 +354,14 @@ for sh in $shells; do
 	dir=$(fresh_dir)
 	dl=$work/dl.$n
 	inst PATH="$work/fakecurl:$fakebin:$PATH" FAKE_DL_LOG="$dl" AGENTSMITH_BASE_URL="https://downloads.example.com/agentsmith" AGENTSMITH_INSTALL_DIR="$dir"
-	check "curl: an https base URL never redirects to http" eval '[ "$rc" != 0 ] && has "$dl" "--proto =https --proto-redir =https" && nothing_installed "$dir"'
+	check "curl: an https base URL never redirects to http" eval '[ "$rc" != 0 ] && has "$dl" "--proto =https --proto-redir =https" &&
+		! has "$dl" "--noproxy" && nothing_installed "$dir"'
+
+	dir=$(fresh_dir)
+	dl=$work/dl.$n
+	inst PATH="$work/fakecurl:$fakebin:$PATH" FAKE_DL_LOG="$dl" AGENTSMITH_BASE_URL="http://dashboard.example.com:7878/dl" AGENTSMITH_INSTALL_DIR="$dir"
+	check "curl: a plain http base URL bypasses any proxy" eval '[ "$rc" != 0 ] && has "$dl" "--noproxy * " &&
+		! has "$dl" "--proto" && nothing_installed "$dir"'
 
 	dir=$(fresh_dir)
 	dl=$work/dl.$n
@@ -365,8 +372,8 @@ for sh in $shells; do
 	dir=$(fresh_dir)
 	dl=$work/dl.$n
 	inst PATH="$work/nocurl" FAKE_DL_LOG="$dl" AGENTSMITH_BASE_URL="http://dashboard.example.com:7878/dl" AGENTSMITH_INSTALL_DIR="$dir"
-	check "wget only: a plain http base URL downloads with wget" eval '[ "$rc" != 0 ] &&
-		has "$dl" "http://dashboard.example.com:7878/dl/$asset" && nothing_installed "$dir"'
+	check "wget only: a plain http base URL downloads with wget, bypassing any proxy" eval '[ "$rc" != 0 ] &&
+		has "$dl" "--no-proxy" && has "$dl" "http://dashboard.example.com:7878/dl/$asset" && nothing_installed "$dir"'
 
 	dir=$(fresh_dir)
 	inst PATH="$work/uname-os:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/good" AGENTSMITH_INSTALL_DIR="$dir"

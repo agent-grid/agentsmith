@@ -132,10 +132,10 @@ Then add repos to watch, in Settings or with `agentsmith server watch add acme/w
 # https:// dashboard
 curl --proto '=https' --proto-redir '=https' -fsSL <server-url>/install.sh | AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join <server-url>
 # plain http:// dashboard on an encrypted overlay
-curl -fsSL <server-url>/install.sh | AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join <server-url> --allow-http
+curl --noproxy '*' -fsSL <server-url>/install.sh | AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join <server-url> --allow-http
 ```
 
-For an `https://` dashboard, `--proto '=https' --proto-redir '=https'` stops curl from following a redirect to plain HTTP before the installer even starts; the installer applies the same rule to its own downloads, and needs curl for them. For a plain `http://` dashboard the command adds `--allow-http`, and the installer can use curl or wget. The new machine needs no GitHub access: the script downloads `agentsmith` from the dashboard, checks its SHA-256, enrolls the machine and installs the agent service. The machine shows up within 15 seconds.
+For an `https://` dashboard, `--proto '=https' --proto-redir '=https'` stops curl from following a redirect to plain HTTP before the installer even starts; the installer applies the same rule to its own downloads, and needs curl for them. For a plain `http://` dashboard the command adds `--allow-http`, and `--noproxy '*'` keeps the download on the overlay instead of any configured proxy; the installer does the same for its own downloads (curl `--noproxy '*'`, or wget `--no-proxy`). The new machine needs no GitHub access: the script downloads `agentsmith` from the dashboard, checks its SHA-256, enrolls the machine and installs the agent service. The machine shows up within 15 seconds.
 
 The agent runs as a system service when the binary is in a root-owned directory (`/usr/local/bin`, installed with sudo) and sudo runs the service install without a password. If sudo declines, the installer says so and installs a user service. Otherwise it runs as a user service: on Linux, run `sudo loginctl enable-linger <user>` once so it survives logout; on macOS it runs while that user is logged in.
 

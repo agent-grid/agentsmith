@@ -7,7 +7,7 @@
 #
 #   curl --proto '=https' --proto-redir '=https' -fsSL <server-url>/install.sh |
 #     AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join <server-url>
-#   curl -fsSL <server-url>/install.sh |             # plain http dashboard
+#   curl --noproxy '*' -fsSL <server-url>/install.sh |   # plain http dashboard
 #     AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join <server-url> --allow-http
 #   curl --proto '=https' --proto-redir '=https' -fsSL \
 #     https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh
@@ -149,14 +149,17 @@ check_downloader() {
 	have wget || die "need curl or wget"
 }
 
+# A plain http base URL is a dashboard on a private overlay network: fetch it
+# directly, never through a configured proxy, since the binary and its
+# checksum come over the same path.
 download() { # url file
 	if have curl; then
 		case "$1" in
 		https://*) curl -fsSL --retry 2 --proto '=https' --proto-redir '=https' -o "$2" "$1" ;;
-		*) curl -fsSL --retry 2 -o "$2" "$1" ;;
+		*) curl -fsSL --retry 2 --noproxy '*' -o "$2" "$1" ;;
 		esac
 	else
-		wget -q -O "$2" "$1"
+		wget -q --no-proxy -O "$2" "$1"
 	fi
 }
 
