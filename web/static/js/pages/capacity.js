@@ -4,6 +4,7 @@ import { h, fmtPct, fmtDur, fmtNum, isNum, na, pbar, osLabel } from '../dom.js';
 import { api } from '../api.js';
 import { hintPill } from '../status.js';
 import * as ui from '../ui.js';
+import { withIcon } from '../icons/lucide.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Capacity';
@@ -66,7 +67,7 @@ export function view(ctx, c) {
     main.appendChild(ui.panel('No capacity data', ui.stateBox({
       title: 'No machines to estimate',
       body: 'Capacity needs at least one machine reporting and some jobs. Add a machine in Settings.',
-      actions: [h('a', { href: '#/settings?add=1', class: 'btn primary' }, 'Add machine')],
+      actions: [h('a', { href: '#/settings?add=1', class: 'btn primary' }, withIcon('plus', 'Add machine'))],
     })));
     return;
   }

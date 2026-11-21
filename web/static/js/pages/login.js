@@ -2,6 +2,7 @@
 import { h } from '../dom.js';
 import { api } from '../api.js';
 import { wordmark } from '../theme.js';
+import { withIcon } from '../icons/lucide.js';
 
 export const refreshMs = 0;
 export const title = () => 'Sign in';
@@ -20,7 +21,7 @@ export function view(ctx) {
   const main = ctx.main;
   const pw = h('input', { type: 'password', id: 'pw', autocomplete: 'current-password', required: true, autofocus: true });
   const msg = h('div', { class: 'msg', role: 'alert' });
-  const btn = h('button', { class: 'btn primary', type: 'submit', style: 'width:100%;margin-top:4px' }, 'Sign in');
+  const btn = h('button', { class: 'btn primary', type: 'submit', style: 'width:100%;margin-top:4px' }, withIcon('log-in', 'Sign in'));
   const form = h('form', { class: 'login' },
     h('div', { class: 'brand' }, wordmark()),
     h('div', { class: 'field' }, h('label', { for: 'pw' }, 'Admin password'), pw,

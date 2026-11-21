@@ -4,6 +4,8 @@ import { api } from '../api.js';
 import { lineChart, chartSlot } from '../charts.js';
 import { machinePill, runnerPill, pill } from '../status.js';
 import * as ui from '../ui.js';
+import { withIcon, setLabel } from '../icons/lucide.js';
+import { osIcon } from '../icons/platform.js';
 
 export const refreshMs = 30000;
 export const title = ctx => (ctx.data ? ctx.data.display_name : 'Machine');
@@ -33,8 +35,11 @@ export function view(ctx, m) {
   const main = ctx.main;
   const win = m.window || ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS);
   document.title = `${m.display_name} · Agent Smith`;
+  const host = m.host || {};
   main.appendChild(ui.pageHead(ctx,
-    h('div', { class: 'row' }, ui.crumbs([['Machines', '#/machines'], [m.display_name]]), machinePill(m.status)),
+    h('div', { class: 'row' }, ui.crumbs([['Machines', '#/machines'], [m.display_name]]),
+      host.os ? h('span', { class: 'small muted mono machine-os' }, osIcon(host.os, { labelled: false }), `${osLabel(host.os)} ${host.arch || ''}`) : null,
+      machinePill(m.status)),
     ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS)));
 
   if (m.status === 'offline') {
@@ -46,11 +51,10 @@ export function view(ctx, m) {
   }
 
   // Facts + actions
-  const host = m.host || {};
   const latest = m.latest;
   const facts = [
     ['Hostname', host.hostname],
-    ['OS / arch', `${osLabel(host.os)} ${host.arch || ''}`],
+    ['OS / arch', h('span', { class: 'machine-os' }, osIcon(host.os, { labelled: false }), `${osLabel(host.os)} ${host.arch || ''}`)],
     ['CPU', host.cpu_model ? `${host.cpu_model} · ${host.cores} cores` : `${host.cores} cores`],
     ['Memory', fmtBytes(host.mem_total)],
     ['Kernel', host.kernel || null],
@@ -128,7 +132,7 @@ export function view(ctx, m) {
 function manageBox(ctx, m) {
   const msg = h('div', { class: 'msg', role: 'status' });
   const input = h('input', { type: 'text', value: m.display_name, maxlength: 64, 'aria-label': 'Display name', style: 'flex:1' });
-  const save = h('button', { class: 'btn', type: 'submit' }, 'Rename');
+  const save = h('button', { class: 'btn', type: 'submit' }, withIcon('pencil', 'Rename'));
   const form = h('form', { class: 'row', style: 'margin-bottom:6px' }, input, save);
   form.addEventListener('submit', async e => {
     e.preventDefault();
@@ -156,16 +160,16 @@ function manageBox(ctx, m) {
 
   // Two-step revoke; no browser dialogs.
   const rmsg = h('div', { class: 'msg', role: 'status' });
-  const revoke = h('button', { class: 'btn danger', type: 'button' }, 'Revoke machine');
+  const revoke = h('button', { class: 'btn danger', type: 'button' }, withIcon('ban', 'Revoke machine'));
   let armed = false, armT = null;
   revoke.addEventListener('click', async () => {
     if (!armed) {
       armed = true;
       revoke.classList.add('armed');
-      revoke.textContent = 'Click again to revoke';
+      setLabel(revoke, 'Click again to revoke');
       rmsg.className = 'msg'; rmsg.textContent = 'The agent credential is deleted; the agent gets 401 and stops reporting. Runners on the machine keep running.';
       ctx.paused = true;
-      armT = setTimeout(() => { armed = false; revoke.classList.remove('armed'); revoke.textContent = 'Revoke machine'; rmsg.textContent = ''; ctx.paused = false; }, 6000);
+      armT = setTimeout(() => { armed = false; revoke.classList.remove('armed'); setLabel(revoke, 'Revoke machine'); rmsg.textContent = ''; ctx.paused = false; }, 6000);
       return;
     }
     clearTimeout(armT);
@@ -177,7 +181,7 @@ function manageBox(ctx, m) {
       // Disarm: a failed revoke must not leave a one-click revoke behind.
       armed = false;
       revoke.classList.remove('armed');
-      revoke.textContent = 'Revoke machine';
+      setLabel(revoke, 'Revoke machine');
       ctx.paused = false;
       rmsg.className = 'msg err'; rmsg.textContent = err.message;
       revoke.disabled = false;

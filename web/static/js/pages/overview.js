@@ -4,6 +4,7 @@ import { api } from '../api.js';
 import { utilBars, legend, chartSlot } from '../charts.js';
 import { pill } from '../status.js';
 import * as ui from '../ui.js';
+import { osIcon } from '../icons/platform.js';
 
 export const refreshMs = 10000;
 export const title = () => 'Overview';
@@ -46,7 +47,7 @@ function attentionItems(d, machines, details) {
   for (const m of machines || []) {
     if (m.status !== 'offline') continue;
     const gone = m.last_seen_at ? fmtDur(elapsed(m.last_seen_at)) : null;
-    items.push([pill('offline', 'offline'), h('a', { href: `#/machines/${encodeURIComponent(m.id)}` }, m.display_name),
+    items.push([pill('offline', 'offline'), osIcon(m.host && m.host.os), h('a', { href: `#/machines/${encodeURIComponent(m.id)}` }, m.display_name),
       gone ? ` has been offline for ${gone}` : ' is offline (never checked in)']);
   }
   if (!machines && d.machines.offline > 0) {
@@ -57,11 +58,11 @@ function attentionItems(d, machines, details) {
       const name = r.name || 'unnamed runner';
       if (r.failing) {
         items.push([pill('fail', 'failing'), h('span', { class: 'mono' }, name), ' on ',
-          h('a', { href: `#/machines/${encodeURIComponent(md.id)}` }, md.display_name),
+          osIcon(md.host && md.host.os), h('a', { href: `#/machines/${encodeURIComponent(md.id)}` }, md.display_name),
           ': the agent gave up restarting it']);
       } else if (!r.listener) {
         items.push([pill('offline', 'not listening'), h('span', { class: 'mono' }, name), ' on ',
-          h('a', { href: `#/machines/${encodeURIComponent(md.id)}` }, md.display_name)]);
+          osIcon(md.host && md.host.os), h('a', { href: `#/machines/${encodeURIComponent(md.id)}` }, md.display_name)]);
       }
     }
   }

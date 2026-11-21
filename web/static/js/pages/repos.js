@@ -2,6 +2,7 @@
 import { h, fmtPct, fmtDur, fmtMinutes, fmtNum, isNum, na, pbar } from '../dom.js';
 import { api } from '../api.js';
 import * as ui from '../ui.js';
+import { osIcon, osOf } from '../icons/platform.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Repos';
@@ -9,7 +10,9 @@ export const title = () => 'Repos';
 const enc = encodeURIComponent;
 
 export async function load(ctx) {
-  return api.repos(ui.windowOf(ctx, '7d'));
+  // machines() only fills the OS cache for the machine split's glyphs.
+  const [repos] = await Promise.all([api.repos(ui.windowOf(ctx, '7d')), api.machines().catch(() => null)]);
+  return repos;
 }
 
 function repoHref(repo, ctx) {
@@ -122,7 +125,7 @@ function machineSplit(shares) {
   return h('div', { class: 'split' },
     shares.map(s => [
       s.machine_id
-        ? h('a', { href: `#/machines/${enc(s.machine_id)}`, class: 'small split-name', title: s.machine_name }, s.machine_name)
+        ? h('span', { class: 'small split-name machine-name' }, osIcon(osOf(s.machine_id)), h('a', { href: `#/machines/${enc(s.machine_id)}`, title: s.machine_name }, s.machine_name))
         : h('span', { class: 'small muted split-name' }, s.machine_name === 'other' ? 'other (unclassified)' : s.machine_name),
       pbar((s.count / total) * 100),
       h('span', { class: 'num small' }, `${s.count} job${s.count === 1 ? '' : 's'}`),

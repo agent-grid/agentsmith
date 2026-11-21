@@ -2,6 +2,8 @@
 import { h, na, ago, fmtDur, elapsed, ghLink, shortSHA, fmtAgo, isNum } from './dom.js';
 import { jobPill, ranOnWord, icon } from './status.js';
 import { api } from './api.js';
+import { withIcon } from './icons/lucide.js';
+import { osIcon, osOf } from './icons/platform.js';
 
 export const WINDOWS = ['1h', '24h', '7d', '14d', '30d'];
 
@@ -74,7 +76,7 @@ export function errorBox(err, retry) {
     kind: 'error',
     title: 'Could not load this page',
     body: [msg + code, 'The data on this page is not shown because the request failed. Try again, or check that the server is running.'],
-    actions: [h('button', { class: 'btn', type: 'button', onclick: retry }, 'Retry')],
+    actions: [h('button', { class: 'btn', type: 'button', onclick: retry }, withIcon('refresh-cw', 'Retry'))],
   }));
 }
 
@@ -159,7 +161,8 @@ export function queueCell(job) {
 
 export function ranOnCell(job) {
   if (job.ran_on === 'fleet' && job.machine_id) {
-    return h('a', { href: `#/machines/${encodeURIComponent(job.machine_id)}` }, job.machine_name || job.machine_id);
+    return h('span', { class: 'machine-name' }, osIcon(osOf(job.machine_id)),
+      h('a', { href: `#/machines/${encodeURIComponent(job.machine_id)}` }, job.machine_name || job.machine_id));
   }
   const w = ranOnWord(job);
   if (w) return h('span', { class: 'muted' }, w);
