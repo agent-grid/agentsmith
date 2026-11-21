@@ -115,8 +115,7 @@ function loginShell() {
 
 function isTyping(main) {
   const active = document.activeElement;
-  // A focused chart counts too: a re-render would drop the keyboard cursor.
-  return !!active && main.contains(active) && (/^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName) || active.matches('svg.chart'));
+  return !!active && main.contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName);
 }
 
 let timer = null;
@@ -175,7 +174,7 @@ async function route() {
       try {
         const data = await mod.load(ctx);
         if (mine !== seq) return;
-        if (quiet && !force && (ctx.paused || isTyping(main) || kit.infoTipOpen())) return; // the user is busy; keep the page
+        if (quiet && !force && (ctx.paused || isTyping(main))) return; // the user is busy; keep the page
         ctx.data = data;
         const y = window.scrollY;
         // Fresh data is always applied; open tips, data tables, the chart

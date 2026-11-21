@@ -46,22 +46,44 @@ function pageTitle() {
       'Runner samples cover at most the last 7 days.',
       'Merges are counted as default-branch pushes, so a direct push counts too.',
       `Averages hide bursts: jobs can wait below ${LOAD_THRESHOLD}%. Queue time by runner label shows the waits jobs saw.`,
-    ], { label: 'How capacity is estimated' }));
+    ], { label: 'How capacity is estimated', key: 'capacity:estimate' }));
 }
 
-// No jobs in the window: nothing below is worth drawing.
+// Anything measured or modelled in this window? Jobs, runner samples and
+// workflow attempts are independent inputs, so any one of them is enough to
+// draw the tiles (the rest show the dash).
 function hasJobs(c) {
   const f = c.fleet || {};
-  return (c.queue_by_labels || []).length > 0 || f.runner_minutes_per_day_used > 0 || f.merges_per_day_observed > 0;
+  return (c.queue_by_labels || []).length > 0 || f.runner_minutes_per_day_used > 0 || f.merges_per_day_observed > 0 || isNum(c.wall_p95_s);
 }
 
+function hasData(c) {
+  const f = c.fleet || {};
+  return hasJobs(c) || isNum(f.utilization_pct) || isNum(f.peak_hour_utilization_pct) || f.runners_online_avg > 0 || (c.hints || []).length > 0;
+}
+
+const ghConnected = settings => !settings || settings.github_token_set;
+
+// Truly nothing to show: one line and the next step.
 function emptyPage(ctx, c, settings, win) {
   const machines = (c.fleet && c.fleet.machines) || 0;
-  const ghOff = settings && !settings.github_token_set;
-  if (ghOff) return kit.emptyState({ text: 'No jobs yet.', action: { label: 'Connect GitHub', href: '#/settings', icon: 'plug', primary: true } });
+  if (!ghConnected(settings)) return kit.emptyState({ text: 'No jobs yet.', action: { label: 'Connect GitHub', href: '#/settings', icon: 'plug', primary: true } });
   if (!machines) return kit.emptyState({ text: 'No machines yet.', action: { label: 'Add machine', href: '#/settings?add=1', icon: 'plus', primary: true } });
   if (win !== '7d') return kit.emptyState({ text: `No jobs in the ${WINDOW_WORDS[win] || win}.`, action: { label: 'View 7 days', onClick: () => ctx.setQuery({ window: '7d' }) } });
   return kit.emptyState({ text: 'No jobs in the last 7 days.', action: { label: 'View jobs', href: '#/jobs' } });
+}
+
+// One status row above partial data: the first missing input, with its fix.
+function statusRow(ctx, c, settings, win) {
+  const row = (text, act) => h('div', { class: 'statusline', role: 'status' }, icon('warn'), h('span', null, text),
+    h('span', { class: 'spacer' }), act ? kit.action({ ...act, small: true }) : null);
+  const wider = win !== '7d' ? { label: 'View 7 days', onClick: () => ctx.setQuery({ window: '7d' }) } : null;
+  if (!ghConnected(settings)) return row('GitHub disconnected', { label: 'Connect GitHub', href: '#/settings', icon: 'plug' });
+  if (!c.fleet.machines) return row('No machines yet', { label: 'Add machine', href: '#/settings?add=1', icon: 'plus' });
+  if (!hasJobs(c)) return row(`No jobs in the ${WINDOW_WORDS[win] || win}.`, wider);
+  // Jobs ran but no default-branch push landed: the forecast has no input.
+  if (!isNum(c.fleet.load_pct) && !(c.fleet.merges_per_day_observed > 0)) return row(`No default-branch pushes in the ${WINDOW_WORDS[win] || win}.`, wider);
+  return null;
 }
 
 function forecastRow(c, settings) {
@@ -162,7 +184,7 @@ function checks(c, win) {
     if (p.machines === 1) rows.push({ kind: 'warn', what: [osIcon(p.name), h('strong', null, poolName(p)), ' has 1 machine'], meta: 'No spare', action: addMachine });
   }
   const hints = (c.hints || []).map(x => x.text || '');
-  if (hints.some(t => /queue/i.test(t))) rows.push({ kind: 'warn', what: 'Queue p95 above 2 min' });
+  if (hints.some(t => /p95/i.test(t) && /queue/i.test(t))) rows.push({ kind: 'warn', what: 'Queue p95 above 2 min' });
   if (isNum(c.wall_p95_s) && c.wall_p95_s > WALL_P95_WARN_S) {
     rows.push({ kind: 'warn', what: `Workflow p95 ${fmtDur(c.wall_p95_s)}`, meta: c.wall_workflow || null });
   }
@@ -187,11 +209,27 @@ function panelWith(headKids, body, right) {
     h('div', { class: 'panel-body flush' }, body));
 }
 
+// Runner minutes behind the forecast, per day: what this window used, what
+// the online runners offer, and what the target would need.
+function poolFacts(p, target) {
+  const min = v => (isNum(v) ? `${fmtNum(v, 0)} min/day` : kit.dash());
+  const need = isNum(p.runner_minutes_per_merge) && isNum(target) ? target * p.runner_minutes_per_merge : null;
+  return kit.tipFacts([
+    ['Used', min(p.runner_minutes_per_day_used)],
+    ['Available', min(p.runner_minutes_per_day_available)],
+    ['Needed at target', min(need)],
+  ]);
+}
+
 function poolsTable(c) {
   const pools = [c.fleet, ...(c.pools || [])];
   const num = v => (v === null || v === undefined ? kit.dash() : h('span', { class: 'mono' }, v));
   const table = ui.table([
-    { label: 'Pool', cell: p => h('span', { class: 'cap-pool' }, p.name === 'fleet' ? null : osIcon(p.name), h('strong', null, poolName(p))) },
+    {
+      label: 'Pool',
+      cell: p => h('span', { class: 'cap-pool' }, p.name === 'fleet' ? null : osIcon(p.name), h('strong', null, poolName(p)),
+        kit.infoTip(poolFacts(p, c.merges_per_day_target), { label: `${poolName(p)} runner minutes`, key: `pool:${p.name}` })),
+    },
     { label: 'Machines', num: true, cell: p => num(String(p.machines)) },
     { label: 'Runners online', num: true, cell: p => num(n1(p.runners_online_avg)) },
     {
@@ -212,7 +250,7 @@ function poolsTable(c) {
   return panelWith([h('h2', null, 'By pool'), kit.infoTip([
     'Load at target and headroom are forecasts; utilization and busiest hour are measured.',
     'Min/merge: fleet job minutes per default-branch push.',
-  ], { label: 'About pools' })], table);
+  ], { label: 'About pools', key: 'capacity:pools' })], table);
 }
 
 function queueTable(ctx, c, win) {
@@ -220,7 +258,7 @@ function queueTable(ctx, c, win) {
   const head = [h('h2', null, 'Queue time by runner label'), kit.infoTip([
     ui.QUEUE_HELP,
     'Runner labels: the runs-on labels the job asked for.',
-  ], { label: 'About queue time by runner label' })];
+  ], { label: 'About queue time by runner label', key: 'capacity:queue' })];
   if (!q.length) {
     const act = win !== '7d' ? { label: 'View 7 days', onClick: () => ctx.setQuery({ window: '7d' }), small: true } : null;
     return panelWith(head, kit.emptyState({ text: 'No jobs started in this window.', action: act, inline: true }));
@@ -243,17 +281,12 @@ export function view(ctx, data) {
   const win = c.window || ui.windowOf(ctx, '7d', ui.SAMPLE_WINDOWS);
   main.appendChild(ui.pageHead(ctx, pageTitle(), ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS)));
 
-  if (!c.fleet || !c.fleet.machines || !hasJobs(c)) {
+  if (!c.fleet || !hasData(c)) {
     main.appendChild(h('section', { class: 'panel' }, emptyPage(ctx, c, settings, win)));
     return;
   }
-
-  // Jobs ran but no default-branch push landed: the forecast has no input.
-  if (!isNum(c.fleet.load_pct) && !(c.fleet.merges_per_day_observed > 0)) {
-    main.appendChild(h('div', { class: 'statusline', role: 'status' }, icon('warn'),
-      h('span', null, `No default-branch pushes in the ${WINDOW_WORDS[win] || win}.`), h('span', { class: 'spacer' }),
-      win !== '7d' ? kit.action({ label: 'View 7 days', onClick: () => ctx.setQuery({ window: '7d' }), small: true }) : null));
-  }
+  const status = statusRow(ctx, c, settings, win);
+  if (status) main.appendChild(status);
 
   main.appendChild(forecastRow(c, settings));
   main.appendChild(measuredRow(c, win));

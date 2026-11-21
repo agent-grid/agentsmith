@@ -26,7 +26,7 @@ function pageTitle() {
       'Each cell is the median time of one job on one machine.',
       `Only successful runs count, and a machine needs at least ${MIN_RUNS} of them for a cell.`,
       'Runs differ in commit and cache state, so compare medians over many runs, not single jobs.',
-    ], { label: 'How machines are compared' }));
+    ], { label: 'How machines are compared', key: 'bench:method' }));
 }
 
 // A wider window for "not enough runs" states: 7 days first, then the next.
@@ -56,7 +56,7 @@ function picker(ctx, b, options, win) {
     h('label', { for: 'bench-pick', class: 'muted small' }, 'Repository / workflow'),
     sel,
     cur ? h('span', { class: 'muted small' }, h('span', { class: 'mono' }, fmtNum(cur.jobs)), ` fleet jobs in the ${WINDOW_WORDS[win] || win}`) : null,
-    cur ? kit.infoTip('Fleet jobs of this workflow, any result except skipped. Cells use successful runs only.', { label: 'About the job count' }) : null);
+    cur ? kit.infoTip('Fleet jobs of this workflow, any result except skipped. Cells use successful runs only.', { label: 'About the job count', key: 'bench:count' }) : null);
 }
 
 // "+35%": how much slower this median is than the fastest one for the job.
@@ -80,7 +80,7 @@ function cell(r, m) {
     ['90th percentile', fmtDur(c.p90_s)],
     ['Success', isNum(c.success_pct) ? fmtPct(c.success_pct, 1) : kit.dash()],
     fastest ? null : ['vs fastest', isNum(c.ratio) ? `${c.ratio.toFixed(2)}×` : kit.dash()],
-  ]), { label: `${r.job} on ${m.display_name}: details` });
+  ]), { label: `${r.job} on ${m.display_name}: details`, key: `bench:${r.job}:${m.id}` });
   return h('td', { class: ['num', fastest ? 'fastest' : null] },
     h('span', { class: 'bench-cell' }, h('span', { class: 'bench-p50' }, fmtDur(c.p50_s)), badge, tip));
 }
