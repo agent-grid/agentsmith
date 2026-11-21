@@ -116,6 +116,9 @@ func ParseProcMounts(data []byte) (hidden, ok bool) {
 type Launchers struct {
 	Any   bool            // one runs anywhere on the machine
 	Roots map[string]bool // physical roots they belong to, as far as known
+	// Procs lists, per launcher process, the roots it may belong to; empty
+	// when its root cannot be told (a relative path).
+	Procs [][]string
 }
 
 // launcherSuffixes count wherever they run.
@@ -132,20 +135,26 @@ var relativeLauncher = regexp.MustCompile(`^(?:\./)?(?:[^/\s]+/)*(?:run-helper\.
 func FindLaunchers(lines []PSLine, known map[string]bool, isRunnerDir func(string) bool) Launchers {
 	out := Launchers{Roots: map[string]bool{}}
 	for _, l := range lines {
+		var roots []string
+		found := false
+		add := func(root string) {
+			found = true
+			key := physicalRoot(root)
+			out.Any, out.Roots[key] = true, true
+			roots = append(roots, key)
+		}
 		for _, suffix := range launcherSuffixes {
 			for _, path := range pathsEndingIn(l.Args, suffix) {
-				out.Any = true
 				root := filepath.Dir(path)
 				if suffix == "/bin/RunnerService.js" {
 					root = filepath.Dir(root)
 				}
-				out.Roots[physicalRoot(root)] = true
+				add(root)
 			}
 		}
 		for _, path := range pathsEndingIn(l.Args, "/RunnerService.js") {
 			if binVersioned.MatchString(path) {
-				out.Any = true
-				out.Roots[physicalRoot(filepath.Dir(filepath.Dir(path)))] = true
+				add(filepath.Dir(filepath.Dir(path)))
 			}
 		}
 		// A launcher started by a relative path, as the service host starts
@@ -153,15 +162,17 @@ func FindLaunchers(lines []PSLine, known map[string]bool, isRunnerDir func(strin
 		// anywhere, its root unknown.
 		for _, token := range strings.Fields(l.Args) {
 			if relativeLauncher.MatchString(token) {
-				out.Any = true
+				found, out.Any = true, true
 			}
 		}
 		for _, path := range pathsEndingIn(l.Args, "/run.sh") {
 			dir := filepath.Dir(path)
 			if known[physicalRoot(dir)] || (isRunnerDir != nil && isRunnerDir(dir)) {
-				out.Any = true
-				out.Roots[physicalRoot(dir)] = true
+				add(dir)
 			}
+		}
+		if found {
+			out.Procs = append(out.Procs, roots)
 		}
 	}
 	return out

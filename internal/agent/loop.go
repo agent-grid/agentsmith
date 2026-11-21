@@ -202,7 +202,7 @@ func (a *agentLoop) drainReport(res runner.DrainResult) *api.DrainReport {
 		if held.Override {
 			rep.Override = true
 		} else if res.State != "" && res.State != api.ReportServing {
-			rep.State, rep.LimitedView = res.State, res.LimitedView
+			rep.State, rep.LimitedView, rep.Launchers = res.State, res.LimitedView, res.Launchers
 		} else {
 			rep.State = api.ReportDraining
 		}

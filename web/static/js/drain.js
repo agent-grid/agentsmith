@@ -46,6 +46,7 @@ function baseLine(d) {
     case 'idle': {
       if (d.reason === 'limited_view') return "Idle as far as visible · cannot see other users' processes";
       if (d.reason === 'quiet') return 'Idle now · confirming for 60 s';
+      if (d.reason === 'launcher') return 'Idle now · stop this launcher';
       const listening = count(d, 'listening'), wrappers = count(d, 'wrapper');
       if (d.reason === 'listening' || (!d.reason && listening)) return `Idle now · stop ${plural(listening || 1, 'listening runner', 'listening runners')}`;
       if (d.reason === 'wrapper' || (!d.reason && wrappers)) {
@@ -157,20 +158,30 @@ export function runnerLine(r, { fallback } = {}) {
 // The one line for an Overview.draining entry (DrainSummary has counts, not
 // runners). The machine's full drain, when loaded, gives the same line as
 // the Machines page instead.
-export function summaryLine(sum, machine) {
-  if (machine && machine.drain) return lineOf(machine.drain);
+// The row's line, from the summary alone and without the stale suffix: a
+// stale row carries its own "last known HH:MM" label (staleLabel).
+export function summaryLine(sum) {
   const d = { ...sum, runners: [] };
   if (sum.state === 'draining' && sum.reason !== 'github_job') {
-    const base = sum.waiting ? `Draining: waiting for ${plural(sum.waiting, 'runner', 'runners')}` : 'Draining';
-    return sum.stale ? `${base} · offline, last known ${clock(sum.reported_at)}`.trim() : base;
+    return sum.waiting ? `Draining: waiting for ${plural(sum.waiting, 'runner', 'runners')}` : 'Draining';
   }
   if (sum.state === 'idle' && (sum.reason === 'listening' || sum.reason === 'wrapper')) {
     d.runners = Array.from({ length: sum.listening || 1 }, () => ({ state: sum.reason }));
   }
-  return lineOf(d);
+  return baseLine(d);
+}
+
+// "last known 14:02" for a stale summary, else null.
+export function staleLabel(sum) {
+  if (!sum.stale) return null;
+  const at = clock(sum.reported_at);
+  return at ? `last known ${at}` : 'last known';
 }
 
 // A summary's shape, the same as its chip's.
-export function summaryKind(sum, machine) {
-  return kindOf(machine && machine.drain ? machine.drain : { ...sum, runners: [] });
+// Overview's own response is the authority for its rows: the parallel
+// Machines response can be from a different moment, so it never decides the
+// state, the words or the shape here.
+export function summaryKind(sum) {
+  return kindOf({ ...sum, runners: [] });
 }

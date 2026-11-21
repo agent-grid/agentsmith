@@ -934,3 +934,137 @@ func TestDrainRootHashIsHexAndStrippedInTheCLI(t *testing.T) {
 		t.Fatalf("control characters printed: %q", err.Error())
 	}
 }
+
+// Round 2, finding 1: an older boot report never replaces the baseline and
+// never returns the machine, with or without a silence before it.
+func TestDrainOutOfOrderBootReportDoesNotReturn(t *testing.T) {
+	t.Run("after a gap", func(t *testing.T) {
+		d := newDrainEnv(t)
+		rev := d.drain(api.UntilReboot)
+		d.beat(report(rev, api.ReportDrained, bootA), nil, true)
+		old := d.now()
+		d.beat(report(rev, api.ReportDrained, bootB), nil, true) // fast reboot to B
+		d.advance(40 * time.Second)
+		if order := d.beatAt(old, report(rev, api.ReportDrained, bootA), nil, true); order.Desired != api.DesiredDrain {
+			t.Fatal("an older boot report returned the machine")
+		}
+	})
+	t.Run("without a gap, then a real gap on the same boot", func(t *testing.T) {
+		d := newDrainEnv(t)
+		rev := d.drain(api.UntilReboot)
+		d.beat(report(rev, api.ReportDrained, bootA), nil, true)
+		old := d.now()
+		d.beat(report(rev, api.ReportDrained, bootB), nil, true)
+		d.advance(5 * time.Second)
+		d.beatAt(old, report(rev, api.ReportDrained, bootA), nil, true) // late copy of A
+		d.advance(40 * time.Second)
+		if order := d.beat(report(rev, api.ReportDrained, bootB), nil, true); order.Desired != api.DesiredDrain {
+			t.Fatal("a late report replaced the baseline, and the same boot returned the machine")
+		}
+	})
+}
+
+// Round 2, finding 2: an until edit before the first acknowledgement does
+// not make the first acknowledgement look like a second boot.
+func TestDrainUntilEditBeforeAcknowledgementDoesNotReturnOnTheApplyingBoot(t *testing.T) {
+	d := newDrainEnv(t)
+	d.beat(&api.DrainReport{State: api.ReportServing, Boot: bootA}, nil, true)
+	d.advance(60 * time.Second) // offline, last seen on boot A
+	rev := d.drain(api.UntilUndrain)
+	d.drain(api.UntilReboot)
+	d.advance(30 * time.Second)
+	// Boot B receives the instruction; its first acknowledgement comes after
+	// a gap.
+	if order := d.beat(report(rev, api.ReportDraining, bootB), nil, true); order.Desired != api.DesiredDrain {
+		t.Fatal("the boot that applied the drain returned the machine")
+	}
+	d.advance(40 * time.Second)
+	if order := d.beat(report(rev, api.ReportDrained, bootC), nil, true); order.Desired != api.DesiredServe {
+		t.Fatal("no return at the boot after the acknowledgement")
+	}
+}
+
+// Round 2, finding 3: a stop is recorded even when the same report returns
+// the machine, and an agent clock behind the server's does not make a real
+// stop look older than the request.
+func TestDrainStopEvidenceSurvivesAReturnAndClockSkew(t *testing.T) {
+	t.Run("the report that returns the machine", func(t *testing.T) {
+		d := newDrainEnv(t)
+		rev := d.drain(api.UntilReboot)
+		d.beat(report(rev, api.ReportDraining, bootA), nil, true)
+		sig := d.now().Add(2 * time.Second).UTC().Truncate(time.Second)
+		d.advance(40 * time.Second)
+		stop := api.RunnerState{RootHash: "aaaaaaaaaaaa", Name: "build-1-abcd", Managed: true, Drain: api.RunnerStopped, SignalledAt: &sig, Interrupted: true}
+		if order := d.beat(report(rev, api.ReportDrained, bootB), []api.RunnerState{stop}, true); order.Desired != api.DesiredServe {
+			t.Fatal("setup: no return")
+		}
+		stops, _ := d.st.DrainStops(context.Background(), d.id, rev)
+		if len(stops) != 1 || !stops[0].Interrupted {
+			t.Fatalf("the stop was lost on return: %+v", stops)
+		}
+	})
+	t.Run("an agent clock 25 s slow", func(t *testing.T) {
+		d := newDrainEnv(t)
+		rev := d.drain(api.UntilUndrain)
+		requested := d.now()
+		d.advance(20 * time.Second)
+		slow := -25 * time.Second
+		sig := d.now().Add(slow).UTC().Truncate(time.Second) // 20 s after the request, by a slow clock
+		stop := api.RunnerState{RootHash: "aaaaaaaaaaaa", Name: "build-1-abcd", Managed: true, Listener: true, Drain: api.RunnerStopping, SignalledAt: &sig}
+		d.beatAt(d.now().Add(slow), report(rev, api.ReportDraining, bootA), []api.RunnerState{stop}, true)
+		stops, _ := d.st.DrainStops(context.Background(), d.id, rev)
+		if len(stops) != 1 {
+			t.Fatal("a stop from a slow agent clock was discarded as older than the request")
+		}
+		if got := stops[0].SignalledAt.Sub(requested); got < 15*time.Second || got > 25*time.Second {
+			t.Fatalf("stop time not on the server's clock: %s after the request", got)
+		}
+	})
+}
+
+// Round 2, finding 4: copies of one future-dated clean scan get rewritten
+// sent_at values; they never extend the streak.
+func TestDrainFutureDatedScansDoNotAuthorize(t *testing.T) {
+	d := newDrainEnv(t)
+	rev := d.drain(api.UntilUndrain)
+	future := d.now().Add(time.Hour)
+	d.advance(10 * time.Second)
+	d.beatAt(future, report(rev, api.ReportDrained, bootA), nil, true)
+	d.advance(10 * time.Second)
+	d.beatAt(future, report(rev, api.ReportDrained, bootA), nil, true)
+	if got := d.consumers(); got != [4]bool{} {
+		t.Fatalf("two copies of a future-dated scan authorized readiness: %v", got)
+	}
+}
+
+// Round 2, follow-up: an older clean repeat, which snapshot ordering
+// rejects, leaves a fresh streak as it is.
+func TestDrainOlderCleanRepeatLeavesTheStreak(t *testing.T) {
+	d := newDrainEnv(t)
+	rev := d.drain(api.UntilUndrain)
+	d.advance(10 * time.Second)
+	first := d.now()
+	d.beatAt(first, report(rev, api.ReportDrained, bootA), nil, true)
+	d.beat(report(rev, api.ReportDrained, bootA), nil, true)
+	d.advance(time.Second)
+	d.beatAt(first, report(rev, api.ReportDrained, bootA), nil, true)
+	if got := d.consumers(); got != [4]bool{true, true, true, true} {
+		t.Fatalf("an older clean repeat changed the streak: %v", got)
+	}
+}
+
+// Round 2, follow-up: a launcher no runner row names reads "stop this
+// launcher", not "confirming for 60 s".
+func TestDrainOrphanLauncherHasItsOwnReason(t *testing.T) {
+	d := newDrainEnv(t)
+	rev := d.drain(api.UntilUndrain)
+	r := report(rev, api.ReportIdle, bootA)
+	r.Launchers = 1
+	d.beat(r, nil, true)
+	if m := d.machine(); m.Drain.State != api.DrainIdle || m.Drain.Reason != api.ReasonLauncher {
+		t.Fatalf("orphan launcher: %+v", m.Drain)
+	}
+	if line := drainLine(d.machine().Drain, false); !strings.Contains(line, "stop this launcher") {
+		t.Fatalf("CLI line %q", line)
+	}
+}

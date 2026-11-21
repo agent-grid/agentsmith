@@ -305,6 +305,7 @@ Otherwise:
 - **No boot id:** `boot` is absent, so the drain ends only by undrain.
 - **Drain requested while the machine is down:** it applies at the first heartbeat after start (above). The baseline is taken then, so the machine returns after the boot that follows.
 - **Agent restart without a reboot:** same boot id, so nothing returns.
+- **The dashboard's own machine:** `until: reboot` never returns by itself. The server goes down with the reboot, so the silence began before its process started and does not count. Expect a manual undrain, or choose `until: undrain`.
 
 **Local undrain.** `agentsmith agent undrain`, run on the machine as the agent's account, puts that machine back in service without the server. It reads and writes `agent.json` under the ownership rule of §4, like every command that touches it. It is the way out when the server is gone, downgraded or has revoked the machine.
 
@@ -526,6 +527,14 @@ serving ──drain──▶ pending ──agent reports this rev──▶ drain
   - **Silence** counts only when it began after the server process started: a silence across a server restart was not seen by this server.
   - **`root_hash`** must be 12 lowercase hex digits, or the heartbeat is refused (400); the CLI strips control characters from it.
   - **Capacity:** the first sample's span is clipped to the window start before drains are subtracted.
+- **Review round 2 (#109):**
+  - **Usable timestamps:** a `sent_at` the server rewrote (missing, or more than 5 min ahead) still orders the runner snapshot but is not usable for drain: it never moves the watermark, never extends the streak and never moves a boot. An agent whose clock runs more than 5 min ahead therefore never reaches `drained`.
+  - **Boots in order:** only a report at or after the watermark updates the latest boot, the baseline, or triggers the return.
+  - **Acknowledgement:** `drain_acked` records that a heartbeat acknowledged the rev. Its first acknowledgement sets the baseline, whatever an `until` edit copied earlier; an edit copies the latest boot only once the rev is acknowledged. The return needs an acknowledgement before the heartbeat that returns.
+  - **Stops:** recorded before any transition, the return included. Signal times move to the server's clock by the gap between the agent's `sent_at` and the receipt, and must lie between 10 s before the request and 10 s after now.
+  - **Streak:** a clean scan that is older, a repeat, rewritten, or whose snapshot the store declined changes nothing. A failed scan or a report that does not fit marks the stored report last known (`stale`); an older heartbeat does not.
+  - **Overview** takes state, words and shape from its own `draining` summary only, with "last known HH:MM" as its own label.
+  - **Launchers of no known runner:** the report counts them (`launchers`), and an idle machine with one reads reason `launcher`, "Idle now · stop this launcher", instead of "confirming".
 
 [r-run]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutroot/run.sh#L13-L30
 [r-runtrap]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutroot/run.sh#L89-L93
@@ -721,6 +730,7 @@ type DrainReport struct {
 	Override    bool   `json:"override,omitempty"`     // serving by a local undrain, against this rev
 	Boot        string `json:"boot,omitempty"`         // first 12 hex of sha256(kernel boot id)
 	LimitedView bool   `json:"limited_view,omitempty"` // cannot see other users' processes
+	Launchers   int    `json:"launchers,omitempty"`    // launchers of no runner the agent knows
 }
 ```
 
@@ -822,7 +832,7 @@ type DrainSummary struct {
 - **`reason`:**
   - `pending`: `offline`, `unsupported` or `waiting`;
   - `draining`: `github_job` when only GitHub's view holds it back;
-  - `idle`: `listening`, `wrapper`, `quiet` (the quiet minute is not over) or `limited_view`;
+  - `idle`: `listening`, `wrapper`, `launcher` (a launcher of no known runner), `quiet` (the quiet minute is not over) or `limited_view`;
   - `drained`: `rebooted` when a new boot was reported without the 30 s of silence.
 - **`interrupted`** is true when the agent reported it, or when `jobs` holds a job that was in progress within 30 s of `signalled_at`.
 - **Stops outlive runners:** a stop is kept with the drain's history row, so `runners` still lists it after the runner is gone.
@@ -1528,7 +1538,8 @@ scripts/install.sh · Makefile · .goreleaser.yaml · packaging/
   - the intent: `drain_desired` (default `serve`), `drain_until`, `drain_rev` (default 0), `drain_requested_at`, `drain_requested_by`, `drain_until_changed_at`;
   - the reboot guard: `drain_boot` (the baseline), `drain_silence_at` (when the last 30 s silence ended), `drain_reported_boot` (the latest reported boot, which becomes the baseline when `until` changes to `reboot`);
   - `drain_capable`: the last heartbeat carried a drain report. It tells "Agent too old to drain" from "Waiting for agent acknowledgement" while no report for the rev is stored;
-  - the agent's last report, NULL until one arrives: `drain_reported_rev`, `drain_reported_state`, `drain_reported_at`, `drain_reported_flags` (bits: 1 override, 2 limited view, 4 rebooted), `drained_at`;
+  - the agent's last report, NULL until one arrives: `drain_reported_rev`, `drain_reported_state`, `drain_reported_at`, `drain_reported_flags` (bits: 1 override, 2 limited view, 4 rebooted, 8 launcher, 16 last known), `drained_at`;
+  - `drain_acked`: a heartbeat acknowledged the current rev; the first one sets the baseline;
   - the ready streak (§3.4): `drain_ready_rev`, `drain_ready_scans` (default 0), `drain_ready_sent_at` (the ordering watermark: the newest agent `sent_at` weighed, which never moves back) and `drain_ready_at` (when the server received it). The heartbeat transaction writes them, so the streak and its end are durable.
 - **`runners`:** `drain`, `signalled_at`, `interrupted`.
 - **`drains`** (id, machine_id, rev, requested_at, until, drained_at, ended_at, end_reason): at most one open row per machine, by a partial unique index, plus an index on machine and time.

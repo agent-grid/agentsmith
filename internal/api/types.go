@@ -196,6 +196,10 @@ type DrainReport struct {
 	Override    bool   `json:"override,omitempty"`     // serving by a local undrain, against this rev
 	Boot        string `json:"boot,omitempty"`         // absent without a boot id
 	LimitedView bool   `json:"limited_view,omitempty"` // cannot see other users' processes
+	// Launchers counts launchers (run.sh, run-helper.sh, runsvc.sh,
+	// RunnerService.js, _update.sh) that belong to no runner the agent
+	// knows: they hold "safe to reboot" back with nothing to name.
+	Launchers int `json:"launchers,omitempty"`
 }
 
 // ServerInfo is the server's build version and protocol window: heartbeat and
@@ -459,6 +463,7 @@ const (
 	ReasonGitHubJob   = "github_job"   // draining: only GitHub's view holds it back
 	ReasonListening   = "listening"    // idle: a runner still listens
 	ReasonWrapper     = "wrapper"      // idle: a wrapper or launcher still runs
+	ReasonLauncher    = "launcher"     // idle: a launcher of no known runner still runs
 	ReasonQuiet       = "quiet"        // idle: the quiet minute is not over
 	ReasonLimitedView = "limited_view" // idle: other users' processes are not visible
 	ReasonRebooted    = "rebooted"     // drained: a new boot without 30 s of silence

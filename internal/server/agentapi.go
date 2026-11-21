@@ -341,10 +341,13 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	now := s.Now()
 	// A zero sent_at counts as now; one far in the future is clamped so a
 	// skewed clock cannot freeze the stored snapshot.
+	// The rewritten sent_at still orders the runner snapshot, but it is not
+	// a usable scan time for drain readiness (SPEC.md §3.4).
+	hc := store.HeartbeatContext{Since: s.started, AgentSentAt: hb.SentAt}
 	if hb.SentAt.IsZero() {
-		hb.SentAt = now
+		hb.SentAt, hc.SentClamped = now, true
 	} else if lim := now.Add(store.SampleMaxFuture); hb.SentAt.After(lim) {
-		hb.SentAt = lim
+		hb.SentAt, hc.SentClamped = lim, true
 	}
 	// Last entry wins when an agent reports the same root twice.
 	if len(hb.Runners) > 1 {
@@ -360,7 +363,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		}
 		hb.Runners = dedup
 	}
-	res, err := s.Store.ApplyHeartbeatSince(r.Context(), id, now, s.started, hb)
+	res, err := s.Store.ApplyHeartbeatWith(r.Context(), id, now, hc, hb)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "unknown or revoked agent credential")
 		return

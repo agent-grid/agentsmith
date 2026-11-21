@@ -32,13 +32,12 @@ type HeartbeatResult struct {
 // not older than the stored snapshot, the runner set keyed by root hash.
 // It returns ErrNotFound when the machine is revoked or gone.
 func (s *Store) ApplyHeartbeat(ctx context.Context, machineID string, now time.Time, hb api.Heartbeat) (HeartbeatResult, error) {
-	return s.ApplyHeartbeatSince(ctx, machineID, now, time.Time{}, hb)
+	return s.ApplyHeartbeatWith(ctx, machineID, now, HeartbeatContext{AgentSentAt: hb.SentAt}, hb)
 }
 
-// ApplyHeartbeatSince is ApplyHeartbeat for a server process that started at
-// since: a silence that began before it was not seen by this server, so it
-// cannot end an until-reboot drain (SPEC.md §3.4).
-func (s *Store) ApplyHeartbeatSince(ctx context.Context, machineID string, now, since time.Time, hb api.Heartbeat) (HeartbeatResult, error) {
+// ApplyHeartbeatWith is ApplyHeartbeat with what the server knows beyond the
+// body: its own start, and whether it rewrote sent_at (SPEC.md §3.4).
+func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now time.Time, hc HeartbeatContext, hb api.Heartbeat) (HeartbeatResult, error) {
 	var out HeartbeatResult
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -107,6 +106,11 @@ func (s *Store) ApplyHeartbeatSince(ctx context.Context, machineID string, now, 
 		}
 	}
 
+	// Signal times move to the server's clock before they are stored.
+	if hb.RunnersOK {
+		hb.Runners = append([]api.RunnerState(nil), hb.Runners...)
+		correctSkew(hb.Runners, hc.AgentSentAt, now)
+	}
 	if hb.RunnersOK {
 		var storedSent sql.NullInt64
 		if err := tx.QueryRowContext(ctx, `SELECT runners_sent_at FROM machines WHERE id = ?`, machineID).Scan(&storedSent); err != nil {
@@ -123,7 +127,7 @@ func (s *Store) ApplyHeartbeatSince(ctx context.Context, machineID string, now, 
 			out.SnapshotApplied, out.RunnersChanged = true, changed
 		}
 	}
-	out.Drain, err = applyDrainHeartbeat(ctx, tx, machineID, now, since, prevSeen, hb, out.SnapshotApplied)
+	out.Drain, err = applyDrainHeartbeat(ctx, tx, machineID, now, hc, prevSeen, hb, out.SnapshotApplied)
 	if err != nil {
 		return out, err
 	}

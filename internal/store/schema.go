@@ -195,12 +195,13 @@ ALTER TABLE machines ADD COLUMN drain_requested_at     INTEGER;
 ALTER TABLE machines ADD COLUMN drain_requested_by     TEXT NOT NULL DEFAULT '';      -- dashboard | cli
 ALTER TABLE machines ADD COLUMN drain_until_changed_at INTEGER;
 ALTER TABLE machines ADD COLUMN drain_boot             TEXT NOT NULL DEFAULT '';      -- boot baseline of this rev
+ALTER TABLE machines ADD COLUMN drain_acked            INTEGER NOT NULL DEFAULT 0;    -- a heartbeat acknowledged this rev
 ALTER TABLE machines ADD COLUMN drain_silence_at       INTEGER;                       -- when the last 30 s silence ended
 ALTER TABLE machines ADD COLUMN drain_capable          INTEGER NOT NULL DEFAULT 0;    -- the last heartbeat carried a drain report
 ALTER TABLE machines ADD COLUMN drain_reported_rev     INTEGER;                       -- the agent's last stored report; NULL until one
 ALTER TABLE machines ADD COLUMN drain_reported_state   TEXT;
 ALTER TABLE machines ADD COLUMN drain_reported_at      INTEGER;
-ALTER TABLE machines ADD COLUMN drain_reported_flags   INTEGER NOT NULL DEFAULT 0;    -- 1 override, 2 limited_view, 4 rebooted
+ALTER TABLE machines ADD COLUMN drain_reported_flags   INTEGER NOT NULL DEFAULT 0;    -- 1 override, 2 limited_view, 4 rebooted, 8 launcher
 ALTER TABLE machines ADD COLUMN drain_reported_boot    TEXT NOT NULL DEFAULT '';      -- the boot of the last report for any rev
 ALTER TABLE machines ADD COLUMN drained_at             INTEGER;
 ALTER TABLE machines ADD COLUMN drain_ready_rev        INTEGER;                       -- the ready streak (SPEC.md §3.4)

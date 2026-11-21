@@ -48,7 +48,7 @@ func drainView(ctx context.Context, st *store.Store, id string, online bool, now
 	}
 	// Offline, a failed scan or a heartbeat whose report was not stored: the
 	// state shown is the last one stored, marked stale. Never safe.
-	stale := applied && (!online || d.ReportedAt == nil || (d.LastSeenAt != nil && d.LastSeenAt.After(*d.ReportedAt)))
+	stale := applied && (!online || d.ReportedAt == nil || d.Unreported)
 	runners, err := drainRunners(ctx, st, id, d)
 	if err != nil {
 		return nil, false, err
@@ -93,10 +93,7 @@ func drainView(ctx context.Context, st *store.Store, id string, online bool, now
 		md.State, md.Reason = api.DrainIdle, idleReason(d, runners)
 	default:
 		// The agent says drained, but the streak does not hold (yet).
-		md.State, md.Reason = api.DrainIdle, api.ReasonQuiet
-		if d.LimitedView {
-			md.Reason = api.ReasonLimitedView
-		}
+		md.State, md.Reason = api.DrainIdle, idleReason(d, runners)
 	}
 	return md, false, nil
 }
@@ -114,6 +111,10 @@ func idleReason(d store.DrainRow, runners []api.DrainRunner) string {
 		return api.ReasonLimitedView
 	}
 	reason := api.ReasonQuiet
+	if d.Launcher {
+		// A launcher no runner row names: say so, not "confirming".
+		reason = api.ReasonLauncher
+	}
 	for _, r := range runners {
 		switch r.State {
 		case api.RunnerListening:

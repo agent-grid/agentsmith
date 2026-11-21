@@ -1003,3 +1003,19 @@ func TestDrainServiceHostStartedByARelativePathCounts(t *testing.T) {
 		}
 	}
 }
+
+// Round 2, follow-up: a launcher whose root is unknown is counted for the
+// report, so the dashboard can say to stop it.
+func TestDrainCountsLaunchersOfNoKnownRunner(t *testing.T) {
+	f := newDrainFixture(t)
+	f.drain(100)
+	f.lines = append(f.lines, PSLine{PID: 609, User: "ci", Args: "./externals/node24/bin/node ./bin/RunnerService.js"},
+		PSLine{PID: 610, User: "ci", Args: "/bin/bash /srv/other runner/run-helper.sh"})
+	var res DrainResult
+	for i := 0; i < 8; i++ {
+		res, _ = f.tick()
+	}
+	if res.State != api.ReportIdle || res.Launchers != 2 {
+		t.Fatalf("orphan launchers: %+v", res)
+	}
+}

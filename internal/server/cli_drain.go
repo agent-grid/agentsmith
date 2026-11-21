@@ -343,6 +343,8 @@ func drainLine(md *api.MachineDrain, returning bool) string {
 			line = "idle: " + plural(count(api.RunnerWrapper), "runner's wrapper still running", "runners' wrappers still running")
 		case api.ReasonLimitedView:
 			line = "idle as far as visible: cannot see other users' processes"
+		case api.ReasonLauncher:
+			line = "idle: stop this launcher (a runner launcher with no known runner is still running)"
 		default:
 			line = "idle: confirming for 60 s"
 		}

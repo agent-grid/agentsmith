@@ -177,20 +177,23 @@ function githubBanner() {
 }
 
 // Draining (SPEC §7): one row per machine with a drain, its one-line state,
-// "last known" when stale (the line itself says it once).
+// "last known HH:MM" as its own label when stale; the line never repeats it.
 function drainingRows(d, machines) {
   const list = d.draining || [];
   if (!list.length) return null;
+  // Machines only adds the OS glyph; state, words and shape come from
+  // Overview's own summary.
   const byId = new Map((machines || []).map(m => [m.id, m]));
   return h('section', { class: 'attention draining', 'aria-label': 'Draining', 'data-scope': 'draining' },
     h('h2', { class: 'draining-head' }, `Draining · ${list.length}`),
     list.map(sum => {
       const m = byId.get(sum.machine_id);
       return h('div', { class: 'attention-item', 'data-scope': `drain:${sum.machine_id}` },
-        h('span', { class: ['att-shape', dr.summaryKind(sum, m)] }, icon(dr.summaryKind(sum, m))),
+        h('span', { class: ['att-shape', dr.summaryKind(sum)] }, icon(dr.summaryKind(sum))),
         h('span', { class: 'att-what' }, m ? osIcon(m.host && m.host.os) : null,
           h('a', { href: machineHref(sum.machine_id) }, h('strong', null, sum.machine_name)),
-          h('span', null, dr.summaryLine(sum, m))),
+          h('span', null, dr.summaryLine(sum))),
+        sum.stale ? h('span', { class: 'att-meta' }, dr.staleLabel(sum)) : null,
         sum.until ? h('span', { class: 'att-meta' }, dr.untilWords(sum.until)) : null,
         h('span', { class: 'spacer' }),
         kit.action(viewMachine(sum.machine_id)));

@@ -207,6 +207,9 @@ func groupLive(rec wrapperPID, root string, scan Scan) bool {
 type DrainResult struct {
 	State       string // api.ReportDraining | ReportIdle | ReportDrained
 	LimitedView bool
+	// Launchers counts launchers that belong to no runner on the machine:
+	// they hold "safe" back with no runner row to name them.
+	Launchers int
 }
 
 // Tick handles one tick while the stored instruction holds the machine:
@@ -337,13 +340,28 @@ func (d *Drainer) Tick(ctx context.Context, now time.Time, home string, cfg conf
 	} else if d.quietSince.IsZero() {
 		d.quietSince = now
 	}
+	// Launcher processes that belong to no runner on the machine.
+	roots := map[string]bool{}
+	for _, r := range local {
+		roots[physicalRoot(r.Root)] = true
+	}
+	orphans := 0
+	for _, candidates := range launchers.Procs {
+		owned := false
+		for _, root := range candidates {
+			owned = owned || roots[root]
+		}
+		if !owned {
+			orphans++
+		}
+	}
 	switch {
 	case draining:
-		return DrainResult{State: api.ReportDraining, LimitedView: d.limited}
+		return DrainResult{State: api.ReportDraining, LimitedView: d.limited, Launchers: orphans}
 	case clean && now.Sub(d.quietSince) >= QuietMinute:
 		return DrainResult{State: api.ReportDrained}
 	}
-	return DrainResult{State: api.ReportIdle, LimitedView: d.limited}
+	return DrainResult{State: api.ReportIdle, LimitedView: d.limited, Launchers: orphans}
 }
 
 // ScanFailed is a tick whose process list failed: the quiet minute and every
