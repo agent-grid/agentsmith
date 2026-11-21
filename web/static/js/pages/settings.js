@@ -1,10 +1,12 @@
 // Settings: GitHub tokens (write-only), watched repos, merges/day
-// target, and Add machine (join token; command shown once).
+// target, Add machine (join token; command shown once) and the read-only
+// server facts.
 import { h } from '../dom.js';
 import { api } from '../api.js';
 import { pill } from '../status.js';
 import * as ui from '../ui.js';
-import { withIcon, setLabel } from '../icons/lucide.js';
+import { withIcon, setLabel, lucide } from '../icons/lucide.js';
+import * as kit from '../kit/index.js';
 
 export const refreshMs = 0; // forms: no auto-refresh
 export const title = () => 'Settings';
@@ -65,10 +67,7 @@ export function view(ctx, st) {
   left.appendChild(reposPanel(ctx, store));
   left.appendChild(numbersPanel(ctx, store));
   right.appendChild(addMachinePanel(ctx, store));
-  right.appendChild(ui.panel('Server', h('dl', { class: 'kv' },
-    h('dt', null, 'Public URL'), h('dd', null, st.public_url || 'n/a'),
-    h('dt', null, 'Poll interval'), h('dd', null, `${st.poll_interval_s} s`),
-    h('dt', null, 'Backfill'), h('dd', null, `${st.backfill_hours} h`))));
+  right.appendChild(serverFacts(st));
   if (ctx.query.get('add') === '1') {
     requestAnimationFrame(() => {
       const el = document.getElementById('add-machine');
@@ -151,68 +150,165 @@ function tokenPanel(ctx, st) {
     })));
 }
 
+// A panel whose definition sits behind an InfoTip beside the heading, not
+// inside it, so the heading's accessible name is the title alone.
+function infoPanel(title, tip, label, body) {
+  const p = ui.panel(title, body);
+  p.querySelector('.panel-head h2').after(kit.infoTip(tip, { label }));
+  return p;
+}
+
+// Focus the watched-repo input (the Add machine panel links here).
+function focusRepoInput() {
+  const el = document.getElementById('repo-add');
+  if (!el) return;
+  el.scrollIntoView({ block: 'center' });
+  el.focus();
+}
+
+// Move focus to el only if the user has not moved on while a request was
+// pending: focus is nowhere, or still on a control that started the action.
+function focusIfIdle(el, ...from) {
+  const a = document.activeElement;
+  if (!a || a === document.body || from.includes(a)) el.focus();
+}
+
 function reposPanel(ctx, store) {
-  const list = h('ul', { class: 'list-edit' });
+  const list = h('ul', { class: 'list-edit repo-list' });
   const msg = msgEl();
-  const input = h('input', { type: 'text', class: 'mono', placeholder: 'owner/repo', 'aria-label': 'Repo to watch', style: 'flex:1', autocomplete: 'off', spellcheck: 'false' });
-  const save = async next => {
+  const input = h('input', { id: 'repo-add', type: 'text', class: 'mono', placeholder: 'owner/repo', 'aria-label': 'Repository to watch, as owner/repo', autocomplete: 'off', spellcheck: 'false' });
+  // A removal is undone, not confirmed: the row goes at once and the message
+  // offers Undo, which puts the repo back.
+  const remove = async r => {
+    const repos = store.st.watched_repos || [];
     try {
-      await store.write({ watched_repos: next });
-      say(msg, 'ok', 'Saved. New repos are picked up on the next poll.');
+      await store.write({ watched_repos: repos.filter(x => x !== r) });
     } catch (err) {
       say(msg, 'err', err.message);
+      return;
     }
+    // Undo stays offered after a failed retry, so a transient error can be
+    // retried.
+    const offerUndo = (kind, text) => {
+      const undo = h('button', { class: 'btn link', type: 'button' }, 'Undo');
+      undo.addEventListener('click', async () => {
+        const now = store.st.watched_repos || [];
+        try {
+          if (!now.includes(r)) await store.write({ watched_repos: [...now, r] });
+          say(msg, 'ok', `Watching ${r}.`);
+          focusIfIdle(input, undo);
+        } catch (err) {
+          offerUndo('err', `Couldn't restore ${r}: ${err.message}`);
+        }
+      });
+      msg.className = `msg ${kind}`;
+      msg.textContent = '';
+      msg.append(`${text} `, undo);
+      focusIfIdle(undo);
+    };
+    offerUndo('', `Removed ${r}.`);
   };
   const paint = () => {
     const repos = store.st.watched_repos || [];
     list.textContent = '';
-    if (!repos.length) {
-      list.appendChild(h('li', null, h('span', { class: 'muted' }, 'No repos watched yet. Add one below as owner/repo.')));
-    }
+    if (!repos.length) list.appendChild(h('li', { class: 'repo-empty' }, kit.emptyState({ text: 'No repositories.', inline: true })));
     for (const r of repos) {
-      const rm = store.button(h('button', { class: 'btn ghost small', type: 'button', 'aria-label': `Remove ${r}`, title: `Stop watching ${r}` }, withIcon('x', 'Remove')));
-      rm.addEventListener('click', () => save(repos.filter(x => x !== r)));
+      const rm = store.button(h('button', { class: 'btn icon danger-quiet', type: 'button', 'aria-label': `Remove ${r}`, title: `Remove ${r}` }, lucide('trash-2')));
+      rm.addEventListener('click', () => remove(r));
       list.appendChild(h('li', null, h('span', { class: 'mono' }, r), rm));
     }
   };
   paint();
   store.onChange(paint);
-  const form = h('form', { class: 'row' }, input, store.button(h('button', { class: 'btn', type: 'submit' }, withIcon('plus', 'Add'))));
-  form.addEventListener('submit', e => {
+  const form = h('form', { class: 'row repo-add' }, input, store.button(h('button', { class: 'btn', type: 'submit' }, withIcon('plus', 'Add repository'))));
+  form.addEventListener('submit', async e => {
     e.preventDefault();
     const repos = store.st.watched_repos || [];
     const v = input.value.trim().replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/$/, '');
-    if (!REPO_RE.test(v)) { say(msg, 'err', 'Use the form owner/repo, for example acme/web.'); return; }
+    if (!REPO_RE.test(v)) { say(msg, 'err', 'Use owner/repo, for example acme/web.'); return; }
     if (repos.includes(v)) { say(msg, 'err', `${v} is already watched.`); return; }
+    // Clear at once so the next repo can be typed while this one saves; put
+    // the value back only if the save fails and the box is still empty.
+    const submitted = input.value;
     input.value = '';
-    save([...repos, v]);
+    try {
+      await store.write({ watched_repos: [...repos, v] });
+      say(msg, 'ok', `Watching ${v}.`);
+    } catch (err) {
+      if (input.value === '') input.value = submitted;
+      say(msg, 'err', err.message);
+    }
   });
-  return ui.panel('Watched repos', h('div', null, list, form, msg,
-    h('p', { class: 'help small faint', style: 'margin:6px 0 0' }, 'Jobs are read from these repos through the GitHub API. Whole-org watch is not supported yet.')));
+  const poll = store.st.poll_interval_s;
+  return infoPanel('Watched repositories', [
+    'Jobs are read from these repos through the GitHub API.',
+    poll ? `A new repo shows up after the next sync (every ${poll} s).` : 'A new repo shows up after the next sync.',
+    'Whole-org watch is not supported yet.',
+  ], 'About watched repositories', h('div', null, list, form, msg));
 }
 
+// The target is a choice, not a magic number: "Auto (observed)" sends 0,
+// which the server reads as "use the observed rate".
 function numbersPanel(ctx, store) {
-  const st = store.st;
   const msg = msgEl();
-  const target = h('input', { id: 'target', type: 'number', min: 0, step: '0.5', class: 'mono', value: st.merges_per_day_target, style: 'width:110px' });
-  const form = h('form', null,
-    h('div', { class: 'field' },
-      h('label', { for: 'target' }, 'Merges per day target'),
-      target,
-      h('div', { class: 'help' }, '0 uses the observed rate (default-branch pushes per day). Capacity estimates load and headroom at this target.')),
-    h('div', { class: 'row' }, store.button(h('button', { class: 'btn primary', type: 'submit' }, 'Save')), msg));
+  const isAuto = () => !(store.st.merges_per_day_target > 0);
+  const mode = v => h('input', { type: 'radio', name: 'target-mode', value: v });
+  const auto = mode('auto');
+  const set = mode('set');
+  const target = h('input', { id: 'target', type: 'number', min: '0', step: 'any', class: 'mono', placeholder: '20', 'aria-label': 'Merges per day', style: 'width:96px' });
+  const custom = h('span', { class: 'target-custom' }, target, h('span', { class: 'muted small' }, 'merges/day'));
+  // In Auto the custom field is disabled as well as hidden, so a stale draft
+  // can never block the form's validation.
+  const sync = () => {
+    custom.classList.toggle('hidden', !set.checked);
+    target.disabled = !set.checked;
+  };
+  const reset = () => {
+    auto.checked = isAuto();
+    set.checked = !auto.checked;
+    target.value = isAuto() ? '' : String(store.st.merges_per_day_target);
+    sync();
+  };
+  auto.addEventListener('change', sync);
+  set.addEventListener('change', () => { sync(); target.focus(); });
+  // An edit makes an earlier "Saved." untrue: clear it.
+  for (const el of [auto, set, target]) el.addEventListener('input', () => say(msg, '', ''));
+  // Repaint from the saved value only after this panel's own save: a save
+  // from another panel must not discard an unsaved draft here.
+  reset();
+  const form = h('form', { novalidate: true },
+    h('fieldset', { class: 'choice' },
+      h('legend', { class: 'vh' }, 'Merges per day target'),
+      h('label', { class: 'choice-opt' }, auto, 'Auto (observed)'),
+      h('label', { class: 'choice-opt' }, set, 'Set target'),
+      custom),
+    h('div', { class: 'row' }, store.button(h('button', { class: 'btn primary', type: 'submit' }, 'Save target')), msg));
   form.addEventListener('submit', async e => {
     e.preventDefault();
-    const t = Number(target.value);
-    if (!Number.isFinite(t) || t < 0) { say(msg, 'err', 'The target must be 0 or more.'); return; }
+    let t = 0;
+    if (set.checked) {
+      t = Number(target.value);
+      if (!target.value || !Number.isFinite(t) || t <= 0) { say(msg, 'err', 'Enter a target above 0.'); target.focus(); return; }
+    }
+    const submitted = `${set.checked}|${target.value}`;
     try {
       await store.write({ merges_per_day_target: t });
-      say(msg, 'ok', 'Saved.');
+      // Compare and reset: an edit made while the save was pending is kept,
+      // and the message names what was saved.
+      if (`${set.checked}|${target.value}` === submitted) {
+        reset();
+        say(msg, 'ok', 'Saved.');
+      } else {
+        say(msg, 'ok', t > 0 ? `Saved ${t} merges/day.` : 'Saved Auto (observed).');
+      }
     } catch (err) {
       say(msg, 'err', err.message);
     }
   });
-  return ui.panel('Capacity target', form);
+  return infoPanel('Capacity target', [
+    'Capacity estimates load and headroom at this many merges per day.',
+    'Auto uses the observed rate: default-branch pushes per day.',
+  ], 'About the capacity target', form);
 }
 
 // Longest lifetime, in minutes, of a join token that creates a runner.
@@ -225,40 +321,66 @@ function minutesText(m) {
   return `${hours} hour${hours === 1 ? '' : 's'}`;
 }
 
+function chip(text, kind, title) {
+  return h('span', { class: ['chip', kind || null], title }, text);
+}
+
 function addMachinePanel(ctx, store) {
-  const body = h('div');
   const ttl = h('select', { id: 'jt-ttl' }, [[15, '15 minutes'], [60, '1 hour'], [240, '4 hours'], [1440, '1 day'], [10080, '7 days']].map(([v, t]) => h('option', { value: v, selected: v === 60 }, t)));
   const uses = h('input', { id: 'jt-uses', type: 'number', min: 1, max: 50, value: 1, class: 'mono', style: 'width:80px' });
   const want = h('input', { type: 'checkbox', id: 'jt-runner' });
   const repo = h('select', { id: 'jt-repo' });
-  const fillRepos = () => {
-    const repos = store.st.watched_repos || [];
-    const keep = repo.value;
-    repo.textContent = '';
-    if (!repos.length) repo.appendChild(h('option', { value: '' }, 'watch a repo first'));
-    for (const r of repos) repo.appendChild(h('option', { value: r, selected: r === keep }, r));
-    repo.disabled = !repos.length;
-  };
-  fillRepos();
-  store.onChange(fillRepos);
   const labels = h('input', { id: 'jt-labels', type: 'text', class: 'mono', placeholder: 'mac-fleet, fast', style: 'width:100%' });
   const count = h('input', { id: 'jt-count', type: 'number', min: 1, max: 8, value: 1, class: 'mono', style: 'width:80px' });
   const noDefault = h('input', { type: 'checkbox', id: 'jt-nodefault' });
-  const spec = h('div', { class: 'hidden', style: 'border-left:2px solid var(--as-border-strong);padding-left:12px;margin-bottom:12px' },
-    h('div', { class: 'field' }, h('div', { class: 'help', id: 'jt-runner-limits' },
-      `Uses is 1 and the token expires within ${minutesText(RUNNER_JOIN_TTL)}: a runner join token registers a runner on your repo, so it is single-use and short-lived.`)),
-    h('div', { class: 'field' }, h('label', { for: 'jt-repo' }, 'Repo (from the watch list)'), repo),
-    h('div', { class: 'field' }, h('label', { for: 'jt-labels' }, 'Extra labels, comma separated'), labels),
-    h('div', { class: 'row', style: 'margin-bottom:12px' },
-      h('div', { class: 'field', style: 'margin:0' }, h('label', { for: 'jt-count' }, 'Runners'), count),
-      h('label', { class: 'row small', style: 'margin-top:16px' }, noDefault, 'No default labels (drop self-hosted, OS and arch)')));
+  const go = h('button', { class: 'btn primary', type: 'submit', 'aria-describedby': 'jt-reason' }, withIcon('terminal', 'Create command'));
+  const reason = h('span', { class: 'gate-reason', id: 'jt-reason' });
+  const msg = msgEl();
+  const out = h('div');
+
+  // Runner creation needs a watched repo: without one the toggle is off and
+  // says why, with a way to add one. Plain enrollment stays available.
+  const needRepo = h('span', { class: 'gate-reason' }, 'Repository required',
+    h('button', { class: 'btn link', type: 'button', onclick: focusRepoInput }, 'Add repository'));
+  const limits = h('span', { class: 'row runner-limits hidden' }, chip('Single use'), chip(`Up to ${minutesText(RUNNER_JOIN_TTL)}`));
+
+  // The one-line reason the Create button is disabled, or '' when it is not.
+  const blocker = () => {
+    const u = Number(uses.value);
+    if (!want.checked && !(Number.isInteger(u) && u >= 1 && u <= 50)) return 'Uses must be 1 to 50';
+    if (!want.checked) return '';
+    if (!repo.value) return 'Repository required';
+    const c = Number(count.value);
+    if (!(Number.isInteger(c) && c >= 1 && c <= 8)) return 'Runner count must be 1 to 8';
+    const ls = labels.value.split(',').map(x => x.trim()).filter(Boolean);
+    if (ls.some(l => !/^[A-Za-z0-9_.-]{1,64}$/.test(l))) return 'Labels: letters, digits, . - _ only';
+    if (noDefault.checked && !ls.length) return 'Add a label: default labels are off';
+    return '';
+  };
+  let creating = false;
+  const gate = () => {
+    const why = blocker();
+    go.disabled = creating || !!why;
+    reason.textContent = why;
+  };
+
+  const spec = h('div', { class: 'runner-spec hidden' },
+    h('div', { class: 'field' }, h('label', { for: 'jt-repo' }, 'Repository'), repo),
+    h('div', { class: 'row', style: 'align-items:flex-end;margin-bottom:12px' },
+      h('div', { class: 'field', style: 'margin:0' }, h('label', { for: 'jt-count' }, 'Runner count'), count),
+      h('div', { class: 'field', style: 'margin:0;flex:1' }, h('label', { for: 'jt-labels' }, 'Extra labels'), labels)),
+    h('div', { class: 'row small' },
+      h('label', { class: 'row', style: 'gap:6px' }, noDefault, 'Skip default labels'),
+      kit.infoTip(['Drops the self-hosted, OS and arch labels.', 'Jobs then target the runner by your extra labels only.'], { label: 'About default labels' })));
+
   // A runner join token is single-use and expires within RUNNER_JOIN_TTL
-  // minutes (the server enforces the same limits).
-  // Unticking brings back the plain token's Uses and lifetime.
+  // minutes (the server enforces the same limits). Unticking brings back the
+  // plain token's Uses and lifetime.
   let usesBefore = uses.value;
   let ttlBefore = ttl.value;
-  want.addEventListener('change', () => {
+  const applyRunner = () => {
     spec.classList.toggle('hidden', !want.checked);
+    limits.classList.toggle('hidden', !want.checked);
     if (want.checked) {
       usesBefore = uses.value;
       ttlBefore = ttl.value;
@@ -269,59 +391,103 @@ function addMachinePanel(ctx, store) {
       ttl.value = ttlBefore;
     }
     uses.disabled = want.checked;
+    // Runner fields are disabled while runner creation is off, so a stale
+    // value there never blocks plain enrollment.
+    for (const el of [repo, count, labels, noDefault]) el.disabled = !want.checked;
     for (const o of ttl.options) o.disabled = want.checked && Number(o.value) > RUNNER_JOIN_TTL;
-  });
-  const msg = msgEl();
-  const out = h('div');
-  const go = h('button', { class: 'btn primary', type: 'submit' }, withIcon('terminal', 'Create join command'));
-  const form = h('form', null,
+    gate();
+  };
+  want.addEventListener('change', applyRunner);
+
+  const fillRepos = () => {
+    const repos = store.st.watched_repos || [];
+    const keep = repo.value;
+    repo.textContent = '';
+    for (const r of repos) repo.appendChild(h('option', { value: r, selected: r === keep }, r));
+    want.disabled = !repos.length;
+    needRepo.classList.toggle('hidden', !!repos.length);
+    if (!repos.length && want.checked) {
+      want.checked = false;
+      applyRunner();
+    }
+    gate();
+  };
+  applyRunner();
+  fillRepos();
+  store.onChange(fillRepos);
+  for (const el of [uses, count, labels, noDefault, repo]) {
+    el.addEventListener('input', gate);
+    el.addEventListener('change', gate);
+  }
+
+  // blocker() is the validator; native validation is off so it can never
+  // stop a submit without saying why.
+  const form = h('form', { novalidate: true },
     h('div', { class: 'row', style: 'margin-bottom:12px' },
       h('div', { class: 'field', style: 'margin:0' }, h('label', { for: 'jt-ttl' }, 'Expires after'), ttl),
       h('div', { class: 'field', style: 'margin:0' }, h('label', { for: 'jt-uses' }, 'Uses'), uses)),
-    h('label', { class: 'row', style: 'margin-bottom:10px' }, want, 'Also create a managed runner on the machine'),
+    h('div', { class: 'row', style: 'margin-bottom:10px' },
+      h('label', { class: 'row', style: 'gap:6px' }, want, 'Also create a runner'),
+      kit.infoTip([
+        `A runner command registers a GitHub runner on the repo, so it is single use and expires within ${minutesText(RUNNER_JOIN_TTL)}.`,
+        'Runners can only be created for watched repos.',
+      ], { label: 'About runner creation' }),
+      limits, needRepo),
     spec,
-    h('div', { class: 'row' }, go, msg));
+    h('div', { class: 'row' }, go, reason, msg));
   form.addEventListener('submit', async e => {
     e.preventDefault();
+    if (blocker()) { gate(); return; }
     const req = { ttl_minutes: Number(ttl.value), uses: Number(uses.value) || 1 };
-    if (!(req.uses >= 1 && req.uses <= 50)) { say(msg, 'err', 'Uses must be 1 to 50.'); return; }
     if (want.checked) {
-      if (req.uses !== 1 || req.ttl_minutes > RUNNER_JOIN_TTL) { say(msg, 'err', `A runner join token is single-use and expires within ${minutesText(RUNNER_JOIN_TTL)}.`); return; }
-      if (!repo.value) { say(msg, 'err', 'Add a watched repo first; runners can only be created for watched repos.'); return; }
       const ls = labels.value.split(',').map(x => x.trim()).filter(Boolean);
-      if (ls.some(l => !/^[A-Za-z0-9_.-]{1,64}$/.test(l))) { say(msg, 'err', 'Labels may use letters, digits, dot, dash and underscore.'); return; }
-      const c = Number(count.value) || 1;
-      if (!(c >= 1 && c <= 8)) { say(msg, 'err', 'Runners must be 1 to 8.'); return; }
-      if (noDefault.checked && !ls.length) { say(msg, 'err', 'With no default labels, add at least one label so jobs can target the runner.'); return; }
-      req.runner = { repo: repo.value, count: c };
+      req.runner = { repo: repo.value, count: Number(count.value) || 1 };
       if (ls.length) req.runner.labels = ls;
       if (noDefault.checked) req.runner.no_default_labels = true;
     }
-    go.disabled = true;
+    creating = true;
+    gate();
     say(msg, '', '');
     try {
       const res = await api.createJoinToken(req);
       out.textContent = '';
       out.appendChild(commandBox(res, req.uses));
+      // One primary action at a time: once there is a command, Copy is it.
+      go.classList.remove('primary');
+      say(msg, 'ok', 'Command ready.');
+      const copy = out.querySelector('.cmd .btn');
+      if (copy) focusIfIdle(copy, go);
     } catch (err) {
       // e.g. 403 when the server is on plain HTTP without the admin's opt-in:
       // show the server's message as-is.
       say(msg, 'err', err.message);
     } finally {
-      go.disabled = false;
+      creating = false;
+      gate();
     }
   });
-  body.append(
-    h('p', { class: 'muted', style: 'margin:0 0 12px' }, 'Creates a join token and a one-line command. Paste it on the new machine: it installs agentsmith, enrolls, and starts the agent. The machine appears within 15 s.'),
-    form, out);
-  const p = ui.panel('Add machine', body);
+  const p = infoPanel('Add machine', [
+    'Run the command on the new machine: it installs agentsmith, enrolls the machine and starts the agent.',
+    'The machine appears on Machines within 15 s.',
+  ], 'About adding a machine', h('div', null,
+    h('div', { class: 'panel-lead' }, 'Create a command, then run it on the new machine.'),
+    form, out));
   p.id = 'add-machine';
   return p;
 }
 
+// expiresText: "14:05" today, "23 Nov 14:05" otherwise; '' when unparseable.
+function expiresText(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const hm = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
+  if (d.toDateString() === new Date().toDateString()) return hm;
+  return `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${hm}`;
+}
+
 function commandBox(res, uses) {
-  const pre = h('pre', { class: 'mono' }, res.command);
-  const copy = h('button', { class: 'btn', type: 'button' }, withIcon('copy', 'Copy'));
+  const pre = h('pre', { class: 'mono', id: 'jt-command' }, res.command);
+  const copy = h('button', { class: 'btn primary', type: 'button', 'aria-describedby': 'jt-command' }, withIcon('copy', 'Copy command'));
   copy.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(res.command);
@@ -333,16 +499,32 @@ function commandBox(res, uses) {
       s.removeAllRanges(); s.addRange(r);
       setLabel(copy, 'Selected: press Ctrl+C or ⌘C');
     }
-    setTimeout(() => { setLabel(copy, 'Copy'); }, 2500);
+    setTimeout(() => { setLabel(copy, 'Copy command'); }, 2500);
   });
-  const exp = new Date(res.expires_at);
-  const when = Number.isNaN(exp.getTime()) ? 'n/a' : exp.toLocaleString('en-GB', { hour12: false });
   const n = uses || 1;
-  const usesText = n === 1 ? 'The token is single-use' : `The token works for up to ${n} machines`;
-  return h('div', { style: 'margin-top:14px' },
-    h('div', { class: 'flabel muted small' }, n === 1 ? 'Run this on the new machine' : `Run this on each new machine (up to ${n})`),
-    h('div', { class: 'cmd' }, pre, copy),
-    h('p', { class: 'small', style: 'margin:4px 0' }, pill('warn', 'shown once'), ' This command is shown only now.'),
-    h('p', { class: 'small muted', style: 'margin:4px 0' },
-      `${usesText} and expires at ${when}. To keep it out of shell history, run the same command without the AGENTSMITH_JOIN_TOKEN= part and paste the token when the installer asks.`));
+  const exp = expiresText(res.expires_at);
+  const full = new Date(res.expires_at);
+  return h('div', { class: 'cmdbox' },
+    h('div', { class: 'cmdbox-head' },
+      h('span', { class: 'flabel' }, n === 1 ? 'Run on the new machine' : 'Run on each new machine'),
+      h('span', { class: 'row cmdbox-chips' },
+        chip('Shown once', 'warn'),
+        chip(n === 1 ? 'Single use' : `Up to ${n} machines`),
+        exp ? chip(`Expires ${exp}`, null, full.toLocaleString('en-GB', { hour12: false })) : null,
+        kit.infoTip([
+          'To keep the token out of shell history, run the command without the AGENTSMITH_JOIN_TOKEN=… part.',
+          'The installer then asks for the token.',
+        ], { label: 'Keep the token out of shell history' }))),
+    h('div', { class: 'cmd' }, pre, copy));
+}
+
+// Read-only facts from server.json: a quiet disclosure, not a form.
+function serverFacts(st) {
+  const fact = (k, v) => [h('dt', null, k), h('dd', null, v)];
+  return h('details', { class: 'facts' },
+    h('summary', null, 'Server details'),
+    h('dl', { class: 'kv' },
+      fact('Join URL', st.public_url || kit.dash()),
+      fact('GitHub sync interval', st.poll_interval_s ? `${st.poll_interval_s} s` : kit.dash()),
+      fact('Job history import window', st.backfill_hours ? `${st.backfill_hours} h` : kit.dash())));
 }

@@ -1,0 +1,66 @@
+/* Settings (pages/settings.js) and Login (pages/login.js).
+ * Colours and fonts come only from tokens.css. */
+
+/* Visually hidden, still read by screen readers */
+.vh { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* Login: a compact brand anchor, then the task */
+.login .brand { padding: 0 0 10px; }
+.login .brand img { height: 36px; margin: -6px 0 -4px -3px; }
+.login h1 { font-family: var(--as-font-display); font-stretch: 75%; font-size: 22px; font-weight: 700; margin: 0 0 14px; }
+.login-label { display: flex; align-items: center; gap: 4px; color: var(--as-text-muted); font-size: 12px; }
+
+/* A panel's InfoTip sits right after its heading, outside it */
+.panel-head h2 + .infotip { margin-left: -6px; }
+.panel-lead { color: var(--as-text-muted); margin: 0 0 12px; }
+
+/* Icon-only button (e.g. remove a watched repo) */
+.btn.icon { padding: 4px; width: 28px; height: 28px; background: transparent; border-color: transparent; color: var(--as-text-muted); }
+.btn.icon .ico { width: 15px; height: 15px; }
+.btn.icon:hover { background: var(--as-surface-2); border-color: var(--as-border); color: var(--as-text); }
+.btn.icon.danger-quiet:hover, .btn.icon.danger-quiet:focus-visible { color: var(--as-fail); }
+
+/* Watched repositories */
+.repo-list li { min-height: 36px; padding: 2px 0; }
+.repo-list li.repo-empty { border-bottom: 1px solid var(--as-border); }
+.repo-list .es.inline { padding: 8px 0; }
+.repo-add { margin-bottom: 4px; }
+.repo-add input { flex: 1; }
+.msg .btn.link { font-size: inherit; color: var(--as-text); }
+
+/* Two-way choice with a revealed value (capacity target) */
+.choice { display: flex; align-items: center; gap: 6px 16px; flex-wrap: wrap; border: 0; margin: 0 0 12px; padding: 0; min-height: 30px; }
+.choice-opt { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.choice input[type=radio] { margin: 0; accent-color: var(--as-text); }
+.target-custom { display: inline-flex; align-items: center; gap: 6px; }
+
+/* Short facts as chips: sentence case, UI font (scoped: machines.css has its own .chip) */
+#add-machine .chip {
+  display: inline-flex; align-items: center; white-space: nowrap;
+  font-size: 11.5px; line-height: 1.5; padding: 0 7px; border-radius: var(--as-radius-sm);
+  border: 1px solid var(--as-border-strong); color: var(--as-text-muted);
+}
+#add-machine .chip.warn { color: var(--as-warn); border-color: currentColor; }
+
+/* Add machine */
+.runner-limits { gap: 6px; }
+.runner-spec { border-left: 2px solid var(--as-border-strong); padding-left: 12px; margin: 0 0 12px; }
+.gate-reason { display: inline-flex; align-items: center; gap: 8px; color: var(--as-text-muted); font-size: 12px; }
+.gate-reason:empty { display: none; }
+label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor: not-allowed; }
+
+/* Generated command: copy first, facts as chips */
+.cmdbox { margin-top: 14px; border-top: 1px solid var(--as-border); padding-top: 12px; }
+.cmdbox-head { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
+.cmdbox-head .flabel { font-weight: 600; font-size: 12.5px; }
+.cmdbox-chips { gap: 6px; }
+.cmdbox .cmd { align-items: flex-start; }
+.cmdbox .cmd .btn { flex: none; }
+
+/* Read-only server facts: a quiet disclosure, not a card */
+.facts { margin: 0 0 14px; padding: 0 2px; font-size: 12.5px; }
+.facts > summary { cursor: pointer; color: var(--as-text-muted); padding: 6px 0; width: max-content; }
+.facts > summary:hover { color: var(--as-text); }
+.facts > summary:focus-visible { outline: none; box-shadow: var(--as-focus); border-radius: var(--as-radius-sm); }
+.facts .kv { padding: 4px 0 0 16px; }
+.login-label .infotip-pop code { white-space: nowrap; }
