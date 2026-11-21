@@ -209,7 +209,7 @@ func TestTokenCreateOutput(t *testing.T) {
 	if len(lines) != 2 || !joinTokenRE.MatchString(lines[0]) {
 		t.Fatalf("stdout:\n%s", c.out)
 	}
-	if lines[1] != "curl -fsSL --noproxy '*' 'http://127.0.0.1:7878/install.sh' | AGENTSMITH_JOIN_TOKEN="+lines[0]+" sh -s -- --join 'http://127.0.0.1:7878' --allow-http" {
+	if lines[1] != joinCommand("http://127.0.0.1:7878", lines[0]) {
 		t.Fatalf("command: %s", lines[1])
 	}
 	st, _ := openStore(dir)
@@ -253,7 +253,7 @@ func TestTokenCreateOutput(t *testing.T) {
 	if err := c.main([]string{"token", "create", "--data-dir", dir}); err != nil {
 		t.Fatal(err)
 	}
-	if l := strings.Split(c.out.String(), "\n"); len(l) < 2 || !strings.HasPrefix(l[1], "curl -fsSL --proto '=https' --proto-redir '=https' 'https://ci.example.com/install.sh' | ") {
+	if l := strings.Split(c.out.String(), "\n"); len(l) < 2 || !strings.HasPrefix(l[1], "as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 'https://ci.example.com/install.sh') && ") {
 		t.Fatalf("https CLI command: %q", c.out.String())
 	}
 
