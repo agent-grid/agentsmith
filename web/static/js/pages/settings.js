@@ -166,6 +166,13 @@ function focusRepoInput() {
   el.focus();
 }
 
+// Move focus to el only if the user has not moved on while a request was
+// pending: focus is nowhere, or still on a control that started the action.
+function focusIfIdle(el, ...from) {
+  const a = document.activeElement;
+  if (!a || a === document.body || from.includes(a)) el.focus();
+}
+
 function reposPanel(ctx, store) {
   const list = h('ul', { class: 'list-edit repo-list' });
   const msg = msgEl();
@@ -189,7 +196,7 @@ function reposPanel(ctx, store) {
         try {
           if (!now.includes(r)) await store.write({ watched_repos: [...now, r] });
           say(msg, 'ok', `Watching ${r}.`);
-          input.focus();
+          focusIfIdle(input, undo);
         } catch (err) {
           offerUndo('err', `Couldn't restore ${r}: ${err.message}`);
         }
@@ -197,7 +204,7 @@ function reposPanel(ctx, store) {
       msg.className = `msg ${kind}`;
       msg.textContent = '';
       msg.append(`${text} `, undo);
-      undo.focus();
+      focusIfIdle(undo);
     };
     offerUndo('', `Removed ${r}.`);
   };
@@ -220,9 +227,12 @@ function reposPanel(ctx, store) {
     const v = input.value.trim().replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/$/, '');
     if (!REPO_RE.test(v)) { say(msg, 'err', 'Use owner/repo, for example acme/web.'); return; }
     if (repos.includes(v)) { say(msg, 'err', `${v} is already watched.`); return; }
+    const submitted = input.value;
     try {
       await store.write({ watched_repos: [...repos, v] });
-      input.value = '';
+      // Clear only what was submitted: a draft typed while the save was
+      // pending is kept.
+      if (input.value === submitted) input.value = '';
       say(msg, 'ok', `Watching ${v}.`);
     } catch (err) {
       say(msg, 'err', err.message);
@@ -279,10 +289,17 @@ function numbersPanel(ctx, store) {
       t = Number(target.value);
       if (!target.value || !Number.isFinite(t) || t <= 0) { say(msg, 'err', 'Enter a target above 0.'); target.focus(); return; }
     }
+    const submitted = `${set.checked}|${target.value}`;
     try {
       await store.write({ merges_per_day_target: t });
-      reset();
-      say(msg, 'ok', 'Saved.');
+      // Compare and reset: an edit made while the save was pending is kept,
+      // and the message names what was saved.
+      if (`${set.checked}|${target.value}` === submitted) {
+        reset();
+        say(msg, 'ok', 'Saved.');
+      } else {
+        say(msg, 'ok', t > 0 ? `Saved ${t} merges/day.` : 'Saved Auto (observed).');
+      }
     } catch (err) {
       say(msg, 'err', err.message);
     }
@@ -438,7 +455,7 @@ function addMachinePanel(ctx, store) {
       go.classList.remove('primary');
       say(msg, 'ok', 'Command ready.');
       const copy = out.querySelector('.cmd .btn');
-      if (copy) copy.focus();
+      if (copy) focusIfIdle(copy, go);
     } catch (err) {
       // e.g. 403 when the server is on plain HTTP without the admin's opt-in:
       // show the server's message as-is.

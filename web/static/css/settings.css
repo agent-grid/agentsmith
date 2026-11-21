@@ -34,13 +34,13 @@
 .choice input[type=radio] { margin: 0; accent-color: var(--as-text); }
 .target-custom { display: inline-flex; align-items: center; gap: 6px; }
 
-/* Short facts as chips: sentence case, UI font */
-.chip {
+/* Short facts as chips: sentence case, UI font (scoped: machines.css has its own .chip) */
+#add-machine .chip {
   display: inline-flex; align-items: center; white-space: nowrap;
   font-size: 11.5px; line-height: 1.5; padding: 0 7px; border-radius: var(--as-radius-sm);
   border: 1px solid var(--as-border-strong); color: var(--as-text-muted);
 }
-.chip.warn { color: var(--as-warn); border-color: currentColor; }
+#add-machine .chip.warn { color: var(--as-warn); border-color: currentColor; }
 
 /* Add machine */
 .runner-limits { gap: 6px; }
