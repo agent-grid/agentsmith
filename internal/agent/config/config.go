@@ -23,6 +23,27 @@ type Config struct {
 	DisplayName string     `json:"display_name,omitempty"`
 	Managed     []Managed  `json:"managed"`
 	Observe     []Observed `json:"observe"`
+	// Drain is the stored drain instruction of #78, kept byte for byte so a
+	// read-modify-write by this binary never drops it. Read it with Draining.
+	Drain json.RawMessage `json:"drain,omitempty"`
+}
+
+// Draining reports whether the stored drain instruction (#78) holds this
+// machine out of service: desired "drain" without a local override. A drain
+// value that cannot be read counts as draining, so a start guard fails
+// closed.
+func (c Config) Draining() bool {
+	if len(c.Drain) == 0 || string(c.Drain) == "null" {
+		return false
+	}
+	var d struct {
+		Desired  string `json:"desired"`
+		Override bool   `json:"override"`
+	}
+	if err := json.Unmarshal(c.Drain, &d); err != nil {
+		return true
+	}
+	return d.Desired == "drain" && !d.Override
 }
 
 type Managed struct {
