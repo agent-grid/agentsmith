@@ -45,6 +45,9 @@ export async function load(ctx) {
 
 const machineHref = id => `#/machines/${encodeURIComponent(id)}`;
 const viewMachine = id => ({ label: 'View machine', href: machineHref(id), small: true });
+// The live list holds active jobs created in the last 72 h; the Jobs page's
+// 7-day window covers all of them (its default 24 h would drop older ones).
+const QUEUE_HREF = '#/jobs?window=7d&status=queued';
 
 function liveState(d) {
   const live = d.running || [];
@@ -53,7 +56,8 @@ function liveState(d) {
   const oldest = waiting.reduce((a, j) => Math.max(a, elapsed(j.created_at) || 0), 0);
   // The Jobs status filter takes one value; link only when it covers all of them.
   const allQueued = waiting.length > 0 && waiting.every(j => j.status === 'queued');
-  return { live, capped, waiting, running: live.length - waiting.length, oldest, allQueued };
+  const onFleet = live.filter(j => j.status === 'in_progress' && j.ran_on === 'fleet').length;
+  return { live, capped, waiting, running: live.length - waiting.length, onFleet, oldest, allQueued };
 }
 
 // Everything wrong right now, worst first. Each row: a status shape, the
@@ -63,6 +67,7 @@ function attentionItems(d, machines, details, ls) {
   for (const m of machines || []) {
     if (m.status !== 'offline') continue;
     items.push({
+      key: `machine:${m.id}`,
       kind: 'offline', what: [osIcon(m.host && m.host.os), h('strong', null, m.display_name), ' offline'],
       meta: m.last_seen_at ? `Last seen ${fmtDur(elapsed(m.last_seen_at))} ago` : 'Never checked in',
       action: viewMachine(m.id),
@@ -70,6 +75,7 @@ function attentionItems(d, machines, details, ls) {
   }
   if (!machines && d.machines.offline > 0) {
     items.push({
+      key: 'machines-offline',
       kind: 'offline', what: `${d.machines.offline} machine${d.machines.offline > 1 ? 's' : ''} offline`,
       action: { label: 'View machines', href: '#/machines', small: true },
     });
@@ -81,25 +87,27 @@ function attentionItems(d, machines, details, ls) {
       if (r.failing) {
         items.push({
           kind: 'fail', what: [name, ' failing', ...on], meta: 'Restarts stopped',
+          key: `runner:${md.id}:${r.root_hash}`,
           info: 'The agent gave up restarting this runner after repeated crashes.',
           action: viewMachine(md.id),
         });
       } else if (!r.listener) {
-        items.push({ kind: 'offline', what: [name, ' not listening', ...on], action: viewMachine(md.id) });
+        items.push({ key: `runner:${md.id}:${r.root_hash}`, kind: 'offline', what: [name, ' not listening', ...on], action: viewMachine(md.id) });
       }
     }
   }
   if (ls.waiting.length && ls.oldest > WAIT_ALERT_S) {
     items.push({
+      key: 'queue',
       kind: 'queued', what: `${liveCount(ls.waiting.length, ls.capped)} job${ls.waiting.length > 1 ? 's' : ''} waiting`,
       meta: `Oldest ${fmtDur(ls.oldest)}`,
-      action: ls.allQueued ? { label: 'View queue', href: '#/jobs?status=queued', small: true } : null,
+      action: ls.allQueued ? { label: 'View queue', href: QUEUE_HREF, small: true } : null,
     });
   }
   const g = d.github;
   if (g.configured && g.last_error) {
     items.push({
-      kind: 'fail', what: 'GitHub sync failing',
+      kind: 'fail', what: 'GitHub sync failing', key: 'github-sync-error',
       meta: g.next_retry_at ? `Retry ${clock(g.next_retry_at)}` : null,
       info: kit.tipFacts([['Error', g.last_error]]),
       action: { label: 'GitHub settings', href: '#/settings', small: true },
@@ -114,11 +122,11 @@ function clock(t) {
 
 function attention(items) {
   return h('section', { class: 'attention', 'aria-label': 'Needs attention' },
-    items.map(it => h('div', { class: 'attention-item' },
+    items.map(it => h('div', { class: 'attention-item', 'data-scope': it.key },
       h('span', { class: ['att-shape', it.kind] }, icon(it.kind)),
       h('span', { class: 'att-what' }, it.what),
       it.meta ? h('span', { class: 'att-meta' }, it.meta) : null,
-      it.info ? kit.infoTip(it.info, { label: 'Details' }) : null,
+      it.info ? kit.infoTip(it.info, { label: 'Details', key: it.key }) : null,
       h('span', { class: 'spacer' }),
       kit.action(it.action))));
 }
@@ -138,11 +146,11 @@ function syncStatus(g) {
   else if (g.next_retry_at) state = pill('warn', `GitHub sync paused until ${clock(g.next_retry_at)}`);
   else if (g.last_success_at) state = h('span', { class: 'pill pass' }, icon('pass'), h('span', { class: 'word' }, 'GitHub synced ', ago(g.last_success_at)));
   else state = pill('queued', 'GitHub not synced yet');
-  return h('span', { class: 'sync' }, state, kit.infoTip([facts], { label: 'GitHub sync details' }));
+  return h('span', { class: 'sync' }, state, kit.infoTip([facts], { label: 'GitHub sync details', key: 'github-sync' }));
 }
 
 function githubBanner() {
-  return h('div', { class: 'statusline', role: 'status' },
+  return h('div', { class: 'statusline', role: 'status', 'data-scope': 'github-banner' },
     icon('warn'), h('span', null, 'GitHub disconnected'),
     h('span', { class: 'spacer' }),
     kit.action({ label: 'Connect GitHub', href: '#/settings', icon: 'plug', small: true }));
@@ -167,12 +175,13 @@ function liveRow(d, ls) {
       }),
       kit.statTile({
         label: 'Waiting for a runner', value: liveCount(ls.waiting.length, ls.capped),
-        href: ls.allQueued ? '#/jobs?status=queued' : null,
+        href: ls.allQueued ? QUEUE_HREF : null,
         sub: ls.waiting.length ? [h('span', null, 'Oldest '), h('span', { class: 'mono' }, fmtDur(ls.oldest))] : null,
-        info: 'Jobs GitHub created that no runner has started yet.',
+        info: 'Jobs created in the last 72 h that no runner has started yet.',
       }),
       kit.statTile({
         label: 'Running', value: liveCount(ls.running, ls.capped),
+        sub: ls.running ? [h('span', { class: 'mono' }, String(ls.onFleet)), ' on the fleet'] : null,
         info: 'Jobs in progress on any runner: fleet, GitHub-hosted or other.',
       }),
     ],
@@ -200,7 +209,7 @@ function windowRow(ctx, d, win) {
       kit.statTile({
         label: 'Median queue time', value: isNum(j.queue_p50_s) ? fmtDur(j.queue_p50_s) : null,
         sub: isNum(j.queue_p95_s) ? ['95th percentile ', h('span', { class: 'mono' }, fmtDur(j.queue_p95_s))] : null,
-        info: 'Queue time: from GitHub creating a job to a runner starting it. Fleet jobs that started in this window.',
+        info: 'Queue time: from GitHub creating a job to a runner starting it. Fleet jobs created in this window that have started.',
       }),
       kit.statTile({
         label: 'Fleet utilization', value: isNum(util) ? fmtNum(util, 0) : null, unit: '%',
@@ -211,7 +220,7 @@ function windowRow(ctx, d, win) {
         info: [
           'Busy runner time ÷ online runner time, from machine samples.',
           `The mark is ${UTIL_THRESHOLD}%: above it, jobs start to queue.`,
-          'Telemetry coverage: share of machine time with samples.',
+          'Telemetry coverage: share of time with samples, across machines that checked in or sent samples in this window. A machine silent for the whole window is not counted.',
         ],
       }),
       kit.statTile({
@@ -219,6 +228,7 @@ function windowRow(ctx, d, win) {
         sub: total > 0 ? [h('span', { class: 'mono' }, fmtPct((outside / total) * 100, 0)), ' of runner minutes'] : null,
         meter: kit.stackBar({
           label: 'Runner minutes',
+          format: v => `${fmtNum(v, 0)} min`,
           segments: [
             { label: 'Fleet', value: fleet, tone: 'busy' },
             { label: 'GitHub-hosted', value: hosted, tone: 'mid' },
@@ -235,16 +245,25 @@ function windowRow(ctx, d, win) {
   });
 }
 
+// Bucket size from the points themselves (the server uses 1 min for 1h,
+// 5 min for 24h, 1 h for 7d), falling back to the window's default.
+function bucketWords(pts, win) {
+  const s = pts.length > 1 ? (Date.parse(pts[1].t) - Date.parse(pts[0].t)) / 1000 : { '1h': 60, '24h': 300 }[win] || 3600;
+  return s >= 3600 ? `${Math.round(s / 3600)} h` : `${Math.max(1, Math.round(s / 60))} min`;
+}
+
 function runnersChart(ctx, d, win) {
   const words = (WINDOW_WORDS[win] || win).toLowerCase();
   const pts = d.timeseries || [];
-  const has = pts.some(p => p.online_runners > 0);
-  const bucket = win === '7d' ? '1 h' : '5 min';
+  // Telemetry exists if any bucket has a runner count or a CPU reading; a
+  // sampled fleet with zero runners online is a real zero series.
+  const has = pts.some(p => p.online_runners > 0 || p.busy_runners > 0 || isNum(p.cpu_pct));
+  const bucket = bucketWords(pts, win);
   const tip = h('div', { class: 'chart-tip', 'aria-live': 'polite' }, ' ');
   const box = h('div');
   const fmtT = t => new Date(t).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
   const head = [h('h2', null, `Runners · ${words}`),
-    kit.infoTip([`Bars are averages over ${bucket} buckets.`, 'Online: runners with a listener up. Busy: runners running a job.'], { label: 'About the runners chart' })];
+    kit.infoTip([`Bars are averages over ${bucket} buckets.`, 'Online: runners with a listener up. Busy: runners running a job.'], { label: 'About the runners chart', key: 'runners-chart' })];
   if (!has) {
     const act = d.machines.total === 0
       ? { label: 'Add machine', href: '#/settings?add=1', icon: 'plus', small: true }
@@ -258,7 +277,7 @@ function runnersChart(ctx, d, win) {
     { label: 'Busy (avg)', num: true, cell: p => fmtNum(p.busy_runners, 1) },
     { label: 'Jobs started', num: true, cell: p => String(p.jobs_started) },
     { label: 'CPU', num: true, cell: p => (isNum(p.cpu_pct) ? fmtPct(p.cpu_pct, 0) : kit.dash()) },
-  ]);
+  ], { name: 'Runners chart', key: 'runners-chart' });
   // Drawn once the panel is on the page, so the chart takes its real width.
   const draw = () => chartSlot(box, b => b.appendChild(utilBars(b, pts, {
     height: 170,
@@ -275,7 +294,8 @@ function runnersChart(ctx, d, win) {
 
 // A panel whose header holds nodes (title + InfoTip) rather than a string.
 function panelWith(headKids, right, body, flush = false) {
-  return h('section', { class: 'panel' },
+  const t = [].concat(headKids).find(n => n && n.tagName === 'H2');
+  return h('section', { class: 'panel', 'data-scope': t ? `panel:${t.textContent}` : null },
     h('div', { class: 'panel-head' }, headKids, h('span', { class: 'spacer' }), right),
     h('div', { class: ['panel-body', flush ? 'flush' : null] }, body));
 }
@@ -283,6 +303,12 @@ function panelWith(headKids, right, body, flush = false) {
 // The two job tables answer different questions, so they have different
 // columns: live work (state, wait so far, time running) and finished work
 // (result, queue time, duration, when it finished).
+// A time still counting up: muted "elapsed" styling, no trailing ellipsis.
+function elapsedCell(since, title) {
+  const s = elapsed(since);
+  return isNum(s) ? h('span', { class: 'elapsed', title }, fmtDur(s)) : null;
+}
+
 function liveTable(jobs) {
   return ui.table([
     { label: 'State', cell: j => jobPill(j) },
@@ -290,9 +316,9 @@ function liveTable(jobs) {
     { label: 'Repo', cell: j => h('span', { class: 'mono' }, j.repo), cls: 'trunc' },
     { label: 'Workflow', cell: j => j.workflow, cls: 'trunc' },
     { label: 'Ran on', cell: j => ui.ranOnCell(j) },
-    { label: 'Waited', num: true, title: ui.QUEUE_HELP, cell: j => ui.queueCell(j) },
-    { label: 'Running for', num: true, cell: j => (j.status === 'in_progress' ? ui.durCell(j) : null) },
-  ], jobs);
+    { label: 'Waited', num: true, title: ui.QUEUE_HELP, cell: j => (j.status === 'in_progress' ? ui.queueCell(j) : elapsedCell(j.created_at, 'Waiting so far')) },
+    { label: 'Running for', num: true, cell: j => (j.status === 'in_progress' ? elapsedCell(j.started_at, 'Running so far') : null) },
+  ], jobs, { rowKey: j => `job:${j.id}` });
 }
 
 function recentTable(jobs) {
@@ -305,7 +331,7 @@ function recentTable(jobs) {
     { label: 'Queue', num: true, title: ui.QUEUE_HELP, cell: j => ui.queueCell(j) },
     { label: 'Duration', num: true, cell: j => ui.durCell(j) },
     { label: 'Finished', num: true, cell: j => ago(j.completed_at) },
-  ], jobs);
+  ], jobs, { rowKey: j => `job:${j.id}` });
 }
 
 export function view(ctx, data) {
@@ -325,8 +351,8 @@ export function view(ctx, data) {
   }
 
   if (!d.github.configured) main.appendChild(githubBanner());
-  else if (d.machines.total === 0) {
-    main.appendChild(h('div', { class: 'statusline' }, icon('offline'), h('span', null, 'No machines yet'),
+  if (d.machines.total === 0) {
+    main.appendChild(h('div', { class: 'statusline', 'data-scope': 'no-machines' }, icon('offline'), h('span', null, 'No machines yet'),
       h('span', { class: 'spacer' }), kit.action({ label: 'Add machine', href: '#/settings?add=1', icon: 'plus', small: true })));
   }
 
