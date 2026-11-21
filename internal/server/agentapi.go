@@ -3,7 +3,6 @@ package server
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -97,16 +96,12 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	// Mint the registration token before consuming a use, so a GitHub failure
 	// leaves the join token usable for a retry.
 	var prov *api.RunnerProvision
-	if runnerJoinTokenTooBroad(jt, s.fleet.runnerJoinPolicyAt) {
-		s.Log.Warn("enroll refused: runner-spec join token is not single-use and short-lived")
-		writeError(w, http.StatusForbidden, "forbidden",
-			"this join token creates a runner but is not single-use and short-lived; create a new join token")
-		return
-	}
 	if jt.RunnerSpecJSON != "" {
-		var spec api.RunnerSpec
-		if err := json.Unmarshal([]byte(jt.RunnerSpecJSON), &spec); err != nil {
-			s.internalError(w, r, fmt.Errorf("stored runner spec: %w", err))
+		spec, ok := runnerJoinSpec(jt)
+		if !ok {
+			s.Log.Warn("enroll refused: runner-spec join token is not single-use and short-lived")
+			writeError(w, http.StatusForbidden, "forbidden",
+				"this join token creates a runner but is not single-use and short-lived; create a new join token")
 			return
 		}
 		settings, err := s.Store.Settings(ctx)

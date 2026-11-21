@@ -225,14 +225,31 @@ const (
 	runnerJoinTTLMinutes = 60
 )
 
-// runnerJoinTokenTooBroad reports whether a stored runner-spec token exceeds
-// those limits or predates them (defence in depth at enroll time). A token
-// created before policyAt may have been multi-use and partly used, which
-// uses_left alone cannot show.
-func runnerJoinTokenTooBroad(jt store.JoinToken, policyAt time.Time) bool {
-	return jt.RunnerSpecJSON != "" &&
-		(jt.UsesLeft > runnerJoinUses || jt.ExpiresAt.Sub(jt.CreatedAt) > runnerJoinTTLMinutes*time.Minute ||
-			jt.CreatedAt.Before(policyAt))
+// runnerJoinPolicy tags each runner-spec join token with the rules it was
+// issued under. Enroll accepts only tokens carrying the current value, and
+// startup deletes the rest (store.DeleteRunnerJoinTokensNotIssuedUnder),
+// independent of timestamps or of which binary wrote the row.
+const runnerJoinPolicy = 1
+
+// storedRunnerSpec is what join_tokens.runner_spec_json holds: the public
+// spec plus the issuance tag. The tag never reaches the API.
+type storedRunnerSpec struct {
+	api.RunnerSpec
+	IssuedUnder int `json:"issued_under,omitempty"` // runnerJoinPolicy; absent on older rows
+}
+
+// runnerJoinSpec decodes a stored runner-spec token for enrollment. ok is
+// false, and the token must be refused, when it was not issued under the
+// current policy, exceeds the limits (defence in depth) or does not decode.
+func runnerJoinSpec(jt store.JoinToken) (spec api.RunnerSpec, ok bool) {
+	var st storedRunnerSpec
+	if err := json.Unmarshal([]byte(jt.RunnerSpecJSON), &st); err != nil || st.IssuedUnder != runnerJoinPolicy {
+		return spec, false
+	}
+	if jt.UsesLeft > runnerJoinUses || jt.ExpiresAt.Sub(jt.CreatedAt) > runnerJoinTTLMinutes*time.Minute {
+		return spec, false
+	}
+	return st.RunnerSpec, true
 }
 
 // createJoinToken validates req, stores a new join token and returns it with
@@ -288,7 +305,7 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 				return out, inputErrorf("runner label %q must match [A-Za-z0-9_.-]{1,64}", l)
 			}
 		}
-		b, err := json.Marshal(spec)
+		b, err := json.Marshal(storedRunnerSpec{RunnerSpec: spec, IssuedUnder: runnerJoinPolicy})
 		if err != nil {
 			return out, err
 		}

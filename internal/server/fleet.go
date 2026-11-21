@@ -25,20 +25,18 @@ const (
 
 type fleetState struct {
 	logins *loginLimiter
-	// runnerJoinPolicyAt: runner-spec join tokens created before this are
-	// refused (see store.ApplyRunnerJoinPolicy).
-	runnerJoinPolicyAt time.Time
 }
 
 func (s *Server) initFleet() error {
 	s.fleet = &fleetState{logins: newLoginLimiter()}
-	at, deleted, err := s.Store.ApplyRunnerJoinPolicy(context.Background(), s.Now())
+	// Runner-spec tokens from earlier versions may be multi-use and partly
+	// used, which uses_left cannot show: drop every one without the tag.
+	deleted, err := s.Store.DeleteRunnerJoinTokensNotIssuedUnder(context.Background(), runnerJoinPolicy)
 	if err != nil {
 		return err
 	}
-	s.fleet.runnerJoinPolicyAt = at
 	if deleted > 0 {
-		s.Log.Warn("removed runner join tokens created before the single-use, one-hour limit", "count", deleted)
+		s.Log.Warn("removed runner join tokens issued before the single-use, one-hour limit", "count", deleted)
 	}
 	m := s.mux
 

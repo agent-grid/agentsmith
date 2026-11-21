@@ -29,41 +29,17 @@ func (s *Store) CreateJoinToken(ctx context.Context, t JoinToken) error {
 	return err
 }
 
-// RunnerJoinPolicyKey is the state key holding when this server first
-// required runner-spec join tokens to be single-use and short-lived.
-const RunnerJoinPolicyKey = "runner_join_policy_v1_at"
-
-// ApplyRunnerJoinPolicy returns when that policy took effect. The first call
-// records now and deletes every runner-spec join token created before it:
-// rows from earlier versions do not keep their original use limit, so a
-// partly used multi-use token cannot be told apart from a single-use one.
-// deleted is the number of tokens removed by this call.
-func (s *Store) ApplyRunnerJoinPolicy(ctx context.Context, now time.Time) (since time.Time, deleted int64, err error) {
-	tx, err := s.DB.BeginTx(ctx, nil)
+// DeleteRunnerJoinTokensNotIssuedUnder deletes every runner-spec join token
+// whose runner_spec_json lacks "issued_under": policy (the server writes that
+// tag; rows from earlier versions have none). It returns how many it deleted.
+func (s *Store) DeleteRunnerJoinTokensNotIssuedUnder(ctx context.Context, policy int) (int64, error) {
+	res, err := s.DB.ExecContext(ctx,
+		`DELETE FROM join_tokens WHERE runner_spec_json <> ''
+		 AND (CASE WHEN json_valid(runner_spec_json) THEN json_extract(runner_spec_json, '$.issued_under') END) IS NOT ?`, policy)
 	if err != nil {
-		return since, 0, err
+		return 0, err
 	}
-	defer tx.Rollback()
-	var at int64
-	err = tx.QueryRowContext(ctx, `SELECT value_json FROM state WHERE key = ?`, RunnerJoinPolicyKey).Scan(&at)
-	if err == nil {
-		return Time(at), 0, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return since, 0, err
-	}
-	at = Unix(now)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO state (key, value_json, updated_at) VALUES (?, ?, ?)`, RunnerJoinPolicyKey, at, at); err != nil {
-		return since, 0, err
-	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM join_tokens WHERE runner_spec_json <> '' AND created_at < ?`, at)
-	if err != nil {
-		return since, 0, err
-	}
-	if deleted, err = res.RowsAffected(); err != nil {
-		return since, 0, err
-	}
-	return Time(at), deleted, tx.Commit()
+	return res.RowsAffected()
 }
 
 // UsableJoinToken returns the join token with this hash when it exists, has
