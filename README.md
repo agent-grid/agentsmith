@@ -202,7 +202,7 @@ Runners created with `agentsmith runner add` (or by a join token with a runner s
 
 ## Security model
 
-The dashboard is meant for a private network: Tailscale, WireGuard or a trusted LAN.
+The dashboard is meant for a private network: Tailscale, WireGuard or a trusted LAN (a trusted LAN needs TLS).
 
 - **Private by default.** The server listens on loopback port 7878 unless told otherwise; `--tailscale` binds only the Tailscale address. Any other address needs an explicit `--listen`. Plain HTTP beyond loopback needs the admin's explicit opt-in (`--tailscale`, or `--insecure-http` for another encrypted overlay); without it or TLS (`--tls-cert`, `--tls-key`) the server refuses to start.
 - **Agent transport.** `agentsmith join` and the agent refuse a plain `http://` dashboard that is not loopback unless enrolled with `--allow-http`. Over HTTPS the certificate is always verified. The installer downloads from an `https://` URL only with curl, which it tells to refuse any redirect to plain HTTP; wget, which cannot refuse that, is used only for a plain `http://` dashboard URL. Fetch the installer itself the same way, with `curl --proto '=https' --proto-redir '=https' -fsSL` for an `https://` URL.
@@ -211,6 +211,8 @@ The dashboard is meant for a private network: Tailscale, WireGuard or a trusted 
 - **The agent credential only sends heartbeats** for its own machine. It cannot read dashboard data or mint GitHub tokens. Revoking a machine in the UI cuts it off.
 - **GitHub tokens** live only in the server's database (a `0600` file in a `0700` directory). No API returns them; Settings shows only whether each is configured. Use two fine-grained tokens for least privilege, because one token has a single repository selection and permission set: a poll token (`Actions: read` on watched repos, plus `Administration: read` for runner labels) and an optional provision token (`Administration: write` on only the repos where the server may register runners). Registration tokens for new runners go to the runner's `config.sh` through its environment and are never logged or stored.
 - **Separate OS accounts.** Run the dashboard under an account that no CI job runs as, or a job could read its database. The agent and its managed runners share one OS account and are one trust domain: a job can read and rewrite the agent's config and interfere with sibling runners on that account, though what it gains from Agent Smith is limited to forged heartbeats for that one machine. Keep that account without sudo, and keep the server under a different account. Keep the dashboard's binary, data directory and service files unwritable by any account that runs CI jobs. The installer only sets up a system service (which runs the binary as root) when root owns the binary and its directory.
+- **No fork-PR repos.** Never attach runners to public repos that run workflows from fork pull requests.
+- **One account per repo.** Put managed runners for different repos under separate OS accounts or machines; runners sharing an account can tamper with each other.
 
 Known limits:
 

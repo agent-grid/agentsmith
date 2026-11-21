@@ -109,7 +109,7 @@ flowchart TB
 - systemd units: `Restart=always`, `RestartSec=5s`, `KillMode=process` (same reason).
 - The server unit also sets `Umask 077` (`UMask=0077` on Linux).
 - `runner add` refuses to run as root.
-- `install.sh --join` agent service: as root, a system service; else a system service when root owns the install dir and binary and `sudo -n` succeeds; else a user service.
+- `install.sh --join` chooses a system or user service for the agent.
 - A macOS LaunchAgent only runs while that user is logged in; a Linux user service needs `loginctl enable-linger` to start without a login and keep running after logout.
 
 **Files and ports**
@@ -144,7 +144,7 @@ flowchart TB
   Q --> RV{"revoked?"}
   RV -- "no" --> HB["POST heartbeat<br/>host + queued samples + runners"]
   RV -- "yes" --> SKIP["skip the POST"]
-  HB -- "2xx" --> CLR["clear queue"]
+  HB -- "heartbeat accepted" --> CLR["clear queue"]
   HB -- "401" --> REV["mark revoked"]
   HB -- "other error" --> KEEP["keep queue for next tick"]
 ```
@@ -335,8 +335,9 @@ sequenceDiagram
   N->>S: GET /dl/agentsmith-linux-amd64, /dl/checksums.txt
   N->>N: verify SHA-256, install binary
   N->>S: agentsmith join (one-shot), token on stdin<br/>POST /api/agent/v1/enroll {join_token, host}
-  S->>S: check token usable, runner spec valid, repo watched
+  S->>S: validate join token
   opt token has a runner spec
+    S->>S: check runner spec, repo still watched
     S->>GH: POST /repos/acme/web/actions/runners/registration-token
     GH-->>S: registration token (short-lived)
   end
@@ -390,7 +391,7 @@ sequenceDiagram
 flowchart TB
   J["job from GitHub, no machine yet<br/>runner_id, runner_name, runner_group_name"] --> C{"agent-reported runner with<br/>scope = job's repo or its owner<br/>on a non-revoked machine"}
   C -- "same github_runner_id<br/>on exactly 1 machine" --> F["machine_id = it<br/>ran_on = fleet"]
-  C -- "no id match; runner_name matches<br/>exactly 1 machine, ids unknown,<br/>machine seen in last 72 h" --> F
+  C -- "no exact id match;<br/>eligible, unambiguous name match<br/>(machine seen in last 72 h)" --> F
   C -- "no match or conflict" --> G{"runner fields"}
   G -- "all empty" --> E["ran_on = '' (unknown)"]
   G -- "group = GitHub Actions" --> H["ran_on = hosted"]
@@ -410,13 +411,13 @@ flowchart TB
 | `GET /repos/{o}/{r}/actions/runs/{id}` | stored unfinished runs missing from the listing |
 | `GET /repos/{o}/{r}/actions/runs/{id}/jobs?filter=all&per_page=100` | runs whose `updated_at` or `run_attempt` changed, and unfinished runs |
 | `GET /repos/{o}/{r}` | default branch, once a day |
-| `GET /repos/{o}/{r}/actions/runners?per_page=100` | every 5th cycle; 403/404 is recorded, not fatal |
+| `GET /repos/{o}/{r}/actions/runners?per_page=100` | every 5th cycle; a permission error (403/404) is recorded, not fatal |
 | `POST /repos/{o}/{r}/actions/runners/registration-token` | only at enroll with a runner spec |
 
 - Cycle gap: `poll_interval_s`, default 60, allowed 30–3600; saving settings or a token wakes the poller at once.
 - A per-token request cap and a reserve of GitHub's quota; rate limits (including secondary limits) pause the poller until GitHub's reset or retry time.
 - A run whose jobs sync failed is retried later, with growing back-off.
-- Re-runs of runs created more than 24 h ago are not picked up (rolling listing window).
+- Older re-runs can be missed outside the rolling listing window.
 - Status (`last_success_at`, `next_retry_at`, `last_error`, `rate_remaining`) is shown on Overview.
 
 **When something goes offline**
@@ -485,7 +486,7 @@ flowchart LR
 | GitHub provision token | PAT, optional | `secrets.github_provision_token`; sent only to GitHub | mint runner registration tokens (Administration write) | | same |
 | Registration token | from GitHub | memory of `agentsmith join` / `runner add` | register runners for one repo with `config.sh`; one token covers the requested count | | about 1 h (GitHub) |
 
-**Browser boundary** (`/api/ui/*` only; the agent routes use the bearer credential instead)
+**Browser boundary** (`/api/ui/*` only; enroll uses the join token in the request body, heartbeat the bearer credential)
 
 - `/api/ui/*` needs a session, except `POST /api/ui/login`; without one, 401.
 - State-changing UI requests, login included, need `Content-Type: application/json` and an `Origin` equal to `public_url`'s origin or the request's own origin; otherwise 403.
@@ -524,7 +525,7 @@ flowchart LR
 | Request budget | "one request budget per token" | about 1,200 requests per token per hour, plus a pause when GitHub reports ≤ 1,000 remaining |
 | Failed jobs sync | retried next cycle | retried with back-off (from 1 min up to hourly) |
 | Attribution retry | when a machine reports a runner for the first time | whenever a heartbeat adds a runner or changes a runner's name, scope or id |
-| Attribution by name | one machine reports that name with a compatible scope | also only machines seen in the last 72 h, and only when runner ids are unknown |
+| Attribution by name | one machine reports that name with a compatible scope | also only machines seen in the last 72 h, and only for an eligible, unambiguous name match |
 | Stats fallbacks | gopsutil, shell fallbacks otherwise | one fallback only: macOS CPU via `top -l 1 -n 0`; Linux has none |
 | `runners_ok: false` | when `ps` fails | also when more than 128 runners or the heartbeat would exceed 256 KiB |
 | Revoke | agent gets 401 and stops sending | agent keeps sampling and supervising managed runners and skips the POST; it resumes only when `agent.json` brings a new token, machine id or server URL |
