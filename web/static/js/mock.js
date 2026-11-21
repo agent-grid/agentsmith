@@ -593,16 +593,22 @@ function machineView(data, m, now) {
   const rOnline = rs.filter(r => runnerListening(r, at)).length;
   const rBusy = rs.filter(r => runnerListening(r, at) && runnerBusy(data, r, at)).length;
   const counts = { total: rs.length, online: online ? rOnline : 0, busy: online ? rBusy : 0, offline: rs.length - (online ? rOnline : 0) };
-  // last 24 h, hourly
+  // last 24 h, hourly: one entry per clock hour with samples (spark_t is
+  // the hour's start), so all three series stay aligned and null-free.
   const hours = buckets('24h', now, HOUR);
-  const spark = [];
+  const spark = [], memSpark = [], diskSpark = [], sparkT = [];
   let busySum = 0, onSum = 0;
-  for (const [b0, b1] of hours) {
+  for (const [b0, b1, bt] of hours) {
     if (!hasSamples(m, b0)) continue;
     const on = onlineAvg(data, b0, b1, ids);
     const busy = on ? busyAvg(data, b0, b1, ids, now) : 0;
     busySum += busy * (b1 - b0); onSum += on * (b1 - b0);
-    spark.push(round1(cpuFor(m, on ? busy / on : 0, b0)));
+    const frac = on ? busy / on : 0;
+    sparkT.push(iso(bt));
+    spark.push(round1(cpuFor(m, frac, b0)));
+    memSpark.push(round1(38 + frac * 30 + wobble(b0 / 900000) * 5));
+    // Disk creeps up through the day as build caches grow.
+    diskSpark.push(round1(Math.max(0, m.disk_used - ((now - b0) / HOUR) * 0.12 * GiB) / m.disk_total * 100));
   }
   const busyFrac = rOnline ? rBusy / rOnline : 0;
   const cpu = cpuFor(m, busyFrac, lastSeen);
@@ -630,7 +636,10 @@ function machineView(data, m, now) {
     },
     runners: counts,
     utilization_pct: onSum ? round1((busySum / onSum) * 100) : null,
+    spark_t: sparkT,
     cpu_spark: spark,
+    mem_spark: memSpark,
+    disk_spark: diskSpark,
   };
 }
 
