@@ -16,7 +16,7 @@ GO      ?= go
 # sha256sum on Linux, shasum -a 256 on macOS; both print "<hex>  <file>".
 SHA256 := $(shell command -v sha256sum >/dev/null 2>&1 && echo sha256sum || echo 'shasum -a 256')
 
-.PHONY: all build test lint dist clean install-test
+.PHONY: all build test lint dist clean install-test render-diagrams-test
 
 all: lint test build
 
@@ -47,6 +47,10 @@ dist:
 # Runs scripts/install_test.sh (needs python3; builds dist first).
 install-test: dist
 	sh scripts/install_test.sh
+
+# Runs scripts/render-diagrams_test.sh (fake mermaid-cli; needs rsync, perl).
+render-diagrams-test:
+	sh scripts/render-diagrams_test.sh
 
 clean:
 	rm -rf bin dist

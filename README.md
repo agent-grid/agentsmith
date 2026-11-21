@@ -12,6 +12,10 @@
   Think of it as the open-source Blacksmith: Blacksmith bills by the minute; Agent Smith bills you <code>[REDACTED]</code>. It is zero.
 </p>
 
+<p align="center">
+  <strong><a href="docs/how-it-works.md">How it works</a></strong>: architecture, data flow, storage and security in ten diagrams.
+</p>
+
 ## What it is
 
 Agent Smith is one standalone binary, `agentsmith` (built without cgo), with two roles. On each CI machine it supervises GitHub Actions self-hosted runners and reports machine stats; on one machine it hosts a dashboard for the whole fleet. GitHub's own runner still executes the jobs: Agent Smith puts runners on your machines and tells you whether they keep up, with utilization, queue time, per-machine speed and remaining capacity.
