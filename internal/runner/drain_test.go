@@ -982,3 +982,24 @@ func TestDrainScanFailureResetsQuietMinuteAndIdleCounts(t *testing.T) {
 		t.Fatalf("signals = %v", f.signals)
 	}
 }
+
+// Found by the local lifecycle run on a host with a real service-installed
+// runner: the service host starts node with a relative ./bin/RunnerService.js.
+// It counts wherever it runs.
+func TestDrainServiceHostStartedByARelativePathCounts(t *testing.T) {
+	for _, args := range []string{
+		"./externals/node24/bin/node ./bin/RunnerService.js",
+		"node bin.2.338.0/RunnerService.js",
+		"/bin/bash ./run-helper.sh",
+		"bash runsvc.sh",
+	} {
+		if got := FindLaunchers([]PSLine{{PID: 609, User: "ci", Args: args}}, nil, nil); !got.Any {
+			t.Errorf("%q not counted as a launcher", args)
+		}
+	}
+	for _, args := range []string{"node ./server.js", "/bin/bash ./run.sh", "vim notes/RunnerService.js.bak"} {
+		if got := FindLaunchers([]PSLine{{PID: 7, User: "ci", Args: args}}, nil, nil); got.Any {
+			t.Errorf("%q counted as a launcher", args)
+		}
+	}
+}

@@ -123,6 +123,9 @@ var launcherSuffixes = []string{"/run-helper.sh", "/runsvc.sh", "/_update.sh", "
 
 var binVersioned = regexp.MustCompile(`/bin\.[^/]+/RunnerService\.js$`)
 
+// relativeLauncher is a launcher token that is not an absolute path.
+var relativeLauncher = regexp.MustCompile(`^(?:\./)?(?:[^/\s]+/)*(?:run-helper\.sh|runsvc\.sh|_update\.sh|bin(?:\.[^/]+)?/RunnerService\.js)$`)
+
 // FindLaunchers looks for run-helper.sh, runsvc.sh, bin/RunnerService.js and
 // _update.sh anywhere, and run.sh only from a known root or from a directory
 // that holds bin/Runner.Listener (isRunnerDir).
@@ -143,6 +146,14 @@ func FindLaunchers(lines []PSLine, known map[string]bool, isRunnerDir func(strin
 			if binVersioned.MatchString(path) {
 				out.Any = true
 				out.Roots[physicalRoot(filepath.Dir(filepath.Dir(path)))] = true
+			}
+		}
+		// A launcher started by a relative path, as the service host starts
+		// node with ./bin/RunnerService.js from the runner root: counted
+		// anywhere, its root unknown.
+		for _, token := range strings.Fields(l.Args) {
+			if relativeLauncher.MatchString(token) {
+				out.Any = true
 			}
 		}
 		for _, path := range pathsEndingIn(l.Args, "/run.sh") {
