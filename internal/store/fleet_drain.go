@@ -114,13 +114,13 @@ type DrainRow struct {
 	Unreported bool
 	// Acked: a heartbeat acknowledged this rev. The baseline is set from the
 	// first acknowledgement, never taken as proof of one.
-	Acked bool
-	ReportedBoot   string
-	DrainedAt      *time.Time
-	ReadyRev       *int64
-	ReadyScans     int
-	ReadySentAt    *time.Time
-	ReadyAt        *time.Time
+	Acked        bool
+	ReportedBoot string
+	DrainedAt    *time.Time
+	ReadyRev     *int64
+	ReadyScans   int
+	ReadySentAt  *time.Time
+	ReadyAt      *time.Time
 	// Name and LastSeenAt come from the machine row, for display.
 	Name       string
 	LastSeenAt *time.Time
