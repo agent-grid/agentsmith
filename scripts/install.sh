@@ -145,6 +145,7 @@ EOF
 }
 
 tmp_dir=""
+root_copy=""
 tty_state=""
 wget_proxy_off=""
 non_interactive=0
@@ -156,6 +157,14 @@ cleanup() {
 	fi
 	if [ -n "$tmp_dir" ]; then
 		rm -rf "$tmp_dir"
+	fi
+	if [ -n "$root_copy" ]; then
+		if [ "$(id -u)" = 0 ]; then
+			rm -f "${root_copy:?}"
+		else
+			sudo -n rm -f "${root_copy:?}" 2>/dev/null || true
+		fi
+		root_copy=""
 	fi
 }
 
@@ -242,17 +251,25 @@ check_downloader() {
 download() { # url file
 	if have curl; then
 		if [ "$pinned" = 1 ]; then
+			# curl exits 0 for a 3xx it does not follow (a 302 without a
+			# Location header), so the final status must be 200 as well.
 			case "$1" in
-			https://*) curl -fsS --retry 2 --proto '=https' -L --max-redirs 0 -o "$2" "$1" ;;
-			*) curl -fsS --retry 2 --noproxy '*' -L --max-redirs 0 -o "$2" "$1" ;;
+			https://*) status=$(curl -fsS --retry 2 --proto '=https' -L --max-redirs 0 -w '%{http_code}' -o "$2" "$1") || return 1 ;;
+			*) status=$(curl -fsS --retry 2 --noproxy '*' -L --max-redirs 0 -w '%{http_code}' -o "$2" "$1") || return 1 ;;
 			esac
-			return
+			if [ "$status" != 200 ]; then
+				rm -f "${2:?}"
+				return 1
+			fi
+			return 0
 		fi
 		case "$1" in
 		https://*) curl -fsSL --retry 2 --proto '=https' --proto-redir '=https' -o "$2" "$1" ;;
 		*) curl -fsSL --retry 2 --noproxy '*' -o "$2" "$1" ;;
 		esac
 	elif [ "$wget_proxy_off" = gnu ]; then
+		# With --max-redirect=0 GNU wget fails on every 3xx, one without a
+		# Location header included ("Redirection without location").
 		if [ "$pinned" = 1 ]; then
 			wget -q --no-proxy --max-redirect=0 -O "$2" "$1"
 		else
@@ -331,7 +348,7 @@ fail() {
 	exit 1
 }
 safe_dir() {
-	ls -ldn "$1" 2>/dev/null | awk "{ exit !(substr(\$1, 1, 1) == \"d\" && \$3 == 0 && substr(\$1, 6, 1) != \"w\" && substr(\$1, 9, 1) != \"w\") }"
+	ls -ldn "$1" 2>/dev/null | awk "{ exit !(substr(\$1, 1, 1) == \"d\" && \$3 == 0 && substr(\$1, 6, 1) != \"w\" && substr(\$1, 9, 1) != \"w\" && substr(\$1, 11, 1) != \"+\") }"
 }
 case "$dir" in /*) ;; *) fail "install directory is not absolute" ;; esac
 safe_dir / || fail "/ is not owned by root or is writable by group or others"
@@ -437,6 +454,8 @@ protected_copy() { # src; sets $stage
 		die "refusing to use $install_dir as root: every directory from / down must be owned by root and closed to group and others"
 	stage=.agentsmith-install-$(random_suffix)
 	[ "$stage" != .agentsmith-install- ] || die "cannot make a temporary name"
+	# Until a root step consumes it, the exit trap removes the copy.
+	root_copy=$install_dir/$stage
 	as_root install -m 0755 -o 0 -g 0 "$1" "$install_dir/$stage" ||
 		die "cannot copy the binary into $install_dir"
 }
@@ -587,14 +606,28 @@ loopback_url() { # url
 }
 
 # Asks the verified download whether this machine is enrolled with
-# $server_url. It prints one word and changes nothing anywhere.
+# $server_url. It prints one word and changes nothing anywhere. As root it
+# never runs the file in the temporary directory: the probe is the protected
+# copy in the root-owned install directory, run by the root script after it
+# re-checked the ancestry, the copy's identity and its SHA-256, and removed
+# right after.
 check_enrollment() { # bin
-	set -- "$1" join --check "$server_url"
+	probe=$1
+	set -- join --check "$server_url"
 	if [ "$allow_http" = 1 ]; then
 		set -- "$@" --allow-http
 	fi
-	enrollment=$(AGENTSMITH_HOME=$agent_home "$@" </dev/null) ||
-		die "could not tell whether this machine is enrolled with $server_url (see the error above); nothing was changed"
+	if [ "$(id -u)" = 0 ]; then
+		choose_install_dir
+		make_root_dir
+		protected_copy "$probe"
+		enrollment=$(AGENTSMITH_HOME=$agent_home /bin/sh -c "$root_script" sh run "$install_dir" "$stage" "$want" "$@" </dev/null) ||
+			die "could not tell whether this machine is enrolled with $server_url (see the error above); nothing was changed"
+		root_copy=""
+	else
+		enrollment=$(AGENTSMITH_HOME=$agent_home "$probe" "$@" </dev/null) ||
+			die "could not tell whether this machine is enrolled with $server_url (see the error above); nothing was changed"
+	fi
 	case "$enrollment" in
 	none | other | enrolled | revoked | unverified) ;;
 	*) die "unexpected enrollment check result; nothing was changed" ;;
@@ -708,6 +741,7 @@ upgrade_agent() {
 		fi
 		protected_copy "$downloaded"
 		as_root /bin/sh -c "$root_script" sh run "$install_dir" "$stage" "$want" "$@" --binary "$install_dir/agentsmith" </dev/null || rc=$?
+		root_copy=""
 	else
 		# Name the installed file: without a service unit, upgrade cannot know it.
 		"$downloaded" "$@" --binary "$install_dir/agentsmith" </dev/null || rc=$?

@@ -237,7 +237,8 @@ chmod 0755 "$fakebin/install"
 
 # An ls that reports every path as owned by root (uid 0) and closed to group
 # and others, to reach the root-only branches without being root. Paths in
-# FAKE_LS_KEEP (colon-separated) keep their real mode bits.
+# FAKE_LS_KEEP (colon-separated) keep their real mode bits; paths in
+# FAKE_LS_ACL are shown with an ACL ("+" after the mode).
 mkdir -p "$work/rootls"
 cat >"$work/rootls/ls" <<'EOF'
 #!/bin/sh
@@ -245,10 +246,13 @@ last=""
 for a; do last=$a; done
 case "${1:-}" in -*i*) mi=2 ;; *) mi=1 ;; esac
 case "${1:-}" in -*n*) owner=0 ;; *) owner=root ;; esac
-/bin/ls "$@" | awk -v mi="$mi" -v owner="$owner" -v keep=":${FAKE_LS_KEEP:-}:" -v path="$last" '{
+/bin/ls "$@" | awk -v mi="$mi" -v owner="$owner" -v keep=":${FAKE_LS_KEEP:-}:" -v acl=":${FAKE_LS_ACL:-}:" -v path="$last" '{
 	if (index(keep, ":" path ":") == 0) {
 		m = $mi
 		$mi = substr(m, 1, 5) "-" substr(m, 7, 2) "-" substr(m, 10)
+	}
+	if (index(acl, ":" path ":") != 0) {
+		$mi = substr($mi, 1, 10) "+"
 	}
 	$(mi + 2) = owner
 	$(mi + 3) = owner
@@ -256,6 +260,12 @@ case "${1:-}" in -*n*) owner=0 ;; *) owner=root ;; esac
 }'
 EOF
 chmod 0755 "$work/rootls/ls"
+
+# An id that says this shell is root (uid 0), to run the installer's direct
+# root branch (no sudo) without being root.
+mkdir -p "$work/fakeroot"
+printf '#!/bin/sh\nif [ "$#" = 1 ] && [ "$1" = -u ]; then echo 0; exit 0; fi\nexec /usr/bin/id "$@"\n' >"$work/fakeroot/id"
+chmod 0755 "$work/fakeroot/id"
 
 # An older agentsmith on PATH that knows neither join --check nor upgrade.
 mkdir -p "$work/oldbin"
@@ -314,7 +324,9 @@ done
 # --- HTTP server ----------------------------------------------------------------
 port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 # Serves $www; /redir/<path> answers 302 to http://localhost:<port>/<path>,
-# another origin, with a body that must never run either.
+# another origin, with a body that must never run either. /noloc/<path>
+# answers 302 without a Location header and the real file as its body, so
+# only the status shows that the download failed.
 cat >"$work/server.py" <<'EOF'
 import functools, http.server, sys
 port, root = int(sys.argv[1]), sys.argv[2]
@@ -324,6 +336,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             body = b'touch "$FIRST_HOP_MARKER"\n'
             self.send_response(302)
             self.send_header("Location", "http://localhost:%d/%s" % (port, self.path[len("/redir/"):]))
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path.startswith("/noloc/"):
+            try:
+                with open(root + "/" + self.path[len("/noloc/"):], "rb") as f:
+                    body = f.read()
+            except OSError:
+                body = b""
+            self.send_response(302)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -529,6 +552,32 @@ for sh in $shells; do
 	inst AGENTSMITH_BASE_URL="$base/redir/good" AGENTSMITH_INSTALL_DIR="$dir"
 	check "a preset base URL that redirects off its origin installs nothing (real downloader)" eval '[ "$rc" != 0 ] &&
 		has "$out" "download failed" && nothing_installed "$dir"'
+
+	dir=$(fresh_dir)
+	inst AGENTSMITH_BASE_URL="$base/noloc/good" AGENTSMITH_INSTALL_DIR="$dir"
+	check "a preset base URL answering 302 without Location (real file as body) installs nothing (real downloader)" eval '[ "$rc" != 0 ] &&
+		has "$out" "download failed" && nothing_installed "$dir"'
+
+	# GNU wget fails on any 3xx with --max-redirect=0; checked when the host
+	# has a real GNU wget.
+	real_wget=$(command -v wget 2>/dev/null || true)
+	if [ -n "$real_wget" ] && "$real_wget" --help 2>&1 | grep -q -- --no-proxy; then
+		d=$work/gnuwget-only
+		if [ ! -d "$d" ]; then
+			mkdir -p "$d"
+			for c in uname sysctl awk mktemp grep sha256sum shasum rm id cat tr chmod ls od dirname install mkdir; do
+				p=$(command -v "$c" 2>/dev/null) && ln -s "$p" "$d/$c"
+			done
+			ln -s "$real_wget" "$d/wget"
+		fi
+		for path in noloc redir; do
+			dir=$(fresh_dir)
+			inst PATH="$d" AGENTSMITH_BASE_URL="$base/$path/good" AGENTSMITH_INSTALL_DIR="$dir"
+			check "GNU wget: a preset base URL answering a 302 ($path) installs nothing" eval '[ "$rc" != 0 ] && nothing_installed "$dir"'
+		done
+	else
+		echo "skip  [$sh_name] GNU wget 302 cases: GNU wget not installed"
+	fi
 
 	# Finding 1, first hop: the command the dashboard shows runs the script
 	# only when it was fetched in full from that origin. A redirect (its body
@@ -862,6 +911,52 @@ for sh in $shells; do
 			AGENTSMITH_HOME="$ah" FAKE_SUDO=nopasswd FAKE_CHECK=enrolled -- --upgrade "$url"
 		check "root upgrade: a group-writable ancestor directory is refused before any copy" eval '[ "$rc" != 0 ] &&
 			has "$out" "every directory from / down must be owned by root" && [ ! -s "$log" ] && [ -z "$(ls -A "$dir")" ]'
+
+		parent=$(fresh_dir)
+		pparent=$(CDPATH='' cd -P -- "$parent" && pwd -P)
+		dir=$parent/bin
+		mkdir "$dir"
+		enrolled_home
+		inst PATH="$work/rootls:$fakebin:$PATH" FAKE_LS_ACL="$pparent" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" \
+			AGENTSMITH_HOME="$ah" FAKE_SUDO=nopasswd FAKE_CHECK=enrolled -- --upgrade "$url"
+		check "root upgrade: an ancestor directory with an ACL is refused before any copy" eval '[ "$rc" != 0 ] &&
+			has "$out" "every directory from / down must be owned by root" && [ ! -s "$log" ] && [ -z "$(ls -A "$dir")" ]'
+
+		# Direct root (id -u says 0, no sudo): the enrollment probe runs only
+		# from the protected, rehashed copy in the install directory, never
+		# from the temporary directory, and every copy is gone afterwards.
+		dir=$(fresh_dir)
+		pdir=$(CDPATH='' cd -P -- "$dir" && pwd -P)
+		enrolled_home
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" \
+			AGENTSMITH_HOME="$ah" FAKE_SUDO=deny FAKE_CHECK=enrolled -- --upgrade "$url"
+		check "direct root upgrade: join --check and upgrade run only from protected copies, both removed" eval '[ "$rc" = 0 ] &&
+			has "$log.check" "check $url from=protected-copy" && ! has "$log.check" "from=download" &&
+			log_is "upgrade --server $url --sha256 $fake_sum --binary $pdir/agentsmith no-token from=protected-copy" &&
+			[ -z "$(ls -A "$dir")" ] && agent_json_unchanged'
+
+		dir=$(fresh_dir)
+		enrolled_home
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" \
+			AGENTSMITH_HOME="$ah" FAKE_SUDO=deny FAKE_CHECK=enrolled FAKE_CHECK_RC=1 -- --upgrade "$url"
+		check "direct root: a failed probe leaves no protected copy behind and runs nothing else" eval '[ "$rc" != 0 ] &&
+			has "$log.check" "from=protected-copy" && ! has "$log.check" "from=download" && [ ! -s "$log" ] && [ -z "$(ls -A "$dir")" ]'
+
+		dir=$(fresh_dir)
+		enrolled_home
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" \
+			AGENTSMITH_HOME="$ah" FAKE_SUDO=deny FAKE_CHECK=enrolled FAKE_INSTALL_SWAP=1 -- --upgrade "$url"
+		check "direct root: a swapped probe copy is caught before it runs" eval '[ "$rc" != 0 ] &&
+			has "$out" "does not have the verified SHA-256" && [ ! -s "$log.check" ] && [ ! -s "$log" ] && [ -z "$(ls -A "$dir")" ]'
+
+		dir=$(fresh_dir)
+		ah=$(fresh_dir)/agent-home
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" \
+			AGENTSMITH_HOME="$ah" FAKE_EXPECT_HOME="$ah" AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=deny -- --join "$url"
+		check "direct root join: probe from the protected copy, then a checked install and a root service" eval '[ "$rc" = 0 ] &&
+			has "$log.check" "from=protected-copy" && ! has "$log.check" "from=download" && installed_matches "$dir" "$www/fake/$asset" &&
+			[ "$(ls -A "$dir")" = agentsmith ] && no_token_in_output &&
+			log_is "join token-ok home-ok $url -" "service install agent --user $me home-ok no-token"'
 
 		dir=$(fresh_dir)
 		pdir=$(CDPATH='' cd -P -- "$dir" && pwd -P)
