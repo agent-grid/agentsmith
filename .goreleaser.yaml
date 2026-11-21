@@ -26,7 +26,9 @@ builds:
     # with a Go toolchain older than the pin in go.mod.
     hooks:
       post:
-        - ./scripts/check-go-toolchain.sh {{ .Path }}
+        # cmd is split like a shell line, so quote .Path: the checkout path
+        # may contain spaces.
+        - cmd: ./scripts/check-go-toolchain.sh "{{ .Path }}"
 
 archives:
   # Raw binaries named agentsmith-<os>-<arch>, the names scripts/install.sh

@@ -34,6 +34,8 @@ jobs:
           for t in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
             GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -o /dev/null ./cmd/agentsmith
           done
+      - name: toolchain pin script tests
+        run: sh scripts/check-go-toolchain_test.sh
       - name: toolchain pin
         run: |
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/agentsmith" ./cmd/agentsmith
