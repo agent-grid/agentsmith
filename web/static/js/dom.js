@@ -1,6 +1,7 @@
 // DOM helpers. All dynamic text goes in as text nodes; attributes go through
-// setAttribute; links are only rendered for internal hash routes or
-// https://github.com/ URLs. Never use innerHTML with data.
+// setAttribute; links are only rendered for internal hash routes,
+// https://github.com/ URLs and the dashboard's own diagram files
+// (/docs/diagrams/NN-name.light|dark.svg). Never use innerHTML with data.
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -8,10 +9,15 @@ export function isGitHubURL(u) {
   return typeof u === 'string' && u.startsWith('https://github.com/');
 }
 
+// The pre-rendered diagrams the How it works page opens full size: one fixed,
+// same-origin path shape, nothing else under /.
+const DIAGRAM_PATH = /^\/docs\/diagrams\/\d\d-[a-z0-9-]+\.(light|dark)\.svg$/;
+
 function safeHref(v) {
   if (typeof v !== 'string') return null;
   if (v.startsWith('#/')) return v;
   if (isGitHubURL(v)) return v;
+  if (DIAGRAM_PATH.test(v)) return v;
   return null;
 }
 
