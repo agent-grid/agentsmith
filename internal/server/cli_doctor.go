@@ -19,8 +19,9 @@ import (
 )
 
 // doctor handles `agentsmith server doctor`. It only reads: it never
-// tightens modes (unlike other server commands), never migrates the
-// database, and its one request is GET /healthz.
+// tightens modes (unlike other server commands), reads the database from a
+// private copy (store.OpenSnapshot) so no -wal or -shm appears in the data
+// dir, and its one request is GET /healthz.
 func (c *cli) doctor(args []string) error {
 	fs := c.flagSet("doctor")
 	dataDir := fs.String("data-dir", "", "data directory (default ~/.agentsmith/server, /var/lib/agentsmith as root)")
@@ -33,6 +34,9 @@ func (c *cli) doctor(args []string) error {
 	}
 	dir, err := resolveDataDir(*dataDir)
 	if err != nil {
+		return err
+	}
+	if err := refuseForeignRoot(dir); err != nil {
 		return err
 	}
 	report := serverDoctor(context.Background(), dir, c.healthCheck)
@@ -153,7 +157,7 @@ func checkDataDir(out *serverChecks, dir, initFix string) bool {
 		out.add("server.data_dir", api.CheckFail, dir+" must be a directory, not a symlink", "point --data-dir at the real directory")
 		return false
 	}
-	if uid, ok := ownerUID(fi); ok && uid != os.Geteuid() && os.Geteuid() != 0 {
+	if uid, ok := ownerUID(fi); ok && uid != geteuid() && geteuid() != 0 {
 		out.add("server.data_dir", api.CheckFail, dir+" is owned by another user", "run server doctor as the server's service user (or with sudo)")
 		return false
 	}
@@ -220,12 +224,12 @@ func checkTLS(out *serverChecks, cfg Config) {
 }
 
 func checkGitHubSettings(ctx context.Context, out *serverChecks, dir string) {
-	st, err := store.OpenQueryOnly(filepath.Join(dir, dbFileName))
+	st, closeSnapshot, err := store.OpenSnapshot(filepath.Join(dir, dbFileName))
 	if err != nil {
 		out.add("github.token", api.CheckFail, "cannot read the database: "+cliutil.Line(err), "start the server once (`agentsmith server run`), or re-run `agentsmith server init`")
 		return
 	}
-	defer st.Close()
+	defer closeSnapshot()
 	_, poll, err := st.GetSecret(ctx, store.SecretGitHubToken)
 	if err != nil {
 		out.add("github.token", api.CheckFail, "cannot read the GitHub token state", "check the database file")
@@ -270,4 +274,24 @@ func checkDist(out *serverChecks, dir string) {
 		out.add("server.dist", api.CheckWarn, "missing from "+dist+": "+strings.Join(missing, ", ")+"; new machines cannot install from this server",
 			"copy the release files (four binaries, checksums.txt, install.sh) into "+cliutil.ShellQuote(dist))
 	}
+}
+
+// geteuid is os.Geteuid; replaceable in tests.
+var geteuid = os.Geteuid
+
+// refuseForeignRoot stops root from inspecting a data dir another account
+// owns: anything root left there (even a SQLite sidecar) would be root-owned
+// and break that account's next server start.
+func refuseForeignRoot(dir string) error {
+	if geteuid() != 0 {
+		return nil
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return nil // reported by the data_dir check
+	}
+	if uid, ok := ownerUID(fi); ok && uid != 0 {
+		return cliutil.Errorf(cliutil.Failure, "refusing to run server doctor as root on a data dir owned by uid %d; run it as that account: sudo -u '#%d' agentsmith server doctor --data-dir %s", uid, uid, cliutil.ShellQuote(dir))
+	}
+	return nil
 }

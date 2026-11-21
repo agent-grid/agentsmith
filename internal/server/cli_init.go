@@ -69,9 +69,9 @@ type initOptions struct {
 	Force        bool
 	// Password is the admin password to set; empty means generate one.
 	Password string
-	// beforeSet runs with the password before it is stored (writes
-	// --password-file, so a failed write leaves the old password in place).
-	beforeSet func(pw string) error
+	// PasswordFile, when set, receives the password in a new 0600 file
+	// before anything else is written.
+	PasswordFile string
 }
 
 // initServer writes server.json, creates the database and sets a fresh
@@ -129,7 +129,7 @@ func (c *cli) initServer(o initOptions) (Config, string, error) {
 		}
 	}
 	if cfg.PublicURL, err = normalizePublicURL(pub); err != nil {
-		return cfg, "", err
+		return cfg, "", cliutil.Wrap(cliutil.Usage, err)
 	}
 	if cfg.TLSCert != "" && strings.HasPrefix(cfg.PublicURL, "http://") {
 		return cfg, "", fmt.Errorf("with --tls-cert the public URL must be https, not %s", cfg.PublicURL)
@@ -145,42 +145,103 @@ func (c *cli) initServer(o initOptions) (Config, string, error) {
 	if _, err := os.Stat(configPath(dir)); err == nil && !o.Force {
 		return cfg, "", fmt.Errorf("%s already exists; pass --force to overwrite it (this also resets the admin password)", configPath(dir))
 	}
+	pw := o.Password
+	if pw == "" {
+		if pw, err = generatePassword(); err != nil {
+			return cfg, "", err
+		}
+	}
+	// The password file comes first, created exclusively: if that fails,
+	// nothing else has been written and a corrected retry just works.
+	if o.PasswordFile != "" {
+		if err := passwordFileOutside(o.PasswordFile, dir); err != nil {
+			return cfg, "", err
+		}
+		if err := cliutil.WriteSecretFile(o.PasswordFile, pw); err != nil {
+			return cfg, "", fmt.Errorf("%w; nothing was initialised", err)
+		}
+	}
+	// On a later failure, remove what this init created, so a fixed retry
+	// starts clean. Files that existed before (init --force) are kept.
+	dirExisted, cfgExisted, dbExisted := pathExists(dir), pathExists(configPath(dir)), pathExists(filepath.Join(dir, dbFileName))
+	rollback := func(err error) error {
+		if o.PasswordFile != "" {
+			_ = os.Remove(o.PasswordFile)
+		}
+		if !cfgExisted {
+			_ = os.Remove(configPath(dir))
+		}
+		if !dbExisted {
+			for _, suffix := range []string{"", "-wal", "-shm"} {
+				_ = os.Remove(filepath.Join(dir, dbFileName+suffix))
+			}
+		}
+		if !dirExisted {
+			_ = os.Remove(dir) // only when empty
+		}
+		return err
+	}
 	if err := ensurePrivateDir(dir); err != nil {
-		return cfg, "", err
+		return cfg, "", rollback(err)
 	}
 	if err := securePaths(dir); err != nil {
-		return cfg, "", err
+		return cfg, "", rollback(err)
 	}
 	// server.json first (atomic temp + rename). If it cannot be written, the
 	// old password and sessions are untouched.
 	if err := c.writeConfig(cfg); err != nil {
-		return cfg, "", fmt.Errorf("writing %s: %w (the admin password was not changed)", configPath(dir), err)
+		return cfg, "", rollback(fmt.Errorf("writing %s: %w (the admin password was not changed)", configPath(dir), err))
 	}
 	// Then the password and the session purge, in one transaction.
 	notChanged := func(err error) error {
-		return fmt.Errorf("%s was written, but setting the admin password failed: %w. "+
-			"Any previous admin password still works; re-run `agentsmith server init --force` or `agentsmith server passwd`", configPath(dir), err)
+		if !cfgExisted {
+			return rollback(fmt.Errorf("setting the admin password failed: %w; nothing was kept, fix the cause and run init again", err))
+		}
+		return rollback(fmt.Errorf("%s was written, but setting the admin password failed: %w. "+
+			"Any previous admin password still works; re-run `agentsmith server init --force` or `agentsmith server passwd`", configPath(dir), err))
 	}
 	st, err := openStore(dir)
 	if err != nil {
 		return cfg, "", notChanged(err)
 	}
 	defer st.Close()
-	pw := o.Password
-	if pw == "" {
-		if pw, err = generatePassword(); err != nil {
-			return cfg, "", notChanged(err)
-		}
-	}
-	if o.beforeSet != nil {
-		if err := o.beforeSet(pw); err != nil {
-			return cfg, "", notChanged(err)
-		}
-	}
 	if err := setAdminPassword(context.Background(), st, pw); err != nil {
 		return cfg, "", notChanged(err)
 	}
 	return cfg, pw, nil
+}
+
+func pathExists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
+}
+
+// passwordFileOutside refuses a --password-file inside the data dir: there
+// it could become server.json, the database or one of its sidecars.
+func passwordFileOutside(file, dataDir string) error {
+	inside := func(f, d string) bool {
+		rel, err := filepath.Rel(d, f)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	f, err := filepath.Abs(file)
+	if err != nil {
+		return err
+	}
+	d := filepath.Clean(dataDir)
+	if inside(f, d) {
+		return cliutil.Usagef("the password file must be outside the data dir; give a path elsewhere")
+	}
+	// Compare resolved directories too, where they exist.
+	if rf, err := filepath.EvalSymlinks(filepath.Dir(f)); err == nil {
+		rd := d
+		if r, err := filepath.EvalSymlinks(d); err == nil {
+			rd = r
+		}
+		if inside(filepath.Join(rf, filepath.Base(f)), rd) {
+			return cliutil.Usagef("the password file must be outside the data dir; give a path elsewhere")
+		}
+	}
+	return nil
 }
 
 // setAdminPassword stores the bcrypt hash and logs every session out, in one
@@ -236,10 +297,7 @@ func (c *cli) init(args []string) error {
 	if err != nil {
 		return err
 	}
-	o.Password = pw
-	if *pwFile != "" {
-		o.beforeSet = func(pw string) error { return cliutil.WriteSecretFile(*pwFile, pw) }
-	}
+	o.Password, o.PasswordFile = pw, *pwFile
 	cfg, pw, err := c.initServer(o)
 	if err != nil {
 		return err

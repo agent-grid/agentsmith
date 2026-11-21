@@ -54,6 +54,15 @@ func (c *cli) passwd(args []string) error {
 	if err != nil {
 		return err
 	}
+	if *pwFile != "" {
+		dir, err := resolveDataDir(*dataDir)
+		if err != nil {
+			return err
+		}
+		if err := passwordFileOutside(*pwFile, dir); err != nil {
+			return err
+		}
+	}
 	_, st, err := openAdmin(*dataDir)
 	if err != nil {
 		return err
@@ -109,11 +118,6 @@ func (c *cli) tokenCreate(args []string) error {
 	if fs.NArg() > 0 {
 		return cliutil.Usagef("unexpected argument; run `agentsmith server token create -h`")
 	}
-	cfg, st, err := openAdmin(*dataDir)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
 	req := api.JoinTokenRequest{TTLMinutes: int(math.Ceil(ttl.Minutes())), Uses: *uses}
 	if req.TTLMinutes < 1 {
 		return cliutil.Usagef("--ttl must be at least 1m")
@@ -129,6 +133,16 @@ func (c *cli) tokenCreate(args []string) error {
 	} else if *labels != "" || *noDefault {
 		return cliutil.Usagef("--runner-labels and --no-default-labels need --runner-repo")
 	}
+	// Flags are checked before the data dir is opened (and its modes
+	// tightened).
+	if _, _, err := checkJoinTokenRequest(req); err != nil {
+		return asUsage(err)
+	}
+	cfg, st, err := openAdmin(*dataDir)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
 	srv, err := New(cfg, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		return err
@@ -163,12 +177,8 @@ func (c *cli) githubSetToken(args []string) error {
 	if *tokenFile == "" && c.stdinTTY() {
 		return cliutil.Usagef("refusing to read a token from the terminal (it would echo); pipe it in, e.g. `pbpaste | agentsmith server github set-token`, or use --token-file FILE")
 	}
-	_, st, err := openAdmin(*dataDir)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
 	var raw string
+	var err error
 	if *tokenFile != "" {
 		raw, err = cliutil.ReadSecretFile(*tokenFile, 4096)
 	} else {
@@ -181,6 +191,12 @@ func (c *cli) githubSetToken(args []string) error {
 	if err != nil {
 		return cliutil.Usagef("GitHub token: %v; pipe the token on stdin or give --token-file FILE", err)
 	}
+	// Only now, with a valid token, open the data dir (which tightens modes).
+	_, st, err := openAdmin(*dataDir)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
 	key, kind := store.SecretGitHubToken, "poll"
 	if *provision {
 		key, kind = store.SecretGitHubProvisionToken, "provision"
@@ -205,11 +221,13 @@ func (c *cli) watch(args []string) error {
 	}
 	switch {
 	case verb != "list" && verb != "add" && verb != "remove":
-		return cliutil.Usagef("unknown watch command %q (add, remove, list)", verb)
+		return cliutil.Usagef("unknown watch command (add, remove, list)")
 	case verb == "list" && len(pos) != 0:
 		return cliutil.Usagef("usage: agentsmith server watch list")
 	case verb != "list" && len(pos) != 1:
 		return cliutil.Usagef("usage: agentsmith server watch %s owner/repo", verb)
+	case verb != "list" && !validRepo(strings.ToLower(strings.TrimSpace(pos[0]))):
+		return cliutil.Usagef("the repo must be owner/repo")
 	}
 	_, st, err := openAdmin(*dataDir)
 	if err != nil {
@@ -233,7 +251,7 @@ func (c *cli) watch(args []string) error {
 		}
 		repo := strings.ToLower(strings.TrimSpace(pos[0]))
 		if !validRepo(repo) {
-			return cliutil.Usagef("%q is not owner/repo", pos[0])
+			return cliutil.Usagef("the repo must be owner/repo")
 		}
 		// Only watched_repos is read and written, in one transaction.
 		next, err := st.UpdateWatchedRepos(ctx, func(cur []string) ([]string, error) {
@@ -254,7 +272,7 @@ func (c *cli) watch(args []string) error {
 		fmt.Fprintf(c.stdout, "Watching %d repos.\n", len(next))
 		return nil
 	}
-	return cliutil.Usagef("unknown watch command %q (add, remove, list)", verb)
+	return cliutil.Usagef("unknown watch command (add, remove, list)")
 }
 
 // asUsage turns an input validation error (the HTTP API's 400) into a usage

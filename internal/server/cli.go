@@ -81,7 +81,7 @@ func (c *cli) main(args []string) error {
 	if strings.HasPrefix(args[0], "-") {
 		return c.run(args)
 	}
-	return cliutil.Usagef("unknown server command %q; run `agentsmith server help`", args[0])
+	return cliutil.Usagef("unknown server command; run `agentsmith server help`")
 }
 
 func (c *cli) flagSet(name string) *flag.FlagSet {

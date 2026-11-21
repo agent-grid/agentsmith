@@ -214,3 +214,22 @@ func TestParseDoesNotEchoFlagValues(t *testing.T) {
 		}
 	}
 }
+
+func TestFlagErrorsNameOnlyKnownFlags(t *testing.T) {
+	const secret = "s3cretTESTvalue"
+	for arg, want := range map[string]string{
+		"---password-file=" + secret: "invalid flag syntax",
+		"--" + secret:                "unknown flag",
+		"--" + secret + "=x":         "unknown flag",
+		"--count=" + secret:          "invalid value for --count",
+		"--password-file":            "--password-file needs a value",
+	} {
+		fs := flag.NewFlagSet("agentsmith demo", flag.ContinueOnError)
+		fs.String("password-file", "", "")
+		fs.Int("count", 1, "")
+		err := Parse(fs, []string{arg}, io.Discard, io.Discard)
+		if Code(err) != Usage || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v (want %q)", strings.ReplaceAll(arg, secret, "SECRET"), err, want)
+		}
+	}
+}

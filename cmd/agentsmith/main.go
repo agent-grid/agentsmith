@@ -66,7 +66,7 @@ func run(argv []string, stdout, stderr io.Writer) int {
 	case "help", "--help", "-h":
 		fmt.Fprint(stdout, usage)
 	default:
-		err = cliutil.Usagef("unknown command %q; run `agentsmith help` for the list", cmd)
+		err = cliutil.Usagef("unknown command; run `agentsmith help` for the list")
 	}
 	code := cliutil.Code(err)
 	if code == cliutil.OK {

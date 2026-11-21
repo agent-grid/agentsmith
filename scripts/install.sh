@@ -298,6 +298,76 @@ private_file() { # file
 	LC_ALL=C ls -lnd -- "$1" 2>/dev/null | awk '{ exit !(substr($1, 5, 6) == "------") }'
 }
 
+# Prints "<inode> <type> <uid>" for a path, as `ls -lnid` shows it;
+# fd_identity follows the link, for /dev/fd/N.
+file_identity() { # path
+	# shellcheck disable=SC2012 # only the inode, mode and owner fields are read
+	LC_ALL=C ls -lnid -- "$1" 2>/dev/null | awk '{ print $1, substr($2, 1, 1), $4 }'
+}
+fd_identity() { # /dev/fd/N
+	# shellcheck disable=SC2012 # only the inode, mode and owner fields are read
+	LC_ALL=C ls -lnidL -- "$1" 2>/dev/null | awk '{ print $1, substr($2, 1, 1), $4 }'
+}
+
+# True when DIR (followed if it is a symlink) belongs to this user or root,
+# and group and others cannot write to it unless it is sticky: then nobody
+# else can swap the entries in it.
+dir_safe() { # dir
+	# shellcheck disable=SC2012 # only the mode and owner fields are read
+	LC_ALL=C ls -lndL -- "$1" 2>/dev/null | awk -v me="$(id -u)" '{
+		m = $1
+		if ($3 != me && $3 != 0) exit 1
+		if (substr(m, 6, 1) != "w" && substr(m, 9, 1) != "w") exit 0
+		exit !(substr(m, 10, 1) == "t" || substr(m, 10, 1) == "T")
+	}'
+}
+
+# Reads the first line of a token file into $join_token. The file must be a
+# private regular file owned by this user, in a directory nobody else can
+# change. The checks and the read refer to the same file: the file is opened
+# once, the open descriptor is compared with the checked inode through
+# /dev/fd, and the path is checked again after the read. No message repeats
+# the path (a token may have been passed in its place). See SPEC.md §8 for
+# what POSIX sh cannot rule out.
+read_join_token_file() { # file
+	f=$1
+	case "$f" in
+	*/*) d=${f%/*} ;;
+	*) d=. ;;
+	esac
+	[ -n "$d" ] || d=/
+	dir_safe "$d" ||
+		die_usage "the --join-token-file directory must belong to you or root and not be writable by group or others (unless sticky)"
+	if [ -L "$f" ] || [ ! -f "$f" ] || [ -p "$f" ] || [ ! -r "$f" ]; then
+		die_usage "--join-token-file must name a regular file you can read, not a symlink"
+	fi
+	before=$(file_identity "$f")
+	case "$before" in
+	*" - $(id -u)") ;;
+	*) die_usage "--join-token-file must name a regular file you own" ;;
+	esac
+	private_file "$f" ||
+		die_usage "the --join-token-file file is accessible to group or others; run chmod 600 on it and retry"
+	opened=""
+	join_token=""
+	# Re-checked right before the one open: a FIFO here would block.
+	if [ -f "$f" ] && [ ! -p "$f" ] && [ ! -L "$f" ]; then
+		{
+			opened=$(fd_identity /dev/fd/3)
+			IFS= read -r join_token <&3 || true
+		} 3<"$f" || die_usage "cannot read the --join-token-file file"
+	else
+		die_usage "--join-token-file must name a regular file you can read, not a symlink"
+	fi
+	after=$(file_identity "$f")
+	# /dev/fd may be missing on some systems; then before/after must agree.
+	if [ "$after" != "$before" ] || { [ -n "$opened" ] && [ "${opened%% *}" != "${before%% *}" ]; }; then
+		join_token=""
+		die_usage "the --join-token-file file changed while it was read; refusing"
+	fi
+	[ -n "$join_token" ] || die_usage "the --join-token-file file is empty"
+}
+
 file_sum() { # file; prints nothing when it does not exist
 	if [ -f "$1" ]; then
 		cksum <"$1" 2>/dev/null || true
@@ -445,7 +515,8 @@ main() {
 			exit 0
 			;;
 		*)
-			die_usage "unknown argument: $1 (see --help)"
+			# Never repeat it: a token may have been passed in the wrong place.
+			die_usage "unexpected argument (see --help)"
 			;;
 		esac
 	done
@@ -465,15 +536,7 @@ main() {
 		fi
 		if [ -n "$join_token_file" ]; then
 			[ -z "$join_token" ] || die_usage "give the join token once: AGENTSMITH_JOIN_TOKEN or --join-token-file, not both"
-			# The path is never repeated in a message: a token may have been
-			# passed in its place.
-			if [ -L "$join_token_file" ] || [ ! -f "$join_token_file" ] || [ ! -r "$join_token_file" ]; then
-				die_usage "--join-token-file must name a regular file you can read, not a symlink"
-			fi
-			private_file "$join_token_file" ||
-				die_usage "the --join-token-file file is accessible to group or others; run chmod 600 on it and retry"
-			IFS= read -r join_token <"$join_token_file" || [ -n "$join_token" ] ||
-				die_usage "the --join-token-file file is empty"
+			read_join_token_file "$join_token_file"
 		fi
 		if [ -z "$join_token" ]; then
 			if [ "$non_interactive" = 1 ] || ! have_tty; then

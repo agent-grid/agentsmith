@@ -3,8 +3,10 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -428,5 +430,173 @@ func TestServerDoctorQuotesPaths(t *testing.T) {
 	fix := doctorCheck(report, "server.data_dir").Fix
 	if !strings.Contains(fix, "'"+dir+"'") {
 		t.Fatalf("path not shell-quoted in %q", fix)
+	}
+}
+
+// server doctor reads the database from a private copy: a cleanly closed
+// data dir keeps no sidecars, and a pending WAL keeps its bytes.
+func TestServerDoctorLeavesDataDirUntouched(t *testing.T) {
+	healthy := func(context.Context, string) error { return nil }
+	state := func(dir string) map[string]string {
+		out := map[string]string{}
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			b, _ := os.ReadFile(filepath.Join(dir, e.Name()))
+			fi, _ := e.Info()
+			out[e.Name()] = fmt.Sprintf("%v %x", fi.Mode(), sha256.Sum256(b))
+		}
+		return out
+	}
+	t.Run("clean", func(t *testing.T) {
+		dir := initForTest(t)
+		before := state(dir)
+		if _, ok := before[dbFileName+"-wal"]; ok {
+			t.Fatal("fixture has a WAL")
+		}
+		report := serverDoctor(context.Background(), dir, healthy)
+		if doctorCheck(report, "github.token").Status != api.CheckWarn {
+			t.Fatalf("github.token = %+v", doctorCheck(report, "github.token"))
+		}
+		if after := state(dir); fmt.Sprint(after) != fmt.Sprint(before) {
+			t.Fatalf("data dir changed:\nbefore %v\nafter  %v", before, after)
+		}
+	})
+	t.Run("pending WAL", func(t *testing.T) {
+		dir := initForTest(t)
+		src := filepath.Join(t.TempDir(), dbFileName)
+		w, err := store.Open(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.Close()
+		if err := w.PutSecret(context.Background(), store.SecretGitHubToken, "ghp_TESTTOKENpending"); err != nil {
+			t.Fatal(err)
+		}
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			b, err := os.ReadFile(src + suffix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, dbFileName+suffix), b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := state(dir)
+		report := serverDoctor(context.Background(), dir, healthy)
+		if doctorCheck(report, "github.token").Status != api.CheckOK {
+			t.Fatalf("token in the WAL not seen: %+v", doctorCheck(report, "github.token"))
+		}
+		if after := state(dir); fmt.Sprint(after) != fmt.Sprint(before) {
+			t.Fatalf("data dir changed:\nbefore %v\nafter  %v", before, after)
+		}
+	})
+}
+
+func TestServerDoctorRefusesRootOnForeignDataDir(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("needs a data dir owned by a non-root account")
+	}
+	dir := initForTest(t)
+	old := geteuid
+	geteuid = func() int { return 0 }
+	defer func() { geteuid = old }()
+	c := newTestCLI("")
+	err := c.main([]string{"doctor", "--data-dir", dir})
+	if err == nil || cliutil.Code(err) != cliutil.Failure || !strings.Contains(err.Error(), "sudo -u") || c.out.Len() != 0 {
+		t.Fatalf("root on a foreign data dir: %v", err)
+	}
+}
+
+func TestNoEchoOfURLUserinfoOrFlagSyntax(t *testing.T) {
+	const secret = "s3cretTESTpw"
+	missing := filepath.Join(t.TempDir(), "srv")
+	cases := [][]string{
+		{"init", "--data-dir", missing, "--public-url", "http://admin:" + secret + "@ci.example.com"},
+		{"init", "--data-dir", missing, "---password-file=" + secret},
+		{"init", "--data-dir", missing, "-" + secret},
+		{"init", "--data-dir", missing, "--listen", secret},
+		{"token", "create", "--data-dir", missing, "--ttl=" + secret},
+		{secret},
+		{"watch", "add", secret + "/x/y", "--data-dir", missing},
+	}
+	for _, args := range cases {
+		c := newTestCLI("")
+		err := c.main(args)
+		if cliutil.Code(err) != cliutil.Usage {
+			t.Errorf("%d args: exit %d (%v), want 2", len(args), cliutil.Code(err), err)
+		}
+		if err != nil && strings.Contains(err.Error(), secret) || strings.Contains(c.out.String()+c.errOut.String(), secret) {
+			t.Errorf("echoed: %v", err)
+		}
+	}
+	if _, err := os.Stat(missing); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a refused init created the data dir")
+	}
+}
+
+func TestInitPasswordFileFailureLeavesNothing(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "srv")
+	nothing := func(t *testing.T) {
+		t.Helper()
+		if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 {
+			t.Fatalf("init left %d files in the data dir", len(entries))
+		}
+	}
+	// Missing parent directory for the password file.
+	badFile := filepath.Join(t.TempDir(), "no-such-dir", "pw")
+	if err := newTestCLI("").main([]string{"init", "--data-dir", dir, "--password-file", badFile}); err == nil {
+		t.Fatal("init succeeded without a password file")
+	}
+	nothing(t)
+	// The password file where server.json or the database would go.
+	for _, inside := range []string{configPath(dir), filepath.Join(dir, dbFileName), filepath.Join(dir, "sub", "pw")} {
+		err := newTestCLI("").main([]string{"init", "--data-dir", dir, "--password-file", inside})
+		if cliutil.Code(err) != cliutil.Usage {
+			t.Fatalf("password file inside the data dir: %v", err)
+		}
+		nothing(t)
+	}
+	// A failure after the password file: it is removed with everything else.
+	pwFile := filepath.Join(t.TempDir(), "pw")
+	c := newTestCLI("")
+	c.writeConfig = func(Config) error { return errors.New("injected config failure") }
+	if err := c.main([]string{"init", "--data-dir", dir, "--password-file", pwFile}); err == nil {
+		t.Fatal("init succeeded despite the config failure")
+	}
+	if _, err := os.Stat(pwFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("password file of a failed init kept")
+	}
+	nothing(t)
+	// The corrected retry just works.
+	if err := newTestCLI("").main([]string{"init", "--data-dir", dir, "--password-file", pwFile}); err != nil {
+		t.Fatalf("corrected retry: %v", err)
+	}
+	b, _ := os.ReadFile(pwFile)
+	if !storedPasswordMatches(t, dir, strings.TrimSpace(string(b))) {
+		t.Fatal("retry did not store the password from the file")
+	}
+}
+
+// Bad input is refused before the data dir is opened, which would tighten
+// file modes.
+func TestInputCheckedBeforeDataDirIsTouched(t *testing.T) {
+	dir := initForTest(t)
+	if err := os.Chmod(configPath(dir), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loose := filepath.Join(t.TempDir(), "gh")
+	_ = os.WriteFile(loose, []byte("ghp_TESTTOKENloose0000\n"), 0o644)
+	for _, args := range [][]string{
+		{"github", "set-token", "--data-dir", dir, "--token-file", loose},
+		{"github", "set-token", "--data-dir", dir},
+		{"token", "create", "--data-dir", dir, "--uses", "99"},
+		{"passwd", "--data-dir", dir, "--password-file", configPath(dir)},
+	} {
+		if err := newTestCLI("").main(args); cliutil.Code(err) != cliutil.Usage {
+			t.Errorf("%v: %v, want a usage error", args[:2], err)
+		}
+		if fi, _ := os.Stat(configPath(dir)); fi.Mode().Perm() != 0o644 {
+			t.Fatalf("%v touched the data dir before refusing", args[:2])
+		}
 	}
 }

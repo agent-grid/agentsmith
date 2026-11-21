@@ -184,6 +184,20 @@ mkdir -p "$work/rootls"
 printf '#!/bin/sh\nfor a; do last=$a; done\necho "drwxr-xr-x  2 root  wheel  64 Jan  1 00:00 $last"\n' >"$work/rootls/ls"
 chmod 0755 "$work/rootls/ls"
 
+# An ls that shifts the inode it reports for /dev/fd/N by one, to stand in
+# for a token file swapped between the checks and the open.
+mkdir -p "$work/swapls"
+real_ls=$(command -v ls)
+{
+	echo '#!/bin/sh'
+	echo 'for a; do last=$a; done'
+	echo 'case "$last" in'
+	printf '/dev/fd/*) "%s" "$@" | awk '"'"'{ $1 = $1 + 1; print }'"'"' ;;\n' "$real_ls"
+	printf '*) exec "%s" "$@" ;;\n' "$real_ls"
+	echo 'esac'
+} >"$work/swapls/ls"
+chmod 0755 "$work/swapls/ls"
+
 mkdir -p "$work/uname-os" "$work/uname-arch"
 printf '#!/bin/sh\ncase "$1" in -s) echo FreeBSD ;; *) echo amd64 ;; esac\n' >"$work/uname-os/uname"
 printf '#!/bin/sh\ncase "$1" in -s) echo Linux ;; *) echo riscv64 ;; esac\n' >"$work/uname-arch/uname"
@@ -418,7 +432,11 @@ for sh in $shells; do
 
 	dir=$(fresh_dir)
 	inst AGENTSMITH_BASE_URL="$base/good" AGENTSMITH_INSTALL_DIR="$dir" -- --bogus
-	check "rejects an unknown argument with exit 2" eval '[ "$rc" = 2 ] && has "$out" "unknown argument: --bogus" && nothing_installed "$dir"'
+	check "rejects an unknown argument with exit 2" eval '[ "$rc" = 2 ] && has "$out" "unexpected argument" && nothing_installed "$dir"'
+
+	dir=$(fresh_dir)
+	inst AGENTSMITH_BASE_URL="$base/good" AGENTSMITH_INSTALL_DIR="$dir" -- --join "$url" "$token"
+	check "a misplaced positional token is refused without repeating it" eval '[ "$rc" = 2 ] && no_token_in_output && nothing_installed "$dir"'
 
 	dir=$(fresh_dir)
 	inst AGENTSMITH_BASE_URL="$base/good" AGENTSMITH_INSTALL_DIR="$dir" -- --join-token-file /dev/null
@@ -476,6 +494,33 @@ for sh in $shells; do
 	chmod 640 "$tf"
 	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" -- --join "$url" --join-token-file "$tf"
 	check "--join-token-file refuses a group-readable file" eval '[ "$rc" = 2 ] && nothing_installed "$dir"'
+
+	dir=$(fresh_dir)
+	td=$(fresh_dir)
+	printf '%s\n' "$token" >"$td/token"
+	chmod 600 "$td/token"
+	chmod 777 "$td"
+	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" -- --join "$url" --join-token-file "$td/token"
+	chmod 700 "$td"
+	check "--join-token-file in a directory others can write is refused" eval '[ "$rc" = 2 ] &&
+		has "$out" "not be writable by group or others" && nothing_installed "$dir"'
+
+	dir=$(fresh_dir)
+	td=$(fresh_dir)
+	mkfifo "$td/token"
+	chmod 600 "$td/token"
+	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" -- --join "$url" --join-token-file "$td/token"
+	check "--join-token-file refuses a FIFO without blocking" eval '[ "$rc" = 2 ] && has "$out" "regular file" && nothing_installed "$dir"'
+
+	# An ls that reports another inode for the open descriptor: the file was
+	# swapped between the checks and the open.
+	dir=$(fresh_dir)
+	tf=$(fresh_dir)/token
+	printf '%s\n' "$token" >"$tf"
+	chmod 600 "$tf"
+	inst PATH="$work/swapls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" -- --join "$url" --join-token-file "$tf"
+	check "--join-token-file: a different file behind the open descriptor is refused" eval '[ "$rc" = 2 ] &&
+		has "$out" "changed while it was read" && no_token_in_output && nothing_installed "$dir"'
 
 	dir=$(fresh_dir)
 	tf=$(fresh_dir)/token

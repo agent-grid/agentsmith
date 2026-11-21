@@ -171,25 +171,34 @@ func Parse(fs *flag.FlagSet, args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if err != nil {
-		return Usagef("%s: %s; run `agentsmith %s -h` for the flags", fs.Name(), flagProblem(err), strings.TrimPrefix(fs.Name(), "agentsmith "))
+		return Usagef("%s: %s; run `agentsmith %s -h` for the flags", fs.Name(), flagProblem(fs, err), strings.TrimPrefix(fs.Name(), "agentsmith "))
 	}
 	return nil
 }
 
-// flagValueRE finds the flag name in the flag package's "invalid value"
-// errors, which quote the offending value.
-var flagValueRE = regexp.MustCompile(`for (?:flag )?(-[A-Za-z0-9-]+)`)
+// flagNameRE finds a flag name in the flag package's error text.
+var flagNameRE = regexp.MustCompile(`-([A-Za-z0-9][A-Za-z0-9-]*)`)
 
-// flagProblem describes a flag error without the value that caused it.
-func flagProblem(err error) string {
+// flagProblem describes a flag error using only names the FlagSet defines.
+// Raw input (an unknown flag, a value, malformed syntax) is never repeated:
+// it may be a secret typed in the wrong place.
+func flagProblem(fs *flag.FlagSet, err error) string {
 	msg := err.Error()
-	if strings.HasPrefix(msg, "invalid ") {
-		if m := flagValueRE.FindStringSubmatch(msg); m != nil {
-			return "invalid value for " + m[1]
+	known := ""
+	for _, m := range flagNameRE.FindAllStringSubmatch(msg, -1) {
+		if fs.Lookup(m[1]) != nil {
+			known = "--" + m[1]
 		}
-		return "invalid flag value"
 	}
-	return msg // "flag provided but not defined: -x", "flag needs an argument: -x"
+	switch {
+	case strings.HasPrefix(msg, "flag needs an argument") && known != "":
+		return known + " needs a value"
+	case strings.HasPrefix(msg, "invalid ") && known != "":
+		return "invalid value for " + known
+	case strings.HasPrefix(msg, "flag provided but not defined"):
+		return "unknown flag"
+	}
+	return "invalid flag syntax"
 }
 
 // ReadSecretFile reads a secret from a regular file of at most limit bytes
