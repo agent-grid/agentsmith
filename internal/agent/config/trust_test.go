@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// fakeTree maps absolute paths to owners; links maps a path to its resolution.
+// fakeTree maps absolute paths to owners; links maps a symlink to its target.
 type fakeTree struct {
 	files map[string]FileOwner
 	links map[string]string
@@ -26,13 +26,11 @@ func (f fakeTree) trust(euid int) Trust {
 			}
 			return FileOwner{}, &fs.PathError{Op: "lstat", Path: path, Err: syscall.ENOENT}
 		},
-		EvalSymlinks: func(path string) (string, error) {
-			for link, target := range f.links {
-				if path == link || strings.HasPrefix(path, link+"/") {
-					return target + strings.TrimPrefix(path, link), nil
-				}
+		Readlink: func(path string) (string, error) {
+			if target, ok := f.links[path]; ok {
+				return target, nil
 			}
-			return path, nil
+			return "", &fs.PathError{Op: "readlink", Path: path, Err: syscall.EINVAL}
 		},
 	}
 }
@@ -44,6 +42,8 @@ const (
 
 func dir(uid uint32, perm fs.FileMode) FileOwner { return FileOwner{UID: uid, Mode: fs.ModeDir | perm} }
 
+func link(uid uint32) FileOwner { return FileOwner{UID: uid, Mode: fs.ModeSymlink | 0777} }
+
 func baseTree() fakeTree {
 	return fakeTree{files: map[string]FileOwner{
 		"/":                       dir(0, 0755),
@@ -54,15 +54,43 @@ func baseTree() fakeTree {
 		"/home/other/.agentsmith": dir(otherUID, 0700),
 		"/root":                   dir(0, 0700),
 		"/root/.agentsmith":       dir(0, 0700),
-		"/tmp":                    dir(0, fs.ModeSticky|0777),
-		"/tmp/agentsmith":         dir(serviceUID, 0700),
 		"/srv":                    dir(0, 0775),
 		"/srv/agentsmith":         dir(serviceUID, 0700),
 		"/data":                   dir(0, 0755),
 		"/data/svc":               dir(serviceUID, 0700),
-		"/link":                   {UID: 0, Mode: fs.ModeSymlink | 0777},
-		"/home/svc/mine":          {UID: otherUID, Mode: fs.ModeSymlink | 0777},
-	}, links: map[string]string{"/link": "/data/svc", "/home/svc/mine": "/data/svc"}}
+		"/link":                   link(0),
+		"/home/svc/mine":          link(otherUID),
+		"/home/svc/up":            link(serviceUID),
+		"/loop":                   link(0),
+		// macOS: /var and /tmp are root-owned links into /private.
+		"/var":                   link(0),
+		"/tmp":                   link(0),
+		"/private":               dir(0, 0755),
+		"/private/var":           dir(0, 0755),
+		"/private/var/svc":       dir(serviceUID, 0700),
+		"/private/tmp":           dir(0, fs.ModeSticky|0777),
+		"/private/tmp/as":        dir(serviceUID, 0700),
+		"/Users":                 dir(0, 0755),
+		"/Users/svc":             dir(serviceUID, 0750),
+		"/Users/svc/.agentsmith": dir(serviceUID, 0700),
+		// A trusted-looking path whose second hop runs through a shared,
+		// sticky directory: only the component walk sees /opt/hop.
+		"/home/svc/hop": link(serviceUID),
+		"/opt":          dir(0, 0755),
+		"/opt/hop":      dir(0, fs.ModeSticky|0777),
+		"/opt/hop/next": link(serviceUID),
+		"/acl":          {UID: 0, Mode: fs.ModeDir | 0755, ACLWrite: "group:staff allow add_file"},
+		"/acl/svc":      dir(serviceUID, 0700),
+	}, links: map[string]string{
+		"/link":          "/data/svc",
+		"/home/svc/mine": "/data/svc",
+		"/home/svc/up":   "../svc/./.agentsmith",
+		"/loop":          "/loop",
+		"/var":           "private/var",
+		"/tmp":           "private/tmp",
+		"/home/svc/hop":  "/opt/hop/next",
+		"/opt/hop/next":  "/data/svc",
+	}}
 }
 
 func TestTrustCheckPath(t *testing.T) {
@@ -72,14 +100,20 @@ func TestTrustCheckPath(t *testing.T) {
 		path string
 		want string // substring of the error; empty means trusted
 	}{
-		{"service account home", serviceUID, "/home/svc/.agentsmith", ""},
+		{"linux service account home", serviceUID, "/home/svc/.agentsmith", ""},
+		{"macOS service account home", serviceUID, "/Users/svc/.agentsmith", ""},
 		{"root agent with root home", 0, "/root/.agentsmith", ""},
-		{"foreign-owned home", serviceUID, "/home/other/.agentsmith", "/home/other/.agentsmith is owned by uid 502"},
-		{"root agent with a lower-privileged home", 0, "/home/svc/.agentsmith", "/home/svc/.agentsmith is owned by uid 501; agent state and every parent directory must be owned by uid 0 or root"},
-		{"sticky world-writable ancestor", serviceUID, "/tmp/agentsmith", "/tmp is writable by group or others"},
-		{"group-writable root-owned ancestor", serviceUID, "/srv/agentsmith", "/srv is writable by group or others"},
+		{"through root-owned macOS /var link", serviceUID, "/var/svc", ""},
 		{"root-owned symlink to a trusted dir", serviceUID, "/link", ""},
+		{"relative symlink with ..", serviceUID, "/home/svc/up", ""},
+		{"foreign-owned home", serviceUID, "/home/other/.agentsmith", "/home/other is owned by uid 502"},
+		{"root agent with a lower-privileged home", 0, "/home/svc/.agentsmith", "/home/svc is owned by uid 501; agent state and every directory on its path must be owned by uid 0 or root"},
+		{"sticky world-writable dir behind macOS /tmp", serviceUID, "/tmp/as", "/private/tmp is writable by group or others"},
+		{"group-writable root-owned ancestor", serviceUID, "/srv/agentsmith", "/srv is writable by group or others"},
 		{"symlink owned by another account", serviceUID, "/home/svc/mine", "/home/svc/mine is owned by uid 502"},
+		{"writable dir reached only through an intermediate symlink", serviceUID, "/home/svc/hop", "/opt/hop is writable by group or others"},
+		{"ACL grant on an ancestor", serviceUID, "/acl/svc", "/acl has an ACL entry that lets another account change it (group:staff allow add_file)"},
+		{"symlink loop", serviceUID, "/loop", "too many levels of symbolic links"},
 		{"relative path", serviceUID, "home/svc", "must be absolute"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -100,19 +134,74 @@ func TestTrustCheckPath(t *testing.T) {
 	}
 }
 
-func TestTrustChecksResolvedPath(t *testing.T) {
-	tree := baseTree()
-	tree.files["/data"] = dir(0, 0777)
-	err := tree.trust(serviceUID).CheckPath("/link")
-	if err == nil || !strings.Contains(err.Error(), "/data is writable by group or others") {
-		t.Fatalf("a writable ancestor behind a symlink was accepted: %v", err)
-	}
-}
-
 func TestTrustMissingPath(t *testing.T) {
 	err := baseTree().trust(serviceUID).CheckPath("/home/svc/.agentsmith/runners")
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing path error = %v, want ErrNotExist", err)
+	}
+}
+
+func TestParseDarwinACL(t *testing.T) {
+	const head = "drwxr-x---+ 12 svc  staff  384 Nov 21 05:04 /Users/svc\n"
+	for _, tc := range []struct {
+		name, out, want string
+		fails           bool
+	}{
+		{"no ACL", "drwx------  3 svc  staff  96 Nov 21 05:04 /Users/svc/.agentsmith\n", "", false},
+		{"default home deny-only", head + " 0: group:everyone deny delete\n", "", false},
+		{"grant to the owner", head + " 0: user:svc allow write,append\n", "", false},
+		{"grant to root", head + " 0: user:root allow add_file\n", "", false},
+		{"read-only grant", head + " 0: group:staff allow list,search,readattr,readextattr,readsecurity\n", "", false},
+		{"add_file grant", head + " 0: group:everyone deny delete\n 1: group:staff allow list,add_file\n", "group:staff allow add_file", false},
+		{"inherited grant", head + " 0: user:alice inherited allow search,delete_child,file_inherit\n", "user:alice allow delete_child", false},
+		{"writesecurity grant", head + " 0: group:admin allow writesecurity\n", "group:admin allow writesecurity", false},
+		{"principal with a space", head + " 0: group:build team allow writeextattr\n", "group:build team allow writeextattr", false},
+		{"unknown line fails closed", head + "garbage\n", "", true},
+		{"empty output fails closed", "", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseDarwinACL(tc.out)
+			if (err != nil) != tc.fails || got != tc.want {
+				t.Fatalf("parseDarwinACL = %q, %v; want %q, fails=%t", got, err, tc.want, tc.fails)
+			}
+		})
+	}
+}
+
+func TestParsePosixACL(t *testing.T) {
+	acl := func(entries ...[3]uint32) []byte {
+		data := []byte{2, 0, 0, 0}
+		for _, e := range entries {
+			data = append(data, byte(e[0]), byte(e[0]>>8), byte(e[1]), byte(e[1]>>8),
+				byte(e[2]), byte(e[2]>>8), byte(e[2]>>16), byte(e[2]>>24))
+		}
+		return data
+	}
+	const userObj, user, groupObj, group, mask, other = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20
+	base := [][3]uint32{{userObj, 7, 0xffffffff}, {groupObj, 5, 0xffffffff}, {other, 5, 0xffffffff}}
+	for _, tc := range []struct {
+		name  string
+		extra [][3]uint32
+		want  string
+	}{
+		{"minimal", nil, ""},
+		{"named user read-only", [][3]uint32{{user, 5, 1000}, {mask, 5, 0xffffffff}}, ""},
+		{"named owner with write", [][3]uint32{{user, 7, serviceUID}, {mask, 7, 0xffffffff}}, ""},
+		{"named other user with write", [][3]uint32{{user, 6, 1000}, {mask, 7, 0xffffffff}}, "user:1000 allow write"},
+		{"named group with write", [][3]uint32{{group, 2, 27}, {mask, 7, 0xffffffff}}, "group:27 allow write"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parsePosixACL(acl(append(append([][3]uint32{}, base...), tc.extra...)...), serviceUID)
+			if err != nil || got != tc.want {
+				t.Fatalf("parsePosixACL = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+	if _, err := parsePosixACL([]byte{1, 0, 0, 0}, serviceUID); err == nil {
+		t.Fatal("an unknown ACL version was accepted")
+	}
+	if _, err := parsePosixACL([]byte{2, 0, 0, 0, 1}, serviceUID); err == nil {
+		t.Fatal("a truncated ACL was accepted")
 	}
 }
 
@@ -132,16 +221,21 @@ func (s statInfo) Sys() any           { return s.st }
 
 func TestTrustCheckInfoReadsStatOwner(t *testing.T) {
 	trust := Trust{EUID: serviceUID}
-	if err := trust.CheckInfo("/x/agent.json", statInfo{0600, &syscall.Stat_t{Uid: serviceUID}}); err != nil {
+	// A real file without ACL entries; owner and mode come from the fake info.
+	path := filepath.Join(t.TempDir(), "agent.json")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := trust.CheckInfo("/x/agent.json", statInfo{0600, &syscall.Stat_t{Uid: 0}}); err != nil {
+	if err := trust.CheckInfo(path, statInfo{0600, &syscall.Stat_t{Uid: serviceUID}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := trust.CheckInfo(path, statInfo{0600, &syscall.Stat_t{Uid: 0}}); err != nil {
 		t.Fatal("a root-owned config was refused")
 	}
-	if err := trust.CheckInfo("/x/agent.json", statInfo{0600, &syscall.Stat_t{Uid: otherUID}}); err == nil {
+	if err := trust.CheckInfo(path, statInfo{0600, &syscall.Stat_t{Uid: otherUID}}); err == nil {
 		t.Fatal("a config owned by another account was accepted")
 	}
-	if err := trust.CheckInfo("/x/agent.json", statInfo{0620, &syscall.Stat_t{Uid: serviceUID}}); err == nil {
+	if err := trust.CheckInfo(path, statInfo{0620, &syscall.Stat_t{Uid: serviceUID}}); err == nil {
 		t.Fatal("a group-writable config was accepted")
 	}
 }

@@ -202,6 +202,10 @@ func TestKeeperRefusesUntrustedRunnerRoot(t *testing.T) {
 	if n := strings.Count(logs.String(), "managed runner abc123 not started"); n != 1 {
 		t.Fatalf("refusal logged %d times, want once", n)
 	}
+	lockFile := filepath.Join(home, "runners", "."+filepath.Base(root)+".lock")
+	if _, err := os.Lstat(lockFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("keeper created its runner lock before validating the root: %v", err)
+	}
 
 	refuse = false
 	keeper.Reconcile(t.Context(), home, []Local{{Root: root, RunnerState: api.RunnerState{Managed: true}}})

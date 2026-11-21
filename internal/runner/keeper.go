@@ -76,6 +76,21 @@ func (k *Keeper) Reconcile(ctx context.Context, home string, roots []Local) {
 }
 
 func (k *Keeper) keepRunning(ctx context.Context, home string, r *Local, now time.Time) {
+	// Validate the whole path before creating the lock file beside the root
+	// or running anything in it.
+	if err := k.trust(r.Root); err != nil {
+		r.Failing = true
+		if history := k.history[r.Root]; !history.untrusted {
+			history.untrusted = true
+			k.history[r.Root] = history
+			log.Printf("managed runner %s not started: %v", r.RootHash, err)
+		}
+		return
+	}
+	if history := k.history[r.Root]; history.untrusted {
+		history.untrusted = false
+		k.history[r.Root] = history
+	}
 	lock, err := lockRunner(home, filepath.Base(r.Root))
 	if err != nil {
 		return
@@ -92,19 +107,6 @@ func (k *Keeper) keepRunning(ctx context.Context, home string, r *Local, now tim
 	}
 	if err := validateRunnerDir(r.Root); err != nil {
 		return
-	}
-	if err := k.trust(r.Root); err != nil {
-		r.Failing = true
-		if history := k.history[r.Root]; !history.untrusted {
-			history.untrusted = true
-			k.history[r.Root] = history
-			log.Printf("managed runner %s not started: %v", r.RootHash, err)
-		}
-		return
-	}
-	if history := k.history[r.Root]; history.untrusted {
-		history.untrusted = false
-		k.history[r.Root] = history
 	}
 	alive, err := k.alive(ctx, r.Root)
 	if err != nil {
@@ -145,7 +147,11 @@ func startRunner(root string) error {
 	script := filepath.Join(root, "run.sh")
 	if info, err := os.Lstat(script); err != nil || !info.Mode().IsRegular() {
 		return errors.New("managed runner script is missing or invalid")
-	} else if err := config.SystemTrust().CheckInfo(script, info); err != nil {
+	}
+	// Every directory on the way and the script itself are owned by this
+	// account or root, with no foreign write access, so nobody else can swap
+	// what the path below resolves to between this check and exec.
+	if err := config.SystemTrust().CheckPath(script); err != nil {
 		return err
 	}
 

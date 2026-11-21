@@ -296,7 +296,13 @@ func TestAgentRefusesWritableHomeAncestor(t *testing.T) {
 		t.Fatalf("agent started from a home under a group-writable directory: %v", err)
 	}
 
-	t.Setenv("AGENTSMITH_HOME", filepath.Join(parent, "missing"))
+	// A missing home under a trusted directory still reads as not enrolled.
+	// Linux temp dirs sit under the untrusted /tmp, so this half needs macOS.
+	base := t.TempDir()
+	if config.SystemTrust().CheckPath(base) != nil {
+		return
+	}
+	t.Setenv("AGENTSMITH_HOME", filepath.Join(base, "missing"))
 	if err := Main(nil); err == nil || err.Error() != "agent is not enrolled; run agentsmith join" {
 		t.Fatalf("missing home error = %v", err)
 	}
