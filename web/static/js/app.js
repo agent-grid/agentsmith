@@ -115,8 +115,7 @@ function loginShell() {
 
 function isTyping(main) {
   const active = document.activeElement;
-  // A focused chart counts too: a re-render would drop the keyboard cursor.
-  return !!active && main.contains(active) && (/^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName) || active.matches('svg.chart'));
+  return !!active && main.contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName);
 }
 
 let timer = null;
@@ -162,6 +161,8 @@ async function route() {
     query: parsed.query,
     paused: false,
     data: null,
+    // The header freshness stamp only belongs on pages that auto-refresh.
+    page_refresh: !!mod.refreshMs,
     // Re-run load() and view(). quiet: keep the current content while loading.
     // quiet: keep the current content while loading. force: an explicit
     // refresh after the user's own save, which skips the busy guard.
@@ -173,12 +174,18 @@ async function route() {
       try {
         const data = await mod.load(ctx);
         if (mine !== seq) return;
-        if (quiet && !force && (ctx.paused || isTyping(main) || kit.infoTipOpen())) return; // the user is busy; keep the page
+        if (quiet && !force && (ctx.paused || isTyping(main))) return; // the user is busy; keep the page
         ctx.data = data;
         const y = window.scrollY;
+        // Fresh data is always applied; open tips, data tables, the chart
+        // cursor and focus are carried over to the new render.
+        const kept = quiet ? kit.snapshot(main) : null;
         clear(main);
         mod.view(ctx, data);
-        if (quiet) window.scrollTo(0, y);
+        if (quiet) {
+          window.scrollTo(0, y);
+          kit.restore(main, kept);
+        }
         ctx.updatedAt = Date.now();
       } catch (e) {
         if (mine !== seq) return;

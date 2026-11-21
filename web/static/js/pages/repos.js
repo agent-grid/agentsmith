@@ -8,7 +8,7 @@ import { h, fmtPct, fmtDur, fmtNum, isNum, pbar } from '../dom.js';
 import { api } from '../api.js';
 import * as ui from '../ui.js';
 import * as kit from '../kit/index.js';
-import { osIcon, osOf } from '../icons/platform.js';
+import { osSlot, fillOsSlots, ensureMachines } from '../icons/platform.js';
 import { lucide } from '../icons/lucide.js';
 
 export const refreshMs = 30000;
@@ -18,9 +18,7 @@ const enc = encodeURIComponent;
 const WIDEST = '30d';
 
 export async function load(ctx) {
-  // machines() only fills the OS cache for the runner distribution's glyphs.
-  const [repos] = await Promise.all([api.repos(ui.windowOf(ctx, '7d')), api.machines().catch(() => null)]);
-  return repos;
+  return api.repos(ui.windowOf(ctx, '7d'));
 }
 
 function repoHref(repo, ctx) {
@@ -143,6 +141,9 @@ export function view(ctx, data) {
   const reposHref = `#/repos${winQS(ctx)}`;
   const panel = (title, body, opts) => main.appendChild(ui.panel(title, body, opts));
   const bare = node => main.appendChild(h('section', { class: 'panel' }, node));
+  // Runner glyphs are decoration: render now, add them when the shared
+  // machine list (cached for 5 min) is in.
+  if (workflow) ensureMachines(api.machines).then(() => fillOsSlots(main));
 
   if (!full) {
     main.appendChild(ui.pageHead(ctx, 'Repos', ui.windowPicker(ctx, win)));
@@ -224,7 +225,7 @@ function runnerDistribution(shares) {
     h('tbody', null, shares.map((s, i) => h('tr', null,
       h('td', { class: 'dist-name' }, h('i', { class: ['swatch', 'stack-seg', segs[i].tone], 'aria-hidden': 'true' }),
         s.machine_id
-          ? h('span', { class: 'machine-name' }, osIcon(osOf(s.machine_id)), h('a', { href: `#/machines/${enc(s.machine_id)}`, title: s.machine_name }, s.machine_name))
+          ? h('span', { class: 'machine-name' }, osSlot(s.machine_id), h('a', { href: `#/machines/${enc(s.machine_id)}`, title: s.machine_name }, s.machine_name))
           : h('span', { class: 'muted' }, runnerName(s))),
       h('td', { class: 'num' }, fmtNum(s.count, 0)),
       h('td', { class: 'num muted' }, isNum(s.p50_s) ? fmtDur(s.p50_s) : kit.dash())))));
