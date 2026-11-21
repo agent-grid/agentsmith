@@ -79,7 +79,7 @@ func TestSecRunBinaryTimeoutKillsTheGroup(t *testing.T) {
 	old := runTimeout
 	runTimeout = 500 * time.Millisecond
 	defer func() { runTimeout = old }()
-	dir := t.TempDir()
+	dir := trustedTempDir(t)
 	bin := filepath.Join(dir, "agentsmith")
 	marker := filepath.Join(dir, "child-alive")
 	writeExec(t, bin, []byte("#!/bin/sh\n(sleep 5; touch '"+marker+"') &\necho agentsmith v1.0.0\nwait\n"), 0o755)
@@ -116,7 +116,7 @@ func TestSecACLOnBinaryIsNotTrusted(t *testing.T) {
 // TestSecACLOnAncestorIsRefused: the ancestry check is config.Trust, so an
 // ACL grant on a directory with clean mode bits fails it.
 func TestSecACLOnAncestorIsRefused(t *testing.T) {
-	dir, err := filepath.EvalSymlinks(t.TempDir())
+	dir, err := filepath.EvalSymlinks(trustedTempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -64,7 +64,7 @@ func TestF2SetuidOriginalIsStripped(t *testing.T) {
 func TestF2Ancestry(t *testing.T) {
 	me := uint32(os.Geteuid())
 	trusted := trustAs(int(me))
-	base := t.TempDir()
+	base := trustedTempDir(t)
 	good := filepath.Join(base, "a", "b")
 	os.MkdirAll(good, 0755)
 	os.Chmod(filepath.Join(base, "a"), 0755)
@@ -100,7 +100,7 @@ func TestF2Ancestry(t *testing.T) {
 func TestF2StableDirectoryIdentity(t *testing.T) {
 	me := uint32(os.Geteuid())
 	trusted := trustAs(int(me))
-	base := t.TempDir()
+	base := trustedTempDir(t)
 	dir := filepath.Join(base, "bin")
 	os.Mkdir(dir, 0755)
 	d, err := openProtected(dir, trusted, nil)
@@ -121,7 +121,7 @@ func TestF2StableDirectoryIdentity(t *testing.T) {
 
 func TestF2SymlinkedBinaryEntryIsNotFollowed(t *testing.T) {
 	h := newHarness(t, oldBin, "v0.4.0", newBin)
-	other := filepath.Join(t.TempDir(), "agentsmith-real")
+	other := filepath.Join(trustedTempDir(t), "agentsmith-real")
 	writeExec(t, other, oldBin, 0755)
 	os.Remove(h.binary)
 	os.Symlink(other, h.binary)
