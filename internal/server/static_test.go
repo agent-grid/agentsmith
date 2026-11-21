@@ -112,6 +112,16 @@ func TestEmbeddedUI(t *testing.T) {
 			t.Errorf("%s: %d %s", p, resp.StatusCode, out)
 		}
 	}
+	resp, out = e.do("GET", "/docs/diagrams/01-architecture.dark.svg", nil)
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/svg+xml" ||
+		resp.Header.Get("Content-Security-Policy") == "" || !strings.HasPrefix(string(out), "<svg ") {
+		t.Fatalf("diagram: %d %v", resp.StatusCode, resp.Header)
+	}
+	for _, p := range []string{"/docs/diagrams/nope.svg", "/docs/how-it-works.md", "/docs/embed.go", "/diagrams/01-architecture.dark.svg"} {
+		if resp, _ := e.do("GET", p, nil); resp.StatusCode != http.StatusNotFound {
+			t.Errorf("%s: %d", p, resp.StatusCode)
+		}
+	}
 	if _, out := e.do("GET", "/healthz", nil); string(out) != "ok\n" {
 		t.Errorf("healthz: %q", out)
 	}
@@ -185,4 +195,35 @@ func TestDistRefusesSpecialFilesWithoutBlocking(t *testing.T) {
 		}
 	}
 	e.mustStatus(http.StatusOK, "GET", "/dl/checksums.txt", nil)
+}
+
+// The diagrams behind the How it works page go through the Host check like
+// every other UI file: served on an allowed Host, refused on any other.
+func TestDiagramsHostCheck(t *testing.T) {
+	e := newTestEnv(t)
+	_, port, _ := splitHostPort(e.ts.Listener.Addr().String())
+	e.srv.Cfg.PublicURL = "http://ci.example.com:" + port
+	for _, tc := range []struct {
+		host string
+		want int
+	}{
+		{"127.0.0.1:" + port, http.StatusOK},
+		{"localhost:" + port, http.StatusOK},
+		{"ci.example.com:" + port, http.StatusOK},
+		{"evil.example.com:" + port, http.StatusMisdirectedRequest},
+	} {
+		req, _ := http.NewRequest("GET", e.ts.URL+"/docs/diagrams/10-security.light.svg", nil)
+		req.Host = tc.host
+		resp, err := e.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Errorf("Host %q: %d, want %d", tc.host, resp.StatusCode, tc.want)
+		}
+		if tc.want == http.StatusOK && resp.Header.Get("Content-Type") != "image/svg+xml" {
+			t.Errorf("Host %q: Content-Type %q", tc.host, resp.Header.Get("Content-Type"))
+		}
+	}
 }

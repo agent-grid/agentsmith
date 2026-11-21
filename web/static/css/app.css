@@ -384,3 +384,44 @@ tr.cap-fleet .cap-pool strong { font-weight: 600; }
   border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); padding: 0 4px; line-height: 16px;
 }
 .bench-badge.fast { color: var(--as-pass); border-color: color-mix(in srgb, var(--as-pass) 45%, transparent); }
+
+/* Settings → GitHub panel */
+.gh-line { margin-bottom: 8px; }
+.gh-code {
+  font-size: 20px; letter-spacing: 0.12em; padding: 4px 10px; border: 1px solid var(--as-border-strong);
+  border-radius: var(--as-radius-sm); background: var(--as-bg); user-select: text; white-space: nowrap;
+}
+.gh-line a { overflow-wrap: anywhere; }
+.gh-warn { margin: 8px 0; }
+.gh-warn .pill { white-space: normal; }
+.gh-sources { margin: 8px 0; }
+.gh-tokens { margin-top: 12px; border-top: 1px solid var(--as-border); padding-top: 8px; }
+.gh-tokens > summary { cursor: pointer; color: var(--as-text-muted); font-size: 12px; margin-bottom: 8px; }
+.gh-repos { margin: 12px 0 4px; }
+.gh-repo-list { max-height: 260px; overflow: auto; border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); padding: 4px 8px; margin: 6px 0 8px; }
+.gh-repo { padding: 3px 0; font-size: 12.5px; }
+
+/* How it works (pages/docs.js): pre-rendered diagrams, one light and one dark
+   file each; only the current theme's is shown (and, being lazy, loaded). A
+   diagram fits its panel, never above 1:1; a wider one zooms to 1:1 on click
+   and then scrolls sideways. */
+.docs-toc { display: flex; flex-wrap: wrap; gap: 4px; margin: -4px 0 8px; }
+.docs-section { font-family: var(--as-font-display); font-size: 15px; font-weight: 600; margin: 18px 0 8px; }
+.docs-fig { scroll-margin-top: 12px; }
+.docs-fig .panel-head h3, .docs-drift-panel .panel-head h3 { font-size: 13px; font-weight: 600; margin: 0; }
+.panel-head .docs-title { display: inline-flex; align-items: center; gap: 4px; }
+.docs-cap { min-width: 0; }
+.docs-body { overflow-x: auto; }
+.docs-body.more-right { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent); }
+.docs-body.more-left { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 48px), transparent); }
+.docs-body.more-left.more-right { -webkit-mask-image: linear-gradient(to right, transparent, #000 48px, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(to right, transparent, #000 48px, #000 calc(100% - 48px), transparent); }
+.docs-zoom { display: block; width: 100%; padding: 0; border: 0; background: none; color: inherit; cursor: default; }
+.docs-body.zoomable .docs-zoom { cursor: zoom-in; }
+.docs-body.zoomed .docs-zoom { cursor: zoom-out; width: max-content; }
+.docs-zoom:focus-visible { outline: none; box-shadow: var(--as-focus); border-radius: var(--as-radius-sm); }
+.docs-body img { display: block; margin: 0 auto; width: 100%; height: auto; max-width: var(--w, 100%); }
+.docs-body.zoomed img { width: var(--w, 100%); max-width: none; }
+[data-theme="light"] .docs-v.dark, [data-theme="dark"] .docs-v.light { display: none; }
+@media (prefers-color-scheme: light) { :root:not([data-theme]) .docs-v.dark { display: none; } }
+@media (prefers-color-scheme: dark) { :root:not([data-theme]) .docs-v.light { display: none; } }
+.docs-drift th { width: 180px; text-align: left; font-weight: 500; color: var(--as-text-muted); }

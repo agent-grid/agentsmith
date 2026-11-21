@@ -92,6 +92,11 @@ func normalizeSettings(in api.Settings) (api.Settings, error) {
 func (s *Server) settings(ctx context.Context) (api.Settings, error) {
 	st, err := s.Store.Settings(ctx)
 	st.PublicURL = s.Cfg.PublicURL
+	if err != nil {
+		return st, err
+	}
+	conn, err := s.githubConnection(ctx)
+	st.GitHubApp = &conn
 	return st, err
 }
 
@@ -117,6 +122,15 @@ func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	cur, err := s.Store.Settings(ctx)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	if err := s.checkAppAdditions(ctx, cur.WatchedRepos, in.WatchedRepos); err != nil {
+		s.writeInputOrInternal(w, r, err)
+		return
+	}
 	if err := s.Store.ReplaceSettings(ctx, in); err != nil {
 		s.internalError(w, r, err)
 		return
@@ -165,6 +179,10 @@ func cleanGitHubToken(tok string) (string, error) {
 // handleGitHubTokenPut: PUT /api/ui/settings/github-token?kind=poll|provision.
 // The token is never echoed or logged.
 func (s *Server) handleGitHubTokenPut(w http.ResponseWriter, r *http.Request) {
+	if s.Cfg.Demo {
+		writeError(w, http.StatusForbidden, "forbidden", "GitHub tokens are disabled in demo mode")
+		return
+	}
 	var req api.SetTokenRequest
 	if !readObject(w, r, &req, maxJSONBody) {
 		return
@@ -190,6 +208,10 @@ func (s *Server) handleGitHubTokenPut(w http.ResponseWriter, r *http.Request) {
 
 // handleGitHubTokenDelete: DELETE /api/ui/settings/github-token?kind=poll|provision.
 func (s *Server) handleGitHubTokenDelete(w http.ResponseWriter, r *http.Request) {
+	if s.Cfg.Demo {
+		writeError(w, http.StatusForbidden, "forbidden", "GitHub tokens are disabled in demo mode")
+		return
+	}
 	key, err := tokenSecretKey(r.URL.Query().Get("kind"), "")
 	if err != nil {
 		s.writeInputOrInternal(w, r, err)
@@ -244,6 +266,47 @@ func runnerJoinSpec(jt store.JoinToken) (spec api.RunnerSpec, ok bool) {
 	return st.RunnerSpec, true
 }
 
+// checkJoinTokenRequest validates what needs no database: lifetime, uses,
+// the runner-token policy, count and labels. It returns ttl and uses with
+// defaults applied.
+func checkJoinTokenRequest(req api.JoinTokenRequest) (ttl, uses int, err error) {
+	ttl, uses = req.TTLMinutes, req.Uses
+	if ttl == 0 {
+		ttl = 60
+	}
+	if ttl < 1 || ttl > 10080 {
+		return 0, 0, inputErrorf("ttl_minutes must be 1–10080")
+	}
+	if uses == 0 {
+		uses = 1
+	}
+	if uses < 1 || uses > 50 {
+		return 0, 0, inputErrorf("uses must be 1–50")
+	}
+	if req.Runner == nil {
+		return ttl, uses, nil
+	}
+	if uses != runnerJoinUses {
+		return 0, 0, inputErrorf("a join token that creates a runner must be single-use (uses 1): it registers a runner on your repo")
+	}
+	if ttl > runnerJoinTTLMinutes {
+		return 0, 0, inputErrorf("a join token that creates a runner must expire within %d minutes (ttl_minutes 1–%d): it registers a runner on your repo",
+			runnerJoinTTLMinutes, runnerJoinTTLMinutes)
+	}
+	if c := req.Runner.Count; c != 0 && (c < 1 || c > 8) {
+		return 0, 0, inputErrorf("runner count must be 1–8")
+	}
+	if len(req.Runner.Labels) > maxLabels {
+		return 0, 0, inputErrorf("at most %d runner labels", maxLabels)
+	}
+	for _, l := range req.Runner.Labels {
+		if !labelRE.MatchString(l) {
+			return 0, 0, inputErrorf("runner labels must match [A-Za-z0-9_.-]{1,64}")
+		}
+	}
+	return ttl, uses, nil
+}
+
 // createJoinToken validates req, stores a new join token and returns it with
 // the install command. Validation failures are inputErrors.
 func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) (api.JoinTokenResponse, error) {
@@ -251,29 +314,12 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 	if s.Cfg.transportRefused() {
 		return out, errPlainHTTP
 	}
-	ttl := req.TTLMinutes
-	if ttl == 0 {
-		ttl = 60
-	}
-	if ttl < 1 || ttl > 10080 {
-		return out, inputErrorf("ttl_minutes must be 1–10080")
-	}
-	uses := req.Uses
-	if uses == 0 {
-		uses = 1
-	}
-	if uses < 1 || uses > 50 {
-		return out, inputErrorf("uses must be 1–50")
+	ttl, uses, err := checkJoinTokenRequest(req)
+	if err != nil {
+		return out, err
 	}
 	specJSON := ""
 	if req.Runner != nil {
-		if uses != runnerJoinUses {
-			return out, inputErrorf("a join token that creates a runner must be single-use (uses 1): it registers a runner on your repo")
-		}
-		if ttl > runnerJoinTTLMinutes {
-			return out, inputErrorf("a join token that creates a runner must expire within %d minutes (ttl_minutes 1–%d): it registers a runner on your repo",
-				runnerJoinTTLMinutes, runnerJoinTTLMinutes)
-		}
 		spec := *req.Runner
 		spec.Repo = strings.ToLower(strings.TrimSpace(spec.Repo))
 		st, err := s.Store.Settings(ctx)

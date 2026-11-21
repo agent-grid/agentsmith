@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/agent-grid/agentsmith/docs"
 	"github.com/agent-grid/agentsmith/web"
 )
 
@@ -139,6 +140,15 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, name, fi.ModTime(), f)
 }
 
+// readUI reads a UI file: the embedded web/static tree, plus the
+// pre-rendered diagrams of docs/how-it-works.md under docs/diagrams/.
+func readUI(name string) ([]byte, error) {
+	if rest, ok := strings.CutPrefix(name, "docs/"); ok && strings.HasPrefix(rest, "diagrams/") {
+		return fs.ReadFile(docs.Diagrams, rest)
+	}
+	return fs.ReadFile(uiFS, name)
+}
+
 // handleUI serves the embedded UI for every path not under /api/, and the
 // JSON 404 envelope for unknown /api/ paths.
 func (s *Server) handleUI(w http.ResponseWriter, r *http.Request) {
@@ -156,7 +166,7 @@ func (s *Server) handleUI(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = "index.html"
 	}
-	b, err := fs.ReadFile(uiFS, name)
+	b, err := readUI(name)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			s.Log.Debug("ui read failed", "path", p, "err", err)

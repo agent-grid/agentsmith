@@ -35,6 +35,10 @@ type Config struct {
 	TLSCert     string `json:"tls_cert,omitempty"`
 	TLSKey      string `json:"tls_key,omitempty"`
 	Demo        bool   `json:"-"` // in-memory database with seeded fake data, loopback only
+	// GitHubAppClientID and GitHubAppSlug override the built-in shared app
+	// (SPEC.md §4.1, "Bring your own app"). Set together or not at all.
+	GitHubAppClientID string `json:"github_app_client_id,omitempty"`
+	GitHubAppSlug     string `json:"github_app_slug,omitempty"`
 }
 
 // Server holds everything a request handler needs.
@@ -48,8 +52,13 @@ type Server struct {
 
 	fleet *fleetState // owned by the fleet half (fleet.go)
 	jobs  *jobsState  // owned by the jobs half (jobs.go)
+	gh    *ghState    // Connect GitHub (github_*.go)
 
 	bg sync.WaitGroup // background loops launched by Start; see Wait
+
+	// loginVerified, when set, runs after a login's password check and before
+	// its session insert. Tests use it to interleave a password reset.
+	loginVerified func()
 }
 
 // New wires routes. It starts nothing; call Start for background work.
@@ -64,6 +73,7 @@ func New(cfg Config, st *store.Store, log *slog.Logger) (*Server, error) {
 	if err := s.initJobs(); err != nil {
 		return nil, err
 	}
+	s.initGitHubApp()
 	return s, nil
 }
 
@@ -76,6 +86,7 @@ func (s *Server) Handler() http.Handler {
 // They stop when ctx is cancelled; call Wait after cancelling and before
 // closing the store, so no loop touches the database after it is closed.
 func (s *Server) Start(ctx context.Context) {
+	s.gh.setBase(ctx)
 	s.startFleet(ctx)
 	s.startJobs(ctx)
 }

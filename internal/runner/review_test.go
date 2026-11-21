@@ -59,7 +59,7 @@ func TestInstallCleansFailedConfigurations(t *testing.T) {
 			}
 			archive, _ := makeArchive(t, []archiveEntry{{tar.TypeReg, "config.sh", "#!/bin/sh\n" + tc.script + "\n", 0700}})
 			var out bytes.Buffer
-			err := installRunner(t.Context(), home, archive, "1.2.3", api.RunnerSpec{Repo: "acme/web"}, "TEST_REGISTRATION_TOKEN", &out)
+			_, err := installRunner(t.Context(), home, archive, "1.2.3", api.RunnerSpec{Repo: "acme/web"}, "TEST_REGISTRATION_TOKEN", &out)
 			entries, readErr := os.ReadDir(runners)
 			if readErr != nil {
 				t.Fatal(readErr)
@@ -109,7 +109,7 @@ func TestInstallPreservesRecoverableRunnerDirectory(t *testing.T) {
 			}
 			archive, _ := makeArchive(t, []archiveEntry{{tar.TypeReg, "config.sh", "#!/bin/sh\n" + tc.script + "\n", 0700}})
 			var out bytes.Buffer
-			if err := installRunner(t.Context(), home, archive, "1.2.3", api.RunnerSpec{Repo: "acme/web"}, "TEST_REGISTRATION_TOKEN", &out); err == nil {
+			if _, err := installRunner(t.Context(), home, archive, "1.2.3", api.RunnerSpec{Repo: "acme/web"}, "TEST_REGISTRATION_TOKEN", &out); err == nil {
 				t.Fatal("fixture install should fail")
 			}
 			entries, err := os.ReadDir(runners)
