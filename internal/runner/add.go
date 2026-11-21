@@ -244,17 +244,17 @@ func installRunner(ctx context.Context, home, archive, version string, spec api.
 	if err := configureRunner(ctx, root, name, spec, token, out); err != nil {
 		configErr := fmt.Errorf("configure %s: %w", name, err)
 		_, settingsErr := os.Lstat(filepath.Join(root, ".runner"))
-		if !errors.Is(settingsErr, os.ErrNotExist) {
+		var exit runnerConfigExit
+		if !errors.Is(settingsErr, os.ErrNotExist) || errors.Is(err, errRunnerSettings) || errors.As(err, &exit) {
 			printRegistrationRecovery(out, spec.Repo, name)
+		}
+		if !errors.Is(settingsErr, os.ErrNotExist) {
 			fmt.Fprintf(out, "Kept runner directory %q for recovery. No managed entry was saved.\n", root)
 			return configErr
 		}
 		if errors.Is(err, errRunnerDependencies) {
 			fmt.Fprintf(out, "From the retained runner directory %q, run sudo ./bin/installdependencies.sh.\n", root)
 			return configErr
-		}
-		if errors.Is(err, errRunnerSettings) {
-			printRegistrationRecovery(out, spec.Repo, name)
 		}
 		return errors.Join(configErr, os.RemoveAll(root))
 	}
@@ -303,7 +303,11 @@ func unregisterRunner(ctx context.Context, root, token string, out io.Writer) er
 	return nil
 }
 
-func runConfig(ctx context.Context, root string, args []string, token string, out io.Writer) error {
+type runnerConfigExit struct{ error }
+
+func (e runnerConfigExit) Unwrap() error { return e.error }
+
+func runConfig(ctx context.Context, root string, args []string, token string, out io.Writer) (err error) {
 	if token == "" || len(token) > 4096 || strings.ContainsAny(token, " \t\r\n\x00") {
 		return errors.New("invalid runner token")
 	}
@@ -323,6 +327,12 @@ func runConfig(ctx context.Context, root string, args []string, token string, ou
 	cmd.Stdout, cmd.Stderr = masked, masked
 	cmd.WaitDelay = 2 * time.Second
 	runErr := cmd.Run()
+	// A child that received the token can register before saving .runner.
+	defer func() {
+		if err != nil && cmd.ProcessState != nil && !cmd.ProcessState.Success() {
+			err = runnerConfigExit{err}
+		}
+	}()
 	if errors.Is(runErr, exec.ErrWaitDelay) {
 		_ = killStartedGroup(cmd)
 	}

@@ -58,7 +58,8 @@ func TestInstallCleansFailedConfigurations(t *testing.T) {
 				t.Fatal(err)
 			}
 			archive, _ := makeArchive(t, []archiveEntry{{tar.TypeReg, "config.sh", "#!/bin/sh\n" + tc.script + "\n", 0700}})
-			err := installRunner(t.Context(), home, archive, "1.2.3", api.RunnerSpec{Repo: "acme/web"}, "TEST_REGISTRATION_TOKEN", io.Discard)
+			var out bytes.Buffer
+			err := installRunner(t.Context(), home, archive, "1.2.3", api.RunnerSpec{Repo: "acme/web"}, "TEST_REGISTRATION_TOKEN", &out)
 			entries, readErr := os.ReadDir(runners)
 			if readErr != nil {
 				t.Fatal(readErr)
@@ -70,6 +71,13 @@ func TestInstallCleansFailedConfigurations(t *testing.T) {
 				}
 			} else if err == nil || !strings.Contains(err.Error(), tc.message) || len(entries) != 0 || !errors.Is(cfgErr, os.ErrNotExist) {
 				t.Fatalf("failed installation left directory or config state: %v", err)
+			}
+			if tc.name == "nonzero exit" {
+				name, _, _ := strings.Cut(strings.TrimPrefix(err.Error(), "configure "), ":")
+				want := fmt.Sprintf("Runner %q may be registered on GitHub. Remove it in acme/web → Settings → Actions → Runners.", name)
+				if !managedName.MatchString(name) || !strings.Contains(out.String(), want) {
+					t.Fatal("nonzero configure exit without settings omitted the named GitHub cleanup hint")
+				}
 			}
 		})
 	}
