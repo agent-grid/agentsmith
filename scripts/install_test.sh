@@ -858,6 +858,16 @@ for sh in $shells; do
 		check "--join-token-file is never read on an enrolled machine; it upgrades" eval '[ "$rc" = 0 ] &&
 			log_is "upgrade --server $url --sha256 $fake_sum --binary $dir/agentsmith no-token from=download" && agent_json_unchanged'
 
+		# --upgrade with --non-interactive: no prompt, and a join token left in
+		# the environment is never used or passed on.
+		dir=$(fresh_dir)
+		enrolled_home
+		inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_CHECK=enrolled \
+			AGENTSMITH_JOIN_TOKEN="$token" -- --upgrade "$url" --non-interactive
+		check "--upgrade --non-interactive: no prompt, the join token in the environment is unused, upgrade runs" eval '[ "$rc" = 0 ] &&
+			no_token_in_output && ! has "$out" "Join token" &&
+			log_is "upgrade --server $url --sha256 $fake_sum --binary $dir/agentsmith no-token from=download" && agent_json_unchanged'
+
 		for bad in "--upgrade $url --join-token-file /dev/null" "--upgrade $url --re-enroll" "--upgrade $url --name build-1" \
 			"--join $url --allow-downgrade" "--allow-downgrade" "--re-enroll" "--join $url --upgrade $url"; do
 			dir=$(fresh_dir)
