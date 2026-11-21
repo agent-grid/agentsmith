@@ -1,27 +1,37 @@
 // InfoTip: an info-icon button that opens a small popover with a definition,
 // caveat or diagnostic. Definitions live here, never as prose on the page.
 //
-//   infoTip(content, { label })        → <span class="infotip">
+//   infoTip(content, { label, key })   → <span class="infotip">
 //     content  string | Node | Array<string|Node>; each array item is a line.
 //     label    accessible name of the button, e.g. 'About median queue time'
 //              (default 'More info').
+//     key      stable id for this tip across page refreshes (default: label).
+//              kit/preserve.js uses it to re-open the same tip after a
+//              re-render.
+//   tip.update(content)                → replace the text in place (the
+//                                         button keeps focus and open state).
 //   tipFacts([[term, value], …])       → a compact <dl> for use as content,
 //                                         e.g. error details or sync stats.
 //
 // Behaviour: click, Enter or Space toggles it (pinned); pointer hover opens it
-// until the pointer leaves. Esc closes it and returns focus to the button;
-// focus or a click moving elsewhere closes it; scrolling closes it. One tip is
-// open at a time. The popover is position: fixed, so tables and other
-// overflow containers do not clip it. The button's aria-describedby points at
-// the popover, so screen readers get the text without opening it.
+// and it closes shortly after the pointer leaves both the icon and the
+// popover, so the pointer can travel into the text. Esc closes the open tip
+// from anywhere (focus returns to its button when focus was inside it); focus
+// or a click moving elsewhere closes it; scrolling closes it. One tip is open
+// at a time. The popover is position: fixed, so tables and other overflow
+// containers do not clip it. The button's aria-describedby points at the
+// popover, so screen readers get the text without opening it.
 //
 // CSP: no inline scripts or handlers; positions are set through the CSSOM
 // (el.style.*), which style-src does not restrict.
 import { h } from '../dom.js';
 import { lucide } from '../icons/lucide.js';
 
+// Hover-opened tips wait this long after the pointer leaves before closing.
+const HOVER_CLOSE_MS = 250;
+
 let seq = 0;
-let openTip = null; // { close, wrap } of the tip that is open now
+let openTip = null; // { close, wrap, pinned() } of the tip that is open now
 
 function lines(content) {
   if (Array.isArray(content)) return content.map(c => (c instanceof Node ? c : h('p', null, c)));
@@ -32,15 +42,16 @@ export function tipFacts(pairs) {
   return h('dl', { class: 'tip-facts' }, pairs.filter(Boolean).flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v)]));
 }
 
-export function infoTip(content, { label = 'More info' } = {}) {
+export function infoTip(content, { label = 'More info', key } = {}) {
   const id = `infotip-${++seq}`;
   const pop = h('div', { class: 'infotip-pop', id, hidden: true }, lines(content));
   const btn = h('button', {
     type: 'button', class: 'infotip-btn', 'aria-label': label,
     'aria-expanded': 'false', 'aria-controls': id, 'aria-describedby': id,
   }, lucide('info'));
-  const wrap = h('span', { class: 'infotip' }, btn, pop);
+  const wrap = h('span', { class: 'infotip', 'data-tip-key': key || label }, btn, pop);
   let pinned = false;
+  let leaveT = null;
 
   function place() {
     const r = btn.getBoundingClientRect();
@@ -49,17 +60,26 @@ export function infoTip(content, { label = 'More info' } = {}) {
     pop.style.left = '0px';
     pop.style.top = '0px';
     const pw = pop.offsetWidth, ph = pop.offsetHeight;
-    let left = Math.min(Math.max(8, r.left - 8), vw - pw - 8);
+    const left = Math.min(Math.max(8, r.left - 8), vw - pw - 8);
     let top = r.bottom + 6;
-    if (top + ph > vh - 8 && r.top - ph - 6 > 8) top = r.top - ph - 6;
+    const up = top + ph > vh - 8 && r.top - ph - 6 > 8;
+    if (up) top = r.top - ph - 6;
+    pop.classList.toggle('up', up);
     pop.style.left = `${Math.max(8, left)}px`;
     pop.style.top = `${top}px`;
   }
 
   function onDocDown(e) { if (!wrap.contains(e.target)) close(); }
   function onScroll(e) { if (!pop.contains(e.target)) close(); }
+  function onDocKey(e) {
+    if (e.key !== 'Escape') return;
+    const hadFocus = wrap.contains(document.activeElement);
+    close();
+    if (hadFocus) btn.focus();
+  }
 
   function open(pin) {
+    clearTimeout(leaveT);
     pinned = pinned || pin;
     if (!pop.hidden) return;
     if (openTip) openTip.close();
@@ -67,13 +87,15 @@ export function infoTip(content, { label = 'More info' } = {}) {
     btn.setAttribute('aria-expanded', 'true');
     wrap.classList.add('open');
     place();
-    openTip = { close, wrap };
+    openTip = { close, wrap, pinned: () => pinned };
     document.addEventListener('pointerdown', onDocDown, true);
+    document.addEventListener('keydown', onDocKey, true);
     window.addEventListener('scroll', onScroll, true);
     window.addEventListener('resize', close);
   }
 
   function close() {
+    clearTimeout(leaveT);
     pinned = false;
     if (pop.hidden) return;
     pop.hidden = true;
@@ -81,6 +103,7 @@ export function infoTip(content, { label = 'More info' } = {}) {
     wrap.classList.remove('open');
     if (openTip && openTip.close === close) openTip = null;
     document.removeEventListener('pointerdown', onDocDown, true);
+    document.removeEventListener('keydown', onDocKey, true);
     window.removeEventListener('scroll', onScroll, true);
     window.removeEventListener('resize', close);
   }
@@ -88,18 +111,26 @@ export function infoTip(content, { label = 'More info' } = {}) {
   btn.addEventListener('click', () => {
     if (!pop.hidden && pinned) close(); else open(true);
   });
-  wrap.addEventListener('mouseenter', e => { if (e.pointerType !== 'touch') open(false); });
-  wrap.addEventListener('mouseleave', () => { if (!pinned) close(); });
-  wrap.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && !pop.hidden) {
-      e.stopPropagation();
-      close();
-      btn.focus();
-    }
+  // The popover is inside wrap in the DOM, so entering it counts as staying;
+  // the short delay covers the gap between the icon and the popover (CSS
+  // also bridges it with a transparent strip).
+  wrap.addEventListener('pointerenter', e => { if (e.pointerType !== 'touch') open(false); });
+  wrap.addEventListener('pointerleave', () => {
+    if (pinned) return;
+    clearTimeout(leaveT);
+    leaveT = setTimeout(() => { if (!pinned) close(); }, HOVER_CLOSE_MS);
   });
   wrap.addEventListener('focusout', e => {
     if (!e.relatedTarget || !wrap.contains(e.relatedTarget)) close();
   });
+  wrap.update = c => {
+    while (pop.firstChild) pop.removeChild(pop.firstChild);
+    const l = lines(c);
+    if (Array.isArray(l)) pop.append(...l); else pop.append(l);
+    if (!pop.hidden) place();
+  };
+  // Used by kit/preserve.js to re-open this tip after a page re-render.
+  wrap.reopen = pin => open(pin);
   return wrap;
 }
 
@@ -108,9 +139,8 @@ export function closeInfoTips() {
   if (openTip) openTip.close();
 }
 
-// True while a tip is open and still on the page; the auto-refresh waits so a
-// definition is not pulled away mid-read.
-export function infoTipOpen() {
+// The open tip, for kit/preserve.js: { wrap, pinned } or null.
+export function openInfoTip() {
   if (openTip && !openTip.wrap.isConnected) openTip.close();
-  return !!openTip;
+  return openTip ? { wrap: openTip.wrap, pinned: openTip.pinned() } : null;
 }

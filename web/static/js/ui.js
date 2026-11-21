@@ -26,14 +26,17 @@ export function windowPicker(ctx, current, windows = WINDOWS) {
     }, w)));
 }
 
+// The freshness stamp ("updated 10s ago") sits in a fixed-width slot at the
+// right end, and only on pages that auto-refresh (ctx.page_refresh).
 export function pageHead(ctx, title, ...right) {
-  const updated = h('span', { class: 'updated', 'data-updated': '1' });
+  const fresh = ctx.page_refresh !== false;
+  const updated = fresh ? h('span', { class: 'updated', 'data-updated': '1' }) : null;
   const head = h('div', { class: 'page-head' },
     typeof title === 'string' ? h('h1', null, title) : title,
     h('span', { class: 'spacer' }),
     ...right,
     updated);
-  if (ctx.page_refresh !== false) startUpdatedClock(updated);
+  if (fresh) startUpdatedClock(updated);
   return head;
 }
 
@@ -82,12 +85,16 @@ export function errorBox(err, retry, { what, notFound } = {}) {
 // one line; the reason sits in the InfoTip.
 export function flashStale(main, err) {
   let b = main.querySelector('[data-stale]');
-  if (!b) {
-    b = h('div', { class: 'statusline', 'data-stale': '1', role: 'status' });
-    main.insertBefore(b, main.firstChild);
+  if (b && b.tip) {
+    // A repeat failure: update the details in place, so an open, focused
+    // Error details control stays mounted.
+    b.tip.update(kit.errorFacts(err));
+    return;
   }
-  while (b.firstChild) b.removeChild(b.firstChild);
-  b.append(icon('warn'), h('span', null, 'Refresh failed. Showing the last data loaded.'), kit.errorTip(err));
+  b = h('div', { class: 'statusline', 'data-stale': '1', role: 'status' });
+  b.tip = kit.errorTip(err);
+  b.append(icon('warn'), h('span', null, 'Refresh failed. Showing the last data loaded.'), b.tip);
+  main.insertBefore(b, main.firstChild);
 }
 
 // A threshold judgement next to a value: the warn or fail shape plus a word
