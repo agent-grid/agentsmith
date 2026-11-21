@@ -293,7 +293,7 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-  subgraph NET["private network: Tailscale, WireGuard or trusted LAN"]
+  subgraph NET["encrypted overlay: Tailscale or WireGuard<br/>(a plain LAN needs TLS)"]
     subgraph M1["mac-1 (macOS)"]
       SRV["agentsmith server :7878"]
       A1["agent"]
@@ -452,7 +452,7 @@ flowchart LR
     JOB(["CI job"])
     AG -- "registration token<br/>env to config.sh" --> RN
     RN --> JOB
-    JOB -. "can read agent.json:<br/>forge this machine's heartbeats" .-> AG
+    JOB -. "can read and rewrite agent.json,<br/>tamper with sibling runners" .-> AG
   end
   subgraph S["agentsmith server: its own OS account"]
     UI["/api/ui/*<br/>session required"]
@@ -496,14 +496,19 @@ flowchart LR
 
 **Transport**
 
-- Server refuses to start on a non-loopback address over plain HTTP unless `--tailscale` or `--insecure-http` approved it; join tokens are refused the same way.
+- Plain HTTP only over an encrypted overlay (Tailscale, WireGuard). A plain LAN, even a trusted one, needs TLS (`--tls-cert`, `--tls-key`).
+- `server init` and `server run` refuse a non-loopback plain-HTTP address unless `--tailscale` or `--insecure-http` approved it; join tokens are refused the same way.
 - Agents refuse plain HTTP to a non-loopback server unless enrolled with `--allow-http`; HTTPS certificates are always verified.
 - Plain-HTTP agent requests bypass any configured proxy.
 
 **Trust domains**
 
-- Server account: holds the database. No CI job should run as it.
-- Agent account = runner account: a job on a managed runner can read `agent.json` and forge heartbeats for that one machine. Keep this account without sudo.
+- A self-hosted runner executes whatever a workflow says, as the runner's OS user.
+- Never attach runners to public repos that run workflows on fork PRs.
+- Server account: holds the database. No CI job should run as it. Keep the server binary, data dir and service files unwritable by any account that runs jobs.
+- Agent account = runner account = one trust domain. A job there can read and rewrite `agent.json`, replace runner files and interfere with sibling managed runners on that account, including their credentials and later jobs.
+- Sibling runners can serve different repos, so put runners for different repos (or different trust levels) under different OS accounts or machines.
+- What a job gains from Agent Smith itself stops at forged heartbeats for that one machine. Keep this account without sudo.
 - `/install.sh` and `/dl/*` are unauthenticated and trust the same network path as the dashboard.
 
 ---
