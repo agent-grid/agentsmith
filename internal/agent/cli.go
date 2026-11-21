@@ -34,7 +34,16 @@ func osStreams() streams {
 
 const joinHint = "run `agentsmith join <server-url> -` with a join token on stdin (create one with `agentsmith server token create`)"
 
+// isHelp reports a bare help request (-h, --help, help).
+func isHelp(args []string) bool {
+	return len(args) == 1 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help")
+}
+
 func Main(args []string) error {
+	if isHelp(args) {
+		fmt.Println("usage: agentsmith agent [run]   # run the agent in the foreground (the service does this)")
+		return flag.ErrHelp
+	}
 	if len(args) != 0 && (len(args) != 1 || args[0] != "run") {
 		return cliutil.Usagef("usage: agentsmith agent [run]")
 	}
@@ -91,6 +100,10 @@ func JoinMain(args []string) error {
 
 func join(ctx context.Context, home string, args []string, std streams) error {
 	const usage = "usage: agentsmith join <server-url> [-] [--token-file FILE] [--allow-http] [--name NAME] [--json]"
+	if isHelp(args) {
+		fmt.Fprintln(std.stdout, usage+"\n  The join token comes from stdin (-), --token-file (mode 0600) or AGENTSMITH_JOIN_TOKEN.")
+		return flag.ErrHelp
+	}
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		return cliutil.Usagef("%s", usage)
 	}
@@ -105,7 +118,7 @@ func join(ctx context.Context, home string, args []string, std streams) error {
 	name := flags.String("name", "", "display name of this machine")
 	tokenFile := flags.String("token-file", "", "read the join token from this file")
 	asJSON := flags.Bool("json", false, "print one JSON object; logs go to stderr")
-	if err := cliutil.Parse(flags, args, std.stdout); err != nil {
+	if err := cliutil.Parse(flags, args, std.stdout, std.stderr); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
@@ -228,7 +241,7 @@ func StatusMain(args []string) error {
 func status(ctx context.Context, home string, args []string, std streams, c client, list func(context.Context) ([]runner.Process, error)) error {
 	flags := flag.NewFlagSet("status", flag.ContinueOnError)
 	asJSON := flags.Bool("json", false, "print one JSON object")
-	if err := cliutil.Parse(flags, args, std.stdout); err != nil {
+	if err := cliutil.Parse(flags, args, std.stdout, std.stderr); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {

@@ -450,12 +450,37 @@ for sh in $shells; do
 
 	dir=$(fresh_dir)
 	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" -- --join "$url" --join-token-file "$dir/nope"
-	check "--join-token-file that does not exist fails with exit 2 before downloading" eval '[ "$rc" = 2 ] &&
-		has "$out" "is not a readable file" && nothing_installed "$dir"'
+	check "--join-token-file that does not exist fails with exit 2 before downloading, path not repeated" eval '[ "$rc" = 2 ] &&
+		has "$out" "must name a regular file" && ! has "$out" "$dir/nope" && nothing_installed "$dir"'
 
 	dir=$(fresh_dir)
 	tf=$(fresh_dir)/token
 	printf '%s\n' "$token" >"$tf"
+	chmod 600 "$tf"
+	chmod 600 "$tf"
+	ln -s "$tf" "$tf.link"
+	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" -- --join "$url" --join-token-file "$tf.link"
+	check "--join-token-file refuses a symlink with exit 2" eval '[ "$rc" = 2 ] && has "$out" "not a symlink" && nothing_installed "$dir"'
+
+	dir=$(fresh_dir)
+	tf=$(fresh_dir)/token
+	printf '%s\n' "$token" >"$tf"
+	chmod 644 "$tf"
+	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" -- --join "$url" --join-token-file "$tf"
+	check "--join-token-file refuses a group/world-readable file with exit 2 before downloading" eval '[ "$rc" = 2 ] &&
+		has "$out" "accessible to group or others" && nothing_installed "$dir"'
+
+	dir=$(fresh_dir)
+	tf=$(fresh_dir)/token
+	printf '%s\n' "$token" >"$tf"
+	chmod 640 "$tf"
+	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" -- --join "$url" --join-token-file "$tf"
+	check "--join-token-file refuses a group-readable file" eval '[ "$rc" = 2 ] && nothing_installed "$dir"'
+
+	dir=$(fresh_dir)
+	tf=$(fresh_dir)/token
+	printf '%s\n' "$token" >"$tf"
+	chmod 600 "$tf"
 	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_JOIN_TOKEN="$token" -- --join "$url" --join-token-file "$tf"
 	check "AGENTSMITH_JOIN_TOKEN and --join-token-file together fail with exit 2" eval '[ "$rc" = 2 ] && has "$out" "not both" && nothing_installed "$dir"'
 
@@ -531,6 +556,8 @@ for sh in $shells; do
 	ah=$(fresh_dir)/agent-home
 	tf=$(fresh_dir)/token
 	printf '%s\n' "$token" >"$tf"
+	chmod 600 "$tf"
+	chmod 600 "$tf"
 	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_EXPECT_HOME="$ah" \
 		FAKE_TOKEN_SUM="$token_sum" -- --join "$url" --join-token-file "$tf" --non-interactive
 	if [ "$(id -u)" = 0 ]; then

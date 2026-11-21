@@ -24,6 +24,11 @@ func Main(args []string) error {
 	if len(args) == 0 {
 		return usage
 	}
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
+		fmt.Println("usage: agentsmith runner list [--json] | add --repo o/r [--labels a,b] [--count N] [--no-default-labels] [--token - | --token-file F] [--json]")
+		fmt.Println("       agentsmith runner remove NAME [--token - | --token-file F] [--force] | observe ROOT --name NAME [--repo o/r] [--id N]")
+		return flag.ErrHelp
+	}
 	home, err := config.Home()
 	if err != nil {
 		return err
@@ -32,7 +37,7 @@ func Main(args []string) error {
 	case "list":
 		flags := quietFlags("runner list")
 		asJSON := flags.Bool("json", false, "print one JSON object")
-		if err := cliutil.Parse(flags, args[1:], os.Stdout); err != nil {
+		if err := cliutil.Parse(flags, args[1:], os.Stdout, os.Stderr); err != nil {
 			return err
 		}
 		if flags.NArg() != 0 {
@@ -64,7 +69,7 @@ func Main(args []string) error {
 		tokenFile := flags.String("token-file", "", "read the registration token from this file")
 		checksum := flags.String("sha256", "", "trusted SHA-256 of the runner archive when the release has no digest")
 		asJSON := flags.Bool("json", false, "print one JSON object; runner output goes to stderr")
-		if err := cliutil.Parse(flags, args[1:], os.Stdout); err != nil {
+		if err := cliutil.Parse(flags, args[1:], os.Stdout, os.Stderr); err != nil {
 			return err
 		}
 		if flags.NArg() != 0 || (*stdin != "" && *stdin != "-") {
@@ -108,6 +113,10 @@ func Main(args []string) error {
 		}
 		return err
 	case "remove":
+		if len(args) == 2 && (args[1] == "-h" || args[1] == "--help") {
+			fmt.Println("usage: agentsmith runner remove NAME [--token - | --token-file FILE] [--force]")
+			return flag.ErrHelp
+		}
 		if len(args) < 2 || strings.HasPrefix(args[1], "-") {
 			return cliutil.Usagef("usage: agentsmith runner remove NAME [--token - | --token-file FILE] [--force]")
 		}
@@ -115,7 +124,7 @@ func Main(args []string) error {
 		stdin := flags.String("token", "", "\"-\" reads a removal token from stdin")
 		tokenFile := flags.String("token-file", "", "read the removal token from this file")
 		force := flags.Bool("force", false, "remove even while the runner is busy")
-		if err := cliutil.Parse(flags, args[2:], os.Stdout); err != nil {
+		if err := cliutil.Parse(flags, args[2:], os.Stdout, os.Stderr); err != nil {
 			return err
 		}
 		if flags.NArg() != 0 || (*stdin != "" && *stdin != "-") || (*stdin != "" && *tokenFile != "") {

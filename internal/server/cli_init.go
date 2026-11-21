@@ -79,7 +79,7 @@ type initOptions struct {
 func (c *cli) initServer(o initOptions) (Config, string, error) {
 	var cfg Config
 	if o.Tailscale && o.Listen != "" {
-		return cfg, "", errors.New("use either --tailscale or --listen, not both")
+		return cfg, "", cliutil.Usagef("use either --tailscale or --listen, not both")
 	}
 	dir, err := resolveDataDir(o.DataDir)
 	if err != nil {
@@ -102,7 +102,7 @@ func (c *cli) initServer(o initOptions) (Config, string, error) {
 		return cfg, "", err
 	}
 	if (o.TLSCert == "") != (o.TLSKey == "") {
-		return cfg, "", errors.New("--tls-cert and --tls-key go together")
+		return cfg, "", cliutil.Usagef("--tls-cert and --tls-key go together")
 	}
 	for _, f := range []string{o.TLSCert, o.TLSKey} {
 		if f == "" {
@@ -224,7 +224,13 @@ func (c *cli) init(args []string) error {
 		return err
 	}
 	if fs.NArg() > 0 {
-		return cliutil.Usagef("unexpected argument %q; run `agentsmith server init -h`", fs.Arg(0))
+		// Never echo it: after the boolean --password-stdin it may be a password.
+		return cliutil.Usagef("unexpected argument; run `agentsmith server init -h` (the password goes on stdin with --password-stdin)")
+	}
+	if *pwFile != "" {
+		if err := cliutil.CheckNewSecretPath(*pwFile); err != nil {
+			return err
+		}
 	}
 	pw, err := c.passwordInput(*pwStdin, *pwFile)
 	if err != nil {

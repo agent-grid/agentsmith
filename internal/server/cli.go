@@ -40,10 +40,7 @@ type cli struct {
 func osCLI() *cli {
 	return &cli{
 		stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
-		stdinTTY: func() bool {
-			fi, err := os.Stdin.Stat()
-			return err == nil && fi.Mode()&os.ModeCharDevice != 0
-		},
+		stdinTTY:    func() bool { return cliutil.IsTerminal(os.Stdin) },
 		tailscaleIP: tailscaleIPv4,
 		writeConfig: saveConfig,
 	}
@@ -96,7 +93,7 @@ func (c *cli) flagSet(name string) *flag.FlagSet {
 // parse parses flags quietly: a bad flag is a one-line usage error (exit 2),
 // -h prints the flags to stdout.
 func (c *cli) parse(fs *flag.FlagSet, args []string) error {
-	return cliutil.Parse(fs, args, c.stdout)
+	return cliutil.Parse(fs, args, c.stdout, c.stderr)
 }
 
 // parseInterspersed parses flags that may come after positional arguments
@@ -104,7 +101,7 @@ func (c *cli) parse(fs *flag.FlagSet, args []string) error {
 func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 	var pos []string
 	for {
-		if err := cliutil.Parse(fs, args, io.Discard); err != nil {
+		if err := cliutil.Parse(fs, args, io.Discard, io.Discard); err != nil {
 			return nil, err
 		}
 		if fs.NArg() == 0 {
@@ -122,7 +119,7 @@ func (c *cli) readSecretStdin(limit int64) (string, error) {
 		return "", err
 	}
 	if int64(len(b)) > limit {
-		return "", fmt.Errorf("input longer than %d bytes", limit)
+		return "", cliutil.Usagef("input on stdin is longer than %d bytes", limit)
 	}
 	return strings.TrimSpace(string(b)), nil
 }

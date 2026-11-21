@@ -1,13 +1,16 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
@@ -269,4 +272,161 @@ func TestServerDoctor(t *testing.T) {
 			t.Fatalf("transport: %+v", doctorCheck(report, "server.transport"))
 		}
 	})
+}
+
+func TestPasswordFileNeverOverwritten(t *testing.T) {
+	existing := filepath.Join(t.TempDir(), "pw")
+	if err := os.WriteFile(existing, []byte("keep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// init refuses before it creates anything.
+	dir := filepath.Join(t.TempDir(), "srv")
+	err := newTestCLI("").main([]string{"init", "--data-dir", dir, "--password-file", existing})
+	if cliutil.Code(err) != cliutil.Usage {
+		t.Fatalf("init over an existing file: %v", err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("refused init created the data dir")
+	}
+	// passwd refuses and keeps the old password.
+	srv := filepath.Join(t.TempDir(), "srv")
+	if err := newTestCLI("first-password-1\n").main([]string{"init", "--data-dir", srv, "--password-stdin"}); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "pw-link")
+	if err := os.Link(existing, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{existing, link} {
+		err := newTestCLI("").main([]string{"passwd", "--data-dir", srv, "--password-file", target})
+		if cliutil.Code(err) != cliutil.Usage || strings.Contains(err.Error(), target) {
+			t.Fatalf("passwd over an existing path: %v", err)
+		}
+	}
+	if b, _ := os.ReadFile(existing); string(b) != "keep\n" || !storedPasswordMatches(t, srv, "first-password-1") {
+		t.Fatal("a refused passwd changed the file or the password")
+	}
+}
+
+func TestMisplacedSecretsAreNotEchoed(t *testing.T) {
+	const secret = "MyPassw0rdTEST"
+	missing := filepath.Join(t.TempDir(), "none")
+	cases := [][]string{
+		{"init", "--data-dir", missing, "--password-stdin", secret, "--json"},
+		{"init", "--data-dir", missing, "--password-stdin=" + secret},
+		{"passwd", "--data-dir", missing, secret},
+		{"token", "create", "--data-dir", missing, secret},
+		{"github", "set-token", "--data-dir", missing, secret},
+		{"run", "--data-dir", missing, secret},
+		{"doctor", "--data-dir", missing, secret},
+	}
+	for _, args := range cases {
+		c := newTestCLI("")
+		err := c.main(args)
+		if cliutil.Code(err) != cliutil.Usage {
+			t.Errorf("%v: exit %d, want 2", args[:2], cliutil.Code(err))
+		}
+		if err != nil && strings.Contains(err.Error(), secret) || strings.Contains(c.out.String()+c.errOut.String(), secret) {
+			t.Errorf("%v: the misplaced value was echoed", args[:2])
+		}
+	}
+	// A token given where --token-file expects a path.
+	err := newTestCLI("").main([]string{"github", "set-token", "--data-dir", initForTest(t), "--token-file", secret})
+	if cliutil.Code(err) != cliutil.Usage || strings.Contains(err.Error(), secret) {
+		t.Fatalf("--token-file with a token: %v", err)
+	}
+}
+
+// --password-file must never point at something that exists: not the
+// database, not a FIFO (refused without blocking), not a planted file.
+func TestPasswordFileRefusesUnsafeTargets(t *testing.T) {
+	srv := filepath.Join(t.TempDir(), "srv")
+	if err := newTestCLI("first-password-1\n").main([]string{"init", "--data-dir", srv, "--password-stdin"}); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(srv, dbFileName)
+	before, err := os.ReadFile(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(t.TempDir(), "fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{db, configPath(srv), fifo} {
+		done := make(chan error, 1)
+		go func() { done <- newTestCLI("").main([]string{"passwd", "--data-dir", srv, "--password-file", target}) }()
+		select {
+		case err := <-done:
+			if cliutil.Code(err) != cliutil.Usage {
+				t.Errorf("%s: %v, want a usage error", filepath.Base(target), err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: passwd blocked", filepath.Base(target))
+		}
+	}
+	if after, _ := os.ReadFile(db); !bytes.Equal(before, after) {
+		t.Fatal("the database changed")
+	}
+	if !storedPasswordMatches(t, srv, "first-password-1") {
+		t.Fatal("the password changed")
+	}
+	// init too, before it writes server.json.
+	err = newTestCLI("").main([]string{"init", "--data-dir", srv, "--force", "--password-file", db})
+	if cliutil.Code(err) != cliutil.Usage || !storedPasswordMatches(t, srv, "first-password-1") {
+		t.Fatalf("init --force --password-file over the db: %v", err)
+	}
+}
+
+func TestTokenFilesMustBePrivate(t *testing.T) {
+	dir := initForTest(t)
+	f := filepath.Join(t.TempDir(), "gh")
+	if err := os.WriteFile(f, []byte("ghp_TESTTOKENloose00000000000000000000\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := newTestCLI("").main([]string{"github", "set-token", "--data-dir", dir, "--token-file", f})
+	if cliutil.Code(err) != cliutil.Usage || !strings.Contains(err.Error(), "chmod 600") {
+		t.Fatalf("0644 token file: %v", err)
+	}
+	st, _ := openStore(dir)
+	defer st.Close()
+	if _, found, _ := st.GetSecret(context.Background(), store.SecretGitHubToken); found {
+		t.Fatal("a token from a 0644 file was stored")
+	}
+}
+
+func TestMoreUsageExitCodes(t *testing.T) {
+	dir := initForTest(t)
+	cert := filepath.Join(t.TempDir(), "cert.pem")
+	_ = os.WriteFile(cert, []byte("x"), 0o600)
+	cases := map[string]struct {
+		stdin string
+		args  []string
+	}{
+		"init tls cert alone":   {"", []string{"init", "--data-dir", filepath.Join(t.TempDir(), "srv"), "--tls-cert", cert}},
+		"run tls cert alone":    {"", []string{"run", "--data-dir", dir, "--tls-cert", cert}},
+		"uses out of range":     {"", []string{"token", "create", "--data-dir", dir, "--uses", "51"}},
+		"ttl out of range":      {"", []string{"token", "create", "--data-dir", dir, "--ttl", "200h"}},
+		"empty piped token":     {"", []string{"github", "set-token", "--data-dir", dir}},
+		"tailscale with listen": {"", []string{"init", "--data-dir", filepath.Join(t.TempDir(), "srv"), "--tailscale", "--listen", "127.0.0.1:1"}},
+		"demo off loopback":     {"", []string{"run", "--demo", "--listen", "192.0.2.10:7878"}},
+	}
+	for name, tc := range cases {
+		if err := newTestCLI(tc.stdin).main(tc.args); cliutil.Code(err) != cliutil.Usage {
+			t.Errorf("%s: exit %d (%v), want 2", name, cliutil.Code(err), err)
+		}
+	}
+	c := newTestCLI("")
+	if err := c.main([]string{"doctor", "--json", "-h"}); cliutil.Code(err) != cliutil.OK || c.out.Len() != 0 || c.errOut.Len() == 0 {
+		t.Fatalf("doctor --json -h: %v stdout=%q", err, c.out)
+	}
+}
+
+func TestServerDoctorQuotesPaths(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "my data $(touch x)")
+	report := serverDoctor(context.Background(), dir, func(context.Context, string) error { return nil })
+	fix := doctorCheck(report, "server.data_dir").Fix
+	if !strings.Contains(fix, "'"+dir+"'") {
+		t.Fatalf("path not shell-quoted in %q", fix)
+	}
 }

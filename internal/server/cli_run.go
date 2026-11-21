@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/redact"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
@@ -40,10 +41,10 @@ func (c *cli) run(args []string) error {
 		return err
 	}
 	if fs.NArg() > 0 {
-		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+		return cliutil.Usagef("unexpected argument; run `agentsmith server run -h`")
 	}
 	if (*tlsCert == "") != (*tlsKey == "") {
-		return errors.New("--tls-cert and --tls-key go together")
+		return cliutil.Usagef("--tls-cert and --tls-key go together")
 	}
 
 	var cfg Config
@@ -61,7 +62,7 @@ func (c *cli) run(args []string) error {
 			return err
 		}
 		if !isLoopbackListen(cfg.Listen) {
-			return errors.New("--demo only listens on a loopback address")
+			return cliutil.Usagef("--demo only listens on a loopback address")
 		}
 		cfg.PublicURL = "http://" + cfg.Listen
 	} else {

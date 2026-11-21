@@ -291,6 +291,13 @@ sudo_declined() { # stderr-file
 	grep -E -q '^sudo: |is not allowed to execute|not in the sudoers|may not run sudo' "$1"
 }
 
+# True when only the owner may access FILE: no group or other permission
+# bits in the mode `ls -ln` shows (characters 5-10 of the mode field).
+private_file() { # file
+	# shellcheck disable=SC2012 # only the mode field is read
+	LC_ALL=C ls -lnd -- "$1" 2>/dev/null | awk '{ exit !(substr($1, 5, 6) == "------") }'
+}
+
 file_sum() { # file; prints nothing when it does not exist
 	if [ -f "$1" ]; then
 		cksum <"$1" 2>/dev/null || true
@@ -458,10 +465,15 @@ main() {
 		fi
 		if [ -n "$join_token_file" ]; then
 			[ -z "$join_token" ] || die_usage "give the join token once: AGENTSMITH_JOIN_TOKEN or --join-token-file, not both"
-			[ -f "$join_token_file" ] && [ -r "$join_token_file" ] ||
-				die_usage "--join-token-file $join_token_file is not a readable file"
+			# The path is never repeated in a message: a token may have been
+			# passed in its place.
+			if [ -L "$join_token_file" ] || [ ! -f "$join_token_file" ] || [ ! -r "$join_token_file" ]; then
+				die_usage "--join-token-file must name a regular file you can read, not a symlink"
+			fi
+			private_file "$join_token_file" ||
+				die_usage "the --join-token-file file is accessible to group or others; run chmod 600 on it and retry"
 			IFS= read -r join_token <"$join_token_file" || [ -n "$join_token" ] ||
-				die_usage "--join-token-file $join_token_file is empty"
+				die_usage "the --join-token-file file is empty"
 		fi
 		if [ -z "$join_token" ]; then
 			if [ "$non_interactive" = 1 ] || ! have_tty; then

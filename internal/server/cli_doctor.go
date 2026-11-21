@@ -29,7 +29,7 @@ func (c *cli) doctor(args []string) error {
 		return err
 	}
 	if fs.NArg() > 0 {
-		return cliutil.Usagef("unexpected argument %q; run `agentsmith server doctor -h`", fs.Arg(0))
+		return cliutil.Usagef("unexpected argument; run `agentsmith server doctor -h`")
 	}
 	dir, err := resolveDataDir(*dataDir)
 	if err != nil {
@@ -106,7 +106,7 @@ func (s *serverChecks) add(name, status, message, fix string) {
 
 func serverDoctor(ctx context.Context, dir string, health func(context.Context, string) error) api.DoctorReport {
 	var out serverChecks
-	initFix := "run `agentsmith server init --data-dir " + dir + "` (see `agentsmith server init -h`)"
+	initFix := "run `agentsmith server init --data-dir " + cliutil.ShellQuote(dir) + "` (see `agentsmith server init -h`)"
 	if !checkDataDir(&out, dir, initFix) {
 		return finish(out)
 	}
@@ -119,7 +119,7 @@ func serverDoctor(ctx context.Context, dir string, health func(context.Context, 
 	checkTransport(&out, cfg)
 	if err := health(ctx, cfg.PublicURL); err != nil {
 		out.add("server.health", api.CheckFail, fmt.Sprintf("%s/healthz: %v", cfg.PublicURL, err),
-			"start the server: `agentsmith server run --data-dir "+dir+"`, or `sudo agentsmith service install server --user USER --data-dir "+dir+"`")
+			"start the server: `agentsmith server run --data-dir "+cliutil.ShellQuote(dir)+"`, or `sudo agentsmith service install server --user USER --data-dir "+cliutil.ShellQuote(dir)+"`")
 	} else {
 		out.add("server.health", api.CheckOK, cfg.PublicURL+" answers /healthz", "")
 	}
@@ -175,7 +175,7 @@ func checkDataDir(out *serverChecks, dir, initFix string) bool {
 	}
 	if len(bad) > 0 {
 		out.add("server.data_dir", api.CheckFail, strings.Join(bad, "; "),
-			"chmod 700 "+dir+" and chmod 600 the files in it (any other server command, such as `agentsmith server watch list`, tightens them)")
+			"chmod 700 "+cliutil.ShellQuote(dir)+" and chmod 600 the files in it (any other server command, such as `agentsmith server watch list --data-dir "+cliutil.ShellQuote(dir)+"`, tightens them)")
 		return true
 	}
 	out.add("server.data_dir", api.CheckOK, dir+" is 0700, its files 0600", "")
@@ -205,15 +205,15 @@ func checkTLS(out *serverChecks, cfg Config) {
 	}
 	leaf, err := x509.ParseCertificate(pair.Certificate[0])
 	if err != nil {
-		out.add("server.transport", api.CheckFail, "TLS certificate cannot be parsed", "replace "+cfg.TLSCert)
+		out.add("server.transport", api.CheckFail, "TLS certificate cannot be parsed", "replace "+cliutil.ShellQuote(cfg.TLSCert))
 		return
 	}
 	left := time.Until(leaf.NotAfter)
 	switch {
 	case left <= 0:
-		out.add("server.transport", api.CheckFail, "TLS certificate expired "+leaf.NotAfter.UTC().Format(time.RFC3339), "renew "+cfg.TLSCert+" and restart the server")
+		out.add("server.transport", api.CheckFail, "TLS certificate expired "+leaf.NotAfter.UTC().Format(time.RFC3339), "renew "+cliutil.ShellQuote(cfg.TLSCert)+" and restart the server")
 	case left < 14*24*time.Hour:
-		out.add("server.transport", api.CheckWarn, "TLS certificate expires "+leaf.NotAfter.UTC().Format(time.RFC3339), "renew "+cfg.TLSCert+" soon")
+		out.add("server.transport", api.CheckWarn, "TLS certificate expires "+leaf.NotAfter.UTC().Format(time.RFC3339), "renew "+cliutil.ShellQuote(cfg.TLSCert)+" soon")
 	default:
 		out.add("server.transport", api.CheckOK, "TLS on; certificate valid until "+leaf.NotAfter.UTC().Format(time.RFC3339), "")
 	}
@@ -268,6 +268,6 @@ func checkDist(out *serverChecks, dir string) {
 		out.add("server.dist", api.CheckOK, dist+" holds the installer and all four binaries", "")
 	default:
 		out.add("server.dist", api.CheckWarn, "missing from "+dist+": "+strings.Join(missing, ", ")+"; new machines cannot install from this server",
-			"copy the release files (four binaries, checksums.txt, install.sh) into "+dist)
+			"copy the release files (four binaries, checksums.txt, install.sh) into "+cliutil.ShellQuote(dist))
 	}
 }

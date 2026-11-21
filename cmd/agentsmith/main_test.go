@@ -17,6 +17,12 @@ func TestRunExitCodesAndErrors(t *testing.T) {
 	}{
 		{[]string{"version"}, 0, ""},
 		{[]string{"help"}, 0, ""},
+		{[]string{"join", "-h"}, 0, ""},
+		{[]string{"agent", "-h"}, 0, ""},
+		{[]string{"runner", "-h"}, 0, ""},
+		{[]string{"service", "-h"}, 0, ""},
+		{[]string{"status", "-h"}, 0, ""},
+		{[]string{"doctor", "--json", "-h"}, 0, ""},
 		{[]string{"bogus"}, 2, ""},
 		{[]string{"status", "--bogus"}, 2, ""},
 		{[]string{"status"}, 3, ""},

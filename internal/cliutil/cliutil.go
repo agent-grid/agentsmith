@@ -11,8 +11,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 	"syscall"
+	"unsafe"
 )
 
 // Exit codes. Stable: scripts and agents branch on them.
@@ -149,12 +151,19 @@ func NewErrorJSON(err error) ErrorJSON {
 	return out
 }
 
-// Parse parses flags quietly. A parse error becomes a one-line usage error;
-// -h prints the flag list to help and returns flag.ErrHelp (exit 0).
-func Parse(fs *flag.FlagSet, args []string, help io.Writer) error {
+// Parse parses flags quietly. A parse error becomes a one-line usage error
+// that names the flag but never repeats a value (it may be a secret); -h
+// prints the flag list to help and returns flag.ErrHelp (exit 0).
+//
+// Under --json, help goes to stderr so stdout only ever holds JSON.
+func Parse(fs *flag.FlagSet, args []string, stdout, stderr io.Writer) error {
 	fs.SetOutput(io.Discard)
 	err := fs.Parse(args)
 	if errors.Is(err, flag.ErrHelp) {
+		help := stdout
+		if WantsJSON(args) {
+			help = stderr
+		}
 		fmt.Fprintf(help, "Usage of %s:\n", fs.Name())
 		fs.SetOutput(help)
 		fs.PrintDefaults()
@@ -162,71 +171,119 @@ func Parse(fs *flag.FlagSet, args []string, help io.Writer) error {
 		return err
 	}
 	if err != nil {
-		return Usagef("%s: %v; run `agentsmith %s -h` for the flags", fs.Name(), err, strings.TrimPrefix(fs.Name(), "agentsmith "))
+		return Usagef("%s: %s; run `agentsmith %s -h` for the flags", fs.Name(), flagProblem(err), strings.TrimPrefix(fs.Name(), "agentsmith "))
 	}
 	return nil
 }
 
+// flagValueRE finds the flag name in the flag package's "invalid value"
+// errors, which quote the offending value.
+var flagValueRE = regexp.MustCompile(`for (?:flag )?(-[A-Za-z0-9-]+)`)
+
+// flagProblem describes a flag error without the value that caused it.
+func flagProblem(err error) string {
+	msg := err.Error()
+	if strings.HasPrefix(msg, "invalid ") {
+		if m := flagValueRE.FindStringSubmatch(msg); m != nil {
+			return "invalid value for " + m[1]
+		}
+		return "invalid flag value"
+	}
+	return msg // "flag provided but not defined: -x", "flag needs an argument: -x"
+}
+
 // ReadSecretFile reads a secret from a regular file of at most limit bytes
-// and trims surrounding whitespace. It refuses symlinks, other file types and
-// an empty result.
+// and trims surrounding whitespace. It refuses symlinks, other file types, a
+// file group or others can access, and an empty result. It never repeats the
+// path in an error (a secret may have been passed by mistake).
 func ReadSecretFile(path string, limit int64) (string, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return "", Errorf(Usage, "cannot open secret file %s: %v", path, errors.Unwrap(err))
+		return "", Usagef("cannot open the secret file: %v; give the path of a regular file you can read", errors.Unwrap(err))
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
-		return "", Usagef("secret file %s must be a regular file", path)
+		return "", Usagef("the secret file must be a regular file, not a symlink, device or pipe")
+	}
+	// Checked on the opened descriptor, so the file cannot be swapped after.
+	if fi.Mode().Perm()&0o077 != 0 {
+		return "", Usagef("the secret file is accessible to group or others (mode %04o); run `chmod 600 <file>` and retry", fi.Mode().Perm())
 	}
 	b, err := io.ReadAll(io.LimitReader(bufio.NewReader(f), limit+1))
 	if err != nil {
 		return "", err
 	}
 	if int64(len(b)) > limit {
-		return "", Usagef("secret file %s is longer than %d bytes", path, limit)
+		return "", Usagef("the secret file is longer than %d bytes", limit)
 	}
 	s := strings.TrimSpace(string(b))
 	if s == "" {
-		return "", Usagef("secret file %s is empty", path)
+		return "", Usagef("the secret file is empty")
 	}
 	return s, nil
 }
 
-// WriteSecretFile writes secret and a newline to path with mode 0600. It
-// refuses to follow a symlink and tightens an existing file's mode first.
-func WriteSecretFile(path, secret string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+// CheckNewSecretPath fails unless path names nothing yet, so a command can
+// refuse before it changes anything. WriteSecretFile checks again.
+func CheckNewSecretPath(path string) error {
+	if _, err := os.Lstat(path); err == nil {
+		return Usagef("the password file already exists; remove it or give a new path (it is never overwritten)")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return Usagef("cannot use the password file path: %v", errors.Unwrap(err))
+	}
+	return nil
+}
+
+// WriteSecretFile writes secret and a newline to a new file at path, mode
+// 0600. It never writes through an existing directory entry: a planted file,
+// a hard link or a symlink there is refused (O_CREAT|O_EXCL|O_NOFOLLOW), so
+// no descriptor opened earlier can see the secret. On failure the partial
+// file is removed.
+func WriteSecretFile(path, secret string) (err error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return Usagef("the password file already exists; remove it or give a new path (it is never overwritten)")
+	}
 	if err != nil {
-		return fmt.Errorf("cannot write %s: %w", path, errors.Unwrap(err))
+		return fmt.Errorf("cannot create the password file: %v", errors.Unwrap(err))
 	}
-	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() {
-		f.Close()
-		return fmt.Errorf("%s must be a regular file", path)
-	}
+	defer func() {
+		if err != nil {
+			f.Close()
+			os.Remove(path)
+		}
+	}()
+	// The umask can only remove bits; make the mode exact on our own fd.
 	if err := f.Chmod(0o600); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Truncate(0); err != nil {
-		f.Close()
 		return err
 	}
 	if _, err := f.WriteString(secret + "\n"); err != nil {
-		f.Close()
 		return err
 	}
 	if err := f.Sync(); err != nil {
-		f.Close()
 		return err
 	}
 	return f.Close()
 }
 
-// IsTerminal reports whether f is a character device (an interactive TTY).
+// IsTerminal reports whether f is an interactive terminal: the terminal
+// ioctl succeeds on it (isatty). /dev/null and other character devices are
+// not terminals.
 func IsTerminal(f *os.File) bool {
-	fi, err := f.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+	var t syscall.Termios
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), uintptr(ioctlReadTermios), uintptr(unsafe.Pointer(&t)))
+	return errno == 0
+}
+
+// shellSafe matches arguments a POSIX shell takes literally.
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_./:@%+=,-]+$`)
+
+// ShellQuote quotes s as one POSIX shell word, so a suggested command can be
+// pasted safely whatever the path or name holds.
+func ShellQuote(s string) string {
+	if shellSafe.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

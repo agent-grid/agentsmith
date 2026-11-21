@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -43,6 +44,11 @@ func (c *cli) passwd(args []string) error {
 	if fs.NArg() > 0 {
 		// Never echo the argument: it may be a password.
 		return cliutil.Usagef("unexpected argument: the password goes on stdin with --password-stdin, never in the arguments")
+	}
+	if *pwFile != "" {
+		if err := cliutil.CheckNewSecretPath(*pwFile); err != nil {
+			return err
+		}
 	}
 	pw, err := c.passwordInput(*pwStdin, *pwFile)
 	if err != nil {
@@ -101,7 +107,7 @@ func (c *cli) tokenCreate(args []string) error {
 		return err
 	}
 	if fs.NArg() > 0 {
-		return cliutil.Usagef("unexpected argument %q; run `agentsmith server token create -h`", fs.Arg(0))
+		return cliutil.Usagef("unexpected argument; run `agentsmith server token create -h`")
 	}
 	cfg, st, err := openAdmin(*dataDir)
 	if err != nil {
@@ -129,7 +135,7 @@ func (c *cli) tokenCreate(args []string) error {
 	}
 	out, err := srv.createJoinToken(context.Background(), req)
 	if err != nil {
-		return err
+		return asUsage(err)
 	}
 	if *asJSON {
 		return cliutil.WriteJSON(c.stdout, out)
@@ -173,7 +179,7 @@ func (c *cli) githubSetToken(args []string) error {
 	}
 	tok, err := cleanGitHubToken(raw)
 	if err != nil {
-		return err
+		return cliutil.Usagef("GitHub token: %v; pipe the token on stdin or give --token-file FILE", err)
 	}
 	key, kind := store.SecretGitHubToken, "poll"
 	if *provision {
@@ -249,4 +255,14 @@ func (c *cli) watch(args []string) error {
 		return nil
 	}
 	return cliutil.Usagef("unknown watch command %q (add, remove, list)", verb)
+}
+
+// asUsage turns an input validation error (the HTTP API's 400) into a usage
+// error (exit 2): the flags asked for something the server refuses.
+func asUsage(err error) error {
+	var ie *inputError
+	if errors.As(err, &ie) {
+		return cliutil.Usagef("%s", ie.msg)
+	}
+	return err
 }

@@ -62,7 +62,7 @@ func DoctorMain(args []string) error {
 func (d doctor) main(ctx context.Context, args []string, std streams) error {
 	flags := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	asJSON := flags.Bool("json", false, "print one JSON object")
-	if err := cliutil.Parse(flags, args, std.stdout); err != nil {
+	if err := cliutil.Parse(flags, args, std.stdout, std.stderr); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
@@ -147,12 +147,12 @@ func (d doctor) checkBinary(out *checks) {
 	msg := fmt.Sprintf("agentsmith %s at %s", api.Version, self)
 	onPath, err := d.lookPath("agentsmith")
 	if err != nil {
-		out.add(name, api.CheckWarn, msg+"; agentsmith is not on PATH", "add "+filepath.Dir(self)+" to PATH")
+		out.add(name, api.CheckWarn, msg+"; agentsmith is not on PATH", "export PATH="+cliutil.ShellQuote(filepath.Dir(self))+`:"$PATH"`)
 		return
 	}
 	if resolved, err := filepath.EvalSymlinks(onPath); err == nil && resolved != self {
 		out.add(name, api.CheckWarn, msg+"; PATH runs "+resolved+" instead",
-			"remove the other copy or put "+filepath.Dir(self)+" first on PATH")
+			"remove the other copy, or: export PATH="+cliutil.ShellQuote(filepath.Dir(self))+`:"$PATH"`)
 		return
 	}
 	out.add(name, api.CheckOK, msg, "")
@@ -173,7 +173,7 @@ func (d doctor) checkInstall(out *checks) (config.Config, bool) {
 		out.add("install.home", api.CheckFail, d.home+" is not a directory", "move it aside, then enroll again with `agentsmith join`")
 		return config.Config{}, false
 	case fi.Mode().Perm() != 0o700:
-		out.add("install.home", api.CheckFail, fmt.Sprintf("%s has mode %04o, want 0700", d.home, fi.Mode().Perm()), "chmod 700 "+d.home)
+		out.add("install.home", api.CheckFail, fmt.Sprintf("%s has mode %04o, want 0700", d.home, fi.Mode().Perm()), "chmod 700 "+cliutil.ShellQuote(d.home))
 	default:
 		out.add("install.home", api.CheckOK, d.home+" (0700)", "")
 	}
@@ -185,7 +185,7 @@ func (d doctor) checkInstall(out *checks) (config.Config, bool) {
 		return cfg, false
 	case err != nil:
 		file := filepath.Join(d.home, "agent.json")
-		out.add("install.config", api.CheckFail, file+": "+err.Error(), "chmod 600 "+file+" (or enroll again with `agentsmith join`)")
+		out.add("install.config", api.CheckFail, file+": "+err.Error(), "chmod 600 "+cliutil.ShellQuote(file)+" (or enroll again with `agentsmith join`)")
 		return cfg, false
 	}
 	if err := checkEnrollment(cfg); err != nil {
@@ -221,7 +221,7 @@ func (d doctor) checkService(ctx context.Context, out *checks) {
 		if p.Detail != "" {
 			msg += " (" + p.Detail + ")"
 		}
-		out.add(name, api.CheckFail, msg, p.RestartHint()+"; logs: "+p.LogHint(d.home))
+		out.add(name, api.CheckFail, msg, p.RestartHint()+"; logs: "+logHint(p, d.home))
 	}
 }
 
@@ -277,16 +277,19 @@ func (d doctor) checkRunners(ctx context.Context, out *checks, cfg config.Config
 	msg := fmt.Sprintf("%d runner(s): %d managed, %d observed", len(local), managed, len(local)-managed)
 	out.add("runners.discovery", api.CheckOK, msg, "")
 	for _, r := range local {
-		name := r.Name
-		if name == "" {
-			name = r.RootHash
-		}
-		check := "runner:" + printableName(name)
 		if !r.Managed {
-			d.observedRunner(out, check, r)
+			name := r.Name
+			if name == "" {
+				name = r.RootHash
+			}
+			d.observedRunner(out, "runner:"+printableName(name), r)
 			continue
 		}
-		d.managedRunner(ctx, out, check, name, r)
+		// The configured name, which is also the directory under runners/
+		// (validated by runner.ManagedRoot), not the .runner file's name:
+		// a job can rewrite that file.
+		name := filepath.Base(r.Root)
+		d.managedRunner(ctx, out, "runner:"+name, name, r)
 	}
 }
 
@@ -295,7 +298,7 @@ func (d doctor) observedRunner(out *checks, check string, r runner.Local) {
 	state := runner.ToAPI([]runner.Local{r})[0].State
 	if r.Name == "" {
 		out.add(check, api.CheckWarn, "observed (read-only), "+state+", name unknown",
-			"map it: agentsmith runner observe "+r.Root+" --name NAME [--repo owner/repo]")
+			"map it: agentsmith runner observe "+cliutil.ShellQuote(r.Root)+" --name NAME [--repo owner/repo]")
 		return
 	}
 	out.add(check, api.CheckOK, "observed (read-only), "+state+scopeSuffix(r), "")
@@ -304,7 +307,7 @@ func (d doctor) observedRunner(out *checks, check string, r runner.Local) {
 func (d doctor) managedRunner(ctx context.Context, out *checks, check, name string, r runner.Local) {
 	switch {
 	case r.Removing:
-		out.add(check, api.CheckWarn, "managed, marked for removal", "finish it: agentsmith runner remove "+name)
+		out.add(check, api.CheckWarn, "managed, marked for removal", "finish it: agentsmith runner remove "+cliutil.ShellQuote(name))
 		return
 	case r.Listener:
 		state := "online"
@@ -316,20 +319,20 @@ func (d doctor) managedRunner(ctx context.Context, out *checks, check, name stri
 	}
 	if fi, err := os.Lstat(r.Root); err != nil || !fi.IsDir() {
 		out.add(check, api.CheckFail, "managed, but its directory "+r.Root+" is missing",
-			"drop the entry: agentsmith runner remove "+name+" --force, then add a new runner")
+			"drop the entry: agentsmith runner remove "+cliutil.ShellQuote(name)+" --force, then add a new runner")
 		return
 	}
 	alive, err := d.alive(ctx, r.Root)
 	log := filepath.Join(r.Root, "agentsmith-run.log")
 	switch {
 	case err != nil:
-		out.add(check, api.CheckFail, "managed, offline; its recorded process could not be verified", "see "+log)
+		out.add(check, api.CheckFail, "managed, offline; its recorded process could not be verified", "see "+cliutil.ShellQuote(log))
 	case alive:
 		out.add(check, api.CheckWarn, "managed, run.sh is running but the listener is not connected yet",
-			"wait a minute (the runner retries and self-updates); if it persists see "+log)
+			"wait a minute (the runner retries and self-updates); if it persists see "+cliutil.ShellQuote(log))
 	default:
 		out.add(check, api.CheckFail, "managed, offline",
-			"make sure the agent service runs (it restarts managed runners within 10 s); see "+log)
+			"make sure the agent service runs (it restarts managed runners within 10 s); see "+cliutil.ShellQuote(log))
 	}
 }
 
@@ -394,4 +397,12 @@ func agentLockHeld(home string) bool {
 	}
 	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 	return false
+}
+
+// logHint is where the service logs, quoted when it is a path.
+func logHint(p service.Probe, home string) string {
+	if p.Manager == "launchd" {
+		return cliutil.ShellQuote(p.LogHint(home))
+	}
+	return p.LogHint(home)
 }

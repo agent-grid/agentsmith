@@ -239,16 +239,16 @@ agentsmith version
   - GitHub token: stdin or `--token-file`;
   - admin password: `--password-stdin`.
 
-  A command that reads a secret from stdin refuses a terminal, where it would echo. Secret files must be regular files, not symlinks. The only argument form left, `join URL TOKEN`, still works but is discouraged and warns.
-- **Secrets out.** A generated admin password goes to stdout once, or with `--password-file F` into a file created `0600`, never following a symlink. A join token goes to stdout, because it is the result of `token create`.
+  A command that reads a secret from stdin refuses a terminal, where it would echo. A terminal means `isatty`; `/dev/null` and other character devices are not terminals. Secret files must be private regular files: a symlink, a non-regular file, or a mode with any group or other bit (checked on the opened descriptor) is refused with exit 2 and a `chmod 600` hint. `install.sh --join-token-file` applies the same rules. Errors never repeat a misplaced argument, a flag value or a secret-file path: any of them may be a secret. The only argument form left, `join URL TOKEN`, still works but is discouraged and warns.
+- **Secrets out.** A generated admin password goes to stdout once, or with `--password-file F` into a new file created `0600` (`O_CREAT|O_EXCL|O_NOFOLLOW`, then fsync). An existing path, whether a file, hard link or symlink, is refused before anything changes, and the file is never overwritten. A join token goes to stdout, because it is the result of `token create`.
 - **`--json` output.** `--json` prints exactly one JSON object on stdout; human logs and runner output go to stderr. The shapes are Go types in `internal/api` (`ServerInitResult`, `JoinTokenResponse`, `JoinResult`, `RunnerAddResult`, `List[LocalRunner]`, `StatusResult`, `DoctorReport`), and their field names are stable. When a `--json` command fails before it has a result, stdout carries `{"error":{"code","message"}}` instead, where code is `usage`, `not_configured`, `unreachable`, `auth_refused`, `check_failed` or `error`. `join`, `runner add`, `status` and `doctor` print their result even when they then exit non-zero, because the result says what failed (`runner_error`, `server_reachable`, failed checks). `server init --json` includes `password` only when the password was generated and not written to a file.
 - **Errors.** An error is one line on stderr, `agentsmith: error: …`, that ends with the next step.
 
 | Exit | Meaning |
 |---|---|
-| 0 | OK (also `-h`) |
+| 0 | OK (also `-h`; under `--json`, help goes to stderr) |
 | 1 | Any other failure |
-| 2 | Usage: unknown command or flag, a missing or conflicting argument, a secret missing or offered on a terminal. Nothing was changed |
+| 2 | Usage: unknown command or flag, a missing, conflicting or out-of-range argument, a secret that is missing, offered on a terminal or in a non-private file, or an existing `--password-file` path. Nothing was changed |
 | 3 | Not configured: no enrollment in `agent.json`, or no `server.json` / data dir. Run `join` or `server init` |
 | 4 | The dashboard server could not be reached (`join`, `status`) |
 | 5 | The server refused the join token (401/403 on enroll) |
@@ -270,9 +270,9 @@ agentsmith version
 | `runner:<name>` | Per runner. A managed runner is `ok` with a listener, `warn` while only `run.sh` lives or while it is being removed, and `fail` when it is offline or its directory is gone. Observed runners are listed read-only: never probed or signalled, `warn` only when they have no name |
 | `github.api` | One anonymous HTTPS request to `api.github.com/rate_limit`; no token is sent |
 
-When the machine is not enrolled, the server checks are left out.
+When the machine is not enrolled, the server checks are left out. Paths and names in `fix` lines are shell-quoted, and a managed runner is named by its configured name, never by its `.runner` file.
 
-**`agentsmith server doctor [--json]`** (server host) has the same output and exit codes. It reads without changing anything: unlike other server commands it does not tighten modes, and it opens the database query-only, with no migration. Checks:
+**`agentsmith server doctor [--json]`** (server host) has the same output and exit codes. It reads without changing anything: unlike other server commands it does not tighten modes. It opens the database read-only (`mode=ro` plus `query_only`), with no migration, so it never checkpoints a pending WAL or removes `-wal`/`-shm`. Checks:
 
 | Check | What it looks at |
 |---|---|

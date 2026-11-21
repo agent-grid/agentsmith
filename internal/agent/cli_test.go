@@ -447,3 +447,74 @@ func TestAgentLockHeld(t *testing.T) {
 	}
 	again.Close()
 }
+
+func TestJoinHelpAndLooseTokenFile(t *testing.T) {
+	s := pipedStreams("")
+	if err := join(t.Context(), filepath.Join(t.TempDir(), "agent"), []string{"-h"}, s.streams); cliutil.Code(err) != cliutil.OK || !strings.Contains(s.out.String(), "usage: agentsmith join") {
+		t.Fatalf("join -h: %v %q", err, s.out)
+	}
+	if err := Main([]string{"-h"}); cliutil.Code(err) != cliutil.OK {
+		t.Fatalf("agent -h: %v", err)
+	}
+	srv := fakeServer(t, http.StatusOK, http.StatusOK, nil)
+	loose := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(loose, []byte(testJoinToken+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(t.TempDir(), "agent")
+	err := join(t.Context(), home, []string{srv.URL, "--token-file", loose}, pipedStreams("").streams)
+	if cliutil.Code(err) != cliutil.Usage || !strings.Contains(err.Error(), "chmod 600") {
+		t.Fatalf("0644 token file: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "agent.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("enrolled with a token from a 0644 file")
+	}
+}
+
+// Fix lines are shell commands: process-derived paths are quoted, and a
+// managed runner is named by its configured name, not by its .runner file.
+func TestDoctorFixesAreShellSafe(t *testing.T) {
+	srv := fakeServer(t, http.StatusOK, http.StatusOK, nil)
+	home := enrolledHome(t, srv.URL)
+	root := filepath.Join(home, "runners", "build-1-aaaa")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A job can rewrite .runner; its name must not reach a fix command.
+	if err := os.WriteFile(filepath.Join(root, ".runner"), []byte(`{"agentName":"x; touch pwned"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := config.Update(home, func(c *config.Config) error {
+		c.Managed = []config.Managed{{Name: "build-1-aaaa", Repo: "acme/web", State: config.Removing}}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := "/srv/other user/$(touch pwned)/actions-runner"
+	d := fakeDoctor(t, home)
+	d.list = func(context.Context) ([]runner.Process, error) {
+		return []runner.Process{{PID: 300, Root: observed}}, nil
+	}
+	report := d.run(t.Context())
+	var managedFix, observedFix string
+	for _, c := range report.Checks {
+		switch {
+		case c.Name == "runner:build-1-aaaa":
+			managedFix = c.Fix
+		case strings.Contains(c.Message, "observed"):
+			observedFix = c.Fix
+		}
+	}
+	if managedFix != "finish it: agentsmith runner remove build-1-aaaa" {
+		t.Errorf("managed fix = %q", managedFix)
+	}
+	if !strings.Contains(observedFix, "runner observe '"+observed+"' --name") {
+		t.Errorf("observed fix not quoted: %q", observedFix)
+	}
+	for _, c := range report.Checks {
+		if strings.Contains(c.Fix, "x; touch pwned") {
+			t.Errorf("%s fix uses the .runner name: %q", c.Name, c.Fix)
+		}
+	}
+}

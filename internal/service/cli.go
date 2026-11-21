@@ -26,6 +26,10 @@ const usage = "usage: agentsmith service install|uninstall|status server|agent [
 var accountName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_.-]*$`)
 
 func Main(args []string) error {
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
+		fmt.Println(usage)
+		return flag.ErrHelp
+	}
 	if len(args) < 2 || (args[1] != "server" && args[1] != "agent") {
 		return cliutil.Usagef("%s", usage)
 	}

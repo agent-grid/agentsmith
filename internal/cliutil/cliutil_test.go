@@ -56,11 +56,11 @@ func TestWantsJSON(t *testing.T) {
 func TestParse(t *testing.T) {
 	fs := flag.NewFlagSet("agentsmith demo", flag.ContinueOnError)
 	fs.Bool("json", false, "print JSON")
-	if err := Parse(fs, []string{"--nope"}, io.Discard); Code(err) != Usage || strings.Contains(err.Error(), "\n") {
+	if err := Parse(fs, []string{"--nope"}, io.Discard, io.Discard); Code(err) != Usage || strings.Contains(err.Error(), "\n") {
 		t.Fatalf("bad flag: %v", err)
 	}
 	var help strings.Builder
-	if err := Parse(fs, []string{"-h"}, &help); !errors.Is(err, flag.ErrHelp) || Code(err) != OK || !strings.Contains(help.String(), "-json") {
+	if err := Parse(fs, []string{"-h"}, &help, io.Discard); !errors.Is(err, flag.ErrHelp) || Code(err) != OK || !strings.Contains(help.String(), "-json") {
 		t.Fatalf("help: %v %q", err, help.String())
 	}
 }
@@ -68,9 +68,6 @@ func TestParse(t *testing.T) {
 func TestSecretFiles(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "pw")
-	if err := os.WriteFile(p, []byte("old"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	if err := WriteSecretFile(p, "s3cret-TEST"); err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +86,9 @@ func TestSecretFiles(t *testing.T) {
 	if err := WriteSecretFile(link, "x"); err == nil {
 		t.Fatal("wrote through a symlink")
 	}
+	if b, _ := os.ReadFile(p); string(b) != "s3cret-TEST\n" {
+		t.Fatal("symlink target changed")
+	}
 	if _, err := ReadSecretFile(link, 64); Code(err) != Usage {
 		t.Fatalf("read through a symlink: %v", err)
 	}
@@ -99,5 +99,118 @@ func TestSecretFiles(t *testing.T) {
 	}
 	if _, err := ReadSecretFile(p, 4); Code(err) != Usage {
 		t.Fatal("oversized secret file accepted")
+	}
+}
+
+// WriteSecretFile must never write through an existing directory entry: a
+// planted file someone already holds open, or a hard link to another file.
+func TestWriteSecretFileRefusesExistingPaths(t *testing.T) {
+	dir := t.TempDir()
+	planted := filepath.Join(dir, "pw")
+	if err := os.WriteFile(planted, nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(planted, 0o666)
+	spy, err := os.Open(planted) // opened while the file was 0666
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer spy.Close()
+	if err := WriteSecretFile(planted, "s3cret-TEST-pw"); err == nil {
+		t.Error("wrote into an existing file")
+	}
+	if b, _ := io.ReadAll(spy); len(b) > 0 {
+		t.Errorf("a descriptor opened before the write can read the secret: %q", b)
+	}
+
+	victim := filepath.Join(dir, "victim.conf")
+	if err := os.WriteFile(victim, []byte("important\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "pw2")
+	if err := os.Link(victim, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteSecretFile(link, "s3cret-TEST-pw"); err == nil {
+		t.Error("wrote through a hard link")
+	}
+	if got, _ := os.ReadFile(victim); string(got) != "important\n" {
+		t.Errorf("hard-link target changed to %q", got)
+	}
+	if fi, _ := os.Stat(victim); fi.Mode().Perm() != 0o644 {
+		t.Errorf("hard-link target mode changed to %04o", fi.Mode().Perm())
+	}
+	if err := WriteSecretFile(link, "x"); err != nil && strings.Contains(err.Error(), link) {
+		t.Error("error repeats the path")
+	}
+}
+
+func TestReadSecretFileRefusesLooseModes(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(p, []byte("asj_TESTTOKEN\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadSecretFile(p, 64); err != nil || got != "asj_TESTTOKEN" {
+		t.Fatalf("0600 file: %q %v", got, err)
+	}
+	for _, mode := range []os.FileMode{0o640, 0o604, 0o644, 0o660, 0o610} {
+		_ = os.Chmod(p, mode)
+		_, err := ReadSecretFile(p, 64)
+		if Code(err) != Usage || !strings.Contains(err.Error(), "chmod 600") || strings.Contains(err.Error(), p) {
+			t.Errorf("mode %04o: %v", mode, err)
+		}
+	}
+}
+
+func TestIsTerminal(t *testing.T) {
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	if IsTerminal(null) {
+		t.Fatal("/dev/null is not a terminal")
+	}
+	r, w, _ := os.Pipe()
+	defer r.Close()
+	defer w.Close()
+	if IsTerminal(r) {
+		t.Fatal("a pipe is not a terminal")
+	}
+}
+
+func TestShellQuote(t *testing.T) {
+	for in, want := range map[string]string{
+		"/home/runner/.agentsmith": "/home/runner/.agentsmith",
+		"build-1-a1b2":             "build-1-a1b2",
+		"/srv/my data":             "'/srv/my data'",
+		"/x/$(touch pwned)":        "'/x/$(touch pwned)'",
+		"it's":                     `'it'\''s'`,
+		"":                         "''",
+	} {
+		if got := ShellQuote(in); got != want {
+			t.Errorf("ShellQuote(%q) = %s, want %s", in, got, want)
+		}
+	}
+}
+
+func TestHelpUnderJSONGoesToStderr(t *testing.T) {
+	fs := flag.NewFlagSet("agentsmith demo", flag.ContinueOnError)
+	fs.Bool("json", false, "print JSON")
+	var out, errOut strings.Builder
+	if err := Parse(fs, []string{"--json", "-h"}, &out, &errOut); Code(err) != OK || out.Len() != 0 || !strings.Contains(errOut.String(), "-json") {
+		t.Fatalf("--json -h: %v stdout=%q stderr=%q", err, out.String(), errOut.String())
+	}
+}
+
+func TestParseDoesNotEchoFlagValues(t *testing.T) {
+	fs := flag.NewFlagSet("agentsmith demo", flag.ContinueOnError)
+	fs.Bool("password-stdin", false, "")
+	fs.Int("count", 1, "")
+	for _, arg := range []string{"--password-stdin=MyPassw0rdTEST", "--count=MyPassw0rdTEST"} {
+		err := Parse(fs, []string{arg}, io.Discard, io.Discard)
+		if Code(err) != Usage || strings.Contains(err.Error(), "MyPassw0rdTEST") || !strings.Contains(err.Error(), "invalid value for -") {
+			t.Errorf("%s: %v", arg, err)
+		}
 	}
 }

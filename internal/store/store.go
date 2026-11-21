@@ -146,9 +146,12 @@ func NullTime(v sql.NullInt64) *time.Time {
 	return &t
 }
 
-// OpenQueryOnly opens an existing database for inspection (`server doctor`):
-// no file is created, no migration runs, and SQLite refuses every write
-// (PRAGMA query_only). It fails when the schema is not the one this binary
+// OpenQueryOnly opens an existing database for inspection (`server doctor`).
+// The connection is read-only at the file level (mode=ro): no file is
+// created, no migration runs, and closing it never checkpoints the WAL into
+// the database or removes the -wal/-shm files, so committed WAL frames stay
+// where the server left them (they are still read). query_only(1) also
+// refuses SQL writes. It fails when the schema is not the one this binary
 // expects.
 func OpenQueryOnly(path string) (*Store, error) {
 	fi, err := os.Stat(path)
@@ -163,6 +166,7 @@ func OpenQueryOnly(path string) (*Store, error) {
 		return nil, err
 	}
 	q := url.Values{}
+	q.Set("mode", "ro")
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "query_only(1)")
 	dsn := (&url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}).String() + "?" + q.Encode()
