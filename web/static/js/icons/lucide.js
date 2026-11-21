@@ -38,8 +38,8 @@ const NODES = {
 // lucide(name) → a decorative 24-grid SVG, sized by CSS (.ico). The control
 // that holds it carries the accessible name.
 export function lucide(name, { size = 16 } = {}) {
+  if (!Object.prototype.hasOwnProperty.call(NODES, name)) throw new Error(`unknown icon ${name}`);
   const nodes = NODES[name];
-  if (!nodes) throw new Error(`unknown icon ${name}`);
   return s('svg', {
     class: 'ico', width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
     stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
