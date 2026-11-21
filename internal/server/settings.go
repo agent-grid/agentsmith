@@ -364,23 +364,51 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 }
 
 // joinCommand is the one-line install-and-join command, used by both the UI
-// and `server token create`. Both URLs are single-quoted (public_url never
-// holds a quote; see normalizePublicURL), so bracketed IPv6 hosts survive
-// shells that glob. The bootstrap fetch is pinned to the server's transport:
-// for https, curl refuses any non-https hop, redirects included; for plain
-// http (an approved overlay) it bypasses proxies so the script comes straight
-// from the overlay address.
+// and `server token create`.
 func joinCommand(publicURL, token string) string {
-	fetch := "curl -fsSL --proto '=https' --proto-redir '=https'"
-	if strings.HasPrefix(publicURL, "http://") {
-		fetch = "curl -fsSL --noproxy '*'"
+	return bootstrapCommand(publicURL, "AGENTSMITH_JOIN_TOKEN="+token+" ", "--join")
+}
+
+// upgradeCommand is the installer line that upgrades an enrolled agent
+// (SPEC.md §9.1). It carries no token.
+func upgradeCommand(publicURL string) string {
+	return bootstrapCommand(publicURL, "", "--upgrade")
+}
+
+// bootstrapCommand builds every pasted installer line, so the join and the
+// upgrade command share one fetch prefix and one quoting rule.
+//
+//   - Both URLs are single-quoted (public_url never holds a quote; see
+//     normalizePublicURL), so bracketed IPv6 hosts survive shells that glob.
+//   - The first hop stays on the chosen origin: `-L --max-redirs 0` turns
+//     any redirect into a curl error (without -L, curl would print the 3xx
+//     body and exit 0). For https, --proto refuses any other scheme; for
+//     plain http (an approved overlay), --noproxy sends the request straight
+//     to the overlay address.
+//   - The script is fetched in full into a variable with curl's final HTTP
+//     status appended (-w '%{http_code}', always three digits), and runs only
+//     when curl exits 0 and that status is exactly 200. A refused redirect,
+//     a 3xx without a Location (curl exits 0 there), any other 2xx, an HTTP
+//     error or a cut-off download executes nothing. The status is stripped
+//     before the script runs. POSIX sh, bash and zsh read the line alike;
+//     the failure branch uses `false`, never `exit`, so a pasted line cannot
+//     close the user's shell.
+func bootstrapCommand(publicURL, env, mode string) string {
+	plain := strings.HasPrefix(publicURL, "http://")
+	fetch := "curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}'"
+	if plain {
+		fetch = "curl -fsS --noproxy '*' -L --max-redirs 0 -w '%{http_code}'"
 	}
-	cmd := fmt.Sprintf("%s '%s/install.sh' | AGENTSMITH_JOIN_TOKEN=%s sh -s -- --join '%s'", fetch, publicURL, token, publicURL)
-	if strings.HasPrefix(publicURL, "http://") {
+	cmd := fmt.Sprintf(`as_sh=$(%s '%s/install.sh') && case $as_sh in *200) printf '%%s\n' "${as_sh%%200}" | %ssh -s -- %s '%s'`,
+		fetch, publicURL, env, mode, publicURL)
+	if plain {
 		cmd += " --allow-http"
 	}
-	return cmd
+	return cmd + `;; *) echo 'agentsmith: install.sh was not served with HTTP 200' >&2; false;; esac`
 }
+
+// safeForQuotes reports whether s can sit inside single quotes in a shell.
+func safeForQuotes(s string) bool { return s != "" && !strings.ContainsAny(s, "'\\\n\r") }
 
 // handleJoinTokenCreate: POST /api/ui/join-tokens.
 func (s *Server) handleJoinTokenCreate(w http.ResponseWriter, r *http.Request) {

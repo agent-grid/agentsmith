@@ -105,12 +105,22 @@ home=home-missing
 if [ -n "${AGENTSMITH_HOME:-}" ] && [ "$AGENTSMITH_HOME" = "${FAKE_EXPECT_HOME:-$AGENTSMITH_HOME}" ]; then
 	home=home-ok
 fi
+case "$0" in
+*/.agentsmith-install-*) from=protected-copy ;;
+*) from=download ;;
+esac
 case "${1:-}" in
 version)
 	echo "agentsmith fake"
 	;;
 join)
 	shift
+	if [ "${1:-}" = --check ]; then
+		shift
+		echo "check $* from=$from" >>"$log.check"
+		echo "${FAKE_CHECK:-none}"
+		exit "${FAKE_CHECK_RC:-0}"
+	fi
 	t=token-wrong
 	got=""
 	if [ "${2:-}" = - ]; then
@@ -140,6 +150,11 @@ join)
 	mkdir -p "$AGENTSMITH_HOME"
 	echo '{"machine_id":"m-1"}' >"$AGENTSMITH_HOME/agent.json"
 	;;
+upgrade)
+	if [ -n "${AGENTSMITH_JOIN_TOKEN:-}" ] || env | grep -q asj_; then t=token-leaked; else t=no-token; fi
+	echo "${via}$* $t from=$from" >>"$log"
+	exit "${FAKE_UPGRADE_RC:-0}"
+	;;
 service)
 	if [ -n "${AGENTSMITH_JOIN_TOKEN:-}" ]; then t=token-leaked; else t=no-token; fi
 	echo "${via}$* $home $t" >>"$log"
@@ -158,6 +173,12 @@ for t in darwin-amd64 darwin-arm64 linux-amd64 linux-arm64; do
 	cp "$work/fake-agentsmith" "$www/fake/agentsmith-$t"
 done
 (cd "$www/fake" && sha256 agentsmith-* >checksums.txt)
+fake_sum=$(sha256 "$www/fake/$asset" | awk '{ print $1 }')
+
+# A script that must never run: the first-hop cases serve it behind a
+# redirect, and the redirect's own body does the same.
+mkdir -p "$www/evil"
+printf '#!/bin/sh\ntouch "$FIRST_HOP_MARKER"\n' >"$www/evil/install.sh"
 
 # --- fake commands put first on PATH ------------------------------------------
 fakebin=$work/fakebin
@@ -165,11 +186,18 @@ mkdir -p "$fakebin"
 cat >"$fakebin/sudo" <<'EOF'
 #!/bin/sh
 # FAKE_SUDO=nopasswd: passwordless sudo, minus the privileges.
-# FAKE_SUDO=listonly: `sudo -l` allows any command, but running one needs a
-# password (sudoers with mixed rules). Anything else: every call needs a
-# password.
-if [ "${1:-}" = -n ]; then shift; fi
+# FAKE_SUDO=listonly: `sudo -l` allows any command, and an interactive sudo
+# runs it (the password was typed), but `sudo -n` needs a password (sudoers
+# with mixed rules). Anything else: every call needs a password.
+nonint=0
+if [ "${1:-}" = -n ]; then
+	nonint=1
+	shift
+fi
 if [ "${1:-}" = -l ] && [ "${FAKE_SUDO:-deny}" != deny ]; then exit 0; fi
+if [ "${FAKE_SUDO:-deny}" = listonly ] && [ "$nonint" = 0 ]; then
+	FAKE_VIA_SUDO=1 exec "$@"
+fi
 if [ "${FAKE_SUDO:-deny}" != nopasswd ]; then
 	echo "sudo: a password is required" >&2
 	exit 1
@@ -178,11 +206,71 @@ FAKE_VIA_SUDO=1 exec "$@"
 EOF
 chmod 0755 "$fakebin/sudo"
 
-# An ls that reports every path as root-owned and not group or world
-# writable, to reach the system-service branch without being root.
+# An install that drops -o and -g (the test is not root). With
+# FAKE_INSTALL_SWAP=1 the protected copy gets other bytes than the verified
+# file, as if the file had been swapped between the check and the copy.
+cat >"$fakebin/install" <<'EOF'
+#!/bin/sh
+c=$#
+while [ "$c" -gt 0 ]; do
+	a=$1
+	shift
+	c=$((c - 1))
+	case "$a" in
+	-o | -g)
+		shift
+		c=$((c - 1))
+		;;
+	*) set -- "$@" "$a" ;;
+	esac
+done
+dest=""
+for a; do dest=$a; done
+/usr/bin/install "$@" || exit
+case "$dest" in
+*/.agentsmith-install-*)
+	if [ "${FAKE_INSTALL_SWAP:-0}" = 1 ]; then printf 'swapped\n' >>"$dest"; fi
+	;;
+esac
+EOF
+chmod 0755 "$fakebin/install"
+
+# An ls that reports every path as owned by root (uid 0) and closed to group
+# and others, to reach the root-only branches without being root. Paths in
+# FAKE_LS_KEEP (colon-separated) keep their real mode bits; paths in
+# FAKE_LS_ACL are shown with an ACL ("+" after the mode).
 mkdir -p "$work/rootls"
-printf '#!/bin/sh\nfor a; do last=$a; done\necho "drwxr-xr-x  2 root  wheel  64 Jan  1 00:00 $last"\n' >"$work/rootls/ls"
+cat >"$work/rootls/ls" <<'EOF'
+#!/bin/sh
+last=""
+for a; do last=$a; done
+case "${1:-}" in -*i*) mi=2 ;; *) mi=1 ;; esac
+case "${1:-}" in -*n*) owner=0 ;; *) owner=root ;; esac
+/bin/ls "$@" | awk -v mi="$mi" -v owner="$owner" -v keep=":${FAKE_LS_KEEP:-}:" -v acl=":${FAKE_LS_ACL:-}:" -v path="$last" '{
+	if (index(keep, ":" path ":") == 0) {
+		m = $mi
+		$mi = substr(m, 1, 5) "-" substr(m, 7, 2) "-" substr(m, 10)
+	}
+	if (index(acl, ":" path ":") != 0) {
+		$mi = substr($mi, 1, 10) "+"
+	}
+	$(mi + 2) = owner
+	$(mi + 3) = owner
+	print
+}'
+EOF
 chmod 0755 "$work/rootls/ls"
+
+# An id that says this shell is root (uid 0), to run the installer's direct
+# root branch (no sudo) without being root.
+mkdir -p "$work/fakeroot"
+printf '#!/bin/sh\nif [ "$#" = 1 ] && [ "$1" = -u ]; then echo 0; exit 0; fi\nexec /usr/bin/id "$@"\n' >"$work/fakeroot/id"
+chmod 0755 "$work/fakeroot/id"
+
+# An older agentsmith on PATH that knows neither join --check nor upgrade.
+mkdir -p "$work/oldbin"
+printf '#!/bin/sh\necho "OLD $*" >>"$FAKE_LOG"\nexit 2\n' >"$work/oldbin/agentsmith"
+chmod 0755 "$work/oldbin/agentsmith"
 
 # An ls that shifts the inode it reports for /dev/fd/N by one, to stand in
 # for a token file swapped between the checks and the open.
@@ -235,7 +323,38 @@ done
 
 # --- HTTP server ----------------------------------------------------------------
 port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-python3 -I -m http.server "$port" --bind 127.0.0.1 --directory "$www" >"$work/http.log" 2>&1 &
+# Serves $www; /redir/<path> answers 302 to http://localhost:<port>/<path>,
+# another origin, with a body that must never run either. /noloc/<path>
+# answers 302 without a Location header and the real file as its body, so
+# only the status shows that the download failed.
+cat >"$work/server.py" <<'EOF'
+import functools, http.server, sys
+port, root = int(sys.argv[1]), sys.argv[2]
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.startswith("/redir/"):
+            body = b'touch "$FIRST_HOP_MARKER"\n'
+            self.send_response(302)
+            self.send_header("Location", "http://localhost:%d/%s" % (port, self.path[len("/redir/"):]))
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path.startswith("/noloc/"):
+            try:
+                with open(root + "/" + self.path[len("/noloc/"):], "rb") as f:
+                    body = f.read()
+            except OSError:
+                body = b""
+            self.send_response(302)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        super().do_GET()
+http.server.ThreadingHTTPServer(("127.0.0.1", port), functools.partial(Handler, directory=root)).serve_forever()
+EOF
+python3 -I "$work/server.py" "$port" "$www" >"$work/http.log" 2>&1 &
 server_pid=$!
 base=http://127.0.0.1:$port
 python3 -I -c '
@@ -388,13 +507,19 @@ for sh in $shells; do
 	dir=$(fresh_dir)
 	dl=$work/dl.$n
 	inst PATH="$work/fakecurl:$fakebin:$PATH" FAKE_DL_LOG="$dl" AGENTSMITH_BASE_URL="https://downloads.example.com/agentsmith" AGENTSMITH_INSTALL_DIR="$dir"
-	check "curl: an https base URL never redirects to http" eval '[ "$rc" != 0 ] && has "$dl" "--proto =https --proto-redir =https" &&
-		! has "$dl" "--noproxy" && nothing_installed "$dir"'
+	check "curl: a preset https base URL follows no redirect at all" eval '[ "$rc" != 0 ] && has "$dl" "--proto =https -L --max-redirs 0" &&
+		! has "$dl" "--noproxy" && ! has "$dl" "-fsSL" && nothing_installed "$dir"'
+
+	dir=$(fresh_dir)
+	dl=$work/dl.$n
+	inst PATH="$work/fakecurl:$fakebin:$PATH" FAKE_DL_LOG="$dl" AGENTSMITH_BASE_URL= AGENTSMITH_INSTALL_DIR="$dir"
+	check "curl: the GitHub release keeps HTTPS-only redirects" eval '[ "$rc" != 0 ] && has "$dl" "--proto =https --proto-redir =https" &&
+		has "$dl" "https://github.com/agent-grid/agentsmith/releases/latest/download/$asset" && ! has "$dl" "--max-redirs" && nothing_installed "$dir"'
 
 	dir=$(fresh_dir)
 	dl=$work/dl.$n
 	inst PATH="$work/fakecurl:$fakebin:$PATH" FAKE_DL_LOG="$dl" AGENTSMITH_BASE_URL="http://dashboard.example.com:7878/dl" AGENTSMITH_INSTALL_DIR="$dir"
-	check "curl: a plain http base URL bypasses any proxy" eval '[ "$rc" != 0 ] && has "$dl" "--noproxy * " &&
+	check "curl: a plain http base URL bypasses any proxy and follows no redirect" eval '[ "$rc" != 0 ] && has "$dl" "--noproxy * -L --max-redirs 0 " &&
 		! has "$dl" "--proto" && nothing_installed "$dir"'
 
 	dir=$(fresh_dir)
@@ -406,14 +531,14 @@ for sh in $shells; do
 	dir=$(fresh_dir)
 	dl=$work/dl.$n
 	inst PATH="$work/nocurl-gnu" FAKE_DL_LOG="$dl" AGENTSMITH_BASE_URL="http://dashboard.example.com:7878/dl" AGENTSMITH_INSTALL_DIR="$dir"
-	check "GNU wget only: a plain http base URL downloads with --no-proxy" eval '[ "$rc" != 0 ] &&
-		has "$dl" "--no-proxy" && ! has "$dl" "-Y off" && has "$dl" "http://dashboard.example.com:7878/dl/$asset" && nothing_installed "$dir"'
+	check "GNU wget only: a plain http base URL downloads with --no-proxy and no redirect" eval '[ "$rc" != 0 ] &&
+		has "$dl" "--no-proxy --max-redirect=0" && ! has "$dl" "-Y off" && has "$dl" "http://dashboard.example.com:7878/dl/$asset" && nothing_installed "$dir"'
 
 	dir=$(fresh_dir)
 	dl=$work/dl.$n
 	inst PATH="$work/nocurl-busybox" FAKE_DL_LOG="$dl" AGENTSMITH_BASE_URL="http://dashboard.example.com:7878/dl" AGENTSMITH_INSTALL_DIR="$dir"
-	check "BusyBox wget only: a plain http base URL downloads with -Y off" eval '[ "$rc" != 0 ] &&
-		has "$dl" "-Y off" && ! has "$dl" "--no-proxy" && has "$dl" "http://dashboard.example.com:7878/dl/$asset" && nothing_installed "$dir"'
+	check "BusyBox wget only: a preset base URL is refused, since it cannot refuse redirects" eval '[ "$rc" != 0 ] &&
+		has "$out" "BusyBox wget cannot refuse a redirect" && [ ! -s "$dl" ] && nothing_installed "$dir"'
 
 	# With whatever downloader this host has, a real install from the plain
 	# http test server must not go through a configured (here: dead) proxy.
@@ -421,6 +546,70 @@ for sh in $shells; do
 	inst http_proxy=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 all_proxy=http://127.0.0.1:9 \
 		no_proxy= NO_PROXY= AGENTSMITH_BASE_URL="$base/good" AGENTSMITH_INSTALL_DIR="$dir"
 	check "a plain http install ignores a configured proxy (real downloader)" eval '[ "$rc" = 0 ] && installed_matches "$dir" "$dist/$asset"'
+
+	# Finding 1: every download stays on the origin the dashboard preset.
+	dir=$(fresh_dir)
+	inst AGENTSMITH_BASE_URL="$base/redir/good" AGENTSMITH_INSTALL_DIR="$dir"
+	check "a preset base URL that redirects off its origin installs nothing (real downloader)" eval '[ "$rc" != 0 ] &&
+		has "$out" "download failed" && nothing_installed "$dir"'
+
+	dir=$(fresh_dir)
+	inst AGENTSMITH_BASE_URL="$base/noloc/good" AGENTSMITH_INSTALL_DIR="$dir"
+	check "a preset base URL answering 302 without Location (real file as body) installs nothing (real downloader)" eval '[ "$rc" != 0 ] &&
+		has "$out" "download failed" && nothing_installed "$dir"'
+
+	# GNU wget fails on any 3xx with --max-redirect=0; checked when the host
+	# has a real GNU wget.
+	real_wget=$(command -v wget 2>/dev/null || true)
+	if [ -n "$real_wget" ] && "$real_wget" --help 2>&1 | grep -q -- --no-proxy; then
+		d=$work/gnuwget-only
+		if [ ! -d "$d" ]; then
+			mkdir -p "$d"
+			for c in uname sysctl awk mktemp grep sha256sum shasum rm id cat tr chmod ls od dirname install mkdir; do
+				p=$(command -v "$c" 2>/dev/null) && ln -s "$p" "$d/$c"
+			done
+			ln -s "$real_wget" "$d/wget"
+		fi
+		for path in noloc redir; do
+			dir=$(fresh_dir)
+			inst PATH="$d" AGENTSMITH_BASE_URL="$base/$path/good" AGENTSMITH_INSTALL_DIR="$dir"
+			check "GNU wget: a preset base URL answering a 302 ($path) installs nothing" eval '[ "$rc" != 0 ] && nothing_installed "$dir"'
+		done
+	else
+		echo "skip  [$sh_name] GNU wget 302 cases: GNU wget not installed"
+	fi
+
+	# Finding 1, first hop: the command the dashboard shows runs the script
+	# only when it was fetched in full from that origin. A redirect (its body
+	# and its target) never runs. The positive control proves the harness.
+	if command -v curl >/dev/null 2>&1; then
+		for target in redir/evil evil; do
+			marker=$work/first-hop.$n.$(echo "$target" | tr / -)
+			n=$((n + 1))
+			out=$work/out.$n
+			rc=0
+			FIRST_HOP_MARKER=$marker "$sh" -c 'as_sh=$(curl -fsS --noproxy "*" -L --max-redirs 0 "$1/install.sh") &&
+				printf "%s\n" "$as_sh" | sh -s -- --upgrade "$2"' sh "$base/$target" "$base" >"$out" 2>&1 || rc=$?
+			if [ "$target" = evil ]; then
+				check "first hop control: a script fetched from the origin runs" eval '[ "$rc" = 0 ] && [ -e "$marker" ]'
+			else
+				check "first hop: a redirected install.sh is never run, nor the redirect body" eval '[ "$rc" != 0 ] && [ ! -e "$marker" ]'
+			fi
+		done
+	else
+		echo "skip  [$sh_name] first-hop cases: curl not installed"
+	fi
+
+	# With --join or --upgrade nothing is fetched over plain HTTP without
+	# --allow-http (loopback aside, as for the agent).
+	for flag in --join --upgrade; do
+		dir=$(fresh_dir)
+		dl=$work/dl.$n
+		inst PATH="$work/fakecurl:$fakebin:$PATH" FAKE_DL_LOG="$dl" AGENTSMITH_BASE_URL="http://dashboard.example.com:7878/dl" \
+			AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_JOIN_TOKEN="$token" -- "$flag" http://dashboard.example.com:7878
+		check "$flag: plain HTTP without --allow-http fetches nothing" eval '[ "$rc" != 0 ] && has "$out" "Nothing was downloaded" &&
+			[ ! -s "$dl" ] && nothing_installed "$dir"'
+	done
 
 	dir=$(fresh_dir)
 	inst PATH="$work/uname-os:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/good" AGENTSMITH_INSTALL_DIR="$dir"
@@ -463,12 +652,12 @@ for sh in $shells; do
 
 	dir=$(fresh_dir)
 	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" -- --join "$url"
-	check "--join without a token or a terminal fails before downloading" eval '[ "$rc" != 0 ] &&
-		[ "$rc" = 2 ] && has "$out" "set AGENTSMITH_JOIN_TOKEN or pass --join-token-file" && nothing_installed "$dir"'
+	check "--join without a token or a terminal fails with exit 2 before installing anything" eval '[ "$rc" = 2 ] &&
+		has "$out" "set AGENTSMITH_JOIN_TOKEN or pass --join-token-file" && nothing_installed "$dir" && [ ! -s "$log" ]'
 
 	dir=$(fresh_dir)
 	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" -- --join "$url" --join-token-file "$dir/nope"
-	check "--join-token-file that does not exist fails with exit 2 before downloading, path not repeated" eval '[ "$rc" = 2 ] &&
+	check "--join-token-file that does not exist fails with exit 2 before installing, path not repeated" eval '[ "$rc" = 2 ] &&
 		has "$out" "must name a regular file" && ! has "$out" "$dir/nope" && nothing_installed "$dir"'
 
 	dir=$(fresh_dir)
@@ -485,7 +674,7 @@ for sh in $shells; do
 	printf '%s\n' "$token" >"$tf"
 	chmod 644 "$tf"
 	inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" -- --join "$url" --join-token-file "$tf"
-	check "--join-token-file refuses a group/world-readable file with exit 2 before downloading" eval '[ "$rc" = 2 ] &&
+	check "--join-token-file refuses a group/world-readable file with exit 2 before installing" eval '[ "$rc" = 2 ] &&
 		has "$out" "accessible to group or others" && nothing_installed "$dir"'
 
 	dir=$(fresh_dir)
@@ -555,8 +744,8 @@ for sh in $shells; do
 		ah=$(fresh_dir)/agent-home
 		inst PATH="$work/rootls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" \
 			FAKE_EXPECT_HOME="$ah" AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=listonly -- --join "$url"
-		check "root-owned binary, sudo -l allows but sudo -n needs a password: falls back to a user service" eval '[ "$rc" = 0 ] &&
-			has "$out" "installing a user service instead" && log_is "join token-ok home-ok $url -" "service install agent home-ok no-token"'
+		check "root-owned install dir, no terminal and sudo needs a password: stops, nothing installed or run" eval '[ "$rc" != 0 ] &&
+			nothing_installed "$dir" && [ ! -s "$log" ] && [ -z "$(ls -A "$dir")" ]'
 
 		dir=$(fresh_dir)
 		ah=$(fresh_dir)/agent-home
@@ -573,6 +762,238 @@ for sh in $shells; do
 		check "runner provisioning fails after enrolling: service installed, exits non-zero" eval '[ "$rc" != 0 ] &&
 			has "$out" "enrolled, but creating its runner failed" && has "$out" "runner was not created" && no_token_in_output &&
 			log_is "join token-ok home-ok $url -" "service install agent home-ok no-token"'
+
+		# --- an enrolled machine (join --check) ---------------------------------
+		enrolled_home() { # sets $ah with an agent.json and $ah_sum
+			ah=$(fresh_dir)/agent-home
+			mkdir -p "$ah"
+			echo '{"machine_id":"m-0","server_url":"https://dashboard.example.com"}' >"$ah/agent.json"
+			ah_sum=$(cksum <"$ah/agent.json")
+		}
+		agent_json_unchanged() {
+			[ "$(cksum <"$ah/agent.json")" = "$ah_sum" ]
+		}
+
+		dir=$(fresh_dir)
+		enrolled_home
+		inst PATH="$work/oldbin:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" \
+			FAKE_EXPECT_HOME="$ah" AGENTSMITH_JOIN_TOKEN="$token" FAKE_CHECK=enrolled -- --join "$url"
+		check "--join on an enrolled machine: no token used, no enroll, upgrade runs, agent.json unchanged" eval '[ "$rc" = 0 ] &&
+			no_token_in_output && has "$out" "join token was not used and will expire" && has "$out" "no runner was created" &&
+			log_is "upgrade --server $url --sha256 $fake_sum --binary $dir/agentsmith no-token from=download" && agent_json_unchanged && nothing_installed "$dir" &&
+			has "$log.check" "check $url from=download"'
+
+		dir=$(fresh_dir)
+		enrolled_home
+		inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_CHECK=enrolled -- --join "$url"
+		check "--join on an enrolled machine without a token or a terminal: no prompt, upgrades" eval '[ "$rc" = 0 ] &&
+			! has "$out" "Join token" && log_is "upgrade --server $url --sha256 $fake_sum --binary $dir/agentsmith no-token from=download" && agent_json_unchanged'
+
+		dir=$(fresh_dir)
+		enrolled_home
+		inst PATH="$work/oldbin:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" \
+			FAKE_CHECK=enrolled -- --upgrade http://dashboard.example.com:7878 --allow-http --allow-downgrade
+		check "--upgrade: the downloaded binary drives, not an older agentsmith on PATH" eval '[ "$rc" = 0 ] &&
+			log_is "upgrade --server http://dashboard.example.com:7878 --sha256 $fake_sum --allow-http --allow-downgrade --binary $dir/agentsmith no-token from=download" &&
+			has "$log.check" "check http://dashboard.example.com:7878 --allow-http from=download" && agent_json_unchanged'
+
+		dir=$(fresh_dir)
+		enrolled_home
+		inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_CHECK=enrolled FAKE_UPGRADE_RC=3 -- --upgrade "$url"
+		check "--upgrade passes on the upgrade exit code" eval '[ "$rc" = 3 ] && has "$out" "did not complete (exit 3)"'
+
+		for state in none other revoked unverified; do
+			dir=$(fresh_dir)
+			enrolled_home
+			inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_CHECK=$state \
+				AGENTSMITH_JOIN_TOKEN="$token" -- --upgrade "$url"
+			check "--upgrade on a machine that is $state fails and changes nothing" eval '[ "$rc" != 0 ] &&
+				has "$out" "not enrolled with $url ($state)" && [ ! -s "$log" ] && agent_json_unchanged && nothing_installed "$dir"'
+		done
+
+		dir=$(fresh_dir)
+		ah=$(fresh_dir)/agent-home
+		inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_EXPECT_HOME="$ah" \
+			AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_CHECK=revoked -- --join "$url"
+		check "--join on a revoked machine enrolls" eval '[ "$rc" = 0 ] && no_token_in_output &&
+			log_is "join token-ok home-ok $url -" "service install agent home-ok no-token"'
+
+		dir=$(fresh_dir)
+		enrolled_home
+		inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" \
+			AGENTSMITH_JOIN_TOKEN="$token" FAKE_CHECK=unverified -- --join "$url"
+		check "--join on an unverified machine stops and changes nothing" eval '[ "$rc" != 0 ] && has "$out" "keeps its identity" &&
+			has "$out" "--re-enroll" && [ ! -s "$log" ] && agent_json_unchanged && nothing_installed "$dir" && no_token_in_output'
+
+		dir=$(fresh_dir)
+		enrolled_home
+		inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" \
+			AGENTSMITH_JOIN_TOKEN="$token" FAKE_CHECK=other -- --join "$url"
+		check "--join on a machine enrolled elsewhere stops without --re-enroll" eval '[ "$rc" != 0 ] && has "$out" "another server" &&
+			[ ! -s "$log" ] && agent_json_unchanged && nothing_installed "$dir"'
+
+		dir=$(fresh_dir)
+		enrolled_home
+		inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_EXPECT_HOME="$ah" \
+			AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_CHECK=other -- --join "$url" --re-enroll
+		check "--join --re-enroll on a machine enrolled elsewhere enrolls again" eval '[ "$rc" = 0 ] &&
+			log_is "join token-ok home-ok $url - --re-enroll" "service install agent home-ok no-token"'
+
+		dir=$(fresh_dir)
+		enrolled_home
+		inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_CHECK_RC=1 -- --upgrade "$url"
+		check "a failed enrollment check stops and changes nothing" eval '[ "$rc" != 0 ] && has "$out" "could not tell whether" &&
+			[ ! -s "$log" ] && agent_json_unchanged'
+
+		# A token file is read only when the machine needs a token: on an
+		# enrolled machine even a FIFO (which would block a read) is never
+		# opened.
+		dir=$(fresh_dir)
+		enrolled_home
+		td=$(fresh_dir)
+		mkfifo "$td/token"
+		chmod 600 "$td/token"
+		inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_CHECK=enrolled \
+			-- --join "$url" --join-token-file "$td/token" --non-interactive
+		check "--join-token-file is never read on an enrolled machine; it upgrades" eval '[ "$rc" = 0 ] &&
+			log_is "upgrade --server $url --sha256 $fake_sum --binary $dir/agentsmith no-token from=download" && agent_json_unchanged'
+
+		# --upgrade with --non-interactive: no prompt, and a join token left in
+		# the environment is never used or passed on.
+		dir=$(fresh_dir)
+		enrolled_home
+		inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_CHECK=enrolled \
+			AGENTSMITH_JOIN_TOKEN="$token" -- --upgrade "$url" --non-interactive
+		check "--upgrade --non-interactive: no prompt, the join token in the environment is unused, upgrade runs" eval '[ "$rc" = 0 ] &&
+			no_token_in_output && ! has "$out" "Join token" &&
+			log_is "upgrade --server $url --sha256 $fake_sum --binary $dir/agentsmith no-token from=download" && agent_json_unchanged'
+
+		for bad in "--upgrade $url --join-token-file /dev/null" "--upgrade $url --re-enroll" "--upgrade $url --name build-1" \
+			"--join $url --allow-downgrade" "--allow-downgrade" "--re-enroll" "--join $url --upgrade $url"; do
+			dir=$(fresh_dir)
+			# shellcheck disable=SC2086 # $bad is a list of arguments
+			inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" -- $bad
+			check "usage error exits 2 before any download: $bad" eval '[ "$rc" = 2 ] && nothing_installed "$dir" && [ ! -s "$log" ] && [ ! -s "$log.check" ]'
+		done
+
+		# Non-interactive root steps use sudo -n: a sudo that needs a password
+		# stops the upgrade before anything is copied or run.
+		dir=$(fresh_dir)
+		enrolled_home
+		inst PATH="$work/rootls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" \
+			FAKE_SUDO=listonly FAKE_CHECK=enrolled AGENTSMITH_NONINTERACTIVE=1 -- --upgrade "$url"
+		check "non-interactive root upgrade runs root steps with sudo -n; a password prompt stops it" eval '[ "$rc" != 0 ] &&
+			has "$out" "with sudo -n" && [ ! -s "$log" ] && [ -z "$(ls -A "$dir")" ] && agent_json_unchanged'
+
+		# --- Finding 2: root runs only bytes it has checked ---------------------
+		# The fake ls makes $dir and its ancestors look root-owned, so these
+		# reach the root branches through the fake sudo.
+		dir=$(fresh_dir)
+		pdir=$(CDPATH='' cd -P -- "$dir" && pwd -P)
+		enrolled_home
+		inst PATH="$work/rootls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" \
+			FAKE_SUDO=nopasswd FAKE_CHECK=enrolled -- --upgrade "$url"
+		check "root upgrade: only the hashed protected copy in the install directory runs, then it is removed" eval '[ "$rc" = 0 ] &&
+			log_is "sudo upgrade --server $url --sha256 $fake_sum --binary $pdir/agentsmith no-token from=protected-copy" &&
+			[ -z "$(ls -A "$dir")" ] && agent_json_unchanged'
+
+		dir=$(fresh_dir)
+		enrolled_home
+		inst PATH="$work/rootls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" \
+			FAKE_SUDO=nopasswd FAKE_CHECK=enrolled FAKE_INSTALL_SWAP=1 -- --upgrade "$url"
+		check "root upgrade: a file swapped between verification and the protected copy is caught and never run" eval '[ "$rc" != 0 ] &&
+			has "$out" "does not have the verified SHA-256" && [ ! -s "$log" ] && [ -z "$(ls -A "$dir")" ]'
+
+		dir=$(fresh_dir)
+		ah=$(fresh_dir)/agent-home
+		inst PATH="$work/rootls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" \
+			FAKE_EXPECT_HOME="$ah" AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=nopasswd FAKE_INSTALL_SWAP=1 -- --join "$url"
+		check "root fresh install: a swapped protected copy is caught; nothing installed, no join" eval '[ "$rc" != 0 ] &&
+			has "$out" "does not have the verified SHA-256" && [ ! -s "$log" ] && [ -z "$(ls -A "$dir")" ]'
+
+		parent=$(fresh_dir)
+		chmod 0775 "$parent"
+		pparent=$(CDPATH='' cd -P -- "$parent" && pwd -P)
+		dir=$parent/bin
+		mkdir "$dir"
+		enrolled_home
+		inst PATH="$work/rootls:$fakebin:$PATH" FAKE_LS_KEEP="$pparent" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" \
+			AGENTSMITH_HOME="$ah" FAKE_SUDO=nopasswd FAKE_CHECK=enrolled -- --upgrade "$url"
+		check "root upgrade: a group-writable ancestor directory is refused before any copy" eval '[ "$rc" != 0 ] &&
+			has "$out" "every directory from / down must be owned by root" && [ ! -s "$log" ] && [ -z "$(ls -A "$dir")" ]'
+
+		parent=$(fresh_dir)
+		pparent=$(CDPATH='' cd -P -- "$parent" && pwd -P)
+		dir=$parent/bin
+		mkdir "$dir"
+		enrolled_home
+		inst PATH="$work/rootls:$fakebin:$PATH" FAKE_LS_ACL="$pparent" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" \
+			AGENTSMITH_HOME="$ah" FAKE_SUDO=nopasswd FAKE_CHECK=enrolled -- --upgrade "$url"
+		check "root upgrade: an ancestor directory with an ACL is refused before any copy" eval '[ "$rc" != 0 ] &&
+			has "$out" "every directory from / down must be owned by root" && [ ! -s "$log" ] && [ -z "$(ls -A "$dir")" ]'
+
+		# Direct root (id -u says 0, no sudo): the enrollment probe runs only
+		# from the protected, rehashed copy in the install directory, never
+		# from the temporary directory, and every copy is gone afterwards.
+		dir=$(fresh_dir)
+		pdir=$(CDPATH='' cd -P -- "$dir" && pwd -P)
+		enrolled_home
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" \
+			AGENTSMITH_HOME="$ah" FAKE_SUDO=deny FAKE_CHECK=enrolled -- --upgrade "$url"
+		check "direct root upgrade: join --check and upgrade run only from protected copies, both removed" eval '[ "$rc" = 0 ] &&
+			has "$log.check" "check $url from=protected-copy" && ! has "$log.check" "from=download" &&
+			log_is "upgrade --server $url --sha256 $fake_sum --binary $pdir/agentsmith no-token from=protected-copy" &&
+			[ -z "$(ls -A "$dir")" ] && agent_json_unchanged'
+
+		dir=$(fresh_dir)
+		enrolled_home
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" \
+			AGENTSMITH_HOME="$ah" FAKE_SUDO=deny FAKE_CHECK=enrolled FAKE_CHECK_RC=1 -- --upgrade "$url"
+		check "direct root: a failed probe leaves no protected copy behind and runs nothing else" eval '[ "$rc" != 0 ] &&
+			has "$log.check" "from=protected-copy" && ! has "$log.check" "from=download" && [ ! -s "$log" ] && [ -z "$(ls -A "$dir")" ]'
+
+		dir=$(fresh_dir)
+		enrolled_home
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" \
+			AGENTSMITH_HOME="$ah" FAKE_SUDO=deny FAKE_CHECK=enrolled FAKE_INSTALL_SWAP=1 -- --upgrade "$url"
+		check "direct root: a swapped probe copy is caught before it runs" eval '[ "$rc" != 0 ] &&
+			has "$out" "does not have the verified SHA-256" && [ ! -s "$log.check" ] && [ ! -s "$log" ] && [ -z "$(ls -A "$dir")" ]'
+
+		dir=$(fresh_dir)
+		ah=$(fresh_dir)/agent-home
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" \
+			AGENTSMITH_HOME="$ah" FAKE_EXPECT_HOME="$ah" AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=deny -- --join "$url"
+		check "direct root join: probe from the protected copy, then a checked install and a root service" eval '[ "$rc" = 0 ] &&
+			has "$log.check" "from=protected-copy" && ! has "$log.check" "from=download" && installed_matches "$dir" "$www/fake/$asset" &&
+			[ "$(ls -A "$dir")" = agentsmith ] && no_token_in_output &&
+			log_is "join token-ok home-ok $url -" "service install agent --user $me home-ok no-token"'
+
+		dir=$(fresh_dir)
+		pdir=$(CDPATH='' cd -P -- "$dir" && pwd -P)
+		echo old >"$dir/agentsmith.prev"
+		chmod 0664 "$dir/agentsmith.prev"
+		ah=$(fresh_dir)/agent-home
+		inst PATH="$work/rootls:$fakebin:$PATH" FAKE_LS_KEEP="$pdir/agentsmith.prev" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" \
+			AGENTSMITH_HOME="$ah" AGENTSMITH_JOIN_TOKEN="$token" FAKE_SUDO=nopasswd -- --join "$url"
+		check "root install: a group-writable agentsmith.prev is not trusted; nothing installed" eval '[ "$rc" != 0 ] &&
+			has "$out" "another account could have changed it" && nothing_installed "$dir" && [ ! -s "$log" ] &&
+			[ "$(ls -A "$dir")" = agentsmith.prev ]'
+
+		dir=$(fresh_dir)
+		echo old >"$dir/agentsmith"
+		chmod 0775 "$dir/agentsmith"
+		inst AGENTSMITH_BASE_URL="$base/good" AGENTSMITH_INSTALL_DIR="$dir"
+		check "user install: a group-writable existing binary is refused and left alone" eval '[ "$rc" != 0 ] &&
+			has "$out" "writable by group or others" && [ "$(cat "$dir/agentsmith")" = old ]'
+
+		home=$(fresh_dir)
+		if [ "$os" = darwin ]; then svc=$home/Library/LaunchAgents/dev.agentsmith.agent.plist; else svc=$home/.config/systemd/user/agentsmith-agent.service; fi
+		mkdir -p "$(dirname "$svc")"
+		: >"$svc"
+		dir=$(fresh_dir)
+		inst HOME="$home" AGENTSMITH_BASE_URL="$base/good" AGENTSMITH_INSTALL_DIR="$dir"
+		check "plain install beside an agent service notes that the running agent keeps the old binary" eval '[ "$rc" = 0 ] &&
+			installed_matches "$dir" "$dist/$asset" && has "$out" "keeps its old binary until it restarts"'
 	else
 		dir=$(fresh_dir)
 		ah=$(fresh_dir)/agent-home
@@ -671,6 +1092,19 @@ for sh in $shells; do
 		check "AGENTSMITH_NONINTERACTIVE=1 on a terminal: no prompt" eval '! has "$out" "Join token (input hidden)" &&
 			has "$out" "--join needs a join token" && nothing_installed "$dir"'
 
+		if [ "$(id -u)" != 0 ]; then
+			dir=$(fresh_dir)
+			ah=$(fresh_dir)/agent-home
+			log=$work/log.tty.$n
+			: >"$log"
+			on_tty "sleep 1" '"$TTY_SH" "$TTY_INSTALLER" --join https://dashboard.example.com' \
+				PATH="$work/rootls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" \
+				FAKE_EXPECT_HOME="$ah" FAKE_LOG="$log" AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=listonly
+			check "root-owned dir on a terminal: interactive sudo installs, sudo -n declines the service: user service" eval '[ "$rc" = 0 ] &&
+				installed_matches "$dir" "$www/fake/$asset" && has "$out" "installing a user service instead" &&
+				log_is "join token-ok home-ok https://dashboard.example.com -" "service install agent home-ok no-token"'
+		fi
+
 		# Ctrl-C at the prompt: the installer exits and the terminal echoes again.
 		dir=$(fresh_dir)
 		on_tty "sleep 2; printf '\\003'; sleep 2" "trap ':' INT
@@ -691,6 +1125,7 @@ stty -a" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir"
 	out=$work/marker.out
 	grep -c -F -- "$marker" "$installer" >"$out" || true
 	check "the base URL marker is on exactly one line" eval '[ "$(cat "$out")" = 1 ] && [ "$(sed -n 2p "$installer")" = "# $marker" ]'
+	check "line 3 is the installer level marker (level 2 adds --upgrade)" eval '[ "$(sed -n 3p "$installer")" = "# agentsmith-installer-level: 2" ]'
 	for how in replace insert; do
 		served=$work/served-$how.sh
 		if [ "$how" = replace ]; then

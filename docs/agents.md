@@ -108,17 +108,17 @@ HTTPS dashboard:
 DASHBOARD_URL=https://dashboard.example.com:7878
 umask 077
 d=$(mktemp -d) &&
-  curl --proto '=https' --proto-redir '=https' -fsSL "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
+  test "$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' -o "$d/install.sh" "$DASHBOARD_URL/install.sh")" = 200 &&
   echo "installer: $d/install.sh"
 ```
 
-Plain `http://` dashboard, only on a confirmed encrypted overlay (rule 5). `--noproxy '*'` only stops curl from sending the request through an HTTP proxy from the environment. It does not pin the host: `-L` still follows redirects, including to another host or off the overlay. The dashboard serves these files itself without redirecting; if a reverse proxy sits in front of it, that proxy must serve them on the same overlay address and not redirect elsewhere:
+Plain `http://` dashboard, only on a confirmed encrypted overlay (rule 5). `--noproxy '*'` stops curl from sending the request through an HTTP proxy from the environment, and `-L --max-redirs 0` with the `200` check refuses any redirect, so the file comes only from the overlay address. The dashboard serves these files itself without redirecting; if a reverse proxy sits in front of it, that proxy must serve them on the same overlay address without a redirect:
 
 ```sh
 DASHBOARD_URL=http://dashboard.example.com:7878
 umask 077
 d=$(mktemp -d) &&
-  curl --noproxy '*' -fsSL "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
+  test "$(curl -fsS --noproxy '*' -L --max-redirs 0 -w '%{http_code}' -o "$d/install.sh" "$DASHBOARD_URL/install.sh")" = 200 &&
   echo "installer: $d/install.sh"
 ```
 
@@ -155,7 +155,7 @@ HTTPS dashboard:
 DASHBOARD_URL=https://dashboard.example.com:7878
 umask 077
 d=$(mktemp -d) &&
-  curl --proto '=https' --proto-redir '=https' -fsSL "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
+  test "$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' -o "$d/install.sh" "$DASHBOARD_URL/install.sh")" = 200 &&
   AGENTSMITH_INSTALL_DIR="$HOME/.local/bin" sh "$d/install.sh" --non-interactive
 rc=$?; rm -rf "$d"; (exit "$rc")
 ```
@@ -166,7 +166,7 @@ Plain `http://` dashboard, only on a confirmed encrypted overlay:
 DASHBOARD_URL=http://dashboard.example.com:7878
 umask 077
 d=$(mktemp -d) &&
-  curl --noproxy '*' -fsSL "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
+  test "$(curl -fsS --noproxy '*' -L --max-redirs 0 -w '%{http_code}' -o "$d/install.sh" "$DASHBOARD_URL/install.sh")" = 200 &&
   AGENTSMITH_INSTALL_DIR="$HOME/.local/bin" sh "$d/install.sh" --non-interactive
 rc=$?; rm -rf "$d"; (exit "$rc")
 ```
@@ -357,7 +357,7 @@ MACHINE_NAME=$(hostname -s)    # free choice shown on the dashboard, e.g. build-
 umask 077
 log=$(mktemp)
 d=$(mktemp -d) &&
-  curl --proto '=https' --proto-redir '=https' -fsSL "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
+  test "$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' -o "$d/install.sh" "$DASHBOARD_URL/install.sh")" = 200 &&
   AGENTSMITH_INSTALL_DIR="$HOME/.local/bin" sh "$d/install.sh" --non-interactive \
     --join "$DASHBOARD_URL" --join-token-file ~/.agentsmith-join-token --name "$MACHINE_NAME" > "$log" 2>&1
 rc=$?
@@ -374,7 +374,7 @@ MACHINE_NAME=$(hostname -s)    # free choice shown on the dashboard, e.g. build-
 umask 077
 log=$(mktemp)
 d=$(mktemp -d) &&
-  curl --noproxy '*' -fsSL "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
+  test "$(curl -fsS --noproxy '*' -L --max-redirs 0 -w '%{http_code}' -o "$d/install.sh" "$DASHBOARD_URL/install.sh")" = 200 &&
   AGENTSMITH_INSTALL_DIR="$HOME/.local/bin" sh "$d/install.sh" --non-interactive \
     --join "$DASHBOARD_URL" --join-token-file ~/.agentsmith-join-token --allow-http --name "$MACHINE_NAME" > "$log" 2>&1
 rc=$?

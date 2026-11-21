@@ -268,6 +268,10 @@ func (s *Store) RefreshJobDemo(ctx context.Context, now time.Time) error {
 		return err
 	}
 	defer tx.Rollback()
+	// The refused demo agent keeps trying, as a real one would.
+	if _, err := tx.ExecContext(ctx, `UPDATE machines SET rejected_last_at=? WHERE rejected_reason<>'' AND revoked_at IS NULL`, now.Unix()); err != nil {
+		return err
+	}
 	stmt, err := tx.PrepareContext(ctx, demoSampleSQL)
 	if err != nil {
 		return err
@@ -299,4 +303,37 @@ func (s *Store) RefreshJobDemo(ctx context.Context, now time.Time) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// DemoAgents are the agent versions the demo fleet reports (SPEC.md §9.1):
+// one current, one behind, one unordered build and one ahead that is also
+// refused as agent_too_new. Behind is empty when the server version has
+// nothing older.
+type DemoAgents struct{ Current, Behind, Unknown, Ahead string }
+
+// SeedDemoAgents sets the demo machines' agent versions and protocol, and
+// records the refusal of the ahead one.
+func (s *Store) SeedDemoAgents(ctx context.Context, now time.Time, v DemoAgents) error {
+	now = now.UTC().Truncate(time.Second)
+	behind := v.Behind
+	if behind == "" {
+		behind = v.Unknown
+	}
+	for _, row := range []struct {
+		id, version string
+		protocol    int
+	}{
+		{"mini-1", v.Current, api.ProtocolVersion},
+		{"mini-2", behind, api.ProtocolVersion - 1},
+		{"box-1", v.Unknown, api.ProtocolVersion},
+		{"box-2", v.Ahead, api.ProtocolVersion + 1},
+	} {
+		if _, err := s.DB.ExecContext(ctx, `UPDATE machines SET agent_version=?, protocol_version=? WHERE id=?`,
+			row.version, max(row.protocol, 1), row.id); err != nil {
+			return err
+		}
+	}
+	_, err := s.DB.ExecContext(ctx, `UPDATE machines SET rejected_reason=?, rejected_since=last_seen_at+10, rejected_last_at=?
+		WHERE id='box-2'`, api.ReasonAgentTooNew, now.Unix())
+	return err
 }

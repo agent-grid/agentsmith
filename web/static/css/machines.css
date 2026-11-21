@@ -91,3 +91,33 @@ table.t td.trend-td { padding-top: 4px; padding-bottom: 4px; }
 
 /* Offline machine: the "Last reported" snapshot reads as old data (D23) */
 .stat-row.stale .stat-value { color: var(--as-text-muted); }
+
+/* Agent version drift and refusals (SPEC §9.1) */
+.drift-box {
+  border: 1px solid var(--as-border); border-radius: var(--as-radius); background: var(--as-surface);
+  padding: 8px 12px; margin-bottom: 14px; font-size: 12.5px;
+}
+.drift-head { display: flex; align-items: center; gap: 8px; }
+.drift-box .cmd { margin: 8px 0 0; }
+.drift-box .remedy-line { margin-top: 6px; }
+.remedy-line { color: var(--as-text-muted); }
+.remedy-line code, .agent-remedy code { font-family: var(--as-font-mono); font-size: 11.5px; }
+.agent-cell { display: inline-flex; flex-direction: column; gap: 2px; }
+.agent-ver { display: inline-flex; align-items: center; gap: 8px; }
+.agent-remedy { white-space: normal; max-width: 19em; line-height: 1.35; }
+.agent-box {
+  border: 1px solid var(--as-border); border-radius: var(--as-radius); background: var(--as-surface);
+  padding: 6px 12px; margin-bottom: 14px; font-size: 12.5px; display: flex; flex-direction: column; gap: 6px;
+}
+.agent-box.refused { border-color: var(--as-fail); }
+.agent-box .cmd { margin: 0; }
+.agent-row, .agent-refusal { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.agent-k { color: var(--as-text-muted); }
+.agent-refusal { color: var(--as-text); }
+.agent-refusal > svg { color: var(--as-fail); }
+.drift-shape { display: inline-flex; flex: none; }
+.drift-shape.warn { color: var(--as-warn); }
+.drift-shape.fail { color: var(--as-fail); }
+.status-cell.refused { flex-direction: column; align-items: flex-start; gap: 3px; }
+.status-times { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+code .nobr { white-space: nowrap; }

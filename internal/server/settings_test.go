@@ -138,18 +138,20 @@ func TestJoinTokens(t *testing.T) {
 	if d := jt.ExpiresAt.Sub(e.now()); d < 59*time.Minute || d > 61*time.Minute {
 		t.Fatalf("default ttl: %v", d)
 	}
-	want := "curl -fsSL --noproxy '*' 'http://127.0.0.1:7878/install.sh' | AGENTSMITH_JOIN_TOKEN=" + jt.Token + " sh -s -- --join 'http://127.0.0.1:7878' --allow-http"
+	const fail = `;; *) echo 'agentsmith: install.sh was not served with HTTP 200' >&2; false;; esac`
+	want := `as_sh=$(curl -fsS --noproxy '*' -L --max-redirs 0 -w '%{http_code}' 'http://127.0.0.1:7878/install.sh') && case $as_sh in *200) printf '%s\n' "${as_sh%200}" | AGENTSMITH_JOIN_TOKEN=` + jt.Token + ` sh -s -- --join 'http://127.0.0.1:7878' --allow-http` + fail
 	if jt.Command != want {
 		t.Fatalf("command:\n%s\nwant\n%s", jt.Command, want)
 	}
-	// https: the bootstrap fetch refuses any non-https hop, redirects included.
+	// https: the bootstrap fetch refuses any other scheme and every redirect,
+	// and runs the script only after a final 200.
 	if got, want := joinCommand("https://ci.example.com", "asj_TESTTOKEN"),
-		"curl -fsSL --proto '=https' --proto-redir '=https' 'https://ci.example.com/install.sh' | AGENTSMITH_JOIN_TOKEN=asj_TESTTOKEN sh -s -- --join 'https://ci.example.com'"; got != want {
+		`as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' 'https://ci.example.com/install.sh') && case $as_sh in *200) printf '%s\n' "${as_sh%200}" | AGENTSMITH_JOIN_TOKEN=asj_TESTTOKEN sh -s -- --join 'https://ci.example.com'`+fail; got != want {
 		t.Fatalf("https command:\n%s\nwant\n%s", got, want)
 	}
 	// http (approved overlay): no proxy, quoted IPv6, --allow-http.
 	if got, want := joinCommand("http://[2001:db8::1]:7878", "asj_TESTTOKEN"),
-		"curl -fsSL --noproxy '*' 'http://[2001:db8::1]:7878/install.sh' | AGENTSMITH_JOIN_TOKEN=asj_TESTTOKEN sh -s -- --join 'http://[2001:db8::1]:7878' --allow-http"; got != want {
+		`as_sh=$(curl -fsS --noproxy '*' -L --max-redirs 0 -w '%{http_code}' 'http://[2001:db8::1]:7878/install.sh') && case $as_sh in *200) printf '%s\n' "${as_sh%200}" | AGENTSMITH_JOIN_TOKEN=asj_TESTTOKEN sh -s -- --join 'http://[2001:db8::1]:7878' --allow-http`+fail; got != want {
 		t.Fatalf("http command:\n%s\nwant\n%s", got, want)
 	}
 
@@ -235,7 +237,7 @@ func TestJoinTokensRefusedOverUnapprovedPlainHTTP(t *testing.T) {
 	}
 	e.srv.Cfg.PlainHTTPOK = true
 	jt := decode[api.JoinTokenResponse](t, e.mustStatus(http.StatusOK, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{}))
-	if !strings.HasSuffix(jt.Command, " --join 'http://build-1.example.com:7878' --allow-http") {
+	if !strings.Contains(jt.Command, " --join 'http://build-1.example.com:7878' --allow-http;; ") {
 		t.Fatalf("command: %s", jt.Command)
 	}
 	e.srv.Cfg.PlainHTTPOK = false

@@ -12,7 +12,9 @@ export class ApiError extends Error {
 
 const MOCK_KEY = 'agentsmith.mock';
 
-// ?mock=1 turns mock mode on, ?mock=empty / error / healthy pick a scenario,
+// ?mock=1 turns mock mode on, ?mock=empty / error / healthy pick a scenario
+// (toonew: the only agent needing action is above the server's protocol;
+// nocmd: the release is usable but the server built no upgrade command),
 // ?mock=0 turns it off. The choice persists for the tab.
 export function mockMode() {
   try {
@@ -20,7 +22,7 @@ export function mockMode() {
     if (q.has('mock')) {
       const v = q.get('mock');
       if (v === '0' || v === 'off') sessionStorage.removeItem(MOCK_KEY);
-      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy'].includes(v) ? v : '1');
+      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd'].includes(v) ? v : '1');
     }
     return sessionStorage.getItem(MOCK_KEY) || '';
   } catch {
@@ -102,6 +104,9 @@ export const api = {
   repos: window => call('GET', `/api/ui/repos${qs({ window })}`),
   benchmarks: (repo, workflow, window) => call('GET', `/api/ui/benchmarks${qs({ repo, workflow, window })}`),
   capacity: window => call('GET', `/api/ui/capacity${qs({ window })}`),
+  // What this server can hand to agents: version, dist, targets, upgrade
+  // command (SPEC.md §9.1).
+  release: () => call('GET', '/api/ui/release'),
   settings: () => call('GET', '/api/ui/settings'),
   saveSettings: s => call('PUT', '/api/ui/settings', s),
   // kind: 'poll' (the poller's read token) or 'provision' (optional, only

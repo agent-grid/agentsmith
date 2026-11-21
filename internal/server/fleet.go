@@ -29,6 +29,7 @@ type fleetState struct {
 
 func (s *Server) initFleet() error {
 	s.fleet = &fleetState{logins: newLoginLimiter()}
+	s.dist = newDistState()
 	// Runner-spec tokens from earlier versions may be multi-use and partly
 	// used, which uses_left cannot show: drop every one without the tag.
 	deleted, err := s.Store.DeleteRunnerJoinTokensNotIssuedUnder(context.Background(), runnerJoinPolicy)
@@ -42,11 +43,14 @@ func (s *Server) initFleet() error {
 
 	m.HandleFunc("GET /healthz", s.handleHealthz)
 	m.HandleFunc("GET /install.sh", s.handleInstallScript)
+	m.HandleFunc("GET /dl/manifest.json", s.handleManifest)
 	m.HandleFunc("GET /dl/{name}", s.handleDownload)
 	m.HandleFunc("/", s.handleUI) // embedded UI; JSON 404 for unknown /api/ paths
 
 	m.HandleFunc("POST /api/agent/v1/enroll", s.handleEnroll)
 	m.HandleFunc("POST /api/agent/v1/heartbeat", s.handleHeartbeat)
+	m.HandleFunc("GET /api/agent/v1/info", s.handleInfo)
+	m.HandleFunc("GET /api/agent/v1/credential", s.handleCredential)
 
 	m.HandleFunc("POST /api/ui/login", s.handleLogin)
 	m.HandleFunc("POST /api/ui/logout", s.requireSession(s.handleLogout))
@@ -60,11 +64,15 @@ func (s *Server) initFleet() error {
 	m.HandleFunc("PUT /api/ui/settings/github-token", s.requireSession(s.handleGitHubTokenPut))
 	m.HandleFunc("DELETE /api/ui/settings/github-token", s.requireSession(s.handleGitHubTokenDelete))
 	m.HandleFunc("POST /api/ui/join-tokens", s.requireSession(s.handleJoinTokenCreate))
+	m.HandleFunc("GET /api/ui/release", s.requireSession(s.handleRelease))
 	return nil
 }
 
 // startFleet runs the janitor once now and then hourly until ctx ends.
 func (s *Server) startFleet(ctx context.Context) {
+	if rows, err := s.Store.ListMachines(ctx); err == nil {
+		s.logOutOfWindow(rows)
+	}
 	s.goBackground(func() {
 		t := time.NewTicker(janitorEvery)
 		defer t.Stop()
@@ -173,8 +181,10 @@ func hourlySparks(samples []store.UtilSample, memTotal uint64) sparks {
 	return out
 }
 
+// online is the one rule for "current" (store.MachineRow.Current): a recent
+// accepted heartbeat and no refusal at or after it.
 func (s *Server) online(m store.MachineRow, now time.Time) bool {
-	return m.LastSeenAt != nil && now.Sub(*m.LastSeenAt) <= store.OnlineAfter
+	return m.Current(now)
 }
 
 // buildMachine assembles api.Machine from a row and its runner counts.
@@ -182,6 +192,7 @@ func (s *Server) buildMachine(ctx context.Context, m store.MachineRow, rc store.
 	out := api.Machine{
 		ID: m.ID, DisplayName: m.DisplayName, Host: m.Host, CreatedAt: m.CreatedAt,
 		LastSeenAt: m.LastSeenAt, Status: api.MachineOffline,
+		Agent: s.agentInfo(m),
 	}
 	on := s.online(m, now)
 	out.Runners.Total = rc.Total

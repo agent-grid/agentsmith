@@ -36,9 +36,22 @@ const T0 = Date.now();
 // ?mock=healthy: the same fleet with every machine and runner up and no
 // backlog. Read once, because the history is simulated at load.
 const HEALTHY = (() => { try { return sessionStorage.getItem('agentsmith.mock') === 'healthy'; } catch { return false; } })();
+// ?mock=toonew: the only agent that needs action is refused as too new, so
+// no upgrade command applies. ?mock=nocmd: dist current and installer ok,
+// but the server built no upgrade command (an unusable public_url).
+const SCENARIO = (() => { try { return sessionStorage.getItem('agentsmith.mock') || ''; } catch { return ''; } })();
 const HISTORY_DAYS = 10;
 const DATA_START = T0 - HISTORY_DAYS * DAY;
 const PUBLIC_URL = 'https://agentsmith.example.com';
+// This server's build and protocol window (SPEC.md §9.1).
+const SERVER_VERSION = 'v0.4.0';
+const PROTOCOL = 2, PROTOCOL_MIN = 1;
+// The bootstrap prefix the server's join and upgrade commands share: the
+// script is fetched from this origin only (no redirect) and runs only when
+// the fetch succeeded.
+const fetchScript = url => `as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' '${url}/install.sh') && case $as_sh in *200) printf '%s\\n' "\${as_sh%200}" |`;
+const fetchScriptEnd = `;; *) echo 'agentsmith: install.sh was not served with HTTP 200' >&2; false;; esac`;
+const UPGRADE_COMMAND = `${fetchScript(PUBLIC_URL)} sh -s -- --upgrade '${PUBLIC_URL}'${fetchScriptEnd}`;
 
 // ---------------------------------------------------------------------------
 // Fleet
@@ -46,22 +59,27 @@ const PUBLIC_URL = 'https://agentsmith.example.com';
 const MACHINES = [
   {
     id: 'm-7f3a1c20', display_name: 'mini-1', perf: 1.0, idle: 6, disk_total: 494 * GiB, disk_used: 211 * GiB,
-    host: { hostname: 'mini-1', os: 'darwin', arch: 'arm64', cpu_model: 'Apple M2 Pro', cores: 10, mem_total: 32 * GiB, kernel: 'Darwin 24.6.0', uptime_s: 0, agent_version: '0.1.0' },
+    host: { hostname: 'mini-1', os: 'darwin', arch: 'arm64', cpu_model: 'Apple M2 Pro', cores: 10, mem_total: 32 * GiB, kernel: 'Darwin 24.6.0', uptime_s: 0, agent_version: 'v0.4.0' },
+    agent: { protocol_version: 2 },
     offlineSince: null,
   },
   {
     id: 'm-2b9e4d71', display_name: 'mini-2', perf: 1.22, idle: 5, discoveryFailed: true, disk_total: 228 * GiB, disk_used: 149 * GiB,
-    host: { hostname: 'mini-2', os: 'darwin', arch: 'arm64', cpu_model: 'Apple M2', cores: 8, mem_total: 16 * GiB, kernel: 'Darwin 24.6.0', uptime_s: 0, agent_version: '0.1.0' },
+    host: { hostname: 'mini-2', os: 'darwin', arch: 'arm64', cpu_model: 'Apple M2', cores: 8, mem_total: 16 * GiB, kernel: 'Darwin 24.6.0', uptime_s: 0, agent_version: 'v0.3.2' },
+    agent: { protocol_version: 1 }, // legacy: behind this server, still accepted
     offlineSince: null,
   },
   {
     id: 'm-c41d8e09', display_name: 'box-1', perf: 0.92, idle: 3, disk_total: 160 * GiB, disk_used: 71 * GiB,
-    host: { hostname: 'box-1', os: 'linux', arch: 'amd64', cpu_model: 'AMD EPYC 7B13', cores: 8, mem_total: 16 * GiB, kernel: '6.8.0-49-generic', uptime_s: 0, agent_version: '0.1.0' },
+    host: { hostname: 'box-1', os: 'linux', arch: 'amd64', cpu_model: 'AMD EPYC 7B13', cores: 8, mem_total: 16 * GiB, kernel: '6.8.0-49-generic', uptime_s: 0, agent_version: '9f3c2ab' },
+    agent: { protocol_version: 2 }, // a self-built binary: cannot be ordered
     offlineSince: null,
   },
   {
     id: 'm-5e0f6a3b', display_name: 'box-2', perf: 1.38, idle: 4, disk_total: 80 * GiB, disk_used: 66 * GiB,
-    host: { hostname: 'box-2', os: 'linux', arch: 'amd64', cpu_model: 'Intel Xeon E-2276G', cores: 4, mem_total: 8 * GiB, kernel: '6.1.0-26-amd64', uptime_s: 0, agent_version: '0.1.0' },
+    host: { hostname: 'box-2', os: 'linux', arch: 'amd64', cpu_model: 'Intel Xeon E-2276G', cores: 4, mem_total: 8 * GiB, kernel: '6.1.0-26-amd64', uptime_s: 0, agent_version: 'v0.5.0' },
+    // Ahead of this server and above its protocol: refused since it went dark.
+    agent: { protocol_version: 3, rejected: 'agent_too_new' },
     offlineSince: HEALTHY ? null : T0 - 3 * HOUR - 17 * MIN,
   },
 ].map((m, i) => ({ ...m, created_at: DATA_START - (2 + i) * HOUR, revoked: false }));
@@ -483,7 +501,7 @@ function utilFrom(series, machines) {
 // Endpoints
 
 function me() {
-  return { authenticated: true, version: '0.1.0-mock', public_url: PUBLIC_URL };
+  return { authenticated: true, version: SERVER_VERSION, public_url: PUBLIC_URL };
 }
 
 function githubStatus(mode, now) {
@@ -563,6 +581,7 @@ function overview(q, mode) {
     recent,
     timeseries: series.map(p => ({ t: iso(p.bt), jobs_started: p.started, busy_runners: Math.round(p.busy * 100) / 100, online_runners: round1(p.online), cpu_pct: p.cpu })),
     github: githubStatus(mode, now),
+    agents: agentCounts(machines, now),
   };
 }
 
@@ -616,7 +635,7 @@ function machineView(data, m, now) {
   return {
     id: m.id,
     display_name: m.display_name,
-    host: { ...m.host, uptime_s: Math.round((lastSeen - m.created_at) / S) + 86400 * 3 },
+    host: { ...m.host, agent_version: agentView(m, now).version, uptime_s: Math.round((lastSeen - m.created_at) / S) + 86400 * 3 },
     status: machineStatus(data, m, now),
     created_at: iso(m.created_at),
     last_seen_at: iso(lastSeen),
@@ -636,10 +655,57 @@ function machineView(data, m, now) {
     },
     runners: counts,
     utilization_pct: onSum ? round1((busySum / onSum) * 100) : null,
+    agent: agentView(m, now),
     spark_t: sparkT,
     cpu_spark: spark,
     mem_spark: memSpark,
     disk_spark: diskSpark,
+  };
+}
+
+// internal/version.Compare, for the mock's strings.
+function drift(agent, server) {
+  const re = /^v?(\d+)\.(\d+)\.(\d+)(?:-(\d+)-g[0-9a-f]+)?(-dirty)?$/;
+  const a = re.exec(agent || ''), b = re.exec(server || '');
+  if (!a || !b) return 'unknown';
+  if (agent === server) return 'current';
+  for (let i = 1; i <= 4; i++) {
+    const x = +(a[i] || 0), y = +(b[i] || 0);
+    if (x !== y) return x < y ? 'behind' : 'ahead';
+  }
+  return 'different';
+}
+
+// Machine.agent. ?mock=healthy: every agent on this server's build.
+function agentView(m, now) {
+  if (HEALTHY) return { version: SERVER_VERSION, protocol_version: PROTOCOL, drift: 'current' };
+  // toonew: every agent but the refused one is on this server's build.
+  const version = SCENARIO === 'toonew' && !m.agent.rejected ? SERVER_VERSION : m.host.agent_version;
+  const out = { version, protocol_version: m.agent.protocol_version, drift: drift(version, SERVER_VERSION) };
+  if (m.agent.rejected && m.offlineSince && now >= m.offlineSince) {
+    // A refused agent backs off to one heartbeat every 5 minutes.
+    out.rejected = { reason: m.agent.rejected, since: iso(m.offlineSince), last_at: iso(Math.floor(now / (5 * MIN)) * 5 * MIN - 40 * S) };
+  }
+  return out;
+}
+
+function agentCounts(machines, now) {
+  const c = { behind: 0, ahead: 0, rejected: 0 };
+  for (const m of machines) {
+    const a = agentView(m, now);
+    if (a.drift === 'behind') c.behind++;
+    if (a.drift === 'ahead') c.ahead++;
+    if (a.rejected) c.rejected++;
+  }
+  return c;
+}
+
+function release() {
+  return {
+    version: SERVER_VERSION, protocol_version: PROTOCOL, protocol_min: PROTOCOL_MIN,
+    dist: 'current', installer: 'ok',
+    targets: ['darwin/amd64', 'darwin/arm64', 'linux/amd64', 'linux/arm64'],
+    upgrade_command: SCENARIO === 'nocmd' ? '' : UPGRADE_COMMAND,
   };
 }
 
@@ -1106,7 +1172,7 @@ function joinToken(body) {
   return {
     token,
     expires_at: iso(Date.now() + ttl * MIN),
-    command: `curl -fsSL ${PUBLIC_URL}/install.sh | AGENTSMITH_JOIN_TOKEN=${token} sh -s -- --join ${PUBLIC_URL}`,
+    command: `${fetchScript(PUBLIC_URL)} AGENTSMITH_JOIN_TOKEN=${token} sh -s -- --join '${PUBLIC_URL}'${fetchScriptEnd}`,
   };
 }
 
@@ -1151,6 +1217,7 @@ export async function handle(method, path, body, mode) {
   if (route === 'GET /api/ui/benchmarks') return benchmarks(q, mode);
   if (route === 'GET /api/ui/capacity') return capacity(q, mode);
   if (route === 'GET /api/ui/settings') return getSettings();
+  if (route === 'GET /api/ui/release') return release();
   if (route === 'PUT /api/ui/settings') return putSettings(body);
   if (p === '/api/ui/settings/github-token' && (method === 'PUT' || method === 'DELETE')) {
     const kind = q.get('kind') || (body && body.kind) || 'poll';

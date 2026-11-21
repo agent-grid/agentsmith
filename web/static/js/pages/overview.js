@@ -66,6 +66,9 @@ function attentionItems(d, machines, details, ls) {
   const items = [];
   for (const m of machines || []) {
     if (m.status !== 'offline') continue;
+    // A refused machine is offline by the one "current" rule; the agent
+    // line below counts it, so it is not listed twice.
+    if (m.agent && m.agent.rejected) continue;
     items.push({
       key: `machine:${m.id}`,
       kind: 'offline', what: [osIcon(m.host && m.host.os), h('strong', null, m.display_name), ' offline'],
@@ -95,6 +98,18 @@ function attentionItems(d, machines, details, ls) {
         items.push({ key: `runner:${md.id}:${r.root_hash}`, kind: 'offline', what: [name, ' not listening', ...on], action: viewMachine(md.id) });
       }
     }
+  }
+  // One line for agent versions: behind this server, or refused.
+  const ag = d.agents || {};
+  if (ag.behind || ag.rejected) {
+    const parts = [];
+    if (ag.behind) parts.push(`${ag.behind} agent${ag.behind > 1 ? 's' : ''} behind server`);
+    if (ag.rejected) parts.push(`${ag.rejected} upgrade required`);
+    items.push({
+      key: 'agent-drift',
+      kind: ag.rejected ? 'fail' : 'warn', what: parts.join(' · '),
+      action: { label: 'View machines', href: '#/machines', small: true },
+    });
   }
   if (ls.waiting.length && ls.oldest > WAIT_ALERT_S) {
     items.push({

@@ -51,6 +51,7 @@ type Server struct {
 	mux *http.ServeMux
 
 	fleet *fleetState // owned by the fleet half (fleet.go)
+	dist  *distState  // what /dl offers (dist.go)
 	jobs  *jobsState  // owned by the jobs half (jobs.go)
 	gh    *ghState    // Connect GitHub (github_*.go)
 

@@ -121,6 +121,12 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out := api.Overview{Window: window, Machines: machines, Runners: runners, GitHub: status, Recent: jobItems(recent), Running: jobItems(running)}
+	machineRows, err := s.Store.ListMachines(ctx)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	out.Agents = s.agentCounts(machineRows)
 	weights := analytics.Weights(samples)
 	totals := analytics.Totals(weights)
 	totals.Machines = machinesSeen

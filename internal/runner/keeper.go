@@ -21,6 +21,11 @@ type Keeper struct {
 	start func(string) error
 	list  func(context.Context) ([]Process, error)
 	alive func(context.Context, string) (bool, error)
+	// wrappers finds a wrapper for the root by its command line, for one
+	// whose pid record was never published (an agent stopped between
+	// starting it and writing agentsmith.pid). Recognised only; never
+	// signalled.
+	wrappers func(context.Context, string) (bool, error)
 	// euid and trust are seams for the ownership rules (SPEC §4).
 	euid       func() int
 	trust      func(string) error
@@ -37,9 +42,10 @@ type restartHistory struct {
 func NewKeeper() *Keeper {
 	return &Keeper{
 		now: time.Now, start: startRunner, list: ListProcesses, alive: wrapperAlive,
-		euid:    os.Geteuid,
-		trust:   func(path string) error { return config.SystemTrust().CheckPath(path) },
-		history: make(map[string]restartHistory),
+		wrappers: wrapperInProcessList,
+		euid:     os.Geteuid,
+		trust:    func(path string) error { return config.SystemTrust().CheckPath(path) },
+		history:  make(map[string]restartHistory),
 	}
 }
 
@@ -124,6 +130,15 @@ func (k *Keeper) keepRunning(ctx context.Context, home string, r *Local, now tim
 	}) {
 		return
 	}
+	// A wrapper with no pid record: the previous agent was stopped (a forced
+	// stop, a crash) after it started the wrapper and before it published the
+	// record. Starting another would run two listeners for one runner.
+	if running, err := k.wrappers(ctx, r.Root); err != nil || running {
+		if err != nil {
+			log.Printf("could not check for an unrecorded wrapper of managed runner %s", r.RootHash)
+		}
+		return
+	}
 
 	history := k.history[r.Root]
 	for len(history.at) > 0 && now.Sub(history.at[0]) >= time.Hour {
@@ -183,7 +198,36 @@ func startRunner(root string) error {
 	defer func() {
 		go func() { _ = cmd.Wait() }()
 	}()
+	// From here the record is published whatever happens to the agent's
+	// context: startRunner takes none, and a SIGTERM only ends the loop
+	// between ticks. Only a forced stop can land in this gap; the next keeper
+	// then finds the wrapper by its command line (wrapperInProcessList).
+	if publishHook != nil {
+		if err := publishHook(cmd); err != nil {
+			return err
+		}
+	}
 	return saveWrapperPID(cmd, record, filepath.Join(root, pidFile))
+}
+
+// publishHook runs between starting a wrapper and publishing its pid record.
+// Tests use it to stop there; it is nil otherwise.
+var publishHook func(*exec.Cmd) error
+
+// wrapperInProcessList reports whether ps shows a process whose command is
+// root's run.sh or run-helper.sh (isWrapperCommand), whether or not its pid was
+// recorded.
+func wrapperInProcessList(ctx context.Context, root string) (bool, error) {
+	out, err := exec.CommandContext(ctx, "ps", "-A", "-ww", "-o", "args=").Output()
+	if err != nil {
+		return false, err
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if isWrapperCommand(root, strings.TrimSpace(line)) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func saveWrapperPID(cmd *exec.Cmd, record *os.File, path string) (err error) {

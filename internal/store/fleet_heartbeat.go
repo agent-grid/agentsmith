@@ -39,13 +39,14 @@ func (s *Store) ApplyHeartbeat(ctx context.Context, machineID string, now time.T
 	// Liveness and host facts come from the newest receipt: a heartbeat that
 	// commits after a later one never moves last_seen_at backwards.
 	h := hb.Host
+	protocol := max(hb.ProtocolVersion, 1)
 	res, err := tx.ExecContext(ctx,
 		`UPDATE machines SET hostname = ?, os = ?, arch = ?, cpu_model = ?, cores = ?, mem_total = ?, kernel = ?,
-		        uptime_s = ?, agent_version = ?, last_seen_at = ?
+		        uptime_s = ?, agent_version = ?, last_seen_at = ?, protocol_version = ?
 		 WHERE id = ? AND revoked_at IS NULL AND token_hash IS NOT NULL
 		   AND (last_seen_at IS NULL OR last_seen_at <= ?)`,
 		h.Hostname, h.OS, h.Arch, h.CPUModel, h.Cores, clampU64(h.MemTotal), h.Kernel,
-		clampU64(h.UptimeS), h.AgentVersion, Unix(now), machineID, Unix(now))
+		clampU64(h.UptimeS), h.AgentVersion, Unix(now), protocol, machineID, Unix(now))
 	if err := oneRow(res, err); errors.Is(err, ErrNotFound) {
 		var live int
 		if err := tx.QueryRowContext(ctx,
@@ -56,6 +57,13 @@ func (s *Store) ApplyHeartbeat(ctx context.Context, machineID string, now time.T
 			return out, ErrNotFound
 		}
 	} else if err != nil {
+		return out, err
+	}
+	// An accepted heartbeat clears a refusal only when it was received later
+	// than the last refusal; in the same second the refusal wins.
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE machines SET rejected_reason = '', rejected_since = NULL, rejected_last_at = NULL
+		 WHERE id = ? AND rejected_last_at IS NOT NULL AND rejected_last_at < ?`, machineID, Unix(now)); err != nil {
 		return out, err
 	}
 
@@ -173,4 +181,46 @@ func nullInt(p *int) any {
 		return nil
 	}
 	return *p
+}
+
+// Refusal is one heartbeat the server refused with 426 (SPEC.md §9.1).
+type Refusal struct {
+	ProtocolVersion int     // as sent; 1 for a missing or zero value
+	AgentVersion    *string // host.agent_version when it was a readable string; nil leaves the stored one
+	Reason          string  // api.ReasonAgentTooOld | api.ReasonAgentTooNew
+}
+
+// RecordRefusal stores a refused heartbeat for a live machine, in one
+// transaction: only the protocol, the agent version when readable, the
+// reason and both times. Samples, the runner snapshot, other host facts and
+// last_seen_at are untouched. It is recorded only when its receipt time is
+// not earlier than the last accepted heartbeat. It returns ErrNotFound when
+// the machine is revoked or gone.
+func (s *Store) RecordRefusal(ctx context.Context, machineID string, now time.Time, r Refusal) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var live int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM machines WHERE id = ? AND revoked_at IS NULL AND token_hash IS NOT NULL`, machineID).Scan(&live); err != nil {
+		return err
+	}
+	if live == 0 {
+		return ErrNotFound
+	}
+	var version any
+	if r.AgentVersion != nil {
+		version = *r.AgentVersion
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE machines SET protocol_version = ?, agent_version = COALESCE(?, agent_version),
+		        rejected_since = CASE WHEN rejected_reason = ? AND rejected_since IS NOT NULL THEN rejected_since ELSE ? END,
+		        rejected_reason = ?, rejected_last_at = ?
+		 WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at <= ?)`,
+		max(r.ProtocolVersion, 1), version, r.Reason, Unix(now), r.Reason, Unix(now), machineID, Unix(now)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
