@@ -121,6 +121,7 @@ The dashboard is for a private network (Tailscale, WireGuard or a trusted LAN). 
 - **Enrollment.** Join token: `asj_` + 32 random bytes (base32), stored as SHA-256 with expiry (default 1 h) and uses (default 1). Enroll is one transaction: check expiry and uses, decrement, create machine and credential. The agent credential is `asa_` + 32 random bytes, stored as SHA-256 server-side and in `agent.json` (`0600`) on the machine. The token is read from `AGENTSMITH_JOIN_TOKEN` or stdin (`-`); passing it as an argument works but is discouraged. The pasted one-line command puts a single-use, one-hour token in shell history; the installer also accepts no token and then prompts for it on the terminal without echo. Responses that carry tokens set `Cache-Control: no-store`. A join token with a runner spec is single-use and lasts at most 1 hour: creating one with other uses or TTL is refused with 400, and enroll refuses a stored one that exceeds those limits with 403.
 - **Agent credential = heartbeat only.** It authenticates heartbeats for its own machine (the machine id comes from the credential, never from the body). It cannot read dashboard data and cannot mint GitHub tokens. Revoking a machine in the UI deletes the credential; the agent then gets 401 and stops sending.
 - **Runner provisioning.** A registration token is minted only (a) at enroll time, when the admin created the join token with a runner spec, for exactly that repo, and (b) by the operator on their own (`--token -`). The repo must be on the watch list. The token is handed to `config.sh` through the environment and is never logged, stored or shown.
+- **What a heartbeat response may carry (§9.1, not built).** The drain instruction (§3.4 of #78), which is the only instruction a server gives an agent, plus the informational `server` object: the server's version and protocol window. `server` is never an instruction, and nothing in any reply makes an agent download, replace or run anything. The agent credential also gains one read-only call, `GET /api/agent/v1/credential`, which checks only itself and writes nothing.
 - **GitHub token.** Lives only in the server's SQLite `secrets` table (`0600` file in a `0700` dir). No API returns it; Settings shows only "configured". A fine-grained PAT has one repository selection and one permission set, so least privilege needs two tokens: the poll token (`Actions: read` on the watched repos, plus `Administration: read` if you want runner labels) and an optional provision token (`Administration: write` on only the repos where the server may register runners). Registration tokens are minted with the provision token, falling back to the poll token.
 - **Connect GitHub (device flow).** See §4.1. The app connection is read-only; the provision PAT stays the only way to register runners, and the pasted poll PAT stays as a fallback.
 - **Process isolation.** Run the server under an OS account that no CI job runs as; otherwise a job can read the database. The agent and its managed runners share an account, so treat them as one trust domain: a job there can read and rewrite `agent.json`, replace runner files and interfere with sibling runners on that account. What it gains from Agent Smith is bounded to forged heartbeats for that one machine. Keep that account without sudo, and keep the server's credentials, binary and service files unwritable by any account that runs jobs.
@@ -286,7 +287,7 @@ Every `/api/ui/github/` call needs a session (401) and, for writes, the browser-
 - Agent API: `protocol_version` in `EnrollRequest` and `Heartbeat`, `server` (`ServerInfo`) in both responses, the 426 `upgrade_required` reply (`UpgradeRequired`), and `GET /api/agent/v1/credential` → `CredentialCheck`, a read-only check of the agent credential.
 - UI API: `Machine.agent`, `Overview.agents` and `GET /api/ui/release` → `Release`.
 - Unauthenticated: `GET /api/agent/v1/info` → `ServerInfo`, and `GET /dl/manifest.json`.
-- When built, §4 "Agent credential = heartbeat only" gains that one read-only check, and README "Known limits" gains the upgrade trust note.
+- §4 "What a heartbeat response may carry" states the two security facts: `server` is information only, and the credential gains that one read-only check. When built, README "Known limits" gains the upgrade trust note.
 
 ## 6. Metric definitions
 
@@ -376,7 +377,7 @@ Kept apart from the drain fields of #78: the two sets share no key and neither r
 
 - **Request:** `Heartbeat` and `EnrollRequest` gain a top-level integer `protocol_version`.
 - **Response:** `HeartbeatResponse` and `EnrollResponse` gain `server`, a `ServerInfo`: `version` (the server's build version), `protocol_version` (S) and `protocol_min` (S − 1).
-- **`server` is information, never an instruction.** The agent logs it and shows it in `agentsmith status`. Nothing in any server reply makes an agent download, replace or run anything. With #78, a heartbeat reply holds the time, `server` (information, optional) and `drain` (the one instruction, optional; §3.4 of that design):
+- **`server` is information, never an instruction.** The agent logs it and shows it in `agentsmith status`. Nothing in any server reply makes an agent download, replace or run anything. A heartbeat response may carry the drain instruction (#78, §3.4 of that design) plus the informational `server` object, besides the time; both are optional:
   ```json
   { "server_time": "2026-11-21T12:00:00Z",
     "server": { "version": "v0.4.0", "protocol_version": 2, "protocol_min": 1 },
@@ -441,8 +442,7 @@ Kept apart from the drain fields of #78: the two sets share no key and neither r
 
 **Storage.** One append-only migration adds `protocol_version`, `rejected_reason`, `rejected_since` and `rejected_last_at` to `machines`. Existing rows read as protocol 1 with no refusal; identities, runner rows and history are untouched.
 
-- **Numbering with #78.** `migrations` is indexed by position, and the store refuses a database newer than the binary. Each feature appends exactly one migration. The one merged first is v2; the other is rebased to v3 before it merges. Two different v2s never ship.
-- The schema is frozen, so both need the lead's go-ahead.
+- **Numbering, shared with #78 (PR #101):** each design adds exactly one migration on top of v1, and neither touches the other's columns. #77 takes v2 and drain takes v3. A number is a place in the list, so if the builds land the other way round, the second one renumbers before it merges. A database that ran an unmerged build is not reused; canary runs use a throwaway data directory.
 
 **Agent state file.** `<home>/agent.state` (JSON, `0600`, written by temp file and rename): pid, build version, protocol, start time, and the server state (`ok`, `unreachable`, `upgrade_required` with its reason and the server version, `revoked`) with the time it began. Written at start, before the first heartbeat, and on each change of server state. `agentsmith status` prints it. It shows that the agent loop started; it is never the source of a version for a decision.
 
@@ -660,7 +660,7 @@ On a machine that runs both the dashboard and an agent from one binary, step 3 a
   - It stops a rolled-back or mislabelled server from quietly moving the fleet back to an older build.
   - The manifest's version must be what the staged binary itself reports, and the installed version is read from the installed binary, never from `agent.state`, which the CI account could forge to make an older build look like an upgrade.
   - It is not a defence against whoever controls the server or the channel: they can serve any binary under any version. Signed releases would authenticate the release; stopping a replay of an older signed release also needs this local comparison.
-- **Signed releases are deferred, with two conditions.** They must ship before any automatic or dashboard-triggered upgrade exists. And the names they need are reserved now (`checksums.txt.sig`, the manifest's `signature`).
+- **Signed releases are not part of this design, with three fixed points.** They ship with the first public release. They must ship before any automatic or dashboard-triggered upgrade exists. And the names they need are reserved now (`checksums.txt.sig`, the manifest's `signature`).
 - **Root.**
   - Root replaces only a root-owned regular file, in a directory whose every ancestor is root-owned and closed to group and others, through one directory handle. `--rollback` checks `agentsmith.prev` the same way.
   - Root executes only the installed root-owned binary, or the installer's protected copy after hashing it. A staged file is run only after its checksum passed, and then as the service account.
@@ -748,17 +748,21 @@ On a machine that runs both the dashboard and an agent from one binary, step 3 a
   - `--rollback` and a failed upgrade on a draining machine start no runner.
   - A machine that is draining and refused is counted once.
 
-#### Open questions for the owner
+#### Decided by default (revisitable before release)
 
-1. **One read-only call for the agent credential.** `join` needs to know whether a credential is still live without changing fleet state, and a heartbeat cannot do that. The design adds `GET /api/agent/v1/credential`, the first thing the credential can do besides a heartbeat (§4 says heartbeat only). *Recommended:* add it. *Otherwise:* no network check; `join` keeps the local identity, and a revoked machine needs `--re-enroll`.
-2. **Migration numbers with #78.** *Recommended:* one appended migration per feature, v2 for whichever merges first, v3 for the other after a rebase. Needs the lead's go-ahead, since the schema is frozen.
-3. **A failed upgrade on a draining machine.** *Recommended:* do not restore automatically; leave the agent down and the runners stopped (exit 4). *Otherwise:* restore, and accept that a binary that predates drain puts the machine back in service. Needs agreement with #78.
-4. **When signed releases ship.** They are deferred, reserved for, and required before any automatic upgrade. *Recommended:* with the first public release.
+The owner's coordinator took each recommended default. Any of them can still change before release; the last column says what moves if one does.
+
+| Decision | Default | If the owner overrides it |
+|---|---|---|
+| A read-only check of the agent credential | Add `GET /api/agent/v1/credential`. It writes nothing and returns only the credential's own machine id. | Drop the call. `join --check` then has no network step: `enrolled`, `revoked` and `unverified` become one "identity kept" result, and a revoked machine needs `--re-enroll`. §4 stays heartbeat only. |
+| Migration numbers | One appended migration per feature: #77 takes v2 and drain (#78) takes v3. | If the builds land the other way round, the second one renumbers before it merges. Nothing else changes. |
+| A failed upgrade on a draining machine | No automatic restore of the old binary. The agent stays down or runs the new build, no runner starts, exit 4. | Restore as on any other machine. A binary that predates drain then puts the machine back in service, so "drained" no longer holds across a failed upgrade. |
+| Signed releases | They ship with the first public release, and are required before any automatic or dashboard-triggered upgrade. The names are reserved now. | If signing ships later, operator-started upgrades work unchanged and keep resting on the channel; automatic upgrades stay unbuilt until it does. |
 
 #### Not in this design
 
 - **Automatic or dashboard-triggered upgrades.** They would let the server run code on agents, which nothing can do today. Signed releases come first.
-- **Signed releases** (a project key in the binary, a signature over `checksums.txt` that holds the version). They cover release builds, not a self-built `dist/`.
+- **Signed releases** (a project key in the binary, a signature over `checksums.txt` that holds the version). They cover release builds, not a self-built `dist/`. Due with the first public release.
 - **Pinning the server URL for root.** If it is ever pinned, the value must come from an operator flag at `service install`, never from `agent.json`.
 - **A server upgrade command.**
 - **Pre-release ordering.**
