@@ -59,9 +59,9 @@ flowchart LR
   J3 -. "waits in the queue" .-> R3
 ```
 
-- Default labels, added by GitHub: `self-hosted`, the OS (`linux`, `macOS`, `windows`) and the architecture (`x64`, `ARM64`).
+- Default labels, added by GitHub: `self-hosted`, the OS (`linux`, `macOS`, `windows`) and the architecture (`x64`, `ARM`, `ARM64`).
 - Custom labels are yours: `--labels my-fleet,big-ram`.
-- With **no default labels**, a runner only gets jobs that name one of its custom labels. That is the safe way to try a new machine.
+- With **no default labels**, a runner has only your labels, so it gets a job only when every label in the job's `runs-on` is one of them: `runs-on: [my-fleet]` matches, `[self-hosted, my-fleet]` does not. That is the safe way to try a new machine.
 - A job whose labels match no online runner waits in the queue (for up to 24 hours), then fails.
 
 ## 3. Repo runners and org runners
@@ -217,27 +217,29 @@ flowchart LR
 
 ## 8. Security basics
 
-A self-hosted runner runs whatever a workflow says, as the runner's OS user. Anyone who can change a workflow in the repo can run code on your machine.
+A self-hosted runner runs whatever a workflow says, as the runner's OS user. Anyone who can change a workflow in the repo, or the code it runs, can run code on your machine.
 
 ```mermaid
 flowchart TB
-  Q1{"Is the repo public?"}
-  Q1 -- no --> Q3
-  Q1 -- yes --> Q2{"Can workflows run<br/>for fork pull requests?"}
-  Q2 -- yes --> NO["Do not attach a self-hosted runner.<br/>Use GitHub-hosted runners."]
-  Q2 -- no --> Q3{"Do the repos sharing this machine<br/>trust each other?"}
+  Q1{"Is the repo private<br/>or internal?"}
+  Q1 -- "no, public" --> NO["Do not attach a self-hosted runner.<br/>Use GitHub-hosted runners."]
+  Q1 -- yes --> Q2{"Do you trust everyone who can push,<br/>edit workflows, or open fork PRs<br/>that run workflows?"}
+  Q2 -- no --> NO
+  Q2 -- yes --> Q3{"Do the repos sharing this machine<br/>trust each other?"}
   Q3 -- no --> SPLIT["One OS account per repo or trust level,<br/>or separate machines"]
-  Q3 -- yes --> Q4{"Does the dashboard use plain HTTP?"}
-  SPLIT --> Q4
+  Q3 -- yes --> ACC["A dedicated runner account:<br/>no sudo, no GitHub login, no keys"]
+  SPLIT --> ACC
+  ACC --> Q4{"Does the dashboard use plain HTTP?"}
   Q4 -- yes --> NET["Only over an encrypted overlay<br/>(Tailscale, WireGuard)"]
   Q4 -- "no, HTTPS" --> OK["Go ahead"]
   NET --> OK
 ```
 
-1. **Never attach runners to public repos that run workflows from fork pull requests.** A stranger's pull request would run on your machine.
-2. **One OS account per repo or trust level.** Runners in one account can read and rewrite each other's files and secrets. Keep that account without sudo.
-3. **Plain HTTP only over an encrypted overlay.** Agent Smith's dashboard and installer may use `http://` only on Tailscale, WireGuard or similar; otherwise use HTTPS.
-4. **Keep the dashboard under its own account,** one that no CI job runs as.
+1. **Private repos only.** A public repo cannot switch off workflows for fork pull requests; approval only adds a click before a stranger's code runs on your machine. GitHub recommends self-hosted runners only for private repos.
+2. **Trust every workflow author and the code they run.** That includes code a workflow checks out from a fork. In a private repo, leave "Run workflows from fork pull requests" off unless everyone with read access is trusted.
+3. **One dedicated OS account per repo or trust level.** Runners in one account can read and rewrite each other's files. Give that account no sudo, no `gh` or PAT login, no SSH keys and no other credentials: every job can read them. Do admin work (registration tokens, `gh`) from a different account or machine.
+4. **Plain HTTP only over an encrypted overlay.** Agent Smith's dashboard and installer may use `http://` only on Tailscale, WireGuard or similar; otherwise use HTTPS.
+5. **Keep the dashboard under its own account,** one that no CI job runs as.
 
 More detail: [Securing runners (coming in #82)](https://github.com/agent-grid/agentsmith/issues/82), the [README security model](../README.md#security-model), and the [security picture in How it works](how-it-works.md#5-security-model-in-one-picture).
 

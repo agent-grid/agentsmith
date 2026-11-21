@@ -14,12 +14,13 @@
 
 ## For AI agents
 
-Give your coding agent a shell on the CI machine and paste this, with your dashboard's URL:
+Give your coding agent a shell on the CI machine (an admin account, not the account that will run jobs) and paste this, with your dashboard's URL:
 
 ```text
 Install Agent Smith on this machine and add it to my fleet at <dashboard-url>.
 Follow https://github.com/agent-grid/agentsmith/blob/main/docs/agents.md step by step.
-I will put the join token in ~/.agentsmith-join-token; read it from that file and never put it on a command line.
+Put the runners in a dedicated OS account with no sudo and no GitHub login; only private repos.
+Ask me for the repo, the runner label and the join token file; never put a token on a command line.
 ```
 
 The [agent runbook](docs/agents.md) covers install, join, adding a runner, proving a job runs and switching `runs-on`. The same steps come as a skill in [`skills/agentsmith-setup`](skills/agentsmith-setup/SKILL.md), and [`llms.txt`](llms.txt) indexes the docs. New to self-hosted runners? Start with [Self-hosted runners in 5 minutes](docs/self-hosted-runners-in-5-minutes.md).

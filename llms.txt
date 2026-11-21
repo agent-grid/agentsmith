@@ -2,7 +2,7 @@
 
 > Agent Smith runs GitHub Actions on your own hardware. One open-source Go binary, `agentsmith`, supervises GitHub Actions self-hosted runners on macOS and Linux machines (`agentsmith agent`) and hosts a fleet dashboard on one of them (`agentsmith server`) showing machines, runners, jobs, utilization, queue time, benchmarks and capacity.
 
-GitHub's own runner executes the jobs; Agent Smith installs and keeps managed runners alive, observes runners it did not create without touching them, and reports to a dashboard meant for a private network (Tailscale, WireGuard or a trusted LAN with TLS). Secrets go on stdin or in a file, never as command-line arguments. Never attach self-hosted runners to public repositories that run workflows from fork pull requests.
+GitHub's own runner executes the jobs; Agent Smith installs and keeps managed runners alive, observes runners it did not create without touching them, and reports to a dashboard meant for a private network (Tailscale, WireGuard or a trusted LAN with TLS). Secrets go on stdin or in a file, never as command-line arguments. Attach self-hosted runners only to private repositories whose workflow authors and code you trust, in a dedicated OS account per repo or trust level with no sudo and no GitHub login.
 
 To add a machine to a fleet, follow docs/agents.md.
 

@@ -1,194 +1,343 @@
-# Agent runbook: add this machine to an Agent Smith fleet
+# Agent runbook: add a machine to an Agent Smith fleet
 
-This runbook is for an AI agent (or a person) with a shell on a CI machine. Follow it top to bottom: install `agentsmith`, join the fleet, add a runner for one repository, prove a job runs on it, then switch a workflow over.
+This runbook is for an AI agent (or a person) adding a CI machine to an Agent Smith fleet. The steps run in order: check the repo, set up a runner account, install `agentsmith`, join the fleet, add a runner, prove that a job runs on it, then switch a workflow over.
 
 - The same steps as a skill: [`skills/agentsmith-setup/SKILL.md`](../skills/agentsmith-setup/SKILL.md).
 - New to self-hosted runners? Read [Self-hosted runners in 5 minutes](self-hosted-runners-in-5-minutes.md) first.
 - How the pieces fit: [How Agent Smith works](how-it-works.md).
 
-Flags marked **(needs #97)** (`--json`, `--token-file`, `--password-stdin`, `--password-file`, `install.sh --non-interactive --join-token-file`, `agentsmith doctor`, exit codes 3–6) come from [#97](https://github.com/agent-grid/agentsmith/pull/97), which is still open. If `agentsmith <command> -h` or a usage error shows a flag does not exist yet, use the fallback given next to it. With #97, every command in this runbook runs without prompts or a terminal.
+**Versions.** Unmarked commands work with the current release. Items marked **(needs #97)** come from [#97](https://github.com/agent-grid/agentsmith/pull/97), which is still open: `--json`, `--token-file`, `--password-stdin`, `--password-file`, `install.sh --non-interactive --join-token-file`, `agentsmith doctor` and exit codes 3–6. The dashboard serves both the installer and the binary from its `dist/` directory, so the #97 installer flags need a dashboard that serves #97's files. If a flag is rejected with a usage error, use the fallback given next to it.
+
+**Fresh shells.** Each code block sets every variable it uses, so it runs in a new shell. Replace the placeholder values (`dashboard.example.com`, `acme/web`, `as-build-1`, `ci-web`, `build-1`) with the real ones in every block.
+
+## Two places, two trust levels
+
+A self-hosted runner runs whatever a workflow tells it to, as the runner's OS user. Anything that account can read, every CI job can read. So the work is split:
+
+| | **Admin side** (trusted) | **Runner account** (runs CI jobs) |
+|---|---|---|
+| What it is | Your workstation, or an admin account on the CI machine that never runs jobs | A dedicated OS account on the CI machine, for example `ci-web` |
+| Holds | `gh` signed in with admin rights on the repo, `sudo`, the dashboard login | Only Agent Smith's own machine credential and the runners |
+| Never holds | | `gh` or PAT logins, SSH keys to other hosts, agent API keys, `sudo` rights, admin group membership |
+| Runs | repo checks, registration tokens, root installs, canary dispatch and checks, workflow PRs | `join`, `runner add`, `status`, `doctor`, `runner list` |
+
+Runner-account commands are marked **[runner]**. Run them in a shell of that account: log in as it, use `ssh ci-web@build-1`, or prefix them with `sudo -iu ci-web` from an admin account on the same machine. Admin-side commands are marked **[admin]**.
 
 ## Rules for the agent
 
-1. **Secrets never go in arguments.** Read join tokens, registration tokens and passwords from stdin (`-`), a `0600` file or an environment variable set from a file. Never type a token into a command line, never `echo` it, never print it back to the user.
-2. **Never run as root.** Run the installer and `agentsmith runner add` as the ordinary account that should own the runners. Use `sudo` only where this runbook says so.
-3. **Do not touch runners you did not create.** If the machine already runs GitHub Actions runners, Agent Smith shows them as `observed`. Leave them alone.
-4. **Change workflows by pull request.** Editing `runs-on` changes where other people's jobs run. Open a PR; do not push to the default branch.
-5. **Stop and ask** if anything needs a human: a missing token, MFA, a public repository, or a choice between OS accounts.
+1. **Secrets never go in arguments.** Join tokens, registration tokens and passwords go on stdin (`-`), in a file you create with `umask 077`, or in an environment variable read from such a file. Never type a token into a command line, never `echo` it, never print it back to the user. Delete secret files once they are used.
+2. **Never sign `gh` in inside the runner account.** Run GitHub admin steps on the admin side only.
+3. **Private repositories only.** For a public repo, stop and ask the user: GitHub recommends against self-hosted runners on public repos.
+4. **One runner account per repo or trust level.** Runners in one account can read and change each other's files.
+5. **Never add `--allow-http` on your own.** Plain `http://` is acceptable only over an encrypted overlay such as Tailscale or WireGuard. Ask the user to confirm the address is on one.
+6. **Do not touch runners you did not create.** Agent Smith lists them as `observed`. Leave them alone.
+7. **Change workflows by pull request.** Never push to the default branch.
+8. **Stop and ask** for anything that needs a human: a missing token, MFA, a public repo, an account with sudo, or a choice between accounts.
 
-## Inputs to collect first
+## 0. Collect the inputs
 
-| Input | Example (placeholder) | Where it comes from |
+| Input | Placeholder | From |
 |---|---|---|
-| Dashboard URL | `https://dashboard.example.com:7878` | The admin. It ends without a path. |
-| Join token | file `~/.agentsmith-join-token` holding `asj_…` | The admin: Settings → Add machine, or `agentsmith server token create`. Single use, valid for 1 hour. |
-| Repository | `acme/web` | The user. It must be **private**, or public without workflows from fork pull requests. |
-| Runner label | `as-build-1` | Pick a label no other runner has. |
-| GitHub access for a registration token | `gh` signed in with admin rights on the repo | The user. Not needed if the admin's join token already includes a runner. |
+| Dashboard URL | `https://dashboard.example.com:7878` | The admin. No trailing path. |
+| Join token | file `~/.agentsmith-join-token` holding `asj_…` | The admin, [step 3](#3-get-a-join-token-admin). Single use, valid for 1 hour. |
+| Repository | `acme/web` | The user. Must be private, checked in [step 1](#1-check-the-repository-admin). |
+| Runner label | `as-build-1` | Your choice: a label no other runner has. |
+| Runner account | `ci-web` | Set up in [step 2](#2-set-up-the-runner-account). |
+| Machine name | `build-1` | Shown on the dashboard. |
 
-Ask the admin to put the join token in a file on this machine rather than paste it into chat:
+Ask the admin to put tokens in files rather than paste them into chat. If a join token was pasted into chat anyway and the chat is kept or shared, ask for a new token and let the pasted one expire unused (1 hour).
+
+## 1. Check the repository [admin]
 
 ```sh
-umask 077
-cat > ~/.agentsmith-join-token    # paste the token, press Enter, then Ctrl-D
+REPO=acme/web
+gh repo view "$REPO" --json visibility --jq .visibility    # must print PRIVATE or INTERNAL
 ```
 
-If the token was pasted into chat anyway, it is single-use and expires within an hour: use it promptly and delete the file afterwards.
+- `PUBLIC`: stop and ask. Do not attach a self-hosted runner.
+- `PRIVATE` or `INTERNAL`: open the repo's Settings → Actions → General. "Run workflows from fork pull requests" must be off, unless everyone with read access is trusted: forks of a private repo come from people with read access.
+- Everyone who can push to the repo, or edit its workflows, can run code on the runner. That includes code a workflow checks out, such as a fork's branch. Attach the runner only if you trust all of them.
 
-## 1. Check prerequisites
+## 2. Set up the runner account
+
+Pick **path A** if you have an admin account with sudo on the CI machine (recommended, required on macOS for an always-on runner). Pick **path B** if you only have a shell in the runner account.
+
+### Path A: admin account on the CI machine
+
+**Create the account [admin].** On Linux:
 
 ```sh
-uname -sm                     # Darwin or Linux; x86_64, amd64, arm64 or aarch64
-id -u                         # must not be 0 (root)
-command -v curl               # required for https:// dashboards
-curl -fsS "$DASHBOARD_URL/healthz"    # prints: ok
+RUNNER_USER=ci-web
+sudo useradd --create-home --shell /bin/bash "$RUNNER_USER"    # no sudo group, no password
 ```
 
-| Result | Meaning | Do this |
-|---|---|---|
-| `id -u` prints `0` | You are root. | Switch to (or ask the user to create) an ordinary account without sudo for the runners. |
-| `healthz` fails to connect | No network path to the dashboard. | Check the private network (for example `tailscale status`). Do not open the dashboard to the internet. |
-| URL starts with `http://` and is not `localhost` | Plain HTTP. | Allowed only over an encrypted overlay such as Tailscale or WireGuard. Add `--allow-http` below. Otherwise stop and ask. |
+On macOS, ask the user to create a Standard (not Administrator) user in System Settings → Users & Groups.
 
-Set the variables used below:
+**Check it [admin]:** the account must not be able to use sudo or belong to an admin group.
+
+```sh
+RUNNER_USER=ci-web
+sudo -iu "$RUNNER_USER" sh -c 'sudo -n true 2>/dev/null && echo "STOP: passwordless sudo" || echo "ok: no passwordless sudo"'
+id -Gn "$RUNNER_USER"          # must not list sudo, wheel or admin
+sudo -iu "$RUNNER_USER" sh -c 'command -v gh >/dev/null && gh auth status 2>&1 | head -n 3; ls -A ~/.ssh 2>/dev/null'
+```
+
+Stop and ask if the account has passwordless sudo or an admin group, is signed in to `gh`, or holds private SSH keys.
+
+**Install the binary, root-owned [admin].** Fetch the installer into a private directory, read it, then install `agentsmith` to `/usr/local/bin`. Use exactly one of the two `curl` lines:
 
 ```sh
 DASHBOARD_URL=https://dashboard.example.com:7878
-JOIN_TOKEN_FILE=~/.agentsmith-join-token
-REPO=acme/web
-LABEL=as-build-1
+d="$HOME/agentsmith-install"
+umask 077
+rm -rf "$d" && mkdir -m 700 "$d" &&
+  curl --proto '=https' --proto-redir '=https' -fsSL "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
+  echo "downloaded $d/install.sh"
+# plain http:// dashboard, only on a confirmed encrypted overlay, instead of the curl line above:
+#   curl --noproxy '*' -fsSL "$DASHBOARD_URL/install.sh" -o "$d/install.sh"
 ```
 
-## 2. Install and join
-
-The dashboard serves the installer and binaries itself, so this machine needs no GitHub access to enroll. The installer checks each download's SHA-256, installs `agentsmith`, joins the fleet and installs the agent service.
-
-Download the installer first, so you can read it before running it:
+Read `~/agentsmith-install/install.sh` (it is short), then:
 
 ```sh
-# https:// dashboard: refuse any redirect to plain HTTP
-curl --proto '=https' --proto-redir '=https' -fsSL "$DASHBOARD_URL/install.sh" -o /tmp/agentsmith-install.sh
-# http:// dashboard on an encrypted overlay: keep the download off any proxy
-curl --noproxy '*' -fsSL "$DASHBOARD_URL/install.sh" -o /tmp/agentsmith-install.sh
+d="$HOME/agentsmith-install"
+sudo sh "$d/install.sh" && rm -rf "$d"
+ls -l /usr/local/bin/agentsmith       # owned by root, not writable by others
 ```
 
-Run it with the token in its environment, read from the file. The token never appears in an argument list or in shell history:
+Run as root without `--join`, the installer only verifies the SHA-256 and installs the binary. It joins nothing.
+
+### Path B: only the runner account
+
+You are in the runner account and it has no sudo, which is what you want. First run the checks from path A in this shell:
 
 ```sh
-AGENTSMITH_JOIN_TOKEN="$(cat "$JOIN_TOKEN_FILE")" sh /tmp/agentsmith-install.sh --join "$DASHBOARD_URL" --name build-1
-# plain http:// dashboard on an encrypted overlay: add --allow-http
+sudo -n true 2>/dev/null && echo "STOP: passwordless sudo" || echo "ok: no passwordless sudo"
+id -Gn                     # must not list sudo, wheel or admin
+gh auth status 2>&1 | head -n 3    # must not be logged in
 ```
 
-Or let the installer read the file itself, and never prompt or wait for a `sudo` password (needs #97):
+Install the binary to `~/.local/bin`. `AGENTSMITH_INSTALL_DIR` keeps the installer from trying `sudo`:
 
 ```sh
-sh /tmp/agentsmith-install.sh --non-interactive --join "$DASHBOARD_URL" --join-token-file "$JOIN_TOKEN_FILE" --name build-1
+DASHBOARD_URL=https://dashboard.example.com:7878
+umask 077
+d=$(mktemp -d) &&
+  curl --proto '=https' --proto-redir '=https' -fsSL "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
+  AGENTSMITH_INSTALL_DIR="$HOME/.local/bin" sh "$d/install.sh" &&
+  rm -rf "$d"
+# plain http:// dashboard on a confirmed encrypted overlay: use curl --noproxy '*' -fsSL instead
 ```
 
-Without a token and without a terminal, the installer stops with `--join needs a join token`; it never waits for input.
+In path B the agent runs as a user service. On Linux it stops at logout until the admin runs `sudo loginctl enable-linger ci-web` once. On macOS it runs only while `ci-web` is logged in; use path A for an always-on Mac.
 
-- The binary goes to `/usr/local/bin` when `sudo` works without a password, else `~/.local/bin`. Add `~/.local/bin` to `PATH` if needed.
-- The agent runs as a system service when `sudo -n` works, else as a user service. On Linux, a user service stops at logout unless someone runs `sudo loginctl enable-linger "$(id -un)"` once; the installer prints that hint. On macOS a user service runs only while that user is logged in.
-- If the admin's join token included a runner, the installer creates it too. Skip to [step 4](#4-check-the-runner).
+## 3. Get a join token [admin]
 
-Delete the token file once the join succeeded: `rm -f "$JOIN_TOKEN_FILE"`.
+Decide now whether the join should also create the runner:
 
-**Step by step instead** (same result, easier to retry one part):
+- **Join token with a runner (preferred).** The dashboard mints the GitHub registration token itself, so no GitHub credential comes near the CI machine. The repo must be on the dashboard's watch list, and the dashboard needs a provision token. In Settings → Add machine, tick "create a runner" with repo `acme/web`, label `as-build-1` and no default labels. Or, on the dashboard host:
+
+  ```sh
+  agentsmith server token create --runner-repo acme/web --runner-labels as-build-1 --no-default-labels
+  ```
+
+  [Step 5](#5-add-a-runner) is then not needed.
+- **Join token without a runner.** Use it for a machine that gets its runner later, from a registration token you mint on the admin side ([step 5](#5-add-a-runner)).
+
+Save the token into a freshly created `0600` file, and check it was saved before moving it. On the dashboard host:
 
 ```sh
-AGENTSMITH_INSTALL_DIR="$HOME/.local/bin" sh /tmp/agentsmith-install.sh   # binary only
-agentsmith join "$DASHBOARD_URL" - --name build-1 < "$JOIN_TOKEN_FILE"
-agentsmith join "$DASHBOARD_URL" --token-file "$JOIN_TOKEN_FILE" --name build-1 --json   # (needs #97)
-agentsmith service install agent                                    # user service
-sudo agentsmith service install agent --user "$(id -un)"             # or a system service
+umask 077
+out=$(mktemp) &&
+  agentsmith server token create > "$out" &&                         # add the runner flags above if wanted
+  rm -f ~/.agentsmith-join-token && head -n 1 "$out" > ~/.agentsmith-join-token &&
+  rm -f "$out" && test -s ~/.agentsmith-join-token && echo "join token saved"
 ```
 
-**Check:**
+`token create` prints the token on line 1 and the install command on line 2, so neither reaches the agent's log. With #97, `--json` prints `{"token", "expires_at", "command"}`. That includes the token, so redirect it to a file in the same way.
+
+Copy the file to the machine that runs `join` (the admin account in path A, the runner account in path B) over a channel you trust, such as `scp` over the overlay network. Never send it through chat.
+
+## 4. Join [runner]
+
+**Path A**, from the admin account. The token file is read by the admin shell and reaches `join` on stdin:
 
 ```sh
-agentsmith status
-agentsmith status --json      # (needs #97)
+DASHBOARD_URL=https://dashboard.example.com:7878
+RUNNER_USER=ci-web
+sudo -iu "$RUNNER_USER" /usr/local/bin/agentsmith join "$DASHBOARD_URL" - --name build-1 < ~/.agentsmith-join-token
+# plain http:// on a confirmed encrypted overlay: add --allow-http after "-"
 ```
 
-`status` prints `Server:`, `Machine:` and `Health: reachable`, then the runner table. With `--json`, expect `"server_reachable": true`. The machine appears on the dashboard's Machines page within 15 seconds.
+Then install the system service that runs the agent as `ci-web`, using the root-owned binary [admin]:
 
 ```sh
-agentsmith doctor --json      # (needs #97)
+sudo /usr/local/bin/agentsmith service install agent --user ci-web
 ```
 
-`doctor` is read-only apart from one ordinary heartbeat. It prints `{"ok": …, "checks": [{"name", "status", "message", "fix"}]}`, where `status` is `ok`, `warn` or `fail` and `fix` is a one-line next step for each `warn` and `fail`. It exits 0 when nothing fails and 6 when a check fails. The checks:
+**Path B**, in the runner account. Either join directly and install a user service:
+
+```sh
+DASHBOARD_URL=https://dashboard.example.com:7878
+PATH="$HOME/.local/bin:$PATH"
+agentsmith join "$DASHBOARD_URL" - --name build-1 < ~/.agentsmith-join-token &&
+  agentsmith service install agent
+# plain http:// on a confirmed encrypted overlay: add --allow-http after "-"
+# (needs #97) instead of "- <": --token-file ~/.agentsmith-join-token, and --json for a JSON result
+```
+
+Or let the installer do join and service in one go, with the token in its environment (never in arguments):
+
+```sh
+DASHBOARD_URL=https://dashboard.example.com:7878
+umask 077
+d=$(mktemp -d) &&
+  curl --proto '=https' --proto-redir '=https' -fsSL "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
+  AGENTSMITH_INSTALL_DIR="$HOME/.local/bin" AGENTSMITH_JOIN_TOKEN="$(cat ~/.agentsmith-join-token)" \
+    sh "$d/install.sh" --join "$DASHBOARD_URL" --name build-1
+# (needs #97) instead of the AGENTSMITH_JOIN_TOKEN line: sh "$d/install.sh" --non-interactive --join "$DASHBOARD_URL" --join-token-file ~/.agentsmith-join-token --name build-1
+```
+
+**Delete the token only after the join succeeded.** `status` must show the machine. Path A, from the admin account:
+
+```sh
+sudo -iu ci-web /usr/local/bin/agentsmith status && rm -f ~/.agentsmith-join-token
+```
+
+Path B, in the runner account:
+
+```sh
+PATH="$HOME/.local/bin:$PATH"
+agentsmith status && rm -f ~/.agentsmith-join-token
+```
+
+If the join printed `enrolled, but runner provisioning failed` (with #97, `runner_error` in `join --json`), the machine is enrolled. Keep the enrollment and add the runner in [step 5](#5-add-a-runner). Do not join again: that creates a second machine.
+
+**Check [runner]:**
+
+```sh
+PATH="/usr/local/bin:$HOME/.local/bin:$PATH"
+agentsmith status                 # Server:, Machine:, Health: reachable, then the runner table
+agentsmith status --json          # (needs #97): "server_reachable": true
+agentsmith doctor --json          # (needs #97)
+```
+
+The machine appears on the dashboard's Machines page within 15 seconds.
+
+`doctor` (needs #97) is read-only apart from one ordinary heartbeat. It prints `{"ok", "checks": [{"name", "status", "message", "fix"}]}`. Each `status` is `ok`, `warn` or `fail`, and every `warn` and `fail` carries a one-line `fix`. It exits 0 when nothing fails and 6 when something does.
 
 | Check | Looks at |
 |---|---|
-| `install.binary` | This binary's path and version; warns when `agentsmith` is not on `PATH` or `PATH` finds another copy |
+| `install.binary` | This binary's path and version. Warns when `agentsmith` is not on `PATH`, or `PATH` finds another copy |
 | `install.home` | `~/.agentsmith` exists and is `0700` |
 | `install.config` | `agent.json` is `0600`, valid and enrolled |
 | `service` | The launchd or systemd service is installed and running |
 | `server.health` | `GET /healthz` on the dashboard |
-| `server.auth` | The dashboard accepts this machine's credential; `fail` means the machine was revoked |
+| `server.auth` | A heartbeat is accepted. `fail` says why: credential refused (revoked), heartbeat did not arrive, or another HTTP status |
 | `runners.discovery` | `ps` works |
-| `runner:<name>` | One per runner: a managed runner is `ok` with a listener, `fail` when offline |
+| `runner:<name>` | One per runner. Managed: `ok` with a connected listener, `warn` while `run.sh` runs but the listener is not connected yet, `fail` when offline or its directory is gone |
 | `github.api` | One anonymous HTTPS request to `api.github.com`; no token is sent |
 
 When the machine is not enrolled, the `server.*` checks are left out.
 
-## 3. Add a runner for the repository
+## 5. Add a runner
 
-A runner needs a **registration token**: a short-lived (1 hour) GitHub token that lets one `config.sh` register a runner with the repo. Mint it with `gh` (needs admin rights on the repo) and pipe it straight in:
+Skip this if the join token created the runner. `agentsmith runner list` then shows it.
+
+A **registration token** lets `config.sh` register runners with one repo. It lasts 1 hour, and within that hour one token can register several runners; `--count` relies on that. Mint it on the admin side and send only that token to the runner account.
+
+**Path A**, `gh` in the admin account on the same machine. The token goes straight from `gh` to `runner add` on stdin:
 
 ```sh
+REPO=acme/web
+LABEL=as-build-1
+RUNNER_USER=ci-web
 gh api -X POST "repos/$REPO/actions/runners/registration-token" --jq .token \
-  | agentsmith runner add --repo "$REPO" --labels "$LABEL" --no-default-labels --token -
+  | sudo -iu "$RUNNER_USER" /usr/local/bin/agentsmith runner add --repo "$REPO" --labels "$LABEL" --no-default-labels --token -
 ```
 
-- `--no-default-labels` drops `self-hosted`, the OS and the architecture labels, so only a job that names `$LABEL` can land here. That is the safe way to try a new machine. Leave it off once you want ordinary `runs-on: [self-hosted, linux, x64]` jobs here.
-- `--count N` (1–8) adds several runners at once, so several jobs run in parallel. Each needs one CPU core and a few GB of RAM to spare.
-- `runner add` downloads the latest `actions/runner` release, checks its SHA-256, registers it and records it in `~/.agentsmith/agent.json`. The running agent starts it within 10 seconds.
-- `--json` (needs #97) prints `{"runners": [{"name", "repo", "labels", "version"}]}`.
-- A token saved in a `0600` file works too: `--token-file FILE` (needs #97), or `AGENTSMITH_RUNNER_TOKEN` set from the file.
-
-If `gh` is not available, ask the admin for a join token with a runner (Settings → Add machine → create a runner, or `agentsmith server token create --runner-repo acme/web --runner-labels as-build-1 --no-default-labels`). The repo must be on the dashboard's watch list for that.
-
-## 4. Check the runner
+**From another machine** (for example your workstation, with SSH into the runner account):
 
 ```sh
+REPO=acme/web
+LABEL=as-build-1
+gh api -X POST "repos/$REPO/actions/runners/registration-token" --jq .token \
+  | ssh ci-web@build-1 "PATH=/usr/local/bin:\$HOME/.local/bin:\$PATH agentsmith runner add --repo $REPO --labels $LABEL --no-default-labels --token -"
+```
+
+Without SSH, have the admin save the token into a new `0600` file in the runner account (`umask 077`), then in the runner account:
+
+```sh
+PATH="/usr/local/bin:$HOME/.local/bin:$PATH"
+agentsmith runner add --repo acme/web --labels as-build-1 --no-default-labels --token - < ~/.agentsmith-runner-token &&
+  rm -f ~/.agentsmith-runner-token
+# (needs #97) instead of "--token - <": --token-file ~/.agentsmith-runner-token
+```
+
+- `--no-default-labels` leaves the runner with **only** `as-build-1`: no `self-hosted`, OS or architecture label. Only a job whose `runs-on` is `[as-build-1]` can land here, so no existing job lands on it by accident. This runbook keeps that setup throughout.
+- `--count N` (1–8) adds several runners, so several jobs run in parallel. Each wants a CPU core and a few GB of RAM.
+- `runner add` downloads the latest `actions/runner` release, checks its SHA-256, registers it and records it in `~/.agentsmith/agent.json`. The agent starts it within 10 seconds.
+- With #97, `--json` prints `{"runners": [{"name", "repo", "labels", "version"}]}`. Runner output goes to stderr.
+
+**Linux runner dependencies [admin].** If `runner add` stops with a hint to run `./bin/installdependencies.sh`, do not run that script as root from the runner account's directory, because `ci-web` can rewrite it. Install the packages it needs with the OS package manager instead. On Debian or Ubuntu that is usually `sudo apt-get install -y libicu-dev libkrb5-3 zlib1g libssl3`. Then delete the directory `runner add` kept and repeat this step.
+
+## 6. Check the runner
+
+**[runner]**
+
+```sh
+PATH="/usr/local/bin:$HOME/.local/bin:$PATH"
 agentsmith runner list
-agentsmith runner list --json     # (needs #97)
+agentsmith runner list --json     # (needs #97): items[].managed true, items[].state "online"
 ```
 
-Expect one row per runner, `KIND managed`, `STATE online` (or `busy` while it runs a job). `offline` right after `runner add` is normal for up to 10 seconds. With `--json`, each item in `items` has `"managed": true` and `"state": "online"`.
+Expect one row per runner with `KIND managed` and `STATE online`, or `busy` while it runs a job. Right after `runner add`, `offline` is normal for up to 10 seconds.
 
-From GitHub's side:
+**[admin]**, from GitHub's side:
 
 ```sh
-gh api "repos/$REPO/actions/runners" \
+REPO=acme/web
+gh api --paginate "repos/$REPO/actions/runners" \
   --jq '.runners[] | {name, status, busy, labels: [.labels[].name]}'
 ```
 
-Expect your runner with `"status": "online"` and `$LABEL` among its labels.
+Expect your runner with `"status": "online"` and the labels `["as-build-1"]`.
 
-## 5. Prove a job runs on it
+## 7. Prove that a job runs on it [admin]
 
-Agent Smith ships a canary workflow, [`.github/workflows/selfhosted-canary.yml`](../.github/workflows/selfhosted-canary.yml). It takes one input, `runner_label`, runs `runs-on: ${{ inputs.runner_label }}`, prints the OS, architecture, CPU count and memory, then `canary ok`. It uses no secrets and no token permissions.
+Agent Smith ships a canary workflow, [`.github/workflows/selfhosted-canary.yml`](../.github/workflows/selfhosted-canary.yml). It takes one input, `runner_label`, runs on `runs-on: ${{ inputs.runner_label }}`, prints the OS, architecture, CPU count and memory, then `canary ok`. It uses no secrets and no token permissions. GitHub writes the runner name and machine name into its log, another reason to use private repos only.
 
-Use it only in a private repository: GitHub's runner writes the runner name and machine name into every job log.
-
-1. Add the file to `$REPO`'s default branch through a pull request (GitHub only offers `workflow_dispatch` for workflows on the default branch). If the user has not asked you to change their repo, ask first.
-2. Dispatch it and wait for the result:
+1. Add the file to the repo's default branch through a pull request. GitHub offers `workflow_dispatch` only for workflows on the default branch. Ask first if the user has not asked you to change the repo.
+2. Dispatch it, select exactly the run you started, wait for it and check its log. This is one block; run it whole:
 
 ```sh
-gh workflow run selfhosted-canary.yml --repo "$REPO" -f runner_label="$LABEL"
-sleep 5
-RUN_ID=$(gh run list --repo "$REPO" --workflow selfhosted-canary.yml --limit 1 --json databaseId --jq '.[0].databaseId')
-gh run watch "$RUN_ID" --repo "$REPO" --exit-status
-gh run view "$RUN_ID" --repo "$REPO" --log | grep 'canary ok'
+REPO=acme/web
+LABEL=as-build-1
+BRANCH=$(gh repo view "$REPO" --json defaultBranchRef --jq .defaultBranchRef.name)
+SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+RUN_ID=$(gh api -X POST "repos/$REPO/actions/workflows/selfhosted-canary.yml/dispatches" \
+  -f ref="$BRANCH" -f "inputs[runner_label]=$LABEL" -F return_run_details=true --jq '.workflow_run_id // empty')
+ME=$(gh api user --jq .login)
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  [ -n "$RUN_ID" ] && break
+  sleep 5
+  RUN_ID=$(gh run list --repo "$REPO" --workflow selfhosted-canary.yml --event workflow_dispatch --user "$ME" \
+    --limit 20 --json databaseId,createdAt \
+    --jq "[.[] | select(.createdAt >= \"$SINCE\")] | if length == 1 then .[0].databaseId else empty end")
+done
+echo "run id: ${RUN_ID:-not found}"
+[ -n "$RUN_ID" ] && gh run watch "$RUN_ID" --repo "$REPO" --exit-status &&
+  gh run view "$RUN_ID" --repo "$REPO" --log | grep 'canary ok'
 ```
 
-`gh run watch --exit-status` exits 0 when the run succeeded. The job also appears on the dashboard's Jobs page with this machine in the "Ran on" column once the server's next poll cycle runs (about a minute), if `$REPO` is on the watch list.
+- The dispatch API returns the new run's ID. If it returns none (an older GitHub API answers 204 with no body), the loop looks for this dispatch's run by event, actor and start time, and accepts only a single match. That needs the local clock in sync.
+- **Never dispatch again** because no ID came back: the first dispatch already started a run. If the block prints `run id: not found`, open the Actions tab, find the run you started, and run `gh run watch <id> --repo acme/web --exit-status` on it.
 
-## 6. Switch `runs-on`
+`gh run watch --exit-status` exits 0 when the run succeeded. Without `gh`, use the Actions tab: Self-hosted canary → Run workflow, with the label, then open that run. If the repo is on the watch list, the job also appears on the dashboard's Jobs page about a minute later, with this machine under "Ran on".
 
-Once the canary passes, move real jobs over. Change one job first, by pull request:
+## 8. Switch `runs-on` [admin]
+
+Once the canary passes, move one real job over, by pull request:
 
 ```yaml
 # before: GitHub-hosted
@@ -198,80 +347,108 @@ jobs:
 ```
 
 ```yaml
-# after: only runners with your label
+# after: the runner from this runbook (added with --no-default-labels)
 jobs:
   test:
-    runs-on: [self-hosted, as-build-1]
+    runs-on: [as-build-1]
 ```
 
-- A job goes to a runner that has **every** label it lists. With `--no-default-labels` the runner has only your labels, so use `runs-on: [as-build-1]` or re-add the runner without that flag.
-- For "any of my Linux x64 runners": `runs-on: [self-hosted, linux, x64]`, on runners that kept the default labels.
+- A job goes to a runner that has **every** label in its `runs-on`. The runner from step 5 has only `as-build-1`, so `[self-hosted, as-build-1]` would never match it and would wait in the queue.
+- Only if you add runners **without** `--no-default-labels` do they carry `self-hosted`, the OS and the architecture. Then `runs-on: [self-hosted, linux, x64]` or `[self-hosted, as-build-1]` work too.
 - Self-hosted machines lack the hosted images' preinstalled tools. Keep `actions/setup-*` steps, or install toolchains on the machine once.
-- Watch the PR's checks. If the job queues with no runner, the labels do not match any online runner.
+- Watch the PR's checks. A job that stays queued means no online runner has all of its labels.
 
 ## Exit codes and errors
 
-Today every failure exits 1 with one `error:` line on stderr, and an unknown top-level command exits 2. With #97, an error is one line on stderr, `agentsmith: error: …`, ending with the next step, and the exit codes are stable **(needs #97)**:
+**Current release.** Every failure prints one `error: …` line on stderr and exits 1. A missing or unknown top-level command exits 2. The installer exits 1 on any error, including missing arguments and a failed join.
+
+**With #97 (needs #97).** An error is one line on stderr, `agentsmith: error: …`, that ends with the next step. Exit codes:
 
 | Code | Meaning | Usual next step |
 |---:|---|---|
 | 0 | Success (also `-h`). | |
-| 1 | Any other failure. | Read the one-line error on stderr. |
-| 2 | Usage: unknown command or flag, a missing or conflicting argument, or a secret missing or offered on a terminal. Nothing was changed. | Fix the command; pipe the secret in or use a file. |
-| 3 | Not configured: this machine is not enrolled (or, for `server` commands, no `server.json`). | Run `join` (or `server init`). |
-| 4 | `join` or `status` could not reach the dashboard. | Check `$DASHBOARD_URL/healthz` and the network. |
-| 5 | The dashboard refused the join token (HTTP 401 or 403 on join). | Get a new join token from the admin. |
-| 6 | `doctor` found at least one `fail`. | Follow each failing check's `fix`. |
+| 1 | Any other failure. | Read the error line. |
+| 2 | Usage: unknown command or flag, a missing or conflicting argument, or a secret missing, empty or offered on a terminal. Nothing changed. | Fix the command; pipe the secret in or use a file. |
+| 3 | Not configured: the machine is not enrolled (for `server` commands: no `server.json`). | Run `join` (or `server init`). |
+| 4 | `join` or `status` could not reach the dashboard. | Check `/healthz` and the network. |
+| 5 | The dashboard refused the join token (HTTP 401 or 403 on join). | Get a new join token. |
+| 6 | `doctor` found at least one `fail`. | Apply each failing check's `fix`. |
 
-`install.sh` exits 0, 1 or 2; when its `agentsmith join` fails with 2–5, it exits with that code.
+The #97 installer exits 0, 1 or 2. When its `agentsmith join` fails with 2–5, it exits with that code.
 
-With `--json`, a command that fails before it has a result prints `{"error": {"code", "message"}}` on stdout, with `code` one of `usage`, `not_configured`, `unreachable`, `auth_refused`, `check_failed` or `error`. `join`, `runner add`, `status` and `doctor` print their normal result even when they then exit non-zero, because the result says what failed (`runner_error`, `server_reachable`, the failed checks). Progress and runner output go to stderr, so stdout stays parseable.
+With `--json` (needs #97), stdout holds exactly one JSON object and progress goes to stderr:
+
+- `join`, `status` and `doctor` print their normal result once they have one, even if they then exit non-zero, because the result says what failed (`runner_error`, `server_reachable`, the failed checks).
+- `runner add` prints its result when it created at least one runner.
+- Any other failure prints `{"error": {"code", "message"}}`, with `code` one of `usage`, `not_configured`, `unreachable`, `auth_refused`, `check_failed` or `error`.
 
 ## Troubleshooting
 
-Start with `agentsmith status` and `agentsmith doctor` (needs #97). Then match the message. The first column has today's message; where #97 changes it, its wording and exit code follow.
+Start with `agentsmith status`, and `agentsmith doctor` (needs #97). Then match the message. Each row gives the current release's message first; where #97 words it differently, that follows.
 
 | Message or symptom | Cause | Fix |
 |---|---|---|
-| `--join needs a join token` (installer), `join token required` (exit 2 with #97) | No token in the environment, on stdin or in a file. | Set `AGENTSMITH_JOIN_TOKEN` from the token file, pass `-` with the file on stdin, or `--token-file` (needs #97). |
-| `reads the token from stdin, which is a terminal` (#97, exit 2) | `-` was given but nothing was piped in. | Pipe the file in: `< "$JOIN_TOKEN_FILE"`. |
-| `enroll: server returned HTTP 401`; with #97 `the server refused the join token` (exit 5) | The join token is wrong, expired (1 hour) or used. | Ask the admin for a new one. |
-| `enroll: server returned HTTP 403`; with #97 `the server refused this join token (HTTP 403)` (exit 5) | The token's runner repo is no longer watched, or the token was created with too long a lifetime. | Ask the admin to watch the repo, or to create a join token without a runner and use step 3. |
-| `enroll: server returned HTTP 502`; with #97 `could not get a runner registration token from GitHub (HTTP 502)` | GitHub refused to mint the registration token for the join token's runner. The join token was not used. | Ask the admin to check the provision token (`Administration: write` on the repo), then retry the same command. |
-| `enroll: server request failed`; with #97 `cannot reach the server at …` (exit 4) | No network path. | `curl -fsS "$DASHBOARD_URL/healthz"`; check the overlay network. |
-| `plain HTTP to a non-loopback server requires --allow-http` | `http://` dashboard URL. | Only over an encrypted overlay: add `--allow-http`. Otherwise ask for the `https://` URL. |
-| `agent is not enrolled; run agentsmith join`; with #97 `this machine is not enrolled` (exit 3) | `join` never succeeded for this account. | Run step 2 as the same account the agent service runs as. |
-| `enrolled, but runner provisioning failed` (`runner_error` in `join --json`) | The machine joined, but its runner could not be created. | Add it with step 3. |
-| `Health: unavailable` in `status`; with #97 `Health: unreachable` and exit 4 | The dashboard is down or unreachable. | Ask the admin; the agent keeps queuing samples and resends. |
-| `server.auth` is `fail` in `doctor` (needs #97) | The admin revoked this machine. | Ask the admin for a new join token and run `join` again. |
-| `runner add must run as the runner's non-root user` | Run as root or with sudo. | Run it as the ordinary runner account, without sudo. |
-| `a valid runner registration token is required`; with #97 `a GitHub runner registration token is required` (exit 2) | Empty stdin or file. | Mint a fresh token (step 3) and pipe it in. |
-| `configure <name>: …` from `runner add` | `config.sh` rejected the registration token, usually because it expired (1 hour) or was already used for another runner. | Mint a fresh token and repeat step 3. |
-| `could not reach GitHub runner releases` / `runner download failed` | No HTTPS access to `api.github.com` or `github.com`. | Allow outbound HTTPS to GitHub; runners need it to take jobs anyway. |
-| `run sudo ./bin/installdependencies.sh` (Linux) | The runner's system libraries are missing. | Ask the user to run it once in the directory printed, with sudo, then remove that directory and repeat step 3. |
-| `STATE failing` in `runner list` | The runner failed to start 5 times within an hour. | Read `~/.agentsmith/runners/<name>/agentsmith-run.log`. Then `agentsmith runner remove <name>` and add it again. |
-| Runner `offline` and the machine offline on the dashboard; `service` is `fail` in `doctor` | The agent service is not running. | `agentsmith service status agent`; on Linux user services, `loginctl enable-linger`. |
-| The job stays `Queued` | No online runner has every label in `runs-on`. | Compare `gh api repos/$REPO/actions/runners` labels with the workflow's `runs-on`. |
-| The job ran, but the dashboard shows no job | The repo is not watched, or GitHub is not connected. | Ask the admin to add it (`agentsmith server watch add acme/web`) and set the poll token. |
+| `--join needs a join token` (installer); `join token required` | No token in the environment, on stdin or in a file. | Pipe the token file in (`- < file`), set `AGENTSMITH_JOIN_TOKEN` from it, or use `--token-file` (needs #97). |
+| `token on stdin is empty` (#97: exit 2); #97 `secret file … is empty` | The file or pipe was empty. | Check the token file; ask the admin for a new token. |
+| #97 `reads the token from stdin, which is a terminal` (exit 2) | `-` was given, but nothing was piped in. | Add `< ~/.agentsmith-join-token`. |
+| `enroll: server returned HTTP 401`; #97 `the server refused the join token` (exit 5) | The join token is wrong, expired (1 hour) or used. | Ask the admin for a new one. |
+| `enroll: server returned HTTP 403`; #97 `the server refused this join token (HTTP 403)` (exit 5) | The token's runner repo is no longer watched, or the token's lifetime is too long for a runner token. | Ask the admin to watch the repo, or for a join token without a runner, then use step 5. |
+| `enroll: server returned HTTP 502`; #97 `could not get a runner registration token from GitHub (HTTP 502)` | GitHub refused the dashboard's request for a registration token. The join token was not used. | Ask the admin to check the provision token (`Administration: write` on the repo), then run the same join again. |
+| `enroll: server request failed`; #97 `cannot reach the server at …` (exit 4) | No network path. | `curl -fsS https://dashboard.example.com:7878/healthz` (add `--noproxy '*'` for `http://`); check the overlay. |
+| `plain HTTP to a non-loopback server requires --allow-http` | The URL is `http://`. | Ask the user whether it is on an encrypted overlay. Only then add `--allow-http`. |
+| `enrolled, but runner provisioning failed` (#97: `runner_error`) | Enrolled, but the runner was not created. | Keep the enrollment; add the runner in step 5. Do not join again. |
+| `…/agent.json: no such file or directory` from `status`; #97 `this machine is not enrolled` (exit 3) | `join` has not succeeded for this account. | Run step 4 as the runner account. |
+| `Health: unavailable (…)` in `status`; #97 `Health: unreachable`, exit 4 | The dashboard is down or unreachable. | Ask the admin. The agent keeps queuing samples and resends them. |
+| `server.auth` fails in `doctor` (needs #97) | Read its message. | `refused this machine's credential`: the admin revoked the machine; get a new join token and join again. `did not reach the server` or another HTTP status: fix the network or the server; do not re-enroll. |
+| `runner add must run as the runner's non-root user` | Run as root or with sudo. | Run it as the runner account (`sudo -iu ci-web …` from an admin account). |
+| `a valid runner registration token is required`; #97 `a GitHub runner registration token is required` (exit 2) | No registration token was given. | Mint one on the admin side (step 5) and pipe it in. |
+| `configure <name>: …` from `runner add` | `config.sh` rejected the registration, usually because the token expired (1 hour). | Mint a fresh token and repeat step 5. |
+| `could not reach GitHub runner releases`, `runner download failed` | No HTTPS access to `api.github.com` or `github.com`. | Allow outbound HTTPS to GitHub; runners need it to take jobs anyway. |
+| `run sudo ./bin/installdependencies.sh` (Linux) | The runner's system libraries are missing. | Install them with the OS package manager on the admin side (step 5), not with that script. |
+| A managed runner stays `offline` in `runner list`, or the dashboard shows it failing | The agent gave up after 5 failed starts in an hour. `runner list` cannot see that limit, the dashboard can. | Read `~/.agentsmith/runners/<name>/agentsmith-run.log`. Then remove the runner (below) and add it again. |
+| The machine is offline on the dashboard; `service` fails in `doctor` | The agent service is not running. | System service: `sudo /usr/local/bin/agentsmith service status agent --user ci-web`. User service, as the runner account: `agentsmith service status agent`; on Linux the admin runs `sudo loginctl enable-linger ci-web`. |
+| The job stays `Queued` | No online runner has every label in `runs-on`. | Compare step 6's labels with the workflow's `runs-on`. |
+| The job ran, but the dashboard does not show it | The repo is not watched, or GitHub is not connected. | Ask the admin: `agentsmith server watch add acme/web`, and set the poll token. |
 
-Logs: the agent logs to `~/.agentsmith/logs/agent.log` on macOS and to the journal on Linux (`journalctl --user -u agentsmith-agent` for a user service, `journalctl -u agentsmith-agent` for a system service). A runner's own output is in `~/.agentsmith/runners/<name>/agentsmith-run.log`.
+**Logs.** On macOS the agent writes `~/.agentsmith/logs/agent.log` in the runner account. On Linux it logs to the journal: `journalctl -u agentsmith-agent` for a system service, or `journalctl --user -u agentsmith-agent` as the runner account for a user service. A runner's own output is in `~/.agentsmith/runners/<name>/agentsmith-run.log`.
 
-To undo: `agentsmith runner remove <name> --token -` with a removal token on stdin (`gh api -X POST repos/$REPO/actions/runners/remove-token --jq .token`), then `agentsmith service uninstall agent`. The admin revokes the machine on the dashboard.
+**Undo.** Mint a removal token on the admin side (`gh api -X POST repos/acme/web/actions/runners/remove-token --jq .token`) and pipe it to `agentsmith runner remove <name> --token -` in the runner account, the same way as in step 5. Then uninstall the service in the scope it was installed in: `sudo /usr/local/bin/agentsmith service uninstall agent --user ci-web`, or `agentsmith service uninstall agent` as the runner account. The admin revokes the machine on the dashboard.
 
-## For the admin: create the dashboard and a join token without prompts
+## For the admin: set up the dashboard without prompts
 
-Only if the user asked you to set up the dashboard too, on the dashboard machine, as an account that no CI job runs as:
+Only if the user asked you to set up the dashboard too. Work on the dashboard host, as an account that no CI job runs as. The full setup (release files in `dist/`, the service, TLS, two GitHub tokens) is in the [README Quickstart](../README.md#quickstart). The blocks below are alternatives; run one per task.
+
+Initialize, with the password printed once (current release):
 
 ```sh
-agentsmith server init --tailscale                          # prints URL and a generated admin password, once
-agentsmith server init --tailscale --password-file admin-password.txt --json   # (needs #97): writes a generated password 0600, prints none; JSON has data_dir, public_url, listen, password_file
-agentsmith server init --tailscale --password-stdin --json < chosen-password.txt   # (needs #97): your own password, never printed
-agentsmith server github set-token < poll-token.txt         # GitHub token on stdin
-agentsmith server github set-token --token-file poll-token.txt   # (needs #97)
-agentsmith server watch add acme/web
-umask 077; agentsmith server token create | head -n 1 > join-token   # line 1 is the token, line 2 the install command
-agentsmith server token create --json                       # (needs #97): {"token", "expires_at", "command"}
-agentsmith server doctor --json                             # (needs #97): data dir, config, transport, health, GitHub token, watch list, dist/ files
+agentsmith server init --tailscale
 ```
 
-The full dashboard setup (release files, service, TLS, two GitHub tokens) is in the [README Quickstart](../README.md#quickstart). Copy the join token file to the CI machine over a channel you trust (for example `scp` over the overlay network), not through chat.
+Or, without printing the password (needs #97). This writes a generated password to a new `0600` file:
+
+```sh
+umask 077
+agentsmith server init --tailscale --password-file ~/agentsmith-admin-password --json
+```
+
+Or choose the password yourself (needs #97). It is read from stdin and never printed:
+
+```sh
+agentsmith server init --tailscale --password-stdin --json < ~/agentsmith-admin-password
+```
+
+Then follow the Quickstart's steps 4 and 5 (release files into `dist/`, the service). Then connect GitHub and watch the repo. Each token comes from a `0600` file, deleted afterwards:
+
+```sh
+agentsmith server github set-token < ~/poll-token.txt && rm -f ~/poll-token.txt
+# (needs #97) instead: agentsmith server github set-token --token-file ~/poll-token.txt
+agentsmith server watch add acme/web
+```
+
+Check the whole server (needs #97). It is read-only, and covers the data dir, config, transport, health, GitHub token, watch list and `dist/` files:
+
+```sh
+agentsmith server doctor --json
+```
+
+Join tokens: see [step 3](#3-get-a-join-token-admin).
