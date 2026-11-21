@@ -227,14 +227,15 @@ function reposPanel(ctx, store) {
     const v = input.value.trim().replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/$/, '');
     if (!REPO_RE.test(v)) { say(msg, 'err', 'Use owner/repo, for example acme/web.'); return; }
     if (repos.includes(v)) { say(msg, 'err', `${v} is already watched.`); return; }
+    // Clear at once so the next repo can be typed while this one saves; put
+    // the value back only if the save fails and the box is still empty.
     const submitted = input.value;
+    input.value = '';
     try {
       await store.write({ watched_repos: [...repos, v] });
-      // Clear only what was submitted: a draft typed while the save was
-      // pending is kept.
-      if (input.value === submitted) input.value = '';
       say(msg, 'ok', `Watching ${v}.`);
     } catch (err) {
+      if (input.value === '') input.value = submitted;
       say(msg, 'err', err.message);
     }
   });
