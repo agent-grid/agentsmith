@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# Re-render the Mermaid diagrams in docs/how-it-works.md to static SVGs in
+# docs/diagrams/, one light and one dark variant each. The dashboard serves
+# these files (docs/embed.go) on its "How it works" page; GitHub renders the
+# Mermaid source in the .md itself.
+#
+#   scripts/render-diagrams.sh
+#
+# Needs Node.js (npx). Uses a pinned @mermaid-js/mermaid-cli, which drives a
+# headless Chromium. The output is checked for scripts, foreignObject and
+# external references; any hit fails the run.
+set -euo pipefail
+
+MMDC_VERSION="12.2.0"
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+doc="$root/docs/how-it-works.md"
+out="$root/docs/diagrams"
+
+# One name per ```mermaid block, in document order. Adding a diagram to the
+# doc means adding its name here and an entry in web/static/js/pages/docs.js.
+names=(
+  architecture
+  one-machine
+  agent-tick
+  heartbeat
+  storage
+  topology
+  join
+  job
+  attribution
+  security
+)
+
+command -v npx >/dev/null || { echo "render-diagrams: npx (Node.js) is required" >&2; exit 1; }
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+count="$(grep -c '^```mermaid' "$doc")"
+if [ "$count" -ne "${#names[@]}" ]; then
+  echo "render-diagrams: $doc has $count mermaid blocks, the script names ${#names[@]}; update names=()" >&2
+  exit 1
+fi
+
+# Theme variables follow brand/tokens.css. The background is --as-surface so
+# a diagram sits on a card and stays legible when opened on its own.
+theme_config() { # light|dark
+  local bg node border text muted cluster cluster_border note dark
+  if [ "$1" = light ]; then
+    bg='#FFFFFF' node='#FFFFFF' border='#B4BAC3' text='#0B0C0E' muted='#555A63'
+    cluster='#F6F7F8' cluster_border='#D5D9DF' note='#ECEEF1' dark=false
+  else
+    bg='#1A1D23' node='#22262E' border='#3B414C' text='#ECEEF1' muted='#9AA0AA'
+    cluster='#121418' cluster_border='#2A2F38' note='#2A2F38' dark=true
+  fi
+  cat <<JSON
+{
+  "theme": "base",
+  "securityLevel": "strict",
+  "handDrawnSeed": 1,
+  "htmlLabels": false,
+  "fontFamily": "Helvetica, Arial, sans-serif",
+  "flowchart": { "htmlLabels": false, "padding": 12, "wrappingWidth": 260 },
+  "sequence": { "mirrorActors": false },
+  "themeVariables": {
+    "darkMode": $dark,
+    "background": "$bg",
+    "fontFamily": "Helvetica, Arial, sans-serif",
+    "fontSize": "14px",
+    "primaryColor": "$node",
+    "primaryBorderColor": "$border",
+    "primaryTextColor": "$text",
+    "secondaryColor": "$note",
+    "tertiaryColor": "$cluster",
+    "textColor": "$text",
+    "lineColor": "$muted",
+    "mainBkg": "$node",
+    "nodeBorder": "$border",
+    "clusterBkg": "$cluster",
+    "clusterBorder": "$cluster_border",
+    "titleColor": "$text",
+    "edgeLabelBackground": "$bg",
+    "actorBkg": "$node",
+    "actorBorder": "$border",
+    "actorTextColor": "$text",
+    "actorLineColor": "$border",
+    "signalColor": "$muted",
+    "signalTextColor": "$text",
+    "labelBoxBkgColor": "$cluster",
+    "labelBoxBorderColor": "$border",
+    "labelTextColor": "$text",
+    "loopTextColor": "$text",
+    "noteBkgColor": "$note",
+    "noteBorderColor": "$border",
+    "noteTextColor": "$text",
+    "activationBkgColor": "$note",
+    "activationBorderColor": "$border",
+    "sequenceNumberColor": "$bg"
+  }
+}
+JSON
+}
+
+cp "$doc" "$tmp/doc.md"
+for t in light dark; do
+  mkdir -p "$tmp/$t"
+  theme_config "$t" >"$tmp/$t.json"
+  bg="$(sed -n 's/.*"background": "\(#[0-9A-Fa-f]*\)".*/\1/p' "$tmp/$t.json" | head -n1)"
+  npx -y "@mermaid-js/mermaid-cli@$MMDC_VERSION" --quiet \
+    -i "$tmp/doc.md" -o "$tmp/$t/doc.md" -c "$tmp/$t.json" -b "$bg"
+done
+
+mkdir -p "$out"
+rm -f "$out"/*.svg
+i=0
+for name in "${names[@]}"; do
+  i=$((i + 1))
+  for t in light dark; do
+    src="$tmp/$t/doc-$i.svg"
+    dst="$out/$(printf '%02d' "$i")-$name.$t.svg"
+    [ -f "$src" ] || { echo "render-diagrams: missing $src" >&2; exit 1; }
+    # Give the SVG its natural size (width/height from the viewBox) instead of
+    # width="100%" plus an inline max-width, so <img> can size it, and keep
+    # the background on the root so the file stands alone.
+    perl -0pe '
+      s{<svg([^>]*?)\swidth="100%"}{<svg$1}s;
+      s{(<svg[^>]*?)\sstyle="max-width:\s*[0-9.]+px;\s*background-color:\s*([^;"]+);?"}{$1 style="background-color: $2;"}s;
+      if (m{<svg[^>]*?viewBox="[-0-9.]+ [-0-9.]+ ([0-9.]+) ([0-9.]+)"}s) {
+        my ($w, $h) = (int($1 + 0.999), int($2 + 0.999));
+        s{<svg\b}{<svg width="$w" height="$h"};
+      }
+      # Two decimals are plenty for geometry and keep the files small.
+      s{(\s(?:d|transform|points|x|y|x1|x2|y1|y2|cx|cy|r|rx|ry|width|height|viewBox)=")([^"]*)(")}{
+        my ($a, $v, $z) = ($1, $2, $3);
+        $v =~ s/(-?\d+\.\d{3,})/my $r = sprintf("%.2f", $1); $r =~ s{\.?0+$}{}; $r eq "-0" ? "0" : $r/ge;
+        "$a$v$z";
+      }ge;
+    ' "$src" >"$dst"
+    if grep -Eiq '<script|foreignObject|(href|src)="(https?:)?//|url\((["'"'"'])?(https?:)?//|@import|\son[a-z]+=' "$dst"; then
+      echo "render-diagrams: $dst has a script, foreignObject or external reference" >&2
+      exit 1
+    fi
+  done
+done
+
+echo "render-diagrams: wrote $((i * 2)) SVGs to docs/diagrams/"

@@ -112,6 +112,16 @@ func TestEmbeddedUI(t *testing.T) {
 			t.Errorf("%s: %d %s", p, resp.StatusCode, out)
 		}
 	}
+	resp, out = e.do("GET", "/docs/diagrams/01-architecture.dark.svg", nil)
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/svg+xml" ||
+		resp.Header.Get("Content-Security-Policy") == "" || !strings.HasPrefix(string(out), "<svg ") {
+		t.Fatalf("diagram: %d %v", resp.StatusCode, resp.Header)
+	}
+	for _, p := range []string{"/docs/diagrams/nope.svg", "/docs/how-it-works.md", "/docs/embed.go", "/diagrams/01-architecture.dark.svg"} {
+		if resp, _ := e.do("GET", p, nil); resp.StatusCode != http.StatusNotFound {
+			t.Errorf("%s: %d", p, resp.StatusCode)
+		}
+	}
 	if _, out := e.do("GET", "/healthz", nil); string(out) != "ok\n" {
 		t.Errorf("healthz: %q", out)
 	}

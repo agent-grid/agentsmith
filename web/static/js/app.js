@@ -15,6 +15,7 @@ const NAV = [
   ['repos', 'Repos', 'folder-git-2'],
   ['benchmarks', 'Benchmarks', 'gauge'],
   ['capacity', 'Capacity', 'chart-column'],
+  ['docs', 'How it works', 'book-open'],
   ['settings', 'Settings', 'settings'],
 ];
 
@@ -27,6 +28,7 @@ const PAGES = {
   benchmarks: () => import('./pages/benchmarks.js'),
   capacity: () => import('./pages/capacity.js'),
   settings: () => import('./pages/settings.js'),
+  docs: () => import('./pages/docs.js'),
   login: () => import('./pages/login.js'),
 };
 
@@ -67,6 +69,7 @@ function resolve({ parts }) {
     case 'benchmarks': return { key: 'benchmarks', nav: 'benchmarks', params: {} };
     case 'capacity': return { key: 'capacity', nav: 'capacity', params: {} };
     case 'settings': return { key: 'settings', nav: 'settings', params: {} };
+    case 'docs': return { key: 'docs', nav: 'docs', params: {} };
     case 'login': return { key: 'login', nav: null, params: {} };
     default: return { key: 'notfound', nav: null, params: {} };
   }
