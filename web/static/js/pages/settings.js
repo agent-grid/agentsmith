@@ -75,6 +75,8 @@ export function view(ctx, st) {
       if (el) el.scrollIntoView({ block: 'start' });
     });
   }
+  // ?watch=1 (Repos and Jobs "Add repository"): focus the watched-repo field.
+  if (ctx.query.get('watch') === '1') requestAnimationFrame(focusRepoInput);
 }
 
 // One write-only token field. kind: poll | provision.

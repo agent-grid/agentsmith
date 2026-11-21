@@ -33,10 +33,10 @@ func (s *Server) initJobs() error {
 
 func (s *Server) startJobs(ctx context.Context) {
 	if s.Cfg.Demo {
-		go s.keepDemoAlive(ctx)
+		s.goBackground(func() { s.keepDemoAlive(ctx) })
 		return
 	}
-	go s.pollLoop(ctx)
+	s.goBackground(func() { s.pollLoop(ctx) })
 }
 
 // mintRegistrationToken mints with the provision PAT. Without an app
