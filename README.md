@@ -35,6 +35,8 @@ Running now
 - A capacity estimate in merges per day, and the job minutes that ran outside your fleet.
 - Add a machine with one pasted command.
 
+How it works, in diagrams (processes, stats, storage, multi-machine flow, security): [docs/how-it-works.md](docs/how-it-works.md).
+
 ## Why
 
 Hosted CI is billed per minute. When AI agents open and merge pull requests all day, CI minutes grow with merges, not with headcount. We watched a CI bill go from under $100 to over $1,000 in one week.
