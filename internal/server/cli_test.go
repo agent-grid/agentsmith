@@ -225,6 +225,19 @@ func TestTokenCreateOutput(t *testing.T) {
 	if err := c.main([]string{"token", "create", "--data-dir", dir, "--runner-repo", "acme/web", "--runner-labels", "fleet-test, gpu", "--runner-count", "2", "--no-default-labels"}); err != nil {
 		t.Fatal(err)
 	}
+	// Runner-spec tokens are single-use and last at most an hour (issue #12).
+	for _, args := range [][]string{{"--uses", "2"}, {"--ttl", "61m"}, {"--ttl", "2h"}, {"--uses", "50", "--ttl", "15m"}} {
+		c = newTestCLI("")
+		err := c.main(append([]string{"token", "create", "--data-dir", dir, "--runner-repo", "acme/web"}, args...))
+		if err == nil || !strings.Contains(err.Error(), "a join token that creates a runner must") || c.out.Len() != 0 {
+			t.Fatalf("%v: %v, stdout %q", args, err, c.out.String())
+		}
+	}
+	for _, args := range [][]string{{"--uses", "1", "--ttl", "1h"}, {"--ttl", "15m"}} {
+		if err := newTestCLI("").main(append([]string{"token", "create", "--data-dir", dir, "--runner-repo", "acme/web"}, args...)); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
 
 	// The CLI prints the https form for an https public URL.
 	b, _ := json.Marshal(Config{Listen: "127.0.0.1:7878", PublicURL: "https://ci.example.com"})

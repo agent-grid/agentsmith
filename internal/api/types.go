@@ -418,8 +418,8 @@ type SetTokenRequest struct {
 }
 
 type JoinTokenRequest struct {
-	TTLMinutes int         `json:"ttl_minutes,omitempty"` // default 60, max 10080
-	Uses       int         `json:"uses,omitempty"`        // default 1, max 50
+	TTLMinutes int         `json:"ttl_minutes,omitempty"` // default 60, max 10080 (max 60 with Runner)
+	Uses       int         `json:"uses,omitempty"`        // default 1, max 50 (exactly 1 with Runner)
 	Runner     *RunnerSpec `json:"runner,omitempty"`
 }
 

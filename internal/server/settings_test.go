@@ -167,13 +167,60 @@ func TestJoinTokens(t *testing.T) {
 			t.Errorf("%s: %d %s", name, resp.StatusCode, out)
 		}
 	}
-	e.mustStatus(http.StatusOK, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{TTLMinutes: 10080, Uses: 50,
-		Runner: &api.RunnerSpec{Repo: "ACME/web", Labels: []string{"fleet-test", "gpu.big_1"}, Count: 8, NoDefaultLabels: true}})
+	// Without a runner spec the wide limits still apply.
+	e.mustStatus(http.StatusOK, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{TTLMinutes: 10080, Uses: 50})
+	jt = decode[api.JoinTokenResponse](t, e.mustStatus(http.StatusOK, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{TTLMinutes: 60, Uses: 1,
+		Runner: &api.RunnerSpec{Repo: "ACME/web", Labels: []string{"fleet-test", "gpu.big_1"}, Count: 8, NoDefaultLabels: true}}))
 	var specJSON string
-	_ = e.st.DB.QueryRow(`SELECT runner_spec_json FROM join_tokens WHERE uses_left = 50`).Scan(&specJSON)
+	_ = e.st.DB.QueryRow(`SELECT runner_spec_json FROM join_tokens WHERE hash = ?`, hashToken(jt.Token)).Scan(&specJSON)
 	var spec api.RunnerSpec
 	if err := json.Unmarshal([]byte(specJSON), &spec); err != nil || spec.Repo != "acme/web" || spec.Count != 8 || !spec.NoDefaultLabels || len(spec.Labels) != 2 {
 		t.Fatalf("stored spec %q: %v", specJSON, err)
+	}
+}
+
+// A runner-spec join token registers a runner on the repo, so it must be
+// single-use and expire within an hour (issue #12).
+func TestRunnerJoinTokenLimits(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+	e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", validSettings())
+	spec := func() *api.RunnerSpec { return &api.RunnerSpec{Repo: "acme/web"} }
+
+	bad := map[string]struct {
+		req  api.JoinTokenRequest
+		want string
+	}{
+		"two uses":     {api.JoinTokenRequest{Uses: 2, Runner: spec()}, "must be single-use (uses 1)"},
+		"fifty uses":   {api.JoinTokenRequest{Uses: 50, TTLMinutes: 15, Runner: spec()}, "must be single-use (uses 1)"},
+		"61 minutes":   {api.JoinTokenRequest{TTLMinutes: 61, Runner: spec()}, "must expire within 60 minutes"},
+		"seven days":   {api.JoinTokenRequest{TTLMinutes: 10080, Uses: 1, Runner: spec()}, "must expire within 60 minutes"},
+		"both too big": {api.JoinTokenRequest{TTLMinutes: 240, Uses: 3, Runner: spec()}, "must be single-use"},
+	}
+	for name, c := range bad {
+		resp, out := e.do("POST", "/api/ui/join-tokens", c.req)
+		eb := decode[api.ErrorResponse](t, out).Error
+		if resp.StatusCode != http.StatusBadRequest || eb.Code != "bad_request" || !strings.Contains(eb.Message, c.want) {
+			t.Errorf("%s: %d %+v", name, resp.StatusCode, eb)
+		}
+	}
+	var n int
+	_ = e.st.DB.QueryRow(`SELECT COUNT(*) FROM join_tokens`).Scan(&n)
+	if n != 0 {
+		t.Fatalf("%d tokens stored by refused requests", n)
+	}
+
+	// Omitted uses and ttl default to 1 and 60; the limits themselves pass.
+	for _, req := range []api.JoinTokenRequest{{Runner: spec()}, {Uses: 1, TTLMinutes: 60, Runner: spec()}, {TTLMinutes: 15, Runner: spec()}} {
+		jt := decode[api.JoinTokenResponse](t, e.mustStatus(http.StatusOK, "POST", "/api/ui/join-tokens", req))
+		tok, err := e.st.UsableJoinToken(context.Background(), hashToken(jt.Token), e.now())
+		want := time.Hour
+		if req.TTLMinutes != 0 {
+			want = time.Duration(req.TTLMinutes) * time.Minute
+		}
+		if err != nil || tok.UsesLeft != 1 || tok.ExpiresAt.Sub(tok.CreatedAt) != want {
+			t.Fatalf("%+v stored as %+v %v", req, tok, err)
+		}
 	}
 }
 

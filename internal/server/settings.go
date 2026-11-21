@@ -217,6 +217,21 @@ func (s *Server) handleGitHubTokenDelete(w http.ResponseWriter, r *http.Request)
 var errPlainHTTP = errors.New("refusing to create a join token: agents would reach this server over plain HTTP across the network and that was not allowed; " +
 	"re-run `agentsmith server init` with --tailscale or --insecure-http (only over an encrypted overlay), or serve HTTPS with --tls-cert/--tls-key")
 
+// A join token with a runner spec mints a GitHub registration token for the
+// watched repo on every use, so it is single-use and short-lived: whoever
+// sees the join command could otherwise register their own runners.
+const (
+	runnerJoinUses       = 1
+	runnerJoinTTLMinutes = 60
+)
+
+// runnerJoinTokenTooBroad reports whether a stored runner-spec token exceeds
+// those limits (defence in depth at enroll time).
+func runnerJoinTokenTooBroad(jt store.JoinToken) bool {
+	return jt.RunnerSpecJSON != "" &&
+		(jt.UsesLeft > runnerJoinUses || jt.ExpiresAt.Sub(jt.CreatedAt) > runnerJoinTTLMinutes*time.Minute)
+}
+
 // createJoinToken validates req, stores a new join token and returns it with
 // the install command. Validation failures are inputErrors.
 func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) (api.JoinTokenResponse, error) {
@@ -240,6 +255,13 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 	}
 	specJSON := ""
 	if req.Runner != nil {
+		if uses != runnerJoinUses {
+			return out, inputErrorf("a join token that creates a runner must be single-use (uses 1): it registers a runner on your repo")
+		}
+		if ttl > runnerJoinTTLMinutes {
+			return out, inputErrorf("a join token that creates a runner must expire within %d minutes (ttl_minutes 1–%d): it registers a runner on your repo",
+				runnerJoinTTLMinutes, runnerJoinTTLMinutes)
+		}
 		spec := *req.Runner
 		spec.Repo = strings.ToLower(strings.TrimSpace(spec.Repo))
 		st, err := s.Store.Settings(ctx)

@@ -126,6 +126,54 @@ func TestEnrollRunnerSpecFailureKeepsUse(t *testing.T) {
 	}
 }
 
+// A stored runner-spec token that is not single-use and short-lived (from
+// before the create-time limit, or written by hand) is refused at enroll,
+// before any registration token is minted.
+func TestEnrollRefusesBroadRunnerSpecToken(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+	e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", validSettings())
+	ctx, now := context.Background(), e.now()
+	spec := `{"repo":"acme/web","count":1}`
+	cases := map[string]store.JoinToken{
+		"two uses":   {CreatedAt: now, ExpiresAt: now.Add(30 * time.Minute), UsesLeft: 2, RunnerSpecJSON: spec},
+		"61 minutes": {CreatedAt: now, ExpiresAt: now.Add(61 * time.Minute), UsesLeft: 1, RunnerSpecJSON: spec},
+		"seven days": {CreatedAt: now.Add(-time.Hour), ExpiresAt: now.Add(6 * 24 * time.Hour), UsesLeft: 1, RunnerSpecJSON: spec},
+	}
+	i := 0
+	for name, jt := range cases {
+		i++
+		token := fmt.Sprintf("asj_TESTTOKENbroad%07d", i)
+		jt.Hash = hashToken(token)
+		if err := e.st.CreateJoinToken(ctx, jt); err != nil {
+			t.Fatal(err)
+		}
+		resp, out := e.do("POST", "/api/agent/v1/enroll", api.EnrollRequest{JoinToken: token, Host: testHost("build-1")}, withoutHeader("Origin"))
+		eb := decode[api.ErrorResponse](t, out).Error
+		if resp.StatusCode != http.StatusForbidden || eb.Code != "forbidden" ||
+			eb.Message != "this join token creates a runner but is not single-use and short-lived; create a new join token" {
+			t.Errorf("%s: %d %+v", name, resp.StatusCode, eb)
+		}
+		if tok, err := e.st.UsableJoinToken(ctx, jt.Hash, now); err != nil || tok.UsesLeft != jt.UsesLeft {
+			t.Errorf("%s: use consumed: %+v %v", name, tok, err)
+		}
+	}
+	var machines int
+	_ = e.st.DB.QueryRow(`SELECT COUNT(*) FROM machines`).Scan(&machines)
+	if machines != 0 {
+		t.Fatalf("machine created from a refused token")
+	}
+
+	// The same shape without a runner spec still enrolls.
+	plain := "asj_TESTTOKENplain0000000"
+	if err := e.st.CreateJoinToken(ctx, store.JoinToken{Hash: hashToken(plain), CreatedAt: now, ExpiresAt: now.Add(7 * 24 * time.Hour), UsesLeft: 50}); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := e.enroll(plain); code != http.StatusOK {
+		t.Fatalf("plain broad token: %d", code)
+	}
+}
+
 func TestHeartbeatAuthAndBounds(t *testing.T) {
 	e := newTestEnv(t)
 	er := e.mustEnroll()
