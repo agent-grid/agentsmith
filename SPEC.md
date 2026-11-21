@@ -196,6 +196,7 @@ Goal: the admin clicks **Connect GitHub**, types a short code at `https://github
 - **Where secrets may not appear:** tokens, the device code and the user code never appear in URLs, logs, upstream error text, generic status records or browser storage. Failures map to fixed local codes. The prefix redactor (`ghu_`, `ghr_`, …) stays as a backstop only.
 - **Storage:** the app credential record is one row in the `secrets` table, under the same file and backup rules as the PAT.
 - **Who can act:** every GitHub endpoint needs the admin session. Every write needs the browser-write rules.
+- **Demo mode:** `server run --demo` disables Connect GitHub, repo discovery and the pasted tokens. Its password is public, so the GitHub endpoints answer 403 there.
 - **Host check:** the dashboard rejects requests whose Host is not the `public_url` host and port, the listen address and port, or the literal loopback names `localhost`, `127.0.0.1` and `[::1]` (compared as strings, never looked up in DNS) (issue #13). Forwarded headers are ignored. This ships with this feature.
 
 **API.** §5.2 and `internal/api` define the device start, status, cancel and confirm calls, the repo list and the disconnect, with the codes:
