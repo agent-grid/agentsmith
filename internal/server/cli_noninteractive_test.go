@@ -600,3 +600,143 @@ func TestInputCheckedBeforeDataDirIsTouched(t *testing.T) {
 		}
 	}
 }
+
+// A failed init removes only what it created: a WAL that was already there
+// (it may hold committed data) is never touched.
+func TestFailedInitKeepsPreexistingFiles(t *testing.T) {
+	wal := []byte("pre-existing WAL bytes")
+	t.Run("WAL without its database", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "srv")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, dbFileName+"-wal"), wal, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := newTestCLI("").main([]string{"init", "--data-dir", dir})
+		if err == nil || !strings.Contains(err.Error(), "may hold data") {
+			t.Fatalf("init beside an orphan WAL: %v", err)
+		}
+		if b, _ := os.ReadFile(filepath.Join(dir, dbFileName+"-wal")); !bytes.Equal(b, wal) {
+			t.Fatal("the pre-existing WAL was changed or removed")
+		}
+		if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+			t.Fatalf("init left %d entries, want only the WAL", len(entries))
+		}
+	})
+	t.Run("symlinked data dir", func(t *testing.T) {
+		real := t.TempDir()
+		if err := os.WriteFile(filepath.Join(real, dbFileName+"-wal"), wal, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(t.TempDir(), "srv")
+		if err := os.Symlink(real, link); err != nil {
+			t.Fatal(err)
+		}
+		pw := filepath.Join(t.TempDir(), "pw")
+		if err := newTestCLI("").main([]string{"init", "--data-dir", link, "--password-file", pw}); err == nil {
+			t.Fatal("init accepted a symlinked data dir")
+		}
+		if b, _ := os.ReadFile(filepath.Join(real, dbFileName+"-wal")); !bytes.Equal(b, wal) {
+			t.Fatal("the WAL behind the symlink was changed or removed")
+		}
+		if _, err := os.Lstat(pw); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("a password file was written for a refused data dir")
+		}
+	})
+	t.Run("invalid entry in a regular data dir", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "srv")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, dbFileName+"-wal"), wal, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(dir, dbFileName), 0o700); err != nil { // not a regular file
+			t.Fatal(err)
+		}
+		if err := newTestCLI("").main([]string{"init", "--data-dir", dir}); err == nil {
+			t.Fatal("init accepted a directory where the database goes")
+		}
+		if b, _ := os.ReadFile(filepath.Join(dir, dbFileName+"-wal")); !bytes.Equal(b, wal) {
+			t.Fatal("the pre-existing WAL was changed or removed")
+		}
+	})
+	t.Run("--force keeps the existing database when the password fails", func(t *testing.T) {
+		dir := initForTest(t)
+		before, _ := os.ReadFile(filepath.Join(dir, dbFileName))
+		c := newTestCLI("")
+		c.writeConfig = func(Config) error { return errors.New("injected config failure") }
+		if err := c.main([]string{"init", "--force", "--data-dir", dir}); err == nil {
+			t.Fatal("init succeeded")
+		}
+		after, err := os.ReadFile(filepath.Join(dir, dbFileName))
+		if err != nil || !bytes.Equal(before, after) || !pathExists(configPath(dir)) {
+			t.Fatal("a failed init --force removed or changed existing files")
+		}
+	})
+}
+
+// The password file is checked and written at one resolved path: a symlink
+// followed by ".." or a case variant of the data dir cannot reach
+// server.json.
+func TestPasswordFilePathResolvesBeforeCheck(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "srv")
+	if err := newTestCLI("first-password-1\n").main([]string{"init", "--data-dir", dir, "--password-stdin"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "child"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(filepath.Join(dir, "child"), link); err != nil {
+		t.Fatal(err)
+	}
+	cfgBefore, _ := os.ReadFile(configPath(dir))
+	paths := []string{
+		link + "/../server.json.pw",        // resolves into the data dir
+		link + "/../child/pw",              // inside, via the symlink
+		filepath.Join(base, "SRV") + "/pw", // case variant: the data dir on a case-insensitive fs, absent otherwise
+		base + "/..",
+		base + "/",
+	}
+	for _, p := range paths {
+		for _, cmd := range [][]string{
+			{"passwd", "--data-dir", dir, "--password-file", p},
+			{"init", "--force", "--data-dir", dir, "--password-file", p},
+		} {
+			err := newTestCLI("").main(cmd)
+			if err == nil {
+				t.Fatalf("%s accepted %q", cmd[0], p)
+			}
+		}
+	}
+	if after, _ := os.ReadFile(configPath(dir)); !bytes.Equal(cfgBefore, after) || !storedPasswordMatches(t, dir, "first-password-1") {
+		t.Fatal("server.json or the password changed")
+	}
+	entries, _ := os.ReadDir(filepath.Join(dir, "child"))
+	if len(entries) != 0 {
+		t.Fatal("a password file was written inside the data dir")
+	}
+}
+
+func TestWatchVerbAndTLSPathNotEchoed(t *testing.T) {
+	const secret = "s3cretTESTwatch"
+	missing := filepath.Join(t.TempDir(), "srv")
+	for _, args := range [][]string{
+		{"watch", secret, "--bogus"},
+		{"watch", secret},
+		{"init", "--data-dir", missing, "--tls-cert", "/nope/" + secret, "--tls-key", "/nope/" + secret},
+	} {
+		c := newTestCLI("")
+		err := c.main(args)
+		if cliutil.Code(err) != cliutil.Usage || strings.Contains(err.Error(), secret) || strings.Contains(c.out.String()+c.errOut.String(), secret) {
+			t.Errorf("%s: %v", args[0], err)
+		}
+	}
+	err := newTestCLI("").main([]string{"init", "--data-dir", missing, "--tls-cert", "/nope/" + secret, "--tls-key", "/nope/x"})
+	if err == nil || !strings.Contains(err.Error(), "--tls-cert") {
+		t.Fatalf("TLS error does not name the option: %v", err)
+	}
+}

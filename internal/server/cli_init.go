@@ -104,16 +104,13 @@ func (c *cli) initServer(o initOptions) (Config, string, error) {
 	if (o.TLSCert == "") != (o.TLSKey == "") {
 		return cfg, "", cliutil.Usagef("--tls-cert and --tls-key go together")
 	}
-	for _, f := range []string{o.TLSCert, o.TLSKey} {
-		if f == "" {
+	for _, f := range []struct{ flag, path string }{{"--tls-cert", o.TLSCert}, {"--tls-key", o.TLSKey}} {
+		if f.path == "" {
 			continue
 		}
-		abs, err := filepath.Abs(f)
-		if err != nil {
-			return cfg, "", err
-		}
-		if _, err := os.Stat(abs); err != nil {
-			return cfg, "", fmt.Errorf("TLS file: %w", err)
+		// Named by option, never by path: a secret may sit in its place.
+		if _, err := os.Stat(f.path); err != nil {
+			return cfg, "", cliutil.Usagef("%s: cannot read the file; give the path of the PEM file", f.flag)
 		}
 	}
 	cfg.TLSCert, cfg.TLSKey = absOrEmpty(o.TLSCert), absOrEmpty(o.TLSKey)
@@ -145,67 +142,99 @@ func (c *cli) initServer(o initOptions) (Config, string, error) {
 	if _, err := os.Stat(configPath(dir)); err == nil && !o.Force {
 		return cfg, "", fmt.Errorf("%s already exists; pass --force to overwrite it (this also resets the admin password)", configPath(dir))
 	}
+	// Validate an existing data dir before creating anything, so a failed
+	// init never cleans up in a directory that was not ours to begin with.
+	dirExisted := pathExists(dir)
+	if dirExisted {
+		if err := securePaths(dir); err != nil {
+			return cfg, "", err
+		}
+	}
+	// A -wal or -shm without its database may hold committed data; SQLite
+	// would replay it into a new database. Leave it for the admin.
+	db := filepath.Join(dir, dbFileName)
+	dbExisted := pathExists(db)
+	if !dbExisted && (pathExists(db+"-wal") || pathExists(db+"-shm")) {
+		return cfg, "", fmt.Errorf("%s-wal or -shm exists without %s and may hold data; move them out of %s, then run init again", dbFileName, dbFileName, dir)
+	}
 	pw := o.Password
 	if pw == "" {
 		if pw, err = generatePassword(); err != nil {
 			return cfg, "", err
 		}
 	}
-	// The password file comes first, created exclusively: if that fails,
-	// nothing else has been written and a corrected retry just works.
-	if o.PasswordFile != "" {
-		if err := passwordFileOutside(o.PasswordFile, dir); err != nil {
-			return cfg, "", err
-		}
-		if err := cliutil.WriteSecretFile(o.PasswordFile, pw); err != nil {
-			return cfg, "", fmt.Errorf("%w; nothing was initialised", err)
-		}
-	}
-	// On a later failure, remove what this init created, so a fixed retry
-	// starts clean. Files that existed before (init --force) are kept.
-	dirExisted, cfgExisted, dbExisted := pathExists(dir), pathExists(configPath(dir)), pathExists(filepath.Join(dir, dbFileName))
+	// created lists what this invocation created, each path recorded right
+	// after it was created. A failure removes exactly those, newest first;
+	// anything that existed before (a WAL, an old server.json) is kept.
+	var created []string
+	var st interface{ Close() error }
 	rollback := func(err error) error {
-		if o.PasswordFile != "" {
-			_ = os.Remove(o.PasswordFile)
+		if st != nil {
+			_ = st.Close()
+			st = nil
 		}
-		if !cfgExisted {
-			_ = os.Remove(configPath(dir))
-		}
-		if !dbExisted {
-			for _, suffix := range []string{"", "-wal", "-shm"} {
-				_ = os.Remove(filepath.Join(dir, dbFileName+suffix))
-			}
-		}
-		if !dirExisted {
-			_ = os.Remove(dir) // only when empty
+		for i := len(created) - 1; i >= 0; i-- {
+			_ = os.Remove(created[i])
 		}
 		return err
 	}
-	if err := ensurePrivateDir(dir); err != nil {
-		return cfg, "", rollback(err)
+	// The password file comes first, created exclusively: if that fails,
+	// nothing else has been written and a corrected retry just works.
+	if o.PasswordFile != "" {
+		final, err := passwordFileOutside(o.PasswordFile, dir)
+		if err != nil {
+			return cfg, "", err
+		}
+		if err := cliutil.WriteSecretFile(final, pw); err != nil {
+			return cfg, "", fmt.Errorf("%w; nothing was initialised", err)
+		}
+		created = append(created, final)
 	}
-	if err := securePaths(dir); err != nil {
-		return cfg, "", rollback(err)
+	if !dirExisted {
+		if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+			return cfg, "", rollback(err)
+		}
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			return cfg, "", rollback(err)
+		}
+		created = append(created, dir)
+		if err := securePaths(dir); err != nil {
+			return cfg, "", rollback(err)
+		}
 	}
 	// server.json first (atomic temp + rename). If it cannot be written, the
 	// old password and sessions are untouched.
+	cfgExisted := pathExists(configPath(dir))
 	if err := c.writeConfig(cfg); err != nil {
 		return cfg, "", rollback(fmt.Errorf("writing %s: %w (the admin password was not changed)", configPath(dir), err))
+	}
+	if !cfgExisted {
+		created = append(created, configPath(dir))
 	}
 	// Then the password and the session purge, in one transaction.
 	notChanged := func(err error) error {
 		if !cfgExisted {
-			return rollback(fmt.Errorf("setting the admin password failed: %w; nothing was kept, fix the cause and run init again", err))
+			return rollback(fmt.Errorf("setting the admin password failed: %w; what init created was removed, fix the cause and run init again", err))
 		}
 		return rollback(fmt.Errorf("%s was written, but setting the admin password failed: %w. "+
 			"Any previous admin password still works; re-run `agentsmith server init --force` or `agentsmith server passwd`", configPath(dir), err))
 	}
-	st, err := openStore(dir)
+	opened, err := openStore(dir)
+	if !dbExisted && pathExists(db) {
+		// A new database and the sidecars SQLite makes for it are ours (none
+		// existed before, checked above), even when opening it then failed.
+		created = append(created, db, db+"-wal", db+"-shm")
+	}
 	if err != nil {
 		return cfg, "", notChanged(err)
 	}
-	defer st.Close()
-	if err := setAdminPassword(context.Background(), st, pw); err != nil {
+	st = opened
+	defer func() {
+		if st != nil {
+			_ = st.Close()
+		}
+	}()
+	if err := setAdminPassword(context.Background(), opened, pw); err != nil {
 		return cfg, "", notChanged(err)
 	}
 	return cfg, pw, nil
@@ -216,32 +245,41 @@ func pathExists(p string) bool {
 	return err == nil
 }
 
-// passwordFileOutside refuses a --password-file inside the data dir: there
-// it could become server.json, the database or one of its sidecars.
-func passwordFileOutside(file, dataDir string) error {
-	inside := func(f, d string) bool {
-		rel, err := filepath.Rel(d, f)
-		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+// passwordFileOutside resolves a --password-file path the way the kernel
+// will: the parent directory with its symlinks and ".." resolved
+// (EvalSymlinks, before any cleaning), plus a plain final name. It refuses
+// a parent inside the data dir, comparing each ancestor with os.SameFile so
+// a case variant on a case-insensitive filesystem cannot slip past. The
+// caller opens exactly the returned path.
+func passwordFileOutside(file, dataDir string) (string, error) {
+	parent, base := ".", file
+	if i := strings.LastIndex(file, "/"); i >= 0 {
+		parent, base = file[:i], file[i+1:]
+		if parent == "" {
+			parent = "/"
+		}
 	}
-	f, err := filepath.Abs(file)
+	if base == "" || base == "." || base == ".." {
+		return "", cliutil.Usagef("the password file path must end in a file name")
+	}
+	resolved, err := filepath.EvalSymlinks(parent)
 	if err != nil {
-		return err
+		return "", cliutil.Usagef("the password file's directory does not exist or cannot be read")
 	}
-	d := filepath.Clean(dataDir)
-	if inside(f, d) {
-		return cliutil.Usagef("the password file must be outside the data dir; give a path elsewhere")
+	if resolved, err = filepath.Abs(resolved); err != nil {
+		return "", err
 	}
-	// Compare resolved directories too, where they exist.
-	if rf, err := filepath.EvalSymlinks(filepath.Dir(f)); err == nil {
-		rd := d
-		if r, err := filepath.EvalSymlinks(d); err == nil {
-			rd = r
+	if dfi, err := os.Stat(dataDir); err == nil {
+		for a := resolved; ; a = filepath.Dir(a) {
+			if afi, err := os.Stat(a); err == nil && os.SameFile(afi, dfi) {
+				return "", cliutil.Usagef("the password file must be outside the data dir; give a path elsewhere")
+			}
+			if filepath.Dir(a) == a {
+				break
+			}
 		}
-		if inside(filepath.Join(rf, filepath.Base(f)), rd) {
-			return cliutil.Usagef("the password file must be outside the data dir; give a path elsewhere")
-		}
 	}
-	return nil
+	return filepath.Join(resolved, base), nil
 }
 
 // setAdminPassword stores the bcrypt hash and logs every session out, in one

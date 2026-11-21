@@ -158,7 +158,12 @@ func checkDataDir(out *serverChecks, dir, initFix string) bool {
 		return false
 	}
 	if uid, ok := ownerUID(fi); ok && uid != geteuid() && geteuid() != 0 {
-		out.add("server.data_dir", api.CheckFail, dir+" is owned by another user", "run server doctor as the server's service user (or with sudo)")
+		owner := "<owner>"
+		if uid, ok := ownerUID(fi); ok {
+			owner = fmt.Sprintf("'#%d'", uid)
+		}
+		out.add("server.data_dir", api.CheckFail, dir+" is owned by another user",
+			"run it as the owner: sudo -u "+owner+" agentsmith server doctor --data-dir "+cliutil.ShellQuote(dir))
 		return false
 	}
 	var bad []string

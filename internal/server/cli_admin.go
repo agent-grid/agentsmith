@@ -59,9 +59,11 @@ func (c *cli) passwd(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := passwordFileOutside(*pwFile, dir); err != nil {
+		final, err := passwordFileOutside(*pwFile, dir)
+		if err != nil {
 			return err
 		}
+		*pwFile = final // write exactly the path that was checked
 	}
 	_, st, err := openAdmin(*dataDir)
 	if err != nil {
@@ -213,7 +215,10 @@ func (c *cli) watch(args []string) error {
 		return cliutil.Usagef("usage: agentsmith server watch add|remove|list [owner/repo]")
 	}
 	verb := args[0]
-	fs := c.flagSet("watch " + verb)
+	if verb != "list" && verb != "add" && verb != "remove" {
+		return cliutil.Usagef("unknown watch command (add, remove, list)")
+	}
+	fs := c.flagSet("watch")
 	dataDir := fs.String("data-dir", "", "data directory")
 	pos, err := parseInterspersed(fs, args[1:])
 	if err != nil {
