@@ -12,6 +12,18 @@
   Think of it as the open-source Blacksmith: Blacksmith bills by the minute; Agent Smith bills you <code>[REDACTED]</code>. It is zero.
 </p>
 
+## For AI agents
+
+Give your coding agent a shell on the CI machine and paste this, with your dashboard's URL:
+
+```text
+Install Agent Smith on this machine and add it to my fleet at <dashboard-url>.
+Follow https://github.com/agent-grid/agentsmith/blob/main/docs/agents.md step by step.
+I will put the join token in ~/.agentsmith-join-token; read it from that file and never put it on a command line.
+```
+
+The [agent runbook](docs/agents.md) covers install, join, adding a runner, proving a job runs and switching `runs-on`. The same steps come as a skill in [`skills/agentsmith-setup`](skills/agentsmith-setup/SKILL.md), and [`llms.txt`](llms.txt) indexes the docs. New to self-hosted runners? Start with [Self-hosted runners in 5 minutes](docs/self-hosted-runners-in-5-minutes.md).
+
 ## What it is
 
 Agent Smith is one standalone binary, `agentsmith` (built without cgo), with two roles. On each CI machine it supervises GitHub Actions self-hosted runners and reports machine stats; on one machine it hosts a dashboard for the whole fleet. GitHub's own runner still executes the jobs: Agent Smith puts runners on your machines and tells you whether they keep up, with utilization, queue time, per-machine speed and remaining capacity.
