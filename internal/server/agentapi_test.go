@@ -762,7 +762,7 @@ func TestSparkWindowExcludesFutureSamples(t *testing.T) {
 		at(-24*time.Hour-time.Second, 1), // just before the window
 		at(-24*time.Hour, 2),             // first second of the window
 		at(0, 10),                        // now
-		at(time.Second, 3),               // just ahead
+		at(time.Minute, 3),               // ahead (a minute, so the later UI request's clock never reaches it)
 		at(4*time.Minute, 90),            // ahead, still accepted by ingest
 	}}
 	if code, out := e.heartbeat(er.AgentToken, hb); code != http.StatusOK {
