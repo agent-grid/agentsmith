@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"github.com/agent-grid/agentsmith/internal/agent/config"
 )
 
 // Names in the binary's directory.
@@ -23,23 +25,30 @@ const (
 
 // protectedDir is the binary's directory, checked once and then used only
 // through one handle (design review F2): every ancestor of its physical path
-// belongs to a trusted owner and is closed to group and other write, the
+// belongs to a trusted owner and is closed to group and other write and to
+// ACL grants (config.Trust), the
 // directory is held open by os.Root, and its identity (device and inode) is
 // checked again before every link, rename and exec.
 type protectedDir struct {
-	path    string // physical path
-	root    *os.Root
-	lock    *os.File
-	dev     uint64
-	ino     uint64
-	trusted func(uid uint32) bool
-	hook    func(step string) error
+	path  string // physical path
+	root  *os.Root
+	lock  *os.File
+	dev   uint64
+	ino   uint64
+	trust config.Trust
+	hook  func(step string) error
 }
 
-// checkAncestry resolves path to its physical form and requires every
-// component from / down to be a directory owned by a trusted uid without
-// group or other write. A sticky world-writable directory such as /tmp fails.
-func checkAncestry(path string, trusted func(uid uint32) bool) (string, *syscall.Stat_t, error) {
+// checkAncestry requires the path to be trusted by trust (config.Trust, the
+// agent's ACL-aware rule): every directory from / down, including those
+// reached through a symlink, and the directory itself owned by the trusted
+// uid or root, closed to group and other write, and without an ACL entry that
+// lets another account change it. A sticky world-writable directory such as
+// /tmp fails. It then resolves the physical path and returns its identity.
+func checkAncestry(path string, trust config.Trust) (string, *syscall.Stat_t, error) {
+	if err := trust.CheckPath(path); err != nil {
+		return "", nil, fmt.Errorf("%v; another account could swap the binary", err)
+	}
 	physical, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return "", nil, fmt.Errorf("cannot resolve %s", path)
@@ -48,41 +57,18 @@ func checkAncestry(path string, trusted func(uid uint32) bool) (string, *syscall
 	if !filepath.IsAbs(physical) {
 		return "", nil, errors.New("binary directory must be absolute")
 	}
-	parts := strings.Split(strings.TrimPrefix(physical, "/"), "/")
-	current := "/"
-	var last *syscall.Stat_t
-	for i := -1; i < len(parts); i++ {
-		if i >= 0 {
-			if parts[i] == "" {
-				continue
-			}
-			current = filepath.Join(current, parts[i])
-		}
-		var st syscall.Stat_t
-		if err := syscall.Lstat(current, &st); err != nil {
-			return "", nil, fmt.Errorf("cannot inspect %s", current)
-		}
-		if st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
-			return "", nil, fmt.Errorf("%s is not a directory", current)
-		}
-		if !trusted(st.Uid) || st.Mode&0o022 != 0 {
-			return "", nil, fmt.Errorf("%s must be owned by root%s and not writable by group or others; another account could swap the binary", current, ownerHint(trusted))
-		}
-		cp := st
-		last = &cp
+	var st syscall.Stat_t
+	if err := syscall.Lstat(physical, &st); err != nil {
+		return "", nil, fmt.Errorf("cannot inspect %s", physical)
 	}
-	return physical, last, nil
+	if st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+		return "", nil, fmt.Errorf("%s is not a directory", physical)
+	}
+	return physical, &st, nil
 }
 
-func ownerHint(trusted func(uint32) bool) string {
-	if trusted(uint32(os.Geteuid())) && os.Geteuid() != 0 {
-		return " or you"
-	}
-	return ""
-}
-
-func openProtected(dir string, trusted func(uid uint32) bool, hook func(string) error) (*protectedDir, error) {
-	physical, st, err := checkAncestry(dir, trusted)
+func openProtected(dir string, trust config.Trust, hook func(string) error) (*protectedDir, error) {
+	physical, st, err := checkAncestry(dir, trust)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +76,7 @@ func openProtected(dir string, trusted func(uid uint32) bool, hook func(string) 
 	if err != nil {
 		return nil, fmt.Errorf("cannot open %s", physical)
 	}
-	d := &protectedDir{path: physical, lock: lock, dev: uint64(st.Dev), ino: st.Ino, trusted: trusted, hook: hook}
+	d := &protectedDir{path: physical, lock: lock, dev: uint64(st.Dev), ino: st.Ino, trust: trust, hook: hook}
 	if err := d.sameFile(lock.Stat()); err != nil {
 		lock.Close()
 		return nil, err
@@ -127,7 +113,7 @@ func (d *protectedDir) sameFile(info os.FileInfo, err error) error {
 // that its ancestry is still protected. It runs before every link, rename and
 // exec.
 func (d *protectedDir) recheck() error {
-	physical, st, err := checkAncestry(d.path, d.trusted)
+	physical, st, err := checkAncestry(d.path, d.trust)
 	if err != nil {
 		return err
 	}
@@ -200,17 +186,23 @@ func (d *protectedDir) hashEntry(name string) (*entry, error) {
 }
 
 // trustedEntry is hashEntry plus the rule that no other account can write
-// the bytes (F2): owned by owner, without group or other write. A file that
+// the bytes (F2): owned by owner, without group or other write, and without
+// an ACL entry granting another account write (config.Trust). A file that
 // fails is never run, kept as a rollback candidate or normalised into one.
 func (d *protectedDir) trustedEntry(name string, owner uint32) (*entry, error) {
 	e, err := d.hashEntry(name)
 	if err != nil {
 		return nil, err
 	}
-	if e.uid != owner || e.info.Mode().Perm()&0o022 != 0 {
-		return nil, fmt.Errorf("%s is writable by another account (owner uid %d, mode %04o); it is not trusted as a binary to run or keep. Reinstall it with the installer, or make it owned by uid %d with mode 0755 yourself", filepath.Join(d.path, name), e.uid, e.info.Mode().Perm(), owner)
+	full := filepath.Join(d.path, name)
+	if e.uid == owner && e.info.Mode().Perm()&0o022 == 0 {
+		// An ACL can grant another account write access whatever the mode.
+		if err := d.trust.CheckInfo(full, e.info); err != nil {
+			return nil, fmt.Errorf("%v; it is not trusted as a binary to run or keep", err)
+		}
+		return e, nil
 	}
-	return e, nil
+	return nil, fmt.Errorf("%s is writable by another account (owner uid %d, mode %04o); it is not trusted as a binary to run or keep. Reinstall it with the installer, or make it owned by uid %d with mode 0755 yourself", full, e.uid, e.info.Mode().Perm(), owner)
 }
 
 func (d *protectedDir) link(from, to string) error {

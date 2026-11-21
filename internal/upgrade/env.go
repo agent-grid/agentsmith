@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/service"
 )
@@ -40,8 +41,9 @@ type Env struct {
 	// inherited descriptors, working directory / and a 10 s timeout.
 	RunBinary func(ctx context.Context, bin string, args []string, account *service.AgentUnit) (string, error)
 	HTTP      func(allowHTTP bool) *http.Client
-	// Trusted is the owner rule for the binary's directory ancestry.
-	Trusted func(uid uint32) bool
+	// Trust is the owner, mode and ACL rule for the binary's directory
+	// ancestry and for the binary and .prev (the agent's config.Trust).
+	Trust config.Trust
 	// Owner is the uid the binary and agentsmith.prev must belong to.
 	Owner        uint32
 	PackageOwned func(path string) bool
@@ -78,13 +80,9 @@ func DefaultEnv(stdout, stderr io.Writer) *Env {
 		}
 		return newLaunchd(u, e.Alive)
 	}
-	if euid == 0 {
-		e.Owner = 0
-		e.Trusted = func(uid uint32) bool { return uid == 0 }
-	} else {
-		e.Owner = uint32(euid)
-		e.Trusted = func(uid uint32) bool { return uid == 0 || uid == uint32(euid) }
-	}
+	// As root only root-owned entries pass; otherwise this account's or root's.
+	e.Owner = uint32(euid)
+	e.Trust = config.SystemTrust()
 	return e
 }
 
@@ -125,6 +123,12 @@ func runBinary(ctx context.Context, bin string, args []string, account *service.
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
 	cmd.Dir = "/"
+	// Its own process group, killed whole on timeout, and a bounded wait for
+	// stdout: a child left in the background holding the pipe cannot keep
+	// the upgrade (and its directory lock) waiting.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = time.Second
 	if os.Geteuid() == 0 {
 		uid, gid := uint32(65534), uint32(65534)
 		if account != nil {
@@ -134,7 +138,7 @@ func runBinary(ctx context.Context, bin string, args []string, account *service.
 			g, _ := strconv.ParseUint(nobody.Gid, 10, 32)
 			uid, gid = uint32(u), uint32(g)
 		}
-		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: gid, Groups: []uint32{gid}}}
+		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uid, Gid: gid, Groups: []uint32{gid}}
 	}
 	var out bytes.Buffer
 	cmd.Stdout = &limitedWriter{w: &out, n: 4096}

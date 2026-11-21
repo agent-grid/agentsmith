@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/service"
 )
@@ -177,9 +178,9 @@ func newHarness(t *testing.T, installed []byte, serverVer string, served []byte)
 		RunBinary: func(ctx context.Context, bin string, args []string, _ *service.AgentUnit) (string, error) {
 			return runBinary(ctx, bin, args, nil)
 		},
-		HTTP:    httpClient,
-		Trusted: func(u uint32) bool { return u == 0 || u == h.uid },
-		Owner:   h.uid, PackageOwned: packagePath,
+		HTTP:  httpClient,
+		Trust: trustAs(int(h.uid)),
+		Owner: h.uid, PackageOwned: packagePath,
 		Alive:   func(pid int) bool { return pid == 500 && h.mgr.restarts == 0 },
 		ProcExe: func(int) (string, bool) { return "", false },
 		Hook: func(step string) error {
@@ -241,4 +242,11 @@ func (h *harness) leftovers() []string {
 		}
 	}
 	return out
+}
+
+// trustAs is the real config.Trust (owner, mode and ACL) for an effective uid.
+func trustAs(euid int) config.Trust {
+	t := config.SystemTrust()
+	t.EUID = euid
+	return t
 }

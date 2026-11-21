@@ -197,7 +197,7 @@ func TestRollback(t *testing.T) {
 
 func TestTwoUpgradersAtOnce(t *testing.T) {
 	h := newHarness(t, oldBin, "v0.4.0", newBin)
-	held, err := openProtected(filepath.Dir(h.binary), h.env.Trusted, nil)
+	held, err := openProtected(filepath.Dir(h.binary), h.env.Trust, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +239,9 @@ func TestServerMustBeTheEnrolledOne(t *testing.T) {
 func TestRootNeedsServerFlag(t *testing.T) {
 	h := newHarness(t, oldBin, "v0.4.0", newBin)
 	h.env.Euid = 0
-	if code := h.run(); code != ExitUsage {
+	// As root with a user unit the path comes from --binary (SEC M1), so
+	// name the installed file and reach the --server check.
+	if code := h.run("--binary", h.binary); code != ExitUsage {
 		t.Fatal(code)
 	}
 }

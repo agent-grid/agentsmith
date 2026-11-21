@@ -63,7 +63,7 @@ func TestF2SetuidOriginalIsStripped(t *testing.T) {
 
 func TestF2Ancestry(t *testing.T) {
 	me := uint32(os.Geteuid())
-	trusted := func(u uint32) bool { return u == 0 || u == me }
+	trusted := trustAs(int(me))
 	base := t.TempDir()
 	good := filepath.Join(base, "a", "b")
 	os.MkdirAll(good, 0755)
@@ -85,7 +85,7 @@ func TestF2Ancestry(t *testing.T) {
 		t.Fatal("sticky world-writable dir accepted")
 	}
 	// As root, a directory owned by an ordinary account fails.
-	if _, _, err := checkAncestry(good, func(u uint32) bool { return u == 0 }); err == nil && me != 0 {
+	if _, _, err := checkAncestry(good, trustAs(0)); err == nil && me != 0 {
 		t.Fatal("user-owned ancestry accepted for root")
 	}
 	// Symlinks are resolved first; the physical path is what is checked.
@@ -99,7 +99,7 @@ func TestF2Ancestry(t *testing.T) {
 
 func TestF2StableDirectoryIdentity(t *testing.T) {
 	me := uint32(os.Geteuid())
-	trusted := func(u uint32) bool { return u == 0 || u == me }
+	trusted := trustAs(int(me))
 	base := t.TempDir()
 	dir := filepath.Join(base, "bin")
 	os.Mkdir(dir, 0755)
@@ -339,7 +339,7 @@ func TestF4CrashAtEveryStep(t *testing.T) {
 				}
 				// Recovery: the next run of any kind finishes the swap first.
 				h.env.Hook = nil
-				d, err := openProtected(filepath.Dir(h.binary), h.env.Trusted, nil)
+				d, err := openProtected(filepath.Dir(h.binary), h.env.Trust, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -383,7 +383,7 @@ func TestF4CrashDuringRestore(t *testing.T) {
 		t.Fatalf("setup: crashed=%v", crashed)
 	}
 	h.env.Hook = nil
-	d, err := openProtected(filepath.Dir(h.binary), h.env.Trusted, nil)
+	d, err := openProtected(filepath.Dir(h.binary), h.env.Trust, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

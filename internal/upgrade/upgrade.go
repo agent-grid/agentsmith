@@ -131,7 +131,7 @@ func Run(ctx context.Context, env *Env, opts Options) int {
 	if r.env.PackageOwned(r.binary) {
 		return r.fail(ExitRefused, "%s belongs to a package manager; upgrade it with that package manager", r.binary)
 	}
-	dir, err := openProtected(filepath.Dir(r.binary), env.Trusted, env.Hook)
+	dir, err := openProtected(filepath.Dir(r.binary), env.Trust, env.Hook)
 	if err != nil {
 		return r.fail(ExitRefused, "%v", err)
 	}
@@ -200,6 +200,25 @@ func (r *run) locate() (int, bool) {
 	switch {
 	case unit != nil && unit.System && env.Euid != 0:
 		return r.fail(ExitRefused, "the agent runs as a system service; run: sudo agentsmith upgrade --server URL"), false
+	case unit != nil && !unit.System && env.Euid == 0:
+		// A user unit is written by the account that runs CI jobs, so root
+		// never takes the path to replace from it: the path is --binary or
+		// this executable, it must be named agentsmith, and the unit must
+		// name that same file (SPEC §9.1 step 1). The unit's path is not
+		// printed by root.
+		if binary == "" {
+			binary = env.Executable
+			if resolved, err := filepath.EvalSymlinks(binary); err == nil {
+				binary = resolved
+			}
+		}
+		if filepath.Base(binary) != "agentsmith" {
+			return r.fail(ExitRefused, "as root the binary to replace must be named agentsmith; pass --binary PATH (the installed agentsmith)"), false
+		}
+		if unit.Binary != binary {
+			return r.fail(ExitRefused, "the user's agent service does not run %s; root replaces only the file named with --binary when the user's unit names that same file. Reinstall the service with `agentsmith service install agent`, or run the upgrade as %s", binary, unit.Account), false
+		}
+		r.unit, r.mgr = unit, env.NewManager(unit)
 	case unit != nil:
 		if binary != "" && binary != unit.Binary {
 			return r.fail(ExitRefused, "--binary names another file than the agent service runs (%s)", unit.Binary), false
@@ -370,6 +389,12 @@ func (r *run) upgrade() int {
 	installed, err := r.installedVersion(r.binary)
 	if err != nil {
 		installed = version.Invalid
+	}
+	if installed == version.Invalid && !opts.Force {
+		// The file did not answer `version` like an agentsmith binary, so it
+		// may not be one: no downgrade rule can apply and no flag but an
+		// explicit --force replaces it.
+		return r.fail(ExitRefused, "%s did not answer `version` like an agentsmith binary; nothing changed. Check that this is the installed agent", r.binary)
 	}
 	rel := version.Compare(installed, serverVersion)
 	if rel != version.Older && !opts.AllowDowngrade {
