@@ -84,22 +84,28 @@ func Orderable(v string) bool {
 	return ok
 }
 
+// Unstamped is the version of a build made without -ldflags (api.Version's
+// default). Two unstamped builds say nothing about each other.
+const Unstamped = "0.0.0-dev"
+
 // Compare returns the relation of agent to server: Same for identical
-// strings, Older or Newer by (major, minor, patch, n), Different for equal
-// tuples with different strings, and Unknown when either string is not in the
-// ordered form (a bare commit, 0.0.0-dev, a pre-release, a snapshot).
+// strings (also unordered ones, such as a bare commit deployed with
+// VERSION=<sha>), except the empty and the unstamped 0.0.0-dev string; Older
+// or Newer by (major, minor, patch, n); Different for equal tuples with
+// different strings; and Unknown when either string is not in the ordered
+// form (a bare commit, 0.0.0-dev, a pre-release, a snapshot).
 // Identical strings say nothing about the bytes; only an equal SHA-256 does.
 func Compare(agent, server string) string {
+	if agent == server {
+		if agent == "" || agent == Unstamped {
+			return Unknown
+		}
+		return Same
+	}
 	a, okA := parse(agent)
 	s, okS := parse(server)
 	if !okA || !okS {
-		if agent == server && agent != "" && okA == okS && okA {
-			return Same
-		}
 		return Unknown
-	}
-	if agent == server {
-		return Same
 	}
 	for i := range a {
 		switch {

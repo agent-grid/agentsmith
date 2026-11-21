@@ -147,12 +147,20 @@ func (s *Server) handleCredential(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, api.CredentialCheck{MachineID: id, Server: s.serverInfo()})
 }
 
-// agentInfo is Machine.agent for a stored machine.
+// agentInfo is Machine.agent for a stored machine. Drift is the comparison
+// of the two build version strings; when that cannot order them (unknown or
+// different) but the agent speaks an older protocol than this server, the
+// agent is certainly behind.
 func (s *Server) agentInfo(m store.MachineRow) api.AgentInfo {
+	protocol := max(m.ProtocolVersion, 1)
+	drift := version.Compare(m.Host.AgentVersion, s.buildVersion())
+	if (drift == api.DriftUnknown || drift == api.DriftDifferent) && protocol < api.ProtocolVersion {
+		drift = api.DriftBehind
+	}
 	return api.AgentInfo{
 		Version:         m.Host.AgentVersion,
-		ProtocolVersion: max(m.ProtocolVersion, 1),
-		Drift:           version.Compare(m.Host.AgentVersion, s.buildVersion()),
+		ProtocolVersion: protocol,
+		Drift:           drift,
 		Rejected:        m.Rejected,
 	}
 }

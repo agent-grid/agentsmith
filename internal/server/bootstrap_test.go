@@ -27,7 +27,7 @@ func TestJoinAndUpgradeCommandShareFetch(t *testing.T) {
 			t.Fatalf("%s: the first hop must refuse every redirect: %s", u, jp)
 		}
 		plain := strings.HasPrefix(u, "http://")
-		if strings.HasSuffix(up, " --allow-http") != plain || strings.HasSuffix(join, " --allow-http") != plain {
+		if strings.Contains(up, "' --allow-http;; ") != plain || strings.Contains(join, "' --allow-http;; ") != plain {
 			t.Fatalf("%s: --allow-http only for http: %s", u, up)
 		}
 		if strings.Contains(jp, "--noproxy") != plain || strings.Contains(jp, "--proto '=https'") == plain {
@@ -41,16 +41,37 @@ func TestJoinAndUpgradeCommandShareFetch(t *testing.T) {
 
 const markerScript = "#!/bin/sh\n: > \"$AS_MARKER\"\n"
 
-// runBootstrap runs cmd with /bin/sh in a clean environment and reports
-// whether the fetched script ran (it creates the marker file).
+// pasteShells are the shells a user pastes the line into; each one present
+// on this machine runs every command.
+var pasteShells = []string{"/bin/sh", "/bin/dash", "/bin/bash", "/bin/zsh"}
+
+// runBootstrap runs cmd in every available paste shell, in a clean
+// environment, and reports whether the fetched script ran (it creates the
+// marker file). ran is true only when it ran in every shell; err is the
+// first non-nil exit error. A shell that disagrees with the first fails the
+// test, so the line means the same in sh, bash and zsh.
 func runBootstrap(t *testing.T, cmd string, extraEnv ...string) (ran bool, err error, out string) {
 	t.Helper()
-	marker := filepath.Join(t.TempDir(), "ran")
-	c := exec.Command("/bin/sh", "-c", cmd)
-	c.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "AS_MARKER=" + marker}, extraEnv...)
-	b, err := c.CombinedOutput()
-	_, statErr := os.Stat(marker)
-	return statErr == nil, err, string(b)
+	first := true
+	for _, shell := range pasteShells {
+		if _, statErr := os.Stat(shell); statErr != nil {
+			continue
+		}
+		marker := filepath.Join(t.TempDir(), "ran")
+		c := exec.Command(shell, "-c", cmd)
+		c.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "AS_MARKER=" + marker}, extraEnv...)
+		b, runErr := c.CombinedOutput()
+		_, statErr := os.Stat(marker)
+		r := statErr == nil
+		if first {
+			ran, err, out, first = r, runErr, string(b), false
+			continue
+		}
+		if r != ran || (runErr == nil) != (err == nil) {
+			t.Fatalf("%s disagrees with %s: ran=%v err=%v vs ran=%v err=%v\n%s", shell, pasteShells[0], r, runErr, ran, err, b)
+		}
+	}
+	return ran, err, out
 }
 
 func needCurl(t *testing.T) {

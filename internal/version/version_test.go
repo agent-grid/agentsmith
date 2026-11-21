@@ -17,9 +17,13 @@ func TestCompare(t *testing.T) {
 		{"v0.4.0-3-gabc1234-dirty", "v0.4.0-3-gabc1234", Different},
 		{"v0.4.0-dirty", "v0.4.0-dirty", Same},
 		{"abc1234", "v0.4.0", Unknown},
-		{"abc1234", "abc1234", Unknown},
+		{"abc1234", "abc1234", Same}, // round 2: a bare-SHA deploy (VERSION=<sha>) is current
+		{"abc1234", "def5678", Unknown},
+		{"abc1234-dirty", "abc1234-dirty", Same},
+		{"v0.4.0-rc.1", "v0.4.0-rc.1", Same},
 		{"0.0.0-dev", "v0.4.0", Unknown},
-		{"0.0.0-dev", "0.0.0-dev", Unknown},
+		{"0.0.0-dev", "0.0.0-dev", Unknown}, // unstamped builds say nothing about each other
+		{"", "", Unknown},
 		{"v0.4.0-rc.1", "v0.4.0", Unknown},
 		{"v0.4.0", "v0.4.0-SNAPSHOT-abc", Unknown},
 		{"", "v0.4.0", Unknown},
