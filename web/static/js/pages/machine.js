@@ -8,12 +8,17 @@ import * as ui from '../ui.js';
 import * as kit from '../kit/index.js';
 import { lucide, withIcon } from '../icons/lucide.js';
 import { osIcon } from '../icons/platform.js';
+import * as ag from '../agent.js';
 
 export const refreshMs = 30000;
 export const title = ctx => (ctx.data ? ctx.data.display_name : 'Machine');
 
 export async function load(ctx) {
-  return api.machine(ctx.params.id, ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS));
+  const [m, release] = await Promise.all([
+    api.machine(ctx.params.id, ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS)),
+    api.release().catch(() => null),
+  ]);
+  return { ...m, release };
 }
 
 const WIN_WORDS = { '1h': 'last hour', '24h': 'last 24 hours', '7d': 'last 7 days' };
@@ -62,7 +67,7 @@ function header(ctx, m, win) {
     h('li', null, 'Check the machine has power and network.'),
     h('li', null, 'On the machine, run ', h('code', null, 'agentsmith status'), '.'));
   let trouble = null;
-  if (offline) {
+  if (offline && !ag.isRefused(m)) {
     trouble = h('button', { type: 'button', class: 'btn small', 'aria-expanded': 'false', 'aria-controls': 'trouble-steps' }, withIcon('terminal', 'Troubleshoot'));
     trouble.addEventListener('click', () => {
       steps.hidden = !steps.hidden;
@@ -73,13 +78,35 @@ function header(ctx, m, win) {
     ui.crumbs([['Machines', '#/machines']]),
     h('div', { class: 'mhead-row' },
       h('h1', { 'data-crumb-current': '1' }, m.display_name),
-      machinePill(m.status),
-      offline ? h('span', { class: 'muted small', title: m.last_seen_at ? fmtISO(m.last_seen_at) : null },
+      ag.isRefused(m) ? ag.refusedPill(m) : machinePill(m.status),
+      offline && !ag.isRefused(m) ? h('span', { class: 'muted small', title: m.last_seen_at ? fmtISO(m.last_seen_at) : null },
         m.last_seen_at ? `last seen ${fmtAgo(m.last_seen_at)}` : 'never checked in') : null,
       trouble,
       host.os ? h('span', { class: 'small muted mono machine-os' }, osIcon(host.os, { labelled: false }), `${osLabel(host.os)} ${host.arch || ''}`) : null));
   const head = ui.pageHead(ctx, titleBlock, ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS), manageMenu(ctx, m));
   return offline ? [head, steps] : [head];
+}
+
+// Agent row: version, protocol and marker. A refused machine adds the reason,
+// since, the last attempt and the remedy, one line each.
+function agentPanel(m) {
+  const a = ag.agentOf(m);
+  const r = ag.rejectionOf(m);
+  const version = a.version || (m.host && m.host.agent_version);
+  const rem = ag.remedyFor(m, m.release);
+  const facts = h('div', { class: 'agent-row', 'data-scope': 'agent' },
+    h('span', { class: 'agent-k' }, 'Agent'),
+    version ? h('span', { class: 'mono' }, version) : kit.dash(),
+    a.protocol_version ? h('span', { class: 'chip quiet', title: 'Agent API protocol' }, `protocol ${a.protocol_version}`) : null,
+    ag.driftMarker(m));
+  if (!r && !rem) return h('div', { class: 'agent-box' }, facts);
+  return h('div', { class: ['agent-box', r ? 'refused' : null] }, facts,
+    r ? h('div', { class: 'agent-refusal' },
+      icon('fail'), h('span', null, `Upgrade required · ${ag.reasonWord(r.reason)}`),
+      h('span', { class: 'seen-badge', title: fmtISO(r.since) }, `since ${fmtAgo(r.since)}`),
+      h('span', { class: 'seen-badge', title: fmtISO(r.last_at) }, `last attempt ${fmtAgo(r.last_at)}`),
+      m.last_seen_at ? h('span', { class: 'seen-badge', title: fmtISO(m.last_seen_at) }, `last accepted ${fmtAgo(m.last_seen_at)}`) : null) : null,
+    ag.remedyNode(rem, 'machine-upgrade-command'));
 }
 
 // Health tiles. Online: "Now". Offline: one timestamped "Last reported"
@@ -182,6 +209,7 @@ export function view(ctx, m) {
   const win = m.window || ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS);
   document.title = `${m.display_name} · Agent Smith`;
   for (const el of header(ctx, m, win)) main.appendChild(el);
+  main.appendChild(agentPanel(m));
   main.appendChild(tiles(m));
   charts(ctx, main, m, win);
   main.appendChild(runnersPanel(m));
@@ -219,6 +247,7 @@ function hostFacts(m) {
     ['Kernel', host.kernel || null],
     ['Uptime', isNum(host.uptime_s) ? fmtDur(host.uptime_s) : null],
     ['Agent', host.agent_version || null],
+    ['Protocol', m.agent && m.agent.protocol_version ? String(m.agent.protocol_version) : null],
     ['Enrolled', ago(m.created_at)],
     ['Last seen', ago(m.last_seen_at)],
   ];
