@@ -2,8 +2,8 @@ package server
 
 import (
 	"crypto/rand"
-	"encoding/json"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -115,7 +115,6 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "%s", err.Error())
 		return
 	}
-
 
 	// Mint the registration token before consuming a use, so a GitHub failure
 	// leaves the join token usable for a retry.
