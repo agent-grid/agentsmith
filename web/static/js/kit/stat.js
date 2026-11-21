@@ -14,7 +14,8 @@
 //     info      definition for an InfoTip next to the label.
 //     infoLabel the InfoTip's accessible name (default 'About <label>').
 //     meter     a gauge() or stackBar() pinned to the tile's bottom edge.
-//     href      makes the whole value a link to a filtered view.
+//     href      makes the whole value a link to a filtered view; its
+//               accessible name is '<label>: <value>'.
 //
 //   statRow({ title, info, right, tiles, label })      → <section class="stat-row">
 //     One row of four tiles that share one time scope, named by title
@@ -39,6 +40,9 @@ export function statTile({ label, value, unit, of, delta, flag, sub, info, infoL
   const big = href && !none
     ? h('a', { class: 'stat-value', href }, valueKids)
     : h('div', { class: 'stat-value' }, valueKids);
+  // A link's name carries the tile label too ("Machines online: 3 of 4"),
+  // so a list of links still says where each one goes.
+  if (big.tagName === 'A') big.setAttribute('aria-label', `${label}: ${big.textContent.replace(/\s+/g, ' ').trim()}`);
   return h('div', { class: 'stat', title: title || null },
     h('div', { class: 'stat-label' }, h('span', null, label),
       info ? infoTip(info, { label: infoLabel || `About ${String(label).toLowerCase()}` }) : null),

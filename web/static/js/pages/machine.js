@@ -1,7 +1,7 @@
 // Machine detail: charts, runners, recent jobs, rename, revoke.
 import { h, fmtPct, fmtBytes, fmtNum, fmtDur, isNum, na, ago, osLabel, elapsed } from '../dom.js';
 import { api } from '../api.js';
-import { lineChart, chartSlot } from '../charts.js';
+import { lineChart, chartSlot, dataToggle } from '../charts.js';
 import { machinePill, runnerPill, pill } from '../status.js';
 import * as ui from '../ui.js';
 import { withIcon, setLabel } from '../icons/lucide.js';
@@ -14,10 +14,17 @@ export async function load(ctx) {
   return api.machine(ctx.params.id, ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS));
 }
 
+// One chart per series. Each gets its own accessible name (the panel label),
+// an aria-live line for the keyboard cursor's value, and a View data table.
 function chartPanel(main, label, points, opts) {
   const box = h('div');
-  const tip = h('div', { class: 'chart-tip' }, ' ');
-  const p = ui.panel(label, [box, tip]);
+  const tip = h('div', { class: 'chart-tip', 'aria-live': 'polite' }, ' ');
+  const fmtT = t => new Date(t).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  const data = points.length ? dataToggle(points, [
+    { label: 'Time', cell: pt => fmtT(pt.t) },
+    { label, num: true, cell: pt => (isNum(pt.v) ? opts.cell(pt.v) : na()) },
+  ], { key: `machine-chart:${label}` }) : null;
+  const p = ui.panel(label, data ? [box, tip, data.box] : [box, tip], { right: data ? data.button : null });
   main.appendChild(p);
   if (!points.length) {
     box.appendChild(ui.stateBox({ title: 'No samples in this window', body: 'The agent sends stats every 10 s while it is running.' }));
@@ -26,7 +33,8 @@ function chartPanel(main, label, points, opts) {
   chartSlot(box, b => b.appendChild(lineChart(b, points, {
     height: 130,
     ...opts,
-    onHover: pt => { tip.textContent = `${new Date(pt.t).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}  ${opts.tip(pt)}`; },
+    label,
+    onHover: pt => { tip.textContent = `${fmtT(pt.t)}  ${opts.tip(pt)}`; },
   })));
   return p;
 }
@@ -83,16 +91,16 @@ export function view(ctx, m) {
   const charts = h('div', { class: 'grid-even' });
   main.appendChild(charts);
   chartPanel(charts, 'CPU %', series.map(p => ({ t: p.t, v: p.cpu_pct, max: p.cpu_max_pct })), {
-    from, to, max: 100, fmt: v => v.toFixed(0), tip: p => `cpu ${fmtPct(p.v, 0)}  max ${fmtPct(p.max, 0)}`,
+    from, to, max: 100, fmt: v => v.toFixed(0), cell: v => fmtPct(v, 0), tip: p => `cpu ${fmtPct(p.v, 0)}  max ${fmtPct(p.max, 0)}`,
   });
   chartPanel(charts, 'Memory %', series.map(p => ({ t: p.t, v: p.mem_pct })), {
-    from, to, max: 100, fmt: v => v.toFixed(0), tip: p => `memory ${fmtPct(p.v, 0)}`,
+    from, to, max: 100, fmt: v => v.toFixed(0), cell: v => fmtPct(v, 0), tip: p => `memory ${fmtPct(p.v, 0)}`,
   });
   chartPanel(charts, `Load (1 min) · ${host.cores || '?'} cores`, series.map(p => ({ t: p.t, v: p.load1 })), {
-    from, to, fmt: v => v.toFixed(1), tip: p => `load ${fmtNum(p.v, 2)}`,
+    from, to, fmt: v => v.toFixed(1), cell: v => fmtNum(v, 2), tip: p => `load ${fmtNum(p.v, 2)}`,
   });
   chartPanel(charts, 'Busy runners', series.map(p => ({ t: p.t, v: p.busy_runners })), {
-    from, to, max: Math.max(1, m.runners.total), fmt: v => v.toFixed(v < 2 ? 1 : 0), tip: p => `busy ${fmtNum(p.v, 2)}`,
+    from, to, max: Math.max(1, m.runners.total), fmt: v => v.toFixed(v < 2 ? 1 : 0), cell: v => fmtNum(v, 2), tip: p => `busy ${fmtNum(p.v, 2)}`,
   });
 
   // Runners
