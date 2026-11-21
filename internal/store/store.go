@@ -12,10 +12,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	_ "modernc.org/sqlite" // pure-Go SQLite driver, registered as "sqlite"
@@ -144,4 +146,77 @@ func NullTime(v sql.NullInt64) *time.Time {
 	}
 	t := Time(v.Int64)
 	return &t
+}
+
+// OpenSnapshot opens a private copy of an existing database for inspection
+// (`server doctor`), so nothing in the source directory is created or
+// changed: not the database, not its -wal or -shm. It copies the database and
+// its -wal (committed frames that are not checkpointed yet), never following
+// a symlink, into a new 0700 temporary directory, and opens the copy with
+// SQL writes refused (query_only) and no migration. close closes the store
+// and removes the copy. It fails when the schema is not the one this binary
+// expects. A copy taken while a server writes may be torn; the caller
+// reports what it reads as a diagnosis, not as truth.
+func OpenSnapshot(path string) (st *Store, closeFn func(), err error) {
+	tmp, err := os.MkdirTemp("", "agentsmith-doctor-*")
+	if err != nil {
+		return nil, nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(tmp) }
+	defer func() {
+		if err != nil {
+			cleanup()
+		}
+	}()
+	copyPath := filepath.Join(tmp, filepath.Base(path))
+	if err := copyPrivate(path, copyPath, true); err != nil {
+		return nil, nil, err
+	}
+	if err := copyPrivate(path+"-wal", copyPath+"-wal", false); err != nil {
+		return nil, nil, err
+	}
+	q := url.Values{}
+	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "query_only(1)")
+	dsn := (&url.URL{Scheme: "file", Path: filepath.ToSlash(copyPath)}).String() + "?" + q.Encode()
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, nil, err
+	}
+	db.SetMaxOpenConns(1)
+	var have int
+	if err := db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&have); err != nil {
+		_ = db.Close()
+		return nil, nil, fmt.Errorf("read schema version: %w", err)
+	}
+	if have != len(migrations) {
+		_ = db.Close()
+		return nil, nil, fmt.Errorf("database schema v%d, this binary expects v%d; start the server once with this binary to migrate", have, len(migrations))
+	}
+	return &Store{DB: db}, func() { _ = db.Close(); cleanup() }, nil
+}
+
+// copyPrivate copies a regular file to a new 0600 file. A missing source is
+// an error only when required.
+func copyPrivate(src, dst string, required bool) error {
+	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, os.ErrNotExist) && !required {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if fi, err := in.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", filepath.Base(src))
+	}
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }

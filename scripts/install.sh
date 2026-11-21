@@ -18,13 +18,25 @@
 #
 # Options:
 #   --join URL      enroll with the dashboard at URL, then install the agent
-#                   service. The join token is read from AGENTSMITH_JOIN_TOKEN,
-#                   or, when that is unset, prompted for on the terminal
-#                   without echo (keeps it out of shell history).
+#                   service. The join token is read from --join-token-file,
+#                   AGENTSMITH_JOIN_TOKEN, or, when neither is given, prompted
+#                   for on the terminal without echo (keeps it out of shell
+#                   history).
+#   --join-token-file FILE
+#                   read the join token from the first line of FILE
 #   --allow-http    passed to `agentsmith join` (plain HTTP over an encrypted
 #                   overlay network only)
 #   --name NAME     passed to `agentsmith join` (display name of this machine)
+#   --non-interactive
+#                   never prompt, even with a terminal: a missing join token
+#                   is an error and sudo runs with -n (no password prompt).
+#                   Also on when AGENTSMITH_NONINTERACTIVE=1 or when there is
+#                   no terminal.
 #   -h, --help      show this help
+#
+# Exit status: 0 done, 1 failed, 2 bad arguments; when `agentsmith join` fails
+# its own exit code is passed through (3 not configured, 4 server unreachable,
+# 5 join token refused; see SPEC.md §8).
 #
 # Environment:
 #   AGENTSMITH_BASE_URL     download agentsmith-<os>-<arch> and checksums.txt
@@ -36,6 +48,7 @@
 #                           join and to the service install explicitly
 #   AGENTSMITH_JOIN_TOKEN   join token for --join (never pass it as an argument;
 #                           leave it unset to be prompted instead)
+#   AGENTSMITH_NONINTERACTIVE=1  same as --non-interactive
 #
 # For the dashboard server (GET /install.sh, SPEC.md §5.3): line 2 of this
 # file is the base URL marker, the only line that contains it. Serve the file
@@ -64,26 +77,47 @@ die() {
 	exit 1
 }
 
+die_code() { # code message
+	code=$1
+	shift
+	printf 'agentsmith: error: %s\n' "$*" >&2
+	exit "$code"
+}
+
+die_usage() {
+	die_code 2 "$*"
+}
+
 usage() {
 	cat <<'EOF'
 Install the agentsmith binary, and optionally enroll this machine.
 
-  sh install.sh [--join URL [--allow-http] [--name NAME]]
+  sh install.sh [--join URL [--join-token-file FILE] [--allow-http] [--name NAME]]
+                [--non-interactive]
 
   --join URL      enroll with the dashboard at URL, then install the agent
-                  service. The join token comes from AGENTSMITH_JOIN_TOKEN,
-                  or is prompted for on the terminal without echo.
+                  service. The join token comes from --join-token-file,
+                  AGENTSMITH_JOIN_TOKEN, or is prompted for on the terminal
+                  without echo.
+  --join-token-file FILE
+                  read the join token from the first line of FILE
   --allow-http    allow a plain http:// dashboard URL (encrypted overlay only)
   --name NAME     display name for this machine on the dashboard
+  --non-interactive
+                  never prompt: no token prompt, sudo -n only
+
+Exit status: 0 done, 1 failed, 2 bad arguments, or the exit code of
+`agentsmith join` (3, 4, 5) when enrolling failed.
 
 Environment: AGENTSMITH_BASE_URL, AGENTSMITH_VERSION, AGENTSMITH_INSTALL_DIR,
-AGENTSMITH_HOME, AGENTSMITH_JOIN_TOKEN. See the comments at the top of this
-script.
+AGENTSMITH_HOME, AGENTSMITH_JOIN_TOKEN, AGENTSMITH_NONINTERACTIVE. See the
+comments at the top of this script.
 EOF
 }
 
 tmp_dir=""
 tty_state=""
+non_interactive=0
 wget_proxy_off=""
 cleanup() {
 	if [ -n "$tty_state" ]; then
@@ -102,6 +136,16 @@ have() {
 
 have_tty() {
 	(: </dev/tty) 2>/dev/null
+}
+
+# sudo never prompts in non-interactive mode or without a terminal: with -n
+# it fails at once instead of waiting for a password nobody will type.
+run_sudo() {
+	if [ "$non_interactive" = 1 ]; then
+		sudo -n "$@"
+	else
+		sudo "$@"
+	fi
 }
 
 # Reads the join token from the terminal into $join_token. Echo is turned off
@@ -206,8 +250,12 @@ choose_install_dir() {
 
 install_binary() { # src
 	if [ "$use_sudo" = 1 ]; then
-		say "installing to $install_dir with sudo (it may ask for your password)"
-		if sudo mkdir -p "$install_dir" && sudo install -m 0755 "$1" "$install_dir/agentsmith"; then
+		if [ "$non_interactive" = 1 ]; then
+			say "installing to $install_dir with sudo -n"
+		else
+			say "installing to $install_dir with sudo (it may ask for your password)"
+		fi
+		if run_sudo mkdir -p "$install_dir" && run_sudo install -m 0755 "$1" "$install_dir/agentsmith"; then
 			return 0
 		fi
 		install_dir=${HOME:?HOME is not set}/.local/bin
@@ -222,7 +270,7 @@ clear_quarantine() { # file
 	if [ "$os" = darwin ] && have xattr &&
 		xattr -p com.apple.quarantine "$1" >/dev/null 2>&1; then
 		if [ "$use_sudo" = 1 ]; then
-			sudo xattr -d com.apple.quarantine "$1" || true
+			run_sudo xattr -d com.apple.quarantine "$1" || true
 		else
 			xattr -d com.apple.quarantine "$1" || true
 		fi
@@ -241,6 +289,83 @@ root_owned() { # path
 # needed, or not permitted), judging by its messages under LC_ALL=C.
 sudo_declined() { # stderr-file
 	grep -E -q '^sudo: |is not allowed to execute|not in the sudoers|may not run sudo' "$1"
+}
+
+# True when only the owner may access FILE: no group or other permission
+# bits in the mode `ls -ln` shows (characters 5-10 of the mode field).
+private_file() { # file
+	# shellcheck disable=SC2012 # only the mode field is read
+	LC_ALL=C ls -lnd -- "$1" 2>/dev/null | awk '{ exit !(substr($1, 5, 6) == "------") }'
+}
+
+# Prints "<inode> <type> <uid>" for a path, as `ls -lnid` shows it;
+# fd_identity follows the link, for /dev/fd/N.
+file_identity() { # path
+	# shellcheck disable=SC2012 # only the inode, mode and owner fields are read
+	LC_ALL=C ls -lnid -- "$1" 2>/dev/null | awk '{ print $1, substr($2, 1, 1), $4 }'
+}
+fd_identity() { # /dev/fd/N
+	# shellcheck disable=SC2012 # only the inode, mode and owner fields are read
+	LC_ALL=C ls -lnidL -- "$1" 2>/dev/null | awk '{ print $1, substr($2, 1, 1), $4 }'
+}
+
+# True when DIR (followed if it is a symlink) belongs to this user or root,
+# and group and others cannot write to it unless it is sticky: then nobody
+# else can swap the entries in it.
+dir_safe() { # dir
+	# shellcheck disable=SC2012 # only the mode and owner fields are read
+	LC_ALL=C ls -lndL -- "$1" 2>/dev/null | awk -v me="$(id -u)" '{
+		m = $1
+		if ($3 != me && $3 != 0) exit 1
+		if (substr(m, 6, 1) != "w" && substr(m, 9, 1) != "w") exit 0
+		exit !(substr(m, 10, 1) == "t" || substr(m, 10, 1) == "T")
+	}'
+}
+
+# Reads the first line of a token file into $join_token. The file must be a
+# private regular file owned by this user, in a directory nobody else can
+# change. The checks and the read refer to the same file: the file is opened
+# once, the open descriptor is compared with the checked inode through
+# /dev/fd, and the path is checked again after the read. No message repeats
+# the path (a token may have been passed in its place). See SPEC.md §8 for
+# what POSIX sh cannot rule out.
+read_join_token_file() { # file
+	f=$1
+	case "$f" in
+	*/*) d=${f%/*} ;;
+	*) d=. ;;
+	esac
+	[ -n "$d" ] || d=/
+	dir_safe "$d" ||
+		die_usage "the --join-token-file directory must belong to you or root and not be writable by group or others (unless sticky)"
+	if [ -L "$f" ] || [ ! -f "$f" ] || [ -p "$f" ] || [ ! -r "$f" ]; then
+		die_usage "--join-token-file must name a regular file you can read, not a symlink"
+	fi
+	before=$(file_identity "$f")
+	case "$before" in
+	*" - $(id -u)") ;;
+	*) die_usage "--join-token-file must name a regular file you own" ;;
+	esac
+	private_file "$f" ||
+		die_usage "the --join-token-file file is accessible to group or others; run chmod 600 on it and retry"
+	opened=""
+	join_token=""
+	# Re-checked right before the one open: a FIFO here would block.
+	if [ -f "$f" ] && [ ! -p "$f" ] && [ ! -L "$f" ]; then
+		{
+			opened=$(fd_identity /dev/fd/3)
+			IFS= read -r join_token <&3 || true
+		} 3<"$f" || die_usage "cannot read the --join-token-file file"
+	else
+		die_usage "--join-token-file must name a regular file you can read, not a symlink"
+	fi
+	after=$(file_identity "$f")
+	# /dev/fd may be missing on some systems; then before/after must agree.
+	if [ "$after" != "$before" ] || { [ -n "$opened" ] && [ "${opened%% *}" != "${before%% *}" ]; }; then
+		join_token=""
+		die_usage "the --join-token-file file changed while it was read; refusing"
+	fi
+	[ -n "$join_token" ] || die_usage "the --join-token-file file is empty"
 }
 
 file_sum() { # file; prints nothing when it does not exist
@@ -265,11 +390,14 @@ join_machine() { # bin; sets $runner_failed
 	# The token goes to agentsmith on stdin ("-"): never in argv, never in an
 	# environment, never printed. printf is a shell builtin, so the token does
 	# not appear in the process list either.
-	if printf '%s\n' "$join_token" | AGENTSMITH_HOME=$agent_home "$bin" "$@"; then
-		join_token=""
+	set +e
+	printf '%s\n' "$join_token" | AGENTSMITH_HOME=$agent_home "$bin" "$@"
+	join_rc=$?
+	set -e
+	join_token=""
+	if [ "$join_rc" = 0 ]; then
 		return 0
 	fi
-	join_token=""
 	after=$(file_sum "$agent_json")
 	if [ -n "$after" ] && [ "$after" != "$before" ]; then
 		# `agentsmith join` saves the enrollment before it sets up a runner from
@@ -279,7 +407,11 @@ join_machine() { # bin; sets $runner_failed
 		warn "installing the agent service anyway; add the runner later with: $bin runner add --repo OWNER/REPO --token -"
 		return 0
 	fi
-	die "join failed; agentsmith is installed at $bin but this machine is not enrolled"
+	case "$join_rc" in
+	2 | 3 | 4 | 5) ;;
+	*) join_rc=1 ;;
+	esac
+	die_code "$join_rc" "join failed; agentsmith is installed at $bin but this machine is not enrolled; fix the error above and rerun the installer"
 }
 
 install_service() { # bin
@@ -333,12 +465,16 @@ main() {
 
 	join_set=0
 	join_url=""
+	join_token_file=""
+	if [ "${AGENTSMITH_NONINTERACTIVE:-}" = 1 ]; then
+		non_interactive=1
+	fi
 	join_name=""
 	allow_http=0
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--join)
-			[ $# -ge 2 ] || die "--join needs a URL"
+			[ $# -ge 2 ] || die_usage "--join needs a URL"
 			join_set=1
 			join_url=$2
 			shift 2
@@ -348,8 +484,21 @@ main() {
 			join_url=${1#--join=}
 			shift
 			;;
+		--join-token-file)
+			[ $# -ge 2 ] || die_usage "--join-token-file needs a file"
+			join_token_file=$2
+			shift 2
+			;;
+		--join-token-file=*)
+			join_token_file=${1#--join-token-file=}
+			shift
+			;;
+		--non-interactive)
+			non_interactive=1
+			shift
+			;;
 		--name)
-			[ $# -ge 2 ] || die "--name needs a value"
+			[ $# -ge 2 ] || die_usage "--name needs a value"
 			join_name=$2
 			shift 2
 			;;
@@ -366,7 +515,8 @@ main() {
 			exit 0
 			;;
 		*)
-			die "unknown argument: $1 (see --help)"
+			# Never repeat it: a token may have been passed in the wrong place.
+			die_usage "unexpected argument (see --help)"
 			;;
 		esac
 	done
@@ -379,18 +529,28 @@ main() {
 	if [ "$join_set" = 1 ]; then
 		case "$join_url" in
 		http://?* | https://?*) ;;
-		*) die "--join needs an http:// or https:// URL" ;;
+		*) die_usage "--join needs an http:// or https:// URL" ;;
 		esac
 		if [ "$(id -u)" = 0 ]; then
 			warn "running as root: this machine will enroll, but managed runners refuse to run as root, so no runner can be created here; run the installer as a regular account to get managed runners"
 		fi
-		if [ -z "$join_token" ]; then
-			have_tty || die "--join needs a join token: set AGENTSMITH_JOIN_TOKEN, or run from a terminal to be prompted for it"
-			prompt_join_token
-			[ -n "$join_token" ] || die "no join token entered"
+		if [ -n "$join_token_file" ]; then
+			[ -z "$join_token" ] || die_usage "give the join token once: AGENTSMITH_JOIN_TOKEN or --join-token-file, not both"
+			read_join_token_file "$join_token_file"
 		fi
-	elif [ "$allow_http" = 1 ] || [ -n "$join_name" ]; then
-		die "--allow-http and --name only apply with --join"
+		if [ -z "$join_token" ]; then
+			if [ "$non_interactive" = 1 ] || ! have_tty; then
+				die_usage "--join needs a join token: set AGENTSMITH_JOIN_TOKEN or pass --join-token-file FILE (create one with: agentsmith server token create)"
+			fi
+			prompt_join_token
+			[ -n "$join_token" ] || die_usage "no join token entered"
+		fi
+	elif [ "$allow_http" = 1 ] || [ -n "$join_name" ] || [ -n "$join_token_file" ]; then
+		die_usage "--allow-http, --name and --join-token-file only apply with --join"
+	fi
+	# Without a terminal nobody can answer a sudo password prompt.
+	if ! have_tty; then
+		non_interactive=1
 	fi
 
 	if [ -n "${AGENTSMITH_BASE_URL:-}" ]; then

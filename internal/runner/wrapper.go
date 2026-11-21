@@ -128,3 +128,10 @@ func killStartedGroup(cmd *exec.Cmd) error {
 		return err
 	}
 }
+
+// ManagedAlive reports whether the run.sh wrapper recorded for a managed
+// runner root is still that runner's wrapper. Read-only: it reads
+// agentsmith.pid and inspects the process; it never signals anything.
+func ManagedAlive(ctx context.Context, root string) (bool, error) {
+	return wrapperAlive(ctx, root)
+}

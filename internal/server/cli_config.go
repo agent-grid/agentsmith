@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -69,13 +70,13 @@ func isLoopbackListen(addr string) bool {
 func validListen(addr string) error {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		return fmt.Errorf("listen address %q must be host:port", addr)
+		return cliutil.Usagef("the listen address must be host:port")
 	}
 	if p, err := strconv.Atoi(port); err != nil || p < 1 || p > 65535 {
-		return fmt.Errorf("listen address %q has an invalid port", addr)
+		return cliutil.Usagef("the listen address has an invalid port")
 	}
 	if host != "" && host != "localhost" && net.ParseIP(host) == nil {
-		return fmt.Errorf("listen address %q must use an IP address or localhost", addr)
+		return cliutil.Usagef("the listen address must use an IP address or localhost")
 	}
 	return nil
 }
@@ -88,10 +89,14 @@ var dottedQuadRE = regexp.MustCompile(`^[0-9.]+$`)
 
 // normalizePublicURL trims a trailing slash and validates the result: the
 // shape above, a port in 1–65535, a bracketed host that parses as IPv6 and a
-// numeric host that parses as IPv4.
+// numeric host that parses as IPv4. Errors never repeat the URL: it may carry
+// a user and password.
 func normalizePublicURL(raw string) (string, error) {
 	u := strings.TrimRight(strings.TrimSpace(raw), "/")
-	bad := fmt.Errorf("public URL %q must look like http(s)://host[:port] with no path", raw)
+	if strings.Contains(u, "@") {
+		return "", errors.New("the public URL must not contain a user or password; give http(s)://host[:port]")
+	}
+	bad := errors.New("the public URL must look like http(s)://host[:port] with no path, query or user")
 	if !publicURLRE.MatchString(u) {
 		return "", bad
 	}
@@ -102,7 +107,7 @@ func normalizePublicURL(raw string) (string, error) {
 	if p := pu.Port(); p != "" {
 		n, err := strconv.Atoi(p)
 		if err != nil || n < 1 || n > 65535 {
-			return "", fmt.Errorf("public URL %q has an invalid port", raw)
+			return "", errors.New("the public URL has an invalid port")
 		}
 		// Store the canonical port (":08960" → ":8960"): browsers send it that
 		// way in Host and Origin, and both are compared with public_url.
@@ -112,7 +117,7 @@ func normalizePublicURL(raw string) (string, error) {
 	switch {
 	case strings.HasPrefix(pu.Host, "["):
 		if ip := net.ParseIP(host); ip == nil || ip.To4() != nil {
-			return "", fmt.Errorf("public URL %q has an invalid IPv6 address", raw)
+			return "", errors.New("the public URL has an invalid IPv6 address")
 		}
 		// Store the canonical form ([0:0:0:0:0:0:0:1] → [::1]): browsers send
 		// it that way in Host and Origin, and both are compared with public_url.
@@ -120,7 +125,7 @@ func normalizePublicURL(raw string) (string, error) {
 		u = strings.Replace(u, "["+host+"]", "["+canon+"]", 1)
 	case dottedQuadRE.MatchString(host):
 		if ip := net.ParseIP(host); ip == nil || ip.To4() == nil {
-			return "", fmt.Errorf("public URL %q has an invalid IPv4 address", raw)
+			return "", errors.New("the public URL has an invalid IPv4 address")
 		}
 	}
 	return u, nil
@@ -167,7 +172,7 @@ func loadConfig(dataDir string) (Config, error) {
 	var cfg Config
 	b, err := os.ReadFile(configPath(dataDir))
 	if errors.Is(err, os.ErrNotExist) {
-		return cfg, fmt.Errorf("no %s in %s: run `agentsmith server init` first (or pass --data-dir)", configFileName, dataDir)
+		return cfg, cliutil.Errorf(cliutil.NotConfigured, "no %s in %s: run `agentsmith server init` first (or pass --data-dir)", configFileName, dataDir)
 	}
 	if err != nil {
 		return cfg, err
@@ -229,7 +234,7 @@ func ensurePrivateDir(dir string) error {
 func securePaths(dir string) error {
 	fi, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("no %s in %s: run `agentsmith server init` first (or pass --data-dir)", configFileName, dir)
+		return cliutil.Errorf(cliutil.NotConfigured, "no %s in %s: run `agentsmith server init` first (or pass --data-dir)", configFileName, dir)
 	}
 	if err != nil {
 		return err

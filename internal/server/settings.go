@@ -266,6 +266,47 @@ func runnerJoinSpec(jt store.JoinToken) (spec api.RunnerSpec, ok bool) {
 	return st.RunnerSpec, true
 }
 
+// checkJoinTokenRequest validates what needs no database: lifetime, uses,
+// the runner-token policy, count and labels. It returns ttl and uses with
+// defaults applied.
+func checkJoinTokenRequest(req api.JoinTokenRequest) (ttl, uses int, err error) {
+	ttl, uses = req.TTLMinutes, req.Uses
+	if ttl == 0 {
+		ttl = 60
+	}
+	if ttl < 1 || ttl > 10080 {
+		return 0, 0, inputErrorf("ttl_minutes must be 1–10080")
+	}
+	if uses == 0 {
+		uses = 1
+	}
+	if uses < 1 || uses > 50 {
+		return 0, 0, inputErrorf("uses must be 1–50")
+	}
+	if req.Runner == nil {
+		return ttl, uses, nil
+	}
+	if uses != runnerJoinUses {
+		return 0, 0, inputErrorf("a join token that creates a runner must be single-use (uses 1): it registers a runner on your repo")
+	}
+	if ttl > runnerJoinTTLMinutes {
+		return 0, 0, inputErrorf("a join token that creates a runner must expire within %d minutes (ttl_minutes 1–%d): it registers a runner on your repo",
+			runnerJoinTTLMinutes, runnerJoinTTLMinutes)
+	}
+	if c := req.Runner.Count; c != 0 && (c < 1 || c > 8) {
+		return 0, 0, inputErrorf("runner count must be 1–8")
+	}
+	if len(req.Runner.Labels) > maxLabels {
+		return 0, 0, inputErrorf("at most %d runner labels", maxLabels)
+	}
+	for _, l := range req.Runner.Labels {
+		if !labelRE.MatchString(l) {
+			return 0, 0, inputErrorf("runner labels must match [A-Za-z0-9_.-]{1,64}")
+		}
+	}
+	return ttl, uses, nil
+}
+
 // createJoinToken validates req, stores a new join token and returns it with
 // the install command. Validation failures are inputErrors.
 func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) (api.JoinTokenResponse, error) {
@@ -273,29 +314,12 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 	if s.Cfg.transportRefused() {
 		return out, errPlainHTTP
 	}
-	ttl := req.TTLMinutes
-	if ttl == 0 {
-		ttl = 60
-	}
-	if ttl < 1 || ttl > 10080 {
-		return out, inputErrorf("ttl_minutes must be 1–10080")
-	}
-	uses := req.Uses
-	if uses == 0 {
-		uses = 1
-	}
-	if uses < 1 || uses > 50 {
-		return out, inputErrorf("uses must be 1–50")
+	ttl, uses, err := checkJoinTokenRequest(req)
+	if err != nil {
+		return out, err
 	}
 	specJSON := ""
 	if req.Runner != nil {
-		if uses != runnerJoinUses {
-			return out, inputErrorf("a join token that creates a runner must be single-use (uses 1): it registers a runner on your repo")
-		}
-		if ttl > runnerJoinTTLMinutes {
-			return out, inputErrorf("a join token that creates a runner must expire within %d minutes (ttl_minutes 1–%d): it registers a runner on your repo",
-				runnerJoinTTLMinutes, runnerJoinTTLMinutes)
-		}
 		spec := *req.Runner
 		spec.Repo = strings.ToLower(strings.TrimSpace(spec.Repo))
 		st, err := s.Store.Settings(ctx)
