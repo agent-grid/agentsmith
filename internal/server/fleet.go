@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/agent-grid/agentsmith/internal/analytics"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
@@ -59,6 +60,8 @@ func (s *Server) initFleet() error {
 	m.HandleFunc("GET /api/ui/machines/{id}", s.requireSession(s.handleMachineDetail))
 	m.HandleFunc("PATCH /api/ui/machines/{id}", s.requireSession(s.handleMachinePatch))
 	m.HandleFunc("POST /api/ui/machines/{id}/revoke", s.requireSession(s.handleMachineRevoke))
+	m.HandleFunc("PUT /api/ui/machines/{id}/drain", s.requireSession(s.handleDrainPut))
+	m.HandleFunc("DELETE /api/ui/machines/{id}/drain", s.requireSession(s.handleDrainDelete))
 	m.HandleFunc("GET /api/ui/settings", s.requireSession(s.handleSettingsGet))
 	m.HandleFunc("PUT /api/ui/settings", s.requireSession(s.handleSettingsPut))
 	m.HandleFunc("PUT /api/ui/settings/github-token", s.requireSession(s.handleGitHubTokenPut))
@@ -213,7 +216,21 @@ func (s *Server) buildMachine(ctx context.Context, m store.MachineRow, rc store.
 	if err != nil {
 		return out, err
 	}
-	out.UtilizationPct = utilization(samples)
+	intervals, err := s.Store.DrainIntervals(ctx, now.Add(-utilWindow), now)
+	if err != nil {
+		return out, err
+	}
+	mine := intervals[:0]
+	for _, iv := range intervals {
+		if iv.MachineID == m.ID {
+			mine = append(mine, iv)
+		}
+	}
+	// Time inside a drain interval is left out (SPEC.md §6).
+	out.UtilizationPct = analytics.MachineUtilization(samples, mine, now)
+	if out.Drain, out.Returning, err = drainView(ctx, s.Store, m.ID, on, now); err != nil {
+		return out, err
+	}
 	sp := hourlySparks(samples, m.Host.MemTotal)
 	out.SparkT, out.CPUSpark, out.MemSpark, out.DiskSpark = sp.T, sp.CPU, sp.Mem, sp.Disk
 	return out, nil
@@ -323,18 +340,28 @@ func (s *Server) handleMachinePatch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, m)
 }
 
-// handleMachineRevoke: POST /api/ui/machines/{id}/revoke.
+// handleMachineRevoke: POST /api/ui/machines/{id}/revoke body MachineRevoke.
+// Without force the machine must be drained by the one rule, checked again
+// inside the revoke transaction (409 otherwise). Never rate-limited.
 func (s *Server) handleMachineRevoke(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	err := s.Store.RevokeMachine(r.Context(), id, s.Now())
-	if errors.Is(err, store.ErrNotFound) {
-		notFound(w)
+	var req api.MachineRevoke
+	if !readObject(w, r, &req, maxJSONBody) {
 		return
 	}
-	if err != nil {
+	id := r.PathValue("id")
+	err := s.Store.Revoke(r.Context(), id, s.Now(), store.RevokeOptions{Force: req.Force,
+		DrainActor: store.DrainActor{Actor: store.ActorDashboard, IP: clientIP(r)}})
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		notFound(w)
+		return
+	case errors.Is(err, store.ErrNotDrained):
+		writeError(w, http.StatusConflict, "conflict", "This machine is not drained; drain it first, or disconnect without draining.")
+		return
+	case err != nil:
 		s.internalError(w, r, err)
 		return
 	}
-	s.Log.Info("machine revoked", "machine_id", id)
+	s.Log.Info("machine revoked", "machine_id", id, "forced", req.Force)
 	w.WriteHeader(http.StatusNoContent)
 }

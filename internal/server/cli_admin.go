@@ -234,7 +234,16 @@ func (c *cli) watch(args []string) error {
 	case verb != "list" && !validRepo(strings.ToLower(strings.TrimSpace(pos[0]))):
 		return cliutil.Usagef("the repo must be owner/repo")
 	}
-	_, st, err := openAdmin(*dataDir)
+	dir, err := resolveDataDir(*dataDir)
+	if err != nil {
+		return err
+	}
+	// Like server drain: never as another user, so sudo cannot leave
+	// root-owned database files behind (SPEC.md §3.4).
+	if err := checkDataDirOwner(dir); err != nil {
+		return err
+	}
+	_, st, err := openAdmin(dir)
 	if err != nil {
 		return err
 	}

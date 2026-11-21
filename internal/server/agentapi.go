@@ -251,6 +251,13 @@ func validateHeartbeat(hb *api.Heartbeat) error {
 	for i := range hb.Samples {
 		hb.Samples[i] = sanitizeSample(hb.Samples[i])
 	}
+	if d := hb.Drain; d != nil {
+		for _, f := range []struct{ name, v string }{{"drain state", d.State}, {"drain boot", d.Boot}} {
+			if err := checkString(f.name, f.v); err != nil {
+				return err
+			}
+		}
+	}
 	if !hb.RunnersOK {
 		hb.Runners = nil
 		return nil
@@ -265,6 +272,12 @@ func validateHeartbeat(hb *api.Heartbeat) error {
 			if err := checkString(f.name, f.v); err != nil {
 				return err
 			}
+		}
+		switch rs.Drain {
+		case "", api.RunnerJob, api.RunnerStopping, api.RunnerStuck, api.RunnerUncertain, api.RunnerStopped,
+			api.RunnerListening, api.RunnerWrapper:
+		default:
+			return errors.New("unknown runner drain state")
 		}
 		if len(rs.Labels) > maxRunnerLabels {
 			return fmt.Errorf("at most %d labels per runner", maxRunnerLabels)
@@ -355,5 +368,6 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		s.onRunnersChanged(r.Context(), id)
 	}
 	info := s.serverInfo()
-	writeJSON(w, http.StatusOK, api.HeartbeatResponse{ServerTime: now.UTC(), Server: &info})
+	order := res.Drain
+	writeJSON(w, http.StatusOK, api.HeartbeatResponse{ServerTime: now.UTC(), Server: &info, Drain: &order})
 }
