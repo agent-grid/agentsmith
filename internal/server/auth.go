@@ -17,6 +17,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 const (
@@ -257,7 +258,18 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := base64.RawURLEncoding.EncodeToString(raw)
-	if err := s.Store.CreateSession(r.Context(), hashToken(id), now, now.Add(sessionTTL)); err != nil {
+	if s.loginVerified != nil {
+		s.loginVerified()
+	}
+	// The session is stored only if the hash checked above is still the
+	// stored one, so a login cannot outlive a concurrent password reset.
+	err = s.Store.CreateLoginSession(r.Context(), hash, hashToken(id), now, now.Add(sessionTTL))
+	if errors.Is(err, store.ErrPasswordChanged) {
+		s.Log.Warn("login lost a race with a password reset", "ip", ip)
+		writeError(w, http.StatusUnauthorized, "unauthorized", "the password was just changed; sign in again")
+		return
+	}
+	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}

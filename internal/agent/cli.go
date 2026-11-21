@@ -26,6 +26,13 @@ func Main(args []string) error {
 	if err != nil {
 		return err
 	}
+	// Refuse agent state another account could change: the agent and its
+	// keeper act on it with this process's privileges.
+	if err := config.SystemTrust().CheckPath(home); errors.Is(err, os.ErrNotExist) {
+		return errors.New("agent is not enrolled; run agentsmith join")
+	} else if err != nil {
+		return fmt.Errorf("unsafe agent home: %w", err)
+	}
 	cfg, cfgFile, err := config.LoadVersion(home)
 	if err != nil {
 		return err
