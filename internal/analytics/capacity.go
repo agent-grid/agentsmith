@@ -41,7 +41,7 @@ func Capacity(in CapacityInput) api.Capacity {
 	}
 	out := api.Capacity{Window: in.Window, MergesPerDayTarget: target, Pools: []api.CapacityPool{}, Hints: []api.Hint{}}
 	drains := NewDrains(in.Drains, in.End)
-	weights := WeightsClipped(in.Samples, drains)
+	weights := WindowWeights(in.Samples, drains, in.End.Add(-in.JobWindow))
 	windowS := days * 86400
 	drained := make(map[string]float64)
 	for id := range drains {

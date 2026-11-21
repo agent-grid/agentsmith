@@ -221,3 +221,30 @@ func TestMachineUtilizationClips(t *testing.T) {
 		t.Fatal("fully drained machine has a utilization")
 	}
 }
+
+// Round 1, follow-up: the first sample's span is clipped to the window start
+// before drains are subtracted. A busy sample exactly at the start of a
+// window that is drained throughout has no eligible time: no data, not 100%.
+func TestDrainFirstSpanIsClippedToTheWindowStart(t *testing.T) {
+	window := 2 * time.Minute
+	end := at(120)
+	samples := []store.JobSample{sample("a", 0, 1, 1)}
+	got := Capacity(CapacityInput{Window: "1h", JobWindow: window, End: end, Samples: samples,
+		Machines: []api.MachineRef{{ID: "a", OS: "linux"}},
+		Drains:   []store.DrainInterval{{MachineID: "a", From: at(0)}}})
+	if got.Fleet.UtilizationPct != nil {
+		t.Fatalf("utilization %v from ten seconds before the window", *got.Fleet.UtilizationPct)
+	}
+	// Without a drain the sample at the window start has no span before it
+	// either, so nothing is counted from outside the window.
+	if w := WindowWeights(samples, nil, at(0)); w[0].RunnerSeconds != 0 || w[0].HostSeconds != 10 {
+		t.Fatalf("weights %+v", w[0])
+	}
+	if w := WindowWeights([]store.JobSample{sample("a", 4, 1, 1)}, nil, at(0)); w[0].RunnerSeconds != 4 {
+		t.Fatalf("a first sample 4 s into the window counts %v s", w[0].RunnerSeconds)
+	}
+	if got := MachineUtilizationIn([]store.UtilSample{{T: at(0).Unix(), Online: ip(1), Busy: ip(1)}},
+		[]store.DrainInterval{{From: at(0)}}, at(0), end); got != nil {
+		t.Fatalf("machine utilization %v", *got)
+	}
+}

@@ -227,7 +227,7 @@ func (s *Server) buildMachine(ctx context.Context, m store.MachineRow, rc store.
 		}
 	}
 	// Time inside a drain interval is left out (SPEC.md §6).
-	out.UtilizationPct = analytics.MachineUtilization(samples, mine, now)
+	out.UtilizationPct = analytics.MachineUtilizationIn(samples, mine, now.Add(-utilWindow), now)
 	if out.Drain, out.Returning, err = drainView(ctx, s.Store, m.ID, on, now); err != nil {
 		return out, err
 	}

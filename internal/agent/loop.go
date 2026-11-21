@@ -117,9 +117,13 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 	}
 	runnersOK := discoveryErr == nil && len(local) <= 128
 	drained := runner.DrainResult{State: api.ReportDraining}
-	if a.drainer != nil && discoveryErr == nil {
-		drained = a.drainer.Tick(probe, a.home, a.cfg, scan, local, runnersOK)
+	switch {
+	case a.drainer != nil && discoveryErr == nil:
+		drained = a.drainer.Tick(probe, now, a.home, a.cfg, scan, local, runnersOK)
 		a.reload()
+	case a.drainer != nil:
+		// A failed scan starts the quiet minute and the idle counts again.
+		a.drainer.ScanFailed()
 	}
 
 	sample, host, err := a.sample(probe, now)

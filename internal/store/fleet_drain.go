@@ -97,6 +97,14 @@ type DrainRow struct {
 	Name       string
 	LastSeenAt *time.Time
 	Revoked    bool
+	// RejectedLastAt is the latest refused (426) heartbeat while it lasts.
+	RejectedLastAt *time.Time
+}
+
+// Refused reports a current protocol refusal: one recorded at or after the
+// last accepted heartbeat (the "current" rule of MachineRow.Current).
+func (d DrainRow) Refused() bool {
+	return d.RejectedLastAt != nil && (d.LastSeenAt == nil || !d.RejectedLastAt.Before(*d.LastSeenAt))
 }
 
 // Draining reports whether the intent is drain.
@@ -108,16 +116,16 @@ func (d DrainRow) Applied() bool { return d.ReportedRev != nil && *d.ReportedRev
 const drainCols = `drain_desired, drain_until, drain_rev, drain_requested_at, drain_requested_by, drain_until_changed_at,
 	drain_boot, drain_silence_at, drain_capable, drain_reported_rev, COALESCE(drain_reported_state, ''), drain_reported_at,
 	drain_reported_flags, drain_reported_boot, drained_at, drain_ready_rev, drain_ready_scans, drain_ready_sent_at,
-	drain_ready_at, display_name, last_seen_at, revoked_at IS NOT NULL`
+	drain_ready_at, display_name, last_seen_at, revoked_at IS NOT NULL, rejected_last_at`
 
 func scanDrain(sc interface{ Scan(...any) error }) (DrainRow, error) {
 	var d DrainRow
-	var req, changed, silence, repAt, drained, readySent, readyAt, seen sql.NullInt64
+	var req, changed, silence, repAt, drained, readySent, readyAt, seen, rejected sql.NullInt64
 	var repRev, readyRev sql.NullInt64
 	var flags int
 	err := sc.Scan(&d.Desired, &d.Until, &d.Rev, &req, &d.RequestedBy, &changed, &d.Boot, &silence, &d.Capable,
 		&repRev, &d.ReportedState, &repAt, &flags, &d.ReportedBoot, &drained, &readyRev, &d.ReadyScans,
-		&readySent, &readyAt, &d.Name, &seen, &d.Revoked)
+		&readySent, &readyAt, &d.Name, &seen, &d.Revoked, &rejected)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound
 	}
@@ -126,7 +134,7 @@ func scanDrain(sc interface{ Scan(...any) error }) (DrainRow, error) {
 	}
 	d.RequestedAt, d.UntilChangedAt, d.SilenceAt = NullTime(req), NullTime(changed), NullTime(silence)
 	d.ReportedAt, d.DrainedAt, d.ReadySentAt, d.ReadyAt = NullTime(repAt), NullTime(drained), NullTime(readySent), NullTime(readyAt)
-	d.LastSeenAt = NullTime(seen)
+	d.LastSeenAt, d.RejectedLastAt = NullTime(seen), NullTime(rejected)
 	if repRev.Valid {
 		d.ReportedRev = &repRev.Int64
 	}
@@ -155,7 +163,9 @@ func (s *Store) MachineDrain(ctx context.Context, id string) (DrainRow, error) {
 // the machine or its runners. The machine page, Overview, `server drain
 // --wait` and revoke all read it; nothing else decides "drained".
 func drainReady(ctx context.Context, q queryer, id string, d DrainRow, now time.Time) (bool, error) {
-	if !d.Draining() || d.ReadyRev == nil || *d.ReadyRev != d.Rev || d.ReadyScans < 2 || d.ReadyAt == nil ||
+	// A current refusal (426) makes the machine not current: its readiness
+	// cannot be read as fresh.
+	if !d.Draining() || d.Refused() || d.ReadyRev == nil || *d.ReadyRev != d.Rev || d.ReadyScans < 2 || d.ReadyAt == nil ||
 		now.Sub(*d.ReadyAt) > ReadyFresh || now.Before(d.ReadyAt.Add(-time.Second)) {
 		return false, nil
 	}
@@ -234,13 +244,26 @@ func newRev(prev int64, now time.Time) int64 {
 // applyDrainHeartbeat weighs one accepted heartbeat against the machine's
 // drain, inside the heartbeat's transaction, and returns the instruction for
 // the reply. prevSeen is last_seen_at before this heartbeat.
-func applyDrainHeartbeat(ctx context.Context, tx *sql.Tx, id string, now time.Time, prevSeen sql.NullInt64,
+func applyDrainHeartbeat(ctx context.Context, tx *sql.Tx, id string, now, since time.Time, prevSeen sql.NullInt64,
 	hb api.Heartbeat, snapshotApplied bool) (api.DrainOrder, error) {
 	d, err := loadDrain(ctx, tx, id)
 	if err != nil {
 		return api.DrainOrder{}, err
 	}
-	silenceEnded := prevSeen.Valid && now.Unix()-prevSeen.Int64 >= int64(RebootSilence/time.Second)
+	// The ordering watermark: the newest sent_at weighed so far. It only
+	// moves forward, also across a disagreement, so heartbeats older than one
+	// already weighed can never count toward the streak again.
+	sent := Unix(hb.SentAt)
+	newest := d.ReadySentAt == nil || sent > Unix(*d.ReadySentAt)
+	ordered := d.ReadySentAt == nil || sent >= Unix(*d.ReadySentAt)
+	if _, err := tx.ExecContext(ctx, `UPDATE machines SET drain_ready_sent_at = MAX(COALESCE(drain_ready_sent_at, ?), ?) WHERE id = ?`,
+		sent, sent, id); err != nil {
+		return api.DrainOrder{}, err
+	}
+	// A silence counts only when the server saw all of it: it ended with
+	// this heartbeat and began after this server process started.
+	silenceEnded := prevSeen.Valid && now.Unix()-prevSeen.Int64 >= int64(RebootSilence/time.Second) &&
+		(since.IsZero() || prevSeen.Int64 >= since.Unix())
 	if silenceEnded {
 		if _, err := tx.ExecContext(ctx, `UPDATE machines SET drain_silence_at = ? WHERE id = ?`, Unix(now), id); err != nil {
 			return api.DrainOrder{}, err
@@ -262,7 +285,9 @@ func applyDrainHeartbeat(ctx context.Context, tx *sql.Tx, id string, now time.Ti
 		boot = rep.Boot
 	}
 	forCurrent := rep.Rev != nil && *rep.Rev == d.Rev
-	if boot != "" && snapshotApplied {
+	// The latest boot, from the newest heartbeat, whatever its runner
+	// snapshot or rev: it becomes the baseline when until changes to reboot.
+	if boot != "" && ordered {
 		if _, err := tx.ExecContext(ctx, `UPDATE machines SET drain_reported_boot = ? WHERE id = ?`, boot, id); err != nil {
 			return api.DrainOrder{}, err
 		}
@@ -317,10 +342,12 @@ func applyDrainHeartbeat(ctx context.Context, tx *sql.Tx, id string, now time.Ti
 			d.Rev, rep.State, Unix(now), flags, d.Rev, flagRebooted, id); err != nil {
 			return api.DrainOrder{}, err
 		}
-		if d.Draining() {
-			if err := recordStops(ctx, tx, id, d.Rev, hb.Runners); err != nil {
-				return api.DrainOrder{}, err
-			}
+	}
+	// Stops are kept with the drain that issued them, even when an undrain
+	// closed its interval before the report arrived.
+	if rep.Rev != nil && snapshotApplied && (rep.State == api.ReportDraining || rep.State == api.ReportIdle || rep.State == api.ReportDrained) {
+		if err := recordStops(ctx, tx, id, *rep.Rev, now, hb.Runners); err != nil {
+			return api.DrainOrder{}, err
 		}
 	}
 
@@ -341,19 +368,22 @@ func applyDrainHeartbeat(ctx context.Context, tx *sql.Tx, id string, now time.Ti
 
 	// The ready streak. Every heartbeat is weighed; anything but a clean
 	// scan ends it at once, whatever its sent_at.
-	clean := d.Draining() && forCurrent && rep.State == api.ReportDrained && !rep.LimitedView && !rep.Override && cleanSnapshot(hb)
+	// A clean scan counts only when it is newer than every heartbeat weighed
+	// before (a repeat or an older one changes nothing) and its snapshot was
+	// the one the store kept.
+	clean := d.Draining() && forCurrent && rep.State == api.ReportDrained && !rep.LimitedView && !rep.Override &&
+		snapshotApplied && cleanSnapshot(hb)
+	if clean && !newest {
+		return order(), nil
+	}
 	if !clean {
 		_, err := tx.ExecContext(ctx, `UPDATE machines SET `+resetStreak+` WHERE id = ?`, id)
 		return order(), err
 	}
-	sent := Unix(hb.SentAt)
 	switch {
-	case d.ReadyRev != nil && *d.ReadyRev == d.Rev && d.ReadyScans > 0 && d.ReadySentAt != nil:
-		if sent <= Unix(*d.ReadySentAt) {
-			return order(), nil // a repeat: counts once, does not refresh the time
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE machines SET drain_ready_scans = drain_ready_scans + 1, drain_ready_sent_at = ?,
-			drain_ready_at = ? WHERE id = ?`, sent, Unix(now), id); err != nil {
+	case d.ReadyRev != nil && *d.ReadyRev == d.Rev && d.ReadyScans > 0:
+		if _, err := tx.ExecContext(ctx, `UPDATE machines SET drain_ready_scans = drain_ready_scans + 1,
+			drain_ready_at = ? WHERE id = ?`, Unix(now), id); err != nil {
 			return api.DrainOrder{}, err
 		}
 		if d.ReadyScans+1 == 2 {
@@ -366,21 +396,23 @@ func applyDrainHeartbeat(ctx context.Context, tx *sql.Tx, id string, now time.Ti
 			}
 		}
 	default:
-		if _, err := tx.ExecContext(ctx, `UPDATE machines SET drain_ready_rev = ?, drain_ready_scans = 1, drain_ready_sent_at = ?,
-			drain_ready_at = ? WHERE id = ?`, d.Rev, sent, Unix(now), id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE machines SET drain_ready_rev = ?, drain_ready_scans = 1,
+			drain_ready_at = ? WHERE id = ?`, d.Rev, Unix(now), id); err != nil {
 			return api.DrainOrder{}, err
 		}
 	}
 	return order(), nil
 }
 
-const resetStreak = `drain_ready_rev = NULL, drain_ready_scans = 0, drain_ready_sent_at = NULL, drain_ready_at = NULL`
+// resetStreak ends the streak. The ordering watermark (drain_ready_sent_at)
+// stays: it never moves back.
+const resetStreak = `drain_ready_rev = NULL, drain_ready_scans = 0, drain_ready_at = NULL`
 
-// recordStops keeps every stop of the open drain for rev with its history
-// row, so it outlives the runner. uncertain and interrupted only ever turn on.
-func recordStops(ctx context.Context, tx *sql.Tx, id string, rev int64, runners []api.RunnerState) error {
-	var drainID int64
-	err := tx.QueryRowContext(ctx, `SELECT id FROM drains WHERE machine_id = ? AND rev = ? AND ended_at IS NULL`, id, rev).Scan(&drainID)
+// recordStops keeps every stop of the drain that issued rev with its history
+// row, open or closed, so it outlives the runner and a racing undrain. uncertain and interrupted only ever turn on.
+func recordStops(ctx context.Context, tx *sql.Tx, id string, rev int64, now time.Time, runners []api.RunnerState) error {
+	var drainID, requested int64
+	err := tx.QueryRowContext(ctx, `SELECT id, requested_at FROM drains WHERE machine_id = ? AND rev = ?`, id, rev).Scan(&drainID, &requested)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -388,7 +420,9 @@ func recordStops(ctx context.Context, tx *sql.Tx, id string, rev int64, runners 
 		return err
 	}
 	for _, r := range runners {
-		if r.SignalledAt == nil {
+		// Only a stop of this drain: signalled after its request, and not
+		// in the future.
+		if r.SignalledAt == nil || Unix(*r.SignalledAt) < requested || r.SignalledAt.After(now.Add(SampleMaxFuture)) {
 			continue
 		}
 		var gid any

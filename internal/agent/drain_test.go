@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -277,5 +278,41 @@ func TestAgentUndrainExitCodes(t *testing.T) {
 	}
 	if code := cliutil.Code(err); code != 1 {
 		t.Fatalf("not enrolled exit %d, want 1", code)
+	}
+}
+
+// Round 1, finding 2: a failed process scan restarts the quiet minute, so
+// the agent cannot report drained sooner than 60 s of uninterrupted, clean
+// scans after it.
+func TestAgentFailedScanRestartsTheQuietMinute(t *testing.T) {
+	d := newDrainServer(t)
+	d.set(api.DesiredDrain, 30)
+	a := drainLoop(t, d)
+	visible := runner.Scan{Lines: []runner.PSLine{{PID: 1, User: "root", Args: "/sbin/init"}, {PID: 50, User: "someone-else", Args: "/usr/sbin/sshd"}}}
+	failing := false
+	a.scan = func(context.Context) (runner.Scan, error) {
+		if failing {
+			return runner.Scan{}, errors.New("ps failed")
+		}
+		return visible, nil
+	}
+	if runner.ProcHidden != nil {
+		if hidden, err := runner.ProcHidden(); err != nil || hidden {
+			t.Skip("this host hides other users' processes")
+		}
+	}
+	t0 := time.Now()
+	state := func(at int) string {
+		failing = at == 50
+		a.tick(t.Context(), t0.Add(time.Duration(at)*time.Second))
+		return d.last().Drain.State
+	}
+	for _, at := range []int{0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110} {
+		if got := state(at); got == api.ReportDrained {
+			t.Fatalf("drained at %d s, less than 60 s after the failed scan at 50 s", at)
+		}
+	}
+	if got := state(120); got != api.ReportDrained {
+		t.Fatalf("at 120 s: %s, want drained 60 s after the clean scans resumed", got)
 	}
 }

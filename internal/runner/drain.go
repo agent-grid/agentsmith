@@ -16,6 +16,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"syscall"
 	"time"
 
@@ -33,13 +35,19 @@ const (
 	logTail = 64 << 10
 )
 
-// The two fixed patterns read from the wrapper log. No text from the log is
-// stored or sent; a job can forge its own name, so the log can only hold a
-// stop back.
+// The wrapper log is matched on line structure, never on substrings: the
+// listener prints "<time>: Running job: <name>" and, after the job,
+// "<time>: Job <name> completed with result: <Result>" on a line of its own.
+// A job controls its own name, so a name that contains the completion phrase
+// only ever sits inside its announcement line. No text from the log is
+// stored or sent, and the log can only hold a stop back; the process list
+// still has to agree.
 var (
-	runningJob   = []byte("Running job:")
-	completedJob = []byte("completed with result:")
+	logTimestamp  = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}Z: `)
+	completedLine = regexp.MustCompile(`^Job (.*) completed with result: [A-Za-z]+$`)
 )
+
+const runningPrefix = "Running job: "
 
 // LogState is what the wrapper log says.
 type LogState struct {
@@ -75,10 +83,43 @@ func ReadRunLog(root string) (LogState, error) {
 
 func parseRunLog(buf []byte, start, size int64) LogState {
 	state := LogState{Size: size, LastRunning: -1}
-	run := bytes.LastIndex(buf, runningJob)
-	if run >= 0 {
-		state.LastRunning = start + int64(run)
-		state.InFlight = !bytes.Contains(buf[run:], completedJob)
+	offset := 0
+	if start > 0 {
+		// The tail starts inside a line: skip that partial line.
+		nl := bytes.IndexByte(buf, '\n')
+		if nl < 0 {
+			return state
+		}
+		offset = nl + 1
+	}
+	var announced string
+	var stamped bool
+	for offset < len(buf) {
+		end := bytes.IndexByte(buf[offset:], '\n')
+		lineEnd := len(buf)
+		if end >= 0 {
+			lineEnd = offset + end
+		}
+		line := strings.TrimRight(string(buf[offset:lineEnd]), "\r")
+		at := offset
+		offset = lineEnd + 1
+		body := line
+		ts := logTimestamp.FindString(line)
+		if ts != "" {
+			body = line[len(ts):]
+		}
+		if name, ok := strings.CutPrefix(body, runningPrefix); ok {
+			state.LastRunning, state.InFlight = start+int64(at), true
+			announced, stamped = name, ts != ""
+			continue
+		}
+		// Only a separate line that completes the announced job, in the
+		// same form, ends it.
+		if state.InFlight && (ts != "") == stamped {
+			if m := completedLine.FindStringSubmatch(body); m != nil && m[1] == announced {
+				state.InFlight = false
+			}
+		}
 	}
 	return state
 }
@@ -86,7 +127,6 @@ func parseRunLog(buf []byte, start, size int64) LogState {
 // Drainer holds the in-memory part of a drain: idle counts, the quiet
 // minute and the roots seen. Restarting the agent starts all of them again.
 type Drainer struct {
-	now  func() time.Time
 	list func(context.Context) ([]Process, error) // the fresh check under the lock
 	log  func(root string) (LogState, error)
 	// verify returns the wrapper record when the pid record vouches for a
@@ -122,7 +162,7 @@ type idleCount struct {
 // NewDrainer returns a drainer on the real process table.
 func NewDrainer() *Drainer {
 	return &Drainer{
-		now: time.Now, list: ListProcesses, log: ReadRunLog,
+		list: ListProcesses, log: ReadRunLog,
 		verify: verifyForStop, signal: func(pgid int) error { return signalVerifiedGroup(pgid, syscall.SIGINT) },
 		groupLive: groupLive, wrapperAlive: wrapperAlive, euid: os.Geteuid,
 		trust:      func(path string) error { return config.SystemTrust().CheckPath(path) },
@@ -173,11 +213,10 @@ type DrainResult struct {
 // it annotates local with each runner's drain state, may stop idle managed
 // runners, and returns the machine's state. runnersOK is the heartbeat's
 // runners_ok. cfg is agent.json as read at the start of the tick.
-func (d *Drainer) Tick(ctx context.Context, home string, cfg config.Config, scan Scan, local []Local, runnersOK bool) DrainResult {
+func (d *Drainer) Tick(ctx context.Context, now time.Time, home string, cfg config.Config, scan Scan, local []Local, runnersOK bool) DrainResult {
 	if d.idle == nil {
 		d.idle, d.known = map[string]idleCount{}, map[string]bool{}
 	}
-	now := d.now()
 	held, _, err := cfg.DrainState()
 	if err != nil || !held.Holds() {
 		d.reset()
@@ -227,7 +266,7 @@ func (d *Drainer) Tick(ctx context.Context, home string, cfg config.Config, scan
 		}
 		name := filepath.Base(r.Root)
 		if res := held.Reservation(held.Rev, name); res != nil {
-			d.reserved(ctx, home, cfg, held, res, r, scan)
+			d.reserved(ctx, now, home, cfg, held, res, r, scan)
 			if r.Drain != api.RunnerStopped {
 				draining = true
 			}
@@ -237,7 +276,16 @@ func (d *Drainer) Tick(ctx context.Context, home string, cfg config.Config, scan
 		prev, seen := d.idle[key]
 		jobBetween := seen && logErr == nil && logState.LastRunning != prev.lastRunning
 		switch {
-		case r.Busy || logErr != nil || logState.InFlight:
+		case r.Busy:
+			r.Drain = api.RunnerJob
+			delete(d.idle, key)
+			draining = true
+		case !r.Listener && !launcher:
+			// Nothing of it runs: an old unfinished log entry cannot hold
+			// it as a job.
+			r.Drain = api.RunnerStopped
+			delete(d.idle, key)
+		case logErr != nil || logState.InFlight:
 			r.Drain = api.RunnerJob
 			delete(d.idle, key)
 			draining = true
@@ -257,7 +305,7 @@ func (d *Drainer) Tick(ctx context.Context, home string, cfg config.Config, scan
 			}
 			d.idle[key] = next
 			if next.n >= 2 {
-				if d.stop(ctx, home, cfg, held, r, next.lastRunning) {
+				if d.stop(ctx, now, home, cfg, held, r, next.lastRunning) {
 					delete(d.idle, key)
 				}
 			}
@@ -298,6 +346,10 @@ func (d *Drainer) Tick(ctx context.Context, home string, cfg config.Config, scan
 	return DrainResult{State: api.ReportIdle, LimitedView: d.limited}
 }
 
+// ScanFailed is a tick whose process list failed: the quiet minute and every
+// idle count start again.
+func (d *Drainer) ScanFailed() { d.reset() }
+
 func (d *Drainer) reset() {
 	clear(d.idle)
 	d.quietSince, d.limited = time.Time{}, false
@@ -317,7 +369,7 @@ func notOurs(r *Local, launcher bool) string {
 }
 
 // reserved reads the outcome of a stop on later ticks. It never signals.
-func (d *Drainer) reserved(ctx context.Context, home string, cfg config.Config, held config.DrainState, res *config.StopReservation, r *Local, scan Scan) {
+func (d *Drainer) reserved(ctx context.Context, now time.Time, home string, cfg config.Config, held config.DrainState, res *config.StopReservation, r *Local, scan Scan) {
 	at := res.At.UTC()
 	r.SignalledAt = &at
 	live := d.groupLive(wrapperPID{PID: res.PID, Start: res.Start}, r.Root, scan)
@@ -326,7 +378,7 @@ func (d *Drainer) reserved(ctx context.Context, home string, cfg config.Config, 
 		r.Drain = api.RunnerStopped
 	case !res.Sent:
 		r.Drain = api.RunnerUncertain
-	case d.now().Sub(res.At) >= StuckAfter:
+	case now.Sub(res.At) >= StuckAfter:
 		r.Drain = api.RunnerStuck
 	default:
 		r.Drain = api.RunnerStopping
@@ -373,7 +425,7 @@ func (d *Drainer) reserved(ctx context.Context, home string, cfg config.Config, 
 // stop is steps 5 and 6 of "Managed runners": under the per-root lock a
 // fresh check, then under the config lock the reservation, one SIGINT, and
 // the sent mark. It returns true when a reservation was written.
-func (d *Drainer) stop(ctx context.Context, home string, cfg config.Config, held config.DrainState, r *Local, lastRunning int64) bool {
+func (d *Drainer) stop(ctx context.Context, now time.Time, home string, cfg config.Config, held config.DrainState, r *Local, lastRunning int64) bool {
 	name := filepath.Base(r.Root)
 	lock, err := lockRunner(home, name)
 	if err != nil {
@@ -433,7 +485,7 @@ func (d *Drainer) stop(ctx context.Context, home string, cfg config.Config, held
 			return nil
 		}
 		state.Stops = append(state.Stops, config.StopReservation{
-			Rev: held.Rev, Runner: name, PID: rec.PID, Start: rec.Start, At: d.now().UTC(), LogSize: logState.Size,
+			Rev: held.Rev, Runner: name, PID: rec.PID, Start: rec.Start, At: now.UTC(), LogSize: logState.Size,
 		})
 		if err := cur.SetDrainState(state); err != nil {
 			return err
@@ -459,7 +511,7 @@ func (d *Drainer) stop(ctx context.Context, home string, cfg config.Config, held
 	}
 	if reserved {
 		log.Printf("drain: stopped idle managed runner %s with one SIGINT", r.RootHash)
-		at := d.now().UTC()
+		at := now.UTC()
 		r.SignalledAt = &at
 	}
 	return reserved

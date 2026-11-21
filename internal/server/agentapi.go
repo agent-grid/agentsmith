@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -23,6 +24,8 @@ const (
 	maxRunnerLabels = 64
 	maxTokenLen     = 128
 )
+
+var rootHash = regexp.MustCompile(`^[0-9a-f]{12}$`)
 
 // newMachineID returns "m_" + 16 hex characters.
 func newMachineID() (string, error) {
@@ -263,8 +266,10 @@ func validateHeartbeat(hb *api.Heartbeat) error {
 		return nil
 	}
 	for _, rs := range hb.Runners {
-		if rs.RootHash == "" {
-			return errors.New("runner root_hash is required")
+		// The first 12 hex digits of a SHA-256: anything else is refused, so
+		// no text an agent chose reaches a terminal through it (§3.2).
+		if !rootHash.MatchString(rs.RootHash) {
+			return errors.New("runner root_hash must be 12 lowercase hex digits")
 		}
 		for _, f := range []struct{ name, v string }{
 			{"runner root_hash", rs.RootHash}, {"runner name", rs.Name}, {"runner scope", rs.Scope}, {"runner version", rs.Version},
@@ -355,7 +360,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		}
 		hb.Runners = dedup
 	}
-	res, err := s.Store.ApplyHeartbeat(r.Context(), id, now, hb)
+	res, err := s.Store.ApplyHeartbeatSince(r.Context(), id, now, s.started, hb)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "unknown or revoked agent credential")
 		return

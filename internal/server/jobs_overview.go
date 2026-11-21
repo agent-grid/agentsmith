@@ -135,7 +135,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	// Drain intervals leave utilization, coverage and the runner series;
 	// job minutes and the CPU series are kept whole (SPEC.md §6).
 	drains := analytics.NewDrains(intervals, now)
-	weights := analytics.WeightsClipped(samples, drains)
+	weights := analytics.WindowWeights(samples, drains, from)
 	totals := analytics.Totals(weights)
 	totals.ExcludeDrains(machinesSeen, drains, now, d)
 	out.UtilizationPct, out.CoveragePct = totals.Utilization(), totals.Coverage(d)

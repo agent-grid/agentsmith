@@ -174,8 +174,8 @@ func TestDrainOneRuleThroughAllFourConsumers(t *testing.T) {
 			d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{wrapper}, true)
 		}, false},
 		{"a listener in the snapshot contradicts drained", func(d *drainEnv, rev int64) {
-			d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{{RootHash: "c", Listener: true, Drain: api.RunnerStopped}}, true)
-			d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{{RootHash: "c", Listener: true, Drain: api.RunnerStopped}}, true)
+			d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{{RootHash: "cccccccccccc", Listener: true, Drain: api.RunnerStopped}}, true)
+			d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{{RootHash: "cccccccccccc", Listener: true, Drain: api.RunnerStopped}}, true)
 		}, false},
 		{"limited view", func(d *drainEnv, rev int64) {
 			r := report(rev, api.ReportDrained, bootA)
@@ -248,7 +248,7 @@ func (d *drainEnv) restart() {
 	if err != nil {
 		d.t.Fatal(err)
 	}
-	srv.Now = d.now
+	srv.Now, srv.started = d.now, d.now()
 	d.srv = srv
 	d.ts.Config.Handler = srv.Handler()
 }
@@ -315,7 +315,7 @@ func TestDrainPendingReasonsAndStoredReports(t *testing.T) {
 	if m := d.machine(); m.Drain.State != api.DrainPending {
 		t.Fatalf("serving without override stored: %+v", m.Drain)
 	}
-	d.beat(report(rev, api.ReportDraining, bootA), []api.RunnerState{{RootHash: "a", Listener: true, Busy: true, Drain: api.RunnerJob}}, true)
+	d.beat(report(rev, api.ReportDraining, bootA), []api.RunnerState{{RootHash: "aaaaaaaaaaaa", Listener: true, Busy: true, Drain: api.RunnerJob}}, true)
 	if m := d.machine(); m.Drain.State != api.DrainDraining || len(m.Drain.Runners) != 1 || m.Drain.Runners[0].State != api.RunnerJob {
 		t.Fatalf("draining: %+v", m.Drain)
 	}
@@ -338,7 +338,7 @@ func TestDrainStaleShowsLastKnown(t *testing.T) {
 	if m := d.machine(); m.Drain.State != api.DrainDraining || !m.Drain.Stale {
 		t.Fatalf("after a failed scan: %+v", m.Drain)
 	}
-	d.beat(report(rev, api.ReportIdle, bootA), []api.RunnerState{{RootHash: "a", Listener: true, Drain: api.RunnerListening}}, true)
+	d.beat(report(rev, api.ReportIdle, bootA), []api.RunnerState{{RootHash: "aaaaaaaaaaaa", Listener: true, Drain: api.RunnerListening}}, true)
 	m := d.machine()
 	if m.Drain.State != api.DrainIdle || m.Drain.Reason != api.ReasonListening || m.Drain.Stale {
 		t.Fatalf("idle: %+v", m.Drain)
@@ -736,12 +736,12 @@ func TestDrainCLI(t *testing.T) {
 			t.Fatalf("%d %s", c, b)
 		}
 	}
-	beat(report(rev, api.ReportDraining, bootA), []api.RunnerState{{RootHash: "a", Name: "r\x1b1", Listener: true, Busy: true, Drain: api.RunnerJob}})
+	beat(report(rev, api.ReportDraining, bootA), []api.RunnerState{{RootHash: "aaaaaaaaaaaa", Name: "r\x1b1", Listener: true, Busy: true, Drain: api.RunnerJob}})
 	_, err = d.cli("drain", other.MachineID, "--until", "undrain", "--wait", "--timeout", "5s")
 	if code(err) != 3 || !strings.Contains(err.Error(), "r1 (job)") {
 		t.Fatalf("draining: %v", err)
 	}
-	beat(report(rev, api.ReportIdle, bootA), []api.RunnerState{{RootHash: "a", Listener: true, Drain: api.RunnerListening}})
+	beat(report(rev, api.ReportIdle, bootA), []api.RunnerState{{RootHash: "aaaaaaaaaaaa", Listener: true, Drain: api.RunnerListening}})
 	if _, err := d.cli("drain", other.MachineID, "--until", "undrain", "--wait", "--timeout", "0"); code(err) != 5 {
 		t.Fatalf("idle: %v", err)
 	}
@@ -810,4 +810,127 @@ func TestDrainLineText(t *testing.T) {
 		}
 	}
 	_ = fmt.Sprint
+}
+
+// Round 1, finding 3: two clean scans already counted, replayed after a
+// newer busy snapshot, must not rebuild the streak.
+func TestDrainReplayedOldScansCannotOverruleANewerBusySnapshot(t *testing.T) {
+	d := newDrainEnv(t)
+	rev := d.drain(api.UntilUndrain)
+	d.advance(10 * time.Second)
+	s1 := d.now()
+	d.beatAt(s1, report(rev, api.ReportDrained, bootA), nil, true)
+	d.advance(10 * time.Second)
+	s2 := d.now()
+	d.beatAt(s2, report(rev, api.ReportDrained, bootA), nil, true)
+	busy := []api.RunnerState{{RootHash: "bbbbbbbbbbbb", Name: "ci-1", Listener: true, Busy: true, Drain: api.RunnerJob}}
+	d.beat(report(rev, api.ReportDraining, bootA), busy, true)
+	d.advance(time.Second)
+	d.beatAt(s1, report(rev, api.ReportDrained, bootA), nil, true)
+	d.beatAt(s2, report(rev, api.ReportDrained, bootA), nil, true)
+	if got := d.consumers(); got != [4]bool{} {
+		t.Fatalf("replayed scans overruled a newer busy snapshot: %v", got)
+	}
+}
+
+// Round 1, finding 4: a protocol-refused (426) agent cannot authorize a
+// reboot or an unforced revoke.
+func TestDrainProtocolRefusalInvalidatesReadiness(t *testing.T) {
+	d := newDrainEnv(t)
+	rev := d.drain(api.UntilUndrain)
+	d.beat(report(rev, api.ReportDrained, bootA), nil, true)
+	d.beat(report(rev, api.ReportDrained, bootA), nil, true)
+	d.advance(time.Second)
+	if code, body := d.heartbeat(d.tok, map[string]any{"protocol_version": 99, "sent_at": d.now()}); code != http.StatusUpgradeRequired {
+		t.Fatalf("refusal: %d %s", code, body)
+	}
+	if m := d.machine(); m.Drain == nil || !m.Drain.Stale {
+		t.Fatalf("a refused machine is not stale: %+v", m.Drain)
+	}
+	if got := d.consumers(); got != [4]bool{} {
+		t.Fatalf("a refused agent authorized readiness: %v", got)
+	}
+}
+
+// Round 1, finding 5: the boot a heartbeat reports counts even when its
+// runner scan failed, so changing until to reboot takes it as the baseline
+// and the same boot never returns the machine.
+func TestDrainUntilChangeUsesTheLatestBootEvenFromAFailedScan(t *testing.T) {
+	d := newDrainEnv(t)
+	rev := d.drain(api.UntilUndrain)
+	d.beat(report(rev, api.ReportDrained, bootA), nil, true)
+	d.advance(40 * time.Second)                                // the reboot
+	d.beat(report(rev, api.ReportDraining, bootB), nil, false) // first scan after boot failed
+	d.drain(api.UntilReboot)
+	d.advance(40 * time.Second) // a gap on the very same boot
+	if order := d.beat(report(rev, api.ReportDrained, bootB), nil, true); order.Desired != api.DesiredDrain {
+		t.Fatal("returned to service on the boot that was current when until changed")
+	}
+	d.advance(40 * time.Second)
+	if order := d.beat(report(rev, api.ReportDrained, bootC), nil, true); order.Desired != api.DesiredServe {
+		t.Fatal("no return at the next boot")
+	}
+}
+
+// Round 1, finding 6: an undrain that closes the interval before the
+// heartbeat reporting a stop arrives keeps that stop with its drain.
+func TestDrainUndrainRacingAStopKeepsTheStop(t *testing.T) {
+	d := newDrainEnv(t)
+	rev := d.drain(api.UntilUndrain)
+	d.beat(report(rev, api.ReportDraining, bootA), nil, true)
+	sig := d.now().Add(5 * time.Second).UTC().Truncate(time.Second)
+	d.advance(6 * time.Second)
+	d.mustStatus(http.StatusOK, "DELETE", "/api/ui/machines/"+d.id+"/drain", nil)
+	stop := api.RunnerState{RootHash: "aaaaaaaaaaaa", Name: "build-1-abcd", Managed: true, Listener: true,
+		Drain: api.RunnerStopping, SignalledAt: &sig, Interrupted: true}
+	d.beat(report(rev, api.ReportDraining, bootA), []api.RunnerState{stop}, true)
+	stops, err := d.st.DrainStops(context.Background(), d.id, rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stops) != 1 || !stops[0].SignalledAt.Equal(sig) || !stops[0].Interrupted {
+		t.Fatalf("the stop was lost: %+v", stops)
+	}
+	// A stop dated before the drain's request is not this drain's.
+	early := d.now().Add(-time.Hour)
+	stop.RootHash, stop.SignalledAt = "cccccccccccc", &early
+	d.beat(report(rev, api.ReportDraining, bootA), []api.RunnerState{stop}, true)
+	if stops, _ := d.st.DrainStops(context.Background(), d.id, rev); len(stops) != 1 {
+		t.Fatalf("a stop from before the request was kept: %+v", stops)
+	}
+}
+
+// Round 1, Security L-B: a silence that began before this server process
+// started was not seen by it, so it cannot return the machine.
+func TestDrainSilenceBeforeServerStartDoesNotReturn(t *testing.T) {
+	d := newDrainEnv(t)
+	rev := d.drain(api.UntilReboot)
+	d.beat(report(rev, api.ReportDrained, bootA), nil, true)
+	d.advance(5 * time.Second)
+	d.restart() // the server restarts while the machine is silent
+	d.advance(40 * time.Second)
+	if order := d.beat(report(rev, api.ReportDrained, bootB), nil, true); order.Desired != api.DesiredDrain {
+		t.Fatal("a silence that began before the server started returned the machine")
+	}
+	d.advance(40 * time.Second) // a silence this server saw, and a new boot
+	if order := d.beat(report(rev, api.ReportDrained, bootC), nil, true); order.Desired != api.DesiredServe {
+		t.Fatal("no return after a silence the server saw")
+	}
+}
+
+// Round 1, Security L-A: the server refuses a root_hash that is not 12
+// lowercase hex digits, and the CLI strips control characters from one.
+func TestDrainRootHashIsHexAndStrippedInTheCLI(t *testing.T) {
+	d := newDrainEnv(t)
+	for _, bad := range []string{"\x1b]0;pwned\a", "ABCDEF012345", "abcdef01234", "abcdef0123456", "zzzzzzzzzzzz"} {
+		code, _ := d.heartbeat(d.tok, api.Heartbeat{SentAt: d.now(), Host: testHost("b"), RunnersOK: true,
+			Runners: []api.RunnerState{{RootHash: bad}}})
+		if code != http.StatusBadRequest {
+			t.Fatalf("root_hash %q: %d", bad, code)
+		}
+	}
+	err := waitTimeout(&api.MachineDrain{State: api.DrainDraining, Runners: []api.DrainRunner{{RootHash: "\x1b[2J\u009bx", State: api.RunnerJob}}})
+	if strings.ContainsAny(err.Error(), "\x1b\u009b") {
+		t.Fatalf("control characters printed: %q", err.Error())
+	}
 }

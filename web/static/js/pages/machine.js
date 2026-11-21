@@ -117,7 +117,10 @@ function drainBox(m) {
   if (!d && !m.returning) return null;
   if (!d) return h('div', { class: 'drain-box', 'data-scope': 'drain', 'data-drain': 'returning' }, dr.drainChip(m));
   const req = d.requested_at ? `Requested ${dr.clock(d.requested_at)} · ${d.requested_by || 'dashboard'}` : null;
-  return h('div', { class: 'drain-box', 'data-scope': 'drain', 'data-drain': d.stale ? 'stale' : d.state },
+  // A rebooted drained machine wants an undrain: its box takes the warning
+  // colour of its icon, not the pass colour of drained.
+  const boxState = d.stale ? 'stale' : d.state === 'drained' && d.reason === 'rebooted' ? 'rebooted' : d.state;
+  return h('div', { class: 'drain-box', 'data-scope': 'drain', 'data-drain': boxState },
     dr.drainChip(m),
     d.state === 'draining' ? h('span', { class: 'drain-waits' }, dr.WAITS_LINE) : null,
     h('span', { class: 'spacer' }),

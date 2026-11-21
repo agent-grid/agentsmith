@@ -111,20 +111,38 @@ func Weights(samples []store.JobSample) []WeightedSample {
 // WeightsClipped is Weights with each span's part inside one of its
 // machine's drain intervals dropped, by time, before weighting.
 func WeightsClipped(samples []store.JobSample, drains Drains) []WeightedSample {
+	return WindowWeights(samples, drains, time.Time{})
+}
+
+// WindowWeights is WeightsClipped for a window that starts at from: the span
+// of a machine's first sample never reaches before from, so it is clipped to
+// the window start before drains are subtracted. HostSeconds, for the host
+// charts, stays whole. A zero from means no window start.
+func WindowWeights(samples []store.JobSample, drains Drains, from time.Time) []WeightedSample {
 	previous := make(map[string]time.Time)
 	previousRunner := make(map[string]time.Time)
 	out := make([]WeightedSample, 0, len(samples))
 	for _, sample := range samples {
 		host := sampleSeconds(previous[sample.MachineID], sample.T)
-		weighted := WeightedSample{JobSample: sample, HostSeconds: host, ObservedSeconds: drains.eligible(sample.MachineID, sample.T, host)}
+		observed := windowSpan(previous[sample.MachineID], sample.T, from)
+		weighted := WeightedSample{JobSample: sample, HostSeconds: host, ObservedSeconds: drains.eligible(sample.MachineID, sample.T, observed)}
 		previous[sample.MachineID] = sample.T
 		if sample.Online != nil && sample.Busy != nil {
-			weighted.RunnerSeconds = drains.eligible(sample.MachineID, sample.T, sampleSeconds(previousRunner[sample.MachineID], sample.T))
+			weighted.RunnerSeconds = drains.eligible(sample.MachineID, sample.T, windowSpan(previousRunner[sample.MachineID], sample.T, from))
 			previousRunner[sample.MachineID] = sample.T
 		}
 		out = append(out, weighted)
 	}
 	return out
+}
+
+// windowSpan is sampleSeconds with a first span clipped to the window start.
+func windowSpan(previous, current, from time.Time) float64 {
+	span := sampleSeconds(previous, current)
+	if previous.IsZero() && !from.IsZero() {
+		span = min(span, max(0, current.Sub(from).Seconds()))
+	}
+	return span
 }
 
 func sampleSeconds(previous, current time.Time) float64 {

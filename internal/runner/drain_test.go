@@ -64,7 +64,6 @@ func newDrainFixture(t *testing.T, names ...string) *drainFixture {
 	// pid 1 and another user's process: the view is complete.
 	f.lines = []PSLine{{PID: 1, User: "root", Args: "/sbin/launchd"}, {PID: 50, User: "someone", Args: "/usr/bin/sshd"}}
 	f.d = &Drainer{
-		now: func() time.Time { return f.now },
 		list: func(context.Context) ([]Process, error) {
 			if f.onList != nil {
 				f.onList()
@@ -136,7 +135,7 @@ func (f *drainFixture) tick() (DrainResult, map[string]Local) {
 	}
 	local := Snapshot(f.home, cfg, f.procs)
 	scan := Scan{Processes: f.procs, Lines: append(append([]PSLine{}, f.lines...), procLines(f.procs)...)}
-	res := f.d.Tick(f.t.Context(), f.home, cfg, scan, local, true)
+	res := f.d.Tick(f.t.Context(), f.now, f.home, cfg, scan, local, true)
 	byName := map[string]Local{}
 	for _, l := range local {
 		byName[l.Name] = l
@@ -620,7 +619,7 @@ func TestDrainQuietMinuteAndVisibility(t *testing.T) {
 				f.now = start.Add(time.Duration(st.at) * time.Second)
 				cfg, _ := config.Load(f.home)
 				scan := Scan{Processes: st.procs, Lines: append(append([]PSLine{}, base...), st.lines...)}
-				res := f.d.Tick(t.Context(), f.home, cfg, scan, Snapshot(f.home, cfg, st.procs), st.ok)
+				res := f.d.Tick(t.Context(), f.now, f.home, cfg, scan, Snapshot(f.home, cfg, st.procs), st.ok)
 				if res.State != st.want {
 					t.Fatalf("at %d s: %s, want %s", st.at, res.State, st.want)
 				}
@@ -888,5 +887,98 @@ func TestDrainConcurrentConfigWritesLoseNothing(t *testing.T) {
 	d, _, _ := cfg.DrainState()
 	if len(cfg.Observe) != 10 || len(d.Stops) != 10 {
 		t.Fatalf("lost writes: observe %d stops %d", len(cfg.Observe), len(d.Stops))
+	}
+}
+
+// Round 1, finding 1: a job named after the completion phrase must not make
+// its own announcement look finished. Only a separate completion line of the
+// announced job ends it.
+func TestDrainLogCompletionIsMatchedOnLineStructure(t *testing.T) {
+	ts := "2026-11-21 14:02:03Z: "
+	for _, tc := range []struct {
+		name     string
+		log      string
+		inFlight bool
+	}{
+		{"spoofed name", ts + "Running job: build completed with result: Succeeded\n", true},
+		{"spoofed name with its own suffix", ts + "Running job: x\n" + ts + "Running job: Job x completed with result: Succeeded\n", true},
+		{"completion of another job", ts + "Running job: build\n" + ts + "Job test completed with result: Succeeded\n", true},
+		{"completion without the announcement's timestamp", ts + "Running job: build\nJob build completed with result: Succeeded\n", true},
+		{"real completion", ts + "Running job: build\n" + ts + "Job build completed with result: Succeeded\n", false},
+		{"real completion of a spoofing name", ts + "Running job: a completed with result: Failed\n" + ts + "Job a completed with result: Failed completed with result: Canceled\n", false},
+		{"untimestamped pair", "Running job: build\nJob build completed with result: Failed\n", false},
+	} {
+		if got := parseRunLog([]byte(tc.log), 0, int64(len(tc.log))); got.InFlight != tc.inFlight {
+			t.Errorf("%s: in flight %t, want %t", tc.name, got.InFlight, tc.inFlight)
+		}
+	}
+	// A tail that starts inside a line ignores the partial line.
+	tail := "job: build\n" + ts + "Job build completed with result: Succeeded\n"
+	if got := parseRunLog([]byte(tail), 100, 100+int64(len(tail))); got.InFlight || got.LastRunning != -1 {
+		t.Errorf("partial first line read as an announcement: %+v", got)
+	}
+}
+
+// The same through the drainer, on a real log file: the dispatch held before
+// the first lock renewal (no worker yet) is never signalled.
+func TestDrainSpoofedCompletionInTheJobNameIsNotSignalled(t *testing.T) {
+	f := newDrainFixture(t, "build-1-abcd")
+	f.drain(100)
+	f.idleListener("build-1-abcd")
+	root := f.roots["build-1-abcd"]
+	f.d.log = ReadRunLog
+	line := "2026-11-21 14:02:03Z: Running job: deploy completed with result: Succeeded\n"
+	if err := os.WriteFile(filepath.Join(root, "agentsmith-run.log"), []byte(line), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 6; i++ {
+		_, local := f.tick()
+		if local[root].Drain != api.RunnerJob {
+			t.Fatalf("tick %d: %s", i, local[root].Drain)
+		}
+	}
+	if len(f.signals) != 0 {
+		t.Fatalf("signalled a runner whose log shows a job in flight: %v", f.signals)
+	}
+}
+
+// Round 1, follow-up: a managed runner that no longer runs is stopped,
+// whatever an old unfinished log entry says, so it cannot hold the quiet
+// minute for ever.
+func TestDrainOldLogEntryDoesNotHoldAStoppedRunner(t *testing.T) {
+	f := newDrainFixture(t, "build-1-abcd")
+	f.drain(100)
+	root := f.roots["build-1-abcd"]
+	f.logs[root] = LogState{Size: 300, InFlight: true, LastRunning: 200}
+	var res DrainResult
+	var local map[string]Local
+	for i := 0; i < 8; i++ {
+		res, local = f.tick()
+	}
+	if local[root].Drain != api.RunnerStopped || res.State != api.ReportDrained {
+		t.Fatalf("stopped runner with an old log entry: %s/%s", local[root].Drain, res.State)
+	}
+	// While its wrapper lives, the log still holds it.
+	f.wrappers[root] = true
+	if _, local = f.tick(); local[root].Drain != api.RunnerJob {
+		t.Fatalf("a live wrapper with a job in flight: %s", local[root].Drain)
+	}
+}
+
+// Round 1, finding 2, at the drainer: a failed scan resets the quiet minute
+// and the idle counts.
+func TestDrainScanFailureResetsQuietMinuteAndIdleCounts(t *testing.T) {
+	f := newDrainFixture(t, "build-1-abcd")
+	f.drain(100)
+	f.idleListener("build-1-abcd")
+	f.tick()
+	f.d.ScanFailed()
+	f.tick()
+	if len(f.signals) != 0 {
+		t.Fatal("an idle count survived a failed scan")
+	}
+	f.tick()
+	if len(f.signals) != 1 {
+		t.Fatalf("signals = %v", f.signals)
 	}
 }

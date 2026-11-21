@@ -98,6 +98,13 @@ func minTime(a, b time.Time) time.Time {
 // when no runner-second is eligible. intervals are that machine's; open ones
 // run to end.
 func MachineUtilization(samples []store.UtilSample, intervals []store.DrainInterval, end time.Time) *float64 {
+	return MachineUtilizationIn(samples, intervals, time.Time{}, end)
+}
+
+// MachineUtilizationIn is MachineUtilization over the window [from, end):
+// the first counted sample's span is clipped to from before drains are
+// subtracted.
+func MachineUtilizationIn(samples []store.UtilSample, intervals []store.DrainInterval, from, end time.Time) *float64 {
 	spans := make([]store.DrainInterval, len(intervals))
 	for i, iv := range intervals {
 		iv.MachineID = ""
@@ -111,7 +118,7 @@ func MachineUtilization(samples []store.UtilSample, intervals []store.DrainInter
 			continue
 		}
 		t := time.Unix(sm.T, 0).UTC()
-		dt := drains.eligible("", t, sampleSeconds(prev, t))
+		dt := drains.eligible("", t, windowSpan(prev, t, from))
 		prev = t
 		busy += float64(*sm.Busy) * dt
 		online += float64(*sm.Online) * dt

@@ -57,6 +57,10 @@ type Server struct {
 
 	bg sync.WaitGroup // background loops launched by Start; see Wait
 
+	// started is when this server process started: a heartbeat silence that
+	// began before it was not seen by this server (SPEC.md §3.4).
+	started time.Time
+
 	// loginVerified, when set, runs after a login's password check and before
 	// its session insert. Tests use it to interleave a password reset.
 	loginVerified func()
@@ -67,7 +71,7 @@ func New(cfg Config, st *store.Store, log *slog.Logger) (*Server, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Server{Cfg: cfg, Store: st, Log: log, Now: time.Now, mux: http.NewServeMux()}
+	s := &Server{Cfg: cfg, Store: st, Log: log, Now: time.Now, mux: http.NewServeMux(), started: time.Now()}
 	if err := s.initFleet(); err != nil {
 		return nil, err
 	}

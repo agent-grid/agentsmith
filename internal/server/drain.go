@@ -73,15 +73,16 @@ func drainView(ctx context.Context, st *store.Store, id string, online bool, now
 		default:
 			md.Reason = api.ReasonWaiting
 		}
+	case stale:
+		// Stale comes first: a last-known state is never fresh drained.
+		md.State, md.Stale = d.ReportedState, true
+		if md.State == api.DrainIdle {
+			md.Reason = idleReason(d, runners)
+		}
 	case ready:
 		md.State = api.DrainDrained
 		if d.Rebooted {
 			md.Reason = api.ReasonRebooted
-		}
-	case stale:
-		md.State, md.Stale = d.ReportedState, true
-		if md.State == api.DrainIdle {
-			md.Reason = idleReason(d, runners)
 		}
 	case d.ReportedState == api.ReportDraining:
 		md.State = api.DrainDraining

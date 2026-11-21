@@ -329,10 +329,10 @@ func TestHeartbeatAuthAndBounds(t *testing.T) {
 		},
 		"long host string": func(h *api.Heartbeat) { h.Host.CPUModel = strings.Repeat("c", maxString+1) },
 		"long runner name": func(h *api.Heartbeat) {
-			h.Runners = []api.RunnerState{{RootHash: "abc", Name: strings.Repeat("n", maxString+1)}}
+			h.Runners = []api.RunnerState{{RootHash: "abcabcabcabc", Name: strings.Repeat("n", maxString+1)}}
 		},
 		"long runner label": func(h *api.Heartbeat) {
-			h.Runners = []api.RunnerState{{RootHash: "abc", Labels: []string{strings.Repeat("l", maxString+1)}}}
+			h.Runners = []api.RunnerState{{RootHash: "abcabcabcabc", Labels: []string{strings.Repeat("l", maxString+1)}}}
 		},
 		"missing root hash": func(h *api.Heartbeat) { h.Runners = []api.RunnerState{{Name: "x"}} },
 	}

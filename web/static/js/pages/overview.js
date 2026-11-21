@@ -177,7 +177,7 @@ function githubBanner() {
 }
 
 // Draining (SPEC §7): one row per machine with a drain, its one-line state,
-// "last known" when stale.
+// "last known" when stale (the line itself says it once).
 function drainingRows(d, machines) {
   const list = d.draining || [];
   if (!list.length) return null;
@@ -191,7 +191,6 @@ function drainingRows(d, machines) {
         h('span', { class: 'att-what' }, m ? osIcon(m.host && m.host.os) : null,
           h('a', { href: machineHref(sum.machine_id) }, h('strong', null, sum.machine_name)),
           h('span', null, dr.summaryLine(sum, m))),
-        sum.stale ? h('span', { class: 'att-meta' }, 'last known') : null,
         sum.until ? h('span', { class: 'att-meta' }, dr.untilWords(sum.until)) : null,
         h('span', { class: 'spacer' }),
         kit.action(viewMachine(sum.machine_id)));

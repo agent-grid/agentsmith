@@ -241,7 +241,7 @@ func waitTimeout(md *api.MachineDrain) error {
 		case api.RunnerJob, api.RunnerStopping, api.RunnerStuck, api.RunnerUncertain:
 			name := cleanName(r.Name)
 			if name == "" {
-				name = "unnamed runner " + r.RootHash
+				name = "unnamed runner " + cleanName(r.RootHash)
 			}
 			waiting = append(waiting, fmt.Sprintf("%s (%s)", name, r.State))
 		}

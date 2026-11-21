@@ -130,6 +130,7 @@ code .nobr { white-space: nowrap; }
   padding: 6px 12px; margin-bottom: 14px; font-size: 12.5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
 }
 .drain-box[data-drain="drained"] { border-color: var(--as-pass); }
+.drain-box[data-drain="rebooted"] { border-color: var(--as-warn); }
 .drain-box .drain-waits { color: var(--as-text-muted); }
 .drain-meta { color: var(--as-text-muted); font-size: 12px; }
 .drain-list { list-style: none; margin: 0; padding: 0; }
