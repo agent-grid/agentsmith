@@ -213,8 +213,16 @@ function toolbar(d, set) {
 
   const branch = h('input', { type: 'text', name: 'branch', class: 'mono', value: f.branch || '', placeholder: 'exact name', 'aria-label': 'Branch' });
   const branchForm = h('form', { class: 'field' }, h('label', null, 'Branch'), branch);
-  branchForm.addEventListener('submit', e => { e.preventDefault(); refocus = 'branch'; set({ branch: branch.value.trim() }); });
-  branch.addEventListener('change', () => { refocus = 'branch'; set({ branch: branch.value.trim() }); });
+  // Refocus only when the value changes: an unchanged submit does not
+  // navigate, so a pending refocus would fire on a later refresh.
+  const setBranch = () => {
+    const v = branch.value.trim();
+    if (v === (f.branch || '')) return;
+    refocus = 'branch';
+    set({ branch: v });
+  };
+  branchForm.addEventListener('submit', e => { e.preventDefault(); setBranch(); });
+  branch.addEventListener('change', setBranch);
 
   const moreSet = MORE.filter(k => f[k]).length;
   // A link or chip that changes a More filter (e.g. Repos → a job name)
