@@ -150,9 +150,12 @@ function tokenPanel(ctx, st) {
     })));
 }
 
-// Panel title with its definition behind an InfoTip.
-function titled(text, tip, label) {
-  return [text, kit.infoTip(tip, { label })];
+// A panel whose definition sits behind an InfoTip beside the heading, not
+// inside it, so the heading's accessible name is the title alone.
+function infoPanel(title, tip, label, body) {
+  const p = ui.panel(title, body);
+  p.querySelector('.panel-head h2').after(kit.infoTip(tip, { label }));
+  return p;
 }
 
 // Focus the watched-repo input (the Add machine panel links here).
@@ -177,21 +180,26 @@ function reposPanel(ctx, store) {
       say(msg, 'err', err.message);
       return;
     }
-    const undo = h('button', { class: 'btn link', type: 'button' }, 'Undo');
-    undo.addEventListener('click', async () => {
-      const now = store.st.watched_repos || [];
-      try {
-        if (!now.includes(r)) await store.write({ watched_repos: [...now, r] });
-        say(msg, 'ok', `Watching ${r}.`);
-        input.focus();
-      } catch (err) {
-        say(msg, 'err', err.message);
-      }
-    });
-    msg.className = 'msg';
-    msg.textContent = '';
-    msg.append(`Removed ${r}. `, undo);
-    undo.focus();
+    // Undo stays offered after a failed retry, so a transient error can be
+    // retried.
+    const offerUndo = (kind, text) => {
+      const undo = h('button', { class: 'btn link', type: 'button' }, 'Undo');
+      undo.addEventListener('click', async () => {
+        const now = store.st.watched_repos || [];
+        try {
+          if (!now.includes(r)) await store.write({ watched_repos: [...now, r] });
+          say(msg, 'ok', `Watching ${r}.`);
+          input.focus();
+        } catch (err) {
+          offerUndo('err', `Couldn't restore ${r}: ${err.message}`);
+        }
+      });
+      msg.className = `msg ${kind}`;
+      msg.textContent = '';
+      msg.append(`${text} `, undo);
+      undo.focus();
+    };
+    offerUndo('', `Removed ${r}.`);
   };
   const paint = () => {
     const repos = store.st.watched_repos || [];
@@ -221,11 +229,11 @@ function reposPanel(ctx, store) {
     }
   });
   const poll = store.st.poll_interval_s;
-  return ui.panel(titled('Watched repositories', [
+  return infoPanel('Watched repositories', [
     'Jobs are read from these repos through the GitHub API.',
     poll ? `A new repo shows up after the next sync (every ${poll} s).` : 'A new repo shows up after the next sync.',
     'Whole-org watch is not supported yet.',
-  ], 'About watched repositories'), h('div', null, list, form, msg));
+  ], 'About watched repositories', h('div', null, list, form, msg));
 }
 
 // The target is a choice, not a magic number: "Auto (observed)" sends 0,
@@ -236,9 +244,14 @@ function numbersPanel(ctx, store) {
   const mode = v => h('input', { type: 'radio', name: 'target-mode', value: v });
   const auto = mode('auto');
   const set = mode('set');
-  const target = h('input', { id: 'target', type: 'number', min: '0.5', step: '0.5', class: 'mono', placeholder: '20', 'aria-label': 'Merges per day', style: 'width:96px' });
+  const target = h('input', { id: 'target', type: 'number', min: '0', step: 'any', class: 'mono', placeholder: '20', 'aria-label': 'Merges per day', style: 'width:96px' });
   const custom = h('span', { class: 'target-custom' }, target, h('span', { class: 'muted small' }, 'merges/day'));
-  const sync = () => { custom.classList.toggle('hidden', !set.checked); };
+  // In Auto the custom field is disabled as well as hidden, so a stale draft
+  // can never block the form's validation.
+  const sync = () => {
+    custom.classList.toggle('hidden', !set.checked);
+    target.disabled = !set.checked;
+  };
   const reset = () => {
     auto.checked = isAuto();
     set.checked = !auto.checked;
@@ -247,9 +260,10 @@ function numbersPanel(ctx, store) {
   };
   auto.addEventListener('change', sync);
   set.addEventListener('change', () => { sync(); target.focus(); });
+  // Repaint from the saved value only after this panel's own save: a save
+  // from another panel must not discard an unsaved draft here.
   reset();
-  store.onChange(reset);
-  const form = h('form', null,
+  const form = h('form', { novalidate: true },
     h('fieldset', { class: 'choice' },
       h('legend', { class: 'vh' }, 'Merges per day target'),
       h('label', { class: 'choice-opt' }, auto, 'Auto (observed)'),
@@ -265,15 +279,16 @@ function numbersPanel(ctx, store) {
     }
     try {
       await store.write({ merges_per_day_target: t });
+      reset();
       say(msg, 'ok', 'Saved.');
     } catch (err) {
       say(msg, 'err', err.message);
     }
   });
-  return ui.panel(titled('Capacity target', [
+  return infoPanel('Capacity target', [
     'Capacity estimates load and headroom at this many merges per day.',
     'Auto uses the observed rate: default-branch pushes per day.',
-  ], 'About the capacity target'), form);
+  ], 'About the capacity target', form);
 }
 
 // Longest lifetime, in minutes, of a join token that creates a runner.
@@ -286,8 +301,8 @@ function minutesText(m) {
   return `${hours} hour${hours === 1 ? '' : 's'}`;
 }
 
-function chip(text, kind) {
-  return h('span', { class: ['badge', kind ? `badge-${kind}` : null] }, text);
+function chip(text, kind, title) {
+  return h('span', { class: ['chip', kind || null], title }, text);
 }
 
 function addMachinePanel(ctx, store) {
@@ -356,6 +371,9 @@ function addMachinePanel(ctx, store) {
       ttl.value = ttlBefore;
     }
     uses.disabled = want.checked;
+    // Runner fields are disabled while runner creation is off, so a stale
+    // value there never blocks plain enrollment.
+    for (const el of [repo, count, labels, noDefault]) el.disabled = !want.checked;
     for (const o of ttl.options) o.disabled = want.checked && Number(o.value) > RUNNER_JOIN_TTL;
     gate();
   };
@@ -374,6 +392,7 @@ function addMachinePanel(ctx, store) {
     }
     gate();
   };
+  applyRunner();
   fillRepos();
   store.onChange(fillRepos);
   for (const el of [uses, count, labels, noDefault, repo]) {
@@ -381,7 +400,9 @@ function addMachinePanel(ctx, store) {
     el.addEventListener('change', gate);
   }
 
-  const form = h('form', null,
+  // blocker() is the validator; native validation is off so it can never
+  // stop a submit without saying why.
+  const form = h('form', { novalidate: true },
     h('div', { class: 'row', style: 'margin-bottom:12px' },
       h('div', { class: 'field', style: 'margin:0' }, h('label', { for: 'jt-ttl' }, 'Expires after'), ttl),
       h('div', { class: 'field', style: 'margin:0' }, h('label', { for: 'jt-uses' }, 'Uses'), uses)),
@@ -411,6 +432,11 @@ function addMachinePanel(ctx, store) {
       const res = await api.createJoinToken(req);
       out.textContent = '';
       out.appendChild(commandBox(res, req.uses));
+      // One primary action at a time: once there is a command, Copy is it.
+      go.classList.remove('primary');
+      say(msg, 'ok', 'Command ready.');
+      const copy = out.querySelector('.cmd .btn');
+      if (copy) copy.focus();
     } catch (err) {
       // e.g. 403 when the server is on plain HTTP without the admin's opt-in:
       // show the server's message as-is.
@@ -420,10 +446,10 @@ function addMachinePanel(ctx, store) {
       gate();
     }
   });
-  const p = ui.panel(titled('Add machine', [
+  const p = infoPanel('Add machine', [
     'Run the command on the new machine: it installs agentsmith, enrolls the machine and starts the agent.',
     'The machine appears on Machines within 15 s.',
-  ], 'About adding a machine'), h('div', null,
+  ], 'About adding a machine', h('div', null,
     h('div', { class: 'panel-lead' }, 'Create a command, then run it on the new machine.'),
     form, out));
   p.id = 'add-machine';
@@ -464,7 +490,7 @@ function commandBox(res, uses) {
       h('span', { class: 'row cmdbox-chips' },
         chip('Shown once', 'warn'),
         chip(n === 1 ? 'Single use' : `Up to ${n} machines`),
-        exp ? h('span', { class: 'badge', title: full.toLocaleString('en-GB', { hour12: false }) }, `Expires ${exp}`) : null,
+        exp ? chip(`Expires ${exp}`, null, full.toLocaleString('en-GB', { hour12: false })) : null,
         kit.infoTip([
           'To keep the token out of shell history, run the command without the AGENTSMITH_JOIN_TOKEN=… part.',
           'The installer then asks for the token.',
@@ -478,7 +504,7 @@ function serverFacts(st) {
   return h('details', { class: 'facts' },
     h('summary', null, 'Server details'),
     h('dl', { class: 'kv' },
-      fact('Server URL', st.public_url || kit.dash()),
+      fact('Join URL', st.public_url || kit.dash()),
       fact('GitHub sync interval', st.poll_interval_s ? `${st.poll_interval_s} s` : kit.dash()),
       fact('Job history import window', st.backfill_hours ? `${st.backfill_hours} h` : kit.dash())));
 }
