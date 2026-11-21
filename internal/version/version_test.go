@@ -61,7 +61,9 @@ func TestFeatures(t *testing.T) {
 	if got := ParseFeatures("agentsmith v0.3.0\n"); len(got) != 0 {
 		t.Fatalf("a legacy version line lists features: %v", got)
 	}
-	if got := ParseFeatures(FeaturesLine()); Has(got, FeatureDrain) {
-		t.Fatal("this build must not claim drain before #78 ships")
+	// #78 shipped: this build honours the persisted drain, so the upgrader
+	// may start it on a draining machine.
+	if got := ParseFeatures(FeaturesLine()); !Has(got, FeatureDrain) {
+		t.Fatal("this build must list drain")
 	}
 }

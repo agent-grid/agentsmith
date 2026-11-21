@@ -60,6 +60,12 @@ func (k *Keeper) Reconcile(ctx context.Context, home string, roots []Local) {
 		clear(k.history)
 		return
 	}
+	// Keeper off while the stored drain holds the machine (SPEC.md §3.4).
+	// An agent.json that cannot be read starts nothing either. The start
+	// history is kept through a drain.
+	if cfg, err := config.Load(home); err != nil || cfg.Draining() {
+		return
+	}
 	now := k.now()
 	managed := make(map[string]bool)
 	for i := range roots {
@@ -106,7 +112,7 @@ func (k *Keeper) keepRunning(ctx context.Context, home string, r *Local, now tim
 	// Recheck both sources while locked. Another agent may have started a
 	// wrapper or a remove command may have changed the config since the scan.
 	cfg, err := config.Load(home)
-	if err != nil || !slices.ContainsFunc(cfg.Managed, func(m config.Managed) bool {
+	if err != nil || cfg.Draining() || !slices.ContainsFunc(cfg.Managed, func(m config.Managed) bool {
 		return m.Name == filepath.Base(r.Root) && m.State != config.Removing
 	}) {
 		return

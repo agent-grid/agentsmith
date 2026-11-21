@@ -42,7 +42,15 @@ func isHelp(args []string) bool {
 func Main(args []string) error {
 	if isHelp(args) {
 		fmt.Println("usage: agentsmith agent [run]   # run the agent in the foreground (the service does this)")
+		fmt.Println("       agentsmith agent undrain # back in service without the server")
 		return flag.ErrHelp
+	}
+	if len(args) > 0 && args[0] == "undrain" {
+		home, err := config.Home()
+		if err != nil {
+			return cliutil.Errorf(cliutil.Failure, "%v", err)
+		}
+		return undrain(home, args[1:], os.Stdout)
 	}
 	if len(args) != 0 && (len(args) != 1 || args[0] != "run") {
 		return cliutil.Usagef("usage: agentsmith agent [run]")
@@ -79,7 +87,8 @@ func Main(args []string) error {
 	now := time.Now()
 	loop := agentLoop{
 		home: home, cfg: cfg, cfgFile: cfgFile, sample: stats.New(ctx, home).Sample, list: runner.ListProcesses,
-		keeper: runner.NewKeeper(), client: newClient(), started: now,
+		scan: runner.ScanProcesses, keeper: runner.NewKeeper(), drainer: runner.NewDrainer(), boot: runner.BootHash(),
+		client: newClient(), started: now,
 	}
 	// agent.state is written at start, before the first heartbeat.
 	loop.setState(now, config.ServerState{State: config.StateStarting})
@@ -221,5 +230,51 @@ func checkEnrollment(cfg config.Config) error {
 	if _, err := parseServerURL(cfg.ServerURL, cfg.AllowHTTP); err != nil {
 		return cliutil.Errorf(cliutil.NotConfigured, "agent.json has an invalid server URL (%v); re-enroll with `agentsmith join`", err)
 	}
+	return nil
+}
+
+// undrain is `agentsmith agent undrain` (SPEC.md §3.4 "Local undrain"): it
+// sets override on the stored instruction under the config lock. The running
+// agent sees the changed file on its next tick and the keeper runs again.
+// The server keeps its intent; a different instruction ends the override.
+// Exit 0 when the machine now serves or already did, 1 when it is not
+// enrolled or agent.json cannot be written, 2 for a usage error.
+func undrain(home string, args []string, out io.Writer) error {
+	if len(args) != 0 {
+		return cliutil.Usagef("usage: agentsmith agent undrain")
+	}
+	cfg, err := config.Load(home)
+	if err != nil {
+		return cliutil.Errorf(cliutil.Failure, "%s", cliutil.Line(loadError(home, err)))
+	}
+	if checkEnrollment(cfg) != nil {
+		return cliutil.Errorf(cliutil.Failure, "this machine is not enrolled; %s", joinHint)
+	}
+	result := "serving: no drain held"
+	err = config.Locked(home, func(tx *config.Tx) error {
+		cfg, err := tx.Load()
+		if err != nil {
+			return err
+		}
+		held, ok, err := cfg.DrainState()
+		if err != nil {
+			// Unreadable: replace it with an override of an unknown drain,
+			// so the keeper runs again.
+			held, ok = config.DrainState{Desired: config.DesiredDrain}, true
+		}
+		if !ok || !held.Holds() {
+			return nil
+		}
+		held.Override = true
+		if err := cfg.SetDrainState(held); err != nil {
+			return err
+		}
+		result = "serving: undrained on this machine; the agent starts its runners on its next tick"
+		return tx.Save(cfg)
+	})
+	if err != nil {
+		return cliutil.Errorf(cliutil.Failure, "could not write %s/agent.json: %v", home, err)
+	}
+	fmt.Fprintln(out, result)
 	return nil
 }

@@ -23,8 +23,8 @@ const (
 // upgrader starts a binary on a draining machine only when it lists this.
 const FeatureDrain = "drain"
 
-// Features is what this build supports. Drain (#78) adds FeatureDrain.
-var Features = []string{}
+// Features is what this build supports.
+var Features = []string{FeatureDrain}
 
 // FeaturesLine is the one line `agentsmith version --features` prints. A
 // binary that predates the flag prints its version line instead, which has no
