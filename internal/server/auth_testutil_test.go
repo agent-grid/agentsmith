@@ -57,6 +57,9 @@ func newTestEnv(t *testing.T) *testEnv {
 	}
 	e.ts = httptest.NewServer(srv.Handler())
 	t.Cleanup(e.ts.Close)
+	// The Host check accepts the loopback names with the listen port: the
+	// test server's random port stands in for the configured one.
+	srv.Cfg.Listen = e.ts.Listener.Addr().String()
 	jar, _ := cookiejar.New(nil)
 	e.client = &http.Client{Jar: jar}
 	return e

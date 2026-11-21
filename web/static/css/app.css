@@ -384,3 +384,19 @@ tr.cap-fleet .cap-pool strong { font-weight: 600; }
   border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); padding: 0 4px; line-height: 16px;
 }
 .bench-badge.fast { color: var(--as-pass); border-color: color-mix(in srgb, var(--as-pass) 45%, transparent); }
+
+/* Settings → GitHub panel */
+.gh-line { margin-bottom: 8px; }
+.gh-code {
+  font-size: 20px; letter-spacing: 0.12em; padding: 4px 10px; border: 1px solid var(--as-border-strong);
+  border-radius: var(--as-radius-sm); background: var(--as-bg); user-select: text; white-space: nowrap;
+}
+.gh-line a { overflow-wrap: anywhere; }
+.gh-warn { margin: 8px 0; }
+.gh-warn .pill { white-space: normal; }
+.gh-sources { margin: 8px 0; }
+.gh-tokens { margin-top: 12px; border-top: 1px solid var(--as-border); padding-top: 8px; }
+.gh-tokens > summary { cursor: pointer; color: var(--as-text-muted); font-size: 12px; margin-bottom: 8px; }
+.gh-repos { margin: 12px 0 4px; }
+.gh-repo-list { max-height: 260px; overflow: auto; border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); padding: 4px 8px; margin: 6px 0 8px; }
+.gh-repo { padding: 3px 0; font-size: 12.5px; }

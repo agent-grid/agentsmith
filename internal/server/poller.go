@@ -48,7 +48,7 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 		return time.Minute, err
 	}
 	delay := time.Duration(max(settings.PollIntervalS, 1)) * time.Second
-	token, _, err := s.Store.GetSecret(ctx, store.SecretGitHubToken)
+	cred, err := s.pollingCredential(ctx)
 	if err != nil {
 		return delay, err
 	}
@@ -58,12 +58,26 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	}
 	now := s.Now().UTC().Truncate(time.Second)
 	repos := store.CanonicalJobRepos(settings.WatchedRepos)
-	status.Configured, status.WatchedRepos = token != "", len(repos)
-	if token == "" || len(repos) == 0 {
+	status.Configured, status.WatchedRepos = cred.Source != api.SourceNone, len(repos)
+	status.Source, status.Connection = "", ""
+	if cred.Source != api.SourceNone {
+		status.Source = cred.Source
+	}
+	if cred.Source == api.SourceApp {
+		status.Connection = api.GitHubAppConnected
+	}
+	if cred.Problem != nil {
+		// The app connection exists but cannot be used: stop calling GitHub
+		// until the admin reconnects. No fallback to the poll token.
+		status.Connection = api.GitHubAppReconnectNeeded
+		status.NextRetryAt, status.RateRemaining, status.LastError = nil, nil, cred.Problem.Error()
+		return delay, s.Store.PutState(ctx, "github_status", status)
+	}
+	if cred.Source == api.SourceNone || len(repos) == 0 {
 		status.NextRetryAt, status.RateRemaining, status.LastError = nil, nil, ""
 		return delay, s.Store.PutState(ctx, "github_status", status)
 	}
-	key := budgetKey(token)
+	key := cred.BudgetKey
 	var previous string
 	if _, err := s.Store.GetState(ctx, "github_poll_budget_key", &previous); err != nil {
 		return delay, err
@@ -86,12 +100,12 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 		return max(time.Second, pause.at.Sub(now)), s.Store.PutState(ctx, "github_status", status)
 	}
 	status.NextRetryAt, status.LastError = nil, ""
-	client, err := github.New(s.jobs.githubBase, token, api.Version)
+	cycle := pollCycle{server: s, ctx: ctx, now: now, status: status, budgetKey: key}
+	client, err := s.newGitHubClient(cred, func() { cycle.requests++ })
 	if err != nil {
 		return delay, err
 	}
-	cycle := pollCycle{server: s, ctx: ctx, client: client, now: now, status: status, budgetKey: key}
-	s.configureGitHubBudget(client, key, func() { cycle.requests++ })
+	cycle.client = client
 	s.jobs.cycles++
 	cycle.run(repos, settings.BackfillHours)
 	if cycle.liveOK {
@@ -530,6 +544,10 @@ func (p *pollCycle) record(repo, operation string, err error) bool {
 		return false
 	}
 	if p.ctx.Err() != nil {
+		return true
+	}
+	if isAppCredentialErr(err) {
+		p.status.LastError = repo + ": " + operation + ": " + err.Error()
 		return true
 	}
 	var pause *githubPause

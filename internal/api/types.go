@@ -29,7 +29,8 @@ type ErrorResponse struct {
 }
 
 // ErrorBody codes: bad_request, unauthorized, forbidden, not_found,
-// rate_limited, internal, bad_gateway (502: GitHub refused or failed).
+// rate_limited, internal, bad_gateway (502: GitHub refused or failed),
+// conflict (409: a GitHub device flow is pending or nothing to confirm).
 type ErrorBody struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -194,6 +195,8 @@ type GitHubStatus struct {
 	NextRetryAt   *time.Time `json:"next_retry_at,omitempty"`
 	LastError     string     `json:"last_error,omitempty"`
 	RateRemaining *int       `json:"rate_remaining,omitempty"`
+	Source        string     `json:"source,omitempty"`     // app | poll_token
+	Connection    string     `json:"connection,omitempty"` // GitHubConnection.State when an app connection exists
 }
 
 // Machine status values.
@@ -405,13 +408,14 @@ type Hint struct {
 }
 
 type Settings struct {
-	WatchedRepos       []string `json:"watched_repos"`         // "owner/repo"
-	PollIntervalS      int      `json:"poll_interval_s"`       // 30–3600
-	BackfillHours      int      `json:"backfill_hours"`        // 1–168
-	MergesPerDayTarget float64  `json:"merges_per_day_target"` // 0 = use observed
-	GitHubTokenSet     bool     `json:"github_token_set"`      // read-only
-	ProvisionTokenSet  bool     `json:"provision_token_set"`   // read-only; optional second token used only to register runners
-	PublicURL          string   `json:"public_url"`            // read-only
+	WatchedRepos       []string          `json:"watched_repos"`         // "owner/repo"
+	PollIntervalS      int               `json:"poll_interval_s"`       // 30–3600
+	BackfillHours      int               `json:"backfill_hours"`        // 1–168
+	MergesPerDayTarget float64           `json:"merges_per_day_target"` // 0 = use observed
+	GitHubTokenSet     bool              `json:"github_token_set"`      // read-only
+	ProvisionTokenSet  bool              `json:"provision_token_set"`   // read-only; optional second token used only to register runners
+	PublicURL          string            `json:"public_url"`            // read-only
+	GitHubApp          *GitHubConnection `json:"github_app,omitempty"`  // read-only; the app connection and effective sources
 }
 
 // SetTokenRequest sets a GitHub token. Kind "poll" (default) is the read
@@ -434,4 +438,109 @@ type JoinTokenResponse struct {
 	Token     string    `json:"token"` // "asj_…"
 	ExpiresAt time.Time `json:"expires_at"`
 	Command   string    `json:"command"` // one-line install-and-join command
+}
+
+// ---------------------------------------------------------------------------
+// Connect GitHub (SPEC.md §4.1). None of these carries a token, the device
+// code or upstream JSON.
+
+// GitHub App connection states (GitHubConnection.State).
+const (
+	GitHubAppNotConfigured   = "not_configured"   // no client ID: neither built in nor in server.json
+	GitHubAppDemoDisabled    = "demo_disabled"    // server run --demo
+	GitHubAppDisconnected    = "disconnected"     // no stored connection
+	GitHubAppConnected       = "connected"        // usable
+	GitHubAppReconnectNeeded = "reconnect_needed" // stored but unusable; see Reason
+)
+
+// Credential sources (GitHubSources).
+const (
+	SourceApp       = "app"
+	SourcePollToken = "poll_token"
+	SourceProvision = "provision_token"
+	SourceNone      = "none"
+)
+
+// GitHubSources is the effective credential per operation.
+type GitHubSources struct {
+	Polling      string `json:"polling"`      // app | poll_token | none
+	Runners      string `json:"runners"`      // app | poll_token | none
+	Registration string `json:"registration"` // provision_token | poll_token | none
+}
+
+// GitHubConnection is the sanitized app connection: GET
+// /api/ui/github/connection, confirm, and Settings.github_app.
+type GitHubConnection struct {
+	State       string        `json:"state"`
+	Reason      string        `json:"reason,omitempty"` // reconnect_needed: refresh_rejected | refresh_expired | client_id_changed
+	Login       string        `json:"login,omitempty"`
+	UserID      int64         `json:"user_id,omitempty"`
+	ClientID    string        `json:"client_id,omitempty"` // the app's public client ID
+	AppSlug     string        `json:"app_slug,omitempty"`
+	AppOwner    string        `json:"app_owner,omitempty"` // known for the built-in app only
+	ConnectedAt *time.Time    `json:"connected_at,omitempty"`
+	Sources     GitHubSources `json:"sources"`
+}
+
+// GitHubDeviceStart answers POST /api/ui/github/device (no-store, to the
+// initiating session only). VerificationURI is always
+// https://github.com/login/device.
+type GitHubDeviceStart struct {
+	UserCode        string    `json:"user_code"`
+	VerificationURI string    `json:"verification_uri"`
+	ExpiresAt       time.Time `json:"expires_at"`
+	IntervalS       int       `json:"interval_s"`
+	AppSlug         string    `json:"app_slug"`
+	AppOwner        string    `json:"app_owner,omitempty"`
+}
+
+// Device flow states (GitHubDeviceStatus.State).
+const (
+	DeviceNone         = "none"                  // no flow
+	DeviceOtherSession = "other_session"         // a flow belongs to another session
+	DevicePending      = "pending"               // waiting for the code on GitHub
+	DeviceAwaiting     = "awaiting_confirmation" // identity verified; Login and UserID set
+	DeviceConnected    = "connected"             // confirmed
+	DeviceDenied       = "denied"
+	DeviceExpired      = "expired"
+	DeviceCancelled    = "cancelled"
+	DeviceError        = "error" // Error holds a fixed code
+)
+
+// GitHubDeviceStatus answers GET /api/ui/github/device. Reads never start or
+// advance a flow.
+type GitHubDeviceStatus struct {
+	State     string     `json:"state"`
+	Error     string     `json:"error,omitempty"` // fixed local code
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	Login     string     `json:"login,omitempty"`
+	UserID    int64      `json:"user_id,omitempty"`
+	// FlowID identifies the staged flow whose identity is shown
+	// (awaiting_confirmation only). Confirm must send it back.
+	FlowID string `json:"flow_id,omitempty"`
+}
+
+// GitHubDeviceConfirm is the body of POST /api/ui/github/device/confirm: the
+// flow_id the admin saw with the identity. A missing or different id is 409.
+type GitHubDeviceConfirm struct {
+	FlowID string `json:"flow_id"`
+}
+
+// GitHubRepo is one repo the app connection can see. Only these fields ever
+// leave the server.
+type GitHubRepo struct {
+	ID             int64  `json:"id"`
+	FullName       string `json:"full_name"`
+	Private        bool   `json:"private"`
+	InstallationID int64  `json:"installation_id"`
+}
+
+// GitHubRepoList answers GET /api/ui/github/repos (no-store). Error codes:
+// no_installations, incomplete, sso_required, forbidden, suspended,
+// rate_limited, reconnect_needed, not_connected, unavailable.
+type GitHubRepoList struct {
+	Items      []GitHubRepo `json:"items"`
+	Incomplete bool         `json:"incomplete,omitempty"`
+	Error      string       `json:"error,omitempty"`
+	InstallURL string       `json:"install_url,omitempty"` // https://github.com/apps/<slug>/installations/new
 }

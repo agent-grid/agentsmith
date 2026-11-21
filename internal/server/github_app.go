@@ -1,0 +1,438 @@
+package server
+
+// Connect GitHub (SPEC.md §4.1): the app's configuration, the stored
+// connection record and the versioned credential provider with fenced
+// refresh. The device flow is in github_device.go, repo discovery and the
+// HTTP handlers in github_handlers.go.
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+// The built-in shared app. Empty means "not configured": the binary ships
+// without a registered app until the project's app exists, and Settings says
+// so. server.json's github_app_client_id and github_app_slug override these.
+const (
+	DefaultGitHubAppClientID = ""
+	DefaultGitHubAppSlug     = ""
+	DefaultGitHubAppOwner    = ""
+)
+
+var (
+	appSlugRE     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,99}$`)
+	appClientIDRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+)
+
+// validateGitHubApp checks the bring-your-own-app pair: both or neither, the
+// slug one URL path segment.
+func validateGitHubApp(clientID, slug string) error {
+	if (clientID == "") != (slug == "") {
+		return errors.New("github_app_client_id and github_app_slug must be set together")
+	}
+	if clientID == "" {
+		return nil
+	}
+	if !appClientIDRE.MatchString(clientID) {
+		return fmt.Errorf("github_app_client_id %q must be letters, digits, '.', '_' or '-'", clientID)
+	}
+	if !appSlugRE.MatchString(slug) {
+		return fmt.Errorf("github_app_slug %q must be one path segment of lower-case letters, digits and '-'", slug)
+	}
+	return nil
+}
+
+type githubApp struct{ ClientID, Slug, Owner string }
+
+// githubApp returns the effective app: server.json's when set, else the
+// built-in one. ClientID "" means not configured.
+func (c Config) githubApp() githubApp {
+	if c.GitHubAppClientID != "" {
+		return githubApp{ClientID: c.GitHubAppClientID, Slug: c.GitHubAppSlug}
+	}
+	return githubApp{ClientID: DefaultGitHubAppClientID, Slug: DefaultGitHubAppSlug, Owner: DefaultGitHubAppOwner}
+}
+
+func (a githubApp) installURL() string {
+	if a.Slug == "" {
+		return ""
+	}
+	return "https://github.com/apps/" + a.Slug + "/installations/new"
+}
+
+// ghState is the in-memory side of Connect GitHub.
+type ghState struct {
+	mu        sync.Mutex
+	base      context.Context // server lifetime, for background flow polling
+	oauthBase string          // "" = https://github.com (tests point it at a fake)
+	refreshMu sync.Mutex      // the single refresh lock
+	device    deviceState
+	// discovered is the last repo discovery per connection id: in app mode,
+	// watch-list additions must come from it.
+	discovered map[string]map[string]bool
+}
+
+func (s *Server) initGitHubApp() {
+	s.gh = &ghState{base: context.Background(), discovered: map[string]map[string]bool{}}
+	m := s.mux
+	m.HandleFunc("POST /api/ui/github/device", s.requireGitHub(s.handleDeviceStart))
+	m.HandleFunc("GET /api/ui/github/device", s.requireGitHub(s.handleDeviceStatus))
+	m.HandleFunc("DELETE /api/ui/github/device", s.requireGitHub(s.handleDeviceCancel))
+	m.HandleFunc("POST /api/ui/github/device/confirm", s.requireGitHub(s.handleDeviceConfirm))
+	m.HandleFunc("GET /api/ui/github/repos", s.requireGitHub(s.handleGitHubRepos))
+	m.HandleFunc("GET /api/ui/github/connection", s.requireGitHub(s.handleConnectionGet))
+	m.HandleFunc("DELETE /api/ui/github/connection", s.requireGitHub(s.handleConnectionDelete))
+}
+
+func (g *ghState) setBase(ctx context.Context) {
+	g.mu.Lock()
+	g.base = ctx
+	g.mu.Unlock()
+}
+
+// appCredential is the stored connection record (one row in secrets).
+type appCredential struct {
+	ConnectionID     string    `json:"connection_id"`
+	Version          int64     `json:"version"`
+	ClientID         string    `json:"client_id"`
+	UserID           int64     `json:"user_id"`
+	Login            string    `json:"login"`
+	AccessToken      string    `json:"access_token"`
+	AccessExpiresAt  time.Time `json:"access_expires_at"`
+	RefreshToken     string    `json:"refresh_token"`
+	RefreshExpiresAt time.Time `json:"refresh_expires_at"`
+	ConnectedAt      time.Time `json:"connected_at"`
+	// Broken is "" while usable, else why the admin must reconnect:
+	// refresh_rejected or refresh_expired.
+	Broken string `json:"broken,omitempty"`
+}
+
+// credVersion is what every request records: the connection and token
+// version it used.
+type credVersion struct {
+	ConnectionID string
+	Version      int64
+}
+
+func (c appCredential) version() credVersion { return credVersion{c.ConnectionID, c.Version} }
+
+// Fixed errors of the provider. None carries upstream text.
+var (
+	errAppNotConnected    = errors.New("GitHub App is not connected")
+	errAppReconnect       = errors.New("GitHub connection needs reconnecting")
+	errAppConnChanged     = errors.New("GitHub connection changed during the request")
+	errAppRefreshFailed   = errors.New("GitHub token refresh failed; will retry")
+	errAppClientIDChanged = errors.New("GitHub connection was made with another app client ID")
+)
+
+// isAppCredentialErr reports whether err means the app credential cannot be
+// used right now (the caller stops calling GitHub).
+func isAppCredentialErr(err error) bool {
+	return errors.Is(err, errAppNotConnected) || errors.Is(err, errAppReconnect) || errors.Is(err, errAppConnChanged) ||
+		errors.Is(err, errAppRefreshFailed) || errors.Is(err, errAppClientIDChanged)
+}
+
+func (s *Server) loadAppCredential(ctx context.Context) (appCredential, bool, error) {
+	raw, found, err := s.Store.GetSecret(ctx, store.SecretGitHubApp)
+	if err != nil || !found {
+		return appCredential{}, false, err
+	}
+	var c appCredential
+	if err := json.Unmarshal([]byte(raw), &c); err != nil || c.ConnectionID == "" {
+		return appCredential{}, false, errors.New("unreadable GitHub App connection record")
+	}
+	return c, true, nil
+}
+
+// reason is why a stored connection cannot be used now, or "".
+func (s *Server) appReason(c appCredential) string {
+	if c.ClientID != s.Cfg.githubApp().ClientID {
+		return "client_id_changed"
+	}
+	return c.Broken
+}
+
+// updateAppIf applies edit to the stored record only when it still is
+// connection `v.ConnectionID` at version `v.Version`. A record that was
+// deleted or replaced in the meantime is left alone and errAppConnChanged
+// returned: a late write can never recreate or overwrite a connection.
+func (s *Server) updateAppIf(ctx context.Context, v credVersion, edit func(*appCredential)) (appCredential, error) {
+	var out appCredential
+	err := s.Store.UpdateSecret(ctx, store.SecretGitHubApp, func(cur string, found bool) (string, store.SecretOp, error) {
+		if !found {
+			return "", store.SecretKeep, errAppConnChanged
+		}
+		var c appCredential
+		if err := json.Unmarshal([]byte(cur), &c); err != nil {
+			return "", store.SecretKeep, err
+		}
+		if c.ConnectionID != v.ConnectionID || c.Version != v.Version {
+			return "", store.SecretKeep, errAppConnChanged
+		}
+		edit(&c)
+		b, err := json.Marshal(c)
+		if err != nil {
+			return "", store.SecretKeep, err
+		}
+		out = c
+		return string(b), store.SecretPut, nil
+	})
+	return out, err
+}
+
+// publishApp replaces whatever connection exists with a new one, in one
+// write: new connection id, version 1.
+func (s *Server) publishApp(ctx context.Context, c appCredential) (appCredential, error) {
+	id := make([]byte, 16)
+	if _, err := rand.Read(id); err != nil {
+		return c, err
+	}
+	c.ConnectionID, c.Version = hex.EncodeToString(id), 1
+	b, err := json.Marshal(c)
+	if err != nil {
+		return c, err
+	}
+	return c, s.Store.UpdateSecret(ctx, store.SecretGitHubApp, func(string, bool) (string, store.SecretOp, error) {
+		return string(b), store.SecretPut, nil
+	})
+}
+
+// deleteApp removes the connection, whatever its version.
+func (s *Server) deleteApp(ctx context.Context) error {
+	return s.Store.UpdateSecret(ctx, store.SecretGitHubApp, func(_ string, found bool) (string, store.SecretOp, error) {
+		if !found {
+			return "", store.SecretKeep, nil
+		}
+		return "", store.SecretDelete, nil
+	})
+}
+
+func (s *Server) oauth() (*github.OAuth, error) {
+	s.gh.mu.Lock()
+	base := s.gh.oauthBase
+	s.gh.mu.Unlock()
+	return github.NewOAuth(base, s.Cfg.githubApp().ClientID)
+}
+
+// refreshSkew refreshes this long before the access token expires.
+const refreshSkew = 5 * time.Minute
+
+// appToken returns the access token to use now, refreshing first when it is
+// about to expire.
+func (s *Server) appToken(ctx context.Context) (appCredential, error) {
+	c, found, err := s.loadAppCredential(ctx)
+	if err != nil {
+		return c, err
+	}
+	if !found {
+		return c, errAppNotConnected
+	}
+	switch s.appReason(c) {
+	case "":
+	case "client_id_changed":
+		return c, errAppClientIDChanged
+	default:
+		return c, errAppReconnect
+	}
+	if s.Now().Add(refreshSkew).Before(c.AccessExpiresAt) {
+		return c, nil
+	}
+	return s.refreshApp(ctx, c.version())
+}
+
+// refreshApp runs under the single refresh lock. It reloads the stored
+// record: a newer version is used as it is; otherwise it refreshes once and
+// commits the new pair only if the connection id and version are unchanged.
+func (s *Server) refreshApp(ctx context.Context, used credVersion) (appCredential, error) {
+	s.gh.refreshMu.Lock()
+	defer s.gh.refreshMu.Unlock()
+	cur, found, err := s.loadAppCredential(ctx)
+	if err != nil {
+		return cur, err
+	}
+	if !found || cur.ConnectionID != used.ConnectionID {
+		return cur, errAppConnChanged
+	}
+	if s.appReason(cur) != "" {
+		return cur, errAppReconnect
+	}
+	now := s.Now()
+	if cur.Version > used.Version && now.Add(refreshSkew).Before(cur.AccessExpiresAt) {
+		return cur, nil // someone else already rotated
+	}
+	if !now.Before(cur.RefreshExpiresAt) {
+		_, _ = s.updateAppIf(ctx, cur.version(), func(c *appCredential) { c.Broken = "refresh_expired" })
+		s.Log.Warn("GitHub connection needs reconnecting", "reason", "refresh_expired")
+		return cur, errAppReconnect
+	}
+	oa, err := s.oauth()
+	if err != nil {
+		return cur, errAppReconnect
+	}
+	// GitHub rotates both tokens on success: finish the exchange and the
+	// commit even if the caller gives up.
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	pair, err := oa.Refresh(rctx, cur.RefreshToken, now)
+	if err != nil {
+		var oe *github.OAuthError
+		if errors.As(err, &oe) && (oe.Code == github.OAuthBadRefresh || oe.Code == github.OAuthBadClient || oe.Code == github.OAuthUnsupported) {
+			if _, uerr := s.updateAppIf(rctx, cur.version(), func(c *appCredential) { c.Broken = "refresh_rejected" }); uerr == nil {
+				s.Log.Warn("GitHub connection needs reconnecting", "reason", "refresh_rejected")
+			}
+			return cur, errAppReconnect
+		}
+		code := "unexpected"
+		if errors.As(err, &oe) {
+			code = oe.Code
+		}
+		s.Log.Warn("GitHub token refresh failed", "code", code)
+		return cur, errAppRefreshFailed
+	}
+	next, err := s.updateAppIf(rctx, cur.version(), func(c *appCredential) {
+		c.Version++
+		c.AccessToken, c.AccessExpiresAt = pair.AccessToken, pair.AccessExpiresAt
+		c.RefreshToken, c.RefreshExpiresAt = pair.RefreshToken, pair.RefreshExpiresAt
+	})
+	if errors.Is(err, errAppConnChanged) {
+		s.Log.Info("dropped a GitHub token refresh for a connection that was replaced or removed")
+	}
+	return next, err
+}
+
+// appAuth is the github.Auth for the app connection.
+type appAuth struct{ s *Server }
+
+func (a appAuth) Token(ctx context.Context) (string, any, error) {
+	c, err := a.s.appToken(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	return c.AccessToken, c.version(), nil
+}
+
+func (a appAuth) Unauthorized(ctx context.Context, v any) error {
+	used, ok := v.(credVersion)
+	if !ok {
+		return errAppReconnect
+	}
+	_, err := a.s.refreshApp(ctx, used)
+	return err
+}
+
+func appBudgetKey(userID int64) string {
+	return "github_budget/user/" + strconv.FormatInt(userID, 10)
+}
+
+// pollCredential is the credential for polling and runner inventory: the app
+// connection when one exists, else the poll PAT. Never both, and never a
+// fallback from one to the other after a failure.
+type pollCredential struct {
+	Source    string // api.SourceApp, api.SourcePollToken or api.SourceNone
+	Token     string // poll PAT
+	BudgetKey string
+	Problem   error // app connection present but unusable
+}
+
+func (s *Server) pollingCredential(ctx context.Context) (pollCredential, error) {
+	c, found, err := s.loadAppCredential(ctx)
+	if err != nil {
+		return pollCredential{}, err
+	}
+	if found {
+		pc := pollCredential{Source: api.SourceApp, BudgetKey: appBudgetKey(c.UserID)}
+		switch s.appReason(c) {
+		case "":
+		case "client_id_changed":
+			pc.Problem = errAppClientIDChanged
+		default:
+			pc.Problem = errAppReconnect
+		}
+		return pc, nil
+	}
+	tok, _, err := s.Store.GetSecret(ctx, store.SecretGitHubToken)
+	if err != nil || tok == "" {
+		return pollCredential{Source: api.SourceNone}, err
+	}
+	return pollCredential{Source: api.SourcePollToken, Token: tok, BudgetKey: budgetKey(tok)}, nil
+}
+
+// newGitHubClient returns an API client for cred with the shared budget.
+func (s *Server) newGitHubClient(cred pollCredential, onRequest func()) (*github.Client, error) {
+	var client *github.Client
+	var err error
+	if cred.Source == api.SourceApp {
+		client, err = github.NewWithAuth(s.jobs.githubBase, appAuth{s}, api.Version)
+	} else {
+		client, err = github.New(s.jobs.githubBase, cred.Token, api.Version)
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.configureGitHubBudget(client, cred.BudgetKey, onRequest)
+	return client, nil
+}
+
+// githubConnection is the sanitized connection view with effective sources.
+func (s *Server) githubConnection(ctx context.Context) (api.GitHubConnection, error) {
+	app := s.Cfg.githubApp()
+	out := api.GitHubConnection{State: api.GitHubAppDisconnected, ClientID: app.ClientID, AppSlug: app.Slug, AppOwner: app.Owner}
+	c, found, err := s.loadAppCredential(ctx)
+	if err != nil {
+		return out, err
+	}
+	_, pollSet, err := s.Store.GetSecret(ctx, store.SecretGitHubToken)
+	if err != nil {
+		return out, err
+	}
+	_, provSet, err := s.Store.GetSecret(ctx, store.SecretGitHubProvisionToken)
+	if err != nil {
+		return out, err
+	}
+	switch {
+	case s.Cfg.Demo:
+		out.State = api.GitHubAppDemoDisabled
+	case found:
+		out.State, out.Login, out.UserID = api.GitHubAppConnected, c.Login, c.UserID
+		at := c.ConnectedAt.UTC()
+		out.ConnectedAt = &at
+		if r := s.appReason(c); r != "" {
+			out.State, out.Reason = api.GitHubAppReconnectNeeded, r
+		}
+	case app.ClientID == "":
+		out.State = api.GitHubAppNotConfigured
+	}
+	out.Sources = sources(found && !s.Cfg.Demo, pollSet, provSet)
+	return out, nil
+}
+
+// sources maps what is configured to the credential each operation uses
+// (SPEC.md §4.1 step 7).
+func sources(app, pollSet, provSet bool) api.GitHubSources {
+	src := api.GitHubSources{Polling: api.SourceNone, Runners: api.SourceNone, Registration: api.SourceNone}
+	switch {
+	case app:
+		src.Polling, src.Runners = api.SourceApp, api.SourceApp
+	case pollSet:
+		src.Polling, src.Runners = api.SourcePollToken, api.SourcePollToken
+	}
+	switch {
+	case provSet:
+		src.Registration = api.SourceProvision
+	case pollSet && !app:
+		src.Registration = api.SourcePollToken
+	}
+	return src
+}

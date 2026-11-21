@@ -1,5 +1,5 @@
-// Settings: GitHub tokens (write-only), watched repos, merges/day
-// target, Add machine (join token; command shown once) and the read-only
+// Settings: GitHub (Connect GitHub, or write-only tokens), watched repos,
+// merges/day target, Add machine (join token; command shown once) and the read-only
 // server facts.
 import { h } from '../dom.js';
 import { api } from '../api.js';
@@ -7,6 +7,7 @@ import { pill } from '../status.js';
 import * as ui from '../ui.js';
 import { withIcon, setLabel, lucide } from '../icons/lucide.js';
 import * as kit from '../kit/index.js';
+import { githubPanel } from './github.js';
 
 export const refreshMs = 0; // forms: no auto-refresh
 export const title = () => 'Settings';
@@ -63,7 +64,7 @@ export function view(ctx, st) {
   grid.append(left, right);
 
   const store = makeStore(st);
-  left.appendChild(tokenPanel(ctx, st));
+  left.appendChild(githubPanel(ctx, store, () => tokenFields(ctx, st)));
   left.appendChild(reposPanel(ctx, store));
   left.appendChild(numbersPanel(ctx, store));
   right.appendChild(addMachinePanel(ctx, store));
@@ -130,26 +131,30 @@ function tokenField(ctx, { kind, label, isSet, help }) {
     });
   }
   return h('div', { class: 'field' },
-    h('div', { class: 'row' }, h('span', { class: 'flabel', style: 'color:var(--as-text-muted)' }, label), status, h('span', { class: 'spacer', style: 'flex:1' }), clearBtn),
+    h('div', { class: 'row' }, h('span', { class: 'flabel', style: 'color:var(--as-text-muted)' }, label), status,
+      kit.infoTip(help, { label: `About the ${label.toLowerCase()}` }), h('span', { class: 'spacer', style: 'flex:1' }), clearBtn),
     form,
-    h('div', { class: 'help' }, help),
     msg);
 }
 
-function tokenPanel(ctx, st) {
-  return ui.panel('GitHub', h('div', null,
+// The write-only tokens: the fallback under the GitHub panel's "Use a token
+// instead". With an app connection, only the provision token is used.
+function tokenFields(ctx, st) {
+  return h('div', { class: 'gh-token-fields' },
     tokenField(ctx, {
       kind: 'poll',
-      label: 'GitHub token',
+      label: 'Poll token',
       isSet: st.github_token_set,
-      help: 'Write-only. A fine-grained token with Actions: read on the watched repos; add Administration: read to list runners. You can also pipe it to agentsmith server github set-token.',
+      help: ['Fine-grained: Actions: read on the watched repos, plus Administration: read for runners.',
+        'Used only without an app connection. Or pipe it to agentsmith server github set-token.'],
     }),
     tokenField(ctx, {
       kind: 'provision',
-      label: 'Runner provisioning token (optional)',
+      label: 'Provision token',
       isSet: st.provision_token_set,
-      help: 'A separate token with Administration: write on only the repos where Agent Smith may register runners. When it is not set, the GitHub token above is used.',
-    })));
+      help: ['Administration: write on only the repos where runners may register.',
+        'The only credential that registers runners once GitHub is connected as an app.'],
+    }));
 }
 
 // A panel whose definition sits behind an InfoTip beside the heading, not
