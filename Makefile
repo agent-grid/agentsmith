@@ -1,0 +1,52 @@
+# Agent Smith build targets. See SPEC.md §9.
+#
+#   make build   bin/agentsmith for this machine
+#   make test    go test -race ./...
+#   make lint    gofmt check + go vet
+#   make dist    four standalone binaries (no cgo), checksums.txt and install.sh in dist/
+#
+# VERSION defaults to `git describe`; override with `make dist VERSION=v1.2.3`.
+
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.0.0-dev)
+PKG     := github.com/agent-grid/agentsmith
+LDFLAGS := -s -w -X $(PKG)/internal/api.Version=$(VERSION)
+TARGETS := darwin/arm64 darwin/amd64 linux/amd64 linux/arm64
+GO      ?= go
+
+# sha256sum on Linux, shasum -a 256 on macOS; both print "<hex>  <file>".
+SHA256 := $(shell command -v sha256sum >/dev/null 2>&1 && echo sha256sum || echo 'shasum -a 256')
+
+.PHONY: all build test lint dist clean install-test
+
+all: lint test build
+
+build:
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o bin/agentsmith ./cmd/agentsmith
+
+test:
+	$(GO) test -race ./...
+
+lint:
+	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
+	$(GO) vet ./...
+
+dist:
+	rm -rf dist
+	mkdir -p dist
+	@set -e; for t in $(TARGETS); do \
+		os=$${t%/*}; arch=$${t#*/}; \
+		echo "build dist/agentsmith-$$os-$$arch"; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath \
+			-ldflags "$(LDFLAGS)" -o dist/agentsmith-$$os-$$arch ./cmd/agentsmith; \
+	done
+	cd dist && $(SHA256) agentsmith-* > checksums.txt
+	cp scripts/install.sh dist/install.sh
+	chmod 0755 dist/install.sh
+	@echo "dist/ ready ($(VERSION)):"; ls -l dist
+
+# Runs scripts/install_test.sh (needs python3; builds dist first).
+install-test: dist
+	sh scripts/install_test.sh
+
+clean:
+	rm -rf bin dist

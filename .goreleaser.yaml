@@ -1,0 +1,100 @@
+# GoReleaser config for Agent Smith (SPEC.md §9). How to cut a release and
+# switch on the Homebrew tap: packaging/README.md.
+version: 2
+
+project_name: agentsmith
+
+before:
+  hooks:
+    - go mod download
+
+builds:
+  - id: agentsmith
+    main: ./cmd/agentsmith
+    binary: agentsmith
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    # .Summary is the `git describe` string (v0.1.0 on a tag), the same
+    # version `make dist` stamps for a clean checkout.
+    ldflags:
+      - -s -w -X github.com/agent-grid/agentsmith/internal/api.Version={{ .Summary }}
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+
+archives:
+  # Raw binaries named agentsmith-<os>-<arch>, the names scripts/install.sh
+  # downloads, so the installer works against GitHub releases too.
+  - id: binaries
+    ids: [agentsmith]
+    formats: [binary]
+    name_template: "{{ .ProjectName }}-{{ .Os }}-{{ .Arch }}"
+  # Tarballs with the license and README, used by the Homebrew tap.
+  - id: tarballs
+    ids: [agentsmith]
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  # "<sha256>  <file>" lines, the format install.sh verifies against. Covers
+  # every artifact, plus install.sh, which is attached as a release extra.
+  name_template: checksums.txt
+  algorithm: sha256
+  extra_files:
+    - glob: ./scripts/install.sh
+
+nfpms:
+  - id: packages
+    ids: [agentsmith]
+    package_name: agentsmith
+    file_name_template: "{{ .ConventionalFileName }}"
+    homepage: https://github.com/agent-grid/agentsmith
+    # Placeholder: set a real maintainer address before publishing packages.
+    maintainer: Agent Smith maintainers <maintainers@example.com>
+    description: |-
+      Run GitHub Actions CI on your own hardware.
+      One binary: a fleet dashboard and a per-machine agent that supervises
+      self-hosted runners. No service is enabled or started on install.
+    license: Apache-2.0
+    section: devel
+    priority: optional
+    formats: [deb, rpm]
+    bindir: /usr/bin
+    contents:
+      - src: LICENSE
+        dst: /usr/share/doc/agentsmith/LICENSE
+      - src: README.md
+        dst: /usr/share/doc/agentsmith/README.md
+
+homebrew_casks:
+  - name: agentsmith
+    ids: [tarballs]
+    binaries: [agentsmith]
+    homepage: https://github.com/agent-grid/agentsmith
+    description: Run GitHub Actions CI on your own hardware
+    license: Apache-2.0
+    repository:
+      owner: agent-grid
+      name: homebrew-tap
+    # Off until the repositories are public and the cask has been checked
+    # with Homebrew. See packaging/README.md.
+    skip_upload: true
+
+release:
+  prerelease: auto
+  extra_files:
+    - glob: ./scripts/install.sh
+
+changelog:
+  use: git
+  sort: asc
+  filters:
+    exclude:
+      - "^Merge "
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-snapshot"
