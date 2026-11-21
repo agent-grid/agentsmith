@@ -50,6 +50,11 @@ func preflight(ctx context.Context, c client, base *url.URL) (*upgradeRequiredEr
 	return nil, nil
 }
 
+// reconciler is the keeper (runner.Keeper); tests record its passes.
+type reconciler interface {
+	Reconcile(ctx context.Context, home string, roots []runner.Local)
+}
+
 type agentLoop struct {
 	home    string
 	cfg     config.Config
@@ -58,7 +63,7 @@ type agentLoop struct {
 	// scan replaces list when set: one ps run with the raw lines drain
 	// reads (wrappers, launchers, visibility).
 	scan    func(context.Context) (runner.Scan, error)
-	keeper  *runner.Keeper
+	keeper  reconciler
 	drainer *runner.Drainer
 	// boot is the hash of this boot's id ("" without one), read at start.
 	boot string
