@@ -2,8 +2,8 @@
 import { h, na, ago, fmtDur, elapsed, ghLink, shortSHA, fmtAgo, isNum } from './dom.js';
 import { jobPill, ranOnWord, icon } from './status.js';
 import { api } from './api.js';
-import { withIcon } from './icons/lucide.js';
 import { osIcon, osOf } from './icons/platform.js';
+import * as kit from './kit/index.js';
 
 export const WINDOWS = ['1h', '24h', '7d', '14d', '30d'];
 
@@ -69,26 +69,25 @@ export function stateBox({ title, body, actions, kind }) {
     actions && actions.length ? h('div', { class: 'actions' }, actions) : null);
 }
 
-export function errorBox(err, retry) {
-  const msg = err && err.message ? err.message : 'Something went wrong.';
-  const code = err && err.code ? ` (${err.code})` : '';
-  return h('div', { class: 'panel' }, stateBox({
-    kind: 'error',
-    title: 'Could not load this page',
-    body: [msg + code, 'The data on this page is not shown because the request failed. Try again, or check that the server is running.'],
-    actions: [h('button', { class: 'btn', type: 'button', onclick: retry }, withIcon('refresh-cw', 'Retry'))],
-  }));
+// A failed page load: one line + Retry, details behind an InfoTip (kit).
+// A 404 is not retryable: it gets the not-found state with a way back.
+// what: the page or item name, e.g. 'Capacity'. notFound: { text, action }
+// for the 404 state (default 'Page not found.' + 'Go to Overview').
+export function errorBox(err, retry, { what, notFound } = {}) {
+  if (kit.isNotFound(err)) return h('div', { class: 'panel' }, kit.notFoundState(notFound || {}));
+  return h('div', { class: 'panel' }, kit.errorState({ what: what || 'this page', err, retry }));
 }
 
-// A failed background refresh keeps the old data and says it is stale.
+// A failed background refresh keeps the old data and says it is stale, in
+// one line; the reason sits in the InfoTip.
 export function flashStale(main, err) {
   let b = main.querySelector('[data-stale]');
   if (!b) {
-    b = h('div', { class: 'banner warn', 'data-stale': '1', role: 'status' });
+    b = h('div', { class: 'statusline', 'data-stale': '1', role: 'status' });
     main.insertBefore(b, main.firstChild);
   }
-  const why = (err && err.message ? err.message : 'unknown error').replace(/\.+$/, '');
-  b.textContent = `Refresh failed: ${why}. Showing the last data loaded.`;
+  while (b.firstChild) b.removeChild(b.firstChild);
+  b.append(icon('warn'), h('span', null, 'Refresh failed. Showing the last data loaded.'), kit.errorTip(err));
 }
 
 // A threshold judgement next to a value: the warn or fail shape plus a word

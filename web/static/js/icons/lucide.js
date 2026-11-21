@@ -29,6 +29,12 @@ const NODES = {
   'terminal': [['path',{d:'M12 19h8'}],['path',{d:'m4 17 6-6-6-6'}]],
   'chevrons-down': [['path',{d:'m7 6 5 5 5-5'}],['path',{d:'m7 13 5 5 5-5'}]],
   'save': [['path',{d:'M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z'}],['path',{d:'M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7'}],['path',{d:'M7 3v4a1 1 0 0 0 1 1h7'}]],
+  'info': [['circle',{cx:'12',cy:'12',r:'10'}],['path',{d:'M12 16v-4'}],['path',{d:'M12 8h.01'}]],
+  'circle-alert': [['circle',{cx:'12',cy:'12',r:'10'}],['line',{x1:'12',x2:'12',y1:'8',y2:'12'}],['line',{x1:'12',x2:'12.01',y1:'16',y2:'16'}]],
+  'arrow-right': [['path',{d:'M5 12h14'}],['path',{d:'m12 5 7 7-7 7'}]],
+  'arrow-left': [['path',{d:'m12 19-7-7 7-7'}],['path',{d:'M19 12H5'}]],
+  'plug': [['path',{d:'M12 22v-5'}],['path',{d:'M9 8V2'}],['path',{d:'M15 8V2'}],['path',{d:'M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z'}]],
+  'table': [['path',{d:'M12 3v18'}],['rect',{width:'18',height:'18',x:'3',y:'3',rx:'2'}],['path',{d:'M3 9h18'}],['path',{d:'M3 15h18'}]],
   // Platform glyphs (platform.js): neutral shapes, not vendor logos.
   'command': [['path',{d:'M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3'}]],
   'square-terminal': [['path',{d:'m7 11 2-2-2-2'}],['path',{d:'M11 13h4'}],['rect',{width:'18',height:'18',x:'3',y:'3',rx:'2',ry:'2'}]],

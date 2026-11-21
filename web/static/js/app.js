@@ -6,6 +6,7 @@ import * as ui from './ui.js';
 import { themeSwitch, wordmark } from './theme.js';
 import { lucide } from './icons/lucide.js';
 import { redrawCharts } from './charts.js';
+import * as kit from './kit/index.js';
 
 const NAV = [
   ['overview', 'Overview', 'layout-dashboard'],
@@ -27,6 +28,14 @@ const PAGES = {
   capacity: () => import('./pages/capacity.js'),
   settings: () => import('./pages/settings.js'),
   login: () => import('./pages/login.js'),
+};
+
+// Default 404 states for detail routes: name the missing thing and go back
+// to its list. A page can override with export notFound(ctx).
+const back = (label, href) => ({ label: `Back to ${label}`, href, icon: 'arrow-left' });
+const NOT_FOUND = {
+  machine: { text: 'Machine not found.', action: back('Machines', '#/machines') },
+  repos: { text: 'Not found.', action: back('Repos', '#/repos') },
 };
 
 const root = document.getElementById('app');
@@ -139,7 +148,7 @@ async function route() {
   if (r.key === 'notfound') {
     const main = shell(null);
     document.title = 'Not found · Agent Smith';
-    main.appendChild(ui.stateBox({ title: 'Page not found', body: 'That address does not match a page.', actions: [h('a', { href: '#/overview', class: 'btn' }, 'Go to Overview')] }));
+    main.appendChild(kit.notFoundState());
     current = null;
     return;
   }
@@ -163,7 +172,7 @@ async function route() {
       try {
         const data = await mod.load(ctx);
         if (mine !== seq) return;
-        if (quiet && !force && (ctx.paused || isTyping(main))) return; // the user is busy; keep the page
+        if (quiet && !force && (ctx.paused || isTyping(main) || kit.infoTipOpen())) return; // the user is busy; keep the page
         ctx.data = data;
         const y = window.scrollY;
         clear(main);
@@ -180,7 +189,12 @@ async function route() {
         clear(main);
         // No freshness stamp: nothing was loaded.
         if (mod.title) main.appendChild(ui.pageHead({ ...ctx, page_refresh: false }, mod.title(ctx)));
-        main.appendChild(ui.errorBox(e, () => ctx.reload()));
+        // A page may export notFound(ctx) → { text, action } for its 404
+        // state (e.g. 'Machine not found.' + 'Back to Machines').
+        main.appendChild(ui.errorBox(e, () => ctx.reload(), {
+          what: mod.title ? mod.title(ctx) : undefined,
+          notFound: mod.notFound ? mod.notFound(ctx) : NOT_FOUND[r.key],
+        }));
       }
     },
     // Update query params on the current route without a full navigation.
