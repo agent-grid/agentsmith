@@ -48,6 +48,11 @@ func (s *Server) wrap(h http.Handler) http.Handler {
 		hd.Set("Referrer-Policy", "no-referrer")
 		hd.Set("Content-Security-Policy", csp)
 		rec := &statusRecorder{ResponseWriter: w}
+		if !s.hostAllowed(r) {
+			writeError(rec, http.StatusMisdirectedRequest, "forbidden", "unknown Host; use this dashboard's own address")
+			s.Log.Info("http", "method", r.Method, "path", r.URL.Path, "status", http.StatusMisdirectedRequest, "ip", clientIP(r), "host_rejected", true)
+			return
+		}
 		defer func() {
 			if v := recover(); v != nil {
 				if v == http.ErrAbortHandler {
@@ -167,4 +172,53 @@ func (s *Server) requireSession(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
+}
+
+// hostAllowed is the Host check (SPEC.md §4.1, issue #13): the Host header
+// must be public_url's host and port, the listen address and port, or the
+// literal loopback names localhost, 127.0.0.1 and [::1] with the listen port.
+// Names are compared as strings and never looked up in DNS, so a rebinding
+// domain cannot reach the dashboard. Forwarded headers are ignored.
+func (s *Server) hostAllowed(r *http.Request) bool {
+	host := strings.ToLower(r.Host)
+	if host == "" || strings.ContainsAny(host, "/@ ") {
+		return false
+	}
+	name, port, err := net.SplitHostPort(host)
+	if err != nil {
+		// No port: the scheme's default, which a proxy terminating TLS may
+		// have changed, so either default port matches.
+		name, port = strings.Trim(host, "[]"), ""
+	}
+	for _, a := range s.allowedHosts() {
+		if a.name == name && (a.port == port || (port == "" && (a.port == "80" || a.port == "443"))) {
+			return true
+		}
+	}
+	return false
+}
+
+type hostPort struct{ name, port string }
+
+func (s *Server) allowedHosts() []hostPort {
+	var out []hostPort
+	if u, err := url.Parse(s.Cfg.PublicURL); err == nil && u.Hostname() != "" {
+		port := u.Port()
+		if port == "" {
+			port = "80"
+			if u.Scheme == "https" {
+				port = "443"
+			}
+		}
+		out = append(out, hostPort{strings.ToLower(u.Hostname()), port})
+	}
+	if h, p, err := net.SplitHostPort(s.Cfg.Listen); err == nil {
+		if ip := net.ParseIP(h); h != "" && (ip == nil || !ip.IsUnspecified()) {
+			out = append(out, hostPort{strings.ToLower(h), p})
+		}
+		for _, lb := range []string{"localhost", "127.0.0.1", "::1"} {
+			out = append(out, hostPort{lb, p})
+		}
+	}
+	return out
 }

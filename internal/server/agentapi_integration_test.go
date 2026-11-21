@@ -36,6 +36,7 @@ func TestIntegrationEnrollHeartbeatMachines(t *testing.T) {
 	}
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
+	srv.Cfg.Listen = ts.Listener.Addr().String()
 	jar, _ := cookiejar.New(nil)
 	e := &testEnv{t: t, srv: srv, st: st, ts: ts, client: &http.Client{Jar: jar}}
 	srv.Now = e.now

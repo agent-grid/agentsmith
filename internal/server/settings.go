@@ -100,6 +100,11 @@ func normalizeSettings(in api.Settings) (api.Settings, error) {
 func (s *Server) settings(ctx context.Context) (api.Settings, error) {
 	st, err := s.Store.Settings(ctx)
 	st.PublicURL = s.Cfg.PublicURL
+	if err != nil {
+		return st, err
+	}
+	conn, err := s.githubConnection(ctx)
+	st.GitHubApp = &conn
 	return st, err
 }
 
@@ -125,6 +130,15 @@ func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	cur, err := s.Store.Settings(ctx)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	if err := s.checkAppAdditions(ctx, cur.WatchedRepos, in.WatchedRepos); err != nil {
+		s.writeInputOrInternal(w, r, err)
+		return
+	}
 	if err := s.Store.ReplaceSettings(ctx, in); err != nil {
 		s.internalError(w, r, err)
 		return
@@ -173,6 +187,10 @@ func cleanGitHubToken(tok string) (string, error) {
 // handleGitHubTokenPut: PUT /api/ui/settings/github-token?kind=poll|provision.
 // The token is never echoed or logged.
 func (s *Server) handleGitHubTokenPut(w http.ResponseWriter, r *http.Request) {
+	if s.Cfg.Demo {
+		writeError(w, http.StatusForbidden, "forbidden", "GitHub tokens are disabled in demo mode")
+		return
+	}
 	var req api.SetTokenRequest
 	if !readObject(w, r, &req, maxJSONBody) {
 		return
@@ -198,6 +216,10 @@ func (s *Server) handleGitHubTokenPut(w http.ResponseWriter, r *http.Request) {
 
 // handleGitHubTokenDelete: DELETE /api/ui/settings/github-token?kind=poll|provision.
 func (s *Server) handleGitHubTokenDelete(w http.ResponseWriter, r *http.Request) {
+	if s.Cfg.Demo {
+		writeError(w, http.StatusForbidden, "forbidden", "GitHub tokens are disabled in demo mode")
+		return
+	}
 	key, err := tokenSecretKey(r.URL.Query().Get("kind"), "")
 	if err != nil {
 		s.writeInputOrInternal(w, r, err)

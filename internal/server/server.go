@@ -34,6 +34,10 @@ type Config struct {
 	TLSCert     string `json:"tls_cert,omitempty"`
 	TLSKey      string `json:"tls_key,omitempty"`
 	Demo        bool   `json:"-"` // in-memory database with seeded fake data, loopback only
+	// GitHubAppClientID and GitHubAppSlug override the built-in shared app
+	// (SPEC.md §4.1, "Bring your own app"). Set together or not at all.
+	GitHubAppClientID string `json:"github_app_client_id,omitempty"`
+	GitHubAppSlug     string `json:"github_app_slug,omitempty"`
 }
 
 // Server holds everything a request handler needs.
@@ -47,6 +51,7 @@ type Server struct {
 
 	fleet *fleetState // owned by the fleet half (fleet.go)
 	jobs  *jobsState  // owned by the jobs half (jobs.go)
+	gh    *ghState    // Connect GitHub (github_*.go)
 }
 
 // New wires routes. It starts nothing; call Start for background work.
@@ -61,6 +66,7 @@ func New(cfg Config, st *store.Store, log *slog.Logger) (*Server, error) {
 	if err := s.initJobs(); err != nil {
 		return nil, err
 	}
+	s.initGitHubApp()
 	return s, nil
 }
 
@@ -72,6 +78,7 @@ func (s *Server) Handler() http.Handler {
 // Start launches background loops (janitor, GitHub poller). They stop when
 // ctx is cancelled.
 func (s *Server) Start(ctx context.Context) {
+	s.gh.setBase(ctx)
 	s.startFleet(ctx)
 	s.startJobs(ctx)
 }

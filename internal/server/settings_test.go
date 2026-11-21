@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -243,7 +244,8 @@ func TestJoinTokensRefusedOverUnapprovedPlainHTTP(t *testing.T) {
 
 	// The policy follows the actual listener too: an https URL in front of a
 	// plain-HTTP non-loopback listener is still plain HTTP on the network.
-	e.srv.Cfg.Listen = "192.0.2.10:7878"
+	_, port, _ := net.SplitHostPort(e.ts.Listener.Addr().String())
+	e.srv.Cfg.Listen = "192.0.2.10:" + port
 	e.mustStatus(http.StatusForbidden, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{})
 	e.srv.Cfg.TLSCert, e.srv.Cfg.TLSKey = "/srv/tls/cert.pem", "/srv/tls/key.pem"
 	e.mustStatus(http.StatusOK, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{})

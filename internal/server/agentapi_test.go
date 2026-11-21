@@ -282,6 +282,7 @@ func TestRunnerJoinPolicyUpgrade(t *testing.T) {
 	srv.Now = e.now
 	e.ts = httptest.NewServer(srv.Handler())
 	defer e.ts.Close()
+	srv.Cfg.Listen = e.ts.Listener.Addr().String()
 	e.client = &http.Client{}
 	if err := st.PutSetting(ctx, store.SettingWatchedRepos, []string{"acme/web"}); err != nil {
 		t.Fatal(err)

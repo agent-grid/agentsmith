@@ -39,12 +39,23 @@ func (s *Server) startJobs(ctx context.Context) {
 	go s.pollLoop(ctx)
 }
 
+// mintRegistrationToken mints with the provision PAT. Without an app
+// connection it falls back to the poll PAT (the PAT-only setup); once an app
+// connection exists, only the provision PAT may mint. The app token is never
+// used, and a denial is never retried with another credential.
 func (s *Server) mintRegistrationToken(ctx context.Context, repo string) (string, time.Time, error) {
 	token, found, err := s.Store.GetSecret(ctx, store.SecretGitHubProvisionToken)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	if !found || token == "" {
+		_, appFound, err := s.loadAppCredential(ctx)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if appFound {
+			return "", time.Time{}, errors.New("runner registration needs the provision token when GitHub is connected as an app")
+		}
 		token, _, err = s.Store.GetSecret(ctx, store.SecretGitHubToken)
 		if err != nil {
 			return "", time.Time{}, err

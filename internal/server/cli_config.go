@@ -173,6 +173,9 @@ func loadConfig(dataDir string) (Config, error) {
 	if cfg.PublicURL, err = normalizePublicURL(cfg.PublicURL); err != nil {
 		return cfg, fmt.Errorf("%s: %w", configPath(dataDir), err)
 	}
+	if err := validateGitHubApp(cfg.GitHubAppClientID, cfg.GitHubAppSlug); err != nil {
+		return cfg, fmt.Errorf("%s: %w", configPath(dataDir), err)
+	}
 	return cfg, nil
 }
 

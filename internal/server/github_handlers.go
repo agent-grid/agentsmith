@@ -1,0 +1,212 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/github"
+)
+
+// Discovery caps: total GitHub requests per listing and repos returned.
+const (
+	maxInstallationPages = 5
+	maxRepoPagesPerInst  = 10
+	maxDiscoveryRequests = 40
+	maxDiscoveredRepos   = 1000
+)
+
+// requireGitHub is requireSession plus the demo rule: with the public demo
+// password, no GitHub endpoint may act (403).
+func (s *Server) requireGitHub(next http.HandlerFunc) http.HandlerFunc {
+	return s.requireSession(func(w http.ResponseWriter, r *http.Request) {
+		if s.Cfg.Demo {
+			writeError(w, http.StatusForbidden, "forbidden", "GitHub is disabled in demo mode")
+			return
+		}
+		next(w, r)
+	})
+}
+
+// handleConnectionGet: GET /api/ui/github/connection.
+func (s *Server) handleConnectionGet(w http.ResponseWriter, r *http.Request) {
+	conn, err := s.githubConnection(r.Context())
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, conn)
+}
+
+// handleConnectionDelete: DELETE /api/ui/github/connection. Deletes this
+// dashboard's app credentials and identity and fences pending work: any flow
+// ends, and a refresh in flight finds the record gone and is dropped. It does
+// not revoke the grant on GitHub.
+func (s *Server) handleConnectionDelete(w http.ResponseWriter, r *http.Request) {
+	g := s.gh
+	g.mu.Lock()
+	if f := g.device.flow; f.active() {
+		f.end(api.DeviceCancelled, "")
+	}
+	err := s.deleteApp(context.WithoutCancel(r.Context()))
+	g.discovered = map[string]map[string]bool{}
+	g.mu.Unlock()
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	s.Log.Info("GitHub App disconnected locally")
+	s.onSettingsChanged(r.Context())
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleGitHubRepos: GET /api/ui/github/repos. Lists the repos the app
+// connection can see, with allow-listed fields only.
+func (s *Server) handleGitHubRepos(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	out := s.discoverRepos(r.Context())
+	if out.Items == nil {
+		out.Items = []api.GitHubRepo{}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) discoverRepos(ctx context.Context) api.GitHubRepoList {
+	app := s.Cfg.githubApp()
+	out := api.GitHubRepoList{InstallURL: app.installURL()}
+	c, found, err := s.loadAppCredential(ctx)
+	switch {
+	case err != nil:
+		out.Error = "unavailable"
+		return out
+	case !found:
+		out.Error = "not_connected"
+		return out
+	case s.appReason(c) != "":
+		out.Error = "reconnect_needed"
+		return out
+	}
+	cred := pollCredential{Source: api.SourceApp, BudgetKey: appBudgetKey(c.UserID)}
+	requests := 0
+	client, err := s.newGitHubClient(cred, func() { requests++ })
+	if err != nil {
+		out.Error = "unavailable"
+		return out
+	}
+	budget := client.BeforeRequest
+	client.BeforeRequest = func(ctx context.Context) error {
+		if requests >= maxDiscoveryRequests {
+			return github.ErrPagination
+		}
+		return budget(ctx)
+	}
+	insts, err := client.Installations(ctx, maxInstallationPages)
+	if err != nil {
+		out.Error = discoveryError(err, s.Now())
+		out.Incomplete = out.Error == "incomplete"
+		return out
+	}
+	seen := map[int64]bool{}
+	suspended := 0
+	for _, inst := range insts {
+		if inst.SuspendedAt != nil {
+			suspended++
+			continue
+		}
+		repos, err := client.InstallationRepos(ctx, inst.ID, maxRepoPagesPerInst)
+		if err != nil {
+			out.Incomplete = true
+			if code := discoveryError(err, s.Now()); out.Error == "" || code != "incomplete" {
+				out.Error = code
+			}
+			if isAppCredentialErr(err) || out.Error == "rate_limited" {
+				break
+			}
+			continue
+		}
+		for _, repo := range repos {
+			if seen[repo.ID] || !validRepo(repo.FullName) {
+				continue
+			}
+			if len(out.Items) >= maxDiscoveredRepos {
+				out.Incomplete, out.Error = true, "incomplete"
+				break
+			}
+			seen[repo.ID] = true
+			out.Items = append(out.Items, api.GitHubRepo{ID: repo.ID, FullName: strings.ToLower(repo.FullName), Private: repo.Private, InstallationID: inst.ID})
+		}
+	}
+	if out.Error == "" && len(out.Items) == 0 {
+		switch {
+		case len(insts) == 0:
+			out.Error = "no_installations"
+		case suspended == len(insts):
+			out.Error = "suspended"
+		}
+	}
+	// Remember what this connection may add to the watch list (merged with
+	// earlier listings, so an incomplete page does not drop known repos).
+	s.gh.mu.Lock()
+	set := s.gh.discovered[c.ConnectionID]
+	if set == nil {
+		set = map[string]bool{}
+		s.gh.discovered = map[string]map[string]bool{c.ConnectionID: set}
+	}
+	for _, repo := range out.Items {
+		set[repo.FullName] = true
+	}
+	s.gh.mu.Unlock()
+	return out
+}
+
+// discoveryError maps a failure to a fixed code; no upstream text.
+func discoveryError(err error, now time.Time) string {
+	var he *github.HTTPError
+	var pause *githubPause
+	switch {
+	case errors.As(err, &pause):
+		return "rate_limited"
+	case errors.Is(err, errAppReconnect), errors.Is(err, errAppClientIDChanged), errors.Is(err, errAppConnChanged):
+		return "reconnect_needed"
+	case errors.As(err, &he):
+		if _, throttled := he.RetryAt(now); throttled {
+			return "rate_limited"
+		}
+		if he.SSO {
+			return "sso_required"
+		}
+		if he.Status == http.StatusForbidden || he.Status == http.StatusNotFound {
+			return "forbidden"
+		}
+		if he.Status == http.StatusUnauthorized {
+			return "reconnect_needed"
+		}
+	}
+	return "incomplete"
+}
+
+// checkAppAdditions enforces, in app mode, that repos added to the watch
+// list come from this connection's discovery. GitHub stays authoritative at
+// use time; this only stops typos and repos the app cannot see.
+func (s *Server) checkAppAdditions(ctx context.Context, current, next []string) error {
+	c, found, err := s.loadAppCredential(ctx)
+	if err != nil || !found {
+		return err
+	}
+	s.gh.mu.Lock()
+	set := s.gh.discovered[c.ConnectionID]
+	s.gh.mu.Unlock()
+	have := map[string]bool{}
+	for _, r := range current {
+		have[strings.ToLower(r)] = true
+	}
+	for _, r := range next {
+		if !have[r] && !set[r] {
+			return inputErrorf("%s is not among the repos the GitHub App can see; refresh the list", r)
+		}
+	}
+	return nil
+}
