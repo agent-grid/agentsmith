@@ -27,7 +27,7 @@ func jobTestServer(t *testing.T, demo bool) *Server {
 			t.Error(err)
 		}
 	})
-	s, err := New(Config{Demo: demo}, st, nil)
+	s, err := New(Config{Demo: demo, Listen: "127.0.0.1:7878"}, st, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

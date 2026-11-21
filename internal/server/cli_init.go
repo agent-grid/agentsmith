@@ -67,6 +67,8 @@ type initOptions struct {
 	TLSKey       string
 	DataDir      string
 	Force        bool
+	AppClientID  string
+	AppSlug      string
 	// Password is the admin password to set; empty means generate one.
 	Password string
 	// PasswordFile, when set, receives the password in a new 0600 file
@@ -134,6 +136,11 @@ func (c *cli) initServer(o initOptions) (Config, string, error) {
 	if o.InsecureHTTP {
 		cfg.PlainHTTPOK = true
 	}
+	if err := validateGitHubApp(o.AppClientID, o.AppSlug); err != nil {
+		// Named by option, never by value (SPEC §8: errors repeat no flag values).
+		return cfg, "", cliutil.Usagef("--github-app-client-id and --github-app-slug go together; the client ID is letters, digits, '.', '_' or '-', the slug lower-case letters, digits and '-'")
+	}
+	cfg.GitHubAppClientID, cfg.GitHubAppSlug = o.AppClientID, o.AppSlug
 	if cfg.transportRefused() {
 		return cfg, "", fmt.Errorf("refusing: %s. "+
 			"Plain HTTP is only safe over an encrypted overlay (Tailscale, WireGuard); if that is the case, say so with --insecure-http. "+
@@ -315,6 +322,8 @@ func (c *cli) init(args []string) error {
 	fs.StringVar(&o.TLSCert, "tls-cert", "", "TLS certificate file (PEM), stored in server.json")
 	fs.StringVar(&o.TLSKey, "tls-key", "", "TLS key file (PEM), stored in server.json")
 	fs.StringVar(&o.DataDir, "data-dir", "", "data directory (default ~/.agentsmith/server, /var/lib/agentsmith as root)")
+	fs.StringVar(&o.AppClientID, "github-app-client-id", "", "your own GitHub App's client ID (with --github-app-slug; default: the built-in app)")
+	fs.StringVar(&o.AppSlug, "github-app-slug", "", "your own GitHub App's slug, as in github.com/apps/<slug>")
 	fs.BoolVar(&o.Force, "force", false, "overwrite an existing server.json and reset the admin password")
 	pwStdin := fs.Bool("password-stdin", false, "read the admin password (8-72 bytes) from stdin instead of generating one")
 	pwFile := fs.String("password-file", "", "write the generated admin password to this file (mode 0600) instead of printing it")

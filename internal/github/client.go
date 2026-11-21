@@ -21,7 +21,24 @@ type Client struct {
 	Remaining     *int
 	BeforeRequest func(context.Context) error
 	AfterResponse func(context.Context, Rate, *HTTPError) error
+	// Auth, when set, supplies the bearer token per request instead of the
+	// fixed token, and gets one chance to refresh it after a 401 (the request
+	// is then retried exactly once).
+	Auth Auth
 }
+
+// Auth is a versioned credential source (SPEC.md §4.1 step 6).
+type Auth interface {
+	// Token returns the token to send and an opaque reference to the
+	// credential version it came from.
+	Token(ctx context.Context) (token string, version any, err error)
+	// Unauthorized is called once after a 401 for a request sent with
+	// version. It returns nil when a retry may proceed with a newer token.
+	Unauthorized(ctx context.Context, version any) error
+}
+
+// maxResponseBody bounds every decoded GitHub response.
+const maxResponseBody = 8 << 20
 
 type Rate struct {
 	Remaining *int
@@ -40,6 +57,8 @@ type HTTPError struct {
 	RetryAfter      string
 	Reset           time.Time
 	Remaining       *int
+	version         any  // the credential version the request used (Auth)
+	SSO             bool // 403 carrying X-GitHub-SSO: the org requires SAML SSO authorization
 }
 
 func (e *HTTPError) Error() string { return fmt.Sprintf("GitHub returned HTTP %d", e.Status) }
@@ -65,6 +84,17 @@ func (e *HTTPError) RetryAt(now time.Time) (time.Time, bool) {
 		retry = now.Add(time.Minute)
 	}
 	return retry, true
+}
+
+// NewWithAuth is New with a versioned credential source instead of a fixed
+// token.
+func NewWithAuth(base string, auth Auth, version string) (*Client, error) {
+	c, err := New(base, "", version)
+	if err != nil {
+		return nil, err
+	}
+	c.Auth = auth
+	return c, nil
 }
 
 func New(base, token, version string) (*Client, error) {
@@ -238,11 +268,30 @@ func (c *Client) request(ctx context.Context, method string, u *url.URL, dst any
 	if u == nil || u.User != nil || u.Scheme != c.base.Scheme || u.Host != c.base.Host {
 		return nil, ErrPagination
 	}
+	next, err := c.attempt(ctx, method, u, dst)
+	var failure *HTTPError
+	if c.Auth != nil && errors.As(err, &failure) && failure.Status == http.StatusUnauthorized {
+		if rerr := c.Auth.Unauthorized(ctx, failure.version); rerr != nil {
+			return nil, rerr
+		}
+		next, err = c.attempt(ctx, method, u, dst)
+	}
+	return next, err
+}
+
+func (c *Client) attempt(ctx context.Context, method string, u *url.URL, dst any) (*url.URL, error) {
+	token, version := c.token, any(nil)
+	if c.Auth != nil {
+		var err error
+		if token, version, err = c.Auth.Token(ctx); err != nil {
+			return nil, err
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
 	if err != nil {
 		return nil, errors.New("could not create GitHub request")
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	req.Header.Set("User-Agent", "agentsmith/"+c.version)
@@ -266,7 +315,8 @@ func (c *Client) request(ctx context.Context, method string, u *url.URL, dst any
 	c.Remaining = rate.Remaining
 	var failure *HTTPError
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		failure = &HTTPError{Status: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After"), Remaining: rate.Remaining, Reset: rate.Reset}
+		failure = &HTTPError{Status: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After"), Remaining: rate.Remaining, Reset: rate.Reset,
+			SSO: resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-GitHub-SSO") != "", version: version}
 		if failure.Status == 403 && failure.RetryAfter == "" && (rate.Remaining == nil || *rate.Remaining != 0) {
 			prefix, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			failure.RateLimitedBody = strings.Contains(strings.ToLower(string(prefix)), "rate limit")
@@ -280,7 +330,7 @@ func (c *Client) request(ctx context.Context, method string, u *url.URL, dst any
 	if failure != nil {
 		return nil, failure
 	}
-	if err := json.NewDecoder(resp.Body).Decode(dst); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBody)).Decode(dst); err != nil {
 		return nil, ErrDecode
 	}
 	for _, header := range resp.Header.Values("Link") {
