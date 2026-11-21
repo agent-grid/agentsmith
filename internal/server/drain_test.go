@@ -891,12 +891,14 @@ func TestDrainUndrainRacingAStopKeepsTheStop(t *testing.T) {
 	if len(stops) != 1 || !stops[0].SignalledAt.Equal(sig) || !stops[0].Interrupted {
 		t.Fatalf("the stop was lost: %+v", stops)
 	}
-	// A stop dated before the drain's request is not this drain's.
+	// A stop dated before the drain's request is kept, its time marked
+	// uncertain (round 3: a clock correction never discards a stop).
 	early := d.now().Add(-time.Hour)
 	stop.RootHash, stop.SignalledAt = "cccccccccccc", &early
 	d.beat(report(rev, api.ReportDraining, bootA), []api.RunnerState{stop}, true)
-	if stops, _ := d.st.DrainStops(context.Background(), d.id, rev); len(stops) != 1 {
-		t.Fatalf("a stop from before the request was kept: %+v", stops)
+	stops, _ = d.st.DrainStops(context.Background(), d.id, rev)
+	if len(stops) != 2 || !stops[1].TimeUncertain || !stops[1].Interrupted || stops[0].TimeUncertain {
+		t.Fatalf("an early-dated stop: %+v", stops)
 	}
 }
 
@@ -1066,5 +1068,79 @@ func TestDrainOrphanLauncherHasItsOwnReason(t *testing.T) {
 	}
 	if line := drainLine(d.machine().Drain, false); !strings.Contains(line, "stop this launcher") {
 		t.Fatalf("CLI line %q", line)
+	}
+}
+
+// Round 3: a wall-clock correction never discards a genuine stop. Both of
+// the reviewer's fixtures, through the runner snapshot and through the
+// report's own stop list.
+func TestDrainClockCorrectionNeverDiscardsAStop(t *testing.T) {
+	type via func(d *drainEnv, rev int64, sent time.Time, sig time.Time, state string) api.DrainOrder
+	viaRunners := func(d *drainEnv, rev int64, sent, sig time.Time, state string) api.DrainOrder {
+		stop := api.RunnerState{RootHash: "aaaaaaaaaaaa", Name: "build-1-abcd", Managed: true, Drain: api.RunnerStopped, SignalledAt: &sig, Interrupted: true}
+		return d.beatAt(sent, report(rev, state, bootB), []api.RunnerState{stop}, true)
+	}
+	viaReport := func(d *drainEnv, rev int64, sent, sig time.Time, state string) api.DrainOrder {
+		r := report(rev, state, bootB)
+		r.Stops = []api.StopReport{{Rev: rev, RootHash: "aaaaaaaaaaaa", Name: "build-1-abcd", SignalledAt: sig, Interrupted: true}}
+		return d.beatAt(sent, r, nil, true)
+	}
+	for name, send := range map[string]via{"runner snapshot": viaRunners, "report stops": viaReport} {
+		t.Run(name+": clock corrected between the stop and the report", func(t *testing.T) {
+			d := newDrainEnv(t)
+			rev := d.drain(api.UntilReboot)
+			requested := d.now()
+			d.beat(report(rev, api.ReportDraining, bootA), nil, true)
+			// The stop: 20 s into the drain, on a clock 45 s slow.
+			sig := requested.Add(20*time.Second - 45*time.Second).UTC().Truncate(time.Second)
+			d.advance(60 * time.Second) // no connectivity, then a reboot; the clock is right again
+			if order := send(d, rev, d.now(), sig, api.ReportDrained); order.Desired != api.DesiredServe {
+				t.Fatal("setup: the report should return the machine")
+			}
+			stops, _ := d.st.DrainStops(context.Background(), d.id, rev)
+			if len(stops) != 1 || !stops[0].TimeUncertain || !stops[0].Interrupted {
+				t.Fatalf("the stop was discarded or lost its flags: %+v", stops)
+			}
+		})
+		t.Run(name+": an older snapshot stamped by a fast clock", func(t *testing.T) {
+			d := newDrainEnv(t)
+			rev := d.drain(api.UntilUndrain)
+			d.advance(10 * time.Second)
+			d.beatAt(d.now().Add(60*time.Second), report(rev, api.ReportDraining, bootA), nil, true) // clock 60 s fast
+			d.advance(10 * time.Second)
+			sig := d.now().UTC().Truncate(time.Second) // the clock is corrected; the stop happens now
+			d.mustStatus(http.StatusOK, "DELETE", "/api/ui/machines/"+d.id+"/drain", nil)
+			d.advance(5 * time.Second)
+			send(d, rev, d.now(), sig, api.ReportDraining) // older than the stored snapshot
+			stops, _ := d.st.DrainStops(context.Background(), d.id, rev)
+			if len(stops) != 1 || stops[0].TimeUncertain || !stops[0].Interrupted {
+				t.Fatalf("the stop was suppressed by an older snapshot: %+v", stops)
+			}
+		})
+	}
+}
+
+// Round 3: the reply acknowledges reported stops only once they are stored
+// with their drain, and only for a drain of this machine.
+func TestDrainReplyAcknowledgesRecordedStops(t *testing.T) {
+	d := newDrainEnv(t)
+	rev := d.drain(api.UntilUndrain)
+	r := report(rev, api.ReportDraining, bootA)
+	r.Stops = []api.StopReport{
+		{Rev: rev, RootHash: "aaaaaaaaaaaa", SignalledAt: d.now()},
+		{Rev: rev + 999, RootHash: "bbbbbbbbbbbb", SignalledAt: d.now()}, // no such drain
+	}
+	d.advance(10 * time.Second)
+	code, body := d.heartbeat(d.tok, api.Heartbeat{SentAt: d.now(), Host: testHost("b"), RunnersOK: true, Runners: []api.RunnerState{}, Drain: r})
+	var resp api.HeartbeatResponse
+	if code != http.StatusOK || json.Unmarshal(body, &resp) != nil {
+		t.Fatalf("%d %s", code, body)
+	}
+	if len(resp.StopsRecorded) != 1 || resp.StopsRecorded[0] != (api.StopAck{Rev: rev, RootHash: "aaaaaaaaaaaa"}) {
+		t.Fatalf("acks %+v", resp.StopsRecorded)
+	}
+	r.Stops = []api.StopReport{{Rev: rev, RootHash: "\x1b[0m", SignalledAt: d.now()}}
+	if code, _ := d.heartbeat(d.tok, api.Heartbeat{SentAt: d.now(), Host: testHost("b"), Drain: r}); code != http.StatusBadRequest {
+		t.Fatalf("a bad stop root_hash: %d", code)
 	}
 }

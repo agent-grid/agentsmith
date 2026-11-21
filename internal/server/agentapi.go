@@ -260,6 +260,17 @@ func validateHeartbeat(hb *api.Heartbeat) error {
 				return err
 			}
 		}
+		if len(d.Stops) > maxRunners {
+			return fmt.Errorf("at most %d stops per heartbeat", maxRunners)
+		}
+		for _, st := range d.Stops {
+			if !rootHash.MatchString(st.RootHash) {
+				return errors.New("stop root_hash must be 12 lowercase hex digits")
+			}
+			if err := checkString("stop name", st.Name); err != nil {
+				return err
+			}
+		}
 	}
 	if !hb.RunnersOK {
 		hb.Runners = nil
@@ -377,5 +388,5 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	info := s.serverInfo()
 	order := res.Drain
-	writeJSON(w, http.StatusOK, api.HeartbeatResponse{ServerTime: now.UTC(), Server: &info, Drain: &order})
+	writeJSON(w, http.StatusOK, api.HeartbeatResponse{ServerTime: now.UTC(), Server: &info, Drain: &order, StopsRecorded: res.StopsRecorded})
 }

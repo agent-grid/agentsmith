@@ -236,6 +236,7 @@ CREATE TABLE drain_stops (
   signalled_at     INTEGER NOT NULL,
   uncertain        INTEGER NOT NULL DEFAULT 0,
   interrupted      INTEGER NOT NULL DEFAULT 0,
+  time_uncertain   INTEGER NOT NULL DEFAULT 0,  -- the agent's clock was corrected around the stop
   PRIMARY KEY (drain_id, root_hash)
 );
 

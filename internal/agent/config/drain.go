@@ -36,6 +36,11 @@ type StopReservation struct {
 	LogSize     int64     `json:"log_size"` // agentsmith-run.log size at the reservation
 	Sent        bool      `json:"sent,omitempty"`
 	Interrupted bool      `json:"interrupted,omitempty"`
+	// RootHash names the runner to the server; Recorded is set once the
+	// server acknowledged storing the stop. A stop of an earlier rev is kept
+	// until then.
+	RootHash string `json:"root_hash,omitempty"`
+	Recorded bool   `json:"recorded,omitempty"`
 }
 
 // Holds reports whether the machine is held out of service: desired drain

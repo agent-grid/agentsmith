@@ -26,6 +26,7 @@ type drainServer struct {
 	mu     sync.Mutex
 	order  *api.DrainOrder
 	raw    string // a raw reply body instead of order, when set
+	acks   []api.StopAck
 	beats  []api.Heartbeat
 	events []string
 	srv    *httptest.Server
@@ -45,7 +46,7 @@ func newDrainServer(t *testing.T) *drainServer {
 			_, _ = w.Write([]byte(d.raw))
 			return
 		}
-		_ = json.NewEncoder(w).Encode(api.HeartbeatResponse{ServerTime: time.Now(), Drain: d.order})
+		_ = json.NewEncoder(w).Encode(api.HeartbeatResponse{ServerTime: time.Now(), Drain: d.order, StopsRecorded: d.acks})
 	}))
 	t.Cleanup(d.srv.Close)
 	return d
@@ -55,6 +56,12 @@ func (d *drainServer) set(desired string, rev int64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.order, d.raw = &api.DrainOrder{Desired: desired, Rev: rev}, ""
+}
+
+func (d *drainServer) ack(acks ...api.StopAck) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.acks = acks
 }
 
 func (d *drainServer) last() api.Heartbeat {
@@ -314,5 +321,58 @@ func TestAgentFailedScanRestartsTheQuietMinute(t *testing.T) {
 	}
 	if got := state(120); got != api.ReportDrained {
 		t.Fatalf("at 120 s: %s, want drained 60 s after the clean scans resumed", got)
+	}
+}
+
+// Round 3: a stop reservation is kept, and reported, until the server
+// acknowledges storing it: receiving serve is not enough. A stop of the rev
+// the agent still holds is never forgotten, whatever the reply says.
+func TestAgentKeepsAStopUntilTheServerAcknowledgesIt(t *testing.T) {
+	d := newDrainServer(t)
+	a := drainLoop(t, d)
+	at := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+	if err := config.Update(a.home, func(cfg *config.Config) error {
+		return cfg.SetDrainState(config.DrainState{Desired: config.DesiredDrain, Rev: 40, MachineID: "m_build1",
+			Stops: []config.StopReservation{{Rev: 40, Runner: "build-1-abcd", RootHash: "aaaaaaaaaaaa", PID: 99, Start: 1, At: at, Sent: true, Interrupted: true}}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a.reload()
+	stops := func() []config.StopReservation { h, _ := held(t, a.home); return h.Stops }
+
+	// An ack for the rev it still holds marks the stop, never drops it.
+	d.set(api.DesiredDrain, 40)
+	d.ack(api.StopAck{Rev: 40, RootHash: "aaaaaaaaaaaa"})
+	a.tick(t.Context(), time.Now())
+	if got := stops(); len(got) != 1 || !got[0].Recorded {
+		t.Fatalf("held-rev stop after an ack: %+v", got)
+	}
+	// Undo the mark: the server has not stored it after all.
+	if err := config.Update(a.home, func(cfg *config.Config) error {
+		h, _, _ := cfg.DrainState()
+		h.Stops[0].Recorded = false
+		return cfg.SetDrainState(h)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a.reload()
+
+	// serve without an ack: kept, and still reported.
+	d.ack()
+	d.set(api.DesiredServe, 41)
+	a.tick(t.Context(), time.Now())
+	if got := stops(); len(got) != 1 {
+		t.Fatalf("serve dropped an unacknowledged stop: %+v", got)
+	}
+	a.tick(t.Context(), time.Now())
+	rep := d.last().Drain
+	if len(rep.Stops) != 1 || rep.Stops[0].Rev != 40 || rep.Stops[0].RootHash != "aaaaaaaaaaaa" || !rep.Stops[0].Interrupted || !rep.Stops[0].SignalledAt.Equal(at) {
+		t.Fatalf("the stop is not reported: %+v", rep.Stops)
+	}
+	// The ack: now it goes.
+	d.ack(api.StopAck{Rev: 40, RootHash: "aaaaaaaaaaaa"})
+	a.tick(t.Context(), time.Now())
+	if got := stops(); len(got) != 0 {
+		t.Fatalf("an acknowledged stop of an old rev stayed: %+v", got)
 	}
 }

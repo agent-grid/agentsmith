@@ -164,6 +164,17 @@ type HeartbeatResponse struct {
 	ServerTime time.Time   `json:"server_time"`
 	Server     *ServerInfo `json:"server,omitempty"`
 	Drain      *DrainOrder `json:"drain,omitempty"`
+	// StopsRecorded acknowledges the stops of DrainReport.Stops the server
+	// stored with their drain. Information, not an instruction: the agent
+	// only stops reporting them, and forgets a stop only once its rev is no
+	// longer the one it holds.
+	StopsRecorded []StopAck `json:"stops_recorded,omitempty"`
+}
+
+// StopAck names one recorded stop.
+type StopAck struct {
+	Rev      int64  `json:"rev"`
+	RootHash string `json:"root_hash"`
 }
 
 // Drain instructions (DrainOrder.Desired).
@@ -200,6 +211,21 @@ type DrainReport struct {
 	// RunnerService.js, _update.sh) that belong to no runner the agent
 	// knows: they hold "safe to reboot" back with nothing to name.
 	Launchers int `json:"launchers,omitempty"`
+	// Stops are the agent's stop reservations the server has not
+	// acknowledged yet, of any rev, whatever the runner snapshot. At most
+	// 128.
+	Stops []StopReport `json:"stops,omitempty"`
+}
+
+// StopReport is one stop reservation as the agent holds it. SignalledAt is
+// on the agent's clock.
+type StopReport struct {
+	Rev         int64     `json:"rev"`
+	RootHash    string    `json:"root_hash"`
+	Name        string    `json:"name,omitempty"`
+	SignalledAt time.Time `json:"signalled_at"`
+	Interrupted bool      `json:"interrupted,omitempty"`
+	Unsent      bool      `json:"unsent,omitempty"` // reserved, signal not confirmed
 }
 
 // ServerInfo is the server's build version and protocol window: heartbeat and
@@ -493,7 +519,10 @@ type DrainRunner struct {
 	State       string     `json:"state"`                  // Runner* drain states
 	SignalledAt *time.Time `json:"signalled_at,omitempty"` // time of the stop reservation
 	Interrupted bool       `json:"interrupted,omitempty"`  // possible interruption: check Jobs
-	Jobs        []Job      `json:"jobs,omitempty"`         // in progress now, or within 30 s of SignalledAt
+	// TimeUncertain: the agent's clock was corrected around the stop, so
+	// SignalledAt is not reliable. The stop and Interrupted still are.
+	TimeUncertain bool  `json:"time_uncertain,omitempty"`
+	Jobs          []Job `json:"jobs,omitempty"` // in progress now, or within 30 s of SignalledAt
 }
 
 // DrainSummary is one entry of Overview.Draining.

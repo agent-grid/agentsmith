@@ -198,6 +198,14 @@ func (a *agentLoop) drainReport(res runner.DrainResult) *api.DrainReport {
 	}
 	rev := held.Rev
 	rep.Rev = &rev
+	// Every stop the server has not acknowledged, of any rev, so the
+	// evidence reaches its drain whatever the runner snapshot says.
+	for _, stop := range held.Stops {
+		if !stop.Recorded && stop.RootHash != "" && len(rep.Stops) < 128 {
+			rep.Stops = append(rep.Stops, api.StopReport{Rev: stop.Rev, RootHash: stop.RootHash, Name: wireString(stop.Runner),
+				SignalledAt: stop.At.UTC(), Interrupted: stop.Interrupted, Unsent: !stop.Sent})
+		}
+	}
 	if held.Desired == config.DesiredDrain {
 		if held.Override {
 			rep.Override = true
@@ -208,6 +216,56 @@ func (a *agentLoop) drainReport(res runner.DrainResult) *api.DrainReport {
 		}
 	}
 	return rep
+}
+
+// applyStopAcks marks the stops the server stored. Only a stop of a rev the
+// agent no longer holds is forgotten: one of the held rev stays, so it still
+// rules out a second signal whatever a reply says.
+func (a *agentLoop) applyStopAcks(acks []api.StopAck, machineID string) {
+	if len(acks) == 0 {
+		return
+	}
+	acked := map[api.StopAck]bool{}
+	for _, ack := range acks {
+		acked[ack] = true
+	}
+	changed := false
+	err := config.Locked(a.home, func(tx *config.Tx) error {
+		cfg, err := tx.Load()
+		if err != nil || cfg.MachineID != machineID {
+			return err
+		}
+		held, ok, err := cfg.DrainState()
+		if err != nil || !ok {
+			return err
+		}
+		kept := held.Stops[:0]
+		for _, stop := range held.Stops {
+			if acked[api.StopAck{Rev: stop.Rev, RootHash: stop.RootHash}] && !stop.Recorded {
+				stop.Recorded, changed = true, true
+			}
+			if stop.Recorded && stop.Rev != held.Rev {
+				changed = true
+				continue
+			}
+			kept = append(kept, stop)
+		}
+		if !changed {
+			return nil
+		}
+		held.Stops = kept
+		if err := cfg.SetDrainState(held); err != nil {
+			return err
+		}
+		return tx.Save(cfg)
+	})
+	if err != nil {
+		log.Print("could not record the server's stop acknowledgement")
+		return
+	}
+	if changed {
+		a.reload()
+	}
 }
 
 // applyDrain takes the reply's instruction when the pair (desired, rev)
@@ -242,8 +300,9 @@ func (a *agentLoop) applyDrain(order *api.DrainOrder, machineID string) {
 			return nil
 		}
 		next := config.DrainState{Desired: order.Desired, Rev: order.Rev, MachineID: machineID}
+		// A stop of another rev is kept until the server acknowledged it.
 		for _, stop := range held.Stops {
-			if stop.Rev == order.Rev {
+			if stop.Rev == order.Rev || !stop.Recorded {
 				next.Stops = append(next.Stops, stop)
 			}
 		}
@@ -321,6 +380,7 @@ func (a *agentLoop) send(ctx context.Context, beat api.Heartbeat) {
 	case err == nil:
 		a.queued = a.queued[:0]
 		a.applyDrain(result.Drain, sentFor)
+		a.applyStopAcks(result.StopsRecorded, sentFor)
 		if a.refused != nil {
 			log.Print("heartbeats accepted again")
 			a.refused, a.nextSend = nil, time.Time{}

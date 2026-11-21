@@ -503,7 +503,7 @@ func (d *Drainer) stop(ctx context.Context, now time.Time, home string, cfg conf
 			return nil
 		}
 		state.Stops = append(state.Stops, config.StopReservation{
-			Rev: held.Rev, Runner: name, PID: rec.PID, Start: rec.Start, At: now.UTC(), LogSize: logState.Size,
+			Rev: held.Rev, Runner: name, PID: rec.PID, Start: rec.Start, At: now.UTC(), LogSize: logState.Size, RootHash: r.RootHash,
 		})
 		if err := cur.SetDrainState(state); err != nil {
 			return err

@@ -139,14 +139,23 @@ func drainRunners(ctx context.Context, st *store.Store, id string, d store.Drain
 	}
 	out := []api.DrainRunner{}
 	seen := map[string]bool{}
+	uncertainTime := map[string]bool{}
+	for _, stop := range stops {
+		uncertainTime[stop.RootHash] = stop.TimeUncertain
+	}
 	add := func(r api.DrainRunner, gid int64) error {
-		jobs, err := st.RunnerJobsAround(ctx, id, gid, r.Name, r.SignalledAt)
+		r.TimeUncertain = r.SignalledAt != nil && uncertainTime[r.RootHash]
+		around := r.SignalledAt
+		if r.TimeUncertain {
+			around = nil // no 30 s window around a time that is not reliable
+		}
+		jobs, err := st.RunnerJobsAround(ctx, id, gid, r.Name, around)
 		if err != nil {
 			return err
 		}
 		for _, j := range jobs {
 			r.Jobs = append(r.Jobs, j.Job)
-			if r.SignalledAt != nil && j.StartedAt != nil && within30(*j.StartedAt, j.CompletedAt, *r.SignalledAt) {
+			if around != nil && j.StartedAt != nil && within30(*j.StartedAt, j.CompletedAt, *around) {
 				r.Interrupted = true
 			}
 		}

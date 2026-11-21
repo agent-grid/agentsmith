@@ -326,7 +326,7 @@ func applyDrainHeartbeat(ctx context.Context, tx *sql.Tx, id string, now time.Ti
 
 	// Stops first, so no transition below can lose them. They are kept with
 	// the drain that issued them, even when an undrain closed its interval.
-	if rep.Rev != nil && snapshotApplied && (rep.State == api.ReportDraining || rep.State == api.ReportIdle || rep.State == api.ReportDrained) {
+	if rep.Rev != nil && hb.RunnersOK && (rep.State == api.ReportDraining || rep.State == api.ReportIdle || rep.State == api.ReportDrained) {
 		if err := recordStops(ctx, tx, id, *rep.Rev, now, hb.Runners); err != nil {
 			return api.DrainOrder{}, err
 		}
@@ -456,37 +456,83 @@ func applyDrainHeartbeat(ctx context.Context, tx *sql.Tx, id string, now time.Ti
 const resetStreak = `drain_ready_rev = NULL, drain_ready_scans = 0, drain_ready_at = NULL`
 
 // recordStops keeps every stop of the drain that issued rev with its history
-// row, open or closed, so it outlives the runner and a racing undrain. uncertain and interrupted only ever turn on.
+// row, open or closed, so it outlives the runner and a racing undrain. It
+// runs for every heartbeat that carries runners, whatever its snapshot's
+// freshness. Signal times arrive corrected for the agent's clock skew.
 func recordStops(ctx context.Context, tx *sql.Tx, id string, rev int64, now time.Time, runners []api.RunnerState) error {
-	// Signal times arrive already corrected for the agent's clock skew
-	// (correctSkew), so they compare with server times.
-	var drainID, requested int64
-	err := tx.QueryRowContext(ctx, `SELECT id, requested_at FROM drains WHERE machine_id = ? AND rev = ?`, id, rev).Scan(&drainID, &requested)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
 	for _, r := range runners {
-		// Only a stop of this drain: signalled after its request, and not
-		// in the future.
-		if r.SignalledAt == nil || r.SignalledAt.Before(Time(requested).Add(-StopSkew)) || r.SignalledAt.After(now.Add(StopSkew)) {
+		if r.SignalledAt == nil {
 			continue
 		}
-		var gid any
-		if r.GitHubRunnerID != 0 {
-			gid = r.GitHubRunnerID
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO drain_stops (drain_id, root_hash, name, github_runner_id, signalled_at, uncertain, interrupted)
-			VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(drain_id, root_hash) DO UPDATE SET name = excluded.name,
-			github_runner_id = COALESCE(excluded.github_runner_id, github_runner_id),
-			uncertain = MAX(uncertain, excluded.uncertain), interrupted = MAX(interrupted, excluded.interrupted)`,
-			drainID, r.RootHash, r.Name, gid, Unix(*r.SignalledAt), r.Drain == api.RunnerUncertain, r.Interrupted); err != nil {
+		if _, err := recordStop(ctx, tx, id, now, stopEvidence{Rev: rev, RootHash: r.RootHash, Name: r.Name, GitHubRunnerID: r.GitHubRunnerID,
+			SignalledAt: *r.SignalledAt, Uncertain: r.Drain == api.RunnerUncertain, Interrupted: r.Interrupted}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+type stopEvidence struct {
+	Rev            int64
+	RootHash, Name string
+	GitHubRunnerID int64
+	SignalledAt    time.Time // on the server's clock, as far as known
+	Uncertain      bool      // the signal was not confirmed
+	Interrupted    bool
+}
+
+// recordStop stores one stop with the drain of its rev on this machine, if
+// that drain exists. A stop is never discarded for its time: one that falls
+// outside the drain (the agent's clock was corrected between the stop and
+// the report) is kept with time_uncertain, its interruption flag intact. A
+// later report with a time inside the window replaces an uncertain one.
+func recordStop(ctx context.Context, tx *sql.Tx, id string, now time.Time, st stopEvidence) (bool, error) {
+	var drainID, requested int64
+	err := tx.QueryRowContext(ctx, `SELECT id, requested_at FROM drains WHERE machine_id = ? AND rev = ?`, id, st.Rev).Scan(&drainID, &requested)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	timeUncertain := st.SignalledAt.Before(Time(requested).Add(-StopSkew)) || st.SignalledAt.After(now.Add(StopSkew))
+	var gid any
+	if st.GitHubRunnerID != 0 {
+		gid = st.GitHubRunnerID
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO drain_stops (drain_id, root_hash, name, github_runner_id, signalled_at, uncertain, interrupted, time_uncertain)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(drain_id, root_hash) DO UPDATE SET
+		name = CASE WHEN excluded.name <> '' THEN excluded.name ELSE drain_stops.name END,
+		github_runner_id = COALESCE(excluded.github_runner_id, drain_stops.github_runner_id),
+		signalled_at = CASE WHEN drain_stops.time_uncertain = 1 AND excluded.time_uncertain = 0 THEN excluded.signalled_at ELSE drain_stops.signalled_at END,
+		time_uncertain = MIN(drain_stops.time_uncertain, excluded.time_uncertain),
+		uncertain = MAX(drain_stops.uncertain, excluded.uncertain), interrupted = MAX(drain_stops.interrupted, excluded.interrupted)`,
+		drainID, st.RootHash, st.Name, gid, Unix(st.SignalledAt), st.Uncertain, st.Interrupted, timeUncertain)
+	return err == nil, err
+}
+
+// recordReportedStops stores the stop reservations the agent reports in its
+// drain report, of any rev, and returns the ones stored for the reply.
+func recordReportedStops(ctx context.Context, tx *sql.Tx, id string, now time.Time, hc HeartbeatContext, rep *api.DrainReport) ([]api.StopAck, error) {
+	if rep == nil {
+		return nil, nil
+	}
+	var skew time.Duration
+	if !hc.AgentSentAt.IsZero() {
+		skew = now.Sub(hc.AgentSentAt)
+	}
+	var acks []api.StopAck
+	for _, st := range rep.Stops {
+		ok, err := recordStop(ctx, tx, id, now, stopEvidence{Rev: st.Rev, RootHash: st.RootHash, Name: st.Name,
+			SignalledAt: st.SignalledAt.Add(skew).UTC().Truncate(time.Second), Uncertain: st.Unsent, Interrupted: st.Interrupted})
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			acks = append(acks, api.StopAck{Rev: st.Rev, RootHash: st.RootHash})
+		}
+	}
+	return acks, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -732,11 +778,12 @@ type DrainStop struct {
 	SignalledAt    time.Time
 	Uncertain      bool
 	Interrupted    bool
+	TimeUncertain  bool
 }
 
 // DrainStops returns the stops of the machine's drain for rev.
 func (s *Store) DrainStops(ctx context.Context, id string, rev int64) ([]DrainStop, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT st.root_hash, st.name, st.github_runner_id, st.signalled_at, st.uncertain, st.interrupted
+	rows, err := s.DB.QueryContext(ctx, `SELECT st.root_hash, st.name, st.github_runner_id, st.signalled_at, st.uncertain, st.interrupted, st.time_uncertain
 		FROM drain_stops st JOIN drains d ON d.id = st.drain_id WHERE d.machine_id = ? AND d.rev = ? ORDER BY st.name, st.root_hash`, id, rev)
 	if err != nil {
 		return nil, err
@@ -747,7 +794,7 @@ func (s *Store) DrainStops(ctx context.Context, id string, rev int64) ([]DrainSt
 		var st DrainStop
 		var gid sql.NullInt64
 		var at int64
-		if err := rows.Scan(&st.RootHash, &st.Name, &gid, &at, &st.Uncertain, &st.Interrupted); err != nil {
+		if err := rows.Scan(&st.RootHash, &st.Name, &gid, &at, &st.Uncertain, &st.Interrupted, &st.TimeUncertain); err != nil {
 			return nil, err
 		}
 		st.GitHubRunnerID, st.SignalledAt = gid.Int64, Time(at)

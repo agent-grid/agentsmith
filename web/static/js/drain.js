@@ -121,7 +121,10 @@ export function runnerWords(r, fallback = 'not reported yet') {
     case 'stopping': return 'stopping';
     case 'stuck': return 'did not stop: stop it yourself';
     case 'uncertain': return 'stop not confirmed: stop it yourself';
-    case 'stopped': return r.signalled_at ? `stopped ${clock(r.signalled_at)}` : 'stopped';
+    case 'stopped':
+      // A stop whose time the agent's clock correction made unreliable.
+      if (r.time_uncertain) return 'stopped · time uncertain';
+      return r.signalled_at ? `stopped ${clock(r.signalled_at)}` : 'stopped';
     case 'listening': return 'still listening';
     case 'wrapper': return 'wrapper still running';
     default: return r.state || fallback;
@@ -146,7 +149,7 @@ export function runnerLine(r, { fallback } = {}) {
     r.state === 'job' && jobs.length ? jobLinks(jobs) : null);
   let interrupt = null;
   if (r.interrupted) {
-    const at = clock(r.signalled_at);
+    const at = r.time_uncertain ? '· time uncertain' : clock(r.signalled_at);
     const what = jobs.length ? `check ${plural(jobs.length, 'job', 'jobs')}` : "check this runner's jobs";
     interrupt = h('div', { class: 'drain-interrupt' },
       pill('warn', `Possible interruption${at ? ' ' + at : ''}: ${what}`),

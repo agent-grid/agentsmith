@@ -535,6 +535,10 @@ serving ──drain──▶ pending ──agent reports this rev──▶ drain
   - **Streak:** a clean scan that is older, a repeat, rewritten, or whose snapshot the store declined changes nothing. A failed scan or a report that does not fit marks the stored report last known (`stale`); an older heartbeat does not.
   - **Overview** takes state, words and shape from its own `draining` summary only, with "last known HH:MM" as its own label.
   - **Launchers of no known runner:** the report counts them (`launchers`), and an idle machine with one reads reason `launcher`, "Idle now · stop this launcher", instead of "confirming".
+- **Review round 3 (#109): stop evidence is never lost to a clock.**
+  - **Recorded regardless of freshness:** a stop is stored with the drain of its rev on that machine whenever a heartbeat carries it, whatever the runner snapshot's freshness: from the runners of any heartbeat with `runners_ok`, and from `drain.stops`, the agent's stop reservations not yet acknowledged, of any rev.
+  - **Time uncertain, never discarded:** when the skew-corrected time falls outside the drain (more than 10 s before its request or after now), the stop is stored with `time_uncertain`, its interruption flag kept, and the history reads "stopped · time uncertain". A later report with a time inside the window replaces it. No 30 s job window is drawn around an uncertain time.
+  - **Kept until acknowledged:** the reply's `stops_recorded` lists the reported stops the server stored. The agent keeps a stop of an earlier rev, and keeps reporting it, until then; receiving `serve` is not enough. A stop of the rev it holds is never forgotten, whatever a reply says, so no reply can make room for a second signal. `stops_recorded` is information, not an instruction.
 
 [r-run]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutroot/run.sh#L13-L30
 [r-runtrap]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutroot/run.sh#L89-L93
@@ -731,6 +735,23 @@ type DrainReport struct {
 	Boot        string `json:"boot,omitempty"`         // first 12 hex of sha256(kernel boot id)
 	LimitedView bool   `json:"limited_view,omitempty"` // cannot see other users' processes
 	Launchers   int    `json:"launchers,omitempty"`    // launchers of no runner the agent knows
+	Stops       []StopReport `json:"stops,omitempty"`   // stop reservations not yet acknowledged, any rev
+}
+
+// StopReport: one stop reservation, SignalledAt on the agent's clock.
+type StopReport struct {
+	Rev         int64     `json:"rev"`
+	RootHash    string    `json:"root_hash"`
+	Name        string    `json:"name,omitempty"`
+	SignalledAt time.Time `json:"signalled_at"`
+	Interrupted bool      `json:"interrupted,omitempty"`
+	Unsent      bool      `json:"unsent,omitempty"`
+}
+
+// HeartbeatResponse.StopsRecorded: the reported stops the server stored.
+type StopAck struct {
+	Rev      int64  `json:"rev"`
+	RootHash string `json:"root_hash"`
 }
 ```
 
@@ -812,6 +833,7 @@ type DrainRunner struct {
 	State       string     `json:"state"`                  // "job" | "stopping" | "stuck" | "uncertain" | "stopped" | "listening" | "wrapper"
 	SignalledAt *time.Time `json:"signalled_at,omitempty"` // the time of the stop reservation
 	Interrupted bool       `json:"interrupted,omitempty"`  // possible interruption: check Jobs
+	TimeUncertain bool     `json:"time_uncertain,omitempty"` // a clock correction made SignalledAt unreliable
 	Jobs        []Job      `json:"jobs,omitempty"`         // GitHub's jobs for this runner: in progress now, or within 30 s of SignalledAt
 }
 
@@ -1543,7 +1565,7 @@ scripts/install.sh · Makefile · .goreleaser.yaml · packaging/
   - the ready streak (§3.4): `drain_ready_rev`, `drain_ready_scans` (default 0), `drain_ready_sent_at` (the ordering watermark: the newest agent `sent_at` weighed, which never moves back) and `drain_ready_at` (when the server received it). The heartbeat transaction writes them, so the streak and its end are durable.
 - **`runners`:** `drain`, `signalled_at`, `interrupted`.
 - **`drains`** (id, machine_id, rev, requested_at, until, drained_at, ended_at, end_reason): at most one open row per machine, by a partial unique index, plus an index on machine and time.
-- **`drain_stops`** (drain_id, root_hash, name, github_runner_id, signalled_at, uncertain, interrupted): a stop outlives its runner row.
+- **`drain_stops`** (drain_id, root_hash, name, github_runner_id, signalled_at, uncertain, interrupted, time_uncertain): a stop outlives its runner row.
 - **`audit_log`** (id, at, actor, action, machine_id, detail_json): indexed on machine and time, no cascade.
 - **Units:** times are Unix seconds like everywhere else. `rev` is its own integer, in milliseconds.
 - **One transaction:** intent, history and audit rows change together, from the CLI and from HTTP alike.

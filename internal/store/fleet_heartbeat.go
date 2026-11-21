@@ -24,6 +24,8 @@ type HeartbeatResult struct {
 	// Drain is the instruction for the reply (SPEC.md §3.4), after this
 	// heartbeat's effect on it (a reboot return).
 	Drain api.DrainOrder
+	// StopsRecorded acknowledges the reported stops stored with their drain.
+	StopsRecorded []api.StopAck
 }
 
 // ApplyHeartbeat records one heartbeat for a machine in one transaction:
@@ -126,6 +128,11 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 			}
 			out.SnapshotApplied, out.RunnersChanged = true, changed
 		}
+	}
+	// Reported stops first: evidence is stored before any transition, and
+	// whatever the runner snapshot's freshness.
+	if out.StopsRecorded, err = recordReportedStops(ctx, tx, machineID, now, hc, hb.Drain); err != nil {
+		return out, err
 	}
 	out.Drain, err = applyDrainHeartbeat(ctx, tx, machineID, now, hc, prevSeen, hb, out.SnapshotApplied)
 	if err != nil {

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -9,19 +10,27 @@ import (
 
 // runDrainJS runs a script against static/js/drain.js under Node, and skips
 // where Node is not installed. The UI has no browser test runner; these are
-// the drain rules that decide what "safe to reboot" looks like.
+// the drain rules that decide what "safe to reboot" looks like. The JS tree
+// is copied beside a package.json that declares ES modules, so no Node
+// version has to detect the module syntax (Node 21 does not).
 func runDrainJS(t *testing.T, body string) string {
 	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")
 	}
-	abs, err := filepath.Abs("static/js/drain.js")
-	if err != nil {
+	dir := t.TempDir()
+	if err := os.CopyFS(filepath.Join(dir, "js"), os.DirFS("static/js")); err != nil {
 		t.Fatal(err)
 	}
-	script := "import * as dr from " + `"file://` + filepath.ToSlash(abs) + `";` + "\n" + body
-	out, err := exec.Command(node, "--input-type=module", "-e", script).CombinedOutput()
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"type": "module"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "check.mjs")
+	if err := os.WriteFile(script, []byte(`import * as dr from "./js/drain.js";`+"\n"+body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(node, script).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, out)
 	}
@@ -52,5 +61,17 @@ func TestDrainLauncherReasonHasItsOwnLine(t *testing.T) {
 	out := runDrainJS(t, `console.log(dr.lineOf({state: "idle", reason: "launcher", runners: []}));`)
 	if out != "Idle now · stop this launcher" {
 		t.Fatalf("launcher line %q", out)
+	}
+}
+
+// Round 3: a stop whose time the agent's clock correction made unreliable
+// says so in the history line, and keeps its possible interruption.
+func TestDrainHistoryShowsTimeUncertain(t *testing.T) {
+	out := runDrainJS(t, `
+const r = {root_hash: "aaaaaaaaaaaa", name: "build-1", managed: true, state: "stopped",
+  signalled_at: "2026-11-21T14:02:00Z", interrupted: true, time_uncertain: true};
+console.log(dr.runnerWords(r));`)
+	if out != "stopped · time uncertain" {
+		t.Fatalf("history line %q", out)
 	}
 }
