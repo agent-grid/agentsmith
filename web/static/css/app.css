@@ -331,7 +331,7 @@ th.num .th-info { justify-content: flex-end; }
 .jobs-filters .more-toggle[aria-expanded="true"] .ico { transform: rotate(90deg); }
 .filter-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 14px; border-bottom: 1px solid var(--as-border); }
 .chip-list { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 0; padding: 0; }
-.chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 2px 2px 8px; border: 1px solid var(--as-border-strong); border-radius: 999px; font-size: 12px; background: var(--as-surface-2); }
+.chip-list .chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 2px 2px 8px; border: 1px solid var(--as-border-strong); border-radius: 999px; font-size: 12px; background: var(--as-surface-2); }
 .chip-k { color: var(--as-text-muted); }
 .chip-v { max-width: 24em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip-x { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border: 0; border-radius: 50%; background: transparent; color: var(--as-text-muted); cursor: pointer; padding: 0; }
