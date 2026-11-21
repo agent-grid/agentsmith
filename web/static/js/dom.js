@@ -124,11 +124,6 @@ export function fmtNum(v, digits = 0) {
   return v.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 
-export function fmtUSD(v) {
-  if (!isNum(v)) return NA;
-  return '$' + v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
-
 export function fmtBytes(b) {
   if (!isNum(b)) return NA;
   const u = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];

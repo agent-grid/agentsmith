@@ -70,7 +70,7 @@ func TestWeightedUtilizationAndCoverage(t *testing.T) {
 	}
 }
 
-func TestJobSummaryAndMacCost(t *testing.T) {
+func TestJobSummary(t *testing.T) {
 	var p Population
 	for _, job := range []api.Job{
 		{Conclusion: "success", QueueS: metric(10), DurationS: metric(65)},
@@ -94,10 +94,6 @@ func TestJobSummaryAndMacCost(t *testing.T) {
 	if s := empty.Summary(); s.SuccessPct != nil || s.DurationP95S != nil || s.QueueP50S != nil {
 		t.Fatalf("empty summary = %+v", s)
 	}
-
-	job := store.JobRecord{Job: api.Job{RanOn: api.RanOnFleet, DurationS: metric(65)}, OS: "darwin"}
-	got := CloudCost(job, store.DefaultPrices())
-	nearMetric(t, &got, 0.124)
 }
 
 func TestBenchmarksSuccessRatioAndMachineIDs(t *testing.T) {

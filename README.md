@@ -20,8 +20,7 @@ Agent Smith is one standalone binary, `agentsmith` (built without cgo), with two
 Overview · last 24 h                                         GitHub poll: ok, 41 s ago
 ──────────────────────────────────────────────────────────────────────────────────────
 Machines   3 online · 2 busy     Utilization  46 %       Queue p50 / p95   4 s / 37 s
-Runners    5 busy / 9 online     Jobs  1,214 · 97.9 %    Est. cloud cost   $84.30
-Still on hosted or other runners: 212 min
+Runners    5 busy / 9 online     Jobs  1,214 · 97.9 %    Hosted + other    212 min
 
 Running now
   build-1   acme/web   ci / test (linux)          3m12s
@@ -33,7 +32,7 @@ Running now
 - Every runner on every machine, live busy state, observed or managed.
 - Jobs from the repos you watch, with the machine that ran them, queue time and duration.
 - Benchmarks: the same job's median duration on each machine.
-- A capacity estimate in merges per day, and what your jobs would cost on per-minute runners.
+- A capacity estimate in merges per day, and the job minutes that ran outside your fleet.
 - Add a machine with one pasted command.
 
 ## Why
@@ -197,8 +196,7 @@ Runners created with `agentsmith runner add` (or by a join token with a runner s
 - **Duration**: from a job starting to completing; running jobs are shown separately and skipped jobs are left out.
 - **Benchmarks**: for one job, the median and p90 duration of successful runs on each machine (at least 3 runs), and each machine's ratio to the fastest.
 - **Capacity (an estimate)**: merges per day, runner minutes per merge, runner minutes available per day, load at a target merge rate, headroom in merges per day before load reaches 70 %, peak-hour utilization, and workflow wall time p95 (first job created to last job completed) for your busiest pull request workflow. Merges per day is a proxy: distinct commits pushed to each watched repo's default branch, so a direct push counts too.
-- **Estimated cloud cost**: your fleet's job minutes, each job rounded up to a whole minute, times a per-minute price per OS from Settings.
-- **Hosted and other minutes**: jobs from watched repos that did not run on your fleet. "Hosted" is a heuristic (the job ran in GitHub's default hosted runner group; larger hosted runners in custom groups can be missed); "other" means unclassified, such as a runner Agent Smith does not see. That is the work still on a meter.
+- **Hosted and other minutes**: job minutes from watched repos that ran outside your fleet, on GitHub-hosted runners or on runners Agent Smith cannot see. "Hosted" is a heuristic (the job ran in GitHub's default hosted runner group; larger hosted runners in custom groups can be missed); "other" means unclassified, such as a runner Agent Smith does not see.
 
 ## Security model
 

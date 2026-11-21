@@ -11,7 +11,7 @@ import (
 
 // ReplaceSettings writes every editable field of api.Settings in one
 // transaction, so a failed or cancelled request leaves the old values. The
-// caller validates first. A nil price map keeps the stored prices.
+// caller validates first.
 func (s *Store) ReplaceSettings(ctx context.Context, in api.Settings) error {
 	if in.WatchedRepos == nil {
 		in.WatchedRepos = []string{}
@@ -24,12 +24,6 @@ func (s *Store) ReplaceSettings(ctx context.Context, in api.Settings) error {
 		{SettingPollIntervalS, in.PollIntervalS},
 		{SettingBackfillHours, in.BackfillHours},
 		{SettingMergesTarget, in.MergesPerDayTarget},
-	}
-	if in.PricePerMinuteUSD != nil {
-		values = append(values, struct {
-			key string
-			v   any
-		}{SettingPrices, in.PricePerMinuteUSD})
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
