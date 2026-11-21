@@ -157,7 +157,7 @@ Enroll answers 502 `bad_gateway` with a fixed message when a runner spec is atta
 | POST | `/api/ui/logout` | 204 |
 | GET | `/api/ui/me` | `Me` (401 when logged out) |
 | GET | `/api/ui/overview?window=` | `Overview` |
-| GET | `/api/ui/machines` | `List[Machine]` |
+| GET | `/api/ui/machines` | `List[Machine]` (each with 24 h hourly sparklines, below) |
 | GET | `/api/ui/machines/{id}?window=` | `MachineDetail` |
 | PATCH | `/api/ui/machines/{id}` body `MachinePatch` | `Machine` |
 | POST | `/api/ui/machines/{id}/revoke` | 204 |
@@ -168,6 +168,8 @@ Enroll answers 502 `bad_gateway` with a fixed message when a runner spec is atta
 | GET / PUT | `/api/ui/settings` | `Settings` (unknown fields in a PUT body are ignored) |
 | PUT / DELETE | `/api/ui/settings/github-token?kind=poll\|provision` body `SetTokenRequest` | 204 |
 | POST | `/api/ui/join-tokens` body `JoinTokenRequest` | `JoinTokenResponse` |
+
+`Machine` sparklines: `spark_t` lists the start of each clock hour in the last 24 h that has samples, oldest first; `cpu_spark`, `mem_spark` and `disk_spark` hold that hour's average CPU %, memory % (of `host.mem_total`) and disk % (used ÷ total per sample), index for index. Hours without samples are left out of all four arrays, so the series have no nulls; the UI places points by `spark_t` and leaves gaps. They are built in one pass over the machine's samples. `mem_spark` is `[]` when `host.mem_total` is unknown, and `disk_spark` is `[]` when any sample in the window lacks a disk total.
 
 ### 5.3 Unauthenticated
 
@@ -198,7 +200,7 @@ Enroll answers 502 `bad_gateway` with a fixed message when a runner spec is atta
 Dark, dense, numbers in a monospace face with tabular figures. The sidebar has a light / dark / system theme switch (system, the default, follows the OS; the choice is remembered in the browser). Icons are a vendored subset of Lucide (ISC), drawn inline with `currentColor`; machines show a neutral platform glyph (not a vendor logo) beside their OS. Neutral greys, one accent variable, status colours as variables (pass, fail, running, queued, warn, offline); every status also has a shape or a word, never colour alone. Left nav: Overview · Machines · Jobs · Repos · Benchmarks · Capacity · Settings.
 
 1. **Overview:** cards (machines online/busy, runners busy/online, jobs in window with success %, utilization %, queue p50/p95, job minutes that ran outside the fleet on hosted/other runners); busy vs online runners over time; running now; last 20 jobs; GitHub poll status.
-2. **Machines:** table (name, OS/arch, status, runners busy/total, CPU, RAM, disk, load, utilization, last seen, CPU sparkline). **Machine detail:** CPU, memory, load and busy-runner charts (1 h / 24 h / 7 d), runners (name, scope, observed/managed, listener, busy, labels), recent jobs, rename, revoke.
+2. **Machines:** table (name, OS/arch, status with "last seen" for offline machines, busy of online runners, CPU, RAM and disk each as a 24 h sparkline on a shared 0–100% scale plus the current %, 24 h utilization). Hovering or focusing a sparkline shows the hour and its value; an hour-less series draws only the baseline. Offline rows show last-known values muted and no current runner counts. **Machine detail:** H1 with status; tiles for CPU, memory, disk and busy runners ("Now", or one timestamped "Last reported" snapshot when offline); CPU, memory, load and average-busy-runner charts with their latest value (1 h / 24 h / 7 d; one empty row when the window has no samples); runners (name, status, managed or read-only, labels; scope, GitHub status, version and directory id behind an info button); recent jobs. A Manage menu holds Rename, Host details and Disconnect (revoke, confirmed in a dialog with Cancel).
 3. **Jobs:** filterable, paginated table (job, repo, workflow, branch, ran on, queue, duration, result, started) linking to GitHub.
 4. **Repos:** repo → workflow → job drill-down with runs, success %, p50/p95, minutes, queue p95, machine split.
 5. **Benchmarks:** repo and workflow pickers; job × machine matrix of p50, fastest marked, ratio.

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -509,9 +510,35 @@ func TestUtilization(t *testing.T) {
 	if got == nil || *got < want-1e-9 || *got > want+1e-9 {
 		t.Fatalf("utilization = %v, want %v", got, want)
 	}
-	spark := cpuSpark([]store.UtilSample{{T: 0, CPUPct: 10}, {T: 10, CPUPct: 30}, {T: 7200, CPUPct: 50}})
-	if len(spark) != 2 || spark[0] != 20 || spark[1] != 50 {
-		t.Fatalf("spark = %v", spark)
+}
+
+func TestHourlySparks(t *testing.T) {
+	const gib = 1 << 30
+	samples := []store.UtilSample{
+		{T: 0, CPUPct: 10, MemUsed: 2 * gib, DiskUsed: 10, DiskTotal: 100},
+		{T: 10, CPUPct: 30, MemUsed: 4 * gib, DiskUsed: 30, DiskTotal: 100},
+		// 3600-7199 has no samples: left out of every series.
+		{T: 7200, CPUPct: 50, MemUsed: 8 * gib, DiskUsed: 50, DiskTotal: 100},
+	}
+	sp := hourlySparks(samples, 8*gib)
+	wantT := []time.Time{time.Unix(0, 0).UTC(), time.Unix(7200, 0).UTC()}
+	if len(sp.T) != 2 || !sp.T[0].Equal(wantT[0]) || !sp.T[1].Equal(wantT[1]) {
+		t.Fatalf("hours = %v", sp.T)
+	}
+	if !slices.Equal(sp.CPU, []float64{20, 50}) || !slices.Equal(sp.Mem, []float64{37.5, 100}) || !slices.Equal(sp.Disk, []float64{20, 50}) {
+		t.Fatalf("sparks = %+v", sp)
+	}
+	// Unknown memory total or a sample without a disk total: that series is
+	// empty, the others stay aligned with T.
+	samples[1].DiskTotal = 0
+	sp = hourlySparks(samples, 0)
+	if len(sp.T) != 2 || len(sp.CPU) != 2 || len(sp.Mem) != 0 || len(sp.Disk) != 0 {
+		t.Fatalf("sparks = %+v", sp)
+	}
+	// No samples: empty, non-nil series (JSON [] not null).
+	sp = hourlySparks(nil, gib)
+	if sp.T == nil || sp.CPU == nil || sp.Mem == nil || sp.Disk == nil || len(sp.T) != 0 {
+		t.Fatalf("empty sparks = %+v", sp)
 	}
 }
 
@@ -671,10 +698,16 @@ func TestHeartbeatNumbersSanitised(t *testing.T) {
 	if m.UtilizationPct == nil || *m.UtilizationPct < 0 || *m.UtilizationPct > 100 {
 		t.Fatalf("utilization %v", m.UtilizationPct)
 	}
-	for _, v := range m.CPUSpark {
-		if v < 0 || v > 100 {
-			t.Fatalf("spark %v", m.CPUSpark)
+	for _, series := range [][]float64{m.CPUSpark, m.MemSpark, m.DiskSpark} {
+		for _, v := range series {
+			if v < 0 || v > 100 {
+				t.Fatalf("spark %v", series)
+			}
 		}
+	}
+	// neg has no disk total, so the disk series is empty; the rest align.
+	if len(m.SparkT) != len(m.CPUSpark) || len(m.MemSpark) != len(m.CPUSpark) || len(m.DiskSpark) != 0 {
+		t.Fatalf("spark lengths t=%d cpu=%d mem=%d disk=%d", len(m.SparkT), len(m.CPUSpark), len(m.MemSpark), len(m.DiskSpark))
 	}
 	e.mustStatus(http.StatusOK, "GET", "/api/ui/machines/"+er.MachineID+"?window=1h", nil)
 }

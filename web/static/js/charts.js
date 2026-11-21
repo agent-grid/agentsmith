@@ -72,10 +72,10 @@ function frame(width, height) {
   return s('svg', { class: 'chart', width, height, viewBox: `0 0 ${width} ${height}`, role: 'img' });
 }
 
-function yAxis(svg, max, left, top, plotH, width, fmt) {
-  for (let i = 0; i <= 4; i++) {
-    const v = (max * i) / 4;
-    const y = top + plotH - (plotH * i) / 4;
+function yAxis(svg, max, left, top, plotH, width, fmt, steps = 4) {
+  for (let i = 0; i <= steps; i++) {
+    const v = (max * i) / steps;
+    const y = top + plotH - (plotH * i) / steps;
     svg.appendChild(s('line', { class: 'grid', x1: left, x2: width, y1: y.toFixed(1), y2: y.toFixed(1) }));
     svg.appendChild(s('text', { x: left - 6, y: (y + 3).toFixed(1), 'text-anchor': 'end' }, fmt(v)));
   }
@@ -133,15 +133,21 @@ export function utilBars(container, points, { height = 180, onHover, yLabel, lab
 // Line chart for one series, positioned by time. points: [{t, v}], v may be
 // null. The line breaks where samples are missing (a gap of more than 2.5
 // buckets), so an offline machine shows a gap, not a zero.
-export function lineChart(container, points, { height = 140, max, fmt = v => v.toFixed(0), area = true, onHover, from, to, label } = {}) {
+// integer: true for counts (busy runners): whole-number ticks only.
+export function lineChart(container, points, { height = 140, max, fmt = v => v.toFixed(0), area = true, onHover, from, to, label, integer = false } = {}) {
   const width = Math.max(260, container.clientWidth || 400);
   const left = 34, right = 6, top = 8, bottom = 20;
   const plotW = width - left - right;
   const plotH = height - top - bottom;
   const svg = frame(width, height);
   const vals = points.map(p => p.v).filter(isNum);
-  const maxV = isNum(max) ? Math.max(max, ...vals) : niceMax(Math.max(0.001, ...vals));
-  yAxis(svg, maxV, left, top, plotH, width, fmt);
+  let maxV = isNum(max) ? Math.max(max, ...vals) : niceMax(Math.max(0.001, ...vals));
+  let yTicks = 4;
+  if (integer) {
+    maxV = Math.max(1, Math.ceil(maxV));
+    if (maxV <= 4) yTicks = maxV; else maxV = Math.ceil(maxV / 4) * 4;
+  }
+  yAxis(svg, maxV, left, top, plotH, width, integer ? v => String(Math.round(v)) : fmt, yTicks);
   const n = points.length;
   if (n === 0) return svg;
   const ts = points.map(p => Date.parse(p.t));
@@ -196,19 +202,90 @@ export function lineChart(container, points, { height = 140, max, fmt = v => v.t
   return svg;
 }
 
-// Tiny sparkline (no axes). values: numbers or nulls, oldest first.
-export function sparkline(values, { width = 84, height = 20, max = 100 } = {}) {
-  const svg = s('svg', { class: 'spark', width, height, viewBox: `0 0 ${width} ${height}`, 'aria-hidden': 'true' });
-  const n = (values || []).length;
-  if (n < 2) return svg;
+// Trend sparkline for a table cell (issue #69): a fixed 0..max scale so rows
+// compare, positioned by time over [from, to], with a baseline that stays
+// drawn when there is no data. Gaps between points (hours without samples)
+// break the line. Hover or keyboard focus (arrow keys, via keyNav) shows the
+// point's value and time in one shared floating tip (role=status).
+//   points  [{t, v}] oldest first, t an ISO time, v a number.
+//   label   'CPU': names the measure in the tip and the accessible name.
+//   fmt     v → text (default "42%"). step: bucket length in ms (1 h).
+//   muted   draw the line in the offline grey (last-known data).
+let sparkTip = null, sparkOwner = null;
+function hideSparkTip() {
+  if (sparkTip) sparkTip.hidden = true;
+  sparkOwner = null;
+}
+function showSparkTip(owner, x, y, lines) {
+  if (!sparkTip) {
+    sparkTip = h('div', { class: 'spark-tip', role: 'status', hidden: true });
+    document.body.appendChild(sparkTip);
+    window.addEventListener('hashchange', hideSparkTip);
+    window.addEventListener('scroll', hideSparkTip, true);
+  }
+  sparkOwner = owner;
+  while (sparkTip.firstChild) sparkTip.removeChild(sparkTip.firstChild);
+  lines.forEach((l, i) => sparkTip.appendChild(h('div', { class: i ? 'spark-tip-sub' : null }, l)));
+  sparkTip.hidden = false;
+  const vw = document.documentElement.clientWidth;
+  const w = sparkTip.offsetWidth, ht = sparkTip.offsetHeight;
+  sparkTip.style.left = `${Math.max(8, Math.min(vw - w - 8, x - w / 2))}px`;
+  sparkTip.style.top = `${Math.max(8, y - ht - 8)}px`;
+}
+
+export function sparkTrend(points, { width = 84, height = 22, max = 100, from, to, step = 3600 * 1000, label = '', fmt = v => `${Math.round(v)}%`, muted = false } = {}) {
+  if (sparkOwner && !sparkOwner.isConnected) hideSparkTip();
+  const svg = s('svg', { class: ['spark', 'trend', muted ? 'muted' : ''].join(' ').trim(), width, height, viewBox: `0 0 ${width} ${height}` });
+  const base = height - 1.5;
+  svg.appendChild(s('line', { class: 'base', x1: 0, x2: width, y1: base, y2: base }));
+  const pts = (points || []).filter(p => isNum(p.v) && p.t);
+  const t1 = isNum(to) ? to : Date.now();
+  const t0 = isNum(from) ? from : t1 - 24 * 3600 * 1000;
+  const span = Math.max(1, t1 - t0);
+  if (!pts.length) {
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', `${label}: no samples in the last 24 hours`);
+    return svg;
+  }
+  const ts = pts.map(p => Date.parse(p.t));
+  // Each value covers [t, t + step); draw it at the bucket's middle.
+  const xAt = t => 1 + Math.max(0, Math.min(1, (t + step / 2 - t0) / span)) * (width - 2);
+  const yAt = v => base - (Math.max(0, Math.min(v, max)) / max) * (height - 3);
   let d = '';
-  values.forEach((v, i) => {
-    if (!isNum(v)) return;
-    const x = (i / (n - 1)) * (width - 2) + 1;
-    const y = height - 1 - (Math.min(v, max) / max) * (height - 2);
-    d += `${d && isNum(values[i - 1]) ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)} `;
+  pts.forEach((p, i) => {
+    const joined = i > 0 && ts[i] - ts[i - 1] <= step * 1.5;
+    d += `${joined ? 'L' : 'M'}${xAt(ts[i]).toFixed(1)} ${yAt(p.v).toFixed(1)} `;
   });
   svg.appendChild(s('path', { class: 'line', d: d.trim() }));
+  // Lone points (no neighbour within a bucket) get a dot so they show.
+  pts.forEach((p, i) => {
+    const prev = i > 0 && ts[i] - ts[i - 1] <= step * 1.5;
+    const next = i < pts.length - 1 && ts[i + 1] - ts[i] <= step * 1.5;
+    if (!prev && !next) svg.appendChild(s('circle', { class: 'dot', cx: xAt(ts[i]).toFixed(1), cy: yAt(p.v).toFixed(1), r: 1.3 }));
+  });
+  const vals = pts.map(p => p.v);
+  const timeOf = t => new Date(t).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
+  const tipAt = i => {
+    const r = svg.getBoundingClientRect();
+    showSparkTip(svg, r.left + (xAt(ts[i]) / width) * r.width, r.top, [`${label} ${fmt(pts[i].v)}`, `${timeOf(ts[i])}–${timeOf(ts[i] + step).slice(-5)} avg`]);
+  };
+  const cw = Math.max(2, (step / span) * (width - 2));
+  const show = keyNav(svg, pts.length, {
+    label: `${label}, last 24 hours: low ${fmt(Math.min(...vals))}, high ${fmt(Math.max(...vals))}`,
+    onPoint: tipAt,
+    cursorAt: i => [xAt(ts[i]) - 0.5, 0, 1, height],
+  });
+  pts.forEach((p, i) => {
+    const hit = s('rect', { x: (xAt(ts[i]) - cw / 2).toFixed(1), y: 0, width: cw.toFixed(1), height, fill: 'transparent' });
+    hit.addEventListener('mouseenter', () => show(i));
+    svg.appendChild(hit);
+  });
+  const cur = svg.querySelector('.cursor');
+  if (cur) svg.appendChild(cur);
+  const reset = () => { if (cur) cur.setAttribute('width', 0); hideSparkTip(); };
+  svg.addEventListener('mouseleave', () => { if (document.activeElement !== svg) reset(); });
+  svg.addEventListener('blur', reset);
+  svg.addEventListener('focus', () => { if (sparkOwner !== svg) show(pts.length - 1); });
   return svg;
 }
 
