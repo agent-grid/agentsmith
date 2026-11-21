@@ -183,4 +183,71 @@ ALTER TABLE machines ADD COLUMN rejected_reason  TEXT NOT NULL DEFAULT '';  -- a
 ALTER TABLE machines ADD COLUMN rejected_since   INTEGER;                   -- first refusal of the current run; NULL when not refused
 ALTER TABLE machines ADD COLUMN rejected_last_at INTEGER;                   -- latest refusal; NULL when not refused
 `,
+
+	// v3: drain (#78, SPEC.md §3.4). Existing machines serve at rev 0, with
+	// no report and no ready streak. Rows of audit_log have no cascade, so
+	// they outlive the machine.
+	`
+ALTER TABLE machines ADD COLUMN drain_desired          TEXT NOT NULL DEFAULT 'serve'; -- serve | drain: the intent
+ALTER TABLE machines ADD COLUMN drain_until            TEXT NOT NULL DEFAULT '';      -- reboot | undrain | '' while serving
+ALTER TABLE machines ADD COLUMN drain_rev              INTEGER NOT NULL DEFAULT 0;    -- Unix ms of the last change of drain_desired; increases per machine
+ALTER TABLE machines ADD COLUMN drain_requested_at     INTEGER;
+ALTER TABLE machines ADD COLUMN drain_requested_by     TEXT NOT NULL DEFAULT '';      -- dashboard | cli
+ALTER TABLE machines ADD COLUMN drain_until_changed_at INTEGER;
+ALTER TABLE machines ADD COLUMN drain_boot             TEXT NOT NULL DEFAULT '';      -- boot baseline of this rev
+ALTER TABLE machines ADD COLUMN drain_silence_at       INTEGER;                       -- when the last 30 s silence ended
+ALTER TABLE machines ADD COLUMN drain_capable          INTEGER NOT NULL DEFAULT 0;    -- the last heartbeat carried a drain report
+ALTER TABLE machines ADD COLUMN drain_reported_rev     INTEGER;                       -- the agent's last stored report; NULL until one
+ALTER TABLE machines ADD COLUMN drain_reported_state   TEXT;
+ALTER TABLE machines ADD COLUMN drain_reported_at      INTEGER;
+ALTER TABLE machines ADD COLUMN drain_reported_flags   INTEGER NOT NULL DEFAULT 0;    -- 1 override, 2 limited_view, 4 rebooted
+ALTER TABLE machines ADD COLUMN drain_reported_boot    TEXT NOT NULL DEFAULT '';      -- the boot of the last report for any rev
+ALTER TABLE machines ADD COLUMN drained_at             INTEGER;
+ALTER TABLE machines ADD COLUMN drain_ready_rev        INTEGER;                       -- the ready streak (SPEC.md §3.4)
+ALTER TABLE machines ADD COLUMN drain_ready_scans      INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE machines ADD COLUMN drain_ready_sent_at    INTEGER;                       -- the agent's sent_at of the last scan counted
+ALTER TABLE machines ADD COLUMN drain_ready_at         INTEGER;                       -- when the server received it
+
+ALTER TABLE runners ADD COLUMN drain        TEXT NOT NULL DEFAULT '';
+ALTER TABLE runners ADD COLUMN signalled_at INTEGER;
+ALTER TABLE runners ADD COLUMN interrupted  INTEGER NOT NULL DEFAULT 0;
+
+-- One row per drain, from request to end. At most one open row per machine.
+CREATE TABLE drains (
+  id           INTEGER PRIMARY KEY,
+  machine_id   TEXT NOT NULL,
+  rev          INTEGER NOT NULL,
+  requested_at INTEGER NOT NULL,
+  until        TEXT NOT NULL,
+  drained_at   INTEGER,
+  ended_at     INTEGER,                   -- NULL while the drain lasts
+  end_reason   TEXT NOT NULL DEFAULT ''   -- undrain | reboot | local_undrain | revoke
+);
+CREATE UNIQUE INDEX drains_open ON drains(machine_id) WHERE ended_at IS NULL;
+CREATE INDEX drains_by_machine ON drains(machine_id, requested_at);
+
+-- A stop outlives its runner row.
+CREATE TABLE drain_stops (
+  drain_id         INTEGER NOT NULL REFERENCES drains(id),
+  root_hash        TEXT NOT NULL,
+  name             TEXT NOT NULL DEFAULT '',
+  github_runner_id INTEGER,
+  signalled_at     INTEGER NOT NULL,
+  uncertain        INTEGER NOT NULL DEFAULT 0,
+  interrupted      INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (drain_id, root_hash)
+);
+
+-- Every real drain transition. Fixed fields; detail_json holds a fixed set
+-- of keys, never free text, a token or a request body.
+CREATE TABLE audit_log (
+  id          INTEGER PRIMARY KEY,
+  at          INTEGER NOT NULL,
+  actor       TEXT NOT NULL,              -- dashboard | cli | agent
+  action      TEXT NOT NULL,              -- drain | until_changed | undrain | reboot_return | local_undrain | revoke
+  machine_id  TEXT NOT NULL,
+  detail_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX audit_by_machine ON audit_log(machine_id, at);
+`,
 }

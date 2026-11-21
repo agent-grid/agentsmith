@@ -1,0 +1,823 @@
+package store
+
+// Drain (#78, SPEC.md §3.4): the intent, the agent's report, the ready
+// streak, the reboot return, history rows and the audit log. Every change of
+// the intent, its history row and its audit row happen in one transaction,
+// from the CLI and from HTTP alike.
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+)
+
+// Drain timing (SPEC.md §3.4).
+const (
+	// RebootSilence is how long the server must see no heartbeat before a new
+	// boot can end an until-reboot drain.
+	RebootSilence = 30 * time.Second
+	// ReadyFresh is how recent the last clean scan must be for "drained".
+	ReadyFresh = 30 * time.Second
+	// DrainStartsPerHour limits dashboard drain starts per machine.
+	DrainStartsPerHour = 6
+)
+
+// Report flag bits (machines.drain_reported_flags).
+const (
+	flagOverride    = 1
+	flagLimitedView = 2
+	flagRebooted    = 4
+)
+
+// Audit actors and actions.
+const (
+	ActorDashboard = "dashboard"
+	ActorCLI       = "cli"
+	ActorAgent     = "agent"
+
+	ActionDrain        = "drain"
+	ActionUntilChanged = "until_changed"
+	ActionUndrain      = "undrain"
+	ActionRebootReturn = "reboot_return"
+	ActionLocalUndrain = "local_undrain"
+	ActionRevoke       = "revoke"
+)
+
+// Drain errors.
+var (
+	// ErrNotDrained: a revoke without force of a machine that is not drained
+	// by the one rule.
+	ErrNotDrained = errors.New("machine is not drained")
+)
+
+// RateLimitError is a refused dashboard drain start.
+type RateLimitError struct{ RetryAfter time.Duration }
+
+func (e *RateLimitError) Error() string {
+	return fmt.Sprintf("too many drains of this machine; retry in %s", e.RetryAfter.Round(time.Second))
+}
+
+// queryer is what both *sql.DB and *sql.Tx offer.
+type queryer interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// DrainRow is a machine's drain columns.
+type DrainRow struct {
+	Desired        string
+	Until          string
+	Rev            int64
+	RequestedAt    *time.Time
+	RequestedBy    string
+	UntilChangedAt *time.Time
+	Boot           string
+	SilenceAt      *time.Time
+	Capable        bool
+	ReportedRev    *int64
+	ReportedState  string
+	ReportedAt     *time.Time
+	Override       bool
+	LimitedView    bool
+	Rebooted       bool
+	ReportedBoot   string
+	DrainedAt      *time.Time
+	ReadyRev       *int64
+	ReadyScans     int
+	ReadySentAt    *time.Time
+	ReadyAt        *time.Time
+	// Name and LastSeenAt come from the machine row, for display.
+	Name       string
+	LastSeenAt *time.Time
+	Revoked    bool
+}
+
+// Draining reports whether the intent is drain.
+func (d DrainRow) Draining() bool { return d.Desired == api.DesiredDrain }
+
+// Applied reports whether the agent's stored report is for the current rev.
+func (d DrainRow) Applied() bool { return d.ReportedRev != nil && *d.ReportedRev == d.Rev }
+
+const drainCols = `drain_desired, drain_until, drain_rev, drain_requested_at, drain_requested_by, drain_until_changed_at,
+	drain_boot, drain_silence_at, drain_capable, drain_reported_rev, COALESCE(drain_reported_state, ''), drain_reported_at,
+	drain_reported_flags, drain_reported_boot, drained_at, drain_ready_rev, drain_ready_scans, drain_ready_sent_at,
+	drain_ready_at, display_name, last_seen_at, revoked_at IS NOT NULL`
+
+func scanDrain(sc interface{ Scan(...any) error }) (DrainRow, error) {
+	var d DrainRow
+	var req, changed, silence, repAt, drained, readySent, readyAt, seen sql.NullInt64
+	var repRev, readyRev sql.NullInt64
+	var flags int
+	err := sc.Scan(&d.Desired, &d.Until, &d.Rev, &req, &d.RequestedBy, &changed, &d.Boot, &silence, &d.Capable,
+		&repRev, &d.ReportedState, &repAt, &flags, &d.ReportedBoot, &drained, &readyRev, &d.ReadyScans,
+		&readySent, &readyAt, &d.Name, &seen, &d.Revoked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return d, ErrNotFound
+	}
+	if err != nil {
+		return d, err
+	}
+	d.RequestedAt, d.UntilChangedAt, d.SilenceAt = NullTime(req), NullTime(changed), NullTime(silence)
+	d.ReportedAt, d.DrainedAt, d.ReadySentAt, d.ReadyAt = NullTime(repAt), NullTime(drained), NullTime(readySent), NullTime(readyAt)
+	d.LastSeenAt = NullTime(seen)
+	if repRev.Valid {
+		d.ReportedRev = &repRev.Int64
+	}
+	if readyRev.Valid {
+		d.ReadyRev = &readyRev.Int64
+	}
+	d.Override, d.LimitedView, d.Rebooted = flags&flagOverride != 0, flags&flagLimitedView != 0, flags&flagRebooted != 0
+	return d, nil
+}
+
+func loadDrain(ctx context.Context, q queryer, id string) (DrainRow, error) {
+	return scanDrain(q.QueryRowContext(ctx, `SELECT `+drainCols+` FROM machines WHERE id = ?`, id))
+}
+
+// MachineDrain returns a machine's drain columns, revoked or not.
+func (s *Store) MachineDrain(ctx context.Context, id string) (DrainRow, error) {
+	return loadDrain(ctx, s.DB, id)
+}
+
+// ---------------------------------------------------------------------------
+// The one rule for "safe to reboot"
+
+// drainReady is the server's half of "drained" (SPEC.md §3.4): the ready
+// streak holds two or more distinct, ordered clean scans for the current rev,
+// the last received at most 30 s ago, and GitHub shows no job in progress for
+// the machine or its runners. The machine page, Overview, `server drain
+// --wait` and revoke all read it; nothing else decides "drained".
+func drainReady(ctx context.Context, q queryer, id string, d DrainRow, now time.Time) (bool, error) {
+	if !d.Draining() || d.ReadyRev == nil || *d.ReadyRev != d.Rev || d.ReadyScans < 2 || d.ReadyAt == nil ||
+		now.Sub(*d.ReadyAt) > ReadyFresh || now.Before(d.ReadyAt.Add(-time.Second)) {
+		return false, nil
+	}
+	busy, err := gitHubJobInProgress(ctx, q, id)
+	return !busy && err == nil, err
+}
+
+// DrainReady applies the one rule to a machine now.
+func (s *Store) DrainReady(ctx context.Context, id string, now time.Time) (bool, error) {
+	d, err := loadDrain(ctx, s.DB, id)
+	if err != nil {
+		return false, err
+	}
+	return drainReady(ctx, s.DB, id, d, now)
+}
+
+// gitHubJobInProgress: GitHub shows a job in progress for the machine, or for
+// one of its runners' GitHub ids. The poller's view can be a poll old, so this
+// only ever withholds "safe".
+func gitHubJobInProgress(ctx context.Context, q queryer, id string) (bool, error) {
+	var n int
+	err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs j WHERE j.status = 'in_progress' AND (j.machine_id = ?
+		OR j.runner_id IN (SELECT github_runner_id FROM runners WHERE machine_id = ? AND github_runner_id IS NOT NULL))`, id, id).Scan(&n)
+	return n > 0, err
+}
+
+// GitHubJobInProgress is gitHubJobInProgress on the store.
+func (s *Store) GitHubJobInProgress(ctx context.Context, id string) (bool, error) {
+	return gitHubJobInProgress(ctx, s.DB, id)
+}
+
+// ---------------------------------------------------------------------------
+// Heartbeats
+
+var bootHash = regexp.MustCompile(`^[0-9a-f]{12}$`)
+
+func validReportState(s string) bool {
+	switch s {
+	case api.ReportServing, api.ReportDraining, api.ReportIdle, api.ReportDrained:
+		return true
+	}
+	return false
+}
+
+// reportFits: the report's state fits the instruction (SPEC.md §5.1).
+func reportFits(desired string, r *api.DrainReport) bool {
+	switch desired {
+	case api.DesiredServe:
+		return r.State == api.ReportServing
+	case api.DesiredDrain:
+		return r.State == api.ReportDraining || r.State == api.ReportIdle || r.State == api.ReportDrained ||
+			(r.State == api.ReportServing && r.Override)
+	}
+	return false
+}
+
+// cleanSnapshot: complete, and shows no listener, no busy runner and no
+// runner in a drain state other than stopped.
+func cleanSnapshot(hb api.Heartbeat) bool {
+	if !hb.RunnersOK {
+		return false
+	}
+	for _, r := range hb.Runners {
+		if r.Listener || r.Busy || r.Drain != api.RunnerStopped {
+			return false
+		}
+	}
+	return true
+}
+
+// newRev is the Unix ms of now, forced above the previous rev.
+func newRev(prev int64, now time.Time) int64 {
+	return max(now.UnixMilli(), prev+1)
+}
+
+// applyDrainHeartbeat weighs one accepted heartbeat against the machine's
+// drain, inside the heartbeat's transaction, and returns the instruction for
+// the reply. prevSeen is last_seen_at before this heartbeat.
+func applyDrainHeartbeat(ctx context.Context, tx *sql.Tx, id string, now time.Time, prevSeen sql.NullInt64,
+	hb api.Heartbeat, snapshotApplied bool) (api.DrainOrder, error) {
+	d, err := loadDrain(ctx, tx, id)
+	if err != nil {
+		return api.DrainOrder{}, err
+	}
+	silenceEnded := prevSeen.Valid && now.Unix()-prevSeen.Int64 >= int64(RebootSilence/time.Second)
+	if silenceEnded {
+		if _, err := tx.ExecContext(ctx, `UPDATE machines SET drain_silence_at = ? WHERE id = ?`, Unix(now), id); err != nil {
+			return api.DrainOrder{}, err
+		}
+	}
+	order := func() api.DrainOrder { return api.DrainOrder{Desired: d.Desired, Rev: d.Rev} }
+	rep := hb.Drain
+	if rep == nil {
+		// A legacy agent (or a downgrade): clear the report and end the streak.
+		_, err := tx.ExecContext(ctx, `UPDATE machines SET drain_capable = 0, drain_reported_rev = NULL, drain_reported_state = NULL,
+			drain_reported_at = NULL, drain_reported_flags = 0, `+resetStreak+` WHERE id = ?`, id)
+		return order(), err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE machines SET drain_capable = 1 WHERE id = ?`, id); err != nil {
+		return api.DrainOrder{}, err
+	}
+	boot := ""
+	if bootHash.MatchString(rep.Boot) {
+		boot = rep.Boot
+	}
+	forCurrent := rep.Rev != nil && *rep.Rev == d.Rev
+	if boot != "" && snapshotApplied {
+		if _, err := tx.ExecContext(ctx, `UPDATE machines SET drain_reported_boot = ? WHERE id = ?`, boot, id); err != nil {
+			return api.DrainOrder{}, err
+		}
+	}
+
+	if d.Draining() && forCurrent {
+		// The reboot return: until reboot, the agent had applied this rev,
+		// a new boot, and a silence the server saw itself ended by this
+		// heartbeat (so after the request and the last until change).
+		applied := d.Applied() || d.Boot != ""
+		if d.Until == api.UntilReboot && applied && boot != "" && d.Boot != "" && boot != d.Boot && silenceEnded {
+			rev := newRev(d.Rev, now)
+			if err := setIntent(ctx, tx, id, d, api.DesiredServe, "", rev, now); err != nil {
+				return api.DrainOrder{}, err
+			}
+			if err := endDrain(ctx, tx, id, now, ActionRebootReturn); err != nil {
+				return api.DrainOrder{}, err
+			}
+			if err := audit(ctx, tx, now, ActorAgent, ActionRebootReturn, id, auditDetail{PrevRev: d.Rev, Rev: rev, Name: d.Name}); err != nil {
+				return api.DrainOrder{}, err
+			}
+			return api.DrainOrder{Desired: api.DesiredServe, Rev: rev}, nil
+		}
+		switch {
+		case boot != "" && d.Boot == "":
+			// The first report with a boot for this rev is the baseline.
+			if _, err := tx.ExecContext(ctx, `UPDATE machines SET drain_boot = ? WHERE id = ?`, boot, id); err != nil {
+				return api.DrainOrder{}, err
+			}
+		case boot != "" && boot != d.Boot && d.Until == api.UntilReboot:
+			// A reboot faster than the silence: no automatic return. The new
+			// boot becomes the baseline, so only the next real reboot returns.
+			if _, err := tx.ExecContext(ctx, `UPDATE machines SET drain_boot = ?, drain_reported_flags = drain_reported_flags | ? WHERE id = ?`,
+				boot, flagRebooted, id); err != nil {
+				return api.DrainOrder{}, err
+			}
+		}
+	}
+
+	// Store the report for display only when it is for the current rev, the
+	// same heartbeat's snapshot was accepted, and its state fits.
+	if forCurrent && snapshotApplied && validReportState(rep.State) && reportFits(d.Desired, rep) {
+		flags := 0
+		if rep.Override {
+			flags |= flagOverride
+		}
+		if rep.LimitedView {
+			flags |= flagLimitedView
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE machines SET drain_reported_rev = ?, drain_reported_state = ?, drain_reported_at = ?,
+			drain_reported_flags = ? | CASE WHEN drain_reported_rev = ? THEN drain_reported_flags & ? ELSE 0 END WHERE id = ?`,
+			d.Rev, rep.State, Unix(now), flags, d.Rev, flagRebooted, id); err != nil {
+			return api.DrainOrder{}, err
+		}
+		if d.Draining() {
+			if err := recordStops(ctx, tx, id, d.Rev, hb.Runners); err != nil {
+				return api.DrainOrder{}, err
+			}
+		}
+	}
+
+	// A local undrain: shown, one audit row per rev, the interval ends. The
+	// intent never changes.
+	if d.Draining() && forCurrent && rep.State == api.ReportServing && rep.Override {
+		res, err := tx.ExecContext(ctx, `UPDATE drains SET ended_at = ?, end_reason = ? WHERE machine_id = ? AND rev = ? AND ended_at IS NULL`,
+			Unix(now), ActionLocalUndrain, id, d.Rev)
+		if err != nil {
+			return api.DrainOrder{}, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			if err := audit(ctx, tx, now, ActorAgent, ActionLocalUndrain, id, auditDetail{Rev: d.Rev, Name: d.Name}); err != nil {
+				return api.DrainOrder{}, err
+			}
+		}
+	}
+
+	// The ready streak. Every heartbeat is weighed; anything but a clean
+	// scan ends it at once, whatever its sent_at.
+	clean := d.Draining() && forCurrent && rep.State == api.ReportDrained && !rep.LimitedView && !rep.Override && cleanSnapshot(hb)
+	if !clean {
+		_, err := tx.ExecContext(ctx, `UPDATE machines SET `+resetStreak+` WHERE id = ?`, id)
+		return order(), err
+	}
+	sent := Unix(hb.SentAt)
+	switch {
+	case d.ReadyRev != nil && *d.ReadyRev == d.Rev && d.ReadyScans > 0 && d.ReadySentAt != nil:
+		if sent <= Unix(*d.ReadySentAt) {
+			return order(), nil // a repeat: counts once, does not refresh the time
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE machines SET drain_ready_scans = drain_ready_scans + 1, drain_ready_sent_at = ?,
+			drain_ready_at = ? WHERE id = ?`, sent, Unix(now), id); err != nil {
+			return api.DrainOrder{}, err
+		}
+		if d.ReadyScans+1 == 2 {
+			if _, err := tx.ExecContext(ctx, `UPDATE machines SET drained_at = ? WHERE id = ?`, Unix(now), id); err != nil {
+				return api.DrainOrder{}, err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE drains SET drained_at = COALESCE(drained_at, ?) WHERE machine_id = ? AND rev = ? AND ended_at IS NULL`,
+				Unix(now), id, d.Rev); err != nil {
+				return api.DrainOrder{}, err
+			}
+		}
+	default:
+		if _, err := tx.ExecContext(ctx, `UPDATE machines SET drain_ready_rev = ?, drain_ready_scans = 1, drain_ready_sent_at = ?,
+			drain_ready_at = ? WHERE id = ?`, d.Rev, sent, Unix(now), id); err != nil {
+			return api.DrainOrder{}, err
+		}
+	}
+	return order(), nil
+}
+
+const resetStreak = `drain_ready_rev = NULL, drain_ready_scans = 0, drain_ready_sent_at = NULL, drain_ready_at = NULL`
+
+// recordStops keeps every stop of the open drain for rev with its history
+// row, so it outlives the runner. uncertain and interrupted only ever turn on.
+func recordStops(ctx context.Context, tx *sql.Tx, id string, rev int64, runners []api.RunnerState) error {
+	var drainID int64
+	err := tx.QueryRowContext(ctx, `SELECT id FROM drains WHERE machine_id = ? AND rev = ? AND ended_at IS NULL`, id, rev).Scan(&drainID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, r := range runners {
+		if r.SignalledAt == nil {
+			continue
+		}
+		var gid any
+		if r.GitHubRunnerID != 0 {
+			gid = r.GitHubRunnerID
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO drain_stops (drain_id, root_hash, name, github_runner_id, signalled_at, uncertain, interrupted)
+			VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(drain_id, root_hash) DO UPDATE SET name = excluded.name,
+			github_runner_id = COALESCE(excluded.github_runner_id, github_runner_id),
+			uncertain = MAX(uncertain, excluded.uncertain), interrupted = MAX(interrupted, excluded.interrupted)`,
+			drainID, r.RootHash, r.Name, gid, Unix(*r.SignalledAt), r.Drain == api.RunnerUncertain, r.Interrupted); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Writes: drain, until, undrain, revoke
+
+// DrainActor says who writes and from where. IP is recorded for the
+// dashboard only: the socket peer, never a forwarded header.
+type DrainActor struct {
+	Actor string // ActorDashboard | ActorCLI
+	IP    string
+}
+
+// DrainChange is what a write did. Action is empty for a no-op.
+type DrainChange struct {
+	Action string
+	Rev    int64
+}
+
+type auditDetail struct {
+	Until   string `json:"until,omitempty"`
+	Forced  bool   `json:"forced,omitempty"`
+	State   string `json:"state,omitempty"`
+	PrevRev int64  `json:"prev_rev,omitempty"`
+	Rev     int64  `json:"rev,omitempty"`
+	Name    string `json:"name,omitempty"`
+	IP      string `json:"ip,omitempty"`
+}
+
+func audit(ctx context.Context, tx *sql.Tx, now time.Time, actor, action, id string, detail auditDetail) error {
+	if actor != ActorDashboard {
+		detail.IP = ""
+	}
+	raw, err := json.Marshal(detail)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO audit_log (at, actor, action, machine_id, detail_json) VALUES (?, ?, ?, ?, ?)`,
+		Unix(now), actor, action, id, string(raw))
+	return err
+}
+
+// setIntent writes a new desired state and rev, and ends the ready streak.
+func setIntent(ctx context.Context, tx *sql.Tx, id string, d DrainRow, desired, until string, rev int64, now time.Time) error {
+	_, err := tx.ExecContext(ctx, `UPDATE machines SET drain_desired = ?, drain_until = ?, drain_rev = ?, drain_boot = '',
+		drain_reported_flags = drain_reported_flags & ~?, `+resetStreak+` WHERE id = ?`,
+		desired, until, rev, flagRebooted, id)
+	return err
+}
+
+// endDrain closes the machine's open history row.
+func endDrain(ctx context.Context, tx *sql.Tx, id string, now time.Time, reason string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE drains SET ended_at = ?, end_reason = ? WHERE machine_id = ? AND ended_at IS NULL`,
+		Unix(now), reason, id)
+	return err
+}
+
+func liveDrainTx(ctx context.Context, tx *sql.Tx, id string) (DrainRow, error) {
+	d, err := loadDrain(ctx, tx, id)
+	if err != nil {
+		return d, err
+	}
+	if d.Revoked {
+		return d, ErrNotFound
+	}
+	return d, nil
+}
+
+// SetDrain is PUT drain and `server drain`: it starts a drain (a new rev and
+// history row), changes until of the current one, or issues a new rev after a
+// local undrain. limit applies the dashboard's start limit, counted from the
+// drain audit rows of the last hour from any actor, in this transaction. The
+// same until again changes nothing and writes no row.
+func (s *Store) SetDrain(ctx context.Context, id, until string, by DrainActor, now time.Time, limit bool) (DrainChange, error) {
+	if until != api.UntilReboot && until != api.UntilUndrain {
+		return DrainChange{}, errors.New("until must be reboot or undrain")
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return DrainChange{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	d, err := liveDrainTx(ctx, tx, id)
+	if err != nil {
+		return DrainChange{}, err
+	}
+	overridden := d.Draining() && d.Applied() && d.Override && d.ReportedState == api.ReportServing
+	if d.Draining() && !overridden {
+		if d.Until == until {
+			return DrainChange{Rev: d.Rev}, nil
+		}
+		// A change of until keeps the rev; the agent never learns it.
+		q := `UPDATE machines SET drain_until = ?, drain_until_changed_at = ? WHERE id = ?`
+		args := []any{until, Unix(now), id}
+		if until == api.UntilReboot {
+			// The baseline becomes the latest reported boot, so only a boot
+			// after this change returns the machine.
+			q = `UPDATE machines SET drain_until = ?, drain_until_changed_at = ?, drain_boot = drain_reported_boot,
+				drain_reported_flags = drain_reported_flags & ~? WHERE id = ?`
+			args = []any{until, Unix(now), flagRebooted, id}
+		}
+		if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+			return DrainChange{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE drains SET until = ? WHERE machine_id = ? AND ended_at IS NULL`, until, id); err != nil {
+			return DrainChange{}, err
+		}
+		if err := audit(ctx, tx, now, by.Actor, ActionUntilChanged, id, auditDetail{Until: until, Rev: d.Rev, Name: d.Name, IP: by.IP}); err != nil {
+			return DrainChange{}, err
+		}
+		return DrainChange{Action: ActionUntilChanged, Rev: d.Rev}, tx.Commit()
+	}
+	if limit {
+		var n int
+		var oldest sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), MIN(at) FROM audit_log WHERE machine_id = ? AND action = ? AND at > ?`,
+			id, ActionDrain, Unix(now.Add(-time.Hour))).Scan(&n, &oldest); err != nil {
+			return DrainChange{}, err
+		}
+		if n >= DrainStartsPerHour {
+			wait := max(time.Unix(oldest.Int64, 0).Add(time.Hour).Sub(now), time.Second)
+			return DrainChange{}, &RateLimitError{RetryAfter: wait}
+		}
+	}
+	rev := newRev(d.Rev, now)
+	if err := setIntent(ctx, tx, id, d, api.DesiredDrain, until, rev, now); err != nil {
+		return DrainChange{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE machines SET drain_requested_at = ?, drain_requested_by = ?, drain_until_changed_at = ?,
+		drain_silence_at = NULL, drained_at = NULL WHERE id = ?`, Unix(now), by.Actor, Unix(now), id); err != nil {
+		return DrainChange{}, err
+	}
+	// After a local undrain the old row has already ended; close any other.
+	if err := endDrain(ctx, tx, id, now, ActionUndrain); err != nil {
+		return DrainChange{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO drains (machine_id, rev, requested_at, until) VALUES (?, ?, ?, ?)`,
+		id, rev, Unix(now), until); err != nil {
+		return DrainChange{}, err
+	}
+	if err := audit(ctx, tx, now, by.Actor, ActionDrain, id, auditDetail{Until: until, PrevRev: d.Rev, Rev: rev, Name: d.Name, IP: by.IP}); err != nil {
+		return DrainChange{}, err
+	}
+	return DrainChange{Action: ActionDrain, Rev: rev}, tx.Commit()
+}
+
+// Undrain returns a machine to service with a new rev. It is never limited;
+// a serving machine is a no-op that writes no row.
+func (s *Store) Undrain(ctx context.Context, id string, by DrainActor, now time.Time) (DrainChange, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return DrainChange{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	d, err := liveDrainTx(ctx, tx, id)
+	if err != nil {
+		return DrainChange{}, err
+	}
+	if !d.Draining() {
+		return DrainChange{Rev: d.Rev}, nil
+	}
+	rev := newRev(d.Rev, now)
+	if err := setIntent(ctx, tx, id, d, api.DesiredServe, "", rev, now); err != nil {
+		return DrainChange{}, err
+	}
+	if err := endDrain(ctx, tx, id, now, ActionUndrain); err != nil {
+		return DrainChange{}, err
+	}
+	if err := audit(ctx, tx, now, by.Actor, ActionUndrain, id, auditDetail{PrevRev: d.Rev, Rev: rev, Name: d.Name, IP: by.IP}); err != nil {
+		return DrainChange{}, err
+	}
+	return DrainChange{Action: ActionUndrain, Rev: rev}, tx.Commit()
+}
+
+// RevokeOptions: Force revokes a machine that is not drained.
+type RevokeOptions struct {
+	Force bool
+	DrainActor
+}
+
+// Revoke deletes the machine's credential, marks it revoked and removes its
+// runners. Without Force it first checks, inside the transaction, that the
+// machine is drained by the one rule (ErrNotDrained otherwise). The drain
+// interval ends and one audit row is written. Samples stay until the janitor
+// ages them out. Revoke never stops a runner and is never limited.
+func (s *Store) Revoke(ctx context.Context, id string, now time.Time, opts RevokeOptions) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	d, err := liveDrainTx(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	ready, err := drainReady(ctx, tx, id, d, now)
+	if err != nil {
+		return err
+	}
+	if !ready && !opts.Force {
+		return ErrNotDrained
+	}
+	res, err := tx.ExecContext(ctx,
+		`UPDATE machines SET token_hash = NULL, revoked_at = ?, rejected_reason = '', rejected_since = NULL, rejected_last_at = NULL
+		 WHERE id = ? AND revoked_at IS NULL`, Unix(now), id)
+	if err := oneRow(res, err); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM runners WHERE machine_id = ?`, id); err != nil {
+		return err
+	}
+	if err := endDrain(ctx, tx, id, now, ActionRevoke); err != nil {
+		return err
+	}
+	state := "serving"
+	switch {
+	case ready:
+		state = api.DrainDrained
+	case d.Draining() && d.Applied():
+		state = d.ReportedState
+	case d.Draining():
+		state = api.DrainPending
+	}
+	actor := opts.Actor
+	if actor == "" {
+		actor = ActorDashboard
+	}
+	if err := audit(ctx, tx, now, actor, ActionRevoke, id, auditDetail{Forced: opts.Force, State: state, Rev: d.Rev, Name: d.Name, IP: opts.IP}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ---------------------------------------------------------------------------
+// Reads for the drain view
+
+// DrainStop is one stop of a drain, kept after its runner row is gone.
+type DrainStop struct {
+	RootHash       string
+	Name           string
+	GitHubRunnerID int64
+	SignalledAt    time.Time
+	Uncertain      bool
+	Interrupted    bool
+}
+
+// DrainStops returns the stops of the machine's drain for rev.
+func (s *Store) DrainStops(ctx context.Context, id string, rev int64) ([]DrainStop, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT st.root_hash, st.name, st.github_runner_id, st.signalled_at, st.uncertain, st.interrupted
+		FROM drain_stops st JOIN drains d ON d.id = st.drain_id WHERE d.machine_id = ? AND d.rev = ? ORDER BY st.name, st.root_hash`, id, rev)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DrainStop
+	for rows.Next() {
+		var st DrainStop
+		var gid sql.NullInt64
+		var at int64
+		if err := rows.Scan(&st.RootHash, &st.Name, &gid, &at, &st.Uncertain, &st.Interrupted); err != nil {
+			return nil, err
+		}
+		st.GitHubRunnerID, st.SignalledAt = gid.Int64, Time(at)
+		out = append(out, st)
+	}
+	return out, rows.Err()
+}
+
+// DrainRunnerRow is a runner row with its drain columns.
+type DrainRunnerRow struct {
+	RootHash       string
+	Name           string
+	GitHubRunnerID int64
+	Listener, Busy bool
+	Managed        bool
+	Drain          string
+	SignalledAt    *time.Time
+	Interrupted    bool
+}
+
+// DrainRunners returns a machine's runners with their drain columns.
+func (s *Store) DrainRunners(ctx context.Context, id string) ([]DrainRunnerRow, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT root_hash, name, github_runner_id, listener, busy, managed, drain, signalled_at, interrupted
+		FROM runners WHERE machine_id = ? ORDER BY name COLLATE NOCASE, root_hash`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DrainRunnerRow
+	for rows.Next() {
+		var r DrainRunnerRow
+		var gid, sig sql.NullInt64
+		if err := rows.Scan(&r.RootHash, &r.Name, &gid, &r.Listener, &r.Busy, &r.Managed, &r.Drain, &sig, &r.Interrupted); err != nil {
+			return nil, err
+		}
+		r.GitHubRunnerID, r.SignalledAt = gid.Int64, NullTime(sig)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// RunnerJobsAround returns GitHub's jobs for a runner of the machine (by
+// GitHub id, else by name on that machine) that are in progress now, or were
+// in progress within 30 s of at when at is set. At most 10, newest first.
+func (s *Store) RunnerJobsAround(ctx context.Context, machineID string, gid int64, name string, at *time.Time) ([]JobRecord, error) {
+	if gid == 0 && name == "" {
+		return nil, nil
+	}
+	query := `SELECT j.id,j.run_id,j.run_attempt,j.repo,j.workflow_name,j.name,j.head_branch,j.event,j.head_sha,j.status,
+		j.conclusion,j.created_at,j.started_at,j.completed_at,j.runner_id,j.runner_name,j.runner_group_name,
+		j.ran_on,COALESCE(j.machine_id,''),COALESCE(m.display_name,''),COALESCE(m.os,''),j.labels_json,j.html_url
+		FROM jobs j LEFT JOIN machines m ON j.machine_id=m.id WHERE `
+	var args []any
+	if gid != 0 {
+		query += `j.runner_id = ?`
+		args = append(args, gid)
+	} else {
+		query += `j.machine_id = ? AND j.runner_name = ?`
+		args = append(args, machineID, name)
+	}
+	if at != nil {
+		query += ` AND (j.status = 'in_progress' OR (j.started_at IS NOT NULL AND j.started_at <= ? AND (j.completed_at IS NULL OR j.completed_at >= ?)))`
+		args = append(args, Unix(*at)+30, Unix(*at)-30)
+	} else {
+		query += ` AND j.status = 'in_progress'`
+	}
+	query += ` ORDER BY j.started_at DESC, j.id DESC LIMIT 10`
+	rows, err := s.DB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []JobRecord
+	for rows.Next() {
+		job, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, job)
+	}
+	return out, rows.Err()
+}
+
+// JobsStartedSince counts jobs GitHub shows starting on the machine at or
+// after t.
+func (s *Store) JobsStartedSince(ctx context.Context, machineID string, t time.Time) (int, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE machine_id = ? AND started_at >= ?`, machineID, Unix(t)).Scan(&n)
+	return n, err
+}
+
+// DrainInterval is one drain of a machine, half-open [From, To); To is nil
+// while it lasts. Capacity maths leaves these spans out (SPEC.md §6).
+type DrainInterval struct {
+	MachineID string
+	From      time.Time
+	To        *time.Time
+}
+
+// DrainIntervals returns every drain interval that overlaps [from, to).
+func (s *Store) DrainIntervals(ctx context.Context, from, to time.Time) ([]DrainInterval, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT machine_id, requested_at, ended_at FROM drains
+		WHERE requested_at < ? AND (ended_at IS NULL OR ended_at > ?) ORDER BY machine_id, requested_at`, Unix(to), Unix(from))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DrainInterval
+	for rows.Next() {
+		var iv DrainInterval
+		var start int64
+		var end sql.NullInt64
+		if err := rows.Scan(&iv.MachineID, &start, &end); err != nil {
+			return nil, err
+		}
+		iv.From, iv.To = Time(start), NullTime(end)
+		out = append(out, iv)
+	}
+	return out, rows.Err()
+}
+
+// AuditRow is one audit_log row.
+type AuditRow struct {
+	At        time.Time
+	Actor     string
+	Action    string
+	MachineID string
+	Detail    string
+}
+
+// AuditLog returns a machine's audit rows, oldest first.
+func (s *Store) AuditLog(ctx context.Context, machineID string) ([]AuditRow, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT at, actor, action, machine_id, detail_json FROM audit_log WHERE machine_id = ? ORDER BY id`, machineID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AuditRow
+	for rows.Next() {
+		var r AuditRow
+		var at int64
+		if err := rows.Scan(&at, &r.Actor, &r.Action, &r.MachineID, &r.Detail); err != nil {
+			return nil, err
+		}
+		r.At = Time(at)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// LatestAudit returns the machine's newest audit row, or nil.
+func (s *Store) LatestAudit(ctx context.Context, machineID string) (*AuditRow, error) {
+	rows, err := s.AuditLog(ctx, machineID)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	return &rows[len(rows)-1], nil
+}

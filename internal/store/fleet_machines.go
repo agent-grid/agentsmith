@@ -107,24 +107,10 @@ func (s *Store) RenameMachine(ctx context.Context, id, name string) error {
 	return oneRow(res, err)
 }
 
-// RevokeMachine deletes the machine's credential, marks it revoked and
-// removes its runners. Samples stay until the janitor ages them out.
+// RevokeMachine revokes a machine whatever its drain state (Revoke with
+// Force), as the dashboard.
 func (s *Store) RevokeMachine(ctx context.Context, id string, now time.Time) error {
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	res, err := tx.ExecContext(ctx,
-		`UPDATE machines SET token_hash = NULL, revoked_at = ?, rejected_reason = '', rejected_since = NULL, rejected_last_at = NULL
-		 WHERE id = ? AND revoked_at IS NULL`, Unix(now), id)
-	if err := oneRow(res, err); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM runners WHERE machine_id = ?`, id); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.Revoke(ctx, id, now, RevokeOptions{Force: true, DrainActor: DrainActor{Actor: ActorDashboard}})
 }
 
 func oneRow(res sql.Result, err error) error {
