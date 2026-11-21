@@ -248,5 +248,7 @@ function runnerDistribution(shares, key) {
     h('summary', { 'data-key': `dist:${key}`, tabindex: 0 }, // tabindex: refresh focus restore matches [tabindex]
        n === 1 ? runnerName(shares[0]) : `${n} runners`), list);
   more.addEventListener('toggle', () => { if (more.open) openDist.add(key); else openDist.delete(key); });
-  return h('div', { class: 'dist' }, bar, more);
+  // A focus scope per job, so a machine link repeated in other rows keeps
+  // its focus across a refresh.
+  return h('div', { class: 'dist', 'data-scope': `dist:${key}` }, bar, more);
 }

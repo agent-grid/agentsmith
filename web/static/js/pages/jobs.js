@@ -39,6 +39,7 @@ const QUEUE_TIP = 'Time from GitHub creating the job to a runner starting it.';
 // More filters: null follows the filters (open when one of them is set);
 // true/false is the user's own choice, kept across the 30 s refresh.
 let moreOpen = null;
+let moreSig = null; // the More-filter values last rendered; a change resets moreOpen
 // Settings for the first-run line, kept once fetched so a refresh renders
 // the final state at once.
 let lastSettings = null;
@@ -152,7 +153,7 @@ function jobsTable(jobs) {
     { label: queueHead(), num: true, cell: queueTimeCell },
     { label: 'Duration', num: true, cell: durationCell },
     { label: 'Started', num: true, cell: j => ago(j.started_at) },
-  ], jobs);
+  ], jobs, { rowKey: j => `job:${j.id}` }); // per-row focus scope for repeated links
 }
 
 // ---- filters -------------------------------------------------------------
@@ -212,6 +213,11 @@ function toolbar(d, set) {
   branch.addEventListener('change', () => set({ branch: branch.value.trim() }));
 
   const moreSet = MORE.filter(k => f[k]).length;
+  // A link or chip that changes a More filter (e.g. Repos → a job name)
+  // drops the user's earlier open/closed choice, so an applied filter is
+  // never hidden; a plain refresh keeps it.
+  const sig = MORE.map(k => f[k] || '').join('\u0000');
+  if (sig !== moreSig) { moreOpen = null; moreSig = sig; }
   const open = moreOpen === null ? moreSet > 0 : moreOpen;
   const extra = h('div', { class: 'filters-more', id: 'jobs-more-filters', hidden: !open },
     select('name', 'Job', jobNames.map(n => [n, n]), f.name, v => set({ name: v })),
@@ -244,7 +250,16 @@ function toolbar(d, set) {
 // ---- page ----------------------------------------------------------------
 
 // No jobs and no filters: one line and the next step, no filter wall.
+// The action carries a stable data-key so kit/preserve.js keeps its focus
+// across a refresh.
 function firstRun(ctx, d, st) {
+  const el = firstRunState(ctx, d, st);
+  const btn = el.querySelector('a, button');
+  if (btn) btn.dataset.key = 'jobs-empty-action';
+  return el;
+}
+
+function firstRunState(ctx, d, st) {
   if (st && !st.github_token_set) {
     return kit.emptyState({ text: 'No jobs yet.', action: { label: 'Connect GitHub', href: '#/settings', icon: 'plug', primary: true } });
   }
@@ -268,7 +283,13 @@ export function view(ctx, d) {
     const box = main.appendChild(h('section', { class: 'panel' }, firstRun(ctx, d, lastSettings)));
     if (d.settings) {
       d.settings.then(st => {
-        if (st && box.isConnected) box.replaceChildren(firstRun(ctx, d, st));
+        if (!st || !box.isConnected) return;
+        const next = firstRun(ctx, d, st);
+        if (next.textContent === box.textContent) return; // same line and action: keep the node and its focus
+        const hadFocus = box.contains(document.activeElement);
+        box.replaceChildren(next);
+        const btn = next.querySelector('a, button');
+        if (hadFocus && btn) btn.focus({ preventScroll: true });
       });
     }
     return;
