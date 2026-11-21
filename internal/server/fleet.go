@@ -47,6 +47,8 @@ func (s *Server) initFleet() error {
 
 	m.HandleFunc("POST /api/agent/v1/enroll", s.handleEnroll)
 	m.HandleFunc("POST /api/agent/v1/heartbeat", s.handleHeartbeat)
+	m.HandleFunc("GET /api/agent/v1/info", s.handleInfo)
+	m.HandleFunc("GET /api/agent/v1/credential", s.handleCredential)
 
 	m.HandleFunc("POST /api/ui/login", s.handleLogin)
 	m.HandleFunc("POST /api/ui/logout", s.requireSession(s.handleLogout))
@@ -65,6 +67,9 @@ func (s *Server) initFleet() error {
 
 // startFleet runs the janitor once now and then hourly until ctx ends.
 func (s *Server) startFleet(ctx context.Context) {
+	if rows, err := s.Store.ListMachines(ctx); err == nil {
+		s.logOutOfWindow(rows)
+	}
 	s.goBackground(func() {
 		t := time.NewTicker(janitorEvery)
 		defer t.Stop()
@@ -173,8 +178,10 @@ func hourlySparks(samples []store.UtilSample, memTotal uint64) sparks {
 	return out
 }
 
+// online is the one rule for "current" (store.MachineRow.Current): a recent
+// accepted heartbeat and no refusal at or after it.
 func (s *Server) online(m store.MachineRow, now time.Time) bool {
-	return m.LastSeenAt != nil && now.Sub(*m.LastSeenAt) <= store.OnlineAfter
+	return m.Current(now)
 }
 
 // buildMachine assembles api.Machine from a row and its runner counts.
@@ -182,6 +189,7 @@ func (s *Server) buildMachine(ctx context.Context, m store.MachineRow, rc store.
 	out := api.Machine{
 		ID: m.ID, DisplayName: m.DisplayName, Host: m.Host, CreatedAt: m.CreatedAt,
 		LastSeenAt: m.LastSeenAt, Status: api.MachineOffline,
+		Agent: agentInfo(m),
 	}
 	on := s.online(m, now)
 	out.Runners.Total = rc.Total

@@ -91,9 +91,10 @@ func TestEnrollUsesExpiryAndResponse(t *testing.T) {
 			t.Fatalf("token %q: %d", tok[:min(len(tok), 12)], code)
 		}
 	}
-	// Over-long host strings are rejected.
+	// Over-long host strings are rejected (after the token check, §9.1).
 	h := testHost(strings.Repeat("x", maxString+1))
-	if resp, _ := e.do("POST", "/api/agent/v1/enroll", api.EnrollRequest{JoinToken: jt2.Token, Host: h}, withoutHeader("Origin")); resp.StatusCode != http.StatusBadRequest {
+	jt3 := e.joinToken(api.JoinTokenRequest{TTLMinutes: 5})
+	if resp, _ := e.do("POST", "/api/agent/v1/enroll", api.EnrollRequest{JoinToken: jt3.Token, Host: h}, withoutHeader("Origin")); resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("long hostname: %d", resp.StatusCode)
 	}
 }

@@ -16,22 +16,46 @@ type MachineRow struct {
 	DisplayName string
 	Host        api.Host
 	CreatedAt   time.Time
-	LastSeenAt  *time.Time
+	LastSeenAt  *time.Time // receipt time of the last accepted heartbeat
+	// ProtocolVersion is the agent protocol last reported (1 for legacy).
+	ProtocolVersion int
+	// Rejected is set while the latest heartbeat attempt was refused (426).
+	Rejected *api.AgentRejection
 }
 
-const machineCols = `id, display_name, hostname, os, arch, cpu_model, cores, mem_total, kernel, uptime_s, agent_version, created_at, last_seen_at`
+// Current is the one rule for "current" (SPEC.md §9.1): the last accepted
+// heartbeat is at most OnlineAfter old and no refusal was recorded at or
+// after it. CurrentSQL is the same rule for queries over machines m.
+func (m MachineRow) Current(now time.Time) bool {
+	if m.LastSeenAt == nil || now.Sub(*m.LastSeenAt) > OnlineAfter {
+		return false
+	}
+	return m.Rejected == nil || m.Rejected.LastAt.Before(*m.LastSeenAt)
+}
+
+// CurrentSQL is MachineRow.Current as a predicate over machines m; its one
+// parameter is the cutoff (now − OnlineAfter) in unix seconds.
+const CurrentSQL = `(m.last_seen_at >= ? AND (m.rejected_last_at IS NULL OR m.rejected_last_at < m.last_seen_at))`
+
+const machineCols = `id, display_name, hostname, os, arch, cpu_model, cores, mem_total, kernel, uptime_s, agent_version, created_at, last_seen_at,
+	protocol_version, rejected_reason, rejected_since, rejected_last_at`
 
 func scanMachine(sc interface{ Scan(...any) error }) (MachineRow, error) {
 	var m MachineRow
 	var mem, up, created int64
-	var seen sql.NullInt64
+	var seen, since, last sql.NullInt64
+	var reason string
 	err := sc.Scan(&m.ID, &m.DisplayName, &m.Host.Hostname, &m.Host.OS, &m.Host.Arch, &m.Host.CPUModel,
-		&m.Host.Cores, &mem, &m.Host.Kernel, &up, &m.Host.AgentVersion, &created, &seen)
+		&m.Host.Cores, &mem, &m.Host.Kernel, &up, &m.Host.AgentVersion, &created, &seen,
+		&m.ProtocolVersion, &reason, &since, &last)
 	if err != nil {
 		return m, err
 	}
 	m.Host.MemTotal, m.Host.UptimeS = uint64(max(mem, 0)), uint64(max(up, 0))
 	m.CreatedAt, m.LastSeenAt = Time(created), NullTime(seen)
+	if reason != "" && since.Valid && last.Valid {
+		m.Rejected = &api.AgentRejection{Reason: reason, Since: Time(since.Int64), LastAt: Time(last.Int64)}
+	}
 	return m, nil
 }
 
@@ -92,7 +116,8 @@ func (s *Store) RevokeMachine(ctx context.Context, id string, now time.Time) err
 	}
 	defer func() { _ = tx.Rollback() }()
 	res, err := tx.ExecContext(ctx,
-		`UPDATE machines SET token_hash = NULL, revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, Unix(now), id)
+		`UPDATE machines SET token_hash = NULL, revoked_at = ?, rejected_reason = '', rejected_since = NULL, rejected_last_at = NULL
+		 WHERE id = ? AND revoked_at IS NULL`, Unix(now), id)
 	if err := oneRow(res, err); err != nil {
 		return err
 	}

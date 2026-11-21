@@ -2,6 +2,7 @@ package server
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -56,12 +57,46 @@ func checkHost(h api.Host) error {
 
 // handleEnroll: POST /api/agent/v1/enroll.
 func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
-	var req api.EnrollRequest
-	if !readObject(w, r, &req, maxJSONBody) {
+	// Order (SPEC.md §9.1): envelope (400) → join token usable (401) →
+	// window (426) → everything else. A 426 consumes, mints and creates
+	// nothing.
+	raw, members, ok := readRawObject(w, r, maxJSONBody)
+	if !ok {
 		return
 	}
-	if !strings.HasPrefix(req.JoinToken, "asj_") || len(req.JoinToken) > maxTokenLen {
+	var joinToken string
+	if t, present := members["join_token"]; present && json.Unmarshal(t, &joinToken) != nil {
+		badRequest(w, "join_token must be a string")
+		return
+	}
+	protocol, ok := envelopeProtocol(members)
+	if !ok {
+		badRequest(w, "protocol_version must be a non-negative integer")
+		return
+	}
+	if !strings.HasPrefix(joinToken, "asj_") || len(joinToken) > maxTokenLen {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "invalid, expired or used-up join token")
+		return
+	}
+	ctx, now := r.Context(), s.Now()
+	joinHash := hashToken(joinToken)
+	jt, err := s.Store.UsableJoinToken(ctx, joinHash, now)
+	if errors.Is(err, store.ErrJoinToken) {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "invalid, expired or used-up join token")
+		return
+	}
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	if reason := windowReason(protocol); reason != "" {
+		s.Log.Info("enroll refused: agent protocol outside window", "reason", reason, "agent_protocol", protocol)
+		writeUpgradeRequired(w, reason, protocol)
+		return
+	}
+	var req api.EnrollRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		badRequest(w, "invalid JSON body")
 		return
 	}
 	if err := checkHost(req.Host); err != nil {
@@ -81,17 +116,6 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, now := r.Context(), s.Now()
-	joinHash := hashToken(req.JoinToken)
-	jt, err := s.Store.UsableJoinToken(ctx, joinHash, now)
-	if errors.Is(err, store.ErrJoinToken) {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "invalid, expired or used-up join token")
-		return
-	}
-	if err != nil {
-		s.internalError(w, r, err)
-		return
-	}
 
 	// Mint the registration token before consuming a use, so a GitHub failure
 	// leaves the join token usable for a retry.
@@ -149,7 +173,8 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Log.Info("machine enrolled", "machine_id", id, "name", name, "runner_spec", prov != nil)
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, api.EnrollResponse{MachineID: id, AgentToken: cred, ServerTime: s.Now().UTC(), Provision: prov})
+	info := serverInfo()
+	writeJSON(w, http.StatusOK, api.EnrollResponse{MachineID: id, AgentToken: cred, ServerTime: s.Now().UTC(), Provision: prov, Server: &info})
 }
 
 // agentMachine resolves the bearer credential to a machine id. The machine
@@ -260,10 +285,38 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var hb api.Heartbeat
-	if !readObject(w, r, &hb, maxHeartbeatBody) {
+	// Order (SPEC.md §9.1): credential (401) → body and object (400) →
+	// envelope (400) → window (426) → today's decoding (400).
+	raw, members, ok := readRawObject(w, r, maxHeartbeatBody)
+	if !ok {
 		return
 	}
+	protocol, ok := envelopeProtocol(members)
+	if !ok {
+		badRequest(w, "protocol_version must be a non-negative integer")
+		return
+	}
+	if reason := windowReason(protocol); reason != "" {
+		err := s.Store.RecordRefusal(r.Context(), id, s.Now(), store.Refusal{
+			ProtocolVersion: protocol, AgentVersion: refusedAgentVersion(members), Reason: reason,
+		})
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "unknown or revoked agent credential")
+			return
+		}
+		if err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+		writeUpgradeRequired(w, reason, protocol)
+		return
+	}
+	var hb api.Heartbeat
+	if err := json.Unmarshal(raw, &hb); err != nil {
+		badRequest(w, "invalid JSON body")
+		return
+	}
+	hb.ProtocolVersion = protocol
 	if err := validateHeartbeat(&hb); err != nil {
 		badRequest(w, "%s", err.Error())
 		return
@@ -302,5 +355,6 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if res.RunnersChanged {
 		s.onRunnersChanged(r.Context(), id)
 	}
-	writeJSON(w, http.StatusOK, api.HeartbeatResponse{ServerTime: now.UTC()})
+	info := serverInfo()
+	writeJSON(w, http.StatusOK, api.HeartbeatResponse{ServerTime: now.UTC(), Server: &info})
 }
