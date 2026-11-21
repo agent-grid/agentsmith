@@ -14,7 +14,10 @@ func (s *Server) seedDemo(ctx context.Context) error {
 	if err := s.Store.SeedJobDemo(ctx, s.Now()); err != nil {
 		return err
 	}
-	return s.Store.SeedDemoAgents(ctx, s.Now(), demoAgentVersions(s.buildVersion()))
+	if err := s.Store.SeedDemoAgents(ctx, s.Now(), demoAgentVersions(s.buildVersion())); err != nil {
+		return err
+	}
+	return s.Store.SeedDemoDrain(ctx, s.Now())
 }
 
 // demoAgentVersions derives, from the server's build version, the agent
@@ -54,6 +57,9 @@ func (s *Server) keepDemoAlive(ctx context.Context) {
 		case <-ticker.C:
 			if err := s.Store.RefreshJobDemo(ctx, s.Now()); err != nil && ctx.Err() == nil {
 				s.Log.Warn("could not refresh demo samples")
+			}
+			if err := s.Store.RefreshDemoDrain(ctx); err != nil && ctx.Err() == nil {
+				s.Log.Warn("could not refresh the demo drain")
 			}
 		}
 	}

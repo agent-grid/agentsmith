@@ -264,7 +264,7 @@ func TestDrainStreakRepeatDoesNotRefreshTheTime(t *testing.T) {
 	}
 	d.advance(20 * time.Second)
 	d.beatAt(last, report(rev, api.ReportDrained, bootA), nil, true) // a repeat
-	d.advance(11 * time.Second)                                       // 31 s after the last scan counted
+	d.advance(11 * time.Second)                                      // 31 s after the last scan counted
 	if m := d.machine(); m.Drain.State == api.DrainDrained {
 		t.Fatal("a repeated scan refreshed the readiness time")
 	}
@@ -501,7 +501,7 @@ func TestDrainRateLimitOnlyOnDashboardStarts(t *testing.T) {
 	for i := 0; i < store.DrainStartsPerHour; i++ {
 		d.drain(api.UntilReboot)
 		d.mustStatus(http.StatusOK, "PUT", path, api.DrainRequest{Until: api.UntilUndrain}) // until: never limited
-		d.mustStatus(http.StatusOK, "DELETE", path, nil)                                   // undrain: never limited
+		d.mustStatus(http.StatusOK, "DELETE", path, nil)                                    // undrain: never limited
 		d.advance(time.Minute)
 	}
 	resp, body := d.do("PUT", path, api.DrainRequest{Until: api.UntilReboot})
