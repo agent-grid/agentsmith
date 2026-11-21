@@ -39,7 +39,11 @@ const QUEUE_TIP = 'Time from GitHub creating the job to a runner starting it.';
 // More filters: null follows the filters (open when one of them is set);
 // true/false is the user's own choice, kept across the 30 s refresh.
 let moreOpen = null;
-let moreSig = null; // the More-filter values last rendered; a change resets moreOpen
+let moreSig = null; // the More-filter values last rendered; a new value resets moreOpen
+let moreShown = false; // whether the panel was open in the last render
+// The filter control the user just changed: the change re-routes the page,
+// so the new render puts focus back on it.
+let refocus = null;
 // Settings for the first-run line, kept once fetched so a refresh renders
 // the final state at once.
 let lastSettings = null;
@@ -165,7 +169,7 @@ function select(name, label, options, value, onChange, { groups } = {}) {
     groups ? groups.map(([g, opts]) => h('optgroup', { label: g }, opts.map(opt))) : options.map(opt));
   const known = groups ? groups.some(([, opts]) => opts.some(([v]) => v === value)) : options.some(([v]) => v === value);
   if (value && !known) sel.appendChild(h('option', { value, selected: true }, value));
-  sel.addEventListener('change', () => onChange(sel.value));
+  sel.addEventListener('change', () => { refocus = name; onChange(sel.value); });
   return h('div', { class: 'field' }, h('label', null, label), sel);
 }
 
@@ -207,18 +211,24 @@ function toolbar(d, set) {
   const wf = f.workflow ? workflows.filter(w => w.workflow === f.workflow) : workflows;
   const jobNames = [...new Set(wf.flatMap(w => w.jobs.map(j => j.name)))].sort();
 
-  const branch = h('input', { type: 'text', class: 'mono', value: f.branch || '', placeholder: 'exact name', 'aria-label': 'Branch' });
+  const branch = h('input', { type: 'text', name: 'branch', class: 'mono', value: f.branch || '', placeholder: 'exact name', 'aria-label': 'Branch' });
   const branchForm = h('form', { class: 'field' }, h('label', null, 'Branch'), branch);
-  branchForm.addEventListener('submit', e => { e.preventDefault(); set({ branch: branch.value.trim() }); });
-  branch.addEventListener('change', () => set({ branch: branch.value.trim() }));
+  branchForm.addEventListener('submit', e => { e.preventDefault(); refocus = 'branch'; set({ branch: branch.value.trim() }); });
+  branch.addEventListener('change', () => { refocus = 'branch'; set({ branch: branch.value.trim() }); });
 
   const moreSet = MORE.filter(k => f[k]).length;
   // A link or chip that changes a More filter (e.g. Repos → a job name)
   // drops the user's earlier open/closed choice, so an applied filter is
   // never hidden; a plain refresh keeps it.
   const sig = MORE.map(k => f[k] || '').join('\u0000');
-  if (sig !== moreSig) { moreOpen = null; moreSig = sig; }
+  // Clearing one inside the open panel keeps it as it was shown.
+  if (sig !== moreSig) {
+    if (moreSet > 0) moreOpen = null;
+    else if (moreShown) moreOpen = true;
+    moreSig = sig;
+  }
   const open = moreOpen === null ? moreSet > 0 : moreOpen;
+  moreShown = open;
   const extra = h('div', { class: 'filters-more', id: 'jobs-more-filters', hidden: !open },
     select('name', 'Job', jobNames.map(n => [n, n]), f.name, v => set({ name: v })),
     select('machine', 'Fleet machine', d.machines.map(m => [m.id, m.display_name]), f.machine, v => set({ machine: v })),
@@ -228,6 +238,7 @@ function toolbar(d, set) {
   }, lucide('chevron-right'), h('span', { class: 'lbl' }, moreSet ? `More filters (${moreSet})` : 'More filters'));
   toggle.addEventListener('click', () => {
     moreOpen = extra.hidden;
+    moreShown = moreOpen;
     extra.hidden = !moreOpen;
     toggle.setAttribute('aria-expanded', moreOpen ? 'true' : 'false');
   });
@@ -280,6 +291,7 @@ export function view(ctx, d) {
   main.appendChild(ui.pageHead(ctx, 'Jobs', ui.windowPicker(ctx, d.window)));
 
   if (!d.items.length && !any) {
+    refocus = null; // no toolbar on this state
     const box = main.appendChild(h('section', { class: 'panel' }, firstRun(ctx, d, lastSettings)));
     if (d.settings) {
       d.settings.then(st => {
@@ -302,6 +314,11 @@ export function view(ctx, d) {
   const body = h('div');
   const more = h('div', { class: 'row jobs-foot' });
   main.appendChild(ui.panel(`Jobs created in the last ${d.window}`, [toolbar(d, set), chipRow, body, more], { flush: true }));
+  if (refocus) {
+    const el = main.querySelector(`.jobs-filters [name="${refocus}"]`);
+    refocus = null;
+    if (el) el.focus({ preventScroll: true });
+  }
 
   let items = d.items.slice();
   let next = d.next;
