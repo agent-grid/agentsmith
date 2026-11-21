@@ -148,7 +148,7 @@ What follows from it:
 
 **The instruction.** The server may ask an agent for exactly one thing: a desired state, `serve` or `drain`.
 
-- **Where it travels:** every heartbeat response carries `drain: {desired, rev}` (§5.1). The agent opens no port and polls nothing else.
+- **Where it travels:** every heartbeat response carries `drain: {desired, rev}` (§5.1). It is the only instruction in the reply; #77's `server` object beside it is information. The agent opens no port and polls nothing else.
 - **`rev`:** the Unix time in milliseconds of the write, forced to increase per machine; 0 for a machine never drained. It changes whenever `desired` changes: a drain, an undrain, a reboot return, a new drain after a local undrain. A change of `until` does not change it, because the agent never learns `until`.
 - **Applying it:** the agent takes the response's instruction whenever the pair `(desired, rev)` differs from the one it holds. Heartbeats are sent one at a time, so responses cannot arrive out of order.
 - **Writing it:** to `agent.json` first, then acting. The write uses the existing config lock (`flock` on `.config.lock`), a temp file created `0600` and a rename, the same as `runner add` and `runner remove`. Inside the lock the agent checks that the file still holds the machine id the heartbeat was sent for; if not, the response is dropped. So a late response cannot bring an old instruction back after `join`.
@@ -296,6 +296,12 @@ serving ──drain──▶ pending ──agent reports this rev──▶ drain
 - **Removal:** revoking a machine needs `drain.state = drained`, checked again inside the revoke transaction with the 30 s freshness rule, or an explicit `force`. Revoke never stops a runner, so removing a machine that still serves leaves its runners taking jobs unseen. A machine that last reported drained and is now offline needs `force`; the dialog shows "Last known: drained 14:02". A revoked machine that was drained stays drained, because its agent gets 401 and no longer hears from the server. `agentsmith agent undrain` or a new `join` brings it back.
 - **Capacity and utilization:** time inside a drain interval is left out (§6). Jobs that ran there still count as work done.
 
+**What the UI must say.** Someone about to drain a machine in the middle of a long job must not have to guess what happens to it. One fixed line says it: **"Waits for running jobs to finish; never stops a running job"**.
+
+- **Where:** in the Drain dialog, above the Drain button, and on the machine page beside the state while it is `draining`.
+- **Why "running":** the line claims only what holds. A job that arrives in the instant an idle runner is stopped can be interrupted (best effort, above), and that case has its own line, "Possible interruption".
+- **Still no prose:** it is one line in both places, never a paragraph.
+
 **Who can drain.** The dashboard admin (session, browser-write rules) and whoever owns the server's data directory (`agentsmith server drain`, which writes the database like `server watch`). No agent can drain a machine, its own included.
 
 **Security.**
@@ -428,13 +434,23 @@ serving ──drain──▶ pending ──agent reports this rev──▶ drain
 - **Remove the runner's labels through the API.** It needs an administration token and a GitHub call on the drain path, and does nothing for jobs that ask only for the default labels (whether those can be removed was not checked).
 - **Freeze the listener (SIGSTOP), then decide.** It barely narrows the window and can leave a frozen runner behind.
 
-**Open questions for the owner.** The design above assumes each default.
+**Decided by default (revisitable before release).** The owner's coordinator took each recommended default. Each entry says what changes if the owner overrides it.
 
-1. **Is a best-effort stop acceptable?** Default: yes. The alternative is that drain never signals anything and the operator stops idle managed runners by hand, with the same race.
-2. **A reboot faster than 30 s of silence does not return by itself.** Default: keep the 30 s rule, since it is what stops a forged return, and show "rebooted: undrain to return".
-3. **GitHub can only withhold "safe to reboot".** Default: when the poller has no data or is failing, the agent's report decides. Requiring GitHub's confirmation would make drain unusable without a token.
-4. **A machine that reported drained and then went offline needs `force` to revoke.** Default: yes, with "Last known: drained" in the dialog.
-5. **Migration order with #77.** Default: #77 takes v2 and drain v3 (§10).
+1. **Drain is best effort and stops only idle runners.**
+   - **Default:** one SIGINT to a managed runner that looks idle; a runner that shows a job is never signalled.
+   - **If overridden (never signal):** steps 3 to 7 of "Managed runners" go, with the stop records and `interrupted`. Idle managed runners are then listed under "stop these yourself", and the machine waits in `idle` until the operator stops them.
+2. **A fast reboot needs a manual undrain.**
+   - **Default:** a reboot with less than 30 s of silence does not return by itself; the state reads "rebooted: undrain to return".
+   - **If overridden (a shorter silence, or none):** the threshold in "The return" changes, and the Security entry for `boot` has to say how far a forged return is then still held back.
+3. **With no GitHub data, the agent's report decides "safe to reboot".**
+   - **Default:** GitHub can only withhold "safe".
+   - **If overridden (GitHub must confirm):** the server's rule gains "a successful poll newer than the report", `drained` gains a reason for "GitHub not checked", and drain needs a working token.
+4. **Revoking a drained machine that is offline needs `force`.**
+   - **Default:** the dialog shows "Last known: drained 14:02" and asks for the checkbox.
+   - **If overridden:** revoke accepts a stale `drained`, and the freshness check in the revoke transaction applies only to machines that are online.
+5. **Migrations: #77 is v2, drain is v3.**
+   - **Default:** as in §10.
+   - **If overridden:** only the two numbers change. Both migrations are additive and independent.
 
 [r-run]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutroot/run.sh#L13-L30
 [r-runtrap]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutroot/run.sh#L89-L93
@@ -475,7 +491,7 @@ The dashboard is for a private network (Tailscale, WireGuard or a trusted LAN). 
 - **Browser boundary.** Everything under `/api/ui/` except `POST /api/ui/login` needs a session. Every state-changing request, login included, must carry an `Origin` equal to `public_url`'s origin or to `scheme://Host` of the request, and `Content-Type: application/json`; otherwise 403. Responses carry `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a CSP of `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:`. The UI writes all dynamic text with `textContent` and only links to `https://github.com/…` URLs. Runner, branch, workflow and job names are attacker-influenced strings.
 - **Enrollment.** Join token: `asj_` + 32 random bytes (base32), stored as SHA-256 with expiry (default 1 h) and uses (default 1). Enroll is one transaction: check expiry and uses, decrement, create machine and credential. The agent credential is `asa_` + 32 random bytes, stored as SHA-256 server-side and in `agent.json` (`0600`) on the machine. The token is read from `AGENTSMITH_JOIN_TOKEN` or stdin (`-`); passing it as an argument works but is discouraged. The pasted one-line command puts a single-use, one-hour token in shell history; the installer also accepts no token and then prompts for it on the terminal without echo. Responses that carry tokens set `Cache-Control: no-store`. A join token with a runner spec is single-use and lasts at most 1 hour: creating one with other uses or TTL is refused with 400, and enroll refuses a stored one that exceeds those limits with 403.
 - **Agent credential = heartbeat only.** It authenticates heartbeats for its own machine (the machine id comes from the credential, never from the body). It cannot read dashboard data and cannot mint GitHub tokens. Revoking a machine in the UI deletes the credential; the agent then gets 401 and stops sending.
-- **The only instruction to an agent.** A heartbeat response may carry one thing besides the time: the drain instruction, `serve` or `drain` (§3.4). It names no runner, path or command. The agent can act on it only by not starting its managed runners and by sending one SIGINT to one that is idle, never SIGKILL. That stop is best effort (§3.4). The credential gains no new call, and §3.4 lists what its heartbeats can now affect.
+- **The only instruction to an agent.** A heartbeat reply holds the time, `server` (information, never an instruction; #77, §9.1) and `drain` (the one instruction: `serve` or `drain`, §3.4). Both are optional on the wire: a server that predates either leaves it out. Nothing in any reply makes an agent download, replace or run anything. `drain` names no runner, path or command. The agent can act on it only by not starting its managed runners and by sending one SIGINT to one that is idle, never SIGKILL. That stop is best effort (§3.4). The credential gains no new call, and §3.4 lists what its heartbeats can now affect.
 - **Runner provisioning.** A registration token is minted only (a) at enroll time, when the admin created the join token with a runner spec, for exactly that repo, and (b) by the operator on their own (`--token -`). The repo must be on the watch list. The token is handed to `config.sh` through the environment and is never logged, stored or shown.
 - **GitHub token.** Lives only in the server's SQLite `secrets` table (`0600` file in a `0700` dir). No API returns it; Settings shows only "configured". A fine-grained PAT has one repository selection and one permission set, so least privilege needs two tokens: the poll token (`Actions: read` on the watched repos, plus `Administration: read` if you want runner labels) and an optional provision token (`Administration: write` on only the repos where the server may register runners). Registration tokens are minted with the provision token, falling back to the poll token.
 - **Connect GitHub (device flow).** See §4.1. The app connection is read-only; the provision PAT stays the only way to register runners, and the pasted poll PAT stays as a fallback.
@@ -623,7 +639,7 @@ type DrainReport struct {
 }
 ```
 
-- `HeartbeatResponse` gains `drain *DrainOrder`; `server_time` stays. `Heartbeat` gains `drain *DrainReport`.
+- `HeartbeatResponse` gains `drain *DrainOrder`; `server_time` stays, and so does #77's informational `server`. `Heartbeat` gains `drain *DrainReport`.
 - `RunnerState` gains three fields, set only while the agent holds `drain`:
   - `drain`: `job` (shows a job), `stopping` (managed, idle, signalled or about to be), `stuck` (signalled, did not stop), `stopped`, or `listening` (not ours to stop, idle, can still take a job);
   - `signalled_at`: when the agent sent the SIGINT;
@@ -766,8 +782,9 @@ Dark, dense, numbers in a monospace face with tabular figures. The sidebar has a
 2. **Machines:** table (name, OS/arch, status with "last seen" for offline machines, busy of online runners, CPU, RAM and disk each as a 24 h sparkline on a shared 0–100% scale plus the current %, 24 h utilization). Hovering or focusing a sparkline shows the hour and its value; an hour-less series draws only the baseline. Offline rows show last-known values muted and no current runner counts. **Machine detail:** H1 with status; tiles for CPU, memory, disk and busy runners ("Now", or one timestamped "Last reported" snapshot when offline); CPU, memory, load and average-busy-runner charts with their latest value (1 h / 24 h / 7 d; one empty row when the window has no samples); runners (name, status, managed or read-only, labels; scope, GitHub status, version and directory id behind an info button); recent jobs. A Manage menu holds Rename, Host details and Disconnect (revoke, confirmed in a dialog with Cancel). **Drain (§3.4, not built yet):**
    - **Table:** the status cell adds a drain chip with the one-line state from §3.4, a shape and a word, never colour alone.
    - **Manage menu:** Drain, or Undrain while a drain exists.
-   - **Drain dialog:** two choices, "Until the next reboot" and "Until I undrain", neither preselected. Drain stays disabled until one is picked. Cancel.
+   - **Drain dialog:** two choices, "Until the next reboot" and "Until I undrain", neither preselected. Above the button, one line: "Waits for running jobs to finish; never stops a running job". Drain stays disabled until a choice is picked. Cancel.
    - **Machine detail:** the drain line sits under the H1, with "Requested 14:02 · dashboard". A Drain panel lists every runner, one line each: name, managed or read-only, and its state ("job running" with the job link when known, "stopping", "did not stop", "stopped 14:02" or "still listening"). Runners that are not ours sit under the heading "Waiting for idle: stop these yourself". A stop that may have caught a job reads "Possible interruption 14:02: check 1 job". A runner that keeps taking jobs shows "3 jobs started since the request".
+   - **While `draining`:** the same line, "Waits for running jobs to finish; never stops a running job", sits beside the state.
    - **Only `drained` says "safe to reboot".** `idle` reads "Idle now · stop 1 listening runner".
    - **Disconnect dialog:** enabled when drained. Otherwise it shows the state, for example "Last known: drained 14:02", and a checkbox "Disconnect without draining" enables it and sends `force`.
    - **No prose:** every drain state is one line; there is no explanatory paragraph.
