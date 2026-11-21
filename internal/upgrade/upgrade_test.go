@@ -72,24 +72,88 @@ func TestSHA256MismatchWhenBytesIdentical(t *testing.T) {
 	}
 }
 
+// TestDowngrade: only a server build older than the installed one needs
+// --allow-downgrade.
 func TestDowngrade(t *testing.T) {
+	served := fakeBinary("v0.4.0", false, true)
+	h := newHarness(t, fakeBinary("v0.5.0", false, false), "v0.4.0", served)
+	if code := h.run(); code != ExitRefused || h.digest("agentsmith") == sum(served) {
+		t.Fatalf("downgrade not refused: %d", code)
+	}
+	if code := h.run("--allow-downgrade"); code != ExitOK || h.digest("agentsmith") != sum(served) {
+		t.Fatalf("--allow-downgrade: %d", code)
+	}
+}
+
+// TestR2UnorderableVersionsProceedPinnedByDigest: different, unknown and
+// equal strings with different bytes need no flag; the manifest's SHA-256
+// proves the download, and one line says the order is unknown.
+func TestR2UnorderableVersionsProceedPinnedByDigest(t *testing.T) {
 	for _, tc := range []struct{ installed, server string }{
-		{"v0.5.0", "v0.4.0"},                       // older
 		{"v0.4.0-dirty", "v0.4.0"},                 // different
 		{"0.0.0-dev", "v0.4.0"},                    // unknown
 		{"v0.4.0", "v0.4.0"},                       // same string, different bytes
 		{"v0.4.0-3-gabc1234", "v0.4.0-3-gdef5678"}, // different
+		{"abc1234", "def5678"},                     // deploys stamp a bare short SHA
 	} {
 		t.Run(tc.installed, func(t *testing.T) {
 			served := fakeBinary(tc.server, false, true)
 			h := newHarness(t, fakeBinary(tc.installed, false, false), tc.server, served)
-			if code := h.run(); code != ExitRefused || h.digest("agentsmith") == sum(served) {
-				t.Fatalf("downgrade not refused: %d", code)
+			if code := h.run(); code != ExitOK || h.digest("agentsmith") != sum(served) || h.digest("agentsmith.prev") != sum(fakeBinary(tc.installed, false, false)) {
+				t.Fatalf("exit %d", code)
 			}
-			if code := h.run("--allow-downgrade"); code != ExitOK || h.digest("agentsmith") != sum(served) {
-				t.Fatalf("--allow-downgrade: %d", code)
+			if tc.installed != "v0.4.0" && !strings.Contains(h.out.String(), "integrity is proven by its SHA-256") {
+				t.Fatal(h.out.String())
 			}
 		})
+	}
+}
+
+// TestR2BareSHAToBareSHA: a deploy-stamped agent upgrades to another
+// deploy-stamped build without flags, and a wrong --sha256 still stops it.
+func TestR2BareSHAToBareSHA(t *testing.T) {
+	installed, served := fakeBinary("abc1234", false, false), fakeBinary("def5678", false, true)
+	h := newHarness(t, installed, "def5678", served)
+	if code := h.run("--sha256", strings.Repeat("ab", 32)); code != ExitRefused || h.digest("agentsmith") != sum(installed) {
+		t.Fatalf("--sha256 mismatch: %d", code)
+	}
+	if code := h.run("--sha256", sum(served)); code != ExitOK || h.digest("agentsmith") != sum(served) {
+		t.Fatalf("bare SHA upgrade: %d", code)
+	}
+}
+
+// TestR2InstalledFileThatDoesNotAnswerVersionNeedsForce: an installed file
+// that does not answer `version` is still refused without --force.
+func TestR2InstalledFileThatDoesNotAnswerVersionNeedsForce(t *testing.T) {
+	notAgent := []byte("#!/bin/sh\nexit 3\n")
+	h := newHarness(t, notAgent, "v0.4.0", newBin)
+	if code := h.run(); code != ExitRefused || h.digest("agentsmith") != sum(notAgent) {
+		t.Fatalf("exit %d", code)
+	}
+	if code := h.run("--force"); code != ExitOK || h.digest("agentsmith") != sum(newBin) {
+		t.Fatalf("--force: %d", code)
+	}
+}
+
+// TestR2F6PackageOwnedRestartOnlyProceeds: the package guard blocks only
+// binary mutations. A package-owned file already at the manifest's digest is
+// restarted; a replace on it is still refused.
+func TestR2F6PackageOwnedRestartOnlyProceeds(t *testing.T) {
+	h := newHarness(t, newBin, "v0.4.0", newBin)
+	owned := h.binary
+	h.env.PackageOwned = func(p string) bool { return p == owned }
+	if code := h.run(); code != ExitOK || h.mgr.restarts != 1 || h.digest("agentsmith.prev") != "" {
+		t.Fatalf("restart-only on a package-owned file: exit %d restarts %d", code, h.mgr.restarts)
+	}
+	h = newHarness(t, oldBin, "v0.4.0", newBin)
+	owned = h.binary
+	h.env.PackageOwned = func(p string) bool { return p == owned }
+	if code := h.run(); code != ExitRefused || h.digest("agentsmith") != sum(oldBin) || h.mgr.restarts != 0 || len(h.leftovers()) != 0 {
+		t.Fatalf("replace on a package-owned file: exit %d", code)
+	}
+	writeExec(t, filepath.Join(filepath.Dir(h.binary), "agentsmith.prev"), fakeBinary("v0.2.0", false, false), 0o755)
+	if code := h.run("--rollback"); code != ExitRefused || h.digest("agentsmith") != sum(oldBin) {
+		t.Fatalf("rollback on a package-owned file: exit %d", code)
 	}
 }
 

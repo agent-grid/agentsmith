@@ -102,16 +102,26 @@ func parseFlags(args []string) (Options, error) {
 
 // run is one upgrade or rollback.
 type run struct {
-	ctx      context.Context
-	env      *Env
-	opts     Options
-	unit     *service.AgentUnit
-	mgr      Manager
-	binary   string // live path
-	live     string // base name
-	dir      *protectedDir
-	cfg      *config.Config // agent.json, when readable
-	draining bool
+	ctx       context.Context
+	env       *Env
+	opts      Options
+	unit      *service.AgentUnit
+	mgr       Manager
+	binary    string // live path
+	live      string // base name
+	dir       *protectedDir
+	cfg       *config.Config // agent.json, when readable
+	recovered string         // the journaled op this run finished, if any
+}
+
+// packageGuard runs before every change to the binary (replace, restore,
+// rollback). Restart-only changes no byte, so a package-owned file at the
+// manifest's digest is only restarted (design review R2/F6).
+func (r *run) packageGuard() error {
+	if r.env.PackageOwned(r.binary) {
+		return fmt.Errorf("%s belongs to a package manager; upgrade it with that package manager", r.binary)
+	}
+	return nil
 }
 
 func (r *run) say(format string, a ...any) {
@@ -128,9 +138,6 @@ func Run(ctx context.Context, env *Env, opts Options) int {
 	if code, ok := r.locate(); !ok {
 		return code
 	}
-	if r.env.PackageOwned(r.binary) {
-		return r.fail(ExitRefused, "%s belongs to a package manager; upgrade it with that package manager", r.binary)
-	}
 	dir, err := openProtected(filepath.Dir(r.binary), env.Trust, env.Hook)
 	if err != nil {
 		return r.fail(ExitRefused, "%v", err)
@@ -142,7 +149,8 @@ func Run(ctx context.Context, env *Env, opts Options) int {
 	if op, err := dir.recoverSwap(r.live); err != nil {
 		return r.fail(ExitUnconfirmed, "%v; nothing else was changed", err)
 	} else if op != "" {
-		r.say("finished an interrupted %s; the agent was not restarted for it", op)
+		r.recovered = op
+		r.say("finished an interrupted %s", op)
 	}
 	if _, err := dir.trustedEntry(r.live, env.Owner); err != nil {
 		return r.fail(ExitRefused, "%v", err)
@@ -266,18 +274,35 @@ func (r *run) loadAgentConfig() {
 		return
 	}
 	var cfg config.Config
-	if err != nil || json.Unmarshal(data, &cfg) != nil {
-		r.draining = r.unit != nil // a service would start: fail closed
-		return
+	if err == nil && json.Unmarshal(data, &cfg) == nil {
+		r.cfg = &cfg
 	}
-	r.cfg, r.draining = &cfg, cfg.Draining()
+}
+
+// draining reads agent.json again on every call, so a drain stored while the
+// upgrade runs is seen before the next swap or start (design review R2/F5).
+// Without a service nothing starts, so nothing is draining. An unreadable
+// file counts as draining: the guard fails closed.
+func (r *run) draining() bool {
+	if r.unit == nil {
+		return false
+	}
+	data, err := service.ReadUntrusted(filepath.Join(r.unit.Home, "agent.json"), r.unit.AccountUID, 1<<20)
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	var cfg config.Config
+	if err != nil || json.Unmarshal(data, &cfg) != nil {
+		return true
+	}
+	return cfg.Draining()
 }
 
 // drainGuard (design review F5) runs before every agent start under the
 // upgrader: on a draining machine the binary that will run must support the
 // persisted drain, or the operator must pass --force.
 func (r *run) drainGuard(bin string) error {
-	if !r.draining || r.opts.Force {
+	if r.opts.Force || !r.draining() {
 		return nil
 	}
 	if r.supports(bin, version.FeatureDrain) {
@@ -396,12 +421,25 @@ func (r *run) upgrade() int {
 		// explicit --force replaces it.
 		return r.fail(ExitRefused, "%s did not answer `version` like an agentsmith binary; nothing changed. Check that this is the installed agent", r.binary)
 	}
+	// Only a server build older than the installed one needs
+	// --allow-downgrade. Builds stamped with a bare commit cannot be ordered;
+	// they proceed, because the bytes are pinned by the manifest's SHA-256
+	// (and --sha256 when given).
 	rel := version.Compare(installed, serverVersion)
-	if rel != version.Older && !opts.AllowDowngrade {
-		return r.fail(ExitRefused, "the server's build (%s) is not newer than the installed one (%s: %s); pass --allow-downgrade to install it anyway", serverVersion, installed, rel)
+	switch rel {
+	case version.Newer:
+		if !opts.AllowDowngrade {
+			return r.fail(ExitRefused, "the server's build (%s) is older than the installed one (%s); pass --allow-downgrade to install it anyway", serverVersion, installed)
+		}
+		if r.draining() && !opts.Force {
+			return r.fail(ExitRefused, "this machine is draining; --allow-downgrade needs --force here")
+		}
+	case version.Older:
+	default:
+		r.say("the order of %s and %s is unknown; the download's integrity is proven by its SHA-256", installed, serverVersion)
 	}
-	if rel != version.Older && r.draining && !opts.Force {
-		return r.fail(ExitRefused, "this machine is draining; --allow-downgrade needs --force here")
+	if err := r.packageGuard(); err != nil {
+		return r.fail(ExitRefused, "%v", err)
 	}
 	if opts.Check {
 		r.say("would replace %s (%s) with the server's build %s, then restart the agent", r.binary, installed, serverVersion)
@@ -411,10 +449,6 @@ func (r *run) upgrade() int {
 	staged, code := r.stage(client, base, file, want, serverVersion)
 	if code != ExitOK {
 		return code
-	}
-	if err := r.drainGuard(filepath.Join(r.dir.path, staged)); err != nil {
-		r.dir.root.Remove(staged)
-		return r.fail(ExitRefused, "%v; nothing changed", err)
 	}
 	prevSum := ""
 	if e, err := r.dir.trustedEntry(r.live+".prev", env.Owner); err == nil {
@@ -433,6 +467,11 @@ func (r *run) upgrade() int {
 			r.dir.root.Remove(staged)
 			return r.fail(ExitRefused, "could not set the owner of the new binary")
 		}
+	}
+	// Drain is read again immediately before the swap.
+	if err := r.drainGuard(filepath.Join(r.dir.path, staged)); err != nil {
+		r.dir.root.Remove(staged)
+		return r.fail(ExitRefused, "%v; nothing changed", err)
 	}
 	j := &journal{Op: opReplace, Live: liveEntry.sha256, Prev: prevSum, Target: want, WantPrev: liveEntry.sha256, Temps: []string{staged}}
 	if err := r.dir.swap(j, r.live); err != nil {
@@ -565,6 +604,11 @@ func (r *run) confirmDisk(want, note string) int {
 // at the intended digest, and for this design or later agent.state with that
 // pid and version.
 func (r *run) restartAndConfirm(want, wantVersion string) int {
+	// Drain is read again immediately before every start.
+	if err := r.drainGuard(r.binary); err != nil {
+		r.fail(ExitUnconfirmed, "%v; the agent was not restarted", err)
+		return ExitUnconfirmed
+	}
 	oldPID, _ := r.mgr.MainPID(r.ctx)
 	forced, err := r.mgr.Restart(r.ctx, oldPID)
 	if err != nil {
@@ -627,7 +671,10 @@ func (r *run) restore(newSum, oldSum, oldVersion string) int {
 	if err != nil || e.sha256 != oldSum {
 		return r.fail(ExitUnconfirmed, "the new agent did not start and %s is not the previous binary, so nothing was restored. %s is the new build; check whether an agent is running", prev, r.binary)
 	}
-	if r.draining && !r.opts.Force && !r.supports(filepath.Join(r.dir.path, prev), version.FeatureDrain) {
+	if err := r.packageGuard(); err != nil {
+		return r.fail(ExitUnconfirmed, "the new agent did not start and %v, so nothing was restored", err)
+	}
+	if !r.opts.Force && r.draining() && !r.supports(filepath.Join(r.dir.path, prev), version.FeatureDrain) {
 		return r.fail(ExitUnconfirmed, "the new agent did not confirm and this machine is draining: the previous binary does not support drain, so it was not restored. %s is the new build. Undrain, upgrade again, or run agentsmith upgrade --rollback --force", r.binary)
 	}
 	j := &journal{Op: opRestore, Live: newSum, Prev: oldSum, Target: oldSum}
@@ -643,6 +690,12 @@ func (r *run) restore(newSum, oldSum, oldVersion string) int {
 // rollback swaps the binary and agentsmith.prev, restarts and confirms. It
 // restores nothing by itself if that binary fails.
 func (r *run) rollback() int {
+	if r.recovered == opRollback || r.recovered == opRestore {
+		return r.finishRecoveredRollback()
+	}
+	if err := r.packageGuard(); err != nil {
+		return r.fail(ExitRefused, "%v", err)
+	}
 	prev := r.live + ".prev"
 	pe, err := r.dir.trustedEntry(prev, r.env.Owner)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -674,6 +727,26 @@ func (r *run) rollback() int {
 	}
 	if code := r.restartAndConfirm(pe.sha256, prevVersion); code != ExitOK {
 		return r.fail(ExitUnconfirmed, "the rolled-back agent did not confirm; %s is %s on disk", r.binary, prevVersion)
+	}
+	return ExitOK
+}
+
+// finishRecoveredRollback: this run finished an interrupted rollback (or
+// restore) under the lock. That swap is the rollback the operator asked for,
+// so it is never swapped again: the agent is restarted on the binary now
+// live and confirmed (design review R2/F4).
+func (r *run) finishRecoveredRollback() int {
+	le, err := r.dir.trustedEntry(r.live, r.env.Owner)
+	if err != nil {
+		return r.fail(ExitUnconfirmed, "%v", err)
+	}
+	ver, _ := r.installedVersion(r.binary)
+	r.say("the interrupted %s is the rollback: %s is %s; not swapping again", r.recovered, r.binary, ver)
+	if r.mgr == nil {
+		return r.confirmDisk(le.sha256, "no agent service is installed; nothing was restarted")
+	}
+	if code := r.restartAndConfirm(le.sha256, ver); code != ExitOK {
+		return r.fail(ExitUnconfirmed, "the rolled-back agent did not confirm; %s is %s on disk", r.binary, ver)
 	}
 	return ExitOK
 }

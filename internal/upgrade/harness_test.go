@@ -97,10 +97,15 @@ type fakeManager struct {
 	home       string // writes agent.state here on start
 	binary     string
 	forced     bool
+	onRestart  func(n int) // called inside Restart with the restart count
+	onMainPID  func()      // called inside MainPID
 }
 
 func (m *fakeManager) Preflight(context.Context) error { return m.preflight }
 func (m *fakeManager) MainPID(context.Context) (int, error) {
+	if m.onMainPID != nil {
+		m.onMainPID()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.pid, nil
@@ -109,6 +114,9 @@ func (m *fakeManager) Restart(ctx context.Context, old int) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.restarts++
+	if m.onRestart != nil {
+		m.onRestart(m.restarts)
+	}
 	if m.restarts <= m.failN {
 		m.pid = 0
 		return m.forced, nil

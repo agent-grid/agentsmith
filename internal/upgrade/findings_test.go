@@ -150,6 +150,8 @@ User=runner
 ExecStop=
 ExecStopPost=
 NeedDaemonReload=no
+EnvironmentFiles=
+UnsetEnvironment=
 Environment=HOME=/home/runner AGENTSMITH_HOME=/home/runner/.agentsmith
 KillSignal=15
 Restart=always
@@ -163,18 +165,20 @@ func TestF3SystemdLoadedService(t *testing.T) {
 		t.Fatalf("good unit refused: %v %q", err, timeout)
 	}
 	for name, edit := range map[string][2]string{
-		"drop-in KillMode":         {"KillMode=process", "KillMode=control-group"},
-		"ExecStop":                 {"ExecStop=\n", "ExecStop={ path=/bin/kill ; argv[]=/bin/kill $MAINPID }\n"},
-		"ExecStopPost":             {"ExecStopPost=\n", "ExecStopPost={ path=/bin/true ; argv[]=/bin/true }\n"},
-		"pending daemon reload":    {"NeedDaemonReload=no", "NeedDaemonReload=yes"},
-		"other arguments":          {"argv[]=/usr/local/bin/agentsmith agent run", "argv[]=/usr/local/bin/agentsmith agent run --x"},
-		"other binary":             {"argv[]=/usr/local/bin/agentsmith", "argv[]=/opt/agentsmith"},
-		"override User, same args": {"User=runner", "User=root"},
-		"override AGENTSMITH_HOME": {"AGENTSMITH_HOME=/home/runner/.agentsmith", "AGENTSMITH_HOME=/srv/other"},
-		"override HOME":            {"HOME=/home/runner ", "HOME=/root "},
-		"KillSignal SIGKILL":       {"KillSignal=15", "KillSignal=9"},
-		"Restart=no":               {"Restart=always", "Restart=no"},
-		"not loaded":               {"LoadState=loaded", "LoadState=not-found"},
+		"drop-in KillMode":             {"KillMode=process", "KillMode=control-group"},
+		"ExecStop":                     {"ExecStop=\n", "ExecStop={ path=/bin/kill ; argv[]=/bin/kill $MAINPID }\n"},
+		"ExecStopPost":                 {"ExecStopPost=\n", "ExecStopPost={ path=/bin/true ; argv[]=/bin/true }\n"},
+		"pending daemon reload":        {"NeedDaemonReload=no", "NeedDaemonReload=yes"},
+		"other arguments":              {"argv[]=/usr/local/bin/agentsmith agent run", "argv[]=/usr/local/bin/agentsmith agent run --x"},
+		"other binary":                 {"argv[]=/usr/local/bin/agentsmith", "argv[]=/opt/agentsmith"},
+		"override User, same args":     {"User=runner", "User=root"},
+		"override AGENTSMITH_HOME":     {"AGENTSMITH_HOME=/home/runner/.agentsmith", "AGENTSMITH_HOME=/srv/other"},
+		"override HOME":                {"HOME=/home/runner ", "HOME=/root "},
+		"KillSignal SIGKILL":           {"KillSignal=15", "KillSignal=9"},
+		"Restart=no":                   {"Restart=always", "Restart=no"},
+		"not loaded":                   {"LoadState=loaded", "LoadState=not-found"},
+		"R2: EnvironmentFile drop-in":  {"EnvironmentFiles=\n", "EnvironmentFiles=/etc/agentsmith.env (ignore_errors=no)\n"},
+		"R2: UnsetEnvironment drop-in": {"UnsetEnvironment=\n", "UnsetEnvironment=AGENTSMITH_HOME\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := checkSystemd(parseShow(strings.Replace(goodShow, edit[0], edit[1], 1)), testUnit, nil); err == nil {
@@ -226,7 +230,7 @@ const launchctlPrint = "system/dev.agentsmith.agent = {\n" +
 	"\tgroup = staff\n" +
 	"\texit timeout = 20\n" +
 	"\tpid = 4242\n" +
-	"\tproperties = keepalive | runatload | inferred program\n" +
+	"\tproperties = keepalive | runatload | abandon process group | inferred program\n" +
 	"}\n"
 
 var macUnit = &service.AgentUnit{Manager: "launchd", System: true, Binary: "/usr/local/bin/agentsmith", Account: "runner", AccountUID: 501, AccountHome: "/Users/runner", Home: "/Users/runner/.agentsmith"}
@@ -240,12 +244,13 @@ func TestF3LaunchdLoadedJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, edit := range map[string][2]string{
-		"loaded job with other arguments": {"\t\tagent\n", "\t\tserver\n"},
-		"override username":               {"username = runner", "username = root"},
-		"override AGENTSMITH_HOME":        {"AGENTSMITH_HOME => /Users/runner/.agentsmith", "AGENTSMITH_HOME => /tmp/x"},
-		"override HOME":                   {"HOME => /Users/runner\n", "HOME => /var/root\n"},
-		"no keepalive":                    {"keepalive | ", ""},
-		"other program":                   {"program = /usr/local/bin/agentsmith", "program = /tmp/agentsmith"},
+		"loaded job with other arguments":          {"\t\tagent\n", "\t\tserver\n"},
+		"override username":                        {"username = runner", "username = root"},
+		"override AGENTSMITH_HOME":                 {"AGENTSMITH_HOME => /Users/runner/.agentsmith", "AGENTSMITH_HOME => /tmp/x"},
+		"override HOME":                            {"HOME => /Users/runner\n", "HOME => /var/root\n"},
+		"no keepalive":                             {"keepalive | ", ""},
+		"R2: loaded without abandon process group": {"abandon process group | ", ""},
+		"other program":                            {"program = /usr/local/bin/agentsmith", "program = /tmp/agentsmith"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := checkLaunchd(parseLaunchctlPrint(strings.Replace(launchctlPrint, edit[0], edit[1], 1)), macUnit); err == nil {
@@ -399,7 +404,12 @@ func TestF4CrashDuringRestore(t *testing.T) {
 
 // The only copy of a binary in a temp entry is never deleted (the review's
 // interrupted rollback: .prev consumed, the old live binary only in the temp).
-func TestF4OnlyCopyInTempSurvivesRetry(t *testing.T) {
+// TestR2F4RetriedRollbackCompletesWithoutSecondSwap: an interruption between
+// publishing the rollback target at the live path and publishing the new
+// .prev leaves the only copy of the old live binary in a temp entry. A retried
+// `upgrade --rollback` finishes that rollback, restarts and confirms it, and
+// never swaps again.
+func TestR2F4RetriedRollbackCompletesWithoutSecondSwap(t *testing.T) {
 	h := newHarness(t, oldBin, "v0.4.0", newBin)
 	prevBin := fakeBinary("v0.2.0", false, false)
 	writeExec(t, filepath.Join(filepath.Dir(h.binary), "agentsmith.prev"), prevBin, 0755)
@@ -414,12 +424,18 @@ func TestF4OnlyCopyInTempSurvivesRetry(t *testing.T) {
 		t.Fatalf("setup: prev %q leftovers %v", h.digest("agentsmith.prev"), h.leftovers())
 	}
 	h.env.Hook = nil
-	// A retry of the same command finishes the first rollback, then rolls back again.
+	if h.mgr.restarts != 0 {
+		t.Fatal("restarted after the crash")
+	}
+	// The retry finishes the interrupted rollback and is that rollback.
 	if code := h.run("--rollback"); code != ExitOK {
 		t.Fatal(code)
 	}
-	if h.digest("agentsmith") != sum(oldBin) || h.digest("agentsmith.prev") != sum(prevBin) {
-		t.Fatal("the only copy was lost")
+	if h.digest("agentsmith") != sum(prevBin) || h.digest("agentsmith.prev") != sum(oldBin) {
+		t.Fatal("the retry swapped again, or the only copy was lost")
+	}
+	if h.mgr.restarts != 1 || len(h.leftovers()) != 0 {
+		t.Fatalf("restarts %d leftovers %v", h.mgr.restarts, h.leftovers())
 	}
 }
 
@@ -543,5 +559,45 @@ func TestF4JournalMatchingNothingStops(t *testing.T) {
 	}
 	if got, err := os.ReadFile(jpath); err != nil || string(got) != string(data) {
 		t.Fatalf("journal not left in place: %v", err)
+	}
+}
+
+// TestR2F5DrainStoredWhileAwaitingConfirmation: the drain decision is read
+// again before every swap and start. A drain stored while the new binary
+// awaits confirmation stops the automatic restore of a drain-unaware .prev:
+// exit 4, the new build stays, and the legacy build is never restarted.
+func TestR2F5DrainStoredWhileAwaitingConfirmation(t *testing.T) {
+	drainBin := fakeBinary("v0.4.0", true, true)
+	h := newHarness(t, oldBin, "v0.4.0", drainBin)
+	h.mgr.failN = 99 // the new agent never confirms
+	h.mgr.onRestart = func(n int) {
+		if n == 1 {
+			draining(h, "")
+		}
+	}
+	if code := h.run(); code != ExitUnconfirmed {
+		t.Fatalf("exit %d", code)
+	}
+	if h.digest("agentsmith") != sum(drainBin) || h.digest("agentsmith.prev") != sum(oldBin) {
+		t.Fatal("the drain-unaware build was restored")
+	}
+	if h.mgr.restarts != 1 {
+		t.Fatalf("restarts = %d; the legacy build must not be started", h.mgr.restarts)
+	}
+	if !strings.Contains(h.out.String(), "draining") {
+		t.Fatal(h.out.String())
+	}
+}
+
+// TestR2F5DrainStoredDuringTheRunIsSeenBeforeRestart: agent.json said serve
+// when the run started; a drain stored after that (here while the upgrader
+// asks the service manager for the main pid) stops the restart of a
+// restart-only run. Nothing is cached from the start of the run.
+func TestR2F5DrainStoredDuringTheRunIsSeenBeforeRestart(t *testing.T) {
+	h := newHarness(t, newBin, "v0.4.0", newBin)
+	h.writeConfig(strings.Replace(strings.Replace(drainingConfig, "%s", h.srv.URL, 1), `"desired":"drain"`, `"desired":"serve"`, 1))
+	h.mgr.onMainPID = func() { draining(h, "") }
+	if code := h.run(); code == ExitOK || h.mgr.restarts != 0 {
+		t.Fatalf("restarted a drain-unaware binary: exit %d restarts %d", code, h.mgr.restarts)
 	}
 }

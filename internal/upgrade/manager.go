@@ -71,7 +71,7 @@ func newSystemd(u *service.AgentUnit, euid int) *systemdManager {
 	return &systemdManager{unit: u, ctl: command("/usr/bin/systemctl", prefix...)}
 }
 
-var systemdProps = []string{"LoadState", "KillMode", "ExecStart", "User", "ExecStop", "ExecStopPost", "NeedDaemonReload", "Environment", "KillSignal", "Restart", "TimeoutStopUSec", "MainPID"}
+var systemdProps = []string{"LoadState", "KillMode", "ExecStart", "User", "ExecStop", "ExecStopPost", "NeedDaemonReload", "Environment", "KillSignal", "Restart", "TimeoutStopUSec", "MainPID", "EnvironmentFiles", "UnsetEnvironment"}
 
 func (m *systemdManager) show(ctx context.Context, props ...string) (map[string]string, error) {
 	args := []string{"show", m.unit.UnitName()}
@@ -171,6 +171,13 @@ func checkSystemd(p map[string]string, u *service.AgentUnit, timeout *string) er
 	}
 	if !u.System && p["User"] != "" {
 		return fail("sets User= in a user unit")
+	}
+	// An EnvironmentFile or UnsetEnvironment can change the effective
+	// AGENTSMITH_HOME or HOME without changing Environment=, and systemctl
+	// show does not resolve them. The unit `service install` writes has
+	// neither, so any is refused (design review R2).
+	if strings.TrimSpace(p["EnvironmentFiles"]) != "" || strings.TrimSpace(p["UnsetEnvironment"]) != "" {
+		return fail("has an EnvironmentFile or UnsetEnvironment (from a drop-in), so its effective AGENTSMITH_HOME and HOME cannot be verified")
 	}
 	env := map[string]string{}
 	for _, kv := range splitQuoted(p["Environment"]) {
@@ -330,12 +337,18 @@ func checkLaunchd(job launchdJob, u *service.AgentUnit) error {
 	if job.env["AGENTSMITH_HOME"] != u.Home || job.env["HOME"] != u.AccountHome {
 		return fail("has a different AGENTSMITH_HOME or HOME")
 	}
-	keep := false
+	keep, abandon := false, false
 	for _, p := range job.properties {
 		keep = keep || p == "keepalive"
+		abandon = abandon || p == "abandon process group"
 	}
 	if !keep {
 		return fail("is not kept alive by launchd")
+	}
+	// The plist on disk is not what launchd loaded: the loaded job itself
+	// must leave the runners' process groups alone on a stop.
+	if !abandon {
+		return fail("does not abandon its process group, so a stop would kill runners")
 	}
 	return nil
 }
