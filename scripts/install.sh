@@ -1,14 +1,22 @@
 #!/bin/sh
 # @@BASE_URL@@
+# agentsmith-installer-level: 2
 #
 # Agent Smith installer. Downloads the agentsmith binary for this machine,
 # verifies its SHA-256 against checksums.txt and installs it. With --join it
-# also enrolls the machine with a dashboard and installs the agent service.
+# also enrolls the machine with a dashboard and installs the agent service;
+# with --upgrade it upgrades the agent of an enrolled machine.
 #
-#   curl --proto '=https' --proto-redir '=https' -fsSL <server-url>/install.sh |
-#     AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join <server-url>
-#   curl --noproxy '*' -fsSL <server-url>/install.sh |   # plain http dashboard
-#     AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join <server-url> --allow-http
+# The dashboard shows these commands. The script is fetched in full from that
+# one origin (a redirect is an error, never a body) and runs only when the
+# fetch succeeded:
+#
+#   as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 '<server-url>/install.sh') &&
+#     printf '%s\n' "$as_sh" | AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join '<server-url>'
+#   as_sh=$(curl -fsS --noproxy '*' -L --max-redirs 0 '<server-url>/install.sh') &&   # plain http dashboard
+#     printf '%s\n' "$as_sh" | AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join '<server-url>' --allow-http
+#   as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 '<server-url>/install.sh') &&
+#     printf '%s\n' "$as_sh" | sh -s -- --upgrade '<server-url>'
 #   curl --proto '=https' --proto-redir '=https' -fsSL \
 #     https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh
 #
@@ -20,15 +28,22 @@
 #   --join URL      enroll with the dashboard at URL, then install the agent
 #                   service. The join token is read from AGENTSMITH_JOIN_TOKEN,
 #                   or, when that is unset, prompted for on the terminal
-#                   without echo (keeps it out of shell history).
-#   --allow-http    passed to `agentsmith join` (plain HTTP over an encrypted
-#                   overlay network only)
+#                   without echo (keeps it out of shell history). On a machine
+#                   already enrolled with URL it upgrades instead, and the
+#                   token is not used.
+#   --upgrade URL   upgrade the agent of a machine enrolled with URL to the
+#                   dashboard's build (`agentsmith upgrade`). No token.
+#   --allow-http    allow a plain http:// dashboard URL (encrypted overlay
+#                   network only)
+#   --allow-downgrade  passed to `agentsmith upgrade`
+#   --re-enroll     with --join: enroll again under a new identity
 #   --name NAME     passed to `agentsmith join` (display name of this machine)
 #   -h, --help      show this help
 #
 # Environment:
 #   AGENTSMITH_BASE_URL     download agentsmith-<os>-<arch> and checksums.txt
-#                           from here instead of the GitHub release
+#                           from here instead of the GitHub release; no
+#                           redirect is followed from it
 #   AGENTSMITH_VERSION      release tag to install from GitHub (default: latest)
 #   AGENTSMITH_INSTALL_DIR  install directory (default: /usr/local/bin, using
 #                           sudo when needed, else ~/.local/bin)
@@ -46,6 +61,14 @@
 # Single-quote the value and refuse a public_url that contains a single quote,
 # a backslash or a newline. Change nothing else. The served value wins over
 # the caller's environment, so binaries always come from that dashboard.
+# Line 3 is the installer level the server's manifest reports (level 2 adds
+# --upgrade).
+#
+# When root is needed, root runs only bytes it has checked: the verified file
+# is copied into the root-owned install directory under a fresh name, and one
+# root shell re-checks the directory ancestry and the copy, hashes it, and
+# only on a match uses it. Root never executes a file from a user's temporary
+# directory.
 #
 # The script is wrapped in main() so a truncated download runs nothing.
 
@@ -66,15 +89,20 @@ die() {
 
 usage() {
 	cat <<'EOF'
-Install the agentsmith binary, and optionally enroll this machine.
+Install the agentsmith binary, and optionally enroll or upgrade this machine.
 
-  sh install.sh [--join URL [--allow-http] [--name NAME]]
+  sh install.sh [--join URL [--allow-http] [--name NAME] [--re-enroll]]
+  sh install.sh --upgrade URL [--allow-http] [--allow-downgrade]
 
-  --join URL      enroll with the dashboard at URL, then install the agent
-                  service. The join token comes from AGENTSMITH_JOIN_TOKEN,
-                  or is prompted for on the terminal without echo.
-  --allow-http    allow a plain http:// dashboard URL (encrypted overlay only)
-  --name NAME     display name for this machine on the dashboard
+  --join URL         enroll with the dashboard at URL, then install the agent
+                     service. The join token comes from AGENTSMITH_JOIN_TOKEN,
+                     or is prompted for on the terminal without echo. On a
+                     machine already enrolled with URL it upgrades instead.
+  --upgrade URL      upgrade the agent of a machine enrolled with URL
+  --allow-http       allow a plain http:// dashboard URL (encrypted overlay only)
+  --allow-downgrade  let --upgrade install an older or unordered build
+  --re-enroll        with --join: enroll again under a new identity
+  --name NAME        display name for this machine on the dashboard
 
 Environment: AGENTSMITH_BASE_URL, AGENTSMITH_VERSION, AGENTSMITH_INSTALL_DIR,
 AGENTSMITH_HOME, AGENTSMITH_JOIN_TOKEN. See the comments at the top of this
@@ -139,7 +167,8 @@ detect_platform() {
 # HTTPS downloads need curl: it can refuse a redirect to plain http, and wget
 # cannot (its --https-only applies to recursive downloads only). wget is used
 # only when the base URL itself is plain http (a dashboard on a private
-# overlay network).
+# overlay network), and for a base URL the dashboard preset only when it can
+# refuse every redirect (GNU wget; BusyBox wget always follows them).
 check_downloader() {
 	if have curl; then
 		return 0
@@ -154,20 +183,36 @@ check_downloader() {
 		wget_proxy_off=gnu
 	else
 		wget_proxy_off=busybox
+		if [ "$pinned" = 1 ]; then
+			die "need curl or GNU wget: BusyBox wget cannot refuse a redirect away from $base_url"
+		fi
 	fi
 }
 
 # A plain http base URL is a dashboard on a private overlay network: fetch it
 # directly, never through a configured proxy, since the binary and its
-# checksum come over the same path.
+# checksum come over the same path. A base URL the dashboard preset ($pinned)
+# keeps every download on that origin: no redirect is followed, and a 3xx is
+# an error, never a body. The GitHub release keeps HTTPS-only redirects.
 download() { # url file
 	if have curl; then
+		if [ "$pinned" = 1 ]; then
+			case "$1" in
+			https://*) curl -fsS --retry 2 --proto '=https' -L --max-redirs 0 -o "$2" "$1" ;;
+			*) curl -fsS --retry 2 --noproxy '*' -L --max-redirs 0 -o "$2" "$1" ;;
+			esac
+			return
+		fi
 		case "$1" in
 		https://*) curl -fsSL --retry 2 --proto '=https' --proto-redir '=https' -o "$2" "$1" ;;
 		*) curl -fsSL --retry 2 --noproxy '*' -o "$2" "$1" ;;
 		esac
 	elif [ "$wget_proxy_off" = gnu ]; then
-		wget -q --no-proxy -O "$2" "$1"
+		if [ "$pinned" = 1 ]; then
+			wget -q --no-proxy --max-redirect=0 -O "$2" "$1"
+		else
+			wget -q --no-proxy -O "$2" "$1"
+		fi
 	else
 		wget -q -Y off -O "$2" "$1"
 	fi
@@ -191,8 +236,18 @@ expected_sha256() { # checksums-file name
 
 choose_install_dir() {
 	use_sudo=0
+	explicit_dir=0
 	if [ -n "${AGENTSMITH_INSTALL_DIR:-}" ]; then
 		install_dir=$AGENTSMITH_INSTALL_DIR
+		explicit_dir=1
+		# A root-owned directory chosen explicitly needs root to write.
+		if [ "$(id -u)" != 0 ] && [ -d "$install_dir" ] && root_owned "$install_dir" && have sudo; then
+			use_sudo=1
+		fi
+	elif [ "$mode" = upgrade ] && [ -e /usr/local/bin/agentsmith ]; then
+		install_dir=/usr/local/bin
+	elif [ "$mode" = upgrade ] && [ -e "${HOME:?HOME is not set}/.local/bin/agentsmith" ]; then
+		install_dir=$HOME/.local/bin
 	elif [ "$(id -u)" = 0 ] || [ -w /usr/local/bin ] ||
 		{ [ ! -e /usr/local/bin ] && [ -w /usr/local ]; }; then
 		install_dir=/usr/local/bin
@@ -202,19 +257,169 @@ choose_install_dir() {
 	else
 		install_dir=${HOME:?HOME is not set}/.local/bin
 	fi
+	if [ "$mode" = upgrade ] && [ "$(id -u)" != 0 ] && [ "$use_sudo" = 0 ] &&
+		[ -d "$install_dir" ] && [ ! -w "$install_dir" ] && have sudo; then
+		use_sudo=1
+	fi
+}
+
+# The checks root makes before it copies, hashes or runs anything. They are
+# one constant script: install.sh passes it to `sh -c` as a single argument
+# and every value as a positional argument, so nothing is interpolated into
+# code that root runs. `ls -n` shows numeric owners; field 1 (2 with -i) is
+# the mode string, then the link count and the uid.
+#
+#   root_script MODE DIR STAGE WANT [ARGS...]
+#   MODE check:   DIR and its ancestry only
+#   MODE install: verify DIR/STAGE, check DIR/agentsmith and
+#                 DIR/agentsmith.prev, then rename STAGE to DIR/agentsmith
+#   MODE run:     verify DIR/STAGE, run it with ARGS, then remove it
+#   MODE exec:    verify DIR/STAGE (the installed binary), then run it
+# shellcheck disable=SC2016 # expanded by the root shell, not here
+root_script='
+set -u
+mode=$1 dir=$2 stage=$3 want=$4
+shift 4
+fail() {
+	printf "agentsmith: error: %s\n" "$*" >&2
+	if [ "$mode" = run ] || [ "$mode" = install ]; then rm -f "${dir:?}/${stage:?}"; fi
+	exit 1
+}
+safe_dir() {
+	ls -ldn "$1" 2>/dev/null | awk "{ exit !(substr(\$1, 1, 1) == \"d\" && \$3 == 0 && substr(\$1, 6, 1) != \"w\" && substr(\$1, 9, 1) != \"w\") }"
+}
+case "$dir" in /*) ;; *) fail "install directory is not absolute" ;; esac
+safe_dir / || fail "/ is not owned by root or is writable by group or others"
+p="" rest=${dir#/}
+while [ -n "$rest" ]; do
+	c=${rest%%/*}
+	case "$rest" in */*) rest=${rest#*/} ;; *) rest="" ;; esac
+	[ -n "$c" ] || continue
+	p=$p/$c
+	[ -L "$p" ] && fail "$p is a symbolic link; use the physical install directory"
+	safe_dir "$p" || fail "$p must be a directory owned by root and not writable by group or others"
+done
+[ "$mode" = check ] && exit 0
+trusted_file() {
+	ls -ldn "$1" 2>/dev/null | awk "{ exit !(substr(\$1, 1, 1) == \"-\" && \$3 == 0 && substr(\$1, 6, 1) != \"w\" && substr(\$1, 9, 1) != \"w\" && substr(\$1, 11, 1) != \"+\") }"
+}
+identity() {
+	ls -ldni "$1" 2>/dev/null | awk "substr(\$2, 1, 1) == \"-\" && \$4 == 0 { print \$1 \":\" \$3 }"
+}
+f=$dir/$stage
+[ -L "$f" ] && fail "$f is a symbolic link"
+trusted_file "$f" || fail "$f must be a regular file owned by root and not writable by group or others"
+id1=$(identity "$f")
+[ -n "$id1" ] || fail "cannot read $f"
+if [ "$mode" != exec ]; then
+	case "$id1" in *:1) ;; *) fail "$f has more than one link" ;; esac
+fi
+if command -v sha256sum >/dev/null 2>&1; then
+	got=$(sha256sum "$f" | awk "{ print \$1 }")
+else
+	got=$(shasum -a 256 "$f" | awk "{ print \$1 }")
+fi
+got=$(printf "%s" "$got" | tr "A-F" "a-f")
+[ "$got" = "$want" ] || fail "the protected copy $f does not have the verified SHA-256; nothing was run"
+[ "$(identity "$f")" = "$id1" ] || fail "$f changed while it was checked"
+case "$mode" in
+install)
+	for old in "$dir/agentsmith" "$dir/agentsmith.prev"; do
+		if [ -e "$old" ] || [ -L "$old" ]; then
+			{ [ ! -L "$old" ] && trusted_file "$old"; } ||
+				fail "$old is not a root-owned file closed to group and others, so another account could have changed it; remove it or fix its owner and mode, then retry"
+		fi
+	done
+	mv -f "$f" "$dir/agentsmith" || fail "cannot install $dir/agentsmith"
+	;;
+run)
+	rc=0
+	"$f" "$@" || rc=$?
+	rm -f "${f:?}"
+	exit "$rc"
+	;;
+exec)
+	exec "$f" "$@"
+	;;
+esac
+'
+
+# as_root CMD...: runs CMD as root, with sudo unless this shell is root.
+as_root() {
+	if [ "$(id -u)" = 0 ]; then
+		"$@"
+	else
+		sudo "$@"
+	fi
+}
+
+# True when PATH (following symlinks) is owned by root and not writable by its
+# group or others, so no unprivileged account can replace what root will run.
+root_owned() { # path
+	# shellcheck disable=SC2012 # only the mode and owner fields are read
+	ls -ldLn "$1" 2>/dev/null |
+		awk '{ exit !($3 == 0 && substr($1, 6, 1) != "w" && substr($1, 9, 1) != "w") }'
+}
+
+# True when FILE exists and its group or others may write it, so another
+# account could have changed its bytes.
+foreign_writable() { # file
+	[ -e "$1" ] || return 1
+	# shellcheck disable=SC2012 # only the mode field is read
+	ls -ldLn "$1" 2>/dev/null | awk '{ exit !(substr($1, 6, 1) == "w" || substr($1, 9, 1) == "w") }'
+}
+
+random_suffix() {
+	od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n'
+}
+
+# Copies the verified file into the root-owned install directory under a
+# fresh name, as root, after root checked the directory ancestry. From here no
+# other account can change it.
+protected_copy() { # src; sets $stage
+	install_dir=$(CDPATH='' cd -P -- "$install_dir" && pwd -P) || die "cannot resolve $install_dir"
+	as_root /bin/sh -c "$root_script" sh check "$install_dir" - "$want" ||
+		die "refusing to use $install_dir as root: every directory from / down must be owned by root and closed to group and others"
+	stage=.agentsmith-install-$(random_suffix)
+	[ "$stage" != .agentsmith-install- ] || die "cannot make a temporary name"
+	as_root install -m 0755 -o 0 -g 0 "$1" "$install_dir/$stage" ||
+		die "cannot copy the binary into $install_dir"
+}
+
+# Creates the install directory as root when it is missing, inside a parent
+# root has checked.
+make_root_dir() {
+	[ -d "$install_dir" ] && return 0
+	parent=$install_dir
+	while [ ! -d "$parent" ]; do parent=$(dirname -- "$parent"); done
+	parent=$(CDPATH='' cd -P -- "$parent" && pwd -P)
+	as_root /bin/sh -c "$root_script" sh check "$parent" - "$want" ||
+		die "refusing to create $install_dir as root: $parent and its parents must be owned by root and closed to group and others"
+	as_root mkdir -p -m 0755 "$install_dir" || die "cannot create $install_dir"
 }
 
 install_binary() { # src
-	if [ "$use_sudo" = 1 ]; then
-		say "installing to $install_dir with sudo (it may ask for your password)"
-		if sudo mkdir -p "$install_dir" && sudo install -m 0755 "$1" "$install_dir/agentsmith"; then
+	if [ "$use_sudo" = 1 ] || [ "$(id -u)" = 0 ]; then
+		if [ "$use_sudo" = 1 ]; then
+			say "installing to $install_dir with sudo (it may ask for your password)"
+		fi
+		if (make_root_dir && protected_copy "$1" &&
+			as_root /bin/sh -c "$root_script" sh install "$install_dir" "$stage" "$want"); then
 			return 0
+		fi
+		if [ "$use_sudo" != 1 ] || [ "$explicit_dir" = 1 ]; then
+			die "cannot install into $install_dir"
 		fi
 		install_dir=${HOME:?HOME is not set}/.local/bin
 		use_sudo=0
 		say "sudo failed; installing to $install_dir instead"
 	fi
 	mkdir -p "$install_dir" || die "cannot create $install_dir"
+	for old in "$install_dir/agentsmith" "$install_dir/agentsmith.prev"; do
+		if foreign_writable "$old"; then
+			die "$old is writable by group or others, so another account could have changed it; remove it or chmod go-w it, then retry"
+		fi
+	done
 	install -m 0755 "$1" "$install_dir/agentsmith" || die "cannot write $install_dir/agentsmith"
 }
 
@@ -229,14 +434,6 @@ clear_quarantine() { # file
 	fi
 }
 
-# True when PATH (following symlinks) is owned by root and not writable by its
-# group or others, so no unprivileged account can replace what root will run.
-root_owned() { # path
-	# shellcheck disable=SC2012 # only the mode and owner fields are read
-	ls -ldL "$1" 2>/dev/null |
-		awk '{ exit !($3 == "root" && substr($1, 6, 1) != "w" && substr($1, 9, 1) != "w") }'
-}
-
 # True when sudo itself declined to run a command (password needed, terminal
 # needed, or not permitted), judging by its messages under LC_ALL=C.
 sudo_declined() { # stderr-file
@@ -249,19 +446,45 @@ file_sum() { # file; prints nothing when it does not exist
 	fi
 }
 
+# True for a loopback http URL, which the agent accepts without --allow-http.
+loopback_url() { # url
+	case "$1" in
+	http://127.* | http://localhost | http://localhost[:/]* | http://\[::1\] | http://\[::1\][:/]*) return 0 ;;
+	esac
+	return 1
+}
+
+# Asks the verified download whether this machine is enrolled with
+# $server_url. It prints one word and changes nothing anywhere.
+check_enrollment() { # bin
+	set -- "$1" join --check "$server_url"
+	if [ "$allow_http" = 1 ]; then
+		set -- "$@" --allow-http
+	fi
+	enrollment=$(AGENTSMITH_HOME=$agent_home "$@" </dev/null) ||
+		die "could not tell whether this machine is enrolled with $server_url (see the error above); nothing was changed"
+	case "$enrollment" in
+	none | other | enrolled | revoked | unverified) ;;
+	*) die "unexpected enrollment check result; nothing was changed" ;;
+	esac
+}
+
 join_machine() { # bin; sets $runner_failed
 	bin=$1
 	runner_failed=0
-	set -- join "$join_url" -
+	set -- join "$server_url" -
 	if [ "$allow_http" = 1 ]; then
 		set -- "$@" --allow-http
 	fi
 	if [ -n "$join_name" ]; then
 		set -- "$@" --name "$join_name"
 	fi
+	if [ "$re_enroll" = 1 ]; then
+		set -- "$@" --re-enroll
+	fi
 	agent_json=$agent_home/agent.json
 	before=$(file_sum "$agent_json")
-	say "enrolling with $join_url"
+	say "enrolling with $server_url"
 	# The token goes to agentsmith on stdin ("-"): never in argv, never in an
 	# environment, never printed. printf is a shell builtin, so the token does
 	# not appear in the process list either.
@@ -287,17 +510,18 @@ install_service() { # bin
 	user=$(id -un)
 	if [ "$(id -u)" = 0 ]; then
 		say "installing the agent service (system service running as root)"
-		AGENTSMITH_HOME=$agent_home "$bin" service install agent --user "$user" </dev/null ||
+		AGENTSMITH_HOME=$agent_home /bin/sh -c "$root_script" sh exec "$install_dir" agentsmith "$want" service install agent --user "$user" </dev/null ||
 			die "service install failed; the enrollment is saved in $agent_home; retry with: AGENTSMITH_HOME=$agent_home $bin service install agent --user $user"
 		return 0
 	fi
 	# A system service runs the binary as root, so only try one when root owns
-	# the binary and its directory. `sudo -l` is no answer (sudoers can list a
-	# command it will not run without a password), so run the command itself
-	# with sudo -n. If sudo declines, fall back to a user service; if the
-	# service install itself fails, stop with its error.
+	# the binary and its directory, and root runs it only after checking the
+	# directory ancestry and the binary's SHA-256. `sudo -l` is no answer
+	# (sudoers can list a command it will not run without a password), so run
+	# the command itself with sudo -n. If sudo declines, fall back to a user
+	# service; if the service install itself fails, stop with its error.
 	if root_owned "$install_dir" && root_owned "$bin" && have sudo; then
-		set -- env AGENTSMITH_HOME="$agent_home" "$bin" service install agent --user "$user"
+		set -- env AGENTSMITH_HOME="$agent_home" /bin/sh -c "$root_script" sh exec "$install_dir" agentsmith "$want" service install agent --user "$user"
 		say "installing the agent service (system service running as $user)"
 		sudo_err=$tmp_dir/sudo.err
 		if LC_ALL=C sudo -n "$@" </dev/null 2>"$sudo_err"; then
@@ -308,7 +532,7 @@ install_service() { # bin
 			say "sudo will not run that without a password; installing a user service instead"
 		else
 			cat "$sudo_err" >&2
-			die "service install failed; the enrollment is saved in $agent_home; retry with: sudo $*"
+			die "service install failed; the enrollment is saved in $agent_home; retry with: sudo env AGENTSMITH_HOME=$agent_home $bin service install agent --user $user"
 		fi
 	fi
 	say "installing the agent service (user service)"
@@ -322,6 +546,47 @@ install_service() { # bin
 	fi
 }
 
+# Upgrades the agent of this enrolled machine with `agentsmith upgrade`. As
+# root (or through sudo) only the protected copy runs, after root checked it;
+# otherwise the verified download runs as this user. It never installs a
+# service.
+upgrade_agent() {
+	choose_install_dir
+	set -- upgrade --server "$server_url" --sha256 "$want"
+	if [ "$allow_http" = 1 ]; then
+		set -- "$@" --allow-http
+	fi
+	if [ "$allow_downgrade" = 1 ]; then
+		set -- "$@" --allow-downgrade
+	fi
+	say "upgrading the agent from $server_url"
+	rc=0
+	if [ "$use_sudo" = 1 ] || [ "$(id -u)" = 0 ]; then
+		[ -d "$install_dir" ] ||
+			die "$install_dir does not exist; set AGENTSMITH_INSTALL_DIR to the directory of the installed agentsmith"
+		if [ "$use_sudo" = 1 ]; then
+			say "upgrading the binary in $install_dir with sudo (it may ask for your password)"
+		fi
+		protected_copy "$downloaded"
+		as_root /bin/sh -c "$root_script" sh run "$install_dir" "$stage" "$want" "$@" --binary "$install_dir/agentsmith" </dev/null || rc=$?
+	else
+		"$downloaded" "$@" </dev/null || rc=$?
+	fi
+	if [ "$rc" != 0 ]; then
+		printf 'agentsmith: error: the upgrade did not complete (exit %s); see the message above\n' "$rc" >&2
+		exit "$rc"
+	fi
+	say "done; the dashboard shows the new agent version within 15 seconds"
+}
+
+agent_service_exists() {
+	for f in /Library/LaunchDaemons/dev.agentsmith.agent.plist "${HOME:-/nonexistent}/Library/LaunchAgents/dev.agentsmith.agent.plist" \
+		/etc/systemd/system/agentsmith-agent.service "${HOME:-/nonexistent}/.config/systemd/user/agentsmith-agent.service"; do
+		[ -e "$f" ] && return 0
+	done
+	return 1
+}
+
 main() {
 	# The join token passes through shell variables: no tracing, no
 	# auto-export. Read it first, then drop it from the environment before any
@@ -331,21 +596,26 @@ main() {
 	join_token=${AGENTSMITH_JOIN_TOKEN:-}
 	unset AGENTSMITH_JOIN_TOKEN
 
-	join_set=0
-	join_url=""
+	mode=install
+	server_url=""
 	join_name=""
 	allow_http=0
+	allow_downgrade=0
+	re_enroll=0
 	while [ $# -gt 0 ]; do
 		case "$1" in
-		--join)
-			[ $# -ge 2 ] || die "--join needs a URL"
-			join_set=1
-			join_url=$2
+		--join | --upgrade)
+			[ $# -ge 2 ] || die "$1 needs a URL"
+			[ "$mode" = install ] || die "use only one of --join and --upgrade"
+			mode=${1#--}
+			server_url=$2
 			shift 2
 			;;
-		--join=*)
-			join_set=1
-			join_url=${1#--join=}
+		--join=* | --upgrade=*)
+			[ "$mode" = install ] || die "use only one of --join and --upgrade"
+			mode=${1%%=*}
+			mode=${mode#--}
+			server_url=${1#*=}
 			shift
 			;;
 		--name)
@@ -359,6 +629,14 @@ main() {
 			;;
 		--allow-http)
 			allow_http=1
+			shift
+			;;
+		--allow-downgrade)
+			allow_downgrade=1
+			shift
+			;;
+		--re-enroll)
+			re_enroll=1
 			shift
 			;;
 		-h | --help)
@@ -376,25 +654,37 @@ main() {
 	trap 'exit 143' TERM HUP
 
 	agent_home=${AGENTSMITH_HOME:-${HOME:?HOME is not set}/.agentsmith}
-	if [ "$join_set" = 1 ]; then
-		case "$join_url" in
+	case "$mode" in
+	install)
+		if [ "$allow_http" = 1 ] || [ -n "$join_name" ] || [ "$allow_downgrade" = 1 ] || [ "$re_enroll" = 1 ]; then
+			die "--allow-http, --name, --allow-downgrade and --re-enroll only apply with --join or --upgrade"
+		fi
+		;;
+	*)
+		case "$server_url" in
 		http://?* | https://?*) ;;
-		*) die "--join needs an http:// or https:// URL" ;;
+		*) die "--$mode needs an http:// or https:// URL" ;;
 		esac
-		if [ "$(id -u)" = 0 ]; then
-			warn "running as root: this machine will enroll, but managed runners refuse to run as root, so no runner can be created here; run the installer as a regular account to get managed runners"
+		if [ "$mode" = upgrade ] && { [ -n "$join_name" ] || [ "$re_enroll" = 1 ]; }; then
+			die "--name and --re-enroll only apply with --join"
 		fi
-		if [ -z "$join_token" ]; then
-			have_tty || die "--join needs a join token: set AGENTSMITH_JOIN_TOKEN, or run from a terminal to be prompted for it"
-			prompt_join_token
-			[ -n "$join_token" ] || die "no join token entered"
+		if [ "$mode" = join ] && [ "$allow_downgrade" = 1 ]; then
+			die "--allow-downgrade only applies with --upgrade"
 		fi
-	elif [ "$allow_http" = 1 ] || [ -n "$join_name" ]; then
-		die "--allow-http and --name only apply with --join"
-	fi
+		case "$server_url" in
+		http://*)
+			if [ "$allow_http" != 1 ] && ! loopback_url "$server_url"; then
+				die "$server_url is plain HTTP; pass --allow-http only for a dashboard on an encrypted overlay network. Nothing was downloaded"
+			fi
+			;;
+		esac
+		;;
+	esac
 
+	pinned=0
 	if [ -n "${AGENTSMITH_BASE_URL:-}" ]; then
 		base_url=${AGENTSMITH_BASE_URL%/}
+		pinned=1
 	elif [ -n "${AGENTSMITH_VERSION:-}" ]; then
 		case "$AGENTSMITH_VERSION" in
 		*[!A-Za-z0-9._-]*) die "AGENTSMITH_VERSION must be a release tag such as v0.1.0" ;;
@@ -407,6 +697,14 @@ main() {
 	http://?* | https://?*) ;;
 	*) die "AGENTSMITH_BASE_URL must start with http:// or https://" ;;
 	esac
+	if [ "$mode" != install ] && [ "$allow_http" != 1 ]; then
+		case "$base_url" in
+		http://*)
+			loopback_url "$base_url" ||
+				die "$base_url is plain HTTP; pass --allow-http only for a dashboard on an encrypted overlay network. Nothing was downloaded"
+			;;
+		esac
+	fi
 
 	detect_platform
 	check_downloader
@@ -430,10 +728,59 @@ main() {
 	got=$(sha256_of "$tmp_dir/$asset" | tr 'A-F' 'a-f')
 	[ "$got" = "$want" ] || die "SHA-256 mismatch for $asset; refusing to install"
 	say "checksum ok"
+	downloaded=$tmp_dir/$asset
+	chmod 0700 "$downloaded"
+
+	# Before a token is asked for, a binary is installed or a service touched,
+	# the verified download (never an older agentsmith on PATH) says whether
+	# this machine is already enrolled with the dashboard.
+	if [ "$mode" != install ]; then
+		check_enrollment "$downloaded"
+		case "$mode:$enrollment" in
+		upgrade:enrolled) ;;
+		upgrade:*)
+			die "this machine is not enrolled with $server_url ($enrollment), so --upgrade changed nothing; use --join to enroll it"
+			;;
+		join:none | join:revoked) ;;
+		join:enrolled)
+			if [ "$re_enroll" != 1 ]; then
+				join_token=""
+				say "this machine is already enrolled with $server_url; upgrading its agent instead"
+				say "the join token was not used and will expire; no runner was created from it (agentsmith runner add does that)"
+				mode=upgrade
+			fi
+			;;
+		join:unverified)
+			[ "$re_enroll" = 1 ] ||
+				die "this machine keeps its identity, but its credential could not be checked against $server_url (the server predates the check); nothing was changed. Run again with --re-enroll to enroll under a new identity"
+			;;
+		join:other)
+			[ "$re_enroll" = 1 ] ||
+				die "this machine is enrolled with another server; nothing was changed. Run again with --re-enroll to enroll with $server_url under a new identity"
+			;;
+		esac
+	fi
+
+	if [ "$mode" = upgrade ]; then
+		join_token=""
+		upgrade_agent
+		return 0
+	fi
+
+	if [ "$mode" = join ]; then
+		if [ "$(id -u)" = 0 ]; then
+			warn "running as root: this machine will enroll, but managed runners refuse to run as root, so no runner can be created here; run the installer as a regular account to get managed runners"
+		fi
+		if [ -z "$join_token" ]; then
+			have_tty || die "--join needs a join token: set AGENTSMITH_JOIN_TOKEN, or run from a terminal to be prompted for it. Nothing was installed"
+			prompt_join_token
+			[ -n "$join_token" ] || die "no join token entered"
+		fi
+	fi
 
 	choose_install_dir
-	install_binary "$tmp_dir/$asset"
-	install_dir=$(CDPATH='' cd -- "$install_dir" && pwd)
+	install_binary "$downloaded"
+	install_dir=$(CDPATH='' cd -P -- "$install_dir" && pwd -P)
 	bin=$install_dir/agentsmith
 	clear_quarantine "$bin"
 	version=$("$bin" version </dev/null) || die "installed $bin but it does not run"
@@ -448,13 +795,15 @@ main() {
 		;;
 	esac
 
-	if [ "$join_set" = 1 ]; then
+	if [ "$mode" = join ]; then
 		join_machine "$bin"
 		install_service "$bin"
 		if [ "$runner_failed" = 1 ]; then
 			die "enrolled and the agent service is installed, but the runner was not created (see the warning above)"
 		fi
 		say "done; this machine should appear on the dashboard within 15 seconds"
+	elif agent_service_exists; then
+		say "note: an agent service is installed; the running agent keeps its old binary until it restarts (run: $bin upgrade)"
 	fi
 }
 
