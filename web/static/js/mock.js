@@ -308,7 +308,6 @@ const state = {
     watched_repos: ['acme/web', 'acme/api'],
     poll_interval_s: 60,
     backfill_hours: 72,
-    price_per_minute_usd: { linux: 0.006, macos: 0.062, windows: 0.010 },
     merges_per_day_target: 0,
     github_token_set: true,
     provision_token_set: false,
@@ -316,7 +315,7 @@ const state = {
   },
 };
 // The empty scenario has its own settings, so setup can leave the empty state.
-state.emptySettings = { ...state.settings, watched_repos: [], github_token_set: false, provision_token_set: false, price_per_minute_usd: { ...state.settings.price_per_minute_usd } };
+state.emptySettings = { ...state.settings, watched_repos: [], github_token_set: false, provision_token_set: false };
 
 function scenarioData(mode) {
   if (mode === 'empty') {
@@ -499,11 +498,6 @@ function githubStatus(mode, now) {
   };
 }
 
-function priceFor(m) {
-  const p = state.cur.price_per_minute_usd;
-  return m.host.os === 'darwin' ? p.macos : m.host.os === 'windows' ? p.windows : p.linux;
-}
-
 function overview(q, mode) {
   const win = sampleWindow(windowOf(q));
   const now = Date.now();
@@ -546,12 +540,6 @@ function overview(q, mode) {
     return { b0, b1, bt, online, busy, started, cpu };
   });
   const { util, coverage } = utilFrom(series, machines);
-  let cost = 0;
-  for (const j of fleet) {
-    if (j.status !== 'completed' || !j.duration_s) continue;
-    const m = machines.find(x => x.id === j.machine_id);
-    if (m) cost += Math.ceil(j.duration_s / 60) * priceFor(m);
-  }
   const minutesOn = kind => round1(all.filter(j => j.ran_on === kind && j.status === 'completed').reduce((a, j) => a + (j.duration_s || 0), 0) / 60);
   // Live: active jobs from the last 72 h, independent of the window, capped at 200.
   const live = data.jobs.map(j => (j.created <= now && j.created >= now - 3 * DAY ? jobAt(j, now) : null)).filter(j => j && j.status !== 'completed');
@@ -569,7 +557,6 @@ function overview(q, mode) {
     jobs: summary(fleet),
     utilization_pct: util,
     coverage_pct: coverage,
-    est_cloud_cost_usd: Math.round(cost * 100) / 100,
     hosted_minutes: minutesOn('hosted'),
     other_minutes: minutesOn('other'),
     running: live,
@@ -958,7 +945,7 @@ function capacity(q, mode) {
   if (criticalP95 !== null && criticalP95 > 600) hints.push({ level: 'warn', text: `Workflow wall time p95 for ${critical} is ${fmtDur(criticalP95)} (first job created to last job done, per attempt).` });
   const minsOn = kind => all.filter(j => j.ran_on === kind).reduce((a, j) => a + (j.duration_s || 0) / 60, 0);
   const hostedMin = minsOn('hosted'), otherMin = minsOn('other');
-  if (hostedMin > 0) hints.push({ level: 'warn', text: `${Math.round(hostedMin)} job minutes ran on GitHub-hosted runners, which bill per minute.` });
+  if (hostedMin > 0) hints.push({ level: 'warn', text: `${Math.round(hostedMin)} job minutes ran on GitHub-hosted runners, outside this fleet.` });
   if (otherMin > 0) hints.push({ level: 'warn', text: `${Math.round(otherMin)} job minutes ran on other runners this dashboard cannot see (unclassified).` });
   if (!hints.length && mode !== 'empty') hints.push({ level: 'ok', text: 'The fleet has headroom at the current merge rate.' });
   const out = {
@@ -984,21 +971,16 @@ function putSettings(body) {
   }
   if (!(b.poll_interval_s >= 30 && b.poll_interval_s <= 3600)) throw new ApiError(400, 'bad_request', 'poll_interval_s must be 30 to 3600.');
   if (!(b.backfill_hours >= 1 && b.backfill_hours <= 168)) throw new ApiError(400, 'bad_request', 'backfill_hours must be 1 to 168.');
-  const prices = b.price_per_minute_usd || {};
-  for (const k of Object.keys(prices)) {
-    if (!['linux', 'macos', 'windows'].includes(k) || !(prices[k] >= 0)) throw new ApiError(400, 'bad_request', 'Prices must be numbers of 0 or more for linux, macos and windows.');
-  }
   if (!(b.merges_per_day_target >= 0)) throw new ApiError(400, 'bad_request', 'merges_per_day_target must be 0 or more.');
   s.watched_repos = [...new Set(b.watched_repos)];
   s.poll_interval_s = b.poll_interval_s;
   s.backfill_hours = b.backfill_hours;
-  s.price_per_minute_usd = { ...s.price_per_minute_usd, ...prices };
   s.merges_per_day_target = b.merges_per_day_target;
   return { ...s };
 }
 
 function getSettings() {
-  return { ...state.cur, watched_repos: [...state.cur.watched_repos], price_per_minute_usd: { ...state.cur.price_per_minute_usd } };
+  return { ...state.cur, watched_repos: [...state.cur.watched_repos] };
 }
 
 function joinToken(body) {

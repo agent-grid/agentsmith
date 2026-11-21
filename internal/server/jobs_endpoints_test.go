@@ -70,7 +70,7 @@ func TestJobsEndpointsPaginationAndNulls(t *testing.T) {
 	}
 	var overview api.Overview
 	decodeEndpoint(t, request("/api/ui/overview?window=1h"), &overview)
-	if overview.Window != "1h" || len(overview.Timeseries) != 60 || overview.Jobs.Count != 1 || overview.EstCloudCost != .124 ||
+	if overview.Window != "1h" || len(overview.Timeseries) != 60 || overview.Jobs.Count != 1 ||
 		overview.UtilizationPct != nil || overview.Machines.Busy != 1 || overview.Runners.Busy != 1 ||
 		len(overview.Recent) != 1 || overview.Recent[0].ID != 2 || len(overview.Running) != 1 || overview.Running[0].ID != 1 {
 		t.Fatal("unexpected overview data")
@@ -215,7 +215,7 @@ func TestDemoMakesEachJobsEndpointUseful(t *testing.T) {
 	decodeEndpoint(t, request("/api/ui/overview?window=7d"), &overview)
 	if overview.Machines.Total != 4 || overview.Machines.Online != 3 || overview.Runners.Total != 9 ||
 		len(overview.Running) == 0 || overview.UtilizationPct == nil || overview.Jobs.Count < 1200 ||
-		overview.EstCloudCost <= 0 || overview.HostedMinutes <= 0 || overview.OtherMinutes <= 0 {
+		overview.HostedMinutes <= 0 || overview.OtherMinutes <= 0 {
 		t.Fatal("demo overview is missing fleet and job data")
 	}
 	var jobs api.List[api.Job]

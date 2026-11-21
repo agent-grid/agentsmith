@@ -70,7 +70,7 @@ Known limit: a re-run of a run created more than 24 h ago is not picked up. Fiel
 
 Rate limits: a 403/429 with `Retry-After`, or with `x-ratelimit-remaining: 0`, is throttling: set `next_retry_at` from the header (at least 60 s for a secondary limit without one) and skip cycles until then. Any other 403 is a permission problem for that call only: record it and carry on. In-progress runs are refreshed before backfill. `GitHubStatus` exposes `last_success_at`, `next_retry_at`, `last_error`, `rate_remaining`, so stale data is visible. No ETag handling in v0.
 
-**Which machine ran a job.** `jobs.runner_id` is matched to a runner an agent reported with the same `github_runner_id` (and a compatible scope). If the agent could not read the id, the fallback is `runner_name` when exactly one machine reports that name with a compatible scope. Conflicting reports and anything else are `machine_id = NULL`. Attribution is retried for unattributed jobs of the last 72 h whenever a machine reports a runner for the first time. `ran_on` is `fleet` (attributed), `hosted` (`runner_group_name == "GitHub Actions"`; a heuristic, since larger hosted runners can sit in custom groups), `other` (unclassified: a runner we do not see, such as a third-party runner service or a machine without an agent), or absent until a runner picks the job up. Showing `hosted` and `other` is deliberate: that is the work still on someone's meter.
+**Which machine ran a job.** `jobs.runner_id` is matched to a runner an agent reported with the same `github_runner_id` (and a compatible scope). If the agent could not read the id, the fallback is `runner_name` when exactly one machine reports that name with a compatible scope. Conflicting reports and anything else are `machine_id = NULL`. Attribution is retried for unattributed jobs of the last 72 h whenever a machine reports a runner for the first time. `ran_on` is `fleet` (attributed), `hosted` (`runner_group_name == "GitHub Actions"`; a heuristic, since larger hosted runners can sit in custom groups), `other` (unclassified: a runner we do not see, such as a third-party runner service or a machine without an agent), or absent until a runner picks the job up. Showing `hosted` and `other` is deliberate: that is the work that ran outside the fleet.
 
 ### 3.2 Runners on a machine
 
@@ -165,7 +165,7 @@ Enroll answers 502 `bad_gateway` with a fixed message when a runner spec is atta
 | GET | `/api/ui/repos?window=` | `List[RepoRollup]` (repo → workflows → jobs) |
 | GET | `/api/ui/benchmarks?repo=&workflow=&window=` | `Benchmarks` (empty repo/workflow → the busiest pair) |
 | GET | `/api/ui/capacity?window=` | `Capacity` |
-| GET / PUT | `/api/ui/settings` | `Settings` |
+| GET / PUT | `/api/ui/settings` | `Settings` (unknown fields in a PUT body are ignored) |
 | PUT / DELETE | `/api/ui/settings/github-token?kind=poll\|provision` body `SetTokenRequest` | 204 |
 | POST | `/api/ui/join-tokens` body `JoinTokenRequest` | `JoinTokenResponse` |
 
@@ -191,19 +191,19 @@ Enroll answers 502 `bad_gateway` with a fixed message when a runner spec is atta
   - `peak_hour_utilization_pct` = the busiest hour's utilization.
   - `wall_p95_s` = p95 wall time of the busiest PR-triggered workflow, measured per attempt from job rows: latest `completed_at` − earliest `created_at` among the jobs of one (run, attempt), attempts with all jobs completed. It is wall time, not a dependency critical path.
   - Hints, as plain sentences, fire when: load > 70%, peak hour > 85%, queue p95 > 120 s, workflow wall time p95 > 600 s, a pool has one machine, or hosted/other minutes > 0.
-- **Estimated cloud cost:** fleet job minutes, each job rounded up to a whole minute, × a per-minute price by the machine's OS (`darwin` → `macos`) from Settings. Defaults are example list prices for the smallest GitHub-hosted runners (linux 0.006, macos 0.062, windows 0.010 USD) and the UI calls the result an estimate and links to the price table.
+- **Hosted and other minutes:** job minutes in the window with `ran_on` = `hosted` or `other`: work that ran outside the fleet, on GitHub-hosted runners or on runners no agent reports.
 
 ## 7. Dashboard
 
 Dark, dense, numbers in a monospace face with tabular figures. Neutral greys, one accent variable, status colours as variables (pass, fail, running, queued, warn, offline); every status also has a shape or a word, never colour alone. Left nav: Overview · Machines · Jobs · Repos · Benchmarks · Capacity · Settings.
 
-1. **Overview:** cards (machines online/busy, runners busy/online, jobs in window with success %, utilization %, queue p50/p95, estimated cloud cost, minutes still on hosted/other); busy vs online runners over time; running now; last 20 jobs; GitHub poll status.
+1. **Overview:** cards (machines online/busy, runners busy/online, jobs in window with success %, utilization %, queue p50/p95, job minutes that ran outside the fleet on hosted/other runners); busy vs online runners over time; running now; last 20 jobs; GitHub poll status.
 2. **Machines:** table (name, OS/arch, status, runners busy/total, CPU, RAM, disk, load, utilization, last seen, CPU sparkline). **Machine detail:** CPU, memory, load and busy-runner charts (1 h / 24 h / 7 d), runners (name, scope, observed/managed, listener, busy, labels), recent jobs, rename, revoke.
 3. **Jobs:** filterable, paginated table (job, repo, workflow, branch, ran on, queue, duration, result, started) linking to GitHub.
 4. **Repos:** repo → workflow → job drill-down with runs, success %, p50/p95, minutes, queue p95, machine split.
 5. **Benchmarks:** repo and workflow pickers; job × machine matrix of p50, fastest marked, ratio.
 6. **Capacity:** the model in sentences and numbers, per pool, with hints.
-7. **Settings:** GitHub token (write-only), watched repos, prices, merges/day target, Add machine (join token with optional runner spec; command shown once).
+7. **Settings:** GitHub token (write-only), watched repos, merges/day target, Add machine (join token with optional runner spec; command shown once).
 8. **Login.** Empty states say what to do next (no machines → the add-machine command; no token → where to paste it).
 
 The UI also runs with `?mock=1`, which swaps the API client for in-browser generated data matching `internal/api`, so it can be developed and shown before the server exists. `agentsmith server --demo` runs the real server on an in-memory database seeded with fake machines and jobs.
