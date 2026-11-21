@@ -1,8 +1,10 @@
 // Stat tiles: a short label, one big number with its unit, an optional
 // one-line sub value, an optional meter, and the definition behind an InfoTip.
 //
-//   statTile({ label, value, unit, of, delta, flag, sub, info, infoLabel,
+//   statTile({ id, label, value, unit, of, delta, flag, sub, info, infoLabel,
 //              meter, href, title })               → <div class="stat">
+//     id        stable tile id (default: label); keys its InfoTip so a
+//               pinned tip survives a refresh.
 //     label     short noun phrase: 'Median queue time'.
 //     value     string | number | Node; null, undefined, '' or NaN render the
 //               quiet dash (and hide the unit).
@@ -30,7 +32,7 @@ function missing(v) {
   return v === null || v === undefined || v === '' || (typeof v === 'number' && !Number.isFinite(v));
 }
 
-export function statTile({ label, value, unit, of, delta, flag, sub, info, infoLabel, meter, href, title } = {}) {
+export function statTile({ id, label, value, unit, of, delta, flag, sub, info, infoLabel, meter, href, title } = {}) {
   const none = missing(value);
   const valueKids = none ? [dash()] : [
     isNum(value) ? String(value) : value,
@@ -45,7 +47,7 @@ export function statTile({ label, value, unit, of, delta, flag, sub, info, infoL
   if (big.tagName === 'A') big.setAttribute('aria-label', `${label}: ${big.textContent.replace(/\s+/g, ' ').trim()}`);
   return h('div', { class: 'stat', title: title || null },
     h('div', { class: 'stat-label' }, h('span', null, label),
-      info ? infoTip(info, { label: infoLabel || `About ${String(label).toLowerCase()}` }) : null),
+      info ? infoTip(info, { label: infoLabel || `About ${String(label).toLowerCase()}`, key: `tile:${id || label}` }) : null),
     h('div', { class: 'stat-main' }, big,
       delta ? h('span', { class: ['stat-delta', delta.tone || 'neutral'] }, delta.text) : null,
       flag || null),
@@ -57,7 +59,7 @@ export function statRow({ title, info, right, tiles, label } = {}) {
   return h('section', { class: 'stat-row', 'aria-label': label || title || null },
     title || right ? h('div', { class: 'stat-row-head' },
       title ? h('h2', null, title) : null,
-      info ? infoTip(info, { label: `About ${String(title).toLowerCase()}` }) : null,
+      info ? infoTip(info, { label: `About ${String(title).toLowerCase()}`, key: `row:${title}` }) : null,
       h('span', { class: 'spacer' }),
       right || null) : null,
     h('div', { class: 'stat-grid' }, tiles));

@@ -248,12 +248,17 @@ export function legend(items) {
 
 // "View data" disclosure for a chart (audit D65): a button that shows or
 // hides a scrollable table of the plotted values. cols: [{label, num, cell:
-// row => text|Node}]. key names it (e.g. the chart title) so kit/preserve.js
-// keeps it open, scrolled and focused across refreshes. Returns { button,
-// box }; put the box under the chart.
-export function dataToggle(rows, cols, { label = 'View data', key = 'chart-data' } = {}) {
-  const box = h('div', { class: 'chart-data', hidden: true, 'data-disclosure-key': key, tabindex: '-1' });
-  const button = h('button', { type: 'button', class: 'btn small', 'aria-expanded': 'false', 'data-key': `${key}:toggle` }, label);
+// row => text|Node}]. name is the chart's name: the table region is labelled
+// "<name> data" and is in the tab order, so arrow keys scroll it. key (default
+// name) lets kit/preserve.js keep it open and scrolled across refreshes.
+// Returns { button, box }; put the box under the chart.
+export function dataToggle(rows, cols, { label = 'View data', name = 'Chart', key } = {}) {
+  const k = key || name;
+  const box = h('div', {
+    class: 'chart-data', hidden: true, 'data-disclosure-key': k,
+    tabindex: '0', role: 'region', 'aria-label': `${name} data`,
+  });
+  const button = h('button', { type: 'button', class: 'btn small', 'aria-expanded': 'false', 'data-key': `${k}:toggle` }, label);
   const set = open => {
     if (open && !box.firstChild) {
       box.appendChild(h('table', { class: 't' },

@@ -63,6 +63,9 @@ func (s *Store) SeedJobDemo(ctx context.Context, now time.Time) error {
 			return err
 		}
 	}
+	if _, err := tx.ExecContext(ctx, demoBusySQL); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -191,7 +194,36 @@ func updateDemoLiveJob(job *github.Job, now time.Time, i, j int) {
 	started := job.Created.Add(30 * time.Second)
 	job.Started, job.Completed = &started, nil
 	job.Status, job.Conclusion = "in_progress", ""
+	// Fleet jobs that are running get a runner of their own on an online
+	// machine, so the live job list and the runners' busy flags agree.
+	if job.RunnerID != nil {
+		machine, runner := demoLiveRunner((i-298)*3 + j)
+		runnerID := demoRunnerID(machine, runner)
+		job.RunnerID = &runnerID
+		job.RunnerName = fmt.Sprintf("%s-runner-%d", demoMachines[machine].name, runner+1)
+		job.Labels = []string{"self-hosted", demoMachines[machine].os}
+	}
 }
+
+// demoLiveRunner maps the k-th running demo job to a distinct runner on an
+// online machine.
+func demoLiveRunner(k int) (machine, runner int) {
+	for i, m := range demoMachines {
+		if !m.online {
+			continue
+		}
+		if k < m.runners {
+			return i, k
+		}
+		k -= m.runners
+	}
+	return 0, 0
+}
+
+// demoBusySQL marks a runner busy exactly when a running job is attributed
+// to it, matching what the live job list shows.
+const demoBusySQL = `UPDATE runners SET busy = listener AND EXISTS(SELECT 1 FROM jobs j
+	WHERE j.status='in_progress' AND j.machine_id=runners.machine_id AND j.runner_id=runners.github_runner_id)`
 
 func demoRunnerID(machine, runner int) int64 { return int64(100 + machine*10 + runner) }
 
@@ -240,11 +272,12 @@ func (s *Store) RefreshJobDemo(ctx context.Context, now time.Time) error {
 		if err := writeDemoSample(ctx, stmt, i, now); err != nil {
 			return err
 		}
-		_, busy := demoActivity(i, now)
-		if _, err := tx.ExecContext(ctx, `UPDATE runners SET last_seen_at=?,busy=(root_hash<=?) WHERE machine_id=?`,
-			now.Unix(), fmt.Sprintf("%012x", i*10+busy), m.name); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE runners SET last_seen_at=? WHERE machine_id=?`, now.Unix(), m.name); err != nil {
 			return err
 		}
+	}
+	if _, err := tx.ExecContext(ctx, demoBusySQL); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

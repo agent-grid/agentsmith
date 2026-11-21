@@ -85,6 +85,7 @@ function attentionItems(d, machines, details, ls) {
       if (r.failing) {
         items.push({
           kind: 'fail', what: [name, ' failing', ...on], meta: 'Restarts stopped',
+          key: `runner:${md.id}:${r.root_hash}`,
           info: 'The agent gave up restarting this runner after repeated crashes.',
           action: viewMachine(md.id),
         });
@@ -103,7 +104,7 @@ function attentionItems(d, machines, details, ls) {
   const g = d.github;
   if (g.configured && g.last_error) {
     items.push({
-      kind: 'fail', what: 'GitHub sync failing',
+      kind: 'fail', what: 'GitHub sync failing', key: 'github-sync-error',
       meta: g.next_retry_at ? `Retry ${clock(g.next_retry_at)}` : null,
       info: kit.tipFacts([['Error', g.last_error]]),
       action: { label: 'GitHub settings', href: '#/settings', small: true },
@@ -122,7 +123,7 @@ function attention(items) {
       h('span', { class: ['att-shape', it.kind] }, icon(it.kind)),
       h('span', { class: 'att-what' }, it.what),
       it.meta ? h('span', { class: 'att-meta' }, it.meta) : null,
-      it.info ? kit.infoTip(it.info, { label: 'Details' }) : null,
+      it.info ? kit.infoTip(it.info, { label: 'Details', key: it.key }) : null,
       h('span', { class: 'spacer' }),
       kit.action(it.action))));
 }
@@ -142,7 +143,7 @@ function syncStatus(g) {
   else if (g.next_retry_at) state = pill('warn', `GitHub sync paused until ${clock(g.next_retry_at)}`);
   else if (g.last_success_at) state = h('span', { class: 'pill pass' }, icon('pass'), h('span', { class: 'word' }, 'GitHub synced ', ago(g.last_success_at)));
   else state = pill('queued', 'GitHub not synced yet');
-  return h('span', { class: 'sync' }, state, kit.infoTip([facts], { label: 'GitHub sync details' }));
+  return h('span', { class: 'sync' }, state, kit.infoTip([facts], { label: 'GitHub sync details', key: 'github-sync' }));
 }
 
 function githubBanner() {
@@ -259,7 +260,7 @@ function runnersChart(ctx, d, win) {
   const box = h('div');
   const fmtT = t => new Date(t).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
   const head = [h('h2', null, `Runners · ${words}`),
-    kit.infoTip([`Bars are averages over ${bucket} buckets.`, 'Online: runners with a listener up. Busy: runners running a job.'], { label: 'About the runners chart' })];
+    kit.infoTip([`Bars are averages over ${bucket} buckets.`, 'Online: runners with a listener up. Busy: runners running a job.'], { label: 'About the runners chart', key: 'runners-chart' })];
   if (!has) {
     const act = d.machines.total === 0
       ? { label: 'Add machine', href: '#/settings?add=1', icon: 'plus', small: true }
@@ -273,7 +274,7 @@ function runnersChart(ctx, d, win) {
     { label: 'Busy (avg)', num: true, cell: p => fmtNum(p.busy_runners, 1) },
     { label: 'Jobs started', num: true, cell: p => String(p.jobs_started) },
     { label: 'CPU', num: true, cell: p => (isNum(p.cpu_pct) ? fmtPct(p.cpu_pct, 0) : kit.dash()) },
-  ], { key: 'runners-chart' });
+  ], { name: 'Runners chart', key: 'runners-chart' });
   // Drawn once the panel is on the page, so the chart takes its real width.
   const draw = () => chartSlot(box, b => b.appendChild(utilBars(b, pts, {
     height: 170,

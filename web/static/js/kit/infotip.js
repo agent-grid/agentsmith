@@ -5,9 +5,10 @@
 //     content  string | Node | Array<string|Node>; each array item is a line.
 //     label    accessible name of the button, e.g. 'About median queue time'
 //              (default 'More info').
-//     key      stable id for this tip across page refreshes (default: label).
-//              kit/preserve.js uses it to re-open the same tip after a
-//              re-render.
+//     key      stable id of the thing the tip describes (tile id, machine id
+//              + runner root hash). Only keyed tips that were pinned open
+//              (click/keyboard) are re-opened after a refresh; see
+//              kit/preserve.js. No key: never restored.
 //   tip.update(content)                → replace the text in place (the
 //                                         button keeps focus and open state).
 //   tipFacts([[term, value], …])       → a compact <dl> for use as content,
@@ -17,7 +18,8 @@
 // and it closes shortly after the pointer leaves both the icon and the
 // popover, so the pointer can travel into the text. Esc closes the open tip
 // from anywhere (focus returns to its button when focus was inside it); focus
-// or a click moving elsewhere closes it; scrolling closes it. One tip is open
+// or a click moving elsewhere closes it; scrolling anything that moves the
+// icon closes it (an unrelated table scrolling does not). One tip is open
 // at a time. The popover is position: fixed, so tables and other overflow
 // containers do not clip it. The button's aria-describedby points at the
 // popover, so screen readers get the text without opening it.
@@ -49,7 +51,7 @@ export function infoTip(content, { label = 'More info', key } = {}) {
     type: 'button', class: 'infotip-btn', 'aria-label': label,
     'aria-expanded': 'false', 'aria-controls': id, 'aria-describedby': id,
   }, lucide('info'));
-  const wrap = h('span', { class: 'infotip', 'data-tip-key': key || label }, btn, pop);
+  const wrap = h('span', { class: 'infotip', 'data-tip-key': key || null }, btn, pop);
   let pinned = false;
   let leaveT = null;
 
@@ -70,7 +72,10 @@ export function infoTip(content, { label = 'More info', key } = {}) {
   }
 
   function onDocDown(e) { if (!wrap.contains(e.target)) close(); }
-  function onScroll(e) { if (!pop.contains(e.target)) close(); }
+  function onScroll(e) {
+    const t = e.target;
+    if (t === document || t === document.documentElement || (t instanceof Node && t.contains(wrap) && !pop.contains(t))) close();
+  }
   function onDocKey(e) {
     if (e.key !== 'Escape') return;
     const hadFocus = wrap.contains(document.activeElement);
@@ -114,7 +119,10 @@ export function infoTip(content, { label = 'More info', key } = {}) {
   // The popover is inside wrap in the DOM, so entering it counts as staying;
   // the short delay covers the gap between the icon and the popover (CSS
   // also bridges it with a transparent strip).
-  wrap.addEventListener('pointerenter', e => { if (e.pointerType !== 'touch') open(false); });
+  // Hover opens on real pointer movement, not pointerenter: after a refresh
+  // the browser fires enter events on the new icon under a still pointer,
+  // and a hover tip must not come back by itself.
+  wrap.addEventListener('pointermove', e => { if (e.pointerType !== 'touch' && pop.hidden) open(false); else clearTimeout(leaveT); });
   wrap.addEventListener('pointerleave', () => {
     if (pinned) return;
     clearTimeout(leaveT);

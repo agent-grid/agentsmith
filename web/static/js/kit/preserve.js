@@ -4,86 +4,88 @@
 //   const state = snapshot(root)   before clearing root
 //   restore(root, state)           after the page has rendered again
 //
-// What survives, matched by a stable key plus its position among elements
-// with the same key:
-//   - the open InfoTip (data-tip-key), pinned or hovered, re-anchored to the
-//     new icon;
-//   - open "View data" tables (data-disclosure-key) and their scroll offset;
-//   - a focused chart's cursor position (svg.chart[data-chart-key]);
-//   - keyboard focus: the element with the same data-key, or failing that the
-//     same kind of control with the same text and href.
+// Matching is by explicit, stable key only, never by position. A key that is
+// missing or no longer unique after the refresh counts as gone.
+//   - "View data" tables: data-disclosure-key; restored first (open + scroll
+//     offset). Restoring them never moves focus unless the table itself had
+//     focus.
+//   - A focused chart: data-chart-key; focus and cursor position.
+//   - Focus: data-key on the focused element (dataToggle buttons and keyed
+//     InfoTip buttons have one).
+//   - A pinned InfoTip: data-tip-key, which callers set from the entity's id
+//     (tile id, machine id + runner root hash). Hover-opened tips are never
+//     restored. A tip without a key is not restored.
+// When the focused element is gone, focus moves to the nearest stable heading
+// (the section's h2, else the page's h1).
 import { closeInfoTips, openInfoTip } from './infotip.js';
 
-const FOCUSABLE = 'a[href], button, input, select, textarea, [tabindex]';
-
-function nthOf(root, sel, el) {
-  return [...root.querySelectorAll(sel)].indexOf(el);
+function one(root, attr, key) {
+  if (!key) return null;
+  const all = root.querySelectorAll(`[${attr}="${CSS.escape(key)}"]`);
+  return all.length === 1 ? all[0] : null;
 }
 
-function attrSel(name, value) {
-  return `[${name}="${CSS.escape(value)}"]`;
+function headingOf(el) {
+  const sec = el.closest('section, .panel, .stat-row');
+  const h2 = sec && sec.querySelector('h2');
+  return h2 ? { tag: 'H2', text: h2.textContent.trim() } : { tag: 'H1', text: null };
 }
 
-function focusKey(el) {
-  if (el.dataset && el.dataset.key) return { sel: attrSel('data-key', el.dataset.key) };
-  const tip = el.closest('[data-tip-key]');
-  if (tip && el.classList.contains('infotip-btn')) return { sel: `${attrSel('data-tip-key', tip.dataset.tipKey)} .infotip-btn` };
-  const sig = `${el.tagName}|${el.getAttribute('href') || ''}|${(el.textContent || '').trim()}|${el.getAttribute('aria-label') || ''}`;
-  return { sig };
-}
-
-function findFocus(root, key, n) {
-  if (key.sel) return root.querySelectorAll(key.sel)[n] || null;
-  const same = [...root.querySelectorAll(FOCUSABLE)].filter(el =>
-    `${el.tagName}|${el.getAttribute('href') || ''}|${(el.textContent || '').trim()}|${el.getAttribute('aria-label') || ''}` === key.sig);
-  return same[n] || null;
+function focusHeading(root, hd) {
+  const list = [...root.querySelectorAll(hd.tag === 'H2' ? 'h2' : 'h1')];
+  const el = (hd.text ? list.find(x => x.textContent.trim() === hd.text) : null) || root.querySelector('h1');
+  if (!el) return;
+  el.setAttribute('tabindex', '-1');
+  el.focus({ preventScroll: true });
 }
 
 export function snapshot(root) {
-  const st = { tip: null, disclosures: [], chart: null, focus: null };
-  const t = openInfoTip();
-  if (t && root.contains(t.wrap)) {
-    const key = t.wrap.dataset.tipKey;
-    st.tip = { key, n: nthOf(root, attrSel('data-tip-key', key), t.wrap), pinned: t.pinned };
-  }
+  const st = { tables: [], chart: null, focus: null, tip: null };
   for (const box of root.querySelectorAll('[data-disclosure-key]')) {
-    if (box.hidden) continue;
-    const key = box.dataset.disclosureKey;
-    st.disclosures.push({ key, n: nthOf(root, attrSel('data-disclosure-key', key), box), scroll: box.scrollTop });
+    if (!box.hidden) st.tables.push({ key: box.dataset.disclosureKey, scroll: box.scrollTop });
   }
   const a = document.activeElement;
   if (a && a !== document.body && root.contains(a)) {
-    if (a.matches('svg.chart[data-chart-key]')) {
-      const key = a.dataset.chartKey;
-      st.chart = { key, n: nthOf(root, attrSel('data-chart-key', key), a), cursor: a.cursorIndex };
-    } else {
-      const key = focusKey(a);
-      st.focus = { key, n: key.sel ? nthOf(root, key.sel, a) : [...root.querySelectorAll(FOCUSABLE)].filter(el => focusKey(el).sig === key.sig).indexOf(a) };
-    }
+    const tipWrap = a.closest('[data-tip-key]');
+    st.focus = {
+      chart: a.matches('svg.chart') ? a.dataset.chartKey || null : null,
+      cursor: a.cursorIndex,
+      table: a.dataset.disclosureKey || null,
+      key: a.dataset.key || (tipWrap && a.classList.contains('infotip-btn') ? `tip:${tipWrap.dataset.tipKey}` : null),
+      heading: headingOf(a),
+    };
   }
+  const t = openInfoTip();
+  if (t && t.pinned && root.contains(t.wrap) && t.wrap.dataset.tipKey) st.tip = t.wrap.dataset.tipKey;
   closeInfoTips();
   return st;
 }
 
 export function restore(root, st) {
   if (!st) return;
-  for (const d of st.disclosures) {
-    const box = root.querySelectorAll(attrSel('data-disclosure-key', d.key))[d.n];
-    if (box && box.show) { box.show(); box.scrollTop = d.scroll; }
+  // 1. Tables: open and scroll; focus only if the table itself had it.
+  for (const tb of st.tables) {
+    const box = one(root, 'data-disclosure-key', tb.key);
+    if (box && box.show) { box.show(); box.scrollTop = tb.scroll; }
   }
-  if (st.chart) {
-    const svg = root.querySelectorAll(attrSel('data-chart-key', st.chart.key))[st.chart.n];
-    if (svg) {
-      svg.focus({ preventScroll: true });
-      if (typeof st.chart.cursor === 'number' && svg.showPoint) svg.showPoint(st.chart.cursor);
+  // 2. Focus.
+  const f = st.focus;
+  if (f) {
+    let el = null;
+    if (f.chart) el = one(root, 'data-chart-key', f.chart);
+    else if (f.table) el = one(root, 'data-disclosure-key', f.table);
+    else if (f.key && f.key.startsWith('tip:')) { const w = one(root, 'data-tip-key', f.key.slice(4)); el = w && w.querySelector('.infotip-btn'); }
+    else if (f.key) el = one(root, 'data-key', f.key);
+    if (el) {
+      el.focus({ preventScroll: true });
+      if (f.chart && typeof f.cursor === 'number' && el.showPoint) el.showPoint(f.cursor);
+    } else {
+      focusHeading(root, f.heading);
     }
   }
-  if (st.focus && st.focus.n >= 0) {
-    const el = findFocus(root, st.focus.key, st.focus.n);
-    if (el) el.focus({ preventScroll: true });
-  }
-  if (st.tip && st.tip.n >= 0) {
-    const wrap = root.querySelectorAll(attrSel('data-tip-key', st.tip.key))[st.tip.n];
-    if (wrap && wrap.reopen) wrap.reopen(st.tip.pinned);
+  // 3. The pinned tip, last, so nothing above closes it.
+  if (st.tip) {
+    const w = one(root, 'data-tip-key', st.tip);
+    if (w && w.reopen) w.reopen(true);
   }
 }

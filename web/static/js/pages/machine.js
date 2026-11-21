@@ -23,7 +23,7 @@ function chartPanel(main, label, points, opts) {
   const data = points.length ? dataToggle(points, [
     { label: 'Time', cell: pt => fmtT(pt.t) },
     { label, num: true, cell: pt => (isNum(pt.v) ? opts.cell(pt.v) : na()) },
-  ], { key: `machine-chart:${label}` }) : null;
+  ], { name: label, key: `machine-chart:${label}` }) : null;
   const p = ui.panel(label, data ? [box, tip, data.box] : [box, tip], { right: data ? data.button : null });
   main.appendChild(p);
   if (!points.length) {
