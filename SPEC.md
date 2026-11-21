@@ -25,7 +25,7 @@ Non-goals for v0: executing jobs ourselves (GitHub's runner does that), autoscal
 ## 2. Core flows
 
 1. **Dashboard (2 min).** Install the binary, `agentsmith server init --tailscale` (or `--listen`/`--public-url`), copy the release files (four binaries, `checksums.txt`, `install.sh`) into `<data-dir>/dist` so the server can hand them to new machines, then `sudo agentsmith service install server --user <service-user> --data-dir <data-dir>`. Init prints the URL and the admin password once.
-2. **Connect GitHub.** Paste a token into Settings (write-only) or pipe it to `agentsmith server github set-token`. Add repos to watch as `owner/repo`.
+2. **Connect GitHub.** Settings → GitHub → **Connect GitHub** (device flow, §4.1), confirm the account, tick repos to watch. Or, under "Use a token instead", paste a token (write-only) or pipe it to `agentsmith server github set-token`, and add repos as `owner/repo`.
 3. **Add a machine (one command).** Settings → Add machine shows:
    `curl -fsSL <public-url>/install.sh | AGENTSMITH_JOIN_TOKEN=asj_… sh -s -- --join <public-url>` (plus `--allow-http` when the dashboard is plain HTTP on a private overlay)
    The server itself serves the installer and binaries, so a new machine needs no GitHub access to enroll. The script installs the binary, enrolls, and installs the agent service. The machine appears within 15 s.
@@ -143,7 +143,8 @@ Goal: the admin clicks **Connect GitHub**, types a short code at `https://github
   - Installable by any account.
   - No private key is ever generated for it.
 - **Trust:** whoever owns an app registration can, by creating a private key, act as any of its installations within the granted read permissions. The install screen and README say so. They also recommend choosing "Only select repositories" at install, and point orgs that do not accept that trust to bring their own app.
-- **Bring your own app:** `server.json` keys `github_app_client_id` and `github_app_slug` (flag `server init --github-app-client-id … --github-app-slug …`) override the built-in defaults. They must be set together, and the slug must be a single path segment. A stored connection records the client ID it was made with and is not used under a different one.
+- **Bring your own app:** `server.json` keys `github_app_client_id` and `github_app_slug` (flag `server init --github-app-client-id … --github-app-slug …`) override the built-in defaults. They must be set together, and the slug must be a single path segment (`[a-z0-9][a-z0-9-]*`). A stored connection records the client ID it was made with and is not used under a different one (state `reconnect_needed`, reason `client_id_changed`).
+- **Built-in defaults:** compile-time constants. While the shared app is not registered they are empty, which means "not configured": Settings shows that state and the pasted tokens.
 
 **Flow.**
 1. **Start.** Settings → **Connect GitHub** sends `POST /api/ui/github/device` (session and browser-write rules apply).
@@ -197,7 +198,7 @@ Goal: the admin clicks **Connect GitHub**, types a short code at `https://github
 - **Storage:** the app credential record is one row in the `secrets` table, under the same file and backup rules as the PAT.
 - **Who can act:** every GitHub endpoint needs the admin session. Every write needs the browser-write rules.
 - **Demo mode:** `server run --demo` disables Connect GitHub, repo discovery and the pasted tokens. Its password is public, so the GitHub endpoints answer 403 there.
-- **Host check:** the dashboard rejects requests whose Host is not the `public_url` host and port, the listen address and port, or the literal loopback names `localhost`, `127.0.0.1` and `[::1]` (compared as strings, never looked up in DNS) (issue #13). Forwarded headers are ignored. This ships with this feature.
+- **Host check:** the dashboard rejects requests whose Host is not the `public_url` host and port, the listen address and port, or the literal loopback names `localhost`, `127.0.0.1` and `[::1]` with the listen port (compared as strings, never looked up in DNS) (issue #13). A Host without a port matches an allowed name whose port is 80 or 443. Forwarded headers are ignored. It applies to every request, agent API and installer included (agents use `public_url`). A rejected request gets 421 `forbidden`. This ships with this feature.
 
 **API.** §5.2 and `internal/api` define the device start, status, cancel and confirm calls, the repo list and the disconnect, with the codes:
 - 401: no session.
@@ -259,10 +260,12 @@ Enroll answers 502 `bad_gateway` with a fixed message when a runner spec is atta
 | GET / PUT | `/api/ui/settings` | `Settings` |
 | PUT / DELETE | `/api/ui/settings/github-token?kind=poll\|provision` body `SetTokenRequest` | 204 |
 | POST | `/api/ui/join-tokens` body `JoinTokenRequest` | `JoinTokenResponse` |
-| POST / GET / DELETE | `/api/ui/github/device` | start a device flow (`GitHubDeviceStart`), read its status (`GitHubDeviceStatus`), cancel (204); 409 when a flow is pending, 429 with `Retry-After` past the start limit |
-| POST | `/api/ui/github/device/confirm` | activate the staged connection after the admin confirms the account (`GitHubConnection`) |
-| GET | `/api/ui/github/repos` | `List[GitHubRepo]` (`id`, `full_name`, `private`, `installation_id`) plus an `incomplete` flag and an error code |
-| GET / DELETE | `/api/ui/github/connection` | `GitHubConnection` (login, numeric id, client id, state, effective sources) / disconnect (204) |
+| POST / GET / DELETE | `/api/ui/github/device` | start a device flow (`GitHubDeviceStart`, `no-store`), read its status (`GitHubDeviceStatus`, `no-store`), cancel (204, idempotent); 400 when no app is configured, 409 `conflict` when a flow is pending, 429 with `Retry-After` past the start limit, 502 `bad_gateway` when GitHub refuses to start |
+| POST | `/api/ui/github/device/confirm` | activate the staged connection after the admin confirms the account (`GitHubConnection`); 409 `conflict` when nothing is awaiting confirmation for this session |
+| GET | `/api/ui/github/repos` | `GitHubRepoList`: `items` of `GitHubRepo` (`id`, `full_name`, `private`, `installation_id`), `incomplete`, `error` (`no_installations`, `incomplete`, `sso_required`, `forbidden`, `suspended`, `rate_limited`, `reconnect_needed`, `not_connected`, `unavailable`) and `install_url`; `no-store` |
+| GET / DELETE | `/api/ui/github/connection` | `GitHubConnection` (state, reason, login, numeric user id, client id, app slug, effective `sources`) / disconnect (204) |
+
+Every `/api/ui/github/` call needs a session (401) and, for writes, the browser-write rules (403). Under `--demo` they all answer 403, and so do `PUT`/`DELETE /api/ui/settings/github-token`. `Settings.github_app` is the same `GitHubConnection` (state `demo_disabled` in demo mode, `not_configured` without a client ID). `GitHubStatus` adds `source` (`app` or `poll_token`) and `connection` (the app connection state when one exists). Device states: `none`, `other_session`, `pending`, `awaiting_confirmation` (with `login`, `user_id`), `connected`, `denied`, `expired`, `cancelled`, `error` (with a fixed `error` code). In app mode, `PUT /api/ui/settings` refuses (400) watch-list additions that the connection's last repo listing did not contain.
 
 ### 5.3 Unauthenticated
 
@@ -298,7 +301,7 @@ Dark, dense, numbers in a monospace face with tabular figures. Neutral greys, on
 4. **Repos:** repo → workflow → job drill-down with runs, success %, p50/p95, minutes, queue p95, machine split.
 5. **Benchmarks:** repo and workflow pickers; job × machine matrix of p50, fastest marked, ratio.
 6. **Capacity:** the model in sentences and numbers, per pool, with hints.
-7. **Settings:** GitHub token (write-only), watched repos, prices, merges/day target, Add machine (join token with optional runner spec; command shown once).
+7. **Settings:** GitHub panel (Connect GitHub, the device code panel, confirm account, connected-as, effective sources, repo checklist, Disconnect with the revoke and uninstall links; the write-only tokens under "Use a token instead"), watched repos, prices, merges/day target, Add machine (join token with optional runner spec; command shown once).
 8. **Login.** Empty states say what to do next (no machines → the add-machine command; no token → where to paste it).
 
 The UI also runs with `?mock=1`, which swaps the API client for in-browser generated data matching `internal/api`, so it can be developed and shown before the server exists. `agentsmith server --demo` runs the real server on an in-memory database seeded with fake machines and jobs.
@@ -306,7 +309,7 @@ The UI also runs with `?mock=1`, which swaps the API client for in-browser gener
 ## 8. CLI
 
 ```
-agentsmith server init [--tailscale | --listen ADDR] [--public-url URL] [--tls-cert F --tls-key F] [--insecure-http] [--force] [--data-dir DIR]
+agentsmith server init [--tailscale | --listen ADDR] [--public-url URL] [--tls-cert F --tls-key F] [--insecure-http] [--github-app-client-id ID --github-app-slug SLUG] [--force] [--data-dir DIR]
 agentsmith server [run] [--data-dir DIR] [--listen ADDR] [--tls-cert F --tls-key F] [--insecure-http] [--demo]
 agentsmith server passwd | token create [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels a,b --runner-count N --no-default-labels]
 agentsmith server github set-token [--provision]   # stdin

@@ -4,6 +4,7 @@ import { h } from '../dom.js';
 import { api } from '../api.js';
 import { pill } from '../status.js';
 import * as ui from '../ui.js';
+import { githubPanel, info } from './github.js';
 
 export const refreshMs = 0; // forms: no auto-refresh
 export const title = () => 'Settings';
@@ -60,7 +61,7 @@ export function view(ctx, st) {
   grid.append(left, right);
 
   const store = makeStore(st);
-  left.appendChild(tokenPanel(ctx, st));
+  left.appendChild(githubPanel(ctx, store, () => tokenFields(ctx, st)));
   left.appendChild(reposPanel(ctx, store));
   left.appendChild(numbersPanel(ctx, store));
   right.appendChild(addMachinePanel(ctx, store));
@@ -127,27 +128,30 @@ function tokenField(ctx, { kind, label, isSet, help }) {
       }
     });
   }
+  const i = info(help, `About ${label}`);
   return h('div', { class: 'field' },
-    h('div', { class: 'row' }, h('span', { class: 'flabel', style: 'color:var(--as-text-muted)' }, label), status, h('span', { class: 'spacer', style: 'flex:1' }), clearBtn),
+    h('div', { class: 'row' }, h('span', { class: 'flabel', style: 'color:var(--as-text-muted)' }, label), status, i.btn, h('span', { class: 'spacer', style: 'flex:1' }), clearBtn),
+    i.line,
     form,
-    h('div', { class: 'help' }, help),
     msg);
 }
 
-function tokenPanel(ctx, st) {
-  return ui.panel('GitHub', h('div', null,
+// The pasted tokens: the fallback under the GitHub panel's "Use a token
+// instead". The provision token is the only credential that registers runners.
+function tokenFields(ctx, st) {
+  return h('div', { class: 'gh-token-fields' },
     tokenField(ctx, {
       kind: 'poll',
-      label: 'GitHub token',
+      label: 'Poll token',
       isSet: st.github_token_set,
-      help: 'Write-only. A fine-grained token with Actions: read on the watched repos; add Administration: read to list runners. You can also pipe it to agentsmith server github set-token.',
+      help: 'Fine-grained, Actions: read (plus Administration: read for runners). Used only without an app connection.',
     }),
     tokenField(ctx, {
       kind: 'provision',
-      label: 'Runner provisioning token (optional)',
+      label: 'Provision token',
       isSet: st.provision_token_set,
-      help: 'A separate token with Administration: write on only the repos where Agent Smith may register runners. When it is not set, the GitHub token above is used.',
-    })));
+      help: 'Administration: write on the repos where runners may register. The only credential that registers runners.',
+    }));
 }
 
 function reposPanel(ctx, store) {

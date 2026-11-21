@@ -108,4 +108,12 @@ export const api = {
   setToken: (token, kind = 'poll') => call('PUT', `/api/ui/settings/github-token${qs({ kind })}`, { token, kind }),
   clearToken: (kind = 'poll') => call('DELETE', `/api/ui/settings/github-token${qs({ kind })}`, { token: '', kind }),
   createJoinToken: req => call('POST', '/api/ui/join-tokens', req),
+  // Connect GitHub (SPEC.md §4.1).
+  githubDeviceStart: () => call('POST', '/api/ui/github/device', {}),
+  githubDeviceStatus: () => call('GET', '/api/ui/github/device'),
+  githubDeviceCancel: () => call('DELETE', '/api/ui/github/device', {}),
+  githubDeviceConfirm: () => call('POST', '/api/ui/github/device/confirm', {}),
+  githubRepos: () => call('GET', '/api/ui/github/repos'),
+  githubConnection: () => call('GET', '/api/ui/github/connection'),
+  githubDisconnect: () => call('DELETE', '/api/ui/github/connection', {}),
 };

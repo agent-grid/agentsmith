@@ -998,7 +998,97 @@ function putSettings(body) {
 }
 
 function getSettings() {
-  return { ...state.cur, watched_repos: [...state.cur.watched_repos], price_per_minute_usd: { ...state.cur.price_per_minute_usd } };
+  return { ...state.cur, watched_repos: [...state.cur.watched_repos], price_per_minute_usd: { ...state.cur.price_per_minute_usd }, github_app: ghConnection() };
+}
+
+// ---------------------------------------------------------------------------
+// Connect GitHub. ?gh=disconnected|connected|reconnect|not_configured|demo|
+// pending|confirm picks the starting state (persisted for the tab).
+
+const GH_KEY = 'agentsmith.mock.gh';
+const gh = (() => {
+  let start = 'disconnected';
+  try {
+    const q = new URLSearchParams(location.search);
+    if (q.has('gh')) sessionStorage.setItem(GH_KEY, q.get('gh'));
+    start = sessionStorage.getItem(GH_KEY) || start;
+  } catch { /* default */ }
+  const s = { conn: start === 'connected' ? 'connected' : start === 'reconnect' ? 'reconnect_needed' : start === 'not_configured' ? 'not_configured' : start === 'demo' ? 'demo_disabled' : 'disconnected', flow: null, repoError: '' };
+  if (start === 'pending' || start === 'confirm') s.flow = { state: start === 'confirm' ? 'awaiting_confirmation' : 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3 };
+  return s;
+})();
+
+const GH_REPOS = [
+  { id: 101, full_name: 'acme/web', private: true, installation_id: 7 },
+  { id: 102, full_name: 'acme/api', private: true, installation_id: 7 },
+  { id: 103, full_name: 'acme/docs', private: false, installation_id: 7 },
+  { id: 104, full_name: 'acme/infra', private: true, installation_id: 7 },
+];
+
+function ghSources() {
+  const s = state.cur;
+  const app = gh.conn === 'connected' || gh.conn === 'reconnect_needed';
+  return {
+    polling: app ? 'app' : s.github_token_set ? 'poll_token' : 'none',
+    runners: app ? 'app' : s.github_token_set ? 'poll_token' : 'none',
+    registration: s.provision_token_set ? 'provision_token' : (!app && s.github_token_set) ? 'poll_token' : 'none',
+  };
+}
+
+function ghConnection() {
+  const c = { state: gh.conn, client_id: 'Iv1.mockclient', app_slug: 'agent-smith', sources: ghSources() };
+  if (gh.conn === 'not_configured') { delete c.client_id; delete c.app_slug; }
+  if (gh.conn === 'connected' || gh.conn === 'reconnect_needed') {
+    Object.assign(c, { login: 'octo-admin', user_id: 4242, connected_at: new Date(Date.now() - 3 * 86400e3).toISOString() });
+  }
+  if (gh.conn === 'reconnect_needed') c.reason = 'refresh_rejected';
+  return c;
+}
+
+function ghFlowState() {
+  const f = gh.flow;
+  if (!f) return { state: 'none' };
+  if (['pending', 'awaiting_confirmation'].includes(f.state) && Date.now() > f.expires) f.state = 'expired';
+  // The mock "approves" on GitHub six seconds after the start.
+  if (f.state === 'pending' && Date.now() - f.started > 6000) f.state = 'awaiting_confirmation';
+  const out = { state: f.state };
+  if (['pending', 'awaiting_confirmation'].includes(f.state)) out.expires_at = new Date(f.expires).toISOString();
+  if (f.state === 'awaiting_confirmation') Object.assign(out, { login: 'octo-admin', user_id: 4242 });
+  return out;
+}
+
+function githubRoute(method, p) {
+  if (gh.conn === 'demo_disabled') throw new ApiError(403, 'forbidden', 'GitHub is disabled in demo mode');
+  const route = `${method} ${p}`;
+  if (route === 'POST /api/ui/github/device') {
+    if (gh.conn === 'not_configured') throw new ApiError(400, 'bad_request', 'no GitHub App is configured on this server');
+    const cur = ghFlowState();
+    if (['pending', 'awaiting_confirmation'].includes(cur.state)) throw new ApiError(409, 'conflict', 'a GitHub connection is already pending');
+    gh.flow = { state: 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3 };
+    return { user_code: 'WDJB-MJHT', verification_uri: 'https://github.com/login/device', expires_at: new Date(gh.flow.expires).toISOString(), interval_s: 5, app_slug: 'agent-smith', app_owner: 'agent-grid' };
+  }
+  if (route === 'GET /api/ui/github/device') return ghFlowState();
+  if (route === 'DELETE /api/ui/github/device') {
+    if (gh.flow && ['pending', 'awaiting_confirmation'].includes(gh.flow.state)) gh.flow.state = 'cancelled';
+    return null;
+  }
+  if (route === 'POST /api/ui/github/device/confirm') {
+    if (ghFlowState().state !== 'awaiting_confirmation') throw new ApiError(409, 'conflict', 'nothing to confirm');
+    gh.flow.state = 'connected';
+    gh.conn = 'connected';
+    return ghConnection();
+  }
+  if (route === 'GET /api/ui/github/repos') {
+    if (gh.conn !== 'connected') return { items: [], error: gh.conn === 'reconnect_needed' ? 'reconnect_needed' : 'not_connected' };
+    return { items: GH_REPOS, install_url: 'https://github.com/apps/agent-smith/installations/new' };
+  }
+  if (route === 'GET /api/ui/github/connection') return ghConnection();
+  if (route === 'DELETE /api/ui/github/connection') {
+    gh.conn = 'disconnected';
+    if (gh.flow) gh.flow.state = 'cancelled';
+    return null;
+  }
+  throw new ApiError(404, 'not_found', `No mock for ${route}.`);
 }
 
 function joinToken(body) {
@@ -1077,5 +1167,6 @@ export async function handle(method, path, body, mode) {
     return null;
   }
   if (route === 'POST /api/ui/join-tokens') return joinToken(body);
+  if (p.startsWith('/api/ui/github/')) return githubRoute(method, p);
   throw new ApiError(404, 'not_found', `No mock for ${route}.`);
 }

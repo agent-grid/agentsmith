@@ -250,3 +250,24 @@ input:disabled, select:disabled { color: var(--as-text-muted); background: var(-
 td.fastest { background: color-mix(in srgb, var(--as-pass) 10%, transparent); }
 .mark { font-family: var(--as-font-mono); font-size: 11px; color: var(--as-pass); margin-left: 6px; }
 .ratio { color: var(--as-text-muted); font-size: 11px; margin-left: 6px; }
+
+/* Settings → GitHub panel */
+.gh-line { margin-bottom: 8px; }
+.info-btn {
+  width: 16px; height: 16px; padding: 0; border-radius: 50%; border: 1px solid var(--as-border-strong);
+  background: none; color: var(--as-text-muted); font: italic 600 10px/14px var(--as-font-mono); cursor: pointer;
+}
+.info-btn:hover, .info-btn[aria-expanded="true"] { color: var(--as-text); border-color: var(--as-text-muted); }
+.info-text { color: var(--as-text-muted); font-size: 11.5px; margin: -2px 0 8px; }
+.gh-code {
+  font-size: 20px; letter-spacing: 0.12em; padding: 4px 10px; border: 1px solid var(--as-border-strong);
+  border-radius: var(--as-radius-sm); background: var(--as-bg); user-select: text;
+}
+.gh-warn { margin: 8px 0; }
+.gh-warn .pill { white-space: normal; }
+.gh-sources { margin: 8px 0; }
+.gh-tokens { margin-top: 12px; border-top: 1px solid var(--as-border); padding-top: 8px; }
+.gh-tokens > summary { cursor: pointer; color: var(--as-text-muted); font-size: 12px; margin-bottom: 8px; }
+.gh-repos { margin: 12px 0 4px; }
+.gh-repo-list { max-height: 260px; overflow: auto; border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); padding: 4px 8px; margin: 6px 0 8px; }
+.gh-repo { padding: 3px 0; font-size: 12.5px; }

@@ -29,7 +29,8 @@ type ErrorResponse struct {
 }
 
 // ErrorBody codes: bad_request, unauthorized, forbidden, not_found,
-// rate_limited, internal, bad_gateway (502: GitHub refused or failed).
+// rate_limited, internal, bad_gateway (502: GitHub refused or failed),
+// conflict (409: a GitHub device flow is pending or nothing to confirm).
 type ErrorBody struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
