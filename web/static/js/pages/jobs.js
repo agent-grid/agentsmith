@@ -1,14 +1,42 @@
 // Jobs: filterable, paginated table. Filters live in the URL hash.
-import { h } from '../dom.js';
+//
+// Vocabulary (one set of words for filters, chips and cells):
+//   Runner type  Fleet · GitHub-hosted · Unknown runner (ran_on fleet/hosted/other)
+//   Runner       the fleet machine's name, or the runner type; a dash until assigned
+//   Status       Queued · Pending · Awaiting approval · Running · Passed · Failed · …
+import { h, ago, fmtDur, elapsed, isNum, shortSHA } from '../dom.js';
 import { api } from '../api.js';
 import * as ui from '../ui.js';
-import { withIcon, setLabel } from '../icons/lucide.js';
+import * as kit from '../kit/index.js';
+import { pill, jobState } from '../status.js';
+import { osIcon, osOf } from '../icons/platform.js';
+import { lucide, withIcon, setLabel } from '../icons/lucide.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Jobs';
 
 const FILTERS = ['repo', 'workflow', 'name', 'machine', 'ran_on', 'status', 'conclusion', 'branch'];
+const MORE = ['name', 'machine', 'branch']; // behind "More filters"
 const PAGE = 50;
+
+export const RUNNER_TYPES = [['fleet', 'Fleet'], ['hosted', 'GitHub-hosted'], ['other', 'Unknown runner']];
+const RUNNER_TYPE_HELP = [
+  'Fleet: a runner on one of your machines.',
+  'GitHub-hosted: a runner GitHub provides.',
+  'Unknown runner: a runner no agent reports, such as a third-party service.',
+];
+
+// Status choices: GitHub's lifecycle status and conclusion in one menu.
+// Values are "status:<v>" or "conclusion:<v>".
+const STATUS_GROUPS = [
+  ['In progress', [['status:queued', 'Queued'], ['status:pending', 'Pending'], ['status:waiting', 'Awaiting approval'], ['status:in_progress', 'Running']]],
+  ['Finished', [['conclusion:success', 'Passed'], ['conclusion:failure', 'Failed'], ['conclusion:timed_out', 'Timed out'], ['conclusion:cancelled', 'Cancelled'], ['status:completed', 'Any result']]],
+];
+const STATUS_WORD = Object.fromEntries(STATUS_GROUPS.flatMap(([, opts]) => opts));
+
+const QUEUE_TIP = 'Time from GitHub creating the job to a runner starting it.';
+
+let moreOpen = false; // survives the 30 s refresh re-render
 
 function filtersOf(ctx) {
   const f = {};
@@ -28,35 +56,131 @@ export async function load(ctx) {
     api.machines(),
   ]);
   if (jobs.status === 'rejected') throw jobs.reason;
+  const items = jobs.value.items || [];
+  // First run or a quiet window: settings pick the one next step.
+  let settings = null;
+  if (!items.length && !Object.keys(f).length) settings = await api.settings().catch(() => null);
   return {
     window: win,
     filters: f,
-    items: jobs.value.items || [],
+    items,
     next: jobs.value.next_cursor || '',
     repos: repos.status === 'fulfilled' ? repos.value.items || [] : [],
     machines: machines.status === 'fulfilled' ? machines.value.items || [] : [],
+    settings,
   };
 }
 
-function select(name, label, options, value, onChange) {
-  const sel = h('select', { name, 'aria-label': label },
-    h('option', { value: '' }, 'any'),
-    options.map(([v, t]) => h('option', { value: v, selected: v === value }, t)));
-  if (value && !options.some(([v]) => v === value)) sel.appendChild(h('option', { value, selected: true }, value));
+// ---- cells ---------------------------------------------------------------
+
+const WAITING = new Set(['queued', 'waiting', 'pending', 'requested']);
+
+function statusWord(job) {
+  if (job.status === 'waiting') return 'Awaiting approval';
+  const [, w] = jobState(job);
+  if (w === 'success') return 'Passed';
+  if (w === 'failure') return 'Failed';
+  if (w === 'startup failure') return 'Startup failed';
+  return w.charAt(0).toUpperCase() + w.slice(1);
+}
+
+export function statusCell(job) {
+  const [kind] = jobState(job);
+  return pill(kind, statusWord(job));
+}
+
+export function runnerCell(job) {
+  if (job.ran_on === 'fleet' && job.machine_id) {
+    return h('span', { class: 'machine-name' }, osIcon(osOf(job.machine_id)),
+      h('a', { href: `#/machines/${encodeURIComponent(job.machine_id)}` }, job.machine_name || job.machine_id));
+  }
+  const t = RUNNER_TYPES.find(([v]) => v === job.ran_on);
+  return t ? h('span', { class: 'muted nowrap' }, t[1]) : kit.dash();
+}
+
+function queueTimeCell(job) {
+  if (WAITING.has(job.status)) {
+    const s = elapsed(job.created_at);
+    if (isNum(s)) return h('span', { class: 'muted nowrap', title: 'Still waiting' }, `Waiting ${fmtDur(s)}`);
+  }
+  return isNum(job.queue_s) ? fmtDur(job.queue_s) : kit.dash();
+}
+
+function durationCell(job) {
+  if (job.status === 'in_progress' && job.started_at) {
+    const s = elapsed(job.started_at);
+    if (isNum(s)) return h('span', { class: 'running-for nowrap', title: 'Still running' }, `Running ${fmtDur(s)}`);
+  }
+  return isNum(job.duration_s) ? fmtDur(job.duration_s) : kit.dash();
+}
+
+function queueHead() {
+  return h('span', { class: 'th-info' }, 'Queue time', kit.infoTip(QUEUE_TIP, { label: 'About queue time' }));
+}
+
+function runnerHead() {
+  return h('span', { class: 'th-info' }, 'Runner', kit.infoTip(RUNNER_TYPE_HELP, { label: 'About runner types' }));
+}
+
+function jobsTable(jobs) {
+  return ui.table([
+    { label: 'Status', cell: statusCell },
+    { label: 'Job', cell: j => ui.jobNameCell(j) },
+    { label: 'Repo', cell: j => h('span', { class: 'mono' }, j.repo), cls: 'trunc' },
+    { label: 'Workflow', cell: j => j.workflow, cls: 'trunc' },
+    { label: 'Branch', cell: j => (j.branch ? h('span', { class: 'mono', title: j.head_sha ? shortSHA(j.head_sha) : null }, j.branch) : null), cls: 'trunc' },
+    { label: runnerHead(), cell: runnerCell },
+    { label: queueHead(), num: true, cell: queueTimeCell },
+    { label: 'Duration', num: true, cell: durationCell },
+    { label: 'Started', num: true, cell: j => ago(j.started_at) },
+  ], jobs);
+}
+
+// ---- filters -------------------------------------------------------------
+
+function select(name, label, options, value, onChange, { groups } = {}) {
+  const opt = ([v, t]) => h('option', { value: v, selected: v === value }, t);
+  const sel = h('select', { name, 'aria-label': label, class: value ? 'set' : null },
+    h('option', { value: '' }, 'All'),
+    groups ? groups.map(([g, opts]) => h('optgroup', { label: g }, opts.map(opt))) : options.map(opt));
+  const known = groups ? groups.some(([, opts]) => opts.some(([v]) => v === value)) : options.some(([v]) => v === value);
+  if (value && !known) sel.appendChild(h('option', { value, selected: true }, value));
   sel.addEventListener('change', () => onChange(sel.value));
   return h('div', { class: 'field' }, h('label', null, label), sel);
 }
 
-export function view(ctx, d) {
-  const main = ctx.main;
+function statusValue(f) {
+  if (f.conclusion) return `conclusion:${f.conclusion}`;
+  if (f.status) return `status:${f.status}`;
+  return '';
+}
+
+// Applied filters as removable chips, in one vocabulary with the controls.
+function chips(f, d, set, clearAll, { showClear }) {
+  const machineName = id => (d.machines.find(m => m.id === id) || {}).display_name || id;
+  const list = [];
+  const add = (keys, label, value, data = true) => list.push({ keys, label, value, data });
+  if (f.repo) add(['repo'], 'Repo', f.repo);
+  if (f.workflow) add(['workflow'], 'Workflow', f.workflow);
+  if (f.ran_on) add(['ran_on'], 'Runner type', (RUNNER_TYPES.find(([v]) => v === f.ran_on) || [, f.ran_on])[1], false);
+  if (f.status && !f.conclusion) add(['status'], 'Status', STATUS_WORD[`status:${f.status}`] || f.status, false);
+  if (f.conclusion) add(['status', 'conclusion'], 'Status', STATUS_WORD[`conclusion:${f.conclusion}`] || f.conclusion, false);
+  if (f.name) add(['name'], 'Job', f.name);
+  if (f.machine) add(['machine'], 'Fleet machine', machineName(f.machine));
+  if (f.branch) add(['branch'], 'Branch', f.branch);
+  if (!list.length) return null;
+  return h('div', { class: 'filter-chips', role: 'list', 'aria-label': 'Applied filters' },
+    list.map(c => h('span', { class: 'chip', role: 'listitem' },
+      h('span', { class: 'chip-k' }, `${c.label}:`), h('span', { class: ['chip-v', c.data ? 'mono' : null] }, c.value),
+      h('button', {
+        type: 'button', class: 'chip-x', 'aria-label': `Remove ${c.label} filter`, title: 'Remove',
+        onclick: () => set(Object.fromEntries(c.keys.map(k => [k, '']))),
+      }, lucide('x', { size: 12 })))),
+    showClear ? h('button', { type: 'button', class: 'btn ghost small', onclick: clearAll }, withIcon('filter-x', 'Clear all')) : null);
+}
+
+function toolbar(d, set) {
   const f = d.filters;
-  main.appendChild(ui.pageHead(ctx, 'Jobs', ui.windowPicker(ctx, d.window)));
-  const set = (k, v) => {
-    const next = { [k]: v };
-    if (k === 'repo') { next.workflow = ''; next.name = ''; }
-    if (k === 'workflow') next.name = '';
-    ctx.setQuery(next);
-  };
   const repo = d.repos.find(r => r.repo === f.repo);
   const workflows = repo ? repo.workflows : d.repos.flatMap(r => r.workflows);
   const wfNames = [...new Set(workflows.map(w => w.workflow))].sort();
@@ -65,39 +189,92 @@ export function view(ctx, d) {
 
   const branch = h('input', { type: 'text', class: 'mono', value: f.branch || '', placeholder: 'exact name', 'aria-label': 'Branch' });
   const branchForm = h('form', { class: 'field' }, h('label', null, 'Branch'), branch);
-  branchForm.addEventListener('submit', e => { e.preventDefault(); set('branch', branch.value.trim()); });
-  branch.addEventListener('change', () => set('branch', branch.value.trim()));
+  branchForm.addEventListener('submit', e => { e.preventDefault(); set({ branch: branch.value.trim() }); });
+  branch.addEventListener('change', () => set({ branch: branch.value.trim() }));
 
+  const moreSet = MORE.filter(k => f[k]).length;
+  const open = moreOpen || moreSet > 0;
+  const extra = h('div', { class: 'filters-more', id: 'jobs-more-filters', hidden: !open },
+    select('name', 'Job', jobNames.map(n => [n, n]), f.name, v => set({ name: v })),
+    select('machine', 'Fleet machine', d.machines.map(m => [m.id, m.display_name]), f.machine, v => set({ machine: v })),
+    branchForm);
+  const toggle = h('button', {
+    type: 'button', class: ['btn', 'ghost', 'more-toggle'], 'aria-expanded': open ? 'true' : 'false', 'aria-controls': 'jobs-more-filters',
+  }, lucide('chevron-right'), h('span', { class: 'lbl' }, moreSet ? `More filters (${moreSet})` : 'More filters'));
+  toggle.addEventListener('click', () => {
+    moreOpen = extra.hidden;
+    extra.hidden = !moreOpen;
+    toggle.setAttribute('aria-expanded', moreOpen ? 'true' : 'false');
+  });
+
+  const statusSel = select('status', 'Status', null, statusValue(f), v => {
+    const [k, val] = v ? v.split(':') : ['', ''];
+    set({ status: k === 'status' ? val : '', conclusion: k === 'conclusion' ? val : '' });
+  }, { groups: STATUS_GROUPS });
+
+  return h('div', { class: 'filters jobs-filters' },
+    h('div', { class: 'filters-main' },
+      select('repo', 'Repo', d.repos.map(r => [r.repo, r.repo]), f.repo, v => set({ repo: v, workflow: '', name: '' })),
+      select('workflow', 'Workflow', wfNames.map(w => [w, w]), f.workflow, v => set({ workflow: v, name: '' })),
+      select('ran_on', 'Runner type', RUNNER_TYPES, f.ran_on, v => set({ ran_on: v })),
+      statusSel,
+      toggle),
+    extra);
+}
+
+// ---- page ----------------------------------------------------------------
+
+// No jobs and no filters: one line and the next step, no filter wall.
+function firstRun(ctx, d) {
+  const st = d.settings;
+  if (st && !st.github_token_set) {
+    return kit.emptyState({ text: 'No jobs yet.', action: { label: 'Connect GitHub', href: '#/settings', icon: 'plug', primary: true } });
+  }
+  if (st && !(st.watched_repos || []).length) {
+    return kit.emptyState({ text: 'No jobs yet.', action: { label: 'Add repository', href: '#/settings?watch=1', icon: 'plus', primary: true } });
+  }
+  const wider = d.window !== '30d';
+  return kit.emptyState({
+    text: `No jobs in the last ${d.window}.`,
+    action: wider ? { label: 'View 30d', onClick: () => ctx.setQuery({ window: '30d' }) } : null,
+  });
+}
+
+export function view(ctx, d) {
+  const main = ctx.main;
+  const f = d.filters;
   const any = Object.keys(f).length > 0;
-  const bar = h('div', { class: 'filters' },
-    select('repo', 'Repo', d.repos.map(r => [r.repo, r.repo]), f.repo, v => set('repo', v)),
-    select('workflow', 'Workflow', wfNames.map(w => [w, w]), f.workflow, v => set('workflow', v)),
-    select('name', 'Job', jobNames.map(n => [n, n]), f.name, v => set('name', v)),
-    select('machine', 'Machine', d.machines.map(m => [m.id, m.display_name]), f.machine, v => set('machine', v)),
-    select('ran_on', 'Ran on', [['fleet', 'fleet'], ['hosted', 'GitHub-hosted'], ['other', 'other (unclassified)']], f.ran_on, v => set('ran_on', v)),
-    select('status', 'Status', [['queued', 'queued'], ['in_progress', 'running'], ['completed', 'completed'], ['waiting', 'waiting'], ['pending', 'pending']], f.status, v => set('status', v)),
-    select('conclusion', 'Result', [['success', 'success'], ['failure', 'failure'], ['cancelled', 'cancelled'], ['timed_out', 'timed out']], f.conclusion, v => set('conclusion', v)),
-    branchForm,
-    any ? h('div', { class: 'field' }, h('label', null, ' '), h('button', { class: 'btn', type: 'button', onclick: () => ctx.setQuery(Object.fromEntries(FILTERS.map(k => [k, '']))) }, withIcon('filter-x', 'Clear filters'))) : null);
+  main.appendChild(ui.pageHead(ctx, 'Jobs', ui.windowPicker(ctx, d.window)));
 
+  if (!d.items.length && !any) {
+    main.appendChild(h('section', { class: 'panel' }, firstRun(ctx, d)));
+    return;
+  }
+
+  const set = next => ctx.setQuery(next);
+  const clearAll = () => ctx.setQuery(Object.fromEntries(FILTERS.map(k => [k, ''])));
+
+  const chipRow = h('div');
   const body = h('div');
-  const more = h('div', { style: 'padding:10px 14px', class: 'row' });
-  const p = ui.panel(`Jobs created in the last ${d.window}`, [bar, body, more], { flush: true, right: h('span', { class: 'small muted' }, ui.QUEUE_HELP) });
-  main.appendChild(p);
+  const more = h('div', { class: 'row jobs-foot' });
+  main.appendChild(ui.panel(`Jobs created in the last ${d.window}`, [toolbar(d, set), chipRow, body, more], { flush: true }));
 
   let items = d.items.slice();
   let next = d.next;
   const paint = () => {
+    chipRow.textContent = '';
+    const c = chips(f, d, set, clearAll, { showClear: items.length > 0 });
+    if (c) chipRow.appendChild(c);
     body.textContent = '';
-    if (!items.length) {
-      body.appendChild(ui.stateBox(any
-        ? { title: 'No jobs match these filters', body: 'Clear a filter or pick a wider set.', actions: [h('button', { class: 'btn', type: 'button', onclick: () => ctx.setQuery(Object.fromEntries(FILTERS.map(k => [k, '']))) }, withIcon('filter-x', 'Clear filters'))] }
-        : { title: 'No jobs yet', body: 'Jobs from watched repos appear after the next GitHub poll. Check that a token is set and repos are watched in Settings.', actions: [h('a', { class: 'btn', href: '#/settings' }, 'Open Settings')] }));
-    } else {
-      body.appendChild(ui.jobsTable(items));
-    }
     more.textContent = '';
-    more.appendChild(h('span', { class: 'small muted' }, `${items.length} shown${next ? '' : ' · end of list'}`));
+    if (!items.length) {
+      body.appendChild(kit.emptyState({ text: 'No matching jobs.', action: { label: 'Clear filters', icon: 'filter-x', onClick: clearAll } }));
+      more.hidden = true;
+      return;
+    }
+    more.hidden = false;
+    body.appendChild(jobsTable(items));
+    more.appendChild(h('span', { class: 'small muted' }, next ? `${items.length} shown` : `${items.length} job${items.length === 1 ? '' : 's'}`));
     if (next) {
       const btn = h('button', { class: 'btn', type: 'button' }, withIcon('chevrons-down', 'Load more'));
       btn.addEventListener('click', async () => {
@@ -116,7 +293,7 @@ export function view(ctx, d) {
           ctx.paused = wasPaused;
           btn.disabled = false;
           setLabel(btn, 'Load more');
-          more.appendChild(h('span', { class: 'msg err' }, e.message));
+          more.appendChild(kit.errorState({ what: 'more jobs', err: e, inline: true }));
         }
       });
       more.appendChild(btn);

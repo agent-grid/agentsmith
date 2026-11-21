@@ -75,6 +75,13 @@ export function view(ctx, st) {
       if (el) el.scrollIntoView({ block: 'start' });
     });
   }
+  // ?watch=1 (Repos and Jobs "Add repository"): focus the watched-repo field.
+  if (ctx.query.get('watch') === '1') {
+    requestAnimationFrame(() => {
+      const el = document.getElementById('watch-repo');
+      if (el) { el.scrollIntoView({ block: 'center' }); el.focus(); }
+    });
+  }
 }
 
 // One write-only token field. kind: poll | provision.
@@ -154,7 +161,7 @@ function tokenPanel(ctx, st) {
 function reposPanel(ctx, store) {
   const list = h('ul', { class: 'list-edit' });
   const msg = msgEl();
-  const input = h('input', { type: 'text', class: 'mono', placeholder: 'owner/repo', 'aria-label': 'Repo to watch', style: 'flex:1', autocomplete: 'off', spellcheck: 'false' });
+  const input = h('input', { id: 'watch-repo', type: 'text', class: 'mono', placeholder: 'owner/repo', 'aria-label': 'Repo to watch', style: 'flex:1', autocomplete: 'off', spellcheck: 'false' });
   const save = async next => {
     try {
       await store.write({ watched_repos: next });
