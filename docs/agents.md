@@ -226,7 +226,10 @@ Copy the file to the account that runs `join` (the admin account in path A, the 
 RUNNER_USER=ci-web
 # [runner] all three probes run as ci-web, in its login environment
 custom_home=$(sudo -iu "$RUNNER_USER" printenv AGENTSMITH_HOME)
-sudo -iu "$RUNNER_USER" sh -c 'test ! -e "$HOME/.agentsmith/agent.json" && test ! -L "$HOME/.agentsmith/agent.json"'    # absolute, in ci-web's home
+# the probe goes in on stdin (quoted heredoc), so only ci-web's own sh expands "$HOME"
+sudo -iu "$RUNNER_USER" sh -s <<'PROBE'
+test ! -e "$HOME/.agentsmith/agent.json" && test ! -L "$HOME/.agentsmith/agent.json"
+PROBE
 absent=$?
 sudo -iu "$RUNNER_USER" /usr/local/bin/agentsmith status >/dev/null 2>&1
 rc=$?
