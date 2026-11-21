@@ -1,0 +1,247 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+)
+
+func validSettings() api.Settings {
+	return api.Settings{WatchedRepos: []string{"acme/web"}, PollIntervalS: 60, BackfillHours: 72,
+		PricePerMinuteUSD: map[string]float64{"linux": 0.006}, MergesPerDayTarget: 0}
+}
+
+func TestSettingsValidation(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+	bad := map[string]func(*api.Settings){
+		"repo without slash": func(s *api.Settings) { s.WatchedRepos = []string{"acme"} },
+		"repo with space":    func(s *api.Settings) { s.WatchedRepos = []string{"acme/we b"} },
+		"repo dot segments":  func(s *api.Settings) { s.WatchedRepos = []string{"../.."} },
+		"repo extra segment": func(s *api.Settings) { s.WatchedRepos = []string{"acme/web/x"} },
+		"poll too low":       func(s *api.Settings) { s.PollIntervalS = 29 },
+		"poll too high":      func(s *api.Settings) { s.PollIntervalS = 3601 },
+		"backfill zero":      func(s *api.Settings) { s.BackfillHours = 0 },
+		"backfill over 168":  func(s *api.Settings) { s.BackfillHours = 169 },
+		"negative price":     func(s *api.Settings) { s.PricePerMinuteUSD = map[string]float64{"linux": -1} },
+		"unknown price key":  func(s *api.Settings) { s.PricePerMinuteUSD = map[string]float64{"freebsd": 1} },
+		"negative target":    func(s *api.Settings) { s.MergesPerDayTarget = -1 },
+		"too many repos": func(s *api.Settings) {
+			s.WatchedRepos = nil
+			for i := 0; i <= maxWatchedRepos; i++ {
+				s.WatchedRepos = append(s.WatchedRepos, "acme/repo-"+strings.Repeat("x", i%3)+string(rune('a'+i%26))+string(rune('a'+i/26)))
+			}
+		},
+	}
+	for name, mutate := range bad {
+		s := validSettings()
+		mutate(&s)
+		if resp, out := e.do("PUT", "/api/ui/settings", s); resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", name, resp.StatusCode, out)
+		}
+	}
+	if resp, _ := e.do("PUT", "/api/ui/settings", `{"poll_interval_s":"sixty"}`); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("wrong type accepted")
+	}
+
+	s := validSettings()
+	s.WatchedRepos = []string{"acme/web", " Acme/API ", "ACME/Web", "acme/api"}
+	s.BackfillHours = 168
+	s.PricePerMinuteUSD = map[string]float64{"macos": 0.08}
+	s.MergesPerDayTarget = 25
+	got := decode[api.Settings](t, e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", s))
+	if strings.Join(got.WatchedRepos, ",") != "acme/web,acme/api" || got.BackfillHours != 168 || got.MergesPerDayTarget != 25 {
+		t.Fatalf("saved settings: %+v", got)
+	}
+	if got.PricePerMinuteUSD["macos"] != 0.08 || got.PricePerMinuteUSD["linux"] != 0.006 {
+		t.Fatalf("prices: %+v", got.PricePerMinuteUSD)
+	}
+	if got.PublicURL != e.srv.Cfg.PublicURL {
+		t.Fatalf("public_url = %q", got.PublicURL)
+	}
+	again := decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
+	if len(again.WatchedRepos) != 2 || again.PollIntervalS != 60 {
+		t.Fatalf("settings did not persist: %+v", again)
+	}
+}
+
+func TestGitHubTokensWriteOnly(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+	const pollTok = "ghp_TESTTOKENpoll000000000000000000000"
+	const provTok = "github_pat_TESTTOKEN_provision_0000000"
+
+	e.mustStatus(http.StatusNoContent, "PUT", "/api/ui/settings/github-token", api.SetTokenRequest{Token: "  " + pollTok + "\n"})
+	e.mustStatus(http.StatusNoContent, "PUT", "/api/ui/settings/github-token?kind=provision", api.SetTokenRequest{Token: provTok})
+	st := decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
+	if !st.GitHubTokenSet || !st.ProvisionTokenSet {
+		t.Fatalf("flags: %+v", st)
+	}
+	if v, _, _ := e.st.GetSecret(t.Context(), "github_token"); v != pollTok {
+		t.Fatal("poll token not stored trimmed")
+	}
+
+	// Kind can come from the body too; disagreements and unknown kinds fail.
+	e.mustStatus(http.StatusNoContent, "PUT", "/api/ui/settings/github-token", api.SetTokenRequest{Token: provTok, Kind: "provision"})
+	e.mustStatus(http.StatusBadRequest, "PUT", "/api/ui/settings/github-token?kind=poll", api.SetTokenRequest{Token: provTok, Kind: "provision"})
+	e.mustStatus(http.StatusBadRequest, "PUT", "/api/ui/settings/github-token?kind=admin", api.SetTokenRequest{Token: provTok})
+	e.mustStatus(http.StatusBadRequest, "DELETE", "/api/ui/settings/github-token?kind=admin", nil)
+	e.mustStatus(http.StatusBadRequest, "PUT", "/api/ui/settings/github-token", api.SetTokenRequest{Token: "   "})
+	e.mustStatus(http.StatusBadRequest, "PUT", "/api/ui/settings/github-token", api.SetTokenRequest{Token: strings.Repeat("t", maxGitHubTokenLen+1)})
+
+	// No endpoint returns either token.
+	er := e.mustEnroll()
+	for _, path := range []string{"/api/ui/settings", "/api/ui/me", "/api/ui/machines", "/api/ui/machines/" + er.MachineID, "/", "/healthz"} {
+		_, out := e.do("GET", path, nil)
+		if strings.Contains(string(out), "TESTTOKEN") {
+			t.Fatalf("%s returned a GitHub token", path)
+		}
+	}
+
+	e.mustStatus(http.StatusNoContent, "DELETE", "/api/ui/settings/github-token?kind=provision", nil)
+	st = decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
+	if !st.GitHubTokenSet || st.ProvisionTokenSet {
+		t.Fatalf("after deleting provision: %+v", st)
+	}
+	e.mustStatus(http.StatusNoContent, "DELETE", "/api/ui/settings/github-token", nil)
+	st = decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
+	if st.GitHubTokenSet {
+		t.Fatalf("after deleting poll: %+v", st)
+	}
+}
+
+var joinTokenRE = regexp.MustCompile(`^asj_[a-z2-7]{52}$`)
+
+func TestJoinTokens(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+	s := validSettings()
+	e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", s)
+
+	resp, out := e.do("POST", "/api/ui/join-tokens", api.JoinTokenRequest{})
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("create: %d %q %s", resp.StatusCode, resp.Header.Get("Cache-Control"), out)
+	}
+	jt := decode[api.JoinTokenResponse](t, out)
+	if !joinTokenRE.MatchString(jt.Token) {
+		t.Fatalf("token shape: %d chars", len(jt.Token))
+	}
+	if d := jt.ExpiresAt.Sub(e.now()); d < 59*time.Minute || d > 61*time.Minute {
+		t.Fatalf("default ttl: %v", d)
+	}
+	want := "curl -fsSL --noproxy '*' 'http://127.0.0.1:7878/install.sh' | AGENTSMITH_JOIN_TOKEN=" + jt.Token + " sh -s -- --join 'http://127.0.0.1:7878' --allow-http"
+	if jt.Command != want {
+		t.Fatalf("command:\n%s\nwant\n%s", jt.Command, want)
+	}
+	// https: the bootstrap fetch refuses any non-https hop, redirects included.
+	if got, want := joinCommand("https://ci.example.com", "asj_TESTTOKEN"),
+		"curl -fsSL --proto '=https' --proto-redir '=https' 'https://ci.example.com/install.sh' | AGENTSMITH_JOIN_TOKEN=asj_TESTTOKEN sh -s -- --join 'https://ci.example.com'"; got != want {
+		t.Fatalf("https command:\n%s\nwant\n%s", got, want)
+	}
+	// http (approved overlay): no proxy, quoted IPv6, --allow-http.
+	if got, want := joinCommand("http://[2001:db8::1]:7878", "asj_TESTTOKEN"),
+		"curl -fsSL --noproxy '*' 'http://[2001:db8::1]:7878/install.sh' | AGENTSMITH_JOIN_TOKEN=asj_TESTTOKEN sh -s -- --join 'http://[2001:db8::1]:7878' --allow-http"; got != want {
+		t.Fatalf("http command:\n%s\nwant\n%s", got, want)
+	}
+
+	bad := map[string]api.JoinTokenRequest{
+		"ttl too long":   {TTLMinutes: 10081},
+		"negative ttl":   {TTLMinutes: -1},
+		"too many uses":  {Uses: 51},
+		"unwatched repo": {Runner: &api.RunnerSpec{Repo: "acme/other"}},
+		"too many":       {Runner: &api.RunnerSpec{Repo: "acme/web", Count: 9}},
+		"bad label":      {Runner: &api.RunnerSpec{Repo: "acme/web", Labels: []string{"has space"}}},
+		"label too long": {Runner: &api.RunnerSpec{Repo: "acme/web", Labels: []string{strings.Repeat("l", 65)}}},
+		"empty label":    {Runner: &api.RunnerSpec{Repo: "acme/web", Labels: []string{""}}},
+	}
+	for name, req := range bad {
+		if resp, out := e.do("POST", "/api/ui/join-tokens", req); resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", name, resp.StatusCode, out)
+		}
+	}
+	e.mustStatus(http.StatusOK, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{TTLMinutes: 10080, Uses: 50,
+		Runner: &api.RunnerSpec{Repo: "ACME/web", Labels: []string{"fleet-test", "gpu.big_1"}, Count: 8, NoDefaultLabels: true}})
+	var specJSON string
+	_ = e.st.DB.QueryRow(`SELECT runner_spec_json FROM join_tokens WHERE uses_left = 50`).Scan(&specJSON)
+	var spec api.RunnerSpec
+	if err := json.Unmarshal([]byte(specJSON), &spec); err != nil || spec.Repo != "acme/web" || spec.Count != 8 || !spec.NoDefaultLabels || len(spec.Labels) != 2 {
+		t.Fatalf("stored spec %q: %v", specJSON, err)
+	}
+}
+
+func TestJoinTokensRefusedOverUnapprovedPlainHTTP(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+	e.srv.Cfg.PublicURL = "http://build-1.example.com:7878"
+	resp, out := e.do("POST", "/api/ui/join-tokens", api.JoinTokenRequest{}, withHeader("Origin", e.ts.URL))
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(out), "insecure-http") {
+		t.Fatalf("unapproved plain http: %d %s", resp.StatusCode, out)
+	}
+	e.srv.Cfg.PlainHTTPOK = true
+	jt := decode[api.JoinTokenResponse](t, e.mustStatus(http.StatusOK, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{}))
+	if !strings.HasSuffix(jt.Command, " --join 'http://build-1.example.com:7878' --allow-http") {
+		t.Fatalf("command: %s", jt.Command)
+	}
+	e.srv.Cfg.PlainHTTPOK = false
+	e.srv.Cfg.PublicURL = "https://build-1.example.com"
+	e.mustStatus(http.StatusOK, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{})
+
+	// The policy follows the actual listener too: an https URL in front of a
+	// plain-HTTP non-loopback listener is still plain HTTP on the network.
+	e.srv.Cfg.Listen = "192.0.2.10:7878"
+	e.mustStatus(http.StatusForbidden, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{})
+	e.srv.Cfg.TLSCert, e.srv.Cfg.TLSKey = "/srv/tls/cert.pem", "/srv/tls/key.pem"
+	e.mustStatus(http.StatusOK, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{})
+}
+
+func TestSettingsWritesAreAtomic(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+	s := validSettings()
+	s.PollIntervalS = 120
+	e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", s)
+	// A failing write in the middle leaves every value as it was.
+	if _, err := e.st.DB.Exec(`CREATE TRIGGER block_backfill BEFORE UPDATE ON settings WHEN NEW.key = 'backfill_hours'
+		BEGIN SELECT RAISE(ABORT, 'blocked'); END`); err != nil {
+		t.Fatal(err)
+	}
+	s2 := s
+	s2.WatchedRepos, s2.PollIntervalS, s2.BackfillHours = []string{"acme/api"}, 300, 24
+	if resp, _ := e.do("PUT", "/api/ui/settings", s2); resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("blocked write: %d", resp.StatusCode)
+	}
+	got := decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
+	if got.PollIntervalS != 120 || len(got.WatchedRepos) != 1 || got.WatchedRepos[0] != "acme/web" {
+		t.Fatalf("partial write: %+v", got)
+	}
+	if _, err := e.st.DB.Exec(`DROP TRIGGER block_backfill`); err != nil {
+		t.Fatal(err)
+	}
+	// The watch-list update touches only watched_repos, atomically.
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, err := e.st.UpdateWatchedRepos(context.Background(), func(cur []string) ([]string, error) {
+				return append(cur, fmt.Sprintf("acme/repo-%d", i)), nil
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	got = decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
+	if len(got.WatchedRepos) != 9 || got.PollIntervalS != 120 {
+		t.Fatalf("concurrent watch edits lost an update: %+v", got)
+	}
+}

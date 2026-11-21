@@ -1,0 +1,169 @@
+package server
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/agent-grid/agentsmith/web"
+)
+
+const baseURLMarker = "@@BASE_URL@@"
+
+// distNameRE is what /dl serves from <data-dir>/dist, exactly as `make dist`
+// writes it: the four binaries, checksums.txt and the raw install.sh.
+var distNameRE = regexp.MustCompile(`^(agentsmith-(darwin|linux)-(amd64|arm64)|checksums\.txt|install\.sh)$`)
+
+// uiFS is the embedded UI rooted at web/static.
+var uiFS = func() fs.FS {
+	sub, err := fs.Sub(web.Static, "static")
+	if err != nil {
+		panic(err)
+	}
+	return sub
+}()
+
+func (s *Server) distDir() string { return filepath.Join(s.Cfg.DataDir, "dist") }
+
+// errNotDist means a requested distribution file is missing, a symlink, or
+// not a regular file, or the dist dir itself is a symlink.
+var errNotDist = errors.New("not a distribution file")
+
+// openDist opens <data-dir>/dist/<name> without following symlinks: the dist
+// dir must be a real directory and the file a regular file.
+func (s *Server) openDist(name string) (*os.File, fs.FileInfo, error) {
+	dir := s.distDir()
+	if di, err := os.Lstat(dir); err != nil || !di.IsDir() {
+		return nil, nil, errNotDist
+	}
+	path := filepath.Join(dir, name)
+	// Lstat first so FIFOs, devices and symlinks are refused without being
+	// opened (opening a FIFO would block). O_NOFOLLOW|O_NONBLOCK and the
+	// fstat below cover a swap between the two calls.
+	if li, err := os.Lstat(path); err != nil || !li.Mode().IsRegular() {
+		return nil, nil, errNotDist
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, nil, errNotDist
+	}
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, nil, errNotDist
+	}
+	return f, fi, nil
+}
+
+// handleHealthz: GET /healthz.
+func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = w.Write([]byte("ok\n"))
+}
+
+// errUnsafePublicURL means public_url cannot be put in single quotes safely.
+var errUnsafePublicURL = errors.New("public_url contains a quote, backslash or newline")
+
+// renderInstallScript replaces the line holding the marker with
+// AGENTSMITH_BASE_URL='<public_url>/dl'.
+func renderInstallScript(script []byte, publicURL string) ([]byte, error) {
+	if strings.ContainsAny(publicURL, "'\\\n\r") {
+		return nil, errUnsafePublicURL
+	}
+	lines := bytes.Split(script, []byte("\n"))
+	for i, l := range lines {
+		if bytes.Contains(l, []byte(baseURLMarker)) {
+			lines[i] = []byte("AGENTSMITH_BASE_URL='" + publicURL + "/dl'")
+		}
+	}
+	return bytes.Join(lines, []byte("\n")), nil
+}
+
+// handleInstallScript: GET /install.sh.
+func (s *Server) handleInstallScript(w http.ResponseWriter, r *http.Request) {
+	f, _, err := s.openDist("install.sh")
+	var b []byte
+	if err == nil {
+		b, err = io.ReadAll(io.LimitReader(f, 1<<20))
+		f.Close()
+	}
+	if err != nil {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte("install.sh is not available on this server yet.\n" +
+			"On the server: run `make dist` (or unpack a release) and copy dist/ into the server's data dir as dist/.\n"))
+		return
+	}
+	script, err := renderInstallScript(b, s.Cfg.PublicURL)
+	if err != nil {
+		s.Log.Error("refusing to serve install.sh", "err", err)
+		http.Error(w, "install.sh is not served: the server's public_url is not safe to embed in a shell script; fix it in server.json", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeContent(w, r, "install.sh", time.Time{}, bytes.NewReader(script))
+}
+
+// handleDownload: GET /dl/{name}. Only the four binaries and checksums.txt.
+func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !distNameRE.MatchString(name) {
+		http.NotFound(w, r)
+		return
+	}
+	f, fi, err := s.openDist(name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	ct := "application/octet-stream"
+	switch name {
+	case "checksums.txt":
+		ct = "text/plain; charset=utf-8"
+	case "install.sh":
+		ct = "text/x-shellscript; charset=utf-8"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeContent(w, r, name, fi.ModTime(), f)
+}
+
+// handleUI serves the embedded UI for every path not under /api/, and the
+// JSON 404 envelope for unknown /api/ paths.
+func (s *Server) handleUI(w http.ResponseWriter, r *http.Request) {
+	p := r.URL.Path
+	if p == "/api" || strings.HasPrefix(p, "/api/") {
+		notFound(w)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	name := strings.TrimPrefix(path.Clean("/"+p), "/")
+	if name == "" {
+		name = "index.html"
+	}
+	b, err := fs.ReadFile(uiFS, name)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			s.Log.Debug("ui read failed", "path", p, "err", err)
+		}
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(b))
+}

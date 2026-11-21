@@ -1,0 +1,183 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+)
+
+// MachineRow is a machine as stored.
+type MachineRow struct {
+	ID          string
+	DisplayName string
+	Host        api.Host
+	CreatedAt   time.Time
+	LastSeenAt  *time.Time
+}
+
+const machineCols = `id, display_name, hostname, os, arch, cpu_model, cores, mem_total, kernel, uptime_s, agent_version, created_at, last_seen_at`
+
+func scanMachine(sc interface{ Scan(...any) error }) (MachineRow, error) {
+	var m MachineRow
+	var mem, up, created int64
+	var seen sql.NullInt64
+	err := sc.Scan(&m.ID, &m.DisplayName, &m.Host.Hostname, &m.Host.OS, &m.Host.Arch, &m.Host.CPUModel,
+		&m.Host.Cores, &mem, &m.Host.Kernel, &up, &m.Host.AgentVersion, &created, &seen)
+	if err != nil {
+		return m, err
+	}
+	m.Host.MemTotal, m.Host.UptimeS = uint64(max(mem, 0)), uint64(max(up, 0))
+	m.CreatedAt, m.LastSeenAt = Time(created), NullTime(seen)
+	return m, nil
+}
+
+// ListMachines returns every machine that is not revoked, by display name.
+func (s *Store) ListMachines(ctx context.Context) ([]MachineRow, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT `+machineCols+` FROM machines WHERE revoked_at IS NULL ORDER BY display_name COLLATE NOCASE, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MachineRow
+	for rows.Next() {
+		m, err := scanMachine(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// GetMachine returns one machine that is not revoked, or ErrNotFound.
+func (s *Store) GetMachine(ctx context.Context, id string) (MachineRow, error) {
+	m, err := scanMachine(s.DB.QueryRowContext(ctx,
+		`SELECT `+machineCols+` FROM machines WHERE id = ? AND revoked_at IS NULL`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return m, ErrNotFound
+	}
+	return m, err
+}
+
+// MachineIDByTokenHash resolves an agent credential hash to its machine.
+// Revoked machines have no token hash, so they never match.
+func (s *Store) MachineIDByTokenHash(ctx context.Context, hash string) (string, error) {
+	var id string
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT id FROM machines WHERE token_hash = ? AND revoked_at IS NULL`, hash).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return id, err
+}
+
+// RenameMachine sets a machine's display name.
+func (s *Store) RenameMachine(ctx context.Context, id, name string) error {
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE machines SET display_name = ? WHERE id = ? AND revoked_at IS NULL`, name, id)
+	return oneRow(res, err)
+}
+
+// RevokeMachine deletes the machine's credential, marks it revoked and
+// removes its runners. Samples stay until the janitor ages them out.
+func (s *Store) RevokeMachine(ctx context.Context, id string, now time.Time) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE machines SET token_hash = NULL, revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, Unix(now), id)
+	if err := oneRow(res, err); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM runners WHERE machine_id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func oneRow(res sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// RunnerCounts are raw per-machine runner counts (machine liveness is
+// applied by the caller).
+type RunnerCounts struct {
+	Total    int
+	Listener int // runners with a live listener
+	Busy     int // runners with a live listener and a worker
+}
+
+// RunnerCountsByMachine returns runner counts keyed by machine id.
+func (s *Store) RunnerCountsByMachine(ctx context.Context) (map[string]RunnerCounts, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT machine_id, COUNT(*), COALESCE(SUM(listener), 0), COALESCE(SUM(CASE WHEN listener = 1 AND busy = 1 THEN 1 ELSE 0 END), 0)
+		 FROM runners GROUP BY machine_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]RunnerCounts{}
+	for rows.Next() {
+		var id string
+		var c RunnerCounts
+		if err := rows.Scan(&id, &c.Total, &c.Listener, &c.Busy); err != nil {
+			return nil, err
+		}
+		out[id] = c
+	}
+	return out, rows.Err()
+}
+
+// ListRunners returns the runners of one machine, by name then root hash.
+// GitHub's view (labels, status) is joined from gh_runners when known.
+func (s *Store) ListRunners(ctx context.Context, machineID string) ([]api.Runner, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT r.root_hash, r.name, r.scope, r.github_runner_id, r.listener, r.busy, r.managed, r.failing,
+		        r.version, r.labels_json, r.last_seen_at,
+		        (SELECT g.labels_json FROM gh_runners g WHERE g.id = r.github_runner_id AND g.repo = r.scope),
+		        (SELECT g.status FROM gh_runners g WHERE g.id = r.github_runner_id AND g.repo = r.scope)
+		 FROM runners r WHERE r.machine_id = ? ORDER BY r.name COLLATE NOCASE, r.root_hash`, machineID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []api.Runner{}
+	for rows.Next() {
+		var r api.Runner
+		var gid sql.NullInt64
+		var labels string
+		var ghLabels, ghStatus sql.NullString
+		var seen int64
+		if err := rows.Scan(&r.RootHash, &r.Name, &r.Scope, &gid, &r.Listener, &r.Busy, &r.Managed, &r.Failing,
+			&r.Version, &labels, &seen, &ghLabels, &ghStatus); err != nil {
+			return nil, err
+		}
+		r.GitHubRunnerID = gid.Int64
+		_ = json.Unmarshal([]byte(labels), &r.Labels)
+		if ghLabels.Valid {
+			_ = json.Unmarshal([]byte(ghLabels.String), &r.GitHubLabels)
+		}
+		r.GitHubStatus = ghStatus.String
+		r.MachineID = machineID
+		r.LastSeenAt = Time(seen)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
