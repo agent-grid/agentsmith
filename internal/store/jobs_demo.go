@@ -63,7 +63,7 @@ func (s *Store) SeedJobDemo(ctx context.Context, now time.Time) error {
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, demoBusySQL); err != nil {
+	if err := syncDemoBusy(ctx, tx); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -225,6 +225,25 @@ func demoLiveRunner(k int) (machine, runner int) {
 const demoBusySQL = `UPDATE runners SET busy = listener AND EXISTS(SELECT 1 FROM jobs j
 	WHERE j.status='in_progress' AND j.machine_id=runners.machine_id AND j.runner_id=runners.github_runner_id)`
 
+// demoCurrentSampleSQL rewrites each online machine's latest sample from its
+// runner rows, so "Runners now" on Machine detail, the runner rows and the
+// Overview live list agree. Older samples keep their varied history.
+const demoCurrentSampleSQL = `UPDATE samples SET
+	runners_online=(SELECT COUNT(*) FROM runners r WHERE r.machine_id=samples.machine_id AND r.listener),
+	runners_busy=(SELECT COUNT(*) FROM runners r WHERE r.machine_id=samples.machine_id AND r.busy)
+	WHERE t=(SELECT MAX(s2.t) FROM samples s2 WHERE s2.machine_id=samples.machine_id)
+	AND EXISTS(SELECT 1 FROM runners r WHERE r.machine_id=samples.machine_id AND r.listener)`
+
+// syncDemoBusy derives the runner busy flags and the current samples from
+// the running jobs; it runs at seed time and on every keep-alive refresh.
+func syncDemoBusy(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, demoBusySQL); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, demoCurrentSampleSQL)
+	return err
+}
+
 func demoRunnerID(machine, runner int) int64 { return int64(100 + machine*10 + runner) }
 
 func demoActivity(i int, t time.Time) (float64, int) {
@@ -276,7 +295,7 @@ func (s *Store) RefreshJobDemo(ctx context.Context, now time.Time) error {
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, demoBusySQL); err != nil {
+	if err := syncDemoBusy(ctx, tx); err != nil {
 		return err
 	}
 	return tx.Commit()

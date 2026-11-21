@@ -54,6 +54,9 @@ export function infoTip(content, { label = 'More info', key } = {}) {
   const wrap = h('span', { class: 'infotip', 'data-tip-key': key || null }, btn, pop);
   let pinned = false;
   let leaveT = null;
+  // After a click or Esc closes the tip, hover may not reopen it until the
+  // pointer leaves the icon and comes back.
+  let hoverBlocked = false;
 
   function place() {
     const r = btn.getBoundingClientRect();
@@ -79,6 +82,7 @@ export function infoTip(content, { label = 'More info', key } = {}) {
   function onDocKey(e) {
     if (e.key !== 'Escape') return;
     const hadFocus = wrap.contains(document.activeElement);
+    if (wrap.matches(':hover')) hoverBlocked = true;
     close();
     if (hadFocus) btn.focus();
   }
@@ -114,7 +118,7 @@ export function infoTip(content, { label = 'More info', key } = {}) {
   }
 
   btn.addEventListener('click', () => {
-    if (!pop.hidden && pinned) close(); else open(true);
+    if (!pop.hidden && pinned) { hoverBlocked = true; close(); } else open(true);
   });
   // The popover is inside wrap in the DOM, so entering it counts as staying;
   // the short delay covers the gap between the icon and the popover (CSS
@@ -122,8 +126,12 @@ export function infoTip(content, { label = 'More info', key } = {}) {
   // Hover opens on real pointer movement, not pointerenter: after a refresh
   // the browser fires enter events on the new icon under a still pointer,
   // and a hover tip must not come back by itself.
-  wrap.addEventListener('pointermove', e => { if (e.pointerType !== 'touch' && pop.hidden) open(false); else clearTimeout(leaveT); });
+  wrap.addEventListener('pointermove', e => {
+    if (!pop.hidden) clearTimeout(leaveT);
+    else if (e.pointerType !== 'touch' && !hoverBlocked) open(false);
+  });
   wrap.addEventListener('pointerleave', () => {
+    hoverBlocked = false;
     if (pinned) return;
     clearTimeout(leaveT);
     leaveT = setTimeout(() => { if (!pinned) close(); }, HOVER_CLOSE_MS);

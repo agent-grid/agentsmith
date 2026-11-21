@@ -3,21 +3,49 @@
 //
 //   const state = snapshot(root)   before clearing root
 //   restore(root, state)           after the page has rendered again
+//   keyOf(el)                      the stable key of a focusable element
 //
-// Matching is by explicit, stable key only, never by position. A key that is
-// missing or no longer unique after the refresh counts as gone.
-//   - "View data" tables: data-disclosure-key; restored first (open + scroll
-//     offset). Restoring them never moves focus unless the table itself had
-//     focus.
-//   - A focused chart: data-chart-key; focus and cursor position.
-//   - Focus: data-key on the focused element (dataToggle buttons and keyed
-//     InfoTip buttons have one).
-//   - A pinned InfoTip: data-tip-key, which callers set from the entity's id
-//     (tile id, machine id + runner root hash). Hover-opened tips are never
-//     restored. A tip without a key is not restored.
-// When the focused element is gone, focus moves to the nearest stable heading
-// (the section's h2, else the page's h1).
+// Every focusable element has a stable key, derived automatically:
+//   - its own data-key when a helper set one (window buttons: window:<w>,
+//     View data toggles);
+//   - otherwise its scope plus what it is. The scope is the nearest
+//     [data-scope] ancestor, which the shared helpers stamp: stat tiles
+//     (tile:<id>), tile rows, attention rows (machine:<id>, runner:<machine
+//     id>:<root hash>, queue, …), table rows (job:<id>), panels
+//     (panel:<title>) and the page header. What it is: a link's href, an
+//     input's name, a chart's data-chart-key, a View data table's key, an
+//     InfoTip's key, or a button's accessible name.
+// Matching uses only that key, never position: after the refresh the element
+// with the same key gets focus. If no single element has it, focus moves to
+// the nearest heading (the section's h2, else the page's h1; pageHead
+// always renders an h1).
+//
+// Also kept: open "View data" tables (data-disclosure-key) with their scroll
+// offset, a focused chart's cursor, and a pinned InfoTip (data-tip-key).
+// Restore order: tables, focus, then the pinned tip. Hover-opened tips are
+// never restored.
 import { closeInfoTips, openInfoTip } from './infotip.js';
+
+const FOCUSABLE = 'a[href], button, input, select, textarea, [tabindex]';
+
+export function keyOf(el) {
+  if (el.dataset && el.dataset.key) return el.dataset.key;
+  const scopeEl = el.closest('[data-scope]');
+  const scope = scopeEl ? scopeEl.dataset.scope : '';
+  let what;
+  if (el.matches('svg.chart')) what = `chart:${el.dataset.chartKey || ''}`;
+  else if (el.dataset.disclosureKey) what = `table:${el.dataset.disclosureKey}`;
+  else if (el.classList.contains('infotip-btn') && el.closest('[data-tip-key]')) what = `tip:${el.closest('[data-tip-key]').dataset.tipKey}`;
+  else if (el.tagName === 'A') what = `a:${el.getAttribute('href')}`;
+  else if (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) what = `${el.tagName}:${el.name || el.id || el.getAttribute('aria-label') || ''}`;
+  else what = `${el.tagName}:${el.getAttribute('aria-label') || (el.textContent || '').trim()}`;
+  return `${scope}|${what}`;
+}
+
+function findKey(root, key) {
+  const hits = [...root.querySelectorAll(FOCUSABLE)].filter(el => keyOf(el) === key);
+  return hits.length === 1 ? hits[0] : null;
+}
 
 function one(root, attr, key) {
   if (!key) return null;
@@ -28,32 +56,27 @@ function one(root, attr, key) {
 function headingOf(el) {
   const sec = el.closest('section, .panel, .stat-row');
   const h2 = sec && sec.querySelector('h2');
-  return h2 ? { tag: 'H2', text: h2.textContent.trim() } : { tag: 'H1', text: null };
+  return h2 ? h2.textContent.trim() : null;
 }
 
-function focusHeading(root, hd) {
-  const list = [...root.querySelectorAll(hd.tag === 'H2' ? 'h2' : 'h1')];
-  const el = (hd.text ? list.find(x => x.textContent.trim() === hd.text) : null) || root.querySelector('h1');
+function focusHeading(root, text) {
+  const el = (text ? [...root.querySelectorAll('h2')].find(x => x.textContent.trim() === text) : null) || root.querySelector('h1');
   if (!el) return;
   el.setAttribute('tabindex', '-1');
   el.focus({ preventScroll: true });
 }
 
 export function snapshot(root) {
-  const st = { tables: [], chart: null, focus: null, tip: null };
+  const st = { tables: [], focus: null, tip: null };
   for (const box of root.querySelectorAll('[data-disclosure-key]')) {
     if (!box.hidden) st.tables.push({ key: box.dataset.disclosureKey, scroll: box.scrollTop });
   }
   const a = document.activeElement;
   if (a && a !== document.body && root.contains(a)) {
-    const tipWrap = a.closest('[data-tip-key]');
-    st.focus = {
-      chart: a.matches('svg.chart') ? a.dataset.chartKey || null : null,
-      cursor: a.cursorIndex,
-      table: a.dataset.disclosureKey || null,
-      key: a.dataset.key || (tipWrap && a.classList.contains('infotip-btn') ? `tip:${tipWrap.dataset.tipKey}` : null),
-      heading: headingOf(a),
-    };
+    // A heading that took focus as a fallback keeps it.
+    st.focus = a.matches('h1, h2')
+      ? { key: null, heading: a.tagName === 'H2' ? a.textContent.trim() : null }
+      : { key: keyOf(a), cursor: a.cursorIndex, heading: headingOf(a) };
   }
   const t = openInfoTip();
   if (t && t.pinned && root.contains(t.wrap) && t.wrap.dataset.tipKey) st.tip = t.wrap.dataset.tipKey;
@@ -63,27 +86,19 @@ export function snapshot(root) {
 
 export function restore(root, st) {
   if (!st) return;
-  // 1. Tables: open and scroll; focus only if the table itself had it.
   for (const tb of st.tables) {
     const box = one(root, 'data-disclosure-key', tb.key);
     if (box && box.show) { box.show(); box.scrollTop = tb.scroll; }
   }
-  // 2. Focus.
-  const f = st.focus;
-  if (f) {
-    let el = null;
-    if (f.chart) el = one(root, 'data-chart-key', f.chart);
-    else if (f.table) el = one(root, 'data-disclosure-key', f.table);
-    else if (f.key && f.key.startsWith('tip:')) { const w = one(root, 'data-tip-key', f.key.slice(4)); el = w && w.querySelector('.infotip-btn'); }
-    else if (f.key) el = one(root, 'data-key', f.key);
+  if (st.focus) {
+    const el = st.focus.key ? findKey(root, st.focus.key) : null;
     if (el) {
       el.focus({ preventScroll: true });
-      if (f.chart && typeof f.cursor === 'number' && el.showPoint) el.showPoint(f.cursor);
+      if (typeof st.focus.cursor === 'number' && el.showPoint) el.showPoint(st.focus.cursor);
     } else {
-      focusHeading(root, f.heading);
+      focusHeading(root, st.focus.heading);
     }
   }
-  // 3. The pinned tip, last, so nothing above closes it.
   if (st.tip) {
     const w = one(root, 'data-tip-key', st.tip);
     if (w && w.reopen) w.reopen(true);

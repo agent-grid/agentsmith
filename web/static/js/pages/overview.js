@@ -67,6 +67,7 @@ function attentionItems(d, machines, details, ls) {
   for (const m of machines || []) {
     if (m.status !== 'offline') continue;
     items.push({
+      key: `machine:${m.id}`,
       kind: 'offline', what: [osIcon(m.host && m.host.os), h('strong', null, m.display_name), ' offline'],
       meta: m.last_seen_at ? `Last seen ${fmtDur(elapsed(m.last_seen_at))} ago` : 'Never checked in',
       action: viewMachine(m.id),
@@ -74,6 +75,7 @@ function attentionItems(d, machines, details, ls) {
   }
   if (!machines && d.machines.offline > 0) {
     items.push({
+      key: 'machines-offline',
       kind: 'offline', what: `${d.machines.offline} machine${d.machines.offline > 1 ? 's' : ''} offline`,
       action: { label: 'View machines', href: '#/machines', small: true },
     });
@@ -90,12 +92,13 @@ function attentionItems(d, machines, details, ls) {
           action: viewMachine(md.id),
         });
       } else if (!r.listener) {
-        items.push({ kind: 'offline', what: [name, ' not listening', ...on], action: viewMachine(md.id) });
+        items.push({ key: `runner:${md.id}:${r.root_hash}`, kind: 'offline', what: [name, ' not listening', ...on], action: viewMachine(md.id) });
       }
     }
   }
   if (ls.waiting.length && ls.oldest > WAIT_ALERT_S) {
     items.push({
+      key: 'queue',
       kind: 'queued', what: `${liveCount(ls.waiting.length, ls.capped)} job${ls.waiting.length > 1 ? 's' : ''} waiting`,
       meta: `Oldest ${fmtDur(ls.oldest)}`,
       action: ls.allQueued ? { label: 'View queue', href: QUEUE_HREF, small: true } : null,
@@ -119,7 +122,7 @@ function clock(t) {
 
 function attention(items) {
   return h('section', { class: 'attention', 'aria-label': 'Needs attention' },
-    items.map(it => h('div', { class: 'attention-item' },
+    items.map(it => h('div', { class: 'attention-item', 'data-scope': it.key },
       h('span', { class: ['att-shape', it.kind] }, icon(it.kind)),
       h('span', { class: 'att-what' }, it.what),
       it.meta ? h('span', { class: 'att-meta' }, it.meta) : null,
@@ -147,7 +150,7 @@ function syncStatus(g) {
 }
 
 function githubBanner() {
-  return h('div', { class: 'statusline', role: 'status' },
+  return h('div', { class: 'statusline', role: 'status', 'data-scope': 'github-banner' },
     icon('warn'), h('span', null, 'GitHub disconnected'),
     h('span', { class: 'spacer' }),
     kit.action({ label: 'Connect GitHub', href: '#/settings', icon: 'plug', small: true }));
@@ -291,7 +294,8 @@ function runnersChart(ctx, d, win) {
 
 // A panel whose header holds nodes (title + InfoTip) rather than a string.
 function panelWith(headKids, right, body, flush = false) {
-  return h('section', { class: 'panel' },
+  const t = [].concat(headKids).find(n => n && n.tagName === 'H2');
+  return h('section', { class: 'panel', 'data-scope': t ? `panel:${t.textContent}` : null },
     h('div', { class: 'panel-head' }, headKids, h('span', { class: 'spacer' }), right),
     h('div', { class: ['panel-body', flush ? 'flush' : null] }, body));
 }
@@ -314,7 +318,7 @@ function liveTable(jobs) {
     { label: 'Ran on', cell: j => ui.ranOnCell(j) },
     { label: 'Waited', num: true, title: ui.QUEUE_HELP, cell: j => (j.status === 'in_progress' ? ui.queueCell(j) : elapsedCell(j.created_at, 'Waiting so far')) },
     { label: 'Running for', num: true, cell: j => (j.status === 'in_progress' ? elapsedCell(j.started_at, 'Running so far') : null) },
-  ], jobs);
+  ], jobs, { rowKey: j => `job:${j.id}` });
 }
 
 function recentTable(jobs) {
@@ -327,7 +331,7 @@ function recentTable(jobs) {
     { label: 'Queue', num: true, title: ui.QUEUE_HELP, cell: j => ui.queueCell(j) },
     { label: 'Duration', num: true, cell: j => ui.durCell(j) },
     { label: 'Finished', num: true, cell: j => ago(j.completed_at) },
-  ], jobs);
+  ], jobs, { rowKey: j => `job:${j.id}` });
 }
 
 export function view(ctx, data) {
@@ -348,7 +352,7 @@ export function view(ctx, data) {
 
   if (!d.github.configured) main.appendChild(githubBanner());
   if (d.machines.total === 0) {
-    main.appendChild(h('div', { class: 'statusline' }, icon('offline'), h('span', null, 'No machines yet'),
+    main.appendChild(h('div', { class: 'statusline', 'data-scope': 'no-machines' }, icon('offline'), h('span', null, 'No machines yet'),
       h('span', { class: 'spacer' }), kit.action({ label: 'Add machine', href: '#/settings?add=1', icon: 'plus', small: true })));
   }
 

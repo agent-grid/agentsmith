@@ -45,7 +45,7 @@ export function statTile({ id, label, value, unit, of, delta, flag, sub, info, i
   // A link's name carries the tile label too ("Machines online: 3 of 4"),
   // so a list of links still says where each one goes.
   if (big.tagName === 'A') big.setAttribute('aria-label', `${label}: ${big.textContent.replace(/\s+/g, ' ').trim()}`);
-  return h('div', { class: 'stat', title: title || null },
+  return h('div', { class: 'stat', title: title || null, 'data-scope': `tile:${id || label}` },
     h('div', { class: 'stat-label' }, h('span', null, label),
       info ? infoTip(info, { label: infoLabel || `About ${String(label).toLowerCase()}`, key: `tile:${id || label}` }) : null),
     h('div', { class: 'stat-main' }, big,
@@ -56,7 +56,7 @@ export function statTile({ id, label, value, unit, of, delta, flag, sub, info, i
 }
 
 export function statRow({ title, info, right, tiles, label } = {}) {
-  return h('section', { class: 'stat-row', 'aria-label': label || title || null },
+  return h('section', { class: 'stat-row', 'aria-label': label || title || null, 'data-scope': `row:${title || label || ''}` },
     title || right ? h('div', { class: 'stat-row-head' },
       title ? h('h2', null, title) : null,
       info ? infoTip(info, { label: `About ${String(title).toLowerCase()}`, key: `row:${title}` }) : null,
