@@ -516,7 +516,9 @@ func TestHourlySparks(t *testing.T) {
 	const gib = 1 << 30
 	samples := []store.UtilSample{
 		{T: 0, CPUPct: 10, MemUsed: 2 * gib, DiskUsed: 10, DiskTotal: 100},
-		{T: 10, CPUPct: 30, MemUsed: 4 * gib, DiskUsed: 30, DiskTotal: 100},
+		// Different disk totals in one hour: per-sample % averages to 30,
+		// summed bytes would give 160/400 = 40.
+		{T: 10, CPUPct: 30, MemUsed: 4 * gib, DiskUsed: 150, DiskTotal: 300},
 		// 3600-7199 has no samples: left out of every series.
 		{T: 7200, CPUPct: 50, MemUsed: 8 * gib, DiskUsed: 50, DiskTotal: 100},
 	}
@@ -525,7 +527,7 @@ func TestHourlySparks(t *testing.T) {
 	if len(sp.T) != 2 || !sp.T[0].Equal(wantT[0]) || !sp.T[1].Equal(wantT[1]) {
 		t.Fatalf("hours = %v", sp.T)
 	}
-	if !slices.Equal(sp.CPU, []float64{20, 50}) || !slices.Equal(sp.Mem, []float64{37.5, 100}) || !slices.Equal(sp.Disk, []float64{20, 50}) {
+	if !slices.Equal(sp.CPU, []float64{20, 50}) || !slices.Equal(sp.Mem, []float64{37.5, 100}) || !slices.Equal(sp.Disk, []float64{30, 50}) {
 		t.Fatalf("sparks = %+v", sp)
 	}
 	// Unknown memory total or a sample without a disk total: that series is
@@ -741,5 +743,51 @@ func TestPanicAndMintLogsCarryNoPayload(t *testing.T) {
 	}
 	if l := logs.String(); !strings.Contains(l, "category=github_mint") || strings.Contains(l, mintErr.Error()) {
 		t.Fatalf("mint log carries the upstream error:\n%s", l)
+	}
+}
+
+// The 24 h sparkline window ends at the request time: samples a heartbeat
+// stores ahead of the server clock (up to store.SampleMaxFuture) stay out.
+func TestSparkWindowExcludesFutureSamples(t *testing.T) {
+	e := newTestEnv(t)
+	er := e.mustEnroll()
+	now := e.now().Truncate(time.Second)
+	at := func(d time.Duration, cpu float64) api.Sample {
+		s := sampleAt(now.Add(d), intp(1), intp(0))
+		s.CPUPct = cpu
+		return s
+	}
+	hb := api.Heartbeat{SentAt: now, Host: testHost("build-1"), RunnersOK: true, Samples: []api.Sample{
+		at(-24*time.Hour-time.Second, 1), // just before the window
+		at(-24*time.Hour, 2),             // first second of the window
+		at(0, 10),                        // now
+		at(time.Second, 3),               // just ahead
+		at(4*time.Minute, 90),            // ahead, still accepted by ingest
+	}}
+	if code, out := e.heartbeat(er.AgentToken, hb); code != http.StatusOK {
+		t.Fatalf("heartbeat: %d %s", code, out)
+	}
+	got, err := e.st.UtilSamples(context.Background(), er.MachineID, now.Add(-24*time.Hour), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cpus []float64
+	for _, s := range got {
+		cpus = append(cpus, s.CPUPct)
+	}
+	if !slices.Equal(cpus, []float64{2, 10}) {
+		t.Fatalf("window [now-24h, now] = %v, want [2 10]", cpus)
+	}
+
+	e.login()
+	list := decode[api.List[api.Machine]](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines", nil))
+	m := list.Items[0]
+	if len(m.CPUSpark) == 0 || m.CPUSpark[len(m.CPUSpark)-1] != 10 {
+		t.Fatalf("cpu spark %v: the latest hour should average only the sample at now", m.CPUSpark)
+	}
+	for _, h := range m.SparkT {
+		if h.After(e.now()) {
+			t.Fatalf("spark hour %v is in the future", h)
+		}
 	}
 }

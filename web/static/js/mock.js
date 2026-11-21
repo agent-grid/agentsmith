@@ -593,7 +593,6 @@ function machineView(data, m, now) {
   const rOnline = rs.filter(r => runnerListening(r, at)).length;
   const rBusy = rs.filter(r => runnerListening(r, at) && runnerBusy(data, r, at)).length;
   const counts = { total: rs.length, online: online ? rOnline : 0, busy: online ? rBusy : 0, offline: rs.length - (online ? rOnline : 0) };
-  // last 24 h, hourly
   // last 24 h, hourly: one entry per clock hour with samples (spark_t is
   // the hour's start), so all three series stay aligned and null-free.
   const hours = buckets('24h', now, HOUR);

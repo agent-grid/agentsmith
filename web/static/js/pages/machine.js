@@ -2,7 +2,7 @@
 // jobs. Rename, host details and disconnect live in the Manage menu.
 import { h, fmtPct, fmtBytes, fmtNum, fmtDur, isNum, ago, fmtAgo, fmtISO, osLabel } from '../dom.js';
 import { api } from '../api.js';
-import { lineChart, chartSlot } from '../charts.js';
+import { lineChart, chartSlot, dataToggle } from '../charts.js';
 import { machinePill, runnerPill, icon } from '../status.js';
 import * as ui from '../ui.js';
 import * as kit from '../kit/index.js';
@@ -18,6 +18,9 @@ export async function load(ctx) {
 
 const WIN_WORDS = { '1h': 'last hour', '24h': 'last 24 hours', '7d': 'last 7 days' };
 const WIN_NEXT = { '1h': ['24h', 'View 24 hours'], '24h': ['7d', 'View 7 days'] };
+// The chart bucket per window (server bucketFor): the header's latest value
+// is that bucket's average, which the tiles' last sample need not match.
+const WIN_BUCKET = { '1h': '1-min', '24h': '5-min', '7d': '1-hour' };
 
 function pctOf(used, total) {
   return isNum(used) && isNum(total) && total > 0 ? (used / total) * 100 : null;
@@ -28,18 +31,25 @@ function lastNum(points) {
   return null;
 }
 
-// One chart card: its label with the latest value beside it (D21).
+// One chart card: its name, the latest bucket average beside it (D21), an
+// aria-live line for the keyboard cursor, and #76's View data table.
 function chartPanel(grid, label, points, opts) {
   const box = h('div');
   const tip = h('div', { class: 'chart-tip', 'aria-live': 'polite' }, ' ');
+  const fmtT = t => new Date(t).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
   const last = lastNum(points);
-  const latest = last ? h('span', { class: 'chart-latest', title: fmtISO(last.t) }, h('span', { class: 'muted' }, 'latest '), opts.latest(last.v)) : null;
-  grid.appendChild(ui.panel(label, [box, tip], { right: latest }));
+  const latest = last ? h('span', { class: 'chart-latest', title: fmtISO(last.t) },
+    h('span', { class: 'muted' }, `last ${opts.bucket} avg `), opts.latest(last.v)) : null;
+  const data = dataToggle(points, [
+    { label: 'Time', cell: pt => fmtT(pt.t) },
+    { label, num: true, cell: pt => (isNum(pt.v) ? opts.cell(pt.v) : kit.dash()) },
+  ], { name: label, key: `machine-chart:${label}` });
+  grid.appendChild(ui.panel(label, [box, tip, data.box], { right: [latest, data.button] }));
   chartSlot(box, b => b.appendChild(lineChart(b, points, {
     height: 130,
-    label,
     ...opts,
-    onHover: pt => { tip.textContent = `${new Date(pt.t).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}  ${opts.tip(pt)}`; },
+    label,
+    onHover: pt => { tip.textContent = `${fmtT(pt.t)}  ${opts.tip(pt)}`; },
   })));
 }
 
@@ -92,7 +102,8 @@ function tiles(m) {
     title: offline ? (l ? `Last reported ${fmtAgo(l.t)}` : 'Last reported') : 'Now',
     tiles: [
       kit.statTile({ label: 'CPU', value: isNum(cpu) ? fmtNum(cpu, 0) : null, unit: '%', flag: flagOf(cpu),
-        sub: l ? `load ${fmtNum(l.load1, 1)} · ${host.cores || '?'} cores` : null, meter: meter(cpu, 'CPU') }),
+        info: 'Load: the 1-, 5- and 15-minute load averages.',
+        sub: l ? `load ${fmtNum(l.load1, 1)} ${fmtNum(l.load5, 1)} ${fmtNum(l.load15, 1)} · ${host.cores || '?'} cores` : null, meter: meter(cpu, 'CPU') }),
       kit.statTile({ label: 'Memory', value: isNum(mem) ? fmtNum(mem, 0) : null, unit: '%', flag: flagOf(mem),
         sub: l ? `${fmtBytes(l.mem_used)} of ${fmtBytes(host.mem_total)}` : null, meter: meter(mem, 'Memory') }),
       kit.statTile({ label: 'Disk', value: isNum(disk) ? fmtNum(disk, 0) : null, unit: '%', flag: flagOf(disk),
@@ -124,17 +135,18 @@ function charts(ctx, main, m, win) {
   const grid = h('div', { class: 'grid-even' });
   main.appendChild(grid);
   const pct = v => fmtPct(v, 0);
+  const bucket = WIN_BUCKET[win] || '5-min';
   chartPanel(grid, 'CPU %', series.map(p => ({ t: p.t, v: p.cpu_pct, max: p.cpu_max_pct })), {
-    from, to, max: 100, fmt: v => v.toFixed(0), latest: pct, tip: p => `cpu ${fmtPct(p.v, 0)}  max ${fmtPct(p.max, 0)}`,
+    from, to, max: 100, fmt: v => v.toFixed(0), bucket, latest: pct, cell: pct, tip: p => `cpu ${fmtPct(p.v, 0)}  max ${fmtPct(p.max, 0)}`,
   });
   chartPanel(grid, 'Memory %', series.map(p => ({ t: p.t, v: p.mem_pct })), {
-    from, to, max: 100, fmt: v => v.toFixed(0), latest: pct, tip: p => `memory ${fmtPct(p.v, 0)}`,
+    from, to, max: 100, fmt: v => v.toFixed(0), bucket, latest: pct, cell: pct, tip: p => `memory ${fmtPct(p.v, 0)}`,
   });
   chartPanel(grid, `Load (1 min) · ${host.cores || '?'} cores`, series.map(p => ({ t: p.t, v: p.load1 })), {
-    from, to, fmt: v => v.toFixed(1), latest: v => fmtNum(v, 1), tip: p => `load ${fmtNum(p.v, 2)}`,
+    from, to, fmt: v => v.toFixed(1), bucket, latest: v => fmtNum(v, 1), cell: v => fmtNum(v, 2), tip: p => `load ${fmtNum(p.v, 2)}`,
   });
   chartPanel(grid, 'Average busy runners', series.map(p => ({ t: p.t, v: p.busy_runners })), {
-    from, to, max: Math.max(1, m.runners.total), integer: true, latest: v => fmtNum(v, 1), tip: p => `average busy ${fmtNum(p.v, 1)}`,
+    from, to, max: Math.max(1, m.runners.total), integer: true, bucket, latest: v => fmtNum(v, 1), cell: v => fmtNum(v, 2), tip: p => `average busy ${fmtNum(p.v, 1)}`,
   });
 }
 
@@ -184,7 +196,13 @@ export function view(ctx, m) {
 function dialog(ctx, titleText, body, buttons) {
   const d = h('dialog', { class: 'dlg', 'aria-label': titleText },
     h('h2', null, titleText), body, h('div', { class: 'dlg-actions' }, buttons));
-  d.addEventListener('close', () => { ctx.paused = false; d.remove(); });
+  // Closing (Cancel, Esc, Save) returns focus to the Manage button.
+  d.addEventListener('close', () => {
+    ctx.paused = false;
+    d.remove();
+    const manage = ctx.main.querySelector('[data-key="machine:manage"]');
+    if (manage && location.hash.startsWith('#/machines/')) manage.focus();
+  });
   document.body.appendChild(d);
   ctx.paused = true;
   d.showModal();
@@ -278,7 +296,7 @@ function manageMenu(ctx, m) {
     ['ban', 'Disconnect machine…', () => disconnectDialog(ctx, m), 'danger'],
   ];
   const menu = h('div', { class: 'menu-pop', role: 'menu', hidden: true });
-  const btn = h('button', { type: 'button', class: 'btn', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, withIcon('settings', 'Manage'));
+  const btn = h('button', { type: 'button', class: 'btn', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'data-key': 'machine:manage' }, withIcon('settings', 'Manage'));
   const wrap = h('div', { class: 'menu' }, btn, menu);
   const close = (focus = false) => {
     if (menu.hidden) return;

@@ -198,7 +198,7 @@ func (s *Server) buildMachine(ctx context.Context, m store.MachineRow, rc store.
 		return out, err
 	}
 	out.Latest = latest
-	samples, err := s.Store.UtilSamples(ctx, m.ID, now.Add(-utilWindow))
+	samples, err := s.Store.UtilSamples(ctx, m.ID, now.Add(-utilWindow), now)
 	if err != nil {
 		return out, err
 	}

@@ -35,7 +35,7 @@ function trendCell(m, label, pct, key, detail) {
   const level = offline ? null : ui.levelOf(pct, 75, 90);
   const to = Date.now();
   return h('span', { class: ['trend-cell', offline ? 'stale' : null], title: offline && isNum(pct) ? `Last reported ${fmtAgo(m.last_seen_at)}` : detail || null },
-    sparkTrend(series(m, key), { label, from: to - 24 * 3600 * 1000, to, muted: offline }),
+    sparkTrend(series(m, key), { label, from: to - 24 * 3600 * 1000, to, muted: offline, key: `spark:${m.id}:${key.replace('_spark', '')}` }),
     h('span', { class: 'trend-now' }, isNum(pct) ? fmtPct(pct, 0) : kit.dash()),
     h('span', { class: 'trend-flag' }, level ? ui.flag(level, level === 'fail' ? 'above 90%' : 'above 75%') : null));
 }

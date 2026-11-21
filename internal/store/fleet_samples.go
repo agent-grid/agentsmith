@@ -50,11 +50,15 @@ type UtilSample struct {
 	Busy      *int
 }
 
-// UtilSamples returns a machine's samples since `since`, oldest first.
-func (s *Store) UtilSamples(ctx context.Context, machineID string, since time.Time) ([]UtilSample, error) {
+// UtilSamples returns a machine's samples in [since, until], oldest first.
+// until bounds the window at the request time: heartbeats may carry samples
+// a few minutes ahead of the server clock, and those are not in "the last
+// 24 h" yet.
+func (s *Store) UtilSamples(ctx context.Context, machineID string, since, until time.Time) ([]UtilSample, error) {
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT t, cpu_pct, mem_used, disk_used, disk_total, runners_online, runners_busy FROM samples WHERE machine_id = ? AND t >= ? ORDER BY t`,
-		machineID, Unix(since))
+		`SELECT t, cpu_pct, mem_used, disk_used, disk_total, runners_online, runners_busy FROM samples
+		 WHERE machine_id = ? AND t >= ? AND t <= ? ORDER BY t`,
+		machineID, Unix(since), Unix(until))
 	if err != nil {
 		return nil, err
 	}

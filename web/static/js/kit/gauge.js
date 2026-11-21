@@ -2,8 +2,8 @@
 //
 //   gauge({ value, max, threshold, label, format, tone, scale })
 //                                          → <div class="gauge" role="meter">
-//     value      number or null (null draws an empty track, reads "not
-//                available").
+//     value      number or null (null draws an empty track without the
+//                meter role and reads "<label>: not available").
 //     max        default 100.
 //     threshold  optional, e.g. 70: a tick on the track; a value above it
 //                turns the fill warn (unless tone is given). Its meaning goes
@@ -40,12 +40,19 @@ export function gauge({ value, max = 100, threshold, label, format = pctText, to
     mark.style.left = `${Math.max(0, Math.min(100, (threshold / max) * 100)).toFixed(1)}%`;
     track.appendChild(mark);
   }
-  const el = h('div', {
-    class: 'gauge', role: 'meter', 'aria-label': label || null,
-    'aria-valuemin': 0, 'aria-valuemax': max, 'aria-valuenow': ok ? value : null,
-    'aria-valuetext': ok ? `${format(value)}${isNum(threshold) ? `, threshold ${format(threshold)}` : ''}` : 'not available',
-    title: ok ? format(value) : 'Not available',
-  }, track);
+  // A missing value is not a meter reading: no meter role, just the track
+  // (hidden) and "<label>: not available" for screen readers. A real zero
+  // keeps role=meter with aria-valuenow=0.
+  const el = ok
+    ? h('div', {
+      class: 'gauge', role: 'meter', 'aria-label': label || null,
+      'aria-valuemin': 0, 'aria-valuemax': max, 'aria-valuenow': value,
+      'aria-valuetext': `${format(value)}${isNum(threshold) ? `, threshold ${format(threshold)}` : ''}`,
+      title: format(value),
+    }, track)
+    : h('div', { class: 'gauge na', title: 'Not available' },
+      h('span', { 'aria-hidden': 'true' }, track),
+      h('span', { class: 'sr' }, `${label ? label + ': ' : ''}not available`));
   if (scale) {
     const sc = h('div', { class: 'gauge-scale', 'aria-hidden': 'true' }, h('span', null, format(0)));
     if (isNum(threshold)) {

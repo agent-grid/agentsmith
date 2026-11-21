@@ -127,3 +127,25 @@ a.stat-value:hover { color: var(--as-link); }
   /* SVG fills keep their colours, so the legend swatches must too. */
   .legend .swatch { forced-color-adjust: none; }
 }
+
+/* InfoTip hover bridge: a transparent strip over the gap between the icon
+   and the popover, so the pointer can travel into the text. */
+.infotip-pop::before { content: ''; position: absolute; left: 0; right: 0; top: -8px; height: 8px; }
+.infotip-pop.up::before { top: auto; bottom: -8px; }
+
+/* A time still counting up (live jobs): muted, no ellipsis. */
+.elapsed { color: var(--as-text-muted); }
+
+/* Chart series in forced colours: SVG fills are not adjusted by the system,
+   so both series and their swatches switch to system colours, and the
+   online bars get a CanvasText outline so they read on any Canvas. */
+@media (forced-colors: active) {
+  .chart .online { fill: Canvas; stroke: CanvasText; stroke-width: 0.6; }
+  .chart .busy { fill: Highlight; stroke: none; }
+  .chart text { fill: CanvasText; }
+  .chart .grid { stroke: GrayText; }
+  .legend .swatch.online { background: Canvas; border: 1px solid CanvasText; }
+  .legend .swatch.busy { background: Highlight; }
+  .chart .line { stroke: CanvasText; }
+  .chart .area { fill: Highlight; }
+}

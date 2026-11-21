@@ -41,16 +41,20 @@ function xTicks(points, width) {
 // Keyboard access for a chart (audit D65): the SVG takes focus, arrow keys
 // step through points (Home/End jump), and onPoint gets the point so the
 // page can show its values in an aria-live line. A cursor rect marks it.
+// label names the chart (and keys it for kit/preserve.js, so a refresh
+// keeps focus and the cursor position).
 function keyNav(svg, n, { label, onPoint, cursorAt }) {
   if (!onPoint || !n) return;
   svg.setAttribute('tabindex', '0');
   svg.setAttribute('role', 'img');
   svg.setAttribute('aria-label', `${label || 'Chart'}. Arrow keys step through the points.`);
+  svg.setAttribute('data-chart-key', label || 'chart');
   let i = -1;
   const cursor = s('rect', { class: 'cursor', x: 0, y: 0, width: 0, height: 0 });
   svg.appendChild(cursor);
   const show = j => {
     i = Math.max(0, Math.min(n - 1, j));
+    svg.cursorIndex = i;
     const [x, y, w, hgt] = cursorAt(i);
     cursor.setAttribute('x', x.toFixed(1)); cursor.setAttribute('y', y.toFixed(1));
     cursor.setAttribute('width', Math.max(1, w).toFixed(1)); cursor.setAttribute('height', hgt.toFixed(1));
@@ -65,6 +69,7 @@ function keyNav(svg, n, { label, onPoint, cursorAt }) {
     e.preventDefault();
   });
   svg.addEventListener('focus', () => { if (i < 0) show(n - 1); });
+  svg.showPoint = show;
   return show;
 }
 
@@ -233,9 +238,11 @@ function showSparkTip(owner, x, y, lines) {
   sparkTip.style.top = `${Math.max(8, y - ht - 8)}px`;
 }
 
-export function sparkTrend(points, { width = 84, height = 22, max = 100, from, to, step = 3600 * 1000, label = '', fmt = v => `${Math.round(v)}%`, muted = false } = {}) {
+// key: a stable data-key (e.g. spark:<machine>:cpu) so kit/preserve.js
+// keeps focus and the cursor across a background refresh.
+export function sparkTrend(points, { width = 84, height = 22, max = 100, from, to, step = 3600 * 1000, label = '', fmt = v => `${Math.round(v)}%`, muted = false, key } = {}) {
   if (sparkOwner && !sparkOwner.isConnected) hideSparkTip();
-  const svg = s('svg', { class: ['spark', 'trend', muted ? 'muted' : ''].join(' ').trim(), width, height, viewBox: `0 0 ${width} ${height}` });
+  const svg = s('svg', { class: ['spark', 'trend', muted ? 'muted' : ''].join(' ').trim(), width, height, viewBox: `0 0 ${width} ${height}`, 'data-key': key });
   const base = height - 1.5;
   svg.appendChild(s('line', { class: 'base', x1: 0, x2: width, y1: base, y2: base }));
   const pts = (points || []).filter(p => isNum(p.v) && p.t);
@@ -320,12 +327,18 @@ export function legend(items) {
 
 // "View data" disclosure for a chart (audit D65): a button that shows or
 // hides a scrollable table of the plotted values. cols: [{label, num, cell:
-// row => text|Node}]. Returns { button, box }; put the box under the chart.
-export function dataToggle(rows, cols, { label = 'View data' } = {}) {
-  const box = h('div', { class: 'chart-data', hidden: true });
-  const button = h('button', { type: 'button', class: 'btn small', 'aria-expanded': 'false' }, label);
-  button.addEventListener('click', () => {
-    const open = box.hidden;
+// row => text|Node}]. name is the chart's name: the table region is labelled
+// "<name> data" and is in the tab order, so arrow keys scroll it. key (default
+// name) lets kit/preserve.js keep it open and scrolled across refreshes.
+// Returns { button, box }; put the box under the chart.
+export function dataToggle(rows, cols, { label = 'View data', name = 'Chart', key } = {}) {
+  const k = key || name;
+  const box = h('div', {
+    class: 'chart-data', hidden: true, 'data-disclosure-key': k,
+    tabindex: '0', role: 'region', 'aria-label': `${name} data`,
+  });
+  const button = h('button', { type: 'button', class: 'btn small', 'aria-expanded': 'false', 'data-key': `${k}:toggle` }, label);
+  const set = open => {
     if (open && !box.firstChild) {
       box.appendChild(h('table', { class: 't' },
         h('thead', null, h('tr', null, cols.map(c => h('th', { class: c.num ? 'num' : null, scope: 'col' }, c.label)))),
@@ -334,6 +347,8 @@ export function dataToggle(rows, cols, { label = 'View data' } = {}) {
     box.hidden = !open;
     button.setAttribute('aria-expanded', String(open));
     button.textContent = open ? 'Hide data' : label;
-  });
+  };
+  button.addEventListener('click', () => set(box.hidden));
+  box.show = () => set(true);
   return { button, box };
 }

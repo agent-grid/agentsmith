@@ -21,6 +21,7 @@
 //   isNotFound(err)                             → bool (HTTP 404)
 //   errorTip(err)                               → the InfoTip used above,
 //                                                 for stale banners etc.
+//   errorFacts(err)                             → its content, for tip.update()
 //   action(spec)                                → the button/link from a spec
 //   dash()                                      → a muted "–" that reads
 //                                                 "not available" to screen
@@ -53,13 +54,17 @@ export function isNotFound(err) {
   return !!err && err.status === 404;
 }
 
-export function errorTip(err) {
+export function errorFacts(err) {
   const e = err || {};
-  return infoTip(tipFacts([
+  return tipFacts([
     e.status ? ['Status', String(e.status)] : e.status === 0 ? ['Status', 'no response'] : null,
     e.code ? ['Code', h('span', { class: 'mono' }, e.code)] : null,
     e.message ? ['Message', e.message] : null,
-  ]), { label: 'Error details' });
+  ]);
+}
+
+export function errorTip(err) {
+  return infoTip(errorFacts(err), { label: 'Error details' });
 }
 
 export function errorState({ what = 'this page', err, retry, inline = false } = {}) {

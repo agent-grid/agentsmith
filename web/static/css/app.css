@@ -126,7 +126,7 @@ table.t a:hover, .crumbs a:hover { color: var(--as-link); border-bottom-color: v
 .attention .btn { padding: 3px 10px; }
 .page-head .sync { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
 .page-head .sync .word { color: var(--as-text-muted); }
-.updated { min-width: 12ch; text-align: right; }
+.updated { flex: none; width: 17ch; text-align: right; white-space: nowrap; overflow: hidden; } /* fixed slot: ticking text never moves the controls */
 .flag { display: inline-flex; align-items: center; margin-left: 6px; vertical-align: middle; }
 .flag.warn { color: var(--as-warn); }
 .flag.fail { color: var(--as-fail); }
