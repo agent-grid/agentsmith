@@ -135,6 +135,9 @@ func (c *cli) run(args []string) error {
 		return fmt.Errorf("cannot listen on %s: %w (is another server running, or did this machine's address change? "+
 			"fix the address with `agentsmith server init --force ...` or --listen)", cfg.Listen, err)
 	}
+	// Serve closes ln, but ServeTLS returns without doing so when the
+	// certificate cannot be loaded.
+	defer ln.Close()
 	hs := &http.Server{
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -144,7 +147,14 @@ func (c *cli) run(args []string) error {
 		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
-	srv.Start(ctx)
+	bgCtx, stopBG := context.WithCancel(ctx)
+	srv.Start(bgCtx)
+	// On every way out, stop the background loops and wait for them before
+	// the deferred st.Close, so none writes the database after it is closed.
+	defer func() {
+		stopBG()
+		srv.Wait()
+	}()
 	errc := make(chan error, 1)
 	go func() {
 		if tls {
@@ -158,16 +168,29 @@ func (c *cli) run(args []string) error {
 		fmt.Fprintf(c.stdout, "Demo server on %s (password: demo)\n", cfg.PublicURL)
 	}
 
+	var serveErr error
+	served := false // errc has been read
 	select {
-	case err := <-errc:
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
+	case serveErr = <-errc:
+		served = true
+		if errors.Is(serveErr, http.ErrServerClosed) {
+			serveErr = nil
 		}
-		return err
 	case <-ctx.Done():
+		log.Info("shutting down")
 	}
-	log.Info("shutting down")
+	// Also after a serve error: let in-flight requests finish before the
+	// store closes.
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return hs.Shutdown(sctx)
+	if err := hs.Shutdown(sctx); err != nil {
+		_ = hs.Close()
+		if serveErr == nil {
+			serveErr = err
+		}
+	}
+	if !served {
+		<-errc // Shutdown made Serve return; wait for its goroutine
+	}
+	return serveErr
 }

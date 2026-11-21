@@ -16,6 +16,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/store"
@@ -47,6 +48,8 @@ type Server struct {
 
 	fleet *fleetState // owned by the fleet half (fleet.go)
 	jobs  *jobsState  // owned by the jobs half (jobs.go)
+
+	bg sync.WaitGroup // background loops launched by Start; see Wait
 }
 
 // New wires routes. It starts nothing; call Start for background work.
@@ -69,12 +72,21 @@ func (s *Server) Handler() http.Handler {
 	return s.wrap(s.mux)
 }
 
-// Start launches background loops (janitor, GitHub poller). They stop when
-// ctx is cancelled.
+// Start launches background loops (janitor, GitHub poller, demo refresh).
+// They stop when ctx is cancelled; call Wait after cancelling and before
+// closing the store, so no loop touches the database after it is closed.
 func (s *Server) Start(ctx context.Context) {
 	s.startFleet(ctx)
 	s.startJobs(ctx)
 }
+
+// Wait blocks until every loop launched by Start has returned. Cancel the
+// context passed to Start first.
+func (s *Server) Wait() { s.bg.Wait() }
+
+// goBackground runs f in a goroutine that Wait waits for. Both halves launch
+// their background loops through it.
+func (s *Server) goBackground(f func()) { s.bg.Go(f) }
 
 // ---------------------------------------------------------------------------
 // Seams between the two halves. Each is implemented in the owning half's
@@ -83,7 +95,7 @@ func (s *Server) Start(ctx context.Context) {
 // Implemented by the fleet half (fleet.go and friends):
 //
 //	func (s *Server) initFleet() error                 // registers its routes on s.mux
-//	func (s *Server) startFleet(ctx context.Context)   // janitor etc.
+//	func (s *Server) startFleet(ctx context.Context)   // janitor etc., launched via s.goBackground
 //	func (s *Server) wrap(h http.Handler) http.Handler // security headers, recover, body limits
 //	func (s *Server) requireSession(next http.HandlerFunc) http.HandlerFunc
 //	    // 401 {error:{code:"unauthorized"}} without a valid session; also
@@ -92,7 +104,7 @@ func (s *Server) Start(ctx context.Context) {
 // Implemented by the jobs half (jobs.go and friends):
 //
 //	func (s *Server) initJobs() error                 // registers overview/jobs/repos/benchmarks/capacity
-//	func (s *Server) startJobs(ctx context.Context)   // GitHub poller
+//	func (s *Server) startJobs(ctx context.Context)   // GitHub poller, launched via s.goBackground
 //	func (s *Server) mintRegistrationToken(ctx context.Context, repo string) (token string, expiresAt time.Time, err error)
 //	    // used by enrollment when a join token carries a runner spec
 //	func (s *Server) onRunnersChanged(ctx context.Context, machineID string)

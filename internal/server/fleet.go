@@ -65,7 +65,7 @@ func (s *Server) initFleet() error {
 
 // startFleet runs the janitor once now and then hourly until ctx ends.
 func (s *Server) startFleet(ctx context.Context) {
-	go func() {
+	s.goBackground(func() {
 		t := time.NewTicker(janitorEvery)
 		defer t.Stop()
 		for {
@@ -76,7 +76,7 @@ func (s *Server) startFleet(ctx context.Context) {
 			case <-t.C:
 			}
 		}
-	}()
+	})
 }
 
 func (s *Server) runJanitor(ctx context.Context) {
