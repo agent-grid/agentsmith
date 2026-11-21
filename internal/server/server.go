@@ -55,6 +55,10 @@ type Server struct {
 	gh    *ghState    // Connect GitHub (github_*.go)
 
 	bg sync.WaitGroup // background loops launched by Start; see Wait
+
+	// loginVerified, when set, runs after a login's password check and before
+	// its session insert. Tests use it to interleave a password reset.
+	loginVerified func()
 }
 
 // New wires routes. It starts nothing; call Start for background work.

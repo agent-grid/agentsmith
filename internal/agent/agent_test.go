@@ -274,3 +274,36 @@ func TestAgentStartupPreservesUmask(t *testing.T) {
 		t.Fatalf("umask fixture failed: %v\n%s", err, out)
 	}
 }
+
+func TestAgentRefusesWritableHomeAncestor(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), "shared")
+	home := filepath.Join(parent, "agent")
+	if err := config.Update(home, func(cfg *config.Config) error {
+		cfg.ServerURL, cfg.MachineID, cfg.AgentToken = "https://example.com", "build-1", "asa_TESTTOKEN"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(parent, 0770); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTSMITH_HOME", home)
+	// On Linux t.TempDir sits under the sticky, world-writable /tmp, which is
+	// refused first; either way the agent must not start.
+	err := Main(nil)
+	if err == nil || !strings.HasPrefix(err.Error(), "unsafe agent home: ") ||
+		!strings.Contains(err.Error(), "is writable by group or others") || strings.Contains(err.Error(), "\n") {
+		t.Fatalf("agent started from a home under a group-writable directory: %v", err)
+	}
+
+	// A missing home under a trusted directory still reads as not enrolled.
+	// Linux temp dirs sit under the untrusted /tmp, so this half needs macOS.
+	base := t.TempDir()
+	if config.SystemTrust().CheckPath(base) != nil {
+		return
+	}
+	t.Setenv("AGENTSMITH_HOME", filepath.Join(base, "missing"))
+	if err := Main(nil); err == nil || err.Error() != "agent is not enrolled; run agentsmith join" {
+		t.Fatalf("missing home error = %v", err)
+	}
+}

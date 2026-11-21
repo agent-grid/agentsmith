@@ -17,26 +17,43 @@ import (
 )
 
 type Keeper struct {
-	now     func() time.Time
-	start   func(string) error
-	list    func(context.Context) ([]Process, error)
-	alive   func(context.Context, string) (bool, error)
-	history map[string]restartHistory
+	now   func() time.Time
+	start func(string) error
+	list  func(context.Context) ([]Process, error)
+	alive func(context.Context, string) (bool, error)
+	// euid and trust are seams for the ownership rules (SPEC §4).
+	euid       func() int
+	trust      func(string) error
+	history    map[string]restartHistory
+	rootWarned bool
 }
 
 type restartHistory struct {
-	at      []time.Time
-	failing bool
+	at        []time.Time
+	failing   bool
+	untrusted bool
 }
 
 func NewKeeper() *Keeper {
 	return &Keeper{
 		now: time.Now, start: startRunner, list: ListProcesses, alive: wrapperAlive,
+		euid:    os.Geteuid,
+		trust:   func(path string) error { return config.SystemTrust().CheckPath(path) },
 		history: make(map[string]restartHistory),
 	}
 }
 
 func (k *Keeper) Reconcile(ctx context.Context, home string, roots []Local) {
+	// A root agent never executes runner files: they belong to the runner
+	// account, and running them as root would cross that account boundary.
+	if k.euid() == 0 {
+		if !k.rootWarned {
+			log.Print("agent runs as root: managed runners are observed only and never started; run the agent as the runner account (agentsmith service install agent --user USER)")
+			k.rootWarned = true
+		}
+		clear(k.history)
+		return
+	}
 	now := k.now()
 	managed := make(map[string]bool)
 	for i := range roots {
@@ -59,6 +76,21 @@ func (k *Keeper) Reconcile(ctx context.Context, home string, roots []Local) {
 }
 
 func (k *Keeper) keepRunning(ctx context.Context, home string, r *Local, now time.Time) {
+	// Validate the whole path before creating the lock file beside the root
+	// or running anything in it.
+	if err := k.trust(r.Root); err != nil {
+		r.Failing = true
+		if history := k.history[r.Root]; !history.untrusted {
+			history.untrusted = true
+			k.history[r.Root] = history
+			log.Printf("managed runner %s not started: %v", r.RootHash, err)
+		}
+		return
+	}
+	if history := k.history[r.Root]; history.untrusted {
+		history.untrusted = false
+		k.history[r.Root] = history
+	}
 	lock, err := lockRunner(home, filepath.Base(r.Root))
 	if err != nil {
 		return
@@ -115,6 +147,12 @@ func startRunner(root string) error {
 	script := filepath.Join(root, "run.sh")
 	if info, err := os.Lstat(script); err != nil || !info.Mode().IsRegular() {
 		return errors.New("managed runner script is missing or invalid")
+	}
+	// Every directory on the way and the script itself are owned by this
+	// account or root, with no foreign write access, so nobody else can swap
+	// what the path below resolves to between this check and exec.
+	if err := config.SystemTrust().CheckPath(script); err != nil {
+		return err
 	}
 
 	output, err := os.OpenFile(filepath.Join(root, "agentsmith-run.log"),

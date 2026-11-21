@@ -17,6 +17,47 @@ func (s *Store) CreateSession(ctx context.Context, hash string, now, expires tim
 	return err
 }
 
+// ErrPasswordChanged means the admin password hash changed after a login
+// verified the password, so that login gets no session.
+var ErrPasswordChanged = errors.New("admin password changed during login")
+
+// CreateLoginSession stores a session for a login that verified the password
+// against passwordHash. The bcrypt comparison stays outside the transaction;
+// inside it, which holds the write lock from the start (_txlock=immediate),
+// the stored hash is read again and the session is inserted only if it is
+// still passwordHash. A reset replaces the hash and purges sessions in one
+// transaction, so it either comes first and this login fails, or comes after
+// and purges this session. Every reset stores a fresh salt, so the hash also
+// changes when the password is set to the same value.
+func (s *Store) CreateLoginSession(ctx context.Context, passwordHash, hash string, now, expires time.Time) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var raw string
+	err = tx.QueryRowContext(ctx, `SELECT value_json FROM settings WHERE key = ?`, SettingAdminPassword).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrPasswordChanged
+	}
+	if err != nil {
+		return err
+	}
+	var current string
+	if err := json.Unmarshal([]byte(raw), &current); err != nil {
+		return err
+	}
+	if subtle.ConstantTimeCompare([]byte(current), []byte(passwordHash)) != 1 {
+		return ErrPasswordChanged
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO sessions (hash, created_at, expires_at) VALUES (?, ?, ?)`,
+		hash, Unix(now), Unix(expires)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // SessionValid reports whether a session with this hash exists and has not
 // expired at now.
 func (s *Store) SessionValid(ctx context.Context, hash string, now time.Time) (bool, error) {
