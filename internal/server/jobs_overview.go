@@ -1,0 +1,218 @@
+package server
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/analytics"
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
+	_, d, ok := parseWindow(w, r, "30d")
+	if !ok {
+		return
+	}
+	params := r.URL.Query()
+	q := store.JobQuery{
+		From: s.Now().UTC().Add(-d),
+		Repo: params.Get("repo"), Workflow: params.Get("workflow"), Name: params.Get("name"),
+		Machine: params.Get("machine"), RanOn: params.Get("ran_on"), Status: params.Get("status"),
+		Conclusion: params.Get("conclusion"), Branch: params.Get("branch"),
+	}
+	limit := 50
+	if raw := params.Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			badRequest(w, "limit must be a positive integer")
+			return
+		}
+		limit = min(n, 200)
+	}
+	if raw := params.Get("cursor"); raw != "" {
+		b, err := base64.RawURLEncoding.DecodeString(raw)
+		if err != nil || len(b) != 16 {
+			badRequest(w, "invalid job cursor")
+			return
+		}
+		q.CursorTime = store.Time(int64(binary.BigEndian.Uint64(b)))
+		q.CursorID = int64(binary.BigEndian.Uint64(b[8:]))
+		if q.CursorID <= 0 {
+			badRequest(w, "invalid job cursor")
+			return
+		}
+	}
+	q.Limit = limit + 1
+	records, err := s.Store.QueryJobs(r.Context(), q)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	out := api.List[api.Job]{Items: jobItems(records[:min(limit, len(records))])}
+	if len(records) > limit {
+		last := records[limit-1]
+		var b [16]byte
+		binary.BigEndian.PutUint64(b[:], uint64(last.CreatedAt.Unix()))
+		binary.BigEndian.PutUint64(b[8:], uint64(last.ID))
+		out.NextCursor = base64.RawURLEncoding.EncodeToString(b[:])
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
+	window, d, ok := jobDashboardWindow(w, r, "24h")
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	now := s.Now().UTC()
+	from := now.Add(-d)
+	samples, err := s.Store.JobSamples(ctx, from, now)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	records, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now})
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	recent, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now, CompletedNewestFirst: true, Limit: 20})
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	running, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-72 * time.Hour), To: now, ActiveOnly: true, Limit: 200})
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	bucket := bucketFor(d)
+	starts, err := s.Store.JobStarts(ctx, from, now, bucket)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	machinesSeen, err := s.Store.JobSampleMachineCount(ctx, from, now)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	settings, err := s.Store.Settings(ctx)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	status, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	status.Configured, status.WatchedRepos = settings.GitHubTokenSet, len(store.CanonicalJobRepos(settings.WatchedRepos))
+	machines, runners, err := s.Store.JobFleetCounts(ctx, now)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+
+	out := api.Overview{Window: window, Machines: machines, Runners: runners, GitHub: status, Recent: jobItems(recent), Running: jobItems(running)}
+	weights := analytics.Weights(samples)
+	totals := analytics.Totals(weights)
+	totals.Machines = machinesSeen
+	out.UtilizationPct, out.CoveragePct = totals.Utilization(), totals.Coverage(d)
+	var fleet analytics.Population
+	for _, job := range records {
+		switch job.RanOn {
+		case api.RanOnFleet:
+			fleet.Add(job.Job)
+			out.EstCloudCost += analytics.CloudCost(job, settings.PricePerMinuteUSD)
+		case api.RanOnHosted:
+			out.HostedMinutes += jobMinutes(job)
+		case api.RanOnOther:
+			out.OtherMinutes += jobMinutes(job)
+		}
+	}
+	out.Jobs = fleet.Summary()
+	out.Timeseries = overviewSeries(from, d, starts, weights)
+	writeJSON(w, http.StatusOK, out)
+}
+
+func overviewSeries(from time.Time, d time.Duration, starts map[int]int, samples []analytics.WeightedSample) []api.OverviewPt {
+	bucket := bucketFor(d)
+	points := make([]api.OverviewPt, int(d/bucket))
+	for i := range points {
+		points[i].T = from.Add(time.Duration(i) * bucket)
+	}
+	index := func(t time.Time) int { return min(int(t.Sub(from)/bucket), len(points)-1) }
+	for i, count := range starts {
+		points[min(i, len(points)-1)].JobsStarted += count
+	}
+	type machinePoint struct{ Seconds, Online, Busy, CPU, CPUSeconds float64 }
+	grouped := make([]map[string]machinePoint, len(points))
+	for _, sample := range samples {
+		i := index(sample.T)
+		if grouped[i] == nil {
+			grouped[i] = make(map[string]machinePoint)
+		}
+		current := grouped[i][sample.MachineID]
+		current.CPU += sample.CPU * sample.ObservedSeconds
+		current.CPUSeconds += sample.ObservedSeconds
+		if sample.Online != nil && sample.Busy != nil {
+			current.Seconds += sample.RunnerSeconds
+			current.Online += float64(*sample.Online) * sample.RunnerSeconds
+			current.Busy += float64(*sample.Busy) * sample.RunnerSeconds
+		}
+		grouped[i][sample.MachineID] = current
+	}
+	for i, machines := range grouped {
+		var cpu float64
+		var counted int
+		for _, values := range machines {
+			if values.CPUSeconds > 0 {
+				cpu += values.CPU / values.CPUSeconds
+				counted++
+			}
+			if values.Seconds > 0 {
+				points[i].OnlineRunners += values.Online / values.Seconds
+				points[i].BusyRunners += values.Busy / values.Seconds
+			}
+		}
+		if counted > 0 {
+			value := cpu / float64(counted)
+			points[i].CPUPct = &value
+		}
+	}
+	return points
+}
+
+// recentJobsForMachine returns the latest jobs assigned to one machine.
+func (s *Server) recentJobsForMachine(ctx context.Context, machineID string, limit int) ([]api.Job, error) {
+	if machineID == "" || limit <= 0 {
+		return []api.Job{}, nil
+	}
+	records, err := s.Store.QueryJobs(ctx, store.JobQuery{Machine: machineID, From: s.Now().UTC().Add(-windows["30d"]), Limit: limit})
+	if err != nil {
+		return nil, err
+	}
+	return jobItems(records), nil
+}
+
+func jobItems(records []store.JobRecord) []api.Job {
+	items := make([]api.Job, 0, len(records))
+	for _, record := range records {
+		items = append(items, record.Job)
+	}
+	return items
+}
+
+func jobMinutes(job store.JobRecord) float64 {
+	if job.DurationS == nil {
+		return 0
+	}
+	return *job.DurationS / 60
+}

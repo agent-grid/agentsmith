@@ -1,0 +1,300 @@
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type Client struct {
+	base           *url.URL
+	token, version string
+	http           *http.Client
+	// Polling calls are sequential. Remaining reflects the latest response.
+	Remaining     *int
+	BeforeRequest func(context.Context) error
+	AfterResponse func(context.Context, Rate, *HTTPError) error
+}
+
+type Rate struct {
+	Remaining *int
+	Reset     time.Time
+}
+
+var (
+	ErrTransport  = errors.New("GitHub transport error")
+	ErrDecode     = errors.New("invalid GitHub response")
+	ErrPagination = errors.New("incomplete GitHub pagination")
+)
+
+type HTTPError struct {
+	Status          int
+	RateLimitedBody bool
+	RetryAfter      string
+	Reset           time.Time
+	Remaining       *int
+}
+
+func (e *HTTPError) Error() string { return fmt.Sprintf("GitHub returned HTTP %d", e.Status) }
+
+func (e *HTTPError) RetryAt(now time.Time) (time.Time, bool) {
+	if e.Status != 403 && e.Status != 429 {
+		return time.Time{}, false
+	}
+	exhausted := e.Remaining != nil && *e.Remaining == 0
+	if e.Status != 429 && e.RetryAfter == "" && !exhausted && !e.RateLimitedBody {
+		return time.Time{}, false
+	}
+	var retry time.Time
+	if seconds, err := strconv.ParseInt(e.RetryAfter, 10, 32); err == nil && seconds >= 0 {
+		retry = now.Add(time.Duration(seconds) * time.Second)
+	} else if date, err := http.ParseTime(e.RetryAfter); err == nil {
+		retry = date.UTC()
+	}
+	if exhausted && e.Reset.After(retry) {
+		retry = e.Reset
+	}
+	if !retry.After(now) {
+		retry = now.Add(time.Minute)
+	}
+	return retry, true
+}
+
+func New(base, token, version string) (*Client, error) {
+	if base == "" {
+		base = "https://api.github.com"
+	}
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return nil, errors.New("invalid GitHub API base URL")
+	}
+	return &Client{base: u, token: token, version: version, http: &http.Client{
+		Timeout:       15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}, nil
+}
+
+type Repo struct {
+	DefaultBranch string `json:"default_branch"`
+}
+type Run struct {
+	ID         int64  `json:"id"`
+	WorkflowID *int64 `json:"workflow_id"`
+	Name       string `json:"name"`
+	Event      string `json:"event"`
+	Branch     string `json:"head_branch"`
+	SHA        string `json:"head_sha"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+	Attempt    int    `json:"run_attempt"`
+	Actor      struct {
+		Login string `json:"login"`
+	} `json:"actor"`
+	URL     string     `json:"html_url"`
+	Created time.Time  `json:"created_at"`
+	Started *time.Time `json:"run_started_at"`
+	Updated time.Time  `json:"updated_at"`
+}
+type Job struct {
+	ID          int64      `json:"id"`
+	Attempt     int        `json:"run_attempt"`
+	Workflow    string     `json:"workflow_name"`
+	Name        string     `json:"name"`
+	Event       string     `json:"event"`
+	Branch      string     `json:"head_branch"`
+	SHA         string     `json:"head_sha"`
+	Status      string     `json:"status"`
+	Conclusion  string     `json:"conclusion"`
+	URL         string     `json:"html_url"`
+	Created     time.Time  `json:"created_at"`
+	Started     *time.Time `json:"started_at"`
+	Completed   *time.Time `json:"completed_at"`
+	RunnerID    *int64     `json:"runner_id"`
+	RunnerName  string     `json:"runner_name"`
+	RunnerGroup string     `json:"runner_group_name"`
+	Labels      []string   `json:"labels"`
+}
+type Runner struct {
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	OS     string `json:"os"`
+	Status string `json:"status"`
+	Busy   bool   `json:"busy"`
+	Labels []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
+}
+type Registration struct {
+	Token   string    `json:"token"`
+	Expires time.Time `json:"expires_at"`
+}
+
+func (c *Client) Repo(ctx context.Context, repo string) (out Repo, err error) {
+	_, err = c.request(ctx, "GET", c.endpoint(repo, ""), &out)
+	return
+}
+
+func (c *Client) Run(ctx context.Context, repo string, id int64) (out Run, err error) {
+	_, err = c.request(ctx, "GET", c.endpoint(repo, fmt.Sprintf("/actions/runs/%d", id)), &out)
+	return
+}
+
+func (c *Client) Registration(ctx context.Context, repo string) (out Registration, err error) {
+	_, err = c.request(ctx, "POST", c.endpoint(repo, "/actions/runners/registration-token"), &out)
+	if err == nil && (out.Token == "" || out.Expires.IsZero()) {
+		err = errors.New("GitHub returned an incomplete registration token")
+	}
+	return
+}
+
+func (c *Client) Jobs(ctx context.Context, repo string, id int64) ([]Job, error) {
+	u := c.endpoint(repo, fmt.Sprintf("/actions/runs/%d/jobs", id))
+	if u == nil {
+		return nil, errors.New("invalid GitHub repository")
+	}
+	u.RawQuery = "filter=all&per_page=100"
+	return pages(ctx, c, u, func(body struct {
+		Items []Job `json:"jobs"`
+		Total *int  `json:"total_count"`
+	}) ([]Job, *int) {
+		return body.Items, body.Total
+	}, func(job Job) int64 { return job.ID })
+}
+
+func (c *Client) Runners(ctx context.Context, repo string) ([]Runner, error) {
+	u := c.endpoint(repo, "/actions/runners")
+	if u == nil {
+		return nil, errors.New("invalid GitHub repository")
+	}
+	u.RawQuery = "per_page=100"
+	return pages(ctx, c, u, func(body struct {
+		Items []Runner `json:"runners"`
+		Total *int     `json:"total_count"`
+	}) ([]Runner, *int) {
+		return body.Items, body.Total
+	}, func(runner Runner) int64 { return runner.ID })
+}
+
+func pages[T, B any](ctx context.Context, c *Client, u *url.URL, items func(B) ([]T, *int), id func(T) int64) ([]T, error) {
+	var out []T
+	var expected *int
+	ids := make(map[int64]bool)
+	for seen := map[string]bool{}; u != nil; {
+		if seen[u.String()] {
+			return nil, ErrPagination
+		}
+		seen[u.String()] = true
+		var body B
+		next, err := c.request(ctx, "GET", u, &body)
+		if err != nil {
+			return nil, err
+		}
+		page, total := items(body)
+		if total != nil {
+			if expected != nil && *expected != *total {
+				return nil, ErrPagination
+			}
+			expected = total
+		}
+		for _, item := range page {
+			if key := id(item); key <= 0 || ids[key] {
+				return nil, ErrPagination
+			} else {
+				ids[key] = true
+			}
+		}
+		out = append(out, page...)
+		u = next
+	}
+	if expected != nil && len(out) != *expected {
+		return nil, ErrPagination
+	}
+	return out, nil
+}
+
+func (c *Client) endpoint(repo, suffix string) *url.URL {
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok || !validSegment(owner) || !validSegment(name) {
+		return nil
+	}
+	u := *c.base
+	u.Path = strings.TrimRight(u.Path, "/") + "/repos/" + owner + "/" + name + suffix
+	u.RawPath = ""
+	return &u
+}
+
+func validSegment(s string) bool {
+	return s != "" && s != "." && s != ".." && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") == ""
+}
+
+func (c *Client) request(ctx context.Context, method string, u *url.URL, dst any) (*url.URL, error) {
+	if u == nil || u.User != nil || u.Scheme != c.base.Scheme || u.Host != c.base.Host {
+		return nil, ErrPagination
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
+	if err != nil {
+		return nil, errors.New("could not create GitHub request")
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	req.Header.Set("User-Agent", "agentsmith/"+c.version)
+	if c.BeforeRequest != nil {
+		if err := c.BeforeRequest(ctx); err != nil {
+			return nil, err
+		}
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, ErrTransport
+	}
+	defer resp.Body.Close()
+	var rate Rate
+	if n, err := strconv.Atoi(resp.Header.Get("X-RateLimit-Remaining")); err == nil && n >= 0 {
+		rate.Remaining = &n
+	}
+	if n, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+		rate.Reset = time.Unix(n, 0).UTC()
+	}
+	c.Remaining = rate.Remaining
+	var failure *HTTPError
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		failure = &HTTPError{Status: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After"), Remaining: rate.Remaining, Reset: rate.Reset}
+		if failure.Status == 403 && failure.RetryAfter == "" && (rate.Remaining == nil || *rate.Remaining != 0) {
+			prefix, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			failure.RateLimitedBody = strings.Contains(strings.ToLower(string(prefix)), "rate limit")
+		}
+	}
+	if c.AfterResponse != nil {
+		if err := c.AfterResponse(ctx, rate, failure); err != nil {
+			return nil, err
+		}
+	}
+	if failure != nil {
+		return nil, failure
+	}
+	if err := json.NewDecoder(resp.Body).Decode(dst); err != nil {
+		return nil, ErrDecode
+	}
+	for _, header := range resp.Header.Values("Link") {
+		for _, link := range strings.Split(header, ",") {
+			target, attributes, _ := strings.Cut(strings.TrimSpace(link), ">")
+			if !strings.Contains(attributes, `rel="next"`) || !strings.HasPrefix(target, "<") {
+				continue
+			}
+			next, err := u.Parse(target[1:])
+			if err != nil || next.User != nil || next.Scheme != c.base.Scheme || next.Host != c.base.Host {
+				return nil, ErrPagination
+			}
+			return next, nil
+		}
+	}
+	return nil, nil
+}

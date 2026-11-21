@@ -1,0 +1,290 @@
+package server
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+func TestJobsEndpointsPaginationAndNulls(t *testing.T) {
+	s := jobTestServer(t, true)
+	ctx := t.Context()
+	now := s.Now()
+	if _, err := s.Store.DB.ExecContext(ctx, `INSERT INTO machines(id,display_name,os,created_at,last_seen_at)
+		VALUES ('build-1','Build','darwin',?,?)`, now.Unix(), now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Store.DB.ExecContext(ctx, `INSERT INTO runners(machine_id,root_hash,name,scope,github_runner_id,listener,busy,first_seen_at,last_seen_at)
+		VALUES ('build-1','1','runner-1','acme/web',100,1,1,?,?)`, now.Unix(), now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+
+	created := now.Add(-5 * time.Minute)
+	started := created.Add(30 * time.Second)
+	completed := started.Add(65 * time.Second)
+	id := int64(100)
+	run := github.Run{ID: 10, Name: "Checks", Branch: "main", Created: created, Updated: now, Status: "in_progress", Attempt: 1}
+	if err := s.Store.UpsertPollRun(ctx, "acme/web", run); err != nil {
+		t.Fatal(err)
+	}
+	jobs := []github.Job{
+		{ID: 1, Name: "Lint", Created: created, Status: "queued"},
+		{ID: 2, Name: "Test", Created: created, Status: "completed", Conclusion: "success", RunnerID: &id, Started: &started, Completed: &completed},
+		{ID: 3, Name: "Skipped", Created: created, Status: "completed", Conclusion: "skipped"},
+	}
+	if err := s.Store.SavePollJobs(ctx, "acme/web", run, jobs, now); err != nil {
+		t.Fatal(err)
+	}
+
+	request := jobEndpointRequests(t, s)
+	var page api.List[api.Job]
+	decodeEndpoint(t, request("/api/ui/jobs?repo=acme/web&workflow=Checks&branch=main&limit=1"), &page)
+	if len(page.Items) != 1 || page.NextCursor == "" || page.Items[0].ID != 2 || page.Items[0].MachineName != "Build" {
+		t.Fatalf("first page = %+v", page)
+	}
+	var last struct {
+		Items      []map[string]json.RawMessage
+		NextCursor string `json:"next_cursor"`
+	}
+	decodeEndpoint(t, request("/api/ui/jobs?repo=acme/web&workflow=Checks&branch=main&limit=1&cursor="+page.NextCursor), &last)
+	if len(last.Items) != 1 || last.NextCursor != "" || string(last.Items[0]["id"]) != "1" {
+		t.Fatalf("last page = %+v", last)
+	}
+	for _, name := range []string{"started_at", "completed_at", "queue_s", "duration_s", "runner_id"} {
+		if string(last.Items[0][name]) != "null" {
+			t.Errorf("%s = %s, want null", name, last.Items[0][name])
+		}
+	}
+	for _, name := range []string{"runner_name", "ran_on", "machine_id", "machine_name", "conclusion"} {
+		if _, ok := last.Items[0][name]; ok {
+			t.Errorf("unexpected key %s", name)
+		}
+	}
+	var overview api.Overview
+	decodeEndpoint(t, request("/api/ui/overview?window=1h"), &overview)
+	if overview.Window != "1h" || len(overview.Timeseries) != 60 || overview.Jobs.Count != 1 || overview.EstCloudCost != .124 ||
+		overview.UtilizationPct != nil || overview.Machines.Busy != 1 || overview.Runners.Busy != 1 ||
+		len(overview.Recent) != 1 || overview.Recent[0].ID != 2 || len(overview.Running) != 1 || overview.Running[0].ID != 1 {
+		t.Fatal("unexpected overview data")
+	}
+	for _, url := range []string{"/api/ui/jobs?cursor=broken", "/api/ui/jobs?limit=0", "/api/ui/overview?window=10m"} {
+		resp := request(url)
+		var envelope api.ErrorResponse
+		if resp.Code != http.StatusBadRequest || json.Unmarshal(resp.Body.Bytes(), &envelope) != nil || envelope.Error.Code != "bad_request" {
+			t.Fatalf("error response for %s = %d %s", url, resp.Code, resp.Body)
+		}
+	}
+}
+
+func TestJobsDashboardContract(t *testing.T) {
+	s := jobTestServer(t, true)
+	ctx := t.Context()
+	now := s.Now()
+	if err := s.Store.PutSetting(ctx, store.SettingWatchedRepos, []string{"acme/web", "acme/api"}); err != nil {
+		t.Fatal(err)
+	}
+	insert := func(id int, machine, status string, created time.Time, completedAt any) {
+		t.Helper()
+		if _, err := s.Store.DB.ExecContext(ctx, `INSERT INTO jobs(id,run_id,repo,name,head_branch,status,created_at,completed_at,machine_id)
+			VALUES (?,1,'acme/web','Test unit','main',?,?,?,NULLIF(?,''))`, id, status, created.Unix(), completedAt, machine); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 1; i <= 21; i++ {
+		// Job 1 was created first and completed last.
+		insert(i, "build-1", "completed", now.Add(-time.Hour+time.Duration(i)*time.Second), now.Add(-time.Duration(i)*time.Second).Unix())
+	}
+	for i, status := range []string{"in_progress", "queued", "waiting", "pending", "requested", "completed"} {
+		insert(30+i, "", status, now.Add(-time.Minute+time.Duration(i)*time.Second), nil)
+	}
+	insert(41, "build-1", "pending", now.Add(-8*24*time.Hour), nil)
+	insert(42, "build-1", "pending", now.Add(-31*24*time.Hour), nil)
+	request := jobEndpointRequests(t, s)
+	var overview api.Overview
+	decodeEndpoint(t, request("/api/ui/overview?window=1h"), &overview)
+	if len(overview.Recent) != 20 || len(overview.Running) != 5 || len(overview.Timeseries) != 60 {
+		t.Fatalf("overview has %d recent jobs, %d active jobs and %d points", len(overview.Recent), len(overview.Running), len(overview.Timeseries))
+	}
+	for i, job := range overview.Recent {
+		if job.ID != int64(i+1) {
+			t.Fatalf("recent job %d has id %d", i, job.ID)
+		}
+	}
+	for i, job := range overview.Running {
+		if job.ID != int64(34-i) {
+			t.Fatalf("active job %d has id %d", i, job.ID)
+		}
+	}
+	for _, point := range overview.Timeseries {
+		if point.CPUPct != nil {
+			t.Fatal("empty sample bucket has CPU data")
+		}
+	}
+
+	var page api.List[api.Job]
+	decodeEndpoint(t, request("/api/ui/jobs?machine=build-1&name=Test+unit&branch=main&limit=1"), &page)
+	if len(page.Items) != 1 || page.Items[0].ID != 21 {
+		t.Fatalf("jobs filtered by machine, name and branch = %+v", page)
+	}
+	for _, query := range []string{"name=Test", "branch=mai", "machine=Build"} {
+		decodeEndpoint(t, request("/api/ui/jobs?"+query), &page)
+		if len(page.Items) != 0 {
+			t.Fatalf("partial filter %q matched jobs", query)
+		}
+	}
+	decodeEndpoint(t, request("/api/ui/jobs?repo=ACME/WEB&status=pending&machine=build-1"), &page)
+	if len(page.Items) != 1 || page.Items[0].ID != 41 {
+		t.Fatalf("default jobs window returned %+v", page)
+	}
+	decodeEndpoint(t, request("/api/ui/jobs?status=pending&machine=build-1&window=7d"), &page)
+	if len(page.Items) != 0 {
+		t.Fatal("7d jobs filter returned an older job")
+	}
+	if response := request("/api/ui/jobs?window=2d"); response.Code != http.StatusBadRequest {
+		t.Fatal("invalid jobs window accepted")
+	}
+	insert(43, "", "in_progress", now.Add(-2*time.Hour), nil)
+	insert(44, "", "queued", now.Add(-73*time.Hour), nil)
+	decodeEndpoint(t, request("/api/ui/overview?window=1h"), &overview)
+	if len(overview.Running) != 6 || overview.Running[5].ID != 43 {
+		t.Fatal("active jobs did not use the independent 72-hour window")
+	}
+	decodeEndpoint(t, request("/api/ui/overview?window=30d"), &overview)
+	if overview.Window != "7d" || len(overview.Timeseries) != 168 || len(overview.Running) != 6 {
+		t.Fatal("overview did not clamp the whole window")
+	}
+	var wide, narrow api.Capacity
+	decodeEndpoint(t, request("/api/ui/capacity?window=30d"), &wide)
+	decodeEndpoint(t, request("/api/ui/capacity?window=7d"), &narrow)
+	w, _ := json.Marshal(wide)
+	n, _ := json.Marshal(narrow)
+	if string(w) != string(n) {
+		t.Fatal("capacity did not clamp the whole window")
+	}
+
+	jobs, err := s.recentJobsForMachine(ctx, "build-1", 2)
+	if err != nil || len(jobs) != 2 || jobs[0].ID != 21 || jobs[1].ID != 20 {
+		t.Fatalf("machine recent jobs = %+v, error = %v", jobs, err)
+	}
+	jobs, err = s.recentJobsForMachine(ctx, "build-2", 2)
+	if err != nil || jobs == nil || len(jobs) != 0 {
+		t.Fatalf("empty machine jobs = %+v, error = %v", jobs, err)
+	}
+
+	var repos api.List[api.RepoRollup]
+	decodeEndpoint(t, request("/api/ui/repos"), &repos)
+	if len(repos.Items) != 2 || repos.Items[0].Repo != "acme/api" || repos.Items[0].Stats != (api.RollupStats{}) ||
+		repos.Items[0].Workflows == nil || len(repos.Items[0].Workflows) != 0 {
+		t.Fatalf("watched repo without jobs = %+v", repos.Items)
+	}
+}
+
+func TestOverviewActiveJobsAreCapped(t *testing.T) {
+	s := jobTestServer(t, true)
+	created := s.Now().Add(-2 * time.Hour).Unix()
+	if _, err := s.Store.DB.ExecContext(t.Context(), `WITH RECURSIVE seq(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM seq WHERE id<205)
+		INSERT INTO jobs(id,run_id,repo,name,status,created_at)
+		SELECT id,1,'acme/web','test','queued',? FROM seq`, created); err != nil {
+		t.Fatal(err)
+	}
+	var overview api.Overview
+	decodeEndpoint(t, jobEndpointRequests(t, s)("/api/ui/overview?window=1h"), &overview)
+	if len(overview.Running) != 200 || overview.Running[0].ID != 205 || overview.Running[199].ID != 6 {
+		t.Fatal("active jobs cap did not retain the newest 200 jobs")
+	}
+}
+
+func TestDemoMakesEachJobsEndpointUseful(t *testing.T) {
+	s := jobTestServer(t, true)
+	ctx := t.Context()
+	for range 2 {
+		if err := s.seedDemo(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request := jobEndpointRequests(t, s)
+	var overview api.Overview
+	decodeEndpoint(t, request("/api/ui/overview?window=7d"), &overview)
+	if overview.Machines.Total != 4 || overview.Machines.Online != 3 || overview.Runners.Total != 9 ||
+		len(overview.Running) == 0 || overview.UtilizationPct == nil || overview.Jobs.Count < 1200 ||
+		overview.EstCloudCost <= 0 || overview.HostedMinutes <= 0 || overview.OtherMinutes <= 0 {
+		t.Fatal("demo overview is missing fleet and job data")
+	}
+	var jobs api.List[api.Job]
+	decodeEndpoint(t, request("/api/ui/jobs?status=queued"), &jobs)
+	if len(jobs.Items) == 0 || jobs.Items[0].RunnerID != nil {
+		t.Fatal("demo has no unassigned queued jobs")
+	}
+
+	var repos api.List[api.RepoRollup]
+	decodeEndpoint(t, request("/api/ui/repos"), &repos)
+	if len(repos.Items) != 2 || len(repos.Items[0].Workflows) < 4 || len(repos.Items[0].Workflows[0].Jobs) == 0 {
+		t.Fatal("demo repos are missing rollups")
+	}
+
+	var benchmarks api.Benchmarks
+	decodeEndpoint(t, request("/api/ui/benchmarks"), &benchmarks)
+	if len(benchmarks.Rows) == 0 || len(benchmarks.Options) == 0 || len(benchmarks.Machines) < 2 {
+		t.Fatal("demo benchmarks are missing comparisons")
+	}
+	if _, ok := benchmarks.Rows[0].Cells[benchmarks.Rows[0].Fastest]; !ok {
+		t.Fatal("fastest machine is missing from the cells")
+	}
+	var capacity api.Capacity
+	decodeEndpoint(t, request("/api/ui/capacity?window=30d"), &capacity)
+	if capacity.Window != "7d" || len(capacity.Pools) != 2 || capacity.Fleet.MergesPerDayObserved <= 0 ||
+		capacity.WallP95S == nil || len(capacity.QueueByLabels) == 0 || len(capacity.Hints) == 0 {
+		t.Fatalf("demo capacity is missing estimates: %+v", capacity)
+	}
+	next := s.Now().Add(10 * time.Second)
+	if err := s.Store.RefreshJobDemo(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	var refreshed, offline int
+	if err := s.Store.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM machines WHERE last_seen_at=?`, next.Unix()).Scan(&refreshed); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM samples WHERE t=?`, next.Unix()).Scan(&offline); err != nil {
+		t.Fatal(err)
+	}
+	if refreshed != 3 || offline != 3 {
+		t.Fatalf("demo refresh updated %d machines and inserted %d samples", refreshed, offline)
+	}
+}
+
+func jobEndpointRequests(t *testing.T, s *Server) func(string) *httptest.ResponseRecorder {
+	t.Helper()
+	const session = "asa_TESTSESSION_NOT_A_REAL_SESSION_TOKEN"
+	hash := sha256.Sum256([]byte(session))
+	now := s.Now()
+	// Add a session that works whether or not the fleet middleware is present.
+	if _, err := s.Store.DB.ExecContext(t.Context(), `INSERT INTO sessions(hash,created_at,expires_at) VALUES (?,?,?)`,
+		hex.EncodeToString(hash[:]), now.Unix(), time.Now().Add(24*time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	return func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.AddCookie(&http.Cookie{Name: "as_session", Value: session})
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, req)
+		return w
+	}
+}
+
+func decodeEndpoint(t *testing.T, resp *httptest.ResponseRecorder, out any) {
+	t.Helper()
+	if resp.Code != http.StatusOK {
+		t.Fatalf("HTTP %d: %s", resp.Code, resp.Body)
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), out); err != nil {
+		t.Fatal(err)
+	}
+}
