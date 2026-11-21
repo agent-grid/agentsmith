@@ -213,7 +213,15 @@ type Machine struct {
 	Latest         *Sample    `json:"latest"`
 	Runners        Counts     `json:"runners"`
 	UtilizationPct *float64   `json:"utilization_pct"` // last 24 h
-	CPUSpark       []float64  `json:"cpu_spark"`       // last 24 h, hourly averages, oldest first
+	// Sparklines: hourly averages over the last 24 h, oldest first. SparkT[i]
+	// is the start of the hour that CPUSpark[i], MemSpark[i] and DiskSpark[i]
+	// average. Hours without samples are left out of every series, so there
+	// are no nulls. MemSpark is empty when host.mem_total is unknown;
+	// DiskSpark is empty when any sample in the window lacks a disk total.
+	SparkT    []time.Time `json:"spark_t"`
+	CPUSpark  []float64   `json:"cpu_spark"`
+	MemSpark  []float64   `json:"mem_spark"`
+	DiskSpark []float64   `json:"disk_spark"`
 }
 
 type MachinePatch struct {
