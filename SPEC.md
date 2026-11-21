@@ -122,7 +122,7 @@ The dashboard is for a private network (Tailscale, WireGuard or a trusted LAN). 
 - **Agent credential = heartbeat only.** It authenticates heartbeats for its own machine (the machine id comes from the credential, never from the body). It cannot read dashboard data and cannot mint GitHub tokens. Revoking a machine in the UI deletes the credential; the agent then gets 401 and stops sending.
 - **Runner provisioning.** A registration token is minted only (a) at enroll time, when the admin created the join token with a runner spec, for exactly that repo, and (b) by the operator on their own (`--token -`). The repo must be on the watch list. The token is handed to `config.sh` through the environment and is never logged, stored or shown.
 - **GitHub token.** Lives only in the server's SQLite `secrets` table (`0600` file in a `0700` dir). No API returns it; Settings shows only "configured". A fine-grained PAT has one repository selection and one permission set, so least privilege needs two tokens: the poll token (`Actions: read` on the watched repos, plus `Administration: read` if you want runner labels) and an optional provision token (`Administration: write` on only the repos where the server may register runners). Registration tokens are minted with the provision token, falling back to the poll token.
-- **Connect GitHub (device flow).** See §4.1. The pasted PAT stays as a fallback.
+- **Connect GitHub (device flow).** See §4.1. The app connection is read-only; the provision PAT stays the only way to register runners, and the pasted poll PAT stays as a fallback.
 - **Process isolation.** Run the server under an OS account that no CI job runs as; otherwise a job can read the database. The agent and its managed runners share an account, so treat them as one trust domain: a job there can read and rewrite `agent.json`, replace runner files and interfere with sibling runners on that account. What it gains from Agent Smith is bounded to forged heartbeats for that one machine. Keep that account without sudo, and keep the server's credentials, binary and service files unwritable by any account that runs jobs.
 - **Input bounds.** Heartbeat body ≤ 256 KiB, ≤ 120 samples, ≤ 128 runners, strings ≤ 256 bytes, samples more than 5 min in the future or older than 7 days are dropped, the rest keep their own time. Liveness uses server receipt time. A runner snapshot whose `sent_at` is older than the stored one is ignored. Samples dedupe on `(machine_id, t)`. Other JSON bodies ≤ 64 KiB.
 - **Logs.** No request bodies, no `Authorization` header, no subprocess environment. A redactor masks `asj_…`, `asa_…`, `gh[pousr]_…`, `github_pat_…`. GitHub registration tokens have no recognisable prefix, so they are never passed to a logger at all.
@@ -130,27 +130,92 @@ The dashboard is for a private network (Tailscale, WireGuard or a trusted LAN). 
 
 ### 4.1 Connect GitHub (GitHub App, device flow)
 
-Goal: the admin clicks **Connect GitHub**, types a short code at `github.com/login/device`, approves, then ticks the repos to watch from a list. No token pasting, and no callback URL, so it works for a dashboard on a private plain-HTTP address.
+Goal: the admin clicks **Connect GitHub**, types a short code at `https://github.com/login/device`, approves, confirms the GitHub account shown, then ticks the repos to watch from a list. No token pasting and no callback URL, so it works for a dashboard on a private address. Non-loopback plain HTTP stays limited to an approved encrypted overlay (§4).
 
-**Why a GitHub App and the device flow.** A GitHub App's user access token can do only what both the app and the user can do, and only on the repos the app is installed on. An OAuth app would need the broad `repo` scope. The device flow needs only the app's client ID: neither the code request, nor the token exchange, nor the refresh of a device-flow token takes a client secret. So no secret ships in the binary, and nothing on GitHub needs to reach the dashboard.
+**What the app may do.** The shared app is read-only: repository permissions Actions: read, Administration: read (runner inventory), Metadata: read. It never registers runners. Registering managed runners keeps using the provision PAT (or `runner add --token -`). So connecting GitHub never widens what Agent Smith can change on GitHub.
 
-**App.** A public GitHub App named "Agent Smith", owned by the project's org:
-- Permissions (repository): Actions: read, Administration: read and write, Metadata: read. Administration write is what registering a repo runner needs; there is no way in one app to grant write on only some repos, so the limit is where the app is installed (only the repos you tick at install) and what the user can do.
-- No webhook, no callback URL, "Enable Device Flow" on, "Expire user authorization tokens" on (8-hour access token, 6-month refresh token).
-- Its client ID (public, not a secret) is compiled into the binary as the default. `server.json` key `github_app_client_id` (flag `server init --github-app-client-id`) overrides it for anyone who registers their own app with the same settings ("bring your own app", documented in the README with the exact settings). The app slug for the install link comes from the same place (`github_app_slug`).
+**Why a GitHub App and the device flow.** A GitHub App user access token can do only what both the app and the user can do. For private repos and any write, that is further limited to the repos where the app is installed (a user token also reads public resources). An OAuth app would need the broad `repo` scope. The device flow needs only the app's client ID. The code request, the token exchange and the refresh of a device-flow token all work without a client secret. So no secret ships in the binary, and GitHub never needs to reach the dashboard.
+
+**The shared app and its trust.** A public GitHub App "Agent Smith", owned by the project's org.
+- **Settings:**
+  - Device flow enabled, and user-to-server token expiration on (8 h access token, 6-month refresh token).
+  - No webhook (Active off), no callback or setup URL, and OAuth during installation off.
+  - Installable by any account.
+  - No private key is ever generated for it.
+- **Trust:** whoever owns an app registration can, by creating a private key, act as any of its installations within the granted read permissions. The install screen and README say so. They also recommend choosing "Only select repositories" at install, and point orgs that do not accept that trust to bring their own app.
+- **Bring your own app:** `server.json` keys `github_app_client_id` and `github_app_slug` (flag `server init --github-app-client-id … --github-app-slug …`) override the built-in defaults. They must be set together, and the slug must be a single path segment. A stored connection records the client ID it was made with and is not used under a different one.
 
 **Flow.**
-1. Settings → **Connect GitHub** → `POST /api/ui/github/device` (session + CSRF rules apply). The server calls `POST https://github.com/login/device/code` with the client ID and returns `{user_code, verification_uri, expires_at, interval_s}`. It keeps the `device_code` server-side only, in memory, keyed to the session, for its lifetime (≤ 15 min); one pending flow at a time.
-2. The UI shows the code with a copy button and a link to `verification_uri` (only `https://github.com/login/device` is accepted as a link target), and polls `GET /api/ui/github/device` every `interval_s`.
-3. The server polls `POST https://github.com/login/oauth/access_token` (`grant_type=urn:ietf:params:oauth:grant-type:device_code`) at GitHub's interval, honouring `slow_down`, `authorization_pending`, `expired_token`, `access_denied`. On success it stores the access token, refresh token and both expiry times in `secrets` as one JSON value (`github_app_user_token`), calls `GET /user` to record the GitHub login and id (shown as "Connected as <login>"), and clears the device code.
-4. **Repos.** `GET /api/ui/github/repos` lists repos via `GET /user/installations` and `GET /user/installations/{id}/repositories`: the intersection of where the app is installed and what the user can see. If there are no installations the UI shows one line and a button **Install on GitHub** linking to `https://github.com/apps/<slug>/installations/new`. The admin ticks repos; that writes the watch list (same validation as today).
-5. **Refresh.** The poller and every GitHub call use the app user token when present. Before it expires (or on a 401) the server refreshes with `grant_type=refresh_token`; refresh is serialized (one in flight), the new pair replaces the old atomically, and a failed refresh (refresh token expired or revoked) sets GitHub status to "reconnect needed" and stops calls until the admin reconnects. Polling backs off as today.
-6. **Disconnect.** `DELETE /api/ui/github/connection` deletes the stored tokens. The UI also links to GitHub's authorized-apps page so the user can revoke the grant there.
-7. **Precedence.** If an app user token is stored it is used for polling and registration tokens; a pasted PAT (poll or provision) is used only when no app token is stored. Settings shows which source is in use. Neither is ever returned by an API.
+1. **Start.** Settings → **Connect GitHub** sends `POST /api/ui/github/device` (session and browser-write rules apply).
+   - The server POSTs form-encoded `client_id` and `scope=offline_access` to `https://github.com/login/device/code` and asks for JSON.
+   - It returns `{user_code, verification_uri, expires_at, interval_s}` under `Cache-Control: no-store`, to the initiating session only.
+   - The `device_code` stays in server memory, bound to that session and to a flow generation. Nothing is persisted.
+   - There is one pending flow at a time: a second start answers 409. At most 5 starts per 10 minutes, then 429 with `Retry-After`.
+2. **Show the code.**
+   - The UI shows:
+     - the code, selectable and copyable only on a click;
+     - the fixed destination `https://github.com/login/device`;
+     - the expected app and owner;
+     - the expiry;
+     - a Cancel button.
+   - The code is never put in a URL or prefilled.
+   - One warning line: "Enter only a code you just requested here. Never enter a code someone sends you."
+   - `GET /api/ui/github/device` returns local status only (pending, awaiting-confirmation with the verified identity, denied, expired, cancelled, error). Reads never start or advance anything. `DELETE /api/ui/github/device` cancels the initiating session's flow and is idempotent.
+3. **Exchange (server-side).**
+   - The server polls `https://github.com/login/oauth/access_token` with form-encoded `client_id`, `device_code` and `grant_type=urn:ietf:params:oauth:grant-type:device_code`, asking for JSON.
+   - It honours `interval`, and `slow_down` (add 5 s). `authorization_pending` means keep waiting. `expired_token`, `access_denied`, `incorrect_client_credentials`, `incorrect_device_code` and `device_flow_disabled` end the flow with a fixed local error code.
+   - The response must contain an access token, a refresh token and both expiries. Otherwise the flow fails with a fixed local error code.
+   - The token pair is staged in memory and the server calls `GET https://api.github.com/user` with it. It then shows the verified login and numeric user id to the initiating session.
+4. **Confirm.**
+   - `POST /api/ui/github/device/confirm` re-checks the live session and the flow generation. Only then does it publish, in one write, the token pair, both expiries, the client ID, the verified GitHub user id and login, and a new connection id and token version. The previous connection stays active until this moment.
+   - Denial, cancel, timeout, logout or session expiry, disconnect or a restart discards the staged pair.
+5. **Repos.**
+   - `GET /api/ui/github/repos` pages through `GET /user/installations` and `GET /user/installations/{id}/repositories` on `api.github.com`, deduplicates, and caps total work.
+   - It returns only `{id, full_name, private, installation_id}` per repo, never upstream JSON, under `no-store`.
+   - Errors are distinct: a real empty result, an incomplete page, SSO or permission errors, suspension and rate limiting. On a discovery failure the current watch list is kept.
+   - No installations: one line plus **Install on GitHub** (`https://github.com/apps/<slug>/installations/new`) and a Retry.
+   - The admin ticks repos. Saving goes through the existing settings write with the existing name and 50-repo limits. In app mode, additions must be among the connection's discovered repos. GitHub remains authoritative at use time.
+6. **Using and refreshing the token.**
+   - **One credential provider** serves polling, repo discovery and runner inventory.
+   - **Requests carry a version:** every request records the connection id and token version it used.
+   - **Before expiry, or on a 401:** under a single refresh lock the provider reloads the current version. If a newer one exists it uses it. Otherwise it refreshes once at `https://github.com/login/oauth/access_token` with `client_id`, `grant_type=refresh_token` and `refresh_token`.
+   - **Committing the new pair:** the new pair and both expiries are committed only if the connection id and version are unchanged. GitHub invalidates both old tokens on a successful refresh.
+   - **Retries:** a request rejected with 401 is retried at most once.
+   - **Fencing:** a late refresh, status write or error after a disconnect or reconnect is dropped and cannot recreate a deleted connection.
+   - **Refresh failures:** a refresh token rejected before its expiry is treated as possibly stolen. The connection goes to "reconnect needed" and calls stop until the admin reconnects.
+   - **What does not trigger a refresh:** a 403 permission denial affects that call only, and a rate limit pauses the budget. Neither causes a refresh.
+   - **Budget key:** the request budget is keyed by the GitHub user id, not by the token, so rotation does not reset throttling. It is shared by discovery and polling.
+7. **Credentials.**
+   - **Polling and runner inventory:** use the app connection when one exists, otherwise the poll PAT.
+   - **Registration tokens:** minted only with the provision PAT (or operator `--token -`), never with the app token or the poll PAT once an app connection exists. A denial is never retried with another credential.
+   - **Settings view:** shows the effective source for each operation.
+   - **Disconnect:** `DELETE /api/ui/github/connection` deletes this dashboard's app credentials and identity, fences pending work, and shows which PATs would take effect. It says that local deletion does not revoke the grant on GitHub. It links to GitHub → Settings → Applications → Authorized GitHub Apps (revoke for this user) and to Installed GitHub Apps (suspend or uninstall the installation).
 
-**Security rules.** Tokens never leave the server: not in responses, logs, errors or the UI; the redactor also masks `ghu_` and `ghr_` prefixes. `device_code` never reaches the browser. Only the admin session can start, poll or cancel a flow; the device flow endpoint is rate-limited (one pending flow, at most 5 starts per 10 min). All GitHub hosts are fixed (`github.com`, `api.github.com`); no user-supplied URLs. A connected user's token is as powerful as that user is on the installed repos (within the app's permissions), so the README says to connect with an account that has admin on the watched repos and nothing more where possible.
+**Security rules.**
+- **Endpoints:** fixed HTTPS endpoints only (`github.com`, `api.github.com`), verified TLS, no redirects, request deadlines and bounded response bodies. Credentials go only to the endpoint that needs them.
+- **Where secrets may not appear:** tokens, the device code and the user code never appear in URLs, logs, upstream error text, generic status records or browser storage. Failures map to fixed local codes. The prefix redactor (`ghu_`, `ghr_`, …) stays as a backstop only.
+- **Storage:** the app credential record is one row in the `secrets` table, under the same file and backup rules as the PAT.
+- **Who can act:** every GitHub endpoint needs the admin session. Every write needs the browser-write rules.
+- **Host check:** the dashboard rejects requests whose Host is not the configured dashboard host and port or loopback (issue #13). Forwarded headers are ignored. This ships with this feature.
 
-**Later (not built yet): more people.** No usernames, passwords or email invites (a self-hosted box usually has no mail server, and it widens the attack surface). The intended path: the admin allow-lists GitHub usernames or an org/team; those people sign in with the same device flow (identity only), and get read-only dashboard access by default. The single admin password login stays.
+**API.** §5.2 and `internal/api` define the device start, status, cancel and confirm calls, the repo list and the disconnect, with the codes:
+- 401: no session.
+- 403: rejected browser write.
+- 409: a flow is already pending.
+- 429 with `Retry-After`: the start limit is reached.
+- Terminal flow states and their expiries.
+Settings and `GitHubStatus` expose only the sanitized identity, the effective sources and the connection state.
+
+**Tests.** A fake GitHub server covers:
+- concurrent 401s;
+- a disconnect or reconnect during a refresh or an authorization;
+- an expiry or a logout before confirm;
+- `slow_down`;
+- missing refresh fields;
+- paginated discovery with a failed page;
+- budget continuity across rotation.
+
+**Later (not built): more people.** No usernames, passwords or email invites (a self-hosted box usually has no mail server, and they widen the attack surface). The single admin password login stays. A future viewer sign-in needs its own authentication design and its own app registration with minimum permissions. It would bind allow-list entries to immutable GitHub user ids and recheck org/team membership. It would issue a read-only dashboard session that cannot manage connections, and would never keep viewer tokens as fleet credentials. It needs the Host check (#13) first.
 
 ## 5. API contract
 
