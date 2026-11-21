@@ -229,8 +229,9 @@ func TestTokenCreateOutput(t *testing.T) {
 	for _, args := range [][]string{{"--uses", "2"}, {"--ttl", "61m"}, {"--ttl", "2h"}, {"--uses", "50", "--ttl", "15m"}} {
 		c = newTestCLI("")
 		err := c.main(append([]string{"token", "create", "--data-dir", dir, "--runner-repo", "acme/web"}, args...))
+		// Report only the stdout size: on a regression it holds a live token.
 		if err == nil || !strings.Contains(err.Error(), "a join token that creates a runner must") || c.out.Len() != 0 {
-			t.Fatalf("%v: %v, stdout %q", args, err, c.out.String())
+			t.Fatalf("%v: %v, stdout %d bytes", args, err, c.out.Len())
 		}
 	}
 	for _, args := range [][]string{{"--uses", "1", "--ttl", "1h"}, {"--ttl", "15m"}} {

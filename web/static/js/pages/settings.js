@@ -233,6 +233,13 @@ function numbersPanel(ctx, store) {
 // Longest lifetime, in minutes, of a join token that creates a runner.
 const RUNNER_JOIN_TTL = 60;
 
+// minutesText(60) → "1 hour", minutesText(120) → "2 hours", minutesText(90) → "90 minutes".
+function minutesText(m) {
+  if (m % 60) return `${m} minute${m === 1 ? '' : 's'}`;
+  const hours = m / 60;
+  return `${hours} hour${hours === 1 ? '' : 's'}`;
+}
+
 function addMachinePanel(ctx, store) {
   const body = h('div');
   const ttl = h('select', { id: 'jt-ttl' }, [[15, '15 minutes'], [60, '1 hour'], [240, '4 hours'], [1440, '1 day'], [10080, '7 days']].map(([v, t]) => h('option', { value: v, selected: v === 60 }, t)));
@@ -254,7 +261,7 @@ function addMachinePanel(ctx, store) {
   const noDefault = h('input', { type: 'checkbox', id: 'jt-nodefault' });
   const spec = h('div', { class: 'hidden', style: 'border-left:2px solid var(--as-border-strong);padding-left:12px;margin-bottom:12px' },
     h('div', { class: 'field' }, h('div', { class: 'help', id: 'jt-runner-limits' },
-      `Uses is 1 and the token expires within ${RUNNER_JOIN_TTL / 60} hour: a runner join token registers a runner on your repo, so it is single-use and short-lived.`)),
+      `Uses is 1 and the token expires within ${minutesText(RUNNER_JOIN_TTL)}: a runner join token registers a runner on your repo, so it is single-use and short-lived.`)),
     h('div', { class: 'field' }, h('label', { for: 'jt-repo' }, 'Repo (from the watch list)'), repo),
     h('div', { class: 'field' }, h('label', { for: 'jt-labels' }, 'Extra labels, comma separated'), labels),
     h('div', { class: 'row', style: 'margin-bottom:12px' },
@@ -262,15 +269,19 @@ function addMachinePanel(ctx, store) {
       h('label', { class: 'row small', style: 'margin-top:16px' }, noDefault, 'No default labels (drop self-hosted, OS and arch)')));
   // A runner join token is single-use and expires within RUNNER_JOIN_TTL
   // minutes (the server enforces the same limits).
+  // Unticking brings back the plain token's Uses and lifetime.
   let usesBefore = uses.value;
+  let ttlBefore = ttl.value;
   want.addEventListener('change', () => {
     spec.classList.toggle('hidden', !want.checked);
     if (want.checked) {
       usesBefore = uses.value;
+      ttlBefore = ttl.value;
       uses.value = 1;
       if (Number(ttl.value) > RUNNER_JOIN_TTL) ttl.value = String(RUNNER_JOIN_TTL);
     } else {
       uses.value = usesBefore;
+      ttl.value = ttlBefore;
     }
     uses.disabled = want.checked;
     for (const o of ttl.options) o.disabled = want.checked && Number(o.value) > RUNNER_JOIN_TTL;
@@ -290,7 +301,7 @@ function addMachinePanel(ctx, store) {
     const req = { ttl_minutes: Number(ttl.value), uses: Number(uses.value) || 1 };
     if (!(req.uses >= 1 && req.uses <= 50)) { say(msg, 'err', 'Uses must be 1 to 50.'); return; }
     if (want.checked) {
-      if (req.uses !== 1 || req.ttl_minutes > RUNNER_JOIN_TTL) { say(msg, 'err', `A runner join token is single-use and expires within ${RUNNER_JOIN_TTL} minutes.`); return; }
+      if (req.uses !== 1 || req.ttl_minutes > RUNNER_JOIN_TTL) { say(msg, 'err', `A runner join token is single-use and expires within ${minutesText(RUNNER_JOIN_TTL)}.`); return; }
       if (!repo.value) { say(msg, 'err', 'Add a watched repo first; runners can only be created for watched repos.'); return; }
       const ls = labels.value.split(',').map(x => x.trim()).filter(Boolean);
       if (ls.some(l => !/^[A-Za-z0-9_.-]{1,64}$/.test(l))) { say(msg, 'err', 'Labels may use letters, digits, dot, dash and underscore.'); return; }

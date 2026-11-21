@@ -226,10 +226,13 @@ const (
 )
 
 // runnerJoinTokenTooBroad reports whether a stored runner-spec token exceeds
-// those limits (defence in depth at enroll time).
-func runnerJoinTokenTooBroad(jt store.JoinToken) bool {
+// those limits or predates them (defence in depth at enroll time). A token
+// created before policyAt may have been multi-use and partly used, which
+// uses_left alone cannot show.
+func runnerJoinTokenTooBroad(jt store.JoinToken, policyAt time.Time) bool {
 	return jt.RunnerSpecJSON != "" &&
-		(jt.UsesLeft > runnerJoinUses || jt.ExpiresAt.Sub(jt.CreatedAt) > runnerJoinTTLMinutes*time.Minute)
+		(jt.UsesLeft > runnerJoinUses || jt.ExpiresAt.Sub(jt.CreatedAt) > runnerJoinTTLMinutes*time.Minute ||
+			jt.CreatedAt.Before(policyAt))
 }
 
 // createJoinToken validates req, stores a new join token and returns it with

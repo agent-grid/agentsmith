@@ -97,7 +97,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	// Mint the registration token before consuming a use, so a GitHub failure
 	// leaves the join token usable for a retry.
 	var prov *api.RunnerProvision
-	if runnerJoinTokenTooBroad(jt) {
+	if runnerJoinTokenTooBroad(jt, s.fleet.runnerJoinPolicyAt) {
 		s.Log.Warn("enroll refused: runner-spec join token is not single-use and short-lived")
 		writeError(w, http.StatusForbidden, "forbidden",
 			"this join token creates a runner but is not single-use and short-lived; create a new join token")
