@@ -61,7 +61,7 @@ d=$(mktemp -d) &&
   echo "installer: $d/install.sh"
 ```
 
-Or a plain `http://` dashboard, only on a confirmed encrypted overlay:
+Or a plain `http://` dashboard, only on a confirmed encrypted overlay. `--noproxy '*'` only bypasses environment proxies; `-L` still follows redirects to any host, so a reverse proxy in front of the dashboard must not redirect off the overlay:
 
 ```sh
 DASHBOARD_URL=http://dashboard.example.com:7878
@@ -106,7 +106,7 @@ The binary is `/usr/local/bin/agentsmith` in path A and `$HOME/.local/bin/agents
 
 ## 3. Join token [admin]
 
-Prefer a join token that creates the runner, so no GitHub credential reaches the CI machine. The repo must be watched and the dashboard needs a provision token. (In the UI: Settings → Add machine → create a runner, label `as-build-1`, no default labels.) On the dashboard host, create it straight into a `0600` file. Run one block, once: each run makes a token. The exit status says whether it worked.
+Prefer a join token that creates the runner, so no GitHub credential reaches the CI machine. The repo must be watched and the dashboard needs a provision token. (In the UI: Settings → Add machine → create a runner, label `as-build-1`, no default labels.) On the dashboard host, as the account that owns the data directory, create it straight into a `0600` file (add `--data-dir DIR` to `agentsmith server …` commands if the dashboard does not use the default `~/.agentsmith/server`, or `/var/lib/agentsmith` as root). Run one block, once: each run makes a token. The exit status says whether it worked.
 
 With a runner:
 
@@ -130,31 +130,47 @@ out=$(mktemp) &&
 rc=$?; rm -f "$out"; (exit "$rc")
 ```
 
-Copy the file to the account that runs `join` (`scp` over the overlay), never through chat, and keep the name `~/.agentsmith-join-token` there. It is single-use and valid for 1 hour.
+Copy the file over a channel you trust (`scp` over the overlay), never through chat, and keep the name `~/.agentsmith-join-token`. Path A: into the **admin account on the CI machine**, which feeds it to `join` on stdin (`ci-web` cannot read it there). Path B: into the **runner account**. It is single-use and valid for 1 hour.
 
 ## 4. Join [runner]
 
-First, the account must not be enrolled: `status` exits 3 exactly when it is not. Any other code means stop and ask the admin (re-enrolling needs the old machine revoked first). Path A, from the admin account (`status` runs as `ci-web`):
+First, the account must not be enrolled: `join` overwrites any `agent.json` it finds. Proceed only when **no `agent.json` exists** in the account's agent home **and** `status` exits 3; exit 3 alone also covers a readable `agent.json` with an invalid server URL. Any other state goes to the admin. Path A, from the admin account (the system service uses `~ci-web/.agentsmith`, so a custom `AGENTSMITH_HOME` also stops):
 
 ```sh
-sudo -iu ci-web /usr/local/bin/agentsmith status >/dev/null 2>&1
+RUNNER_USER=ci-web
+# [runner] all three probes run as ci-web, in its login environment
+custom_home=$(sudo -iu "$RUNNER_USER" printenv AGENTSMITH_HOME)
+sudo -iu "$RUNNER_USER" sh -c 'test ! -e .agentsmith/agent.json && test ! -L .agentsmith/agent.json'
+absent=$?
+sudo -iu "$RUNNER_USER" /usr/local/bin/agentsmith status >/dev/null 2>&1
 rc=$?
-if [ "$rc" -eq 3 ]; then echo "ok: not enrolled"; else echo "STOP: status exited $rc, not 3: already enrolled or broken"; (exit 1); fi
+if [ -z "$custom_home" ] && [ "$absent" -eq 0 ] && [ "$rc" -eq 3 ]; then
+  echo "ok: not enrolled (no agent.json, status exit 3)"
+else
+  echo "STOP: AGENTSMITH_HOME=[$custom_home], agent.json absent=$([ "$absent" -eq 0 ] && echo yes || echo no), status exit $rc: ask the admin"; (exit 1)
+fi
 ```
 
 Path B, in the runner account:
 
 ```sh
+f="${AGENTSMITH_HOME:-$HOME/.agentsmith}/agent.json"
 "$HOME/.local/bin/agentsmith" status >/dev/null 2>&1
 rc=$?
-if [ "$rc" -eq 3 ]; then echo "ok: not enrolled"; else echo "STOP: status exited $rc, not 3: already enrolled or broken"; (exit 1); fi
+if [ ! -e "$f" ] && [ ! -L "$f" ] && [ "$rc" -eq 3 ]; then
+  echo "ok: not enrolled (no $f, status exit 3)"
+else
+  echo "STOP: $f exists or status exited $rc (not 3): ask the admin"; (exit 1)
+fi
 ```
+
+**Re-enrolling on purpose:** do the runbook's Undo (remove the managed runners, uninstall the service, the admin revokes the machine), then as the runner account `mv ~/.agentsmith/agent.json ~/.agentsmith/agent.json.old` and rerun the check. Delete the `.old` file once the new join works.
 
 Then join. Install the service and delete the token only on this attempt's evidence: `join` exited 0, or printed `Enrollment saved.`. The second case is a saved enrollment whose runner failed; install the service then too, and recover the runner in step 5. Never join twice.
 
 `--name` is your free choice; the blocks use the host name. Set `MACHINE_NAME=build-1` to pick another.
 
-Path A, from the admin account: `join` runs as `ci-web` [runner], `service install` as root [admin]. HTTPS:
+Path A, from the admin account, which holds `~/.agentsmith-join-token`: `join` runs as `ci-web` [runner] and reads the token on stdin, `service install` runs as root [admin]. HTTPS:
 
 ```sh
 DASHBOARD_URL=https://dashboard.example.com:7878
@@ -234,25 +250,36 @@ Success is `Enrollment saved.` with exit 0; the block then installs the service 
 Enrollment saved.
 ```
 
-Check, path A, from the admin account:
+Check, path A, from the admin account (each check block exits with the first failure):
 
 ```sh
 RUNNER_USER=ci-web
-sudo -iu "$RUNNER_USER" /usr/local/bin/agentsmith status          # [runner] Health: reachable; exit 0
-sudo -iu "$RUNNER_USER" /usr/local/bin/agentsmith doctor --json   # [runner] "ok": true; exit 0
+first=0
+step() { "$@"; s=$?; [ "$first" -ne 0 ] || first=$s; }    # keeps the first failure
+# [runner] Server:, Machine:, Health: reachable, then the runner table; exit 0
+step sudo -iu "$RUNNER_USER" /usr/local/bin/agentsmith status
+# [runner] "ok": true; exit 0
+step sudo -iu "$RUNNER_USER" /usr/local/bin/agentsmith doctor --json
+# [admin] the agent service runs as the runner account
 if command -v systemctl >/dev/null 2>&1; then
-  systemctl show agentsmith-agent -p User                                          # [admin] User=ci-web
+  svc_user=$(systemctl show agentsmith-agent -p User --value)
 else
-  plutil -extract UserName raw /Library/LaunchDaemons/dev.agentsmith.agent.plist   # [admin] ci-web (macOS)
+  svc_user=$(plutil -extract UserName raw /Library/LaunchDaemons/dev.agentsmith.agent.plist)    # macOS
 fi
+echo "service runs as: $svc_user"                                    # ci-web
+step test "$svc_user" = "$RUNNER_USER"
+(exit "$first")
 ```
 
 Check, path B, in the runner account:
 
 ```sh
 AS="$HOME/.local/bin/agentsmith"
-"$AS" status                 # Health: reachable; exit 0
-"$AS" doctor --json          # "ok": true, exit 0; apply the "fix" of every warn/fail
+first=0
+step() { "$@"; s=$?; [ "$first" -ne 0 ] || first=$s; }    # keeps the first failure
+step "$AS" status            # Server:, Machine:, Health: reachable, then the runner table; exit 0
+step "$AS" doctor --json     # "ok": true, exit 0; apply the "fix" of every warn/fail
+(exit "$first")
 ```
 
 Plain `doctor` prints one row per check; healthy means every row says `ok` (Linux, path A, one runner):
@@ -269,11 +296,11 @@ ok  runner:build-1-3f9a  managed, online for acme/web
 ok  github.api           api.github.com is reachable over HTTPS
 ```
 
-With no runner, `runners.discovery` says `0 runner(s)` and there is no `runner:` row.
+With no runner, on a host without existing runners, `runners.discovery` says `0 runner(s)` and there is no `runner:` row (other runners on the host show as `observed`).
 
 A Linux user service (path B) also needs the admin to run `sudo loginctl enable-linger ci-web`.
 
-**No runner: skip step 5.** Enrollment only ends here. If the join token created the runner, go to step 6.
+**Enrollment only (no runner): skip step 5.** The enrollment-only route ends here. If the join token created the runner, go to step 6.
 
 ## 5. Add a runner (only if the join token created none)
 
