@@ -1,7 +1,8 @@
 // Repos: repo → workflow → job drill-down.
 //
-// The repo list always includes every watched repo (SPEC: rollups start from
-// the watch list), so a repo missing from it is confirmed "not watched". A
+// The repo list is every watched repo plus any repo still in retained job
+// history (a repo that was unwatched keeps its rows), so it is titled "Repos",
+// not "Watched repos". A repo missing from it is confirmed not watched. A
 // workflow missing from a repo may just be quiet in this window, so it gets a
 // wider window, never "not found".
 import { h, fmtPct, fmtDur, fmtNum, isNum, pbar } from '../dom.js';
@@ -46,21 +47,23 @@ function passCell(v) {
     pbar(v, level));
 }
 
-const headTip = (text, tip, label) => h('span', { class: 'th-info' }, text, kit.infoTip(tip, { label }));
+const headTip = (text, tip, label) => h('span', { class: 'th-info' }, text, kit.infoTip(tip, { label, key: `repos:${text}` }));
 const num = v => (isNum(v) ? fmtNum(v) : kit.dash());
 const dur = v => (isNum(v) ? fmtDur(v) : kit.dash());
 const mins = v => (isNum(v) ? fmtNum(v, v < 10 ? 1 : 0) : kit.dash());
 
-// A job group with no completed job yet has no durations: one "No completed
-// jobs" cell across the whole group instead of 0 min and dashes.
-function noneCompleted(s) {
+// A row with executions but no duration sample (still running, or completed
+// without GitHub timestamps) gets one "No recorded duration" cell across the
+// time group instead of 0 min and dashes. The rollup has no completed count,
+// so the label says only what is known.
+function noDuration(s) {
   return !isNum(s.p50_s) && !isNum(s.p95_s) && !(s.minutes > 0) && s.jobs > 0;
 }
 
 // Columns shared by every level. group: header over adjacent columns; span:
 // a cell function that can cover the whole group (returns a node or null).
 function statCols(get) {
-  const timeSpan = x => (noneCompleted(get(x)) ? h('span', { class: 'muted nowrap' }, 'No completed jobs') : null);
+  const timeSpan = x => (noDuration(get(x)) ? h('span', { class: 'muted nowrap' }, 'No recorded duration') : null);
   return [
     { label: 'Workflow runs', num: true, cell: x => num(get(x).runs) },
     { label: 'Job executions', num: true, cell: x => num(get(x).jobs) },
@@ -156,7 +159,7 @@ export function view(ctx, data) {
       { label: 'Workflows', num: true, cell: r => String(r.workflows.length) },
       ...statCols(r => r.stats),
     ];
-    panel(`Watched repos · ${win}`, rollupTable(cols, items, { rowHref: r => repoHref(r.repo, ctx), label: 'Watched repos' }), { flush: true });
+    panel(`Repos · ${win}`, rollupTable(cols, items, { rowHref: r => repoHref(r.repo, ctx), label: 'Repos' }), { flush: true });
     return;
   }
 
@@ -182,14 +185,15 @@ export function view(ctx, data) {
     return;
   }
 
+  const w = r ? r.workflows.find(x => x.workflow === workflow) : null;
+  // Compare machines only when there is something to compare in this window.
   const benchHref = `#/benchmarks?repo=${enc(name)}&workflow=${enc(workflow)}&window=${enc(win)}`;
-  const compare = r ? kit.action({ label: 'Compare machines', href: benchHref, icon: 'chart-column' }) : null;
+  const compare = w ? kit.action({ label: 'Compare machines', href: benchHref, icon: 'chart-column' }) : null;
   main.appendChild(ui.pageHead(ctx, drillTitle([['Repos', reposHref], [name, repoHref(name, ctx)]], workflow), ...[compare, ui.windowPicker(ctx, win)].filter(Boolean)));
   if (!r) {
     bare(kit.notFoundState({ text: 'Repository not watched.', action: { label: 'All repos', href: reposHref, icon: 'arrow-left' } }));
     return;
   }
-  const w = r.workflows.find(x => x.workflow === workflow);
   if (!w) {
     bare(kit.emptyState({ text: `No jobs in the last ${win}.`, action: widerAction(ctx, win, { label: `Back to ${name}`, href: repoHref(name, ctx), icon: 'arrow-left' }) }));
     return;
@@ -198,26 +202,37 @@ export function view(ctx, data) {
   const cols = [
     { label: 'Job', cell: j => h('a', { href: jobsHref(j) }, j.name), cls: 'trunc' },
     ...statCols(j => j.stats),
-    { label: 'Runner distribution', cell: j => runnerDistribution(j.machines) },
+    { label: 'Runner distribution', cell: j => runnerDistribution(j.machines, `${name}|${workflow}|${j.name}`) },
   ];
   panel(`Jobs · ${win}`, rollupTable(cols, w.jobs, { label: 'Jobs' }), { flush: true });
 }
 
 // Runner distribution: one compact stacked bar per job; the per-runner
 // counts and medians sit in a disclosure under it.
-// Fleet machines first, largest share first, alternating dark and mid
-// shades; GitHub-hosted and unknown runners last in the light shade.
+// Fleet machines first, largest share first. Each machine keeps one shade
+// (dark or mid, from a hash of its id) on every job and every refresh;
+// GitHub-hosted and unknown runners come last in the light shade.
 const FLEET_TONES = ['strong', 'mid'];
+function machineTone(id) {
+  let x = 0;
+  for (const c of id) x = (x * 31 + c.codePointAt(0)) >>> 0;
+  return FLEET_TONES[x % FLEET_TONES.length];
+}
+
+// The API's synthetic "other" bucket has no machine id; a fleet machine that
+// happens to be named "other" keeps its name.
 function runnerName(s) {
-  if (s.machine_name === 'other') return 'Unknown runner';
+  if (!s.machine_id && s.machine_name === 'other') return 'Unknown runner';
   return s.machine_name;
 }
 
-function runnerDistribution(shares) {
+// Open runner legends survive the 30 s refresh re-render.
+const openDist = new Set();
+
+function runnerDistribution(shares, key) {
   if (!shares || !shares.length) return kit.dash();
   shares = shares.slice().sort((a, b) => (!!b.machine_id - !!a.machine_id) || b.count - a.count);
-  let fi = 0;
-  const segs = shares.map(s => ({ label: runnerName(s), value: s.count, tone: s.machine_id ? FLEET_TONES[fi++ % 2] : 'weak' }));
+  const segs = shares.map(s => ({ label: runnerName(s), value: s.count, tone: s.machine_id ? machineTone(s.machine_id) : 'weak' }));
   const bar = kit.stackBar({ segments: segs, label: 'Runner distribution', format: v => `${fmtNum(v, 0)} job${v === 1 ? '' : 's'}`, legend: false });
   const n = shares.length;
   const list = h('table', { class: 'dist-list' },
@@ -229,6 +244,9 @@ function runnerDistribution(shares) {
           : h('span', { class: 'muted' }, runnerName(s))),
       h('td', { class: 'num' }, fmtNum(s.count, 0)),
       h('td', { class: 'num muted' }, isNum(s.p50_s) ? fmtDur(s.p50_s) : kit.dash())))));
-  return h('div', { class: 'dist' }, bar,
-    h('details', { class: 'dist-more' }, h('summary', null, n === 1 ? runnerName(shares[0]) : `${n} runners`), list));
+  const more = h('details', { class: 'dist-more', open: openDist.has(key) },
+    h('summary', { 'data-key': `dist:${key}`, tabindex: 0 }, // tabindex: refresh focus restore matches [tabindex]
+       n === 1 ? runnerName(shares[0]) : `${n} runners`), list);
+  more.addEventListener('toggle', () => { if (more.open) openDist.add(key); else openDist.delete(key); });
+  return h('div', { class: 'dist' }, bar, more);
 }

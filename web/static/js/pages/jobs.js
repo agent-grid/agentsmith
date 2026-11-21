@@ -36,9 +36,26 @@ const STATUS_WORD = Object.fromEntries(STATUS_GROUPS.flatMap(([, opts]) => opts)
 
 const QUEUE_TIP = 'Time from GitHub creating the job to a runner starting it.';
 
-let moreOpen = false; // survives the 30 s refresh re-render
+// More filters: null follows the filters (open when one of them is set);
+// true/false is the user's own choice, kept across the 30 s refresh.
+let moreOpen = null;
+// Settings for the first-run line, kept once fetched so a refresh renders
+// the final state at once.
+let lastSettings = null;
+
+// One Status constraint: an old URL with both status and conclusion (the
+// previous two controls could make one) keeps the conclusion, which implies
+// completed, so the request matches the single chip shown.
+function normalize(ctx) {
+  const q = ctx.query;
+  if (!q.get('status') || !q.get('conclusion')) return;
+  q.delete('status');
+  const base = location.hash.split('?')[0];
+  history.replaceState(history.state, '', `${base}?${q.toString()}`);
+}
 
 function filtersOf(ctx) {
+  normalize(ctx);
   const f = {};
   for (const k of FILTERS) {
     const v = ctx.query.get(k);
@@ -57,9 +74,11 @@ export async function load(ctx) {
   ]);
   if (jobs.status === 'rejected') throw jobs.reason;
   const items = jobs.value.items || [];
-  // First run or a quiet window: settings pick the one next step.
-  let settings = null;
-  if (!items.length && !Object.keys(f).length) settings = await api.settings().catch(() => null);
+  // First run or a quiet window: settings pick the one next step. They are
+  // optional, so the page renders now and the line updates when they land.
+  const settings = !items.length && !Object.keys(f).length
+    ? api.settings().then(st => (lastSettings = st), () => null)
+    : null;
   return {
     window: win,
     filters: f,
@@ -115,11 +134,11 @@ function durationCell(job) {
 }
 
 function queueHead() {
-  return h('span', { class: 'th-info' }, 'Queue time', kit.infoTip(QUEUE_TIP, { label: 'About queue time' }));
+  return h('span', { class: 'th-info' }, 'Queue time', kit.infoTip(QUEUE_TIP, { label: 'About queue time', key: 'jobs:queue-time' }));
 }
 
 function runnerHead() {
-  return h('span', { class: 'th-info' }, 'Runner', kit.infoTip(RUNNER_TYPE_HELP, { label: 'About runner types' }));
+  return h('span', { class: 'th-info' }, 'Runner', kit.infoTip(RUNNER_TYPE_HELP, { label: 'About runner types', key: 'jobs:runner-types' }));
 }
 
 function jobsTable(jobs) {
@@ -169,13 +188,13 @@ function chips(f, d, set, clearAll, { showClear }) {
   if (f.machine) add(['machine'], 'Fleet machine', machineName(f.machine));
   if (f.branch) add(['branch'], 'Branch', f.branch);
   if (!list.length) return null;
-  return h('div', { class: 'filter-chips', role: 'list', 'aria-label': 'Applied filters' },
-    list.map(c => h('span', { class: 'chip', role: 'listitem' },
+  return h('div', { class: 'filter-chips' },
+    h('ul', { class: 'chip-list', 'aria-label': 'Applied filters' }, list.map(c => h('li', { class: 'chip' },
       h('span', { class: 'chip-k' }, `${c.label}:`), h('span', { class: ['chip-v', c.data ? 'mono' : null] }, c.value),
       h('button', {
         type: 'button', class: 'chip-x', 'aria-label': `Remove ${c.label} filter`, title: 'Remove',
         onclick: () => set(Object.fromEntries(c.keys.map(k => [k, '']))),
-      }, lucide('x', { size: 12 })))),
+      }, lucide('x', { size: 12 }))))),
     showClear ? h('button', { type: 'button', class: 'btn ghost small', onclick: clearAll }, withIcon('filter-x', 'Clear all')) : null);
 }
 
@@ -193,13 +212,13 @@ function toolbar(d, set) {
   branch.addEventListener('change', () => set({ branch: branch.value.trim() }));
 
   const moreSet = MORE.filter(k => f[k]).length;
-  const open = moreOpen || moreSet > 0;
+  const open = moreOpen === null ? moreSet > 0 : moreOpen;
   const extra = h('div', { class: 'filters-more', id: 'jobs-more-filters', hidden: !open },
     select('name', 'Job', jobNames.map(n => [n, n]), f.name, v => set({ name: v })),
     select('machine', 'Fleet machine', d.machines.map(m => [m.id, m.display_name]), f.machine, v => set({ machine: v })),
     branchForm);
   const toggle = h('button', {
-    type: 'button', class: ['btn', 'ghost', 'more-toggle'], 'aria-expanded': open ? 'true' : 'false', 'aria-controls': 'jobs-more-filters',
+    type: 'button', 'data-key': 'jobs:more-filters', class: ['btn', 'ghost', 'more-toggle'], 'aria-expanded': open ? 'true' : 'false', 'aria-controls': 'jobs-more-filters',
   }, lucide('chevron-right'), h('span', { class: 'lbl' }, moreSet ? `More filters (${moreSet})` : 'More filters'));
   toggle.addEventListener('click', () => {
     moreOpen = extra.hidden;
@@ -225,8 +244,7 @@ function toolbar(d, set) {
 // ---- page ----------------------------------------------------------------
 
 // No jobs and no filters: one line and the next step, no filter wall.
-function firstRun(ctx, d) {
-  const st = d.settings;
+function firstRun(ctx, d, st) {
   if (st && !st.github_token_set) {
     return kit.emptyState({ text: 'No jobs yet.', action: { label: 'Connect GitHub', href: '#/settings', icon: 'plug', primary: true } });
   }
@@ -247,7 +265,12 @@ export function view(ctx, d) {
   main.appendChild(ui.pageHead(ctx, 'Jobs', ui.windowPicker(ctx, d.window)));
 
   if (!d.items.length && !any) {
-    main.appendChild(h('section', { class: 'panel' }, firstRun(ctx, d)));
+    const box = main.appendChild(h('section', { class: 'panel' }, firstRun(ctx, d, lastSettings)));
+    if (d.settings) {
+      d.settings.then(st => {
+        if (st && box.isConnected) box.replaceChildren(firstRun(ctx, d, st));
+      });
+    }
     return;
   }
 
