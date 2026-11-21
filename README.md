@@ -16,6 +16,19 @@
   <strong><a href="docs/how-it-works.md">How it works</a></strong>: architecture, data flow, storage and security in ten diagrams.
 </p>
 
+## For AI agents
+
+Give your coding agent a shell on the CI machine (an admin account, not the account that will run jobs) and paste this, with your dashboard's URL:
+
+```text
+Install Agent Smith on this machine and add it to my fleet at <dashboard-url>.
+Follow https://github.com/agent-grid/agentsmith/blob/main/docs/agents.md step by step.
+Put the runners in a dedicated OS account with no sudo and no GitHub login; only private or internal repos.
+Ask me for the repo, the runner label and the join token file; never put a token on a command line.
+```
+
+The [agent runbook](docs/agents.md) covers install, join, adding a runner, proving a job runs and switching `runs-on`. The same steps come as a skill in [`skills/agentsmith-setup`](skills/agentsmith-setup/SKILL.md), and [`llms.txt`](llms.txt) indexes the docs. New to self-hosted runners? Start with [Self-hosted runners in 5 minutes](docs/self-hosted-runners-in-5-minutes.md).
+
 ## What it is
 
 Agent Smith is one standalone binary, `agentsmith` (built without cgo), with two roles. On each CI machine it supervises GitHub Actions self-hosted runners and reports machine stats; on one machine it hosts a dashboard for the whole fleet. GitHub's own runner still executes the jobs: Agent Smith puts runners on your machines and tells you whether they keep up, with utilization, queue time, per-machine speed and remaining capacity.
