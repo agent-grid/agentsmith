@@ -226,7 +226,7 @@ Copy the file to the account that runs `join` (the admin account in path A, the 
 RUNNER_USER=ci-web
 # [runner] all three probes run as ci-web, in its login environment
 custom_home=$(sudo -iu "$RUNNER_USER" printenv AGENTSMITH_HOME)
-sudo -iu "$RUNNER_USER" sh -c 'test ! -e .agentsmith/agent.json && test ! -L .agentsmith/agent.json'
+sudo -iu "$RUNNER_USER" sh -c 'test ! -e "$HOME/.agentsmith/agent.json" && test ! -L "$HOME/.agentsmith/agent.json"'    # absolute, in ci-web's home
 absent=$?
 sudo -iu "$RUNNER_USER" /usr/local/bin/agentsmith status >/dev/null 2>&1
 rc=$?
@@ -240,19 +240,31 @@ fi
 Path B, in the runner account:
 
 ```sh
-f="${AGENTSMITH_HOME:-$HOME/.agentsmith}/agent.json"
+AGENT_HOME="${AGENTSMITH_HOME:-$HOME/.agentsmith}"    # the agent home status, join and the service use
 "$HOME/.local/bin/agentsmith" status >/dev/null 2>&1
 rc=$?
-if [ ! -e "$f" ] && [ ! -L "$f" ] && [ "$rc" -eq 3 ]; then
-  echo "ok: not enrolled (no $f, status exit 3)"
+if [ ! -e "$AGENT_HOME/agent.json" ] && [ ! -L "$AGENT_HOME/agent.json" ] && [ "$rc" -eq 3 ]; then
+  echo "ok: not enrolled (no $AGENT_HOME/agent.json, status exit 3)"
 else
-  echo "STOP: $f exists or status exited $rc (not 3): ask the admin"; (exit 1)
+  echo "STOP: $AGENT_HOME/agent.json exists or status exited $rc (not 3): ask the admin"; (exit 1)
 fi
 ```
 
 If it prints `STOP`, stop and ask the admin. The account most likely is already in a fleet, and joining again would replace its enrollment.
 
-**Re-enrolling on purpose.** `join` overwrites the local `agent.json`, so never let it run over an old enrollment. To move an enrolled account to a new enrollment: do the [Undo](#troubleshooting) steps first (remove its managed runners, uninstall the service, and the admin revokes the machine on the dashboard). Then, as the runner account, move the old config aside: `mv ~/.agentsmith/agent.json ~/.agentsmith/agent.json.old`. Run the check above again; it must print `ok`. Delete `agent.json.old` once the new join works; it holds the revoked credential.
+**Re-enrolling on purpose.** `join` overwrites the local `agent.json`, so never let it run over an old enrollment. To move an enrolled account to a new enrollment: do the [Undo](#troubleshooting) steps first (remove its managed runners, uninstall the service, and the admin revokes the machine on the dashboard). Then, in a shell of the runner account (path A: `sudo -iu ci-web` from the admin account), move the old config aside. The block uses the same agent home as the check, so a custom `AGENTSMITH_HOME` is honoured:
+
+```sh
+AGENT_HOME="${AGENTSMITH_HOME:-$HOME/.agentsmith}"    # the same agent home as the check
+mv "$AGENT_HOME/agent.json" "$AGENT_HOME/agent.json.old"
+```
+
+Run the check above again; it must print `ok`. Once the new join works, delete the old file in the same account; it holds the revoked credential:
+
+```sh
+AGENT_HOME="${AGENTSMITH_HOME:-$HOME/.agentsmith}"
+rm -f "$AGENT_HOME/agent.json.old"
+```
 
 **Then join.** The service is installed and the token deleted only on this attempt's evidence: `join` exited 0, or it printed `Enrollment saved.`. The second case is a join that saved the enrollment but could not create its runner, which exits non-zero. Install the service then too, because a managed runner starts only once the agent service runs, and recover the runner in step 5. Never join twice.
 

@@ -140,7 +140,7 @@ First, the account must not be enrolled: `join` overwrites any `agent.json` it f
 RUNNER_USER=ci-web
 # [runner] all three probes run as ci-web, in its login environment
 custom_home=$(sudo -iu "$RUNNER_USER" printenv AGENTSMITH_HOME)
-sudo -iu "$RUNNER_USER" sh -c 'test ! -e .agentsmith/agent.json && test ! -L .agentsmith/agent.json'
+sudo -iu "$RUNNER_USER" sh -c 'test ! -e "$HOME/.agentsmith/agent.json" && test ! -L "$HOME/.agentsmith/agent.json"'    # absolute, in ci-web's home
 absent=$?
 sudo -iu "$RUNNER_USER" /usr/local/bin/agentsmith status >/dev/null 2>&1
 rc=$?
@@ -154,17 +154,24 @@ fi
 Path B, in the runner account:
 
 ```sh
-f="${AGENTSMITH_HOME:-$HOME/.agentsmith}/agent.json"
+AGENT_HOME="${AGENTSMITH_HOME:-$HOME/.agentsmith}"    # the agent home status, join and the service use
 "$HOME/.local/bin/agentsmith" status >/dev/null 2>&1
 rc=$?
-if [ ! -e "$f" ] && [ ! -L "$f" ] && [ "$rc" -eq 3 ]; then
-  echo "ok: not enrolled (no $f, status exit 3)"
+if [ ! -e "$AGENT_HOME/agent.json" ] && [ ! -L "$AGENT_HOME/agent.json" ] && [ "$rc" -eq 3 ]; then
+  echo "ok: not enrolled (no $AGENT_HOME/agent.json, status exit 3)"
 else
-  echo "STOP: $f exists or status exited $rc (not 3): ask the admin"; (exit 1)
+  echo "STOP: $AGENT_HOME/agent.json exists or status exited $rc (not 3): ask the admin"; (exit 1)
 fi
 ```
 
-**Re-enrolling on purpose:** do the runbook's Undo (remove the managed runners, uninstall the service, the admin revokes the machine), then as the runner account `mv ~/.agentsmith/agent.json ~/.agentsmith/agent.json.old` and rerun the check. Delete the `.old` file once the new join works.
+**Re-enrolling on purpose:** do the runbook's Undo (remove the managed runners, uninstall the service, the admin revokes the machine), then, in a runner-account shell, move the config aside in the same agent home the check uses, and rerun the check:
+
+```sh
+AGENT_HOME="${AGENTSMITH_HOME:-$HOME/.agentsmith}"    # the same agent home as the check
+mv "$AGENT_HOME/agent.json" "$AGENT_HOME/agent.json.old"
+```
+
+Once the new join works, delete it there: `rm -f "${AGENTSMITH_HOME:-$HOME/.agentsmith}/agent.json.old"`.
 
 Then join. Install the service and delete the token only on this attempt's evidence: `join` exited 0, or printed `Enrollment saved.`. The second case is a saved enrollment whose runner failed; install the service then too, and recover the runner in step 5. Never join twice.
 
