@@ -1,0 +1,133 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+)
+
+// LatestSample returns a machine's newest sample, or nil when it has none.
+func (s *Store) LatestSample(ctx context.Context, machineID string) (*api.Sample, error) {
+	var sm api.Sample
+	var t, mem, swap, dt, du int64
+	var on, busy sql.NullInt64
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT t, cpu_pct, load1, load5, load15, mem_used, swap_used, disk_total, disk_used, runners_online, runners_busy
+		 FROM samples WHERE machine_id = ? ORDER BY t DESC LIMIT 1`, machineID).
+		Scan(&t, &sm.CPUPct, &sm.Load1, &sm.Load5, &sm.Load15, &mem, &swap, &dt, &du, &on, &busy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	sm.T = Time(t)
+	sm.MemUsed, sm.SwapUsed, sm.DiskTotal, sm.DiskUsed = uint64(max(mem, 0)), uint64(max(swap, 0)), uint64(max(dt, 0)), uint64(max(du, 0))
+	sm.RunnersOnline, sm.RunnersBusy = intPtr(on), intPtr(busy)
+	return &sm, nil
+}
+
+func intPtr(v sql.NullInt64) *int {
+	if !v.Valid {
+		return nil
+	}
+	i := int(v.Int64)
+	return &i
+}
+
+// UtilSample is the slice of a sample that utilization and sparklines need.
+// Online and Busy are nil when discovery failed at that tick.
+type UtilSample struct {
+	T      int64
+	CPUPct float64
+	Online *int
+	Busy   *int
+}
+
+// UtilSamples returns a machine's samples since `since`, oldest first.
+func (s *Store) UtilSamples(ctx context.Context, machineID string, since time.Time) ([]UtilSample, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT t, cpu_pct, runners_online, runners_busy FROM samples WHERE machine_id = ? AND t >= ? ORDER BY t`,
+		machineID, Unix(since))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []UtilSample
+	for rows.Next() {
+		var u UtilSample
+		var on, busy sql.NullInt64
+		if err := rows.Scan(&u.T, &u.CPUPct, &on, &busy); err != nil {
+			return nil, err
+		}
+		u.Online, u.Busy = intPtr(on), intPtr(busy)
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// SeriesBuckets averages a machine's samples since `since` into buckets of
+// the given size, oldest first. memTotal converts memory to a percentage.
+// busy_runners averages only samples whose counts are known.
+func (s *Store) SeriesBuckets(ctx context.Context, machineID string, since time.Time, bucket time.Duration, memTotal uint64) ([]api.SamplePt, error) {
+	b := int64(bucket / time.Second)
+	if b < 1 {
+		b = 1
+	}
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT (t / ?) * ? AS bt, AVG(cpu_pct), MAX(cpu_pct), AVG(mem_used), AVG(load1), AVG(runners_busy)
+		 FROM samples WHERE machine_id = ? AND t >= ? GROUP BY bt ORDER BY bt`,
+		b, b, machineID, Unix(since))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []api.SamplePt{}
+	for rows.Next() {
+		var p api.SamplePt
+		var bt int64
+		var mem float64
+		var busy sql.NullFloat64
+		if err := rows.Scan(&bt, &p.CPUPct, &p.CPUMaxPct, &mem, &p.Load1, &busy); err != nil {
+			return nil, err
+		}
+		p.T = Time(bt)
+		if memTotal > 0 {
+			p.MemPct = mem / float64(memTotal) * 100
+		}
+		p.BusyRunners = busy.Float64
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// JanitorResult counts what one janitor pass deleted.
+type JanitorResult struct {
+	Samples, Sessions, JoinTokens int64
+}
+
+// Janitor deletes samples older than SampleRetention, expired sessions and
+// join tokens that expired or have no uses left.
+func (s *Store) Janitor(ctx context.Context, now time.Time) (JanitorResult, error) {
+	var out JanitorResult
+	steps := []struct {
+		q   string
+		arg int64
+		n   *int64
+	}{
+		{`DELETE FROM samples WHERE t < ?`, Unix(now.Add(-SampleRetention)), &out.Samples},
+		{`DELETE FROM sessions WHERE expires_at <= ?`, Unix(now), &out.Sessions},
+		{`DELETE FROM join_tokens WHERE expires_at <= ? OR uses_left <= 0`, Unix(now), &out.JoinTokens},
+	}
+	for _, st := range steps {
+		res, err := s.DB.ExecContext(ctx, st.q, st.arg)
+		if err != nil {
+			return out, err
+		}
+		*st.n, _ = res.RowsAffected()
+	}
+	return out, nil
+}

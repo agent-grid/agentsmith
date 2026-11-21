@@ -1,0 +1,323 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+var (
+	repoRE  = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+	labelRE = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+)
+
+const (
+	maxWatchedRepos   = 50
+	maxGitHubTokenLen = 512
+	maxLabels         = 32
+)
+
+// inputError is a validation failure that maps to 400.
+type inputError struct{ msg string }
+
+func (e *inputError) Error() string { return e.msg }
+
+func inputErrorf(format string, args ...any) error { return &inputError{fmt.Sprintf(format, args...)} }
+
+// writeInputOrInternal writes 400 for an inputError, else 500.
+func (s *Server) writeInputOrInternal(w http.ResponseWriter, r *http.Request, err error) {
+	var ie *inputError
+	if errors.As(err, &ie) {
+		badRequest(w, "%s", ie.msg)
+		return
+	}
+	s.internalError(w, r, err)
+}
+
+// validRepo checks "owner/repo" and refuses dot-only segments.
+func validRepo(repo string) bool {
+	if !repoRE.MatchString(repo) {
+		return false
+	}
+	for _, part := range strings.Split(repo, "/") {
+		if strings.Trim(part, ".") == "" {
+			return false
+		}
+	}
+	return true
+}
+
+// normalizeSettings validates the editable fields and returns the cleaned
+// value (repos trimmed and de-duplicated).
+func normalizeSettings(in api.Settings) (api.Settings, error) {
+	var repos []string
+	for _, r := range in.WatchedRepos {
+		r = strings.ToLower(strings.TrimSpace(r)) // GitHub names are case-insensitive
+		if !validRepo(r) {
+			return in, inputErrorf("watched repo %q is not owner/repo", r)
+		}
+		if !slices.Contains(repos, r) {
+			repos = append(repos, r)
+		}
+	}
+	if len(repos) > maxWatchedRepos {
+		return in, inputErrorf("at most %d watched repos", maxWatchedRepos)
+	}
+	if repos == nil {
+		repos = []string{}
+	}
+	in.WatchedRepos = repos
+	if in.PollIntervalS < 30 || in.PollIntervalS > 3600 {
+		return in, inputErrorf("poll_interval_s must be 30–3600")
+	}
+	if in.BackfillHours < 1 || in.BackfillHours > 168 {
+		return in, inputErrorf("backfill_hours must be 1–168")
+	}
+	for k, v := range in.PricePerMinuteUSD {
+		if k != "linux" && k != "macos" && k != "windows" {
+			return in, inputErrorf("price_per_minute_usd keys are linux, macos, windows")
+		}
+		if v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+			return in, inputErrorf("price_per_minute_usd.%s must be a number ≥ 0", k)
+		}
+	}
+	if in.MergesPerDayTarget < 0 || math.IsNaN(in.MergesPerDayTarget) || math.IsInf(in.MergesPerDayTarget, 0) {
+		return in, inputErrorf("merges_per_day_target must be ≥ 0")
+	}
+	return in, nil
+}
+
+func (s *Server) settings(ctx context.Context) (api.Settings, error) {
+	st, err := s.Store.Settings(ctx)
+	st.PublicURL = s.Cfg.PublicURL
+	return st, err
+}
+
+// handleSettingsGet: GET /api/ui/settings.
+func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
+	st, err := s.settings(r.Context())
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+// handleSettingsPut: PUT /api/ui/settings. Replaces the editable fields.
+func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
+	var in api.Settings
+	if !readObject(w, r, &in, maxJSONBody) {
+		return
+	}
+	in, err := normalizeSettings(in)
+	if err != nil {
+		s.writeInputOrInternal(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	if err := s.Store.ReplaceSettings(ctx, in); err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	s.onSettingsChanged(ctx)
+	st, err := s.settings(ctx)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+// tokenSecretKey maps ?kind= (or the body's kind) to the secrets key.
+func tokenSecretKey(queryKind, bodyKind string) (string, error) {
+	kind := queryKind
+	if kind == "" {
+		kind = bodyKind
+	} else if bodyKind != "" && bodyKind != kind {
+		return "", inputErrorf("kind in the query and the body disagree")
+	}
+	switch kind {
+	case "", "poll":
+		return store.SecretGitHubToken, nil
+	case "provision":
+		return store.SecretGitHubProvisionToken, nil
+	}
+	return "", inputErrorf("kind must be poll or provision")
+}
+
+// cleanGitHubToken trims and bounds a pasted GitHub token.
+func cleanGitHubToken(tok string) (string, error) {
+	tok = strings.TrimSpace(tok)
+	if tok == "" {
+		return "", inputErrorf("token is empty")
+	}
+	if len(tok) > maxGitHubTokenLen {
+		return "", inputErrorf("token is longer than %d bytes", maxGitHubTokenLen)
+	}
+	if strings.ContainsAny(tok, " \t\r\n") {
+		return "", inputErrorf("token must not contain whitespace")
+	}
+	return tok, nil
+}
+
+// handleGitHubTokenPut: PUT /api/ui/settings/github-token?kind=poll|provision.
+// The token is never echoed or logged.
+func (s *Server) handleGitHubTokenPut(w http.ResponseWriter, r *http.Request) {
+	var req api.SetTokenRequest
+	if !readObject(w, r, &req, maxJSONBody) {
+		return
+	}
+	key, err := tokenSecretKey(r.URL.Query().Get("kind"), req.Kind)
+	if err != nil {
+		s.writeInputOrInternal(w, r, err)
+		return
+	}
+	tok, err := cleanGitHubToken(req.Token)
+	if err != nil {
+		s.writeInputOrInternal(w, r, err)
+		return
+	}
+	if err := s.Store.PutSecret(r.Context(), key, tok); err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	s.Log.Info("github token set", "kind", key)
+	s.onSettingsChanged(r.Context())
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleGitHubTokenDelete: DELETE /api/ui/settings/github-token?kind=poll|provision.
+func (s *Server) handleGitHubTokenDelete(w http.ResponseWriter, r *http.Request) {
+	key, err := tokenSecretKey(r.URL.Query().Get("kind"), "")
+	if err != nil {
+		s.writeInputOrInternal(w, r, err)
+		return
+	}
+	if err := s.Store.DeleteSecret(r.Context(), key); err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	s.Log.Info("github token removed", "kind", key)
+	s.onSettingsChanged(r.Context())
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// errPlainHTTP is returned when join tokens are refused because the server
+// would send agents over plain HTTP without the admin having allowed it.
+var errPlainHTTP = errors.New("refusing to create a join token: agents would reach this server over plain HTTP across the network and that was not allowed; " +
+	"re-run `agentsmith server init` with --tailscale or --insecure-http (only over an encrypted overlay), or serve HTTPS with --tls-cert/--tls-key")
+
+// createJoinToken validates req, stores a new join token and returns it with
+// the install command. Validation failures are inputErrors.
+func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) (api.JoinTokenResponse, error) {
+	var out api.JoinTokenResponse
+	if s.Cfg.transportRefused() {
+		return out, errPlainHTTP
+	}
+	ttl := req.TTLMinutes
+	if ttl == 0 {
+		ttl = 60
+	}
+	if ttl < 1 || ttl > 10080 {
+		return out, inputErrorf("ttl_minutes must be 1–10080")
+	}
+	uses := req.Uses
+	if uses == 0 {
+		uses = 1
+	}
+	if uses < 1 || uses > 50 {
+		return out, inputErrorf("uses must be 1–50")
+	}
+	specJSON := ""
+	if req.Runner != nil {
+		spec := *req.Runner
+		spec.Repo = strings.ToLower(strings.TrimSpace(spec.Repo))
+		st, err := s.Store.Settings(ctx)
+		if err != nil {
+			return out, err
+		}
+		if !slices.ContainsFunc(st.WatchedRepos, func(r string) bool { return strings.EqualFold(r, spec.Repo) }) {
+			return out, inputErrorf("runner repo %q must be on the watch list", spec.Repo)
+		}
+		if spec.Count == 0 {
+			spec.Count = 1
+		}
+		if spec.Count < 1 || spec.Count > 8 {
+			return out, inputErrorf("runner count must be 1–8")
+		}
+		if len(spec.Labels) > maxLabels {
+			return out, inputErrorf("at most %d runner labels", maxLabels)
+		}
+		for _, l := range spec.Labels {
+			if !labelRE.MatchString(l) {
+				return out, inputErrorf("runner label %q must match [A-Za-z0-9_.-]{1,64}", l)
+			}
+		}
+		b, err := json.Marshal(spec)
+		if err != nil {
+			return out, err
+		}
+		specJSON = string(b)
+	}
+	tok, err := newToken("asj_")
+	if err != nil {
+		return out, err
+	}
+	now := s.Now()
+	exp := now.Add(time.Duration(ttl) * time.Minute)
+	if err := s.Store.CreateJoinToken(ctx, store.JoinToken{
+		Hash: hashToken(tok), CreatedAt: now, ExpiresAt: exp, UsesLeft: uses, RunnerSpecJSON: specJSON,
+	}); err != nil {
+		return out, err
+	}
+	return api.JoinTokenResponse{Token: tok, ExpiresAt: exp.UTC(), Command: joinCommand(s.Cfg.PublicURL, tok)}, nil
+}
+
+// joinCommand is the one-line install-and-join command, used by both the UI
+// and `server token create`. Both URLs are single-quoted (public_url never
+// holds a quote; see normalizePublicURL), so bracketed IPv6 hosts survive
+// shells that glob. The bootstrap fetch is pinned to the server's transport:
+// for https, curl refuses any non-https hop, redirects included; for plain
+// http (an approved overlay) it bypasses proxies so the script comes straight
+// from the overlay address.
+func joinCommand(publicURL, token string) string {
+	fetch := "curl -fsSL --proto '=https' --proto-redir '=https'"
+	if strings.HasPrefix(publicURL, "http://") {
+		fetch = "curl -fsSL --noproxy '*'"
+	}
+	cmd := fmt.Sprintf("%s '%s/install.sh' | AGENTSMITH_JOIN_TOKEN=%s sh -s -- --join '%s'", fetch, publicURL, token, publicURL)
+	if strings.HasPrefix(publicURL, "http://") {
+		cmd += " --allow-http"
+	}
+	return cmd
+}
+
+// handleJoinTokenCreate: POST /api/ui/join-tokens.
+func (s *Server) handleJoinTokenCreate(w http.ResponseWriter, r *http.Request) {
+	var req api.JoinTokenRequest
+	if !readObject(w, r, &req, maxJSONBody) {
+		return
+	}
+	out, err := s.createJoinToken(r.Context(), req)
+	if errors.Is(err, errPlainHTTP) {
+		writeError(w, http.StatusForbidden, "forbidden", err.Error())
+		return
+	}
+	if err != nil {
+		s.writeInputOrInternal(w, r, err)
+		return
+	}
+	s.Log.Info("join token created", "uses", max(req.Uses, 1), "runner_spec", req.Runner != nil)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, out)
+}
