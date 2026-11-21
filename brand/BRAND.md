@@ -22,7 +22,7 @@ The big lockup is the same object, scaled: each lens is stretched to hold one wo
 | `wordmark-light.svg` / `wordmark-dark.svg` | Primary lockup (name knocked out of the shades) |
 | `wordmark-compact-light.svg` / `-dark.svg` | One-line lockup for README badges, sidebars and narrow headers |
 | `hero.svg`, `README-hero.md` | README hero; it carries its own dark card, so it reads on GitHub light and dark |
-| `social-card.svg` / `.png` | 1280×640 GitHub social preview, monochrome |
+| `social-card.svg` / `.png` | 1280×640 GitHub social preview, monochrome. Caption: **No more $1k/mo CI bills. Run on your hardware.** / *Free and open source forever by design.* |
 | `tokens.css` | Colour, type and spacing tokens, light and dark |
 | `kit.html` | Self-contained preview of the whole kit |
 
