@@ -1,0 +1,39 @@
+/*
+ * UI tokens: the one place the dashboard maps its names onto the brand kit.
+ *
+ * brand/tokens.css (loaded first) defines the palette for light and dark
+ * themes: --as-bg, --as-surface, --as-sunken, --as-border, --as-border-strong,
+ * --as-text, --as-muted, --as-accent, --as-focus, the six status colours and
+ * the fonts. This file only derives the extra names app.css uses. To swap the
+ * palette, edit brand/tokens.css; to change how the UI uses it, edit here.
+ *
+ * Rules: the accent is for links and focus rings only (never status, never
+ * the logo). Status colours always come with a shape and a word.
+ */
+:root {
+  /* Surfaces */
+  --as-surface-2: var(--as-sunken);              /* hover rows, active nav, wells */
+  --as-surface-3: var(--as-border);              /* bar tracks */
+
+  /* Text */
+  --as-text-muted: var(--as-muted);
+  --as-text-faint: color-mix(in srgb, var(--as-muted) 82%, var(--as-bg));
+
+  /* Selected controls and primary buttons: neutral, not the accent */
+  --as-selected-bg: var(--as-text);
+  --as-selected-fg: var(--as-bg);
+
+  /* Links */
+  --as-link: var(--as-accent);
+
+  /* Charts */
+  --as-chart-online: color-mix(in srgb, var(--as-border-strong) 70%, var(--as-surface));
+  --as-chart-busy: var(--as-running);
+  --as-chart-line: var(--as-text);
+  --as-chart-grid: color-mix(in srgb, var(--as-border) 70%, transparent);
+  --as-bar-fill: var(--as-muted);
+
+  /* Type */
+  --as-font-sans: var(--as-font-ui);
+  /* --as-font-mono and --as-font-display come from brand/tokens.css */
+}

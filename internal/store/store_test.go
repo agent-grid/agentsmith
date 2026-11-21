@@ -44,7 +44,7 @@ func TestOpenMemoryAndDefaults(t *testing.T) {
 }
 
 func TestOpenFilePermissionsAndReopen(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "data dir")
+	dir := filepath.Join(t.TempDir(), "data dir?x=1#y%z")
 	path := filepath.Join(dir, "agentsmith.db")
 	s, err := Open(path)
 	if err != nil {
