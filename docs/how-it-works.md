@@ -433,6 +433,15 @@ flowchart TB
 | Managed runner keeps dying | at most 5 start attempts per hour; then `failing` and no more starts until the agent restarts or the runner leaves its managed list |
 | Machine revoked | credential hash cleared, runner rows deleted; agent gets 401 and skips POSTs, but keeps sampling and supervising its managed runners |
 
+
+**Version drift** (today's behaviour; tracked in [#77](https://github.com/agent-grid/agentsmith/issues/77))
+
+- The server accepts any agent version: no protocol version and no compatibility check.
+- `host.agent_version` is stored per machine and shown on the machine page.
+- Unknown JSON fields are ignored, on both the server and the agent.
+- Missing fields fall back to zero or null: a heartbeat without `runners_ok` counts as a failed runner scan, so its runner list is ignored; missing runner counts are stored as null.
+- No upgrade command. Re-running the install one-liner (with a new join token) replaces the binary and restarts the agent service, but enrolls as a new machine: new machine id and credential in `agent.json`; the old entry stays offline until revoked.
+
 ---
 
 ## 5. Security model in one picture
