@@ -50,16 +50,32 @@ func preflight(ctx context.Context, c client, base *url.URL) (*upgradeRequiredEr
 	return nil, nil
 }
 
+// reconciler is the keeper (runner.Keeper); tests record its passes.
+type reconciler interface {
+	Reconcile(ctx context.Context, home string, roots []runner.Local)
+}
+
 type agentLoop struct {
-	home    string
-	cfg     config.Config
-	sample  func(context.Context, time.Time) (api.Sample, api.Host, error)
-	list    func(context.Context) ([]runner.Process, error)
-	keeper  *runner.Keeper
-	client  client
-	queued  []api.Sample
-	revoked bool
-	cfgFile os.FileInfo
+	home   string
+	cfg    config.Config
+	sample func(context.Context, time.Time) (api.Sample, api.Host, error)
+	list   func(context.Context) ([]runner.Process, error)
+	// scan replaces list when set: one ps run with the raw lines drain
+	// reads (wrappers, launchers, visibility).
+	scan    func(context.Context) (runner.Scan, error)
+	keeper  reconciler
+	drainer *runner.Drainer
+	// boot is the hash of this boot's id ("" without one), read at start.
+	boot string
+	// ticked is set after the first tick: the first heartbeat goes out
+	// before the first keeper pass (SPEC.md §3.4).
+	ticked bool
+	// warnedDesired is the last unknown instruction logged.
+	warnedDesired string
+	client        client
+	queued        []api.Sample
+	revoked       bool
+	cfgFile       os.FileInfo
 
 	// state is what agent.state says; started is this process's start.
 	state   config.ServerState
@@ -81,13 +97,33 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 
 	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	processes, discoveryErr := a.list(probe)
+	var scan runner.Scan
+	var discoveryErr error
+	if a.scan != nil {
+		scan, discoveryErr = a.scan(probe)
+	} else {
+		scan.Processes, discoveryErr = a.list(probe)
+	}
 	var local []runner.Local
+	first := !a.ticked
+	a.ticked = true
 	if discoveryErr == nil {
-		local = runner.Snapshot(a.home, a.cfg, processes)
-		a.keeper.Reconcile(probe, a.home, local)
+		local = runner.Snapshot(a.home, a.cfg, scan.Processes)
+		if !first {
+			a.keeper.Reconcile(probe, a.home, local)
+		}
 	} else {
 		log.Print("runner discovery failed")
+	}
+	runnersOK := discoveryErr == nil && len(local) <= 128
+	drained := runner.DrainResult{State: api.ReportDraining}
+	switch {
+	case a.drainer != nil && discoveryErr == nil:
+		drained = a.drainer.Tick(probe, now, a.home, a.cfg, scan, local, runnersOK)
+		a.reload()
+	case a.drainer != nil:
+		// A failed scan starts the quiet minute and the idle counts again.
+		a.drainer.ScanFailed()
 	}
 
 	sample, host, err := a.sample(probe, now)
@@ -115,8 +151,9 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 	beat := api.Heartbeat{
 		ProtocolVersion: protocolVersion,
 		SentAt:          now.UTC(), Host: hostForWire(host), Samples: a.queued,
-		RunnersOK: discoveryErr == nil && len(local) <= 128,
+		RunnersOK: runnersOK,
 		Runners:   make([]api.RunnerState, 0),
+		Drain:     a.drainReport(drained),
 	}
 	if beat.Samples == nil {
 		beat.Samples = []api.Sample{}
@@ -138,6 +175,151 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 		}
 	}
 	a.send(ctx, beat)
+	if first && discoveryErr == nil && ctx.Err() == nil {
+		// The answer to the first heartbeat (a drain requested while the
+		// machine was down) applies before anything starts.
+		a.reload()
+		local = runner.Snapshot(a.home, a.cfg, scan.Processes)
+		a.keeper.Reconcile(probe, a.home, local)
+	}
+}
+
+// drainReport is Heartbeat.drain: the instruction held and what the drainer
+// saw. Sent in every heartbeat, rev null before the first instruction.
+func (a *agentLoop) drainReport(res runner.DrainResult) *api.DrainReport {
+	rep := &api.DrainReport{State: api.ReportServing, Boot: a.boot}
+	held, ok, err := a.cfg.DrainState()
+	if err != nil {
+		rep.State = api.ReportDraining
+		return rep
+	}
+	if !ok {
+		return rep
+	}
+	rev := held.Rev
+	rep.Rev = &rev
+	// Every stop the server has not acknowledged, of any rev, so the
+	// evidence reaches its drain whatever the runner snapshot says.
+	for _, stop := range held.Stops {
+		if !stop.Recorded && stop.RootHash != "" && len(rep.Stops) < 128 {
+			rep.Stops = append(rep.Stops, api.StopReport{Rev: stop.Rev, RootHash: stop.RootHash, Name: wireString(stop.Runner),
+				SignalledAt: stop.At.UTC(), Interrupted: stop.Interrupted, Unsent: !stop.Sent})
+		}
+	}
+	if held.Desired == config.DesiredDrain {
+		if held.Override {
+			rep.Override = true
+		} else if res.State != "" && res.State != api.ReportServing {
+			rep.State, rep.LimitedView, rep.Launchers = res.State, res.LimitedView, res.Launchers
+		} else {
+			rep.State = api.ReportDraining
+		}
+	}
+	return rep
+}
+
+// applyStopAcks marks the stops the server stored. Only a stop of a rev the
+// agent no longer holds is forgotten: one of the held rev stays, so it still
+// rules out a second signal whatever a reply says.
+func (a *agentLoop) applyStopAcks(acks []api.StopAck, machineID string) {
+	if len(acks) == 0 {
+		return
+	}
+	acked := map[api.StopAck]bool{}
+	for _, ack := range acks {
+		acked[ack] = true
+	}
+	changed := false
+	err := config.Locked(a.home, func(tx *config.Tx) error {
+		cfg, err := tx.Load()
+		if err != nil || cfg.MachineID != machineID {
+			return err
+		}
+		held, ok, err := cfg.DrainState()
+		if err != nil || !ok {
+			return err
+		}
+		kept := held.Stops[:0]
+		for _, stop := range held.Stops {
+			if acked[api.StopAck{Rev: stop.Rev, RootHash: stop.RootHash}] && !stop.Recorded {
+				stop.Recorded, changed = true, true
+			}
+			if stop.Recorded && stop.Rev != held.Rev {
+				changed = true
+				continue
+			}
+			kept = append(kept, stop)
+		}
+		if !changed {
+			return nil
+		}
+		held.Stops = kept
+		if err := cfg.SetDrainState(held); err != nil {
+			return err
+		}
+		return tx.Save(cfg)
+	})
+	if err != nil {
+		log.Print("could not record the server's stop acknowledgement")
+		return
+	}
+	if changed {
+		a.reload()
+	}
+}
+
+// applyDrain takes the reply's instruction when the pair (desired, rev)
+// differs from the one held. It is written to agent.json first, under the
+// config lock, and only if the file still holds the machine the heartbeat
+// was sent for; the drainer and the keeper act on the stored state.
+func (a *agentLoop) applyDrain(order *api.DrainOrder, machineID string) {
+	if order == nil {
+		return // an older server: leave the stored state alone
+	}
+	if order.Desired != config.DesiredServe && order.Desired != config.DesiredDrain {
+		if a.warnedDesired != order.Desired {
+			log.Print("ignoring an unknown drain instruction from the server")
+			a.warnedDesired = order.Desired
+		}
+		return
+	}
+	if held, ok, err := a.cfg.DrainState(); err == nil && ok && held.Desired == order.Desired && held.Rev == order.Rev {
+		return
+	}
+	changed := false
+	err := config.Locked(a.home, func(tx *config.Tx) error {
+		cfg, err := tx.Load()
+		if err != nil {
+			return err
+		}
+		if cfg.MachineID != machineID {
+			return nil // a late reply for an identity join replaced
+		}
+		held, ok, _ := cfg.DrainState()
+		if ok && held.Desired == order.Desired && held.Rev == order.Rev {
+			return nil
+		}
+		next := config.DrainState{Desired: order.Desired, Rev: order.Rev, MachineID: machineID}
+		// A stop of another rev is kept until the server acknowledged it.
+		for _, stop := range held.Stops {
+			if stop.Rev == order.Rev || !stop.Recorded {
+				next.Stops = append(next.Stops, stop)
+			}
+		}
+		if err := cfg.SetDrainState(next); err != nil {
+			return err
+		}
+		changed = true
+		return tx.Save(cfg)
+	})
+	if err != nil {
+		log.Print("could not store the drain instruction")
+		return
+	}
+	if changed {
+		log.Printf("drain instruction: %s (rev %d)", order.Desired, order.Rev)
+		a.reload()
+	}
 }
 
 func (a *agentLoop) reload() {
@@ -167,6 +349,7 @@ func (a *agentLoop) reload() {
 
 func (a *agentLoop) send(ctx context.Context, beat api.Heartbeat) {
 	now := beat.SentAt
+	sentFor := a.cfg.MachineID
 	if a.refused != nil && now.Before(a.nextSend) {
 		return
 	}
@@ -196,6 +379,8 @@ func (a *agentLoop) send(ctx context.Context, beat api.Heartbeat) {
 	switch {
 	case err == nil:
 		a.queued = a.queued[:0]
+		a.applyDrain(result.Drain, sentFor)
+		a.applyStopAcks(result.StopsRecorded, sentFor)
 		if a.refused != nil {
 			log.Print("heartbeats accepted again")
 			a.refused, a.nextSend = nil, time.Time{}

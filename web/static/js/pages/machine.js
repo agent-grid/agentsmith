@@ -3,12 +3,13 @@
 import { h, fmtPct, fmtBytes, fmtNum, fmtDur, isNum, ago, fmtAgo, fmtISO, osLabel } from '../dom.js';
 import { api } from '../api.js';
 import { lineChart, chartSlot, dataToggle } from '../charts.js';
-import { machinePill, runnerPill, icon } from '../status.js';
+import { machinePill, runnerPill, icon, pill } from '../status.js';
 import * as ui from '../ui.js';
 import * as kit from '../kit/index.js';
 import { lucide, withIcon } from '../icons/lucide.js';
 import { osIcon } from '../icons/platform.js';
 import * as ag from '../agent.js';
+import * as dr from '../drain.js';
 
 export const refreshMs = 30000;
 export const title = ctx => (ctx.data ? ctx.data.display_name : 'Machine');
@@ -107,6 +108,51 @@ function agentPanel(m) {
       h('span', { class: 'seen-badge', title: fmtISO(r.last_at) }, `last attempt ${fmtAgo(r.last_at)}`),
       m.last_seen_at ? h('span', { class: 'seen-badge', title: fmtISO(m.last_seen_at) }, `last accepted ${fmtAgo(m.last_seen_at)}`) : null) : null,
     ag.remedyNode(rem, 'machine-upgrade-command'));
+}
+
+// The drain line under the H1 (SPEC §7): the one-line state, the fixed line
+// about running jobs while draining, who asked and how it ends.
+function drainBox(m) {
+  const d = m.drain;
+  if (!d && !m.returning) return null;
+  if (!d) return h('div', { class: 'drain-box', 'data-scope': 'drain', 'data-drain': 'returning' }, dr.drainChip(m));
+  const req = d.requested_at ? `Requested ${dr.clock(d.requested_at)} · ${d.requested_by || 'dashboard'}` : null;
+  // A rebooted drained machine wants an undrain: its box takes the warning
+  // colour of its icon, not the pass colour of drained.
+  const boxState = d.stale ? 'stale' : d.state === 'drained' && d.reason === 'rebooted' ? 'rebooted' : d.state;
+  return h('div', { class: 'drain-box', 'data-scope': 'drain', 'data-drain': boxState },
+    dr.drainChip(m),
+    d.state === 'draining' ? h('span', { class: 'drain-waits' }, dr.WAITS_LINE) : null,
+    h('span', { class: 'spacer' }),
+    req ? h('span', { class: 'drain-meta', title: fmtISO(d.requested_at) }, req) : null,
+    d.until ? h('span', { class: 'chip quiet' }, dr.untilWords(d.until)) : null);
+}
+
+// Drain panel: every runner, one line each. Runners that are not ours to
+// stop and still hold the machine back sit under their own heading.
+function drainPanel(m) {
+  const d = m.drain;
+  if (!d) return null;
+  const runners = d.runners || [];
+  // Only an applied drain waits on runners: pending has no report yet, and
+  // an overridden machine serves again.
+  const applied = d.state !== 'pending' && d.state !== 'overridden';
+  const waiting = applied ? runners.filter(r => dr.notOurs(r) && r.state !== 'stopped') : [];
+  const ours = runners.filter(r => !waiting.includes(r));
+  const groups = [];
+  const fallback = d.state === 'overridden' ? 'serving' : 'not reported yet';
+  if (ours.length) groups.push(h('ul', { class: 'drain-list drain-group' }, ours.map(r => dr.runnerLine(r, { fallback }))));
+  if (waiting.length) {
+    groups.push(h('div', { class: 'drain-group', 'data-scope': 'drain:yourself' },
+      h('h3', { class: 'drain-group-head' }, 'Waiting for idle: stop these yourself'),
+      h('ul', { class: 'drain-list' }, waiting.map(r => dr.runnerLine(r)))));
+  }
+  const body = [
+    groups.length ? groups : kit.emptyState({ text: 'No runners on this machine.', inline: true }),
+    d.jobs_started_since > 0 ? h('div', { class: 'drain-started' },
+      pill('warn', `${d.jobs_started_since} ${d.jobs_started_since === 1 ? 'job' : 'jobs'} started since the request`)) : null,
+  ];
+  return ui.panel(`Drain · ${runners.length} ${runners.length === 1 ? 'runner' : 'runners'}`, body, { flush: true });
 }
 
 // Health tiles. Online: "Now". Offline: one timestamped "Last reported"
@@ -209,6 +255,10 @@ export function view(ctx, m) {
   const win = m.window || ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS);
   document.title = `${m.display_name} · Agent Smith`;
   for (const el of header(ctx, m, win)) main.appendChild(el);
+  const drainLine = drainBox(m);
+  if (drainLine) main.appendChild(drainLine);
+  const drain = drainPanel(m);
+  if (drain) main.appendChild(drain);
   main.appendChild(agentPanel(m));
   main.appendChild(tiles(m));
   charts(ctx, main, m, win);
@@ -287,15 +337,34 @@ function renameDialog(ctx, m) {
 }
 
 // Disconnect (revoke) confirmation: what happens in two status rows, and an
-// explicit Cancel that has focus by default (D27).
+// explicit Cancel that has focus by default (D27). Enabled when the machine
+// is drained by the one rule; otherwise it shows the drain state and needs
+// "Disconnect without draining", which sends force (SPEC §3.4).
+function disconnectState(m) {
+  const d = m.drain;
+  if (!d) return m.returning ? 'Returning: waiting for agent' : 'Serving: runners still take jobs';
+  if (d.state === 'drained' && d.stale) return `Last known: drained ${dr.clock(d.drained_at || d.reported_at)}`.trim();
+  return dr.lineOf(d);
+}
+
 function disconnectDialog(ctx, m) {
   const msg = h('div', { class: 'msg', role: 'status' });
   const cancel = h('button', { type: 'button', class: 'btn', autofocus: true }, 'Cancel');
   const go = h('button', { type: 'button', class: 'btn danger-solid' }, withIcon('ban', 'Disconnect'));
+  const safe = dr.safeToReboot(m.drain);
+  let force = null;
+  if (!safe) {
+    force = h('input', { type: 'checkbox', 'data-key': 'disconnect:force' });
+    go.disabled = true;
+    force.addEventListener('change', () => { go.disabled = !force.checked; });
+  }
   const body = h('div', null,
+    safe ? null : h('p', { class: 'dlg-state', 'data-scope': 'disconnect:state' },
+      m.drain && m.drain.state === 'drained' && m.drain.stale ? pill('offline', disconnectState(m)) : dr.drainChip(m) || pill('neutral', disconnectState(m))),
     h('ul', { class: 'dlg-facts' },
       h('li', null, icon('offline'), h('span', null, 'Monitoring stops')),
       h('li', null, icon('pass'), h('span', null, 'Runners keep running'))),
+    force ? h('label', { class: 'dlg-check' }, force, h('span', null, 'Disconnect without draining')) : null,
     msg);
   const d = dialog(ctx, `Disconnect ${m.display_name}?`, body, [cancel, go]);
   cancel.focus();
@@ -303,9 +372,75 @@ function disconnectDialog(ctx, m) {
   go.addEventListener('click', async () => {
     go.disabled = true; cancel.disabled = true;
     try {
-      await api.revokeMachine(m.id);
+      await api.revokeMachine(m.id, !!(force && force.checked));
       d.close();
       location.hash = '#/machines';
+    } catch (err) {
+      msg.className = 'msg err'; msg.textContent = err.message;
+      go.disabled = !!force && !force.checked; cancel.disabled = false;
+    }
+  });
+}
+
+// Drain dialog (SPEC §7): two choices, neither preselected; the fixed line
+// above the button; Drain stays disabled until a choice is picked. With a
+// current drain it changes how the drain ends (the current choice is shown
+// and Save waits for the other one).
+function drainDialog(ctx, m, current) {
+  const msg = h('div', { class: 'msg', role: 'status' });
+  const cancel = h('button', { type: 'button', class: 'btn' }, 'Cancel');
+  const go = h('button', { type: 'button', class: 'btn primary', disabled: true },
+    withIcon('circle-pause', current ? 'Save' : 'Drain'));
+  const choice = (value, label) => {
+    const input = h('input', { type: 'radio', name: 'drain-until', value, checked: value === current, 'data-key': `drain:until:${value}` });
+    input.addEventListener('change', () => { go.disabled = !input.checked || value === current; });
+    return h('label', null, input, h('span', null, label));
+  };
+  const body = h('form', { class: 'dlg-form' },
+    h('fieldset', { class: 'dlg-choices' }, h('legend', null, 'Drain ends'),
+      choice('reboot', dr.untilWords('reboot')), choice('undrain', dr.untilWords('undrain'))),
+    h('p', { class: 'dlg-line' }, dr.WAITS_LINE),
+    msg);
+  const d = dialog(ctx, current ? `Change how ${m.display_name}'s drain ends` : `Drain ${m.display_name}?`, body, [cancel, go]);
+  cancel.focus();
+  cancel.addEventListener('click', () => d.close());
+  const submit = async e => {
+    e.preventDefault();
+    const picked = body.querySelector('input[name="drain-until"]:checked');
+    if (!picked || picked.value === current) return;
+    go.disabled = true; cancel.disabled = true;
+    try {
+      await api.drainMachine(m.id, picked.value);
+      d.close();
+      ctx.reload({ quiet: true, force: true });
+    } catch (err) {
+      msg.className = 'msg err'; msg.textContent = err.message;
+      go.disabled = false; cancel.disabled = false;
+    }
+  };
+  body.addEventListener('submit', submit);
+  go.addEventListener('click', submit);
+}
+
+// Undrain: never refused; stopped runners start again.
+function undrainDialog(ctx, m) {
+  const msg = h('div', { class: 'msg', role: 'status' });
+  const cancel = h('button', { type: 'button', class: 'btn' }, 'Cancel');
+  const go = h('button', { type: 'button', class: 'btn primary' }, withIcon('circle-play', 'Undrain'));
+  const body = h('div', null,
+    h('ul', { class: 'dlg-facts' },
+      h('li', null, icon('pass'), h('span', null, 'Stopped runners start again')),
+      h('li', null, icon('running'), h('span', null, 'Busy runners were never touched'))),
+    msg);
+  const d = dialog(ctx, `Undrain ${m.display_name}?`, body, [cancel, go]);
+  cancel.focus();
+  cancel.addEventListener('click', () => d.close());
+  go.addEventListener('click', async () => {
+    go.disabled = true; cancel.disabled = true;
+    try {
+      await api.undrainMachine(m.id);
+      d.close();
+      ctx.reload({ quiet: true, force: true });
     } catch (err) {
       msg.className = 'msg err'; msg.textContent = err.message;
       go.disabled = false; cancel.disabled = false;
@@ -313,8 +448,17 @@ function disconnectDialog(ctx, m) {
   });
 }
 
-// Manage menu: Rename, Host details, Disconnect machine (D20).
+// Manage menu: Rename, Host details, Drain or Undrain, Disconnect (D20, §7).
 function manageMenu(ctx, m) {
+  const dm = m.drain;
+  const drainItems = !dm
+    ? [['circle-pause', 'Drain…', () => drainDialog(ctx, m, null)]]
+    : [
+      dm.state === 'overridden'
+        ? ['circle-pause', 'Drain again…', () => drainDialog(ctx, m, null)]
+        : ['circle-pause', 'Change how it ends…', () => drainDialog(ctx, m, dm.until)],
+      ['circle-play', 'Undrain…', () => undrainDialog(ctx, m)],
+    ];
   const items = [
     ['pencil', 'Rename…', () => renameDialog(ctx, m)],
     ['server', 'Host details', () => {
@@ -322,6 +466,7 @@ function manageMenu(ctx, m) {
       const d = dialog(ctx, `${m.display_name} host`, hostFacts(m), [close]);
       close.addEventListener('click', () => d.close());
     }],
+    ...drainItems,
     ['ban', 'Disconnect machine…', () => disconnectDialog(ctx, m), 'danger'],
   ];
   const menu = h('div', { class: 'menu-pop', role: 'menu', hidden: true });

@@ -504,7 +504,7 @@ func TestCredentialCheckIsReadOnly(t *testing.T) {
 	}
 	// Revoked: 401.
 	e.login()
-	e.mustStatus(http.StatusNoContent, "POST", "/api/ui/machines/"+er.MachineID+"/revoke", nil)
+	e.mustStatus(http.StatusNoContent, "POST", "/api/ui/machines/"+er.MachineID+"/revoke", api.MachineRevoke{Force: true})
 	resp, _ = e.do("GET", "/api/agent/v1/credential", nil, withoutHeader("Origin"), withHeader("Authorization", "Bearer "+er.AgentToken))
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("revoked credential: %d", resp.StatusCode)

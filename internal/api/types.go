@@ -39,7 +39,8 @@ type ErrorResponse struct {
 
 // ErrorBody codes: bad_request, unauthorized, forbidden, not_found,
 // rate_limited, internal, bad_gateway (502: GitHub refused or failed),
-// conflict (409: a GitHub device flow is pending or nothing to confirm).
+// conflict (409: a GitHub device flow is pending or nothing to confirm, or a
+// revoke of a machine that is not drained without force).
 type ErrorBody struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -125,7 +126,22 @@ type RunnerState struct {
 	Failing        bool     `json:"failing,omitempty"`          // keeper gave up restarting
 	Version        string   `json:"version,omitempty"`          // managed runners only
 	Labels         []string `json:"labels,omitempty"`           // managed runners only (agent knows what it set)
+	// Set only while the agent holds a drain instruction (SPEC.md §3.4).
+	Drain       string     `json:"drain,omitempty"`        // RunnerJob … RunnerWrapper
+	SignalledAt *time.Time `json:"signalled_at,omitempty"` // time of the stop reservation
+	Interrupted bool       `json:"interrupted,omitempty"`  // evidence of a job around that stop
 }
+
+// Runner drain states (RunnerState.Drain, DrainRunner.State).
+const (
+	RunnerJob       = "job"       // shows a job
+	RunnerStopping  = "stopping"  // managed, idle, signalled or about to be
+	RunnerStuck     = "stuck"     // signalled 60 s ago or more and still there
+	RunnerUncertain = "uncertain" // a stop was reserved; whether the signal went out is unknown
+	RunnerStopped   = "stopped"   // nothing of it runs
+	RunnerListening = "listening" // not ours to stop, idle, can still take a job
+	RunnerWrapper   = "wrapper"   // no listener now, but a wrapper or launcher lives
+)
 
 // Heartbeat is POSTed every 10 s with Authorization: Bearer asa_….
 type Heartbeat struct {
@@ -135,15 +151,81 @@ type Heartbeat struct {
 	Samples         []Sample      `json:"samples"`    // since the last successful send, oldest first, max 60
 	RunnersOK       bool          `json:"runners_ok"` // false: discovery failed, ignore Runners
 	Runners         []RunnerState `json:"runners"`    // full snapshot when RunnersOK
+	// Drain is sent in every heartbeat by an agent that knows drain; its
+	// absence marks a legacy agent (SPEC.md §3.4).
+	Drain *DrainReport `json:"drain,omitempty"`
 }
 
 // HeartbeatResponse is the server's reply.
 // Server is information, never an instruction: nothing in a reply makes an
 // agent download, replace or run anything. A reply without it means a legacy
-// server.
+// server. Drain is the only instruction a server gives an agent.
 type HeartbeatResponse struct {
 	ServerTime time.Time   `json:"server_time"`
 	Server     *ServerInfo `json:"server,omitempty"`
+	Drain      *DrainOrder `json:"drain,omitempty"`
+	// StopsRecorded acknowledges the stops of DrainReport.Stops the server
+	// stored with their drain. Information, not an instruction: the agent
+	// only stops reporting them, and forgets a stop only once its rev is no
+	// longer the one it holds.
+	StopsRecorded []StopAck `json:"stops_recorded,omitempty"`
+}
+
+// StopAck names one recorded stop.
+type StopAck struct {
+	Rev      int64  `json:"rev"`
+	RootHash string `json:"root_hash"`
+}
+
+// Drain instructions (DrainOrder.Desired).
+const (
+	DesiredServe = "serve"
+	DesiredDrain = "drain"
+)
+
+// DrainOrder is HeartbeatResponse.Drain: the only instruction a server gives
+// an agent. Sent in every response; a machine never drained gets "serve",
+// rev 0. An agent ignores any other Desired.
+type DrainOrder struct {
+	Desired string `json:"desired"` // DesiredServe | DesiredDrain
+	Rev     int64  `json:"rev"`     // Unix ms of the write; changes when Desired changes
+}
+
+// Agent drain report states (DrainReport.State).
+const (
+	ReportServing  = "serving"
+	ReportDraining = "draining"
+	ReportIdle     = "idle"
+	ReportDrained  = "drained"
+)
+
+// DrainReport is Heartbeat.Drain. Boot is the first 12 hex of
+// sha256(kernel boot id); the boot id itself never leaves the machine.
+type DrainReport struct {
+	Rev         *int64 `json:"rev"`                    // the instruction held; null before the first one
+	State       string `json:"state"`                  // Report*
+	Override    bool   `json:"override,omitempty"`     // serving by a local undrain, against this rev
+	Boot        string `json:"boot,omitempty"`         // absent without a boot id
+	LimitedView bool   `json:"limited_view,omitempty"` // cannot see other users' processes
+	// Launchers counts launchers (run.sh, run-helper.sh, runsvc.sh,
+	// RunnerService.js, _update.sh) that belong to no runner the agent
+	// knows: they hold "safe to reboot" back with nothing to name.
+	Launchers int `json:"launchers,omitempty"`
+	// Stops are the agent's stop reservations the server has not
+	// acknowledged yet, of any rev, whatever the runner snapshot. At most
+	// 128.
+	Stops []StopReport `json:"stops,omitempty"`
+}
+
+// StopReport is one stop reservation as the agent holds it. SignalledAt is
+// on the agent's clock.
+type StopReport struct {
+	Rev         int64     `json:"rev"`
+	RootHash    string    `json:"root_hash"`
+	Name        string    `json:"name,omitempty"`
+	SignalledAt time.Time `json:"signalled_at"`
+	Interrupted bool      `json:"interrupted,omitempty"`
+	Unsent      bool      `json:"unsent,omitempty"` // reserved, signal not confirmed
 }
 
 // ServerInfo is the server's build version and protocol window: heartbeat and
@@ -229,13 +311,16 @@ type Me struct {
 	Demo          bool   `json:"demo,omitempty"`
 }
 
-// Counts: Online includes Busy (busy is a subset of online); Offline =
-// Total − Online.
+// Counts: Online includes Busy (busy is a subset of online). In the
+// Overview, machines with a drain and their runners count as Draining and
+// nowhere else, so Total = Online + Offline + Draining. Elsewhere Draining is
+// 0 and Offline = Total − Online.
 type Counts struct {
-	Total   int `json:"total"`
-	Online  int `json:"online"`
-	Busy    int `json:"busy"`
-	Offline int `json:"offline"`
+	Total    int `json:"total"`
+	Online   int `json:"online"`
+	Busy     int `json:"busy"`
+	Offline  int `json:"offline"`
+	Draining int `json:"draining"`
 }
 
 type Overview struct {
@@ -252,6 +337,8 @@ type Overview struct {
 	Timeseries     []OverviewPt `json:"timeseries"`
 	GitHub         GitHubStatus `json:"github"`
 	Agents         AgentCounts  `json:"agents"` // drift and refusals; revoked machines left out
+	// Draining lists every machine with a drain, by name (SPEC.md §3.4).
+	Draining []DrainSummary `json:"draining"`
 }
 
 // Drift values (AgentInfo.Drift): the server's comparison of the agent's
@@ -348,6 +435,10 @@ type Machine struct {
 	Runners        Counts     `json:"runners"`
 	UtilizationPct *float64   `json:"utilization_pct"` // last 24 h
 	Agent          AgentInfo  `json:"agent"`           // version, protocol, drift and refusal (§9.1)
+	// Drain is absent while the machine serves (SPEC.md §3.4). Returning is
+	// an undrain the agent has not reported yet.
+	Drain     *MachineDrain `json:"drain,omitempty"`
+	Returning bool          `json:"returning,omitempty"`
 	// Sparklines: hourly averages over the last 24 h, oldest first. SparkT[i]
 	// is the start of the hour that CPUSpark[i], MemSpark[i] and DiskSpark[i]
 	// average. Hours without samples are left out of every series, so there
@@ -361,6 +452,90 @@ type Machine struct {
 
 type MachinePatch struct {
 	DisplayName string `json:"display_name"`
+}
+
+// Drain ends (DrainRequest.Until, MachineDrain.Until).
+const (
+	UntilReboot  = "reboot"
+	UntilUndrain = "undrain"
+)
+
+// DrainRequest is the body of PUT /api/ui/machines/{id}/drain. It starts a
+// drain, changes Until of the current one, or issues a new rev after a local
+// undrain.
+type DrainRequest struct {
+	Until string `json:"until"` // UntilReboot | UntilUndrain; required
+}
+
+// MachineRevoke is the body of POST /api/ui/machines/{id}/revoke.
+type MachineRevoke struct {
+	Force bool `json:"force,omitempty"` // revoke a machine that is not drained
+}
+
+// Machine drain states (MachineDrain.State, DrainSummary.State).
+const (
+	DrainPending    = "pending"
+	DrainDraining   = "draining"
+	DrainIdle       = "idle"
+	DrainDrained    = "drained" // the only state shown as safe to reboot
+	DrainOverridden = "overridden"
+)
+
+// Drain reasons (MachineDrain.Reason).
+const (
+	ReasonOffline     = "offline"      // pending: the machine is offline
+	ReasonUnsupported = "unsupported"  // pending: a legacy agent is online
+	ReasonWaiting     = "waiting"      // pending: a capable agent has not applied it yet
+	ReasonGitHubJob   = "github_job"   // draining: only GitHub's view holds it back
+	ReasonListening   = "listening"    // idle: a runner still listens
+	ReasonWrapper     = "wrapper"      // idle: a wrapper or launcher still runs
+	ReasonLauncher    = "launcher"     // idle: a launcher of no known runner still runs
+	ReasonQuiet       = "quiet"        // idle: the quiet minute is not over
+	ReasonLimitedView = "limited_view" // idle: other users' processes are not visible
+	ReasonRebooted    = "rebooted"     // drained: a new boot without 30 s of silence
+)
+
+// MachineDrain is Machine.Drain.
+type MachineDrain struct {
+	State            string        `json:"state"`
+	Reason           string        `json:"reason,omitempty"`
+	Until            string        `json:"until"`
+	Rev              int64         `json:"rev"`
+	RequestedAt      time.Time     `json:"requested_at"`
+	RequestedBy      string        `json:"requested_by"`          // "dashboard" | "cli"
+	ReportedAt       *time.Time    `json:"reported_at,omitempty"` // the report this state rests on
+	DrainedAt        *time.Time    `json:"drained_at,omitempty"`  // when it last became drained
+	Stale            bool          `json:"stale,omitempty"`       // last known; never safe
+	Runners          []DrainRunner `json:"runners"`               // every runner of the machine, and every stop of this drain
+	JobsStartedSince int           `json:"jobs_started_since"`    // jobs GitHub shows starting here after the request
+}
+
+// DrainRunner is one runner of a machine with a drain, or one stop of the
+// drain whose runner is gone.
+type DrainRunner struct {
+	RootHash    string     `json:"root_hash"`
+	Name        string     `json:"name,omitempty"`
+	Managed     bool       `json:"managed"`
+	State       string     `json:"state"`                  // Runner* drain states
+	SignalledAt *time.Time `json:"signalled_at,omitempty"` // time of the stop reservation
+	Interrupted bool       `json:"interrupted,omitempty"`  // possible interruption: check Jobs
+	// TimeUncertain: the agent's clock was corrected around the stop, so
+	// SignalledAt is not reliable. The stop and Interrupted still are.
+	TimeUncertain bool  `json:"time_uncertain,omitempty"`
+	Jobs          []Job `json:"jobs,omitempty"` // in progress now, or within 30 s of SignalledAt
+}
+
+// DrainSummary is one entry of Overview.Draining.
+type DrainSummary struct {
+	MachineID   string     `json:"machine_id"`
+	MachineName string     `json:"machine_name"`
+	State       string     `json:"state"`
+	Reason      string     `json:"reason,omitempty"`
+	Until       string     `json:"until"`
+	Stale       bool       `json:"stale,omitempty"`
+	ReportedAt  *time.Time `json:"reported_at,omitempty"`
+	Waiting     int        `json:"waiting"`   // runners in state job, stopping, stuck or uncertain
+	Listening   int        `json:"listening"` // runners in state listening or wrapper
 }
 
 type MachineDetail struct {
@@ -513,8 +688,9 @@ type Capacity struct {
 }
 
 type CapacityPool struct {
-	Name                   string   `json:"name"` // "fleet", "darwin", "linux"
-	Machines               int      `json:"machines"`
+	Name                   string   `json:"name"`              // "fleet", "darwin", "linux"
+	Machines               int      `json:"machines"`          // machines without a drain
+	MachinesDraining       int      `json:"machines_draining"` // machines with a drain, left out of Machines
 	RunnersOnlineAvg       float64  `json:"runners_online_avg"`
 	MergesPerDayObserved   float64  `json:"merges_per_day_observed"` // fleet-wide proxy: default-branch push SHAs per day
 	RunnerMinutesPerMerge  *float64 `json:"runner_minutes_per_merge"`

@@ -67,39 +67,82 @@ func Percent(n, d float64) *float64 {
 type SampleTotals struct {
 	Observed, Online, Busy float64
 	Machines               int
+	// Drained is the drain time inside the window, summed over Machines;
+	// it leaves the coverage denominator (SPEC.md §6).
+	Drained float64
 }
 
 func (s SampleTotals) Utilization() *float64 { return Percent(s.Busy, s.Online) }
+
+// Coverage is observed machine-seconds ÷ (window × machines − drained
+// machine-seconds), at most 100; 0 when no machine-second is eligible.
 func (s SampleTotals) Coverage(window time.Duration) float64 {
-	p := Percent(s.Observed, window.Seconds()*float64(s.Machines))
+	p := Percent(s.Observed, window.Seconds()*float64(s.Machines)-s.Drained)
 	if p == nil {
 		return 0
 	}
 	return min(100, *p)
 }
 
+// ExcludeDrains sets Machines to the machines given and Drained to their
+// drain time inside [to − window, to).
+func (s *SampleTotals) ExcludeDrains(machines []string, drains Drains, to time.Time, window time.Duration) {
+	s.Machines, s.Drained = len(machines), 0
+	for _, id := range machines {
+		s.Drained += drains.Inside(id, to.Add(-window), to)
+	}
+}
+
 type WeightedSample struct {
 	store.JobSample
+	// ObservedSeconds and RunnerSeconds leave out drain time; HostSeconds is
+	// the whole span, for the host charts (CPU), which drains do not clip.
 	ObservedSeconds float64
 	RunnerSeconds   float64
+	HostSeconds     float64
 }
 
 // Weights derives gaps independently for each machine. Unknown runner counts
 // still observe the host but do not advance the runner utilization series.
 func Weights(samples []store.JobSample) []WeightedSample {
+	return WeightsClipped(samples, nil)
+}
+
+// WeightsClipped is Weights with each span's part inside one of its
+// machine's drain intervals dropped, by time, before weighting.
+func WeightsClipped(samples []store.JobSample, drains Drains) []WeightedSample {
+	return WindowWeights(samples, drains, time.Time{})
+}
+
+// WindowWeights is WeightsClipped for a window that starts at from: the span
+// of a machine's first sample never reaches before from, so it is clipped to
+// the window start before drains are subtracted. HostSeconds, for the host
+// charts, stays whole. A zero from means no window start.
+func WindowWeights(samples []store.JobSample, drains Drains, from time.Time) []WeightedSample {
 	previous := make(map[string]time.Time)
 	previousRunner := make(map[string]time.Time)
 	out := make([]WeightedSample, 0, len(samples))
 	for _, sample := range samples {
-		weighted := WeightedSample{JobSample: sample, ObservedSeconds: sampleSeconds(previous[sample.MachineID], sample.T)}
+		host := sampleSeconds(previous[sample.MachineID], sample.T)
+		observed := windowSpan(previous[sample.MachineID], sample.T, from)
+		weighted := WeightedSample{JobSample: sample, HostSeconds: host, ObservedSeconds: drains.eligible(sample.MachineID, sample.T, observed)}
 		previous[sample.MachineID] = sample.T
 		if sample.Online != nil && sample.Busy != nil {
-			weighted.RunnerSeconds = sampleSeconds(previousRunner[sample.MachineID], sample.T)
+			weighted.RunnerSeconds = drains.eligible(sample.MachineID, sample.T, windowSpan(previousRunner[sample.MachineID], sample.T, from))
 			previousRunner[sample.MachineID] = sample.T
 		}
 		out = append(out, weighted)
 	}
 	return out
+}
+
+// windowSpan is sampleSeconds with a first span clipped to the window start.
+func windowSpan(previous, current, from time.Time) float64 {
+	span := sampleSeconds(previous, current)
+	if previous.IsZero() && !from.IsZero() {
+		span = min(span, max(0, current.Sub(from).Seconds()))
+	}
+	return span
 }
 
 func sampleSeconds(previous, current time.Time) float64 {

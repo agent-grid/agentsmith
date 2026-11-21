@@ -20,6 +20,13 @@ type CapacityInput struct {
 	Attempts  []store.WorkflowAttempt
 	Merges    int
 	Target    float64
+	// End is the window's end (now); the sample window is [End − JobWindow,
+	// End]. Drains are the drain intervals overlapping it, left out of the
+	// sample-based numbers; an open one runs to End. Draining is the present
+	// intent per machine id: those machines leave the pool machine counts.
+	End      time.Time
+	Drains   []store.DrainInterval
+	Draining map[string]bool
 }
 
 func Capacity(in CapacityInput) api.Capacity {
@@ -33,14 +40,28 @@ func Capacity(in CapacityInput) api.Capacity {
 		target = observed
 	}
 	out := api.Capacity{Window: in.Window, MergesPerDayTarget: target, Pools: []api.CapacityPool{}, Hints: []api.Hint{}}
-	weights := Weights(in.Samples)
+	drains := NewDrains(in.Drains, in.End)
+	weights := WindowWeights(in.Samples, drains, in.End.Add(-in.JobWindow))
+	windowS := days * 86400
+	drained := make(map[string]float64)
+	for id := range drains {
+		drained[id] = drains.Inside(id, in.End.Add(-in.JobWindow), in.End)
+	}
 	var fleetMinutes, externalMinutes float64
 	poolMinutes := make(map[string]float64)
 	poolWeights := make(map[string][]WeightedSample)
 	poolMachines := make(map[string]int)
+	poolDraining := make(map[string]int)
 	var queues Population
+	fleetMachines, fleetDraining := 0, 0
 	for _, machine := range in.Machines {
+		if in.Draining[machine.ID] {
+			poolDraining[machine.OS]++
+			fleetDraining++
+			continue
+		}
 		poolMachines[machine.OS]++
+		fleetMachines++
 	}
 	for _, sample := range weights {
 		poolWeights[sample.OS] = append(poolWeights[sample.OS], sample)
@@ -64,9 +85,20 @@ func Capacity(in CapacityInput) api.Capacity {
 			externalMinutes += minutes
 		}
 	}
-	out.Fleet = capacityPool("fleet", len(in.Machines), fleetMinutes, days, observed, target, weights)
+	pool := func(name string, n, draining int, minutes float64, samples []WeightedSample) api.CapacityPool {
+		p := capacityPool(name, n, minutes, days, observed, target, samples, windowS, drained)
+		p.MachinesDraining = draining
+		return p
+	}
+	out.Fleet = pool("fleet", fleetMachines, fleetDraining, fleetMinutes, weights)
+	// A pool whose machines all drain stays listed, with 0 machines.
+	for os := range poolDraining {
+		if _, ok := poolMachines[os]; !ok {
+			poolMachines[os] = 0
+		}
+	}
 	for os, n := range poolMachines {
-		out.Pools = append(out.Pools, capacityPool(os, n, poolMinutes[os], days, observed, target, poolWeights[os]))
+		out.Pools = append(out.Pools, pool(os, n, poolDraining[os], poolMinutes[os], poolWeights[os]))
 	}
 	slices.SortFunc(out.Pools, func(a, b api.CapacityPool) int { return cmp.Compare(a.Name, b.Name) })
 	out.WallWorkflow, out.WallP95S = wallTime(in.Attempts)
@@ -94,11 +126,26 @@ func Capacity(in CapacityInput) api.Capacity {
 	return out
 }
 
-func capacityPool(name string, n int, minutes, days, observed, target float64, samples []WeightedSample) api.CapacityPool {
+// capacityPool builds one pool from its clipped samples. RunnersOnlineAvg is
+// the sum over the pool's machines of each machine's online runner-seconds ÷
+// its eligible time (the window minus its drain intervals), so a drain
+// neither counts as lost capacity nor as capacity; offline time still counts
+// as no runners online. A machine with no eligible time adds nothing.
+func capacityPool(name string, n int, minutes, days, observed, target float64, samples []WeightedSample, windowS float64, drained map[string]float64) api.CapacityPool {
 	totals := Totals(samples)
 	p := api.CapacityPool{Name: name, Machines: n, MergesPerDayObserved: observed, RunnerMinutesPerDay: minutes / days,
 		UtilizationPct: totals.Utilization()}
-	p.RunnersOnlineAvg = totals.Online / (days * 86400)
+	online := make(map[string]float64)
+	for _, sample := range samples {
+		if sample.Online != nil && sample.Busy != nil {
+			online[sample.MachineID] += float64(*sample.Online) * sample.RunnerSeconds
+		}
+	}
+	for id, seconds := range online {
+		if eligible := windowS - drained[id]; eligible > 0 {
+			p.RunnersOnlineAvg += seconds / eligible
+		}
+	}
 	hours := make(map[time.Time]SampleTotals)
 	for _, sample := range samples {
 		if sample.Online == nil || sample.Busy == nil {

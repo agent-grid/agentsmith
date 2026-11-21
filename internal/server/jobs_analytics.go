@@ -83,8 +83,19 @@ func (s *Server) capacity(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
+	intervals, err := s.Store.DrainIntervals(ctx, from, now)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	draining, err := s.Store.JobDrainingMachines(ctx)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, analytics.Capacity(analytics.CapacityInput{Window: window, JobWindow: d, Jobs: jobs,
-		Samples: samples, Machines: machines, Attempts: attempts, Merges: merges, Target: settings.MergesPerDayTarget}))
+		Samples: samples, Machines: machines, Attempts: attempts, Merges: merges, Target: settings.MergesPerDayTarget,
+		End: now, Drains: intervals, Draining: draining}))
 }
 
 func jobDashboardWindow(w http.ResponseWriter, r *http.Request, def string) (string, time.Duration, bool) {

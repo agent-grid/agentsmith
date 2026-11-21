@@ -21,6 +21,11 @@ type HeartbeatResult struct {
 	SamplesStored   int
 	SnapshotApplied bool // false when runners_ok was false or the snapshot was stale
 	RunnersChanged  bool // a runner appeared or its name, scope or GitHub id changed
+	// Drain is the instruction for the reply (SPEC.md §3.4), after this
+	// heartbeat's effect on it (a reboot return).
+	Drain api.DrainOrder
+	// StopsRecorded acknowledges the reported stops stored with their drain.
+	StopsRecorded []api.StopAck
 }
 
 // ApplyHeartbeat records one heartbeat for a machine in one transaction:
@@ -29,6 +34,12 @@ type HeartbeatResult struct {
 // not older than the stored snapshot, the runner set keyed by root hash.
 // It returns ErrNotFound when the machine is revoked or gone.
 func (s *Store) ApplyHeartbeat(ctx context.Context, machineID string, now time.Time, hb api.Heartbeat) (HeartbeatResult, error) {
+	return s.ApplyHeartbeatWith(ctx, machineID, now, HeartbeatContext{AgentSentAt: hb.SentAt}, hb)
+}
+
+// ApplyHeartbeatWith is ApplyHeartbeat with what the server knows beyond the
+// body: its own start, and whether it rewrote sent_at (SPEC.md §3.4).
+func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now time.Time, hc HeartbeatContext, hb api.Heartbeat) (HeartbeatResult, error) {
 	var out HeartbeatResult
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -36,6 +47,11 @@ func (s *Store) ApplyHeartbeat(ctx context.Context, machineID string, now time.T
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// last_seen_at before this heartbeat: the end of a silence (§3.4).
+	var prevSeen sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT last_seen_at FROM machines WHERE id = ?`, machineID).Scan(&prevSeen); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return out, err
+	}
 	// Liveness and host facts come from the newest receipt: a heartbeat that
 	// commits after a later one never moves last_seen_at backwards.
 	h := hb.Host
@@ -92,6 +108,11 @@ func (s *Store) ApplyHeartbeat(ctx context.Context, machineID string, now time.T
 		}
 	}
 
+	// Signal times move to the server's clock before they are stored.
+	if hb.RunnersOK {
+		hb.Runners = append([]api.RunnerState(nil), hb.Runners...)
+		correctSkew(hb.Runners, hc.AgentSentAt, now)
+	}
 	if hb.RunnersOK {
 		var storedSent sql.NullInt64
 		if err := tx.QueryRowContext(ctx, `SELECT runners_sent_at FROM machines WHERE id = ?`, machineID).Scan(&storedSent); err != nil {
@@ -107,6 +128,15 @@ func (s *Store) ApplyHeartbeat(ctx context.Context, machineID string, now time.T
 			}
 			out.SnapshotApplied, out.RunnersChanged = true, changed
 		}
+	}
+	// Reported stops first: evidence is stored before any transition, and
+	// whatever the runner snapshot's freshness.
+	if out.StopsRecorded, err = recordReportedStops(ctx, tx, machineID, now, hc, hb.Drain); err != nil {
+		return out, err
+	}
+	out.Drain, err = applyDrainHeartbeat(ctx, tx, machineID, now, hc, prevSeen, hb, out.SnapshotApplied)
+	if err != nil {
+		return out, err
 	}
 	return out, tx.Commit()
 }
@@ -155,13 +185,15 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 		}
 		_, err := tx.ExecContext(ctx,
 			`INSERT INTO runners (machine_id, root_hash, name, scope, github_runner_id, listener, busy, managed, failing,
-			   version, labels_json, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			   version, labels_json, first_seen_at, last_seen_at, drain, signalled_at, interrupted)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(machine_id, root_hash) DO UPDATE SET name = excluded.name, scope = excluded.scope,
 			   github_runner_id = excluded.github_runner_id, listener = excluded.listener, busy = excluded.busy,
 			   managed = excluded.managed, failing = excluded.failing, version = excluded.version,
-			   labels_json = excluded.labels_json, last_seen_at = excluded.last_seen_at`,
+			   labels_json = excluded.labels_json, last_seen_at = excluded.last_seen_at, drain = excluded.drain,
+			   signalled_at = excluded.signalled_at, interrupted = excluded.interrupted`,
 			machineID, r.RootHash, r.Name, r.Scope, gid, r.Listener, r.Busy, r.Managed, r.Failing,
-			r.Version, string(lj), Unix(now), Unix(now))
+			r.Version, string(lj), Unix(now), Unix(now), r.Drain, nullTimePtr(r.SignalledAt), r.Interrupted)
 		if err != nil {
 			return false, err
 		}
@@ -174,6 +206,13 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 		}
 	}
 	return changed, nil
+}
+
+func nullTimePtr(t *time.Time) any {
+	if t == nil {
+		return nil
+	}
+	return Unix(*t)
 }
 
 func nullInt(p *int) any {

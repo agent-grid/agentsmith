@@ -604,6 +604,12 @@ With `--json`, stdout holds exactly one JSON object and progress goes to stderr:
 - `runner add` prints its result when it created at least one runner.
 - Any other failure prints `{"error": {"code", "message"}}`, with `code` one of `usage`, `not_configured`, `unreachable`, `auth_refused`, `check_failed` or `error`.
 
+## Drain a machine before a reboot [admin]
+
+On the dashboard host: `agentsmith server drain <machine> --until reboot --wait`. Exit 0 means safe to reboot; 3, 4 and 5 mean still draining, offline or idle (`agentsmith help` lists them). `agentsmith server undrain <machine>` returns it to service; on the CI machine, `agentsmith agent undrain` does the same without the server.
+
+On the dashboard's own machine, "until reboot" never returns by itself: the server is down for the reboot too, so it never sees the silence it needs. Expect `server undrain` after the reboot, or choose `--until undrain`.
+
 ## Troubleshooting
 
 Start with `/usr/local/bin/agentsmith doctor` as the runner account (path B: `~/.local/bin/agentsmith doctor`), then `status`. Match the message:

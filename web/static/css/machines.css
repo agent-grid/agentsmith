@@ -121,3 +121,33 @@ table.t td.trend-td { padding-top: 4px; padding-bottom: 4px; }
 .status-cell.refused { flex-direction: column; align-items: flex-start; gap: 3px; }
 .status-times { display: inline-flex; gap: 4px; flex-wrap: wrap; }
 code .nobr { white-space: nowrap; }
+
+/* Drain (SPEC §3.4, §7): one line per state, a shape and a word */
+.status-stack { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+.drain-pill .word { white-space: nowrap; }
+.drain-box {
+  border: 1px solid var(--as-border); border-radius: var(--as-radius); background: var(--as-surface);
+  padding: 6px 12px; margin-bottom: 14px; font-size: 12.5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.drain-box[data-drain="drained"] { border-color: var(--as-pass); }
+.drain-box[data-drain="rebooted"] { border-color: var(--as-warn); }
+.drain-box .drain-waits { color: var(--as-text-muted); }
+.drain-meta { color: var(--as-text-muted); font-size: 12px; }
+.drain-list { list-style: none; margin: 0; padding: 0; }
+.drain-group + .drain-group { border-top: 1px solid var(--as-border); }
+.drain-group-head { margin: 0; padding: 8px 14px 2px; font-size: 12px; font-weight: 600; color: var(--as-text-muted); }
+.drain-runner { padding: 6px 14px; font-size: 12.5px; }
+.drain-runner + .drain-runner { border-top: 1px solid var(--as-border); }
+.drain-runner-main, .drain-interrupt { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.drain-interrupt { margin-top: 4px; }
+.drain-job { font-size: 12px; }
+.drain-started { padding: 8px 14px; font-size: 12.5px; border-top: 1px solid var(--as-border); }
+.dlg-choices { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.dlg-choices legend { padding: 0; margin-bottom: 4px; font-size: 12px; color: var(--as-text-muted); }
+.dlg-choices label, .dlg-check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.dlg-line { margin: 12px 0 0; font-size: 12.5px; }
+.dlg-state { margin: 0 0 10px; font-size: 12.5px; }
+.dlg-check { margin-top: 10px; font-size: 13px; }
+.drain-box .spacer { flex: 1; }
+.dlg-form .dlg-choices input, .dlg-check input { width: auto; flex: none; margin: 0; }
+.dlg-choices label { justify-content: flex-start; }

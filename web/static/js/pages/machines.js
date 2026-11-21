@@ -9,6 +9,7 @@ import * as kit from '../kit/index.js';
 import { withIcon } from '../icons/lucide.js';
 import { osIcon } from '../icons/platform.js';
 import * as ag from '../agent.js';
+import { drainChip } from '../drain.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Machines';
@@ -45,10 +46,16 @@ function trendCell(m, label, pct, key, detail) {
 }
 
 function statusCell(m) {
-  if (ag.isRefused(m)) return h('span', { class: 'status-cell refused' }, ag.refusedPill(m), h('span', { class: 'status-times' }, ag.refusedTimes(m)));
-  if (m.status !== 'offline') return machinePill(m.status);
-  return h('span', { class: 'status-cell' }, machinePill('offline'),
-    m.last_seen_at ? h('span', { class: 'seen-badge', title: fmtISO(m.last_seen_at) }, `last seen ${fmtAgo(m.last_seen_at)}`) : null);
+  const chip = drainChip(m);
+  let base;
+  if (ag.isRefused(m)) base = h('span', { class: 'status-cell refused' }, ag.refusedPill(m), h('span', { class: 'status-times' }, ag.refusedTimes(m)));
+  else if (m.status !== 'offline') base = machinePill(m.status);
+  else {
+    base = h('span', { class: 'status-cell' }, machinePill('offline'),
+      m.last_seen_at ? h('span', { class: 'seen-badge', title: fmtISO(m.last_seen_at) }, `last seen ${fmtAgo(m.last_seen_at)}`) : null);
+  }
+  // Drain is a second fact beside the status (SPEC §5.2), on its own line.
+  return chip ? h('span', { class: 'status-stack' }, base, chip) : base;
 }
 
 // Busy of online, now. An offline machine has no current count.

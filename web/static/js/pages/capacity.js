@@ -62,11 +62,15 @@ function hasData(c) {
   return hasJobs(c) || isNum(f.utilization_pct) || isNum(f.peak_hour_utilization_pct) || f.runners_online_avg > 0 || (c.hints || []).length > 0;
 }
 
+// Machines with a drain are left out of a pool's count (SPEC §6) but are
+// still enrolled.
+const enrolled = p => ((p && p.machines) || 0) + ((p && p.machines_draining) || 0);
+
 const ghConnected = settings => !settings || settings.github_token_set;
 
 // Truly nothing to show: one line and the next step.
 function emptyPage(ctx, c, settings, win) {
-  const machines = (c.fleet && c.fleet.machines) || 0;
+  const machines = enrolled(c.fleet);
   if (!ghConnected(settings)) return kit.emptyState({ text: 'No jobs yet.', action: { label: 'Connect GitHub', href: '#/settings', icon: 'plug', primary: true } });
   if (!machines) return kit.emptyState({ text: 'No machines yet.', action: { label: 'Add machine', href: '#/settings?add=1', icon: 'plus', primary: true } });
   if (win !== '7d') return kit.emptyState({ text: `No jobs in the ${WINDOW_WORDS[win] || win}.`, action: { label: 'View 7 days', onClick: () => ctx.setQuery({ window: '7d' }) } });
@@ -79,7 +83,7 @@ function statusRow(ctx, c, settings, win) {
     h('span', { class: 'spacer' }), act ? kit.action({ ...act, small: true }) : null);
   const wider = win !== '7d' ? { label: 'View 7 days', onClick: () => ctx.setQuery({ window: '7d' }) } : null;
   if (!ghConnected(settings)) return row('GitHub disconnected', { label: 'Connect GitHub', href: '#/settings', icon: 'plug' });
-  if (!c.fleet.machines) return row('No machines yet', { label: 'Add machine', href: '#/settings?add=1', icon: 'plus' });
+  if (!enrolled(c.fleet)) return row('No machines yet', { label: 'Add machine', href: '#/settings?add=1', icon: 'plus' });
   if (!hasJobs(c)) return row(`No jobs in the ${WINDOW_WORDS[win] || win}.`, wider);
   // Jobs ran but no default-branch push landed: the forecast has no input.
   if (!isNum(c.fleet.load_pct) && !(c.fleet.merges_per_day_observed > 0)) return row(`No default-branch pushes in the ${WINDOW_WORDS[win] || win}.`, wider);
@@ -230,7 +234,8 @@ function poolsTable(c) {
       cell: p => h('span', { class: 'cap-pool' }, p.name === 'fleet' ? null : osIcon(p.name), h('strong', null, poolName(p)),
         kit.infoTip(poolFacts(p, c.merges_per_day_target), { label: `${poolName(p)} runner minutes`, key: `pool:${p.name}` })),
     },
-    { label: 'Machines', num: true, cell: p => num(String(p.machines)) },
+    { label: 'Machines', num: true, cell: p => h('span', { class: 'nowrap' }, num(String(p.machines)),
+      p.machines_draining > 0 ? h('span', { class: 'muted small' }, ` · ${p.machines_draining} draining`) : null) },
     { label: 'Runners online', num: true, cell: p => num(n1(p.runners_online_avg)) },
     {
       label: 'Load at target', num: true,

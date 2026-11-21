@@ -137,19 +137,27 @@ func LoadVersion(home string) (Config, os.FileInfo, error) {
 
 // Update serializes read-modify-write operations across processes.
 func Update(home string, change func(*Config) error) error {
-	lock, err := Lock(home, "config", false)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	cfg, err := Load(home)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if err := change(&cfg); err != nil {
-		return err
-	}
-	file, err := os.CreateTemp(home, ".agent-*.json")
+	return Locked(home, func(tx *Tx) error {
+		cfg, err := tx.Load()
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := change(&cfg); err != nil {
+			return err
+		}
+		return tx.Save(cfg)
+	})
+}
+
+// Tx reads and writes agent.json while the config lock is held.
+type Tx struct{ home string }
+
+// Load reads agent.json.
+func (tx *Tx) Load() (Config, error) { return Load(tx.home) }
+
+// Save replaces agent.json atomically: a 0600 temp file, fsync, rename.
+func (tx *Tx) Save(cfg Config) error {
+	file, err := os.CreateTemp(tx.home, ".agent-*.json")
 	if err != nil {
 		return err
 	}
@@ -167,7 +175,19 @@ func Update(home string, change func(*Config) error) error {
 	if err := file.Close(); err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), filepath.Join(home, "agent.json"))
+	return os.Rename(file.Name(), filepath.Join(tx.home, "agent.json"))
+}
+
+// Locked runs fn with the config lock (flock on .config.lock) held: the lock
+// that join, agent undrain, runner add and runner remove write under. A drain
+// stop takes it after the per-root lock, never the other way round.
+func Locked(home string, fn func(*Tx) error) error {
+	lock, err := Lock(home, "config", false)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	return fn(&Tx{home: home})
 }
 
 // Lock releases the lock when its returned file is closed.

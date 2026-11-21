@@ -329,10 +329,10 @@ func TestHeartbeatAuthAndBounds(t *testing.T) {
 		},
 		"long host string": func(h *api.Heartbeat) { h.Host.CPUModel = strings.Repeat("c", maxString+1) },
 		"long runner name": func(h *api.Heartbeat) {
-			h.Runners = []api.RunnerState{{RootHash: "abc", Name: strings.Repeat("n", maxString+1)}}
+			h.Runners = []api.RunnerState{{RootHash: "abcabcabcabc", Name: strings.Repeat("n", maxString+1)}}
 		},
 		"long runner label": func(h *api.Heartbeat) {
-			h.Runners = []api.RunnerState{{RootHash: "abc", Labels: []string{strings.Repeat("l", maxString+1)}}}
+			h.Runners = []api.RunnerState{{RootHash: "abcabcabcabc", Labels: []string{strings.Repeat("l", maxString+1)}}}
 		},
 		"missing root hash": func(h *api.Heartbeat) { h.Runners = []api.RunnerState{{Name: "x"}} },
 	}
@@ -554,7 +554,7 @@ func TestRevoke(t *testing.T) {
 	if code, _ := e.heartbeat(er.AgentToken, hb); code != http.StatusOK {
 		t.Fatal(code)
 	}
-	e.mustStatus(http.StatusNoContent, "POST", "/api/ui/machines/"+er.MachineID+"/revoke", nil)
+	e.mustStatus(http.StatusNoContent, "POST", "/api/ui/machines/"+er.MachineID+"/revoke", api.MachineRevoke{Force: true})
 	if code, _ := e.heartbeat(er.AgentToken, hb); code != http.StatusUnauthorized {
 		t.Fatalf("heartbeat after revoke: %d", code)
 	}
@@ -563,7 +563,7 @@ func TestRevoke(t *testing.T) {
 		t.Fatalf("revoked machine listed: %+v", list.Items)
 	}
 	e.mustStatus(http.StatusNotFound, "GET", "/api/ui/machines/"+er.MachineID, nil)
-	e.mustStatus(http.StatusNotFound, "POST", "/api/ui/machines/"+er.MachineID+"/revoke", nil)
+	e.mustStatus(http.StatusNotFound, "POST", "/api/ui/machines/"+er.MachineID+"/revoke", api.MachineRevoke{Force: true})
 	e.mustStatus(http.StatusNotFound, "PATCH", "/api/ui/machines/"+er.MachineID, api.MachinePatch{DisplayName: "x"})
 	if n := e.runnerCount(er.MachineID); n != 0 {
 		t.Fatalf("runners kept after revoke: %d", n)

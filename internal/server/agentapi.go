@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -23,6 +24,8 @@ const (
 	maxRunnerLabels = 64
 	maxTokenLen     = 128
 )
+
+var rootHash = regexp.MustCompile(`^[0-9a-f]{12}$`)
 
 // newMachineID returns "m_" + 16 hex characters.
 func newMachineID() (string, error) {
@@ -251,13 +254,33 @@ func validateHeartbeat(hb *api.Heartbeat) error {
 	for i := range hb.Samples {
 		hb.Samples[i] = sanitizeSample(hb.Samples[i])
 	}
+	if d := hb.Drain; d != nil {
+		for _, f := range []struct{ name, v string }{{"drain state", d.State}, {"drain boot", d.Boot}} {
+			if err := checkString(f.name, f.v); err != nil {
+				return err
+			}
+		}
+		if len(d.Stops) > maxRunners {
+			return fmt.Errorf("at most %d stops per heartbeat", maxRunners)
+		}
+		for _, st := range d.Stops {
+			if !rootHash.MatchString(st.RootHash) {
+				return errors.New("stop root_hash must be 12 lowercase hex digits")
+			}
+			if err := checkString("stop name", st.Name); err != nil {
+				return err
+			}
+		}
+	}
 	if !hb.RunnersOK {
 		hb.Runners = nil
 		return nil
 	}
 	for _, rs := range hb.Runners {
-		if rs.RootHash == "" {
-			return errors.New("runner root_hash is required")
+		// The first 12 hex digits of a SHA-256: anything else is refused, so
+		// no text an agent chose reaches a terminal through it (§3.2).
+		if !rootHash.MatchString(rs.RootHash) {
+			return errors.New("runner root_hash must be 12 lowercase hex digits")
 		}
 		for _, f := range []struct{ name, v string }{
 			{"runner root_hash", rs.RootHash}, {"runner name", rs.Name}, {"runner scope", rs.Scope}, {"runner version", rs.Version},
@@ -265,6 +288,12 @@ func validateHeartbeat(hb *api.Heartbeat) error {
 			if err := checkString(f.name, f.v); err != nil {
 				return err
 			}
+		}
+		switch rs.Drain {
+		case "", api.RunnerJob, api.RunnerStopping, api.RunnerStuck, api.RunnerUncertain, api.RunnerStopped,
+			api.RunnerListening, api.RunnerWrapper:
+		default:
+			return errors.New("unknown runner drain state")
 		}
 		if len(rs.Labels) > maxRunnerLabels {
 			return fmt.Errorf("at most %d labels per runner", maxRunnerLabels)
@@ -323,10 +352,13 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	now := s.Now()
 	// A zero sent_at counts as now; one far in the future is clamped so a
 	// skewed clock cannot freeze the stored snapshot.
+	// The rewritten sent_at still orders the runner snapshot, but it is not
+	// a usable scan time for drain readiness (SPEC.md §3.4).
+	hc := store.HeartbeatContext{Since: s.started, AgentSentAt: hb.SentAt}
 	if hb.SentAt.IsZero() {
-		hb.SentAt = now
+		hb.SentAt, hc.SentClamped = now, true
 	} else if lim := now.Add(store.SampleMaxFuture); hb.SentAt.After(lim) {
-		hb.SentAt = lim
+		hb.SentAt, hc.SentClamped = lim, true
 	}
 	// Last entry wins when an agent reports the same root twice.
 	if len(hb.Runners) > 1 {
@@ -342,7 +374,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		}
 		hb.Runners = dedup
 	}
-	res, err := s.Store.ApplyHeartbeat(r.Context(), id, now, hb)
+	res, err := s.Store.ApplyHeartbeatWith(r.Context(), id, now, hc, hb)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "unknown or revoked agent credential")
 		return
@@ -355,5 +387,6 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		s.onRunnersChanged(r.Context(), id)
 	}
 	info := s.serverInfo()
-	writeJSON(w, http.StatusOK, api.HeartbeatResponse{ServerTime: now.UTC(), Server: &info})
+	order := res.Drain
+	writeJSON(w, http.StatusOK, api.HeartbeatResponse{ServerTime: now.UTC(), Server: &info, Drain: &order, StopsRecorded: res.StopsRecorded})
 }

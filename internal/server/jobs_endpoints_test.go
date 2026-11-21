@@ -213,7 +213,9 @@ func TestDemoMakesEachJobsEndpointUseful(t *testing.T) {
 	request := jobEndpointRequests(t, s)
 	var overview api.Overview
 	decodeEndpoint(t, request("/api/ui/overview?window=7d"), &overview)
-	if overview.Machines.Total != 4 || overview.Machines.Online != 3 || overview.Runners.Total != 9 ||
+	// mini-2 drains in the demo: counted as draining, not online (§6).
+	if overview.Machines.Total != 4 || overview.Machines.Online != 2 || overview.Machines.Draining != 1 || overview.Runners.Total != 9 ||
+		len(overview.Draining) != 1 || overview.Draining[0].MachineID != "mini-2" ||
 		len(overview.Running) == 0 || overview.UtilizationPct == nil || overview.Jobs.Count < 1200 ||
 		overview.HostedMinutes <= 0 || overview.OtherMinutes <= 0 {
 		t.Fatal("demo overview is missing fleet and job data")

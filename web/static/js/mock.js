@@ -82,7 +82,41 @@ const MACHINES = [
     agent: { protocol_version: 3, rejected: 'agent_too_new' },
     offlineSince: HEALTHY ? null : T0 - 3 * HOUR - 17 * MIN,
   },
+  // Drain scenarios (SPEC.md §3.4): drained, undrained locally, and a drain
+  // requested while the machine was down.
+  {
+    id: 'm-9d4c7b12', display_name: 'mini-3', perf: 1.05, idle: 2, disk_total: 494 * GiB, disk_used: 120 * GiB,
+    host: { hostname: 'mini-3', os: 'darwin', arch: 'arm64', cpu_model: 'Apple M2 Pro', cores: 10, mem_total: 32 * GiB, kernel: 'Darwin 24.6.0', uptime_s: 0, agent_version: 'v0.4.0' },
+    agent: { protocol_version: 2 },
+    offlineSince: null,
+  },
+  {
+    id: 'm-3e8a5f60', display_name: 'box-3', perf: 1.1, idle: 4, disk_total: 160 * GiB, disk_used: 52 * GiB,
+    host: { hostname: 'box-3', os: 'linux', arch: 'arm64', cpu_model: 'Ampere Altra', cores: 8, mem_total: 16 * GiB, kernel: '6.8.0-49-generic', uptime_s: 0, agent_version: 'v0.4.0' },
+    agent: { protocol_version: 2 },
+    offlineSince: null,
+  },
+  {
+    id: 'm-6b1f0e47', display_name: 'box-4', perf: 1.2, idle: 3, disk_total: 160 * GiB, disk_used: 88 * GiB,
+    host: { hostname: 'box-4', os: 'linux', arch: 'amd64', cpu_model: 'Intel Xeon E-2276G', cores: 4, mem_total: 8 * GiB, kernel: '6.1.0-26-amd64', uptime_s: 0, agent_version: 'v0.4.0' },
+    agent: { protocol_version: 2 },
+    offlineSince: HEALTHY ? null : T0 - 41 * MIN,
+  },
 ].map((m, i) => ({ ...m, created_at: DATA_START - (2 + i) * HOUR, revoked: false }));
+
+// Drains by machine id (SPEC.md §3.4). from: the request; kind picks the
+// scenario drainView renders. ?mock=healthy has none. Mutated by PUT and
+// DELETE /drain.
+const DRAINS = new Map(HEALTHY ? [] : [
+  ['m-7f3a1c20', { kind: 'draining', from: T0 - 18 * MIN, until: 'reboot', by: 'dashboard' }],
+  ['m-c41d8e09', { kind: 'idle', from: T0 - 25 * MIN, until: 'undrain', by: 'cli' }],
+  ['m-5e0f6a3b', { kind: 'drained', from: T0 - 4 * HOUR, until: 'undrain', by: 'dashboard', drainedAt: T0 - 3 * HOUR - 40 * MIN }],
+  ['m-9d4c7b12', { kind: 'drained', from: T0 - 35 * MIN, until: 'reboot', by: 'dashboard', drainedAt: T0 - 28 * MIN }],
+  ['m-3e8a5f60', { kind: 'overridden', from: T0 - 2 * HOUR, until: 'undrain', by: 'dashboard', overriddenAt: T0 - HOUR - 48 * MIN }],
+  ['m-6b1f0e47', { kind: 'pending', from: T0 - 12 * MIN, until: 'reboot', by: 'cli' }],
+]);
+let nextRev = T0;
+for (const d of DRAINS.values()) d.rev = Math.round(d.from);
 
 const MAC = ['self-hosted', 'macOS', 'ARM64'];
 const LNX = ['self-hosted', 'Linux', 'X64'];
@@ -97,8 +131,25 @@ const RUNNERS = [
   { machine: 'box-1', root_hash: '9a0b1c2d3e4f', name: 'box-1-9a0b', scope: 'acme/web', github_runner_id: 104, managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'] },
   { machine: 'box-1', root_hash: '7c8d9e0f1a2b', name: 'box-1-7c8d', scope: 'acme/web', github_runner_id: 105, managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'], failingSince: HEALTHY ? undefined : T0 - 2 * DAY },
   { machine: 'box-2', root_hash: '1f2e3d4c5b6a', name: 'box-2-1f2e', scope: 'acme/web', github_runner_id: 106, managed: true, version: '2.320.0', labels: [...LNX, 'linux-fleet'] },
-  { machine: 'box-2', root_hash: '6b5a4c3d2e1f', name: 'ci-linux-2', scope: 'acme/api', github_runner_id: 61, managed: false, github_labels: [...LNX] },
+  { machine: 'box-2', root_hash: '6b5a4c3d2e1f', name: 'ci-linux-2', scope: 'acme/api', github_runner_id: 61, managed: false, github_labels: [...LNX], stoppedAt: HEALTHY ? undefined : T0 - 3 * HOUR - 50 * MIN },
+  // Runners with no scope never take a simulated job.
+  { machine: 'box-1', root_hash: 'e1d2c3b4a596', name: 'ci-linux-svc', managed: false },
+  { machine: 'mini-3', root_hash: '4c5d6e7f8091', name: 'mini-3-4c5d', managed: true, version: '2.321.0', labels: [...MAC, 'mac-fleet'] },
+  { machine: 'box-3', root_hash: '8e9fa0b1c2d3', name: 'box-3-8e9f', managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'] },
+  { machine: 'box-4', root_hash: '2a3b4c5d6e7f', name: 'box-4-2a3b', managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'] },
 ];
+
+// When a managed runner stopped for its machine's drain (stops land 20 s
+// apart after the request). Undefined: still running.
+function drainStop(r) {
+  if (r.stoppedAt) return r.stoppedAt;
+  const m = runnerMachine(r);
+  const d = DRAINS.get(m.id);
+  if (!r.managed || !d || d.kind === 'overridden' || d.kind === 'pending' || d.kind === 'draining') return undefined;
+  const i = RUNNERS.filter(x => x.machine === r.machine && x.managed).indexOf(r);
+  // Busy runners are never stopped: the stop waits for the job's end.
+  return Math.max(d.from + (i + 1) * 20 * S, (runnerFree.get(r.name) || 0) + 5 * S);
+}
 
 const machineByName = name => MACHINES.find(m => m.display_name === name || m.host.hostname === name);
 const runnerMachine = r => MACHINES.find(m => m.host.hostname === r.machine);
@@ -148,6 +199,11 @@ function eligibleRunners(repo, kind, at) {
     const m = runnerMachine(r);
     if (m.offlineSince && at >= m.offlineSince - 10 * MIN) return false;
     if (r.failingSince && at >= r.failingSince) return false;
+    // Drain: managed runners take nothing after the request; a stopped
+    // runner takes nothing once stopped.
+    const d = DRAINS.get(m.id);
+    if (r.managed && d && d.kind !== 'overridden' && at >= d.from - 10 * MIN) return false;
+    if (r.stoppedAt && at >= r.stoppedAt - 10 * MIN) return false;
     const os = m.host.os;
     return (kind === 'mac' && os === 'darwin') || (kind === 'linux' && os === 'linux');
   });
@@ -256,6 +312,21 @@ function diurnal(ms) {
     if (e.event === 'push' && (e.repo === 'acme/web' || rnd() < 0.35)) {
       simulateRun(e.repo, wfs[1], e.at + between(1, 3) * S, 'push', 'main', e.sha);
     }
+  }
+  // mini-1 drains while its managed runner runs a long job.
+  const d1 = DRAINS.get('m-7f3a1c20');
+  if (d1) {
+    const runner = RUNNERS.find(r => r.name === 'mini-1-a1b2');
+    const created = d1.from - 3 * MIN;
+    const start = Math.max(created + 40 * S, runnerFree.get(runner.name) || 0);
+    const sha = hex(40);
+    const run = { id: nextRunID += 17, repo: 'acme/web', workflow: 'CI', event: 'pull_request', branch: 'feat/billing-export', sha, created, attempt: 1 };
+    RUNS.push(run);
+    JOBS.push({
+      id: nextJobID += 11, run_id: run.id, run_attempt: 1, repo: 'acme/web', workflow: 'CI', name: 'e2e (safari)', branch: run.branch,
+      event: run.event, head_sha: sha, created, kind: 'mac', start, end: T0 + 25 * MIN, conclusion: 'success', labels: MAC, runner, machine: runnerMachine(runner),
+    });
+    runnerFree.set(runner.name, T0 + 25 * MIN);
   }
   // Defence in depth: one non-GitHub URL that must not become a link.
   const victim = JOBS.find(j => j.repo === 'acme/api' && j.created < T0 - 4 * DAY && !j.skipped);
@@ -403,6 +474,8 @@ function runnerListening(r, at) {
   const m = runnerMachine(r);
   if (!machineOnline(m, at) || at < DATA_START) return false;
   if (r.failingSince && at >= r.failingSince) return false;
+  const stop = drainStop(r);
+  if (stop && at >= stop) return false;
   return true;
 }
 
@@ -523,15 +596,18 @@ function overview(q, mode) {
   const data = scenarioData(mode);
   const machines = data.machines;
   const status = m => machineStatus(data, m, now);
-  const mc = { total: machines.length, online: 0, busy: 0, offline: 0 };
+  // Machines with a drain and their runners count as draining only (SPEC §6).
+  const mc = { total: machines.length, online: 0, busy: 0, offline: 0, draining: 0 };
   for (const m of machines) {
     const st = status(m);
-    if (st === 'offline') mc.offline++;
+    if (hasDrain(m)) mc.draining++;
+    else if (st === 'offline') mc.offline++;
     else { mc.online++; if (st === 'busy') mc.busy++; }
   }
-  const rc = { total: data.runners.length, online: 0, busy: 0, offline: 0 };
+  const rc = { total: data.runners.length, online: 0, busy: 0, offline: 0, draining: 0 };
   for (const r of data.runners) {
-    if (runnerListening(r, now)) {
+    if (hasDrain(runnerMachine(r))) rc.draining++;
+    else if (runnerListening(r, now)) {
       rc.online++;
       if (runnerBusy(data, r, now)) rc.busy++;
     } else rc.offline++;
@@ -582,6 +658,8 @@ function overview(q, mode) {
     timeseries: series.map(p => ({ t: iso(p.bt), jobs_started: p.started, busy_runners: Math.round(p.busy * 100) / 100, online_runners: round1(p.online), cpu_pct: p.cpu })),
     github: githubStatus(mode, now),
     agents: agentCounts(machines, now),
+    draining: machines.filter(hasDrain).map(m => drainSummary(m, drainView(data, m, now)))
+      .sort((a, b) => a.machine_name.localeCompare(b.machine_name)),
   };
 }
 
@@ -602,6 +680,106 @@ function lastCheckIn(m, now) {
   if (machineOnline(m, now)) return Math.floor(now / S) * S - ((Math.floor(now / S) % 9) + 1) * S;
   return Math.floor((m.offlineSince - 2 * S) / S) * S;
 }
+
+// ---------------------------------------------------------------------------
+// Drain (SPEC.md §3.4): MachineDrain, DrainSummary, counts.
+
+const RUNNER_WAITING = ['job', 'stopping', 'stuck', 'uncertain'];
+const RUNNER_LISTENING = ['listening', 'wrapper'];
+
+function runnerJobsNow(data, r, now) {
+  return data.jobs.filter(j => j.runner === r && j.start <= now && j.end > now).map(j => jobAt(j, now));
+}
+
+// One runner's drain state now, from the simulation.
+function drainRunner(data, m, r, d, now) {
+  const out = { root_hash: r.root_hash, managed: !!r.managed, state: 'stopped' };
+  if (r.name) out.name = r.name;
+  const jobs = runnerJobsNow(data, r, now);
+  if (d.kind === 'pending') return { ...out, state: '' };
+  // Serving again by a local undrain: the agent reports no drain states.
+  if (d.kind === 'overridden') return { ...out, state: '' };
+  if (jobs.length) return { ...out, state: 'job', jobs };
+  const stop = drainStop(r);
+  if (r.managed && !r.stoppedAt) {
+    if (stop && now >= stop + 30 * S) return { ...out, state: 'stopped', signalled_at: iso(stop - 5 * S) };
+    if (stop) return { ...out, state: 'stopping', signalled_at: iso(stop - 5 * S) };
+    return { ...out, state: runnerListening(r, now) ? 'stopping' : 'stopped' };
+  }
+  if (r.stoppedAt && now >= r.stoppedAt) return out;
+  return { ...out, state: runnerListening(r, now) ? 'listening' : 'stopped' };
+}
+
+function drainView(data, m, now) {
+  const d = DRAINS.get(m.id);
+  if (!d) return null;
+  const online = machineOnline(m, now);
+  const lastSeen = lastCheckIn(m, now);
+  const runners = data.runners.filter(r => runnerMachine(r) === m).map(r => drainRunner(data, m, r, d, online ? now : lastSeen));
+  const out = {
+    state: 'draining', until: d.until, rev: d.rev, requested_at: iso(d.from), requested_by: d.by,
+    runners, jobs_started_since: data.jobs.filter(j => j.machine === m && j.start >= d.from && j.start <= now).length,
+  };
+  const age = now - d.from;
+  if (d.kind === 'draining' && m.id === 'm-7f3a1c20') {
+    // A stop that outlived its runner: removed after a possible interruption.
+    const at = d.from + 50 * S;
+    runners.push({
+      root_hash: 'b7e6d5c4a3f2', name: 'mini-1-0e9d', managed: true, state: 'stopped', signalled_at: iso(at), interrupted: true,
+      jobs: [{
+        id: 33159990001, run_id: 11873499001, repo: 'acme/web', workflow: 'CI', name: 'unit (macos)', branch: 'agent/add-metrics', event: 'pull_request',
+        status: 'completed', conclusion: 'cancelled', created_at: iso(at - 9 * S), started_at: iso(at - 2 * S), completed_at: iso(at + 3 * S),
+        queue_s: 7, duration_s: 5, runner_id: 108, runner_name: 'mini-1-0e9d', runner_group: 'Default', ran_on: 'fleet',
+        machine_id: m.id, machine_name: m.display_name, html_url: 'https://github.com/acme/web/actions/runs/11873499001/job/33159990001',
+      }],
+    });
+  }
+  const waiting = runners.filter(r => RUNNER_WAITING.includes(r.state)).length;
+  const listening = runners.filter(r => RUNNER_LISTENING.includes(r.state)).length;
+  switch (d.kind) {
+    case 'pending':
+      out.state = 'pending';
+      out.reason = online ? (age < 12 * S ? 'waiting' : m.agent.protocol_version < 2 ? 'unsupported' : 'waiting') : 'offline';
+      return out;
+    case 'overridden':
+      out.state = 'overridden';
+      out.reported_at = iso(d.overriddenAt);
+      break;
+    case 'drained':
+      out.state = 'drained';
+      out.reported_at = iso(online ? lastSeen : lastSeen);
+      out.drained_at = iso(d.drainedAt);
+      break;
+    default:
+      out.reported_at = iso(lastSeen);
+      if (d.kind === 'new' && online && age < 12 * S) {
+        out.state = 'pending'; out.reason = m.agent.protocol_version < 2 ? 'unsupported' : 'waiting';
+        delete out.reported_at;
+        return out;
+      }
+      if (waiting) out.state = 'draining';
+      else if (listening) { out.state = 'idle'; out.reason = runners.some(r => r.state === 'listening') ? 'listening' : 'wrapper'; }
+      else if (d.kind === 'new' && age < 2 * MIN) { out.state = 'idle'; out.reason = 'quiet'; }
+      else { out.state = 'drained'; out.drained_at = iso(d.from + 2 * MIN); }
+  }
+  if (!online) out.stale = true;
+  if (!online && !out.reported_at) out.reported_at = iso(lastSeen);
+  return out;
+}
+
+function drainSummary(m, d) {
+  const out = {
+    machine_id: m.id, machine_name: m.display_name, state: d.state, until: d.until,
+    waiting: d.runners.filter(r => RUNNER_WAITING.includes(r.state)).length,
+    listening: d.runners.filter(r => RUNNER_LISTENING.includes(r.state)).length,
+  };
+  if (d.reason) out.reason = d.reason;
+  if (d.stale) out.stale = true;
+  if (d.reported_at) out.reported_at = d.reported_at;
+  return out;
+}
+
+const hasDrain = m => DRAINS.has(m.id);
 
 function machineView(data, m, now) {
   const online = machineOnline(m, now);
@@ -656,6 +834,11 @@ function machineView(data, m, now) {
     runners: counts,
     utilization_pct: onSum ? round1((busySum / onSum) * 100) : null,
     agent: agentView(m, now),
+    ...(() => {
+      const d = drainView(data, m, now);
+      if (d) return { drain: d };
+      return m.returningUntil && now < m.returningUntil ? { returning: true } : {};
+    })(),
     spark_t: sparkT,
     cpu_spark: spark,
     mem_spark: memSpark,
@@ -776,10 +959,52 @@ function renameMachine(id, body, mode) {
   return machineView(data, m, Date.now());
 }
 
-function revokeMachine(id, mode) {
-  const { m } = findMachine(mode, id);
+// Revoke needs drained by the one rule, or force (SPEC §3.4); 409 otherwise.
+function revokeMachine(id, body, mode) {
+  const { data, m } = findMachine(mode, id);
+  const d = drainView(data, m, Date.now());
+  const safe = d && d.state === 'drained' && !d.stale;
+  if (!safe && !(body && body.force === true)) {
+    throw new ApiError(409, 'conflict', 'This machine is not drained. Drain it first, or disconnect without draining.');
+  }
   m.revoked = true;
+  DRAINS.delete(m.id);
   return null;
+}
+
+// PUT /drain: start, change until, or drain again after a local undrain.
+// Only a start is limited: 6 per machine per hour.
+function drainMachine(id, body, mode) {
+  const { data, m } = findMachine(mode, id);
+  const until = body && body.until;
+  if (until !== 'reboot' && until !== 'undrain') throw new ApiError(400, 'bad_request', 'until must be reboot or undrain.');
+  const now = Date.now();
+  const cur = DRAINS.get(m.id);
+  if (cur && cur.kind !== 'overridden') {
+    cur.until = until;
+    return machineView(data, m, now);
+  }
+  m.drainStarts = (m.drainStarts || []).filter(t => t > now - HOUR);
+  if (m.drainStarts.length >= 6) {
+    const wait = Math.ceil((m.drainStarts[0] + HOUR - now) / MIN);
+    throw new ApiError(429, 'rate_limited', `Too many drains of this machine; retry in ${wait} min.`);
+  }
+  m.drainStarts.push(now);
+  nextRev = Math.max(nextRev + 1, now);
+  DRAINS.set(m.id, { kind: 'new', from: now, until, by: 'dashboard', rev: nextRev });
+  delete m.returningUntil;
+  return machineView(data, m, now);
+}
+
+// DELETE /drain: undrain; never refused, a serving machine is unchanged.
+function undrainMachine(id, mode) {
+  const { data, m } = findMachine(mode, id);
+  const now = Date.now();
+  if (DRAINS.delete(m.id)) {
+    m.returningUntil = now + 15 * S;
+    for (const r of RUNNERS) if (r.machine === m.host.hostname && r.managed) r.stoppedAt = undefined;
+  }
+  return machineView(data, m, now);
 }
 
 function encodeCursor(n) { return btoa(`o:${n}`); }
@@ -976,7 +1201,8 @@ function capacity(q, mode) {
     const headroom = perMerge ? (0.7 * available) / perMerge - target : null;
     return {
       name,
-      machines: machines.length,
+      machines: machines.filter(m => !hasDrain(m)).length,
+      machines_draining: machines.filter(hasDrain).length,
       runners_online_avg: round1(onAvg),
       merges_per_day_observed: mergesPerDay,
       runner_minutes_per_merge: round1(perMerge),
@@ -1211,7 +1437,10 @@ export async function handle(method, path, body, mode) {
   if (m && method === 'GET') return machineDetail(decodeURIComponent(m[1]), q, mode);
   if (m && method === 'PATCH') return renameMachine(decodeURIComponent(m[1]), body, mode);
   m = p.match(/^\/api\/ui\/machines\/([^/]+)\/revoke$/);
-  if (m && method === 'POST') return revokeMachine(decodeURIComponent(m[1]), mode);
+  if (m && method === 'POST') return revokeMachine(decodeURIComponent(m[1]), body, mode);
+  m = p.match(/^\/api\/ui\/machines\/([^/]+)\/drain$/);
+  if (m && method === 'PUT') return drainMachine(decodeURIComponent(m[1]), body, mode);
+  if (m && method === 'DELETE') return undrainMachine(decodeURIComponent(m[1]), mode);
   if (route === 'GET /api/ui/jobs') return jobsList(q, mode);
   if (route === 'GET /api/ui/repos') return repos(q, mode);
   if (route === 'GET /api/ui/benchmarks') return benchmarks(q, mode);

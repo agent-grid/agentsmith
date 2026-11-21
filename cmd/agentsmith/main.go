@@ -27,9 +27,11 @@ Usage:
   agentsmith server init [--tailscale | --listen ADDR] [--password-stdin | --password-file F] [--json]
   agentsmith server [run] [--listen ADDR] [--tls-cert F --tls-key F]
   agentsmith server passwd | token create [--json] | github set-token | doctor [--json]
+  agentsmith server drain <machine> --until reboot|undrain [--wait] [--timeout 30m] | undrain <machine>
   agentsmith join <server-url> [-] [--token-file F] [--json] [--re-enroll]   # token: stdin, file or AGENTSMITH_JOIN_TOKEN
   agentsmith join --check <server-url> [--allow-http]
   agentsmith agent [run]
+  agentsmith agent undrain                      # on the CI machine: back in service without the server
   agentsmith runner list [--json] | add [--json] | remove | observe
   agentsmith service install|uninstall|status server|agent
   agentsmith status [--json]
@@ -39,7 +41,8 @@ Usage:
 
 Exit codes: 0 ok, 1 error, 2 usage, 3 not configured, 4 server unreachable,
 5 auth refused, 6 doctor check failed. upgrade: 3 restored the old binary,
-4 not confirmed (SPEC §9.1). No command prompts; secrets go in on
+4 not confirmed (SPEC §9.1). server drain --wait: 3 still draining,
+4 pending or stale, 5 idle, 6 gave up (SPEC §8). No command prompts; secrets go in on
 stdin or by file.
 `
 

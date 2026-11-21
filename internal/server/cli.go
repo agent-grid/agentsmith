@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 )
@@ -20,6 +21,8 @@ const serverUsage = `Usage:
   agentsmith server github set-token [--provision] [--token-file FILE]   # else the token on stdin
   agentsmith server watch add|remove|list [owner/repo]
   agentsmith server doctor [--data-dir DIR] [--json]
+  agentsmith server drain <machine> --until reboot|undrain [--wait] [--timeout 30m] [--data-dir DIR]
+  agentsmith server undrain <machine> [--data-dir DIR]
 `
 
 // cli carries the process streams so commands can be tested.
@@ -35,6 +38,9 @@ type cli struct {
 	writeConfig func(Config) error
 	// health replaces server doctor's GET /healthz in tests (nil: real).
 	health func(ctx context.Context, publicURL string) error
+	// now and sleep drive server drain --wait in tests (nil: real time).
+	now   func() time.Time
+	sleep func(time.Duration)
 }
 
 func osCLI() *cli {
@@ -74,6 +80,10 @@ func (c *cli) main(args []string) error {
 		return c.watch(args[1:])
 	case "doctor":
 		return c.doctor(args[1:])
+	case "drain":
+		return c.drain(args[1:])
+	case "undrain":
+		return c.undrain(args[1:])
 	case "help", "-h", "--help":
 		fmt.Fprint(c.stdout, serverUsage)
 		return nil
