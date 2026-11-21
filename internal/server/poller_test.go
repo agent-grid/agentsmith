@@ -39,6 +39,8 @@ func TestPollerRetriesCompletedRerunAndThrottles(t *testing.T) {
 	s := jobTestServer(t, false)
 	ctx := t.Context()
 	start := s.Now()
+	now := start
+	s.Now = func() time.Time { return now }
 	var phase atomic.Int32
 	var requests, secondPages atomic.Int32
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -141,6 +143,7 @@ func TestPollerRetriesCompletedRerunAndThrottles(t *testing.T) {
 	poll()
 	checkpoint(2, 1, 1)
 	phase.Store(2)
+	now = now.Add(time.Minute)
 	poll()
 	checkpoint(2, 2, 102)
 	if got := secondPages.Load(); got != 2 {
@@ -167,7 +170,7 @@ func TestPollerRetriesCompletedRerunAndThrottles(t *testing.T) {
 	phase.Store(4)
 	poll()
 	status, err = s.Store.JobGitHubStatus(ctx)
-	if err != nil || status.NextRetryAt == nil || !status.NextRetryAt.Equal(start.Add(75*time.Second)) ||
+	if err != nil || status.NextRetryAt == nil || !status.NextRetryAt.Equal(now.Add(75*time.Second)) ||
 		status.RateRemaining == nil || *status.RateRemaining != 0 {
 		t.Fatalf("throttle status = %+v, error = %v", status, err)
 	}

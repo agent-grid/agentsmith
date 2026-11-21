@@ -20,13 +20,14 @@ var (
 
 type RepoPoll struct {
 	DefaultBranch string
+	LastError     string
 	FirstPoll     *time.Time
 }
 
 func (s *Store) JobRepo(ctx context.Context, repo string) (RepoPoll, error) {
 	var info RepoPoll
 	var first sql.NullInt64
-	err := s.DB.QueryRowContext(ctx, "SELECT default_branch, first_polled_at FROM repos WHERE full_name = ?", strings.ToLower(repo)).Scan(&info.DefaultBranch, &first)
+	err := s.DB.QueryRowContext(ctx, "SELECT default_branch, first_polled_at, last_error FROM repos WHERE full_name = ?", strings.ToLower(repo)).Scan(&info.DefaultBranch, &first, &info.LastError)
 	if errors.Is(err, sql.ErrNoRows) {
 		return info, nil
 	}
@@ -112,28 +113,13 @@ func upsertPollRun(ctx context.Context, db pollRunExecutor, repo string, run git
 }
 
 type JobRunFailures struct {
-	Updated        time.Time
-	Attempt, Count int
+	Count       int
+	NextRetryAt time.Time
+	NotFound    bool
 }
 
 func JobRunFailureKey(id int64) string {
 	return "github_run_failures/" + strconv.FormatInt(id, 10)
-}
-
-func (s *Store) MarkPollRunGone(ctx context.Context, id int64) error {
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE runs SET status='completed',conclusion='gone' WHERE id=?`, id); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status='completed',conclusion='gone'
-		WHERE run_id=? AND status<>'completed'`, id); err != nil {
-		return err
-	}
-	return tx.Commit()
 }
 
 func (s *Store) SavePollJobs(ctx context.Context, repo string, run github.Run, jobs []github.Job, now time.Time) error {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -12,7 +13,6 @@ import (
 )
 
 const backfillRequestsPerCycle = 8
-const runSyncMaxAge = 7 * 24 * time.Hour
 const liveJobHorizon = time.Hour
 
 func (s *Server) pollLoop(ctx context.Context) {
@@ -117,14 +117,22 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 }
 
 type repoCycle struct {
-	name                string
-	info                store.RepoPoll
-	liveFrom            time.Time
-	live, history       github.RunListing
-	historyDone         bool
-	active, recent, old []github.Run
-	refreshed, listed   map[int64]bool
+	name                          string
+	info                          store.RepoPoll
+	liveFrom                      time.Time
+	live, history                 github.RunListing
+	historyDone, recoveredMissing bool
+	active, recent, old, retries  []runPollWork
+	refreshed, listed, missing    map[int64]bool
 }
+
+type runPollWork struct {
+	run      github.Run
+	refresh  bool
+	failures store.JobRunFailures
+}
+
+var errRunNotFound = errors.New("not found or no access")
 
 type repoListingState struct {
 	Live, History  github.RunListing
@@ -155,7 +163,7 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 			}
 			info.FirstPoll = &p.now
 		}
-		repo := &repoCycle{name: name, info: info, refreshed: make(map[int64]bool), listed: make(map[int64]bool), liveFrom: p.now.Add(-24 * time.Hour)}
+		repo := &repoCycle{name: name, info: info, refreshed: make(map[int64]bool), listed: make(map[int64]bool), missing: make(map[int64]bool), liveFrom: p.now.Add(-24 * time.Hour)}
 		if err := p.loadListings(repo, backfillHours); err != nil {
 			if p.record(name, "load listing progress", err) {
 				return
@@ -173,12 +181,14 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 		for _, run := range runs {
 			if run.Status != "completed" && run.Created.Before(repo.liveFrom) {
 				repo.refreshed[run.ID] = true
-				repo.active = append(repo.active, run)
+				if p.queueRun(repo, &repo.active, run, true) {
+					return
+				}
 			}
 		}
 	}
 
-	if p.syncQueues(repos, func(r *repoCycle) *[]github.Run { return &r.active }, true, 0) {
+	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.active }, 0) {
 		return
 	}
 
@@ -212,17 +222,23 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 				continue
 			}
 			if run.Status != "completed" {
-				repo.active = append(repo.active, run)
+				if p.queueRun(repo, &repo.active, run, !repo.listed[run.ID]) {
+					return
+				}
 			} else if !run.Created.Before(repo.liveFrom) &&
 				!maxTime(run.Created, run.Updated).Before(p.now.Add(-liveJobHorizon)) {
-				repo.recent = append(repo.recent, run)
+				if p.queueRun(repo, &repo.recent, run, false) {
+					return
+				}
 			} else {
-				repo.old = append(repo.old, run)
+				if p.queueRun(repo, &repo.old, run, false) {
+					return
+				}
 			}
 		}
 	}
-	if p.syncQueues(repos, func(r *repoCycle) *[]github.Run { return &r.active }, true, 0) ||
-		p.syncQueues(repos, func(r *repoCycle) *[]github.Run { return &r.recent }, false, 0) {
+	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.active }, 0) ||
+		p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.recent }, 0) {
 		return
 	}
 
@@ -240,6 +256,11 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 		}
 	}
 	p.backfill(repos)
+	for _, repo := range repos {
+		if repo.recoveredMissing && len(repo.missing) == 0 && repo.info.LastError == errRunNotFound.Error() {
+			p.record(repo.name, "clear run access status", st.SaveRepoPoll(p.ctx, repo.name, p.now, ""))
+		}
+	}
 }
 
 func listingKey(repo string) string { return "github_run_listing/" + repo }
@@ -306,19 +327,50 @@ func (p *pollCycle) listPage(repo *repoCycle, historical bool) (stop, advanced b
 		p.status.LastError = repo.name + ": " + note
 	}
 	if note != "" || (!historical && len(listing.Slices) == 0) {
-		if err := p.server.Store.SaveRepoPoll(p.ctx, repo.name, p.now, note); err != nil {
+		problem := note
+		if problem == "" && repo.info.LastError == errRunNotFound.Error() {
+			problem = repo.info.LastError
+		}
+		if err := p.server.Store.SaveRepoPoll(p.ctx, repo.name, p.now, problem); err != nil {
 			p.record(repo.name, "store repository poll result", err)
 			return true, false
 		}
+		repo.info.LastError = problem
 	}
 	return false, true
 }
 
+func (p *pollCycle) queueRun(repo *repoCycle, queue *[]runPollWork, run github.Run, refresh bool) bool {
+	if run.Conclusion == "gone" {
+		return false
+	}
+	work := runPollWork{run: run, refresh: refresh}
+	_, err := p.server.Store.GetState(p.ctx, store.JobRunFailureKey(run.ID), &work.failures)
+	if err != nil {
+		return p.record(repo.name, "read run retry state", err)
+	}
+	if work.failures.NotFound {
+		repo.missing[run.ID] = true
+	}
+	if work.failures.Count == 0 {
+		*queue = append(*queue, work)
+	} else if !work.failures.NextRetryAt.After(p.now) {
+		repo.retries = append(repo.retries, work)
+	}
+	return false
+}
+
 func (p *pollCycle) backfill(repos []*repoCycle) {
 	end := p.requests + backfillRequestsPerCycle
+	for _, repo := range repos {
+		slices.SortStableFunc(repo.retries, func(a, b runPollWork) int { return a.failures.NextRetryAt.Compare(b.failures.NextRetryAt) })
+	}
+	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.retries }, p.requests+backfillRequestsPerCycle/2) {
+		return
+	}
 	// Drain stored historical jobs and page through old listings in separate
 	// slices so a large backlog cannot starve discovery (or the reverse).
-	if p.syncQueues(repos, func(r *repoCycle) *[]github.Run { return &r.old }, false, p.requests+backfillRequestsPerCycle/2) {
+	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.old }, min(end, p.requests+backfillRequestsPerCycle/4)) {
 		return
 	}
 	for p.requests < end {
@@ -344,10 +396,10 @@ func (p *pollCycle) backfill(repos []*repoCycle) {
 			break
 		}
 	}
-	_ = p.syncQueues(repos, func(r *repoCycle) *[]github.Run { return &r.old }, false, end)
+	_ = p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.old }, end)
 }
 
-func (p *pollCycle) syncQueues(repos []*repoCycle, queue func(*repoCycle) *[]github.Run, active bool, requestEnd int) bool {
+func (p *pollCycle) syncQueues(repos []*repoCycle, queue func(*repoCycle) *[]runPollWork, requestEnd int) bool {
 	for more := true; more; {
 		more = false
 		for _, repo := range repos {
@@ -359,13 +411,9 @@ func (p *pollCycle) syncQueues(repos []*repoCycle, queue func(*repoCycle) *[]git
 				return false
 			}
 			more = true
-			run := (*pending)[0]
+			work := (*pending)[0]
 			*pending = (*pending)[1:]
-			if active && !repo.listed[run.ID] {
-				if p.refreshRun(repo.name, run) {
-					return true
-				}
-			} else if p.syncJobs(repo.name, run) {
+			if p.syncRun(repo, work) {
 				return true
 			}
 		}
@@ -425,53 +473,54 @@ func (p *pollCycle) refreshRunners(repo string) bool {
 	return p.record(repo, "save runner capability", st.PutState(p.ctx, "github_runners_status/"+repo, checked))
 }
 
-func (p *pollCycle) refreshRun(repo string, prev github.Run) bool {
-	run, err := p.client.Run(p.ctx, repo, prev.ID)
-	var failure *github.HTTPError
-	if errors.As(err, &failure) && failure.Status == 404 {
-		return p.record(repo, "close deleted workflow run", p.server.Store.MarkPollRunGone(p.ctx, prev.ID))
+func (p *pollCycle) syncRun(repo *repoCycle, work runPollWork) bool {
+	st := p.server.Store
+	run := work.run
+	if work.refresh {
+		var err error
+		run, err = p.client.Run(p.ctx, repo.name, work.run.ID)
+		if err != nil {
+			return p.failRun(repo, work, "get workflow run", err)
+		}
+		if err := st.UpsertPollRun(p.ctx, repo.name, run); err != nil {
+			return p.failRun(repo, work, "store workflow run", err)
+		}
 	}
+	jobs, err := p.client.Jobs(p.ctx, repo.name, run.ID)
 	if err != nil {
-		return p.record(repo, "get workflow run", err)
+		return p.failRun(repo, work, "list workflow jobs", err)
 	}
-	if err := p.server.Store.UpsertPollRun(p.ctx, repo, run); err != nil {
-		return p.record(repo, "store workflow run", err)
+	if err := st.SavePollJobs(p.ctx, repo.name, run, jobs, p.now); err != nil {
+		return p.failRun(repo, work, "store workflow jobs", err)
 	}
-	return p.syncJobs(repo, run)
+	delete(repo.missing, work.run.ID)
+	if work.failures.NotFound {
+		repo.recoveredMissing = true
+	}
+	return false
 }
 
-func (p *pollCycle) syncJobs(repo string, run github.Run) bool {
-	if run.Status == "completed" && (run.Conclusion == "gone" || run.Created.Before(p.now.Add(-runSyncMaxAge))) {
-		return false
-	}
+func (p *pollCycle) failRun(repo *repoCycle, work runPollWork, operation string, err error) bool {
 	st := p.server.Store
-	failKey := store.JobRunFailureKey(run.ID)
-	var failures store.JobRunFailures
-	if _, err := st.GetState(p.ctx, failKey, &failures); err != nil {
-		return p.record(repo, "read run retry state", err)
+	failure := work.failures
+	var httpErr *github.HTTPError
+	if errors.As(err, &httpErr) && httpErr.Status == 404 {
+		failure.NotFound = true
+		repo.missing[work.run.ID] = true
+		err = errRunNotFound
 	}
-	run.Attempt = max(1, run.Attempt)
-	if failures.Attempt != run.Attempt || !failures.Updated.Equal(run.Updated) {
-		failures = store.JobRunFailures{Attempt: run.Attempt, Updated: run.Updated}
-	}
-	if run.Status == "completed" && failures.Count >= 5 {
-		return false
-	}
-	jobs, err := p.client.Jobs(p.ctx, repo, run.ID)
-	operation := "list workflow jobs"
-	if err == nil {
-		operation = "store workflow jobs"
-		err = st.SavePollJobs(p.ctx, repo, run, jobs, p.now)
-	}
-	if err == nil {
-		return false
-	}
-	if p.record(repo, operation, err) {
+	if p.record(repo.name, operation, err) {
 		return true
 	}
-	if run.Status == "completed" {
-		failures.Count++
-		return p.record(repo, "save run retry state", st.PutState(p.ctx, failKey, failures))
+	delays := [...]time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour}
+	failure.Count = min(failure.Count+1, len(delays))
+	failure.NextRetryAt = p.server.Now().UTC().Add(delays[failure.Count-1])
+	if stateErr := st.PutState(p.ctx, store.JobRunFailureKey(work.run.ID), failure); stateErr != nil {
+		return p.record(repo.name, "save run retry state", stateErr)
+	}
+	if errors.Is(err, errRunNotFound) {
+		repo.info.LastError = errRunNotFound.Error()
+		return p.record(repo.name, "save run access status", st.SaveRepoPoll(p.ctx, repo.name, p.now, repo.info.LastError))
 	}
 	return false
 }
@@ -503,7 +552,7 @@ func (p *pollCycle) record(repo, operation string, err error) bool {
 			return true
 		}
 	case errors.Is(err, github.ErrPagination), errors.Is(err, github.ErrDecode), errors.Is(err, github.ErrTransport),
-		errors.Is(err, store.ErrInvalidPollRun), errors.Is(err, store.ErrInvalidPollJob):
+		errors.Is(err, store.ErrInvalidPollRun), errors.Is(err, store.ErrInvalidPollJob), errors.Is(err, errRunNotFound):
 		category = err.Error()
 	}
 	p.status.LastError = fmt.Sprintf("%s: %s: %s", repo, operation, category)

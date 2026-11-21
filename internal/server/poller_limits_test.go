@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -245,12 +246,92 @@ func configurePollTest(t *testing.T, s *Server, base, token string, repos []stri
 	}
 }
 
-func TestPollerClosesGoneRunsAndStopsAfterFiveCompletedFailures(t *testing.T) {
+func TestOldCompletedRunRecoversAfterRepeatedGitHubAndSQLiteFailures(t *testing.T) {
 	s := jobTestServer(t, false)
 	ctx := t.Context()
 	now := s.Now()
-	var mu sync.Mutex
-	var gone, failed, expired int
+	s.Now = func() time.Time { return now }
+	run := github.Run{ID: 101, Attempt: 1, Status: "completed", Conclusion: "success", Created: now.Add(-8 * 24 * time.Hour), Updated: now}
+	if err := s.Store.UpsertPollRun(ctx, "acme/web", run); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Store.DB.ExecContext(ctx, `CREATE TRIGGER fail_polled_jobs BEFORE INSERT ON jobs BEGIN SELECT RAISE(ABORT,'test write failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/web/actions/runs":
+			testJSON(t, w, map[string]any{"workflow_runs": []github.Run{}})
+		case "/repos/acme/web/actions/runners":
+			testJSON(t, w, map[string]any{"runners": []github.Runner{}})
+		case "/repos/acme/web":
+			testJSON(t, w, github.Repo{DefaultBranch: "main"})
+		case "/repos/acme/web/actions/runs/101/jobs":
+			if calls.Add(1) <= 5 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			testJSON(t, w, map[string]any{"jobs": []github.Job{{ID: 201, Created: run.Created, Status: "completed", Conclusion: "success"}}})
+		default:
+			t.Errorf("unexpected fake endpoint %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer fake.Close()
+	configurePollTest(t, s, fake.URL, "asa_TESTRETRY", []string{"acme/web"})
+	poll := func() {
+		t.Helper()
+		if _, err := s.pollCycle(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := store.JobRunFailureKey(run.ID)
+	for i, delay := range []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour, time.Hour, time.Hour} {
+		poll()
+		var state store.JobRunFailures
+		if _, err := s.Store.GetState(ctx, key, &state); err != nil || !state.NextRetryAt.Equal(now.Add(delay)) {
+			t.Fatalf("failure %d: got %+v, wanted %v delay, error %v", i+1, state, delay, err)
+		}
+		now = state.NextRetryAt.Add(-time.Second)
+		poll()
+		if calls.Load() != int32(i+1) {
+			t.Fatal("retried before the checkpoint's deadline")
+		}
+		now = state.NextRetryAt
+	}
+	pending, err := s.Store.PendingPollRuns(ctx, "acme/web")
+	if err != nil || len(pending) != 1 || pending[0].ID != run.ID {
+		t.Fatalf("run stopped being pending: %+v, %v", pending, err)
+	}
+	if _, err := s.Store.DB.ExecContext(ctx, "DROP TRIGGER fail_polled_jobs"); err != nil {
+		t.Fatal(err)
+	}
+	poll()
+	jobs, err := s.Store.QueryJobs(ctx, store.JobQuery{})
+	if err != nil || len(jobs) != 1 || jobs[0].ID != 201 || calls.Load() != 7 {
+		t.Fatalf("jobs did not recover: %+v, error %v", jobs, err)
+	}
+	var state store.JobRunFailures
+	if found, err := s.Store.GetState(ctx, key, &state); err != nil || found {
+		t.Fatalf("successful sync kept retry state: %+v, %v", state, err)
+	}
+}
+
+func TestRunNotFoundPreservesOpenJobsAndRecoversAccess(t *testing.T) {
+	s := jobTestServer(t, false)
+	ctx := t.Context()
+	now := s.Now()
+	s.Now = func() time.Time { return now }
+	run := github.Run{ID: 100, Attempt: 1, Status: "in_progress", Created: now.Add(-30 * time.Hour), Updated: now}
+	if err := s.Store.UpsertPollRun(ctx, "acme/web", run); err != nil {
+		t.Fatal(err)
+	}
+	zero := int64(0)
+	if err := s.Store.SavePollJobs(ctx, "acme/web", run, []github.Job{{ID: 200, Created: run.Created, Status: "waiting", RunnerID: &zero}}, now); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/acme/web/actions/runs":
@@ -260,71 +341,62 @@ func TestPollerClosesGoneRunsAndStopsAfterFiveCompletedFailures(t *testing.T) {
 		case "/repos/acme/web":
 			testJSON(t, w, github.Repo{DefaultBranch: "main"})
 		case "/repos/acme/web/actions/runs/100":
-			mu.Lock()
-			gone++
-			mu.Unlock()
-			http.NotFound(w, r)
-		case "/repos/acme/web/actions/runs/101/jobs":
-			mu.Lock()
-			failed++
-			mu.Unlock()
-			w.WriteHeader(http.StatusGone)
-		case "/repos/acme/web/actions/runs/102/jobs":
-			mu.Lock()
-			expired++
-			mu.Unlock()
-			w.WriteHeader(http.StatusGone)
+			if calls.Add(1) == 1 {
+				http.NotFound(w, r)
+				return
+			}
+			updated := run
+			updated.Status = "completed"
+			updated.Conclusion = "success"
+			testJSON(t, w, updated)
+		case "/repos/acme/web/actions/runs/100/jobs":
+			testJSON(t, w, map[string]any{"jobs": []github.Job{{ID: 200, Created: run.Created, Status: "completed", Conclusion: "success"}}})
 		default:
 			t.Errorf("unexpected fake endpoint %s", r.URL.Path)
 			http.NotFound(w, r)
 		}
 	}))
 	defer fake.Close()
-	configurePollTest(t, s, fake.URL, "asa_TESTGONE", []string{"acme/web"})
-	for _, run := range []github.Run{
-		{ID: 100, Attempt: 1, Status: "in_progress", Created: now.Add(-30 * time.Hour), Updated: now},
-		{ID: 101, Attempt: 1, Status: "completed", Created: now.Add(-time.Hour), Updated: now},
-		{ID: 102, Attempt: 1, Status: "completed", Created: now.Add(-8 * 24 * time.Hour), Updated: now},
-	} {
-		if err := s.Store.UpsertPollRun(ctx, "acme/web", run); err != nil {
-			t.Fatal(err)
-		}
-		if run.ID != 100 {
-			continue
-		}
-		zero := int64(0)
-		if err := s.Store.SavePollJobs(ctx, "acme/web", run, []github.Job{{ID: 200, Created: run.Created, Status: "waiting", RunnerID: &zero}}, now); err != nil {
-			t.Fatal(err)
-		}
-		jobs, err := s.Store.QueryJobs(ctx, store.JobQuery{})
-		if err != nil || len(jobs) != 1 || jobs[0].RunnerID != nil || jobs[0].RanOn != "" {
-			t.Fatalf("unknown runner = %+v, error = %v", jobs, err)
-		}
-	}
-	for range 7 {
+	configurePollTest(t, s, fake.URL, "asa_TESTACCESS", []string{"acme/web"})
+	poll := func() {
+		t.Helper()
 		if _, err := s.pollCycle(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if gone != 1 || failed != 5 || expired != 0 {
-		t.Fatalf("HTTP calls for gone=%d, failed=%d, expired=%d", gone, failed, expired)
+	checkJob := func(status string) {
+		t.Helper()
+		jobs, err := s.Store.QueryJobs(ctx, store.JobQuery{})
+		if err != nil || len(jobs) != 1 || jobs[0].Status != status || jobs[0].RunnerID != nil || jobs[0].RanOn != "" {
+			t.Fatalf("job after lookup: %+v, %v", jobs, err)
+		}
 	}
-	var status, conclusion string
-	if err := s.Store.DB.QueryRowContext(ctx, "SELECT status, conclusion FROM runs WHERE id=100").Scan(&status, &conclusion); err != nil || status != "completed" || conclusion != "gone" {
-		t.Fatalf("gone run = %s/%s, error = %v", status, conclusion, err)
+	poll()
+	checkJob("waiting")
+	pending, err := s.Store.PendingPollRuns(ctx, "acme/web")
+	if err != nil || len(pending) != 1 || pending[0].Status != "in_progress" || pending[0].Conclusion != "" {
+		t.Fatalf("404 rewrote the open run: %+v, %v", pending, err)
 	}
-	if err := s.Store.DB.QueryRowContext(ctx, "SELECT status, conclusion FROM jobs WHERE id=200").Scan(&status, &conclusion); err != nil || status != "completed" || conclusion != "gone" {
-		t.Fatalf("gone job = %s/%s, error = %v", status, conclusion, err)
+	st, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil || !strings.Contains(st.LastError, "not found or no access") {
+		t.Fatalf("missing access status: %+v, %v", st, err)
 	}
-	var retry store.JobRunFailures
-	if _, err := s.Store.GetState(ctx, store.JobRunFailureKey(101), &retry); err != nil || retry.Count != 5 {
-		t.Fatalf("failure checkpoint %+v, error %v", retry, err)
+	now = now.Add(30 * time.Second)
+	poll()
+	repo, err := s.Store.JobRepo(ctx, "acme/web")
+	if calls.Load() != 1 || err != nil || repo.LastError != "not found or no access" {
+		t.Fatalf("cooldown status: %+v, %v", repo, err)
+	}
+	now = now.Add(30 * time.Second)
+	poll()
+	checkJob("completed")
+	repo, err = s.Store.JobRepo(ctx, "acme/web")
+	if calls.Load() != 2 || err != nil || repo.LastError != "" {
+		t.Fatalf("recovered repo status: %+v, %v", repo, err)
 	}
 }
 
-func TestNewJobsAcrossReposPrecedeColdJobsFromRecentListing(t *testing.T) {
+func TestNewJobsAcrossReposPrecedeDueRetriesAndColdJobs(t *testing.T) {
 	s := jobTestServer(t, false)
 	now := s.Now()
 	var mu sync.Mutex
@@ -350,12 +422,22 @@ func TestNewJobsAcrossReposPrecedeColdJobsFromRecentListing(t *testing.T) {
 	}))
 	defer fake.Close()
 	configurePollTest(t, s, fake.URL, "asa_TESTLIVE", []string{"acme/web", "acme/api"})
+	failed := github.Run{ID: 12, Attempt: 1, Status: "completed", Created: now.Add(-48 * time.Hour), Updated: now}
+	if err := s.Store.UpsertPollRun(t.Context(), "acme/web", failed); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.PutState(t.Context(), store.JobRunFailureKey(failed.ID), store.JobRunFailures{
+		Count: 1, NextRetryAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.pollCycle(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(jobs) != 2 || !strings.Contains(jobs[0], "/api/") || !strings.Contains(jobs[1], "/web/") {
+	if len(jobs) != 3 || !strings.HasSuffix(jobs[0], "/api/actions/runs/10/jobs") ||
+		!strings.HasSuffix(jobs[1], "/web/actions/runs/12/jobs") || !strings.HasSuffix(jobs[2], "/web/actions/runs/11/jobs") {
 		t.Fatalf("jobs sync order %v", jobs)
 	}
 }
