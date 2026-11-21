@@ -1,0 +1,250 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"math"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/github"
+)
+
+type demoMachine struct {
+	name, os, arch string
+	runners        int
+	online         bool
+}
+
+var demoMachines = []demoMachine{
+	{"mini-1", "darwin", "arm64", 3, true},
+	{"mini-2", "darwin", "arm64", 2, true},
+	{"box-1", "linux", "amd64", 3, true},
+	{"box-2", "linux", "amd64", 1, false},
+}
+
+var demoRepos = []string{"acme/web", "acme/api"}
+
+func (s *Store) SeedJobDemo(ctx context.Context, now time.Time) error {
+	now = now.UTC().Truncate(time.Second)
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var hasData bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM machines UNION ALL SELECT 1 FROM runs UNION ALL SELECT 1 FROM jobs)`).Scan(&hasData); err != nil || hasData {
+		return err
+	}
+
+	start := now.Add(-7 * 24 * time.Hour)
+	for _, repo := range demoRepos {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO repos(full_name,default_branch,first_polled_at,last_polled_at)
+			VALUES (?,'main',?,?)`, repo, start.Unix(), now.Unix()); err != nil {
+			return err
+		}
+	}
+	watched, _ := json.Marshal(demoRepos)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO settings(key,value_json,updated_at) VALUES (?,?,?)
+		ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`,
+		SettingWatchedRepos, string(watched), now.Unix()); err != nil {
+		return err
+	}
+	if err := seedDemoFleet(ctx, tx, start, now); err != nil {
+		return err
+	}
+	if err := seedDemoJobs(ctx, tx, now); err != nil {
+		return err
+	}
+	for _, repo := range demoRepos {
+		if err := attributeJobs(ctx, tx, "repo=?", repo, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+const demoSampleSQL = `INSERT INTO samples(machine_id,t,cpu_pct,load1,load5,load15,mem_used,swap_used,disk_total,disk_used,runners_online,runners_busy)
+	VALUES (?,?,?,?,?,?,?,0,?,?,?,?) ON CONFLICT(machine_id,t) DO NOTHING`
+
+func seedDemoFleet(ctx context.Context, tx *sql.Tx, start, now time.Time) error {
+	stmt, err := tx.PrepareContext(ctx, demoSampleSQL)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for i, m := range demoMachines {
+		last := now
+		if !m.online {
+			last = now.Add(-18 * time.Hour)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO machines(id,display_name,hostname,os,arch,cpu_model,cores,mem_total,kernel,
+			uptime_s,agent_version,created_at,last_seen_at) VALUES (?,?,?,?,?,?,?,?,'demo',?,?,?,?)`,
+			m.name, m.name, m.name, m.os, m.arch, "Demo CPU", 8+i*4, (16+8*i)*1<<30, int(last.Sub(start).Seconds()), api.Version, start.Unix(), last.Unix()); err != nil {
+			return err
+		}
+		_, busy := demoActivity(i, last)
+		for n := range m.runners {
+			name := fmt.Sprintf("%s-runner-%d", m.name, n+1)
+			scope := "acme"
+			if i == 2 && n == 2 {
+				name, scope = "", ""
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO runners(machine_id,root_hash,name,scope,github_runner_id,
+				listener,busy,managed,labels_json,first_seen_at,last_seen_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+				m.name, fmt.Sprintf("%012x", i*10+n+1), name, scope, demoRunnerID(i, n), m.online, m.online && n < busy, n%2 == 1,
+				jobLabels([]string{"self-hosted", m.os, m.arch}), start.Unix(), last.Unix()); err != nil {
+				return err
+			}
+		}
+		for at := last; !at.Before(start); at = at.Add(-30 * time.Second) {
+			if err := writeDemoSample(ctx, stmt, i, at); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func seedDemoJobs(ctx context.Context, tx *sql.Tx, now time.Time) error {
+	workflows := []string{"Checks", "Build", "Integration", "Release validation"}
+	names := []string{"Lint", "Unit tests", "Build artifacts", "Integration tests", "Package"}
+	for i := range 300 {
+		repo := demoRepos[i%2]
+		workflow := workflows[(i/2)%len(workflows)]
+		created := now.Add(-8*time.Minute - time.Duration(299-i)*33*time.Minute)
+		event, branch := "pull_request", fmt.Sprintf("feature-%d", i%23)
+		if i%7 == 0 {
+			event, branch = "push", "main"
+		}
+		latestAttempt := 1
+		if i%19 == 0 {
+			latestAttempt = 2
+		}
+		run := github.Run{ID: int64(i + 1000), Name: workflow, Event: event, Branch: branch, SHA: fmt.Sprintf("%040x", i+1), Status: "completed",
+			Conclusion: "success", Attempt: latestAttempt, Created: created, Updated: created.Add(20 * time.Minute),
+			URL: fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, i+1000)}
+		if i >= 298 {
+			run.Status, run.Conclusion, run.Updated = "in_progress", "", now
+		}
+		runStarted := created.Add(15 * time.Second)
+		run.Started = &runStarted
+		if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,repo,workflow_name,event,head_branch,head_sha,status,conclusion,
+			run_attempt,html_url,created_at,run_started_at,updated_at,jobs_synced_updated_at,jobs_synced_attempt)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, run.ID, repo, run.Name, run.Event, run.Branch, run.SHA, run.Status, run.Conclusion,
+			run.Attempt, run.URL, run.Created.Unix(), run.Started.Unix(), run.Updated.Unix(), run.Updated.Unix(), run.Attempt); err != nil {
+			return err
+		}
+		for attempt := 1; attempt <= latestAttempt; attempt++ {
+			for j, name := range names {
+				id := int64(i*20 + attempt*5 + j + 4000)
+				job := demoJob(id, i, attempt, j, name, created)
+				if i >= 298 {
+					updateDemoLiveJob(&job, now, i, j)
+				}
+				job.URL = fmt.Sprintf("%s/job/%d", run.URL, id)
+				if err := upsertPollJob(ctx, tx, repo, run, job, attempt); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func demoJob(id int64, i, attempt, index int, name string, created time.Time) github.Job {
+	machine := (i/8 + index + attempt) % len(demoMachines)
+	created = created.Add(time.Duration((attempt-1)*12)*time.Minute + time.Duration(index*12)*time.Second)
+	if machine == 3 && i >= 266 {
+		machine = 2
+	}
+	runner := ((i + index*2) % demoMachines[machine].runners)
+	runnerID := demoRunnerID(machine, runner)
+	queue := time.Duration(6+(i*17+index*47)%169) * time.Second
+	duration := time.Duration(35+index*54+(i*53+machine*41)%410) * time.Second
+	started := created.Add(queue)
+	completed := started.Add(duration)
+	job := github.Job{ID: id, Attempt: attempt, Name: name, Created: created, Started: &started, Completed: &completed,
+		Status: "completed", Conclusion: "success", RunnerID: &runnerID, Labels: []string{"self-hosted", demoMachines[machine].os},
+		RunnerName: fmt.Sprintf("%s-runner-%d", demoMachines[machine].name, runner+1)}
+	if (i+index)%13 == 0 {
+		job.Conclusion = "failure"
+	}
+	switch id % 23 {
+	case 0:
+		job.RunnerID, job.RunnerName, job.RunnerGroup, job.Labels = nil, "hosted-1", "GitHub Actions", []string{"ubuntu-latest"}
+	case 1:
+		job.RunnerID, job.RunnerName, job.RunnerGroup = nil, "build-1", "external"
+	}
+	return job
+}
+
+func updateDemoLiveJob(job *github.Job, now time.Time, i, j int) {
+	job.Created = now.Add(-time.Duration(120+i%7+j*23) * time.Second)
+	if j >= 3 {
+		job.Status, job.Conclusion, job.RunnerName, job.RunnerGroup = "queued", "", "", ""
+		job.Started, job.Completed, job.RunnerID = nil, nil, nil
+		return
+	}
+	started := job.Created.Add(30 * time.Second)
+	job.Started, job.Completed = &started, nil
+	job.Status, job.Conclusion = "in_progress", ""
+}
+
+func demoRunnerID(machine, runner int) int64 { return int64(100 + machine*10 + runner) }
+
+func demoActivity(i int, t time.Time) (float64, int) {
+	hours := float64(t.Hour()) + float64(t.Minute())/60
+	rhythm := 0.5 + 0.5*math.Cos((hours-16)*math.Pi/12)
+	jitter := float64((t.Unix()/30+int64(i*7))%17) / 17
+	cpu := 8 + rhythm*62 + jitter*20
+	busy := min(demoMachines[i].runners, int((rhythm*0.85+jitter*0.25)*float64(demoMachines[i].runners+1)))
+	return cpu, busy
+}
+
+func writeDemoSample(ctx context.Context, stmt *sql.Stmt, i int, t time.Time) error {
+	cpu, busy := demoActivity(i, t)
+	_, err := stmt.ExecContext(ctx, demoMachines[i].name, t.Unix(), cpu, cpu/15, cpu/19, cpu/22,
+		(5+uint64(i))*1<<30, 256*1<<30, (61+i*18)*1<<30, demoMachines[i].runners, busy)
+	return err
+}
+
+func (s *Store) RefreshJobDemo(ctx context.Context, now time.Time) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.PrepareContext(ctx, demoSampleSQL)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for i, m := range demoMachines {
+		if !m.online {
+			continue
+		}
+		result, err := tx.ExecContext(ctx, "UPDATE machines SET last_seen_at=? WHERE id=? AND revoked_at IS NULL", now.Unix(), m.name)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			continue
+		}
+		if err := writeDemoSample(ctx, stmt, i, now); err != nil {
+			return err
+		}
+		_, busy := demoActivity(i, now)
+		if _, err := tx.ExecContext(ctx, `UPDATE runners SET last_seen_at=?,busy=(root_hash<=?) WHERE machine_id=?`,
+			now.Unix(), fmt.Sprintf("%012x", i*10+busy), m.name); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

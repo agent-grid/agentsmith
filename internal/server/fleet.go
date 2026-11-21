@@ -1,28 +1,287 @@
 package server
 
-// Fleet half of the server (issue #1). This file is a stub: the fleet
-// builder replaces it. Signatures of the seam functions are fixed in
-// server.go.
+// Fleet half of the server (issue #1): routes, janitor, machines endpoints.
+// Auth lives in auth.go, the browser boundary in middleware.go, the agent API
+// in agentapi.go, settings and join tokens in settings.go, the installer and
+// UI in static.go.
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"strings"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
-type fleetState struct{}
+const (
+	janitorEvery = time.Hour
+	utilWindow   = 24 * time.Hour
+	firstSampleS = 10.0 // the first sample in a window counts this many seconds
+	maxSampleGap = 30.0 // a sample counts the gap to the previous one, capped
+)
+
+type fleetState struct {
+	logins *loginLimiter
+}
 
 func (s *Server) initFleet() error {
-	s.fleet = &fleetState{}
-	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("ok\n"))
-	})
+	s.fleet = &fleetState{logins: newLoginLimiter()}
+	m := s.mux
+
+	m.HandleFunc("GET /healthz", s.handleHealthz)
+	m.HandleFunc("GET /install.sh", s.handleInstallScript)
+	m.HandleFunc("GET /dl/{name}", s.handleDownload)
+	m.HandleFunc("/", s.handleUI) // embedded UI; JSON 404 for unknown /api/ paths
+
+	m.HandleFunc("POST /api/agent/v1/enroll", s.handleEnroll)
+	m.HandleFunc("POST /api/agent/v1/heartbeat", s.handleHeartbeat)
+
+	m.HandleFunc("POST /api/ui/login", s.handleLogin)
+	m.HandleFunc("POST /api/ui/logout", s.requireSession(s.handleLogout))
+	m.HandleFunc("GET /api/ui/me", s.requireSession(s.handleMe))
+	m.HandleFunc("GET /api/ui/machines", s.requireSession(s.handleMachines))
+	m.HandleFunc("GET /api/ui/machines/{id}", s.requireSession(s.handleMachineDetail))
+	m.HandleFunc("PATCH /api/ui/machines/{id}", s.requireSession(s.handleMachinePatch))
+	m.HandleFunc("POST /api/ui/machines/{id}/revoke", s.requireSession(s.handleMachineRevoke))
+	m.HandleFunc("GET /api/ui/settings", s.requireSession(s.handleSettingsGet))
+	m.HandleFunc("PUT /api/ui/settings", s.requireSession(s.handleSettingsPut))
+	m.HandleFunc("PUT /api/ui/settings/github-token", s.requireSession(s.handleGitHubTokenPut))
+	m.HandleFunc("DELETE /api/ui/settings/github-token", s.requireSession(s.handleGitHubTokenDelete))
+	m.HandleFunc("POST /api/ui/join-tokens", s.requireSession(s.handleJoinTokenCreate))
 	return nil
 }
 
-func (s *Server) startFleet(ctx context.Context) {}
+// startFleet runs the janitor once now and then hourly until ctx ends.
+func (s *Server) startFleet(ctx context.Context) {
+	go func() {
+		t := time.NewTicker(janitorEvery)
+		defer t.Stop()
+		for {
+			s.runJanitor(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
+}
 
-func (s *Server) wrap(h http.Handler) http.Handler { return h }
+func (s *Server) runJanitor(ctx context.Context) {
+	now := s.Now()
+	res, err := s.Store.Janitor(ctx, now)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.Log.Error("janitor failed", "err", err)
+		}
+		return
+	}
+	s.fleet.logins.sweep(now)
+	s.Log.Debug("janitor", "samples", res.Samples, "sessions", res.Sessions, "join_tokens", res.JoinTokens)
+}
 
-// requireSession is a pass-through until the fleet half lands. Do not ship
-// this stub.
-func (s *Server) requireSession(next http.HandlerFunc) http.HandlerFunc { return next }
+// utilization is Σ busy·dt ÷ Σ online·dt over samples with known counts, as
+// a percentage; dt is the gap to the previous counted sample capped at 30 s,
+// and the first counts 10 s. nil when no runner was online.
+func utilization(samples []store.UtilSample) *float64 {
+	var busy, online float64
+	var prev int64
+	first := true
+	for _, sm := range samples {
+		if sm.Online == nil || sm.Busy == nil {
+			continue
+		}
+		dt := firstSampleS
+		if !first {
+			dt = min(float64(sm.T-prev), maxSampleGap)
+		}
+		first, prev = false, sm.T
+		busy += float64(*sm.Busy) * dt
+		online += float64(*sm.Online) * dt
+	}
+	if online <= 0 {
+		return nil
+	}
+	v := busy / online * 100
+	return &v
+}
+
+// cpuSpark is the hourly CPU average over the samples, oldest first; hours
+// without samples are left out.
+func cpuSpark(samples []store.UtilSample) []float64 {
+	out := []float64{}
+	var hour int64 = -1
+	var sum float64
+	var n int
+	for _, sm := range samples {
+		h := sm.T / 3600
+		if h != hour && n > 0 {
+			out = append(out, sum/float64(n))
+			sum, n = 0, 0
+		}
+		hour = h
+		sum += sm.CPUPct
+		n++
+	}
+	if n > 0 {
+		out = append(out, sum/float64(n))
+	}
+	return out
+}
+
+func (s *Server) online(m store.MachineRow, now time.Time) bool {
+	return m.LastSeenAt != nil && now.Sub(*m.LastSeenAt) <= store.OnlineAfter
+}
+
+// buildMachine assembles api.Machine from a row and its runner counts.
+func (s *Server) buildMachine(ctx context.Context, m store.MachineRow, rc store.RunnerCounts, now time.Time) (api.Machine, error) {
+	out := api.Machine{
+		ID: m.ID, DisplayName: m.DisplayName, Host: m.Host, CreatedAt: m.CreatedAt,
+		LastSeenAt: m.LastSeenAt, Status: api.MachineOffline,
+	}
+	on := s.online(m, now)
+	out.Runners.Total = rc.Total
+	if on {
+		out.Runners.Online, out.Runners.Busy = rc.Listener, rc.Busy
+		out.Status = api.MachineOnline
+		if rc.Busy > 0 {
+			out.Status = api.MachineBusy
+		}
+	}
+	out.Runners.Offline = out.Runners.Total - out.Runners.Online
+	latest, err := s.Store.LatestSample(ctx, m.ID)
+	if err != nil {
+		return out, err
+	}
+	out.Latest = latest
+	samples, err := s.Store.UtilSamples(ctx, m.ID, now.Add(-utilWindow))
+	if err != nil {
+		return out, err
+	}
+	out.UtilizationPct = utilization(samples)
+	out.CPUSpark = cpuSpark(samples)
+	return out, nil
+}
+
+// handleMachines: GET /api/ui/machines.
+func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
+	ctx, now := r.Context(), s.Now()
+	rows, err := s.Store.ListMachines(ctx)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	counts, err := s.Store.RunnerCountsByMachine(ctx)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	out := api.List[api.Machine]{Items: []api.Machine{}}
+	for _, m := range rows {
+		mm, err := s.buildMachine(ctx, m, counts[m.ID], now)
+		if err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+		out.Items = append(out.Items, mm)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// machineOr404 loads one machine with its counts, or writes a 404.
+func (s *Server) machineOr404(w http.ResponseWriter, r *http.Request) (api.Machine, bool) {
+	ctx, now := r.Context(), s.Now()
+	row, err := s.Store.GetMachine(ctx, r.PathValue("id"))
+	if errors.Is(err, store.ErrNotFound) {
+		notFound(w)
+		return api.Machine{}, false
+	}
+	if err != nil {
+		s.internalError(w, r, err)
+		return api.Machine{}, false
+	}
+	counts, err := s.Store.RunnerCountsByMachine(ctx)
+	if err != nil {
+		s.internalError(w, r, err)
+		return api.Machine{}, false
+	}
+	m, err := s.buildMachine(ctx, row, counts[row.ID], now)
+	if err != nil {
+		s.internalError(w, r, err)
+		return api.Machine{}, false
+	}
+	return m, true
+}
+
+// handleMachineDetail: GET /api/ui/machines/{id}?window= (default 24h).
+func (s *Server) handleMachineDetail(w http.ResponseWriter, r *http.Request) {
+	win, d, ok := parseWindow(w, r, "24h")
+	if !ok {
+		return
+	}
+	m, ok := s.machineOr404(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	series, err := s.Store.SeriesBuckets(ctx, m.ID, s.Now().Add(-d), bucketFor(d), m.Host.MemTotal)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	runners, err := s.Store.ListRunners(ctx, m.ID)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, api.MachineDetail{
+		Machine: m, Window: win, Series: series, RunnerList: runners,
+		RecentJobs: []api.Job{}, // filled by the jobs half once it exposes a per-machine query
+	})
+}
+
+// handleMachinePatch: PATCH /api/ui/machines/{id} body MachinePatch.
+func (s *Server) handleMachinePatch(w http.ResponseWriter, r *http.Request) {
+	var p api.MachinePatch
+	if !readObject(w, r, &p, maxJSONBody) {
+		return
+	}
+	name := strings.TrimSpace(p.DisplayName)
+	if name == "" || len(name) > maxString {
+		badRequest(w, "display_name must be 1–%d bytes", maxString)
+		return
+	}
+	err := s.Store.RenameMachine(r.Context(), r.PathValue("id"), name)
+	if errors.Is(err, store.ErrNotFound) {
+		notFound(w)
+		return
+	}
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	m, ok := s.machineOr404(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, m)
+}
+
+// handleMachineRevoke: POST /api/ui/machines/{id}/revoke.
+func (s *Server) handleMachineRevoke(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	err := s.Store.RevokeMachine(r.Context(), id, s.Now())
+	if errors.Is(err, store.ErrNotFound) {
+		notFound(w)
+		return
+	}
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	s.Log.Info("machine revoked", "machine_id", id)
+	w.WriteHeader(http.StatusNoContent)
+}
