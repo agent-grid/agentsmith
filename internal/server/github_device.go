@@ -5,6 +5,9 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"strconv"
@@ -31,6 +34,7 @@ type deviceState struct {
 
 type deviceFlow struct {
 	gen        uint64
+	id         string // opaque, 128 random bits: binds confirm to the flow the admin saw
 	session    string // hash of the initiating session
 	deviceCode string
 	expiresAt  time.Time
@@ -52,6 +56,15 @@ func (f *deviceFlow) end(state, code string) {
 	if f.cancel != nil {
 		f.cancel()
 	}
+}
+
+// newFlowID returns 128 random bits, hex-encoded.
+func newFlowID() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
 }
 
 func sessionHash(r *http.Request) string {
@@ -109,9 +122,15 @@ func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many connection attempts; try again later")
 		return
 	}
+	flowID, err := newFlowID()
+	if err != nil {
+		g.mu.Unlock()
+		s.internalError(w, r, err)
+		return
+	}
 	g.device.starts = append(g.device.starts, now)
 	g.device.gen++
-	f := &deviceFlow{gen: g.device.gen, session: sess, state: "starting", expiresAt: now.Add(time.Minute)}
+	f := &deviceFlow{gen: g.device.gen, id: flowID, session: sess, state: "starting", expiresAt: now.Add(time.Minute)}
 	g.device.flow = f
 	base := g.base
 	g.mu.Unlock()
@@ -294,7 +313,7 @@ func (s *Server) handleDeviceStatus(w http.ResponseWriter, r *http.Request) {
 			out.ExpiresAt = &exp
 		}
 		if f.state == api.DeviceAwaiting && f.staged != nil {
-			out.Login, out.UserID = f.staged.Login, f.staged.UserID
+			out.Login, out.UserID, out.FlowID = f.staged.Login, f.staged.UserID, f.id
 		}
 	}
 	g.mu.Unlock()
@@ -326,6 +345,10 @@ func (s *Server) discardSessionFlow(sess string) {
 // staged pair as the new connection in one write, holding the flow lock so a
 // cancel, logout or disconnect cannot interleave.
 func (s *Server) handleDeviceConfirm(w http.ResponseWriter, r *http.Request) {
+	var req api.GitHubDeviceConfirm
+	if !readObject(w, r, &req, maxJSONBody) {
+		return
+	}
 	sess := sessionHash(r)
 	now := s.Now()
 	g := s.gh
@@ -335,6 +358,12 @@ func (s *Server) handleDeviceConfirm(w http.ResponseWriter, r *http.Request) {
 	f := g.device.flow
 	if f == nil || f.session != sess || f.state != api.DeviceAwaiting || f.staged == nil {
 		writeError(w, http.StatusConflict, "conflict", "nothing to confirm")
+		return
+	}
+	// The admin confirms the identity they saw: a stale tab showing another
+	// flow's account cannot publish this one.
+	if req.FlowID == "" || subtle.ConstantTimeCompare([]byte(req.FlowID), []byte(f.id)) != 1 {
+		writeError(w, http.StatusConflict, "conflict", "this confirmation is for another connection attempt; reload")
 		return
 	}
 	if ok, err := s.Store.SessionValid(r.Context(), sess, now); err != nil || !ok {

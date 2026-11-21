@@ -99,9 +99,13 @@ func normalizePublicURL(raw string) (string, error) {
 		return "", bad
 	}
 	if p := pu.Port(); p != "" {
-		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
 			return "", fmt.Errorf("public URL %q has an invalid port", raw)
 		}
+		// Store the canonical port (":08960" → ":8960"): browsers send it that
+		// way in Host and Origin, and both are compared with public_url.
+		u = strings.TrimSuffix(u, ":"+p) + ":" + strconv.Itoa(n)
 	}
 	host := pu.Hostname()
 	switch {

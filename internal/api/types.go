@@ -515,6 +515,15 @@ type GitHubDeviceStatus struct {
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	Login     string     `json:"login,omitempty"`
 	UserID    int64      `json:"user_id,omitempty"`
+	// FlowID identifies the staged flow whose identity is shown
+	// (awaiting_confirmation only). Confirm must send it back.
+	FlowID string `json:"flow_id,omitempty"`
+}
+
+// GitHubDeviceConfirm is the body of POST /api/ui/github/device/confirm: the
+// flow_id the admin saw with the identity. A missing or different id is 409.
+type GitHubDeviceConfirm struct {
+	FlowID string `json:"flow_id"`
 }
 
 // GitHubRepo is one repo the app connection can see. Only these fields ever

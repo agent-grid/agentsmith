@@ -147,19 +147,29 @@ func (s *Server) discoverRepos(ctx context.Context) api.GitHubRepoList {
 			out.Error = "suspended"
 		}
 	}
-	// Remember what this connection may add to the watch list (merged with
-	// earlier listings, so an incomplete page does not drop known repos).
+	s.rememberDiscovery(c.ConnectionID, out)
+	return out
+}
+
+// rememberDiscovery records what this connection may add to the watch list.
+// A complete, error-free listing replaces the cached set, so a repo GitHub no
+// longer lists cannot be added from an old listing. A failed or incomplete
+// listing keeps the previous set (it seeds one only when there is none yet).
+// The cached sets are never mutated after they are stored: readers may hold
+// one without the lock.
+func (s *Server) rememberDiscovery(connectionID string, out api.GitHubRepoList) {
+	complete := out.Error == "" && !out.Incomplete
 	s.gh.mu.Lock()
-	set := s.gh.discovered[c.ConnectionID]
-	if set == nil {
-		set = map[string]bool{}
-		s.gh.discovered = map[string]map[string]bool{c.ConnectionID: set}
+	defer s.gh.mu.Unlock()
+	if _, have := s.gh.discovered[connectionID]; have && !complete {
+		return
 	}
+	set := make(map[string]bool, len(out.Items))
 	for _, repo := range out.Items {
 		set[repo.FullName] = true
 	}
-	s.gh.mu.Unlock()
-	return out
+	// One connection at a time: earlier connections' listings are dropped.
+	s.gh.discovered = map[string]map[string]bool{connectionID: set}
 }
 
 // discoveryError maps a failure to a fixed code; no upstream text.
@@ -196,13 +206,13 @@ func (s *Server) checkAppAdditions(ctx context.Context, current, next []string) 
 	if err != nil || !found {
 		return err
 	}
-	s.gh.mu.Lock()
-	set := s.gh.discovered[c.ConnectionID]
-	s.gh.mu.Unlock()
 	have := map[string]bool{}
 	for _, r := range current {
 		have[strings.ToLower(r)] = true
 	}
+	s.gh.mu.Lock()
+	defer s.gh.mu.Unlock()
+	set := s.gh.discovered[c.ConnectionID]
 	for _, r := range next {
 		if !have[r] && !set[r] {
 			return inputErrorf("%s is not among the repos the GitHub App can see; refresh the list", r)

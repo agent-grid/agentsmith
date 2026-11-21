@@ -214,8 +214,8 @@ func (e *testEnv) connect(f *fakeGitHub) api.GitHubConnection {
 	e.t.Helper()
 	f.answers("pending", "ok")
 	e.mustStatus(http.StatusOK, "POST", "/api/ui/github/device", struct{}{})
-	e.waitState(api.DeviceAwaiting)
-	return decode[api.GitHubConnection](e.t, e.mustStatus(http.StatusOK, "POST", "/api/ui/github/device/confirm", struct{}{}))
+	st := e.waitState(api.DeviceAwaiting)
+	return decode[api.GitHubConnection](e.t, e.mustStatus(http.StatusOK, "POST", "/api/ui/github/device/confirm", api.GitHubDeviceConfirm{FlowID: st.FlowID}))
 }
 
 func TestDeviceFlowConfirmPublishes(t *testing.T) {
@@ -232,7 +232,7 @@ func TestDeviceFlowConfirmPublishes(t *testing.T) {
 	e.mustStatus(http.StatusConflict, "POST", "/api/ui/github/device", struct{}{})
 
 	st := e.waitState(api.DeviceAwaiting)
-	if st.Login != "octo-admin" || st.UserID != 4242 {
+	if st.Login != "octo-admin" || st.UserID != 4242 || len(st.FlowID) < 32 {
 		t.Fatalf("staged identity: %+v", st)
 	}
 	// slow_down added 5 s to the interval.
@@ -246,7 +246,12 @@ func TestDeviceFlowConfirmPublishes(t *testing.T) {
 	if _, found, _ := e.srv.loadAppCredential(t.Context()); found {
 		t.Fatal("connection published before confirm")
 	}
-	out = e.mustStatus(http.StatusOK, "POST", "/api/ui/github/device/confirm", struct{}{})
+	// A confirm without the flow id is refused and publishes nothing.
+	e.mustStatus(http.StatusConflict, "POST", "/api/ui/github/device/confirm", struct{}{})
+	if _, found, _ := e.srv.loadAppCredential(t.Context()); found {
+		t.Fatal("confirm without a flow id published")
+	}
+	out = e.mustStatus(http.StatusOK, "POST", "/api/ui/github/device/confirm", api.GitHubDeviceConfirm{FlowID: st.FlowID})
 	bodies = append(bodies, string(out))
 	conn := decode[api.GitHubConnection](t, out)
 	if conn.State != api.GitHubAppConnected || conn.Login != "octo-admin" || conn.UserID != 4242 || conn.ClientID != testClientID ||
@@ -308,9 +313,9 @@ func TestDeviceFlowExpiryOrLogoutBeforeConfirm(t *testing.T) {
 		e, f, _ := newGHEnv(t)
 		f.answers("ok")
 		e.mustStatus(http.StatusOK, "POST", "/api/ui/github/device", struct{}{})
-		e.waitState(api.DeviceAwaiting)
+		st := e.waitState(api.DeviceAwaiting)
 		e.advance(16 * time.Minute)
-		e.mustStatus(http.StatusConflict, "POST", "/api/ui/github/device/confirm", struct{}{})
+		e.mustStatus(http.StatusConflict, "POST", "/api/ui/github/device/confirm", api.GitHubDeviceConfirm{FlowID: st.FlowID})
 		e.waitState(api.DeviceExpired)
 		if _, found, _ := e.srv.loadAppCredential(t.Context()); found {
 			t.Fatal("expired flow published")
@@ -320,10 +325,10 @@ func TestDeviceFlowExpiryOrLogoutBeforeConfirm(t *testing.T) {
 		e, f, _ := newGHEnv(t)
 		f.answers("ok")
 		e.mustStatus(http.StatusOK, "POST", "/api/ui/github/device", struct{}{})
-		e.waitState(api.DeviceAwaiting)
+		st := e.waitState(api.DeviceAwaiting)
 		e.mustStatus(http.StatusNoContent, "POST", "/api/ui/logout", struct{}{})
 		e.login()
-		e.mustStatus(http.StatusConflict, "POST", "/api/ui/github/device/confirm", struct{}{})
+		e.mustStatus(http.StatusConflict, "POST", "/api/ui/github/device/confirm", api.GitHubDeviceConfirm{FlowID: st.FlowID})
 		e.srv.gh.mu.Lock()
 		staged := e.srv.gh.device.flow.staged
 		e.srv.gh.mu.Unlock()
@@ -814,4 +819,145 @@ func splitHostPort(addr string) (string, string, error) {
 func newJar() http.CookieJar {
 	jar, _ := cookiejar.New(nil)
 	return jar
+}
+
+// A stale tab that showed account A cannot confirm after a second flow staged
+// account B: the flow id it sends is A's, so the server answers 409 and
+// persists nothing.
+func TestConfirmIsBoundToTheFlowTheAdminSaw(t *testing.T) {
+	e, f, _ := newGHEnv(t)
+	f.answers("ok")
+	e.mustStatus(http.StatusOK, "POST", "/api/ui/github/device", struct{}{})
+	staleA := e.waitState(api.DeviceAwaiting)
+	// Another tab cancels A and connects as B.
+	e.mustStatus(http.StatusNoContent, "DELETE", "/api/ui/github/device", nil)
+	f.mu.Lock()
+	f.user = github.User{ID: 777, Login: "someone-else"}
+	f.mu.Unlock()
+	f.answers("ok")
+	e.mustStatus(http.StatusOK, "POST", "/api/ui/github/device", struct{}{})
+	b := e.waitState(api.DeviceAwaiting)
+	if b.Login != "someone-else" || b.FlowID == staleA.FlowID {
+		t.Fatalf("second flow: %+v", b)
+	}
+	e.mustStatus(http.StatusConflict, "POST", "/api/ui/github/device/confirm", api.GitHubDeviceConfirm{FlowID: staleA.FlowID})
+	e.mustStatus(http.StatusConflict, "POST", "/api/ui/github/device/confirm", api.GitHubDeviceConfirm{FlowID: "not-a-flow"})
+	if _, found, _ := e.srv.loadAppCredential(t.Context()); found {
+		t.Fatal("a stale confirmation persisted B")
+	}
+	// B is still awaiting its own confirmation.
+	if st := e.waitState(api.DeviceAwaiting); st.Login != "someone-else" {
+		t.Fatalf("after stale confirm: %+v", st)
+	}
+	conn := decode[api.GitHubConnection](t, e.mustStatus(http.StatusOK, "POST", "/api/ui/github/device/confirm", api.GitHubDeviceConfirm{FlowID: b.FlowID}))
+	if conn.UserID != 777 {
+		t.Fatalf("confirmed %+v", conn)
+	}
+}
+
+// Discovery and watch-list validation run concurrently (run with -race).
+func TestDiscoveryCacheConcurrentWithSettingsSaves(t *testing.T) {
+	e, f, _ := newGHEnv(t)
+	e.connect(f)
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 5; j++ {
+				e.srv.discoverRepos(ctx)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				_ = e.srv.checkAppAdditions(ctx, nil, []string{"acme/web", "other/lib"})
+			}
+		}()
+	}
+	wg.Wait()
+	if err := e.srv.checkAppAdditions(ctx, nil, []string{"acme/web", "other/lib"}); err != nil {
+		t.Fatalf("after concurrent discovery: %v", err)
+	}
+}
+
+// A complete listing replaces the cached set; a failed one keeps it.
+func TestDiscoveryCacheReplacedOnCompleteListing(t *testing.T) {
+	e, f, _ := newGHEnv(t)
+	e.connect(f)
+	ctx := t.Context()
+	e.srv.discoverRepos(ctx)
+	if err := e.srv.checkAppAdditions(ctx, nil, []string{"other/lib"}); err != nil {
+		t.Fatalf("listed repo refused: %v", err)
+	}
+	// Installation 2's second page fails: incomplete, the old set stays.
+	f.mu.Lock()
+	f.failInstall = 2
+	f.mu.Unlock()
+	if out := e.srv.discoverRepos(ctx); !out.Incomplete {
+		t.Fatalf("expected an incomplete listing: %+v", out)
+	}
+	if err := e.srv.checkAppAdditions(ctx, nil, []string{"other/lib"}); err != nil {
+		t.Fatalf("failed listing dropped the cached set: %v", err)
+	}
+	// GitHub no longer lists installation 2: a complete listing drops other/lib.
+	inner := f.ts.Config.Handler
+	f.ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/user/installations" {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"total_count":1,"installations":[{"id":1}]}`)
+			return
+		}
+		inner.ServeHTTP(w, r)
+	})
+	if out := e.srv.discoverRepos(ctx); out.Incomplete || out.Error != "" || len(out.Items) != 2 {
+		t.Fatalf("complete listing: %+v", out)
+	}
+	if err := e.srv.checkAppAdditions(ctx, nil, []string{"other/lib"}); err == nil {
+		t.Fatal("a repo GitHub stopped listing can still be added")
+	}
+	if err := e.srv.checkAppAdditions(ctx, nil, []string{"acme/web"}); err != nil {
+		t.Fatalf("listed repo refused: %v", err)
+	}
+}
+
+// Ports compare as numbers: a public_url or listen port written with a
+// leading zero matches the canonical port browsers send, and the stored
+// public_url is canonical.
+func TestHostCheckCanonicalPorts(t *testing.T) {
+	if got, err := normalizePublicURL("http://ci.example.com:08960"); err != nil || got != "http://ci.example.com:8960" {
+		t.Fatalf("normalizePublicURL: %q %v", got, err)
+	}
+	if got, err := normalizePublicURL("https://[::1]:0443/"); err != nil || got != "https://[::1]:443" {
+		t.Fatalf("normalizePublicURL v6: %q %v", got, err)
+	}
+	e := newTestEnv(t)
+	_, port, _ := splitHostPort(e.ts.Listener.Addr().String())
+	e.srv.Cfg.PublicURL = "http://ci.example.com:0" + port // as written by hand, not normalized
+	e.srv.Cfg.Listen = "127.0.0.1:0" + port
+	for _, tc := range []struct {
+		host string
+		ok   bool
+	}{
+		{"ci.example.com:" + port, true},
+		{"ci.example.com:0" + port, true},
+		{"127.0.0.1:" + port, true},
+		{"localhost:00" + port, true},
+		{"ci.example.com:+" + port, false},
+		{"ci.example.com:0", false},
+		{"ci.example.com:99999", false},
+		{"evil.example.com:" + port, false},
+	} {
+		req, _ := http.NewRequest("GET", e.ts.URL+"/healthz", nil)
+		req.Host = tc.host
+		resp, err := e.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if (resp.StatusCode == http.StatusOK) != tc.ok {
+			t.Errorf("Host %q: %d", tc.host, resp.StatusCode)
+		}
+	}
 }

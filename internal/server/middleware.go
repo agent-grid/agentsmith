@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -184,40 +185,66 @@ func (s *Server) hostAllowed(r *http.Request) bool {
 	if host == "" || strings.ContainsAny(host, "/@ ") {
 		return false
 	}
-	name, port, err := net.SplitHostPort(host)
+	name, portText, err := net.SplitHostPort(host)
+	port := 0
 	if err != nil {
 		// No port: the scheme's default, which a proxy terminating TLS may
 		// have changed, so either default port matches.
-		name, port = strings.Trim(host, "[]"), ""
+		name = strings.Trim(host, "[]")
+	} else if port = numericPort(portText); port == 0 {
+		return false
 	}
 	for _, a := range s.allowedHosts() {
-		if a.name == name && (a.port == port || (port == "" && (a.port == "80" || a.port == "443"))) {
+		if a.name == name && (a.port == port || (port == 0 && (a.port == 80 || a.port == 443))) {
 			return true
 		}
 	}
 	return false
 }
 
-type hostPort struct{ name, port string }
+// numericPort parses a port as a number, so ":08960" and ":8960" are the same
+// port (browsers send the canonical form). 0 means invalid.
+func numericPort(s string) int {
+	if s == "" || len(s) > 16 || strings.Trim(s, "0123456789") != "" {
+		return 0
+	}
+	if s = strings.TrimLeft(s, "0"); s == "" || len(s) > 5 {
+		return 0
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 1 || n > 65535 {
+		return 0
+	}
+	return n
+}
+
+type hostPort struct {
+	name string
+	port int
+}
 
 func (s *Server) allowedHosts() []hostPort {
 	var out []hostPort
 	if u, err := url.Parse(s.Cfg.PublicURL); err == nil && u.Hostname() != "" {
-		port := u.Port()
-		if port == "" {
-			port = "80"
+		port := numericPort(u.Port())
+		if u.Port() == "" {
+			port = 80
 			if u.Scheme == "https" {
-				port = "443"
+				port = 443
 			}
 		}
-		out = append(out, hostPort{strings.ToLower(u.Hostname()), port})
-	}
-	if h, p, err := net.SplitHostPort(s.Cfg.Listen); err == nil {
-		if ip := net.ParseIP(h); h != "" && (ip == nil || !ip.IsUnspecified()) {
-			out = append(out, hostPort{strings.ToLower(h), p})
+		if port != 0 {
+			out = append(out, hostPort{strings.ToLower(u.Hostname()), port})
 		}
-		for _, lb := range []string{"localhost", "127.0.0.1", "::1"} {
-			out = append(out, hostPort{lb, p})
+	}
+	if h, ps, err := net.SplitHostPort(s.Cfg.Listen); err == nil {
+		if p := numericPort(ps); p != 0 {
+			if ip := net.ParseIP(h); h != "" && (ip == nil || !ip.IsUnspecified()) {
+				out = append(out, hostPort{strings.ToLower(h), p})
+			}
+			for _, lb := range []string{"localhost", "127.0.0.1", "::1"} {
+				out = append(out, hostPort{lb, p})
+			}
 		}
 	}
 	return out

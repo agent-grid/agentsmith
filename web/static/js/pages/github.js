@@ -185,7 +185,7 @@ export function githubPanel(ctx, store, tokenFields) {
     ok.addEventListener('click', async () => {
       ok.disabled = no.disabled = true;
       try {
-        await api.githubDeviceConfirm();
+        await api.githubDeviceConfirm(st.flow_id);
         reload();
       } catch (err) {
         msg.className = 'msg err';

@@ -1007,7 +1007,7 @@ const gh = (() => {
     start = sessionStorage.getItem(GH_KEY) || start;
   } catch { /* default */ }
   const s = { conn: start === 'connected' ? 'connected' : start === 'reconnect' ? 'reconnect_needed' : start === 'not_configured' ? 'not_configured' : start === 'demo' ? 'demo_disabled' : 'disconnected', flow: null, repoError: '' };
-  if (start === 'pending' || start === 'confirm') s.flow = { state: start === 'confirm' ? 'awaiting_confirmation' : 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3 };
+  if (start === 'pending' || start === 'confirm') s.flow = { state: start === 'confirm' ? 'awaiting_confirmation' : 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId() };
   return s;
 })();
 
@@ -1046,18 +1046,22 @@ function ghFlowState() {
   if (f.state === 'pending' && Date.now() - f.started > 6000) f.state = 'awaiting_confirmation';
   const out = { state: f.state };
   if (['pending', 'awaiting_confirmation'].includes(f.state)) out.expires_at = new Date(f.expires).toISOString();
-  if (f.state === 'awaiting_confirmation') Object.assign(out, { login: 'octo-admin', user_id: 4242 });
+  if (f.state === 'awaiting_confirmation') Object.assign(out, { login: 'octo-admin', user_id: 4242, flow_id: f.id });
   return out;
 }
 
-function githubRoute(method, p) {
+function mockFlowId() {
+  return [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function githubRoute(method, p, body) {
   if (gh.conn === 'demo_disabled') throw new ApiError(403, 'forbidden', 'GitHub is disabled in demo mode');
   const route = `${method} ${p}`;
   if (route === 'POST /api/ui/github/device') {
     if (gh.conn === 'not_configured') throw new ApiError(400, 'bad_request', 'no GitHub App is configured on this server');
     const cur = ghFlowState();
     if (['pending', 'awaiting_confirmation'].includes(cur.state)) throw new ApiError(409, 'conflict', 'a GitHub connection is already pending');
-    gh.flow = { state: 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3 };
+    gh.flow = { state: 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId() };
     return { user_code: 'WDJB-MJHT', verification_uri: 'https://github.com/login/device', expires_at: new Date(gh.flow.expires).toISOString(), interval_s: 5, app_slug: 'agent-smith', app_owner: 'agent-grid' };
   }
   if (route === 'GET /api/ui/github/device') return ghFlowState();
@@ -1067,6 +1071,7 @@ function githubRoute(method, p) {
   }
   if (route === 'POST /api/ui/github/device/confirm') {
     if (ghFlowState().state !== 'awaiting_confirmation') throw new ApiError(409, 'conflict', 'nothing to confirm');
+    if (!body || body.flow_id !== gh.flow.id) throw new ApiError(409, 'conflict', 'this confirmation is for another connection attempt; reload');
     gh.flow.state = 'connected';
     gh.conn = 'connected';
     return ghConnection();
@@ -1160,6 +1165,6 @@ export async function handle(method, path, body, mode) {
     return null;
   }
   if (route === 'POST /api/ui/join-tokens') return joinToken(body);
-  if (p.startsWith('/api/ui/github/')) return githubRoute(method, p);
+  if (p.startsWith('/api/ui/github/')) return githubRoute(method, p, body);
   throw new ApiError(404, 'not_found', `No mock for ${route}.`);
 }
