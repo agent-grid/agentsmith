@@ -427,6 +427,9 @@ func (d *Drainer) reserved(ctx context.Context, now time.Time, home string, cfg 
 			}
 			if stored := state.Reservation(res.Rev, name); stored != nil && !stored.Interrupted {
 				stored.Interrupted = true
+				// The server may already have acknowledged this stop without
+				// the flag: report it again so the interruption is not lost.
+				stored.Recorded = false
 				if err := cur.SetDrainState(state); err != nil {
 					return err
 				}

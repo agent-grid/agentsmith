@@ -415,10 +415,24 @@ func TestDrainEvidenceOfAJobAfterTheSignalMarksInterrupted(t *testing.T) {
 			if len(f.signals) != 1 {
 				t.Fatal("no stop")
 			}
+			// The server has already acknowledged the stop (without the flag).
+			if err := config.Update(f.home, func(cfg *config.Config) error {
+				state, ok, err := cfg.DrainState()
+				if err != nil || !ok {
+					t.Fatalf("drain state: ok=%v err=%v", ok, err)
+				}
+				state.Reservation(100, "build-1-abcd").Recorded = true
+				return cfg.SetDrainState(state)
+			}); err != nil {
+				t.Fatal(err)
+			}
 			tc.set(f, root)
 			_, local := f.tick()
 			if !local[root].Interrupted || !f.held().Reservation(100, "build-1-abcd").Interrupted {
 				t.Fatal("possible interruption not recorded")
+			}
+			if f.held().Reservation(100, "build-1-abcd").Recorded {
+				t.Fatal("a newly learned interruption must be reported again, not left as already recorded")
 			}
 			if local[root].Drain == api.RunnerStopped {
 				t.Fatal("a stop with evidence of a job is claimed as confirmed")
