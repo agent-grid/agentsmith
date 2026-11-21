@@ -793,10 +793,10 @@ func TestDrainFindLaunchersWithSpacesInPaths(t *testing.T) {
 
 func TestProcMountsHidepid(t *testing.T) {
 	for in, want := range map[string]bool{
-		"proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\n":           false,
-		"proc /proc proc rw,relatime,hidepid=2 0 0\n":                       true,
-		"proc /proc proc rw,relatime,hidepid=invisible 0 0\n":               true,
-		"proc /proc proc rw,relatime,hidepid=0 0 0\n":                       false,
+		"proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\n":            false,
+		"proc /proc proc rw,relatime,hidepid=2 0 0\n":                      true,
+		"proc /proc proc rw,relatime,hidepid=invisible 0 0\n":              true,
+		"proc /proc proc rw,relatime,hidepid=0 0 0\n":                      false,
 		"sysfs /sys sysfs rw 0 0\nproc /proc proc rw,hidepid=noaccess 0 0": true,
 	} {
 		if got, ok := ParseProcMounts([]byte(in)); !ok || got != want {

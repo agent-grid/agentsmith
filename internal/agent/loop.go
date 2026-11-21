@@ -56,10 +56,10 @@ type reconciler interface {
 }
 
 type agentLoop struct {
-	home    string
-	cfg     config.Config
-	sample  func(context.Context, time.Time) (api.Sample, api.Host, error)
-	list    func(context.Context) ([]runner.Process, error)
+	home   string
+	cfg    config.Config
+	sample func(context.Context, time.Time) (api.Sample, api.Host, error)
+	list   func(context.Context) ([]runner.Process, error)
 	// scan replaces list when set: one ps run with the raw lines drain
 	// reads (wrappers, launchers, visibility).
 	scan    func(context.Context) (runner.Scan, error)
@@ -72,10 +72,10 @@ type agentLoop struct {
 	ticked bool
 	// warnedDesired is the last unknown instruction logged.
 	warnedDesired string
-	client  client
-	queued  []api.Sample
-	revoked bool
-	cfgFile os.FileInfo
+	client        client
+	queued        []api.Sample
+	revoked       bool
+	cfgFile       os.FileInfo
 
 	// state is what agent.state says; started is this process's start.
 	state   config.ServerState
