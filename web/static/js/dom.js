@@ -85,12 +85,14 @@ export function ghLink(url, text) {
 }
 
 // ---------------------------------------------------------------------------
-// Formatting. Nullable numbers render as NA, never 0.
+// Formatting. Nullable numbers render as NA, never 0. NA is a quiet en dash,
+// never the letters "n/a"; na() adds "not available" for screen readers.
 
-export const NA = 'n/a';
+export const NA = '–';
 
 export function na() {
-  return h('span', { class: 'na', title: 'not available' }, NA);
+  return h('span', { class: 'na', title: 'Not available' },
+    h('span', { 'aria-hidden': 'true' }, NA), h('span', { class: 'sr' }, 'not available'));
 }
 
 export function isNum(v) {

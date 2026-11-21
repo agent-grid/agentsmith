@@ -1,0 +1,151 @@
+/* UI kit (js/kit/*): InfoTip, empty/error states, stat tiles, gauges.
+ * Colours and fonts come only from tokens.css. */
+
+/* InfoTip */
+.infotip { display: inline-flex; vertical-align: middle; position: relative; }
+.infotip-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; padding: 0; margin: -2px 0; border: 0; border-radius: 50%;
+  background: transparent; color: var(--as-text-faint); cursor: pointer;
+}
+.infotip-btn .ico { width: 14px; height: 14px; }
+.infotip-btn:hover, .infotip.open .infotip-btn { color: var(--as-text); }
+.infotip-pop {
+  position: fixed; z-index: 50; max-width: 280px; min-width: 160px;
+  background: var(--as-surface); color: var(--as-text); border: 1px solid var(--as-border-strong);
+  border-radius: var(--as-radius); box-shadow: 0 6px 20px rgb(0 0 0 / 0.18);
+  padding: 8px 10px; font-family: var(--as-font-sans); font-size: 12px; font-weight: 400;
+  line-height: 1.4; text-align: left; white-space: normal; letter-spacing: 0; text-transform: none;
+}
+.infotip-pop[hidden] { display: none; }
+.infotip-pop p { margin: 0; }
+.infotip-pop p + p { margin-top: 4px; }
+.tip-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 10px; margin: 0; }
+.tip-facts dt { color: var(--as-text-muted); }
+.tip-facts dd { margin: 0; font-family: var(--as-font-mono); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.infotip-pop p + .tip-facts, .tip-facts + p { margin-top: 6px; }
+
+/* Empty, error and not-found states: one line + one action */
+.es { display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap; padding: 28px 18px; color: var(--as-text-muted); }
+.es.inline { justify-content: flex-start; padding: 12px 14px; }
+.es-text { display: inline-flex; align-items: center; gap: 6px; color: var(--as-text); font-weight: 500; }
+.es.inline .es-text { font-weight: 400; color: var(--as-text-muted); }
+.es.error .es-text > .ico { color: var(--as-fail); width: 16px; height: 16px; }
+.es.notfound { padding: 48px 18px; }
+.panel > .es:only-child, .panel-body > .es:only-child { min-height: 0; }
+
+/* Stat tiles */
+.stat-row { margin-bottom: 14px; }
+.stat-row-head { display: flex; align-items: center; gap: 6px; min-height: 26px; margin-bottom: 6px; }
+.stat-row-head h2 { margin: 0; font-size: 12px; font-weight: 600; color: var(--as-text-muted); text-transform: uppercase; letter-spacing: 0.06em; }
+.stat-row-head .spacer { flex: 1; }
+.stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+@media (max-width: 900px) { .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.stat {
+  display: flex; flex-direction: column; min-width: 0;
+  background: var(--as-surface); border: 1px solid var(--as-border); border-radius: var(--as-radius);
+  padding: 12px 14px;
+}
+.stat-label { display: flex; align-items: center; gap: 4px; min-height: 18px; color: var(--as-text-muted); font-size: 12px; white-space: nowrap; overflow: hidden; }
+.stat-label > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.stat-main { display: flex; align-items: baseline; gap: 8px; margin-top: 4px; min-width: 0; }
+.stat-value {
+  font-family: var(--as-font-mono); font-variant-numeric: tabular-nums; font-size: 24px; font-weight: 500;
+  line-height: 1.15; letter-spacing: -0.01em; white-space: nowrap; color: var(--as-text);
+}
+a.stat-value { border-bottom: 0; }
+a.stat-value:hover { color: var(--as-link); }
+.stat-unit { font-size: 14px; color: var(--as-text-muted); margin-left: 2px; }
+.stat-of { font-size: 13px; color: var(--as-text-muted); letter-spacing: 0; }
+.stat-value .na { font-size: 22px; }
+.stat-delta { font-family: var(--as-font-mono); font-size: 11px; border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); padding: 0 5px; color: var(--as-text-muted); }
+.stat-delta.good { color: var(--as-pass); }
+.stat-delta.bad { color: var(--as-fail); }
+.stat-main .flag { margin-left: 0; align-self: center; }
+.stat-sub {
+  min-height: 17px; margin-top: 4px; color: var(--as-text-muted); font-size: 12px;
+  display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: center;
+}
+.stat-sub .mono, .stat-sub .num { color: var(--as-text); }
+.stat-meter { margin-top: auto; padding-top: 10px; }
+
+/* Gauge with a threshold marker */
+.gauge-track { position: relative; display: block; height: 6px; border-radius: 3px; background: var(--as-surface-3); }
+.gauge-fill { display: block; height: 100%; border-radius: 3px; background: var(--as-running); }
+.gauge-fill.warn { background: var(--as-warn); }
+.gauge-fill.fail { background: var(--as-fail); }
+.gauge-fill.muted { background: var(--as-bar-fill); }
+.gauge-mark { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--as-text); border-radius: 1px; }
+.gauge-scale { position: relative; height: 14px; margin-top: 3px; font-family: var(--as-font-mono); font-size: 10px; color: var(--as-text-faint); }
+.gauge-scale > span { position: absolute; top: 0; }
+.gauge-scale-mark { transform: translateX(-50%); }
+.gauge-scale-end { right: 0; }
+
+/* Stacked bar: categories in neutral shades, labelled in the legend */
+.stack-track { display: flex; height: 6px; border-radius: 3px; overflow: hidden; background: var(--as-surface-3); gap: 1px; }
+.stack-seg { display: block; height: 100%; }
+.stack-seg.strong { background: var(--as-text); }
+.stack-seg.mid { background: var(--as-muted); }
+.stack-seg.weak { background: color-mix(in srgb, var(--as-muted) 45%, var(--as-surface)); }
+.stack-seg.busy { background: var(--as-running); }
+.stack-legend { display: flex; flex-wrap: wrap; gap: 2px 10px; margin-top: 6px; font-size: 11px; color: var(--as-text-muted); }
+.stack-legend > span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.stack-legend .swatch { width: 8px; height: 8px; border-radius: 2px; }
+.stack-legend .mono { color: var(--as-text); }
+
+/* Compact one-line status banner (e.g. GitHub disconnected) */
+.statusline {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  border: 1px solid var(--as-border); border-radius: var(--as-radius); background: var(--as-surface);
+  padding: 6px 8px 6px 12px; margin-bottom: 14px; font-size: 12.5px; min-height: 40px;
+}
+.statusline .spacer { flex: 1; }
+.statusline .btn { padding: 3px 10px; }
+
+/* Charts: keyboard cursor, measure label, "View data" table (charts.js) */
+.chart:focus-visible { outline: none; box-shadow: var(--as-focus); border-radius: var(--as-radius-sm); }
+.chart .cursor { fill: var(--as-text); opacity: 0.08; pointer-events: none; }
+.chart text.axis-label { fill: var(--as-text-muted); font-family: var(--as-font-sans); font-size: 11px; }
+.chart-data { max-height: 260px; overflow: auto; margin-top: 8px; border-top: 1px solid var(--as-border); }
+.chart-data[hidden] { display: none; }
+
+/* Forced colors (Windows high contrast): fills are background colours, which
+   the system drops, so bars, segments and the threshold mark switch to
+   system colours, and the popover gets a CanvasText border. */
+@media (forced-colors: active) {
+  .gauge-track, .stack-track { forced-color-adjust: none; background: Canvas; border: 1px solid CanvasText; }
+  .gauge-fill, .gauge-fill.warn, .gauge-fill.fail, .gauge-fill.muted { forced-color-adjust: none; background: Highlight; }
+  .gauge-mark { forced-color-adjust: none; background: CanvasText; }
+  .stack-seg { forced-color-adjust: none; }
+  .stack-seg.busy, .stack-seg.strong { background: Highlight; }
+  .stack-seg.mid { background: CanvasText; }
+  .stack-seg.weak { background: GrayText; }
+  .infotip-pop { border-color: CanvasText; }
+  .infotip-btn:focus-visible { outline: 2px solid Highlight; outline-offset: 1px; }
+  .chart .cursor { forced-color-adjust: none; fill: Highlight; opacity: 0.25; }
+  .chart:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+  /* SVG fills keep their colours, so the legend swatches must too. */
+  .legend .swatch { forced-color-adjust: none; }
+}
+
+/* InfoTip hover bridge: a transparent strip over the gap between the icon
+   and the popover, so the pointer can travel into the text. */
+.infotip-pop::before { content: ''; position: absolute; left: 0; right: 0; top: -8px; height: 8px; }
+.infotip-pop.up::before { top: auto; bottom: -8px; }
+
+/* A time still counting up (live jobs): muted, no ellipsis. */
+.elapsed { color: var(--as-text-muted); }
+
+/* Chart series in forced colours: SVG fills are not adjusted by the system,
+   so both series and their swatches switch to system colours, and the
+   online bars get a CanvasText outline so they read on any Canvas. */
+@media (forced-colors: active) {
+  .chart .online { fill: Canvas; stroke: CanvasText; stroke-width: 0.6; }
+  .chart .busy { fill: Highlight; stroke: none; }
+  .chart text { fill: CanvasText; }
+  .chart .grid { stroke: GrayText; }
+  .legend .swatch.online { background: Canvas; border: 1px solid CanvasText; }
+  .legend .swatch.busy { background: Highlight; }
+  .chart .line { stroke: CanvasText; }
+  .chart .area { fill: Highlight; }
+}

@@ -10,26 +10,67 @@ function niceMax(v) {
   return m * p;
 }
 
-function tickLabel(t, spanMs) {
+// Short spans show clock times; the first tick and the first tick of each new
+// day also carry the date, so an overnight range is never ambiguous.
+function tickLabel(t, spanMs, prevT) {
   const d = new Date(t);
   if (spanMs <= 36 * 3600 * 1000) {
-    return d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
+    const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
+    const newDay = prevT === undefined || new Date(prevT).toDateString() !== d.toDateString();
+    return newDay ? `${d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })} ${time}` : time;
   }
   return d.toLocaleDateString('en-GB', { month: 'short', day: '2-digit' });
 }
 
-function xTicks(points, width, left) {
+function xTicks(points, width) {
   const n = points.length;
   if (n < 2) return [];
   const t0 = Date.parse(points[0].t);
   const t1 = Date.parse(points[n - 1].t);
   const count = Math.max(2, Math.min(8, Math.floor(width / 120)));
   const out = [];
+  let prev;
   for (let i = 0; i < count; i++) {
     const idx = Math.round((i / (count - 1)) * (n - 1));
-    out.push({ idx, label: tickLabel(points[idx].t, t1 - t0) });
+    out.push({ idx, label: tickLabel(points[idx].t, t1 - t0, prev) });
+    prev = points[idx].t;
   }
   return out;
+}
+
+// Keyboard access for a chart (audit D65): the SVG takes focus, arrow keys
+// step through points (Home/End jump), and onPoint gets the point so the
+// page can show its values in an aria-live line. A cursor rect marks it.
+// label names the chart (and keys it for kit/preserve.js, so a refresh
+// keeps focus and the cursor position).
+function keyNav(svg, n, { label, onPoint, cursorAt }) {
+  if (!onPoint || !n) return;
+  svg.setAttribute('tabindex', '0');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', `${label || 'Chart'}. Arrow keys step through the points.`);
+  svg.setAttribute('data-chart-key', label || 'chart');
+  let i = -1;
+  const cursor = s('rect', { class: 'cursor', x: 0, y: 0, width: 0, height: 0 });
+  svg.appendChild(cursor);
+  const show = j => {
+    i = Math.max(0, Math.min(n - 1, j));
+    svg.cursorIndex = i;
+    const [x, y, w, hgt] = cursorAt(i);
+    cursor.setAttribute('x', x.toFixed(1)); cursor.setAttribute('y', y.toFixed(1));
+    cursor.setAttribute('width', Math.max(1, w).toFixed(1)); cursor.setAttribute('height', hgt.toFixed(1));
+    onPoint(i);
+  };
+  svg.addEventListener('keydown', e => {
+    const step = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key];
+    if (step) show(i < 0 ? (step > 0 ? 0 : n - 1) : i + step);
+    else if (e.key === 'Home') show(0);
+    else if (e.key === 'End') show(n - 1);
+    else return;
+    e.preventDefault();
+  });
+  svg.addEventListener('focus', () => { if (i < 0) show(n - 1); });
+  svg.showPoint = show;
+  return show;
 }
 
 function frame(width, height) {
@@ -47,17 +88,24 @@ function yAxis(svg, max, left, top, plotH, width, fmt) {
 
 // Stacked bars: busy runners drawn inside online runners per bucket.
 // points: [{t, online_runners, busy_runners}]
-export function utilBars(container, points, { height = 180, onHover } = {}) {
+// yLabel names the measure above the y axis ('Average runners'); label is
+// the accessible name. Arrow keys step through buckets (see keyNav).
+export function utilBars(container, points, { height = 180, onHover, yLabel, label } = {}) {
   const width = Math.max(320, container.clientWidth || 800);
-  const left = 34, right = 4, top = 8, bottom = 20;
+  const left = 34, right = 4, top = yLabel ? 20 : 8, bottom = 20;
   const plotW = width - left - right;
   const plotH = height - top - bottom;
   const svg = frame(width, height);
   const maxV = niceMax(Math.max(1, ...points.map(p => Math.max(p.online_runners || 0, p.busy_runners || 0))));
   yAxis(svg, maxV, left, top, plotH, width, v => (Number.isInteger(v) ? String(v) : v.toFixed(1)));
+  if (yLabel) svg.appendChild(s('text', { class: 'axis-label', x: 0, y: 10 }, yLabel));
   const n = points.length;
   if (n === 0) return svg;
   const bw = plotW / n;
+  const show = keyNav(svg, n, {
+    label, onPoint: i => onHover && onHover(points[i]),
+    cursorAt: i => [left + i * bw, top, bw, plotH],
+  });
   const gap = bw > 4 ? Math.min(2, bw * 0.2) : 0;
   points.forEach((p, i) => {
     const x = left + i * bw;
@@ -73,12 +121,14 @@ export function utilBars(container, points, { height = 180, onHover } = {}) {
     // hit area
     const hit = s('rect', { x: x.toFixed(2), y: top, width: Math.max(1, bw).toFixed(2), height: plotH, fill: 'transparent' });
     if (onHover) {
-      hit.addEventListener('mouseenter', () => onHover(p));
+      hit.addEventListener('mouseenter', () => (show ? show(i) : onHover(p)));
     }
     g.appendChild(hit);
     svg.appendChild(g);
   });
-  for (const tk of xTicks(points, plotW, left)) {
+  const cur = svg.querySelector('.cursor');
+  if (cur) svg.appendChild(cur);
+  for (const tk of xTicks(points, plotW)) {
     const x = left + tk.idx * bw + bw / 2;
     svg.appendChild(s('text', { x: x.toFixed(1), y: height - 5, 'text-anchor': tk.idx === 0 ? 'start' : tk.idx === n - 1 ? 'end' : 'middle' }, tk.label));
   }
@@ -88,7 +138,7 @@ export function utilBars(container, points, { height = 180, onHover } = {}) {
 // Line chart for one series, positioned by time. points: [{t, v}], v may be
 // null. The line breaks where samples are missing (a gap of more than 2.5
 // buckets), so an offline machine shows a gap, not a zero.
-export function lineChart(container, points, { height = 140, max, fmt = v => v.toFixed(0), area = true, onHover, from, to } = {}) {
+export function lineChart(container, points, { height = 140, max, fmt = v => v.toFixed(0), area = true, onHover, from, to, label } = {}) {
   const width = Math.max(260, container.clientWidth || 400);
   const left = 34, right = 6, top = 8, bottom = 20;
   const plotW = width - left - right;
@@ -131,16 +181,22 @@ export function lineChart(container, points, { height = 140, max, fmt = v => v.t
   }
   if (onHover) {
     const w = Math.max(1, (step / span) * plotW);
+    const show = keyNav(svg, n, {
+      label, onPoint: i => onHover(points[i]),
+      cursorAt: i => [xAt(ts[i]) - w / 2, top, w, plotH],
+    });
     points.forEach((p, i) => {
       const hit = s('rect', { x: (xAt(ts[i]) - w / 2).toFixed(1), y: top, width: w.toFixed(1), height: plotH, fill: 'transparent' });
-      hit.addEventListener('mouseenter', () => onHover(p));
+      hit.addEventListener('mouseenter', () => show(i));
       svg.appendChild(hit);
     });
   }
   const count = Math.max(2, Math.min(7, Math.floor(plotW / 120)));
+  let prevT;
   for (let i = 0; i < count; i++) {
     const t = t0 + (span * i) / (count - 1);
-    svg.appendChild(s('text', { x: xAt(t).toFixed(1), y: height - 5, 'text-anchor': i === 0 ? 'start' : i === count - 1 ? 'end' : 'middle' }, tickLabel(t, span)));
+    svg.appendChild(s('text', { x: xAt(t).toFixed(1), y: height - 5, 'text-anchor': i === 0 ? 'start' : i === count - 1 ? 'end' : 'middle' }, tickLabel(t, span, prevT)));
+    prevT = t;
   }
   return svg;
 }
@@ -188,4 +244,32 @@ export function redrawCharts() {
 
 export function legend(items) {
   return h('span', { class: 'legend' }, items.map(([cls, label]) => h('span', null, h('i', { class: ['swatch', cls] }), label)));
+}
+
+// "View data" disclosure for a chart (audit D65): a button that shows or
+// hides a scrollable table of the plotted values. cols: [{label, num, cell:
+// row => text|Node}]. name is the chart's name: the table region is labelled
+// "<name> data" and is in the tab order, so arrow keys scroll it. key (default
+// name) lets kit/preserve.js keep it open and scrolled across refreshes.
+// Returns { button, box }; put the box under the chart.
+export function dataToggle(rows, cols, { label = 'View data', name = 'Chart', key } = {}) {
+  const k = key || name;
+  const box = h('div', {
+    class: 'chart-data', hidden: true, 'data-disclosure-key': k,
+    tabindex: '0', role: 'region', 'aria-label': `${name} data`,
+  });
+  const button = h('button', { type: 'button', class: 'btn small', 'aria-expanded': 'false', 'data-key': `${k}:toggle` }, label);
+  const set = open => {
+    if (open && !box.firstChild) {
+      box.appendChild(h('table', { class: 't' },
+        h('thead', null, h('tr', null, cols.map(c => h('th', { class: c.num ? 'num' : null, scope: 'col' }, c.label)))),
+        h('tbody', null, rows.map(r => h('tr', null, cols.map(c => h('td', { class: c.num ? 'num' : null }, c.cell(r))))))));
+    }
+    box.hidden = !open;
+    button.setAttribute('aria-expanded', String(open));
+    button.textContent = open ? 'Hide data' : label;
+  };
+  button.addEventListener('click', () => set(box.hidden));
+  box.show = () => set(true);
+  return { button, box };
 }
