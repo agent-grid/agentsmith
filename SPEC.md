@@ -182,7 +182,7 @@ Goal: the admin clicks **Connect GitHub**, types a short code at `https://github
    - **Committing the new pair:** the new pair and both expiries are committed only if the connection id and version are unchanged. GitHub invalidates both old tokens on a successful refresh.
    - **Retries:** a request rejected with 401 is retried at most once.
    - **Fencing:** a late refresh, status write or error after a disconnect or reconnect is dropped and cannot recreate a deleted connection.
-   - **Refresh failures:** a refresh token rejected before its expiry is treated as possibly stolen. The connection goes to "reconnect needed" and calls stop until the admin reconnects.
+   - **Refresh failures:** a refresh token rejected before its expiry puts the connection in "reconnect needed" and stops calls until the admin reconnects. The message names both causes: the grant was revoked or the token stolen, or the server stopped between GitHub's refresh and saving the new pair.
    - **What does not trigger a refresh:** a 403 permission denial affects that call only, and a rate limit pauses the budget. Neither causes a refresh.
    - **Budget key:** the request budget is keyed by the GitHub user id, not by the token, so rotation does not reset throttling. It is shared by discovery and polling.
 7. **Credentials.**
@@ -196,7 +196,7 @@ Goal: the admin clicks **Connect GitHub**, types a short code at `https://github
 - **Where secrets may not appear:** tokens, the device code and the user code never appear in URLs, logs, upstream error text, generic status records or browser storage. Failures map to fixed local codes. The prefix redactor (`ghu_`, `ghr_`, …) stays as a backstop only.
 - **Storage:** the app credential record is one row in the `secrets` table, under the same file and backup rules as the PAT.
 - **Who can act:** every GitHub endpoint needs the admin session. Every write needs the browser-write rules.
-- **Host check:** the dashboard rejects requests whose Host is not the configured dashboard host and port or loopback (issue #13). Forwarded headers are ignored. This ships with this feature.
+- **Host check:** the dashboard rejects requests whose Host is not the `public_url` host and port, the listen address and port, or the literal loopback names `localhost`, `127.0.0.1` and `[::1]` (compared as strings, never looked up in DNS) (issue #13). Forwarded headers are ignored. This ships with this feature.
 
 **API.** §5.2 and `internal/api` define the device start, status, cancel and confirm calls, the repo list and the disconnect, with the codes:
 - 401: no session.
@@ -258,6 +258,10 @@ Enroll answers 502 `bad_gateway` with a fixed message when a runner spec is atta
 | GET / PUT | `/api/ui/settings` | `Settings` |
 | PUT / DELETE | `/api/ui/settings/github-token?kind=poll\|provision` body `SetTokenRequest` | 204 |
 | POST | `/api/ui/join-tokens` body `JoinTokenRequest` | `JoinTokenResponse` |
+| POST / GET / DELETE | `/api/ui/github/device` | start a device flow (`GitHubDeviceStart`), read its status (`GitHubDeviceStatus`), cancel (204); 409 when a flow is pending, 429 with `Retry-After` past the start limit |
+| POST | `/api/ui/github/device/confirm` | activate the staged connection after the admin confirms the account (`GitHubConnection`) |
+| GET | `/api/ui/github/repos` | `List[GitHubRepo]` (`id`, `full_name`, `private`, `installation_id`) plus an `incomplete` flag and an error code |
+| GET / DELETE | `/api/ui/github/connection` | `GitHubConnection` (login, numeric id, client id, state, effective sources) / disconnect (204) |
 
 ### 5.3 Unauthenticated
 
