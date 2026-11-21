@@ -102,6 +102,9 @@ export const api = {
   repos: window => call('GET', `/api/ui/repos${qs({ window })}`),
   benchmarks: (repo, workflow, window) => call('GET', `/api/ui/benchmarks${qs({ repo, workflow, window })}`),
   capacity: window => call('GET', `/api/ui/capacity${qs({ window })}`),
+  // What this server can hand to agents: version, dist, targets, upgrade
+  // command (SPEC.md §9.1).
+  release: () => call('GET', '/api/ui/release'),
   settings: () => call('GET', '/api/ui/settings'),
   saveSettings: s => call('PUT', '/api/ui/settings', s),
   // kind: 'poll' (the poller's read token) or 'provision' (optional, only

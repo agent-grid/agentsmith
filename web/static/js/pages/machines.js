@@ -3,17 +3,21 @@
 import { h, fmtPct, fmtBytes, isNum, na, fmtAgo, fmtISO, osLabel } from '../dom.js';
 import { api } from '../api.js';
 import { sparkTrend } from '../charts.js';
-import { machinePill } from '../status.js';
+import { machinePill, icon } from '../status.js';
 import * as ui from '../ui.js';
 import * as kit from '../kit/index.js';
 import { withIcon } from '../icons/lucide.js';
 import { osIcon } from '../icons/platform.js';
+import * as ag from '../agent.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Machines';
 
 export async function load() {
-  return api.machines();
+  // The release only decides which upgrade command to show; the page works
+  // without it (and against a server that predates it).
+  const [list, release] = await Promise.all([api.machines(), api.release().catch(() => null)]);
+  return { ...list, release };
 }
 
 const ADD = { label: 'Add machine', href: '#/settings?add=1', icon: 'plus', primary: true };
@@ -41,6 +45,7 @@ function trendCell(m, label, pct, key, detail) {
 }
 
 function statusCell(m) {
+  if (ag.isRefused(m)) return h('span', { class: 'status-cell refused' }, ag.refusedPill(m), h('span', { class: 'status-times' }, ag.refusedTimes(m)));
   if (m.status !== 'offline') return machinePill(m.status);
   return h('span', { class: 'status-cell' }, machinePill('offline'),
     m.last_seen_at ? h('span', { class: 'seen-badge', title: fmtISO(m.last_seen_at) }, `last seen ${fmtAgo(m.last_seen_at)}`) : null);
@@ -55,6 +60,33 @@ function runnersCell(m) {
 
 const colHead = (label, sub) => [label, h('div', { class: 'th-sub' }, sub)];
 
+// Agent: the version and a marker in words; no marker when current. A row
+// the installer line cannot fix says what can, in one line.
+function agentCell(m, rel) {
+  const a = ag.agentOf(m);
+  const version = a.version || m.host.agent_version;
+  const rem = ag.remedyFor(m, rel);
+  return h('span', { class: 'agent-cell' },
+    h('span', { class: 'agent-ver' }, version ? h('span', { class: 'mono' }, version) : kit.dash(), ag.driftMarker(m)),
+    rem && rem.text ? h('div', { class: 'small muted agent-remedy' }, rem.text) : null);
+}
+
+// Above the table, only when something is off: how many agents are behind,
+// how many are refused, and the one command (or why there is none).
+function driftLine(items, rel) {
+  const behind = items.filter(ag.isBehind).length;
+  const refused = items.filter(ag.isRefused).length;
+  if (!behind && !refused) return null;
+  const serverVersion = rel && rel.version ? ` (${rel.version})` : '';
+  const parts = [];
+  if (behind) parts.push(`${behind} of ${items.length} agents are behind this server${serverVersion}`);
+  if (refused) parts.push(`${refused} upgrade required`);
+  const rem = ag.fleetRemedy(items, rel);
+  return h('section', { class: 'drift-box', 'data-scope': 'agent-drift', 'aria-label': 'Agent versions' },
+    h('div', { class: 'drift-head' }, h('span', { class: ['drift-shape', refused ? 'fail' : 'warn'] }, icon(refused ? 'fail' : 'warn')), h('span', null, parts.join(' · '))),
+    ag.remedyNode(rem, 'upgrade-command'));
+}
+
 export function view(ctx, data) {
   const main = ctx.main;
   const items = data.items || [];
@@ -65,11 +97,15 @@ export function view(ctx, data) {
   }
   main.appendChild(ui.pageHead(ctx, 'Machines', h('a', { href: ADD.href, class: 'btn' }, withIcon('plus', ADD.label))));
   const online = items.filter(m => m.status !== 'offline').length;
+  const rel = data.release || null;
+  const drift = driftLine(items, rel);
+  if (drift) main.appendChild(drift);
   const cols = [
     { label: 'Machine', cls: 'nowrap', cell: m => h('span', null,
       h('a', { href: `#/machines/${encodeURIComponent(m.id)}` }, m.display_name || m.host.hostname || m.id),
       h('div', { class: 'small faint mono machine-os' }, osIcon(m.host.os, { labelled: false }), `${osLabel(m.host.os)} ${m.host.arch || ''}`)) },
     { label: 'Status', cls: 'nowrap', cell: statusCell },
+    { label: 'Agent', cls: 'nowrap', cell: m => agentCell(m, rel) },
     { label: colHead('Busy runners', 'of online'), num: true, cell: runnersCell },
     { label: colHead('CPU', 'last 24h · now'), num: true, cls: 'trend-td', cell: m => trendCell(m, 'CPU', m.latest ? m.latest.cpu_pct : null, 'cpu_spark') },
     { label: colHead('RAM', 'last 24h · now'), num: true, cls: 'trend-td', cell: m => trendCell(m, 'RAM',
