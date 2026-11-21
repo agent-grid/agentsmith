@@ -434,13 +434,24 @@ flowchart TB
 | Machine revoked | credential hash cleared, runner rows deleted; agent gets 401 and skips POSTs, but keeps sampling and supervising its managed runners |
 
 
-**Version drift** (today's behaviour; tracked in [#77](https://github.com/agent-grid/agentsmith/issues/77))
+**Version drift**
 
-- The server accepts any agent version: no protocol version and no compatibility check.
-- `host.agent_version` is stored per machine and shown on the machine page.
-- Unknown JSON fields are ignored, on both the server and the agent.
-- Missing fields fall back to zero or null: a heartbeat without `runners_ok` counts as a failed runner scan, so its runner list is ignored; missing runner counts are stored as null.
-- No upgrade command. Re-running the install one-liner (with a new join token) replaces the binary and restarts the agent service, but enrolls as a new machine: new machine id and credential in `agent.json`; the old entry stays offline until revoked.
+The first column is what the code does today. The second is the design in [SPEC.md §9.1](../SPEC.md#91-version-drift-and-agent-upgrade) ([#77](https://github.com/agent-grid/agentsmith/issues/77)), which is not built yet.
+
+| Topic | Today (the code) | Designed (SPEC §9.1, not built) |
+|---|---|---|
+| Compatibility check | none: the server accepts any agent version | `protocol_version` (integer) in enroll and heartbeat; a server at protocol S accepts S and S − 1 |
+| Agents without `protocol_version` | every agent | legacy, counted as protocol 1: accepted by a protocol-2 server, refused from protocol 3 |
+| Outside the window | cannot happen | 426 `upgrade_required` with the reason, the server's version and its window; the join token is not consumed |
+| While refused | | runners keep running untouched; the server stores only the agent's version, protocol and the reason; the agent logs once and retries every 5 minutes |
+| Agent version on the dashboard | `host.agent_version`, shown on the machine page | also on Machines, with a "behind server" or "ahead of server" marker, and "Upgrade required" for a refused machine |
+| Unknown JSON fields | ignored, on both the server and the agent | same |
+| Missing JSON fields | zero or null: a heartbeat without `runners_ok` counts as a failed runner scan, so its runner list is ignored; missing runner counts are stored as null | same |
+| Upgrade command | none | `agentsmith upgrade`: the server's own build from `/dl`, SHA-256 checked, replaced by rename with `agentsmith.prev` kept, then a restart of the agent service only |
+| Machine identity on upgrade | | kept: `agent.json` is not written |
+| Runners during an agent upgrade | | untouched; no drain needed |
+| Install one-liner on an enrolled machine | replaces the binary and restarts the agent service, but enrolls as a new machine (new machine id and credential in `agent.json`); the old entry stays offline until revoked | upgrades in place when the machine is enrolled with that server and its credential is live; the join token is not sent |
+| Order | | server first, then agents |
 
 ---
 
@@ -541,3 +552,4 @@ flowchart LR
 | Logs redaction | a redactor masks tokens | only the server logger uses `internal/redact`; the agent logs short messages and error text with `log.Print`, and no token is passed to it |
 | Retention | raw samples 7 days | samples 7 days; runs, jobs, repos and machine rows are never cleaned up; logs are never rotated |
 | Constant-time comparisons | "Constant-time comparisons" | no `crypto/subtle`; session, join and agent tokens are matched by SHA-256 hash lookup in SQLite, and the password by bcrypt |
+| Version drift and agent upgrade | §5.4 and §9.1: protocol window, 426 `upgrade_required`, `agentsmith upgrade`, in-place installer upgrade | not built (#77); see [Version drift](#4-multiple-machines) for today's behaviour |
