@@ -141,11 +141,26 @@ func diagramNames(t *testing.T) []string {
 	return names
 }
 
-// TestDiagramsAreSafe is the guard scripts/render-diagrams.sh runs on its
-// output, and CI runs on the committed files.
+// TestDiagramsAreSafe is the guard CI runs on the committed files. With
+// AGENTSMITH_DIAGRAMS_DIR set, it checks the SVGs in that directory instead:
+// scripts/render-diagrams.sh points it at its staging dir before anything
+// replaces docs/diagrams/.
 func TestDiagramsAreSafe(t *testing.T) {
-	for _, n := range diagramNames(t) {
-		b, err := fs.ReadFile(Diagrams, n)
+	fsys, names := fs.FS(Diagrams), []string(nil)
+	if dir := os.Getenv("AGENTSMITH_DIAGRAMS_DIR"); dir != "" {
+		fsys = os.DirFS(dir)
+		var err error
+		if names, err = fs.Glob(fsys, "*.svg"); err != nil {
+			t.Fatal(err)
+		}
+		if len(names) == 0 {
+			t.Fatalf("no SVGs in AGENTSMITH_DIAGRAMS_DIR %s", dir)
+		}
+	} else {
+		names = diagramNames(t)
+	}
+	for _, n := range names {
+		b, err := fs.ReadFile(fsys, n)
 		if err != nil {
 			t.Fatal(err)
 		}

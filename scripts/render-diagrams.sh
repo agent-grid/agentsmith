@@ -7,10 +7,12 @@
 #   scripts/render-diagrams.sh
 #
 # Needs Node.js (npx) and Go. Uses a pinned @mermaid-js/mermaid-cli, which
-# drives a headless Chromium. The output then goes through the same SVG check
-# CI runs (go test ./docs -run TestDiagramsAreSafe: an XML parse with an
-# element allowlist, no event handlers, fragment-only references); if it
-# fails, the new SVGs are deleted and the run fails.
+# drives a headless Chromium. The output is staged in a temporary directory
+# and goes through the same SVG check CI runs (go test ./docs -run
+# TestDiagramsAreSafe: an XML parse with an element allowlist, no event
+# handlers, fragment-only references). Only a set that passes replaces
+# docs/diagrams/; on failure docs/diagrams/ is left as it was.
+# scripts/render-diagrams_test.sh tests both outcomes.
 set -euo pipefail
 
 MMDC_VERSION="12.2.0"
@@ -114,14 +116,14 @@ for t in light dark; do
     -i "$tmp/doc.md" -o "$tmp/$t/doc.md" -c "$tmp/$t.json" -b "$bg"
 done
 
-mkdir -p "$out"
-rm -f "$out"/*.svg
+stage="$tmp/stage"
+mkdir -p "$stage"
 i=0
 for name in "${names[@]}"; do
   i=$((i + 1))
   for t in light dark; do
     src="$tmp/$t/doc-$i.svg"
-    dst="$out/$(printf '%02d' "$i")-$name.$t.svg"
+    dst="$stage/$(printf '%02d' "$i")-$name.$t.svg"
     [ -f "$src" ] || { echo "render-diagrams: missing $src" >&2; exit 1; }
     # Give the SVG its natural size (width/height from the viewBox) instead of
     # width="100%" plus an inline max-width, so <img> can size it, and keep
@@ -143,12 +145,14 @@ for name in "${names[@]}"; do
   done
 done
 
-# docs/embed.go embeds docs/diagrams at build time, so the test sees the
-# files just written.
-if ! (cd "$root" && go test -count=1 ./docs -run '^TestDiagramsAreSafe$'); then
-  rm -f "$out"/*.svg
-  echo "render-diagrams: the rendered SVGs failed the safety check; deleted them from docs/diagrams/" >&2
+if ! (cd "$root" && AGENTSMITH_DIAGRAMS_DIR="$stage" go test -count=1 ./docs -run '^TestDiagramsAreSafe$'); then
+  echo "render-diagrams: the rendered SVGs failed the safety check; docs/diagrams/ is unchanged" >&2
   exit 1
 fi
+
+# The whole set passed: replace the old files (names may have changed).
+mkdir -p "$out"
+rm -f "$out"/*.svg
+mv "$stage"/*.svg "$out"/
 
 echo "render-diagrams: wrote $((i * 2)) SVGs to docs/diagrams/"
