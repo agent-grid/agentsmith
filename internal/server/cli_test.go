@@ -205,7 +205,7 @@ func TestTokenCreateOutput(t *testing.T) {
 	if len(lines) != 2 || !joinTokenRE.MatchString(lines[0]) {
 		t.Fatalf("stdout:\n%s", c.out)
 	}
-	if lines[1] != "curl -fsSL 'http://127.0.0.1:7878/install.sh' | AGENTSMITH_JOIN_TOKEN="+lines[0]+" sh -s -- --join 'http://127.0.0.1:7878' --allow-http" {
+	if lines[1] != "curl -fsSL --noproxy '*' 'http://127.0.0.1:7878/install.sh' | AGENTSMITH_JOIN_TOKEN="+lines[0]+" sh -s -- --join 'http://127.0.0.1:7878' --allow-http" {
 		t.Fatalf("command: %s", lines[1])
 	}
 	st, _ := openStore(dir)
@@ -226,8 +226,21 @@ func TestTokenCreateOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The CLI prints the https form for an https public URL.
+	b, _ := json.Marshal(Config{Listen: "127.0.0.1:7878", PublicURL: "https://ci.example.com"})
+	if err := os.WriteFile(filepath.Join(dir, configFileName), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c = newTestCLI("")
+	if err := c.main([]string{"token", "create", "--data-dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	if l := strings.Split(c.out.String(), "\n"); len(l) < 2 || !strings.HasPrefix(l[1], "curl -fsSL --proto '=https' --proto-redir '=https' 'https://ci.example.com/install.sh' | ") {
+		t.Fatalf("https CLI command: %q", c.out.String())
+	}
+
 	// A non-loopback plain-HTTP config without plain_http_ok refuses.
-	b, _ := json.Marshal(Config{Listen: "192.0.2.10:7878", PublicURL: "http://192.0.2.10:7878"})
+	b, _ = json.Marshal(Config{Listen: "192.0.2.10:7878", PublicURL: "http://192.0.2.10:7878"})
 	if err := os.WriteFile(filepath.Join(dir, configFileName), b, 0o600); err != nil {
 		t.Fatal(err)
 	}

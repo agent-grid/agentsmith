@@ -283,11 +283,19 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 	return api.JoinTokenResponse{Token: tok, ExpiresAt: exp.UTC(), Command: joinCommand(s.Cfg.PublicURL, tok)}, nil
 }
 
-// joinCommand is the one-line install-and-join command. Both URLs are
-// single-quoted (public_url never holds a quote; see normalizePublicURL), so
-// bracketed IPv6 hosts survive shells that glob.
+// joinCommand is the one-line install-and-join command, used by both the UI
+// and `server token create`. Both URLs are single-quoted (public_url never
+// holds a quote; see normalizePublicURL), so bracketed IPv6 hosts survive
+// shells that glob. The bootstrap fetch is pinned to the server's transport:
+// for https, curl refuses any non-https hop, redirects included; for plain
+// http (an approved overlay) it bypasses proxies so the script comes straight
+// from the overlay address.
 func joinCommand(publicURL, token string) string {
-	cmd := fmt.Sprintf("curl -fsSL '%s/install.sh' | AGENTSMITH_JOIN_TOKEN=%s sh -s -- --join '%s'", publicURL, token, publicURL)
+	fetch := "curl -fsSL --proto '=https' --proto-redir '=https'"
+	if strings.HasPrefix(publicURL, "http://") {
+		fetch = "curl -fsSL --noproxy '*'"
+	}
+	cmd := fmt.Sprintf("%s '%s/install.sh' | AGENTSMITH_JOIN_TOKEN=%s sh -s -- --join '%s'", fetch, publicURL, token, publicURL)
 	if strings.HasPrefix(publicURL, "http://") {
 		cmd += " --allow-http"
 	}

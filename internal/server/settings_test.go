@@ -137,16 +137,19 @@ func TestJoinTokens(t *testing.T) {
 	if d := jt.ExpiresAt.Sub(e.now()); d < 59*time.Minute || d > 61*time.Minute {
 		t.Fatalf("default ttl: %v", d)
 	}
-	want := "curl -fsSL 'http://127.0.0.1:7878/install.sh' | AGENTSMITH_JOIN_TOKEN=" + jt.Token + " sh -s -- --join 'http://127.0.0.1:7878' --allow-http"
+	want := "curl -fsSL --noproxy '*' 'http://127.0.0.1:7878/install.sh' | AGENTSMITH_JOIN_TOKEN=" + jt.Token + " sh -s -- --join 'http://127.0.0.1:7878' --allow-http"
 	if jt.Command != want {
 		t.Fatalf("command:\n%s\nwant\n%s", jt.Command, want)
 	}
-	if got := joinCommand("https://ci.example.com", "asj_TESTTOKEN"); strings.Contains(got, "--allow-http") {
-		t.Fatalf("https command has --allow-http: %s", got)
+	// https: the bootstrap fetch refuses any non-https hop, redirects included.
+	if got, want := joinCommand("https://ci.example.com", "asj_TESTTOKEN"),
+		"curl -fsSL --proto '=https' --proto-redir '=https' 'https://ci.example.com/install.sh' | AGENTSMITH_JOIN_TOKEN=asj_TESTTOKEN sh -s -- --join 'https://ci.example.com'"; got != want {
+		t.Fatalf("https command:\n%s\nwant\n%s", got, want)
 	}
-	if got := joinCommand("http://[2001:db8::1]:7878", "asj_TESTTOKEN"); !strings.Contains(got, "curl -fsSL 'http://[2001:db8::1]:7878/install.sh' |") ||
-		!strings.Contains(got, "--join 'http://[2001:db8::1]:7878' --allow-http") {
-		t.Fatalf("IPv6 command not quoted: %s", got)
+	// http (approved overlay): no proxy, quoted IPv6, --allow-http.
+	if got, want := joinCommand("http://[2001:db8::1]:7878", "asj_TESTTOKEN"),
+		"curl -fsSL --noproxy '*' 'http://[2001:db8::1]:7878/install.sh' | AGENTSMITH_JOIN_TOKEN=asj_TESTTOKEN sh -s -- --join 'http://[2001:db8::1]:7878' --allow-http"; got != want {
+		t.Fatalf("http command:\n%s\nwant\n%s", got, want)
 	}
 
 	bad := map[string]api.JoinTokenRequest{
