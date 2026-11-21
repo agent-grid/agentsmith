@@ -190,7 +190,15 @@ func (c *cli) run(args []string) error {
 		}
 	}
 	if !served {
-		<-errc // Shutdown made Serve return; wait for its goroutine
+		// Shutdown made Serve return; wait for its goroutine, but not
+		// forever: ServeTLS may still be blocked reading the certificate,
+		// and once it gets past that it finds the server shut down and
+		// returns without serving or touching the store.
+		select {
+		case <-errc:
+		case <-time.After(5 * time.Second):
+			log.Warn("serve goroutine still starting at shutdown; exiting without it")
+		}
 	}
 	return serveErr
 }

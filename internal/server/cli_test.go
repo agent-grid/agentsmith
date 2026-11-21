@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -493,21 +494,23 @@ func TestRunTLSFixesHTTPPublicURL(t *testing.T) {
 func TestRunServeErrorStopsBackgroundWork(t *testing.T) {
 	dir := initForTest(t, "--listen", "127.0.0.1:65530")
 	missing := filepath.Join(t.TempDir(), "missing.pem")
-	err := newTestCLI("").main([]string{"run", "--data-dir", dir, "--listen", "127.0.0.1:65532", "--tls-cert", missing, "--tls-key", missing})
-	if err == nil {
-		t.Fatal("run with a missing certificate succeeded")
+	err := newTestCLI("").main([]string{"run", "--data-dir", dir, "--listen", freeAddr(t), "--tls-cert", missing, "--tls-key", missing})
+	// The error must come from loading the certificate inside ServeTLS,
+	// after the background loops started, not from an earlier bind failure.
+	if err == nil || !strings.Contains(err.Error(), "missing.pem") {
+		t.Fatalf("run with a missing certificate: %v, want a certificate load error", err)
 	}
 	assertRunCleanedUp(t, dir)
 }
 
 // On SIGINT, run shuts down gracefully and leaves no background loop behind.
 func TestRunSignalStopsBackgroundWork(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := l.Addr().String()
-	_ = l.Close()
+	// Catch SIGINT in the test too, so a signal can never kill the test
+	// binary even if run has already returned and dropped its handler.
+	sigc := make(chan os.Signal, 1)
+	signal.Notify(sigc, os.Interrupt)
+	defer signal.Stop(sigc)
+	addr := freeAddr(t)
 	dir := initForTest(t, "--listen", addr)
 	done := make(chan error, 1)
 	go func() { done <- newTestCLI("").main([]string{"run", "--data-dir", dir}) }()
@@ -533,6 +536,13 @@ func TestRunSignalStopsBackgroundWork(t *testing.T) {
 			t.Fatalf("server never became healthy: %v", err)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	// The healthy answer must be from this run, not another process that
+	// took the port after a failed bind.
+	select {
+	case err := <-done:
+		t.Fatalf("run returned before the signal: %v", err)
+	default:
 	}
 	p, err := os.FindProcess(os.Getpid())
 	if err != nil {
@@ -679,4 +689,15 @@ func TestInitForcePasswordFailureAfterConfig(t *testing.T) {
 	if cfg := readConfigFile(t, dir); cfg["listen"] != "127.0.0.1:9998" {
 		t.Fatalf("server.json not written first: %v", cfg)
 	}
+}
+
+// freeAddr returns a loopback address that was free a moment ago.
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().String()
 }
