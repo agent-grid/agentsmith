@@ -108,3 +108,22 @@ a.stat-value:hover { color: var(--as-link); }
 .chart text.axis-label { fill: var(--as-text-muted); font-family: var(--as-font-sans); font-size: 11px; }
 .chart-data { max-height: 260px; overflow: auto; margin-top: 8px; border-top: 1px solid var(--as-border); }
 .chart-data[hidden] { display: none; }
+
+/* Forced colors (Windows high contrast): fills are background colours, which
+   the system drops, so bars, segments and the threshold mark switch to
+   system colours, and the popover gets a CanvasText border. */
+@media (forced-colors: active) {
+  .gauge-track, .stack-track { forced-color-adjust: none; background: Canvas; border: 1px solid CanvasText; }
+  .gauge-fill, .gauge-fill.warn, .gauge-fill.fail, .gauge-fill.muted { forced-color-adjust: none; background: Highlight; }
+  .gauge-mark { forced-color-adjust: none; background: CanvasText; }
+  .stack-seg { forced-color-adjust: none; }
+  .stack-seg.busy, .stack-seg.strong { background: Highlight; }
+  .stack-seg.mid { background: CanvasText; }
+  .stack-seg.weak { background: GrayText; }
+  .infotip-pop { border-color: CanvasText; }
+  .infotip-btn:focus-visible { outline: 2px solid Highlight; outline-offset: 1px; }
+  .chart .cursor { forced-color-adjust: none; fill: Highlight; opacity: 0.25; }
+  .chart:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+  /* SVG fills keep their colours, so the legend swatches must too. */
+  .legend .swatch { forced-color-adjust: none; }
+}
