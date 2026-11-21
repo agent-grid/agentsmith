@@ -190,14 +190,30 @@ mkdir -p "$work/fakecurl"
 printf '#!/bin/sh\necho "$*" >>"$FAKE_DL_LOG"\nexit 22\n' >"$work/fakecurl/curl"
 chmod 0755 "$work/fakecurl/curl"
 
-# A PATH without curl, with a wget that records its arguments and fails.
-d=$work/nocurl
-mkdir -p "$d"
-for c in uname sysctl awk mktemp grep sha256sum shasum rm id cat tr; do
-	p=$(command -v "$c" 2>/dev/null) && ln -s "$p" "$d/$c"
+# PATHs without curl, with a wget that records its arguments and fails. Their
+# --help output differs like GNU wget's and BusyBox wget's.
+for kind in gnu busybox; do
+	d=$work/nocurl-$kind
+	mkdir -p "$d"
+	for c in uname sysctl awk mktemp grep sha256sum shasum rm id cat tr; do
+		p=$(command -v "$c" 2>/dev/null) && ln -s "$p" "$d/$c"
+	done
+	if [ "$kind" = gnu ]; then
+		help='       --no-proxy                  explicitly turn off proxy'
+	else
+		help='Usage: wget [-cqS] [-O FILE] [-Y on/off] [-T SEC] URL...'
+	fi
+	{
+		echo '#!/bin/sh'
+		echo 'if [ "$1" = --help ]; then'
+		printf "\techo '%s' >&2\n" "$help"
+		echo '	exit 1'
+		echo 'fi'
+		echo 'echo "$*" >>"$FAKE_DL_LOG"'
+		echo 'exit 1'
+	} >"$d/wget"
+	chmod 0755 "$d/wget"
 done
-printf '#!/bin/sh\necho "$*" >>"$FAKE_DL_LOG"\nexit 1\n' >"$d/wget"
-chmod 0755 "$d/wget"
 
 # --- HTTP server ----------------------------------------------------------------
 port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
@@ -365,15 +381,28 @@ for sh in $shells; do
 
 	dir=$(fresh_dir)
 	dl=$work/dl.$n
-	inst PATH="$work/nocurl" FAKE_DL_LOG="$dl" AGENTSMITH_BASE_URL="https://downloads.example.com/agentsmith" AGENTSMITH_INSTALL_DIR="$dir"
+	inst PATH="$work/nocurl-gnu" FAKE_DL_LOG="$dl" AGENTSMITH_BASE_URL="https://downloads.example.com/agentsmith" AGENTSMITH_INSTALL_DIR="$dir"
 	check "wget only: an https base URL is refused before any download" eval '[ "$rc" != 0 ] &&
 		has "$out" "need curl to download over HTTPS" && [ ! -s "$dl" ] && nothing_installed "$dir"'
 
 	dir=$(fresh_dir)
 	dl=$work/dl.$n
-	inst PATH="$work/nocurl" FAKE_DL_LOG="$dl" AGENTSMITH_BASE_URL="http://dashboard.example.com:7878/dl" AGENTSMITH_INSTALL_DIR="$dir"
-	check "wget only: a plain http base URL downloads with wget, bypassing any proxy" eval '[ "$rc" != 0 ] &&
-		has "$dl" "--no-proxy" && has "$dl" "http://dashboard.example.com:7878/dl/$asset" && nothing_installed "$dir"'
+	inst PATH="$work/nocurl-gnu" FAKE_DL_LOG="$dl" AGENTSMITH_BASE_URL="http://dashboard.example.com:7878/dl" AGENTSMITH_INSTALL_DIR="$dir"
+	check "GNU wget only: a plain http base URL downloads with --no-proxy" eval '[ "$rc" != 0 ] &&
+		has "$dl" "--no-proxy" && ! has "$dl" "-Y off" && has "$dl" "http://dashboard.example.com:7878/dl/$asset" && nothing_installed "$dir"'
+
+	dir=$(fresh_dir)
+	dl=$work/dl.$n
+	inst PATH="$work/nocurl-busybox" FAKE_DL_LOG="$dl" AGENTSMITH_BASE_URL="http://dashboard.example.com:7878/dl" AGENTSMITH_INSTALL_DIR="$dir"
+	check "BusyBox wget only: a plain http base URL downloads with -Y off" eval '[ "$rc" != 0 ] &&
+		has "$dl" "-Y off" && ! has "$dl" "--no-proxy" && has "$dl" "http://dashboard.example.com:7878/dl/$asset" && nothing_installed "$dir"'
+
+	# With whatever downloader this host has, a real install from the plain
+	# http test server must not go through a configured (here: dead) proxy.
+	dir=$(fresh_dir)
+	inst http_proxy=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 all_proxy=http://127.0.0.1:9 \
+		no_proxy= NO_PROXY= AGENTSMITH_BASE_URL="$base/good" AGENTSMITH_INSTALL_DIR="$dir"
+	check "a plain http install ignores a configured proxy (real downloader)" eval '[ "$rc" = 0 ] && installed_matches "$dir" "$dist/$asset"'
 
 	dir=$(fresh_dir)
 	inst PATH="$work/uname-os:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/good" AGENTSMITH_INSTALL_DIR="$dir"
@@ -497,7 +526,11 @@ for sh in $shells; do
 	# No AGENTSMITH_JOIN_TOKEN but a terminal: install.sh prompts without echo.
 	# script(1) gives it a pseudo-terminal; the token is typed after a delay so
 	# that it arrives after the prompt.
-	if command -v script >/dev/null 2>&1; then
+	script_path=$(command -v script 2>/dev/null || true)
+	case "$(readlink -f "$script_path" 2>/dev/null || echo "$script_path")" in
+	*busybox*) script_path="" ;;
+	esac
+	if [ -n "$script_path" ]; then
 		dir=$(fresh_dir)
 		ah=$(fresh_dir)/agent-home
 		log=$work/log.tty.$n
@@ -524,7 +557,7 @@ stty -a" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir"
 		check "Ctrl-C at the token prompt restores terminal echo" eval '! has "$out" "installer exit 0" &&
 			sed -n "/^STTY:/,\$p" "$out" | grep -E -q "(^|[[:space:]])echo([[:space:]]|\$)" && nothing_installed "$dir"'
 	else
-		echo "skip  [$sh_name] terminal prompt cases: script(1) not installed"
+		echo "skip  [$sh_name] terminal prompt cases: util-linux or BSD script(1) not installed"
 	fi
 
 	# The dashboard serves install.sh with its marker line replaced (every line

@@ -84,6 +84,7 @@ EOF
 
 tmp_dir=""
 tty_state=""
+wget_proxy_off=""
 cleanup() {
 	if [ -n "$tty_state" ]; then
 		stty "$tty_state" </dev/tty 2>/dev/null || true
@@ -147,6 +148,13 @@ check_downloader() {
 	https://*) die "need curl to download over HTTPS (wget cannot refuse a redirect to plain http)" ;;
 	esac
 	have wget || die "need curl or wget"
+	# GNU wget turns a configured proxy off with --no-proxy; BusyBox wget
+	# rejects that option and uses -Y off instead.
+	if wget --help 2>&1 | grep -q -- --no-proxy; then
+		wget_proxy_off=gnu
+	else
+		wget_proxy_off=busybox
+	fi
 }
 
 # A plain http base URL is a dashboard on a private overlay network: fetch it
@@ -158,8 +166,10 @@ download() { # url file
 		https://*) curl -fsSL --retry 2 --proto '=https' --proto-redir '=https' -o "$2" "$1" ;;
 		*) curl -fsSL --retry 2 --noproxy '*' -o "$2" "$1" ;;
 		esac
-	else
+	elif [ "$wget_proxy_off" = gnu ]; then
 		wget -q --no-proxy -O "$2" "$1"
+	else
+		wget -q -Y off -O "$2" "$1"
 	fi
 }
 
