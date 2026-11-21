@@ -6,6 +6,10 @@ import (
 	"time"
 )
 
+// symlinkACLs: a macOS symlink has its own ACL (chmod -h +a), and ls -lde
+// reports it without following the link.
+const symlinkACLs = true
+
 // aclWrite reports an ACL entry on path that lets another account change it.
 //
 // macOS keeps ACLs in a filesec that only libc's acl_get_file (cgo) or the

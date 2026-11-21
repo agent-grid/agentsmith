@@ -62,6 +62,27 @@ func TestDarwinACLOnRealFiles(t *testing.T) {
 		t.Fatalf("a run.sh with a foreign allow delete was accepted: %v", err)
 	}
 
+	// A symlink has its own ACL; a foreign allow delete on the link lets
+	// that account remove and recreate it, so it must be refused too.
+	linkDir := trustedTempDir(t)
+	if err := os.Mkdir(filepath.Join(linkDir, "target"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(linkDir, "link")
+	if err := os.Symlink("target", link); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = exec.Command("/bin/chmod", "-h", "-N", link).Run() })
+	chmodACL(t, "-h", "+a", "group:everyone deny delete", link)
+	if err := SystemTrust().CheckPath(link); err != nil {
+		t.Fatalf("deny delete on a symlink was refused: %v", err)
+	}
+	chmodACL(t, "-h", "+a", "group:staff allow delete", link)
+	if err := SystemTrust().CheckPath(filepath.Join(link, ".")); err == nil || !strings.Contains(err.Error(), link+" has an ACL entry") ||
+		!strings.Contains(err.Error(), "group:staff allow delete") {
+		t.Fatalf("a symlink with a foreign allow delete was accepted: %v", err)
+	}
+
 	file := filepath.Join(t.TempDir(), "agent.json")
 	if err := os.WriteFile(file, nil, 0600); err != nil {
 		t.Fatal(err)

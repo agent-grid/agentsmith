@@ -78,9 +78,12 @@ func (t Trust) CheckPath(path string) error {
 		}
 		if owner.Mode&fs.ModeSymlink != 0 {
 			// Its directory is already trusted, so only its owner, who could
-			// delete it in a sticky directory, matters; its mode bits mean
-			// nothing.
+			// delete it in a sticky directory, and (on macOS) its own ACL
+			// matter; its mode bits mean nothing.
 			if err := t.checkUID(next, owner); err != nil {
+				return err
+			}
+			if err := checkACL(next, owner); err != nil {
 				return err
 			}
 			if links++; links > maxSymlinks {
@@ -141,6 +144,10 @@ func (t Trust) checkOwner(path string, owner FileOwner) error {
 		return fmt.Errorf("%s is writable by group or others (mode %s); agent state and every directory on its path must not be (remove that write access or move AGENTSMITH_HOME)",
 			path, owner.Mode)
 	}
+	return checkACL(path, owner)
+}
+
+func checkACL(path string, owner FileOwner) error {
 	if owner.ACLWrite != "" {
 		return fmt.Errorf("%s has an ACL entry that lets another account change it (%s); remove it (chmod -a on macOS, setfacl -x on Linux) or move AGENTSMITH_HOME",
 			path, owner.ACLWrite)
@@ -172,7 +179,7 @@ func lstatOwner(path string) (FileOwner, error) {
 	if !ok {
 		return FileOwner{}, errors.New("file owner unavailable")
 	}
-	if owner.Mode&fs.ModeSymlink == 0 {
+	if owner.Mode&fs.ModeSymlink == 0 || symlinkACLs {
 		if owner.ACLWrite, err = aclWrite(path, owner.UID); err != nil {
 			return FileOwner{}, fmt.Errorf("read ACL: %w", err)
 		}

@@ -5,6 +5,10 @@ import (
 	"syscall"
 )
 
+// symlinkACLs: Linux symlinks carry no POSIX ACL, and getxattr would follow
+// the link, so links are judged by owner only.
+const symlinkACLs = false
+
 // aclWrite reports a named POSIX ACL entry on path that grants write. path is
 // never a symlink here (the caller has just lstat'ed it in a trusted
 // directory), so getxattr following links reads the same file.
