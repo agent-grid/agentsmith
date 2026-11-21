@@ -63,29 +63,47 @@ export function remedyFor(m, rel) {
   if (!r && !isBehind(m)) return null;
   if (!rel) return null;
   if (!distReady(rel)) return { text: distText(rel) };
-  if (!(rel.targets || []).includes(target(m))) return { text: [`No ${target(m)} build in `, h('code', null, '<data-dir>/dist')] };
-  if (!rel.upgrade_command) return { text: distText(rel) };
+  if (!hasTarget(m, rel)) return { text: [`No ${target(m)} build in `, code('<data-dir>/dist')] };
+  if (!rel.upgrade_command) return { text: noCommandText() };
   return { command: rel.upgrade_command };
 }
 
+const hasTarget = (m, rel) => (rel.targets || []).includes(target(m));
+
+// A code phrase never breaks inside a token (not at "--" either); the line
+// wraps only between its words.
+const code = text => h('code', null, text.split(' ').map((w, i) => [i ? ' ' : null, h('span', { class: 'nobr' }, w)]));
+
 function downgradeText() {
-  return ['Upgrade this server, or run ', h('code', null, 'agentsmith upgrade --allow-downgrade'), ' on the machine'];
+  return ['Upgrade this server, or run ', code('agentsmith upgrade --allow-downgrade'), ' on the machine'];
+}
+
+// dist current and installer ok, but the server built no command: its
+// public_url cannot be used in a shell command.
+function noCommandText() {
+  return ['No upgrade command: ', code('public_url'), ' can’t be used in a shell command'];
 }
 
 // dist not current or installer not ok: what to copy where, in one line.
 export function distText(rel) {
   if (rel && rel.dist === 'current' && rel.installer !== 'ok') {
-    return ['Copy the release ', h('code', null, 'install.sh'), ' into ', h('code', null, '<data-dir>/dist')];
+    return ['Copy the release ', code('install.sh'), ' into ', code('<data-dir>/dist')];
   }
-  return ['Copy the release into ', h('code', null, '<data-dir>/dist')];
+  return ['Copy the release into ', code('<data-dir>/dist')];
 }
 
-// Whether the fleet-wide command applies to any of these machines.
+// The banner's remedy. The installer line is offered only when at least one
+// machine can use it: behind or refused as too old, with its target in the
+// release. Machines that are only too new get the downgrade line instead.
 export function fleetRemedy(items, rel) {
-  const needs = items.filter(m => isBehind(m) || (isRefused(m) && rejectionOf(m).reason !== 'agent_too_new'));
-  if (!needs.length || !rel) return null;
-  if (!distReady(rel) || !rel.upgrade_command) return { text: distText(rel) };
-  if (!needs.some(m => (rel.targets || []).includes(target(m)))) return { text: ['No matching build in ', h('code', null, '<data-dir>/dist')] };
+  const fixable = items.filter(m => isBehind(m) || (isRefused(m) && rejectionOf(m).reason === 'agent_too_old'));
+  if (!fixable.length) {
+    return items.some(m => isRefused(m) && rejectionOf(m).reason === 'agent_too_new') ? { text: downgradeText() } : null;
+  }
+  if (!rel) return null;
+  if (!distReady(rel)) return { text: distText(rel) };
+  if (!fixable.some(m => hasTarget(m, rel))) return { text: ['No matching build in ', code('<data-dir>/dist')] };
+  if (!rel.upgrade_command) return { text: noCommandText() };
   return { command: rel.upgrade_command };
 }
 

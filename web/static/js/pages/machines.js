@@ -79,7 +79,7 @@ function driftLine(items, rel) {
   if (!behind && !refused) return null;
   const serverVersion = rel && rel.version ? ` (${rel.version})` : '';
   const parts = [];
-  if (behind) parts.push(`${behind} of ${items.length} agents are behind this server${serverVersion}`);
+  if (behind) parts.push(`${behind} of ${items.length} ${items.length === 1 ? 'agent' : 'agents'} ${behind === 1 ? 'is' : 'are'} behind this server${serverVersion}`);
   if (refused) parts.push(`${refused} upgrade required`);
   const rem = ag.fleetRemedy(items, rel);
   return h('section', { class: 'drift-box', 'data-scope': 'agent-drift', 'aria-label': 'Agent versions' },

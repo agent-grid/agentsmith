@@ -66,15 +66,9 @@ function attentionItems(d, machines, details, ls) {
   const items = [];
   for (const m of machines || []) {
     if (m.status !== 'offline') continue;
-    if (m.agent && m.agent.rejected) {
-      items.push({
-        key: `machine:${m.id}`,
-        kind: 'fail', what: [osIcon(m.host && m.host.os), h('strong', null, m.display_name), ' upgrade required'],
-        meta: `Refused ${fmtDur(elapsed(m.agent.rejected.last_at))} ago`,
-        action: viewMachine(m.id),
-      });
-      continue;
-    }
+    // A refused machine is offline by the one "current" rule; the agent
+    // line below counts it, so it is not listed twice.
+    if (m.agent && m.agent.rejected) continue;
     items.push({
       key: `machine:${m.id}`,
       kind: 'offline', what: [osIcon(m.host && m.host.os), h('strong', null, m.display_name), ' offline'],

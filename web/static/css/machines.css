@@ -120,3 +120,4 @@ table.t td.trend-td { padding-top: 4px; padding-bottom: 4px; }
 .drift-shape.fail { color: var(--as-fail); }
 .status-cell.refused { flex-direction: column; align-items: flex-start; gap: 3px; }
 .status-times { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+code .nobr { white-space: nowrap; }

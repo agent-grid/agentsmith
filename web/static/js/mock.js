@@ -36,6 +36,10 @@ const T0 = Date.now();
 // ?mock=healthy: the same fleet with every machine and runner up and no
 // backlog. Read once, because the history is simulated at load.
 const HEALTHY = (() => { try { return sessionStorage.getItem('agentsmith.mock') === 'healthy'; } catch { return false; } })();
+// ?mock=toonew: the only agent that needs action is refused as too new, so
+// no upgrade command applies. ?mock=nocmd: dist current and installer ok,
+// but the server built no upgrade command (an unusable public_url).
+const SCENARIO = (() => { try { return sessionStorage.getItem('agentsmith.mock') || ''; } catch { return ''; } })();
 const HISTORY_DAYS = 10;
 const DATA_START = T0 - HISTORY_DAYS * DAY;
 const PUBLIC_URL = 'https://agentsmith.example.com';
@@ -630,7 +634,7 @@ function machineView(data, m, now) {
   return {
     id: m.id,
     display_name: m.display_name,
-    host: { ...m.host, agent_version: HEALTHY ? SERVER_VERSION : m.host.agent_version, uptime_s: Math.round((lastSeen - m.created_at) / S) + 86400 * 3 },
+    host: { ...m.host, agent_version: agentView(m, now).version, uptime_s: Math.round((lastSeen - m.created_at) / S) + 86400 * 3 },
     status: machineStatus(data, m, now),
     created_at: iso(m.created_at),
     last_seen_at: iso(lastSeen),
@@ -674,7 +678,9 @@ function drift(agent, server) {
 // Machine.agent. ?mock=healthy: every agent on this server's build.
 function agentView(m, now) {
   if (HEALTHY) return { version: SERVER_VERSION, protocol_version: PROTOCOL, drift: 'current' };
-  const out = { version: m.host.agent_version, protocol_version: m.agent.protocol_version, drift: drift(m.host.agent_version, SERVER_VERSION) };
+  // toonew: every agent but the refused one is on this server's build.
+  const version = SCENARIO === 'toonew' && !m.agent.rejected ? SERVER_VERSION : m.host.agent_version;
+  const out = { version, protocol_version: m.agent.protocol_version, drift: drift(version, SERVER_VERSION) };
   if (m.agent.rejected && m.offlineSince && now >= m.offlineSince) {
     // A refused agent backs off to one heartbeat every 5 minutes.
     out.rejected = { reason: m.agent.rejected, since: iso(m.offlineSince), last_at: iso(Math.floor(now / (5 * MIN)) * 5 * MIN - 40 * S) };
@@ -698,7 +704,7 @@ function release() {
     version: SERVER_VERSION, protocol_version: PROTOCOL, protocol_min: PROTOCOL_MIN,
     dist: 'current', installer: 'ok',
     targets: ['darwin/amd64', 'darwin/arm64', 'linux/amd64', 'linux/arm64'],
-    upgrade_command: UPGRADE_COMMAND,
+    upgrade_command: SCENARIO === 'nocmd' ? '' : UPGRADE_COMMAND,
   };
 }
 
