@@ -18,7 +18,7 @@ func chmodACL(t *testing.T, args ...string) {
 // The default macOS home carries "group:everyone deny delete"; deny-only
 // entries must pass, and an allow entry granting write must not.
 func TestDarwinACLOnRealFiles(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "home")
+	home := filepath.Join(trustedTempDir(t), "home")
 	if err := os.Mkdir(home, 0750); err != nil {
 		t.Fatal(err)
 	}
@@ -36,6 +36,30 @@ func TestDarwinACLOnRealFiles(t *testing.T) {
 	err = SystemTrust().CheckPath(home)
 	if err == nil || !strings.Contains(err.Error(), home+" has an ACL entry") {
 		t.Fatalf("CheckPath accepted a home with a write grant: %v", err)
+	}
+
+	// "delete" on the item itself lets its holder remove it, whatever the
+	// parent allows; only deny delete is harmless.
+	deletable := filepath.Join(trustedTempDir(t), "deletable")
+	if err := os.Mkdir(deletable, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = exec.Command("/bin/chmod", "-N", deletable).Run() })
+	chmodACL(t, "+a", "group:everyone deny delete", deletable)
+	if err := SystemTrust().CheckPath(deletable); err != nil {
+		t.Fatalf("deny delete was refused: %v", err)
+	}
+	chmodACL(t, "+a", "group:staff allow delete", deletable)
+	if err := SystemTrust().CheckPath(deletable); err == nil || !strings.Contains(err.Error(), "group:staff allow delete") {
+		t.Fatalf("an ancestor with a foreign allow delete was accepted: %v", err)
+	}
+	script := filepath.Join(trustedTempDir(t), "run.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	chmodACL(t, "+a", "user:nobody allow delete", script)
+	if err := SystemTrust().CheckPath(script); err == nil || !strings.Contains(err.Error(), "user:nobody allow delete") {
+		t.Fatalf("a run.sh with a foreign allow delete was accepted: %v", err)
 	}
 
 	file := filepath.Join(t.TempDir(), "agent.json")
@@ -70,7 +94,9 @@ func TestDarwinSystemSymlinks(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "/private/tmp is writable by group or others") {
 		t.Fatalf("/tmp error = %v, want /private/tmp refused", err)
 	}
-	if err := SystemTrust().CheckPath(t.TempDir()); err != nil {
-		t.Fatalf("a per-user temp dir under /var/folders was refused: %v", err)
+	if dir := t.TempDir(); strings.HasPrefix(dir, "/var/folders/") {
+		if err := SystemTrust().CheckPath(dir); err != nil {
+			t.Fatalf("a per-user temp dir under /var/folders was refused: %v", err)
+		}
 	}
 }

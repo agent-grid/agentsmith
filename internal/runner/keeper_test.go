@@ -108,9 +108,48 @@ func TestKeeperSkipsRemovingRunner(t *testing.T) {
 	keeper.Reconcile(t.Context(), home, []Local{{Root: root, RunnerState: api.RunnerState{Managed: true}}})
 }
 
+// trustedTempDir returns a fresh 0700 directory whose whole path passes the
+// agent's trust check, so the real starter accepts runners under it. Go's
+// default temp dir is fine on macOS (/var/folders/…) but is the sticky,
+// world-writable /tmp on Ubuntu, which the check rightly refuses; then a
+// private directory under the user's cache or home directory is used.
+func trustedTempDir(t *testing.T) string {
+	t.Helper()
+	if dir := t.TempDir(); config.SystemTrust().CheckPath(dir) == nil {
+		return dir
+	}
+	var bases []string
+	if cache, err := os.UserCacheDir(); err == nil {
+		bases = append(bases, cache)
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		bases = append(bases, home)
+	}
+	for _, base := range bases {
+		if config.SystemTrust().CheckPath(base) != nil {
+			continue
+		}
+		parent, err := os.MkdirTemp(base, "agentsmith-test-*")
+		if err != nil {
+			continue
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(parent) })
+		dir := filepath.Join(parent, "t")
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := config.SystemTrust().CheckPath(dir); err != nil {
+			t.Fatalf("private test directory is not trusted: %v", err)
+		}
+		return dir
+	}
+	t.Fatal("no temp, cache or home directory passes the agent trust check")
+	return ""
+}
+
 func keeperFixture(t *testing.T) (home, root string) {
 	t.Helper()
-	home = filepath.Join(t.TempDir(), "agent home")
+	home = filepath.Join(trustedTempDir(t), "agent home")
 	name := "build-1-abcd"
 	root = ManagedRoot(home, name)
 	if err := os.MkdirAll(root, 0700); err != nil {

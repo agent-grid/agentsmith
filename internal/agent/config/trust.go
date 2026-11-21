@@ -199,10 +199,11 @@ func unwrapPathError(err error) error {
 }
 
 // darwinWriteRights are the macOS ACL rights that let a holder change a file
-// or a directory's entries, or take the file over.
+// or a directory's entries, delete it, or take it over. "delete" on the item
+// itself authorizes removing it regardless of its parent's permissions.
 var darwinWriteRights = map[string]bool{
 	"write": true, "append": true, "add_file": true, "add_subdirectory": true, "delete_child": true,
-	"writeattr": true, "writeextattr": true, "writesecurity": true, "chown": true,
+	"delete": true, "writeattr": true, "writeextattr": true, "writesecurity": true, "chown": true,
 }
 
 // aclEntry matches one ACL line of `ls -lde`, e.g.

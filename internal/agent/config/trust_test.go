@@ -154,6 +154,7 @@ func TestParseDarwinACL(t *testing.T) {
 		{"read-only grant", head + " 0: group:staff allow list,search,readattr,readextattr,readsecurity\n", "", false},
 		{"add_file grant", head + " 0: group:everyone deny delete\n 1: group:staff allow list,add_file\n", "group:staff allow add_file", false},
 		{"inherited grant", head + " 0: user:alice inherited allow search,delete_child,file_inherit\n", "user:alice allow delete_child", false},
+		{"delete grant", head + " 0: group:everyone deny delete\n 1: group:staff allow readattr,delete\n", "group:staff allow delete", false},
 		{"writesecurity grant", head + " 0: group:admin allow writesecurity\n", "group:admin allow writesecurity", false},
 		{"principal with a space", head + " 0: group:build team allow writeextattr\n", "group:build team allow writeextattr", false},
 		{"unknown line fails closed", head + "garbage\n", "", true},
@@ -268,4 +269,42 @@ func TestLoadRefusesForeignOwnedConfig(t *testing.T) {
 	if _, err := Load(home); err == nil || !strings.Contains(err.Error(), "owned by uid 502") {
 		t.Fatalf("a foreign-owned agent.json was loaded: %v", err)
 	}
+}
+
+// trustedTempDir returns a fresh 0700 directory whose whole path passes
+// SystemTrust. Go's default temp dir passes on macOS (/var/folders/…) but is
+// the sticky /tmp on Ubuntu; then a private directory under the user's cache
+// or home directory is used. internal/runner's tests carry the same helper.
+func trustedTempDir(t *testing.T) string {
+	t.Helper()
+	if dir := t.TempDir(); SystemTrust().CheckPath(dir) == nil {
+		return dir
+	}
+	var bases []string
+	if cache, err := os.UserCacheDir(); err == nil {
+		bases = append(bases, cache)
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		bases = append(bases, home)
+	}
+	for _, base := range bases {
+		if SystemTrust().CheckPath(base) != nil {
+			continue
+		}
+		parent, err := os.MkdirTemp(base, "agentsmith-test-*")
+		if err != nil {
+			continue
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(parent) })
+		dir := filepath.Join(parent, "t")
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := SystemTrust().CheckPath(dir); err != nil {
+			t.Fatalf("private test directory is not trusted: %v", err)
+		}
+		return dir
+	}
+	t.Fatal("no temp, cache or home directory passes the agent trust check")
+	return ""
 }
