@@ -12,7 +12,9 @@ export class ApiError extends Error {
 
 const MOCK_KEY = 'agentsmith.mock';
 
-// ?mock=1 turns mock mode on, ?mock=empty / error / healthy pick a scenario,
+// ?mock=1 turns mock mode on, ?mock=empty / error / healthy pick a scenario
+// (toonew: the only agent needing action is above the server's protocol;
+// nocmd: the release is usable but the server built no upgrade command),
 // ?mock=0 turns it off. The choice persists for the tab.
 export function mockMode() {
   try {
@@ -20,7 +22,7 @@ export function mockMode() {
     if (q.has('mock')) {
       const v = q.get('mock');
       if (v === '0' || v === 'off') sessionStorage.removeItem(MOCK_KEY);
-      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy'].includes(v) ? v : '1');
+      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd'].includes(v) ? v : '1');
     }
     return sessionStorage.getItem(MOCK_KEY) || '';
   } catch {
