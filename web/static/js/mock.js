@@ -825,7 +825,9 @@ function benchmarks(q, mode) {
   // Options: pairs where at least one job has 3+ successful runs on a machine.
   const qualifying = new Set([...groupBy(ok, j => `${j.repo}\u0000${j.workflow}\u0000${j.name}\u0000${j.machine_id}`)]
     .filter(([, js]) => js.length >= 3).map(([k]) => k.split('\u0000').slice(0, 2).join('\u0000')));
-  const pairs = [...groupBy(ok, j => `${j.repo}\u0000${j.workflow}`)].filter(([k]) => qualifying.has(k)).map(([k, js]) => {
+  // Like the server: the count is fleet jobs of the pair, any result but skipped.
+  const counted = all.filter(j => j.conclusion !== 'skipped');
+  const pairs = [...groupBy(counted, j => `${j.repo}\u0000${j.workflow}`)].filter(([k]) => qualifying.has(k)).map(([k, js]) => {
     const [repo, workflow] = k.split('\u0000');
     return { repo, workflow, jobs: js.length };
   }).sort((a, b) => b.jobs - a.jobs);
