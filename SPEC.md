@@ -132,7 +132,8 @@ Drain takes one machine out of service for a reboot, an OS upgrade or removal. T
 | After the acquire, before the worker | The dispatcher marks itself busy and prints `Running job: <name>`. It then waits for the first lock renewal (up to 5 retries, 1 to 10 s apart) before it starts the worker. A shutdown in that wait ends the job as cancelled **with no worker ever started**. For a broker job the listener then reports nothing to GitHub. | [JobDispatcher.cs L357][r-prework], [L791][r-renew], [L1114][r-complete] |
 | A shutdown with a worker running | The worker is told `RunnerShutdown`. It logs "The runner has received a shutdown signal…" and marks the job failed. | [JobDispatcher.cs L628][r-msg], [JobRunner.cs L125][r-jobmsg], [StepsRunner.cs L152][r-failed] |
 | A signal to `Runner.Worker` | SIGINT is ignored, so the listener decides. SIGTERM fails the job the same way. | [Worker Program.cs L28][r-wctrlc], [Terminal.cs L40][r-term], [Worker.cs L221][r-wunload] |
-| `run.sh` | It loops `run-helper.sh`, which runs the listener. Listener exit 0, 1 or 5 ends the wrapper; 2, 3 and 4 start the listener again. It traps signals only when `RUNNER_MANUALLY_TRAP_SIG` is set, which the agent does not do, so a signal to the process group reaches the listener itself. | [run.sh L13][r-run], [L89][r-runtrap], [run-helper.sh.template L36][r-helper] |
+| `run-helper.sh` and `run.sh` | `run-helper.sh` runs the listener and turns the listener's exit code into its own. Listener 0, 1, 5 or an unknown code: the helper exits 0. Listener 2: the helper sleeps 5 s and exits 2. Listener 3 or 4 (a self-update): the helper waits up to about 30 s for the update and exits 2. `run.sh` starts the helper again only when the helper exits 2; any other helper code ends the wrapper. `run.sh` traps signals only when `RUNNER_MANUALLY_TRAP_SIG` is set, which the agent does not do, so a signal to the process group reaches the listener itself. | [run-helper.sh.template L36][r-helper], [run.sh L13][r-run], [L89][r-runtrap] |
+| A gap without a listener | In a retry or a self-update a runner has **no listener for 5 to about 30 s** while `run.sh` and `run-helper.sh` stay alive. The service host pauses 5 s the same way. The update script can start `run.sh` again by itself. | [run-helper.sh.template L47][r-gap], [RunnerService.js L93][r-svcrelaunch], [update.sh.template L215][r-update] |
 | `svc.sh stop`, a service stop | `systemctl stop` or `launchctl unload`. `runsvc.sh` turns TERM into INT, and `RunnerService.js` sends SIGINT to the listener and SIGKILL 30 s later. So a service stop can interrupt a job. | [systemd.svc.sh.template L111][r-svcstop], [darwin.svc.sh.template L87][r-svcstopmac], [runsvc.sh L5][r-runsvc], [RunnerService.js L30][r-svcjs], [unit template L9][r-unit] |
 | `run.sh --once` | Read at start. The listener takes one job, then exits 0 by itself and keeps its local configuration. A job offered meanwhile is not taken. The flag prints a deprecation warning and is still kept. | [Runner.cs L312][r-once], [L568][r-oncejob], [Constants.cs L143][r-const] |
 | Ephemeral (`config.sh --ephemeral`) | Read at start. The same one-job loop. The runner deletes its local configuration after its job, and also when the acknowledge answers "job not found" or the registration is gone. | [Runner.cs L331][r-once], [L699][r-ack], [L823][r-404], [L877][r-finally] |
@@ -143,6 +144,7 @@ What follows from it:
 - **No signal means "finish this job, then stop".** Every stop signal cancels an active job.
 - **A running listener cannot be switched to one-job mode.**
 - **A worker scan alone is not enough.** A job can be acquired, and cancelled, with no worker process ever. So the agent also reads what the listener itself printed.
+- **No listener does not mean stopped.** A wrapper, a service host or an update script can start a new listener after a gap. So "safe to reboot" also needs those gone, and a quiet minute.
 - **The race cannot be closed from outside the runner.** A job acquired between the agent's last check and the listener handling the signal can be interrupted.
 - **Not established here:** what GitHub then shows for an interrupted job (failed, cancelled, or queued again). It depends on the phase and on the service. The same goes for the exact timing of a reboot. The canary test records both.
 
@@ -167,21 +169,25 @@ What follows from it:
    - its wrapper log shows no job in flight: the last `Running job:` line is followed by a `completed with result:` line, or there is none;
    - no `Running job:` line appeared between the two ticks.
 4. **Reading the log.** `agentsmith-run.log` is the wrapper output the agent itself captures. The agent reads at most the last 64 KiB, tests those two fixed patterns, and never stores or sends any text from it. A job can forge its own name, so the log can only hold a stop back; the process list still has to agree.
-5. **Stop under the lock.** For an idle runner the agent takes the per-root lock and checks again, fresh:
-   - `agent.json`: same machine id, state `drain` with the same `rev`, the runner managed and not `removing`;
+5. **Check again under the lock.** For an idle runner the agent takes the per-root lock and checks, fresh:
    - a new, successful process list with no worker for this runner;
    - the log, as in step 3;
    - the group, as `runner remove` does: the recorded pid and start time, its own session and group, and a `run.sh` command whose directory is exactly this root (`runners/build-1` must not match `runners/build-10`). On Linux, `/proc/<pid>/cwd` must also be the root.
+6. **Reserve, then signal.** Still under the per-root lock, the agent takes the config lock: the one that `join`, `agent undrain`, `runner add` and `runner remove` write under. The order is always per-root lock first, then config lock. Inside it, in this order:
+   - it reads `agent.json` again: the same machine id, state `drain` with the same `rev`, no `override`, the runner managed and not `removing`, and no reservation yet for this `rev` and runner;
+   - it writes a **stop reservation**: the `rev`, the runner, the verified group (pid and start time), the time and the log size;
+   - only after that write succeeded, it sends one SIGINT to that process group, with the config lock still held;
+   - it marks the reservation `sent`.
 
-   Then it sends one SIGINT to that process group, and stores the `rev`, the signal time and the log size in `agent.json`.
-6. **One signal, no more.** Drain never sends SIGKILL, and signals a runner at most once per `rev`. The tick never waits on a stop; the result is read on later ticks.
+   So a `join` or a local undrain lands either before the check, and nothing is signalled, or after the signal. A reservation write that fails means no signal; with no reservation left behind, the next tick may try again.
+7. **One signal, no more.** Drain never sends SIGKILL. A reservation, in either state, rules out another signal for that `rev` and runner. The tick never waits on a stop; the result is read on later ticks.
    - The group is gone: `stopped`.
-   - The group is still there after 60 s: `stuck`, shown as "did not stop: stop it yourself".
-   - An agent restart keeps the stored signal time, so it does not signal again.
-7. **Evidence of an interruption.** After a stop the agent looks, on each tick, at the bytes the log gained since the signal and at the process list. A new `Running job:` line, or a worker under that listener, marks the runner `interrupted`.
-8. **Not verifiable, not signalled.** A listener in a managed root that the pid record does not vouch for (started by hand, say) is treated as not ours to stop.
-9. **`removing`.** A runner marked `removing` belongs to `runner remove`. Drain does not signal it, and it still counts for "safe to reboot" below.
-10. **`runner add`** works during a drain; the new runner starts after undrain.
+   - The group is still there 60 s after a `sent` reservation: `stuck`, shown as "did not stop: stop it yourself".
+   - **A reservation that an agent start finds not marked `sent`** is an uncertain attempted stop: the agent died around the signal and cannot know whether it went out. It is never retried. While the group lives the runner is `uncertain`, shown as "Stop not confirmed: stop it yourself". Once the group is gone it is `stopped`, with the reservation's time.
+8. **Evidence of an interruption.** After a reservation the agent looks, on each tick, at the bytes the log gained since the reserved log size and at the process list. A new `Running job:` line, or a worker under that listener, marks the runner `interrupted`. That holds for an uncertain stop too.
+9. **Not verifiable, not signalled.** A listener in a managed root that the pid record does not vouch for (started by hand, say) is treated as not ours to stop.
+10. **`removing`.** A runner marked `removing` belongs to `runner remove`. Drain does not signal it, and it still counts for "safe to reboot" below.
+11. **`runner add`** works during a drain; the new runner starts after undrain.
 
 On `serve` the keeper runs as before. Its start history is kept through a drain, and starts after an undrain count toward the 5 per hour cap. A runner that was `failing` before the drain is still `failing` after it.
 
@@ -190,16 +196,31 @@ On `serve` the keeper runs as before. Its start history is kept through a drain,
 - **Window:** from the last check under the lock to the listener handling SIGINT, plus the time between the acquire and the `Running job:` line. The canary test measures it.
 - **When it can hit:** only when a job reaches a runner that looked idle at three checks. A runner that shows a job is never signalled.
 - **What a hit costs:** one job is interrupted near its start, and someone may have to re-run it. Agent Smith cannot undo it, and cannot tell from the machine what GitHub made of it.
-- **How it is shown:** every stop is listed with its time. "Possible interruption 14:02: check 1 job" appears when the agent saw evidence (step 7), or when GitHub attributes to that runner a job that was in progress within 30 s of the signal. It is a prompt to check, never a verdict.
-- **How long it is kept:** the stop records stay in `agent.json` across an agent restart, and on the server with the drain's history row, also after the runner itself is gone.
+- **How it is shown:** every stop is listed with its time. "Possible interruption 14:02: check 1 job" appears when the agent saw evidence (step 8), or when GitHub attributes to that runner a job that was in progress within 30 s of the signal. It is a prompt to check, never a verdict.
+- **How long it is kept:** the stop reservations stay in `agent.json` across an agent restart, and on the server with the drain's history row, also after the runner itself is gone.
 - **Known limit, a runner that never rests:** when the queue never empties, a persistent listener goes from one job to the next and is never idle. The drain stays `draining` and shows how many jobs started since the request. The operator waits for a lull or pauses the workflows.
 - **No forced drain.** Nothing here kills a job on purpose, and there is no deadline that does. `runner remove --force`, on the machine, stays the only way.
 
-**Runners that are not ours to stop.** Observed runners, and unverified listeners in a managed root. Never signalled, never started, nothing run in their directories. The agent reports each as `job` (shows a job), `listening` (idle, can still take a job) or `stopped` (no listener).
+**Runners that are not ours to stop.** Observed runners, and unverified listeners in a managed root. Never signalled, never started, nothing run in their directories. The agent reports each as:
+
+- `job`: it shows a job;
+- `listening`: idle, and can still take a job;
+- `wrapper`: no listener right now, but something that can start one is alive (below);
+- `stopped`: none of these.
+
+**Wrappers and launchers.** A runner without a listener is not stopped while its wrapper, service host or update script lives (table above). So the agent also looks for them in the same process list, by command line, as it does for listeners (§3.2):
+
+- **Counted wherever they run:** `run-helper.sh`, `runsvc.sh`, `bin/RunnerService.js` and the runner's `_update.sh`.
+- **`run.sh`** is a common name, so it counts only from a known runner root, or from a directory that holds `bin/Runner.Listener`.
+- **Known roots:** managed roots, `observe` entries, and every root seen with a listener or a worker since the agent started.
+- **They only ever withhold "safe".** Nothing is signalled, started or opened because of a match.
+- **What cannot be seen:** a supervisor that leaves no process behind, such as a unit with a restart delay or a timer. The quiet minute below catches the quick ones. The rest is out of view, and is why the list says "stop these yourself".
+
+What the machine shows:
 
 - **One shows a job:** the machine is `draining`, with the list "Waiting for idle: stop these yourself".
-- **All idle, some still listening:** the machine is `idle`, shown as "Idle now · stop 1 listening runner". That is the moment to stop them. It is **not** "safe to reboot": a listening runner can take a job the next second.
-- **All stopped:** they no longer hold the machine back.
+- **All idle, some still listening or with a wrapper:** the machine is `idle`, shown as "Idle now · stop 1 listening runner" or "Idle now · 1 runner's wrapper still running". That is the moment to stop their services. It is **not** "safe to reboot": such a runner can take a job the next second, or after its update.
+- **All stopped, wrappers included:** they no longer hold the machine back.
 - **Why wait for idle before stopping one:** stopping its service while it runs a job interrupts that job (table above).
 
 **Persistent and ephemeral runners.**
@@ -210,38 +231,56 @@ On `serve` the keeper runs as before. Its start history is kept through a drain,
 
 **Safe to reboot: one rule.** `drained` is the only state shown as "safe to reboot". The same rule decides the machine page, Overview, exit 0 of `server drain --wait`, and a revoke without `force`.
 
-The agent reports `drained` only when all of these hold at one scan:
+**On the agent.** The agent reports `drained` only when all of these held at **every scan of the last 60 s** (the quiet minute):
 
-- the stored state is `drain`;
+- the stored state is `drain`, without `override`;
 - the process list succeeded and was complete (`runners_ok`);
-- the view is not limited (below);
+- visibility is established (below);
 - no `Runner.Worker` runs anywhere on the machine, counted from the raw process list, so a worker without a listener counts too;
 - no `Runner.Listener` runs anywhere on the machine;
-- no managed runner has a live wrapper, `removing` ones included. That covers a wrapper between retries or in a self-update, which has no listener for a while.
+- no wrapper or launcher runs anywhere on the machine (above), ours or not;
+- no managed runner has a live wrapper, `removing` ones included.
 
-The agent reports `idle` when only the listener condition or the view condition fails, and `draining` otherwise.
+A scan that fails, is incomplete, or shows any of these starts the minute again. The count lives in memory, so an agent restart starts it again too. The agent reports `idle` when nothing shows a job and every managed runner is stopped, but a listener, a wrapper, the view or the quiet minute still holds it back. It reports `draining` otherwise.
 
-The server shows `drained` only when all of these hold as well:
+**Visibility.** A process list that succeeds can still be blind. Visibility is established only when all of these hold:
 
-- the report is for the machine's current `rev`;
-- it arrived with a runner snapshot the server accepted (`runners_ok`, and `sent_at` not older than the stored one), so the report and the runner list come from the same scan;
-- two accepted heartbeats in a row said `drained`;
-- the last one is at most 30 s old;
+- the list shows pid 1;
+- it shows at least one process of another user;
+- on Linux, `/proc` is mounted without `hidepid`, read from the mount options. If they cannot be read, visibility is not established.
+
+Otherwise the agent reports `limited_view`. The machine can reach `idle`, shown as "Idle as far as visible · cannot see other users' processes", and never `drained`.
+
+**On the server: the ready streak.** The server keeps a ready streak on the machine row. Every heartbeat is weighed against it in the heartbeat's own transaction, so the streak and its end survive a server restart.
+
+- **A clean scan** is a heartbeat where all of these hold:
+  - its report is for the machine's current `rev` and says `drained`, without `limited_view` or `override`;
+  - its runner snapshot is complete (`runners_ok`) and shows no listener, no busy runner, and no runner in a drain state other than `stopped`.
+- **It extends the streak** only when its `sent_at` is strictly later than the `sent_at` of the last scan counted. The streak then stores that `sent_at` and the time the server received it.
+- **A clean scan with an equal or earlier `sent_at`** is a repeat. It does not count, does not refresh the time, and does not end the streak.
+- **Everything else ends the streak at once**, whatever its `sent_at`: a failed or incomplete scan, a heartbeat without a `drain` object, another `rev`, any state but `drained`, `limited_view`, `override`, or a snapshot that shows a listener, a busy runner or a runner not `stopped`.
+- **A change of `rev`** ends it too.
+
+The server shows `drained` only when all of these hold:
+
+- the streak holds two or more scans for the current `rev`. They are distinct and ordered by the rule above;
+- the last one was received at most 30 s ago;
 - GitHub shows no job in progress for the machine or for its runners' GitHub ids. The poller's view can be a poll interval old, so this can only withhold "safe", never grant it.
+
+The machine page, Overview, `server drain --wait` and revoke all read this one result. None of them looks at the stored report by itself.
 
 Otherwise:
 
-- **Limited view.** On Linux with `/proc` mounted `hidepid`, the process list succeeds and hides other users' processes. The agent detects it from the mount options and reports `limited_view`. The machine can reach `idle`, shown as "Idle as far as visible · cannot see other users' processes", and never `drained`.
 - **Out of view.** "Safe" covers the runners this host can see. A VM or a container in another pid namespace is not seen.
-- **No runners at all:** the agent reports `drained` at its first complete scan after it applied the instruction. The two-heartbeat rule still applies.
-- **Offline, a failed scan, a legacy heartbeat:** the last report is kept and marked `stale`, shown as "last known". It never counts as safe. A heartbeat without a `drain` object clears the stored report.
+- **No runners at all:** the agent reports `drained` after its first quiet minute. The streak rule still applies.
+- **Offline, a failed scan, a legacy heartbeat:** the state shown is the last one stored, marked `stale` ("last known"). It never counts as safe. A heartbeat without a `drain` object also clears the stored report.
 - **"Safe" is about CI jobs only.**
 
 **Persistence.**
 
-- **Server:** the intent (`desired`, `until`, `rev`, who and when), the boot baseline and the agent's last report are columns on the machine row. A `drains` row records each drain from request to end, with its stops. Nothing lives in memory, so a server restart changes nothing.
-- **Agent:** `agent.json` holds `drain`: the instruction, an `override` mark (local undrain, below) and the stop records.
-- **Agent restart or upgrade:** the stored state is read before the first keeper pass. The idle count starts again, which adds at most two ticks.
+- **Server:** the intent (`desired`, `until`, `rev`, who and when), the boot baseline, the agent's last report and the ready streak are columns on the machine row. A `drains` row records each drain from request to end, with its stops. Nothing lives in memory, so a server restart changes nothing.
+- **Agent:** `agent.json` holds `drain`: the instruction, an `override` mark (local undrain, below) and the stop reservations.
+- **Agent restart or upgrade:** the stored state is read before the first keeper pass. The idle count and the quiet minute start again. Stop reservations are read back and never repeated.
 - **Server unreachable:** the agent keeps its stored state. A draining machine keeps draining, and a serving one keeps serving.
 - **Restored database:** the server's intent wins, like every other setting in the backup.
 - **`agentsmith join`:** a new enrollment drops the stored drain. It belonged to the old machine id.
@@ -286,8 +325,8 @@ serving ──drain──▶ pending ──agent reports this rev──▶ drain
 | State | Meaning | One line in the UI |
 |---|---|---|
 | `pending` | Requested; the agent has not reported this `rev`. Reason `offline`, `unsupported` (a legacy agent is online) or `waiting` (a capable agent has not applied it yet). | "Drain requested: machine offline" · "Agent too old to drain" · "Waiting for agent acknowledgement" |
-| `draining` | Applied. A runner shows a job, is being stopped or did not stop; or GitHub still shows a job. | "Draining: 2 jobs running" · "Draining: stopping 1 runner" · "Draining: 1 runner did not stop" · "Draining: GitHub still shows 1 job" |
-| `idle` | Nothing shows a job and every managed runner is stopped, but something could still take one. | "Idle now · stop 1 listening runner" · "Idle as far as visible · cannot see other users' processes" |
+| `draining` | Applied. A runner shows a job, is being stopped, did not stop or has an unconfirmed stop; or GitHub still shows a job. | "Draining: 2 jobs running" · "Draining: stopping 1 runner" · "Draining: 1 runner did not stop" · "Draining: 1 stop not confirmed" · "Draining: GitHub still shows 1 job" |
+| `idle` | Nothing shows a job and every managed runner is stopped, but something could still take one, or the quiet minute is not over. | "Idle now · stop 1 listening runner" · "Idle now · 1 runner's wrapper still running" · "Idle now · confirming for 60 s" · "Idle as far as visible · cannot see other users' processes" |
 | `drained` | The one rule above holds. | "Drained: safe to reboot" |
 | `overridden` | Undrained on the machine itself. | "Undrained locally 14:05" |
 
@@ -307,7 +346,7 @@ serving ──drain──▶ pending ──agent reports this rev──▶ drain
 **Security.**
 
 - **The credential is not widened.** `asa_` still only authenticates heartbeats for its own machine. It cannot read or set the intent. Three heartbeat fields now have an effect, each on that machine only:
-  - **The drain report** feeds the state shown. A forged `drained` could be read as "safe to reboot", so it also needs two heartbeats in a row and no job in progress on GitHub.
+  - **The drain report** feeds the state shown. A forged `drained` could be read as "safe to reboot", so it also needs two distinct, ordered scans (the ready streak) and no job in progress on GitHub.
   - **`boot`** can end an `until: reboot` drain. The server also needs 30 s of silence it saw itself. A remote holder of a leaked credential cannot silence the real agent, which reports every 10 s. A local attacker can already edit `agent.json`. It cannot end an `until: undrain` drain or start a drain.
   - **`override`** changes what is shown and writes one audit row per `rev`. It never changes the intent, so it cannot make the real agent start anything.
 - **The instruction is bounded.** `serve` or `drain`, nothing else. The worst a server, or anyone who could forge its response, can do with it:
@@ -353,8 +392,12 @@ serving ──drain──▶ pending ──agent reports this rev──▶ drain
   - a missing or corrupt pid record, a wrapper leader that exited while a member survives, and a reused group id each mean no signal;
   - a `removing` runner is not signalled and still blocks `drained`;
   - a concurrent `runner remove` and a config update lose no write;
-  - a failed config write means no signal;
-  - a restart after the SIGINT sends no second one;
+  - a failed reservation write means no signal, and the next tick may try again;
+  - the agent dies after the reservation and before the signal: after the restart nothing is signalled, and the runner is `uncertain`;
+  - the agent dies after the signal and before the `sent` mark: the same, with no second signal;
+  - a `sent` reservation survives a restart with no second signal, also when the group ignored the SIGINT;
+  - a `join` or an `agent undrain` that lands first means no reservation and no signal;
+  - the lock order is per-root, then config, and two roots stopping at once do not deadlock;
   - heartbeats keep going with several stuck roots.
 - **Agent, the instruction:**
   - it is written before acting;
@@ -365,22 +408,29 @@ serving ──drain──▶ pending ──agent reports this rev──▶ drain
   - `boot` is absent without a boot id;
   - nothing starts before the server answers after a reboot;
   - `agent undrain` sets `override`, survives a restart, and ends when a different instruction arrives.
-- **The one rule, table-tested through the machine page, Overview, `--wait` and revoke:**
+- **The one rule, table-tested through all four consumers (the machine page, Overview, `server drain --wait` and revoke):**
   - no runners;
   - observed only, idle and busy;
   - an unverified listener in a managed root;
   - a live `removing` runner;
   - a worker without a listener;
-  - a wrapper in a retry gap;
+  - a managed wrapper in a retry gap;
+  - **an observed runner in its update gap:** no listener for 30 s while `run.sh` and `run-helper.sh` live, then a new listener. Never `drained` during the gap, and `idle` with "wrapper still running";
+  - an observed service host (`runsvc.sh`, `RunnerService.js`) or `_update.sh` alone;
+  - a `run.sh` outside any runner root, which does not count;
+  - a sighting in the quiet minute, which starts it again, and an agent restart, which does too;
   - a failed or incomplete scan;
-  - a limited view;
+  - a limited view: `hidepid`, unreadable mount options, no pid 1, no process of another user;
   - offline after drained;
-  - one `drained` heartbeat only;
+  - one clean scan only;
+  - the same clean scan sent twice (equal `sent_at`): it counts once and does not refresh the time;
+  - two clean scans, then a failed, incomplete, legacy, other-`rev` or contradicting heartbeat: not safe at once, also when its `sent_at` is older;
+  - a server restart between the two scans, and one right after the streak ended;
   - a job in progress on GitHub;
   - a superseded wait.
 - **Server, reports:**
   - a report without an accepted snapshot is not stored;
-  - a late report for the same `rev` cannot bring `drained` back;
+  - a late report for the same `rev` cannot bring `drained` back, and a rejected report leaves no usable readiness behind;
   - a legacy heartbeat after a downgrade clears the report;
   - the allowed pairs of `desired` and `state`;
   - the real legacy request and response shapes in both directions;
@@ -405,7 +455,12 @@ serving ──drain──▶ pending ──agent reports this rev──▶ drain
   - revoke answers 409 unless drained and fresh, or forced;
   - a heartbeat cannot set the intent;
   - a forged `override` leaves the intent alone.
-- **Migration:** a populated v1 database migrates, reopens, and keeps its samples, jobs and runner identities. Existing machines default to `serve`, `rev` 0. An older binary refuses the newer schema.
+- **Migration:**
+  - a populated v1 database migrates, reopens, and keeps its samples, jobs and runner identities;
+  - existing machines default to `serve`, `rev` 0, with no report and no streak;
+  - an older binary refuses the newer schema;
+  - **backup:** with the server writing and the WAL not checkpointed, a row committed just before the backup is in a `VACUUM INTO` backup and in a stop, checkpoint and copy backup. It is missing from a plain copy of `agentsmith.db`, which is the negative case;
+  - **restore:** the verified backup, put back with the three live files moved aside, opens with the old server and the old CLI. They see the old schema version and that row.
 - **Maths, with numeric goldens:**
   - a drain that starts and ends between two samples;
   - one that spans the whole window;
@@ -438,7 +493,7 @@ serving ──drain──▶ pending ──agent reports this rev──▶ drain
 
 1. **Drain is best effort and stops only idle runners.**
    - **Default:** one SIGINT to a managed runner that looks idle; a runner that shows a job is never signalled.
-   - **If overridden (never signal):** steps 3 to 7 of "Managed runners" go, with the stop records and `interrupted`. Idle managed runners are then listed under "stop these yourself", and the machine waits in `idle` until the operator stops them.
+   - **If overridden (never signal):** steps 3 to 8 of "Managed runners" go, with the stop reservations and `interrupted`. Idle managed runners are then listed under "stop these yourself", and the machine waits in `idle` until the operator stops them.
 2. **A fast reboot needs a manual undrain.**
    - **Default:** a reboot with less than 30 s of silence does not return by itself; the state reads "rebooted: undrain to return".
    - **If overridden (a shorter silence, or none):** the threshold in "The return" changes, and the Security entry for `boot` has to say how far a forged return is then still held back.
@@ -455,6 +510,9 @@ serving ──drain──▶ pending ──agent reports this rev──▶ drain
 [r-run]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutroot/run.sh#L13-L30
 [r-runtrap]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutroot/run.sh#L89-L93
 [r-helper]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutroot/run-helper.sh.template#L36-L81
+[r-gap]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutroot/run-helper.sh.template#L47-L74
+[r-svcrelaunch]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutbin/RunnerService.js#L93-L141
+[r-update]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutbin/update.sh.template#L215-L220
 [r-ctrlc]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Runner.Listener/Runner.cs#L359-L391
 [r-unload]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Runner.Listener/Runner.cs#L350-L357
 [r-once]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Runner.Listener/Runner.cs#L312-L331
@@ -641,13 +699,14 @@ type DrainReport struct {
 
 - `HeartbeatResponse` gains `drain *DrainOrder`; `server_time` stays, and so does #77's informational `server`. `Heartbeat` gains `drain *DrainReport`.
 - `RunnerState` gains three fields, set only while the agent holds `drain`:
-  - `drain`: `job` (shows a job), `stopping` (managed, idle, signalled or about to be), `stuck` (signalled, did not stop), `stopped`, or `listening` (not ours to stop, idle, can still take a job);
-  - `signalled_at`: when the agent sent the SIGINT;
+  - `drain`: `job` (shows a job), `stopping` (managed, idle, signalled or about to be), `stuck` (signalled, did not stop), `uncertain` (a stop was reserved and its outcome is unknown), `stopped`, `listening` (not ours to stop, idle, can still take a job) or `wrapper` (not ours, no listener now, but a wrapper or launcher lives);
+  - `signalled_at`: the time of the stop reservation;
   - `interrupted`: evidence of a job around that stop.
-- **What the server stores.** A report is stored only when all of these hold; otherwise the stored one is kept and ages:
+- **What the server stores.** A report is stored, for display, only when all of these hold; otherwise it is not stored:
   - its `rev` equals the machine's current `rev`;
   - the same heartbeat's runner snapshot was accepted (`runners_ok`, and `sent_at` not older than the stored one);
   - `state` fits the instruction: `serving` for `serve`; `draining`, `idle` or `drained` for `drain`; `serving` for `drain` only with `override`.
+- **What decides `drained`.** Never the stored report by itself. Every heartbeat, stored or not, goes through the ready streak of §3.4, which is stricter: `sent_at` must be strictly later, and a failed, incomplete or contradicting heartbeat ends the streak in the same transaction.
 - **A heartbeat without `drain`** comes from a legacy agent and clears the stored report. The rest of every heartbeat is handled as today.
 - **A server that predates drain** ignores the report and sends no instruction. Both directions are additive: no existing field changes.
 - **#77:** if its `protocol_version` lands first, drain does not raise it. The report's presence is the capability signal.
@@ -709,8 +768,8 @@ type DrainRunner struct {
 	RootHash    string     `json:"root_hash"`
 	Name        string     `json:"name,omitempty"`
 	Managed     bool       `json:"managed"`
-	State       string     `json:"state"`                  // "job" | "stopping" | "stuck" | "stopped" | "listening"
-	SignalledAt *time.Time `json:"signalled_at,omitempty"` // when the agent stopped it
+	State       string     `json:"state"`                  // "job" | "stopping" | "stuck" | "uncertain" | "stopped" | "listening" | "wrapper"
+	SignalledAt *time.Time `json:"signalled_at,omitempty"` // the time of the stop reservation
 	Interrupted bool       `json:"interrupted,omitempty"`  // possible interruption: check Jobs
 	Jobs        []Job      `json:"jobs,omitempty"`         // GitHub's jobs for this runner: in progress now, or within 30 s of SignalledAt
 }
@@ -724,15 +783,15 @@ type DrainSummary struct {
 	Until       string     `json:"until"`
 	Stale       bool       `json:"stale,omitempty"`
 	ReportedAt  *time.Time `json:"reported_at,omitempty"`
-	Waiting     int        `json:"waiting"`   // runners in state job, stopping or stuck
-	Listening   int        `json:"listening"` // runners in state listening
+	Waiting     int        `json:"waiting"`   // runners in state job, stopping, stuck or uncertain
+	Listening   int        `json:"listening"` // runners in state listening or wrapper
 }
 ```
 
 - **`reason`:**
   - `pending`: `offline`, `unsupported` or `waiting`;
   - `draining`: `github_job` when only GitHub's view holds it back;
-  - `idle`: `listening` or `limited_view`;
+  - `idle`: `listening`, `wrapper`, `quiet` (the quiet minute is not over) or `limited_view`;
   - `drained`: `rebooted` when a new boot was reported without the 30 s of silence.
 - **`interrupted`** is true when the agent reported it, or when `jobs` holds a job that was in progress within 30 s of `signalled_at`.
 - **Stops outlive runners:** a stop is kept with the drain's history row, so `runners` still lists it after the runner is gone.
@@ -783,7 +842,7 @@ Dark, dense, numbers in a monospace face with tabular figures. The sidebar has a
    - **Table:** the status cell adds a drain chip with the one-line state from §3.4, a shape and a word, never colour alone.
    - **Manage menu:** Drain, or Undrain while a drain exists.
    - **Drain dialog:** two choices, "Until the next reboot" and "Until I undrain", neither preselected. Above the button, one line: "Waits for running jobs to finish; never stops a running job". Drain stays disabled until a choice is picked. Cancel.
-   - **Machine detail:** the drain line sits under the H1, with "Requested 14:02 · dashboard". A Drain panel lists every runner, one line each: name, managed or read-only, and its state ("job running" with the job link when known, "stopping", "did not stop", "stopped 14:02" or "still listening"). Runners that are not ours sit under the heading "Waiting for idle: stop these yourself". A stop that may have caught a job reads "Possible interruption 14:02: check 1 job". A runner that keeps taking jobs shows "3 jobs started since the request".
+   - **Machine detail:** the drain line sits under the H1, with "Requested 14:02 · dashboard". A Drain panel lists every runner, one line each: name, managed or read-only, and its state ("job running" with the job link when known, "stopping", "did not stop", "stop not confirmed", "stopped 14:02", "still listening" or "wrapper still running"). Runners that are not ours sit under the heading "Waiting for idle: stop these yourself". A stop that may have caught a job reads "Possible interruption 14:02: check 1 job". A runner that keeps taking jobs shows "3 jobs started since the request".
    - **While `draining`:** the same line, "Waits for running jobs to finish; never stops a running job", sits beside the state.
    - **Only `drained` says "safe to reboot".** `idle` reads "Idle now · stop 1 listening runner".
    - **Disconnect dialog:** enabled when drained. Otherwise it shows the state, for example "Last known: drained 14:02", and a checkbox "Disconnect without draining" enables it and sends `force`.
@@ -831,7 +890,7 @@ agentsmith version
 | 2 | Usage error. |
 | 3 | `--wait` timed out while still draining. The runners still waited for are listed. |
 | 4 | `--wait` timed out pending or stale: the machine is offline, its agent is too old, or it stopped reporting. |
-| 5 | `--wait` timed out idle: nothing shows a job, but a runner still listens or the view is limited. Not safe to reboot. |
+| 5 | `--wait` timed out idle: nothing shows a job, but a runner still listens, a wrapper still runs, or the view is limited. Not safe to reboot. |
 | 6 | `--wait` gave up: the drain was ended, replaced or overridden on the machine, or the machine was revoked. |
 
 **Services.** As root: macOS LaunchDaemon `dev.agentsmith.<role>` with `UserName` (from `--user`, default `SUDO_USER`), `KeepAlive`, `AbandonProcessGroup` (so managed runners survive an agent restart); Linux systemd unit `agentsmith-<role>.service` with `User=`, `Restart=always`, `KillMode=process`. Not root: macOS LaunchAgent in `~/Library/LaunchAgents`; Linux `systemctl --user` unit plus a note about `loginctl enable-linger`. Logs go to `<home>/logs/<role>.log` on macOS and the journal on Linux.
@@ -866,15 +925,26 @@ scripts/install.sh · Makefile · .goreleaser.yaml · packaging/
 - **`machines`:**
   - the intent: `drain_desired` (default `serve`), `drain_until`, `drain_rev` (default 0), `drain_requested_at`, `drain_requested_by`, `drain_until_changed_at`;
   - the reboot guard: `drain_boot`, `drain_silence_at`;
-  - the agent's last report, NULL until one arrives: `drain_reported_rev`, `drain_reported_state`, `drain_reported_at`, `drain_reported_flags`, `drained_at`.
+  - the agent's last report, NULL until one arrives: `drain_reported_rev`, `drain_reported_state`, `drain_reported_at`, `drain_reported_flags`, `drained_at`;
+  - the ready streak (§3.4): `drain_ready_rev`, `drain_ready_scans` (default 0), `drain_ready_sent_at` (the agent's `sent_at` of the last scan counted) and `drain_ready_at` (when the server received it). The heartbeat transaction writes them, so the streak and its end are durable.
 - **`runners`:** `drain`, `signalled_at`, `interrupted`.
 - **`drains`** (id, machine_id, rev, requested_at, until, drained_at, ended_at, end_reason): at most one open row per machine, by a partial unique index, plus an index on machine and time.
-- **`drain_stops`** (drain_id, root_hash, name, github_runner_id, signalled_at, interrupted): a stop outlives its runner row.
+- **`drain_stops`** (drain_id, root_hash, name, github_runner_id, signalled_at, uncertain, interrupted): a stop outlives its runner row.
 - **`audit_log`** (id, at, actor, action, machine_id, detail_json): indexed on machine and time, no cascade.
 - **Units:** times are Unix seconds like everywhere else. `rev` is its own integer, in milliseconds.
 - **One transaction:** intent, history and audit rows change together, from the CLI and from HTTP alike.
 - **Numbering, shared with #77 (PR #100):** each design adds exactly one migration on top of v1, and neither touches the other's columns. #77 takes v2 and drain takes v3. A number is a place in the list, so if the builds land the other way round, the second one renumbers before it merges. A database that ran an unmerged build is not reused; canary runs use a throwaway data directory.
-- **Upgrading:** copy `agentsmith.db` aside first. Opening the database with a newer binary migrates it, the CLI included, and an older binary then refuses it. So the server and the CLI are upgraded together.
+- **Backup before migrating.** The database runs in WAL mode, so committed rows can still sit in `agentsmith.db-wal`. A plain copy of `agentsmith.db` is not a backup. Use one of:
+  - a consistent SQLite backup while the server runs: `VACUUM INTO` a new file, or the online backup API (`sqlite3 agentsmith.db ".backup FILE"`);
+  - or stop every writer (the server service and any running CLI), checkpoint with `PRAGMA wal_checkpoint(TRUNCATE)`, and copy `agentsmith.db` only once the `-wal` file is empty or gone.
+- **Verify the backup:** it opens, `PRAGMA integrity_check` answers `ok`, and `schema_migrations` holds the old version. Keep it `0600` in a `0700` directory; it holds the GitHub tokens.
+- **Migrating:** opening the database with a newer binary migrates it, the CLI included, and an older binary then refuses it. So the server and the CLI are upgraded together.
+- **Rolling back:**
+  - stop the server and every CLI;
+  - move `agentsmith.db`, `agentsmith.db-wal` and `agentsmith.db-shm` aside, all three;
+  - put the verified backup in place as `agentsmith.db`;
+  - start the old server binary, and use only the old CLI. A newer CLI would migrate the file again.
+- **What a rollback loses:** every write made after the backup. A machine that was draining keeps its stored drain, because the old server sends no instruction; `agentsmith agent undrain` on the machine returns it.
 
 Tables: `machines`, `runners` (unique on machine + root_hash), `samples` (PK machine + t), `repos`, `runs`, `jobs` (indexes on repo/workflow/name, machine/started_at, created_at), `gh_runners`, `join_tokens`, `sessions`, `secrets`, `settings`, `schema_migrations`.
 
@@ -883,7 +953,7 @@ Tables: `machines`, `runners` (unique on machine + root_hash), `samples` (PK mac
 - Unit: store, analytics maths, redaction, `ps` and `.runner` parsing (fake fixtures), auth (session, origin check, rate limit, token hashing, enroll atomicity), poller against an `httptest` GitHub fake covering a re-run, a queued job with no runner, and a matrix that spans two pages.
 - Integration: start the server on a random port, enroll, heartbeat with a fake runner, assert UI API responses.
 - CI under 3 min: gofmt, vet, `go test -race`, four-target build, gitleaks.
-- Drain: the list in §3.4, including the stop race and an agent upgrade in the middle of a job.
+- Drain: the list in §3.4, including the stop race, a death on each side of the stop signal, and an agent upgrade in the middle of a job. The one "safe to reboot" rule is tested through all four consumers: the machine page, Overview, `server drain --wait` and revoke, each reading the same ready streak. The migration test covers the WAL-safe backup and a restore with the old server and CLI.
 - Live: acceptance list in §1. The VM test uses a private test repo, a runner registered with `--no-default-labels` and one unique label, and a `workflow_dispatch` workflow that targets only that label, so no production job can land on it.
 
 ## 12. Deferred
