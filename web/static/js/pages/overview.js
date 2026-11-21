@@ -1,5 +1,5 @@
 // Overview: is the fleet healthy, how busy is it, are jobs waiting.
-import { h, fmtPct, fmtDur, fmtUSD, fmtMinutes, fmtNum, isNum, na, ago, pbar, elapsed } from '../dom.js';
+import { h, fmtPct, fmtDur, fmtMinutes, fmtNum, isNum, na, ago, pbar, elapsed } from '../dom.js';
 import { api } from '../api.js';
 import { utilBars, legend, chartSlot } from '../charts.js';
 import { pill } from '../status.js';
@@ -155,16 +155,10 @@ export function view(ctx, data) {
       sub: [h('span', null, isNum(j.success_pct) ? `${fmtPct(j.success_pct, 1)} success` : 'success n/a'), h('span', null, fmtMinutes(j.minutes))],
     }),
     ui.card({
-      label: 'Est. cloud cost',
-      big: fmtUSD(d.est_cloud_cost_usd),
-      sub: [h('a', { href: '#/settings' }, 'price table')],
-      note: 'Estimate: fleet minutes at the per-minute prices in Settings.',
-    }),
-    ui.card({
       label: 'Hosted + other minutes',
       big: [fmtNum((d.hosted_minutes || 0) + (d.other_minutes || 0), 0), h('span', { class: 'unit' }, 'min')],
       sub: [h('span', null, `${fmtNum(d.hosted_minutes, 0)} hosted`), h('span', null, `${fmtNum(d.other_minutes, 0)} other`)],
-      note: 'Hosted minutes are billed per minute. Other runners are ones we cannot see.',
+      note: 'Job minutes that ran outside this fleet: GitHub-hosted, or runners we cannot see.',
     }),
   );
   main.appendChild(cards);

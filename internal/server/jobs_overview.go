@@ -130,7 +130,6 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		switch job.RanOn {
 		case api.RanOnFleet:
 			fleet.Add(job.Job)
-			out.EstCloudCost += analytics.CloudCost(job, settings.PricePerMinuteUSD)
 		case api.RanOnHosted:
 			out.HostedMinutes += jobMinutes(job)
 		case api.RanOnOther:

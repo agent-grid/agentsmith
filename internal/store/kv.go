@@ -21,16 +21,9 @@ const (
 	SettingWatchedRepos  = "watched_repos"         // []string of "owner/repo"
 	SettingPollIntervalS = "poll_interval_s"       // int
 	SettingBackfillHours = "backfill_hours"        // int
-	SettingPrices        = "price_per_minute_usd"  // map[string]float64
 	SettingMergesTarget  = "merges_per_day_target" // float64
 	SettingAdminPassword = "admin_password_bcrypt" // string (a hash, not a secret value)
 )
-
-// DefaultPrices are example per-minute list prices for the smallest
-// GitHub-hosted runners. They are estimates and editable in Settings.
-func DefaultPrices() map[string]float64 {
-	return map[string]float64{"linux": 0.006, "macos": 0.062, "windows": 0.010}
-}
 
 // GetJSON reads one row of the settings or state table into dst.
 func (s *Store) getJSON(ctx context.Context, table, key string, dst any) (bool, error) {
@@ -105,10 +98,9 @@ func (s *Store) DeleteSecret(ctx context.Context, key string) error {
 // PublicURL is left empty; the HTTP layer fills it from server config.
 func (s *Store) Settings(ctx context.Context) (api.Settings, error) {
 	out := api.Settings{
-		WatchedRepos:      []string{},
-		PollIntervalS:     60,
-		BackfillHours:     72,
-		PricePerMinuteUSD: DefaultPrices(),
+		WatchedRepos:  []string{},
+		PollIntervalS: 60,
+		BackfillHours: 72,
 	}
 	if _, err := s.GetSetting(ctx, SettingWatchedRepos, &out.WatchedRepos); err != nil {
 		return out, err
@@ -118,14 +110,6 @@ func (s *Store) Settings(ctx context.Context) (api.Settings, error) {
 	}
 	if _, err := s.GetSetting(ctx, SettingBackfillHours, &out.BackfillHours); err != nil {
 		return out, err
-	}
-	prices := map[string]float64{}
-	if found, err := s.GetSetting(ctx, SettingPrices, &prices); err != nil {
-		return out, err
-	} else if found {
-		for k, v := range prices {
-			out.PricePerMinuteUSD[k] = v
-		}
 	}
 	if _, err := s.GetSetting(ctx, SettingMergesTarget, &out.MergesPerDayTarget); err != nil {
 		return out, err
@@ -160,11 +144,6 @@ func (s *Store) SaveSettings(ctx context.Context, in api.Settings) error {
 	}
 	if err := s.PutSetting(ctx, SettingBackfillHours, in.BackfillHours); err != nil {
 		return err
-	}
-	if in.PricePerMinuteUSD != nil {
-		if err := s.PutSetting(ctx, SettingPrices, in.PricePerMinuteUSD); err != nil {
-			return err
-		}
 	}
 	return s.PutSetting(ctx, SettingMergesTarget, in.MergesPerDayTarget)
 }

@@ -1,4 +1,4 @@
-// Settings: GitHub tokens (write-only), watched repos, prices, merges/day
+// Settings: GitHub tokens (write-only), watched repos, merges/day
 // target, and Add machine (join token; command shown once).
 import { h } from '../dom.js';
 import { api } from '../api.js';
@@ -193,17 +193,9 @@ function reposPanel(ctx, store) {
 
 function numbersPanel(ctx, store) {
   const st = store.st;
-  const prices = st.price_per_minute_usd || {};
   const msg = msgEl();
-  const priceInput = (k, label) => h('div', { class: 'field', style: 'margin:0' },
-    h('label', { for: `price-${k}` }, label),
-    h('input', { id: `price-${k}`, type: 'number', min: 0, step: '0.001', class: 'mono', value: prices[k] ?? '', style: 'width:110px', 'data-key': k }));
   const target = h('input', { id: 'target', type: 'number', min: 0, step: '0.5', class: 'mono', value: st.merges_per_day_target, style: 'width:110px' });
   const form = h('form', null,
-    h('div', { class: 'field' },
-      h('span', { class: 'flabel' }, 'Price per minute, USD (for the estimated cloud cost)'),
-      h('div', { class: 'row' }, priceInput('linux', 'Linux'), priceInput('macos', 'macOS'), priceInput('windows', 'Windows')),
-      h('div', { class: 'help' }, 'Defaults are example list prices for the smallest GitHub-hosted runners. The dashboard only uses them to estimate what fleet minutes would cost on hosted runners.')),
     h('div', { class: 'field' },
       h('label', { for: 'target' }, 'Merges per day target'),
       target,
@@ -211,24 +203,16 @@ function numbersPanel(ctx, store) {
     h('div', { class: 'row' }, store.button(h('button', { class: 'btn primary', type: 'submit' }, 'Save')), msg));
   form.addEventListener('submit', async e => {
     e.preventDefault();
-    const p = {};
-    for (const el of form.querySelectorAll('input[data-key]')) {
-      const v = el.value.trim();
-      if (v === '') continue;
-      const num = Number(v);
-      if (!Number.isFinite(num) || num < 0) { say(msg, 'err', 'Prices must be numbers of 0 or more.'); return; }
-      p[el.getAttribute('data-key')] = num;
-    }
     const t = Number(target.value);
     if (!Number.isFinite(t) || t < 0) { say(msg, 'err', 'The target must be 0 or more.'); return; }
     try {
-      await store.write({ price_per_minute_usd: { ...(store.st.price_per_minute_usd || {}), ...p }, merges_per_day_target: t });
+      await store.write({ merges_per_day_target: t });
       say(msg, 'ok', 'Saved.');
     } catch (err) {
       say(msg, 'err', err.message);
     }
   });
-  return ui.panel('Prices and target', form);
+  return ui.panel('Capacity target', form);
 }
 
 // Longest lifetime, in minutes, of a join token that creates a runner.

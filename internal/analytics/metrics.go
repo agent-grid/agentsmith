@@ -123,14 +123,3 @@ func Totals(samples []WeightedSample) SampleTotals {
 	out.Machines = len(seen)
 	return out
 }
-
-func CloudCost(job store.JobRecord, prices map[string]float64) float64 {
-	if job.RanOn != api.RanOnFleet || job.DurationS == nil || job.Conclusion == "skipped" {
-		return 0
-	}
-	os := job.OS
-	if os == "darwin" {
-		os = "macos"
-	}
-	return math.Ceil(*job.DurationS/60) * prices[os]
-}

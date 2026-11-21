@@ -103,7 +103,10 @@ table.t a:hover, .crumbs a:hover { color: var(--as-link); border-bottom-color: v
 /* Cards */
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 8px; margin-bottom: 14px; }
 @media (max-width: 1400px) {
-  .cards:not(.four) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  /* Overview's seven cards: four on the first row, three on the second, no hole. */
+  .cards:not(.four) { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+  .cards:not(.four) > * { grid-column: span 3; }
+  .cards:not(.four) > :nth-child(n+5) { grid-column: span 4; }
   .opt { display: none; }
 }
 .card .sub .pill { white-space: normal; }
