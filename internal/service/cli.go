@@ -1,6 +1,371 @@
 package service
 
-import "errors"
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"unicode"
+	"unicode/utf8"
 
-// Main handles `agentsmith service install|uninstall|status server|agent`.
-func Main(args []string) error { return errors.New("service: not implemented") }
+	"github.com/agent-grid/agentsmith/internal/agent/config"
+)
+
+const usage = "usage: agentsmith service install|uninstall|status server|agent [--user USER] [--data-dir DIR]"
+
+var accountName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_.-]*$`)
+
+func Main(args []string) error {
+	if len(args) < 2 || (args[1] != "server" && args[1] != "agent") {
+		return errors.New(usage)
+	}
+	action, role := args[0], args[1]
+	if action != "install" && action != "uninstall" && action != "status" {
+		return errors.New(usage)
+	}
+	flags := flag.NewFlagSet("service", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	account := flags.String("user", "", "")
+	dataDir := flags.String("data-dir", "", "")
+	if flags.Parse(args[2:]) != nil || flags.NArg() != 0 || (*dataDir != "" && (action != "install" || role != "server")) {
+		return errors.New(usage)
+	}
+
+	system := os.Geteuid() == 0
+	target, err := serviceUser(system, *account)
+	if err != nil {
+		return err
+	}
+	u := unit{role: role, account: target.Username, system: system}
+	uid, err := strconv.ParseUint(target.Uid, 10, 32)
+	if err != nil {
+		return errors.New("invalid service user ID")
+	}
+	if action == "install" {
+		if err := u.installPaths(target, *dataDir); err != nil {
+			return err
+		}
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		return launchd(action, u, target, uint32(uid))
+	case "linux":
+		return systemd(action, u, target)
+	default:
+		return errors.New("service management is supported on macOS and Linux")
+	}
+}
+
+func serviceUser(system bool, requested string) (*user.User, error) {
+	if system {
+		if requested == "" {
+			requested = os.Getenv("SUDO_USER")
+		}
+		if !accountName.MatchString(requested) {
+			return nil, errors.New("root service management requires --user USER or SUDO_USER")
+		}
+		target, err := user.Lookup(requested)
+		if err != nil {
+			return nil, errors.New("could not look up service user")
+		}
+		return target, nil
+	}
+	target, err := user.LookupId(strconv.Itoa(os.Geteuid()))
+	if err != nil {
+		return nil, errors.New("could not look up current user")
+	}
+	if requested != "" && requested != target.Username {
+		return nil, errors.New("selecting a different service user requires root")
+	}
+	return target, nil
+}
+
+func (u *unit) installPaths(target *user.User, dataDir string) error {
+	binary, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	u.binary, err = filepath.EvalSymlinks(binary)
+	if err != nil {
+		return err
+	}
+	u.accountHome = target.HomeDir
+	u.home = filepath.Join(u.accountHome, ".agentsmith")
+	if u.role == "agent" {
+		if override := os.Getenv("AGENTSMITH_HOME"); override != "" {
+			u.home, err = filepath.Abs(override)
+			if err != nil {
+				return err
+			}
+		}
+	} else {
+		if dataDir == "" {
+			dataDir = filepath.Join(u.home, "server")
+			if target.Uid == "0" {
+				dataDir = "/var/lib/agentsmith"
+			}
+		}
+		u.dataDir, err = filepath.Abs(dataDir)
+		if err != nil {
+			return err
+		}
+	}
+
+	for _, path := range []string{u.binary, u.home, target.HomeDir} {
+		if !validPath(path) {
+			return errors.New("service paths must be absolute UTF-8 paths without control characters")
+		}
+	}
+	if u.role == "server" && !validPath(u.dataDir) {
+		return errors.New("invalid server data directory")
+	}
+	return nil
+}
+
+func validPath(path string) bool {
+	return filepath.IsAbs(path) && utf8.ValidString(path) && !strings.ContainsFunc(path, unicode.IsControl)
+}
+
+func launchd(action string, u unit, target *user.User, uid uint32) error {
+	domain := "system"
+	dir := "/Library/LaunchDaemons"
+	if !u.system {
+		domain = fmt.Sprintf("gui/%d", uid)
+		dir = filepath.Join(target.HomeDir, "Library", "LaunchAgents")
+	}
+	path := filepath.Join(dir, u.launchLabel()+".plist")
+	ctl := serviceCommand("/bin/launchctl")
+	if action == "install" {
+		if err := makeLogs(u, target, uid); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return err
+		}
+	}
+	if err := applyLaunchd(ctl, serviceCommand("/usr/bin/plutil"), action, domain, path, u); err != nil {
+		return err
+	}
+	switch action {
+	case "install":
+		fmt.Printf("Installed %s\n", u.launchLabel())
+	case "status":
+		fmt.Printf("Loaded %s\n", u.launchLabel())
+	}
+	return nil
+}
+
+func applyLaunchd(ctl, plist serviceControl, action, domain, path string, u unit) error {
+	label := domain + "/" + u.launchLabel()
+	if action == "status" {
+		if _, err := ctl("print", label); err != nil {
+			return errors.New("service is unavailable in the selected launchd domain")
+		}
+		return nil
+	}
+	if action == "uninstall" {
+		if err := bootoutLaunchd(ctl, label); err != nil {
+			return err
+		}
+		err := os.Remove(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+
+	previous, err := os.ReadFile(path)
+	hadPrevious := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	staged, err := stageUnit(path, renderPlist(u))
+	if err != nil {
+		return err
+	}
+	defer os.Remove(staged)
+	if _, err := plist("-lint", staged); err != nil {
+		return err
+	}
+	if err := bootoutLaunchd(ctl, label); err != nil {
+		return err
+	}
+	if err := os.Rename(staged, path); err != nil {
+		if hadPrevious {
+			_, restartErr := ctl("bootstrap", domain, path)
+			return errors.Join(err, restartErr)
+		}
+		return err
+	}
+	if _, err := ctl("bootstrap", domain, path); err != nil {
+		if !hadPrevious {
+			return errors.Join(err, os.Remove(path))
+		}
+		if restoreErr := writeUnit(path, previous); restoreErr != nil {
+			return errors.Join(err, fmt.Errorf("restore previous plist: %w", restoreErr))
+		}
+		_, restartErr := ctl("bootstrap", domain, path)
+		return errors.Join(err, restartErr)
+	}
+	return nil
+}
+
+func bootoutLaunchd(ctl serviceControl, label string) error {
+	out, err := ctl("bootout", label)
+	if err != nil && !serviceAbsent(out, "no such process", "could not find service", "not loaded") {
+		return err
+	}
+	return nil
+}
+
+func makeLogs(u unit, target *user.User, uid uint32) error {
+	dir := filepath.Join(u.home, "logs")
+	if !u.system || uid == 0 {
+		return config.MakePrivateDirs(dir)
+	}
+	gid, err := strconv.ParseUint(target.Gid, 10, 32)
+	if err != nil {
+		return errors.New("invalid service user group ID")
+	}
+	cmd := privateMkdir(dir)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: uint32(gid), Groups: []uint32{uint32(gid)}}}
+	if err := cmd.Run(); err != nil {
+		return errors.New("could not create service log directory as the service user")
+	}
+	return nil
+}
+
+func privateMkdir(dir string) *exec.Cmd {
+	// mkdir -m with -p applies the explicit mode only to the final component.
+	return exec.Command("/bin/sh", "-c", `umask 077; exec /bin/mkdir -p "$1"`, "agentsmith", dir)
+}
+
+func systemd(action string, u unit, target *user.User) error {
+	dir := "/etc/systemd/system"
+	var scope []string
+	if !u.system {
+		scope = []string{"--user"}
+		configDir, err := os.UserConfigDir()
+		if err != nil {
+			return err
+		}
+		dir = filepath.Join(configDir, "systemd", "user")
+	}
+	path := filepath.Join(dir, u.unitName())
+	ctl := serviceCommand("/usr/bin/systemctl", scope...)
+	if action == "install" {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return err
+		}
+	}
+	if err := applySystemd(ctl, action, path, u, os.Stdout); err != nil {
+		return err
+	}
+	if action == "install" {
+		fmt.Printf("Installed %s\n", u.unitName())
+		if !u.system {
+			fmt.Printf("For startup without a login, run loginctl enable-linger %s.\n", target.Username)
+		}
+	}
+	return nil
+}
+
+func applySystemd(ctl serviceControl, action, path string, u unit, stdout io.Writer) error {
+	name := u.unitName()
+	switch action {
+	case "status":
+		out, err := ctl("is-active", name)
+		_, _ = stdout.Write(out)
+		return err
+	case "uninstall":
+		out, err := ctl("disable", "--now", name)
+		if err != nil && !serviceAbsent(out, "does not exist", "not loaded", "not found") {
+			return err
+		}
+		if err := os.Remove(path); errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		_, err = ctl("daemon-reload")
+		return err
+	case "install":
+		if err := writeUnit(path, renderSystemd(u)); err != nil {
+			return err
+		}
+		if _, err := ctl("daemon-reload"); err != nil {
+			return err
+		}
+		if _, err := ctl("enable", name); err != nil {
+			return err
+		}
+		_, err := ctl("restart", name)
+		return err
+	}
+	return nil
+}
+
+type serviceControl func(args ...string) ([]byte, error)
+
+func serviceCommand(binary string, prefix ...string) serviceControl {
+	return func(args ...string) ([]byte, error) {
+		cmd := exec.Command(binary, append(append([]string(nil), prefix...), args...)...)
+		cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return out, fmt.Errorf("%s failed: %w: %s", filepath.Base(binary), err, strings.TrimSpace(string(out)))
+		}
+		return out, nil
+	}
+}
+
+func serviceAbsent(out []byte, messages ...string) bool {
+	message := strings.ToLower(string(out))
+	for _, absent := range messages {
+		if strings.Contains(message, absent) {
+			return true
+		}
+	}
+	return false
+}
+
+func writeUnit(path string, contents []byte) error {
+	staged, err := stageUnit(path, contents)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(staged)
+	return os.Rename(staged, path)
+}
+
+func stageUnit(path string, contents []byte) (staged string, err error) {
+	file, err := os.CreateTemp(filepath.Dir(path), ".agentsmith-*.tmp")
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		if err != nil {
+			file.Close()
+			os.Remove(file.Name())
+		}
+	}()
+	if _, err := file.Write(contents); err != nil {
+		return "", err
+	}
+	if err := file.Chmod(0644); err != nil {
+		return "", err
+	}
+	if err := file.Close(); err != nil {
+		return "", err
+	}
+	return file.Name(), nil
+}

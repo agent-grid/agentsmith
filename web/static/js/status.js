@@ -1,0 +1,102 @@
+// Status pills: every status has its own shape and a word, never colour alone.
+import { h, s } from './dom.js';
+
+// Shapes from the brand kit (BRAND.md "Job statuses"), 12x12, drawn with
+// currentColor: check in a circle, cross in a square, half-filled ring,
+// hollow circle, dash in a square, triangle with a bang.
+const SW = { stroke: 'currentColor', 'stroke-width': 1.4, fill: 'none' };
+const SHAPES = {
+  pass: () => [
+    s('circle', { cx: 6, cy: 6, r: 5.2, ...SW }),
+    s('path', { d: 'M3.6 6.2 L5.3 7.9 L8.5 4.4', ...SW, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }),
+  ],
+  fail: () => [
+    s('rect', { x: 0.9, y: 0.9, width: 10.2, height: 10.2, rx: 1.5, ...SW }),
+    s('path', { d: 'M4 4 L8 8 M8 4 L4 8', ...SW, 'stroke-linecap': 'round' }),
+  ],
+  running: () => [
+    s('circle', { cx: 6, cy: 6, r: 5.2, ...SW }),
+    s('path', { d: 'M6 2.2 A3.8 3.8 0 0 1 6 9.8 Z', fill: 'currentColor' }),
+  ],
+  queued: () => [s('circle', { cx: 6, cy: 6, r: 5.2, ...SW })],
+  offline: () => [
+    s('rect', { x: 0.9, y: 0.9, width: 10.2, height: 10.2, rx: 1.5, ...SW }),
+    s('path', { d: 'M3.5 6 H8.5', ...SW, 'stroke-linecap': 'round' }),
+  ],
+  warn: () => [
+    s('path', { d: 'M6 1 L11.2 10.6 H0.8 Z', ...SW, 'stroke-linejoin': 'round' }),
+    s('path', { d: 'M6 4.4 V7.2', ...SW, 'stroke-linecap': 'round' }),
+    s('circle', { cx: 6, cy: 8.9, r: 0.75, fill: 'currentColor' }),
+  ],
+  // Not in the brand set; muted colour plus their own word.
+  cancelled: () => [
+    s('rect', { x: 0.9, y: 0.9, width: 10.2, height: 10.2, rx: 1.5, ...SW }),
+    s('path', { d: 'M3.5 8.5 L8.5 3.5', ...SW, 'stroke-linecap': 'round' }),
+  ],
+  skipped: () => [
+    s('circle', { cx: 6, cy: 6, r: 5.2, ...SW, 'stroke-dasharray': '2 1.6' }),
+  ],
+  neutral: () => [s('path', { d: 'M6 0.9 L11.1 6 L6 11.1 L0.9 6 Z', ...SW })],
+};
+
+export function icon(kind) {
+  const make = SHAPES[kind] || SHAPES.neutral;
+  return s('svg', { width: 12, height: 12, viewBox: '0 0 12 12', 'aria-hidden': 'true' }, make());
+}
+
+export function pill(kind, word, title) {
+  return h('span', { class: ['pill', kind], title: title || word }, icon(kind), h('span', { class: 'word' }, word));
+}
+
+// Job status → [kind, word]. Status and conclusion are GitHub's values.
+export function jobState(job) {
+  const st = job.status;
+  if (st === 'in_progress') return ['running', 'running'];
+  if (st === 'queued' || st === 'waiting' || st === 'pending' || st === 'requested') return ['queued', st === 'queued' ? 'queued' : st];
+  if (st === 'completed') {
+    switch (job.conclusion) {
+      case 'success': return ['pass', 'success'];
+      case 'failure': return ['fail', 'failure'];
+      case 'timed_out': return ['fail', 'timed out'];
+      case 'cancelled': return ['cancelled', 'cancelled'];
+      case 'skipped': return ['skipped', 'skipped'];
+      case 'startup_failure': return ['fail', 'startup failure'];
+      case 'action_required': return ['warn', 'action required'];
+      case 'neutral': return ['neutral', 'neutral'];
+      default: return ['neutral', job.conclusion || 'completed'];
+    }
+  }
+  return ['neutral', st || 'unknown'];
+}
+
+export function jobPill(job) {
+  const [k, w] = jobState(job);
+  return pill(k, w);
+}
+
+export function machinePill(status) {
+  if (status === 'busy') return pill('running', 'busy');
+  if (status === 'online') return pill('pass', 'online');
+  if (status === 'offline') return pill('offline', 'offline');
+  return pill('neutral', status || 'unknown');
+}
+
+export function runnerPill(r, machineOnline = true) {
+  if (r.failing) return pill('fail', 'failing', 'the keeper gave up restarting this runner');
+  if (!machineOnline || !r.listener) return pill('offline', 'offline');
+  if (r.busy) return pill('running', 'busy');
+  return pill('pass', 'idle');
+}
+
+export function hintPill(level) {
+  if (level === 'bad') return pill('fail', 'bad');
+  if (level === 'warn') return pill('warn', 'warn');
+  return pill('pass', 'ok');
+}
+
+export function ranOnWord(job) {
+  if (job.ran_on === 'fleet') return job.machine_name || 'fleet';
+  if (job.ran_on === 'hosted') return 'GitHub-hosted';
+  if (job.ran_on === 'other') return 'other (unclassified)';
+  return '';
+}
