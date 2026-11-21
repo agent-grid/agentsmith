@@ -8,7 +8,12 @@ This runbook is for an AI agent (or a person) adding a CI machine to an Agent Sm
 
 **Versions.** This runbook needs Agent Smith with non-interactive setup (`--json`, `--token-file`, `--password-file`, `install.sh --non-interactive`, `agentsmith doctor`, exit codes 0–6), on main since [#97](https://github.com/agent-grid/agentsmith/pull/97). The dashboard serves the installer and the binary from its `dist/` directory, so new machines get whatever is there. If a flag is rejected as unknown, the dashboard serves an older release: ask the admin to copy current release files into `dist/` (README Quickstart step 4).
 
-**Fresh shells.** Each code block sets every variable it uses, so it runs in a new shell. Replace the placeholder values (`dashboard.example.com`, `acme/web`, `as-build-1`, `ci-web`, `build-1`) with the real ones in every block.
+**Fresh shells.** Each code block sets every variable it uses, so it runs in a new shell. Replace the placeholder values (`dashboard.example.com`, `acme/web`, `as-build-1`, `ci-web`, `build-1`) with the real ones in every block. Every block runs unchanged in `sh`, `bash` and `zsh`. Where two blocks do the same thing (HTTPS or plain HTTP, path A or path B), run only the one that fits.
+
+**Routes.**
+
+- **Full setup** (machine plus runner): steps 0 to 8 in order.
+- **Enrollment only** (the machine joins the fleet with no runner yet, for example because there is no GitHub token yet): steps [0](#0-collect-the-inputs), [2](#2-set-up-the-runner-account), [4](#4-join-runner) and step 4's **Check**. The admin makes the join token with step 3's "without a runner" block. Skip step 5 and everything after it; add a runner later from step 5.
 
 ## Two places, two trust levels
 
@@ -39,11 +44,11 @@ Runner-account commands are marked **[runner]**. Run them in a shell of that acc
 | Input | Placeholder | From |
 |---|---|---|
 | Dashboard URL | `https://dashboard.example.com:7878` | The admin. No trailing path. |
-| Join token | file `~/.agentsmith-join-token` holding `asj_…` | The admin, [step 3](#3-get-a-join-token-admin). Single use, valid for 1 hour. |
+| Join token | file `~/.agentsmith-join-token` holding `asj_…` | The admin, [step 3](#3-get-a-join-token-admin). Single use, valid for 1 hour. The file name is only a convention: any `0600` file the account owns works. This runbook uses `~/.agentsmith-join-token` in every block; if you pick another name, change it everywhere. |
 | Repository | `acme/web` | The user. Must be private, checked in [step 1](#1-check-the-repository-admin). |
 | Runner label | `as-build-1` | Your choice: a label no other runner has. |
 | Runner account | `ci-web` | Set up in [step 2](#2-set-up-the-runner-account). |
-| Machine name | `build-1` | Shown on the dashboard. |
+| Machine name | `build-1` | Your choice, shown on the dashboard (`--name`). The host name (`hostname -s`) is a good default. |
 
 Ask the admin to put tokens in files rather than paste them into chat. If a join token was pasted into chat anyway and the chat is kept or shared, ask for a new token and let the pasted one expire unused (1 hour).
 
@@ -62,7 +67,9 @@ gh repo view "$REPO" --json visibility --jq .visibility    # must print PRIVATE 
 
 Pick **path A** if you have an admin account with sudo on the CI machine (recommended, and required on macOS for an always-on runner). Pick **path B** if you only have a shell in the runner account.
 
-Path A needs `sudo`. If `sudo -n true` fails in the admin account (sudo wants a password and you have no terminal), show the user the `[admin]` lines that start with `sudo` and ask them to run those.
+Path A needs the admin account to have **passwordless or interactive sudo**: either `sudo -n true` succeeds, or sudo asks for a password and you have a terminal to type it in. If you have neither (sudo wants a password and you have no terminal), show the user the `[admin]` lines that start with `sudo` and ask them to run those.
+
+In path A every command runs from the admin account. Commands that run *as the runner account* go through `sudo -iu ci-web`; each block marks its lines `[admin]` or `[runner]`.
 
 ### Path A: admin account on the CI machine
 
@@ -81,12 +88,21 @@ On macOS, ask the user to create a Standard (not Administrator) user in System S
 RUNNER_USER=ci-web
 sudo -l -U "$RUNNER_USER"      # must say the user is not allowed to run sudo
 id -Gn "$RUNNER_USER"          # must not list sudo, wheel, admin or another admin group
-sudo -iu "$RUNNER_USER" sh -c 'command -v gh >/dev/null && gh auth status 2>&1 | head -n 3; ls -A ~/.ssh 2>/dev/null'
+sudo -iu "$RUNNER_USER" sh -c 'command -v gh >/dev/null && gh auth status 2>&1 | head -n 3; ls -A ~/.ssh 2>/dev/null'    # runs as ci-web
+```
+
+A good result on Linux. `sudo -l -U` prints only this one line, `id -Gn` lists no admin group (on macOS it lists `staff` and other non-admin groups), and the last command prints nothing, or only public files such as `known_hosts`:
+
+```text
+User ci-web is not allowed to run sudo on build-1.
+ci-web
 ```
 
 Stop and ask if `sudo -l -U` lists any rule, an admin group shows up, the account is signed in to `gh`, or it holds private SSH keys. If the account already existed before this setup, ask the admin to confirm it has no other administrative rights (for example through a management tool or a group you do not recognise) before you attach a runner.
 
-**Install the binary, root-owned [admin].** Fetch the installer into a new private directory. Use exactly one of the two `curl` lines:
+**Install the binary, root-owned [admin].** Fetch the installer into a new private directory. Run one of these two blocks.
+
+HTTPS dashboard:
 
 ```sh
 DASHBOARD_URL=https://dashboard.example.com:7878
@@ -94,19 +110,27 @@ umask 077
 d=$(mktemp -d) &&
   curl --proto '=https' --proto-redir '=https' -fsSL "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
   echo "installer: $d/install.sh"
-# plain http:// dashboard, only on a confirmed encrypted overlay, instead of the curl line above:
-#   curl --noproxy '*' -fsSL "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
+```
+
+Plain `http://` dashboard, only on a confirmed encrypted overlay (rule 5). `--noproxy '*'` keeps the request off any proxy, so it stays on the overlay:
+
+```sh
+DASHBOARD_URL=http://dashboard.example.com:7878
+umask 077
+d=$(mktemp -d) &&
+  curl --noproxy '*' -fsSL "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
+  echo "installer: $d/install.sh"
 ```
 
 Read the installer (it is short). Then set `d` to the directory printed above and install. This removes only that directory:
 
 ```sh
 d=/tmp/tmp.AbC123            # the directory printed above
-sudo sh "$d/install.sh" && rm -rf "$d"
+sudo sh "$d/install.sh" --non-interactive && rm -rf "$d"
 ls -l /usr/local/bin/agentsmith       # owned by root, not writable by others
 ```
 
-Run as root without `--join`, the installer only verifies the SHA-256 and installs the binary. It joins nothing.
+Run as root without `--join`, the installer only verifies the SHA-256 and installs the binary. It joins nothing. `--non-interactive` makes it never prompt.
 
 ### Path B: only the runner account
 
@@ -123,17 +147,28 @@ id -Gn                     # must not list sudo, wheel or admin
 gh auth status 2>&1 | head -n 3    # must not be logged in
 ```
 
-**Install the binary** to `~/.local/bin`. `AGENTSMITH_INSTALL_DIR` keeps the installer from trying `sudo`. Use exactly one of the two `curl` lines; the block's exit status is the installer's:
+**Install the binary** to `~/.local/bin`. `AGENTSMITH_INSTALL_DIR` keeps the installer from trying `sudo`. Run one of these two blocks; each block's exit status is the installer's.
+
+HTTPS dashboard:
 
 ```sh
 DASHBOARD_URL=https://dashboard.example.com:7878
 umask 077
 d=$(mktemp -d) &&
   curl --proto '=https' --proto-redir '=https' -fsSL "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
-  AGENTSMITH_INSTALL_DIR="$HOME/.local/bin" sh "$d/install.sh"
+  AGENTSMITH_INSTALL_DIR="$HOME/.local/bin" sh "$d/install.sh" --non-interactive
 rc=$?; rm -rf "$d"; (exit "$rc")
-# plain http:// dashboard on a confirmed encrypted overlay, instead of the curl line above (keep the &&):
-#   curl --noproxy '*' -fsSL "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
+```
+
+Plain `http://` dashboard, only on a confirmed encrypted overlay:
+
+```sh
+DASHBOARD_URL=http://dashboard.example.com:7878
+umask 077
+d=$(mktemp -d) &&
+  curl --noproxy '*' -fsSL "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
+  AGENTSMITH_INSTALL_DIR="$HOME/.local/bin" sh "$d/install.sh" --non-interactive
+rc=$?; rm -rf "$d"; (exit "$rc")
 ```
 
 In path B the agent runs as a user service. On Linux it stops at logout until the admin runs `sudo loginctl enable-linger ci-web` once. On macOS it runs only while `ci-web` is logged in; use path A for an always-on Mac.
@@ -181,50 +216,80 @@ rc=$?; rm -f "$out"; (exit "$rc")
 
 `token create` writes the token on line 1 and the install command on line 2 to stdout, which the block sends to the file. Only the expiry note reaches the terminal. `--json` prints `{"token", "expires_at", "command"}`; that also holds the token, so capture it to a file the same way.
 
-Copy the file to the account that runs `join` (the admin account in path A, the runner account in path B) over a channel you trust, such as `scp` over the overlay network. Never send it through chat.
+Copy the file to the account that runs `join` (the admin account in path A, the runner account in path B) over a channel you trust, such as `scp` over the overlay network. Never send it through chat. Keep the name `~/.agentsmith-join-token` there too, so the step 4 blocks find it; the name is only this runbook's convention.
 
 ## 4. Join [runner]
 
-**First, the account must not be enrolled yet.** Otherwise a failed join would look like a successful one, and the old enrollment would keep running. Path A, from the admin account:
+**First, the account must not be enrolled yet.** Otherwise a failed join would look like a successful one, and the old enrollment would keep running. `status` exits 3 exactly when the account is not enrolled; any other exit code (0 enrolled, 4 enrolled but the dashboard is unreachable, 1 a broken `agent.json`) means stop. Path A, from the admin account (`status` runs as `ci-web`):
 
 ```sh
-sudo -iu ci-web /usr/local/bin/agentsmith status 2>&1 | grep -q '^Machine: ' && echo "STOP: already enrolled" || echo "ok: not enrolled"
+sudo -iu ci-web /usr/local/bin/agentsmith status >/dev/null 2>&1
+rc=$?
+if [ "$rc" -eq 3 ]; then echo "ok: not enrolled"; else echo "STOP: status exited $rc, not 3: already enrolled or broken"; (exit 1); fi
 ```
 
 Path B, in the runner account:
 
 ```sh
-"$HOME/.local/bin/agentsmith" status 2>&1 | grep -q '^Machine: ' && echo "STOP: already enrolled" || echo "ok: not enrolled"
+"$HOME/.local/bin/agentsmith" status >/dev/null 2>&1
+rc=$?
+if [ "$rc" -eq 3 ]; then echo "ok: not enrolled"; else echo "STOP: status exited $rc, not 3: already enrolled or broken"; (exit 1); fi
 ```
 
-If it is already enrolled, stop and ask the admin. The machine is already in a fleet; joining again replaces its enrollment. To re-enroll on purpose, the admin first revokes the old machine on the dashboard.
+If it prints `STOP`, stop and ask the admin. The machine is already in a fleet; joining again replaces its enrollment. To re-enroll on purpose, the admin first revokes the old machine on the dashboard.
 
 **Then join.** The service is installed and the token deleted only on this attempt's evidence: `join` exited 0, or it printed `Enrollment saved.`. The second case is a join that saved the enrollment but could not create its runner, which exits non-zero. Install the service then too, because a managed runner starts only once the agent service runs, and recover the runner in step 5. Never join twice.
 
-**Path A**, from the admin account. The token file belongs to the admin account, which `ci-web` cannot read, so the admin shell passes it to `join` on stdin (`-`):
+`--name` sets the machine's name on the dashboard. It is your free choice; the blocks default to the host name (`hostname -s`). Set `MACHINE_NAME=build-1` instead to pick your own.
+
+**Path A**, from the admin account. `join` runs as the runner account **[runner]**, through `sudo -iu ci-web`; `service install` runs as root from the admin account **[admin]**. The token file belongs to the admin account, which `ci-web` cannot read, so the admin shell passes it to `join` on stdin (`-`). Run one of these two blocks.
+
+HTTPS dashboard:
 
 ```sh
 DASHBOARD_URL=https://dashboard.example.com:7878
+MACHINE_NAME=$(hostname -s)    # free choice shown on the dashboard, e.g. build-1; the host name is the default
 log=$(mktemp)
-sudo -iu ci-web /usr/local/bin/agentsmith join "$DASHBOARD_URL" - --name build-1 < ~/.agentsmith-join-token > "$log" 2>&1
+# [runner] join runs as ci-web; the admin shell feeds it the token file on stdin
+sudo -iu ci-web /usr/local/bin/agentsmith join "$DASHBOARD_URL" - --name "$MACHINE_NAME" < ~/.agentsmith-join-token > "$log" 2>&1
 rc=$?
 cat "$log"
 if [ "$rc" -eq 0 ] || grep -q '^Enrollment saved\.' "$log"; then
+  # [admin] the system service is installed as root, to run as ci-web
   sudo /usr/local/bin/agentsmith service install agent --user ci-web && rm -f ~/.agentsmith-join-token
 else
   echo "join failed (exit $rc); the token file is kept"; (exit "$rc")
 fi
 rc=$?; rm -f "$log"; (exit "$rc")
-# plain http:// on a confirmed encrypted overlay: add --allow-http after "-"
 ```
 
-**Path B**, in the runner account (after the handoff, if the agent was inside it). `--token-file` reads a `0600` file this account owns. Use either the direct join:
+Plain `http://` dashboard, only on a confirmed encrypted overlay. `--allow-http` goes after the `-`:
+
+```sh
+DASHBOARD_URL=http://dashboard.example.com:7878
+MACHINE_NAME=$(hostname -s)    # free choice shown on the dashboard, e.g. build-1; the host name is the default
+log=$(mktemp)
+# [runner] join runs as ci-web; the admin shell feeds it the token file on stdin
+sudo -iu ci-web /usr/local/bin/agentsmith join "$DASHBOARD_URL" - --allow-http --name "$MACHINE_NAME" < ~/.agentsmith-join-token > "$log" 2>&1
+rc=$?
+cat "$log"
+if [ "$rc" -eq 0 ] || grep -q '^Enrollment saved\.' "$log"; then
+  # [admin] the system service is installed as root, to run as ci-web
+  sudo /usr/local/bin/agentsmith service install agent --user ci-web && rm -f ~/.agentsmith-join-token
+else
+  echo "join failed (exit $rc); the token file is kept"; (exit "$rc")
+fi
+rc=$?; rm -f "$log"; (exit "$rc")
+```
+
+**Path B**, in the runner account (after the handoff, if the agent was inside it). Every command runs as the runner account. `--token-file` reads a `0600` file this account owns. Use either the direct join, HTTPS:
 
 ```sh
 DASHBOARD_URL=https://dashboard.example.com:7878
+MACHINE_NAME=$(hostname -s)    # free choice shown on the dashboard, e.g. build-1; the host name is the default
 AS="$HOME/.local/bin/agentsmith"
 log=$(mktemp)
-"$AS" join "$DASHBOARD_URL" --token-file ~/.agentsmith-join-token --name build-1 > "$log" 2>&1
+"$AS" join "$DASHBOARD_URL" --token-file ~/.agentsmith-join-token --name "$MACHINE_NAME" > "$log" 2>&1
 rc=$?
 cat "$log"
 if [ "$rc" -eq 0 ] || grep -q '^Enrollment saved\.' "$log"; then
@@ -233,42 +298,114 @@ else
   echo "join failed (exit $rc); the token file is kept"; (exit "$rc")
 fi
 rc=$?; rm -f "$log"; (exit "$rc")
-# plain http:// on a confirmed encrypted overlay: add --allow-http after --token-file FILE
 ```
 
-or the installer, which joins and installs the service in one go; it installs the service even when the join's runner fails. `--non-interactive` makes it never prompt and use `sudo -n` only; `--join-token-file` reads the token from a `0600` file you own. Use one `curl` line:
+or plain `http://` on a confirmed encrypted overlay:
+
+```sh
+DASHBOARD_URL=http://dashboard.example.com:7878
+MACHINE_NAME=$(hostname -s)    # free choice shown on the dashboard, e.g. build-1; the host name is the default
+AS="$HOME/.local/bin/agentsmith"
+log=$(mktemp)
+"$AS" join "$DASHBOARD_URL" --token-file ~/.agentsmith-join-token --allow-http --name "$MACHINE_NAME" > "$log" 2>&1
+rc=$?
+cat "$log"
+if [ "$rc" -eq 0 ] || grep -q '^Enrollment saved\.' "$log"; then
+  "$AS" service install agent && rm -f ~/.agentsmith-join-token
+else
+  echo "join failed (exit $rc); the token file is kept"; (exit "$rc")
+fi
+rc=$?; rm -f "$log"; (exit "$rc")
+```
+
+or the installer, which joins and installs the service in one go; it installs the service even when the join's runner fails. `--non-interactive` makes it never prompt and use `sudo -n` only; `--join-token-file` reads the token from a `0600` file you own. HTTPS:
 
 ```sh
 DASHBOARD_URL=https://dashboard.example.com:7878
+MACHINE_NAME=$(hostname -s)    # free choice shown on the dashboard, e.g. build-1; the host name is the default
 umask 077
 log=$(mktemp)
 d=$(mktemp -d) &&
   curl --proto '=https' --proto-redir '=https' -fsSL "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
   AGENTSMITH_INSTALL_DIR="$HOME/.local/bin" sh "$d/install.sh" --non-interactive \
-    --join "$DASHBOARD_URL" --join-token-file ~/.agentsmith-join-token --name build-1 > "$log" 2>&1
+    --join "$DASHBOARD_URL" --join-token-file ~/.agentsmith-join-token --name "$MACHINE_NAME" > "$log" 2>&1
 rc=$?
 cat "$log"
 if [ "$rc" -eq 0 ] || grep -q '^Enrollment saved\.' "$log"; then rm -f ~/.agentsmith-join-token; fi
 rm -rf "$d" "$log"; (exit "$rc")
-# plain http:// dashboard on a confirmed encrypted overlay, instead of the curl line above (keep the &&):
-#   curl --noproxy '*' -fsSL "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
-#   and add --allow-http after --name build-1.
 ```
+
+Plain `http://` on a confirmed encrypted overlay:
+
+```sh
+DASHBOARD_URL=http://dashboard.example.com:7878
+MACHINE_NAME=$(hostname -s)    # free choice shown on the dashboard, e.g. build-1; the host name is the default
+umask 077
+log=$(mktemp)
+d=$(mktemp -d) &&
+  curl --noproxy '*' -fsSL "$DASHBOARD_URL/install.sh" -o "$d/install.sh" &&
+  AGENTSMITH_INSTALL_DIR="$HOME/.local/bin" sh "$d/install.sh" --non-interactive \
+    --join "$DASHBOARD_URL" --join-token-file ~/.agentsmith-join-token --allow-http --name "$MACHINE_NAME" > "$log" 2>&1
+rc=$?
+cat "$log"
+if [ "$rc" -eq 0 ] || grep -q '^Enrollment saved\.' "$log"; then rm -f ~/.agentsmith-join-token; fi
+rm -rf "$d" "$log"; (exit "$rc")
+```
+
+**Success.** A join that worked prints `Enrollment saved.` and exits 0; the block then installs the service and also exits 0. With a join token without a runner, that line is all `join` prints:
+
+```text
+Enrollment saved.
+```
+
+With a join token that creates a runner, the runner's download and registration lines follow, ending with `Managed runner added: <runner name>`. `Enrollment saved.` with a non-zero exit is the enrolled-but-no-runner case below. The installer route prints its own progress lines around `join`'s and ends with `done; this machine should appear on the dashboard within 15 seconds`.
 
 The installer exits 0, 1 or 2, or with `join`'s own code (3, 4, 5) when enrolling failed. If the join enrolled but its runner failed, it says `enrolled and the agent service is installed, but the runner was not created` and exits 1.
 
 If the output says `enrolled, but runner provisioning failed` (`runner_error` in `join --json`), the machine is enrolled and the service installed: add the runner in [step 5](#5-add-a-runner). If the join failed, the token file is kept; read the error in [Troubleshooting](#troubleshooting). A token that was refused as used or expired cannot be reused, so ask the admin for a new one.
 
-**Check [runner]:**
+**Check.** Path A, from the admin account. `status` and `doctor` run as the runner account **[runner]**; the service check runs in the admin account **[admin]**:
 
 ```sh
-AS=/usr/local/bin/agentsmith            # path B: AS="$HOME/.local/bin/agentsmith"
-"$AS" status                 # Server:, Machine:, Health: reachable, then the runner table
+RUNNER_USER=ci-web
+# [runner] Server:, Machine:, Health: reachable, then the runner table; exit 0
+sudo -iu "$RUNNER_USER" /usr/local/bin/agentsmith status
+# [runner] "ok": true; exit 0
+sudo -iu "$RUNNER_USER" /usr/local/bin/agentsmith doctor --json
+# [admin] the agent service runs as the runner account
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl show agentsmith-agent -p User                                          # User=ci-web
+else
+  plutil -extract UserName raw /Library/LaunchDaemons/dev.agentsmith.agent.plist   # ci-web (macOS)
+fi
+```
+
+Path B, in the runner account:
+
+```sh
+AS="$HOME/.local/bin/agentsmith"
+"$AS" status                 # Server:, Machine:, Health: reachable, then the runner table; exit 0
 "$AS" status --json          # "server_reachable": true
-"$AS" doctor --json          # "ok": true, see below
+"$AS" doctor --json          # "ok": true; exit 0
 ```
 
 The machine appears on the dashboard's Machines page within 15 seconds.
+
+Plain `doctor` (without `--json`) prints one row per check. A healthy path A machine on Linux with one runner looks like this; every row says `ok`:
+
+```text
+ok  install.binary       agentsmith v1.2.3 at /usr/local/bin/agentsmith
+ok  install.home         /home/ci-web/.agentsmith (0700)
+ok  install.config       enrolled as machine m_0123456789abcdef with https://dashboard.example.com:7878
+ok  service              systemd system service agentsmith-agent.service is running
+ok  server.health        https://dashboard.example.com:7878 is reachable
+ok  server.auth          the server accepted this machine's credential (machine m_0123456789abcdef)
+ok  runners.discovery    1 runner(s): 1 managed, 0 observed
+ok  runner:build-1-3f9a  managed, online for acme/web
+ok  github.api           api.github.com is reachable over HTTPS
+```
+
+With no runner yet (enrollment only), `runners.discovery` says `0 runner(s): 0 managed, 0 observed` and there is no `runner:` row. On macOS the service row reads `launchd system service dev.agentsmith.agent is running` (path B: `user service`).
 
 `doctor` is read-only apart from one ordinary heartbeat. It prints `{"ok", "checks": [{"name", "status", "message", "fix"}]}`. Each `status` is `ok`, `warn` or `fail`, and every `warn` and `fail` carries a one-line `fix`. It exits 0 when nothing fails and 6 when something does.
 
@@ -286,6 +423,8 @@ The machine appears on the dashboard's Machines page within 15 seconds.
 
 When the machine is not enrolled, the `server.*` checks are left out.
 
+**No runner: skip step 5.** On the enrollment-only route you are done: the machine is in the fleet without a runner, and step 5 adds one later. If the join token created the runner, go to step 6. Otherwise add the runner in step 5.
+
 ## 5. Add a runner
 
 Skip this if the join token created the runner; `runner list` in [step 6](#6-check-the-runner) then shows it.
@@ -298,6 +437,7 @@ A **registration token** lets `config.sh` register runners with one repo. It las
 REPO=acme/web
 LABEL=as-build-1
 RUNNER_USER=ci-web
+# [admin] gh mints the registration token; [runner] runner add runs as ci-web through sudo -iu
 gh api -X POST "repos/$REPO/actions/runners/registration-token" --jq .token \
   | sudo -iu "$RUNNER_USER" /usr/local/bin/agentsmith runner add --repo "$REPO" --labels "$LABEL" --no-default-labels --token -
 ```
