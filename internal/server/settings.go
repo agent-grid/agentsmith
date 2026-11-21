@@ -83,14 +83,6 @@ func normalizeSettings(in api.Settings) (api.Settings, error) {
 	if in.BackfillHours < 1 || in.BackfillHours > 168 {
 		return in, inputErrorf("backfill_hours must be 1–168")
 	}
-	for k, v := range in.PricePerMinuteUSD {
-		if k != "linux" && k != "macos" && k != "windows" {
-			return in, inputErrorf("price_per_minute_usd keys are linux, macos, windows")
-		}
-		if v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
-			return in, inputErrorf("price_per_minute_usd.%s must be a number ≥ 0", k)
-		}
-	}
 	if in.MergesPerDayTarget < 0 || math.IsNaN(in.MergesPerDayTarget) || math.IsInf(in.MergesPerDayTarget, 0) {
 		return in, inputErrorf("merges_per_day_target must be ≥ 0")
 	}

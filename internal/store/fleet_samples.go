@@ -41,17 +41,24 @@ func intPtr(v sql.NullInt64) *int {
 // UtilSample is the slice of a sample that utilization and sparklines need.
 // Online and Busy are nil when discovery failed at that tick.
 type UtilSample struct {
-	T      int64
-	CPUPct float64
-	Online *int
-	Busy   *int
+	T         int64
+	CPUPct    float64
+	MemUsed   uint64
+	DiskUsed  uint64
+	DiskTotal uint64
+	Online    *int
+	Busy      *int
 }
 
-// UtilSamples returns a machine's samples since `since`, oldest first.
-func (s *Store) UtilSamples(ctx context.Context, machineID string, since time.Time) ([]UtilSample, error) {
+// UtilSamples returns a machine's samples in [since, until], oldest first.
+// until bounds the window at the request time: heartbeats may carry samples
+// a few minutes ahead of the server clock, and those are not in "the last
+// 24 h" yet.
+func (s *Store) UtilSamples(ctx context.Context, machineID string, since, until time.Time) ([]UtilSample, error) {
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT t, cpu_pct, runners_online, runners_busy FROM samples WHERE machine_id = ? AND t >= ? ORDER BY t`,
-		machineID, Unix(since))
+		`SELECT t, cpu_pct, mem_used, disk_used, disk_total, runners_online, runners_busy FROM samples
+		 WHERE machine_id = ? AND t >= ? AND t <= ? ORDER BY t`,
+		machineID, Unix(since), Unix(until))
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +67,7 @@ func (s *Store) UtilSamples(ctx context.Context, machineID string, since time.Ti
 	for rows.Next() {
 		var u UtilSample
 		var on, busy sql.NullInt64
-		if err := rows.Scan(&u.T, &u.CPUPct, &on, &busy); err != nil {
+		if err := rows.Scan(&u.T, &u.CPUPct, &u.MemUsed, &u.DiskUsed, &u.DiskTotal, &on, &busy); err != nil {
 			return nil, err
 		}
 		u.Online, u.Busy = intPtr(on), intPtr(busy)

@@ -2,6 +2,7 @@
 import { h } from '../dom.js';
 import { api } from '../api.js';
 import * as ui from '../ui.js';
+import { withIcon, setLabel } from '../icons/lucide.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Jobs';
@@ -77,7 +78,7 @@ export function view(ctx, d) {
     select('status', 'Status', [['queued', 'queued'], ['in_progress', 'running'], ['completed', 'completed'], ['waiting', 'waiting'], ['pending', 'pending']], f.status, v => set('status', v)),
     select('conclusion', 'Result', [['success', 'success'], ['failure', 'failure'], ['cancelled', 'cancelled'], ['timed_out', 'timed out']], f.conclusion, v => set('conclusion', v)),
     branchForm,
-    any ? h('div', { class: 'field' }, h('label', null, ' '), h('button', { class: 'btn', type: 'button', onclick: () => ctx.setQuery(Object.fromEntries(FILTERS.map(k => [k, '']))) }, 'Clear filters')) : null);
+    any ? h('div', { class: 'field' }, h('label', null, ' '), h('button', { class: 'btn', type: 'button', onclick: () => ctx.setQuery(Object.fromEntries(FILTERS.map(k => [k, '']))) }, withIcon('filter-x', 'Clear filters'))) : null);
 
   const body = h('div');
   const more = h('div', { style: 'padding:10px 14px', class: 'row' });
@@ -90,7 +91,7 @@ export function view(ctx, d) {
     body.textContent = '';
     if (!items.length) {
       body.appendChild(ui.stateBox(any
-        ? { title: 'No jobs match these filters', body: 'Clear a filter or pick a wider set.', actions: [h('button', { class: 'btn', type: 'button', onclick: () => ctx.setQuery(Object.fromEntries(FILTERS.map(k => [k, '']))) }, 'Clear filters')] }
+        ? { title: 'No jobs match these filters', body: 'Clear a filter or pick a wider set.', actions: [h('button', { class: 'btn', type: 'button', onclick: () => ctx.setQuery(Object.fromEntries(FILTERS.map(k => [k, '']))) }, withIcon('filter-x', 'Clear filters'))] }
         : { title: 'No jobs yet', body: 'Jobs from watched repos appear after the next GitHub poll. Check that a token is set and repos are watched in Settings.', actions: [h('a', { class: 'btn', href: '#/settings' }, 'Open Settings')] }));
     } else {
       body.appendChild(ui.jobsTable(items));
@@ -98,10 +99,10 @@ export function view(ctx, d) {
     more.textContent = '';
     more.appendChild(h('span', { class: 'small muted' }, `${items.length} shown${next ? '' : ' · end of list'}`));
     if (next) {
-      const btn = h('button', { class: 'btn', type: 'button' }, 'Load more');
+      const btn = h('button', { class: 'btn', type: 'button' }, withIcon('chevrons-down', 'Load more'));
       btn.addEventListener('click', async () => {
         btn.disabled = true;
-        btn.textContent = 'Loading…';
+        setLabel(btn, 'Loading…');
         // Pause before awaiting, so a background refresh that lands meanwhile
         // cannot replace the table this page is appended to.
         const wasPaused = ctx.paused;
@@ -114,7 +115,7 @@ export function view(ctx, d) {
         } catch (e) {
           ctx.paused = wasPaused;
           btn.disabled = false;
-          btn.textContent = 'Load more';
+          setLabel(btn, 'Load more');
           more.appendChild(h('span', { class: 'msg err' }, e.message));
         }
       });

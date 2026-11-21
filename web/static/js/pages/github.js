@@ -1,11 +1,13 @@
 // Settings → GitHub panel (SPEC.md §4.1): Connect GitHub through the device
 // flow, confirm the account, pick repos, disconnect. The pasted tokens are
 // the fallback under "Use a token instead". Short labels and one-line
-// states; details sit behind an info icon.
+// states; details sit behind an InfoTip.
 import { h } from '../dom.js';
 import { api } from '../api.js';
 import { pill } from '../status.js';
 import * as ui from '../ui.js';
+import { withIcon, setLabel } from '../icons/lucide.js';
+import * as kit from '../kit/index.js';
 
 const DEVICE_URL = 'https://github.com/login/device';
 const REVOKE_URL = 'https://github.com/settings/apps/authorizations';
@@ -35,15 +37,10 @@ const DEVICE_ERRORS = {
   client_id_changed: 'The app changed. Connect again.',
 };
 
-// info(text): an ⓘ button that shows one line of detail when clicked.
-export function info(text, label = 'Details') {
-  const line = h('div', { class: 'info-text hidden', role: 'note' }, text);
-  const btn = h('button', { class: 'info-btn', type: 'button', 'aria-label': label, 'aria-expanded': 'false', title: label }, 'i');
-  btn.addEventListener('click', () => {
-    const open = line.classList.toggle('hidden') === false;
-    btn.setAttribute('aria-expanded', String(open));
-  });
-  return { btn, line };
+// info(text, label): the kit InfoTip, shaped { btn, line } for this panel
+// (line is always empty: the text lives in the tip's popover).
+function info(text, label = 'More info') {
+  return { btn: kit.infoTip(text, { label }), line: null };
 }
 
 function ghHref(url, text) {
@@ -96,11 +93,13 @@ export function githubPanel(ctx, store, tokenFields) {
       return;
     }
     if (conn.state === 'not_configured') {
-      const i = info('Set github_app_client_id and github_app_slug in server.json, or use a token.', 'How to configure');
-      body.append(line(pill('offline', 'No GitHub App configured'), i.btn), i.line, tokens());
+      const off = h('button', { class: 'btn', type: 'button', disabled: true }, withIcon('plug', 'Connect GitHub'));
+      const i = info(['No GitHub App client ID is set on this server yet.',
+        'Set github_app_client_id and github_app_slug in server.json, or use a token below.'], 'About Connect GitHub');
+      body.append(line(off, pill('offline', 'Not configured yet'), i.btn), tokens());
       return;
     }
-    const connect = h('button', { class: 'btn primary', type: 'button' }, conn.state === 'reconnect_needed' ? 'Reconnect' : 'Connect GitHub');
+    const connect = h('button', { class: 'btn primary', type: 'button' }, withIcon('plug', conn.state === 'reconnect_needed' ? 'Reconnect' : 'Connect GitHub'));
     const msg = h('div', { class: 'msg', role: 'status', 'aria-live': 'polite' }, msgText || '');
     if (msgText) msg.classList.add('err');
     connect.addEventListener('click', async () => {
@@ -127,8 +126,7 @@ export function githubPanel(ctx, store, tokenFields) {
       return;
     }
     const app = conn.app_slug ? h('span', { class: 'muted small' }, `App: ${conn.app_slug}`) : null;
-    const i = info('Read-only app: Actions, Administration (runner list) and Metadata, read. It never registers runners.', 'About the app');
-    body.append(line(connect, app, i.btn), i.line, msg, ...sourcesLine(), tokens());
+    body.append(line(connect, app), msg, ...sourcesLine(), tokens());
   }
 
   function offerCancel(msg) {
@@ -145,13 +143,13 @@ export function githubPanel(ctx, store, tokenFields) {
     body.textContent = '';
     const exp = new Date(start.expires_at).getTime();
     const code = h('code', { class: 'gh-code mono', 'aria-label': 'Device code' }, start.user_code);
-    const copy = h('button', { class: 'btn', type: 'button' }, 'Copy');
+    const copy = h('button', { class: 'btn', type: 'button' }, withIcon('copy', 'Copy'));
     copy.addEventListener('click', async () => {
-      try { await navigator.clipboard.writeText(start.user_code); copy.textContent = 'Copied'; } catch { copy.textContent = 'Select and copy'; }
-      setTimeout(() => { copy.textContent = 'Copy'; }, 2000);
+      try { await navigator.clipboard.writeText(start.user_code); setLabel(copy, 'Copied'); } catch { setLabel(copy, 'Select and copy'); }
+      setTimeout(() => { setLabel(copy, 'Copy'); }, 2000);
     });
     const left = h('span', { class: 'mono' }, fmtLeft(exp - Date.now()));
-    const cancel = h('button', { class: 'btn', type: 'button' }, 'Cancel');
+    const cancel = h('button', { class: 'btn', type: 'button' }, withIcon('x', 'Cancel'));
     cancel.addEventListener('click', async () => {
       cancel.disabled = true;
       try { await api.githubDeviceCancel(); } catch { /* idempotent */ }
@@ -182,7 +180,7 @@ export function githubPanel(ctx, store, tokenFields) {
   function paintConfirm(st) {
     stop();
     body.textContent = '';
-    const ok = h('button', { class: 'btn primary', type: 'button' }, 'Confirm');
+    const ok = h('button', { class: 'btn primary', type: 'button' }, withIcon('check', 'Confirm'));
     const no = h('button', { class: 'btn', type: 'button' }, 'Not me');
     const msg = h('div', { class: 'msg', role: 'status', 'aria-live': 'polite' });
     ok.addEventListener('click', async () => {
@@ -221,13 +219,13 @@ export function githubPanel(ctx, store, tokenFields) {
 
   function disconnectButton() {
     let armed = false, armT = null;
-    const b = h('button', { class: 'btn danger', type: 'button' }, 'Disconnect');
+    const b = h('button', { class: 'btn danger', type: 'button' }, withIcon('trash-2', 'Disconnect'));
     b.addEventListener('click', async () => {
       if (!armed) {
         armed = true;
         b.classList.add('armed');
-        b.textContent = 'Click again to disconnect';
-        armT = setTimeout(() => { armed = false; b.classList.remove('armed'); b.textContent = 'Disconnect'; }, 6000);
+        setLabel(b, 'Click again to disconnect');
+        armT = setTimeout(() => { armed = false; b.classList.remove('armed'); setLabel(b, 'Disconnect'); }, 6000);
         return;
       }
       clearTimeout(armT);
@@ -238,7 +236,7 @@ export function githubPanel(ctx, store, tokenFields) {
       } catch (err) {
         armed = false;
         b.classList.remove('armed');
-        b.textContent = 'Disconnect';
+        setLabel(b, 'Disconnect');
         b.disabled = false;
         b.title = err.message;
       }
@@ -278,8 +276,8 @@ export function githubPanel(ctx, store, tokenFields) {
     const head = h('div', { class: 'row' }, h('span', { class: 'flabel' }, 'Repos to watch'));
     const list = h('div', { class: 'gh-repo-list' }, ui.loading('Loading repos…'));
     const msg = h('div', { class: 'msg', role: 'status', 'aria-live': 'polite' });
-    const save = store.button(h('button', { class: 'btn primary', type: 'button', disabled: true }, 'Save'));
-    const retry = h('button', { class: 'btn link small', type: 'button' }, 'Retry');
+    const save = store.button(h('button', { class: 'btn primary', type: 'button', disabled: true }, withIcon('save', 'Save')));
+    const retry = h('button', { class: 'btn small', type: 'button', 'aria-label': 'Reload the repo list' }, withIcon('refresh-cw', 'Retry'));
     head.append(h('span', { style: 'flex:1' }), retry);
     wrap.append(head, list, h('div', { class: 'row' }, save, msg));
     let boxes = [];
@@ -360,5 +358,8 @@ export function githubPanel(ctx, store, tokenFields) {
   if (conn.state === 'connected') paintConnected();
   else paintIdle('');
   if (conn.state === 'disconnected' || conn.state === 'reconnect_needed') resume();
-  return ui.panel('GitHub', body);
+  const p = ui.panel('GitHub', body);
+  p.querySelector('.panel-head h2').after(kit.infoTip(['Connect GitHub: a read-only GitHub App (Actions, Administration and Metadata: read), through the device flow.',
+    'It never registers runners: only the provision token does.'], { label: 'About GitHub' }));
+  return p;
 }

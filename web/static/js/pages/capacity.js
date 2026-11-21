@@ -1,116 +1,296 @@
-// Capacity: an estimate of how close the fleet is to saturation at the
-// target merge rate, in sentences and numbers.
-import { h, fmtPct, fmtDur, fmtNum, isNum, na, pbar, osLabel } from '../dom.js';
+// Capacity: how close the fleet would be to saturation at the target merge
+// rate. Layout: a forecast tile row (modelled at the target), a measured tile
+// row (from jobs and samples), short check rows, the pools side by side and
+// queue time by runner label. Every caveat sits behind an InfoTip.
+import { h, fmtPct, fmtDur, fmtNum, isNum, osLabel } from '../dom.js';
 import { api } from '../api.js';
-import { hintPill } from '../status.js';
+import { icon } from '../status.js';
 import * as ui from '../ui.js';
+import * as kit from '../kit/index.js';
+import { osIcon } from '../icons/platform.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Capacity';
 
+// SPEC §6: above this load jobs start to wait for runners at busy times.
+const LOAD_THRESHOLD = 70;
+const PEAK_WARN = 85;
+const QUEUE_P95_WARN_S = 120;
+const WALL_P95_WARN_S = 600;
+const WINDOW_WORDS = { '1h': 'last hour', '24h': 'last 24h', '7d': 'last 7 days' };
+
 export async function load(ctx) {
-  return api.capacity(ui.windowOf(ctx, '7d', ui.SAMPLE_WINDOWS));
+  const win = ui.windowOf(ctx, '7d', ui.SAMPLE_WINDOWS);
+  // Settings say whether GitHub is connected and whether the target is set
+  // or automatic. Capacity still renders when they fail to load.
+  const [cap, settings] = await Promise.all([api.capacity(win), api.settings().catch(() => null)]);
+  return { cap, settings };
 }
 
-const n1 = v => (isNum(v) ? fmtNum(v, v >= 100 ? 0 : 1) : 'n/a');
-const strong = t => h('strong', null, t);
+const n1 = v => (isNum(v) ? fmtNum(v, Math.abs(v) >= 100 ? 0 : 1) : null);
+const signed = v => (isNum(v) ? `${v > 0 ? '+' : v < 0 ? '−' : ''}${n1(Math.abs(v))}` : null);
+const poolName = p => (p.name === 'fleet' ? 'Fleet' : osLabel(p.name));
+const loadLevel = v => ui.levelOf(v, LOAD_THRESHOLD, 100);
 
-function poolName(p) {
-  return p.name === 'fleet' ? 'Whole fleet' : `${osLabel(p.name)} pool`;
+function loadFlag(v) {
+  const lvl = loadLevel(v);
+  return lvl ? ui.flag(lvl, lvl === 'fail' ? 'above 100%' : `above ${LOAD_THRESHOLD}%`) : null;
 }
 
-function headroomText(p) {
-  if (!isNum(p.headroom_merges_per_day)) return 'Headroom: n/a (no merges or no runner minutes in this window).';
-  if (p.headroom_merges_per_day < 0) {
-    return `Already past 70% load at the target: it would need ${n1(-p.headroom_merges_per_day)} fewer merges a day, or more runners, to get back under 70%.`;
+function pageTitle() {
+  return h('div', { class: 'cap-title' },
+    h('h1', null, 'Capacity'),
+    h('span', { class: 'tag' }, 'Estimate'),
+    kit.infoTip([
+      'Estimates from past jobs and runner samples, not guarantees.',
+      'Runner samples cover at most the last 7 days.',
+      'Merges are counted as default-branch pushes, so a direct push counts too.',
+      `Averages hide bursts: jobs can wait below ${LOAD_THRESHOLD}%. Queue time by runner label shows the waits jobs saw.`,
+    ], { label: 'How capacity is estimated', key: 'capacity:estimate' }));
+}
+
+// Anything measured or modelled in this window? Jobs, runner samples and
+// workflow attempts are independent inputs, so any one of them is enough to
+// draw the tiles (the rest show the dash).
+function hasJobs(c) {
+  const f = c.fleet || {};
+  return (c.queue_by_labels || []).length > 0 || f.runner_minutes_per_day_used > 0 || f.merges_per_day_observed > 0 || isNum(c.wall_p95_s);
+}
+
+function hasData(c) {
+  const f = c.fleet || {};
+  return hasJobs(c) || isNum(f.utilization_pct) || isNum(f.peak_hour_utilization_pct) || f.runners_online_avg > 0 || (c.hints || []).length > 0;
+}
+
+const ghConnected = settings => !settings || settings.github_token_set;
+
+// Truly nothing to show: one line and the next step.
+function emptyPage(ctx, c, settings, win) {
+  const machines = (c.fleet && c.fleet.machines) || 0;
+  if (!ghConnected(settings)) return kit.emptyState({ text: 'No jobs yet.', action: { label: 'Connect GitHub', href: '#/settings', icon: 'plug', primary: true } });
+  if (!machines) return kit.emptyState({ text: 'No machines yet.', action: { label: 'Add machine', href: '#/settings?add=1', icon: 'plus', primary: true } });
+  if (win !== '7d') return kit.emptyState({ text: `No jobs in the ${WINDOW_WORDS[win] || win}.`, action: { label: 'View 7 days', onClick: () => ctx.setQuery({ window: '7d' }) } });
+  return kit.emptyState({ text: 'No jobs in the last 7 days.', action: { label: 'View jobs', href: '#/jobs' } });
+}
+
+// One status row above partial data: the first missing input, with its fix.
+function statusRow(ctx, c, settings, win) {
+  const row = (text, act) => h('div', { class: 'statusline', role: 'status' }, icon('warn'), h('span', null, text),
+    h('span', { class: 'spacer' }), act ? kit.action({ ...act, small: true }) : null);
+  const wider = win !== '7d' ? { label: 'View 7 days', onClick: () => ctx.setQuery({ window: '7d' }) } : null;
+  if (!ghConnected(settings)) return row('GitHub disconnected', { label: 'Connect GitHub', href: '#/settings', icon: 'plug' });
+  if (!c.fleet.machines) return row('No machines yet', { label: 'Add machine', href: '#/settings?add=1', icon: 'plus' });
+  if (!hasJobs(c)) return row(`No jobs in the ${WINDOW_WORDS[win] || win}.`, wider);
+  // Jobs ran but no default-branch push landed: the forecast has no input.
+  if (!isNum(c.fleet.load_pct) && !(c.fleet.merges_per_day_observed > 0)) return row(`No default-branch pushes in the ${WINDOW_WORDS[win] || win}.`, wider);
+  return null;
+}
+
+function forecastRow(c, settings) {
+  const f = c.fleet;
+  const target = c.merges_per_day_target;
+  const load = f.load_pct;
+  const head = f.headroom_merges_per_day;
+  const past = isNum(head) && head < 0;
+  // 0 in Settings means "use the observed rate".
+  const mode = settings ? (settings.merges_per_day_target > 0 ? 'Set' : 'Automatic') : null;
+  return kit.statRow({
+    title: 'Forecast at target',
+    info: 'Modelled from runner minutes per merge and average runners online, at the target merge rate. Not a measurement.',
+    tiles: [
+      kit.statTile({
+        label: 'Fleet load', value: isNum(load) ? fmtNum(load, 0) : null, unit: '%', flag: loadFlag(load),
+        meter: kit.gauge({ value: load, threshold: LOAD_THRESHOLD, scale: true, label: 'Forecast fleet load at target', tone: loadLevel(load) || 'busy' }),
+        info: [
+          'Runner minutes the target would use ÷ runner minutes available.',
+          `The mark is ${LOAD_THRESHOLD}%, a planning threshold: above it jobs start to wait at busy times.`,
+        ],
+      }),
+      kit.statTile({
+        label: `Headroom to ${LOAD_THRESHOLD}%`, value: signed(head), unit: '/day',
+        flag: past ? ui.flag('fail', `already past ${LOAD_THRESHOLD}%`) : null,
+        sub: !isNum(head) ? null : past ? `Reduce target by ${n1(-head)} merges/day` : 'Merges/day above target',
+        info: `Extra merges a day the fleet can take before forecast load reaches ${LOAD_THRESHOLD}%.`,
+      }),
+      kit.statTile({
+        label: 'Target merges/day', value: n1(target),
+        sub: [mode ? h('span', { class: 'tag' }, mode) : null, h('a', { href: '#/settings' }, 'Edit target')],
+        info: 'Automatic uses the observed rate. Set a fixed target in Settings.',
+      }),
+      kit.statTile({
+        label: 'Runner minutes per merge', value: n1(f.runner_minutes_per_merge), unit: 'min',
+        sub: isNum(f.runner_minutes_per_day_available) ? [h('span', { class: 'mono' }, fmtNum(f.runner_minutes_per_day_available, 0)), ' min/day available'] : null,
+        info: [
+          'Fleet job minutes ÷ default-branch pushes, so the PR runs before a merge count toward it.',
+          'Available: average runners online × 1,440 min.',
+        ],
+      }),
+    ],
+  });
+}
+
+function measuredRow(c, win) {
+  const f = c.fleet;
+  const peak = f.peak_hour_utilization_pct;
+  const wall = c.wall_p95_s;
+  return kit.statRow({
+    title: `Measured · ${WINDOW_WORDS[win] || win}`,
+    info: 'From jobs and runner samples in this window.',
+    tiles: [
+      kit.statTile({
+        label: 'Observed merges/day', value: n1(f.merges_per_day_observed),
+        sub: h('span', { class: 'tag' }, 'Push proxy'),
+        info: 'Default-branch pushes per day. A direct push counts too, so this can be higher than real merges.',
+      }),
+      kit.statTile({
+        label: 'Runner utilization', value: isNum(f.utilization_pct) ? fmtNum(f.utilization_pct, 0) : null, unit: '%',
+        sub: isNum(f.runners_online_avg) ? [h('span', { class: 'mono' }, n1(f.runners_online_avg)), ' runners online on average'] : null,
+        meter: kit.gauge({ value: f.utilization_pct, label: 'Observed runner utilization', tone: 'muted' }),
+        info: 'Busy runner time ÷ online runner time, from machine samples.',
+      }),
+      kit.statTile({
+        label: 'Busiest hour', value: isNum(peak) ? fmtNum(peak, 0) : null, unit: '%',
+        flag: isNum(peak) && peak > PEAK_WARN ? ui.flag('warn', `above ${PEAK_WARN}%`) : null,
+        info: 'Runner utilization in the busiest hour of the window.',
+      }),
+      kit.statTile({
+        label: 'Workflow p95', value: isNum(wall) ? fmtDur(wall) : null,
+        flag: isNum(wall) && wall > WALL_P95_WARN_S ? ui.flag('warn', 'above 10 minutes') : null,
+        sub: c.wall_workflow ? h('span', { class: 'mono cap-trunc', title: c.wall_workflow }, c.wall_workflow) : null,
+        info: '95th percentile wall time of one attempt of the busiest pull-request workflow: first job created to last job done. Not a dependency critical path.',
+      }),
+    ],
+  });
+}
+
+// Short status rows: a shape, one line, optionally a muted value and one
+// action. Derived from the numbers; the server's hint sentences only flag the
+// two conditions it does not send numbers for (fleet queue p95, outside jobs).
+function checks(c, win) {
+  const rows = [];
+  const pools = [c.fleet, ...(c.pools || [])];
+  const addMachine = { label: 'Add machine', href: '#/settings?add=1', small: true };
+  // One row per condition; the pools it hits go in the muted value.
+  const names = ps => ps.map(poolName).join(' · ');
+  const worstLoad = pools.filter(p => loadLevel(p.load_pct)).sort((a, b) => b.load_pct - a.load_pct);
+  if (worstLoad.length) {
+    const top = worstLoad[0];
+    rows.push({ kind: loadLevel(top.load_pct), what: `Load at target up to ${fmtNum(top.load_pct, 0)}%`, meta: names(worstLoad), action: addMachine });
   }
-  return `Room for ${n1(p.headroom_merges_per_day)} more merges a day beyond the target before load reaches 70%.`;
+  const hot = pools.filter(p => isNum(p.peak_hour_utilization_pct) && p.peak_hour_utilization_pct > PEAK_WARN)
+    .sort((a, b) => b.peak_hour_utilization_pct - a.peak_hour_utilization_pct);
+  if (hot.length) rows.push({ kind: 'warn', what: `Busiest hour ${fmtNum(hot[0].peak_hour_utilization_pct, 0)}%`, meta: names(hot) });
+  for (const p of c.pools || []) {
+    if (p.machines === 1) rows.push({ kind: 'warn', what: [osIcon(p.name), h('strong', null, poolName(p)), ' has 1 machine'], meta: 'No spare', action: addMachine });
+  }
+  const hints = (c.hints || []).map(x => x.text || '');
+  if (hints.some(t => /p95/i.test(t) && /queue/i.test(t))) rows.push({ kind: 'warn', what: 'Queue p95 above 2 min' });
+  if (isNum(c.wall_p95_s) && c.wall_p95_s > WALL_P95_WARN_S) {
+    rows.push({ kind: 'warn', what: `Workflow p95 ${fmtDur(c.wall_p95_s)}`, meta: c.wall_workflow || null });
+  }
+  if (hints.some(t => /hosted|unclassified|other runners/i.test(t))) {
+    rows.push({ kind: 'warn', what: 'Jobs ran outside the fleet', action: { label: 'View jobs', href: `#/jobs?window=${encodeURIComponent(win)}`, small: true } });
+  }
+  if (!rows.length) {
+    return h('div', { class: 'statusline cap-ok', role: 'status' }, h('span', { class: 'att-shape pass' }, icon('pass')), h('span', null, 'No capacity warnings'));
+  }
+  return h('section', { class: 'attention', 'aria-label': 'Capacity checks' },
+    rows.map(r => h('div', { class: 'attention-item' },
+      h('span', { class: ['att-shape', r.kind] }, icon(r.kind)),
+      h('span', { class: 'att-what' }, r.what),
+      r.meta ? h('span', { class: 'att-meta' }, r.meta) : null,
+      h('span', { class: 'spacer' }),
+      kit.action(r.action))));
 }
 
-function poolCard(p, target) {
-  const load = p.load_pct;
-  const loadLevel = ui.levelOf(load, 70, 100);
-  const peakLevel = ui.levelOf(p.peak_hour_utilization_pct, 85, Infinity);
-  const past = isNum(p.headroom_merges_per_day) && p.headroom_merges_per_day < 0;
+function panelWith(headKids, body, right) {
   return h('section', { class: 'panel' },
-    h('div', { class: 'panel-head' }, h('h2', null, poolName(p)), h('span', { class: 'spacer' }),
-      h('span', { class: 'small muted' }, `${p.machines} machine${p.machines === 1 ? '' : 's'} · ${n1(p.runners_online_avg)} runners online on average`)),
-    h('div', { class: 'panel-body' },
-      h('div', { class: 'cards four', style: 'margin-bottom:12px' },
-        ui.card({ label: 'Load at target', big: isNum(load) ? [fmtNum(load, 0), h('span', { class: 'unit' }, '%'), loadLevel ? ui.flag(loadLevel, loadLevel === 'fail' ? 'above 100%' : 'above 70%') : null] : na(),
-          extra: h('div', { class: 'bar' }, pbar(load, loadLevel)) }),
-        ui.card({ label: 'Headroom, merges/day', big: isNum(p.headroom_merges_per_day) ? [fmtNum(p.headroom_merges_per_day, 1), past ? ui.flag('fail', 'already past 70% load') : null] : na(),
-          sub: past ? [h('span', null, 'already past 70% load')] : null }),
-        ui.card({ label: 'Utilization', big: isNum(p.utilization_pct) ? [fmtNum(p.utilization_pct, 0), h('span', { class: 'unit' }, '%')] : na(),
-          sub: [h('span', null, `peak hour ${fmtPct(p.peak_hour_utilization_pct, 0)}`, peakLevel ? ui.flag('warn', 'busiest hour above 85%') : null)] }),
-        ui.card({ label: 'Runner min / merge', big: n1(p.runner_minutes_per_merge) }),
-      ),
-      h('div', { class: 'sentences' },
-        h('p', null, 'Each merge costs about ', strong(`${n1(p.runner_minutes_per_merge)} runner minutes`),
-          ' here, counting the PR runs before it. At ', strong(`${n1(target)} merges/day`), ' that is ',
-          strong(isNum(p.runner_minutes_per_merge) ? `${fmtNum(target * p.runner_minutes_per_merge, 0)} min/day` : 'n/a'),
-          ' against ', strong(`${fmtNum(p.runner_minutes_per_day_available, 0)} min/day`), ' available (',
-          n1(p.runners_online_avg), ' runners online × 1,440). In this window it used ', strong(`${n1(p.runner_minutes_per_day_used)} min/day`), '.'),
-        h('p', null, headroomText(p)))));
+    h('div', { class: 'panel-head' }, headKids, h('span', { class: 'spacer' }), right || null),
+    h('div', { class: 'panel-body flush' }, body));
 }
 
-export function view(ctx, c) {
+// Runner minutes behind the forecast, per day: what this window used, what
+// the online runners offer, and what the target would need.
+function poolFacts(p, target) {
+  const min = v => (isNum(v) ? `${fmtNum(v, 0)} min/day` : kit.dash());
+  const need = isNum(p.runner_minutes_per_merge) && isNum(target) ? target * p.runner_minutes_per_merge : null;
+  return kit.tipFacts([
+    ['Used', min(p.runner_minutes_per_day_used)],
+    ['Available', min(p.runner_minutes_per_day_available)],
+    ['Needed at target', min(need)],
+  ]);
+}
+
+function poolsTable(c) {
+  const pools = [c.fleet, ...(c.pools || [])];
+  const num = v => (v === null || v === undefined ? kit.dash() : h('span', { class: 'mono' }, v));
+  const table = ui.table([
+    {
+      label: 'Pool',
+      cell: p => h('span', { class: 'cap-pool' }, p.name === 'fleet' ? null : osIcon(p.name), h('strong', null, poolName(p)),
+        kit.infoTip(poolFacts(p, c.merges_per_day_target), { label: `${poolName(p)} runner minutes`, key: `pool:${p.name}` })),
+    },
+    { label: 'Machines', num: true, cell: p => num(String(p.machines)) },
+    { label: 'Runners online', num: true, cell: p => num(n1(p.runners_online_avg)) },
+    {
+      label: 'Load at target', num: true,
+      cell: p => h('span', { class: 'cap-load' },
+        kit.gauge({ value: p.load_pct, threshold: LOAD_THRESHOLD, label: `${poolName(p)} forecast load at target`, tone: loadLevel(p.load_pct) || 'busy' }),
+        num(isNum(p.load_pct) ? `${fmtNum(p.load_pct, 0)}%` : null), loadFlag(p.load_pct)),
+    },
+    { label: 'Headroom/day', num: true, cell: p => num(signed(p.headroom_merges_per_day)) },
+    { label: 'Utilization', num: true, cell: p => num(isNum(p.utilization_pct) ? fmtPct(p.utilization_pct, 0) : null) },
+    {
+      label: 'Busiest hour', num: true,
+      cell: p => h('span', null, num(isNum(p.peak_hour_utilization_pct) ? fmtPct(p.peak_hour_utilization_pct, 0) : null),
+        isNum(p.peak_hour_utilization_pct) && p.peak_hour_utilization_pct > PEAK_WARN ? ui.flag('warn', `above ${PEAK_WARN}%`) : null),
+    },
+    { label: 'Min/merge', num: true, cell: p => num(n1(p.runner_minutes_per_merge)) },
+  ], pools, { rowClass: p => (p.name === 'fleet' ? 'cap-fleet' : null) });
+  return panelWith([h('h2', null, 'By pool'), kit.infoTip([
+    'Load at target and headroom are forecasts; utilization and busiest hour are measured.',
+    'Min/merge: fleet job minutes per default-branch push.',
+  ], { label: 'About pools', key: 'capacity:pools' })], table);
+}
+
+function queueTable(ctx, c, win) {
+  const q = c.queue_by_labels || [];
+  const head = [h('h2', null, 'Queue time by runner label'), kit.infoTip([
+    ui.QUEUE_HELP,
+    'Runner labels: the runs-on labels the job asked for.',
+  ], { label: 'About queue time by runner label', key: 'capacity:queue' })];
+  if (!q.length) {
+    const act = win !== '7d' ? { label: 'View 7 days', onClick: () => ctx.setQuery({ window: '7d' }), small: true } : null;
+    return panelWith(head, kit.emptyState({ text: 'No jobs started in this window.', action: act, inline: true }));
+  }
+  return panelWith(head, ui.table([
+    { label: 'Runner labels', cell: x => h('span', null, (x.labels || []).map(l => h('span', { class: 'tag' }, l))) },
+    { label: 'Jobs', num: true, cell: x => fmtNum(x.jobs) },
+    { label: 'Median', num: true, cell: x => (isNum(x.queue_p50_s) ? fmtDur(x.queue_p50_s) : kit.dash()) },
+    {
+      label: '95th percentile', num: true,
+      cell: x => h('span', null, isNum(x.queue_p95_s) ? fmtDur(x.queue_p95_s) : kit.dash(),
+        ui.levelOf(x.queue_p95_s, QUEUE_P95_WARN_S, Infinity) ? ui.flag('warn', 'above 2 minutes') : null),
+    },
+  ], q));
+}
+
+export function view(ctx, data) {
+  const { cap: c, settings } = data;
   const main = ctx.main;
   const win = c.window || ui.windowOf(ctx, '7d', ui.SAMPLE_WINDOWS);
-  main.appendChild(ui.pageHead(ctx, 'Capacity', ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS)));
-  main.appendChild(h('div', { class: 'banner' },
-    h('span', { class: 'muted' }, 'These numbers are estimates from past jobs and samples, not guarantees. Sample-based numbers cover at most the last 7 days. Merges are counted as default-branch pushes, so a direct push counts as a merge too.')));
+  main.appendChild(ui.pageHead(ctx, pageTitle(), ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS)));
 
-  const fleet = c.fleet;
-  if (!fleet || fleet.machines === 0) {
-    main.appendChild(ui.panel('No capacity data', ui.stateBox({
-      title: 'No machines to estimate',
-      body: 'Capacity needs at least one machine reporting and some jobs. Add a machine in Settings.',
-      actions: [h('a', { href: '#/settings?add=1', class: 'btn primary' }, 'Add machine')],
-    })));
+  if (!c.fleet || !hasData(c)) {
+    main.appendChild(h('section', { class: 'panel' }, emptyPage(ctx, c, settings, win)));
     return;
   }
+  const status = statusRow(ctx, c, settings, win);
+  if (status) main.appendChild(status);
 
-  const target = c.merges_per_day_target;
-  const observed = fleet.merges_per_day_observed;
-  const usingObserved = isNum(observed) && Math.abs(target - observed) < 0.05;
-
-  // The model in one paragraph
-  main.appendChild(ui.panel(`The model · ${win}`, h('div', { class: 'sentences' },
-    h('p', null, 'Observed: ', strong(`${n1(observed)} merges/day (default-branch pushes)`), '. Target: ', strong(`${n1(target)} merges/day`),
-      usingObserved ? ' (no target set, so the observed rate is used; set one in ' : ' (from ', h('a', { href: '#/settings' }, 'Settings'), ').'),
-    h('p', null, 'At the target the fleet would be ', strong(isNum(fleet.load_pct) ? `${fmtNum(fleet.load_pct, 0)}% loaded` : 'n/a loaded'),
-      '. Above about 70% jobs start to wait for runners at busy times. These are averages and hide bursts; see queue time by label set below for the waits jobs actually saw.'),
-    h('p', null, headroomText(fleet)),
-    h('p', null, 'Workflow wall time p95',
-      c.wall_workflow ? [' for ', strong(c.wall_workflow), ' (the busiest PR-triggered workflow)'] : '',
-      ': ', strong(isNum(c.wall_p95_s) ? fmtDur(c.wall_p95_s) : 'n/a'),
-      '. That is from the first job created to the last job done in one attempt; it is wall time, not a dependency critical path.'))));
-
-  // Hints
-  const hints = c.hints || [];
-  const allOk = hints.length > 0 && hints.every(x => x.level === 'ok');
-  main.appendChild(ui.panel('Hints', [
-    hints.length
-      ? h('ul', { class: 'hints' }, hints.map(x => h('li', null, hintPill(x.level), h('span', null, x.text))))
-      : h('p', { class: 'muted', style: 'margin:0' }, 'No hints for this window.'),
-    allOk ? h('p', { class: 'small muted', style: 'margin:8px 0 0' }, 'No capacity warnings in this window. This briefing is over.') : null]));
-
-  // Whole fleet first: it answers "are we near saturation". Then the pools.
-  main.appendChild(poolCard(fleet, target));
-  const grid = h('div', { class: 'grid-even' });
-  main.appendChild(grid);
-  for (const p of c.pools || []) grid.appendChild(poolCard(p, target));
-
-  // Queue by label set
-  const q = c.queue_by_labels || [];
-  main.appendChild(ui.panel('Queue time by label set', q.length
-    ? ui.table([
-      { label: 'runs-on labels', cell: x => h('span', null, (x.labels || []).map(l => h('span', { class: 'tag' }, l))) },
-      { label: 'Jobs', num: true, cell: x => fmtNum(x.jobs) },
-      { label: 'Queue p50', num: true, cell: x => fmtDur(x.queue_p50_s) },
-      { label: 'Queue p95', num: true, cell: x => h('span', null, fmtDur(x.queue_p95_s), ui.levelOf(x.queue_p95_s, 120, Infinity) ? ui.flag('warn', 'above 2 minutes') : null) },
-    ], q)
-    : ui.stateBox({ title: 'No queue data', body: 'No jobs started in this window.' }),
-    { flush: true, right: h('span', { class: 'small muted' }, ui.QUEUE_HELP) }));
+  main.appendChild(forecastRow(c, settings));
+  main.appendChild(measuredRow(c, win));
+  main.appendChild(checks(c, win));
+  main.appendChild(poolsTable(c));
+  main.appendChild(queueTable(ctx, c, win));
 }

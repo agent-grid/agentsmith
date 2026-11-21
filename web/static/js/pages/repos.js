@@ -2,6 +2,7 @@
 import { h, fmtPct, fmtDur, fmtMinutes, fmtNum, isNum, na, pbar } from '../dom.js';
 import { api } from '../api.js';
 import * as ui from '../ui.js';
+import { osSlot, fillOsSlots, ensureMachines } from '../icons/platform.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Repos';
@@ -56,6 +57,9 @@ export function view(ctx, data) {
   const trail = [['Repos', `#/repos${winQS(ctx)}`]];
   if (full) trail.push([full, workflow ? repoHref(full, ctx) : null]);
   if (workflow) trail.push([workflow, null]);
+  // The machine split's glyphs are decoration: render now, add them when the
+  // shared machine list (cached for 5 min) is in.
+  if (workflow) ensureMachines(api.machines).then(() => fillOsSlots(main));
   main.appendChild(ui.pageHead(ctx, full ? ui.crumbs(trail) : 'Repos', ui.windowPicker(ctx, win)));
 
   if (!items.length) {
@@ -122,7 +126,7 @@ function machineSplit(shares) {
   return h('div', { class: 'split' },
     shares.map(s => [
       s.machine_id
-        ? h('a', { href: `#/machines/${enc(s.machine_id)}`, class: 'small split-name', title: s.machine_name }, s.machine_name)
+        ? h('span', { class: 'small split-name machine-name' }, osSlot(s.machine_id), h('a', { href: `#/machines/${enc(s.machine_id)}`, title: s.machine_name }, s.machine_name))
         : h('span', { class: 'small muted split-name' }, s.machine_name === 'other' ? 'other (unclassified)' : s.machine_name),
       pbar((s.count / total) * 100),
       h('span', { class: 'num small' }, `${s.count} job${s.count === 1 ? '' : 's'}`),

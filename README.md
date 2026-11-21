@@ -20,8 +20,7 @@ Agent Smith is one standalone binary, `agentsmith` (built without cgo), with two
 Overview · last 24 h                                         GitHub poll: ok, 41 s ago
 ──────────────────────────────────────────────────────────────────────────────────────
 Machines   3 online · 2 busy     Utilization  46 %       Queue p50 / p95   4 s / 37 s
-Runners    5 busy / 9 online     Jobs  1,214 · 97.9 %    Est. cloud cost   $84.30
-Still on hosted or other runners: 212 min
+Runners    5 busy / 9 online     Jobs  1,214 · 97.9 %    Hosted + other    212 min
 
 Running now
   build-1   acme/web   ci / test (linux)          3m12s
@@ -33,8 +32,10 @@ Running now
 - Every runner on every machine, live busy state, observed or managed.
 - Jobs from the repos you watch, with the machine that ran them, queue time and duration.
 - Benchmarks: the same job's median duration on each machine.
-- A capacity estimate in merges per day, and what your jobs would cost on per-minute runners.
+- A capacity estimate in merges per day, and the job minutes that ran outside your fleet.
 - Add a machine with one pasted command.
+
+How it works, in diagrams (processes, stats, storage, multi-machine flow, security): [docs/how-it-works.md](docs/how-it-works.md).
 
 ## Why
 
@@ -93,7 +94,7 @@ Once the repository is public, anonymous downloads from `https://github.com/agen
 agentsmith server init --tailscale
 ```
 
-`--tailscale` binds the dashboard to this machine's Tailscale address only. For another private network use `--listen ADDR` and `--public-url URL`. Plain HTTP beyond loopback needs your explicit opt-in: `--tailscale` records it, and for another encrypted overlay you pass `--insecure-http`. Without that opt-in or TLS (`--tls-cert`, `--tls-key` on `agentsmith server`), the dashboard warns and refuses to create join tokens. Init prints the dashboard URL and the admin password, once.
+`--tailscale` binds the dashboard to this machine's Tailscale address only. For another private network use `--listen ADDR` and `--public-url URL`. Plain HTTP beyond loopback needs your explicit opt-in: `--tailscale` records it, and for another encrypted overlay you pass `--insecure-http`. Without that opt-in or TLS (`--tls-cert`, `--tls-key` on `agentsmith server`), `server init` and `server run` refuse: the dashboard does not start. Init prints the dashboard URL and the admin password, once.
 
 **4. Give the dashboard the files to serve.** The dashboard serves `/install.sh` and `/dl/*` from `<data-dir>/dist/`. The data directory is `~/.agentsmith/server` of the account that runs the dashboard (`/var/lib/agentsmith` when it runs as root), unless you passed `--data-dir`:
 
@@ -201,20 +202,21 @@ Runners created with `agentsmith runner add` (or by a join token with a runner s
 - **Duration**: from a job starting to completing; running jobs are shown separately and skipped jobs are left out.
 - **Benchmarks**: for one job, the median and p90 duration of successful runs on each machine (at least 3 runs), and each machine's ratio to the fastest.
 - **Capacity (an estimate)**: merges per day, runner minutes per merge, runner minutes available per day, load at a target merge rate, headroom in merges per day before load reaches 70 %, peak-hour utilization, and workflow wall time p95 (first job created to last job completed) for your busiest pull request workflow. Merges per day is a proxy: distinct commits pushed to each watched repo's default branch, so a direct push counts too.
-- **Estimated cloud cost**: your fleet's job minutes, each job rounded up to a whole minute, times a per-minute price per OS from Settings.
-- **Hosted and other minutes**: jobs from watched repos that did not run on your fleet. "Hosted" is a heuristic (the job ran in GitHub's default hosted runner group; larger hosted runners in custom groups can be missed); "other" means unclassified, such as a runner Agent Smith does not see. That is the work still on a meter.
+- **Hosted and other minutes**: job minutes from watched repos that ran outside your fleet, on GitHub-hosted runners or on runners Agent Smith cannot see. "Hosted" is a heuristic (the job ran in GitHub's default hosted runner group; larger hosted runners in custom groups can be missed); "other" means unclassified, such as a runner Agent Smith does not see.
 
 ## Security model
 
-The dashboard is meant for a private network: Tailscale, WireGuard or a trusted LAN.
+The dashboard is meant for a private network: Tailscale, WireGuard or a trusted LAN (a trusted LAN needs TLS).
 
-- **Private by default.** The server listens on loopback port 7878 unless told otherwise; `--tailscale` binds only the Tailscale address. Any other address needs an explicit `--listen`. Plain HTTP beyond loopback needs the admin's explicit opt-in (`--tailscale`, or `--insecure-http` for another encrypted overlay); without it or TLS (`--tls-cert`, `--tls-key`) the server warns and refuses to create join tokens.
+- **Private by default.** The server listens on loopback port 7878 unless told otherwise; `--tailscale` binds only the Tailscale address. Any other address needs an explicit `--listen`. Plain HTTP beyond loopback needs the admin's explicit opt-in (`--tailscale`, or `--insecure-http` for another encrypted overlay); without it or TLS (`--tls-cert`, `--tls-key`) the server refuses to start.
 - **Agent transport.** `agentsmith join` and the agent refuse a plain `http://` dashboard that is not loopback unless enrolled with `--allow-http`. Over HTTPS the certificate is always verified. The installer downloads from an `https://` URL only with curl, which it tells to refuse any redirect to plain HTTP; wget, which cannot refuse that, is used only for a plain `http://` dashboard URL. Fetch the installer itself the same way, with `curl --proto '=https' --proto-redir '=https' -fsSL` for an `https://` URL.
 - **Login.** One admin account. The password is generated at init and stored as a bcrypt hash; `agentsmith server passwd` resets it. Sessions are `HttpOnly`, `SameSite=Strict` cookies, and logins are rate-limited.
 - **Join tokens** expire (default 1 hour) and are single-use by default. The server stores only their hash. The installer takes the token from `AGENTSMITH_JOIN_TOKEN` or prompts for it without echo, hands it to `agentsmith join` on stdin, and never prints it. The pasted add-machine command puts the token in shell history; use the prompt to avoid that.
 - **The agent credential only sends heartbeats** for its own machine. It cannot read dashboard data or mint GitHub tokens. Revoking a machine in the UI cuts it off.
 - **GitHub tokens** live only in the server's database (a `0600` file in a `0700` directory). No API returns them; Settings shows only whether each is configured. Use two fine-grained tokens for least privilege, because one token has a single repository selection and permission set: a poll token (`Actions: read` on watched repos, plus `Administration: read` for runner labels) and an optional provision token (`Administration: write` on only the repos where the server may register runners). Registration tokens for new runners go to the runner's `config.sh` through its environment and are never logged or stored.
-- **Separate OS accounts.** Run the dashboard under an account that no CI job runs as, or a job could read its database. The agent and its managed runners share one OS account and are one trust domain: a job can read and rewrite the agent's config and interfere with sibling runners on that account, though what it gains from Agent Smith is limited to forged heartbeats for that one machine. Keep that account without sudo, and keep the server under a different account. Keep the dashboard's binary, data directory and service files unwritable by any account that runs CI jobs. The installer only sets up a system service (which runs the binary as root) when root owns the binary and its directory.
+- **Separate OS accounts.** Run the dashboard under an account that no CI job runs as, or a job could read its database. The agent and its managed runners share one OS account and are one trust domain: a job can read and rewrite the agent's config and interfere with sibling runners on that account, though what it gains from Agent Smith is limited to forged heartbeats for that one machine. Keep that account without sudo, and keep the server under a different account. Keep the dashboard's binary, data directory and service files unwritable by any account that runs CI jobs. Run the installer as the account that should own the agent and its runners, not as root: run as root, the agent service runs as root.
+- **No fork-PR repos.** Never attach runners to public repos that run workflows from fork pull requests.
+- **One account per repo.** Put managed runners for different repos under separate OS accounts or machines; runners sharing an account can tamper with each other.
 
 Known limits:
 

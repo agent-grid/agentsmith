@@ -3,17 +3,19 @@
 import { h, clear } from './dom.js';
 import { api, ApiError } from './api.js';
 import * as ui from './ui.js';
-import { theme, setTheme, themeLabel, wordmark } from './theme.js';
+import { themeSwitch, wordmark } from './theme.js';
+import { lucide } from './icons/lucide.js';
 import { redrawCharts } from './charts.js';
+import * as kit from './kit/index.js';
 
 const NAV = [
-  ['overview', 'Overview'],
-  ['machines', 'Machines'],
-  ['jobs', 'Jobs'],
-  ['repos', 'Repos'],
-  ['benchmarks', 'Benchmarks'],
-  ['capacity', 'Capacity'],
-  ['settings', 'Settings'],
+  ['overview', 'Overview', 'layout-dashboard'],
+  ['machines', 'Machines', 'server'],
+  ['jobs', 'Jobs', 'list-checks'],
+  ['repos', 'Repos', 'folder-git-2'],
+  ['benchmarks', 'Benchmarks', 'gauge'],
+  ['capacity', 'Capacity', 'chart-column'],
+  ['settings', 'Settings', 'settings'],
 ];
 
 const PAGES = {
@@ -26,6 +28,14 @@ const PAGES = {
   capacity: () => import('./pages/capacity.js'),
   settings: () => import('./pages/settings.js'),
   login: () => import('./pages/login.js'),
+};
+
+// Default 404 states for detail routes: name the missing thing and go back
+// to its list. A page can override with export notFound(ctx).
+const back = (label, href) => ({ label: `Back to ${label}`, href, icon: 'arrow-left' });
+const NOT_FOUND = {
+  machine: { text: 'Machine not found.', action: back('Machines', '#/machines') },
+  repos: { text: 'Not found.', action: back('Repos', '#/repos') },
 };
 
 const root = document.getElementById('app');
@@ -65,7 +75,8 @@ function resolve({ parts }) {
 function shell(navKey) {
   const main = h('main', { class: 'main', id: 'main' });
   const outMsg = h('div', { class: 'msg err small', role: 'alert' });
-  const logout = h('button', { class: 'btn link small', type: 'button' }, 'Sign out');
+  const logout = h('button', { class: 'btn ghost small signout', type: 'button' },
+    lucide('log-out'), h('span', { class: 'lbl' }, 'Sign out'));
   logout.addEventListener('click', async () => {
     logout.disabled = true;
     outMsg.textContent = '';
@@ -81,19 +92,16 @@ function shell(navKey) {
     }
     location.hash = '#/login';
   });
-  const toggle = h('button', { class: 'btn link small theme-toggle', type: 'button' }, themeLabel());
-  toggle.addEventListener('click', () => {
-    setTheme(theme() === 'dark' ? 'light' : 'dark');
-    toggle.textContent = themeLabel();
-  });
   const foot = h('div', { class: 'side-foot' },
     api.mode ? h('span', { class: 'badge', title: 'Data is generated in the browser. Open with ?mock=0 to use the server.' }, 'mock data') : null,
-    toggle,
+    themeSwitch(),
     logout,
     outMsg);
   const side = h('aside', { class: 'side' },
     h('a', { class: 'brand', href: '#/overview', 'aria-label': 'Agent Smith, overview' }, wordmark()),
-    h('nav', { class: 'nav' }, NAV.map(([k, label]) => h('a', { href: `#/${k}`, class: k === navKey ? 'active' : null }, label))),
+    h('nav', { class: 'nav', 'aria-label': 'Main' }, NAV.map(([k, label, ico]) => h('a', {
+      href: `#/${k}`, class: k === navKey ? 'active' : null, 'aria-current': k === navKey ? 'page' : null,
+    }, lucide(ico), h('span', null, label)))),
     foot);
   clear(root).appendChild(h('div', { class: 'shell' }, side, main));
   return main;
@@ -140,7 +148,7 @@ async function route() {
   if (r.key === 'notfound') {
     const main = shell(null);
     document.title = 'Not found · Agent Smith';
-    main.appendChild(ui.stateBox({ title: 'Page not found', body: 'That address does not match a page.', actions: [h('a', { href: '#/overview', class: 'btn' }, 'Go to Overview')] }));
+    main.appendChild(kit.notFoundState());
     current = null;
     return;
   }
@@ -153,6 +161,8 @@ async function route() {
     query: parsed.query,
     paused: false,
     data: null,
+    // The header freshness stamp only belongs on pages that auto-refresh.
+    page_refresh: !!mod.refreshMs,
     // Re-run load() and view(). quiet: keep the current content while loading.
     // quiet: keep the current content while loading. force: an explicit
     // refresh after the user's own save, which skips the busy guard.
@@ -167,9 +177,15 @@ async function route() {
         if (quiet && !force && (ctx.paused || isTyping(main))) return; // the user is busy; keep the page
         ctx.data = data;
         const y = window.scrollY;
+        // Fresh data is always applied; open tips, data tables, the chart
+        // cursor and focus are carried over to the new render.
+        const kept = quiet ? kit.snapshot(main) : null;
         clear(main);
         mod.view(ctx, data);
-        if (quiet) window.scrollTo(0, y);
+        if (quiet) {
+          window.scrollTo(0, y);
+          kit.restore(main, kept);
+        }
         ctx.updatedAt = Date.now();
       } catch (e) {
         if (mine !== seq) return;
@@ -181,7 +197,12 @@ async function route() {
         clear(main);
         // No freshness stamp: nothing was loaded.
         if (mod.title) main.appendChild(ui.pageHead({ ...ctx, page_refresh: false }, mod.title(ctx)));
-        main.appendChild(ui.errorBox(e, () => ctx.reload()));
+        // A page may export notFound(ctx) → { text, action } for its 404
+        // state (e.g. 'Machine not found.' + 'Back to Machines').
+        main.appendChild(ui.errorBox(e, () => ctx.reload(), {
+          what: mod.title ? mod.title(ctx) : undefined,
+          notFound: mod.notFound ? mod.notFound(ctx) : NOT_FOUND[r.key],
+        }));
       }
     },
     // Update query params on the current route without a full navigation.

@@ -2,6 +2,8 @@
 import { h, na, ago, fmtDur, elapsed, ghLink, shortSHA, fmtAgo, isNum } from './dom.js';
 import { jobPill, ranOnWord, icon } from './status.js';
 import { api } from './api.js';
+import { osIcon, osOf } from './icons/platform.js';
+import * as kit from './kit/index.js';
 
 export const WINDOWS = ['1h', '24h', '7d', '14d', '30d'];
 
@@ -20,18 +22,27 @@ export function windowPicker(ctx, current, windows = WINDOWS) {
       type: 'button',
       class: w === current ? 'on' : null,
       'aria-pressed': w === current ? 'true' : 'false',
+      'data-key': `window:${w}`,
       onclick: () => ctx.setQuery({ window: w }),
     }, w)));
 }
 
+// The freshness stamp ("updated 10s ago") sits in a fixed-width slot at the
+// right end, and only on pages that auto-refresh (ctx.page_refresh).
+// Every page gets an h1: a string title is the visible h1; a node title
+// (breadcrumbs) gets a visually hidden h1 with the page name, so focus
+// always has a heading to fall back to (kit/preserve.js).
 export function pageHead(ctx, title, ...right) {
-  const updated = h('span', { class: 'updated', 'data-updated': '1' });
-  const head = h('div', { class: 'page-head' },
-    typeof title === 'string' ? h('h1', null, title) : title,
+  const fresh = ctx.page_refresh !== false;
+  const updated = fresh ? h('span', { class: 'updated', 'data-updated': '1' }) : null;
+  const head = h('div', { class: 'page-head', 'data-scope': 'page-head' },
+    typeof title === 'string' ? h('h1', null, title)
+      : title.querySelector && title.querySelector('h1') ? title // a title block with its own h1 (chip, InfoTip)
+        : [h('h1', { class: 'sr' }, document.title.split(' · ')[0]), title],
     h('span', { class: 'spacer' }),
     ...right,
     updated);
-  if (ctx.page_refresh !== false) startUpdatedClock(updated);
+  if (fresh) startUpdatedClock(updated);
   return head;
 }
 
@@ -67,26 +78,29 @@ export function stateBox({ title, body, actions, kind }) {
     actions && actions.length ? h('div', { class: 'actions' }, actions) : null);
 }
 
-export function errorBox(err, retry) {
-  const msg = err && err.message ? err.message : 'Something went wrong.';
-  const code = err && err.code ? ` (${err.code})` : '';
-  return h('div', { class: 'panel' }, stateBox({
-    kind: 'error',
-    title: 'Could not load this page',
-    body: [msg + code, 'The data on this page is not shown because the request failed. Try again, or check that the server is running.'],
-    actions: [h('button', { class: 'btn', type: 'button', onclick: retry }, 'Retry')],
-  }));
+// A failed page load: one line + Retry, details behind an InfoTip (kit).
+// A 404 is not retryable: it gets the not-found state with a way back.
+// what: the page or item name, e.g. 'Capacity'. notFound: { text, action }
+// for the 404 state (default 'Page not found.' + 'Go to Overview').
+export function errorBox(err, retry, { what, notFound } = {}) {
+  if (kit.isNotFound(err)) return h('div', { class: 'panel' }, kit.notFoundState(notFound || {}));
+  return h('div', { class: 'panel' }, kit.errorState({ what: what || 'this page', err, retry }));
 }
 
-// A failed background refresh keeps the old data and says it is stale.
+// A failed background refresh keeps the old data and says it is stale, in
+// one line; the reason sits in the InfoTip.
 export function flashStale(main, err) {
   let b = main.querySelector('[data-stale]');
-  if (!b) {
-    b = h('div', { class: 'banner warn', 'data-stale': '1', role: 'status' });
-    main.insertBefore(b, main.firstChild);
+  if (b && b.tip) {
+    // A repeat failure: update the details in place, so an open, focused
+    // Error details control stays mounted.
+    b.tip.update(kit.errorFacts(err));
+    return;
   }
-  const why = (err && err.message ? err.message : 'unknown error').replace(/\.+$/, '');
-  b.textContent = `Refresh failed: ${why}. Showing the last data loaded.`;
+  b = h('div', { class: 'statusline', 'data-stale': '1', role: 'status' });
+  b.tip = kit.errorTip(err);
+  b.append(icon('warn'), h('span', null, 'Refresh failed. Showing the last data loaded.'), b.tip);
+  main.insertBefore(b, main.firstChild);
 }
 
 // A threshold judgement next to a value: the warn or fail shape plus a word
@@ -114,17 +128,19 @@ export function card({ label, big, sub, note, extra, title }) {
 }
 
 export function panel(title, body, { right, flush } = {}) {
-  return h('section', { class: 'panel' },
+  return h('section', { class: 'panel', 'data-scope': typeof title === 'string' ? `panel:${title}` : null },
     h('div', { class: 'panel-head' }, h('h2', null, title), h('span', { class: 'spacer' }), right || null),
     h('div', { class: ['panel-body', flush ? 'flush' : null] }, body));
 }
 
-// Generic table. cols: [{label, num, cell: row => node|string}]
-export function table(cols, rows, { onRow, rowHref, rowClass } = {}) {
+// Generic table. cols: [{label, num, cell: row => node|string}]. rowKey(row)
+// gives each row a stable scope (e.g. job:<id>) so focus on a link in it
+// survives a refresh (kit/preserve.js).
+export function table(cols, rows, { onRow, rowHref, rowClass, rowKey } = {}) {
   // c.opt: a less important column, hidden on narrow screens (app.css .opt).
   const thead = h('thead', null, h('tr', null, cols.map(c => h('th', { class: [c.num ? 'num' : null, c.opt ? 'opt' : null], title: c.title || null }, c.label))));
   const tbody = h('tbody', null, rows.map(r => {
-    const tr = h('tr', { class: [onRow || rowHref ? 'clickable' : null, rowClass ? rowClass(r) : null] },
+    const tr = h('tr', { class: [onRow || rowHref ? 'clickable' : null, rowClass ? rowClass(r) : null], 'data-scope': rowKey ? rowKey(r) : null },
       cols.map(c => {
         const v = c.cell(r);
         if (v instanceof HTMLTableCellElement) return v;
@@ -159,7 +175,8 @@ export function queueCell(job) {
 
 export function ranOnCell(job) {
   if (job.ran_on === 'fleet' && job.machine_id) {
-    return h('a', { href: `#/machines/${encodeURIComponent(job.machine_id)}` }, job.machine_name || job.machine_id);
+    return h('span', { class: 'machine-name' }, osIcon(osOf(job.machine_id)),
+      h('a', { href: `#/machines/${encodeURIComponent(job.machine_id)}` }, job.machine_name || job.machine_id));
   }
   const w = ranOnWord(job);
   if (w) return h('span', { class: 'muted' }, w);
@@ -183,7 +200,7 @@ export function jobsTable(jobs, { compact = false } = {}) {
     { label: 'Duration', num: true, cell: j => durCell(j) },
     { label: compact ? 'Created' : 'Started', num: true, cell: j => compact ? ago(j.created_at) : ago(j.started_at) },
   ];
-  return table(cols, jobs);
+  return table(cols, jobs, { rowKey: j => `job:${j.id}` });
 }
 
 export function mutedLink(href, text) {

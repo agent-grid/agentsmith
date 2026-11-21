@@ -161,9 +161,8 @@ type Overview struct {
 	Jobs           JobSummary   `json:"jobs"`            // jobs that ran on the fleet
 	UtilizationPct *float64     `json:"utilization_pct"` // null without samples
 	CoveragePct    float64      `json:"coverage_pct"`    // share of the window with samples
-	EstCloudCost   float64      `json:"est_cloud_cost_usd"`
-	HostedMinutes  float64      `json:"hosted_minutes"` // ran_on = hosted
-	OtherMinutes   float64      `json:"other_minutes"`  // ran_on = other
+	HostedMinutes  float64      `json:"hosted_minutes"`  // ran_on = hosted
+	OtherMinutes   float64      `json:"other_minutes"`   // ran_on = other
 	Running        []Job        `json:"running"`
 	Recent         []Job        `json:"recent"`
 	Timeseries     []OverviewPt `json:"timeseries"`
@@ -217,7 +216,15 @@ type Machine struct {
 	Latest         *Sample    `json:"latest"`
 	Runners        Counts     `json:"runners"`
 	UtilizationPct *float64   `json:"utilization_pct"` // last 24 h
-	CPUSpark       []float64  `json:"cpu_spark"`       // last 24 h, hourly averages, oldest first
+	// Sparklines: hourly averages over the last 24 h, oldest first. SparkT[i]
+	// is the start of the hour that CPUSpark[i], MemSpark[i] and DiskSpark[i]
+	// average. Hours without samples are left out of every series, so there
+	// are no nulls. MemSpark is empty when host.mem_total is unknown;
+	// DiskSpark is empty when any sample in the window lacks a disk total.
+	SparkT    []time.Time `json:"spark_t"`
+	CPUSpark  []float64   `json:"cpu_spark"`
+	MemSpark  []float64   `json:"mem_spark"`
+	DiskSpark []float64   `json:"disk_spark"`
 }
 
 type MachinePatch struct {
@@ -401,15 +408,14 @@ type Hint struct {
 }
 
 type Settings struct {
-	WatchedRepos       []string           `json:"watched_repos"`         // "owner/repo"
-	PollIntervalS      int                `json:"poll_interval_s"`       // 30–3600
-	BackfillHours      int                `json:"backfill_hours"`        // 1–168
-	PricePerMinuteUSD  map[string]float64 `json:"price_per_minute_usd"`  // keys: linux, macos, windows
-	MergesPerDayTarget float64            `json:"merges_per_day_target"` // 0 = use observed
-	GitHubTokenSet     bool               `json:"github_token_set"`      // read-only
-	ProvisionTokenSet  bool               `json:"provision_token_set"`   // read-only; optional second token used only to register runners
-	PublicURL          string             `json:"public_url"`            // read-only
-	GitHubApp          *GitHubConnection  `json:"github_app,omitempty"`  // read-only; the app connection and effective sources
+	WatchedRepos       []string          `json:"watched_repos"`         // "owner/repo"
+	PollIntervalS      int               `json:"poll_interval_s"`       // 30–3600
+	BackfillHours      int               `json:"backfill_hours"`        // 1–168
+	MergesPerDayTarget float64           `json:"merges_per_day_target"` // 0 = use observed
+	GitHubTokenSet     bool              `json:"github_token_set"`      // read-only
+	ProvisionTokenSet  bool              `json:"provision_token_set"`   // read-only; optional second token used only to register runners
+	PublicURL          string            `json:"public_url"`            // read-only
+	GitHubApp          *GitHubConnection `json:"github_app,omitempty"`  // read-only; the app connection and effective sources
 }
 
 // SetTokenRequest sets a GitHub token. Kind "poll" (default) is the read

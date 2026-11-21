@@ -17,7 +17,7 @@ import (
 
 func validSettings() api.Settings {
 	return api.Settings{WatchedRepos: []string{"acme/web"}, PollIntervalS: 60, BackfillHours: 72,
-		PricePerMinuteUSD: map[string]float64{"linux": 0.006}, MergesPerDayTarget: 0}
+		MergesPerDayTarget: 0}
 }
 
 func TestSettingsValidation(t *testing.T) {
@@ -32,8 +32,6 @@ func TestSettingsValidation(t *testing.T) {
 		"poll too high":      func(s *api.Settings) { s.PollIntervalS = 3601 },
 		"backfill zero":      func(s *api.Settings) { s.BackfillHours = 0 },
 		"backfill over 168":  func(s *api.Settings) { s.BackfillHours = 169 },
-		"negative price":     func(s *api.Settings) { s.PricePerMinuteUSD = map[string]float64{"linux": -1} },
-		"unknown price key":  func(s *api.Settings) { s.PricePerMinuteUSD = map[string]float64{"freebsd": 1} },
 		"negative target":    func(s *api.Settings) { s.MergesPerDayTarget = -1 },
 		"too many repos": func(s *api.Settings) {
 			s.WatchedRepos = nil
@@ -56,14 +54,10 @@ func TestSettingsValidation(t *testing.T) {
 	s := validSettings()
 	s.WatchedRepos = []string{"acme/web", " Acme/API ", "ACME/Web", "acme/api"}
 	s.BackfillHours = 168
-	s.PricePerMinuteUSD = map[string]float64{"macos": 0.08}
 	s.MergesPerDayTarget = 25
 	got := decode[api.Settings](t, e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", s))
 	if strings.Join(got.WatchedRepos, ",") != "acme/web,acme/api" || got.BackfillHours != 168 || got.MergesPerDayTarget != 25 {
 		t.Fatalf("saved settings: %+v", got)
-	}
-	if got.PricePerMinuteUSD["macos"] != 0.08 || got.PricePerMinuteUSD["linux"] != 0.006 {
-		t.Fatalf("prices: %+v", got.PricePerMinuteUSD)
 	}
 	if got.PublicURL != e.srv.Cfg.PublicURL {
 		t.Fatalf("public_url = %q", got.PublicURL)
@@ -71,6 +65,12 @@ func TestSettingsValidation(t *testing.T) {
 	again := decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
 	if len(again.WatchedRepos) != 2 || again.PollIntervalS != 60 {
 		t.Fatalf("settings did not persist: %+v", again)
+	}
+
+	// The removed price table: an old client's field is ignored, never returned.
+	old := `{"watched_repos":["acme/web"],"poll_interval_s":60,"backfill_hours":72,"merges_per_day_target":0,"price_per_minute_usd":{"linux":-1}}`
+	if out := e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", old); strings.Contains(string(out), "price") {
+		t.Fatalf("settings still carry a price: %s", out)
 	}
 }
 

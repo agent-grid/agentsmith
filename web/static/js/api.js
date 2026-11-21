@@ -1,5 +1,6 @@
 // API client for /api/ui (SPEC.md §5.2). In mock mode (?mock=1, persisted in
 // sessionStorage) every call is answered by js/mock.js instead of the network.
+import { noteMachines } from './icons/platform.js';
 
 export class ApiError extends Error {
   constructor(status, code, message) {
@@ -93,8 +94,8 @@ export const api = {
   logout: () => call('POST', '/api/ui/logout', {}),
   me: () => call('GET', '/api/ui/me'),
   overview: window => call('GET', `/api/ui/overview${qs({ window })}`),
-  machines: () => call('GET', '/api/ui/machines'),
-  machine: (id, window) => call('GET', `/api/ui/machines/${enc(id)}${qs({ window })}`),
+  machines: () => call('GET', '/api/ui/machines').then(noteMachines),
+  machine: (id, window) => call('GET', `/api/ui/machines/${enc(id)}${qs({ window })}`).then(noteMachines),
   renameMachine: (id, displayName) => call('PATCH', `/api/ui/machines/${enc(id)}`, { display_name: displayName }),
   revokeMachine: id => call('POST', `/api/ui/machines/${enc(id)}/revoke`, {}),
   jobs: params => call('GET', `/api/ui/jobs${qs(params)}`),

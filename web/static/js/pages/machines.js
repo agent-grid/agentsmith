@@ -1,9 +1,13 @@
-// Machines: one row per enrolled machine.
-import { h, fmtPct, fmtBytes, fmtNum, isNum, na, ago, pbar, osLabel } from '../dom.js';
+// Machines: one row per enrolled machine. Each resource cell is the current
+// value plus its 24 h hourly trend on a shared 0–100% scale (issue #69).
+import { h, fmtPct, fmtBytes, isNum, na, fmtAgo, fmtISO, osLabel } from '../dom.js';
 import { api } from '../api.js';
-import { sparkline } from '../charts.js';
+import { sparkTrend } from '../charts.js';
 import { machinePill } from '../status.js';
 import * as ui from '../ui.js';
+import * as kit from '../kit/index.js';
+import { withIcon } from '../icons/lucide.js';
+import { osIcon } from '../icons/platform.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Machines';
@@ -12,47 +16,70 @@ export async function load() {
   return api.machines();
 }
 
+const ADD = { label: 'Add machine', href: '#/settings?add=1', icon: 'plus', primary: true };
+
 function pctOf(used, total) {
   return isNum(used) && isNum(total) && total > 0 ? (used / total) * 100 : null;
 }
 
-// Percent with a thin bar. Above 75% warns, above 90% is bad; both get the
-// shape next to the value. Offline rows show the last check-in, unjudged.
-function usage(pct, text, offline) {
-  if (!isNum(pct)) return na();
-  const level = offline ? null : ui.levelOf(pct, 75, 90);
-  return h('span', { class: 'cellbar', title: text || null },
-    h('span', null, fmtPct(pct, 0), level ? ui.flag(level, level === 'fail' ? 'above 90%' : 'above 75%') : null),
-    pbar(pct, level));
+// One spark series as [{t, v}], aligned with spark_t (SPEC §5).
+function series(m, key) {
+  const t = m.spark_t || [], v = m[key] || [];
+  return v.length === t.length ? t.map((tt, i) => ({ t: tt, v: v[i] })) : [];
 }
+
+// Current % + 24 h trend. Above 75% warns, above 90% is bad (online only).
+// Offline rows show the last-known value, muted and unjudged.
+function trendCell(m, label, pct, key, detail) {
+  const offline = m.status === 'offline';
+  const level = offline ? null : ui.levelOf(pct, 75, 90);
+  const to = Date.now();
+  return h('span', { class: ['trend-cell', offline ? 'stale' : null], title: offline && isNum(pct) ? `Last reported ${fmtAgo(m.last_seen_at)}` : detail || null },
+    sparkTrend(series(m, key), { label, from: to - 24 * 3600 * 1000, to, muted: offline, key: `spark:${m.id}:${key.replace('_spark', '')}` }),
+    h('span', { class: 'trend-now' }, isNum(pct) ? fmtPct(pct, 0) : kit.dash()),
+    h('span', { class: 'trend-flag' }, level ? ui.flag(level, level === 'fail' ? 'above 90%' : 'above 75%') : null));
+}
+
+function statusCell(m) {
+  if (m.status !== 'offline') return machinePill(m.status);
+  return h('span', { class: 'status-cell' }, machinePill('offline'),
+    m.last_seen_at ? h('span', { class: 'seen-badge', title: fmtISO(m.last_seen_at) }, `last seen ${fmtAgo(m.last_seen_at)}`) : null);
+}
+
+// Busy of online, now. An offline machine has no current count.
+function runnersCell(m) {
+  if (m.status === 'offline') return h('span', { title: `${m.runners.total} runners, none online` }, kit.dash());
+  return h('span', { class: 'nowrap', title: `${m.runners.total} runners in total` },
+    String(m.runners.busy), h('span', { class: 'muted' }, ` of ${m.runners.online}`));
+}
+
+const colHead = (label, sub) => [label, h('div', { class: 'th-sub' }, sub)];
 
 export function view(ctx, data) {
   const main = ctx.main;
   const items = data.items || [];
-  main.appendChild(ui.pageHead(ctx, 'Machines', h('a', { href: '#/settings?add=1', class: 'btn' }, 'Add machine')));
   if (!items.length) {
-    main.appendChild(ui.panel('No machines yet', ui.stateBox({
-      title: 'No machines have enrolled',
-      body: ['Go to Settings → Add machine to create a one-line join command, then paste it on the CI machine. It appears here within 15 s.', 'No agents in the field yet.'],
-      actions: [h('a', { href: '#/settings?add=1', class: 'btn primary' }, 'Add machine')],
-    })));
+    main.appendChild(ui.pageHead(ctx, 'Machines'));
+    main.appendChild(h('div', { class: 'panel' }, kit.emptyState({ text: 'No machines yet.', action: ADD })));
     return;
   }
+  main.appendChild(ui.pageHead(ctx, 'Machines', h('a', { href: ADD.href, class: 'btn' }, withIcon('plus', ADD.label))));
   const online = items.filter(m => m.status !== 'offline').length;
   const cols = [
     { label: 'Machine', cls: 'nowrap', cell: m => h('span', null,
       h('a', { href: `#/machines/${encodeURIComponent(m.id)}` }, m.display_name || m.host.hostname || m.id),
-      h('div', { class: 'small faint mono' }, `${osLabel(m.host.os)} ${m.host.arch || ''}`),
-      m.status === 'offline' ? h('div', { class: 'small faint' }, 'CPU, RAM, disk, load: last check-in') : null) },
-    { label: 'Status', cell: m => machinePill(m.status) },
-    { label: ['Runners', h('div', { class: 'faint' }, 'busy / online / total')], num: true, title: 'online includes busy', cell: m => h('span', { class: 'nowrap' }, `${m.runners.busy} / ${m.runners.online} / ${m.runners.total}`) },
-    { label: 'CPU', num: true, cell: m => (m.latest ? usage(m.latest.cpu_pct, null, m.status === 'offline') : na()) },
-    { label: 'RAM', num: true, cell: m => (m.latest ? usage(pctOf(m.latest.mem_used, m.host.mem_total), `${fmtBytes(m.latest.mem_used)} of ${fmtBytes(m.host.mem_total)}`, m.status === 'offline') : na()) },
-    { label: 'Disk', num: true, cell: m => (m.latest ? usage(pctOf(m.latest.disk_used, m.latest.disk_total), `${fmtBytes(m.latest.disk_used)} of ${fmtBytes(m.latest.disk_total)}`, m.status === 'offline') : na()) },
-    { label: 'Load 1/5/15', num: true, opt: true, cell: m => (m.latest ? h('span', { class: 'nowrap', title: `${m.host.cores} cores` }, `${fmtNum(m.latest.load1, 1)} ${fmtNum(m.latest.load5, 1)} ${fmtNum(m.latest.load15, 1)}`) : na()) },
-    { label: 'Util 24h', num: true, title: 'busy runner-seconds ÷ online runner-seconds, last 24 h', cell: m => (isNum(m.utilization_pct) ? usage(m.utilization_pct, null, m.status === 'offline') : na()) },
-    { label: 'Last seen', num: true, cell: m => ago(m.last_seen_at) },
-    { label: 'CPU 24h', title: 'hourly averages, oldest first', cell: m => (m.cpu_spark && m.cpu_spark.length > 1 ? sparkline(m.cpu_spark, { width: 72 }) : na()) },
+      h('div', { class: 'small faint mono machine-os' }, osIcon(m.host.os, { labelled: false }), `${osLabel(m.host.os)} ${m.host.arch || ''}`)) },
+    { label: 'Status', cls: 'nowrap', cell: statusCell },
+    { label: colHead('Busy runners', 'of online'), num: true, cell: runnersCell },
+    { label: colHead('CPU', 'last 24h · now'), num: true, cls: 'trend-td', cell: m => trendCell(m, 'CPU', m.latest ? m.latest.cpu_pct : null, 'cpu_spark') },
+    { label: colHead('RAM', 'last 24h · now'), num: true, cls: 'trend-td', cell: m => trendCell(m, 'RAM',
+      m.latest ? pctOf(m.latest.mem_used, m.host.mem_total) : null, 'mem_spark',
+      m.latest ? `${fmtBytes(m.latest.mem_used)} of ${fmtBytes(m.host.mem_total)}` : null) },
+    { label: colHead('Disk', 'last 24h · now'), num: true, cls: 'trend-td', cell: m => trendCell(m, 'Disk',
+      m.latest ? pctOf(m.latest.disk_used, m.latest.disk_total) : null, 'disk_spark',
+      m.latest ? `${fmtBytes(m.latest.disk_used)} of ${fmtBytes(m.latest.disk_total)}` : null) },
+    { label: [h('span', { class: 'th-tip' }, '24h utilization', kit.infoTip('Busy runner time ÷ online runner time over the last 24 hours.', { label: 'About 24h utilization' }))],
+      num: true, cell: m => (isNum(m.utilization_pct) ? h('span', { class: m.status === 'offline' ? 'muted' : null }, fmtPct(m.utilization_pct, 0)) : na()) },
   ];
   main.appendChild(ui.panel(`${items.length} machines · ${online} online`,
     ui.table(cols, items, { rowHref: m => `#/machines/${encodeURIComponent(m.id)}`, rowClass: m => (m.status === 'offline' ? 'offline-row' : null) }), { flush: true }));

@@ -22,8 +22,13 @@ func TestOpenMemoryAndDefaults(t *testing.T) {
 	if got.PollIntervalS != 60 || got.BackfillHours != 72 || got.GitHubTokenSet || len(got.WatchedRepos) != 0 {
 		t.Fatalf("unexpected defaults: %+v", got)
 	}
-	if got.PricePerMinuteUSD["linux"] <= 0 {
-		t.Fatalf("missing default prices: %+v", got.PricePerMinuteUSD)
+
+	// A price row stored by an older version is ignored, not an error.
+	if err := s.PutSetting(ctx, "price_per_minute_usd", map[string]float64{"linux": 0.006}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Settings(ctx); err != nil {
+		t.Fatalf("old price row: %v", err)
 	}
 
 	got.WatchedRepos = []string{"acme/web"}

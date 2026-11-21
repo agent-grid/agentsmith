@@ -1,9 +1,13 @@
-// Machine detail: charts, runners, recent jobs, rename, revoke.
-import { h, fmtPct, fmtBytes, fmtNum, fmtDur, isNum, na, ago, osLabel, elapsed } from '../dom.js';
+// Machine detail: health tiles and trends first, then runners and recent
+// jobs. Rename, host details and disconnect live in the Manage menu.
+import { h, fmtPct, fmtBytes, fmtNum, fmtDur, isNum, ago, fmtAgo, fmtISO, osLabel } from '../dom.js';
 import { api } from '../api.js';
-import { lineChart, chartSlot } from '../charts.js';
-import { machinePill, runnerPill, pill } from '../status.js';
+import { lineChart, chartSlot, dataToggle } from '../charts.js';
+import { machinePill, runnerPill, icon } from '../status.js';
 import * as ui from '../ui.js';
+import * as kit from '../kit/index.js';
+import { lucide, withIcon } from '../icons/lucide.js';
+import { osIcon } from '../icons/platform.js';
 
 export const refreshMs = 30000;
 export const title = ctx => (ctx.data ? ctx.data.display_name : 'Machine');
@@ -12,178 +16,316 @@ export async function load(ctx) {
   return api.machine(ctx.params.id, ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS));
 }
 
-function chartPanel(main, label, points, opts) {
+const WIN_WORDS = { '1h': 'last hour', '24h': 'last 24 hours', '7d': 'last 7 days' };
+const WIN_NEXT = { '1h': ['24h', 'View 24 hours'], '24h': ['7d', 'View 7 days'] };
+// The chart bucket per window (server bucketFor): the header's latest value
+// is that bucket's average, which the tiles' last sample need not match.
+const WIN_BUCKET = { '1h': '1-min', '24h': '5-min', '7d': '1-hour' };
+
+function pctOf(used, total) {
+  return isNum(used) && isNum(total) && total > 0 ? (used / total) * 100 : null;
+}
+
+function lastNum(points) {
+  for (let i = points.length - 1; i >= 0; i--) if (isNum(points[i].v)) return points[i];
+  return null;
+}
+
+// One chart card: its name, the latest bucket average beside it (D21), an
+// aria-live line for the keyboard cursor, and #76's View data table.
+function chartPanel(grid, label, points, opts) {
   const box = h('div');
-  const tip = h('div', { class: 'chart-tip' }, ' ');
-  const p = ui.panel(label, [box, tip]);
-  main.appendChild(p);
-  if (!points.length) {
-    box.appendChild(ui.stateBox({ title: 'No samples in this window', body: 'The agent sends stats every 10 s while it is running.' }));
-    return p;
-  }
+  const tip = h('div', { class: 'chart-tip', 'aria-live': 'polite' }, ' ');
+  const fmtT = t => new Date(t).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  const last = lastNum(points);
+  const latest = last ? h('span', { class: 'chart-latest', title: fmtISO(last.t) },
+    h('span', { class: 'muted' }, `last ${opts.bucket} avg `), opts.latest(last.v)) : null;
+  const data = dataToggle(points, [
+    { label: 'Time', cell: pt => fmtT(pt.t) },
+    { label, num: true, cell: pt => (isNum(pt.v) ? opts.cell(pt.v) : kit.dash()) },
+  ], { name: label, key: `machine-chart:${label}` });
+  grid.appendChild(ui.panel(label, [box, tip, data.box], { right: [latest, data.button] }));
   chartSlot(box, b => b.appendChild(lineChart(b, points, {
     height: 130,
     ...opts,
-    onHover: pt => { tip.textContent = `${new Date(pt.t).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}  ${opts.tip(pt)}`; },
+    label,
+    onHover: pt => { tip.textContent = `${fmtT(pt.t)}  ${opts.tip(pt)}`; },
   })));
-  return p;
+}
+
+// Header: breadcrumb above the H1, status beside it (D19). Offline shows one
+// line with the last check-in and a Troubleshoot disclosure (D22).
+function header(ctx, m, win) {
+  const host = m.host || {};
+  const offline = m.status === 'offline';
+  const steps = h('ol', { class: 'trouble-steps', id: 'trouble-steps', hidden: true },
+    h('li', null, 'Check the machine has power and network.'),
+    h('li', null, 'On the machine, run ', h('code', null, 'agentsmith status'), '.'));
+  let trouble = null;
+  if (offline) {
+    trouble = h('button', { type: 'button', class: 'btn small', 'aria-expanded': 'false', 'aria-controls': 'trouble-steps' }, withIcon('terminal', 'Troubleshoot'));
+    trouble.addEventListener('click', () => {
+      steps.hidden = !steps.hidden;
+      trouble.setAttribute('aria-expanded', String(!steps.hidden));
+    });
+  }
+  const titleBlock = h('div', { class: 'mhead' },
+    ui.crumbs([['Machines', '#/machines']]),
+    h('div', { class: 'mhead-row' },
+      h('h1', { 'data-crumb-current': '1' }, m.display_name),
+      machinePill(m.status),
+      offline ? h('span', { class: 'muted small', title: m.last_seen_at ? fmtISO(m.last_seen_at) : null },
+        m.last_seen_at ? `last seen ${fmtAgo(m.last_seen_at)}` : 'never checked in') : null,
+      trouble,
+      host.os ? h('span', { class: 'small muted mono machine-os' }, osIcon(host.os, { labelled: false }), `${osLabel(host.os)} ${host.arch || ''}`) : null));
+  const head = ui.pageHead(ctx, titleBlock, ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS), manageMenu(ctx, m));
+  return offline ? [head, steps] : [head];
+}
+
+// Health tiles. Online: "Now". Offline: one timestamped "Last reported"
+// snapshot, muted, so old counts never read as current (D20, D23).
+function tiles(m) {
+  const offline = m.status === 'offline';
+  const l = m.latest;
+  const host = m.host || {};
+  const tone = offline ? 'muted' : undefined;
+  const meter = (v, label) => kit.gauge({ value: v, label, tone: tone || (ui.levelOf(v, 75, 90) ? 'warn' : undefined) });
+  const cpu = l ? l.cpu_pct : null;
+  const mem = l ? pctOf(l.mem_used, host.mem_total) : null;
+  const disk = l ? pctOf(l.disk_used, l.disk_total) : null;
+  const known = l && isNum(l.runners_online) && isNum(l.runners_busy);
+  const flagOf = v => {
+    const lvl = offline ? null : ui.levelOf(v, 75, 90);
+    return lvl ? ui.flag(lvl, lvl === 'fail' ? 'above 90%' : 'above 75%') : null;
+  };
+  const row = kit.statRow({
+    title: offline ? (l ? `Last reported ${fmtAgo(l.t)}` : 'Last reported') : 'Now',
+    tiles: [
+      kit.statTile({ label: 'CPU', value: isNum(cpu) ? fmtNum(cpu, 0) : null, unit: '%', flag: flagOf(cpu),
+        info: 'Load: the 1-, 5- and 15-minute load averages.',
+        sub: l ? `load ${fmtNum(l.load1, 1)} ${fmtNum(l.load5, 1)} ${fmtNum(l.load15, 1)} · ${host.cores || '?'} cores` : null, meter: meter(cpu, 'CPU') }),
+      kit.statTile({ label: 'Memory', value: isNum(mem) ? fmtNum(mem, 0) : null, unit: '%', flag: flagOf(mem),
+        sub: l ? `${fmtBytes(l.mem_used)} of ${fmtBytes(host.mem_total)}` : null, meter: meter(mem, 'Memory') }),
+      kit.statTile({ label: 'Disk', value: isNum(disk) ? fmtNum(disk, 0) : null, unit: '%', flag: flagOf(disk),
+        sub: l ? `${fmtBytes(l.disk_used)} of ${fmtBytes(l.disk_total)}` : null, meter: meter(disk, 'Disk') }),
+      kit.statTile({ label: 'Busy runners', value: known ? l.runners_busy : null, of: known ? `of ${l.runners_online} online` : null,
+        info: l && !known ? 'Runner discovery failed at the last sample.' : null,
+        sub: isNum(m.utilization_pct) ? ['24h utilization ', h('span', { class: 'mono' }, fmtPct(m.utilization_pct, 0))] : null,
+        meter: kit.gauge({ value: known ? l.runners_busy : null, max: known ? Math.max(1, l.runners_online) : 1, label: 'Busy runners', tone, format: v => fmtNum(v, 0) }) }),
+    ],
+  });
+  if (offline) row.classList.add('stale');
+  return row;
+}
+
+function charts(ctx, main, m, win) {
+  const series = m.series || [];
+  const host = m.host || {};
+  if (!series.length) {
+    // One row, not four empty charts (D24).
+    const next = WIN_NEXT[win];
+    main.appendChild(h('div', { class: 'panel' }, kit.emptyState({
+      text: `No samples in the ${WIN_WORDS[win] || 'window'}.`, inline: true,
+      action: next ? { label: next[1], onClick: () => ctx.setQuery({ window: next[0] }) } : null,
+    })));
+    return;
+  }
+  const spanS = { '1h': 3600, '24h': 86400, '7d': 7 * 86400 }[win] || 86400;
+  const to = Date.now(), from = to - spanS * 1000;
+  const grid = h('div', { class: 'grid-even' });
+  main.appendChild(grid);
+  const pct = v => fmtPct(v, 0);
+  const bucket = WIN_BUCKET[win] || '5-min';
+  chartPanel(grid, 'CPU %', series.map(p => ({ t: p.t, v: p.cpu_pct, max: p.cpu_max_pct })), {
+    from, to, max: 100, fmt: v => v.toFixed(0), bucket, latest: pct, cell: pct, tip: p => `cpu ${fmtPct(p.v, 0)}  max ${fmtPct(p.max, 0)}`,
+  });
+  chartPanel(grid, 'Memory %', series.map(p => ({ t: p.t, v: p.mem_pct })), {
+    from, to, max: 100, fmt: v => v.toFixed(0), bucket, latest: pct, cell: pct, tip: p => `memory ${fmtPct(p.v, 0)}`,
+  });
+  chartPanel(grid, `Load (1 min) · ${host.cores || '?'} cores`, series.map(p => ({ t: p.t, v: p.load1 })), {
+    from, to, fmt: v => v.toFixed(1), bucket, latest: v => fmtNum(v, 1), cell: v => fmtNum(v, 2), tip: p => `load ${fmtNum(p.v, 2)}`,
+  });
+  chartPanel(grid, 'Average busy runners', series.map(p => ({ t: p.t, v: p.busy_runners })), {
+    from, to, max: Math.max(1, m.runners.total), integer: true, bucket, latest: v => fmtNum(v, 1), cell: v => fmtNum(v, 2), tip: p => `average busy ${fmtNum(p.v, 1)}`,
+  });
+}
+
+// Runner inventory: four plain columns; scope, GitHub status, version and
+// the directory id sit behind each runner's InfoTip (D25).
+function runnersPanel(m) {
+  const runners = m.runner_list || [];
+  const machineOnline = m.status !== 'offline';
+  const details = r => kit.infoTip(kit.tipFacts([
+    ['Scope', r.scope || kit.dash()],
+    ['GitHub', r.github_status || kit.dash()],
+    ['Version', r.version || kit.dash()],
+    ['Directory ID', r.root_hash],
+    r.name ? null : ['Name', 'Not readable. On the machine: agentsmith runner observe <root> --name NAME'],
+  ]), { label: `Details for ${r.name || 'unnamed runner'}` });
+  const cols = [
+    { label: 'Runner', cls: 'nowrap', cell: r => h('span', { class: 'runner-name' },
+      r.name ? h('span', { class: 'mono' }, r.name) : h('span', { class: 'muted' }, 'Unnamed runner'), details(r)) },
+    { label: 'Status', cell: r => runnerPill(r, machineOnline) },
+    { label: 'Management', cell: r => (r.managed ? h('span', { class: 'chip' }, 'Managed') : h('span', { class: 'chip quiet' }, 'Read-only')) },
+    { label: 'Labels', cell: r => {
+      const labels = (r.labels && r.labels.length ? r.labels : r.github_labels) || [];
+      return labels.length ? h('span', null, labels.map(l => h('span', { class: 'tag' }, l))) : null;
+    } },
+  ];
+  return ui.panel(`Runners · ${runners.length}`,
+    runners.length ? ui.table(cols, runners) : kit.emptyState({ text: 'No runners on this machine.', inline: true }),
+    { flush: true });
 }
 
 export function view(ctx, m) {
   const main = ctx.main;
   const win = m.window || ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS);
   document.title = `${m.display_name} · Agent Smith`;
-  main.appendChild(ui.pageHead(ctx,
-    h('div', { class: 'row' }, ui.crumbs([['Machines', '#/machines'], [m.display_name]]), machinePill(m.status)),
-    ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS)));
+  for (const el of header(ctx, m, win)) main.appendChild(el);
+  main.appendChild(tiles(m));
+  charts(ctx, main, m, win);
+  main.appendChild(runnersPanel(m));
 
-  if (m.status === 'offline') {
-    const gone = m.last_seen_at ? fmtDur(elapsed(m.last_seen_at)) : null;
-    main.appendChild(h('div', { class: 'banner warn' }, pill('offline', 'offline'),
-      h('span', null,
-        gone ? [`${m.display_name} has been offline for ${gone} (last check-in `, ago(m.last_seen_at), '). '] : `${m.display_name} has never checked in. `,
-        'Check power and network, then run ', h('code', null, 'agentsmith status'), ' on the machine.')));
-  }
-
-  // Facts + actions
-  const host = m.host || {};
-  const latest = m.latest;
-  const facts = [
-    ['Hostname', host.hostname],
-    ['OS / arch', `${osLabel(host.os)} ${host.arch || ''}`],
-    ['CPU', host.cpu_model ? `${host.cpu_model} · ${host.cores} cores` : `${host.cores} cores`],
-    ['Memory', fmtBytes(host.mem_total)],
-    ['Kernel', host.kernel || null],
-    ['Uptime', isNum(host.uptime_s) ? fmtDur(host.uptime_s) : null],
-    ['Agent', host.agent_version],
-    ['Enrolled', ago(m.created_at)],
-    ['Last seen', ago(m.last_seen_at)],
-    ['Disk', latest ? `${fmtBytes(latest.disk_used)} of ${fmtBytes(latest.disk_total)}` : null],
-    [m.status === 'offline' ? 'Runners at last check-in' : 'Runners now', !latest
-      ? h('span', { class: 'na' }, 'n/a (no sample yet)')
-      : isNum(latest.runners_online) && isNum(latest.runners_busy)
-        ? `${latest.runners_busy} busy of ${latest.runners_online} online`
-        : h('span', { class: 'na' }, 'unknown: runner discovery failed at the last sample')],
-    ['Utilization 24h', isNum(m.utilization_pct) ? fmtPct(m.utilization_pct, 1) : null],
-  ];
-  const dl = h('dl', { class: 'kv' }, facts.map(([k, v]) => [h('dt', null, k), h('dd', null, v === null || v === undefined || v === '' ? na() : v)]));
-  const grid = h('div', { class: 'grid-2' });
-  main.appendChild(grid);
-  grid.appendChild(ui.panel('Host', dl));
-  grid.appendChild(ui.panel('Manage', manageBox(ctx, m)));
-
-  // Charts
-  const series = m.series || [];
-  const spanS = { '1h': 3600, '24h': 86400, '7d': 7 * 86400 }[win] || 86400;
-  const to = Date.now(), from = to - spanS * 1000;
-  const charts = h('div', { class: 'grid-even' });
-  main.appendChild(charts);
-  chartPanel(charts, 'CPU %', series.map(p => ({ t: p.t, v: p.cpu_pct, max: p.cpu_max_pct })), {
-    from, to, max: 100, fmt: v => v.toFixed(0), tip: p => `cpu ${fmtPct(p.v, 0)}  max ${fmtPct(p.max, 0)}`,
-  });
-  chartPanel(charts, 'Memory %', series.map(p => ({ t: p.t, v: p.mem_pct })), {
-    from, to, max: 100, fmt: v => v.toFixed(0), tip: p => `memory ${fmtPct(p.v, 0)}`,
-  });
-  chartPanel(charts, `Load (1 min) · ${host.cores || '?'} cores`, series.map(p => ({ t: p.t, v: p.load1 })), {
-    from, to, fmt: v => v.toFixed(1), tip: p => `load ${fmtNum(p.v, 2)}`,
-  });
-  chartPanel(charts, 'Busy runners', series.map(p => ({ t: p.t, v: p.busy_runners })), {
-    from, to, max: Math.max(1, m.runners.total), fmt: v => v.toFixed(v < 2 ? 1 : 0), tip: p => `busy ${fmtNum(p.v, 2)}`,
-  });
-
-  // Runners
-  const runners = m.runner_list || [];
-  const machineOnline = m.status !== 'offline';
-  const rcols = [
-    { label: 'Runner', cell: r => r.name ? h('span', { class: 'mono' }, r.name) : h('span', { class: 'muted', title: 'The agent could not read this runner\'s name. Map it with: agentsmith runner observe <root> --name NAME' }, 'unnamed runner') },
-    { label: 'State', cell: r => runnerPill(r, machineOnline) },
-    { label: 'Kind', cell: r => r.managed ? h('span', { title: 'created and kept alive by agentsmith' }, 'managed') : h('span', { class: 'muted', title: 'found on the machine; read-only' }, 'observed') },
-    { label: 'Scope', cell: r => r.scope ? h('span', { class: 'mono' }, r.scope) : null, cls: 'trunc' },
-    { label: 'Listener', title: machineOnline ? null : 'at the last heartbeat', cell: r => h('span', { class: machineOnline ? null : 'muted' }, r.listener ? 'yes' : 'no') },
-    { label: 'Busy', title: machineOnline ? null : 'at the last heartbeat', cell: r => h('span', { class: machineOnline ? null : 'muted' }, r.busy ? 'yes' : 'no') },
-    { label: 'Labels', cell: r => {
-      const labels = (r.labels && r.labels.length ? r.labels : r.github_labels) || [];
-      return labels.length ? h('span', null, labels.map(l => h('span', { class: 'tag' }, l))) : null;
-    } },
-    { label: 'GitHub', cell: r => r.github_status || null },
-    { label: 'Version', cell: r => r.version ? h('span', { class: 'mono' }, r.version) : null },
-    { label: 'Root', cell: r => h('span', { class: 'mono faint', title: 'first 12 hex of the SHA-256 of the runner directory; the path never leaves the machine' }, r.root_hash) },
-  ];
-  const unnamed = runners.filter(r => !r.name).length;
-  main.appendChild(ui.panel(`Runners · ${runners.length}`,
-    runners.length
-      ? [ui.table(rcols, runners), unnamed ? h('p', { class: 'small muted', style: 'padding:8px 14px;margin:0' },
-        `${unnamed} unnamed runner${unnamed > 1 ? 's' : ''}: the agent could not read the name. On the machine, run `,
-        h('code', null, 'agentsmith runner observe <root> --name NAME'), ' to map it.') : null]
-      : ui.stateBox({ title: 'No runners on this machine', body: ['Add a managed runner on the machine with agentsmith runner add --repo owner/repo, or create a join token with a runner spec in Settings.'] }),
-    { flush: true }));
-
-  // Recent jobs
   const jobs = m.recent_jobs || [];
   main.appendChild(ui.panel('Recent jobs',
-    jobs.length ? ui.jobsTable(jobs) : ui.stateBox({ title: 'No jobs on this machine yet', body: 'Jobs show up here once a runner on this machine picks one up and the next GitHub poll attributes it.' }),
-    { flush: true, right: h('a', { href: `#/jobs?machine=${encodeURIComponent(m.id)}`, class: 'small' }, 'All jobs on this machine') }));
+    jobs.length ? ui.jobsTable(jobs) : kit.emptyState({ text: 'No jobs on this machine.', inline: true, action: { label: 'View fleet jobs', href: '#/jobs' } }),
+    { flush: true, right: jobs.length ? h('a', { href: `#/jobs?machine=${encodeURIComponent(m.id)}`, class: 'small' }, 'All jobs on this machine') : null }));
 }
 
-function manageBox(ctx, m) {
+// A modal <dialog>. The page refresh waits while it is open.
+function dialog(ctx, titleText, body, buttons) {
+  const d = h('dialog', { class: 'dlg', 'aria-label': titleText },
+    h('h2', null, titleText), body, h('div', { class: 'dlg-actions' }, buttons));
+  // Closing (Cancel, Esc, Save) returns focus to the Manage button.
+  d.addEventListener('close', () => {
+    ctx.paused = false;
+    d.remove();
+    const manage = ctx.main.querySelector('[data-key="machine:manage"]');
+    if (manage && location.hash.startsWith('#/machines/')) manage.focus();
+  });
+  document.body.appendChild(d);
+  ctx.paused = true;
+  d.showModal();
+  return d;
+}
+
+function hostFacts(m) {
+  const host = m.host || {};
+  const facts = [
+    ['Hostname', host.hostname],
+    ['OS / arch', h('span', { class: 'machine-os' }, osIcon(host.os, { labelled: false }), `${osLabel(host.os)} ${host.arch || ''}`)],
+    ['CPU', host.cpu_model ? `${host.cpu_model} · ${host.cores} cores` : host.cores ? `${host.cores} cores` : null],
+    ['Memory', isNum(host.mem_total) && host.mem_total > 0 ? fmtBytes(host.mem_total) : null],
+    ['Kernel', host.kernel || null],
+    ['Uptime', isNum(host.uptime_s) ? fmtDur(host.uptime_s) : null],
+    ['Agent', host.agent_version || null],
+    ['Enrolled', ago(m.created_at)],
+    ['Last seen', ago(m.last_seen_at)],
+  ];
+  return h('dl', { class: 'kv' }, facts.map(([k, v]) => [h('dt', null, k), h('dd', null, v === null || v === undefined || v === '' ? kit.dash() : v)]));
+}
+
+function renameDialog(ctx, m) {
   const msg = h('div', { class: 'msg', role: 'status' });
-  const input = h('input', { type: 'text', value: m.display_name, maxlength: 64, 'aria-label': 'Display name', style: 'flex:1' });
-  const save = h('button', { class: 'btn', type: 'submit' }, 'Rename');
-  const form = h('form', { class: 'row', style: 'margin-bottom:6px' }, input, save);
-  form.addEventListener('submit', async e => {
+  const input = h('input', { type: 'text', value: m.display_name, maxlength: 64, 'aria-label': 'Display name', required: true });
+  const cancel = h('button', { type: 'button', class: 'btn' }, 'Cancel');
+  const save = h('button', { type: 'button', class: 'btn primary' }, withIcon('save', 'Save'));
+  const form = h('form', { class: 'dlg-form' }, h('label', { class: 'flabel' }, 'Display name'), input, msg);
+  const d = dialog(ctx, `Rename ${m.display_name}`, form, [cancel, save]);
+  cancel.addEventListener('click', () => d.close());
+  const submit = async e => {
     e.preventDefault();
     const name = input.value.trim();
     if (!name) { msg.className = 'msg err'; msg.textContent = 'Enter a name.'; return; }
     save.disabled = true;
     try {
-      // Apply the PATCH response in place: a refresh would be held back by
-      // the focus guard while the cursor is still in this field.
       const saved = await api.renameMachine(m.id, name);
       const shown = (saved && saved.display_name) || name;
       m.display_name = shown;
       if (ctx.data) ctx.data.display_name = shown;
-      const crumb = ctx.main.querySelector('[data-crumb-current]');
-      if (crumb) crumb.textContent = shown;
+      const h1 = ctx.main.querySelector('[data-crumb-current]');
+      if (h1) h1.textContent = shown;
       document.title = `${shown} · Agent Smith`;
-      input.value = shown;
-      msg.className = 'msg ok'; msg.textContent = 'Renamed.';
+      d.close();
     } catch (err) {
       msg.className = 'msg err'; msg.textContent = err.message;
-    } finally { save.disabled = false; }
-  });
-  input.addEventListener('focus', () => { ctx.paused = true; });
-  input.addEventListener('blur', () => { ctx.paused = false; });
-
-  // Two-step revoke; no browser dialogs.
-  const rmsg = h('div', { class: 'msg', role: 'status' });
-  const revoke = h('button', { class: 'btn danger', type: 'button' }, 'Revoke machine');
-  let armed = false, armT = null;
-  revoke.addEventListener('click', async () => {
-    if (!armed) {
-      armed = true;
-      revoke.classList.add('armed');
-      revoke.textContent = 'Click again to revoke';
-      rmsg.className = 'msg'; rmsg.textContent = 'The agent credential is deleted; the agent gets 401 and stops reporting. Runners on the machine keep running.';
-      ctx.paused = true;
-      armT = setTimeout(() => { armed = false; revoke.classList.remove('armed'); revoke.textContent = 'Revoke machine'; rmsg.textContent = ''; ctx.paused = false; }, 6000);
-      return;
+      save.disabled = false;
     }
-    clearTimeout(armT);
-    revoke.disabled = true;
+  };
+  form.addEventListener('submit', submit);
+  save.addEventListener('click', submit);
+  input.select();
+}
+
+// Disconnect (revoke) confirmation: what happens in two status rows, and an
+// explicit Cancel that has focus by default (D27).
+function disconnectDialog(ctx, m) {
+  const msg = h('div', { class: 'msg', role: 'status' });
+  const cancel = h('button', { type: 'button', class: 'btn', autofocus: true }, 'Cancel');
+  const go = h('button', { type: 'button', class: 'btn danger-solid' }, withIcon('ban', 'Disconnect'));
+  const body = h('div', null,
+    h('ul', { class: 'dlg-facts' },
+      h('li', null, icon('offline'), h('span', null, 'Monitoring stops')),
+      h('li', null, icon('pass'), h('span', null, 'Runners keep running'))),
+    msg);
+  const d = dialog(ctx, `Disconnect ${m.display_name}?`, body, [cancel, go]);
+  cancel.focus();
+  cancel.addEventListener('click', () => d.close());
+  go.addEventListener('click', async () => {
+    go.disabled = true; cancel.disabled = true;
     try {
       await api.revokeMachine(m.id);
+      d.close();
       location.hash = '#/machines';
     } catch (err) {
-      // Disarm: a failed revoke must not leave a one-click revoke behind.
-      armed = false;
-      revoke.classList.remove('armed');
-      revoke.textContent = 'Revoke machine';
-      ctx.paused = false;
-      rmsg.className = 'msg err'; rmsg.textContent = err.message;
-      revoke.disabled = false;
+      msg.className = 'msg err'; msg.textContent = err.message;
+      go.disabled = false; cancel.disabled = false;
     }
   });
-  return h('div', null,
-    h('div', { class: 'field' }, h('span', { class: 'flabel' }, 'Display name'), form, msg),
-    h('div', { class: 'field', style: 'margin:0' }, h('span', { class: 'flabel' }, 'Revoke'), h('div', null, revoke), rmsg));
+}
+
+// Manage menu: Rename, Host details, Disconnect machine (D20).
+function manageMenu(ctx, m) {
+  const items = [
+    ['pencil', 'Rename…', () => renameDialog(ctx, m)],
+    ['server', 'Host details', () => {
+      const close = h('button', { type: 'button', class: 'btn' }, 'Close');
+      const d = dialog(ctx, `${m.display_name} host`, hostFacts(m), [close]);
+      close.addEventListener('click', () => d.close());
+    }],
+    ['ban', 'Disconnect machine…', () => disconnectDialog(ctx, m), 'danger'],
+  ];
+  const menu = h('div', { class: 'menu-pop', role: 'menu', hidden: true });
+  const btn = h('button', { type: 'button', class: 'btn', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'data-key': 'machine:manage' }, withIcon('settings', 'Manage'));
+  const wrap = h('div', { class: 'menu' }, btn, menu);
+  const close = (focus = false) => {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    btn.setAttribute('aria-expanded', 'false');
+    ctx.paused = false;
+    document.removeEventListener('pointerdown', outside, true);
+    if (focus) btn.focus();
+  };
+  const outside = e => { if (!wrap.contains(e.target)) close(); };
+  const open = () => {
+    menu.hidden = false;
+    btn.setAttribute('aria-expanded', 'true');
+    ctx.paused = true;
+    document.addEventListener('pointerdown', outside, true);
+    menu.querySelector('button').focus();
+  };
+  for (const [ico, label, run, kind] of items) {
+    const it = h('button', { type: 'button', role: 'menuitem', class: ['menu-item', kind || null] }, lucide(ico), h('span', null, label));
+    it.addEventListener('click', () => { close(); run(); });
+    menu.appendChild(it);
+  }
+  btn.addEventListener('click', () => (menu.hidden ? open() : close()));
+  wrap.addEventListener('keydown', e => {
+    if (menu.hidden) return;
+    const its = [...menu.querySelectorAll('.menu-item')];
+    const i = its.indexOf(document.activeElement);
+    if (e.key === 'Escape') { e.preventDefault(); close(true); } else if (e.key === 'ArrowDown') { e.preventDefault(); its[(i + 1) % its.length].focus(); } else if (e.key === 'ArrowUp') { e.preventDefault(); its[(i - 1 + its.length) % its.length].focus(); }
+  });
+  wrap.addEventListener('focusout', e => { if (e.relatedTarget && !wrap.contains(e.relatedTarget)) close(); });
+  return wrap;
 }
