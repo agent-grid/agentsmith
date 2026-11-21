@@ -115,7 +115,8 @@ function loginShell() {
 
 function isTyping(main) {
   const active = document.activeElement;
-  return !!active && main.contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName);
+  // A focused chart counts too: a re-render would drop the keyboard cursor.
+  return !!active && main.contains(active) && (/^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName) || active.matches('svg.chart'));
 }
 
 let timer = null;

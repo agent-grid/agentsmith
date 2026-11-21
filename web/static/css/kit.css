@@ -101,3 +101,10 @@ a.stat-value:hover { color: var(--as-link); }
 }
 .statusline .spacer { flex: 1; }
 .statusline .btn { padding: 3px 10px; }
+
+/* Charts: keyboard cursor, measure label, "View data" table (charts.js) */
+.chart:focus-visible { outline: none; box-shadow: var(--as-focus); border-radius: var(--as-radius-sm); }
+.chart .cursor { fill: var(--as-text); opacity: 0.08; pointer-events: none; }
+.chart text.axis-label { fill: var(--as-text-muted); font-family: var(--as-font-sans); font-size: 11px; }
+.chart-data { max-height: 260px; overflow: auto; margin-top: 8px; border-top: 1px solid var(--as-border); }
+.chart-data[hidden] { display: none; }

@@ -1,19 +1,29 @@
 // Overview: is the fleet healthy, how busy is it, are jobs waiting.
-import { h, fmtPct, fmtDur, fmtMinutes, fmtNum, isNum, na, ago, pbar, elapsed } from '../dom.js';
+// Layout: attention rows (only when something is wrong), a "Live now" tile
+// row, a tile row for the picked window, the runners chart, the live jobs
+// table and recent completed jobs. Definitions sit behind InfoTips.
+import { h, fmtPct, fmtDur, fmtNum, isNum, ago, elapsed } from '../dom.js';
 import { api } from '../api.js';
-import { utilBars, legend, chartSlot } from '../charts.js';
-import { pill } from '../status.js';
+import { utilBars, legend, chartSlot, dataToggle } from '../charts.js';
+import { pill, icon, jobPill } from '../status.js';
 import * as ui from '../ui.js';
+import * as kit from '../kit/index.js';
 import { osIcon } from '../icons/platform.js';
 
 export const refreshMs = 10000;
 export const title = () => 'Overview';
 
-// A job waiting longer than this makes the attention strip.
+// A job waiting longer than this makes the attention rows.
 const WAIT_ALERT_S = 60;
 // Overview.running is the live list: active jobs from the last 72 h,
 // independent of the window, capped by the server at this many.
 const LIVE_CAP = 200;
+// Fleet utilization above this is where jobs start to queue (SPEC §6).
+const UTIL_THRESHOLD = 70;
+// Telemetry coverage below this gets a "low" flag.
+const LOW_COVERAGE = 80;
+
+const WINDOW_WORDS = { '1h': 'Last hour', '24h': 'Last 24h', '7d': 'Last 7 days' };
 
 // "12", or "200+" when the live list hit the cap and counts are lower bounds.
 function liveCount(n, capped) {
@@ -33,183 +43,313 @@ export async function load(ctx) {
   return { ov, machines, details: details.filter(Boolean) };
 }
 
-function n(v, digits = 0) {
-  return isNum(v) ? fmtNum(v, digits) : na();
-}
+const machineHref = id => `#/machines/${encodeURIComponent(id)}`;
+const viewMachine = id => ({ label: 'View machine', href: machineHref(id), small: true });
 
-function countWord(count, word) {
-  return count > 0 ? pill('offline', `${count} ${word}`) : h('span', null, `${count} ${word}`);
-}
-
-// Everything wrong right now, worst first. Empty for a healthy fleet.
-function attentionItems(d, machines, details) {
-  const items = [];
-  for (const m of machines || []) {
-    if (m.status !== 'offline') continue;
-    const gone = m.last_seen_at ? fmtDur(elapsed(m.last_seen_at)) : null;
-    items.push([pill('offline', 'offline'), osIcon(m.host && m.host.os), h('a', { href: `#/machines/${encodeURIComponent(m.id)}` }, m.display_name),
-      gone ? ` has been offline for ${gone}` : ' is offline (never checked in)']);
-  }
-  if (!machines && d.machines.offline > 0) {
-    items.push([pill('offline', 'offline'), `${d.machines.offline} machine${d.machines.offline > 1 ? 's' : ''} offline`]);
-  }
-  for (const md of details) {
-    for (const r of md.runner_list || []) {
-      const name = r.name || 'unnamed runner';
-      if (r.failing) {
-        items.push([pill('fail', 'failing'), h('span', { class: 'mono' }, name), ' on ',
-          osIcon(md.host && md.host.os), h('a', { href: `#/machines/${encodeURIComponent(md.id)}` }, md.display_name),
-          ': the agent gave up restarting it']);
-      } else if (!r.listener) {
-        items.push([pill('offline', 'not listening'), h('span', { class: 'mono' }, name), ' on ',
-          osIcon(md.host && md.host.os), h('a', { href: `#/machines/${encodeURIComponent(md.id)}` }, md.display_name)]);
-      }
-    }
-  }
+function liveState(d) {
   const live = d.running || [];
   const capped = live.length >= LIVE_CAP;
   const waiting = live.filter(j => j.status !== 'in_progress');
   const oldest = waiting.reduce((a, j) => Math.max(a, elapsed(j.created_at) || 0), 0);
-  if (waiting.length && oldest > WAIT_ALERT_S) {
-    const words = `${liveCount(waiting.length, capped)} job${waiting.length > 1 ? 's' : ''} waiting for a runner`;
-    // The Jobs status filter takes one value; link only when it covers all of them.
-    const allQueued = waiting.every(j => j.status === 'queued');
-    items.push([pill('queued', 'waiting'), allQueued ? h('a', { href: '#/jobs?status=queued' }, words) : words,
-      `, oldest ${fmtDur(oldest)}`]);
+  // The Jobs status filter takes one value; link only when it covers all of them.
+  const allQueued = waiting.length > 0 && waiting.every(j => j.status === 'queued');
+  return { live, capped, waiting, running: live.length - waiting.length, oldest, allQueued };
+}
+
+// Everything wrong right now, worst first. Each row: a status shape, the
+// target, a muted meta value and one action. Empty for a healthy fleet.
+function attentionItems(d, machines, details, ls) {
+  const items = [];
+  for (const m of machines || []) {
+    if (m.status !== 'offline') continue;
+    items.push({
+      kind: 'offline', what: [osIcon(m.host && m.host.os), h('strong', null, m.display_name), ' offline'],
+      meta: m.last_seen_at ? `Last seen ${fmtDur(elapsed(m.last_seen_at))} ago` : 'Never checked in',
+      action: viewMachine(m.id),
+    });
   }
-  if (d.github.configured && d.github.last_error) {
-    items.push([pill('fail', 'GitHub poll'), d.github.last_error]);
+  if (!machines && d.machines.offline > 0) {
+    items.push({
+      kind: 'offline', what: `${d.machines.offline} machine${d.machines.offline > 1 ? 's' : ''} offline`,
+      action: { label: 'View machines', href: '#/machines', small: true },
+    });
+  }
+  for (const md of details) {
+    for (const r of md.runner_list || []) {
+      const name = h('span', { class: 'mono' }, r.name || 'unnamed runner');
+      const on = [' on ', osIcon(md.host && md.host.os), md.display_name];
+      if (r.failing) {
+        items.push({
+          kind: 'fail', what: [name, ' failing', ...on], meta: 'Restarts stopped',
+          info: 'The agent gave up restarting this runner after repeated crashes.',
+          action: viewMachine(md.id),
+        });
+      } else if (!r.listener) {
+        items.push({ kind: 'offline', what: [name, ' not listening', ...on], action: viewMachine(md.id) });
+      }
+    }
+  }
+  if (ls.waiting.length && ls.oldest > WAIT_ALERT_S) {
+    items.push({
+      kind: 'queued', what: `${liveCount(ls.waiting.length, ls.capped)} job${ls.waiting.length > 1 ? 's' : ''} waiting`,
+      meta: `Oldest ${fmtDur(ls.oldest)}`,
+      action: ls.allQueued ? { label: 'View queue', href: '#/jobs?status=queued', small: true } : null,
+    });
+  }
+  const g = d.github;
+  if (g.configured && g.last_error) {
+    items.push({
+      kind: 'fail', what: 'GitHub sync failing',
+      meta: g.next_retry_at ? `Retry ${clock(g.next_retry_at)}` : null,
+      info: kit.tipFacts([['Error', g.last_error]]),
+      action: { label: 'GitHub settings', href: '#/settings', small: true },
+    });
   }
   return items;
+}
+
+function clock(t) {
+  return new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
+}
+
+function attention(items) {
+  return h('section', { class: 'attention', 'aria-label': 'Needs attention' },
+    items.map(it => h('div', { class: 'attention-item' },
+      h('span', { class: ['att-shape', it.kind] }, icon(it.kind)),
+      h('span', { class: 'att-what' }, it.what),
+      it.meta ? h('span', { class: 'att-meta' }, it.meta) : null,
+      it.info ? kit.infoTip(it.info, { label: 'Details' }) : null,
+      h('span', { class: 'spacer' }),
+      kit.action(it.action))));
+}
+
+// GitHub sync status for the page header: one compact item, counters in the
+// InfoTip. Null when GitHub is not connected (the banner covers that).
+function syncStatus(g) {
+  if (!g.configured) return null;
+  const facts = kit.tipFacts([
+    ['Last sync', g.last_success_at ? ago(g.last_success_at) : kit.dash()],
+    ['Watched repos', String(g.watched_repos)],
+    ['API requests left', isNum(g.rate_remaining) ? fmtNum(g.rate_remaining) : kit.dash()],
+    g.next_retry_at ? ['Next retry', clock(g.next_retry_at)] : null,
+  ]);
+  let state;
+  if (g.last_error) state = pill('fail', 'GitHub sync failing');
+  else if (g.next_retry_at) state = pill('warn', `GitHub sync paused until ${clock(g.next_retry_at)}`);
+  else if (g.last_success_at) state = h('span', { class: 'pill pass' }, icon('pass'), h('span', { class: 'word' }, 'GitHub synced ', ago(g.last_success_at)));
+  else state = pill('queued', 'GitHub not synced yet');
+  return h('span', { class: 'sync' }, state, kit.infoTip([facts], { label: 'GitHub sync details' }));
+}
+
+function githubBanner() {
+  return h('div', { class: 'statusline', role: 'status' },
+    icon('warn'), h('span', null, 'GitHub disconnected'),
+    h('span', { class: 'spacer' }),
+    kit.action({ label: 'Connect GitHub', href: '#/settings', icon: 'plug', small: true }));
+}
+
+function liveRow(d, ls) {
+  const m = d.machines, r = d.runners;
+  const offlineChip = (n, what) => (n > 0 ? pill('offline', `${n} ${what} offline`) : null);
+  return kit.statRow({
+    title: 'Live now',
+    tiles: [
+      kit.statTile({
+        label: 'Machines online', value: m.online, of: `of ${m.total}`, href: '#/machines',
+        sub: offlineChip(m.offline, m.offline > 1 ? 'machines' : 'machine'),
+        info: 'Online: a heartbeat in the last 30 s.',
+      }),
+      kit.statTile({
+        label: 'Busy runners', value: r.busy, of: `of ${r.online} online`,
+        sub: offlineChip(r.offline, r.offline > 1 ? 'runners' : 'runner'),
+        meter: kit.gauge({ value: r.online ? (r.busy / r.online) * 100 : null, label: 'Busy runners, share of online' }),
+        info: 'Runners running a job now, out of runners whose listener is up.',
+      }),
+      kit.statTile({
+        label: 'Waiting for a runner', value: liveCount(ls.waiting.length, ls.capped),
+        href: ls.allQueued ? '#/jobs?status=queued' : null,
+        sub: ls.waiting.length ? [h('span', null, 'Oldest '), h('span', { class: 'mono' }, fmtDur(ls.oldest))] : null,
+        info: 'Jobs GitHub created that no runner has started yet.',
+      }),
+      kit.statTile({
+        label: 'Running', value: liveCount(ls.running, ls.capped),
+        info: 'Jobs in progress on any runner: fleet, GitHub-hosted or other.',
+      }),
+    ],
+  });
+}
+
+function windowRow(ctx, d, win) {
+  const j = d.jobs;
+  const util = d.utilization_pct;
+  const utilHot = isNum(util) && util > UTIL_THRESHOLD;
+  const lowCov = isNum(d.coverage_pct) && d.coverage_pct < LOW_COVERAGE;
+  const hosted = d.hosted_minutes || 0, other = d.other_minutes || 0, fleet = j.minutes || 0;
+  const outside = hosted + other;
+  const total = outside + fleet;
+  return kit.statRow({
+    title: WINDOW_WORDS[win] || win,
+    right: ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS),
+    tiles: [
+      kit.statTile({
+        label: 'Fleet jobs', value: isNum(j.count) ? fmtNum(j.count) : null,
+        href: `#/jobs?window=${encodeURIComponent(win)}&ran_on=fleet`,
+        sub: isNum(j.success_pct) ? [h('span', { class: 'mono' }, fmtPct(j.success_pct, 1)), ' success'] : null,
+        info: 'Jobs that ran on this fleet. Success: success ÷ (success + failure + timed out); cancelled is left out.',
+      }),
+      kit.statTile({
+        label: 'Median queue time', value: isNum(j.queue_p50_s) ? fmtDur(j.queue_p50_s) : null,
+        sub: isNum(j.queue_p95_s) ? ['95th percentile ', h('span', { class: 'mono' }, fmtDur(j.queue_p95_s))] : null,
+        info: 'Queue time: from GitHub creating a job to a runner starting it. Fleet jobs that started in this window.',
+      }),
+      kit.statTile({
+        label: 'Fleet utilization', value: isNum(util) ? fmtNum(util, 0) : null, unit: '%',
+        flag: utilHot ? ui.flag('warn', `above ${UTIL_THRESHOLD}%`) : null,
+        sub: ['Telemetry coverage ', h('span', { class: 'mono' }, isNum(d.coverage_pct) ? fmtPct(d.coverage_pct, 0) : kit.dash()),
+          lowCov ? pill('warn', 'low') : null],
+        meter: kit.gauge({ value: util, threshold: UTIL_THRESHOLD, label: 'Fleet utilization' }),
+        info: [
+          'Busy runner time ÷ online runner time, from machine samples.',
+          `The mark is ${UTIL_THRESHOLD}%: above it, jobs start to queue.`,
+          'Telemetry coverage: share of machine time with samples.',
+        ],
+      }),
+      kit.statTile({
+        label: 'Outside fleet', value: fmtNum(outside, 0), unit: 'min',
+        sub: total > 0 ? [h('span', { class: 'mono' }, fmtPct((outside / total) * 100, 0)), ' of runner minutes'] : null,
+        meter: kit.stackBar({
+          label: 'Runner minutes',
+          segments: [
+            { label: 'Fleet', value: fleet, tone: 'busy' },
+            { label: 'GitHub-hosted', value: hosted, tone: 'mid' },
+            { label: 'Unattributed', value: other, tone: 'weak' },
+          ],
+        }),
+        info: [
+          'Job minutes that ran on runners outside this fleet.',
+          'GitHub-hosted: the runner group is "GitHub Actions" (larger hosted runners in custom groups count as unattributed).',
+          'Unattributed: runners no agent reports, such as a third-party service or a machine without an agent.',
+        ],
+      }),
+    ],
+  });
+}
+
+function runnersChart(ctx, d, win) {
+  const words = (WINDOW_WORDS[win] || win).toLowerCase();
+  const pts = d.timeseries || [];
+  const has = pts.some(p => p.online_runners > 0);
+  const bucket = win === '7d' ? '1 h' : '5 min';
+  const tip = h('div', { class: 'chart-tip', 'aria-live': 'polite' }, ' ');
+  const box = h('div');
+  const fmtT = t => new Date(t).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  const head = [h('h2', null, `Runners · ${words}`),
+    kit.infoTip([`Bars are averages over ${bucket} buckets.`, 'Online: runners with a listener up. Busy: runners running a job.'], { label: 'About the runners chart' })];
+  if (!has) {
+    const act = d.machines.total === 0
+      ? { label: 'Add machine', href: '#/settings?add=1', icon: 'plus', small: true }
+      : win !== '7d' ? { label: 'Show 7 days', onClick: () => ctx.setQuery({ window: '7d' }), small: true }
+        : { label: 'View machines', href: '#/machines', small: true };
+    return panelWith(head, null, kit.emptyState({ text: `No runner samples in the ${words}.`, action: act, inline: true }), true);
+  }
+  const data = dataToggle(pts, [
+    { label: 'Bucket start', cell: p => fmtT(p.t) },
+    { label: 'Online (avg)', num: true, cell: p => fmtNum(p.online_runners, 1) },
+    { label: 'Busy (avg)', num: true, cell: p => fmtNum(p.busy_runners, 1) },
+    { label: 'Jobs started', num: true, cell: p => String(p.jobs_started) },
+    { label: 'CPU', num: true, cell: p => (isNum(p.cpu_pct) ? fmtPct(p.cpu_pct, 0) : kit.dash()) },
+  ]);
+  // Drawn once the panel is on the page, so the chart takes its real width.
+  const draw = () => chartSlot(box, b => b.appendChild(utilBars(b, pts, {
+    height: 170,
+    yLabel: 'Average runners',
+    label: `Average online and busy runners, ${words}, ${bucket} buckets`,
+    onHover: pt => {
+      tip.textContent = `${fmtT(pt.t)} · busy ${fmtNum(pt.busy_runners, 1)} of ${fmtNum(pt.online_runners, 1)} online · ${pt.jobs_started} jobs started${isNum(pt.cpu_pct) ? ` · CPU ${fmtPct(pt.cpu_pct, 0)}` : ''}`;
+    },
+  })));
+  const panel = panelWith(head, [legend([['online', 'Online'], ['busy', 'Busy']]), data.button], [box, tip, data.box]);
+  panel.draw = draw;
+  return panel;
+}
+
+// A panel whose header holds nodes (title + InfoTip) rather than a string.
+function panelWith(headKids, right, body, flush = false) {
+  return h('section', { class: 'panel' },
+    h('div', { class: 'panel-head' }, headKids, h('span', { class: 'spacer' }), right),
+    h('div', { class: ['panel-body', flush ? 'flush' : null] }, body));
+}
+
+// The two job tables answer different questions, so they have different
+// columns: live work (state, wait so far, time running) and finished work
+// (result, queue time, duration, when it finished).
+function liveTable(jobs) {
+  return ui.table([
+    { label: 'State', cell: j => jobPill(j) },
+    { label: 'Job', cell: j => ui.jobNameCell(j) },
+    { label: 'Repo', cell: j => h('span', { class: 'mono' }, j.repo), cls: 'trunc' },
+    { label: 'Workflow', cell: j => j.workflow, cls: 'trunc' },
+    { label: 'Ran on', cell: j => ui.ranOnCell(j) },
+    { label: 'Waited', num: true, title: ui.QUEUE_HELP, cell: j => ui.queueCell(j) },
+    { label: 'Running for', num: true, cell: j => (j.status === 'in_progress' ? ui.durCell(j) : null) },
+  ], jobs);
+}
+
+function recentTable(jobs) {
+  return ui.table([
+    { label: 'Result', cell: j => jobPill(j) },
+    { label: 'Job', cell: j => ui.jobNameCell(j) },
+    { label: 'Repo', cell: j => h('span', { class: 'mono' }, j.repo), cls: 'trunc' },
+    { label: 'Workflow', cell: j => j.workflow, cls: 'trunc' },
+    { label: 'Ran on', cell: j => ui.ranOnCell(j) },
+    { label: 'Queue', num: true, title: ui.QUEUE_HELP, cell: j => ui.queueCell(j) },
+    { label: 'Duration', num: true, cell: j => ui.durCell(j) },
+    { label: 'Finished', num: true, cell: j => ago(j.completed_at) },
+  ], jobs);
 }
 
 export function view(ctx, data) {
   const { ov: d, machines, details } = data;
   const main = ctx.main;
   const win = d.window || ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS);
-  main.appendChild(ui.pageHead(ctx, 'Overview', ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS)));
+  const ls = liveState(d);
+  const recent = d.recent || [];
+  main.appendChild(ui.pageHead(ctx, 'Overview', syncStatus(d.github)));
 
-  // Empty / setup states first: they tell the operator what to do next.
-  if (!d.github.configured) {
-    main.appendChild(h('div', { class: 'banner warn' }, pill('warn', 'No GitHub token'),
-      h('span', null, 'Jobs come from the GitHub API. Paste a token in ', h('a', { href: '#/settings' }, 'Settings → GitHub token'), '.')));
-  }
-  if (d.machines.total === 0) {
-    main.appendChild(ui.panel('No machines yet', ui.stateBox({
-      title: 'Add your first machine',
-      body: ['Create a join command in Settings → Add machine and paste it on the CI machine. It appears here within 15 s.', 'No agents in the field yet.'],
-      actions: [h('a', { href: '#/settings?add=1', class: 'btn primary' }, 'Add machine')],
+  // First run: nothing to show yet, so one line and the next step.
+  if (d.machines.total === 0 && !ls.live.length && !recent.length) {
+    main.appendChild(h('section', { class: 'panel' }, kit.emptyState({
+      text: 'No machines yet.', action: { label: 'Add machine', href: '#/settings?add=1', icon: 'plus', primary: true },
     })));
+    return;
   }
 
-  // Attention strip: only when something is wrong.
-  const items = attentionItems(d, machines, details);
-  if (items.length) {
-    main.appendChild(h('section', { class: 'attention', 'aria-label': 'Needs attention' },
-      items.map(([shape, ...words]) => h('div', { class: 'attention-item' }, shape, h('span', null, words)))));
+  if (!d.github.configured) main.appendChild(githubBanner());
+  else if (d.machines.total === 0) {
+    main.appendChild(h('div', { class: 'statusline' }, icon('offline'), h('span', null, 'No machines yet'),
+      h('span', { class: 'spacer' }), kit.action({ label: 'Add machine', href: '#/settings?add=1', icon: 'plus', small: true })));
   }
 
-  const m = d.machines, r = d.runners, j = d.jobs;
-  const live = d.running || [];
-  const capped = live.length >= LIVE_CAP;
-  const waiting = live.filter(x => x.status !== 'in_progress');
-  const running = live.length - waiting.length;
-  const oldest = waiting.reduce((a, x) => Math.max(a, elapsed(x.created_at) || 0), 0);
-  const utilHot = isNum(d.utilization_pct) && d.utilization_pct > 70;
+  const items = attentionItems(d, machines, details, ls);
+  if (items.length) main.appendChild(attention(items));
 
-  const cards = h('div', { class: 'cards' },
-    ui.card({
-      label: 'Machines online',
-      big: [String(m.online), h('span', { class: 'of' }, ` / ${m.total}`)],
-      sub: [h('span', null, `${m.busy} busy`), countWord(m.offline, 'offline')],
-    }),
-    ui.card({
-      label: 'Runners busy',
-      big: [String(r.busy), h('span', { class: 'of' }, ` / ${r.online}`)],
-      sub: [h('span', null, `${r.online} online`), countWord(r.offline, 'offline')],
-      extra: h('div', { class: 'bar' }, pbar(r.online ? (r.busy / r.online) * 100 : 0, 'busy')),
-    }),
-    ui.card({
-      label: 'Waiting now',
-      big: liveCount(waiting.length, capped),
-      sub: waiting.length ? [pill('queued', 'oldest'), h('span', null, fmtDur(oldest))] : [h('span', null, 'none waiting')],
-      note: `${liveCount(running, capped)} running · live`,
-      title: 'Live: active jobs right now, whatever window is picked.',
-    }),
-    ui.card({
-      label: 'Queue time p50',
-      big: isNum(j.queue_p50_s) ? fmtDur(j.queue_p50_s) : na(),
-      sub: [h('span', null, `p95 ${fmtDur(j.queue_p95_s)}`)],
-      note: 'Time from GitHub creating the job to a runner starting it.',
-    }),
-    ui.card({
-      label: `Utilization · ${win}`,
-      big: isNum(d.utilization_pct) ? [fmtNum(d.utilization_pct, 0), h('span', { class: 'unit' }, '%'), utilHot ? ui.flag('warn', 'above 70%') : null] : na(),
-      sub: [h('span', null, `coverage ${fmtPct(d.coverage_pct, 0)}`)],
-      extra: h('div', { class: 'bar' }, pbar(d.utilization_pct, utilHot ? 'warn' : 'busy')),
-      title: 'Busy runner-seconds divided by online runner-seconds. Coverage is the share of machine-time with samples.',
-    }),
-    ui.card({
-      label: `Jobs · ${win}`,
-      big: n(j.count),
-      sub: [h('span', null, isNum(j.success_pct) ? `${fmtPct(j.success_pct, 1)} success` : 'success n/a'), h('span', null, fmtMinutes(j.minutes))],
-    }),
-    ui.card({
-      label: 'Hosted + other minutes',
-      big: [fmtNum((d.hosted_minutes || 0) + (d.other_minutes || 0), 0), h('span', { class: 'unit' }, 'min')],
-      sub: [h('span', null, `${fmtNum(d.hosted_minutes, 0)} hosted`), h('span', null, `${fmtNum(d.other_minutes, 0)} other`)],
-      note: 'Job minutes that ran outside this fleet: GitHub-hosted, or runners we cannot see.',
-    }),
-  );
-  main.appendChild(cards);
-  const gl = githubLine(d.github);
-  if (gl) main.appendChild(gl);
+  main.appendChild(liveRow(d, ls));
+  main.appendChild(windowRow(ctx, d, win));
+  const chart = main.appendChild(runnersChart(ctx, d, win));
+  if (chart.draw) chart.draw();
 
-  // Utilization over time
-  const tip = h('div', { class: 'chart-tip' }, ' ');
-  const chartBox = h('div');
-  main.appendChild(ui.panel('Runners over time', [chartBox, tip], {
-    right: legend([['online', 'online'], ['busy', 'busy']]),
-  }));
-  if (d.timeseries && d.timeseries.some(p => p.online_runners > 0)) {
-    chartSlot(chartBox, box => box.appendChild(utilBars(box, d.timeseries, {
-      height: 170,
-      onHover: pt => {
-        const t = new Date(pt.t).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
-        tip.textContent = `${t}  busy ${fmtNum(pt.busy_runners, 1)} of ${fmtNum(pt.online_runners, 1)} online  ·  ${pt.jobs_started} jobs started  ·  cpu ${isNum(pt.cpu_pct) ? fmtPct(pt.cpu_pct, 0) : 'n/a'}`;
-      },
-    })));
-  } else {
-    chartBox.appendChild(ui.stateBox({ title: 'No samples in this window', body: 'Machines send stats every 10 s once the agent is running.' }));
-  }
+  // Live work is the primary table; it ignores the window.
+  const liveHead = [h('h2', null, 'Live jobs'),
+    ls.live.length ? h('span', { class: 'muted small' }, `${liveCount(ls.running, ls.capped)} running · ${liveCount(ls.waiting.length, ls.capped)} waiting${ls.capped ? ` · first ${LIVE_CAP} shown` : ''}`) : null];
+  main.appendChild(panelWith(liveHead, null,
+    ls.live.length ? liveTable(ls.live) : kit.emptyState({ text: 'Nothing running or waiting.', action: { label: 'View jobs', href: '#/jobs', small: true }, inline: true }),
+    true));
 
-  // Running now: live, independent of the window.
-  main.appendChild(ui.panel(`Live now · ${liveCount(running, capped)} running, ${liveCount(waiting.length, capped)} waiting${capped ? ` (first ${LIVE_CAP} shown)` : ''}`,
-    live.length ? ui.jobsTable(live, { compact: true }) : ui.stateBox({ title: 'Nothing running', body: ['No jobs are running or waiting for a runner right now.', 'Queue empty. Nothing to report. Nothing at all.'] }),
-    { flush: true }));
-
-  main.appendChild(ui.panel('Last 20 jobs',
-    (d.recent || []).length ? ui.jobsTable(d.recent) : ui.stateBox({
-      title: 'No jobs yet',
-      body: d.github.configured
-        ? (d.github.watched_repos ? 'Jobs from watched repos appear here after the next GitHub poll.' : 'Add a repo to watch in Settings → Watched repos.')
-        : 'Connect GitHub in Settings to see jobs.',
-      actions: [h('a', { href: '#/settings', class: 'btn' }, 'Open Settings')],
-    }),
-    { flush: true, right: h('a', { href: `#/jobs?window=${encodeURIComponent(win)}`, class: 'small' }, 'All jobs') }));
-}
-
-// One-line GitHub poll status: stale data must be visible.
-function githubLine(g) {
-  if (!g.configured) return null;
-  const item = (k, v) => h('span', null, k + ' ', v);
-  const status = g.last_error ? pill('fail', 'error') : g.next_retry_at ? pill('warn', 'backing off') : pill('pass', 'polling');
-  return h('section', { class: 'panel' }, h('div', { class: 'ghline' },
-    h('strong', { style: 'color:var(--as-text);font-weight:600' }, 'GitHub poll'),
-    status,
-    item('watched repos', h('span', { class: 'mono' }, String(g.watched_repos))),
-    item('last success', g.last_success_at ? ago(g.last_success_at) : na()),
-    item('rate remaining', h('span', { class: 'mono' }, isNum(g.rate_remaining) ? fmtNum(g.rate_remaining) : 'n/a')),
-    g.next_retry_at ? item('next retry', h('span', { class: 'mono', title: g.next_retry_at }, new Date(g.next_retry_at).toLocaleTimeString('en-GB', { hour12: false }))) : null,
-    g.last_error ? h('span', { style: 'color:var(--as-fail)' }, g.last_error) : null));
+  const allJobs = kit.action({ label: 'View all jobs', href: `#/jobs?window=${encodeURIComponent(win)}`, icon: 'arrow-right', small: true });
+  let recentBody;
+  if (recent.length) recentBody = recentTable(recent);
+  else if (!d.github.configured) recentBody = kit.emptyState({ text: 'No jobs yet.', action: { label: 'Connect GitHub', href: '#/settings', small: true }, inline: true });
+  else if (!d.github.watched_repos) recentBody = kit.emptyState({ text: 'No watched repos.', action: { label: 'Add repo', href: '#/settings', small: true }, inline: true });
+  else recentBody = kit.emptyState({ text: 'No completed jobs yet.', action: { label: 'View jobs', href: '#/jobs', small: true }, inline: true });
+  main.appendChild(panelWith([h('h2', null, 'Recent completed jobs')], recent.length ? allJobs : null, recentBody, true));
 }
