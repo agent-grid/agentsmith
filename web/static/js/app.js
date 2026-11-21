@@ -3,17 +3,18 @@
 import { h, clear } from './dom.js';
 import { api, ApiError } from './api.js';
 import * as ui from './ui.js';
-import { theme, setTheme, themeLabel, wordmark } from './theme.js';
+import { themeSwitch, wordmark } from './theme.js';
+import { lucide } from './icons/lucide.js';
 import { redrawCharts } from './charts.js';
 
 const NAV = [
-  ['overview', 'Overview'],
-  ['machines', 'Machines'],
-  ['jobs', 'Jobs'],
-  ['repos', 'Repos'],
-  ['benchmarks', 'Benchmarks'],
-  ['capacity', 'Capacity'],
-  ['settings', 'Settings'],
+  ['overview', 'Overview', 'layout-dashboard'],
+  ['machines', 'Machines', 'server'],
+  ['jobs', 'Jobs', 'list-checks'],
+  ['repos', 'Repos', 'folder-git-2'],
+  ['benchmarks', 'Benchmarks', 'gauge'],
+  ['capacity', 'Capacity', 'chart-column'],
+  ['settings', 'Settings', 'settings'],
 ];
 
 const PAGES = {
@@ -65,7 +66,8 @@ function resolve({ parts }) {
 function shell(navKey) {
   const main = h('main', { class: 'main', id: 'main' });
   const outMsg = h('div', { class: 'msg err small', role: 'alert' });
-  const logout = h('button', { class: 'btn link small', type: 'button' }, 'Sign out');
+  const logout = h('button', { class: 'btn ghost small signout', type: 'button' },
+    lucide('log-out'), h('span', { class: 'lbl' }, 'Sign out'));
   logout.addEventListener('click', async () => {
     logout.disabled = true;
     outMsg.textContent = '';
@@ -81,19 +83,16 @@ function shell(navKey) {
     }
     location.hash = '#/login';
   });
-  const toggle = h('button', { class: 'btn link small theme-toggle', type: 'button' }, themeLabel());
-  toggle.addEventListener('click', () => {
-    setTheme(theme() === 'dark' ? 'light' : 'dark');
-    toggle.textContent = themeLabel();
-  });
   const foot = h('div', { class: 'side-foot' },
     api.mode ? h('span', { class: 'badge', title: 'Data is generated in the browser. Open with ?mock=0 to use the server.' }, 'mock data') : null,
-    toggle,
+    themeSwitch(),
     logout,
     outMsg);
   const side = h('aside', { class: 'side' },
     h('a', { class: 'brand', href: '#/overview', 'aria-label': 'Agent Smith, overview' }, wordmark()),
-    h('nav', { class: 'nav' }, NAV.map(([k, label]) => h('a', { href: `#/${k}`, class: k === navKey ? 'active' : null }, label))),
+    h('nav', { class: 'nav', 'aria-label': 'Main' }, NAV.map(([k, label, ico]) => h('a', {
+      href: `#/${k}`, class: k === navKey ? 'active' : null, 'aria-current': k === navKey ? 'page' : null,
+    }, lucide(ico), h('span', null, label)))),
     foot);
   clear(root).appendChild(h('div', { class: 'shell' }, side, main));
   return main;

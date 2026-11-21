@@ -4,6 +4,7 @@ import { h } from '../dom.js';
 import { api } from '../api.js';
 import { pill } from '../status.js';
 import * as ui from '../ui.js';
+import { withIcon, setLabel } from '../icons/lucide.js';
 
 export const refreshMs = 0; // forms: no auto-refresh
 export const title = () => 'Settings';
@@ -102,13 +103,13 @@ function tokenField(ctx, { kind, label, isSet, help }) {
   let clearBtn = null;
   if (isSet) {
     let armed = false, armT = null;
-    clearBtn = h('button', { class: 'btn danger', type: 'button' }, 'Remove');
+    clearBtn = h('button', { class: 'btn danger', type: 'button' }, withIcon('trash-2', 'Remove'));
     clearBtn.addEventListener('click', async () => {
       if (!armed) {
         armed = true;
         clearBtn.classList.add('armed');
-        clearBtn.textContent = 'Click again to remove';
-        armT = setTimeout(() => { armed = false; clearBtn.classList.remove('armed'); clearBtn.textContent = 'Remove'; }, 6000);
+        setLabel(clearBtn, 'Click again to remove');
+        armT = setTimeout(() => { armed = false; clearBtn.classList.remove('armed'); setLabel(clearBtn, 'Remove'); }, 6000);
         return;
       }
       clearTimeout(armT);
@@ -121,7 +122,7 @@ function tokenField(ctx, { kind, label, isSet, help }) {
         // Disarm: a failed removal must not leave a one-click removal behind.
         armed = false;
         clearBtn.classList.remove('armed');
-        clearBtn.textContent = 'Remove';
+        setLabel(clearBtn, 'Remove');
         say(msg, 'err', err.message);
         clearBtn.disabled = false;
       }
@@ -169,14 +170,14 @@ function reposPanel(ctx, store) {
       list.appendChild(h('li', null, h('span', { class: 'muted' }, 'No repos watched yet. Add one below as owner/repo.')));
     }
     for (const r of repos) {
-      const rm = store.button(h('button', { class: 'btn link small', type: 'button', 'aria-label': `Stop watching ${r}` }, 'remove'));
+      const rm = store.button(h('button', { class: 'btn ghost small', type: 'button', 'aria-label': `Remove ${r}`, title: `Stop watching ${r}` }, withIcon('x', 'Remove')));
       rm.addEventListener('click', () => save(repos.filter(x => x !== r)));
       list.appendChild(h('li', null, h('span', { class: 'mono' }, r), rm));
     }
   };
   paint();
   store.onChange(paint);
-  const form = h('form', { class: 'row' }, input, store.button(h('button', { class: 'btn', type: 'submit' }, 'Add')));
+  const form = h('form', { class: 'row' }, input, store.button(h('button', { class: 'btn', type: 'submit' }, withIcon('plus', 'Add'))));
   form.addEventListener('submit', e => {
     e.preventDefault();
     const repos = store.st.watched_repos || [];
@@ -272,7 +273,7 @@ function addMachinePanel(ctx, store) {
   });
   const msg = msgEl();
   const out = h('div');
-  const go = h('button', { class: 'btn primary', type: 'submit' }, 'Create join command');
+  const go = h('button', { class: 'btn primary', type: 'submit' }, withIcon('terminal', 'Create join command'));
   const form = h('form', null,
     h('div', { class: 'row', style: 'margin-bottom:12px' },
       h('div', { class: 'field', style: 'margin:0' }, h('label', { for: 'jt-ttl' }, 'Expires after'), ttl),
@@ -320,19 +321,19 @@ function addMachinePanel(ctx, store) {
 
 function commandBox(res, uses) {
   const pre = h('pre', { class: 'mono' }, res.command);
-  const copy = h('button', { class: 'btn', type: 'button' }, 'Copy');
+  const copy = h('button', { class: 'btn', type: 'button' }, withIcon('copy', 'Copy'));
   copy.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(res.command);
-      copy.textContent = 'Copied';
+      setLabel(copy, 'Copied');
     } catch {
       const r = document.createRange();
       r.selectNodeContents(pre);
       const s = window.getSelection();
       s.removeAllRanges(); s.addRange(r);
-      copy.textContent = 'Selected: press Ctrl+C or ⌘C';
+      setLabel(copy, 'Selected: press Ctrl+C or ⌘C');
     }
-    setTimeout(() => { copy.textContent = 'Copy'; }, 2500);
+    setTimeout(() => { setLabel(copy, 'Copy'); }, 2500);
   });
   const exp = new Date(res.expires_at);
   const when = Number.isNaN(exp.getTime()) ? 'n/a' : exp.toLocaleString('en-GB', { hour12: false });

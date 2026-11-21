@@ -36,12 +36,44 @@ table.t a:hover, .crumbs a:hover { color: var(--as-link); border-bottom-color: v
 .brand img { height: 44px; width: auto; display: block; margin: -8px 0 -6px; } /* the SVG carries its own clear space */
 .nav { display: flex; flex-direction: column; }
 .nav a {
-  border: 0; padding: 7px 18px; color: var(--as-text-muted);
+  border: 0; padding: 7px 18px 7px 16px; color: var(--as-text-muted);
   border-left: 2px solid transparent;
+  display: flex; align-items: center; gap: 9px;
 }
+.nav a .ico { width: 15px; height: 15px; flex: none; opacity: 0.85; }
+.nav a.active .ico, .nav a:hover .ico { opacity: 1; }
+.nav a:focus-visible { box-shadow: inset 0 0 0 2px var(--as-accent); }
 .nav a:hover { color: var(--as-text); background: var(--as-surface-2); }
 .nav a.active { color: var(--as-text); border-left-color: var(--as-text); background: var(--as-surface-2); }
-.side-foot { margin-top: auto; padding: 12px 18px 0; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.side-foot { margin-top: auto; padding: 12px 16px 0; display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+
+/* Icons (Lucide, js/icons/lucide.js): stroke is currentColor, so tokens drive colour */
+.ico { display: inline-block; width: 14px; height: 14px; flex: none; vertical-align: -2px; }
+
+/* Platform glyph before a machine name or its OS words (icons/platform.js) */
+.os { display: inline-flex; vertical-align: -2px; margin-right: 5px; color: var(--as-text-muted); }
+.os .ico { width: 13px; height: 13px; }
+.machine-os { white-space: nowrap; }
+
+/* Theme switch: light / dark / system, a segmented radio group */
+.theme-switch { display: inline-flex; border: 1px solid var(--as-border-strong); border-radius: var(--as-radius); padding: 2px; gap: 2px; background: var(--as-bg); }
+.theme-switch button {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 24px; padding: 0; border: 0; border-radius: var(--as-radius-sm);
+  background: transparent; color: var(--as-text-muted); cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.theme-switch button:hover { color: var(--as-text); background: var(--as-surface-2); }
+.theme-switch button.on { color: var(--as-selected-fg); background: var(--as-selected-bg); }
+.theme-switch .ico { width: 15px; height: 15px; }
+
+/* Ghost button: quiet chrome controls such as Sign out */
+.btn.ghost { background: transparent; border-color: transparent; color: var(--as-text-muted); padding: 4px 8px; margin-left: -8px; }
+.btn.ghost:hover { color: var(--as-text); background: var(--as-surface-2); border-color: var(--as-border); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+}
 .main { padding: 20px 28px 48px; min-width: 0; max-width: 1680px; }
 
 /* Page header */
@@ -67,6 +99,7 @@ table.t a:hover, .crumbs a:hover { color: var(--as-link); border-bottom-color: v
 .seg button:last-child { border-right: 0; }
 .seg button:hover { color: var(--as-text); background: var(--as-surface-2); }
 .seg button.on { color: var(--as-selected-fg); background: var(--as-selected-bg); }
+.seg button:focus-visible { box-shadow: inset 0 0 0 2px var(--as-accent); } /* .seg clips an outer ring */
 
 /* Cards */
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 8px; margin-bottom: 14px; }
@@ -204,7 +237,9 @@ input:disabled, select:disabled { color: var(--as-text-muted); background: var(-
 .btn {
   background: var(--as-surface-2); color: var(--as-text); border: 1px solid var(--as-border-strong);
   border-radius: var(--as-radius-sm); padding: 5px 12px; cursor: pointer; white-space: nowrap;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
 }
+.btn.small .ico { width: 13px; height: 13px; }
 .btn:hover { border-color: var(--as-text-muted); }
 .btn.primary { background: var(--as-selected-bg); color: var(--as-selected-fg); border-color: var(--as-selected-bg); }
 .btn.primary:hover { opacity: 0.9; }
@@ -246,10 +281,25 @@ input:disabled, select:disabled { color: var(--as-text-muted); background: var(-
 .login { width: 320px; background: var(--as-surface); border: 1px solid var(--as-border); border-radius: var(--as-radius); padding: 22px; }
 .login .brand { padding: 0 0 18px; }
 .login .brand img { height: 56px; margin: -10px 0 -6px -4px; }
-.theme-toggle { align-self: flex-start; }
 .login input { width: 100%; }
 
 /* Benchmarks matrix */
 td.fastest { background: color-mix(in srgb, var(--as-pass) 10%, transparent); }
 .mark { font-family: var(--as-font-mono); font-size: 11px; color: var(--as-pass); margin-left: 6px; }
 .ratio { color: var(--as-text-muted); font-size: 11px; margin-left: 6px; }
+
+/* Forced colors (Windows high contrast): box-shadow rings and fills are
+   dropped, so focus becomes a system-colour outline and the checked segment
+   a Highlight fill. */
+@media (forced-colors: active) {
+  input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+  .nav a:focus-visible { outline-offset: -2px; }
+  .nav a.active { border-left-color: Highlight; }
+  /* Segmented controls: selected = solid Highlight fill; focus = an inset
+     outline (never clipped by .seg's overflow, never changes size);
+     selected + focused = the fill with a HighlightText ring inside it. */
+  .theme-switch button.on, .seg button.on { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .seg button, .seg button:focus-visible { border-right-color: CanvasText; } /* Chrome tints a focused button's border */
+  .theme-switch button:focus-visible, .seg button:focus-visible { outline: 2px solid ButtonText; outline-offset: -4px; box-shadow: none; }
+  .theme-switch button.on:focus-visible, .seg button.on:focus-visible { outline-color: HighlightText; }
+}

@@ -2,6 +2,7 @@
 import { h, fmtDur, fmtPct, isNum, osLabel } from '../dom.js';
 import { api } from '../api.js';
 import * as ui from '../ui.js';
+import { osIcon } from '../icons/platform.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Benchmarks';
@@ -46,7 +47,7 @@ export function view(ctx, b) {
   const thead = h('thead', null, h('tr', null,
     h('th', null, 'Job'),
     machines.map(m => h('th', { class: 'num', title: m.os ? osLabel(m.os) : null },
-      h('a', { href: `#/machines/${encodeURIComponent(m.id)}` }, m.display_name),
+      h('span', { class: 'machine-name' }, osIcon(m.os, { labelled: false }), h('a', { href: `#/machines/${encodeURIComponent(m.id)}` }, m.display_name)),
       m.os ? h('span', { class: 'faint', style: 'margin-left:6px' }, osLabel(m.os)) : null))));
   const tbody = h('tbody', null, rows.map(r => {
     return h('tr', null,

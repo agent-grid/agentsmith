@@ -195,7 +195,7 @@ Enroll answers 502 `bad_gateway` with a fixed message when a runner spec is atta
 
 ## 7. Dashboard
 
-Dark, dense, numbers in a monospace face with tabular figures. Neutral greys, one accent variable, status colours as variables (pass, fail, running, queued, warn, offline); every status also has a shape or a word, never colour alone. Left nav: Overview · Machines · Jobs · Repos · Benchmarks · Capacity · Settings.
+Dark, dense, numbers in a monospace face with tabular figures. The sidebar has a light / dark / system theme switch (system, the default, follows the OS; the choice is remembered in the browser). Icons are a vendored subset of Lucide (ISC), drawn inline with `currentColor`; machines show a neutral platform glyph (not a vendor logo) beside their OS. Neutral greys, one accent variable, status colours as variables (pass, fail, running, queued, warn, offline); every status also has a shape or a word, never colour alone. Left nav: Overview · Machines · Jobs · Repos · Benchmarks · Capacity · Settings.
 
 1. **Overview:** cards (machines online/busy, runners busy/online, jobs in window with success %, utilization %, queue p50/p95, job minutes that ran outside the fleet on hosted/other runners); busy vs online runners over time; running now; last 20 jobs; GitHub poll status.
 2. **Machines:** table (name, OS/arch, status, runners busy/total, CPU, RAM, disk, load, utilization, last seen, CPU sparkline). **Machine detail:** CPU, memory, load and busy-runner charts (1 h / 24 h / 7 d), runners (name, scope, observed/managed, listener, busy, labels), recent jobs, rename, revoke.

@@ -4,6 +4,8 @@ import { api } from '../api.js';
 import { sparkline } from '../charts.js';
 import { machinePill } from '../status.js';
 import * as ui from '../ui.js';
+import { withIcon } from '../icons/lucide.js';
+import { osIcon } from '../icons/platform.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Machines';
@@ -29,12 +31,12 @@ function usage(pct, text, offline) {
 export function view(ctx, data) {
   const main = ctx.main;
   const items = data.items || [];
-  main.appendChild(ui.pageHead(ctx, 'Machines', h('a', { href: '#/settings?add=1', class: 'btn' }, 'Add machine')));
+  main.appendChild(ui.pageHead(ctx, 'Machines', h('a', { href: '#/settings?add=1', class: 'btn' }, withIcon('plus', 'Add machine'))));
   if (!items.length) {
     main.appendChild(ui.panel('No machines yet', ui.stateBox({
       title: 'No machines have enrolled',
       body: ['Go to Settings → Add machine to create a one-line join command, then paste it on the CI machine. It appears here within 15 s.', 'No agents in the field yet.'],
-      actions: [h('a', { href: '#/settings?add=1', class: 'btn primary' }, 'Add machine')],
+      actions: [h('a', { href: '#/settings?add=1', class: 'btn primary' }, withIcon('plus', 'Add machine'))],
     })));
     return;
   }
@@ -42,7 +44,7 @@ export function view(ctx, data) {
   const cols = [
     { label: 'Machine', cls: 'nowrap', cell: m => h('span', null,
       h('a', { href: `#/machines/${encodeURIComponent(m.id)}` }, m.display_name || m.host.hostname || m.id),
-      h('div', { class: 'small faint mono' }, `${osLabel(m.host.os)} ${m.host.arch || ''}`),
+      h('div', { class: 'small faint mono machine-os' }, osIcon(m.host.os, { labelled: false }), `${osLabel(m.host.os)} ${m.host.arch || ''}`),
       m.status === 'offline' ? h('div', { class: 'small faint' }, 'CPU, RAM, disk, load: last check-in') : null) },
     { label: 'Status', cell: m => machinePill(m.status) },
     { label: ['Runners', h('div', { class: 'faint' }, 'busy / online / total')], num: true, title: 'online includes busy', cell: m => h('span', { class: 'nowrap' }, `${m.runners.busy} / ${m.runners.online} / ${m.runners.total}`) },
