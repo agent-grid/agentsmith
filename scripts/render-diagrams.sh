@@ -40,7 +40,19 @@ command -v npx >/dev/null || { echo "render-diagrams: npx (Node.js) is required"
 command -v go >/dev/null || { echo "render-diagrams: go is required for the SVG check" >&2; exit 1; }
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+next="" prev=""
+# On any exit, including a signal mid-publish: if the old set was moved aside
+# and the new one is not in place, put the old set back; drop leftovers.
+cleanup() {
+  if [ -n "$prev" ] && [ -d "$prev" ] && [ ! -d "$out" ]; then
+    mv "$prev" "$out" || true
+  fi
+  [ -n "$next" ] && rm -rf "$next"
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 count="$(grep -c '^```mermaid' "$doc")"
 if [ "$count" -ne "${#names[@]}" ]; then
@@ -164,11 +176,10 @@ if [ -d "$out" ]; then
   mv "$out" "$prev"
 fi
 if ! mv "$next" "$out"; then
-  [ -d "$prev" ] && mv "$prev" "$out"
-  rm -rf "$next"
   echo "render-diagrams: could not publish the new SVGs; docs/diagrams/ is unchanged" >&2
-  exit 1
+  exit 1 # cleanup restores the old set
 fi
+next=""
 rm -rf "$prev" 2>/dev/null || echo "render-diagrams: published; could not remove $prev, delete it by hand" >&2
 
 echo "render-diagrams: wrote $((i * 2)) SVGs to docs/diagrams/"

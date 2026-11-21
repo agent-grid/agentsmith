@@ -97,6 +97,40 @@ check "unpublishable: the run fails" '[ "$rc" -ne 0 ]'
 check "unpublishable: docs/diagrams/ is unchanged" '[ "$(sums "$dir")" = "$before" ]'
 check "unpublishable: go build ./... still works" '(cd "$dir" && go build ./...)'
 
+# second rename fails: the old set has been moved aside, so the rollback must
+# put it back, complete and byte-identical, with no leftovers.
+mkdir -p "$work/failmv"
+cat >"$work/failmv/mv" <<'MV'
+#!/bin/sh
+case "$1" in *.diagrams.new.*) echo "fake mv: refusing $1" >&2; exit 1 ;; esac
+exec /bin/mv "$@"
+MV
+chmod 0755 "$work/failmv/mv"
+dir=$(scratch failmv)
+before=$(sums "$dir")
+rc=0
+PATH="$work/failmv:$work/bin:$PATH" FAKE_MMDC_MODE=good bash "$dir/scripts/render-diagrams.sh" >"$work/failmv.log" 2>&1 || rc=$?
+check "second rename fails: the run fails" '[ "$rc" -ne 0 ]'
+check "second rename fails: docs/diagrams/ is restored unchanged" '[ "$(sums "$dir")" = "$before" ]'
+check "second rename fails: no leftover folders" '[ -z "$(ls -a "$dir/docs" | grep "^\.diagrams")" ]'
+check "second rename fails: go build ./... still works" '(cd "$dir" && go build ./...)'
+
+# SIGTERM between the two renames: the exit trap restores the old set.
+mkdir -p "$work/termmv"
+cat >"$work/termmv/mv" <<'MV'
+#!/bin/sh
+case "$1" in *.diagrams.new.*) kill -TERM "$PPID"; sleep 1; exit 1 ;; esac
+exec /bin/mv "$@"
+MV
+chmod 0755 "$work/termmv/mv"
+dir=$(scratch termmv)
+before=$(sums "$dir")
+rc=0
+PATH="$work/termmv:$work/bin:$PATH" FAKE_MMDC_MODE=good bash "$dir/scripts/render-diagrams.sh" >"$work/termmv.log" 2>&1 || rc=$?
+check "SIGTERM mid-publish: the run fails" '[ "$rc" -ne 0 ]'
+check "SIGTERM mid-publish: docs/diagrams/ is restored unchanged" '[ "$(sums "$dir")" = "$before" ]'
+check "SIGTERM mid-publish: no leftover folders" '[ -z "$(ls -a "$dir/docs" | grep "^\.diagrams")" ]'
+
 if [ "$fails" -ne 0 ]; then
 	echo "--- bad.log"; cat "$work/bad.log"
 	echo "--- good.log"; cat "$work/good.log"
