@@ -32,6 +32,7 @@ const NODES = {
   'info': [['circle',{cx:'12',cy:'12',r:'10'}],['path',{d:'M12 16v-4'}],['path',{d:'M12 8h.01'}]],
   'circle-alert': [['circle',{cx:'12',cy:'12',r:'10'}],['line',{x1:'12',x2:'12',y1:'8',y2:'12'}],['line',{x1:'12',x2:'12.01',y1:'16',y2:'16'}]],
   'arrow-right': [['path',{d:'M5 12h14'}],['path',{d:'m12 5 7 7-7 7'}]],
+  'chevron-right': [['path',{d:'m9 18 6-6-6-6'}]],
   'arrow-left': [['path',{d:'m12 19-7-7 7-7'}],['path',{d:'M19 12H5'}]],
   'plug': [['path',{d:'M12 22v-5'}],['path',{d:'M9 8V2'}],['path',{d:'M15 8V2'}],['path',{d:'M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z'}]],
   'table': [['path',{d:'M12 3v18'}],['rect',{width:'18',height:'18',x:'3',y:'3',rx:'2'}],['path',{d:'M3 9h18'}],['path',{d:'M3 15h18'}]],

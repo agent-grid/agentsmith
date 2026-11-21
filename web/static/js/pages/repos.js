@@ -1,13 +1,22 @@
 // Repos: repo → workflow → job drill-down.
-import { h, fmtPct, fmtDur, fmtMinutes, fmtNum, isNum, na, pbar } from '../dom.js';
+//
+// The repo list is every watched repo plus any repo still in retained job
+// history (a repo that was unwatched keeps its rows), so it is titled "Repos",
+// not "Watched repos". A repo missing from it is confirmed not watched. A
+// workflow missing from a repo may just be quiet in this window, so it gets a
+// wider window, never "not found".
+import { h, fmtPct, fmtDur, fmtNum, isNum, pbar } from '../dom.js';
 import { api } from '../api.js';
 import * as ui from '../ui.js';
+import * as kit from '../kit/index.js';
 import { osSlot, fillOsSlots, ensureMachines } from '../icons/platform.js';
+import { lucide } from '../icons/lucide.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Repos';
 
 const enc = encodeURIComponent;
+const WIDEST = '30d';
 
 export async function load(ctx) {
   return api.repos(ui.windowOf(ctx, '7d'));
@@ -25,26 +34,105 @@ function winQS(ctx) {
   return w ? `?window=${enc(w)}` : '';
 }
 
-// Success below 95% warns and below 80% is bad, with the shape next to it.
-function successCell(v) {
-  if (!isNum(v)) return na();
+const PASS_TIP = ['Passed ÷ (passed + failed + timed out).', 'Cancelled and skipped jobs do not count.'];
+const QUEUE_TIP = '95th percentile of the time from GitHub creating a job to a runner starting it.';
+const TIME_TIP = ['Completed jobs only.', 'Median and 95th: one job\'s run time.', 'Runner min: all completed jobs added up.'];
+
+// Pass rate below 95% warns and below 80% is bad, with the shape next to it.
+function passCell(v) {
+  if (!isNum(v)) return kit.dash();
   const level = ui.levelOf(v, 95, 80, false);
   return h('span', { class: 'cellbar' },
     h('span', null, fmtPct(v, 1), level ? ui.flag(level, level === 'fail' ? 'below 80%' : 'below 95%') : null),
     pbar(v, level));
 }
 
-// Columns shared by every level.
+const headTip = (text, tip, label) => h('span', { class: 'th-info' }, text, kit.infoTip(tip, { label, key: `repos:${text}` }));
+const num = v => (isNum(v) ? fmtNum(v) : kit.dash());
+const dur = v => (isNum(v) ? fmtDur(v) : kit.dash());
+const mins = v => (isNum(v) ? fmtNum(v, v < 10 ? 1 : 0) : kit.dash());
+
+// A row with executions but no duration sample (still running, or completed
+// without GitHub timestamps) gets one "No recorded duration" cell across the
+// time group instead of 0 min and dashes. The rollup has no completed count,
+// so the label says only what is known.
+function noDuration(s) {
+  return !isNum(s.p50_s) && !isNum(s.p95_s) && !(s.minutes > 0) && s.jobs > 0;
+}
+
+// Columns shared by every level. group: header over adjacent columns; span:
+// a cell function that can cover the whole group (returns a node or null).
 function statCols(get) {
+  const timeSpan = x => (noDuration(get(x)) ? h('span', { class: 'muted nowrap' }, 'No recorded duration') : null);
   return [
-    { label: 'Runs', num: true, cell: x => fmtNum(get(x).runs) },
-    { label: 'Jobs', num: true, cell: x => fmtNum(get(x).jobs) },
-    { label: 'Success', num: true, title: 'success ÷ (success + failure + timed out)', cell: x => successCell(get(x).success_pct) },
-    { label: 'p50', num: true, title: 'job duration, median', cell: x => fmtDur(get(x).p50_s) },
-    { label: 'p95', num: true, cell: x => fmtDur(get(x).p95_s) },
-    { label: 'Minutes', num: true, cell: x => fmtMinutes(get(x).minutes) },
-    { label: 'Queue p95', num: true, title: ui.QUEUE_HELP, cell: x => fmtDur(get(x).queue_p95_s) },
+    { label: 'Workflow runs', num: true, cell: x => num(get(x).runs) },
+    { label: 'Job executions', num: true, cell: x => num(get(x).jobs) },
+    { label: headTip('Pass rate', PASS_TIP, 'About pass rate'), num: true, cell: x => passCell(get(x).success_pct) },
+    { group: headTip('Completed job time', TIME_TIP, 'About completed job time'), groupKey: 'time', span: timeSpan, label: 'Median', num: true, cell: x => dur(get(x).p50_s) },
+    { groupKey: 'time', label: '95th', num: true, cell: x => dur(get(x).p95_s) },
+    { groupKey: 'time', label: 'Runner min', num: true, cell: x => mins(get(x).minutes) },
+    { label: headTip('Queue time 95th', QUEUE_TIP, 'About queue time'), num: true, cell: x => dur(get(x).queue_p95_s) },
   ];
+}
+
+// Table with optional grouped headers, group-spanning cells and a trailing
+// chevron on rows that open a drill-down. The first cell's link is the
+// keyboard target; the row click and chevron are pointer conveniences.
+function rollupTable(cols, rows, { rowHref, label } = {}) {
+  const grouped = cols.some(c => c.groupKey);
+  const thCls = c => [c.num ? 'num' : null, c.opt ? 'opt' : null];
+  let head;
+  if (!grouped) {
+    head = h('tr', null, cols.map(c => h('th', { class: thCls(c), scope: 'col' }, c.label)), rowHref ? h('th', { class: 'chev', 'aria-hidden': 'true' }) : null);
+  } else {
+    const top = [], sub = [];
+    for (let i = 0; i < cols.length; i++) {
+      const c = cols[i];
+      if (!c.groupKey) { top.push(h('th', { class: thCls(c), rowspan: 2, scope: 'col' }, c.label)); continue; }
+      if (c.group) {
+        const span = cols.filter(x => x.groupKey === c.groupKey).length;
+        top.push(h('th', { class: 'grp', colspan: span, scope: 'colgroup' }, c.group));
+      }
+      sub.push(h('th', { class: [...thCls(c), 'sub'], scope: 'col' }, c.label));
+    }
+    if (rowHref) top.push(h('th', { class: 'chev', rowspan: 2, 'aria-hidden': 'true' }));
+    head = [h('tr', null, top), h('tr', null, sub)];
+  }
+  const body = rows.map(r => {
+    const tds = [];
+    for (let i = 0; i < cols.length; i++) {
+      const c = cols[i];
+      const whole = c.span ? c.span(r) : null;
+      if (whole) {
+        const span = cols.filter(x => x.groupKey === c.groupKey).length;
+        tds.push(h('td', { colspan: span, class: 'grp-cell' }, whole));
+        i += span - 1;
+        continue;
+      }
+      const v = c.cell(r);
+      tds.push(v instanceof HTMLTableCellElement ? v : h('td', { class: [c.num ? 'num' : null, c.cls || null] }, v === null || v === undefined || v === '' ? kit.dash() : v));
+    }
+    if (rowHref) tds.push(h('td', { class: 'chev', 'aria-hidden': 'true' }, lucide('chevron-right', { size: 14 })));
+    const tr = h('tr', { class: rowHref ? 'clickable' : null }, tds);
+    if (rowHref) {
+      tr.addEventListener('click', e => {
+        if (e.target.closest('a,button')) return;
+        location.hash = rowHref(r);
+      });
+    }
+    return tr;
+  });
+  return h('div', { class: 'table-wrap' }, h('table', { class: ['t', 'rollup', grouped ? 'grouped' : null], 'aria-label': label || null }, h('thead', null, head), h('tbody', null, body)));
+}
+
+// Title block for drill-downs: the parent trail above, the item as the H1.
+function drillTitle(trail, name) {
+  return h('div', { class: 'drill-title' }, ui.crumbs(trail), h('h1', { class: 'mono' }, name));
+}
+
+function widerAction(ctx, win, fallback) {
+  if (win !== WIDEST) return { label: `View ${WIDEST}`, onClick: () => ctx.setQuery({ window: WIDEST }) };
+  return fallback;
 }
 
 export function view(ctx, data) {
@@ -53,83 +141,114 @@ export function view(ctx, data) {
   const { owner, repo, workflow } = ctx.params;
   const items = data.items || [];
   const full = owner && repo ? `${owner}/${repo}` : null;
-
-  const trail = [['Repos', `#/repos${winQS(ctx)}`]];
-  if (full) trail.push([full, workflow ? repoHref(full, ctx) : null]);
-  if (workflow) trail.push([workflow, null]);
-  // The machine split's glyphs are decoration: render now, add them when the
-  // shared machine list (cached for 5 min) is in.
+  const reposHref = `#/repos${winQS(ctx)}`;
+  const panel = (title, body, opts) => main.appendChild(ui.panel(title, body, opts));
+  const bare = node => main.appendChild(h('section', { class: 'panel' }, node));
+  // Runner glyphs are decoration: render now, add them when the shared
+  // machine list (cached for 5 min) is in.
   if (workflow) ensureMachines(api.machines).then(() => fillOsSlots(main));
-  main.appendChild(ui.pageHead(ctx, full ? ui.crumbs(trail) : 'Repos', ui.windowPicker(ctx, win)));
-
-  if (!items.length) {
-    main.appendChild(ui.panel('No repos', ui.stateBox({
-      title: 'No watched repos',
-      body: 'Add owner/repo entries under Settings → Watched repos. Jobs appear after the next GitHub poll.',
-      actions: [h('a', { href: '#/settings', class: 'btn primary' }, 'Open Settings')],
-    })));
-    return;
-  }
 
   if (!full) {
+    main.appendChild(ui.pageHead(ctx, 'Repos', ui.windowPicker(ctx, win)));
+    if (!items.length) {
+      bare(kit.emptyState({ text: 'No watched repos.', action: { label: 'Add repository', href: '#/settings?watch=1', icon: 'plus', primary: true } }));
+      return;
+    }
     const cols = [
       { label: 'Repo', cell: r => h('a', { href: repoHref(r.repo, ctx), class: 'mono' }, r.repo) },
       { label: 'Workflows', num: true, cell: r => String(r.workflows.length) },
       ...statCols(r => r.stats),
     ];
-    main.appendChild(ui.panel(`Repos · ${win}`, ui.table(cols, items, { rowHref: r => repoHref(r.repo, ctx) }), { flush: true }));
+    panel(`Repos · ${win}`, rollupTable(cols, items, { rowHref: r => repoHref(r.repo, ctx), label: 'Repos' }), { flush: true });
     return;
   }
 
-  const r = items.find(x => x.repo === full);
-  if (!r) {
-    main.appendChild(ui.panel(full, ui.stateBox({ title: 'Not watched', body: `${full} is not on the watch list or has no jobs in this window.`, actions: [h('a', { href: `#/repos${winQS(ctx)}`, class: 'btn' }, 'All repos')] })));
-    return;
-  }
+  const r = items.find(x => x.repo.toLowerCase() === full.toLowerCase());
+  const name = r ? r.repo : full;
 
   if (!workflow) {
+    main.appendChild(ui.pageHead(ctx, drillTitle([['Repos', reposHref]], name), ui.windowPicker(ctx, win)));
+    if (!r) {
+      bare(kit.notFoundState({ text: 'Repository not watched.', action: { label: 'All repos', href: reposHref, icon: 'arrow-left' } }));
+      return;
+    }
     if (!r.workflows.length) {
-      main.appendChild(ui.panel(full, ui.stateBox({ title: 'No jobs in this window', body: 'Pick a wider window, or wait for the next GitHub poll.' })));
+      bare(kit.emptyState({ text: `No jobs in the last ${win}.`, action: widerAction(ctx, win, { label: 'All repos', href: reposHref, icon: 'arrow-left' }) }));
       return;
     }
     const cols = [
-      { label: 'Workflow', cell: w => h('a', { href: wfHref(full, w.workflow, ctx) }, w.workflow) },
+      { label: 'Workflow', cell: w => h('a', { href: wfHref(name, w.workflow, ctx) }, w.workflow), cls: 'trunc' },
       { label: 'Job names', num: true, cell: w => String(w.jobs.length) },
       ...statCols(w => w.stats),
     ];
-    main.appendChild(ui.panel(`Workflows in ${full} · ${win}`, ui.table(cols, r.workflows, { rowHref: w => wfHref(full, w.workflow, ctx) }), { flush: true }));
+    panel(`Workflows · ${win}`, rollupTable(cols, r.workflows, { rowHref: w => wfHref(name, w.workflow, ctx), label: 'Workflows' }), { flush: true });
     return;
   }
 
-  const w = r.workflows.find(x => x.workflow === workflow);
-  if (!w) {
-    main.appendChild(ui.panel(workflow, ui.stateBox({ title: 'No jobs in this window', body: `No ${workflow} jobs in the last ${win}.`, actions: [h('a', { href: repoHref(full, ctx), class: 'btn' }, `Back to ${full}`)] })));
+  const w = r ? r.workflows.find(x => x.workflow === workflow) : null;
+  // Compare machines only when there is something to compare in this window.
+  const benchHref = `#/benchmarks?repo=${enc(name)}&workflow=${enc(workflow)}&window=${enc(win)}`;
+  const compare = w ? kit.action({ label: 'Compare machines', href: benchHref, icon: 'chart-column' }) : null;
+  main.appendChild(ui.pageHead(ctx, drillTitle([['Repos', reposHref], [name, repoHref(name, ctx)]], workflow), ...[compare, ui.windowPicker(ctx, win)].filter(Boolean)));
+  if (!r) {
+    bare(kit.notFoundState({ text: 'Repository not watched.', action: { label: 'All repos', href: reposHref, icon: 'arrow-left' } }));
     return;
   }
-  const jobsHref = j => `#/jobs?repo=${enc(full)}&workflow=${enc(workflow)}&name=${enc(j.name)}&window=${enc(win)}`;
+  if (!w) {
+    bare(kit.emptyState({ text: `No jobs in the last ${win}.`, action: widerAction(ctx, win, { label: `Back to ${name}`, href: repoHref(name, ctx), icon: 'arrow-left' }) }));
+    return;
+  }
+  const jobsHref = j => `#/jobs?repo=${enc(name)}&workflow=${enc(workflow)}&name=${enc(j.name)}&window=${enc(win)}`;
   const cols = [
     { label: 'Job', cell: j => h('a', { href: jobsHref(j) }, j.name), cls: 'trunc' },
     ...statCols(j => j.stats),
-    { label: 'Where it ran', cell: j => machineSplit(j.machines) },
+    { label: 'Runner distribution', cell: j => runnerDistribution(j.machines, `${name}|${workflow}|${j.name}`) },
   ];
-  main.appendChild(ui.panel(`Jobs in ${workflow} · ${win}`, ui.table(cols, w.jobs), {
-    flush: true,
-    right: h('a', { href: `#/benchmarks?repo=${enc(full)}&workflow=${enc(workflow)}&window=${enc(win)}`, class: 'small' }, 'Compare machines'),
-  }));
+  panel(`Jobs · ${win}`, rollupTable(cols, w.jobs, { label: 'Jobs' }), { flush: true });
 }
 
-// Machine split: jobs and p50 per machine, with a thin proportional bar.
-// Fixed column widths (.split in app.css) so rows line up across jobs.
-function machineSplit(shares) {
-  if (!shares || !shares.length) return na();
-  const total = shares.reduce((a, s) => a + s.count, 0) || 1;
-  return h('div', { class: 'split' },
-    shares.map(s => [
-      s.machine_id
-        ? h('span', { class: 'small split-name machine-name' }, osSlot(s.machine_id), h('a', { href: `#/machines/${enc(s.machine_id)}`, title: s.machine_name }, s.machine_name))
-        : h('span', { class: 'small muted split-name' }, s.machine_name === 'other' ? 'other (unclassified)' : s.machine_name),
-      pbar((s.count / total) * 100),
-      h('span', { class: 'num small' }, `${s.count} job${s.count === 1 ? '' : 's'}`),
-      h('span', { class: 'num small muted', title: 'p50 duration' }, isNum(s.p50_s) ? `p50 ${fmtDur(s.p50_s)}` : 'p50 n/a'),
-    ]));
+// Runner distribution: one compact stacked bar per job; the per-runner
+// counts and medians sit in a disclosure under it.
+// Fleet machines first, largest share first. Each machine keeps one shade
+// (dark or mid, from a hash of its id) on every job and every refresh;
+// GitHub-hosted and unknown runners come last in the light shade.
+const FLEET_TONES = ['strong', 'mid'];
+function machineTone(id) {
+  let x = 0;
+  for (const c of id) x = (x * 31 + c.codePointAt(0)) >>> 0;
+  return FLEET_TONES[x % FLEET_TONES.length];
+}
+
+// The API's synthetic "other" bucket has no machine id; a fleet machine that
+// happens to be named "other" keeps its name.
+function runnerName(s) {
+  if (!s.machine_id && s.machine_name === 'other') return 'Unknown runner';
+  return s.machine_name;
+}
+
+// Open runner legends survive the 30 s refresh re-render.
+const openDist = new Set();
+
+function runnerDistribution(shares, key) {
+  if (!shares || !shares.length) return kit.dash();
+  shares = shares.slice().sort((a, b) => (!!b.machine_id - !!a.machine_id) || b.count - a.count);
+  const segs = shares.map(s => ({ label: runnerName(s), value: s.count, tone: s.machine_id ? machineTone(s.machine_id) : 'weak' }));
+  const bar = kit.stackBar({ segments: segs, label: 'Runner distribution', format: v => `${fmtNum(v, 0)} job${v === 1 ? '' : 's'}`, legend: false });
+  const n = shares.length;
+  const list = h('table', { class: 'dist-list' },
+    h('thead', null, h('tr', null, h('th', { scope: 'col' }, 'Runner'), h('th', { scope: 'col', class: 'num' }, 'Jobs'), h('th', { scope: 'col', class: 'num' }, 'Median'))),
+    h('tbody', null, shares.map((s, i) => h('tr', null,
+      h('td', { class: 'dist-name' }, h('i', { class: ['swatch', 'stack-seg', segs[i].tone], 'aria-hidden': 'true' }),
+        s.machine_id
+          ? h('span', { class: 'machine-name' }, osSlot(s.machine_id), h('a', { href: `#/machines/${enc(s.machine_id)}`, title: s.machine_name }, s.machine_name))
+          : h('span', { class: 'muted' }, runnerName(s))),
+      h('td', { class: 'num' }, fmtNum(s.count, 0)),
+      h('td', { class: 'num muted' }, isNum(s.p50_s) ? fmtDur(s.p50_s) : kit.dash())))));
+  const more = h('details', { class: 'dist-more', open: openDist.has(key) },
+    h('summary', { 'data-key': `dist:${key}`, tabindex: 0 }, // tabindex: refresh focus restore matches [tabindex]
+       n === 1 ? runnerName(shares[0]) : `${n} runners`), list);
+  more.addEventListener('toggle', () => { if (more.open) openDist.add(key); else openDist.delete(key); });
+  // A focus scope per job, so a machine link repeated in other rows keeps
+  // its focus across a refresh.
+  return h('div', { class: 'dist', 'data-scope': `dist:${key}` }, bar, more);
 }
