@@ -99,6 +99,7 @@ table.t a:hover, .crumbs a:hover { color: var(--as-link); border-bottom-color: v
 .seg button:last-child { border-right: 0; }
 .seg button:hover { color: var(--as-text); background: var(--as-surface-2); }
 .seg button.on { color: var(--as-selected-fg); background: var(--as-selected-bg); }
+.seg button:focus-visible { box-shadow: inset 0 0 0 2px var(--as-accent); } /* .seg clips an outer ring */
 
 /* Cards */
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 8px; margin-bottom: 14px; }
@@ -125,7 +126,7 @@ table.t a:hover, .crumbs a:hover { color: var(--as-link); border-bottom-color: v
 .attention .btn { padding: 3px 10px; }
 .page-head .sync { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
 .page-head .sync .word { color: var(--as-text-muted); }
-.updated { min-width: 12ch; text-align: right; }
+.updated { flex: none; width: 17ch; text-align: right; white-space: nowrap; overflow: hidden; } /* fixed slot: ticking text never moves the controls */
 .flag { display: inline-flex; align-items: center; margin-left: 6px; vertical-align: middle; }
 .flag.warn { color: var(--as-warn); }
 .flag.fail { color: var(--as-fail); }
@@ -299,6 +300,22 @@ input:disabled, select:disabled { color: var(--as-text-muted); background: var(-
 td.fastest { background: color-mix(in srgb, var(--as-pass) 10%, transparent); }
 .mark { font-family: var(--as-font-mono); font-size: 11px; color: var(--as-pass); margin-left: 6px; }
 .ratio { color: var(--as-text-muted); font-size: 11px; margin-left: 6px; }
+
+/* Forced colors (Windows high contrast): box-shadow rings and fills are
+   dropped, so focus becomes a system-colour outline and the checked segment
+   a Highlight fill. */
+@media (forced-colors: active) {
+  input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+  .nav a:focus-visible { outline-offset: -2px; }
+  .nav a.active { border-left-color: Highlight; }
+  /* Segmented controls: selected = solid Highlight fill; focus = an inset
+     outline (never clipped by .seg's overflow, never changes size);
+     selected + focused = the fill with a HighlightText ring inside it. */
+  .theme-switch button.on, .seg button.on { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .seg button, .seg button:focus-visible { border-right-color: CanvasText; } /* Chrome tints a focused button's border */
+  .theme-switch button:focus-visible, .seg button:focus-visible { outline: 2px solid ButtonText; outline-offset: -4px; box-shadow: none; }
+  .theme-switch button.on:focus-visible, .seg button.on:focus-visible { outline-color: HighlightText; }
+}
 
 /* Capacity and Benchmarks (pages/capacity.js, pages/benchmarks.js) */
 .cap-title { display: flex; align-items: center; gap: 8px; }
