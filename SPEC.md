@@ -216,17 +216,13 @@ Settings and `GitHubStatus` expose only the sanitized identity, the effective so
 - paginated discovery with a failed page;
 - budget continuity across rotation.
 
-**Later (not built): GitHub as the dashboard login.** An option Michael is considering, recorded here with its trade-offs; not scheduled.
-- **How:** the same device flow, identity only. The public client ID is all it needs, so no user ever adds a secret.
-- **Optional:** the local admin password stays the default and the break-glass path. It works offline and when github.com is unreachable.
-- **Who may sign in:** an allow-list of GitHub user ids (shown as usernames) or an org/team, set by the admin from the CLI or while logged in with the password. Never "first to sign in becomes admin".
-- **Trade-offs:**
-  - It depends on the shared app's registration and owner, and on GitHub's availability.
-  - Device-code phishing applies in reverse: whoever starts the sign-in gets the session. It needs its own review, the Host check, and a short pending-flow lifetime bound to the browser that started it.
-  - Membership must be rechecked on each session renewal.
-- **Not decided:** whether such sessions are read-only or admin (default read-only), and session length.
-
-**Later (not built): more people.** No usernames, passwords or email invites (a self-hosted box usually has no mail server, and they widen the attack surface). The single admin password login stays. A future viewer sign-in needs its own authentication design and its own app registration with minimum permissions. It would bind allow-list entries to immutable GitHub user ids and recheck org/team membership. It would issue a read-only dashboard session that cannot manage connections, and would never keep viewer tokens as fleet credentials. It needs the Host check (#13) first.
+**Later (not built): more people, and GitHub as a sign-in option.**
+- **Accounts:** no usernames, passwords or email invites (a self-hosted box usually has no mail server, and they widen the attack surface). The single admin password login stays, and is also the break-glass path (works offline and when github.com is down, and can be reset from the CLI).
+- **Viewers:** an optional "Sign in with GitHub" for extra people, read-only. Admin actions stay password-only.
+- **Mechanism:** the web authorization flow with PKCE on an identity-only app that each operator registers (no repository permissions), not the device flow. Device-flow sign-in can be phished in reverse: whoever starts it gets the session. The browser redirect never needs GitHub to reach the dashboard.
+- **Who may sign in:** an allow-list of immutable GitHub user, org and team ids (shown as names), set by the admin from the CLI or a password session. Never "first to sign in becomes admin". Org and team checks need a members-read permission on that app.
+- **Sessions:** short sessions with a fixed end. Membership is rechecked on each sign-in, and any unclear check denies. GitHub tokens are discarded after the identity check and never stored.
+- **Prerequisites:** the Host check (#13), an audit log, and rate limits on the new pre-login endpoint. Worth building only when several people need to view the dashboard.
 
 ## 5. API contract
 
