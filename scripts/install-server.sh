@@ -84,7 +84,7 @@ run $sudo install -m 0755 bin/agentsmith "$bin"
 # 3. Create the dashboard once. A second init would reset the password.
 first_run=0
 if [ -f "$data_dir/server.json" ]; then
-	printf 'Dashboard already set up in %s; keeping it.\n' "$data_dir"
+	printf 'Dashboard already set up in %s: skipping server init, so the admin password stays the same.\n' "$data_dir"
 else
 	first_run=1
 	# shellcheck disable=SC2086 # init_args holds separate words on purpose
