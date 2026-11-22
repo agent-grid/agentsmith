@@ -1,0 +1,61 @@
+package provider
+
+import (
+	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+)
+
+func TestClassify(t *testing.T) {
+	cases := []struct {
+		name          string
+		ranOn         string
+		labels        []string
+		runner, group string
+		want          string
+	}{
+		{"not picked up", "", []string{"blacksmith-4vcpu-ubuntu-2404"}, "", "", ""},
+		{"fleet wins over labels", api.RanOnFleet, []string{"blacksmith-4vcpu-ubuntu-2404"}, "build-1", "Default", api.ProviderFleet},
+		// The shape GitHub's jobs API returns for a Blacksmith job.
+		{"blacksmith job", api.RanOnOther, []string{"blacksmith-4vcpu-windows-2025"},
+			"blacksmith-4vcpu-windows-2025-abc123", "blacksmith scale sets - blacksmith-4vcpu-windows-2025", api.ProviderBlacksmith},
+		{"blacksmith by label only", api.RanOnOther, []string{"Blacksmith-8vcpu-ubuntu-2404"}, "", "", api.ProviderBlacksmith},
+		{"blacksmith by runner name only", api.RanOnOther, nil, "blacksmith-2vcpu-ubuntu-2404-xyz", "Default", api.ProviderBlacksmith},
+		{"blacksmith by group only", api.RanOnOther, []string{"custom"}, "runner-1", "Blacksmith scale sets", api.ProviderBlacksmith},
+		{"depot", api.RanOnOther, []string{"depot-ubuntu-24.04-4"}, "", "", api.ProviderDepot},
+		{"namespace profile", api.RanOnOther, []string{"namespace-profile-default"}, "", "", api.ProviderNamespace},
+		{"namespace legacy", api.RanOnOther, []string{"nscloud-ubuntu-22.04-amd64-4x8"}, "", "", api.ProviderNamespace},
+		{"warpbuild", api.RanOnOther, []string{"warp-ubuntu-latest-x64-4x"}, "", "", api.ProviderWarpBuild},
+		{"buildjet", api.RanOnOther, []string{"buildjet-4vcpu-ubuntu-2204"}, "", "", api.ProviderBuildJet},
+		{"ubicloud bare", api.RanOnOther, []string{"ubicloud"}, "", "", api.ProviderUbicloud},
+		{"ubicloud sized", api.RanOnOther, []string{"ubicloud-standard-4-arm"}, "", "", api.ProviderUbicloud},
+		{"github hosted", api.RanOnHosted, []string{"ubuntu-latest"}, "GitHub Actions 12", GitHubHostedGroup, api.ProviderGitHub},
+		{"github macos large", api.RanOnHosted, []string{"macos-14-large"}, "GitHub Actions 3", GitHubHostedGroup, api.ProviderGitHubLarger},
+		{"github macos xlarge", api.RanOnHosted, []string{"macos-latest-xlarge"}, "GitHub Actions 4", GitHubHostedGroup, api.ProviderGitHubLarger},
+		{"github larger in custom group", api.RanOnOther, []string{"ubuntu-24.04-16core"}, "GitHub Actions 7", "larger-runners", api.ProviderGitHubLarger},
+		{"unrecognised self-hosted", api.RanOnOther, []string{"self-hosted", "linux"}, "build-9", "Default", api.ProviderOther},
+		{"prefix must lead", api.RanOnOther, []string{"my-blacksmith-runner"}, "my-depot", "", api.ProviderOther},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Classify(tc.ranOn, tc.labels, tc.runner, tc.group); got != tc.want {
+				t.Errorf("Classify = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNamesCoverIDs(t *testing.T) {
+	ids := IDs()
+	if ids[0] != api.ProviderFleet || ids[len(ids)-1] != api.ProviderOther {
+		t.Fatalf("IDs order = %v", ids)
+	}
+	for _, id := range ids {
+		if Name(id) == id {
+			t.Errorf("provider %q has no display name", id)
+		}
+	}
+	if Name("acme") != "acme" {
+		t.Error("unknown id should read as itself")
+	}
+}

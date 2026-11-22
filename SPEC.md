@@ -73,6 +73,32 @@ Rate limits: a 403/429 with `Retry-After`, or with `x-ratelimit-remaining: 0`, i
 
 **Which machine ran a job.** `jobs.runner_id` is matched to a runner an agent reported with the same `github_runner_id` (and a compatible scope). If the agent could not read the id, the fallback is `runner_name` when exactly one machine reports that name with a compatible scope. Conflicting reports and anything else are `machine_id = NULL`. Attribution is retried for unattributed jobs of the last 72 h whenever a machine reports a runner for the first time. `ran_on` is `fleet` (attributed), `hosted` (`runner_group_name == "GitHub Actions"`; a heuristic, since larger hosted runners can sit in custom groups), `other` (unclassified: a runner we do not see, such as a third-party runner service or a machine without an agent), or absent until a runner picks the job up. Showing `hosted` and `other` is deliberate: that is the work that ran outside the fleet.
 
+#### 3.1.1 Runner providers
+
+Every job a runner picked up also has a `provider`: who supplied the runner. It is computed when jobs are read (`internal/provider`), from the job's `labels`, `runner_name` and `runner_group_name`, so a change to the rules reclassifies history. No cost estimates.
+
+1. `ran_on = fleet` → `fleet`, whatever the labels say. No `ran_on` yet → no provider.
+2. The maintained mapping, checked in this order; a provider matches when any label or the runner name starts with one of its prefixes, or the runner group contains its group word (all case-insensitive):
+
+   | `provider` | Name | Label / runner-name prefixes | Group contains |
+   |---|---|---|---|
+   | `blacksmith` | Blacksmith | `blacksmith-` | `blacksmith` |
+   | `depot` | Depot | `depot-` | `depot` |
+   | `namespace` | Namespace | `namespace-profile-`, `nscloud-` | `namespace` |
+   | `warpbuild` | WarpBuild | `warp-` | `warpbuild` |
+   | `buildjet` | BuildJet | `buildjet-` | `buildjet` |
+   | `ubicloud` | Ubicloud | `ubicloud` | `ubicloud` |
+
+   For reference, GitHub reports a Blacksmith job as `labels: ["blacksmith-4vcpu-ubuntu-2404"]`, `runner_name: "blacksmith-4vcpu-ubuntu-2404-<suffix>"`, `runner_group_name: "blacksmith scale sets - blacksmith-4vcpu-ubuntu-2404"`.
+3. Runner group `GitHub Actions` → `github-larger` when a label ends in `-large` or `-xlarge` (macOS larger runners), else `github`. Outside that group, a runner named `GitHub Actions <n>` → `github-larger` (a larger runner in a custom group). Both are heuristics.
+4. Anything else → `other`.
+
+User-defined label rules (Settings → Advanced) are checked before the maintained mapping; see §7.
+
+**API.** `Job.provider` (`internal/api` `Provider*` constants: `fleet`, `github`, `github-larger`, `blacksmith`, `depot`, `namespace`, `warpbuild`, `buildjet`, `ubicloud`, `other`). `Overview.providers` lists `{provider, name, jobs, minutes}` for every provider outside the fleet with jobs in the window, in the order of the table above (GitHub first, other last). `MachineShare.provider` is set on every share; outside the fleet there is one share per provider, named by it (`GitHub-hosted` and `other` keep their existing names). `ran_on`, `hosted_minutes` and `other_minutes` are unchanged.
+
+**UI.** Providers are shown by name wherever "outside fleet" appears: Overview minutes and jobs per provider; Jobs filter chips per provider; Repos stacked bars per provider; Benchmarks compares the same job on a provider and a fleet machine, duration and queue time side by side; the Runners chart draws outside-fleet busy runners as a series separate from the fleet's. `?mock=` data covers every provider.
+
 ### 3.2 Runners on a machine
 
 Two kinds, never mixed up:
@@ -1510,6 +1536,7 @@ type DrainSummary struct {
   - `wall_p95_s` = p95 wall time of the busiest PR-triggered workflow, measured per attempt from job rows: latest `completed_at` − earliest `created_at` among the jobs of one (run, attempt), attempts with all jobs completed. It is wall time, not a dependency critical path.
   - Hints, as plain sentences, fire when: load > 70%, peak hour > 85%, queue p95 > 120 s, workflow wall time p95 > 600 s, a pool has one machine, or hosted/other minutes > 0.
 - **Hosted and other minutes:** job minutes in the window with `ran_on` = `hosted` or `other`: work that ran outside the fleet, on GitHub-hosted runners or on runners no agent reports.
+- **Provider minutes:** the same minutes split by `provider` (§3.1.1), with the job count.
 
 ## 7. Dashboard
 
@@ -2186,6 +2213,7 @@ internal/cliutil/          exit codes, one-line errors, --json output, secret fi
 internal/runner/           discovery, add/remove/observe, keeper
 internal/stats/            sampler
 internal/service/          launchd and systemd install
+internal/provider/         runner provider classification (§3.1.1)
 internal/redact/           log redaction
 web/                       embed.go + static/ (index.html, css, js)
 scripts/install.sh · Makefile · .goreleaser.yaml · packaging/
