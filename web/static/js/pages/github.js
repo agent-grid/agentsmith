@@ -15,7 +15,7 @@ import { withIcon, setLabel, lucide } from '../icons/lucide.js';
 import * as kit from '../kit/index.js';
 import { cardState, appConfigured, shouldResume, tokenAction } from '../ghstate.js';
 import { setupStep } from './github-setup.js';
-import { copyText } from '../copy.js';
+import { copyNow, watchOpen } from '../opengh.js';
 import { rowSaver } from '../ticks.js';
 
 const DEVICE_URL = 'https://github.com/login/device';
@@ -284,9 +284,19 @@ export function githubCard(ctx, store, adv) {
     const code = h('code', { class: 'gh-code mono', 'aria-label': 'Device code' }, start.user_code);
     const status = h('div', { class: 'msg', role: 'status', 'aria-live': 'polite' });
     const go = h('a', { class: 'btn primary', href: DEVICE_URL, target: '_blank', rel: 'noopener noreferrer', id: 'gh-go' }, withIcon('copy', 'Copy code and open GitHub'));
+    // Shown when GitHub didn't open in a new tab (an embedded webview or a
+    // popup blocker): the code, large, and a plain link that opens GitHub
+    // here. A reload of Settings shows this flow again.
+    const fallback = h('div', { class: 'gh-fallback hidden', 'data-scope': 'gh-fallback' },
+      h('p', { class: 'gh-hint' }, 'GitHub didn\'t open in a new tab. Copy this code, then open GitHub:'),
+      h('code', { class: 'gh-code mono' }, start.user_code),
+      h('a', { href: DEVICE_URL, class: 'gh-open-link' }, 'Open github.com/login/device'));
+    let unwatch = null;
     go.addEventListener('click', () => {
-      copyText(start.user_code).then(how => {
-        if (how) { say(status, 'ok', 'Code copied. Paste it on GitHub.'); return; }
+      // Nothing here waits: the link opens GitHub with the click itself.
+      const how = copyNow(start.user_code);
+      if (how) say(status, 'ok', 'Code copied. Paste it on GitHub.');
+      else {
         // No way to copy here: select the code so ⌘C / Ctrl+C works.
         const r = document.createRange();
         r.selectNodeContents(code);
@@ -294,7 +304,9 @@ export function githubCard(ctx, store, adv) {
         sel.removeAllRanges();
         sel.addRange(r);
         say(status, '', 'Copy the code above, then paste it on GitHub.');
-      });
+      }
+      if (unwatch) unwatch();
+      unwatch = watchOpen({ onBlocked: () => { if (alive()) fallback.classList.remove('hidden'); } });
     });
     const cancel = h('button', { class: 'btn link small', type: 'button' }, 'Cancel');
     cancel.addEventListener('click', async () => {
@@ -308,6 +320,7 @@ export function githubCard(ctx, store, adv) {
         h('p', { class: 'gh-hint' }, 'Paste the code on GitHub, then come back here.'),
         h('p', { class: 'gh-phish small' }, 'Only use a code you started here, never one someone sent you.'),
         status,
+        fallback,
         h('div', { class: 'row gh-wait' }, h('span', { class: 'muted small' }, 'Waiting for GitHub…'), cancel)));
     const poll = async () => {
       let s;
