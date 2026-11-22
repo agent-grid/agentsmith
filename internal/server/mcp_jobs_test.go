@@ -64,6 +64,11 @@ func TestMCPToolsOnDemo(t *testing.T) {
 	if err := s.seedDemo(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	// This test checks what each tool returns on a week of demo data. Under
+	// -race on a shared CI runner, fleet_summary (overview plus
+	// what_needs_attention) can pass the 10 s production deadline, which
+	// internal/mcp tests on its own (TestToolErrors).
+	s.mcp.srv.Timeout = 2 * time.Minute
 	if got := len(s.mcp.srv.Tools); got != 13 {
 		t.Fatalf("%d tools, want 13", got)
 	}
