@@ -22,7 +22,10 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 
 site=$(mktemp -d "${TMPDIR:-/tmp}/agentsmith-release.XXXXXX")
 pid=""
-trap '[ -z "$pid" ] || { kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; }; rm -rf "$site"' EXIT
+# The script's own status, not that of the server killed here (dash
+# reports the 143 of `wait` on a killed job as the exit status).
+# shellcheck disable=SC2154 # rc is set inside the trap
+trap 'rc=$?; [ -z "$pid" ] || { kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; }; rm -rf "$site"; exit "$rc"' EXIT
 dir=$site/www
 mkdir "$dir" "$site/bin"
 python3 -I -c '
@@ -86,4 +89,8 @@ done
 AGENTSMITH_BASE_URL=http://127.0.0.1:$port AGENTSMITH_INSTALL_DIR=$site/bin AGENTSMITH_NONINTERACTIVE=1 \
 	sh "$site/www/install.sh" </dev/null
 "$site/bin/agentsmith" version
+# Stop the server here, so nothing is left for the trap to kill.
+kill "$pid" 2>/dev/null || true
+wait "$pid" 2>/dev/null || true
+pid=""
 echo "check-release: ok"
