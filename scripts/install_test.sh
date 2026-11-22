@@ -1663,6 +1663,17 @@ for sh in $shells; do
 			cmp -s "$sd/dist/agentsmith-darwin-amd64" "$www/release/agentsmith-darwin-amd64" &&
 			[ -z "$(ls -A "$sd" | grep "^\.dist\.")" ] && ! has "$log" "service install"'
 
+		# The same dashboard after a swap was cut between its renames: no
+		# dist/, the previous set in .dist.old.*. It is put back first, and
+		# stays whole when the next refresh fails too.
+		mv "$sd/dist" "$sd/.dist.old.4242"
+		inst AGENTSMITH_INSTALLER_TEST_ROOT="$troot" PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" \
+			AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_SUDO=deny \
+			FAKE_CHMOD_FAIL=/install.sh -- --server
+		check "root --server: an interrupted swap's previous dist/ is put back first" eval '[ "$rc" != 0 ] &&
+			has "$out" "put back the release files from an interrupted refresh" && [ "$(cat "$sd/dist/checksums.txt")" = old ] &&
+			[ ! -e "$sd/.dist.old.4242" ] && cmp -s "$sd/dist/agentsmith-darwin-amd64" "$www/release/agentsmith-darwin-amd64"'
+
 		home=$(fresh_dir)
 		if [ "$os" = darwin ]; then svc=$home/Library/LaunchAgents/dev.agentsmith.agent.plist; else svc=$home/.config/systemd/user/agentsmith-agent.service; fi
 		mkdir -p "$(dirname "$svc")"

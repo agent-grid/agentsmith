@@ -1419,6 +1419,24 @@ resolve_server_account() {
 	agent_home=$svc_home/.agentsmith
 	data_dir=${inst_dir:-$agent_home/server}
 
+	# A swap interrupted between its two renames leaves no dist/ and the
+	# previous set in .dist.old.*: put it back before anything else.
+	# shellcheck disable=SC2016 # expanded by the account's shell
+	restored=$(server_as /bin/sh -c '
+		d=$1/dist
+		if [ -e "$d" ] || [ -L "$d" ]; then exit 0; fi
+		for o in "$1"/.dist.old.*; do
+			if [ -d "$o" ] && [ ! -L "$o" ]; then
+				mv "$o" "$d" || exit 1
+				echo "$o"
+				exit 0
+			fi
+		done' sh "$data_dir" </dev/null) ||
+		die "$data_dir has no dist/ and the previous set in $data_dir/.dist.old.* could not be put back; nothing was changed"
+	if [ -n "$restored" ]; then
+		say "put back the release files from an interrupted refresh ($restored)"
+	fi
+
 	# server init only for a new dashboard: a database without server.json
 	# is an existing dashboard that lost its config, and init would start a
 	# new one over it.
