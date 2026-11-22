@@ -54,15 +54,31 @@ func validateGitHubApp(clientID, slug string) error {
 	return nil
 }
 
-type githubApp struct{ ClientID, Slug, Owner string }
+// githubApp is one app registration. Source is api.AppSource*.
+type githubApp struct{ ClientID, Slug, Owner, Source string }
 
-// githubApp returns the effective app: server.json's when set, else the
-// built-in one. ClientID "" means not configured.
+// githubApp returns the configured app: server.json's when set, else the
+// built-in one. ClientID "" means not configured. A Client ID pasted in
+// Settings comes in through appFor.
 func (c Config) githubApp() githubApp {
 	if c.GitHubAppClientID != "" {
-		return githubApp{ClientID: c.GitHubAppClientID, Slug: c.GitHubAppSlug}
+		return githubApp{ClientID: c.GitHubAppClientID, Slug: c.GitHubAppSlug, Source: api.AppSourceServerJSON}
 	}
-	return githubApp{ClientID: DefaultGitHubAppClientID, Slug: DefaultGitHubAppSlug, Owner: DefaultGitHubAppOwner}
+	a := githubApp{ClientID: DefaultGitHubAppClientID, Slug: DefaultGitHubAppSlug, Owner: DefaultGitHubAppOwner}
+	if a.ClientID != "" {
+		a.Source = api.AppSourceBuiltIn
+	}
+	return a
+}
+
+// appFor is the effective app for a stored connection c (nil: none):
+// server.json wins, then the dashboard-created app the connection was made
+// with, then the built-in app.
+func (s *Server) appFor(c *appCredential) githubApp {
+	if s.Cfg.GitHubAppClientID == "" && c != nil && c.UIApp {
+		return githubApp{ClientID: c.ClientID, Slug: c.Slug, Source: api.AppSourceDashboard}
+	}
+	return s.Cfg.githubApp()
 }
 
 func (a githubApp) installURL() string {
@@ -82,10 +98,15 @@ type ghState struct {
 	// discovered is the last repo discovery per connection id: in app mode,
 	// watch-list additions must come from it.
 	discovered map[string]map[string]bool
+	// extraPerms is what the last discovery found beyond read-only, per
+	// connection id (SPEC §4.1, B4). Under permMu, not mu: the connection
+	// view reads it while confirm holds mu.
+	permMu     sync.Mutex
+	extraPerms map[string][]string
 }
 
 func (s *Server) initGitHubApp() {
-	s.gh = &ghState{base: context.Background(), discovered: map[string]map[string]bool{}}
+	s.gh = &ghState{base: context.Background(), discovered: map[string]map[string]bool{}, extraPerms: map[string][]string{}}
 	m := s.mux
 	m.HandleFunc("POST /api/ui/github/device", s.requireGitHub(s.handleDeviceStart))
 	m.HandleFunc("GET /api/ui/github/device", s.requireGitHub(s.handleDeviceStatus))
@@ -94,6 +115,8 @@ func (s *Server) initGitHubApp() {
 	m.HandleFunc("GET /api/ui/github/repos", s.requireGitHub(s.handleGitHubRepos))
 	m.HandleFunc("GET /api/ui/github/connection", s.requireGitHub(s.handleConnectionGet))
 	m.HandleFunc("DELETE /api/ui/github/connection", s.requireGitHub(s.handleConnectionDelete))
+	m.HandleFunc("PUT /api/ui/github/app", s.requireGitHub(s.handleAppPut))
+	m.HandleFunc("DELETE /api/ui/github/app", s.requireGitHub(s.handleAppDelete))
 }
 
 func (g *ghState) setBase(ctx context.Context) {
@@ -117,6 +140,11 @@ type appCredential struct {
 	// Broken is "" while usable, else why the admin must reconnect:
 	// refresh_rejected or refresh_expired.
 	Broken string `json:"broken,omitempty"`
+	// UIApp: ClientID was pasted in Settings (a dashboard-created app), so
+	// it is the active app unless server.json sets one. Slug is its slug,
+	// learnt from the installations or a pasted app address.
+	UIApp bool   `json:"ui_app,omitempty"`
+	Slug  string `json:"slug,omitempty"`
 }
 
 // credVersion is what every request records: the connection and token
@@ -158,7 +186,7 @@ func (s *Server) loadAppCredential(ctx context.Context) (appCredential, bool, er
 
 // reason is why a stored connection cannot be used now, or "".
 func (s *Server) appReason(c appCredential) string {
-	if c.ClientID != s.Cfg.githubApp().ClientID {
+	if c.ClientID != s.appFor(&c).ClientID {
 		return "client_id_changed"
 	}
 	return c.Broken
@@ -219,11 +247,12 @@ func (s *Server) deleteApp(ctx context.Context) error {
 	})
 }
 
-func (s *Server) oauth() (*github.OAuth, error) {
+// oauth is the github.com OAuth client for one app's client ID.
+func (s *Server) oauth(clientID string) (*github.OAuth, error) {
 	s.gh.mu.Lock()
 	base := s.gh.oauthBase
 	s.gh.mu.Unlock()
-	return github.NewOAuth(base, s.Cfg.githubApp().ClientID)
+	return github.NewOAuth(base, clientID)
 }
 
 // refreshSkew refreshes this long before the access token expires.
@@ -277,7 +306,7 @@ func (s *Server) refreshApp(ctx context.Context, used credVersion) (appCredentia
 		s.Log.Warn("GitHub connection needs reconnecting", "reason", "refresh_expired")
 		return cur, errAppReconnect
 	}
-	oa, err := s.oauth()
+	oa, err := s.oauth(cur.ClientID)
 	if err != nil {
 		return cur, errAppReconnect
 	}
@@ -387,11 +416,29 @@ func (s *Server) newGitHubClient(cred pollCredential, onRequest func()) (*github
 
 // githubConnection is the sanitized connection view with effective sources.
 func (s *Server) githubConnection(ctx context.Context) (api.GitHubConnection, error) {
-	app := s.Cfg.githubApp()
-	out := api.GitHubConnection{State: api.GitHubAppDisconnected, ClientID: app.ClientID, AppSlug: app.Slug, AppOwner: app.Owner}
 	c, found, err := s.loadAppCredential(ctx)
 	if err != nil {
-		return out, err
+		return api.GitHubConnection{State: api.GitHubAppDisconnected}, err
+	}
+	var cp *appCredential
+	if found {
+		cp = &c
+	}
+	app := s.appFor(cp)
+	out := api.GitHubConnection{State: api.GitHubAppDisconnected, ClientID: app.ClientID, AppSlug: app.Slug, AppOwner: app.Owner, ClientIDSource: app.Source}
+	if !s.Cfg.Demo && s.Cfg.GitHubAppClientID == "" {
+		cand, have, err := s.loadCandidate(ctx)
+		if err != nil {
+			return out, err
+		}
+		if have {
+			out.Candidate = &api.GitHubAppCandidate{ClientID: cand.ClientID, AppSlug: cand.Slug}
+		}
+	}
+	if found {
+		s.gh.permMu.Lock()
+		out.ExtraPermissions = s.gh.extraPerms[c.ConnectionID]
+		s.gh.permMu.Unlock()
 	}
 	_, pollSet, err := s.Store.GetSecret(ctx, store.SecretGitHubToken)
 	if err != nil {

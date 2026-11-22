@@ -128,4 +128,7 @@ export const api = {
   githubRepos: () => call('GET', '/api/ui/github/repos'),
   githubConnection: () => call('GET', '/api/ui/github/connection'),
   githubDisconnect: () => call('DELETE', '/api/ui/github/connection', {}),
+  // body: { client_id } or { app_url } (SPEC §4.1, Set up GitHub)
+  githubAppSave: body => call('PUT', '/api/ui/github/app', body),
+  githubAppClear: () => call('DELETE', '/api/ui/github/app', {}),
 };

@@ -84,7 +84,7 @@ const SECTIONS = [
       tip: [
         'The join token is shown once; a runner spec makes it single-use and at most 1 hour.',
         'A GitHub refusal to mint a registration token answers 502 and does not use up the join token.',
-        'Copy the command from Settings → Add machine rather than retyping it.',
+        'Copy the command from Machines → Add machine rather than retyping it.',
       ],
     },
     {

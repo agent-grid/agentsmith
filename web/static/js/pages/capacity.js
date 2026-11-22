@@ -8,6 +8,8 @@ import { icon } from '../status.js';
 import * as ui from '../ui.js';
 import * as kit from '../kit/index.js';
 import { osIcon } from '../icons/platform.js';
+import { withIcon } from '../icons/lucide.js';
+import { githubReady, CONNECT_HREF, ADD_MACHINE_HREF } from '../ghstate.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Capacity';
@@ -66,13 +68,13 @@ function hasData(c) {
 // still enrolled.
 const enrolled = p => ((p && p.machines) || 0) + ((p && p.machines_draining) || 0);
 
-const ghConnected = settings => !settings || settings.github_token_set;
+const ghConnected = settings => !settings || githubReady(settings);
 
 // Truly nothing to show: one line and the next step.
 function emptyPage(ctx, c, settings, win) {
   const machines = enrolled(c.fleet);
-  if (!ghConnected(settings)) return kit.emptyState({ text: 'No jobs yet.', action: { label: 'Connect GitHub', href: '#/settings', icon: 'plug', primary: true } });
-  if (!machines) return kit.emptyState({ text: 'No machines yet.', action: { label: 'Add machine', href: '#/settings?add=1', icon: 'plus', primary: true } });
+  if (!ghConnected(settings)) return kit.emptyState({ text: 'No jobs yet.', action: { label: 'Connect GitHub', href: CONNECT_HREF, icon: 'plug', primary: true } });
+  if (!machines) return kit.emptyState({ text: 'No machines yet.', action: { label: 'Add machine', href: ADD_MACHINE_HREF, icon: 'plus', primary: true } });
   if (win !== '7d') return kit.emptyState({ text: `No jobs in the ${WINDOW_WORDS[win] || win}.`, action: { label: 'View 7 days', onClick: () => ctx.setQuery({ window: '7d' }) } });
   return kit.emptyState({ text: 'No jobs in the last 7 days.', action: { label: 'View jobs', href: '#/jobs' } });
 }
@@ -82,15 +84,15 @@ function statusRow(ctx, c, settings, win) {
   const row = (text, act) => h('div', { class: 'statusline', role: 'status' }, icon('warn'), h('span', null, text),
     h('span', { class: 'spacer' }), act ? kit.action({ ...act, small: true }) : null);
   const wider = win !== '7d' ? { label: 'View 7 days', onClick: () => ctx.setQuery({ window: '7d' }) } : null;
-  if (!ghConnected(settings)) return row('GitHub disconnected', { label: 'Connect GitHub', href: '#/settings', icon: 'plug' });
-  if (!enrolled(c.fleet)) return row('No machines yet', { label: 'Add machine', href: '#/settings?add=1', icon: 'plus' });
+  if (!ghConnected(settings)) return row('GitHub disconnected', { label: 'Connect GitHub', href: CONNECT_HREF, icon: 'plug' });
+  if (!enrolled(c.fleet)) return row('No machines yet', { label: 'Add machine', href: ADD_MACHINE_HREF, icon: 'plus' });
   if (!hasJobs(c)) return row(`No jobs in the ${WINDOW_WORDS[win] || win}.`, wider);
   // Jobs ran but no default-branch push landed: the forecast has no input.
   if (!isNum(c.fleet.load_pct) && !(c.fleet.merges_per_day_observed > 0)) return row(`No default-branch pushes in the ${WINDOW_WORDS[win] || win}.`, wider);
   return null;
 }
 
-function forecastRow(c, settings) {
+function forecastRow(ctx, c, settings) {
   const f = c.fleet;
   const target = c.merges_per_day_target;
   const load = f.load_pct;
@@ -118,8 +120,8 @@ function forecastRow(c, settings) {
       }),
       kit.statTile({
         label: 'Target merges/day', value: n1(target),
-        sub: [mode ? h('span', { class: 'tag' }, mode) : null, h('a', { href: '#/settings' }, 'Edit target')],
-        info: 'Automatic uses the observed rate. Set a fixed target in Settings.',
+        sub: [mode ? h('span', { class: 'tag' }, mode) : null, settings ? targetButton(ctx, settings) : null],
+        info: 'Automatic uses the observed rate, or set a fixed target.',
       }),
       kit.statTile({
         label: 'Runner minutes per merge', value: n1(f.runner_minutes_per_merge), unit: 'min',
@@ -131,6 +133,73 @@ function forecastRow(c, settings) {
       }),
     ],
   });
+}
+
+// Edit target: a small dialog beside the forecast gauge. "Auto (observed)"
+// saves 0, which the server reads as "use the observed rate".
+function targetButton(ctx, settings) {
+  const b = h('button', { class: 'btn link small cap-edit', type: 'button', 'data-key': 'capacity:target' }, 'Edit target');
+  b.addEventListener('click', () => targetDialog(ctx, settings, b));
+  return b;
+}
+
+function targetDialog(ctx, settings, opener) {
+  const isAuto = !(settings.merges_per_day_target > 0);
+  const mode = v => h('input', { type: 'radio', name: 'target-mode', value: v, checked: (v === 'auto') === isAuto });
+  const auto = mode('auto');
+  const set = mode('set');
+  const target = h('input', { id: 'target', type: 'number', min: '0', step: 'any', class: 'mono', placeholder: '20', 'aria-label': 'Merges per day', style: 'width:96px', value: isAuto ? '' : String(settings.merges_per_day_target) });
+  const custom = h('span', { class: 'target-custom' }, target, h('span', { class: 'muted small' }, 'merges/day'));
+  // In Auto the custom field is disabled as well as hidden, so a stale draft
+  // can never block the save.
+  const sync = () => {
+    custom.classList.toggle('hidden', !set.checked);
+    target.disabled = !set.checked;
+  };
+  auto.addEventListener('change', sync);
+  set.addEventListener('change', () => { sync(); target.focus(); });
+  sync();
+  const msg = h('div', { class: 'msg', role: 'status', 'aria-live': 'polite' });
+  const cancel = h('button', { class: 'btn', type: 'button' }, 'Cancel');
+  const save = h('button', { class: 'btn primary', type: 'submit', form: 'target-form' }, withIcon('save', 'Save target'));
+  const form = h('form', { id: 'target-form', novalidate: true },
+    h('fieldset', { class: 'choice' },
+      h('legend', { class: 'vh' }, 'Merges per day target'),
+      h('label', { class: 'choice-opt' }, auto, 'Auto (observed)'),
+      h('label', { class: 'choice-opt' }, set, 'Set target'),
+      custom),
+    msg);
+  const d = h('dialog', { class: 'dlg', 'aria-label': 'Capacity target' },
+    h('h2', null, 'Capacity target'), form, h('div', { class: 'dlg-actions' }, cancel, save));
+  cancel.addEventListener('click', () => d.close());
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    let t = 0;
+    if (set.checked) {
+      t = Number(target.value);
+      if (!target.value || !Number.isFinite(t) || t <= 0) { msg.className = 'msg err'; msg.textContent = 'Enter a target above 0.'; target.focus(); return; }
+    }
+    save.disabled = true;
+    try {
+      await api.saveSettings({ ...settings, merges_per_day_target: t });
+      d.close();
+      ctx.reload({ quiet: true, force: true });
+    } catch (err) {
+      msg.className = 'msg err';
+      msg.textContent = err.message;
+      save.disabled = false;
+    }
+  });
+  d.addEventListener('close', () => {
+    ctx.paused = false;
+    d.remove();
+    const again = ctx.main.querySelector('[data-key="capacity:target"]');
+    (again || opener).focus();
+  });
+  document.body.appendChild(d);
+  ctx.paused = true;
+  d.showModal();
+  (isAuto ? auto : target).focus();
 }
 
 function measuredRow(c, win) {
@@ -173,7 +242,7 @@ function measuredRow(c, win) {
 function checks(c, win) {
   const rows = [];
   const pools = [c.fleet, ...(c.pools || [])];
-  const addMachine = { label: 'Add machine', href: '#/settings?add=1', small: true };
+  const addMachine = { label: 'Add machine', href: ADD_MACHINE_HREF, small: true };
   // One row per condition; the pools it hits go in the muted value.
   const names = ps => ps.map(poolName).join(' · ');
   const worstLoad = pools.filter(p => loadLevel(p.load_pct)).sort((a, b) => b.load_pct - a.load_pct);
@@ -293,7 +362,7 @@ export function view(ctx, data) {
   const status = statusRow(ctx, c, settings, win);
   if (status) main.appendChild(status);
 
-  main.appendChild(forecastRow(c, settings));
+  main.appendChild(forecastRow(ctx, c, settings));
   main.appendChild(measuredRow(c, win));
   main.appendChild(checks(c, win));
   main.appendChild(poolsTable(c));

@@ -578,7 +578,7 @@ function me() {
 }
 
 function githubStatus(mode, now) {
-  if (!state.cur.github_token_set) {
+  if (!state.cur.github_token_set && !(state.cur === state.settings && gh.conn === 'connected')) {
     return { configured: false, watched_repos: state.cur.watched_repos.length };
   }
   return {
@@ -1287,8 +1287,16 @@ function getSettings() {
 }
 
 // ---------------------------------------------------------------------------
-// Connect GitHub. ?gh=disconnected|connected|reconnect|not_configured|demo|
-// pending|confirm picks the starting state (persisted for the tab).
+// Connect GitHub. ?gh= picks the starting state (persisted for the tab):
+//   not_configured  no app, no token: Connect GitHub opens "Set up GitHub"
+//   candidate       set up: a Client ID pasted, step 3 (Connect) next
+//   wide            connected, but the installation grants more than read
+//   connect         an app, no token: the one Connect GitHub button
+//   pending|confirm connecting: the device code, then the account to confirm
+//   connected       an app connection, no poll token
+//   token           no app, a poll token: "Connected with a token"
+//   disconnected    an app and a poll token (the default)
+//   reconnect|demo  reconnect needed; server run --demo
 
 const GH_KEY = 'agentsmith.mock.gh';
 const gh = (() => {
@@ -1298,7 +1306,13 @@ const gh = (() => {
     if (q.has('gh')) sessionStorage.setItem(GH_KEY, q.get('gh'));
     start = sessionStorage.getItem(GH_KEY) || start;
   } catch { /* default */ }
-  const s = { conn: start === 'connected' ? 'connected' : start === 'reconnect' ? 'reconnect_needed' : start === 'not_configured' ? 'not_configured' : start === 'demo' ? 'demo_disabled' : 'disconnected', flow: null, repoError: '' };
+  const conn = { connected: 'connected', wide: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
+  // candidate: a pasted Client ID not yet connected; uiApp: the connected
+  // dashboard-created app ({client_id, slug}).
+  const s = { conn, flow: null, repoError: '', candidate: null, uiApp: null, wide: start === 'wide' };
+  if (start === 'candidate') s.candidate = { client_id: 'Iv23liMOCKAPP001' };
+  // These start without a poll token, so the card shows the app path alone.
+  if (['not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'wide'].includes(start)) state.settings.github_token_set = false;
   if (start === 'pending' || start === 'confirm') s.flow = { state: start === 'confirm' ? 'awaiting_confirmation' : 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId() };
   return s;
 })();
@@ -1321,8 +1335,11 @@ function ghSources() {
 }
 
 function ghConnection() {
-  const c = { state: gh.conn, client_id: 'Iv1.mockclient', app_slug: 'agent-smith', sources: ghSources() };
-  if (gh.conn === 'not_configured') { delete c.client_id; delete c.app_slug; }
+  const c = { state: gh.conn, client_id: 'Iv1.mockclient', app_slug: 'agent-smith', client_id_source: 'server_json', sources: ghSources() };
+  if (gh.uiApp) Object.assign(c, { client_id: gh.uiApp.client_id, app_slug: gh.uiApp.slug || '', client_id_source: 'dashboard' });
+  if (gh.conn === 'not_configured') { delete c.client_id; delete c.app_slug; delete c.client_id_source; }
+  if (gh.candidate) c.candidate = { ...gh.candidate };
+  if (gh.wide && gh.conn === 'connected') c.extra_permissions = ['administration:write'];
   if (gh.conn === 'connected' || gh.conn === 'reconnect_needed') {
     Object.assign(c, { login: 'octo-admin', user_id: 4242, connected_at: new Date(Date.now() - 3 * 86400e3).toISOString() });
   }
@@ -1350,10 +1367,11 @@ function githubRoute(method, p, body) {
   if (gh.conn === 'demo_disabled') throw new ApiError(403, 'forbidden', 'GitHub is disabled in demo mode');
   const route = `${method} ${p}`;
   if (route === 'POST /api/ui/github/device') {
-    if (gh.conn === 'not_configured') throw new ApiError(400, 'bad_request', 'no GitHub App is configured on this server');
+    if (gh.conn === 'not_configured' && !gh.candidate) throw new ApiError(400, 'bad_request', 'no GitHub App is configured on this server');
     const cur = ghFlowState();
     if (['pending', 'awaiting_confirmation'].includes(cur.state)) throw new ApiError(409, 'conflict', 'a GitHub connection is already pending');
     gh.flow = { state: 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId() };
+    if (gh.candidate) return { user_code: 'WDJB-MJHT', verification_uri: 'https://github.com/login/device', expires_at: new Date(gh.flow.expires).toISOString(), interval_s: 5, app_slug: gh.candidate.slug || '' };
     return { user_code: 'WDJB-MJHT', verification_uri: 'https://github.com/login/device', expires_at: new Date(gh.flow.expires).toISOString(), interval_s: 5, app_slug: 'agent-smith', app_owner: 'agent-grid' };
   }
   if (route === 'GET /api/ui/github/device') return ghFlowState();
@@ -1366,14 +1384,43 @@ function githubRoute(method, p, body) {
     if (!body || body.flow_id !== gh.flow.id) throw new ApiError(409, 'conflict', 'this confirmation is for another connection attempt; reload');
     gh.flow.state = 'connected';
     gh.conn = 'connected';
+    if (gh.candidate) { gh.uiApp = { client_id: gh.candidate.client_id, slug: gh.candidate.slug || '' }; gh.candidate = null; }
     return ghConnection();
   }
   if (route === 'GET /api/ui/github/repos') {
     if (gh.conn !== 'connected') return { items: [], error: gh.conn === 'reconnect_needed' ? 'reconnect_needed' : 'not_connected' };
-    return { items: GH_REPOS, install_url: 'https://github.com/apps/agent-smith/installations/new' };
+    // A new dashboard-created app is installed nowhere yet.
+    if (gh.uiApp && !gh.uiApp.installed) {
+      const out = { items: [], error: 'no_installations' };
+      if (gh.uiApp.slug) { out.install_url = `https://github.com/apps/${gh.uiApp.slug}/installations/new`; gh.uiApp.installed = true; }
+      return out;
+    }
+    const out = { items: GH_REPOS, install_url: 'https://github.com/apps/agent-smith/installations/new' };
+    if (gh.wide) out.extra_permissions = ['administration:write'];
+    return out;
   }
   if (route === 'GET /api/ui/github/connection') return ghConnection();
+  if (route === 'PUT /api/ui/github/app') {
+    const b = body || {};
+    if (b.client_id && !b.app_url) {
+      if (!/^Iv[0-9A-Za-z.]{1,64}$/.test(b.client_id)) throw new ApiError(400, 'bad_request', 'a Client ID starts with Iv and has only letters, digits and dots');
+      gh.candidate = { client_id: b.client_id };
+      return ghConnection();
+    }
+    if (b.app_url && !b.client_id) {
+      const m = /^https:\/\/github\.com\/(?:apps|settings\/apps|organizations\/[A-Za-z0-9-]+\/settings\/apps)\/([a-z0-9-]+)\/?$/.exec(b.app_url);
+      if (!m) throw new ApiError(400, 'bad_request', "paste the app's address, like https://github.com/apps/agent-smith-1a2b");
+      if (gh.candidate) gh.candidate.slug = m[1];
+      else if (gh.uiApp) gh.uiApp.slug = m[1];
+      else throw new ApiError(409, 'conflict', 'paste the Client ID first');
+      return ghConnection();
+    }
+    throw new ApiError(400, 'bad_request', 'send client_id or app_url');
+  }
+  if (route === 'DELETE /api/ui/github/app') { gh.candidate = null; return null; }
   if (route === 'DELETE /api/ui/github/connection') {
+    if (gh.uiApp && !gh.candidate) gh.candidate = { client_id: gh.uiApp.client_id, slug: gh.uiApp.slug };
+    if (gh.uiApp) { gh.uiApp = null; gh.conn = 'not_configured'; if (gh.flow) gh.flow.state = 'cancelled'; return null; }
     gh.conn = 'disconnected';
     if (gh.flow) gh.flow.state = 'cancelled';
     return null;

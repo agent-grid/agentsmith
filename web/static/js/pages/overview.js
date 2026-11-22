@@ -10,6 +10,7 @@ import * as ui from '../ui.js';
 import * as kit from '../kit/index.js';
 import { osIcon } from '../icons/platform.js';
 import * as dr from '../drain.js';
+import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from '../ghstate.js';
 
 export const refreshMs = 10000;
 export const title = () => 'Overview';
@@ -130,7 +131,7 @@ function attentionItems(d, machines, details, ls) {
       kind: 'fail', what: 'GitHub sync failing', key: 'github-sync-error',
       meta: g.next_retry_at ? `Retry ${clock(g.next_retry_at)}` : null,
       info: kit.tipFacts([['Error', g.last_error]]),
-      action: { label: 'GitHub settings', href: '#/settings', small: true },
+      action: { label: 'GitHub settings', href: CONNECT_HREF, small: true },
     });
   }
   return items;
@@ -173,7 +174,7 @@ function githubBanner() {
   return h('div', { class: 'statusline', role: 'status', 'data-scope': 'github-banner' },
     icon('warn'), h('span', null, 'GitHub disconnected'),
     h('span', { class: 'spacer' }),
-    kit.action({ label: 'Connect GitHub', href: '#/settings', icon: 'plug', small: true }));
+    kit.action({ label: 'Connect GitHub', href: CONNECT_HREF, icon: 'plug', small: true }));
 }
 
 // Draining (SPEC §7): one row per machine with a drain, its one-line state,
@@ -311,7 +312,7 @@ function runnersChart(ctx, d, win) {
     kit.infoTip([`Bars are averages over ${bucket} buckets.`, 'Online: runners with a listener up. Busy: runners running a job.'], { label: 'About the runners chart', key: 'runners-chart' })];
   if (!has) {
     const act = d.machines.total === 0
-      ? { label: 'Add machine', href: '#/settings?add=1', icon: 'plus', small: true }
+      ? { label: 'Add machine', href: ADD_MACHINE_HREF, icon: 'plus', small: true }
       : win !== '7d' ? { label: 'Show 7 days', onClick: () => ctx.setQuery({ window: '7d' }), small: true }
         : { label: 'View machines', href: '#/machines', small: true };
     return panelWith(head, null, kit.emptyState({ text: `No runner samples in the ${words}.`, action: act, inline: true }), true);
@@ -390,7 +391,7 @@ export function view(ctx, data) {
   // First run: nothing to show yet, so one line and the next step.
   if (d.machines.total === 0 && !ls.live.length && !recent.length) {
     main.appendChild(h('section', { class: 'panel' }, kit.emptyState({
-      text: 'No machines yet.', action: { label: 'Add machine', href: '#/settings?add=1', icon: 'plus', primary: true },
+      text: 'No machines yet.', action: { label: 'Add machine', href: ADD_MACHINE_HREF, icon: 'plus', primary: true },
     })));
     return;
   }
@@ -398,7 +399,7 @@ export function view(ctx, data) {
   if (!d.github.configured) main.appendChild(githubBanner());
   if (d.machines.total === 0) {
     main.appendChild(h('div', { class: 'statusline', 'data-scope': 'no-machines' }, icon('offline'), h('span', null, 'No machines yet'),
-      h('span', { class: 'spacer' }), kit.action({ label: 'Add machine', href: '#/settings?add=1', icon: 'plus', small: true })));
+      h('span', { class: 'spacer' }), kit.action({ label: 'Add machine', href: ADD_MACHINE_HREF, icon: 'plus', small: true })));
   }
 
   const items = attentionItems(d, machines, details, ls);
@@ -421,8 +422,8 @@ export function view(ctx, data) {
   const allJobs = kit.action({ label: 'View all jobs', href: `#/jobs?window=${encodeURIComponent(win)}`, icon: 'arrow-right', small: true });
   let recentBody;
   if (recent.length) recentBody = recentTable(recent);
-  else if (!d.github.configured) recentBody = kit.emptyState({ text: 'No jobs yet.', action: { label: 'Connect GitHub', href: '#/settings', small: true }, inline: true });
-  else if (!d.github.watched_repos) recentBody = kit.emptyState({ text: 'No watched repos.', action: { label: 'Add repo', href: '#/settings', small: true }, inline: true });
+  else if (!d.github.configured) recentBody = kit.emptyState({ text: 'No jobs yet.', action: { label: 'Connect GitHub', href: CONNECT_HREF, small: true }, inline: true });
+  else if (!d.github.watched_repos) recentBody = kit.emptyState({ text: 'No watched repos.', action: { label: 'Add repo', href: WATCH_HREF, small: true }, inline: true });
   else recentBody = kit.emptyState({ text: 'No completed jobs yet.', action: { label: 'View jobs', href: '#/jobs', small: true }, inline: true });
   main.appendChild(panelWith([h('h2', null, 'Recent completed jobs')], recent.length ? allJobs : null, recentBody, true));
 }

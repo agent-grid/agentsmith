@@ -11,6 +11,7 @@ import * as kit from '../kit/index.js';
 import { pill, jobState } from '../status.js';
 import { osIcon, osOf } from '../icons/platform.js';
 import { lucide, withIcon, setLabel } from '../icons/lucide.js';
+import { githubReady, CONNECT_HREF, WATCH_HREF } from '../ghstate.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Jobs';
@@ -279,11 +280,11 @@ function firstRun(ctx, d, st) {
 }
 
 function firstRunState(ctx, d, st) {
-  if (st && !st.github_token_set) {
-    return kit.emptyState({ text: 'No jobs yet.', action: { label: 'Connect GitHub', href: '#/settings', icon: 'plug', primary: true } });
+  if (st && !githubReady(st)) {
+    return kit.emptyState({ text: 'No jobs yet.', action: { label: 'Connect GitHub', href: CONNECT_HREF, icon: 'plug', primary: true } });
   }
   if (st && !(st.watched_repos || []).length) {
-    return kit.emptyState({ text: 'No jobs yet.', action: { label: 'Add repository', href: '#/settings?watch=1', icon: 'plus', primary: true } });
+    return kit.emptyState({ text: 'No jobs yet.', action: { label: 'Add repository', href: WATCH_HREF, icon: 'plus', primary: true } });
   }
   const wider = d.window !== '30d';
   return kit.emptyState({

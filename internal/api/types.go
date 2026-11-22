@@ -860,6 +860,30 @@ const (
 	SourceNone      = "none"
 )
 
+// Where the effective app client ID comes from (GitHubConnection.ClientIDSource).
+// server.json (or the server init flag) wins over a Client ID pasted in
+// Settings, which wins over the built-in shared app.
+const (
+	AppSourceServerJSON = "server_json"
+	AppSourceDashboard  = "dashboard"
+	AppSourceBuiltIn    = "built_in"
+)
+
+// GitHubAppSetup is PUT /api/ui/github/app: exactly one of the two. ClientID
+// (^Iv[0-9A-Za-z.]{1,64}$) is saved as the candidate app, which becomes the
+// active app only when a device flow made with it is confirmed. AppURL is the
+// app's https://github.com/apps/<slug> (or settings) address, for its slug.
+type GitHubAppSetup struct {
+	ClientID string `json:"client_id,omitempty"`
+	AppURL   string `json:"app_url,omitempty"`
+}
+
+// GitHubAppCandidate is a Client ID pasted in Settings and not yet connected.
+type GitHubAppCandidate struct {
+	ClientID string `json:"client_id"`
+	AppSlug  string `json:"app_slug,omitempty"`
+}
+
 // GitHubSources is the effective credential per operation.
 type GitHubSources struct {
 	Polling      string `json:"polling"`      // app | poll_token | none
@@ -879,6 +903,14 @@ type GitHubConnection struct {
 	AppOwner    string        `json:"app_owner,omitempty"` // known for the built-in app only
 	ConnectedAt *time.Time    `json:"connected_at,omitempty"`
 	Sources     GitHubSources `json:"sources"`
+	// ClientIDSource is server_json, dashboard or built_in; empty when no
+	// app is configured.
+	ClientIDSource string              `json:"client_id_source,omitempty"`
+	Candidate      *GitHubAppCandidate `json:"candidate,omitempty"`
+	// ExtraPermissions lists installation permissions beyond Actions,
+	// Administration and Metadata read ("administration:write"), from the
+	// last repo discovery. Agent Smith still calls only read endpoints.
+	ExtraPermissions []string `json:"extra_permissions,omitempty"`
 }
 
 // GitHubDeviceStart answers POST /api/ui/github/device (no-store, to the
@@ -942,4 +974,6 @@ type GitHubRepoList struct {
 	Incomplete bool         `json:"incomplete,omitempty"`
 	Error      string       `json:"error,omitempty"`
 	InstallURL string       `json:"install_url,omitempty"` // https://github.com/apps/<slug>/installations/new
+	// ExtraPermissions: see GitHubConnection.ExtraPermissions.
+	ExtraPermissions []string `json:"extra_permissions,omitempty"`
 }

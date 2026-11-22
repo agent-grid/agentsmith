@@ -60,7 +60,7 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/login/device/code":
 		f.form(w, r)
-		if r.Form.Get("client_id") != testClientID || r.Form.Get("scope") != "offline_access" {
+		if id := r.Form.Get("client_id"); (id != testClientID && id != testUIClientID) || r.Form.Get("scope") != "offline_access" {
 			f.t.Error("device code request lacks client_id or offline_access")
 		}
 		fmt.Fprintf(w, `{"device_code":%q,"user_code":"WDJB-MJHT","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}`, sentinelDevice)
