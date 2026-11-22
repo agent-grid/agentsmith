@@ -154,3 +154,16 @@ console.log([ch.runnerChartHasData(empty), ch.runnerChartHasData(outside), ch.ru
 		t.Fatalf("runnerChartHasData = %s", got)
 	}
 }
+
+// Overview names the biggest providers outside the fleet: the stat card's
+// "mostly Blacksmith" and the Runners chart legend.
+func TestOutsideProviderNames(t *testing.T) {
+	got := runJS(t, `const p = await import("./js/providers.js");
+const u = [{ provider: "github", name: "GitHub-hosted", minutes: 40 }, { provider: "blacksmith", name: "Blacksmith", minutes: 120 },
+  { provider: "depot", name: "Depot", minutes: 40 }, { provider: "other", name: "Other", minutes: 0 }];
+console.log([p.topProviderName(u), p.outsideLabel(u), p.outsideLabel(u.slice(1, 2)), p.outsideLabel([]), p.topProviderName(null) || "-"].join(" | "));`)
+	want := "Blacksmith | Outside fleet (Blacksmith, GitHub-hosted, …) | Outside fleet (Blacksmith) | Outside fleet | -"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

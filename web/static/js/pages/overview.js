@@ -11,7 +11,7 @@ import * as kit from '../kit/index.js';
 import { osIcon } from '../icons/platform.js';
 import * as dr from '../drain.js';
 import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from '../ghstate.js';
-import { providerName } from '../providers.js';
+import { providerName, topProviderName, outsideLabel } from '../providers.js';
 
 export const refreshMs = 10000;
 export const title = () => 'Overview';
@@ -298,7 +298,8 @@ function windowRow(ctx, d, win) {
       }),
       kit.statTile({
         label: 'Outside fleet', value: fmtNum(outside, 0), unit: 'min',
-        sub: total > 0 ? [h('span', { class: 'mono' }, fmtPct((outside / total) * 100, 0)), ' of runner minutes'] : null,
+        sub: total > 0 ? [h('span', { class: 'mono' }, fmtPct((outside / total) * 100, 0)), ' of runner minutes',
+          topProviderName(providers) ? ` · mostly ${topProviderName(providers)}` : ''] : null,
         meter: kit.stackBar({
           label: 'Runner minutes',
           format: v => `${fmtNum(v, 0)} min`,
@@ -408,7 +409,7 @@ function runnersChart(ctx, d, win) {
     label: `Busy and online fleet runners, and busy runners outside the fleet, ${words}, ${bucket} buckets; hatched spans have no data`,
     tip,
   })));
-  const legendRow = legend([['online', 'Online'], ['busy', 'Busy'], ['idle', 'Idle'], ['outside', 'Outside fleet'], ['nodata', 'No data']]);
+  const legendRow = legend([['online', 'Online'], ['busy', 'Busy'], ['idle', 'Idle'], ['outside', outsideLabel(outsideProviders(d))], ['nodata', 'No data']]);
   const panel = panelWith(head, [legendRow, data.button], [runnersSummary(sum, total, stepS), box, data.box]);
   panel.draw = draw;
   return panel;
