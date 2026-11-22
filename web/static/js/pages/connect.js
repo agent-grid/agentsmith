@@ -66,7 +66,7 @@ function setupBlock(url) {
   const sn = snippets(url);
   return h('div', { class: 'ca-setup' },
     h('h3', null, 'Connect a client'),
-    h('p', { class: 'small muted' }, '1. Save the token on the machine where the agent runs (it asks for the token and stores it in a private file, tied to this dashboard):'),
+    h('p', { class: 'small muted' }, '1. Save the token on the agent\'s machine:'),
     kit.commandBox({ text: sn.login, label: 'Copy the login command' }),
     h('p', { class: 'small muted' }, '2. Add the server to the client:'),
     sn.clients.map(c => h('div', { class: 'ca-client' },
@@ -75,7 +75,7 @@ function setupBlock(url) {
       kit.commandBox({ text: c.bridge, label: `Copy the ${c.name} setup` }))),
     h('details', { class: 'facts ca-http' },
       h('summary', null, 'Connect over HTTP instead'),
-      h('p', { class: 'small muted' }, 'For an https dashboard. Put the token in AGENTSMITH_MCP_TOKEN. A token in a client\'s environment or config can be read by the agent\'s own tools, such as a shell; the bridge above keeps it out of reach.'),
+      h('p', { class: 'small muted' }, 'For an https dashboard: put the token in AGENTSMITH_MCP_TOKEN (the bridge above keeps it out of the agent\'s reach).'),
       sn.http.map(x => h('div', { class: 'ca-client' },
         h('div', { class: 'ca-client-name' }, x.name),
         kit.commandBox({ text: x.text, label: `Copy the ${x.name} setup` })))));
@@ -139,7 +139,8 @@ export function connectCard(ctx, st, { demo = false } = {}) {
   const body = h('div', { class: 'ca-panel' });
   const msg = msgEl();
   const url = dashboardURL(st);
-  const createBtn = h('button', { class: 'btn primary', type: 'button', id: 'ca-create' }, withIcon('plus', 'Create token'));
+  // Secondary: Settings keeps one primary button per state (Connect GitHub).
+  const createBtn = h('button', { class: 'btn', type: 'button', id: 'ca-create' }, withIcon('plus', 'Create token'));
   const list = h('div', { class: 'ca-list' }, kit.dash());
 
   const reload = async () => {
@@ -157,7 +158,7 @@ export function connectCard(ctx, st, { demo = false } = {}) {
 
   // append() would turn a null child into the text "null": filter first.
   body.append(...[
-    h('p', { class: 'panel-lead' }, 'Let an AI agent (Claude Code, Codex, AgentGrid) read the fleet over MCP. Tokens are read only: an agent can look, never change anything.'),
+    h('p', { class: 'panel-lead' }, 'Let an AI agent read the fleet over MCP with a read-only token.'),
     h('div', { class: 'field' },
       h('div', { class: 'flabel' }, 'MCP URL'),
       kit.commandBox({ text: `${url}/mcp`, label: 'Copy the MCP URL', id: 'ca-url' })),
