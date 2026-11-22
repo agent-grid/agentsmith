@@ -400,7 +400,8 @@ if [ "$1" = env ] && [ "$2" = -i ]; then
 		esac
 	done
 	exec env -i FAKE_LOG="$FAKE_LOG" FAKE_TOKEN_SUM="${FAKE_TOKEN_SUM:-}" FAKE_EXPECT_HOME="${FAKE_EXPECT_HOME:-}" \
-		FAKE_JOIN_FAIL="${FAKE_JOIN_FAIL:-}" FAKE_CHECK="${FAKE_CHECK:-}" FAKE_LS_KEEP="${FAKE_LS_KEEP:-}" FAKE_LS_ACL="${FAKE_LS_ACL:-}" "$@"
+		FAKE_JOIN_FAIL="${FAKE_JOIN_FAIL:-}" FAKE_CHECK="${FAKE_CHECK:-}" FAKE_LS_KEEP="${FAKE_LS_KEEP:-}" FAKE_LS_ACL="${FAKE_LS_ACL:-}" \
+		FAKE_CHMOD_FAIL="${FAKE_CHMOD_FAIL:-}" "$@"
 fi
 exec "$@"
 EOF
@@ -412,6 +413,16 @@ for last; do :; done
 if [ -f "$last/.agentsmith-installer-account" ]; then m=marker-before; else m=marker-missing; fi
 echo "chown $* $m" >>"${FAKE_LOG:?}.acct"
 EOF
+# A chmod that fails when its arguments contain FAKE_CHMOD_FAIL, to break a
+# step midway.
+cat >"$work/fakeroot/chmod" <<'EOF'
+#!/bin/sh
+if [ -n "${FAKE_CHMOD_FAIL:-}" ]; then
+	case "$*" in *"$FAKE_CHMOD_FAIL"*) echo "chmod: injected failure" >&2; exit 1 ;; esac
+fi
+exec /bin/chmod "$@"
+EOF
+chmod 0755 "$work/fakeroot/chmod"
 chmod 0755 "$work/fakeroot/id" "$work/fakeroot/getent" "$work/fakeroot/useradd" "$work/fakeroot/runuser" "$work/fakeroot/chown"
 
 # An older agentsmith on PATH that knows neither join --check nor upgrade.
@@ -1448,7 +1459,7 @@ for sh in $shells; do
 		svc=$(fresh_dir)/srv
 		db=$work/acct.srv.$n.db
 		: >"$db"
-		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
+		inst AGENTSMITH_INSTALLER_TEST_ROOT="$(fresh_dir)" PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
 			AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" FAKE_SUDO=deny -- --server
 		pdir=$(CDPATH='' cd -P -- "$dir" && pwd -P)
 		srv_log=$log
@@ -1466,7 +1477,7 @@ for sh in $shells; do
 		# Run again: same account, no second init (the password stays),
 		# dist/ refreshed, the service installed again.
 		echo stale >"$svc/.agentsmith/server/dist/install.sh"
-		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
+		inst AGENTSMITH_INSTALLER_TEST_ROOT="$(fresh_dir)" PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
 			AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" FAKE_SUDO=deny -- --server
 		check "root --server again: reuses the account, keeps the dashboard and its password, refreshes dist/ and the service" eval '[ "$rc" = 0 ] &&
 			! has "$log.acct" "useradd" && has "$out" "skipping server init" &&
@@ -1477,7 +1488,7 @@ for sh in $shells; do
 		svc=$(fresh_dir)
 		db=$work/acct.srv.$n.db
 		echo "agentsmith-server:991:agentsmith-server:$svc" >"$db"
-		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" \
+		inst AGENTSMITH_INSTALLER_TEST_ROOT="$(fresh_dir)" PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" \
 			AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_SUDO=deny -- --server
 		check "root --server: an 'agentsmith-server' account the installer did not make is never taken over" eval '[ "$rc" != 0 ] &&
 			has "$out" "this installer did not create" && nothing_installed "$dir" && [ ! -s "$log" ] && [ ! -e "$svc/.agentsmith" ]'
@@ -1486,7 +1497,7 @@ for sh in $shells; do
 		svc=$(fresh_dir)/srv
 		db=$work/acct.srv.$n.db
 		: >"$db"
-		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
+		inst AGENTSMITH_INSTALLER_TEST_ROOT="$(fresh_dir)" PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
 			AGENTSMITH_BASE_URL="$base/release-noinst" AGENTSMITH_INSTALL_DIR="$dir" FAKE_SUDO=deny -- --server
 		check "root --server: a release whose checksums.txt does not list install.sh changes nothing" eval '[ "$rc" != 0 ] &&
 			has "$out" "no single entry for install.sh" && nothing_installed "$dir" && [ ! -s "$log" ] && [ ! -e "$log.acct" ] && [ ! -e "$svc" ]'
@@ -1495,7 +1506,7 @@ for sh in $shells; do
 		svc=$(fresh_dir)/srv
 		db=$work/acct.srv.$n.db
 		: >"$db"
-		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
+		inst AGENTSMITH_INSTALLER_TEST_ROOT="$(fresh_dir)" PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
 			AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" FAKE_SUDO=deny -- \
 			--server --listen 127.0.0.1:7878 --public-url http://localhost:7878
 		check "root --server --listen --public-url: passed to server init instead of the Tailscale address" eval '[ "$rc" = 0 ] &&
@@ -1507,7 +1518,7 @@ for sh in $shells; do
 		svc=$(fresh_dir)/srv
 		db=$work/acct.srv.$n.db
 		: >"$db"
-		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
+		inst AGENTSMITH_INSTALLER_TEST_ROOT="$(fresh_dir)" PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
 			AGENTSMITH_BASE_URL="http://127.0.0.1:$closed" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" FAKE_SUDO=deny -- \
 			--server --from-dist "$www/release"
 		check "root --server --from-dist: installs from a local dist/ without downloading, then the same setup" eval '[ "$rc" = 0 ] &&
@@ -1524,7 +1535,7 @@ for sh in $shells; do
 		svc=$(fresh_dir)/srv
 		db=$work/acct.srv.$n.db
 		: >"$db"
-		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_UID=1000 FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
+		inst AGENTSMITH_INSTALLER_TEST_ROOT="$(fresh_dir)" PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_UID=1000 FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
 			AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" FAKE_SUDO=nopasswd -- --server
 		check "sudo user --server: creates the account through sudo, inits as it with sudo -u, installs the service with sudo" eval '[ "$rc" = 0 ] &&
 			installed_matches "$dir" "$www/release/$asset" && has "$log.acct" "useradd --system" && has "$log.acct" "sudo -u agentsmith-server" &&
@@ -1534,7 +1545,7 @@ for sh in $shells; do
 
 		dir=$(fresh_dir)
 		svc=$(fresh_dir)/srv
-		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_UID=1000 FAKE_ACCT_DB="$work/acct.none" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
+		inst AGENTSMITH_INSTALLER_TEST_ROOT="$(fresh_dir)" PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_UID=1000 FAKE_ACCT_DB="$work/acct.none" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
 			AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_SUDO=deny -- --server
 		check "--server whose sudo needs a password nobody can type: stops, no account, no service" eval '[ "$rc" != 0 ] &&
 			[ ! -s "$log" ] && ! has "$log.acct" "useradd" && [ ! -e "$svc" ]'
@@ -1546,6 +1557,67 @@ for sh in $shells; do
 		check "--listen without --server is a usage error (exit 2)" eval '[ "$rc" = 2 ] && nothing_installed "$dir"'
 		inst AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" -- --server --name build-1
 		check "--server with --name is a usage error (exit 2)" eval '[ "$rc" = 2 ] && nothing_installed "$dir"'
+
+		# Codex review of #131: a re-run never re-points the dashboard, never
+		# inits over a database, never leaves a mixed dist/.
+
+		# An installed dashboard service runs as builder: a bare re-run keeps
+		# that account and data directory.
+		dir=$(fresh_dir)
+		bh=$(fresh_dir)
+		troot=$(fresh_dir)
+		db=$work/acct.srv.$n.db
+		printf 'builder:992:builder:%s\nother:993:other:%s\n' "$bh" "$(fresh_dir)" >"$db"
+		mkdir -p "$bh/.agentsmith/server" "$troot/etc/systemd/system"
+		: >"$bh/.agentsmith/server/server.json"
+		printf '[Service]\nUser=builder\nExecStart=:"/usr/local/bin/agentsmith" "server" "run" "--data-dir" "%s/.agentsmith/server"\n' "$bh" \
+			>"$troot/etc/systemd/system/agentsmith-server.service"
+		inst AGENTSMITH_INSTALLER_TEST_ROOT="$troot" PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" \
+			AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_SUDO=deny -- --server
+		check "root --server again after --user builder: keeps the service's account and data directory" eval '[ "$rc" = 0 ] &&
+			! has "$log.acct" "useradd" && has "$out" "skipping server init" &&
+			log_is "service install server --user builder --data-dir $bh/.agentsmith/server home-missing no-token" &&
+			dist_staged "$bh/.agentsmith/server"'
+
+		dir=$(fresh_dir)
+		inst AGENTSMITH_INSTALLER_TEST_ROOT="$troot" PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" \
+			AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_SUDO=deny -- --server --user other
+		check "root --server --user other while the service runs as builder: refused before anything changes" eval '[ "$rc" != 0 ] &&
+			has "$out" "already runs as '"'"'builder'"'"'" && nothing_installed "$dir" && [ ! -s "$log" ] && ! has "$log.acct" "useradd"'
+
+		# A database without server.json: never a first-run init over it.
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)
+		db=$work/acct.srv.$n.db
+		echo "agentsmith-server:991:agentsmith-server:$svc" >"$db"
+		: >"$svc/.agentsmith-installer-account"
+		chmod 0600 "$svc/.agentsmith-installer-account"
+		mkdir -p "$svc/.agentsmith/server"
+		echo data >"$svc/.agentsmith/server/agentsmith.db"
+		inst AGENTSMITH_INSTALLER_TEST_ROOT="$(fresh_dir)" PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" \
+			AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_SUDO=deny -- --server
+		check "root --server: agentsmith.db without server.json is refused, no init, nothing installed" eval '[ "$rc" != 0 ] &&
+			has "$out" "has a dashboard database but no server.json" && [ ! -s "$log" ] && nothing_installed "$dir" &&
+			[ "$(cat "$svc/.agentsmith/server/agentsmith.db")" = data ] && [ ! -e "$svc/.agentsmith/server/server.json" ]'
+
+		# A refresh that fails midway keeps the previous dist/ whole.
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)/srv
+		troot=$(fresh_dir)
+		db=$work/acct.srv.$n.db
+		: >"$db"
+		inst AGENTSMITH_INSTALLER_TEST_ROOT="$troot" PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" \
+			AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_SUDO=deny -- --server
+		first_rc=$rc
+		sd=$svc/.agentsmith/server
+		echo old >"$sd/dist/checksums.txt"
+		inst AGENTSMITH_INSTALLER_TEST_ROOT="$troot" PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" \
+			AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_SUDO=deny \
+			FAKE_CHMOD_FAIL=/install.sh -- --server
+		check "root --server: a refresh that fails midway leaves the previous dist/ whole, no service step" eval '[ "$first_rc" = 0 ] && [ "$rc" != 0 ] &&
+			has "$out" "dist is unchanged" && [ "$(cat "$sd/dist/checksums.txt")" = old ] &&
+			cmp -s "$sd/dist/agentsmith-darwin-amd64" "$www/release/agentsmith-darwin-amd64" &&
+			[ -z "$(ls -A "$sd" | grep "^\.dist\.")" ] && ! has "$log" "service install"'
 
 		home=$(fresh_dir)
 		if [ "$os" = darwin ]; then svc=$home/Library/LaunchAgents/dev.agentsmith.agent.plist; else svc=$home/.config/systemd/user/agentsmith-agent.service; fi

@@ -1286,10 +1286,54 @@ fetch_verified() {
 	[ "$(sha256_of "$tmp_dir/$1" | tr 'A-F' 'a-f')" = "$sum" ] || die "SHA-256 mismatch for $1; refusing to install"
 }
 
+# installed_server: the account and data directory of the installed system
+# dashboard service (systemd User= and --data-dir, launchd UserName and
+# the argument after --data-dir), into $inst_user and $inst_dir; both
+# empty when there is none. AGENTSMITH_INSTALLER_TEST_ROOT (installer tests
+# only) prefixes the unit paths.
+installed_server() {
+	inst_user="" inst_dir=""
+	unit=${AGENTSMITH_INSTALLER_TEST_ROOT:-}/etc/systemd/system/agentsmith-server.service
+	plist=${AGENTSMITH_INSTALLER_TEST_ROOT:-}/Library/LaunchDaemons/dev.agentsmith.server.plist
+	if [ -f "$unit" ]; then
+		from=$unit
+		inst_user=$(sed -n 's/^User=//p' "$unit" 2>/dev/null | head -n 1)
+		inst_dir=$(sed -n 's/^ExecStart=.*"--data-dir" "\([^"]*\)".*/\1/p' "$unit" 2>/dev/null | head -n 1)
+	elif [ -f "$plist" ]; then
+		from=$plist
+		# Each value on the line after its key or flag, as the service writes it.
+		# shellcheck disable=SC2016 # awk program
+		val='f { sub(/^[ \t]*<string>/, ""); sub(/<\/string>[ \t]*$/, ""); print; exit }'
+		inst_user=$(awk "$val"' /^[ \t]*<key>UserName<\/key>[ \t]*$/ { f = 1 }' "$plist" 2>/dev/null)
+		inst_dir=$(awk "$val"' /^[ \t]*<string>--data-dir<\/string>[ \t]*$/ { f = 1 }' "$plist" 2>/dev/null)
+	else
+		return 0
+	fi
+	case "$inst_user" in
+	'' | *[!A-Za-z0-9._-]* | -*) die "cannot read the account from the installed dashboard service $from; nothing was changed" ;;
+	esac
+	case "$inst_dir" in
+	/*) ;;
+	*) die "cannot read the data directory from the installed dashboard service $from; nothing was changed" ;;
+	esac
+	case "$inst_dir" in
+	*[\"\\%\$\&\<\>]*) die "cannot read the data directory from the installed dashboard service $from; nothing was changed" ;;
+	esac
+}
+
 # resolve_server_account: sets $svc_user, $svc_home, $agent_home and
-# $data_dir; creates 'agentsmith-server' when it is missing.
+# $data_dir; creates 'agentsmith-server' when it is missing. An installed
+# dashboard service keeps its account and data directory: a re-run never
+# points it at others.
 resolve_server_account() {
-	if [ -n "$svc_user" ]; then
+	installed_server
+	if [ -n "$inst_user" ]; then
+		if [ -n "$svc_user" ] && [ "$svc_user" != "$inst_user" ]; then
+			die "the dashboard service already runs as '$inst_user' with $inst_dir; --user $svc_user would move it to another account and data directory. Nothing was changed. Leave out --user to update it in place"
+		fi
+		svc_user=$inst_user
+		account_exists "$svc_user" || die "the installed dashboard service names the account '$svc_user', which does not exist; nothing was changed"
+	elif [ -n "$svc_user" ]; then
 		account_exists "$svc_user" || die_usage "--user $svc_user: no such account"
 	else
 		svc_user=$server_account
@@ -1312,7 +1356,18 @@ resolve_server_account() {
 	svc_home=$(account_home "$svc_user")
 	[ -n "$svc_home" ] || die "cannot find the home directory of '$svc_user'"
 	agent_home=$svc_home/.agentsmith
-	data_dir=$agent_home/server
+	data_dir=${inst_dir:-$agent_home/server}
+
+	# server init only for a new dashboard: a database without server.json
+	# is an existing dashboard that lost its config, and init would start a
+	# new one over it.
+	first_run=0
+	if ! as_root test -f "$data_dir/server.json"; then
+		if as_root test -e "$data_dir/agentsmith.db" || as_root test -L "$data_dir/agentsmith.db"; then
+			die "$data_dir has a dashboard database but no server.json; restore server.json from a backup (or move agentsmith.db aside to start a new dashboard), then run this again. Nothing was changed"
+		fi
+		first_run=1
+	fi
 }
 
 # server_as CMD...: CMD as the dashboard's account with a fresh environment
@@ -1346,11 +1401,9 @@ tailscale_ipv4() {
 # setup_server BIN: init (first run only), stage dist/, install the service.
 setup_server() {
 	bin=$1
-	first_run=0
-	if as_root test -f "$data_dir/server.json"; then
+	if [ "$first_run" = 0 ]; then
 		say "the dashboard is already set up in $data_dir; skipping server init, so the admin password stays the same"
 	else
-		first_run=1
 		set -- "$bin" server init --data-dir "$data_dir"
 		if [ -n "$init_listen" ]; then
 			set -- "$@" --listen "$init_listen"
@@ -1374,18 +1427,37 @@ setup_server() {
 	fi
 
 	# The release files new machines install from (SPEC.md §9): every one
-	# was checked against checksums.txt above.
+	# was checked against checksums.txt above. The whole set goes into a
+	# sibling directory first, then two renames swap it in, so dist/ is the
+	# old set or the new one, never a mix of binaries and checksums.
 	say "staging the release files for joining machines in $data_dir/dist"
-	server_as mkdir -p -m 0700 "$data_dir/dist" </dev/null || die "cannot create $data_dir/dist"
+	next=$data_dir/.dist.new.$$
+	# shellcheck disable=SC2016 # expanded by the account's shell
+	server_as /bin/sh -c 'rm -rf "$1" && mkdir -m 0700 "$1"' sh "$next" </dev/null || die "cannot create $next"
 	for f in $dist_files; do
 		case "$f" in
 		checksums.txt) m=0644 ;;
 		*) m=0755 ;;
 		esac
 		# shellcheck disable=SC2016 # expanded by the account's shell
-		server_as /bin/sh -c 'umask 077 && cat >"$1.new" && chmod "$2" "$1.new" && mv -f "$1.new" "$1"' sh "$data_dir/dist/$f" "$m" <"$tmp_dir/$f" ||
-			die "cannot write $data_dir/dist/$f"
+		if ! server_as /bin/sh -c 'umask 077 && cat >"$1" && chmod "$2" "$1"' sh "$next/$f" "$m" <"$tmp_dir/$f"; then
+			server_as rm -rf "$next" </dev/null || true
+			die "cannot write $next/$f; $data_dir/dist is unchanged"
+		fi
 	done
+	# shellcheck disable=SC2016 # expanded by the account's shell
+	if ! server_as /bin/sh -c '
+		d=$1/dist next=$2 prev=$1/.dist.old.$3
+		rm -rf "$prev"
+		if [ -e "$d" ] || [ -L "$d" ]; then mv "$d" "$prev" || exit 1; fi
+		if ! mv "$next" "$d"; then
+			if [ -e "$prev" ]; then mv "$prev" "$d"; fi
+			exit 1
+		fi
+		rm -rf "$prev"' sh "$data_dir" "$next" "$$" </dev/null; then
+		server_as rm -rf "$next" </dev/null || true
+		die "cannot swap in the new $data_dir/dist; the previous set is kept"
+	fi
 
 	# Root runs only the installed binary, after re-checking its SHA-256.
 	say "installing the dashboard service (system service running as $svc_user)"
