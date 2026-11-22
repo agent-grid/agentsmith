@@ -76,7 +76,7 @@ codex mcp add agentsmith -- agentsmith mcp https://dash.example.com
 }
 ```
 
-The token stays in the bridge's file, never in `roles.json`, which usually lives in your repo.
+The token stays in the bridge's file, never in `roles.json`, which usually lives in your repo. If **Settings → Agents → Agent execution** is **Interactive CLI**, Claude workers ignore a role's `mcpServers`: add `"backend": "sdk"` to the role.
 
 Then start a new session and ask, for example:
 
