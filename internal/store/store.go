@@ -35,6 +35,16 @@ var memSeq atomic.Int64
 // Store wraps the database handle. Queries live in the files listed above.
 type Store struct {
 	DB *sql.DB
+	// Clock is the time used for read-time rules such as unconfirmed jobs;
+	// nil means time.Now. The server points it at its own clock.
+	Clock func() time.Time
+}
+
+func (s *Store) now() time.Time {
+	if s.Clock != nil {
+		return s.Clock()
+	}
+	return time.Now()
 }
 
 // Open opens (creating if needed) the database at path and applies

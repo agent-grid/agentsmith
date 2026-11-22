@@ -260,6 +260,12 @@ func outsideBusy(points []api.OverviewPt, records []store.JobRecord, bucket time
 		start, end := job.StartedAt.Unix(), now.Unix()
 		if job.CompletedAt != nil {
 			end = job.CompletedAt.Unix()
+		} else if job.Unconfirmed {
+			// Running only as far as GitHub confirmed it.
+			end = start
+			if job.ConfirmedAt != nil {
+				end = max(start, job.ConfirmedAt.Unix())
+			}
 		}
 		for i, p := range points {
 			lo, hi := max(start, p.T.Unix()), min(end, p.T.Add(bucket).Unix())
@@ -281,7 +287,14 @@ func runningAfter(records []store.JobRecord, from time.Time) []store.JobRecord {
 		if job.Provider == "" || job.Provider == api.ProviderFleet || job.StartedAt == nil {
 			continue
 		}
-		if job.CompletedAt == nil || job.CompletedAt.After(from) {
+		end := job.CompletedAt
+		if end == nil && job.Unconfirmed {
+			end = job.ConfirmedAt // running only as far as GitHub confirmed it
+			if end == nil {
+				continue
+			}
+		}
+		if end == nil || end.After(from) {
 			out = append(out, job)
 		}
 	}

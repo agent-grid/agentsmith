@@ -339,7 +339,8 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp
 	}
 	waits := map[key]*wait{}
 	for _, q := range queued {
-		if !selfHosted(q.Labels) || now.Sub(q.CreatedAt) <= attnQueueWaitCrit {
+		// An unconfirmed row may have started long ago: not a stalled queue.
+		if q.Unconfirmed || !selfHosted(q.Labels) || now.Sub(q.CreatedAt) <= attnQueueWaitCrit {
 			continue
 		}
 		labels := cleanLabels(q.Labels)

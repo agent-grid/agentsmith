@@ -60,8 +60,13 @@ func (s *Store) MachineSeries(ctx context.Context, machineID string, since time.
 // the one waiting longest, over every queued job, not a page of them. repo
 // and workflow filter when set.
 func (s *Store) QueuedSummary(ctx context.Context, from time.Time, repo, workflow string) (n int, oldest time.Time, oldestID int64, err error) {
-	where := `status='queued' AND conclusion<>'skipped' AND created_at>=?`
-	args := []any{Unix(from)}
+	// Only jobs GitHub confirmed as queued (SPEC.md §3.1 "Unconfirmed jobs").
+	fresh, err := s.jobFreshness(ctx)
+	if err != nil || !fresh.syncing {
+		return 0, oldest, 0, err
+	}
+	where := `status='queued' AND conclusion<>'skipped' AND created_at>=? AND synced_at>=?`
+	args := []any{Unix(from), Unix(fresh.lastSuccess)}
 	if repo != "" {
 		where += ` AND repo=?`
 		args = append(args, strings.ToLower(repo))

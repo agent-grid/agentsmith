@@ -645,6 +645,12 @@ type Job struct {
 	MachineName string     `json:"machine_name,omitempty"`
 	Labels      []string   `json:"labels,omitempty"`
 	HTMLURL     string     `json:"html_url,omitempty"`
+	// Unconfirmed marks an open job (not completed) whose state GitHub has
+	// not confirmed since the last successful sync, or while GitHub is not
+	// syncing: it may have finished (SPEC.md §3.1 "Unconfirmed jobs").
+	// ConfirmedAt is when the poller last read it, absent if never.
+	Unconfirmed bool       `json:"unconfirmed,omitempty"`
+	ConfirmedAt *time.Time `json:"confirmed_at,omitempty"`
 }
 
 type RollupStats struct {

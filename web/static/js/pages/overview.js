@@ -5,7 +5,7 @@
 import { h, fmtPct, fmtDur, fmtNum, isNum, ago, elapsed } from '../dom.js';
 import { api } from '../api.js';
 import { runnerStates, runnerSummary, runnerChartHasData, legend, chartSlot, dataToggle } from '../charts.js';
-import { pill, icon, jobPill } from '../status.js';
+import { pill, icon, jobPill, unconfirmedCell } from '../status.js';
 import * as ui from '../ui.js';
 import * as kit from '../kit/index.js';
 import { osIcon } from '../icons/platform.js';
@@ -54,15 +54,19 @@ const viewMachine = id => ({ label: 'View machine', href: machineHref(id), small
 // 7-day window covers all of them (its default 24 h would drop older ones).
 const QUEUE_HREF = '#/jobs?window=7d&status=queued';
 
+// Counts take only jobs GitHub confirmed; unconfirmed rows (SPEC.md §3.1)
+// stay in the table, marked, but are not "running now" or "waiting".
 function liveState(d) {
   const live = d.running || [];
   const capped = live.length >= LIVE_CAP;
-  const waiting = live.filter(j => j.status !== 'in_progress');
+  const confirmed = live.filter(j => !j.unconfirmed);
+  const unconfirmed = live.length - confirmed.length;
+  const waiting = confirmed.filter(j => j.status !== 'in_progress');
   const oldest = waiting.reduce((a, j) => Math.max(a, elapsed(j.created_at) || 0), 0);
   // The Jobs status filter takes one value; link only when it covers all of them.
   const allQueued = waiting.length > 0 && waiting.every(j => j.status === 'queued');
-  const onFleet = live.filter(j => j.status === 'in_progress' && j.ran_on === 'fleet').length;
-  return { live, capped, waiting, running: live.length - waiting.length, onFleet, oldest, allQueued };
+  const onFleet = confirmed.filter(j => j.status === 'in_progress' && j.ran_on === 'fleet').length;
+  return { live, capped, waiting, running: confirmed.length - waiting.length, onFleet, oldest, allQueued, unconfirmed };
 }
 
 // Everything wrong right now, worst first. Each row: a status shape, the
@@ -439,8 +443,8 @@ function liveTable(jobs) {
     { label: 'Repo', cell: j => h('span', { class: 'mono' }, j.repo), cls: 'trunc' },
     { label: 'Workflow', cell: j => j.workflow, cls: 'trunc' },
     { label: 'Ran on', cell: j => ui.ranOnCell(j) },
-    { label: 'Waited', num: true, title: ui.QUEUE_HELP, cell: j => (j.status === 'in_progress' ? ui.queueCell(j) : elapsedCell(j.created_at, 'Waiting so far')) },
-    { label: 'Running for', num: true, cell: j => (j.status === 'in_progress' ? elapsedCell(j.started_at, 'Running so far') : null) },
+    { label: 'Waited', num: true, title: ui.QUEUE_HELP, cell: j => (j.status === 'in_progress' ? ui.queueCell(j) : j.unconfirmed ? unconfirmedCell(j) : elapsedCell(j.created_at, 'Waiting so far')) },
+    { label: 'Running for', num: true, cell: j => (j.status !== 'in_progress' ? null : j.unconfirmed ? unconfirmedCell(j) : elapsedCell(j.started_at, 'Running so far')) },
   ], jobs, { rowKey: j => `job:${j.id}` });
 }
 
@@ -495,7 +499,7 @@ export function view(ctx, data) {
 
   // Live work is the primary table; it ignores the window.
   const liveHead = [h('h2', null, 'Live jobs'),
-    ls.live.length ? h('span', { class: 'muted small' }, `${liveCount(ls.running, ls.capped)} running · ${liveCount(ls.waiting.length, ls.capped)} waiting${ls.capped ? ` · first ${LIVE_CAP} shown` : ''}`) : null];
+    ls.live.length ? h('span', { class: 'muted small' }, `${liveCount(ls.running, ls.capped)} running · ${liveCount(ls.waiting.length, ls.capped)} waiting${ls.unconfirmed ? ` · ${ls.unconfirmed} not confirmed` : ''}${ls.capped ? ` · first ${LIVE_CAP} shown` : ''}`) : null];
   main.appendChild(panelWith(liveHead, null,
     ls.live.length ? liveTable(ls.live) : kit.emptyState({ text: 'Nothing running or waiting.', action: { label: 'View jobs', href: '#/jobs', small: true }, inline: true }),
     true));

@@ -50,8 +50,30 @@ export function pill(kind, word, title) {
 }
 
 // Job status → [kind, word]. Status and conclusion are GitHub's values.
+// Unconfirmed jobs (SPEC.md §3.1): open locally, but GitHub has not
+// confirmed them since the last successful sync, or GitHub is not syncing.
+// They may have finished, so they never show an open-ended elapsed time.
+export function unconfirmedSince(job) {
+  if (!job.confirmed_at) return 'never confirmed by GitHub';
+  const t = new Date(job.confirmed_at);
+  const today = new Date().toDateString() === t.toDateString();
+  const when = t.toLocaleString('en-GB', today
+    ? { hour: '2-digit', minute: '2-digit', hour12: false }
+    : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+  return `not confirmed since ${when}`;
+}
+
+// "Running? · not confirmed since 05:07": the cell text for an unconfirmed
+// job, in place of "Running 17h".
+export function unconfirmedCell(job) {
+  const word = job.status === 'in_progress' ? 'Running?' : 'Waiting?';
+  return h('span', { class: 'muted nowrap unconfirmed', title: 'GitHub has not confirmed this job since its last successful sync; it may have finished.' },
+    `${word} · ${unconfirmedSince(job)}`);
+}
+
 export function jobState(job) {
   const st = job.status;
+  if (job.unconfirmed && st !== 'completed') return ['warn', st === 'in_progress' ? 'running?' : `${st === 'queued' ? 'queued' : st}?`];
   if (st === 'in_progress') return ['running', 'running'];
   if (st === 'queued' || st === 'waiting' || st === 'pending' || st === 'requested') return ['queued', st === 'queued' ? 'queued' : st];
   if (st === 'completed') {
