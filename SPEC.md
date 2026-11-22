@@ -29,6 +29,7 @@ Non-goals for v0: executing jobs ourselves (GitHub's runner does that), autoscal
 3. **Add a machine (one command).** Machines → **Add machine** says which address the new machine must reach (with a "Not on your tailnet yet?" hint for a Tailscale address or name) and shows the short join link `curl -fsS --connect-timeout 10 [-x ''] <public-url>/join/<code> | sh` (§4, Short join link; single use, 15 minutes). Behind "Show full command", and in its place when the server's `dist/install.sh` predates short links, it shows:
    `if as_sh=$(curl -fsS --connect-timeout 10 --proto '=https' -L --max-redirs 0 -w '%{http_code}' '<public-url>/install.sh'); then case $as_sh in *200) printf '%s\n' "${as_sh%200}" | AGENTSMITH_JOIN_TOKEN=asj_… sh -s -- --join '<public-url>';; *) echo 'agentsmith: install.sh was not served with HTTP 200' >&2; false;; esac` (for a plain-HTTP dashboard on a private overlay, `--noproxy '*'` replaces `--proto '=https'` and `--allow-http` is appended)
    The script runs only when curl fetched all of it from that origin with no redirect (§9.1, Dashboard). The server itself serves the installer and binaries, so a new machine needs no GitHub access to enroll. The script installs the binary, enrolls, and installs the agent service. On a machine already enrolled with that server it upgrades in place instead and sends no token (§9.1). The machine appears within 15 s.
+   Or, from the machine (design, §4.2): `agentsmith up <public-url>` prints a link and a match code; the admin approves it in the dashboard; no token is created or pasted.
 4. **Give it a runner.** Either tick "create a runner" when creating the join token (repo, labels, count), or later run `agentsmith runner add --repo owner/repo --labels x --token -` with a GitHub registration token on stdin.
 5. **Existing runners.** The agent finds runners that already run on the machine and reports them. It never starts, stops, reconfigures or deletes a runner it did not create.
 6. **Use it.** `runs-on: [self-hosted, linux, x64]` or a custom label such as `runs-on: [self-hosted, my-fleet]`.
@@ -584,7 +585,7 @@ serving ──drain──▶ pending ──agent reports this rev──▶ drain
 The dashboard is for a private network (Tailscale, WireGuard or a trusted LAN). We defend against: other hosts on the network, a leaked join token or agent credential, a CI job on a runner trying to reach Agent Smith's secrets, and secrets leaking through UI, logs or API.
 
 - **Bind and URL.** Default listen is `127.0.0.1:7878`. `server init --tailscale` asks the local `tailscale ip -4` and binds only that address. Any other address needs an explicit `--listen`. `public_url` (flag `--public-url`, stored in `server.json`) is what join commands and the installer use. Plain HTTP to a non-loopback address is only for an encrypted overlay, and the admin has to say so: `server init --tailscale` records `plain_http_ok`, any other non-loopback http URL needs `--insecure-http`. Without that approval or TLS, `server run` refuses to start on a non-loopback address (and join tokens are refused); a `--listen` override that differs from the stored address needs `run --insecure-http` again. `--tls-cert/--tls-key` turn on HTTPS.
-- **Agent side of transport.** `join` and the agent refuse a plain `http://` server that is not loopback unless enrolled with `--allow-http` (the generated join command adds it when `public_url` is http). With https the certificate is always verified.
+- **Agent side of transport.** `join` and the agent refuse a plain `http://` server that is not loopback unless enrolled with `--allow-http` (the generated join command adds it when `public_url` is http). With https the certificate is always verified. Design (§4.2, Plain HTTP over Tailscale): `join` and `up` will also accept plain HTTP without the flag when the path is checked to run over Tailscale, stored as `transport: tailnet` and re-checked on every agent connection.
 - **Dashboard login.** One admin. `server init` generates a 24-character password, prints it once, stores bcrypt (cost 12); `--password-stdin` sets a chosen one instead and `--password-file F` writes the generated one to a `0600` file without printing it. `server passwd` resets (stdin or generated, same flags). Session: 32 random bytes in cookie `as_session` on the default port 7878, `as_session_<port>` on any other listen port, so two dashboards on one host (production and a preview) keep separate sessions (`HttpOnly`, `SameSite=Strict`, `Path=/`, `Secure` under TLS); the server stores only its SHA-256; 14-day expiry; logout deletes it. Login: 5 failures per 5 min per client IP, then 429. Constant-time comparisons. Login runs bcrypt outside any write transaction, then inserts the session in one transaction that first re-reads the stored hash and inserts only if it is still the hash that was checked. A reset writes a new hash (fresh salt, even for the same password) and purges sessions in one transaction, so a login that overlaps a reset either fails with 401 or has its session purged; it never keeps a session for the old password. That purge is also how a stolen session is ended (§3.4).
 - **Browser boundary.** Everything under `/api/ui/` except `POST /api/ui/login` needs a session. Every state-changing request, login included, must carry an `Origin` equal to `public_url`'s origin or to `scheme://Host` of the request, and `Content-Type: application/json`; otherwise 403. Responses carry `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a CSP of `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:`. The UI writes all dynamic text with `textContent` and only links to `https://github.com/…` URLs. Runner, branch, workflow and job names are attacker-influenced strings.
 - **Enrollment.** Join token: `asj_` + 32 random bytes (base32), stored as SHA-256 with expiry (default 1 h) and uses (default 1). Enroll is one transaction: check expiry and uses, decrement, create machine and credential. The agent credential is `asa_` + 32 random bytes, stored as SHA-256 server-side and in `agent.json` (`0600`) on the machine. The token is read from stdin (`-`), a file (`--token-file`) or `AGENTSMITH_JOIN_TOKEN`; passing it as an argument works but is discouraged and prints a warning. The pasted one-line command puts a single-use, one-hour token in shell history; the installer also takes `--join-token-file`, or no token, and then prompts for it on the terminal without echo (never under `--non-interactive` or without a terminal). Responses that carry tokens set `Cache-Control: no-store`. A join token with a runner spec is single-use and lasts at most 1 hour: creating one with other uses or TTL is refused with 400, and enroll refuses a stored one that exceeds those limits with 403.
@@ -600,7 +601,7 @@ The dashboard is for a private network (Tailscale, WireGuard or a trusted LAN). 
   - **Transport.** The plain-HTTP command always turns proxies off (`-x ''`); every pasted command carries `--connect-timeout 10`; no command carries `-L`. Without plain-HTTP approval (§4) no short code is created (400). Known limit: a reverse proxy, CDN or `tailscale serve` in front of the dashboard may log full URLs; the dashboard keeps the long command behind "Show full command" for that case.
 - **Agent credential = heartbeat only.** It authenticates heartbeats for its own machine (the machine id comes from the credential, never from the body). It cannot read dashboard data and cannot mint GitHub tokens. Revoking a machine in the UI deletes the credential; the agent then gets 401 and stops sending.
 - **The only instruction to an agent.** A heartbeat reply holds the time, `server` (information, never an instruction; #77, §9.1) and `drain` (the one instruction: `serve` or `drain`, §3.4). Both are optional on the wire: a server that predates either leaves it out. Nothing in any reply makes an agent download, replace or run anything. `drain` names no runner, path or command. The agent can act on it only by not starting its managed runners and by sending one SIGINT to one that is idle, never SIGKILL. That stop is best effort (§3.4). The credential gains no new call, and §3.4 lists what its heartbeats can now affect.
-- **Runner provisioning.** A registration token is minted only (a) at enroll time, when the admin created the join token with a runner spec, for exactly that repo, and (b) by the operator on their own (`--token -`). The repo must be on the watch list. The token is handed to `config.sh` through the environment and is never logged, stored or shown.
+- **Runner provisioning.** A registration token is minted only (a) at enroll time, when the admin created the join token with a runner spec, for exactly that repo, and (b) by the operator on their own (`--token -`). Design (§4.2): (c) at `agentsmith up` delivery, when the admin approved the request with a runner spec and the typed code, for exactly that repo. The repo must be on the watch list. The token is handed to `config.sh` through the environment and is never logged, stored or shown.
 - **What a heartbeat response may carry (§9.1).** The informational `server` object (the server's version and protocol window) and the drain instruction (§3.4), which is the only instruction a server gives an agent. `server` is never an instruction, and nothing in any reply makes an agent download, replace or run anything. The agent credential also has one read-only call, `GET /api/agent/v1/credential`, which checks only itself, returns its own machine id and the public `ServerInfo`, and writes nothing.
 - **GitHub token.** Lives only in the server's SQLite `secrets` table (`0600` file in a `0700` dir). No API returns it; Settings shows only "configured". A fine-grained PAT has one repository selection and one permission set, so least privilege needs two tokens: the poll token (`Actions: read` on the watched repos, plus `Administration: read` if you want runner labels) and an optional provision token (`Administration: write` on only the repos where the server may register runners). Registration tokens are minted with the provision token, falling back to the poll token.
 - **Connect GitHub (device flow).** See §4.1. The app connection is read-only; the provision PAT stays the only way to register runners, and the pasted poll PAT stays as a fallback.
@@ -716,6 +717,572 @@ Settings and `GitHubStatus` expose only the sanitized identity, the effective so
 - **Sessions:** short sessions with a fixed end. Membership is rechecked on each sign-in, and any unclear check denies. GitHub tokens are discarded after the identity check and never stored.
 - **Prerequisites:** the Host check (#13), an audit log, and rate limits on the new pre-login endpoint. Worth building only when several people need to view the dashboard.
 
+### 4.2 Add a machine from the machine: `agentsmith up`
+
+Status: design, accepted. The security review on #116 is closed into this text, and the owner took the defaults listed under "Decided by default". It is built after #117 ships: the root path relies on #117's `agentsmith` account. The dashboard-first short link (§4, Short join link) stays as the other path and does not change.
+
+**Goal.** This works like `tailscale up`.
+1. The machine already has the binary, from a generic `install.sh` that carries no secret. On it, the operator types `agentsmith up http://<dashboard>:7878`. On a tailnet this needs no flag (Plain HTTP over Tailscale, below).
+2. It prints a link and a match code, then waits.
+3. The admin opens the link in a dashboard where they are signed in. The page shows the address the server saw the request come from, what the machine reported, and the same match code. The admin clicks Approve and can also ask for a runner.
+4. The CLI prints `Joined as <name>` and starts the agent service.
+
+No token is created in the dashboard first, and no secret is pasted anywhere. The agent credential is created at the moment it is handed, once, to the process that started the request.
+
+```
+machine                                  server (memory)                      admin's browser (session)
+agentsmith up URL
+  S = asr_… (CLI memory only)
+  POST /api/agent/v1/up {sha256(S), host} ─▶ pending, link code L, match code M
+  prints <public_url>/a/L and M
+  POST …/up/poll, Bearer S, every 2 s ◀──▶ "pending"           GET /a/L ─▶ 303 /#/approve/L
+                                           approved ◀────────── POST /api/ui/up/L/approve {M}
+  POST …/up/poll, Bearer S ──────────────▶ delivered: machine and asa_ created in one transaction
+  agent.json ◀── machine_id, agent_token, provision?
+  "Joined as build-7", service started
+```
+
+**Codes.**
+
+| | Form | Entropy | Made by | Seen by | Server keeps |
+|---|---|---|---|---|---|
+| Request secret | `asr_` + 32 random bytes, base32 | 256 bits | the CLI | the CLI's memory only. It is sent only as `Authorization: Bearer` on poll and cancel | its SHA-256, in memory |
+| Link code | 16 lowercase base32 characters (`[a-z2-7]`) from 10 random bytes | 80 bits | the server | the `/a/<code>` link and the admin's browser | its SHA-256, in memory |
+| Match code | 6 characters of Crockford base32 (`0-9`, `A-Z` without `I L O U`), shown `XXX-XXX` | 30 bits | the server | the terminal and the approval page | the code itself, in memory (it is displayed, not a credential) |
+| Request id | `u_` + 8 random hex | — | the server | logs, `audit_log`, the pending list, `UpRequest.id` | in memory, and in audit rows |
+
+- **The secret is never in the start request.** The start carries only the secret's SHA-256, so a captured or logged start body cannot claim anything.
+- **One request per secret.** `secret_hash` is unique among all retained requests. A start that repeats one gets 409 `conflict`, so a poll always resolves to exactly one request. Someone who saw a start body cannot open a twin request with their own facts.
+- **The link code only names the request.** On its own it grants nothing: every read and every decision needs the admin session. It is single use. Once its request is decided or has expired, it never shows a pending request again, and no code is ever reissued. Approval is possible only through the link code; the request id can deny but never approve.
+- **The server chooses the match code, never the CLI.** An attacker cannot pick one or grind for one offline: every try costs a pending slot under the limits below. The code is for comparing, not a secret. Typed input matches case-insensitively and ignores `-` and spaces. `O` reads as `0`, and `I` and `L` read as `1`.
+
+**States.** A request lives only in the server's memory.
+
+| From | Event | To |
+|---|---|---|
+| — | start (unauthenticated, within the limits below) | `pending`, which expires 10 min after the start |
+| `pending` | the admin approves (link code, session, browser-write rules, match code equal; typed when required) | `approved`, which expires 2 min after the approval |
+| `pending`, `approved` | the admin denies (by request id) | `denied` |
+| `pending`, `approved` | the CLI cancels (with the secret), the expiry passes, or `up` is switched off | `expired` |
+| `approved` | the CLI polls (with the secret). A runner token is minted if one was asked for, and the machine and its `asa_` credential are created in one transaction | `delivered` |
+| `delivered` | the CLI polls again (re-delivery rules below) | `delivered`, with the credential rotated |
+| `delivered` | the machine is revoked | forgotten at once |
+| `delivered`, `denied`, `expired` | 2 min pass, or (for `delivered`) the first heartbeat arrives | forgotten |
+
+- **Delivered exactly once.** Delivery holds the request's lock. Under it, delivery re-checks that the request is `approved` and unexpired. It then runs one store transaction that creates the machine and the credential hash, and only after the commit marks the request `delivered`. It also records the delivering poll's address. A second poll waits for the lock and then finds `delivered`: the re-delivery case below. The CLI never has two polls in flight.
+- **Re-delivery, for a lost response.** The response can be lost after the commit, for example when the connection drops. The CLI's next poll with the same secret then gets a fresh `asa_` credential. The new hash replaces the old one on the same machine, in one transaction, so the old credential stops working at once. A re-delivery happens only when all of these hold:
+  - the poll comes from the address of the first delivering poll (IPv6 compared by /64);
+  - the machine row still exists, is not revoked, and has sent no heartbeat;
+  - it is within 2 minutes of the first delivery;
+  - fewer than 3 re-deliveries have happened.
+
+  Otherwise the poll gets the same 404 as an unknown request. The server never keeps a credential to send again: it issues a new one. Each re-delivery is audited (`up_redelivered`), and a re-delivery for a runner mints a new registration token. Revoking the machine forgets its request, so no later poll can put a credential back on it or create it again.
+- **End states** are kept for 2 minutes so that the CLI and the page can show the outcome. Then the request is forgotten. A server restart forgets every request. A waiting CLI then gets 404 and says so (exit 7).
+- **Writes.** Nothing about a request reaches disk until delivery creates the machine. The only other writes are audit rows (below).
+- **No protocol bump.** The routes are new and additive. A server that predates them answers 404.
+
+**Reported facts.** These are checked at start; a value that breaks a rule gets 400 and no request.
+- **Fixed values:** `host.os` is `darwin` or `linux`, and `host.arch` is `amd64` or `arm64`.
+- **`host.agent_version`** follows the version rule of §9.1: `[A-Za-z0-9._+-]`, 1 to 64 bytes.
+- **Free text** (`display_name`, `host.hostname`, `host.cpu_model`, `host.kernel`):
+  - valid UTF-8, at most 64 bytes per field;
+  - printable characters only: no C0 or C1 control characters;
+  - no bidi controls: U+061C, U+200E, U+200F, U+202A–U+202E, U+2066–U+2069;
+  - no zero-width or invisible characters: U+200B–U+200D, U+2060, U+FEFF;
+  - no line or paragraph separators: U+2028, U+2029.
+- **Numbers** have the bounds of §4, Input bounds.
+- **The CLI cleans before sending.** It trims each free-text field to 64 bytes at a character boundary and drops the characters above, so a real machine never fails the check.
+- **The admin's rename** on approval follows the same free-text rules.
+- **Heartbeats** later keep the bounds of §4, Input bounds.
+
+**Endpoints.**
+
+Agent routes. They need no session, sit behind the Host check, require `Content-Type: application/json` and take a body of at most 4 KiB. A request that carries `Origin` or `Sec-Fetch-Site` is refused with 403, so no web page can drive these routes from a browser inside the network.
+
+| Method | Path | Auth | Request → Response |
+|---|---|---|---|
+| POST | `/api/agent/v1/up` | none | `UpStart` → 201 `UpStarted` (`no-store`). 400 for a reported fact that breaks the rules above. 403 `forbidden` in demo mode, when `up` is switched off, or when the transport is refused (§4). 409 `conflict` for a `secret_hash` already retained. 426 `UpgradeRequired` outside the protocol window, and no request is created. 429 with `Retry-After` past a limit |
+| POST | `/api/agent/v1/up/poll` | `Bearer asr_…` | `UpPoll` → `UpStatus` (`no-store`). 404 `not_found` for an unknown, expired or forgotten request, or a re-delivery the rules refuse: one answer for all. 429 `slow_down` when polled faster than `interval_s` |
+| DELETE | `/api/agent/v1/up` | `Bearer asr_…` | 204, idempotent. A pending or approved request becomes `expired` |
+
+Browser and UI routes:
+
+| Method | Path | Response |
+|---|---|---|
+| GET, HEAD | `/a/<code>` | 303 `Location: /#/approve/<code>`, with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. Any well-formed code gets this answer with no lookup, so the route reveals nothing. Any other shape gets the UI's 404. Served before the ServeMux, as `/join` is |
+| GET | `/api/ui/up` | `List[UpRequest]`: the live requests, newest first (`no-store`). Items carry the request id and never the link code or the match code |
+| GET | `/api/ui/up/{code}` | `UpRequest` (`no-store`), by link code. 404 when the code is unknown or forgotten |
+| POST | `/api/ui/up/{code}/approve` body `UpApprove` | `UpRequest`. 409 `conflict` when the request is not pending. 409 `match_mismatch` when `match_code` differs, and nothing changes. 400 for a runner spec that join-token creation would refuse, a runner on a loopback-sourced request, a missing typed code where one is required, or a bad name. The only route that approves |
+| POST | `/api/ui/up/requests/{id}/deny` | `UpRequest`, by request id. Used by the pending list and by the request page. 409 once delivered. There is no approve by id |
+
+Every `/api/ui/up` call needs a session (401). Writes also need the browser-write rules (403): an `Origin` header and `Content-Type: application/json`, under the `SameSite=Strict` session cookie. Demo mode answers 403.
+
+**Limits.** All are kept in memory and keyed by `RemoteAddr`; forwarded headers are ignored. An IPv6 address counts by its /64, so one host cannot multiply itself through SLAAC or privacy addresses. Limits on starts and on misses are checked before any lookup.
+
+| What | Limit | Past the limit |
+|---|---|---|
+| Live pending requests per source address | 3 | 429, with `Retry-After` until the oldest expires |
+| Starts per source address | 10 an hour | 429 |
+| Live pending requests on the whole server | 32 | 429. The dashboard-first link keeps working |
+| Retained requests on the whole server, in any state | 128 | the oldest ended request (`denied`, `expired`, or `delivered` past its window) is forgotten first; with none, a start gets 429 |
+| Polls per request | 1 per `interval_s` (2 s) | 429 `slow_down`, and `interval_s` grows by 2 s |
+| Poll and cancel misses (no request has that secret) | 5 in 5 min per source address, in `up`'s own limiter | that address's misses get 429 for 5 min. `up` has no global miss block, and these misses do not count towards `/join`'s. A poll or cancel whose secret matches a request is always served, even from a blocked address |
+| `/a/<code>` | the `/join` per-address request limit: 30 a minute | 429 |
+| UI lookups of unknown codes | 20 a minute per session | 429 |
+| Keys per limiter map | 4,096 | the oldest key is dropped |
+| Lifetimes | pending 10 min; approved 2 min; kept 2 min after the end | expired; expired; forgotten |
+
+The CLI treats every 429 as an instruction to wait: it honours `Retry-After` (or `interval_s`) and keeps trying until `expires_at`. A 429 is never a failure by itself.
+
+**What is stored.**
+- **In server memory, per request:**
+  - the request id;
+  - the SHA-256 of the link code and of the secret;
+  - the match code;
+  - the state and the time of each change;
+  - the source address of the start, and the address of the first delivering poll;
+  - the reported facts, under the rules above;
+  - after approval: the runner spec, the display name the admin approved, and whether the code was typed;
+  - the count of re-deliveries.
+- **Never kept:** the secret, the link code, a credential or a registration token.
+- **On delivery:**
+  - the machine row, as enroll writes it, with `from_ip` set to the delivering address;
+  - the credential's SHA-256;
+  - how the machine joined, in `machines.joined_via`: `up_typed` or `up_compared` (`join` for every other enrollment). The rule for later features (below) reads it.
+- **`audit_log`.** Fixed keys only, never a code or a secret:
+
+  | Action | Actor | Keys |
+  |---|---|---|
+  | `up_approve` | `dashboard` | `request_id`, `start_ip`, `reported_name`, `approved_name`, `os`, `arch`, `typed`, `runner_repo` |
+  | `up_deny` | `dashboard` | `request_id`, `start_ip`, `reported_name` |
+  | `up_delivered` | `agent` | `request_id`, `start_ip`, `delivery_ip`, `machine_id` |
+  | `up_redelivered` | `agent` | `request_id`, `delivery_ip`, `machine_id`, `count` |
+  | `up_switch` | `dashboard` | `enabled` |
+
+  `machine_id` is empty until delivery. `reported_name` is the machine's own text. Wherever it is shown, it follows the free-text rules and is rendered with `textContent`.
+
+**Approval page.** `#/approve/<code>` is the UI route that `/a/<code>` leads to.
+- **Sign-in.** Without a session, the login page comes first and then returns to the request.
+- **Loading.** The page loads its data with same-origin fetches, so a link opened from a terminal or a chat app still works with the `SameSite=Strict` cookie.
+- **Two separate blocks.** The title is "Add this machine?". Each fact is one line.
+  - **"Seen by the dashboard"** comes first, visually set apart:
+    - the start's source address, and how long ago the request started;
+    - "No machine has joined from this address", or "Same address as build-3";
+    - for a loopback address, "Through a local proxy: the machine's own address is unknown";
+    - when the reported name is taken, "A machine named build-7 already exists (online)".
+  - **"Reported by the machine"** comes below it:
+    - the name, which the admin can edit before approving;
+    - `linux · arm64 · 8 cores · 16 GB · kernel 6.8 · agent v0.5.0`, where the agent version carries the drift marker of §9.1.
+
+    Every reported string is written with `textContent`, inside an element with `unicode-bidi: isolate`, so it cannot run into the line beside it.
+- **Match code.** Large, with "The terminal on the machine shows the same code." In compare mode, the approve body echoes the code the page received. That binds the decision to the page the admin saw. It does not prove that a person compared, so nothing may rely on it as that proof.
+- **Typed code.** The comparison becomes a field, "Type the code from the terminal", and Approve stays disabled until the typed code matches:
+  - when "Also create a runner" is ticked;
+  - for every request whose source address is loopback, since then no address is observed.
+- **Runner.** "Also create a runner for [repo ▾]" starts unticked. The repos are those on the watch list, and labels and count sit behind it, as in the Add machine dialog.
+  - Ticked, it shows the consequence in place: "This machine will run jobs from acme/web and receive their secrets."
+  - It is not offered when the source address is loopback, and the server refuses a runner on such a request (400).
+- **Warning.** One line: "Approve only a machine you just ran `agentsmith up` on. Never approve a link someone sent you."
+- **Buttons.** Approve and Deny. After a decision, the page follows the state:
+  - "Approved · waiting for the machine…";
+  - "build-7 joined", linking to the machine, plus "Requested from <a>, joined from <b>" when the two addresses differ;
+  - "Denied";
+  - "Expired: nothing joined";
+  - "Approved · GitHub refused a runner registration token; retrying".
+
+**The pending list.** While a request is pending, Machines shows "1 machine waiting for approval". It links to a list (reported name, source address, age) with Deny, which uses the request id. The list cannot approve. Approval happens only on the request's own page, reached by the link code, where the facts and the code are.
+
+**A runner on approve.**
+- **What the admin sets.** Approve may carry a `RunnerSpec`. It gets the same validation as a join token with a runner: the repo is on the watch list; labels, count (1 to 8) and `no_default_labels` are checked as `POST /api/ui/join-tokens` checks them. The server keeps only the spec.
+- **When it is allowed.** Only with the typed code, and never on a request whose source address is loopback.
+- **At delivery.** Before the transaction, the server re-checks the watch list and mints a registration token with the provision credential (§4, Runner provisioning).
+- **If GitHub refuses.** The request stays `approved`, with `waiting: github_mint`. The CLI keeps polling, and the mint is retried at most every 10 s. When the approved window ends, the request expires and nothing joins.
+- **Where the token goes.** Only into that poll's `UpStatus.enrollment.provision`. It is never logged or stored. A re-delivery, under its rules, mints a new one.
+- **On the machine.** The CLI runs the same `runner add` that `join` runs for a provision block, as the agent's account.
+- **Lifetime.** The registration token is minted at most 2 minutes after the approval, within the one-hour limit that §4 sets for a join token with a runner spec.
+
+**Rule for later features.** A machine approved by comparison (`joined_via = up_compared`) never gains runners, jobs or secrets from the dashboard, through `up` or any later feature, without a fresh typed confirmation of a code shown on that machine's terminal. The machine's own operator running `runner add --token -`, with a registration token they got from GitHub themselves, is not a grant from the dashboard and stays as today.
+
+**Plain HTTP over Tailscale.** This applies to `up` and `join`. Today a plain `http://` URL that is not loopback needs `--allow-http` (§4, Agent side of transport). Without the flag, both commands now accept such a URL when every check below passes. When any check fails, they refuse and say that `--allow-http` is needed, as today. A Tailscale-looking address or name alone proves nothing. 100.64.0.0/10 is also carrier-grade NAT space, so off the tailnet `http://100.…` crosses an ISP in cleartext. And a `*.ts.net` name can be answered by any resolver.
+1. **Resolve once and pin.** An IP literal is used as it is. A name is resolved once, at the start of the run. The first answer that passes check 2 becomes the pinned IP: every connection of the run dials that IP, with the URL's host kept as the Host header.
+2. **Range.** The pinned IP is in 100.64.0.0/10 or fd7a:115c:a1e0::/48, after an IPv4-mapped address is unmapped.
+3. **Route.** The kernel's route to the IP must leave through Tailscale's interface. The check uses the standard library only: a connected UDP socket to the IP, which sends nothing, shows the source address the kernel chose. That address must be one of this machine's own Tailscale addresses (`Self.TailscaleIPs`). It must also sit on Tailscale's interface: `tailscale0` on Linux, or on macOS the `utun` that holds it. Tailscale in userspace-networking mode has no such interface, so it fails this check.
+4. **Peer.** `tailscale status --json` must report `BackendState` `Running`, and list the pinned IP in the `TailscaleIPs` of a peer that is `Online`. (The machine's own `Self.TailscaleIPs` also passes, because the traffic then stays on the machine.)
+   - **Absolute path only, never `PATH`:** the first of `/usr/bin/tailscale`, `/usr/local/bin/tailscale`, `/opt/homebrew/bin/tailscale` and `/Applications/Tailscale.app/Contents/MacOS/Tailscale` that is a root-owned regular file no other account can write, in a root-owned directory chain.
+   - **Bounded:** a 5 s timeout and at most 4 MiB of output. Anything that cannot be parsed fails closed.
+   - **Drag-installed macOS app:** this copy is owned by the user, so it fails the check and needs `--allow-http`.
+5. **Proxies.** They stay bypassed, as for any plain-HTTP URL.
+
+- **Refusal.** One line, with a fixed reason: `agentsmith: error: http://<host>:7878 is plain HTTP and this machine cannot confirm the path runs over Tailscale (<reason>); join the tailnet, or add --allow-http if the path is encrypted another way.` The reasons are `not_tailnet_address`, `tailscale_not_found`, `tailscale_not_running`, `not_a_peer`, `peer_offline` and `route_not_tailscale`.
+- **After joining.**
+  - **What `agent.json` records:** `transport: "tailnet"`, not `allow_http`.
+  - **On every new connection,** before sending a byte, the agent re-applies checks 2 and 3. The dial goes to an IP that passes check 2, and the connection's own local address must be a Tailscale address on Tailscale's interface.
+  - **Check 4** runs again at most once a minute.
+  - **A name** is re-resolved for each new connection, and every new IP must pass checks 2 to 4.
+  - **A failed check** closes the connection unsent. Heartbeats queue as when the server is unreachable, and the agent logs one line when the state changes ("not over Tailscale; not sending"). So a machine that later leaves the tailnet stops sending plaintext.
+- **`--allow-http` given explicitly** keeps today's behaviour: no Tailscale checks, and `allow_http` stored.
+- **Unchanged:** `install.sh` and the dashboard's commands still pass `--allow-http` explicitly, and the short link's presets stay as they are. The server's own `plain_http_ok` approval (§4) also stays.
+
+**CLI.**
+
+```
+agentsmith up <server-url> [--allow-http] [--name NAME] [--json] [--no-service] [--user NAME] [--re-enroll]
+```
+
+- **Before any request.** `up` takes the join lock and runs the classification of `join --check` (§9.1):
+  - `enrolled` with this server: it prints "Already joined as <name>.", installs the agent service if it is missing (unless `--no-service`), creates no request and exits 0;
+  - `unverified` or `other`: it stops as `join` does, unless `--re-enroll`;
+  - `none` or `revoked`: it goes on.
+
+  A server without `up` (404 on start) gets "This dashboard predates agentsmith up; use Machines → Add machine." (exit 1).
+- **Transport** is as for `join`.
+  - A plain `http://` URL that is not loopback needs either the Tailscale checks above or `--allow-http`.
+  - With https the certificate is always verified.
+  - No redirect is followed, and plain HTTP bypasses proxies.
+- **Output on a terminal** (stdout is a terminal):
+
+  ```
+  To add this machine, visit:
+
+      https://dash.example.com/a/<code>
+
+  Match code: K7Q-4MZ
+  Waiting for approval (expires in 9:58; Ctrl-C cancels)…
+  ```
+
+  - **Success:** `Approved.`, `Joined as build-7.`, then the runner lines that `join` prints and the service line (`Agent service started (user service).`, or as root the line below).
+  - **Denied:** `agentsmith: error: the dashboard denied this machine; nothing changed.` (exit 5).
+  - **Expired:** `agentsmith: error: the request expired before anyone approved it; run agentsmith up again.` (exit 7).
+- **Without a terminal,** `up` writes the same lines once, with no countdown and no control characters. The link line is the stable `To add this machine, visit: <url>`, so a provisioning log or a serial console shows it. `up` still waits.
+- **`--json`** prints one JSON object per line. This is the one exception to "exactly one object" (§8). Human lines go to stderr. The last line is always the outcome.
+  - The first line is `UpPending`: `event: "pending"`, `approve_url`, `match_code` and `expires_at`.
+  - Next comes `UpResult` (`event: "joined"`, the `JoinResult` fields, `service`) or `{"event":"error","error":{"code","message"}}`. The error code is `denied`, `expired`, `unreachable`, `usage` or `error`.
+  - As root, an `UpService` line (`event: "service"`, `service`, `account`) or an error line follows `joined`.
+- **Checking what the server sent.** The CLI checks the server's values before printing them:
+  - `approve_url` must be printable ASCII of the form `http(s)://<host>[:port]/a/<16 base32>`, with no userinfo, query or fragment;
+  - `match_code` must match `^[0-9A-HJKMNP-TV-Z]{3}-[0-9A-HJKMNP-TV-Z]{3}$`;
+  - anything else stops `up` with an error (exit 1);
+  - names the server returns are cleaned by the free-text rules.
+- **The secret** comes from `crypto/rand` and lives in one variable. It is sent only in the poll and cancel headers. It is never written to disk, logged, put in argv or the environment, and it is dropped on exit.
+- **Ctrl-C or SIGTERM** sends the cancel (best effort, 2 s) and exits 130.
+- **Exit codes:**
+  - 0: joined, or already joined;
+  - 1: failure, including a machine that enrolled but whose runner could not be created (as for `join`);
+  - 2: usage;
+  - 4: server unreachable;
+  - 5: denied;
+  - 7 (new, `up` only): expired, or forgotten because the server restarted.
+- **Service.** After saving `agent.json`, `up` installs and starts the agent service the way `install.sh --join` does: a system service when `sudo -n` works, otherwise a user service, with the `loginctl enable-linger` note on Linux. `--no-service` skips this and prints the command to run.
+- **As root,** `up` reuses the account step of the root installer (§8, "install.sh as root", from #117). That step already runs as the account with no controlling terminal, under `env -i`, with descriptors 3–9 closed. Decided 10 only moves the step into a Go helper that both `install.sh` and `up` call.
+  1. **Account:** `--user NAME`, or else the system account `agentsmith`, created when missing as §8 creates it. `up` applies the same account checks as the root installer (§8), failing closed. `--user root` keeps the observe-only root agent.
+  2. **Binary:** root runs the account's step only from a root-owned `agentsmith` that no other account can write, in a root-owned directory chain (the root rule of §9.1). Otherwise it stops and says to install with `install.sh` first.
+  3. **Drop privileges, through the installer's account step (§8).** The account's processes share a trust domain with its CI jobs (§4). While the child waits, which can last 10 minutes, a job could attach to it (same UID) and push keystrokes into any terminal it shares with root (`TIOCSTI`). The step leaves the child no terminal to share:
+     - **Start:** root starts the child as the account, through the same step: `runuser -u`, or else `sudo -n -u`, or else `su -s /bin/sh`. It runs under `env -i` with the installer's variables, with descriptors 3–9 closed, in a new session with no controlling terminal. Stdout and stderr go to pipes, and stdin is `/dev/null`, because `up` reads nothing. The child gets `AGENTSMITH_HOME=<home>/.agentsmith`, `--no-service` and the caller's other flags.
+     - **The child** makes the secret and writes `agent.json` as the account. With no terminal, it prints the no-terminal output. The secret never exists in the root process.
+     - **Relay:** root copies the child's lines to its own stdout and stderr. It first removes control characters, bidi controls and invisible characters, caps each line at 4 KiB, and caps the whole relay at 64 KiB.
+     - **Decisions:** root takes only the child's exit code. It parses nothing from the child's output or the account's home to decide anything, and the account name and home are its own inputs.
+     - **Signals:** Ctrl-C reaches only root, because the child has its own session. Root sends SIGTERM to the child, which cancels its request and exits. Root waits at most 5 s, then sends SIGKILL, and exits 130. Root also stops the child 30 s after the request's expiry at the latest.
+     - **`--json`:** root relays the child's lines and then writes its own `UpService` line.
+  4. **Service:** when the child exits 0, root installs the system service with `--user <account>` and prints `Installed: agent runs as 'agentsmith' (no sudo); runners will run as this account.` If the child fails, root passes its exit code through and installs nothing.
+  5. **Earlier root enrollments:** a machine that an earlier installer enrolled as root keeps that enrollment, with #117's warning.
+
+**Add machine dialog (§7).**
+- **What stays first:** the short link, Copy, and #117's line naming the address the new machine must reach.
+- **The new line**, with Copy, below them: "or run `agentsmith up <public-url>` on the machine".
+  - An https `public_url`, or a plain-HTTP one on a Tailscale address or `*.ts.net` name (#117's `isTailnet`), gets no flag: `agentsmith up http://<host>:7878`.
+  - Any other plain-HTTP `public_url` gets `--allow-http` added.
+- **A machine without the binary.** A disclosure, "No agentsmith on the machine yet?", holds the install-only command. The §9.1 builder makes it with no token, no `--join` and no `--upgrade`, so it carries no secret.
+- **When `up` is switched off,** the line and the disclosure are hidden.
+
+**Host check and `public_url`.**
+- **Host check.** Every new route sits behind it, the agent routes included. An unknown Host gets 421.
+- **The link's origin.** `approve_url` is always `<public_url>/a/<code>`, never built from the request's Host, just as for `/join`. So the link opens on the origin that holds the admin's session cookie, even when the machine reached the server through its listen address. An admin signed in under another allowed name, such as the listen address, signs in again on `public_url`.
+- **Refused transport.** A dashboard that refuses its transport (non-loopback plain HTTP without approval, §4) refuses `up` starts with 403, as it refuses join tokens. Demo mode answers 403. `--dev`, which is loopback only, allows `up`.
+- **Approve's `Origin`** must be the origin of `public_url` or `scheme://Host` (§4, Browser boundary).
+- **Behind a local proxy** (a reverse proxy or `tailscale serve` on the same host), every start arrives from loopback.
+  - The page says the address is unknown.
+  - Every approval needs the typed code, and no runner is allowed.
+  - The per-address limits become server-wide limits. That affects availability only, and the dashboard-first link still works.
+  - A proxy on another host cannot be detected: its address is shown as the source.
+
+**Turning `up` off.** Settings → Advanced has "Machines can ask to join (agentsmith up)", on by default. `PATCH /api/ui/settings` sets it with the field `up_enabled`, and every change is audited (`up_switch`). When it is off:
+- a start answers 403 `forbidden`: "this dashboard does not accept join requests; ask for a join link";
+- pending and approved requests expire;
+- the dialog hides the `up` line.
+
+**Logs and redaction.**
+- **Request log.** It shows the paths as `/a/[redacted]` and `/api/ui/up/[redacted]` (with an `/approve` suffix), through `logPath`. It never shows a body or the `Authorization` header (§4, Logs). Deny paths carry only the request id.
+- **Redactor.** It adds `asr_…` and `/a/<16 base32>` as backstops.
+- **Fixed log lines,** each keyed by request id:
+  - `up request started`: `request_id`, `ip`, `os`, `arch`, `protocol`;
+  - `up request approved`: `request_id`, `typed`, `runner_spec`, `repo`;
+  - `up request denied`;
+  - `up request expired`: `reason` (`timeout`, `cancelled` or `disabled`);
+  - `up request redelivered`: `request_id`, `ip`, `count`;
+  - `machine enrolled`, with `via=up` and `request_id`.
+- **Values in those lines.** `os` and `arch` take only their fixed values. The reported name appears only as the quoted `name` field, under the free-text rules.
+- **A mint failure** logs its category only.
+- **Rate-limit blocks** log one line per address per block, not one per request.
+- **Never logged:** the match code, the link code, the secret, the credential or a registration token.
+
+**Threats.**
+
+| Threat | Mitigation | What is left |
+|---|---|---|
+| An attacker on the network runs `up` and sends the admin the link ("can you approve my box?") | The observed source address is set apart from what the machine reported, with "No machine has joined from this address" and a one-line warning. Approval needs the admin's session. A runner needs the box ticked, the typed code, and the consequence shown in place. The machine is listed with its source, and Revoke ends it | An admin who approves a stranger admits a machine. Without a runner, the machine gets a credential for heartbeats only: it can report fake stats about itself and nothing more (§4, Agent credential). A typed code does not stop a phish, because the attacker sends the code along (the reverse-initiation pattern of §4.1). So a runner stays unticked by default, and the page says what it grants. A compared machine never gains runners later without a fresh typed check |
+| Substitution: the admin is adding a machine when an attacker's link arrives, or the admin picks the wrong pending entry | Each link is one request, and the match code differs. The list can only deny. A runner, or a loopback source, requires the typed code | An admin who does not compare the code, when no runner is asked for |
+| Grinding a match code to equal the admin's | The server picks a 30-bit code that the attacker never sees. Each try costs a pending slot: 3 per address at a time, 10 an hour, with IPv6 counted by /64 | About 10 in 2³⁰ per address per hour |
+| Spoofed facts, or reported text made to look like the observed lines | `os` and `arch` take fixed values. Free text is short, printable, and free of bidi and invisible characters, and is rendered isolated. The observed block is separate. A taken name gets a warning | A same-network attacker can claim any name |
+| A twin request with a copied `secret_hash` | `secret_hash` is unique among retained requests (409) | None |
+| Guessing a link code or a secret | 80 bits and 256 bits. Link lookups need a session. Poll misses have a per-address limit | None in practice |
+| Flooding pending requests | Per-address and global caps, a cap on all retained requests, bounded limiter maps, IPv6 counted by /64, a short expiry, memory only and no disk writes. Deny from the list. The audited switch | 11 networks can block `up` for 10 minutes. The dashboard-first link still works |
+| Blocking honest polls with misses | No global miss block. A poll whose secret matches is always served. The CLI waits out a 429 until `expires_at` | None |
+| A local proxy hides every source address | Loopback-sourced requests need the typed code and cannot carry a runner. Their per-address limits act server-wide | Availability only |
+| A web page drives the agent routes from a browser inside the network (DNS rebinding, a drive-by POST) | The Host check. The JSON content type needs a preflight, which the server never answers. `Origin` or `Sec-Fetch-Site` on an agent route gets 403 | None |
+| CSRF or clickjacking of Approve | The `SameSite=Strict` session; the `Origin` and JSON rules; `X-Frame-Options: DENY`. Approval only by link code, with the match code the page showed | None |
+| The credential reaches someone other than the requester | It is created at delivery and sent only on a poll that presents the secret. The secret never leaves the CLI's memory and is not in the start request | A passive observer on an unencrypted path, exactly as for `join`. That is why plain HTTP needs a checked Tailscale path or `--allow-http` |
+| Turning a passive leak into a takeover by re-polling (rotating the credential, minting runner tokens) | Re-delivery only from the first delivering address, only before the first heartbeat, at most 3 times in 2 minutes, never after Revoke, and every one audited | An observer who shares that address and path, within 2 minutes |
+| Plain HTTP without `--allow-http` from a machine that is off the tailnet (carrier-grade NAT space, a hostile resolver, a later move off the tailnet) | A pinned IP; a range check; a route check through Tailscale's interface; the peer check by absolute path; the route check repeated on every agent connection | None beyond Tailscale itself |
+| Root: keystrokes pushed into root's terminal from the account (`TIOCSTI` after a same-UID attach) | The child has no controlling terminal (`setsid`), stdin `/dev/null`, and output piped and cleaned. Root acts only on the exit code | None |
+| Root, otherwise | The secret and `agent.json` live only in the unprivileged child. Root runs only a protected binary. The account refusals are #117's | As for `install.sh` run as root |
+| Replay, or delivering twice | The link is single use. Delivery is one transaction. A re-delivery only rotates the credential, under the rules above | None |
+| A stolen admin session | It can approve requests, which it could already do by creating a join token | As today |
+| The link in proxy logs or browser history | It grants nothing without a session and dies with its request | None |
+| A hostile server injects terminal escapes | `approve_url`, `match_code` and names are checked before printing | None |
+
+**Contract (`internal/api`).** The CLI changes and the dashboard changes ship in one PR, under the `internal/api` rule.
+
+```go
+// POST /api/agent/v1/up (no auth). Carries the secret's hash, never the secret.
+type UpStart struct {
+	ProtocolVersion int    `json:"protocol_version"`
+	SecretHash      string `json:"secret_hash"`            // 64 lowercase hex: SHA-256 of the asr_ secret; unique among retained requests
+	DisplayName     string `json:"display_name,omitempty"` // --name, else host.hostname; free-text rules
+	Host            Host   `json:"host"`                   // os and arch fixed values; free-text rules
+}
+
+// 201, Cache-Control: no-store.
+type UpStarted struct {
+	ApproveURL string      `json:"approve_url"` // <public_url>/a/<link code>
+	MatchCode  string      `json:"match_code"`  // "XXX-XXX"
+	ExpiresAt  time.Time   `json:"expires_at"`
+	IntervalS  int         `json:"interval_s"` // poll no faster than this
+	Server     *ServerInfo `json:"server,omitempty"`
+}
+
+// POST /api/agent/v1/up/poll, Authorization: Bearer asr_…
+type UpPoll struct {
+	ProtocolVersion int `json:"protocol_version"`
+}
+
+// Cache-Control: no-store. An unknown, expired or forgotten request is a 404.
+type UpStatus struct {
+	State       string          `json:"state"` // pending | approved | delivered | denied
+	ExpiresAt   time.Time       `json:"expires_at"`
+	IntervalS   int             `json:"interval_s,omitempty"`
+	Waiting     string          `json:"waiting,omitempty"`      // approved: "github_mint" while GitHub refuses the runner token
+	DisplayName string          `json:"display_name,omitempty"` // delivered: the name it joined as
+	Enrollment  *EnrollResponse `json:"enrollment,omitempty"`   // delivered only; never log
+}
+
+// GET /api/ui/up/{code}, and the items of GET /api/ui/up. Cache-Control: no-store.
+type UpRequest struct {
+	ID              string      `json:"id"`                        // u_…; the deny route's key; never the link code
+	State           string      `json:"state"`                     // pending | approved | delivered | denied | expired
+	DisplayName     string      `json:"display_name"`              // reported; untrusted
+	Host            Host        `json:"host"`                      // reported; untrusted
+	ProtocolVersion int         `json:"protocol_version"`          // reported
+	StartIP         string      `json:"start_ip"`                  // RemoteAddr of the start
+	StartLoopback   bool        `json:"start_loopback,omitempty"`  // through a local proxy: typed code, no runner
+	DeliveryIP      string      `json:"delivery_ip,omitempty"`     // delivered: the first delivering poll's address
+	SeenFrom        []string    `json:"seen_from,omitempty"`       // machines that joined from that address
+	SameName        []string    `json:"same_name,omitempty"`       // machines already called this
+	MatchCode       string      `json:"match_code,omitempty"`      // by link code only, while pending or approved; never in list items
+	CreatedAt       time.Time   `json:"created_at"`
+	ExpiresAt       time.Time   `json:"expires_at"`
+	Typed           bool        `json:"typed,omitempty"`           // approved with the typed code
+	Runner          *RunnerSpec `json:"runner,omitempty"`          // set by approve
+	Waiting         string      `json:"waiting,omitempty"`         // approved: github_mint
+	MachineID       string      `json:"machine_id,omitempty"`      // delivered
+}
+
+// POST /api/ui/up/{code}/approve.
+type UpApprove struct {
+	MatchCode   string      `json:"match_code"`             // what the page showed (compare), or what the admin typed
+	Typed       bool        `json:"typed,omitempty"`        // required with a runner or a loopback start
+	DisplayName string      `json:"display_name,omitempty"` // rename on approval; free-text rules
+	Runner      *RunnerSpec `json:"runner,omitempty"`       // join-token validation; typed only; never for a loopback start
+}
+
+// agentsmith up --json: the first line.
+type UpPending struct {
+	Event      string    `json:"event"` // "pending"
+	ApproveURL string    `json:"approve_url"`
+	MatchCode  string    `json:"match_code"`
+	ExpiresAt  time.Time `json:"expires_at"`
+}
+
+// agentsmith up --json: the line when it joined.
+type UpResult struct {
+	Event string `json:"event"` // "joined"
+	JoinResult
+	Service string `json:"service,omitempty"` // system | user | skipped
+}
+
+// agentsmith up --json as root: the last line, written by root after the child exits 0.
+type UpService struct {
+	Event   string `json:"event"`   // "service"
+	Service string `json:"service"` // system
+	Account string `json:"account"` // the account the agent runs as
+}
+```
+
+Other contract changes:
+- `Settings` gains `up_enabled`, and `SettingsPatch` takes it too.
+- `machines.joined_via` is a store column, not part of the API, for the rule for later features.
+- `agent.json` gains `transport` (`tailnet`); it is local, not part of the API.
+
+**Tests.**
+
+Server unit tests, with a fake clock and `-race`:
+1. **Codes:** the formats and alphabets of the secret, the link code and the match code. The match code never comes from the request.
+2. **Start:**
+   - checks the hash's shape, the 4 KiB body limit and the JSON content type;
+   - `Origin` or `Sec-Fetch-Site` gets 403;
+   - demo mode, a refused transport, and `up` switched off each get 403;
+   - a 426 outside the window creates nothing;
+   - `approve_url` comes from `public_url` even under a different request Host;
+   - a duplicate `secret_hash` gets 409, and so does one whose request has already ended but is still retained.
+3. **Reported facts:**
+   - an `os` or `arch` outside the fixed values gets 400;
+   - so does each forbidden character class (C0, C1, every bidi control, zero-width, U+2028/2029), and a 65-byte field;
+   - so does a rename that breaks the same rules;
+   - the CLI's cleaning makes a real host pass.
+4. **Limits:**
+   - 3 pending per address, 10 starts an hour, 32 pending overall and 128 retained, each with `Retry-After`;
+   - eviction forgets the oldest ended request first;
+   - an expiry frees a slot;
+   - IPv6 addresses in one /64 share the limits;
+   - the limiter maps stay at 4,096 keys;
+   - polling too fast gets `slow_down`;
+   - 5 misses block only that address, with no global block;
+   - a matching poll from a blocked address is served;
+   - `up` misses do not count towards `/join`'s.
+5. **State machine,** table-driven: every legal transition, every illegal one (409 or 404), and the 10-, 2- and 2-minute windows.
+6. **Delivery and re-delivery:**
+   - delivery happens exactly once under 20 concurrent polls;
+   - the machine and the credential hash land in one transaction;
+   - a re-delivery rotates the credential in one transaction, and the old one gets 401;
+   - 404 for a re-delivery from another address (IPv6 from the same /64 passes), for a fourth one, for one after the first heartbeat, and for one after the machine is revoked (which also forgets the request);
+   - every re-delivery writes `up_redelivered`;
+   - nothing of a request remains once it is forgotten;
+   - a new `Server` (a restart) answers 404.
+7. **Approve and deny:**
+   - 401 without a session;
+   - 403 without `Origin` or JSON;
+   - approval only through `/api/ui/up/{code}/approve`: an id in that path is a 404, and no route approves by id;
+   - list items carry no link code and no match code;
+   - deny by id works from pending and from approved, and gets 409 after delivery;
+   - 409 when not pending;
+   - 409 `match_mismatch` changes nothing;
+   - 400 for a runner without `typed`, for a runner on a loopback start, and for an untyped approval of a loopback start;
+   - `joined_via` records `up_typed` or `up_compared`.
+8. **Runner:**
+   - the spec is validated exactly as join-token creation validates it (a shared table);
+   - the mint happens at delivery, not at approve (a fake GitHub counts the calls);
+   - a repo that leaves the watch list between approve and delivery is refused;
+   - a mint failure keeps the request `approved` with `waiting`, retries no faster than every 10 s, and expires with nothing created;
+   - the token is in no log, and not in memory after the response.
+9. **`/a/<code>`:**
+   - 303 to `/#/approve/<code>`, the same for known and unknown codes;
+   - the UI's 404 for other shapes;
+   - `HEAD` works, with `no-store`;
+   - logs show `/a/[redacted]`.
+10. **Host check:** 421 on every new route.
+11. **Logs and audit:**
+    - a whole flow, captured through the redacting handler, holds no secret, link code, match code, credential or registration token;
+    - `audit_log` rows carry only their fixed keys;
+    - `up_switch` is written on every change of `up_enabled`, and turning it off expires pending and approved requests;
+    - `up_delivered` records both addresses.
+
+CLI tests, against a fake server:
+
+12. **Output and exit codes:**
+    - terminal and no-terminal output match golden files;
+    - `--json` lines are each valid JSON: pending, then joined or error, and as root a last `service` line;
+    - the exit codes 0, 1, 2, 4, 5 and 7;
+    - a 429 is waited out, never a failure.
+13. **Classification:**
+    - `enrolled` creates no request and ensures the service;
+    - `other` and `unverified` stop;
+    - `--re-enroll` goes on;
+    - the join lock is held.
+14. **Transport:** the `--allow-http` rule, certificate verification, and no redirect followed.
+15. **Plain HTTP over Tailscale,** for `up` and `join`, with a fake resolver, a fake route probe and a fake `tailscale`:
+    - range edges: the addresses just below and just above 100.64.0.0/10 refused; the first and last addresses of 100.64.0.0/10 and of fd7a:115c:a1e0::/48 accepted; an IPv4-mapped address unmapped first;
+    - a name resolved once and pinned, so a different second answer is never dialled;
+    - a route through another interface, userspace networking, a `tailscale` only on `PATH`, a non-root-owned or group-writable `tailscale`, `BackendState` not `Running`, a peer missing or offline, and malformed or oversized status output: each is refused with its fixed reason;
+    - `transport: tailnet` stored;
+    - the agent refuses a connection, before sending a byte, once the interface goes away or the name resolves outside the range;
+    - explicit `--allow-http` skips the checks.
+16. **Hostile replies:** an `approve_url` with an escape sequence, another path, userinfo or a query, or a malformed match code, stops `up` without printing it.
+17. **Secret hygiene:**
+    - the secret is not in argv, the environment, any file under the agent home or the temp dir, or stdout and stderr;
+    - SIGINT sends the cancel.
+18. **Root,** with a fake account manager and a fake service manager:
+    - the account is created or refused as in #117;
+    - the child runs as the account with `AGENTSMITH_HOME`;
+    - the child has no controlling terminal (opening `/dev/tty` fails), its stdin is not a terminal, and its session differs from root's;
+    - relayed output loses control, bidi and invisible characters and respects the caps;
+    - a child that prints a success line but exits 1 gets no service installed;
+    - SIGINT to root makes the child cancel;
+    - the root process never holds the secret;
+    - the system service is installed only after the child exits 0;
+    - a binary path that is not protected is refused;
+    - the same assertions run for `install.sh --join` as root, through the shared helper.
+
+UI tests, under Node as `web/reach_ui_test.go` runs:
+
+19. **Approval page:**
+    - reported strings with bidi or look-alike text render as isolated text, below the separate observed block;
+    - the match code is shown;
+    - compare mode sends `match_code`;
+    - the runner box starts unticked; ticking it shows "will run jobs from <repo> and receive their secrets" and gates Approve on the typed code;
+    - a loopback start always needs the typed code and offers no runner;
+    - each state shows its line, including the address-change line;
+    - login returns to `#/approve/<code>`.
+20. **Add machine dialog:** shows the `up` line with no flag for https and for a tailnet `public_url`, adds `--allow-http` for any other http `public_url`, and hides the line when `up` is switched off.
+21. **Pending list:** Deny by id; there is no Approve control and no code in the data.
+
+Integration test:
+
+22. In process: `agentsmith up` against an httptest server, approval through the UI API with a session, a heartbeat accepted with the delivered credential, and a runner provisioned through a fake GitHub with the typed code.
+
+Live tests, before release and not in CI:
+- a Linux VM and a Mac on a tailnet, each as an ordinary user and as root, approved from a browser signed in on `public_url`, with `http://<tailnet address>:7878` and no flag;
+- the same machine taken off the tailnet stops sending, with one log line.
+
+**Decided by default.** Owner questions 1–11 come from the design PR and question 12 from the review. The owner's coordinator approved these, and the security review agreed with them; question 12 is the one change from the first proposal.
+1. **Pending lifetime:** 10 minutes. Approved: 2 minutes. Kept after the end: 2 minutes.
+2. **Match code form:** 6 characters of Crockford base32, `XXX-XXX` (30 bits). More entropy buys nothing, because the human comparison is the limit.
+3. **Compare or type:** compare and click without a runner. The typed code is required with a runner and for every loopback-sourced request. The condition attached: a compared machine never gains runners, jobs or secrets later without a fresh typed check (Rule for later features).
+4. **Plain HTTP:** `--allow-http` stays the rule, except over a checked Tailscale path (12).
+5. **Where requests live:** server memory only, so they are lost on restart and unauthenticated input never touches disk. Approval from the server CLI is therefore not offered.
+6. **The pending list:** Deny only, by request id. Approve only on the request's page, by link code.
+7. **`--json`:** one object per line, with the last line always the outcome. `--no-wait` with a resumable secret file is rejected, because it would put the secret on disk.
+8. **Binding to an address:** none at start. Re-delivery is bound to the first delivering address. Both addresses are recorded, audited, and shown when they differ.
+9. **On by default:** yes, with the Settings → Advanced switch, audited. Turning it off expires pending and approved requests.
+10. **One account implementation:** #117's account creation, account checks and no-terminal account step (§8) move unchanged into one Go helper. `install.sh` (from its protected copy) and `up` both call it.
+11. **Rename on approval:** yes, under the free-text rules. The audit records the reported name and the approved name.
+12. **Plain HTTP over Tailscale without `--allow-http`:** yes, under the five checks above. It is stored as `transport: tailnet`, the agent repeats the route check on every connection, and the same rule applies to `join`. The typed command is `agentsmith up http://<dashboard>:7878`.
+
+**Not in this design:**
+- approval from the server CLI;
+- the Tailscale node name of the source address (`tailscale whois`) on the page;
+- a secret-free one-liner `curl … /up | sh` that installs and runs `up`;
+- requests that survive a restart;
+- more than one admin.
+
 ## 5. API contract
 
 The Go types in `internal/api/types.go` are the contract. Every endpoint below returns exactly the named type as JSON. Rules:
@@ -737,6 +1304,8 @@ The Go types in `internal/api/types.go` are the contract. Every endpoint below r
 | GET | `/api/agent/v1/info` | none | `ServerInfo` (`version`, `protocol_version`, `protocol_min`); does not depend on `dist/` |
 
 Both request bodies carry a top-level integer `protocol_version` (absent or 0 reads as 1, legacy), and both responses carry `server` (`ServerInfo`, information only). The window, the 426 body and the order of checks are in §9.1.
+
+`agentsmith up` (design, not built) adds `POST /api/agent/v1/up`, `POST /api/agent/v1/up/poll` and `DELETE /api/agent/v1/up`; §4.2 holds their table, limits and types.
 
 Enroll answers 502 `bad_gateway` with a fixed message when a runner spec is attached and GitHub refuses to mint the registration token; the join token is not consumed, so the agent can retry.
 
@@ -826,6 +1395,8 @@ type StopAck struct {
 
 Every `/api/ui/github/` call needs a session (401) and, for writes, the browser-write rules (403). Under `--demo` they all answer 403, and so do `PUT`/`DELETE /api/ui/settings/github-token`. `Settings.github_app` is the same `GitHubConnection` (state `demo_disabled` in demo mode, `not_configured` without a client ID). `GitHubConnection` also carries `client_id_source` (`server_json`, `dashboard` or `built_in`), `candidate` (`{client_id, app_slug}`, a pasted Client ID not yet connected) and `extra_permissions`; `GitHubRepoList` carries `extra_permissions` too. `GitHubStatus` adds `source` (`app` or `poll_token`) and `connection` (the app connection state when one exists). Device states: `none`, `other_session`, `pending`, `awaiting_confirmation` (with `login`, `user_id` and an opaque 128-bit `flow_id` that confirm must send back), `connected`, `denied`, `expired`, `cancelled`, `error` (with a fixed `error` code). In app mode, `PUT /api/ui/settings` refuses (400) watch-list additions that the connection's last complete repo listing did not contain (a failed or incomplete listing keeps the previous one). The Host check compares ports as numbers, and `public_url` is stored with a canonical port.
 
+`agentsmith up` (design, not built) adds `GET /api/ui/up`, `GET /api/ui/up/{code}`, `POST /api/ui/up/{code}/approve` (the only approve, by link code) and `POST /api/ui/up/requests/{id}/deny` (by request id), and `Settings.up_enabled` (§4.2).
+
 `Machine.agent` (`AgentInfo`) holds the agent's `version`, `protocol_version`, `drift` and `rejected`; `Overview.agents` (`AgentCounts`) counts `behind`, `ahead` and `rejected` machines (§9.1, Dashboard).
 
 **Drain in the UI API (§3.4).** Both writes need a session (401) and the browser-write rules (403), like every other admin write.
@@ -898,7 +1469,7 @@ type DrainSummary struct {
 
 ### 5.3 Unauthenticated
 
-`GET /healthz` → `ok`. `GET /install.sh` → the installer with `AGENTSMITH_BASE_URL` preset to `<public_url>/dl`. `GET`/`HEAD /join/<code>` → the installer with the join-link presets (§4, Short join link), or the one 404. `GET /dl/manifest.json` → `Manifest`, an exact route generated by the server and never read from `dist/` (§9.1, What `/dl` offers). `GET /dl/{name}` → a file from `<data-dir>/dist/` whose name matches `agentsmith-(darwin|linux)-(amd64|arm64)`, `checksums.txt` or `install.sh` (the raw installer, so `checksums.txt` and the files it lists can be verified from one place). Files must be regular files inside `dist/`; symlinks are refused. Everything else that is not `/api/` serves the embedded UI (the login page needs no session; it holds no data).
+`GET /healthz` → `ok`. `GET /install.sh` → the installer with `AGENTSMITH_BASE_URL` preset to `<public_url>/dl`. `GET`/`HEAD /join/<code>` → the installer with the join-link presets (§4, Short join link), or the one 404. `GET`/`HEAD /a/<code>` (design, §4.2) → 303 to `/#/approve/<code>`, with no lookup. `GET /dl/manifest.json` → `Manifest`, an exact route generated by the server and never read from `dist/` (§9.1, What `/dl` offers). `GET /dl/{name}` → a file from `<data-dir>/dist/` whose name matches `agentsmith-(darwin|linux)-(amd64|arm64)`, `checksums.txt` or `install.sh` (the raw installer, so `checksums.txt` and the files it lists can be verified from one place). Files must be regular files inside `dist/`; symlinks are refused. Everything else that is not `/api/` serves the embedded UI (the login page needs no session; it holds no data).
 
 ### 5.4 Version handshake and release info
 
@@ -963,7 +1534,7 @@ Dark, dense, numbers in a monospace face with tabular figures. The sidebar has a
    - **GitHub card.** Not connected: one **Connect GitHub** button and nothing else (without an app it opens "Set up GitHub", §4.1). Connecting: the device code panel, then confirm the account. Connected: the account, the repo picker (tick boxes over the app's installed repos; this is the watch list), the permission warning when there is one, and Disconnect with the revoke and uninstall links. A poll token without an app connection reads "Connected with a token" with the watch list (remove with Undo). Demo: "Disabled in demo mode".
    - **Advanced:** server facts (join URL, sync interval, import window, the effective app and its source, the credential per operation), the write-only poll and provision tokens, and, for token setups only, the type-in "owner/repo" field.
    - `#/settings?connect=1` focuses Connect GitHub; empty states elsewhere link there. `?watch=1` focuses the way to add a repo. The old `?add=1` goes to Machines.
-   - **Add machine** is a dialog on Machines (`#/machines?add=1`): it creates a short join link at once (single use, 15 minutes), shows the command with Copy and "Run this on the new machine. Works once, for the next 15 minutes.", then "Waiting for the machine…" with Revoke while unused. The long command sits behind "Show full command"; expiry, uses and runner creation behind "Options" (a runner suggests 10 minutes; more than one use or more than an hour makes a long token). Above the command, one line names the address the new machine must reach, with "Not on your tailnet yet?" (the two Tailscale commands) for a Tailscale address or name. Every copy control is one fixed-size icon button in the corner of a one-line, sideways-scrolling box: the clipboard API, else a hidden textarea and `execCommand('copy')` (plain-http origins are not secure contexts), else the text is selected with a hint; success is a check and "Copied" for 2 s. The header has an X and no other close.
+   - **Add machine** is a dialog on Machines (`#/machines?add=1`): it creates a short join link at once (single use, 15 minutes), shows the command with Copy and "Run this on the new machine. Works once, for the next 15 minutes.", then "Waiting for the machine…" with Revoke while unused. The long command sits behind "Show full command"; expiry, uses and runner creation behind "Options" (a runner suggests 10 minutes; more than one use or more than an hour makes a long token). Above the command, one line names the address the new machine must reach, with "Not on your tailnet yet?" (the two Tailscale commands) for a Tailscale address or name. Every copy control is one fixed-size icon button in the corner of a one-line, sideways-scrolling box: the clipboard API, else a hidden textarea and `execCommand('copy')` (plain-http origins are not secure contexts), else the text is selected with a hint; success is a check and "Copied" for 2 s. The header has an X and no other close. Design (§4.2): a line "or run `agentsmith up <public-url>` on the machine" with Copy, and the approval page `#/approve/<code>`.
    - **Joined.** When the code is spent, the dialog body becomes the success state: a large check and "<name> joined", "from <ip>", one proof line once the first heartbeat is in (`<OS> <arch> · online · first heartbeat received · CPU n% · RAM n%`; "waiting for first heartbeat…" until then), an observe-only warning with a one-line fix when `host.runs_as_root`, and **View machine** (primary) and **Done**. The new row in the Machines table is highlighted for a few seconds, and again briefly after Done. A machine that joins after the dialog was closed gets a toast "<name> joined" with View.
    - The **capacity target** is edited on Capacity, from the target tile beside the forecast gauge (on the empty Capacity page, from a target line under the empty state), and saved with `PATCH /api/ui/settings`.
    - A device flow started from a pasted Client ID resumes like any other: returning to Settings shows the pending code or the confirm step.
@@ -988,6 +1559,7 @@ agentsmith server drain <machine> --until reboot|undrain [--wait] [--timeout 30m
 agentsmith server undrain <machine> [--data-dir DIR]
 agentsmith join <server-url> [-] [--token-file F] [--allow-http] [--name NAME] [--json] [--re-enroll]
 agentsmith join --check <server-url> [--allow-http]
+agentsmith up <server-url> [--allow-http] [--name NAME] [--json] [--no-service] [--user NAME] [--re-enroll]   # design, §4.2
 agentsmith agent [run]
 agentsmith agent undrain                                  # on the CI machine: back in service without the server
 agentsmith runner list [--json] | add --repo o/r [--labels a,b] [--count N] [--no-default-labels] [--token - | --token-file F] [--json]
@@ -1022,6 +1594,7 @@ agentsmith version [--features]
 | 4 | The dashboard server could not be reached (`join`, `status`) |
 | 5 | The server refused the join token (401/403 on enroll) |
 | 6 | `doctor` / `server doctor`: at least one check is `fail` |
+| 7 | `up` (design, §4.2): the request expired, or the server forgot it (a restart) before approval. `up` also uses 5 for a denied request |
 
 `agentsmith upgrade` has its own exit codes (§9.1): 0, 1 and 2 as above, but 3 means the new binary did not start and the previous one is restored and confirmed, and 4 means not confirmed and not restored (or the restore could not be confirmed). They do not mean "not configured" and "server unreachable" there.
 
