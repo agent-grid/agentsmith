@@ -106,7 +106,7 @@ func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	s.expireLocked(now)
 	if f := g.device.flow; f.active() {
-		if ok, err := s.Store.SessionValid(r.Context(), f.session, now); err == nil && ok {
+		if ok, err := s.sessionValid(r.Context(), f.session, now); err == nil && ok {
 			g.mu.Unlock()
 			writeError(w, http.StatusConflict, "conflict", "a GitHub connection is already pending")
 			return
@@ -224,7 +224,7 @@ func (s *Server) pollDevice(ctx context.Context, gen uint64) {
 		if !ok {
 			return
 		}
-		if valid, err := s.Store.SessionValid(ctx, sess, now); err != nil || !valid {
+		if valid, err := s.sessionValid(ctx, sess, now); err != nil || !valid {
 			s.endFlow(gen, api.DeviceCancelled, "")
 			return
 		}
@@ -384,7 +384,7 @@ func (s *Server) handleDeviceConfirm(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "conflict", "this confirmation is for another connection attempt; reload")
 		return
 	}
-	if ok, err := s.Store.SessionValid(r.Context(), sess, now); err != nil || !ok {
+	if ok, err := s.sessionValid(r.Context(), sess, now); err != nil || !ok {
 		f.end(api.DeviceCancelled, "")
 		writeError(w, http.StatusUnauthorized, "unauthorized", "log in first")
 		return

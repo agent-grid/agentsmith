@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base32"
@@ -230,17 +231,24 @@ func (s *Server) hasSession(r *http.Request) bool {
 	if err != nil || len(c.Value) < 32 || len(c.Value) > 128 {
 		return false
 	}
-	// A dev session (devauth.go) lives in memory only: production, which
-	// has no s.dev, never accepts one, even on the same data dir.
-	if s.dev != nil && s.dev.sessionValid(hashToken(c.Value), s.Now()) {
-		return true
-	}
-	ok, err := s.Store.SessionValid(r.Context(), hashToken(c.Value), s.Now())
+	ok, err := s.sessionValid(r.Context(), hashToken(c.Value), s.Now())
 	if err != nil {
 		s.Log.Error("session lookup failed", "err", err)
 		return false
 	}
 	return ok
+}
+
+// sessionValid reports whether the session with this hash is valid at now.
+// Every session check goes through it: the request's own session and the
+// session a GitHub device flow belongs to. A dev session (devauth.go) lives
+// in memory only: production, which has no s.dev, never accepts one, even
+// on the same data dir.
+func (s *Server) sessionValid(ctx context.Context, hash string, now time.Time) (bool, error) {
+	if s.dev != nil && s.dev.sessionValid(hash, now) {
+		return true, nil
+	}
+	return s.Store.SessionValid(ctx, hash, now)
 }
 
 func (s *Server) me() api.Me {
