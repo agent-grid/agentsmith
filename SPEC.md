@@ -1016,6 +1016,7 @@ When the machine is not enrolled, the server checks are left out. Paths and name
 | `github.token` | The poll token is present, never shown; the provision token is noted |
 | `github.watch` | At least one watched repo |
 | `server.dist` | The installer, `checksums.txt` and the four binaries are in `dist/` |
+| `server.dev` | Listed only when on, as `warn`: the running server is a `--dev` server (its `/healthz` carries `X-Agentsmith-Dev`), or `AGENTSMITH_DEV_UI` is set in doctor's environment |
 
 **Drain and undrain (§3.4).**
 
@@ -1034,6 +1035,16 @@ When the machine is not enrolled, the server checks are left out. Paths and name
 | 4 | `--wait` timed out pending or stale: the machine is offline, its agent is too old, or it stopped reporting. |
 | 5 | `--wait` timed out idle: nothing shows a job, but a runner still listens, a wrapper still runs, or the view is limited. Not safe to reboot. |
 | 6 | `--wait` gave up: the drain was ended, replaced or overridden on the machine, or the machine was revoked. |
+
+**Development.** `agentsmith server run --dev [--dev-ui DIR]` is a dashboard for working on the dashboard itself, on the developer's own machine. It is not part of any production setup.
+
+- **Loopback only.** `--dev` refuses to start unless the listen address is `127.0.0.1`, `::1` or `localhost` (pass `--listen 127.0.0.1:PORT`). The Host check of §4.1 still applies.
+- **No login friction.** `GET /` (the dashboard page) from a loopback client without a session creates a session for the single admin and sets it, so no password is needed. Only the page does this, never another file or an API, and only in `--dev`. Password login still works.
+- **Its own cookie.** The session cookie is `as_dev_session`, not `as_session`, so a dev session never stands in for a production one.
+- **No GitHub polling.** The poll loop does not run, so a dev server never spends the GitHub request budget.
+- **UI from disk.** `--dev-ui DIR`, or `AGENTSMITH_DEV_UI=DIR` with `--dev`, serves the UI from disk instead of the embedded copy. DIR is a checkout (`DIR/web/static`, and `DIR/docs/diagrams` for `/docs/diagrams/` when present) or the static directory itself (`DIR/index.html`). Routes, security headers, CSP and Host check are unchanged. Files are opened through `os.OpenRoot`: a path or symlink that leaves the directory, and anything that is not a regular file, is a 404. `--dev-ui` without `--dev` is a usage error. The server logs one `warn` line at startup.
+- **Live reload.** `GET /__dev/reload` (session required) is a server-sent-events stream: `hello` with the server's start time on connect, then `reload` whenever a file under the served directories changes (mtimes polled every 500 ms). `GET /__dev/reload.js` is a same-origin script, added to `index.html` as `<script src="__dev/reload.js">`, that reloads the page on `reload` or when `hello` changes (the server restarted). No inline script, so the CSP is unchanged. Both routes exist only in `--dev`; otherwise they are 404.
+- **Never in production.** The flags are never stored in `server.json`. `service install` refuses `--dev` and `--dev-ui` and never writes them into a unit. `server doctor` warns (`server.dev`) while dev mode is on.
 
 **Services.** As root: macOS LaunchDaemon `dev.agentsmith.<role>` with `UserName` (from `--user`, default `SUDO_USER`), `KeepAlive`, `AbandonProcessGroup` (so managed runners survive an agent restart); Linux systemd unit `agentsmith-<role>.service` with `User=`, `Restart=always`, `KillMode=process`. Not root: macOS LaunchAgent in `~/Library/LaunchAgents`; Linux `systemctl --user` unit plus a note about `loginctl enable-linger`. Logs go to `<home>/logs/<role>.log` on macOS and the journal on Linux.
 

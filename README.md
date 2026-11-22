@@ -310,6 +310,18 @@ AGENTSMITH_BASE_URL=http://localhost:8000 AGENTSMITH_INSTALL_DIR="$HOME/bin" sh 
 
 `AGENTSMITH_BASE_URL` points at any directory holding the binaries and `checksums.txt`; `AGENTSMITH_VERSION` picks a GitHub release tag; `AGENTSMITH_INSTALL_DIR` sets the destination. `sh scripts/install_test.sh` tests the installer against a local HTTP server. Release packaging is described in [packaging/README.md](packaging/README.md).
 
+## Development
+
+To work on the dashboard UI, run a local dev server against your checkout:
+
+```sh
+go run ./cmd/agentsmith server run --demo --dev --dev-ui .
+# or against a real data dir:
+go run ./cmd/agentsmith server run --dev --listen 127.0.0.1:8960 --dev-ui .
+```
+
+`--dev` listens on loopback only, signs you in on the first page load (no password), turns GitHub polling off and uses its own session cookie. `--dev-ui DIR` (or `AGENTSMITH_DEV_UI`) serves `web/static` and `docs/diagrams` from disk, and the open page reloads itself within a second of a file change. The CSP and other headers stay as in production. Never use these flags on a real dashboard: `service install` refuses them and `server doctor` warns. Details in SPEC.md §8, "Development".
+
 ## Roadmap
 
 Not in v0, planned or under consideration: webhooks instead of polling; whole-org watch and org-scoped runners; ephemeral and just-in-time runners, and VM-per-job isolation; autoscaling; a Windows agent; alerts; a published Homebrew tap and apt repository; multiple users and SSO; automatic TLS; cache and artifact metrics; hardware cost inputs. See [SPEC.md](SPEC.md) for the full list.
