@@ -241,6 +241,9 @@ func TestMCPForkAndFailures(t *testing.T) {
 
 func TestMCPAttention(t *testing.T) {
 	e := newTestEnv(t)
+	// A frozen clock: the thresholds below are tested exactly, with no
+	// wall-clock time leaking in between steps on a slow runner (#143).
+	e.freeze()
 	ms := e.seedFleet()
 	s := e.srv
 	kinds := func() map[string]map[string]any {
@@ -305,7 +308,7 @@ func TestMCPAttention(t *testing.T) {
 
 	// queue_rising: a self-hosted job queued 10 minutes is not yet; 10m+1s is critical.
 	now := e.now()
-	created := now.Add(-10*time.Minute + 5*time.Second) // the clock runs: 5 s of slack
+	created := now.Add(-10 * time.Minute) // exactly 10 minutes: not yet
 	run := github.Run{ID: 50, Name: "CI", Event: "push", Created: created, Updated: created, Status: "queued", Attempt: 1}
 	seedRun(t, s, "acme/web", run, github.Job{ID: 501, Name: "build", Created: created, Status: "queued", Labels: []string{"self-hosted", "linux"}})
 	for id := range kinds() {
@@ -313,7 +316,7 @@ func TestMCPAttention(t *testing.T) {
 			t.Fatal("wait at exactly 10 minutes fired")
 		}
 	}
-	e.advance(6 * time.Second)
+	e.advance(time.Second)
 	var wait map[string]any
 	for id, it := range kinds() {
 		if strings.HasPrefix(id, mcp.KindQueueRising+":wait:") {
