@@ -302,3 +302,48 @@ func TestPendingConfirmIsNotConnected(t *testing.T) {
 		t.Fatalf("overview after confirm: %+v", ov.GitHub)
 	}
 }
+
+// LIVE: Overview read "GitHub disconnected" while jobs synced, because its
+// configured flag looked at the poll token only. It now follows the same
+// effective credential as the poller: the app connection, else the poll
+// token; an unusable connection or a pending confirm is not configured.
+func TestOverviewGitHubFollowsThePollersCredential(t *testing.T) {
+	overview := func(e *testEnv) api.GitHubStatus {
+		var ov api.Overview
+		if err := json.Unmarshal(e.mustStatus(http.StatusOK, "GET", "/api/ui/overview", nil), &ov); err != nil {
+			t.Fatal(err)
+		}
+		return ov.GitHub
+	}
+	e, f := newBuiltInEnv(t)
+	if g := overview(e); g.Configured {
+		t.Fatalf("nothing connected: %+v", g)
+	}
+	e.connect(f) // app only, no poll token: what LIVE runs
+	if g := overview(e); !g.Configured || g.ConfirmPending {
+		t.Fatalf("app connection: %+v", g)
+	}
+	if cred, err := e.srv.pollingCredential(t.Context()); err != nil || cred.Source != api.SourceApp {
+		t.Fatalf("poller credential: %+v %v", cred, err)
+	}
+	// A connection that needs reconnecting is not configured.
+	c, _, err := e.srv.loadAppCredential(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.srv.updateAppIf(t.Context(), c.version(), func(c *appCredential) { c.Broken = "refresh_rejected" }); err != nil {
+		t.Fatal(err)
+	}
+	if g := overview(e); g.Configured {
+		t.Fatalf("reconnect needed: %+v", g)
+	}
+
+	// Poll token only.
+	p, _ := newBuiltInEnv(t)
+	if err := p.st.PutSecret(t.Context(), store.SecretGitHubToken, "github_pat_TESTTOKEN"); err != nil {
+		t.Fatal(err)
+	}
+	if g := overview(p); !g.Configured {
+		t.Fatalf("poll token: %+v", g)
+	}
+}
