@@ -22,7 +22,7 @@ export function mockMode() {
     if (q.has('mock')) {
       const v = q.get('mock');
       if (v === '0' || v === 'off') sessionStorage.removeItem(MOCK_KEY);
-      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller'].includes(v) ? v : '1');
+      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent'].includes(v) ? v : '1');
     }
     return sessionStorage.getItem(MOCK_KEY) || '';
   } catch {

@@ -10,12 +10,14 @@
 //
 // The page refresh waits while the dialog is open (ctx.paused); closing it
 // after a machine joined reloads the page.
-import { h } from './dom.js';
+import { h, osLabel, fmtPct, isNum } from './dom.js';
+import { highlight, joinedToast } from './joined.js';
 import { api } from './api.js';
 import { pill } from './status.js';
-import { withIcon, setLabel } from './icons/lucide.js';
+import { withIcon, lucide } from './icons/lucide.js';
 import * as kit from './kit/index.js';
 import { WATCH_HREF } from './ghstate.js';
+import { dashboardAddress, isTailnet, TAILNET_STEPS } from './reach.js';
 
 // Longest lifetime, in minutes, of a join token that creates a runner.
 const RUNNER_JOIN_TTL = 60;
@@ -23,6 +25,10 @@ const SHORT_TTL_MAX = 60;
 const DEFAULT_TTL = 15;
 const RUNNER_TTL = 10; // suggested: a runner command registers a runner on the repo
 const POLL_MS = 3000;
+const HIGHLIGHT_MS = 8000;
+const AFTER_DONE_MS = 3000;
+const HEARTBEAT_POLL_MS = 2000;
+const HEARTBEAT_WAIT_MS = 3 * 60 * 1000;
 const TTLS = [[10, '10 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [240, '4 hours'], [1440, '1 day'], [10080, '7 days']];
 
 // minutesText(60) → "1 hour", minutesText(120) → "2 hours", minutesText(90) → "90 minutes".
@@ -32,11 +38,11 @@ function minutesText(m) {
   return `${hours} hour${hours === 1 ? '' : 's'}`;
 }
 
-// The one line under the command: "Works once, for the next hour."
+// The one line under the command: "Single use · 15 min".
 export function usageLine(uses, ttl) {
-  const n = uses === 1 ? 'Works once' : `Works on up to ${uses} machines`;
-  const t = ttl === 60 ? 'the next hour' : `the next ${minutesText(ttl)}`;
-  return `Run this on the new machine. ${n}, for ${t}.`;
+  const n = uses === 1 ? 'Single use' : `Up to ${uses} machines`;
+  const t = ttl % 60 ? `${ttl} min` : ttl % 1440 ? `${ttl / 60} h` : `${ttl / 1440} d`;
+  return `${n} · ${t}`;
 }
 
 function msgEl() {
@@ -57,7 +63,7 @@ export function openAddMachine(ctx, { opener } = {}) {
   const labels = h('input', { id: 'jt-labels', type: 'text', class: 'mono', placeholder: 'mac-fleet, fast', style: 'width:100%' });
   const count = h('input', { id: 'jt-count', type: 'number', min: 1, max: 8, value: 1, class: 'mono', style: 'width:80px' });
   const noDefault = h('input', { type: 'checkbox', id: 'jt-nodefault' });
-  const remake = h('button', { class: 'btn', type: 'submit', 'aria-describedby': 'jt-reason' }, withIcon('refresh-cw', 'New command'));
+  const remake = h('button', { class: 'btn', type: 'submit', 'aria-describedby': 'jt-reason' }, withIcon('refresh-cw', 'Replace command'));
   const reason = h('span', { class: 'gate-reason', id: 'jt-reason' });
   const needRepo = h('span', { class: 'gate-reason hidden' }, 'Repository required',
     h('a', { class: 'btn link', href: WATCH_HREF }, 'Add repository'));
@@ -121,7 +127,20 @@ export function openAddMachine(ctx, { opener } = {}) {
     gate();
   };
   applyRunner();
-  api.settings().then(st => fillRepos((st && st.watched_repos) || []), () => fillRepos([]));
+  // Reachability in one line: the address the new machine must reach and,
+  // for a dashboard on a tailnet, how to join one behind an info button.
+  const reach = h('div', { class: 'am-reach' });
+  const fillReach = publicURL => {
+    const addr = dashboardAddress(publicURL);
+    if (!addr) return;
+    reach.replaceChildren(h('div', { class: 'row small am-access' },
+      h('span', { class: 'muted' }, 'Required access'), h('span', { class: 'mono' }, addr),
+      isTailnet(publicURL) ? kit.infoTip(tailnetSteps(), { label: 'Tailnet setup' }) : null));
+  };
+  api.settings().then(st => {
+    fillRepos((st && st.watched_repos) || []);
+    fillReach(st && st.public_url);
+  }, () => fillRepos([]));
   for (const el of [uses, count, labels, noDefault, repo]) {
     el.addEventListener('input', gate);
     el.addEventListener('change', gate);
@@ -142,51 +161,91 @@ export function openAddMachine(ctx, { opener } = {}) {
       needRepo),
     spec,
     h('div', { class: 'row' }, remake, reason));
+  form.append(h('div', { class: 'small muted am-next' }, 'Applies to the next command.'));
   const options = h('details', { class: 'facts am-options' }, h('summary', null, 'Options'), form);
 
   // ---- The command, the line, the live status ----------------------------
   const out = h('div', { class: 'am-out' }, kit.emptyState({ text: 'Creating a command…', inline: true }));
-  const status = h('div', { class: 'row am-status', role: 'status', 'aria-live': 'polite' });
+  const status = h('div', { class: 'am-current', role: 'status', 'aria-live': 'polite' });
   const msg = msgEl();
 
   // Watch the code: the server records which machine spent it, from which
-  // IP. Revoke stops an unused one at once.
-  let watch = null;
+  // IP. Each invitation has one status row, built once: polls change its
+  // words only when the state changes, so a focused Revoke stays focused.
+  const previous = h('div', { class: 'am-previous' });
   let joined = false;
-  const stopWatch = () => { clearInterval(watch); watch = null; };
-  const showState = (jc, revoke) => {
-    status.textContent = '';
-    if (jc.state === 'used') {
-      joined = true;
-      const name = jc.machine_name || jc.machine_id;
-      status.append(pill('pass', jc.from_ip ? `${name} joined from ${jc.from_ip}` : `${name} joined`));
-      if (jc.machine_id) status.append(h('a', { href: `#/machines/${encodeURIComponent(jc.machine_id)}`, class: 'small' }, 'View'));
-      return true;
+  let current = null; // { id, row, stop() }
+  // The machine joined: highlight its row, and either replace the dialog
+  // with the success state or, when the dialog is closed, show a toast.
+  let joinedID = '';
+  const onJoined = jc => {
+    if (joined) return;
+    joined = true;
+    joinedID = jc.machine_id || '';
+    const name = jc.machine_name || jc.machine_id;
+    const href = jc.machine_id ? `#/machines/${encodeURIComponent(jc.machine_id)}` : null;
+    if (joinedID) highlight(joinedID, HIGHLIGHT_MS);
+    if (location.hash.startsWith('#/machines')) ctx.reload({ quiet: true, force: true });
+    if (!d.isConnected) {
+      joinedToast(name, href);
+      return;
     }
-    if (jc.state === 'expired') { status.append(pill('offline', 'Command expired')); return true; }
-    if (jc.state === 'revoked') { status.append(pill('offline', 'Revoked')); return true; }
-    status.append(pill('running', 'Waiting for the machine…'), revoke);
-    return false;
+    // Once the first heartbeat is in, the table behind shows it too.
+    const onBeat = () => {
+      if (joinedID) highlight(joinedID, HIGHLIGHT_MS);
+      if (location.hash.startsWith('#/machines')) ctx.reload({ quiet: true, force: true });
+    };
+    body.replaceChildren(successView(jc, name, href, () => d.close(), () => d.isConnected, onBeat));
+    const view = body.querySelector('.am-success a.btn.primary') || body.querySelector('.am-success button');
+    if (view) view.focus();
   };
-  const startWatch = id => {
-    stopWatch();
-    const revoke = h('button', { class: 'btn link small', type: 'button' }, 'Revoke');
-    revoke.addEventListener('click', async () => {
-      revoke.disabled = true;
-      try { await api.revokeJoinToken(id); } catch (err) { say(msg, 'err', err.message); }
-      tick();
-    });
+
+  // watchInvite(id, label): a status row for one invitation, polled until it
+  // is used, expired or revoked. The watch outlives the dialog: a machine
+  // that joins after Close still gets its toast.
+  const watchInvite = (id, label) => {
+    const words = h('span', { class: 'am-state' });
+    const revoke = h('button', { class: 'btn link small', type: 'button' }, 'Revoke command');
+    const row = h('div', { class: 'row am-status' }, label ? h('span', { class: 'muted small' }, label) : null, words, revoke);
+    let last = '';
+    let t = null;
+    const stop = () => { clearInterval(t); t = null; };
+    const show = jc => {
+      if (jc.state === last) return;
+      last = jc.state;
+      if (jc.state === 'used') { stop(); onJoined(jc); return; }
+      if (jc.state === 'expired' || jc.state === 'revoked') {
+        stop();
+        words.replaceChildren(pill('offline', jc.state === 'expired' ? 'Command expired' : 'Revoked'));
+        revoke.remove();
+        if (row === (current && current.row)) out.querySelectorAll('.copy-btn').forEach(b => { b.disabled = true; });
+        return;
+      }
+      words.replaceChildren(pill('running', 'Waiting for the machine…'));
+    };
     const tick = async () => {
       let jc;
       try { jc = await api.joinTokenStatus(id); } catch { return; }
-      if (!d.isConnected) { stopWatch(); return; }
-      if (showState(jc, revoke)) {
-        stopWatch();
-        out.querySelectorAll('.am-cmd .btn').forEach(b => { if (jc.state !== 'used') b.disabled = true; });
-      }
+      show(jc);
     };
-    showState({ state: 'unused' }, revoke);
-    watch = setInterval(() => { if (!d.isConnected) { stopWatch(); return; } tick(); }, POLL_MS);
+    // Revoke: the row stays, with its button, until the server says so.
+    const doRevoke = async () => {
+      revoke.disabled = true;
+      try {
+        await api.revokeJoinToken(id);
+      } catch (err) {
+        revoke.disabled = false;
+        await tick();
+        if (last !== 'used') say(msg, 'err', `Not revoked: ${err.message}`);
+        return false;
+      }
+      await tick();
+      return true;
+    };
+    revoke.addEventListener('click', doRevoke);
+    show({ state: 'unused' });
+    t = setInterval(tick, POLL_MS);
+    return { id, row, stop, revoke: doRevoke, state: () => last };
   };
 
   const create = async req => {
@@ -199,22 +258,36 @@ export function openAddMachine(ctx, { opener } = {}) {
         res = await api.createJoinToken(req);
       } catch (err) {
         // The server's install.sh predates short links: show the full
-        // command instead, and say what would bring the short one back.
+        // command instead, and say why behind an info button.
         if (req.kind !== 'short' || err.code !== 'installer_outdated') throw err;
         req = { ...req, kind: undefined, ttl_minutes: Math.min(req.ttl_minutes, 60) };
         res = await api.createJoinToken(req);
-        res.note = 'Short link off: refresh the server\'s dist (make dist).';
+        res.fallback = true;
       }
-      out.textContent = '';
-      out.append(commandBox(res, req));
-      const copy = out.querySelector('.am-copy');
+      // Replace: the old invitation stays visible, with its Revoke, until
+      // its revoke succeeds. If it was used meanwhile, that machine joined.
+      const old = current;
+      out.replaceChildren(commandBox(res, req));
+      const copy = out.querySelector('.copy-btn');
       if (copy) copy.focus();
-      if (res.id) startWatch(res.id);
+      current = res.id ? watchInvite(res.id, '') : null;
+      status.replaceChildren(current ? current.row : '');
+      if (old && old.state() === 'unused') {
+        const label = old.row.querySelector('.muted.small') || h('span', { class: 'muted small' });
+        label.textContent = 'Previous command';
+        if (!label.isConnected) old.row.prepend(label);
+        previous.append(old.row);
+        if (await old.revoke()) old.row.remove();
+      }
+      remake.classList.remove('primary');
     } catch (err) {
       // e.g. 403 when the server is on plain HTTP without the admin's opt-in:
       // show the server's message as-is.
-      out.textContent = '';
-      out.append(kit.errorState({ what: 'a command', err, retry: () => create(req), inline: true }));
+      if (!current) {
+        out.replaceChildren(kit.errorState({ what: 'a command', err, retry: () => create(req), inline: true }));
+      } else {
+        say(msg, 'err', err.message);
+      }
     } finally {
       creating = false;
       gate();
@@ -236,64 +309,118 @@ export function openAddMachine(ctx, { opener } = {}) {
     create(req);
   });
 
-  const close = h('button', { class: 'btn', type: 'button' }, 'Close');
-  const head = h('div', { class: 'row dlg-head' }, h('h2', null, 'Add machine'),
-    kit.infoTip([
-      'The command installs agentsmith, enrolls the machine and starts the agent.',
-      'Run it as the account that should own the runners, not root.',
-      'The link works once and expires; a reverse proxy that logs URLs sees it, so use the full command there.',
-    ], { label: 'About adding a machine' }));
-  const d = h('dialog', { class: 'dlg dlg-wide', id: 'add-machine', 'aria-label': 'Add machine' },
-    head, out, status, options, msg,
-    h('div', { class: 'dlg-actions' }, close));
+  const close = h('button', { class: 'btn icon dlg-x', type: 'button', 'aria-label': 'Close', title: 'Close' }, lucide('x'));
+  const head = h('div', { class: 'row dlg-head' }, h('h2', null, 'Add machine'), h('span', { class: 'spacer', style: 'flex:1' }), close);
+  const body = h('div', { class: 'am-body' }, reach, out, status, previous, options, msg);
+  const d = h('dialog', { class: 'dlg dlg-wide', id: 'add-machine', 'aria-label': 'Add machine' }, head, body);
   close.addEventListener('click', () => d.close());
   // Leaving the page (e.g. "Add repository") closes the dialog with it.
   const onNav = () => d.close();
   window.addEventListener('hashchange', onNav);
   d.addEventListener('close', () => {
-    stopWatch();
     window.removeEventListener('hashchange', onNav);
     ctx.paused = false;
     d.remove();
-    if (joined) ctx.reload({ quiet: true, force: true });
+    if (joined) {
+      // Done: the row stays highlighted a moment longer behind the dialog.
+      if (joinedID) highlight(joinedID, AFTER_DONE_MS);
+      ctx.reload({ quiet: true, force: true });
+    }
     if (opener && opener.isConnected) opener.focus();
   });
   document.body.appendChild(d);
   ctx.paused = true;
   d.showModal();
-  close.focus();
   create({ kind: 'short', ttl_minutes: DEFAULT_TTL, uses: 1 });
   return d;
-}
-
-function copyButton(text, label, primary) {
-  const b = h('button', { class: ['btn', primary ? 'primary am-copy' : null], type: 'button' }, withIcon('copy', label));
-  b.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setLabel(b, 'Copied');
-    } catch {
-      setLabel(b, 'Select it: Ctrl+C or ⌘C');
-    }
-    setTimeout(() => { setLabel(b, label); }, 2500);
-  });
-  return b;
 }
 
 // The command with Copy and the one usage line; the long form behind
 // "Show full command" when there is a short one.
 function commandBox(res, req) {
   const main = res.short_command || res.command;
-  const pre = h('pre', { class: 'mono', id: 'jt-command' }, main);
-  const copy = copyButton(main, 'Copy', true);
-  copy.setAttribute('aria-describedby', 'jt-command');
   const full = res.short_command
     ? h('details', { class: 'facts am-full' }, h('summary', null, 'Show full command'),
-      h('div', { class: 'cmd' }, h('pre', { class: 'mono' }, res.command), copyButton(res.command, 'Copy', false)))
+      kit.commandBox({ text: res.command, label: 'Copy the full command' }))
     : null;
-  return h('div', { class: 'cmdbox am-cmd' },
-    h('div', { class: 'cmd' }, pre, copy),
+  const title = res.fallback
+    ? h('span', { class: 'row am-title' }, 'Full join command', h('span', { class: 'tag' }, 'Short link unavailable'),
+      kit.infoTip(['The server\'s dist/install.sh is older than this agentsmith, so a short link would not work.',
+        'Refresh dist: copy this release\'s files (or run make dist) into <data-dir>/dist.'], { label: 'Why no short link' }))
+    : 'Run on the new machine';
+  return h('div', { class: 'am-cmd' },
+    kit.commandBox({ text: main, label: 'Copy command', id: 'jt-command', title }),
     h('div', { class: 'small muted am-line' }, usageLine(req.uses || 1, req.ttl_minutes || DEFAULT_TTL)),
-    res.note ? h('div', { class: 'small muted am-line' }, res.note, ' ', kit.infoTip(['The server\'s dist/install.sh is older than this version, so a short link would not work.', 'Copy the release files (or run make dist) into <data-dir>/dist.'], { label: 'About the short link' })) : null,
     full);
+}
+
+// The tailnet steps, by platform, for the info button beside the address.
+function tailnetSteps() {
+  const ext = (href, text) => h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, text);
+  return [
+    h('strong', null, 'Not on your tailnet yet?'),
+    h('div', null, 'Linux: ', h('code', null, TAILNET_STEPS[0]), ', then ', h('code', null, TAILNET_STEPS[1]), ' (', ext('https://tailscale.com/kb/1031/install-linux', 'docs'), ')'),
+    h('div', null, 'macOS: install the Tailscale app and sign in (', ext('https://tailscale.com/download/mac', 'download'), ')'),
+    'Then run the command below.',
+  ];
+}
+
+// S1: moving a root agent to the 'agentsmith' account without losing its
+// state. The same steps are in README and docs/agents.md.
+const rootMigration = () => [
+  h('strong', null, 'Managed runner startup disabled'),
+  'A root agent observes runners but never starts managed ones. To move it to the \'agentsmith\' account, keeping its state:',
+  h('ol', { class: 'tip-steps' },
+    h('li', null, 'Drain it (Manage → Drain) until it reads Drained: no runner jobs are running.'),
+    h('li', null, 'Stop the root agent; its state stays: ', h('code', null, 'sudo agentsmith service uninstall agent')),
+    h('li', null, 'Set the state aside (kept, not deleted): ', h('code', null, 'sudo mv ~root/.agentsmith ~root/.agentsmith.root-agent')),
+    h('li', null, 'Paste a new Add machine command as root: the installer creates \'agentsmith\' and enrolls the agent as it.'),
+    h('li', null, 'When the new machine shows Online · First heartbeat received, disconnect this one (Manage → Disconnect).')),
+  'Observed runners keep running and are never touched.',
+];
+
+// The proof line: OS and arch · online · first heartbeat received · a
+// reading. '' until the first heartbeat with a sample arrived.
+export function proofLine(m) {
+  if (!m || !m.last_seen_at || !m.latest) return '';
+  const host = m.host || {};
+  const parts = [`${osLabel(host.os)} ${host.arch || ''}`.trim(), m.status === 'offline' ? 'offline' : 'online', 'first heartbeat received'];
+  if (isNum(m.latest.cpu_pct)) parts.push(`CPU ${fmtPct(m.latest.cpu_pct, 0)}`);
+  if (isNum(m.latest.mem_used) && host.mem_total > 0) parts.push(`RAM ${fmtPct((m.latest.mem_used / host.mem_total) * 100, 0)}`);
+  return parts.join(' · ');
+}
+
+// The success state: a large check and "<name> joined", the proof line once
+// the first heartbeat is in, an observe-only warning for a root agent, and
+// View machine / Done.
+function successView(jc, name, href, done, alive, onBeat) {
+  const proof = h('div', { class: 'am-proof small' }, pill('running', 'waiting for first heartbeat…'));
+  const observe = h('div', { class: 'row am-observe hidden' },
+    pill('warn', 'Observe-only · Runs as root'),
+    kit.infoTip(rootMigration(), { label: 'Managed runner startup disabled' }));
+  const doneBtn = h('button', { class: 'btn', type: 'button' }, 'Done');
+  doneBtn.addEventListener('click', done);
+  const view = href ? h('a', { class: 'btn primary', href }, 'View machine') : null;
+  const started = Date.now();
+  const tick = async () => {
+    if (!alive() || Date.now() - started > HEARTBEAT_WAIT_MS) { clearInterval(t); return; }
+    let list;
+    try { list = await api.machines(); } catch { return; }
+    const m = (list.items || []).find(x => x.id === jc.machine_id);
+    if (!m) return;
+    observe.classList.toggle('hidden', !(m.host && m.host.runs_as_root));
+    const line = proofLine(m);
+    if (!line) return;
+    proof.replaceChildren(h('span', null, line));
+    clearInterval(t);
+    onBeat();
+  };
+  const t = setInterval(tick, HEARTBEAT_POLL_MS);
+  tick();
+  return h('div', { class: 'am-success', role: 'status' },
+    h('div', { class: 'am-success-head' }, h('span', { class: 'am-bigcheck', 'aria-hidden': 'true' }, lucide('check')),
+      h('h3', null, `${name} joined`)),
+    jc.from_ip ? h('div', { class: 'small muted am-from' }, `from ${jc.from_ip}`) : null,
+    proof, observe,
+    h('div', { class: 'dlg-actions' }, doneBtn, view));
 }

@@ -793,3 +793,39 @@ func TestSparkWindowExcludesFutureSamples(t *testing.T) {
 		}
 	}
 }
+
+// A root agent says so in its host facts, so Add machine can tell the admin
+// it only observes runners; the last heartbeat decides.
+func TestHostRunsAsRootIsReported(t *testing.T) {
+	e := newTestEnv(t)
+	er := e.mustEnroll()
+	rootOf := func() bool {
+		t.Helper()
+		list := decode[api.List[api.Machine]](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines", nil))
+		for _, m := range list.Items {
+			if m.ID == er.MachineID {
+				return m.Host.RunsAsRoot
+			}
+		}
+		t.Fatal("machine not listed")
+		return false
+	}
+	if rootOf() {
+		t.Fatal("a new machine reads as root before any heartbeat says so")
+	}
+	h := testHost("build-1")
+	h.RunsAsRoot = true
+	if code, out := e.heartbeat(er.AgentToken, api.Heartbeat{SentAt: e.now(), Host: h, RunnersOK: true}); code != http.StatusOK {
+		t.Fatalf("heartbeat: %d %s", code, out)
+	}
+	if !rootOf() {
+		t.Fatal("runs_as_root not reported")
+	}
+	h.RunsAsRoot = false
+	if code, out := e.heartbeat(er.AgentToken, api.Heartbeat{SentAt: e.now().Add(time.Second), Host: h, RunnersOK: true}); code != http.StatusOK {
+		t.Fatalf("heartbeat: %d %s", code, out)
+	}
+	if rootOf() {
+		t.Fatal("runs_as_root stuck after the agent moved off root")
+	}
+}

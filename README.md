@@ -39,7 +39,7 @@ Tailscale is a private, encrypted network between your machines. Install it on e
 
 2. **Connect GitHub.** Open the dashboard → Settings → Connect GitHub, then tick your repos.
 
-3. **Add a machine.** Machines → **Add machine**, then run its command on the new machine: `curl -fsS --noproxy '*' http://HOST:7878/join/CODE | sh`
+3. **Add a machine.** Machines → **Add machine**, then run its command on the new machine: `curl -fsS --connect-timeout 10 -x '' http://HOST:7878/join/CODE | sh` (as your normal user or as root)
 
 To let the dashboard create runners too, add a provision token: see [Full setup](docs/setup.md#full-setup), step 6.
 

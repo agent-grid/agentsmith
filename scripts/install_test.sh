@@ -135,6 +135,14 @@ join)
 		t="$t env-leaked"
 	fi
 	echo "${via}join $t $home $*" >>"$log"
+	# Whether join holds a terminal: a controlling one (can it open
+	# /dev/tty?) or any of its descriptors.
+	if (: </dev/tty) 2>/dev/null; then c=ctty-yes; else c=ctty-none; fi
+	if [ -t 0 ] || [ -t 1 ] || [ -t 2 ]; then f=fd-tty; else f=fd-none; fi
+	echo "$c $f" >>"$log.ctty"
+	if [ -n "${ROOT_ONLY_SECRET:-}" ]; then e=env-root; else e=env-clean; fi
+	if (: <&7) 2>/dev/null; then o=fd7-open; else o=fd7-closed; fi
+	echo "$e $o" >>"$log.env"
 	case "${FAKE_JOIN_FAIL:-}" in
 	token)
 		echo "error: enroll: join token expired" >&2
@@ -153,6 +161,7 @@ join)
 	esac
 	mkdir -p "$AGENTSMITH_HOME"
 	echo '{"machine_id":"m-1"}' >"$AGENTSMITH_HOME/agent.json"
+	echo "Enrollment saved." >&2
 	;;
 upgrade)
 	if [ -n "${AGENTSMITH_JOIN_TOKEN:-}" ] || env | grep -q asj_; then t=token-leaked; else t=no-token; fi
@@ -197,6 +206,21 @@ nonint=0
 if [ "${1:-}" = -n ]; then
 	nonint=1
 	shift
+fi
+# `sudo -l -U NAME` (root asking about NAME): FAKE_SUDO_USER may use sudo;
+# FAKE_SUDO_LIST=error makes the lookup itself fail.
+if [ "${1:-}" = -l ] && [ "${2:-}" = -U ] && [ "${FAKE_SUDO_LIST:-}" = error ]; then
+	echo "sudo: unable to read the sudoers file" >&2
+	exit 1
+fi
+if [ "${1:-}" = -l ] && [ "${2:-}" = -U ]; then
+	if [ "${FAKE_SUDO_USER:-}" = "$3" ]; then
+		echo "User $3 may run the following commands on test:"
+		echo "    (ALL) ALL"
+	else
+		echo "User $3 is not allowed to run sudo on test."
+	fi
+	exit 0
 fi
 if [ "${1:-}" = -l ] && [ "${FAKE_SUDO:-deny}" != deny ]; then exit 0; fi
 if [ "${FAKE_SUDO:-deny}" = listonly ] && [ "$nonint" = 0 ]; then
@@ -268,8 +292,90 @@ chmod 0755 "$work/rootls/ls"
 # An id that says this shell is root (uid 0), to run the installer's direct
 # root branch (no sudo) without being root.
 mkdir -p "$work/fakeroot"
-printf '#!/bin/sh\nif [ "$#" = 1 ] && [ "$1" = -u ]; then echo 0; exit 0; fi\nexec /usr/bin/id "$@"\n' >"$work/fakeroot/id"
-chmod 0755 "$work/fakeroot/id"
+# A fake root: `id -u` is 0. Accounts come from a small database
+# (FAKE_ACCT_DB, default $FAKE_LOG.acctdb; lines name:uid:groups:home, the
+# first group primary) that the fake useradd appends to. useradd, runuser
+# and chown record what they were asked in $FAKE_LOG.acct; chown changes
+# nothing (the test is not root).
+cat >"$work/fakeroot/id" <<'EOF'
+#!/bin/sh
+db=${FAKE_ACCT_DB:-${FAKE_LOG:-/nonexistent}.acctdb}
+look() { awk -F: -v n="$1" '$1 == n { print; exit }' "$db" 2>/dev/null; }
+if [ "$#" = 1 ] && [ "$1" = -u ]; then echo 0; exit 0; fi
+if [ "$#" = 2 ]; then
+	case "$1" in
+	-u | -G | -Gn | -gn)
+		l=$(look "$2")
+		[ -n "$l" ] || { echo "id: $2: no such user" >&2; exit 1; }
+		case "$1" in
+		-u | -G) printf '%s\n' "$l" | cut -d: -f2 ;;
+		-Gn) printf '%s\n' "$l" | cut -d: -f3 | tr , ' ' ;;
+		-gn) printf '%s\n' "$l" | cut -d: -f3 | cut -d, -f1 ;;
+		esac
+		exit 0
+		;;
+	esac
+fi
+exec /usr/bin/id "$@"
+EOF
+cat >"$work/fakeroot/getent" <<'EOF'
+#!/bin/sh
+db=${FAKE_ACCT_DB:-${FAKE_LOG:-/nonexistent}.acctdb}
+[ "$1" = passwd ] || exit 2
+awk -F: -v n="$2" '$1 == n { print $1 ":x:" $2 ":" $2 "::" $4 ":/bin/false"; found = 1; exit } END { exit !found }' "$db" 2>/dev/null
+EOF
+cat >"$work/fakeroot/useradd" <<'EOF'
+#!/bin/sh
+db=${FAKE_ACCT_DB:-${FAKE_LOG:-/nonexistent}.acctdb}
+echo "useradd $*" >>"${FAKE_LOG:?}.acct"
+home="" name=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--home-dir) home=$2; shift 2 ;;
+	--shell | --comment) shift 2 ;;
+	-*) shift ;;
+	*) name=$1; shift ;;
+	esac
+done
+echo "$name:990:$name:$home" >>"$db"
+EOF
+cat >"$work/fakeroot/runuser" <<'EOF'
+#!/bin/sh
+[ "$1" = -u ] || exit 2
+echo "runuser $2" >>"${FAKE_LOG:?}.acct"
+shift 2
+[ "$1" = -- ] && shift
+# The installer runs the step under env -i: keep that, and add back only the
+# test's FAKE_* knobs, never root's environment.
+# The test's PATH replaces the installer's minimal one, so the fake ls (root
+# ownership) and the other fakes still apply.
+if [ "$1" = env ] && [ "$2" = -i ]; then
+	shift 2
+	test_path=$PATH
+	n=$#
+	while [ "$n" -gt 0 ]; do
+		a=$1
+		shift
+		n=$((n - 1))
+		case "$a" in
+		PATH=*) set -- "$@" "PATH=$test_path" ;;
+		*) set -- "$@" "$a" ;;
+		esac
+	done
+	exec env -i FAKE_LOG="$FAKE_LOG" FAKE_TOKEN_SUM="${FAKE_TOKEN_SUM:-}" FAKE_EXPECT_HOME="${FAKE_EXPECT_HOME:-}" \
+		FAKE_JOIN_FAIL="${FAKE_JOIN_FAIL:-}" FAKE_CHECK="${FAKE_CHECK:-}" FAKE_LS_KEEP="${FAKE_LS_KEEP:-}" FAKE_LS_ACL="${FAKE_LS_ACL:-}" "$@"
+fi
+exec "$@"
+EOF
+cat >"$work/fakeroot/chown" <<'EOF'
+#!/bin/sh
+# Records whether the installer's marker was already in place when the home
+# was handed to the account.
+for last; do :; done
+if [ -f "$last/.agentsmith-installer-account" ]; then m=marker-before; else m=marker-missing; fi
+echo "chown $* $m" >>"${FAKE_LOG:?}.acct"
+EOF
+chmod 0755 "$work/fakeroot/id" "$work/fakeroot/getent" "$work/fakeroot/useradd" "$work/fakeroot/runuser" "$work/fakeroot/chown"
 
 # An older agentsmith on PATH that knows neither join --check nor upgrade.
 mkdir -p "$work/oldbin"
@@ -361,6 +467,8 @@ EOF
 python3 -I "$work/server.py" "$port" "$www" >"$work/http.log" 2>&1 &
 server_pid=$!
 base=http://127.0.0.1:$port
+# A port nothing listens on: connecting is refused at once.
+closed=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
 python3 -I -c '
 import sys, time, urllib.request
 for _ in range(100):
@@ -529,6 +637,17 @@ for sh in $shells; do
 	dir=$(fresh_dir)
 	inst AGENTSMITH_BASE_URL="$base/good/" AGENTSMITH_INSTALL_DIR="$dir/new/sub"
 	check "trailing slash in base URL, creates install dir" eval '[ "$rc" = 0 ] && installed_matches "$dir/new/sub" "$dist/$asset"'
+
+
+	# --- reaching the dashboard ---------------------------------------------
+	out=$work/curl-timeouts.out
+	grep -n 'curl -' "$installer" | grep -v '^[0-9]*:[[:space:]]*#' | grep -v -- '--connect-timeout 10' >"$out" || true
+	check "every curl in install.sh has --connect-timeout 10" eval '[ ! -s "$out" ]'
+
+	dir=$(fresh_dir)
+	inst AGENTSMITH_BASE_URL="http://127.0.0.1:$closed/dl" AGENTSMITH_INSTALL_DIR="$dir"
+	check "an unreachable dashboard stops at once with one line naming it" eval '[ "$rc" != 0 ] && nothing_installed "$dir" &&
+		has "$out" "Can'"'"'t reach the dashboard at http://127.0.0.1:$closed. Is this machine on the same network (Tailscale)?"'
 
 	dir=$(fresh_dir)
 	inst AGENTSMITH_BASE_URL="$base/tampered" AGENTSMITH_INSTALL_DIR="$dir"
@@ -1004,11 +1123,261 @@ for sh in $shells; do
 		dir=$(fresh_dir)
 		ah=$(fresh_dir)/agent-home
 		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" \
-			AGENTSMITH_HOME="$ah" FAKE_EXPECT_HOME="$ah" AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=deny -- --join "$url"
-		check "direct root join: probe from the protected copy, then a checked install and a root service" eval '[ "$rc" = 0 ] &&
+			AGENTSMITH_ACCOUNT_HOME="$(fresh_dir)/svc" AGENTSMITH_HOME="$ah" FAKE_EXPECT_HOME="$ah" AGENTSMITH_JOIN_TOKEN="$token" \
+			FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=deny -- --join "$url"
+		check "direct root join: probe from the protected copy, then a checked install and the agent account's system service" eval '[ "$rc" = 0 ] &&
 			has "$log.check" "from=protected-copy" && ! has "$log.check" "from=download" && installed_matches "$dir" "$www/fake/$asset" &&
 			[ "$(ls -A "$dir")" = agentsmith ] && no_token_in_output &&
-			log_is "join token-ok home-ok $url -" "service install agent --user $me home-ok no-token"'
+			log_is "join token-ok home-ok $url -" "service install agent --user agentsmith home-ok no-token"'
+
+		# --- root --join: the agent's own account ---------------------------
+
+		# On root's terminal, the step run as the account has no controlling
+		# terminal and no terminal descriptor (no TIOCSTI into root's
+		# terminal), and the token still arrives on stdin.
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)/svc
+		log=$work/log.roottty.$n
+		: >"$log"
+		on_tty "sleep 1" '"$TTY_SH" "$TTY_INSTALLER" --join https://dashboard.example.com' \
+			PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" AGENTSMITH_ACCOUNT_HOME="$svc" \
+			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" \
+			AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=deny FAKE_LOG="$log"
+		check "root join on a terminal: the account's step has no controlling terminal, the token arrives" eval '[ "$rc" = 0 ] &&
+			has "$log.acct" "runuser agentsmith" && [ "$(cat "$log.ctty")" = "ctty-none fd-none" ] &&
+			log_is "join token-ok home-ok https://dashboard.example.com -" "service install agent --user agentsmith home-ok no-token" &&
+			has "$out" "Enrollment saved." && no_token_in_output'
+
+		installed_line="agentsmith: Installed: agent runs as 'agentsmith' (no sudo); runners will run as this account."
+
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)/svc
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" AGENTSMITH_ACCOUNT_HOME="$svc" \
+			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" \
+			AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=deny -- --join "$url"
+		check "root join: creates 'agentsmith', enrolls as it (token on stdin) and installs its system service" eval '[ "$rc" = 0 ] &&
+			no_token_in_output && has "$log.acct" "useradd --system --user-group --home-dir $svc --no-create-home" &&
+			has "$log.acct" "chown -h agentsmith:agentsmith $svc marker-before" && has "$log.acct" "runuser agentsmith" &&
+			[ "$(LC_ALL=C /bin/ls -ld "$svc" | cut -c1-10)" = drwxr-x--- ] &&
+			log_is "join token-ok home-ok $url -" "service install agent --user agentsmith home-ok no-token" &&
+			[ "$(tail -n 1 "$out")" = "$installed_line" ]'
+
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)
+		db=$work/acct.$n.db
+		echo "agentsmith:990:agentsmith:$svc" >"$db"
+		: >"$svc/.agentsmith-installer-account"
+		chmod 0600 "$svc/.agentsmith-installer-account"
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" \
+			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" \
+			AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=deny -- --join "$url"
+		check "root join: an 'agentsmith' account this installer made (its marker) is used again" eval '[ "$rc" = 0 ] &&
+			! has "$log.acct" "useradd" && has "$log.acct" "runuser agentsmith" &&
+			log_is "join token-ok home-ok $url -" "service install agent --user agentsmith home-ok no-token" && [ "$(tail -n 1 "$out")" = "$installed_line" ]'
+
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)
+		db=$work/acct.$n.db
+		echo "agentsmith:990:agentsmith:$svc" >"$db"
+		: >"$svc/.agentsmith-installer-account"
+		chmod 0600 "$svc/.agentsmith-installer-account"
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" FAKE_SUDO_USER=agentsmith \
+			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_JOIN_TOKEN="$token" FAKE_SUDO=deny -- --join "$url"
+		check "root join: an existing 'agentsmith' with sudo rights is refused in one line; nothing installed or enrolled" eval '[ "$rc" != 0 ] &&
+			has "$out" "the account '"'"'agentsmith'"'"' can run commands with sudo" && nothing_installed "$dir" && [ ! -s "$log" ] && no_token_in_output'
+
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)
+		db=$work/acct.$n.db
+		echo "builder:991:builder,sudo:$svc" >"$db"
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" \
+			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_JOIN_TOKEN="$token" FAKE_SUDO=deny -- --join "$url" --user builder
+		check "root join --user: an account in the sudo group is refused" eval '[ "$rc" != 0 ] &&
+			has "$out" "is in the '"'"'sudo'"'"' group" && nothing_installed "$dir" && [ ! -s "$log" ]'
+
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)
+		db=$work/acct.$n.db
+		echo "builder:991:builder:$svc" >"$db"
+		mkdir -p "$svc/.ssh"
+		echo "ssh-ed25519 AAAATESTKEYNOTREAL test" >"$svc/.ssh/authorized_keys"
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" \
+			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_JOIN_TOKEN="$token" FAKE_SUDO=deny -- --join "$url" --user builder
+		check "root join --user: an account with SSH login keys is refused" eval '[ "$rc" != 0 ] &&
+			has "$out" "has SSH login keys" && nothing_installed "$dir" && [ ! -s "$log" ]'
+
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)
+		db=$work/acct.$n.db
+		echo "builder:991:builder:$svc" >"$db"
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" \
+			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" \
+			AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=deny -- --join "$url" --user builder
+		check "root join --user builder: enrolls and runs as builder" eval '[ "$rc" = 0 ] && ! has "$log.acct" "useradd" &&
+			has "$log.acct" "runuser builder" && log_is "join token-ok home-ok $url -" "service install agent --user builder home-ok no-token" &&
+			has "$out" "Installed: agent runs as '"'"'builder'"'"'; runners will run as this account." && ! has "$out" "(no sudo)"'
+
+		# A fresh root install, then a repeat join, then --upgrade: the agent
+		# refuses its account's files to root, so the probe asks as the account.
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)/svc
+		db=$work/acct.seq.$n.db
+		: >"$db"
+		seq_home=$(fresh_dir)
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$seq_home" FAKE_ACCT_DB="$db" AGENTSMITH_ACCOUNT_HOME="$svc" \
+			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" \
+			AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=deny -- --join "$url"
+		first_rc=$rc
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$seq_home" FAKE_ACCT_DB="$db" \
+			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" \
+			AGENTSMITH_JOIN_TOKEN="$token" FAKE_CHECK=enrolled FAKE_SUDO=deny -- --join "$url"
+		check "root: a repeat join after a dedicated-account install asks as the account, then upgrades" eval '[ "$first_rc" = 0 ] &&
+			[ "$rc" = 0 ] && has "$out" "already enrolled" && has "$log.acct" "runuser agentsmith" &&
+			has "$log.check" "check $url from=protected-copy" && has "$log" "upgrade --server $url" && ! has "$log" "join token-ok"'
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$seq_home" FAKE_ACCT_DB="$db" \
+			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" FAKE_CHECK=enrolled FAKE_SUDO=deny -- --upgrade "$url"
+		check "root --upgrade after a dedicated-account install: the probe runs as the account, the upgrade completes" eval '[ "$rc" = 0 ] &&
+			has "$log.acct" "runuser agentsmith" && has "$log.check" "check $url from=protected-copy" &&
+			has "$log" "upgrade --server $url" && [ -z "$(ls -A "$dir" | grep -v "^agentsmith$")" ]'
+
+		# --upgrade as root with AGENTSMITH_HOME set: the override stays, and
+		# the probe still runs as the account.
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$seq_home" FAKE_ACCT_DB="$db" AGENTSMITH_HOME="$svc/.agentsmith" \
+			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" FAKE_CHECK=enrolled FAKE_SUDO=deny -- --upgrade "$url"
+		check "root --upgrade with AGENTSMITH_HOME: the probe runs as the account, the upgrade completes" eval '[ "$rc" = 0 ] &&
+			has "$log.acct" "runuser agentsmith" && has "$log.check" "check $url from=protected-copy" && has "$log" "upgrade --server $url"'
+
+		# A repeat join after a --user install: the installed service names
+		# its account, and the probe runs as that one, not 'agentsmith'.
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)
+		db=$work/acct.user.$n.db
+		echo "builder:991:builder:$svc" >"$db"
+		troot=$(fresh_dir)
+		mkdir -p "$troot/etc/systemd/system"
+		printf '[Service]\nUser=builder\n' >"$troot/etc/systemd/system/agentsmith-agent.service"
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" AGENTSMITH_INSTALLER_TEST_ROOT="$troot" \
+			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" \
+			AGENTSMITH_JOIN_TOKEN="$token" FAKE_CHECK=enrolled FAKE_SUDO=deny -- --join "$url"
+		check "root: a repeat join after a --user install probes as that account and upgrades" eval '[ "$rc" = 0 ] &&
+			has "$out" "already enrolled" && has "$log.acct" "runuser builder" && ! has "$log.acct" "useradd" &&
+			! has "$log.acct" "runuser agentsmith" && has "$log" "upgrade --server $url"'
+
+		# M1: an 'agentsmith' account the installer did not make is never taken over.
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)
+		db=$work/acct.$n.db
+		echo "agentsmith:990:agentsmith:$svc" >"$db"
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" \
+			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_JOIN_TOKEN="$token" FAKE_SUDO=deny -- --join "$url"
+		check "root join: an existing 'agentsmith' account without the installer's marker is refused" eval '[ "$rc" != 0 ] &&
+			has "$out" "an '"'"'agentsmith'"'"' account already exists; rerun with --user NAME to choose a dedicated account" &&
+			nothing_installed "$dir" && [ ! -s "$log" ] && ! has "$log.acct" "runuser"'
+
+		# M1: an account that runs a dashboard is refused, even marked, even with --user.
+		for how in marked explicit; do
+			dir=$(fresh_dir)
+			svc=$(fresh_dir)
+			db=$work/acct.$n.db
+			echo "agentsmith:990:agentsmith:$svc" >"$db"
+			mkdir -p "$svc/.agentsmith/server"
+			: >"$svc/.agentsmith/server/server.json"
+			: >"$svc/.agentsmith-installer-account"
+			chmod 0600 "$svc/.agentsmith-installer-account"
+			if [ "$how" = explicit ]; then set -- --user agentsmith; else set --; fi
+			inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" \
+				AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_JOIN_TOKEN="$token" FAKE_SUDO=deny -- --join "$url" "$@"
+			check "root join ($how): the dashboard's own account is refused" eval '[ "$rc" != 0 ] &&
+				has "$out" "runs an Agent Smith dashboard" && nothing_installed "$dir" && [ ! -s "$log" ]'
+		done
+		set --
+
+		# L2: the account's step gets a fresh environment and no descriptor above 2.
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)/svc
+		printf '#!/bin/sh\nexec 7</dev/null\nexec "$REAL_SH" "$REAL_INSTALLER" "$@"\n' >"$work/fd7-wrapper.sh"
+		real_installer=$installer
+		installer=$work/fd7-wrapper.sh
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" AGENTSMITH_ACCOUNT_HOME="$svc" \
+			REAL_SH="$sh" REAL_INSTALLER="$real_installer" ROOT_ONLY_SECRET=cloud-credential-test \
+			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" \
+			AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=deny -- --join "$url"
+		installer=$real_installer
+		check "root join: the account's step gets none of root's environment and no extra descriptors" eval '[ "$rc" = 0 ] &&
+			[ "$(cat "$log.env")" = "env-clean fd7-closed" ] && has "$log" "join token-ok home-ok"'
+
+		# L3: root-equivalent groups and a failed sudo lookup refuse the account.
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)
+		db=$work/acct.$n.db
+		echo "builder:991:builder,docker:$svc" >"$db"
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" \
+			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_JOIN_TOKEN="$token" FAKE_SUDO=deny -- --join "$url" --user builder
+		check "root join --user: an account in the docker group is refused" eval '[ "$rc" != 0 ] &&
+			has "$out" "is in the '"'"'docker'"'"' group" && nothing_installed "$dir" && [ ! -s "$log" ]'
+
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)
+		db=$work/acct.$n.db
+		echo "builder:991:builder:$svc" >"$db"
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" FAKE_SUDO_LIST=error \
+			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_JOIN_TOKEN="$token" FAKE_SUDO=deny -- --join "$url" --user builder
+		check "root join --user: a failed sudo lookup refuses the account (fails closed)" eval '[ "$rc" != 0 ] &&
+			has "$out" "could not check the sudo rights of '"'"'builder'"'"'" && nothing_installed "$dir" && [ ! -s "$log" ]'
+
+		# L4: AGENTSMITH_ACCOUNT_HOME must be new, absolute and not a system directory.
+		for bad in relative/home /var/lib existing; do
+			dir=$(fresh_dir)
+			home=$bad
+			if [ "$bad" = existing ]; then home=$(fresh_dir); fi
+			inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$work/acct.$n.none" \
+				AGENTSMITH_ACCOUNT_HOME="$home" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" \
+				AGENTSMITH_JOIN_TOKEN="$token" FAKE_SUDO=deny -- --join "$url"
+			check "root join: AGENTSMITH_ACCOUNT_HOME=$bad is refused before any account is made" eval '[ "$rc" != 0 ] &&
+				! has "$log.acct" "useradd" && nothing_installed "$dir" && [ ! -s "$log" ]'
+		done
+
+		# L4: root never opens agent.json in the account's home: a FIFO there
+		# cannot block it.
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)
+		db=$work/acct.$n.db
+		echo "agentsmith:990:agentsmith:$svc" >"$db"
+		: >"$svc/.agentsmith-installer-account"
+		chmod 0600 "$svc/.agentsmith-installer-account"
+		mkdir -p "$svc/.agentsmith"
+		mkfifo "$svc/.agentsmith/agent.json"
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" FAKE_JOIN_FAIL=auth \
+			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" \
+			AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=deny -- --join "$url"
+		check "root join: a FIFO at the account's agent.json does not block root; the join failure is reported" eval '[ "$rc" = 5 ] &&
+			has "$out" "join failed"'
+
+		# L5 (macOS hosts, which have no useradd): an existing group is never reused.
+		if ! command -v useradd >/dev/null 2>&1 && ! command -v adduser >/dev/null 2>&1; then
+			mkdir -p "$work/fakemac"
+			for f in id getent runuser chown; do cp "$work/fakeroot/$f" "$work/fakemac/$f"; done
+			printf '#!/bin/sh\necho "dscl $*" >>"${FAKE_LOG:?}.acct"\ncase "$2:$3" in -read:/Groups/agentsmith) exit 0 ;; -read:*) exit 1 ;; -list:*) exit 0 ;; esac\nexit 0\n' >"$work/fakemac/dscl"
+			chmod 0755 "$work/fakemac/dscl"
+			dir=$(fresh_dir)
+			inst PATH="$work/fakemac:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$work/acct.$n.none" \
+				AGENTSMITH_ACCOUNT_HOME="$(fresh_dir)/svc" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" \
+				AGENTSMITH_JOIN_TOKEN="$token" FAKE_SUDO=deny -- --join "$url"
+			check "root join on macOS: an existing 'agentsmith' group is refused, never reused" eval '[ "$rc" != 0 ] &&
+				has "$out" "a group '"'"'agentsmith'"'"' already exists" && ! has "$log.acct" "dscl . -create" && nothing_installed "$dir"'
+		else
+			echo "skip  [$sh_name] macOS dscl group case (this host has useradd)"
+		fi
+
+		dir=$(fresh_dir)
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$work/acct.none" \
+			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_JOIN_TOKEN="$token" FAKE_SUDO=deny -- --join "$url" --user nosuch
+		check "root join --user: a missing account is a usage error (exit 2)" eval '[ "$rc" = 2 ] && has "$out" "no such account" && nothing_installed "$dir"'
+
+		dir=$(fresh_dir)
+		inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_JOIN_TOKEN="$token" -- --join "$url" --user builder
+		check "--user without root is a usage error (exit 2)" eval '[ "$rc" = 2 ] && nothing_installed "$dir"'
+
 
 		dir=$(fresh_dir)
 		pdir=$(CDPATH='' cd -P -- "$dir" && pwd -P)
@@ -1118,6 +1487,7 @@ for sh in $shells; do
 		else
 			svc="service install agent home-ok no-token"
 		fi
+		check "control: a join run by the caller on a terminal sees that terminal" eval 'has "$log.ctty" "ctty-yes"'
 		check "--join without a token on a terminal: prompts without echo, token on stdin" eval '[ "$rc" = 0 ] &&
 			has "$out" "Join token (input hidden)" && no_token_in_output &&
 			log_is "join token-ok home-ok https://dashboard.example.com -" "$svc"'
@@ -1314,7 +1684,7 @@ stty -a" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir"
 		rc=0
 		no_tty env PATH="$fakebin:$PATH" FAKE_LOG="$log" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_EXPECT_HOME="$ah" \
 			FAKE_TOKEN_SUM="$code_sum" http_proxy="$proxy" HTTP_PROXY="$proxy" ALL_PROXY="$proxy" all_proxy="$proxy" \
-			"$sh" -c 'curl -fsS --noproxy "*" "$1" | "$2"' sh "$base/preset/join.sh" "$sh" >"$out" 2>&1 </dev/null || rc=$?
+			"$sh" -c 'curl -fsS --connect-timeout 10 -x "" "$1" | "$2"' sh "$base/preset/join.sh" "$sh" >"$out" 2>&1 </dev/null || rc=$?
 		check "join link: the plain-http command and its downloads bypass a configured proxy" eval '[ "$rc" = 0 ] &&
 			[ ! -s "$work/proxy.log" ] && has "$log" "join token-ok"'
 	fi

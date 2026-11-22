@@ -138,20 +138,25 @@ func TestJoinTokens(t *testing.T) {
 	if d := jt.ExpiresAt.Sub(e.now()); d < 59*time.Minute || d > 61*time.Minute {
 		t.Fatalf("default ttl: %v", d)
 	}
-	const fail = `;; *) echo 'agentsmith: install.sh was not served with HTTP 200' >&2; false;; esac`
-	want := `as_sh=$(curl -fsS --noproxy '*' -L --max-redirs 0 -w '%{http_code}' 'http://127.0.0.1:7878/install.sh') && case $as_sh in *200) printf '%s\n' "${as_sh%200}" | AGENTSMITH_JOIN_TOKEN=` + jt.Token + ` sh -s -- --join 'http://127.0.0.1:7878' --allow-http` + fail
+	// fail: a non-200 answer; else: curl failed, and 6, 7 or 28 mean the
+	// dashboard cannot be reached from this machine.
+	fail := func(url string) string {
+		return `;; *) echo 'agentsmith: install.sh was not served with HTTP 200' >&2; false;; esac; else case $? in 6|7|28) echo 'agentsmith: Can'\''t reach the dashboard at ` +
+			url + `. Is this machine on the same network (Tailscale)?' >&2;; *) echo 'agentsmith: install.sh was not served with HTTP 200' >&2;; esac; false; fi`
+	}
+	want := `if as_sh=$(curl -fsS --connect-timeout 10 --noproxy '*' -L --max-redirs 0 -w '%{http_code}' 'http://127.0.0.1:7878/install.sh'); then case $as_sh in *200) printf '%s\n' "${as_sh%200}" | AGENTSMITH_JOIN_TOKEN=` + jt.Token + ` sh -s -- --join 'http://127.0.0.1:7878' --allow-http` + fail("http://127.0.0.1:7878")
 	if jt.Command != want {
 		t.Fatalf("command:\n%s\nwant\n%s", jt.Command, want)
 	}
 	// https: the bootstrap fetch refuses any other scheme and every redirect,
 	// and runs the script only after a final 200.
 	if got, want := joinCommand("https://ci.example.com", "asj_TESTTOKEN"),
-		`as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' 'https://ci.example.com/install.sh') && case $as_sh in *200) printf '%s\n' "${as_sh%200}" | AGENTSMITH_JOIN_TOKEN=asj_TESTTOKEN sh -s -- --join 'https://ci.example.com'`+fail; got != want {
+		`if as_sh=$(curl -fsS --connect-timeout 10 --proto '=https' -L --max-redirs 0 -w '%{http_code}' 'https://ci.example.com/install.sh'); then case $as_sh in *200) printf '%s\n' "${as_sh%200}" | AGENTSMITH_JOIN_TOKEN=asj_TESTTOKEN sh -s -- --join 'https://ci.example.com'`+fail("https://ci.example.com"); got != want {
 		t.Fatalf("https command:\n%s\nwant\n%s", got, want)
 	}
 	// http (approved overlay): no proxy, quoted IPv6, --allow-http.
 	if got, want := joinCommand("http://[2001:db8::1]:7878", "asj_TESTTOKEN"),
-		`as_sh=$(curl -fsS --noproxy '*' -L --max-redirs 0 -w '%{http_code}' 'http://[2001:db8::1]:7878/install.sh') && case $as_sh in *200) printf '%s\n' "${as_sh%200}" | AGENTSMITH_JOIN_TOKEN=asj_TESTTOKEN sh -s -- --join 'http://[2001:db8::1]:7878' --allow-http`+fail; got != want {
+		`if as_sh=$(curl -fsS --connect-timeout 10 --noproxy '*' -L --max-redirs 0 -w '%{http_code}' 'http://[2001:db8::1]:7878/install.sh'); then case $as_sh in *200) printf '%s\n' "${as_sh%200}" | AGENTSMITH_JOIN_TOKEN=asj_TESTTOKEN sh -s -- --join 'http://[2001:db8::1]:7878' --allow-http`+fail("http://[2001:db8::1]:7878"); got != want {
 		t.Fatalf("http command:\n%s\nwant\n%s", got, want)
 	}
 

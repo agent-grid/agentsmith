@@ -60,6 +60,9 @@ type Host struct {
 	Kernel       string `json:"kernel,omitempty"`
 	UptimeS      uint64 `json:"uptime_s,omitempty"`
 	AgentVersion string `json:"agent_version"`
+	// RunsAsRoot: the agent runs with effective UID 0, so it only observes
+	// runners and never starts managed ones (§4). Absent from older agents.
+	RunsAsRoot bool `json:"runs_as_root,omitempty"`
 }
 
 // EnrollRequest is sent by `agentsmith join`.

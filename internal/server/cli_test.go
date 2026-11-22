@@ -253,7 +253,7 @@ func TestTokenCreateOutput(t *testing.T) {
 	if err := c.main([]string{"token", "create", "--data-dir", dir}); err != nil {
 		t.Fatal(err)
 	}
-	if l := strings.Split(c.out.String(), "\n"); len(l) < 2 || !strings.HasPrefix(l[1], "as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' 'https://ci.example.com/install.sh') && case $as_sh in *200) ") {
+	if l := strings.Split(c.out.String(), "\n"); len(l) < 2 || !strings.HasPrefix(l[1], "if as_sh=$(curl -fsS --connect-timeout 10 --proto '=https' -L --max-redirs 0 -w '%{http_code}' 'https://ci.example.com/install.sh'); then case $as_sh in *200) ") {
 		t.Fatalf("https CLI command: %q", c.out.String())
 	}
 

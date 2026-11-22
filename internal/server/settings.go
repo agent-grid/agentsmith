@@ -514,10 +514,14 @@ func installerCommand(publicURL string, c installerCmd, token string) string {
 		if strings.ContainsAny(u, "[]") {
 			u = "'" + u + "'"
 		}
+		// --connect-timeout: an unreachable dashboard (a machine off the
+		// tailnet) fails in 10 s with curl's own error instead of hanging.
+		// Plain http: -x '' turns every proxy off, as --noproxy '*' does, in
+		// fewer characters (rule T1).
 		if strings.HasPrefix(publicURL, "http://") {
-			return "curl -fsS --noproxy '*' " + u + " | sh"
+			return "curl -fsS --connect-timeout 10 -x '' " + u + " | sh"
 		}
-		return "curl -fsS " + u + " | sh"
+		return "curl -fsS --connect-timeout 10 " + u + " | sh"
 	case cmdUpgrade:
 		return bootstrapCommand(publicURL, "", "--upgrade")
 	default:
@@ -545,16 +549,20 @@ func installerCommand(publicURL string, c installerCmd, token string) string {
 //     close the user's shell.
 func bootstrapCommand(publicURL, env, mode string) string {
 	plain := strings.HasPrefix(publicURL, "http://")
-	fetch := "curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}'"
+	fetch := "curl -fsS --connect-timeout 10 --proto '=https' -L --max-redirs 0 -w '%{http_code}'"
 	if plain {
-		fetch = "curl -fsS --noproxy '*' -L --max-redirs 0 -w '%{http_code}'"
+		fetch = "curl -fsS --connect-timeout 10 --noproxy '*' -L --max-redirs 0 -w '%{http_code}'"
 	}
-	cmd := fmt.Sprintf(`as_sh=$(%s '%s/install.sh') && case $as_sh in *200) printf '%%s\n' "${as_sh%%200}" | %ssh -s -- %s '%s'`,
+	cmd := fmt.Sprintf(`if as_sh=$(%s '%s/install.sh'); then case $as_sh in *200) printf '%%s\n' "${as_sh%%200}" | %ssh -s -- %s '%s'`,
 		fetch, publicURL, env, mode, publicURL)
 	if plain {
 		cmd += " --allow-http"
 	}
-	return cmd + `;; *) echo 'agentsmith: install.sh was not served with HTTP 200' >&2; false;; esac`
+	// curl 6, 7 or 28 (no such host, refused, the connect timeout): the
+	// machine cannot reach the dashboard, which says so in one line.
+	return cmd + `;; *) echo 'agentsmith: install.sh was not served with HTTP 200' >&2; false;; esac; ` +
+		`else case $? in 6|7|28) echo 'agentsmith: Can'\''t reach the dashboard at ` + publicURL + `. Is this machine on the same network (Tailscale)?' >&2;; ` +
+		`*) echo 'agentsmith: install.sh was not served with HTTP 200' >&2;; esac; false; fi`
 }
 
 // safeForQuotes reports whether s can sit inside single quotes in a shell.

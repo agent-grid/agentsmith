@@ -262,4 +262,9 @@ ALTER TABLE join_tokens ADD COLUMN used_by TEXT NOT NULL DEFAULT '';      -- mac
 ALTER TABLE join_tokens ADD COLUMN used_ip TEXT NOT NULL DEFAULT '';      -- client IP of that enroll
 ALTER TABLE join_tokens ADD COLUMN used_at INTEGER;
 `,
+	// v5: the agent reports whether it runs as root (observe-only, §4), so
+	// Add machine can say so when the machine joins.
+	`
+ALTER TABLE machines ADD COLUMN runs_as_root INTEGER NOT NULL DEFAULT 0;
+`,
 }

@@ -4,7 +4,7 @@
 // Overview. Every string here is written with textContent.
 import { h, fmtAgo, fmtISO } from './dom.js';
 import { pill } from './status.js';
-import { withIcon, setLabel } from './icons/lucide.js';
+import * as kit from './kit/index.js';
 
 // Marker words, never colour alone. No marker when current.
 const DRIFT = {
@@ -107,24 +107,9 @@ export function fleetRemedy(items, rel) {
   return { command: rel.upgrade_command };
 }
 
-// The command with a copy button (same pattern as the join command).
+// The command with a copy button (the kit's, as for the join command).
 export function commandBox(command, id) {
-  const pre = h('pre', { class: 'mono', id }, command);
-  const copy = h('button', { class: 'btn', type: 'button', 'aria-describedby': id }, withIcon('copy', 'Copy command'));
-  copy.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(command);
-      setLabel(copy, 'Copied');
-    } catch {
-      const r = document.createRange();
-      r.selectNodeContents(pre);
-      const sel = window.getSelection();
-      sel.removeAllRanges(); sel.addRange(r);
-      setLabel(copy, 'Selected: press Ctrl+C or ⌘C');
-    }
-    setTimeout(() => { setLabel(copy, 'Copy command'); }, 2500);
-  });
-  return h('div', { class: 'cmd' }, pre, copy);
+  return kit.commandBox({ text: command, label: 'Copy command', id });
 }
 
 export function remedyNode(rem, id) {
