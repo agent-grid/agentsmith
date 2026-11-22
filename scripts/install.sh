@@ -10,7 +10,7 @@
 #
 # The dashboard, in one line (as root or as an account that can use sudo):
 #
-#   curl -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh -s -- --server
+#   curl --proto '=https' --proto-redir '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh -s -- --server
 #
 # or from a clone: make dist && sh scripts/install.sh --server --from-dist dist
 #
