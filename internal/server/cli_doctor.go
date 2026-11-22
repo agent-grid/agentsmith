@@ -70,8 +70,13 @@ func printDoctor(c *cli, report api.DoctorReport) {
 	_ = table.Flush()
 }
 
+// healthInfo is what a healthy /healthz answer says about the server.
+type healthInfo struct {
+	Dev bool // the server runs with --dev
+}
+
 // healthCheck GETs <public_url>/healthz; replaceable in tests.
-func (c *cli) healthCheck(ctx context.Context, publicURL string) error {
+func (c *cli) healthCheck(ctx context.Context, publicURL string) (healthInfo, error) {
 	if c.health != nil {
 		return c.health(ctx, publicURL)
 	}
@@ -79,7 +84,7 @@ func (c *cli) healthCheck(ctx context.Context, publicURL string) error {
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, publicURL+"/healthz", nil)
 	if err != nil {
-		return err
+		return healthInfo{}, err
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
@@ -88,15 +93,15 @@ func (c *cli) healthCheck(ctx context.Context, publicURL string) error {
 	if err != nil {
 		var unknown x509.UnknownAuthorityError
 		if errors.As(err, &unknown) {
-			return errors.New("TLS certificate is not trusted by this machine")
+			return healthInfo{}, errors.New("TLS certificate is not trusted by this machine")
 		}
-		return errors.New("no answer")
+		return healthInfo{}, errors.New("no answer")
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
+		return healthInfo{}, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	return nil
+	return healthInfo{Dev: resp.Header.Get(devUIHeader) != ""}, nil
 }
 
 type serverChecks []api.DoctorCheck
@@ -108,7 +113,7 @@ func (s *serverChecks) add(name, status, message, fix string) {
 	*s = append(*s, api.DoctorCheck{Name: name, Status: status, Message: message, Fix: fix})
 }
 
-func serverDoctor(ctx context.Context, dir string, health func(context.Context, string) error) api.DoctorReport {
+func serverDoctor(ctx context.Context, dir string, health func(context.Context, string) (healthInfo, error)) api.DoctorReport {
 	var out serverChecks
 	initFix := "run `agentsmith server init --data-dir " + cliutil.ShellQuote(dir) + "` (see `agentsmith server init -h`)"
 	if !checkDataDir(&out, dir, initFix) {
@@ -121,15 +126,34 @@ func serverDoctor(ctx context.Context, dir string, health func(context.Context, 
 	}
 	out.add("server.config", api.CheckOK, fmt.Sprintf("%s: listen %s, public URL %s", configPath(dir), cfg.Listen, cfg.PublicURL), "")
 	checkTransport(&out, cfg)
-	if err := health(ctx, cfg.PublicURL); err != nil {
+	info, err := health(ctx, cfg.PublicURL)
+	if err != nil {
 		out.add("server.health", api.CheckFail, fmt.Sprintf("%s/healthz: %v", cfg.PublicURL, err),
 			"start the server: `agentsmith server run --data-dir "+cliutil.ShellQuote(dir)+"`, or `sudo agentsmith service install server --user USER --data-dir "+cliutil.ShellQuote(dir)+"`")
 	} else {
 		out.add("server.health", api.CheckOK, cfg.PublicURL+" answers /healthz", "")
 	}
+	checkDevUI(&out, info.Dev, os.Getenv(devUIEnv) != "")
 	checkGitHubSettings(ctx, &out, dir)
 	checkDist(&out, dir)
 	return finish(out)
+}
+
+// checkDevUI warns when development mode is on (SPEC.md §8): the running
+// server is a --dev server, or this environment sets AGENTSMITH_DEV_UI.
+// Nothing is reported when it is off.
+func checkDevUI(out *serverChecks, running, env bool) {
+	var on []string
+	if running {
+		on = append(on, "the running server is in --dev mode (sign-in by one-time link, no GitHub polling, live reload)")
+	}
+	if env {
+		on = append(on, devUIEnv+" is set in this environment")
+	}
+	if len(on) > 0 {
+		out.add("server.dev", api.CheckWarn, "development mode: "+strings.Join(on, "; ")+"; for a developer's own machine, never for production",
+			"restart the server without --dev and unset "+devUIEnv)
+	}
 }
 
 func finish(out serverChecks) api.DoctorReport {

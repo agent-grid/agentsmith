@@ -68,11 +68,12 @@ func (s *Server) initFleet() error {
 	m.HandleFunc("DELETE /api/ui/settings/github-token", s.requireSession(s.handleGitHubTokenDelete))
 	m.HandleFunc("POST /api/ui/join-tokens", s.requireSession(s.handleJoinTokenCreate))
 	m.HandleFunc("GET /api/ui/release", s.requireSession(s.handleRelease))
-	return nil
+	return s.initDevUI()
 }
 
 // startFleet runs the janitor once now and then hourly until ctx ends.
 func (s *Server) startFleet(ctx context.Context) {
+	s.startDevUI(ctx)
 	if rows, err := s.Store.ListMachines(ctx); err == nil {
 		s.logOutOfWindow(rows)
 	}

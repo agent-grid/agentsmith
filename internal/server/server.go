@@ -39,6 +39,13 @@ type Config struct {
 	// (SPEC.md §4.1, "Bring your own app"). Set together or not at all.
 	GitHubAppClientID string `json:"github_app_client_id,omitempty"`
 	GitHubAppSlug     string `json:"github_app_slug,omitempty"`
+	// Dev is `server run --dev` (SPEC.md §8, "Development"): loopback only,
+	// one-time sign-in link, no GitHub polling, its own session cookie, live
+	// reload. DevUI, with Dev only, serves the UI from that directory.
+	// Neither is ever stored in server.json.
+	Dev           bool   `json:"-"`
+	DevUI         string `json:"-"`
+	DevSignInFile string `json:"-"` // --dev-signin-file: where the sign-in link goes
 }
 
 // Server holds everything a request handler needs.
@@ -54,6 +61,7 @@ type Server struct {
 	dist  *distState  // what /dl offers (dist.go)
 	jobs  *jobsState  // owned by the jobs half (jobs.go)
 	gh    *ghState    // Connect GitHub (github_*.go)
+	dev   *devUI      // development mode (devui.go); nil in production
 
 	bg sync.WaitGroup // background loops launched by Start; see Wait
 

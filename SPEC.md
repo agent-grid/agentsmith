@@ -1019,6 +1019,7 @@ When the machine is not enrolled, the server checks are left out. Paths and name
 | `github.token` | The poll token is present, never shown; the provision token is noted |
 | `github.watch` | At least one watched repo |
 | `server.dist` | The installer, `checksums.txt` and the four binaries are in `dist/` |
+| `server.dev` | Listed only when on, as `warn`: the running server is a `--dev` server (its `/healthz` carries `X-Agentsmith-Dev`), or `AGENTSMITH_DEV_UI` is set in doctor's environment |
 
 **Drain and undrain (§3.4).**
 
@@ -1037,6 +1038,20 @@ When the machine is not enrolled, the server checks are left out. Paths and name
 | 4 | `--wait` timed out pending or stale: the machine is offline, its agent is too old, or it stopped reporting. |
 | 5 | `--wait` timed out idle: nothing shows a job, but a runner still listens, a wrapper still runs, or the view is limited. Not safe to reboot. |
 | 6 | `--wait` gave up: the drain was ended, replaced or overridden on the machine, or the machine was revoked. |
+
+**Development.** `agentsmith server run --dev [--dev-ui DIR] [--dev-signin-file F]` is a dashboard for working on the dashboard itself, on the developer's own machine. It is not part of any production setup.
+
+- **Loopback only.** `--dev` refuses to start unless the listen host is literally `127.0.0.1`, `::1` or `localhost`. Pass `--listen 127.0.0.1:PORT`. Other 127/8 addresses and IPv4-mapped forms such as `::ffff:127.0.0.1` are refused. It also refuses a data dir whose `public_url` is not one of those three. Such a dir may be a production config behind a same-host proxy; use `--demo` or a data dir of its own. The Host check of §4.1 still applies.
+- **One-time sign-in link.** Being a loopback peer is not a credential: a same-host proxy or another local account is one too. At startup the server prints `http://127.0.0.1:PORT/__dev/signin?t=<128 random bits, hex>` (`https://` when it serves TLS) once, to stdout, never to the log. With `--dev-signin-file F` it also writes the link to F, a `0600` file replaced by rename, never followed through a symlink, and removed at exit.
+  - Opening the link sets a dev session and redirects to `/`.
+  - The token is single use. On success it rotates, and F gets the new link. A restart makes a new one.
+  - `/__dev/signin` signs in only when the request is direct: a loopback peer, a Host of literally `127.0.0.1`, `localhost` or `[::1]` with the listen port, and no `Forwarded`, `Via`, `X-Real-IP` or `X-Forwarded-*` header. Otherwise it answers 403 and the token stays unspent.
+  - No other path signs in without a password. Password login still works.
+- **Dev sessions.** They live in the server's memory only, at most 16 at once (429 beyond), and end with the process. A production server on the same data dir never accepts one. The cookie is `as_dev_session`, not `as_session`.
+- **No GitHub polling.** The poll loop does not run, so a dev server never spends the GitHub request budget. User-initiated GitHub calls (Connect GitHub, repo lists) still work if configured.
+- **UI from disk.** `--dev-ui DIR`, or `AGENTSMITH_DEV_UI=DIR` with `--dev`, serves the UI from disk instead of the embedded copy. DIR is a checkout (`DIR/web/static`, and `DIR/docs/diagrams` for `/docs/diagrams/` when present) or the static directory itself (`DIR/index.html`). Routes, security headers, CSP and Host check are unchanged. Files are opened through `os.OpenRoot`: a path or symlink that leaves the directory, and anything that is not a regular file, is a 404. `--dev-ui` and `--dev-signin-file` without `--dev` are usage errors. The server logs one `warn` line at startup.
+- **Live reload.** `GET /__dev/reload` (session required; at most 8 streams at once, 503 beyond) is a server-sent-events stream. It sends `hello` with the server's start time on connect, then `reload` whenever a file under the served directories changes (mtimes polled every 500 ms). `GET /__dev/reload.js` is a same-origin script, added to `index.html` as `<script src="__dev/reload.js">`. It reloads the page on `reload` or when `hello` changes (the server restarted). When the stream fails it asks `/api/ui/me`. A 401 after a working stream means the session ended, for example after a restart, so it loads the page again. A page with no session shows a note pointing at the sign-in link. There is no inline script, so the CSP is unchanged. These routes exist only in `--dev`; otherwise they are 404.
+- **Never in production.** The flags are never stored in `server.json`. `service install` refuses `--dev`, `--dev-ui` and `--dev-signin-file` and never writes them into a unit. `server doctor` warns (`server.dev`) while dev mode is on.
 
 **Services.** As root: macOS LaunchDaemon `dev.agentsmith.<role>` with `UserName` (from `--user`, default `SUDO_USER`), `KeepAlive`, `AbandonProcessGroup` (so managed runners survive an agent restart); Linux systemd unit `agentsmith-<role>.service` with `User=`, `Restart=always`, `KillMode=process`. Not root: macOS LaunchAgent in `~/Library/LaunchAgents`; Linux `systemctl --user` unit plus a note about `loginctl enable-linger`. Logs go to `<home>/logs/<role>.log` on macOS and the journal on Linux.
 
