@@ -41,15 +41,11 @@ Tailscale is a private, encrypted network between your machines. Install it on e
 
 2. **Connect GitHub.** Open the URL that `init` printed, such as `http://<host>:7878`, and sign in.
 
-   Click Settings → **Connect GitHub**, then tick the repos to watch.
-   The first time, it is a 3-step setup that creates your own read-only GitHub App. After that, it is one button.
+   Click Settings → **Connect GitHub**, then tick the repos to watch. The first time, it walks you through creating your own read-only GitHub App.
 
-3. **Let it create runners.** The app can only read, so registering runners needs a second token: the provision token.
+   To let it register runners, create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) with Administration: Read and write. Paste it in Settings → **Advanced** → Tokens → **Provision token**.
 
-   Create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for your repos with Administration: Read and write.
-   Paste it in Settings → **Advanced** → Tokens → **Provision token**.
-
-4. **Add a machine and its runner.** Click Machines → **Add machine**, then open **Options**.
+3. **Add a machine and its runner.** Click Machines → **Add machine**, then open **Options**.
 
    Tick **Also create a runner**, pick the repo and click **New command**. Copy the command it shows.
 
