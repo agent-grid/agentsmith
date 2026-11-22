@@ -4,7 +4,7 @@
 
 <p align="center"><strong>Run GitHub Actions on your own hardware.</strong></p>
 
-<p align="center">Hosted CI such as Blacksmith bills by the minute. Agent Smith bills you <code>[REDACTED]</code>. It is zero.</p>
+<p align="center">Hosted CI such as Blacksmith bills by the minute. Agent Smith is free: you already own the hardware.</p>
 
 ## 🕶️ What it is
 
@@ -28,34 +28,20 @@ The dashboard machine needs macOS or Linux, with `git`, `make`, Go, `sudo` and [
 
 Tailscale is a private, encrypted network between your machines. Install it on every machine; the dashboard listens only on it.
 
-1. **Install the dashboard.** There is no published release yet, so build it from source:
+1. **Install the dashboard.** Clone the repo and run the script. It prints the URL and how to sign in.
 
    ```sh
    git clone https://github.com/agent-grid/agentsmith && cd agentsmith
-   make build dist
-   sudo install -m 0755 bin/agentsmith /usr/local/bin/agentsmith
-   agentsmith server init --tailscale   # prints the URL and admin password, once
-   mkdir -p ~/.agentsmith/server/dist && cp dist/* ~/.agentsmith/server/dist/
-   sudo agentsmith service install server --user "$USER"
+   sh scripts/install-server.sh
    ```
 
-2. **Connect GitHub.** Open the URL that `init` printed, such as `http://<host>:7878`, and sign in.
+   A one-line installer arrives with the first release.
 
-   Click Settings → **Connect GitHub**, then tick the repos to watch. The first time, it walks you through creating your own read-only GitHub App.
+2. **Connect GitHub.** Open the dashboard → Settings → Connect GitHub, then tick your repos.
 
-   To let it register runners, create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) with Administration: Read and write. Paste it in Settings → **Advanced** → Tokens → **Provision token**.
+3. **Add a machine.** Machines → **Add machine**, then run its command on the new machine: `curl -fsS --noproxy '*' http://HOST:7878/join/CODE | sh`
 
-3. **Add a machine and its runner.** Click Machines → **Add machine**, then open **Options**.
-
-   Tick **Also create a runner**, pick the repo and click **New command**. Copy the command it shows.
-
-   Run it on the new machine as the normal user that will own the runner, not root. It looks like this:
-
-   ```text
-   curl -fsS --noproxy '*' http://HOST:7878/join/CODE | sh
-   ```
-
-   The machine and its runner show up within 15 seconds. The command works once, for 10 minutes.
+To let the dashboard create runners too, add a provision token: see [Full setup](docs/setup.md#full-setup), step 6.
 
 Want HTTPS, or a network other than Tailscale? See [Full setup](docs/setup.md#full-setup).
 
