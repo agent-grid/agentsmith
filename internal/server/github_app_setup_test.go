@@ -19,6 +19,7 @@ const testUIClientID = "Iv23liTESTUIAPP0"
 func newUIAppEnv(t *testing.T) (*testEnv, *fakeGitHub, *syncBuffer) {
 	e, f, logs := newGHEnv(t)
 	e.srv.Cfg.GitHubAppClientID, e.srv.Cfg.GitHubAppSlug = "", ""
+	e.srv.gh.builtIn = githubApp{}
 	return e, f, logs
 }
 

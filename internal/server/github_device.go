@@ -24,6 +24,9 @@ const (
 	maxTransientPolls = 10
 )
 
+// deviceRetryDelay is the pause before the one retry of a failed start.
+var deviceRetryDelay = 1500 * time.Millisecond
+
 type deviceState struct {
 	gen    uint64
 	flow   *deviceFlow
@@ -141,6 +144,23 @@ func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 	g.mu.Unlock()
 
 	dc, err := oa.DeviceCode(r.Context(), now)
+	// The first request can fail transiently (GitHub briefly not knowing a
+	// just-registered app's Client ID, a cut-off or non-JSON answer on a cold
+	// connection). Ask once more before showing an error, so the first
+	// Connect click works.
+	if err != nil && github.Retryable(err) && r.Context().Err() == nil {
+		code := github.OAuthUnexpected
+		var oe *github.OAuthError
+		if errors.As(err, &oe) {
+			code = oe.Code
+		}
+		s.Log.Info("GitHub device flow start failed once; retrying", "code", code)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(deviceRetryDelay):
+			dc, err = oa.DeviceCode(r.Context(), s.Now())
+		}
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.device.flow != f || f.state != "starting" {
@@ -332,6 +352,10 @@ func (s *Server) handleDeviceStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		if f.state == api.DeviceAwaiting && f.staged != nil {
 			out.Login, out.UserID, out.FlowID = f.staged.Login, f.staged.UserID, f.id
+			// B2: a pasted Client ID becomes the app only when a person
+			// confirms the account. The built-in or server.json app has
+			// nothing to choose, so the UI confirms at once.
+			out.ConfirmRequired = f.app.Source == api.AppSourceDashboard
 		}
 	}
 	g.mu.Unlock()

@@ -985,6 +985,10 @@ type GitHubDeviceStatus struct {
 	// FlowID identifies the staged flow whose identity is shown
 	// (awaiting_confirmation only). Confirm must send it back.
 	FlowID string `json:"flow_id,omitempty"`
+	// ConfirmRequired (awaiting_confirmation only): the flow uses a Client
+	// ID pasted in Settings, so a person must confirm the account before it
+	// becomes the active app (B2). Otherwise the UI confirms without a click.
+	ConfirmRequired bool `json:"confirm_required,omitempty"`
 }
 
 // GitHubDeviceConfirm is the body of POST /api/ui/github/device/confirm: the

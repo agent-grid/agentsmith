@@ -22,13 +22,17 @@ import (
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
-// The built-in shared app. Empty means "not configured": the binary ships
-// without a registered app until the project's app exists, and Settings says
-// so. server.json's github_app_client_id and github_app_slug override these.
+// The built-in shared app: the public "Agent Smith CI" GitHub App of the
+// agent-grid org. The Client ID is a public identifier (the device flow needs
+// no secret). The slug is only a fallback for the install link before
+// anything is installed: once /user/installations names the app's slug, the
+// connection keeps that one, so a renamed app keeps working. server.json's
+// github_app_client_id and github_app_slug, or a Client ID set up in
+// Settings → Advanced, override all three.
 const (
-	DefaultGitHubAppClientID = ""
-	DefaultGitHubAppSlug     = ""
-	DefaultGitHubAppOwner    = ""
+	DefaultGitHubAppClientID = "Iv23liSxKSwA1fXRMZZ9"
+	DefaultGitHubAppSlug     = "agent-smith-ci"
+	DefaultGitHubAppOwner    = "agent-grid"
 )
 
 var (
@@ -57,14 +61,14 @@ func validateGitHubApp(clientID, slug string) error {
 // githubApp is one app registration. Source is api.AppSource*.
 type githubApp struct{ ClientID, Slug, Owner, Source string }
 
-// githubApp returns the configured app: server.json's when set, else the
+// configuredApp returns the configured app: server.json's when set, else the
 // built-in one. ClientID "" means not configured. A Client ID pasted in
 // Settings comes in through appFor.
-func (c Config) githubApp() githubApp {
-	if c.GitHubAppClientID != "" {
-		return githubApp{ClientID: c.GitHubAppClientID, Slug: c.GitHubAppSlug, Source: api.AppSourceServerJSON}
+func (s *Server) configuredApp() githubApp {
+	if s.Cfg.GitHubAppClientID != "" {
+		return githubApp{ClientID: s.Cfg.GitHubAppClientID, Slug: s.Cfg.GitHubAppSlug, Source: api.AppSourceServerJSON}
 	}
-	a := githubApp{ClientID: DefaultGitHubAppClientID, Slug: DefaultGitHubAppSlug, Owner: DefaultGitHubAppOwner}
+	a := s.gh.builtIn
 	if a.ClientID != "" {
 		a.Source = api.AppSourceBuiltIn
 	}
@@ -73,12 +77,17 @@ func (c Config) githubApp() githubApp {
 
 // appFor is the effective app for a stored connection c (nil: none):
 // server.json wins, then the dashboard-created app the connection was made
-// with, then the built-in app.
+// with, then the built-in app. A built-in connection uses the slug its
+// installations reported, when it learnt one.
 func (s *Server) appFor(c *appCredential) githubApp {
 	if s.Cfg.GitHubAppClientID == "" && c != nil && c.UIApp {
 		return githubApp{ClientID: c.ClientID, Slug: c.Slug, Source: api.AppSourceDashboard}
 	}
-	return s.Cfg.githubApp()
+	a := s.configuredApp()
+	if a.Source == api.AppSourceBuiltIn && c != nil && c.Slug != "" && c.ClientID == a.ClientID {
+		a.Slug = c.Slug
+	}
+	return a
 }
 
 func (a githubApp) installURL() string {
@@ -103,10 +112,13 @@ type ghState struct {
 	// view reads it while confirm holds mu.
 	permMu     sync.Mutex
 	extraPerms map[string][]string
+	// builtIn is the shared app compiled in (tests clear it).
+	builtIn githubApp
 }
 
 func (s *Server) initGitHubApp() {
-	s.gh = &ghState{base: context.Background(), discovered: map[string]map[string]bool{}, extraPerms: map[string][]string{}}
+	s.gh = &ghState{base: context.Background(), discovered: map[string]map[string]bool{}, extraPerms: map[string][]string{},
+		builtIn: githubApp{ClientID: DefaultGitHubAppClientID, Slug: DefaultGitHubAppSlug, Owner: DefaultGitHubAppOwner}}
 	m := s.mux
 	m.HandleFunc("POST /api/ui/github/device", s.requireGitHub(s.handleDeviceStart))
 	m.HandleFunc("GET /api/ui/github/device", s.requireGitHub(s.handleDeviceStatus))
