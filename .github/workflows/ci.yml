@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,6 +17,39 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - name: vet
+        run: go vet ./...
+      - name: test
+        run: go test -race ./...
+      - name: build all targets
+        run: |
+          for t in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
+            GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -o /dev/null ./cmd/agentsmith
+          done
+      - name: toolchain pin script tests
+        run: sh scripts/check-go-toolchain_test.sh
+      - name: toolchain pin
+        run: |
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/agentsmith" ./cmd/agentsmith
+          scripts/check-go-toolchain.sh "$RUNNER_TEMP/agentsmith"
+
+  # The same checks on a fleet machine Agent Smith manages (runner label agentsmith-ci), so our own runs
+  # show up in the dashboard. Pushes to main and manual runs only; the hosted test job stays the PR check.
+  # Fork PRs cannot reach this runner today because the repo is private and fork-PR workflows are off;
+  # that must be revisited before the repo goes public.
+  test-fleet:
+    if: github.event_name != 'pull_request'
+    runs-on: [self-hosted, agentsmith-ci]
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
