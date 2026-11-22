@@ -113,3 +113,31 @@ console.log([sampledBefore, nulls, cpu].join(" "));`)
 		t.Fatalf("sampled before, null after, cpu after = %q, want \"12 12 12\"", got)
 	}
 }
+
+// Drained, then undrained: the past drained buckets stay null. Undrain
+// closes the interval; it does not rewrite history.
+func TestMockUndrainKeepsPastDrainNull(t *testing.T) {
+	got := runJS(t, `
+const store = new Map();
+globalThis.sessionStorage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
+globalThis.location = { search: "" };
+const { handle } = await import("./js/mock.js");
+await handle("POST", "/api/ui/login", { password: "x" }, "");
+const list = await handle("GET", "/api/ui/machines", null, "");
+for (const m of list.items) await handle("PUT", "/api/ui/machines/" + m.id + "/drain", { until: "undrain" }, "");
+const real = Date.now;
+let shift = 2 * 3600 * 1000;
+Date.now = () => real() + shift;
+const nulls = s => s.timeseries.slice(-24, -12).filter(p => p.online_runners === null && p.busy_runners === null).length;
+const drained = await handle("GET", "/api/ui/overview?window=24h", null, "");
+for (const m of list.items) await handle("DELETE", "/api/ui/machines/" + m.id + "/drain", null, "");
+shift += 3600 * 1000;
+const after = await handle("GET", "/api/ui/overview?window=24h", null, "");
+// The same past hour, an hour later in the window: still no data.
+const past = after.timeseries.slice(-36, -24).filter(p => p.online_runners === null && p.busy_runners === null).length;
+const recent = after.timeseries.slice(-6).filter(p => typeof p.busy_runners === "number").length;
+console.log([nulls(drained), past, recent].join(" "));`)
+	if got != "12 12 6" {
+		t.Fatalf("drained null, past null after undrain, recent sampled = %q, want \"12 12 6\"", got)
+	}
+}

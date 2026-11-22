@@ -119,6 +119,14 @@ const DRAINS = new Map(HEALTHY ? [] : [
   ['m-3e8a5f60', { kind: 'overridden', from: T0 - 2 * HOUR, until: 'undrain', by: 'dashboard', overriddenAt: T0 - HOUR - 48 * MIN }],
   ['m-6b1f0e47', { kind: 'pending', from: T0 - 12 * MIN, until: 'reboot', by: 'cli' }],
 ]);
+// Closed drain intervals by machine id, kept when a drain ends so past
+// buckets stay clipped (SPEC §6).
+const DRAIN_HISTORY = new Map();
+function closeDrain(id, d, now) {
+  const list = DRAIN_HISTORY.get(id) || [];
+  list.push({ from: d.from, to: d.overriddenAt || now });
+  DRAIN_HISTORY.set(id, list);
+}
 let nextRev = T0;
 for (const d of DRAINS.values()) d.rev = Math.round(d.from);
 
@@ -555,10 +563,12 @@ function hasSamples(m, b0) {
 }
 
 // A drain interval runs from the request to its end (SPEC §6); an
-// overridden drain ended when the machine undrained locally.
+// overridden drain ended when the machine undrained locally. Ended drains
+// keep their closed interval, so history does not change on undrain.
 function inDrain(m, t) {
   const d = DRAINS.get(m.id);
-  return !!d && t >= d.from && !(d.overriddenAt && t >= d.overriddenAt);
+  if (d && t >= d.from && !(d.overriddenAt && t >= d.overriddenAt)) return true;
+  return (DRAIN_HISTORY.get(m.id) || []).some(iv => t >= iv.from && t < iv.to);
 }
 
 // Machines whose runner samples count at b0: sampled and not draining.
@@ -1010,6 +1020,7 @@ function drainMachine(id, body, mode) {
     throw new ApiError(429, 'rate_limited', `Too many drains of this machine; retry in ${wait} min.`);
   }
   m.drainStarts.push(now);
+  if (cur) closeDrain(m.id, cur, now);
   nextRev = Math.max(nextRev + 1, now);
   DRAINS.set(m.id, { kind: 'new', from: now, until, by: 'dashboard', rev: nextRev });
   delete m.returningUntil;
@@ -1020,7 +1031,10 @@ function drainMachine(id, body, mode) {
 function undrainMachine(id, mode) {
   const { data, m } = findMachine(mode, id);
   const now = Date.now();
-  if (DRAINS.delete(m.id)) {
+  const cur = DRAINS.get(m.id);
+  if (cur) {
+    closeDrain(m.id, cur, now);
+    DRAINS.delete(m.id);
     m.returningUntil = now + 15 * S;
     for (const r of RUNNERS) if (r.machine === m.host.hostname && r.managed) r.stoppedAt = undefined;
   }
