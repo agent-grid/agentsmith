@@ -229,6 +229,14 @@ func TestServerDoctor(t *testing.T) {
 				t.Errorf("%s = %+v, want %s with a fix", name, got, status)
 			}
 		}
+		// What Settings no longer shows (SPEC §7): join URL, the GitHub
+		// App in effect, sync interval and import window.
+		facts := doctorCheck(report, "server.settings")
+		for _, want := range []string{"join URL http", "GitHub App Client ID " + DefaultGitHubAppClientID + " (built in)", "GitHub sync every ", " s;", "job history import window ", " h"} {
+			if facts.Status != api.CheckOK || !strings.Contains(facts.Message, want) {
+				t.Errorf("server.settings = %+v, lacks %q", facts, want)
+			}
+		}
 	})
 
 	t.Run("token and repo set, server down, loose modes", func(t *testing.T) {

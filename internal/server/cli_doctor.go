@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -135,6 +136,7 @@ func serverDoctor(ctx context.Context, dir string, health func(context.Context, 
 	}
 	checkDevUI(&out, info.Dev, os.Getenv(devUIEnv) != "")
 	checkGitHubSettings(ctx, &out, dir)
+	reportServerFacts(ctx, &out, dir, cfg)
 	checkDist(&out, dir)
 	return finish(out)
 }
@@ -323,4 +325,49 @@ func refuseForeignRoot(dir string) error {
 		return cliutil.Errorf(cliutil.Failure, "refusing to run server doctor as root on a data dir owned by uid %d; run it as that account: sudo -u '#%d' agentsmith server doctor --data-dir %s", uid, uid, cliutil.ShellQuote(dir))
 	}
 	return nil
+}
+
+// reportServerFacts lists, as one ok line, what Settings no longer shows
+// (SPEC §7): the join URL, the GitHub App in effect and where it comes
+// from, the sync interval and the job history import window.
+func reportServerFacts(ctx context.Context, out *serverChecks, dir string, cfg Config) {
+	st, closeSnapshot, err := store.OpenSnapshot(filepath.Join(dir, dbFileName))
+	if err != nil {
+		return // checkGitHubSettings already reported it
+	}
+	defer closeSnapshot()
+	settings, err := st.Settings(ctx)
+	if err != nil {
+		return
+	}
+	id, source := doctorApp(ctx, st, cfg)
+	out.add("server.settings", api.CheckOK, serverFactsLine(cfg, settings, id, source), "")
+}
+
+// doctorApp is the GitHub App Client ID in effect and its source, read
+// from the snapshot: server.json, then a connection made with a Client ID
+// set up in Settings, then the built-in app.
+func doctorApp(ctx context.Context, st *store.Store, cfg Config) (string, string) {
+	if cfg.GitHubAppClientID != "" {
+		return cfg.GitHubAppClientID, "server.json"
+	}
+	if raw, found, err := st.GetSecret(ctx, store.SecretGitHubApp); err == nil && found {
+		var c appCredential
+		if json.Unmarshal([]byte(raw), &c) == nil && c.UIApp && c.ClientID != "" && c.ClientID != DefaultGitHubAppClientID {
+			return c.ClientID, "set up in Settings"
+		}
+	}
+	if DefaultGitHubAppClientID != "" {
+		return DefaultGitHubAppClientID, "built in"
+	}
+	return "", ""
+}
+
+func serverFactsLine(cfg Config, s api.Settings, appID, appSource string) string {
+	app := "none"
+	if appID != "" {
+		app = appID + " (" + appSource + ")"
+	}
+	return fmt.Sprintf("join URL %s; GitHub App Client ID %s; GitHub sync every %d s; job history import window %d h",
+		cfg.PublicURL, app, s.PollIntervalS, s.BackfillHours)
 }

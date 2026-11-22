@@ -830,6 +830,13 @@ type JoinTokenRequest struct {
 	// Kind "short" makes an asc_ join code for the short command
 	// `curl -fsS … /join/<code> | sh`; "" or "long" an asj_ token.
 	Kind string `json:"kind,omitempty"`
+	// RunnerToken (with Runner only, write-only): a short-lived
+	// fine-grained token with Administration: write on Runner.Repo. The
+	// server uses it once, now, to mint the runner registration token, and
+	// drops it; it is never stored, logged or returned, unless
+	// RememberRunnerToken, which saves it as the provision token.
+	RunnerToken         string `json:"runner_token,omitempty"`
+	RememberRunnerToken bool   `json:"remember_runner_token,omitempty"`
 }
 
 // Join token kinds (JoinTokenRequest.Kind).

@@ -18,7 +18,7 @@ func TestProviderRuleSavesAreSerialized(t *testing.T) {
 	}
 	got := runJS(t, `await import("`+filepath.ToSlash(dom)+`");
 const { api } = await import("./js/api.js");
-const { makeStore } = await import("./js/pages/settings.js");
+const { makeStore } = await import("./js/settingsstore.js");
 let release;
 api.patchSettings = body => new Promise(r => { release = () => r({ provider_rules: body.provider_rules }); });
 api.saveSettings = async s => s;
@@ -63,7 +63,8 @@ func TestProviderRulesEmptyHint(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := runJS(t, `await import("`+filepath.ToSlash(dom)+`");
-const { makeStore, providerRulesSection } = await import("./js/pages/settings.js");
+const { makeStore } = await import("./js/settingsstore.js");
+const { providerRulesSection } = await import("./js/providerrules.js");
 const find = (n, cls) => n.classList && n.classList.contains(cls) ? n : n.kids.map(k => find(k, cls)).find(Boolean);
 const empty = find(providerRulesSection(makeStore({ provider_rules: [] })), "rules-hint");
 const one = find(providerRulesSection(makeStore({ provider_rules: [{ prefix: "a-", name: "A" }] })), "rules-hint");

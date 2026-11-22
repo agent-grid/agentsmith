@@ -69,6 +69,11 @@ func (s *Server) mintRegistrationToken(ctx context.Context, repo string) (string
 	if token == "" {
 		return "", time.Time{}, errors.New("no GitHub token is configured for runner registration")
 	}
+	return s.mintWith(ctx, token, repo)
+}
+
+// mintWith mints a registration token for a watched repo with token.
+func (s *Server) mintWith(ctx context.Context, token, repo string) (string, time.Time, error) {
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
 		return "", time.Time{}, err

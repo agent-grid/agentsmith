@@ -464,6 +464,9 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 	if err != nil {
 		return out, err
 	}
+	if req.Runner == nil && (req.RunnerToken != "" || req.RememberRunnerToken) {
+		return out, inputErrorf("runner_token needs a runner")
+	}
 	specJSON := ""
 	if req.Runner != nil {
 		spec := *req.Runner
@@ -495,6 +498,27 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 		}
 		specJSON = string(b)
 	}
+	// A one-time runner token (SPEC §4): mint the registration token now,
+	// before the join token exists, so a GitHub refusal creates nothing.
+	var pre *premint
+	if req.Runner != nil && req.RunnerToken != "" {
+		tok, err := cleanGitHubToken(req.RunnerToken)
+		if err != nil {
+			return out, err
+		}
+		reg, regExp, err := s.mintWith(ctx, tok, strings.ToLower(strings.TrimSpace(req.Runner.Repo)))
+		if err != nil {
+			s.Log.Warn("runner registration token mint failed", "category", "github_mint")
+			return out, inputErrorf("GitHub refused the token for this repo: it needs Administration: write on %s", strings.ToLower(req.Runner.Repo))
+		}
+		pre = &premint{token: reg, expires: regExp, repo: strings.ToLower(strings.TrimSpace(req.Runner.Repo))}
+		if req.RememberRunnerToken {
+			if err := s.Store.PutSecret(ctx, store.SecretGitHubProvisionToken, tok); err != nil {
+				return out, err
+			}
+			s.Log.Info("provision token remembered")
+		}
+	}
 	short := req.Kind == api.JoinKindShort
 	// A short link serves dist/install.sh with presets that only a level-3
 	// installer understands: without one the link would be a dead 404.
@@ -521,6 +545,10 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 	})
 	if err != nil {
 		return out, err
+	}
+	if pre != nil {
+		pre.joinExpires = exp
+		s.premints.put(id, *pre, now)
 	}
 	out = api.JoinTokenResponse{ID: id, Token: tok, ExpiresAt: exp.UTC(), Command: joinCommand(s.Cfg.PublicURL, tok)}
 	if short {
