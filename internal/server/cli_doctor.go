@@ -145,7 +145,7 @@ func serverDoctor(ctx context.Context, dir string, health func(context.Context, 
 func checkDevUI(out *serverChecks, running, env bool) {
 	var on []string
 	if running {
-		on = append(on, "the running server is in --dev mode (automatic sign-in, no GitHub polling, live reload)")
+		on = append(on, "the running server is in --dev mode (sign-in by one-time link, no GitHub polling, live reload)")
 	}
 	if env {
 		on = append(on, devUIEnv+" is set in this environment")

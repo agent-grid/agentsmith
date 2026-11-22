@@ -145,9 +145,9 @@ func (c *cli) run(args []string) error {
 	tls := cfg.TLSCert != ""
 	if srv.dev != nil {
 		if srv.dev.static != "" {
-			log.Warn("dev UI from disk: --dev on (automatic sign-in, no GitHub polling, live reload); never in production", "dir", srv.dev.static)
+			log.Warn("dev UI from disk: --dev on (sign-in by one-time link, no GitHub polling, live reload); never in production", "dir", srv.dev.static)
 		} else {
-			log.Warn("dev mode: --dev on (automatic sign-in, no GitHub polling, live reload); never in production")
+			log.Warn("dev mode: --dev on (sign-in by one-time link, no GitHub polling, live reload); never in production")
 		}
 	}
 	if p := cfg.transportProblem(); p != "" {
