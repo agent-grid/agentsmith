@@ -11,6 +11,7 @@ import * as kit from '../kit/index.js';
 import { osIcon } from '../icons/platform.js';
 import * as dr from '../drain.js';
 import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from '../ghstate.js';
+import { providerName } from '../providers.js';
 
 export const refreshMs = 10000;
 export const title = () => 'Overview';
@@ -228,10 +229,35 @@ function liveRow(d, ls) {
       kit.statTile({
         label: 'Running', value: liveCount(ls.running, ls.capped),
         sub: ls.running ? [h('span', { class: 'mono' }, String(ls.onFleet)), ' on the fleet'] : null,
-        info: 'Jobs in progress on any runner: fleet, GitHub-hosted or other.',
+        info: 'Jobs in progress on any runner: the fleet or any provider outside it.',
       }),
     ],
   });
+}
+
+// Overview.providers, falling back to hosted/other minutes from an older
+// server (no job counts then).
+function outsideProviders(d) {
+  if (Array.isArray(d.providers)) return d.providers;
+  return [['github', d.hosted_minutes], ['other', d.other_minutes]]
+    .filter(([, m]) => m > 0).map(([provider, minutes]) => ({ provider, name: providerName(provider), minutes, jobs: null }));
+}
+
+// Minutes and jobs per provider outside the fleet, each linking to its jobs.
+function providersPanel(d, win) {
+  const providers = outsideProviders(d);
+  if (!providers.length) return null;
+  const total = providers.reduce((a, p) => a + (p.minutes || 0), 0) + ((d.jobs && d.jobs.minutes) || 0);
+  const jobsHref = p => `#/jobs?window=${encodeURIComponent(win)}&provider=${encodeURIComponent(p.provider)}`;
+  const cols = [
+    { label: 'Provider', cell: p => h('a', { href: jobsHref(p) }, p.name || providerName(p.provider)) },
+    { label: 'Jobs', num: true, cell: p => (isNum(p.jobs) ? fmtNum(p.jobs, 0) : kit.dash()) },
+    { label: 'Minutes', num: true, cell: p => fmtNum(p.minutes || 0, 0) },
+    { label: 'Share of runner minutes', num: true, cell: p => (total > 0 ? fmtPct(((p.minutes || 0) / total) * 100, 0) : kit.dash()) },
+  ];
+  const panel = panelWith([h('h2', null, `Outside fleet · ${(WINDOW_WORDS[win] || win).toLowerCase()}`)], null,
+    ui.table(cols, providers, { rowKey: p => `provider:${p.provider}` }), true);
+  return panel;
 }
 
 function windowRow(ctx, d, win) {
@@ -239,8 +265,9 @@ function windowRow(ctx, d, win) {
   const util = d.utilization_pct;
   const utilHot = isNum(util) && util > UTIL_THRESHOLD;
   const lowCov = isNum(d.coverage_pct) && d.coverage_pct < LOW_COVERAGE;
-  const hosted = d.hosted_minutes || 0, other = d.other_minutes || 0, fleet = j.minutes || 0;
-  const outside = hosted + other;
+  const fleet = j.minutes || 0;
+  const providers = outsideProviders(d);
+  const outside = providers.reduce((a, p) => a + (p.minutes || 0), 0);
   const total = outside + fleet;
   return kit.statRow({
     title: WINDOW_WORDS[win] || win,
@@ -248,7 +275,7 @@ function windowRow(ctx, d, win) {
     tiles: [
       kit.statTile({
         label: 'Fleet jobs', value: isNum(j.count) ? fmtNum(j.count) : null,
-        href: `#/jobs?window=${encodeURIComponent(win)}&ran_on=fleet`,
+        href: `#/jobs?window=${encodeURIComponent(win)}&provider=fleet`,
         sub: isNum(j.success_pct) ? [h('span', { class: 'mono' }, fmtPct(j.success_pct, 1)), ' success'] : null,
         info: 'Jobs that ran on this fleet. Success: success ÷ (success + failure + timed out); cancelled is left out.',
       }),
@@ -275,16 +302,14 @@ function windowRow(ctx, d, win) {
         meter: kit.stackBar({
           label: 'Runner minutes',
           format: v => `${fmtNum(v, 0)} min`,
-          segments: [
-            { label: 'Fleet', value: fleet, tone: 'busy' },
-            { label: 'GitHub-hosted', value: hosted, tone: 'mid' },
-            { label: 'Unattributed', value: other, tone: 'weak' },
-          ],
+          legend: false,
+          segments: [{ label: 'Fleet', value: fleet, tone: 'busy' },
+            ...providers.map((p, i) => ({ label: p.name || providerName(p.provider), value: p.minutes, tone: i % 2 ? 'weak' : 'mid' }))],
         }),
         info: [
-          'Job minutes that ran on runners outside this fleet.',
-          'GitHub-hosted: the runner group is "GitHub Actions" (larger hosted runners in custom groups count as unattributed).',
-          'Unattributed: runners no agent reports, such as a third-party service or a machine without an agent.',
+          'Job minutes that ran on runners outside this fleet, by provider.',
+          'Providers are named from each job\'s runner labels, runner name and runner group.',
+          'Other: runners outside the fleet that match no provider, such as a machine without an agent.',
         ],
       }),
     ],
@@ -345,7 +370,7 @@ function runnersChart(ctx, d, win) {
   const box = h('div');
   const fmtT = t => new Date(t).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
   const head = [h('h2', null, `Runners · ${words}`),
-    kit.infoTip([`Averages over ${bucket} buckets.`, 'Online: runners with a listener up. Busy: runners running a job.', 'Hatched: no data, not zero.'], { label: 'About the runners chart', key: 'runners-chart' })];
+    kit.infoTip([`Averages over ${bucket} buckets.`, 'Online: runners with a listener up. Busy: runners running a job.', 'Outside fleet (dashed): jobs running on any other provider, from GitHub job times.', 'Hatched: no data, not zero.'], { label: 'About the runners chart', key: 'runners-chart' })];
   if (!has) {
     const act = d.machines.total === 0
       ? { label: 'Add machine', href: ADD_MACHINE_HREF, icon: 'plus', small: true }
@@ -361,25 +386,28 @@ function runnersChart(ctx, d, win) {
     { label: 'State', cell: state },
     { label: 'Online (avg)', num: true, cell: p => (isNum(p.online_runners) ? fmtNum(p.online_runners, 1) : kit.dash()) },
     { label: 'Busy (avg)', num: true, cell: p => (isNum(p.busy_runners) ? avgWords(p.busy_runners) : kit.dash()) },
+    { label: 'Outside fleet busy (avg)', num: true, cell: p => (isNum(p.outside_busy_runners) ? avgWords(p.outside_busy_runners) : kit.dash()) },
     { label: 'Jobs started', num: true, cell: p => String(p.jobs_started) },
     { label: 'CPU', num: true, cell: p => (isNum(p.cpu_pct) ? fmtPct(p.cpu_pct, 0) : kit.dash()) },
   ], { name: 'Runners chart', key: 'runners-chart' });
   const tip = p => {
     const jobs = p.jobs_started ? `${p.jobs_started} job${p.jobs_started > 1 ? 's' : ''} started` : null;
-    if (!isNum(p.busy_runners)) return ['No data · no runner samples', jobs];
+    const outside = p.outside_busy_runners > 0 ? `outside fleet ${avgWords(p.outside_busy_runners)}` : null;
+    const sub = [jobs, outside].filter(Boolean).join(' · ') || null;
+    if (!isNum(p.busy_runners)) return ['No data · no runner samples', sub];
     const online = `of ${fmtNum(p.online_runners, 1)} online`;
-    return [p.busy_runners > 0 ? `Busy ${avgWords(p.busy_runners)} ${online}` : `Idle · 0 ${online}`, jobs];
+    return [p.busy_runners > 0 ? `Busy ${avgWords(p.busy_runners)} ${online}` : `Idle · 0 ${online}`, sub];
   };
   // Drawn once the panel is on the page, so the chart takes its real width.
   const draw = () => chartSlot(box, b => b.appendChild(runnerStates(b, pts, {
     height: 170,
     stepMs: stepS * 1000,
-    max: Math.max(total, sum.maxOnline),
+    max: Math.max(total, sum.maxOnline, ...pts.map(p => (isNum(p.outside_busy_runners) ? Math.ceil(p.outside_busy_runners) : 0))),
     yLabel: 'Runners',
-    label: `Busy and online runners, ${words}, ${bucket} buckets; hatched spans have no data`,
+    label: `Busy and online fleet runners, and busy runners outside the fleet, ${words}, ${bucket} buckets; hatched spans have no data`,
     tip,
   })));
-  const legendRow = legend([['online', 'Online'], ['busy', 'Busy'], ['idle', 'Idle'], ['nodata', 'No data']]);
+  const legendRow = legend([['online', 'Online'], ['busy', 'Busy'], ['idle', 'Idle'], ['outside', 'Outside fleet'], ['nodata', 'No data']]);
   const panel = panelWith(head, [legendRow, data.button], [runnersSummary(sum, total, stepS), box, data.box]);
   panel.draw = draw;
   return panel;
@@ -459,6 +487,8 @@ export function view(ctx, data) {
   main.appendChild(windowRow(ctx, d, win));
   const chart = main.appendChild(runnersChart(ctx, d, win));
   if (chart.draw) chart.draw();
+  const byProvider = providersPanel(d, win);
+  if (byProvider) main.appendChild(byProvider);
 
   // Live work is the primary table; it ignores the window.
   const liveHead = [h('h2', null, 'Live jobs'),

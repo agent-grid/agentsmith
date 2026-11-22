@@ -1,8 +1,8 @@
 // Jobs: filterable, paginated table. Filters live in the URL hash.
 //
 // Vocabulary (one set of words for filters, chips and cells):
-//   Runner type  Fleet · GitHub-hosted · Unknown runner (ran_on fleet/hosted/other)
-//   Runner       the fleet machine's name, or the runner type; a dash until assigned
+//   Provider     Fleet · GitHub-hosted · Blacksmith · … · Other (provider, SPEC §3.1.1)
+//   Runner       the fleet machine's name, or the provider; a dash until assigned
 //   Status       Queued · Pending · Awaiting approval · Running · Passed · Failed · …
 import { h, ago, fmtDur, elapsed, isNum, shortSHA } from '../dom.js';
 import { api } from '../api.js';
@@ -12,19 +12,21 @@ import { pill, jobState } from '../status.js';
 import { osIcon, osOf } from '../icons/platform.js';
 import { lucide, withIcon, setLabel } from '../icons/lucide.js';
 import { githubReady, CONNECT_HREF, WATCH_HREF } from '../ghstate.js';
+import { PROVIDERS, providerName, jobProvider } from '../providers.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Jobs';
 
-const FILTERS = ['repo', 'workflow', 'name', 'machine', 'ran_on', 'status', 'conclusion', 'branch'];
+const FILTERS = ['repo', 'workflow', 'name', 'machine', 'provider', 'ran_on', 'status', 'conclusion', 'branch'];
 const MORE = ['name', 'machine', 'branch']; // behind "More filters"
 const PAGE = 50;
 
-export const RUNNER_TYPES = [['fleet', 'Fleet'], ['hosted', 'GitHub-hosted'], ['other', 'Unknown runner']];
+// ran_on is still accepted in links from older pages.
+const RUNNER_TYPES = [['fleet', 'Fleet'], ['hosted', 'GitHub-hosted'], ['other', 'Outside fleet, unclassified']];
 const RUNNER_TYPE_HELP = [
   'Fleet: a runner on one of your machines.',
-  'GitHub-hosted: a runner GitHub provides.',
-  'Unknown runner: a runner no agent reports, such as a third-party service.',
+  'Outside the fleet, the provider is named from the job\'s runner labels, runner name and runner group: GitHub-hosted, GitHub larger runners, Blacksmith, Depot, Namespace, WarpBuild, BuildJet or Ubicloud.',
+  'Other: a runner outside the fleet that matches no provider, such as a machine without an agent.',
 ];
 
 // Status choices: GitHub's lifecycle status and conclusion in one menu.
@@ -119,8 +121,8 @@ export function runnerCell(job) {
     return h('span', { class: 'machine-name' }, osIcon(osOf(job.machine_id)),
       h('a', { href: `#/machines/${encodeURIComponent(job.machine_id)}` }, job.machine_name || job.machine_id));
   }
-  const t = RUNNER_TYPES.find(([v]) => v === job.ran_on);
-  return t ? h('span', { class: 'muted nowrap' }, t[1]) : kit.dash();
+  const p = jobProvider(job);
+  return p ? h('span', { class: 'muted nowrap' }, providerName(p)) : kit.dash();
 }
 
 function queueTimeCell(job) {
@@ -187,6 +189,7 @@ function chips(f, d, set, clearAll, { showClear }) {
   const add = (keys, label, value, data = true) => list.push({ keys, label, value, data });
   if (f.repo) add(['repo'], 'Repo', f.repo);
   if (f.workflow) add(['workflow'], 'Workflow', f.workflow);
+  if (f.provider) add(['provider'], 'Provider', providerName(f.provider), false);
   if (f.ran_on) add(['ran_on'], 'Runner type', (RUNNER_TYPES.find(([v]) => v === f.ran_on) || [, f.ran_on])[1], false);
   if (f.status && !f.conclusion) add(['status'], 'Status', STATUS_WORD[`status:${f.status}`] || f.status, false);
   if (f.conclusion) add(['status', 'conclusion'], 'Status', STATUS_WORD[`conclusion:${f.conclusion}`] || f.conclusion, false);
@@ -261,7 +264,7 @@ function toolbar(d, set) {
     h('div', { class: 'filters-main' },
       select('repo', 'Repo', d.repos.map(r => [r.repo, r.repo]), f.repo, v => set({ repo: v, workflow: '', name: '' })),
       select('workflow', 'Workflow', wfNames.map(w => [w, w]), f.workflow, v => set({ workflow: v, name: '' })),
-      select('ran_on', 'Runner type', RUNNER_TYPES, f.ran_on, v => set({ ran_on: v })),
+      select('provider', 'Provider', PROVIDERS, f.provider, v => set({ provider: v, ran_on: '' })),
       statusSel,
       toggle),
     extra);

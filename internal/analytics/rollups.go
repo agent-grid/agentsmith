@@ -112,6 +112,7 @@ func Benchmarks(jobs []store.JobRecord, window, repo, workflow string) api.Bench
 	type cell struct {
 		pop       Population
 		durations []float64
+		queues    []float64
 	}
 	type dataset struct {
 		count int
@@ -120,7 +121,17 @@ func Benchmarks(jobs []store.JobRecord, window, repo, workflow string) api.Bench
 	data := make(map[pair]*dataset)
 	machines := make(map[string]api.MachineRef)
 	for _, job := range jobs {
-		if job.RanOn != api.RanOnFleet || job.MachineID == "" || job.Conclusion == "skipped" {
+		if job.Provider == "" && job.RanOn == api.RanOnFleet {
+			job.Provider = api.ProviderFleet
+		}
+		if job.Provider == "" || job.Conclusion == "skipped" {
+			continue
+		}
+		// Fleet columns are machines; outside the fleet, one per provider.
+		col := api.MachineRef{ID: job.MachineID, DisplayName: job.MachineName, OS: job.OS, Provider: api.ProviderFleet}
+		if job.Provider != api.ProviderFleet {
+			col = api.MachineRef{ID: "provider:" + job.Provider, DisplayName: provider.Name(job.Provider), Provider: job.Provider}
+		} else if job.MachineID == "" {
 			continue
 		}
 		key := pair{job.Repo, job.Workflow}
@@ -135,16 +146,19 @@ func Benchmarks(jobs []store.JobRecord, window, repo, workflow string) api.Bench
 			row = make(map[string]*cell)
 			d.jobs[job.Name] = row
 		}
-		c := row[job.MachineID]
+		c := row[col.ID]
 		if c == nil {
 			c = &cell{}
-			row[job.MachineID] = c
+			row[col.ID] = c
+		}
+		if job.QueueS != nil {
+			c.queues = append(c.queues, *job.QueueS)
 		}
 		c.pop.Add(job.Job)
 		if job.Conclusion == "success" && job.DurationS != nil {
 			c.durations = append(c.durations, *job.DurationS)
 		}
-		machines[job.MachineID] = api.MachineRef{ID: job.MachineID, DisplayName: job.MachineName, OS: job.OS}
+		machines[col.ID] = col
 	}
 	out := api.Benchmarks{Window: window, Repo: repo, Workflow: workflow, Options: []api.BenchOption{}, Machines: []api.MachineRef{}, Rows: []api.BenchmarkRow{}}
 	best := 0
@@ -183,7 +197,7 @@ func Benchmarks(jobs []store.JobRecord, window, repo, workflow string) api.Bench
 			}
 			p50 := *Percentile(c.durations, .50)
 			p90 := *Percentile(c.durations, .90)
-			row.Cells[id] = api.BenchmarkCell{N: len(c.durations), P50S: p50, P90S: p90, SuccessPct: Percent(float64(c.pop.Success), float64(c.pop.Decided))}
+			row.Cells[id] = api.BenchmarkCell{N: len(c.durations), P50S: p50, P90S: p90, QueueP50S: Percentile(c.queues, .50), SuccessPct: Percent(float64(c.pop.Success), float64(c.pop.Decided))}
 			if row.Fastest == "" || p50 < fastest || (p50 == fastest && id < row.Fastest) {
 				row.Fastest, fastest = id, p50
 			}
@@ -204,7 +218,14 @@ func Benchmarks(jobs []store.JobRecord, window, repo, workflow string) api.Bench
 	for id := range used {
 		out.Machines = append(out.Machines, machines[id])
 	}
+	order := map[string]int{}
+	for i, id := range provider.IDs() {
+		order[id] = i
+	}
 	slices.SortFunc(out.Machines, func(a, b api.MachineRef) int {
+		if n := cmp.Compare(order[a.Provider], order[b.Provider]); n != 0 {
+			return n
+		}
 		if n := cmp.Compare(a.DisplayName, b.DisplayName); n != 0 {
 			return n
 		}

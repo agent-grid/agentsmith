@@ -171,19 +171,21 @@ const runnerMachine = r => MACHINES.find(m => m.host.hostname === r.machine);
 
 // ---------------------------------------------------------------------------
 // Workflows. kind: mac | linux | hosted | other. stage 2 jobs start after stage 1.
+// alt: a provider outside the fleet (SPEC.md §3.1.1) that runs 40% of the job's
+// runs, picked by job id so the random sequence is unchanged.
 
 const WORKFLOWS = {
   'acme/web': {
     CI: [
       { name: 'lint', kind: 'linux', base: 70, stage: 1 },
-      { name: 'unit (linux)', kind: 'linux', base: 290, stage: 1 },
+      { name: 'unit (linux)', kind: 'linux', base: 290, stage: 1, alt: 'blacksmith' },
       { name: 'unit (macos)', kind: 'mac', base: 340, stage: 1 },
       { name: 'build', kind: 'linux', base: 230, stage: 2 },
       { name: 'e2e (safari)', kind: 'mac', base: 560, stage: 2, skipOnPR: 0.15 },
     ],
     Deploy: [
       { name: 'deploy', kind: 'hosted', base: 170, stage: 1 },
-      { name: 'smoke', kind: 'other', base: 110, stage: 2 },
+      { name: 'smoke', kind: 'other', base: 110, stage: 2, alt: 'depot' },
     ],
   },
   'acme/api': {
@@ -195,7 +197,7 @@ const WORKFLOWS = {
     Release: [
       { name: 'package (darwin)', kind: 'mac', base: 290, stage: 1 },
       { name: 'package (linux)', kind: 'linux', base: 220, stage: 1 },
-      { name: 'publish', kind: 'hosted', base: 85, stage: 2 },
+      { name: 'publish', kind: 'hosted', base: 85, stage: 2, alt: 'github-larger' },
     ],
   },
 };
@@ -208,6 +210,13 @@ const HOSTILE_BRANCH = 'fix/"><img src=x onerror=alert(1)>';
 // Simulation: runs → jobs, assigned to runners with real contention.
 
 const runnerFree = new Map(); // runner name → ms when free
+
+// Mock runners outside the fleet, shaped like GitHub's jobs API reports them.
+const PROVIDER_RUNNERS = {
+  blacksmith: { label: 'blacksmith-4vcpu-ubuntu-2404', group: 'blacksmith scale sets - blacksmith-4vcpu-ubuntu-2404', perf: 0.85 },
+  depot: { label: 'depot-ubuntu-24.04-4', group: 'Default', perf: 0.9 },
+  'github-larger': { label: 'macos-14-large', group: 'GitHub Actions', perf: 1.2 },
+};
 function eligibleRunners(repo, kind, at) {
   return RUNNERS.filter(r => {
     if (!r.name || r.scope !== repo) return false;
@@ -249,7 +258,14 @@ function simulateRun(repo, workflow, at, event, branch, sha) {
       }
       let perf = 1, runner = null, machine = null, labels;
       let start = created + between(2, 9) * S;
-      if (d.kind === 'mac' || d.kind === 'linux') {
+      const alt = d.alt && job.id % 10 < 4 ? PROVIDER_RUNNERS[d.alt] : null;
+      if (alt) {
+        job.kind = 'provider';
+        job.provider = d.alt;
+        labels = [alt.label];
+        perf = alt.perf;
+        start = created + between(3, 15) * S;
+      } else if (d.kind === 'mac' || d.kind === 'linux') {
         labels = d.kind === 'mac' ? MAC : LNX;
         const cands = eligibleRunners(repo, d.kind, created);
         if (cands.length) {
@@ -379,6 +395,13 @@ function jobAt(j, now) {
     out.runner_group = 'GitHub Actions';
     out.ran_on = 'hosted';
     out.provider = 'github';
+  } else if (j.kind === 'provider') {
+    const p = PROVIDER_RUNNERS[j.provider];
+    out.runner_id = 700000 + (j.id % 5000);
+    out.runner_name = j.provider === 'github-larger' ? `GitHub Actions ${(j.id % 90) + 10}` : `${p.label}-${(j.id % 46656).toString(36)}`;
+    out.runner_group = p.group;
+    out.ran_on = p.group === 'GitHub Actions' ? 'hosted' : 'other';
+    out.provider = j.provider;
   } else if (j.kind === 'other') {
     out.runner_id = 4401;
     out.runner_name = 'staging-runner-1';
@@ -449,6 +472,7 @@ function pctl(values, p) {
   return Math.round((v[lo] + (v[hi] - v[lo]) * (idx - lo)) * 10) / 10;
 }
 const round1 = v => (v === null || v === undefined ? null : Math.round(v * 10) / 10);
+const round2 = v => Math.round(v * 100) / 100;
 
 function successPct(jobs) {
   let ok = 0, all = 0;
@@ -647,6 +671,8 @@ function overview(q, mode) {
   }
   const all = jobsInWindow(data, from, now);
   const fleet = all.filter(j => j.ran_on === 'fleet' && j.conclusion !== 'skipped');
+  const outsideJobs = all.filter(j => j.provider && j.provider !== 'fleet' && j.started_at)
+    .map(j => ({ s: Date.parse(j.started_at), e: j.completed_at ? Date.parse(j.completed_at) : now }));
   const size = bucketSize(win);
   const series = buckets(win, now, size).map(([b0, b1, bt]) => {
     // No eligible runner sample (none sampled, or all draining): no data
@@ -667,7 +693,13 @@ function overview(q, mode) {
         return a + cpuFor(m, on ? busyAvg(data, b0, b1, ids, now) / on : 0, b0);
       }, 0) / ms.length);
     }
-    return { b0, b1, bt, online, busy, started, cpu };
+    // Jobs running outside the fleet, averaged over the bucket.
+    let outside = 0;
+    for (const j of outsideJobs) {
+      const lo = Math.max(j.s, b0), hi = Math.min(j.e, b1, now);
+      if (hi > lo) outside += (hi - lo) / (b1 - b0);
+    }
+    return { b0, b1, bt, online, busy, started, cpu, outside: round2(outside) };
   });
   const { util, coverage } = utilFrom(series, machines);
   const minutesOn = kind => round1(all.filter(j => j.ran_on === kind && j.status === 'completed').reduce((a, j) => a + (j.duration_s || 0), 0) / 60);
@@ -692,7 +724,7 @@ function overview(q, mode) {
     providers: providerUsage(all),
     running: live,
     recent,
-    timeseries: series.map(p => ({ t: iso(p.bt), jobs_started: p.started, busy_runners: p.busy === null ? null : Math.round(p.busy * 100) / 100, online_runners: p.online === null ? null : round1(p.online), cpu_pct: p.cpu })),
+    timeseries: series.map(p => ({ t: iso(p.bt), jobs_started: p.started, busy_runners: p.busy === null ? null : Math.round(p.busy * 100) / 100, online_runners: p.online === null ? null : round1(p.online), cpu_pct: p.cpu, outside_busy_runners: p.outside })),
     github: githubStatus(mode, now),
     agents: agentCounts(machines, now),
     draining: machines.filter(hasDrain).map(m => drainSummary(m, drainView(data, m, now)))
@@ -1095,7 +1127,7 @@ function jobsList(q, mode) {
   const f = k => q.get(k) || '';
   const want = {
     repo: f('repo'), workflow: f('workflow'), name: f('name'), machine: f('machine'),
-    ran_on: f('ran_on'), status: f('status'), conclusion: f('conclusion'), branch: f('branch'),
+    ran_on: f('ran_on'), provider: f('provider'), status: f('status'), conclusion: f('conclusion'), branch: f('branch'),
   };
   const rows = [];
   for (const j of data.jobs) {
@@ -1107,6 +1139,7 @@ function jobsList(q, mode) {
     if (want.name && v.name !== want.name) continue;
     if (want.machine && v.machine_id !== want.machine) continue;
     if (want.ran_on && v.ran_on !== want.ran_on) continue;
+    if (want.provider && v.provider !== want.provider) continue;
     if (want.status && v.status !== want.status) continue;
     if (want.conclusion && v.conclusion !== want.conclusion) continue;
     if (want.branch && v.branch !== want.branch) continue;
@@ -1155,6 +1188,7 @@ function providerUsage(jobs) {
 
 function shareName(j) {
   if (j.ran_on === 'fleet') return j.machine_name;
+  if (j.provider && j.provider !== 'github' && j.provider !== 'other') return PROVIDER_NAMES[j.provider];
   if (j.ran_on === 'hosted') return 'GitHub-hosted';
   if (j.ran_on === 'other') return 'other';
   return null;
@@ -1196,12 +1230,17 @@ function benchmarks(q, mode) {
   const win = windowOf(q, '7d');
   const now = Date.now();
   const data = scenarioData(mode);
-  const all = jobsInWindow(data, now - WIN[win] * S, now).filter(j => j.ran_on === 'fleet' && j.status === 'completed');
+  // Columns: fleet machines, and one per provider outside the fleet
+  // ("provider:<id>"), like the server (SPEC.md §3.1.1).
+  const col = j => (j.provider === 'fleet' ? j.machine_id : `provider:${j.provider}`);
+  const all = jobsInWindow(data, now - WIN[win] * S, now)
+    .filter(j => j.provider && (j.provider !== 'fleet' || j.machine_id) && j.status === 'completed')
+    .map(j => ({ ...j, col: col(j) }));
   const ok = all.filter(j => j.conclusion === 'success');
   // Options: pairs where at least one job has 3+ successful runs on a machine.
-  const qualifying = new Set([...groupBy(ok, j => `${j.repo}\u0000${j.workflow}\u0000${j.name}\u0000${j.machine_id}`)]
+  const qualifying = new Set([...groupBy(ok, j => `${j.repo}\u0000${j.workflow}\u0000${j.name}\u0000${j.col}`)]
     .filter(([, js]) => js.length >= 3).map(([k]) => k.split('\u0000').slice(0, 2).join('\u0000')));
-  // Like the server: the count is fleet jobs of the pair, any result but skipped.
+  // Like the server: the count is jobs of the pair, any result but skipped.
   const counted = all.filter(j => j.conclusion !== 'skipped');
   const pairs = [...groupBy(counted, j => `${j.repo}\u0000${j.workflow}`)].filter(([k]) => qualifying.has(k)).map(([k, js]) => {
     const [repo, workflow] = k.split('\u0000');
@@ -1217,14 +1256,15 @@ function benchmarks(q, mode) {
   const machineSet = new Set();
   const rows = [...groupBy(sel, j => j.name)].map(([job, js]) => {
     const cells = {};
-    for (const [mid, mj] of groupBy(js, j => j.machine_id)) {
+    for (const [mid, mj] of groupBy(js, j => j.col)) {
       if (mj.length < 3) continue;
       const durs = mj.map(j => j.duration_s);
       cells[mid] = {
         n: mj.length,
         p50_s: pctl(durs, 50),
         p90_s: pctl(durs, 90),
-        success_pct: successPct(allSel.filter(j => j.name === job && j.machine_id === mid)),
+        queue_p50_s: pctl(allSel.filter(j => j.name === job && j.col === mid).map(j => j.queue_s), 50),
+        success_pct: successPct(allSel.filter(j => j.name === job && j.col === mid)),
         ratio: null,
       };
       machineSet.add(mid);
@@ -1242,7 +1282,9 @@ function benchmarks(q, mode) {
   }).filter(r => Object.keys(r.cells).length > 0).sort((a, b) => a.job.localeCompare(b.job));
   const machines = data.machines.filter(m => machineSet.has(m.id))
     .sort((a, b) => a.display_name.localeCompare(b.display_name))
-    .map(m => ({ id: m.id, display_name: m.display_name, os: m.host.os }));
+    .map(m => ({ id: m.id, display_name: m.display_name, os: m.host.os, provider: 'fleet' }))
+    .concat(PROVIDER_ORDER.filter(p => machineSet.has(`provider:${p}`))
+      .map(p => ({ id: `provider:${p}`, display_name: PROVIDER_NAMES[p], provider: p })));
   return { window: win, repo, workflow, options: pairs, machines, rows };
 }
 

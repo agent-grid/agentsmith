@@ -166,6 +166,7 @@ tr.offline-row .pbar > i { background: var(--as-offline); }
 .swatch.online { background: var(--as-chart-online); border: 1px solid var(--as-border-strong); }
 .swatch.busy { background: var(--as-chart-busy); }
 .swatch.line { background: var(--as-chart-line); height: 2px; }
+.swatch.outside { height: 0; border-radius: 0; border-top: 2px dashed var(--as-chart-line); }
 
 /* Tables */
 .table-wrap { overflow-x: auto; }
@@ -219,6 +220,7 @@ table.t .pbar { width: 44px; }
 .chart .grid { stroke: var(--as-chart-grid); stroke-width: 1; }
 .chart .online { fill: var(--as-chart-online); }
 .chart .busy { fill: var(--as-chart-busy); }
+.chart .outside { fill: none; stroke: var(--as-chart-line); stroke-width: 1.5; stroke-dasharray: 4 3; }
 .chart .line { fill: none; stroke: var(--as-chart-line); stroke-width: 1.5; }
 .chart .line2 { fill: none; stroke: var(--as-text-muted); stroke-width: 1; stroke-dasharray: 3 3; }
 .chart .area { fill: var(--as-chart-line); opacity: 0.08; }
@@ -395,6 +397,7 @@ tr.cap-fleet .cap-pool strong { font-weight: 600; }
 .bench-pick select { min-width: 240px; }
 .bench-cell { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .bench-p50 { font-family: var(--as-font-mono); font-variant-numeric: tabular-nums; font-size: 13.5px; font-weight: 500; }
+.bench-queue { font-family: var(--as-font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .bench-badge {
   font-family: var(--as-font-mono); font-size: 10.5px; color: var(--as-text-muted);
   border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); padding: 0 4px; line-height: 16px;

@@ -84,6 +84,7 @@ a.stat-value:hover { color: var(--as-link); }
 /* Stacked bar: categories in neutral shades, labelled in the legend */
 .stack-track { display: flex; height: 6px; border-radius: 3px; overflow: hidden; background: var(--as-surface-3); gap: 1px; }
 .stack-seg { display: block; height: 100%; }
+.stack-seg + .stack-seg { box-shadow: inset 1px 0 0 var(--as-surface); }
 .stack-seg.strong { background: var(--as-text); }
 .stack-seg.mid { background: var(--as-muted); }
 .stack-seg.weak { background: color-mix(in srgb, var(--as-muted) 45%, var(--as-surface)); }
@@ -146,7 +147,8 @@ a.stat-value:hover { color: var(--as-link); }
   .chart .grid { stroke: GrayText; }
   .legend .swatch.online { background: Canvas; border: 1px solid CanvasText; }
   .legend .swatch.busy { background: Highlight; }
-  .chart .line { stroke: CanvasText; }
+  .chart .line, .chart .outside { stroke: CanvasText; }
+  .legend .swatch.outside { border-top-color: CanvasText; }
   .chart .area { fill: Highlight; }
 }
 

@@ -12,6 +12,7 @@ import * as kit from '../kit/index.js';
 import { osSlot, fillOsSlots, ensureMachines } from '../icons/platform.js';
 import { lucide } from '../icons/lucide.js';
 import { CONNECT_HREF } from '../ghstate.js';
+import { providerName, providerOrder } from '../providers.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Repos';
@@ -212,7 +213,8 @@ export function view(ctx, data) {
 // counts and medians sit in a disclosure under it.
 // Fleet machines first, largest share first. Each machine keeps one shade
 // (dark or mid, from a hash of its id) on every job and every refresh;
-// GitHub-hosted and unknown runners come last in the light shade.
+// Providers outside the fleet (SPEC.md §3.1.1) come last, one segment each,
+// in provider order, in the light shade.
 const FLEET_TONES = ['strong', 'mid'];
 function machineTone(id) {
   let x = 0;
@@ -220,11 +222,12 @@ function machineTone(id) {
   return FLEET_TONES[x % FLEET_TONES.length];
 }
 
-// The API's synthetic "other" bucket has no machine id; a fleet machine that
-// happens to be named "other" keeps its name.
+// A share without a machine id is a provider outside the fleet; a fleet
+// machine that happens to be named "other" keeps its name.
 function runnerName(s) {
-  if (!s.machine_id && s.machine_name === 'other') return 'Unknown runner';
-  return s.machine_name;
+  if (s.machine_id) return s.machine_name;
+  if (s.provider) return providerName(s.provider);
+  return s.machine_name === 'other' ? providerName('other') : s.machine_name;
 }
 
 // Open runner legends survive the 30 s refresh re-render.
@@ -232,7 +235,8 @@ const openDist = new Set();
 
 function runnerDistribution(shares, key) {
   if (!shares || !shares.length) return kit.dash();
-  shares = shares.slice().sort((a, b) => (!!b.machine_id - !!a.machine_id) || b.count - a.count);
+  shares = shares.slice().sort((a, b) => (!!b.machine_id - !!a.machine_id) ||
+    (a.machine_id ? 0 : providerOrder(a.provider) - providerOrder(b.provider)) || b.count - a.count);
   const segs = shares.map(s => ({ label: runnerName(s), value: s.count, tone: s.machine_id ? machineTone(s.machine_id) : 'weak' }));
   const bar = kit.stackBar({ segments: segs, label: 'Runner distribution', format: v => `${fmtNum(v, 0)} job${v === 1 ? '' : 's'}`, legend: false });
   const n = shares.length;

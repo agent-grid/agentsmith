@@ -24,7 +24,7 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		From: s.Now().UTC().Add(-d),
 		Repo: params.Get("repo"), Workflow: params.Get("workflow"), Name: params.Get("name"),
 		Machine: params.Get("machine"), RanOn: params.Get("ran_on"), Status: params.Get("status"),
-		Conclusion: params.Get("conclusion"), Branch: params.Get("branch"),
+		Conclusion: params.Get("conclusion"), Branch: params.Get("branch"), Provider: params.Get("provider"),
 	}
 	limit := 50
 	if raw := params.Get("limit"); raw != "" {
@@ -159,6 +159,9 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	}
 	out.Jobs = fleet.Summary()
 	out.Timeseries = overviewSeries(from, d, starts, weights)
+	if status.Configured {
+		outsideBusy(out.Timeseries, records, bucketFor(d), now)
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -235,6 +238,32 @@ func jobItems(records []store.JobRecord) []api.Job {
 		items = append(items, record.Job)
 	}
 	return items
+}
+
+// outsideBusy sets each point's average count of jobs running outside the
+// fleet, from the jobs' start and completion times; a job still running
+// counts until now.
+func outsideBusy(points []api.OverviewPt, records []store.JobRecord, bucket time.Duration, now time.Time) {
+	busy := make([]float64, len(points))
+	for _, job := range records {
+		if job.Provider == "" || job.Provider == api.ProviderFleet || job.StartedAt == nil {
+			continue
+		}
+		start, end := job.StartedAt.Unix(), now.Unix()
+		if job.CompletedAt != nil {
+			end = job.CompletedAt.Unix()
+		}
+		for i, p := range points {
+			lo, hi := max(start, p.T.Unix()), min(end, p.T.Add(bucket).Unix())
+			if hi > lo {
+				busy[i] += float64(hi - lo)
+			}
+		}
+	}
+	for i := range points {
+		v := busy[i] / bucket.Seconds()
+		points[i].OutsideBusyRunners = &v
+	}
 }
 
 // providerUsage totals jobs and minutes per provider outside the fleet.
