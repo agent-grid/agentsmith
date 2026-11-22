@@ -1,11 +1,13 @@
-// Settings holds settings only (SPEC §7): the GitHub card, and one collapsed
+// Settings holds settings only (SPEC §7): the GitHub card, Connect an agent
+// (MCP tokens, SPEC §5.5), and one collapsed
 // Advanced disclosure (server facts, credential sources, the write-only
 // tokens, runner provider rules and, for token setups, the type-in watch
 // list).
 // Add machine is on Machines; the capacity target is on Capacity.
 //
 // Query: ?connect=1 focuses the Connect GitHub button (empty states link
-// here); ?watch=1 focuses the way to add a repo; ?add=1 is an old link and
+// here); ?watch=1 focuses the way to add a repo; ?agent=1 focuses Connect an
+// agent; ?add=1 is an old link and
 // goes to Machines.
 import { h } from '../dom.js';
 import { api } from '../api.js';
@@ -15,6 +17,7 @@ import { withIcon, setLabel } from '../icons/lucide.js';
 import * as kit from '../kit/index.js';
 import { cardState, CLIENT_ID_RE } from '../ghstate.js';
 import { githubCard, repoAddForm, sourcesFacts } from './github.js';
+import { connectCard } from './connect.js';
 import { mergeWatch } from '../ticks.js';
 
 export const refreshMs = 0; // forms: no auto-refresh
@@ -99,6 +102,7 @@ export function view(ctx, st) {
   const store = makeStore(st);
   const adv = { open: () => {} };
   col.appendChild(githubCard(ctx, store, adv));
+  col.appendChild(connectCard(ctx, st, { demo: cardState(st) === 'demo' }));
   const advanced = advancedPanel(ctx, store);
   col.appendChild(advanced);
   // Open Advanced and focus one of its fields (the token fallback).
@@ -113,6 +117,10 @@ export function view(ctx, st) {
   // ?connect=1 when already connected means "add repos": the picker.
   if (ctx.query.get('connect') === '1') requestAnimationFrame(() => (cardState(st) === 'connected' ? focusWatch(main, st, adv) : focusCard(main)));
   if (ctx.query.get('watch') === '1') requestAnimationFrame(() => focusWatch(main, st, adv));
+  if (ctx.query.get('agent') === '1') requestAnimationFrame(() => {
+    const card = main.querySelector('#connect-agent');
+    if (card) { card.scrollIntoView({ block: 'start' }); const b = card.querySelector('#ca-create'); if (b) b.focus(); }
+  });
 }
 
 // ?connect=1: the Connect GitHub button, or the card's first control when

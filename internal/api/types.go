@@ -843,6 +843,44 @@ type JoinCode struct {
 	UsedAt    *time.Time `json:"used_at,omitempty"`
 }
 
+// APIToken is one read-only MCP API token (SPEC.md §5.5), as the Settings
+// card lists it. The token itself is never in it.
+type APIToken struct {
+	ID         string     `json:"id"` // "tk_…"
+	Name       string     `json:"name"`
+	Scope      string     `json:"scope"` // "read"
+	CreatedAt  time.Time  `json:"created_at"`
+	ExpiresAt  time.Time  `json:"expires_at"`
+	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
+	LastUsedIP string     `json:"last_used_ip,omitempty"`
+	State      string     `json:"state"`         // APIToken* states
+	New        bool       `json:"new,omitempty"` // created in the last 24 h: one the admin did not make stands out
+}
+
+// APIToken states.
+const (
+	APITokenActive  = "active"
+	APITokenExpired = "expired"
+	APITokenRevoked = "revoked"
+)
+
+// APITokenCreate is POST /api/ui/api-tokens. ExpiresDays is 30, 90 or 365
+// (0 means 90); there is no "never". Password is the admin password, checked
+// again under the login limit.
+type APITokenCreate struct {
+	Name        string `json:"name"`
+	Scope       string `json:"scope,omitempty"` // "read"; anything else is 400
+	ExpiresDays int    `json:"expires_days,omitempty"`
+	Password    string `json:"password"`
+}
+
+// APITokenCreated is shown once, with Cache-Control: no-store.
+type APITokenCreated struct {
+	APIToken
+	Token  string `json:"token"`   // "ask_…"
+	MCPURL string `json:"mcp_url"` // <public_url>/mcp
+}
+
 // JoinTokenResponse is shown once. Served with Cache-Control: no-store.
 type JoinTokenResponse struct {
 	ID        int64     `json:"id"`    // for GET/DELETE /api/ui/join-tokens/{id}
