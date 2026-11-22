@@ -3,6 +3,12 @@ name: Release
 # Builds and publishes a GitHub release with GoReleaser when a v* tag is
 # pushed. See packaging/README.md. Tests run in a read-only job; only the
 # publishing job can write, and no job persists a git credential.
+# Self-hosted only, like every workflow here, but never on the shared CI
+# runners: a PR job could leave a poisoned toolchain, cache or config behind
+# on a persistent runner. Both jobs need a dedicated release runner (label
+# agentsmith-release) on its own machine and account where no PR or branch
+# job ever runs. Until one exists, a tag's release waits in the queue.
+# scripts/check-workflows-selfhosted.sh allows that label only in this file.
 
 on:
   push:
@@ -13,21 +19,23 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    runs-on: [self-hosted, agentsmith-release]
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          clean: true
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.4"
+          cache: false
       - name: test
         run: go test -race ./...
 
   release:
     needs: test
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, agentsmith-release]
     timeout-minutes: 20
     permissions:
       contents: write
@@ -36,13 +44,17 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+          clean: true
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.4"
-      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with:
-          distribution: goreleaser
-          version: v2.20.3
-          args: release --clean
+          cache: false
+      - name: goreleaser release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sh scripts/ci-tool.sh goreleaser "$RUNNER_TEMP/bin"
+          "$RUNNER_TEMP/bin/goreleaser" release --clean
+      - name: clean the workspace
+        if: always()
+        run: rm -rf dist

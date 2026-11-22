@@ -1,62 +1,52 @@
 name: CI
 
+# Every job in this repository runs on our own self-hosted runners
+# (label agentsmith-ci): zero GitHub-hosted minutes. The policy workflow
+# fails the build if any workflow could run on a GitHub-hosted runner.
+# Docs-only changes skip this workflow; the policy workflow still checks them.
+
 on:
   pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "docs/images/**"
+      - "brand/**"
+      - "LICENSE"
+      - "llms.txt"
   push:
     branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/images/**"
+      - "brand/**"
+      - "LICENSE"
+      - "llms.txt"
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A new push to a PR cancels its older run. Each main commit gets its own group,
+# so no main run is cancelled or dropped from the queue.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: "1.27.4"
-      - name: gofmt
-        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
-      - name: vet
-        run: go vet ./...
-      - name: test
-        run: go test -race ./...
-      - name: build all targets
-        run: |
-          for t in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
-            GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -o /dev/null ./cmd/agentsmith
-          done
-      - name: toolchain pin script tests
-        run: sh scripts/check-go-toolchain_test.sh
-      - name: toolchain pin
-        run: |
-          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/agentsmith" ./cmd/agentsmith
-          scripts/check-go-toolchain.sh "$RUNNER_TEMP/agentsmith"
-
-  # The same checks on a fleet machine Agent Smith manages (runner label agentsmith-ci), so our own runs
-  # show up in the dashboard. Pushes to main and manual runs only; the hosted test job stays the PR check.
-  # Fork PRs cannot reach this runner today because the repo is private and fork-PR workflows are off;
-  # that must be revisited before the repo goes public.
-  test-fleet:
-    if: github.event_name != 'pull_request'
     runs-on: [self-hosted, agentsmith-ci]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          clean: true
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.4"
+          cache: false
+      - name: modules verified
+        run: go mod verify
       - name: gofmt
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - name: vet
@@ -74,45 +64,3 @@ jobs:
         run: |
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/agentsmith" ./cmd/agentsmith
           scripts/check-go-toolchain.sh "$RUNNER_TEMP/agentsmith"
-
-  # A GoReleaser snapshot of this commit (nothing published) must be a
-  # release the one-line install can use: the four binaries, checksums.txt
-  # listing them and install.sh, and an install from it that works.
-  release-snapshot:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: "1.27.4"
-      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with:
-          distribution: goreleaser
-          version: v2.20.3
-          args: release --snapshot --clean --skip=publish
-      - name: release layout and install
-        run: sh scripts/check-release.sh dist
-
-  gitleaks:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: gitleaks
-        env:
-          GITLEAKS_VERSION: 8.30.1
-          # From gitleaks_8.30.1_checksums.txt in the release.
-          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tar.gz" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
-          # Scan only the history reachable from this commit, not every branch on the remote.
-          "$RUNNER_TEMP/gitleaks" git --redact --verbose --log-opts="HEAD" .

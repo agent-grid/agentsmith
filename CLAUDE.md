@@ -13,6 +13,10 @@ This repo may be private today but is written as if it were public from day one.
 
 Use `example.com`, `build-1`, `acme/web`, `/home/runner` style placeholders. Gitleaks runs in CI; it is a backstop, not a license.
 
+## Our own CI runs on our own runners: hard rule
+
+Every job in every workflow in this repository runs on our self-hosted runners: `runs-on: [self-hosted, agentsmith-ci]`. Zero GitHub-hosted minutes: no `ubuntu-latest`, no hosted fallback, no hosted matrix leg, no reusable workflows. The Policy workflow runs `scripts/check-workflows-selfhosted.sh` and fails the build otherwise. Tools a job needs are fetched with a pinned SHA-256 (`scripts/ci-tool.sh`); the runners are persistent, so jobs check out with `clean: true` and remove what they build. Releases run only on a dedicated `agentsmith-release` runner where no PR or branch job ever runs; that label is allowed in `release.yml` only.
+
 ## Conventions
 
 - Go, stdlib-first. `CGO_ENABLED=0` must build for darwin/linux × amd64/arm64.
