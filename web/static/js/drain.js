@@ -14,7 +14,12 @@ export function clock(t) {
 }
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-const count = (d, ...states) => (d.runners || []).filter(r => states.includes(r.state)).length;
+// Only managed runners hold a drain back; runners the agent only watches
+// keep running and are never counted (#122).
+const count = (d, ...states) => (d.runners || []).filter(r => r.managed !== false && states.includes(r.state)).length;
+
+// The one plain line under the runners the agent only watches.
+export const WATCHED_LINE = 'Runners this agent only watches keep running.';
 
 // Runners that are not ours to stop: observed ones, and managed ones the
 // agent could not verify (reported as listening or wrapper).
@@ -22,7 +27,7 @@ export const notOurs = r => !r.managed || r.state === 'listening' || r.state ===
 
 function inProgressJobs(d) {
   let n = 0;
-  for (const r of d.runners || []) for (const j of r.jobs || []) if (j.status === 'in_progress') n++;
+  for (const r of d.runners || []) if (r.managed !== false) for (const j of r.jobs || []) if (j.status === 'in_progress') n++;
   return n;
 }
 
@@ -145,7 +150,7 @@ export function runnerLine(r, { fallback } = {}) {
   const main = h('div', { class: 'drain-runner-main' },
     r.name ? h('span', { class: 'mono' }, r.name) : h('span', { class: 'muted' }, 'Unnamed runner'),
     h('span', { class: ['chip', r.managed ? null : 'quiet'] }, r.managed ? 'Managed' : 'Read-only'),
-    pill(RUNNER_KIND[r.state] || 'neutral', runnerWords(r, fallback)),
+    pill(r.managed ? RUNNER_KIND[r.state] || 'neutral' : 'neutral', runnerWords(r, fallback)),
     r.state === 'job' && jobs.length ? jobLinks(jobs) : null);
   let interrupt = null;
   if (r.interrupted) {

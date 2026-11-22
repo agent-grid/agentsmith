@@ -128,8 +128,10 @@ function drainBox(m) {
     d.until ? h('span', { class: 'chip quiet' }, dr.untilWords(d.until)) : null);
 }
 
-// Drain panel: every runner, one line each. Runners that are not ours to
-// stop and still hold the machine back sit under their own heading.
+// Drain panel: every runner, one line each. Managed runners that are not
+// ours to stop and still hold the machine back sit under their own heading;
+// runners the agent only watches never hold it back and sit last, with one
+// plain line (#122).
 function drainPanel(m) {
   const d = m.drain;
   if (!d) return null;
@@ -137,8 +139,9 @@ function drainPanel(m) {
   // Only an applied drain waits on runners: pending has no report yet, and
   // an overridden machine serves again.
   const applied = d.state !== 'pending' && d.state !== 'overridden';
-  const waiting = applied ? runners.filter(r => dr.notOurs(r) && r.state !== 'stopped') : [];
-  const ours = runners.filter(r => !waiting.includes(r));
+  const watched = runners.filter(r => !r.managed);
+  const waiting = applied ? runners.filter(r => r.managed && dr.notOurs(r) && r.state !== 'stopped') : [];
+  const ours = runners.filter(r => r.managed && !waiting.includes(r));
   const groups = [];
   const fallback = d.state === 'overridden' ? 'serving' : 'not reported yet';
   if (ours.length) groups.push(h('ul', { class: 'drain-list drain-group' }, ours.map(r => dr.runnerLine(r, { fallback }))));
@@ -146,6 +149,11 @@ function drainPanel(m) {
     groups.push(h('div', { class: 'drain-group', 'data-scope': 'drain:yourself' },
       h('h3', { class: 'drain-group-head' }, 'Waiting for idle: stop these yourself'),
       h('ul', { class: 'drain-list' }, waiting.map(r => dr.runnerLine(r)))));
+  }
+  if (watched.length) {
+    groups.push(h('div', { class: 'drain-group', 'data-scope': 'drain:watched' },
+      h('p', { class: 'drain-group-head muted' }, dr.WATCHED_LINE),
+      h('ul', { class: 'drain-list' }, watched.map(r => dr.runnerLine(r, { fallback })))));
   }
   const body = [
     groups.length ? groups : kit.emptyState({ text: 'No runners on this machine.', inline: true }),

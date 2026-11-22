@@ -246,6 +246,29 @@ func (d *Drainer) Tick(ctx context.Context, now time.Time, home string, cfg conf
 	visible := runnersOK && Visible(scan, d.me, d.procHidden)
 	d.limited = runnersOK && !visible
 
+	// Observed runners (not created or adopted by this agent) never hold the
+	// machine back: their listeners, workers and launchers are left out of
+	// draining and the quiet minute. They are still listed, and never
+	// signalled.
+	observed := map[string]bool{}
+	for _, r := range local {
+		if !r.Managed {
+			observed[physicalRoot(r.Root)] = true
+		}
+	}
+	for _, o := range cfg.Observe {
+		if filepath.IsAbs(o.Root) {
+			observed[physicalRoot(o.Root)] = true
+		}
+	}
+	managedRoots := map[string]bool{}
+	for _, r := range local {
+		if r.Managed {
+			delete(observed, physicalRoot(r.Root))
+			managedRoots[physicalRoot(r.Root)] = true
+		}
+	}
+
 	draining := false
 	managedLive := false
 	for i := range local {
@@ -262,7 +285,7 @@ func (d *Drainer) Tick(ctx context.Context, now time.Time, home string, cfg conf
 		}
 		if !ours {
 			r.Drain = notOurs(r, launcher)
-			if r.Drain == api.RunnerJob {
+			if r.Drain == api.RunnerJob && r.Managed {
 				draining = true
 			}
 			continue
@@ -326,12 +349,20 @@ func (d *Drainer) Tick(ctx context.Context, now time.Time, home string, cfg conf
 	// Any Runner.Listener or Runner.Worker anywhere, counted from the raw
 	// list (a worker without a listener too), any wrapper or launcher, or a
 	// managed runner with a live wrapper, removing ones included.
-	clean := visible && len(scan.Processes) == 0
-	if launchers.Any || managedLive {
-		clean = false
+	// Observed runners' processes and launchers are left out.
+	clean := visible && !managedLive
+	for _, p := range scan.Processes {
+		if !observed[physicalRoot(p.Root)] {
+			clean = false
+		}
+	}
+	for i := range launchers.Procs {
+		if !launchers.Observed(i, observed, managedRoots) {
+			clean = false
+		}
 	}
 	for _, r := range local {
-		if r.Drain != api.RunnerStopped {
+		if r.Managed && r.Drain != api.RunnerStopped {
 			clean = false
 		}
 	}

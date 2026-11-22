@@ -75,3 +75,15 @@ console.log(dr.runnerWords(r));`)
 		t.Fatalf("history line %q", out)
 	}
 }
+
+// #122: runners the agent only watches never count toward a drain's line.
+func TestDrainLineIgnoresWatchedRunners(t *testing.T) {
+	out := runDrainJS(t, `
+console.log(dr.lineOf({ state: "draining", runners: [{ managed: true, state: "job" }, { managed: false, state: "job" }] }));
+console.log(dr.lineOf({ state: "idle", reason: "listening", runners: [{ managed: true, state: "listening" }, { managed: false, state: "listening" }] }));
+console.log(dr.WATCHED_LINE);`)
+	want := "Draining: 1 job running\nIdle now · stop 1 listening runner\nRunners this agent only watches keep running."
+	if out != want {
+		t.Fatalf("got %q, want %q", out, want)
+	}
+}

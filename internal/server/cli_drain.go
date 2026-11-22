@@ -295,7 +295,8 @@ func drainLine(md *api.MachineDrain, returning bool) string {
 	count := func(state string) int {
 		n := 0
 		for _, r := range md.Runners {
-			if r.State == state {
+			// Runners the agent only observes never hold a drain (#122).
+			if r.Managed && r.State == state {
 				n++
 			}
 		}

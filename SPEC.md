@@ -202,7 +202,7 @@ On `serve` the keeper runs as before. Its start history is kept through a drain,
 - **Known limit, a runner that never rests:** when the queue never empties, a persistent listener goes from one job to the next and is never idle. The drain stays `draining` and shows how many jobs started since the request. The operator waits for a lull or pauses the workflows.
 - **No forced drain.** Nothing here kills a job on purpose, and there is no deadline that does. `runner remove --force`, on the machine, stays the only way.
 
-**Runners that are not ours to stop.** Observed runners, and unverified listeners in a managed root. Never signalled, never started, nothing run in their directories. The agent reports each as:
+**Runners that are not ours to stop.** Observed runners, and unverified listeners in a managed root. Never signalled, never started, nothing run in their directories. **Observed runners never hold a drain back** (#122): the agent only watches them, so whatever they do (listen, run a job, sit in an update gap, run a service host) the machine can still reach `drained`, and the UI says, in one line, "Runners this agent only watches keep running." This is what lets a root, observe-only agent drain while other people's runners keep listening. Unverified listeners in a managed root, `removing` runners and a root agent's managed runners still hold it back. The agent reports each as:
 
 - `job`: it shows a job;
 - `listening`: idle, and can still take a job;
@@ -219,6 +219,7 @@ On `serve` the keeper runs as before. Its start history is kept through a drain,
 
 What the machine shows:
 
+- These rules apply to managed runners only (unverified listeners in a managed root); observed runners are listed under "Runners this agent only watches keep running." and never change the machine's state.
 - **One shows a job:** the machine is `draining`, with the list "Waiting for idle: stop these yourself".
 - **All idle, some still listening or with a wrapper:** the machine is `idle`, shown as "Idle now · stop 1 listening runner" or "Idle now · 1 runner's wrapper still running". That is the moment to stop their services. It is **not** "safe to reboot": such a runner can take a job the next second, or after its update.
 - **All stopped, wrappers included:** they no longer hold the machine back.
@@ -237,10 +238,12 @@ What the machine shows:
 - the stored state is `drain`, without `override`;
 - the process list succeeded and was complete (`runners_ok`);
 - visibility is established (below);
-- no `Runner.Worker` runs anywhere on the machine, counted from the raw process list, so a worker without a listener counts too;
-- no `Runner.Listener` runs anywhere on the machine;
-- no wrapper or launcher runs anywhere on the machine (above), ours or not;
+- no managed runner is busy or listening, and every managed runner is `stopped`;
+- no `Runner.Worker` or `Runner.Listener` runs anywhere on the machine, counted from the raw process list, except in an observed runner's root (a worker without a listener counts too);
+- no wrapper or launcher runs anywhere on the machine (above), except one that belongs to an observed runner's root. A launcher started by a relative path belongs to its parent launcher's root; one whose root cannot be told, or that may belong to a managed root, still counts;
 - no managed runner has a live wrapper, `removing` ones included.
+
+Observed runners are the ones in `observe` entries plus every root seen with a listener that is not managed. The server applies the same rule: its snapshot check and the "GitHub still shows a job" check leave out observed runners (a job matched to one by GitHub runner id or name).
 
 A scan that fails, is incomplete, or shows any of these starts the minute again. The count lives in memory, so an agent restart starts it again too. The agent reports `idle` when nothing shows a job and every managed runner is stopped, but a listener, a wrapper, the view or the quiet minute still holds it back. It reports `draining` otherwise.
 
@@ -413,13 +416,15 @@ serving ──drain──▶ pending ──agent reports this rev──▶ drain
   - `agent undrain` sets `override`, survives a restart, and ends when a different instruction arrives.
 - **The one rule, table-tested through all four consumers (the machine page, Overview, `server drain --wait` and revoke):**
   - no runners;
-  - observed only, idle and busy;
+  - observed only, idle and busy: `drained` (#122);
   - an unverified listener in a managed root;
   - a live `removing` runner;
   - a worker without a listener;
   - a managed wrapper in a retry gap;
-  - **an observed runner in its update gap:** no listener for 30 s while `run.sh` and `run-helper.sh` live, then a new listener. Never `drained` during the gap, and `idle` with "wrapper still running";
-  - an observed service host (`runsvc.sh`, `RunnerService.js`) or `_update.sh` alone;
+  - **an observed runner in its update gap:** no listener for 30 s while `run.sh` and `run-helper.sh` live, then a new listener. Listed as "wrapper", never signalled, and `drained` once the quiet minute passes (#122);
+  - an observed service host (`runsvc.sh`, and node started as `./bin/RunnerService.js` under it): `drained`; a service host or `_update.sh` of no known runner: not;
+  - a root, observe-only agent with listening observed runners: `drained`, nothing signalled;
+  - a GitHub job on an observed runner does not hold the drain; one on a managed runner does;
   - a `run.sh` outside any runner root, which does not count;
   - a sighting in the quiet minute, which starts it again, and an agent restart, which does too;
   - a failed or incomplete scan;
@@ -479,7 +484,7 @@ serving ──drain──▶ pending ──agent reports this rev──▶ drain
   - the upgrade test above;
   - drain mid-job, then drained, then a reboot with `until: reboot` and the return;
   - the same with `until: undrain`, which stays drained;
-  - an observed runner listed and untouched, and `idle` until it is stopped;
+  - an observed runner listed and untouched, and `drained` while it keeps listening;
   - a full queue;
   - the race: dispatch jobs in a loop while draining an idle runner, then reconcile the runner's log with what GitHub shows for each job. A clean loop measures how often it hits under those conditions, nothing more.
 

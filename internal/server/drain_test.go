@@ -169,13 +169,24 @@ func TestDrainOneRuleThroughAllFourConsumers(t *testing.T) {
 			d.beat(report(rev, api.ReportDraining, bootA), []api.RunnerState{busy}, true)
 			d.beat(report(rev, api.ReportDraining, bootA), []api.RunnerState{busy}, true)
 		}, false},
-		{"observed runner in its update gap (a forged drained)", func(d *drainEnv, rev int64) {
+		// #122: runners the agent only observes never hold a drain back.
+		{"observed runner in its update gap", func(d *drainEnv, rev int64) {
 			d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{wrapper}, true)
 			d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{wrapper}, true)
+		}, true},
+		{"observed runner listening", func(d *drainEnv, rev int64) {
+			d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{listener}, true)
+			d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{listener}, true)
+		}, true},
+		{"a managed wrapper contradicts drained (a forged drained)", func(d *drainEnv, rev int64) {
+			w := wrapper
+			w.Managed = true
+			d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{w}, true)
+			d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{w}, true)
 		}, false},
-		{"a listener in the snapshot contradicts drained", func(d *drainEnv, rev int64) {
-			d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{{RootHash: "cccccccccccc", Listener: true, Drain: api.RunnerStopped}}, true)
-			d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{{RootHash: "cccccccccccc", Listener: true, Drain: api.RunnerStopped}}, true)
+		{"a managed listener in the snapshot contradicts drained", func(d *drainEnv, rev int64) {
+			d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{{RootHash: "cccccccccccc", Managed: true, Listener: true, Drain: api.RunnerStopped}}, true)
+			d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{{RootHash: "cccccccccccc", Managed: true, Listener: true, Drain: api.RunnerStopped}}, true)
 		}, false},
 		{"limited view", func(d *drainEnv, rev int64) {
 			r := report(rev, api.ReportDrained, bootA)
@@ -214,6 +225,25 @@ func TestDrainOneRuleThroughAllFourConsumers(t *testing.T) {
 			}
 			d.beat(report(rev, api.ReportDrained, bootA), nil, true)
 			d.beat(report(rev, api.ReportDrained, bootA), nil, true)
+		}, false},
+		// #122: a job GitHub shows on a runner the agent only observes never
+		// holds the drain back; one on a managed runner, or on no known
+		// runner of the machine, does.
+		{"a job on GitHub on an observed runner", func(d *drainEnv, rev int64) {
+			observed := api.RunnerState{RootHash: "cccccccccccc", Name: "other-1", GitHubRunnerID: 77, Listener: true, Busy: true, Drain: api.RunnerJob}
+			if _, err := d.st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, name, status, created_at, machine_id, runner_id, runner_name) VALUES (1, 1, 'acme/web', 'build', 'in_progress', 1, ?, 77, 'other-1')`, d.id); err != nil {
+				d.t.Fatal(err)
+			}
+			d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{observed}, true)
+			d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{observed}, true)
+		}, true},
+		{"a job on GitHub on a managed runner", func(d *drainEnv, rev int64) {
+			managed := api.RunnerState{RootHash: "dddddddddddd", Name: "build-1-abcd", GitHubRunnerID: 78, Managed: true, Drain: api.RunnerStopped}
+			if _, err := d.st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, name, status, created_at, runner_id, runner_name) VALUES (1, 1, 'acme/web', 'build', 'in_progress', 1, 78, 'build-1-abcd')`); err != nil {
+				d.t.Fatal(err)
+			}
+			d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{managed}, true)
+			d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{managed}, true)
 		}, false},
 		{"a server restart between the two scans", func(d *drainEnv, rev int64) {
 			d.beat(report(rev, api.ReportDrained, bootA), nil, true)
@@ -338,7 +368,8 @@ func TestDrainStaleShowsLastKnown(t *testing.T) {
 	if m := d.machine(); m.Drain.State != api.DrainDraining || !m.Drain.Stale {
 		t.Fatalf("after a failed scan: %+v", m.Drain)
 	}
-	d.beat(report(rev, api.ReportIdle, bootA), []api.RunnerState{{RootHash: "aaaaaaaaaaaa", Listener: true, Drain: api.RunnerListening}}, true)
+	// An unverified listener in a managed root holds the drain back.
+	d.beat(report(rev, api.ReportIdle, bootA), []api.RunnerState{{RootHash: "aaaaaaaaaaaa", Managed: true, Listener: true, Drain: api.RunnerListening}}, true)
 	m := d.machine()
 	if m.Drain.State != api.DrainIdle || m.Drain.Reason != api.ReasonListening || m.Drain.Stale {
 		t.Fatalf("idle: %+v", m.Drain)
@@ -800,10 +831,10 @@ func TestDrainLineText(t *testing.T) {
 	}{
 		{nil, "serving"},
 		{&api.MachineDrain{State: api.DrainPending, Reason: api.ReasonUnsupported}, "pending: agent too old to drain"},
-		{&api.MachineDrain{State: api.DrainDraining, Runners: []api.DrainRunner{{State: api.RunnerJob}, {State: api.RunnerJob}}}, "draining: 2 jobs running"},
-		{&api.MachineDrain{State: api.DrainIdle, Reason: api.ReasonListening, Runners: []api.DrainRunner{{State: api.RunnerListening}}}, "idle: stop 1 listening runner"},
+		{&api.MachineDrain{State: api.DrainDraining, Runners: []api.DrainRunner{{Managed: true, State: api.RunnerJob}, {Managed: true, State: api.RunnerJob}, {State: api.RunnerJob}}}, "draining: 2 jobs running"},
+		{&api.MachineDrain{State: api.DrainIdle, Reason: api.ReasonListening, Runners: []api.DrainRunner{{Managed: true, State: api.RunnerListening}, {State: api.RunnerListening}}}, "idle: stop 1 listening runner"},
 		{&api.MachineDrain{State: api.DrainDrained}, "drained: safe to reboot"},
-		{&api.MachineDrain{State: api.DrainDraining, Stale: true, ReportedAt: &at, Runners: []api.DrainRunner{{State: api.RunnerJob}}}, "draining: 1 job running · offline, last known 14:02 UTC"},
+		{&api.MachineDrain{State: api.DrainDraining, Stale: true, ReportedAt: &at, Runners: []api.DrainRunner{{Managed: true, State: api.RunnerJob}}}, "draining: 1 job running · offline, last known 14:02 UTC"},
 	} {
 		if got := drainLine(tc.md, false); got != tc.want {
 			t.Errorf("got %q, want %q", got, tc.want)

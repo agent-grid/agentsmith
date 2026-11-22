@@ -212,12 +212,16 @@ func (s *Store) DrainReady(ctx context.Context, id string, now time.Time) (bool,
 }
 
 // gitHubJobInProgress: GitHub shows a job in progress for the machine, or for
-// one of its runners' GitHub ids. The poller's view can be a poll old, so this
-// only ever withholds "safe".
+// one of its managed runners' GitHub ids. A job on a runner the agent only
+// observes (matched by GitHub id or name) is left out: observed runners never
+// hold a drain back (#122). The poller's view can be a poll old, so this only
+// ever withholds "safe".
 func gitHubJobInProgress(ctx context.Context, q queryer, id string) (bool, error) {
 	var n int
 	err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs j WHERE j.status = 'in_progress' AND (j.machine_id = ?
-		OR j.runner_id IN (SELECT github_runner_id FROM runners WHERE machine_id = ? AND github_runner_id IS NOT NULL))`, id, id).Scan(&n)
+		OR j.runner_id IN (SELECT github_runner_id FROM runners WHERE machine_id = ? AND managed = 1 AND github_runner_id IS NOT NULL))
+		AND NOT EXISTS (SELECT 1 FROM runners r WHERE r.machine_id = ? AND r.managed = 0 AND
+			((r.github_runner_id IS NOT NULL AND r.github_runner_id = j.runner_id) OR (r.name <> '' AND r.name = j.runner_name)))`, id, id, id).Scan(&n)
 	return n > 0, err
 }
 
@@ -251,14 +255,15 @@ func reportFits(desired string, r *api.DrainReport) bool {
 	return false
 }
 
-// cleanSnapshot: complete, and shows no listener, no busy runner and no
-// runner in a drain state other than stopped.
+// cleanSnapshot: complete, and shows no managed runner listening, busy or
+// in a drain state other than stopped. Runners the agent only observes are
+// left out (#122): they keep running and never hold a drain back.
 func cleanSnapshot(hb api.Heartbeat) bool {
 	if !hb.RunnersOK {
 		return false
 	}
 	for _, r := range hb.Runners {
-		if r.Listener || r.Busy || r.Drain != api.RunnerStopped {
+		if r.Managed && (r.Listener || r.Busy || r.Drain != api.RunnerStopped) {
 			return false
 		}
 	}

@@ -116,6 +116,9 @@ func idleReason(d store.DrainRow, runners []api.DrainRunner) string {
 		reason = api.ReasonLauncher
 	}
 	for _, r := range runners {
+		if !r.Managed {
+			continue // only observed: never holds a drain (#122)
+		}
 		switch r.State {
 		case api.RunnerListening:
 			return api.ReasonListening
@@ -211,6 +214,9 @@ func (s *Server) drainSummaries(ctx context.Context, now time.Time) ([]api.Drain
 		sum := api.DrainSummary{MachineID: m.ID, MachineName: m.DisplayName, State: md.State, Reason: md.Reason,
 			Until: md.Until, Stale: md.Stale, ReportedAt: md.ReportedAt}
 		for _, r := range md.Runners {
+			if !r.Managed {
+				continue // only observed: never holds a drain (#122)
+			}
 			switch r.State {
 			case api.RunnerJob, api.RunnerStopping, api.RunnerStuck, api.RunnerUncertain:
 				sum.Waiting++
