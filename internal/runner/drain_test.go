@@ -1140,3 +1140,47 @@ func TestDrainCountsLaunchersOfNoKnownRunner(t *testing.T) {
 		t.Fatalf("orphan launchers: %+v", res)
 	}
 }
+
+// #122 review: an observed runner's service host, node started by a relative
+// path, is never reported as a launcher to stop.
+func TestDrainObservedServiceHostIsNotAnOrphanLauncher(t *testing.T) {
+	observedRoot := filepath.Join(trustedTempDir(t), "other", "actions-runner")
+	f := newDrainFixture(t)
+	if err := config.Update(f.home, func(cfg *config.Config) error {
+		cfg.Observe = []config.Observed{{Root: observedRoot, Name: "ci-1"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.drain(100)
+	f.lines = append(f.lines,
+		PSLine{PID: 9002, User: "ci", Args: "/usr/bin/bash " + observedRoot + "/runsvc.sh"},
+		PSLine{PID: 9003, PPID: 9002, User: "ci", Args: "./externals/node24/bin/node ./bin/RunnerService.js"})
+	for i := 0; i < 9; i++ {
+		if res, _ := f.tick(); res.Launchers != 0 {
+			t.Fatalf("tick %d: %d launchers to stop", i, res.Launchers)
+		}
+	}
+}
+
+// #122 review: an auto-discovered observed runner (no observe entry) in its
+// update gap keeps counting as observed, so its wrappers never restart the
+// quiet minute; a managed root still wins.
+func TestDrainDiscoveredObservedRunnerKeepsItsRootThroughTheGap(t *testing.T) {
+	root := filepath.Join(trustedTempDir(t), "found", "actions-runner")
+	f := newDrainFixture(t)
+	f.drain(100)
+	f.lines = append(f.lines,
+		PSLine{PID: 300, User: "ci", Args: "/bin/bash " + root + "/run.sh"},
+		PSLine{PID: 301, PPID: 300, User: "ci", Args: "/bin/bash " + root + "/run-helper.sh"})
+	f.procs = []Process{{PID: 302, PPID: 301, Root: root}}
+	f.tick() // seen listening: observed
+	f.procs = nil
+	var res DrainResult
+	for i := 0; i < 7; i++ { // a 70 s gap, wrappers alive
+		res, _ = f.tick()
+	}
+	if res.State != api.ReportDrained || res.Launchers != 0 || len(f.signals) != 0 {
+		t.Fatalf("in the gap: %+v signals %v", res, f.signals)
+	}
+}

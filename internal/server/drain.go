@@ -54,6 +54,11 @@ func drainView(ctx context.Context, st *store.Store, id string, online bool, now
 		return nil, false, err
 	}
 	md.Runners = runners
+	for _, r := range runners {
+		if !r.Managed && r.State == api.RunnerJob {
+			md.ObservedJobs++
+		}
+	}
 	if d.RequestedAt != nil {
 		if md.JobsStartedSince, err = st.JobsStartedSince(ctx, id, *d.RequestedAt); err != nil {
 			return nil, false, err
@@ -212,7 +217,7 @@ func (s *Server) drainSummaries(ctx context.Context, now time.Time) ([]api.Drain
 			continue
 		}
 		sum := api.DrainSummary{MachineID: m.ID, MachineName: m.DisplayName, State: md.State, Reason: md.Reason,
-			Until: md.Until, Stale: md.Stale, ReportedAt: md.ReportedAt}
+			Until: md.Until, Stale: md.Stale, ReportedAt: md.ReportedAt, ObservedJobs: md.ObservedJobs}
 		for _, r := range md.Runners {
 			if !r.Managed {
 				continue // only observed: never holds a drain (#122)

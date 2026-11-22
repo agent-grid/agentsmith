@@ -214,14 +214,17 @@ func (s *Store) DrainReady(ctx context.Context, id string, now time.Time) (bool,
 // gitHubJobInProgress: GitHub shows a job in progress for the machine, or for
 // one of its managed runners' GitHub ids. A job on a runner the agent only
 // observes (matched by GitHub id or name) is left out: observed runners never
-// hold a drain back (#122). The poller's view can be a poll old, so this only
+// hold a drain back (#122). A job a managed runner also matches (a shared
+// name or id) always counts. The poller's view can be a poll old, so this only
 // ever withholds "safe".
 func gitHubJobInProgress(ctx context.Context, q queryer, id string) (bool, error) {
 	var n int
 	err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs j WHERE j.status = 'in_progress' AND (j.machine_id = ?
 		OR j.runner_id IN (SELECT github_runner_id FROM runners WHERE machine_id = ? AND managed = 1 AND github_runner_id IS NOT NULL))
-		AND NOT EXISTS (SELECT 1 FROM runners r WHERE r.machine_id = ? AND r.managed = 0 AND
-			((r.github_runner_id IS NOT NULL AND r.github_runner_id = j.runner_id) OR (r.name <> '' AND r.name = j.runner_name)))`, id, id, id).Scan(&n)
+		AND (EXISTS (SELECT 1 FROM runners m WHERE m.machine_id = ? AND m.managed = 1 AND
+			((m.github_runner_id IS NOT NULL AND m.github_runner_id = j.runner_id) OR (m.name <> '' AND m.name = j.runner_name)))
+		OR NOT EXISTS (SELECT 1 FROM runners r WHERE r.machine_id = ? AND r.managed = 0 AND
+			((r.github_runner_id IS NOT NULL AND r.github_runner_id = j.runner_id) OR (r.name <> '' AND r.name = j.runner_name))))`, id, id, id, id).Scan(&n)
 	return n > 0, err
 }
 

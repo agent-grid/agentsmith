@@ -243,7 +243,9 @@ What the machine shows:
 - no wrapper or launcher runs anywhere on the machine (above), except one that belongs to an observed runner's root. A launcher started by a relative path belongs to its parent launcher's root; one whose root cannot be told, or that may belong to a managed root, still counts;
 - no managed runner has a live wrapper, `removing` ones included.
 
-Observed runners are the ones in `observe` entries plus every root seen with a listener that is not managed. The server applies the same rule: its snapshot check and the "GitHub still shows a job" check leave out observed runners (a job matched to one by GitHub runner id or name).
+Observed runners are the ones in `observe` entries plus every root seen with a listener that is not managed; a root seen that way stays observed for the rest of the drain, so its update gap never restarts the quiet minute (a managed root always wins).
+
+**Drained is not always safe to reboot.** While a runner the agent only watches is running a job, `MachineDrain.observed_jobs` (and `DrainSummary.observed_jobs`) counts them, the state stays `drained`, and every line says, instead of "safe to reboot", "1 runner this agent only watches is running a job; a reboot would interrupt it". `server drain --wait` keeps waiting and times out with exit 5 (not safe to reboot). Nothing ever tells the operator to stop an observed runner's listener, launcher or process: "stop these yourself" lists managed runners only, and a launcher of no known runner is reported as still running, not as something to stop. A job GitHub shows that a managed runner also matches (a shared name or GitHub id) always holds the drain. The server applies the same rule: its snapshot check and the "GitHub still shows a job" check leave out observed runners (a job matched to one by GitHub runner id or name).
 
 A scan that fails, is incomplete, or shows any of these starts the minute again. The count lives in memory, so an agent restart starts it again too. The agent reports `idle` when nothing shows a job and every managed runner is stopped, but a listener, a wrapper, the view or the quiet minute still holds it back. It reports `draining` otherwise.
 
@@ -331,8 +333,8 @@ serving ──drain──▶ pending ──agent reports this rev──▶ drain
 |---|---|---|
 | `pending` | Requested; the agent has not reported this `rev`. Reason `offline`, `unsupported` (a legacy agent is online) or `waiting` (a capable agent has not applied it yet). | "Drain requested: machine offline" · "Agent too old to drain" · "Waiting for agent acknowledgement" |
 | `draining` | Applied. A runner shows a job, is being stopped, did not stop or has an unconfirmed stop; or GitHub still shows a job. | "Draining: 2 jobs running" · "Draining: stopping 1 runner" · "Draining: 1 runner did not stop" · "Draining: 1 stop not confirmed" · "Draining: GitHub still shows 1 job" |
-| `idle` | Nothing shows a job and every managed runner is stopped, but something could still take one, or the quiet minute is not over. | "Idle now · stop 1 listening runner" · "Idle now · 1 runner's wrapper still running" · "Idle now · confirming for 60 s" · "Idle as far as visible · cannot see other users' processes" |
-| `drained` | The one rule above holds. | "Drained: safe to reboot" |
+| `idle` | Nothing shows a job and every managed runner is stopped, but something could still take one, or the quiet minute is not over. | "Idle now · stop 1 listening runner" · "Idle now · 1 runner's wrapper still running" · "Idle now · a runner launcher with no known runner is still running" · "Idle now · confirming for 60 s" · "Idle as far as visible · cannot see other users' processes" |
+| `drained` | The one rule above holds. | "Drained: safe to reboot"; while a watched runner is mid-job, "Drained · 1 runner this agent only watches is running a job; a reboot would interrupt it" |
 | `overridden` | Undrained on the machine itself. | "Undrained locally 14:05" |
 
 - **Stale:** any state can carry `stale: true`, shown as "· offline, last known 14:02". A stale state is never safe.
@@ -539,7 +541,7 @@ serving ──drain──▶ pending ──agent reports this rev──▶ drain
   - **Stops:** recorded before any transition, the return included. Signal times move to the server's clock by the gap between the agent's `sent_at` and the receipt, and must lie between 10 s before the request and 10 s after now.
   - **Streak:** a clean scan that is older, a repeat, rewritten, or whose snapshot the store declined changes nothing. A failed scan or a report that does not fit marks the stored report last known (`stale`); an older heartbeat does not.
   - **Overview** takes state, words and shape from its own `draining` summary only, with "last known HH:MM" as its own label.
-  - **Launchers of no known runner:** the report counts them (`launchers`), and an idle machine with one reads reason `launcher`, "Idle now · stop this launcher", instead of "confirming".
+  - **Launchers of no known runner:** the report counts them (`launchers`), and an idle machine with one reads reason `launcher`, "Idle now · a runner launcher with no known runner is still running", instead of "confirming".
 - **Review round 3 (#109): stop evidence is never lost to a clock.**
   - **Recorded regardless of freshness:** a stop is stored with the drain of its rev on that machine whenever a heartbeat carries it, whatever the runner snapshot's freshness: from the runners of any heartbeat with `runners_ok`, and from `drain.stops`, the agent's stop reservations not yet acknowledged, of any rev.
   - **Time uncertain, never discarded:** when the skew-corrected time falls outside the drain (more than 10 s before its request or after now), the stop is stored with `time_uncertain`, its interruption flag kept, and the history reads "stopped · time uncertain". A later report with a time inside the window replaces it. No 30 s job window is drawn around an uncertain time.

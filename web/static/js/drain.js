@@ -51,7 +51,7 @@ function baseLine(d) {
     case 'idle': {
       if (d.reason === 'limited_view') return "Idle as far as visible · cannot see other users' processes";
       if (d.reason === 'quiet') return 'Idle now · confirming for 60 s';
-      if (d.reason === 'launcher') return 'Idle now · stop this launcher';
+      if (d.reason === 'launcher') return 'Idle now · a runner launcher with no known runner is still running';
       const listening = count(d, 'listening'), wrappers = count(d, 'wrapper');
       if (d.reason === 'listening' || (!d.reason && listening)) return `Idle now · stop ${plural(listening || 1, 'listening runner', 'listening runners')}`;
       if (d.reason === 'wrapper' || (!d.reason && wrappers)) {
@@ -64,6 +64,7 @@ function baseLine(d) {
       // A stale drained is last known, never safe.
       if (d.stale) return 'Drained';
       if (d.reason === 'rebooted') return 'Drained · rebooted: undrain to return';
+      if (d.observed_jobs > 0) return `Drained · ${observedJobsLine(d.observed_jobs)}`;
       return 'Drained: safe to reboot';
     case 'overridden':
       return `Undrained locally ${clock(d.reported_at)}`.trim();
@@ -88,14 +89,21 @@ function kindOf(d) {
     case 'pending': return d.reason === 'unsupported' ? 'warn' : 'queued';
     case 'draining': return count(d, 'stuck', 'uncertain') ? 'warn' : 'running';
     case 'idle': return 'neutral';
-    case 'drained': return d.reason === 'rebooted' ? 'warn' : 'pass';
+    case 'drained': return d.reason === 'rebooted' || d.observed_jobs > 0 ? 'warn' : 'pass';
     case 'overridden': return 'warn';
     default: return 'neutral';
   }
 }
 
-// Whether the one rule holds as shown: fresh `drained`.
-export const safeToReboot = d => !!d && d.state === 'drained' && !d.stale;
+// One plain line: runners the agent only watches that a reboot would cut off.
+export function observedJobsLine(n) {
+  return n === 1 ? '1 runner this agent only watches is running a job; a reboot would interrupt it'
+    : `${n} runners this agent only watches are running a job; a reboot would interrupt them`;
+}
+
+// Whether the one rule holds as shown: fresh `drained`, and no runner the
+// agent only watches is mid-job (#122).
+export const safeToReboot = d => !!d && d.state === 'drained' && !d.stale && !(d.observed_jobs > 0);
 
 // The drain chip for a machine, or null while it serves. Returning shows
 // until the agent reports the undrain.

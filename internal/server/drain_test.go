@@ -230,7 +230,9 @@ func TestDrainOneRuleThroughAllFourConsumers(t *testing.T) {
 		// holds the drain back; one on a managed runner, or on no known
 		// runner of the machine, does.
 		{"a job on GitHub on an observed runner", func(d *drainEnv, rev int64) {
-			observed := api.RunnerState{RootHash: "cccccccccccc", Name: "other-1", GitHubRunnerID: 77, Listener: true, Busy: true, Drain: api.RunnerJob}
+			// The agent's snapshot shows it listening (the poll can lag);
+			// TestDrainObservedJobIsNotSafeToReboot covers a busy one.
+			observed := api.RunnerState{RootHash: "cccccccccccc", Name: "other-1", GitHubRunnerID: 77, Listener: true, Drain: api.RunnerListening}
 			if _, err := d.st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, name, status, created_at, machine_id, runner_id, runner_name) VALUES (1, 1, 'acme/web', 'build', 'in_progress', 1, ?, 77, 'other-1')`, d.id); err != nil {
 				d.t.Fatal(err)
 			}
@@ -767,12 +769,12 @@ func TestDrainCLI(t *testing.T) {
 			t.Fatalf("%d %s", c, b)
 		}
 	}
-	beat(report(rev, api.ReportDraining, bootA), []api.RunnerState{{RootHash: "aaaaaaaaaaaa", Name: "r\x1b1", Listener: true, Busy: true, Drain: api.RunnerJob}})
+	beat(report(rev, api.ReportDraining, bootA), []api.RunnerState{{RootHash: "aaaaaaaaaaaa", Name: "r\x1b1", Managed: true, Listener: true, Busy: true, Drain: api.RunnerJob}})
 	_, err = d.cli("drain", other.MachineID, "--until", "undrain", "--wait", "--timeout", "5s")
 	if code(err) != 3 || !strings.Contains(err.Error(), "r1 (job)") {
 		t.Fatalf("draining: %v", err)
 	}
-	beat(report(rev, api.ReportIdle, bootA), []api.RunnerState{{RootHash: "aaaaaaaaaaaa", Listener: true, Drain: api.RunnerListening}})
+	beat(report(rev, api.ReportIdle, bootA), []api.RunnerState{{RootHash: "aaaaaaaaaaaa", Managed: true, Listener: true, Drain: api.RunnerListening}})
 	if _, err := d.cli("drain", other.MachineID, "--until", "undrain", "--wait", "--timeout", "0"); code(err) != 5 {
 		t.Fatalf("idle: %v", err)
 	}
@@ -1097,7 +1099,7 @@ func TestDrainOrphanLauncherHasItsOwnReason(t *testing.T) {
 	if m := d.machine(); m.Drain.State != api.DrainIdle || m.Drain.Reason != api.ReasonLauncher {
 		t.Fatalf("orphan launcher: %+v", m.Drain)
 	}
-	if line := drainLine(d.machine().Drain, false); !strings.Contains(line, "stop this launcher") {
+	if line := drainLine(d.machine().Drain, false); !strings.Contains(line, "launcher with no known runner is still running") || strings.Contains(line, "stop") {
 		t.Fatalf("CLI line %q", line)
 	}
 }
@@ -1173,5 +1175,69 @@ func TestDrainReplyAcknowledgesRecordedStops(t *testing.T) {
 	r.Stops = []api.StopReport{{Rev: rev, RootHash: "\x1b[0m", SignalledAt: d.now()}}
 	if code, _ := d.heartbeat(d.tok, api.Heartbeat{SentAt: d.now(), Host: testHost("b"), Drain: r}); code != http.StatusBadRequest {
 		t.Fatalf("a bad stop root_hash: %d", code)
+	}
+}
+
+// #122 review: drained while a runner the agent only watches is mid-job is
+// never "safe to reboot", and `server drain --wait` does not exit 0.
+func TestDrainObservedJobIsNotSafeToReboot(t *testing.T) {
+	d := newDrainEnv(t)
+	rev := d.drain(api.UntilUndrain)
+	busy := api.RunnerState{RootHash: "cccccccccccc", Name: "other-1", Listener: true, Busy: true, Drain: api.RunnerJob}
+	d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{busy}, true)
+	d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{busy}, true)
+	m := d.machine()
+	if m.Drain.State != api.DrainDrained || m.Drain.ObservedJobs != 1 {
+		t.Fatalf("drain: %+v", m.Drain)
+	}
+	if line := drainLine(m.Drain, false); strings.Contains(line, "safe to reboot") || !strings.Contains(line, "a reboot would interrupt it") {
+		t.Fatalf("line %q", line)
+	}
+	out, err := d.cli("drain", d.id, "--until", api.UntilUndrain, "--wait", "--timeout", "0")
+	if cliutil.Code(err) != drainExitIdle || strings.Contains(out, "safe to reboot") {
+		t.Fatalf("--wait: exit %d, out %q, err %v", cliutil.Code(err), out, err)
+	}
+	var ov api.Overview
+	if err := json.Unmarshal(d.mustStatus(http.StatusOK, "GET", "/api/ui/overview", nil), &ov); err != nil {
+		t.Fatal(err)
+	}
+	if len(ov.Draining) != 1 || ov.Draining[0].ObservedJobs != 1 {
+		t.Fatalf("overview: %+v", ov.Draining)
+	}
+	// The job ends: safe to reboot again.
+	idle := busy
+	idle.Busy, idle.Drain = false, api.RunnerListening
+	d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{idle}, true)
+	if _, err := d.cli("drain", d.id, "--until", api.UntilUndrain, "--wait", "--timeout", "0"); err != nil {
+		t.Fatalf("after the job: %v", err)
+	}
+}
+
+// #122 review: an observed runner sharing a name or GitHub id with a
+// managed runner never hides the managed runner's job.
+func TestDrainManagedJobHoldsDespiteObservedNameClash(t *testing.T) {
+	for _, tc := range []struct {
+		name, observedName string
+		observedID         int64
+	}{
+		{"same name, other id", "build-1-abcd", 77},
+		{"same id, other name", "other-1", 78},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newDrainEnv(t)
+			rev := d.drain(api.UntilUndrain)
+			managed := api.RunnerState{RootHash: "dddddddddddd", Name: "build-1-abcd", GitHubRunnerID: 78, Managed: true, Drain: api.RunnerStopped}
+			observed := api.RunnerState{RootHash: "cccccccccccc", Name: tc.observedName, GitHubRunnerID: tc.observedID, Listener: true, Drain: api.RunnerListening}
+			if _, err := d.st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, name, status, created_at, runner_id, runner_name) VALUES (1, 1, 'acme/web', 'build', 'in_progress', 1, 78, 'build-1-abcd')`); err != nil {
+				t.Fatal(err)
+			}
+			d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{managed, observed}, true)
+			d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{managed, observed}, true)
+			for i, got := range d.consumers() {
+				if got {
+					t.Errorf("consumer %d says drained while a managed runner's job runs", i)
+				}
+			}
+		})
 	}
 }

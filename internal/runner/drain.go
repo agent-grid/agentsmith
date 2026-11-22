@@ -146,10 +146,14 @@ type Drainer struct {
 	procHidden   func() (bool, error)
 	isRunnerDir  func(string) bool
 
-	idle       map[string]idleCount
-	quietSince time.Time
-	known      map[string]bool
-	limited    bool
+	// seenObserved: roots seen as observed (a listener, not managed) during
+	// this drain, kept across an observed runner's update gap so its
+	// wrappers don't restart the quiet minute (#122). Managed roots win.
+	seenObserved map[string]bool
+	idle         map[string]idleCount
+	quietSince   time.Time
+	known        map[string]bool
+	limited      bool
 	// rev is the drain the idle counts belong to.
 	rev int64
 }
@@ -223,7 +227,11 @@ func (d *Drainer) Tick(ctx context.Context, now time.Time, home string, cfg conf
 	held, _, err := cfg.DrainState()
 	if err != nil || !held.Holds() {
 		d.reset()
+		d.seenObserved = nil
 		return DrainResult{State: api.ReportServing}
+	}
+	if d.seenObserved == nil {
+		d.seenObserved = map[string]bool{}
 	}
 	if held.Rev != d.rev {
 		clear(d.idle)
@@ -254,7 +262,13 @@ func (d *Drainer) Tick(ctx context.Context, now time.Time, home string, cfg conf
 	for _, r := range local {
 		if !r.Managed {
 			observed[physicalRoot(r.Root)] = true
+			if r.Listener {
+				d.seenObserved[physicalRoot(r.Root)] = true
+			}
 		}
+	}
+	for root := range d.seenObserved {
+		observed[root] = true
 	}
 	for _, o := range cfg.Observe {
 		if filepath.IsAbs(o.Root) {
@@ -377,8 +391,8 @@ func (d *Drainer) Tick(ctx context.Context, now time.Time, home string, cfg conf
 		roots[physicalRoot(r.Root)] = true
 	}
 	orphans := 0
-	for _, candidates := range launchers.Procs {
-		owned := false
+	for i, candidates := range launchers.Procs {
+		owned := launchers.Observed(i, observed, managedRoots)
 		for _, root := range candidates {
 			owned = owned || roots[root]
 		}
