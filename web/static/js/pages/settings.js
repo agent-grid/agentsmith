@@ -36,6 +36,14 @@ function makeStore(st) {
     button(b) { buttons.add(b); b.disabled = b.disabled || busy; return b; },
     onChange(fn) { listeners.add(fn); },
     get busy() { return busy; },
+    // patch: PATCH /api/ui/settings with only the fields that change (a
+    // repo tick). Not serialized with write(): the server merges it.
+    async patch(p) {
+      const out = await api.patchSettings(p);
+      Object.assign(st, out);
+      for (const fn of listeners) fn(st);
+      return st;
+    },
     async write(patch) {
       if (busy) throw new Error('Another save is still running. Try again in a moment.');
       busy = true;

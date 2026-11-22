@@ -649,6 +649,7 @@ Goal: the admin clicks **Connect GitHub**, types a short code at `https://github
    - The response must contain an access token, a refresh token and both expiries. Otherwise the flow fails with a fixed local error code.
    - The token pair is staged in memory and the server calls `GET https://api.github.com/user` with it. It then shows the verified login and numeric user id to the initiating session.
 4. **Confirm.**
+   - **Own app while connected.** A Client ID saved under Advanced while a connection exists shows **Connect with this app** on the card. That flow needs the confirm click, and the current connection stays until it is confirmed.
    - **No confirm click for the built-in or server.json app.** `GitHubDeviceStatus.confirm_required` is true only when the flow uses a Client ID pasted in Settings (rule B2: a pasted ID becomes the app only when a person confirms the account). Otherwise the UI sends the confirm itself as soon as GitHub approves and goes straight to the repo picker, which shows the connected account.
    - `POST /api/ui/github/device/confirm` re-checks the live session and the flow generation. Only then does it publish, in one write, the token pair, both expiries, the client ID, the verified GitHub user id and login, and a new connection id and token version. The previous connection stays active until this moment.
    - Denial, cancel, timeout, logout or session expiry, disconnect or a restart discards the staged pair.
@@ -806,7 +807,7 @@ type StopAck struct {
 | GET / PUT | `/api/ui/settings` | `Settings` (unknown fields in a PUT body are ignored) |
 | PUT / DELETE | `/api/ui/settings/github-token?kind=poll\|provision` body `SetTokenRequest` | 204 |
 | POST | `/api/ui/join-tokens` body `JoinTokenRequest` | `JoinTokenResponse` (`id`, `token`, `expires_at`, `command`; with `kind: "short"` also `short_command`; `no-store`) |
-| PATCH | `/api/ui/settings` body `SettingsPatch` (`merges_per_day_target`) | `Settings`. Changes only the fields present, so saving the capacity target never rewrites a watch list saved meanwhile; 400 when no known field is present |
+| PATCH | `/api/ui/settings` body `SettingsPatch` (`merges_per_day_target`, `watch` `{repo, watch}`) | `Settings`. Changes only the fields present, so saving the capacity target never rewrites a watch list saved meanwhile, and a repo tick (`watch`) adds or removes that one repo in one read-modify-write of the stored list, never touching other settings or another tab's picks. A `watch` addition must come from the app's last repo discovery, as with PUT; repeating a tick is a no-op. 400 when no known field is present |
 | GET / DELETE | `/api/ui/join-tokens/{id}` | `JoinCode` (`state` unused, used, expired or revoked; for used: `machine_id`, `machine_name`, `from_ip`, `used_at`; never the token) / revoke an unused one (204; 409 when used or revoked) |
 | PUT / DELETE | `/api/ui/github/app` body `GitHubAppSetup` (`client_id` or `app_url`) | `GitHubConnection` / drop the candidate (204). 400 for a malformed ID or address, 409 while `server.json` sets the app or when an address has nothing to attach to, 403 in demo |
 | GET | `/api/ui/release` | `Release`: `version`, `protocol_version`, `protocol_min`, `dist`, `installer`, `targets` and `upgrade_command` (empty when no command applies; §9.1) |

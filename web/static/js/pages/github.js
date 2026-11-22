@@ -16,13 +16,13 @@ import * as kit from '../kit/index.js';
 import { cardState, appConfigured, shouldResume, tokenAction } from '../ghstate.js';
 import { setupStep } from './github-setup.js';
 import { copyText } from '../copy.js';
+import { rowSaver } from '../ticks.js';
 
 const DEVICE_URL = 'https://github.com/login/device';
 const REVOKE_URL = 'https://github.com/settings/apps/authorizations';
 const INSTALLS_URL = 'https://github.com/settings/installations';
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,99}$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const MAX_REPOS = 50;
 // The client-side shape check; the server parses the address strictly.
 const APP_URL_RE = /^https:\/\/github\.com\/(?:apps|settings\/apps|organizations\/[A-Za-z0-9-]+\/settings\/apps)\/[a-z0-9-]+\/?$/;
 
@@ -410,15 +410,28 @@ export function githubCard(ctx, store, adv) {
 
   function paintConnected() {
     fresh();
+    // A Client ID saved under Advanced while connected: connect with it from
+    // here. The current connection stays until that new flow is confirmed.
+    let own = null;
+    if (conn.candidate) {
+      const msg = msgEl();
+      const go = h('button', { class: 'btn small', type: 'button', id: 'gh-connect' }, withIcon('plug', 'Connect with this app'));
+      go.addEventListener('click', () => startFlow(go, msg));
+      own = h('div', { class: 'gh-own' }, line(h('span', { class: 'small muted' }, 'Your own GitHub App is saved.'), go), msg);
+    }
     body.append(
-      line(pill('pass', 'Connected'), h('strong', { class: 'mono' }, `@${conn.login}`), spacer(), disconnectButton()),
+      line(pill('pass', 'Connected'), h('strong', { class: 'mono' }, `@${conn.login}`), spacer(),
+        h('span', { class: 'small muted' }, 'Not you?'), disconnectButton()),
+      own,
       repoPicker());
   }
 
   // The watch list as tick boxes over the app's installed repos. A tick
-  // saves at once; a failed save puts the tick back and says why. Ticks are
-  // saved one after another, each against the latest saved list, so quick
-  // ticks on several rows all land. Watched repos the app cannot see stay.
+  // saves at once as a one-repo change merged on the server (PATCH), so it
+  // never rewrites other settings or another tab's picks. Each row keeps
+  // its latest intent: its saves run one at a time, each sends the intent
+  // current when it starts, and only the newest completion updates the row.
+  // A failure puts the tick back to what the server has and says why.
   function repoPicker() {
     const wrap = h('div', { class: 'gh-repos' });
     const list = h('div', { class: 'gh-repo-list', role: 'group', 'aria-label': 'Repositories to watch' }, ui.loading('Loading repos…'));
@@ -427,36 +440,38 @@ export function githubCard(ctx, store, adv) {
     wrap.append(h('div', { class: 'row gh-repos-head' }, h('span', { class: 'flabel' }, 'Repositories'), count), list, live);
     let boxes = [];
     let shown = [];
-    let queue = Promise.resolve();
     const watchedSet = () => new Set((store.st.watched_repos || []).map(r => r.toLowerCase()));
+    const isWatched = name => watchedSet().has(name.toLowerCase());
     const paintCount = () => {
       const w = watchedSet();
       count.textContent = boxes.length ? `${boxes.filter(b => w.has(b.cb.value.toLowerCase())).length} of ${boxes.length} watched` : '';
     };
-    const saveTick = (b, on) => {
-      const name = b.cb.value;
-      b.note.className = 'gh-repo-note muted small';
-      b.note.textContent = 'Saving…';
-      queue = queue.then(async () => {
-        const cur = store.st.watched_repos || [];
-        const has = cur.some(r => r.toLowerCase() === name.toLowerCase());
-        const next = on ? (has ? cur : [...cur, name]) : cur.filter(r => r.toLowerCase() !== name.toLowerCase());
-        if (on && !has && next.length > MAX_REPOS) throw new Error(`You can watch at most ${MAX_REPOS} repositories.`);
-        if (next !== cur) await store.write({ watched_repos: next });
-      }).then(() => {
-        b.note.className = 'gh-repo-note ok small';
-        b.note.textContent = on ? 'Watching' : 'Stopped';
-        live.textContent = on ? `Watching ${name}.` : `Stopped watching ${name}.`;
+    const tickFor = b => rowSaver({
+      name: b.cb.value,
+      box: b.cb,
+      isWatched,
+      send: (repo, want) => store.patch({ watch: { repo, watch: want } }),
+      show: ({ kind, want, err }) => {
+        const name = b.cb.value;
         clearTimeout(b.t);
-        b.t = setTimeout(() => { b.note.textContent = ''; }, 2500);
-      }, err => {
-        b.cb.checked = !on;
-        clearTimeout(b.t);
+        if (kind === 'saving') {
+          b.note.className = 'gh-repo-note muted small';
+          b.note.textContent = 'Saving…';
+          return;
+        }
+        paintCount();
+        if (kind === 'ok') {
+          b.note.className = 'gh-repo-note ok small';
+          b.note.textContent = want ? 'Watching' : 'Stopped';
+          live.textContent = want ? `Watching ${name}.` : `Stopped watching ${name}.`;
+          b.t = setTimeout(() => { b.note.textContent = ''; }, 2500);
+          return;
+        }
         b.note.className = 'gh-repo-note err small';
         b.note.textContent = `Not saved: ${err.message}`;
         live.textContent = `${name} not saved: ${err.message}`;
-      }).finally(paintCount);
-    };
+      },
+    });
     const load = async () => {
       list.textContent = '';
       list.append(ui.loading('Loading repos…'));
@@ -473,7 +488,8 @@ export function githubCard(ctx, store, adv) {
         const cb = h('input', { type: 'checkbox', value: r.full_name, checked: watched.has(r.full_name.toLowerCase()) });
         const note = h('span', { class: 'gh-repo-note small' });
         const b = { cb, note, row: h('label', { class: 'gh-repo' }, cb, h('span', { class: 'gh-repo-name' }, r.full_name), r.private ? h('span', { class: 'faint small' }, 'private') : null, note) };
-        cb.addEventListener('change', () => saveTick(b, cb.checked));
+        const tick = tickFor(b);
+        cb.addEventListener('change', tick);
         return b;
       });
       for (const b of boxes) list.append(b.row);

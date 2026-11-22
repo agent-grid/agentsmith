@@ -1341,6 +1341,8 @@ function getSettings() {
 //   noinstall       connected, but the app is installed on no repo yet
 //   savefail        connected; every tick fails to save (the tick reverts)
 //   own             a Client ID pasted under Advanced (confirm the account)
+//   connected_own   connected, and a Client ID saved under Advanced:
+//                   Connect with this app (confirm; the connection stays until then)
 //   token           no app, a poll token: "Connected with a token"
 //   disconnected    an app and a poll token (the default)
 //   reconnect|demo  reconnect needed; server run --demo
@@ -1353,13 +1355,13 @@ const gh = (() => {
     if (q.has('gh')) sessionStorage.setItem(GH_KEY, q.get('gh'));
     start = sessionStorage.getItem(GH_KEY) || start;
   } catch { /* default */ }
-  const conn = { connected: 'connected', wide: 'connected', noinstall: 'connected', savefail: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
+  const conn = { connected: 'connected', wide: 'connected', noinstall: 'connected', savefail: 'connected', connected_own: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
   // candidate: a pasted Client ID not yet connected; uiApp: the connected
   // dashboard-created app ({client_id, slug}).
   const s = { conn, flow: null, repoError: '', candidate: null, uiApp: null, wide: start === 'wide', noinstall: start === 'noinstall', savefail: start === 'savefail' };
-  if (start === 'candidate' || start === 'own') s.candidate = { client_id: 'Iv23liMOCKAPP001' };
+  if (start === 'candidate' || start === 'own' || start === 'connected_own') s.candidate = { client_id: 'Iv23liMOCKAPP001' };
   // These start without a poll token, so the card shows the app path alone.
-  if (['not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'wide', 'noinstall', 'savefail', 'own', 'midflow'].includes(start)) state.settings.github_token_set = false;
+  if (['not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'wide', 'noinstall', 'savefail', 'own', 'midflow', 'connected_own'].includes(start)) state.settings.github_token_set = false;
   if (start === 'midflow') s.flow = { state: 'pending', started: Date.now() + 14e3, expires: Date.now() + 15 * 60e3, id: mockFlowId() };
   if (start === 'pending' || start === 'confirm') s.flow = { state: start === 'confirm' ? 'awaiting_confirmation' : 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId() };
   return s;
@@ -1576,9 +1578,26 @@ export async function handle(method, path, body, mode) {
   if (route === 'GET /api/ui/release') return release();
   if (route === 'PUT /api/ui/settings') return putSettings(body);
   if (route === 'PATCH /api/ui/settings') {
-    const t = body && body.merges_per_day_target;
-    if (typeof t !== 'number' || !(t >= 0)) throw new ApiError(400, 'bad_request', 'nothing to change: send merges_per_day_target');
-    state.cur.merges_per_day_target = t;
+    const b = body || {};
+    const t = b.merges_per_day_target;
+    if (t === undefined && !b.watch) throw new ApiError(400, 'bad_request', 'nothing to change: send merges_per_day_target or watch');
+    if (t !== undefined) {
+      if (typeof t !== 'number' || !(t >= 0)) throw new ApiError(400, 'bad_request', 'merges_per_day_target must be ≥ 0');
+      state.cur.merges_per_day_target = t;
+    }
+    if (b.watch) {
+      // One repo, merged into the stored list (SPEC §5.2).
+      const repo = String(b.watch.repo || '').toLowerCase();
+      if (!REPO_RE.test(repo)) throw new ApiError(400, 'bad_request', `watched repo "${b.watch.repo}" is not owner/repo`);
+      if (gh.savefail) throw new ApiError(503, 'unavailable', 'The server could not save just now. Try again.');
+      const cur = state.cur.watched_repos;
+      const has = cur.includes(repo);
+      if (b.watch.watch && !has) {
+        if (cur.length >= 50) throw new ApiError(400, 'bad_request', 'at most 50 watched repos');
+        cur.push(repo);
+      }
+      if (!b.watch.watch && has) state.cur.watched_repos = cur.filter(r => r !== repo);
+    }
     return getSettings();
   }
   if (p === '/api/ui/settings/github-token' && (method === 'PUT' || method === 'DELETE')) {

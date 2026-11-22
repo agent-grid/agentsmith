@@ -735,6 +735,15 @@ type Settings struct {
 // list another tab or panel changed meanwhile.
 type SettingsPatch struct {
 	MergesPerDayTarget *float64 `json:"merges_per_day_target,omitempty"`
+	// Watch adds or removes one repo, merged into the stored watch list on
+	// the server, so a repo tick never rewrites anything else.
+	Watch *WatchChange `json:"watch,omitempty"`
+}
+
+// WatchChange is one repo tick: watch (true) or stop watching (false).
+type WatchChange struct {
+	Repo  string `json:"repo"`
+	Watch bool   `json:"watch"`
 }
 
 // SetTokenRequest sets a GitHub token. Kind "poll" (default) is the read

@@ -148,3 +148,58 @@ func TestPendingFlowShowsCodeAgain(t *testing.T) {
 		t.Fatalf("ended flow still shows its code: %+v", st)
 	}
 }
+
+// A repo tick is one PATCH merged on the server: it never rewrites the
+// capacity target or another tab's repo picks, and additions still come
+// from the app's discovery.
+func TestWatchPatchMergesOneRepo(t *testing.T) {
+	e, f, _ := newGHEnv(t)
+	e.connect(f)
+	e.mustStatus(http.StatusOK, "GET", "/api/ui/github/repos", nil) // discovery: acme/web, acme/api, other/lib
+	target := 21.0
+	e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{MergesPerDayTarget: &target})
+	// Another tab watched other/lib.
+	e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Watch: &api.WatchChange{Repo: "other/lib", Watch: true}})
+	// This tab ticks acme/web; its own snapshot knew neither change.
+	st := decode[api.Settings](t, e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Watch: &api.WatchChange{Repo: "Acme/Web", Watch: true}}))
+	if st.MergesPerDayTarget != 21 || fmt.Sprint(st.WatchedRepos) != "[other/lib acme/web]" {
+		t.Fatalf("after tick: target %v, repos %v", st.MergesPerDayTarget, st.WatchedRepos)
+	}
+	// Repeating a tick is a no-op; removing touches only that repo.
+	e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Watch: &api.WatchChange{Repo: "acme/web", Watch: true}})
+	st = decode[api.Settings](t, e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Watch: &api.WatchChange{Repo: "other/lib", Watch: false}}))
+	if st.MergesPerDayTarget != 21 || fmt.Sprint(st.WatchedRepos) != "[acme/web]" {
+		t.Fatalf("after untick: target %v, repos %v", st.MergesPerDayTarget, st.WatchedRepos)
+	}
+	// Not visible to the app, or not owner/repo: refused, nothing written.
+	e.mustStatus(http.StatusBadRequest, "PATCH", "/api/ui/settings", api.SettingsPatch{Watch: &api.WatchChange{Repo: "evil/unseen", Watch: true}})
+	e.mustStatus(http.StatusBadRequest, "PATCH", "/api/ui/settings", api.SettingsPatch{Watch: &api.WatchChange{Repo: "../x", Watch: true}})
+	if st := decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil)); fmt.Sprint(st.WatchedRepos) != "[acme/web]" {
+		t.Fatalf("refused tick wrote: %v", st.WatchedRepos)
+	}
+}
+
+// A Client ID saved while connected: Connect with this app starts a flow
+// with it, the working connection stays until that flow is confirmed (B2),
+// and then the pasted app replaces it.
+func TestCandidateWhileConnectedKeepsConnectionUntilConfirm(t *testing.T) {
+	e, f := newBuiltInEnv(t)
+	e.connect(f)
+	c := e.mustStatus(http.StatusOK, "PUT", "/api/ui/github/app", api.GitHubAppSetup{ClientID: testUIClientID})
+	if conn := decode[api.GitHubConnection](t, c); conn.State != api.GitHubAppConnected || conn.Candidate == nil || conn.ClientID != testClientID {
+		t.Fatalf("after saving the candidate: %+v", conn)
+	}
+	f.answers("pending", "ok")
+	e.mustStatus(http.StatusOK, "POST", "/api/ui/github/device", struct{}{})
+	st := e.waitState(api.DeviceAwaiting)
+	if !st.ConfirmRequired {
+		t.Fatal("the pasted app's flow must be confirmed by a person")
+	}
+	if conn := e.ghConn(); conn.State != api.GitHubAppConnected || conn.ClientID != testClientID {
+		t.Fatalf("connection replaced before confirm: %+v", conn)
+	}
+	conn := decode[api.GitHubConnection](t, e.mustStatus(http.StatusOK, "POST", "/api/ui/github/device/confirm", api.GitHubDeviceConfirm{FlowID: st.FlowID}))
+	if conn.ClientID != testUIClientID || conn.ClientIDSource != api.AppSourceDashboard || conn.Candidate != nil {
+		t.Fatalf("after confirm: %+v", conn)
+	}
+}

@@ -118,19 +118,27 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	if !readObject(w, r, &in, maxJSONBody) {
 		return
 	}
-	if in.MergesPerDayTarget == nil {
-		badRequest(w, "nothing to change: send merges_per_day_target")
-		return
-	}
-	t := *in.MergesPerDayTarget
-	if t < 0 || math.IsNaN(t) || math.IsInf(t, 0) {
-		badRequest(w, "merges_per_day_target must be ≥ 0")
+	if in.MergesPerDayTarget == nil && in.Watch == nil {
+		badRequest(w, "nothing to change: send merges_per_day_target or watch")
 		return
 	}
 	ctx := r.Context()
-	if err := s.Store.PutSetting(ctx, store.SettingMergesTarget, t); err != nil {
-		s.internalError(w, r, err)
-		return
+	if in.MergesPerDayTarget != nil {
+		t := *in.MergesPerDayTarget
+		if t < 0 || math.IsNaN(t) || math.IsInf(t, 0) {
+			badRequest(w, "merges_per_day_target must be ≥ 0")
+			return
+		}
+		if err := s.Store.PutSetting(ctx, store.SettingMergesTarget, t); err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+	}
+	if in.Watch != nil {
+		if err := s.applyWatch(ctx, *in.Watch); err != nil {
+			s.writeInputOrInternal(w, r, err)
+			return
+		}
 	}
 	s.onSettingsChanged(ctx)
 	st, err := s.settings(ctx)
@@ -139,6 +147,36 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
+}
+
+// applyWatch adds or removes one repo in one read-modify-write of the
+// watch list, so concurrent ticks (another row, another tab) all land and
+// nothing else in Settings is touched. An addition must come from the app's
+// repo discovery, as with PUT.
+func (s *Server) applyWatch(ctx context.Context, c api.WatchChange) error {
+	repo := strings.ToLower(strings.TrimSpace(c.Repo))
+	if !validRepo(repo) {
+		return inputErrorf("watched repo %q is not owner/repo", c.Repo)
+	}
+	var addErr error
+	if c.Watch {
+		addErr = s.checkAppAdditions(ctx, nil, []string{repo})
+	}
+	_, err := s.Store.UpdateWatchedRepos(ctx, func(cur []string) ([]string, error) {
+		has := slices.Contains(cur, repo)
+		switch {
+		case c.Watch && has, !c.Watch && !has:
+			return cur, nil
+		case !c.Watch:
+			return slices.DeleteFunc(slices.Clone(cur), func(r string) bool { return r == repo }), nil
+		case addErr != nil:
+			return nil, addErr
+		case len(cur) >= maxWatchedRepos:
+			return nil, inputErrorf("at most %d watched repos", maxWatchedRepos)
+		}
+		return append(slices.Clone(cur), repo), nil
+	})
+	return err
 }
 
 // handleSettingsPut: PUT /api/ui/settings. Replaces the editable fields.
