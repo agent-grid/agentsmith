@@ -28,15 +28,19 @@ type JobRecord struct {
 // QueryJobs lists jobs. A Provider filter other than the fleet is applied
 // after classification, so pages are read until Limit jobs match.
 func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) {
+	rules, err := s.ProviderRules(ctx)
+	if err != nil {
+		return nil, err
+	}
 	switch q.Provider {
 	case "":
-		return s.queryJobs(ctx, q, false)
+		return s.queryJobs(ctx, q, rules, false)
 	case api.ProviderFleet:
 		if q.RanOn != "" && q.RanOn != api.RanOnFleet {
 			return []JobRecord{}, nil
 		}
 		q.RanOn = api.RanOnFleet
-		return s.queryJobs(ctx, q, false)
+		return s.queryJobs(ctx, q, rules, false)
 	}
 	want, limit := q.Provider, q.Limit
 	out := make([]JobRecord, 0)
@@ -46,7 +50,7 @@ func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) 
 		q.Limit = max(limit*4, 200)
 	}
 	for {
-		page, err := s.queryJobs(ctx, q, true)
+		page, err := s.queryJobs(ctx, q, rules, true)
 		if err != nil {
 			return nil, err
 		}
@@ -66,7 +70,7 @@ func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) 
 	}
 }
 
-func (s *Store) queryJobs(ctx context.Context, q JobQuery, outside bool) ([]JobRecord, error) {
+func (s *Store) queryJobs(ctx context.Context, q JobQuery, rules []api.ProviderRule, outside bool) ([]JobRecord, error) {
 	query := `SELECT j.id,j.run_id,j.run_attempt,j.repo,j.workflow_name,j.name,j.head_branch,j.event,j.head_sha,j.status,
 		j.conclusion,j.created_at,j.started_at,j.completed_at,j.runner_id,j.runner_name,j.runner_group_name,
 		j.ran_on,COALESCE(j.machine_id,''),COALESCE(m.display_name,''),COALESCE(m.os,''),j.labels_json,j.html_url
@@ -119,7 +123,7 @@ func (s *Store) queryJobs(ctx context.Context, q JobQuery, outside bool) ([]JobR
 	defer rows.Close()
 	out := make([]JobRecord, 0)
 	for rows.Next() {
-		item, err := scanJob(rows)
+		item, err := scanJob(rows, rules)
 		if err != nil {
 			return nil, err
 		}
@@ -128,7 +132,7 @@ func (s *Store) queryJobs(ctx context.Context, q JobQuery, outside bool) ([]JobR
 	return out, rows.Err()
 }
 
-func scanJob(rows *sql.Rows) (JobRecord, error) {
+func scanJob(rows *sql.Rows, rules []api.ProviderRule) (JobRecord, error) {
 	var job JobRecord
 	var created int64
 	var started, completed, id sql.NullInt64
@@ -158,7 +162,7 @@ func scanJob(rows *sql.Rows) (JobRecord, error) {
 		job.MachineName = "other"
 	}
 	err = json.Unmarshal([]byte(labels), &job.Labels)
-	job.Provider = provider.Classify(job.RanOn, job.Labels, job.RunnerName, job.RunnerGroup)
+	job.Provider = provider.Classify(job.RanOn, job.Labels, job.RunnerName, job.RunnerGroup, rules)
 	return job, err
 }
 

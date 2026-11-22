@@ -612,6 +612,9 @@ const (
 	ProviderBuildJet     = "buildjet"
 	ProviderUbicloud     = "ubicloud"
 	ProviderOther        = "other" // outside the fleet, not recognised
+	// ProviderCustomPrefix starts the provider of a user-defined rule whose
+	// name is not a built-in one: "custom:<name>".
+	ProviderCustomPrefix = "custom:"
 )
 
 // Job mirrors a GitHub workflow job plus attribution. Status and Conclusion
@@ -773,6 +776,16 @@ type Settings struct {
 	ProvisionTokenSet  bool              `json:"provision_token_set"`   // read-only; optional second token used only to register runners
 	PublicURL          string            `json:"public_url"`            // read-only
 	GitHubApp          *GitHubConnection `json:"github_app,omitempty"`  // read-only; the app connection and effective sources
+	ProviderRules      []ProviderRule    `json:"provider_rules"`        // user-defined, checked before the maintained mapping
+}
+
+// ProviderRule is a user-defined runner provider rule (SPEC.md §3.1.1): a
+// job outside the fleet whose label or runner name starts with Prefix
+// (case-insensitive) ran on Name. A Name equal to a built-in provider's name
+// maps to that provider; any other gives provider "custom:<Name>".
+type ProviderRule struct {
+	Prefix string `json:"prefix"`
+	Name   string `json:"name"`
 }
 
 // SettingsPatch is PATCH /api/ui/settings: only the fields present change.
@@ -783,6 +796,8 @@ type SettingsPatch struct {
 	// Watch adds or removes one repo, merged into the stored watch list on
 	// the server, so a repo tick never rewrites anything else.
 	Watch *WatchChange `json:"watch,omitempty"`
+	// ProviderRules replaces the whole rule list; [] clears it.
+	ProviderRules *[]ProviderRule `json:"provider_rules,omitempty"`
 }
 
 // WatchChange is one repo tick: watch (true) or stop watching (false).

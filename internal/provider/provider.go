@@ -44,12 +44,37 @@ var names = map[string]string{
 	api.ProviderOther:        "Other",
 }
 
-// Name is a provider's display name; unknown ids read as themselves.
+// Name is a provider's display name: "custom:<name>" reads as the name, and
+// unknown ids as themselves.
 func Name(id string) string {
 	if n, ok := names[id]; ok {
 		return n
 	}
-	return id
+	return strings.TrimPrefix(id, api.ProviderCustomPrefix)
+}
+
+// RuleID is the provider a user rule names: a built-in provider when the
+// name is one of theirs (case-insensitive), else "custom:<name>".
+func RuleID(name string) string {
+	name = strings.TrimSpace(name)
+	for id, n := range names {
+		if id != api.ProviderFleet && strings.EqualFold(n, name) {
+			return id
+		}
+	}
+	return api.ProviderCustomPrefix + name
+}
+
+// Order is a provider's display position: built-ins in IDs order, custom
+// providers just before other.
+func Order(id string) int {
+	ids := IDs()
+	for i, v := range ids {
+		if v == id {
+			return 2 * i
+		}
+	}
+	return 2*len(ids) - 3
 }
 
 // IDs lists the built-in provider ids in display order, fleet first and
@@ -64,8 +89,9 @@ func IDs() []string {
 
 // Classify returns the provider for a job. ranOn is the job's api.RanOn*
 // value: an attributed fleet job is always the fleet, and a job no runner
-// has picked up yet has no provider ("").
-func Classify(ranOn string, labels []string, runnerName, runnerGroup string) string {
+// has picked up yet has no provider (""). User rules are checked first, in
+// order, then the maintained mapping.
+func Classify(ranOn string, labels []string, runnerName, runnerGroup string, rules []api.ProviderRule) string {
 	switch ranOn {
 	case "":
 		return ""
@@ -73,6 +99,20 @@ func Classify(ranOn string, labels []string, runnerName, runnerGroup string) str
 		return api.ProviderFleet
 	}
 	name, group := strings.ToLower(runnerName), strings.ToLower(runnerGroup)
+	for _, r := range rules {
+		p := strings.ToLower(r.Prefix)
+		if p == "" {
+			continue
+		}
+		if strings.HasPrefix(name, p) {
+			return RuleID(r.Name)
+		}
+		for _, l := range labels {
+			if strings.HasPrefix(strings.ToLower(l), p) {
+				return RuleID(r.Name)
+			}
+		}
+	}
 	for _, k := range known {
 		for _, p := range k.prefixes {
 			if strings.HasPrefix(name, p) {

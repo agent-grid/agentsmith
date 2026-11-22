@@ -1,6 +1,7 @@
 // Settings holds settings only (SPEC §7): the GitHub card, and one collapsed
 // Advanced disclosure (server facts, credential sources, the write-only
-// tokens and, for token setups, the type-in watch list).
+// tokens, runner provider rules and, for token setups, the type-in watch
+// list).
 // Add machine is on Machines; the capacity target is on Capacity.
 //
 // Query: ?connect=1 focuses the Connect GitHub button (empty states link
@@ -28,10 +29,23 @@ export async function load() {
 // One current settings object for the page. Writes go through write(): one
 // at a time (every save button is disabled while one is in flight), and the
 // saved result is what every part repaints from.
-function makeStore(st) {
+export function makeStore(st) {
   const buttons = new Set();
   const listeners = new Set();
   let busy = false;
+  // One save at a time: every save button stays disabled until it ends.
+  async function serial(fn) {
+    if (busy) throw new Error('Another save is still running. Try again in a moment.');
+    busy = true;
+    for (const b of buttons) b.disabled = true;
+    try {
+      return await fn();
+    } finally {
+      busy = false;
+      for (const b of buttons) b.disabled = false;
+      for (const fn2 of listeners) fn2(st);
+    }
+  }
   return {
     st,
     button(b) { buttons.add(b); b.disabled = b.disabled || busy; return b; },
@@ -47,18 +61,18 @@ function makeStore(st) {
       for (const fn of listeners) fn(st);
     },
     async write(patch) {
-      if (busy) throw new Error('Another save is still running. Try again in a moment.');
-      busy = true;
-      for (const b of buttons) b.disabled = true;
-      try {
-        const out = await api.saveSettings({ ...st, ...patch });
-        Object.assign(st, out);
+      return serial(async () => Object.assign(st, await api.saveSettings({ ...st, ...patch })));
+    },
+    // rules: the whole provider rule list, PATCH {provider_rules}. Held by
+    // the same one-at-a-time guard as write() for the whole request, so an
+    // older list can never land after a newer one, and only the rules are
+    // taken from the response.
+    async rules(list) {
+      return serial(async () => {
+        const out = await api.patchSettings({ provider_rules: list });
+        st.provider_rules = out.provider_rules || [];
         return st;
-      } finally {
-        busy = false;
-        for (const b of buttons) b.disabled = false;
-        for (const fn of listeners) fn(st);
-      }
+      });
     },
   };
 }
@@ -219,12 +233,67 @@ function advancedPanel(ctx, store) {
           'The only credential that registers runners once GitHub is connected as an app.'],
       })));
   }
+  sections.push(providerRulesSection(store));
   // The type-in watch list is the fallback for token setups only: with an
   // app connection, the card's repo picker adds repos.
   if (cardState(st) === 'token') sections.push(h('div', { class: 'adv-section' }, h('h3', null, 'Watched repositories'), repoAddForm(store)));
   return h('details', { class: 'facts advanced', id: 'advanced' },
     h('summary', null, 'Advanced'),
     sections);
+}
+
+// Advanced → Runner providers (SPEC.md §3.1.1): label rules checked before
+// the maintained mapping. A job outside the fleet whose label or runner name
+// starts with the prefix is shown as the named provider. The list is saved
+// whole with PATCH {provider_rules}.
+const MAX_RULES = 50;
+export function providerRulesSection(store) {
+  const msg = msgEl();
+  const list = h('div', { class: 'rules' });
+  const row = (r = { prefix: '', name: '' }) => {
+    const n = list.children.length + 1;
+    const prefix = h('input', { type: 'text', class: 'mono rule-prefix', value: r.prefix, placeholder: 'acme-runner-', autocomplete: 'off', spellcheck: 'false', 'aria-label': `Rule ${n}: label or runner name prefix` });
+    const name = h('input', { type: 'text', class: 'rule-name', value: r.name, placeholder: 'Provider name', autocomplete: 'off', maxlength: 40, 'aria-label': `Rule ${n}: provider name` });
+    const remove = h('button', { class: 'btn ghost small', type: 'button', 'aria-label': `Remove rule ${n}` }, withIcon('trash-2', 'Remove'));
+    const el = h('div', { class: 'row rule' }, prefix, h('span', { class: 'muted', 'aria-hidden': 'true' }, '→'), name, remove);
+    remove.addEventListener('click', () => { el.remove(); addBtn.disabled = false; syncHint(); });
+    list.appendChild(el);
+    return prefix;
+  };
+  for (const r of store.st.provider_rules || []) row(r);
+  // One line while the list is empty; it goes once a rule row exists.
+  const hint = h('p', { class: 'muted small rules-hint' }, 'No rules: built-in providers only.');
+  const syncHint = () => { hint.hidden = list.children.length > 0; };
+  syncHint();
+  const addBtn = h('button', { class: 'btn small', type: 'button' }, withIcon('plus', 'Add rule'));
+  addBtn.disabled = list.children.length >= MAX_RULES;
+  addBtn.addEventListener('click', () => {
+    row().focus();
+    addBtn.disabled = list.children.length >= MAX_RULES;
+    syncHint();
+  });
+  const save = store.button(h('button', { class: 'btn', type: 'submit' }, 'Save rules'));
+  const form = h('form', null, list, h('div', { class: 'row' }, addBtn, save));
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const rules = [...list.querySelectorAll('.rule')].map(el => ({
+      prefix: el.querySelector('.rule-prefix').value.trim(),
+      name: el.querySelector('.rule-name').value.trim(),
+    })).filter(r => r.prefix || r.name);
+    const bad = rules.findIndex(r => !r.prefix || !r.name);
+    if (bad >= 0) { say(msg, 'err', `Rule ${bad + 1}: fill in both the prefix and the name.`); return; }
+    try {
+      await store.rules(rules);
+      say(msg, 'ok', rules.length ? 'Saved. Jobs are reclassified on the next refresh.' : 'Rules cleared.');
+    } catch (err) {
+      say(msg, 'err', err.message);
+    }
+  });
+  return h('div', { class: 'adv-section' },
+    h('div', { class: 'row' }, h('h3', null, 'Runner providers'),
+      kit.infoTip('A job outside the fleet whose label or runner name starts with a prefix is shown as that provider, before the built-in ones (Blacksmith, Depot, GitHub-hosted and others).',
+        { label: 'About runner provider rules', key: 'settings:provider-rules' })),
+    hint, form, msg);
 }
 
 // Advanced → Use your own GitHub App: paste its Client ID. Connect GitHub

@@ -12,7 +12,7 @@ import { pill, jobState } from '../status.js';
 import { osIcon, osOf } from '../icons/platform.js';
 import { lucide, withIcon, setLabel } from '../icons/lucide.js';
 import { githubReady, CONNECT_HREF, WATCH_HREF } from '../ghstate.js';
-import { PROVIDERS, providerName, jobProvider } from '../providers.js';
+import { PROVIDERS, providerName, providerOptions, jobProvider } from '../providers.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Jobs';
@@ -75,10 +75,11 @@ function filtersOf(ctx) {
 export async function load(ctx) {
   const f = filtersOf(ctx);
   const win = ui.windowOf(ctx, '24h');
-  const [jobs, repos, machines] = await Promise.allSettled([
+  const [jobs, repos, machines, rules] = await Promise.allSettled([
     api.jobs({ ...f, window: win, limit: PAGE }),
     api.repos(win),
     api.machines(),
+    api.settings().then(st => st.provider_rules || []),
   ]);
   if (jobs.status === 'rejected') throw jobs.reason;
   const items = jobs.value.items || [];
@@ -94,6 +95,8 @@ export async function load(ctx) {
     next: jobs.value.next_cursor || '',
     repos: repos.status === 'fulfilled' ? repos.value.items || [] : [],
     machines: machines.status === 'fulfilled' ? machines.value.items || [] : [],
+    // Custom providers from user rules join the Provider filter.
+    providers: providerOptions(rules.status === 'fulfilled' ? rules.value : []),
     settings,
   };
 }
@@ -264,7 +267,7 @@ function toolbar(d, set) {
     h('div', { class: 'filters-main' },
       select('repo', 'Repo', d.repos.map(r => [r.repo, r.repo]), f.repo, v => set({ repo: v, workflow: '', name: '' })),
       select('workflow', 'Workflow', wfNames.map(w => [w, w]), f.workflow, v => set({ workflow: v, name: '' })),
-      select('provider', 'Provider', PROVIDERS, f.provider, v => set({ provider: v, ran_on: '' })),
+      select('provider', 'Provider', d.providers || PROVIDERS, f.provider, v => set({ provider: v, ran_on: '' })),
       statusSel,
       toggle),
     extra);

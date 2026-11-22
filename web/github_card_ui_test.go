@@ -24,6 +24,7 @@ class Node {
   remove() { if (this.parent) this.parent.kids = this.parent.kids.filter(k => k !== this); }
   replaceWith(n) { if (!this.parent) return; const i = this.parent.kids.indexOf(this); n.parent = this.parent; this.parent.kids[i] = n; }
   get firstChild() { return this.kids[0] || null; }
+  get children() { return this.kids.filter(k => !(k instanceof Text)); }
   get nextSibling() { if (!this.parent) return null; const k = this.parent.kids; return k[k.indexOf(this) + 1] || null; }
   setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'class') { this.classList.set = new Set(String(v).split(/\s+/).filter(Boolean)); } }
   getAttribute(k) { return this.attrs[k] ?? null; }

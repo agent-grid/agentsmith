@@ -22,6 +22,7 @@ const (
 	SettingPollIntervalS = "poll_interval_s"       // int
 	SettingBackfillHours = "backfill_hours"        // int
 	SettingMergesTarget  = "merges_per_day_target" // float64
+	SettingProviderRules = "provider_rules"        // []api.ProviderRule
 	SettingAdminPassword = "admin_password_bcrypt" // string (a hash, not a secret value)
 	// SettingGitHubAppCandidate is a GitHub App Client ID pasted in Settings
 	// and not yet connected (public identifiers only, never a secret).
@@ -123,6 +124,11 @@ func (s *Store) Settings(ctx context.Context) (api.Settings, error) {
 	if _, err := s.GetSetting(ctx, SettingMergesTarget, &out.MergesPerDayTarget); err != nil {
 		return out, err
 	}
+	rules, err := s.ProviderRules(ctx)
+	if err != nil {
+		return out, err
+	}
+	out.ProviderRules = rules
 	if out.WatchedRepos == nil {
 		out.WatchedRepos = []string{}
 	}
@@ -137,6 +143,18 @@ func (s *Store) Settings(ctx context.Context) (api.Settings, error) {
 	}
 	out.ProvisionTokenSet = found
 	return out, nil
+}
+
+// ProviderRules returns the user-defined provider rules, [] when unset.
+func (s *Store) ProviderRules(ctx context.Context) ([]api.ProviderRule, error) {
+	rules := []api.ProviderRule{}
+	if _, err := s.GetSetting(ctx, SettingProviderRules, &rules); err != nil {
+		return nil, err
+	}
+	if rules == nil {
+		rules = []api.ProviderRule{}
+	}
+	return rules, nil
 }
 
 // SaveSettings persists the editable fields of api.Settings. The caller

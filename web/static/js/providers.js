@@ -15,9 +15,11 @@ export const PROVIDERS = [
 
 const NAMES = Object.fromEntries(PROVIDERS);
 
-// The provider's display name; an unknown id (a user rule) reads as itself.
+// The provider's display name; a user rule's "custom:<name>" reads as the
+// name, and an unknown id as itself.
 export function providerName(id) {
-  return NAMES[id] || id || '';
+  if (NAMES[id]) return NAMES[id];
+  return (id || '').replace(/^custom:/, '');
 }
 
 // Display order index; unknown ids sort before "other".
@@ -44,6 +46,25 @@ export function outsideLabel(usage) {
   const names = byMinutes(usage).map(u => u.name || providerName(u.provider));
   if (!names.length) return 'Outside fleet';
   return `Outside fleet (${names.slice(0, 2).join(', ')}${names.length > 2 ? ', …' : ''})`;
+}
+
+// A user rule's provider id: a built-in one when the name is theirs
+// (case-insensitive, never the fleet), else "custom:<name>" (SPEC §3.1.1).
+export function ruleProviderID(name) {
+  const n = String(name || '').trim();
+  const hit = PROVIDERS.find(([id, label]) => id !== 'fleet' && label.toLowerCase() === n.toLowerCase());
+  return hit ? hit[0] : `custom:${n}`;
+}
+
+// Filter choices: the built-ins, then each custom provider the user rules
+// name (once, in rule order), then Other.
+export function providerOptions(rules) {
+  const custom = [];
+  for (const r of rules || []) {
+    const id = ruleProviderID(r.name);
+    if (id.startsWith('custom:') && !custom.some(([v]) => v === id)) custom.push([id, providerName(id)]);
+  }
+  return [...PROVIDERS.slice(0, -1), ...custom, PROVIDERS[PROVIDERS.length - 1]];
 }
 
 // A job's provider, falling back to ran_on for jobs from an older server.
