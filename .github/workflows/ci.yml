@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -40,6 +41,31 @@ jobs:
         run: |
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/agentsmith" ./cmd/agentsmith
           scripts/check-go-toolchain.sh "$RUNNER_TEMP/agentsmith"
+
+  # Dogfooding: the same checks on our own fleet (a managed Agent Smith runner labelled agentsmith-ci).
+  # It runs on pushes to main and on manual dispatch only, never on pull requests, so a fork PR can never
+  # reach a persistent self-hosted runner and PR CI never waits on a fleet machine being up. The hosted
+  # `test` job above stays the required check until an always-on fleet runner exists.
+  test-fleet:
+    if: github.event_name != 'pull_request'
+    runs-on: [self-hosted, agentsmith-ci]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - name: vet
+        run: go vet ./...
+      - name: test
+        run: go test -race ./...
+      - name: build all targets
+        run: |
+          for t in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
+            GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -o /dev/null ./cmd/agentsmith
+          done
 
   gitleaks:
     runs-on: ubuntu-latest
