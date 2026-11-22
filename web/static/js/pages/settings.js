@@ -247,7 +247,7 @@ function advancedPanel(ctx, store) {
 // starts with the prefix is shown as the named provider. The list is saved
 // whole with PATCH {provider_rules}.
 const MAX_RULES = 50;
-function providerRulesSection(store) {
+export function providerRulesSection(store) {
   const msg = msgEl();
   const list = h('div', { class: 'rules' });
   const row = (r = { prefix: '', name: '' }) => {
@@ -256,16 +256,21 @@ function providerRulesSection(store) {
     const name = h('input', { type: 'text', class: 'rule-name', value: r.name, placeholder: 'Provider name', autocomplete: 'off', maxlength: 40, 'aria-label': `Rule ${n}: provider name` });
     const remove = h('button', { class: 'btn ghost small', type: 'button', 'aria-label': `Remove rule ${n}` }, withIcon('trash-2', 'Remove'));
     const el = h('div', { class: 'row rule' }, prefix, h('span', { class: 'muted', 'aria-hidden': 'true' }, '→'), name, remove);
-    remove.addEventListener('click', () => { el.remove(); addBtn.disabled = false; });
+    remove.addEventListener('click', () => { el.remove(); addBtn.disabled = false; syncHint(); });
     list.appendChild(el);
     return prefix;
   };
   for (const r of store.st.provider_rules || []) row(r);
+  // One line while the list is empty; it goes once a rule row exists.
+  const hint = h('p', { class: 'muted small rules-hint' }, 'No rules: built-in providers only.');
+  const syncHint = () => { hint.hidden = list.children.length > 0; };
+  syncHint();
   const addBtn = h('button', { class: 'btn small', type: 'button' }, withIcon('plus', 'Add rule'));
   addBtn.disabled = list.children.length >= MAX_RULES;
   addBtn.addEventListener('click', () => {
     row().focus();
     addBtn.disabled = list.children.length >= MAX_RULES;
+    syncHint();
   });
   const save = store.button(h('button', { class: 'btn', type: 'submit' }, 'Save rules'));
   const form = h('form', null, list, h('div', { class: 'row' }, addBtn, save));
@@ -286,12 +291,9 @@ function providerRulesSection(store) {
   });
   return h('div', { class: 'adv-section' },
     h('div', { class: 'row' }, h('h3', null, 'Runner providers'),
-      kit.infoTip([
-        'Jobs outside the fleet are named by provider from their runner labels, runner name and runner group: GitHub-hosted, GitHub larger runners, Blacksmith, Depot, Namespace, WarpBuild, BuildJet and Ubicloud are built in.',
-        'A rule names more: a job whose label or runner name starts with the prefix is shown as that provider. Rules are checked in order, before the built-in ones. Use a built-in name to extend that provider.',
-        'Jobs on your machines are always the fleet.',
-      ], { label: 'About runner provider rules', key: 'settings:provider-rules' })),
-    form, msg);
+      kit.infoTip('A job outside the fleet whose label or runner name starts with a prefix is shown as that provider, before the built-in ones (Blacksmith, Depot, GitHub-hosted and others).',
+        { label: 'About runner provider rules', key: 'settings:provider-rules' })),
+    hint, form, msg);
 }
 
 // Advanced → Use your own GitHub App: paste its Client ID. Connect GitHub

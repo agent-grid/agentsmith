@@ -54,3 +54,22 @@ console.log([p.ruleProviderID("Fleet"), p.providerName("custom:Acme CI")].join("
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }
+
+// An empty rule list shows one hint line; it hides once a rule exists.
+func TestProviderRulesEmptyHint(t *testing.T) {
+	dir := t.TempDir()
+	dom := filepath.Join(dir, "dom.mjs")
+	if err := os.WriteFile(dom, []byte(`globalThis.GH_STATE = "connected";`+"\n"+fakeDOM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := runJS(t, `await import("`+filepath.ToSlash(dom)+`");
+const { makeStore, providerRulesSection } = await import("./js/pages/settings.js");
+const find = (n, cls) => n.classList && n.classList.contains(cls) ? n : n.kids.map(k => find(k, cls)).find(Boolean);
+const empty = find(providerRulesSection(makeStore({ provider_rules: [] })), "rules-hint");
+const one = find(providerRulesSection(makeStore({ provider_rules: [{ prefix: "a-", name: "A" }] })), "rules-hint");
+console.log([empty.textContent, !!empty.hidden, !!one.hidden].join(" | "));
+process.exit(0);`)
+	if want := "No rules: built-in providers only. | false | true"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
