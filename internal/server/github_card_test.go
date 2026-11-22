@@ -115,3 +115,36 @@ func TestDeviceStartRetriesOnce(t *testing.T) {
 		t.Fatalf("second failure: %s", body)
 	}
 }
+
+// A reload mid-flow shows the same code again, to the session that started
+// it only; the device code never leaves the server.
+func TestPendingFlowShowsCodeAgain(t *testing.T) {
+	e, f := newBuiltInEnv(t)
+	f.answers("pending", "pending", "pending", "pending", "pending", "pending", "pending", "pending")
+	e.srv.gh.device.unit = time.Second // stay pending while we look
+	e.mustStatus(http.StatusOK, "POST", "/api/ui/github/device", struct{}{})
+	raw := string(e.mustStatus(http.StatusOK, "GET", "/api/ui/github/device", nil))
+	st := decode[api.GitHubDeviceStatus](t, []byte(raw))
+	if st.State != api.DevicePending || st.UserCode != "WDJB-MJHT" || st.IntervalS != 5 {
+		t.Fatalf("pending status: %s", raw)
+	}
+	if strings.Contains(raw, sentinelDevice) {
+		t.Fatal("the device code left the server")
+	}
+	// Another session sees only that someone is connecting.
+	mine := e.client.Jar
+	e.client.Jar = newJar()
+	e.login()
+	other := decode[api.GitHubDeviceStatus](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/github/device", nil))
+	e.client.Jar = mine
+	if other.State != api.DeviceOtherSession || other.UserCode != "" {
+		t.Fatalf("other session: %+v", other)
+	}
+	// Once approved, the code is gone.
+	e.srv.gh.mu.Lock()
+	e.srv.gh.device.flow.end(api.DeviceCancelled, "")
+	e.srv.gh.mu.Unlock()
+	if st := decode[api.GitHubDeviceStatus](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/github/device", nil)); st.UserCode != "" {
+		t.Fatalf("ended flow still shows its code: %+v", st)
+	}
+}

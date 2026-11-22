@@ -531,21 +531,27 @@ export function githubCard(ctx, store, adv) {
 
   // A flow this session started survives a page reload as status only (the
   // code is never stored in the browser).
+  // A reload mid-flow: the server shows this session its code again (never
+  // the device code), so the code screen comes back as it was. A flow whose
+  // code can't be shown (still starting, or from an older server) is
+  // cancelled, and Connect GitHub shows instead of a dead waiting state.
   const resume = async () => {
-    try {
-      const s = await api.githubDeviceStatus();
+    let s;
+    try { s = await api.githubDeviceStatus(); } catch { return; /* keep the idle view */ }
+    if (!alive()) return;
+    if (s.state === 'awaiting_confirmation') { approved(s); return; }
+    if (s.state !== 'pending') return;
+    if (!s.user_code) {
+      // Give a flow that is still starting one moment to get its code.
+      await new Promise(r => setTimeout(r, 1500));
+      try { s = await api.githubDeviceStatus(); } catch { return; }
+      if (!alive()) return;
       if (s.state === 'awaiting_confirmation') { approved(s); return; }
-      if (s.state === 'pending') {
-        fresh();
-        const cancel = h('button', { class: 'btn', type: 'button' }, withIcon('x', 'Cancel'));
-        cancel.addEventListener('click', async () => { try { await api.githubDeviceCancel(); } catch { /* idempotent */ } reload(); });
-        body.append(line(pill('running', 'Waiting for GitHub'), spacer(), cancel));
-        every(async () => {
-          const n = await api.githubDeviceStatus().catch(() => null);
-          if (n && n.state !== 'pending') { if (n.state === 'awaiting_confirmation') approved(n); else paintEnded(n); }
-        }, 3000);
-      }
-    } catch { /* keep the idle view */ }
+      if (s.state !== 'pending') return;
+    }
+    if (s.user_code) { paintCode(s); return; }
+    try { await api.githubDeviceCancel(); } catch { /* idempotent */ }
+    paintIdle('');
   };
 
   const view = cardState(st);

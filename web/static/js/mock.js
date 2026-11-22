@@ -1335,6 +1335,8 @@ function getSettings() {
 //   wide            connected, but the installation grants more than read
 //   connect         an app, no token: the one Connect GitHub button
 //   pending|confirm connecting: the device code, then the account to confirm
+//   midflow         reloaded mid-flow: the code screen comes back (GitHub
+//                   "approves" 20 s after load)
 //   connected       an app connection, no poll token
 //   noinstall       connected, but the app is installed on no repo yet
 //   savefail        connected; every tick fails to save (the tick reverts)
@@ -1357,7 +1359,8 @@ const gh = (() => {
   const s = { conn, flow: null, repoError: '', candidate: null, uiApp: null, wide: start === 'wide', noinstall: start === 'noinstall', savefail: start === 'savefail' };
   if (start === 'candidate' || start === 'own') s.candidate = { client_id: 'Iv23liMOCKAPP001' };
   // These start without a poll token, so the card shows the app path alone.
-  if (['not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'wide', 'noinstall', 'savefail', 'own'].includes(start)) state.settings.github_token_set = false;
+  if (['not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'wide', 'noinstall', 'savefail', 'own', 'midflow'].includes(start)) state.settings.github_token_set = false;
+  if (start === 'midflow') s.flow = { state: 'pending', started: Date.now() + 14e3, expires: Date.now() + 15 * 60e3, id: mockFlowId() };
   if (start === 'pending' || start === 'confirm') s.flow = { state: start === 'confirm' ? 'awaiting_confirmation' : 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId() };
   return s;
 })();
@@ -1401,6 +1404,8 @@ function ghFlowState() {
   if (f.state === 'pending' && Date.now() - f.started > 6000) f.state = 'awaiting_confirmation';
   const out = { state: f.state };
   if (['pending', 'awaiting_confirmation'].includes(f.state)) out.expires_at = new Date(f.expires).toISOString();
+  // A reload mid-flow shows this session its code again (SPEC §4.1).
+  if (f.state === 'pending') Object.assign(out, { user_code: 'WDJB-MJHT', interval_s: 5 });
   if (f.state === 'awaiting_confirmation') Object.assign(out, { login: 'octo-admin', user_id: 4242, flow_id: f.id });
   // B2: only a pasted Client ID needs a person to confirm the account.
   if (f.state === 'awaiting_confirmation' && f.candidate) out.confirm_required = true;

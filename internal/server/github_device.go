@@ -40,6 +40,7 @@ type deviceFlow struct {
 	id         string // opaque, 128 random bits: binds confirm to the flow the admin saw
 	session    string // hash of the initiating session
 	deviceCode string
+	userCode   string // shown again to the initiating session after a reload
 	expiresAt  time.Time
 	intervalS  int
 	state      string
@@ -56,7 +57,7 @@ func (f *deviceFlow) active() bool {
 // end moves an active flow to a terminal state and drops everything secret.
 func (f *deviceFlow) end(state, code string) {
 	f.state, f.errCode = state, code
-	f.staged, f.deviceCode = nil, ""
+	f.staged, f.deviceCode, f.userCode = nil, "", ""
 	if f.cancel != nil {
 		f.cancel()
 	}
@@ -179,7 +180,7 @@ func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, cancel := context.WithCancel(base)
-	f.deviceCode, f.expiresAt, f.intervalS, f.state, f.cancel = dc.DeviceCode, dc.ExpiresAt, int(dc.Interval/time.Second), api.DevicePending, cancel
+	f.deviceCode, f.userCode, f.expiresAt, f.intervalS, f.state, f.cancel = dc.DeviceCode, dc.UserCode, dc.ExpiresAt, int(dc.Interval/time.Second), api.DevicePending, cancel
 	go s.pollDevice(ctx, f.gen)
 	s.Log.Info("GitHub device flow started")
 	w.Header().Set("Cache-Control", "no-store")
@@ -305,7 +306,7 @@ func (s *Server) pollDevice(ctx context.Context, gen uint64) {
 		cred.UserID, cred.Login = user.ID, user.Login
 		g.mu.Lock()
 		if f, ok := s.pendingFlow(gen); ok {
-			f.staged, f.deviceCode, f.state = &cred, "", api.DeviceAwaiting
+			f.staged, f.deviceCode, f.userCode, f.state = &cred, "", "", api.DeviceAwaiting
 		}
 		g.mu.Unlock()
 		return
@@ -349,6 +350,11 @@ func (s *Server) handleDeviceStatus(w http.ResponseWriter, r *http.Request) {
 		if f.active() {
 			exp := f.expiresAt.UTC()
 			out.ExpiresAt = &exp
+		}
+		// A reload mid-flow shows the same code again, to this session
+		// only. The device code never leaves the server.
+		if f.state == api.DevicePending && f.userCode != "" {
+			out.UserCode, out.IntervalS = f.userCode, f.intervalS
 		}
 		if f.state == api.DeviceAwaiting && f.staged != nil {
 			out.Login, out.UserID, out.FlowID = f.staged.Login, f.staged.UserID, f.id

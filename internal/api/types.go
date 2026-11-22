@@ -989,6 +989,11 @@ type GitHubDeviceStatus struct {
 	// ID pasted in Settings, so a person must confirm the account before it
 	// becomes the active app (B2). Otherwise the UI confirms without a click.
 	ConfirmRequired bool `json:"confirm_required,omitempty"`
+	// UserCode and IntervalS (pending only, initiating session only): the
+	// code to enter on GitHub, so a reload mid-flow can show it again. The
+	// device code is never returned.
+	UserCode  string `json:"user_code,omitempty"`
+	IntervalS int    `json:"interval_s,omitempty"`
 }
 
 // GitHubDeviceConfirm is the body of POST /api/ui/github/device/confirm: the

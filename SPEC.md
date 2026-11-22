@@ -641,6 +641,7 @@ Goal: the admin clicks **Connect GitHub**, types a short code at `https://github
      - a Cancel button.
    - The code is never put in a URL or prefilled.
    - One warning line: "Enter only a code you just requested here. Never enter a code someone sends you."
+   - **Reload mid-flow.** While a flow is pending, `GET /api/ui/github/device` also returns its `user_code` and `interval_s`, to the initiating session only, so Settings shows the same code screen again. The device code is never returned. A pending flow whose code can't be shown is cancelled, and Connect GitHub shows instead.
    - `GET /api/ui/github/device` returns local status only (pending, awaiting-confirmation with the verified identity, denied, expired, cancelled, error). Reads never start or advance anything. `DELETE /api/ui/github/device` cancels the initiating session's flow and is idempotent.
 3. **Exchange (server-side).**
    - The server polls `https://github.com/login/oauth/access_token` with form-encoded `client_id`, `device_code` and `grant_type=urn:ietf:params:oauth:grant-type:device_code`, asking for JSON.
