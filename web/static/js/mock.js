@@ -1306,6 +1306,9 @@ function capacity(q, mode) {
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 function putSettings(body) {
+  if (gh.savefail && body && JSON.stringify([...(body.watched_repos || [])].sort()) !== JSON.stringify([...state.cur.watched_repos].sort())) {
+    throw new ApiError(503, 'unavailable', 'The server could not save just now. Try again.');
+  }
   const b = body || {};
   const s = state.cur;
   if (!Array.isArray(b.watched_repos) || !b.watched_repos.every(r => typeof r === 'string' && REPO_RE.test(r))) {
@@ -1333,6 +1336,9 @@ function getSettings() {
 //   connect         an app, no token: the one Connect GitHub button
 //   pending|confirm connecting: the device code, then the account to confirm
 //   connected       an app connection, no poll token
+//   noinstall       connected, but the app is installed on no repo yet
+//   savefail        connected; every tick fails to save (the tick reverts)
+//   own             a Client ID pasted under Advanced (confirm the account)
 //   token           no app, a poll token: "Connected with a token"
 //   disconnected    an app and a poll token (the default)
 //   reconnect|demo  reconnect needed; server run --demo
@@ -1345,13 +1351,13 @@ const gh = (() => {
     if (q.has('gh')) sessionStorage.setItem(GH_KEY, q.get('gh'));
     start = sessionStorage.getItem(GH_KEY) || start;
   } catch { /* default */ }
-  const conn = { connected: 'connected', wide: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
+  const conn = { connected: 'connected', wide: 'connected', noinstall: 'connected', savefail: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
   // candidate: a pasted Client ID not yet connected; uiApp: the connected
   // dashboard-created app ({client_id, slug}).
-  const s = { conn, flow: null, repoError: '', candidate: null, uiApp: null, wide: start === 'wide' };
-  if (start === 'candidate') s.candidate = { client_id: 'Iv23liMOCKAPP001' };
+  const s = { conn, flow: null, repoError: '', candidate: null, uiApp: null, wide: start === 'wide', noinstall: start === 'noinstall', savefail: start === 'savefail' };
+  if (start === 'candidate' || start === 'own') s.candidate = { client_id: 'Iv23liMOCKAPP001' };
   // These start without a poll token, so the card shows the app path alone.
-  if (['not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'wide'].includes(start)) state.settings.github_token_set = false;
+  if (['not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'wide', 'noinstall', 'savefail', 'own'].includes(start)) state.settings.github_token_set = false;
   if (start === 'pending' || start === 'confirm') s.flow = { state: start === 'confirm' ? 'awaiting_confirmation' : 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId() };
   return s;
 })();
@@ -1374,7 +1380,8 @@ function ghSources() {
 }
 
 function ghConnection() {
-  const c = { state: gh.conn, client_id: 'Iv1.mockclient', app_slug: 'agent-smith', client_id_source: 'server_json', sources: ghSources() };
+  // The built-in app (SPEC §4.1): the shared Agent Smith CI app.
+  const c = { state: gh.conn, client_id: 'Iv23liSxKSwA1fXRMZZ9', app_slug: 'agent-smith-ci', app_owner: 'agent-grid', client_id_source: 'built_in', sources: ghSources() };
   if (gh.uiApp) Object.assign(c, { client_id: gh.uiApp.client_id, app_slug: gh.uiApp.slug || '', client_id_source: 'dashboard' });
   if (gh.conn === 'not_configured') { delete c.client_id; delete c.app_slug; delete c.client_id_source; }
   if (gh.candidate) c.candidate = { ...gh.candidate };
@@ -1395,6 +1402,8 @@ function ghFlowState() {
   const out = { state: f.state };
   if (['pending', 'awaiting_confirmation'].includes(f.state)) out.expires_at = new Date(f.expires).toISOString();
   if (f.state === 'awaiting_confirmation') Object.assign(out, { login: 'octo-admin', user_id: 4242, flow_id: f.id });
+  // B2: only a pasted Client ID needs a person to confirm the account.
+  if (f.state === 'awaiting_confirmation' && f.candidate) out.confirm_required = true;
   return out;
 }
 
@@ -1409,9 +1418,9 @@ function githubRoute(method, p, body) {
     if (gh.conn === 'not_configured' && !gh.candidate) throw new ApiError(400, 'bad_request', 'no GitHub App is configured on this server');
     const cur = ghFlowState();
     if (['pending', 'awaiting_confirmation'].includes(cur.state)) throw new ApiError(409, 'conflict', 'a GitHub connection is already pending');
-    gh.flow = { state: 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId() };
+    gh.flow = { state: 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId(), candidate: !!gh.candidate };
     if (gh.candidate) return { user_code: 'WDJB-MJHT', verification_uri: 'https://github.com/login/device', expires_at: new Date(gh.flow.expires).toISOString(), interval_s: 5, app_slug: gh.candidate.slug || '' };
-    return { user_code: 'WDJB-MJHT', verification_uri: 'https://github.com/login/device', expires_at: new Date(gh.flow.expires).toISOString(), interval_s: 5, app_slug: 'agent-smith', app_owner: 'agent-grid' };
+    return { user_code: 'WDJB-MJHT', verification_uri: 'https://github.com/login/device', expires_at: new Date(gh.flow.expires).toISOString(), interval_s: 5, app_slug: 'agent-smith-ci', app_owner: 'agent-grid' };
   }
   if (route === 'GET /api/ui/github/device') return ghFlowState();
   if (route === 'DELETE /api/ui/github/device') {
@@ -1434,7 +1443,8 @@ function githubRoute(method, p, body) {
       if (gh.uiApp.slug) { out.install_url = `https://github.com/apps/${gh.uiApp.slug}/installations/new`; gh.uiApp.installed = true; }
       return out;
     }
-    const out = { items: GH_REPOS, install_url: 'https://github.com/apps/agent-smith/installations/new' };
+    if (gh.noinstall) return { items: [], error: 'no_installations', install_url: 'https://github.com/apps/agent-smith-ci/installations/new' };
+    const out = { items: GH_REPOS, install_url: 'https://github.com/apps/agent-smith-ci/installations/new' };
     if (gh.wide) out.extra_permissions = ['administration:write'];
     return out;
   }
