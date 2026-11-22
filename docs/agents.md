@@ -6,7 +6,7 @@ This runbook is for an AI agent (or a person) adding a CI machine to an Agent Sm
 - New to self-hosted runners? Read [Self-hosted runners in 5 minutes](self-hosted-runners-in-5-minutes.md) first.
 - How the pieces fit: [How Agent Smith works](how-it-works.md).
 
-**Versions.** This runbook needs Agent Smith with non-interactive setup (`--json`, `--token-file`, `--password-file`, `install.sh --non-interactive`, `agentsmith doctor`, exit codes 0–6), on main since [#97](https://github.com/agent-grid/agentsmith/pull/97). The dashboard serves the installer and the binary from its `dist/` directory, so new machines get whatever is there. If a flag is rejected as unknown, the dashboard serves an older release: ask the admin to copy current release files into `dist/` (README Quickstart step 4).
+**Versions.** This runbook needs Agent Smith with non-interactive setup (`--json`, `--token-file`, `--password-file`, `install.sh --non-interactive`, `agentsmith doctor`, exit codes 0–6), on main since [#97](https://github.com/agent-grid/agentsmith/pull/97). The dashboard serves the installer and the binary from its `dist/` directory, so new machines get whatever is there. If a flag is rejected as unknown, the dashboard serves an older release: ask the admin to copy current release files into `dist/` ([full setup, step 4](setup.md#full-setup)).
 
 **Fresh shells.** Each code block sets every variable it uses, so it runs in a new shell. Replace the placeholder values (`dashboard.example.com`, `acme/web`, `as-build-1`, `ci-web`, `build-1`) with the real ones in every block. Every block runs unchanged in `sh`, `bash` and `zsh`. Where two blocks do the same thing (HTTPS or plain HTTP, path A or path B), run only the one that fits.
 
@@ -655,7 +655,7 @@ Start with `/usr/local/bin/agentsmith doctor` as the runner account (path B: `~/
 
 ## For the admin: set up the dashboard without prompts
 
-Only if the user asked you to set up the dashboard too. Work on the dashboard host, as an account that no CI job runs as. For a data directory other than the default (`~/.agentsmith/server`, or `/var/lib/agentsmith` as root), pass `--data-dir DIR` to every `agentsmith server …` command below, and run them as the account that owns that directory. The full setup (release files in `dist/`, the service, TLS, two GitHub tokens) is in the [README Quickstart](../README.md#quickstart).
+Only if the user asked you to set up the dashboard too. Work on the dashboard host, as an account that no CI job runs as. For a data directory other than the default (`~/.agentsmith/server`, or `/var/lib/agentsmith` as root), pass `--data-dir DIR` to every `agentsmith server …` command below, and run them as the account that owns that directory. The full setup (release files in `dist/`, the service, TLS, two GitHub tokens) is in [Full setup and reference](setup.md#full-setup).
 
 **Initialize, keeping the admin password out of your output.** `--password-file` writes the generated password to a new `0600` file and never prints it. The file must not exist yet and must be outside the data directory. Give the user the path; never `cat` the file:
 

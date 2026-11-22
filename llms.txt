@@ -10,7 +10,8 @@ To add a machine to a fleet, follow docs/agents.md.
 
 - [Agent runbook](https://github.com/agent-grid/agentsmith/blob/main/docs/agents.md): end-to-end steps for an AI agent: prerequisites, install, join with a token, add a runner, verify a job ran, switch `runs-on`, exit codes, troubleshooting
 - [Self-hosted runners in 5 minutes](https://github.com/agent-grid/agentsmith/blob/main/docs/self-hosted-runners-in-5-minutes.md): diagram-first primer on runners, labels and `runs-on`, repo vs org runners, registration tokens, persistent vs ephemeral runners, security basics
-- [README](https://github.com/agent-grid/agentsmith/blob/main/README.md): what it is, quickstart for the dashboard and machines, workflow YAML, security model, CLI reference
+- [README](https://github.com/agent-grid/agentsmith/blob/main/README.md): what it is, a three-step quickstart, workflow YAML, security in brief
+- [Full setup and reference](https://github.com/agent-grid/agentsmith/blob/main/docs/setup.md): every setup step, GitHub connection, security model and known limits, CLI reference, building from source
 - [How Agent Smith works](https://github.com/agent-grid/agentsmith/blob/main/docs/how-it-works.md): architecture, processes, stats, storage, multi-machine flow and security, in diagrams
 
 ## Skills
