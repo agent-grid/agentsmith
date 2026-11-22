@@ -76,7 +76,7 @@
 #add-machine .chip.warn { color: var(--as-warn); border-color: currentColor; }
 
 /* Add machine: a dialog on Machines */
-.dlg.dlg-wide { width: min(600px, calc(100vw - 32px)); }
+.dlg.dlg-wide { width: min(800px, calc(100vw - 32px)); }
 .dlg-head { gap: 6px; margin-bottom: 14px; }
 .dlg-head h2 { margin: 0; }
 .dlg-actions { align-items: center; flex-wrap: wrap; }
@@ -136,3 +136,41 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 /* Advanced → Use your own GitHub App */
 .own-app form { margin-top: 6px; }
 .own-app input { flex: 1; min-width: 180px; }
+
+.am-reach { margin: 0 0 8px; }
+.am-tailnet { margin: 4px 0 0; }
+.am-tailnet .cmd { margin-top: 6px; }
+.dlg-head .dlg-x { margin: -4px -6px -4px 0; }
+.am-done { gap: 8px; margin: 4px 0 0; }
+.am-cmd .am-line { margin-top: 8px; }
+
+/* Add machine: the success state */
+.am-success { display: flex; flex-direction: column; gap: 8px; }
+.am-success-head { display: flex; align-items: center; gap: 12px; }
+.am-success-head h3 { margin: 0; font-size: 17px; font-weight: 600; }
+.am-bigcheck {
+  width: 40px; height: 40px; border-radius: 50%; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--as-pass); border: 2px solid var(--as-pass);
+}
+.am-bigcheck .ico { width: 22px; height: 22px; stroke-width: 2.5; }
+.am-from { margin: -4px 0 0 52px; }
+.am-proof { margin-left: 52px; min-height: 20px; }
+.am-observe { margin-left: 52px; display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 4px; }
+.am-observe .pill { white-space: normal; }
+.am-success .dlg-actions { margin-top: 8px; }
+
+/* Toast: a joined machine when the dialog is closed */
+.toast {
+  position: fixed; right: 20px; bottom: 20px; z-index: 50; display: flex; align-items: center; gap: 10px;
+  padding: 10px 10px 10px 14px; background: var(--as-surface); color: var(--as-text);
+  border: 1px solid var(--as-border-strong); border-radius: var(--as-radius); box-shadow: 0 8px 30px rgb(0 0 0 / 0.25);
+}
+/* Add machine: access line, titles, previous invitation, next-command note */
+.am-access { gap: 6px; }
+.am-title { gap: 8px; }
+.am-current .am-status, .am-previous .am-status { gap: 8px; margin: 10px 0 0; min-height: 22px; }
+.am-next { margin-top: 8px; }
+.tip-steps { margin: 6px 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.tip-steps code, .infotip-pop code { overflow-wrap: anywhere; }
+.gh-panel .gh-repos-head { margin-top: 10px; }

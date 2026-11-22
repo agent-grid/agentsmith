@@ -149,3 +149,36 @@ a.stat-value:hover { color: var(--as-link); }
   .chart .line { stroke: CanvasText; }
   .chart .area { fill: Highlight; }
 }
+
+/* Copy: one line of text that scrolls sideways, and a fixed-size icon
+ * button in its own column. The button never changes size; success is a
+ * check and a "Copied" tooltip and announcement. */
+.copybox-title { font-size: 12px; font-weight: 600; margin: 0 0 4px; }
+.copybox-frame { display: grid; grid-template-columns: minmax(0, 1fr) 36px; align-items: stretch; gap: 6px; }
+.copybox-scroll { position: relative; min-width: 0; }
+.copybox-scroll::before, .copybox-scroll::after {
+  content: ''; position: absolute; top: 1px; bottom: 1px; width: 28px; pointer-events: none; opacity: 0; transition: opacity 0.15s;
+}
+.copybox-scroll::before { left: 1px; background: linear-gradient(to right, var(--as-surface-2), transparent); border-radius: var(--as-radius-sm) 0 0 var(--as-radius-sm); }
+.copybox-scroll::after { right: 1px; background: linear-gradient(to left, var(--as-surface-2), transparent); border-radius: 0 var(--as-radius-sm) var(--as-radius-sm) 0; }
+.copybox-scroll.more-left::before, .copybox-scroll.more-right::after { opacity: 1; }
+.copybox-text {
+  margin: 0; padding: 8px 12px; white-space: pre; overflow-x: auto; height: 100%; box-sizing: border-box;
+  background: var(--as-surface-2); border: 1px solid var(--as-border); border-radius: var(--as-radius-sm);
+  font-size: 12.5px; line-height: 1.6;
+}
+.copy-btn {
+  width: 36px; min-height: 36px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  background: var(--as-surface); color: var(--as-text-muted);
+  border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); cursor: pointer;
+}
+.copy-btn.inline { width: 28px; min-height: 28px; height: 28px; }
+.copy-btn .ico { width: 15px; height: 15px; }
+.copy-btn:hover { color: var(--as-text); border-color: var(--as-text-muted); }
+.copy-btn:focus-visible { outline: none; box-shadow: var(--as-focus); }
+.copy-btn.copied { color: var(--as-pass); border-color: var(--as-pass); }
+.copy-btn:disabled { opacity: 0.5; cursor: default; }
+.copybox-hint { margin-top: 4px; }
+.copybox + .copybox { margin-top: 8px; }
+.copy-buffer { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }

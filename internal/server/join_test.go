@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -496,19 +498,29 @@ func TestShortJoinCommand(t *testing.T) {
 	const code = "asc_abcdefghijklmnop"
 	// The longest IPv4 literal (15 characters).
 	plain := shortJoinCommand("http://255.255.255.254:7878", code)
-	if plain != "curl -fsS --noproxy '*' http://255.255.255.254:7878/join/abcdefghijklmnop | sh" {
+	if plain != "curl -fsS --connect-timeout 10 -x '' http://255.255.255.254:7878/join/abcdefghijklmnop | sh" {
 		t.Fatalf("plain: %q", plain)
 	}
-	if len(plain) > 80 {
-		t.Fatalf("plain-http IPv4 command is %d characters, want ≤ 80", len(plain))
+	if len(plain) > 95 {
+		t.Fatalf("plain-http IPv4 command is %d characters, want ≤ 95", len(plain))
 	}
 	tls := shortJoinCommand("https://agentsmith.example.com", code)
-	if tls != "curl -fsS https://agentsmith.example.com/join/abcdefghijklmnop | sh" {
+	if tls != "curl -fsS --connect-timeout 10 https://agentsmith.example.com/join/abcdefghijklmnop | sh" {
 		t.Fatalf("https: %q", tls)
 	}
 	v6 := shortJoinCommand("http://[fd7a:115c::1]:7878", code)
-	if v6 != "curl -fsS --noproxy '*' 'http://[fd7a:115c::1]:7878/join/abcdefghijklmnop' | sh" {
+	if v6 != "curl -fsS --connect-timeout 10 -x '' 'http://[fd7a:115c::1]:7878/join/abcdefghijklmnop' | sh" {
 		t.Fatalf("ipv6: %q", v6)
+	}
+	// Every pasted command fails fast on an unreachable dashboard.
+	long := joinCommand("http://192.0.2.9:7878", code)
+	for _, c := range []string{plain, tls, v6, long, upgradeCommand("https://agentsmith.example.com")} {
+		if !strings.Contains(c, "--connect-timeout 10") {
+			t.Fatalf("no connect timeout: %q", c)
+		}
+	}
+	if !strings.Contains(long, "Can'\\''t reach the dashboard at http://192.0.2.9:7878. Is this machine on the same network (Tailscale)?") {
+		t.Fatalf("long command has no unreachable message: %q", long)
 	}
 	for _, c := range []string{plain, tls, v6, joinCommand("https://agentsmith.example.com", code), upgradeCommand("https://agentsmith.example.com")} {
 		if strings.Contains(c, " -L") && !strings.Contains(c, "--max-redirs 0") {
@@ -520,8 +532,8 @@ func TestShortJoinCommand(t *testing.T) {
 			t.Fatalf("short command has -L: %q", c)
 		}
 	}
-	if strings.Contains(tls, "noproxy") {
-		t.Fatal("https command has --noproxy")
+	if strings.Contains(tls, "-x ''") || strings.Contains(tls, "noproxy") {
+		t.Fatal("https command turns proxies off")
 	}
 }
 
@@ -561,5 +573,34 @@ func TestJoinScriptNotTraced(t *testing.T) {
 	line2 := strings.Split(string(body), "\n")[1]
 	if !strings.HasPrefix(line2, "set +x; ") {
 		t.Fatalf("line 2 does not turn tracing off first: %q", line2)
+	}
+}
+
+// The pasted commands fail fast, and the long one says why in one line, when
+// the dashboard cannot be reached (here: a port nothing listens on).
+func TestPastedCommandsFailFastWhenUnreachable(t *testing.T) {
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("curl is not installed")
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := "http://" + l.Addr().String()
+	l.Close()
+	run := func(cmd string) (string, error) {
+		out, err := exec.Command("/bin/sh", "-c", cmd).CombinedOutput()
+		return string(out), err
+	}
+	out, err := run(joinCommand(url, "asj_TESTTOKEN"))
+	if err == nil || !strings.Contains(out, "agentsmith: Can't reach the dashboard at "+url+". Is this machine on the same network (Tailscale)?") {
+		t.Fatalf("long command: err %v, output %q", err, out)
+	}
+	if strings.Contains(out, "not served with HTTP 200") {
+		t.Fatalf("long command blamed the answer, not the connection: %q", out)
+	}
+	out, _ = run(shortJoinCommand(url, "asc_abcdefghijklmnop"))
+	if !strings.Contains(out, "curl: (7)") {
+		t.Fatalf("short command did not fail on connect: %q", out)
 	}
 }

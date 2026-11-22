@@ -36,7 +36,9 @@ export function setupStep({ st, back, connect, saved }) {
   const name = appName();
 
   // 1. Create the GitHub app, under the user or an organization.
-  const create = h('a', { class: ['btn', cand ? null : 'primary'], target: '_blank', rel: 'noopener noreferrer' }, withIcon('arrow-right', 'Open GitHub'));
+  // One primary action per step: Create app first, then Save Client ID once
+  // the field holds one, then Connect GitHub once it is saved.
+  const create = h('a', { class: ['btn', cand ? null : 'primary'], target: '_blank', rel: 'noopener noreferrer' }, withIcon('arrow-right', 'Create app on GitHub'));
   const forOrg = h('input', { type: 'checkbox', id: 'gh-for-org' });
   const org = h('input', { type: 'text', id: 'gh-org', class: 'mono hidden', placeholder: 'organization', 'aria-label': 'Organization login', autocomplete: 'off', spellcheck: 'false', style: 'width:160px' });
   const orgErr = h('span', { class: 'gate-reason' });
@@ -53,7 +55,16 @@ export function setupStep({ st, back, connect, saved }) {
 
   // 2. Paste the Client ID.
   const idInput = h('input', { type: 'text', id: 'gh-client-id', class: 'mono', placeholder: 'Iv23li…', 'aria-label': 'Client ID', autocomplete: 'off', spellcheck: 'false', maxlength: 66, style: 'flex:1;min-width:180px' });
-  const idSave = h('button', { class: ['btn', cand ? null : 'primary'], type: 'submit' }, 'Save');
+  const idSave = h('button', { class: 'btn', type: 'submit', disabled: true }, 'Save Client ID');
+  // Save is on only for something shaped like a Client ID, and then it is
+  // the one primary action of the form.
+  const gateSave = () => {
+    const ok = CLIENT_ID_RE.test(idInput.value.trim());
+    idSave.disabled = !ok;
+    idSave.classList.toggle('primary', ok);
+    create.classList.toggle('primary', !ok && !cand);
+  };
+  idInput.addEventListener('input', () => { idMsg.textContent = ''; gateSave(); });
   const idMsg = h('div', { class: 'msg', role: 'status', 'aria-live': 'polite' });
   const idForm = h('form', { class: 'row', novalidate: true }, idInput, idSave);
   idForm.addEventListener('submit', async e => {
@@ -77,15 +88,19 @@ export function setupStep({ st, back, connect, saved }) {
     change.addEventListener('click', () => {
       idRow.replaceWith(idForm);
       idInput.value = cand.client_id;
+      gateSave();
       idInput.focus();
       idInput.select();
     });
   }
 
   // 3. Connect.
-  const go = h('button', { class: ['btn', cand ? 'primary' : null], type: 'button', id: 'gh-setup-connect', disabled: !cand }, withIcon('plug', 'Connect'));
+  // Until a Client ID is saved there is nothing to connect: say so instead
+  // of showing a dead button.
+  const go = h('button', { class: 'btn primary', type: 'button', id: 'gh-setup-connect' }, withIcon('plug', 'Connect GitHub'));
   const goMsg = h('div', { class: 'msg', role: 'status', 'aria-live': 'polite' });
   go.addEventListener('click', () => connect(go, goMsg));
+  const goRow = cand ? h('div', { class: 'row' }, go) : h('div', { class: 'small muted' }, 'Client ID required');
 
   const cancel = h('button', { class: 'btn link small', type: 'button' }, 'Cancel');
   cancel.addEventListener('click', back);
@@ -95,16 +110,16 @@ export function setupStep({ st, back, connect, saved }) {
     h('ol', { class: 'gh-steps' },
       step(1, 'Create the GitHub app', !!cand, [
         'A private app on your account or organization: Actions, Administration and Metadata read only.',
-        'No webhook, no callback URL. Agent Smith never sees a key or secret.',
+        'No webhook, no callback URL. Agent Smith never sees a key or secret: don\'t generate a private key or client secret, and the app can stay without either.',
         'Create it under the organization that owns the repos: a private app installs only on its owner.',
       ],
       h('div', { class: 'row' }, create,
         h('label', { class: 'row small', style: 'gap:6px' }, forOrg, 'for an organization'), org, orgErr),
-      h('div', { class: 'gh-step-note small' }, 'On GitHub: tick Enable Device Flow, then Create. Don\'t generate a private key or client secret.')),
+      h('div', { class: 'gh-step-note small' }, 'Tick Enable Device Flow, then Create.')),
       step(2, 'Paste the Client ID', !!cand, [
         'On the new app\'s page, under About: Client ID.',
         'It is saved as a candidate: it replaces nothing until you connect with it.',
         'A github_app_client_id in server.json wins over it.',
       ], idRow, idMsg),
-      step(3, 'Connect', false, null, h('div', { class: 'row' }, go), goMsg)));
+      step(3, 'Connect', false, null, goRow, goMsg)));
 }

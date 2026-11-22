@@ -162,10 +162,10 @@ func (s *Store) EnrollMachine(ctx context.Context, joinHash string, clock func()
 	}
 	h := m.Host
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO machines (id, display_name, token_hash, hostname, os, arch, cpu_model, cores, mem_total, kernel, uptime_s, agent_version, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO machines (id, display_name, token_hash, hostname, os, arch, cpu_model, cores, mem_total, kernel, uptime_s, agent_version, created_at, runs_as_root)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.DisplayName, m.TokenHash, h.Hostname, h.OS, h.Arch, h.CPUModel, h.Cores,
-		clampU64(h.MemTotal), h.Kernel, clampU64(h.UptimeS), h.AgentVersion, Unix(now))
+		clampU64(h.MemTotal), h.Kernel, clampU64(h.UptimeS), h.AgentVersion, Unix(now), boolInt(h.RunsAsRoot))
 	if err != nil {
 		return err
 	}

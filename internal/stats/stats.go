@@ -72,6 +72,7 @@ func hostFacts(ctx context.Context) api.Host {
 	facts := api.Host{
 		Hostname: name, OS: runtime.GOOS, Arch: runtime.GOARCH,
 		Cores: runtime.NumCPU(), AgentVersion: api.Version,
+		RunsAsRoot: os.Geteuid() == 0,
 	}
 	if cores, err := cpu.CountsWithContext(ctx, true); err == nil && cores > 0 {
 		facts.Cores = cores

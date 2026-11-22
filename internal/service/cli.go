@@ -264,12 +264,21 @@ func makeLogs(u unit, target *user.User, uid uint32) error {
 	if err != nil {
 		return errors.New("invalid service user group ID")
 	}
-	cmd := privateMkdir(dir)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: uint32(gid), Groups: []uint32{uint32(gid)}}}
+	cmd := mkdirAsAccount(dir, uid, uint32(gid))
 	if err := cmd.Run(); err != nil {
 		return errors.New("could not create service log directory as the service user")
 	}
 	return nil
+}
+
+// mkdirAsAccount is privateMkdir run as the service account, in a new
+// session: the step never holds root's controlling terminal, so a job on the
+// account cannot push keystrokes into it (TIOCSTI). Go gives it /dev/null for
+// stdin, stdout and stderr.
+func mkdirAsAccount(dir string, uid, gid uint32) *exec.Cmd {
+	cmd := privateMkdir(dir)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Credential: &syscall.Credential{Uid: uid, Gid: gid, Groups: []uint32{gid}}}
+	return cmd
 }
 
 func privateMkdir(dir string) *exec.Cmd {

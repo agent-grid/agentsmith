@@ -225,10 +225,15 @@ export function githubCard(ctx, store, adv) {
     if (view === 'token') {
       // The token keeps polling until an app connection is confirmed.
       const upgrade = connectButton({ primary: false, label: tokenAction(st), msg });
+      // Adding a repo is always one click away; it opens Advanced at the
+      // owner/repo field.
+      const add = h('button', { class: 'btn small', type: 'button' }, withIcon('plus', 'Add repository'));
+      add.addEventListener('click', () => adv.open('#repo-add'));
       body.append(
         line(pill('pass', 'Connected with a token'), spacer(), upgrade),
         msg,
-        watchList(store, { editable: true, onEmpty: { label: 'Add repository', icon: 'plus', small: true, onClick: () => adv.open('#repo-add') } }));
+        h('div', { class: 'row gh-repos-head' }, h('span', { class: 'flabel' }, 'Repositories'), spacer(), add),
+        watchList(store, { editable: true }));
       return;
     }
     // reconnect

@@ -11,9 +11,10 @@
 # one origin (a redirect is an error, never a body) and runs only when the
 # fetch succeeded with a final HTTP 200 (curl appends the status):
 #
-#   as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' '<server-url>/install.sh') &&
+#   if as_sh=$(curl -fsS --connect-timeout 10 --proto '=https' -L --max-redirs 0 -w '%{http_code}' '<server-url>/install.sh'); then
 #     case $as_sh in *200) printf '%s\n' "${as_sh%200}" | AGENTSMITH_JOIN_TOKEN=asj_... sh -s -- --join '<server-url>';;
 #     *) echo 'agentsmith: install.sh was not served with HTTP 200' >&2; false;; esac
+#   else (curl 6, 7, 28: "Can't reach the dashboard at <server-url>. …"); false; fi
 #   (plain http dashboard: --noproxy '*' instead of --proto '=https', and --allow-http after the URL)
 #   (upgrade: the same, with `sh -s -- --upgrade '<server-url>'` and no token)
 #   curl --proto '=https' --proto-redir '=https' -fsSL \
@@ -40,6 +41,8 @@
 #   --allow-downgrade  passed to `agentsmith upgrade`
 #   --re-enroll     with --join: enroll again under a new identity
 #   --name NAME     passed to `agentsmith join` (display name of this machine)
+#   --user NAME     as root, with --join: run the agent as this existing
+#                   account instead of 'agentsmith' (see "As root" below)
 #   --non-interactive
 #                   never prompt, even with a terminal: a missing join token
 #                   is an error and sudo runs with -n (no password prompt).
@@ -64,6 +67,16 @@
 #   AGENTSMITH_JOIN_TOKEN   join token for --join (never pass it as an argument;
 #                           leave it unset to be prompted instead)
 #   AGENTSMITH_NONINTERACTIVE=1  same as --non-interactive
+#   AGENTSMITH_ACCOUNT_HOME home of the 'agentsmith' account a root --join
+#                           creates (default /var/lib/agentsmith-agent)
+#
+# As root, --join creates the system account 'agentsmith' when it is missing
+# (no login, no password, no sudo, no admin group), enrolls as it and installs
+# the system service for it, so managed runners can run (they refuse root).
+# An account with sudo rights, an admin group or SSH login keys is refused.
+# Every curl has --connect-timeout 10; an unreachable dashboard stops with
+# "Can't reach the dashboard at <url>. Is this machine on the same network
+# (Tailscale)?".
 #
 # For the dashboard server (GET /install.sh, SPEC.md §5.3): line 2 of this
 # file is the base URL marker, the only line that contains it. Serve the file
@@ -83,7 +96,7 @@
 #   AGENTSMITH_BASE_URL='<public_url>/dl'; as_preset_join='<public_url>'; as_preset_allow_http=1; as_preset_token='asc_<16>'
 #
 # (as_preset_allow_http only for an approved plain-http public_url), for
-# `curl -fsS [--noproxy '*'] <public_url>/join/<code> | sh`. The presets win:
+# `curl -fsS --connect-timeout 10 [-x ''] <public_url>/join/<code> | sh`. The presets win:
 # --join, --upgrade, --join-token-file, --allow-http and AGENTSMITH_JOIN_TOKEN
 # are refused (exit 2), so the code only ever goes to the baked URL. --name,
 # --non-interactive and --re-enroll still work through `sh -s -- …`. The
@@ -128,7 +141,7 @@ usage() {
 Install the agentsmith binary, and optionally enroll or upgrade this machine.
 
   sh install.sh [--join URL [--join-token-file FILE] [--allow-http] [--name NAME]
-                [--re-enroll]] [--non-interactive]
+                [--re-enroll] [--user NAME]] [--non-interactive]
   sh install.sh --upgrade URL [--allow-http] [--allow-downgrade] [--non-interactive]
 
   --join URL         enroll with the dashboard at URL, then install the agent
@@ -143,6 +156,10 @@ Install the agentsmith binary, and optionally enroll or upgrade this machine.
   --allow-downgrade  let --upgrade install an older or unordered build
   --re-enroll        with --join: enroll again under a new identity
   --name NAME        display name for this machine on the dashboard
+  --user NAME        as root, with --join: run the agent as this existing
+                     account instead of the 'agentsmith' account the
+                     installer creates (it must have no sudo, no admin group
+                     and no SSH login keys)
   --non-interactive  never prompt: no token prompt, sudo -n only
 
 Exit status: 0 done, 1 failed, 2 bad arguments, or the exit code of
@@ -254,6 +271,21 @@ check_downloader() {
 	fi
 }
 
+# unreachable RC: after a failed curl. A host that cannot be resolved or
+# reached (curl 6, 7 or 28: the connect timeout) stops with one line naming
+# the dashboard; any other failure returns 1 to the caller.
+unreachable() {
+	case "$1" in
+	6 | 7 | 28)
+		if [ "$pinned" = 1 ]; then
+			die "Can't reach the dashboard at ${base_url%/dl}. Is this machine on the same network (Tailscale)?"
+		fi
+		die "Can't reach $base_url. Check this machine's network and DNS."
+		;;
+	esac
+	return 1
+}
+
 # A plain http base URL is a dashboard on a private overlay network: fetch it
 # directly, never through a configured proxy, since the binary and its
 # checksum come over the same path. A base URL the dashboard preset ($pinned)
@@ -265,8 +297,8 @@ download() { # url file
 			# curl exits 0 for a 3xx it does not follow (a 302 without a
 			# Location header), so the final status must be 200 as well.
 			case "$1" in
-			https://*) status=$(curl -fsS --retry 2 --proto '=https' -L --max-redirs 0 -w '%{http_code}' -o "$2" "$1") || return 1 ;;
-			*) status=$(curl -fsS --retry 2 --noproxy '*' -L --max-redirs 0 -w '%{http_code}' -o "$2" "$1") || return 1 ;;
+			https://*) status=$(curl -fsS --connect-timeout 10 --retry 2 --proto '=https' -L --max-redirs 0 -w '%{http_code}' -o "$2" "$1") || unreachable $? ;;
+			*) status=$(curl -fsS --connect-timeout 10 --retry 2 --noproxy '*' -L --max-redirs 0 -w '%{http_code}' -o "$2" "$1") || unreachable $? ;;
 			esac
 			if [ "$status" != 200 ]; then
 				rm -f "${2:?}"
@@ -275,8 +307,8 @@ download() { # url file
 			return 0
 		fi
 		case "$1" in
-		https://*) curl -fsSL --retry 2 --proto '=https' --proto-redir '=https' -o "$2" "$1" ;;
-		*) curl -fsSL --retry 2 --noproxy '*' -o "$2" "$1" ;;
+		https://*) curl -fsSL --connect-timeout 10 --retry 2 --proto '=https' --proto-redir '=https' -o "$2" "$1" || unreachable $? ;;
+		*) curl -fsSL --connect-timeout 10 --retry 2 --noproxy '*' -o "$2" "$1" || unreachable $? ;;
 		esac
 	elif [ "$wget_proxy_off" = gnu ]; then
 		# With --max-redirect=0 GNU wget fails on every 3xx, one without a
@@ -408,7 +440,7 @@ install)
 run)
 	rc=0
 	"$f" "$@" || rc=$?
-	rm -f "${f:?}"
+	rm -f "${f:?}" 2>/dev/null
 	exit "$rc"
 	;;
 exec)
@@ -525,10 +557,13 @@ sudo_declined() { # stderr-file
 	grep -E -q '^sudo: |is not allowed to execute|not in the sudoers|may not run sudo' "$1"
 }
 
-file_sum() { # file; prints nothing when it does not exist
-	if [ -f "$1" ]; then
-		cksum <"$1" 2>/dev/null || true
-	fi
+# file_stamp FILE: inode, mode, size and time of a regular file, from its
+# metadata only: never opened, so a FIFO or link swapped in by the account
+# that owns the directory cannot block or redirect root. Prints nothing
+# when it is not a regular file.
+file_stamp() {
+	# shellcheck disable=SC2012 # one known path, metadata only
+	LC_ALL=C ls -ldni -- "$1" 2>/dev/null | awk 'substr($2, 1, 1) == "-" { print $1, $2, $6, $7, $8, $9 }'
 }
 
 # True when only the owner may access FILE: no group or other permission
@@ -622,13 +657,411 @@ loopback_url() { # url
 # copy in the root-owned install directory, run by the root script after it
 # re-checked the ancestry, the copy's identity and its SHA-256, and removed
 # right after.
+# --- The agent's account (root installs) ---------------------------------------
+#
+# Run as root, --join does not leave a root agent (which only observes
+# runners): it creates the system account 'agentsmith' when it is missing,
+# with no login shell, no password, no sudo and no admin group, and its home
+# in AGENTSMITH_ACCOUNT_HOME (default /var/lib/agentsmith-agent: not
+# /var/lib/agentsmith, which is a root server's private data directory). The
+# agent enrolls as that account, so its agent home ($home/.agentsmith) is its
+# own, and the system service runs as it. --user NAME picks another existing
+# account. An account with sudo, in an admin group or with SSH login keys is
+# refused: the agent would hand runner jobs a way to root or a login.
+service_account=agentsmith
+account_home_default=/var/lib/agentsmith-agent
+# The installer marks an account it created with this root-owned 0600 file
+# in the account's home. An 'agentsmith' account without it was made by
+# someone else (often the dashboard's own service account) and is never
+# taken over silently.
+account_marker=.agentsmith-installer-account
+svc_created=0
+
+account_exists() { # name
+	id -u "$1" >/dev/null 2>&1
+}
+
+account_home() { # name; prints the account's home directory
+	if have getent; then
+		getent passwd "$1" | awk -F: 'NR == 1 { print $6 }'
+	elif have dscl; then
+		dscl . -read "/Users/$1" NFSHomeDirectory 2>/dev/null | awk 'NR == 1 { print $2 }'
+	fi
+}
+
+nologin_shell() {
+	for sh_path in /usr/sbin/nologin /sbin/nologin /usr/bin/false /bin/false; do
+		if [ -x "$sh_path" ]; then
+			printf '%s\n' "$sh_path"
+			return 0
+		fi
+	done
+	printf '/bin/false\n'
+}
+
+# free_id DIR KEY: the first ID from 400 to 499 that no macOS record uses.
+free_id() {
+	used=$(dscl . -list "$1" "$2" 2>/dev/null | awk '{ print $2 }')
+	i=400
+	while [ "$i" -lt 500 ]; do
+		if ! printf '%s\n' "$used" | grep -qx "$i"; then
+			printf '%s\n' "$i"
+			return 0
+		fi
+		i=$((i + 1))
+	done
+	return 1
+}
+
+create_account() { # name home
+	shell=$(nologin_shell)
+	say "creating the system account '$1' (home $2; no login, no password, no sudo)"
+	if have useradd; then
+		useradd --system --user-group --home-dir "$2" --no-create-home --shell "$shell" --comment "Agent Smith agent" "$1" </dev/null ||
+			die "could not create the account '$1'; create it yourself and rerun with --user NAME"
+	elif have adduser && have addgroup; then
+		# BusyBox (Alpine)
+		{ addgroup -S "$1" && adduser -S -D -H -h "$2" -s "$shell" -G "$1" -g "Agent Smith agent" "$1"; } </dev/null ||
+			die "could not create the account '$1'; create it yourself and rerun with --user NAME"
+	elif have dscl; then
+		# macOS: a hidden account with an ID below 500, like other service accounts.
+		# An existing group of that name keeps its members and ID: refuse it.
+		if dscl . -read "/Groups/$1" >/dev/null 2>&1; then
+			die "a group '$1' already exists; remove it or rerun with --user NAME to choose an existing account"
+		fi
+		if ! uid=$(free_id /Users UniqueID) || ! gid=$(free_id /Groups PrimaryGroupID); then
+			die "no free ID from 400 to 499 for the account '$1'; create it yourself and rerun with --user NAME"
+		fi
+		{
+			dscl . -create "/Groups/$1" &&
+				dscl . -create "/Groups/$1" PrimaryGroupID "$gid" &&
+				dscl . -create "/Groups/$1" Password '*' &&
+				dscl . -create "/Users/$1" &&
+				dscl . -create "/Users/$1" UniqueID "$uid" &&
+				dscl . -create "/Users/$1" PrimaryGroupID "$gid" &&
+				dscl . -create "/Users/$1" UserShell /usr/bin/false &&
+				dscl . -create "/Users/$1" NFSHomeDirectory "$2" &&
+				dscl . -create "/Users/$1" RealName "Agent Smith agent" &&
+				dscl . -create "/Users/$1" IsHidden 1 &&
+				dscl . -create "/Users/$1" Password '*'
+		} </dev/null || die "could not create the account '$1'; create it yourself and rerun with --user NAME"
+	else
+		die "cannot create the account '$1' (no useradd, adduser or dscl); create it yourself and rerun with --user NAME"
+	fi
+	# The home: new, the account's, closed to group and others; every
+	# directory above it stays root's, which the agent's path trust check
+	# requires. chown -h never follows a link. The marker says this
+	# installer made the account.
+	# The marker is written while the directory is still root's, so the
+	# account can never have put a link or file in its place.
+	if ! { mkdir "$2" && (umask 077 && : >"$2/$account_marker") && chmod 0600 "$2/$account_marker"; }; then
+		die "could not prepare and mark $2 for the account '$1'"
+	fi
+	if ! { chown -h "$1:$(id -gn "$1")" "$2" && chmod 0750 "$2"; }; then
+		die "could not prepare $2 for the account '$1'"
+	fi
+	svc_created=1
+}
+
+# check_account_home PATH: AGENTSMITH_ACCOUNT_HOME must be a new, absolute
+# directory below an existing one, never / or a system directory.
+check_account_home() {
+	case "$1" in
+	/*) ;;
+	*) die_usage "AGENTSMITH_ACCOUNT_HOME must be an absolute path" ;;
+	esac
+	case "${1%/}" in
+	'' | /bin | /boot | /dev | /etc | /home | /lib | /lib32 | /lib64 | /libx32 | /media | /mnt | /opt | /proc | /root | /run | /sbin | /srv | /sys | /tmp | /usr | /usr/* | /var | /var/lib | /var/tmp | /var/log | /var/run | /Users | /Applications | /Library | /System | /private | /private/* | /Volumes | /cores)
+		die_usage "AGENTSMITH_ACCOUNT_HOME=$1 is a system directory; choose a new one such as $account_home_default"
+		;;
+	esac
+	case "$1" in
+	*/../* | */.. | */./* | */.) die_usage "AGENTSMITH_ACCOUNT_HOME must not contain . or .. components" ;;
+	esac
+	if [ -e "$1" ] || [ -L "$1" ]; then
+		die "AGENTSMITH_ACCOUNT_HOME=$1 already exists; the installer only gives a new account a new home, so choose a path that does not exist"
+	fi
+	[ -d "$(dirname -- "$1")" ] || die "the parent of AGENTSMITH_ACCOUNT_HOME=$1 does not exist"
+}
+
+# created_by_installer NAME HOME: the root-owned 0600 marker is there.
+created_by_installer() {
+	m=$2/$account_marker
+	[ -f "$m" ] && [ ! -L "$m" ] || return 1
+	# shellcheck disable=SC2012 # one known path, metadata only
+	LC_ALL=C ls -ldn -- "$m" 2>/dev/null | awk '{ exit !(substr($1, 1, 10) == "-rw-------" && $3 == 0) }'
+}
+
+# runs_dashboard NAME HOME: the account holds a dashboard's data directory or
+# runs the dashboard service. Never an agent account, even with --user.
+runs_dashboard() {
+	for f in "$2/.agentsmith/server/server.json" "$2/.agentsmith/server/agentsmith.db"; do
+		if [ -e "$f" ] || [ -L "$f" ]; then
+			return 0
+		fi
+	done
+	if [ -f /etc/systemd/system/agentsmith-server.service ] &&
+		grep -qx "User=$1" /etc/systemd/system/agentsmith-server.service 2>/dev/null; then
+		return 0
+	fi
+	if [ -f /Library/LaunchDaemons/dev.agentsmith.server.plist ] &&
+		tr -d ' \t\n' </Library/LaunchDaemons/dev.agentsmith.server.plist 2>/dev/null | grep -q "<key>UserName</key><string>$1</string>"; then
+		return 0
+	fi
+	return 1
+}
+
+# check_account NAME: stops with one line when the agent must not run as it.
+check_account() {
+	# Every lookup fails closed: an answer we cannot read refuses the account.
+	groups=$(id -Gn "$1" 2>/dev/null) || die "could not read the groups of '$1'; nothing was installed"
+	[ -n "$groups" ] || die "could not read the groups of '$1'; nothing was installed"
+	for g in $groups; do
+		case "$g" in
+		sudo | wheel | admin | root | docker | lxd | incus | incus-admin | libvirt | libvirtd | disk)
+			die "the account '$1' is in the '$g' group, which can become root; use an account without admin rights, or leave out --user to use 'agentsmith'"
+			;;
+		esac
+	done
+	if have sudo; then
+		sudo_out=$(LC_ALL=C sudo -n -l -U "$1" 2>&1 </dev/null) || true
+		case "$sudo_out" in
+		*"may run the following"*)
+			die "the account '$1' can run commands with sudo; use an account without sudo rights, or leave out --user to use 'agentsmith'"
+			;;
+		*"not allowed to run sudo"*) ;;
+		*) die "could not check the sudo rights of '$1'; nothing was installed" ;;
+		esac
+	fi
+	# A rootful Docker socket the account can open is root, whatever the
+	# group is called.
+	for sock in /var/run/docker.sock /run/docker.sock; do
+		if [ -S "$sock" ]; then
+			# shellcheck disable=SC2012 # one known path, metadata only
+			sock_ids=$(LC_ALL=C ls -ldnL -- "$sock" 2>/dev/null | awk '{ print $3, $4 }') ||
+				die "could not read the owner of $sock; nothing was installed"
+			[ -n "$sock_ids" ] || die "could not read the owner of $sock; nothing was installed"
+			acct_ids=" $(id -u "$1") $(id -G "$1" 2>/dev/null) " ||
+				die "could not read the groups of '$1'; nothing was installed"
+			case "$acct_ids" in
+			*" ${sock_ids%% *} "* | *" ${sock_ids##* } "*)
+				die "the account '$1' can use the Docker socket $sock, which is root; use an account without Docker access, or leave out --user to use 'agentsmith'"
+				;;
+			esac
+		fi
+	done
+	# doas (Alpine, BSD-style): a rule naming the account or one of its groups.
+	if [ -e /etc/doas.conf ] || [ -e /etc/doas.d ]; then
+		doas_rules=$(cat /etc/doas.conf /etc/doas.d/*.conf 2>/dev/null) || [ -n "${doas_rules:-}" ] ||
+			die "could not read the doas rules for '$1'; nothing was installed"
+		# shellcheck disable=SC2086 # $groups is a word list
+		for who in "$1" $(printf ':%s ' $groups); do
+			if printf '%s\n' "$doas_rules" | grep -v '^[[:space:]]*#' | grep -Eq -- "[[:space:]]$who([[:space:]]|\$)"; then
+				die "the account '$1' can run commands with doas; use an account without doas rights, or leave out --user to use 'agentsmith'"
+			fi
+		done
+	fi
+	h=$(account_home "$1")
+	for k in .ssh/authorized_keys .ssh/authorized_keys2; do
+		if [ -n "$h" ] && [ -s "$h/$k" ]; then
+			die "the account '$1' has SSH login keys ($h/$k); use an account nobody logs in to, or leave out --user to use 'agentsmith'"
+		fi
+	done
+}
+
+# resolve_service_account: sets $svc_user, $svc_home and, unless
+# AGENTSMITH_HOME is set, $agent_home. Root installs only.
+resolve_service_account() {
+	if [ -z "$svc_user" ] && [ -z "${AGENTSMITH_HOME:-}" ] && [ -f "${HOME:-/nonexistent}/.agentsmith/agent.json" ]; then
+		# Enrolled as root by an earlier installer: keep that enrollment.
+		svc_user=root
+		svc_home=$HOME
+		warn "this machine was enrolled as root by an earlier installer, so its agent only observes runners; to move it to 'agentsmith' keeping its state, see \"Move a root agent\" in docs/agents.md"
+		return 0
+	fi
+	if [ "$svc_user" = root ]; then
+		svc_home=$HOME
+		warn "--user root: the agent runs as root, which only observes runners and never creates managed ones"
+		return 0
+	fi
+	# A repeat join: the installed agent service already names its account
+	# (an earlier --user, or 'agentsmith'); check enrollment as that one.
+	if [ -z "$svc_user" ]; then
+		u=$(installed_agent_account)
+		case "$u" in
+		'' | root) ;;
+		*[!A-Za-z0-9._-]* | -*) die "the installed agent service names an unexpected account; nothing was changed" ;;
+		*) if account_exists "$u"; then svc_user=$u; fi ;;
+		esac
+	fi
+	if [ -z "$svc_user" ]; then
+		svc_user=$service_account
+		if ! account_exists "$svc_user"; then
+			check_account_home "${AGENTSMITH_ACCOUNT_HOME:-$account_home_default}"
+			create_account "$svc_user" "${AGENTSMITH_ACCOUNT_HOME:-$account_home_default}"
+		else
+			h=$(account_home "$svc_user")
+			if [ -z "$h" ] || ! created_by_installer "$svc_user" "$h"; then
+				die "an '$svc_user' account already exists; rerun with --user NAME to choose a dedicated account"
+			fi
+			svc_created=1
+		fi
+	elif ! account_exists "$svc_user"; then
+		die_usage "--user $svc_user: no such account"
+	fi
+	[ "$(id -u "$svc_user")" != 0 ] || die "the account '$svc_user' has user ID 0; use an account without root rights"
+	svc_home=$(account_home "$svc_user")
+	[ -n "$svc_home" ] || die "cannot find the home directory of '$svc_user'"
+	if runs_dashboard "$svc_user" "$svc_home"; then
+		die "the account '$svc_user' runs an Agent Smith dashboard (its data or service); CI jobs must never run as it, so choose another account with --user NAME"
+	fi
+	check_account "$svc_user"
+	if [ -z "${AGENTSMITH_HOME:-}" ]; then
+		agent_home=$svc_home/.agentsmith
+	fi
+}
+
+# detach CMD...: runs CMD in a new session, so it has no controlling
+# terminal. A step root runs as another account must not keep root's
+# terminal: a job on that account could ptrace the step (same UID) and push
+# keystrokes into root's terminal with TIOCSTI, which root would run.
+# Linux: util-linux or BusyBox setsid (-w waits for the command and returns
+# its status). macOS has no setsid command; /usr/bin/perl ships with it, and
+# perl forks, calls setsid() in the child and execs CMD there while the
+# parent waits and passes the status on. Without either it refuses.
+detach() {
+	if have setsid; then
+		if setsid -w true </dev/null >/dev/null 2>&1; then
+			setsid -w "$@"
+		else
+			# BusyBox setsid has no -w. Inside $( ) this shell is not a
+			# process group leader, so setsid does not fork and the status
+			# is the command's.
+			setsid "$@"
+		fi
+	elif have perl; then
+		# shellcheck disable=SC2016 # perl code, not shell
+		perl -MPOSIX -e '
+			defined(my $pid = fork) or die "agentsmith: fork: $!\n";
+			if ($pid) { waitpid($pid, 0); exit(($? & 127) ? 128 + ($? & 127) : $? >> 8); }
+			POSIX::setsid() != -1 or die "agentsmith: setsid: $!\n";
+			exec { $ARGV[0] } @ARGV or die "agentsmith: cannot run $ARGV[0]: $!\n";' "$@"
+	else
+		die "cannot run a step as another account without this terminal: no setsid or perl on this machine; install util-linux (setsid) and run this again"
+	fi
+}
+
+# as_account_run NAME CMD...: CMD as that account, in a new session, with
+# nothing of root's beyond what it is given: a fresh environment (env -i:
+# PATH, HOME, USER, LOGNAME, LANG and the agent home) and no descriptors
+# above 2. A job on the account can read the step's /proc/<pid>/environ.
+as_account_run() {
+	u=$1
+	shift
+	set -- env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME="$svc_home" USER="$u" LOGNAME="$u" LANG=C \
+		AGENTSMITH_HOME="$agent_home" "$@"
+	if have runuser; then
+		detach runuser -u "$u" -- "$@" 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
+	elif have sudo; then
+		detach sudo -n -u "$u" -- "$@" 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
+	else
+		# shellcheck disable=SC2016 # expanded by the account's shell
+		detach su -s /bin/sh "$u" -c 'exec "$0" "$@"' "$@" 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
+	fi
+}
+
+# installed_agent_account: the account the installed system agent service
+# runs as (systemd User=, launchd UserName), or nothing.
+# AGENTSMITH_INSTALLER_TEST_ROOT (installer tests only) prefixes the unit paths.
+installed_agent_account() {
+	unit=${AGENTSMITH_INSTALLER_TEST_ROOT:-}/etc/systemd/system/agentsmith-agent.service
+	plist=${AGENTSMITH_INSTALLER_TEST_ROOT:-}/Library/LaunchDaemons/dev.agentsmith.agent.plist
+	if [ -f "$unit" ]; then
+		sed -n 's/^User=//p' "$unit" 2>/dev/null | head -n 1
+	elif [ -f "$plist" ]; then
+		tr -d ' \t\n' <"$plist" 2>/dev/null |
+			sed -n 's/.*<key>UserName<\/key><string>\([^<]*\)<\/string>.*/\1/p'
+	fi
+}
+
+# upgrade_account: for --upgrade as root, the agent's account: the installed
+# service's, else an 'agentsmith' account this installer made. Its probe
+# then runs as that account, like a --join's.
+upgrade_account() {
+	u=$(installed_agent_account)
+	if [ -z "$u" ] && account_exists "$service_account"; then
+		h=$(account_home "$service_account")
+		if [ -n "$h" ] && created_by_installer "$service_account" "$h"; then
+			u=$service_account
+		fi
+	fi
+	case "$u" in
+	'' | root) return 0 ;;
+	*[!A-Za-z0-9._-]* | -*) die "the installed agent service names an unexpected account; nothing was changed" ;;
+	esac
+	account_exists "$u" || return 0
+	svc_user=$u
+	svc_home=$(account_home "$u")
+	[ -n "$svc_home" ] || die "cannot find the home directory of '$u'"
+	if [ -z "${AGENTSMITH_HOME:-}" ]; then
+		agent_home=$svc_home/.agentsmith
+	fi
+}
+
+# as_account NAME CMD...: runs CMD as that account with no controlling
+# terminal. stdin is the caller's (a pipe, or /dev/null); stdout and stderr go
+# into a pipe that root reads and relays line by line once CMD is done, so
+# the account never holds a descriptor of root's terminal. Returns CMD's
+# status. Root only.
+as_account() {
+	acct_out=$(as_account_run "$@" 2>&1; printf '\nagentsmith-rc:%s' "$?")
+	case "$acct_out" in
+	*agentsmith-rc:*)
+		acct_rc=${acct_out##*agentsmith-rc:}
+		acct_out=${acct_out%agentsmith-rc:*}
+		;;
+	*) acct_rc=1 ;;
+	esac
+	case "$acct_rc" in
+	'' | *[!0-9]*) acct_rc=1 ;;
+	esac
+	acct_out=${acct_out%"
+"}
+	if [ -n "$acct_out" ]; then
+		printf '%s\n' "$acct_out" | while IFS= read -r acct_line || [ -n "$acct_line" ]; do
+			printf '%s\n' "$acct_line"
+		done
+	fi
+	return "$acct_rc"
+}
+
 check_enrollment() { # bin
 	probe=$1
 	set -- join --check "$server_url"
 	if [ "$allow_http" = 1 ]; then
 		set -- "$@" --allow-http
 	fi
-	if [ "$(id -u)" = 0 ]; then
+	if [ "$(id -u)" = 0 ] && [ -n "${svc_user:-}" ] && [ "$svc_user" != root ]; then
+		# The agent's files belong to its account, and the agent refuses them
+		# to root: ask as that account, through the same no-terminal step.
+		# Root checked the protected copy first; the account cannot change
+		# it (root's directory) and root removes it afterwards.
+		choose_install_dir
+		make_root_dir
+		protected_copy "$probe"
+		probe_rc=0
+		probe_out=$(as_account "$svc_user" /bin/sh -c "$root_script" sh run "$install_dir" "$stage" "$want" "$@" </dev/null) || probe_rc=$?
+		rm -f "${install_dir:?}/${stage:?}"
+		root_copy=""
+		enrollment=${probe_out##*"
+"}
+		probe_rest=${probe_out%"$enrollment"}
+		if [ -n "$probe_rest" ]; then
+			printf '%s' "$probe_rest" >&2
+		fi
+		[ "$probe_rc" = 0 ] ||
+			die "could not tell whether this machine is enrolled with $server_url (see the error above); nothing was changed"
+	elif [ "$(id -u)" = 0 ]; then
 		choose_install_dir
 		make_root_dir
 		protected_copy "$probe"
@@ -659,20 +1092,25 @@ join_machine() { # bin; sets $runner_failed
 		set -- "$@" --re-enroll
 	fi
 	agent_json=$agent_home/agent.json
-	before=$(file_sum "$agent_json")
+	before=$(file_stamp "$agent_json")
 	say "enrolling with $server_url"
 	# The token goes to agentsmith on stdin ("-"): never in argv, never in an
 	# environment, never printed. printf is a shell builtin, so the token does
 	# not appear in the process list either.
 	set +e
-	printf '%s\n' "$join_token" | AGENTSMITH_HOME=$agent_home "$bin" "$@"
+	if [ "$(id -u)" = 0 ] && [ "$svc_user" != root ]; then
+		# Enroll as the agent's account, so its agent home is its own.
+		printf '%s\n' "$join_token" | as_account "$svc_user" "$bin" "$@"
+	else
+		printf '%s\n' "$join_token" | AGENTSMITH_HOME=$agent_home "$bin" "$@"
+	fi
 	join_rc=$?
 	set -e
 	join_token=""
 	if [ "$join_rc" = 0 ]; then
 		return 0
 	fi
-	after=$(file_sum "$agent_json")
+	after=$(file_stamp "$agent_json")
 	if [ -n "$after" ] && [ "$after" != "$before" ]; then
 		# `agentsmith join` saves the enrollment before it sets up a runner from
 		# the token's runner spec, so this failure was the runner only.
@@ -692,7 +1130,8 @@ install_service() { # bin
 	bin=$1
 	user=$(id -un)
 	if [ "$(id -u)" = 0 ]; then
-		say "installing the agent service (system service running as root)"
+		user=${svc_user:-$user}
+		say "installing the agent service (system service running as $user)"
 		AGENTSMITH_HOME=$agent_home /bin/sh -c "$root_script" sh exec "$install_dir" agentsmith "$want" service install agent --user "$user" </dev/null ||
 			die "service install failed; the enrollment is saved in $agent_home; retry with: AGENTSMITH_HOME=$agent_home $bin service install agent --user $user"
 		return 0
@@ -805,6 +1244,7 @@ main() {
 	allow_downgrade=0
 	re_enroll=0
 	join_token_file=""
+	svc_user=""
 	if [ "${AGENTSMITH_NONINTERACTIVE:-}" = 1 ]; then
 		non_interactive=1
 	fi
@@ -843,6 +1283,15 @@ main() {
 			;;
 		--non-interactive)
 			non_interactive=1
+			shift
+			;;
+		--user)
+			[ $# -ge 2 ] || die_usage "--user needs an account name"
+			svc_user=$2
+			shift 2
+			;;
+		--user=*)
+			svc_user=${1#--user=}
 			shift
 			;;
 		--name)
@@ -891,8 +1340,8 @@ main() {
 	agent_home=${AGENTSMITH_HOME:-${HOME:?HOME is not set}/.agentsmith}
 	case "$mode" in
 	install)
-		if [ "$allow_http" = 1 ] || [ -n "$join_name" ] || [ -n "$join_token_file" ] || [ "$allow_downgrade" = 1 ] || [ "$re_enroll" = 1 ]; then
-			die_usage "--allow-http, --name, --join-token-file, --allow-downgrade and --re-enroll only apply with --join or --upgrade"
+		if [ "$allow_http" = 1 ] || [ -n "$join_name" ] || [ -n "$join_token_file" ] || [ "$allow_downgrade" = 1 ] || [ "$re_enroll" = 1 ] || [ -n "$svc_user" ]; then
+			die_usage "--allow-http, --name, --join-token-file, --allow-downgrade, --re-enroll and --user only apply with --join or --upgrade"
 		fi
 		;;
 	*)
@@ -900,9 +1349,15 @@ main() {
 		http://?* | https://?*) ;;
 		*) die_usage "--$mode needs an http:// or https:// URL" ;;
 		esac
-		if [ "$mode" = upgrade ] && { [ -n "$join_name" ] || [ "$re_enroll" = 1 ] || [ -n "$join_token_file" ]; }; then
-			die_usage "--name, --join-token-file and --re-enroll only apply with --join"
+		if [ "$mode" = upgrade ] && { [ -n "$join_name" ] || [ "$re_enroll" = 1 ] || [ -n "$join_token_file" ] || [ -n "$svc_user" ]; }; then
+			die_usage "--name, --join-token-file, --re-enroll and --user only apply with --join"
 		fi
+		if [ -n "$svc_user" ] && [ "$(id -u)" != 0 ]; then
+			die_usage "--user only applies when the installer runs as root; as $(id -un), the agent runs as $(id -un)"
+		fi
+		case "$svc_user" in
+		*[!A-Za-z0-9._-]* | -*) die_usage "--user needs an account name (letters, digits, . _ -)" ;;
+		esac
 		if [ "$mode" = join ] && [ "$allow_downgrade" = 1 ]; then
 			die_usage "--allow-downgrade only applies with --upgrade"
 		fi
@@ -979,6 +1434,14 @@ main() {
 	# Before a token is asked for, a binary is installed or a service touched,
 	# the verified download (never an older agentsmith on PATH) says whether
 	# this machine is already enrolled with the dashboard.
+	# As root, --join enrolls and runs the agent as a dedicated account, so
+	# managed runners can run (they refuse root). Resolved before the
+	# enrollment check, which reads that account's agent home.
+	if [ "$mode" = join ] && [ "$(id -u)" = 0 ]; then
+		resolve_service_account
+	elif [ "$mode" = upgrade ] && [ "$(id -u)" = 0 ]; then
+		upgrade_account
+	fi
 	if [ "$mode" != install ]; then
 		check_enrollment "$downloaded"
 		case "$mode:$enrollment" in
@@ -1014,9 +1477,6 @@ main() {
 	fi
 
 	if [ "$mode" = join ]; then
-		if [ "$(id -u)" = 0 ]; then
-			warn "running as root: this machine will enroll, but managed runners refuse to run as root, so no runner can be created here; run the installer as a regular account to get managed runners"
-		fi
 		# The machine is not enrolled with this server: only now is a token
 		# read, from the file, the environment or the terminal.
 		if [ -n "$join_token_file" ]; then
@@ -1055,6 +1515,13 @@ main() {
 			die "enrolled and the agent service is installed, but the runner was not created (see the warning above)"
 		fi
 		say "done; this machine should appear on the dashboard within 15 seconds"
+		if [ "$(id -u)" = 0 ] && [ "$svc_user" != root ]; then
+			if [ "$svc_created" = 1 ]; then
+				say "Installed: agent runs as '$svc_user' (no sudo); runners will run as this account."
+			else
+				say "Installed: agent runs as '$svc_user'; runners will run as this account."
+			fi
+		fi
 	elif agent_service_exists; then
 		say "note: an agent service is installed; the running agent keeps its old binary until it restarts (run: $bin upgrade)"
 	fi

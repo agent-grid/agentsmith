@@ -10,6 +10,7 @@ import { osIcon } from '../icons/platform.js';
 import * as ag from '../agent.js';
 import { drainChip } from '../drain.js';
 import { openAddMachine } from '../addmachine.js';
+import { isHighlighted } from '../joined.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Machines';
@@ -140,5 +141,5 @@ export function view(ctx, data) {
       num: true, cell: m => (isNum(m.utilization_pct) ? h('span', { class: m.status === 'offline' ? 'muted' : null }, fmtPct(m.utilization_pct, 0)) : na()) },
   ];
   main.appendChild(ui.panel(`${items.length} machines · ${online} online`,
-    ui.table(cols, items, { rowHref: m => `#/machines/${encodeURIComponent(m.id)}`, rowClass: m => (m.status === 'offline' ? 'offline-row' : null) }), { flush: true }));
+    ui.table(cols, items, { rowHref: m => `#/machines/${encodeURIComponent(m.id)}`, rowClass: m => [m.status === 'offline' ? 'offline-row' : '', isHighlighted(m.id) ? 'row-new' : ''].filter(Boolean).join(' ') || null }), { flush: true }));
 }

@@ -132,6 +132,28 @@ ls -l /usr/local/bin/agentsmith       # owned by root, not writable by others
 
 Run as root without `--join`, the installer only verifies the SHA-256 and installs the binary. It joins nothing. `--non-interactive` makes it never prompt.
 
+Run as root **with** `--join` (for example the dashboard's short command `curl -fsS --connect-timeout 10 … /join/<code> | sh` pasted into a root shell), the installer does not leave a root agent, which could only observe runners. It creates the system account `agentsmith` if it is missing (no login shell, no password, no sudo, no admin group, home `/var/lib/agentsmith-agent`), enrolls as that account with the token on stdin, installs the system service with `--user agentsmith`, and ends with `Installed: agent runs as 'agentsmith' (no sudo); runners will run as this account.` Pass `--user NAME` to use an existing account instead; one in the `sudo`, `wheel`, `admin`, `root`, `docker`, `lxd`, `incus`, `libvirt` or `disk` group, with sudo or doas rights, with SSH login keys, or that runs an Agent Smith dashboard is refused in one line. An `agentsmith` account the installer did not create itself is never taken over: choose an account with `--user`. Runner jobs can write files in the account's home, including `~/.ssh/authorized_keys`, so add `DenyUsers agentsmith` to `/etc/ssh/sshd_config` on machines that run sshd. Every download carries `--connect-timeout 10`; a machine that cannot reach the dashboard stops with `Can't reach the dashboard at <url>. Is this machine on the same network (Tailscale)?`.
+
+### Move a root agent to the `agentsmith` account
+
+A machine enrolled as root by an earlier installer runs an observe-only agent: it never starts managed runners. Move it without losing its state:
+
+1. On the dashboard, drain it (Manage → Drain) and wait for **Drained**: no runner jobs are running.
+2. On the machine, stop the root agent. Its state stays where it is:
+   ```sh
+   sudo agentsmith service uninstall agent
+   ```
+3. Set the state aside. It is kept, not deleted:
+   ```sh
+   sudo mv ~root/.agentsmith ~root/.agentsmith.root-agent
+   ```
+4. Paste a new Add machine command as root. The installer creates the `agentsmith` account, enrolls the agent as it and installs its system service.
+5. When the new machine reads **Online · First heartbeat received**, disconnect the old one on the dashboard (Manage → Disconnect).
+
+Runners the root agent only observes keep running throughout and are never touched: they are other accounts' processes (see #122).
+
+Keep `~root/.agentsmith.root-agent` until the new agent has run for a while; it is the old identity's enrollment and logs.
+
 ### Path B: only the runner account
 
 Path B is for a shell in the runner account itself. Two ways to get one:

@@ -38,16 +38,18 @@ func (m MachineRow) Current(now time.Time) bool {
 const CurrentSQL = `(m.last_seen_at >= ? AND (m.rejected_last_at IS NULL OR m.rejected_last_at < m.last_seen_at))`
 
 const machineCols = `id, display_name, hostname, os, arch, cpu_model, cores, mem_total, kernel, uptime_s, agent_version, created_at, last_seen_at,
-	protocol_version, rejected_reason, rejected_since, rejected_last_at`
+	protocol_version, rejected_reason, rejected_since, rejected_last_at, runs_as_root`
 
 func scanMachine(sc interface{ Scan(...any) error }) (MachineRow, error) {
 	var m MachineRow
 	var mem, up, created int64
 	var seen, since, last sql.NullInt64
 	var reason string
+	var root int
 	err := sc.Scan(&m.ID, &m.DisplayName, &m.Host.Hostname, &m.Host.OS, &m.Host.Arch, &m.Host.CPUModel,
 		&m.Host.Cores, &mem, &m.Host.Kernel, &up, &m.Host.AgentVersion, &created, &seen,
-		&m.ProtocolVersion, &reason, &since, &last)
+		&m.ProtocolVersion, &reason, &since, &last, &root)
+	m.Host.RunsAsRoot = root != 0
 	if err != nil {
 		return m, err
 	}

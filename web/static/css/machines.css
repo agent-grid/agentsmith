@@ -151,3 +151,8 @@ code .nobr { white-space: nowrap; }
 .drain-box .spacer { flex: 1; }
 .dlg-form .dlg-choices input, .dlg-check input { width: auto; flex: none; margin: 0; }
 .dlg-choices label { justify-content: flex-start; }
+
+/* A machine that just joined: its row glows, then fades */
+@keyframes row-new { from { background: color-mix(in srgb, var(--as-pass) 22%, transparent); } to { background: transparent; } }
+tr.row-new > td { animation: row-new 4s ease-out; }
+@media (prefers-reduced-motion: reduce) { tr.row-new > td { animation: none; background: color-mix(in srgb, var(--as-pass) 14%, transparent); } }

@@ -392,6 +392,8 @@ Errors are one line on stderr, `agentsmith: error: …`, ending with the next st
 | `this machine is not enrolled (no agent.json in …)` (exit 3) | Join as the runner account. |
 | `unsafe agent home: … is owned by uid N; agent state and every directory on its path must be owned by uid M or root` | The agent home or a parent belongs to another account: fix the owner, or set `AGENTSMITH_HOME` to a directory this account owns. |
 | `… is writable by group or others (mode …)`, or `… has an ACL entry that lets another account change it` | Remove that write access (`chmod go-w`, or `chmod -a` / `setfacl -x`). |
+| `Can't reach the dashboard at <url>. Is this machine on the same network (Tailscale)?` (installer), or the short command's `curl: (7)` / `(28)` | The machine has no path to the dashboard (often: not on the tailnet). | Join the network first (`curl -fsSL https://tailscale.com/install.sh \| sh`, then `tailscale up`), then paste the command again. |
+| `the account '…' can run commands with sudo` / `is in the 'sudo' group` / `has SSH login keys` (root installer) | `--user NAME` (or an existing `agentsmith`) is not a plain service account. | Use an account without sudo, admin groups or SSH keys, or leave out `--user` so the installer creates `agentsmith`. |
 | `agent runs as root: managed runners are observed only and never started` (agent log) | Reinstall the service for the runner account: `sudo /usr/local/bin/agentsmith service install agent --user ci-web`. |
 | `server.auth` fails in `doctor` | `refused this machine's credential`: revoked, so get a new join token. Otherwise fix the network or the server; do not re-enroll. |
 | `runner add must run as the runner's non-root user, not root` | Run it through `sudo -iu ci-web`, not as root. |

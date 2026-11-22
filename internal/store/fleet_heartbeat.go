@@ -58,11 +58,11 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	protocol := max(hb.ProtocolVersion, 1)
 	res, err := tx.ExecContext(ctx,
 		`UPDATE machines SET hostname = ?, os = ?, arch = ?, cpu_model = ?, cores = ?, mem_total = ?, kernel = ?,
-		        uptime_s = ?, agent_version = ?, last_seen_at = ?, protocol_version = ?
+		        uptime_s = ?, agent_version = ?, last_seen_at = ?, protocol_version = ?, runs_as_root = ?
 		 WHERE id = ? AND revoked_at IS NULL AND token_hash IS NOT NULL
 		   AND (last_seen_at IS NULL OR last_seen_at <= ?)`,
 		h.Hostname, h.OS, h.Arch, h.CPUModel, h.Cores, clampU64(h.MemTotal), h.Kernel,
-		clampU64(h.UptimeS), h.AgentVersion, Unix(now), protocol, machineID, Unix(now))
+		clampU64(h.UptimeS), h.AgentVersion, Unix(now), protocol, boolInt(h.RunsAsRoot), machineID, Unix(now))
 	if err := oneRow(res, err); errors.Is(err, ErrNotFound) {
 		var live int
 		if err := tx.QueryRowContext(ctx,
@@ -262,4 +262,12 @@ func (s *Store) RecordRefusal(ctx context.Context, machineID string, now time.Ti
 		return err
 	}
 	return tx.Commit()
+}
+
+// boolInt stores a Go bool in an INTEGER 0/1 column.
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }

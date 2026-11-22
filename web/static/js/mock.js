@@ -3,6 +3,7 @@
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { ApiError } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
+import { TS_SUFFIX } from './reach.js';
 
 // ---------------------------------------------------------------------------
 // Deterministic randomness
@@ -47,14 +48,16 @@ const DATA_START = T0 - HISTORY_DAYS * DAY;
 const OUTAGE = HEALTHY ? null : [T0 - 8 * HOUR, T0 - 8 * HOUR + 45 * MIN];
 const inOutage = t => !!OUTAGE && t >= OUTAGE[0] && t < OUTAGE[1];
 const PUBLIC_URL = 'https://agentsmith.example.com';
+// ?mock=tailnet: a plain-http dashboard on a tailnet name.
+const TAILNET_URL = `http://dashboard.example${TS_SUFFIX}:7878`;
 // This server's build and protocol window (SPEC.md §9.1).
 const SERVER_VERSION = 'v0.4.0';
 const PROTOCOL = 2, PROTOCOL_MIN = 1;
 // The bootstrap prefix the server's join and upgrade commands share: the
 // script is fetched from this origin only (no redirect) and runs only when
 // the fetch succeeded.
-const fetchScript = url => `as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' '${url}/install.sh') && case $as_sh in *200) printf '%s\\n' "\${as_sh%200}" |`;
-const fetchScriptEnd = `;; *) echo 'agentsmith: install.sh was not served with HTTP 200' >&2; false;; esac`;
+const fetchScript = url => `if as_sh=$(curl -fsS --connect-timeout 10 --proto '=https' -L --max-redirs 0 -w '%{http_code}' '${url}/install.sh'); then case $as_sh in *200) printf '%s\\n' "\${as_sh%200}" |`;
+const fetchScriptEnd = `;; *) echo 'agentsmith: install.sh was not served with HTTP 200' >&2; false;; esac; else case $? in 6|7|28) echo 'agentsmith: Can'\\''t reach the dashboard at ${PUBLIC_URL}. Is this machine on the same network (Tailscale)?' >&2;; *) echo 'agentsmith: install.sh was not served with HTTP 200' >&2;; esac; false; fi`;
 const UPGRADE_COMMAND = `${fetchScript(PUBLIC_URL)} sh -s -- --upgrade '${PUBLIC_URL}'${fetchScriptEnd}`;
 
 // ---------------------------------------------------------------------------
@@ -926,11 +929,25 @@ function machinesList(mode) {
   const data = scenarioData(mode);
   const now = Date.now();
   const items = data.machines.map(m => machineView(data, m, now));
-  // A machine joins about 8 s after an Add machine command is made.
-  if (state.joinAt && now >= state.joinAt && items.length) {
-    items.push({ ...items[0], id: 'build-5', display_name: 'build-5', created_at: iso(state.joinAt), last_seen_at: iso(now), drain: undefined, returning: false, status: 'online' });
-  }
+  if (joinedYet(now)) items.push(joinedMachine(machineView(scenarioData(''), MACHINES[0], now), now));
   return { items };
+}
+
+// A machine joins about 8 s after an Add machine command is made, in every
+// scenario (an empty fleet too). Its first heartbeat lands about 5 s later.
+// ?mock=rootagent: its agent runs as root (observe-only). The list and the
+// detail page build it from the same seed machine.
+function joinedYet(now) {
+  return !!state.joinAt && now >= state.joinAt;
+}
+
+function joinedMachine(base, now) {
+  const beat = now >= state.joinAt + 5000;
+  return {
+    ...base, id: JOINED_ID, display_name: JOINED_ID, created_at: iso(state.joinAt), drain: undefined, returning: false,
+    status: beat ? 'online' : 'offline', last_seen_at: beat ? iso(now) : null, latest: beat ? base.latest : null,
+    host: { ...base.host, hostname: JOINED_ID, runs_as_root: SCENARIO === 'rootagent' },
+  };
 }
 
 function findMachine(mode, id) {
@@ -940,7 +957,11 @@ function findMachine(mode, id) {
   return { data, m };
 }
 
+// The machine a mock Add machine command enrolled (see machinesList).
+const JOINED_ID = 'build-5';
+
 function machineDetail(id, q, mode) {
+  if (id === JOINED_ID && joinedYet(Date.now())) return joinedMachine(machineDetail(MACHINES[0].id, q, ''), Date.now());
   const win = sampleWindow(windowOf(q));
   const { data, m } = findMachine(mode, id);
   const now = Date.now();
@@ -1325,7 +1346,10 @@ function putSettings(body) {
 }
 
 function getSettings() {
-  return { ...state.cur, watched_repos: [...state.cur.watched_repos], github_app: ghConnection() };
+  const out = { ...state.cur, watched_repos: [...state.cur.watched_repos], github_app: ghConnection() };
+  // ?mock=tailnet: a dashboard on a tailnet name (Add machine shows the hint).
+  if (SCENARIO === 'tailnet') out.public_url = TAILNET_URL;
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -1513,9 +1537,15 @@ function joinToken(body) {
     id,
     token,
     expires_at: iso(Date.now() + ttl * MIN),
-    command: `${fetchScript(PUBLIC_URL)} AGENTSMITH_JOIN_TOKEN=${token} sh -s -- --join '${PUBLIC_URL}'${fetchScriptEnd}`,
+    command: SCENARIO === 'tailnet'
+      ? `if as_sh=$(curl -fsS --connect-timeout 10 --noproxy '*' -L --max-redirs 0 -w '%{http_code}' '${TAILNET_URL}/install.sh'); then case $as_sh in *200) printf '%s\\n' "\${as_sh%200}" | AGENTSMITH_JOIN_TOKEN=${token} sh -s -- --join '${TAILNET_URL}' --allow-http${fetchScriptEnd.replace(PUBLIC_URL, TAILNET_URL)}`
+      : `${fetchScript(PUBLIC_URL)} AGENTSMITH_JOIN_TOKEN=${token} sh -s -- --join '${PUBLIC_URL}'${fetchScriptEnd}`,
   };
-  if (short) out.short_command = `curl -fsS ${PUBLIC_URL}/join/${token.slice(4)} | sh`;
+  if (short) {
+    out.short_command = SCENARIO === 'tailnet'
+      ? `curl -fsS --connect-timeout 10 -x '' ${TAILNET_URL}/join/${token.slice(4)} | sh`
+      : `curl -fsS --connect-timeout 10 ${PUBLIC_URL}/join/${token.slice(4)} | sh`;
+  }
   return out;
 }
 
