@@ -42,6 +42,10 @@ const HEALTHY = (() => { try { return sessionStorage.getItem('agentsmith.mock') 
 const SCENARIO = (() => { try { return sessionStorage.getItem('agentsmith.mock') || ''; } catch { return ''; } })();
 const HISTORY_DAYS = 10;
 const DATA_START = T0 - HISTORY_DAYS * DAY;
+// A fleet-wide sample gap (a network outage) 8 h before load, 45 min long,
+// so the Overview runner chart shows "no data". ?mock=healthy has none.
+const OUTAGE = HEALTHY ? null : [T0 - 8 * HOUR, T0 - 8 * HOUR + 45 * MIN];
+const inOutage = t => !!OUTAGE && t >= OUTAGE[0] && t < OUTAGE[1];
 const PUBLIC_URL = 'https://agentsmith.example.com';
 // This server's build and protocol window (SPEC.md §9.1).
 const SERVER_VERSION = 'v0.4.0';
@@ -115,6 +119,14 @@ const DRAINS = new Map(HEALTHY ? [] : [
   ['m-3e8a5f60', { kind: 'overridden', from: T0 - 2 * HOUR, until: 'undrain', by: 'dashboard', overriddenAt: T0 - HOUR - 48 * MIN }],
   ['m-6b1f0e47', { kind: 'pending', from: T0 - 12 * MIN, until: 'reboot', by: 'cli' }],
 ]);
+// Closed drain intervals by machine id, kept when a drain ends so past
+// buckets stay clipped (SPEC §6).
+const DRAIN_HISTORY = new Map();
+function closeDrain(id, d, now) {
+  const list = DRAIN_HISTORY.get(id) || [];
+  list.push({ from: d.from, to: d.overriddenAt || now });
+  DRAIN_HISTORY.set(id, list);
+}
 let nextRev = T0;
 for (const d of DRAINS.values()) d.rev = Math.round(d.from);
 
@@ -547,7 +559,22 @@ function sampleWindow(win) {
 // Did machine m report samples at b0? Offline time and time before the
 // history starts have none.
 function hasSamples(m, b0) {
-  return b0 >= DATA_START && b0 >= m.created_at && machineOnline(m, b0);
+  return b0 >= DATA_START && b0 >= m.created_at && machineOnline(m, b0) && !inOutage(b0);
+}
+
+// A drain interval runs from the request to its end (SPEC §6); an
+// overridden drain ended when the machine undrained locally. Ended drains
+// keep their closed interval, so history does not change on undrain.
+function inDrain(m, t) {
+  const d = DRAINS.get(m.id);
+  if (d && t >= d.from && !(d.overriddenAt && t >= d.overriddenAt)) return true;
+  return (DRAIN_HISTORY.get(m.id) || []).some(iv => t >= iv.from && t < iv.to);
+}
+
+// Machines whose runner samples count at b0: sampled and not draining.
+// Drains clip the runner series only; host telemetry (CPU) is kept whole.
+function runnerEligible(machines, b0) {
+  return new Set(machines.filter(m => hasSamples(m, b0) && !inDrain(m, b0)).map(m => m.id));
 }
 
 function cpuFor(m, busyFrac, b0) {
@@ -616,14 +643,17 @@ function overview(q, mode) {
   const fleet = all.filter(j => j.ran_on === 'fleet' && j.conclusion !== 'skipped');
   const size = bucketSize(win);
   const series = buckets(win, now, size).map(([b0, b1, bt]) => {
-    const online = onlineAvg(data, b0, b1, null);
-    const busy = online ? busyAvg(data, b0, b1, null, now) : 0;
+    // No eligible runner sample (none sampled, or all draining): no data
+    // (null), never 0 (SPEC §5.2).
+    const eligible = runnerEligible(machines, b0);
+    const online = eligible.size ? onlineAvg(data, b0, b1, eligible) : null;
+    const busy = !eligible.size ? null : online ? busyAvg(data, b0, b1, eligible, now) : 0;
     let started = 0;
     if (data.jobs.length) {
       for (let i = firstStartAtOrAfter(b0); i < FLEET.length && FLEET[i].start < b1; i++) if (FLEET[i].start <= now) started++;
     }
     let cpu = null;
-    const ms = machines.filter(m => b0 >= DATA_START && machineOnline(m, b0));
+    const ms = machines.filter(m => b0 >= DATA_START && machineOnline(m, b0) && !inOutage(b0));
     if (ms.length) {
       cpu = round1(ms.reduce((a, m) => {
         const ids = new Set([m.id]);
@@ -655,7 +685,7 @@ function overview(q, mode) {
     other_minutes: minutesOn('other'),
     running: live,
     recent,
-    timeseries: series.map(p => ({ t: iso(p.bt), jobs_started: p.started, busy_runners: Math.round(p.busy * 100) / 100, online_runners: round1(p.online), cpu_pct: p.cpu })),
+    timeseries: series.map(p => ({ t: iso(p.bt), jobs_started: p.started, busy_runners: p.busy === null ? null : Math.round(p.busy * 100) / 100, online_runners: p.online === null ? null : round1(p.online), cpu_pct: p.cpu })),
     github: githubStatus(mode, now),
     agents: agentCounts(machines, now),
     draining: machines.filter(hasDrain).map(m => drainSummary(m, drainView(data, m, now)))
@@ -990,6 +1020,7 @@ function drainMachine(id, body, mode) {
     throw new ApiError(429, 'rate_limited', `Too many drains of this machine; retry in ${wait} min.`);
   }
   m.drainStarts.push(now);
+  if (cur) closeDrain(m.id, cur, now);
   nextRev = Math.max(nextRev + 1, now);
   DRAINS.set(m.id, { kind: 'new', from: now, until, by: 'dashboard', rev: nextRev });
   delete m.returningUntil;
@@ -1000,7 +1031,10 @@ function drainMachine(id, body, mode) {
 function undrainMachine(id, mode) {
   const { data, m } = findMachine(mode, id);
   const now = Date.now();
-  if (DRAINS.delete(m.id)) {
+  const cur = DRAINS.get(m.id);
+  if (cur) {
+    closeDrain(m.id, cur, now);
+    DRAINS.delete(m.id);
     m.returningUntil = now + 15 * S;
     for (const r of RUNNERS) if (r.machine === m.host.hostname && r.managed) r.stoppedAt = undefined;
   }

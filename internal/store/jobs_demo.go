@@ -72,6 +72,12 @@ func (s *Store) SeedJobDemo(ctx context.Context, now time.Time) error {
 const demoSampleSQL = `INSERT INTO samples(machine_id,t,cpu_pct,load1,load5,load15,mem_used,swap_used,disk_total,disk_used,runners_online,runners_busy)
 	VALUES (?,?,?,?,?,?,?,0,?,?,?,?) ON CONFLICT(machine_id,t) DO NOTHING`
 
+// demoOutage is a fleet-wide sample gap 10 h ago (45 min, a network
+// outage), so the Overview runner chart shows its "no data" state.
+func demoOutage(now, at time.Time) bool {
+	return !at.Before(now.Add(-10*time.Hour)) && at.Before(now.Add(-10*time.Hour+45*time.Minute))
+}
+
 func seedDemoFleet(ctx context.Context, tx *sql.Tx, start, now time.Time) error {
 	stmt, err := tx.PrepareContext(ctx, demoSampleSQL)
 	if err != nil {
@@ -103,6 +109,9 @@ func seedDemoFleet(ctx context.Context, tx *sql.Tx, start, now time.Time) error 
 			}
 		}
 		for at := last; !at.Before(start); at = at.Add(-30 * time.Second) {
+			if demoOutage(now, at) {
+				continue
+			}
 			if err := writeDemoSample(ctx, stmt, i, at); err != nil {
 				return err
 			}

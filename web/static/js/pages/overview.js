@@ -4,7 +4,7 @@
 // table and recent completed jobs. Definitions sit behind InfoTips.
 import { h, fmtPct, fmtDur, fmtNum, isNum, ago, elapsed } from '../dom.js';
 import { api } from '../api.js';
-import { utilBars, legend, chartSlot, dataToggle } from '../charts.js';
+import { runnerStates, runnerSummary, legend, chartSlot, dataToggle } from '../charts.js';
 import { pill, icon, jobPill } from '../status.js';
 import * as ui from '../ui.js';
 import * as kit from '../kit/index.js';
@@ -290,25 +290,61 @@ function windowRow(ctx, d, win) {
   });
 }
 
-// Bucket size from the points themselves (the server uses 1 min for 1h,
-// 5 min for 24h, 1 h for 7d), falling back to the window's default.
-function bucketWords(pts, win) {
-  const s = pts.length > 1 ? (Date.parse(pts[1].t) - Date.parse(pts[0].t)) / 1000 : { '1h': 60, '24h': 300 }[win] || 3600;
-  return s >= 3600 ? `${Math.round(s / 3600)} h` : `${Math.max(1, Math.round(s / 60))} min`;
+// Bucket length in seconds from the points themselves (the server uses
+// 1 min for 1h, 5 min for 24h, 1 h for 7d), falling back to the window's.
+function bucketSeconds(pts, win) {
+  return pts.length > 1 ? (Date.parse(pts[1].t) - Date.parse(pts[0].t)) / 1000 : { '1h': 60, '24h': 300 }[win] || 3600;
+}
+
+// "5 min", "1 h", "3 h 20 min".
+function durWords(sec) {
+  const m = Math.round(sec / 60);
+  if (m < 60) return `${Math.max(1, m)} min`;
+  return m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`;
+}
+
+// "0.4", or "<0.1" for a busy average too small to round to one decimal.
+function avgWords(v) {
+  return v > 0 && v < 0.05 ? '<0.1' : fmtNum(v, 1);
+}
+
+// Busy share, peak and time without data, one line above the chart. The
+// share counts sampled buckets, so the line names them ("5 min intervals",
+// "hours"). A peak above today's fleet names the fleet instead of "of".
+function runnersSummary(sum, total, stepS) {
+  const pct = sum.busyPct;
+  const pctText = !isNum(pct) ? kit.dash() : pct > 0 && pct < 1 ? '<1%' : `${Math.round(pct)}%`;
+  const unit = stepS >= 3600 ? 'hours' : `${durWords(stepS)} intervals`;
+  const peakOf = total <= 0 ? null
+    : sum.peak > total ? [' (fleet now ', h('span', { class: 'mono' }, String(total)), ')']
+      : [' of ', h('span', { class: 'mono' }, String(total))];
+  return h('div', { class: 'chart-summary', 'data-scope': 'runners-summary' },
+    h('span', null, 'Busy in ', h('span', { class: 'mono' }, pctText), ` of sampled ${unit}`),
+    h('span', { class: 'sep', 'aria-hidden': 'true' }, '·'),
+    h('span', null, 'peak ', h('span', { class: 'mono' }, String(sum.peak)), peakOf),
+    sum.noDataS > 0 ? [h('span', { class: 'sep', 'aria-hidden': 'true' }, '·'),
+      h('span', null, 'no data ', h('span', { class: 'mono' }, durWords(sum.noDataS)))] : null,
+    kit.infoTip([
+      `Busy: ${unit} with samples in which at least one runner was busy, out of all ${unit} with samples. Time without data is left out.`,
+      'One short job marks its whole period busy, so longer periods (7 days uses hours) read higher.',
+      'Peak: most runners busy at once, at least (from interval averages).',
+      'No data: no runner samples. Before a machine was added, or while machines were offline or draining.',
+    ], { label: 'About the busy share', key: 'runners-summary' }));
 }
 
 function runnersChart(ctx, d, win) {
   const words = (WINDOW_WORDS[win] || win).toLowerCase();
   const pts = d.timeseries || [];
-  // Telemetry exists if any bucket has a runner count or a CPU reading; a
-  // sampled fleet with zero runners online is a real zero series.
-  const has = pts.some(p => p.online_runners > 0 || p.busy_runners > 0 || isNum(p.cpu_pct));
-  const bucket = bucketWords(pts, win);
-  const tip = h('div', { class: 'chart-tip', 'aria-live': 'polite' }, ' ');
+  // Telemetry exists if any bucket has runner data or a CPU reading; a
+  // sampled fleet with zero runners online is a real zero series. Null
+  // buckets are "no data", never 0 (SPEC §5.2).
+  const has = pts.some(p => isNum(p.online_runners) || isNum(p.cpu_pct));
+  const stepS = bucketSeconds(pts, win);
+  const bucket = durWords(stepS);
   const box = h('div');
   const fmtT = t => new Date(t).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
   const head = [h('h2', null, `Runners · ${words}`),
-    kit.infoTip([`Bars are averages over ${bucket} buckets.`, 'Online: runners with a listener up. Busy: runners running a job.'], { label: 'About the runners chart', key: 'runners-chart' })];
+    kit.infoTip([`Averages over ${bucket} buckets.`, 'Online: runners with a listener up. Busy: runners running a job.', 'Hatched: no data, not zero.'], { label: 'About the runners chart', key: 'runners-chart' })];
   if (!has) {
     const act = d.machines.total === 0
       ? { label: 'Add machine', href: '#/settings?add=1', icon: 'plus', small: true }
@@ -316,23 +352,34 @@ function runnersChart(ctx, d, win) {
         : { label: 'View machines', href: '#/machines', small: true };
     return panelWith(head, null, kit.emptyState({ text: `No runner samples in the ${words}.`, action: act, inline: true }), true);
   }
+  const sum = runnerSummary(pts, stepS);
+  const total = d.runners.total || 0;
+  const state = p => (!isNum(p.busy_runners) ? 'No data' : p.busy_runners > 0 ? 'Busy' : 'Idle');
   const data = dataToggle(pts, [
     { label: 'Bucket start', cell: p => fmtT(p.t) },
-    { label: 'Online (avg)', num: true, cell: p => fmtNum(p.online_runners, 1) },
-    { label: 'Busy (avg)', num: true, cell: p => fmtNum(p.busy_runners, 1) },
+    { label: 'State', cell: state },
+    { label: 'Online (avg)', num: true, cell: p => (isNum(p.online_runners) ? fmtNum(p.online_runners, 1) : kit.dash()) },
+    { label: 'Busy (avg)', num: true, cell: p => (isNum(p.busy_runners) ? avgWords(p.busy_runners) : kit.dash()) },
     { label: 'Jobs started', num: true, cell: p => String(p.jobs_started) },
     { label: 'CPU', num: true, cell: p => (isNum(p.cpu_pct) ? fmtPct(p.cpu_pct, 0) : kit.dash()) },
   ], { name: 'Runners chart', key: 'runners-chart' });
+  const tip = p => {
+    const jobs = p.jobs_started ? `${p.jobs_started} job${p.jobs_started > 1 ? 's' : ''} started` : null;
+    if (!isNum(p.busy_runners)) return ['No data · no runner samples', jobs];
+    const online = `of ${fmtNum(p.online_runners, 1)} online`;
+    return [p.busy_runners > 0 ? `Busy ${avgWords(p.busy_runners)} ${online}` : `Idle · 0 ${online}`, jobs];
+  };
   // Drawn once the panel is on the page, so the chart takes its real width.
-  const draw = () => chartSlot(box, b => b.appendChild(utilBars(b, pts, {
+  const draw = () => chartSlot(box, b => b.appendChild(runnerStates(b, pts, {
     height: 170,
-    yLabel: 'Average runners',
-    label: `Average online and busy runners, ${words}, ${bucket} buckets`,
-    onHover: pt => {
-      tip.textContent = `${fmtT(pt.t)} · busy ${fmtNum(pt.busy_runners, 1)} of ${fmtNum(pt.online_runners, 1)} online · ${pt.jobs_started} jobs started${isNum(pt.cpu_pct) ? ` · CPU ${fmtPct(pt.cpu_pct, 0)}` : ''}`;
-    },
+    stepMs: stepS * 1000,
+    max: Math.max(total, sum.maxOnline),
+    yLabel: 'Runners',
+    label: `Busy and online runners, ${words}, ${bucket} buckets; hatched spans have no data`,
+    tip,
   })));
-  const panel = panelWith(head, [legend([['online', 'Online'], ['busy', 'Busy']]), data.button], [box, tip, data.box]);
+  const legendRow = legend([['online', 'Online'], ['busy', 'Busy'], ['idle', 'Idle'], ['nodata', 'No data']]);
+  const panel = panelWith(head, [legendRow, data.button], [runnersSummary(sum, total, stepS), box, data.box]);
   panel.draw = draw;
   return panel;
 }

@@ -397,12 +397,16 @@ type JobSummary struct {
 	DurationP95S *float64 `json:"duration_p95_s"`
 }
 
-// OverviewPt is one time bucket (5 min for 1h/24h, 1 h for longer windows).
+// OverviewPt is one time bucket (1 min for 1h, 5 min for 24h, 1 h for 7d).
+// BusyRunners and OnlineRunners are null when no machine has an eligible
+// runner sample in the bucket (none added yet, all offline, drained or with
+// unknown counts); 0 means sampled and nothing busy or online. Unknown is
+// null, never 0.
 type OverviewPt struct {
 	T             time.Time `json:"t"`
 	JobsStarted   int       `json:"jobs_started"`
-	BusyRunners   float64   `json:"busy_runners"`   // average
-	OnlineRunners float64   `json:"online_runners"` // average
+	BusyRunners   *float64  `json:"busy_runners"`   // average; null without runner samples
+	OnlineRunners *float64  `json:"online_runners"` // average; null without runner samples
 	CPUPct        *float64  `json:"cpu_pct"`        // fleet average
 }
 

@@ -227,6 +227,22 @@ table.t .pbar { width: 44px; }
 .spark .line { fill: none; stroke: var(--as-text-muted); stroke-width: 1.2; }
 .chart-tip { color: var(--as-text-muted); font-family: var(--as-font-mono); font-size: 11px; min-height: 16px; margin-top: 4px; }
 
+/* Runners chart (Overview): no data (hatched, never zero) · idle (baseline) · busy */
+.runner-states .baseline { stroke: var(--as-text-muted); stroke-width: 1.5; }
+.runner-states .nodata-fill { fill: var(--as-sunken); }
+.runner-states .hatch line { stroke: color-mix(in srgb, var(--as-muted) 45%, transparent); stroke-width: 1.5; }
+.runner-states text.nodata-label { fill: var(--as-text-muted); font-family: var(--as-font-sans); font-size: 11px; paint-order: stroke; stroke: var(--as-sunken); stroke-width: 5px; stroke-linejoin: round; }
+.runner-states text.nodata-label.above { stroke: none; font-size: 10.5px; }
+.swatch.idle { height: 2px; border-radius: 0; background: var(--as-text-muted); }
+.swatch.nodata { background: repeating-linear-gradient(45deg, color-mix(in srgb, var(--as-muted) 55%, transparent) 0 1.5px, var(--as-sunken) 1.5px 4px); border: 1px solid var(--as-border); }
+.chart-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 8px; color: var(--as-text-muted); font-size: 12px; }
+.chart-summary .mono { color: var(--as-text); }
+.chart-summary .sep { color: var(--as-text-faint); }
+@media (forced-colors: active) {
+  .runner-states .hatch line { stroke: GrayText; }
+  .runner-states .baseline { stroke: CanvasText; }
+}
+
 /* States */
 .state { padding: 28px 18px; text-align: center; color: var(--as-text-muted); }
 .state h3 { margin: 0 0 6px; color: var(--as-text); font-size: 14px; font-weight: 600; }
