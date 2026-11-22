@@ -6,12 +6,6 @@
 //     Synchronous. A hidden textarea and execCommand('copy') first (works on
 //     plain http, and keeps the click's user activation); the clipboard API
 //     is only started, never awaited, when that fails in a secure context.
-//
-//   watchOpen({ env, delay, onBlocked }) → cancel()
-//     Call in the click handler of the <a target="_blank"> button. When the
-//     new tab doesn't open (an embedded webview, a popup blocker) the page
-//     keeps focus and stays visible: onBlocked runs after `delay` ms. A blur
-//     or the page going hidden means it opened.
 export function copyNow(text, { env = globalThis } = {}) {
   const doc = env.document;
   if (doc && typeof doc.execCommand === 'function') {
@@ -40,22 +34,4 @@ export function copyNow(text, { env = globalThis } = {}) {
     return 'clipboard';
   }
   return false;
-}
-
-export function watchOpen({ env = globalThis, delay = 1000, onBlocked }) {
-  let opened = false;
-  const mark = () => { opened = true; };
-  const onVis = () => { if (env.document.hidden) opened = true; };
-  env.addEventListener('blur', mark);
-  env.document.addEventListener('visibilitychange', onVis);
-  const done = () => {
-    env.removeEventListener('blur', mark);
-    env.document.removeEventListener('visibilitychange', onVis);
-  };
-  const t = env.setTimeout(() => {
-    done();
-    const focused = typeof env.document.hasFocus === 'function' ? env.document.hasFocus() : true;
-    if (!opened && !env.document.hidden && focused) onBlocked();
-  }, delay);
-  return () => { env.clearTimeout(t); done(); };
 }
