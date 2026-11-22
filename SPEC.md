@@ -1511,7 +1511,7 @@ type DrainSummary struct {
 
 ### 5.5 MCP server: let an AI agent read the fleet
 
-Status: building. The security review said ship, with the changes below folded in. Built so far: the API token store, the `/mcp` transport and `fleet_summary`, `list_machines` and `get_machine` (PR 1); every other read tool and `what_needs_attention` (PR 2); the Settings card and its UI API (PR 3); `agentsmith mcp` and `mcp login` (PR 4). Next: the docs.
+Status: built (v1, read only). The security review said ship, with the changes below folded in. Built so far: the API token store, the `/mcp` transport and `fleet_summary`, `list_machines` and `get_machine` (PR 1); every other read tool and `what_needs_attention` (PR 2); the Settings card and its UI API (PR 3); `agentsmith mcp` and `mcp login` (PR 4); `docs/connect-an-agent.md`, the README line, `llms.txt` and the setup skill (PR 5). Left: the manual end-to-end check with Claude Code and Codex before release (Tests, 13).
 
 **As built (PR 2).**
 - **Fork PRs:** migration v7 adds `runs.fork_pr` (NULL for runs polled before it). It is set from the run's `head_repository` against the watched repo for `pull_request*` events. Job rows carry `fork_pr: true`, and so do `recent_failures` groups. `api.Job` is unchanged; the flag lives on `store.JobRecord`.
@@ -1782,7 +1782,7 @@ agentsmith mcp login <dashboard-url> [--allow-http]
 - **README:** one line under the dashboard features: "Ask your AI agent about the fleet: read-only MCP at `/mcp` (docs/connect-an-agent.md)."
 - **`llms.txt`:** one entry for the new page.
 - **Skill:** the `agentsmith-setup` skill gets a short section, "Monitor the fleet over MCP": create a read token, `mcp login`, add the bridge, poll `what_needs_attention`.
-- **Check before writing:** each client's config syntax is verified against its own docs at build time.
+- **Check before writing:** each client's config syntax is verified against its own docs at build time. Done for PR 5: Claude Code (`claude mcp add --scope user <name> -- <command>`; `.mcp.json` `"type": "http"` with `${VAR}` expanded in `headers`), Codex (`codex mcp add <name> -- <command>`; `[mcp_servers.<name>]` with `url` and `bearer_token_env_var`) and AgentGrid (a role's `mcpServers` reaches Claude workers on the Agent SDK backend; Codex workers load the Codex lead's servers).
 
 **Tests.**
 

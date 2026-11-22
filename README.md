@@ -22,6 +22,8 @@ A runner is GitHub's program that picks up your CI jobs and runs them.
 
 Try it with fake data: run `agentsmith server run --demo`, open the URL it prints and sign in with `demo`.
 
+Ask your AI agent about the fleet: read-only MCP at `/mcp` ([docs/connect-an-agent.md](docs/connect-an-agent.md)).
+
 ## ⚡ Quickstart
 
 The dashboard machine needs macOS or Linux, with `git`, `make`, Go, root or `sudo`, and [Tailscale](https://tailscale.com) running.
