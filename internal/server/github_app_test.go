@@ -120,7 +120,10 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				parked := f.refreshParked
 				f.mu.Unlock()
 				if parked != nil {
-					parked <- struct{}{}
+					select { // never blocks the handler (and so Close)
+					case parked <- struct{}{}:
+					default:
+					}
 				}
 				<-gate
 			}
@@ -469,6 +472,10 @@ func TestRefreshFencedByDisconnectAndReconnect(t *testing.T) {
 			first, _, _ := e.srv.loadAppCredential(t.Context())
 			e.expireAccess()
 			gate, parked := make(chan struct{}), make(chan struct{}, 1)
+			openGate := sync.OnceFunc(func() { close(gate) })
+			// Registered after newGHEnv, so it runs before f.ts.Close: a
+			// refresh held on the gate after a failure can't hang Close.
+			t.Cleanup(openGate)
 			f.mu.Lock()
 			f.refreshGate, f.refreshParked = gate, parked
 			f.mu.Unlock()
@@ -486,9 +493,13 @@ func TestRefreshFencedByDisconnectAndReconnect(t *testing.T) {
 			if tc == "disconnect" {
 				e.mustStatus(http.StatusNoContent, "DELETE", "/api/ui/github/connection", nil)
 			} else {
-				e.connect(f) // a new connection while the old refresh is in flight
+				// A new connection while the old refresh is in flight. The
+				// gate stays shut meanwhile, which is safe only while
+				// connecting never refreshes a token (the device flow makes
+				// no refresh_token grant); otherwise this would deadlock.
+				e.connect(f)
 			}
-			close(gate)
+			openGate()
 			if err := <-done; err != errAppConnChanged {
 				t.Fatalf("late refresh: %v, want fenced", err)
 			}
