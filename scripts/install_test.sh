@@ -1541,7 +1541,7 @@ for sh in $shells; do
 
 		# --from-dist trusts DIR like the agent's own paths: a dist/ others
 		# can write, or one another account owns, is refused before anything.
-		for how in world-writable other-owner xattr-acl; do
+		for how in world-writable other-owner xattr-acl umask-002; do
 			if [ "$how" = xattr-acl ] && [ "$os" != darwin ]; then
 				echo "skip  [$sh_name] --from-dist macOS ACL case (not macOS)"
 				continue
@@ -1549,13 +1549,21 @@ for sh in $shells; do
 			dir=$(fresh_dir)
 			svc=$(fresh_dir)/srv
 			fd=$(fresh_dir)
-			cp "$www/release"/* "$fd/"
+			if [ "$how" = umask-002 ]; then
+				# A clone and make dist under Ubuntu's default umask.
+				fd=$fd/dist
+				(umask 002 && mkdir "$fd" && cp "$www/release"/* "$fd/")
+			else
+				cp "$www/release"/* "$fd/"
+			fi
 			pfd=$(CDPATH='' cd -P -- "$fd" && pwd -P)
 			db=$work/acct.srv.$n.db
 			: >"$db"
 			if [ "$how" = world-writable ]; then
 				chmod 0777 "$fd"
 				set -- FAKE_LS_KEEP="$pfd"
+			elif [ "$how" = umask-002 ]; then
+				set -- FAKE_LS_KEEP="$pfd:$pfd/agentsmith-darwin-amd64"
 			elif [ "$how" = other-owner ]; then
 				set -- FAKE_LS_OTHER="$pfd/checksums.txt"
 			else
@@ -1566,6 +1574,7 @@ for sh in $shells; do
 				AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" AGENTSMITH_INSTALL_DIR="$dir" FAKE_SUDO=deny "$@" -- --server --from-dist "$fd"
 			check "root --server --from-dist: a $how dist/ is refused, nothing changed" eval '[ "$rc" != 0 ] &&
 				has "$out" "must be owned by root or you and not writable by group or others" &&
+				{ [ "$how" != umask-002 ] || has "$out" "run: chmod -R go-w $pfd"; } &&
 				nothing_installed "$dir" && [ ! -s "$log" ] && [ ! -e "$svc" ]'
 		done
 

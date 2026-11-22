@@ -31,7 +31,7 @@ Tailscale is a private, encrypted network between your machines. Install it on e
 1. **Install the dashboard.** Clone, build and run the installer. It prints the URL and how to sign in, and it is safe to run again.
 
    ```sh
-   git clone https://github.com/agent-grid/agentsmith && cd agentsmith
+   umask 022 && git clone https://github.com/agent-grid/agentsmith && cd agentsmith
    make dist && sh scripts/install.sh --server --from-dist dist
    ```
 

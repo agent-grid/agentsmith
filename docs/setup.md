@@ -45,7 +45,7 @@ You need one machine for the dashboard (a Mac or Linux box on a private network 
 The installer does steps 1 to 5 from a clone (Go and `make`), as root or as an account that can use `sudo`, and is safe to re-run:
 
 ```sh
-git clone https://github.com/agent-grid/agentsmith && cd agentsmith
+umask 022 && git clone https://github.com/agent-grid/agentsmith && cd agentsmith
 make dist && sh scripts/install.sh --server --from-dist dist
 ```
 

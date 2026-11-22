@@ -1310,17 +1310,22 @@ check_from_dist() {
 	esac
 	why="must be owned by root or you and not writable by group or others, so nobody else can change what root installs; nothing was changed"
 	dist_entry_ok / || die "--from-dist: / $why"
+	fix="; run: chmod -R go-w $from_dist"
 	p="" rest=${from_dist#/}
 	while [ -n "$rest" ]; do
 		c=${rest%%/*}
 		case "$rest" in */*) rest=${rest#*/} ;; *) rest="" ;; esac
 		[ -n "$c" ] || continue
 		p=$p/$c
-		dist_entry_ok "$p" || die "--from-dist: $p $why"
+		case "$p" in
+		"$from_dist") f="$fix" ;;
+		*) f="; run: chmod go-w $p" ;;
+		esac
+		dist_entry_ok "$p" || die "--from-dist: $p $why$f"
 	done
 	for f in $dist_files; do
 		[ -f "$from_dist/$f" ] && [ ! -L "$from_dist/$f" ] || die "--from-dist: no $f in $from_dist (run make dist)"
-		dist_entry_ok "$from_dist/$f" || die "--from-dist: $from_dist/$f $why"
+		dist_entry_ok "$from_dist/$f" || die "--from-dist: $from_dist/$f $why$fix"
 	done
 }
 
