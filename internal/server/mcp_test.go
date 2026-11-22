@@ -239,12 +239,21 @@ func TestMCPAuthFailureLimit(t *testing.T) {
 			t.Fatalf("failure %d: %d", i, resp.StatusCode)
 		}
 	}
-	resp, _ := e.mcpDo(tok, listTools)
-	if resp.StatusCode != 429 || resp.Header.Get("Retry-After") == "" {
-		t.Fatalf("after 10 failures: %d", resp.StatusCode)
+	// Blocked: a bad or missing token gets 429 with Retry-After.
+	for _, b := range []string{bad, "", "asa_" + strings.Repeat("c", 52)} {
+		resp, _ := e.mcpDo(b, listTools)
+		if resp.StatusCode != 429 || resp.Header.Get("Retry-After") == "" {
+			t.Fatalf("blocked, bad token: %d", resp.StatusCode)
+		}
 	}
+	// A valid token from the blocked address is still served (a shared
+	// proxy or NAT cannot lock a real client out).
+	if resp, out := e.mcpDo(tok, listTools); resp.StatusCode != 200 || !strings.Contains(string(out), "fleet_summary") {
+		t.Fatalf("blocked address, valid token: %d", resp.StatusCode)
+	}
+	// After the block, a bad token gets 401 again.
 	e.advance(mcp.AuthBlockFor + time.Second)
-	if resp, _ := e.mcpDo(tok, listTools); resp.StatusCode != 200 {
+	if resp, _ := e.mcpDo(bad, listTools); resp.StatusCode != 401 {
 		t.Fatalf("after the block: %d", resp.StatusCode)
 	}
 }
@@ -384,7 +393,8 @@ func TestMCPNoSecrets(t *testing.T) {
 		attacker, "/home/runner/"+attacker, "192.0.2.55", ms[0].MachineID); err != nil {
 		t.Fatal(err)
 	}
-	secrets := []string{ms[0].AgentToken, ms[1].AgentToken, jt.Token, tok, "asa_", "asj_", "ask_", "asc_", "token_hash", "127.0.0.1"}
+	secrets := []string{ms[0].AgentToken, ms[1].AgentToken, jt.Token, tok, "asa_", "asj_", "ask_", "asc_", "token_hash", "127.0.0.1",
+		"192.0.2.55", "/home/runner"}
 	for _, tl := range e.srv.mcp.srv.Tools {
 		args := map[string]any{}
 		if tl.Name == "get_machine" {
@@ -460,5 +470,100 @@ func TestAPITokenCLI(t *testing.T) {
 	}
 	if !strings.Contains(c3.out.String(), "Revoked 1 API token") {
 		t.Fatalf("passwd output: %s", c3.out)
+	}
+}
+
+// TestMCPReportedFactsScrubbed sends facts through the real agent API with
+// an IP, a path and credential-shaped text in every free-text field, and
+// checks that get_machine and list_machines hold none of them, in both the
+// structured result and the text block (Codex review of #137).
+func TestMCPReportedFactsScrubbed(t *testing.T) {
+	e := newTestEnv(t)
+	er := e.mustEnroll()
+	_, tok := e.apiToken("scrub")
+	markers := []string{"192.0.2.77", "2001:db8::77", "fe80::1", "/home/runner/.credentials", "/var/lib/secret.key",
+		"C:\\Users\\runner", "ghp_TESTTOKENAAAAAAAAAAAA", "asa_TESTTOKENAAAAAAAAAAAA", "hunter2-not-a-secret",
+		"AKIATESTTESTTEST1234567890ABCDEF"}
+	host := testHost("build-1")
+	host.Hostname = "ci-192.0.2.77 at 2001:db8::77"
+	host.Kernel = "Linux 6.8.0 /home/runner/.credentials C:\\Users\\runner"
+	host.CPUModel = "Apple M2 ghp_TESTTOKENAAAAAAAAAAAA password=hunter2-not-a-secret"
+	host.AgentVersion = "0.0.1 fe80::1"
+	now := e.now()
+	hb := api.Heartbeat{ProtocolVersion: api.ProtocolVersion, SentAt: now, Host: host, RunnersOK: true,
+		Samples: []api.Sample{sampleAt(now, intp(1), intp(0))},
+		Runners: []api.RunnerState{{RootHash: "0000000000aa", Name: "r /var/lib/secret.key", Listener: true, Managed: true,
+			Labels: []string{"self-hosted", "asa_TESTTOKENAAAAAAAAAAAA", "key AKIATESTTESTTEST1234567890ABCDEF"}}}}
+	if code, body := e.heartbeat(er.AgentToken, hb); code != 200 {
+		t.Fatalf("heartbeat: %d %s", code, body)
+	}
+	for _, call := range []struct {
+		tool string
+		args map[string]any
+	}{{"get_machine", map[string]any{"machine": er.MachineID}}, {"list_machines", nil}, {"fleet_summary", nil}} {
+		res := e.mcpResult(tok, call.tool, call.args)
+		raw, _ := json.Marshal(res) // structuredContent and the text block
+		for _, m := range markers {
+			if strings.Contains(string(raw), m) || strings.Contains(string(raw), strings.ReplaceAll(m, "\\", "\\\\")) {
+				t.Errorf("%s: output holds %q", call.tool, m)
+			}
+		}
+		if call.tool == "get_machine" && !strings.Contains(string(raw), "[ip]") {
+			t.Errorf("get_machine: hostname not masked: %s", raw)
+		}
+	}
+}
+
+// TestMCPGetMachineLargeInventory: a valid inventory over 64 KiB keeps the
+// machine available; the runner list is cut short with next_cursor, and the
+// cursor pages through every runner (Codex review of #137).
+func TestMCPGetMachineLargeInventory(t *testing.T) {
+	e := newTestEnv(t)
+	er := e.mustEnroll()
+	_, tok := e.apiToken("big")
+	var runners []api.RunnerState
+	for i := range 48 {
+		var labels []string
+		for k := range 16 {
+			labels = append(labels, fmt.Sprintf("label-%02d-%s", k, strings.Repeat("y", 110)))
+		}
+		runners = append(runners, api.RunnerState{RootHash: fmt.Sprintf("%012x", i+1), Name: fmt.Sprintf("runner-%02d-%s", i, strings.Repeat("z", 60)),
+			Listener: true, Managed: true, Labels: labels})
+	}
+	now := e.now()
+	hb := api.Heartbeat{ProtocolVersion: api.ProtocolVersion, SentAt: now, Host: testHost("build-1"), RunnersOK: true,
+		Samples: []api.Sample{sampleAt(now, intp(48), intp(0))}, Runners: runners}
+	if code, body := e.heartbeat(er.AgentToken, hb); code != 200 {
+		t.Fatalf("heartbeat: %d %s", code, body)
+	}
+	seen := map[string]bool{}
+	cursor := ""
+	for page := 0; page < 10; page++ {
+		args := map[string]any{"machine": er.MachineID, "window": "1h"}
+		if cursor != "" {
+			args["cursor"] = cursor
+		}
+		d := e.mcpCall(tok, "get_machine", args)
+		raw, _ := json.Marshal(d)
+		if len(raw) > mcp.MaxResult {
+			t.Fatalf("page %d is %d bytes", page, len(raw))
+		}
+		if d["runners_total"] != 48.0 || d["machine"].(map[string]any)["id"] != er.MachineID {
+			t.Fatalf("page %d: %v", page, d["runners_total"])
+		}
+		for _, r := range d["runners"].([]any) {
+			seen[r.(map[string]any)["root_hash"].(string)] = true
+		}
+		next, _ := d["next_cursor"].(string)
+		if page == 0 && next == "" {
+			t.Fatal("first page not cut: the test inventory is too small")
+		}
+		if next == "" {
+			break
+		}
+		cursor = next
+	}
+	if len(seen) != 48 {
+		t.Fatalf("paged through %d of 48 runners", len(seen))
 	}
 }

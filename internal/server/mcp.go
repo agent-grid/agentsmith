@@ -73,13 +73,18 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	now := s.Now()
 	key := mcp.AddrKey(clientIP(r))
-	if blocked, retry := s.mcp.limits.AuthBlocked(key, now); blocked {
-		w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
-		writeMCPError(w, http.StatusTooManyRequests, "too many failed authentications; try again later")
-		return
-	}
+	// The token is looked up even for a blocked address, so a valid token
+	// is always served: only failures are limited, and an attacker sharing
+	// an address (a NAT, a proxy, an IPv6 /64) cannot lock a real client
+	// out. A bad token from a blocked address gets 429, not 401, and is not
+	// counted again. Guessing stays bounded: 256-bit tokens, one hash lookup.
 	tok, ok := s.mcpToken(r, now)
 	if !ok {
+		if blocked, retry := s.mcp.limits.AuthBlocked(key, now); blocked {
+			w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
+			writeMCPError(w, http.StatusTooManyRequests, "too many failed authentications; try again later")
+			return
+		}
 		s.mcp.limits.AuthFailed(key, now)
 		w.Header().Set("WWW-Authenticate", `Bearer realm="agentsmith", error="invalid_token"`)
 		writeMCPError(w, http.StatusUnauthorized, "missing, unknown, expired or revoked API token")

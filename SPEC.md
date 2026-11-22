@@ -1617,8 +1617,8 @@ Results are built from dedicated MCP view types, an allowlist, never by serializ
 - **Unknown values are left out** rather than sent as `null`.
 - **Times** are ISO 8601 UTC to the second, with no fraction.
 - **Durations** are whole seconds with an `_s` suffix, and percentages have one decimal and a `_pct` suffix.
-- **Text from outside** is cleaned first. That covers names, branches, workflows, runner names, hostnames and labels, which come from GitHub or from CI machines (§4, Browser boundary). Control, bidi and invisible characters are removed, and each value is cut to 128 bytes with "…".
-- **Size cap.** One result is at most 64 KiB. A page that would pass that is cut short and carries `next_cursor`.
+- **Text from outside** is cleaned first. That covers names, branches, workflows, runner names, hostnames and labels, which come from GitHub or from CI machines (§4, Browser boundary). Control, bidi and invisible characters are removed. IP addresses become `[ip]`, absolute and home paths `[path]`, and anything credential-shaped (Agent Smith and GitHub token prefixes, `password=`-style pairs, a 32-character run of key alphabet mixing letters and digits) `[redacted]`. Then each value is cut to 128 bytes with "…".
+- **Size cap.** One result is at most 64 KiB. A page that would pass that is cut short, item by item from the end, and carries `next_cursor`. `get_machine` pages its runner list this way (`cursor`, `runners_total`); the machine row, host facts, series and jobs always come back.
 - **Every result** carries `as_of` (the server's time). Window-based results also carry `window`.
 
 **`what_needs_attention`.** A ranked list of conditions that are true now, recomputed on every call from stored data. The server keeps no alert state (alerts stay deferred, §12).
@@ -1650,7 +1650,7 @@ Results are built from dedicated MCP view types, an allowlist, never by serializ
 
 | What | Limit | Past the limit |
 |---|---|---|
-| Failed authentications per client address | 10 failures in 5 minutes (successes never count) | 429 for 5 minutes. Checked before any lookup |
+| Failed authentications per client address | 10 failures in 5 minutes (successes never count) | 429 for 5 minutes to a missing or bad token. The token is still looked up, so a valid one from a blocked address is served |
 | Tool calls per token | 60 a minute, bursts of 20 | 429 |
 | Requests in flight per token, and in total | 4 per token, 16 in total | 429 |
 | Analytics tools in flight, in total | 4 | 429 |

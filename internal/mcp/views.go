@@ -132,6 +132,18 @@ type MachineList struct {
 	AsOf       Time         `json:"as_of"`
 	Items      []MachineRow `json:"items"`
 	NextCursor string       `json:"next_cursor,omitempty"`
+	Start      int          `json:"-"` // the offset of Items[0]
+}
+
+// Cut implements Pager.
+func (l *MachineList) Cut() bool {
+	n := len(l.Items)
+	if n <= 1 {
+		return false
+	}
+	l.Items = l.Items[:n-1]
+	l.NextCursor = OffsetCursor(l.Start + n - 1)
+	return true
 }
 
 // HostFacts are a machine's hardware and OS facts.
@@ -196,6 +208,23 @@ type MachineDetail struct {
 	Series     []SeriesPt   `json:"series"`
 	Runners    []RunnerView `json:"runners"`
 	RecentJobs []JobRow     `json:"recent_jobs"`
+	// RunnersTotal counts every runner; Runners is one page of them, from
+	// the runner offset in cursor. NextCursor continues the runner list.
+	RunnersTotal int    `json:"runners_total"`
+	NextCursor   string `json:"next_cursor,omitempty"`
+	RunnerStart  int    `json:"-"`
+}
+
+// Cut implements Pager: it drops runners from the end of the page (the
+// machine row, host facts, series and jobs always stay).
+func (d *MachineDetail) Cut() bool {
+	n := len(d.Runners)
+	if n == 0 {
+		return false
+	}
+	d.Runners = d.Runners[:n-1]
+	d.NextCursor = OffsetCursor(d.RunnerStart + n - 1)
+	return true
 }
 
 // ---------------------------------------------------------------------------
@@ -297,8 +326,10 @@ var MachineDetailSchema = Obj(map[string]Schema{
 		"name": Untrusted(""), "root_hash": Str(""), "managed": Bool(""), "listener": Bool(""),
 		"busy": Bool(""), "failing": Bool(""), "labels": Arr(Untrusted(""), ""), "github_status": Str(""),
 	}, "root_hash", "managed", "listener", "busy"), ""),
-	"recent_jobs": Arr(JobRowSchema, "The machine's last 5 jobs."),
-}, "as_of", "window", "machine", "host", "series", "runners", "recent_jobs")
+	"recent_jobs":   Arr(JobRowSchema, "The machine's last 5 jobs."),
+	"runners_total": Int("Every runner on the machine; runners is one page of them."),
+	"next_cursor":   Str("More runners: call get_machine again with this cursor."),
+}, "as_of", "window", "machine", "host", "series", "runners", "recent_jobs", "runners_total")
 
 // ---------------------------------------------------------------------------
 // Shared arguments.

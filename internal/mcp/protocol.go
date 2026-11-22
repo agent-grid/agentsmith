@@ -79,6 +79,11 @@ type Tool struct {
 	Call func(ctx context.Context, args json.RawMessage) (result any, items int, err error)
 }
 
+// Pager is a result that can be cut short to fit MaxResult. Cut drops its
+// last item and records in next_cursor where the rest starts. It reports
+// false when nothing is left to drop. A tool returns a pointer to it.
+type Pager interface{ Cut() bool }
+
 // ToolError is a tool-level problem: the result carries isError and Msg,
 // which names the next step. Msg is fixed text plus cleaned values only.
 type ToolError struct{ Msg string }
@@ -540,10 +545,21 @@ func (c *call) callTool(params json.RawMessage) {
 		c.ok(c.toolResult(nil, "internal error; try again"))
 		return
 	}
-	if len(raw) > MaxResult {
-		status = "too_large"
-		c.ok(c.toolResult(nil, "result over 64 KiB; lower limit or narrow the filters"))
-		return
+	// Over 64 KiB: the page is cut short item by item from the end, and
+	// says where the rest starts (next_cursor), rather than being refused.
+	for len(raw) > MaxResult {
+		p, ok := result.(Pager)
+		if !ok || !p.Cut() {
+			status = "too_large"
+			c.ok(c.toolResult(nil, "result over 64 KiB; lower limit or narrow the filters"))
+			return
+		}
+		status = "cut"
+		if raw, err = json.Marshal(result); err != nil {
+			status = "internal"
+			c.ok(c.toolResult(nil, "internal error; try again"))
+			return
+		}
 	}
 	c.ok(c.toolResult(raw, ""))
 }

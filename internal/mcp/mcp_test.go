@@ -598,3 +598,72 @@ func TestSchemaValidate(t *testing.T) {
 	}
 	_, _ = io.Discard.Write(nil)
 }
+
+func TestCleanScrubs(t *testing.T) {
+	for in, want := range map[string]string{
+		"192.0.2.10":                          "[ip]",
+		"host 2001:db8::1 up":                 "host [ip] up",
+		"fe80::1%en0":                         "[ip]",
+		"::ffff:192.0.2.1":                    "::ffff:[ip]",
+		"/home/runner/.credentials":           "[path]",
+		"kernel ~/x/y":                        "kernel [path]",
+		`C:\Users\runner`:                     "[path]",
+		"Intel ask_TESTTOKENaaaaaaaaaaaa":     "Intel [redacted]",
+		"ghp_TESTTOKENAAAA":                   "[redacted]",
+		"password=hunter2":                    "password=[redacted]",
+		"token: abc123":                       "token=[redacted]",
+		"AKIATESTTESTTEST1234567890ABCDEF":    "[redacted]",
+		"acme/web":                            "acme/web",
+		"feature/x-y":                         "feature/x-y",
+		"Linux 6.8.0-45-generic":              "Linux 6.8.0-45-generic",
+		"12:30:45":                            "12:30:45",
+		"v2.319.1":                            "v2.319.1",
+		"ubuntu-22.04-arm64-large-runner-grp": "ubuntu-22.04-arm64-large-runner-grp",
+	} {
+		if got := Clean(in); got != want {
+			t.Errorf("Clean(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+type bigList struct {
+	Items      []string `json:"items"`
+	NextCursor string   `json:"next_cursor,omitempty"`
+}
+
+func (l *bigList) Cut() bool {
+	if len(l.Items) <= 1 {
+		return false
+	}
+	l.Items = l.Items[:len(l.Items)-1]
+	l.NextCursor = OffsetCursor(len(l.Items))
+	return true
+}
+
+// A result over 64 KiB that can be cut comes back shorter with
+// next_cursor, not as an error.
+func TestOversizedPageIsCut(t *testing.T) {
+	s, _ := testServer(t)
+	s.Tools = append(s.Tools, Tool{Name: "pages", InputSchema: Obj(nil), OutputSchema: Obj(nil),
+		Call: func(ctx context.Context, raw json.RawMessage) (any, int, error) {
+			l := &bigList{}
+			for range 100 {
+				l.Items = append(l.Items, strings.Repeat("p", 1<<10))
+			}
+			return l, len(l.Items), nil
+		}})
+	r := post(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pages"}}`, nil)
+	res := result(r)
+	if res["isError"] != false {
+		t.Fatalf("cut page is an error: %.200s", r.raw)
+	}
+	sc := res["structuredContent"].(map[string]any)
+	n := len(sc["items"].([]any))
+	if n == 0 || n >= 100 || sc["next_cursor"] != OffsetCursor(n) {
+		t.Fatalf("items %d, cursor %v", n, sc["next_cursor"])
+	}
+	raw, _ := json.Marshal(sc)
+	if len(raw) > MaxResult {
+		t.Fatalf("%d bytes", len(raw))
+	}
+}

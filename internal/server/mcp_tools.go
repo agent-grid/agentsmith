@@ -24,7 +24,6 @@ const (
 	mcpMaxLimit     = 100
 	mcpRecentJobs   = 5
 	mcpMaxLabels    = 32
-	mcpPageBudget   = mcp.MaxResult - 4<<10 // room for the envelope
 	syncStaleAfter  = 15 * time.Minute
 )
 
@@ -37,7 +36,7 @@ func (s *Server) mcpTools() []mcp.Tool {
 				"hosted minutes, agent drift, draining machines and the GitHub sync state. Start here.",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"window": mcp.WindowArg("24h", "1h", "24h", "7d", "14d", "30d").With("description",
-					"Time window; default 24h. Sample-based numbers stop at 7d; the result echoes the window used."),
+					"Time window; default 24h. 14d and 30d are answered for 7d, jobs included (the dashboard's overview window); the result echoes the window used."),
 			}),
 			OutputSchema: mcp.FleetSummarySchema,
 			Call:         s.toolFleetSummary,
@@ -63,6 +62,7 @@ func (s *Server) mcpTools() []mcp.Tool {
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"machine": mcp.Str("Machine id (m_…) or exact display name, case-insensitive.").With("maxLength", 256),
 				"window":  mcp.WindowArg("24h", "1h", "24h", "7d"),
+				"cursor":  mcp.CursorArg.With("description", "next_cursor from a previous get_machine: the next page of runners."),
 			}, "machine"),
 			OutputSchema: mcp.MachineDetailSchema,
 			Call:         s.toolGetMachine,
@@ -264,20 +264,13 @@ func (s *Server) toolListMachines(ctx context.Context, raw json.RawMessage) (any
 		}
 		match = append(match, m.row)
 	}
-	out := mcp.MachineList{AsOf: mcp.Time(s.mcpNow()), Items: []mcp.MachineRow{}}
-	size := 0
-	i := min(off, len(match))
-	for ; i < len(match) && len(out.Items) < limit; i++ {
-		b, _ := json.Marshal(match[i])
-		if size+len(b) > mcpPageBudget && len(out.Items) > 0 {
-			break // cut short under the 64 KiB cap; next_cursor continues
-		}
-		size += len(b) + 1
-		out.Items = append(out.Items, match[i])
+	start := min(off, len(match))
+	end := min(start+limit, len(match))
+	out := &mcp.MachineList{AsOf: mcp.Time(s.mcpNow()), Items: append([]mcp.MachineRow{}, match[start:end]...), Start: start}
+	if end < len(match) {
+		out.NextCursor = mcp.OffsetCursor(end)
 	}
-	if i < len(match) {
-		out.NextCursor = mcp.OffsetCursor(i)
-	}
+	// A page over 64 KiB is cut short by the protocol (MachineList.Cut).
 	return out, len(out.Items), nil
 }
 
@@ -325,12 +318,17 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 	var a struct {
 		Machine string `json:"machine"`
 		Window  string `json:"window"`
+		Cursor  string `json:"cursor"`
 	}
 	if err := decodeArgs(raw, &a); err != nil {
 		return nil, 0, err
 	}
 	if a.Window == "" {
 		a.Window = "24h"
+	}
+	runnerStart, err := mcp.ParseOffsetCursor(a.Cursor)
+	if err != nil {
+		return nil, 0, err
 	}
 	all, err := s.mcpMachines(ctx)
 	if err != nil {
@@ -353,8 +351,9 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 		return nil, 0, err
 	}
 	h := m.m.Host
-	out := mcp.MachineDetail{
-		AsOf: mcp.Time(now), Window: a.Window, Machine: m.row,
+	out := &mcp.MachineDetail{
+		AsOf: mcp.Time(now), Window: a.Window, Machine: m.row, RunnersTotal: len(m.runners),
+		RunnerStart: min(runnerStart, len(m.runners)),
 		Host: mcp.HostFacts{
 			Hostname: mcp.Clean(h.Hostname), CPUModel: mcp.Clean(h.CPUModel), Cores: h.Cores,
 			MemTotal: h.MemTotal, Kernel: mcp.Clean(h.Kernel), UptimeS: h.UptimeS,
@@ -368,7 +367,9 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 			Load1: mcp.Pct(p.Load1), BusyRunners: mcp.PctPtr(p.BusyRunners),
 		})
 	}
-	for _, r := range m.runners {
+	// The runner list is paged: cursor gives the runner offset, and a page
+	// over 64 KiB is cut short with next_cursor (MachineDetail.Cut).
+	for _, r := range m.runners[out.RunnerStart:] {
 		out.Runners = append(out.Runners, mcp.RunnerView{
 			Name: mcp.Clean(r.Name), RootHash: r.RootHash, Managed: r.Managed, Listener: r.Listener, Busy: r.Busy,
 			Failing: r.Failing, Labels: cleanLabels(append(slices.Clone(r.Labels), r.GitHubLabels...)),
