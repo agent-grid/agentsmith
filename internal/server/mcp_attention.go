@@ -190,7 +190,13 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		return out, err
 	}
 	fresh(mcp.KindGitHubSyncStale, status.LastSuccessAt)
-	if settings.GitHubTokenSet {
+	// The effective configuration: an app connection, else the poll token
+	// (pollingCredential), and at least one watched repo.
+	cred, err := s.pollingCredential(ctx)
+	if err != nil {
+		return out, err
+	}
+	if cred.Source != api.SourceNone && len(store.CanonicalJobRepos(settings.WatchedRepos)) > 0 {
 		code := ""
 		if status.LastError != "" {
 			code = syncErrorCode(status.LastError)
@@ -244,7 +250,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		}
 		// Pool names come from the OS a machine reports: only the known
 		// ones go into the sentence.
-		poolName, label := mcp.Clean(p.Name), "A pool"
+		poolName, label := knownPool(p.Name), "A pool"
 		switch p.Name {
 		case "fleet", "darwin", "linux":
 			label = "The " + p.Name + " pool"
@@ -318,7 +324,9 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp
 				Next: mcp.Next{Tool: "queue_times", Args: map[string]string{"window": "1h", "group_by": "labels"}}})
 		}
 	}
-	queued, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-72 * time.Hour), To: now, Status: "queued", Limit: 500})
+	// Every job that has already waited over 10 minutes, with no page
+	// limit: newer queued jobs cannot crowd out the oldest stalled one.
+	queued, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-72 * time.Hour), To: now.Add(-attnQueueWaitCrit), Status: "queued"})
 	if err != nil {
 		return err
 	}

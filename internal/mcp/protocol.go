@@ -547,7 +547,9 @@ func (c *call) callTool(params json.RawMessage) {
 	}
 	// Over 64 KiB: the page is cut short item by item from the end, and
 	// says where the rest starts (next_cursor), rather than being refused.
-	for len(raw) > MaxResult {
+	// The size is that of the whole tool result: the structured content and
+	// its escaped copy in the text block (Codex review of #139).
+	for c.resultSize(raw) > MaxResult {
 		p, ok := result.(Pager)
 		if !ok || !p.Cut() {
 			status = "too_large"
@@ -562,6 +564,15 @@ func (c *call) callTool(params json.RawMessage) {
 		}
 	}
 	c.ok(c.toolResult(raw, ""))
+}
+
+// resultSize is the encoded size of the tool result holding raw.
+func (c *call) resultSize(raw json.RawMessage) int {
+	b, err := json.Marshal(c.toolResult(raw, ""))
+	if err != nil {
+		return MaxResult + 1
+	}
+	return len(b)
 }
 
 // toolResult is a tools/call result: structured content plus the same JSON

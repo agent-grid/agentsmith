@@ -86,7 +86,7 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 			OutputSchema: mcp.CapacitySchema, Call: s.toolCapacity,
 		},
 		{
-			Name: "recent_failures", Title: "Recent failures",
+			Name: "recent_failures", Title: "Recent failures", Heavy: true,
 			Description: "Jobs that ended in failure or timed_out, newest first; grouped by repo, workflow and job by default, with whether the same commit later passed.",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"window": mcp.WindowArg("24h", allWindows...), "repo": repoArg, "workflow": workflowArg, "machine": machineArg,
@@ -383,17 +383,16 @@ func (s *Server) toolQueueTimes(ctx context.Context, raw json.RawMessage) (any, 
 	if len(out.Groups) > mcpMaxLimit {
 		out.Groups = out.Groups[:mcpMaxLimit]
 	}
-	queued, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-72 * time.Hour), To: now, Status: "queued", Repo: a.Repo, Workflow: a.Workflow, Limit: 500})
+	// Over every queued job, not a page: a busy queue must not hide its
+	// oldest stalled job (Codex review of #139).
+	n, oldest, oldestID, err := s.Store.QueuedSummary(ctx, now.Add(-72*time.Hour), a.Repo, a.Workflow)
 	if err != nil {
 		return nil, 0, err
 	}
-	out.QueuedNow = len(queued)
-	for _, q := range queued {
-		w := now.Sub(q.CreatedAt).Seconds()
-		if out.LongestWaitS == nil || int64(w) > *out.LongestWaitS {
-			v, id := int64(w), q.ID
-			out.LongestWaitS, out.LongestJob = &v, &id
-		}
+	out.QueuedNow = n
+	if n > 0 {
+		w, id := int64(now.Sub(oldest).Seconds()), oldestID
+		out.LongestWaitS, out.LongestJob = &w, &id
 	}
 	return &out, len(out.Groups), nil
 }
@@ -405,7 +404,8 @@ func (s *Server) toolBenchmarks(ctx context.Context, raw json.RawMessage) (any, 
 	}
 	window, d := windowOr(a.Window, "30d")
 	now := s.Now().UTC()
-	jobs, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-d), To: now, RanOn: api.RanOnFleet})
+	// The same jobs as the dashboard's benchmarks, outside providers included.
+	jobs, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-d), To: now})
 	if err != nil {
 		return nil, 0, err
 	}
@@ -436,9 +436,20 @@ func (s *Server) toolBenchmarks(ctx context.Context, raw json.RawMessage) (any, 
 	return &out, len(out.Rows), nil
 }
 
+// knownPool is a pool name safe to return: the pools come from the OS a
+// machine reports, which is only length-checked, so anything else is
+// "other" (Codex review of #139).
+func knownPool(name string) string {
+	switch name {
+	case "fleet", "darwin", "linux", "windows":
+		return name
+	}
+	return "other"
+}
+
 func pool(p api.CapacityPool) mcp.Pool {
 	return mcp.Pool{
-		Name: p.Name, Machines: p.Machines, MachinesDraining: p.MachinesDraining,
+		Name: knownPool(p.Name), Machines: p.Machines, MachinesDraining: p.MachinesDraining,
 		MergesPerDayObserved: mcp.Dec(p.MergesPerDayObserved), RunnerMinutesPerMerge: mcp.DecPtr(p.RunnerMinutesPerMerge),
 		RunnerMinutesPerDayUsed: mcp.Dec(p.RunnerMinutesPerDay), RunnerMinutesPerDayAvailable: mcp.Dec(p.RunnerMinutesAvailable),
 		LoadPct: mcp.PctPtr(p.LoadPct), HeadroomMergesPerDay: mcp.DecPtr(p.HeadroomMergesPerDay),
@@ -451,8 +462,8 @@ func pool(p api.CapacityPool) mcp.Pool {
 func hintCode(text string) mcp.HintCode {
 	poolName := ""
 	if rest, ok := strings.CutPrefix(text, "The "); ok {
-		if name, _, ok := strings.Cut(rest, " pool "); ok && !strings.Contains(name, " ") {
-			poolName = name
+		if name, _, ok := strings.Cut(rest, " pool "); ok {
+			poolName = knownPool(name)
 		}
 	}
 	switch {
@@ -723,5 +734,16 @@ func (s *Server) toolVersionDrift(ctx context.Context, raw json.RawMessage) (any
 		}
 		out.Upgrade = "On each machine that is behind, run: agentsmith upgrade --server " + dash
 	}
-	return out, len(out.Agents), nil
+	// Agents needing action first, so a cut to 64 KiB keeps them.
+	needs := func(a mcp.AgentRow) int {
+		if a.Rejected != "" || a.Drift == api.DriftBehind {
+			return 0
+		}
+		if a.Drift != api.DriftCurrent {
+			return 1
+		}
+		return 2
+	}
+	slices.SortStableFunc(out.Agents, func(x, y mcp.AgentRow) int { return cmp.Compare(needs(x), needs(y)) })
+	return &out, len(out.Agents), nil
 }

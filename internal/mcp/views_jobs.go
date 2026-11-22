@@ -285,11 +285,15 @@ type AgentRow struct {
 
 // VersionDrift is version_drift's result.
 type VersionDrift struct {
-	AsOf    Time          `json:"as_of"`
-	Server  ServerRelease `json:"server"`
-	Agents  []AgentRow    `json:"agents"`
-	Upgrade string        `json:"upgrade,omitempty"`
+	AsOf      Time          `json:"as_of"`
+	Server    ServerRelease `json:"server"`
+	Agents    []AgentRow    `json:"agents"`
+	Upgrade   string        `json:"upgrade,omitempty"`
+	Truncated bool          `json:"truncated,omitempty"` // cut to fit 64 KiB: the agents needing action come first
 }
+
+// Cut implements Pager.
+func (r *VersionDrift) Cut() bool { return cutTail(&r.Agents, &r.Truncated) }
 
 // Subject is what an attention item is about. Names are structured data;
 // they never appear in Summary.
@@ -481,7 +485,8 @@ var FlakyJobsSchema = Obj(map[string]Schema{
 
 // VersionDriftSchema is version_drift's outputSchema.
 var VersionDriftSchema = Obj(map[string]Schema{
-	"as_of": timeS("Server time."),
+	"truncated": Bool("Cut to fit 64 KiB: the agents needing action come first."),
+	"as_of":     timeS("Server time."),
 	"server": Obj(map[string]Schema{
 		"version": Str(""), "protocol_version": Int(""), "protocol_min": Int(""),
 		"dist": Enum("", "missing", "inconsistent", "stale", "current"),

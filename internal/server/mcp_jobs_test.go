@@ -9,9 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agent-grid/agentsmith/internal/analytics"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 // callTool runs one tool in process (authentication is tested elsewhere)
@@ -399,7 +401,7 @@ func TestMCPListJobsCutAtSizeCap(t *testing.T) {
 		}
 		res := callTool(t, s, "list_jobs", args)
 		sc := structured(t, res)
-		raw, _ := json.Marshal(sc)
+		raw, _ := json.Marshal(res) // the whole tool result, text copy included
 		if len(raw) > mcp.MaxResult {
 			t.Fatalf("page %d: %d bytes", page, len(raw))
 		}
@@ -421,5 +423,142 @@ func TestMCPListJobsCutAtSizeCap(t *testing.T) {
 	}
 	if len(seen) != 100 {
 		t.Fatalf("paged through %d of 100 jobs", len(seen))
+	}
+}
+
+// Codex review of #139: one fixture per finding.
+
+// A reported OS never reaches capacity's pool names or hints.
+func TestMCPCapacityPoolNamesKnownOnly(t *testing.T) {
+	e := newTestEnv(t)
+	ms := e.seedFleet()
+	_, tok := e.apiToken("cap")
+	if _, err := e.st.DB.Exec(`UPDATE machines SET os = ? WHERE id = ?`, "/home/runner 192.0.2.9", ms[0].MachineID); err != nil {
+		t.Fatal(err)
+	}
+	capa := e.mcpCall(tok, "capacity", nil)
+	raw, _ := json.Marshal(capa)
+	if strings.Contains(string(raw), "192.0.2.9") || strings.Contains(string(raw), "/home/runner") {
+		t.Fatalf("reported OS in capacity: %s", raw)
+	}
+	for _, p := range items(capa, "pools") {
+		switch p.(map[string]any)["name"] {
+		case "fleet", "darwin", "linux", "windows", "other":
+		default:
+			t.Fatalf("pool name %v", p.(map[string]any)["name"])
+		}
+	}
+	if hintCode("The /home/x 192.0.2.9 pool has only one machine.").Pool != "other" {
+		t.Fatal("hint pool not restricted")
+	}
+	att, _ := json.Marshal(e.mcpCall(tok, "what_needs_attention", nil))
+	if strings.Contains(string(att), "192.0.2.9") {
+		t.Fatal("reported OS in what_needs_attention")
+	}
+}
+
+// A repo the scrubber masks gets no URL; get_machine keeps fork_pr; the
+// queue counts every queued job; benchmarks include outside providers.
+func TestMCPJobFindings(t *testing.T) {
+	s := jobTestServer(t, false)
+	ctx := t.Context()
+	now := s.Now()
+	at := func(m int) *time.Time { v := now.Add(time.Duration(m) * time.Minute); return &v }
+	// An address-shaped repo name.
+	seedRun(t, s, "acme/192.0.2.1", github.Run{ID: 70, Name: "CI", Event: "push", Created: *at(-30), Updated: *at(-20), Status: "completed", Attempt: 1},
+		github.Job{ID: 701, Name: "build", Created: *at(-30), Started: at(-29), Completed: at(-25), Status: "completed", Conclusion: "failure"})
+	for tool, args := range map[string]map[string]any{"list_jobs": {"window": "24h"}, "recent_failures": {"group": false}, "get_job": {"job_id": 701}} {
+		raw, _ := json.Marshal(structured(t, callTool(t, s, tool, args)))
+		if strings.Contains(string(raw), "192.0.2.1") {
+			t.Fatalf("%s: address in output: %s", tool, raw)
+		}
+	}
+	if jobURL("acme/192.0.2.1", 1, 2) != "" || jobURL("acme/web", 1, 2) == "" {
+		t.Fatal("jobURL")
+	}
+
+	// A fork PR job on a machine: get_machine.recent_jobs keeps fork_pr.
+	if _, err := s.Store.DB.ExecContext(ctx, `INSERT INTO machines(id,display_name,os,created_at,last_seen_at) VALUES ('m_fork','build-9','linux',?,?)`, now.Unix(), now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	seedRun(t, s, "acme/web", github.Run{ID: 71, Name: "CI", Event: "pull_request", Created: *at(-10), Updated: *at(-5), Status: "completed",
+		Attempt: 1, HeadRepository: headRepo("evil/web")},
+		github.Job{ID: 711, Name: "test", Created: *at(-10), Started: at(-9), Completed: at(-6), Status: "completed", Conclusion: "success"})
+	if _, err := s.Store.DB.ExecContext(ctx, `UPDATE jobs SET machine_id='m_fork', ran_on='fleet' WHERE id=711`); err != nil {
+		t.Fatal(err)
+	}
+	d := structured(t, callTool(t, s, "get_machine", map[string]any{"machine": "m_fork"}))
+	rj := items(d, "recent_jobs")
+	if len(rj) != 1 || rj[0].(map[string]any)["fork_pr"] != true {
+		t.Fatalf("recent_jobs fork_pr: %v", rj)
+	}
+
+	// 600 queued for a minute and one for 15 minutes: counted and found.
+	jobs := []github.Job{{ID: 8000, Name: "old", Created: *at(-15), Status: "queued", Labels: []string{"self-hosted"}}}
+	for i := range 600 {
+		jobs = append(jobs, github.Job{ID: int64(8001 + i), Name: "new", Created: *at(-1), Status: "queued", Labels: []string{"self-hosted"}})
+	}
+	seedRun(t, s, "acme/web", github.Run{ID: 72, Name: "CI", Event: "push", Created: *at(-15), Updated: *at(-1), Status: "queued", Attempt: 1}, jobs...)
+	q := structured(t, callTool(t, s, "queue_times", nil))
+	if q["queued_now"] != 601.0 || q["longest_wait_s"].(float64) < 14*60 || q["longest_wait_job_id"] != 8000.0 {
+		t.Fatalf("queue_times: %v %v %v", q["queued_now"], q["longest_wait_s"], q["longest_wait_job_id"])
+	}
+	att, err := s.attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, it := range att.Items {
+		found = found || (strings.HasPrefix(it.ID, mcp.KindQueueRising+":wait:") && it.Severity == mcp.SeverityCritical)
+	}
+	if !found {
+		t.Fatal("the 15-minute wait behind 600 newer jobs was missed")
+	}
+
+	// Benchmarks: the same rows as the dashboard, outside providers included.
+	for i := range 3 {
+		st, done := now.Add(-time.Duration(60+i)*time.Minute), now.Add(-time.Duration(55+i)*time.Minute)
+		seedRun(t, s, "acme/hosted", github.Run{ID: int64(90 + i), Name: "Hosted", Event: "push", Created: st, Updated: done, Status: "completed", Attempt: 1},
+			github.Job{ID: int64(900 + i), Name: "lint", Created: st, Started: &st, Completed: &done, Status: "completed", Conclusion: "success",
+				RunnerName: "GitHub Actions 1", RunnerGroup: "GitHub Actions"})
+	}
+	b := structured(t, callTool(t, s, "benchmarks", map[string]any{"repo": "acme/hosted", "workflow": "Hosted"}))
+	all, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-30 * 24 * time.Hour), To: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dash := analytics.Benchmarks(all, "30d", "acme/hosted", "Hosted")
+	if len(items(b, "rows")) != len(dash.Rows) {
+		t.Fatalf("benchmarks rows %d, dashboard %d", len(items(b, "rows")), len(dash.Rows))
+	}
+}
+
+// An app-only GitHub connection with no successful poll raises
+// github_sync_stale (the poll-token secret is not the configuration).
+func TestMCPSyncStaleWithAppOnly(t *testing.T) {
+	s := jobTestServer(t, false)
+	ctx := t.Context()
+	if err := s.Store.PutSecret(ctx, store.SecretGitHubApp, `{"connection_id":"c_test","client_id":"Iv1.test","user_id":1}`); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := s.Store.Settings(ctx)
+	st.WatchedRepos = []string{"acme/web"}
+	if err := s.Store.SaveSettings(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	att, err := s.attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, it := range att.Items {
+		found = found || it.Kind == mcp.KindGitHubSyncStale
+	}
+	if !found {
+		t.Fatalf("no github_sync_stale for an app connection: %+v", att.Items)
+	}
+	sum := structured(t, callTool(t, s, "fleet_summary", nil))
+	if gh := sum["github"].(map[string]any); gh["configured"] != true || gh["ok"] != false {
+		t.Fatalf("fleet_summary github: %v", gh)
 	}
 }

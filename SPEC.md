@@ -1522,6 +1522,16 @@ Status: building. The security review said ship, with the changes below folded i
   - `load_high` names a pool in its sentence only when it is `fleet`, `darwin` or `linux`.
   - `checked.unknown` lists machines whose latest sample has no runner counts (`runner_failing`) or no disk total (`disk_full`).
 
+**Review fixes (#139).**
+- Pool names in `capacity` and `what_needs_attention` are `fleet`, `darwin`, `linux`, `windows` or `other`, never the reported OS text.
+- A job's `url` is left out when its repo name would be changed by the scrubber.
+- The 64 KiB cap measures the whole tool result: the structured content plus its text copy. `version_drift` lists agents needing action first and is cut with `truncated`.
+- `github_sync_stale` and `fleet_summary.github.configured` use the effective credential: an app connection, else the poll token.
+- Queue counts and the longest current wait cover every queued job, not a page of them.
+- `benchmarks` reads the same jobs as the dashboard, providers outside the fleet included.
+- `get_machine.recent_jobs` keeps `fork_pr`.
+- `recent_failures` shares the analytics cap.
+
 **Changes from the security review** (they override anything below that says otherwise):
 - **Password reset revokes every API token,** in the same transaction that replaces the hash and ends every session (`server passwd` prints how many). The card marks tokens created in the last 24 hours as new, so one the admin did not make stands out.
 - **No "never" expiry.** 30 days, 90 days (the default) or 1 year; `expires_at` is never NULL.

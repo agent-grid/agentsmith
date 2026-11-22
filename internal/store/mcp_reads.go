@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"time"
 )
 
@@ -53,4 +54,26 @@ func (s *Store) MachineSeries(ctx context.Context, machineID string, since time.
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// QueuedSummary counts the jobs queued now (created since from) and finds
+// the one waiting longest, over every queued job, not a page of them. repo
+// and workflow filter when set.
+func (s *Store) QueuedSummary(ctx context.Context, from time.Time, repo, workflow string) (n int, oldest time.Time, oldestID int64, err error) {
+	where := `status='queued' AND conclusion<>'skipped' AND created_at>=?`
+	args := []any{Unix(from)}
+	if repo != "" {
+		where += ` AND repo=?`
+		args = append(args, strings.ToLower(repo))
+	}
+	if workflow != "" {
+		where += ` AND workflow_name=?`
+		args = append(args, workflow)
+	}
+	if err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE `+where, args...).Scan(&n); err != nil || n == 0 {
+		return n, oldest, 0, err
+	}
+	var created int64
+	err = s.DB.QueryRowContext(ctx, `SELECT id, created_at FROM jobs WHERE `+where+` ORDER BY created_at, id LIMIT 1`, args...).Scan(&oldestID, &created)
+	return n, Time(created), oldestID, err
 }

@@ -17,6 +17,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 const (
@@ -121,6 +122,12 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		Draining:      []mcp.DrainLine{},
 		GitHub:        mcpSync(ov.GitHub, now),
 		ServerVersion: api.Version,
+	}
+	// The overview's "configured" is the legacy poll token; the sync state
+	// uses the effective credential (an app connection counts).
+	if cred, err := s.pollingCredential(ctx); err == nil {
+		ov.GitHub.Configured = cred.Source != api.SourceNone
+		out.GitHub = mcpSync(ov.GitHub, now)
 	}
 	if att, err := s.attention(ctx); err == nil {
 		out.AttentionCount = ptr(len(att.Items))
@@ -356,7 +363,8 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 	if err != nil {
 		return nil, 0, err
 	}
-	jobs, err := s.recentJobsForMachine(ctx, m.m.ID, mcpRecentJobs)
+	// Store records, not api.Job, so the fork marker survives.
+	jobs, err := s.Store.QueryJobs(ctx, store.JobQuery{Machine: m.m.ID, From: now.Add(-windows["30d"]), Limit: mcpRecentJobs})
 	if err != nil {
 		return nil, 0, err
 	}
@@ -387,7 +395,9 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 		})
 	}
 	for _, j := range jobs {
-		out.RecentJobs = append(out.RecentJobs, jobRow(j))
+		row := jobRow(j.Job)
+		row.ForkPR = j.ForkPR
+		out.RecentJobs = append(out.RecentJobs, row)
 	}
 	return out, len(out.Series) + len(out.Runners) + len(out.RecentJobs), nil
 }
@@ -411,7 +421,9 @@ var repoNameRE = regexp.MustCompile(`^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$`
 // jobURL is the GitHub job page, built from ids and a checked repo name only;
 // never a URL taken from outside.
 func jobURL(repo string, runID, jobID int64) string {
-	if !repoNameRE.MatchString(repo) || runID <= 0 || jobID <= 0 {
+	// A repo the scrubber would change (an address, a token shape) gets no
+	// URL: the URL must never carry what the repo field masks.
+	if !repoNameRE.MatchString(repo) || mcp.Clean(repo) != repo || runID <= 0 || jobID <= 0 {
 		return ""
 	}
 	return fmt.Sprintf("https://github.com/%s/actions/runs/%s/job/%s", repo, strconv.FormatInt(runID, 10), strconv.FormatInt(jobID, 10))
