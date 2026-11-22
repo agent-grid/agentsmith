@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -50,52 +51,59 @@ func (s *Server) capacity(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx := r.Context()
+	out, err := s.computeCapacity(r.Context(), window, d, nil)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// computeCapacity is GET /api/ui/capacity for one window (at most 7 days).
+// target, when set, replaces the saved merges-a-day target for this answer
+// only (the MCP what-if); it is never saved.
+func (s *Server) computeCapacity(ctx context.Context, window string, d time.Duration, target *float64) (api.Capacity, error) {
 	now := s.Now().UTC()
 	from := now.Add(-d)
 	jobs, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now})
 	if err != nil {
-		s.internalError(w, r, err)
-		return
+		return api.Capacity{}, err
 	}
 	samples, err := s.Store.JobSamples(ctx, from, now)
 	if err != nil {
-		s.internalError(w, r, err)
-		return
+		return api.Capacity{}, err
 	}
 	machines, err := s.Store.JobMachines(ctx)
 	if err != nil {
-		s.internalError(w, r, err)
-		return
+		return api.Capacity{}, err
 	}
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
-		s.internalError(w, r, err)
-		return
+		return api.Capacity{}, err
 	}
 	merges, err := s.Store.JobMergeCount(ctx, settings.WatchedRepos, from, now)
 	if err != nil {
-		s.internalError(w, r, err)
-		return
+		return api.Capacity{}, err
 	}
 	attempts, err := s.Store.JobWorkflowAttempts(ctx, from, now)
 	if err != nil {
-		s.internalError(w, r, err)
-		return
+		return api.Capacity{}, err
 	}
 	intervals, err := s.Store.DrainIntervals(ctx, from, now)
 	if err != nil {
-		s.internalError(w, r, err)
-		return
+		return api.Capacity{}, err
 	}
 	draining, err := s.Store.JobDrainingMachines(ctx)
 	if err != nil {
-		s.internalError(w, r, err)
-		return
+		return api.Capacity{}, err
 	}
-	writeJSON(w, http.StatusOK, analytics.Capacity(analytics.CapacityInput{Window: window, JobWindow: d, Jobs: jobs,
-		Samples: samples, Machines: machines, Attempts: attempts, Merges: merges, Target: settings.MergesPerDayTarget,
-		End: now, Drains: intervals, Draining: draining}))
+	t := settings.MergesPerDayTarget
+	if target != nil {
+		t = *target
+	}
+	return analytics.Capacity(analytics.CapacityInput{Window: window, JobWindow: d, Jobs: jobs,
+		Samples: samples, Machines: machines, Attempts: attempts, Merges: merges, Target: t,
+		End: now, Drains: intervals, Draining: draining}), nil
 }
 
 func jobDashboardWindow(w http.ResponseWriter, r *http.Request, def string) (string, time.Duration, bool) {

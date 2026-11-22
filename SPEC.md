@@ -1509,7 +1509,28 @@ type DrainSummary struct {
 
 ### 5.5 MCP server: let an AI agent read the fleet
 
-Status: building. The security review said ship, with the changes below folded in. Built so far: the API token store, the `/mcp` transport and `fleet_summary`, `list_machines` and `get_machine` (PR 1). Next: the other read tools, the Settings card, the bridge and the docs.
+Status: building. The security review said ship, with the changes below folded in. Built so far: the API token store, the `/mcp` transport and `fleet_summary`, `list_machines` and `get_machine` (PR 1); every other read tool and `what_needs_attention` (PR 2). Next: the Settings card, the bridge and the docs.
+
+**As built (PR 2).**
+- **Fork PRs:** migration v7 adds `runs.fork_pr` (NULL for runs polled before it). It is set from the run's `head_repository` against the watched repo for `pull_request*` events. Job rows carry `fork_pr: true`, and so do `recent_failures` groups. `api.Job` is unchanged; the flag lives on `store.JobRecord`.
+- **`version_drift`** names `agentsmith upgrade --server <public_url>`, to run on a machine that is behind, never the installer pipe.
+- **Capacity hints** come back as fixed codes: `load_over_70_pct`, `peak_hour_over_85_pct`, `single_machine_pool`, `queue_p95_over_120_s`, `workflow_wall_p95_over_600_s` and `jobs_outside_fleet`, with the pool when there is one.
+- **Heavy:** `fleet_summary` (it counts `what_needs_attention`) and `what_needs_attention` (it computes capacity) share the analytics cap too.
+- **`what_needs_attention`:**
+  - A runner counts as offline when it is managed, not listening, its machine is online, and every sample of the trailing run in the last hour shows fewer runners online than that hour's peak, for at least 5 minutes. A failing managed runner is critical. Runners the agent only observes are never reported.
+  - `queue_rising` is evaluated on jobs with the `self-hosted` label. The rise item's subject is the pool `fleet`. A wait over 10 minutes is one critical item per repo and label set; its id carries a hash of that subject, never the names.
+  - `load_high` names a pool in its sentence only when it is `fleet`, `darwin` or `linux`.
+  - `checked.unknown` lists machines whose latest sample has no runner counts (`runner_failing`) or no disk total (`disk_full`).
+
+**Review fixes (#139).**
+- Pool names in `capacity` and `what_needs_attention` are `fleet`, `darwin`, `linux`, `windows` or `other`, never the reported OS text.
+- A job's `url` is left out when its repo name would be changed by the scrubber.
+- The 64 KiB cap measures the whole tool result: the structured content plus its text copy. `version_drift` lists agents needing action first and is cut with `truncated`.
+- `github_sync_stale` and `fleet_summary.github.configured` use the effective credential: an app connection, else the poll token.
+- Queue counts and the longest current wait cover every queued job, not a page of them.
+- `benchmarks` reads the same jobs as the dashboard, providers outside the fleet included.
+- `get_machine.recent_jobs` keeps `fork_pr`.
+- `recent_failures` shares the analytics cap.
 
 **Changes from the security review** (they override anything below that says otherwise):
 - **Password reset revokes every API token,** in the same transaction that replaces the hash and ends every session (`server passwd` prints how many). The card marks tokens created in the last 24 hours as new, so one the admin did not make stands out.
@@ -1618,7 +1639,7 @@ Results are built from dedicated MCP view types, an allowlist, never by serializ
 - **Times** are ISO 8601 UTC to the second, with no fraction.
 - **Durations** are whole seconds with an `_s` suffix, and percentages have one decimal and a `_pct` suffix.
 - **Text from outside** is cleaned first. That covers names, branches, workflows, runner names, hostnames and labels, which come from GitHub or from CI machines (§4, Browser boundary). Control, bidi and invisible characters are removed. IP addresses become `[ip]`, absolute and home paths `[path]`, and anything credential-shaped (Agent Smith and GitHub token prefixes, `password=`-style pairs, a 32-character run of key alphabet mixing letters and digits) `[redacted]`. Then each value is cut to 128 bytes with "…".
-- **Size cap.** One result is at most 64 KiB. A page that would pass that is cut short, item by item from the end, and carries `next_cursor`. `get_machine` pages its runner list this way (`cursor`, `runners_total`); the machine row, host facts, series and jobs always come back.
+- **Size cap.** One result is at most 64 KiB. A page that would pass that is cut short, item by item from the end, and carries `next_cursor`. `get_machine` pages its runner list this way (`cursor`, `runners_total`); the machine row, host facts, series and jobs always come back. A list without a cursor (`list_repos`, `queue_times` groups, `benchmarks`, `recent_failures`, `flaky_jobs`, `what_needs_attention`) is cut the same way and carries `truncated: true`; lower `limit` or narrow the filters.
 - **Every result** carries `as_of` (the server's time). Window-based results also carry `window`.
 
 **`what_needs_attention`.** A ranked list of conditions that are true now, recomputed on every call from stored data. The server keeps no alert state (alerts stay deferred, §12).
@@ -2585,7 +2606,7 @@ scripts/install.sh · Makefile · .goreleaser.yaml · packaging/
   - start the old server binary, and use only the old CLI. A newer CLI would migrate the file again.
 - **What a rollback loses:** every write made after the backup. A machine that was draining keeps its stored drain, because the old server sends no instruction; `agentsmith agent undrain` on the machine returns it.
 
-Tables: `machines`, `runners` (unique on machine + root_hash), `samples` (PK machine + t), `repos`, `runs`, `jobs` (indexes on repo/workflow/name, machine/started_at, created_at), `gh_runners`, `join_tokens`, `sessions`, `api_tokens` (v6, §5.5), `secrets`, `settings`, `schema_migrations`.
+Tables: `machines`, `runners` (unique on machine + root_hash), `samples` (PK machine + t), `repos`, `runs`, `jobs` (indexes on repo/workflow/name, machine/started_at, created_at), `gh_runners`, `join_tokens`, `sessions`, `api_tokens` (v6, §5.5), `secrets`; `runs.fork_pr` (v7, §5.5), `settings`, `schema_migrations`.
 
 ## 11. Testing
 

@@ -284,4 +284,9 @@ CREATE TABLE api_tokens (
 );
 CREATE INDEX api_tokens_created ON api_tokens(created_at);
 `,
+	// v7: a run from a fork's pull request (SPEC.md §5.5). NULL for runs
+	// polled before v7: unknown until the run is polled again.
+	`
+ALTER TABLE runs ADD COLUMN fork_pr INTEGER;
+`,
 }

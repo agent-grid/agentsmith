@@ -662,7 +662,7 @@ func TestOversizedPageIsCut(t *testing.T) {
 	if n == 0 || n >= 100 || sc["next_cursor"] != OffsetCursor(n) {
 		t.Fatalf("items %d, cursor %v", n, sc["next_cursor"])
 	}
-	raw, _ := json.Marshal(sc)
+	raw, _ := json.Marshal(res) // structured content and its text copy
 	if len(raw) > MaxResult {
 		t.Fatalf("%d bytes", len(raw))
 	}
