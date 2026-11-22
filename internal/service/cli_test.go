@@ -132,3 +132,30 @@ func TestLaunchdLeavesCurrentJobOnLintFailureAndRestoresOnBootstrapFailure(t *te
 		})
 	}
 }
+
+func TestServiceInstallRefusesDevFlags(t *testing.T) {
+	for _, args := range [][]string{
+		{"install", "server", "--dev"},
+		{"install", "server", "--dev-ui", "/home/runner/src"},
+		{"install", "server", "-dev-ui=/home/runner/src"},
+		{"install", "server", "--data-dir", "/home/runner/data", "--dev=true"},
+		{"install", "agent", "--dev"},
+	} {
+		err := Main(args)
+		if err == nil || !strings.Contains(err.Error(), "never runs a dev server") {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+	if devFlag([]string{"--data-dir", "/home/runner/dev"}) || devFlag([]string{"--", "--dev"}) || devFlag([]string{"--device"}) {
+		t.Error("devFlag matched a non-dev argument")
+	}
+	// The units service install writes never carry a dev flag.
+	for _, role := range []string{"server", "agent"} {
+		u := unit{role: role, binary: "/opt/agentsmith", accountHome: "/home/runner", home: "/home/runner/.agentsmith", dataDir: "/home/runner/data"}
+		for _, b := range [][]byte{renderPlist(u), renderSystemd(u)} {
+			if strings.Contains(string(b), "--dev") || strings.Contains(string(b), "AGENTSMITH_DEV_UI") {
+				t.Errorf("%s unit carries dev mode:\n%s", role, b)
+			}
+		}
+	}
+}

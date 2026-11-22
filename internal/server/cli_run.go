@@ -37,6 +37,8 @@ func (c *cli) run(args []string) error {
 	demo := fs.Bool("demo", false, "in-memory database with fake data, loopback only, password \"demo\"")
 	insecure := fs.Bool("insecure-http", false, "allow plain HTTP across the network for this run (encrypted overlay only)")
 	debug := fs.Bool("debug", false, "log every request")
+	dev := fs.Bool("dev", false, "local development: loopback only, automatic sign-in, no GitHub polling, live reload")
+	devUIDir := fs.String("dev-ui", "", "with --dev: serve the UI from this checkout (or its web/static) and reload on change; also "+devUIEnv)
 	if err := c.parse(fs, args); err != nil {
 		return err
 	}
@@ -45,6 +47,9 @@ func (c *cli) run(args []string) error {
 	}
 	if (*tlsCert == "") != (*tlsKey == "") {
 		return cliutil.Usagef("--tls-cert and --tls-key go together")
+	}
+	if *devUIDir != "" && !*dev {
+		return cliutil.Usagef("--dev-ui needs --dev")
 	}
 
 	var cfg Config
@@ -90,6 +95,15 @@ func (c *cli) run(args []string) error {
 	if *insecure {
 		cfg.PlainHTTPOK = true
 	}
+	if *dev {
+		if !isLoopbackListen(cfg.Listen) {
+			return cliutil.Usagef("--dev only listens on a loopback address (127.0.0.1, ::1 or localhost); pass --listen 127.0.0.1:PORT")
+		}
+		cfg.Dev, cfg.DevUI = true, *devUIDir
+		if cfg.DevUI == "" {
+			cfg.DevUI = os.Getenv(devUIEnv)
+		}
+	}
 	if cfg.TLSCert != "" && strings.HasPrefix(cfg.PublicURL, "http://") {
 		cfg.PublicURL = httpsPublicURL(cfg.PublicURL)
 		fmt.Fprintf(c.stderr, "note: TLS is on, so the public URL is %s\n", cfg.PublicURL)
@@ -125,6 +139,13 @@ func (c *cli) run(args []string) error {
 		}
 	}
 	tls := cfg.TLSCert != ""
+	if srv.dev != nil {
+		if srv.dev.static != "" {
+			log.Warn("dev UI from disk: --dev on (automatic sign-in, no GitHub polling, live reload); never in production", "dir", srv.dev.static)
+		} else {
+			log.Warn("dev mode: --dev on (automatic sign-in, no GitHub polling, live reload); never in production")
+		}
+	}
 	if p := cfg.transportProblem(); p != "" {
 		log.Warn("plain HTTP crosses the network: "+p+"; use it only over an encrypted overlay such as Tailscale or WireGuard", "listen", cfg.Listen)
 	}

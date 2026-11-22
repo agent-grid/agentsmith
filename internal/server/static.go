@@ -68,6 +68,9 @@ func (s *Server) openDist(name string) (*os.File, fs.FileInfo, error) {
 // handleHealthz: GET /healthz.
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	if s.dev != nil {
+		w.Header().Set(devUIHeader, "on")
+	}
 	_, _ = w.Write([]byte("ok\n"))
 }
 
@@ -140,16 +143,16 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, name, fi.ModTime(), f)
 }
 
-// readUI reads a UI file: the embedded web/static tree, plus the
+// readEmbeddedUI reads a UI file: the embedded web/static tree, plus the
 // pre-rendered diagrams of docs/how-it-works.md under docs/diagrams/.
-func readUI(name string) ([]byte, error) {
+func readEmbeddedUI(name string) ([]byte, error) {
 	if rest, ok := strings.CutPrefix(name, "docs/"); ok && strings.HasPrefix(rest, "diagrams/") {
 		return fs.ReadFile(docs.Diagrams, rest)
 	}
 	return fs.ReadFile(uiFS, name)
 }
 
-// handleUI serves the embedded UI for every path not under /api/, and the
+// handleUI serves the UI (embedded, or from disk in dev mode) for every path not under /api/, and the
 // JSON 404 envelope for unknown /api/ paths.
 func (s *Server) handleUI(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
@@ -166,13 +169,16 @@ func (s *Server) handleUI(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = "index.html"
 	}
-	b, err := readUI(name)
+	b, err := s.readUI(name)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			s.Log.Debug("ui read failed", "path", p, "err", err)
 		}
 		http.NotFound(w, r)
 		return
+	}
+	if name == "index.html" {
+		s.devAutoSignIn(w, r)
 	}
 	w.Header().Set("Cache-Control", "no-cache")
 	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(b))

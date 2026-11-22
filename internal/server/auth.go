@@ -197,9 +197,21 @@ func (l *loginLimiter) sweep(now time.Time) {
 	}
 }
 
+// devSessionCookie is the session cookie of a --dev server, so a local dev
+// session never collides with a production one.
+const devSessionCookie = "as_dev_session"
+
+// cookieName is the session cookie name: distinct in --dev.
+func (s *Server) cookieName() string {
+	if s.Cfg.Dev {
+		return devSessionCookie
+	}
+	return sessionCookie
+}
+
 // hasSession reports whether the request carries a valid session cookie.
 func (s *Server) hasSession(r *http.Request) bool {
-	c, err := r.Cookie(sessionCookie)
+	c, err := r.Cookie(s.cookieName())
 	if err != nil || len(c.Value) < 32 || len(c.Value) > 128 {
 		return false
 	}
@@ -274,7 +286,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name: sessionCookie, Value: id, Path: "/", MaxAge: int(sessionTTL.Seconds()),
+		Name: s.cookieName(), Value: id, Path: "/", MaxAge: int(sessionTTL.Seconds()),
 		HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode,
 	})
 	w.Header().Set("Cache-Control", "no-store")
@@ -283,7 +295,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 // handleLogout: POST /api/ui/logout (behind requireSession).
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie(sessionCookie); err == nil {
+	if c, err := r.Cookie(s.cookieName()); err == nil {
 		s.discardSessionFlow(hashToken(c.Value))
 		if err := s.Store.DeleteSession(r.Context(), hashToken(c.Value)); err != nil {
 			s.internalError(w, r, err)
@@ -291,7 +303,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name: sessionCookie, Value: "", Path: "/", MaxAge: -1,
+		Name: s.cookieName(), Value: "", Path: "/", MaxAge: -1,
 		HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode,
 	})
 	w.WriteHeader(http.StatusNoContent)

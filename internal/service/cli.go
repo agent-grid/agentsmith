@@ -37,6 +37,9 @@ func Main(args []string) error {
 	if action != "install" && action != "uninstall" && action != "status" {
 		return cliutil.Usagef("%s", usage)
 	}
+	if devFlag(args[2:]) {
+		return cliutil.Usagef("--dev and --dev-ui are for `agentsmith server run` on a developer's own machine; a service unit never runs a dev server")
+	}
 	flags := flag.NewFlagSet("service", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	account := flags.String("user", "", "")
@@ -68,6 +71,21 @@ func Main(args []string) error {
 	default:
 		return errors.New("service management is supported on macOS and Linux")
 	}
+}
+
+// devFlag reports whether args hold a development flag of `server run`
+// (--dev, --dev-ui), in any spelling the flag package accepts.
+func devFlag(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		name, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		if strings.HasPrefix(a, "-") && (name == "dev" || name == "dev-ui") {
+			return true
+		}
+	}
+	return false
 }
 
 func serviceUser(system bool, requested string) (*user.User, error) {
