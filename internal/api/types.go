@@ -422,6 +422,9 @@ type OverviewPt struct {
 	BusyRunners   *float64  `json:"busy_runners"`   // average; null without runner samples
 	OnlineRunners *float64  `json:"online_runners"` // average; null without runner samples
 	CPUPct        *float64  `json:"cpu_pct"`        // fleet average
+	// OutsideBusyRunners is the average number of jobs running outside the
+	// fleet (any provider but fleet), from job times; null without GitHub.
+	OutsideBusyRunners *float64 `json:"outside_busy_runners"`
 }
 
 type GitHubStatus struct {
@@ -690,10 +693,13 @@ type Benchmarks struct {
 	Rows     []BenchmarkRow `json:"rows"`
 }
 
+// MachineRef is a Benchmarks column: a fleet machine, or a provider outside
+// the fleet with ID "provider:<provider>" and its display name.
 type MachineRef struct {
 	ID          string `json:"id"`
 	DisplayName string `json:"display_name"`
 	OS          string `json:"os,omitempty"`
+	Provider    string `json:"provider,omitempty"` // Provider*; set on Benchmarks columns
 }
 
 type BenchOption struct {
@@ -712,6 +718,7 @@ type BenchmarkCell struct {
 	N          int      `json:"n"` // successful jobs with a valid duration
 	P50S       float64  `json:"p50_s"`
 	P90S       float64  `json:"p90_s"`
+	QueueP50S  *float64 `json:"queue_p50_s"` // over every job in the cell with a queue time
 	SuccessPct *float64 `json:"success_pct"` // over success + failure + timed_out on this machine
 	Ratio      *float64 `json:"ratio"`       // p50 ÷ fastest p50; 1 for the fastest; null if that p50 is 0
 }

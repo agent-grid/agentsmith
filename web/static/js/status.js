@@ -1,5 +1,6 @@
 // Status pills: every status has its own shape and a word, never colour alone.
 import { h, s } from './dom.js';
+import { providerName, jobProvider } from './providers.js';
 
 // Shapes from the brand kit (BRAND.md "Job statuses"), 12x12, drawn with
 // currentColor: check in a circle, cross in a square, half-filled ring,
@@ -94,9 +95,8 @@ export function hintPill(level) {
   return pill('pass', 'ok');
 }
 
+// The fleet machine's name, or the job's provider (SPEC.md §3.1.1).
 export function ranOnWord(job) {
   if (job.ran_on === 'fleet') return job.machine_name || 'fleet';
-  if (job.ran_on === 'hosted') return 'GitHub-hosted';
-  if (job.ran_on === 'other') return 'other (unclassified)';
-  return '';
+  return providerName(jobProvider(job));
 }

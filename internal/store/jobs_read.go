@@ -13,6 +13,7 @@ import (
 
 type JobQuery struct {
 	Repo, Workflow, Name, Machine, RanOn, Status, Conclusion, Branch string
+	Provider                                                         string // api.Provider*; classified on read
 	From, To, CursorTime                                             time.Time
 	CursorID                                                         int64
 	Limit                                                            int
@@ -24,7 +25,48 @@ type JobRecord struct {
 	OS string
 }
 
+// QueryJobs lists jobs. A Provider filter other than the fleet is applied
+// after classification, so pages are read until Limit jobs match.
 func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) {
+	switch q.Provider {
+	case "":
+		return s.queryJobs(ctx, q, false)
+	case api.ProviderFleet:
+		if q.RanOn != "" && q.RanOn != api.RanOnFleet {
+			return []JobRecord{}, nil
+		}
+		q.RanOn = api.RanOnFleet
+		return s.queryJobs(ctx, q, false)
+	}
+	want, limit := q.Provider, q.Limit
+	out := make([]JobRecord, 0)
+	if q.CompletedNewestFirst {
+		q.Limit = 0 // cursor paging follows created_at only
+	} else if limit > 0 {
+		q.Limit = max(limit*4, 200)
+	}
+	for {
+		page, err := s.queryJobs(ctx, q, true)
+		if err != nil {
+			return nil, err
+		}
+		for _, job := range page {
+			if job.Provider == want {
+				out = append(out, job)
+				if limit > 0 && len(out) == limit {
+					return out, nil
+				}
+			}
+		}
+		if q.Limit == 0 || len(page) < q.Limit {
+			return out, nil
+		}
+		last := page[len(page)-1]
+		q.CursorTime, q.CursorID = last.CreatedAt, last.ID
+	}
+}
+
+func (s *Store) queryJobs(ctx context.Context, q JobQuery, outside bool) ([]JobRecord, error) {
 	query := `SELECT j.id,j.run_id,j.run_attempt,j.repo,j.workflow_name,j.name,j.head_branch,j.event,j.head_sha,j.status,
 		j.conclusion,j.created_at,j.started_at,j.completed_at,j.runner_id,j.runner_name,j.runner_group_name,
 		j.ran_on,COALESCE(j.machine_id,''),COALESCE(m.display_name,''),COALESCE(m.os,''),j.labels_json,j.html_url
@@ -54,6 +96,9 @@ func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) 
 	if !q.CursorTime.IsZero() {
 		query += " AND (j.created_at,j.id)<(?,?)"
 		args = append(args, q.CursorTime.Unix(), q.CursorID)
+	}
+	if outside {
+		query += " AND j.ran_on IN ('hosted','other')"
 	}
 	if q.ActiveOnly {
 		query += " AND j.status IN ('in_progress','queued','waiting','pending','requested')"

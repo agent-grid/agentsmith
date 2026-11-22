@@ -36,7 +36,7 @@ func (s *Server) benchmarks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.Now().UTC()
-	jobs, err := s.Store.QueryJobs(r.Context(), store.JobQuery{From: now.Add(-d), To: now, RanOn: api.RanOnFleet})
+	jobs, err := s.Store.QueryJobs(r.Context(), store.JobQuery{From: now.Add(-d), To: now})
 	if err != nil {
 		s.internalError(w, r, err)
 		return

@@ -107,6 +107,13 @@ export function runnerSummary(points, stepS) {
   };
 }
 
+// Whether the Runners chart has anything to draw: fleet runner or CPU
+// samples, or jobs running outside the fleet. A dashboard whose only jobs
+// ran on a provider (no machines yet) still gets the chart.
+export function runnerChartHasData(points) {
+  return (points || []).some(p => isNum(p.online_runners) || isNum(p.cpu_pct) || p.outside_busy_runners > 0);
+}
+
 let hatchSeq = 0;
 
 // Runner states over time (Overview), one bucket per point:
@@ -114,6 +121,8 @@ let hatchSeq = 0;
 //            "No data" where it is wide enough; never drawn as zero
 //   idle     sampled, none busy: the baseline is drawn
 //   busy     the busy-runner area over the online-runner area
+//   outside  outside_busy_runners, jobs running outside the fleet, as a
+//            separate dashed line wherever it is a number
 // points: OverviewPt[] oldest first; stepMs: the bucket length; max: the
 // fleet's runner count (the y axis tops out at it, in whole runners).
 // tip(p) → [line, sub] for the hover and keyboard tip; label names the chart.
@@ -187,6 +196,16 @@ export function runnerStates(container, points, { height = 170, stepMs, max = 1,
     // Idle reads as a visible baseline wherever there is data.
     svg.appendChild(s('line', { class: 'baseline', x1: x0.toFixed(1), x2: x1.toFixed(1), y1: base - 0.75, y2: base - 0.75 }));
   }
+
+  // Outside-fleet busy runners: a dashed step line, independent of fleet data.
+  let od = '';
+  points.forEach((p, i) => {
+    if (!isNum(p.outside_busy_runners)) { od += ' '; return; }
+    const y = yAt(p.outside_busy_runners).toFixed(1);
+    const moveTo = i === 0 || !isNum(points[i - 1].outside_busy_runners);
+    od += `${moveTo ? 'M' : 'L'}${xAt(i).toFixed(1)} ${y} L${xAt(i + 1).toFixed(1)} ${y} `;
+  });
+  if (od.trim()) svg.appendChild(s('path', { class: 'outside', d: od.trim().replace(/\s+/g, ' ') }));
 
   const timeOf = t => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
   const tipAt = i => {

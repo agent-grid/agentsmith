@@ -141,3 +141,29 @@ console.log([nulls(drained), past, recent].join(" "));`)
 		t.Fatalf("drained null, past null after undrain, recent sampled = %q, want \"12 12 6\"", got)
 	}
 }
+
+// The Runners chart draws when jobs ran outside the fleet even without any
+// fleet telemetry: a dashboard with only provider jobs still sees them.
+func TestRunnersChartHasDataOutsideOnly(t *testing.T) {
+	got := runChartsJS(t, `
+const empty = [{ t: "x", busy_runners: null, online_runners: null, cpu_pct: null, outside_busy_runners: 0 }];
+const outside = [{ t: "x", busy_runners: null, online_runners: null, cpu_pct: null, outside_busy_runners: 1 }];
+const fleet = [{ t: "x", busy_runners: 0, online_runners: 2, cpu_pct: 5, outside_busy_runners: null }];
+console.log([ch.runnerChartHasData(empty), ch.runnerChartHasData(outside), ch.runnerChartHasData(fleet), ch.runnerChartHasData(null)].join(","));`)
+	if got != "false,true,true,false" {
+		t.Fatalf("runnerChartHasData = %s", got)
+	}
+}
+
+// Overview names the biggest providers outside the fleet: the stat card's
+// "mostly Blacksmith" and the Runners chart legend.
+func TestOutsideProviderNames(t *testing.T) {
+	got := runJS(t, `const p = await import("./js/providers.js");
+const u = [{ provider: "github", name: "GitHub-hosted", minutes: 40 }, { provider: "blacksmith", name: "Blacksmith", minutes: 120 },
+  { provider: "depot", name: "Depot", minutes: 40 }, { provider: "other", name: "Other", minutes: 0 }];
+console.log([p.topProviderName(u), p.outsideLabel(u), p.outsideLabel(u.slice(1, 2)), p.outsideLabel([]), p.topProviderName(null) || "-"].join(" | "));`)
+	want := "Blacksmith | Outside fleet (Blacksmith, GitHub-hosted, …) | Outside fleet (Blacksmith) | Outside fleet | -"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

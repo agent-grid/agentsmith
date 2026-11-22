@@ -95,7 +95,7 @@ Every job a runner picked up also has a `provider`: who supplied the runner. It 
 
 User-defined label rules (Settings → Advanced) are checked before the maintained mapping; see §7.
 
-**API.** `Job.provider` (`internal/api` `Provider*` constants: `fleet`, `github`, `github-larger`, `blacksmith`, `depot`, `namespace`, `warpbuild`, `buildjet`, `ubicloud`, `other`). `Overview.providers` lists `{provider, name, jobs, minutes}` for every provider outside the fleet with jobs in the window, in the order of the table above (GitHub first, other last). `MachineShare.provider` is set on every share; outside the fleet there is one share per provider, named by it (`GitHub-hosted` and `other` keep their existing names). `ran_on`, `hosted_minutes` and `other_minutes` are unchanged.
+**API.** `Job.provider` (`internal/api` `Provider*` constants: `fleet`, `github`, `github-larger`, `blacksmith`, `depot`, `namespace`, `warpbuild`, `buildjet`, `ubicloud`, `other`). `Overview.providers` lists `{provider, name, jobs, minutes}` for every provider outside the fleet with jobs in the window, in the order of the table above (GitHub first, other last). `MachineShare.provider` is set on every share; outside the fleet there is one share per provider, named by it (`GitHub-hosted` and `other` keep their existing names). `ran_on`, `hosted_minutes` and `other_minutes` are unchanged. `GET /api/ui/jobs?provider=` filters on it (paged after classification). `OverviewPt.outside_busy_runners` is the average number of jobs running outside the fleet in the bucket, from job start and completion times (null without GitHub). Benchmarks columns (`MachineRef`) include one per provider outside the fleet, `id` = `provider:<provider>` with `provider` set, and `BenchmarkCell.queue_p50_s` is the median queue time over every run in the cell.
 
 **UI.** Providers are shown by name wherever "outside fleet" appears: Overview minutes and jobs per provider; Jobs filter chips per provider; Repos stacked bars per provider; Benchmarks compares the same job on a provider and a fleet machine, duration and queue time side by side; the Runners chart draws outside-fleet busy runners as a series separate from the fleet's. `?mock=` data covers every provider.
 
@@ -1403,7 +1403,7 @@ type StopAck struct {
 | POST | `/api/ui/machines/{id}/revoke` body `MachineRevoke` (`force`) | 204; 409 `conflict` unless the machine is `drained` by the rule of §3.4 at that moment, or `force` is true. Never rate-limited |
 | PUT | `/api/ui/machines/{id}/drain` body `DrainRequest` (`until`: `reboot` or `undrain`) | `Machine`. Starts a drain, changes `until` of the current one, or issues a new `rev` after a local undrain. 400 without a valid `until`. Only a drain start is limited: 429 with `Retry-After` past 6 per machine per hour. The same `until` again changes nothing and is never refused |
 | DELETE | `/api/ui/machines/{id}/drain` | `Machine`. Undrain. Never rate-limited; a serving machine answers 200 unchanged. It has no body and still needs `Origin` and `Content-Type: application/json` |
-| GET | `/api/ui/jobs?window=&repo=&workflow=&name=&machine=&ran_on=&status=&conclusion=&branch=&limit=&cursor=` | `List[Job]` (newest first by `created_at`, then id; `window` filters on `created_at`, default 30d; `machine` is a machine id; `name` and `branch` are exact) |
+| GET | `/api/ui/jobs?window=&repo=&workflow=&name=&machine=&ran_on=&provider=&status=&conclusion=&branch=&limit=&cursor=` | `List[Job]` (newest first by `created_at`, then id; `window` filters on `created_at`, default 30d; `machine` is a machine id; `name` and `branch` are exact) |
 | GET | `/api/ui/repos?window=` | `List[RepoRollup]` (repo → workflows → jobs) |
 | GET | `/api/ui/benchmarks?repo=&workflow=&window=` | `Benchmarks` (empty repo/workflow → the busiest pair) |
 | GET | `/api/ui/capacity?window=` | `Capacity` |
@@ -1873,9 +1873,9 @@ Dark, dense, numbers in a monospace face with tabular figures. The sidebar has a
    - **Only `drained` says "safe to reboot".** `idle` reads "Idle now · stop 1 listening runner".
    - **Disconnect dialog:** enabled when drained. Otherwise it shows the state, for example "Last known: drained 14:02", and a checkbox "Disconnect without draining" enables it and sends `force`.
    - **No prose:** every drain state is one line; there is no explanatory paragraph.
-3. **Jobs:** filterable, paginated table (job, repo, workflow, branch, ran on, queue, duration, result, started) linking to GitHub.
-4. **Repos:** repo → workflow → job drill-down with runs, success %, p50/p95, minutes, queue p95, machine split.
-5. **Benchmarks:** repo and workflow pickers; job × machine matrix of p50, fastest marked, ratio.
+3. **Jobs:** filterable, paginated table (job, repo, workflow, branch, ran on, queue, duration, result, started) linking to GitHub. The Provider filter lists every provider (§3.1.1); outside the fleet the runner cell names the provider.
+4. **Repos:** repo → workflow → job drill-down with runs, success %, p50/p95, minutes, queue p95, machine split (one stacked-bar segment per fleet machine and per provider).
+5. **Benchmarks:** repo and workflow pickers; job × runner matrix: fleet machines, then providers outside the fleet; each cell shows median duration and median queue time side by side, fastest marked, ratio.
 6. **Capacity:** the model in sentences and numbers, per pool, with hints.
 7. **Settings** holds settings only: the GitHub card and one collapsed **Advanced**.
    - **GitHub card.** Not connected: one **Connect GitHub** button and nothing else (without an app it opens "Set up GitHub", §4.1). Connecting: the device code panel, then confirm the account. Connected: the account, the repo picker (tick boxes over the app's installed repos; this is the watch list), the permission warning when there is one, and Disconnect with the revoke and uninstall links. A poll token without an app connection reads "Connected with a token" with the watch list (remove with Undo). Demo: "Disabled in demo mode".
