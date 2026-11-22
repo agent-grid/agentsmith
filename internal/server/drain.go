@@ -54,8 +54,14 @@ func drainView(ctx context.Context, st *store.Store, id string, online bool, now
 		return nil, false, err
 	}
 	md.Runners = runners
+	// An observed runner is busy when either source says so: the agent's
+	// scan, or GitHub (a poll can show a job the last scan missed).
+	ghObserved, err := st.ObservedRunnersWithGitHubJob(ctx, id)
+	if err != nil {
+		return nil, false, err
+	}
 	for _, r := range runners {
-		if !r.Managed && r.State == api.RunnerJob {
+		if !r.Managed && (r.State == api.RunnerJob || ghObserved[r.RootHash]) {
 			md.ObservedJobs++
 		}
 	}

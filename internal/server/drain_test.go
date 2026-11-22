@@ -229,16 +229,8 @@ func TestDrainOneRuleThroughAllFourConsumers(t *testing.T) {
 		// #122: a job GitHub shows on a runner the agent only observes never
 		// holds the drain back; one on a managed runner, or on no known
 		// runner of the machine, does.
-		{"a job on GitHub on an observed runner", func(d *drainEnv, rev int64) {
-			// The agent's snapshot shows it listening (the poll can lag);
-			// TestDrainObservedJobIsNotSafeToReboot covers a busy one.
-			observed := api.RunnerState{RootHash: "cccccccccccc", Name: "other-1", GitHubRunnerID: 77, Listener: true, Drain: api.RunnerListening}
-			if _, err := d.st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, name, status, created_at, machine_id, runner_id, runner_name) VALUES (1, 1, 'acme/web', 'build', 'in_progress', 1, ?, 77, 'other-1')`, d.id); err != nil {
-				d.t.Fatal(err)
-			}
-			d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{observed}, true)
-			d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{observed}, true)
-		}, true},
+		// A job GitHub shows on an observed runner: drained, but not safe to
+		// reboot (TestDrainObservedJobFromGitHubIsNotSafeToReboot).
 		{"a job on GitHub on a managed runner", func(d *drainEnv, rev int64) {
 			managed := api.RunnerState{RootHash: "dddddddddddd", Name: "build-1-abcd", GitHubRunnerID: 78, Managed: true, Drain: api.RunnerStopped}
 			if _, err := d.st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, name, status, created_at, runner_id, runner_name) VALUES (1, 1, 'acme/web', 'build', 'in_progress', 1, 78, 'build-1-abcd')`); err != nil {
@@ -1239,5 +1231,33 @@ func TestDrainManagedJobHoldsDespiteObservedNameClash(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Codex #125: GitHub shows a job on an observed runner while the agent's
+// last scan shows only its listener. Not safe to reboot; a job a managed
+// runner also matches is not counted as observed.
+func TestDrainObservedJobFromGitHubIsNotSafeToReboot(t *testing.T) {
+	d := newDrainEnv(t)
+	rev := d.drain(api.UntilUndrain)
+	observed := api.RunnerState{RootHash: "cccccccccccc", Name: "other-1", GitHubRunnerID: 77, Listener: true, Drain: api.RunnerListening}
+	if _, err := d.st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, name, status, created_at, machine_id, runner_id, runner_name) VALUES (1, 1, 'acme/web', 'build', 'in_progress', 1, ?, 77, 'other-1')`, d.id); err != nil {
+		t.Fatal(err)
+	}
+	d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{observed}, true)
+	d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{observed}, true)
+	m := d.machine()
+	if m.Drain.State != api.DrainDrained || m.Drain.ObservedJobs != 1 {
+		t.Fatalf("drain: %+v", m.Drain)
+	}
+	out, err := d.cli("drain", d.id, "--until", api.UntilUndrain, "--wait", "--timeout", "0")
+	if cliutil.Code(err) != drainExitIdle || strings.Contains(out, "safe to reboot") {
+		t.Fatalf("--wait: exit %d, out %q", cliutil.Code(err), out)
+	}
+	// The same name on a managed runner: the job is the managed runner's.
+	managed := api.RunnerState{RootHash: "dddddddddddd", Name: "other-1", Managed: true, Drain: api.RunnerStopped}
+	d.beat(report(rev, api.ReportDrained, bootA), []api.RunnerState{observed, managed}, true)
+	if m := d.machine(); m.Drain.ObservedJobs != 0 {
+		t.Fatalf("counted a managed runner's job as observed: %+v", m.Drain)
 	}
 }

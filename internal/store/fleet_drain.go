@@ -228,6 +228,29 @@ func gitHubJobInProgress(ctx context.Context, q queryer, id string) (bool, error
 	return n > 0, err
 }
 
+// ObservedRunnersWithGitHubJob returns the root hashes of the machine's
+// observed runners GitHub shows running a job, matched by GitHub runner id or
+// name, never by an id or name a managed runner of the machine also has.
+func (s *Store) ObservedRunnersWithGitHubJob(ctx context.Context, id string) (map[string]bool, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT DISTINCT r.root_hash FROM runners r JOIN jobs j ON j.status = 'in_progress' AND
+		((r.github_runner_id IS NOT NULL AND r.github_runner_id = j.runner_id) OR (r.name <> '' AND r.name = j.runner_name))
+		WHERE r.machine_id = ? AND r.managed = 0 AND NOT EXISTS (SELECT 1 FROM runners m WHERE m.machine_id = ? AND m.managed = 1 AND
+			((m.github_runner_id IS NOT NULL AND m.github_runner_id = j.runner_id) OR (m.name <> '' AND m.name = j.runner_name)))`, id, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return nil, err
+		}
+		out[h] = true
+	}
+	return out, rows.Err()
+}
+
 // GitHubJobInProgress is gitHubJobInProgress on the store.
 func (s *Store) GitHubJobInProgress(ctx context.Context, id string) (bool, error) {
 	return gitHubJobInProgress(ctx, s.DB, id)
