@@ -1167,7 +1167,7 @@ stty -a" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir"
 	out=$work/marker.out
 	grep -c -F -- "$marker" "$installer" >"$out" || true
 	check "the base URL marker is on exactly one line" eval '[ "$(cat "$out")" = 1 ] && [ "$(sed -n 2p "$installer")" = "# $marker" ]'
-	check "line 3 is the installer level marker (level 2 adds --upgrade)" eval '[ "$(sed -n 3p "$installer")" = "# agentsmith-installer-level: 2" ]'
+	check "line 3 is the installer level marker (level 3 adds the join-link presets)" eval '[ "$(sed -n 3p "$installer")" = "# agentsmith-installer-level: 3" ]'
 	for how in replace insert; do
 		served=$work/served-$how.sh
 		if [ "$how" = replace ]; then
