@@ -515,6 +515,10 @@ type MachineDrain struct {
 	Stale            bool          `json:"stale,omitempty"`       // last known; never safe
 	Runners          []DrainRunner `json:"runners"`               // every runner of the machine, and every stop of this drain
 	JobsStartedSince int           `json:"jobs_started_since"`    // jobs GitHub shows starting here after the request
+	// ObservedJobs counts runners the agent only watches that are running a
+	// job. They never hold a drain back (#122), but while any is busy a
+	// reboot would interrupt it, so drained is not "safe to reboot".
+	ObservedJobs int `json:"observed_jobs,omitempty"`
 }
 
 // DrainRunner is one runner of a machine with a drain, or one stop of the
@@ -543,6 +547,8 @@ type DrainSummary struct {
 	ReportedAt  *time.Time `json:"reported_at,omitempty"`
 	Waiting     int        `json:"waiting"`   // runners in state job, stopping, stuck or uncertain
 	Listening   int        `json:"listening"` // runners in state listening or wrapper
+	// ObservedJobs: see MachineDrain.ObservedJobs.
+	ObservedJobs int `json:"observed_jobs,omitempty"`
 }
 
 type MachineDetail struct {

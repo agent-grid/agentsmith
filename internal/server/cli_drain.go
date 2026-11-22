@@ -205,7 +205,7 @@ func (c *cli) drain(args []string) error {
 			return cliutil.Errorf(drainExitGaveUp, "gave up: the drain was ended or replaced")
 		case md.State == api.DrainOverridden:
 			return cliutil.Errorf(drainExitGaveUp, "gave up: the drain was overridden on the machine (agentsmith agent undrain)")
-		case md.State == api.DrainDrained && !md.Stale:
+		case md.State == api.DrainDrained && !md.Stale && md.ObservedJobs == 0:
 			fmt.Fprintln(c.stdout, drainLine(md, false))
 			return nil
 		}
@@ -232,11 +232,15 @@ func waitTimeout(md *api.MachineDrain) error {
 	switch {
 	case md.State == api.DrainPending || md.Stale:
 		return cliutil.Errorf(drainExitPending, "timed out: %s", line)
-	case md.State == api.DrainIdle:
+	case md.State == api.DrainIdle, md.State == api.DrainDrained:
+		// Drained with an observed runner mid-job: not safe to reboot.
 		return cliutil.Errorf(drainExitIdle, "timed out, not safe to reboot: %s", line)
 	}
 	var waiting []string
 	for _, r := range md.Runners {
+		if !r.Managed {
+			continue // only watched: never waited for (#122)
+		}
 		switch r.State {
 		case api.RunnerJob, api.RunnerStopping, api.RunnerStuck, api.RunnerUncertain:
 			name := cleanName(r.Name)
@@ -295,7 +299,8 @@ func drainLine(md *api.MachineDrain, returning bool) string {
 	count := func(state string) int {
 		n := 0
 		for _, r := range md.Runners {
-			if r.State == state {
+			// Runners the agent only observes never hold a drain (#122).
+			if r.Managed && r.State == state {
 				n++
 			}
 		}
@@ -344,12 +349,18 @@ func drainLine(md *api.MachineDrain, returning bool) string {
 		case api.ReasonLimitedView:
 			line = "idle as far as visible: cannot see other users' processes"
 		case api.ReasonLauncher:
-			line = "idle: stop this launcher (a runner launcher with no known runner is still running)"
+			line = "idle: a runner launcher with no known runner is still running"
 		default:
 			line = "idle: confirming for 60 s"
 		}
 	case api.DrainDrained:
 		line = "drained: safe to reboot"
+		if md.ObservedJobs > 0 {
+			line = "drained: 1 runner this agent only watches is running a job; a reboot would interrupt it"
+			if md.ObservedJobs > 1 {
+				line = "drained: " + plural(md.ObservedJobs, "", "runners this agent only watches are") + " running a job; a reboot would interrupt them"
+			}
+		}
 		if md.Reason == api.ReasonRebooted {
 			line = "drained: rebooted, undrain to return"
 		}

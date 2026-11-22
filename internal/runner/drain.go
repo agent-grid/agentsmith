@@ -146,10 +146,14 @@ type Drainer struct {
 	procHidden   func() (bool, error)
 	isRunnerDir  func(string) bool
 
-	idle       map[string]idleCount
-	quietSince time.Time
-	known      map[string]bool
-	limited    bool
+	// seenObserved: roots seen as observed (a listener, not managed) during
+	// this drain, kept across an observed runner's update gap so its
+	// wrappers don't restart the quiet minute (#122). Managed roots win.
+	seenObserved map[string]bool
+	idle         map[string]idleCount
+	quietSince   time.Time
+	known        map[string]bool
+	limited      bool
 	// rev is the drain the idle counts belong to.
 	rev int64
 }
@@ -223,7 +227,11 @@ func (d *Drainer) Tick(ctx context.Context, now time.Time, home string, cfg conf
 	held, _, err := cfg.DrainState()
 	if err != nil || !held.Holds() {
 		d.reset()
+		d.seenObserved = nil
 		return DrainResult{State: api.ReportServing}
+	}
+	if d.seenObserved == nil {
+		d.seenObserved = map[string]bool{}
 	}
 	if held.Rev != d.rev {
 		clear(d.idle)
@@ -246,6 +254,35 @@ func (d *Drainer) Tick(ctx context.Context, now time.Time, home string, cfg conf
 	visible := runnersOK && Visible(scan, d.me, d.procHidden)
 	d.limited = runnersOK && !visible
 
+	// Observed runners (not created or adopted by this agent) never hold the
+	// machine back: their listeners, workers and launchers are left out of
+	// draining and the quiet minute. They are still listed, and never
+	// signalled.
+	observed := map[string]bool{}
+	for _, r := range local {
+		if !r.Managed {
+			observed[physicalRoot(r.Root)] = true
+			if r.Listener {
+				d.seenObserved[physicalRoot(r.Root)] = true
+			}
+		}
+	}
+	for root := range d.seenObserved {
+		observed[root] = true
+	}
+	for _, o := range cfg.Observe {
+		if filepath.IsAbs(o.Root) {
+			observed[physicalRoot(o.Root)] = true
+		}
+	}
+	managedRoots := map[string]bool{}
+	for _, r := range local {
+		if r.Managed {
+			delete(observed, physicalRoot(r.Root))
+			managedRoots[physicalRoot(r.Root)] = true
+		}
+	}
+
 	draining := false
 	managedLive := false
 	for i := range local {
@@ -262,7 +299,7 @@ func (d *Drainer) Tick(ctx context.Context, now time.Time, home string, cfg conf
 		}
 		if !ours {
 			r.Drain = notOurs(r, launcher)
-			if r.Drain == api.RunnerJob {
+			if r.Drain == api.RunnerJob && r.Managed {
 				draining = true
 			}
 			continue
@@ -326,12 +363,20 @@ func (d *Drainer) Tick(ctx context.Context, now time.Time, home string, cfg conf
 	// Any Runner.Listener or Runner.Worker anywhere, counted from the raw
 	// list (a worker without a listener too), any wrapper or launcher, or a
 	// managed runner with a live wrapper, removing ones included.
-	clean := visible && len(scan.Processes) == 0
-	if launchers.Any || managedLive {
-		clean = false
+	// Observed runners' processes and launchers are left out.
+	clean := visible && !managedLive
+	for _, p := range scan.Processes {
+		if !observed[physicalRoot(p.Root)] {
+			clean = false
+		}
+	}
+	for i := range launchers.Procs {
+		if !launchers.Observed(i, observed, managedRoots) {
+			clean = false
+		}
 	}
 	for _, r := range local {
-		if r.Drain != api.RunnerStopped {
+		if r.Managed && r.Drain != api.RunnerStopped {
 			clean = false
 		}
 	}
@@ -346,8 +391,8 @@ func (d *Drainer) Tick(ctx context.Context, now time.Time, home string, cfg conf
 		roots[physicalRoot(r.Root)] = true
 	}
 	orphans := 0
-	for _, candidates := range launchers.Procs {
-		owned := false
+	for i, candidates := range launchers.Procs {
+		owned := launchers.Observed(i, observed, managedRoots)
 		for _, root := range candidates {
 			owned = owned || roots[root]
 		}

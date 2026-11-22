@@ -646,8 +646,9 @@ func TestDrainQuietMinuteAndVisibility(t *testing.T) {
 }
 
 // An observed runner in its update gap: no listener for 30 s while run.sh
-// and run-helper.sh live, then a new listener. Never drained during the gap,
-// and idle with "wrapper still running".
+// and run-helper.sh live, then a new listener. It is listed as "wrapper",
+// never signalled, and never holds the machine back (#122): drained once the
+// quiet minute passes, listener or not.
 func TestDrainObservedRunnerInItsUpdateGap(t *testing.T) {
 	f := newDrainFixture(t)
 	root := filepath.Join(trustedTempDir(t), "ci runner")
@@ -676,9 +677,115 @@ func TestDrainObservedRunnerInItsUpdateGap(t *testing.T) {
 		}
 	}
 	f.procs = []Process{{PID: 303, PPID: 301, Root: root}}
-	res, local := f.tick()
-	if res.State != api.ReportIdle || local["ci-1"].Drain != api.RunnerListening || len(f.signals) != 0 {
+	var res DrainResult
+	for i := 0; i < 4; i++ {
+		res, local = f.tick()
+	}
+	if res.State != api.ReportDrained || local["ci-1"].Drain != api.RunnerListening || len(f.signals) != 0 {
 		t.Fatalf("after the gap: %s/%s signals %v", res.State, local["ci-1"].Drain, f.signals)
+	}
+}
+
+// #122: runners this agent only watches never keep a machine from drained,
+// whatever they do, and are never signalled. Anything not known to be
+// observed still holds it back.
+func TestDrainObservedRunnersNeverHoldDrained(t *testing.T) {
+	observedRoot := filepath.Join(trustedTempDir(t), "other", "actions-runner")
+	unknownRoot := filepath.Join(trustedTempDir(t), "unknown", "actions-runner")
+	for _, tc := range []struct {
+		name      string
+		observe   bool // listed in agent.json's observe entries
+		set       func(f *drainFixture)
+		want      string
+		wantLocal string
+	}{
+		{"observed listening", true, func(f *drainFixture) {
+			f.procs = append(f.procs, Process{PID: 9000, Root: observedRoot})
+		}, api.ReportDrained, api.RunnerListening},
+		{"observed busy", true, func(f *drainFixture) {
+			f.procs = append(f.procs, Process{PID: 9000, Root: observedRoot}, Process{PID: 9001, PPID: 9000, Root: observedRoot, Worker: true})
+		}, api.ReportDrained, api.RunnerJob},
+		{"discovered listener, not in agent.json", false, func(f *drainFixture) {
+			f.procs = append(f.procs, Process{PID: 9000, Root: observedRoot})
+		}, api.ReportDrained, api.RunnerListening},
+		{"observed service host, node started by a relative path", true, func(f *drainFixture) {
+			f.procs = append(f.procs, Process{PID: 9010, PPID: 9003, Root: observedRoot})
+			f.lines = append(f.lines,
+				PSLine{PID: 9002, User: "ci", Args: "/usr/bin/bash " + observedRoot + "/runsvc.sh"},
+				PSLine{PID: 9003, PPID: 9002, User: "ci", Args: "./externals/node24/bin/node ./bin/RunnerService.js"})
+		}, api.ReportDrained, api.RunnerListening},
+		{"a worker of no known runner still holds", false, func(f *drainFixture) {
+			f.procs = append(f.procs, Process{PID: 9020, PPID: 1, Root: unknownRoot, Worker: true})
+		}, api.ReportIdle, ""},
+		{"a relative launcher of no known runner still holds", true, func(f *drainFixture) {
+			f.lines = append(f.lines, PSLine{PID: 9030, PPID: 1, User: "ci", Args: "./externals/node24/bin/node ./bin/RunnerService.js"})
+		}, api.ReportIdle, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDrainFixture(t)
+			if tc.observe {
+				if err := config.Update(f.home, func(cfg *config.Config) error {
+					cfg.Observe = []config.Observed{{Root: observedRoot, Name: "ci-1"}}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.drain(100)
+			tc.set(f)
+			var res DrainResult
+			var local map[string]Local
+			for i := 0; i < 9; i++ {
+				res, local = f.tick()
+			}
+			if len(f.signals) != 0 || res.State != tc.want {
+				t.Fatalf("signals=%v state=%s, want %s", f.signals, res.State, tc.want)
+			}
+			if tc.wantLocal != "" {
+				got := local["ci-1"].Drain
+				if !tc.observe {
+					got = local[observedRoot].Drain
+				}
+				if got != tc.wantLocal {
+					t.Fatalf("runner state %s, want %s", got, tc.wantLocal)
+				}
+			}
+		})
+	}
+}
+
+// #122: the root -> agentsmith migration. A root agent that only observes
+// reaches drained while its observed runners listen, and signals nothing;
+// a managed runner on the same machine still holds it back.
+func TestDrainRootObserveOnlyAgentReachesDrained(t *testing.T) {
+	observedRoot := filepath.Join(trustedTempDir(t), "other", "actions-runner")
+	f := newDrainFixture(t)
+	f.d.euid = func() int { return 0 }
+	if err := config.Update(f.home, func(cfg *config.Config) error {
+		cfg.Observe = []config.Observed{{Root: observedRoot, Name: "ci-1"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.drain(100)
+	f.procs = []Process{{PID: 9000, Root: observedRoot}}
+	var res DrainResult
+	for i := 0; i < 9; i++ {
+		res, _ = f.tick()
+	}
+	if res.State != api.ReportDrained || len(f.signals) != 0 {
+		t.Fatalf("root observe-only: %s, signals %v", res.State, f.signals)
+	}
+
+	g := newDrainFixture(t, "build-1-abcd")
+	g.d.euid = func() int { return 0 }
+	g.drain(100)
+	g.idleListener("build-1-abcd")
+	for i := 0; i < 9; i++ {
+		res, _ = g.tick()
+	}
+	if res.State == api.ReportDrained || len(g.signals) != 0 {
+		t.Fatalf("root agent with a managed listener: %s, signals %v", res.State, g.signals)
 	}
 }
 
@@ -1031,5 +1138,49 @@ func TestDrainCountsLaunchersOfNoKnownRunner(t *testing.T) {
 	}
 	if res.State != api.ReportIdle || res.Launchers != 2 {
 		t.Fatalf("orphan launchers: %+v", res)
+	}
+}
+
+// #122 review: an observed runner's service host, node started by a relative
+// path, is never reported as a launcher to stop.
+func TestDrainObservedServiceHostIsNotAnOrphanLauncher(t *testing.T) {
+	observedRoot := filepath.Join(trustedTempDir(t), "other", "actions-runner")
+	f := newDrainFixture(t)
+	if err := config.Update(f.home, func(cfg *config.Config) error {
+		cfg.Observe = []config.Observed{{Root: observedRoot, Name: "ci-1"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.drain(100)
+	f.lines = append(f.lines,
+		PSLine{PID: 9002, User: "ci", Args: "/usr/bin/bash " + observedRoot + "/runsvc.sh"},
+		PSLine{PID: 9003, PPID: 9002, User: "ci", Args: "./externals/node24/bin/node ./bin/RunnerService.js"})
+	for i := 0; i < 9; i++ {
+		if res, _ := f.tick(); res.Launchers != 0 {
+			t.Fatalf("tick %d: %d launchers to stop", i, res.Launchers)
+		}
+	}
+}
+
+// #122 review: an auto-discovered observed runner (no observe entry) in its
+// update gap keeps counting as observed, so its wrappers never restart the
+// quiet minute; a managed root still wins.
+func TestDrainDiscoveredObservedRunnerKeepsItsRootThroughTheGap(t *testing.T) {
+	root := filepath.Join(trustedTempDir(t), "found", "actions-runner")
+	f := newDrainFixture(t)
+	f.drain(100)
+	f.lines = append(f.lines,
+		PSLine{PID: 300, User: "ci", Args: "/bin/bash " + root + "/run.sh"},
+		PSLine{PID: 301, PPID: 300, User: "ci", Args: "/bin/bash " + root + "/run-helper.sh"})
+	f.procs = []Process{{PID: 302, PPID: 301, Root: root}}
+	f.tick() // seen listening: observed
+	f.procs = nil
+	var res DrainResult
+	for i := 0; i < 7; i++ { // a 70 s gap, wrappers alive
+		res, _ = f.tick()
+	}
+	if res.State != api.ReportDrained || res.Launchers != 0 || len(f.signals) != 0 {
+		t.Fatalf("in the gap: %+v signals %v", res, f.signals)
 	}
 }

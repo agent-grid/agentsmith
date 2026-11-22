@@ -630,7 +630,7 @@ With `--json`, stdout holds exactly one JSON object and progress goes to stderr:
 
 ## Drain a machine before a reboot [admin]
 
-On the dashboard host: `agentsmith server drain <machine> --until reboot --wait`. Exit 0 means safe to reboot; 3, 4 and 5 mean still draining, offline or idle (`agentsmith help` lists them). `agentsmith server undrain <machine>` returns it to service; on the CI machine, `agentsmith agent undrain` does the same without the server.
+On the dashboard host: `agentsmith server drain <machine> --until reboot --wait`. Exit 0 means safe to reboot; 3, 4 and 5 mean still draining, offline or idle (`agentsmith help` lists them). Runners the agent only watches never hold a drain back, but while one of them is running a job the command does not exit 0: it keeps waiting and times out with 5, because a reboot would interrupt that job. `agentsmith server undrain <machine>` returns it to service; on the CI machine, `agentsmith agent undrain` does the same without the server.
 
 On the dashboard's own machine, "until reboot" never returns by itself: the server is down for the reboot too, so it never sees the silence it needs. Expect `server undrain` after the reboot, or choose `--until undrain`.
 

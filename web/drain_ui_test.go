@@ -59,7 +59,7 @@ console.log([dr.summaryKind(sum, fresh), dr.summaryLine(sum, fresh), dr.staleLab
 
 func TestDrainLauncherReasonHasItsOwnLine(t *testing.T) {
 	out := runDrainJS(t, `console.log(dr.lineOf({state: "idle", reason: "launcher", runners: []}));`)
-	if out != "Idle now · stop this launcher" {
+	if out != "Idle now · a runner launcher with no known runner is still running" {
 		t.Fatalf("launcher line %q", out)
 	}
 }
@@ -73,5 +73,35 @@ const r = {root_hash: "aaaaaaaaaaaa", name: "build-1", managed: true, state: "st
 console.log(dr.runnerWords(r));`)
 	if out != "stopped · time uncertain" {
 		t.Fatalf("history line %q", out)
+	}
+}
+
+// #122: runners the agent only watches never count toward a drain's line.
+func TestDrainLineIgnoresWatchedRunners(t *testing.T) {
+	out := runDrainJS(t, `
+console.log(dr.lineOf({ state: "draining", runners: [{ managed: true, state: "job" }, { managed: false, state: "job" }] }));
+console.log(dr.lineOf({ state: "idle", reason: "listening", runners: [{ managed: true, state: "listening" }, { managed: false, state: "listening" }] }));
+console.log(dr.WATCHED_LINE);`)
+	want := "Draining: 1 job running\nIdle now · stop 1 listening runner\nRunners this agent only watches keep running."
+	if out != want {
+		t.Fatalf("got %q, want %q", out, want)
+	}
+}
+
+// #122 review: drained while a watched runner is mid-job is not safe to
+// reboot, and no line tells the operator to stop a launcher.
+func TestDrainObservedJobsLine(t *testing.T) {
+	out := runDrainJS(t, `
+const d = { state: "drained", observed_jobs: 2 };
+console.log(dr.lineOf(d) + "|" + dr.safeToReboot(d));
+console.log(dr.lineOf({ state: "drained", observed_jobs: 1 }));
+console.log(dr.safeToReboot({ state: "drained" }));
+console.log(dr.lineOf({ state: "idle", reason: "launcher" }));`)
+	want := "Drained · 2 runners this agent only watches are running a job; a reboot would interrupt them|false\n" +
+		"Drained · 1 runner this agent only watches is running a job; a reboot would interrupt it\n" +
+		"true\n" +
+		"Idle now · a runner launcher with no known runner is still running"
+	if out != want {
+		t.Fatalf("got %q, want %q", out, want)
 	}
 }

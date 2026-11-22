@@ -119,6 +119,10 @@ type Launchers struct {
 	// Procs lists, per launcher process, the roots it may belong to; empty
 	// when its root cannot be told (a relative path).
 	Procs [][]string
+	// Parallel to Procs: each launcher's pid and parent pid, and whether it
+	// was started by a relative path, so its root may be one not listed.
+	PIDs, PPIDs []int
+	Unknown     []bool
 }
 
 // launcherSuffixes count wherever they run.
@@ -136,7 +140,7 @@ func FindLaunchers(lines []PSLine, known map[string]bool, isRunnerDir func(strin
 	out := Launchers{Roots: map[string]bool{}}
 	for _, l := range lines {
 		var roots []string
-		found := false
+		found, unknown := false, false
 		add := func(root string) {
 			found = true
 			key := physicalRoot(root)
@@ -162,7 +166,7 @@ func FindLaunchers(lines []PSLine, known map[string]bool, isRunnerDir func(strin
 		// anywhere, its root unknown.
 		for _, token := range strings.Fields(l.Args) {
 			if relativeLauncher.MatchString(token) {
-				found, out.Any = true, true
+				found, unknown, out.Any = true, true, true
 			}
 		}
 		for _, path := range pathsEndingIn(l.Args, "/run.sh") {
@@ -173,6 +177,7 @@ func FindLaunchers(lines []PSLine, known map[string]bool, isRunnerDir func(strin
 		}
 		if found {
 			out.Procs = append(out.Procs, roots)
+			out.PIDs, out.PPIDs, out.Unknown = append(out.PIDs, l.PID), append(out.PPIDs, l.PPID), append(out.Unknown, unknown)
 		}
 	}
 	return out
@@ -220,3 +225,32 @@ func BootHash() string {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+// Observed reports whether launcher i belongs to a root in observed and to
+// none in held. A path with spaces gives several candidate roots, only one
+// of them real, so one observed candidate is enough unless another is held
+// (a managed root). A launcher started by a relative path takes its parent
+// launcher's roots (the service host starts node with ./bin/RunnerService.js
+// from runsvc.sh); one whose root still cannot be told is never observed.
+func (l Launchers) Observed(i int, observed, held map[string]bool) bool {
+	roots, unknown := l.Procs[i], l.Unknown[i]
+	if unknown {
+		for j, pid := range l.PIDs {
+			if j != i && pid == l.PPIDs[i] && !l.Unknown[j] && len(l.Procs[j]) > 0 {
+				roots, unknown = append(append([]string{}, roots...), l.Procs[j]...), false
+				break
+			}
+		}
+	}
+	if unknown {
+		return false
+	}
+	any := false
+	for _, r := range roots {
+		if held[r] {
+			return false
+		}
+		any = any || observed[r]
+	}
+	return any
+}
