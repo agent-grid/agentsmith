@@ -241,7 +241,7 @@ flowchart TB
 4. **Plain HTTP only over an encrypted overlay.** Agent Smith's dashboard and installer may use `http://` only on Tailscale, WireGuard or similar; otherwise use HTTPS.
 5. **Keep the dashboard under its own account,** one that no CI job runs as.
 
-More detail: [Securing runners (coming in #82)](https://github.com/agent-grid/agentsmith/issues/82), the [README security model](../README.md#security-model), and the [security picture in How it works](how-it-works.md#5-security-model-in-one-picture).
+More detail: [Securing runners (coming in #82)](https://github.com/agent-grid/agentsmith/issues/82), the [security model](setup.md#security-model), and the [security picture in How it works](how-it-works.md#5-security-model-in-one-picture).
 
 ## 9. Where Agent Smith fits
 
