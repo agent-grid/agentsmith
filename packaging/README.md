@@ -56,6 +56,8 @@ cp dist/agentsmith-* dist/checksums.txt dist/install.sh ~/.agentsmith/server/dis
      https://github.com/agent-grid/agentsmith/releases/download/v0.1.0/install.sh | AGENTSMITH_VERSION=v0.1.0 sh
    ```
 
+CI builds a snapshot of every commit the same way and runs `sh scripts/check-release.sh dist` on it: the four binaries, a `checksums.txt` with one matching entry for each and for `install.sh`, and an install from them through a local HTTP server. That is everything the one-line dashboard install (`install.sh --server`) fetches from a release.
+
 To build the same artifacts locally without publishing:
 
 ```sh
