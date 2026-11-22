@@ -2,29 +2,31 @@
   <img src="brand/hero.svg" alt="Agent Smith: classified compute, declassified costs" width="880">
 </p>
 
-<p align="center">
-  Blacksmith bills by the minute. Agent Smith bills you <code>[REDACTED]</code>. It is zero.
-</p>
+<p align="center"><strong>Run GitHub Actions on your own hardware.</strong></p>
+
+<p align="center">Hosted CI such as Blacksmith bills by the minute. Agent Smith bills you <code>[REDACTED]</code>. It is zero.</p>
 
 ## 🕶️ What it is
 
-**Run GitHub Actions on your own hardware.** One open-source binary, `agentsmith`, puts runners on your machines and shows them all on one dashboard. A runner is GitHub's program that picks up your CI jobs and runs them.
+One open-source binary, `agentsmith`, puts runners on your machines and shows them all on one dashboard.
 
-- **Your own hardware.** Mac minis, Hetzner boxes, a VPS, or a machine you already have.
-- **A flat cost.** You pay for the box, not per CI minute. More jobs cost nothing extra.
+A runner is GitHub's program that picks up your CI jobs and runs them.
+
+- **Your own hardware.** Mac minis, rented servers from Hetzner or any cloud, or a box you already own.
+- **A flat cost.** You pay for the machine, not per CI minute. More jobs cost nothing extra.
 - **One dashboard.** Every machine, runner and job in one place, with wait times and spare capacity.
 
 ## 📊 Dashboard
 
-![Overview page: machines online, busy runners, jobs waiting, queue time and fleet utilization over the last 24 hours](docs/images/dashboard-overview.png)
+![Overview page: 7 of 7 machines online, busy runners, jobs, queue time and utilization over the last 24 hours](docs/images/dashboard-overview.png)
 
-![Machines page: each machine with its OS, agent version, busy runners, CPU, RAM, disk and utilization](docs/images/dashboard-machines.png)
-
-Try it with fake data: run `agentsmith server run --demo`, open `http://127.0.0.1:7878` and sign in with `demo`.
+Try it with fake data: run `agentsmith server run --demo`, open the URL it prints and sign in with `demo`.
 
 ## ⚡ Quickstart
 
-You need Go, and one machine for the dashboard on a private network such as Tailscale.
+The dashboard machine needs macOS or Linux, with `git`, `make`, Go, `sudo` and [Tailscale](https://tailscale.com) running.
+
+Tailscale is a private, encrypted network between your machines. Install it on every machine; the dashboard listens only on it.
 
 1. **Install the dashboard.** There is no published release yet, so build it from source:
 
@@ -37,20 +39,29 @@ You need Go, and one machine for the dashboard on a private network such as Tail
    sudo agentsmith service install server --user "$USER"
    ```
 
-2. **Open it.** Go to the URL that `init` printed, such as `http://<host>:7878`, and sign in.
-   Then Settings → **Connect GitHub**, and tick the repos to watch.
+2. **Connect GitHub.** Open the URL that `init` printed, such as `http://<host>:7878`, and sign in.
 
-3. **Add a machine.** Open Machines → **Add machine** and copy the command it shows.
-   Run it on the new machine as the normal user that will own the runners, not root:
+   Click Settings → **Connect GitHub**, then tick the repos to watch.
+   The first time, it is a 3-step setup that creates your own read-only GitHub App. After that, it is one button.
 
-   ```sh
-   curl -fsS --noproxy '*' http://<host>:7878/join/<code> | sh
+3. **Let it create runners.** The app can only read, so registering runners needs a second token: the provision token.
+
+   Create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for your repos with Administration: Read and write.
+   Paste it in Settings → **Advanced** → Tokens → **Provision token**.
+
+4. **Add a machine and its runner.** Click Machines → **Add machine**, then open **Options**.
+
+   Tick **Also create a runner**, pick the repo and click **New command**. Copy the command it shows.
+
+   Run it on the new machine as the normal user that will own the runner, not root. It looks like this:
+
+   ```text
+   curl -fsS --noproxy '*' http://HOST:7878/join/CODE | sh
    ```
 
-   The machine shows up within 15 seconds. The code works once, for 15 minutes.
-   To give it a runner too, tick Options → **Also create a runner** before you copy.
+   The machine and its runner show up within 15 seconds. The command works once, for 10 minutes.
 
-Not on Tailscale, or want TLS? See [Full setup](docs/setup.md#full-setup).
+Want HTTPS, or a network other than Tailscale? See [Full setup](docs/setup.md#full-setup).
 
 ## 🔁 Switch a workflow
 
@@ -63,7 +74,9 @@ Not on Tailscale, or want TLS? See [Full setup](docs/setup.md#full-setup).
 +    runs-on: [self-hosted, linux, x64]
 ```
 
-To try one machine first, give its runner your own label and use `runs-on: [self-hosted, my-fleet]`.
+Every runner gets three labels by default: `self-hosted`, its OS and its CPU type. A job runs on a runner that has all of its labels.
+
+To try one machine first, add your own label under Add machine → Options → **Extra labels**. Then use `runs-on: [self-hosted, my-label]`.
 
 ## ✨ Features
 
@@ -78,8 +91,8 @@ To try one machine first, give its runner your own label and use `runs-on: [self
 ## 🔒 Security
 
 - **Your network.** The dashboard listens on localhost unless you say otherwise. Keep it on a private network.
-- **TLS or an encrypted overlay.** Beyond localhost it needs TLS, or your opt-in for an encrypted network such as Tailscale.
-- **Private repos only.** A runner runs any code a workflow gives it, and on a public repo a stranger's pull request can be that workflow.
+- **Encrypted traffic.** Beyond localhost it needs HTTPS, or a private encrypted network such as Tailscale.
+- **Private repos only.** A runner runs any code a workflow gives it. On a public repo, a stranger's pull request can be that workflow.
 - **A separate account per repo.** Run each repo's runners under their own OS user, with no sudo.
 
 The full model and its known limits: [Security model](docs/setup.md#security-model).
