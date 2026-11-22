@@ -619,15 +619,16 @@ The core loop for a new user: GitHub connected, machines added, now *make my rep
 A provision order is the **second instruction** a server can give an agent, after drain (§3.4), and the first that makes an agent download and run something: the GitHub runner, registered to a repo. A dashboard that is compromised, or lies, must not be able to use it to run its own code on the fleet. So the machine, not the dashboard, decides what it accepts.
 
 - **Opt-in on the machine, with an owner allowlist.**
-  - **Where it lives:** a root-owned file the agent account cannot write, `/etc/agentsmith/provision.json` on Linux or `/Library/Application Support/agentsmith/provision.json` on macOS. It holds `{"owners": ["acme"]}`. Mode `0644`, in a root-owned directory chain, checked with the §9.1 root rule before every read. A file that fails the check counts as absent.
+  - **Where it lives:** a root-owned file the agent account cannot write, `/etc/agentsmith/provision.json` on Linux or `/Library/Application Support/agentsmith/provision.json` on macOS. It holds `{"allow": ["acme", "other-org/web"]}`: whole owners, or single `owner/repo` entries. Mode `0644`, in a root-owned directory chain, checked with the §9.1 root rule before every read. A file that fails the check counts as absent.
   - **Who writes it:** only a person at the machine:
-    - `sudo agentsmith agent provision allow OWNER` (and `deny OWNER`, `list`);
-    - or the installer flag `--provision-owners acme,acme-labs`, passed by whoever runs `install.sh` (§8) or `agentsmith up` (§4.2).
+    - `sudo agentsmith agent provision allow OWNER|OWNER/REPO` (and `deny`, `list`);
+    - or the installer flag `--provision-allow acme/web,acme-labs`, passed by whoever runs `install.sh` (§8) or `agentsmith up` (§4.2).
+  - **Owner or repo:** allowing a whole owner (`acme`) trusts every repo admin in `acme`. In an org where members can create repos, any member could mint a registration token for a repo of their own. Allowing `acme/web` trusts only that repo's admins. The CLI prints that sentence when an owner is allowed, and the docs say it. The dashboard's fix lines suggest the repo form first.
 
     Not `agent.json`, which the agent account (and so any job on its runners) can write. The server can never change the list.
   - **Without the file,** the agent does not advertise `provision`, receives no orders and refuses any it gets. The dashboard shows the machine as ineligible: "Provisioning not enabled on this machine", with the one-line fix `sudo agentsmith agent provision allow acme`.
 - **What the agent accepts.** An order is refused (`refused`, with a fixed reason) unless every check below holds. The agent enforces these whatever the server says:
-  - the repo is a valid `owner/repo` whose owner is on the allowlist (case-insensitive);
+  - the repo is a valid `owner/repo` that the allowlist names, either as its owner or as that exact repo (case-insensitive);
   - the agent is not running as root, not draining or drained, and the order has not expired;
   - its id has not been seen before (persisted before anything runs, kept across restarts);
   - its count is at most 8, and the machine's managed runners plus the new ones total at most 16.
@@ -636,10 +637,15 @@ A provision order is the **second instruction** a server can give an agent, afte
   - Labels are only the default set plus fixed ones the order names from a closed list: `agentsmith`, and the rule labels `as-<slug>` described under Routing rules (`as-` plus 1–32 of `[a-z0-9-]`). Anything else is refused.
   - It names runners and directories itself (`<hostname-slug>-<4 hex>`, as `runner add` does). Directories are created exclusively, never `--replace`, so an order can never reuse, collide with or replace any runner's directory, observed or managed.
 - **Visible on the machine.** `agentsmith status` lists the allowlist and the last 10 orders (id, repo, count, state, time); `agentsmith runner list` marks runners created by an order.
-- **What a compromised dashboard gains**, with these rules: the pasted token during the minutes of a request, and the ability to add runners **for repos of owners the machine's operator allowed**, on that machine. Those runners run that owner's own workflows. It cannot register a runner for an attacker's repo, so it gains no new way to run its own code on a machine. Without the allowlist it could, which is why the allowlist is required, not optional.
+- **What a compromised dashboard gains**, with these rules: the pasted token during the minutes of a request, and the ability to add runners **for the repos (or owners' repos) the machine's operator allowed**, on that machine. Those runners run that owner's own workflows. It cannot register a runner for an attacker's repo, so it gains no new way to run its own code on a machine. Without the allowlist it could, which is why the allowlist is required, not optional.
 
 #### The flow
 
+0. **Once per machine: allow provisioning.**
+   - **Where it shows:** the first time, every enrolled machine is ineligible ("Provisioning not enabled here"). So the flow opens with this step whenever a chosen machine lacks the allowlist entry.
+   - **What it shows:** the command `sudo agentsmith agent provision allow acme/web`, with Copy, and which machines still need it. Their rows turn eligible on their next heartbeat.
+   - **New machines:** Add machine's Options and `install.sh`/`up` take `--provision-allow acme/web`, so a machine joins already allowed.
+   - **The checklist:** "Add runners to a repo" links here first while no machine allows any repo.
 1. **Start.**
    - **Entry points:** a repo on Repos, the repo page, or the GitHub card's repo list, via **Run this repo on my fleet**.
    - **Unwatched repos:** a repo that is not watched yet is added to the watch list first, through the existing watch rules (§4.1).
@@ -653,9 +659,9 @@ A provision order is the **second instruction** a server can give an agent, afte
    - **Labels:** fixed and shown: the defaults (`self-hosted`, OS, arch) plus `agentsmith`. Free-text labels are not offered (see Trust).
 3. **The credential.**
    - **Which one is used:**
-     - With an app connection: only the provision token, as the code does today (§4.1). The app token and poll token are never used to mint.
-     - In a token-only setup (no app): the provision token, else the poll token. If neither can mint (a 403 at submit), the page asks for a token.
-     - With a usable credential remembered, this step is skipped and the page names the credential that will be used.
+     - Only a token pasted for this request, or an explicitly remembered provision token. Never the app token, and **never the poll token**, even in a token-only setup: a credential stored for reading must not become a standing write credential or skip this prompt.
+     - With a provision token remembered, this step is skipped and the page names it.
+     - **A poll token that could mint:** if the stored poll token's type and scopes show write on runners (a classic token with `repo`, or a fine-grained one with `Administration: write`), Settings warns: "Your poll token can manage runners: it is broader than polling needs". The server never probes by minting.
    - **Otherwise, one token prompt:** "Create a GitHub token for `acme/web`".
      - **The link:** GitHub's new fine-grained token page, prefilled with its documented URL parameters: `name` (at most 40 characters: `agentsmith <owner>/<repo>`, truncated), `description` (the full repo and purpose, which also serves as the justification an org approver sees), `target_name=<owner>`, `expires_in=1` and `administration=write`.
      - **The manual step, named on the page:** GitHub has no parameter for repository selection, so the page says "Under **Repository access**, choose **Only select repositories** and pick `acme/web`." A token left on another selection is checked at submit: the server mints only for the one repo in the request.
@@ -715,7 +721,7 @@ A machine is eligible when all of these hold. Each failing check shows one line 
 |---|---|
 | Agent online in the last 2 minutes | "Offline since 14:02" |
 | The agent supports provisioning (it sends `provision` in its heartbeat) | "Agent too old: upgrade to v0.N" with the upgrade command (§9.1) |
-| Provisioning enabled on the machine, with the repo's owner allowed | "Provisioning not enabled here", or "`acme` not allowed here", with `sudo agentsmith agent provision allow acme` |
+| Provisioning enabled on the machine, allowing the repo or its owner | "Provisioning not enabled here", or "`acme/web` not allowed here", with `sudo agentsmith agent provision allow acme/web` |
 | Not running as root (`host.runs_as_root` false) | "Agent runs as root, so it only watches runners", with the fix `service install agent --user USER` |
 | Not draining and not drained (§3.4) | "Draining: undrain to add runners" |
 | OS is macOS or Linux | Windows is out of scope |
@@ -748,7 +754,7 @@ GitHub sends a job to a runner whose labels include **all** of the job's `runs-o
 
 - **Per repo, per workflow job:**
   - **The label set:** `runs-on: [self-hosted, agentsmith, linux]`, as seen on the job's last runs (`jobs.labels`).
-  - **Eligible runners grouped by machine:** "eligible runners: 4 on lima-canary, 0 on mac-mini".
+  - **Eligible runners grouped by machine:** "eligible runners: 4 on build-1, 0 on mac-1".
   - **Each machine with no eligible runner says why,** first reason that applies:
 
     | Reason | Line shown |
@@ -762,32 +768,40 @@ GitHub sends a job to a runner whose labels include **all** of the job's `runs-o
   - **GitHub-hosted labels:** a label set that matches GitHub-hosted images (`ubuntu-latest`, …) says "Runs on GitHub-hosted runners: no fleet runner can take it, because GitHub-hosted labels are not self-hosted labels".
   - **Sources:** runner labels come from GitHub's runner list (Administration: read, which the app has) and agent snapshots. Observed runners count as eligible like managed ones. We never change them, but GitHub uses them.
 - **Per finished job: why it landed there.** One line from what we recorded, never a guess at GitHub's choice:
-  - "Matched `[self-hosted, agentsmith]`. 4 runners were eligible, 3 idle at the time. GitHub picked `build-1-3f2a` on lima-canary";
+  - "Matched `[self-hosted, agentsmith]`. 4 runners were eligible, 3 idle at the time. GitHub picked runner `build-1-3f2a` on machine build-1";
   - "Waited 6m: all 4 eligible runners were busy (from machine samples)";
   - "Ran on GitHub-hosted: its labels match no fleet runner";
-  - "Ran on an observed runner on mac-mini".
+  - "Ran on an observed runner on mac-1".
 
   "Idle at the time" comes from the machine samples nearest the job's `created_at`. It is approximate, and the UI says so.
 - **Where it shows:**
   - a **Routing** tab on the repo page (one row per workflow job, expandable per machine);
   - a "Why here?" disclosure on each job in Jobs;
-  - MCP read tools: `get_routing {repo, workflow?, job?}` (label sets, eligible runners per machine, reasons, the rules in effect) and `get_job`, which gains `placement` (the why-here line and its facts). Both are read-scope, with the §5.5 rules: names cleaned and marked untrusted, caps and rate limits.
+  - MCP read tools: `get_routing {repo, workflow?, job?}` (label sets, eligible runners per machine, reasons, the rules in effect) and `get_job`, which gains `placement`. Both are read-scope, with the §5.5 rules: caps, rate limits, cleaned names marked untrusted.
+  - **Names stay out of prose over MCP.** As with `what_needs_attention.summary` (§5.5), `placement` and `get_routing` reasons use a fixed template with ids and numbers only (`reason: label_mismatch`, `eligible: 4`, `idle: 3`). Runner, machine, label and repo names go only in structured fields (`runner`, `machine`, `missing_labels`). The dashboard builds the sentence itself from those fields.
 
 #### Routing rules: change where jobs can run
 
-- **A rule** says: "repo/workflow/job pattern → these machines or machine tags, N runners each, prefer A then B, never C".
+- **A rule** says: "repo/workflow/job pattern → these machines or machine tags, N runners each, never C". `prefer A then B` is not offered in phase 1 (see below).
   - **Pattern:** `acme/web`, `acme/web:CI`, `acme/web:CI:test`, with `*` for any one part. Repos must be watched.
   - **Machine tags:** set on Machines (`mac`, `gpu`), free text, dashboard-only. They are not GitHub labels.
   - **N:** runners per target machine, 1–8.
-  - **`prefer` / `never`:** ordered machines or tags.
+  - **`never`:** machines or tags that must not get the rule's label.
 - **What applying a rule does,** with persistent runners:
   - **The rule's label:** the rule gets a label `as-<slug>`, for example `as-web-ci`. The rule page shows the exact `runs-on: [self-hosted, as-web-ci]` each matched job must use. GitHub routes by labels, not by workflow name, so a rule takes effect for a job only once its `runs-on` uses that label. Until then the job's Routing row says "rule not in effect: runs-on doesn't use `as-web-ci`".
   - **Targets:** runners carrying the label are created on each target machine, up to N, through provision orders (all of §3.5's trust rules apply: allowlist, transport, per-machine opt-in, the trust-merge warning).
   - **Existing managed runners:** where possible, labels are added to or removed from runners **we created** with GitHub's runner labels API (`POST`/`DELETE /repos/{o}/{r}/actions/runners/{id}/labels`, Administration: write, the same per-request token). No re-registration is needed.
   - **`never C`:** removes the rule's label from our runners on C, or removes those runners. Removal is a new order kind, `remove`: the agent runs `runner remove` with a removal token the server minted, **only when the runner is idle**, never forced. It reports `waiting for idle` until then.
   - **Observed runners are never changed.** If one on C matches anyway, the rule page says "C is still eligible through an observed runner `ci-old`, which Agent Smith does not change".
-  - **`prefer A then B`:** see the next subsection. With persistent runners it can only shape capacity (more runners on A), not order. The rule page says so; it never claims to enforce an order.
-  - **A dry run first:** every rule shows its plan before applying (create 2 on lima-canary, add label to 1 on box-2, remove 1 on mac-mini, change nothing on observed runners), and applies only on confirm.
+  - **No `prefer` in phase 1.** With persistent runners, order can't be enforced (next subsection). The editor offers only **capacity**, "more runners on A" (a per-machine N), and shows `prefer` only with phase 2.
+  - **Every apply is one-shot: a fresh dry run, then a confirmation.**
+    - **Never reconciled automatically:** tagging a new machine `mac`, a machine coming back online, or editing a rule never creates, removes or relabels runners by itself. A rule whose targets changed shows "Plan out of date: review and apply".
+    - **Each apply:** computes a new plan (for example create 2 on build-1, add a label to 1 on build-2, remove 1 on mac-1, change nothing on observed runners), with the same credential rules as step 3 (a pasted token, or the remembered one). It shows the plan, including each per-machine trust acknowledgement from step 2 (same owner shown, another owner to acknowledge), and runs only what the admin confirmed.
+  - **Label changes, closed:**
+    - **Which runners:** server-side label writes (`POST`/`DELETE …/runners/{id}/labels`) touch only runner ids reported by this server's own orders.
+    - **Which labels:** only the closed list (`agentsmith`, `as-<slug>`).
+    - **Never:** observed runners, and OS, arch, `self-hosted` or other labels that could pull in other jobs.
+  - **Audit:** every apply writes one row with the plan's hash and its confirmed contents (machines, counts, labels, removals, acknowledgements). Every order and label change writes its own row pointing at it.
 - **Where rules are edited:**
   - **The dashboard:** a Routing rules page under Repos, with a per-repo list.
   - **MCP, flagged for its own security opinion:** `plan_routing_rule` (read scope: returns the dry-run plan) and `apply_routing_rule` / `delete_routing_rule`. The last two are **`operate`** tools (§5.5 "Later: operate"): a scope the admin ticks per token with the password, `destructiveHint: true` so the client asks a person, audited as `mcp:<token id>`. They also need a write credential: they can use only a **remembered** provision token, since an MCP call cannot paste one. Without one they return the dry run and "a person must apply this from the dashboard".
@@ -798,7 +812,7 @@ GitHub sends a job to a runner whose labels include **all** of the job's `runs-o
 
 #### What GitHub lets us control, and phase 2
 
-- **What persistent runners let us control:** **eligibility** (which runners carry which labels) and **capacity** (how many runners each machine has). They do **not** let us control **order**. When a job is queued, every eligible idle runner is a candidate, and GitHub hands the job to one of them; neither the runner nor Agent Smith can say "prefer this machine", "only if the fast one is busy" or "this job first". So `prefer`, spill-over and priorities are not possible in phase 1. The UI says that in one line wherever a rule mentions `prefer`.
+- **What persistent runners let us control:** **eligibility** (which runners carry which labels) and **capacity** (how many runners each machine has). They do **not** let us control **order**. When a job is queued, every eligible idle runner is a candidate, and GitHub hands the job to one of them; neither the runner nor Agent Smith can say "prefer this machine", "only if the fast one is busy" or "this job first". So `prefer`, spill-over and priorities are not possible in phase 1, and the rule editor doesn't offer `prefer` until phase 2.
 - **Phase 2: Agent Smith as the scheduler.** Per-job choice needs runners that exist only for one job, created on the machine we choose at the moment a job is queued.
   - **Listen:** watch for queued jobs, either from the `workflow_job` webhook (needs a reachable dashboard URL and a webhook secret; phase 1 has no inbound webhooks), or by polling queued jobs. Polling is slower (the poll interval) and costs API budget.
   - **Decide:** for each queued job whose labels a rule owns, pick a machine: fastest idle first by benchmark p50 (§6), then `prefer` order, never `never`, spill over to the next tier when the preferred ones are full, priorities by rule.
@@ -820,7 +834,7 @@ GitHub sends a job to a runner whose labels include **all** of the job's `runs-o
 // Heartbeat.Provision: sent in every heartbeat by an agent whose machine
 // enabled provisioning (the root-owned allowlist). Absent: no orders.
 type ProvisionCapability struct {
-	Owners  []string          `json:"owners"`            // the allowlist, as read from the root-owned file
+	Allow   []string          `json:"allow"`             // the allowlist ("owner" or "owner/repo"), as read from the root-owned file
 	Reports []ProvisionReport `json:"reports"`           // [] when there is nothing to report
 }
 
@@ -856,22 +870,22 @@ type ProvisionOrder struct {
   - **Storage:** per order: id, request or rule id, repo, machine, kind, count, labels, state, runner names and ids, error and times (table `provision_orders`, a migration). Never a token.
   - **On restart:** undelivered orders become `expired`.
   - **Reports:** it accepts a report only for an order of that machine.
-  - **Delivery:** it sends an order only when the machine's reported `owners` includes the repo's owner.
+  - **Delivery:** it sends an order only when the machine's reported `allow` names the repo or its owner.
 
 **UI API (§5.2).**
 
 | Method | Path | Request → Response |
 |---|---|---|
-| GET | `/api/ui/repos/{owner}/{repo}/runners` | `RepoRunners`: `runners` (machine, name, managed, status, busy, labels), `machines` (`{id, name, os, arch, eligible, default, reason, fix, other_repos, trust_warning}`), `last_fleet_job_at`, `credential` (`provision` \| `poll` \| `none`), `requests` (open `ProvisionRequestState`s) |
+| GET | `/api/ui/repos/{owner}/{repo}/runners` | `RepoRunners`: `runners` (machine, name, managed, status, busy, labels), `machines` (`{id, name, os, arch, eligible, default, reason, fix, other_repos, trust_warning}`), `last_fleet_job_at`, `credential` (`provision` \| `none`), `requests` (open `ProvisionRequestState`s) |
 | POST | `/api/ui/repos/{owner}/{repo}/provision` | `ProvisionRequest` `{machines: [{machine_id, count, ack_trust?}], token?, remember?, password?}` → 202 `ProvisionRequestState`. `token` is write-only, never echoed or logged; `password` is required with `remember` |
 | GET | `/api/ui/provision-requests/{id}` | `ProvisionRequestState`: `{id, repo, created_at, created_by, labels, runs_on: [string], machines: [{machine_id, name, count, state, runner_names, error, updated_at, expires_at}], first_job?}` |
 | DELETE | `/api/ui/provision-requests/{id}` | Cancels undelivered orders and drops their tokens. Delivered ones run on |
 | GET | `/api/ui/repos/{owner}/{repo}/test-workflow` | `{path, exists, run_url, yaml}` |
 | GET | `/api/ui/repos/{owner}/{repo}/routing` | `Routing`: per workflow job `{workflow, job, labels, machines: [{machine_id, eligible_runners, reason}], rules}` |
 | GET | `/api/ui/jobs/{id}/placement` | `Placement`: the why-here line and its facts |
-| GET / POST / DELETE | `/api/ui/routing-rules[/{id}]`, `POST …/{id}/plan`, `POST …/{id}/apply` (`{token?}`) | Rules, their dry-run plan, and applying it, which creates provision orders and label changes |
+| GET / POST / DELETE | `/api/ui/routing-rules[/{id}]`, `POST …/{id}/plan` → `{plan, plan_hash}`, `POST …/{id}/apply` (`{plan_hash, acks, token?}`) | Rules, a fresh dry-run plan, and applying exactly that plan. An apply whose `plan_hash` no longer matches a fresh plan answers 409 with the new plan |
 
-`Overview.setup`: `{github, machine, runners, job, done: bool}`. Every write is CSRF-checked. Every request, order outcome, rule change and apply writes one `audit_log` row: who, repo, machine, count, order id and the allowlist decision, never a token.
+`Overview.setup`: `{github, machine, runners, job, done: bool}`. Every write is CSRF-checked. Every request, order outcome, rule change and apply writes one `audit_log` row: who, repo, machine, count, order id and the allowlist decision, never a token. An apply's row also holds the plan hash and the confirmed plan.
 
 #### Limits
 
@@ -901,7 +915,7 @@ type ProvisionOrder struct {
 | The org or repo policy disallows repo-level self-hosted runners | "acme's settings don't allow self-hosted runners on this repository" | Nothing minted |
 | The repo is public, or runs fork-PR workflows | The reason, with a link to why | Nothing minted |
 | The repo is not in the app's installation | "acme/web is not in the GitHub App's repositories", with the link | Not watched, nothing minted |
-| The owner isn't allowed on a machine | That machine is ineligible, with `sudo agentsmith agent provision allow acme` | No order for it |
+| Neither the repo nor its owner is allowed on a machine | That machine is ineligible, with `sudo agentsmith agent provision allow acme/web` | No order for it |
 | The machine goes offline before pickup | `waiting`, then `expired` | Its token expires unused on GitHub |
 | The server restarts before pickup | `expired`, with Retry | Tokens were in memory only |
 | The agent crashes mid-creation | `creating` until the next report; then `registered`, or `failed` with the leftover directory named | The order id is persisted first, so it never re-runs. `runner add` fails on an existing directory and never uses `--replace` |
@@ -946,9 +960,9 @@ The dashboard is for a private network (Tailscale, WireGuard or a trusted LAN). 
   - **Logs.** Any `/join` path is logged as `/join/[redacted]`; handler errors are fixed strings; the redactor masks `asc_[a-z2-7]{16}` and `/join/<code>` as a backstop. The dashboard shows each code's state: unused, expired, revoked, or used by which machine from which IP (`GET /api/ui/join-tokens/{id}`); an unused code can be revoked (`DELETE`).
   - **Transport.** The plain-HTTP command always turns proxies off (`-x ''`); every pasted command carries `--connect-timeout 10`; no command carries `-L`. Without plain-HTTP approval (§4) no short code is created (400). Known limit: a reverse proxy, CDN or `tailscale serve` in front of the dashboard may log full URLs; the dashboard keeps the long command behind "Show full command" for that case.
 - **Agent credential = heartbeat only.** It authenticates heartbeats for its own machine (the machine id comes from the credential, never from the body). It cannot read dashboard data and cannot mint GitHub tokens. Revoking a machine in the UI deletes the credential; the agent then gets 401 and stops sending.
-- **Instructions to an agent.** A heartbeat reply holds the time, `server` (information, never an instruction; #77, §9.1) and `drain` (an instruction: `serve` or `drain`, §3.4). Both are optional on the wire: a server that predates either leaves it out. Apart from provision orders (design, §3.5), nothing in any reply makes an agent download, replace or run anything. A provision order is the second instruction. It makes the agent download the GitHub runner and register it to a repo, and it is accepted only when a root-owned allowlist on the machine, which only a person at the machine can set, names the repo's owner. The agent builds the URL, names and directories itself and takes only fixed labels, so a dashboard cannot use it to register a runner for a repo the machine's operator did not allow (§3.5 Trust). `drain` names no runner, path or command. The agent can act on it only by not starting its managed runners and by sending one SIGINT to one that is idle, never SIGKILL. That stop is best effort (§3.4). The credential gains no new call, and §3.4 lists what its heartbeats can now affect.
-- **Runner provisioning.** A registration token is minted only (a) at enroll time, when the admin created the join token with a runner spec, for exactly that repo, and (b) by the operator on their own (`--token -`). Design (§4.2): (c) at `agentsmith up` delivery, when the admin approved the request with a runner spec and the typed code, for exactly that repo. Design (§3.5): (d) when the admin runs a repo on the fleet from the dashboard, one per chosen machine, with a token pasted for that request (or the remembered provision token), delivered only in that machine's heartbeat response, and only to a machine whose root-owned allowlist names the repo's owner. The repo must be on the watch list. The token is handed to `config.sh` through the environment and is never logged, stored or shown.
-- **What a heartbeat response may carry (§9.1).** The informational `server` object (the server's version and protocol window), the drain instruction (§3.4) and, by design (§3.5), provision orders, which only a machine that opted in with a root-owned owner allowlist accepts. `server` is never an instruction. Apart from provision orders, nothing in any reply makes an agent download, replace or run anything. The agent credential also has one read-only call, `GET /api/agent/v1/credential`, which checks only itself, returns its own machine id and the public `ServerInfo`, and writes nothing.
+- **Instructions to an agent.** A heartbeat reply holds the time, `server` (information, never an instruction; #77, §9.1) and `drain` (an instruction: `serve` or `drain`, §3.4). Both are optional on the wire: a server that predates either leaves it out. Apart from provision orders (design, §3.5), nothing in any reply makes an agent download, replace or run anything. A provision order is the second instruction. It is `add` (the agent downloads the GitHub runner and registers it to a repo) or `remove` (the agent unregisters and deletes one runner it created by an order, only when idle, never forced), and it is accepted only when a root-owned allowlist on the machine, which only a person at the machine can set, names the repo or its owner. The agent builds the URL, names and directories itself and takes only fixed labels, so a dashboard cannot use it to register a runner for a repo the machine's operator did not allow (§3.5 Trust). `drain` names no runner, path or command. The agent can act on it only by not starting its managed runners and by sending one SIGINT to one that is idle, never SIGKILL. That stop is best effort (§3.4). The credential gains no new call, and §3.4 lists what its heartbeats can now affect.
+- **Runner provisioning.** A registration token is minted only (a) at enroll time, when the admin created the join token with a runner spec, for exactly that repo, and (b) by the operator on their own (`--token -`). Design (§4.2): (c) at `agentsmith up` delivery, when the admin approved the request with a runner spec and the typed code, for exactly that repo. Design (§3.5): (d) when the admin runs a repo on the fleet or applies a routing rule from the dashboard (MCP `operate` pending its own opinion), one per chosen machine, with a token pasted for that request (or the explicitly remembered provision token, never the poll token), delivered only in that machine's heartbeat response, and only to a machine whose root-owned allowlist names the repo or its owner. The same credential, in the same cases, also mints *removal* tokens for `remove` orders and writes runner labels through GitHub's labels API, only on runners this server's orders created. The repo must be on the watch list. The token is handed to `config.sh` through the environment and is never logged, stored or shown.
+- **What a heartbeat response may carry (§9.1).** The informational `server` object (the server's version and protocol window), the drain instruction (§3.4) and, by design (§3.5), provision orders, which only a machine that opted in with a root-owned allowlist accepts. `server` is never an instruction. Apart from provision orders, nothing in any reply makes an agent download, replace or run anything. The agent credential also has one read-only call, `GET /api/agent/v1/credential`, which checks only itself, returns its own machine id and the public `ServerInfo`, and writes nothing.
 - **GitHub token.** Lives only in the server's SQLite `secrets` table (`0600` file in a `0700` dir). No API returns it; Settings shows only "configured". A fine-grained PAT has one repository selection and one permission set, so least privilege needs two tokens: the poll token (`Actions: read` on the watched repos, plus `Administration: read` if you want runner labels) and an optional provision token (`Administration: write` on only the repos where the server may register runners). Registration tokens are minted with the provision token, falling back to the poll token.
 - **Connect GitHub (device flow).** See §4.1. The app connection is read-only; the provision PAT stays the only way to register runners, and the pasted poll PAT stays as a fallback.
 - **Process isolation.** Run the server under an OS account that no CI job runs as; otherwise a job can read the database. The agent and its managed runners share an account, so treat them as one trust domain: a job there can read and rewrite `agent.json`, replace runner files and interfere with sibling runners on that account. What it gains from Agent Smith is bounded to forged heartbeats for that one machine. Keep that account without sudo, and keep the server's credentials, binary and service files unwritable by any account that runs jobs.
@@ -2271,7 +2285,7 @@ agentsmith server doctor [--data-dir DIR] [--json]
 agentsmith server drain <machine> --until reboot|undrain [--wait] [--timeout 30m] [--data-dir DIR]
 agentsmith server undrain <machine> [--data-dir DIR]
 agentsmith join <server-url> [-] [--token-file F] [--allow-http] [--name NAME] [--json] [--re-enroll]
-sudo agentsmith agent provision allow|deny OWNER | list     # design, §3.5: the root-owned owner allowlist for provision orders
+sudo agentsmith agent provision allow|deny OWNER|OWNER/REPO | list   # design, §3.5: the root-owned allowlist for provision orders; allowing an owner trusts every repo admin in it
 agentsmith join --check <server-url> [--allow-http]
 agentsmith up <server-url> [--allow-http] [--name NAME] [--json] [--no-service] [--user NAME] [--re-enroll]   # design, §4.2
 agentsmith mcp <dashboard-url> [--token-file F] [--allow-http] | mcp login <dashboard-url> [--allow-http]   # §5.5
@@ -2425,7 +2439,7 @@ Kept apart from the drain fields of #78: the two sets share no key and neither r
 
 - **Request:** `Heartbeat` and `EnrollRequest` gain a top-level integer `protocol_version`.
 - **Response:** `HeartbeatResponse` and `EnrollResponse` gain `server`, a `ServerInfo`: `version` (the server's build version), `protocol_version` (S) and `protocol_min` (S − 1).
-- **`server` is information, never an instruction.** The agent logs it and shows it in `agentsmith status`. Nothing in any server reply makes an agent download, replace or run anything, except a provision order (design, §3.5), which runs the GitHub runner's own `config.sh` and only for a repo whose owner a root-owned allowlist on the machine names. It never upgrades or replaces the agent. A heartbeat response may carry the drain instruction (#78, §3.4 of that design) plus the informational `server` object, besides the time; both are optional:
+- **`server` is information, never an instruction.** The agent logs it and shows it in `agentsmith status`. Nothing in any server reply makes an agent download, replace or run anything, except a provision order (design, §3.5): `add` runs the GitHub runner's own `config.sh` to register a runner, and `remove` unregisters one runner the agent created by an order, only when idle. Both apply only to a repo that a root-owned allowlist on the machine names, or whose owner it names. It never upgrades or replaces the agent. A heartbeat response may carry the drain instruction (#78, §3.4 of that design) plus the informational `server` object, besides the time; both are optional:
   ```json
   { "server_time": "2026-11-21T12:00:00Z",
     "server": { "version": "v0.4.0", "protocol_version": 2, "protocol_min": 1 },
