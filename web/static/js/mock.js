@@ -895,7 +895,12 @@ function release() {
 function machinesList(mode) {
   const data = scenarioData(mode);
   const now = Date.now();
-  return { items: data.machines.map(m => machineView(data, m, now)) };
+  const items = data.machines.map(m => machineView(data, m, now));
+  // A machine joins about 8 s after an Add machine command is made.
+  if (state.joinAt && now >= state.joinAt && items.length) {
+    items.push({ ...items[0], id: 'build-5', display_name: 'build-5', created_at: iso(state.joinAt), last_seen_at: iso(now), drain: undefined, returning: false, status: 'online' });
+  }
+  return { items };
 }
 
 function findMachine(mode, id) {
@@ -1442,6 +1447,7 @@ function joinToken(body) {
     if (!(c >= 1 && c <= 8)) throw new ApiError(400, 'bad_request', 'count must be 1 to 8.');
   }
   const token = 'asj_TESTTOKEN'; // obviously fake
+  if (!state.joinAt) state.joinAt = Date.now() + 8000;
   return {
     token,
     expires_at: iso(Date.now() + ttl * MIN),

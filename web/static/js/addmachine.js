@@ -1,18 +1,25 @@
-// Add machine: a dialog on Machines (SPEC §7). It creates a join token,
-// optionally with a runner spec, and shows the command once.
+// Add machine: a focused dialog on Machines (SPEC §7). Opening it creates a
+// command at once with safe defaults (single use, 1 hour), shows it with
+// Copy, and watches for the machine to join. Expiry, uses and runner
+// creation sit behind "Options".
 //
 //   openAddMachine(ctx, { opener }) → the open <dialog>
 //     opener  the control focus returns to on close
 //
-// The page refresh waits while the dialog is open (ctx.paused).
+// The page refresh waits while the dialog is open (ctx.paused); closing it
+// after a machine joined reloads the page.
 import { h } from './dom.js';
 import { api } from './api.js';
+import { pill } from './status.js';
 import { withIcon, setLabel } from './icons/lucide.js';
 import * as kit from './kit/index.js';
 import { WATCH_HREF } from './ghstate.js';
 
 // Longest lifetime, in minutes, of a join token that creates a runner.
 const RUNNER_JOIN_TTL = 60;
+const DEFAULT_TTL = 60;
+const POLL_MS = 3000;
+const TTLS = [[15, '15 minutes'], [60, '1 hour'], [240, '4 hours'], [1440, '1 day'], [10080, '7 days']];
 
 // minutesText(60) → "1 hour", minutesText(120) → "2 hours", minutesText(90) → "90 minutes".
 function minutesText(m) {
@@ -21,8 +28,11 @@ function minutesText(m) {
   return `${hours} hour${hours === 1 ? '' : 's'}`;
 }
 
-function chip(text, kind, title) {
-  return h('span', { class: ['chip', kind || null], title }, text);
+// The one line under the command: "Works once, for the next hour."
+export function usageLine(uses, ttl) {
+  const n = uses === 1 ? 'Works once' : `Works on up to ${uses} machines`;
+  const t = ttl === 60 ? 'the next hour' : `the next ${minutesText(ttl)}`;
+  return `Run this on the new machine. ${n}, for ${t}.`;
 }
 
 function msgEl() {
@@ -33,32 +43,23 @@ function say(el, kind, text) {
   el.textContent = text;
 }
 
-function focusIfIdle(el, ...from) {
-  const a = document.activeElement;
-  if (!a || a === document.body || from.includes(a)) el.focus();
-}
+const machineName = m => m.display_name || (m.host && m.host.hostname) || m.id;
 
 export function openAddMachine(ctx, { opener } = {}) {
-  const ttl = h('select', { id: 'jt-ttl' }, [[15, '15 minutes'], [60, '1 hour'], [240, '4 hours'], [1440, '1 day'], [10080, '7 days']].map(([v, t]) => h('option', { value: v, selected: v === 60 }, t)));
+  // ---- Options (collapsed): expiry, uses, runner ------------------------
+  const ttl = h('select', { id: 'jt-ttl' }, TTLS.map(([v, t]) => h('option', { value: v, selected: v === DEFAULT_TTL }, t)));
   const uses = h('input', { id: 'jt-uses', type: 'number', min: 1, max: 50, value: 1, class: 'mono', style: 'width:80px' });
   const want = h('input', { type: 'checkbox', id: 'jt-runner', disabled: true });
   const repo = h('select', { id: 'jt-repo' });
   const labels = h('input', { id: 'jt-labels', type: 'text', class: 'mono', placeholder: 'mac-fleet, fast', style: 'width:100%' });
   const count = h('input', { id: 'jt-count', type: 'number', min: 1, max: 8, value: 1, class: 'mono', style: 'width:80px' });
   const noDefault = h('input', { type: 'checkbox', id: 'jt-nodefault' });
-  const go = h('button', { class: 'btn primary', type: 'submit', form: 'jt-form', 'aria-describedby': 'jt-reason' }, withIcon('terminal', 'Create command'));
-  const close = h('button', { class: 'btn', type: 'button' }, 'Close');
+  const remake = h('button', { class: 'btn', type: 'submit', 'aria-describedby': 'jt-reason' }, withIcon('refresh-cw', 'New command'));
   const reason = h('span', { class: 'gate-reason', id: 'jt-reason' });
-  const msg = msgEl();
-  const out = h('div');
-
-  // Runner creation needs a watched repo: without one the toggle is off and
-  // says why, with a way to add one. Plain enrollment stays available.
   const needRepo = h('span', { class: 'gate-reason hidden' }, 'Repository required',
     h('a', { class: 'btn link', href: WATCH_HREF }, 'Add repository'));
-  const limits = h('span', { class: 'row runner-limits hidden' }, chip('Single use'), chip(`Up to ${minutesText(RUNNER_JOIN_TTL)}`));
 
-  // The one-line reason the Create button is disabled, or '' when it is not.
+  // The one-line reason New command is disabled, or '' when it is not.
   const blocker = () => {
     const u = Number(uses.value);
     if (!want.checked && !(Number.isInteger(u) && u >= 1 && u <= 50)) return 'Uses must be 1 to 50';
@@ -74,7 +75,7 @@ export function openAddMachine(ctx, { opener } = {}) {
   let creating = false;
   const gate = () => {
     const why = blocker();
-    go.disabled = creating || !!why;
+    remake.disabled = creating || !!why;
     reason.textContent = why;
   };
 
@@ -94,7 +95,6 @@ export function openAddMachine(ctx, { opener } = {}) {
   let ttlBefore = ttl.value;
   const applyRunner = () => {
     spec.classList.toggle('hidden', !want.checked);
-    limits.classList.toggle('hidden', !want.checked);
     if (want.checked) {
       usesBefore = uses.value;
       ttlBefore = ttl.value;
@@ -105,16 +105,11 @@ export function openAddMachine(ctx, { opener } = {}) {
       ttl.value = ttlBefore;
     }
     uses.disabled = want.checked;
-    // Runner fields are disabled while runner creation is off, so a stale
-    // value there never blocks plain enrollment.
     for (const el of [repo, count, labels, noDefault]) el.disabled = !want.checked;
     for (const o of ttl.options) o.disabled = want.checked && Number(o.value) > RUNNER_JOIN_TTL;
     gate();
   };
   want.addEventListener('change', applyRunner);
-
-  // The watched repos come from Settings; until they load, runner creation
-  // stays off (plain enrollment does not need them).
   const fillRepos = repos => {
     repo.textContent = '';
     for (const r of repos) repo.appendChild(h('option', { value: r }, r));
@@ -131,7 +126,7 @@ export function openAddMachine(ctx, { opener } = {}) {
 
   // blocker() is the validator; native validation is off so it can never
   // stop a submit without saying why.
-  const form = h('form', { id: 'jt-form', novalidate: true },
+  const form = h('form', { novalidate: true },
     h('div', { class: 'row', style: 'margin-bottom:12px' },
       h('div', { class: 'field', style: 'margin:0' }, h('label', { for: 'jt-ttl' }, 'Expires after'), ttl),
       h('div', { class: 'field', style: 'margin:0' }, h('label', { for: 'jt-uses' }, 'Uses'), uses)),
@@ -141,9 +136,75 @@ export function openAddMachine(ctx, { opener } = {}) {
         `A runner command registers a GitHub runner on the repo, so it is single use and expires within ${minutesText(RUNNER_JOIN_TTL)}.`,
         'Runners can only be created for watched repos.',
       ], { label: 'About runner creation' }),
-      limits, needRepo),
-    spec);
-  form.addEventListener('submit', async e => {
+      needRepo),
+    spec,
+    h('div', { class: 'row' }, remake, reason));
+  const options = h('details', { class: 'facts am-options' }, h('summary', null, 'Options'), form);
+
+  // ---- The command, the line, the live status ----------------------------
+  const out = h('div', { class: 'am-out' }, kit.emptyState({ text: 'Creating a command…', inline: true }));
+  const status = h('div', { class: 'row am-status', role: 'status', 'aria-live': 'polite' });
+  const msg = msgEl();
+
+  // Watch for the machine: a machine enrolled after the command was made and
+  // not there before. The token is single use by default, so that is its
+  // machine.
+  let watch = null;
+  let joined = false;
+  const stopWatch = () => { clearInterval(watch); watch = null; };
+  const startWatch = (before, since, expires) => {
+    stopWatch();
+    status.textContent = '';
+    status.append(pill('running', 'Waiting for the machine…'));
+    watch = setInterval(async () => {
+      if (!d.isConnected) { stopWatch(); return; }
+      if (Date.now() > expires) {
+        stopWatch();
+        status.textContent = '';
+        status.append(pill('offline', 'Command expired'));
+        return;
+      }
+      let list;
+      try { list = await api.machines(); } catch { return; }
+      const fresh = (list.items || []).filter(m => !before.has(m.id) && new Date(m.created_at).getTime() >= since - 5000);
+      if (!fresh.length || !watch) return;
+      stopWatch();
+      joined = true;
+      status.textContent = '';
+      const first = fresh[0];
+      status.append(pill('pass', `${machineName(first)} joined`),
+        h('a', { href: `#/machines/${encodeURIComponent(first.id)}`, class: 'small' }, 'View'));
+      if (fresh.length > 1) status.append(h('span', { class: 'muted small' }, `and ${fresh.length - 1} more`));
+    }, POLL_MS);
+  };
+
+  const create = async req => {
+    creating = true;
+    gate();
+    say(msg, '', '');
+    try {
+      // The machines known now, so a new one can be told apart.
+      const before = await api.machines().then(l => new Set((l.items || []).map(m => m.id)), () => new Set());
+      const since = Date.now();
+      const res = await api.createJoinToken(req);
+      out.textContent = '';
+      out.append(commandBox(res, req));
+      const copy = out.querySelector('.am-copy');
+      if (copy) copy.focus();
+      const exp = new Date(res.expires_at).getTime();
+      startWatch(before, since, Number.isNaN(exp) ? since + req.ttl_minutes * 60000 : exp);
+    } catch (err) {
+      // e.g. 403 when the server is on plain HTTP without the admin's opt-in:
+      // show the server's message as-is.
+      out.textContent = '';
+      out.append(kit.errorState({ what: 'a command', err, retry: () => create(req), inline: true }));
+    } finally {
+      creating = false;
+      gate();
+    }
+  };
+
+  form.addEventListener('submit', e => {
     e.preventDefault();
     if (blocker()) { gate(); return; }
     const req = { ttl_minutes: Number(ttl.value), uses: Number(uses.value) || 1 };
@@ -153,65 +214,43 @@ export function openAddMachine(ctx, { opener } = {}) {
       if (ls.length) req.runner.labels = ls;
       if (noDefault.checked) req.runner.no_default_labels = true;
     }
-    creating = true;
-    gate();
-    say(msg, '', '');
-    try {
-      const res = await api.createJoinToken(req);
-      out.textContent = '';
-      out.appendChild(commandBox(res, req.uses));
-      // One primary action at a time: once there is a command, Copy is it.
-      go.classList.remove('primary');
-      say(msg, 'ok', 'Command ready.');
-      const copy = out.querySelector('.cmd .btn');
-      if (copy) focusIfIdle(copy, go);
-    } catch (err) {
-      // e.g. 403 when the server is on plain HTTP without the admin's opt-in:
-      // show the server's message as-is.
-      say(msg, 'err', err.message);
-    } finally {
-      creating = false;
-      gate();
-    }
+    create(req);
   });
 
+  const close = h('button', { class: 'btn', type: 'button' }, 'Close');
   const head = h('div', { class: 'row dlg-head' }, h('h2', null, 'Add machine'),
     kit.infoTip([
-      'Run the command on the new machine: it installs agentsmith, enrolls the machine and starts the agent.',
-      'The machine appears on Machines within 15 s.',
+      'The command installs agentsmith, enrolls the machine and starts the agent.',
+      'Run it as the account that should own the runners, not root.',
+      'To keep the token out of shell history, run it without the AGENTSMITH_JOIN_TOKEN=… part: the installer asks for it.',
     ], { label: 'About adding a machine' }));
   const d = h('dialog', { class: 'dlg dlg-wide', id: 'add-machine', 'aria-label': 'Add machine' },
-    head, form, out,
-    h('div', { class: 'dlg-actions' }, reason, msg, h('span', { class: 'spacer', style: 'flex:1' }), close, go));
+    head, out, status, options, msg,
+    h('div', { class: 'dlg-actions' }, close));
   close.addEventListener('click', () => d.close());
   // Leaving the page (e.g. "Add repository") closes the dialog with it.
   const onNav = () => d.close();
   window.addEventListener('hashchange', onNav);
   d.addEventListener('close', () => {
+    stopWatch();
     window.removeEventListener('hashchange', onNav);
     ctx.paused = false;
     d.remove();
+    if (joined) ctx.reload({ quiet: true, force: true });
     if (opener && opener.isConnected) opener.focus();
   });
   document.body.appendChild(d);
   ctx.paused = true;
   d.showModal();
-  ttl.focus();
+  close.focus();
+  create({ ttl_minutes: DEFAULT_TTL, uses: 1 });
   return d;
 }
 
-// expiresText: "14:05" today, "23 Nov 14:05" otherwise; '' when unparseable.
-function expiresText(iso) {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  const hm = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
-  if (d.toDateString() === new Date().toDateString()) return hm;
-  return `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${hm}`;
-}
-
-function commandBox(res, uses) {
+// The command with Copy, and the one usage line under it.
+function commandBox(res, req) {
   const pre = h('pre', { class: 'mono', id: 'jt-command' }, res.command);
-  const copy = h('button', { class: 'btn primary', type: 'button', 'aria-describedby': 'jt-command' }, withIcon('copy', 'Copy command'));
+  const copy = h('button', { class: 'btn primary am-copy', type: 'button', 'aria-describedby': 'jt-command' }, withIcon('copy', 'Copy'));
   copy.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(res.command);
@@ -223,21 +262,9 @@ function commandBox(res, uses) {
       s.removeAllRanges(); s.addRange(r);
       setLabel(copy, 'Selected: press Ctrl+C or ⌘C');
     }
-    setTimeout(() => { setLabel(copy, 'Copy command'); }, 2500);
+    setTimeout(() => { setLabel(copy, 'Copy'); }, 2500);
   });
-  const n = uses || 1;
-  const exp = expiresText(res.expires_at);
-  const full = new Date(res.expires_at);
-  return h('div', { class: 'cmdbox' },
-    h('div', { class: 'cmdbox-head' },
-      h('span', { class: 'flabel' }, n === 1 ? 'Run on the new machine' : 'Run on each new machine'),
-      h('span', { class: 'row cmdbox-chips' },
-        chip('Shown once', 'warn'),
-        chip(n === 1 ? 'Single use' : `Up to ${n} machines`),
-        exp ? chip(`Expires ${exp}`, null, full.toLocaleString('en-GB', { hour12: false })) : null,
-        kit.infoTip([
-          'To keep the token out of shell history, run the command without the AGENTSMITH_JOIN_TOKEN=… part.',
-          'The installer then asks for the token.',
-        ], { label: 'Keep the token out of shell history' }))),
-    h('div', { class: 'cmd' }, pre, copy));
+  return h('div', { class: 'cmdbox am-cmd' },
+    h('div', { class: 'cmd' }, pre, copy),
+    h('div', { class: 'small muted am-line' }, usageLine(req.uses || 1, req.ttl_minutes || DEFAULT_TTL)));
 }
