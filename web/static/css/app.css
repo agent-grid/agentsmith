@@ -20,6 +20,8 @@ table.t a:hover, .crumbs a:hover { color: var(--as-link); border-bottom-color: v
 .na { color: var(--as-text-faint); }
 .small { font-size: 12px; }
 .nowrap { white-space: nowrap; }
+/* Unconfirmed job time (SPEC §3.1): may wrap inside a nowrap number cell. */
+.unconfirmed { display: inline-block; white-space: normal; max-width: 13ch; text-align: right; }
 .hidden { display: none !important; }
 
 /* Shell */

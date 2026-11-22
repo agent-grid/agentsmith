@@ -24,9 +24,11 @@ const never = { status: "queued", created_at: started, unconfirmed: true };
 const live = { status: "in_progress", started_at: started };
 console.log([st.jobState(stale).join(":"), st.unconfirmedCell(stale).textContent, ui.durCell(stale).textContent,
   st.jobState(never).join(":"), ui.queueCell(never).textContent, st.jobState(live).join(":")].join(" | "));
+const tip = st.unconfirmedCell(stale).getAttribute("title");
+if (!tip.includes("not confirmed since 2 Jan, 05:07")) console.log("tooltip: " + tip);
 process.exit(0);`)
-	want := "warn:running? | Running? · not confirmed since 2 Jan, 05:07 | Running? · not confirmed since 2 Jan, 05:07 | " +
-		"warn:queued? | Waiting? · never confirmed by GitHub | running:running"
+	want := "warn:running? | Running? · since 2 Jan, 05:07 | Running? · since 2 Jan, 05:07 | " +
+		"warn:waiting? | Waiting? · never confirmed | running:running"
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
