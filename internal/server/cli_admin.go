@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -113,14 +114,23 @@ func (c *cli) tokenCreate(args []string) error {
 	labels := fs.String("runner-labels", "", "comma-separated custom runner labels")
 	count := fs.Int("runner-count", 1, "runners per machine (1–8)")
 	noDefault := fs.Bool("no-default-labels", false, "drop the self-hosted/OS/arch labels")
-	asJSON := fs.Bool("json", false, "print one JSON object {token, expires_at, command}")
+	short := fs.Bool("short", false, "a short join link instead: single use, 15m by default (max 1h); prints curl -fsS <url>/join/<code> | sh")
+	asJSON := fs.Bool("json", false, "print one JSON object {id, token, expires_at, command[, short_command]}")
 	if err := c.parse(fs, args); err != nil {
 		return err
 	}
+	ttlSet := false
+	fs.Visit(func(f *flag.Flag) { ttlSet = ttlSet || f.Name == "ttl" })
 	if fs.NArg() > 0 {
 		return cliutil.Usagef("unexpected argument; run `agentsmith server token create -h`")
 	}
 	req := api.JoinTokenRequest{TTLMinutes: int(math.Ceil(ttl.Minutes())), Uses: *uses}
+	if *short {
+		req.Kind = api.JoinKindShort
+		if !ttlSet {
+			req.TTLMinutes = shortTTLDefault
+		}
+	}
 	if req.TTLMinutes < 1 {
 		return cliutil.Usagef("--ttl must be at least 1m")
 	}
@@ -156,7 +166,15 @@ func (c *cli) tokenCreate(args []string) error {
 	if *asJSON {
 		return cliutil.WriteJSON(c.stdout, out)
 	}
-	// stdout is for scripts: the token alone on line 1, the command on line 2.
+	// stdout is for scripts: the token alone on line 1, the command on line 2
+	// (with --short: the short command on line 2, the full one on line 3).
+	if out.ShortCommand != "" {
+		fmt.Fprintf(c.stderr, "Join link created; it works once and expires %s. Run the command below on the new machine (line 3 is the full form, for a dashboard behind a proxy that logs URLs).\n", out.ExpiresAt.Format(time.RFC3339))
+		fmt.Fprintln(c.stdout, out.Token)
+		fmt.Fprintln(c.stdout, out.ShortCommand)
+		fmt.Fprintln(c.stdout, out.Command)
+		return nil
+	}
 	fmt.Fprintf(c.stderr, "Join token created; it expires %s. Run the command below on the new machine.\n", out.ExpiresAt.Format(time.RFC3339))
 	fmt.Fprintln(c.stdout, out.Token)
 	fmt.Fprintln(c.stdout, out.Command)

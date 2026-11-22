@@ -1,7 +1,9 @@
 // Add machine: a focused dialog on Machines (SPEC §7). Opening it creates a
-// command at once with safe defaults (single use, 1 hour), shows it with
-// Copy, and watches for the machine to join. Expiry, uses and runner
-// creation sit behind "Options".
+// short join link at once (single use, 15 minutes), shows
+// `curl -fsS … /join/<code> | sh` with Copy, and watches the code: "<name>
+// joined from <ip>". The long command sits behind "Show full command";
+// expiry, uses and runner creation behind "Options". More than one use or
+// more than an hour makes a long (asj_) token instead.
 //
 //   openAddMachine(ctx, { opener }) → the open <dialog>
 //     opener  the control focus returns to on close
@@ -17,9 +19,11 @@ import { WATCH_HREF } from './ghstate.js';
 
 // Longest lifetime, in minutes, of a join token that creates a runner.
 const RUNNER_JOIN_TTL = 60;
-const DEFAULT_TTL = 60;
+const SHORT_TTL_MAX = 60;
+const DEFAULT_TTL = 15;
+const RUNNER_TTL = 10; // suggested: a runner command registers a runner on the repo
 const POLL_MS = 3000;
-const TTLS = [[15, '15 minutes'], [60, '1 hour'], [240, '4 hours'], [1440, '1 day'], [10080, '7 days']];
+const TTLS = [[10, '10 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [240, '4 hours'], [1440, '1 day'], [10080, '7 days']];
 
 // minutesText(60) → "1 hour", minutesText(120) → "2 hours", minutesText(90) → "90 minutes".
 function minutesText(m) {
@@ -43,7 +47,6 @@ function say(el, kind, text) {
   el.textContent = text;
 }
 
-const machineName = m => m.display_name || (m.host && m.host.hostname) || m.id;
 
 export function openAddMachine(ctx, { opener } = {}) {
   // ---- Options (collapsed): expiry, uses, runner ------------------------
@@ -99,7 +102,7 @@ export function openAddMachine(ctx, { opener } = {}) {
       usesBefore = uses.value;
       ttlBefore = ttl.value;
       uses.value = 1;
-      if (Number(ttl.value) > RUNNER_JOIN_TTL) ttl.value = String(RUNNER_JOIN_TTL);
+      ttl.value = String(RUNNER_TTL);
     } else {
       uses.value = usesBefore;
       ttl.value = ttlBefore;
@@ -146,36 +149,44 @@ export function openAddMachine(ctx, { opener } = {}) {
   const status = h('div', { class: 'row am-status', role: 'status', 'aria-live': 'polite' });
   const msg = msgEl();
 
-  // Watch for the machine: a machine enrolled after the command was made and
-  // not there before. The token is single use by default, so that is its
-  // machine.
+  // Watch the code: the server records which machine spent it, from which
+  // IP. Revoke stops an unused one at once.
   let watch = null;
   let joined = false;
   const stopWatch = () => { clearInterval(watch); watch = null; };
-  const startWatch = (before, since, expires) => {
-    stopWatch();
+  const showState = (jc, revoke) => {
     status.textContent = '';
-    status.append(pill('running', 'Waiting for the machine…'));
-    watch = setInterval(async () => {
-      if (!d.isConnected) { stopWatch(); return; }
-      if (Date.now() > expires) {
-        stopWatch();
-        status.textContent = '';
-        status.append(pill('offline', 'Command expired'));
-        return;
-      }
-      let list;
-      try { list = await api.machines(); } catch { return; }
-      const fresh = (list.items || []).filter(m => !before.has(m.id) && new Date(m.created_at).getTime() >= since - 5000);
-      if (!fresh.length || !watch) return;
-      stopWatch();
+    if (jc.state === 'used') {
       joined = true;
-      status.textContent = '';
-      const first = fresh[0];
-      status.append(pill('pass', `${machineName(first)} joined`),
-        h('a', { href: `#/machines/${encodeURIComponent(first.id)}`, class: 'small' }, 'View'));
-      if (fresh.length > 1) status.append(h('span', { class: 'muted small' }, `and ${fresh.length - 1} more`));
-    }, POLL_MS);
+      const name = jc.machine_name || jc.machine_id;
+      status.append(pill('pass', jc.from_ip ? `${name} joined from ${jc.from_ip}` : `${name} joined`));
+      if (jc.machine_id) status.append(h('a', { href: `#/machines/${encodeURIComponent(jc.machine_id)}`, class: 'small' }, 'View'));
+      return true;
+    }
+    if (jc.state === 'expired') { status.append(pill('offline', 'Command expired')); return true; }
+    if (jc.state === 'revoked') { status.append(pill('offline', 'Revoked')); return true; }
+    status.append(pill('running', 'Waiting for the machine…'), revoke);
+    return false;
+  };
+  const startWatch = id => {
+    stopWatch();
+    const revoke = h('button', { class: 'btn link small', type: 'button' }, 'Revoke');
+    revoke.addEventListener('click', async () => {
+      revoke.disabled = true;
+      try { await api.revokeJoinToken(id); } catch (err) { say(msg, 'err', err.message); }
+      tick();
+    });
+    const tick = async () => {
+      let jc;
+      try { jc = await api.joinTokenStatus(id); } catch { return; }
+      if (!d.isConnected) { stopWatch(); return; }
+      if (showState(jc, revoke)) {
+        stopWatch();
+        out.querySelectorAll('.am-cmd .btn').forEach(b => { if (jc.state !== 'used') b.disabled = true; });
+      }
+    };
+    showState({ state: 'unused' }, revoke);
+    watch = setInterval(() => { if (!d.isConnected) { stopWatch(); return; } tick(); }, POLL_MS);
   };
 
   const create = async req => {
@@ -183,16 +194,12 @@ export function openAddMachine(ctx, { opener } = {}) {
     gate();
     say(msg, '', '');
     try {
-      // The machines known now, so a new one can be told apart.
-      const before = await api.machines().then(l => new Set((l.items || []).map(m => m.id)), () => new Set());
-      const since = Date.now();
       const res = await api.createJoinToken(req);
       out.textContent = '';
       out.append(commandBox(res, req));
       const copy = out.querySelector('.am-copy');
       if (copy) copy.focus();
-      const exp = new Date(res.expires_at).getTime();
-      startWatch(before, since, Number.isNaN(exp) ? since + req.ttl_minutes * 60000 : exp);
+      if (res.id) startWatch(res.id);
     } catch (err) {
       // e.g. 403 when the server is on plain HTTP without the admin's opt-in:
       // show the server's message as-is.
@@ -208,6 +215,8 @@ export function openAddMachine(ctx, { opener } = {}) {
     e.preventDefault();
     if (blocker()) { gate(); return; }
     const req = { ttl_minutes: Number(ttl.value), uses: Number(uses.value) || 1 };
+    // Single use within the hour: the short link. Otherwise a long token.
+    if (req.uses === 1 && req.ttl_minutes <= SHORT_TTL_MAX) req.kind = 'short';
     if (want.checked) {
       const ls = labels.value.split(',').map(x => x.trim()).filter(Boolean);
       req.runner = { repo: repo.value, count: Number(count.value) || 1 };
@@ -222,7 +231,7 @@ export function openAddMachine(ctx, { opener } = {}) {
     kit.infoTip([
       'The command installs agentsmith, enrolls the machine and starts the agent.',
       'Run it as the account that should own the runners, not root.',
-      'To keep the token out of shell history, run it without the AGENTSMITH_JOIN_TOKEN=… part: the installer asks for it.',
+      'The link works once and expires; a reverse proxy that logs URLs sees it, so use the full command there.',
     ], { label: 'About adding a machine' }));
   const d = h('dialog', { class: 'dlg dlg-wide', id: 'add-machine', 'aria-label': 'Add machine' },
     head, out, status, options, msg,
@@ -243,28 +252,37 @@ export function openAddMachine(ctx, { opener } = {}) {
   ctx.paused = true;
   d.showModal();
   close.focus();
-  create({ ttl_minutes: DEFAULT_TTL, uses: 1 });
+  create({ kind: 'short', ttl_minutes: DEFAULT_TTL, uses: 1 });
   return d;
 }
 
-// The command with Copy, and the one usage line under it.
-function commandBox(res, req) {
-  const pre = h('pre', { class: 'mono', id: 'jt-command' }, res.command);
-  const copy = h('button', { class: 'btn primary am-copy', type: 'button', 'aria-describedby': 'jt-command' }, withIcon('copy', 'Copy'));
-  copy.addEventListener('click', async () => {
+function copyButton(text, label, primary) {
+  const b = h('button', { class: ['btn', primary ? 'primary am-copy' : null], type: 'button' }, withIcon('copy', label));
+  b.addEventListener('click', async () => {
     try {
-      await navigator.clipboard.writeText(res.command);
-      setLabel(copy, 'Copied');
+      await navigator.clipboard.writeText(text);
+      setLabel(b, 'Copied');
     } catch {
-      const r = document.createRange();
-      r.selectNodeContents(pre);
-      const s = window.getSelection();
-      s.removeAllRanges(); s.addRange(r);
-      setLabel(copy, 'Selected: press Ctrl+C or ⌘C');
+      setLabel(b, 'Select it: Ctrl+C or ⌘C');
     }
-    setTimeout(() => { setLabel(copy, 'Copy'); }, 2500);
+    setTimeout(() => { setLabel(b, label); }, 2500);
   });
+  return b;
+}
+
+// The command with Copy and the one usage line; the long form behind
+// "Show full command" when there is a short one.
+function commandBox(res, req) {
+  const main = res.short_command || res.command;
+  const pre = h('pre', { class: 'mono', id: 'jt-command' }, main);
+  const copy = copyButton(main, 'Copy', true);
+  copy.setAttribute('aria-describedby', 'jt-command');
+  const full = res.short_command
+    ? h('details', { class: 'facts am-full' }, h('summary', null, 'Show full command'),
+      h('div', { class: 'cmd' }, h('pre', { class: 'mono' }, res.command), copyButton(res.command, 'Copy', false)))
+    : null;
   return h('div', { class: 'cmdbox am-cmd' },
     h('div', { class: 'cmd' }, pre, copy),
-    h('div', { class: 'small muted am-line' }, usageLine(req.uses || 1, req.ttl_minutes || DEFAULT_TTL)));
+    h('div', { class: 'small muted am-line' }, usageLine(req.uses || 1, req.ttl_minutes || DEFAULT_TTL)),
+    full);
 }

@@ -701,3 +701,29 @@ func freeAddr(t *testing.T) string {
 	defer l.Close()
 	return l.Addr().String()
 }
+
+func TestTokenCreateShort(t *testing.T) {
+	dir := initForTest(t)
+	c := newTestCLI("")
+	if err := c.main([]string{"token", "create", "--data-dir", dir, "--short"}); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimRight(c.out.String(), "\n"), "\n")
+	if len(lines) != 3 || !ascTokenRE.MatchString(lines[0]) {
+		t.Fatalf("stdout:\n%s", c.out)
+	}
+	if lines[1] != shortJoinCommand("http://127.0.0.1:7878", lines[0]) || lines[2] != joinCommand("http://127.0.0.1:7878", lines[0]) {
+		t.Fatalf("commands:\n%s", c.out)
+	}
+	st, _ := openStore(dir)
+	tok, err := st.UsableJoinToken(context.Background(), hashToken(lines[0]), time.Now())
+	st.Close()
+	if err != nil || tok.Kind != "short" || tok.UsesLeft != 1 || tok.ExpiresAt.Sub(tok.CreatedAt) != 15*time.Minute {
+		t.Fatalf("stored code: %+v %v", tok, err)
+	}
+	for _, args := range [][]string{{"--short", "--uses", "2"}, {"--short", "--ttl", "61m"}} {
+		if err := newTestCLI("").main(append([]string{"token", "create", "--data-dir", dir}, args...)); err == nil {
+			t.Fatalf("%v accepted", args)
+		}
+	}
+}

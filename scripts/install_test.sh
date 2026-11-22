@@ -26,9 +26,13 @@ dist=$(CDPATH='' cd -- "$dist" && pwd)
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/agentsmith-install-test.XXXXXX")
 server_pid=""
+proxy_pid=""
 cleanup() {
 	if [ -n "$server_pid" ]; then
 		kill "$server_pid" 2>/dev/null || true
+	fi
+	if [ -n "$proxy_pid" ]; then
+		kill "$proxy_pid" 2>/dev/null || true
 	fi
 	rm -rf "$work"
 }
@@ -467,6 +471,44 @@ on_tty() { # input-command wrapper-body [VAR=value ...]
 		sh -c "$input" | "$@" script -q -e -c "sh '$ttyrun'" /dev/null >"$out" 2>&1 || rc=$?
 	fi
 }
+
+# A recording proxy: logs every request it gets and answers 502. The join
+# link cases point http_proxy, HTTP_PROXY and ALL_PROXY at it; nothing may
+# reach it (SPEC.md §4, rule T1).
+pport=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+cat >"$work/proxy.py" <<'EOF'
+import http.server, sys
+port, logf = int(sys.argv[1]), sys.argv[2]
+class Handler(http.server.BaseHTTPRequestHandler):
+    def record(self):
+        with open(logf, "a") as f:
+            f.write(self.command + " " + self.path + "\n")
+        self.send_response(502)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+    do_GET = do_HEAD = do_POST = do_CONNECT = record
+    def log_message(self, *a):
+        pass
+http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+EOF
+: >"$work/proxy.log"
+python3 -I "$work/proxy.py" "$pport" "$work/proxy.log" >/dev/null 2>&1 &
+proxy_pid=$!
+proxy=http://127.0.0.1:$pport
+
+# Join link (GET /join/<code>): the server serves install.sh with line 2
+# replaced by these presets. preset_script FILE URL ALLOW_HTTP builds that.
+code=asc_testcodetestcode
+code_sum=$(printf '%s\n' "$code" | cksum)
+preset_script() { # file dashboard-url allow-http(0|1)
+	l2="AGENTSMITH_BASE_URL='$base/fake'; as_preset_join='$2'"
+	if [ "$3" = 1 ]; then l2="$l2; as_preset_allow_http=1"; fi
+	l2="$l2; as_preset_token='$code'"
+	awk -v l="$l2" 'NR == 2 { print l; next } { print }' "$installer" >"$1"
+}
+mkdir -p "$www/preset"
+preset_script "$www/preset/join.sh" http://dashboard.example.com:7878 1
+preset_script "$work/preset-https.sh" "$url" 0
 
 # --- cases ----------------------------------------------------------------------
 shells=/bin/sh
@@ -1183,6 +1225,90 @@ stty -a" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir"
 				no_token_in_output && log_is "join token-ok home-ok $url -" "sudo service install agent --user $me home-ok no-token"'
 			sudo -n rm -f /usr/local/bin/agentsmith
 		fi
+	fi
+
+	# --- join link: install.sh with the URL and the code preset on line 2 ---
+	if [ "$(id -u)" != 0 ]; then
+		plain_installer=$installer
+		installer=$www/preset/join.sh
+
+		# 11, 12: no arguments needed; the code goes to the baked URL only, on
+		# stdin; never in argv, the environment or the output.
+		dir=$(fresh_dir)
+		ah=$(fresh_dir)/agent-home
+		inst AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_EXPECT_HOME="$ah" FAKE_TOKEN_SUM="$code_sum" --
+		check "join link: enrolls with the baked URL, the code on stdin only" eval '[ "$rc" = 0 ] && ! has "$out" "$code" &&
+			! has "$log" "$code" && log_is "join token-ok home-ok http://dashboard.example.com:7878 - --allow-http" "service install agent home-ok no-token"'
+
+		dir=$(fresh_dir)
+		ah=$(fresh_dir)/agent-home
+		inst AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_EXPECT_HOME="$ah" FAKE_TOKEN_SUM="$code_sum" -- --name build-9 --non-interactive
+		check "join link: --name and --non-interactive still apply" eval '[ "$rc" = 0 ] &&
+			log_is "join token-ok home-ok http://dashboard.example.com:7878 - --allow-http --name build-9" "service install agent home-ok no-token"'
+
+		# 11: arguments that would send the code elsewhere are refused (exit 2).
+		for args in "--join $url" "--join=$url" "--upgrade $url" "--join-token-file /dev/null" "--allow-http"; do
+			dir=$(fresh_dir)
+			ah=$(fresh_dir)/agent-home
+			# shellcheck disable=SC2086 # args is a word list on purpose
+			inst AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_TOKEN_SUM="$code_sum" -- $args
+			check "join link: refuses $args with exit 2, nothing installed" eval '[ "$rc" = 2 ] && nothing_installed "$dir" &&
+				[ ! -s "$log" ] && ! has "$out" "$code"'
+		done
+		dir=$(fresh_dir)
+		inst AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_JOIN_TOKEN="$token" --
+		check "join link: refuses AGENTSMITH_JOIN_TOKEN with exit 2" eval '[ "$rc" = 2 ] && nothing_installed "$dir" &&
+			[ ! -s "$log" ] && no_token_in_output && ! has "$out" "$code"'
+
+		# 15: on a machine enrolled with that URL it upgrades; the code is not sent.
+		installer=$work/preset-https.sh
+		dir=$(fresh_dir)
+		enrolled_home
+		inst AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_CHECK=enrolled --
+		check "join link on an enrolled machine: upgrades, no enroll, the code stays unused" eval '[ "$rc" = 0 ] &&
+			log_is "upgrade --server $url --sha256 $fake_sum --binary $dir/agentsmith no-token from=download" && agent_json_unchanged &&
+			! has "$out" "$code"'
+		installer=$plain_installer
+
+		# 13: a script cut short anywhere before its last line runs nothing.
+		preset=$www/preset/join.sh
+		size=$(wc -c <"$preset")
+		stop=$((size - 11))
+		cut=1
+		cut_ok=1
+		while [ "$cut" -lt "$stop" ]; do
+			dir=$(fresh_dir)
+			ah=$(fresh_dir)/agent-home
+			n=$((n + 1))
+			out=$work/out.$n
+			log=$work/log.$n
+			: >"$log"
+			head -c "$cut" "$preset" | no_tty env PATH="$fakebin:$PATH" FAKE_LOG="$log" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" \
+				FAKE_TOKEN_SUM="$code_sum" "$sh" >"$out" 2>&1 || true
+			if ! nothing_installed "$dir" || [ -s "$log" ] || [ -e "$ah" ]; then
+				cut_ok=0
+				echo "cut at byte $cut of $size ran something" >>"$out"
+				break
+			fi
+			cut=$((cut + size / 13 + 1))
+		done
+		check "join link: a script truncated at 13 points runs nothing" eval '[ "$cut_ok" = 1 ]'
+
+		# 14: with proxies set, the generated plain-http command and the
+		# script's downloads never touch the proxy.
+		: >"$work/proxy.log"
+		dir=$(fresh_dir)
+		ah=$(fresh_dir)/agent-home
+		n=$((n + 1))
+		out=$work/out.$n
+		log=$work/log.$n
+		: >"$log"
+		rc=0
+		no_tty env PATH="$fakebin:$PATH" FAKE_LOG="$log" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_EXPECT_HOME="$ah" \
+			FAKE_TOKEN_SUM="$code_sum" http_proxy="$proxy" HTTP_PROXY="$proxy" ALL_PROXY="$proxy" all_proxy="$proxy" \
+			"$sh" -c 'curl -fsS --noproxy "*" "$1" | "$2"' sh "$base/preset/join.sh" "$sh" >"$out" 2>&1 </dev/null || rc=$?
+		check "join link: the plain-http command and its downloads bypass a configured proxy" eval '[ "$rc" = 0 ] &&
+			[ ! -s "$work/proxy.log" ] && has "$log" "join token-ok"'
 	fi
 done
 

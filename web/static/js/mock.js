@@ -1433,10 +1433,15 @@ function githubRoute(method, p, body) {
   throw new ApiError(404, 'not_found', `No mock for ${route}.`);
 }
 
+// Join tokens made in this tab: id → { kind, expires, revoked, created }.
+const joinCodes = new Map();
+
 function joinToken(body) {
   const b = body || {};
-  const ttl = b.ttl_minutes || 60;
+  const short = b.kind === 'short';
+  const ttl = b.ttl_minutes || (short ? 15 : 60);
   const uses = b.uses || 1;
+  if (short && (uses !== 1 || ttl > 60)) throw new ApiError(400, 'bad_request', 'a short join code is single use and expires within 1–60 minutes');
   if (!(ttl >= 1 && ttl <= 10080)) throw new ApiError(400, 'bad_request', 'ttl_minutes must be 1 to 10080.');
   if (!(uses >= 1 && uses <= 50)) throw new ApiError(400, 'bad_request', 'uses must be 1 to 50.');
   if (b.runner) {
@@ -1446,13 +1451,31 @@ function joinToken(body) {
     const c = b.runner.count || 1;
     if (!(c >= 1 && c <= 8)) throw new ApiError(400, 'bad_request', 'count must be 1 to 8.');
   }
-  const token = 'asj_TESTTOKEN'; // obviously fake
+  const token = short ? 'asc_testcodetestcode' : 'asj_TESTTOKEN'; // obviously fake
+  const id = joinCodes.size + 1;
+  // The first command made in the tab is used by build-5 about 8 s later.
   if (!state.joinAt) state.joinAt = Date.now() + 8000;
-  return {
+  joinCodes.set(id, { kind: short ? 'short' : 'long', expires: Date.now() + ttl * MIN, revoked: false, joins: id === 1 });
+  const out = {
+    id,
     token,
     expires_at: iso(Date.now() + ttl * MIN),
     command: `${fetchScript(PUBLIC_URL)} AGENTSMITH_JOIN_TOKEN=${token} sh -s -- --join '${PUBLIC_URL}'${fetchScriptEnd}`,
   };
+  if (short) out.short_command = `curl -fsS ${PUBLIC_URL}/join/${token.slice(4)} | sh`;
+  return out;
+}
+
+function joinCodeStatus(id) {
+  const c = joinCodes.get(id);
+  if (!c) throw new ApiError(404, 'not_found', 'No join token with that id.');
+  const out = { id, kind: c.kind, state: 'unused', expires_at: iso(c.expires) };
+  if (c.joins && state.joinAt && Date.now() >= state.joinAt && !c.revoked) {
+    return { ...out, state: 'used', machine_id: 'build-5', machine_name: 'build-5', from_ip: '192.0.2.15', used_at: iso(state.joinAt) };
+  }
+  if (c.revoked) return { ...out, state: 'revoked' };
+  if (Date.now() >= c.expires) return { ...out, state: 'expired' };
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -1514,6 +1537,14 @@ export async function handle(method, path, body, mode) {
     return null;
   }
   if (route === 'POST /api/ui/join-tokens') return joinToken(body);
+  m = p.match(/^\/api\/ui\/join-tokens\/(\d+)$/);
+  if (m && method === 'GET') return joinCodeStatus(Number(m[1]));
+  if (m && method === 'DELETE') {
+    const c = joinCodes.get(Number(m[1]));
+    if (!c || c.revoked || joinCodeStatus(Number(m[1])).state === 'used') throw new ApiError(409, 'conflict', 'this join token was already used or revoked');
+    c.revoked = true;
+    return null;
+  }
   if (p.startsWith('/api/ui/github/')) return githubRoute(method, p, body);
   throw new ApiError(404, 'not_found', `No mock for ${route}.`);
 }
