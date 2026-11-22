@@ -554,6 +554,19 @@ function hasSamples(m, b0) {
   return b0 >= DATA_START && b0 >= m.created_at && machineOnline(m, b0) && !inOutage(b0);
 }
 
+// A drain interval runs from the request to its end (SPEC §6); an
+// overridden drain ended when the machine undrained locally.
+function inDrain(m, t) {
+  const d = DRAINS.get(m.id);
+  return !!d && t >= d.from && !(d.overriddenAt && t >= d.overriddenAt);
+}
+
+// Machines whose runner samples count at b0: sampled and not draining.
+// Drains clip the runner series only; host telemetry (CPU) is kept whole.
+function runnerEligible(machines, b0) {
+  return new Set(machines.filter(m => hasSamples(m, b0) && !inDrain(m, b0)).map(m => m.id));
+}
+
 function cpuFor(m, busyFrac, b0) {
   return Math.max(0.5, Math.min(100, m.idle + busyFrac * 78 + wobble(b0 / 600000 + m.perf) * 4));
 }
@@ -620,10 +633,11 @@ function overview(q, mode) {
   const fleet = all.filter(j => j.ran_on === 'fleet' && j.conclusion !== 'skipped');
   const size = bucketSize(win);
   const series = buckets(win, now, size).map(([b0, b1, bt]) => {
-    // No machine sampled: no data (null), never 0 (SPEC §5.2).
-    const sampled = machines.some(m => hasSamples(m, b0));
-    const online = sampled ? onlineAvg(data, b0, b1, null) : null;
-    const busy = !sampled ? null : online ? busyAvg(data, b0, b1, null, now) : 0;
+    // No eligible runner sample (none sampled, or all draining): no data
+    // (null), never 0 (SPEC §5.2).
+    const eligible = runnerEligible(machines, b0);
+    const online = eligible.size ? onlineAvg(data, b0, b1, eligible) : null;
+    const busy = !eligible.size ? null : online ? busyAvg(data, b0, b1, eligible, now) : 0;
     let started = 0;
     if (data.jobs.length) {
       for (let i = firstStartAtOrAfter(b0); i < FLEET.length && FLEET[i].start < b1; i++) if (FLEET[i].start <= now) started++;

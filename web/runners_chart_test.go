@@ -12,6 +12,12 @@ import (
 // skips where Node is not installed (see runDrainJS).
 func runChartsJS(t *testing.T, body string) string {
 	t.Helper()
+	return runJS(t, `import * as ch from "./js/charts.js";`+"\n"+body)
+}
+
+// runJS runs an ES module script beside a copy of static/js under Node.
+func runJS(t *testing.T, src string) string {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")
@@ -24,10 +30,13 @@ func runChartsJS(t *testing.T, body string) string {
 		t.Fatal(err)
 	}
 	script := filepath.Join(dir, "check.mjs")
-	if err := os.WriteFile(script, []byte(`import * as ch from "./js/charts.js";`+"\n"+body), 0o600); err != nil {
+	if err := os.WriteFile(script, []byte(src), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command(node, script).CombinedOutput()
+	// Plain output whatever the terminal asks for: no ANSI colours.
+	cmd := exec.Command(node, script)
+	cmd.Env = append(os.Environ(), "NO_COLOR=1", "FORCE_COLOR=0")
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, out)
 	}
@@ -76,5 +85,31 @@ for (const [k, pts] of Object.entries(cases)) {
 	}, "\n")
 	if got != want {
 		t.Fatalf("summary\n%s\nwant\n%s", got, want)
+	}
+}
+
+// ?mock=1 follows the production aggregator: a fully drained fleet has no
+// eligible runner samples, so those buckets are null, while CPU (host
+// telemetry, which drains do not clip) stays.
+func TestMockDrainedFleetRunnerSeriesIsNull(t *testing.T) {
+	got := runJS(t, `
+const store = new Map();
+globalThis.sessionStorage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
+globalThis.location = { search: "" };
+const { handle } = await import("./js/mock.js");
+await handle("POST", "/api/ui/login", { password: "x" }, "");
+const before = await handle("GET", "/api/ui/overview?window=24h", null, "");
+const list = await handle("GET", "/api/ui/machines", null, "");
+for (const m of list.items) await handle("PUT", "/api/ui/machines/" + m.id + "/drain", { until: "undrain" }, "");
+const real = Date.now;
+Date.now = () => real() + 2 * 3600 * 1000;
+const after = await handle("GET", "/api/ui/overview?window=24h", null, "");
+const tail = after.timeseries.slice(-12);
+const nulls = tail.filter(p => p.online_runners === null && p.busy_runners === null).length;
+const cpu = tail.filter(p => typeof p.cpu_pct === "number").length;
+const sampledBefore = before.timeseries.slice(-12).filter(p => typeof p.busy_runners === "number").length;
+console.log([sampledBefore, nulls, cpu].join(" "));`)
+	if got != "12 12 12" {
+		t.Fatalf("sampled before, null after, cpu after = %q, want \"12 12 12\"", got)
 	}
 }

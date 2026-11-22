@@ -308,19 +308,25 @@ function avgWords(v) {
   return v > 0 && v < 0.05 ? '<0.1' : fmtNum(v, 1);
 }
 
-// Busy %, peak and time without data, one line above the chart.
-function runnersSummary(sum, total, words, bucket) {
+// Busy share, peak and time without data, one line above the chart. The
+// share counts sampled buckets, so the line names them ("5 min intervals",
+// "hours"). A peak above today's fleet names the fleet instead of "of".
+function runnersSummary(sum, total, stepS) {
   const pct = sum.busyPct;
   const pctText = !isNum(pct) ? kit.dash() : pct > 0 && pct < 1 ? '<1%' : `${Math.round(pct)}%`;
+  const unit = stepS >= 3600 ? 'hours' : `${durWords(stepS)} intervals`;
+  const peakOf = total <= 0 ? null
+    : sum.peak > total ? [' (fleet now ', h('span', { class: 'mono' }, String(total)), ')']
+      : [' of ', h('span', { class: 'mono' }, String(total))];
   return h('div', { class: 'chart-summary', 'data-scope': 'runners-summary' },
-    h('span', null, 'Busy ', h('span', { class: 'mono' }, pctText), ` of the ${words}`),
+    h('span', null, 'Busy in ', h('span', { class: 'mono' }, pctText), ` of sampled ${unit}`),
     h('span', { class: 'sep', 'aria-hidden': 'true' }, '·'),
-    h('span', null, 'peak ', h('span', { class: 'mono' }, String(sum.peak)), total > 0 ? [' of ', h('span', { class: 'mono' }, String(total))] : null),
+    h('span', null, 'peak ', h('span', { class: 'mono' }, String(sum.peak)), peakOf),
     sum.noDataS > 0 ? [h('span', { class: 'sep', 'aria-hidden': 'true' }, '·'),
       h('span', null, 'no data ', h('span', { class: 'mono' }, durWords(sum.noDataS)))] : null,
     kit.infoTip([
-      `Busy: share of the time with data when at least one runner was busy, in ${bucket} buckets. Time without data is left out.`,
-      'Peak: most runners busy at once, at least (from bucket averages).',
+      `Busy: ${unit} with samples in which at least one runner was busy, out of all ${unit} with samples. Time without data is left out.`,
+      'Peak: most runners busy at once, at least (from interval averages).',
       'No data: no runner samples. Before a machine was added, or while machines were offline or draining.',
     ], { label: 'About the busy share', key: 'runners-summary' }));
 }
@@ -372,7 +378,7 @@ function runnersChart(ctx, d, win) {
     tip,
   })));
   const legendRow = legend([['online', 'Online'], ['busy', 'Busy'], ['idle', 'Idle'], ['nodata', 'No data']]);
-  const panel = panelWith(head, [legendRow, data.button], [runnersSummary(sum, total, words, bucket), box, data.box]);
+  const panel = panelWith(head, [legendRow, data.button], [runnersSummary(sum, total, stepS), box, data.box]);
   panel.draw = draw;
   return panel;
 }
