@@ -150,7 +150,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		case m.Agent.Rejected != nil:
 			add(mcp.AttentionItem{ID: mcp.KindAgentBehind + ":" + m.ID, Kind: mcp.KindAgentBehind, Severity: mcp.SeverityCritical,
 				Subject: mcp.Subject{Machine: ref}, Since: mcp.TimePtr(&m.Agent.Rejected.Since),
-				Summary:  fmt.Sprintf("The server refuses the agent on machine %s (%s); it reports nothing until upgraded.", m.ID, m.Agent.Rejected.Reason),
+				Summary:  rejectedSummary(m.ID, m.Agent.Rejected.Reason),
 				Evidence: mcp.Evidence{AgentVersion: mcp.Clean(m.Agent.Version), ServerVersion: api.Version, Rejected: m.Agent.Rejected.Reason, RunnersAffected: m.Runners.Total},
 				Next:     mcp.Next{Tool: "version_drift", Args: map[string]string{}}})
 		case m.Agent.Drift == api.DriftBehind:
@@ -416,4 +416,12 @@ func humanDur(d time.Duration) string {
 		return fmt.Sprintf("%d hours", int(d.Hours()))
 	}
 	return fmt.Sprintf("%d days", int(d.Hours()/24))
+}
+
+// rejectedSummary names which side must be upgraded for a refused agent.
+func rejectedSummary(id, reason string) string {
+	if reason == "agent_too_new" {
+		return fmt.Sprintf("The server refuses the agent on machine %s because the agent is newer than the server; upgrade the server. The machine reports nothing until then.", id)
+	}
+	return fmt.Sprintf("The server refuses the agent on machine %s because the agent is too old; upgrade the agent. The machine reports nothing until then.", id)
 }
