@@ -1274,11 +1274,10 @@ dist_entry_ok() {
 	l=$(LC_ALL=C ls -ldn -- "$1" 2>/dev/null) && [ -n "$l" ] || return 1
 	printf '%s\n' "$l" | awk -v me="$invoker" 'NR == 1 { m = $1
 		exit !(($3 == 0 || $3 == me) && substr(m, 6, 1) != "w" && substr(m, 9, 1) != "w") }' || return 1
-	case "$l" in
-	??????????+*)
-		# macOS: only allow entries for another account that grant a write
-		# right count; elsewhere any ACL is refused.
-		[ "$os" = darwin ] || return 1
+	if [ "$os" = darwin ]; then
+		# macOS: always read the ACL (`ls -l` may show @ for extended
+		# attributes instead of +). Only allow entries for another account
+		# that grant a write right count.
 		owner=$(printf '%s\n' "$l" | awk 'NR == 1 { print $3 }')
 		owner_name=$(id -un "$owner" 2>/dev/null) || owner_name=""
 		# shellcheck disable=SC2012 # one known path, ACL lines only
@@ -1288,8 +1287,12 @@ dist_entry_ok() {
 			n = split($NF, r, ",")
 			for (i = 1; i <= n; i++) if (r[i] ~ /^(write|append|add_file|add_subdirectory|delete_child|delete|writeattr|writeextattr|writesecurity|chown)$/) bad = 1
 		} END { exit bad }' || return 1
-		;;
-	esac
+	else
+		# Elsewhere any ACL is refused.
+		case "$l" in
+		??????????+*) return 1 ;;
+		esac
+	fi
 	return 0
 }
 

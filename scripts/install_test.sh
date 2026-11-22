@@ -304,7 +304,10 @@ chmod 0755 "$fakebin/install"
 # and others, to reach the root-only branches without being root. Paths in
 # FAKE_LS_KEEP (colon-separated) keep their real mode bits; paths in
 # FAKE_LS_ACL are shown with an ACL ("+" after the mode); paths in
-# FAKE_LS_OTHER are owned by uid 4242, another account.
+# FAKE_LS_OTHER are owned by uid 4242, another account; paths in
+# FAKE_LS_XATTR show "@" (extended attributes), and paths in
+# FAKE_LS_ACL_WRITE list an ACL entry granting another account write
+# under `ls -e` (macOS).
 mkdir -p "$work/rootls"
 cat >"$work/rootls/ls" <<'EOF'
 #!/bin/sh
@@ -312,7 +315,8 @@ last=""
 for a; do last=$a; done
 case "${1:-}" in -*i*) mi=2 ;; *) mi=1 ;; esac
 case "${1:-}" in -*n*) owner=0 ;; *) owner=root ;; esac
-/bin/ls "$@" | awk -v mi="$mi" -v owner="$owner" -v keep=":${FAKE_LS_KEEP:-}:" -v acl=":${FAKE_LS_ACL:-}:" -v other=":${FAKE_LS_OTHER:-}:" -v path="$last" '{
+case "${1:-}" in -*e*) eflag=1 ;; *) eflag=0 ;; esac
+/bin/ls "$@" | awk -v mi="$mi" -v owner="$owner" -v keep=":${FAKE_LS_KEEP:-}:" -v acl=":${FAKE_LS_ACL:-}:" -v other=":${FAKE_LS_OTHER:-}:" -v xattr=":${FAKE_LS_XATTR:-}:" -v aclw=":${FAKE_LS_ACL_WRITE:-}:" -v eflag="$eflag" -v path="$last" 'NR > 1 { print; next } {
 	if (index(keep, ":" path ":") == 0) {
 		m = $mi
 		$mi = substr(m, 1, 5) "-" substr(m, 7, 2) "-" substr(m, 10)
@@ -325,7 +329,13 @@ case "${1:-}" in -*n*) owner=0 ;; *) owner=root ;; esac
 	if (index(other, ":" path ":") != 0) {
 		$(mi + 2) = 4242
 	}
+	if (index(xattr, ":" path ":") != 0) {
+		$mi = substr($mi, 1, 10) "@"
+	}
 	print
+	if (eflag && index(aclw, ":" path ":") != 0) {
+		print " 0: user:mallory allow write,append"
+	}
 }'
 EOF
 chmod 0755 "$work/rootls/ls"
@@ -1531,7 +1541,11 @@ for sh in $shells; do
 
 		# --from-dist trusts DIR like the agent's own paths: a dist/ others
 		# can write, or one another account owns, is refused before anything.
-		for how in world-writable other-owner; do
+		for how in world-writable other-owner xattr-acl; do
+			if [ "$how" = xattr-acl ] && [ "$os" != darwin ]; then
+				echo "skip  [$sh_name] --from-dist macOS ACL case (not macOS)"
+				continue
+			fi
 			dir=$(fresh_dir)
 			svc=$(fresh_dir)/srv
 			fd=$(fresh_dir)
@@ -1542,8 +1556,11 @@ for sh in $shells; do
 			if [ "$how" = world-writable ]; then
 				chmod 0777 "$fd"
 				set -- FAKE_LS_KEEP="$pfd"
-			else
+			elif [ "$how" = other-owner ]; then
 				set -- FAKE_LS_OTHER="$pfd/checksums.txt"
+			else
+				# @ in `ls -l` (an xattr), and a write grant only `ls -le` shows.
+				set -- FAKE_LS_XATTR="$pfd/install.sh" FAKE_LS_ACL_WRITE="$pfd/install.sh"
 			fi
 			inst AGENTSMITH_INSTALLER_TEST_ROOT="$(fresh_dir)" PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" \
 				AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" AGENTSMITH_INSTALL_DIR="$dir" FAKE_SUDO=deny "$@" -- --server --from-dist "$fd"
