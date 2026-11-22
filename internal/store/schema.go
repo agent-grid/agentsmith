@@ -289,4 +289,10 @@ CREATE INDEX api_tokens_created ON api_tokens(created_at);
 	`
 ALTER TABLE runs ADD COLUMN fork_pr INTEGER;
 `,
+	// v8: when the poller last read a job's state from GitHub (SPEC.md
+	// §3.1). NULL for jobs read before v8: an open one is unconfirmed until
+	// the poller reads it again.
+	`
+ALTER TABLE jobs ADD COLUMN synced_at INTEGER;
+`,
 }

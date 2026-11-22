@@ -15,6 +15,17 @@ import (
 const backfillRequestsPerCycle = 8
 const liveJobHorizon = time.Hour
 
+// openRunRefreshesPerRepo caps, per repository and cycle, the runs still
+// open locally that are re-read from GitHub by id because the recent-runs
+// listing does not cover them (SPEC.md §3.1). The rest wait their turn:
+// the starting point rotates each cycle.
+const openRunRefreshesPerRepo = 50
+
+// goneAfterNotFound is how many 404s in a row make a run gone, when the
+// repository itself still lists: with the retry delays (1, 5, 15 minutes)
+// the fourth comes about 21 minutes after the first.
+const goneAfterNotFound = 4
+
 func (s *Server) pollLoop(ctx context.Context) {
 	for ctx.Err() == nil {
 		delay, err := s.pollCycle(ctx)
@@ -138,6 +149,11 @@ type repoCycle struct {
 	historyDone, recoveredMissing bool
 	active, recent, old, retries  []runPollWork
 	refreshed, listed, missing    map[int64]bool
+	// listedOK: the live listing advanced this cycle, so the repository
+	// itself is readable and a 404 on one run means that run is gone.
+	listedOK  bool
+	gone      []int64
+	refreshes int
 }
 
 type runPollWork struct {
@@ -192,12 +208,25 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 		if p.record(repo.name, "read pending runs", err) {
 			return
 		}
+		var open []github.Run
 		for _, run := range runs {
 			if run.Status != "completed" && run.Created.Before(repo.liveFrom) {
-				repo.refreshed[run.ID] = true
-				if p.queueRun(repo, &repo.active, run, true) {
-					return
-				}
+				open = append(open, run)
+			}
+		}
+		// Rotate so a backlog over the cap is worked through in turn.
+		if len(open) > openRunRefreshesPerRepo {
+			start := p.server.jobs.cycles % len(open)
+			open = append(open[start:], open[:start]...)
+		}
+		for _, run := range open {
+			if repo.refreshes >= openRunRefreshesPerRepo {
+				break
+			}
+			repo.refreshed[run.ID] = true
+			repo.refreshes++
+			if p.queueRun(repo, &repo.active, run, true) {
+				return
 			}
 		}
 	}
@@ -216,6 +245,9 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 			stop, advanced := p.listPage(repo, false)
 			if stop {
 				return
+			}
+			if advanced {
+				repo.listedOK = true
 			}
 			if !advanced {
 				// A permission/transport failure retries the persisted cursor
@@ -236,7 +268,14 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 				continue
 			}
 			if run.Status != "completed" {
-				if p.queueRun(repo, &repo.active, run, !repo.listed[run.ID]) {
+				refresh := !repo.listed[run.ID]
+				if refresh {
+					if repo.refreshes >= openRunRefreshesPerRepo {
+						continue
+					}
+					repo.refreshes++
+				}
+				if p.queueRun(repo, &repo.active, run, refresh) {
 					return
 				}
 			} else if !run.Created.Before(repo.liveFrom) &&
@@ -270,6 +309,18 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 		}
 	}
 	p.backfill(repos)
+	for _, repo := range repos {
+		if !repo.listedOK {
+			continue
+		}
+		for _, id := range repo.gone {
+			if p.record(repo.name, "mark run gone", p.server.Store.MarkRunGone(p.ctx, repo.name, id, p.now)) {
+				return
+			}
+			delete(repo.missing, id)
+			repo.recoveredMissing = true
+		}
+	}
 	for _, repo := range repos {
 		if repo.recoveredMissing && len(repo.missing) == 0 && repo.info.LastError == errRunNotFound.Error() {
 			p.record(repo.name, "clear run access status", st.SaveRepoPoll(p.ctx, repo.name, p.now, ""))
@@ -527,6 +578,14 @@ func (p *pollCycle) failRun(repo *repoCycle, work runPollWork, operation string,
 		return true
 	}
 	delays := [...]time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour}
+	if failure.NotFound && errors.Is(err, errRunNotFound) {
+		failure.NotFoundRun++
+		if failure.NotFoundRun >= goneAfterNotFound {
+			repo.gone = append(repo.gone, work.run.ID)
+		}
+	} else {
+		failure.NotFoundRun = 0
+	}
 	failure.Count = min(failure.Count+1, len(delays))
 	failure.NextRetryAt = p.server.Now().UTC().Add(delays[failure.Count-1])
 	if stateErr := st.PutState(p.ctx, store.JobRunFailureKey(work.run.ID), failure); stateErr != nil {

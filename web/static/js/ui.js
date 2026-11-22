@@ -1,6 +1,6 @@
 // Shared view pieces: page header, window picker, cards, tables, states.
 import { h, na, ago, fmtDur, elapsed, ghLink, shortSHA, fmtAgo, isNum } from './dom.js';
-import { jobPill, ranOnWord, icon } from './status.js';
+import { jobPill, ranOnWord, icon, unconfirmedCell } from './status.js';
 import { api } from './api.js';
 import { osIcon, osOf } from './icons/platform.js';
 import * as kit from './kit/index.js';
@@ -160,6 +160,7 @@ export function table(cols, rows, { onRow, rowHref, rowClass, rowKey } = {}) {
 export const QUEUE_HELP = 'Queue time: time from GitHub creating the job to a runner starting it.';
 
 export function durCell(job) {
+  if (job.unconfirmed && job.status !== 'completed') return unconfirmedCell(job);
   if (job.status === 'in_progress' && job.started_at) {
     return h('span', { class: 'muted', title: 'elapsed, still running' }, fmtDur(elapsed(job.started_at)) + ' …');
   }
@@ -167,6 +168,7 @@ export function durCell(job) {
 }
 
 export function queueCell(job) {
+  if (job.unconfirmed && job.status !== 'completed' && job.status !== 'in_progress') return unconfirmedCell(job);
   if (job.status === 'queued' || job.status === 'waiting' || job.status === 'pending') {
     return h('span', { class: 'muted', title: 'waiting so far' }, fmtDur(elapsed(job.created_at)) + ' …');
   }

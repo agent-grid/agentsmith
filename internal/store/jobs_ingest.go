@@ -51,7 +51,8 @@ func (s *Store) SaveRepoPoll(ctx context.Context, repo string, now time.Time, pr
 func (s *Store) PendingPollRuns(ctx context.Context, repo string) ([]github.Run, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT id,workflow_name,event,head_branch,head_sha,status,conclusion,run_attempt,
 		created_at,updated_at FROM runs WHERE repo=? AND
-		(status<>'completed' OR jobs_synced_updated_at IS NOT updated_at OR jobs_synced_attempt IS NOT run_attempt)
+		(status<>'completed' OR jobs_synced_updated_at IS NOT updated_at OR jobs_synced_attempt IS NOT run_attempt
+		 OR (conclusion<>'gone' AND EXISTS (SELECT 1 FROM jobs j WHERE j.run_id=runs.id AND j.status<>'completed')))
 		ORDER BY status='completed', created_at DESC,id DESC`, strings.ToLower(repo))
 	if err != nil {
 		return nil, err
@@ -116,6 +117,7 @@ type JobRunFailures struct {
 	Count       int
 	NextRetryAt time.Time
 	NotFound    bool
+	NotFoundRun int // 404s in a row; the poller marks the run gone after a few
 }
 
 func JobRunFailureKey(id int64) string {
@@ -136,7 +138,7 @@ func (s *Store) SavePollJobs(ctx context.Context, repo string, run github.Run, j
 		return err
 	}
 	for _, job := range jobs {
-		if err := upsertPollJob(ctx, tx, repo, run, job, attempt); err != nil {
+		if err := upsertPollJob(ctx, tx, repo, run, job, attempt, now); err != nil {
 			return err
 		}
 	}
@@ -153,7 +155,7 @@ func (s *Store) SavePollJobs(ctx context.Context, repo string, run github.Run, j
 	return tx.Commit()
 }
 
-func upsertPollJob(ctx context.Context, tx *sql.Tx, repo string, run github.Run, job github.Job, attempt int) error {
+func upsertPollJob(ctx context.Context, tx *sql.Tx, repo string, run github.Run, job github.Job, attempt int, now time.Time) error {
 	missingAttempt := job.Attempt == 0
 	if missingAttempt {
 		job.Attempt = attempt
@@ -165,8 +167,8 @@ func upsertPollJob(ctx context.Context, tx *sql.Tx, repo string, run github.Run,
 		return ErrInvalidPollJob
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO jobs(id,run_id,run_attempt,repo,workflow_name,name,head_branch,
-	head_sha,event,status,conclusion,created_at,started_at,completed_at,runner_id,runner_name,runner_group_name,labels_json,html_url)
-	VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	head_sha,event,status,conclusion,created_at,started_at,completed_at,runner_id,runner_name,runner_group_name,labels_json,html_url,synced_at)
+	VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 	ON CONFLICT(id) DO UPDATE SET run_attempt=CASE WHEN ? THEN jobs.run_attempt ELSE excluded.run_attempt END,
 	repo=excluded.repo,workflow_name=excluded.workflow_name,name=excluded.name,
 	head_branch=excluded.head_branch,head_sha=excluded.head_sha,event=excluded.event,status=excluded.status,
@@ -174,10 +176,10 @@ func upsertPollJob(ctx context.Context, tx *sql.Tx, repo string, run github.Run,
 	ran_on=CASE WHEN jobs.runner_id IS excluded.runner_id AND jobs.runner_name=excluded.runner_name THEN jobs.ran_on ELSE '' END,
 	machine_id=CASE WHEN jobs.runner_id IS excluded.runner_id AND jobs.runner_name=excluded.runner_name THEN jobs.machine_id END,
 	runner_id=excluded.runner_id,runner_name=excluded.runner_name,runner_group_name=excluded.runner_group_name,
-	labels_json=excluded.labels_json,html_url=excluded.html_url`,
+	labels_json=excluded.labels_json,html_url=excluded.html_url,synced_at=excluded.synced_at`,
 		job.ID, run.ID, job.Attempt, repo, firstText(job.Workflow, run.Name), job.Name, firstText(job.Branch, run.Branch),
 		firstText(job.SHA, run.SHA), firstText(job.Event, run.Event), job.Status, job.Conclusion, job.Created.Unix(),
-		jobUnix(job.Started), jobUnix(job.Completed), job.RunnerID, job.RunnerName, job.RunnerGroup, jobLabels(job.Labels), job.URL, missingAttempt)
+		jobUnix(job.Started), jobUnix(job.Completed), job.RunnerID, job.RunnerName, job.RunnerGroup, jobLabels(job.Labels), job.URL, now.Unix(), missingAttempt)
 	return err
 }
 
@@ -272,6 +274,29 @@ func jobLabels(values []string) string {
 	}
 	raw, _ := json.Marshal(values)
 	return string(raw)
+}
+
+// MarkRunGone records that GitHub no longer has a run (it 404s while the
+// repository itself still lists): the run and its open jobs become
+// completed with conclusion "gone", so they stop reading as running.
+func (s *Store) MarkRunGone(ctx context.Context, repo string, runID int64, now time.Time) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	repo = strings.ToLower(repo)
+	if _, err := tx.ExecContext(ctx, `UPDATE runs SET status='completed',conclusion='gone' WHERE id=? AND repo=?`, runID, repo); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status='completed',conclusion='gone',synced_at=?
+		WHERE run_id=? AND repo=? AND status<>'completed'`, now.Unix(), runID, repo); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM state WHERE key=?", JobRunFailureKey(runID)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) JobGitHubStatus(ctx context.Context) (api.GitHubStatus, error) {

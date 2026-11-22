@@ -8,7 +8,7 @@ import { h, ago, fmtDur, elapsed, isNum, shortSHA } from '../dom.js';
 import { api } from '../api.js';
 import * as ui from '../ui.js';
 import * as kit from '../kit/index.js';
-import { pill, jobState } from '../status.js';
+import { pill, jobState, unconfirmedCell } from '../status.js';
 import { osIcon, osOf } from '../icons/platform.js';
 import { lucide, withIcon, setLabel } from '../icons/lucide.js';
 import { githubReady, CONNECT_HREF, WATCH_HREF } from '../ghstate.js';
@@ -129,6 +129,7 @@ export function runnerCell(job) {
 }
 
 function queueTimeCell(job) {
+  if (job.unconfirmed && WAITING.has(job.status)) return unconfirmedCell(job);
   if (WAITING.has(job.status)) {
     const s = elapsed(job.created_at);
     if (isNum(s)) return h('span', { class: 'muted nowrap', title: 'Still waiting' }, `Waiting ${fmtDur(s)}`);
@@ -137,6 +138,7 @@ function queueTimeCell(job) {
 }
 
 function durationCell(job) {
+  if (job.unconfirmed && job.status === 'in_progress') return unconfirmedCell(job);
   if (job.status === 'in_progress' && job.started_at) {
     const s = elapsed(job.started_at);
     if (isNum(s)) return h('span', { class: 'running-for nowrap', title: 'Still running' }, `Running ${fmtDur(s)}`);

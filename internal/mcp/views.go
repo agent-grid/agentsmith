@@ -200,6 +200,10 @@ type JobRow struct {
 	// ForkPR marks a job from a fork's pull request: its names and branch
 	// were chosen by someone outside the repo.
 	ForkPR bool `json:"fork_pr,omitempty"`
+	// Unconfirmed: an open job whose state GitHub has not confirmed since
+	// the last successful sync (SPEC.md §3.1 "Unconfirmed jobs").
+	Unconfirmed bool  `json:"unconfirmed,omitempty"`
+	ConfirmedAt *Time `json:"confirmed_at,omitempty"`
 }
 
 // MachineDetail is get_machine's result.
@@ -311,6 +315,9 @@ var JobRowSchema = Obj(map[string]Schema{
 	"machine": machineRefSchema, "runner_name": Untrusted(""),
 	"url":     Str("GitHub job page, built from ids."),
 	"fork_pr": Bool("From a fork's pull request: its text was written outside the repo."),
+	"unconfirmed": Bool("An open job GitHub has not confirmed since the last successful sync (or GitHub is not syncing): " +
+		"its status may be out of date and it may have finished. Not counted as running or queued now."),
+	"confirmed_at": timeS("When GitHub last confirmed this open job's status."),
 }, "id", "repo", "workflow", "name", "status", "created_at")
 
 // MachineDetailSchema is get_machine's outputSchema.

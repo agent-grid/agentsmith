@@ -895,6 +895,10 @@ func (s *Store) RunnerJobsAround(ctx context.Context, machineID string, gid int6
 	if err != nil {
 		return nil, err
 	}
+	fresh, err := s.jobFreshness(ctx)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.DB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -902,7 +906,7 @@ func (s *Store) RunnerJobsAround(ctx context.Context, machineID string, gid int6
 	defer rows.Close()
 	var out []JobRecord
 	for rows.Next() {
-		job, err := scanJob(rows, rules)
+		job, err := scanJob(rows, rules, fresh)
 		if err != nil {
 			return nil, err
 		}

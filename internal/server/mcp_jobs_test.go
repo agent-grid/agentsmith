@@ -157,7 +157,18 @@ func seedRun(t *testing.T, s *Server, repo string, run github.Run, jobs ...githu
 	if err := s.Store.UpsertPollRun(t.Context(), repo, run); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Store.SavePollJobs(t.Context(), repo, run, jobs, s.Now()); err != nil {
+	now := s.Now().UTC().Truncate(time.Second)
+	if err := s.Store.SavePollJobs(t.Context(), repo, run, jobs, now); err != nil {
+		t.Fatal(err)
+	}
+	// As the poller does at the end of a good cycle: the jobs just read are
+	// confirmed (SPEC.md §3.1 "Unconfirmed jobs").
+	status, err := s.Store.JobGitHubStatus(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	status.Configured, status.LastSuccessAt = true, &now
+	if err := s.Store.PutState(t.Context(), "github_status", status); err != nil {
 		t.Fatal(err)
 	}
 }

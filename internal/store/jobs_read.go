@@ -36,15 +36,19 @@ func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) 
 	if err != nil {
 		return nil, err
 	}
+	fresh, err := s.jobFreshness(ctx)
+	if err != nil {
+		return nil, err
+	}
 	switch q.Provider {
 	case "":
-		return s.queryJobs(ctx, q, rules, false)
+		return s.queryJobs(ctx, q, rules, fresh, false)
 	case api.ProviderFleet:
 		if q.RanOn != "" && q.RanOn != api.RanOnFleet {
 			return []JobRecord{}, nil
 		}
 		q.RanOn = api.RanOnFleet
-		return s.queryJobs(ctx, q, rules, false)
+		return s.queryJobs(ctx, q, rules, fresh, false)
 	}
 	want, limit := q.Provider, q.Limit
 	out := make([]JobRecord, 0)
@@ -54,7 +58,7 @@ func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) 
 		q.Limit = max(limit*4, 200)
 	}
 	for {
-		page, err := s.queryJobs(ctx, q, rules, true)
+		page, err := s.queryJobs(ctx, q, rules, fresh, true)
 		if err != nil {
 			return nil, err
 		}
@@ -74,7 +78,7 @@ func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) 
 	}
 }
 
-func (s *Store) queryJobs(ctx context.Context, q JobQuery, rules []api.ProviderRule, outside bool) ([]JobRecord, error) {
+func (s *Store) queryJobs(ctx context.Context, q JobQuery, rules []api.ProviderRule, fresh freshness, outside bool) ([]JobRecord, error) {
 	query := `SELECT ` + jobCols + ` FROM jobs j`
 	if !q.From.IsZero() && (q.Machine != "" || q.Status != "" || q.ActiveOnly || q.CompletedNewestFirst) {
 		query += " INDEXED BY jobs_by_created"
@@ -128,7 +132,7 @@ func (s *Store) queryJobs(ctx context.Context, q JobQuery, rules []api.ProviderR
 	defer rows.Close()
 	out := make([]JobRecord, 0)
 	for rows.Next() {
-		item, err := scanJob(rows, rules)
+		item, err := scanJob(rows, rules, fresh)
 		if err != nil {
 			return nil, err
 		}
@@ -141,16 +145,55 @@ func (s *Store) queryJobs(ctx context.Context, q JobQuery, rules []api.ProviderR
 const jobCols = `j.id,j.run_id,j.run_attempt,j.repo,j.workflow_name,j.name,j.head_branch,j.event,j.head_sha,j.status,
 		j.conclusion,j.created_at,j.started_at,j.completed_at,j.runner_id,j.runner_name,j.runner_group_name,
 		j.ran_on,COALESCE(j.machine_id,''),COALESCE(m.display_name,''),COALESCE(m.os,''),j.labels_json,j.html_url,
-		COALESCE((SELECT r.fork_pr FROM runs r WHERE r.id=j.run_id),0)`
+		COALESCE((SELECT r.fork_pr FROM runs r WHERE r.id=j.run_id),0),j.synced_at`
 
-func scanJob(rows *sql.Rows, rules []api.ProviderRule) (JobRecord, error) {
+// UnconfirmedAfter is how long after the last successful GitHub sync the
+// poller counts as not syncing: three poll intervals, at least 5 minutes.
+func UnconfirmedAfter(pollIntervalS int) time.Duration {
+	return max(3*time.Duration(pollIntervalS)*time.Second, 5*time.Minute)
+}
+
+// freshness is what decides whether an open job is confirmed (SPEC.md §3.1
+// "Unconfirmed jobs"), read once per query.
+type freshness struct {
+	syncing     bool
+	lastSuccess time.Time
+}
+
+func (s *Store) jobFreshness(ctx context.Context) (freshness, error) {
+	status, err := s.JobGitHubStatus(ctx)
+	if err != nil {
+		return freshness{}, err
+	}
+	interval := 60
+	if _, err := s.GetSetting(ctx, SettingPollIntervalS, &interval); err != nil {
+		return freshness{}, err
+	}
+	var f freshness
+	if status.LastSuccessAt != nil {
+		f.lastSuccess = *status.LastSuccessAt
+		f.syncing = status.Configured && s.now().Sub(f.lastSuccess) <= UnconfirmedAfter(interval)
+	}
+	return f, nil
+}
+
+// unconfirmed: an open job is confirmed only while GitHub syncs and the
+// poller read it in (or after) the last successful sync.
+func (f freshness) unconfirmed(job *api.Job) bool {
+	if job.Status == "completed" {
+		return false
+	}
+	return !f.syncing || job.ConfirmedAt == nil || job.ConfirmedAt.Before(f.lastSuccess)
+}
+
+func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobRecord, error) {
 	var job JobRecord
 	var created int64
-	var started, completed, id sql.NullInt64
+	var started, completed, id, synced sql.NullInt64
 	var labels string
 	err := rows.Scan(&job.ID, &job.RunID, &job.RunAttempt, &job.Repo, &job.Workflow, &job.Name, &job.Branch,
 		&job.Event, &job.HeadSHA, &job.Status, &job.Conclusion, &created, &started, &completed, &id, &job.RunnerName,
-		&job.RunnerGroup, &job.RanOn, &job.MachineID, &job.MachineName, &job.OS, &labels, &job.HTMLURL, &job.ForkPR)
+		&job.RunnerGroup, &job.RanOn, &job.MachineID, &job.MachineName, &job.OS, &labels, &job.HTMLURL, &job.ForkPR, &synced)
 	if err != nil {
 		return job, err
 	}
@@ -174,6 +217,10 @@ func scanJob(rows *sql.Rows, rules []api.ProviderRule) (JobRecord, error) {
 	}
 	err = json.Unmarshal([]byte(labels), &job.Labels)
 	job.Provider = provider.Classify(job.RanOn, job.Labels, job.RunnerName, job.RunnerGroup, rules)
+	if job.Status != "completed" {
+		job.ConfirmedAt = NullTime(synced)
+		job.Unconfirmed = fresh.unconfirmed(&job.Job)
+	}
 	return job, err
 }
 

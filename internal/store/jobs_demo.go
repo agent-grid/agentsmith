@@ -66,6 +66,9 @@ func (s *Store) SeedJobDemo(ctx context.Context, now time.Time) error {
 	if err := syncDemoBusy(ctx, tx); err != nil {
 		return err
 	}
+	if err := demoSynced(ctx, tx, now); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -157,7 +160,7 @@ func seedDemoJobs(ctx context.Context, tx *sql.Tx, now time.Time) error {
 					updateDemoLiveJob(&job, now, i, j)
 				}
 				job.URL = fmt.Sprintf("%s/job/%d", run.URL, id)
-				if err := upsertPollJob(ctx, tx, repo, run, job, attempt); err != nil {
+				if err := upsertPollJob(ctx, tx, repo, run, job, attempt, now); err != nil {
 					return err
 				}
 			}
@@ -281,6 +284,11 @@ func (s *Store) RefreshJobDemo(ctx context.Context, now time.Time) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE machines SET rejected_last_at=? WHERE rejected_reason<>'' AND revoked_at IS NULL`, now.Unix()); err != nil {
 		return err
 	}
+	// The demo stands in for a GitHub sync that just succeeded, so its live
+	// jobs read as confirmed (SPEC.md §3.1 "Unconfirmed jobs").
+	if err := demoSynced(ctx, tx, now); err != nil {
+		return err
+	}
 	stmt, err := tx.PrepareContext(ctx, demoSampleSQL)
 	if err != nil {
 		return err
@@ -344,5 +352,21 @@ func (s *Store) SeedDemoAgents(ctx context.Context, now time.Time, v DemoAgents)
 	}
 	_, err := s.DB.ExecContext(ctx, `UPDATE machines SET rejected_reason=?, rejected_since=last_seen_at+10, rejected_last_at=?
 		WHERE id='box-2'`, api.ReasonAgentTooNew, now.Unix())
+	return err
+}
+
+// demoSynced marks the demo's open jobs as just read from GitHub and records
+// a successful sync at now.
+func demoSynced(ctx context.Context, tx *sql.Tx, now time.Time) error {
+	now = now.UTC().Truncate(time.Second)
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET synced_at=? WHERE status<>'completed'`, now.Unix()); err != nil {
+		return err
+	}
+	b, err := json.Marshal(api.GitHubStatus{Configured: true, LastSuccessAt: &now})
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO state(key,value_json,updated_at) VALUES ('github_status',?,?)
+		ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`, string(b), now.Unix())
 	return err
 }
