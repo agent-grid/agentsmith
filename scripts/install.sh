@@ -8,9 +8,11 @@
 # machine with a dashboard and installs the agent service; with --upgrade it
 # upgrades the agent of an enrolled machine.
 #
-# The dashboard, from a clone (as root or as an account that can use sudo):
+# The dashboard, in one line (as root or as an account that can use sudo):
 #
-#   make dist && sh scripts/install.sh --server --from-dist dist
+#   curl -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh -s -- --server
+#
+# or from a clone: make dist && sh scripts/install.sh --server --from-dist dist
 #
 # The dashboard shows these commands. The script is fetched in full from that
 # one origin (a redirect is an error, never a body) and runs only when the
