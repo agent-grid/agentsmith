@@ -30,18 +30,20 @@ lint:
 	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 	$(GO) vet ./...
 
+# umask 022: install.sh --server --from-dist refuses group-writable files
+# (Ubuntu's default umask is 002).
 dist:
 	rm -rf dist
-	mkdir -p dist
-	@set -e; for t in $(TARGETS); do \
+	umask 022 && mkdir -p dist
+	@set -e; umask 022; for t in $(TARGETS); do \
 		os=$${t%/*}; arch=$${t#*/}; \
 		echo "build dist/agentsmith-$$os-$$arch"; \
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath \
 			-ldflags "$(LDFLAGS)" -o dist/agentsmith-$$os-$$arch ./cmd/agentsmith; \
 	done
-	cd dist && $(SHA256) agentsmith-* > checksums.txt
-	cp scripts/install.sh dist/install.sh
+	umask 022 && cp scripts/install.sh dist/install.sh
 	chmod 0755 dist/install.sh
+	umask 022 && cd dist && $(SHA256) agentsmith-* install.sh > checksums.txt
 	@echo "dist/ ready ($(VERSION)):"; ls -l dist
 
 # Runs scripts/install_test.sh (needs python3; builds dist first).

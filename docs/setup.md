@@ -42,7 +42,16 @@ Those are the numbers the dashboard puts first.
 
 You need one machine for the dashboard (a Mac or Linux box on a private network such as Tailscale) and one or more CI machines. The dashboard machine can also be a CI machine. Each CI machine installs itself from the dashboard, so the dashboard needs the release files first.
 
-`scripts/install-server.sh` does steps 1 to 5 from a clone: `sh scripts/install-server.sh --help` lists its options, and it is safe to re-run.
+The installer does steps 1 to 5 from a clone (Go and `make`), as root or as an account that can use `sudo`, and is safe to re-run:
+
+```sh
+umask 022 && git clone https://github.com/agent-grid/agentsmith && cd agentsmith
+make dist && sh scripts/install.sh --server --from-dist dist
+```
+
+It takes the binary for this machine and the rest of the release from `dist/` and checks each file against `dist/checksums.txt`. `dist/`, every folder above it and its files must belong to root or you and be closed to group and others, or the installer refuses, since root installs from them. Without `--from-dist` it downloads them from the GitHub release instead (once one is published and the repository is public). It then creates the system account `agentsmith-server` (no login, no password, no sudo; home `/var/lib/agentsmith-server`) and runs `server init` as it, the first time only, bound to this machine's Tailscale address (the installer asks `tailscale ip -4` itself and passes `--listen <address>:7878 --insecure-http`, the same as `--tailscale`), so a re-run never resets the admin password. It puts the release files in the data directory `/var/lib/agentsmith-server/.agentsmith/server/dist/`, installs and starts the system service, and prints the URL and how to sign in. Pass `--listen ADDR --public-url URL [--insecure-http]` instead of the Tailscale default, or `--user NAME` to run the dashboard as an existing account.
+
+`sh scripts/install-server.sh` does the same from a clone but runs the dashboard as your own account; `--help` lists its options. The steps below are what both do, by hand.
 
 **1. Get the release files.** You need the four binaries (`agentsmith-darwin-amd64`, `agentsmith-darwin-arm64`, `agentsmith-linux-amd64`, `agentsmith-linux-arm64`), `checksums.txt` and `install.sh` in one directory, `dist/`. Either build them from a clone (Go and `make`, see [Building from source](#building-from-source)):
 

@@ -3,9 +3,14 @@
 # agentsmith-installer-level: 3
 #
 # Agent Smith installer. Downloads the agentsmith binary for this machine,
-# verifies its SHA-256 against checksums.txt and installs it. With --join it
-# also enrolls the machine with a dashboard and installs the agent service;
-# with --upgrade it upgrades the agent of an enrolled machine.
+# verifies its SHA-256 against checksums.txt and installs it. With --server it
+# also sets up the dashboard on this machine; with --join it enrolls the
+# machine with a dashboard and installs the agent service; with --upgrade it
+# upgrades the agent of an enrolled machine.
+#
+# The dashboard, from a clone (as root or as an account that can use sudo):
+#
+#   make dist && sh scripts/install.sh --server --from-dist dist
 #
 # The dashboard shows these commands. The script is fetched in full from that
 # one origin (a redirect is an error, never a body) and runs only when the
@@ -25,6 +30,19 @@
 # http:// dashboard URL.
 #
 # Options:
+#   --server        set up the dashboard on this machine: the binary, the
+#                   system account 'agentsmith-server', `agentsmith server
+#                   init` (first run only), the release files it serves to
+#                   joining machines in <data-dir>/dist, and its system
+#                   service. Safe to re-run. See "The dashboard" below.
+#   --listen ADDR, --public-url URL, --insecure-http
+#                   with --server: passed to the first `server init`
+#                   (default: this machine's Tailscale address, port 7878)
+#   --from-dist DIR with --server: take the files from a clone's `make dist`
+#                   output instead of downloading them (still checked
+#                   against DIR/checksums.txt). DIR, its parents and its
+#                   files must be owned by root or you and closed to
+#                   group and others, or nothing is done
 #   --join URL      enroll with the dashboard at URL, then install the agent
 #                   service. The join token is read from --join-token-file,
 #                   AGENTSMITH_JOIN_TOKEN, or, when neither is given, prompted
@@ -42,7 +60,9 @@
 #   --re-enroll     with --join: enroll again under a new identity
 #   --name NAME     passed to `agentsmith join` (display name of this machine)
 #   --user NAME     as root, with --join: run the agent as this existing
-#                   account instead of 'agentsmith' (see "As root" below)
+#                   account instead of 'agentsmith' (see "As root" below);
+#                   with --server: run the dashboard as this existing
+#                   account instead of 'agentsmith-server'
 #   --non-interactive
 #                   never prompt, even with a terminal: a missing join token
 #                   is an error and sudo runs with -n (no password prompt).
@@ -69,6 +89,9 @@
 #   AGENTSMITH_NONINTERACTIVE=1  same as --non-interactive
 #   AGENTSMITH_ACCOUNT_HOME home of the 'agentsmith' account a root --join
 #                           creates (default /var/lib/agentsmith-agent)
+#   AGENTSMITH_SERVER_ACCOUNT_HOME
+#                           home of the 'agentsmith-server' account --server
+#                           creates (default /var/lib/agentsmith-server)
 #
 # As root, --join creates the system account 'agentsmith' when it is missing
 # (no login, no password, no sudo, no admin group), enrolls as it and installs
@@ -138,11 +161,26 @@ die_usage() {
 
 usage() {
 	cat <<'EOF'
-Install the agentsmith binary, and optionally enroll or upgrade this machine.
+Install the agentsmith binary, and optionally set up the dashboard, or
+enroll or upgrade this machine.
 
+  sh install.sh --server [--from-dist DIR] [--listen ADDR] [--public-url URL]
+                [--insecure-http] [--user NAME] [--non-interactive]
   sh install.sh [--join URL [--join-token-file FILE] [--allow-http] [--name NAME]
                 [--re-enroll] [--user NAME]] [--non-interactive]
   sh install.sh --upgrade URL [--allow-http] [--allow-downgrade] [--non-interactive]
+
+  --server           set up the dashboard on this machine (as root or with
+                     sudo): the binary, the system account 'agentsmith-server',
+                     server init (first run only), the release files joining
+                     machines download, and the system service. Prints the
+                     URL and how to sign in. Safe to re-run.
+  --listen ADDR, --public-url URL, --insecure-http
+                     with --server: passed to the first server init
+                     (default: this machine's Tailscale address, port 7878)
+  --from-dist DIR    with --server: use a clone's make dist output instead
+                     of downloading the release; DIR, its parents and its
+                     files must be owned by root or you, closed to others
 
   --join URL         enroll with the dashboard at URL, then install the agent
                      service. The join token comes from --join-token-file,
@@ -159,7 +197,8 @@ Install the agentsmith binary, and optionally enroll or upgrade this machine.
   --user NAME        as root, with --join: run the agent as this existing
                      account instead of the 'agentsmith' account the
                      installer creates (it must have no sudo, no admin group
-                     and no SSH login keys)
+                     and no SSH login keys); with --server: run the dashboard
+                     as this existing account instead of 'agentsmith-server'
   --non-interactive  never prompt: no token prompt, sudo -n only
 
 Exit status: 0 done, 1 failed, 2 bad arguments, or the exit code of
@@ -167,7 +206,8 @@ Exit status: 0 done, 1 failed, 2 bad arguments, or the exit code of
 (3, 4) when upgrading failed.
 
 Environment: AGENTSMITH_BASE_URL, AGENTSMITH_VERSION, AGENTSMITH_INSTALL_DIR,
-AGENTSMITH_HOME, AGENTSMITH_JOIN_TOKEN, AGENTSMITH_NONINTERACTIVE. See the
+AGENTSMITH_HOME, AGENTSMITH_JOIN_TOKEN, AGENTSMITH_NONINTERACTIVE,
+AGENTSMITH_ACCOUNT_HOME, AGENTSMITH_SERVER_ACCOUNT_HOME. See the
 comments at the top of this script.
 EOF
 }
@@ -713,15 +753,16 @@ free_id() {
 	return 1
 }
 
-create_account() { # name home
+create_account() { # name home [comment]; root steps go through as_root
 	shell=$(nologin_shell)
+	comment=${3:-Agent Smith agent}
 	say "creating the system account '$1' (home $2; no login, no password, no sudo)"
 	if have useradd; then
-		useradd --system --user-group --home-dir "$2" --no-create-home --shell "$shell" --comment "Agent Smith agent" "$1" </dev/null ||
+		as_root useradd --system --user-group --home-dir "$2" --no-create-home --shell "$shell" --comment "$comment" "$1" </dev/null ||
 			die "could not create the account '$1'; create it yourself and rerun with --user NAME"
 	elif have adduser && have addgroup; then
 		# BusyBox (Alpine)
-		{ addgroup -S "$1" && adduser -S -D -H -h "$2" -s "$shell" -G "$1" -g "Agent Smith agent" "$1"; } </dev/null ||
+		{ as_root addgroup -S "$1" && as_root adduser -S -D -H -h "$2" -s "$shell" -G "$1" -g "$comment" "$1"; } </dev/null ||
 			die "could not create the account '$1'; create it yourself and rerun with --user NAME"
 	elif have dscl; then
 		# macOS: a hidden account with an ID below 500, like other service accounts.
@@ -733,17 +774,17 @@ create_account() { # name home
 			die "no free ID from 400 to 499 for the account '$1'; create it yourself and rerun with --user NAME"
 		fi
 		{
-			dscl . -create "/Groups/$1" &&
-				dscl . -create "/Groups/$1" PrimaryGroupID "$gid" &&
-				dscl . -create "/Groups/$1" Password '*' &&
-				dscl . -create "/Users/$1" &&
-				dscl . -create "/Users/$1" UniqueID "$uid" &&
-				dscl . -create "/Users/$1" PrimaryGroupID "$gid" &&
-				dscl . -create "/Users/$1" UserShell /usr/bin/false &&
-				dscl . -create "/Users/$1" NFSHomeDirectory "$2" &&
-				dscl . -create "/Users/$1" RealName "Agent Smith agent" &&
-				dscl . -create "/Users/$1" IsHidden 1 &&
-				dscl . -create "/Users/$1" Password '*'
+			as_root dscl . -create "/Groups/$1" &&
+				as_root dscl . -create "/Groups/$1" PrimaryGroupID "$gid" &&
+				as_root dscl . -create "/Groups/$1" Password '*' &&
+				as_root dscl . -create "/Users/$1" &&
+				as_root dscl . -create "/Users/$1" UniqueID "$uid" &&
+				as_root dscl . -create "/Users/$1" PrimaryGroupID "$gid" &&
+				as_root dscl . -create "/Users/$1" UserShell /usr/bin/false &&
+				as_root dscl . -create "/Users/$1" NFSHomeDirectory "$2" &&
+				as_root dscl . -create "/Users/$1" RealName "$comment" &&
+				as_root dscl . -create "/Users/$1" IsHidden 1 &&
+				as_root dscl . -create "/Users/$1" Password '*'
 		} </dev/null || die "could not create the account '$1'; create it yourself and rerun with --user NAME"
 	else
 		die "cannot create the account '$1' (no useradd, adduser or dscl); create it yourself and rerun with --user NAME"
@@ -754,42 +795,48 @@ create_account() { # name home
 	# installer made the account.
 	# The marker is written while the directory is still root's, so the
 	# account can never have put a link or file in its place.
-	if ! { mkdir "$2" && (umask 077 && : >"$2/$account_marker") && chmod 0600 "$2/$account_marker"; }; then
+	# shellcheck disable=SC2016 # expanded by the root shell
+	if ! { as_root mkdir "$2" && as_root /bin/sh -c 'umask 077 && : >"$1" && chmod 0600 "$1"' sh "$2/$account_marker"; }; then
 		die "could not prepare and mark $2 for the account '$1'"
 	fi
-	if ! { chown -h "$1:$(id -gn "$1")" "$2" && chmod 0750 "$2"; }; then
+	if ! { as_root chown -h "$1:$(id -gn "$1")" "$2" && as_root chmod 0750 "$2"; }; then
 		die "could not prepare $2 for the account '$1'"
 	fi
 	svc_created=1
 }
 
-# check_account_home PATH: AGENTSMITH_ACCOUNT_HOME must be a new, absolute
+# check_account_home PATH [VAR [DEFAULT]]: the new account's home (VAR,
+# default AGENTSMITH_ACCOUNT_HOME) must be a new, absolute
 # directory below an existing one, never / or a system directory.
 check_account_home() {
+	var=${2:-AGENTSMITH_ACCOUNT_HOME}
+	dflt=${3:-$account_home_default}
 	case "$1" in
 	/*) ;;
-	*) die_usage "AGENTSMITH_ACCOUNT_HOME must be an absolute path" ;;
+	*) die_usage "$var must be an absolute path" ;;
 	esac
 	case "${1%/}" in
 	'' | /bin | /boot | /dev | /etc | /home | /lib | /lib32 | /lib64 | /libx32 | /media | /mnt | /opt | /proc | /root | /run | /sbin | /srv | /sys | /tmp | /usr | /usr/* | /var | /var/lib | /var/tmp | /var/log | /var/run | /Users | /Applications | /Library | /System | /private | /private/* | /Volumes | /cores)
-		die_usage "AGENTSMITH_ACCOUNT_HOME=$1 is a system directory; choose a new one such as $account_home_default"
+		die_usage "$var=$1 is a system directory; choose a new one such as $dflt"
 		;;
 	esac
 	case "$1" in
-	*/../* | */.. | */./* | */.) die_usage "AGENTSMITH_ACCOUNT_HOME must not contain . or .. components" ;;
+	*/../* | */.. | */./* | */.) die_usage "$var must not contain . or .. components" ;;
 	esac
 	if [ -e "$1" ] || [ -L "$1" ]; then
-		die "AGENTSMITH_ACCOUNT_HOME=$1 already exists; the installer only gives a new account a new home, so choose a path that does not exist"
+		die "$var=$1 already exists; the installer only gives a new account a new home, so choose a path that does not exist"
 	fi
-	[ -d "$(dirname -- "$1")" ] || die "the parent of AGENTSMITH_ACCOUNT_HOME=$1 does not exist"
+	[ -d "$(dirname -- "$1")" ] || die "the parent of $var=$1 does not exist"
 }
 
 # created_by_installer NAME HOME: the root-owned 0600 marker is there.
 created_by_installer() {
 	m=$2/$account_marker
-	[ -f "$m" ] && [ ! -L "$m" ] || return 1
+	# A regular file (not a link), root's, 0600. As root through as_root, as
+	# the account's home is closed to others.
 	# shellcheck disable=SC2012 # one known path, metadata only
-	LC_ALL=C ls -ldn -- "$m" 2>/dev/null | awk '{ exit !(substr($1, 1, 10) == "-rw-------" && $3 == 0) }'
+	line=$(as_root env LC_ALL=C ls -ldn -- "$m" 2>/dev/null) && [ -n "$line" ] || return 1
+	printf '%s\n' "$line" | awk 'NR == 1 { exit !(substr($1, 1, 10) == "-rw-------" && $3 == 0) }'
 }
 
 # runs_dashboard NAME HOME: the account holds a dashboard's data directory or
@@ -1203,6 +1250,317 @@ upgrade_agent() {
 	say "done; the dashboard shows the new agent version within 15 seconds"
 }
 
+# --- The dashboard (--server) ----------------------------------------------------
+#
+# --server sets up the dashboard on this machine, as root or through sudo:
+# the binary, the account the dashboard runs as, `server init` (first run
+# only, so the admin password never changes on a re-run), the release files
+# it serves to joining machines in <data-dir>/dist, and its system service.
+# The account is 'agentsmith-server' (created when missing, with no login,
+# no password and no sudo; home AGENTSMITH_SERVER_ACCOUNT_HOME, default
+# /var/lib/agentsmith-server), never the agent's 'agentsmith': CI jobs run as
+# that one. --user NAME picks another existing account. The data directory
+# is the account's ~/.agentsmith/server. Root never writes into the
+# account's directories: the account writes them, fed by root on stdin.
+server_account=agentsmith-server
+server_home_default=/var/lib/agentsmith-server
+dist_files="agentsmith-darwin-amd64 agentsmith-darwin-arm64 agentsmith-linux-amd64 agentsmith-linux-arm64 checksums.txt install.sh"
+
+# dist_entry_ok PATH: owned by root or $invoker, not writable by group or
+# others (sticky gives no exemption), and no ACL entry that lets another
+# account write it: the agent's path trust rule (SPEC.md §4).
+dist_entry_ok() {
+	# shellcheck disable=SC2012 # one known path, metadata only
+	l=$(LC_ALL=C ls -ldn -- "$1" 2>/dev/null) && [ -n "$l" ] || return 1
+	printf '%s\n' "$l" | awk -v me="$invoker" 'NR == 1 { m = $1
+		exit !(($3 == 0 || $3 == me) && substr(m, 6, 1) != "w" && substr(m, 9, 1) != "w") }' || return 1
+	if [ "$os" = darwin ]; then
+		# macOS: always read the ACL (`ls -l` may show @ for extended
+		# attributes instead of +). Only allow entries for another account
+		# that grant a write right count.
+		owner=$(printf '%s\n' "$l" | awk 'NR == 1 { print $3 }')
+		owner_name=$(id -un "$owner" 2>/dev/null) || owner_name=""
+		# shellcheck disable=SC2012 # one known path, ACL lines only
+		LC_ALL=C ls -lde -- "$1" 2>/dev/null | awk -v o="user:$owner_name" 'NR > 1 {
+			if ($0 !~ / allow /) next
+			who = $2; if (who == o || who == "user:root") next
+			n = split($NF, r, ",")
+			for (i = 1; i <= n; i++) if (r[i] ~ /^(write|append|add_file|add_subdirectory|delete_child|delete|writeattr|writeextattr|writesecurity|chown)$/) bad = 1
+		} END { exit bad }' || return 1
+	else
+		# Elsewhere any ACL is refused.
+		case "$l" in
+		??????????+*) return 1 ;;
+		esac
+	fi
+	return 0
+}
+
+# check_from_dist: --from-dist DIR is trusted like the agent's own paths:
+# DIR, every directory above it and every release file in it belong to root
+# or the invoking user (SUDO_UID under sudo) and nobody else can write them,
+# since root installs from it and the dashboard hands it to every machine.
+check_from_dist() {
+	invoker=$(id -u)
+	if [ "$invoker" = 0 ] && [ -n "${SUDO_UID:-}" ]; then
+		invoker=$SUDO_UID
+	fi
+	case "$invoker" in
+	'' | *[!0-9]*) invoker=0 ;;
+	esac
+	why="must be owned by root or you and not writable by group or others, so nobody else can change what root installs; nothing was changed"
+	dist_entry_ok / || die "--from-dist: / $why"
+	fix="; run: chmod -R go-w $from_dist"
+	p="" rest=${from_dist#/}
+	while [ -n "$rest" ]; do
+		c=${rest%%/*}
+		case "$rest" in */*) rest=${rest#*/} ;; *) rest="" ;; esac
+		[ -n "$c" ] || continue
+		p=$p/$c
+		case "$p" in
+		"$from_dist") f="$fix" ;;
+		*) f="; run: chmod go-w $p" ;;
+		esac
+		dist_entry_ok "$p" || die "--from-dist: $p $why$f"
+	done
+	for f in $dist_files; do
+		[ -f "$from_dist/$f" ] && [ ! -L "$from_dist/$f" ] || die "--from-dist: no $f in $from_dist (run make dist)"
+		dist_entry_ok "$from_dist/$f" || die "--from-dist: $from_dist/$f $why$fix"
+	done
+}
+
+# fetch NAME FILE: NAME from the local dist/ (--from-dist) or $base_url.
+fetch() {
+	if [ -n "$from_dist" ]; then
+		[ -f "$from_dist/$1" ] && [ ! -L "$from_dist/$1" ] && cp -- "$from_dist/$1" "$2"
+	else
+		download "$base_url/$1" "$2"
+	fi
+}
+
+# fetch_verified NAME: fetches NAME into $tmp_dir and checks it against its
+# single entry in the checksums.txt already there.
+fetch_verified() {
+	fetch "$1" "$tmp_dir/$1" || die "could not get $1 from ${from_dist:-$base_url}"
+	sum=$(expected_sha256 "$tmp_dir/checksums.txt" "$1") ||
+		die "checksums.txt has no single entry for $1; refusing to install"
+	sum=$(printf '%s' "$sum" | tr 'A-F' 'a-f')
+	case "$sum" in
+	*[!0-9a-f]*) die "checksums.txt entry for $1 is malformed; refusing to install" ;;
+	esac
+	[ ${#sum} -eq 64 ] || die "checksums.txt entry for $1 is malformed; refusing to install"
+	[ "$(sha256_of "$tmp_dir/$1" | tr 'A-F' 'a-f')" = "$sum" ] || die "SHA-256 mismatch for $1; refusing to install"
+}
+
+# installed_server: the account and data directory of the installed system
+# dashboard service (systemd User= and --data-dir, launchd UserName and
+# the argument after --data-dir), into $inst_user and $inst_dir; both
+# empty when there is none. AGENTSMITH_INSTALLER_TEST_ROOT (installer tests
+# only) prefixes the unit paths.
+installed_server() {
+	inst_user="" inst_dir=""
+	unit=${AGENTSMITH_INSTALLER_TEST_ROOT:-}/etc/systemd/system/agentsmith-server.service
+	plist=${AGENTSMITH_INSTALLER_TEST_ROOT:-}/Library/LaunchDaemons/dev.agentsmith.server.plist
+	if [ -f "$unit" ]; then
+		from=$unit
+		inst_user=$(sed -n 's/^User=//p' "$unit" 2>/dev/null | head -n 1)
+		inst_dir=$(sed -n 's/^ExecStart=.*"--data-dir" "\([^"]*\)".*/\1/p' "$unit" 2>/dev/null | head -n 1)
+	elif [ -f "$plist" ]; then
+		from=$plist
+		# Each value on the line after its key or flag, as the service writes it.
+		# shellcheck disable=SC2016 # awk program
+		val='f { sub(/^[ \t]*<string>/, ""); sub(/<\/string>[ \t]*$/, ""); print; exit }'
+		inst_user=$(awk "$val"' /^[ \t]*<key>UserName<\/key>[ \t]*$/ { f = 1 }' "$plist" 2>/dev/null)
+		inst_dir=$(awk "$val"' /^[ \t]*<string>--data-dir<\/string>[ \t]*$/ { f = 1 }' "$plist" 2>/dev/null)
+	else
+		return 0
+	fi
+	case "$inst_user" in
+	'' | *[!A-Za-z0-9._-]* | -*) die "cannot read the account from the installed dashboard service $from; nothing was changed" ;;
+	esac
+	case "$inst_dir" in
+	/*) ;;
+	*) die "cannot read the data directory from the installed dashboard service $from; nothing was changed" ;;
+	esac
+	case "$inst_dir" in
+	*[\"\\%\$\&\<\>]*) die "cannot read the data directory from the installed dashboard service $from; nothing was changed" ;;
+	esac
+}
+
+# resolve_server_account: sets $svc_user, $svc_home, $agent_home and
+# $data_dir; creates 'agentsmith-server' when it is missing. An installed
+# dashboard service keeps its account and data directory: a re-run never
+# points it at others.
+resolve_server_account() {
+	installed_server
+	if [ -n "$inst_user" ]; then
+		if [ -n "$svc_user" ] && [ "$svc_user" != "$inst_user" ]; then
+			die "the dashboard service already runs as '$inst_user' with $inst_dir; --user $svc_user would move it to another account and data directory. Nothing was changed. Leave out --user to update it in place"
+		fi
+		svc_user=$inst_user
+		account_exists "$svc_user" || die "the installed dashboard service names the account '$svc_user', which does not exist; nothing was changed"
+	elif [ -n "$svc_user" ]; then
+		account_exists "$svc_user" || die_usage "--user $svc_user: no such account"
+	else
+		svc_user=$server_account
+		if ! account_exists "$svc_user"; then
+			h=${AGENTSMITH_SERVER_ACCOUNT_HOME:-$server_home_default}
+			check_account_home "$h" AGENTSMITH_SERVER_ACCOUNT_HOME "$server_home_default"
+			create_account "$svc_user" "$h" "Agent Smith dashboard"
+		else
+			h=$(account_home "$svc_user")
+			if [ -z "$h" ] || ! created_by_installer "$svc_user" "$h"; then
+				die "an '$svc_user' account already exists that this installer did not create; rerun with --user NAME to run the dashboard as an existing account"
+			fi
+		fi
+	fi
+	[ "$(id -u "$svc_user")" != 0 ] ||
+		die "the dashboard does not run as root; leave out --user to use '$server_account', or name an ordinary account"
+	if [ "$(installed_agent_account)" = "$svc_user" ]; then
+		die "the account '$svc_user' runs this machine's agent, and CI jobs run as it; the dashboard needs an account of its own"
+	fi
+	svc_home=$(account_home "$svc_user")
+	[ -n "$svc_home" ] || die "cannot find the home directory of '$svc_user'"
+	agent_home=$svc_home/.agentsmith
+	data_dir=${inst_dir:-$agent_home/server}
+
+	# A swap interrupted between its two renames leaves no dist/ and the
+	# previous set in .dist.old.*: put it back before anything else.
+	# shellcheck disable=SC2016 # expanded by the account's shell
+	restored=$(server_as /bin/sh -c '
+		d=$1/dist
+		if [ -e "$d" ] || [ -L "$d" ]; then exit 0; fi
+		for o in "$1"/.dist.old.*; do
+			if [ -d "$o" ] && [ ! -L "$o" ]; then
+				mv "$o" "$d" || exit 1
+				echo "$o"
+				exit 0
+			fi
+		done' sh "$data_dir" </dev/null) ||
+		die "$data_dir has no dist/ and the previous set in $data_dir/.dist.old.* could not be put back; nothing was changed"
+	if [ -n "$restored" ]; then
+		say "put back the release files from an interrupted refresh ($restored)"
+	fi
+
+	# server init only for a new dashboard: a database without server.json
+	# is an existing dashboard that lost its config, and init would start a
+	# new one over it.
+	first_run=0
+	if ! as_root test -f "$data_dir/server.json"; then
+		if as_root test -e "$data_dir/agentsmith.db" || as_root test -L "$data_dir/agentsmith.db"; then
+			die "$data_dir has a dashboard database but no server.json; restore server.json from a backup (or move agentsmith.db aside to start a new dashboard), then run this again. Nothing was changed"
+		fi
+		first_run=1
+	fi
+}
+
+# server_as CMD...: CMD as the dashboard's account with a fresh environment
+# (as_account as root, sudo -u through sudo). stdin is the caller's.
+server_as() {
+	if [ "$(id -u)" = 0 ]; then
+		as_account "$svc_user" "$@"
+	else
+		run_sudo -u "$svc_user" -- env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+			HOME="$svc_home" USER="$svc_user" LOGNAME="$svc_user" LANG=C "$@"
+	fi
+}
+
+# tailscale_ipv4: this machine's Tailscale IPv4, asked here (root or the
+# sudo user) and passed to server init, rather than by `server init
+# --tailscale` as the dashboard's hidden account, which the macOS app's CLI
+# may not answer. The same places server init looks.
+tailscale_ipv4() {
+	for ts in "$(command -v tailscale 2>/dev/null || true)" /opt/homebrew/bin/tailscale /usr/local/bin/tailscale \
+		/Applications/Tailscale.app/Contents/MacOS/Tailscale; do
+		[ -n "$ts" ] && [ -x "$ts" ] || continue
+		ip=$("$ts" ip -4 2>/dev/null </dev/null | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { print; exit }') || ip=""
+		if [ -n "$ip" ]; then
+			printf '%s\n' "$ip"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# setup_server BIN: init (first run only), stage dist/, install the service.
+setup_server() {
+	bin=$1
+	if [ "$first_run" = 0 ]; then
+		say "the dashboard is already set up in $data_dir; skipping server init, so the admin password stays the same"
+	else
+		set -- "$bin" server init --data-dir "$data_dir"
+		if [ -n "$init_listen" ]; then
+			set -- "$@" --listen "$init_listen"
+		fi
+		if [ -n "$init_public_url" ]; then
+			set -- "$@" --public-url "$init_public_url"
+		fi
+		if [ "$init_insecure_http" = 1 ]; then
+			set -- "$@" --insecure-http
+		fi
+		if [ -z "$init_listen" ] && [ -z "$init_public_url" ]; then
+			# What --tailscale does: this machine's Tailscale address, port
+			# 7878, plain HTTP inside the tailnet.
+			ts_ip=$(tailscale_ipv4) ||
+				die "no Tailscale address (tailscale ip -4); start Tailscale, or pass --listen ADDR --public-url URL. Nothing else was changed"
+			set -- "$@" --listen "$ts_ip:7878" --insecure-http
+		fi
+		say "creating the dashboard in $data_dir"
+		server_as "$@" </dev/null ||
+			die "server init failed (see the error above); nothing else was changed. Fix it and run this again"
+	fi
+
+	# The release files new machines install from (SPEC.md §9): every one
+	# was checked against checksums.txt above. The whole set goes into a
+	# sibling directory first, then two renames swap it in, so dist/ is the
+	# old set or the new one, never a mix of binaries and checksums.
+	say "staging the release files for joining machines in $data_dir/dist"
+	next=$data_dir/.dist.new.$$
+	# shellcheck disable=SC2016 # expanded by the account's shell
+	server_as /bin/sh -c 'rm -rf "$1" && mkdir -m 0700 "$1"' sh "$next" </dev/null || die "cannot create $next"
+	for f in $dist_files; do
+		case "$f" in
+		checksums.txt) m=0644 ;;
+		*) m=0755 ;;
+		esac
+		# shellcheck disable=SC2016 # expanded by the account's shell
+		if ! server_as /bin/sh -c 'umask 077 && cat >"$1" && chmod "$2" "$1"' sh "$next/$f" "$m" <"$tmp_dir/$f"; then
+			server_as rm -rf "$next" </dev/null || true
+			die "cannot write $next/$f; $data_dir/dist is unchanged"
+		fi
+	done
+	# shellcheck disable=SC2016 # expanded by the account's shell
+	if ! server_as /bin/sh -c '
+		d=$1/dist next=$2 prev=$1/.dist.old.$3
+		rm -rf "$prev"
+		if [ -e "$d" ] || [ -L "$d" ]; then mv "$d" "$prev" || exit 1; fi
+		if ! mv "$next" "$d"; then
+			if [ -e "$prev" ]; then mv "$prev" "$d"; fi
+			exit 1
+		fi
+		rm -rf "$prev"' sh "$data_dir" "$next" "$$" </dev/null; then
+		server_as rm -rf "$next" </dev/null || true
+		die "cannot swap in the new $data_dir/dist; the previous set is kept"
+	fi
+
+	# Root runs only the installed binary, after re-checking its SHA-256.
+	say "installing the dashboard service (system service running as $svc_user)"
+	as_root /bin/sh -c "$root_script" sh exec "$install_dir" agentsmith "$want" service install server --user "$svc_user" --data-dir "$data_dir" </dev/null ||
+		die "service install failed; retry with: sudo $bin service install server --user $svc_user --data-dir $data_dir"
+
+	# shellcheck disable=SC2016 # sed program
+	url=$(server_as sed -n 's/.*"public_url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$data_dir/server.json" </dev/null | head -n 1) || url=""
+	say "done"
+	echo
+	echo "Agent Smith dashboard: ${url:-the URL server init printed above}"
+	if [ "$first_run" = 1 ]; then
+		echo "First login: the admin password printed above (shown once)."
+	else
+		echo "First login: your existing admin password."
+	fi
+	echo "Lost it? Run: sudo -u $svc_user $bin server passwd --data-dir $data_dir"
+}
+
 agent_service_exists() {
 	for f in /Library/LaunchDaemons/dev.agentsmith.agent.plist "${HOME:-/nonexistent}/Library/LaunchAgents/dev.agentsmith.agent.plist" \
 		/etc/systemd/system/agentsmith-agent.service "${HOME:-/nonexistent}/.config/systemd/user/agentsmith-agent.service"; do
@@ -1245,28 +1603,66 @@ main() {
 	re_enroll=0
 	join_token_file=""
 	svc_user=""
+	init_listen=""
+	init_public_url=""
+	init_insecure_http=0
+	from_dist=""
 	if [ "${AGENTSMITH_NONINTERACTIVE:-}" = 1 ]; then
 		non_interactive=1
 	fi
 	while [ $# -gt 0 ]; do
 		if [ "$preset" = 1 ]; then
 			case "$1" in
-			--join | --join=* | --upgrade | --upgrade=* | --join-token-file | --join-token-file=* | --allow-http)
+			--join | --join=* | --upgrade | --upgrade=* | --join-token-file | --join-token-file=* | --allow-http | --server)
 				join_token=""
 				die_usage "$1 cannot be used with a join link: it sets the dashboard and the code"
 				;;
 			esac
 		fi
 		case "$1" in
+		--server)
+			[ "$mode" = install ] || die_usage "use only one of --join, --upgrade and --server"
+			mode=server
+			shift
+			;;
+		--listen | --public-url)
+			[ $# -ge 2 ] || die_usage "$1 needs a value"
+			case "$1" in
+			--listen) init_listen=$2 ;;
+			*) init_public_url=$2 ;;
+			esac
+			shift 2
+			;;
+		--listen=*)
+			init_listen=${1#--listen=}
+			shift
+			;;
+		--public-url=*)
+			init_public_url=${1#--public-url=}
+			shift
+			;;
+		--insecure-http)
+			init_insecure_http=1
+			shift
+			;;
+		--from-dist)
+			[ $# -ge 2 ] || die_usage "--from-dist needs a directory"
+			from_dist=$2
+			shift 2
+			;;
+		--from-dist=*)
+			from_dist=${1#--from-dist=}
+			shift
+			;;
 		--join | --upgrade)
 			[ $# -ge 2 ] || die_usage "$1 needs a URL"
-			[ "$mode" = install ] || die_usage "use only one of --join and --upgrade"
+			[ "$mode" = install ] || die_usage "use only one of --join, --upgrade and --server"
 			mode=${1#--}
 			server_url=$2
 			shift 2
 			;;
 		--join=* | --upgrade=*)
-			[ "$mode" = install ] || die_usage "use only one of --join and --upgrade"
+			[ "$mode" = install ] || die_usage "use only one of --join, --upgrade and --server"
 			mode=${1%%=*}
 			mode=${mode#--}
 			server_url=${1#*=}
@@ -1338,10 +1734,32 @@ main() {
 	trap 'exit 143' TERM HUP
 
 	agent_home=${AGENTSMITH_HOME:-${HOME:?HOME is not set}/.agentsmith}
+	if [ "$mode" != server ] && { [ -n "$init_listen" ] || [ -n "$init_public_url" ] || [ "$init_insecure_http" = 1 ] || [ -n "$from_dist" ]; }; then
+		die_usage "--listen, --public-url, --insecure-http and --from-dist only apply with --server"
+	fi
+	if [ -n "$from_dist" ]; then
+		# A clone's `make dist`: the same files a release has, checked the
+		# same way, with nothing downloaded.
+		from_dist=$(CDPATH='' cd -P -- "$from_dist" 2>/dev/null && pwd -P) ||
+			die_usage "--from-dist: no such directory"
+	fi
 	case "$mode" in
 	install)
 		if [ "$allow_http" = 1 ] || [ -n "$join_name" ] || [ -n "$join_token_file" ] || [ "$allow_downgrade" = 1 ] || [ "$re_enroll" = 1 ] || [ -n "$svc_user" ]; then
-			die_usage "--allow-http, --name, --join-token-file, --allow-downgrade, --re-enroll and --user only apply with --join or --upgrade"
+			die_usage "--allow-http, --name, --join-token-file, --allow-downgrade, --re-enroll and --user only apply with --join, --upgrade or --server"
+		fi
+		;;
+	server)
+		if [ "$allow_http" = 1 ] || [ -n "$join_name" ] || [ -n "$join_token_file" ] || [ "$allow_downgrade" = 1 ] || [ "$re_enroll" = 1 ]; then
+			die_usage "--allow-http, --name, --join-token-file, --allow-downgrade and --re-enroll do not apply with --server"
+		fi
+		case "$svc_user" in
+		*[!A-Za-z0-9._-]* | -*) die_usage "--user needs an account name (letters, digits, . _ -)" ;;
+		esac
+		# No join token is read or used.
+		join_token=""
+		if [ "$(id -u)" != 0 ] && ! have sudo; then
+			die "--server sets up a system service: run it as root, or as an account that can use sudo. Nothing was downloaded"
 		fi
 		;;
 	*)
@@ -1407,16 +1825,26 @@ main() {
 	fi
 
 	detect_platform
-	check_downloader
+	if [ -z "$from_dist" ]; then
+		check_downloader
+	else
+		check_from_dist
+	fi
 	have sha256sum || have shasum || die "need sha256sum or shasum to verify the download"
 	have awk || die "need awk"
 
 	asset=agentsmith-$os-$arch
 	tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/agentsmith.XXXXXX") || die "cannot create a temporary directory"
 
-	say "downloading $asset from $base_url"
-	download "$base_url/$asset" "$tmp_dir/$asset" || die "download failed: $base_url/$asset"
-	download "$base_url/checksums.txt" "$tmp_dir/checksums.txt" || die "download failed: $base_url/checksums.txt"
+	if [ -n "$from_dist" ]; then
+		say "using $asset from $from_dist"
+		fetch "$asset" "$tmp_dir/$asset" || die "no $asset in $from_dist (run make dist)"
+		fetch checksums.txt "$tmp_dir/checksums.txt" || die "no checksums.txt in $from_dist (run make dist)"
+	else
+		say "downloading $asset from $base_url"
+		download "$base_url/$asset" "$tmp_dir/$asset" || die "download failed: $base_url/$asset"
+		download "$base_url/checksums.txt" "$tmp_dir/checksums.txt" || die "download failed: $base_url/checksums.txt"
+	fi
 
 	want=$(expected_sha256 "$tmp_dir/checksums.txt" "$asset") ||
 		die "checksums.txt has no single entry for $asset; refusing to install"
@@ -1442,7 +1870,7 @@ main() {
 	elif [ "$mode" = upgrade ] && [ "$(id -u)" = 0 ]; then
 		upgrade_account
 	fi
-	if [ "$mode" != install ]; then
+	if [ "$mode" = join ] || [ "$mode" = upgrade ]; then
 		check_enrollment "$downloaded"
 		case "$mode:$enrollment" in
 		upgrade:enrolled) ;;
@@ -1491,7 +1919,26 @@ main() {
 		fi
 	fi
 
+	if [ "$mode" = server ]; then
+		# The rest of the release, for the machines that join, checked the
+		# same way, all before anything on this machine changes.
+		for f in $dist_files; do
+			case "$f" in
+			"$asset" | checksums.txt) ;;
+			*) fetch_verified "$f" ;;
+			esac
+		done
+		say "checksums ok for the release files"
+		resolve_server_account
+	fi
+
 	choose_install_dir
+	if [ "$mode" = server ] && [ "$(id -u)" != 0 ]; then
+		# A system service runs it: only into a root-owned directory, never
+		# the ~/.local/bin fallback.
+		use_sudo=1
+		explicit_dir=1
+	fi
 	install_binary "$downloaded"
 	install_dir=$(CDPATH='' cd -P -- "$install_dir" && pwd -P)
 	bin=$install_dir/agentsmith
@@ -1508,7 +1955,9 @@ main() {
 		;;
 	esac
 
-	if [ "$mode" = join ]; then
+	if [ "$mode" = server ]; then
+		setup_server "$bin"
+	elif [ "$mode" = join ]; then
 		join_machine "$bin"
 		install_service "$bin"
 		if [ "$runner_failed" = 1 ]; then

@@ -24,18 +24,16 @@ Try it with fake data: run `agentsmith server run --demo`, open the URL it print
 
 ## ⚡ Quickstart
 
-The dashboard machine needs macOS or Linux, with `git`, `make`, Go, `sudo` and [Tailscale](https://tailscale.com) running.
+The dashboard machine needs macOS or Linux, with `git`, `make`, Go, root or `sudo`, and [Tailscale](https://tailscale.com) running.
 
 Tailscale is a private, encrypted network between your machines. Install it on every machine; the dashboard listens only on it.
 
-1. **Install the dashboard.** Clone the repo and run the script. It prints the URL and how to sign in.
+1. **Install the dashboard.** Clone, build and run the installer. It prints the URL and how to sign in, and it is safe to run again.
 
    ```sh
-   git clone https://github.com/agent-grid/agentsmith && cd agentsmith
-   sh scripts/install-server.sh
+   umask 022 && git clone https://github.com/agent-grid/agentsmith && cd agentsmith
+   make dist && sh scripts/install.sh --server --from-dist dist
    ```
-
-   A one-line installer arrives with the first release.
 
 2. **Connect GitHub.** Open the dashboard → Settings → Connect GitHub, then tick your repos.
 
