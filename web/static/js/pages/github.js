@@ -1,20 +1,39 @@
-// Settings → GitHub panel (SPEC.md §4.1): Connect GitHub through the device
-// flow, confirm the account, pick repos, disconnect. The pasted tokens are
-// the fallback under "Use a token instead". Short labels and one-line
-// states; details sit behind an InfoTip.
+// Settings → GitHub card (SPEC.md §4.1, §7). One card, one state at a time
+// (ghstate.js cardState):
+//   setup / connect  one Connect GitHub button. Without an app it opens the
+//                    "Set up GitHub" step (github-setup.js).
+//   connecting       the device-flow code, then the account to confirm.
+//   connected        the account, the repo picker (the watch list) and Disconnect.
+//   token            "Connected with a token" and the watch list.
+//   reconnect, demo  one line each.
+// Tokens, sources and server facts live under Settings → Advanced.
 import { h } from '../dom.js';
 import { api } from '../api.js';
 import { pill } from '../status.js';
 import * as ui from '../ui.js';
-import { withIcon, setLabel } from '../icons/lucide.js';
+import { withIcon, setLabel, lucide } from '../icons/lucide.js';
 import * as kit from '../kit/index.js';
+import { cardState, appConfigured, shouldResume, tokenAction } from '../ghstate.js';
+import { setupStep } from './github-setup.js';
 
 const DEVICE_URL = 'https://github.com/login/device';
 const REVOKE_URL = 'https://github.com/settings/apps/authorizations';
 const INSTALLS_URL = 'https://github.com/settings/installations';
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,99}$/;
+const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const MAX_REPOS = 50;
+// The client-side shape check; the server parses the address strictly.
+const APP_URL_RE = /^https:\/\/github\.com\/(?:apps|settings\/apps|organizations\/[A-Za-z0-9-]+\/settings\/apps)\/[a-z0-9-]+\/?$/;
 
-const SOURCE_WORD = { app: 'GitHub App', poll_token: 'poll token', provision_token: 'provision token', none: 'none' };
+// B4: one warning line when an installation grants more than read on
+// Actions, Administration and Metadata. Agent Smith still only reads.
+function permWarning(extra) {
+  if (!extra || !extra.length) return null;
+  return h('div', { class: 'row gh-line gh-perm-warn' }, pill('warn', 'This app can do more than Agent Smith needs'),
+    kit.infoTip(['Granted beyond read-only:', h('span', { class: 'mono' }, extra.join(', ')), 'Agent Smith calls only read endpoints. Reduce the app\'s permissions on GitHub.'], { label: 'Extra permissions' }));
+}
+
+const SOURCE_WORD = { app: 'GitHub App', poll_token: 'Poll token', provision_token: 'Provision token', none: 'None' };
 
 const REPO_ERRORS = {
   no_installations: 'The app is not installed on any account you can see.',
@@ -37,11 +56,6 @@ const DEVICE_ERRORS = {
   client_id_changed: 'The app changed. Connect again.',
 };
 
-// info(text, label): the kit InfoTip for one detail in this panel.
-function info(text, label = 'More info') {
-  return { btn: kit.infoTip(text, { label }) };
-}
-
 function ghHref(url, text) {
   // Only fixed https://github.com/ links.
   return h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, text);
@@ -51,81 +65,203 @@ function line(...kids) {
   return h('div', { class: 'row gh-line' }, ...kids);
 }
 
+const spacer = () => h('span', { class: 'spacer', style: 'flex:1' });
+
+function msgEl() {
+  return h('div', { class: 'msg', role: 'status', 'aria-live': 'polite' });
+}
+function say(el, kind, text) {
+  el.className = `msg ${kind}`;
+  el.textContent = text;
+}
+
+// Move focus to el only if the user has not moved on while a request was
+// pending: focus is nowhere, or still on a control that started the action.
+function focusIfIdle(el, ...from) {
+  const a = document.activeElement;
+  if (!a || a === document.body || from.includes(a)) el.focus();
+}
+
 function fmtLeft(ms) {
   if (ms <= 0) return 'expired';
   const s = Math.ceil(ms / 1000);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
-// githubPanel(ctx, store, tokenFields): tokenFields() builds the PAT inputs.
-export function githubPanel(ctx, store, tokenFields) {
+// The effective credential per operation (SPEC §4.1 step 7), for Advanced.
+export function sourcesFacts(st) {
+  const s = (st.github_app && st.github_app.sources) || {};
+  return [
+    ['Polling', SOURCE_WORD[s.polling] || SOURCE_WORD.none],
+    ['Runner list', SOURCE_WORD[s.runners] || SOURCE_WORD.none],
+    ['Runner registration', SOURCE_WORD[s.registration] || SOURCE_WORD.none],
+  ];
+}
+
+// The watch list as rows. editable: each row has a remove button; a removal
+// is undone, not confirmed (the message offers Undo).
+export function watchList(store, { editable, onEmpty } = {}) {
+  const list = h('ul', { class: 'list-edit repo-list' });
+  const msg = msgEl();
+  const remove = async (r, rm) => {
+    const repos = store.st.watched_repos || [];
+    try {
+      await store.write({ watched_repos: repos.filter(x => x !== r) });
+    } catch (err) {
+      say(msg, 'err', err.message);
+      return;
+    }
+    // Undo stays offered after a failed retry, so a transient error can be
+    // retried.
+    const offerUndo = (kind, text) => {
+      const undo = h('button', { class: 'btn link', type: 'button' }, 'Undo');
+      undo.addEventListener('click', async () => {
+        const now = store.st.watched_repos || [];
+        try {
+          if (!now.includes(r)) await store.write({ watched_repos: [...now, r] });
+          say(msg, 'ok', `Watching ${r}.`);
+        } catch (err) {
+          offerUndo('err', `Couldn't restore ${r}: ${err.message}`);
+        }
+      });
+      msg.className = `msg ${kind}`;
+      msg.textContent = '';
+      msg.append(`${text} `, undo);
+      focusIfIdle(undo, rm);
+    };
+    offerUndo('', `Removed ${r}.`);
+  };
+  const paint = () => {
+    const repos = store.st.watched_repos || [];
+    list.textContent = '';
+    if (!repos.length) list.appendChild(h('li', { class: 'repo-empty' }, kit.emptyState({ text: 'No repositories.', inline: true, action: onEmpty || null })));
+    for (const r of repos) {
+      let rm = null;
+      if (editable) {
+        rm = store.button(h('button', { class: 'btn icon danger-quiet', type: 'button', 'aria-label': `Remove ${r}`, title: `Remove ${r}` }, lucide('trash-2')));
+        rm.addEventListener('click', () => remove(r, rm));
+      }
+      list.appendChild(h('li', null, h('span', { class: 'mono' }, r), rm));
+    }
+  };
+  paint();
+  store.onChange(paint);
+  return h('div', { class: 'gh-watch' }, list, msg);
+}
+
+// Type an owner/repo to watch. Settings → Advanced, token setups only: with
+// an app connection the repo picker is the way to add repos.
+export function repoAddForm(store) {
+  const msg = msgEl();
+  const input = h('input', { id: 'repo-add', type: 'text', class: 'mono', placeholder: 'owner/repo', 'aria-label': 'Repository to watch, as owner/repo', autocomplete: 'off', spellcheck: 'false' });
+  const form = h('form', { class: 'row repo-add' }, input, store.button(h('button', { class: 'btn', type: 'submit' }, withIcon('plus', 'Add repository'))));
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const repos = store.st.watched_repos || [];
+    const v = input.value.trim().replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/$/, '');
+    if (!REPO_RE.test(v)) { say(msg, 'err', 'Use owner/repo, for example acme/web.'); return; }
+    if (repos.includes(v)) { say(msg, 'err', `${v} is already watched.`); return; }
+    // Clear at once so the next repo can be typed while this one saves; put
+    // the value back only if the save fails and the box is still empty.
+    const submitted = input.value;
+    input.value = '';
+    try {
+      await store.write({ watched_repos: [...repos, v] });
+      say(msg, 'ok', `Watching ${v}.`);
+    } catch (err) {
+      if (input.value === '') input.value = submitted;
+      say(msg, 'err', err.message);
+    }
+  });
+  return h('div', { class: 'field' }, h('label', { for: 'repo-add' }, 'Add repository'), form, msg);
+}
+
+// githubCard(ctx, store, adv): adv.open(selector) opens Settings → Advanced
+// and focuses the element (the token fallback lives there).
+export function githubCard(ctx, store, adv) {
   const body = h('div', { class: 'gh-panel' });
-  const conn = store.st.github_app || { state: 'not_configured', sources: {} };
+  const st = store.st;
+  const conn = st.github_app || { state: 'not_configured', sources: {} };
+  if (conn.app_slug && !SLUG_RE.test(conn.app_slug)) conn.app_slug = '';
   const timers = new Set();
   const stop = () => { for (const t of timers) clearInterval(t); timers.clear(); };
-  // Stop polling once the panel leaves the page.
+  // Stop polling once the card leaves the page.
   const alive = () => body.isConnected;
   const every = (fn, ms) => { const t = setInterval(() => { if (!alive()) { stop(); return; } fn(); }, ms); timers.add(t); return t; };
-
   const reload = () => { stop(); ctx.reload({ quiet: true, force: true }); };
+  const fresh = () => { stop(); body.textContent = ''; };
 
-  const tokens = () => {
-    const det = h('details', { class: 'gh-tokens' }, h('summary', null, 'Use a token instead'), tokenFields());
-    if (conn.state === 'not_configured') det.open = true;
-    return det;
-  };
+  // Start the device flow from button b; errors go to msg.
+  async function startFlow(b, msg) {
+    b.disabled = true;
+    try {
+      paintCode(await api.githubDeviceStart());
+    } catch (err) {
+      b.disabled = false;
+      say(msg, 'err', err.status === 409 ? 'A connection is already pending.' : err.message);
+      if (err.status === 409) offerCancel(msg);
+    }
+  }
 
-  function sourcesLine() {
-    const s = conn.sources || {};
-    const i = info('Polling and runner list use the app when connected. Only the provision token registers runners.', 'About sources');
-    return [h('dl', { class: 'kv gh-sources' },
-      h('dt', null, 'Polling'), h('dd', null, SOURCE_WORD[s.polling] || 'none'),
-      h('dt', null, 'Runner list'), h('dd', null, SOURCE_WORD[s.runners] || 'none'),
-      h('dt', null, 'Registration'), h('dd', null, h('span', null, SOURCE_WORD[s.registration] || 'none'), ' ', i.btn))];
+  // Connect GitHub (or Reconnect). Without an app it opens the setup steps.
+  function connectButton({ primary = true, label = 'Connect GitHub', msg }) {
+    const b = h('button', { class: ['btn', primary ? 'primary' : null], type: 'button', id: 'gh-connect' }, withIcon('plug', label));
+    b.addEventListener('click', () => {
+      if (!appConfigured(st)) { paintSetup(); return; }
+      startFlow(b, msg);
+    });
+    return b;
   }
 
   function paintIdle(msgText) {
-    stop();
-    body.textContent = '';
-    if (conn.state === 'demo_disabled') {
-      body.append(line(pill('offline', 'Disabled in demo mode')));
+    fresh();
+    const msg = msgEl();
+    if (msgText) say(msg, 'err', msgText);
+    const view = cardState(st);
+    if (view === 'demo') {
+      body.append(line(pill('offline', 'Disabled in demo mode')), watchList(store, { editable: false }));
       return;
     }
-    if (conn.state === 'not_configured') {
-      const off = h('button', { class: 'btn', type: 'button', disabled: true }, withIcon('plug', 'Connect GitHub'));
-      const i = info(['No GitHub App client ID is set on this server yet.',
-        'Set github_app_client_id and github_app_slug in server.json, or use a token below.'], 'About Connect GitHub');
-      body.append(line(off, pill('offline', 'Not configured yet'), i.btn), tokens());
+    if (view === 'setup' || view === 'connect') {
+      body.append(line(connectButton({ msg })), msg);
       return;
     }
-    const connect = h('button', { class: 'btn primary', type: 'button' }, withIcon('plug', conn.state === 'reconnect_needed' ? 'Reconnect' : 'Connect GitHub'));
-    const msg = h('div', { class: 'msg', role: 'status', 'aria-live': 'polite' }, msgText || '');
-    if (msgText) msg.classList.add('err');
-    connect.addEventListener('click', async () => {
-      connect.disabled = true;
-      try {
-        const start = await api.githubDeviceStart();
-        paintCode(start);
-      } catch (err) {
-        msg.className = 'msg err';
-        msg.textContent = err.status === 409 ? 'A connection is already pending. Cancel it first.' : err.message;
-        connect.disabled = false;
-        if (err.status === 409) offerCancel(msg);
-      }
-    });
-    if (conn.state === 'reconnect_needed') {
-      const why = conn.reason === 'client_id_changed'
-        ? 'This connection was made with another app client ID.'
-        : conn.reason === 'refresh_expired'
-          ? 'The refresh token expired.'
-          : 'GitHub rejected the refresh token: it may have been used elsewhere, or the server stopped mid-refresh. Reconnect, and revoke the grant on GitHub if you did not expect this.';
-      const i = info(why, 'Why');
-      body.append(line(pill('warn', 'Reconnect needed'), conn.login ? h('span', { class: 'mono' }, `@${conn.login}`) : null, i.btn),
-        line(connect, disconnectButton()), msg, ...sourcesLine(), tokens());
+    if (view === 'token') {
+      // The token keeps polling until an app connection is confirmed.
+      const upgrade = connectButton({ primary: false, label: tokenAction(st), msg });
+      body.append(
+        line(pill('pass', 'Connected with a token'), spacer(), upgrade),
+        msg,
+        watchList(store, { editable: true, onEmpty: { label: 'Add repository', icon: 'plus', small: true, onClick: () => adv.open('#repo-add') } }));
       return;
     }
-    const app = conn.app_slug ? h('span', { class: 'muted small' }, `App: ${conn.app_slug}`) : null;
-    body.append(line(connect, app), msg, ...sourcesLine(), tokens());
+    // reconnect
+    const why = conn.reason === 'client_id_changed'
+      ? 'Made with another app client ID.'
+      : conn.reason === 'refresh_expired'
+        ? 'The refresh token expired.'
+        : ['GitHub rejected the refresh token.', 'The grant was revoked or the token used elsewhere, or the server stopped mid-refresh. Revoke the grant on GitHub if you did not expect this.'];
+    body.append(
+      line(pill('warn', 'Reconnect needed'), conn.login ? h('strong', { class: 'mono' }, `@${conn.login}`) : null, kit.infoTip(why, { label: 'Why' }),
+        spacer(), connectButton({ label: 'Reconnect', msg }), disconnectButton()),
+      msg,
+      watchList(store, { editable: false }));
+  }
+
+  function paintSetup() {
+    fresh();
+    body.append(setupStep({
+      st,
+      back: () => { paintIdle(''); const b = body.querySelector('#gh-connect'); if (b) b.focus(); },
+      connect: startFlow,
+      // Repaint from fresh Settings, straight back into the steps.
+      saved: async () => {
+        try { Object.assign(st, await api.settings()); } catch { /* keep */ }
+        paintSetup();
+      },
+    }));
+    const first = body.querySelector('#gh-setup-connect:not(:disabled), a.btn.primary, button.primary');
+    if (first) first.focus();
   }
 
   function offerCancel(msg) {
@@ -138,8 +274,7 @@ export function githubPanel(ctx, store, tokenFields) {
   }
 
   function paintCode(start) {
-    stop();
-    body.textContent = '';
+    fresh();
     const exp = new Date(start.expires_at).getTime();
     const code = h('code', { class: 'gh-code mono', 'aria-label': 'Device code' }, start.user_code);
     const copy = h('button', { class: 'btn', type: 'button' }, withIcon('copy', 'Copy'));
@@ -160,36 +295,35 @@ export function githubPanel(ctx, store, tokenFields) {
       line(h('span', { class: 'flabel' }, 'Code'), code, copy),
       line(h('span', { class: 'flabel' }, 'Enter at'), ghHref(DEVICE_URL, DEVICE_URL)),
       h('dl', { class: 'kv' },
-        h('dt', null, 'App'), h('dd', null, owner || 'n/a'),
+        h('dt', null, 'App'), h('dd', null, owner || 'Verify the app name on GitHub'),
         h('dt', null, 'Expires in'), h('dd', null, left)),
       h('p', { class: 'gh-warn small' }, pill('warn', 'Enter only a code you just requested here. Never enter a code someone sends you.')),
       line(cancel), status);
     every(() => { left.textContent = fmtLeft(exp - Date.now()); }, 1000);
     const poll = async () => {
-      let st;
-      try { st = await api.githubDeviceStatus(); } catch (err) { status.textContent = err.message; return; }
+      let s;
+      try { s = await api.githubDeviceStatus(); } catch (err) { status.textContent = err.message; return; }
       if (!alive()) return;
-      if (st.state === 'pending') return;
-      if (st.state === 'awaiting_confirmation') { paintConfirm(st); return; }
-      paintEnded(st);
+      if (s.state === 'pending') return;
+      if (s.state === 'awaiting_confirmation') { paintConfirm(s); return; }
+      paintEnded(s);
     };
     every(poll, Math.max(2, Math.min(start.interval_s || 5, 5)) * 1000);
+    copy.focus();
   }
 
-  function paintConfirm(st) {
-    stop();
-    body.textContent = '';
+  function paintConfirm(s) {
+    fresh();
     const ok = h('button', { class: 'btn primary', type: 'button' }, withIcon('check', 'Confirm'));
     const no = h('button', { class: 'btn', type: 'button' }, 'Not me');
-    const msg = h('div', { class: 'msg', role: 'status', 'aria-live': 'polite' });
+    const msg = msgEl();
     ok.addEventListener('click', async () => {
       ok.disabled = no.disabled = true;
       try {
-        await api.githubDeviceConfirm(st.flow_id);
+        await api.githubDeviceConfirm(s.flow_id);
         reload();
       } catch (err) {
-        msg.className = 'msg err';
-        msg.textContent = err.message;
+        say(msg, 'err', err.message);
         ok.disabled = no.disabled = false;
       }
     });
@@ -198,11 +332,12 @@ export function githubPanel(ctx, store, tokenFields) {
       reload();
     });
     body.append(
-      line(h('span', null, 'Connect as'), h('strong', { class: 'mono' }, `@${st.login}`), h('span', { class: 'faint small mono' }, `id ${st.user_id}`)),
+      line(h('span', null, 'Connect as'), h('strong', { class: 'mono' }, `@${s.login}`), h('span', { class: 'faint small mono' }, `id ${s.user_id}`)),
       line(ok, no), msg);
+    focusIfIdle(ok);
   }
 
-  function paintEnded(st) {
+  function paintEnded(s) {
     const text = {
       denied: 'Denied on GitHub.',
       expired: 'The code expired.',
@@ -210,9 +345,9 @@ export function githubPanel(ctx, store, tokenFields) {
       connected: '',
       other_session: 'Another session is connecting.',
       none: '',
-      error: DEVICE_ERRORS[st.error] || `Failed (${st.error || 'error'}).`,
-    }[st.state];
-    if (st.state === 'connected') { reload(); return; }
+      error: DEVICE_ERRORS[s.error] || `Failed (${s.error || 'error'}).`,
+    }[s.state];
+    if (s.state === 'connected') { reload(); return; }
     paintIdle(text || '');
   }
 
@@ -243,122 +378,159 @@ export function githubPanel(ctx, store, tokenFields) {
     return b;
   }
 
+  // Disconnect is local only: the grant stays on GitHub until revoked there.
   function paintDisconnected() {
-    stop();
-    body.textContent = '';
-    const s = store.st;
-    const next = s.github_token_set ? 'poll token' : 'nothing';
-    const i = info('Local only. The grant stays on GitHub until you revoke it there.', 'About disconnect');
+    fresh();
     const done = h('button', { class: 'btn', type: 'button' }, 'Done');
     done.addEventListener('click', reload);
     body.append(
-      line(pill('offline', 'Disconnected here'), i.btn),
-      line(h('span', { class: 'muted small' }, `Polling now uses: ${next}`)),
-      line(ghHref(REVOKE_URL, 'Revoke on GitHub'), h('span', { class: 'faint' }, '·'), ghHref(INSTALLS_URL, 'Uninstall the app')),
-      line(done));
+      line(pill('offline', 'Disconnected here'), kit.infoTip('Local only. The grant stays on GitHub until you revoke it there.', { label: 'About disconnect' })),
+      line(ghHref(REVOKE_URL, 'Revoke on GitHub'), h('span', { class: 'faint' }, '·'), ghHref(INSTALLS_URL, 'Uninstall the app'), spacer(), done));
+    done.focus();
   }
 
   function paintConnected() {
-    stop();
-    body.textContent = '';
-    const when = conn.connected_at ? new Date(conn.connected_at).toLocaleDateString('en-GB') : '';
+    fresh();
     body.append(
-      line(pill('pass', 'Connected'), h('span', null, 'as'), h('strong', { class: 'mono' }, `@${conn.login}`),
-        when ? h('span', { class: 'faint small' }, `since ${when}`) : null, h('span', { style: 'flex:1' }), disconnectButton()),
-      ...sourcesLine(),
-      repoPicker(),
-      tokens());
+      line(pill('pass', 'Connected'), h('strong', { class: 'mono' }, `@${conn.login}`), spacer(), disconnectButton()),
+      repoPicker());
   }
 
+  // The watch list as tick boxes over the app's installed repos. Watched
+  // repos the app cannot see are kept on save.
   function repoPicker() {
     const wrap = h('div', { class: 'gh-repos' });
-    const head = h('div', { class: 'row' }, h('span', { class: 'flabel' }, 'Repos to watch'));
-    const list = h('div', { class: 'gh-repo-list' }, ui.loading('Loading repos…'));
-    const msg = h('div', { class: 'msg', role: 'status', 'aria-live': 'polite' });
+    const list = h('div', { class: 'gh-repo-list', role: 'group', 'aria-label': 'Repositories to watch' }, ui.loading('Loading repos…'));
+    const msg = msgEl();
     const save = store.button(h('button', { class: 'btn primary', type: 'button', disabled: true }, withIcon('save', 'Save')));
-    const retry = h('button', { class: 'btn small', type: 'button', 'aria-label': 'Reload the repo list' }, withIcon('refresh-cw', 'Retry'));
-    head.append(h('span', { style: 'flex:1' }), retry);
-    wrap.append(head, list, h('div', { class: 'row' }, save, msg));
+    const count = h('span', { class: 'muted small' });
+    wrap.append(h('div', { class: 'row gh-repos-head' }, h('span', { class: 'flabel' }, 'Repositories'), count), list, h('div', { class: 'row' }, save, msg));
     let boxes = [];
     let shown = [];
+    const watchedSet = () => new Set((store.st.watched_repos || []).map(r => r.toLowerCase()));
+    const ticked = () => boxes.filter(b => b.cb.checked).map(b => b.cb.value);
+    // Save is on only when the ticks differ from the saved watch list.
+    const dirty = () => {
+      const w = watchedSet();
+      return boxes.some(b => b.cb.checked !== w.has(b.cb.value.toLowerCase()));
+    };
+    const gate = () => {
+      save.disabled = store.busy || !dirty();
+      save.classList.toggle('hidden', !boxes.length);
+      count.textContent = boxes.length ? `${ticked().length} of ${boxes.length} watched` : '';
+    };
     const load = async () => {
       list.textContent = '';
       list.append(ui.loading('Loading repos…'));
-      msg.textContent = '';
+      say(msg, '', '');
       let res;
       try { res = await api.githubRepos(); } catch (err) {
         list.textContent = '';
-        list.append(h('div', { class: 'msg err' }, err.message));
+        list.append(kit.errorState({ what: 'repositories', err, retry: load, inline: true }));
         return;
       }
       list.textContent = '';
-      const watched = new Set((store.st.watched_repos || []).map(r => r.toLowerCase()));
+      const watched = watchedSet();
       shown = res.items || [];
       boxes = shown.map(r => {
-        const cb = h('input', { type: 'checkbox', value: r.full_name, checked: watched.has(r.full_name) });
+        const cb = h('input', { type: 'checkbox', value: r.full_name, checked: watched.has(r.full_name.toLowerCase()) });
+        cb.addEventListener('change', () => { say(msg, '', ''); gate(); });
         return { cb, row: h('label', { class: 'row gh-repo' }, cb, h('span', { class: 'mono' }, r.full_name), r.private ? h('span', { class: 'faint small' }, 'private') : null) };
       });
       for (const b of boxes) list.append(b.row);
-      if (res.error) {
-        const err = h('div', { class: 'row msg err' }, REPO_ERRORS[res.error] || res.error);
-        if (res.error === 'no_installations' && res.install_url && /^https:\/\/github\.com\/apps\/[a-z0-9-]+\/installations\/new$/.test(res.install_url)) {
-          err.append(ghHref(res.install_url, 'Install on GitHub'));
-        }
-        list.append(err);
+      // B4: the installations' permissions are checked on every listing.
+      const warn = wrap.querySelector('.gh-perm-warn');
+      const pw = permWarning(res.extra_permissions) || h('span', { class: 'gh-perm-warn hidden' });
+      if (warn) warn.replaceWith(pw); else wrap.prepend(pw);
+      if (res.error === 'no_installations') {
+        list.append(installRow(res.install_url, load));
+      } else if (res.error) {
+        const retry = h('button', { class: 'btn small', type: 'button' }, withIcon('refresh-cw', 'Retry'));
+        retry.addEventListener('click', load);
+        list.append(h('div', { class: 'row msg err gh-repo-err' }, REPO_ERRORS[res.error] || res.error, retry));
       }
-      const others = [...watched].filter(r => !shown.some(s => s.full_name === r));
+      const others = (store.st.watched_repos || []).filter(r => !shown.some(s => s.full_name.toLowerCase() === r.toLowerCase()));
       if (others.length) {
-        const i = info(`Watched but not visible to the app: ${others.join(', ')}. Saving keeps them.`, 'Other watched repos');
-        list.append(line(h('span', { class: 'faint small' }, `${others.length} other watched`), i.btn));
+        list.append(line(h('span', { class: 'faint small' }, `${others.length} more watched`),
+          kit.infoTip([`Watched but not visible to the app: ${others.join(', ')}.`, 'Saving keeps them.'], { label: 'Other watched repos' })));
       }
-      if (!shown.length && !res.error) list.append(h('div', { class: 'muted small' }, 'No repos.'));
-      save.disabled = store.busy || !shown.length;
+      if (!shown.length && !res.error) list.append(kit.emptyState({ text: 'No repositories.', inline: true }));
+      gate();
+      if (wrap.dataset.focus && boxes.length) { delete wrap.dataset.focus; boxes[0].cb.focus(); }
     };
-    retry.addEventListener('click', load);
+    store.onChange(gate);
     save.addEventListener('click', async () => {
-      const shownNames = new Set(shown.map(r => r.full_name));
+      const shownNames = new Set(shown.map(r => r.full_name.toLowerCase()));
       const keep = (store.st.watched_repos || []).filter(r => !shownNames.has(r.toLowerCase()));
-      const ticked = boxes.filter(b => b.cb.checked).map(b => b.cb.value);
-      if (keep.length + ticked.length > 50) { msg.className = 'msg err'; msg.textContent = 'At most 50 repos.'; return; }
+      const next = [...keep, ...ticked()];
+      if (next.length > MAX_REPOS) { say(msg, 'err', `At most ${MAX_REPOS} repos.`); return; }
       try {
-        await store.write({ watched_repos: [...keep, ...ticked] });
-        msg.className = 'msg ok';
-        msg.textContent = 'Saved.';
+        await store.write({ watched_repos: next });
+        say(msg, 'ok', 'Saved.');
       } catch (err) {
-        msg.className = 'msg err';
-        msg.textContent = err.message;
+        say(msg, 'err', err.message);
       }
+      gate();
     });
     load();
     return wrap;
   }
 
+  // Nothing installed yet: "Install on your repos". With a known slug that
+  // is a link; a dashboard-created app without one asks for its address.
+  function installRow(installURL, reload) {
+    const retry = h('button', { class: 'btn small', type: 'button' }, withIcon('refresh-cw', 'Retry'));
+    retry.addEventListener('click', reload);
+    if (installURL && /^https:\/\/github\.com\/apps\/[a-z0-9-]+\/installations\/new$/.test(installURL)) {
+      return h('div', { class: 'row gh-install' }, h('a', { class: 'btn primary', href: installURL, target: '_blank', rel: 'noopener noreferrer' }, withIcon('arrow-right', 'Install on your repos')), retry);
+    }
+    const input = h('input', { type: 'url', class: 'mono', placeholder: 'https://github.com/apps/…', 'aria-label': 'App address on GitHub', autocomplete: 'off', spellcheck: 'false', style: 'flex:1;min-width:200px' });
+    const save = h('button', { class: 'btn primary', type: 'submit' }, 'Save');
+    const msg = msgEl();
+    const form = h('form', { class: 'row', novalidate: true }, input, save);
+    form.addEventListener('submit', async e => {
+      e.preventDefault();
+      if (!APP_URL_RE.test(input.value.trim())) { say(msg, 'err', 'Paste https://github.com/apps/<name>.'); input.focus(); return; }
+      save.disabled = true;
+      try {
+        await api.githubAppSave({ app_url: input.value.trim() });
+        reload();
+      } catch (err) {
+        say(msg, 'err', err.message);
+        save.disabled = false;
+      }
+    });
+    return h('div', { class: 'gh-install' },
+      h('div', { class: 'row gh-line' }, h('span', { class: 'gh-step-title' }, 'Install on your repos'),
+        kit.infoTip(['Paste the app\'s address from github.com/settings/apps, then install it from there.', 'Then Retry.'], { label: 'About installing the app' }), spacer(), retry),
+      form, msg);
+  }
+
+  // A flow this session started survives a page reload as status only (the
+  // code is never stored in the browser).
   const resume = async () => {
-    // A flow this session started survives a page reload as status only (the
-    // code is never stored in the browser).
     try {
-      const st = await api.githubDeviceStatus();
-      if (st.state === 'awaiting_confirmation') { paintConfirm(st); return; }
-      if (st.state === 'pending') {
-        stop();
-        body.textContent = '';
-        const cancel = h('button', { class: 'btn', type: 'button' }, 'Cancel');
+      const s = await api.githubDeviceStatus();
+      if (s.state === 'awaiting_confirmation') { paintConfirm(s); return; }
+      if (s.state === 'pending') {
+        fresh();
+        const cancel = h('button', { class: 'btn', type: 'button' }, withIcon('x', 'Cancel'));
         cancel.addEventListener('click', async () => { try { await api.githubDeviceCancel(); } catch { /* idempotent */ } reload(); });
-        body.append(line(pill('running', 'Waiting for GitHub'), cancel));
+        body.append(line(pill('running', 'Waiting for GitHub'), spacer(), cancel));
         every(async () => {
-          const s = await api.githubDeviceStatus().catch(() => null);
-          if (s && s.state !== 'pending') { if (s.state === 'awaiting_confirmation') paintConfirm(s); else paintEnded(s); }
+          const n = await api.githubDeviceStatus().catch(() => null);
+          if (n && n.state !== 'pending') { if (n.state === 'awaiting_confirmation') paintConfirm(n); else paintEnded(n); }
         }, 3000);
       }
     } catch { /* keep the idle view */ }
   };
 
-  if (conn.app_slug && !SLUG_RE.test(conn.app_slug)) conn.app_slug = '';
-  if (conn.state === 'connected') paintConnected();
+  const view = cardState(st);
+  if (view === 'connected') paintConnected();
   else paintIdle('');
-  if (conn.state === 'disconnected' || conn.state === 'reconnect_needed') resume();
+  if (shouldResume(st)) resume();
+
   const p = ui.panel('GitHub', body);
-  p.querySelector('.panel-head h2').after(kit.infoTip(['Connect GitHub: a read-only GitHub App (Actions, Administration and Metadata: read), through the device flow.',
-    'It never registers runners: only the provision token does.'], { label: 'About GitHub' }));
+  p.id = 'github';
   return p;
 }

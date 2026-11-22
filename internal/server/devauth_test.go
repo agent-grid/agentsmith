@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
 )
 
 // devToken is the dev server's current one-time sign-in token.
@@ -425,5 +427,28 @@ func TestDevSignInLinkOverTLS(t *testing.T) {
 	// The rotated link in the file is https too.
 	if b, _ := os.ReadFile(path); !strings.HasPrefix(string(b), "https://"+addr+devSignInPath+"?t=") || string(b) == link+"\n" {
 		t.Fatalf("rotated sign-in file %q", b)
+	}
+}
+
+// Codex slot 1, final: under --dev the session lives in memory, and the
+// device flow's pending-owner check, polling and confirmation must accept
+// it. One-time link sign-in, a pasted Client ID, the flow, then confirm.
+func TestDevSessionConnectsGitHub(t *testing.T) {
+	e := newDevEnv(t, "")
+	f := newFakeGitHub(t)
+	e.srv.gh.oauthBase = f.ts.URL
+	e.srv.jobs.githubBase = f.ts.URL
+	e.srv.gh.device.unit = time.Millisecond
+	devSignIn(t, e)
+	e.mustStatus(http.StatusOK, "PUT", "/api/ui/github/app", api.GitHubAppSetup{ClientID: testUIClientID})
+	f.answers("pending", "ok")
+	e.mustStatus(http.StatusOK, "POST", "/api/ui/github/device", struct{}{})
+	// A second start from the same live dev session is the pending-flow 409,
+	// not a takeover of a flow whose owner looked expired.
+	e.mustStatus(http.StatusConflict, "POST", "/api/ui/github/device", struct{}{})
+	st := e.waitState(api.DeviceAwaiting)
+	conn := decode[api.GitHubConnection](t, e.mustStatus(http.StatusOK, "POST", "/api/ui/github/device/confirm", api.GitHubDeviceConfirm{FlowID: st.FlowID}))
+	if conn.State != api.GitHubAppConnected || conn.ClientID != testUIClientID || conn.ClientIDSource != api.AppSourceDashboard {
+		t.Fatalf("connection: %+v", conn)
 	}
 }

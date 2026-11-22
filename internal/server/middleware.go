@@ -52,7 +52,7 @@ func (s *Server) wrap(h http.Handler) http.Handler {
 		rec := &statusRecorder{ResponseWriter: w}
 		if !s.hostAllowed(r) {
 			writeError(rec, http.StatusMisdirectedRequest, "forbidden", "unknown Host; use this dashboard's own address")
-			s.Log.Info("http", "method", r.Method, "path", r.URL.Path, "status", http.StatusMisdirectedRequest, "ip", clientIP(r), "host_rejected", true)
+			s.Log.Info("http", "method", r.Method, "path", logPath(r.URL.Path), "status", http.StatusMisdirectedRequest, "ip", clientIP(r), "host_rejected", true)
 			return
 		}
 		defer func() {
@@ -61,7 +61,7 @@ func (s *Server) wrap(h http.Handler) http.Handler {
 					panic(v)
 				}
 				// The panic value may hold request data: log a fixed line only.
-				s.Log.Error("panic serving request", "method", r.Method, "path", r.URL.Path)
+				s.Log.Error("panic serving request", "method", r.Method, "path", logPath(r.URL.Path))
 				if rec.status == 0 {
 					writeError(rec, http.StatusInternalServerError, "internal", "internal error")
 				}
@@ -74,9 +74,15 @@ func (s *Server) wrap(h http.Handler) http.Handler {
 			if status < 400 && (r.URL.Path == "/api/agent/v1/heartbeat" || r.Method == http.MethodGet) {
 				level = s.Log.Debug
 			}
-			level("http", "method", r.Method, "path", r.URL.Path, "status", status,
+			level("http", "method", r.Method, "path", logPath(r.URL.Path), "status", status,
 				"dur_ms", time.Since(start).Milliseconds(), "ip", clientIP(r))
 		}()
+		// The join route is served before the ServeMux, whose path cleaning
+		// would answer an unclean /join path with a 301 (SPEC.md §5.3).
+		if isJoinPath(r.URL.Path) {
+			s.handleJoin(rec, r)
+			return
+		}
 		h.ServeHTTP(rec, r)
 	})
 }

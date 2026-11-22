@@ -286,7 +286,7 @@ func jobEndpointRequests(t *testing.T, s *Server) func(string) *httptest.Respons
 	return func(path string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Host = "localhost:7878" // passes the Host check for any listen address on :7878
-		req.AddCookie(&http.Cookie{Name: "as_session", Value: session})
+		req.AddCookie(&http.Cookie{Name: s.sessionCookieName(), Value: session})
 		w := httptest.NewRecorder()
 		s.Handler().ServeHTTP(w, req)
 		return w

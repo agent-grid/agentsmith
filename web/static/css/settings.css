@@ -20,6 +20,39 @@
 .btn.icon:hover { background: var(--as-surface-2); border-color: var(--as-border); color: var(--as-text); }
 .btn.icon.danger-quiet:hover, .btn.icon.danger-quiet:focus-visible { color: var(--as-fail); }
 
+/* Settings: one column, the GitHub card then Advanced */
+.settings-col { max-width: 720px; }
+.gh-panel .msg:empty { display: none; }
+.gh-panel .gh-line:last-child { margin-bottom: 0; }
+/* Set up GitHub: three numbered steps, one line each */
+.gh-setup-title { font-size: 13px; font-weight: 600; margin: 0; }
+.gh-steps { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
+.gh-step { display: grid; grid-template-columns: 22px 1fr; gap: 10px; align-items: start; }
+.gh-step-n {
+  width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--as-border-strong); color: var(--as-text-muted); font-size: 11.5px; font-variant-numeric: tabular-nums;
+}
+.gh-step.done .gh-step-n { border-color: var(--as-pass); color: var(--as-pass); }
+.gh-step-n .ico { width: 13px; height: 13px; }
+.gh-step-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.gh-step-head { gap: 4px; min-height: 22px; }
+.gh-step-title { font-size: 13px; font-weight: 600; }
+.gh-step-note { color: var(--as-text-muted); }
+.gh-step a.btn[aria-disabled=true] { opacity: 0.5; pointer-events: none; }
+.gh-install { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; }
+.gh-perm-warn { margin: 4px 0 8px; }
+.adv-note { margin-top: 8px; }
+.gh-repos-head { justify-content: space-between; }
+.gh-repo-err { margin-top: 6px; }
+.gh-watch { margin-top: 10px; }
+.gh-watch .list-edit { margin: 0; }
+
+/* Advanced: collapsed by default; sections are headed, not boxed */
+.advanced .adv-section { padding: 0 0 0 16px; max-width: 560px; }
+.advanced .adv-section h3 { font-size: 12px; font-weight: 600; color: var(--as-text-muted); margin: 14px 0 8px; }
+.advanced .field .flabel { color: var(--as-text); font-size: 12.5px; }
+.advanced .kv { padding: 0; }
+
 /* Watched repositories */
 .repo-list li { min-height: 36px; padding: 2px 0; }
 .repo-list li.repo-empty { border-bottom: 1px solid var(--as-border); }
@@ -28,7 +61,7 @@
 .repo-add input { flex: 1; }
 .msg .btn.link { font-size: inherit; color: var(--as-text); }
 
-/* Two-way choice with a revealed value (capacity target) */
+/* Two-way choice with a revealed value (Capacity → Edit target) */
 .choice { display: flex; align-items: center; gap: 6px 16px; flex-wrap: wrap; border: 0; margin: 0 0 12px; padding: 0; min-height: 30px; }
 .choice-opt { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .choice input[type=radio] { margin: 0; accent-color: var(--as-text); }
@@ -42,7 +75,12 @@
 }
 #add-machine .chip.warn { color: var(--as-warn); border-color: currentColor; }
 
-/* Add machine */
+/* Add machine: a dialog on Machines */
+.dlg.dlg-wide { width: min(600px, calc(100vw - 32px)); }
+.dlg-head { gap: 6px; margin-bottom: 14px; }
+.dlg-head h2 { margin: 0; }
+.dlg-actions { align-items: center; flex-wrap: wrap; }
+.dlg-actions .msg { min-height: 0; }
 .runner-limits { gap: 6px; }
 .runner-spec { border-left: 2px solid var(--as-border-strong); padding-left: 12px; margin: 0 0 12px; }
 .gate-reason { display: inline-flex; align-items: center; gap: 8px; color: var(--as-text-muted); font-size: 12px; }
@@ -64,3 +102,16 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 .facts > summary:focus-visible { outline: none; box-shadow: var(--as-focus); border-radius: var(--as-radius-sm); }
 .facts .kv { padding: 4px 0 0 16px; }
 .login-label .infotip-pop code { white-space: nowrap; }
+
+/* An empty status line in a dialog takes no room */
+.dlg .msg:empty { display: none; }
+
+/* Add machine dialog: command first, then status, then Options */
+.am-cmd { margin-top: 0; border-top: 0; padding-top: 0; }
+.am-cmd .cmd pre { margin: 0; }
+.am-line { margin-top: 8px; }
+.am-status { margin: 12px 0 4px; min-height: 22px; gap: 10px; }
+.am-options { margin: 10px 0 0; }
+.am-options form { padding: 8px 0 0 16px; }
+.am-full { margin: 8px 0 0; }
+.am-full .cmd { margin-top: 6px; }

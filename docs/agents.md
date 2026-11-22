@@ -187,7 +187,7 @@ Stop here if the agent runs inside the runner account. Step 4 registers runners 
 
 Decide now whether the join should also create the runner:
 
-- **Join token with a runner (preferred).** The dashboard mints the GitHub registration token itself, so no GitHub credential comes near the CI machine. The repo must be on the dashboard's watch list, and the dashboard needs a provision token. Then [step 5](#5-add-a-runner) is not needed. (In the UI: Settings → Add machine, tick "create a runner" with repo `acme/web`, label `as-build-1` and no default labels.)
+- **Join token with a runner (preferred).** The dashboard mints the GitHub registration token itself, so no GitHub credential comes near the CI machine. The repo must be on the dashboard's watch list, and the dashboard needs a provision token. Then [step 5](#5-add-a-runner) is not needed. (In the UI: Machines → Add machine → Options, tick "Also create a runner" with repo `acme/web`, label `as-build-1` and no default labels.)
 - **Join token without a runner.** For a machine that gets its runner later, from a registration token you mint on the admin side ([step 5](#5-add-a-runner)).
 
 On the dashboard host, as the account that owns the dashboard's data directory, create the token straight into a new `0600` file and check it was saved. The `server` commands find the data directory at `~/.agentsmith/server` (`/var/lib/agentsmith` as root, `$AGENTSMITH_HOME/server` when that is set); if the dashboard uses another directory, add `--data-dir DIR` to every `agentsmith server …` command, here and in [For the admin](#for-the-admin-set-up-the-dashboard-without-prompts). The token never appears in the output. Run **one** of these blocks, once: each run makes a new token. The block's exit status says whether it worked.
@@ -214,7 +214,9 @@ out=$(mktemp) &&
 rc=$?; rm -f "$out"; (exit "$rc")
 ```
 
-`token create` writes the token on line 1 and the install command on line 2 to stdout, which the block sends to the file. Only the expiry note reaches the terminal. `--json` prints `{"token", "expires_at", "command"}`; that also holds the token, so capture it to a file the same way.
+`token create` writes the token on line 1 and the install command on line 2 to stdout, which the block sends to the file. Only the expiry note reaches the terminal. `--json` prints `{"id", "token", "expires_at", "command"}`; that also holds the token, so capture it to a file the same way.
+
+For a person pasting on the machine instead, `agentsmith server token create --short` prints a short join code (`asc_…`, single use, 15 minutes) on line 1, the short command `curl -fsS [--noproxy '*'] <server-url>/join/<code> | sh` on line 2 and the full command on line 3. `agentsmith join` takes an `asc_` code like any join token.
 
 Copy the file to the account that runs `join` (the admin account in path A, the runner account in path B) over a channel you trust, such as `scp` over the overlay network. Never send it through chat. Keep the name `~/.agentsmith-join-token` there too, so the step 4 blocks find it; the name is only this runbook's convention.
 

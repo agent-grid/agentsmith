@@ -22,7 +22,7 @@ export function mockMode() {
     if (q.has('mock')) {
       const v = q.get('mock');
       if (v === '0' || v === 'off') sessionStorage.removeItem(MOCK_KEY);
-      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd'].includes(v) ? v : '1');
+      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller'].includes(v) ? v : '1');
     }
     return sessionStorage.getItem(MOCK_KEY) || '';
   } catch {
@@ -114,11 +114,15 @@ export const api = {
   release: () => call('GET', '/api/ui/release'),
   settings: () => call('GET', '/api/ui/settings'),
   saveSettings: s => call('PUT', '/api/ui/settings', s),
+  // Only the fields given change (SettingsPatch): today the capacity target.
+  patchSettings: p => call('PATCH', '/api/ui/settings', p),
   // kind: 'poll' (the poller's read token) or 'provision' (optional, only
   // used to register runners).
   setToken: (token, kind = 'poll') => call('PUT', `/api/ui/settings/github-token${qs({ kind })}`, { token, kind }),
   clearToken: (kind = 'poll') => call('DELETE', `/api/ui/settings/github-token${qs({ kind })}`, { token: '', kind }),
   createJoinToken: req => call('POST', '/api/ui/join-tokens', req),
+  joinTokenStatus: id => call('GET', `/api/ui/join-tokens/${encodeURIComponent(id)}`),
+  revokeJoinToken: id => call('DELETE', `/api/ui/join-tokens/${encodeURIComponent(id)}`, {}),
   // Connect GitHub (SPEC.md §4.1).
   githubDeviceStart: () => call('POST', '/api/ui/github/device', {}),
   githubDeviceStatus: () => call('GET', '/api/ui/github/device'),
@@ -128,4 +132,7 @@ export const api = {
   githubRepos: () => call('GET', '/api/ui/github/repos'),
   githubConnection: () => call('GET', '/api/ui/github/connection'),
   githubDisconnect: () => call('DELETE', '/api/ui/github/connection', {}),
+  // body: { client_id } or { app_url } (SPEC §4.1, Set up GitHub)
+  githubAppSave: body => call('PUT', '/api/ui/github/app', body),
+  githubAppClear: () => call('DELETE', '/api/ui/github/app', {}),
 };

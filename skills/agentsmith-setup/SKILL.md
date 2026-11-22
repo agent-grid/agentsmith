@@ -106,7 +106,7 @@ The binary is `/usr/local/bin/agentsmith` in path A and `$HOME/.local/bin/agents
 
 ## 3. Join token [admin]
 
-Prefer a join token that creates the runner, so no GitHub credential reaches the CI machine. The repo must be watched and the dashboard needs a provision token. (In the UI: Settings → Add machine → create a runner, label `as-build-1`, no default labels.) On the dashboard host, as the account that owns the data directory, create it straight into a `0600` file (add `--data-dir DIR` to `agentsmith server …` commands if the dashboard does not use the default `~/.agentsmith/server`, or `/var/lib/agentsmith` as root). Run one block, once: each run makes a token. The exit status says whether it worked.
+Prefer a join token that creates the runner, so no GitHub credential reaches the CI machine. The repo must be watched and the dashboard needs a provision token. (In the UI: Machines → Add machine → Options → Also create a runner, label `as-build-1`, no default labels.) For a person pasting by hand, `agentsmith server token create --short` prints a short join link (`curl -fsS … /join/<code> | sh`, single use, 15 minutes) on line 2; scripts keep the long token below. On the dashboard host, as the account that owns the data directory, create it straight into a `0600` file (add `--data-dir DIR` to `agentsmith server …` commands if the dashboard does not use the default `~/.agentsmith/server`, or `/var/lib/agentsmith` as root). Run one block, once: each run makes a token. The exit status says whether it worked.
 
 With a runner:
 

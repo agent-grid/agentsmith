@@ -730,6 +730,13 @@ type Settings struct {
 	GitHubApp          *GitHubConnection `json:"github_app,omitempty"`  // read-only; the app connection and effective sources
 }
 
+// SettingsPatch is PATCH /api/ui/settings: only the fields present change.
+// Today that is the capacity target, so saving it never rewrites the watch
+// list another tab or panel changed meanwhile.
+type SettingsPatch struct {
+	MergesPerDayTarget *float64 `json:"merges_per_day_target,omitempty"`
+}
+
 // SetTokenRequest sets a GitHub token. Kind "poll" (default) is the read
 // token the poller uses; "provision" is an optional token used only to mint
 // runner registration tokens (falls back to the poll token when unset).
@@ -740,16 +747,41 @@ type SetTokenRequest struct {
 }
 
 type JoinTokenRequest struct {
-	TTLMinutes int         `json:"ttl_minutes,omitempty"` // default 60, max 10080 (max 60 with Runner)
-	Uses       int         `json:"uses,omitempty"`        // default 1, max 50 (exactly 1 with Runner)
+	TTLMinutes int         `json:"ttl_minutes,omitempty"` // default 60, max 10080 (max 60 with Runner); short: default 15, max 60
+	Uses       int         `json:"uses,omitempty"`        // default 1, max 50 (exactly 1 with Runner or short)
 	Runner     *RunnerSpec `json:"runner,omitempty"`
+	// Kind "short" makes an asc_ join code for the short command
+	// `curl -fsS … /join/<code> | sh`; "" or "long" an asj_ token.
+	Kind string `json:"kind,omitempty"`
+}
+
+// Join token kinds (JoinTokenRequest.Kind).
+const (
+	JoinKindLong  = "long"
+	JoinKindShort = "short"
+)
+
+// JoinCode is GET /api/ui/join-tokens/{id}: what happened to one join
+// token. It never carries the token.
+type JoinCode struct {
+	ID        int64      `json:"id"`
+	Kind      string     `json:"kind"`  // long | short
+	State     string     `json:"state"` // unused | used | expired | revoked
+	ExpiresAt time.Time  `json:"expires_at"`
+	MachineID string     `json:"machine_id,omitempty"`   // used: the machine it enrolled
+	Machine   string     `json:"machine_name,omitempty"` // its display name, when it still exists
+	FromIP    string     `json:"from_ip,omitempty"`      // used: the enroll's client IP
+	UsedAt    *time.Time `json:"used_at,omitempty"`
 }
 
 // JoinTokenResponse is shown once. Served with Cache-Control: no-store.
 type JoinTokenResponse struct {
-	Token     string    `json:"token"` // "asj_…"
+	ID        int64     `json:"id"`    // for GET/DELETE /api/ui/join-tokens/{id}
+	Token     string    `json:"token"` // "asj_…" or "asc_…"
 	ExpiresAt time.Time `json:"expires_at"`
-	Command   string    `json:"command"` // one-line install-and-join command
+	Command   string    `json:"command"` // the long one-line install-and-join command
+	// ShortCommand (kind short only): curl -fsS [--noproxy '*'] <public_url>/join/<code> | sh
+	ShortCommand string `json:"short_command,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
@@ -864,6 +896,30 @@ const (
 	SourceNone      = "none"
 )
 
+// Where the effective app client ID comes from (GitHubConnection.ClientIDSource).
+// server.json (or the server init flag) wins over a Client ID pasted in
+// Settings, which wins over the built-in shared app.
+const (
+	AppSourceServerJSON = "server_json"
+	AppSourceDashboard  = "dashboard"
+	AppSourceBuiltIn    = "built_in"
+)
+
+// GitHubAppSetup is PUT /api/ui/github/app: exactly one of the two. ClientID
+// (^Iv[0-9A-Za-z.]{1,64}$) is saved as the candidate app, which becomes the
+// active app only when a device flow made with it is confirmed. AppURL is the
+// app's https://github.com/apps/<slug> (or settings) address, for its slug.
+type GitHubAppSetup struct {
+	ClientID string `json:"client_id,omitempty"`
+	AppURL   string `json:"app_url,omitempty"`
+}
+
+// GitHubAppCandidate is a Client ID pasted in Settings and not yet connected.
+type GitHubAppCandidate struct {
+	ClientID string `json:"client_id"`
+	AppSlug  string `json:"app_slug,omitempty"`
+}
+
 // GitHubSources is the effective credential per operation.
 type GitHubSources struct {
 	Polling      string `json:"polling"`      // app | poll_token | none
@@ -883,6 +939,14 @@ type GitHubConnection struct {
 	AppOwner    string        `json:"app_owner,omitempty"` // known for the built-in app only
 	ConnectedAt *time.Time    `json:"connected_at,omitempty"`
 	Sources     GitHubSources `json:"sources"`
+	// ClientIDSource is server_json, dashboard or built_in; empty when no
+	// app is configured.
+	ClientIDSource string              `json:"client_id_source,omitempty"`
+	Candidate      *GitHubAppCandidate `json:"candidate,omitempty"`
+	// ExtraPermissions lists installation permissions beyond Actions,
+	// Administration and Metadata read ("administration:write"), from the
+	// last repo discovery. Agent Smith still calls only read endpoints.
+	ExtraPermissions []string `json:"extra_permissions,omitempty"`
 }
 
 // GitHubDeviceStart answers POST /api/ui/github/device (no-store, to the
@@ -946,4 +1010,6 @@ type GitHubRepoList struct {
 	Incomplete bool         `json:"incomplete,omitempty"`
 	Error      string       `json:"error,omitempty"`
 	InstallURL string       `json:"install_url,omitempty"` // https://github.com/apps/<slug>/installations/new
+	// ExtraPermissions: see GitHubConnection.ExtraPermissions.
+	ExtraPermissions []string `json:"extra_permissions,omitempty"`
 }

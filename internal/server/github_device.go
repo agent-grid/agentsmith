@@ -43,6 +43,7 @@ type deviceFlow struct {
 	errCode    string
 	staged     *appCredential // verified pair, not yet published
 	cancel     context.CancelFunc
+	app        githubApp // the app this flow authorizes (flowApp at start)
 }
 
 func (f *deviceFlow) active() bool {
@@ -68,7 +69,7 @@ func newFlowID() (string, error) {
 }
 
 func (s *Server) sessionHash(r *http.Request) string {
-	c, err := r.Cookie(s.cookieName())
+	c, err := r.Cookie(s.sessionCookieName())
 	if err != nil {
 		return ""
 	}
@@ -85,12 +86,16 @@ func (s *Server) expireLocked(now time.Time) {
 
 // handleDeviceStart: POST /api/ui/github/device.
 func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
-	app := s.Cfg.githubApp()
+	app, err := s.flowApp(r.Context())
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
 	if app.ClientID == "" {
 		badRequest(w, "no GitHub App is configured on this server")
 		return
 	}
-	oa, err := s.oauth()
+	oa, err := s.oauth(app.ClientID)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -101,7 +106,7 @@ func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	s.expireLocked(now)
 	if f := g.device.flow; f.active() {
-		if ok, err := s.Store.SessionValid(r.Context(), f.session, now); err == nil && ok {
+		if ok, err := s.sessionValid(r.Context(), f.session, now); err == nil && ok {
 			g.mu.Unlock()
 			writeError(w, http.StatusConflict, "conflict", "a GitHub connection is already pending")
 			return
@@ -130,7 +135,7 @@ func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 	}
 	g.device.starts = append(g.device.starts, now)
 	g.device.gen++
-	f := &deviceFlow{gen: g.device.gen, id: flowID, session: sess, state: "starting", expiresAt: now.Add(time.Minute)}
+	f := &deviceFlow{gen: g.device.gen, id: flowID, session: sess, state: "starting", expiresAt: now.Add(time.Minute), app: app}
 	g.device.flow = f
 	base := g.base
 	g.mu.Unlock()
@@ -174,7 +179,17 @@ func (s *Server) pendingFlow(gen uint64) (f *deviceFlow, ok bool) {
 // ends. It honours interval and slow_down, and checks before every request
 // that the flow is current and its session still valid.
 func (s *Server) pollDevice(ctx context.Context, gen uint64) {
-	oa, err := s.oauth()
+	s.gh.mu.Lock()
+	f0, ok := s.pendingFlow(gen)
+	var app githubApp
+	if ok {
+		app = f0.app
+	}
+	s.gh.mu.Unlock()
+	if !ok {
+		return
+	}
+	oa, err := s.oauth(app.ClientID)
 	if err != nil {
 		return
 	}
@@ -209,7 +224,7 @@ func (s *Server) pollDevice(ctx context.Context, gen uint64) {
 		if !ok {
 			return
 		}
-		if valid, err := s.Store.SessionValid(ctx, sess, now); err != nil || !valid {
+		if valid, err := s.sessionValid(ctx, sess, now); err != nil || !valid {
 			s.endFlow(gen, api.DeviceCancelled, "")
 			return
 		}
@@ -250,8 +265,11 @@ func (s *Server) pollDevice(ctx context.Context, gen uint64) {
 		}
 		// Stage the pair and verify whose it is before anything uses it.
 		cred := appCredential{
-			ClientID: s.Cfg.githubApp().ClientID, AccessToken: pair.AccessToken, AccessExpiresAt: pair.AccessExpiresAt,
+			ClientID: app.ClientID, AccessToken: pair.AccessToken, AccessExpiresAt: pair.AccessExpiresAt,
 			RefreshToken: pair.RefreshToken, RefreshExpiresAt: pair.RefreshExpiresAt,
+		}
+		if app.Source == api.AppSourceDashboard {
+			cred.UIApp, cred.Slug = true, app.Slug
 		}
 		client, err := github.New(s.jobs.githubBase, pair.AccessToken, api.Version)
 		if err != nil {
@@ -366,13 +384,21 @@ func (s *Server) handleDeviceConfirm(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "conflict", "this confirmation is for another connection attempt; reload")
 		return
 	}
-	if ok, err := s.Store.SessionValid(r.Context(), sess, now); err != nil || !ok {
+	if ok, err := s.sessionValid(r.Context(), sess, now); err != nil || !ok {
 		f.end(api.DeviceCancelled, "")
 		writeError(w, http.StatusUnauthorized, "unauthorized", "log in first")
 		return
 	}
 	staged := *f.staged
-	if staged.ClientID != s.Cfg.githubApp().ClientID {
+	// The app a flow would use now must still be the one this flow used: a
+	// server.json change or a newer pasted Client ID in between voids it.
+	want, err := s.flowApp(r.Context())
+	if err != nil {
+		f.end(api.DeviceError, "internal")
+		s.internalError(w, r, err)
+		return
+	}
+	if staged.ClientID != want.ClientID {
 		f.end(api.DeviceError, "client_id_changed")
 		writeError(w, http.StatusConflict, "conflict", "the GitHub App changed; connect again")
 		return
@@ -384,6 +410,12 @@ func (s *Server) handleDeviceConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.end(api.DeviceConnected, "")
+	// The candidate is now the active app (it lives in the connection).
+	if staged.UIApp {
+		if err := s.dropCandidateIf(context.WithoutCancel(r.Context()), staged.ClientID); err != nil {
+			s.Log.Warn("could not clear the connected GitHub App candidate")
+		}
+	}
 	s.Log.Info("GitHub App connected", "github_user_id", staged.UserID)
 	s.onSettingsChanged(r.Context())
 	conn, err := s.githubConnection(r.Context())

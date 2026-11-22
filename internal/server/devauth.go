@@ -215,7 +215,7 @@ func (s *Server) handleDevSignIn(w http.ResponseWriter, r *http.Request) {
 		s.Log.Error("could not write the new sign-in link to the sign-in file", "err", err)
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name: s.cookieName(), Value: id, Path: "/", MaxAge: int(sessionTTL.Seconds()),
+		Name: s.sessionCookieName(), Value: id, Path: "/", MaxAge: int(sessionTTL.Seconds()),
 		HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode,
 	})
 	s.Log.Info("dev: signed in with the one-time link", "ip", clientIP(r))

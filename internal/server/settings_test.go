@@ -296,3 +296,29 @@ func TestSettingsWritesAreAtomic(t *testing.T) {
 		t.Fatalf("concurrent watch edits lost an update: %+v", got)
 	}
 }
+
+// PATCH changes only the capacity target: a watch list saved meanwhile
+// (another tab, another panel) is kept.
+func TestSettingsPatchTargetOnly(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+	before := decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
+	now := before
+	now.WatchedRepos = []string{"acme/web", "acme/api"}
+	e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", now)
+	target := 21.0
+	out := decode[api.Settings](t, e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{MergesPerDayTarget: &target}))
+	if out.MergesPerDayTarget != 21 || len(out.WatchedRepos) != 2 {
+		t.Fatalf("after patch: target %v, repos %v", out.MergesPerDayTarget, out.WatchedRepos)
+	}
+	zero := 0.0
+	if out := decode[api.Settings](t, e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{MergesPerDayTarget: &zero})); out.MergesPerDayTarget != 0 {
+		t.Fatalf("auto: %v", out.MergesPerDayTarget)
+	}
+	e.mustStatus(http.StatusBadRequest, "PATCH", "/api/ui/settings", map[string]any{})
+	e.mustStatus(http.StatusBadRequest, "PATCH", "/api/ui/settings", map[string]any{"merges_per_day_target": -1})
+	e.mustStatus(http.StatusBadRequest, "PATCH", "/api/ui/settings", map[string]any{"watched_repos": []string{}})
+	if got := decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil)); len(got.WatchedRepos) != 2 {
+		t.Fatalf("patch touched the watch list: %v", got.WatchedRepos)
+	}
+}

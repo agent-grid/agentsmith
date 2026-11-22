@@ -48,3 +48,19 @@ func TestHandler(t *testing.T) {
 		t.Fatalf("unexpected output %q", out)
 	}
 }
+
+func TestShortJoinCodeAndPath(t *testing.T) {
+	in := "enroll asc_abcdefghijklmnop from GET /join/ABCDEFGHIJKLMNOP and /join/abcdefghijklmnop/ and /JOIN/QRSTUVWXYZ234567 and /Join/qrstuvwxyz765432"
+	out := String(in)
+	for _, code := range []string{"abcdefghijklmnop", "ABCDEFGHIJKLMNOP", "QRSTUVWXYZ234567", "qrstuvwxyz765432"} {
+		if strings.Contains(out, code) {
+			t.Fatalf("code %s left in %q", code, out)
+		}
+	}
+	if strings.Contains(out, "unused") {
+		t.Fatalf("code left in %q", out)
+	}
+	if !strings.Contains(out, "asc_"+Mask) || !strings.Contains(out, "/join/"+Mask) {
+		t.Fatalf("masked %q", out)
+	}
+}

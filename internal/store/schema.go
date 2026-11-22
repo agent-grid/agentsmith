@@ -252,4 +252,14 @@ CREATE TABLE audit_log (
 );
 CREATE INDEX audit_by_machine ON audit_log(machine_id, at);
 `,
+	// v4: short join codes (asc_) for `curl … /join/<code> | sh`. A code is a
+	// join token row of kind short: single use, at most 60 minutes. Its rowid
+	// is the id the dashboard shows; the code itself is never stored.
+	`
+ALTER TABLE join_tokens ADD COLUMN kind    TEXT NOT NULL DEFAULT 'long';  -- long (asj_) | short (asc_)
+ALTER TABLE join_tokens ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE join_tokens ADD COLUMN used_by TEXT NOT NULL DEFAULT '';      -- machine id that spent it
+ALTER TABLE join_tokens ADD COLUMN used_ip TEXT NOT NULL DEFAULT '';      -- client IP of that enroll
+ALTER TABLE join_tokens ADD COLUMN used_at INTEGER;
+`,
 }

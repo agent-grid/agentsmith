@@ -17,7 +17,7 @@ const serverUsage = `Usage:
                          [--password-stdin | --password-file FILE] [--json]
   agentsmith server [run] [--data-dir DIR] [--listen ADDR] [--tls-cert F --tls-key F] [--demo] [--debug]
   agentsmith server passwd [--data-dir DIR] [--password-stdin | --password-file FILE]
-  agentsmith server token create [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels a,b --runner-count N --no-default-labels] [--json]
+  agentsmith server token create [--short] [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels a,b --runner-count N --no-default-labels] [--json]
   agentsmith server github set-token [--provision] [--token-file FILE]   # else the token on stdin
   agentsmith server watch add|remove|list [owner/repo]
   agentsmith server doctor [--data-dir DIR] [--json]

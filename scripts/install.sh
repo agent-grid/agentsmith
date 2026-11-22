@@ -1,6 +1,6 @@
 #!/bin/sh
 # @@BASE_URL@@
-# agentsmith-installer-level: 2
+# agentsmith-installer-level: 3
 #
 # Agent Smith installer. Downloads the agentsmith binary for this machine,
 # verifies its SHA-256 against checksums.txt and installs it. With --join it
@@ -75,7 +75,19 @@
 # a backslash or a newline. Change nothing else. The served value wins over
 # the caller's environment, so binaries always come from that dashboard.
 # Line 3 is the installer level the server's manifest reports (level 2 adds
-# --upgrade).
+# --upgrade; level 3 adds the join-link presets below).
+#
+# Join link (GET /join/<code>, SPEC.md §5.3): the dashboard serves this file
+# with line 2 replaced by single-quoted presets,
+#
+#   AGENTSMITH_BASE_URL='<public_url>/dl'; as_preset_join='<public_url>'; as_preset_allow_http=1; as_preset_token='asc_<16>'
+#
+# (as_preset_allow_http only for an approved plain-http public_url), for
+# `curl -fsS [--noproxy '*'] <public_url>/join/<code> | sh`. The presets win:
+# --join, --upgrade, --join-token-file, --allow-http and AGENTSMITH_JOIN_TOKEN
+# are refused (exit 2), so the code only ever goes to the baked URL. --name,
+# --non-interactive and --re-enroll still work through `sh -s -- …`. The
+# served /install.sh sets the presets empty.
 #
 # When root is needed, root runs only bytes it has checked: the verified file
 # is copied into the root-owned install directory under a fresh name, and one
@@ -768,6 +780,23 @@ main() {
 	unset join_token
 	join_token=${AGENTSMITH_JOIN_TOKEN:-}
 	unset AGENTSMITH_JOIN_TOKEN
+	# Join-link presets (line 2): the URL and the code are baked in and win.
+	preset=0
+	preset_url=${as_preset_join:-}
+	preset_http=${as_preset_allow_http:-}
+	preset_token=${as_preset_token:-}
+	unset as_preset_join as_preset_allow_http as_preset_token
+	if [ -n "$preset_url" ] || [ -n "$preset_token" ]; then
+		case "$preset_token" in
+		asc_????????????????) ;;
+		*) die_usage "this join link is damaged; copy a new command from the dashboard" ;;
+		esac
+		[ -n "$preset_url" ] || die_usage "this join link is damaged; copy a new command from the dashboard"
+		[ -z "$join_token" ] || die_usage "this join link carries its own code: unset AGENTSMITH_JOIN_TOKEN"
+		preset=1
+		join_token=$preset_token
+		preset_token=""
+	fi
 
 	mode=install
 	server_url=""
@@ -780,6 +809,14 @@ main() {
 		non_interactive=1
 	fi
 	while [ $# -gt 0 ]; do
+		if [ "$preset" = 1 ]; then
+			case "$1" in
+			--join | --join=* | --upgrade | --upgrade=* | --join-token-file | --join-token-file=* | --allow-http)
+				join_token=""
+				die_usage "$1 cannot be used with a join link: it sets the dashboard and the code"
+				;;
+			esac
+		fi
 		case "$1" in
 		--join | --upgrade)
 			[ $# -ge 2 ] || die_usage "$1 needs a URL"
@@ -839,6 +876,13 @@ main() {
 			;;
 		esac
 	done
+	if [ "$preset" = 1 ]; then
+		mode="join"
+		server_url=$preset_url
+		if [ "$preset_http" = 1 ]; then
+			allow_http=1
+		fi
+	fi
 
 	trap cleanup EXIT
 	trap 'exit 130' INT

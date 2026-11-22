@@ -605,7 +605,7 @@ function me() {
 }
 
 function githubStatus(mode, now) {
-  if (!state.cur.github_token_set) {
+  if (!state.cur.github_token_set && !(state.cur === state.settings && gh.conn === 'connected')) {
     return { configured: false, watched_repos: state.cur.watched_repos.length };
   }
   return {
@@ -925,7 +925,12 @@ function release() {
 function machinesList(mode) {
   const data = scenarioData(mode);
   const now = Date.now();
-  return { items: data.machines.map(m => machineView(data, m, now)) };
+  const items = data.machines.map(m => machineView(data, m, now));
+  // A machine joins about 8 s after an Add machine command is made.
+  if (state.joinAt && now >= state.joinAt && items.length) {
+    items.push({ ...items[0], id: 'build-5', display_name: 'build-5', created_at: iso(state.joinAt), last_seen_at: iso(now), drain: undefined, returning: false, status: 'online' });
+  }
+  return { items };
 }
 
 function findMachine(mode, id) {
@@ -1321,8 +1326,16 @@ function getSettings() {
 }
 
 // ---------------------------------------------------------------------------
-// Connect GitHub. ?gh=disconnected|connected|reconnect|not_configured|demo|
-// pending|confirm picks the starting state (persisted for the tab).
+// Connect GitHub. ?gh= picks the starting state (persisted for the tab):
+//   not_configured  no app, no token: Connect GitHub opens "Set up GitHub"
+//   candidate       set up: a Client ID pasted, step 3 (Connect) next
+//   wide            connected, but the installation grants more than read
+//   connect         an app, no token: the one Connect GitHub button
+//   pending|confirm connecting: the device code, then the account to confirm
+//   connected       an app connection, no poll token
+//   token           no app, a poll token: "Connected with a token"
+//   disconnected    an app and a poll token (the default)
+//   reconnect|demo  reconnect needed; server run --demo
 
 const GH_KEY = 'agentsmith.mock.gh';
 const gh = (() => {
@@ -1332,7 +1345,13 @@ const gh = (() => {
     if (q.has('gh')) sessionStorage.setItem(GH_KEY, q.get('gh'));
     start = sessionStorage.getItem(GH_KEY) || start;
   } catch { /* default */ }
-  const s = { conn: start === 'connected' ? 'connected' : start === 'reconnect' ? 'reconnect_needed' : start === 'not_configured' ? 'not_configured' : start === 'demo' ? 'demo_disabled' : 'disconnected', flow: null, repoError: '' };
+  const conn = { connected: 'connected', wide: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
+  // candidate: a pasted Client ID not yet connected; uiApp: the connected
+  // dashboard-created app ({client_id, slug}).
+  const s = { conn, flow: null, repoError: '', candidate: null, uiApp: null, wide: start === 'wide' };
+  if (start === 'candidate') s.candidate = { client_id: 'Iv23liMOCKAPP001' };
+  // These start without a poll token, so the card shows the app path alone.
+  if (['not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'wide'].includes(start)) state.settings.github_token_set = false;
   if (start === 'pending' || start === 'confirm') s.flow = { state: start === 'confirm' ? 'awaiting_confirmation' : 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId() };
   return s;
 })();
@@ -1355,8 +1374,11 @@ function ghSources() {
 }
 
 function ghConnection() {
-  const c = { state: gh.conn, client_id: 'Iv1.mockclient', app_slug: 'agent-smith', sources: ghSources() };
-  if (gh.conn === 'not_configured') { delete c.client_id; delete c.app_slug; }
+  const c = { state: gh.conn, client_id: 'Iv1.mockclient', app_slug: 'agent-smith', client_id_source: 'server_json', sources: ghSources() };
+  if (gh.uiApp) Object.assign(c, { client_id: gh.uiApp.client_id, app_slug: gh.uiApp.slug || '', client_id_source: 'dashboard' });
+  if (gh.conn === 'not_configured') { delete c.client_id; delete c.app_slug; delete c.client_id_source; }
+  if (gh.candidate) c.candidate = { ...gh.candidate };
+  if (gh.wide && gh.conn === 'connected') c.extra_permissions = ['administration:write'];
   if (gh.conn === 'connected' || gh.conn === 'reconnect_needed') {
     Object.assign(c, { login: 'octo-admin', user_id: 4242, connected_at: new Date(Date.now() - 3 * 86400e3).toISOString() });
   }
@@ -1384,10 +1406,11 @@ function githubRoute(method, p, body) {
   if (gh.conn === 'demo_disabled') throw new ApiError(403, 'forbidden', 'GitHub is disabled in demo mode');
   const route = `${method} ${p}`;
   if (route === 'POST /api/ui/github/device') {
-    if (gh.conn === 'not_configured') throw new ApiError(400, 'bad_request', 'no GitHub App is configured on this server');
+    if (gh.conn === 'not_configured' && !gh.candidate) throw new ApiError(400, 'bad_request', 'no GitHub App is configured on this server');
     const cur = ghFlowState();
     if (['pending', 'awaiting_confirmation'].includes(cur.state)) throw new ApiError(409, 'conflict', 'a GitHub connection is already pending');
     gh.flow = { state: 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId() };
+    if (gh.candidate) return { user_code: 'WDJB-MJHT', verification_uri: 'https://github.com/login/device', expires_at: new Date(gh.flow.expires).toISOString(), interval_s: 5, app_slug: gh.candidate.slug || '' };
     return { user_code: 'WDJB-MJHT', verification_uri: 'https://github.com/login/device', expires_at: new Date(gh.flow.expires).toISOString(), interval_s: 5, app_slug: 'agent-smith', app_owner: 'agent-grid' };
   }
   if (route === 'GET /api/ui/github/device') return ghFlowState();
@@ -1400,14 +1423,43 @@ function githubRoute(method, p, body) {
     if (!body || body.flow_id !== gh.flow.id) throw new ApiError(409, 'conflict', 'this confirmation is for another connection attempt; reload');
     gh.flow.state = 'connected';
     gh.conn = 'connected';
+    if (gh.candidate) { gh.uiApp = { client_id: gh.candidate.client_id, slug: gh.candidate.slug || '' }; gh.candidate = null; }
     return ghConnection();
   }
   if (route === 'GET /api/ui/github/repos') {
     if (gh.conn !== 'connected') return { items: [], error: gh.conn === 'reconnect_needed' ? 'reconnect_needed' : 'not_connected' };
-    return { items: GH_REPOS, install_url: 'https://github.com/apps/agent-smith/installations/new' };
+    // A new dashboard-created app is installed nowhere yet.
+    if (gh.uiApp && !gh.uiApp.installed) {
+      const out = { items: [], error: 'no_installations' };
+      if (gh.uiApp.slug) { out.install_url = `https://github.com/apps/${gh.uiApp.slug}/installations/new`; gh.uiApp.installed = true; }
+      return out;
+    }
+    const out = { items: GH_REPOS, install_url: 'https://github.com/apps/agent-smith/installations/new' };
+    if (gh.wide) out.extra_permissions = ['administration:write'];
+    return out;
   }
   if (route === 'GET /api/ui/github/connection') return ghConnection();
+  if (route === 'PUT /api/ui/github/app') {
+    const b = body || {};
+    if (b.client_id && !b.app_url) {
+      if (!/^Iv[0-9A-Za-z.]{1,64}$/.test(b.client_id)) throw new ApiError(400, 'bad_request', 'a Client ID starts with Iv and has only letters, digits and dots');
+      gh.candidate = { client_id: b.client_id };
+      return ghConnection();
+    }
+    if (b.app_url && !b.client_id) {
+      const m = /^https:\/\/github\.com\/(?:apps|settings\/apps|organizations\/[A-Za-z0-9-]+\/settings\/apps)\/([a-z0-9-]+)\/?$/.exec(b.app_url);
+      if (!m) throw new ApiError(400, 'bad_request', "paste the app's address, like https://github.com/apps/agent-smith-1a2b");
+      if (gh.candidate) gh.candidate.slug = m[1];
+      else if (gh.uiApp) gh.uiApp.slug = m[1];
+      else throw new ApiError(409, 'conflict', 'paste the Client ID first');
+      return ghConnection();
+    }
+    throw new ApiError(400, 'bad_request', 'send client_id or app_url');
+  }
+  if (route === 'DELETE /api/ui/github/app') { gh.candidate = null; return null; }
   if (route === 'DELETE /api/ui/github/connection') {
+    if (gh.uiApp && !gh.candidate) gh.candidate = { client_id: gh.uiApp.client_id, slug: gh.uiApp.slug };
+    if (gh.uiApp) { gh.uiApp = null; gh.conn = 'not_configured'; if (gh.flow) gh.flow.state = 'cancelled'; return null; }
     gh.conn = 'disconnected';
     if (gh.flow) gh.flow.state = 'cancelled';
     return null;
@@ -1415,10 +1467,17 @@ function githubRoute(method, p, body) {
   throw new ApiError(404, 'not_found', `No mock for ${route}.`);
 }
 
+// Join tokens made in this tab: id → { kind, expires, revoked, created }.
+const joinCodes = new Map();
+
 function joinToken(body) {
   const b = body || {};
-  const ttl = b.ttl_minutes || 60;
+  const short = b.kind === 'short';
+  const ttl = b.ttl_minutes || (short ? 15 : 60);
   const uses = b.uses || 1;
+  if (short && (uses !== 1 || ttl > 60)) throw new ApiError(400, 'bad_request', 'a short join code is single use and expires within 1–60 minutes');
+  // ?mock=oldinstaller: the server's dist/install.sh predates short links.
+  if (short && SCENARIO === 'oldinstaller') throw new ApiError(409, 'installer_outdated', 'short join links need the current install.sh in the server\'s dist/: refresh dist (make dist)');
   if (!(ttl >= 1 && ttl <= 10080)) throw new ApiError(400, 'bad_request', 'ttl_minutes must be 1 to 10080.');
   if (!(uses >= 1 && uses <= 50)) throw new ApiError(400, 'bad_request', 'uses must be 1 to 50.');
   if (b.runner) {
@@ -1428,12 +1487,31 @@ function joinToken(body) {
     const c = b.runner.count || 1;
     if (!(c >= 1 && c <= 8)) throw new ApiError(400, 'bad_request', 'count must be 1 to 8.');
   }
-  const token = 'asj_TESTTOKEN'; // obviously fake
-  return {
+  const token = short ? 'asc_testcodetestcode' : 'asj_TESTTOKEN'; // obviously fake
+  const id = joinCodes.size + 1;
+  // The first command made in the tab is used by build-5 about 8 s later.
+  if (!state.joinAt) state.joinAt = Date.now() + 8000;
+  joinCodes.set(id, { kind: short ? 'short' : 'long', expires: Date.now() + ttl * MIN, revoked: false, joins: id === 1 });
+  const out = {
+    id,
     token,
     expires_at: iso(Date.now() + ttl * MIN),
     command: `${fetchScript(PUBLIC_URL)} AGENTSMITH_JOIN_TOKEN=${token} sh -s -- --join '${PUBLIC_URL}'${fetchScriptEnd}`,
   };
+  if (short) out.short_command = `curl -fsS ${PUBLIC_URL}/join/${token.slice(4)} | sh`;
+  return out;
+}
+
+function joinCodeStatus(id) {
+  const c = joinCodes.get(id);
+  if (!c) throw new ApiError(404, 'not_found', 'No join token with that id.');
+  const out = { id, kind: c.kind, state: 'unused', expires_at: iso(c.expires) };
+  if (c.joins && state.joinAt && Date.now() >= state.joinAt && !c.revoked) {
+    return { ...out, state: 'used', machine_id: 'build-5', machine_name: 'build-5', from_ip: '192.0.2.15', used_at: iso(state.joinAt) };
+  }
+  if (c.revoked) return { ...out, state: 'revoked' };
+  if (Date.now() >= c.expires) return { ...out, state: 'expired' };
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -1482,6 +1560,12 @@ export async function handle(method, path, body, mode) {
   if (route === 'GET /api/ui/settings') return getSettings();
   if (route === 'GET /api/ui/release') return release();
   if (route === 'PUT /api/ui/settings') return putSettings(body);
+  if (route === 'PATCH /api/ui/settings') {
+    const t = body && body.merges_per_day_target;
+    if (typeof t !== 'number' || !(t >= 0)) throw new ApiError(400, 'bad_request', 'nothing to change: send merges_per_day_target');
+    state.cur.merges_per_day_target = t;
+    return getSettings();
+  }
   if (p === '/api/ui/settings/github-token' && (method === 'PUT' || method === 'DELETE')) {
     const kind = q.get('kind') || (body && body.kind) || 'poll';
     if (kind !== 'poll' && kind !== 'provision') throw new ApiError(400, 'bad_request', 'kind must be poll or provision.');
@@ -1495,6 +1579,14 @@ export async function handle(method, path, body, mode) {
     return null;
   }
   if (route === 'POST /api/ui/join-tokens') return joinToken(body);
+  m = p.match(/^\/api\/ui\/join-tokens\/(\d+)$/);
+  if (m && method === 'GET') return joinCodeStatus(Number(m[1]));
+  if (m && method === 'DELETE') {
+    const c = joinCodes.get(Number(m[1]));
+    if (!c || c.revoked || joinCodeStatus(Number(m[1])).state === 'used') throw new ApiError(409, 'conflict', 'this join token was already used or revoked');
+    c.revoked = true;
+    return null;
+  }
   if (p.startsWith('/api/ui/github/')) return githubRoute(method, p, body);
   throw new ApiError(404, 'not_found', `No mock for ${route}.`);
 }

@@ -63,6 +63,8 @@ type Server struct {
 	gh    *ghState    // Connect GitHub (github_*.go)
 	dev   *devUI      // development mode (devui.go); nil in production
 
+	joinLimit *joinLimiter // /join/<code> and asc_ enrolls (join.go)
+
 	bg sync.WaitGroup // background loops launched by Start; see Wait
 
 	// started is when this server process started: a heartbeat silence that
@@ -79,7 +81,7 @@ func New(cfg Config, st *store.Store, log *slog.Logger) (*Server, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Server{Cfg: cfg, Store: st, Log: log, Now: time.Now, mux: http.NewServeMux(), started: time.Now()}
+	s := &Server{Cfg: cfg, Store: st, Log: log, Now: time.Now, mux: http.NewServeMux(), started: time.Now(), joinLimit: newJoinLimiter()}
 	if err := s.initFleet(); err != nil {
 		return nil, err
 	}

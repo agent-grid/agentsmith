@@ -47,13 +47,22 @@ func (s *Server) handleConnectionGet(w http.ResponseWriter, r *http.Request) {
 // not revoke the grant on GitHub.
 func (s *Server) handleConnectionDelete(w http.ResponseWriter, r *http.Request) {
 	g := s.gh
+	ctx := context.WithoutCancel(r.Context())
 	g.mu.Lock()
 	if f := g.device.flow; f.active() {
 		f.end(api.DeviceCancelled, "")
 	}
-	err := s.deleteApp(context.WithoutCancel(r.Context()))
+	// A dashboard-created app goes back to being the candidate, so Connect
+	// GitHub works again without pasting the Client ID.
+	err := s.keepUIAppAsCandidate(ctx)
+	if err == nil {
+		err = s.deleteApp(ctx)
+	}
 	g.discovered = map[string]map[string]bool{}
 	g.mu.Unlock()
+	g.permMu.Lock()
+	g.extraPerms = map[string][]string{}
+	g.permMu.Unlock()
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -75,9 +84,13 @@ func (s *Server) handleGitHubRepos(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) discoverRepos(ctx context.Context) api.GitHubRepoList {
-	app := s.Cfg.githubApp()
-	out := api.GitHubRepoList{InstallURL: app.installURL()}
+	out := api.GitHubRepoList{}
 	c, found, err := s.loadAppCredential(ctx)
+	if found {
+		out.InstallURL = s.appFor(&c).installURL()
+	} else {
+		out.InstallURL = s.Cfg.githubApp().installURL()
+	}
 	switch {
 	case err != nil:
 		out.Error = "unavailable"
@@ -108,6 +121,23 @@ func (s *Server) discoverRepos(ctx context.Context) api.GitHubRepoList {
 		out.Error = discoveryError(err, s.Now())
 		out.Incomplete = out.Error == "incomplete"
 		return out
+	}
+	// A user token lists only this app's installations, so their app_slug
+	// is this app's slug: a dashboard-created app learns it here.
+	if c.UIApp && c.Slug == "" && s.Cfg.GitHubAppClientID == "" {
+		if slug := installedSlug(insts); slug != "" {
+			if nc, err := s.updateAppIf(ctx, c.version(), func(x *appCredential) { x.Slug = slug }); err == nil {
+				c = nc
+				out.InstallURL = s.appFor(&c).installURL()
+			}
+		}
+	}
+	out.ExtraPermissions = extraPermissions(insts)
+	s.gh.permMu.Lock()
+	s.gh.extraPerms = map[string][]string{c.ConnectionID: out.ExtraPermissions}
+	s.gh.permMu.Unlock()
+	if len(out.ExtraPermissions) > 0 {
+		s.Log.Warn("the GitHub App can do more than Agent Smith needs", "permissions", strings.Join(out.ExtraPermissions, ","))
 	}
 	seen := map[int64]bool{}
 	suspended := 0

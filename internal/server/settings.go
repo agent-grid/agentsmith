@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -103,6 +104,36 @@ func (s *Server) settings(ctx context.Context) (api.Settings, error) {
 // handleSettingsGet: GET /api/ui/settings.
 func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
 	st, err := s.settings(r.Context())
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+// handleSettingsPatch: PATCH /api/ui/settings. Changes only the fields
+// present (SettingsPatch); 400 when none is.
+func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
+	var in api.SettingsPatch
+	if !readObject(w, r, &in, maxJSONBody) {
+		return
+	}
+	if in.MergesPerDayTarget == nil {
+		badRequest(w, "nothing to change: send merges_per_day_target")
+		return
+	}
+	t := *in.MergesPerDayTarget
+	if t < 0 || math.IsNaN(t) || math.IsInf(t, 0) {
+		badRequest(w, "merges_per_day_target must be ≥ 0")
+		return
+	}
+	ctx := r.Context()
+	if err := s.Store.PutSetting(ctx, store.SettingMergesTarget, t); err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	s.onSettingsChanged(ctx)
+	st, err := s.settings(ctx)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -226,6 +257,10 @@ func (s *Server) handleGitHubTokenDelete(w http.ResponseWriter, r *http.Request)
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// errInstallerOutdated: a short join link needs the level-3 install.sh in
+// <data-dir>/dist, which serves the code preset.
+var errInstallerOutdated = errors.New("short join links need the current install.sh in the server's dist/ (installer level 3): refresh dist (make dist, or unpack this release) and try again, or use the full command")
+
 // errPlainHTTP is returned when join tokens are refused because the server
 // would send agents over plain HTTP without the admin having allowed it.
 var errPlainHTTP = errors.New("refusing to create a join token: agents would reach this server over plain HTTP across the network and that was not allowed; " +
@@ -271,6 +306,22 @@ func runnerJoinSpec(jt store.JoinToken) (spec api.RunnerSpec, ok bool) {
 // defaults applied.
 func checkJoinTokenRequest(req api.JoinTokenRequest) (ttl, uses int, err error) {
 	ttl, uses = req.TTLMinutes, req.Uses
+	switch req.Kind {
+	case "", api.JoinKindLong:
+	case api.JoinKindShort:
+		// A short code is single use and lives at most an hour (SPEC.md §4).
+		if uses != 0 && uses != 1 {
+			return 0, 0, inputErrorf("a short join code is single use (uses 1)")
+		}
+		if ttl == 0 {
+			ttl = shortTTLDefault
+		}
+		if ttl < 1 || ttl > shortTTLMax {
+			return 0, 0, inputErrorf("a short join code expires within 1–%d minutes", shortTTLMax)
+		}
+	default:
+		return 0, 0, inputErrorf("kind must be short or long")
+	}
 	if ttl == 0 {
 		ttl = 60
 	}
@@ -349,30 +400,89 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 		}
 		specJSON = string(b)
 	}
-	tok, err := newToken("asj_")
+	short := req.Kind == api.JoinKindShort
+	// A short link serves dist/install.sh with presets that only a level-3
+	// installer understands: without one the link would be a dead 404.
+	if short {
+		if _, err := s.joinInstaller(); err != nil {
+			return out, errInstallerOutdated
+		}
+	}
+	kind := store.JoinKindLong
+	var tok string
+	if short {
+		kind = store.JoinKindShort
+		tok, err = newShortCode()
+	} else {
+		tok, err = newToken("asj_")
+	}
 	if err != nil {
 		return out, err
 	}
 	now := s.Now()
 	exp := now.Add(time.Duration(ttl) * time.Minute)
-	if err := s.Store.CreateJoinToken(ctx, store.JoinToken{
-		Hash: hashToken(tok), CreatedAt: now, ExpiresAt: exp, UsesLeft: uses, RunnerSpecJSON: specJSON,
-	}); err != nil {
+	id, err := s.Store.CreateJoinToken(ctx, store.JoinToken{
+		Hash: hashToken(tok), Kind: kind, CreatedAt: now, ExpiresAt: exp, UsesLeft: uses, RunnerSpecJSON: specJSON,
+	})
+	if err != nil {
 		return out, err
 	}
-	return api.JoinTokenResponse{Token: tok, ExpiresAt: exp.UTC(), Command: joinCommand(s.Cfg.PublicURL, tok)}, nil
+	out = api.JoinTokenResponse{ID: id, Token: tok, ExpiresAt: exp.UTC(), Command: joinCommand(s.Cfg.PublicURL, tok)}
+	if short {
+		out.ShortCommand = shortJoinCommand(s.Cfg.PublicURL, tok)
+	}
+	return out, nil
 }
 
-// joinCommand is the one-line install-and-join command, used by both the UI
-// and `server token create`.
+// joinCommand is the long one-line install-and-join command, used by both
+// the UI ("Show full command") and `server token create`.
 func joinCommand(publicURL, token string) string {
-	return bootstrapCommand(publicURL, "AGENTSMITH_JOIN_TOKEN="+token+" ", "--join")
+	return installerCommand(publicURL, cmdJoin, token)
+}
+
+// shortJoinCommand is `curl -fsS [--noproxy '*'] <public_url>/join/<code> | sh`.
+func shortJoinCommand(publicURL, code string) string {
+	return installerCommand(publicURL, cmdJoinShort, code)
 }
 
 // upgradeCommand is the installer line that upgrades an enrolled agent
 // (SPEC.md §9.1). It carries no token.
 func upgradeCommand(publicURL string) string {
-	return bootstrapCommand(publicURL, "", "--upgrade")
+	return installerCommand(publicURL, cmdUpgrade, "")
+}
+
+type installerCmd int
+
+const (
+	cmdJoin installerCmd = iota
+	cmdJoinShort
+	cmdUpgrade
+)
+
+// installerCommand is the one function that builds every pasted installer
+// line (SPEC.md §9.1 "One function builds it").
+//
+// The short join line (SPEC.md §5.3) is `curl -fsS <url>/join/<code> | sh`:
+// no -L, so no redirect is followed; -f, so a 4xx or 5xx pipes nothing; and
+// for plain http `--noproxy '*'`, so a proxy never sees the code (rule T1).
+// The URL is single-quoted only when it holds brackets (an IPv6 literal),
+// which a shell would glob.
+func installerCommand(publicURL string, c installerCmd, token string) string {
+	switch c {
+	case cmdJoinShort:
+		u := publicURL + "/join/" + strings.TrimPrefix(token, shortCodePrefix)
+		if strings.ContainsAny(u, "[]") {
+			u = "'" + u + "'"
+		}
+		if strings.HasPrefix(publicURL, "http://") {
+			return "curl -fsS --noproxy '*' " + u + " | sh"
+		}
+		return "curl -fsS " + u + " | sh"
+	case cmdUpgrade:
+		return bootstrapCommand(publicURL, "", "--upgrade")
+	default:
+		return bootstrapCommand(publicURL, "AGENTSMITH_JOIN_TOKEN="+token+" ", "--join")
+	}
 }
 
 // bootstrapCommand builds every pasted installer line, so the join and the
@@ -421,6 +531,10 @@ func (s *Server) handleJoinTokenCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "forbidden", err.Error())
 		return
 	}
+	if errors.Is(err, errInstallerOutdated) {
+		writeError(w, http.StatusConflict, "installer_outdated", err.Error())
+		return
+	}
 	if err != nil {
 		s.writeInputOrInternal(w, r, err)
 		return
@@ -428,4 +542,68 @@ func (s *Server) handleJoinTokenCreate(w http.ResponseWriter, r *http.Request) {
 	s.Log.Info("join token created", "uses", max(req.Uses, 1), "runner_spec", req.Runner != nil)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, out)
+}
+
+func joinTokenID(r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	return id, err == nil && id > 0
+}
+
+// handleJoinTokenGet: GET /api/ui/join-tokens/{id}. What happened to one
+// join token: unused, used (by which machine, from which IP, when), expired
+// or revoked. Never the token itself.
+func (s *Server) handleJoinTokenGet(w http.ResponseWriter, r *http.Request) {
+	id, ok := joinTokenID(r)
+	if !ok {
+		notFound(w)
+		return
+	}
+	st, err := s.Store.JoinCodeStatus(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		notFound(w)
+		return
+	}
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	out := api.JoinCode{ID: st.ID, Kind: st.Kind, ExpiresAt: st.ExpiresAt.UTC(), State: "unused"}
+	switch {
+	case st.UsedBy != "":
+		out.State, out.MachineID, out.FromIP = "used", st.UsedBy, st.UsedIP
+		if st.UsedAt != nil {
+			t := st.UsedAt.UTC()
+			out.UsedAt = &t
+		}
+		if m, err := s.Store.GetMachine(r.Context(), st.UsedBy); err == nil {
+			out.Machine = m.DisplayName
+		}
+	case st.Revoked:
+		out.State = "revoked"
+	case !s.Now().Before(st.ExpiresAt) || st.UsesLeft <= 0:
+		out.State = "expired"
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handleJoinTokenRevoke: DELETE /api/ui/join-tokens/{id}. Revokes an unused
+// join token at once; 409 when it was already used or revoked.
+func (s *Server) handleJoinTokenRevoke(w http.ResponseWriter, r *http.Request) {
+	id, ok := joinTokenID(r)
+	if !ok {
+		notFound(w)
+		return
+	}
+	changed, err := s.Store.RevokeJoinCode(r.Context(), id)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	if !changed {
+		writeError(w, http.StatusConflict, "conflict", "this join token was already used or revoked, or no longer exists")
+		return
+	}
+	s.Log.Info("join token revoked", "join_token_id", id)
+	w.WriteHeader(http.StatusNoContent)
 }

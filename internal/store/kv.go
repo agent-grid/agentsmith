@@ -23,6 +23,9 @@ const (
 	SettingBackfillHours = "backfill_hours"        // int
 	SettingMergesTarget  = "merges_per_day_target" // float64
 	SettingAdminPassword = "admin_password_bcrypt" // string (a hash, not a secret value)
+	// SettingGitHubAppCandidate is a GitHub App Client ID pasted in Settings
+	// and not yet connected (public identifiers only, never a secret).
+	SettingGitHubAppCandidate = "github_app_candidate"
 )
 
 // GetJSON reads one row of the settings or state table into dst.
@@ -58,6 +61,12 @@ func (s *Store) GetSetting(ctx context.Context, key string, dst any) (found bool
 // PutSetting writes a setting.
 func (s *Store) PutSetting(ctx context.Context, key string, v any) error {
 	return s.putJSON(ctx, "settings", key, v)
+}
+
+// DeleteSetting removes a setting; a missing one is not an error.
+func (s *Store) DeleteSetting(ctx context.Context, key string) error {
+	_, err := s.DB.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, key)
+	return err
 }
 
 // GetState reads a piece of server state (not user settings) into dst.

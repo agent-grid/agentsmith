@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -77,19 +78,41 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "protocol_version must be a non-negative integer")
 		return
 	}
-	if !strings.HasPrefix(joinToken, "asj_") || len(joinToken) > maxTokenLen {
+	ctx, now := r.Context(), s.Now()
+	// A short code (asc_) shares the /join miss counters, checked before
+	// any lookup; a refused one counts as a miss (SPEC.md §4, rule R2).
+	short := strings.HasPrefix(joinToken, shortCodePrefix)
+	if short {
+		if wait := s.joinLimit.check(clientIP(r), now, false); wait > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+			writeError(w, http.StatusTooManyRequests, "rate_limited", "too many join attempts; try again later")
+			return
+		}
+	}
+	refuse := func() {
+		if short {
+			s.joinLimit.miss(clientIP(r), now)
+		}
 		writeError(w, http.StatusUnauthorized, "unauthorized", "invalid, expired or used-up join token")
+	}
+	if (!strings.HasPrefix(joinToken, "asj_") && !ascTokenRE.MatchString(joinToken)) || len(joinToken) > maxTokenLen {
+		refuse()
 		return
 	}
-	ctx, now := r.Context(), s.Now()
 	joinHash := hashToken(joinToken)
 	jt, err := s.Store.UsableJoinToken(ctx, joinHash, now)
 	if errors.Is(err, store.ErrJoinToken) {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "invalid, expired or used-up join token")
+		refuse()
 		return
 	}
 	if err != nil {
 		s.internalError(w, r, err)
+		return
+	}
+	// A short code's row must still be one: single use, at most 60 minutes.
+	if short && (jt.Kind != store.JoinKindShort || !shortRowOK(jt)) {
+		s.Log.Warn("enroll refused: short join code row is not single-use and short-lived", "join_token_id", jt.ID)
+		writeError(w, http.StatusForbidden, "forbidden", "this join code is not single-use and short-lived; create a new one")
 		return
 	}
 	if reason := windowReason(protocol); reason != "" {
@@ -164,16 +187,16 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	err = s.Store.EnrollMachine(ctx, joinHash, s.Now, store.NewMachine{ID: id, DisplayName: name, TokenHash: hashToken(cred), Host: req.Host})
+	err = s.Store.EnrollMachine(ctx, joinHash, s.Now, store.NewMachine{ID: id, DisplayName: name, TokenHash: hashToken(cred), Host: req.Host, FromIP: clientIP(r)})
 	if errors.Is(err, store.ErrJoinToken) {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "invalid, expired or used-up join token")
+		refuse()
 		return
 	}
 	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}
-	s.Log.Info("machine enrolled", "machine_id", id, "name", name, "runner_spec", prov != nil)
+	s.Log.Info("machine enrolled", "machine_id", id, "name", name, "runner_spec", prov != nil, "join_token_id", jt.ID)
 	w.Header().Set("Cache-Control", "no-store")
 	info := s.serverInfo()
 	writeJSON(w, http.StatusOK, api.EnrollResponse{MachineID: id, AgentToken: cred, ServerTime: s.Now().UTC(), Provision: prov, Server: &info})

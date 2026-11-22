@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base32"
@@ -8,9 +9,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"math/big"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,7 +24,7 @@ import (
 )
 
 const (
-	sessionCookie   = "as_session"
+	sessionCookie   = "as_session" // the name on the default port; see sessionCookieName
 	sessionTTL      = 14 * 24 * time.Hour
 	loginMaxFails   = 5
 	loginFailWindow = 5 * time.Minute
@@ -201,31 +204,51 @@ func (l *loginLimiter) sweep(now time.Time) {
 // session never collides with a production one.
 const devSessionCookie = "as_dev_session"
 
-// cookieName is the session cookie name: distinct in --dev.
-func (s *Server) cookieName() string {
+// sessionCookieName is the session cookie's name: "as_dev_session" in
+// --dev; else "as_session" when the server listens on the default port 7878
+// (or the port is unknown), and "as_session_<port>" on any other port.
+// Browsers scope cookies by host, not port, so two dashboards on one host
+// (production and a preview) would otherwise log each other out. Login,
+// logout, the dev sign-in and every session check use this name.
+func (s *Server) sessionCookieName() string {
 	if s.Cfg.Dev {
 		return devSessionCookie
 	}
-	return sessionCookie
+	return cookieNameFor(s.Cfg.Listen)
+}
+
+func cookieNameFor(listen string) string {
+	_, port, err := net.SplitHostPort(listen)
+	if err != nil || port == "" || port == strconv.Itoa(defaultPort) || strings.Trim(port, "0123456789") != "" || len(port) > 5 {
+		return sessionCookie
+	}
+	return sessionCookie + "_" + port
 }
 
 // hasSession reports whether the request carries a valid session cookie.
 func (s *Server) hasSession(r *http.Request) bool {
-	c, err := r.Cookie(s.cookieName())
+	c, err := r.Cookie(s.sessionCookieName())
 	if err != nil || len(c.Value) < 32 || len(c.Value) > 128 {
 		return false
 	}
-	// A dev session (devauth.go) lives in memory only: production, which
-	// has no s.dev, never accepts one, even on the same data dir.
-	if s.dev != nil && s.dev.sessionValid(hashToken(c.Value), s.Now()) {
-		return true
-	}
-	ok, err := s.Store.SessionValid(r.Context(), hashToken(c.Value), s.Now())
+	ok, err := s.sessionValid(r.Context(), hashToken(c.Value), s.Now())
 	if err != nil {
 		s.Log.Error("session lookup failed", "err", err)
 		return false
 	}
 	return ok
+}
+
+// sessionValid reports whether the session with this hash is valid at now.
+// Every session check goes through it: the request's own session and the
+// session a GitHub device flow belongs to. A dev session (devauth.go) lives
+// in memory only: production, which has no s.dev, never accepts one, even
+// on the same data dir.
+func (s *Server) sessionValid(ctx context.Context, hash string, now time.Time) (bool, error) {
+	if s.dev != nil && s.dev.sessionValid(hash, now) {
+		return true, nil
+	}
+	return s.Store.SessionValid(ctx, hash, now)
 }
 
 func (s *Server) me() api.Me {
@@ -291,7 +314,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name: s.cookieName(), Value: id, Path: "/", MaxAge: int(sessionTTL.Seconds()),
+		Name: s.sessionCookieName(), Value: id, Path: "/", MaxAge: int(sessionTTL.Seconds()),
 		HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode,
 	})
 	w.Header().Set("Cache-Control", "no-store")
@@ -300,7 +323,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 // handleLogout: POST /api/ui/logout (behind requireSession).
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie(s.cookieName()); err == nil {
+	if c, err := r.Cookie(s.sessionCookieName()); err == nil {
 		if s.dev != nil {
 			s.dev.endSession(hashToken(c.Value))
 		}
@@ -311,7 +334,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name: s.cookieName(), Value: "", Path: "/", MaxAge: -1,
+		Name: s.sessionCookieName(), Value: "", Path: "/", MaxAge: -1,
 		HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode,
 	})
 	w.WriteHeader(http.StatusNoContent)

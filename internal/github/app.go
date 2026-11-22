@@ -16,8 +16,10 @@ type User struct {
 
 // Installation is one app installation the user token can see.
 type Installation struct {
-	ID          int64   `json:"id"`
-	SuspendedAt *string `json:"suspended_at"`
+	ID          int64             `json:"id"`
+	SuspendedAt *string           `json:"suspended_at"`
+	AppSlug     string            `json:"app_slug"`
+	Permissions map[string]string `json:"permissions"`
 }
 
 // InstalledRepo is a repo of an installation. Only these fields are decoded.

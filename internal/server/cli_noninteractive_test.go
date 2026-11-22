@@ -127,7 +127,7 @@ func TestTokenCreateJSON(t *testing.T) {
 	if err := json.Unmarshal(c.out.Bytes(), &raw); err != nil {
 		t.Fatalf("stdout is not one JSON object: %v", err)
 	}
-	if len(raw) != 3 || !joinTokenRE.MatchString(raw["token"].(string)) || raw["expires_at"] == "" ||
+	if len(raw) != 4 || raw["id"] == nil || !joinTokenRE.MatchString(raw["token"].(string)) || raw["expires_at"] == "" ||
 		!strings.Contains(raw["command"].(string), "--join 'http://127.0.0.1:7878'") {
 		t.Fatalf("token create --json has unexpected fields (%d)", len(raw))
 	}

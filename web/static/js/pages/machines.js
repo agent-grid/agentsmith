@@ -6,10 +6,10 @@ import { sparkTrend } from '../charts.js';
 import { machinePill, icon } from '../status.js';
 import * as ui from '../ui.js';
 import * as kit from '../kit/index.js';
-import { withIcon } from '../icons/lucide.js';
 import { osIcon } from '../icons/platform.js';
 import * as ag from '../agent.js';
 import { drainChip } from '../drain.js';
+import { openAddMachine } from '../addmachine.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Machines';
@@ -21,7 +21,20 @@ export async function load() {
   return { ...list, release };
 }
 
-const ADD = { label: 'Add machine', href: '#/settings?add=1', icon: 'plus', primary: true };
+// Add machine opens its dialog here; ?add=1 (links from other pages) opens
+// it once on arrival.
+function addButton(ctx, primary) {
+  const b = kit.action({ label: 'Add machine', icon: 'plus', primary, onClick: () => openAddMachine(ctx, { opener: b }) });
+  b.dataset.key = 'machines:add';
+  return b;
+}
+
+function openFromQuery(ctx, main) {
+  if (ctx.query.get('add') !== '1') return;
+  ctx.query.delete('add');
+  history.replaceState(null, '', location.hash.replace(/([?&])add=1&?/, '$1').replace(/[?&]$/, ''));
+  openAddMachine(ctx, { opener: main.querySelector('[data-key="machines:add"]') });
+}
 
 function pctOf(used, total) {
   return isNum(used) && isNum(total) && total > 0 ? (used / total) * 100 : null;
@@ -99,10 +112,12 @@ export function view(ctx, data) {
   const items = data.items || [];
   if (!items.length) {
     main.appendChild(ui.pageHead(ctx, 'Machines'));
-    main.appendChild(h('div', { class: 'panel' }, kit.emptyState({ text: 'No machines yet.', action: ADD })));
+    main.appendChild(h('div', { class: 'panel' }, kit.emptyState({ text: 'No machines yet.', action: addButton(ctx, true) })));
+    openFromQuery(ctx, main);
     return;
   }
-  main.appendChild(ui.pageHead(ctx, 'Machines', h('a', { href: ADD.href, class: 'btn' }, withIcon('plus', ADD.label))));
+  main.appendChild(ui.pageHead(ctx, 'Machines', addButton(ctx, false)));
+  openFromQuery(ctx, main);
   const online = items.filter(m => m.status !== 'offline').length;
   const rel = data.release || null;
   const drift = driftLine(items, rel);
