@@ -1412,6 +1412,8 @@ type StopAck struct {
 | POST | `/api/ui/join-tokens` body `JoinTokenRequest` | `JoinTokenResponse` (`id`, `token`, `expires_at`, `command`; with `kind: "short"` also `short_command`; `no-store`) |
 | PATCH | `/api/ui/settings` body `SettingsPatch` (`merges_per_day_target`, `watch` `{repo, watch}`, `provider_rules` (§3.1.1)) | `Settings`. Changes only the fields present, so saving the capacity target never rewrites a watch list saved meanwhile, and a repo tick (`watch`) adds or removes that one repo in one read-modify-write of the stored list, never touching other settings or another tab's picks. A `watch` addition must come from the app's last repo discovery, as with PUT; repeating a tick is a no-op. 400 when no known field is present |
 | GET / DELETE | `/api/ui/join-tokens/{id}` | `JoinCode` (`state` unused, used, expired or revoked; for used: `machine_id`, `machine_name`, `from_ip`, `used_at`; never the token) / revoke an unused one (204; 409 when used or revoked) |
+| GET / POST | `/api/ui/api-tokens`, POST body `APITokenCreate` | `List[APIToken]` / `APITokenCreated` (shown once, `no-store`; 401 `wrong_password`, 400, 409, 429 as in §5.5) |
+| DELETE | `/api/ui/api-tokens/{id}` | 204, idempotent (§5.5) |
 | PUT / DELETE | `/api/ui/github/app` body `GitHubAppSetup` (`client_id` or `app_url`) | `GitHubConnection` / drop the candidate (204). 400 for a malformed ID or address, 409 while `server.json` sets the app or when an address has nothing to attach to, 403 in demo |
 | GET | `/api/ui/release` | `Release`: `version`, `protocol_version`, `protocol_min`, `dist`, `installer`, `targets` and `upgrade_command` (empty when no command applies; §9.1) |
 | POST / GET / DELETE | `/api/ui/github/device` | start a device flow (`GitHubDeviceStart`, `no-store`), read its status (`GitHubDeviceStatus`, `no-store`), cancel (204, idempotent); 400 when no app is configured, 409 `conflict` when a flow is pending, 429 with `Retry-After` past the start limit, 502 `bad_gateway` when GitHub refuses to start |
@@ -1509,7 +1511,7 @@ type DrainSummary struct {
 
 ### 5.5 MCP server: let an AI agent read the fleet
 
-Status: building. The security review said ship, with the changes below folded in. Built so far: the API token store, the `/mcp` transport and `fleet_summary`, `list_machines` and `get_machine` (PR 1); every other read tool and `what_needs_attention` (PR 2). Next: the Settings card, the bridge and the docs.
+Status: building. The security review said ship, with the changes below folded in. Built so far: the API token store, the `/mcp` transport and `fleet_summary`, `list_machines` and `get_machine` (PR 1); every other read tool and `what_needs_attention` (PR 2); the Settings card and its UI API (PR 3). Next: the bridge and the docs.
 
 **As built (PR 2).**
 - **Fork PRs:** migration v7 adds `runs.fork_pr` (NULL for runs polled before it). It is set from the run's `head_repository` against the watched repo for `pull_request*` events. Job rows carry `fork_pr: true`, and so do `recent_failures` groups. `api.Job` is unchanged; the flag lives on `store.JobRecord`.
@@ -1717,7 +1719,7 @@ agentsmith mcp login <dashboard-url> [--allow-http]
 - **Empty state:** "No tokens. An agent with a read-only token can see machines, jobs, queue times and what needs attention."
 - **UI API** (session, browser-write rules; in demo mode at most 3 active tokens, each expiring in a day):
   - `GET /api/ui/api-tokens` → `List[APIToken]`;
-  - `POST /api/ui/api-tokens` body `APITokenCreate` (`name`, `scope`, `expires_days`: 30, 90 or 365, `password`) → `APITokenCreated` (`no-store`). 400 for a bad name, scope or expiry; 401 for a wrong password (counted by the login limiter); 409 past 20 active tokens; 429 past 10 creates an hour;
+  - `POST /api/ui/api-tokens` body `APITokenCreate` (`name`, `scope`, `expires_days`: 30, 90 or 365, `password`) → `APITokenCreated` (`no-store`). 400 for a bad name, scope or expiry; 401 with code `wrong_password` for a wrong password (counted by the login limiter; the UI keeps the session, since only other 401s mean signed out); 409 past 20 active tokens; 429 past 10 creates an hour;
   - `DELETE /api/ui/api-tokens/{id}` → 204, idempotent.
 - **Server CLI,** for a headless dashboard host:
 
@@ -1756,7 +1758,7 @@ agentsmith mcp login <dashboard-url> [--allow-http]
 - **Tokens:** a read token never gains `operate`; the admin makes a new token.
 - **Its own design and review** come before any of it is built.
 
-**Contract (`internal/api`).** UI API types: `APIToken` (`id`, `name`, `scope`, `created_at`, `expires_at`, `last_used_at`, `last_used_ip`, `state`: active, expired or revoked), `APITokenCreate` and `APITokenCreated` (`APIToken` plus `token` and `mcp_url`). The MCP tool inputs and outputs are Go types in `internal/mcp`, each with its JSON Schema. A test checks every schema against the type and against a recorded result.
+**Contract (`internal/api`).** UI API types: `APIToken` (`id`, `name`, `scope`, `created_at`, `expires_at`, `last_used_at`, `last_used_ip`, `state`: active, expired or revoked, and `new` while it is under 24 hours old and active), `APITokenCreate` and `APITokenCreated` (`APIToken` plus `token` and `mcp_url`). The MCP tool inputs and outputs are Go types in `internal/mcp`, each with its JSON Schema. A test checks every schema against the type and against a recorded result.
 
 **Docs.**
 - **`docs/connect-an-agent.md`, "Connect an agent":**
@@ -1912,7 +1914,7 @@ Dark, dense, numbers in a monospace face with tabular figures. The sidebar has a
 6. **Capacity:** the model in sentences and numbers, per pool, with hints.
 7. **Settings** holds settings only: the GitHub card and one collapsed **Advanced**.
    - **GitHub card.** Not connected: one **Connect GitHub** button and nothing else (without an app it opens "Set up GitHub", §4.1). Connecting: the device code panel, then confirm the account. Connected: the account, the repo picker (tick boxes over the app's installed repos; this is the watch list), the permission warning when there is one, and Disconnect with the revoke and uninstall links. A poll token without an app connection reads "Connected with a token" with the watch list (remove with Undo). Demo: "Disabled in demo mode".
-   - **Connect an agent** (design, §5.5): a second card with the MCP URL and read-only API tokens (create with the password, shown once, revoke).
+   - **Connect an agent** (§5.5): a second card with the MCP URL and read-only API tokens (create with the password, shown once, revoke; new tokens marked "New" for a day). `#/settings?agent=1` focuses its Create token button.
    - **Advanced:** server facts (join URL, sync interval, import window, the effective app and its source, the credential per operation), the write-only poll and provision tokens, **Runner providers** (the user rules of §3.1.1: one row per rule, prefix → name, with Remove, Add rule and Save rules), and, for token setups only, the type-in "owner/repo" field.
    - `#/settings?connect=1` focuses Connect GitHub; empty states elsewhere link there. `?watch=1` focuses the way to add a repo. The old `?add=1` goes to Machines.
    - **Add machine** is a dialog on Machines (`#/machines?add=1`): it creates a short join link at once (single use, 15 minutes), shows the command with Copy and "Run this on the new machine. Works once, for the next 15 minutes.", then "Waiting for the machine…" with Revoke while unused. The long command sits behind "Show full command"; expiry, uses and runner creation behind "Options" (a runner suggests 10 minutes; more than one use or more than an hour makes a long token). Above the command, one line names the address the new machine must reach, with "Not on your tailnet yet?" (the two Tailscale commands) for a Tailscale address or name. Every copy control is one fixed-size icon button in the corner of a one-line, sideways-scrolling box: the clipboard API, else a hidden textarea and `execCommand('copy')` (plain-http origins are not secure contexts), else the text is selected with a hint; success is a check and "Copied" for 2 s. The header has an X and no other close. Design (§4.2): a line "or run `agentsmith up <public-url>` on the machine" with Copy, and the approval page `#/approve/<code>`.

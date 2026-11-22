@@ -181,3 +181,24 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 .rule { gap: 8px; }
 .rule .rule-prefix { flex: 1 1 14em; min-width: 0; }
 .rule .rule-name { flex: 1 1 12em; min-width: 0; }
+
+/* Connect an agent (pages/connect.js, SPEC §5.5) */
+#connect-agent { margin-top: 16px; }
+.ca-panel .msg:empty { display: none; }
+.ca-head { margin: 8px 0 6px; align-items: center; }
+.ca-head h3 { font-size: 12px; font-weight: 600; color: var(--as-text-muted); margin: 0; }
+.ca-tokens td { vertical-align: middle; }
+.ca-tokens tr.ca-dim td { color: var(--as-text-muted); }
+.ca-name { font-family: var(--as-font-mono); font-size: 12.5px; overflow-wrap: anywhere; }
+.tag.ca-new { color: var(--as-warn); border-color: var(--as-warn); }
+.ca-form select, .ca-form input[type=text], .ca-form input[type=password] { max-width: 360px; }
+.ca-access { border: 0; padding: 0; margin: 0 0 12px; display: flex; flex-direction: column; gap: 4px; }
+.ca-access legend { padding: 0; margin-bottom: 4px; }
+.ca-access label { gap: 6px; font-size: 13px; }
+.ca-created { display: flex; flex-direction: column; gap: 10px; }
+.ca-once { margin: 0; font-size: 13px; }
+.ca-setup h3 { font-size: 12px; font-weight: 600; color: var(--as-text-muted); margin: 8px 0 4px; }
+.ca-setup p { margin: 8px 0 4px; }
+.ca-client { margin-top: 8px; }
+.ca-client-name { font-size: 12.5px; font-weight: 600; margin-bottom: 4px; }
+.ca-http { margin-top: 12px; }

@@ -72,7 +72,9 @@ async function call(method, path, body) {
     }
     return await realCall(method, path, body);
   } catch (e) {
-    if (e instanceof ApiError && e.status === 401 && !path.endsWith('/login')) {
+    // A 401 means the session is gone, except wrong_password: a form that
+    // re-checks the admin password (Create token) while signed in.
+    if (e instanceof ApiError && e.status === 401 && e.code !== 'wrong_password' && !path.endsWith('/login')) {
       window.dispatchEvent(new CustomEvent('as:unauthorized'));
     }
     throw e;
@@ -123,6 +125,10 @@ export const api = {
   createJoinToken: req => call('POST', '/api/ui/join-tokens', req),
   joinTokenStatus: id => call('GET', `/api/ui/join-tokens/${encodeURIComponent(id)}`),
   revokeJoinToken: id => call('DELETE', `/api/ui/join-tokens/${encodeURIComponent(id)}`, {}),
+  // Read-only MCP API tokens (SPEC.md §5.5). Create needs the admin password.
+  apiTokens: () => call('GET', '/api/ui/api-tokens'),
+  createAPIToken: req => call('POST', '/api/ui/api-tokens', req),
+  revokeAPIToken: id => call('DELETE', `/api/ui/api-tokens/${encodeURIComponent(id)}`, {}),
   // Connect GitHub (SPEC.md §4.1).
   githubDeviceStart: () => call('POST', '/api/ui/github/device', {}),
   githubDeviceStatus: () => call('GET', '/api/ui/github/device'),

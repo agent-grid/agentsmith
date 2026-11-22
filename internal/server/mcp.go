@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -26,6 +27,14 @@ const apiTokenPrefix = "ask_"
 // API token expiries offered (days). There is no "never": the longest is a
 // year (security review of §5.5).
 var apiTokenExpiries = []int{30, 90, 365}
+
+// Demo mode limits on API tokens.
+const (
+	demoMaxAPITokens = 3
+	demoAPITokenTTL  = 24 * time.Hour
+)
+
+var errDemoTokenLimit = errors.New("demo mode allows 3 active API tokens")
 
 const (
 	defaultAPITokenDays = 90
@@ -47,6 +56,7 @@ func (s *Server) initMCP() {
 	}}
 	// Every method reaches the handler, so GET and DELETE get 405 with Allow.
 	s.mux.HandleFunc("/mcp", s.handleMCP)
+	s.initAPITokenUI()
 }
 
 // handleMCP: /mcp. The checks run cheapest first, and a token is looked up
@@ -184,6 +194,24 @@ func (s *Server) createAPIToken(ctx context.Context, name, scope string, days in
 	row := store.APITokenRow{
 		ID: "tk_" + hex.EncodeToString(b), Name: name, Scope: scope,
 		CreatedAt: now, ExpiresAt: now.Add(time.Duration(days) * 24 * time.Hour),
+	}
+	if s.Cfg.Demo {
+		// Demo mode serves fake data on loopback with a known password:
+		// tokens there are few and short-lived (security review of §5.5).
+		rows, err := s.Store.ListAPITokens(ctx)
+		if err != nil {
+			return store.APITokenRow{}, "", err
+		}
+		active := 0
+		for _, t := range rows {
+			if t.Active(now) {
+				active++
+			}
+		}
+		if active >= demoMaxAPITokens {
+			return store.APITokenRow{}, "", errDemoTokenLimit
+		}
+		row.ExpiresAt = now.Add(demoAPITokenTTL)
 	}
 	if err := s.Store.CreateAPIToken(ctx, row, hashToken(tok), actor); err != nil {
 		return store.APITokenRow{}, "", err

@@ -1659,6 +1659,42 @@ function joinCodeStatus(id) {
 }
 
 // ---------------------------------------------------------------------------
+// MCP API tokens (SPEC §5.5). The mock password is anything but 'wrong'.
+
+const apiTokens = [
+  { id: 'tk_0a1b2c3d4e5f6071', name: 'claude-laptop', created_at: new Date(Date.now() - 9 * 24 * HOUR).toISOString(),
+    expires_at: new Date(Date.now() + 81 * 24 * HOUR).toISOString(), last_used_at: new Date(Date.now() - 2 * HOUR).toISOString() },
+  { id: 'tk_1b2c3d4e5f607182', name: 'codex-ci', created_at: new Date(Date.now() - 3 * HOUR).toISOString(),
+    expires_at: new Date(Date.now() + 30 * 24 * HOUR).toISOString() },
+  { id: 'tk_2c3d4e5f60718293', name: 'old-worker', created_at: new Date(Date.now() - 40 * 24 * HOUR).toISOString(),
+    expires_at: new Date(Date.now() - 10 * 24 * HOUR).toISOString(), last_used_at: new Date(Date.now() - 12 * 24 * HOUR).toISOString() },
+];
+
+function apiTokenView(t) {
+  const now = Date.now();
+  const state = t.revoked_at ? 'revoked' : new Date(t.expires_at).getTime() <= now ? 'expired' : 'active';
+  const out = { id: t.id, name: t.name, scope: 'read', created_at: t.created_at, expires_at: t.expires_at, state };
+  if (t.last_used_at) out.last_used_at = t.last_used_at;
+  if (state === 'active' && now - new Date(t.created_at).getTime() < 24 * HOUR) out.new = true;
+  return out;
+}
+
+function createAPIToken(b) {
+  b = b || {};
+  if (b.password === 'wrong') throw new ApiError(401, 'wrong_password', 'Wrong admin password.');
+  const name = String(b.name || '').trim();
+  if (!name || name.length > 64) throw new ApiError(400, 'bad_request', 'name must be 1-64 bytes');
+  if (b.scope && b.scope !== 'read') throw new ApiError(400, 'bad_request', 'scope must be read; operate is not available yet');
+  const days = b.expires_days || 90;
+  if (![30, 90, 365].includes(days)) throw new ApiError(400, 'bad_request', 'expiry must be 30, 90 or 365 days');
+  if (apiTokens.filter(t => apiTokenView(t).state === 'active').length >= 20) throw new ApiError(409, 'conflict', 'Too many active tokens; revoke one first.');
+  const t = { id: 'tk_' + Math.random().toString(16).slice(2, 18).padEnd(16, '0'), name,
+    created_at: new Date().toISOString(), expires_at: new Date(Date.now() + days * 24 * HOUR).toISOString() };
+  apiTokens.unshift(t);
+  return { ...apiTokenView(t), token: 'ask_MOCKTOKENNOTREAL', mcp_url: PUBLIC_URL + '/mcp' };
+}
+
+// ---------------------------------------------------------------------------
 // Router
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -1740,6 +1776,14 @@ export async function handle(method, path, body, mode) {
     } else {
       state.cur[field] = false;
     }
+    return null;
+  }
+  if (route === 'GET /api/ui/api-tokens') return { items: apiTokens.map(apiTokenView) };
+  if (route === 'POST /api/ui/api-tokens') return createAPIToken(body);
+  m = p.match(/^\/api\/ui\/api-tokens\/([^/]+)$/);
+  if (m && method === 'DELETE') {
+    const t = apiTokens.find(x => x.id === decodeURIComponent(m[1]));
+    if (t && !t.revoked_at) t.revoked_at = new Date().toISOString();
     return null;
   }
   if (route === 'POST /api/ui/join-tokens') return joinToken(body);
