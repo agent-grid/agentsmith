@@ -102,3 +102,6 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 .facts > summary:focus-visible { outline: none; box-shadow: var(--as-focus); border-radius: var(--as-radius-sm); }
 .facts .kv { padding: 4px 0 0 16px; }
 .login-label .infotip-pop code { white-space: nowrap; }
+
+/* An empty status line in a dialog takes no room */
+.dlg .msg:empty { display: none; }
