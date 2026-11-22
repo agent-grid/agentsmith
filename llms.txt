@@ -12,6 +12,7 @@ To add a machine to a fleet, follow docs/agents.md.
 - [Self-hosted runners in 5 minutes](https://github.com/agent-grid/agentsmith/blob/main/docs/self-hosted-runners-in-5-minutes.md): diagram-first primer on runners, labels and `runs-on`, repo vs org runners, registration tokens, persistent vs ephemeral runners, security basics
 - [README](https://github.com/agent-grid/agentsmith/blob/main/README.md): what it is, a three-step quickstart, workflow YAML, security in brief
 - [Full setup and reference](https://github.com/agent-grid/agentsmith/blob/main/docs/setup.md): every setup step, GitHub connection, security model and known limits, CLI reference, building from source
+- [Connect an agent](https://github.com/agent-grid/agentsmith/blob/main/docs/connect-an-agent.md): let an AI agent (Claude Code, Codex, AgentGrid) read the fleet over read-only MCP: create an API token, `agentsmith mcp login`, add the `agentsmith mcp` stdio bridge, the tools, example prompts, revoking, untrusted names
 - [How Agent Smith works](https://github.com/agent-grid/agentsmith/blob/main/docs/how-it-works.md): architecture, processes, stats, storage, multi-machine flow and security, in diagrams
 
 ## Skills
