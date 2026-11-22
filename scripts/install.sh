@@ -40,7 +40,9 @@
 #                   (default: this machine's Tailscale address, port 7878)
 #   --from-dist DIR with --server: take the files from a clone's `make dist`
 #                   output instead of downloading them (still checked
-#                   against DIR/checksums.txt)
+#                   against DIR/checksums.txt). DIR, its parents and its
+#                   files must be owned by root or you and closed to
+#                   group and others, or nothing is done
 #   --join URL      enroll with the dashboard at URL, then install the agent
 #                   service. The join token is read from --join-token-file,
 #                   AGENTSMITH_JOIN_TOKEN, or, when neither is given, prompted
@@ -177,7 +179,8 @@ enroll or upgrade this machine.
                      with --server: passed to the first server init
                      (default: this machine's Tailscale address, port 7878)
   --from-dist DIR    with --server: use a clone's make dist output instead
-                     of downloading the release
+                     of downloading the release; DIR, its parents and its
+                     files must be owned by root or you, closed to others
 
   --join URL         enroll with the dashboard at URL, then install the agent
                      service. The join token comes from --join-token-file,
@@ -1263,6 +1266,61 @@ server_account=agentsmith-server
 server_home_default=/var/lib/agentsmith-server
 dist_files="agentsmith-darwin-amd64 agentsmith-darwin-arm64 agentsmith-linux-amd64 agentsmith-linux-arm64 checksums.txt install.sh"
 
+# dist_entry_ok PATH: owned by root or $invoker, not writable by group or
+# others (sticky gives no exemption), and no ACL entry that lets another
+# account write it: the agent's path trust rule (SPEC.md §4).
+dist_entry_ok() {
+	# shellcheck disable=SC2012 # one known path, metadata only
+	l=$(LC_ALL=C ls -ldn -- "$1" 2>/dev/null) && [ -n "$l" ] || return 1
+	printf '%s\n' "$l" | awk -v me="$invoker" 'NR == 1 { m = $1
+		exit !(($3 == 0 || $3 == me) && substr(m, 6, 1) != "w" && substr(m, 9, 1) != "w") }' || return 1
+	case "$l" in
+	??????????+*)
+		# macOS: only allow entries for another account that grant a write
+		# right count; elsewhere any ACL is refused.
+		[ "$os" = darwin ] || return 1
+		owner=$(printf '%s\n' "$l" | awk 'NR == 1 { print $3 }')
+		owner_name=$(id -un "$owner" 2>/dev/null) || owner_name=""
+		# shellcheck disable=SC2012 # one known path, ACL lines only
+		LC_ALL=C ls -lde -- "$1" 2>/dev/null | awk -v o="user:$owner_name" 'NR > 1 {
+			if ($0 !~ / allow /) next
+			who = $2; if (who == o || who == "user:root") next
+			n = split($NF, r, ",")
+			for (i = 1; i <= n; i++) if (r[i] ~ /^(write|append|add_file|add_subdirectory|delete_child|delete|writeattr|writeextattr|writesecurity|chown)$/) bad = 1
+		} END { exit bad }' || return 1
+		;;
+	esac
+	return 0
+}
+
+# check_from_dist: --from-dist DIR is trusted like the agent's own paths:
+# DIR, every directory above it and every release file in it belong to root
+# or the invoking user (SUDO_UID under sudo) and nobody else can write them,
+# since root installs from it and the dashboard hands it to every machine.
+check_from_dist() {
+	invoker=$(id -u)
+	if [ "$invoker" = 0 ] && [ -n "${SUDO_UID:-}" ]; then
+		invoker=$SUDO_UID
+	fi
+	case "$invoker" in
+	'' | *[!0-9]*) invoker=0 ;;
+	esac
+	why="must be owned by root or you and not writable by group or others, so nobody else can change what root installs; nothing was changed"
+	dist_entry_ok / || die "--from-dist: / $why"
+	p="" rest=${from_dist#/}
+	while [ -n "$rest" ]; do
+		c=${rest%%/*}
+		case "$rest" in */*) rest=${rest#*/} ;; *) rest="" ;; esac
+		[ -n "$c" ] || continue
+		p=$p/$c
+		dist_entry_ok "$p" || die "--from-dist: $p $why"
+	done
+	for f in $dist_files; do
+		[ -f "$from_dist/$f" ] && [ ! -L "$from_dist/$f" ] || die "--from-dist: no $f in $from_dist (run make dist)"
+		dist_entry_ok "$from_dist/$f" || die "--from-dist: $from_dist/$f $why"
+	done
+}
+
 # fetch NAME FILE: NAME from the local dist/ (--from-dist) or $base_url.
 fetch() {
 	if [ -n "$from_dist" ]; then
@@ -1743,6 +1801,8 @@ main() {
 	detect_platform
 	if [ -z "$from_dist" ]; then
 		check_downloader
+	else
+		check_from_dist
 	fi
 	have sha256sum || have shasum || die "need sha256sum or shasum to verify the download"
 	have awk || die "need awk"

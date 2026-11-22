@@ -303,7 +303,8 @@ chmod 0755 "$fakebin/install"
 # An ls that reports every path as owned by root (uid 0) and closed to group
 # and others, to reach the root-only branches without being root. Paths in
 # FAKE_LS_KEEP (colon-separated) keep their real mode bits; paths in
-# FAKE_LS_ACL are shown with an ACL ("+" after the mode).
+# FAKE_LS_ACL are shown with an ACL ("+" after the mode); paths in
+# FAKE_LS_OTHER are owned by uid 4242, another account.
 mkdir -p "$work/rootls"
 cat >"$work/rootls/ls" <<'EOF'
 #!/bin/sh
@@ -311,7 +312,7 @@ last=""
 for a; do last=$a; done
 case "${1:-}" in -*i*) mi=2 ;; *) mi=1 ;; esac
 case "${1:-}" in -*n*) owner=0 ;; *) owner=root ;; esac
-/bin/ls "$@" | awk -v mi="$mi" -v owner="$owner" -v keep=":${FAKE_LS_KEEP:-}:" -v acl=":${FAKE_LS_ACL:-}:" -v path="$last" '{
+/bin/ls "$@" | awk -v mi="$mi" -v owner="$owner" -v keep=":${FAKE_LS_KEEP:-}:" -v acl=":${FAKE_LS_ACL:-}:" -v other=":${FAKE_LS_OTHER:-}:" -v path="$last" '{
 	if (index(keep, ":" path ":") == 0) {
 		m = $mi
 		$mi = substr(m, 1, 5) "-" substr(m, 7, 2) "-" substr(m, 10)
@@ -321,6 +322,9 @@ case "${1:-}" in -*n*) owner=0 ;; *) owner=root ;; esac
 	}
 	$(mi + 2) = owner
 	$(mi + 3) = owner
+	if (index(other, ":" path ":") != 0) {
+		$(mi + 2) = 4242
+	}
 	print
 }'
 EOF
@@ -1524,6 +1528,29 @@ for sh in $shells; do
 		check "root --server --from-dist: installs from a local dist/ without downloading, then the same setup" eval '[ "$rc" = 0 ] &&
 			installed_matches "$dir" "$www/release/$asset" && has "$out" "using $asset from" && ! has "$out" "downloading" &&
 			has "$log" "server init --data-dir $svc/.agentsmith/server" && dist_staged "$svc/.agentsmith/server"'
+
+		# --from-dist trusts DIR like the agent's own paths: a dist/ others
+		# can write, or one another account owns, is refused before anything.
+		for how in world-writable other-owner; do
+			dir=$(fresh_dir)
+			svc=$(fresh_dir)/srv
+			fd=$(fresh_dir)
+			cp "$www/release"/* "$fd/"
+			pfd=$(CDPATH='' cd -P -- "$fd" && pwd -P)
+			db=$work/acct.srv.$n.db
+			: >"$db"
+			if [ "$how" = world-writable ]; then
+				chmod 0777 "$fd"
+				set -- FAKE_LS_KEEP="$pfd"
+			else
+				set -- FAKE_LS_OTHER="$pfd/checksums.txt"
+			fi
+			inst AGENTSMITH_INSTALLER_TEST_ROOT="$(fresh_dir)" PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" \
+				AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" AGENTSMITH_INSTALL_DIR="$dir" FAKE_SUDO=deny "$@" -- --server --from-dist "$fd"
+			check "root --server --from-dist: a $how dist/ is refused, nothing changed" eval '[ "$rc" != 0 ] &&
+				has "$out" "must be owned by root or you and not writable by group or others" &&
+				nothing_installed "$dir" && [ ! -s "$log" ] && [ ! -e "$svc" ]'
+		done
 
 		dir=$(fresh_dir)
 		inst AGENTSMITH_INSTALL_DIR="$dir" -- --from-dist "$www/release"
