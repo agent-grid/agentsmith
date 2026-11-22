@@ -57,7 +57,13 @@ With a published release (after the first tag), one line instead:
 curl --proto '=https' --proto-redir '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh -s -- --server
 ```
 
-It downloads the binary for this machine and the rest of the latest release (the other three binaries and `install.sh`) from GitHub and checks each file against the release's `checksums.txt` before it changes anything. `AGENTSMITH_VERSION=v0.1.0` in front of `sh` pins a release. Anonymous downloads from GitHub work only once the repository is public.
+It downloads the binary for this machine and the rest of the latest release (the other three binaries and `install.sh`) from GitHub and checks each file against the release's `checksums.txt` before it changes anything. `latest` skips pre-releases, so the first tag must be a release such as `v0.1.0`, not an `-rc`. To pin a release, fetch its own `install.sh` and set `AGENTSMITH_VERSION`:
+
+```sh
+curl --proto '=https' --proto-redir '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/download/v0.1.0/install.sh | AGENTSMITH_VERSION=v0.1.0 sh -s -- --server
+```
+
+Anonymous downloads from GitHub work only once the repository is public.
 
 Either way, it then creates the system account `agentsmith-server` (no login, no password, no sudo; home `/var/lib/agentsmith-server`) and runs `server init` as it, the first time only, bound to this machine's Tailscale address (the installer asks `tailscale ip -4` itself and passes `--listen <address>:7878 --insecure-http`, the same as `--tailscale`), so a re-run never resets the admin password. It puts the release files in the data directory `/var/lib/agentsmith-server/.agentsmith/server/dist/`, installs and starts the system service, and prints the URL and how to sign in. Pass `--listen ADDR --public-url URL [--insecure-http]` instead of the Tailscale default, or `--user NAME` to run the dashboard as an existing account.
 

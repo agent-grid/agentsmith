@@ -25,7 +25,7 @@ pid=""
 # The script's own status, not that of the server killed here (dash
 # reports the 143 of `wait` on a killed job as the exit status).
 # shellcheck disable=SC2154 # rc is set inside the trap
-trap 'rc=$?; [ -z "$pid" ] || { kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; }; rm -rf "$site"; exit "$rc"' EXIT
+trap 'rc=$?; [ -z "$pid" ] || { kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true; }; rm -rf "$site"; exit "$rc"' EXIT
 dir=$site/www
 mkdir "$dir" "$site/bin"
 python3 -I -c '
