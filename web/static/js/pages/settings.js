@@ -86,7 +86,8 @@ export function view(ctx, st) {
     el.focus();
   };
 
-  if (ctx.query.get('connect') === '1') requestAnimationFrame(() => focusCard(main));
+  // ?connect=1 when already connected means "add repos": the picker.
+  if (ctx.query.get('connect') === '1') requestAnimationFrame(() => (cardState(st) === 'connected' ? focusWatch(main, st, adv) : focusCard(main)));
   if (ctx.query.get('watch') === '1') requestAnimationFrame(() => focusWatch(main, st, adv));
 }
 

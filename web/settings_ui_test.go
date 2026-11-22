@@ -91,3 +91,25 @@ console.log([gs.CLIENT_ID_RE.test("Iv23liABC.12"), gs.CLIENT_ID_RE.test("Iv1<scr
 		t.Fatalf("client ID shapes %q", lines[3])
 	}
 }
+
+// A device flow started from a pasted Client ID resumes like one for a
+// configured app; the token state always offers a GitHub action.
+func TestGitHubResumeAndTokenAction(t *testing.T) {
+	out := runGHStateJS(t, `
+const s = (state, token, cand) => ({github_token_set: token, github_app: {state, candidate: cand ? {client_id: "Iv23liX"} : undefined}});
+console.log([
+  gs.shouldResume(s("not_configured", false, true)),
+  gs.shouldResume(s("not_configured", false, false)),
+  gs.shouldResume(s("disconnected", false, false)),
+  gs.shouldResume(s("reconnect_needed", false, false)),
+  gs.shouldResume(s("connected", false, false)),
+  gs.shouldResume(s("demo_disabled", true, false)),
+  gs.shouldResume(s("not_configured", true, true)),
+  gs.tokenAction(s("not_configured", true, false)),
+  gs.tokenAction(s("disconnected", true, false)),
+].join(","));`)
+	want := "true,false,true,true,false,false,true,Set up GitHub,Connect GitHub"
+	if out != want {
+		t.Fatalf("got %q, want %q", out, want)
+	}
+}

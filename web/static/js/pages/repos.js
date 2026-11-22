@@ -11,7 +11,7 @@ import * as ui from '../ui.js';
 import * as kit from '../kit/index.js';
 import { osSlot, fillOsSlots, ensureMachines } from '../icons/platform.js';
 import { lucide } from '../icons/lucide.js';
-import { WATCH_HREF } from '../ghstate.js';
+import { CONNECT_HREF } from '../ghstate.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Repos';
@@ -152,7 +152,7 @@ export function view(ctx, data) {
   if (!full) {
     main.appendChild(ui.pageHead(ctx, 'Repos', ui.windowPicker(ctx, win)));
     if (!items.length) {
-      bare(kit.emptyState({ text: 'No watched repos.', action: { label: 'Add repository', href: WATCH_HREF, icon: 'plus', primary: true } }));
+      bare(kit.emptyState({ text: 'No watched repos.', action: { label: 'Add repository', href: CONNECT_HREF, icon: 'plus', primary: true } }));
       return;
     }
     const cols = [

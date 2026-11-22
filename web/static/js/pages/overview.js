@@ -389,10 +389,11 @@ export function view(ctx, data) {
   main.appendChild(ui.pageHead(ctx, 'Overview', syncStatus(d.github)));
 
   // First run: nothing to show yet, so one line and the next step.
+  // GitHub first: without it no job ever shows.
   if (d.machines.total === 0 && !ls.live.length && !recent.length) {
-    main.appendChild(h('section', { class: 'panel' }, kit.emptyState({
-      text: 'No machines yet.', action: { label: 'Add machine', href: ADD_MACHINE_HREF, icon: 'plus', primary: true },
-    })));
+    main.appendChild(h('section', { class: 'panel' }, d.github.configured
+      ? kit.emptyState({ text: 'No machines yet.', action: { label: 'Add machine', href: ADD_MACHINE_HREF, icon: 'plus', primary: true } })
+      : kit.emptyState({ text: 'GitHub is not connected.', action: { label: 'Connect GitHub', href: CONNECT_HREF, icon: 'plug', primary: true } })));
     return;
   }
 

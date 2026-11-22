@@ -13,7 +13,7 @@ import { pill } from '../status.js';
 import * as ui from '../ui.js';
 import { withIcon, setLabel, lucide } from '../icons/lucide.js';
 import * as kit from '../kit/index.js';
-import { cardState, appConfigured } from '../ghstate.js';
+import { cardState, appConfigured, shouldResume, tokenAction } from '../ghstate.js';
 import { setupStep } from './github-setup.js';
 
 const DEVICE_URL = 'https://github.com/login/device';
@@ -227,7 +227,8 @@ export function githubCard(ctx, store, adv) {
       return;
     }
     if (view === 'token') {
-      const upgrade = appConfigured(st) ? connectButton({ primary: false, msg }) : null;
+      // The token keeps polling until an app connection is confirmed.
+      const upgrade = connectButton({ primary: false, label: tokenAction(st), msg });
       body.append(
         line(pill('pass', 'Connected with a token'), spacer(), upgrade),
         msg,
@@ -294,7 +295,7 @@ export function githubCard(ctx, store, adv) {
       line(h('span', { class: 'flabel' }, 'Code'), code, copy),
       line(h('span', { class: 'flabel' }, 'Enter at'), ghHref(DEVICE_URL, DEVICE_URL)),
       h('dl', { class: 'kv' },
-        h('dt', null, 'App'), h('dd', null, owner || kit.dash()),
+        h('dt', null, 'App'), h('dd', null, owner || 'Verify the app name on GitHub'),
         h('dt', null, 'Expires in'), h('dd', null, left)),
       h('p', { class: 'gh-warn small' }, pill('warn', 'Enter only a code you just requested here. Never enter a code someone sends you.')),
       line(cancel), status);
@@ -527,7 +528,7 @@ export function githubCard(ctx, store, adv) {
   const view = cardState(st);
   if (view === 'connected') paintConnected();
   else paintIdle('');
-  if (appConfigured(st) && view !== 'connected') resume();
+  if (shouldResume(st)) resume();
 
   const p = ui.panel('GitHub', body);
   p.id = 'github';

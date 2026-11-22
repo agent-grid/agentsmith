@@ -1442,6 +1442,8 @@ function joinToken(body) {
   const ttl = b.ttl_minutes || (short ? 15 : 60);
   const uses = b.uses || 1;
   if (short && (uses !== 1 || ttl > 60)) throw new ApiError(400, 'bad_request', 'a short join code is single use and expires within 1–60 minutes');
+  // ?mock=oldinstaller: the server's dist/install.sh predates short links.
+  if (short && SCENARIO === 'oldinstaller') throw new ApiError(409, 'installer_outdated', 'short join links need the current install.sh in the server\'s dist/: refresh dist (make dist)');
   if (!(ttl >= 1 && ttl <= 10080)) throw new ApiError(400, 'bad_request', 'ttl_minutes must be 1 to 10080.');
   if (!(uses >= 1 && uses <= 50)) throw new ApiError(400, 'bad_request', 'uses must be 1 to 50.');
   if (b.runner) {
@@ -1524,6 +1526,12 @@ export async function handle(method, path, body, mode) {
   if (route === 'GET /api/ui/settings') return getSettings();
   if (route === 'GET /api/ui/release') return release();
   if (route === 'PUT /api/ui/settings') return putSettings(body);
+  if (route === 'PATCH /api/ui/settings') {
+    const t = body && body.merges_per_day_target;
+    if (typeof t !== 'number' || !(t >= 0)) throw new ApiError(400, 'bad_request', 'nothing to change: send merges_per_day_target');
+    state.cur.merges_per_day_target = t;
+    return getSettings();
+  }
   if (p === '/api/ui/settings/github-token' && (method === 'PUT' || method === 'DELETE')) {
     const kind = q.get('kind') || (body && body.kind) || 'poll';
     if (kind !== 'poll' && kind !== 'provision') throw new ApiError(400, 'bad_request', 'kind must be poll or provision.');

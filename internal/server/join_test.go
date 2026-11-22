@@ -117,7 +117,7 @@ func TestJoinScriptServed(t *testing.T) {
 			t.Fatalf("line %d changed: %q", i+1, got[i])
 		}
 	}
-	line2 := "AGENTSMITH_BASE_URL='http://127.0.0.1:7878/dl'; as_preset_join='http://127.0.0.1:7878'; as_preset_allow_http=1; as_preset_token='" + jt.Token + "'"
+	line2 := "set +x; AGENTSMITH_BASE_URL='http://127.0.0.1:7878/dl'; as_preset_join='http://127.0.0.1:7878'; as_preset_allow_http=1; as_preset_token='" + jt.Token + "'"
 	if string(got[1]) != line2 {
 		t.Fatalf("line 2 = %q\nwant %q", got[1], line2)
 	}
@@ -522,5 +522,44 @@ func TestShortJoinCommand(t *testing.T) {
 	}
 	if strings.Contains(tls, "noproxy") {
 		t.Fatal("https command has --noproxy")
+	}
+}
+
+// Short links only with the level-3 installer in dist/: otherwise the link
+// would be a dead 404, so creating one is a 409 the dialog falls back from.
+func TestShortCodeNeedsCurrentInstaller(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+	resp, out := e.do("POST", "/api/ui/join-tokens", api.JoinTokenRequest{Kind: api.JoinKindShort})
+	if resp.StatusCode != http.StatusConflict || decode[api.ErrorResponse](t, out).Error.Code != "installer_outdated" {
+		t.Fatalf("no dist: %d %s", resp.StatusCode, out)
+	}
+	inst, err := os.ReadFile("../../scripts/install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := strings.Replace(string(inst), "# agentsmith-installer-level: 3", "# agentsmith-installer-level: 2", 1)
+	writeDist(t, e.srv.Cfg.DataDir, map[string]string{"install.sh": old})
+	if resp, _ := e.do("POST", "/api/ui/join-tokens", api.JoinTokenRequest{Kind: api.JoinKindShort}); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("level 2 installer: %d", resp.StatusCode)
+	}
+	// The full command still works.
+	if jt := e.joinToken(api.JoinTokenRequest{}); jt.Command == "" || jt.ShortCommand != "" {
+		t.Fatalf("long token: %+v", jt)
+	}
+	writeDist(t, e.srv.Cfg.DataDir, map[string]string{"install.sh": string(inst)})
+	if jt := e.shortCode(api.JoinTokenRequest{}); jt.ShortCommand == "" {
+		t.Fatal("no short command with the current installer")
+	}
+}
+
+// Under `sh -x` the code assignment on line 2 is not traced.
+func TestJoinScriptNotTraced(t *testing.T) {
+	e, _ := joinEnv(t)
+	jt := e.shortCode(api.JoinTokenRequest{})
+	_, body := e.raw("GET", "/join/"+pathCode(jt.Token), nil)
+	line2 := strings.Split(string(body), "\n")[1]
+	if !strings.HasPrefix(line2, "set +x; ") {
+		t.Fatalf("line 2 does not turn tracing off first: %q", line2)
 	}
 }

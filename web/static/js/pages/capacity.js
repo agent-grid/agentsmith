@@ -135,6 +135,15 @@ function forecastRow(ctx, c, settings) {
   });
 }
 
+// The target on its own line, for the empty page.
+function targetRow(ctx, settings) {
+  const set = settings.merges_per_day_target > 0;
+  return h('div', { class: 'statusline cap-target-row' },
+    h('span', { class: 'muted' }, 'Target merges/day'),
+    h('strong', { class: 'mono' }, set ? n1(settings.merges_per_day_target) : 'Auto'),
+    h('span', { class: 'spacer' }), targetButton(ctx, settings));
+}
+
 // Edit target: a small dialog beside the forecast gauge. "Auto (observed)"
 // saves 0, which the server reads as "use the observed rate".
 function targetButton(ctx, settings) {
@@ -181,7 +190,8 @@ function targetDialog(ctx, settings, opener) {
     }
     save.disabled = true;
     try {
-      await api.saveSettings({ ...settings, merges_per_day_target: t });
+      // Target only: a watch list saved meanwhile is never overwritten.
+      await api.patchSettings({ merges_per_day_target: t });
       d.close();
       ctx.reload({ quiet: true, force: true });
     } catch (err) {
@@ -357,6 +367,8 @@ export function view(ctx, data) {
 
   if (!c.fleet || !hasData(c)) {
     main.appendChild(h('section', { class: 'panel' }, emptyPage(ctx, c, settings, win)));
+    // The target can be set before there is data to forecast with.
+    if (settings) main.appendChild(targetRow(ctx, settings));
     return;
   }
   const status = statusRow(ctx, c, settings, win);

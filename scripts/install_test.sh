@@ -501,7 +501,7 @@ proxy=http://127.0.0.1:$pport
 code=asc_testcodetestcode
 code_sum=$(printf '%s\n' "$code" | cksum)
 preset_script() { # file dashboard-url allow-http(0|1)
-	l2="AGENTSMITH_BASE_URL='$base/fake'; as_preset_join='$2'"
+	l2="set +x; AGENTSMITH_BASE_URL='$base/fake'; as_preset_join='$2'"
 	if [ "$3" = 1 ]; then l2="$l2; as_preset_allow_http=1"; fi
 	l2="$l2; as_preset_token='$code'"
 	awk -v l="$l2" 'NR == 2 { print l; next } { print }' "$installer" >"$1"
@@ -1245,6 +1245,14 @@ stty -a" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir"
 		inst AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_EXPECT_HOME="$ah" FAKE_TOKEN_SUM="$code_sum" -- --name build-9 --non-interactive
 		check "join link: --name and --non-interactive still apply" eval '[ "$rc" = 0 ] &&
 			log_is "join token-ok home-ok http://dashboard.example.com:7878 - --allow-http --name build-9" "service install agent home-ok no-token"'
+
+		# Under sh -x the code is never traced: line 2 turns tracing off first.
+		dir=$(fresh_dir)
+		ah=$(fresh_dir)/agent-home
+		sh_flags=-x
+		inst AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_EXPECT_HOME="$ah" FAKE_TOKEN_SUM="$code_sum" --
+		sh_flags=""
+		check "join link under sh -x: the code is never traced" eval '[ "$rc" = 0 ] && ! has "$out" "$code" && has "$log" "join token-ok"'
 
 		# 11: arguments that would send the code elsewhere are refused (exit 2).
 		for args in "--join $url" "--join=$url" "--upgrade $url" "--join-token-file /dev/null" "--allow-http"; do

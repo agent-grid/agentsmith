@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 // testUIClientID is a Client ID pasted in Settings (a dashboard-created app).
@@ -225,5 +226,37 @@ func TestAppSetupNeedsSessionBrowserWriteAndNoDemo(t *testing.T) {
 	e.mustStatus(http.StatusForbidden, "DELETE", "/api/ui/github/app", struct{}{})
 	if _, have, _ := e.srv.loadCandidate(t.Context()); have {
 		t.Fatal("a candidate was saved")
+	}
+}
+
+// A PAT-only dashboard keeps polling with its token while a dashboard app is
+// set up; the app takes over only on the confirmed connection.
+func TestPollTokenKeepsPollingUntilAppConfirmed(t *testing.T) {
+	e, f, _ := newUIAppEnv(t)
+	ctx := t.Context()
+	if err := e.st.PutSecret(ctx, store.SecretGitHubToken, "github_pat_TESTPOLL"); err != nil {
+		t.Fatal(err)
+	}
+	source := func() string {
+		t.Helper()
+		c, err := e.srv.pollingCredential(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.Source
+	}
+	if got := source(); got != api.SourcePollToken {
+		t.Fatalf("before setup: %s", got)
+	}
+	e.mustStatus(http.StatusOK, "PUT", "/api/ui/github/app", api.GitHubAppSetup{ClientID: testUIClientID})
+	f.answers("pending", "ok")
+	e.mustStatus(http.StatusOK, "POST", "/api/ui/github/device", struct{}{})
+	st := e.waitState(api.DeviceAwaiting)
+	if got := source(); got != api.SourcePollToken {
+		t.Fatalf("awaiting confirmation: %s", got)
+	}
+	e.mustStatus(http.StatusOK, "POST", "/api/ui/github/device/confirm", api.GitHubDeviceConfirm{FlowID: st.FlowID})
+	if got := source(); got != api.SourceApp {
+		t.Fatalf("after confirm: %s", got)
 	}
 }

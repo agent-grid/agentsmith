@@ -314,7 +314,8 @@ func renderJoinScript(script []byte, publicURL, token string) ([]byte, error) {
 	if !bytes.HasSuffix(script, []byte("\nmain \"$@\"\n")) {
 		return nil, errors.New("install.sh does not end with main \"$@\"")
 	}
-	preset := "AGENTSMITH_BASE_URL='" + publicURL + "/dl'; as_preset_join='" + publicURL + "'"
+	// set +x first: under `sh -x` the code assignment below is not traced.
+	preset := "set +x; AGENTSMITH_BASE_URL='" + publicURL + "/dl'; as_preset_join='" + publicURL + "'"
 	if strings.HasPrefix(publicURL, "http://") {
 		preset += "; as_preset_allow_http=1"
 	}

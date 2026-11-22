@@ -159,7 +159,7 @@ curl -fsS --noproxy '*' http://<host>:7878/join/<code> | sh
 curl -fsS https://<host>/join/<code> | sh
 ```
 
-The code in the link is the join token: single use, valid for 15 minutes (at most an hour; 10 minutes is suggested for one that creates a runner). Fetching the link spends nothing; only the enrollment does, and the dialog then says which machine joined and from which IP. Revoke an unused code from the same dialog. The script is the dashboard's `install.sh` with the dashboard URL and the code baked into line 2, so it ignores `--join` and `AGENTSMITH_JOIN_TOKEN` (the code can only go to that dashboard). A reverse proxy, CDN or `tailscale serve` in front of the dashboard may log full URLs; there, use the full command under **Show full command**, which keeps the token out of the URL:
+The code in the link is the join token: single use, valid for 15 minutes (at most an hour; 10 minutes is suggested for one that creates a runner). Fetching the link spends nothing; only the enrollment does, and the dialog then says which machine joined and from which IP. Revoke an unused code from the same dialog. The script is the dashboard's `install.sh` with the dashboard URL and the code baked into line 2, so it refuses `--join`, `--upgrade`, `--join-token-file`, `--allow-http` and `AGENTSMITH_JOIN_TOKEN` with exit 2 (the code can only go to that dashboard). If the dialog shows only the full command with "Short link off", the server's `dist/install.sh` is older than the binary: refresh `dist/`. A reverse proxy, CDN or `tailscale serve` in front of the dashboard may log full URLs; there, use the full command under **Show full command**, which keeps the token out of the URL:
 
 ```sh
 # https:// dashboard

@@ -704,6 +704,15 @@ func freeAddr(t *testing.T) string {
 
 func TestTokenCreateShort(t *testing.T) {
 	dir := initForTest(t)
+	// Without the level-3 installer in dist/ there is no short link.
+	if err := newTestCLI("").main([]string{"token", "create", "--data-dir", dir, "--short"}); err == nil || !strings.Contains(err.Error(), "make dist") {
+		t.Fatalf("--short without a current installer: %v", err)
+	}
+	inst, err := os.ReadFile("../../scripts/install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeDist(t, dir, map[string]string{"install.sh": string(inst)})
 	c := newTestCLI("")
 	if err := c.main([]string{"token", "create", "--data-dir", dir, "--short"}); err != nil {
 		t.Fatal(err)

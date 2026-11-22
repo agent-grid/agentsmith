@@ -24,6 +24,22 @@ export function appConfigured(st) {
   return app.state !== 'not_configured' && app.state !== 'demo_disabled';
 }
 
+// True when a device flow this session started may be pending: an app is
+// configured or a pasted Client ID (candidate) is waiting. The card then asks
+// the server and shows the code or the confirm step again.
+export function shouldResume(st) {
+  const view = cardState(st);
+  if (view === 'connected' || view === 'demo') return false;
+  const app = (st && st.github_app) || {};
+  return appConfigured(st) || !!app.candidate;
+}
+
+// The token state's GitHub action: connect the configured app, or set one up.
+// The poll token keeps working until a connection is confirmed.
+export function tokenAction(st) {
+  return appConfigured(st) ? 'Connect GitHub' : 'Set up GitHub';
+}
+
 // True when jobs can be read from GitHub: an app connection or a poll token.
 export function githubReady(st) {
   const s = st || {};

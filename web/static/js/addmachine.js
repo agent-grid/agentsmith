@@ -194,7 +194,17 @@ export function openAddMachine(ctx, { opener } = {}) {
     gate();
     say(msg, '', '');
     try {
-      const res = await api.createJoinToken(req);
+      let res;
+      try {
+        res = await api.createJoinToken(req);
+      } catch (err) {
+        // The server's install.sh predates short links: show the full
+        // command instead, and say what would bring the short one back.
+        if (req.kind !== 'short' || err.code !== 'installer_outdated') throw err;
+        req = { ...req, kind: undefined, ttl_minutes: Math.min(req.ttl_minutes, 60) };
+        res = await api.createJoinToken(req);
+        res.note = 'Short link off: refresh the server\'s dist (make dist).';
+      }
       out.textContent = '';
       out.append(commandBox(res, req));
       const copy = out.querySelector('.am-copy');
@@ -284,5 +294,6 @@ function commandBox(res, req) {
   return h('div', { class: 'cmdbox am-cmd' },
     h('div', { class: 'cmd' }, pre, copy),
     h('div', { class: 'small muted am-line' }, usageLine(req.uses || 1, req.ttl_minutes || DEFAULT_TTL)),
+    res.note ? h('div', { class: 'small muted am-line' }, res.note, ' ', kit.infoTip(['The server\'s dist/install.sh is older than this version, so a short link would not work.', 'Copy the release files (or run make dist) into <data-dir>/dist.'], { label: 'About the short link' })) : null,
     full);
 }

@@ -726,6 +726,13 @@ type Settings struct {
 	GitHubApp          *GitHubConnection `json:"github_app,omitempty"`  // read-only; the app connection and effective sources
 }
 
+// SettingsPatch is PATCH /api/ui/settings: only the fields present change.
+// Today that is the capacity target, so saving it never rewrites the watch
+// list another tab or panel changed meanwhile.
+type SettingsPatch struct {
+	MergesPerDayTarget *float64 `json:"merges_per_day_target,omitempty"`
+}
+
 // SetTokenRequest sets a GitHub token. Kind "poll" (default) is the read
 // token the poller uses; "provision" is an optional token used only to mint
 // runner registration tokens (falls back to the poll token when unset).

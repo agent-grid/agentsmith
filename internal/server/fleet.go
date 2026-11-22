@@ -64,6 +64,7 @@ func (s *Server) initFleet() error {
 	m.HandleFunc("DELETE /api/ui/machines/{id}/drain", s.requireSession(s.handleDrainDelete))
 	m.HandleFunc("GET /api/ui/settings", s.requireSession(s.handleSettingsGet))
 	m.HandleFunc("PUT /api/ui/settings", s.requireSession(s.handleSettingsPut))
+	m.HandleFunc("PATCH /api/ui/settings", s.requireSession(s.handleSettingsPatch))
 	m.HandleFunc("PUT /api/ui/settings/github-token", s.requireSession(s.handleGitHubTokenPut))
 	m.HandleFunc("DELETE /api/ui/settings/github-token", s.requireSession(s.handleGitHubTokenDelete))
 	m.HandleFunc("POST /api/ui/join-tokens", s.requireSession(s.handleJoinTokenCreate))

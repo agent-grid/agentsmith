@@ -111,6 +111,36 @@ func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, st)
 }
 
+// handleSettingsPatch: PATCH /api/ui/settings. Changes only the fields
+// present (SettingsPatch); 400 when none is.
+func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
+	var in api.SettingsPatch
+	if !readObject(w, r, &in, maxJSONBody) {
+		return
+	}
+	if in.MergesPerDayTarget == nil {
+		badRequest(w, "nothing to change: send merges_per_day_target")
+		return
+	}
+	t := *in.MergesPerDayTarget
+	if t < 0 || math.IsNaN(t) || math.IsInf(t, 0) {
+		badRequest(w, "merges_per_day_target must be ≥ 0")
+		return
+	}
+	ctx := r.Context()
+	if err := s.Store.PutSetting(ctx, store.SettingMergesTarget, t); err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	s.onSettingsChanged(ctx)
+	st, err := s.settings(ctx)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
 // handleSettingsPut: PUT /api/ui/settings. Replaces the editable fields.
 func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 	var in api.Settings
@@ -226,6 +256,10 @@ func (s *Server) handleGitHubTokenDelete(w http.ResponseWriter, r *http.Request)
 	s.onSettingsChanged(r.Context())
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// errInstallerOutdated: a short join link needs the level-3 install.sh in
+// <data-dir>/dist, which serves the code preset.
+var errInstallerOutdated = errors.New("short join links need the current install.sh in the server's dist/ (installer level 3): refresh dist (make dist, or unpack this release) and try again, or use the full command")
 
 // errPlainHTTP is returned when join tokens are refused because the server
 // would send agents over plain HTTP without the admin having allowed it.
@@ -367,6 +401,13 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 		specJSON = string(b)
 	}
 	short := req.Kind == api.JoinKindShort
+	// A short link serves dist/install.sh with presets that only a level-3
+	// installer understands: without one the link would be a dead 404.
+	if short {
+		if _, err := s.joinInstaller(); err != nil {
+			return out, errInstallerOutdated
+		}
+	}
 	kind := store.JoinKindLong
 	var tok string
 	if short {
@@ -488,6 +529,10 @@ func (s *Server) handleJoinTokenCreate(w http.ResponseWriter, r *http.Request) {
 	out, err := s.createJoinToken(r.Context(), req)
 	if errors.Is(err, errPlainHTTP) {
 		writeError(w, http.StatusForbidden, "forbidden", err.Error())
+		return
+	}
+	if errors.Is(err, errInstallerOutdated) {
+		writeError(w, http.StatusConflict, "installer_outdated", err.Error())
 		return
 	}
 	if err != nil {
