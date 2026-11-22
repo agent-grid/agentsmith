@@ -15,13 +15,14 @@ import { withIcon, setLabel, lucide } from '../icons/lucide.js';
 import * as kit from '../kit/index.js';
 import { cardState, appConfigured, shouldResume, tokenAction } from '../ghstate.js';
 import { setupStep } from './github-setup.js';
+import { copyText } from '../copy.js';
+import { rowSaver } from '../ticks.js';
 
 const DEVICE_URL = 'https://github.com/login/device';
 const REVOKE_URL = 'https://github.com/settings/apps/authorizations';
 const INSTALLS_URL = 'https://github.com/settings/installations';
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,99}$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const MAX_REPOS = 50;
 // The client-side shape check; the server parses the address strictly.
 const APP_URL_RE = /^https:\/\/github\.com\/(?:apps|settings\/apps|organizations\/[A-Za-z0-9-]+\/settings\/apps)\/[a-z0-9-]+\/?$/;
 
@@ -80,12 +81,6 @@ function say(el, kind, text) {
 function focusIfIdle(el, ...from) {
   const a = document.activeElement;
   if (!a || a === document.body || from.includes(a)) el.focus();
-}
-
-function fmtLeft(ms) {
-  if (ms <= 0) return 'expired';
-  const s = Math.ceil(ms / 1000);
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
 // The effective credential per operation (SPEC §4.1 step 7), for Advanced.
@@ -198,7 +193,8 @@ export function githubCard(ctx, store, adv) {
       paintCode(await api.githubDeviceStart());
     } catch (err) {
       b.disabled = false;
-      say(msg, 'err', err.status === 409 ? 'A connection is already pending.' : err.message);
+      say(msg, 'err', err.status === 409 ? 'A connection is already pending.'
+        : err.status === 502 ? 'GitHub didn\'t start the connection. Try again in a moment.' : err.message);
       if (err.status === 409) offerCancel(msg);
     }
   }
@@ -273,49 +269,74 @@ export function githubCard(ctx, store, adv) {
     msg.append(' ', cancel);
   }
 
+  // The code screen: the code, large, and one button that copies it and
+  // opens GitHub's device page in a new tab. GitHub has no prefilled link
+  // (no verification_uri_complete, no documented user_code parameter), so
+  // the code is pasted there. The anchor opens the tab natively, so no popup
+  // blocker steps in; the copy runs synchronously in the same click.
   function paintCode(start) {
     fresh();
-    const exp = new Date(start.expires_at).getTime();
     const code = h('code', { class: 'gh-code mono', 'aria-label': 'Device code' }, start.user_code);
-    const copy = h('button', { class: 'btn', type: 'button' }, withIcon('copy', 'Copy'));
-    copy.addEventListener('click', async () => {
-      try { await navigator.clipboard.writeText(start.user_code); setLabel(copy, 'Copied'); } catch { setLabel(copy, 'Select and copy'); }
-      setTimeout(() => { setLabel(copy, 'Copy'); }, 2000);
+    const status = h('div', { class: 'msg', role: 'status', 'aria-live': 'polite' });
+    const go = h('a', { class: 'btn primary', href: DEVICE_URL, target: '_blank', rel: 'noopener noreferrer', id: 'gh-go' }, withIcon('copy', 'Copy code and open GitHub'));
+    go.addEventListener('click', () => {
+      copyText(start.user_code).then(how => {
+        if (how) { say(status, 'ok', 'Code copied. Paste it on GitHub.'); return; }
+        // No way to copy here: select the code so ⌘C / Ctrl+C works.
+        const r = document.createRange();
+        r.selectNodeContents(code);
+        const sel = getSelection();
+        sel.removeAllRanges();
+        sel.addRange(r);
+        say(status, '', 'Copy the code above, then paste it on GitHub.');
+      });
     });
-    const left = h('span', { class: 'mono' }, fmtLeft(exp - Date.now()));
-    const cancel = h('button', { class: 'btn', type: 'button' }, withIcon('x', 'Cancel'));
+    const cancel = h('button', { class: 'btn link small', type: 'button' }, 'Cancel');
     cancel.addEventListener('click', async () => {
       cancel.disabled = true;
       try { await api.githubDeviceCancel(); } catch { /* idempotent */ }
       reload();
     });
-    const owner = start.app_owner ? `${start.app_slug} by ${start.app_owner}` : start.app_slug;
-    const status = h('div', { class: 'msg', role: 'status', 'aria-live': 'polite' }, 'Waiting for GitHub…');
     body.append(
-      line(h('span', { class: 'flabel' }, 'Code'), code, copy),
-      line(h('span', { class: 'flabel' }, 'Enter at'), ghHref(DEVICE_URL, DEVICE_URL)),
-      h('dl', { class: 'kv' },
-        h('dt', null, 'App'), h('dd', null, owner || 'Verify the app name on GitHub'),
-        h('dt', null, 'Expires in'), h('dd', null, left)),
-      h('p', { class: 'gh-warn small' }, pill('warn', 'Enter only a code you just requested here. Never enter a code someone sends you.')),
-      line(cancel), status);
-    every(() => { left.textContent = fmtLeft(exp - Date.now()); }, 1000);
+      h('div', { class: 'gh-connect' },
+        h('div', { class: 'row gh-code-row' }, code, go),
+        h('p', { class: 'gh-hint' }, 'Paste the code on GitHub, then come back here.'),
+        h('p', { class: 'gh-phish small' }, 'Only use a code you started here, never one someone sent you.'),
+        status,
+        h('div', { class: 'row gh-wait' }, h('span', { class: 'muted small' }, 'Waiting for GitHub…'), cancel)));
     const poll = async () => {
       let s;
-      try { s = await api.githubDeviceStatus(); } catch (err) { status.textContent = err.message; return; }
+      try { s = await api.githubDeviceStatus(); } catch (err) { say(status, 'err', err.message); return; }
       if (!alive()) return;
       if (s.state === 'pending') return;
-      if (s.state === 'awaiting_confirmation') { paintConfirm(s); return; }
+      if (s.state === 'awaiting_confirmation') { approved(s); return; }
       paintEnded(s);
     };
     every(poll, Math.max(2, Math.min(start.interval_s || 5, 5)) * 1000);
-    copy.focus();
+    go.focus();
+  }
+
+  // GitHub approved. The built-in or server's own app has nothing to choose,
+  // so the connection is confirmed at once and the repo picker shows. Only a
+  // Client ID pasted under Advanced needs a person to confirm the account
+  // first (security rule B2: a pasted ID never replaces anything unconfirmed).
+  async function approved(s) {
+    stop();
+    if (s.confirm_required) { paintConfirm(s); return; }
+    fresh();
+    body.append(line(pill('running', 'Connecting…')));
+    try {
+      await api.githubDeviceConfirm(s.flow_id);
+      reload();
+    } catch (err) {
+      paintIdle(err.message);
+    }
   }
 
   function paintConfirm(s) {
     fresh();
-    const ok = h('button', { class: 'btn primary', type: 'button' }, withIcon('check', 'Confirm'));
-    const no = h('button', { class: 'btn', type: 'button' }, 'Not me');
+    const ok = h('button', { class: 'btn primary', type: 'button' }, withIcon('check', `Connect as @${s.login}`));
+    const no = h('button', { class: 'btn link small', type: 'button' }, 'Not me');
     const msg = msgEl();
     ok.addEventListener('click', async () => {
       ok.disabled = no.disabled = true;
@@ -331,9 +352,7 @@ export function githubCard(ctx, store, adv) {
       try { await api.githubDeviceCancel(); } catch { /* idempotent */ }
       reload();
     });
-    body.append(
-      line(h('span', null, 'Connect as'), h('strong', { class: 'mono' }, `@${s.login}`), h('span', { class: 'faint small mono' }, `id ${s.user_id}`)),
-      line(ok, no), msg);
+    body.append(line(ok, no), msg);
     focusIfIdle(ok);
   }
 
@@ -348,6 +367,13 @@ export function githubCard(ctx, store, adv) {
       error: DEVICE_ERRORS[s.error] || `Failed (${s.error || 'error'}).`,
     }[s.state];
     if (s.state === 'connected') { reload(); return; }
+    // A flow with your own app ended while the old connection still works:
+    // back to the connected card, not "Reconnect needed".
+    if (cardState(st) === 'connected') {
+      paintConnected();
+      if (text) body.insertBefore(h('div', { class: 'msg err', role: 'status' }, text), body.firstChild.nextSibling);
+      return;
+    }
     paintIdle(text || '');
   }
 
@@ -391,38 +417,71 @@ export function githubCard(ctx, store, adv) {
 
   function paintConnected() {
     fresh();
+    // A Client ID saved under Advanced while connected: connect with it from
+    // here. The current connection stays until that new flow is confirmed.
+    let own = null;
+    if (conn.candidate) {
+      const msg = msgEl();
+      const go = h('button', { class: 'btn small', type: 'button', id: 'gh-connect' }, withIcon('plug', 'Connect with this app'));
+      go.addEventListener('click', () => startFlow(go, msg));
+      own = h('div', { class: 'gh-own' }, line(h('span', { class: 'small muted' }, 'Your own GitHub App is saved.'), go), msg);
+    }
     body.append(
-      line(pill('pass', 'Connected'), h('strong', { class: 'mono' }, `@${conn.login}`), spacer(), disconnectButton()),
+      line(pill('pass', 'Connected'), h('strong', { class: 'mono' }, `@${conn.login}`), spacer(),
+        h('span', { class: 'small muted' }, 'Not you?'), disconnectButton()),
+      ...(own ? [own] : []),
       repoPicker());
   }
 
-  // The watch list as tick boxes over the app's installed repos. Watched
-  // repos the app cannot see are kept on save.
+  // The watch list as tick boxes over the app's installed repos. A tick
+  // saves at once as a one-repo change merged on the server (PATCH), so it
+  // never rewrites other settings or another tab's picks. Each row keeps
+  // its latest intent: its saves run one at a time, each sends the intent
+  // current when it starts, and only the newest completion updates the row.
+  // A failure puts the tick back to what the server has and says why.
   function repoPicker() {
     const wrap = h('div', { class: 'gh-repos' });
     const list = h('div', { class: 'gh-repo-list', role: 'group', 'aria-label': 'Repositories to watch' }, ui.loading('Loading repos…'));
-    const msg = msgEl();
-    const save = store.button(h('button', { class: 'btn primary', type: 'button', disabled: true }, withIcon('save', 'Save')));
     const count = h('span', { class: 'muted small' });
-    wrap.append(h('div', { class: 'row gh-repos-head' }, h('span', { class: 'flabel' }, 'Repositories'), count), list, h('div', { class: 'row' }, save, msg));
+    const live = h('div', { class: 'vh', role: 'status', 'aria-live': 'polite' });
+    wrap.append(h('div', { class: 'row gh-repos-head' }, h('span', { class: 'flabel' }, 'Repositories'), count), list, live);
     let boxes = [];
     let shown = [];
     const watchedSet = () => new Set((store.st.watched_repos || []).map(r => r.toLowerCase()));
-    const ticked = () => boxes.filter(b => b.cb.checked).map(b => b.cb.value);
-    // Save is on only when the ticks differ from the saved watch list.
-    const dirty = () => {
+    const isWatched = name => watchedSet().has(name.toLowerCase());
+    const paintCount = () => {
       const w = watchedSet();
-      return boxes.some(b => b.cb.checked !== w.has(b.cb.value.toLowerCase()));
+      count.textContent = boxes.length ? `${boxes.filter(b => w.has(b.cb.value.toLowerCase())).length} of ${boxes.length} watched` : '';
     };
-    const gate = () => {
-      save.disabled = store.busy || !dirty();
-      save.classList.toggle('hidden', !boxes.length);
-      count.textContent = boxes.length ? `${ticked().length} of ${boxes.length} watched` : '';
-    };
+    const tickFor = b => rowSaver({
+      name: b.cb.value,
+      box: b.cb,
+      isWatched,
+      send: (repo, want) => store.watch(repo, want),
+      show: ({ kind, want, err }) => {
+        const name = b.cb.value;
+        clearTimeout(b.t);
+        if (kind === 'saving') {
+          b.note.className = 'gh-repo-note muted small';
+          b.note.textContent = 'Saving…';
+          return;
+        }
+        paintCount();
+        if (kind === 'ok') {
+          b.note.className = 'gh-repo-note ok small';
+          b.note.textContent = want ? 'Watching' : 'Stopped';
+          live.textContent = want ? `Watching ${name}.` : `Stopped watching ${name}.`;
+          b.t = setTimeout(() => { b.note.textContent = ''; }, 2500);
+          return;
+        }
+        b.note.className = 'gh-repo-note err small';
+        b.note.textContent = `Not saved: ${err.message}`;
+        live.textContent = `${name} not saved: ${err.message}`;
+      },
+    });
     const load = async () => {
       list.textContent = '';
       list.append(ui.loading('Loading repos…'));
-      say(msg, '', '');
       let res;
       try { res = await api.githubRepos(); } catch (err) {
         list.textContent = '';
@@ -434,8 +493,11 @@ export function githubCard(ctx, store, adv) {
       shown = res.items || [];
       boxes = shown.map(r => {
         const cb = h('input', { type: 'checkbox', value: r.full_name, checked: watched.has(r.full_name.toLowerCase()) });
-        cb.addEventListener('change', () => { say(msg, '', ''); gate(); });
-        return { cb, row: h('label', { class: 'row gh-repo' }, cb, h('span', { class: 'mono' }, r.full_name), r.private ? h('span', { class: 'faint small' }, 'private') : null) };
+        const note = h('span', { class: 'gh-repo-note small' });
+        const b = { cb, note, row: h('label', { class: 'gh-repo' }, cb, h('span', { class: 'gh-repo-name' }, r.full_name), r.private ? h('span', { class: 'faint small' }, 'private') : null, note) };
+        const tick = tickFor(b);
+        cb.addEventListener('change', tick);
+        return b;
       });
       for (const b of boxes) list.append(b.row);
       // B4: the installations' permissions are checked on every listing.
@@ -449,29 +511,13 @@ export function githubCard(ctx, store, adv) {
         retry.addEventListener('click', load);
         list.append(h('div', { class: 'row msg err gh-repo-err' }, REPO_ERRORS[res.error] || res.error, retry));
       }
-      const others = (store.st.watched_repos || []).filter(r => !shown.some(s => s.full_name.toLowerCase() === r.toLowerCase()));
-      if (others.length) {
-        list.append(line(h('span', { class: 'faint small' }, `${others.length} more watched`),
-          kit.infoTip([`Watched but not visible to the app: ${others.join(', ')}.`, 'Saving keeps them.'], { label: 'Other watched repos' })));
-      }
+      const others = (store.st.watched_repos || []).filter(r => !shown.some(x => x.full_name.toLowerCase() === r.toLowerCase()));
+      if (others.length) list.append(line(h('span', { class: 'faint small' }, `Also watching ${others.join(', ')}`)));
       if (!shown.length && !res.error) list.append(kit.emptyState({ text: 'No repositories.', inline: true }));
-      gate();
+      paintCount();
       if (wrap.dataset.focus && boxes.length) { delete wrap.dataset.focus; boxes[0].cb.focus(); }
     };
-    store.onChange(gate);
-    save.addEventListener('click', async () => {
-      const shownNames = new Set(shown.map(r => r.full_name.toLowerCase()));
-      const keep = (store.st.watched_repos || []).filter(r => !shownNames.has(r.toLowerCase()));
-      const next = [...keep, ...ticked()];
-      if (next.length > MAX_REPOS) { say(msg, 'err', `At most ${MAX_REPOS} repos.`); return; }
-      try {
-        await store.write({ watched_repos: next });
-        say(msg, 'ok', 'Saved.');
-      } catch (err) {
-        say(msg, 'err', err.message);
-      }
-      gate();
-    });
+    store.onChange(paintCount);
     load();
     return wrap;
   }
@@ -508,21 +554,27 @@ export function githubCard(ctx, store, adv) {
 
   // A flow this session started survives a page reload as status only (the
   // code is never stored in the browser).
+  // A reload mid-flow: the server shows this session its code again (never
+  // the device code), so the code screen comes back as it was. A flow whose
+  // code can't be shown (still starting, or from an older server) is
+  // cancelled, and Connect GitHub shows instead of a dead waiting state.
   const resume = async () => {
-    try {
-      const s = await api.githubDeviceStatus();
-      if (s.state === 'awaiting_confirmation') { paintConfirm(s); return; }
-      if (s.state === 'pending') {
-        fresh();
-        const cancel = h('button', { class: 'btn', type: 'button' }, withIcon('x', 'Cancel'));
-        cancel.addEventListener('click', async () => { try { await api.githubDeviceCancel(); } catch { /* idempotent */ } reload(); });
-        body.append(line(pill('running', 'Waiting for GitHub'), spacer(), cancel));
-        every(async () => {
-          const n = await api.githubDeviceStatus().catch(() => null);
-          if (n && n.state !== 'pending') { if (n.state === 'awaiting_confirmation') paintConfirm(n); else paintEnded(n); }
-        }, 3000);
-      }
-    } catch { /* keep the idle view */ }
+    let s;
+    try { s = await api.githubDeviceStatus(); } catch { return; /* keep the idle view */ }
+    if (!alive()) return;
+    if (s.state === 'awaiting_confirmation') { approved(s); return; }
+    if (s.state !== 'pending') return;
+    if (!s.user_code) {
+      // Give a flow that is still starting one moment to get its code.
+      await new Promise(r => setTimeout(r, 1500));
+      try { s = await api.githubDeviceStatus(); } catch { return; }
+      if (!alive()) return;
+      if (s.state === 'awaiting_confirmation') { approved(s); return; }
+      if (s.state !== 'pending') return;
+    }
+    if (s.user_code) { paintCode(s); return; }
+    try { await api.githubDeviceCancel(); } catch { /* idempotent */ }
+    paintIdle('');
   };
 
   const view = cardState(st);

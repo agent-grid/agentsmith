@@ -12,8 +12,9 @@ import { pill } from '../status.js';
 import * as ui from '../ui.js';
 import { withIcon, setLabel } from '../icons/lucide.js';
 import * as kit from '../kit/index.js';
-import { cardState } from '../ghstate.js';
+import { cardState, CLIENT_ID_RE } from '../ghstate.js';
 import { githubCard, repoAddForm, sourcesFacts } from './github.js';
+import { mergeWatch } from '../ticks.js';
 
 export const refreshMs = 0; // forms: no auto-refresh
 
@@ -36,6 +37,15 @@ function makeStore(st) {
     button(b) { buttons.add(b); b.disabled = b.disabled || busy; return b; },
     onChange(fn) { listeners.add(fn); },
     get busy() { return busy; },
+    // watch: one repo tick, PATCH /api/ui/settings {watch}. The server
+    // merges it; ticks on other rows may be in flight and their responses
+    // can arrive in any order, so only this repo's saved state is taken
+    // from the response. An older response never rewrites other rows.
+    async watch(repo, want) {
+      const out = await api.patchSettings({ watch: { repo, watch: want } });
+      st.watched_repos = mergeWatch(st.watched_repos, repo, out.watched_repos);
+      for (const fn of listeners) fn(st);
+    },
     async write(patch) {
       if (busy) throw new Error('Another save is still running. Try again in a moment.');
       busy = true;
@@ -189,8 +199,8 @@ function advancedPanel(ctx, store) {
     fact('GitHub sync interval', st.poll_interval_s ? `${st.poll_interval_s} s` : null),
     fact('Job history import window', st.backfill_hours ? `${st.backfill_hours} h` : null),
     sourcesFacts(st).map(([k, v]) => fact(k, v)));
-  const sections = [h('div', { class: 'adv-section' }, h('h3', null, 'Server'), facts,
-    demo ? null : h('div', { class: 'small muted adv-note' }, 'A github_app_client_id in server.json (or --github-app-client-id) wins over a Client ID pasted here.'))];
+  const sections = [h('div', { class: 'adv-section' }, h('h3', null, 'Server'), facts)];
+  if (!demo) sections.push(ownAppSection(ctx, app));
   // Demo mode disables the pasted tokens (SPEC §4.1).
   if (!demo) {
     sections.push(h('div', { class: 'adv-section' }, h('h3', null, 'Tokens'),
@@ -215,4 +225,52 @@ function advancedPanel(ctx, store) {
   return h('details', { class: 'facts advanced', id: 'advanced' },
     h('summary', null, 'Advanced'),
     sections);
+}
+
+// Advanced → Use your own GitHub App: paste its Client ID. Connect GitHub
+// then uses it; it replaces nothing until you connect and confirm.
+function ownAppSection(ctx, app) {
+  const head = h('h3', null, 'Use your own GitHub App');
+  if (app.client_id_source === 'server_json') {
+    return h('div', { class: 'adv-section own-app' }, head,
+      h('p', { class: 'small muted' }, 'This server is set to use its own app.'));
+  }
+  const cand = app.candidate || null;
+  const mine = app.client_id_source === 'dashboard';
+  const msg = msgEl();
+  const input = h('input', { id: 'own-client-id', type: 'text', class: 'mono', placeholder: 'Iv23li…', autocomplete: 'off', spellcheck: 'false', maxlength: 66, 'aria-label': 'Client ID' });
+  const save = h('button', { class: 'btn', type: 'submit' }, 'Save');
+  const form = h('form', { class: 'row', novalidate: true }, input, save);
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const v = input.value.trim();
+    if (!CLIENT_ID_RE.test(v)) { say(msg, 'err', 'A Client ID starts with Iv.'); input.focus(); return; }
+    save.disabled = true;
+    try {
+      await api.githubAppSave({ client_id: v });
+      say(msg, 'ok', 'Saved. Connect GitHub to use it.');
+      setTimeout(() => ctx.reload({ quiet: true, force: true }), 900);
+    } catch (err) {
+      say(msg, 'err', err.message);
+      save.disabled = false;
+    }
+  });
+  let current = null;
+  if (cand || mine) {
+    const id = cand ? cand.client_id : app.client_id;
+    let drop = null;
+    if (cand) {
+      drop = h('button', { class: 'btn link small', type: 'button' }, 'Use the built-in app');
+      drop.addEventListener('click', async () => {
+        try { await api.githubAppClear(); ctx.reload({ quiet: true, force: true }); } catch (err) { say(msg, 'err', err.message); }
+      });
+    }
+    current = h('div', { class: 'row small' }, h('span', { class: 'muted' }, cand ? 'Saved:' : 'In use:'), h('span', { class: 'mono' }, id), drop);
+  }
+  return h('div', { class: 'adv-section own-app' }, head,
+    h('p', { class: 'small muted' }, 'Find the Client ID on your GitHub App\'s page, under About. ',
+      h('a', { href: 'https://github.com/settings/apps', target: '_blank', rel: 'noopener noreferrer' }, 'Open your GitHub Apps')),
+    current,
+    h('label', { for: 'own-client-id', class: 'vh' }, 'Client ID'),
+    form, msg);
 }

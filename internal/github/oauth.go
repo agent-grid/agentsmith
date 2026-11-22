@@ -71,7 +71,29 @@ const (
 	OAuthUnavailable  = "github_unavailable" // transport or 5xx
 	OAuthRateLimited  = "rate_limited"
 	OAuthBadDeviceRsp = "incomplete_device_response"
+	// Finer fixed codes for what used to be one unexpected_response, so a
+	// failure is diagnosable from the log line alone.
+	OAuthRedirected   = "unexpected_redirect"    // a 3xx
+	OAuthUnreadable   = "unreadable_response"    // body cut off or too large
+	OAuthNotJSON      = "non_json_response"      // e.g. an HTML error page
+	OAuthUnknownError = "unknown_error_response" // an "error" value not on our list
 )
+
+// Retryable reports whether a device-code request that failed with err may
+// simply be sent again: GitHub answered with something transient or
+// unreadable, not a definite refusal. A device code that was issued but lost
+// just expires unused.
+func Retryable(err error) bool {
+	var oe *OAuthError
+	if !errors.As(err, &oe) {
+		return false
+	}
+	switch oe.Code {
+	case OAuthUnavailable, OAuthUnreadable, OAuthNotJSON, OAuthUnexpected, OAuthUnknownError, "http_404":
+		return true
+	}
+	return false
+}
 
 var knownOAuthErrors = map[string]bool{
 	OAuthPending: true, OAuthSlowDown: true, OAuthExpired: true, OAuthDenied: true, OAuthBadClient: true,
@@ -166,7 +188,7 @@ func oauthErr(code string) error {
 	if knownOAuthErrors[code] {
 		return &OAuthError{code}
 	}
-	return &OAuthError{OAuthUnexpected}
+	return &OAuthError{OAuthUnknownError}
 }
 
 // post sends a form and decodes a bounded JSON answer. The form travels only
@@ -192,15 +214,18 @@ func (o *OAuth) post(ctx context.Context, path string, form url.Values, dst any)
 	case resp.StatusCode >= 500:
 		return &OAuthError{OAuthUnavailable}
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
-		return &OAuthError{OAuthUnexpected}
+		return &OAuthError{OAuthRedirected}
 	}
 	// GitHub answers device-flow errors with 200 or 400 and an "error" field.
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxOAuthBody+1))
 	if err != nil || len(raw) > maxOAuthBody {
-		return &OAuthError{OAuthUnexpected}
+		return &OAuthError{OAuthUnreadable}
 	}
 	if err := json.Unmarshal(raw, dst); err != nil {
-		return &OAuthError{OAuthUnexpected}
+		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnauthorized {
+			return &OAuthError{fmt.Sprintf("http_%d", resp.StatusCode)}
+		}
+		return &OAuthError{OAuthNotJSON}
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnauthorized {
 		return &OAuthError{fmt.Sprintf("http_%d", resp.StatusCode)}

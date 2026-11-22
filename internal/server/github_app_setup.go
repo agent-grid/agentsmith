@@ -83,7 +83,7 @@ func (s *Server) keepUIAppAsCandidate(ctx context.Context) error {
 // connection; else the built-in app.
 func (s *Server) flowApp(ctx context.Context) (githubApp, error) {
 	if s.Cfg.GitHubAppClientID != "" {
-		return s.Cfg.githubApp(), nil
+		return s.configuredApp(), nil
 	}
 	cand, have, err := s.loadCandidate(ctx)
 	if err != nil {
@@ -99,7 +99,7 @@ func (s *Server) flowApp(ctx context.Context) (githubApp, error) {
 	if found {
 		return s.appFor(&c), nil
 	}
-	return s.Cfg.githubApp(), nil
+	return s.configuredApp(), nil
 }
 
 // parseAppURL accepts only an app's address on github.com and returns its

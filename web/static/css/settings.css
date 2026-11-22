@@ -115,3 +115,24 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 .am-options form { padding: 8px 0 0 16px; }
 .am-full { margin: 8px 0 0; }
 .am-full .cmd { margin-top: 6px; }
+
+/* Connect GitHub: the code, large, beside the one button */
+.gh-connect { display: flex; flex-direction: column; gap: 8px; }
+.gh-code-row { gap: 12px; }
+.gh-connect .gh-code { font-size: 26px; padding: 6px 14px; letter-spacing: 0.14em; }
+.gh-hint { margin: 4px 0 0; }
+.gh-phish { margin: 0; color: var(--as-text-muted); }
+.gh-wait { gap: 12px; margin-top: 4px; }
+.copy-buffer { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+
+/* Repo picker: a tick saves at once; the note says so */
+.gh-repo { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 2px 0; font-size: 13px; cursor: pointer; }
+.gh-repo input { margin: 0; accent-color: var(--as-text); }
+.gh-repo-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gh-repo-note { margin-left: auto; }
+.gh-repo-note.ok { color: var(--as-pass); }
+.gh-repo-note.err { color: var(--as-fail); white-space: normal; text-align: right; }
+
+/* Advanced → Use your own GitHub App */
+.own-app form { margin-top: 6px; }
+.own-app input { flex: 1; min-width: 180px; }

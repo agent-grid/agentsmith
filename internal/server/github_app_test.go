@@ -43,7 +43,8 @@ type fakeGitHub struct {
 	tokenN      int
 	validTokens map[string]bool
 	user        github.User
-	failInstall int64 // installation whose second page fails
+	failInstall int64    // installation whose second page fails
+	deviceFail  []string // answers to the next device-code requests before a good one: "html", "404", "unknown"
 	apiCalls    atomic.Int32
 	userCalls   atomic.Int32
 }
@@ -60,6 +61,25 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/login/device/code":
 		f.form(w, r)
+		f.mu.Lock()
+		var fail string
+		if len(f.deviceFail) > 0 {
+			fail, f.deviceFail = f.deviceFail[0], f.deviceFail[1:]
+		}
+		f.mu.Unlock()
+		switch fail {
+		case "html":
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, "<html>unicorn</html>")
+			return
+		case "404":
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"error":"Not Found"}`)
+			return
+		case "unknown":
+			fmt.Fprint(w, `{"error":"something_new"}`)
+			return
+		}
 		if id := r.Form.Get("client_id"); (id != testClientID && id != testUIClientID) || r.Form.Get("scope") != "offline_access" {
 			f.t.Error("device code request lacks client_id or offline_access")
 		}
@@ -693,6 +713,7 @@ func TestDemoModeDisablesGitHub(t *testing.T) {
 func TestNotConfiguredApp(t *testing.T) {
 	e, _, _ := newGHEnv(t)
 	e.srv.Cfg.GitHubAppClientID, e.srv.Cfg.GitHubAppSlug = "", ""
+	e.srv.gh.builtIn = githubApp{}
 	st := decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
 	if st.GitHubApp.State != api.GitHubAppNotConfigured {
 		t.Fatalf("state %q", st.GitHubApp.State)

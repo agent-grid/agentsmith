@@ -24,6 +24,9 @@ const (
 	maxTransientPolls = 10
 )
 
+// deviceRetryDelay is the pause before the one retry of a failed start.
+var deviceRetryDelay = 1500 * time.Millisecond
+
 type deviceState struct {
 	gen    uint64
 	flow   *deviceFlow
@@ -37,6 +40,7 @@ type deviceFlow struct {
 	id         string // opaque, 128 random bits: binds confirm to the flow the admin saw
 	session    string // hash of the initiating session
 	deviceCode string
+	userCode   string // shown again to the initiating session after a reload
 	expiresAt  time.Time
 	intervalS  int
 	state      string
@@ -53,7 +57,7 @@ func (f *deviceFlow) active() bool {
 // end moves an active flow to a terminal state and drops everything secret.
 func (f *deviceFlow) end(state, code string) {
 	f.state, f.errCode = state, code
-	f.staged, f.deviceCode = nil, ""
+	f.staged, f.deviceCode, f.userCode = nil, "", ""
 	if f.cancel != nil {
 		f.cancel()
 	}
@@ -141,6 +145,23 @@ func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 	g.mu.Unlock()
 
 	dc, err := oa.DeviceCode(r.Context(), now)
+	// The first request can fail transiently (GitHub briefly not knowing a
+	// just-registered app's Client ID, a cut-off or non-JSON answer on a cold
+	// connection). Ask once more before showing an error, so the first
+	// Connect click works.
+	if err != nil && github.Retryable(err) && r.Context().Err() == nil {
+		code := github.OAuthUnexpected
+		var oe *github.OAuthError
+		if errors.As(err, &oe) {
+			code = oe.Code
+		}
+		s.Log.Info("GitHub device flow start failed once; retrying", "code", code)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(deviceRetryDelay):
+			dc, err = oa.DeviceCode(r.Context(), s.Now())
+		}
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.device.flow != f || f.state != "starting" {
@@ -159,7 +180,7 @@ func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, cancel := context.WithCancel(base)
-	f.deviceCode, f.expiresAt, f.intervalS, f.state, f.cancel = dc.DeviceCode, dc.ExpiresAt, int(dc.Interval/time.Second), api.DevicePending, cancel
+	f.deviceCode, f.userCode, f.expiresAt, f.intervalS, f.state, f.cancel = dc.DeviceCode, dc.UserCode, dc.ExpiresAt, int(dc.Interval/time.Second), api.DevicePending, cancel
 	go s.pollDevice(ctx, f.gen)
 	s.Log.Info("GitHub device flow started")
 	w.Header().Set("Cache-Control", "no-store")
@@ -285,7 +306,7 @@ func (s *Server) pollDevice(ctx context.Context, gen uint64) {
 		cred.UserID, cred.Login = user.ID, user.Login
 		g.mu.Lock()
 		if f, ok := s.pendingFlow(gen); ok {
-			f.staged, f.deviceCode, f.state = &cred, "", api.DeviceAwaiting
+			f.staged, f.deviceCode, f.userCode, f.state = &cred, "", "", api.DeviceAwaiting
 		}
 		g.mu.Unlock()
 		return
@@ -330,8 +351,17 @@ func (s *Server) handleDeviceStatus(w http.ResponseWriter, r *http.Request) {
 			exp := f.expiresAt.UTC()
 			out.ExpiresAt = &exp
 		}
+		// A reload mid-flow shows the same code again, to this session
+		// only. The device code never leaves the server.
+		if f.state == api.DevicePending && f.userCode != "" {
+			out.UserCode, out.IntervalS = f.userCode, f.intervalS
+		}
 		if f.state == api.DeviceAwaiting && f.staged != nil {
 			out.Login, out.UserID, out.FlowID = f.staged.Login, f.staged.UserID, f.id
+			// B2: a pasted Client ID becomes the app only when a person
+			// confirms the account. The built-in or server.json app has
+			// nothing to choose, so the UI confirms at once.
+			out.ConfirmRequired = f.app.Source == api.AppSourceDashboard
 		}
 	}
 	g.mu.Unlock()

@@ -735,6 +735,15 @@ type Settings struct {
 // list another tab or panel changed meanwhile.
 type SettingsPatch struct {
 	MergesPerDayTarget *float64 `json:"merges_per_day_target,omitempty"`
+	// Watch adds or removes one repo, merged into the stored watch list on
+	// the server, so a repo tick never rewrites anything else.
+	Watch *WatchChange `json:"watch,omitempty"`
+}
+
+// WatchChange is one repo tick: watch (true) or stop watching (false).
+type WatchChange struct {
+	Repo  string `json:"repo"`
+	Watch bool   `json:"watch"`
 }
 
 // SetTokenRequest sets a GitHub token. Kind "poll" (default) is the read
@@ -985,6 +994,15 @@ type GitHubDeviceStatus struct {
 	// FlowID identifies the staged flow whose identity is shown
 	// (awaiting_confirmation only). Confirm must send it back.
 	FlowID string `json:"flow_id,omitempty"`
+	// ConfirmRequired (awaiting_confirmation only): the flow uses a Client
+	// ID pasted in Settings, so a person must confirm the account before it
+	// becomes the active app (B2). Otherwise the UI confirms without a click.
+	ConfirmRequired bool `json:"confirm_required,omitempty"`
+	// UserCode and IntervalS (pending only, initiating session only): the
+	// code to enter on GitHub, so a reload mid-flow can show it again. The
+	// device code is never returned.
+	UserCode  string `json:"user_code,omitempty"`
+	IntervalS int    `json:"interval_s,omitempty"`
 }
 
 // GitHubDeviceConfirm is the body of POST /api/ui/github/device/confirm: the

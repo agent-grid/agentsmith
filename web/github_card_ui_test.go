@@ -1,0 +1,108 @@
+package web
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// fakeDOM is just enough DOM to render the Settings GitHub card under Node.
+// Like the real Element.append, append turns null into the text "null", so
+// a stray null child shows up in textContent exactly as in a browser.
+const fakeDOM = `
+class Node {
+  constructor(tag) { this.tag = tag; this.kids = []; this.attrs = {}; this.parent = null; this.listeners = {};
+    this.classList = { set: new Set(), add: (...c) => c.forEach(x => this.classList.set.add(x)), remove: (...c) => c.forEach(x => this.classList.set.delete(x)),
+      toggle: (c, on) => { (on ?? !this.classList.set.has(c)) ? this.classList.set.add(c) : this.classList.set.delete(c); }, contains: c => this.classList.set.has(c) };
+    this.dataset = {}; this.style = {}; this.value = ""; }
+  appendChild(n) { n.parent = this; this.kids.push(n); return n; }
+  append(...xs) { for (const x of xs) this.appendChild(x instanceof Node ? x : new Text(String(x))); }
+  prepend(...xs) { for (const x of xs.reverse()) { const n = x instanceof Node ? x : new Text(String(x)); n.parent = this; this.kids.unshift(n); } }
+  insertBefore(n, ref) { const i = this.kids.indexOf(ref); n.parent = this; if (i < 0) this.kids.push(n); else this.kids.splice(i, 0, n); return n; }
+  remove() { if (this.parent) this.parent.kids = this.parent.kids.filter(k => k !== this); }
+  replaceWith(n) { if (!this.parent) return; const i = this.parent.kids.indexOf(this); n.parent = this.parent; this.parent.kids[i] = n; }
+  get firstChild() { return this.kids[0] || null; }
+  get nextSibling() { if (!this.parent) return null; const k = this.parent.kids; return k[k.indexOf(this) + 1] || null; }
+  setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'class') { this.classList.set = new Set(String(v).split(/\s+/).filter(Boolean)); } }
+  getAttribute(k) { return this.attrs[k] ?? null; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  set className(v) { this.setAttribute('class', v); } get className() { return [...this.classList.set].join(' '); }
+  addEventListener(t, f) { (this.listeners[t] ||= []).push(f); }
+  removeEventListener() {}
+  querySelector() { return null; } querySelectorAll() { return []; }
+  contains(n) { for (let x = n; x; x = x.parent) if (x === this) return true; return false; }
+  focus() {} blur() {} scrollIntoView() {}
+  get isConnected() { return true; }
+  get textContent() { return this.kids.map(k => k.textContent).join(' '); }
+  set textContent(v) { this.kids = []; if (v !== '') this.append(String(v)); }
+}
+class Text extends Node { constructor(s) { super('#text'); this.s = s; } get textContent() { return this.s; } }
+globalThis.Node = Node;
+globalThis.document = { createElement: t => new Node(t), createElementNS: (_, t) => new Node(t), createTextNode: s => new Text(s),
+  addEventListener() {}, removeEventListener() {}, activeElement: null, body: new Node('body'), documentElement: new Node('html'), title: 'Settings' };
+globalThis.window = globalThis;
+globalThis.CustomEvent = class { constructor(t) { this.type = t; } };
+const store = new Map([['agentsmith.mock', '1'], ['agentsmith.mock.gh', globalThis.GH_STATE]]);
+globalThis.sessionStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
+Object.defineProperty(globalThis, 'location', { value: { search: '', hash: '#/settings' } });
+globalThis.requestAnimationFrame = f => setTimeout(f, 0);
+globalThis.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
+`
+
+// runCardJS renders the GitHub card for one mock ?gh= state and prints the
+// card's text once the repo list has loaded.
+func runCardJS(t *testing.T, ghState string) string {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	dir := t.TempDir()
+	if err := os.CopyFS(filepath.Join(dir, "js"), os.DirFS("static/js")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"type": "module"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "dom.mjs"), []byte("globalThis.GH_STATE = "+`"`+ghState+`"`+";\n"+fakeDOM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "check.mjs")
+	body := `import "./dom.mjs";
+const { api } = await import("./js/api.js");
+const { githubCard } = await import("./js/pages/github.js");
+const st = await api.settings();
+const listeners = [];
+const store = { st, button: b => b, onChange: f => listeners.push(f), busy: false,
+  write: async () => st, watch: async () => true };
+const ctx = { reload() {}, query: new URLSearchParams() };
+const card = githubCard(ctx, store, { open() {} });
+await new Promise(r => setTimeout(r, 600));
+console.log(card.textContent.replace(/\s+/g, " ").trim());
+process.exit(0);
+`
+	if err := os.WriteFile(script, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// The connected card never shows a stray "null" (a null child passed to
+// append), with or without your own app saved.
+func TestConnectedCardHasNoNullText(t *testing.T) {
+	for _, gh := range []string{"connected", "connected_own"} {
+		out := runCardJS(t, gh)
+		if !strings.Contains(out, "@octo-admin") || !strings.Contains(out, "acme/web") {
+			t.Fatalf("%s: card did not render: %q", gh, out)
+		}
+		if strings.Contains(strings.ToLower(out), "null") || strings.Contains(out, "undefined") {
+			t.Fatalf("%s: card text has null/undefined: %q", gh, out)
+		}
+	}
+}

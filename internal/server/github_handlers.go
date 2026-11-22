@@ -89,7 +89,7 @@ func (s *Server) discoverRepos(ctx context.Context) api.GitHubRepoList {
 	if found {
 		out.InstallURL = s.appFor(&c).installURL()
 	} else {
-		out.InstallURL = s.Cfg.githubApp().installURL()
+		out.InstallURL = s.configuredApp().installURL()
 	}
 	switch {
 	case err != nil:
@@ -123,9 +123,10 @@ func (s *Server) discoverRepos(ctx context.Context) api.GitHubRepoList {
 		return out
 	}
 	// A user token lists only this app's installations, so their app_slug
-	// is this app's slug: a dashboard-created app learns it here.
-	if c.UIApp && c.Slug == "" && s.Cfg.GitHubAppClientID == "" {
-		if slug := installedSlug(insts); slug != "" {
+	// is this app's slug: a dashboard-created or built-in app learns it here
+	// (and follows a rename).
+	if s.Cfg.GitHubAppClientID == "" && (c.UIApp || c.ClientID == s.gh.builtIn.ClientID) {
+		if slug := installedSlug(insts); slug != "" && slug != c.Slug {
 			if nc, err := s.updateAppIf(ctx, c.version(), func(x *appCredential) { x.Slug = slug }); err == nil {
 				c = nc
 				out.InstallURL = s.appFor(&c).installURL()

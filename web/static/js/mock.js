@@ -1306,6 +1306,9 @@ function capacity(q, mode) {
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 function putSettings(body) {
+  if (gh.savefail && body && JSON.stringify([...(body.watched_repos || [])].sort()) !== JSON.stringify([...state.cur.watched_repos].sort())) {
+    throw new ApiError(503, 'unavailable', 'The server could not save just now. Try again.');
+  }
   const b = body || {};
   const s = state.cur;
   if (!Array.isArray(b.watched_repos) || !b.watched_repos.every(r => typeof r === 'string' && REPO_RE.test(r))) {
@@ -1332,7 +1335,14 @@ function getSettings() {
 //   wide            connected, but the installation grants more than read
 //   connect         an app, no token: the one Connect GitHub button
 //   pending|confirm connecting: the device code, then the account to confirm
+//   midflow         reloaded mid-flow: the code screen comes back (GitHub
+//                   "approves" 20 s after load)
 //   connected       an app connection, no poll token
+//   noinstall       connected, but the app is installed on no repo yet
+//   savefail        connected; every tick fails to save (the tick reverts)
+//   own             a Client ID pasted under Advanced (confirm the account)
+//   connected_own   connected, and a Client ID saved under Advanced:
+//                   Connect with this app (confirm; the connection stays until then)
 //   token           no app, a poll token: "Connected with a token"
 //   disconnected    an app and a poll token (the default)
 //   reconnect|demo  reconnect needed; server run --demo
@@ -1345,13 +1355,14 @@ const gh = (() => {
     if (q.has('gh')) sessionStorage.setItem(GH_KEY, q.get('gh'));
     start = sessionStorage.getItem(GH_KEY) || start;
   } catch { /* default */ }
-  const conn = { connected: 'connected', wide: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
+  const conn = { connected: 'connected', wide: 'connected', noinstall: 'connected', savefail: 'connected', connected_own: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
   // candidate: a pasted Client ID not yet connected; uiApp: the connected
   // dashboard-created app ({client_id, slug}).
-  const s = { conn, flow: null, repoError: '', candidate: null, uiApp: null, wide: start === 'wide' };
-  if (start === 'candidate') s.candidate = { client_id: 'Iv23liMOCKAPP001' };
+  const s = { conn, flow: null, repoError: '', candidate: null, uiApp: null, wide: start === 'wide', noinstall: start === 'noinstall', savefail: start === 'savefail' };
+  if (start === 'candidate' || start === 'own' || start === 'connected_own') s.candidate = { client_id: 'Iv23liMOCKAPP001' };
   // These start without a poll token, so the card shows the app path alone.
-  if (['not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'wide'].includes(start)) state.settings.github_token_set = false;
+  if (['not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'wide', 'noinstall', 'savefail', 'own', 'midflow', 'connected_own'].includes(start)) state.settings.github_token_set = false;
+  if (start === 'midflow') s.flow = { state: 'pending', started: Date.now() + 14e3, expires: Date.now() + 15 * 60e3, id: mockFlowId() };
   if (start === 'pending' || start === 'confirm') s.flow = { state: start === 'confirm' ? 'awaiting_confirmation' : 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId() };
   return s;
 })();
@@ -1374,7 +1385,8 @@ function ghSources() {
 }
 
 function ghConnection() {
-  const c = { state: gh.conn, client_id: 'Iv1.mockclient', app_slug: 'agent-smith', client_id_source: 'server_json', sources: ghSources() };
+  // The built-in app (SPEC §4.1): the shared Agent Smith CI app.
+  const c = { state: gh.conn, client_id: 'Iv23liSxKSwA1fXRMZZ9', app_slug: 'agent-smith-ci', app_owner: 'agent-grid', client_id_source: 'built_in', sources: ghSources() };
   if (gh.uiApp) Object.assign(c, { client_id: gh.uiApp.client_id, app_slug: gh.uiApp.slug || '', client_id_source: 'dashboard' });
   if (gh.conn === 'not_configured') { delete c.client_id; delete c.app_slug; delete c.client_id_source; }
   if (gh.candidate) c.candidate = { ...gh.candidate };
@@ -1394,7 +1406,11 @@ function ghFlowState() {
   if (f.state === 'pending' && Date.now() - f.started > 6000) f.state = 'awaiting_confirmation';
   const out = { state: f.state };
   if (['pending', 'awaiting_confirmation'].includes(f.state)) out.expires_at = new Date(f.expires).toISOString();
+  // A reload mid-flow shows this session its code again (SPEC §4.1).
+  if (f.state === 'pending') Object.assign(out, { user_code: 'WDJB-MJHT', interval_s: 5 });
   if (f.state === 'awaiting_confirmation') Object.assign(out, { login: 'octo-admin', user_id: 4242, flow_id: f.id });
+  // B2: only a pasted Client ID needs a person to confirm the account.
+  if (f.state === 'awaiting_confirmation' && f.candidate) out.confirm_required = true;
   return out;
 }
 
@@ -1409,9 +1425,9 @@ function githubRoute(method, p, body) {
     if (gh.conn === 'not_configured' && !gh.candidate) throw new ApiError(400, 'bad_request', 'no GitHub App is configured on this server');
     const cur = ghFlowState();
     if (['pending', 'awaiting_confirmation'].includes(cur.state)) throw new ApiError(409, 'conflict', 'a GitHub connection is already pending');
-    gh.flow = { state: 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId() };
+    gh.flow = { state: 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId(), candidate: !!gh.candidate };
     if (gh.candidate) return { user_code: 'WDJB-MJHT', verification_uri: 'https://github.com/login/device', expires_at: new Date(gh.flow.expires).toISOString(), interval_s: 5, app_slug: gh.candidate.slug || '' };
-    return { user_code: 'WDJB-MJHT', verification_uri: 'https://github.com/login/device', expires_at: new Date(gh.flow.expires).toISOString(), interval_s: 5, app_slug: 'agent-smith', app_owner: 'agent-grid' };
+    return { user_code: 'WDJB-MJHT', verification_uri: 'https://github.com/login/device', expires_at: new Date(gh.flow.expires).toISOString(), interval_s: 5, app_slug: 'agent-smith-ci', app_owner: 'agent-grid' };
   }
   if (route === 'GET /api/ui/github/device') return ghFlowState();
   if (route === 'DELETE /api/ui/github/device') {
@@ -1434,7 +1450,8 @@ function githubRoute(method, p, body) {
       if (gh.uiApp.slug) { out.install_url = `https://github.com/apps/${gh.uiApp.slug}/installations/new`; gh.uiApp.installed = true; }
       return out;
     }
-    const out = { items: GH_REPOS, install_url: 'https://github.com/apps/agent-smith/installations/new' };
+    if (gh.noinstall) return { items: [], error: 'no_installations', install_url: 'https://github.com/apps/agent-smith-ci/installations/new' };
+    const out = { items: GH_REPOS, install_url: 'https://github.com/apps/agent-smith-ci/installations/new' };
     if (gh.wide) out.extra_permissions = ['administration:write'];
     return out;
   }
@@ -1561,9 +1578,26 @@ export async function handle(method, path, body, mode) {
   if (route === 'GET /api/ui/release') return release();
   if (route === 'PUT /api/ui/settings') return putSettings(body);
   if (route === 'PATCH /api/ui/settings') {
-    const t = body && body.merges_per_day_target;
-    if (typeof t !== 'number' || !(t >= 0)) throw new ApiError(400, 'bad_request', 'nothing to change: send merges_per_day_target');
-    state.cur.merges_per_day_target = t;
+    const b = body || {};
+    const t = b.merges_per_day_target;
+    if (t === undefined && !b.watch) throw new ApiError(400, 'bad_request', 'nothing to change: send merges_per_day_target or watch');
+    if (t !== undefined) {
+      if (typeof t !== 'number' || !(t >= 0)) throw new ApiError(400, 'bad_request', 'merges_per_day_target must be ≥ 0');
+      state.cur.merges_per_day_target = t;
+    }
+    if (b.watch) {
+      // One repo, merged into the stored list (SPEC §5.2).
+      const repo = String(b.watch.repo || '').toLowerCase();
+      if (!REPO_RE.test(repo)) throw new ApiError(400, 'bad_request', `watched repo "${b.watch.repo}" is not owner/repo`);
+      if (gh.savefail) throw new ApiError(503, 'unavailable', 'The server could not save just now. Try again.');
+      const cur = state.cur.watched_repos;
+      const has = cur.includes(repo);
+      if (b.watch.watch && !has) {
+        if (cur.length >= 50) throw new ApiError(400, 'bad_request', 'at most 50 watched repos');
+        cur.push(repo);
+      }
+      if (!b.watch.watch && has) state.cur.watched_repos = cur.filter(r => r !== repo);
+    }
     return getSettings();
   }
   if (p === '/api/ui/settings/github-token' && (method === 'PUT' || method === 'DELETE')) {
