@@ -168,6 +168,21 @@ upgrade)
 	echo "${via}$* $t from=$from" >>"$log"
 	exit "${FAKE_UPGRADE_RC:-0}"
 	;;
+server)
+	# `server init --data-dir D ...` writes a server.json with a public_url
+	# and prints a password, like the real one; nothing else is done.
+	echo "${via}$* $home" >>"$log"
+	if [ "${2:-}" = init ]; then
+		d="" prev=""
+		for a; do
+			if [ "$prev" = --data-dir ]; then d=$a; fi
+			prev=$a
+		done
+		mkdir -p "${d:?}"
+		printf '{\n  "public_url": "http://dashboard.example.com:7878"\n}\n' >"$d/server.json"
+		echo "  Password:  fake-password-not-real"
+	fi
+	;;
 service)
 	if [ -n "${AGENTSMITH_JOIN_TOKEN:-}" ]; then t=token-leaked; else t=no-token; fi
 	echo "${via}$* $home $t" >>"$log"
@@ -187,6 +202,16 @@ for t in darwin-amd64 darwin-arm64 linux-amd64 linux-arm64; do
 done
 (cd "$www/fake" && sha256 agentsmith-* >checksums.txt)
 fake_sum=$(sha256 "$www/fake/$asset" | awk '{ print $1 }')
+
+# The whole release as --server stages it: the four fake binaries, install.sh
+# and a checksums.txt listing all five (as a GitHub release's does).
+mkdir -p "$www/release"
+cp "$www/fake"/agentsmith-* "$www/release/"
+cp "$installer" "$www/release/install.sh"
+(cd "$www/release" && sha256 agentsmith-* install.sh >checksums.txt)
+# The same release whose checksums.txt does not list install.sh.
+cp -R "$www/release" "$www/release-noinst"
+awk '$2 != "install.sh"' "$www/release/checksums.txt" >"$www/release-noinst/checksums.txt"
 
 # A script that must never run: the first-hop cases serve it behind a
 # redirect, and the redirect's own body does the same.
@@ -229,6 +254,14 @@ fi
 if [ "${FAKE_SUDO:-deny}" != nopasswd ]; then
 	echo "sudo: a password is required" >&2
 	exit 1
+fi
+# sudo -u NAME -- CMD: as that account, through the fake runuser (fakeroot).
+if [ "${1:-}" = -u ]; then
+	echo "sudo -u $2" >>"${FAKE_LOG:?}.acct"
+	a=$2
+	shift 2
+	[ "${1:-}" = -- ] && shift
+	exec runuser -u "$a" -- "$@"
 fi
 FAKE_VIA_SUDO=1 exec "$@"
 EOF
@@ -292,7 +325,7 @@ chmod 0755 "$work/rootls/ls"
 # An id that says this shell is root (uid 0), to run the installer's direct
 # root branch (no sudo) without being root.
 mkdir -p "$work/fakeroot"
-# A fake root: `id -u` is 0. Accounts come from a small database
+# A fake root: `id -u` is 0 (FAKE_UID: a sudo user's ID instead). Accounts come from a small database
 # (FAKE_ACCT_DB, default $FAKE_LOG.acctdb; lines name:uid:groups:home, the
 # first group primary) that the fake useradd appends to. useradd, runuser
 # and chown record what they were asked in $FAKE_LOG.acct; chown changes
@@ -301,7 +334,7 @@ cat >"$work/fakeroot/id" <<'EOF'
 #!/bin/sh
 db=${FAKE_ACCT_DB:-${FAKE_LOG:-/nonexistent}.acctdb}
 look() { awk -F: -v n="$1" '$1 == n { print; exit }' "$db" 2>/dev/null; }
-if [ "$#" = 1 ] && [ "$1" = -u ]; then echo 0; exit 0; fi
+if [ "$#" = 1 ] && [ "$1" = -u ]; then echo "${FAKE_UID:-0}"; exit 0; fi
 if [ "$#" = 2 ]; then
 	case "$1" in
 	-u | -G | -Gn | -gn)
@@ -1396,6 +1429,103 @@ for sh in $shells; do
 		inst AGENTSMITH_BASE_URL="$base/good" AGENTSMITH_INSTALL_DIR="$dir"
 		check "user install: a group-writable existing binary is refused and left alone" eval '[ "$rc" != 0 ] &&
 			has "$out" "writable by group or others" && [ "$(cat "$dir/agentsmith")" = old ]'
+
+		# --- --server: the dashboard on this machine ----------------------------
+
+		# dist_staged DATA-DIR: the six release files, byte for byte.
+		dist_staged() {
+			for f in agentsmith-darwin-amd64 agentsmith-darwin-arm64 agentsmith-linux-amd64 agentsmith-linux-arm64 checksums.txt install.sh; do
+				cmp -s "$1/dist/$f" "$www/release/$f" || { echo "dist/$f differs or is missing" >>"$out"; return 1; }
+			done
+			[ -x "$1/dist/install.sh" ] && [ -x "$1/dist/agentsmith-linux-amd64" ]
+		}
+
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)/srv
+		db=$work/acct.srv.$n.db
+		: >"$db"
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
+			AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" FAKE_SUDO=deny -- --server
+		pdir=$(CDPATH='' cd -P -- "$dir" && pwd -P)
+		srv_log=$log
+		check "root --server: creates 'agentsmith-server', inits as it, stages dist/, installs the system service, prints the URL" eval '[ "$rc" = 0 ] &&
+			installed_matches "$dir" "$www/release/$asset" &&
+			has "$log.acct" "useradd --system --user-group --home-dir $svc --no-create-home" && has "$log.acct" "Agent Smith dashboard agentsmith-server" &&
+			has "$log.acct" "chown -h agentsmith-server:agentsmith-server $svc marker-before" && has "$log.acct" "runuser agentsmith-server" &&
+			log_is "server init --data-dir $svc/.agentsmith/server --tailscale home-ok" \
+				"service install server --user agentsmith-server --data-dir $svc/.agentsmith/server home-missing no-token" &&
+			dist_staged "$svc/.agentsmith/server" && has "$out" "Password:  fake-password-not-real" &&
+			has "$out" "Agent Smith dashboard: http://dashboard.example.com:7878" &&
+			has "$out" "First login: the admin password printed above (shown once)." &&
+			has "$out" "Lost it? Run: sudo -u agentsmith-server $pdir/agentsmith server passwd --data-dir $svc/.agentsmith/server"'
+
+		# Run again: same account, no second init (the password stays),
+		# dist/ refreshed, the service installed again.
+		echo stale >"$svc/.agentsmith/server/dist/install.sh"
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
+			AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" FAKE_SUDO=deny -- --server
+		check "root --server again: reuses the account, keeps the dashboard and its password, refreshes dist/ and the service" eval '[ "$rc" = 0 ] &&
+			! has "$log.acct" "useradd" && has "$out" "skipping server init" &&
+			log_is "service install server --user agentsmith-server --data-dir $svc/.agentsmith/server home-missing no-token" &&
+			dist_staged "$svc/.agentsmith/server" && has "$out" "First login: your existing admin password."'
+
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)
+		db=$work/acct.srv.$n.db
+		echo "agentsmith-server:991:agentsmith-server:$svc" >"$db"
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" \
+			AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_SUDO=deny -- --server
+		check "root --server: an 'agentsmith-server' account the installer did not make is never taken over" eval '[ "$rc" != 0 ] &&
+			has "$out" "this installer did not create" && nothing_installed "$dir" && [ ! -s "$log" ] && [ ! -e "$svc/.agentsmith" ]'
+
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)/srv
+		db=$work/acct.srv.$n.db
+		: >"$db"
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
+			AGENTSMITH_BASE_URL="$base/release-noinst" AGENTSMITH_INSTALL_DIR="$dir" FAKE_SUDO=deny -- --server
+		check "root --server: a release whose checksums.txt does not list install.sh changes nothing" eval '[ "$rc" != 0 ] &&
+			has "$out" "no single entry for install.sh" && nothing_installed "$dir" && [ ! -s "$log" ] && [ ! -e "$log.acct" ] && [ ! -e "$svc" ]'
+
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)/srv
+		db=$work/acct.srv.$n.db
+		: >"$db"
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
+			AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" FAKE_SUDO=deny -- \
+			--server --listen 127.0.0.1:7878 --public-url http://localhost:7878
+		check "root --server --listen --public-url: passed to server init instead of --tailscale" eval '[ "$rc" = 0 ] &&
+			has "$log" "server init --data-dir $svc/.agentsmith/server --listen 127.0.0.1:7878 --public-url http://localhost:7878 home-ok" &&
+			! has "$log" "--tailscale"'
+
+		# A sudo user: every root step through sudo, the account's steps
+		# through sudo -u.
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)/srv
+		db=$work/acct.srv.$n.db
+		: >"$db"
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_UID=1000 FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
+			AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" FAKE_SUDO=nopasswd -- --server
+		check "sudo user --server: creates the account through sudo, inits as it with sudo -u, installs the service with sudo" eval '[ "$rc" = 0 ] &&
+			installed_matches "$dir" "$www/release/$asset" && has "$log.acct" "useradd --system" && has "$log.acct" "sudo -u agentsmith-server" &&
+			log_is "server init --data-dir $svc/.agentsmith/server --tailscale home-missing" \
+				"sudo service install server --user agentsmith-server --data-dir $svc/.agentsmith/server home-missing no-token" &&
+			dist_staged "$svc/.agentsmith/server" && has "$out" "Agent Smith dashboard: http://dashboard.example.com:7878"'
+
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)/srv
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_UID=1000 FAKE_ACCT_DB="$work/acct.none" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
+			AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_SUDO=deny -- --server
+		check "--server whose sudo needs a password nobody can type: stops, no account, no service" eval '[ "$rc" != 0 ] &&
+			[ ! -s "$log" ] && ! has "$log.acct" "useradd" && [ ! -e "$svc" ]'
+
+		dir=$(fresh_dir)
+		inst AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" -- --server --join "$url"
+		check "--server with --join is a usage error (exit 2)" eval '[ "$rc" = 2 ] && nothing_installed "$dir"'
+		inst AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" -- --listen 127.0.0.1:7878
+		check "--listen without --server is a usage error (exit 2)" eval '[ "$rc" = 2 ] && nothing_installed "$dir"'
+		inst AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" -- --server --name build-1
+		check "--server with --name is a usage error (exit 2)" eval '[ "$rc" = 2 ] && nothing_installed "$dir"'
 
 		home=$(fresh_dir)
 		if [ "$os" = darwin ]; then svc=$home/Library/LaunchAgents/dev.agentsmith.agent.plist; else svc=$home/.config/systemd/user/agentsmith-agent.service; fi
