@@ -42,19 +42,21 @@ jobs:
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/agentsmith" ./cmd/agentsmith
           scripts/check-go-toolchain.sh "$RUNNER_TEMP/agentsmith"
 
-  # Dogfooding: the same checks on our own fleet (a managed Agent Smith runner labelled agentsmith-ci).
-  # It runs on pushes to main and on manual dispatch only, never on pull requests, so a fork PR can never
-  # reach a persistent self-hosted runner and PR CI never waits on a fleet machine being up. The hosted
-  # `test` job above stays the required check until an always-on fleet runner exists.
+  # The same checks on a fleet machine Agent Smith manages (runner label agentsmith-ci), so our own runs
+  # show up in the dashboard. Pushes to main and manual runs only; the hosted test job stays the PR check.
+  # Fork PRs cannot reach this runner today because the repo is private and fork-PR workflows are off;
+  # that must be revisited before the repo goes public.
   test-fleet:
     if: github.event_name != 'pull_request'
     runs-on: [self-hosted, agentsmith-ci]
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version-file: go.mod
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
       - name: gofmt
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - name: vet
@@ -66,6 +68,12 @@ jobs:
           for t in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
             GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -o /dev/null ./cmd/agentsmith
           done
+      - name: toolchain pin script tests
+        run: sh scripts/check-go-toolchain_test.sh
+      - name: toolchain pin
+        run: |
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/agentsmith" ./cmd/agentsmith
+          scripts/check-go-toolchain.sh "$RUNNER_TEMP/agentsmith"
 
   gitleaks:
     runs-on: ubuntu-latest
