@@ -36,7 +36,7 @@ func runChartsJS(t *testing.T, body string) string {
 
 // The y axis is in whole runners and tops out at the fleet's runner count.
 func TestRunnersChartWholeTicks(t *testing.T) {
-	got := runChartsJS(t, `for (const m of [0, 1, 2.5, 3, 6, 7, 9, 10, 13, 24]) console.log(m, ch.wholeTicks(m).join(","));`)
+	got := runChartsJS(t, `for (const m of [0, 1, 2.5, 3, 6, 7, 9, 10, 13, 24]) console.log(String(m) + " " + ch.wholeTicks(m).join(","));`)
 	want := strings.Join([]string{
 		"0 0,1", "1 0,1", "2.5 0,1,2,3", "3 0,1,2,3", "6 0,1,2,3,4,5,6",
 		"7 0,2,4,7", "9 0,3,6,9", "10 0,2,4,6,8,10", "13 0,3,6,9,13", "24 0,6,12,18,24",
@@ -65,7 +65,7 @@ const cases = {
 };
 for (const [k, pts] of Object.entries(cases)) {
   const s = ch.runnerSummary(pts, 300);
-  console.log(k, s.buckets, s.busyPct, s.peak, s.maxOnline, s.noDataS);
+  console.log([k, s.buckets, s.busyPct, s.peak, s.maxOnline, s.noDataS].map(String).join(" "));
 }`)
 	want := strings.Join([]string{
 		"gaps 4 25 2 2 600",
