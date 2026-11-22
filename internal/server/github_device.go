@@ -448,7 +448,7 @@ func (s *Server) handleDeviceConfirm(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Log.Info("GitHub App connected", "github_user_id", staged.UserID)
 	s.onSettingsChanged(r.Context())
-	conn, err := s.githubConnection(r.Context())
+	conn, err := s.githubConnectionView(r.Context(), false) // s.gh.mu is held
 	if err != nil {
 		s.internalError(w, r, err)
 		return

@@ -14,7 +14,8 @@ import (
 )
 
 // csp is the Content-Security-Policy from SPEC.md §4.
-const csp = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
+// The one outside image host is GitHub's avatars, for the account to confirm.
+const csp = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://avatars.githubusercontent.com"
 
 // statusRecorder captures the status code for the request log.
 type statusRecorder struct {

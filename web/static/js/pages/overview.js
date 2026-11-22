@@ -175,6 +175,14 @@ function syncStatus(g) {
   return h('span', { class: 'sync' }, state, kit.infoTip([facts], { label: 'GitHub sync details', key: 'github-sync' }));
 }
 
+// GitHub approved, and Settings waits for a confirm: never "connected".
+function githubConfirmBanner() {
+  return h('div', { class: 'statusline', role: 'status', 'data-scope': 'github-banner' },
+    icon('warn'), h('span', null, 'GitHub: one more step in Settings'),
+    h('span', { class: 'spacer' }),
+    kit.action({ label: 'Finish in Settings', href: CONNECT_HREF, small: true }));
+}
+
 function githubBanner() {
   return h('div', { class: 'statusline', role: 'status', 'data-scope': 'github-banner' },
     icon('warn'), h('span', null, 'GitHub disconnected'),
@@ -479,7 +487,8 @@ export function view(ctx, data) {
     return;
   }
 
-  if (!d.github.configured) main.appendChild(githubBanner());
+  if (d.github.confirm_pending) main.appendChild(githubConfirmBanner());
+  else if (!d.github.configured) main.appendChild(githubBanner());
   if (d.machines.total === 0) {
     main.appendChild(h('div', { class: 'statusline', 'data-scope': 'no-machines' }, icon('offline'), h('span', null, 'No machines yet'),
       h('span', { class: 'spacer' }), kit.action({ label: 'Add machine', href: ADD_MACHINE_HREF, icon: 'plus', small: true })));

@@ -139,3 +139,13 @@ func TestConnectShowsOpenLinkAfterClick(t *testing.T) {
 		t.Fatalf("before/after click:\n%s", out)
 	}
 }
+
+// Your own app approved on GitHub, waiting for the confirm: the card says
+// plainly that one more step is needed, and never that it is connected.
+func TestPendingConfirmCardSaysOneMoreStep(t *testing.T) {
+	out := runCardJS(t, "ownconfirm")
+	if !strings.Contains(out, "One more step: confirm it's you") || !strings.Contains(out, "Yes, connect as @octo-admin") ||
+		!strings.Contains(out, "Not connected until you confirm.") || strings.Contains(out, "Connected ") {
+		t.Fatalf("card: %q", out)
+	}
+}

@@ -1,7 +1,9 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
+	"github.com/agent-grid/agentsmith/internal/store"
 	"net/http"
 	"strings"
 	"testing"
@@ -221,5 +223,82 @@ func TestCombinedPatchRejectedWritesNothing(t *testing.T) {
 	st = decode[api.Settings](t, e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{MergesPerDayTarget: &next, Watch: &api.WatchChange{Repo: "acme/web", Watch: true}}))
 	if st.MergesPerDayTarget != 8 || fmt.Sprint(st.WatchedRepos) != "[acme/web]" {
 		t.Fatalf("valid combined PATCH: target %v, repos %v", st.MergesPerDayTarget, st.WatchedRepos)
+	}
+}
+
+// LIVE: the built-in app's Client ID saved as a candidate (pasted by hand
+// before the built-in app shipped) is the built-in app: dropped on the next
+// read and at start, and its flow needs no confirm. Another ID stays.
+func TestBuiltInIDCandidateHeals(t *testing.T) {
+	e, f := newBuiltInEnv(t)
+	put := func(id string) {
+		if err := e.st.PutSetting(t.Context(), store.SettingGitHubAppCandidate, appCandidate{ClientID: id, Slug: "agent-smith-ci", SavedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved := func() bool {
+		var c appCandidate
+		found, err := e.st.GetSetting(t.Context(), store.SettingGitHubAppCandidate, &c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	put(testClientID)
+	e.srv.healBuiltInCandidate(t.Context()) // at start
+	if saved() {
+		t.Fatal("start kept the built-in ID as a candidate")
+	}
+	put(testClientID)
+	if c := e.ghConn(); c.Candidate != nil || c.ClientIDSource != api.AppSourceBuiltIn || saved() {
+		t.Fatalf("settings read: %+v, still saved %v", c, saved())
+	}
+	put(testClientID)
+	f.answers("pending", "ok")
+	e.mustStatus(http.StatusOK, "POST", "/api/ui/github/device", struct{}{})
+	if st := e.waitState(api.DeviceAwaiting); st.ConfirmRequired {
+		t.Fatal("the built-in app's flow asked for a confirm")
+	}
+	e.mustStatus(http.StatusNoContent, "DELETE", "/api/ui/github/device", nil)
+	// Pasting the built-in ID saves nothing.
+	e.mustStatus(http.StatusOK, "PUT", "/api/ui/github/app", api.GitHubAppSetup{ClientID: testClientID})
+	if saved() {
+		t.Fatal("pasting the built-in ID saved a candidate")
+	}
+	// Another ID is left alone.
+	put(testUIClientID)
+	if c := e.ghConn(); c.Candidate == nil || c.Candidate.ClientID != testUIClientID {
+		t.Fatalf("own app candidate dropped: %+v", c)
+	}
+}
+
+// A pending confirm (your own app) never reads as connected: Overview says
+// so and is not configured, and the connection reports it.
+func TestPendingConfirmIsNotConnected(t *testing.T) {
+	e, f := newBuiltInEnv(t)
+	e.mustStatus(http.StatusOK, "PUT", "/api/ui/github/app", api.GitHubAppSetup{ClientID: testUIClientID})
+	f.answers("pending", "ok")
+	e.mustStatus(http.StatusOK, "POST", "/api/ui/github/device", struct{}{})
+	st := e.waitState(api.DeviceAwaiting)
+	if !st.ConfirmRequired {
+		t.Fatal("own app needs a confirm")
+	}
+	var ov api.Overview
+	if err := json.Unmarshal(e.mustStatus(http.StatusOK, "GET", "/api/ui/overview", nil), &ov); err != nil {
+		t.Fatal(err)
+	}
+	if ov.GitHub.Configured || !ov.GitHub.ConfirmPending {
+		t.Fatalf("overview while pending: %+v", ov.GitHub)
+	}
+	if c := e.ghConn(); c.State == api.GitHubAppConnected || !c.ConfirmPending {
+		t.Fatalf("connection while pending: %+v", c)
+	}
+	e.mustStatus(http.StatusOK, "POST", "/api/ui/github/device/confirm", api.GitHubDeviceConfirm{FlowID: st.FlowID})
+	ov = api.Overview{}
+	if err := json.Unmarshal(e.mustStatus(http.StatusOK, "GET", "/api/ui/overview", nil), &ov); err != nil {
+		t.Fatal(err)
+	}
+	if !ov.GitHub.Configured || ov.GitHub.ConfirmPending {
+		t.Fatalf("overview after confirm: %+v", ov.GitHub)
 	}
 }

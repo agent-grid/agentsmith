@@ -637,6 +637,11 @@ function me() {
 }
 
 function githubStatus(mode, now) {
+  const f = typeof gh !== 'undefined' && gh.flow;
+  const confirmPending = !!(f && f.candidate && f.state === 'awaiting_confirmation');
+  if (confirmPending && !(state.cur === state.settings && gh.conn === 'connected')) {
+    return { configured: false, confirm_pending: true, watched_repos: state.cur.watched_repos.length };
+  }
   if (!state.cur.github_token_set && !(state.cur === state.settings && gh.conn === 'connected')) {
     return { configured: false, watched_repos: state.cur.watched_repos.length };
   }
@@ -1462,6 +1467,8 @@ function getSettings() {
 //   noinstall       connected, but the app is installed on no repo yet
 //   savefail        connected; every tick fails to save (the tick reverts)
 //   own             a Client ID pasted under Advanced (confirm the account)
+//   ownconfirm      your own app approved on GitHub, waiting for the confirm
+//                   (Settings: One more step; Overview: one more step bar)
 //   connected_own   connected, and a Client ID saved under Advanced:
 //                   Connect with this app (confirm; the connection stays until then)
 //   token           no app, a poll token: "Connected with a token"
@@ -1480,10 +1487,11 @@ const gh = (() => {
   // candidate: a pasted Client ID not yet connected; uiApp: the connected
   // dashboard-created app ({client_id, slug}).
   const s = { conn, flow: null, repoError: '', candidate: null, uiApp: null, wide: start === 'wide', noinstall: start === 'noinstall', savefail: start === 'savefail' };
-  if (start === 'candidate' || start === 'own' || start === 'connected_own') s.candidate = { client_id: 'Iv23liMOCKAPP001' };
+  if (start === 'candidate' || start === 'own' || start === 'ownconfirm' || start === 'connected_own') s.candidate = { client_id: 'Iv23liMOCKAPP001' };
   // These start without a poll token, so the card shows the app path alone.
-  if (['not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'wide', 'noinstall', 'savefail', 'own', 'midflow', 'connected_own'].includes(start)) state.settings.github_token_set = false;
+  if (['not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'wide', 'noinstall', 'savefail', 'own', 'ownconfirm', 'midflow', 'connected_own'].includes(start)) state.settings.github_token_set = false;
   if (start === 'midflow') s.flow = { state: 'pending', started: Date.now() + 14e3, expires: Date.now() + 15 * 60e3, id: mockFlowId() };
+  if (start === 'ownconfirm') s.flow = { state: 'awaiting_confirmation', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId(), candidate: true };
   if (start === 'pending' || start === 'confirm') s.flow = { state: start === 'confirm' ? 'awaiting_confirmation' : 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId() };
   return s;
 })();

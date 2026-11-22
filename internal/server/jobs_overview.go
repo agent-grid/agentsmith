@@ -124,7 +124,15 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 	if err != nil {
 		return out, err
 	}
-	status.Configured, status.WatchedRepos = settings.GitHubTokenSet, len(store.CanonicalJobRepos(settings.WatchedRepos))
+	// Configured: a usable credential (a poll token or an app connection),
+	// never a half-finished connect.
+	cred, err := s.pollingCredential(ctx)
+	if err != nil {
+		return out, err
+	}
+	status.Configured = cred.Source != api.SourceNone && cred.Problem == nil
+	status.WatchedRepos = len(store.CanonicalJobRepos(settings.WatchedRepos))
+	status.ConfirmPending = !s.Cfg.Demo && s.confirmPending()
 	machines, runners, err := s.Store.JobFleetCounts(ctx, now)
 	if err != nil {
 		return out, err

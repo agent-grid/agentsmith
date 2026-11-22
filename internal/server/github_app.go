@@ -80,7 +80,7 @@ func (s *Server) configuredApp() githubApp {
 // with, then the built-in app. A built-in connection uses the slug its
 // installations reported, when it learnt one.
 func (s *Server) appFor(c *appCredential) githubApp {
-	if s.Cfg.GitHubAppClientID == "" && c != nil && c.UIApp {
+	if s.Cfg.GitHubAppClientID == "" && c != nil && c.UIApp && !s.isBuiltInID(c.ClientID) {
 		return githubApp{ClientID: c.ClientID, Slug: c.Slug, Source: api.AppSourceDashboard}
 	}
 	a := s.configuredApp()
@@ -428,6 +428,12 @@ func (s *Server) newGitHubClient(cred pollCredential, onRequest func()) (*github
 
 // githubConnection is the sanitized connection view with effective sources.
 func (s *Server) githubConnection(ctx context.Context) (api.GitHubConnection, error) {
+	return s.githubConnectionView(ctx, !s.Cfg.Demo && s.confirmPending())
+}
+
+// githubConnectionView is githubConnection with the pending-confirm flag
+// given: the confirm handler holds s.gh.mu, and its flow has just ended.
+func (s *Server) githubConnectionView(ctx context.Context, confirmPending bool) (api.GitHubConnection, error) {
 	c, found, err := s.loadAppCredential(ctx)
 	if err != nil {
 		return api.GitHubConnection{State: api.GitHubAppDisconnected}, err
@@ -438,6 +444,7 @@ func (s *Server) githubConnection(ctx context.Context) (api.GitHubConnection, er
 	}
 	app := s.appFor(cp)
 	out := api.GitHubConnection{State: api.GitHubAppDisconnected, ClientID: app.ClientID, AppSlug: app.Slug, AppOwner: app.Owner, ClientIDSource: app.Source}
+	out.ConfirmPending = confirmPending
 	if !s.Cfg.Demo && s.Cfg.GitHubAppClientID == "" {
 		cand, have, err := s.loadCandidate(ctx)
 		if err != nil {
