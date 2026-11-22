@@ -326,6 +326,7 @@ function runnersSummary(sum, total, stepS) {
       h('span', null, 'no data ', h('span', { class: 'mono' }, durWords(sum.noDataS)))] : null,
     kit.infoTip([
       `Busy: ${unit} with samples in which at least one runner was busy, out of all ${unit} with samples. Time without data is left out.`,
+      'One short job marks its whole period busy, so longer periods (7 days uses hours) read higher.',
       'Peak: most runners busy at once, at least (from interval averages).',
       'No data: no runner samples. Before a machine was added, or while machines were offline or draining.',
     ], { label: 'About the busy share', key: 'runners-summary' }));

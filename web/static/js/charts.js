@@ -22,22 +22,6 @@ function tickLabel(t, spanMs, prevT) {
   return d.toLocaleDateString('en-GB', { month: 'short', day: '2-digit' });
 }
 
-function xTicks(points, width) {
-  const n = points.length;
-  if (n < 2) return [];
-  const t0 = Date.parse(points[0].t);
-  const t1 = Date.parse(points[n - 1].t);
-  const count = Math.max(2, Math.min(8, Math.floor(width / 120)));
-  const out = [];
-  let prev;
-  for (let i = 0; i < count; i++) {
-    const idx = Math.round((i / (count - 1)) * (n - 1));
-    out.push({ idx, label: tickLabel(points[idx].t, t1 - t0, prev) });
-    prev = points[idx].t;
-  }
-  return out;
-}
-
 // Keyboard access for a chart (audit D65): the SVG takes focus, arrow keys
 // step through points (Home/End jump), and onPoint gets the point so the
 // page can show its values in an aria-live line. A cursor rect marks it.
