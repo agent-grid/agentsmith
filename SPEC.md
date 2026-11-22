@@ -1509,7 +1509,18 @@ type DrainSummary struct {
 
 ### 5.5 MCP server: let an AI agent read the fleet
 
-Status: building. The security review said ship, with the changes below folded in. Built so far: the API token store, the `/mcp` transport and `fleet_summary`, `list_machines` and `get_machine` (PR 1). Next: the other read tools, the Settings card, the bridge and the docs.
+Status: building. The security review said ship, with the changes below folded in. Built so far: the API token store, the `/mcp` transport and `fleet_summary`, `list_machines` and `get_machine` (PR 1); every other read tool and `what_needs_attention` (PR 2). Next: the Settings card, the bridge and the docs.
+
+**As built (PR 2).**
+- **Fork PRs:** migration v7 adds `runs.fork_pr` (NULL for runs polled before it). It is set from the run's `head_repository` against the watched repo for `pull_request*` events. Job rows carry `fork_pr: true`, and so do `recent_failures` groups. `api.Job` is unchanged; the flag lives on `store.JobRecord`.
+- **`version_drift`** names `agentsmith upgrade --server <public_url>`, to run on a machine that is behind, never the installer pipe.
+- **Capacity hints** come back as fixed codes: `load_over_70_pct`, `peak_hour_over_85_pct`, `single_machine_pool`, `queue_p95_over_120_s`, `workflow_wall_p95_over_600_s` and `jobs_outside_fleet`, with the pool when there is one.
+- **Heavy:** `fleet_summary` (it counts `what_needs_attention`) and `what_needs_attention` (it computes capacity) share the analytics cap too.
+- **`what_needs_attention`:**
+  - A runner counts as offline when it is managed, not listening, its machine is online, and every sample of the trailing run in the last hour shows fewer runners online than that hour's peak, for at least 5 minutes. A failing managed runner is critical. Runners the agent only observes are never reported.
+  - `queue_rising` is evaluated on jobs with the `self-hosted` label. The rise item's subject is the pool `fleet`. A wait over 10 minutes is one critical item per repo and label set; its id carries a hash of that subject, never the names.
+  - `load_high` names a pool in its sentence only when it is `fleet`, `darwin` or `linux`.
+  - `checked.unknown` lists machines whose latest sample has no runner counts (`runner_failing`) or no disk total (`disk_full`).
 
 **Changes from the security review** (they override anything below that says otherwise):
 - **Password reset revokes every API token,** in the same transaction that replaces the hash and ends every session (`server passwd` prints how many). The card marks tokens created in the last 24 hours as new, so one the admin did not make stands out.
@@ -2585,7 +2596,7 @@ scripts/install.sh · Makefile · .goreleaser.yaml · packaging/
   - start the old server binary, and use only the old CLI. A newer CLI would migrate the file again.
 - **What a rollback loses:** every write made after the backup. A machine that was draining keeps its stored drain, because the old server sends no instruction; `agentsmith agent undrain` on the machine returns it.
 
-Tables: `machines`, `runners` (unique on machine + root_hash), `samples` (PK machine + t), `repos`, `runs`, `jobs` (indexes on repo/workflow/name, machine/started_at, created_at), `gh_runners`, `join_tokens`, `sessions`, `api_tokens` (v6, §5.5), `secrets`, `settings`, `schema_migrations`.
+Tables: `machines`, `runners` (unique on machine + root_hash), `samples` (PK machine + t), `repos`, `runs`, `jobs` (indexes on repo/workflow/name, machine/started_at, created_at), `gh_runners`, `join_tokens`, `sessions`, `api_tokens` (v6, §5.5), `secrets`; `runs.fork_pr` (v7, §5.5), `settings`, `schema_migrations`.
 
 ## 11. Testing
 

@@ -18,11 +18,15 @@ type JobQuery struct {
 	CursorID                                                         int64
 	Limit                                                            int
 	ActiveOnly, CompletedNewestFirst                                 bool
+	ID                                                               int64 // one job by GitHub id
 }
 
 type JobRecord struct {
 	api.Job
 	OS string
+	// ForkPR: the job's run is a pull request from a fork (false when
+	// unknown). Read by the MCP tools only; not in api.Job.
+	ForkPR bool
 }
 
 // QueryJobs lists jobs. A Provider filter other than the fleet is applied
@@ -71,10 +75,7 @@ func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) 
 }
 
 func (s *Store) queryJobs(ctx context.Context, q JobQuery, rules []api.ProviderRule, outside bool) ([]JobRecord, error) {
-	query := `SELECT j.id,j.run_id,j.run_attempt,j.repo,j.workflow_name,j.name,j.head_branch,j.event,j.head_sha,j.status,
-		j.conclusion,j.created_at,j.started_at,j.completed_at,j.runner_id,j.runner_name,j.runner_group_name,
-		j.ran_on,COALESCE(j.machine_id,''),COALESCE(m.display_name,''),COALESCE(m.os,''),j.labels_json,j.html_url
-		FROM jobs j`
+	query := `SELECT ` + jobCols + ` FROM jobs j`
 	if !q.From.IsZero() && (q.Machine != "" || q.Status != "" || q.ActiveOnly || q.CompletedNewestFirst) {
 		query += " INDEXED BY jobs_by_created"
 	}
@@ -88,6 +89,10 @@ func (s *Store) queryJobs(ctx context.Context, q JobQuery, rules []api.ProviderR
 			query += " AND j." + filter.column + "=?"
 			args = append(args, filter.value)
 		}
+	}
+	if q.ID > 0 {
+		query += " AND j.id=?"
+		args = append(args, q.ID)
 	}
 	if !q.From.IsZero() {
 		query += " AND j.created_at>=?"
@@ -132,6 +137,12 @@ func (s *Store) queryJobs(ctx context.Context, q JobQuery, rules []api.ProviderR
 	return out, rows.Err()
 }
 
+// jobCols is what scanJob reads, over jobs j LEFT JOIN machines m.
+const jobCols = `j.id,j.run_id,j.run_attempt,j.repo,j.workflow_name,j.name,j.head_branch,j.event,j.head_sha,j.status,
+		j.conclusion,j.created_at,j.started_at,j.completed_at,j.runner_id,j.runner_name,j.runner_group_name,
+		j.ran_on,COALESCE(j.machine_id,''),COALESCE(m.display_name,''),COALESCE(m.os,''),j.labels_json,j.html_url,
+		COALESCE((SELECT r.fork_pr FROM runs r WHERE r.id=j.run_id),0)`
+
 func scanJob(rows *sql.Rows, rules []api.ProviderRule) (JobRecord, error) {
 	var job JobRecord
 	var created int64
@@ -139,7 +150,7 @@ func scanJob(rows *sql.Rows, rules []api.ProviderRule) (JobRecord, error) {
 	var labels string
 	err := rows.Scan(&job.ID, &job.RunID, &job.RunAttempt, &job.Repo, &job.Workflow, &job.Name, &job.Branch,
 		&job.Event, &job.HeadSHA, &job.Status, &job.Conclusion, &created, &started, &completed, &id, &job.RunnerName,
-		&job.RunnerGroup, &job.RanOn, &job.MachineID, &job.MachineName, &job.OS, &labels, &job.HTMLURL)
+		&job.RunnerGroup, &job.RanOn, &job.MachineID, &job.MachineName, &job.OS, &labels, &job.HTMLURL, &job.ForkPR)
 	if err != nil {
 		return job, err
 	}

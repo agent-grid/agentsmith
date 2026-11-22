@@ -874,9 +874,7 @@ func (s *Store) RunnerJobsAround(ctx context.Context, machineID string, gid int6
 	if gid == 0 && name == "" {
 		return nil, nil
 	}
-	query := `SELECT j.id,j.run_id,j.run_attempt,j.repo,j.workflow_name,j.name,j.head_branch,j.event,j.head_sha,j.status,
-		j.conclusion,j.created_at,j.started_at,j.completed_at,j.runner_id,j.runner_name,j.runner_group_name,
-		j.ran_on,COALESCE(j.machine_id,''),COALESCE(m.display_name,''),COALESCE(m.os,''),j.labels_json,j.html_url
+	query := `SELECT ` + jobCols + `
 		FROM jobs j LEFT JOIN machines m ON j.machine_id=m.id WHERE `
 	var args []any
 	if gid != 0 {

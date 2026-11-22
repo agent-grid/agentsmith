@@ -99,16 +99,16 @@ func upsertPollRun(ctx context.Context, db pollRunExecutor, repo string, run git
 		return ErrInvalidPollRun
 	}
 	_, err := db.ExecContext(ctx, `INSERT INTO runs(id,repo,workflow_id,workflow_name,event,head_branch,head_sha,status,
-	conclusion,run_attempt,actor,html_url,created_at,run_started_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	conclusion,run_attempt,actor,html_url,created_at,run_started_at,updated_at,fork_pr) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 	ON CONFLICT(id) DO UPDATE SET repo=excluded.repo,workflow_id=excluded.workflow_id,workflow_name=excluded.workflow_name,
 	event=excluded.event,head_branch=excluded.head_branch,head_sha=excluded.head_sha,status=excluded.status,
 	conclusion=excluded.conclusion,run_attempt=excluded.run_attempt,actor=excluded.actor,html_url=excluded.html_url,
-	created_at=excluded.created_at,run_started_at=excluded.run_started_at,updated_at=excluded.updated_at,
+	created_at=excluded.created_at,run_started_at=excluded.run_started_at,updated_at=excluded.updated_at,fork_pr=excluded.fork_pr,
 	jobs_synced_updated_at=CASE WHEN runs.status<>'completed' AND excluded.status='completed' THEN NULL ELSE runs.jobs_synced_updated_at END
 	WHERE excluded.run_attempt>runs.run_attempt OR (excluded.run_attempt=runs.run_attempt AND (
 	  excluded.updated_at>runs.updated_at OR (excluded.updated_at=runs.updated_at AND runs.status<>'completed' AND excluded.status='completed')))`,
 		run.ID, repo, run.WorkflowID, run.Name, run.Event, run.Branch, run.SHA, run.Status, run.Conclusion, max(run.Attempt, 1),
-		run.Actor.Login, run.URL, run.Created.Unix(), jobUnix(run.Started), run.Updated.Unix())
+		run.Actor.Login, run.URL, run.Created.Unix(), jobUnix(run.Started), run.Updated.Unix(), boolInt(run.ForkPR(repo)))
 	return err
 }
 

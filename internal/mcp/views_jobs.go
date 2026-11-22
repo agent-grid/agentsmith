@@ -1,0 +1,474 @@
+package mcp
+
+import (
+	"math"
+	"strconv"
+)
+
+// View types and schemas for the job, analytics, drift and attention tools.
+
+// Dec is a number written with two decimals (ratios, merges a day).
+type Dec float64
+
+// MarshalJSON implements json.Marshaler.
+func (n Dec) MarshalJSON() ([]byte, error) {
+	f := float64(n)
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		f = 0
+	}
+	return []byte(strconv.FormatFloat(math.Round(f*100)/100, 'f', -1, 64)), nil
+}
+
+// DecPtr converts a *float64; nil stays nil.
+func DecPtr(f *float64) *Dec {
+	if f == nil || math.IsNaN(*f) || math.IsInf(*f, 0) {
+		return nil
+	}
+	v := Dec(*f)
+	return &v
+}
+
+// JobList is list_jobs's result.
+type JobList struct {
+	AsOf       Time     `json:"as_of"`
+	Window     string   `json:"window,omitempty"`
+	Since      Time     `json:"since"`
+	Until      Time     `json:"until"`
+	Items      []JobRow `json:"items"`
+	NextCursor string   `json:"next_cursor,omitempty"`
+}
+
+// JobDetail is get_job's result.
+type JobDetail struct {
+	AsOf        Time     `json:"as_of"`
+	Job         JobRow   `json:"job"`
+	RunID       int64    `json:"run_id"`
+	RunAttempt  int      `json:"run_attempt,omitempty"`
+	Event       string   `json:"event,omitempty"`
+	HeadSHA     string   `json:"head_sha,omitempty"`
+	Labels      []string `json:"labels,omitempty"`
+	RunnerGroup string   `json:"runner_group,omitempty"`
+}
+
+// WorkflowRow is one workflow of a repo.
+type WorkflowRow struct {
+	Name         string `json:"name"`
+	Jobs         int    `json:"jobs"`
+	SuccessPct   *Pct   `json:"success_pct,omitempty"`
+	DurationP50S *int64 `json:"duration_p50_s,omitempty"`
+	DurationP95S *int64 `json:"duration_p95_s,omitempty"`
+}
+
+// RepoRow is one watched repo.
+type RepoRow struct {
+	Repo         string        `json:"repo"`
+	Runs         int           `json:"runs"`
+	Jobs         int           `json:"jobs"`
+	SuccessPct   *Pct          `json:"success_pct,omitempty"`
+	DurationP50S *int64        `json:"duration_p50_s,omitempty"`
+	DurationP95S *int64        `json:"duration_p95_s,omitempty"`
+	Minutes      int64         `json:"minutes"`
+	QueueP95S    *int64        `json:"queue_p95_s,omitempty"`
+	Workflows    []WorkflowRow `json:"workflows"`
+}
+
+// RepoList is list_repos's result.
+type RepoList struct {
+	AsOf   Time      `json:"as_of"`
+	Window string    `json:"window"`
+	Items  []RepoRow `json:"items"`
+}
+
+// QueueStats are queue times over a set of jobs.
+type QueueStats struct {
+	N    int    `json:"n"`
+	P50S *int64 `json:"p50_s,omitempty"`
+	P95S *int64 `json:"p95_s,omitempty"`
+	MaxS *int64 `json:"max_s,omitempty"`
+}
+
+// QueueGroup is QueueStats for one group.
+type QueueGroup struct {
+	Key  string `json:"key"`
+	N    int    `json:"n"`
+	P50S *int64 `json:"p50_s,omitempty"`
+	P95S *int64 `json:"p95_s,omitempty"`
+	MaxS *int64 `json:"max_s,omitempty"`
+}
+
+// QueueTimes is queue_times's result.
+type QueueTimes struct {
+	AsOf         Time         `json:"as_of"`
+	Window       string       `json:"window"`
+	GroupBy      string       `json:"group_by"`
+	Overall      QueueStats   `json:"overall"`
+	Previous     QueueStats   `json:"previous"`
+	Groups       []QueueGroup `json:"groups"`
+	QueuedNow    int          `json:"queued_now"`
+	LongestWaitS *int64       `json:"longest_wait_s,omitempty"`
+	LongestJob   *int64       `json:"longest_wait_job_id,omitempty"`
+}
+
+// BenchCell is one job on one machine.
+type BenchCell struct {
+	Machine    MachineRef `json:"machine"`
+	N          int        `json:"n"`
+	P50S       int64      `json:"p50_s"`
+	P90S       int64      `json:"p90_s"`
+	SuccessPct *Pct       `json:"success_pct,omitempty"`
+	Ratio      *Dec       `json:"ratio,omitempty"`
+	Fastest    bool       `json:"fastest,omitempty"`
+}
+
+// BenchRow is one job across machines.
+type BenchRow struct {
+	Job   string      `json:"job"`
+	Cells []BenchCell `json:"cells"`
+}
+
+// Benchmarks is benchmarks's result.
+type Benchmarks struct {
+	AsOf     Time       `json:"as_of"`
+	Window   string     `json:"window"`
+	Repo     string     `json:"repo,omitempty"`
+	Workflow string     `json:"workflow,omitempty"`
+	Rows     []BenchRow `json:"rows"`
+}
+
+// Pool is one capacity pool.
+type Pool struct {
+	Name                         string `json:"name"`
+	Machines                     int    `json:"machines"`
+	MachinesDraining             int    `json:"machines_draining"`
+	MergesPerDayObserved         Dec    `json:"merges_per_day_observed"`
+	RunnerMinutesPerMerge        *Dec   `json:"runner_minutes_per_merge,omitempty"`
+	RunnerMinutesPerDayUsed      Dec    `json:"runner_minutes_per_day_used"`
+	RunnerMinutesPerDayAvailable Dec    `json:"runner_minutes_per_day_available"`
+	LoadPct                      *Pct   `json:"load_pct,omitempty"`
+	HeadroomMergesPerDay         *Dec   `json:"headroom_merges_per_day,omitempty"`
+	UtilizationPct               *Pct   `json:"utilization_pct,omitempty"`
+	PeakHourUtilizationPct       *Pct   `json:"peak_hour_utilization_pct,omitempty"`
+}
+
+// HintCode is one capacity hint as a fixed code.
+type HintCode struct {
+	Code string `json:"code"`
+	Pool string `json:"pool,omitempty"`
+}
+
+// Capacity hint codes.
+const (
+	HintLoadOver70    = "load_over_70_pct"
+	HintPeakOver85    = "peak_hour_over_85_pct"
+	HintSingleMachine = "single_machine_pool"
+	HintQueueOver120  = "queue_p95_over_120_s"
+	HintWallOver600   = "workflow_wall_p95_over_600_s"
+	HintOutsideFleet  = "jobs_outside_fleet"
+	HintUnknown       = "other"
+)
+
+// Capacity is capacity's result.
+type Capacity struct {
+	AsOf               Time       `json:"as_of"`
+	Window             string     `json:"window"`
+	TargetMergesPerDay Dec        `json:"target_merges_per_day"`
+	Fleet              Pool       `json:"fleet"`
+	Pools              []Pool     `json:"pools"`
+	WallWorkflow       string     `json:"wall_workflow,omitempty"`
+	WallP95S           *int64     `json:"wall_p95_s,omitempty"`
+	Hints              []HintCode `json:"hints"`
+}
+
+// FailureGroup is recent failures of one job.
+type FailureGroup struct {
+	Repo          string       `json:"repo"`
+	Workflow      string       `json:"workflow"`
+	Name          string       `json:"name"`
+	Count         int          `json:"count"`
+	LastAt        Time         `json:"last_at"`
+	Machines      []MachineRef `json:"machines"`
+	Branches      []string     `json:"branches"`
+	PassedOnRerun bool         `json:"passed_on_rerun"`
+	ForkPR        bool         `json:"fork_pr,omitempty"`
+	URL           string       `json:"url,omitempty"`
+	JobID         int64        `json:"job_id"`
+}
+
+// RecentFailures is recent_failures's result.
+type RecentFailures struct {
+	AsOf   Time           `json:"as_of"`
+	Window string         `json:"window"`
+	Groups []FailureGroup `json:"groups,omitempty"`
+	Items  []JobRow       `json:"items,omitempty"`
+}
+
+// MachineFailures counts failures on one machine.
+type MachineFailures struct {
+	Machine  MachineRef `json:"machine"`
+	Failures int        `json:"failures"`
+}
+
+// FlakyRow is one job that both passed and failed on a commit.
+type FlakyRow struct {
+	Repo       string            `json:"repo"`
+	Workflow   string            `json:"workflow"`
+	Name       string            `json:"name"`
+	Flips      int               `json:"flips"`
+	Commits    int               `json:"commits"`
+	FlipPct    Pct               `json:"flip_pct"`
+	FailurePct Pct               `json:"failure_pct"`
+	LastFlipAt *Time             `json:"last_flip_at,omitempty"`
+	ByMachine  []MachineFailures `json:"failures_by_machine"`
+}
+
+// FlakyJobs is flaky_jobs's result.
+type FlakyJobs struct {
+	AsOf   Time       `json:"as_of"`
+	Window string     `json:"window"`
+	Items  []FlakyRow `json:"items"`
+}
+
+// ServerRelease is the server side of version_drift.
+type ServerRelease struct {
+	Version         string `json:"version"`
+	ProtocolVersion int    `json:"protocol_version"`
+	ProtocolMin     int    `json:"protocol_min"`
+	Dist            string `json:"dist"`
+}
+
+// AgentRow is one machine's agent.
+type AgentRow struct {
+	Machine  MachineRef `json:"machine"`
+	Version  string     `json:"version"`
+	Protocol int        `json:"protocol"`
+	Drift    string     `json:"drift"`
+	Rejected string     `json:"rejected,omitempty"`
+}
+
+// VersionDrift is version_drift's result.
+type VersionDrift struct {
+	AsOf    Time          `json:"as_of"`
+	Server  ServerRelease `json:"server"`
+	Agents  []AgentRow    `json:"agents"`
+	Upgrade string        `json:"upgrade,omitempty"`
+}
+
+// Subject is what an attention item is about. Names are structured data;
+// they never appear in Summary.
+type Subject struct {
+	Machine *MachineRef `json:"machine,omitempty"`
+	Runner  string      `json:"runner,omitempty"`
+	Pool    string      `json:"pool,omitempty"`
+	Repo    string      `json:"repo,omitempty"`
+	Labels  []string    `json:"labels,omitempty"`
+}
+
+// Evidence holds the numbers behind an item.
+type Evidence struct {
+	SilenceS        *int64 `json:"silence_s,omitempty"`
+	RunnersOnline   *int   `json:"runners_online_24h,omitempty"`
+	QueueP95S       *int64 `json:"queue_p95_s,omitempty"`
+	BaselineP95S    *int64 `json:"baseline_p95_s,omitempty"`
+	Jobs            *int   `json:"jobs,omitempty"`
+	WaitS           *int64 `json:"wait_s,omitempty"`
+	LoadPct         *Pct   `json:"load_pct,omitempty"`
+	PeakHourPct     *Pct   `json:"peak_hour_utilization_pct,omitempty"`
+	DiskPct         *Pct   `json:"disk_pct,omitempty"`
+	AgentVersion    string `json:"agent_version,omitempty"`
+	ServerVersion   string `json:"server_version,omitempty"`
+	Rejected        string `json:"rejected,omitempty"`
+	SinceSuccessS   *int64 `json:"since_success_s,omitempty"`
+	SyncError       string `json:"sync_error,omitempty"`
+	RunnersAffected int    `json:"affected"`
+}
+
+// Next names the tool call that shows more.
+type Next struct {
+	Tool string            `json:"tool"`
+	Args map[string]string `json:"args"`
+}
+
+// AttentionItem is one condition that is true now.
+type AttentionItem struct {
+	ID       string   `json:"id"`
+	Kind     string   `json:"kind"`
+	Severity string   `json:"severity"`
+	Subject  Subject  `json:"subject"`
+	Since    *Time    `json:"since,omitempty"`
+	Summary  string   `json:"summary"`
+	Evidence Evidence `json:"evidence"`
+	Next     Next     `json:"next"`
+}
+
+// Checked is one kind evaluated, with its data's freshness.
+type Checked struct {
+	Kind    string   `json:"kind"`
+	DataAt  *Time    `json:"data_at,omitempty"`
+	Unknown []string `json:"unknown,omitempty"` // machine ids whose data for this kind is unknown
+}
+
+// Attention is what_needs_attention's result.
+type Attention struct {
+	AsOf    Time            `json:"as_of"`
+	OK      bool            `json:"ok"`
+	Items   []AttentionItem `json:"items"`
+	Checked []Checked       `json:"checked"`
+}
+
+// Attention kinds and severities.
+const (
+	KindMachineOffline  = "machine_offline"
+	KindRunnerFailing   = "runner_failing"
+	KindQueueRising     = "queue_rising"
+	KindLoadHigh        = "load_high"
+	KindAgentBehind     = "agent_behind"
+	KindDiskFull        = "disk_full"
+	KindGitHubSyncStale = "github_sync_stale"
+
+	SeverityCritical = "critical"
+	SeverityWarning  = "warning"
+	SeverityInfo     = "info"
+)
+
+// AttentionKinds lists every kind, in the order Checked reports them.
+var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale}
+
+// ---------------------------------------------------------------------------
+// Schemas.
+
+func secs(desc string) Schema { return Int(desc + " Seconds.") }
+
+// JobListSchema is list_jobs's outputSchema.
+var JobListSchema = Obj(map[string]Schema{
+	"as_of": timeS("Server time."), "window": Str(""), "since": timeS(""), "until": timeS(""),
+	"items": Arr(JobRowSchema, "Newest first by created_at."), "next_cursor": Str("Pass as cursor for the next page."),
+}, "as_of", "since", "until", "items")
+
+// JobDetailSchema is get_job's outputSchema.
+var JobDetailSchema = Obj(map[string]Schema{
+	"as_of": timeS("Server time."), "job": JobRowSchema, "run_id": Int(""), "run_attempt": Int(""),
+	"event": Str(""), "head_sha": Str(""), "labels": Arr(Untrusted(""), ""), "runner_group": Untrusted(""),
+}, "as_of", "job", "run_id")
+
+var workflowRowSchema = Obj(map[string]Schema{
+	"name": Untrusted("Workflow name; pass as workflow."), "jobs": Int(""), "success_pct": Num(""),
+	"duration_p50_s": Int(""), "duration_p95_s": Int(""),
+}, "name", "jobs")
+
+// RepoListSchema is list_repos's outputSchema.
+var RepoListSchema = Obj(map[string]Schema{
+	"as_of": timeS("Server time."), "window": Str(""),
+	"items": Arr(Obj(map[string]Schema{
+		"repo": Untrusted("owner/repo; pass as repo."), "runs": Int(""), "jobs": Int(""), "success_pct": Num(""),
+		"duration_p50_s": Int(""), "duration_p95_s": Int(""), "minutes": Int(""), "queue_p95_s": Int(""),
+		"workflows": Arr(workflowRowSchema, ""),
+	}, "repo", "runs", "jobs", "minutes", "workflows"), ""),
+}, "as_of", "window", "items")
+
+var queueStatsProps = map[string]Schema{"n": Int(""), "p50_s": secs(""), "p95_s": secs(""), "max_s": secs("")}
+
+// QueueTimesSchema is queue_times's outputSchema.
+var QueueTimesSchema = Obj(map[string]Schema{
+	"as_of": timeS("Server time."), "window": Str(""), "group_by": Str(""),
+	"overall":  Obj(queueStatsProps, "n"),
+	"previous": Obj(queueStatsProps, "n"),
+	"groups": Arr(Obj(map[string]Schema{
+		"key": Untrusted("Group: labels, repo, machine id or hour (00-23 UTC)."), "n": Int(""),
+		"p50_s": secs(""), "p95_s": secs(""), "max_s": secs(""),
+	}, "key", "n"), ""),
+	"queued_now": Int("Jobs waiting for a runner now."), "longest_wait_s": secs(""), "longest_wait_job_id": Int(""),
+}, "as_of", "window", "group_by", "overall", "previous", "groups", "queued_now")
+
+// BenchmarksSchema is benchmarks's outputSchema.
+var BenchmarksSchema = Obj(map[string]Schema{
+	"as_of": timeS("Server time."), "window": Str(""), "repo": Untrusted(""), "workflow": Untrusted(""),
+	"rows": Arr(Obj(map[string]Schema{
+		"job": Untrusted("Job name."),
+		"cells": Arr(Obj(map[string]Schema{
+			"machine": machineRefSchema, "n": Int(""), "p50_s": Int(""), "p90_s": Int(""), "success_pct": Num(""),
+			"ratio": Num("p50 over the fastest p50."), "fastest": Bool(""),
+		}, "machine", "n", "p50_s", "p90_s"), ""),
+	}, "job", "cells"), ""),
+}, "as_of", "window", "rows")
+
+var poolSchema = Obj(map[string]Schema{
+	"name": Str("fleet, darwin or linux."), "machines": Int(""), "machines_draining": Int(""),
+	"merges_per_day_observed": Num(""), "runner_minutes_per_merge": Num(""),
+	"runner_minutes_per_day_used": Num(""), "runner_minutes_per_day_available": Num(""),
+	"load_pct": Num(""), "headroom_merges_per_day": Num(""), "utilization_pct": Num(""), "peak_hour_utilization_pct": Num(""),
+}, "name", "machines", "machines_draining", "merges_per_day_observed", "runner_minutes_per_day_used", "runner_minutes_per_day_available")
+
+// CapacitySchema is capacity's outputSchema.
+var CapacitySchema = Obj(map[string]Schema{
+	"as_of": timeS("Server time."), "window": Str(""), "target_merges_per_day": Num(""),
+	"fleet": poolSchema, "pools": Arr(poolSchema, ""),
+	"wall_workflow": Untrusted("Busiest pull request workflow."), "wall_p95_s": Int(""),
+	"hints": Arr(Obj(map[string]Schema{
+		"code": Enum("", HintLoadOver70, HintPeakOver85, HintSingleMachine, HintQueueOver120, HintWallOver600, HintOutsideFleet, HintUnknown),
+		"pool": Str(""),
+	}, "code"), ""),
+}, "as_of", "window", "target_merges_per_day", "fleet", "pools", "hints")
+
+// RecentFailuresSchema is recent_failures's outputSchema.
+var RecentFailuresSchema = Obj(map[string]Schema{
+	"as_of": timeS("Server time."), "window": Str(""),
+	"groups": Arr(Obj(map[string]Schema{
+		"repo": Untrusted(""), "workflow": Untrusted(""), "name": Untrusted("Job name."), "count": Int(""),
+		"last_at": timeS(""), "machines": Arr(machineRefSchema, ""), "branches": Arr(Untrusted(""), ""),
+		"passed_on_rerun": Bool("The same commit later passed."), "fork_pr": Bool("From a fork's pull request."),
+		"url": Str("Newest failure's GitHub page, built from ids."), "job_id": Int("Newest failure; pass to get_job."),
+	}, "repo", "workflow", "name", "count", "last_at", "machines", "branches", "passed_on_rerun", "job_id"), ""),
+	"items": Arr(JobRowSchema, "With group false."),
+}, "as_of", "window")
+
+// FlakyJobsSchema is flaky_jobs's outputSchema.
+var FlakyJobsSchema = Obj(map[string]Schema{
+	"as_of": timeS("Server time."), "window": Str(""),
+	"items": Arr(Obj(map[string]Schema{
+		"repo": Untrusted(""), "workflow": Untrusted(""), "name": Untrusted("Job name."),
+		"flips": Int("Commits on which the job both passed and failed."), "commits": Int(""),
+		"flip_pct": Num(""), "failure_pct": Num(""), "last_flip_at": timeS(""),
+		"failures_by_machine": Arr(Obj(map[string]Schema{"machine": machineRefSchema, "failures": Int("")}, "machine", "failures"), ""),
+	}, "repo", "workflow", "name", "flips", "commits", "flip_pct", "failure_pct", "failures_by_machine"), ""),
+}, "as_of", "window", "items")
+
+// VersionDriftSchema is version_drift's outputSchema.
+var VersionDriftSchema = Obj(map[string]Schema{
+	"as_of": timeS("Server time."),
+	"server": Obj(map[string]Schema{
+		"version": Str(""), "protocol_version": Int(""), "protocol_min": Int(""),
+		"dist": Enum("", "missing", "inconsistent", "stale", "current"),
+	}, "version", "protocol_version", "protocol_min", "dist"),
+	"agents": Arr(Obj(map[string]Schema{
+		"machine": machineRefSchema, "version": Str(""), "protocol": Int(""), "drift": Str(""),
+		"rejected": Enum("", "agent_too_old", "agent_too_new"),
+	}, "machine", "version", "protocol", "drift"), ""),
+	"upgrade": Str("How to upgrade an agent: a command to run on the machine. Not run by this server."),
+}, "as_of", "server", "agents")
+
+// AttentionSchema is what_needs_attention's outputSchema.
+var AttentionSchema = Obj(map[string]Schema{
+	"as_of": timeS("Server time."), "ok": Bool("True when nothing needs attention."),
+	"items": Arr(Obj(map[string]Schema{
+		"id":       Str("Kind plus subject; stable while the condition lasts."),
+		"kind":     Enum("", AttentionKinds...),
+		"severity": Enum("", SeverityCritical, SeverityWarning, SeverityInfo),
+		"subject": Obj(map[string]Schema{
+			"machine": machineRefSchema, "runner": Untrusted("Runner name."), "pool": Str(""),
+			"repo": Untrusted(""), "labels": Arr(Untrusted(""), ""),
+		}),
+		"since":   timeS("When the condition began, from the data."),
+		"summary": Str("Fixed text with ids and numbers only; names are in subject."),
+		"evidence": Obj(map[string]Schema{
+			"silence_s": Int(""), "runners_online_24h": Int(""), "queue_p95_s": Int(""), "baseline_p95_s": Int(""),
+			"jobs": Int(""), "wait_s": Int(""), "load_pct": Num(""), "peak_hour_utilization_pct": Num(""),
+			"disk_pct": Num(""), "agent_version": Str(""), "server_version": Str(""), "rejected": Str(""),
+			"since_success_s": Int(""), "sync_error": Str(""), "affected": Int("Runners or jobs affected."),
+		}, "affected"),
+		"next": Obj(map[string]Schema{"tool": Str(""), "args": Schema{"type": "object"}}, "tool", "args"),
+	}, "id", "kind", "severity", "subject", "summary", "evidence", "next"), "Most severe first."),
+	"checked": Arr(Obj(map[string]Schema{
+		"kind": Enum("", AttentionKinds...), "data_at": timeS("Newest data the kind used."),
+		"unknown": Arr(Str("Machine id."), "Machines whose data for this kind is unknown."),
+	}, "kind"), ""),
+}, "as_of", "ok", "items", "checked")

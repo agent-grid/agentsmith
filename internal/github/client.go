@@ -131,7 +131,24 @@ type Run struct {
 	Created time.Time  `json:"created_at"`
 	Started *time.Time `json:"run_started_at"`
 	Updated time.Time  `json:"updated_at"`
+	// The repository the run's commit came from, and the repository it ran
+	// in: different for a pull request from a fork.
+	HeadRepository *struct {
+		FullName string `json:"full_name"`
+	} `json:"head_repository"`
 }
+
+// ForkPR reports whether the run is a pull request from a fork of repo:
+// its head repository is known and is another repository.
+func (r Run) ForkPR(repo string) bool {
+	switch r.Event {
+	case "pull_request", "pull_request_target", "pull_request_review", "pull_request_review_comment":
+	default:
+		return false
+	}
+	return r.HeadRepository != nil && r.HeadRepository.FullName != "" && !strings.EqualFold(r.HeadRepository.FullName, repo)
+}
+
 type Job struct {
 	ID          int64      `json:"id"`
 	Attempt     int        `json:"run_attempt"`

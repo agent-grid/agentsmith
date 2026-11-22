@@ -397,8 +397,11 @@ func TestMCPNoSecrets(t *testing.T) {
 		"192.0.2.55", "/home/runner"}
 	for _, tl := range e.srv.mcp.srv.Tools {
 		args := map[string]any{}
-		if tl.Name == "get_machine" {
+		switch tl.Name {
+		case "get_machine":
 			args["machine"] = ms[0].MachineID
+		case "get_job":
+			continue // no jobs in this fleet; covered by TestMCPForkAndFailures
 		}
 		res := e.mcpResult(tok, tl.Name, args)
 		raw, _ := json.Marshal(res)

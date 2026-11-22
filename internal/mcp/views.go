@@ -197,6 +197,9 @@ type JobRow struct {
 	Machine     *MachineRef `json:"machine,omitempty"`
 	RunnerName  string      `json:"runner_name,omitempty"`
 	URL         string      `json:"url,omitempty"`
+	// ForkPR marks a job from a fork's pull request: its names and branch
+	// were chosen by someone outside the repo.
+	ForkPR bool `json:"fork_pr,omitempty"`
 }
 
 // MachineDetail is get_machine's result.
@@ -306,7 +309,8 @@ var JobRowSchema = Obj(map[string]Schema{
 	"created_at": timeS(""), "started_at": timeS(""), "completed_at": timeS(""),
 	"queue_s": Int(""), "duration_s": Int(""), "ran_on": Enum("", "fleet", "hosted", "other"),
 	"machine": machineRefSchema, "runner_name": Untrusted(""),
-	"url": Str("GitHub job page, built from ids."),
+	"url":     Str("GitHub job page, built from ids."),
+	"fork_pr": Bool("From a fork's pull request: its text was written outside the repo."),
 }, "id", "repo", "workflow", "name", "status", "created_at")
 
 // MachineDetailSchema is get_machine's outputSchema.

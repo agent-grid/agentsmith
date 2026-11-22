@@ -28,10 +28,15 @@ const (
 )
 
 func (s *Server) mcpTools() []mcp.Tool {
+	return append(s.mcpFleetTools(), append(s.mcpJobTools(), s.mcpAttentionTool())...)
+}
+
+func (s *Server) mcpFleetTools() []mcp.Tool {
 	return []mcp.Tool{
 		{
 			Name:  "fleet_summary",
 			Title: "Fleet summary",
+			Heavy: true, // it counts what_needs_attention
 			Description: "Machines and runners by state, jobs in the window with success rate, utilization, queue p50/p95, " +
 				"hosted minutes, agent drift, draining machines and the GitHub sync state. Start here.",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
@@ -116,6 +121,11 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		Draining:      []mcp.DrainLine{},
 		GitHub:        mcpSync(ov.GitHub, now),
 		ServerVersion: api.Version,
+	}
+	if att, err := s.attention(ctx); err == nil {
+		out.AttentionCount = ptr(len(att.Items))
+	} else if ctx.Err() != nil {
+		return nil, 0, err
 	}
 	for _, dr := range ov.Draining {
 		out.Draining = append(out.Draining, mcp.DrainLine{
