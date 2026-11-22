@@ -112,8 +112,8 @@ func (c *cli) apiTokenCreate(args []string) error {
 		return cliutil.WriteJSON(c.stdout, out)
 	}
 	fmt.Fprintf(c.stderr, "Read-only API token %s created; it expires %s. It is shown once: store it like a password.\n"+
-		"Point an MCP client at %s with the header Authorization: Bearer <token>, read from an environment variable.\n",
-		row.ID, row.ExpiresAt.Format(time.RFC3339), mcpURL)
+		"Save it where the agent runs with `agentsmith mcp login %s`, then add `agentsmith mcp %s` to the agent's MCP client (MCP URL: %s).\n",
+		row.ID, row.ExpiresAt.Format(time.RFC3339), cfg.PublicURL, cfg.PublicURL, mcpURL)
 	fmt.Fprintln(c.stdout, tok)
 	return nil
 }

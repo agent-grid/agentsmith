@@ -14,6 +14,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
+	"github.com/agent-grid/agentsmith/internal/mcpbridge"
 	"github.com/agent-grid/agentsmith/internal/runner"
 	"github.com/agent-grid/agentsmith/internal/server"
 	"github.com/agent-grid/agentsmith/internal/service"
@@ -31,6 +32,8 @@ Usage:
   agentsmith server drain <machine> --until reboot|undrain [--wait] [--timeout 30m] | undrain <machine>
   agentsmith join <server-url> [-] [--token-file F] [--json] [--re-enroll]   # token: stdin, file or AGENTSMITH_JOIN_TOKEN
   agentsmith join --check <server-url> [--allow-http]
+  agentsmith mcp <dashboard-url> [--token-file F] [--allow-http]   # stdio bridge for an AI agent (read only)
+  agentsmith mcp login <dashboard-url> [--allow-http]              # store a read-only API token for it
   agentsmith agent [run]
   agentsmith agent undrain                      # on the CI machine: back in service without the server
   agentsmith runner list [--json] | add [--json] | remove | observe
@@ -64,6 +67,8 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		err = server.Main(args)
 	case "join":
 		err = agent.JoinMain(args)
+	case "mcp":
+		err = mcpbridge.Main(args, mcpbridge.OSEnv())
 	case "agent":
 		err = agent.Main(args)
 	case "status":
