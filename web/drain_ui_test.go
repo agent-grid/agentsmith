@@ -95,7 +95,7 @@ func TestDrainObservedJobsLine(t *testing.T) {
 const d = { state: "drained", observed_jobs: 2 };
 console.log(dr.lineOf(d) + "|" + dr.safeToReboot(d));
 console.log(dr.lineOf({ state: "drained", observed_jobs: 1 }));
-console.log(dr.safeToReboot({ state: "drained" }));
+console.log(String(dr.safeToReboot({ state: "drained" })));
 console.log(dr.lineOf({ state: "idle", reason: "launcher" }));`)
 	want := "Drained · 2 runners this agent only watches are running a job; a reboot would interrupt them|false\n" +
 		"Drained · 1 runner this agent only watches is running a job; a reboot would interrupt it\n" +
