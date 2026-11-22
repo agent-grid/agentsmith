@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/provider"
 )
 
 type JobQuery struct {
@@ -112,6 +113,7 @@ func scanJob(rows *sql.Rows) (JobRecord, error) {
 		job.MachineName = "other"
 	}
 	err = json.Unmarshal([]byte(labels), &job.Labels)
+	job.Provider = provider.Classify(job.RanOn, job.Labels, job.RunnerName, job.RunnerGroup)
 	return job, err
 }
 

@@ -378,16 +378,19 @@ function jobAt(j, now) {
     out.runner_name = `GitHub Actions ${(j.id % 90) + 10}`;
     out.runner_group = 'GitHub Actions';
     out.ran_on = 'hosted';
+    out.provider = 'github';
   } else if (j.kind === 'other') {
     out.runner_id = 4401;
     out.runner_name = 'staging-runner-1';
     out.runner_group = 'Default';
     out.ran_on = 'other';
+    out.provider = 'other';
   } else if (j.runner) {
     out.runner_id = j.runner.github_runner_id;
     out.runner_name = j.runner.name;
     out.runner_group = 'Default';
     out.ran_on = 'fleet';
+    out.provider = 'fleet';
     const m = j.machine;
     out.machine_id = m.id;
     out.machine_name = m.display_name;
@@ -686,6 +689,7 @@ function overview(q, mode) {
     coverage_pct: coverage,
     hosted_minutes: minutesOn('hosted'),
     other_minutes: minutesOn('other'),
+    providers: providerUsage(all),
     running: live,
     recent,
     timeseries: series.map(p => ({ t: iso(p.bt), jobs_started: p.started, busy_runners: p.busy === null ? null : Math.round(p.busy * 100) / 100, online_runners: p.online === null ? null : round1(p.online), cpu_pct: p.cpu })),
@@ -1138,6 +1142,17 @@ function groupBy(arr, key) {
   return m;
 }
 
+// Overview.providers (SPEC.md §3.1.1): jobs and minutes per provider outside
+// the fleet, in provider order.
+const PROVIDER_ORDER = ['github', 'github-larger', 'blacksmith', 'depot', 'namespace', 'warpbuild', 'buildjet', 'ubicloud', 'other'];
+const PROVIDER_NAMES = { github: 'GitHub-hosted', 'github-larger': 'GitHub larger runners', blacksmith: 'Blacksmith', depot: 'Depot', namespace: 'Namespace', warpbuild: 'WarpBuild', buildjet: 'BuildJet', ubicloud: 'Ubicloud', other: 'Other' };
+function providerUsage(jobs) {
+  return PROVIDER_ORDER.map(provider => {
+    const pj = jobs.filter(j => j.provider === provider);
+    return { provider, name: PROVIDER_NAMES[provider], jobs: pj.length, minutes: round1(pj.reduce((a, j) => a + (j.duration_s || 0), 0) / 60) };
+  }).filter(u => u.jobs > 0);
+}
+
 function shareName(j) {
   if (j.ran_on === 'fleet') return j.machine_name;
   if (j.ran_on === 'hosted') return 'GitHub-hosted';
@@ -1163,6 +1178,7 @@ function repos(q, mode) {
         machines: [...groupBy(jj.filter(j => shareName(j)), j => j.machine_id || shareName(j))].map(([, mj]) => {
           const share = {
             machine_name: shareName(mj[0]),
+            provider: mj[0].provider,
             count: mj.length,
             p50_s: pctl(mj.filter(j => j.status === 'completed').map(j => j.duration_s), 50),
           };

@@ -10,6 +10,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/analytics"
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/provider"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -145,6 +146,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var fleet analytics.Population
+	out.Providers = providerUsage(records)
 	for _, job := range records {
 		switch job.RanOn {
 		case api.RanOnFleet:
@@ -233,6 +235,30 @@ func jobItems(records []store.JobRecord) []api.Job {
 		items = append(items, record.Job)
 	}
 	return items
+}
+
+// providerUsage totals jobs and minutes per provider outside the fleet.
+func providerUsage(records []store.JobRecord) []api.ProviderUsage {
+	byID := map[string]*api.ProviderUsage{}
+	for _, job := range records {
+		if job.Provider == "" || job.Provider == api.ProviderFleet {
+			continue
+		}
+		u := byID[job.Provider]
+		if u == nil {
+			u = &api.ProviderUsage{Provider: job.Provider, Name: provider.Name(job.Provider)}
+			byID[job.Provider] = u
+		}
+		u.Jobs++
+		u.Minutes += jobMinutes(job)
+	}
+	out := []api.ProviderUsage{}
+	for _, id := range provider.IDs() {
+		if u := byID[id]; u != nil {
+			out = append(out, *u)
+		}
+	}
+	return out
 }
 
 func jobMinutes(job store.JobRecord) float64 {

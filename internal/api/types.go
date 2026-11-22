@@ -327,19 +327,22 @@ type Counts struct {
 }
 
 type Overview struct {
-	Window         string       `json:"window"`
-	Machines       Counts       `json:"machines"`
-	Runners        Counts       `json:"runners"`
-	Jobs           JobSummary   `json:"jobs"`            // jobs that ran on the fleet
-	UtilizationPct *float64     `json:"utilization_pct"` // null without samples
-	CoveragePct    float64      `json:"coverage_pct"`    // share of the window with samples
-	HostedMinutes  float64      `json:"hosted_minutes"`  // ran_on = hosted
-	OtherMinutes   float64      `json:"other_minutes"`   // ran_on = other
-	Running        []Job        `json:"running"`
-	Recent         []Job        `json:"recent"`
-	Timeseries     []OverviewPt `json:"timeseries"`
-	GitHub         GitHubStatus `json:"github"`
-	Agents         AgentCounts  `json:"agents"` // drift and refusals; revoked machines left out
+	Window         string     `json:"window"`
+	Machines       Counts     `json:"machines"`
+	Runners        Counts     `json:"runners"`
+	Jobs           JobSummary `json:"jobs"`            // jobs that ran on the fleet
+	UtilizationPct *float64   `json:"utilization_pct"` // null without samples
+	CoveragePct    float64    `json:"coverage_pct"`    // share of the window with samples
+	HostedMinutes  float64    `json:"hosted_minutes"`  // ran_on = hosted
+	OtherMinutes   float64    `json:"other_minutes"`   // ran_on = other
+	// Providers is minutes and jobs per provider outside the fleet, in
+	// provider display order, providers with no jobs left out.
+	Providers  []ProviderUsage `json:"providers"`
+	Running    []Job           `json:"running"`
+	Recent     []Job           `json:"recent"`
+	Timeseries []OverviewPt    `json:"timeseries"`
+	GitHub     GitHubStatus    `json:"github"`
+	Agents     AgentCounts     `json:"agents"` // drift and refusals; revoked machines left out
 	// Draining lists every machine with a drain, by name (SPEC.md §3.4).
 	Draining []DrainSummary `json:"draining"`
 }
@@ -388,6 +391,14 @@ type Release struct {
 	Installer       string   `json:"installer"`
 	Targets         []string `json:"targets"` // "linux/amd64", … with a verified file
 	UpgradeCommand  string   `json:"upgrade_command,omitempty"`
+}
+
+// ProviderUsage is one Overview.providers entry.
+type ProviderUsage struct {
+	Provider string  `json:"provider"` // Provider*
+	Name     string  `json:"name"`     // display name
+	Jobs     int     `json:"jobs"`
+	Minutes  float64 `json:"minutes"`
 }
 
 type JobSummary struct {
@@ -585,6 +596,21 @@ const (
 	RanOnOther  = "other"  // a runner we cannot see
 )
 
+// Provider values (Job.provider): who supplied the runner, classified per
+// job from its labels, runner name and runner group (SPEC.md §3.1.1).
+const (
+	ProviderFleet        = "fleet"         // ran_on = fleet
+	ProviderGitHub       = "github"        // GitHub's standard hosted runners
+	ProviderGitHubLarger = "github-larger" // GitHub larger hosted runners
+	ProviderBlacksmith   = "blacksmith"
+	ProviderDepot        = "depot"
+	ProviderNamespace    = "namespace"
+	ProviderWarpBuild    = "warpbuild"
+	ProviderBuildJet     = "buildjet"
+	ProviderUbicloud     = "ubicloud"
+	ProviderOther        = "other" // outside the fleet, not recognised
+)
+
 // Job mirrors a GitHub workflow job plus attribution. Status and Conclusion
 // use GitHub's values.
 type Job struct {
@@ -607,7 +633,8 @@ type Job struct {
 	RunnerID    *int64     `json:"runner_id"`
 	RunnerName  string     `json:"runner_name,omitempty"`
 	RunnerGroup string     `json:"runner_group,omitempty"`
-	RanOn       string     `json:"ran_on,omitempty"` // RanOn*; empty until a runner picked it up
+	RanOn       string     `json:"ran_on,omitempty"`   // RanOn*; empty until a runner picked it up
+	Provider    string     `json:"provider,omitempty"` // Provider*; empty until a runner picked it up
 	MachineID   string     `json:"machine_id,omitempty"`
 	MachineName string     `json:"machine_name,omitempty"`
 	Labels      []string   `json:"labels,omitempty"`
@@ -644,10 +671,12 @@ type JobRollup struct {
 }
 
 // MachineShare is how much of a job ran where. MachineID is set for fleet
-// machines; MachineName is the display name, "GitHub-hosted" or "other".
+// machines; MachineName is the display name, "GitHub-hosted", a provider's
+// name or "other". Outside the fleet there is one share per provider.
 type MachineShare struct {
 	MachineID   string   `json:"machine_id,omitempty"`
 	MachineName string   `json:"machine_name"`
+	Provider    string   `json:"provider"` // Provider*
 	Count       int      `json:"count"`
 	P50S        *float64 `json:"p50_s"`
 }

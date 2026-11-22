@@ -5,8 +5,13 @@ import (
 	"slices"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/provider"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
+
+// shareKey groups a job's runs for MachineShare: by machine in the fleet,
+// by provider outside it.
+type shareKey struct{ ID, Name, Provider string }
 
 type jobGroup struct {
 	pop  Population
@@ -27,7 +32,7 @@ func (g *jobGroup) rollup() api.RollupStats {
 func Repos(jobs []store.JobRecord, watched []string) []api.RepoRollup {
 	type jobNode struct {
 		total    *jobGroup
-		machines map[api.MachineRef]*jobGroup
+		machines map[shareKey]*jobGroup
 	}
 	type workflowNode struct {
 		total *jobGroup
@@ -57,14 +62,17 @@ func Repos(jobs []store.JobRecord, watched []string) []api.RepoRollup {
 		}
 		j := w.jobs[job.Name]
 		if j == nil {
-			j = &jobNode{group(), make(map[api.MachineRef]*jobGroup)}
+			j = &jobNode{group(), make(map[shareKey]*jobGroup)}
 			w.jobs[job.Name] = j
 		}
 		r.total.add(job.Job)
 		w.total.add(job.Job)
 		j.total.add(job.Job)
 		if job.MachineName != "" || job.MachineID != "" {
-			m := api.MachineRef{ID: job.MachineID, DisplayName: job.MachineName}
+			m := shareKey{ID: job.MachineID, Name: job.MachineName, Provider: job.Provider}
+			if job.MachineID == "" && job.Provider != api.ProviderGitHub && job.Provider != api.ProviderOther {
+				m.Name = provider.Name(job.Provider)
+			}
 			if j.machines[m] == nil {
 				j.machines[m] = group()
 			}
@@ -79,7 +87,7 @@ func Repos(jobs []store.JobRecord, watched []string) []api.RepoRollup {
 			for name, j := range w.jobs {
 				job := api.JobRollup{Name: name, Stats: j.total.rollup(), Machines: make([]api.MachineShare, 0, len(j.machines))}
 				for m, g := range j.machines {
-					job.Machines = append(job.Machines, api.MachineShare{MachineID: m.ID, MachineName: m.DisplayName, Count: g.pop.Count, P50S: Percentile(g.pop.Durations, .50)})
+					job.Machines = append(job.Machines, api.MachineShare{MachineID: m.ID, MachineName: m.Name, Provider: m.Provider, Count: g.pop.Count, P50S: Percentile(g.pop.Durations, .50)})
 				}
 				slices.SortFunc(job.Machines, func(a, b api.MachineShare) int {
 					if n := cmp.Compare(a.MachineName, b.MachineName); n != 0 {
