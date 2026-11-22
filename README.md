@@ -130,11 +130,13 @@ sudo agentsmith service install server --user <service-user>
 
 Open `<server-url>` (for example `http://dashboard.example.com:7878`) and log in.
 
-**6. Connect GitHub.** With a GitHub App configured, Settings → GitHub → **Connect GitHub** shows a short code. Enter it at `https://github.com/login/device`, approve, confirm the account the dashboard shows, then tick the repos to watch. Enter only a code you just requested on your own dashboard, never one someone sends you. The app is read-only (Actions, Administration and Metadata: read) and never registers runners; the provision token below stays the only way to do that.
+**6. Connect GitHub.** Settings → **Connect GitHub**. Once a shared Agent Smith app's Client ID ships in the binary, every install gets this one-button flow with no setup; today the client ID is empty, so the first owner creates their own app, and the button walks you through it in three steps: open the prefilled link to create a private, read-only app on GitHub (tick **Enable Device Flow**, then Create; don't generate a private key or client secret, and you can leave the app without either), paste its Client ID, then connect. The pasted ID replaces nothing until you confirm the connection. A `github_app_client_id` in `server.json` wins over it.
+
+With a GitHub App configured, **Connect GitHub** shows a short code. Enter it at `https://github.com/login/device`, approve, confirm the account the dashboard shows, then tick the repos to watch. Enter only a code you just requested on your own dashboard, never one someone sends you. The app is read-only (Actions, Administration and Metadata: read) and never registers runners; the provision token below stays the only way to do that.
 
 Whoever owns an app registration can, by creating a private key, act as any of its installations within the granted read permissions. Install it with "Only select repositories". If your org does not accept that trust, register your own app (device flow on, user-token expiration on, no webhook, no callback URL) and set it with `agentsmith server init --github-app-client-id <id> --github-app-slug <slug>` or the `github_app_client_id` and `github_app_slug` keys in `server.json`. Disconnect removes the connection from the dashboard only: revoke the grant under GitHub → Settings → Applications → Authorized GitHub Apps.
 
-Without an app, use tokens ("Use a token instead"). A fine-grained personal access token has one repository selection and one permission set, so least privilege takes two tokens:
+Without an app, use tokens (Settings → Advanced → Tokens; the card then reads "Connected with a token"). A fine-grained personal access token has one repository selection and one permission set, so least privilege takes two tokens:
 
 - a **poll token**: `Actions: read` on the repos you want to watch, plus `Administration: read` if you want runner labels;
 - an optional **provision token**: `Administration: write` on only the repos where the dashboard may register runners.
@@ -146,9 +148,18 @@ agentsmith server github set-token < poll-token.txt
 agentsmith server github set-token --provision < provision-token.txt
 ```
 
-Then add repos to watch, in Settings or with `agentsmith server watch add acme/web`.
+Then add repos to watch: with an app, tick them in the GitHub card; with tokens, under Settings → Advanced, or with `agentsmith server watch add acme/web`.
 
-**7. Add a machine.** Settings → Add machine creates a one-time join token and shows a command to paste on the new machine. Run it as the regular account that should own the runners, not as root: managed runners refuse to run as root.
+**7. Add a machine.** Machines → **Add machine** shows a short command at once. Run it on the new machine as the regular account that should own the runners, not as root: managed runners refuse to run as root.
+
+```sh
+# plain http:// dashboard on an encrypted overlay
+curl -fsS --noproxy '*' http://<host>:7878/join/<code> | sh
+# https:// dashboard
+curl -fsS https://<host>/join/<code> | sh
+```
+
+The code in the link is the join token: single use, valid for 15 minutes (at most an hour; 10 minutes is suggested for one that creates a runner). Fetching the link spends nothing; only the enrollment does, and the dialog then says which machine joined and from which IP. Revoke an unused code from the same dialog. The script is the dashboard's `install.sh` with the dashboard URL and the code baked into line 2, so it ignores `--join` and `AGENTSMITH_JOIN_TOKEN` (the code can only go to that dashboard). A reverse proxy, CDN or `tailscale serve` in front of the dashboard may log full URLs; there, use the full command under **Show full command**, which keeps the token out of the URL:
 
 ```sh
 # https:// dashboard
@@ -161,7 +172,7 @@ The command fetches the whole installer into `as_sh` and runs it only after a fi
 
 The agent runs as a system service when the binary is in a root-owned directory (`/usr/local/bin`, installed with sudo) and sudo runs the service install without a password. If sudo declines, the installer says so and installs a user service. Otherwise it runs as a user service: on Linux, run `sudo loginctl enable-linger <user>` once so it survives logout; on macOS it runs while that user is logged in.
 
-The pasted command leaves the join token (single-use, valid for one hour) in your shell history. To avoid that, remove only `AGENTSMITH_JOIN_TOKEN=asj_...` from the generated command and keep everything else, including `--allow-http` if it is there. The installer then asks for the token without echoing it:
+The pasted command leaves the join token in your shell history: a short code is dead once the machine has joined, or after 15 minutes. The full command's token is single-use and valid for an hour by default; to keep it out of history, remove only `AGENTSMITH_JOIN_TOKEN=asj_...` from the generated command and keep everything else, including `--allow-http` if it is there. The installer then asks for the token without echoing it:
 
 ```sh
 as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' '<server-url>/install.sh') && case $as_sh in *200) printf '%s\n' "${as_sh%200}" | sh -s -- --join '<server-url>';; *) echo 'agentsmith: install.sh was not served with HTTP 200' >&2; false;; esac
@@ -249,7 +260,7 @@ agentsmith server init [--tailscale | --listen ADDR] [--public-url URL] [--insec
                        [--password-stdin | --password-file F] [--json]
 agentsmith server [run] [--data-dir DIR] [--listen ADDR] [--tls-cert F --tls-key F] [--demo]
 agentsmith server passwd [--password-stdin | --password-file F]
-agentsmith server token create [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels a,b --runner-count N --no-default-labels] [--json]
+agentsmith server token create [--short] [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels a,b --runner-count N --no-default-labels] [--json]
 agentsmith server github set-token [--provision] [--token-file F]   # else stdin
 agentsmith server watch add|remove|list [owner/repo]
 agentsmith server doctor [--json]
@@ -269,7 +280,7 @@ agentsmith version [--features]
 | `server init` | Creates the dashboard's config, data directory and admin password (printed once; `--password-stdin` sets your own, `--password-file F` writes it to a `0600` file instead). `--insecure-http` opts in to plain HTTP beyond loopback on an encrypted overlay. |
 | `server [run]` | Runs the dashboard. `--demo` uses an in-memory database with fake machines and jobs. |
 | `server passwd` | Resets the admin password (from stdin, or generated; same `--password-*` flags as init). |
-| `server token create` | Creates a join token, optionally with a runner spec for the new machine. |
+| `server token create` | Creates a join token, optionally with a runner spec for the new machine. `--short` makes a short join link (code, short command, full command). |
 | `server github set-token [--provision]` | Stores the poll token, or with `--provision` the provision token, read from stdin or `--token-file`. |
 | `server watch add\|remove\|list` | Manages the list of watched `owner/repo`s. |
 | `server doctor` | Checks the server's config, data dir modes, listen/TLS policy, health, GitHub token and `dist/`, without changing anything. |

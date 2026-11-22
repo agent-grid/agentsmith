@@ -326,11 +326,11 @@ sequenceDiagram
   participant GH as GitHub API
   participant N as new machine (vps-1)
 
-  Ad->>UI: Settings → Add machine<br/>(optional runner spec: repo, labels, count)
+  Ad->>UI: Machines → Add machine<br/>(optional runner spec: repo, labels, count)
   UI->>S: POST /api/ui/join-tokens
   S->>S: store sha256(asj_…), expiry, uses<br/>runner spec forces 1 use, ≤ 1 h
   S-->>UI: install command, shown once
-  Ad->>N: run the command copied from Settings → Add machine
+  Ad->>N: run the command copied from Machines → Add machine
   N->>S: GET /install.sh (AGENTSMITH_BASE_URL preset to PUBLIC_URL/dl)
   N->>S: GET /dl/agentsmith-linux-amd64, /dl/checksums.txt
   N->>N: verify SHA-256, install binary
