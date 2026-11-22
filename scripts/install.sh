@@ -37,7 +37,7 @@
 #                   service. Safe to re-run. See "The dashboard" below.
 #   --listen ADDR, --public-url URL, --insecure-http
 #                   with --server: passed to the first `server init`
-#                   (default: --tailscale)
+#                   (default: this machine's Tailscale address, port 7878)
 #   --from-dist DIR with --server: take the files from a clone's `make dist`
 #                   output instead of downloading them (still checked
 #                   against DIR/checksums.txt)
@@ -175,7 +175,7 @@ enroll or upgrade this machine.
                      URL and how to sign in. Safe to re-run.
   --listen ADDR, --public-url URL, --insecure-http
                      with --server: passed to the first server init
-                     (default: --tailscale)
+                     (default: this machine's Tailscale address, port 7878)
   --from-dist DIR    with --server: use a clone's make dist output instead
                      of downloading the release
 
@@ -1326,6 +1326,23 @@ server_as() {
 	fi
 }
 
+# tailscale_ipv4: this machine's Tailscale IPv4, asked here (root or the
+# sudo user) and passed to server init, rather than by `server init
+# --tailscale` as the dashboard's hidden account, which the macOS app's CLI
+# may not answer. The same places server init looks.
+tailscale_ipv4() {
+	for ts in "$(command -v tailscale 2>/dev/null || true)" /opt/homebrew/bin/tailscale /usr/local/bin/tailscale \
+		/Applications/Tailscale.app/Contents/MacOS/Tailscale; do
+		[ -n "$ts" ] && [ -x "$ts" ] || continue
+		ip=$("$ts" ip -4 2>/dev/null </dev/null | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { print; exit }') || ip=""
+		if [ -n "$ip" ]; then
+			printf '%s\n' "$ip"
+			return 0
+		fi
+	done
+	return 1
+}
+
 # setup_server BIN: init (first run only), stage dist/, install the service.
 setup_server() {
 	bin=$1
@@ -1345,7 +1362,11 @@ setup_server() {
 			set -- "$@" --insecure-http
 		fi
 		if [ -z "$init_listen" ] && [ -z "$init_public_url" ]; then
-			set -- "$@" --tailscale
+			# What --tailscale does: this machine's Tailscale address, port
+			# 7878, plain HTTP inside the tailnet.
+			ts_ip=$(tailscale_ipv4) ||
+				die "no Tailscale address (tailscale ip -4); start Tailscale, or pass --listen ADDR --public-url URL. Nothing else was changed"
+			set -- "$@" --listen "$ts_ip:7878" --insecure-http
 		fi
 		say "creating the dashboard in $data_dir"
 		server_as "$@" </dev/null ||

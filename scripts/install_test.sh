@@ -267,6 +267,10 @@ FAKE_VIA_SUDO=1 exec "$@"
 EOF
 chmod 0755 "$fakebin/sudo"
 
+# A tailscale that reports a documentation address (TEST-NET-1).
+printf '#!/bin/sh\n[ "$*" = "ip -4" ] && echo 192.0.2.10\n' >"$fakebin/tailscale"
+chmod 0755 "$fakebin/tailscale"
+
 # An install that drops -o and -g (the test is not root). With
 # FAKE_INSTALL_SWAP=1 the protected copy gets other bytes than the verified
 # file, as if the file had been swapped between the check and the copy.
@@ -1452,7 +1456,7 @@ for sh in $shells; do
 			installed_matches "$dir" "$www/release/$asset" &&
 			has "$log.acct" "useradd --system --user-group --home-dir $svc --no-create-home" && has "$log.acct" "Agent Smith dashboard agentsmith-server" &&
 			has "$log.acct" "chown -h agentsmith-server:agentsmith-server $svc marker-before" && has "$log.acct" "runuser agentsmith-server" &&
-			log_is "server init --data-dir $svc/.agentsmith/server --tailscale home-ok" \
+			log_is "server init --data-dir $svc/.agentsmith/server --listen 192.0.2.10:7878 --insecure-http home-ok" \
 				"service install server --user agentsmith-server --data-dir $svc/.agentsmith/server home-missing no-token" &&
 			dist_staged "$svc/.agentsmith/server" && has "$out" "Password:  fake-password-not-real" &&
 			has "$out" "Agent Smith dashboard: http://dashboard.example.com:7878" &&
@@ -1494,9 +1498,9 @@ for sh in $shells; do
 		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
 			AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" FAKE_SUDO=deny -- \
 			--server --listen 127.0.0.1:7878 --public-url http://localhost:7878
-		check "root --server --listen --public-url: passed to server init instead of --tailscale" eval '[ "$rc" = 0 ] &&
+		check "root --server --listen --public-url: passed to server init instead of the Tailscale address" eval '[ "$rc" = 0 ] &&
 			has "$log" "server init --data-dir $svc/.agentsmith/server --listen 127.0.0.1:7878 --public-url http://localhost:7878 home-ok" &&
-			! has "$log" "--tailscale"'
+			! has "$log" "192.0.2.10"'
 
 		# From a clone: make dist's files, nothing downloaded.
 		dir=$(fresh_dir)
@@ -1524,7 +1528,7 @@ for sh in $shells; do
 			AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" FAKE_SUDO=nopasswd -- --server
 		check "sudo user --server: creates the account through sudo, inits as it with sudo -u, installs the service with sudo" eval '[ "$rc" = 0 ] &&
 			installed_matches "$dir" "$www/release/$asset" && has "$log.acct" "useradd --system" && has "$log.acct" "sudo -u agentsmith-server" &&
-			log_is "server init --data-dir $svc/.agentsmith/server --tailscale home-missing" \
+			log_is "server init --data-dir $svc/.agentsmith/server --listen 192.0.2.10:7878 --insecure-http home-missing" \
 				"sudo service install server --user agentsmith-server --data-dir $svc/.agentsmith/server home-missing no-token" &&
 			dist_staged "$svc/.agentsmith/server" && has "$out" "Agent Smith dashboard: http://dashboard.example.com:7878"'
 
