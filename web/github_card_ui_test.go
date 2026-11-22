@@ -56,6 +56,28 @@ globalThis.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
 // card's text once the repo list has loaded.
 func runCardJS(t *testing.T, ghState string) string {
 	t.Helper()
+	return runCardScript(t, ghState, `await new Promise(r => setTimeout(r, 600));
+console.log(card.textContent.replace(/\s+/g, " ").trim());`)
+}
+
+// runCardFlowJS: from a fresh install, click Connect GitHub, then print the
+// visible text before and right after "Copy code and open GitHub".
+func runCardFlowJS(t *testing.T) string {
+	t.Helper()
+	return runCardScript(t, "connect", `document.createRange = () => ({ selectNodeContents() {} });
+const find = (n, id) => n.attrs && n.attrs.id === id ? n : n.kids.map(k => find(k, id)).find(Boolean);
+const visible = n => n.classList && n.classList.contains("hidden") ? "" : n.tag === "#text" ? n.s : n.kids.map(visible).join(" ");
+const flat = n => visible(n).replace(/\s+/g, " ").trim();
+await new Promise(r => setTimeout(r, 100));
+find(card, "gh-connect").listeners.click[0]();
+await new Promise(r => setTimeout(r, 600));
+console.log(flat(card));
+find(card, "gh-go").listeners.click[0]();
+console.log(flat(card));`)
+}
+
+func runCardScript(t *testing.T, ghState, tail string) string {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")
@@ -80,8 +102,7 @@ const store = { st, button: b => b, onChange: f => listeners.push(f), busy: fals
   write: async () => st, watch: async () => true };
 const ctx = { reload() {}, query: new URLSearchParams() };
 const card = githubCard(ctx, store, { open() {} });
-await new Promise(r => setTimeout(r, 600));
-console.log(card.textContent.replace(/\s+/g, " ").trim());
+` + tail + `
 process.exit(0);
 `
 	if err := os.WriteFile(script, []byte(body), 0o600); err != nil {
@@ -105,5 +126,16 @@ func TestConnectedCardHasNoNullText(t *testing.T) {
 		if strings.Contains(strings.ToLower(out), "null") || strings.Contains(out, "undefined") {
 			t.Fatalf("%s: card text has null/undefined: %q", gh, out)
 		}
+	}
+}
+
+// The webview case (#149): after "Copy code and open GitHub" the plain
+// same-page link always shows at once, whether or not a tab opened.
+func TestConnectShowsOpenLinkAfterClick(t *testing.T) {
+	out := runCardFlowJS(t)
+	parts := strings.Split(out, "\n")
+	if len(parts) != 2 || strings.Contains(parts[0], "Open github.com/login/device") ||
+		!strings.Contains(parts[1], "Didn't open? Open github.com/login/device") || !strings.Contains(parts[1], "WDJB-MJHT") {
+		t.Fatalf("before/after click:\n%s", out)
 	}
 }

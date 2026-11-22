@@ -122,6 +122,7 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 .gh-connect .gh-code { font-size: 26px; padding: 6px 14px; letter-spacing: 0.14em; }
 .gh-hint { margin: 4px 0 0; }
 .gh-phish { margin: 0; color: var(--as-text-muted); }
+.gh-fallback { margin: 0; color: var(--as-text-muted); }
 .gh-wait { gap: 12px; margin-top: 4px; }
 .copy-buffer { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 
