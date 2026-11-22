@@ -44,6 +44,7 @@ const (
 	joinGlobalWindow   = time.Minute
 	joinGlobalBlock    = time.Minute
 	joinLimiterMaxKeys = 4096
+	joinSweepEvery     = 5 * time.Second
 )
 
 var (
@@ -62,9 +63,12 @@ func newShortCode() (string, error) {
 }
 
 // isJoinPath reports whether a request path belongs to the join route in any
-// shape (extra slashes, dot segments, a trailing slash). Such requests never
-// reach the ServeMux, whose path cleaning would answer 301.
+// shape (any letter case, extra slashes, dot segments, a trailing slash).
+// Such requests never reach the ServeMux, whose path cleaning would answer
+// 301, and are logged as /join/[redacted]. Only the exact lower-case
+// /join/<code> can serve a script; every other shape gets the 404.
 func isJoinPath(p string) bool {
+	p = strings.ToLower(p)
 	trimmed := strings.TrimLeft(p, "/")
 	if trimmed == "join" || strings.HasPrefix(trimmed, "join/") {
 		return true
@@ -91,6 +95,7 @@ type joinLimiter struct {
 	blocked     map[string]time.Time
 	global      []time.Time
 	globalUntil time.Time
+	lastSweep   time.Time
 }
 
 func newJoinLimiter() *joinLimiter {
@@ -147,11 +152,13 @@ func (l *joinLimiter) miss(ip string, now time.Time) {
 	}
 }
 
-// prune bounds memory: past a size, forget IPs with nothing recent.
+// prune bounds memory: past a size, forget IPs with nothing recent. The
+// sweep runs at most once every joinSweepEvery.
 func (l *joinLimiter) prune(now time.Time) {
-	if len(l.reqs)+len(l.misses)+len(l.blocked) < joinLimiterMaxKeys {
+	if len(l.reqs)+len(l.misses)+len(l.blocked) < joinLimiterMaxKeys || now.Sub(l.lastSweep) < joinSweepEvery {
 		return
 	}
+	l.lastSweep = now
 	for ip, ts := range l.reqs {
 		if len(keep(ts, now.Add(-time.Minute))) == 0 {
 			delete(l.reqs, ip)

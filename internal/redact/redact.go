@@ -21,7 +21,7 @@ var tokenRE = regexp.MustCompile(`(asj_|asa_|gh[pousr]_|github_pat_)[A-Za-z0-9_]
 // one; backstops only, since the server never logs either.
 var (
 	shortCodeRE = regexp.MustCompile(`(asc_)[a-z2-7]{16}`)
-	joinPathRE  = regexp.MustCompile(`(/join/)[A-Za-z0-9]+`)
+	joinPathRE  = regexp.MustCompile(`(?i)(/join/)[A-Za-z0-9]+`)
 )
 
 // String returns s with every recognised token masked, keeping the prefix so

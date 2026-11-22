@@ -217,6 +217,8 @@ func TestJoinInvalidIsOne404(t *testing.T) {
 	check("extra segment", "/join/"+vc+"/x")
 	check("bare", "/join")
 	check("bare slash", "/join/")
+	check("upper-case route", "/JOIN/"+vc)
+	check("mixed-case route", "/Join/"+vc)
 	check("expired", "/join/"+pathCode(expired.Token))
 	check("spent", "/join/"+pathCode(spent.Token))
 	check("revoked", "/join/"+pathCode(revoked.Token))
@@ -225,7 +227,7 @@ func TestJoinInvalidIsOne404(t *testing.T) {
 	check("demo", "/join/"+vc)
 	e.srv.Cfg.Demo = false
 	pub := e.srv.Cfg.PublicURL
-	e.srv.Cfg.PublicURL = "http://100.64.0.9:7878" // plain http off loopback, not approved
+	e.srv.Cfg.PublicURL = "http://192.0.2.9:7878" // plain http off loopback, not approved
 	e.srv.Cfg.PlainHTTPOK = false
 	check("plain http not approved", "/join/"+vc)
 	e.srv.Cfg.PublicURL = pub
@@ -328,6 +330,9 @@ func TestJoinNeverLogsTheCode(t *testing.T) {
 	e.raw("GET", "/join/"+code+"/", nil)
 	e.raw("GET", "/join/"+code+"?q="+code, nil)
 	e.raw("GET", "//join/"+code, nil)
+	e.raw("GET", "/JOIN/"+code, nil)
+	e.raw("GET", "/Join/"+strings.ToUpper(code), nil)
+	e.raw("GET", "/jOiN//"+code+"/", nil)
 	e.raw("POST", "/join/"+code, nil)
 	e.raw("GET", "/join/"+code, map[string]string{"Host": "evil.example"})
 	e.resetJoinLimits()
@@ -345,7 +350,7 @@ func TestJoinNeverLogsTheCode(t *testing.T) {
 		e.raw("GET", "/join/"+code, nil)
 	}
 	l := logs.String()
-	if strings.Contains(l, code) || strings.Contains(strings.ToLower(l), "asc_") {
+	if strings.Contains(strings.ToLower(l), code) || strings.Contains(strings.ToLower(l), "asc_") {
 		t.Fatalf("the code reached the log:\n%s", l)
 	}
 	if !strings.Contains(l, joinRedactedPath) || !strings.Contains(l, "panic serving request") {
@@ -489,8 +494,9 @@ func TestJoinNeedsLevel3Installer(t *testing.T) {
 // 16. The command builder.
 func TestShortJoinCommand(t *testing.T) {
 	const code = "asc_abcdefghijklmnop"
-	plain := shortJoinCommand("http://100.100.100.100:7878", code)
-	if plain != "curl -fsS --noproxy '*' http://100.100.100.100:7878/join/abcdefghijklmnop | sh" {
+	// The longest IPv4 literal (15 characters).
+	plain := shortJoinCommand("http://255.255.255.254:7878", code)
+	if plain != "curl -fsS --noproxy '*' http://255.255.255.254:7878/join/abcdefghijklmnop | sh" {
 		t.Fatalf("plain: %q", plain)
 	}
 	if len(plain) > 80 {

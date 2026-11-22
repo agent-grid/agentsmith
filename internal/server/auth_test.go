@@ -363,14 +363,14 @@ func TestGeneratedPasswords(t *testing.T) {
 // not share a session cookie: browsers scope cookies by host, not port.
 func TestSessionCookieNamePerPort(t *testing.T) {
 	for listen, want := range map[string]string{
-		"127.0.0.1:7878":   "as_session",
-		"0.0.0.0:7878":     "as_session",
-		"[::1]:7878":       "as_session",
-		"127.0.0.1:7879":   "as_session_7879",
-		"100.64.0.9:18431": "as_session_18431",
-		"":                 "as_session",
-		"no-port":          "as_session",
-		"127.0.0.1:http":   "as_session",
+		"127.0.0.1:7878":  "as_session",
+		"0.0.0.0:7878":    "as_session",
+		"[::1]:7878":      "as_session",
+		"127.0.0.1:7879":  "as_session_7879",
+		"192.0.2.9:18431": "as_session_18431",
+		"":                "as_session",
+		"no-port":         "as_session",
+		"127.0.0.1:http":  "as_session",
 	} {
 		if got := cookieNameFor(listen); got != want {
 			t.Errorf("cookieNameFor(%q) = %q, want %q", listen, got, want)
