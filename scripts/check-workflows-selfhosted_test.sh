@@ -9,11 +9,11 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fail=0
 
-expect() { # expect ok|fail NAME YAML
+expect() { # expect ok|fail NAME YAML [FILE]
 	want=$1 name=$2
 	d="$tmp/$name"
 	mkdir -p "$d"
-	printf '%s\n' "$3" >"$d/w.yml"
+	printf '%s\n' "$3" >"$d/${4:-w.yml}"
 	if sh "$check" "$d" >/dev/null 2>&1; then got=ok; else got=fail; fi
 	if [ "$got" != "$want" ]; then
 		echo "FAIL $name: want $want, got $got"
@@ -61,6 +61,12 @@ expect fail mixed-second-job 'jobs:
     runs-on: [self-hosted, agentsmith-ci]
   b:
     runs-on: ubuntu-latest'
+expect ok release-runner-in-release 'jobs:
+  a:
+    runs-on: [self-hosted, agentsmith-release]' release.yml
+expect fail release-runner-elsewhere 'jobs:
+  a:
+    runs-on: [self-hosted, agentsmith-release]'
 expect fail reusable 'jobs:
   a:
     uses: ./.github/workflows/other.yml'

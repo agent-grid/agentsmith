@@ -6,7 +6,10 @@
 #   runs-on: [self-hosted, agentsmith-ci]
 # Anything else (ubuntu-latest, macos-*, a bare expression, a block list, a
 # group, a matrix value) is refused, as is a job that calls a reusable
-# workflow, since its runs-on cannot be checked here.
+# workflow, since its runs-on cannot be checked here. The agentsmith-release
+# label (a dedicated release runner where no PR job ever runs) is allowed in
+# release.yml only. This is a cost and hygiene guard, not a security boundary:
+# a PR can edit it.
 set -eu
 
 dir=${1:-.github/workflows}
@@ -25,6 +28,8 @@ for f in "$dir"/*.yml "$dir"/*.yaml; do
 			sub(/[[:space:]]+#.*$/, "", v)
 			if (v !~ /^\[[[:space:]]*self-hosted[[:space:]]*(,[^]]*)?\][[:space:]]*$/) {
 				printf "%s:%d: runs-on must be [self-hosted, ...]: %s\n", file, NR, $0
+			} else if (v ~ /agentsmith-release/ && file !~ /(^|\/)release\.ya?ml$/) {
+				printf "%s:%d: the agentsmith-release runner is for release.yml only: %s\n", file, NR, $0
 			}
 			next
 		}

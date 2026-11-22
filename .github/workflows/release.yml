@@ -3,7 +3,12 @@ name: Release
 # Builds and publishes a GitHub release with GoReleaser when a v* tag is
 # pushed. See packaging/README.md. Tests run in a read-only job; only the
 # publishing job can write, and no job persists a git credential.
-# Self-hosted runners only, like every workflow here.
+# Self-hosted only, like every workflow here, but never on the shared CI
+# runners: a PR job could leave a poisoned toolchain, cache or config behind
+# on a persistent runner. Both jobs need a dedicated release runner (label
+# agentsmith-release) on its own machine and account where no PR or branch
+# job ever runs. Until one exists, a tag's release waits in the queue.
+# scripts/check-workflows-selfhosted.sh allows that label only in this file.
 
 on:
   push:
@@ -14,7 +19,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: [self-hosted, agentsmith-ci]
+    runs-on: [self-hosted, agentsmith-release]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,7 +35,7 @@ jobs:
 
   release:
     needs: test
-    runs-on: [self-hosted, agentsmith-ci]
+    runs-on: [self-hosted, agentsmith-release]
     timeout-minutes: 20
     permissions:
       contents: write
