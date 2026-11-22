@@ -39,14 +39,17 @@ type fakeGitHub struct {
 	polls       int
 	refreshes   atomic.Int32
 	refreshGate chan struct{} // when set, refresh blocks until closed
-	refreshOK   bool
-	tokenN      int
-	validTokens map[string]bool
-	user        github.User
-	failInstall int64    // installation whose second page fails
-	deviceFail  []string // answers to the next device-code requests before a good one: "html", "404", "unknown"
-	apiCalls    atomic.Int32
-	userCalls   atomic.Int32
+	// refreshParked, when set, gets one send each time a refresh request
+	// reaches the fake and blocks on refreshGate.
+	refreshParked chan struct{}
+	refreshOK     bool
+	tokenN        int
+	validTokens   map[string]bool
+	user          github.User
+	failInstall   int64    // installation whose second page fails
+	deviceFail    []string // answers to the next device-code requests before a good one: "html", "404", "unknown"
+	apiCalls      atomic.Int32
+	userCalls     atomic.Int32
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
@@ -113,6 +116,12 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		case "refresh_token":
 			if gate := f.refreshGateChan(); gate != nil {
+				f.mu.Lock()
+				parked := f.refreshParked
+				f.mu.Unlock()
+				if parked != nil {
+					parked <- struct{}{}
+				}
 				<-gate
 			}
 			f.refreshes.Add(1)
@@ -459,21 +468,24 @@ func TestRefreshFencedByDisconnectAndReconnect(t *testing.T) {
 			e.connect(f)
 			first, _, _ := e.srv.loadAppCredential(t.Context())
 			e.expireAccess()
-			gate := make(chan struct{})
+			gate, parked := make(chan struct{}), make(chan struct{}, 1)
 			f.mu.Lock()
-			f.refreshGate = gate
+			f.refreshGate, f.refreshParked = gate, parked
 			f.mu.Unlock()
 			done := make(chan error, 1)
 			go func() { _, err := e.srv.appToken(context.Background()); done <- err }()
-			for f.refreshes.Load() == 0 && !gateWaiting(e) {
-				time.Sleep(2 * time.Millisecond)
+			// Wait until the refresh request is at GitHub, blocked on the
+			// gate: holding the refresh lock is not enough, because a
+			// request that arrives later would pass and rotate the tokens
+			// the new connection below verifies with.
+			select {
+			case <-parked:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the refresh never reached GitHub")
 			}
 			if tc == "disconnect" {
 				e.mustStatus(http.StatusNoContent, "DELETE", "/api/ui/github/connection", nil)
 			} else {
-				f.mu.Lock()
-				f.refreshGate = nil
-				f.mu.Unlock()
 				e.connect(f) // a new connection while the old refresh is in flight
 			}
 			close(gate)
@@ -493,15 +505,6 @@ func TestRefreshFencedByDisconnectAndReconnect(t *testing.T) {
 			}
 		})
 	}
-}
-
-// gateWaiting reports whether a refresh holds the refresh lock.
-func gateWaiting(e *testEnv) bool {
-	if e.srv.gh.refreshMu.TryLock() {
-		e.srv.gh.refreshMu.Unlock()
-		return false
-	}
-	return true
 }
 
 func TestRefreshRejectedNeedsReconnectWithoutFallback(t *testing.T) {
