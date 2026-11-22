@@ -3,6 +3,7 @@
 package testutil
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,31 +20,50 @@ func TrustedTempDir(t testing.TB, check func(string) error) string {
 	if dir := t.TempDir(); check(dir) == nil {
 		return dir
 	}
-	var bases []string
+	parent, err := privateDir(check, "agentsmith-test-*", userDirs()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(parent) })
+	dir := filepath.Join(parent, "t")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(dir); err != nil {
+		t.Fatalf("private test directory is not trusted: %v", err)
+	}
+	return dir
+}
+
+// userDirs are the fallbacks to a temp dir the trust rule refuses: the
+// user's cache directory, then their home directory.
+func userDirs() []string {
+	var dirs []string
 	if cache, err := os.UserCacheDir(); err == nil {
-		bases = append(bases, cache)
+		dirs = append(dirs, cache)
 	}
 	if home, err := os.UserHomeDir(); err == nil {
-		bases = append(bases, home)
+		dirs = append(dirs, home)
 	}
+	return dirs
+}
+
+// privateDir makes a fresh 0700 directory under the first of bases whose
+// whole path, the new directory included, passes check. The caller removes it.
+func privateDir(check func(string) error, pattern string, bases ...string) (string, error) {
 	for _, base := range bases {
-		if check(base) != nil {
+		if base == "" || check(base) != nil {
 			continue
 		}
-		parent, err := os.MkdirTemp(base, "agentsmith-test-*")
+		dir, err := os.MkdirTemp(base, pattern)
 		if err != nil {
 			continue
 		}
-		t.Cleanup(func() { _ = os.RemoveAll(parent) })
-		dir := filepath.Join(parent, "t")
-		if err := os.Mkdir(dir, 0o700); err != nil {
-			t.Fatal(err)
+		if check(dir) != nil {
+			_ = os.RemoveAll(dir)
+			continue
 		}
-		if err := check(dir); err != nil {
-			t.Fatalf("private test directory is not trusted: %v", err)
-		}
-		return dir
+		return dir, nil
 	}
-	t.Fatal("no temp, cache or home directory passes the agent trust check")
-	return ""
+	return "", errors.New("no temp, cache or home directory passes the agent trust check")
 }
