@@ -123,20 +123,22 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if in.MergesPerDayTarget != nil {
-		t := *in.MergesPerDayTarget
-		if t < 0 || math.IsNaN(t) || math.IsInf(t, 0) {
-			badRequest(w, "merges_per_day_target must be ≥ 0")
-			return
-		}
-		if err := s.Store.PutSetting(ctx, store.SettingMergesTarget, t); err != nil {
-			s.internalError(w, r, err)
-			return
-		}
+	// Validate everything before writing anything: the target's value
+	// first, then the watch change (validated and written in one step), and
+	// the target is written last, so a 400 leaves both unchanged.
+	if t := in.MergesPerDayTarget; t != nil && (*t < 0 || math.IsNaN(*t) || math.IsInf(*t, 0)) {
+		badRequest(w, "merges_per_day_target must be ≥ 0")
+		return
 	}
 	if in.Watch != nil {
 		if err := s.applyWatch(ctx, *in.Watch); err != nil {
 			s.writeInputOrInternal(w, r, err)
+			return
+		}
+	}
+	if in.MergesPerDayTarget != nil {
+		if err := s.Store.PutSetting(ctx, store.SettingMergesTarget, *in.MergesPerDayTarget); err != nil {
+			s.internalError(w, r, err)
 			return
 		}
 	}

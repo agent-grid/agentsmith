@@ -22,7 +22,7 @@ func runTicksJS(t *testing.T, body string) string {
 		t.Fatal(err)
 	}
 	script := filepath.Join(dir, "check.mjs")
-	if err := os.WriteFile(script, []byte(`import { rowSaver } from "./js/ticks.js";`+"\n"+body), 0o600); err != nil {
+	if err := os.WriteFile(script, []byte(`import { rowSaver, mergeWatch } from "./js/ticks.js";`+"\n"+body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	out, err := exec.Command(node, script).CombinedOutput()
@@ -62,17 +62,35 @@ await scenario("on, saved, off fails", [true, "wait", false], [1]);
 await scenario("on fails, then on again", [true, "wait", true], [0]);`)
 	want := strings.Join([]string{
 		// The first save fails; the row's intent is still on, so the next
-		// save sends on and succeeds; the third has nothing to send.
-		"on-off-on, first fails sent=true|true saved=true box=true notes=ok:true",
+		// saves send on and succeed.
+		"on-off-on, first fails sent=true|true|true saved=true box=true notes=ok:true",
 		"on-off-on, all fail sent=true|true|true saved=false box=false notes=err",
-		// Nothing to send: by the time the save starts, the intent matches
-		// the server again.
-		"on-off before any save sent= saved=false box=false notes=ok:false",
+		// Each save sends the intent when it starts (off by then), never
+		// skipped on the cache.
+		"on-off before any save sent=false|false saved=false box=false notes=ok:false",
 		"on, saved, off fails sent=true|false saved=true box=true notes=ok:true|err",
 		// A failed tick rolls back to the server's state (off).
 		"on fails, then on again sent=true|true saved=true box=true notes=err|ok:true",
 	}, "\n")
 	if out != want {
 		t.Fatalf("got\n%s\nwant\n%s", out, want)
+	}
+}
+
+// Responses from ticks on different rows can arrive out of order: each one
+// updates only its own repo in the cache, so an older response never erases
+// a newer save (add A, add B; B's [A,B] lands first, A's older [A] last).
+func TestWatchCacheIgnoresOtherRowsInResponses(t *testing.T) {
+	out := runTicksJS(t, `
+let cache = [];
+cache = mergeWatch(cache, "acme/b", ["acme/a", "acme/b"]); // B's response first
+cache = mergeWatch(cache, "acme/a", ["acme/a"]);           // A's older response last
+console.log(cache.slice().sort().join(","));
+cache = mergeWatch(cache, "acme/b", ["acme/a"]);           // untick B: saved off
+console.log(cache.join(","));
+cache = mergeWatch(cache, "Acme/C", ["acme/a", "acme/c"]); // case-insensitive
+console.log(cache.join(","));`)
+	if out != "acme/a,acme/b\nacme/a\nacme/a,acme/c" {
+		t.Fatalf("cache: %q", out)
 	}
 }

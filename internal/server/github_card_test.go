@@ -203,3 +203,23 @@ func TestCandidateWhileConnectedKeepsConnectionUntilConfirm(t *testing.T) {
 		t.Fatalf("after confirm: %+v", conn)
 	}
 }
+
+// A combined target + watch PATCH that fails validation writes nothing.
+func TestCombinedPatchRejectedWritesNothing(t *testing.T) {
+	e, f, _ := newGHEnv(t)
+	e.connect(f)
+	e.mustStatus(http.StatusOK, "GET", "/api/ui/github/repos", nil)
+	saved, next, bad := 21.0, 8.0, -1.0
+	e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{MergesPerDayTarget: &saved})
+	e.mustStatus(http.StatusBadRequest, "PATCH", "/api/ui/settings", api.SettingsPatch{MergesPerDayTarget: &next, Watch: &api.WatchChange{Repo: "evil/unseen", Watch: true}})
+	e.mustStatus(http.StatusBadRequest, "PATCH", "/api/ui/settings", api.SettingsPatch{MergesPerDayTarget: &bad, Watch: &api.WatchChange{Repo: "acme/web", Watch: true}})
+	st := decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
+	if st.MergesPerDayTarget != 21 || len(st.WatchedRepos) != 0 {
+		t.Fatalf("a rejected PATCH wrote: target %v, repos %v", st.MergesPerDayTarget, st.WatchedRepos)
+	}
+	// Both valid: both written.
+	st = decode[api.Settings](t, e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{MergesPerDayTarget: &next, Watch: &api.WatchChange{Repo: "acme/web", Watch: true}}))
+	if st.MergesPerDayTarget != 8 || fmt.Sprint(st.WatchedRepos) != "[acme/web]" {
+		t.Fatalf("valid combined PATCH: target %v, repos %v", st.MergesPerDayTarget, st.WatchedRepos)
+	}
+}

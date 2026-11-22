@@ -14,6 +14,7 @@ import { withIcon, setLabel } from '../icons/lucide.js';
 import * as kit from '../kit/index.js';
 import { cardState, CLIENT_ID_RE } from '../ghstate.js';
 import { githubCard, repoAddForm, sourcesFacts } from './github.js';
+import { mergeWatch } from '../ticks.js';
 
 export const refreshMs = 0; // forms: no auto-refresh
 
@@ -36,13 +37,14 @@ function makeStore(st) {
     button(b) { buttons.add(b); b.disabled = b.disabled || busy; return b; },
     onChange(fn) { listeners.add(fn); },
     get busy() { return busy; },
-    // patch: PATCH /api/ui/settings with only the fields that change (a
-    // repo tick). Not serialized with write(): the server merges it.
-    async patch(p) {
-      const out = await api.patchSettings(p);
-      Object.assign(st, out);
+    // watch: one repo tick, PATCH /api/ui/settings {watch}. The server
+    // merges it; ticks on other rows may be in flight and their responses
+    // can arrive in any order, so only this repo's saved state is taken
+    // from the response. An older response never rewrites other rows.
+    async watch(repo, want) {
+      const out = await api.patchSettings({ watch: { repo, watch: want } });
+      st.watched_repos = mergeWatch(st.watched_repos, repo, out.watched_repos);
       for (const fn of listeners) fn(st);
-      return st;
     },
     async write(patch) {
       if (busy) throw new Error('Another save is still running. Try again in a moment.');

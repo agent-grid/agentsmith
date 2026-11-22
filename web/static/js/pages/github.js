@@ -367,6 +367,13 @@ export function githubCard(ctx, store, adv) {
       error: DEVICE_ERRORS[s.error] || `Failed (${s.error || 'error'}).`,
     }[s.state];
     if (s.state === 'connected') { reload(); return; }
+    // A flow with your own app ended while the old connection still works:
+    // back to the connected card, not "Reconnect needed".
+    if (cardState(st) === 'connected') {
+      paintConnected();
+      if (text) body.insertBefore(h('div', { class: 'msg err', role: 'status' }, text), body.firstChild.nextSibling);
+      return;
+    }
     paintIdle(text || '');
   }
 
@@ -422,7 +429,7 @@ export function githubCard(ctx, store, adv) {
     body.append(
       line(pill('pass', 'Connected'), h('strong', { class: 'mono' }, `@${conn.login}`), spacer(),
         h('span', { class: 'small muted' }, 'Not you?'), disconnectButton()),
-      own,
+      ...(own ? [own] : []),
       repoPicker());
   }
 
@@ -450,7 +457,7 @@ export function githubCard(ctx, store, adv) {
       name: b.cb.value,
       box: b.cb,
       isWatched,
-      send: (repo, want) => store.patch({ watch: { repo, watch: want } }),
+      send: (repo, want) => store.watch(repo, want),
       show: ({ kind, want, err }) => {
         const name = b.cb.value;
         clearTimeout(b.t);
