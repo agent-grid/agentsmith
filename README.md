@@ -35,6 +35,12 @@ Tailscale is a private, encrypted network between your machines. Install it on e
    make dist && sh scripts/install.sh --server --from-dist dist
    ```
 
+   With a published release (after the first tag), one line instead: it downloads the release from GitHub and checks every file against the release's `checksums.txt`, so it needs no `git`, `make` or Go.
+
+   ```sh
+   curl --proto '=https' --proto-redir '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh -s -- --server
+   ```
+
 2. **Connect GitHub.** Open the dashboard → Settings → Connect GitHub, then tick your repos.
 
 3. **Add a machine.** Machines → **Add machine**, then run its command on the new machine: `curl -fsS --connect-timeout 10 -x '' http://HOST:7878/join/CODE | sh` (as your normal user or as root)

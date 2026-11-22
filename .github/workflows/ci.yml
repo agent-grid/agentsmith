@@ -75,6 +75,28 @@ jobs:
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/agentsmith" ./cmd/agentsmith
           scripts/check-go-toolchain.sh "$RUNNER_TEMP/agentsmith"
 
+  # A GoReleaser snapshot of this commit (nothing published) must be a
+  # release the one-line install can use: the four binaries, checksums.txt
+  # listing them and install.sh, and an install from it that works.
+  release-snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: v2.20.3
+          args: release --snapshot --clean --skip=publish
+      - name: release layout and install
+        run: sh scripts/check-release.sh dist
+
   gitleaks:
     runs-on: ubuntu-latest
     timeout-minutes: 5

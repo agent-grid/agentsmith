@@ -40,6 +40,7 @@ cp dist/agentsmith-* dist/checksums.txt dist/install.sh ~/.agentsmith/server/dis
    git push origin v0.1.0
    ```
 
+   `releases/latest` (the README's one-line install) skips pre-releases, so the first tag must be a release such as `v0.1.0`, not an `-rc`.
 3. The Release workflow runs the tests, then GoReleaser builds everything and creates the GitHub release with the artifacts above. Tags with a pre-release suffix (`v0.2.0-rc.1`) are marked as pre-releases.
 4. Check the exact tag you cut, not "latest" (which skips pre-releases). Download it as above, verify it, and install from it on a scratch machine through a local server:
 
@@ -55,6 +56,8 @@ cp dist/agentsmith-* dist/checksums.txt dist/install.sh ~/.agentsmith/server/dis
    curl --proto '=https' --proto-redir '=https' -fsSL \
      https://github.com/agent-grid/agentsmith/releases/download/v0.1.0/install.sh | AGENTSMITH_VERSION=v0.1.0 sh
    ```
+
+CI builds a snapshot of every commit the same way and runs `sh scripts/check-release.sh dist` on it: the four binaries, a `checksums.txt` with one matching entry for each and for `install.sh`, and an install from them through a local HTTP server. That is everything the one-line dashboard install (`install.sh --server`) fetches from a release.
 
 To build the same artifacts locally without publishing:
 
