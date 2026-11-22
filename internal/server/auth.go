@@ -8,9 +8,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"math/big"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,7 +23,7 @@ import (
 )
 
 const (
-	sessionCookie   = "as_session"
+	sessionCookie   = "as_session" // the name on the default port; see sessionCookieName
 	sessionTTL      = 14 * 24 * time.Hour
 	loginMaxFails   = 5
 	loginFailWindow = 5 * time.Minute
@@ -197,9 +199,26 @@ func (l *loginLimiter) sweep(now time.Time) {
 	}
 }
 
+// sessionCookieName is the session cookie's name: "as_session" when the
+// server listens on the default port 7878 (or the port is unknown), else
+// "as_session_<port>". Browsers scope cookies by host, not port, so two
+// dashboards on one host (production and a preview) would otherwise log
+// each other out. Login, logout and every session check use this name.
+func (s *Server) sessionCookieName() string {
+	return cookieNameFor(s.Cfg.Listen)
+}
+
+func cookieNameFor(listen string) string {
+	_, port, err := net.SplitHostPort(listen)
+	if err != nil || port == "" || port == strconv.Itoa(defaultPort) || strings.Trim(port, "0123456789") != "" || len(port) > 5 {
+		return sessionCookie
+	}
+	return sessionCookie + "_" + port
+}
+
 // hasSession reports whether the request carries a valid session cookie.
 func (s *Server) hasSession(r *http.Request) bool {
-	c, err := r.Cookie(sessionCookie)
+	c, err := r.Cookie(s.sessionCookieName())
 	if err != nil || len(c.Value) < 32 || len(c.Value) > 128 {
 		return false
 	}
@@ -274,7 +293,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name: sessionCookie, Value: id, Path: "/", MaxAge: int(sessionTTL.Seconds()),
+		Name: s.sessionCookieName(), Value: id, Path: "/", MaxAge: int(sessionTTL.Seconds()),
 		HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode,
 	})
 	w.Header().Set("Cache-Control", "no-store")
@@ -283,7 +302,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 // handleLogout: POST /api/ui/logout (behind requireSession).
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie(sessionCookie); err == nil {
+	if c, err := r.Cookie(s.sessionCookieName()); err == nil {
 		s.discardSessionFlow(hashToken(c.Value))
 		if err := s.Store.DeleteSession(r.Context(), hashToken(c.Value)); err != nil {
 			s.internalError(w, r, err)
@@ -291,7 +310,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name: sessionCookie, Value: "", Path: "/", MaxAge: -1,
+		Name: s.sessionCookieName(), Value: "", Path: "/", MaxAge: -1,
 		HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode,
 	})
 	w.WriteHeader(http.StatusNoContent)

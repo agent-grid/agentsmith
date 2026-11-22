@@ -68,8 +68,8 @@ func newFlowID() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-func sessionHash(r *http.Request) string {
-	c, err := r.Cookie(sessionCookie)
+func (s *Server) sessionHash(r *http.Request) string {
+	c, err := r.Cookie(s.sessionCookieName())
 	if err != nil {
 		return ""
 	}
@@ -100,7 +100,7 @@ func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	sess := sessionHash(r)
+	sess := s.sessionHash(r)
 	now := s.Now()
 	g := s.gh
 	g.mu.Lock()
@@ -309,7 +309,7 @@ func (s *Server) endFlow(gen uint64, state, code string) {
 
 // handleDeviceStatus: GET /api/ui/github/device. Local status only.
 func (s *Server) handleDeviceStatus(w http.ResponseWriter, r *http.Request) {
-	sess := sessionHash(r)
+	sess := s.sessionHash(r)
 	g := s.gh
 	g.mu.Lock()
 	s.expireLocked(s.Now())
@@ -341,7 +341,7 @@ func (s *Server) handleDeviceStatus(w http.ResponseWriter, r *http.Request) {
 
 // handleDeviceCancel: DELETE /api/ui/github/device. Idempotent.
 func (s *Server) handleDeviceCancel(w http.ResponseWriter, r *http.Request) {
-	sess := sessionHash(r)
+	sess := s.sessionHash(r)
 	s.gh.mu.Lock()
 	if f := s.gh.device.flow; f.active() && f.session == sess {
 		f.end(api.DeviceCancelled, "")
@@ -367,7 +367,7 @@ func (s *Server) handleDeviceConfirm(w http.ResponseWriter, r *http.Request) {
 	if !readObject(w, r, &req, maxJSONBody) {
 		return
 	}
-	sess := sessionHash(r)
+	sess := s.sessionHash(r)
 	now := s.Now()
 	g := s.gh
 	g.mu.Lock()

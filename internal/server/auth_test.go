@@ -32,7 +32,7 @@ func TestSessionLifecycle(t *testing.T) {
 	}
 	var c *http.Cookie
 	for _, ck := range resp.Cookies() {
-		if ck.Name == sessionCookie {
+		if ck.Name == e.srv.sessionCookieName() {
 			c = ck
 		}
 	}
@@ -52,7 +52,7 @@ func TestSessionLifecycle(t *testing.T) {
 	// Logout deletes the session; the old cookie no longer works.
 	e.mustStatus(http.StatusNoContent, "POST", "/api/ui/logout", nil)
 	req, _ := http.NewRequest("GET", e.ts.URL+"/api/ui/me", nil)
-	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: c.Value})
+	req.AddCookie(&http.Cookie{Name: e.srv.sessionCookieName(), Value: c.Value})
 	r2, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -250,7 +250,7 @@ func TestLoginRacingPasswordResetGetsNoSession(t *testing.T) {
 		t.Fatalf("login racing a reset: status %d after %d resets, want 401 after 1", resp.StatusCode, resets)
 	}
 	for _, c := range resp.Cookies() {
-		if c.Name == sessionCookie && c.Value != "" {
+		if c.Name == e.srv.sessionCookieName() && c.Value != "" {
 			t.Fatal("a session cookie was issued for the old password")
 		}
 	}
@@ -356,5 +356,73 @@ func TestGeneratedPasswords(t *testing.T) {
 	b, _ := generatePassword()
 	if len(a) != passwordLen || a == b {
 		t.Fatalf("passwords %d chars, distinct=%v", len(a), a != b)
+	}
+}
+
+// Two dashboards on one host (production on 7878, a preview on 7879) must
+// not share a session cookie: browsers scope cookies by host, not port.
+func TestSessionCookieNamePerPort(t *testing.T) {
+	for listen, want := range map[string]string{
+		"127.0.0.1:7878":   "as_session",
+		"0.0.0.0:7878":     "as_session",
+		"[::1]:7878":       "as_session",
+		"127.0.0.1:7879":   "as_session_7879",
+		"100.64.0.9:18431": "as_session_18431",
+		"":                 "as_session",
+		"no-port":          "as_session",
+		"127.0.0.1:http":   "as_session",
+	} {
+		if got := cookieNameFor(listen); got != want {
+			t.Errorf("cookieNameFor(%q) = %q, want %q", listen, got, want)
+		}
+	}
+
+	// Login sets the port's name; logout clears it; only that name is read.
+	e := newTestEnv(t)
+	name := e.srv.sessionCookieName()
+	if name == sessionCookie {
+		t.Fatalf("test server on a random port still uses %q", name)
+	}
+	resp, out := e.do("POST", "/api/ui/login", api.LoginRequest{Password: testPassword})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login: %d %s", resp.StatusCode, out)
+	}
+	var value string
+	for _, c := range resp.Cookies() {
+		if c.Name == sessionCookie {
+			t.Fatal("login set the default-port cookie name")
+		}
+		if c.Name == name {
+			value = c.Value
+		}
+	}
+	if value == "" {
+		t.Fatalf("no %s cookie", name)
+	}
+	get := func(cookie string) int {
+		req, _ := http.NewRequest("GET", e.ts.URL+"/api/ui/me", nil)
+		req.AddCookie(&http.Cookie{Name: cookie, Value: value})
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		return r.StatusCode
+	}
+	if got := get(name); got != http.StatusOK {
+		t.Fatalf("own cookie: %d", got)
+	}
+	if got := get(sessionCookie); got != http.StatusUnauthorized {
+		t.Fatalf("the other port's cookie name was accepted: %d", got)
+	}
+	resp, _ = e.do("POST", "/api/ui/logout", nil)
+	cleared := false
+	for _, c := range resp.Cookies() {
+		if c.Name == name && c.MaxAge < 0 {
+			cleared = true
+		}
+	}
+	if !cleared {
+		t.Fatalf("logout did not clear %s", name)
 	}
 }
