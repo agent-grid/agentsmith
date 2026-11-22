@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -187,16 +188,37 @@ func readHiddenTTY(prompt string) (string, error) {
 	}
 	defer tty.Close()
 	stty := func(arg string) error {
-		cmd := exec.Command("stty", arg)
-		cmd.Stdin = tty
-		return cmd.Run()
+		// By full path, never through PATH.
+		for _, p := range []string{"/bin/stty", "/usr/bin/stty"} {
+			if _, err := os.Stat(p); err == nil {
+				cmd := exec.Command(p, arg)
+				cmd.Stdin = tty
+				return cmd.Run()
+			}
+		}
+		return errors.New("stty not found")
 	}
 	if err := stty("-echo"); err != nil {
 		return "", cliutil.Usagef("cannot turn terminal echo off; pipe the token on stdin instead")
 	}
+	// Ctrl-C at the prompt must not leave the terminal without echo.
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	done := make(chan struct{})
 	defer func() {
+		signal.Stop(sig)
+		close(done)
 		_ = stty("echo")
 		fmt.Fprintln(tty)
+	}()
+	go func() {
+		select {
+		case <-sig:
+			_ = stty("echo")
+			fmt.Fprintln(tty)
+			os.Exit(130)
+		case <-done:
+		}
 	}()
 	fmt.Fprint(tty, prompt)
 	line, err := bufio.NewReader(io.LimitReader(tty, tokenLimit+2)).ReadString('\n')

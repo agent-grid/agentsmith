@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -337,27 +338,59 @@ func (b *relay) handle(ctx context.Context, line []byte) {
 			b.negotiated = r.Result.ProtocolVersion
 		}
 	}
-	if isJSONRPC(body) {
+	// The status first: an HTTP-level refusal (401, 429, 403, 5xx) carries
+	// a JSON-RPC error with id null, which would leave the client's request
+	// unanswered. Those become an error with the request's own id.
+	switch resp.StatusCode {
+	case http.StatusUnauthorized:
+		b.fail(m, "Token expired or revoked; run `agentsmith mcp login "+b.dash+"`")
+		return
+	case http.StatusTooManyRequests:
+		retry := "a moment"
+		if n, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && n > 0 && n < 86400 {
+			retry = strconv.Itoa(n) + " s"
+		}
+		b.fail(m, "Rate limited; retry after "+retry)
+		return
+	}
+	// Only a response to this request goes to the client: a JSON-RPC
+	// response (result or error) whose id is the request's. A server-
+	// initiated request, a notification or another id is dropped (this
+	// server sends none; the bridge relays answers only).
+	if m.ID != nil && isResponseTo(body, *m.ID) {
 		b.write(body)
 		return
 	}
-	switch resp.StatusCode {
-	case http.StatusUnauthorized:
-		b.fail(m, "the dashboard refused the token (expired, revoked, or for another dashboard); run `agentsmith mcp login "+b.dash+"`")
-	case http.StatusTooManyRequests:
-		b.fail(m, "the dashboard is rate limiting; slow down and retry")
-	default:
-		b.fail(m, fmt.Sprintf("the dashboard answered HTTP %d", resp.StatusCode))
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		b.log.Warn("mcp bridge: dashboard answer dropped", "method", m.Method, "reason", "not a response to this request")
+		b.fail(m, "the dashboard's answer did not match this request")
+		return
 	}
+	b.fail(m, fmt.Sprintf("the dashboard answered HTTP %d", resp.StatusCode))
 }
 
-// isJSONRPC reports whether body is one JSON-RPC response object.
-func isJSONRPC(body []byte) bool {
+// isResponseTo reports whether body is one JSON-RPC response (a result or
+// an error, no method) whose id equals id.
+func isResponseTo(body []byte, id json.RawMessage) bool {
 	var v struct {
-		JSONRPC string `json:"jsonrpc"`
+		JSONRPC string           `json:"jsonrpc"`
+		ID      *json.RawMessage `json:"id"`
+		Method  *string          `json:"method"`
+		Result  json.RawMessage  `json:"result"`
+		Error   json.RawMessage  `json:"error"`
 	}
 	t := bytes.TrimSpace(body)
-	return len(t) > 0 && t[0] == '{' && json.Unmarshal(t, &v) == nil && v.JSONRPC == "2.0"
+	if len(t) == 0 || t[0] != '{' || json.Unmarshal(t, &v) != nil || v.JSONRPC != "2.0" || v.Method != nil || v.ID == nil {
+		return false
+	}
+	if v.Result == nil && v.Error == nil {
+		return false
+	}
+	var a, b bytes.Buffer
+	if json.Compact(&a, *v.ID) != nil || json.Compact(&b, id) != nil {
+		return false
+	}
+	return bytes.Equal(a.Bytes(), b.Bytes())
 }
 
 // write puts one message on stdout as a single line.
