@@ -114,7 +114,7 @@ type devUI struct {
 
 	// Sign-in (devauth.go), guarded by mu.
 	token      string               // the current one-time sign-in token
-	signInBase string               // http://<listen host>:<port>
+	signInBase string               // http(s)://<listen host>:<port>
 	signInFile string               // --dev-signin-file; "" for none
 	fileErr    error                // last failure to rewrite signInFile
 	sessions   map[string]time.Time // session hash → expiry; memory only
@@ -329,7 +329,13 @@ func (s *Server) initDevUI() error {
 		return err
 	}
 	host, port, _ := net.SplitHostPort(s.Cfg.Listen)
-	d.signInBase = "http://" + net.JoinHostPort(strings.ToLower(host), port)
+	// The scheme follows the listener, as public_url does in `server run`:
+	// https when the server serves TLS.
+	scheme := "http"
+	if s.Cfg.TLSCert != "" {
+		scheme = "https"
+	}
+	d.signInBase = scheme + "://" + net.JoinHostPort(strings.ToLower(host), port)
 	d.signInFile = s.Cfg.DevSignInFile
 	s.dev = d
 	s.mux.HandleFunc("GET "+devSignInPath, s.handleDevSignIn)

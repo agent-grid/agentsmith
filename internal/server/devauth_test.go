@@ -378,3 +378,52 @@ func mustURL(t *testing.T, raw string) *url.URL {
 	}
 	return u
 }
+
+// Codex round 2: with TLS the published link is https and works against the
+// TLS listener; the cookie it sets is Secure.
+func TestDevSignInLinkOverTLS(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	e := newTestEnv(t)
+	path := filepath.Join(t.TempDir(), "signin")
+	cfg := Config{DataDir: e.srv.Cfg.DataDir, Listen: addr, PublicURL: "https://" + addr,
+		TLSCert: "cert.pem", TLSKey: "key.pem", Dev: true, DevSignInFile: path}
+	srv, err := New(cfg, e.st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewUnstartedServer(srv.Handler())
+	ts.Listener.Close()
+	ts.Listener = ln
+	ts.StartTLS()
+	t.Cleanup(ts.Close)
+
+	link, err := srv.PublishDevSignIn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(link, "https://"+addr+devSignInPath+"?t=") {
+		t.Fatalf("link %q", link)
+	}
+	if b, _ := os.ReadFile(path); string(b) != link+"\n" {
+		t.Fatalf("sign-in file %q", b)
+	}
+	client := ts.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Get(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	c := devCookie(resp)
+	if resp.StatusCode != http.StatusSeeOther || c == nil || !c.Secure {
+		t.Fatalf("https sign-in: %d %v", resp.StatusCode, resp.Cookies())
+	}
+	// The rotated link in the file is https too.
+	if b, _ := os.ReadFile(path); !strings.HasPrefix(string(b), "https://"+addr+devSignInPath+"?t=") || string(b) == link+"\n" {
+		t.Fatalf("rotated sign-in file %q", b)
+	}
+}
