@@ -127,7 +127,9 @@ func (s *Store) Janitor(ctx context.Context, now time.Time) (JanitorResult, erro
 	}{
 		{`DELETE FROM samples WHERE t < ?`, Unix(now.Add(-SampleRetention)), &out.Samples},
 		{`DELETE FROM sessions WHERE expires_at <= ?`, Unix(now), &out.Sessions},
-		{`DELETE FROM join_tokens WHERE expires_at <= ? OR uses_left <= 0`, Unix(now), &out.JoinTokens},
+		// Short codes stay a day past expiry so the dashboard can still say
+		// who used one; long tokens go as soon as they are dead.
+		{`DELETE FROM join_tokens WHERE (kind <> 'short' AND (expires_at <= ?1 OR uses_left <= 0)) OR (kind = 'short' AND expires_at <= ?1 - 86400)`, Unix(now), &out.JoinTokens},
 	}
 	for _, st := range steps {
 		res, err := s.DB.ExecContext(ctx, st.q, st.arg)

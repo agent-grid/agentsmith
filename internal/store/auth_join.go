@@ -12,21 +12,83 @@ import (
 // ErrJoinToken is returned when a join token is unknown, expired or used up.
 var ErrJoinToken = errors.New("invalid, expired or used-up join token")
 
+// Join token kinds (join_tokens.kind).
+const (
+	JoinKindLong  = "long"  // asj_: CLI, files, multi-use
+	JoinKindShort = "short" // asc_: the pasted /join/<code> link; single use, ≤ 60 min
+)
+
 // JoinToken is a stored join token (only its hash is kept).
 type JoinToken struct {
+	ID             int64 // rowid; what the dashboard shows for a short code
 	Hash           string
+	Kind           string // JoinKindLong (default) | JoinKindShort
 	CreatedAt      time.Time
 	ExpiresAt      time.Time
 	UsesLeft       int
 	RunnerSpecJSON string // api.RunnerSpec as JSON, or ""
 }
 
-// CreateJoinToken stores a new join token.
-func (s *Store) CreateJoinToken(ctx context.Context, t JoinToken) error {
-	_, err := s.DB.ExecContext(ctx,
-		`INSERT INTO join_tokens (hash, created_at, expires_at, uses_left, runner_spec_json) VALUES (?, ?, ?, ?, ?)`,
-		t.Hash, Unix(t.CreatedAt), Unix(t.ExpiresAt), t.UsesLeft, t.RunnerSpecJSON)
-	return err
+// CreateJoinToken stores a new join token and returns its id.
+func (s *Store) CreateJoinToken(ctx context.Context, t JoinToken) (int64, error) {
+	kind := t.Kind
+	if kind == "" {
+		kind = JoinKindLong
+	}
+	res, err := s.DB.ExecContext(ctx,
+		`INSERT INTO join_tokens (hash, kind, created_at, expires_at, uses_left, runner_spec_json) VALUES (?, ?, ?, ?, ?, ?)`,
+		t.Hash, kind, Unix(t.CreatedAt), Unix(t.ExpiresAt), t.UsesLeft, t.RunnerSpecJSON)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// JoinCodeStatus is what the dashboard shows for one short code.
+type JoinCodeStatus struct {
+	ID        int64
+	Kind      string
+	ExpiresAt time.Time
+	UsesLeft  int
+	Revoked   bool
+	UsedBy    string // machine id
+	UsedIP    string
+	UsedAt    *time.Time
+}
+
+// JoinCodeStatus returns the state of join token id; ErrNotFound when the
+// janitor removed it or it never existed.
+func (s *Store) JoinCodeStatus(ctx context.Context, id int64) (JoinCodeStatus, error) {
+	var st JoinCodeStatus
+	var expires int64
+	var revoked int
+	var usedAt sql.NullInt64
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT rowid, kind, expires_at, uses_left, revoked, used_by, used_ip, used_at FROM join_tokens WHERE rowid = ?`, id).
+		Scan(&st.ID, &st.Kind, &expires, &st.UsesLeft, &revoked, &st.UsedBy, &st.UsedIP, &usedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return st, ErrNotFound
+	}
+	if err != nil {
+		return st, err
+	}
+	st.ExpiresAt, st.Revoked = Time(expires), revoked != 0
+	if usedAt.Valid {
+		t := Time(usedAt.Int64)
+		st.UsedAt = &t
+	}
+	return st, nil
+}
+
+// RevokeJoinCode revokes an unused join token. It reports whether a row
+// changed (false: unknown, already used or already revoked).
+func (s *Store) RevokeJoinCode(ctx context.Context, id int64) (bool, error) {
+	res, err := s.DB.ExecContext(ctx, `UPDATE join_tokens SET revoked = 1 WHERE rowid = ? AND revoked = 0 AND used_by = ''`, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // DeleteRunnerJoinTokensNotIssuedUnder deletes every runner-spec join token
@@ -48,9 +110,10 @@ func (s *Store) DeleteRunnerJoinTokensNotIssuedUnder(ctx context.Context, policy
 func (s *Store) UsableJoinToken(ctx context.Context, hash string, now time.Time) (JoinToken, error) {
 	var t JoinToken
 	var created, expires int64
+	var revoked int
 	err := s.DB.QueryRowContext(ctx,
-		`SELECT hash, created_at, expires_at, uses_left, runner_spec_json FROM join_tokens WHERE hash = ?`, hash).
-		Scan(&t.Hash, &created, &expires, &t.UsesLeft, &t.RunnerSpecJSON)
+		`SELECT rowid, hash, kind, created_at, expires_at, uses_left, runner_spec_json, revoked FROM join_tokens WHERE hash = ?`, hash).
+		Scan(&t.ID, &t.Hash, &t.Kind, &created, &expires, &t.UsesLeft, &t.RunnerSpecJSON, &revoked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrJoinToken
 	}
@@ -58,7 +121,7 @@ func (s *Store) UsableJoinToken(ctx context.Context, hash string, now time.Time)
 		return t, err
 	}
 	t.CreatedAt, t.ExpiresAt = Time(created), Time(expires)
-	if expires <= Unix(now) || t.UsesLeft <= 0 {
+	if expires <= Unix(now) || t.UsesLeft <= 0 || revoked != 0 {
 		return t, ErrJoinToken
 	}
 	return t, nil
@@ -70,6 +133,7 @@ type NewMachine struct {
 	DisplayName string
 	TokenHash   string // sha256 hex of the asa_ credential
 	Host        api.Host
+	FromIP      string // client IP of the enroll, kept on the join token row
 }
 
 // EnrollMachine consumes one use of the join token and creates the machine,
@@ -85,8 +149,9 @@ func (s *Store) EnrollMachine(ctx context.Context, joinHash string, clock func()
 	defer func() { _ = tx.Rollback() }()
 	now := clock()
 	res, err := tx.ExecContext(ctx,
-		`UPDATE join_tokens SET uses_left = uses_left - 1 WHERE hash = ? AND expires_at > ? AND uses_left > 0`,
-		joinHash, Unix(now))
+		`UPDATE join_tokens SET uses_left = uses_left - 1, used_by = ?, used_ip = ?, used_at = ?
+		 WHERE hash = ? AND expires_at > ? AND uses_left > 0 AND revoked = 0`,
+		m.ID, m.FromIP, Unix(now), joinHash, Unix(now))
 	if err != nil {
 		return err
 	}

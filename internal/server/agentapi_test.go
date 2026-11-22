@@ -187,7 +187,7 @@ func TestEnrollRefusesBroadRunnerSpecToken(t *testing.T) {
 		i++
 		token := fmt.Sprintf("asj_TESTTOKENbroad%07d", i)
 		jt.Hash = hashToken(token)
-		if err := e.st.CreateJoinToken(ctx, jt); err != nil {
+		if _, err := e.st.CreateJoinToken(ctx, jt); err != nil {
 			t.Fatal(err)
 		}
 		resp, out := e.do("POST", "/api/agent/v1/enroll", api.EnrollRequest{JoinToken: token, Host: testHost("build-1")}, withoutHeader("Origin"))
@@ -227,7 +227,7 @@ func TestEnrollRefusesBroadRunnerSpecToken(t *testing.T) {
 
 	// The same broad shape without a runner spec still enrolls.
 	plain := "asj_TESTTOKENplain0000000"
-	if err := e.st.CreateJoinToken(ctx, store.JoinToken{Hash: hashToken(plain), CreatedAt: now, ExpiresAt: now.Add(7 * 24 * time.Hour), UsesLeft: 50}); err != nil {
+	if _, err := e.st.CreateJoinToken(ctx, store.JoinToken{Hash: hashToken(plain), CreatedAt: now, ExpiresAt: now.Add(7 * 24 * time.Hour), UsesLeft: 50}); err != nil {
 		t.Fatal(err)
 	}
 	if code, _ := e.enroll(plain); code != http.StatusOK {
@@ -251,7 +251,7 @@ func TestRunnerJoinPolicyUpgrade(t *testing.T) {
 	put := func(token string, jt store.JoinToken) {
 		t.Helper()
 		jt.Hash = hashToken(token)
-		if err := st.CreateJoinToken(ctx, jt); err != nil {
+		if _, err := st.CreateJoinToken(ctx, jt); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -585,7 +585,7 @@ func TestJanitor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = e.st.CreateJoinToken(ctx, store.JoinToken{Hash: "expired", CreatedAt: now, ExpiresAt: now.Add(time.Minute), UsesLeft: 1})
+	_, _ = e.st.CreateJoinToken(ctx, store.JoinToken{Hash: "expired", CreatedAt: now, ExpiresAt: now.Add(time.Minute), UsesLeft: 1})
 	e.advance(2 * time.Minute) // the old sample is now older than 7 days; the token expired
 	e.srv.runJanitor(ctx)
 	var samples, tokens, sessions int
@@ -608,7 +608,7 @@ func TestEnrollExpiryCheckedAtWrite(t *testing.T) {
 	ctx := context.Background()
 	now := e.now()
 	hash := hashToken("asj_TESTTOKENexpiry000000")
-	if err := e.st.CreateJoinToken(ctx, store.JoinToken{Hash: hash, CreatedAt: now, ExpiresAt: now.Add(time.Minute), UsesLeft: 1}); err != nil {
+	if _, err := e.st.CreateJoinToken(ctx, store.JoinToken{Hash: hash, CreatedAt: now, ExpiresAt: now.Add(time.Minute), UsesLeft: 1}); err != nil {
 		t.Fatal(err)
 	}
 	// Usable when checked before the write...

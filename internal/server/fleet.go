@@ -67,6 +67,8 @@ func (s *Server) initFleet() error {
 	m.HandleFunc("PUT /api/ui/settings/github-token", s.requireSession(s.handleGitHubTokenPut))
 	m.HandleFunc("DELETE /api/ui/settings/github-token", s.requireSession(s.handleGitHubTokenDelete))
 	m.HandleFunc("POST /api/ui/join-tokens", s.requireSession(s.handleJoinTokenCreate))
+	m.HandleFunc("GET /api/ui/join-tokens/{id}", s.requireSession(s.handleJoinTokenGet))
+	m.HandleFunc("DELETE /api/ui/join-tokens/{id}", s.requireSession(s.handleJoinTokenRevoke))
 	m.HandleFunc("GET /api/ui/release", s.requireSession(s.handleRelease))
 	return nil
 }

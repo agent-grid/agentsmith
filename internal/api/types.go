@@ -736,16 +736,41 @@ type SetTokenRequest struct {
 }
 
 type JoinTokenRequest struct {
-	TTLMinutes int         `json:"ttl_minutes,omitempty"` // default 60, max 10080 (max 60 with Runner)
-	Uses       int         `json:"uses,omitempty"`        // default 1, max 50 (exactly 1 with Runner)
+	TTLMinutes int         `json:"ttl_minutes,omitempty"` // default 60, max 10080 (max 60 with Runner); short: default 15, max 60
+	Uses       int         `json:"uses,omitempty"`        // default 1, max 50 (exactly 1 with Runner or short)
 	Runner     *RunnerSpec `json:"runner,omitempty"`
+	// Kind "short" makes an asc_ join code for the short command
+	// `curl -fsS … /join/<code> | sh`; "" or "long" an asj_ token.
+	Kind string `json:"kind,omitempty"`
+}
+
+// Join token kinds (JoinTokenRequest.Kind).
+const (
+	JoinKindLong  = "long"
+	JoinKindShort = "short"
+)
+
+// JoinCode is GET /api/ui/join-tokens/{id}: what happened to one join
+// token. It never carries the token.
+type JoinCode struct {
+	ID        int64      `json:"id"`
+	Kind      string     `json:"kind"`  // long | short
+	State     string     `json:"state"` // unused | used | expired | revoked
+	ExpiresAt time.Time  `json:"expires_at"`
+	MachineID string     `json:"machine_id,omitempty"`   // used: the machine it enrolled
+	Machine   string     `json:"machine_name,omitempty"` // its display name, when it still exists
+	FromIP    string     `json:"from_ip,omitempty"`      // used: the enroll's client IP
+	UsedAt    *time.Time `json:"used_at,omitempty"`
 }
 
 // JoinTokenResponse is shown once. Served with Cache-Control: no-store.
 type JoinTokenResponse struct {
-	Token     string    `json:"token"` // "asj_…"
+	ID        int64     `json:"id"`    // for GET/DELETE /api/ui/join-tokens/{id}
+	Token     string    `json:"token"` // "asj_…" or "asc_…"
 	ExpiresAt time.Time `json:"expires_at"`
-	Command   string    `json:"command"` // one-line install-and-join command
+	Command   string    `json:"command"` // the long one-line install-and-join command
+	// ShortCommand (kind short only): curl -fsS [--noproxy '*'] <public_url>/join/<code> | sh
+	ShortCommand string `json:"short_command,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
