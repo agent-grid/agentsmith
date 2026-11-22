@@ -48,6 +48,25 @@ export function outsideLabel(usage) {
   return `Outside fleet (${names.slice(0, 2).join(', ')}${names.length > 2 ? ', …' : ''})`;
 }
 
+// A user rule's provider id: a built-in one when the name is theirs
+// (case-insensitive, never the fleet), else "custom:<name>" (SPEC §3.1.1).
+export function ruleProviderID(name) {
+  const n = String(name || '').trim();
+  const hit = PROVIDERS.find(([id, label]) => id !== 'fleet' && label.toLowerCase() === n.toLowerCase());
+  return hit ? hit[0] : `custom:${n}`;
+}
+
+// Filter choices: the built-ins, then each custom provider the user rules
+// name (once, in rule order), then Other.
+export function providerOptions(rules) {
+  const custom = [];
+  for (const r of rules || []) {
+    const id = ruleProviderID(r.name);
+    if (id.startsWith('custom:') && !custom.some(([v]) => v === id)) custom.push([id, providerName(id)]);
+  }
+  return [...PROVIDERS.slice(0, -1), ...custom, PROVIDERS[PROVIDERS.length - 1]];
+}
+
 // A job's provider, falling back to ran_on for jobs from an older server.
 export function jobProvider(job) {
   if (job.provider) return job.provider;

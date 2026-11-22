@@ -29,10 +29,23 @@ export async function load() {
 // One current settings object for the page. Writes go through write(): one
 // at a time (every save button is disabled while one is in flight), and the
 // saved result is what every part repaints from.
-function makeStore(st) {
+export function makeStore(st) {
   const buttons = new Set();
   const listeners = new Set();
   let busy = false;
+  // One save at a time: every save button stays disabled until it ends.
+  async function serial(fn) {
+    if (busy) throw new Error('Another save is still running. Try again in a moment.');
+    busy = true;
+    for (const b of buttons) b.disabled = true;
+    try {
+      return await fn();
+    } finally {
+      busy = false;
+      for (const b of buttons) b.disabled = false;
+      for (const fn2 of listeners) fn2(st);
+    }
+  }
   return {
     st,
     button(b) { buttons.add(b); b.disabled = b.disabled || busy; return b; },
@@ -48,18 +61,18 @@ function makeStore(st) {
       for (const fn of listeners) fn(st);
     },
     async write(patch) {
-      if (busy) throw new Error('Another save is still running. Try again in a moment.');
-      busy = true;
-      for (const b of buttons) b.disabled = true;
-      try {
-        const out = await api.saveSettings({ ...st, ...patch });
-        Object.assign(st, out);
+      return serial(async () => Object.assign(st, await api.saveSettings({ ...st, ...patch })));
+    },
+    // rules: the whole provider rule list, PATCH {provider_rules}. Held by
+    // the same one-at-a-time guard as write() for the whole request, so an
+    // older list can never land after a newer one, and only the rules are
+    // taken from the response.
+    async rules(list) {
+      return serial(async () => {
+        const out = await api.patchSettings({ provider_rules: list });
+        st.provider_rules = out.provider_rules || [];
         return st;
-      } finally {
-        busy = false;
-        for (const b of buttons) b.disabled = false;
-        for (const fn of listeners) fn(st);
-      }
+      });
     },
   };
 }
@@ -264,15 +277,11 @@ function providerRulesSection(store) {
     })).filter(r => r.prefix || r.name);
     const bad = rules.findIndex(r => !r.prefix || !r.name);
     if (bad >= 0) { say(msg, 'err', `Rule ${bad + 1}: fill in both the prefix and the name.`); return; }
-    save.disabled = true;
     try {
-      const out = await api.patchSettings({ provider_rules: rules });
-      store.st.provider_rules = out.provider_rules || [];
+      await store.rules(rules);
       say(msg, 'ok', rules.length ? 'Saved. Jobs are reclassified on the next refresh.' : 'Rules cleared.');
     } catch (err) {
       say(msg, 'err', err.message);
-    } finally {
-      save.disabled = false;
     }
   });
   return h('div', { class: 'adv-section' },
