@@ -1,0 +1,56 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"time"
+)
+
+// SeriesPoint is one bucket of a machine's series for the MCP get_machine
+// tool (SPEC.md §5.5): SeriesBuckets plus disk use.
+type SeriesPoint struct {
+	T           time.Time
+	CPUPct      float64
+	MemPct      *float64 // nil when the machine's memory total is unknown
+	DiskPct     *float64 // nil when no sample in the bucket has a disk total
+	Load1       float64
+	BusyRunners *float64 // nil when runner discovery failed throughout
+}
+
+// MachineSeries averages a machine's samples since `since` per bucket,
+// oldest first; buckets without samples are left out.
+func (s *Store) MachineSeries(ctx context.Context, machineID string, since time.Time, bucket time.Duration, memTotal uint64) ([]SeriesPoint, error) {
+	b := max(int64(bucket/time.Second), 1)
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT (t / ?) * ? AS bt, AVG(cpu_pct), AVG(mem_used), AVG(load1), AVG(runners_busy),
+		        AVG(CASE WHEN disk_total > 0 THEN MIN(100.0, disk_used * 100.0 / disk_total) END)
+		 FROM samples WHERE machine_id = ? AND t >= ? GROUP BY bt ORDER BY bt`,
+		b, b, machineID, Unix(since))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []SeriesPoint{}
+	for rows.Next() {
+		var p SeriesPoint
+		var bt int64
+		var mem float64
+		var busy, disk sql.NullFloat64
+		if err := rows.Scan(&bt, &p.CPUPct, &mem, &p.Load1, &busy, &disk); err != nil {
+			return nil, err
+		}
+		p.T = Time(bt)
+		if memTotal > 0 {
+			v := min(100, mem/float64(memTotal)*100)
+			p.MemPct = &v
+		}
+		if busy.Valid {
+			p.BusyRunners = &busy.Float64
+		}
+		if disk.Valid {
+			p.DiskPct = &disk.Float64
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}

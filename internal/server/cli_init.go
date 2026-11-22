@@ -289,14 +289,23 @@ func passwordFileOutside(file, dataDir string) (string, error) {
 	return filepath.Join(resolved, base), nil
 }
 
-// setAdminPassword stores the bcrypt hash and logs every session out, in one
-// transaction (store.SetAdminPasswordHash).
-func setAdminPassword(ctx context.Context, st interface {
-	SetAdminPasswordHash(context.Context, string) error
-}, pw string) error {
+// setAdminPassword stores the bcrypt hash, logs every session out and
+// revokes every API token, in one transaction (store.SetAdminPasswordHash).
+func setAdminPassword(ctx context.Context, st adminPasswordStore, pw string) error {
+	_, err := resetAdminPassword(ctx, st, pw)
+	return err
+}
+
+type adminPasswordStore interface {
+	SetAdminPasswordHash(context.Context, string) (int, error)
+}
+
+// resetAdminPassword is setAdminPassword returning how many API tokens the
+// reset revoked.
+func resetAdminPassword(ctx context.Context, st adminPasswordStore, pw string) (int, error) {
 	h, err := hashPassword(pw)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	return st.SetAdminPasswordHash(ctx, h)
 }

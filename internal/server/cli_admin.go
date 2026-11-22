@@ -92,7 +92,8 @@ func (c *cli) passwd(args []string) error {
 			return fmt.Errorf("%w; the admin password was not changed", err)
 		}
 	}
-	if err := setAdminPassword(context.Background(), st, pw); err != nil {
+	revoked, err := resetAdminPassword(context.Background(), st, pw)
+	if err != nil {
 		return err
 	}
 	switch {
@@ -102,6 +103,9 @@ func (c *cli) passwd(args []string) error {
 		fmt.Fprintf(c.stdout, "New admin password: %s\n", pw)
 	}
 	fmt.Fprintln(c.stdout, "Admin password updated; existing sessions were logged out.")
+	if revoked > 0 {
+		fmt.Fprintf(c.stdout, "Revoked %d API token(s); create new ones under Settings → Connect an agent.\n", revoked)
+	}
 	return nil
 }
 

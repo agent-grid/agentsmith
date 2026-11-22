@@ -267,4 +267,21 @@ ALTER TABLE join_tokens ADD COLUMN used_at INTEGER;
 	`
 ALTER TABLE machines ADD COLUMN runs_as_root INTEGER NOT NULL DEFAULT 0;
 `,
+	// v6: read-only API tokens (ask_) for the MCP endpoint (SPEC.md §5.5).
+	// Only the SHA-256 hex of a token is stored. Every token expires: the
+	// longest expiry is one year. A password reset revokes them all.
+	`
+CREATE TABLE api_tokens (
+  id           TEXT PRIMARY KEY,           -- "tk_" + 16 hex; what the dashboard shows
+  name         TEXT NOT NULL,
+  scope        TEXT NOT NULL,              -- read (operate is reserved)
+  token_hash   TEXT NOT NULL UNIQUE,
+  created_at   INTEGER NOT NULL,
+  expires_at   INTEGER NOT NULL,
+  revoked_at   INTEGER,
+  last_used_at INTEGER,
+  last_used_ip TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX api_tokens_created ON api_tokens(created_at);
+`,
 }

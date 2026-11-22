@@ -1,0 +1,366 @@
+package mcp
+
+import (
+	"encoding/base64"
+	"strconv"
+	"strings"
+)
+
+// View types: what a tool result may hold. Each is an allowlist built field
+// by field from store and API types, never by serializing those whole, so
+// a new column cannot leak into a result (SPEC.md §5.5, "What a result
+// never holds"). Unknown values are omitted rather than null.
+
+// Counts is machines or runners by state.
+type Counts struct {
+	Total    int `json:"total"`
+	Online   int `json:"online"`
+	Busy     int `json:"busy"`
+	Offline  int `json:"offline"`
+	Draining int `json:"draining"`
+}
+
+// MachineRef names a machine.
+type MachineRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// JobStats summarises jobs that ran on the fleet.
+type JobStats struct {
+	Count        int    `json:"count"`
+	SuccessPct   *Pct   `json:"success_pct,omitempty"`
+	Minutes      int64  `json:"minutes"`
+	QueueP50S    *int64 `json:"queue_p50_s,omitempty"`
+	QueueP95S    *int64 `json:"queue_p95_s,omitempty"`
+	DurationP50S *int64 `json:"duration_p50_s,omitempty"`
+	DurationP95S *int64 `json:"duration_p95_s,omitempty"`
+}
+
+// AgentDrift counts agents behind, ahead of and refused by the server.
+type AgentDrift struct {
+	Behind   int `json:"behind"`
+	Ahead    int `json:"ahead"`
+	Rejected int `json:"rejected"`
+}
+
+// DrainLine is one machine with a drain.
+type DrainLine struct {
+	Machine MachineRef `json:"machine"`
+	State   string     `json:"state"`
+	Until   string     `json:"until"`
+	Stale   bool       `json:"stale,omitempty"`
+	Waiting int        `json:"waiting"`
+}
+
+// SyncState is the GitHub sync state. Error is a fixed code.
+type SyncState struct {
+	Configured    bool   `json:"configured"`
+	OK            bool   `json:"ok"`
+	LastSuccessAt *Time  `json:"last_success_at,omitempty"`
+	NextRetryAt   *Time  `json:"next_retry_at,omitempty"`
+	Error         string `json:"error,omitempty"`
+}
+
+// Sync error codes (SyncState.Error).
+const (
+	SyncErrRateLimited = "rate_limited"
+	SyncErrPermission  = "permission"
+	SyncErrAuth        = "auth"
+	SyncErrNetwork     = "network"
+	SyncErrOther       = "error"
+)
+
+// FleetSummary is fleet_summary's result.
+type FleetSummary struct {
+	AsOf           Time        `json:"as_of"`
+	Window         string      `json:"window"`
+	Machines       Counts      `json:"machines"`
+	Runners        Counts      `json:"runners"`
+	Jobs           JobStats    `json:"jobs"`
+	UtilizationPct *Pct        `json:"utilization_pct,omitempty"`
+	CoveragePct    Pct         `json:"coverage_pct"`
+	HostedMinutes  int64       `json:"hosted_minutes"`
+	OtherMinutes   int64       `json:"other_minutes"`
+	Agents         AgentDrift  `json:"agents"`
+	Draining       []DrainLine `json:"draining"`
+	GitHub         SyncState   `json:"github"`
+	ServerVersion  string      `json:"server_version"`
+	AttentionCount *int        `json:"attention_count,omitempty"`
+}
+
+// RunnerTally is a machine's runners.
+type RunnerTally struct {
+	Online  int `json:"online"`
+	Busy    int `json:"busy"`
+	Total   int `json:"total"`
+	Failing int `json:"failing"`
+}
+
+// AgentState is a machine's agent.
+type AgentState struct {
+	Version  string `json:"version"`
+	Drift    string `json:"drift"`
+	Rejected string `json:"rejected,omitempty"` // agent_too_old | agent_too_new while refused
+}
+
+// DrainState is a machine's drain.
+type DrainState struct {
+	State string `json:"state"`
+	Until string `json:"until"`
+}
+
+// MachineRow is one machine, compact.
+type MachineRow struct {
+	ID                string      `json:"id"`
+	Name              string      `json:"name"`
+	OS                string      `json:"os"`
+	Arch              string      `json:"arch"`
+	Status            string      `json:"status"`
+	LastSeenAt        *Time       `json:"last_seen_at,omitempty"`
+	Runners           RunnerTally `json:"runners"`
+	CPUPct            *Pct        `json:"cpu_pct,omitempty"`
+	MemPct            *Pct        `json:"mem_pct,omitempty"`
+	DiskPct           *Pct        `json:"disk_pct,omitempty"`
+	Utilization24hPct *Pct        `json:"utilization_24h_pct,omitempty"`
+	Agent             AgentState  `json:"agent"`
+	Drain             *DrainState `json:"drain,omitempty"`
+}
+
+// MachineList is list_machines's result.
+type MachineList struct {
+	AsOf       Time         `json:"as_of"`
+	Items      []MachineRow `json:"items"`
+	NextCursor string       `json:"next_cursor,omitempty"`
+	Start      int          `json:"-"` // the offset of Items[0]
+}
+
+// Cut implements Pager.
+func (l *MachineList) Cut() bool {
+	n := len(l.Items)
+	if n <= 1 {
+		return false
+	}
+	l.Items = l.Items[:n-1]
+	l.NextCursor = OffsetCursor(l.Start + n - 1)
+	return true
+}
+
+// HostFacts are a machine's hardware and OS facts.
+type HostFacts struct {
+	Hostname string `json:"hostname,omitempty"`
+	CPUModel string `json:"cpu_model,omitempty"`
+	Cores    int    `json:"cores,omitempty"`
+	MemTotal uint64 `json:"mem_total,omitempty"` // bytes
+	Kernel   string `json:"kernel,omitempty"`
+	UptimeS  uint64 `json:"uptime_s,omitempty"`
+}
+
+// SeriesPt is one bucket of a machine's series.
+type SeriesPt struct {
+	T           Time `json:"t"`
+	CPUPct      Pct  `json:"cpu_pct"`
+	MemPct      *Pct `json:"mem_pct,omitempty"`
+	DiskPct     *Pct `json:"disk_pct,omitempty"`
+	Load1       Pct  `json:"load1"` // one decimal, like a percentage
+	BusyRunners *Pct `json:"busy_runners,omitempty"`
+}
+
+// RunnerView is one runner on a machine. Its root path never appears: only
+// root_hash.
+type RunnerView struct {
+	Name         string   `json:"name,omitempty"`
+	RootHash     string   `json:"root_hash"`
+	Managed      bool     `json:"managed"`
+	Listener     bool     `json:"listener"`
+	Busy         bool     `json:"busy"`
+	Failing      bool     `json:"failing,omitempty"`
+	Labels       []string `json:"labels,omitempty"`
+	GitHubStatus string   `json:"github_status,omitempty"`
+}
+
+// JobRow is one job, compact.
+type JobRow struct {
+	ID          int64       `json:"id"`
+	Repo        string      `json:"repo"`
+	Workflow    string      `json:"workflow"`
+	Name        string      `json:"name"`
+	Branch      string      `json:"branch,omitempty"`
+	Status      string      `json:"status"`
+	Conclusion  string      `json:"conclusion,omitempty"`
+	CreatedAt   Time        `json:"created_at"`
+	StartedAt   *Time       `json:"started_at,omitempty"`
+	CompletedAt *Time       `json:"completed_at,omitempty"`
+	QueueS      *int64      `json:"queue_s,omitempty"`
+	DurationS   *int64      `json:"duration_s,omitempty"`
+	RanOn       string      `json:"ran_on,omitempty"`
+	Machine     *MachineRef `json:"machine,omitempty"`
+	RunnerName  string      `json:"runner_name,omitempty"`
+	URL         string      `json:"url,omitempty"`
+}
+
+// MachineDetail is get_machine's result.
+type MachineDetail struct {
+	AsOf       Time         `json:"as_of"`
+	Window     string       `json:"window"`
+	Machine    MachineRow   `json:"machine"`
+	Host       HostFacts    `json:"host"`
+	Series     []SeriesPt   `json:"series"`
+	Runners    []RunnerView `json:"runners"`
+	RecentJobs []JobRow     `json:"recent_jobs"`
+	// RunnersTotal counts every runner; Runners is one page of them, from
+	// the runner offset in cursor. NextCursor continues the runner list.
+	RunnersTotal int    `json:"runners_total"`
+	NextCursor   string `json:"next_cursor,omitempty"`
+	RunnerStart  int    `json:"-"`
+}
+
+// Cut implements Pager: it drops runners from the end of the page (the
+// machine row, host facts, series and jobs always stay).
+func (d *MachineDetail) Cut() bool {
+	n := len(d.Runners)
+	if n == 0 {
+		return false
+	}
+	d.Runners = d.Runners[:n-1]
+	d.NextCursor = OffsetCursor(d.RunnerStart + n - 1)
+	return true
+}
+
+// ---------------------------------------------------------------------------
+// Schemas, one per view type. TestSchemasMatchTypes checks every property
+// against the Go type's JSON fields.
+
+func timeS(desc string) Schema { return Str(strings.TrimSpace(desc + " ISO 8601 UTC.")) }
+
+var (
+	countsSchema = Obj(map[string]Schema{
+		"total": Int(""), "online": Int(""), "busy": Int(""), "offline": Int(""), "draining": Int(""),
+	}, "total", "online", "busy", "offline", "draining")
+	machineRefSchema = Obj(map[string]Schema{
+		"id":   Str("Machine id (m_…)."),
+		"name": Untrusted("Display name."),
+	}, "id", "name")
+)
+
+// FleetSummarySchema is fleet_summary's outputSchema.
+var FleetSummarySchema = Obj(map[string]Schema{
+	"as_of":    timeS("Server time."),
+	"window":   Str("The window used."),
+	"machines": countsSchema,
+	"runners":  countsSchema,
+	"jobs": Obj(map[string]Schema{
+		"count": Int("Jobs that ran on the fleet."), "success_pct": Num(""), "minutes": Int(""),
+		"queue_p50_s": Int(""), "queue_p95_s": Int(""), "duration_p50_s": Int(""), "duration_p95_s": Int(""),
+	}, "count", "minutes"),
+	"utilization_pct": Num("Busy runner time over online runner time."),
+	"coverage_pct":    Num("Share of the window with samples."),
+	"hosted_minutes":  Int("GitHub-hosted job minutes."),
+	"other_minutes":   Int("Minutes on runners Agent Smith cannot see."),
+	"agents": Obj(map[string]Schema{
+		"behind": Int(""), "ahead": Int(""), "rejected": Int(""),
+	}, "behind", "ahead", "rejected"),
+	"draining": Arr(Obj(map[string]Schema{
+		"machine": machineRefSchema, "state": Str(""), "until": Enum("", "reboot", "undrain"),
+		"stale": Bool(""), "waiting": Int("Runners still finishing a job."),
+	}, "machine", "state", "until", "waiting"), "Machines with a drain."),
+	"github": Obj(map[string]Schema{
+		"configured": Bool(""), "ok": Bool(""),
+		"last_success_at": timeS(""), "next_retry_at": timeS(""),
+		"error": Enum("Fixed error code.", SyncErrRateLimited, SyncErrPermission, SyncErrAuth, SyncErrNetwork, SyncErrOther),
+	}, "configured", "ok"),
+	"server_version":  Str(""),
+	"attention_count": Int("Items what_needs_attention would list."),
+}, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "agents", "draining", "github", "server_version")
+
+// MachineRowSchema is one list_machines item.
+var MachineRowSchema = Obj(map[string]Schema{
+	"id":           Str("Machine id (m_…)."),
+	"name":         Untrusted("Display name."),
+	"os":           Str(""),
+	"arch":         Str(""),
+	"status":       Enum("", "online", "busy", "offline"),
+	"last_seen_at": timeS(""),
+	"runners": Obj(map[string]Schema{
+		"online": Int(""), "busy": Int(""), "total": Int(""), "failing": Int(""),
+	}, "online", "busy", "total", "failing"),
+	"cpu_pct": Num(""), "mem_pct": Num(""), "disk_pct": Num(""),
+	"utilization_24h_pct": Num(""),
+	"agent": Obj(map[string]Schema{
+		"version": Str(""), "drift": Str(""), "rejected": Enum("", "agent_too_old", "agent_too_new"),
+	}, "version", "drift"),
+	"drain": Obj(map[string]Schema{"state": Str(""), "until": Str("")}, "state", "until"),
+}, "id", "name", "os", "arch", "status", "runners", "agent")
+
+// MachineListSchema is list_machines's outputSchema.
+var MachineListSchema = Obj(map[string]Schema{
+	"as_of":       timeS("Server time."),
+	"items":       Arr(MachineRowSchema, ""),
+	"next_cursor": Str("Pass as cursor for the next page."),
+}, "as_of", "items")
+
+// JobRowSchema is one job.
+var JobRowSchema = Obj(map[string]Schema{
+	"id": Int("GitHub job id."), "repo": Untrusted("owner/repo."), "workflow": Untrusted(""),
+	"name": Untrusted("Job name."), "branch": Untrusted(""), "status": Str(""), "conclusion": Str(""),
+	"created_at": timeS(""), "started_at": timeS(""), "completed_at": timeS(""),
+	"queue_s": Int(""), "duration_s": Int(""), "ran_on": Enum("", "fleet", "hosted", "other"),
+	"machine": machineRefSchema, "runner_name": Untrusted(""),
+	"url": Str("GitHub job page, built from ids."),
+}, "id", "repo", "workflow", "name", "status", "created_at")
+
+// MachineDetailSchema is get_machine's outputSchema.
+var MachineDetailSchema = Obj(map[string]Schema{
+	"as_of":   timeS("Server time."),
+	"window":  Str("The window used."),
+	"machine": MachineRowSchema,
+	"host": Obj(map[string]Schema{
+		"hostname": Untrusted(""), "cpu_model": Untrusted(""), "cores": Int(""),
+		"mem_total": Int("Bytes."), "kernel": Untrusted(""), "uptime_s": Int(""),
+	}),
+	"series": Arr(Obj(map[string]Schema{
+		"t": timeS("Bucket start."), "cpu_pct": Num(""), "mem_pct": Num(""), "disk_pct": Num(""),
+		"load1": Num(""), "busy_runners": Num(""),
+	}, "t", "cpu_pct", "load1"), "1h: 1-minute buckets; 24h: 15-minute; 7d: 1-hour."),
+	"runners": Arr(Obj(map[string]Schema{
+		"name": Untrusted(""), "root_hash": Str(""), "managed": Bool(""), "listener": Bool(""),
+		"busy": Bool(""), "failing": Bool(""), "labels": Arr(Untrusted(""), ""), "github_status": Str(""),
+	}, "root_hash", "managed", "listener", "busy"), ""),
+	"recent_jobs":   Arr(JobRowSchema, "The machine's last 5 jobs."),
+	"runners_total": Int("Every runner on the machine; runners is one page of them."),
+	"next_cursor":   Str("More runners: call get_machine again with this cursor."),
+}, "as_of", "window", "machine", "host", "series", "runners", "recent_jobs", "runners_total")
+
+// ---------------------------------------------------------------------------
+// Shared arguments.
+
+// WindowArg is the window argument limited to the given values.
+func WindowArg(def string, values ...string) Schema {
+	return Enum("Time window; default "+def+".", values...)
+}
+
+// LimitArg is the page size argument.
+var LimitArg = Int("Page size; default 25, at most 100.").With("minimum", 1, "maximum", 100)
+
+// CursorArg is the opaque page cursor.
+var CursorArg = Str("next_cursor from the previous page.").With("maxLength", 64)
+
+// OffsetCursor encodes a page position. It holds a position only, never a
+// filter, so a tampered cursor at worst returns another page.
+func OffsetCursor(off int) string {
+	return base64.RawURLEncoding.EncodeToString([]byte("o" + strconv.Itoa(off)))
+}
+
+// ParseOffsetCursor decodes OffsetCursor; "" is the first page.
+func ParseOffsetCursor(c string) (int, error) {
+	if c == "" {
+		return 0, nil
+	}
+	b, err := base64.RawURLEncoding.DecodeString(c)
+	if err == nil && len(b) > 1 && b[0] == 'o' {
+		if n, err := strconv.Atoi(string(b[1:])); err == nil && n >= 0 && n < 1<<20 {
+			return n, nil
+		}
+	}
+	return 0, &ArgError{Msg: "argument 'cursor' is not a cursor this server issued"}
+}

@@ -72,67 +72,68 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx := r.Context()
+	out, err := s.computeOverview(r.Context(), window, d)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// computeOverview is GET /api/ui/overview for one window (at most 7 days,
+// since it reads samples). The MCP fleet_summary tool uses it too, so its
+// numbers are the dashboard's.
+func (s *Server) computeOverview(ctx context.Context, window string, d time.Duration) (api.Overview, error) {
+	var out api.Overview
 	now := s.Now().UTC()
 	from := now.Add(-d)
 	samples, err := s.Store.JobSamples(ctx, from, now)
 	if err != nil {
-		s.internalError(w, r, err)
-		return
+		return out, err
 	}
 	records, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now})
 	if err != nil {
-		s.internalError(w, r, err)
-		return
+		return out, err
 	}
 	recent, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now, CompletedNewestFirst: true, Limit: 20})
 	if err != nil {
-		s.internalError(w, r, err)
-		return
+		return out, err
 	}
 	running, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-72 * time.Hour), To: now, ActiveOnly: true, Limit: 200})
 	if err != nil {
-		s.internalError(w, r, err)
-		return
+		return out, err
 	}
 	bucket := bucketFor(d)
 	starts, err := s.Store.JobStarts(ctx, from, now, bucket)
 	if err != nil {
-		s.internalError(w, r, err)
-		return
+		return out, err
 	}
 	machinesSeen, err := s.Store.JobSampleMachines(ctx, from, now)
 	if err != nil {
-		s.internalError(w, r, err)
-		return
+		return out, err
 	}
 	intervals, err := s.Store.DrainIntervals(ctx, from, now)
 	if err != nil {
-		s.internalError(w, r, err)
-		return
+		return out, err
 	}
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
-		s.internalError(w, r, err)
-		return
+		return out, err
 	}
 	status, err := s.Store.JobGitHubStatus(ctx)
 	if err != nil {
-		s.internalError(w, r, err)
-		return
+		return out, err
 	}
 	status.Configured, status.WatchedRepos = settings.GitHubTokenSet, len(store.CanonicalJobRepos(settings.WatchedRepos))
 	machines, runners, err := s.Store.JobFleetCounts(ctx, now)
 	if err != nil {
-		s.internalError(w, r, err)
-		return
+		return out, err
 	}
 
-	out := api.Overview{Window: window, Machines: machines, Runners: runners, GitHub: status, Recent: jobItems(recent), Running: jobItems(running)}
+	out = api.Overview{Window: window, Machines: machines, Runners: runners, GitHub: status, Recent: jobItems(recent), Running: jobItems(running)}
 	machineRows, err := s.Store.ListMachines(ctx)
 	if err != nil {
-		s.internalError(w, r, err)
-		return
+		return out, err
 	}
 	out.Agents = s.agentCounts(machineRows)
 	// Drain intervals leave utilization, coverage and the runner series;
@@ -144,8 +145,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	out.UtilizationPct, out.CoveragePct = totals.Utilization(), totals.Coverage(d)
 	out.Draining, err = s.drainSummaries(ctx, now)
 	if err != nil {
-		s.internalError(w, r, err)
-		return
+		return out, err
 	}
 	var fleet analytics.Population
 	out.Providers = providerUsage(records)
@@ -166,12 +166,11 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		// count for the buckets their run overlaps.
 		earlier, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from.Add(-72 * time.Hour), To: from.Add(-time.Second)})
 		if err != nil {
-			s.internalError(w, r, err)
-			return
+			return out, err
 		}
 		outsideBusy(out.Timeseries, append(runningAfter(earlier, from), records...), bucketFor(d), now)
 	}
-	writeJSON(w, http.StatusOK, out)
+	return out, nil
 }
 
 func overviewSeries(from time.Time, d time.Duration, starts map[int]int, samples []analytics.WeightedSample) []api.OverviewPt {
