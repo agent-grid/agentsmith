@@ -39,9 +39,9 @@ dist:
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath \
 			-ldflags "$(LDFLAGS)" -o dist/agentsmith-$$os-$$arch ./cmd/agentsmith; \
 	done
-	cd dist && $(SHA256) agentsmith-* > checksums.txt
 	cp scripts/install.sh dist/install.sh
 	chmod 0755 dist/install.sh
+	cd dist && $(SHA256) agentsmith-* install.sh > checksums.txt
 	@echo "dist/ ready ($(VERSION)):"; ls -l dist
 
 # Runs scripts/install_test.sh (needs python3; builds dist first).

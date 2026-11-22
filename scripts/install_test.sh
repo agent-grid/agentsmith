@@ -1498,6 +1498,22 @@ for sh in $shells; do
 			has "$log" "server init --data-dir $svc/.agentsmith/server --listen 127.0.0.1:7878 --public-url http://localhost:7878 home-ok" &&
 			! has "$log" "--tailscale"'
 
+		# From a clone: make dist's files, nothing downloaded.
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)/srv
+		db=$work/acct.srv.$n.db
+		: >"$db"
+		inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
+			AGENTSMITH_BASE_URL="http://127.0.0.1:$closed" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" FAKE_SUDO=deny -- \
+			--server --from-dist "$www/release"
+		check "root --server --from-dist: installs from a local dist/ without downloading, then the same setup" eval '[ "$rc" = 0 ] &&
+			installed_matches "$dir" "$www/release/$asset" && has "$out" "using $asset from" && ! has "$out" "downloading" &&
+			has "$log" "server init --data-dir $svc/.agentsmith/server" && dist_staged "$svc/.agentsmith/server"'
+
+		dir=$(fresh_dir)
+		inst AGENTSMITH_INSTALL_DIR="$dir" -- --from-dist "$www/release"
+		check "--from-dist without --server is a usage error (exit 2)" eval '[ "$rc" = 2 ] && nothing_installed "$dir"'
+
 		# A sudo user: every root step through sudo, the account's steps
 		# through sudo -u.
 		dir=$(fresh_dir)

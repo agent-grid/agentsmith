@@ -38,6 +38,9 @@
 #   --listen ADDR, --public-url URL, --insecure-http
 #                   with --server: passed to the first `server init`
 #                   (default: --tailscale)
+#   --from-dist DIR with --server: take the files from a clone's `make dist`
+#                   output instead of downloading them (still checked
+#                   against DIR/checksums.txt)
 #   --join URL      enroll with the dashboard at URL, then install the agent
 #                   service. The join token is read from --join-token-file,
 #                   AGENTSMITH_JOIN_TOKEN, or, when neither is given, prompted
@@ -159,8 +162,8 @@ usage() {
 Install the agentsmith binary, and optionally set up the dashboard, or
 enroll or upgrade this machine.
 
-  sh install.sh --server [--listen ADDR] [--public-url URL] [--insecure-http]
-                [--user NAME] [--non-interactive]
+  sh install.sh --server [--from-dist DIR] [--listen ADDR] [--public-url URL]
+                [--insecure-http] [--user NAME] [--non-interactive]
   sh install.sh [--join URL [--join-token-file FILE] [--allow-http] [--name NAME]
                 [--re-enroll] [--user NAME]] [--non-interactive]
   sh install.sh --upgrade URL [--allow-http] [--allow-downgrade] [--non-interactive]
@@ -173,6 +176,8 @@ enroll or upgrade this machine.
   --listen ADDR, --public-url URL, --insecure-http
                      with --server: passed to the first server init
                      (default: --tailscale)
+  --from-dist DIR    with --server: use a clone's make dist output instead
+                     of downloading the release
 
   --join URL         enroll with the dashboard at URL, then install the agent
                      service. The join token comes from --join-token-file,
@@ -1258,10 +1263,19 @@ server_account=agentsmith-server
 server_home_default=/var/lib/agentsmith-server
 dist_files="agentsmith-darwin-amd64 agentsmith-darwin-arm64 agentsmith-linux-amd64 agentsmith-linux-arm64 checksums.txt install.sh"
 
-# fetch_verified NAME: downloads NAME from $base_url into $tmp_dir and checks
-# it against its single entry in the checksums.txt already there.
+# fetch NAME FILE: NAME from the local dist/ (--from-dist) or $base_url.
+fetch() {
+	if [ -n "$from_dist" ]; then
+		[ -f "$from_dist/$1" ] && [ ! -L "$from_dist/$1" ] && cp -- "$from_dist/$1" "$2"
+	else
+		download "$base_url/$1" "$2"
+	fi
+}
+
+# fetch_verified NAME: fetches NAME into $tmp_dir and checks it against its
+# single entry in the checksums.txt already there.
 fetch_verified() {
-	download "$base_url/$1" "$tmp_dir/$1" || die "download failed: $base_url/$1"
+	fetch "$1" "$tmp_dir/$1" || die "could not get $1 from ${from_dist:-$base_url}"
 	sum=$(expected_sha256 "$tmp_dir/checksums.txt" "$1") ||
 		die "checksums.txt has no single entry for $1; refusing to install"
 	sum=$(printf '%s' "$sum" | tr 'A-F' 'a-f')
@@ -1415,6 +1429,7 @@ main() {
 	init_listen=""
 	init_public_url=""
 	init_insecure_http=0
+	from_dist=""
 	if [ "${AGENTSMITH_NONINTERACTIVE:-}" = 1 ]; then
 		non_interactive=1
 	fi
@@ -1451,6 +1466,15 @@ main() {
 			;;
 		--insecure-http)
 			init_insecure_http=1
+			shift
+			;;
+		--from-dist)
+			[ $# -ge 2 ] || die_usage "--from-dist needs a directory"
+			from_dist=$2
+			shift 2
+			;;
+		--from-dist=*)
+			from_dist=${1#--from-dist=}
 			shift
 			;;
 		--join | --upgrade)
@@ -1533,8 +1557,14 @@ main() {
 	trap 'exit 143' TERM HUP
 
 	agent_home=${AGENTSMITH_HOME:-${HOME:?HOME is not set}/.agentsmith}
-	if [ "$mode" != server ] && { [ -n "$init_listen" ] || [ -n "$init_public_url" ] || [ "$init_insecure_http" = 1 ]; }; then
-		die_usage "--listen, --public-url and --insecure-http only apply with --server"
+	if [ "$mode" != server ] && { [ -n "$init_listen" ] || [ -n "$init_public_url" ] || [ "$init_insecure_http" = 1 ] || [ -n "$from_dist" ]; }; then
+		die_usage "--listen, --public-url, --insecure-http and --from-dist only apply with --server"
+	fi
+	if [ -n "$from_dist" ]; then
+		# A clone's `make dist`: the same files a release has, checked the
+		# same way, with nothing downloaded.
+		from_dist=$(CDPATH='' cd -P -- "$from_dist" 2>/dev/null && pwd -P) ||
+			die_usage "--from-dist: no such directory"
 	fi
 	case "$mode" in
 	install)
@@ -1618,16 +1648,24 @@ main() {
 	fi
 
 	detect_platform
-	check_downloader
+	if [ -z "$from_dist" ]; then
+		check_downloader
+	fi
 	have sha256sum || have shasum || die "need sha256sum or shasum to verify the download"
 	have awk || die "need awk"
 
 	asset=agentsmith-$os-$arch
 	tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/agentsmith.XXXXXX") || die "cannot create a temporary directory"
 
-	say "downloading $asset from $base_url"
-	download "$base_url/$asset" "$tmp_dir/$asset" || die "download failed: $base_url/$asset"
-	download "$base_url/checksums.txt" "$tmp_dir/checksums.txt" || die "download failed: $base_url/checksums.txt"
+	if [ -n "$from_dist" ]; then
+		say "using $asset from $from_dist"
+		fetch "$asset" "$tmp_dir/$asset" || die "no $asset in $from_dist (run make dist)"
+		fetch checksums.txt "$tmp_dir/checksums.txt" || die "no checksums.txt in $from_dist (run make dist)"
+	else
+		say "downloading $asset from $base_url"
+		download "$base_url/$asset" "$tmp_dir/$asset" || die "download failed: $base_url/$asset"
+		download "$base_url/checksums.txt" "$tmp_dir/checksums.txt" || die "download failed: $base_url/checksums.txt"
+	fi
 
 	want=$(expected_sha256 "$tmp_dir/checksums.txt" "$asset") ||
 		die "checksums.txt has no single entry for $asset; refusing to install"
