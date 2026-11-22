@@ -610,6 +610,188 @@ serving ──drain──▶ pending ──agent reports this rev──▶ drain
 [r-svcjs]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutbin/RunnerService.js#L30-L40
 [r-unit]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutbin/actions.runner.service.template#L9-L11
 
+### 3.5 Run a repo on the fleet (design, not built)
+
+The core loop for a new user: GitHub connected, machines added, now *make my repo's jobs run here*. Today the only routes are a runner spec at join time and `agentsmith runner add` on each machine. This adds one dashboard flow for many machines, from repo to first green job. Nothing here changes observed runners, the shared app's read-only permissions (§4.1) or what an agent may do on its own.
+
+#### The flow
+
+1. **Start.**
+   - **Entry points:** a repo on Repos, the repo page, or the GitHub card's repo list, via **Run this repo on my fleet**.
+   - **Unwatched repos:** a repo that is not watched yet is added to the watch list first, through the existing watch rules (§4.1: it must be in the app's last repo discovery).
+2. **Choose machines.**
+   - **The list:** every machine, eligible ones first.
+   - **Default:** all eligible machines, one runner each. The count per machine is editable, 1–8.
+   - **Ineligible machines** are shown, unticked and disabled, each with its one-line reason and fix (see Eligibility).
+   - **Labels:** fixed and shown, not free text: the default labels (`self-hosted`, OS, arch) plus `agentsmith`. Free-text labels are deferred.
+3. **One token prompt.**
+   - **The prompt:** "Paste a GitHub token for `acme/web`". A prefilled link opens GitHub's new fine-grained token page with:
+     - one repository (`acme/web`);
+     - `Administration: write`;
+     - a 1-day expiry;
+     - the name "Agent Smith runners for acme/web".
+
+     The link's query parameters must be checked against GitHub's documented ones before building; where GitHub ignores one, the page lists it as a step.
+   - **Use and storage:** the token is used once, for this request (below), then dropped. It is never written to the database, a log or a response.
+   - **Remember (off by default):** stores it as the existing provision token (write-only `secrets` row, removable in Settings → Advanced). It is then used for later requests instead of asking again, until it expires or is removed.
+   - **No prompt when remembered:** with a provision token already set, step 3 is skipped and the page says which credential will be used.
+4. **Submit.**
+   - **Checks:** the server checks every machine's eligibility again, then mints **one registration token per machine** with `POST /repos/{o}/{r}/actions/runners/registration-token`, before answering. Minting is per machine, not one shared token, so each order is independent and expires on its own.
+   - **Where tokens live:** registration tokens are held **in server memory only**, keyed by order, until delivered or expired. The pasted token is dropped once the last mint returns.
+   - **A failed mint** stops the whole request with GitHub's reason in one line ("This token cannot manage runners on acme/web: it needs Administration: write on that repository."). Tokens already minted are dropped.
+5. **Delivery (agent API).**
+   - **To whom:** each order goes only to its machine: in the `HeartbeatResponse` to that machine's agent credential, on its next heartbeats, until the agent reports it or it expires.
+   - **On the agent:** it runs the existing `runner add` steps (§3.2: verified download, `config.sh` with the token in the environment, `agent.json managed`) as its own account. The work runs in the background and never blocks the heartbeat loop.
+   - **Per machine:** one order at a time.
+6. **Live status per machine.** One line per machine, updated as heartbeats arrive:
+
+   | State | Shown as |
+   |---|---|
+   | `waiting` | Waiting for the machine (expires in 52 min) |
+   | `creating` | Creating 2 runners: downloading |
+   | `registered` | Registered `build-1-3f2a`, `build-1-9c01` |
+   | `online` | Online on GitHub, from GitHub's runner list or the next runner snapshot showing the listener |
+   | `failed` | Failed, with the reason in one line, and Retry for that machine (asks for a token again unless one is remembered) |
+   | `expired` | Expired before the machine picked it up, with Retry |
+
+   - **`registered`:** the agent's report.
+   - **`online`:** GitHub's runner list shows the runner online (needs Administration: read, which the app has), or the machine's next runner snapshot shows its listener.
+   - **Lifetime:** a request stays on the repo page until dismissed, or for 7 days.
+7. **Make it run.** Once one machine is `online`:
+   - **The `runs-on:` line, exact.** It is `runs-on: [self-hosted, agentsmith]` when all chosen machines share an OS and arch. Otherwise there is one line per pool, such as `runs-on: [self-hosted, agentsmith, macOS, ARM64]`, with a sentence on why mixing pools needs the OS label.
+   - **Before and after:** the repo's busiest workflow file. The server reads its path from the jobs it has, and the UI links to it on GitHub. The diff is shown with only the `runs-on:` line changed. The dashboard never edits the repo.
+   - **Run a test job.** A copyable 10-line workflow, `.github/workflows/agentsmith-hello.yml`, on `workflow_dispatch` and on `push` to that file. It has one job on the label that prints `uname -a` and the runner name. Then:
+     - **The workflow exists** (seen in the repo's runs, or by name in the jobs): **Run a test job** opens GitHub's own "Run workflow" page for it. The dashboard does not dispatch: that would need `Actions: write`, a second permission for one button.
+     - **It doesn't exist:** the same button shows the file to add, with Copy, and "Commit it to the default branch, then press Run workflow on GitHub".
+   - **First job confirmation.**
+     - **What counts:** the first job of that repo that starts after the request on a fleet machine (`ran_on = fleet`, §3.1).
+     - **Shown as:** a green line, "First job ran on build-1 · test · 42s", linking to it.
+     - **Polling:** after Run a test job, the poller reads that repo on its next cycle ahead of the others, for 15 minutes.
+     - **No job:** if nothing arrives in 15 minutes, one line says why it might not have: the workflow isn't on the default branch, `runs-on` doesn't match these labels, or the runners are offline. Each links to its check.
+
+#### Eligibility
+
+A machine is eligible when all of these hold. Each failing check shows one line with its fix, in this order:
+
+| Check | Line shown |
+|---|---|
+| Agent online in the last 2 minutes | "Offline since 14:02" |
+| The agent supports provisioning (it sends `provision` in its heartbeat; see the API) | "Agent too old: upgrade to v0.N" with the upgrade command (§9.1) |
+| Not running as root (`host.runs_as_root` false) | "Agent runs as root, so it only watches runners", with the fix `service install agent --user USER` |
+| Not draining and not drained (§3.4) | "Draining: undrain to add runners" |
+| OS is macOS or Linux | Windows is out of scope |
+| Its managed runners plus the new ones total at most 16 | "At the 16-runner limit" |
+| No order for this machine is waiting or creating | "A request is already in progress" |
+
+Observed runners are never touched, counted or offered: a machine whose only runners are observed is eligible like any other, and its observed runners keep running.
+
+#### Repo page status
+
+- **One line under the repo name:**
+  - "3 runners on 2 machines · 2 online · last fleet job 2m ago";
+  - or "No runners yet" with **Run this repo on my fleet**.
+- **What counts:** managed and observed runners scoped to this repo (from runner snapshots and GitHub's runner list), and the last job with `ran_on = fleet`.
+- **A request in progress** shows its per-machine lines above the line.
+- **Removing runners** from the dashboard is deferred. The page names the command (`agentsmith runner remove NAME` on the machine).
+
+#### Get started checklist (Overview)
+
+- **The steps, in order:**
+  1. **Connect GitHub:** done when connected.
+  2. **Add a machine:** done when one machine has ever heartbeated.
+  3. **Add runners to a repo:** done when one managed runner is online on GitHub for a watched repo.
+  4. **Run a job:** done when one job has `ran_on = fleet`.
+- **Each line:** a check or the next action, and links to its flow.
+- **When it shows:** on Overview until all four are done, then never again. It can be dismissed, which the browser remembers.
+- **Source:** the server computes it (`Overview.setup`), so it is the same in every tab.
+
+#### API (contract changes; `internal/api`)
+
+**Agent API (§5.1).** Both sides are additive. As with drain, a field's presence is the capability signal, so `protocol_version` does not change.
+
+```go
+// Heartbeat.Provision: sent in every heartbeat ([] when there is nothing to
+// report) by an agent that can create runners on order. Absent: the agent
+// cannot, and the server sends it no orders.
+type ProvisionReport struct {
+	ID          string   `json:"id"`                     // the order's id
+	State       string   `json:"state"`                  // accepted | creating | registered | failed | refused
+	RunnerNames []string `json:"runner_names,omitempty"` // as registered
+	Error       string   `json:"error,omitempty"`        // one line, never containing the token
+}
+
+// HeartbeatResponse.Provision: orders for this machine only, resent until
+// the agent reports them or they expire. Never logged or stored by either
+// side; the token reaches config.sh only through its environment (§3.2).
+type ProvisionOrder struct {
+	ID string `json:"id"` // random, 128 bits
+	RunnerProvision        // RunnerSpec (repo, labels, count) + url + registration_token + expires_at
+}
+```
+
+- **The agent:**
+  - It records each order id with its final state in `agent.json` (`orders`, the last 50). It does **not** record the token.
+  - It never runs an order twice, refusing a repeated id, even across restarts.
+  - It reports `refused` for:
+    - an expired order;
+    - an order while running as root or draining;
+    - a repo it cannot parse;
+    - more than 8 runners per order.
+  - A report is resent until the order's id disappears from the server's response.
+- **The server:**
+  - It stores, per order: id, request id, repo, machine, count, labels, state, runner names, error and times (table `provision_orders`, a migration). It never stores the registration token.
+  - On restart, undelivered orders become `expired` ("The server restarted before the machine picked this up").
+  - It accepts a report only for an order of that machine.
+
+**UI API (§5.2).**
+
+| Method | Path | Request → Response |
+|---|---|---|
+| GET | `/api/ui/repos/{owner}/{repo}/runners` | `RepoRunners`: `runners` (machine, name, managed, status, busy, labels), `machines` (`{id, name, os, arch, eligible, reason, fix}`), `last_fleet_job_at`, `provision_credential` (`remembered` \| `none`), `requests` (open `ProvisionRequestState`s) |
+| POST | `/api/ui/repos/{owner}/{repo}/provision` | `ProvisionRequest` `{machines: [{machine_id, count}], token?, remember?}` → 202 `ProvisionRequestState`. `token` is write-only and never echoed or logged; the request body is never logged (§4) |
+| GET | `/api/ui/provision-requests/{id}` | `ProvisionRequestState`: `{id, repo, created_at, created_by, labels, runs_on: [string], machines: [{machine_id, name, count, state, runner_names, error, updated_at, expires_at}], first_job?: {job_id, machine_id, name, duration_s, html_url}}` |
+| DELETE | `/api/ui/provision-requests/{id}` | Cancels orders not yet delivered: their tokens are dropped and their state becomes `cancelled`. Delivered ones run on |
+| GET | `/api/ui/repos/{owner}/{repo}/test-workflow` | `{path, exists, run_url, yaml}` for Run a test job |
+
+`Overview.setup`: `{github, machine, runners, job: bool, dismissible: bool}`. Both new endpoints are CSRF-checked like every UI write. Every request and every order outcome writes one `audit_log` row: who, repo, machine and count, never a token.
+
+#### Limits
+
+- **Count caps:**
+  - at most 8 runners per machine per order;
+  - at most 16 managed runners per machine;
+  - at most 50 machines per request;
+  - one open request per repo (another one answers 409 with the open one's id).
+- **Rate:** at most 10 requests per repo per hour and 30 per dashboard per hour (429 with `Retry-After`). Each request makes one mint call per machine against the pasted token's own GitHub budget, never the poller's.
+- **Expiry:** an order expires at the registration token's `expires_at` (GitHub gives about 1 hour), capped at 1 hour from the request.
+- **The token:** never stored unless Remember is ticked; never logged, echoed or put in a URL. The registration tokens are memory-only and go to exactly one machine each.
+- **Public repos are refused** in this version, with a link to why: a fork's pull request can run code on a self-hosted runner. The override needs its own design.
+
+#### Failure modes
+
+| Failure | What the user sees | What happens |
+|---|---|---|
+| The token is wrong, expired or lacks `Administration: write` | GitHub's reason in one line at submit | Nothing minted, nothing sent |
+| The repo is not in the app's installation | "acme/web is not in the GitHub App's repositories", with the link to add it | Not watched, nothing minted |
+| The machine goes offline before pickup | `waiting`, then `expired` | Its token expires unused on GitHub |
+| The server restarts before pickup | `expired`, with Retry | The tokens were in memory only |
+| The agent crashes mid-creation | `creating` until the next report; then `registered`, or `failed` with the leftover directory named | The order id is on record, so it is never re-run. `runner add` already fails on an existing directory and never uses `--replace` |
+| The download or digest check fails, or the dependency check fails on Linux | `failed` with one line (the Linux fix: `sudo ./bin/installdependencies.sh`) | Nothing registered |
+| `config.sh` fails, for example the token expired between pickup and use | `failed` | The directory is cleaned up as `runner add` does today |
+| The agent is upgraded mid-order | Resumes or `failed` | Orders are idempotent by id |
+| The runner is registered but never online | `registered` for more than 5 minutes shows "Not online on GitHub yet", with the machine's runner state | Keeper rules (§3.2) apply |
+| A drain starts while waiting or creating | `refused` ("Draining") | Drain wins |
+| No job lands after Run a test job | The three-reason line (step 7) | Nothing changes |
+
+#### Security notes (for review)
+
+- **Credentials:**
+  - The shared app stays read-only, per the provisioning opinion: no `Administration: write` on the shared app. Write comes only from a token the owner creates, for one repo, with a short expiry.
+  - The agent's long-lived credential still cannot mint registration tokens. The server can only hand a machine a token minted for a repo the admin chose, in that machine's own authenticated heartbeat response.
+- **What a stolen database or backup yields:** no write credential, unless Remember was ticked; then it holds what the provision token gives today.
+- **What a compromised dashboard yields:** what it can do today with a remembered provision token, plus the pasted token during the minutes a request takes.
+- **Alternative to decide in review:** the browser mints the registration tokens itself (api.github.com allows CORS) and posts only those to the server. The pasted token then never reaches the server. This protects against database or backup theft, but not against a compromised dashboard. The default above (the server mints) keeps one code path with enroll and `up`.
+
 ## 4. Security model
 
 The dashboard is for a private network (Tailscale, WireGuard or a trusted LAN). We defend against: other hosts on the network, a leaked join token or agent credential, a CI job on a runner trying to reach Agent Smith's secrets, and secrets leaking through UI, logs or API.
@@ -631,7 +813,7 @@ The dashboard is for a private network (Tailscale, WireGuard or a trusted LAN). 
   - **Transport.** The plain-HTTP command always turns proxies off (`-x ''`); every pasted command carries `--connect-timeout 10`; no command carries `-L`. Without plain-HTTP approval (§4) no short code is created (400). Known limit: a reverse proxy, CDN or `tailscale serve` in front of the dashboard may log full URLs; the dashboard keeps the long command behind "Show full command" for that case.
 - **Agent credential = heartbeat only.** It authenticates heartbeats for its own machine (the machine id comes from the credential, never from the body). It cannot read dashboard data and cannot mint GitHub tokens. Revoking a machine in the UI deletes the credential; the agent then gets 401 and stops sending.
 - **The only instruction to an agent.** A heartbeat reply holds the time, `server` (information, never an instruction; #77, §9.1) and `drain` (the one instruction: `serve` or `drain`, §3.4). Both are optional on the wire: a server that predates either leaves it out. Nothing in any reply makes an agent download, replace or run anything. `drain` names no runner, path or command. The agent can act on it only by not starting its managed runners and by sending one SIGINT to one that is idle, never SIGKILL. That stop is best effort (§3.4). The credential gains no new call, and §3.4 lists what its heartbeats can now affect.
-- **Runner provisioning.** A registration token is minted only (a) at enroll time, when the admin created the join token with a runner spec, for exactly that repo, and (b) by the operator on their own (`--token -`). Design (§4.2): (c) at `agentsmith up` delivery, when the admin approved the request with a runner spec and the typed code, for exactly that repo. The repo must be on the watch list. The token is handed to `config.sh` through the environment and is never logged, stored or shown.
+- **Runner provisioning.** A registration token is minted only (a) at enroll time, when the admin created the join token with a runner spec, for exactly that repo, and (b) by the operator on their own (`--token -`). Design (§3.5): (d) when the admin runs a repo on the fleet from the dashboard, one per chosen machine, with a token pasted for that request (or the remembered provision token), delivered only in that machine's heartbeat response. Design (§4.2): (c) at `agentsmith up` delivery, when the admin approved the request with a runner spec and the typed code, for exactly that repo. The repo must be on the watch list. The token is handed to `config.sh` through the environment and is never logged, stored or shown.
 - **What a heartbeat response may carry (§9.1).** The informational `server` object (the server's version and protocol window) and the drain instruction (§3.4), which is the only instruction a server gives an agent. `server` is never an instruction, and nothing in any reply makes an agent download, replace or run anything. The agent credential also has one read-only call, `GET /api/agent/v1/credential`, which checks only itself, returns its own machine id and the public `ServerInfo`, and writes nothing.
 - **GitHub token.** Lives only in the server's SQLite `secrets` table (`0600` file in a `0700` dir). No API returns it; Settings shows only "configured". A fine-grained PAT has one repository selection and one permission set, so least privilege needs two tokens: the poll token (`Actions: read` on the watched repos, plus `Administration: read` if you want runner labels) and an optional provision token (`Administration: write` on only the repos where the server may register runners). Registration tokens are minted with the provision token, falling back to the poll token.
 - **Connect GitHub (device flow).** See §4.1. The app connection is read-only; the provision PAT stays the only way to register runners, and the pasted poll PAT stays as a fallback.
@@ -1337,6 +1519,8 @@ Both request bodies carry a top-level integer `protocol_version` (absent or 0 re
 
 `agentsmith up` (design, not built) adds `POST /api/agent/v1/up`, `POST /api/agent/v1/up/poll` and `DELETE /api/agent/v1/up`; §4.2 holds their table, limits and types.
 
+Run a repo on the fleet (design, §3.5) adds `Heartbeat.provision` and `HeartbeatResponse.provision`; §3.5 holds their types.
+
 Enroll answers 502 `bad_gateway` with a fixed message when a runner spec is attached and GitHub refuses to mint the registration token; the join token is not consumed, so the agent can retry.
 
 `Heartbeat.runners` is a full snapshot when `runners_ok` is true; the server replaces that machine's runner set. When false (discovery failed) the server keeps what it had.
@@ -1409,6 +1593,7 @@ type StopAck struct {
 | DELETE | `/api/ui/machines/{id}/drain` | `Machine`. Undrain. Never rate-limited; a serving machine answers 200 unchanged. It has no body and still needs `Origin` and `Content-Type: application/json` |
 | GET | `/api/ui/jobs?window=&repo=&workflow=&name=&machine=&ran_on=&provider=&status=&conclusion=&branch=&limit=&cursor=` | `List[Job]` (newest first by `created_at`, then id; `window` filters on `created_at`, default 30d; `machine` is a machine id; `name` and `branch` are exact) |
 | GET | `/api/ui/repos?window=` | `List[RepoRollup]` (repo → workflows → jobs) |
+| (design) | `/api/ui/repos/{owner}/{repo}/runners`, `…/provision`, `…/test-workflow`, `/api/ui/provision-requests/{id}` | Run a repo on the fleet; see §3.5 |
 | GET | `/api/ui/benchmarks?repo=&workflow=&window=` | `Benchmarks` (empty repo/workflow → the busiest pair) |
 | GET | `/api/ui/capacity?window=` | `Capacity` |
 | GET / PUT | `/api/ui/settings` | `Settings` (unknown fields in a PUT body are ignored) |
@@ -1908,7 +2093,7 @@ UI, and end to end:
 
 Dark, dense, numbers in a monospace face with tabular figures. The sidebar has a light / dark / system theme switch (system, the default, follows the OS; the choice is remembered in the browser). Icons are a vendored subset of Lucide (ISC), drawn inline with `currentColor`; machines show a neutral platform glyph (not a vendor logo) beside their OS. Neutral greys, one accent variable, status colours as variables (pass, fail, running, queued, warn, offline); every status also has a shape or a word, never colour alone. Left nav: Overview · Machines · Jobs · Repos · Benchmarks · Capacity · Settings.
 
-1. **Overview:** cards (machines online/busy, runners busy/online, jobs in window with success %, utilization %, queue p50/p95, job minutes that ran outside the fleet on hosted/other runners); busy vs online runners over time; running now (unconfirmed jobs, §3.1, are listed and marked but not counted); last 20 jobs; GitHub poll status. With a drain anywhere (§3.4): the machines card adds "1 draining", and a Draining row lists each such machine with its one-line state, marked "last known" when stale.
+1. **Overview:** design (§3.5): a Get started checklist (Connect GitHub → Add a machine → Add runners to a repo → Run a job) until done. Cards (machines online/busy, runners busy/online, jobs in window with success %, utilization %, queue p50/p95, job minutes that ran outside the fleet on hosted/other runners); busy vs online runners over time; running now (unconfirmed jobs, §3.1, are listed and marked but not counted); last 20 jobs; GitHub poll status. With a drain anywhere (§3.4): the machines card adds "1 draining", and a Draining row lists each such machine with its one-line state, marked "last known" when stale.
    **Runners chart:** three states over time, never colour alone. *No data* (`null` buckets): a hatched band labelled "No data", never drawn as zero. *Idle* (sampled, none busy): the baseline is drawn. *Busy*: the busy-runner area over the online-runner area. The y axis is in whole runners, 0 to the fleet's runner count (or the highest online average, if higher). One line above the chart: "Busy in 14% of sampled 5 min intervals · peak 3 of 3 · no data 45 min" ("hours" for 7d). Busy %: the share of buckets with data in which a runner was busy; buckets without data are left out. Peak: the highest busy average rounded up, a lower bound on runners busy at once; a peak above today's runner count reads "peak 5 (fleet now 3)". Hover and arrow keys name each bucket's state. No prose.
 2. **Machines:** table (name, OS/arch, status with "last seen" for offline machines, busy of online runners, CPU, RAM and disk each as a 24 h sparkline on a shared 0–100% scale plus the current %, 24 h utilization). Hovering or focusing a sparkline shows the hour and its value; an hour-less series draws only the baseline. Offline rows show last-known values muted and no current runner counts. **Machine detail:** H1 with status; tiles for CPU, memory, disk and busy runners ("Now", or one timestamped "Last reported" snapshot when offline); CPU, memory, load and average-busy-runner charts with their latest value (1 h / 24 h / 7 d; one empty row when the window has no samples); runners (name, status, managed or read-only, labels; scope, GitHub status, version and directory id behind an info button); recent jobs. A Manage menu holds Rename, Host details and Disconnect (revoke, confirmed in a dialog with Cancel). **Drain (§3.4):**
    - **Table:** the status cell adds a drain chip with the one-line state from §3.4, a shape and a word, never colour alone.
@@ -1920,7 +2105,7 @@ Dark, dense, numbers in a monospace face with tabular figures. The sidebar has a
    - **Disconnect dialog:** enabled when drained. Otherwise it shows the state, for example "Last known: drained 14:02", and a checkbox "Disconnect without draining" enables it and sends `force`.
    - **No prose:** every drain state is one line; there is no explanatory paragraph.
 3. **Jobs:** filterable, paginated table (job, repo, workflow, branch, ran on, queue, duration, result, started) linking to GitHub. An unconfirmed open job (§3.1) shows "Running? · since <time>" in place of a running duration. The Provider filter lists every provider (§3.1.1); outside the fleet the runner cell names the provider.
-4. **Repos:** repo → workflow → job drill-down with runs, success %, p50/p95, minutes, queue p95, machine split (one stacked-bar segment per fleet machine and per provider).
+4. **Repos:** repo → workflow → job drill-down with runs, success %, p50/p95, minutes, queue p95, machine split (one stacked-bar segment per fleet machine and per provider). Design (§3.5): each repo has a runner status line and **Run this repo on my fleet**.
 5. **Benchmarks:** repo and workflow pickers; job × runner matrix: fleet machines, then providers outside the fleet; each cell shows median duration and median queue time side by side, fastest marked, ratio.
 6. **Capacity:** the model in sentences and numbers, per pool, with hints.
 7. **Settings** holds settings only: the GitHub card and one collapsed **Advanced**.
