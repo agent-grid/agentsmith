@@ -42,6 +42,10 @@ const HEALTHY = (() => { try { return sessionStorage.getItem('agentsmith.mock') 
 const SCENARIO = (() => { try { return sessionStorage.getItem('agentsmith.mock') || ''; } catch { return ''; } })();
 const HISTORY_DAYS = 10;
 const DATA_START = T0 - HISTORY_DAYS * DAY;
+// A fleet-wide sample gap (a network outage) 8 h before load, 45 min long,
+// so the Overview runner chart shows "no data". ?mock=healthy has none.
+const OUTAGE = HEALTHY ? null : [T0 - 8 * HOUR, T0 - 8 * HOUR + 45 * MIN];
+const inOutage = t => !!OUTAGE && t >= OUTAGE[0] && t < OUTAGE[1];
 const PUBLIC_URL = 'https://agentsmith.example.com';
 // This server's build and protocol window (SPEC.md §9.1).
 const SERVER_VERSION = 'v0.4.0';
@@ -547,7 +551,7 @@ function sampleWindow(win) {
 // Did machine m report samples at b0? Offline time and time before the
 // history starts have none.
 function hasSamples(m, b0) {
-  return b0 >= DATA_START && b0 >= m.created_at && machineOnline(m, b0);
+  return b0 >= DATA_START && b0 >= m.created_at && machineOnline(m, b0) && !inOutage(b0);
 }
 
 function cpuFor(m, busyFrac, b0) {
@@ -616,14 +620,16 @@ function overview(q, mode) {
   const fleet = all.filter(j => j.ran_on === 'fleet' && j.conclusion !== 'skipped');
   const size = bucketSize(win);
   const series = buckets(win, now, size).map(([b0, b1, bt]) => {
-    const online = onlineAvg(data, b0, b1, null);
-    const busy = online ? busyAvg(data, b0, b1, null, now) : 0;
+    // No machine sampled: no data (null), never 0 (SPEC §5.2).
+    const sampled = machines.some(m => hasSamples(m, b0));
+    const online = sampled ? onlineAvg(data, b0, b1, null) : null;
+    const busy = !sampled ? null : online ? busyAvg(data, b0, b1, null, now) : 0;
     let started = 0;
     if (data.jobs.length) {
       for (let i = firstStartAtOrAfter(b0); i < FLEET.length && FLEET[i].start < b1; i++) if (FLEET[i].start <= now) started++;
     }
     let cpu = null;
-    const ms = machines.filter(m => b0 >= DATA_START && machineOnline(m, b0));
+    const ms = machines.filter(m => b0 >= DATA_START && machineOnline(m, b0) && !inOutage(b0));
     if (ms.length) {
       cpu = round1(ms.reduce((a, m) => {
         const ids = new Set([m.id]);
@@ -655,7 +661,7 @@ function overview(q, mode) {
     other_minutes: minutesOn('other'),
     running: live,
     recent,
-    timeseries: series.map(p => ({ t: iso(p.bt), jobs_started: p.started, busy_runners: Math.round(p.busy * 100) / 100, online_runners: round1(p.online), cpu_pct: p.cpu })),
+    timeseries: series.map(p => ({ t: iso(p.bt), jobs_started: p.started, busy_runners: p.busy === null ? null : Math.round(p.busy * 100) / 100, online_runners: p.online === null ? null : round1(p.online), cpu_pct: p.cpu })),
     github: githubStatus(mode, now),
     agents: agentCounts(machines, now),
     draining: machines.filter(hasDrain).map(m => drainSummary(m, drainView(data, m, now)))

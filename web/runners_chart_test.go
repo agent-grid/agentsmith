@@ -1,0 +1,80 @@
+package web
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// runChartsJS runs a script against static/js/charts.js under Node, and
+// skips where Node is not installed (see runDrainJS).
+func runChartsJS(t *testing.T, body string) string {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	dir := t.TempDir()
+	if err := os.CopyFS(filepath.Join(dir, "js"), os.DirFS("static/js")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"type": "module"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "check.mjs")
+	if err := os.WriteFile(script, []byte(`import * as ch from "./js/charts.js";`+"\n"+body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// The y axis is in whole runners and tops out at the fleet's runner count.
+func TestRunnersChartWholeTicks(t *testing.T) {
+	got := runChartsJS(t, `for (const m of [0, 1, 2.5, 3, 6, 7, 9, 10, 13, 24]) console.log(m, ch.wholeTicks(m).join(","));`)
+	want := strings.Join([]string{
+		"0 0,1", "1 0,1", "2.5 0,1,2,3", "3 0,1,2,3", "6 0,1,2,3,4,5,6",
+		"7 0,2,4,7", "9 0,3,6,9", "10 0,2,4,6,8,10", "13 0,3,6,9,13", "24 0,6,12,18,24",
+	}, "\n")
+	if got != want {
+		t.Fatalf("ticks\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Busy % counts only buckets with data; null buckets are no data, never
+// idle. Peak is the highest busy average rounded up.
+func TestRunnersChartSummary(t *testing.T) {
+	got := runChartsJS(t, `
+const p = (on, busy) => ({ t: "2026-01-01T00:00:00Z", online_runners: on, busy_runners: busy });
+const cases = {
+  // 4 buckets with data, 1 busy, 2 offline: 25%, not 1 in 6.
+  gaps: [p(2, 0), p(2, 1.4), p(null, null), p(null, null), p(2, 0), p(2, 0)],
+  // A machine added mid-window: no data before it, then busy throughout.
+  added: [p(null, null), p(null, null), p(1, 1), p(1, 1)],
+  // A sampled idle fleet is 0%, not no data.
+  idle: [p(3, 0), p(3, 0)],
+  // Nothing sampled: busy % is unknown, never 0.
+  none: [p(null, null), p(null, null)],
+  // An exact average of 2 stays 2; a tiny busy average still counts.
+  exact: [p(3, 2), p(3, 0.01)],
+};
+for (const [k, pts] of Object.entries(cases)) {
+  const s = ch.runnerSummary(pts, 300);
+  console.log(k, s.buckets, s.busyPct, s.peak, s.maxOnline, s.noDataS);
+}`)
+	want := strings.Join([]string{
+		"gaps 4 25 2 2 600",
+		"added 2 100 1 1 600",
+		"idle 2 0 0 3 0",
+		"none 0 null 0 0 600",
+		"exact 2 100 2 3 0",
+	}, "\n")
+	if got != want {
+		t.Fatalf("summary\n%s\nwant\n%s", got, want)
+	}
+}

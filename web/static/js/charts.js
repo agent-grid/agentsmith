@@ -86,51 +86,154 @@ function yAxis(svg, max, left, top, plotH, width, fmt, steps = 4) {
   }
 }
 
-// Stacked bars: busy runners drawn inside online runners per bucket.
-// points: [{t, online_runners, busy_runners}]
-// yLabel names the measure above the y axis ('Average runners'); label is
-// the accessible name. Arrow keys step through buckets (see keyNav).
-export function utilBars(container, points, { height = 180, onHover, yLabel, label } = {}) {
+// Whole-runner y ticks from 0 to max (max ≥ 1): every runner up to 6, then
+// at most 6 ticks on a round step, preferring one that divides max. max is
+// always the top tick; a multiple too close to it to label apart is dropped.
+export function wholeTicks(max) {
+  const top = Math.max(1, Math.ceil(max));
+  let step = 1;
+  if (top > 6) {
+    const fits = [2, 3, 4, 5, 6, 8, 10, 20, 25, 50, 100, 200, 250, 500].filter(k => top / k <= 5);
+    const least = fits[0] || Math.ceil(top / 5);
+    step = fits.find(k => k <= least * 2 && top % k === 0) || least;
+  }
+  const out = [];
+  for (let v = 0; v < top; v += step) if (v === 0 || top - v >= step * 0.75) out.push(v);
+  out.push(top);
+  return out;
+}
+
+// Runner-series facts for the Overview summary line. points: OverviewPt[]
+// where online_runners and busy_runners are null for buckets without data.
+//   busyPct  share of buckets with data in which a runner was busy (null
+//            when no bucket has data); buckets without data are left out
+//   peak     highest busy average rounded up: a lower bound on runners busy
+//            at once (an average above k means k + 1 were busy at some time)
+//   noDataS  seconds of the window without data; stepS: the bucket length
+export function runnerSummary(points, stepS) {
+  const has = (points || []).filter(p => isNum(p.busy_runners));
+  const busy = has.filter(p => p.busy_runners > 0).length;
+  const maxBusy = has.reduce((a, p) => Math.max(a, p.busy_runners), 0);
+  return {
+    buckets: has.length,
+    busyPct: has.length ? (100 * busy) / has.length : null,
+    peak: Math.max(0, Math.ceil(maxBusy - 1e-6)),
+    maxOnline: has.reduce((a, p) => Math.max(a, isNum(p.online_runners) ? p.online_runners : 0), 0),
+    noDataS: ((points || []).length - has.length) * stepS,
+  };
+}
+
+let hatchSeq = 0;
+
+// Runner states over time (Overview), one bucket per point:
+//   no data  online_runners/busy_runners null: a hatched band, labelled
+//            "No data" where it is wide enough; never drawn as zero
+//   idle     sampled, none busy: the baseline is drawn
+//   busy     the busy-runner area over the online-runner area
+// points: OverviewPt[] oldest first; stepMs: the bucket length; max: the
+// fleet's runner count (the y axis tops out at it, in whole runners).
+// tip(p) → [line, sub] for the hover and keyboard tip; label names the chart.
+export function runnerStates(container, points, { height = 170, stepMs, max = 1, tip, label, yLabel } = {}) {
+  if (sparkOwner && !sparkOwner.isConnected) hideSparkTip();
   const width = Math.max(320, container.clientWidth || 800);
-  const left = 34, right = 4, top = yLabel ? 20 : 8, bottom = 20;
+  const left = 34, right = 6, top = yLabel ? 20 : 8, bottom = 20;
   const plotW = width - left - right;
   const plotH = height - top - bottom;
   const svg = frame(width, height);
-  const maxV = niceMax(Math.max(1, ...points.map(p => Math.max(p.online_runners || 0, p.busy_runners || 0))));
-  yAxis(svg, maxV, left, top, plotH, width, v => (Number.isInteger(v) ? String(v) : v.toFixed(1)));
+  svg.classList.add('runner-states');
+  const ticks = wholeTicks(max);
+  const maxV = ticks[ticks.length - 1];
+  const base = top + plotH;
+  const yAt = v => base - (Math.max(0, Math.min(v, maxV)) / maxV) * plotH;
+  for (const v of ticks) {
+    const y = yAt(v);
+    svg.appendChild(s('line', { class: 'grid', x1: left, x2: width - right, y1: y.toFixed(1), y2: y.toFixed(1) }));
+    svg.appendChild(s('text', { x: left - 6, y: (y + 3).toFixed(1), 'text-anchor': 'end' }, String(v)));
+  }
   if (yLabel) svg.appendChild(s('text', { class: 'axis-label', x: 0, y: 10 }, yLabel));
   const n = points.length;
   if (n === 0) return svg;
   const bw = plotW / n;
-  const show = keyNav(svg, n, {
-    label, onPoint: i => onHover && onHover(points[i]),
-    cursorAt: i => [left + i * bw, top, bw, plotH],
-  });
-  const gap = bw > 4 ? Math.min(2, bw * 0.2) : 0;
+  const xAt = i => left + i * bw;
+  const known = p => isNum(p.online_runners) && isNum(p.busy_runners);
+
+  // Runs of consecutive buckets with and without data.
+  const runs = [];
   points.forEach((p, i) => {
-    const x = left + i * bw;
-    const on = Math.max(0, p.online_runners || 0);
-    const busy = Math.max(0, Math.min(on || Infinity, p.busy_runners || 0));
-    const hOn = (on / maxV) * plotH;
-    const hBusy = (busy / maxV) * plotH;
-    const g = s('g', null);
-    g.appendChild(s('rect', { class: 'online', x: x.toFixed(2), y: (top + plotH - hOn).toFixed(2), width: Math.max(0.6, bw - gap).toFixed(2), height: hOn.toFixed(2) }));
-    if (hBusy > 0) {
-      g.appendChild(s('rect', { class: 'busy', x: x.toFixed(2), y: (top + plotH - hBusy).toFixed(2), width: Math.max(0.6, bw - gap).toFixed(2), height: hBusy.toFixed(2) }));
+    const k = known(p);
+    const last = runs[runs.length - 1];
+    if (last && last.known === k) last.end = i + 1;
+    else runs.push({ known: k, start: i, end: i + 1 });
+  });
+
+  const id = `hatch-${++hatchSeq}`;
+  const pat = s('pattern', { id, class: 'hatch', patternUnits: 'userSpaceOnUse', width: 6, height: 6, patternTransform: 'rotate(45)' });
+  pat.appendChild(s('line', { x1: 0, y1: 0, x2: 0, y2: 6 }));
+  svg.appendChild(s('defs', null, pat));
+
+  const stepPath = (run, val) => {
+    let d = `M${xAt(run.start).toFixed(1)} ${base}`;
+    for (let i = run.start; i < run.end; i++) {
+      const y = yAt(val(points[i])).toFixed(1);
+      d += ` L${xAt(i).toFixed(1)} ${y} L${xAt(i + 1).toFixed(1)} ${y}`;
     }
-    // hit area
-    const hit = s('rect', { x: x.toFixed(2), y: top, width: Math.max(1, bw).toFixed(2), height: plotH, fill: 'transparent' });
-    if (onHover) {
-      hit.addEventListener('mouseenter', () => (show ? show(i) : onHover(p)));
+    return `${d} L${xAt(run.end).toFixed(1)} ${base} Z`;
+  };
+  let labelEnd = 0;
+  for (const run of runs) {
+    const x0 = xAt(run.start), x1 = xAt(run.end);
+    if (!run.known) {
+      const g = s('g', { class: 'nodata' });
+      g.appendChild(s('rect', { class: 'nodata-fill', x: x0.toFixed(1), y: top, width: (x1 - x0).toFixed(1), height: plotH }));
+      g.appendChild(s('rect', { x: x0.toFixed(1), y: top, width: (x1 - x0).toFixed(1), height: plotH, fill: `url(#${id})` }));
+      // Label inside a wide band; above a narrow one, in the top margin,
+      // unless it would run into the y label or an earlier label.
+      const mid = (x0 + x1) / 2;
+      if (x1 - x0 >= 52) {
+        g.appendChild(s('text', { class: 'nodata-label', x: mid.toFixed(1), y: (top + plotH / 2 + 3).toFixed(1), 'text-anchor': 'middle' }, 'No data'));
+      } else if (top >= 16 && mid - 22 > Math.max(left + 40, labelEnd) && mid + 22 < width - right) {
+        g.appendChild(s('text', { class: 'nodata-label above', x: mid.toFixed(1), y: top - 5, 'text-anchor': 'middle' }, 'No data'));
+        labelEnd = mid + 26;
+      }
+      svg.appendChild(g);
+      continue;
     }
-    g.appendChild(hit);
-    svg.appendChild(g);
+    svg.appendChild(s('path', { class: 'online', d: stepPath(run, p => p.online_runners) }));
+    svg.appendChild(s('path', { class: 'busy', d: stepPath(run, p => Math.min(p.busy_runners, p.online_runners || p.busy_runners)) }));
+    // Idle reads as a visible baseline wherever there is data.
+    svg.appendChild(s('line', { class: 'baseline', x1: x0.toFixed(1), x2: x1.toFixed(1), y1: base - 0.75, y2: base - 0.75 }));
+  }
+
+  const timeOf = t => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
+  const tipAt = i => {
+    if (!tip) return;
+    const r = svg.getBoundingClientRect();
+    const [line, sub] = tip(points[i]);
+    const t = Date.parse(points[i].t);
+    showSparkTip(svg, r.left + ((xAt(i) + bw / 2) / width) * r.width, r.top + (top / height) * r.height,
+      [line, `${timeOf(t)}–${timeOf(t + stepMs)}${sub ? ` · ${sub}` : ''}`]);
+  };
+  const show = keyNav(svg, n, { label, onPoint: tipAt, cursorAt: i => [xAt(i), top, bw, plotH] });
+  points.forEach((p, i) => {
+    const hit = s('rect', { x: xAt(i).toFixed(2), y: top, width: Math.max(1, bw).toFixed(2), height: plotH, fill: 'transparent' });
+    hit.addEventListener('mouseenter', () => show(i));
+    svg.appendChild(hit);
   });
   const cur = svg.querySelector('.cursor');
   if (cur) svg.appendChild(cur);
-  for (const tk of xTicks(points, plotW)) {
-    const x = left + tk.idx * bw + bw / 2;
-    svg.appendChild(s('text', { x: x.toFixed(1), y: height - 5, 'text-anchor': tk.idx === 0 ? 'start' : tk.idx === n - 1 ? 'end' : 'middle' }, tk.label));
+  const reset = () => { if (cur) cur.setAttribute('width', 0); hideSparkTip(); };
+  svg.addEventListener('mouseleave', () => { if (document.activeElement !== svg) reset(); });
+  svg.addEventListener('blur', reset);
+
+  const t0 = Date.parse(points[0].t);
+  const span = Math.max(1, n * stepMs);
+  const count = Math.max(2, Math.min(8, Math.floor(plotW / 120)));
+  let prevT;
+  for (let k = 0; k < count; k++) {
+    const t = t0 + (span * k) / (count - 1);
+    const x = left + (plotW * k) / (count - 1);
+    svg.appendChild(s('text', { x: x.toFixed(1), y: height - 5, 'text-anchor': k === 0 ? 'start' : k === count - 1 ? 'end' : 'middle' }, tickLabel(t, span, prevT)));
+    prevT = t;
   }
   return svg;
 }
