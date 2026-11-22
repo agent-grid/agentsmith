@@ -108,6 +108,12 @@ expect fail missing-runs-on 'jobs:
   a:
     steps: [{run: true}]'
 expect fail not-yaml 'jobs: [unclosed'
+expect fail dotfile 'jobs:
+  a:
+    runs-on: ubuntu-latest' .hidden.yml
+expect fail dotfile-yaml 'jobs:
+  a:
+    runs-on: ubuntu-latest' .hidden.yaml
 
 # The repo's own workflows must pass.
 if sh "$check" "$here/../.github/workflows" >/dev/null 2>&1; then

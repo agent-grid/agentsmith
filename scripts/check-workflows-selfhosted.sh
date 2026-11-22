@@ -28,8 +28,9 @@ fi
 
 bad=0
 found=0
-for f in "$dir"/*.yml "$dir"/*.yaml; do
-	[ -e "$f" ] || continue
+# Every file GitHub could load as a workflow, dotfiles included.
+for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
+	[ -f "$f" ] || continue
 	found=1
 	# Jobs whose runs-on is not a list starting with "self-hosted", or that
 	# call a reusable workflow.
