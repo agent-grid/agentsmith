@@ -165,10 +165,13 @@ export function connectCard(ctx, st, { demo = false } = {}) {
     demo ? h('p', { class: 'small muted' }, 'Demo mode: at most 3 tokens, each expiring in a day. The agent sees the demo\'s fake fleet.') : null,
     h('div', { class: 'row ca-head' }, h('h3', null, 'API tokens'), h('span', { class: 'spacer', style: 'flex:1' }), createBtn),
     list, msg].filter(Boolean));
-  reload();
+  const loaded = reload();
   const section = h('section', { class: 'panel', id: 'connect-agent', 'data-scope': 'panel:Connect an agent' },
     h('div', { class: 'panel-head' }, h('h2', null, 'Connect an agent'), h('span', { class: 'spacer' })),
     h('div', { class: 'panel-body' }, body));
+  // Resolves once the first token list (or its error) has rendered; tests
+  // await it instead of guessing a delay (#147).
+  section.loaded = loaded;
   return section;
 }
 

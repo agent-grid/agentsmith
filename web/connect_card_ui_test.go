@@ -56,7 +56,7 @@ process.exit(0);
 func TestConnectCardRenders(t *testing.T) {
 	out := runConnectJS(t, `
 const card = connectCard(ctx, { public_url: "https://dash.example.com" });
-await new Promise(r => setTimeout(r, 600));
+await card.loaded;
 console.log(card.textContent.replace(/\s+/g, " ").trim());
 const demo = connectCard(ctx, { public_url: "https://dash.example.com" }, { demo: true });
 console.log("DEMO:" + demo.textContent.includes("Demo mode: at most 3 tokens"));
