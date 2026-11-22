@@ -37,7 +37,7 @@ type cli struct {
 	// writeConfig persists server.json (saveConfig; replaceable in tests).
 	writeConfig func(Config) error
 	// health replaces server doctor's GET /healthz in tests (nil: real).
-	health func(ctx context.Context, publicURL string) error
+	health func(ctx context.Context, publicURL string) (healthInfo, error)
 	// now and sleep drive server drain --wait in tests (nil: real time).
 	now   func() time.Time
 	sleep func(time.Duration)

@@ -132,3 +132,37 @@ func TestLaunchdLeavesCurrentJobOnLintFailureAndRestoresOnBootstrapFailure(t *te
 		})
 	}
 }
+
+func TestServiceInstallRefusesDevFlags(t *testing.T) {
+	for _, args := range [][]string{
+		{"install", "server", "--dev"},
+		{"install", "server", "--dev-ui", "/home/runner/src"},
+		{"install", "server", "-dev-ui=/home/runner/src"},
+		{"install", "server", "--dev-signin-file", "/home/runner/link"},
+		{"install", "server", "--data-dir", "/home/runner/data", "--dev=true"},
+		{"install", "agent", "--dev"},
+	} {
+		err := Main(args)
+		if err == nil || !strings.Contains(err.Error(), "never runs a dev server") {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+	// A flag value that looks like a dev flag is a value (Codex nit).
+	for _, args := range [][]string{{"--data-dir", "--dev"}, {"--data-dir", "--dev-ui"}, {"--user", "runner", "--data-dir", "/home/runner/dev"}} {
+		if _, _, err := parseFlags("install", "server", args); err != nil {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+	if _, dir, _ := parseFlags("install", "server", []string{"--data-dir", "--dev"}); dir != "--dev" {
+		t.Errorf("data dir %q", dir)
+	}
+	// The units service install writes never carry a dev flag.
+	for _, role := range []string{"server", "agent"} {
+		u := unit{role: role, binary: "/opt/agentsmith", accountHome: "/home/runner", home: "/home/runner/.agentsmith", dataDir: "/home/runner/data"}
+		for _, b := range [][]byte{renderPlist(u), renderSystemd(u)} {
+			if strings.Contains(string(b), "--dev") || strings.Contains(string(b), "AGENTSMITH_DEV_UI") {
+				t.Errorf("%s unit carries dev mode:\n%s", role, b)
+			}
+		}
+	}
+}

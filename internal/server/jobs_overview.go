@@ -189,21 +189,27 @@ func overviewSeries(from time.Time, d time.Duration, starts map[int]int, samples
 		grouped[i][sample.MachineID] = current
 	}
 	for i, machines := range grouped {
-		var cpu float64
-		var counted int
+		var cpu, online, busy float64
+		var counted, sampled int
 		for _, values := range machines {
 			if values.CPUSeconds > 0 {
 				cpu += values.CPU / values.CPUSeconds
 				counted++
 			}
 			if values.Seconds > 0 {
-				points[i].OnlineRunners += values.Online / values.Seconds
-				points[i].BusyRunners += values.Busy / values.Seconds
+				online += values.Online / values.Seconds
+				busy += values.Busy / values.Seconds
+				sampled++
 			}
 		}
 		if counted > 0 {
 			value := cpu / float64(counted)
 			points[i].CPUPct = &value
+		}
+		// A bucket without one eligible runner sample stays null: no data,
+		// not an idle fleet (SPEC.md §5.2).
+		if sampled > 0 {
+			points[i].OnlineRunners, points[i].BusyRunners = &online, &busy
 		}
 	}
 	return points

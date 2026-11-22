@@ -199,12 +199,20 @@ func (l *loginLimiter) sweep(now time.Time) {
 	}
 }
 
-// sessionCookieName is the session cookie's name: "as_session" when the
-// server listens on the default port 7878 (or the port is unknown), else
-// "as_session_<port>". Browsers scope cookies by host, not port, so two
-// dashboards on one host (production and a preview) would otherwise log
-// each other out. Login, logout and every session check use this name.
+// devSessionCookie is the session cookie of a --dev server, so a local dev
+// session never collides with a production one.
+const devSessionCookie = "as_dev_session"
+
+// sessionCookieName is the session cookie's name: "as_dev_session" in
+// --dev; else "as_session" when the server listens on the default port 7878
+// (or the port is unknown), and "as_session_<port>" on any other port.
+// Browsers scope cookies by host, not port, so two dashboards on one host
+// (production and a preview) would otherwise log each other out. Login,
+// logout, the dev sign-in and every session check use this name.
 func (s *Server) sessionCookieName() string {
+	if s.Cfg.Dev {
+		return devSessionCookie
+	}
 	return cookieNameFor(s.Cfg.Listen)
 }
 
@@ -221,6 +229,11 @@ func (s *Server) hasSession(r *http.Request) bool {
 	c, err := r.Cookie(s.sessionCookieName())
 	if err != nil || len(c.Value) < 32 || len(c.Value) > 128 {
 		return false
+	}
+	// A dev session (devauth.go) lives in memory only: production, which
+	// has no s.dev, never accepts one, even on the same data dir.
+	if s.dev != nil && s.dev.sessionValid(hashToken(c.Value), s.Now()) {
+		return true
 	}
 	ok, err := s.Store.SessionValid(r.Context(), hashToken(c.Value), s.Now())
 	if err != nil {
@@ -303,6 +316,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 // handleLogout: POST /api/ui/logout (behind requireSession).
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(s.sessionCookieName()); err == nil {
+		if s.dev != nil {
+			s.dev.endSession(hashToken(c.Value))
+		}
 		s.discardSessionFlow(hashToken(c.Value))
 		if err := s.Store.DeleteSession(r.Context(), hashToken(c.Value)); err != nil {
 			s.internalError(w, r, err)

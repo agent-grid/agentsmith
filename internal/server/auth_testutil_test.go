@@ -39,6 +39,12 @@ type testEnv struct {
 
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
+	return newTestEnvWith(t, nil)
+}
+
+// newTestEnvWith is newTestEnv with the config adjusted before New.
+func newTestEnvWith(t *testing.T, adjust func(*Config)) *testEnv {
+	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, dbFileName))
 	if err != nil {
@@ -46,6 +52,9 @@ func newTestEnv(t *testing.T) *testEnv {
 	}
 	t.Cleanup(func() { st.Close() })
 	cfg := Config{DataDir: dir, Listen: "127.0.0.1:7878", PublicURL: "http://127.0.0.1:7878"}
+	if adjust != nil {
+		adjust(&cfg)
+	}
 	srv, err := New(cfg, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)

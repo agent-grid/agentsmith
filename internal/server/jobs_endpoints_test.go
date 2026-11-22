@@ -124,8 +124,8 @@ func TestJobsDashboardContract(t *testing.T) {
 		}
 	}
 	for _, point := range overview.Timeseries {
-		if point.CPUPct != nil {
-			t.Fatal("empty sample bucket has CPU data")
+		if point.CPUPct != nil || point.OnlineRunners != nil || point.BusyRunners != nil {
+			t.Fatal("empty sample bucket has CPU or runner data")
 		}
 	}
 
@@ -219,6 +219,17 @@ func TestDemoMakesEachJobsEndpointUseful(t *testing.T) {
 		len(overview.Running) == 0 || overview.UtilizationPct == nil || overview.Jobs.Count < 1200 ||
 		overview.HostedMinutes <= 0 || overview.OtherMinutes <= 0 {
 		t.Fatal("demo overview is missing fleet and job data")
+	}
+	// The demo's fleet-wide outage reads as no data (null), never 0.
+	decodeEndpoint(t, request("/api/ui/overview?window=24h"), &overview)
+	gaps := 0
+	for _, p := range overview.Timeseries {
+		if p.BusyRunners == nil {
+			gaps++
+		}
+	}
+	if gaps < 8 || gaps > 10 {
+		t.Fatalf("demo 24h series has %d null buckets, want the 45 min outage", gaps)
 	}
 	var jobs api.List[api.Job]
 	decodeEndpoint(t, request("/api/ui/jobs?status=queued"), &jobs)

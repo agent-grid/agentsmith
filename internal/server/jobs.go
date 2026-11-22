@@ -36,6 +36,11 @@ func (s *Server) startJobs(ctx context.Context) {
 		s.goBackground(func() { s.keepDemoAlive(ctx) })
 		return
 	}
+	if s.Cfg.Dev {
+		// A dev server never spends the shared GitHub request budget.
+		s.Log.Info("GitHub polling is off in --dev")
+		return
+	}
 	s.goBackground(func() { s.pollLoop(ctx) })
 }
 

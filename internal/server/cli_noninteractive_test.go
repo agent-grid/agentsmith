@@ -193,7 +193,7 @@ func doctorCheck(report api.DoctorReport, name string) api.DoctorCheck {
 }
 
 func TestServerDoctor(t *testing.T) {
-	healthy := func(context.Context, string) error { return nil }
+	healthy := func(context.Context, string) (healthInfo, error) { return healthInfo{}, nil }
 
 	t.Run("not initialised", func(t *testing.T) {
 		c := newTestCLI("")
@@ -243,7 +243,7 @@ func TestServerDoctor(t *testing.T) {
 			t.Fatal(err)
 		}
 		c := newTestCLI("")
-		c.health = func(context.Context, string) error { return errors.New("no answer") }
+		c.health = func(context.Context, string) (healthInfo, error) { return healthInfo{}, errors.New("no answer") }
 		err := c.main([]string{"doctor", "--data-dir", dir})
 		if cliutil.Code(err) != cliutil.CheckFailed {
 			t.Fatalf("want exit 6, got %v", err)
@@ -426,7 +426,7 @@ func TestMoreUsageExitCodes(t *testing.T) {
 
 func TestServerDoctorQuotesPaths(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "my data $(touch x)")
-	report := serverDoctor(context.Background(), dir, func(context.Context, string) error { return nil })
+	report := serverDoctor(context.Background(), dir, func(context.Context, string) (healthInfo, error) { return healthInfo{}, nil })
 	fix := doctorCheck(report, "server.data_dir").Fix
 	if !strings.Contains(fix, "'"+dir+"'") {
 		t.Fatalf("path not shell-quoted in %q", fix)
@@ -436,7 +436,7 @@ func TestServerDoctorQuotesPaths(t *testing.T) {
 // server doctor reads the database from a private copy: a cleanly closed
 // data dir keeps no sidecars, and a pending WAL keeps its bytes.
 func TestServerDoctorLeavesDataDirUntouched(t *testing.T) {
-	healthy := func(context.Context, string) error { return nil }
+	healthy := func(context.Context, string) (healthInfo, error) { return healthInfo{}, nil }
 	state := func(dir string) map[string]string {
 		out := map[string]string{}
 		entries, _ := os.ReadDir(dir)
