@@ -418,6 +418,7 @@ function jobAt(j, now) {
     out.machine_id = m.id;
     out.machine_name = m.display_name;
   }
+  applyRules(out);
   if (j.end > now) {
     out.status = 'in_progress';
     return out;
@@ -439,6 +440,7 @@ const state = {
     poll_interval_s: 60,
     backfill_hours: 72,
     merges_per_day_target: 0,
+    provider_rules: [],
     github_token_set: true,
     provision_token_set: false,
     public_url: PUBLIC_URL,
@@ -1180,15 +1182,51 @@ function groupBy(arr, key) {
 const PROVIDER_ORDER = ['github', 'github-larger', 'blacksmith', 'depot', 'namespace', 'warpbuild', 'buildjet', 'ubicloud', 'other'];
 const PROVIDER_NAMES = { github: 'GitHub-hosted', 'github-larger': 'GitHub larger runners', blacksmith: 'Blacksmith', depot: 'Depot', namespace: 'Namespace', warpbuild: 'WarpBuild', buildjet: 'BuildJet', ubicloud: 'Ubicloud', other: 'Other' };
 function providerUsage(jobs) {
-  return PROVIDER_ORDER.map(provider => {
+  const custom = [...new Set(jobs.map(j => j.provider).filter(p => p && p.startsWith('custom:')))].sort();
+  const order = [...PROVIDER_ORDER.slice(0, -1), ...custom, 'other'];
+  return order.map(provider => {
     const pj = jobs.filter(j => j.provider === provider);
-    return { provider, name: PROVIDER_NAMES[provider], jobs: pj.length, minutes: round1(pj.reduce((a, j) => a + (j.duration_s || 0), 0) / 60) };
+    return { provider, name: PROVIDER_NAMES[provider] || provider.replace(/^custom:/, ''), jobs: pj.length, minutes: round1(pj.reduce((a, j) => a + (j.duration_s || 0), 0) / 60) };
   }).filter(u => u.jobs > 0);
+}
+
+// PATCH provider_rules validation (SPEC.md §3.1.1), as on the server.
+function cleanRules(list) {
+  if (!Array.isArray(list)) throw new ApiError(400, 'bad_request', 'provider_rules must be a list');
+  if (list.length > 50) throw new ApiError(400, 'bad_request', 'at most 50 provider rules');
+  const seen = new Set();
+  return list.map((r, i) => {
+    const prefix = String(r.prefix || '').trim(), name = String(r.name || '').trim();
+    const n = i + 1;
+    if (!prefix || prefix.length > 100) throw new ApiError(400, 'bad_request', `rule ${n}: prefix must be 1–100 characters`);
+    if (/[\s\x00-\x1f]/.test(prefix)) throw new ApiError(400, 'bad_request', `rule ${n}: prefix must not contain spaces or control characters`);
+    if (!name || name.length > 40) throw new ApiError(400, 'bad_request', `rule ${n}: name must be 1–40 characters`);
+    if (name.toLowerCase() === 'fleet') throw new ApiError(400, 'bad_request', `rule ${n}: the fleet is not a provider rule; jobs on your machines are always the fleet`);
+    if (seen.has(prefix.toLowerCase())) throw new ApiError(400, 'bad_request', `rule ${n}: prefix "${prefix}" is already in another rule`);
+    seen.add(prefix.toLowerCase());
+    return { prefix, name };
+  });
+}
+
+// A user rule's provider: a built-in one when the name is theirs, else
+// "custom:<name>".
+function ruleProvider(name) {
+  const hit = Object.entries(PROVIDER_NAMES).find(([, n]) => n.toLowerCase() === name.toLowerCase());
+  return hit ? hit[0] : `custom:${name}`;
+}
+
+// Apply user rules to a job outside the fleet (they come before the mapping).
+function applyRules(out) {
+  if (!out.provider || out.provider === 'fleet') return;
+  const names = [out.runner_name || '', ...(out.labels || [])].map(s => s.toLowerCase());
+  for (const r of (state.cur && state.cur.provider_rules) || []) {
+    if (names.some(s => s.startsWith(r.prefix.toLowerCase()))) { out.provider = ruleProvider(r.name); return; }
+  }
 }
 
 function shareName(j) {
   if (j.ran_on === 'fleet') return j.machine_name;
-  if (j.provider && j.provider !== 'github' && j.provider !== 'other') return PROVIDER_NAMES[j.provider];
+  if (j.provider && j.provider !== 'github' && j.provider !== 'other') return PROVIDER_NAMES[j.provider] || j.provider.replace(/^custom:/, '');
   if (j.ran_on === 'hosted') return 'GitHub-hosted';
   if (j.ran_on === 'other') return 'other';
   return null;
@@ -1283,8 +1321,9 @@ function benchmarks(q, mode) {
   const machines = data.machines.filter(m => machineSet.has(m.id))
     .sort((a, b) => a.display_name.localeCompare(b.display_name))
     .map(m => ({ id: m.id, display_name: m.display_name, os: m.host.os, provider: 'fleet' }))
-    .concat(PROVIDER_ORDER.filter(p => machineSet.has(`provider:${p}`))
-      .map(p => ({ id: `provider:${p}`, display_name: PROVIDER_NAMES[p], provider: p })));
+    .concat([...PROVIDER_ORDER.slice(0, -1), ...[...machineSet].filter(id => id.startsWith('provider:custom:')).map(id => id.slice(9)).sort(), 'other']
+      .filter(p => machineSet.has(`provider:${p}`))
+      .map(p => ({ id: `provider:${p}`, display_name: PROVIDER_NAMES[p] || p.replace(/^custom:/, ''), provider: p })));
   return { window: win, repo, workflow, options: pairs, machines, rows };
 }
 
@@ -1404,7 +1443,7 @@ function putSettings(body) {
 }
 
 function getSettings() {
-  const out = { ...state.cur, watched_repos: [...state.cur.watched_repos], github_app: ghConnection() };
+  const out = { ...state.cur, watched_repos: [...state.cur.watched_repos], provider_rules: (state.cur.provider_rules || []).map(r => ({ ...r })), github_app: ghConnection() };
   // ?mock=tailnet: a dashboard on a tailnet name (Add machine shows the hint).
   if (SCENARIO === 'tailnet') out.public_url = TAILNET_URL;
   return out;
@@ -1668,7 +1707,9 @@ export async function handle(method, path, body, mode) {
   if (route === 'PATCH /api/ui/settings') {
     const b = body || {};
     const t = b.merges_per_day_target;
-    if (t === undefined && !b.watch) throw new ApiError(400, 'bad_request', 'nothing to change: send merges_per_day_target or watch');
+    if (t === undefined && !b.watch && !b.provider_rules) throw new ApiError(400, 'bad_request', 'nothing to change: send merges_per_day_target, watch or provider_rules');
+    // Validate rules before writing anything, like the server.
+    const rules = b.provider_rules ? cleanRules(b.provider_rules) : null;
     if (t !== undefined) {
       if (typeof t !== 'number' || !(t >= 0)) throw new ApiError(400, 'bad_request', 'merges_per_day_target must be ≥ 0');
       state.cur.merges_per_day_target = t;
@@ -1686,6 +1727,7 @@ export async function handle(method, path, body, mode) {
       }
       if (!b.watch.watch && has) state.cur.watched_repos = cur.filter(r => r !== repo);
     }
+    if (rules) state.cur.provider_rules = rules;
     return getSettings();
   }
   if (p === '/api/ui/settings/github-token' && (method === 'PUT' || method === 'DELETE')) {

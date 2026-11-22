@@ -1,6 +1,7 @@
 // Settings holds settings only (SPEC §7): the GitHub card, and one collapsed
 // Advanced disclosure (server facts, credential sources, the write-only
-// tokens and, for token setups, the type-in watch list).
+// tokens, runner provider rules and, for token setups, the type-in watch
+// list).
 // Add machine is on Machines; the capacity target is on Capacity.
 //
 // Query: ?connect=1 focuses the Connect GitHub button (empty states link
@@ -219,12 +220,69 @@ function advancedPanel(ctx, store) {
           'The only credential that registers runners once GitHub is connected as an app.'],
       })));
   }
+  sections.push(providerRulesSection(store));
   // The type-in watch list is the fallback for token setups only: with an
   // app connection, the card's repo picker adds repos.
   if (cardState(st) === 'token') sections.push(h('div', { class: 'adv-section' }, h('h3', null, 'Watched repositories'), repoAddForm(store)));
   return h('details', { class: 'facts advanced', id: 'advanced' },
     h('summary', null, 'Advanced'),
     sections);
+}
+
+// Advanced → Runner providers (SPEC.md §3.1.1): label rules checked before
+// the maintained mapping. A job outside the fleet whose label or runner name
+// starts with the prefix is shown as the named provider. The list is saved
+// whole with PATCH {provider_rules}.
+const MAX_RULES = 50;
+function providerRulesSection(store) {
+  const msg = msgEl();
+  const list = h('div', { class: 'rules' });
+  const row = (r = { prefix: '', name: '' }) => {
+    const n = list.children.length + 1;
+    const prefix = h('input', { type: 'text', class: 'mono rule-prefix', value: r.prefix, placeholder: 'acme-runner-', autocomplete: 'off', spellcheck: 'false', 'aria-label': `Rule ${n}: label or runner name prefix` });
+    const name = h('input', { type: 'text', class: 'rule-name', value: r.name, placeholder: 'Provider name', autocomplete: 'off', maxlength: 40, 'aria-label': `Rule ${n}: provider name` });
+    const remove = h('button', { class: 'btn ghost small', type: 'button', 'aria-label': `Remove rule ${n}` }, withIcon('trash-2', 'Remove'));
+    const el = h('div', { class: 'row rule' }, prefix, h('span', { class: 'muted', 'aria-hidden': 'true' }, '→'), name, remove);
+    remove.addEventListener('click', () => { el.remove(); addBtn.disabled = false; });
+    list.appendChild(el);
+    return prefix;
+  };
+  for (const r of store.st.provider_rules || []) row(r);
+  const addBtn = h('button', { class: 'btn small', type: 'button' }, withIcon('plus', 'Add rule'));
+  addBtn.disabled = list.children.length >= MAX_RULES;
+  addBtn.addEventListener('click', () => {
+    row().focus();
+    addBtn.disabled = list.children.length >= MAX_RULES;
+  });
+  const save = store.button(h('button', { class: 'btn', type: 'submit' }, 'Save rules'));
+  const form = h('form', null, list, h('div', { class: 'row' }, addBtn, save));
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const rules = [...list.querySelectorAll('.rule')].map(el => ({
+      prefix: el.querySelector('.rule-prefix').value.trim(),
+      name: el.querySelector('.rule-name').value.trim(),
+    })).filter(r => r.prefix || r.name);
+    const bad = rules.findIndex(r => !r.prefix || !r.name);
+    if (bad >= 0) { say(msg, 'err', `Rule ${bad + 1}: fill in both the prefix and the name.`); return; }
+    save.disabled = true;
+    try {
+      const out = await api.patchSettings({ provider_rules: rules });
+      store.st.provider_rules = out.provider_rules || [];
+      say(msg, 'ok', rules.length ? 'Saved. Jobs are reclassified on the next refresh.' : 'Rules cleared.');
+    } catch (err) {
+      say(msg, 'err', err.message);
+    } finally {
+      save.disabled = false;
+    }
+  });
+  return h('div', { class: 'adv-section' },
+    h('div', { class: 'row' }, h('h3', null, 'Runner providers'),
+      kit.infoTip([
+        'Jobs outside the fleet are named by provider from their runner labels, runner name and runner group: GitHub-hosted, GitHub larger runners, Blacksmith, Depot, Namespace, WarpBuild, BuildJet and Ubicloud are built in.',
+        'A rule names more: a job whose label or runner name starts with the prefix is shown as that provider. Rules are checked in order, before the built-in ones. Use a built-in name to extend that provider.',
+        'Jobs on your machines are always the fleet.',
+      ], { label: 'About runner provider rules', key: 'settings:provider-rules' })),
+    form, msg);
 }
 
 // Advanced → Use your own GitHub App: paste its Client ID. Connect GitHub

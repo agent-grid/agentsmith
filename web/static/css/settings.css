@@ -174,3 +174,10 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 .tip-steps { margin: 6px 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 .tip-steps code, .infotip-pop code { overflow-wrap: anywhere; }
 .gh-panel .gh-repos-head { margin-top: 10px; }
+
+/* Advanced → Runner providers: one row per rule. */
+.rules { display: grid; gap: 6px; margin-bottom: 8px; }
+.rules:empty { display: none; }
+.rule { gap: 8px; }
+.rule .rule-prefix { flex: 1 1 14em; min-width: 0; }
+.rule .rule-name { flex: 1 1 12em; min-width: 0; }

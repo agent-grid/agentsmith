@@ -15,9 +15,11 @@ export const PROVIDERS = [
 
 const NAMES = Object.fromEntries(PROVIDERS);
 
-// The provider's display name; an unknown id (a user rule) reads as itself.
+// The provider's display name; a user rule's "custom:<name>" reads as the
+// name, and an unknown id as itself.
 export function providerName(id) {
-  return NAMES[id] || id || '';
+  if (NAMES[id]) return NAMES[id];
+  return (id || '').replace(/^custom:/, '');
 }
 
 // Display order index; unknown ids sort before "other".

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/store"
@@ -118,8 +120,8 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	if !readObject(w, r, &in, maxJSONBody) {
 		return
 	}
-	if in.MergesPerDayTarget == nil && in.Watch == nil {
-		badRequest(w, "nothing to change: send merges_per_day_target or watch")
+	if in.MergesPerDayTarget == nil && in.Watch == nil && in.ProviderRules == nil {
+		badRequest(w, "nothing to change: send merges_per_day_target, watch or provider_rules")
 		return
 	}
 	ctx := r.Context()
@@ -129,6 +131,14 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	if t := in.MergesPerDayTarget; t != nil && (*t < 0 || math.IsNaN(*t) || math.IsInf(*t, 0)) {
 		badRequest(w, "merges_per_day_target must be ≥ 0")
 		return
+	}
+	var rules []api.ProviderRule
+	if in.ProviderRules != nil {
+		var err error
+		if rules, err = cleanProviderRules(*in.ProviderRules); err != nil {
+			s.writeInputOrInternal(w, r, err)
+			return
+		}
 	}
 	if in.Watch != nil {
 		if err := s.applyWatch(ctx, *in.Watch); err != nil {
@@ -142,6 +152,12 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if in.ProviderRules != nil {
+		if err := s.Store.PutSetting(ctx, store.SettingProviderRules, rules); err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+	}
 	s.onSettingsChanged(ctx)
 	st, err := s.settings(ctx)
 	if err != nil {
@@ -149,6 +165,45 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
+}
+
+// Provider rule limits (SPEC.md §3.1.1).
+const (
+	maxProviderRules  = 50
+	maxRulePrefixLen  = 100
+	maxRuleNameLength = 40
+)
+
+// cleanProviderRules trims and validates user-defined provider rules: a
+// prefix without spaces or control characters, unique case-insensitively;
+// a printable name that is not the fleet.
+func cleanProviderRules(in []api.ProviderRule) ([]api.ProviderRule, error) {
+	if len(in) > maxProviderRules {
+		return nil, inputErrorf("at most %d provider rules", maxProviderRules)
+	}
+	out := make([]api.ProviderRule, 0, len(in))
+	seen := map[string]bool{}
+	for i, r := range in {
+		r.Prefix, r.Name = strings.TrimSpace(r.Prefix), strings.TrimSpace(r.Name)
+		n := i + 1
+		switch {
+		case r.Prefix == "" || utf8.RuneCountInString(r.Prefix) > maxRulePrefixLen:
+			return nil, inputErrorf("rule %d: prefix must be 1–%d characters", n, maxRulePrefixLen)
+		case strings.IndexFunc(r.Prefix, func(c rune) bool { return unicode.IsSpace(c) || !unicode.IsPrint(c) }) >= 0:
+			return nil, inputErrorf("rule %d: prefix must not contain spaces or control characters", n)
+		case r.Name == "" || utf8.RuneCountInString(r.Name) > maxRuleNameLength:
+			return nil, inputErrorf("rule %d: name must be 1–%d characters", n, maxRuleNameLength)
+		case strings.IndexFunc(r.Name, func(c rune) bool { return !unicode.IsPrint(c) }) >= 0:
+			return nil, inputErrorf("rule %d: name must not contain control characters", n)
+		case strings.EqualFold(r.Name, "fleet"):
+			return nil, inputErrorf("rule %d: the fleet is not a provider rule; jobs on your machines are always the fleet", n)
+		case seen[strings.ToLower(r.Prefix)]:
+			return nil, inputErrorf("rule %d: prefix %q is already in another rule", n, r.Prefix)
+		}
+		seen[strings.ToLower(r.Prefix)] = true
+		out = append(out, r)
+	}
+	return out, nil
 }
 
 // applyWatch adds or removes one repo in one read-modify-write of the

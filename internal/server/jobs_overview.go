@@ -1,10 +1,12 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -302,12 +304,13 @@ func providerUsage(records []store.JobRecord) []api.ProviderUsage {
 		u.Jobs++
 		u.Minutes += jobMinutes(job)
 	}
-	out := []api.ProviderUsage{}
-	for _, id := range provider.IDs() {
-		if u := byID[id]; u != nil {
-			out = append(out, *u)
-		}
+	out := make([]api.ProviderUsage, 0, len(byID))
+	for _, u := range byID {
+		out = append(out, *u)
 	}
+	slices.SortFunc(out, func(a, b api.ProviderUsage) int {
+		return cmp.Or(cmp.Compare(provider.Order(a.Provider), provider.Order(b.Provider)), cmp.Compare(a.Name, b.Name))
+	})
 	return out
 }
 

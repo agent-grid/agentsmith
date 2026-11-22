@@ -218,12 +218,8 @@ func Benchmarks(jobs []store.JobRecord, window, repo, workflow string) api.Bench
 	for id := range used {
 		out.Machines = append(out.Machines, machines[id])
 	}
-	order := map[string]int{}
-	for i, id := range provider.IDs() {
-		order[id] = i
-	}
 	slices.SortFunc(out.Machines, func(a, b api.MachineRef) int {
-		if n := cmp.Compare(order[a.Provider], order[b.Provider]); n != 0 {
+		if n := cmp.Compare(provider.Order(a.Provider), provider.Order(b.Provider)); n != 0 {
 			return n
 		}
 		if n := cmp.Compare(a.DisplayName, b.DisplayName); n != 0 {

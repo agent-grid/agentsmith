@@ -38,7 +38,7 @@ func TestClassify(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := Classify(tc.ranOn, tc.labels, tc.runner, tc.group); got != tc.want {
+			if got := Classify(tc.ranOn, tc.labels, tc.runner, tc.group, nil); got != tc.want {
 				t.Errorf("Classify = %q, want %q", got, tc.want)
 			}
 		})
@@ -57,5 +57,33 @@ func TestNamesCoverIDs(t *testing.T) {
 	}
 	if Name("acme") != "acme" {
 		t.Error("unknown id should read as itself")
+	}
+}
+
+func TestClassifyUserRules(t *testing.T) {
+	rules := []api.ProviderRule{{Prefix: "acme-ci-", Name: "Acme CI"}, {Prefix: "bs-", Name: "blacksmith"}, {Prefix: "", Name: "ignored"}}
+	cases := []struct {
+		name, ranOn string
+		labels      []string
+		runner      string
+		want        string
+	}{
+		{"custom by label", api.RanOnOther, []string{"ACME-CI-large"}, "", "custom:Acme CI"},
+		{"custom by runner name", api.RanOnOther, nil, "acme-ci-7", "custom:Acme CI"},
+		{"built-in name maps to built-in", api.RanOnOther, []string{"bs-4vcpu"}, "", api.ProviderBlacksmith},
+		{"rules before the mapping", api.RanOnOther, []string{"depot-ubuntu-24.04", "acme-ci-x"}, "", "custom:Acme CI"},
+		{"fleet still wins", api.RanOnFleet, []string{"acme-ci-x"}, "build-1", api.ProviderFleet},
+		{"empty prefix never matches", api.RanOnOther, []string{"self-hosted"}, "build-9", api.ProviderOther},
+	}
+	for _, tc := range cases {
+		if got := Classify(tc.ranOn, tc.labels, tc.runner, "Default", rules); got != tc.want {
+			t.Errorf("%s: Classify = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	if Name("custom:Acme CI") != "Acme CI" || RuleID(" GitHub-hosted ") != api.ProviderGitHub || RuleID("Fleet") != "custom:Fleet" {
+		t.Error("custom names")
+	}
+	if !(Order(api.ProviderUbicloud) < Order("custom:x") && Order("custom:x") < Order(api.ProviderOther)) {
+		t.Error("custom providers sort between built-ins and other")
 	}
 }
