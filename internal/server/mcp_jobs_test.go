@@ -375,3 +375,51 @@ func TestMCPQueueRisingBoundary(t *testing.T) {
 		t.Fatal("did not fire at 10 jobs, p95 200 s over a 60 s baseline")
 	}
 }
+
+// A list_jobs page over 64 KiB is cut short with next_cursor, and the next
+// page carries on with no job lost or repeated.
+func TestMCPListJobsCutAtSizeCap(t *testing.T) {
+	s := jobTestServer(t, false)
+	now := s.Now()
+	long := func(p string, i int) string { return fmt.Sprintf("%s-%03d-%s", p, i, strings.Repeat("w", 110)) }
+	for i := range 100 {
+		created := now.Add(-time.Duration(i+1) * time.Minute)
+		done := created.Add(time.Minute)
+		run := github.Run{ID: int64(5000 + i), Name: long("workflow", i), Branch: long("branch", i), Event: "push",
+			Created: created, Updated: done, Status: "completed", Attempt: 1}
+		seedRun(t, s, "acme/web", run, github.Job{ID: int64(9000 + i), Name: long("job", i), Created: created,
+			Started: &created, Completed: &done, Status: "completed", Conclusion: "success"})
+	}
+	seen := map[float64]bool{}
+	cursor := ""
+	for page := 0; page < 10; page++ {
+		args := map[string]any{"window": "24h", "limit": 100}
+		if cursor != "" {
+			args["cursor"] = cursor
+		}
+		res := callTool(t, s, "list_jobs", args)
+		sc := structured(t, res)
+		raw, _ := json.Marshal(sc)
+		if len(raw) > mcp.MaxResult {
+			t.Fatalf("page %d: %d bytes", page, len(raw))
+		}
+		for _, it := range items(sc, "items") {
+			id := it.(map[string]any)["id"].(float64)
+			if seen[id] {
+				t.Fatalf("job %v repeated", id)
+			}
+			seen[id] = true
+		}
+		next, _ := sc["next_cursor"].(string)
+		if page == 0 && next == "" {
+			t.Fatal("first page not cut: jobs too small for the test")
+		}
+		if next == "" {
+			break
+		}
+		cursor = next
+	}
+	if len(seen) != 100 {
+		t.Fatalf("paged through %d of 100 jobs", len(seen))
+	}
+}

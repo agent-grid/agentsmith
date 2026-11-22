@@ -51,7 +51,7 @@ func (s *Server) mcpAttentionTool() mcp.Tool {
 		InputSchema: mcp.Obj(nil), OutputSchema: mcp.AttentionSchema,
 		Call: func(ctx context.Context, _ json.RawMessage) (any, int, error) {
 			out, err := s.attention(ctx)
-			return out, len(out.Items), err
+			return &out, len(out.Items), err
 		},
 	}
 }

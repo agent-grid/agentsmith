@@ -9,6 +9,8 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"math"
+	"net"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -180,7 +182,7 @@ func (s *Server) toolListRepos(ctx context.Context, raw json.RawMessage) (any, i
 		}
 		out.Items = append(out.Items, row)
 	}
-	return out, len(out.Items), nil
+	return &out, len(out.Items), nil
 }
 
 // jobCursor encodes a keyset position (created_at, id): a position only.
@@ -267,23 +269,22 @@ func (s *Server) toolListJobs(ctx context.Context, raw json.RawMessage) (any, in
 		return nil, 0, err
 	}
 	out.Since, out.Until = mcp.Time(q.From), mcp.Time(q.To)
-	size := 0
+	// Resume[i] continues at Items[i], so a page over 64 KiB can be cut
+	// short with the right next_cursor (JobList.Cut).
+	out.Resume = []string{""}
 	for i, r := range records {
 		if i == limit {
 			out.NextCursor = jobCursor(records[i-1])
 			break
 		}
+		if i > 0 {
+			out.Resume = append(out.Resume, jobCursor(records[i-1]))
+		}
 		row := jobRow(r.Job)
 		row.ForkPR = r.ForkPR
-		b, _ := json.Marshal(row)
-		if size+len(b) > mcpPageBudget && len(out.Items) > 0 {
-			out.NextCursor = jobCursor(records[i-1])
-			break
-		}
-		size += len(b) + 1
 		out.Items = append(out.Items, row)
 	}
-	return out, len(out.Items), nil
+	return &out, len(out.Items), nil
 }
 
 func (s *Server) toolGetJob(ctx context.Context, raw json.RawMessage) (any, int, error) {
@@ -394,7 +395,7 @@ func (s *Server) toolQueueTimes(ctx context.Context, raw json.RawMessage) (any, 
 			out.LongestWaitS, out.LongestJob = &v, &id
 		}
 	}
-	return out, len(out.Groups), nil
+	return &out, len(out.Groups), nil
 }
 
 func (s *Server) toolBenchmarks(ctx context.Context, raw json.RawMessage) (any, int, error) {
@@ -432,7 +433,7 @@ func (s *Server) toolBenchmarks(ctx context.Context, raw json.RawMessage) (any, 
 			break
 		}
 	}
-	return out, len(out.Rows), nil
+	return &out, len(out.Rows), nil
 }
 
 func pool(p api.CapacityPool) mcp.Pool {
@@ -541,7 +542,7 @@ func (s *Server) toolRecentFailures(ctx context.Context, raw json.RawMessage) (a
 			row.ForkPR = r.ForkPR
 			out.Items = append(out.Items, row)
 		}
-		return out, len(out.Items), nil
+		return &out, len(out.Items), nil
 	}
 	// Passes of the same commit after a failure: a re-run that went green.
 	q.Conclusion, q.Machine = "success", ""
@@ -590,7 +591,7 @@ func (s *Server) toolRecentFailures(ctx context.Context, raw json.RawMessage) (a
 			g.PassedOnRerun = true
 		}
 	}
-	return out, len(out.Groups), nil
+	return &out, len(out.Groups), nil
 }
 
 func (s *Server) toolFlakyJobs(ctx context.Context, raw json.RawMessage) (any, int, error) {
@@ -687,7 +688,7 @@ func (s *Server) toolFlakyJobs(ctx context.Context, raw json.RawMessage) (any, i
 			cmp.Compare(x.Repo, y.Repo), cmp.Compare(x.Workflow, y.Workflow), cmp.Compare(x.Name, y.Name))
 	})
 	out.Items = out.Items[:min(limit, len(out.Items))]
-	return out, len(out.Items), nil
+	return &out, len(out.Items), nil
 }
 
 // ---------------------------------------------------------------------------
@@ -714,7 +715,13 @@ func (s *Server) toolVersionDrift(ctx context.Context, raw json.RawMessage) (any
 	// Never a download piped into a shell: the agent's own upgrade command,
 	// which verifies what it fetches, run on the machine by a person.
 	if behind && rel.Dist == api.DistCurrent && safeForQuotes(s.Cfg.PublicURL) {
-		out.Upgrade = "On each machine that is behind, run: agentsmith upgrade --server " + s.Cfg.PublicURL
+		// A result never holds an IP address: a dashboard addressed by IP
+		// is named by placeholder (the agent knows the address it uses).
+		dash := s.Cfg.PublicURL
+		if u, err := url.Parse(dash); err != nil || net.ParseIP(u.Hostname()) != nil {
+			dash = "<dashboard-url>"
+		}
+		out.Upgrade = "On each machine that is behind, run: agentsmith upgrade --server " + dash
 	}
 	return out, len(out.Agents), nil
 }

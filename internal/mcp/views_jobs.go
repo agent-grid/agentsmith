@@ -36,6 +36,19 @@ type JobList struct {
 	Until      Time     `json:"until"`
 	Items      []JobRow `json:"items"`
 	NextCursor string   `json:"next_cursor,omitempty"`
+	// Resume[i] is the cursor whose page starts at Items[i] (i ≥ 1).
+	Resume []string `json:"-"`
+}
+
+// Cut implements Pager.
+func (l *JobList) Cut() bool {
+	n := len(l.Items)
+	if n <= 1 || len(l.Resume) < n {
+		return false
+	}
+	l.Items = l.Items[:n-1]
+	l.NextCursor = l.Resume[n-1]
+	return true
 }
 
 // JobDetail is get_job's result.
@@ -74,10 +87,14 @@ type RepoRow struct {
 
 // RepoList is list_repos's result.
 type RepoList struct {
-	AsOf   Time      `json:"as_of"`
-	Window string    `json:"window"`
-	Items  []RepoRow `json:"items"`
+	AsOf      Time      `json:"as_of"`
+	Window    string    `json:"window"`
+	Items     []RepoRow `json:"items"`
+	Truncated bool      `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
 }
+
+// Cut implements Pager.
+func (r *RepoList) Cut() bool { return cutTail(&r.Items, &r.Truncated) }
 
 // QueueStats are queue times over a set of jobs.
 type QueueStats struct {
@@ -107,7 +124,11 @@ type QueueTimes struct {
 	QueuedNow    int          `json:"queued_now"`
 	LongestWaitS *int64       `json:"longest_wait_s,omitempty"`
 	LongestJob   *int64       `json:"longest_wait_job_id,omitempty"`
+	Truncated    bool         `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
 }
+
+// Cut implements Pager.
+func (r *QueueTimes) Cut() bool { return cutTail(&r.Groups, &r.Truncated) }
 
 // BenchCell is one job on one machine.
 type BenchCell struct {
@@ -128,12 +149,16 @@ type BenchRow struct {
 
 // Benchmarks is benchmarks's result.
 type Benchmarks struct {
-	AsOf     Time       `json:"as_of"`
-	Window   string     `json:"window"`
-	Repo     string     `json:"repo,omitempty"`
-	Workflow string     `json:"workflow,omitempty"`
-	Rows     []BenchRow `json:"rows"`
+	AsOf      Time       `json:"as_of"`
+	Window    string     `json:"window"`
+	Repo      string     `json:"repo,omitempty"`
+	Workflow  string     `json:"workflow,omitempty"`
+	Rows      []BenchRow `json:"rows"`
+	Truncated bool       `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
 }
+
+// Cut implements Pager.
+func (r *Benchmarks) Cut() bool { return cutTail(&r.Rows, &r.Truncated) }
 
 // Pool is one capacity pool.
 type Pool struct {
@@ -196,10 +221,19 @@ type FailureGroup struct {
 
 // RecentFailures is recent_failures's result.
 type RecentFailures struct {
-	AsOf   Time           `json:"as_of"`
-	Window string         `json:"window"`
-	Groups []FailureGroup `json:"groups,omitempty"`
-	Items  []JobRow       `json:"items,omitempty"`
+	AsOf      Time           `json:"as_of"`
+	Window    string         `json:"window"`
+	Groups    []FailureGroup `json:"groups,omitempty"`
+	Items     []JobRow       `json:"items,omitempty"`
+	Truncated bool           `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
+}
+
+// Cut implements Pager.
+func (r *RecentFailures) Cut() bool {
+	if len(r.Items) > 0 {
+		return cutTail(&r.Items, &r.Truncated)
+	}
+	return cutTail(&r.Groups, &r.Truncated)
 }
 
 // MachineFailures counts failures on one machine.
@@ -223,10 +257,14 @@ type FlakyRow struct {
 
 // FlakyJobs is flaky_jobs's result.
 type FlakyJobs struct {
-	AsOf   Time       `json:"as_of"`
-	Window string     `json:"window"`
-	Items  []FlakyRow `json:"items"`
+	AsOf      Time       `json:"as_of"`
+	Window    string     `json:"window"`
+	Items     []FlakyRow `json:"items"`
+	Truncated bool       `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
 }
+
+// Cut implements Pager.
+func (r *FlakyJobs) Cut() bool { return cutTail(&r.Items, &r.Truncated) }
 
 // ServerRelease is the server side of version_drift.
 type ServerRelease struct {
@@ -309,11 +347,15 @@ type Checked struct {
 
 // Attention is what_needs_attention's result.
 type Attention struct {
-	AsOf    Time            `json:"as_of"`
-	OK      bool            `json:"ok"`
-	Items   []AttentionItem `json:"items"`
-	Checked []Checked       `json:"checked"`
+	AsOf      Time            `json:"as_of"`
+	OK        bool            `json:"ok"`
+	Items     []AttentionItem `json:"items"`
+	Checked   []Checked       `json:"checked"`
+	Truncated bool            `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
 }
+
+// Cut implements Pager.
+func (r *Attention) Cut() bool { return cutTail(&r.Items, &r.Truncated) }
 
 // Attention kinds and severities.
 const (
@@ -357,7 +399,8 @@ var workflowRowSchema = Obj(map[string]Schema{
 
 // RepoListSchema is list_repos's outputSchema.
 var RepoListSchema = Obj(map[string]Schema{
-	"as_of": timeS("Server time."), "window": Str(""),
+	"truncated": Bool("Cut to fit 64 KiB: lower limit or narrow the filters."),
+	"as_of":     timeS("Server time."), "window": Str(""),
 	"items": Arr(Obj(map[string]Schema{
 		"repo": Untrusted("owner/repo; pass as repo."), "runs": Int(""), "jobs": Int(""), "success_pct": Num(""),
 		"duration_p50_s": Int(""), "duration_p95_s": Int(""), "minutes": Int(""), "queue_p95_s": Int(""),
@@ -369,7 +412,8 @@ var queueStatsProps = map[string]Schema{"n": Int(""), "p50_s": secs(""), "p95_s"
 
 // QueueTimesSchema is queue_times's outputSchema.
 var QueueTimesSchema = Obj(map[string]Schema{
-	"as_of": timeS("Server time."), "window": Str(""), "group_by": Str(""),
+	"truncated": Bool("Cut to fit 64 KiB: lower limit or narrow the filters."),
+	"as_of":     timeS("Server time."), "window": Str(""), "group_by": Str(""),
 	"overall":  Obj(queueStatsProps, "n"),
 	"previous": Obj(queueStatsProps, "n"),
 	"groups": Arr(Obj(map[string]Schema{
@@ -381,7 +425,8 @@ var QueueTimesSchema = Obj(map[string]Schema{
 
 // BenchmarksSchema is benchmarks's outputSchema.
 var BenchmarksSchema = Obj(map[string]Schema{
-	"as_of": timeS("Server time."), "window": Str(""), "repo": Untrusted(""), "workflow": Untrusted(""),
+	"truncated": Bool("Cut to fit 64 KiB: lower limit or narrow the filters."),
+	"as_of":     timeS("Server time."), "window": Str(""), "repo": Untrusted(""), "workflow": Untrusted(""),
 	"rows": Arr(Obj(map[string]Schema{
 		"job": Untrusted("Job name."),
 		"cells": Arr(Obj(map[string]Schema{
@@ -411,7 +456,8 @@ var CapacitySchema = Obj(map[string]Schema{
 
 // RecentFailuresSchema is recent_failures's outputSchema.
 var RecentFailuresSchema = Obj(map[string]Schema{
-	"as_of": timeS("Server time."), "window": Str(""),
+	"truncated": Bool("Cut to fit 64 KiB: lower limit or narrow the filters."),
+	"as_of":     timeS("Server time."), "window": Str(""),
 	"groups": Arr(Obj(map[string]Schema{
 		"repo": Untrusted(""), "workflow": Untrusted(""), "name": Untrusted("Job name."), "count": Int(""),
 		"last_at": timeS(""), "machines": Arr(machineRefSchema, ""), "branches": Arr(Untrusted(""), ""),
@@ -423,7 +469,8 @@ var RecentFailuresSchema = Obj(map[string]Schema{
 
 // FlakyJobsSchema is flaky_jobs's outputSchema.
 var FlakyJobsSchema = Obj(map[string]Schema{
-	"as_of": timeS("Server time."), "window": Str(""),
+	"truncated": Bool("Cut to fit 64 KiB: lower limit or narrow the filters."),
+	"as_of":     timeS("Server time."), "window": Str(""),
 	"items": Arr(Obj(map[string]Schema{
 		"repo": Untrusted(""), "workflow": Untrusted(""), "name": Untrusted("Job name."),
 		"flips": Int("Commits on which the job both passed and failed."), "commits": Int(""),
@@ -448,7 +495,8 @@ var VersionDriftSchema = Obj(map[string]Schema{
 
 // AttentionSchema is what_needs_attention's outputSchema.
 var AttentionSchema = Obj(map[string]Schema{
-	"as_of": timeS("Server time."), "ok": Bool("True when nothing needs attention."),
+	"truncated": Bool("Cut to fit 64 KiB: lower limit or narrow the filters."),
+	"as_of":     timeS("Server time."), "ok": Bool("True when nothing needs attention."),
 	"items": Arr(Obj(map[string]Schema{
 		"id":       Str("Kind plus subject; stable while the condition lasts."),
 		"kind":     Enum("", AttentionKinds...),
@@ -472,3 +520,14 @@ var AttentionSchema = Obj(map[string]Schema{
 		"unknown": Arr(Str("Machine id."), "Machines whose data for this kind is unknown."),
 	}, "kind"), ""),
 }, "as_of", "ok", "items", "checked")
+
+// cutTail drops the last item of *items, keeping at least one, and marks the
+// result truncated.
+func cutTail[T any](items *[]T, truncated *bool) bool {
+	if len(*items) <= 1 {
+		return false
+	}
+	*items = (*items)[:len(*items)-1]
+	*truncated = true
+	return true
+}
