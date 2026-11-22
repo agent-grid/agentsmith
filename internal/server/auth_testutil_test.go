@@ -35,6 +35,7 @@ type testEnv struct {
 
 	mu     sync.Mutex
 	offset time.Duration
+	frozen time.Time // set by freeze: now() stops following the wall clock
 }
 
 func newTestEnv(t *testing.T) *testEnv {
@@ -77,7 +78,19 @@ func newTestEnvWith(t *testing.T, adjust func(*Config)) *testEnv {
 func (e *testEnv) now() time.Time {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if !e.frozen.IsZero() {
+		return e.frozen.Add(e.offset)
+	}
 	return time.Now().Add(e.offset)
+}
+
+// freeze stops the clock at the current instant: from then on only advance
+// moves it, so a test can sit exactly on a threshold however slow the
+// machine is (#143).
+func (e *testEnv) freeze() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.frozen = time.Now().Truncate(time.Second)
 }
 
 func (e *testEnv) advance(d time.Duration) {
