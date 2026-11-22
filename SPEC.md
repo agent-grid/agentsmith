@@ -636,7 +636,7 @@ The dashboard is for a private network (Tailscale, WireGuard or a trusted LAN). 
 - **Root agent is observe-only.** Under effective UID 0 the keeper never starts managed runners: their files belong to the runner account, and running them as root would cross that account boundary. Managed runners are still discovered and reported. The agent logs one warning the first time it skips them. `runner add` and `runner remove` already refuse root. Run the agent as the runner account (`service install agent --user USER`). The agent reports `host.runs_as_root` (effective UID 0) in every enroll and heartbeat; the dashboard stores the last value (`machines.runs_as_root`, migration v5) and shows it on `Machine.host`, so Add machine can say a new machine is observe-only. Agents that predate it omit the field (false).
 - **Input bounds.** Heartbeat body ≤ 256 KiB, ≤ 120 samples, ≤ 128 runners, strings ≤ 256 bytes, `root_hash` exactly 12 lowercase hex digits, samples more than 5 min in the future or older than 7 days are dropped, the rest keep their own time. Liveness uses server receipt time. A runner snapshot whose `sent_at` is older than the stored one is ignored. Samples dedupe on `(machine_id, t)`. Other JSON bodies ≤ 64 KiB.
 - **Runner environment.** A managed runner the agent starts (and so every job on it) gets an allowlisted environment only: `HOME`, `USER`, `LOGNAME`, `PATH`, the locale, `TZ`, `TMPDIR`, the proxy and CA variables. Nothing of the agent's own, so no `AGENTSMITH_*` (`AGENTSMITH_HOME` included) reaches a job (#127).
-- **Logs.** No request bodies, no `Authorization` header, no subprocess environment. A redactor masks `asj_…`, `asa_…`, `gh[pousr]_…`, `github_pat_…`. GitHub registration tokens have no recognisable prefix, so they are never passed to a logger at all. Design (§5.5): the MCP API token `ask_…` joins the list.
+- **Logs.** No request bodies, no `Authorization` header, no subprocess environment. A redactor masks `asj_…`, `asa_…`, `gh[pousr]_…`, `github_pat_…`. GitHub registration tokens have no recognisable prefix, so they are never passed to a logger at all. The MCP API token `ask_…` is on the list (§5.5).
 - **Known limits (docs/setup.md).** A self-hosted runner executes whatever a workflow says, as the runner's OS user. Do not attach runners to public repos that run fork PRs. The served `/install.sh` and `/dl/*` are unauthenticated and trust the same channel as the dashboard. Upgrading an agent from the dashboard's command trusts the server exactly as installing does (§9.1, Security).
 
 ### 4.1 Connect GitHub (GitHub App, device flow)
@@ -1509,7 +1509,16 @@ type DrainSummary struct {
 
 ### 5.5 MCP server: let an AI agent read the fleet
 
-Status: design, not built. A security review comes next, then the build.
+Status: building. The security review said ship, with the changes below folded in. Built so far: the API token store, the `/mcp` transport and `fleet_summary`, `list_machines` and `get_machine` (PR 1). Next: the other read tools, the Settings card, the bridge and the docs.
+
+**Changes from the security review** (they override anything below that says otherwise):
+- **Password reset revokes every API token,** in the same transaction that replaces the hash and ends every session (`server passwd` prints how many). The card marks tokens created in the last 24 hours as new, so one the admin did not make stands out.
+- **No "never" expiry.** 30 days, 90 days (the default) or 1 year; `expires_at` is never NULL.
+- **Docs** say plainly that a token in a client's config or environment is readable by the agent's own tools (a shell), prefer the stdio bridge in every snippet, and tie the saved token to the dashboard address it was checked against.
+- **Demo mode:** `/mcp` serves the fake data; creating a token there is limited (at most 3 active, 1-day expiry).
+- **Untrusted names:** `what_needs_attention` keeps every outside name out of its `summary` sentence (fixed text with ids and numbers only) and puts names in structured fields. Jobs from a fork's pull request are marked `fork_pr`. No tool hands out a ready-to-run `curl … | sh`; `version_drift` names the upgrade command without piping a download into a shell. Job URLs are built from the repo name and ids, never taken from outside.
+- **Timeouts and limits:** the 10 s deadline is the context of the database query, so a slow query is cancelled. Analytics tools (`queue_times`, `benchmarks`, `capacity`, `flaky_jobs`, `list_repos`) also share a global cap of 4 in flight. The address limiter counts failed token attempts only; a client with a good token is never slowed by it.
+- **Bridge:** stdio only. It never opens a local listener.
 
 **Goal.** An AI agent (Claude Code, Codex, an AgentGrid lead or worker) connects to the dashboard over MCP. It can then ask questions: "what needs attention?", "why did queue time go up today?", "which jobs are flaky this week?". It can also watch the fleet by polling one tool.
 - **Access:** v1 is read only, with a separate API token.
@@ -1528,13 +1537,13 @@ The tools call the same store queries and analytics as the UI API (§5.2, §6), 
 **API token.**
 - **Form:** `ask_` plus 32 random bytes, base32, like `asa_`.
 - **Shown once,** under `no-store`.
-- **Stored** as SHA-256 in a new table, `api_tokens`: `id`, `name`, `scope`, `token_hash` (unique), `created_at`, `expires_at` (NULL for no expiry), `revoked_at`, `last_used_at`, `last_used_ip`.
+- **Stored** as SHA-256 in a new table, `api_tokens`: `id`, `name`, `scope`, `token_hash` (unique), `created_at`, `expires_at` (never NULL), `revoked_at`, `last_used_at`, `last_used_ip`.
 - **`name`** is the admin's label. It follows the free-text rules of §4.2, Reported facts: at most 64 bytes, printable, with no bidi or invisible characters.
 - **Scope:** v1 has `read` only. A create that asks for anything else gets 400. `operate` is reserved.
-- **Expiry:** 30 days, 90 days (the default), 1 year, or none (owner question 3). An expired token is refused like an unknown one, and the dashboard shows it as expired.
+- **Expiry:** 30 days, 90 days (the default) or 1 year (owner question 3; no "none", per the security review). An expired token is refused like an unknown one, and the dashboard shows it as expired.
 - **Revocable:** at once. Every request looks the token up by hash, so the next request after a revoke gets 401.
 - **Limits:** at most 20 active tokens (otherwise 409), and 10 creates an hour (otherwise 429).
-- **Creating one needs the admin password again,** checked with bcrypt under the login rate limit. So a stolen session alone cannot mint a token that would outlive a password reset (owner question 4).
+- **Creating one needs the admin password again,** checked with bcrypt under the login rate limit. So a stolen session alone cannot mint a token, and a password reset revokes every token (owner question 4, as changed by the security review).
 - **Kept apart from the other credentials.**
   - `/mcp` accepts only `Authorization: Bearer ask_…`. It ignores the session cookie, and any `asa_`, `asj_`, `asc_` or `asr_` gets the same 401 as an unknown token.
   - In the other direction, `ask_` authenticates nothing outside `/mcp`: not `/api/ui/` (session only) and not `/api/agent/` (`asa_` only).
@@ -1559,6 +1568,8 @@ The tools call the same store queries and analytics as the UI API (§5.2, §6), 
   - The build checks the header and error rules against the spec text of each revision. A missing or mismatched header, or an unsupported version, gets the 400 and the error code that revision defines.
 - **No sessions.** The server never mints `Mcp-Session-Id`. A client that sends one is answered as if it had not.
 - **Methods:** `initialize`, `notifications/initialized` (202, no body), `ping`, `server/discover`, `tools/list` and `tools/call`.
+  - As built for 2026-07-28: a request carries `params._meta["io.modelcontextprotocol/protocolVersion"]` and `…/clientCapabilities` (missing: 400, `-32602`); `MCP-Protocol-Version` and `Mcp-Method` (and `Mcp-Name` on `tools/call`) must match the body (400, `-32020`); another version gets 400, `-32022`, with `data: {supported, requested}`; an unknown method gets 404, `-32601`. Results carry `resultType: "complete"`, and `server/discover` and `tools/list` carry `ttlMs: 0` and `cacheScope: "private"`. `ping` exists only in the 2025 revisions.
+  - The 2025 revisions answer JSON-RPC errors with 200; a version header they do not know gets 400. Without the header a request is taken as 2025-03-26. `initialize` echoes a 2025 revision it speaks and otherwise offers 2025-11-25.
   - Every other method gets JSON-RPC `-32601`.
   - There are no resources, prompts, sampling, elicitation, logging or completions in v1.
 - **Responses** are always `application/json`, never `text/event-stream`.
@@ -1639,10 +1650,11 @@ Results are built from dedicated MCP view types, an allowlist, never by serializ
 
 | What | Limit | Past the limit |
 |---|---|---|
-| Failed authentications per client address | 10 in 5 minutes | 429 for 5 minutes. Checked before any lookup |
+| Failed authentications per client address | 10 failures in 5 minutes (successes never count) | 429 for 5 minutes. Checked before any lookup |
 | Tool calls per token | 60 a minute, bursts of 20 | 429 |
 | Requests in flight per token, and in total | 4 per token, 16 in total | 429 |
-| Time per tool call | 10 s | a tool error ("took too long; narrow the window") |
+| Analytics tools in flight, in total | 4 | 429 |
+| Time per tool call | 10 s, as the database query's context | a tool error ("took too long; narrow the window") |
 
 **`agentsmith mcp` (stdio bridge).**
 
@@ -1682,14 +1694,14 @@ agentsmith mcp login <dashboard-url> [--allow-http]
   - Create.
 - **After Create:** the token once, with Copy and "Shown once. Store it like a password." Below it, the setup for three clients (Claude Code, Codex, AgentGrid), each with Copy and the URL filled in. They use `agentsmith mcp login` and the bridge first, and the direct HTTP form behind "Connect over HTTP instead". The snippets never inline the token.
 - **Empty state:** "No tokens. An agent with a read-only token can see machines, jobs, queue times and what needs attention."
-- **UI API** (session, browser-write rules; demo mode allowed, since it holds only fake data):
+- **UI API** (session, browser-write rules; in demo mode at most 3 active tokens, each expiring in a day):
   - `GET /api/ui/api-tokens` → `List[APIToken]`;
-  - `POST /api/ui/api-tokens` body `APITokenCreate` (`name`, `scope`, `expires_days`: 30, 90, 365 or 0 for none, `password`) → `APITokenCreated` (`no-store`). 400 for a bad name, scope or expiry; 401 for a wrong password (counted by the login limiter); 409 past 20 active tokens; 429 past 10 creates an hour;
+  - `POST /api/ui/api-tokens` body `APITokenCreate` (`name`, `scope`, `expires_days`: 30, 90 or 365, `password`) → `APITokenCreated` (`no-store`). 400 for a bad name, scope or expiry; 401 for a wrong password (counted by the login limiter); 409 past 20 active tokens; 429 past 10 creates an hour;
   - `DELETE /api/ui/api-tokens/{id}` → 204, idempotent.
 - **Server CLI,** for a headless dashboard host:
 
   ```
-  agentsmith server api-token create --name NAME [--expires 90d|30d|365d|never] [--json]
+  agentsmith server api-token create --name NAME [--expires 90d|30d|365d] [--json]
   agentsmith server api-token list [--json]
   agentsmith server api-token revoke ID
   ```
@@ -1815,9 +1827,9 @@ UI, and end to end:
 **Owner questions** (each with the recommended default):
 1. **Where and what to call it.** Default: a Settings card "Connect an agent", not "Agents", because "agent" already means the machine agent. The token is called "API token", `ask_`.
 2. **Scope of v1 tools.** Default: Michael's list, plus `list_repos` (so an agent can find repo and workflow names) and the `github_sync_stale` signal (stale data makes every other answer wrong).
-3. **Token expiry.** Default: 90 days, with 30 days, 1 year and none offered.
-4. **Password to create a token.** Default: yes. A password reset does not revoke tokens; it prints how many are active, and the card lists them with their last use.
-5. **Demo mode.** Default: `/mcp` works there, on fake data, so people can try it.
+3. **Token expiry.** Default: 90 days, with 30 days and 1 year offered. (The review removed "none".)
+4. **Password to create a token.** Default: yes. A password reset revokes every token (security review) and prints how many.
+5. **Demo mode.** Default: `/mcp` works there, on fake data, so people can try it; token creation is limited (security review).
 6. **Hand-written or SDK.** Default: a hand-written subset in `internal/mcp`, standard library only, as the repo rule asks. The alternative is the official Go SDK, which is another dependency and more surface than JSON-only tools need.
 7. **Revisions.** Default: 2026-07-28, plus the 2025 revisions through `initialize`. Drop each 2025 revision when the main clients no longer need it.
 8. **OAuth.** Default: not in v1: a static bearer token, which Claude Code headers, Codex `bearer_token_env_var` and the bridge all support. OAuth (Protected Resource Metadata and an authorization server) comes later, if a client needs a sign-in flow.
@@ -1909,7 +1921,7 @@ agentsmith join <server-url> [-] [--token-file F] [--allow-http] [--name NAME] [
 agentsmith join --check <server-url> [--allow-http]
 agentsmith up <server-url> [--allow-http] [--name NAME] [--json] [--no-service] [--user NAME] [--re-enroll]   # design, §4.2
 agentsmith mcp <dashboard-url> [--token-file F] [--allow-http] | mcp login <dashboard-url> [--allow-http]   # design, §5.5
-agentsmith server api-token create --name NAME [--expires 90d|30d|365d|never] [--json] | list [--json] | revoke ID   # design, §5.5
+agentsmith server api-token create --name NAME [--expires 90d|30d|365d] [--json] | list [--json] | revoke ID   # §5.5
 agentsmith agent [run]
 agentsmith agent undrain                                  # on the CI machine: back in service without the server
 agentsmith runner list [--json] | add --repo o/r [--labels a,b] [--count N] [--no-default-labels] [--token - | --token-file F] [--json]
@@ -2539,7 +2551,7 @@ internal/stats/            sampler
 internal/service/          launchd and systemd install
 internal/provider/         runner provider classification (§3.1.1)
 internal/redact/           log redaction
-internal/mcp/              MCP server: JSON-RPC subset, read-only tools, view types and schemas (design, §5.5)
+internal/mcp/              MCP server: JSON-RPC subset, read-only tools, view types and schemas (§5.5)
 web/                       embed.go + static/ (index.html, css, js)
 scripts/install.sh · Makefile · .goreleaser.yaml · packaging/
 .github/workflows/ci.yml   gofmt, vet, test -race, 4-target build, gitleaks
@@ -2573,7 +2585,7 @@ scripts/install.sh · Makefile · .goreleaser.yaml · packaging/
   - start the old server binary, and use only the old CLI. A newer CLI would migrate the file again.
 - **What a rollback loses:** every write made after the backup. A machine that was draining keeps its stored drain, because the old server sends no instruction; `agentsmith agent undrain` on the machine returns it.
 
-Tables: `machines`, `runners` (unique on machine + root_hash), `samples` (PK machine + t), `repos`, `runs`, `jobs` (indexes on repo/workflow/name, machine/started_at, created_at), `gh_runners`, `join_tokens`, `sessions`, `secrets`, `settings`, `schema_migrations`.
+Tables: `machines`, `runners` (unique on machine + root_hash), `samples` (PK machine + t), `repos`, `runs`, `jobs` (indexes on repo/workflow/name, machine/started_at, created_at), `gh_runners`, `join_tokens`, `sessions`, `api_tokens` (v6, §5.5), `secrets`, `settings`, `schema_migrations`.
 
 ## 11. Testing
 

@@ -95,25 +95,32 @@ func (s *Store) AdminPasswordHash(ctx context.Context) (hash string, found bool,
 	return hash, found, err
 }
 
-// SetAdminPasswordHash stores the bcrypt hash of the admin password and
-// deletes every session, in one transaction: either both happen or neither.
-func (s *Store) SetAdminPasswordHash(ctx context.Context, hash string) error {
+// SetAdminPasswordHash stores the bcrypt hash of the admin password, deletes
+// every session and revokes every API token, in one transaction: either all
+// happen or none. It returns how many API tokens it revoked.
+func (s *Store) SetAdminPasswordHash(ctx context.Context, hash string) (revokedTokens int, err error) {
 	raw, err := json.Marshal(hash)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	if err := putSettingTx(ctx, tx, SettingAdminPassword, raw); err != nil {
-		return err
+		return 0, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions`); err != nil {
-		return err
+		return 0, err
 	}
-	return tx.Commit()
+	// A token outlives no password: whoever held the old one may have
+	// minted it (SPEC.md §5.5).
+	n, err := revokeAllAPITokensTx(ctx, tx, time.Now())
+	if err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
 }
 
 // putSettingTx upserts one settings row inside tx (the same SQL as PutSetting).

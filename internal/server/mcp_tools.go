@@ -1,0 +1,421 @@
+package server
+
+// MCP tools (SPEC.md §5.5). Each tool reads through the same store queries
+// and analytics as the UI API, so its numbers are the dashboard's, and
+// builds its result from the allowlisted view types in internal/mcp.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/mcp"
+)
+
+const (
+	mcpDefaultLimit = 25
+	mcpMaxLimit     = 100
+	mcpRecentJobs   = 5
+	mcpMaxLabels    = 32
+	mcpPageBudget   = mcp.MaxResult - 4<<10 // room for the envelope
+	syncStaleAfter  = 15 * time.Minute
+)
+
+func (s *Server) mcpTools() []mcp.Tool {
+	return []mcp.Tool{
+		{
+			Name:  "fleet_summary",
+			Title: "Fleet summary",
+			Description: "Machines and runners by state, jobs in the window with success rate, utilization, queue p50/p95, " +
+				"hosted minutes, agent drift, draining machines and the GitHub sync state. Start here.",
+			InputSchema: mcp.Obj(map[string]mcp.Schema{
+				"window": mcp.WindowArg("24h", "1h", "24h", "7d", "14d", "30d").With("description",
+					"Time window; default 24h. Sample-based numbers stop at 7d; the result echoes the window used."),
+			}),
+			OutputSchema: mcp.FleetSummarySchema,
+			Call:         s.toolFleetSummary,
+		},
+		{
+			Name:        "list_machines",
+			Title:       "List machines",
+			Description: "One compact row per machine: status, runners, latest CPU, memory and disk, 24 h utilization, agent version and drain.",
+			InputSchema: mcp.Obj(map[string]mcp.Schema{
+				"status": mcp.Enum("Only machines in this state.", "online", "busy", "offline", "draining"),
+				"os":     mcp.Enum("Only this OS.", "darwin", "linux"),
+				"limit":  mcp.LimitArg,
+				"cursor": mcp.CursorArg,
+			}),
+			OutputSchema: mcp.MachineListSchema,
+			Call:         s.toolListMachines,
+		},
+		{
+			Name:  "get_machine",
+			Title: "Get machine",
+			Description: "One machine: its row, host facts, a bucketed series of CPU, memory, disk, load and busy runners, " +
+				"its runners and its last 5 jobs. Name it by id or exact display name.",
+			InputSchema: mcp.Obj(map[string]mcp.Schema{
+				"machine": mcp.Str("Machine id (m_…) or exact display name, case-insensitive.").With("maxLength", 256),
+				"window":  mcp.WindowArg("24h", "1h", "24h", "7d"),
+			}, "machine"),
+			OutputSchema: mcp.MachineDetailSchema,
+			Call:         s.toolGetMachine,
+		},
+	}
+}
+
+// decodeArgs decodes validated arguments into dst.
+func decodeArgs(raw json.RawMessage, dst any) error {
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return &mcp.ArgError{Msg: "arguments do not match the input schema"}
+	}
+	return nil
+}
+
+func (s *Server) mcpNow() time.Time { return s.Now().UTC().Truncate(time.Second) }
+
+// ---------------------------------------------------------------------------
+// fleet_summary
+
+func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any, int, error) {
+	var a struct {
+		Window string `json:"window"`
+	}
+	if err := decodeArgs(raw, &a); err != nil {
+		return nil, 0, err
+	}
+	if a.Window == "" {
+		a.Window = "24h"
+	}
+	window, d := a.Window, windows[a.Window]
+	if d > windows["7d"] {
+		window, d = "7d", windows["7d"]
+	}
+	ov, err := s.computeOverview(ctx, window, d)
+	if err != nil {
+		return nil, 0, err
+	}
+	now := s.mcpNow()
+	out := mcp.FleetSummary{
+		AsOf: mcp.Time(now), Window: window,
+		Machines: mcpCounts(ov.Machines), Runners: mcpCounts(ov.Runners),
+		Jobs: mcp.JobStats{
+			Count: ov.Jobs.Count, SuccessPct: mcp.PctPtr(ov.Jobs.SuccessPct), Minutes: int64(math.Round(ov.Jobs.Minutes)),
+			QueueP50S: mcp.Seconds(ov.Jobs.QueueP50S), QueueP95S: mcp.Seconds(ov.Jobs.QueueP95S),
+			DurationP50S: mcp.Seconds(ov.Jobs.DurationP50S), DurationP95S: mcp.Seconds(ov.Jobs.DurationP95S),
+		},
+		UtilizationPct: mcp.PctPtr(ov.UtilizationPct), CoveragePct: mcp.Pct(ov.CoveragePct),
+		HostedMinutes: int64(math.Round(ov.HostedMinutes)), OtherMinutes: int64(math.Round(ov.OtherMinutes)),
+		Agents:        mcp.AgentDrift{Behind: ov.Agents.Behind, Ahead: ov.Agents.Ahead, Rejected: ov.Agents.Rejected},
+		Draining:      []mcp.DrainLine{},
+		GitHub:        mcpSync(ov.GitHub, now),
+		ServerVersion: api.Version,
+	}
+	for _, dr := range ov.Draining {
+		out.Draining = append(out.Draining, mcp.DrainLine{
+			Machine: mcp.MachineRef{ID: dr.MachineID, Name: mcp.Clean(dr.MachineName)},
+			State:   dr.State, Until: dr.Until, Stale: dr.Stale, Waiting: dr.Waiting,
+		})
+	}
+	return out, len(out.Draining), nil
+}
+
+func mcpCounts(c api.Counts) mcp.Counts {
+	return mcp.Counts{Total: c.Total, Online: c.Online, Busy: c.Busy, Offline: c.Offline, Draining: c.Draining}
+}
+
+// mcpSync reduces the GitHub status to the sync state: never the free-text
+// error, the login or any app id.
+func mcpSync(g api.GitHubStatus, now time.Time) mcp.SyncState {
+	out := mcp.SyncState{Configured: g.Configured, LastSuccessAt: mcp.TimePtr(g.LastSuccessAt), NextRetryAt: mcp.TimePtr(g.NextRetryAt)}
+	if g.LastError != "" {
+		out.Error = syncErrorCode(g.LastError)
+	}
+	out.OK = g.Configured && out.Error == "" && g.LastSuccessAt != nil && now.Sub(*g.LastSuccessAt) < syncStaleAfter
+	return out
+}
+
+// syncErrorCode maps a poller error to a fixed code.
+func syncErrorCode(msg string) string {
+	m := strings.ToLower(msg)
+	has := func(words ...string) bool {
+		return slices.ContainsFunc(words, func(w string) bool { return strings.Contains(m, w) })
+	}
+	switch {
+	case has("rate limit", "rate-limit", "secondary limit", "throttl"):
+		return mcp.SyncErrRateLimited
+	case has("permission", "forbidden", "403", "not accessible", "resource not accessible"):
+		return mcp.SyncErrPermission
+	case has("401", "unauthorized", "bad credentials", "credential", "token"):
+		return mcp.SyncErrAuth
+	case has("dial", "timeout", "connection", "network", "no such host", "eof"):
+		return mcp.SyncErrNetwork
+	}
+	return mcp.SyncErrOther
+}
+
+// ---------------------------------------------------------------------------
+// Machines
+
+// mcpMachine is a machine with what its row and detail need.
+type mcpMachine struct {
+	m       api.Machine
+	runners []api.Runner
+	row     mcp.MachineRow
+}
+
+// mcpMachines builds every machine that is not revoked, by name.
+func (s *Server) mcpMachines(ctx context.Context) ([]mcpMachine, error) {
+	now := s.Now()
+	rows, err := s.Store.ListMachines(ctx)
+	if err != nil {
+		return nil, err
+	}
+	counts, err := s.Store.RunnerCountsByMachine(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]mcpMachine, 0, len(rows))
+	for _, r := range rows {
+		m, err := s.buildMachine(ctx, r, counts[r.ID], now)
+		if err != nil {
+			return nil, err
+		}
+		runners, err := s.Store.ListRunners(ctx, r.ID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, mcpMachine{m: m, runners: runners, row: machineRow(m, runners)})
+	}
+	return out, nil
+}
+
+func machineRow(m api.Machine, runners []api.Runner) mcp.MachineRow {
+	row := mcp.MachineRow{
+		ID: m.ID, Name: mcp.Clean(m.DisplayName), OS: mcp.Clean(m.Host.OS), Arch: mcp.Clean(m.Host.Arch),
+		Status: m.Status, LastSeenAt: mcp.TimePtr(m.LastSeenAt),
+		Runners:           mcp.RunnerTally{Online: m.Runners.Online, Busy: m.Runners.Busy, Total: m.Runners.Total},
+		Utilization24hPct: mcp.PctPtr(m.UtilizationPct),
+		Agent:             mcp.AgentState{Version: mcp.Clean(m.Agent.Version), Drift: m.Agent.Drift},
+	}
+	for _, r := range runners {
+		if r.Failing {
+			row.Runners.Failing++
+		}
+	}
+	if m.Agent.Rejected != nil {
+		row.Agent.Rejected = m.Agent.Rejected.Reason
+	}
+	if l := m.Latest; l != nil {
+		row.CPUPct = mcp.PctPtr(&l.CPUPct)
+		if m.Host.MemTotal > 0 {
+			v := min(100, float64(l.MemUsed)/float64(m.Host.MemTotal)*100)
+			row.MemPct = mcp.PctPtr(&v)
+		}
+		if l.DiskTotal > 0 {
+			v := min(100, float64(l.DiskUsed)/float64(l.DiskTotal)*100)
+			row.DiskPct = mcp.PctPtr(&v)
+		}
+	}
+	if m.Drain != nil {
+		row.Drain = &mcp.DrainState{State: m.Drain.State, Until: m.Drain.Until}
+	}
+	return row
+}
+
+func (s *Server) toolListMachines(ctx context.Context, raw json.RawMessage) (any, int, error) {
+	var a struct {
+		Status string `json:"status"`
+		OS     string `json:"os"`
+		Limit  int    `json:"limit"`
+		Cursor string `json:"cursor"`
+	}
+	if err := decodeArgs(raw, &a); err != nil {
+		return nil, 0, err
+	}
+	off, err := mcp.ParseOffsetCursor(a.Cursor)
+	if err != nil {
+		return nil, 0, err
+	}
+	limit := a.Limit
+	if limit == 0 {
+		limit = mcpDefaultLimit
+	}
+	limit = min(limit, mcpMaxLimit)
+	all, err := s.mcpMachines(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	var match []mcp.MachineRow
+	for _, m := range all {
+		switch {
+		case a.OS != "" && m.m.Host.OS != a.OS:
+			continue
+		case a.Status == "draining" && m.m.Drain == nil:
+			continue
+		case a.Status != "" && a.Status != "draining" && m.m.Status != a.Status:
+			continue
+		}
+		match = append(match, m.row)
+	}
+	out := mcp.MachineList{AsOf: mcp.Time(s.mcpNow()), Items: []mcp.MachineRow{}}
+	size := 0
+	i := min(off, len(match))
+	for ; i < len(match) && len(out.Items) < limit; i++ {
+		b, _ := json.Marshal(match[i])
+		if size+len(b) > mcpPageBudget && len(out.Items) > 0 {
+			break // cut short under the 64 KiB cap; next_cursor continues
+		}
+		size += len(b) + 1
+		out.Items = append(out.Items, match[i])
+	}
+	if i < len(match) {
+		out.NextCursor = mcp.OffsetCursor(i)
+	}
+	return out, len(out.Items), nil
+}
+
+// resolveMachine finds a machine by id or by exact display name
+// (case-insensitive). Unknown and ambiguous names are tool errors that name
+// the next step.
+func resolveMCPMachine(all []mcpMachine, ref string) (mcpMachine, error) {
+	ref = strings.TrimSpace(ref)
+	for _, m := range all {
+		if m.m.ID == ref {
+			return m, nil
+		}
+	}
+	var hits []mcpMachine
+	for _, m := range all {
+		if strings.EqualFold(m.m.DisplayName, ref) {
+			hits = append(hits, m)
+		}
+	}
+	switch len(hits) {
+	case 1:
+		return hits[0], nil
+	case 0:
+		return mcpMachine{}, mcp.Errorf("unknown machine '%s'; call list_machines", mcp.Clean(ref))
+	}
+	ids := make([]string, 0, len(hits))
+	for _, h := range hits {
+		ids = append(ids, h.m.ID)
+	}
+	return mcpMachine{}, mcp.Errorf("machine name '%s' is ambiguous; use one of these ids: %s", mcp.Clean(ref), strings.Join(ids, ", "))
+}
+
+// mcpSeriesBucket is get_machine's bucket per window (at most 168 points).
+func mcpSeriesBucket(window string) time.Duration {
+	switch window {
+	case "1h":
+		return time.Minute
+	case "7d":
+		return time.Hour
+	}
+	return 15 * time.Minute
+}
+
+func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, int, error) {
+	var a struct {
+		Machine string `json:"machine"`
+		Window  string `json:"window"`
+	}
+	if err := decodeArgs(raw, &a); err != nil {
+		return nil, 0, err
+	}
+	if a.Window == "" {
+		a.Window = "24h"
+	}
+	all, err := s.mcpMachines(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	m, err := resolveMCPMachine(all, a.Machine)
+	if err != nil {
+		return nil, 0, err
+	}
+	now := s.mcpNow()
+	bucket := mcpSeriesBucket(a.Window)
+	// Start on a bucket boundary so the window holds whole buckets only.
+	since := now.Add(-windows[a.Window]).Truncate(bucket).Add(bucket)
+	series, err := s.Store.MachineSeries(ctx, m.m.ID, since, bucket, m.m.Host.MemTotal)
+	if err != nil {
+		return nil, 0, err
+	}
+	jobs, err := s.recentJobsForMachine(ctx, m.m.ID, mcpRecentJobs)
+	if err != nil {
+		return nil, 0, err
+	}
+	h := m.m.Host
+	out := mcp.MachineDetail{
+		AsOf: mcp.Time(now), Window: a.Window, Machine: m.row,
+		Host: mcp.HostFacts{
+			Hostname: mcp.Clean(h.Hostname), CPUModel: mcp.Clean(h.CPUModel), Cores: h.Cores,
+			MemTotal: h.MemTotal, Kernel: mcp.Clean(h.Kernel), UptimeS: h.UptimeS,
+		},
+		Series: make([]mcp.SeriesPt, 0, len(series)), Runners: make([]mcp.RunnerView, 0, len(m.runners)),
+		RecentJobs: make([]mcp.JobRow, 0, len(jobs)),
+	}
+	for _, p := range series {
+		out.Series = append(out.Series, mcp.SeriesPt{
+			T: mcp.Time(p.T), CPUPct: mcp.Pct(p.CPUPct), MemPct: mcp.PctPtr(p.MemPct), DiskPct: mcp.PctPtr(p.DiskPct),
+			Load1: mcp.Pct(p.Load1), BusyRunners: mcp.PctPtr(p.BusyRunners),
+		})
+	}
+	for _, r := range m.runners {
+		out.Runners = append(out.Runners, mcp.RunnerView{
+			Name: mcp.Clean(r.Name), RootHash: r.RootHash, Managed: r.Managed, Listener: r.Listener, Busy: r.Busy,
+			Failing: r.Failing, Labels: cleanLabels(append(slices.Clone(r.Labels), r.GitHubLabels...)),
+			GitHubStatus: mcp.Clean(r.GitHubStatus),
+		})
+	}
+	for _, j := range jobs {
+		out.RecentJobs = append(out.RecentJobs, jobRow(j))
+	}
+	return out, len(out.Series) + len(out.Runners) + len(out.RecentJobs), nil
+}
+
+// cleanLabels cleans, dedupes and caps a label list.
+func cleanLabels(in []string) []string {
+	var out []string
+	for _, l := range in {
+		if c := mcp.Clean(l); c != "" && !slices.Contains(out, c) && len(out) < mcpMaxLabels {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// ---------------------------------------------------------------------------
+// Jobs
+
+var repoNameRE = regexp.MustCompile(`^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$`)
+
+// jobURL is the GitHub job page, built from ids and a checked repo name only;
+// never a URL taken from outside.
+func jobURL(repo string, runID, jobID int64) string {
+	if !repoNameRE.MatchString(repo) || runID <= 0 || jobID <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("https://github.com/%s/actions/runs/%s/job/%s", repo, strconv.FormatInt(runID, 10), strconv.FormatInt(jobID, 10))
+}
+
+func jobRow(j api.Job) mcp.JobRow {
+	out := mcp.JobRow{
+		ID: j.ID, Repo: mcp.Clean(j.Repo), Workflow: mcp.Clean(j.Workflow), Name: mcp.Clean(j.Name),
+		Branch: mcp.Clean(j.Branch), Status: mcp.Clean(j.Status), Conclusion: mcp.Clean(j.Conclusion),
+		CreatedAt: mcp.Time(j.CreatedAt), StartedAt: mcp.TimePtr(j.StartedAt), CompletedAt: mcp.TimePtr(j.CompletedAt),
+		QueueS: mcp.Seconds(j.QueueS), DurationS: mcp.Seconds(j.DurationS), RanOn: j.RanOn,
+		RunnerName: mcp.Clean(j.RunnerName), URL: jobURL(j.Repo, j.RunID, j.ID),
+	}
+	if j.MachineID != "" {
+		out.Machine = &mcp.MachineRef{ID: j.MachineID, Name: mcp.Clean(j.MachineName)}
+	}
+	return out
+}

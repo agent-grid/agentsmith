@@ -62,6 +62,7 @@ type Server struct {
 	jobs  *jobsState  // owned by the jobs half (jobs.go)
 	gh    *ghState    // Connect GitHub (github_*.go)
 	dev   *devUI      // development mode (devui.go); nil in production
+	mcp   *mcpState   // the MCP endpoint (mcp.go)
 
 	joinLimit *joinLimiter // /join/<code> and asc_ enrolls (join.go)
 
@@ -89,6 +90,7 @@ func New(cfg Config, st *store.Store, log *slog.Logger) (*Server, error) {
 		return nil, err
 	}
 	s.initGitHubApp()
+	s.initMCP()
 	return s, nil
 }
 

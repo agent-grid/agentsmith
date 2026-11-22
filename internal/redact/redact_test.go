@@ -12,6 +12,7 @@ func TestString(t *testing.T) {
 	cases := map[string]string{
 		"join asj_TESTTOKENaaaaaaaa now":       "join asj_" + Mask + " now",
 		"Bearer asa_TESTTOKEN0123456789":       "Bearer asa_" + Mask,
+		"Bearer ask_testtoken0123456789":       "Bearer ask_" + Mask,
 		"ghp_TESTTOKEN00000000000000":          "ghp_" + Mask,
 		"gho_TESTTOKEN0000 ghs_TESTTOKEN0000":  "gho_" + Mask + " ghs_" + Mask,
 		"ghu_TESTTOKEN0000,ghr_TESTTOKEN0000":  "ghu_" + Mask + ",ghr_" + Mask,

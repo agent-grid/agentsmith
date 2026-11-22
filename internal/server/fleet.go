@@ -104,6 +104,9 @@ func (s *Server) runJanitor(ctx context.Context) {
 		return
 	}
 	s.fleet.logins.sweep(now)
+	if s.mcp != nil {
+		s.mcp.limits.Sweep(now)
+	}
 	s.Log.Debug("janitor", "samples", res.Samples, "sessions", res.Sessions, "join_tokens", res.JoinTokens)
 }
 
