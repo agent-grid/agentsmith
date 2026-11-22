@@ -215,6 +215,11 @@ func (s *Server) hasSession(r *http.Request) bool {
 	if err != nil || len(c.Value) < 32 || len(c.Value) > 128 {
 		return false
 	}
+	// A dev session (devauth.go) lives in memory only: production, which
+	// has no s.dev, never accepts one, even on the same data dir.
+	if s.dev != nil && s.dev.sessionValid(hashToken(c.Value), s.Now()) {
+		return true
+	}
 	ok, err := s.Store.SessionValid(r.Context(), hashToken(c.Value), s.Now())
 	if err != nil {
 		s.Log.Error("session lookup failed", "err", err)
@@ -296,6 +301,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 // handleLogout: POST /api/ui/logout (behind requireSession).
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(s.cookieName()); err == nil {
+		if s.dev != nil {
+			s.dev.endSession(hashToken(c.Value))
+		}
 		s.discardSessionFlow(hashToken(c.Value))
 		if err := s.Store.DeleteSession(r.Context(), hashToken(c.Value)); err != nil {
 			s.internalError(w, r, err)

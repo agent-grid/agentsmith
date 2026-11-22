@@ -40,11 +40,12 @@ type Config struct {
 	GitHubAppClientID string `json:"github_app_client_id,omitempty"`
 	GitHubAppSlug     string `json:"github_app_slug,omitempty"`
 	// Dev is `server run --dev` (SPEC.md §8, "Development"): loopback only,
-	// automatic sign-in, no GitHub polling, its own session cookie, live
+	// one-time sign-in link, no GitHub polling, its own session cookie, live
 	// reload. DevUI, with Dev only, serves the UI from that directory.
 	// Neither is ever stored in server.json.
-	Dev   bool   `json:"-"`
-	DevUI string `json:"-"`
+	Dev           bool   `json:"-"`
+	DevUI         string `json:"-"`
+	DevSignInFile string `json:"-"` // --dev-signin-file: where the sign-in link goes
 }
 
 // Server holds everything a request handler needs.

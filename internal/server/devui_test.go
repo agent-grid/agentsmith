@@ -6,8 +6,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/http/cookiejar"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -181,7 +179,7 @@ func TestDevUIReloadEventOnChange(t *testing.T) {
 		t.Fatalf("no session: %d", resp.StatusCode)
 	}
 
-	e.mustStatus(http.StatusOK, "GET", "/", nil) // automatic sign-in
+	devSignIn(t, e)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "GET", e.ts.URL+"/__dev/reload", nil)
@@ -241,69 +239,6 @@ func TestDevEndpointsAbsentWithoutDev(t *testing.T) {
 	}
 }
 
-func TestDevAutoSignInOnlyInDevOnLoopback(t *testing.T) {
-	e := newDevEnv(t, "")
-	resp, _ := e.do("GET", "/", nil)
-	var got *http.Cookie
-	for _, c := range resp.Cookies() {
-		if c.Name == devSessionCookie {
-			got = c
-		}
-		if c.Name == sessionCookie {
-			t.Fatal("dev uses the production cookie name")
-		}
-	}
-	if got == nil || !got.HttpOnly || got.SameSite != http.SameSiteStrictMode {
-		t.Fatalf("no dev session cookie: %v", resp.Cookies())
-	}
-	if out := e.mustStatus(http.StatusOK, "GET", "/api/ui/me", nil); !decode[api.Me](t, out).Authenticated {
-		t.Fatal("not signed in")
-	}
-	// Signed in already: no second session.
-	if resp, _ := e.do("GET", "/", nil); len(resp.Cookies()) != 0 {
-		t.Fatalf("second cookie: %v", resp.Cookies())
-	}
-	// Only the page signs in, not other files or APIs.
-	jar, _ := cookiejar.New(nil)
-	e.client = &http.Client{Jar: jar}
-	if resp, _ := e.do("GET", "/js/app.js", nil); len(resp.Cookies()) != 0 {
-		t.Fatal("a script request signed in")
-	}
-	e.mustStatus(http.StatusUnauthorized, "GET", "/api/ui/me", nil)
-	// A password login in dev also uses the dev cookie.
-	resp, _ = e.do("POST", "/api/ui/login", api.LoginRequest{Password: testPassword})
-	if len(resp.Cookies()) != 1 || resp.Cookies()[0].Name != devSessionCookie {
-		t.Fatalf("login cookie: %v", resp.Cookies())
-	}
-
-	// Not from a loopback client: no session, even in dev.
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest("GET", "/", nil)
-	req.RemoteAddr = "192.0.2.7:4321"
-	if e.srv.devAutoSignIn(rec, req) || len(rec.Result().Cookies()) != 0 {
-		t.Fatal("signed in a non-loopback client")
-	}
-	// A non-loopback listen address: dev mode refuses to start, so there is
-	// never a dev server to sign in to.
-	st, err := store.Open(store.Memory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	for _, listen := range []string{"0.0.0.0:7878", "192.0.2.1:7878", "[::]:7878"} {
-		if _, err := New(Config{Listen: listen, Dev: true}, st, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil {
-			t.Errorf("dev on %s started", listen)
-		}
-	}
-	// Production on loopback: no automatic sign-in.
-	p := newTestEnv(t)
-	resp, _ = p.do("GET", "/", nil)
-	if len(resp.Cookies()) != 0 {
-		t.Fatal("production signed in")
-	}
-	p.mustStatus(http.StatusUnauthorized, "GET", "/api/ui/me", nil)
-}
-
 func TestDevTurnsGitHubPollingOff(t *testing.T) {
 	// The poll loop drains the wake channel after its first cycle; in dev
 	// there is no loop, so a wake stays queued.
@@ -338,11 +273,11 @@ func TestRunDevRefusesNonLoopback(t *testing.T) {
 		{"run", "--data-dir", dir, "--dev", "--listen", "[::]:7878"},
 	} {
 		err := newTestCLI("").main(args)
-		if err == nil || !strings.Contains(err.Error(), "loopback") {
+		if err == nil || !strings.Contains(err.Error(), "only listens on 127.0.0.1, ::1 or localhost") {
 			t.Errorf("%v: %v", args, err)
 		}
 	}
-	if err := newTestCLI("").main([]string{"run", "--data-dir", dir, "--dev-ui", t.TempDir()}); err == nil || !strings.Contains(err.Error(), "--dev-ui needs --dev") {
+	if err := newTestCLI("").main([]string{"run", "--data-dir", dir, "--dev-ui", t.TempDir()}); err == nil || !strings.Contains(err.Error(), "need --dev") {
 		t.Errorf("--dev-ui without --dev: %v", err)
 	}
 	if err := newTestCLI("").main([]string{"run", "--demo", "--dev", "--dev-ui", t.TempDir()}); err == nil || !strings.Contains(err.Error(), "index.html") {

@@ -37,8 +37,9 @@ func (c *cli) run(args []string) error {
 	demo := fs.Bool("demo", false, "in-memory database with fake data, loopback only, password \"demo\"")
 	insecure := fs.Bool("insecure-http", false, "allow plain HTTP across the network for this run (encrypted overlay only)")
 	debug := fs.Bool("debug", false, "log every request")
-	dev := fs.Bool("dev", false, "local development: loopback only, automatic sign-in, no GitHub polling, live reload")
+	dev := fs.Bool("dev", false, "local development: loopback only, one-time sign-in link, no GitHub polling, live reload")
 	devUIDir := fs.String("dev-ui", "", "with --dev: serve the UI from this checkout (or its web/static) and reload on change; also "+devUIEnv)
+	devSignInFile := fs.String("dev-signin-file", "", "with --dev: also write the one-time sign-in link to this file (0600)")
 	if err := c.parse(fs, args); err != nil {
 		return err
 	}
@@ -48,8 +49,8 @@ func (c *cli) run(args []string) error {
 	if (*tlsCert == "") != (*tlsKey == "") {
 		return cliutil.Usagef("--tls-cert and --tls-key go together")
 	}
-	if *devUIDir != "" && !*dev {
-		return cliutil.Usagef("--dev-ui needs --dev")
+	if (*devUIDir != "" || *devSignInFile != "") && !*dev {
+		return cliutil.Usagef("--dev-ui and --dev-signin-file need --dev")
 	}
 
 	var cfg Config
@@ -96,10 +97,13 @@ func (c *cli) run(args []string) error {
 		cfg.PlainHTTPOK = true
 	}
 	if *dev {
-		if !isLoopbackListen(cfg.Listen) {
-			return cliutil.Usagef("--dev only listens on a loopback address (127.0.0.1, ::1 or localhost); pass --listen 127.0.0.1:PORT")
+		if !devListenOK(cfg.Listen) {
+			return cliutil.Usagef("--dev only listens on 127.0.0.1, ::1 or localhost; pass --listen 127.0.0.1:PORT")
 		}
-		cfg.Dev, cfg.DevUI = true, *devUIDir
+		if !devPublicURLOK(cfg.PublicURL) {
+			return cliutil.Usagef("--dev refuses this data dir: its public_url is not 127.0.0.1, ::1 or localhost, so it may be a production config behind a proxy; use --demo or a data dir of its own")
+		}
+		cfg.Dev, cfg.DevUI, cfg.DevSignInFile = true, *devUIDir, *devSignInFile
 		if cfg.DevUI == "" {
 			cfg.DevUI = os.Getenv(devUIEnv)
 		}
@@ -188,6 +192,17 @@ func (c *cli) run(args []string) error {
 	log.Info("agentsmith server listening", "listen", cfg.Listen, "public_url", cfg.PublicURL, "tls", tls, "demo", cfg.Demo)
 	if cfg.Demo {
 		fmt.Fprintf(c.stdout, "Demo server on %s (password: demo)\n", cfg.PublicURL)
+	}
+	if srv.dev != nil {
+		link, err := srv.PublishDevSignIn()
+		if err != nil {
+			return fmt.Errorf("cannot write --dev-signin-file: %w", err)
+		}
+		if cfg.DevSignInFile != "" {
+			defer os.Remove(cfg.DevSignInFile)
+		}
+		// stdout, never the log: the link is a credential for this run.
+		fmt.Fprintf(c.stdout, "Dev sign-in link (one use; restart for a new one): %s\n", link)
 	}
 
 	var serveErr error

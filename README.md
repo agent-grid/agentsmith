@@ -316,11 +316,11 @@ To work on the dashboard UI, run a local dev server against your checkout:
 
 ```sh
 go run ./cmd/agentsmith server run --demo --dev --dev-ui .
-# or against a real data dir:
-go run ./cmd/agentsmith server run --dev --listen 127.0.0.1:8960 --dev-ui .
 ```
 
-`--dev` listens on loopback only, signs you in on the first page load (no password), turns GitHub polling off and uses its own session cookie. `--dev-ui DIR` (or `AGENTSMITH_DEV_UI`) serves `web/static` and `docs/diagrams` from disk, and the open page reloads itself within a second of a file change. The CSP and other headers stay as in production. Never use these flags on a real dashboard: `service install` refuses them and `server doctor` warns. Details in SPEC.md §8, "Development".
+It prints a one-time sign-in link (`http://127.0.0.1:7878/__dev/signin?t=…`); open it to sign in without a password. `--dev-signin-file F` also writes the link to a `0600` file for tooling. A restart prints a new link. If the open page loses its session after a restart, it reloads and points you at the new link.
+
+`--dev` listens on `127.0.0.1`, `::1` or `localhost` only, and refuses a data dir whose `public_url` is not loopback. It never polls GitHub and keeps its sessions in memory under their own cookie. `--dev-ui DIR` (or `AGENTSMITH_DEV_UI`) serves `web/static` and `docs/diagrams` from disk, and the open page reloads itself within a second of a file change. The CSP and other headers stay as in production. Never use these flags on a real dashboard: `service install` refuses them and `server doctor` warns. Details in SPEC.md §8, "Development".
 
 ## Roadmap
 

@@ -138,6 +138,7 @@ func TestServiceInstallRefusesDevFlags(t *testing.T) {
 		{"install", "server", "--dev"},
 		{"install", "server", "--dev-ui", "/home/runner/src"},
 		{"install", "server", "-dev-ui=/home/runner/src"},
+		{"install", "server", "--dev-signin-file", "/home/runner/link"},
 		{"install", "server", "--data-dir", "/home/runner/data", "--dev=true"},
 		{"install", "agent", "--dev"},
 	} {
@@ -146,8 +147,14 @@ func TestServiceInstallRefusesDevFlags(t *testing.T) {
 			t.Errorf("%v: %v", args, err)
 		}
 	}
-	if devFlag([]string{"--data-dir", "/home/runner/dev"}) || devFlag([]string{"--", "--dev"}) || devFlag([]string{"--device"}) {
-		t.Error("devFlag matched a non-dev argument")
+	// A flag value that looks like a dev flag is a value (Codex nit).
+	for _, args := range [][]string{{"--data-dir", "--dev"}, {"--data-dir", "--dev-ui"}, {"--user", "runner", "--data-dir", "/home/runner/dev"}} {
+		if _, _, err := parseFlags("install", "server", args); err != nil {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+	if _, dir, _ := parseFlags("install", "server", []string{"--data-dir", "--dev"}); dir != "--dev" {
+		t.Errorf("data dir %q", dir)
 	}
 	// The units service install writes never carry a dev flag.
 	for _, role := range []string{"server", "agent"} {

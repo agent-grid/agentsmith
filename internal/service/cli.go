@@ -37,19 +37,13 @@ func Main(args []string) error {
 	if action != "install" && action != "uninstall" && action != "status" {
 		return cliutil.Usagef("%s", usage)
 	}
-	if devFlag(args[2:]) {
-		return cliutil.Usagef("--dev and --dev-ui are for `agentsmith server run` on a developer's own machine; a service unit never runs a dev server")
-	}
-	flags := flag.NewFlagSet("service", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	account := flags.String("user", "", "")
-	dataDir := flags.String("data-dir", "", "")
-	if flags.Parse(args[2:]) != nil || flags.NArg() != 0 || (*dataDir != "" && (action != "install" || role != "server")) {
-		return cliutil.Usagef("%s", usage)
+	account, dataDir, err := parseFlags(action, role, args[2:])
+	if err != nil {
+		return err
 	}
 
 	system := os.Geteuid() == 0
-	target, err := serviceUser(system, *account)
+	target, err := serviceUser(system, account)
 	if err != nil {
 		return err
 	}
@@ -59,7 +53,7 @@ func Main(args []string) error {
 		return errors.New("invalid service user ID")
 	}
 	if action == "install" {
-		if err := u.installPaths(target, *dataDir); err != nil {
+		if err := u.installPaths(target, dataDir); err != nil {
 			return err
 		}
 	}
@@ -73,19 +67,30 @@ func Main(args []string) error {
 	}
 }
 
-// devFlag reports whether args hold a development flag of `server run`
-// (--dev, --dev-ui), in any spelling the flag package accepts.
-func devFlag(args []string) bool {
-	for _, a := range args {
-		if a == "--" {
-			return false
-		}
-		name, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "=")
-		if strings.HasPrefix(a, "-") && (name == "dev" || name == "dev-ui") {
-			return true
-		}
+// errDevService refuses the development flags of `server run`.
+var errDevService = cliutil.Usagef("--dev, --dev-ui and --dev-signin-file are for `agentsmith server run` on a developer's own machine; a service unit never runs a dev server")
+
+// parseFlags parses the flags after `service ACTION ROLE`. The development
+// flags of `server run` are parsed too, so that they are refused by name,
+// and a value such as `--data-dir --dev` stays a value.
+func parseFlags(action, role string, args []string) (account, dataDir string, err error) {
+	flags := flag.NewFlagSet("service", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	user := flags.String("user", "", "")
+	dir := flags.String("data-dir", "", "")
+	dev := flags.Bool("dev", false, "")
+	devUI := flags.String("dev-ui", "", "")
+	devSignIn := flags.String("dev-signin-file", "", "")
+	if flags.Parse(args) != nil || flags.NArg() != 0 {
+		return "", "", cliutil.Usagef("%s", usage)
 	}
-	return false
+	if *dev || *devUI != "" || *devSignIn != "" {
+		return "", "", errDevService
+	}
+	if *dir != "" && (action != "install" || role != "server") {
+		return "", "", cliutil.Usagef("%s", usage)
+	}
+	return *user, *dir, nil
 }
 
 func serviceUser(system bool, requested string) (*user.User, error) {
