@@ -4,7 +4,7 @@
 // table and recent completed jobs. Definitions sit behind InfoTips.
 import { h, fmtPct, fmtDur, fmtNum, isNum, ago, elapsed } from '../dom.js';
 import { api } from '../api.js';
-import { runnerStates, runnerSummary, legend, chartSlot, dataToggle } from '../charts.js';
+import { runnerStates, runnerSummary, runnerChartHasData, legend, chartSlot, dataToggle } from '../charts.js';
 import { pill, icon, jobPill } from '../status.js';
 import * as ui from '../ui.js';
 import * as kit from '../kit/index.js';
@@ -361,10 +361,11 @@ function runnersSummary(sum, total, stepS) {
 function runnersChart(ctx, d, win) {
   const words = (WINDOW_WORDS[win] || win).toLowerCase();
   const pts = d.timeseries || [];
-  // Telemetry exists if any bucket has runner data or a CPU reading; a
-  // sampled fleet with zero runners online is a real zero series. Null
-  // buckets are "no data", never 0 (SPEC §5.2).
-  const has = pts.some(p => isNum(p.online_runners) || isNum(p.cpu_pct));
+  // Draw the chart if any bucket has runner data or a CPU reading (a
+  // sampled fleet with zero runners online is a real zero series), or jobs
+  // ran outside the fleet: that series stands on its own without fleet
+  // telemetry. Null buckets are "no data", never 0 (SPEC §5.2).
+  const has = runnerChartHasData(pts);
   const stepS = bucketSeconds(pts, win);
   const bucket = durWords(stepS);
   const box = h('div');
@@ -465,7 +466,8 @@ export function view(ctx, data) {
 
   // First run: nothing to show yet, so one line and the next step.
   // GitHub first: without it no job ever shows.
-  if (d.machines.total === 0 && !ls.live.length && !recent.length) {
+  // Jobs outside the fleet are work to show even before the first machine.
+  if (d.machines.total === 0 && !ls.live.length && !recent.length && !outsideProviders(d).length) {
     main.appendChild(h('section', { class: 'panel' }, d.github.configured
       ? kit.emptyState({ text: 'No machines yet.', action: { label: 'Add machine', href: ADD_MACHINE_HREF, icon: 'plus', primary: true } })
       : kit.emptyState({ text: 'GitHub is not connected.', action: { label: 'Connect GitHub', href: CONNECT_HREF, icon: 'plug', primary: true } })));

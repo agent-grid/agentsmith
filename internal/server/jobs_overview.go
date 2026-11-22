@@ -160,7 +160,14 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	out.Jobs = fleet.Summary()
 	out.Timeseries = overviewSeries(from, d, starts, weights)
 	if status.Configured {
-		outsideBusy(out.Timeseries, records, bucketFor(d), now)
+		// Jobs created before the window (up to 72 h, like live jobs) still
+		// count for the buckets their run overlaps.
+		earlier, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from.Add(-72 * time.Hour), To: from.Add(-time.Second)})
+		if err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+		outsideBusy(out.Timeseries, append(runningAfter(earlier, from), records...), bucketFor(d), now)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -264,6 +271,20 @@ func outsideBusy(points []api.OverviewPt, records []store.JobRecord, bucket time
 		v := busy[i] / bucket.Seconds()
 		points[i].OutsideBusyRunners = &v
 	}
+}
+
+// runningAfter keeps the jobs outside the fleet still running at from.
+func runningAfter(records []store.JobRecord, from time.Time) []store.JobRecord {
+	var out []store.JobRecord
+	for _, job := range records {
+		if job.Provider == "" || job.Provider == api.ProviderFleet || job.StartedAt == nil {
+			continue
+		}
+		if job.CompletedAt == nil || job.CompletedAt.After(from) {
+			out = append(out, job)
+		}
+	}
+	return out
 }
 
 // providerUsage totals jobs and minutes per provider outside the fleet.

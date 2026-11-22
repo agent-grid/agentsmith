@@ -44,3 +44,22 @@ func TestOutsideBusy(t *testing.T) {
 		t.Fatalf("busy = %v, %v", *points[0].OutsideBusyRunners, *points[1].OutsideBusyRunners)
 	}
 }
+
+func TestOutsideBusyCountsJobsCreatedEarlier(t *testing.T) {
+	from := time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)
+	at := func(m int) *time.Time { v := from.Add(time.Duration(m) * time.Minute); return &v }
+	kept := runningAfter([]store.JobRecord{
+		{Job: api.Job{ID: 1, Provider: api.ProviderBlacksmith, StartedAt: at(-30), CompletedAt: at(5)}}, // overlaps
+		{Job: api.Job{ID: 2, Provider: api.ProviderOther, StartedAt: at(-30)}},                          // still running
+		{Job: api.Job{ID: 3, Provider: api.ProviderGitHub, StartedAt: at(-30), CompletedAt: at(-1)}},    // done before
+		{Job: api.Job{ID: 4, Provider: api.ProviderFleet, StartedAt: at(-30)}},                          // fleet
+	}, from)
+	if len(kept) != 2 || kept[0].ID != 1 || kept[1].ID != 2 {
+		t.Fatalf("kept = %+v", kept)
+	}
+	points := []api.OverviewPt{{T: from}}
+	outsideBusy(points, kept, 10*time.Minute, from.Add(10*time.Minute))
+	if *points[0].OutsideBusyRunners != 1.5 {
+		t.Fatalf("busy = %v, want 1.5", *points[0].OutsideBusyRunners)
+	}
+}

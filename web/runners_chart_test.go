@@ -141,3 +141,16 @@ console.log([nulls(drained), past, recent].join(" "));`)
 		t.Fatalf("drained null, past null after undrain, recent sampled = %q, want \"12 12 6\"", got)
 	}
 }
+
+// The Runners chart draws when jobs ran outside the fleet even without any
+// fleet telemetry: a dashboard with only provider jobs still sees them.
+func TestRunnersChartHasDataOutsideOnly(t *testing.T) {
+	got := runChartsJS(t, `
+const empty = [{ t: "x", busy_runners: null, online_runners: null, cpu_pct: null, outside_busy_runners: 0 }];
+const outside = [{ t: "x", busy_runners: null, online_runners: null, cpu_pct: null, outside_busy_runners: 1 }];
+const fleet = [{ t: "x", busy_runners: 0, online_runners: 2, cpu_pct: 5, outside_busy_runners: null }];
+console.log([ch.runnerChartHasData(empty), ch.runnerChartHasData(outside), ch.runnerChartHasData(fleet), ch.runnerChartHasData(null)].join(","));`)
+	if got != "false,true,true,false" {
+		t.Fatalf("runnerChartHasData = %s", got)
+	}
+}

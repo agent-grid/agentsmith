@@ -107,6 +107,13 @@ export function runnerSummary(points, stepS) {
   };
 }
 
+// Whether the Runners chart has anything to draw: fleet runner or CPU
+// samples, or jobs running outside the fleet. A dashboard whose only jobs
+// ran on a provider (no machines yet) still gets the chart.
+export function runnerChartHasData(points) {
+  return (points || []).some(p => isNum(p.online_runners) || isNum(p.cpu_pct) || p.outside_busy_runners > 0);
+}
+
 let hatchSeq = 0;
 
 // Runner states over time (Overview), one bucket per point:
