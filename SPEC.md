@@ -1511,7 +1511,7 @@ type DrainSummary struct {
 
 ### 5.5 MCP server: let an AI agent read the fleet
 
-Status: building. The security review said ship, with the changes below folded in. Built so far: the API token store, the `/mcp` transport and `fleet_summary`, `list_machines` and `get_machine` (PR 1); every other read tool and `what_needs_attention` (PR 2); the Settings card and its UI API (PR 3). Next: the bridge and the docs.
+Status: building. The security review said ship, with the changes below folded in. Built so far: the API token store, the `/mcp` transport and `fleet_summary`, `list_machines` and `get_machine` (PR 1); every other read tool and `what_needs_attention` (PR 2); the Settings card and its UI API (PR 3); `agentsmith mcp` and `mcp login` (PR 4). Next: the docs.
 
 **As built (PR 2).**
 - **Fork PRs:** migration v7 adds `runs.fork_pr` (NULL for runs polled before it). It is set from the run's `head_repository` against the watched repo for `pull_request*` events. Job rows carry `fork_pr: true`, and so do `recent_failures` groups. `api.Job` is unchanged; the flag lives on `store.JobRecord`.
@@ -1533,6 +1533,12 @@ Status: building. The security review said ship, with the changes below folded i
 - `benchmarks` reads the same jobs as the dashboard, providers outside the fleet included.
 - `get_machine.recent_jobs` keeps `fork_pr`.
 - `recent_failures` shares the analytics cap.
+
+**As built (PR 4): `agentsmith mcp`** (`internal/mcpbridge`).
+- **Saved token:** `~/.config/agentsmith/mcp-token` holds JSON `{url, token}`. The token is tied to the dashboard address it was checked against (scheme, host and port, path), and the bridge refuses to send it anywhere else ("the saved token belongs to another dashboard"). `--token-file` (a bare token, private-file rules) and `AGENTSMITH_MCP_TOKEN` are not tied.
+- **Transport** is as `join` does it today: https, loopback http, or `--allow-http`. The Tailscale checks of §4.2 come with that design. A trailing `/mcp` in the URL is accepted.
+- **Relay:** messages are relayed one at a time, in order. A line over 64 KiB, a client's response, a batch or anything that is not JSON-RPC gets a stderr line and nothing on stdout. A dashboard answer that is not JSON-RPC (401, 429, 5xx, a redirect) becomes a JSON-RPC `-32603` error for a request; 401 names `agentsmith mcp login <url>`. A notification's failure goes to stderr only.
+- **Login:** `mcp login` exits 5 when the dashboard refuses the token and 4 when it cannot be reached, and saves nothing either way.
 
 **Changes from the security review** (they override anything below that says otherwise):
 - **Password reset revokes every API token,** in the same transaction that replaces the hash and ends every session (`server passwd` prints how many). The card marks tokens created in the last 24 hours as new, so one the admin did not make stands out.
@@ -1943,7 +1949,7 @@ agentsmith server undrain <machine> [--data-dir DIR]
 agentsmith join <server-url> [-] [--token-file F] [--allow-http] [--name NAME] [--json] [--re-enroll]
 agentsmith join --check <server-url> [--allow-http]
 agentsmith up <server-url> [--allow-http] [--name NAME] [--json] [--no-service] [--user NAME] [--re-enroll]   # design, §4.2
-agentsmith mcp <dashboard-url> [--token-file F] [--allow-http] | mcp login <dashboard-url> [--allow-http]   # design, §5.5
+agentsmith mcp <dashboard-url> [--token-file F] [--allow-http] | mcp login <dashboard-url> [--allow-http]   # §5.5
 agentsmith server api-token create --name NAME [--expires 90d|30d|365d] [--json] | list [--json] | revoke ID   # §5.5
 agentsmith agent [run]
 agentsmith agent undrain                                  # on the CI machine: back in service without the server
@@ -2575,6 +2581,7 @@ internal/service/          launchd and systemd install
 internal/provider/         runner provider classification (§3.1.1)
 internal/redact/           log redaction
 internal/mcp/              MCP server: JSON-RPC subset, read-only tools, view types and schemas (§5.5)
+internal/mcpbridge/        agentsmith mcp: the stdio bridge and mcp login (§5.5)
 web/                       embed.go + static/ (index.html, css, js)
 scripts/install.sh · Makefile · .goreleaser.yaml · packaging/
 .github/workflows/ci.yml   gofmt, vet, test -race, 4-target build, gitleaks
