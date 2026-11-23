@@ -297,10 +297,13 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
   const util = d.utilization_pct;
   const utilHot = isNum(util) && util > UTIL_THRESHOLD;
   const lowCov = isNum(d.coverage_pct) && d.coverage_pct < LOW_COVERAGE;
-  const fleet = j.minutes || 0;
   const providers = outsideProviders(d);
-  const outside = providers.reduce((a, p) => a + (p.minutes || 0), 0);
-  const total = outside + fleet;
+  // One split from the server: fleet + outside = total (SPEC §5.2). An older
+  // server without it: the same sums here.
+  const rm = d.runner_minutes || {};
+  const fleet = isNum(rm.fleet) ? rm.fleet : j.minutes || 0;
+  const outside = isNum(rm.outside) ? rm.outside : providers.reduce((a, p) => a + (p.minutes || 0), 0);
+  const total = isNum(rm.total) ? rm.total : outside + fleet;
   return kit.statRow({
     title: WINDOW_WORDS[win] || win,
     right: ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS),
@@ -329,10 +332,17 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
           'Telemetry coverage: share of time with samples, across machines that checked in or sent samples in this window. A machine silent for the whole window is not counted.',
         ],
       }),
+      // One split card: the fleet's minutes, then the minutes outside it
+      // and their share of all runner minutes; the bar draws both.
       kit.statTile({
-        label: 'Outside fleet', value: fmtNum(outside, 0), unit: 'min',
-        sub: total > 0 ? [h('span', { class: 'mono' }, fmtPct((outside / total) * 100, 0)), ' of runner minutes',
-          topProviderName(providers) ? ` · mostly ${topProviderName(providers)}` : ''] : null,
+        label: 'Fleet minutes', value: fmtNum(fleet, 0), unit: 'min',
+        // One inline span: .stat-sub is a flex row, and the parts of this
+        // phrase must not be spread apart by its gap.
+        sub: total > 0
+          ? h('span', null, h('span', { class: 'mono' }, fmtNum(outside, 0)), ' min outside fleet · ',
+            h('span', { class: 'mono' }, fmtPct((outside / total) * 100, 0)),
+            outside > 0 && topProviderName(providers) ? [', mostly ', h('span', { class: 'nowrap' }, topProviderName(providers))] : '')
+          : null,
         meter: kit.stackBar({
           label: 'Runner minutes',
           format: v => `${fmtNum(v, 0)} min`,
@@ -341,7 +351,8 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
             ...providers.map((p, i) => ({ label: p.name || providerName(p.provider), value: p.minutes, tone: i % 2 ? 'weak' : 'mid' }))],
         }),
         info: [
-          'Job minutes that ran on runners outside this fleet, by provider.',
+          'Fleet minutes: job minutes (completed − started) on this fleet\'s runners, for jobs created in this window.',
+          'Outside fleet: the same, on every other runner, by provider. Fleet + outside = all runner minutes.',
           'Providers are named from each job\'s runner labels, runner name and runner group.',
           'Other: runners outside the fleet that match no provider, such as a machine without an agent.',
         ],

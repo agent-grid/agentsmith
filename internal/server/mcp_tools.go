@@ -142,6 +142,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		},
 		UtilizationPct: mcp.PctPtr(ov.UtilizationPct), CoveragePct: mcp.Pct(ov.CoveragePct),
 		HostedMinutes: int64(math.Round(ov.HostedMinutes)), OtherMinutes: int64(math.Round(ov.OtherMinutes)),
+		RunnerMinutes: runnerMins(ov.RunnerMinutes),
 		Agents:        mcp.AgentDrift{Behind: ov.Agents.Behind, Ahead: ov.Agents.Ahead, Rejected: ov.Agents.Rejected},
 		Draining:      []mcp.DrainLine{},
 		GitHub:        mcpSync(ov.GitHub, now),
@@ -493,4 +494,11 @@ func jobRow(j api.Job) mcp.JobRow {
 		out.Machine = &mcp.MachineRef{ID: j.MachineID, Name: mcp.Clean(j.MachineName)}
 	}
 	return out
+}
+
+// runnerMins rounds each part and sums the rounded parts, so the result
+// still adds up.
+func runnerMins(m api.RunnerMinutes) mcp.RunnerMins {
+	f, o := int64(math.Round(m.Fleet)), int64(math.Round(m.Outside))
+	return mcp.RunnerMins{Fleet: f, Outside: o, Total: f + o}
 }

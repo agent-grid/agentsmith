@@ -173,7 +173,7 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 		return out, err
 	}
 	var fleet analytics.Population
-	out.Providers = providerUsage(records)
+	out.Providers, out.RunnerMinutes = providerUsage(records)
 	for _, job := range records {
 		switch job.RanOn {
 		case api.RanOnFleet:
@@ -346,13 +346,21 @@ func runningAfter(records []store.JobRecord, from time.Time) []store.JobRecord {
 	return out
 }
 
-// providerUsage totals jobs and minutes per provider outside the fleet.
-func providerUsage(records []store.JobRecord) []api.ProviderUsage {
+// providerUsage totals jobs and minutes per provider outside the fleet, and
+// splits all job minutes between the fleet and outside it, in one pass over
+// the same durations, so fleet + outside is the total.
+func providerUsage(records []store.JobRecord) ([]api.ProviderUsage, api.RunnerMinutes) {
 	byID := map[string]*api.ProviderUsage{}
+	var split api.RunnerMinutes
 	for _, job := range records {
-		if job.Provider == "" || job.Provider == api.ProviderFleet {
+		switch job.Provider {
+		case "":
+			continue // no runner picked it up
+		case api.ProviderFleet:
+			split.Fleet += jobMinutes(job)
 			continue
 		}
+		split.Outside += jobMinutes(job)
 		u := byID[job.Provider]
 		if u == nil {
 			u = &api.ProviderUsage{Provider: job.Provider, Name: provider.Name(job.Provider)}
@@ -368,7 +376,8 @@ func providerUsage(records []store.JobRecord) []api.ProviderUsage {
 	slices.SortFunc(out, func(a, b api.ProviderUsage) int {
 		return cmp.Or(cmp.Compare(provider.Order(a.Provider), provider.Order(b.Provider)), cmp.Compare(a.Name, b.Name))
 	})
-	return out
+	split.Total = split.Fleet + split.Outside
+	return out, split
 }
 
 func jobMinutes(job store.JobRecord) float64 {

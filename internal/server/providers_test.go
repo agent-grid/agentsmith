@@ -1,6 +1,7 @@
 package server
 
 import (
+	"math"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -17,7 +18,7 @@ func TestProviderUsage(t *testing.T) {
 	rec := func(p string, s *float64) store.JobRecord {
 		return store.JobRecord{Job: api.Job{Provider: p, DurationS: s}}
 	}
-	got := providerUsage([]store.JobRecord{
+	got, split := providerUsage([]store.JobRecord{
 		rec(api.ProviderOther, d(60)), rec(api.ProviderFleet, d(600)), rec("", nil),
 		rec(api.ProviderBlacksmith, d(120)), rec(api.ProviderBlacksmith, d(180)), rec(api.ProviderGitHub, nil),
 	})
@@ -29,10 +30,54 @@ func TestProviderUsage(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("providerUsage = %+v, want %+v", got, want)
 	}
-	if got := providerUsage(nil); got == nil || len(got) != 0 {
-		t.Errorf("empty window = %#v, want []", got)
+	if split != (api.RunnerMinutes{Fleet: 10, Outside: 6, Total: 16}) {
+		t.Errorf("runner minutes = %+v", split)
+	}
+	if got, split := providerUsage(nil); got == nil || len(got) != 0 || split != (api.RunnerMinutes{}) {
+		t.Errorf("empty window = %#v %+v, want [] and zero", got, split)
 	}
 }
+
+// Fleet + outside is the total, the outside part is the sum of the provider
+// rows, and the fleet part is the fleet jobs' minutes, on the demo's mix of
+// providers, in every Overview window.
+func TestRunnerMinutesAddUp(t *testing.T) {
+	s := jobTestServer(t, true)
+	if err := s.seedDemo(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []string{"1h", "24h", "7d"} {
+		ov, err := s.computeOverview(t.Context(), w, windows[w])
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := ov.RunnerMinutes
+		if m.Total != m.Fleet+m.Outside {
+			t.Errorf("%s: total %v != fleet %v + outside %v", w, m.Total, m.Fleet, m.Outside)
+		}
+		var providers float64
+		for _, p := range ov.Providers {
+			providers += p.Minutes
+		}
+		if !near(m.Outside, providers) || !near(m.Fleet, ov.Jobs.Minutes) || !near(m.Outside, ov.HostedMinutes+ov.OtherMinutes) {
+			t.Errorf("%s: %+v; providers %v, jobs.minutes %v, hosted+other %v", w, m, providers, ov.Jobs.Minutes, ov.HostedMinutes+ov.OtherMinutes)
+		}
+		if w == "7d" && (m.Fleet <= 0 || m.Outside <= 0) {
+			t.Errorf("demo 7d has no fleet or outside minutes: %+v", m)
+		}
+		// fleet_summary: the same split for the same window, in whole minutes
+		// that still add up.
+		sum := structured(t, callTool(t, s, "fleet_summary", map[string]any{"window": w}))
+		rm := sum["runner_minutes"].(map[string]any)
+		f, o, tot := rm["fleet"].(float64), rm["outside"].(float64), rm["total"].(float64)
+		if f+o != tot || f != math.Round(m.Fleet) || o != math.Round(m.Outside) {
+			t.Errorf("%s: fleet_summary runner_minutes %v, overview %+v", w, rm, m)
+		}
+	}
+}
+
+// near compares sums of the same terms added in a different order.
+func near(a, b float64) bool { return math.Abs(a-b) <= 1e-6*math.Max(1, math.Abs(a)) }
 
 func TestOutsideBusy(t *testing.T) {
 	t0 := time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)
