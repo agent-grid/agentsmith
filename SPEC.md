@@ -2323,7 +2323,7 @@ Filter the whole dashboard by project (a watched repo). This section is the desi
 
 | Page | Filtered | Not filtered (labelled "fleet-wide") |
 |---|---|---|
-| Overview | job tiles (jobs, success %, queue p50/p95, minutes outside the fleet), the runners chart's busy series, live and recent jobs, attention items about jobs and queues | machines online/busy, runners online, utilization %, CPU/RAM |
+| Overview | job tiles (jobs, success %, queue p50/p95, minutes and jobs outside the fleet), the chart's jobs-started and outside-the-fleet series, live and recent jobs | machines online/busy, runners online/busy (the fleet runner series, from samples), utilization %, CPU/RAM |
 | Jobs | every row; the page's own **Repo** dropdown is removed (the global picker replaces it; `?repo=` links become `?repos=`) | — |
 | Repos | only the selected repos | — |
 | Benchmarks | the repo picker lists only the selected repos | — |
