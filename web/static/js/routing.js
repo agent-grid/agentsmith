@@ -3,6 +3,7 @@
 // The server sends fixed reason codes and names in their own fields; the
 // sentences are built here. Names from GitHub or a machine are text only.
 import { h, fmtDur, isNum } from './dom.js';
+import { repoFleetHref } from './fleetflow.js';
 
 const enc = encodeURIComponent;
 
@@ -29,7 +30,7 @@ const HOSTED_TEXT = 'Runs on GitHub-hosted runners: no fleet runner can take it,
 export function reasonText(m, repo) {
   switch (m.reason) {
     case 'no_runner': return `no runner for ${repo}`;
-    case 'label_mismatch': return `label mismatch: missing ${(m.missing_labels || []).map(l => `\`${l}\``).join(', ')}`;
+    case 'label_mismatch': return `label mismatch: missing ${(m.missing_labels || []).join(', ')}`;
     case 'offline': return m.offline_since ? `offline since ${clock(m.offline_since)}` : 'offline';
     case 'draining': return 'draining';
     case 'drained': return 'drained';
@@ -38,11 +39,21 @@ export function reasonText(m, repo) {
   }
 }
 
-// summaryText is a job's one line: "eligible runners: 4 on build-1, 0 on mac-1".
+// willWait: a self-hosted job no runner can take; it waits in GitHub's
+// queue until one with its labels appears.
+export function willWait(job) {
+  return !job.hosted && !(job.eligible_runners > 0) && !(job.possible_runners > 0) && !(job.unplaced_eligible > 0);
+}
+
+export const WAIT_TEXT = 'No runner can take this job; it will wait';
+
+// summaryText is a job's one line: "eligible runners: 4 on build-1, 1 on
+// build-2". Machines with none are left out here; the row explains them.
 export function summaryText(job) {
   if (job.hosted) return HOSTED_TEXT;
-  const parts = (job.machines || []).map(m => `${m.eligible_runners} on ${m.machine}`);
-  let line = `eligible runners: ${parts.length ? parts.join(', ') : 'none'}`;
+  if (willWait(job)) return WAIT_TEXT;
+  const parts = (job.machines || []).filter(m => m.eligible_runners > 0).map(m => `${m.eligible_runners} on ${m.machine}`);
+  let line = `eligible runners: ${parts.length ? parts.join(', ') : 'none for sure'}`;
   if (job.possible_runners > 0) line += `; possibly ${job.possible_runners} more through org runners`;
   if (job.unplaced_eligible > 0) line += `; ${job.unplaced_eligible} more on runners without an agent`;
   return line;
@@ -72,7 +83,8 @@ export function routingPanel(data) {
       h('summary', { 'data-key': `routing:${key}`, tabindex: 0 },
         h('span', { class: 'routing-name' }, `${j.workflow} · ${j.job}`), ' ',
         h('code', { class: 'routing-labels' }, runsOn(j.labels)), ' ',
-        h('span', { class: ['routing-summary', j.hosted || !j.eligible_runners ? 'muted' : null] }, summaryText(j))),
+        h('span', { class: ['routing-summary', willWait(j) ? 'routing-wait' : j.hosted || !j.eligible_runners ? 'muted' : null] }, summaryText(j))),
+      willWait(j) && data.repo ? h('p', { class: 'small routing-wait' }, 'Add runners with its labels, or change its runs-on line. ', h('a', { href: repoFleetHref(data.repo) }, 'Run this repo on my fleet')) : null,
       j.hosted ? null : h('ul', { class: 'routing-machines' }, (j.machines || []).map(m => machineLine(m, data.repo))));
     d.addEventListener('toggle', () => { if (d.open) openRows.add(key); else openRows.delete(key); });
     return d;
@@ -82,21 +94,21 @@ export function routingPanel(data) {
 
 // placementText is the "Why here?" sentence for one job.
 export function placementText(p) {
-  const labels = `\`[${(p.labels || []).join(', ')}]\``;
+  const labels = `[${(p.labels || []).join(', ')}]`;
   switch (p.reason) {
     case 'matched': {
-      let s = `Matched ${labels}. ${plural(p.eligible, 'runner')} ${p.eligible === 1 ? 'is' : 'are'} eligible now`;
+      let s = `Matched ${labels}. ${plural(p.eligible, 'runner')} can take it now`;
       if (isNum(p.idle)) s += `, ${p.idle} idle at the time (approximate, from machine samples)`;
       s += '.';
-      if (p.runner) s += ` GitHub picked runner \`${p.runner}\`${p.machine ? ` on machine ${p.machine}` : ''}.`;
+      if (p.runner) s += ` GitHub picked runner ${p.runner}${p.machine ? ` on machine ${p.machine}` : ''}.`;
       return s;
     }
     case 'waited_busy':
-      return `Waited ${isNum(p.queue_s) ? fmtDur(p.queue_s) : 'a while'}: all ${plural(p.eligible, 'eligible runner')} were busy (from machine samples, approximate).`;
+      return `Waited ${isNum(p.queue_s) ? fmtDur(p.queue_s) : 'a while'}: the runners that can take it were busy (approximate, from machine samples).`;
     case 'hosted':
       return 'Ran on GitHub-hosted: its labels match no fleet runner.';
     case 'observed':
-      return `Ran on an observed runner${p.runner ? ` \`${p.runner}\`` : ''}${p.machine ? ` on ${p.machine}` : ''}.`;
+      return `Ran on an observed runner${p.runner ? ` ${p.runner}` : ''}${p.machine ? ` on ${p.machine}` : ''}.`;
     default:
       return 'Not picked up by a runner Agent Smith can see.';
   }

@@ -35,21 +35,25 @@ const lines = [
 ];
 console.log(lines.join("\n"));
 const panel = rt.routingPanel({ repo: "acme/web", items: [job] });
-if (!panel.textContent.includes("4 eligible runners") || !panel.textContent.includes("missing `+"`linux`"+`")) console.log("panel: " + panel.textContent);
+if (!panel.textContent.includes("4 eligible runners") || !panel.textContent.includes("missing linux")) console.log("panel: " + panel.textContent);
 if (!rt.routingPanel({ items: [] }).textContent.includes("No jobs")) console.log("empty panel");
+const wait = { workflow: "Release", job: "publish", labels: ["self-hosted", "gpu"], hosted: false, eligible_runners: 0, possible_runners: 0, unplaced_eligible: 0,
+  machines: [{ machine_id: "m_4", machine: "build-4", eligible_runners: 0, reason: "label_mismatch", missing_labels: ["gpu"] }] };
+const wp = rt.routingPanel({ repo: "acme/web", items: [wait] }).textContent;
+if (rt.summaryText(wait) !== "No runner can take this job; it will wait" || !wp.includes("Run this repo on my fleet") || wp.includes("0 on build-4")) console.log("will wait: " + wp);
 process.exit(0);`)
 	want := strings.Join([]string{
-		"eligible runners: 4 on build-1, 0 on mac-1; possibly 1 more through org runners",
-		"label mismatch: missing `linux`",
+		"eligible runners: 4 on build-1; possibly 1 more through org runners",
+		"label mismatch: missing linux",
 		"no runner for acme/web",
 		"org runner: group access unknown (possibly 1 runner)",
 		"drained",
 		"Runs on GitHub-hosted runners: no fleet runner can take it, because GitHub-hosted labels are not self-hosted labels",
 		"runs-on: [self-hosted, linux]",
-		"Matched `[self-hosted, agentsmith]`. 4 runners are eligible now, 3 idle at the time (approximate, from machine samples). GitHub picked runner `build-1-3f2a` on machine build-1.",
-		"Waited 6m 00s: all 4 eligible runners were busy (from machine samples, approximate).",
+		"Matched [self-hosted, agentsmith]. 4 runners can take it now, 3 idle at the time (approximate, from machine samples). GitHub picked runner build-1-3f2a on machine build-1.",
+		"Waited 6m 00s: the runners that can take it were busy (approximate, from machine samples).",
 		"Ran on GitHub-hosted: its labels match no fleet runner.",
-		"Ran on an observed runner `ci-old` on mac-1.",
+		"Ran on an observed runner ci-old on mac-1.",
 		"Not picked up by a runner Agent Smith can see.",
 	}, "\n")
 	if got != want {

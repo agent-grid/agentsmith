@@ -464,3 +464,4 @@ tr.cap-fleet .cap-pool strong { font-weight: 600; }
 .routing-machines { margin: 6px 0 0 16px; padding: 0; font-size: 12.5px; }
 .routing-machine.ok { color: var(--as-text); }
 .routing-machine:not(.ok) { color: var(--as-text-muted); }
+.routing-wait { color: var(--as-warn); }
