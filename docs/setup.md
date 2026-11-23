@@ -189,6 +189,16 @@ gh api -X POST repos/acme/web/actions/runners/registration-token --jq .token \
   | agentsmith runner add --repo acme/web --labels my-fleet --token -
 ```
 
+**Let the dashboard add runners to this machine later.** A machine takes runner orders from the dashboard only for the repos a person at the machine allowed, in a root-owned file the dashboard can't change:
+
+```sh
+sudo agentsmith agent provision allow acme/web    # one repo (or a whole owner: acme)
+agentsmith agent provision list                   # what this machine accepts
+sudo agentsmith agent provision deny acme/web
+```
+
+Allowing a whole owner (`acme`) trusts every repo admin in it; allowing `acme/web` trusts only that repo's admins. To allow it while joining, add `--provision-allow acme/web` (comma-separated entries) to the install command; the installer applies it as root and prints "This machine will accept runner orders for: …". Without the allowlist the agent takes no orders at all. A root agent never takes orders.
+
 Two failures look alike but are not:
 
 - **The dashboard cannot get a registration token** (no provision token with an app connection, or the token lacks `Administration: write` on the repo, or the repo is no longer watched). The join fails before enrolling: the machine does not join and the code is not spent. Fix the token, then run the same command again before it expires, or make a new one.
@@ -277,6 +287,7 @@ agentsmith join <server-url> [-] [--token-file F] [--allow-http] [--name NAME] [
 agentsmith join --check <server-url> [--allow-http]
 agentsmith mcp <dashboard-url> [--token-file F] [--allow-http] | mcp login <dashboard-url> [--allow-http]
 agentsmith agent [run]
+sudo agentsmith agent provision allow|deny OWNER|OWNER/REPO; agentsmith agent provision list
 agentsmith runner list [--json] | add … [--json] | remove NAME | observe ROOT --name NAME [--repo o/r] [--id N]
 agentsmith service install|uninstall|status server|agent [--user USER]
 agentsmith status [--json]
@@ -298,6 +309,7 @@ agentsmith version [--features]
 | `join` | Enrolls this machine with a dashboard. The token comes from stdin (`-`), `--token-file` or `AGENTSMITH_JOIN_TOKEN`. On a machine already enrolled with that dashboard it changes nothing; `--re-enroll` makes a new identity. `join --check` prints `none`, `enrolled`, `revoked`, `unverified` or `other` and changes nothing. |
 | `mcp` | Stdio bridge from an AI agent's MCP client to the dashboard's read-only `/mcp`. The token comes from `--token-file`, `AGENTSMITH_MCP_TOKEN` or the file `mcp login` saved. `mcp login` checks a token and saves it (`0600`), tied to that dashboard. See docs/connect-an-agent.md. |
 | `agent [run]` | Runs the agent: stats, runner discovery, heartbeats, managed-runner keeper. |
+| `agent provision allow\|deny OWNER\|OWNER/REPO`, `agent provision list` | The root-owned allowlist of repos (or whole owners) whose runner orders from the dashboard this machine accepts (SPEC.md §3.5). `allow` and `deny` need root; `list` prints it. The installer's `--provision-allow LIST` does the same while joining. |
 | `runner list` | Lists the runners on this machine. |
 | `runner add --repo o/r [--labels a,b] [--no-default-labels] [--count N] [--token -]` | Downloads, verifies and registers a managed runner. Refuses to run as root. |
 | `runner remove NAME [--token -] [--force]` | Stops, unregisters (with a removal token) and deletes a managed runner. Refuses while it is busy unless `--force`. |

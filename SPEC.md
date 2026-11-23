@@ -2292,7 +2292,7 @@ agentsmith server doctor [--data-dir DIR] [--json]
 agentsmith server drain <machine> --until reboot|undrain [--wait] [--timeout 30m] [--data-dir DIR]
 agentsmith server undrain <machine> [--data-dir DIR]
 agentsmith join <server-url> [-] [--token-file F] [--allow-http] [--name NAME] [--json] [--re-enroll]
-sudo agentsmith agent provision allow|deny OWNER|OWNER/REPO | list   # design, §3.5: the root-owned allowlist for provision orders; allowing an owner trusts every repo admin in it
+sudo agentsmith agent provision allow|deny OWNER|OWNER/REPO | list   # §3.5: the root-owned allowlist for provision orders; allowing an owner trusts every repo admin in it
 agentsmith join --check <server-url> [--allow-http]
 agentsmith up <server-url> [--allow-http] [--name NAME] [--json] [--no-service] [--user NAME] [--re-enroll]   # design, §4.2
 agentsmith mcp <dashboard-url> [--token-file F] [--allow-http] | mcp login <dashboard-url> [--allow-http]   # §5.5

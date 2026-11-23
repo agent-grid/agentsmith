@@ -191,6 +191,13 @@ service)
 		exit 1
 	fi
 	;;
+agent)
+	# `agent provision allow ENTRY` (as root) and `agent provision list`.
+	echo "${via}$* from=$from" >>"$log"
+	if [ "${2:-}" = provision ] && [ "${3:-}" = list ]; then
+		echo "This machine will accept runner orders for: acme/web, acme-labs"
+	fi
+	;;
 *)
 	echo "fake agentsmith: unexpected $*" >>"$log"
 	exit 2
@@ -973,6 +980,26 @@ for sh in $shells; do
 			FAKE_EXPECT_HOME="$ah" AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=nopasswd -- --join "$url"
 		check "root-owned binary, sudo -n runs the command: system service for this user" eval '[ "$rc" = 0 ] &&
 			no_token_in_output && log_is "join token-ok home-ok $url -" "sudo service install agent --user $me home-ok no-token"'
+
+		# --provision-allow (SPEC.md §3.5), applied: root writes each entry
+		# with the root-owned, checked binary, an owner entry gets the trust
+		# note, and the installer prints what the machine accepts.
+		dir=$(fresh_dir)
+		ah=$(fresh_dir)/agent-home
+		inst PATH="$work/rootls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" \
+			FAKE_EXPECT_HOME="$ah" AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=nopasswd -- --join "$url" --provision-allow acme/web,acme-labs
+		check "--provision-allow with a root-owned binary: root allows each entry and the accepted repos are printed" eval '[ "$rc" = 0 ] &&
+			no_token_in_output && grep -q "^sudo agent provision allow acme/web from=" "$log" &&
+			grep -q "^sudo agent provision allow acme-labs from=" "$log" &&
+			has "$out" "allowing acme-labs trusts every repo admin in acme-labs" &&
+			has "$out" "This machine will accept runner orders for: acme/web, acme-labs"'
+
+		dir=$(fresh_dir)
+		ah=$(fresh_dir)/agent-home
+		inst AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_EXPECT_HOME="$ah" \
+			AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" -- --join "$url" --provision-allow acme/web
+		check "--provision-allow with a user-owned binary: joins, warns with the sudo command, allows nothing" eval '[ "$rc" = 0 ] &&
+			has "$out" "runner orders were not allowed" && has "$out" "agent provision allow ENTRY" && ! grep -q "provision allow" "$log"'
 
 		dir=$(fresh_dir)
 		ah=$(fresh_dir)/agent-home

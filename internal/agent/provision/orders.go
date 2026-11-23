@@ -221,6 +221,9 @@ func (e *Executor) startRefusal(o api.ProvisionOrder) string {
 }
 
 var (
+	// ansiRE matches CSI sequences (colours, cursor moves) and OSC ones
+	// (titles, links) in config.sh output.
+	ansiRE      = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)")
 	idRE        = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	ruleLabelRE = regexp.MustCompile(`^as-[a-z0-9-]{1,32}$`)
 )
@@ -464,6 +467,8 @@ func cleanError(template string, err error, token string) string {
 	if token != "" {
 		msg = strings.ReplaceAll(msg, token, "***")
 	}
+	// Terminal escapes (colours, titles) go whole, not just their ESC byte.
+	msg = ansiRE.ReplaceAllString(msg, "")
 	var b strings.Builder
 	space := false
 	for _, r := range msg {

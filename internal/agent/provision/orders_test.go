@@ -336,3 +336,14 @@ func TestOrderRefusedWhenNotRecorded(t *testing.T) {
 		t.Fatal("an unrecorded order ran")
 	}
 }
+
+// Error text loses terminal escapes whole, colour codes included, and
+// never keeps the token (slot 2 on #158).
+func TestCleanErrorStripsANSI(t *testing.T) {
+	err := errors.New("\x1b[31mconfig.sh failed\x1b[0m: \x1b]0;title\x07token REGTOKEN_FAKE rejected\n\x1b[1;33mretry\x1b[m")
+	got := cleanError("could not create runners", err, "REGTOKEN_FAKE")
+	want := "could not create runners: config.sh failed: token *** rejected retry"
+	if got != want {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
