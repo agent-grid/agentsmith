@@ -705,11 +705,13 @@ A provision order is the **second instruction** a server can give an agent, afte
 
    - **Agent-reported text:** `error` is one fixed-template line plus a cleaned excerpt, never raw `config.sh` output. Runner names are cleaned and capped as in §4.2, and both are shown as agent-reported text.
    - **Lifetime:** a request stays on the repo page until dismissed, or for 7 days.
-7. **Make it run.** Once one machine is `online`:
+   - **Typed input is kept:** while the form is open, the eligibility refresh rebuilds only machine rows whose state changed; the token, Remember and password are never rebuilt. After submit the status says whether the pasted token was remembered or used once and dropped.
+7. **Make it run.** Once one machine is `online`. Once a request registered runners (or a fleet runner for the repo is online), reopening the dialog shows the result and Make it run, with **Add runners on more machines**, not the form; the repo page shows Make it run under the status line too.
    - **The `runs-on:` line, exact.** It is `runs-on: [self-hosted, agentsmith]` when all chosen machines share an OS and arch. Otherwise there is one line per pool, such as `runs-on: [self-hosted, agentsmith, macOS, ARM64]`, with a sentence on why mixing pools needs the OS label.
    - **Before and after:** the repo's busiest workflow file. Its path comes from the jobs the server has, and the UI links to it on GitHub. The diff shows only the `runs-on:` line changed. The dashboard never edits the repo.
+     - **Matching the OS:** when the busiest job's labels name an OS (`ubuntu-*`, `macos-*`, `windows-*`), the after line is offered only if a machine of that OS got runners, as `runs-on: [self-hosted, agentsmith, Linux]` (or `macOS`, `Windows`). Otherwise the page says plainly that the job runs on that OS today and the repo's runners are another, and offers no swap.
    - **Run a test job.**
-     - **The workflow:** a copyable 10-line `.github/workflows/agentsmith-hello.yml`, on `workflow_dispatch` and on `push` to that file. It has one job on the label that prints `uname -a` and the runner name.
+     - **The workflow:** a copyable 7-line `.github/workflows/agentsmith-hello.yml`, on `workflow_dispatch` only, so committing it doesn't run it a second time. It has one job on the label that prints `uname -a` and the runner name.
      - **It exists:** **Run a test job** opens GitHub's own "Run workflow" page for it. The dashboard does not dispatch, since that would need `Actions: write`.
      - **It doesn't exist:** the button shows the file with Copy, and "Commit it to the default branch, then press Run workflow on GitHub".
    - **First job confirmation.**

@@ -52,7 +52,7 @@ func TestTestWorkflow(t *testing.T) {
 	e.login()
 	tw := decode[api.TestWorkflow](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/repos/acme/web/test-workflow", nil))
 	if tw.Exists || tw.Path != helloPath || tw.RunURL != "https://github.com/acme/web/actions/workflows/agentsmith-hello.yml" ||
-		!strings.Contains(tw.YAML, "runs-on: [self-hosted, agentsmith]") || !strings.Contains(tw.YAML, "workflow_dispatch") ||
+		!strings.Contains(tw.YAML, "runs-on: [self-hosted, agentsmith]") || !strings.Contains(tw.YAML, "on: workflow_dispatch") || strings.Contains(tw.YAML, "push") ||
 		len(tw.RunsOn) != 1 || tw.RunsOn[0] != "[self-hosted, agentsmith]" || tw.Busiest != nil {
 		t.Fatalf("%+v", tw)
 	}

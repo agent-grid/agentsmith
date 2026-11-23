@@ -12,12 +12,13 @@
 // while the dialog is open (ctx.paused).
 import { h, fmtDur, fmtAgo, osLabel } from './dom.js';
 import { api } from './api.js';
-import { pill } from './status.js';
+import { icon } from './status.js';
 import { lucide } from './icons/lucide.js';
 import * as kit from './kit/index.js';
 import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from './ghstate.js';
 
-const POLL_MS = 3000;
+// timing.poll is how often the dialog re-reads; tests shorten it.
+export const timing = { poll: 3000 };
 const MAX_COUNT = 8;
 const enc = encodeURIComponent;
 
@@ -111,10 +112,37 @@ export function statusText(rr, now = Date.now()) {
 
 // The busiest job's runs-on line now and after the change. Only that line
 // changes; the dashboard never edits the repo.
-export function beforeAfter(busiest, runsOn) {
+// jobOS is the OS a job's labels ask for: linux, darwin or windows, or ""
+// when they name none (GitHub-hosted images and the OS runner labels).
+export function jobOS(labels) {
+  for (const l of labels || []) {
+    const v = String(l).toLowerCase();
+    if (v.startsWith('ubuntu') || v === 'linux') return 'linux';
+    if (v.startsWith('macos')) return 'darwin';
+    if (v.startsWith('windows')) return 'windows';
+  }
+  return '';
+}
+
+const OS_LABEL = { linux: 'Linux', darwin: 'macOS', windows: 'Windows' };
+const ARCH_LABEL = { amd64: 'X64', arm64: 'ARM64' };
+const poolText = p => `${OS_LABEL[p.os] || p.os} ${ARCH_LABEL[p.arch] || p.arch}`;
+
+// beforeAfter is the busiest job's runs-on line now and after the change,
+// matched to the OS of the machines that got runners (pools: [{os, arch}]).
+// A job that asks for an OS no machine has gets mismatch, a plain sentence,
+// instead of a swap that would move it onto the wrong OS.
+export function beforeAfter(busiest, pools, runsOn) {
   const labels = busiest && busiest.labels && busiest.labels.length ? busiest.labels : ['ubuntu-latest'];
   const before = labels.length === 1 ? `runs-on: ${labels[0]}` : `runs-on: [${labels.join(', ')}]`;
-  return { before, after: `runs-on: ${(runsOn && runsOn[0]) || '[self-hosted, agentsmith]'}` };
+  const os = jobOS(labels);
+  if (!os) return { before, after: `runs-on: ${(runsOn && runsOn[0]) || '[self-hosted, agentsmith]'}` };
+  const all = pools || [];
+  if (!all.some(p => p.os === os)) {
+    const have = [...new Set(all.map(poolText))].join(' and ') || 'none yet';
+    return { before, mismatch: `This job runs on ${OS_LABEL[os]} today; your runners for this repo are ${have}. Moving it would run it on the wrong OS: point a job that builds on ${have} at them instead, or add runners on a ${OS_LABEL[os]} machine.` };
+  }
+  return { before, after: `runs-on: [self-hosted, agentsmith, ${OS_LABEL[os]}]` };
 }
 
 export function firstJobText(fj) {
@@ -126,7 +154,7 @@ export function firstJobText(fj) {
 
 // ---- Repo page status line -------------------------------------------
 
-export function repoStatus(ctx, repo, rr) {
+export function repoStatus(ctx, repo, rr, tw) {
   const open = kit.action({ label: 'Run this repo on my fleet', icon: 'server', small: true, primary: !(rr.runners || []).length });
   open.addEventListener('click', e => { e.preventDefault(); openRunOnFleet(ctx, repo, { opener: open }); });
   const text = statusText(rr);
@@ -135,9 +163,21 @@ export function repoStatus(ctx, repo, rr) {
     h('span', { class: 'spacer' }), open);
   // A request stays until dismissed, or for 7 days (the server's window).
   const reqs = rr.requests || [];
-  if (!reqs.length) return line;
-  return h('div', null, line, ...reqs.map(r => requestBlock(ctx, r)));
+  const parts = [line, ...reqs.map(r => requestBlock(ctx, r))];
+  // Once runners are registered, Make it run stays on the repo page.
+  if (hasResult(rr)) {
+    const last = reqs.find(r => (r.machines || []).some(m => m.state === 'registered' || m.state === 'online')) || null;
+    const det = h('details', { class: 'fleet-request fleet-make', open: !makeClosed.has(repo) },
+      h('summary', { 'data-key': `make:${repo}`, tabindex: 0 }, h('strong', null, 'Make it run'), h('span', { class: 'small muted' }, ' · the runs-on line and a test job')),
+      makeItRunSection(last, tw || null));
+    det.addEventListener('toggle', () => { if (det.open) makeClosed.delete(repo); else makeClosed.add(repo); });
+    parts.push(det);
+  }
+  return parts.length === 1 ? line : h('div', null, ...parts);
 }
+
+// Repos whose Make it run the user folded, kept across the refresh.
+const makeClosed = new Set();
 
 function requestBlock(ctx, req) {
   const dismiss = h('button', { class: 'btn small', type: 'button' }, req.open ? 'Cancel waiting orders' : 'Dismiss');
@@ -155,7 +195,7 @@ function requestBlock(ctx, req) {
 function requestLines(req, onRetry) {
   return h('ul', { class: 'fleet-lines', 'aria-label': `Runner request for ${req.repo}` },
     (req.machines || []).map(m => h('li', { class: 'row' },
-      pill(STATE_PILL[m.state] || 'queued', m.state),
+      h('span', { class: ['att-shape', STATE_PILL[m.state] || 'queued'], title: m.state, 'aria-label': m.state }, icon(STATE_PILL[m.state] || 'queued')),
       h('strong', null, m.name),
       h('span', { class: 'small' }, orderText(m)),
       onRetry && RETRYABLE.has(m.state) ? retryButton(() => onRetry(m)) : null)));
@@ -165,6 +205,40 @@ function retryButton(fn) {
   const b = h('button', { class: 'btn small', type: 'button' }, 'Retry');
   b.addEventListener('click', fn);
   return b;
+}
+
+// machineSig is what a machine row shows; a row is rebuilt on refresh only
+// when it changes, so typed input elsewhere is never touched.
+export function machineSig(m) {
+  return JSON.stringify([m.eligible, m.reason || '', m.fix || '', m.trust_warning || '', m.other_repos || [], m.offline_since || '', m.name, m.os, m.arch]);
+}
+
+// rowsToRebuild is the set of machine ids whose row must be built (new or
+// changed) given the signatures shown now (id → sig).
+export function rowsToRebuild(shown, machines) {
+  const out = new Set();
+  for (const m of machines) if (shown.get(m.id) !== machineSig(m)) out.add(m.id);
+  return out;
+}
+
+// hasResult: some request registered runners, or a fleet runner for the
+// repo is online: reopening shows the result and Make it run, not the form.
+export function hasResult(rr) {
+  return (rr.requests || []).some(r => (r.machines || []).some(m => m.state === 'registered' || m.state === 'online')) ||
+    (rr.runners || []).some(r => r.machine_id && r.status === 'online');
+}
+
+// startView is what the dialog opens on: an open request's live lines, the
+// result with Make it run, or the form.
+export function startView(rr) {
+  if ((rr.requests || []).some(r => r.open)) return 'status';
+  return hasResult(rr) ? 'result' : 'choose';
+}
+
+// tokenNote says, after submit, what happened to a pasted token.
+export function tokenNote(req) {
+  if (!req || !req.token) return '';
+  return req.remember ? 'Your token is remembered until it expires; forget it on the GitHub card in Settings.' : 'Your token was used once and not stored.';
 }
 
 // ---- The dialog --------------------------------------------------------
@@ -195,7 +269,7 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
 
   const showError = (el, err) => { el.className = 'msg err'; el.textContent = err.message || String(err); };
 
-  async function loadChoose() {
+  async function loadChoose(force) {
     let rr;
     try {
       rr = await api.repoRunners(repo);
@@ -204,48 +278,91 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
       return;
     }
     if (!d.open || !inForm) return;
-    // An open request on this repo: show its live lines instead.
-    const open = (rr.requests || []).find(r => r.open);
-    if (open) { showStatus(open.id); return; }
+    // An open request: its live lines. Runners already registered: the
+    // result and Make it run, with "Add runners on more machines".
+    const view = force ? 'choose' : startView(rr);
+    if (view === 'status') { showStatus(rr.requests.find(r => r.open).id); return; }
+    if (view === 'result') { showResult(rr); return; }
     renderChoose(rr);
-    // Rows turn eligible on their next heartbeat after step 0.
+    // Rows turn eligible on their next heartbeat after step 0. The refresh
+    // rebuilds only rows that changed; the token form is never rebuilt.
     stop();
-    timer = setTimeout(() => { if (!body.contains(document.activeElement) || document.activeElement === body) loadChoose(); else timer = setTimeout(loadChoose, POLL_MS); }, POLL_MS * 2);
+    timer = setTimeout(() => loadChoose(true), timing.poll * 2);
   }
+
+  async function showResult(rr) {
+    inForm = false;
+    const last = (rr.requests || []).find(r => (r.machines || []).some(m => m.state === 'registered' || m.state === 'online'));
+    let tw = null;
+    try { tw = await api.testWorkflow(repo); } catch { tw = null; }
+    if (!d.open) return;
+    const more = h('button', { class: 'btn', type: 'button' }, 'Add runners on more machines');
+    more.addEventListener('click', () => { inForm = true; loadChoose(true); });
+    const parts = [];
+    if (last) parts.push(h('section', { class: 'fleet-step', 'aria-label': 'Result' }, h('h3', null, `Runners for ${repo}`), requestLines(last), firstJobLine(last.first_job)));
+    else parts.push(h('p', null, statusText(rr)));
+    parts.push(makeItRunSection(last, tw));
+    parts.push(h('div', { class: 'row' }, more));
+    body.replaceChildren(...parts);
+  }
+
+  // The form's parts, built once and then updated in place.
+  let form = null; // { step0, list, rows: Map(id → { sig, el }) }
 
   function renderChoose(rr) {
     const machines = rr.machines || [];
+    // Machines that already run this repo are not ticked again by default.
+    const runsRepo = new Set((rr.runners || []).map(r => r.machine_id).filter(Boolean));
     for (const m of machines) {
-      if (!choices.has(m.id)) choices.set(m.id, { on: !!m.default, count: 1, ack: false });
+      if (!choices.has(m.id)) choices.set(m.id, { on: !!m.default && !runsRepo.has(m.id), count: 1, ack: false });
       const c = choices.get(m.id);
       if (!m.eligible) c.on = false;
     }
-    const parts = [];
-    if (!rr.watched) {
-      parts.push(h('div', { class: 'msg warn' }, `${repo} is not on the watch list yet. Add it first, then come back.`,
-        ' ', h('a', { href: WATCH_HREF }, 'Add repository')));
-    }
     if (!machines.length) {
-      parts.push(kit.emptyState({ text: 'No machines yet.', action: { label: 'Add machine', href: ADD_MACHINE_HREF, icon: 'plus', primary: true }, inline: true }));
-      body.replaceChildren(...parts);
+      form = null;
+      body.replaceChildren(kit.emptyState({ text: 'No machines yet.', action: { label: 'Add machine', href: ADD_MACHINE_HREF, icon: 'plus', primary: true }, inline: true }));
       return;
     }
-    // Step 0: machines that still need the allowlist entry.
-    const needAllow = machines.filter(m => m.reason === 'provision_off' || m.reason === 'repo_not_allowed');
-    if (needAllow.length) {
-      parts.push(h('section', { class: 'fleet-step', 'aria-label': 'Allow provisioning' },
-        h('h3', null, 'Step 0 · Allow provisioning on the machine'),
-        h('p', { class: 'small' }, `Run this once on each machine below. Agent Smith can only add runners for repos the machine allows; the dashboard can't change that list.`),
-        kit.commandBox({ text: allowCommand(repo), label: 'Copy command', id: 'fleet-allow' }),
-        h('p', { class: 'small muted' }, `Still needed on: ${needAllow.map(m => m.name).join(', ')}. They turn eligible on their next heartbeat.`)));
+    if (!form || !body.contains(form.list)) {
+      form = { step0: h('div'), list: h('ul', { class: 'fleet-machines' }), rows: new Map() };
+      const parts = [];
+      if (!rr.watched) {
+        parts.push(h('div', { class: 'msg warn' }, `${repo} is not on the watch list yet. Add it first, then come back.`,
+          ' ', h('a', { href: WATCH_HREF }, 'Add repository')));
+      }
+      parts.push(form.step0, h('section', { class: 'fleet-step', 'aria-label': 'Choose machines' },
+        h('h3', null, 'Choose machines'),
+        h('p', { class: 'small muted' }, 'Each runner gets the labels self-hosted, its OS and arch, and agentsmith.'),
+        form.list));
+      parts.push(credentialStep(rr));
+      body.replaceChildren(...parts);
     }
-    const rows = machines.map(m => machineRow(m, choices.get(m.id)));
-    parts.push(h('section', { class: 'fleet-step', 'aria-label': 'Choose machines' },
-      h('h3', null, 'Choose machines'),
-      h('p', { class: 'small muted' }, 'Labels: self-hosted, OS, arch and agentsmith. Free-text labels are not offered.'),
-      h('ul', { class: 'fleet-machines' }, rows)));
-    parts.push(credentialStep(rr));
-    body.replaceChildren(...parts);
+    // Step 0: machines that still need the allowlist entry (no inputs).
+    const needAllow = machines.filter(m => m.reason === 'provision_off' || m.reason === 'repo_not_allowed');
+    form.step0.replaceChildren(...(needAllow.length ? [h('section', { class: 'fleet-step', 'aria-label': 'Allow provisioning' },
+      h('h3', null, 'Step 0 · Allow provisioning on the machine'),
+      h('p', { class: 'small' }, `Run this once on each machine below. Agent Smith can only add runners for repos the machine allows; the dashboard can't change that list.`),
+      kit.commandBox({ text: allowCommand(repo), label: 'Copy command', id: 'fleet-allow' }),
+      h('p', { class: 'small muted' }, `Still needed on: ${needAllow.map(m => m.name).join(', ')}. They turn eligible on their next heartbeat.`))] : []));
+    // Rows: only new or changed ones are built; the others keep their nodes.
+    const shown = new Map([...form.rows].map(([id, r]) => [id, r.sig]));
+    const rebuild = rowsToRebuild(shown, machines);
+    const next = new Map();
+    for (const m of machines) {
+      const old = form.rows.get(m.id);
+      next.set(m.id, rebuild.has(m.id) || !old ? { sig: machineSig(m), el: machineRow(m, choices.get(m.id)) } : old);
+    }
+    machines.forEach((m, i) => {
+      const el = next.get(m.id).el;
+      if (form.list.children[i] !== el) {
+        const old = form.rows.get(m.id);
+        if (old && old.el !== el && old.el.parentNode === form.list) old.el.replaceWith(el);
+        else form.list.insertBefore(el, form.list.children[i] || null);
+      }
+    });
+    for (const [id, r] of form.rows) if (!next.has(id)) r.el.remove();
+    while (form.list.children.length > machines.length) form.list.lastChild.remove();
+    form.rows = next;
   }
 
   function machineRow(m, c) {
@@ -259,6 +376,7 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
       // The allow command is step 0's, shown once above.
       const allow = m.reason === 'provision_off' || m.reason === 'repo_not_allowed';
       if (m.fix && !allow) lines.push(kit.commandBox({ text: m.fix, label: 'Copy', id: `fix-${m.id}` }));
+      if (m.reason === 'root') lines.push(h('div', { class: 'small muted' }, 'Replace USER with the account that should own the runners.'));
     } else if (m.trust_warning === 'same_owner') {
       lines.push(h('div', { class: 'small' }, trustText(m)));
     } else if (m.trust_warning === 'other_owner') {
@@ -282,18 +400,21 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
     } else {
       token = h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', id: 'fleet-token', 'aria-label': 'GitHub token', placeholder: 'github_pat_…' });
       remember = h('input', { type: 'checkbox', id: 'fleet-remember' });
-      password = h('input', { type: 'password', autocomplete: 'current-password', id: 'fleet-password', 'aria-label': 'Admin password', class: 'hidden' });
+      password = h('input', { type: 'password', autocomplete: 'current-password', id: 'fleet-password' });
+      const pwField = h('label', { class: 'field hidden' }, 'Admin password (to remember the token)', password);
       const link = h('a', { href: tokenLink(repo), target: '_blank', rel: 'noopener noreferrer' }, `Create a GitHub token for ${repo}`);
+      const expiry = h('span', null, '1-day');
       remember.addEventListener('change', () => {
-        password.classList.toggle('hidden', !remember.checked);
+        pwField.classList.toggle('hidden', !remember.checked);
         link.href = tokenLink(repo, remember.checked);
+        expiry.textContent = remember.checked ? '30-day' : '1-day';
       });
       fields.push(
-        h('p', null, link, h('span', { class: 'small muted' }, ' · opens GitHub with the name, owner, 1-day expiry and Administration: write filled in')),
+        h('p', null, link, h('span', { class: 'small muted' }, ' · opens GitHub with the name, owner, ', expiry, ' expiry and Administration: write filled in')),
         h('p', { class: 'small' }, 'Under ', h('strong', null, 'Repository access'), ', choose ', h('strong', null, 'Only select repositories'), ` and pick ${repo}. Then paste the token here.`),
         h('label', { class: 'field' }, 'Token', token),
         h('label', { class: 'small row' }, remember, ' Remember this token (until it expires; needs the admin password)'),
-        password,
+        pwField,
         h('p', { class: 'small muted' }, 'Used once to check the repo and create one registration token per machine, then dropped. Never stored unless you tick Remember.'));
     }
     const form = h('form', { class: 'fleet-step', 'aria-label': 'GitHub token' }, h('h3', null, 'GitHub token'), ...fields, h('div', { class: 'dlg-actions' }, msg, submit));
@@ -313,6 +434,7 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
         const st = await api.provision(repo, req);
         if (token) token.value = '';
         if (password) password.value = '';
+        note = tokenNote(req);
         showStatus(st.id, st);
       } catch (err) {
         submit.disabled = false;
@@ -324,6 +446,7 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
 
   // ---- Live status -------------------------------------------------------
   let made = null; // the Make it run section, built once
+  let note = ''; // what happened to the pasted token, shown with the status
 
   async function showStatus(id, first) {
     inForm = false;
@@ -336,14 +459,15 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
       }
     }
     if (!d.open) return;
-    const retry = () => { inForm = true; choices.clear(); made = null; loadChoose(); };
+    const retry = () => { inForm = true; choices.clear(); made = null; form = null; loadChoose(true); };
     const parts = [h('section', { class: 'fleet-step', 'aria-label': 'Status' },
       h('h3', null, `Adding runners to ${st.repo}`),
-      requestLines(st, retry))];
+      requestLines(st, retry),
+      note ? h('p', { class: 'small muted', role: 'status' }, note) : null)];
     if (st.open) {
       const cancel = h('button', { class: 'btn small', type: 'button' }, 'Cancel waiting orders');
       cancel.addEventListener('click', async () => { cancel.disabled = true; try { await api.cancelProvision(id); } catch { /* shown on next poll */ } showStatus(id); });
-      parts.push(h('div', { class: 'row' }, cancel, h('span', { class: 'small muted' }, 'Orders a machine already picked up run on.')));
+      parts.push(h('div', { class: 'row' }, cancel, h('span', { class: 'small muted' }, 'Machines that already started keep going.')));
     }
     if ((st.machines || []).some(m => m.state === 'online')) {
       if (!made) made = await makeItRun(st);
@@ -352,7 +476,7 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
       if (fj) parts.push(fj);
     }
     body.replaceChildren(...parts);
-    timer = setTimeout(() => showStatus(id), POLL_MS);
+    timer = setTimeout(() => showStatus(id), timing.poll);
   }
 
   async function makeItRun(st) {
@@ -383,11 +507,19 @@ export function makeItRunSection(st, tw) {
     parts.push(h('p', { class: 'small muted' }, 'Your machines run more than one OS or architecture, so each line names one: a job built for one pool would fail on another.'));
   }
   if (tw && tw.busiest) {
-    const ba = beforeAfter(tw.busiest, runsOn);
-    parts.push(h('p', { class: 'small' }, 'In ', tw.busiest.url ? h('a', { href: tw.busiest.url, target: '_blank', rel: 'noopener noreferrer' }, tw.busiest.workflow) : h('strong', null, tw.busiest.workflow),
-      ` (job ${tw.busiest.job}), only this line changes:`));
-    parts.push(h('pre', { class: 'fleet-diff', 'aria-label': 'Before and after' },
-      h('span', { class: 'del' }, `- ${ba.before}`), '\n', h('span', { class: 'add' }, `+ ${ba.after}`)));
+    // The machines that got runners: the request's, else the repo's pools.
+    const pools = st && st.machines && st.machines.length
+      ? st.machines.filter(m => m.state === 'online' || m.state === 'registered').map(m => ({ os: m.os, arch: m.arch }))
+      : (tw.pools || []);
+    const ba = beforeAfter(tw.busiest, pools, runsOn);
+    const wf = tw.busiest.url ? h('a', { href: tw.busiest.url, target: '_blank', rel: 'noopener noreferrer' }, tw.busiest.workflow) : h('strong', null, tw.busiest.workflow);
+    if (ba.mismatch) {
+      parts.push(h('p', { class: 'small' }, 'Your busiest job, ', wf, ` · ${tw.busiest.job} (${ba.before}): `, ba.mismatch));
+    } else {
+      parts.push(h('p', { class: 'small' }, 'In ', wf, ` (job ${tw.busiest.job}), only this line changes:`));
+      parts.push(h('pre', { class: 'fleet-diff', 'aria-label': 'Before and after' },
+        h('span', { class: 'del' }, `- ${ba.before}`), '\n', h('span', { class: 'add' }, `+ ${ba.after}`)));
+    }
   }
   if (tw) {
     parts.push(h('h4', null, 'Run a test job'));
@@ -395,7 +527,7 @@ export function makeItRunSection(st, tw) {
       parts.push(h('p', null, h('a', { class: 'btn', href: tw.run_url, target: '_blank', rel: 'noopener noreferrer' }, 'Run a test job'),
         h('span', { class: 'small muted' }, ' opens GitHub\'s Run workflow page for agentsmith-hello.yml.')));
     } else {
-      parts.push(h('p', { class: 'small' }, `Commit this file as ${tw.path} on the default branch, then press Run workflow on GitHub.`));
+      parts.push(h('p', { class: 'small' }, `Commit this file as ${tw.path} on the default branch, then press Run workflow on GitHub. It runs only when you press it.`));
       parts.push(kit.commandBox({ text: tw.yaml, label: 'Copy file', id: 'hello-yaml' }));
       parts.push(h('p', null, h('a', { href: tw.run_url, target: '_blank', rel: 'noopener noreferrer' }, 'Open the workflow on GitHub')));
     }

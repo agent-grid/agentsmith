@@ -182,3 +182,8 @@ tr.row-new > td { animation: row-new 4s ease-out; }
 .setup-steps li.done svg { color: var(--as-pass); }
 .setup-dot { display: inline-block; width: 10px; height: 10px; margin: 2px; border: 1.5px solid var(--as-border-strong); border-radius: 50%; }
 .fleet-request { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 14px; padding: 10px 12px; border: 1px solid var(--as-border); border-radius: 6px; }
+/* The one primary button stays in sight while the dialog body scrolls. */
+.fleet-flow form .dlg-actions { position: sticky; bottom: 0; background: var(--as-surface); padding: 10px 0 2px; margin-top: 8px; border-top: 1px solid var(--as-border); }
+.fleet-make > summary { cursor: pointer; }
+.fleet-make .fleet-step { margin-top: 8px; }
+.fleet-make .fleet-step > h3:first-child { display: none; }

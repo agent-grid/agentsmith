@@ -119,7 +119,7 @@ export function handleFleet(method, p, body, mode) {
       return {
         path: '.github/workflows/agentsmith-hello.yml', exists: mode === 'fleetdone',
         run_url: `https://github.com/${repo}/actions/workflows/agentsmith-hello.yml`,
-        yaml: 'name: agentsmith hello\non:\n  workflow_dispatch:\n  push:\n    paths: [.github/workflows/agentsmith-hello.yml]\njobs:\n  hello:\n    runs-on: [self-hosted, agentsmith]\n    steps:\n      - run: uname -a && echo "runner: $RUNNER_NAME"\n',
+        yaml: 'name: agentsmith hello\non: workflow_dispatch\njobs:\n  hello:\n    runs-on: [self-hosted, agentsmith]\n    steps:\n      - run: uname -a && echo "runner: $RUNNER_NAME"\n',
         busiest: { workflow: 'CI', job: 'test', labels: ['ubuntu-latest'], url: `https://github.com/${repo}/actions/runs/1` },
         runs_on: ['[self-hosted, agentsmith]'], pools: [{ os: 'darwin', arch: 'arm64', runners: 2 }],
       };

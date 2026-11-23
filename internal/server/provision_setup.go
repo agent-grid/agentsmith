@@ -20,13 +20,10 @@ const (
 )
 
 // helloYAML is the copyable test workflow: one job on the fleet label that
-// prints the machine and the runner name. It runs on workflow_dispatch and
-// when the file itself is pushed.
+// prints the machine and the runner name. It runs only on
+// workflow_dispatch, so committing it doesn't run it a second time.
 const helloYAML = `name: agentsmith hello
-on:
-  workflow_dispatch:
-  push:
-    paths: [.github/workflows/agentsmith-hello.yml]
+on: workflow_dispatch
 jobs:
   hello:
     runs-on: [self-hosted, agentsmith]
