@@ -386,6 +386,10 @@ type Counts struct {
 	Busy     int `json:"busy"`
 	Offline  int `json:"offline"`
 	Draining int `json:"draining"`
+	// Reserved (runners only): online runners with a reserved label, such
+	// as a release-only runner (SPEC.md §7 "Waiting jobs"). They are part
+	// of Online and Busy, but never free capacity for other jobs.
+	Reserved int `json:"reserved,omitempty"`
 }
 
 type Overview struct {
@@ -417,6 +421,51 @@ type Overview struct {
 	// FleetWide lists the fields the filter doesn't narrow.
 	Repos     []string `json:"repos,omitempty"`
 	FleetWide []string `json:"fleet_wide,omitempty"`
+	// Waiting is the jobs waiting for a runner now and why idle runners do
+	// not take them (SPEC.md §7 "Waiting jobs").
+	Waiting WaitingNow `json:"waiting"`
+}
+
+// WaitingNow is Overview.waiting: confirmed jobs created in the last 72 h
+// that no runner has started, grouped by repo and label set, and every idle
+// runner (online, serving, no job) by whether it can take one. Matching is
+// the Routing matcher's (SPEC.md §3.5): all of the job's labels, the
+// runner registered to the repo (org runners: possible only).
+type WaitingNow struct {
+	Jobs        int `json:"jobs"`
+	IdleRunners int `json:"idle_runners"`
+	// IdleCanTake: idle repo runners whose labels match a waiting job.
+	IdleCanTake int `json:"idle_can_take"`
+	// IdlePossible: idle org runners that match; runner group access is
+	// unknown, so never counted as free.
+	IdlePossible int `json:"idle_possible"`
+	// IdleCantTake: idle runners that match no waiting self-hosted job, by
+	// first reason: reserved label, labels missing (registered for the
+	// job's repo or org), or registered elsewhere. 0 when no self-hosted
+	// job waits.
+	IdleCantTake         int            `json:"idle_cant_take"`
+	IdleCantTakeReserved int            `json:"idle_cant_take_reserved"`
+	IdleCantTakeLabels   int            `json:"idle_cant_take_labels"`
+	IdleCantTakeScope    int            `json:"idle_cant_take_scope"`
+	Groups               []WaitingGroup `json:"groups"` // oldest first
+	// ReservedLabels: the labels that make online runners reserved
+	// (Runners.reserved), distinct and sorted, so the dashboard can name
+	// them ("1 reserved (acme-release)").
+	ReservedLabels []string `json:"reserved_labels"`
+}
+
+// WaitingGroup is the waiting jobs of one repo and label set.
+type WaitingGroup struct {
+	Repo            string    `json:"repo"`
+	Labels          []string  `json:"labels"`
+	Jobs            int       `json:"jobs"`
+	OldestCreatedAt time.Time `json:"oldest_created_at"`
+	Hosted          bool      `json:"hosted"` // GitHub-hosted labels: no fleet runner takes it
+	// Online repo runners that can take it, how many are busy, and
+	// matching org runners (possible only).
+	Eligible     int `json:"eligible"`
+	EligibleBusy int `json:"eligible_busy"`
+	Possible     int `json:"possible"`
 }
 
 // SetupState is Overview.setup: the four Get started steps. Done is stored
@@ -511,6 +560,14 @@ type OverviewPt struct {
 	// OutsideBusyRunners is the average number of jobs running outside the
 	// fleet (any provider but fleet), from job times; null without GitHub.
 	OutsideBusyRunners *float64 `json:"outside_busy_runners"`
+	// From queue samples (SPEC.md §6 "Waiting jobs"); all three are null
+	// for a bucket no queue sample covers (before recording began, or while
+	// GitHub was not syncing), never 0. WaitingJobs: most jobs waiting for
+	// a runner at once. WaitingOldestS: the longest any had waited by then.
+	// IdleCantTake: most idle runners at once that could take none of them.
+	WaitingJobs    *int     `json:"waiting_jobs"`
+	WaitingOldestS *float64 `json:"waiting_oldest_s"`
+	IdleCantTake   *int     `json:"idle_cant_take"`
 }
 
 type GitHubStatus struct {
@@ -534,16 +591,23 @@ const (
 )
 
 type Machine struct {
-	ID             string     `json:"id"`
-	DisplayName    string     `json:"display_name"`
-	Host           Host       `json:"host"`
-	Status         string     `json:"status"`
-	CreatedAt      time.Time  `json:"created_at"`
-	LastSeenAt     *time.Time `json:"last_seen_at"`
-	Latest         *Sample    `json:"latest"`
-	Runners        Counts     `json:"runners"`
-	UtilizationPct *float64   `json:"utilization_pct"` // last 24 h
-	Agent          AgentInfo  `json:"agent"`           // version, protocol, drift and refusal (§9.1)
+	ID          string     `json:"id"`
+	DisplayName string     `json:"display_name"`
+	Host        Host       `json:"host"`
+	Status      string     `json:"status"`
+	CreatedAt   time.Time  `json:"created_at"`
+	LastSeenAt  *time.Time `json:"last_seen_at"`
+	Latest      *Sample    `json:"latest"`
+	Runners     Counts     `json:"runners"`
+	// IdleCantTake: this machine's idle runners that can take none of the
+	// jobs waiting now (WaitingNow.IdleCantTake, reserved ones left out:
+	// they are in Runners.Reserved).
+	IdleCantTake int `json:"idle_cant_take,omitempty"`
+	// ReservedLabels: the labels that make this machine's online runners
+	// reserved (Runners.reserved), distinct and sorted.
+	ReservedLabels []string  `json:"reserved_labels,omitempty"`
+	UtilizationPct *float64  `json:"utilization_pct"` // last 24 h
+	Agent          AgentInfo `json:"agent"`           // version, protocol, drift and refusal (§9.1)
 	// Drain is absent while the machine serves (SPEC.md §3.4). Returning is
 	// an undrain the agent has not reported yet.
 	Drain     *MachineDrain `json:"drain,omitempty"`

@@ -113,11 +113,11 @@ func (s *Store) SeriesBuckets(ctx context.Context, machineID string, since time.
 
 // JanitorResult counts what one janitor pass deleted.
 type JanitorResult struct {
-	Samples, Sessions, JoinTokens int64
+	Samples, QueueSamples, Sessions, JoinTokens int64
 }
 
-// Janitor deletes samples older than SampleRetention, expired sessions and
-// join tokens that expired or have no uses left.
+// Janitor deletes machine and queue samples older than SampleRetention,
+// expired sessions and join tokens that expired or have no uses left.
 func (s *Store) Janitor(ctx context.Context, now time.Time) (JanitorResult, error) {
 	var out JanitorResult
 	steps := []struct {
@@ -126,6 +126,7 @@ func (s *Store) Janitor(ctx context.Context, now time.Time) (JanitorResult, erro
 		n   *int64
 	}{
 		{`DELETE FROM samples WHERE t < ?`, Unix(now.Add(-SampleRetention)), &out.Samples},
+		{`DELETE FROM queue_samples WHERE t < ?`, Unix(now.Add(-SampleRetention)), &out.QueueSamples},
 		{`DELETE FROM sessions WHERE expires_at <= ?`, Unix(now), &out.Sessions},
 		// Short codes stay a day past expiry so the dashboard can still say
 		// who used one; long tokens go as soon as they are dead.

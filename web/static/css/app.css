@@ -238,6 +238,11 @@ table.t .pbar { width: 44px; }
 .runner-states text.nodata-label { fill: var(--as-text-muted); font-family: var(--as-font-sans); font-size: 11px; paint-order: stroke; stroke: var(--as-sunken); stroke-width: 5px; stroke-linejoin: round; }
 .runner-states text.nodata-label.above { stroke: none; font-size: 10.5px; }
 .swatch.idle { height: 2px; border-radius: 0; background: var(--as-text-muted); }
+.runner-states .waiting { fill: var(--as-queued); }
+.runner-states .cant-hatch line { stroke: var(--as-queued); stroke-width: 1.6; }
+.runner-states text.lane-now { fill: var(--as-queued); font-family: var(--as-font-sans); font-size: 11px; font-weight: 600; }
+.swatch.cant { background: repeating-linear-gradient(-45deg, var(--as-queued) 0 1.5px, var(--as-chart-online) 1.5px 4px); border: 1px solid var(--as-border-strong); }
+.swatch.waiting { background: var(--as-queued); }
 .swatch.nodata { background: repeating-linear-gradient(45deg, color-mix(in srgb, var(--as-muted) 55%, transparent) 0 1.5px, var(--as-sunken) 1.5px 4px); border: 1px solid var(--as-border); }
 .chart-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 8px; color: var(--as-text-muted); font-size: 12px; }
 .chart-summary .mono { color: var(--as-text); }
@@ -245,6 +250,11 @@ table.t .pbar { width: 44px; }
 @media (forced-colors: active) {
   .runner-states .hatch line { stroke: GrayText; }
   .runner-states .baseline { stroke: CanvasText; }
+  .runner-states .waiting { fill: CanvasText; }
+  .runner-states .cant-hatch line { stroke: CanvasText; }
+  .runner-states text.lane-now { fill: CanvasText; }
+  .legend .swatch.cant { background: repeating-linear-gradient(-45deg, CanvasText 0 1.5px, Canvas 1.5px 4px); }
+  .legend .swatch.waiting { background: CanvasText; }
 }
 
 /* States */
@@ -502,3 +512,7 @@ tr.cap-fleet .cap-pool strong { font-weight: 600; }
 /* The status and agent cells stay at full contrast: a filter never mutes a warning. */
 tr.not-serving > td:not(.keep-contrast) { opacity: 0.45; }
 tr.not-serving:hover > td:not(.keep-contrast), tr.not-serving:focus-within > td:not(.keep-contrast) { opacity: 0.8; }
+/* Waiting jobs beside idle runners (SPEC.md §7): the reason after the count,
+   so the explanation reads quieter than the count. */
+.att-why { color: var(--as-text-muted); }
+.chart-summary-part { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }

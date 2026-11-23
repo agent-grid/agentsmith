@@ -18,6 +18,7 @@ type Counts struct {
 	Busy     int `json:"busy"`
 	Offline  int `json:"offline"`
 	Draining int `json:"draining"`
+	Reserved int `json:"reserved,omitempty"` // runners only: online with a reserved label
 }
 
 // MachineRef names a machine.
@@ -91,6 +92,48 @@ type FleetSummary struct {
 	// fields it doesn't narrow. Both absent without one.
 	Repos     []string `json:"repos,omitempty"`
 	FleetWide []string `json:"fleet_wide,omitempty"`
+	Waiting   Waiting  `json:"waiting"`
+}
+
+// Cut implements Pager: the last waiting group goes; the counts stay.
+func (f *FleetSummary) Cut() bool { return cutTail(&f.Waiting.Groups, &f.Waiting.Truncated) }
+
+// MaxWaitingGroups caps fleet_summary.waiting.groups and MaxWaitingLabels
+// the labels of one group (MoreLabels counts the rest). Over MaxResult,
+// groups are dropped from the end (FleetSummary.Cut). Truncated says
+// either happened.
+const (
+	MaxWaitingGroups = 20
+	MaxWaitingLabels = 8
+)
+
+// Waiting is fleet_summary's waiting: jobs waiting for a runner now and why
+// idle runners do not take them (SPEC.md §7 "Waiting jobs"). Reasons are
+// counts; repo and label names sit only in the groups' own fields.
+type Waiting struct {
+	Jobs                 int            `json:"jobs"`
+	IdleRunners          int            `json:"idle_runners"`
+	IdleCanTake          int            `json:"idle_can_take"`
+	IdlePossible         int            `json:"idle_possible"`
+	IdleCantTake         int            `json:"idle_cant_take"`
+	IdleCantTakeReserved int            `json:"idle_cant_take_reserved"`
+	IdleCantTakeLabels   int            `json:"idle_cant_take_labels"`
+	IdleCantTakeScope    int            `json:"idle_cant_take_scope"`
+	Groups               []WaitingGroup `json:"groups"`
+	Truncated            bool           `json:"truncated,omitempty"`
+}
+
+// WaitingGroup is the waiting jobs of one repo and label set.
+type WaitingGroup struct {
+	Repo         string   `json:"repo"`
+	Labels       []string `json:"labels"`
+	MoreLabels   int      `json:"more_labels,omitempty"` // labels left out of Labels
+	Jobs         int      `json:"jobs"`
+	OldestWaitS  int64    `json:"oldest_wait_s"`
+	Hosted       bool     `json:"hosted"`
+	Eligible     int      `json:"eligible"`
+	EligibleBusy int      `json:"eligible_busy"`
+	Possible     int      `json:"possible"`
 }
 
 // RunnerTally is a machine's runners.
@@ -247,6 +290,7 @@ func timeS(desc string) Schema { return Str(strings.TrimSpace(desc + " ISO 8601 
 var (
 	countsSchema = Obj(map[string]Schema{
 		"total": Int(""), "online": Int(""), "busy": Int(""), "offline": Int(""), "draining": Int(""),
+		"reserved": Int("Runners only: online runners with a reserved label (a release-only runner); never free capacity."),
 	}, "total", "online", "busy", "offline", "draining")
 	machineRefSchema = Obj(map[string]Schema{
 		"id":   Str("Machine id (m_…)."),
@@ -284,7 +328,27 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	"attention_count": Int("Items what_needs_attention would list."),
 	"repos":           Arr(Untrusted(""), "The project filter applied."),
 	"fleet_wide":      Arr(Str(""), "Fields the filter doesn't narrow."),
-}, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "agents", "draining", "github", "server_version")
+	"waiting": Obj(map[string]Schema{
+		"jobs":                    Int("Confirmed jobs no runner has started."),
+		"idle_runners":            Int("Online runners with no job."),
+		"idle_can_take":           Int("Idle repo runners whose labels match a waiting job."),
+		"idle_possible":           Int("Idle org runners that match: group access unknown, never counted as free."),
+		"idle_cant_take":          Int("Idle runners that match no waiting self-hosted job: reserved + labels + scope."),
+		"idle_cant_take_reserved": Int("Of those: a reserved label."),
+		"idle_cant_take_labels":   Int("Of those: in scope for the job's repo or org, labels missing."),
+		"idle_cant_take_scope":    Int("Of those: registered to another repo or org."),
+		"groups": Arr(Obj(map[string]Schema{
+			"repo": Untrusted("owner/repo."), "labels": Arr(Untrusted(""), "runs-on labels, at most 8."),
+			"more_labels": Int("Labels left out of labels (and N more)."),
+			"jobs":        Int(""), "oldest_wait_s": Int("How long the oldest has waited."),
+			"hosted":        Bool("GitHub-hosted labels: no fleet runner takes it."),
+			"eligible":      Int("Online repo runners that can take it."),
+			"eligible_busy": Int("Of those, busy."),
+			"possible":      Int("Matching org runners, possibly eligible."),
+		}, "repo", "labels", "jobs", "oldest_wait_s", "hosted", "eligible", "eligible_busy", "possible"), "By repo and label set, oldest first."),
+		"truncated": Bool("Groups or labels left out: more than 20 groups, a group over 8 labels, or groups dropped to fit the 64 KiB result. The counts above always cover every waiting job."),
+	}, "jobs", "idle_runners", "idle_can_take", "idle_possible", "idle_cant_take", "idle_cant_take_reserved", "idle_cant_take_labels", "idle_cant_take_scope", "groups"),
+}, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "agents", "draining", "github", "server_version", "waiting")
 
 // MachineRowSchema is one list_machines item.
 var MachineRowSchema = Obj(map[string]Schema{

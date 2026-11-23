@@ -138,7 +138,18 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 			return delay, err
 		}
 	}
-	return delay, s.Store.PutState(ctx, "github_status", cycle.status)
+	if err := s.Store.PutState(ctx, "github_status", cycle.status); err != nil {
+		return delay, err
+	}
+	// The live runs were read and this sync is published: only now do the
+	// jobs it read count as confirmed, so only now is the queue known
+	// (#170 review: sampling before the status was saved stored a false 0).
+	if cycle.liveOK {
+		if err := s.recordQueueSample(ctx, s.Now().UTC().Truncate(time.Second)); err != nil && ctx.Err() == nil {
+			s.Log.Warn("could not record queue sample")
+		}
+	}
+	return delay, nil
 }
 
 type repoCycle struct {

@@ -1,0 +1,167 @@
+package routing
+
+import (
+	"slices"
+	"sort"
+	"strings"
+	"time"
+)
+
+// Runner is one online, serving runner (listener up, machine current, not
+// draining) as the waiting picture sees it.
+type Runner struct {
+	MachineID string
+	Scope     string   // "owner/repo" or "owner"
+	Labels    []string // as GitHub matches them
+	Busy      bool     // running a job now
+}
+
+// Job is one job no runner has started yet.
+type Job struct {
+	Repo      string
+	Labels    []string
+	CreatedAt time.Time
+}
+
+// Idle runner classes (Waiting.Class), first that applies.
+const (
+	IdleCanTake  = "can_take" // a repo runner whose labels match a waiting job
+	IdlePossible = "possible" // an org runner that matches: group access unknown
+	IdleReserved = "reserved" // carries a reserved label (Reserved) and matches none
+	IdleLabels   = "labels"   // in scope for a waiting job's repo, labels missing
+	IdleScope    = "scope"    // registered to another repo or org
+	IdleFree     = "idle"     // nothing self-hosted waits: plain idle
+)
+
+// Group is the waiting jobs of one repo and label set.
+type Group struct {
+	Repo   string
+	Labels []string
+	Jobs   int
+	Oldest time.Time // creation of the oldest
+	Hosted bool      // names a GitHub-hosted image: no fleet runner takes it
+	// Online runners that can take it: repo runners whose labels match, how
+	// many of them are busy, and matching org runners (possible only).
+	Eligible, EligibleBusy, Possible int
+}
+
+// Waiting is the live picture: waiting jobs by group and why each idle
+// runner is or is not free for them.
+type Waiting struct {
+	Groups []Group
+	// Class is per runner, in the order given: "" for a busy runner, else
+	// one of the Idle* classes.
+	Class []string
+	// Reserved counts runners with a reserved label, busy or idle.
+	Reserved int
+}
+
+// Count is how many idle runners have class c.
+func (w Waiting) Count(c string) int {
+	n := 0
+	for _, x := range w.Class {
+		if x == c {
+			n++
+		}
+	}
+	return n
+}
+
+// Jobs is the number of waiting jobs.
+func (w Waiting) Jobs() int {
+	n := 0
+	for _, g := range w.Groups {
+		n += g.Jobs
+	}
+	return n
+}
+
+// Classify groups jobs by repo and label set and classifies every runner.
+// A job with no labels joins its repo's unlabelled group, which no runner
+// is counted against.
+func Classify(runners []Runner, jobs []Job) Waiting {
+	var out Waiting
+	index := map[string]int{}
+	for _, j := range jobs {
+		key := strings.ToLower(j.Repo) + "\x00" + labelKey(j.Labels)
+		i, ok := index[key]
+		if !ok {
+			i = len(out.Groups)
+			index[key] = i
+			out.Groups = append(out.Groups, Group{Repo: j.Repo, Labels: j.Labels, Oldest: j.CreatedAt, Hosted: Hosted(j.Labels)})
+		}
+		g := &out.Groups[i]
+		g.Jobs++
+		if j.CreatedAt.Before(g.Oldest) {
+			g.Oldest = j.CreatedAt
+		}
+	}
+	// Only self-hosted groups with labels explain idle runners.
+	fleetWaits := slices.ContainsFunc(out.Groups, func(g Group) bool { return !g.Hosted && len(g.Labels) > 0 })
+	out.Class = make([]string, len(runners))
+	for ri, r := range runners {
+		reserved := Reserved(r.Labels)
+		if reserved {
+			out.Reserved++
+		}
+		canTake, possible, inScope := false, false, false
+		for gi := range out.Groups {
+			g := &out.Groups[gi]
+			if g.Hosted || len(g.Labels) == 0 {
+				continue
+			}
+			repoRunner, orgRunner := Scope(r.Scope, g.Repo)
+			if !repoRunner && !orgRunner {
+				continue
+			}
+			inScope = true
+			if ok, _ := Match(r.Labels, g.Labels); !ok {
+				continue
+			}
+			if orgRunner {
+				g.Possible++
+				possible = true
+				continue
+			}
+			g.Eligible++
+			if r.Busy {
+				g.EligibleBusy++
+			}
+			canTake = true
+		}
+		switch {
+		case r.Busy:
+			out.Class[ri] = ""
+		case canTake:
+			out.Class[ri] = IdleCanTake
+		case possible:
+			out.Class[ri] = IdlePossible
+		case reserved:
+			out.Class[ri] = IdleReserved
+		case !fleetWaits:
+			out.Class[ri] = IdleFree
+		case inScope:
+			out.Class[ri] = IdleLabels
+		default:
+			out.Class[ri] = IdleScope
+		}
+	}
+	// Oldest first: the group that waited longest leads.
+	sort.SliceStable(out.Groups, func(a, b int) bool {
+		x, y := out.Groups[a], out.Groups[b]
+		if !x.Oldest.Equal(y.Oldest) {
+			return x.Oldest.Before(y.Oldest)
+		}
+		return x.Repo < y.Repo
+	})
+	return out
+}
+
+func labelKey(labels []string) string {
+	l := make([]string, len(labels))
+	for i, s := range labels {
+		l[i] = strings.ToLower(s)
+	}
+	slices.Sort(l)
+	return strings.Join(slices.Compact(l), "\x00")
+}

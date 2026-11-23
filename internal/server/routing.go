@@ -10,13 +10,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/routing"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -35,13 +35,16 @@ const (
 // routeRunner is one runner a machine reports, with its labels as GitHub
 // matches them.
 type routeRunner struct {
-	name    string
-	org     bool // owner-scoped: an org runner
-	managed bool
-	labels  []string
+	name     string
+	scope    string
+	org      bool // owner-scoped: an org runner (set by forRepo)
+	managed  bool
+	listener bool
+	busy     bool
+	labels   []string
 }
 
-// routeMachine is one machine and its runners for a repo.
+// routeMachine is one machine and its runners.
 type routeMachine struct {
 	row      store.MachineRow
 	current  bool
@@ -50,39 +53,13 @@ type routeMachine struct {
 	runners  []routeRunner
 }
 
+// serving reports whether the machine's runners can take a job now.
+func (m routeMachine) serving() bool { return m.current && !m.draining }
+
 // routeFleet is what routing reads once per request.
 type routeFleet struct {
 	machines []routeMachine
 	unplaced [][]string // labels of GitHub-listed runners no machine reports
-}
-
-// hasAll reports whether have holds every label of want, case-insensitive,
-// and the labels it lacks.
-func hasAll(have, want []string) (bool, []string) {
-	var missing []string
-	for _, w := range want {
-		if !slices.ContainsFunc(have, func(h string) bool { return strings.EqualFold(h, w) }) {
-			missing = append(missing, w)
-		}
-	}
-	return len(missing) == 0, missing
-}
-
-// hostedLabels reports whether a label set names a GitHub-hosted image and
-// not self-hosted.
-func hostedLabels(labels []string) bool {
-	if len(labels) == 0 || slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(l, "self-hosted") }) {
-		return false
-	}
-	for _, l := range labels {
-		l = strings.ToLower(l)
-		for _, p := range []string{"ubuntu-", "windows-", "macos-"} {
-			if strings.HasPrefix(l, p) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // defaultRunnerLabels are the labels GitHub gives every self-hosted runner.
@@ -90,65 +67,105 @@ func defaultRunnerLabels(h api.Host) []string {
 	return []string{"self-hosted", runnerOSLabel(h.OS), runnerArchLabel(h.Arch)}
 }
 
-// loadRouteFleet reads machines, their runners for repo (repo-scoped, and
-// org runners of its owner) and GitHub's runner list. GitHub's labels win
-// for a runner it lists; otherwise the snapshot's plus the defaults.
-func (s *Server) loadRouteFleet(ctx context.Context, repo string) (routeFleet, error) {
-	var out routeFleet
+// loadFleet reads every live machine and its runners. A repo runner's
+// labels come from GitHub's runner list for that repo when it lists the
+// runner (read for ghRepos, or for every repo scope when ghRepos is nil);
+// otherwise the snapshot's plus the defaults. unplaced holds, per repo read,
+// the labels of GitHub-listed runners no machine reports.
+func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachine, map[string][][]string, error) {
 	machines, err := s.Store.ListMachines(ctx)
 	if err != nil {
-		return out, err
+		return nil, nil, err
 	}
 	facts, err := s.Store.ProvisionFacts(ctx)
 	if err != nil {
-		return out, err
+		return nil, nil, err
 	}
 	snap, err := s.Store.AllRunners(ctx)
 	if err != nil {
-		return out, err
+		return nil, nil, err
 	}
-	gh, err := s.Store.GitHubRunners(ctx, repo)
-	if err != nil {
-		return out, err
+	if ghRepos == nil {
+		seen := map[string]bool{}
+		for _, r := range snap {
+			if k := strings.ToLower(r.Scope); strings.Contains(k, "/") && !seen[k] {
+				seen[k] = true
+				ghRepos = append(ghRepos, k)
+			}
+		}
 	}
-	ghByName := map[string]store.GitHubRunnerRow{}
-	for _, g := range gh {
-		ghByName[strings.ToLower(g.Name)] = g
+	gh := map[string]map[string]store.GitHubRunnerRow{} // repo → name → row
+	for _, repo := range ghRepos {
+		rows, err := s.Store.GitHubRunners(ctx, repo)
+		if err != nil {
+			return nil, nil, err
+		}
+		byName := map[string]store.GitHubRunnerRow{}
+		for _, g := range rows {
+			byName[strings.ToLower(g.Name)] = g
+		}
+		gh[strings.ToLower(repo)] = byName
 	}
 	byMachine := map[string][]store.RunnerRow{}
 	for _, r := range snap {
 		byMachine[r.MachineID] = append(byMachine[r.MachineID], r)
 	}
 	now := s.Now()
-	placed := map[string]bool{}
-	owner := repoOwner(repo)
+	placed := map[string]bool{} // repo + "\x00" + name
+	var out []routeMachine
 	for _, m := range machines {
 		rm := routeMachine{row: m, current: m.Current(now), draining: facts[m.ID].Draining}
 		if rm.draining {
 			if rm.drained, err = s.Store.DrainReady(ctx, m.ID, now); err != nil {
-				return out, err
+				return nil, nil, err
 			}
 		}
 		for _, r := range byMachine[m.ID] {
-			repoScoped, org := strings.EqualFold(r.Scope, repo), strings.EqualFold(r.Scope, owner)
-			if !repoScoped && !org {
-				continue
-			}
 			labels := append(defaultRunnerLabels(m.Host), r.Labels...)
-			if g, ok := ghByName[strings.ToLower(r.Name)]; ok && repoScoped {
-				placed[strings.ToLower(r.Name)] = true
+			scope, name := strings.ToLower(r.Scope), strings.ToLower(r.Name)
+			if g, ok := gh[scope][name]; ok {
+				placed[scope+"\x00"+name] = true
 				if len(g.Labels) > 0 {
 					labels = g.Labels
 				}
 			}
-			rm.runners = append(rm.runners, routeRunner{name: r.Name, org: org, managed: r.Managed, labels: labels})
+			rm.runners = append(rm.runners, routeRunner{name: r.Name, scope: r.Scope, managed: r.Managed,
+				listener: r.Listener, busy: r.Busy, labels: labels})
+		}
+		out = append(out, rm)
+	}
+	unplaced := map[string][][]string{}
+	for repo, byName := range gh {
+		for name, g := range byName {
+			if !placed[repo+"\x00"+name] {
+				unplaced[repo] = append(unplaced[repo], g.Labels)
+			}
+		}
+	}
+	return out, unplaced, nil
+}
+
+// loadRouteFleet reads machines and their runners for repo: repo-scoped,
+// and org runners of its owner. GitHub's labels win for a runner it lists;
+// otherwise the snapshot's plus the defaults.
+func (s *Server) loadRouteFleet(ctx context.Context, repo string) (routeFleet, error) {
+	machines, unplaced, err := s.loadFleet(ctx, []string{repo})
+	if err != nil {
+		return routeFleet{}, err
+	}
+	out := routeFleet{unplaced: unplaced[strings.ToLower(repo)]}
+	for _, m := range machines {
+		rm := m
+		rm.runners = nil
+		for _, r := range m.runners {
+			repoRunner, org := routing.Scope(r.scope, repo)
+			if !repoRunner && !org {
+				continue
+			}
+			r.org = org
+			rm.runners = append(rm.runners, r)
 		}
 		out.machines = append(out.machines, rm)
-	}
-	for _, g := range gh {
-		if !placed[strings.ToLower(g.Name)] {
-			out.unplaced = append(out.unplaced, g.Labels)
-		}
 	}
 	return out, nil
 }
@@ -161,7 +178,7 @@ func routeLine(m routeMachine, labels []string) api.RoutingMachine {
 	var closest []string
 	closestSet := false
 	for _, r := range m.runners {
-		ok, missing := hasAll(r.labels, labels)
+		ok, missing := routing.Match(r.labels, labels)
 		switch {
 		case ok && r.org:
 			orgMatch++
@@ -226,7 +243,7 @@ func (s *Server) routingFor(ctx context.Context, repo, workflow, job string) (ap
 }
 
 func routeJob(fleet routeFleet, workflow, name string, labels []string) api.RoutingJob {
-	rj := api.RoutingJob{Workflow: workflow, Job: name, Labels: labels, Hosted: hostedLabels(labels),
+	rj := api.RoutingJob{Workflow: workflow, Job: name, Labels: labels, Hosted: routing.Hosted(labels),
 		Machines: []api.RoutingMachine{}, Rules: []string{}}
 	for _, m := range fleet.machines {
 		line := routeLine(m, labels)
@@ -235,7 +252,7 @@ func routeJob(fleet routeFleet, workflow, name string, labels []string) api.Rout
 		rj.Machines = append(rj.Machines, line)
 	}
 	for _, l := range fleet.unplaced {
-		if ok, _ := hasAll(l, labels); ok {
+		if ok, _ := routing.Match(l, labels); ok {
 			rj.UnplacedEligible++
 		}
 	}

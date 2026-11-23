@@ -334,4 +334,21 @@ CREATE TABLE provision_orders (
 CREATE INDEX provision_orders_by_machine ON provision_orders(machine_id, state);
 CREATE INDEX provision_orders_by_request ON provision_orders(request_id);
 `,
+	// v10: queue samples (SPEC.md §6 "Waiting jobs"): after each GitHub sync
+	// cycle that read the live runs, how many jobs waited for a runner and
+	// the longest wait so far, fleet-wide (repo '') and per repo with jobs
+	// waiting (so a project filter can sum its repos), and, on the fleet
+	// row only, how many idle runners could take none of them. Kept like
+	// machine samples (SampleRetention). Nothing before the first sample is
+	// filled in: the chart shows "No queue data" there.
+	`
+CREATE TABLE queue_samples (
+  t              INTEGER NOT NULL,        -- unix seconds
+  repo           TEXT NOT NULL DEFAULT '', -- '' fleet-wide, else owner/repo (lower case)
+  waiting        INTEGER NOT NULL,        -- confirmed jobs no runner has started
+  oldest_wait_s  INTEGER,                 -- NULL when none waited
+  idle_cant_take INTEGER NOT NULL DEFAULT 0, -- fleet row: idle runners that match none of them
+  PRIMARY KEY (t, repo)
+) WITHOUT ROWID;
+`,
 }

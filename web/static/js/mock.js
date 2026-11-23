@@ -2,6 +2,7 @@
 // matches internal/api/types.go: field names, nullability and envelopes.
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
+import { WAITING_MODE, waitingOverview, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, classify, queueFields } from './mock_waiting.js';
 import { ApiError } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
 import { TS_SUFFIX } from './reach.js';
@@ -655,7 +656,8 @@ function githubStatus(mode, now) {
 }
 
 const OVERVIEW_FLEET_WIDE = ['machines', 'runners', 'utilization_pct', 'coverage_pct', 'agents', 'draining', 'exposed', 'setup',
-  'timeseries.busy_runners', 'timeseries.online_runners', 'timeseries.cpu_pct'];
+  'timeseries.busy_runners', 'timeseries.online_runners', 'timeseries.cpu_pct', 'timeseries.idle_cant_take',
+  'waiting.idle_runners', 'waiting.reserved_labels'];
 
 function overview(q, mode) {
   const win = sampleWindow(windowOf(q));
@@ -686,6 +688,14 @@ function overview(q, mode) {
   const outsideJobs = all.filter(j => j.provider && j.provider !== 'fleet' && j.started_at)
     .map(j => ({ s: Date.parse(j.started_at), e: j.completed_at ? Date.parse(j.completed_at) : now }));
   const size = bucketSize(win);
+  // Queue samples began 3 h before load (SPEC §6 "Waiting jobs"): earlier
+  // buckets are "No queue data", never filled in.
+  const queueSince = T0 - 3 * HOUR;
+  // The lane follows a project filter; can't-take is a runner band, fleet-wide.
+  const fleetQueueJobs = data.jobs.filter(j => !j.skipped && j.start && j.created >= from - DAY && j.created <= now);
+  const queueJobs = only ? fleetQueueJobs.filter(j => only.has(j.repo)) : fleetQueueJobs;
+  const pic = waitingPicture(data, now, only);
+  const fleetPic = only ? waitingPicture(data, now) : pic;
   const series = buckets(win, now, size).map(([b0, b1, bt]) => {
     // No eligible runner sample (none sampled, or all draining): no data
     // (null), never 0 (SPEC §5.2).
@@ -711,7 +721,7 @@ function overview(q, mode) {
       const lo = Math.max(j.s, b0), hi = Math.min(j.e, b1, now);
       if (hi > lo) outside += (hi - lo) / (b1 - b0);
     }
-    return { b0, b1, bt, online, busy, started, cpu, outside: round2(outside) };
+    return { b0, b1, bt, online, busy, started, cpu, outside: round2(outside), queue: queueFields(b0, b1, queueJobs, queueSince, now, fleetPic.waiting.idle_cant_take, fleetQueueJobs) };
   });
   const { util, coverage } = utilFrom(series, machines);
   const minutesOn = kind => round1(all.filter(j => j.ran_on === kind && j.status === 'completed').reduce((a, j) => a + (j.duration_s || 0), 0) / 60);
@@ -724,7 +734,7 @@ function overview(q, mode) {
     .sort((a, b) => b.end - a.end)
     .slice(0, 20)
     .map(j => jobAt(j, now));
-  return {
+  const out = {
     window: win,
     machines: mc,
     runners: rc,
@@ -736,7 +746,7 @@ function overview(q, mode) {
     providers: providerUsage(all),
     running: live,
     recent,
-    timeseries: series.map(p => ({ t: iso(p.bt), jobs_started: p.started, busy_runners: p.busy === null ? null : Math.round(p.busy * 100) / 100, online_runners: p.online === null ? null : round1(p.online), cpu_pct: p.cpu, outside_busy_runners: p.outside })),
+    timeseries: series.map(p => ({ t: iso(p.bt), jobs_started: p.started, busy_runners: p.busy === null ? null : Math.round(p.busy * 100) / 100, online_runners: p.online === null ? null : round1(p.online), cpu_pct: p.cpu, outside_busy_runners: p.outside, ...p.queue })),
     github: githubStatus(mode, now),
     ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE } : {}),
     agents: agentCounts(machines, now),
@@ -744,7 +754,22 @@ function overview(q, mode) {
       .sort((a, b) => a.machine_name.localeCompare(b.machine_name)),
     setup: setupFor(mode),
     exposed: exposedFor(mode),
+    waiting: pic.waiting,
   };
+  if (pic.reserved) out.runners.reserved = pic.reserved;
+  return out;
+}
+
+// Overview.waiting for the simulated fleet: confirmed jobs not started,
+// and online runners of serving machines (mock_waiting.classify).
+// only: a project filter (a Set of repos) or null: only its jobs wait.
+function waitingPicture(data, now, only = null) {
+  const runners = data.runners
+    .filter(r => !hasDrain(runnerMachine(r)) && machineOnline(runnerMachine(r), now) && runnerListening(r, now))
+    .map(r => ({ machine_id: runnerMachine(r).id, scope: r.scope || '', labels: r.labels || r.github_labels || [], busy: runnerBusy(data, r, now) }));
+  const jobs = data.jobs.filter(j => !j.skipped && j.created <= now && j.created >= now - 3 * DAY && j.start > now && (!only || only.has(j.repo)))
+    .map(j => ({ repo: j.repo, labels: j.labels || [], created: j.created }));
+  return classify(runners, jobs);
 }
 
 function runnerBusy(data, r, now) {
@@ -983,7 +1008,17 @@ function machinesList(q, mode) {
   // Serves a repo: a runner registered to it, or a job of it in the last 24 h.
   const serves = m => data.runners.some(r => r.machine === m.host.hostname && r.scope && only.has(r.scope.toLowerCase())) ||
     data.jobs.some(j => j.machine === m && j.created >= now - DAY && j.created <= now && only.has(j.repo));
-  const items = data.machines.map(m => (only ? { ...machineView(data, m, now), serves_filter: serves(m) } : machineView(data, m, now)));
+  // Can't take: against the filter's waiting jobs; reserved stays fleet-wide.
+  const pic = waitingPicture(data, now, only);
+  const items = data.machines.map(m => {
+    const v = only ? { ...machineView(data, m, now), serves_filter: serves(m) } : machineView(data, m, now);
+    const pm = pic.perMachine.get(m.id);
+    if (pm && v.status !== 'offline') {
+      if (pm.reserved) { v.runners.reserved = pm.reserved; v.reserved_labels = pm.labels; }
+      if (pm.cant) v.idle_cant_take = pm.cant;
+    }
+    return v;
+  });
   if (joinedYet(now)) items.push(joinedMachine(machineView(scenarioData(''), MACHINES[0], now), now));
   return { items };
 }
@@ -1800,6 +1835,24 @@ export async function handle(method, path, body, mode) {
   if (!state.authed) throw new ApiError(401, 'unauthorized', 'Sign in to continue.');
   if (route === 'GET /api/ui/me') return me();
   if (mode === 'error') throw new ApiError(500, 'internal', 'Mock error: the server could not load this data.');
+  if (mode === WAITING_MODE) {
+    if (route === 'GET /api/ui/overview') {
+      const only = repoFilter(q);
+      return { ...waitingOverview(sampleWindow(windowOf(q)), Date.now(), only), ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE } : {}) };
+    }
+    if (route === 'GET /api/ui/machines') return waitingMachines(Date.now(), repoFilter(q));
+    const wm = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
+    const detail = wm && method === 'GET' ? waitingMachineDetail(decodeURIComponent(wm[1]), Date.now()) : undefined;
+    if (detail) return detail;
+    const wr = p.match(/^\/api\/ui\/repos\/([^/]+)\/([^/]+)\/routing$/);
+    if (wr && method === 'GET') return waitingRouting(`${decodeURIComponent(wr[1])}/${decodeURIComponent(wr[2])}`, Date.now());
+    const rr = p.match(/^\/api\/ui\/repos\/([^/]+)\/([^/]+)\/(runners|test-workflow)$/);
+    if (rr && method === 'GET') {
+      const repo = `${decodeURIComponent(rr[1])}/${decodeURIComponent(rr[2])}`;
+      const base = handleFleet(method, p, body, mode);
+      return rr[3] === 'runners' ? waitingRepoRunners(repo, base, Date.now()) : waitingTestWorkflow(repo, base);
+    }
+  }
   const fleet = handleFleet(method, p, body, mode);
   if (fleet !== undefined) return fleet;
 
