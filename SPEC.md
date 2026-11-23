@@ -2309,8 +2309,8 @@ The UI also runs with `?mock=1`, which swaps the API client for in-browser gener
 Filter the whole dashboard by project (a watched repo). This section is the design; it ships in three PRs (below).
 
 **The picker.**
-- One global picker in the page header, next to the time window, on every page it applies to: **All projects** (the default), or one or more watched repos.
-- Multi-select, with a search box once there are more than 8 watched repos. Repos are listed by name, `owner/repo`, in the UI font.
+- One global picker, the first action in the page header, in the same spot on every page it applies to: **All projects** (the default), or one or more watched repos.
+- Multi-select, with a search box once there are more than 8 watched repos. Repos are listed by name, `owner/repo`, in the UI font. Ticks are a draft applied with **Apply** (or Enter); clicking a repo's name applies that repo alone, at once. **Show all projects** is a button.
 - While a filter is on, a chip under the header says so: "Filtered: acme/web ✕" (two or more: "Filtered: 3 projects ✕"). ✕ clears it; so does picking All projects.
 - Only watched repos are offered. A repo in the URL that is not watched is dropped and the chip doesn't show it.
 
@@ -2318,6 +2318,7 @@ Filter the whole dashboard by project (a watched repo). This section is the desi
 - **URL:** `?repos=acme/web,acme/api` on the page's hash route, so a filtered view is shareable. Names are lower case, sorted, at most 20; anything that isn't `owner/repo` is dropped.
 - **Remembered per browser** (`localStorage`). Opening a page without `repos=` applies the remembered filter and writes it into the URL. Clearing the filter clears the remembered one.
 - **The URL wins** over the remembered filter, and a link with `repos=` becomes the remembered filter.
+- **Back and Forward restore each history entry's filter, All projects included.** The filter is kept in the entry (`history.state`), so a URL without `repos=` reached by Back or Forward means All projects; only a fresh visit without `repos=` applies the remembered filter.
 
 **Where it applies.**
 
@@ -2327,7 +2328,7 @@ Filter the whole dashboard by project (a watched repo). This section is the desi
 | Jobs | every row; the page's own **Repo** dropdown is removed (the global picker replaces it; `?repo=` links become `?repos=`) | — |
 | Repos | only the selected repos | — |
 | Benchmarks | the repo picker lists only the selected repos | — |
-| Capacity | demand: merges/day observed, job minutes, queue | supply: runners, runner-minutes available, utilization |
+| Capacity | the selected projects' own demand, shown apart (merges/day observed, runner minutes/day used, their share of the fleet's runner minutes and of its load); queue time by runner label | everything else, computed from all demand: load at target, headroom, the target, runner minutes per merge, utilization, busiest hour, workflow p95, the pools and the capacity warnings. A filter never lowers the load or hides a capacity warning |
 | Machines | every machine and runner stays listed; those that serve a selected repo are shown normally, the rest dimmed with "Not serving the filter" for screen readers | CPU, RAM, disk, utilization |
 
 - **Job-based numbers filter cleanly**: they come from jobs, and every job has a repo.
@@ -2339,7 +2340,7 @@ Filter the whole dashboard by project (a watched repo). This section is the desi
 **API.** The UI endpoints that list or count jobs take `repos=` (comma-separated `owner/repo`, at most 20, lower-cased; an unknown or unwatched repo is a 400 with a fixed message). A missing `repos=` means all.
 - `GET /api/ui/overview`, `/jobs`, `/repos`, `/benchmarks` and `/capacity` take it. The existing `repo=` on `/jobs` and `/benchmarks` stays and means `repos=` with one repo; both at once is a 400.
 - `GET /api/ui/machines` takes it and adds `serves_filter: true|false` per machine.
-- Responses say what is fleet-wide: `Overview.fleet_wide` and `Capacity.fleet_wide` list the fields that ignore the filter.
+- Responses say what is fleet-wide: `Overview.fleet_wide` and `Capacity.fleet_wide` list the fields that ignore the filter. `Capacity.project` (with a filter only) is the selected projects' own demand: `merges_per_day_observed`, `runner_minutes_per_day_used`, `runner_minutes_share_pct` and `load_pts` (their part of the fleet's `load_pct`).
 
 **MCP (§5.5).** Read tools that take `repo` stay consistent with the UI: `list_jobs`, `queue_times`, `recent_failures`, `flaky_jobs` and `list_repos` also take `repos` (a list, at most 20), and `fleet_summary` and `capacity` take `repos` with the same fleet-wide split, reported in `fleet_wide`. `repo` and `repos` together is an input error. Names follow the existing scrubbing rules.
 
