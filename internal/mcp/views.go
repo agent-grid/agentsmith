@@ -87,6 +87,10 @@ type FleetSummary struct {
 	GitHub         SyncState   `json:"github"`
 	ServerVersion  string      `json:"server_version"`
 	AttentionCount *int        `json:"attention_count,omitempty"`
+	// Repos is the project filter applied (SPEC §7.1); FleetWide lists the
+	// fields it doesn't narrow. Both absent without one.
+	Repos     []string `json:"repos,omitempty"`
+	FleetWide []string `json:"fleet_wide,omitempty"`
 }
 
 // RunnerTally is a machine's runners.
@@ -278,6 +282,8 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	}, "configured", "ok"),
 	"server_version":  Str(""),
 	"attention_count": Int("Items what_needs_attention would list."),
+	"repos":           Arr(Untrusted(""), "The project filter applied."),
+	"fleet_wide":      Arr(Str(""), "Fields the filter doesn't narrow."),
 }, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "agents", "draining", "github", "server_version")
 
 // MachineRowSchema is one list_machines item.

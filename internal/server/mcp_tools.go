@@ -43,6 +43,8 @@ func (s *Server) mcpFleetTools() []mcp.Tool {
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"window": mcp.WindowArg("24h", "1h", "24h", "7d", "14d", "30d").With("description",
 					"Time window; default 24h. 14d and 30d are answered for 7d, jobs included (the dashboard's overview window); the result echoes the window used."),
+				"repos": mcpReposArg.With("description",
+					"Watched repos (owner/repo), at most 20: job numbers count only them; machine, runner and utilization numbers stay fleet-wide and are listed in fleet_wide."),
 			}),
 			OutputSchema: mcp.FleetSummarySchema,
 			Call:         s.toolFleetSummary,
@@ -89,11 +91,32 @@ func (s *Server) mcpNow() time.Time { return s.Now().UTC().Truncate(time.Second)
 // ---------------------------------------------------------------------------
 // fleet_summary
 
+// fleetSummaryFields are the top-level fields of fleet_summary that a
+// project filter can leave fleet-wide. The overview's fleet_wide also names
+// fields fleet_summary doesn't have (timeseries.*, exposed, setup); only
+// these are reported, so every name in fleet_wide is one the reply carries.
+var fleetSummaryFields = map[string]bool{"machines": true, "runners": true, "utilization_pct": true, "coverage_pct": true, "agents": true, "draining": true}
+
+func mcpFleetWide(names []string) []string {
+	var out []string
+	for _, n := range names {
+		if fleetSummaryFields[n] {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any, int, error) {
 	var a struct {
-		Window string `json:"window"`
+		Window string   `json:"window"`
+		Repos  []string `json:"repos"`
 	}
 	if err := decodeArgs(raw, &a); err != nil {
+		return nil, 0, err
+	}
+	repos, err := s.mcpRepos(ctx, "", a.Repos)
+	if err != nil {
 		return nil, 0, err
 	}
 	if a.Window == "" {
@@ -103,7 +126,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 	if d > windows["7d"] {
 		window, d = "7d", windows["7d"]
 	}
-	ov, err := s.computeOverview(ctx, window, d)
+	ov, err := s.computeOverview(ctx, window, d, repos...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -122,6 +145,8 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		Draining:      []mcp.DrainLine{},
 		GitHub:        mcpSync(ov.GitHub, now),
 		ServerVersion: api.Version,
+		Repos:         cleanRepos(ov.Repos),
+		FleetWide:     mcpFleetWide(ov.FleetWide),
 	}
 	// The overview's "configured" is the legacy poll token; the sync state
 	// uses the effective credential (an app connection counts).

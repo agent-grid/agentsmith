@@ -59,7 +59,9 @@ func (s *Store) MachineSeries(ctx context.Context, machineID string, since time.
 // QueuedSummary counts the jobs queued now (created since from) and finds
 // the one waiting longest, over every queued job, not a page of them. repo
 // and workflow filter when set.
-func (s *Store) QueuedSummary(ctx context.Context, from time.Time, repo, workflow string) (n int, oldest time.Time, oldestID int64, err error) {
+// repos, when set, is the project filter (canonical names): only their
+// queued jobs count, like the rows (SPEC §7.1).
+func (s *Store) QueuedSummary(ctx context.Context, from time.Time, repo, workflow string, repos ...string) (n int, oldest time.Time, oldestID int64, err error) {
 	// Only jobs GitHub confirmed as queued (SPEC.md §3.1 "Unconfirmed jobs").
 	fresh, err := s.jobFreshness(ctx)
 	if err != nil || !fresh.syncing {
@@ -70,6 +72,12 @@ func (s *Store) QueuedSummary(ctx context.Context, from time.Time, repo, workflo
 	if repo != "" {
 		where += ` AND repo=?`
 		args = append(args, strings.ToLower(repo))
+	}
+	if len(repos) > 0 {
+		where += ` AND repo IN (` + strings.TrimSuffix(strings.Repeat("?,", len(repos)), ",") + `)`
+		for _, r := range repos {
+			args = append(args, strings.ToLower(r))
+		}
 	}
 	if workflow != "" {
 		where += ` AND workflow_name=?`

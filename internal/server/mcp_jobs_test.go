@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -579,4 +580,134 @@ func TestMCPSyncStaleWithAppOnly(t *testing.T) {
 	if gh := sum["github"].(map[string]any); gh["configured"] != true || gh["ok"] != false {
 		t.Fatalf("fleet_summary github: %v", gh)
 	}
+}
+
+// The project filter on MCP (SPEC §5.5, §7.1): read tools take repos (watched
+// repos, at most 20) with the UI's rules; repo and repos together is an input
+// error; fleet_summary narrows job numbers only, capacity stays the fleet's
+// and adds the selected repos' share, and both say what is fleet-wide.
+func TestMCPProjectFilter(t *testing.T) {
+	s := jobTestServer(t, true)
+	if err := s.seedDemo(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	s.mcp.srv.Timeout = 2 * time.Minute
+	st, err := s.Store.Settings(t.Context())
+	if err != nil || len(st.WatchedRepos) < 2 {
+		t.Fatalf("demo watched repos: %v %v", st.WatchedRepos, err)
+	}
+	one := strings.ToLower(st.WatchedRepos[0])
+	only := []any{one}
+
+	jobs := structured(t, callTool(t, s, "list_jobs", map[string]any{"window": "7d", "repos": only, "limit": 50}))
+	if len(items(jobs, "items")) == 0 {
+		t.Fatal("list_jobs with repos: no jobs")
+	}
+	for _, it := range items(jobs, "items") {
+		if r := strings.ToLower(it.(map[string]any)["repo"].(string)); r != one {
+			t.Fatalf("list_jobs with repos=%s returned %s", one, r)
+		}
+	}
+	repos := structured(t, callTool(t, s, "list_repos", map[string]any{"repos": only}))
+	if rows := items(repos, "items"); len(rows) != 1 || strings.ToLower(rows[0].(map[string]any)["repo"].(string)) != one {
+		t.Fatalf("list_repos with repos: %v", rows)
+	}
+	for _, tool := range []string{"queue_times", "recent_failures", "flaky_jobs"} {
+		structured(t, callTool(t, s, tool, map[string]any{"window": "7d", "repos": only}))
+	}
+
+	all := structured(t, callTool(t, s, "fleet_summary", map[string]any{"window": "7d"}))
+	sum := structured(t, callTool(t, s, "fleet_summary", map[string]any{"window": "7d", "repos": only}))
+	if all["repos"] != nil || all["fleet_wide"] != nil || len(items(sum, "fleet_wide")) == 0 || fmt.Sprint(sum["repos"]) != fmt.Sprint(only) {
+		t.Fatalf("fleet_summary repos/fleet_wide: all %v %v, filtered %v %v", all["repos"], all["fleet_wide"], sum["repos"], sum["fleet_wide"])
+	}
+	if fmt.Sprint(all["machines"]) != fmt.Sprint(sum["machines"]) || fmt.Sprint(all["utilization_pct"]) != fmt.Sprint(sum["utilization_pct"]) {
+		t.Fatal("fleet_summary: a fleet-wide number changed with repos")
+	}
+	// fleet_wide names only fields fleet_summary carries.
+	for _, f := range items(sum, "fleet_wide") {
+		if name := f.(string); name != "utilization_pct" && sum[name] == nil {
+			t.Fatalf("fleet_summary fleet_wide names %q, which it doesn't carry", name)
+		}
+	}
+	if all["jobs"].(map[string]any)["count"].(float64) <= sum["jobs"].(map[string]any)["count"].(float64) {
+		t.Fatal("fleet_summary: repos didn't narrow the job count")
+	}
+	// queue_times: the live queue follows repos like the rows (Codex slot 1,
+	// #163), as Jobs and Overview do: per watched repo, repos=[r] and the
+	// one-repo repo=r agree on queued_now, longest_wait_s and longest_job.
+	qAll := structured(t, callTool(t, s, "queue_times", map[string]any{"window": "7d"}))
+	sumQueued, idle := 0.0, false
+	// A watched repo with no jobs at all: Codex's repro got the fleet's four.
+	withIdle := append(slices.Clone(st.WatchedRepos), "acme/idle-repo")
+	if err := s.Store.PutSetting(t.Context(), store.SettingWatchedRepos, withIdle); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range withIdle {
+		r = strings.ToLower(r)
+		viaRepos := structured(t, callTool(t, s, "queue_times", map[string]any{"window": "7d", "repos": []any{r}}))
+		viaRepo := structured(t, callTool(t, s, "queue_times", map[string]any{"window": "7d", "repo": r}))
+		for _, k := range []string{"queued_now", "longest_wait_s", "longest_job"} {
+			if fmt.Sprint(viaRepos[k]) != fmt.Sprint(viaRepo[k]) {
+				t.Fatalf("queue_times %s for %s: repos %v, repo %v", k, r, viaRepos[k], viaRepo[k])
+			}
+		}
+		q, _ := viaRepos["queued_now"].(float64)
+		sumQueued += q
+		idle = idle || q == 0
+	}
+	if total, _ := qAll["queued_now"].(float64); total == 0 || !idle || sumQueued != total {
+		t.Fatalf("queue_times queued_now: all %v, per repo sum %v, a repo with none: %v", qAll["queued_now"], sumQueued, idle)
+	}
+
+	capAll := structured(t, callTool(t, s, "capacity", nil))
+	capOne := structured(t, callTool(t, s, "capacity", map[string]any{"repos": only}))
+	if len(items(capOne, "fleet_wide")) == 0 || capAll["fleet_wide"] != nil {
+		t.Fatalf("capacity fleet_wide: %v / %v", capOne["fleet_wide"], capAll["fleet_wide"])
+	}
+	// Load, headroom, pools and hints come from all demand (review of #162):
+	// a filter never lowers the load or hides a capacity warning.
+	for _, k := range []string{"fleet", "pools", "hints", "target_merges_per_day", "wall_p95_s"} {
+		if fmt.Sprint(capAll[k]) != fmt.Sprint(capOne[k]) {
+			t.Fatalf("capacity %s moved with repos:\nall %v\none %v", k, capAll[k], capOne[k])
+		}
+	}
+	for _, f := range items(capOne, "fleet_wide") {
+		if _, ok := capOne[f.(string)]; !ok && f != "wall_workflow" && f != "wall_p95_s" {
+			t.Fatalf("capacity fleet_wide names %q, which it doesn't carry", f)
+		}
+	}
+	proj, ok := capOne["project"].(map[string]any)
+	if capAll["project"] != nil || !ok || proj["runner_minutes_per_day_used"] == nil {
+		t.Fatalf("capacity project: all %v, one %v", capAll["project"], capOne["project"])
+	}
+	if share, ok := proj["runner_minutes_share_pct"].(float64); ok && (share <= 0 || share >= 100) {
+		t.Fatalf("capacity project share %v", share)
+	}
+
+	many := make([]any, 21)
+	for i := range many {
+		many[i] = fmt.Sprintf("o/r%d", i)
+	}
+	for name, args := range map[string]map[string]any{
+		"both":      {"repo": one, "repos": only},
+		"unwatched": {"repos": []any{"other/unwatched"}},
+		"malformed": {"repos": []any{"../x"}},
+		"too many":  {"repos": many},
+	} {
+		if body := callToolRaw(s, "list_jobs", args); !strings.Contains(body, "-32602") {
+			t.Errorf("%s: not an input error: %s", name, body)
+		}
+	}
+}
+
+// callToolRaw runs one tool in process and returns the raw response body.
+func callToolRaw(s *Server, name string, args map[string]any) string {
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": name, "arguments": args}})
+	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(string(b)))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.mcp.srv.Serve(w, r, "tk_test")
+	return w.Body.String()
 }
