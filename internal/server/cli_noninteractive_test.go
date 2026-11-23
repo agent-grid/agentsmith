@@ -229,6 +229,14 @@ func TestServerDoctor(t *testing.T) {
 				t.Errorf("%s = %+v, want %s with a fix", name, got, status)
 			}
 		}
+		// What Settings no longer shows (SPEC §7): join URL, the GitHub
+		// App in effect, sync interval and import window.
+		facts := doctorCheck(report, "server.settings")
+		for _, want := range []string{"join URL http", "GitHub App Client ID " + DefaultGitHubAppClientID + " (built in)", "GitHub sync every ", " s;", "job history import window ", " h"} {
+			if facts.Status != api.CheckOK || !strings.Contains(facts.Message, want) {
+				t.Errorf("server.settings = %+v, lacks %q", facts, want)
+			}
+		}
 	})
 
 	t.Run("token and repo set, server down, loose modes", func(t *testing.T) {
@@ -738,5 +746,50 @@ func TestWatchVerbAndTLSPathNotEchoed(t *testing.T) {
 	err := newTestCLI("").main([]string{"init", "--data-dir", missing, "--tls-cert", "/nope/" + secret, "--tls-key", "/nope/x"})
 	if err == nil || !strings.Contains(err.Error(), "--tls-cert") {
 		t.Fatalf("TLS error does not name the option: %v", err)
+	}
+}
+
+// server github clear-token removes the poll or provision token.
+func TestGitHubClearToken(t *testing.T) {
+	dir := initForTest(t)
+	for _, kind := range []string{"", "--provision"} {
+		args := []string{"github", "set-token", "--data-dir", dir}
+		if kind != "" {
+			args = append(args, kind)
+		}
+		if err := newTestCLI("ghp_TESTTOKENclear000000000000000000000\n").main(args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, bad := range [][]string{{}, {"--poll", "--provision"}, {"--poll", "extra"}} {
+		if err := newTestCLI("").main(append([]string{"github", "clear-token", "--data-dir", dir}, bad...)); cliutil.Code(err) != cliutil.Usage {
+			t.Errorf("clear-token %v: %v", bad, err)
+		}
+	}
+	has := func(key string) bool {
+		_, st, err := openAdmin(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		_, found, err := st.GetSecret(context.Background(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	c := newTestCLI("")
+	if err := c.main([]string{"github", "clear-token", "--provision", "--data-dir", dir}); err != nil || !strings.Contains(c.out.String(), "provision token removed") {
+		t.Fatalf("clear provision: %v %s", err, c.out)
+	}
+	if has(store.SecretGitHubProvisionToken) || !has(store.SecretGitHubToken) {
+		t.Fatal("clear --provision removed the wrong token")
+	}
+	if err := newTestCLI("").main([]string{"github", "clear-token", "--poll", "--data-dir", dir}); err != nil || has(store.SecretGitHubToken) {
+		t.Fatalf("clear poll: %v", err)
+	}
+	c = newTestCLI("")
+	if err := c.main([]string{"github", "clear-token", "--poll", "--data-dir", dir}); err != nil || !strings.Contains(c.out.String(), "No GitHub poll token") {
+		t.Fatalf("clear again: %v %s", err, c.out)
 	}
 }

@@ -107,12 +107,18 @@ func TestGitHubTokensWriteOnly(t *testing.T) {
 		}
 	}
 
-	e.mustStatus(http.StatusNoContent, "DELETE", "/api/ui/settings/github-token?kind=provision", nil)
+	// Forgetting a token asks for the admin password again.
+	e.mustStatus(http.StatusBadRequest, "DELETE", "/api/ui/settings/github-token?kind=provision", nil)
+	e.mustStatus(http.StatusUnauthorized, "DELETE", "/api/ui/settings/github-token?kind=provision", api.ClearTokenRequest{Password: "wrong-password"})
+	if st := decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil)); !st.ProvisionTokenSet {
+		t.Fatal("a refused remove deleted the provision token")
+	}
+	e.mustStatus(http.StatusNoContent, "DELETE", "/api/ui/settings/github-token?kind=provision", api.ClearTokenRequest{Password: testPassword})
 	st = decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
 	if !st.GitHubTokenSet || st.ProvisionTokenSet {
 		t.Fatalf("after deleting provision: %+v", st)
 	}
-	e.mustStatus(http.StatusNoContent, "DELETE", "/api/ui/settings/github-token", nil)
+	e.mustStatus(http.StatusNoContent, "DELETE", "/api/ui/settings/github-token", api.ClearTokenRequest{Password: testPassword})
 	st = decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
 	if st.GitHubTokenSet {
 		t.Fatalf("after deleting poll: %+v", st)

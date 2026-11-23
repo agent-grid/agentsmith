@@ -1466,10 +1466,11 @@ function getSettings() {
 //   connected       an app connection, no poll token
 //   noinstall       connected, but the app is installed on no repo yet
 //   savefail        connected; every tick fails to save (the tick reverts)
-//   own             a Client ID pasted under Advanced (confirm the account)
+//   own             a Client ID pasted from the ⋯ menu (confirm the account)
+//   runners         connected, with a remembered runner token (provision)
 //   ownconfirm      your own app approved on GitHub, waiting for the confirm
 //                   (Settings: One more step; Overview: one more step bar)
-//   connected_own   connected, and a Client ID saved under Advanced:
+//   connected_own   connected, and a Client ID saved from the ⋯ menu:
 //                   Connect with this app (confirm; the connection stays until then)
 //   token           no app, a poll token: "Connected with a token"
 //   disconnected    an app and a poll token (the default)
@@ -1483,13 +1484,14 @@ const gh = (() => {
     if (q.has('gh')) sessionStorage.setItem(GH_KEY, q.get('gh'));
     start = sessionStorage.getItem(GH_KEY) || start;
   } catch { /* default */ }
-  const conn = { connected: 'connected', wide: 'connected', noinstall: 'connected', savefail: 'connected', connected_own: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
+  const conn = { runners: 'connected', connected: 'connected', wide: 'connected', noinstall: 'connected', savefail: 'connected', connected_own: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
   // candidate: a pasted Client ID not yet connected; uiApp: the connected
   // dashboard-created app ({client_id, slug}).
   const s = { conn, flow: null, repoError: '', candidate: null, uiApp: null, wide: start === 'wide', noinstall: start === 'noinstall', savefail: start === 'savefail' };
   if (start === 'candidate' || start === 'own' || start === 'ownconfirm' || start === 'connected_own') s.candidate = { client_id: 'Iv23liMOCKAPP001' };
   // These start without a poll token, so the card shows the app path alone.
-  if (['not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'wide', 'noinstall', 'savefail', 'own', 'ownconfirm', 'midflow', 'connected_own'].includes(start)) state.settings.github_token_set = false;
+  if (start === 'runners') state.settings.provision_token_set = true;
+  if (['runners', 'not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'wide', 'noinstall', 'savefail', 'own', 'ownconfirm', 'midflow', 'connected_own'].includes(start)) state.settings.github_token_set = false;
   if (start === 'midflow') s.flow = { state: 'pending', started: Date.now() + 14e3, expires: Date.now() + 15 * 60e3, id: mockFlowId() };
   if (start === 'ownconfirm') s.flow = { state: 'awaiting_confirmation', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId(), candidate: true };
   if (start === 'pending' || start === 'confirm') s.flow = { state: start === 'confirm' ? 'awaiting_confirmation' : 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId() };
@@ -1629,6 +1631,12 @@ function joinToken(body) {
   if (b.runner) {
     if (uses !== 1) throw new ApiError(400, 'bad_request', 'a join token that creates a runner must be single-use (uses 1): it registers a runner on your repo');
     if (ttl > 60) throw new ApiError(400, 'bad_request', 'a join token that creates a runner must expire within 60 minutes (ttl_minutes 1–60): it registers a runner on your repo');
+    // A one-time runner token (SPEC §4): "github_pat_bad…" is refused, any
+    // other is used once; Remember stores it as the provision token.
+    if (b.runner_token) {
+      if (/^github_pat_bad/.test(b.runner_token)) throw new ApiError(400, 'bad_request', `GitHub refused the token for this repo: it needs Administration: write on ${b.runner.repo}`);
+      if (b.remember_runner_token) state.cur.provision_token_set = true;
+    }
     if (!state.cur.watched_repos.includes(b.runner.repo)) throw new ApiError(400, 'bad_request', 'The runner repo must be on the watch list.');
     const c = b.runner.count || 1;
     if (!(c >= 1 && c <= 8)) throw new ApiError(400, 'bad_request', 'count must be 1 to 8.');
@@ -1782,6 +1790,7 @@ export async function handle(method, path, body, mode) {
       if (!body || typeof body.token !== 'string' || body.token.trim().length < 10) throw new ApiError(400, 'bad_request', 'That does not look like a GitHub token.');
       state.cur[field] = true;
     } else {
+      if (!body || !body.password || body.password === 'wrong') throw new ApiError(401, 'wrong_password', 'Wrong admin password.');
       state.cur[field] = false;
     }
     return null;

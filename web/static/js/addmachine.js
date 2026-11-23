@@ -10,6 +10,7 @@
 //
 // The page refresh waits while the dialog is open (ctx.paused); closing it
 // after a machine joined reloads the page.
+import { runnerTokenBox, needsToken } from './runnertoken.js';
 import { h, osLabel, fmtPct, isNum } from './dom.js';
 import { highlight, joinedToast } from './joined.js';
 import { api } from './api.js';
@@ -68,6 +69,11 @@ export function openAddMachine(ctx, { opener } = {}) {
   const needRepo = h('span', { class: 'gate-reason hidden' }, 'Repository required',
     h('a', { class: 'btn link', href: WATCH_HREF }, 'Add repository'));
 
+  // Without a remembered token, a runner needs a one-time token here.
+  let askToken = false;
+  const tokenBox = runnerTokenBox({ onInput: () => gate() });
+  tokenBox.el.classList.add('hidden');
+
   // The one-line reason New command is disabled, or '' when it is not.
   const blocker = () => {
     const u = Number(uses.value);
@@ -79,6 +85,7 @@ export function openAddMachine(ctx, { opener } = {}) {
     const ls = labels.value.split(',').map(x => x.trim()).filter(Boolean);
     if (ls.some(l => !/^[A-Za-z0-9_.-]{1,64}$/.test(l))) return 'Labels: letters, digits, . - _ only';
     if (noDefault.checked && !ls.length) return 'Add a label: default labels are off';
+    if (askToken && !tokenBox.value()) return 'Paste a token to create runners';
     return '';
   };
   let creating = false;
@@ -95,7 +102,8 @@ export function openAddMachine(ctx, { opener } = {}) {
       h('div', { class: 'field', style: 'margin:0;flex:1' }, h('label', { for: 'jt-labels' }, 'Extra labels'), labels)),
     h('div', { class: 'row small' },
       h('label', { class: 'row', style: 'gap:6px' }, noDefault, 'Skip default labels'),
-      kit.infoTip(['Drops the self-hosted, OS and arch labels.', 'Jobs then target the runner by your extra labels only.'], { label: 'About default labels' })));
+      kit.infoTip(['Drops the self-hosted, OS and arch labels.', 'Jobs then target the runner by your extra labels only.'], { label: 'About default labels' })),
+    tokenBox.el);
 
   // A runner join token is single-use and expires within RUNNER_JOIN_TTL
   // minutes (the server enforces the same limits). Unticking brings back the
@@ -138,9 +146,13 @@ export function openAddMachine(ctx, { opener } = {}) {
       isTailnet(publicURL) ? kit.infoTip(tailnetSteps(), { label: 'Tailnet setup' }) : null));
   };
   api.settings().then(st => {
+    askToken = needsToken(st);
+    tokenBox.el.classList.toggle('hidden', !askToken);
     fillRepos((st && st.watched_repos) || []);
+    tokenBox.setRepo(repo.value);
     fillReach(st && st.public_url);
   }, () => fillRepos([]));
+  repo.addEventListener('change', () => tokenBox.setRepo(repo.value));
   for (const el of [uses, count, labels, noDefault, repo]) {
     el.addEventListener('input', gate);
     el.addEventListener('change', gate);
@@ -280,6 +292,11 @@ export function openAddMachine(ctx, { opener } = {}) {
         if (await old.revoke()) old.row.remove();
       }
       remake.classList.remove('primary');
+      if (req.runner_token) {
+        // Used once: clear it. Remembered, it is the provision token now.
+        tokenBox.clear();
+        if (req.remember_runner_token) { askToken = false; tokenBox.el.classList.add('hidden'); }
+      }
     } catch (err) {
       // e.g. 403 when the server is on plain HTTP without the admin's opt-in:
       // show the server's message as-is.
@@ -305,6 +322,11 @@ export function openAddMachine(ctx, { opener } = {}) {
       req.runner = { repo: repo.value, count: Number(count.value) || 1 };
       if (ls.length) req.runner.labels = ls;
       if (noDefault.checked) req.runner.no_default_labels = true;
+      if (askToken) {
+        // Used once by the server, then dropped (kept only on Remember).
+        req.runner_token = tokenBox.value();
+        if (tokenBox.remember()) req.remember_runner_token = true;
+      }
     }
     create(req);
   });

@@ -13,6 +13,7 @@ import { osIcon, osOf } from '../icons/platform.js';
 import { lucide, withIcon, setLabel } from '../icons/lucide.js';
 import { githubReady, CONNECT_HREF, WATCH_HREF } from '../ghstate.js';
 import { PROVIDERS, providerName, providerOptions, jobProvider } from '../providers.js';
+import { openProviderRules } from '../providerrules.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Jobs';
@@ -212,6 +213,15 @@ function chips(f, d, set, clearAll, { showClear }) {
     showClear ? h('button', { type: 'button', class: 'btn ghost small', onclick: clearAll }, withIcon('filter-x', 'Clear all')) : null);
 }
 
+// "Manage providers…": the provider rule editor, in a small dialog
+// (providerrules.js). Hidden in demo mode, where Settings can't be saved.
+function manageProviders(d) {
+  if (!d.ctx) return null;
+  const b = h('button', { class: 'btn link small manage-providers', type: 'button', 'data-key': 'jobs:manage-providers' }, 'Manage providers…');
+  b.addEventListener('click', () => openProviderRules(d.ctx, b));
+  return b;
+}
+
 function toolbar(d, set) {
   const f = d.filters;
   const repo = d.repos.find(r => r.repo === f.repo);
@@ -269,7 +279,9 @@ function toolbar(d, set) {
     h('div', { class: 'filters-main' },
       select('repo', 'Repo', d.repos.map(r => [r.repo, r.repo]), f.repo, v => set({ repo: v, workflow: '', name: '' })),
       select('workflow', 'Workflow', wfNames.map(w => [w, w]), f.workflow, v => set({ workflow: v, name: '' })),
-      select('provider', 'Provider', d.providers || PROVIDERS, f.provider, v => set({ provider: v, ran_on: '' })),
+      h('div', { class: 'provider-filter' },
+        select('provider', 'Provider', d.providers || PROVIDERS, f.provider, v => set({ provider: v, ran_on: '' })),
+        manageProviders(d)),
       statusSel,
       toggle),
     extra);
@@ -330,6 +342,7 @@ export function view(ctx, d) {
   const chipRow = h('div');
   const body = h('div');
   const more = h('div', { class: 'row jobs-foot' });
+  d.ctx = ctx;
   main.appendChild(ui.panel(`Jobs created in the last ${d.window}`, [toolbar(d, set), chipRow, body, more], { flush: true }));
   if (refocus) {
     const el = main.querySelector(`.jobs-filters [name="${refocus}"]`);

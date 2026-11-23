@@ -65,6 +65,7 @@ type Server struct {
 	mcp   *mcpState   // the MCP endpoint (mcp.go)
 
 	joinLimit *joinLimiter // /join/<code> and asc_ enrolls (join.go)
+	premints  premintStore // registration tokens minted with a one-time runner token (premint.go)
 
 	bg sync.WaitGroup // background loops launched by Start; see Wait
 

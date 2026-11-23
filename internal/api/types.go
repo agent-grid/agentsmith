@@ -823,6 +823,12 @@ type SetTokenRequest struct {
 	Kind  string `json:"kind,omitempty"`
 }
 
+// ClearTokenRequest is the body of DELETE /api/ui/settings/github-token:
+// the admin password, asked for again.
+type ClearTokenRequest struct {
+	Password string `json:"password"`
+}
+
 type JoinTokenRequest struct {
 	TTLMinutes int         `json:"ttl_minutes,omitempty"` // default 60, max 10080 (max 60 with Runner); short: default 15, max 60
 	Uses       int         `json:"uses,omitempty"`        // default 1, max 50 (exactly 1 with Runner or short)
@@ -830,6 +836,13 @@ type JoinTokenRequest struct {
 	// Kind "short" makes an asc_ join code for the short command
 	// `curl -fsS … /join/<code> | sh`; "" or "long" an asj_ token.
 	Kind string `json:"kind,omitempty"`
+	// RunnerToken (with Runner only, write-only): a short-lived
+	// fine-grained token with Administration: write on Runner.Repo. The
+	// server uses it once, now, to mint the runner registration token, and
+	// drops it; it is never stored, logged or returned, unless
+	// RememberRunnerToken, which saves it as the provision token.
+	RunnerToken         string `json:"runner_token,omitempty"`
+	RememberRunnerToken bool   `json:"remember_runner_token,omitempty"`
 }
 
 // Join token kinds (JoinTokenRequest.Kind).

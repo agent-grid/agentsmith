@@ -48,10 +48,7 @@
 .gh-watch .list-edit { margin: 0; }
 
 /* Advanced: collapsed by default; sections are headed, not boxed */
-.advanced .adv-section { padding: 0 0 0 16px; max-width: 560px; }
-.advanced .adv-section h3 { font-size: 12px; font-weight: 600; color: var(--as-text-muted); margin: 14px 0 8px; }
-.advanced .field .flabel { color: var(--as-text); font-size: 12.5px; }
-.advanced .kv { padding: 0; }
+#provider-rules .adv-section h3 { font-size: 12px; font-weight: 600; color: var(--as-text-muted); margin: 0 0 8px; }
 
 /* Watched repositories */
 .repo-list li { min-height: 36px; padding: 2px 0; }
@@ -209,3 +206,19 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 .gh-confirm p { margin: 0; }
 .gh-confirm-who { gap: 10px; font-size: 14px; }
 .gh-avatar { width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--as-border); }
+
+/* GitHub card: quiet status lines, the ⋯ menu */
+.gh-status { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 4px 0 8px; }
+#github .panel-head .menu { position: relative; }
+#github .panel-head .menu-pop { right: 0; left: auto; }
+#own-app form p { margin: 0 0 12px; }
+#own-app input { width: 100%; }
+
+/* Jobs: Manage providers beside the Provider filter */
+.provider-filter { display: flex; align-items: flex-end; gap: 8px; }
+.manage-providers { margin-bottom: 6px; }
+#provider-rules .adv-section { padding: 0; max-width: none; }
+
+/* Add machine: the one-time runner token */
+.runner-token { border-top: 1px solid var(--as-border); margin-top: 10px; padding-top: 10px; }
+.runner-token p { margin: 0 0 6px; }

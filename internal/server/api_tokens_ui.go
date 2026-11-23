@@ -54,34 +54,8 @@ func (s *Server) handleAPITokenList(w http.ResponseWriter, r *http.Request) {
 // admin password is checked again, under the login limiter, so a stolen
 // session alone cannot mint a token.
 func (s *Server) handleAPITokenCreate(w http.ResponseWriter, r *http.Request) {
-	ip, now := clientIP(r), s.Now()
-	ok, retry := s.fleet.logins.admit(ip, now)
-	if !ok {
-		w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
-		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many wrong passwords; try again later")
-		return
-	}
-	failed := false
-	defer func() { s.fleet.logins.done(ip, failed, s.Now()) }()
 	var req api.APITokenCreate
-	if !readObject(w, r, &req, maxJSONBody) {
-		return
-	}
-	hash, found, err := s.Store.AdminPasswordHash(r.Context())
-	if err != nil {
-		s.internalError(w, r, err)
-		return
-	}
-	match := false
-	if found && len(req.Password) <= 72 {
-		match = bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)) == nil
-	} else {
-		_ = bcrypt.CompareHashAndPassword(noPasswordHash(), []byte(req.Password))
-	}
-	if !match {
-		failed = true
-		s.Log.Warn("api token create: wrong password", "ip", ip)
-		writeError(w, http.StatusUnauthorized, "wrong_password", "Wrong admin password.")
+	if !s.passwordConfirmed(w, r, &req, func() string { return req.Password }, "api token create") {
 		return
 	}
 	row, tok, err := s.createAPIToken(r.Context(), req.Name, req.Scope, req.ExpiresDays, store.ActorDashboard)
@@ -118,4 +92,41 @@ func (s *Server) handleAPITokenRevoke(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Log.Info("api token revoked", "token_id", id, "actor", store.ActorDashboard)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// passwordConfirmed reads the JSON body into req and checks the admin
+// password it carries (password(req)), with the login rate limit. It
+// answers the request itself and returns false on any failure.
+func (s *Server) passwordConfirmed(w http.ResponseWriter, r *http.Request, req any, password func() string, what string) bool {
+	ip, now := clientIP(r), s.Now()
+	ok, retry := s.fleet.logins.admit(ip, now)
+	if !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many wrong passwords; try again later")
+		return false
+	}
+	failed := false
+	defer func() { s.fleet.logins.done(ip, failed, s.Now()) }()
+	if !readObject(w, r, req, maxJSONBody) {
+		return false
+	}
+	hash, found, err := s.Store.AdminPasswordHash(r.Context())
+	if err != nil {
+		s.internalError(w, r, err)
+		return false
+	}
+	pw := password()
+	match := false
+	if found && len(pw) <= 72 {
+		match = bcrypt.CompareHashAndPassword([]byte(hash), []byte(pw)) == nil
+	} else {
+		_ = bcrypt.CompareHashAndPassword(noPasswordHash(), []byte(pw))
+	}
+	if !match {
+		failed = true
+		s.Log.Warn(what+": wrong password", "ip", ip)
+		writeError(w, http.StatusUnauthorized, "wrong_password", "Wrong admin password.")
+		return false
+	}
+	return true
 }

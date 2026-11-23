@@ -163,7 +163,10 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 				fmt.Sprintf("repo %s is no longer on the watch list; add it in Settings or create a join token without a runner", spec.Repo))
 			return
 		}
-		tok, exp, err := s.mintRegistrationToken(ctx, spec.Repo)
+		tok, exp, ok := s.premints.take(jt.ID, spec.Repo, s.Now())
+		if !ok {
+			tok, exp, err = s.mintRegistrationToken(ctx, spec.Repo)
+		}
 		if err != nil {
 			// The error may carry upstream text or credentials: log a category only.
 			s.Log.Warn("runner registration token mint failed", "category", "github_mint", "repo", spec.Repo)

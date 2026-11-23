@@ -232,6 +232,43 @@ func (c *cli) githubSetToken(args []string) error {
 	return nil
 }
 
+// githubClearToken: `server github clear-token --poll|--provision` removes a
+// stored GitHub token. The app connection is not touched.
+func (c *cli) githubClearToken(args []string) error {
+	fs := c.flagSet("github clear-token")
+	dataDir := fs.String("data-dir", "", "data directory")
+	poll := fs.Bool("poll", false, "remove the poll token")
+	provision := fs.Bool("provision", false, "remove the provision token (the remembered runner token)")
+	if err := c.parse(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 || *poll == *provision {
+		return cliutil.Usagef("usage: agentsmith server github clear-token --poll|--provision")
+	}
+	_, st, err := openAdmin(*dataDir)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	key, kind := store.SecretGitHubToken, "poll"
+	if *provision {
+		key, kind = store.SecretGitHubProvisionToken, "provision"
+	}
+	_, found, err := st.GetSecret(context.Background(), key)
+	if err != nil {
+		return err
+	}
+	if !found {
+		fmt.Fprintf(c.stdout, "No GitHub %s token is stored.\n", kind)
+		return nil
+	}
+	if err := st.DeleteSecret(context.Background(), key); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.stdout, "GitHub %s token removed. A running server stops using it from its next request. To revoke it, delete it on GitHub too.\n", kind)
+	return nil
+}
+
 func (c *cli) watch(args []string) error {
 	if len(args) == 0 {
 		return cliutil.Usagef("usage: agentsmith server watch add|remove|list [owner/repo]")

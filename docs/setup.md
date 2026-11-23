@@ -120,25 +120,27 @@ Open the URL that `server init` printed (for example `http://dashboard.example.c
 
 **6. Connect GitHub.** Settings → **Connect GitHub**. The binary ships with the shared read-only "Agent Smith CI" app, so there is nothing to set up: click **Copy code and open GitHub**, paste the code on GitHub and approve, and Settings shows your repos. Tick the ones to watch; each tick saves at once. Enter only a code you just requested on your own dashboard, never one someone sends you. The app is read-only (Actions, Administration and Metadata: read) and never registers runners; the provision token below stays the only way to do that.
 
-**Let the dashboard create runners.** The app only reads, so registering runners needs a provision token: create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for the repos where runners may register, with **Administration: Read and write**, and paste it in Settings → **Advanced** → Tokens → **Provision token** (or pipe it to `agentsmith server github set-token --provision`). Without it, Add machine → **Also create a runner** fails before the machine enrolls (step 8).
+**Let the dashboard create runners.** The app only reads, so registering a runner needs a token with **Administration: write** on that repo (for org runners, **Self-hosted runners: write**). Add machine asks for it when you tick **Also create a runner**: create a short-lived [fine-grained token](https://github.com/settings/personal-access-tokens/new) for just that repo and paste it. The dashboard uses it once to register the runner and then forgets it, unless you tick **Remember for next time**. To remember one ahead of time, pipe it to `agentsmith server github set-token --provision`. The GitHub card says whether one is remembered ("Can create runners"), with **Forget** (asks for the admin password). On the dashboard host, `agentsmith server github clear-token --provision` (or `--poll`) removes a stored token; delete it on GitHub too to revoke it.
 
-To use your own GitHub App instead, paste its Client ID under Settings → Advanced → **Use your own GitHub App**, then connect with it; you confirm the account once, and your current connection stays until you do. A `github_app_client_id` in `server.json` wins over both.
+To use your own GitHub App instead, open the GitHub card's ⋯ menu → **Use your own GitHub App**, paste its Client ID, then connect with it; you confirm the account once, and your current connection stays until you do. A `github_app_client_id` in `server.json` wins over both.
 
-Whoever owns an app registration can, by creating a private key, act as any of its installations within the granted read permissions. Install it with "Only select repositories". If your org does not accept that trust, register your own app (device flow on, user-token expiration on, no webhook, no callback URL). On a dashboard that is already set up, paste its Client ID under Settings → Advanced → **Use your own GitHub App**, or set the `github_app_client_id` and `github_app_slug` keys in `<data-dir>/server.json` and restart the dashboard. On a first `server init` only, `--github-app-client-id ID --github-app-slug SLUG` does the same; once `server.json` exists, init refuses without `--force`, which also resets the admin password. Disconnect removes the connection from the dashboard only: revoke the grant under GitHub → Settings → Applications → Authorized GitHub Apps.
+Whoever owns an app registration can, by creating a private key, act as any of its installations within the granted read permissions. Install it with "Only select repositories". If your org does not accept that trust, register your own app (device flow on, user-token expiration on, no webhook, no callback URL). On a dashboard that is already set up, paste its Client ID from the GitHub card's ⋯ menu → **Use your own GitHub App**, or set the `github_app_client_id` and `github_app_slug` keys in `<data-dir>/server.json` and restart the dashboard. On a first `server init` only, `--github-app-client-id ID --github-app-slug SLUG` does the same; once `server.json` exists, init refuses without `--force`, which also resets the admin password. Disconnect removes the connection from the dashboard only: revoke the grant under GitHub → Settings → Applications → Authorized GitHub Apps.
 
-Without an app, use tokens (Settings → Advanced → Tokens; the card then reads "Connected with a token"). A fine-grained personal access token has one repository selection and one permission set, so least privilege takes two tokens:
+Without an app, use tokens, from the command line only (the card then reads "Connected with a token"). A fine-grained personal access token has one repository selection and one permission set, so least privilege takes two tokens:
 
 - a **poll token**: `Actions: read` on the repos you want to watch, plus `Administration: read` if you want runner labels;
 - an optional **provision token**: `Administration: write` on only the repos where the dashboard may register runners.
 
-Paste them into Settings (they are write-only there), or pipe them in:
+Pipe them in on the dashboard host (they are write-only):
 
 ```sh
 agentsmith server github set-token < poll-token.txt
 agentsmith server github set-token --provision < provision-token.txt
 ```
 
-Then add repos to watch: with an app, tick them in the GitHub card; with tokens, under Settings → Advanced, or with `agentsmith server watch add acme/web`.
+Then add repos to watch: with an app, tick them in the GitHub card; with tokens, type `owner/repo` in the GitHub card, or run `agentsmith server watch add acme/web`.
+
+`agentsmith server doctor` lists the dashboard's facts in one `server.settings` line: the join URL, the GitHub App Client ID in effect and where it comes from, the sync interval and the job history import window.
 
 **7. Add a machine.** Machines → **Add machine** shows a short command at once. To create a runner with the machine, see step 8 before you copy it. The dialog also shows the address the new machine must be able to reach. Run the command exactly as the dialog shows it, on the new machine, either as the regular account that should own the runners, or as root. It has one of these shapes, with `HOST` and `CODE` filled in:
 
@@ -178,7 +180,7 @@ as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' '<server-
 
 **8. Give it a runner.** Either create it with the machine, or add it later on the machine itself.
 
-With the machine: in Machines → **Add machine**, open **Options** and tick **Also create a runner**. Pick the repo (it must be watched), and set the count and any **Extra labels**. Then click **New command**: the command shown when the dialog opened creates no runner, the new one does. The dashboard registers the runner with GitHub, so it needs a token that may: with an app connection, that is the provision token (step 6, Settings → Advanced → Tokens); with tokens only, the provision token or else the poll token, with `Administration: write` on the repo.
+With the machine: in Machines → **Add machine**, open **Options** and tick **Also create a runner**. Pick the repo (it must be watched), and set the count and any **Extra labels**. Then click **New command**: the command shown when the dialog opened creates no runner, the new one does. The dashboard registers the runner with GitHub, so it needs a token with `Administration: write` on the repo: without a remembered one, the dialog asks for it (step 6) and uses it once; with tokens only and no provision token, the poll token is used.
 
 Later, on the machine: run this with a registration token on stdin:
 

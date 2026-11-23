@@ -6,14 +6,15 @@
 //   connected        the account, the repo picker (the watch list) and Disconnect.
 //   token            "Connected with a token" and the watch list.
 //   reconnect, demo  one line each.
-// Tokens, sources and server facts live under Settings → Advanced.
+// Tokens are CLI-only (the remembered runner token can be forgotten here);
+// server facts are in `agentsmith server doctor`.
 import { h } from '../dom.js';
 import { api } from '../api.js';
 import { pill } from '../status.js';
 import * as ui from '../ui.js';
 import { withIcon, setLabel, lucide } from '../icons/lucide.js';
 import * as kit from '../kit/index.js';
-import { cardState, appConfigured, shouldResume, tokenAction } from '../ghstate.js';
+import { cardState, appConfigured, shouldResume, tokenAction, CLIENT_ID_RE } from '../ghstate.js';
 import { setupStep } from './github-setup.js';
 import { copyNow } from '../opengh.js';
 import { rowSaver } from '../ticks.js';
@@ -83,7 +84,7 @@ function focusIfIdle(el, ...from) {
   if (!a || a === document.body || from.includes(a)) el.focus();
 }
 
-// The effective credential per operation (SPEC §4.1 step 7), for Advanced.
+// The effective credential per operation (SPEC §4.1 step 7).
 export function sourcesFacts(st) {
   const s = (st.github_app && st.github_app.sources) || {};
   return [
@@ -144,7 +145,7 @@ export function watchList(store, { editable, onEmpty } = {}) {
   return h('div', { class: 'gh-watch' }, list, msg);
 }
 
-// Type an owner/repo to watch. Settings → Advanced, token setups only: with
+// Type an owner/repo to watch, in the card, for token setups only: with
 // an app connection the repo picker is the way to add repos.
 export function repoAddForm(store) {
   const msg = msgEl();
@@ -171,7 +172,7 @@ export function repoAddForm(store) {
   return h('div', { class: 'field' }, h('label', { for: 'repo-add' }, 'Add repository'), form, msg);
 }
 
-// githubCard(ctx, store, adv): adv.open(selector) opens Settings → Advanced
+// githubCard(ctx, store, adv): adv.open(selector) scrolls to and focuses
 // and focuses the element (the token fallback lives there).
 export function githubCard(ctx, store, adv) {
   const body = h('div', { class: 'gh-panel' });
@@ -225,15 +226,14 @@ export function githubCard(ctx, store, adv) {
     if (view === 'token') {
       // The token keeps polling until an app connection is confirmed.
       const upgrade = connectButton({ primary: false, label: tokenAction(st), msg });
-      // Adding a repo is always one click away; it opens Advanced at the
-      // owner/repo field.
-      const add = h('button', { class: 'btn small', type: 'button' }, withIcon('plus', 'Add repository'));
-      add.addEventListener('click', () => adv.open('#repo-add'));
+      // A token setup types repos in as owner/repo, right here.
       body.append(
         line(pill('pass', 'Connected with a token'), spacer(), upgrade),
         msg,
-        h('div', { class: 'row gh-repos-head' }, h('span', { class: 'flabel' }, 'Repositories'), spacer(), add),
-        watchList(store, { editable: true }));
+        statusLines(),
+        h('div', { class: 'row gh-repos-head' }, h('span', { class: 'flabel' }, 'Repositories')),
+        watchList(store, { editable: true }),
+        repoAddForm(store));
       return;
     }
     // reconnect
@@ -334,7 +334,7 @@ export function githubCard(ctx, store, adv) {
 
   // GitHub approved. The built-in or server's own app has nothing to choose,
   // so the connection is confirmed at once and the repo picker shows. Only a
-  // Client ID pasted under Advanced needs a person to confirm the account
+  // Client ID set up from the ⋯ menu needs a person to confirm the account
   // first (security rule B2: a pasted ID never replaces anything unconfirmed).
   async function approved(s) {
     stop();
@@ -444,7 +444,7 @@ export function githubCard(ctx, store, adv) {
 
   function paintConnected() {
     fresh();
-    // A Client ID saved under Advanced while connected: connect with it from
+    // A Client ID saved from the ⋯ menu while connected: connect with it from
     // here. The current connection stays until that new flow is confirmed.
     let own = null;
     if (conn.candidate) {
@@ -457,7 +457,23 @@ export function githubCard(ctx, store, adv) {
       line(pill('pass', 'Connected'), h('strong', { class: 'mono' }, `@${conn.login}`), spacer(),
         h('span', { class: 'small muted' }, 'Not you?'), disconnectButton()),
       ...(own ? [own] : []),
+      statusLines(),
       repoPicker());
+  }
+
+  // Two quiet status lines while connected: GitHub sync, and whether Add
+  // machine can create runners without asking for a token.
+  function statusLines() {
+    const sync = h('span', { class: 'small muted', 'data-scope': 'gh-sync' }, 'Sync: checking…');
+    api.overview('1h').then(ov => { sync.textContent = syncWords(ov && ov.github, Date.now()); }).catch(() => { sync.textContent = ''; });
+    const runners = h('span', { class: 'small muted', 'data-scope': 'gh-runners' }, runnersWords(st));
+    // A remembered runner token can be forgotten here (password again).
+    if (((st.github_app || {}).sources || {}).registration === 'provision_token') {
+      const forget = h('button', { class: 'btn link small', type: 'button', id: 'gh-forget' }, 'Forget');
+      forget.addEventListener('click', () => forgetTokenDialog(ctx, forget));
+      runners.append(' ', forget);
+    }
+    return h('div', { class: 'gh-status' }, sync, runners);
   }
 
   // The watch list as tick boxes over the app's installed repos. A tick
@@ -609,7 +625,121 @@ export function githubCard(ctx, store, adv) {
   else paintIdle('');
   if (shouldResume(st)) resume();
 
-  const p = ui.panel('GitHub', body);
+  // ⋯ menu, only while disconnected: Use your own GitHub App.
+  const menuView = cardState(st);
+  const right = (menuView === 'setup' || menuView === 'connect') && conn.client_id_source !== 'server_json'
+    ? cardMenu([['Use your own GitHub App…', () => ownAppDialog(ctx, st)]]) : null;
+  const p = ui.panel('GitHub', body, { right });
   p.id = 'github';
   return p;
+}
+
+// "Synced 20s ago" / "Not syncing since 14:02" / "Not synced yet", from
+// Overview's GitHub status.
+export function syncWords(g, now) {
+  if (!g) return '';
+  const at = g.last_success_at ? new Date(g.last_success_at).getTime() : 0;
+  const hhmm = t => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
+  if (g.last_error || g.next_retry_at) return at ? `Not syncing since ${hhmm(at)}` : 'Not syncing';
+  if (!at) return 'Not synced yet';
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  const ago = s < 60 ? `${s}s` : s < 3600 ? `${Math.round(s / 60)}m` : `${Math.round(s / 3600)}h`;
+  return `Synced ${ago} ago`;
+}
+
+// Whether Add machine can create runners without asking for a token.
+export function runnersWords(st) {
+  const reg = ((st.github_app || {}).sources || {}).registration;
+  return reg && reg !== 'none' ? 'Can create runners: yes (remembered token)' : 'Can create runners: ask each time';
+}
+
+// The card's ⋯ menu: quiet items, one click each.
+function cardMenu(items) {
+  const menu = h('div', { class: 'menu-pop', role: 'menu', hidden: true });
+  const btn = h('button', { type: 'button', class: 'btn icon', id: 'gh-menu', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': 'More GitHub options', title: 'More' }, lucide('ellipsis'));
+  const wrap = h('div', { class: 'menu' }, btn, menu);
+  const close = () => { menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); };
+  for (const [label, run] of items) {
+    const it = h('button', { type: 'button', role: 'menuitem', class: 'menu-item' }, h('span', null, label));
+    it.addEventListener('click', () => { close(); run(); });
+    menu.appendChild(it);
+  }
+  btn.addEventListener('click', () => {
+    menu.hidden = !menu.hidden;
+    btn.setAttribute('aria-expanded', menu.hidden ? 'false' : 'true');
+    if (!menu.hidden) menu.querySelector('button').focus();
+  });
+  wrap.addEventListener('keydown', e => { if (e.key === 'Escape') { close(); btn.focus(); } });
+  wrap.addEventListener('focusout', e => { if (e.relatedTarget && !wrap.contains(e.relatedTarget)) close(); });
+  return wrap;
+}
+
+// Use your own GitHub App: one sentence and a Client ID field. Connect
+// GitHub then uses it; it replaces nothing until you connect and confirm.
+export function ownAppDialog(ctx, st) {
+  const app = st.github_app || {};
+  const cand = app.candidate || null;
+  const msg = msgEl();
+  const input = h('input', { id: 'own-client-id', type: 'text', class: 'mono', placeholder: 'Iv23li…', autocomplete: 'off', spellcheck: 'false', maxlength: 66, value: cand ? cand.client_id : '' });
+  const save = h('button', { class: 'btn primary', type: 'submit' }, 'Save');
+  const cancel = h('button', { class: 'btn', type: 'button' }, 'Cancel');
+  let drop = null;
+  if (cand) drop = h('button', { class: 'btn link small', type: 'button' }, 'Use the built-in app');
+  const form = h('form', { novalidate: true },
+    h('p', null, 'Find the Client ID on your GitHub App\'s page, under About. ',
+      h('a', { href: 'https://github.com/settings/apps', target: '_blank', rel: 'noopener noreferrer' }, 'Open your GitHub Apps')),
+    h('div', { class: 'field' }, h('label', { for: 'own-client-id' }, 'Client ID'), input),
+    msg,
+    h('div', { class: 'dlg-actions row' }, drop, h('span', { class: 'spacer', style: 'flex:1' }), cancel, save));
+  const d = h('dialog', { class: 'dlg', id: 'own-app', 'aria-label': 'Use your own GitHub App' }, h('h2', null, 'Use your own GitHub App'), form);
+  const done = () => { d.close(); ctx.reload({ quiet: true, force: true }); };
+  cancel.addEventListener('click', () => d.close());
+  if (drop) drop.addEventListener('click', async () => {
+    try { await api.githubAppClear(); done(); } catch (err) { say(msg, 'err', err.message); }
+  });
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const v = input.value.trim();
+    if (!CLIENT_ID_RE.test(v)) { say(msg, 'err', 'A Client ID starts with Iv.'); input.focus(); return; }
+    save.disabled = true;
+    try { await api.githubAppSave({ client_id: v }); done(); } catch (err) { say(msg, 'err', err.message); save.disabled = false; }
+  });
+  d.addEventListener('close', () => { ctx.paused = false; d.remove(); const b = document.querySelector('#gh-menu'); if (b) b.focus(); });
+  document.body.appendChild(d);
+  ctx.paused = true;
+  d.showModal();
+  input.focus();
+}
+
+// Forget the remembered runner token: asks for the admin password again.
+export function forgetTokenDialog(ctx, opener) {
+  const msg = msgEl();
+  const pw = h('input', { id: 'forget-password', type: 'password', autocomplete: 'current-password' });
+  const ok = h('button', { class: 'btn danger', type: 'submit' }, 'Forget token');
+  const cancel = h('button', { class: 'btn', type: 'button' }, 'Cancel');
+  const form = h('form', { novalidate: true },
+    h('p', null, 'Add machine will ask for a token each time. To revoke it, delete it on GitHub too.'),
+    h('div', { class: 'field' }, h('label', { for: 'forget-password' }, 'Admin password'), pw),
+    msg,
+    h('div', { class: 'dlg-actions row' }, h('span', { class: 'spacer', style: 'flex:1' }), cancel, ok));
+  const d = h('dialog', { class: 'dlg', id: 'forget-token', 'aria-label': 'Forget the runner token' }, h('h2', null, 'Forget the runner token'), form);
+  cancel.addEventListener('click', () => d.close());
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    if (!pw.value) { say(msg, 'err', 'Enter the admin password.'); pw.focus(); return; }
+    ok.disabled = true;
+    try {
+      await api.clearToken('provision', pw.value);
+      d.close();
+      ctx.reload({ quiet: true, force: true });
+    } catch (err) {
+      say(msg, 'err', err.status === 401 ? 'Wrong admin password.' : err.message);
+      ok.disabled = false;
+    }
+  });
+  d.addEventListener('close', () => { ctx.paused = false; d.remove(); if (opener && opener.isConnected) opener.focus(); });
+  document.body.appendChild(d);
+  ctx.paused = true;
+  d.showModal();
+  pw.focus();
 }
