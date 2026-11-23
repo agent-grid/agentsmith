@@ -11,6 +11,7 @@
 import { repoFleetHref } from '../fleetflow.js';
 import { h } from '../dom.js';
 import { api } from '../api.js';
+import { confirmPassword } from '../confirmpw.js';
 import { pill } from '../status.js';
 import * as ui from '../ui.js';
 import { withIcon, setLabel, lucide } from '../icons/lucide.js';
@@ -714,35 +715,14 @@ export function ownAppDialog(ctx, st) {
   input.focus();
 }
 
-// Forget the remembered runner token: asks for the admin password again.
-export function forgetTokenDialog(ctx, opener) {
-  const msg = msgEl();
-  const pw = h('input', { id: 'forget-password', type: 'password', autocomplete: 'current-password' });
-  const ok = h('button', { class: 'btn danger', type: 'submit' }, 'Forget token');
-  const cancel = h('button', { class: 'btn', type: 'button' }, 'Cancel');
-  const form = h('form', { novalidate: true },
-    h('p', null, 'Add machine will ask for a token each time. To revoke it, delete it on GitHub too.'),
-    h('div', { class: 'field' }, h('label', { for: 'forget-password' }, 'Admin password'), pw),
-    msg,
-    h('div', { class: 'dlg-actions row' }, h('span', { class: 'spacer', style: 'flex:1' }), cancel, ok));
-  const d = h('dialog', { class: 'dlg', id: 'forget-token', 'aria-label': 'Forget the runner token' }, h('h2', null, 'Forget the runner token'), form);
-  cancel.addEventListener('click', () => d.close());
-  form.addEventListener('submit', async e => {
-    e.preventDefault();
-    if (!pw.value) { say(msg, 'err', 'Enter the admin password.'); pw.focus(); return; }
-    ok.disabled = true;
-    try {
-      await api.clearToken('provision', pw.value);
-      d.close();
-      ctx.reload({ quiet: true, force: true });
-    } catch (err) {
-      say(msg, 'err', err.status === 401 ? 'Wrong admin password.' : err.message);
-      ok.disabled = false;
-    }
+// Forget the remembered runner token: "Confirm it's you" asks for the admin
+// password, sent with the DELETE itself.
+export async function forgetTokenDialog(ctx, opener) {
+  const out = await confirmPassword({
+    ctx, opener, danger: true, confirmLabel: 'Forget token',
+    detail: 'Forget the remembered runner token. Add machine will ask for a token each time. To revoke it, delete it on GitHub too.',
+    why: 'Asked again so a signed-in browser alone cannot change how runners are created.',
+    action: password => api.clearToken('provision', password),
   });
-  d.addEventListener('close', () => { ctx.paused = false; d.remove(); if (opener && opener.isConnected) opener.focus(); });
-  document.body.appendChild(d);
-  ctx.paused = true;
-  d.showModal();
-  pw.focus();
+  if (out) ctx.reload({ quiet: true, force: true });
 }

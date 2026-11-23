@@ -165,6 +165,7 @@ Node.prototype.replaceChildren = function (...xs) { for (const k of this.kids) k
 Node.prototype.showModal = function () { this.open = true; };
 Node.prototype.close = function () { this.open = false; for (const l of this.listeners.close || []) l(); };
 const f = await import("./js/fleetflow.js");
+const { api } = await import("./js/api.js");
 f.timing.poll = 60;
 const ctx = { paused: false, reload() {} };
 const d = f.openRunOnFleet(ctx, "acme/web");
@@ -176,17 +177,58 @@ d.close();
 process.exit(0);`)
 }
 
-// The eligibility refresh never rebuilds the token form: what was typed,
-// Remember and the password survive several refreshes (slot 2 on #160).
+// The eligibility refresh never rebuilds the token form: what was typed and
+// Remember survive several refreshes (slot 2 on #160). The form has no
+// password field: Remember asks for it in "Confirm it's you".
 func TestFleetDialogRefreshKeepsInput(t *testing.T) {
 	got := runFleetDialog(t, "fleet", `await sleep(800);
-const token = find(d, "fleet-token"), remember = find(d, "fleet-remember"), pw = find(d, "fleet-password");
-token.value = "asa_TESTTOKEN"; remember.checked = true; for (const l of remember.listeners.change || []) l(); pw.value = "pw";
+const token = find(d, "fleet-token"), remember = find(d, "fleet-remember");
+token.value = "asa_TESTTOKEN"; remember.checked = true; for (const l of remember.listeners.change || []) l();
 await sleep(1500); // several refreshes at 120 ms
-const t2 = find(d, "fleet-token"), r2 = find(d, "fleet-remember"), p2 = find(d, "fleet-password");
-console.log([t2 === token, t2.value, r2 === remember, r2.checked, p2.value, text(d).includes("30-day expiry"), text(d).includes("Admin password")].join(" "));`)
-	if got != "true asa_TESTTOKEN true true pw true true" {
+const t2 = find(d, "fleet-token"), r2 = find(d, "fleet-remember");
+console.log([t2 === token, t2.value, r2 === remember, r2.checked, text(d).includes("30-day expiry"), !!find(d, "fleet-password")].join(" "));`)
+	if got != "true asa_TESTTOKEN true true true false" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// Remember opens "Confirm it's you": a wrong password keeps it open and the
+// form's token; Cancel goes back to the form; the right password sends one
+// provision request with remember and the password. Without Remember there
+// is no dialog and no password.
+func TestFleetRememberConfirmsPassword(t *testing.T) {
+	got := runFleetDialog(t, "fleet", `await sleep(800);
+const calls = [];
+const real = api.provision;
+api.provision = (repo, req) => { calls.push({ remember: !!req.remember, password: req.password ?? null }); return real(repo, req); };
+const inBody = id => find(document.body, id);
+for (const n of (function all(n) { return [n, ...(n.kids || []).flatMap(all)]; })(d)) {
+  if (n.tag === "input" && n.attrs.type === "checkbox" && n.attrs.id !== "fleet-remember" && !n.disabled) { n.checked = true; for (const l of n.listeners.change || []) l(); break; }
+}
+const token = find(d, "fleet-token"), remember = find(d, "fleet-remember");
+token.value = "ghp_TESTTOKEN"; remember.checked = true; for (const l of remember.listeners.change || []) l();
+const submitForm = () => { let f = token; while (f && f.tag !== "form") f = f.parent; for (const l of f.listeners.submit || []) l({ preventDefault() {} }); };
+const pwBox = () => { const c = inBody("confirm-password"); return c && (function p(n) { return n.tag === "input" && n.attrs.type === "password" ? n : (n.kids || []).map(p).find(Boolean); })(c); };
+const confirmSubmit = () => { const c = inBody("confirm-password"); const f = (function p(n) { return n.tag === "form" ? n : (n.kids || []).map(p).find(Boolean); })(c); for (const l of f.listeners.submit || []) l({ preventDefault() {} }); };
+submitForm();
+const out = ["OPEN:" + !!inBody("confirm-password")];
+pwBox().value = "wrong"; confirmSubmit(); await sleep(400);
+out.push("WRONG:" + !!inBody("confirm-password") + ":" + JSON.stringify(pwBox().value) + ":" + token.value);
+const c = inBody("confirm-password");
+const cancel = (function p(n) { return n.tag === "button" && text(n).trim() === "Cancel" ? n : (n.kids || []).map(p).find(Boolean); })(c);
+for (const l of cancel.listeners.click || []) l();
+out.push("CANCEL:" + !!inBody("confirm-password") + ":" + token.value + ":" + remember.checked);
+submitForm(); pwBox().value = "right"; confirmSubmit(); await sleep(400);
+out.push("RIGHT:" + !!inBody("confirm-password") + ":" + text(d).includes("Adding runners"));
+out.push("CALLS:" + JSON.stringify(calls));
+console.log(out.join(" "));`)
+	for _, want := range []string{
+		"OPEN:true", `WRONG:true:"":ghp_TESTTOKEN`, "CANCEL:false:ghp_TESTTOKEN:true", "RIGHT:false:true",
+		`CALLS:[{"remember":true,"password":"wrong"},{"remember":true,"password":"right"}]`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lacks %q:\n%s", want, got)
+		}
 	}
 }
 

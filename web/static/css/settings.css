@@ -222,3 +222,15 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 /* Add machine: the one-time runner token */
 .runner-token { border-top: 1px solid var(--as-border); margin-top: 10px; padding-top: 10px; }
 .runner-token p { margin: 0 0 6px; }
+
+/* Confirm it's you (confirmpw.js): one password field, sits above any dialog */
+.dlg.dlg-confirm { width: min(380px, calc(100vw - 32px)); }
+.cpw-form .field { display: flex; flex-direction: column; gap: 6px; }
+.cpw-form input[type=password] { width: 100%; }
+.cpw-label { display: flex; align-items: center; gap: 4px; }
+.cpw-label .infotip-pop code, .cpw-err code { white-space: nowrap; }
+.cpw-detail { margin: 0 0 12px; font-size: 13px; }
+.cpw-err { line-height: 1.45; }
+.cpw-err:empty { display: none; }
+.cpw-why { line-height: 1.45; }
+.ca-form .dlg-actions .msg { margin-right: auto; }
