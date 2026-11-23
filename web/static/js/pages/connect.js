@@ -1,5 +1,6 @@
 // Settings → Connect an agent (SPEC §5.5): the MCP URL and read-only API
-// tokens. Create asks for the admin password again; the token is shown once,
+// tokens. Create confirms the admin password in its own dialog
+// (confirmpw.js); the token is shown once,
 // with the setup for Claude Code, Codex and AgentGrid. The snippets never
 // hold the token: the stdio bridge keeps it in a 0600 file, and the direct
 // HTTP form reads it from an environment variable.
@@ -8,6 +9,7 @@ import { api } from '../api.js';
 import { pill } from '../status.js';
 import * as kit from '../kit/index.js';
 import { lucide, withIcon, setLabel } from '../icons/lucide.js';
+import { confirmPassword } from '../confirmpw.js';
 
 export const EXPIRIES = [
   { days: 30, label: '30 days' },
@@ -135,7 +137,9 @@ function tokenTable(list, reload, msg) {
 }
 
 // connectCard is the Settings card. st is the settings object (public_url).
-export function connectCard(ctx, st, { demo = false } = {}) {
+// create: a name to open the Create token form with at once (the
+// ?mock=createtoken state).
+export function connectCard(ctx, st, { demo = false, create = '' } = {}) {
   const body = h('div', { class: 'ca-panel' });
   const msg = msgEl();
   const url = dashboardURL(st);
@@ -155,6 +159,7 @@ export function connectCard(ctx, st, { demo = false } = {}) {
     }
   };
   createBtn.addEventListener('click', () => openCreate(ctx, { url, demo, opener: createBtn, onCreated: reload }));
+  if (create) requestAnimationFrame(() => openCreate(ctx, { url, demo, opener: createBtn, onCreated: reload, name: create }));
 
   // append() would turn a null child into the text "null": filter first.
   body.append(...[
@@ -175,15 +180,16 @@ export function connectCard(ctx, st, { demo = false } = {}) {
   return section;
 }
 
-// The Create token dialog: name, expiry, access (read only), password. After
-// Create: the token once, then the client setup.
-export function openCreate(ctx, { url, demo, opener, onCreated }) {
-  const name = h('input', { id: 'ca-name', type: 'text', maxlength: NAME_MAX, autocomplete: 'off', spellcheck: 'false', placeholder: 'e.g. claude-laptop', required: true });
+// The Create token dialog: name, expiry, access (read only). Create checks
+// them, then "Confirm it's you" asks for the admin password and sends it with
+// the create request. After that: the token once, then the client setup.
+// name prefills the Name field (the ?mock=createtoken state).
+export function openCreate(ctx, { url, demo, opener, onCreated, name: preset = '' }) {
+  const name = h('input', { id: 'ca-name', type: 'text', maxlength: NAME_MAX, autocomplete: 'off', spellcheck: 'false', placeholder: 'e.g. claude-laptop', required: true, value: preset });
   // Demo tokens expire in a day whatever is asked: show that, fixed.
   const expiry = demo
     ? h('select', { id: 'ca-expiry', disabled: true }, h('option', { value: String(DEFAULT_DAYS) }, '1 day (demo)'))
     : h('select', { id: 'ca-expiry' }, EXPIRIES.map(e => h('option', { value: String(e.days), selected: e.days === DEFAULT_DAYS }, e.label)));
-  const pw = h('input', { id: 'ca-password', type: 'password', autocomplete: 'current-password', required: true });
   const submit = h('button', { class: 'btn primary', type: 'submit' }, 'Create');
   const msg = msgEl();
   const access = h('fieldset', { class: 'ca-access' },
@@ -195,10 +201,7 @@ export function openCreate(ctx, { url, demo, opener, onCreated }) {
     h('div', { class: 'field' }, h('label', { for: 'ca-expiry', class: 'flabel' }, 'Expires in'), expiry,
       demo ? h('div', { class: 'small muted' }, 'Demo mode: at most 3 tokens, each expiring in a day.') : null),
     access,
-    h('div', { class: 'field' }, h('label', { for: 'ca-password', class: 'flabel' }, 'Admin password'), pw,
-      h('div', { class: 'small muted' }, 'Asked again so a signed-in browser alone cannot create a token.')),
-    h('div', { class: 'dlg-actions' }, submit),
-    msg);
+    h('div', { class: 'dlg-actions' }, msg, submit));
 
   const close = h('button', { class: 'btn icon dlg-x', type: 'button', 'aria-label': 'Close', title: 'Close' }, lucide('x'));
   const head = h('div', { class: 'row dlg-head' }, h('h2', null, 'Create token'), h('span', { class: 'spacer', style: 'flex:1' }), close);
@@ -211,7 +214,6 @@ export function openCreate(ctx, { url, demo, opener, onCreated }) {
   d.addEventListener('close', () => {
     window.removeEventListener('hashchange', onNav);
     ctx.paused = false;
-    pw.value = '';
     d.remove();
     if (created && onCreated) onCreated();
     if (opener && opener.isConnected) opener.focus();
@@ -222,20 +224,18 @@ export function openCreate(ctx, { url, demo, opener, onCreated }) {
     const n = name.value.trim();
     if (!n) { say(msg, 'err', 'Give the token a name, such as the agent or machine that will use it.'); name.focus(); return; }
     if (new TextEncoder().encode(n).length > NAME_MAX) { say(msg, 'err', 'The name is longer than 64 bytes.'); name.focus(); return; }
-    if (!pw.value) { say(msg, 'err', 'Enter the admin password.'); pw.focus(); return; }
-    submit.disabled = true;
-    try {
-      const out = await api.createAPIToken({ name: n, scope: 'read', expires_days: Number(expiry.value) || DEFAULT_DAYS, password: pw.value });
-      pw.value = '';
-      created = true;
-      body.replaceChildren(createdView(out, url || String(out.mcp_url || '').replace(/\/mcp$/, ''), () => d.close()));
-    } catch (err) {
-      pw.value = '';
-      say(msg, 'err', err.status === 401 ? 'Wrong admin password.' : err.message);
-      (err.status === 401 ? pw : name).focus();
-    } finally {
-      submit.disabled = false;
-    }
+    say(msg, '', '');
+    const out = await confirmPassword({
+      ctx, opener: submit, confirmLabel: 'Create token',
+      why: 'Asked again so a signed-in browser alone cannot create a token.',
+      action: password => api.createAPIToken({ name: n, scope: 'read', expires_days: Number(expiry.value) || DEFAULT_DAYS, password }),
+    });
+    if (!out) return; // Cancel: the form keeps its values.
+    created = true;
+    body.replaceChildren(createdView(out.value, url || String(out.value.mcp_url || '').replace(/\/mcp$/, ''), () => d.close()));
+    // The Create button is gone: focus the token's Copy.
+    const first = body.querySelector('button');
+    if (first) first.focus();
   });
 
   document.body.appendChild(d);

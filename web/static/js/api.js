@@ -14,7 +14,8 @@ const MOCK_KEY = 'agentsmith.mock';
 
 // ?mock=1 turns mock mode on, ?mock=empty / error / healthy pick a scenario
 // (toonew: the only agent needing action is above the server's protocol;
-// nocmd: the release is usable but the server built no upgrade command),
+// nocmd: the release is usable but the server built no upgrade command;
+// createtoken: Settings opens with the Create token form filled in),
 // ?mock=0 turns it off. The choice persists for the tab.
 export function mockMode() {
   try {
@@ -22,7 +23,7 @@ export function mockMode() {
     if (q.has('mock')) {
       const v = q.get('mock');
       if (v === '0' || v === 'off') sessionStorage.removeItem(MOCK_KEY);
-      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent', 'fleet0', 'fleet', 'fleetlive', 'fleetdone'].includes(v) ? v : '1');
+      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent', 'fleet0', 'fleet', 'fleetlive', 'fleetdone', 'createtoken'].includes(v) ? v : '1');
     }
     return sessionStorage.getItem(MOCK_KEY) || '';
   } catch {

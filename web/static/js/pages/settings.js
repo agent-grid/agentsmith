@@ -8,7 +8,8 @@
 // Query: ?connect=1 focuses the Connect GitHub button (empty states link
 // here); ?watch=1 focuses the way to add a repo; ?agent=1 focuses Connect an
 // agent; ?add=1 is an old link and
-// goes to Machines.
+// goes to Machines. In mock mode, ?mock=createtoken opens the Create token
+// form, filled in.
 import { h } from '../dom.js';
 import { api } from '../api.js';
 import * as ui from '../ui.js';
@@ -27,6 +28,8 @@ export async function load() {
 
 export { makeStore };
 
+let mockCreateShown = false;
+
 export function view(ctx, st) {
   // Old links to Settings → Add machine go to the dialog on Machines.
   if (ctx.query.get('add') === '1') {
@@ -41,7 +44,10 @@ export function view(ctx, st) {
   const store = makeStore(st);
   const adv = { open: sel => { const el = main.querySelector(sel); if (el) { el.scrollIntoView({ block: 'center' }); el.focus(); } } };
   col.appendChild(githubCard(ctx, store, adv));
-  col.appendChild(connectCard(ctx, st, { demo: cardState(st) === 'demo' }));
+  // ?mock=createtoken: the Create token form, filled in, once per page load.
+  const create = api.mode === 'createtoken' && !mockCreateShown ? 'claude-laptop-2' : '';
+  if (create) mockCreateShown = true;
+  col.appendChild(connectCard(ctx, st, { demo: cardState(st) === 'demo', create }));
 
   // ?connect=1 when already connected means "add repos": the picker.
   if (ctx.query.get('connect') === '1') requestAnimationFrame(() => (cardState(st) === 'connected' ? focusWatch(main, st, adv) : focusCard(main)));
