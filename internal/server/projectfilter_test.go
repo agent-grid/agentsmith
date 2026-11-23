@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,6 +55,13 @@ func TestProjectFilterJobsAndOverview(t *testing.T) {
 	for _, bad := range []string{"repos=acme/web&repo=acme/api", "repos=../x", "repos=other/unwatched"} {
 		if code := request("/api/ui/jobs?window=24h&" + bad).Code; code != http.StatusBadRequest {
 			t.Errorf("%s: %d", bad, code)
+		}
+	}
+	// An unwatched repo has its own code, so the dashboard can recover from
+	// a filter gone stale; a malformed one stays a plain bad_request.
+	for bad, code := range map[string]string{"repos=other/unwatched": "unwatched_repo", "repos=../x": "bad_request"} {
+		if body := request("/api/ui/jobs?window=24h&" + bad).Body.String(); !strings.Contains(body, `"code":"`+code+`"`) {
+			t.Errorf("%s: %s, want code %s", bad, body, code)
 		}
 	}
 	many := ""

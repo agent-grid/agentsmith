@@ -63,7 +63,9 @@ func (s *Server) projectFilter(w http.ResponseWriter, r *http.Request) ([]string
 	watched := store.CanonicalJobRepos(settings.WatchedRepos)
 	for _, p := range repos {
 		if !slices.Contains(watched, p) {
-			badRequest(w, "repos must be watched repos")
+			// Its own code, so the dashboard can tell a filter gone stale
+			// (the repo was unwatched) from a bad request and recover.
+			writeError(w, http.StatusBadRequest, "unwatched_repo", "repos must be watched repos")
 			return nil, false
 		}
 	}

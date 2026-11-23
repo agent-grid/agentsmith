@@ -492,6 +492,8 @@ tr.cap-fleet .cap-pool strong { font-weight: 600; }
 .proj-actions .spacer { flex: 1; }
 .proj-actions .btn.ghost { margin-left: 0; }
 .proj-chip { margin: -6px 0 14px; }
+.proj-gone { margin: -6px 0 10px; }
+.proj-chip .proj-gone { margin: 0 0 6px; flex-basis: 100%; }
 .fleet-wide {
   display: inline-block; margin-left: 6px; padding: 0 5px; font-size: 11px; line-height: 16px; font-weight: 400;
   color: var(--as-text-muted); border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); white-space: nowrap;

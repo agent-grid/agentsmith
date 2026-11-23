@@ -239,3 +239,108 @@ func TestProjectPickerFirstInHeader(t *testing.T) {
 		t.Fatal("no page uses the project picker")
 	}
 }
+
+// A load the user left writes nothing (Codex slot 1, #157): Settings is slow,
+// the user opens Settings → Watch meanwhile, and the abandoned Jobs load must
+// not rewrite that entry's URL, state or the remembered filter. And a repo
+// unwatched from this dashboard drops out of the filter at once, with a
+// notice, instead of a 400 and Retry.
+func TestProjectFilterStaleLoads(t *testing.T) {
+	dir := t.TempDir()
+	dom := filepath.Join(dir, "dom.mjs")
+	if err := os.WriteFile(dom, []byte(fakeDOM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := runJS(t, `await import("`+filepath.ToSlash(dom)+`");
+const entries = [{ url: "#/jobs?window=7d", state: null }];
+let at = 0;
+const store = new Map([["agentsmith.projects", "acme/web"]]);
+globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
+globalThis.sessionStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.history = {
+  get state() { return entries[at].state; },
+  replaceState(s, _, url) { entries[at] = { url: url ?? entries[at].url, state: s }; },
+};
+Object.defineProperty(location, "hash", { configurable: true,
+  get() { return entries[at].url; },
+  set(v) { entries.splice(at + 1); entries.push({ url: v, state: null }); at++; },
+});
+let watched = ["acme/web", "acme/api"];
+let hold = null;
+globalThis.fetch = async (path, init) => {
+  if (hold) await hold;
+  const body = path.startsWith("/api/ui/settings") && (!init || init.method === "GET") ? { watched_repos: watched } : {};
+  return { ok: true, status: 200, text: async () => JSON.stringify(body) };
+};
+const projects = await import("./js/projects.js");
+const { api } = await import("./js/api.js");
+const ctxOf = () => ({ query: new URLSearchParams(location.hash.split("?")[1] || "") });
+
+// 1. Abandoned load.
+let release; hold = new Promise(r => { release = r; });
+const slow = projects.selection(ctxOf(), { legacy: true });
+location.hash = "#/settings?watch=1";
+release(); hold = null;
+const left = await slow;
+console.log("abandoned: " + location.hash + " state=" + JSON.stringify(history.state) + " stored=" + store.get("agentsmith.projects") + " repos=" + left.repos.join(","));
+
+// 2. Unwatch from this dashboard: the cache goes, the name drops, a notice says so.
+location.hash = "#/overview?repos=acme/web";
+console.log("before: " + (await projects.selection(ctxOf())).repos.join(","));
+watched = ["acme/api"];
+await api.patchSettings({ watched_repos: watched });
+const sel = await projects.selection(ctxOf());
+const chip = projects.chip({}, sel);
+console.log("after: repos=" + (sel.repos.join(",") || "all") + " url=" + location.hash + " stored=" + JSON.stringify(store.get("agentsmith.projects") ?? null));
+console.log("notice: " + (chip ? chip.textContent.trim() : "none"));
+process.exit(0);`)
+	want := strings.Join([]string{
+		"abandoned: #/settings?watch=1 state=null stored=acme/web repos=acme/web",
+		"before: acme/web",
+		`after: repos=all url=#/overview stored=null`,
+		"notice: No longer watched, so left out of the filter: acme/web.",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// A stale filter's 400 is recovered once by the router (refresh the watched
+// list, load again), never a Retry loop.
+func TestProjectFilterStaleRejectionRecovered(t *testing.T) {
+	src, err := os.ReadFile("static/js/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(src)
+	for _, want := range []string{"e.code === 'unwatched_repo' && !ctx.filterRetried", "forgetWatched();", "ctx.filterRetried = false;"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("app.js: no %q", want)
+		}
+	}
+}
+
+// A repo watched since the list was cached (another tab) is kept: the
+// picker asks again before it drops a name.
+func TestProjectFilterNewlyWatchedKept(t *testing.T) {
+	got := runJS(t, `
+const entries = [{ url: "#/overview", state: null }];
+const store = new Map();
+globalThis.window = globalThis;
+globalThis.addEventListener = () => {};
+globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
+globalThis.sessionStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.history = { get state() { return entries[0].state; }, replaceState(s, _, url) { entries[0] = { url: url ?? entries[0].url, state: s }; } };
+Object.defineProperty(globalThis, "location", { value: { search: "", get hash() { return entries[0].url; } } });
+let watched = ["acme/web"];
+globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ watched_repos: watched }) });
+const projects = await import("./js/projects.js");
+await projects.selection({ query: new URLSearchParams() }); // warms the cache
+watched = ["acme/web", "acme/new"]; // watched in another tab
+entries[0].url = "#/overview?repos=acme/new";
+const sel = await projects.selection({ query: new URLSearchParams("repos=acme/new") });
+console.log((sel.repos.join(",") || "all") + " dropped=" + sel.dropped.length + " " + location.hash);`)
+	if want := "acme/new dropped=0 #/overview?repos=acme/new"; got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}

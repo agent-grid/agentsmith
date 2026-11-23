@@ -3,7 +3,7 @@
 // from load() to get the repos to send as repos=. The rules live in
 // projectstate.js.
 import { h } from './dom.js';
-import { api } from './api.js';
+import { api, afterWrite } from './api.js';
 import { lucide } from './icons/lucide.js';
 import { KEY, MAX, SEARCH_AT, resolve, label, search } from './projectstate.js';
 
@@ -13,6 +13,11 @@ export { label };
 // fetch settings each time. null when they can't be loaded.
 let watchedCache = null;
 const WATCHED_TTL_MS = 60000;
+
+// Any change made from this dashboard (watching or unwatching a repo among
+// them) drops the cache, so the next page reads the watched list afresh.
+export function forgetWatched() { watchedCache = null; }
+afterWrite(forgetWatched);
 
 async function watchedRepos() {
   if (watchedCache && Date.now() - watchedCache.at < WATCHED_TTL_MS) return watchedCache.list;
@@ -48,16 +53,31 @@ function entryFilter() {
 // so Back and Forward return to it (All projects included), and keeps the
 // remembered one in step. legacy: the page's old one-repo ?repo= is read
 // as the filter and replaced by repos=.
+//
+// A load the user has already left (they navigated while Settings was on its
+// way) writes nothing: no URL, history entry or remembered filter.
 export async function selection(ctx, { legacy = false } = {}) {
-  const watched = await watchedRepos();
+  const at = location.hash;
   const q = ctx.query;
-  const r = resolve({
+  const pick = watched => resolve({
     urlRepos: q.has('repos') ? q.get('repos') : null,
     urlRepo: legacy ? q.get('repo') : null,
     entry: entryFilter(),
     stored: stored(),
     watched,
   });
+  const cached = !!(watchedCache && Date.now() - watchedCache.at < WATCHED_TTL_MS);
+  let watched = await watchedRepos();
+  let r = pick(watched);
+  // Before dropping a name on a cached list, ask again: the repo may have
+  // been watched since (in another tab, say).
+  if (cached && r.dropped && r.dropped.length) {
+    forgetWatched();
+    watched = await watchedRepos();
+    r = pick(watched);
+  }
+  const out = { repos: r.repos, watched: watched || [], dropped: r.dropped || [] };
+  if (location.hash !== at) return out;
   if (r.remember !== null) remember(r.remember);
   const hadLegacy = legacy && q.has('repo');
   if (hadLegacy) q.delete('repo');
@@ -68,7 +88,7 @@ export async function selection(ctx, { legacy = false } = {}) {
   if (url !== location.hash || entryFilter() !== r.url) {
     history.replaceState({ ...(history.state || {}), projects: r.url }, '', url);
   }
-  return { repos: r.repos, watched: watched || [] };
+  return out;
 }
 
 // After the picker or the chip changes the filter, the next render puts
@@ -85,10 +105,15 @@ export function setRepos(ctx, repos) {
   if (location.hash === before) ctx.reload();
 }
 
-// "Filtered: acme/web ✕", under the page header; null with no filter.
+// "Filtered: acme/web ✕", under the page header; null with no filter. A
+// repo left out because it is no longer watched gets one line saying so.
 export function chip(ctx, sel) {
-  if (!sel || !sel.repos.length) return null;
-  return h('div', { class: 'filter-chips proj-chip', 'data-scope': 'project-chip' },
+  const gone = sel && sel.dropped && sel.dropped.length
+    ? h('p', { class: 'small muted proj-gone', role: 'status' },
+      `No longer watched, so left out of the filter: ${sel.dropped.join(', ')}.`)
+    : null;
+  if (!sel || !sel.repos.length) return gone;
+  return h('div', { class: 'filter-chips proj-chip', 'data-scope': 'project-chip' }, gone,
     h('ul', { class: 'chip-list', 'aria-label': 'Project filter' }, h('li', { class: 'chip' },
       h('span', { class: 'chip-k' }, 'Filtered:'),
       h('span', { class: 'chip-v', title: sel.repos.join(', ') }, label(sel.repos)),

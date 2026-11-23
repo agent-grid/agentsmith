@@ -7,6 +7,7 @@ import { themeSwitch, wordmark } from './theme.js';
 import { lucide } from './icons/lucide.js';
 import { redrawCharts } from './charts.js';
 import * as kit from './kit/index.js';
+import { forgetWatched } from './projects.js';
 
 const NAV = [
   ['overview', 'Overview', 'layout-dashboard'],
@@ -179,6 +180,7 @@ async function route() {
         if (mine !== seq) return;
         if (quiet && !force && (ctx.paused || isTyping(main))) return; // the user is busy; keep the page
         ctx.data = data;
+        ctx.filterRetried = false;
         const y = window.scrollY;
         // Fresh data is always applied; open tips, data tables, the chart
         // cursor and focus are carried over to the new render.
@@ -193,6 +195,14 @@ async function route() {
       } catch (e) {
         if (mine !== seq) return;
         if (e instanceof ApiError && e.status === 401) return; // redirect handles it
+        // The project filter names a repo no longer watched (unwatched in
+        // another tab, say): read the watched list afresh and load once more;
+        // the filter then drops the repo with a notice. Once only, never a loop.
+        if (e instanceof ApiError && e.code === 'unwatched_repo' && !ctx.filterRetried) {
+          ctx.filterRetried = true;
+          forgetWatched();
+          return ctx.reload({ quiet, force });
+        }
         if (quiet && ctx.data) {
           ui.flashStale(main, e);
           return;

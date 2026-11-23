@@ -33,26 +33,30 @@ export function parse(raw) {
   return out.sort().slice(0, MAX);
 }
 
-// resolve → { repos, url, remember }
+// resolve → { repos, url, remember, dropped }
 //   entry     the filter recorded in this history entry ('' for All
 //             projects), or null for a fresh entry
 //   url       the repos= value the URL should carry ('' for none)
 //   remember  the value to store ('' clears it), or null to leave it
+//   dropped   well-formed names left out because they aren't watched (for a
+//             short notice: a repo unwatched since it was picked)
 // watched null (unknown, e.g. settings failed to load) keeps every name.
 export function resolve({ urlRepos, urlRepo, entry = null, stored, watched }) {
   const fromURL = urlRepos !== null && urlRepos !== undefined;
   const fromLegacy = !fromURL && !!urlRepo;
   const fromEntry = !fromURL && !fromLegacy && typeof entry === 'string';
   let repos = parse(fromURL ? urlRepos : fromLegacy ? urlRepo : fromEntry ? entry : stored);
+  let dropped = [];
   if (watched) {
     const w = new Set(watched.map(r => String(r).toLowerCase()));
+    dropped = repos.filter(r => !w.has(r));
     repos = repos.filter(r => w.has(r));
   }
   const value = repos.join(',');
   let remember = null;
   if (fromURL || fromLegacy) remember = value;
   else if ((stored || '') !== value) remember = value;
-  return { repos, url: value, remember };
+  return { repos, url: value, remember, dropped };
 }
 
 // The picker's button and chip words: "All projects", "acme/web",
