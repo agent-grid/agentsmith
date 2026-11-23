@@ -2334,7 +2334,7 @@ Filter the whole dashboard by project (a watched repo). This section is the desi
 
 - **Job-based numbers filter cleanly**: they come from jobs, and every job has a repo.
 - **Machine numbers can't be attributed to a repo.** CPU, RAM, disk and utilization stay fleet-wide while a filter is on, and their tile or column reads "fleet-wide".
-- **Serves a repo:** a machine serves a repo when one of its runners is registered to it (managed scope or observed `repo`), or it ran a job of that repo in the last 24 h (the Machines page's window), judged by when the job ran (completed, else started): a job created earlier that ran in the window counts, and so does one still running.
+- **Serves a repo:** a machine serves a repo when one of its runners is registered to it (managed scope or observed `repo`), or it ran a job of that repo in the last 24 h (the Machines page's window), judged by when the job ran (completed, else started): a job created earlier that ran in the window counts. An older open job counts only while it is really running: in progress and confirmed by GitHub, the "Running? · since" rule (§3.1); one GitHub stopped confirming, or one marked gone, doesn't.
 - Settings and the machine detail page have no picker.
 - **Routing (§3.5)** needs no filter of its own: the Routing tab is on one repo's page, which names its repo (like the machine detail page, no picker there); each job's "Why here?" line goes with its row on Jobs, so the filter already applies; MCP `get_routing` names one `repo` and takes no `repos`.
 

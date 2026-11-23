@@ -7,6 +7,7 @@ import { h, fmtDur, fmtPct, fmtNum, isNum, osLabel } from '../dom.js';
 import { api } from '../api.js';
 import * as ui from '../ui.js';
 import * as projects from '../projects.js';
+import { isCurrent } from '../navstate.js';
 import * as kit from '../kit/index.js';
 import { osIcon } from '../icons/platform.js';
 
@@ -20,20 +21,24 @@ const WINDOW_WORDS = { '1h': 'last hour', '24h': 'last 24h', '7d': 'last 7 days'
 // repo= and workflow= are this page's own pick. With a project filter the
 // choices are the filtered repos, and a pick outside them is dropped.
 export async function load(ctx) {
-  const at = location.hash;
   const sel = await projects.selection(ctx);
   let repo = (ctx.query.get('repo') || '').toLowerCase();
   let workflow = ctx.query.get('workflow') || '';
-  // A load the user has left (they navigated meanwhile) rewrites nothing.
-  if (sel.repos.length && repo && !sel.repos.includes(repo) && location.hash === at) {
+  if (sel.repos.length && repo && !sel.repos.includes(repo)) {
+    // Always dropped from the request (the server would refuse it); the URL
+    // only by the current navigation, so a load the user left (even for the
+    // same URL) rewrites nothing. selection() may already have rewritten
+    // the URL (repos= filled in or lower-cased); that is still this load.
     repo = '';
     workflow = '';
-    const q = ctx.query;
-    q.delete('repo');
-    q.delete('workflow');
-    const base = location.hash.split('?')[0];
-    const qs = q.toString().replace(/%2F/gi, '/').replace(/%2C/gi, ',');
-    history.replaceState(history.state, '', qs ? `${base}?${qs}` : base);
+    if (isCurrent(ctx.nav)) {
+      const q = ctx.query;
+      q.delete('repo');
+      q.delete('workflow');
+      const base = location.hash.split('?')[0];
+      const qs = q.toString().replace(/%2F/gi, '/').replace(/%2C/gi, ',');
+      history.replaceState(history.state, '', qs ? `${base}?${qs}` : base);
+    }
   }
   const out = await api.benchmarks(repo, workflow, ui.windowOf(ctx, '7d'), sel.repos);
   return { ...out, sel };

@@ -239,6 +239,47 @@ func TestProjectFilterMachinesServing(t *testing.T) {
 	if got := serves("?repos=acme/old"); !is(got["build-2"], false) {
 		t.Fatal("acme/old: a job done 26 h ago still counts")
 	}
+
+	// An older open job counts only while it is really running (Codex slot
+	// 1 round 3, #176): in progress and confirmed by a syncing GitHub, the
+	// "Running? · since" rule. Stale (GitHub stopped confirming) or marked
+	// gone, it doesn't.
+	if err := e.st.PutSetting(ctx, store.SettingWatchedRepos, []string{"acme/web", "acme/api", "acme/live"}); err != nil {
+		t.Fatal(err)
+	}
+	started25 := now.Add(-25 * time.Hour)
+	liveRun := github.Run{ID: 11, Name: "Checks", Branch: "main", Created: started25, Updated: now, Status: "in_progress", Attempt: 1}
+	if err := e.st.UpsertPollRun(ctx, "acme/live", liveRun); err != nil {
+		t.Fatal(err)
+	}
+	liveJob := github.Job{ID: 110, Name: "Test", Created: started25, Status: "in_progress", Started: &started25}
+	if err := e.st.SavePollJobs(ctx, "acme/live", liveRun, []github.Job{liveJob}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.DB.Exec(`UPDATE jobs SET machine_id=? WHERE id=110`, ms[1].MachineID); err != nil {
+		t.Fatal(err)
+	}
+	setSync := func(success time.Time) {
+		t.Helper()
+		if err := e.st.PutState(ctx, "github_status", api.GitHubStatus{Configured: true, LastSuccessAt: &success}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setSync(now)
+	if got := serves("?repos=acme/live"); !is(got["build-2"], true) {
+		t.Fatalf("acme/live: a confirmed running job started 25 h ago doesn't count: %v", got["build-2"])
+	}
+	setSync(now.Add(time.Minute)) // a later sync didn't read it: GitHub stopped confirming it
+	if got := serves("?repos=acme/live"); !is(got["build-2"], false) {
+		t.Fatal("acme/live: an unconfirmed (stale) open job still counts")
+	}
+	setSync(now)
+	if err := e.st.MarkRunGone(ctx, "acme/live", 11, now); err != nil {
+		t.Fatal(err)
+	}
+	if got := serves("?repos=acme/live"); !is(got["build-2"], false) {
+		t.Fatal("acme/live: a job marked gone still counts")
+	}
 }
 
 // Capacity under a project filter (SPEC §7.1, review of #162): load,

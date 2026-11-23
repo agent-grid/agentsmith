@@ -524,3 +524,44 @@ process.exit(0);`)
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }
+
+// Benchmarks with a remembered filter (Codex slot 1, #162 round 3): opening
+// #/benchmarks?repo=acme/web with acme/api remembered, or a link with
+// repo=acme/web&repos=ACME/API, drops the incompatible pick from the request
+// and the URL instead of sending it and showing Retry.
+func TestProjectFilterBenchmarksPick(t *testing.T) {
+	got := runJS(t, `
+const entries = [{ url: "", state: null }];
+const store = new Map();
+globalThis.window = globalThis;
+globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
+globalThis.sessionStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.history = { get state() { return entries[0].state; }, replaceState(s, _, url) { entries[0] = { url: url ?? entries[0].url, state: s }; } };
+Object.defineProperty(globalThis, "location", { value: { search: "", get hash() { return entries[0].url; } } });
+const asked = [];
+globalThis.fetch = async path => {
+  if (path.startsWith("/api/ui/benchmarks")) asked.push(path);
+  const body = path.startsWith("/api/ui/settings") ? { watched_repos: ["acme/web", "acme/api"] } : { options: [] };
+  return { ok: true, status: 200, text: async () => JSON.stringify(body) };
+};
+const nav = await import("./js/navstate.js");
+const page = await import("./js/pages/benchmarks.js");
+const open = async (url, remembered) => {
+  if (remembered) store.set("agentsmith.projects", remembered); else store.delete("agentsmith.projects");
+  entries[0] = { url, state: null };
+  asked.length = 0;
+  await page.load({ query: new URLSearchParams(url.split("?")[1] || ""), nav: nav.nextNavigation() });
+  console.log(decodeURIComponent(asked[0]) + " | " + location.hash);
+};
+await open("#/benchmarks?repo=acme/web", "acme/api");
+await open("#/benchmarks?repo=acme/web&repos=ACME/API", "");
+await open("#/benchmarks?repo=acme/api&repos=ACME/API", "");`)
+	want := strings.Join([]string{
+		"/api/ui/benchmarks?window=7d&repos=acme/api | #/benchmarks?repos=acme/api",
+		"/api/ui/benchmarks?window=7d&repos=acme/api | #/benchmarks?repos=acme/api",
+		"/api/ui/benchmarks?repo=acme/api&window=7d&repos=acme/api | #/benchmarks?repo=acme/api&repos=acme/api",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
