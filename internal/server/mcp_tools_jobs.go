@@ -510,8 +510,9 @@ func (s *Server) toolQueueTimes(ctx context.Context, raw json.RawMessage) (any, 
 		out.Groups = out.Groups[:mcpMaxLimit]
 	}
 	// Over every queued job, not a page: a busy queue must not hide its
-	// oldest stalled job (Codex review of #139).
-	n, oldest, oldestID, err := s.Store.QueuedSummary(ctx, now.Add(-72*time.Hour), a.Repo, a.Workflow)
+	// oldest stalled job (Codex review of #139). With repos, only theirs,
+	// as on the dashboard's Jobs and Overview (Codex review of #163).
+	n, oldest, oldestID, err := s.Store.QueuedSummary(ctx, now.Add(-72*time.Hour), a.Repo, a.Workflow, repos...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -584,12 +585,16 @@ func pool(p api.CapacityPool) mcp.Pool {
 }
 
 // mcpCapacityFleetWide names capacity's fleet-wide fields as the MCP result
-// spells them; queue rows aren't in it, so every field but project is.
+// spells them, leaving out those it doesn't carry (jobs_started); queue rows
+// aren't in it either, so every field but project is fleet-wide.
 func mcpCapacityFleetWide(names []string) []string {
 	var out []string
 	for _, n := range names {
-		if n == "merges_per_day_target" {
+		switch n {
+		case "merges_per_day_target":
 			n = "target_merges_per_day"
+		case "jobs_started":
+			continue
 		}
 		out = append(out, n)
 	}

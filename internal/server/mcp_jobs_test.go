@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -632,6 +633,33 @@ func TestMCPProjectFilter(t *testing.T) {
 	if all["jobs"].(map[string]any)["count"].(float64) <= sum["jobs"].(map[string]any)["count"].(float64) {
 		t.Fatal("fleet_summary: repos didn't narrow the job count")
 	}
+	// queue_times: the live queue follows repos like the rows (Codex slot 1,
+	// #163), as Jobs and Overview do: per watched repo, repos=[r] and the
+	// one-repo repo=r agree on queued_now, longest_wait_s and longest_job.
+	qAll := structured(t, callTool(t, s, "queue_times", map[string]any{"window": "7d"}))
+	sumQueued, idle := 0.0, false
+	// A watched repo with no jobs at all: Codex's repro got the fleet's four.
+	withIdle := append(slices.Clone(st.WatchedRepos), "acme/idle-repo")
+	if err := s.Store.PutSetting(t.Context(), store.SettingWatchedRepos, withIdle); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range withIdle {
+		r = strings.ToLower(r)
+		viaRepos := structured(t, callTool(t, s, "queue_times", map[string]any{"window": "7d", "repos": []any{r}}))
+		viaRepo := structured(t, callTool(t, s, "queue_times", map[string]any{"window": "7d", "repo": r}))
+		for _, k := range []string{"queued_now", "longest_wait_s", "longest_job"} {
+			if fmt.Sprint(viaRepos[k]) != fmt.Sprint(viaRepo[k]) {
+				t.Fatalf("queue_times %s for %s: repos %v, repo %v", k, r, viaRepos[k], viaRepo[k])
+			}
+		}
+		q, _ := viaRepos["queued_now"].(float64)
+		sumQueued += q
+		idle = idle || q == 0
+	}
+	if total, _ := qAll["queued_now"].(float64); total == 0 || !idle || sumQueued != total {
+		t.Fatalf("queue_times queued_now: all %v, per repo sum %v, a repo with none: %v", qAll["queued_now"], sumQueued, idle)
+	}
+
 	capAll := structured(t, callTool(t, s, "capacity", nil))
 	capOne := structured(t, callTool(t, s, "capacity", map[string]any{"repos": only}))
 	if len(items(capOne, "fleet_wide")) == 0 || capAll["fleet_wide"] != nil {
