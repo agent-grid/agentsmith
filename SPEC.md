@@ -2323,7 +2323,7 @@ Filter the whole dashboard by project (a watched repo). This section is the desi
 
 | Page | Filtered | Not filtered (labelled "fleet-wide") |
 |---|---|---|
-| Overview | job tiles (jobs, success %, queue p50/p95, minutes and jobs outside the fleet), the chart's jobs-started and outside-the-fleet series, live and recent jobs | machines online/busy, runners online/busy (the fleet runner series, from samples), utilization %, CPU/RAM |
+| Overview | job tiles (jobs, success %, queue p50/p95, minutes and jobs outside the fleet), the chart's jobs-started and outside-the-fleet series, live and recent jobs | machines online/busy, runners online/busy (the fleet runner series, from samples), utilization %, CPU/RAM, and the §3.5 exposure warnings and Get started list (a filter never hides a public-repo warning) |
 | Jobs | every row; the page's own **Repo** dropdown is removed (the global picker replaces it; `?repo=` links become `?repos=`) | — |
 | Repos | only the selected repos | — |
 | Benchmarks | the repo picker lists only the selected repos | — |
@@ -2334,6 +2334,7 @@ Filter the whole dashboard by project (a watched repo). This section is the desi
 - **Machine numbers can't be attributed to a repo.** CPU, RAM, disk and utilization stay fleet-wide while a filter is on, and their tile or column reads "fleet-wide".
 - **Serves a repo:** a machine serves a repo when one of its runners is registered to it (managed scope or observed `repo`), or it ran a job of that repo in the window.
 - Settings and the machine detail page have no picker.
+- **Routing (§3.5)** needs no filter of its own: the Routing tab is on one repo's page, which names its repo (like the machine detail page, no picker there); each job's "Why here?" line goes with its row on Jobs, so the filter already applies; MCP `get_routing` names one `repo` and takes no `repos`.
 
 **API.** The UI endpoints that list or count jobs take `repos=` (comma-separated `owner/repo`, at most 20, lower-cased; an unknown or unwatched repo is a 400 with a fixed message). A missing `repos=` means all.
 - `GET /api/ui/overview`, `/jobs`, `/repos`, `/benchmarks` and `/capacity` take it. The existing `repo=` on `/jobs` and `/benchmarks` stays and means `repos=` with one repo; both at once is a 400.
