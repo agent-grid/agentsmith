@@ -580,3 +580,91 @@ func TestMCPSyncStaleWithAppOnly(t *testing.T) {
 		t.Fatalf("fleet_summary github: %v", gh)
 	}
 }
+
+// The project filter on MCP (SPEC §5.5, §7.1): read tools take repos (watched
+// repos, at most 20) with the UI's rules; repo and repos together is an input
+// error; fleet_summary and capacity narrow job numbers only and say what is
+// fleet-wide.
+func TestMCPProjectFilter(t *testing.T) {
+	s := jobTestServer(t, true)
+	if err := s.seedDemo(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	s.mcp.srv.Timeout = 2 * time.Minute
+	st, err := s.Store.Settings(t.Context())
+	if err != nil || len(st.WatchedRepos) < 2 {
+		t.Fatalf("demo watched repos: %v %v", st.WatchedRepos, err)
+	}
+	one := strings.ToLower(st.WatchedRepos[0])
+	only := []any{one}
+
+	jobs := structured(t, callTool(t, s, "list_jobs", map[string]any{"window": "7d", "repos": only, "limit": 50}))
+	if len(items(jobs, "items")) == 0 {
+		t.Fatal("list_jobs with repos: no jobs")
+	}
+	for _, it := range items(jobs, "items") {
+		if r := strings.ToLower(it.(map[string]any)["repo"].(string)); r != one {
+			t.Fatalf("list_jobs with repos=%s returned %s", one, r)
+		}
+	}
+	repos := structured(t, callTool(t, s, "list_repos", map[string]any{"repos": only}))
+	if rows := items(repos, "items"); len(rows) != 1 || strings.ToLower(rows[0].(map[string]any)["repo"].(string)) != one {
+		t.Fatalf("list_repos with repos: %v", rows)
+	}
+	for _, tool := range []string{"queue_times", "recent_failures", "flaky_jobs"} {
+		structured(t, callTool(t, s, tool, map[string]any{"window": "7d", "repos": only}))
+	}
+
+	all := structured(t, callTool(t, s, "fleet_summary", map[string]any{"window": "7d"}))
+	sum := structured(t, callTool(t, s, "fleet_summary", map[string]any{"window": "7d", "repos": only}))
+	if all["repos"] != nil || all["fleet_wide"] != nil || len(items(sum, "fleet_wide")) == 0 || fmt.Sprint(sum["repos"]) != fmt.Sprint(only) {
+		t.Fatalf("fleet_summary repos/fleet_wide: all %v %v, filtered %v %v", all["repos"], all["fleet_wide"], sum["repos"], sum["fleet_wide"])
+	}
+	if fmt.Sprint(all["machines"]) != fmt.Sprint(sum["machines"]) || fmt.Sprint(all["utilization_pct"]) != fmt.Sprint(sum["utilization_pct"]) {
+		t.Fatal("fleet_summary: a fleet-wide number changed with repos")
+	}
+	// fleet_wide names only fields fleet_summary carries.
+	for _, f := range items(sum, "fleet_wide") {
+		if name := f.(string); name != "utilization_pct" && sum[name] == nil {
+			t.Fatalf("fleet_summary fleet_wide names %q, which it doesn't carry", name)
+		}
+	}
+	if all["jobs"].(map[string]any)["count"].(float64) <= sum["jobs"].(map[string]any)["count"].(float64) {
+		t.Fatal("fleet_summary: repos didn't narrow the job count")
+	}
+	capAll := structured(t, callTool(t, s, "capacity", nil))
+	capOne := structured(t, callTool(t, s, "capacity", map[string]any{"repos": only}))
+	if len(items(capOne, "fleet_wide")) == 0 || capAll["fleet_wide"] != nil {
+		t.Fatalf("capacity fleet_wide: %v / %v", capOne["fleet_wide"], capAll["fleet_wide"])
+	}
+	fleet := func(m map[string]any, k string) any { return m["fleet"].(map[string]any)[k] }
+	if fmt.Sprint(fleet(capAll, "machines")) != fmt.Sprint(fleet(capOne, "machines")) {
+		t.Fatal("capacity: supply changed with repos")
+	}
+
+	many := make([]any, 21)
+	for i := range many {
+		many[i] = fmt.Sprintf("o/r%d", i)
+	}
+	for name, args := range map[string]map[string]any{
+		"both":      {"repo": one, "repos": only},
+		"unwatched": {"repos": []any{"other/unwatched"}},
+		"malformed": {"repos": []any{"../x"}},
+		"too many":  {"repos": many},
+	} {
+		if body := callToolRaw(s, "list_jobs", args); !strings.Contains(body, "-32602") {
+			t.Errorf("%s: not an input error: %s", name, body)
+		}
+	}
+}
+
+// callToolRaw runs one tool in process and returns the raw response body.
+func callToolRaw(s *Server, name string, args map[string]any) string {
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": name, "arguments": args}})
+	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(string(b)))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.mcp.srv.Serve(w, r, "tk_test")
+	return w.Body.String()
+}

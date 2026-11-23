@@ -204,6 +204,10 @@ type Capacity struct {
 	WallWorkflow       string     `json:"wall_workflow,omitempty"`
 	WallP95S           *int64     `json:"wall_p95_s,omitempty"`
 	Hints              []HintCode `json:"hints"`
+	// Repos is the project filter applied (SPEC §7.1): demand counts those
+	// repos; FleetWide lists the pool fields (supply) it doesn't narrow.
+	Repos     []string `json:"repos,omitempty"`
+	FleetWide []string `json:"fleet_wide,omitempty"`
 }
 
 // FailureGroup is recent failures of one job.
@@ -464,6 +468,8 @@ var CapacitySchema = Obj(map[string]Schema{
 		"code": Enum("", HintLoadOver70, HintPeakOver85, HintSingleMachine, HintQueueOver120, HintWallOver600, HintOutsideFleet, HintUnknown),
 		"pool": Str(""),
 	}, "code"), ""),
+	"repos":      Arr(Untrusted(""), "The project filter applied."),
+	"fleet_wide": Arr(Str(""), "Pool fields the filter doesn't narrow."),
 }, "as_of", "window", "target_merges_per_day", "fleet", "pools", "hints")
 
 // RecentFailuresSchema is recent_failures's outputSchema.

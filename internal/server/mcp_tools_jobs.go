@@ -30,11 +30,12 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 	repoArg := mcp.Untrusted("Exact owner/repo, as list_repos shows it.").With("maxLength", 256)
 	workflowArg := mcp.Untrusted("Exact workflow name, as list_repos shows it.").With("maxLength", 256)
 	machineArg := mcp.Str("Machine id (m_…) or exact display name.").With("maxLength", 256)
+	reposArg := mcpReposArg
 	return []mcp.Tool{
 		{
 			Name: "list_repos", Title: "List repos", Heavy: true,
 			Description:  "The watched repos with runs, jobs, success rate, duration p50/p95, minutes and queue p95, and their workflows by name (the names to filter on).",
-			InputSchema:  mcp.Obj(map[string]mcp.Schema{"window": mcp.WindowArg("7d", allWindows...)}),
+			InputSchema:  mcp.Obj(map[string]mcp.Schema{"window": mcp.WindowArg("7d", allWindows...), "repos": reposArg}),
 			OutputSchema: mcp.RepoListSchema, Call: s.toolListRepos,
 		},
 		{
@@ -44,7 +45,7 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 				"window": mcp.WindowArg("24h", allWindows...),
 				"since":  mcp.Str("ISO 8601 start; replaces window.").With("maxLength", 40),
 				"until":  mcp.Str("ISO 8601 end; default now.").With("maxLength", 40),
-				"repo":   repoArg, "workflow": workflowArg,
+				"repo":   repoArg, "repos": reposArg, "workflow": workflowArg,
 				"name":       mcp.Untrusted("Exact job name.").With("maxLength", 256),
 				"branch":     mcp.Untrusted("Exact branch.").With("maxLength", 256),
 				"status":     mcp.Enum("", "queued", "in_progress", "completed", "waiting", "pending"),
@@ -76,7 +77,7 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 			Name: "queue_times", Title: "Queue times", Heavy: true,
 			Description: "How long jobs waited for a runner: p50, p95 and max overall and per group, the previous window of equal length, and jobs queued right now.",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
-				"window": mcp.WindowArg("24h", allWindows...), "repo": repoArg, "workflow": workflowArg,
+				"window": mcp.WindowArg("24h", allWindows...), "repo": repoArg, "repos": reposArg, "workflow": workflowArg,
 				"group_by": mcp.Enum("Default none.", "none", "labels", "repo", "machine", "hour"),
 			}),
 			OutputSchema: mcp.QueueTimesSchema, Call: s.toolQueueTimes,
@@ -93,6 +94,7 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"window":                mcp.WindowArg("7d", allWindows...),
 				"target_merges_per_day": mcp.Num("What-if target.").With("minimum", 0, "maximum", 100000),
+				"repos":                 reposArg,
 			}),
 			OutputSchema: mcp.CapacitySchema, Call: s.toolCapacity,
 		},
@@ -100,7 +102,7 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 			Name: "recent_failures", Title: "Recent failures", Heavy: true,
 			Description: "Jobs that ended in failure or timed_out, newest first; grouped by repo, workflow and job by default, with whether the same commit later passed.",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
-				"window": mcp.WindowArg("24h", allWindows...), "repo": repoArg, "workflow": workflowArg, "machine": machineArg,
+				"window": mcp.WindowArg("24h", allWindows...), "repo": repoArg, "repos": reposArg, "workflow": workflowArg, "machine": machineArg,
 				"group": mcp.Bool("Default true."), "limit": mcp.LimitArg,
 			}),
 			OutputSchema: mcp.RecentFailuresSchema, Call: s.toolRecentFailures,
@@ -109,7 +111,7 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 			Name: "flaky_jobs", Title: "Flaky jobs", Heavy: true,
 			Description: "Jobs that both passed and failed on the same commit, ranked by such commits, with failures per machine (so 'fails only on build-3' shows).",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
-				"window": mcp.WindowArg("7d", "24h", "7d", "14d", "30d"), "repo": repoArg,
+				"window": mcp.WindowArg("7d", "24h", "7d", "14d", "30d"), "repo": repoArg, "repos": reposArg,
 				"min_commits": mcp.Int("Default 3.").With("minimum", 1, "maximum", 1000), "limit": mcp.LimitArg,
 			}),
 			OutputSchema: mcp.FlakyJobsSchema, Call: s.toolFlakyJobs,
@@ -120,6 +122,45 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 			InputSchema: mcp.Obj(nil), OutputSchema: mcp.VersionDriftSchema, Call: s.toolVersionDrift,
 		},
 	}
+}
+
+// mcpReposArg is the project filter on MCP read tools (SPEC §5.5, §7.1).
+var mcpReposArg = mcp.Arr(mcp.Untrusted("Exact owner/repo.").With("maxLength", 256),
+	"Watched repos (owner/repo), at most 20: only their jobs count. Instead of repo, not with it.").With("maxItems", maxFilterRepos)
+
+// mcpRepos is the project filter for an MCP tool: repo (one exact repo, as
+// before) or repos (watched repos, at most 20, same rules as the UI's
+// repos=); both is an input error. nil: no filter.
+func (s *Server) mcpRepos(ctx context.Context, repo string, repos []string) ([]string, error) {
+	if len(repos) == 0 {
+		return nil, nil
+	}
+	if repo != "" {
+		return nil, &mcp.ArgError{Msg: "send repo or repos, not both"}
+	}
+	if len(repos) > maxFilterRepos {
+		return nil, &mcp.ArgError{Msg: "at most 20 repos"}
+	}
+	out, msg, err := s.checkProjectFilter(ctx, repos, false)
+	if err != nil {
+		return nil, err
+	}
+	if msg != "" {
+		return nil, &mcp.ArgError{Msg: msg}
+	}
+	return out, nil
+}
+
+// cleanRepos scrubs repo names for MCP output.
+func cleanRepos(repos []string) []string {
+	if len(repos) == 0 {
+		return nil
+	}
+	out := make([]string, len(repos))
+	for i, r := range repos {
+		out[i] = mcp.Clean(r)
+	}
+	return out
 }
 
 func windowOr(w, def string) (string, time.Duration) {
@@ -159,14 +200,19 @@ func (s *Server) lookupMachine(ctx context.Context, ref string) (store.MachineRo
 
 func (s *Server) toolListRepos(ctx context.Context, raw json.RawMessage) (any, int, error) {
 	var a struct {
-		Window string `json:"window"`
+		Window string   `json:"window"`
+		Repos  []string `json:"repos"`
 	}
 	if err := decodeArgs(raw, &a); err != nil {
 		return nil, 0, err
 	}
+	repos, err := s.mcpRepos(ctx, "", a.Repos)
+	if err != nil {
+		return nil, 0, err
+	}
 	window, d := windowOr(a.Window, "7d")
 	now := s.Now().UTC()
-	jobs, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-d), To: now})
+	jobs, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-d), To: now, Repos: repos})
 	if err != nil {
 		return nil, 0, err
 	}
@@ -174,8 +220,12 @@ func (s *Server) toolListRepos(ctx context.Context, raw json.RawMessage) (any, i
 	if err != nil {
 		return nil, 0, err
 	}
+	watched := store.CanonicalJobRepos(settings.WatchedRepos)
+	if len(repos) > 0 {
+		watched = repos
+	}
 	out := mcp.RepoList{AsOf: mcp.Time(s.mcpNow()), Window: window, Items: []mcp.RepoRow{}}
-	for _, r := range analytics.Repos(jobs, store.CanonicalJobRepos(settings.WatchedRepos)) {
+	for _, r := range analytics.Repos(jobs, watched) {
 		row := mcp.RepoRow{
 			Repo: mcp.Clean(r.Repo), Runs: r.Stats.Runs, Jobs: r.Stats.Jobs, SuccessPct: mcp.PctPtr(r.Stats.SuccessPct),
 			DurationP50S: mcp.Seconds(r.Stats.P50S), DurationP95S: mcp.Seconds(r.Stats.P95S),
@@ -230,12 +280,17 @@ func (s *Server) toolListJobs(ctx context.Context, raw json.RawMessage) (any, in
 		Window, Since, Until, Repo, Workflow, Name, Branch, Status, Conclusion, Machine, Cursor string
 		RanOn                                                                                   string `json:"ran_on"`
 		Limit                                                                                   int
+		Repos                                                                                   []string
 	}
 	if err := decodeArgs(raw, &a); err != nil {
 		return nil, 0, err
 	}
+	repos, err := s.mcpRepos(ctx, a.Repo, a.Repos)
+	if err != nil {
+		return nil, 0, err
+	}
 	now := s.Now().UTC()
-	q := store.JobQuery{Repo: a.Repo, Workflow: a.Workflow, Name: a.Name, Branch: a.Branch, Status: a.Status,
+	q := store.JobQuery{Repo: a.Repo, Repos: repos, Workflow: a.Workflow, Name: a.Name, Branch: a.Branch, Status: a.Status,
 		Conclusion: a.Conclusion, RanOn: a.RanOn, To: now}
 	out := mcp.JobList{AsOf: mcp.Time(s.mcpNow()), Items: []mcp.JobRow{}}
 	if a.Since != "" {
@@ -402,14 +457,19 @@ func (s *Server) toolQueueTimes(ctx context.Context, raw json.RawMessage) (any, 
 	var a struct {
 		Window, Repo, Workflow string
 		GroupBy                string `json:"group_by"`
+		Repos                  []string
 	}
 	if err := decodeArgs(raw, &a); err != nil {
+		return nil, 0, err
+	}
+	repos, err := s.mcpRepos(ctx, a.Repo, a.Repos)
+	if err != nil {
 		return nil, 0, err
 	}
 	window, d := windowOr(a.Window, "24h")
 	a.GroupBy = cmp.Or(a.GroupBy, "none")
 	now := s.Now().UTC()
-	records, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-2 * d), To: now, Repo: a.Repo, Workflow: a.Workflow})
+	records, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-2 * d), To: now, Repo: a.Repo, Repos: repos, Workflow: a.Workflow})
 	if err != nil {
 		return nil, 0, err
 	}
@@ -553,21 +613,26 @@ func (s *Server) toolCapacity(ctx context.Context, raw json.RawMessage) (any, in
 	var a struct {
 		Window string   `json:"window"`
 		Target *float64 `json:"target_merges_per_day"`
+		Repos  []string `json:"repos"`
 	}
 	if err := decodeArgs(raw, &a); err != nil {
+		return nil, 0, err
+	}
+	repos, err := s.mcpRepos(ctx, "", a.Repos)
+	if err != nil {
 		return nil, 0, err
 	}
 	window, d := windowOr(a.Window, "7d")
 	if d > windows["7d"] {
 		window, d = "7d", windows["7d"]
 	}
-	c, err := s.computeCapacity(ctx, window, d, a.Target)
+	c, err := s.computeCapacity(ctx, window, d, a.Target, repos...)
 	if err != nil {
 		return nil, 0, err
 	}
 	out := mcp.Capacity{AsOf: mcp.Time(s.mcpNow()), Window: c.Window, TargetMergesPerDay: mcp.Dec(c.MergesPerDayTarget),
 		Fleet: pool(c.Fleet), Pools: []mcp.Pool{}, WallWorkflow: mcp.Clean(c.WallWorkflow), WallP95S: mcp.Seconds(c.WallP95S),
-		Hints: []mcp.HintCode{}}
+		Hints: []mcp.HintCode{}, Repos: cleanRepos(c.Repos), FleetWide: c.FleetWide}
 	for _, p := range c.Pools {
 		out.Pools = append(out.Pools, pool(p))
 	}
@@ -584,14 +649,19 @@ func (s *Server) toolRecentFailures(ctx context.Context, raw json.RawMessage) (a
 		Window, Repo, Workflow, Machine string
 		Group                           *bool
 		Limit                           int
+		Repos                           []string
 	}
 	if err := decodeArgs(raw, &a); err != nil {
+		return nil, 0, err
+	}
+	repos, err := s.mcpRepos(ctx, a.Repo, a.Repos)
+	if err != nil {
 		return nil, 0, err
 	}
 	window, d := windowOr(a.Window, "24h")
 	limit := cmp.Or(a.Limit, mcpDefaultLimit)
 	now := s.Now().UTC()
-	q := store.JobQuery{From: now.Add(-d), To: now, Repo: a.Repo, Workflow: a.Workflow}
+	q := store.JobQuery{From: now.Add(-d), To: now, Repo: a.Repo, Repos: repos, Workflow: a.Workflow}
 	if a.Machine != "" {
 		m, err := s.lookupMachine(ctx, a.Machine)
 		if err != nil {
@@ -676,15 +746,20 @@ func (s *Server) toolFlakyJobs(ctx context.Context, raw json.RawMessage) (any, i
 		Window, Repo string
 		MinCommits   int `json:"min_commits"`
 		Limit        int
+		Repos        []string
 	}
 	if err := decodeArgs(raw, &a); err != nil {
+		return nil, 0, err
+	}
+	repos, err := s.mcpRepos(ctx, a.Repo, a.Repos)
+	if err != nil {
 		return nil, 0, err
 	}
 	window, d := windowOr(a.Window, "7d")
 	minCommits := cmp.Or(a.MinCommits, 3)
 	limit := cmp.Or(a.Limit, mcpDefaultLimit)
 	now := s.Now().UTC()
-	records, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-d), To: now, Repo: a.Repo, Status: "completed"})
+	records, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-d), To: now, Repo: a.Repo, Repos: repos, Status: "completed"})
 	if err != nil {
 		return nil, 0, err
 	}
