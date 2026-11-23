@@ -31,19 +31,40 @@ function q(s) {
   return /^[A-Za-z0-9._~:/?#\[\]@!$&()*+,;=%-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
+// True when `agentsmith mcp` and `mcp login` need --allow-http for url:
+// plain http to anything but loopback. Mirrors loopback() in
+// internal/mcpbridge (localhost, or a loopback IP, IPv4-mapped included).
+export function needsAllowHTTP(url) {
+  let u;
+  try { u = new URL(url); } catch { return false; }
+  if (u.protocol !== 'http:') return false;
+  const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (host === 'localhost') return false;
+  if (/^127\.\d+\.\d+\.\d+$/.test(host)) return false;
+  if (host === '::1' || /^(0:){7}1$/.test(host)) return false;
+  // IPv4-mapped loopback; URL normalises ::ffff:127.0.0.1 to ::ffff:7f00:1.
+  if (/^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(host) || /^::ffff:127\./.test(host)) return false;
+  return true;
+}
+
 // The commands per client. The bridge (`agentsmith mcp <url>`) reads the
 // saved token; the HTTP form reads AGENTSMITH_MCP_TOKEN. None holds a token.
+// A plain-http, non-loopback url (a dashboard on a tailnet) gets
+// --allow-http on every agentsmith command, which refuses it otherwise.
 export function snippets(url) {
   const u = q(url);
+  const allow = needsAllowHTTP(url);
+  const flag = allow ? ' --allow-http' : '';
   return {
-    login: `agentsmith mcp login ${u}`,
+    allowHTTP: allow,
+    login: `agentsmith mcp login ${u}${flag}`,
     clients: [
-      { name: 'Claude Code', bridge: `claude mcp add --scope user agentsmith -- agentsmith mcp ${u}` },
-      { name: 'Codex', bridge: `codex mcp add agentsmith -- agentsmith mcp ${u}` },
+      { name: 'Claude Code', bridge: `claude mcp add --scope user agentsmith -- agentsmith mcp ${u}${flag}` },
+      { name: 'Codex', bridge: `codex mcp add agentsmith -- agentsmith mcp ${u}${flag}` },
       {
         name: 'AgentGrid',
         note: 'Leads and Codex workers use the Claude Code or Codex command. A Claude worker: add this to its role\'s mcpServers in .agent-grid/roles.json.',
-        bridge: JSON.stringify({ agentsmith: { command: 'agentsmith', args: ['mcp', url] } }),
+        bridge: JSON.stringify({ agentsmith: { command: 'agentsmith', args: allow ? ['mcp', url, '--allow-http'] : ['mcp', url] } }),
       },
     ],
     // Read the token into the shell without echo; it never goes in a file
@@ -70,6 +91,7 @@ export function setupPrompt(url) {
     `Connect yourself to the Agent Smith dashboard at ${url} over MCP (read only).`,
     '',
     'Rules: never ask me for the API token in chat; never print, log or echo it; never pass it as a command argument; never read the token file\'s contents.',
+    sn.allowHTTP ? 'This dashboard is plain HTTP on a network I trust to encrypt it (such as a tailnet): keep `--allow-http` on every `agentsmith mcp` command below, exactly as written.' : null,
     '',
     '1. Find `agentsmith` with `command -v agentsmith`. If it is missing, download ' +
       `${url}/dl/agentsmith-<os>-<arch>` + ' (os: darwin or linux; arch: amd64 or arm64) and ' +
@@ -82,7 +104,7 @@ export function setupPrompt(url) {
     `   - AgentGrid: leads and Codex workers use the command above for their client; a Claude worker adds ${grid.bridge} to its role's mcpServers in .agent-grid/roles.json.`,
     '4. Load the new server (restart or reload MCP servers if your client needs it), call the agentsmith `fleet_summary` tool once, and tell me the result in one line. ' +
       `If it says the token is missing, refused or saved for another dashboard, ask me to run \`${sn.login}\` again.`,
-  ].join('\n');
+  ].filter(x => x !== null).join('\n');
 }
 
 const CLIENTS = [

@@ -46,7 +46,7 @@ agentsmith mcp login https://dash.example.com
 
 Paste the token when it asks; it is not echoed. Or pipe it in: `pbpaste | agentsmith mcp login https://dash.example.com`. It checks the token against the dashboard, then saves it in `~/.config/agentsmith/mcp-token`, readable only by you. The saved token is tied to that dashboard address: `agentsmith mcp` never sends it anywhere else.
 
-For a plain `http://` dashboard that is not on this machine, add `--allow-http`, and only on an encrypted network such as Tailscale. Prefer https.
+For a plain `http://` dashboard that is not on this machine, add `--allow-http`, and only on an encrypted network such as Tailscale. Prefer https. For example, `agentsmith mcp login http://dash.example.com:7878 --allow-http`. The flag goes on the bridge commands below too, and on the `args` of the AgentGrid entry. The dashboard adds it for you in every command it shows for such an address.
 
 ## 3. Add the server to your agent
 

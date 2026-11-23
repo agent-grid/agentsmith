@@ -199,3 +199,46 @@ console.log("HEADS:" + JSON.stringify(heads));
 		t.Fatalf("headings: %s", out)
 	}
 }
+
+// The bridge and mcp login refuse plain http to anything but loopback unless
+// given --allow-http (internal/mcpbridge). For a plain-http dashboard (a
+// tailnet), every agentsmith command shown, the roles.json entry and the
+// prompt carry it; for https and loopback, none do. The decision follows the
+// URL put into the commands, not the page's location.
+func TestAllowHTTPFollowsTheCommandURL(t *testing.T) {
+	out := runConnectJS(t, setupDOM+`
+const { setupPrompt, needsAllowHTTP, manualSteps } = await import("./js/connectsetup.js");
+const all = n => [n, ...(n.kids || []).flatMap(all)];
+function check(url) {
+  const sn = snippets(url);
+  const cmds = [sn.login, ...sn.clients.map(c => c.bridge)];
+  const withFlag = cmds.filter(c => c.includes("--allow-http")).length;
+  const grid = JSON.parse(sn.clients[2].bridge).agentsmith.args;
+  const prompt = setupPrompt(url);
+  // Every agentsmith mcp command in the prompt: login (steps 2 and 4) and both bridges.
+  const promptCmds = (prompt.match(/agentsmith mcp (login )?\S+( --allow-http)?/g) || []);
+  const shown = ["claude", "codex", "agentgrid"].flatMap(k => {
+    const d = document.createElement("ol"); d.append(...manualSteps(url, k));
+    return all(d).filter(n => n.tag === "pre").map(n => n.textContent);
+  });
+  return [cmds.length + "/" + withFlag, grid.includes("--allow-http"),
+    promptCmds.length + "/" + promptCmds.filter(c => c.endsWith("--allow-http")).length,
+    prompt.includes('["mcp","' + url + '","--allow-http"]'), prompt.includes("plain HTTP on a network I trust to encrypt it"),
+    shown.every(s => s.includes("--allow-http"))].join(" ");
+}
+console.log("TAILNET:" + check("http://dash.example.com:7878"));
+console.log("HTTPS:" + check("https://dash.example.com"));
+console.log("LOOP:" + ["http://localhost:7878", "http://127.0.0.1:7878", "http://[::1]:7878", "http://LOCALHOST", "http://[::ffff:127.0.0.1]:7878"].map(needsAllowHTTP).join(","));
+console.log("OTHER:" + ["http://dash.example.com", "http://192.0.2.10:7878", "https://dash.example.com", "not a url"].map(needsAllowHTTP).join(","));
+`)
+	for _, want := range []string{
+		"TAILNET:4/4 true 4/4 true true true",
+		"HTTPS:4/0 false 4/0 false false false",
+		"LOOP:false,false,false,false,false",
+		"OTHER:true,true,false,false",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+}
