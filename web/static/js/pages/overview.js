@@ -12,7 +12,7 @@ import { osIcon } from '../icons/platform.js';
 import * as dr from '../drain.js';
 import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from '../ghstate.js';
 import { providerName, topProviderName, outsideLabel } from '../providers.js';
-import { setupChecklist } from '../fleetflow.js';
+import { setupChecklist, exposureItems } from '../fleetflow.js';
 
 export const refreshMs = 10000;
 export const title = () => 'Overview';
@@ -499,7 +499,8 @@ export function view(ctx, data) {
       h('span', { class: 'spacer' }), kit.action({ label: 'Add machine', href: ADD_MACHINE_HREF, icon: 'plus', small: true })));
   }
 
-  const items = attentionItems(d, machines, details, ls);
+  // Exposed repos first: fork code may already reach these machines.
+  const items = [...exposureItems(d.exposed, { onDone: () => ctx.reload({ quiet: true, force: true }) }), ...attentionItems(d, machines, details, ls)];
   if (items.length) main.appendChild(attention(items));
   const draining = drainingRows(d, machines);
   if (draining) main.appendChild(draining);

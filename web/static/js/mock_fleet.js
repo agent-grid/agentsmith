@@ -153,3 +153,11 @@ export function setupFor(mode) {
     default: return { github: true, machine: true, runners: true, job: true, provision_allowed: true, done: true };
   }
 }
+
+// exposedFor is Overview.exposed: ?mock=fleetdone shows a repo that turned
+// public after runners were added.
+export function exposedFor(mode) {
+  if (mode !== 'fleetdone') return [];
+  return [{ repo: 'acme/web', state: 'public', checked_at: iso(Date.now() - 20 * 60e3),
+    machines: [{ id: MACHINES[0].id, name: 'mini-1', draining: false }, { id: MACHINES[1].id, name: 'mini-2', draining: true }] }];
+}

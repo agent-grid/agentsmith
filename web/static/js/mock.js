@@ -1,7 +1,7 @@
 // In-browser mock of /api/ui (SPEC.md §5.2) for ?mock=1. Every response
 // matches internal/api/types.go: field names, nullability and envelopes.
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
-import { handleFleet, setupFor } from './mock_fleet.js';
+import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
 import { ApiError } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
 import { TS_SUFFIX } from './reach.js';
@@ -738,6 +738,7 @@ function overview(q, mode) {
     draining: machines.filter(hasDrain).map(m => drainSummary(m, drainView(data, m, now)))
       .sort((a, b) => a.machine_name.localeCompare(b.machine_name)),
     setup: setupFor(mode),
+    exposed: exposedFor(mode),
   };
 }
 

@@ -278,7 +278,7 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
     let token = null, remember = null, password = null;
     const fields = [];
     if (rr.credential === 'provision') {
-      fields.push(h('p', { class: 'small' }, 'Using your remembered provision token (Settings → Advanced).'));
+      fields.push(h('p', { class: 'small' }, 'Using your remembered provision token. Forget it on the GitHub card in Settings.'));
     } else {
       token = h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', id: 'fleet-token', 'aria-label': 'GitHub token', placeholder: 'github_pat_…' });
       remember = h('input', { type: 'checkbox', id: 'fleet-remember' });
@@ -436,3 +436,45 @@ export const repoFleetHref = repo => {
   const [o, r] = repo.split('/');
   return `#/repos/${enc(o)}/${enc(r)}?fleet=1`;
 };
+
+// ---- Exposed repos (Overview attention) -------------------------------
+
+// exposureText is the attention line for one Overview.exposed entry.
+export function exposureText(e) {
+  switch (e.state) {
+    case 'public': return `${e.repo} is public: any fork's pull request can run on its fleet runners`;
+    case 'fork_pr': return `${e.repo} runs fork pull request workflows: fork code can run on its fleet runners`;
+    default: return `Can't confirm ${e.repo} is still private with fork PR workflows off`;
+  }
+}
+
+// exposureItems are Overview attention rows (SPEC.md §3.5 "Limits"), each
+// with "Drain these machines": a first click asks, a second drains every
+// listed machine that isn't draining yet. Nothing stops by itself.
+export function exposureItems(exposed, { onDone } = {}) {
+  return (exposed || []).map(e => {
+    const todo = (e.machines || []).filter(m => !m.draining);
+    let action = null;
+    if (todo.length) {
+      const names = todo.map(m => m.name).join(', ');
+      const b = h('button', { class: 'btn small', type: 'button' }, 'Drain these machines');
+      let armed = false;
+      b.addEventListener('click', async () => {
+        if (!armed) { armed = true; b.textContent = `Drain ${names}?`; b.classList.add('primary'); return; }
+        b.disabled = true;
+        for (const m of todo) { try { await api.drainMachine(m.id, 'undrain'); } catch { /* the row stays; retry */ } }
+        if (onDone) onDone();
+      });
+      action = b;
+    }
+    const where = (e.machines || []).map(m => `${m.name}${m.draining ? ' (draining)' : ''}`).join(', ');
+    return {
+      key: `exposed:${e.repo}`,
+      kind: e.state === 'unknown' ? 'warn' : 'fail',
+      what: exposureText(e),
+      meta: where ? `On ${where}` : null,
+      info: e.checked_at ? kit.tipFacts([['Last checked', new Date(e.checked_at).toLocaleString()]]) : null,
+      action,
+    };
+  });
+}

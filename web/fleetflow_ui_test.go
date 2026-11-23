@@ -66,3 +66,31 @@ process.exit(0);`)
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }
+
+// A repo with fleet runners that turned public, runs fork-PR workflows or
+// could not be checked is an Overview attention row with a drain offer for
+// the machines not already draining (SPEC.md §3.5 "Limits").
+func TestExposureRows(t *testing.T) {
+	dir := t.TempDir()
+	dom := filepath.Join(dir, "dom.mjs")
+	if err := os.WriteFile(dom, []byte(`globalThis.GH_STATE = "connected";`+"\n"+fakeDOM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := runJS(t, `await import("`+filepath.ToSlash(dom)+`");
+const f = await import("./js/fleetflow.js");
+const rows = f.exposureItems([
+  { repo: "acme/web", state: "public", machines: [{ id: "a", name: "build-1" }, { id: "b", name: "build-2", draining: true }] },
+  { repo: "acme/api", state: "fork_pr", machines: [{ id: "b", name: "build-2", draining: true }] },
+  { repo: "acme/ops", state: "unknown", machines: [{ id: "c", name: "build-3" }] },
+]);
+console.log(rows.map(r => [r.kind, r.what, r.meta, r.action ? r.action.textContent : "no action"].join(" | ")).join("\n"));
+process.exit(0);`)
+	want := strings.Join([]string{
+		"fail | acme/web is public: any fork's pull request can run on its fleet runners | On build-1, build-2 (draining) | Drain these machines",
+		"fail | acme/api runs fork pull request workflows: fork code can run on its fleet runners | On build-2 (draining) | no action",
+		"warn | Can't confirm acme/ops is still private with fork PR workflows off | On build-3 | Drain these machines",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
