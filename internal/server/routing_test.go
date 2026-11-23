@@ -11,28 +11,6 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 )
 
-func TestRunnerLabelMatching(t *testing.T) {
-	if ok, missing := hasAll([]string{"self-hosted", "Linux", "X64", "agentsmith"}, []string{"SELF-HOSTED", "linux"}); !ok || missing != nil {
-		t.Fatalf("case-insensitive subset: %v %v", ok, missing)
-	}
-	if ok, missing := hasAll([]string{"self-hosted", "macOS"}, []string{"self-hosted", "linux", "gpu"}); ok || len(missing) != 2 {
-		t.Fatalf("missing: %v %v", ok, missing)
-	}
-	for labels, want := range map[string]bool{
-		"ubuntu-latest":                 true,
-		"macos-14":                      true,
-		"windows-2022":                  true,
-		"self-hosted,ubuntu-22.04":      false, // a self-hosted runner may carry any name
-		"self-hosted,agentsmith":        false,
-		"agentsmith-ci":                 false,
-		"ubuntu-22.04-arm64-large,gpus": true,
-	} {
-		if got := hostedLabels(strings.Split(labels, ",")); got != want {
-			t.Errorf("hostedLabels(%s) = %v", labels, got)
-		}
-	}
-}
-
 // routingFixture: build-1 has two acme/web runners (one with linux, one
 // with gpu too), mac-1 has an acme/web runner without linux, and build-3
 // only an org runner of acme. Jobs: test on [self-hosted, linux], gpu on

@@ -12,6 +12,7 @@ import * as ag from '../agent.js';
 import { drainChip } from '../drain.js';
 import { openAddMachine } from '../addmachine.js';
 import { isHighlighted } from '../joined.js';
+import { reservedWords, RESERVED_RULE } from '../waiting.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Machines';
@@ -78,11 +79,24 @@ function statusCell(m) {
   return chip ? h('span', { class: 'status-stack' }, base, chip) : base;
 }
 
-// Busy of online, now. An offline machine has no current count.
+// Busy of online, now. An offline machine has no current count. Reserved
+// runners and idle ones that can't take the jobs waiting now get a second
+// line (SPEC.md §7 "Waiting jobs"): "2 of 3" is not 1 free slot for them.
 function runnersCell(m) {
   if (m.status === 'offline') return h('span', { title: `${m.runners.total} runners, none online` }, kit.dash());
-  return h('span', { class: 'nowrap', title: `${m.runners.total} runners in total` },
+  const count = h('span', { class: 'nowrap', title: `${m.runners.total} runners in total` },
     String(m.runners.busy), h('span', { class: 'muted' }, ` of ${m.runners.online}`));
+  // Short in the cell so the table fits at 1280 px; the tip says it in full.
+  const notes = [
+    m.runners.reserved > 0 ? `${m.runners.reserved} reserved` : null,
+    m.idle_cant_take > 0 ? `${m.idle_cant_take} can't take waiting` : null,
+  ].filter(Boolean);
+  if (!notes.length) return count;
+  const tip = [
+    m.runners.reserved > 0 ? `${reservedWords(m.runners.reserved, m.reserved_labels)}. ${RESERVED_RULE}` : null,
+    m.idle_cant_take > 0 ? `${m.idle_cant_take} idle, can't take the jobs waiting now (labels or repo don't match).` : null,
+  ].filter(Boolean).join('\n');
+  return h('span', { class: ['status-stack', 'end'], 'data-scope': `runners-notes:${m.id}`, title: tip }, count, notes.map(n => h('span', { class: 'muted small runners-note' }, n)));
 }
 
 const colHead = (label, sub) => [label, h('div', { class: 'th-sub' }, sub)];

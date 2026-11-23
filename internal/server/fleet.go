@@ -107,7 +107,7 @@ func (s *Server) runJanitor(ctx context.Context) {
 	if s.mcp != nil {
 		s.mcp.limits.Sweep(now)
 	}
-	s.Log.Debug("janitor", "samples", res.Samples, "sessions", res.Sessions, "join_tokens", res.JoinTokens)
+	s.Log.Debug("janitor", "samples", res.Samples, "queue_samples", res.QueueSamples, "sessions", res.Sessions, "join_tokens", res.JoinTokens)
 }
 
 // utilization is Σ busy·dt ÷ Σ online·dt over samples with known counts, as
@@ -269,6 +269,13 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Honest capacity per machine (SPEC.md §7 "Waiting jobs"): reserved
+	// runners, and idle ones that can take none of the jobs waiting now.
+	wait, err := s.waitingPicture(ctx, now, repos...)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
 	out := api.List[api.Machine]{Items: []api.Machine{}}
 	for _, m := range rows {
 		mm, err := s.buildMachine(ctx, m, counts[m.ID], now)
@@ -279,6 +286,9 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 		if serving != nil {
 			serves := serving[m.ID]
 			mm.ServesFilter = &serves
+		}
+		if mm.Status != api.MachineOffline {
+			mm.Runners.Reserved, mm.IdleCantTake, mm.ReservedLabels = wait.machRes[m.ID], wait.machine[m.ID], wait.machLbl[m.ID]
 		}
 		out.Items = append(out.Items, mm)
 	}

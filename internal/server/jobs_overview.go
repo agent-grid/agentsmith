@@ -186,6 +186,17 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 	}
 	out.Jobs = fleet.Summary()
 	out.Timeseries = overviewSeries(from, d, starts, weights)
+	// Waiting jobs: live, and over time from queue samples (SPEC.md §6).
+	wait, err := s.waitingPicture(ctx, now, repos...)
+	if err != nil {
+		return out, err
+	}
+	out.Waiting, out.Runners.Reserved = wait.now, wait.reserved
+	queue, err := s.Store.QueueSamples(ctx, from.Add(-queueSampleSpanMax), now, repos...)
+	if err != nil {
+		return out, err
+	}
+	queueSeries(out.Timeseries, queue, bucketFor(d), queueSampleSpan(settings.PollIntervalS), now)
 	if status.Configured {
 		// Jobs created before the window (up to 72 h, like live jobs) still
 		// count for the buckets their run overlaps.
@@ -201,8 +212,11 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 // overviewFleetWide: what a project filter can't narrow (SPEC §7.1).
 // exposed stays whole on purpose: a filter never hides a public-repo
 // warning (SPEC §3.5), and setup is the fleet's Get started list.
+// Waiting jobs follow the filter; the runners they are compared with, the
+// reserved ones and the chart's can't-take band stay fleet-wide.
 var overviewFleetWide = []string{"machines", "runners", "utilization_pct", "coverage_pct", "agents", "draining", "exposed", "setup",
-	"timeseries.busy_runners", "timeseries.online_runners", "timeseries.cpu_pct"}
+	"timeseries.busy_runners", "timeseries.online_runners", "timeseries.cpu_pct", "timeseries.idle_cant_take",
+	"waiting.idle_runners", "waiting.reserved_labels"}
 
 func overviewSeries(from time.Time, d time.Duration, starts map[int]int, samples []analytics.WeightedSample) []api.OverviewPt {
 	bucket := bucketFor(d)

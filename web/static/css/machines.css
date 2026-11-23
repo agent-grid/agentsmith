@@ -187,3 +187,5 @@ tr.row-new > td { animation: row-new 4s ease-out; }
 .fleet-make > summary { cursor: pointer; }
 .fleet-make .fleet-step { margin-top: 8px; }
 .fleet-make .fleet-step > h3:first-child { display: none; }
+.status-stack.end { align-items: flex-end; }
+.status-stack.end .runners-note { max-width: 7.5em; white-space: normal; text-align: right; line-height: 1.25; }

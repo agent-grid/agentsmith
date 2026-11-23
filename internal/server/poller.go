@@ -121,6 +121,10 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	cycle.run(repos, settings.BackfillHours)
 	if cycle.liveOK {
 		cycle.status.LastSuccessAt = &now
+		// The live runs were read: the queue count is GitHub's now.
+		if err := s.recordQueueSample(ctx, s.Now().UTC().Truncate(time.Second)); err != nil && ctx.Err() == nil {
+			s.Log.Warn("could not record queue sample")
+		}
 	}
 	budget, err = s.readGitHubBudget(ctx, key)
 	if err != nil {

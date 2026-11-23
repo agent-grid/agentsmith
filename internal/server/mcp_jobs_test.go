@@ -624,9 +624,19 @@ func TestMCPProjectFilter(t *testing.T) {
 	if fmt.Sprint(all["machines"]) != fmt.Sprint(sum["machines"]) || fmt.Sprint(all["utilization_pct"]) != fmt.Sprint(sum["utilization_pct"]) {
 		t.Fatal("fleet_summary: a fleet-wide number changed with repos")
 	}
-	// fleet_wide names only fields fleet_summary carries.
+	// fleet_wide names only fields fleet_summary carries; a dotted name
+	// ("waiting.idle_runners") is a path into the reply.
 	for _, f := range items(sum, "fleet_wide") {
-		if name := f.(string); name != "utilization_pct" && sum[name] == nil {
+		name := f.(string)
+		var v any = sum
+		for _, part := range strings.Split(name, ".") {
+			if m, ok := v.(map[string]any); ok {
+				v = m[part]
+			} else {
+				v = nil
+			}
+		}
+		if name != "utilization_pct" && v == nil {
 			t.Fatalf("fleet_summary fleet_wide names %q, which it doesn't carry", name)
 		}
 	}

@@ -95,7 +95,8 @@ func (s *Server) mcpNow() time.Time { return s.Now().UTC().Truncate(time.Second)
 // project filter can leave fleet-wide. The overview's fleet_wide also names
 // fields fleet_summary doesn't have (timeseries.*, exposed, setup); only
 // these are reported, so every name in fleet_wide is one the reply carries.
-var fleetSummaryFields = map[string]bool{"machines": true, "runners": true, "utilization_pct": true, "coverage_pct": true, "agents": true, "draining": true}
+var fleetSummaryFields = map[string]bool{"machines": true, "runners": true, "utilization_pct": true, "coverage_pct": true, "agents": true, "draining": true,
+	"waiting.idle_runners": true}
 
 func mcpFleetWide(names []string) []string {
 	var out []string
@@ -159,17 +160,42 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 	} else if ctx.Err() != nil {
 		return nil, 0, err
 	}
+	out.Waiting = mcpWaiting(ov.Waiting, now)
 	for _, dr := range ov.Draining {
 		out.Draining = append(out.Draining, mcp.DrainLine{
 			Machine: mcp.MachineRef{ID: dr.MachineID, Name: mcp.Clean(dr.MachineName)},
 			State:   dr.State, Until: dr.Until, Stale: dr.Stale, Waiting: dr.Waiting,
 		})
 	}
-	return out, len(out.Draining), nil
+	return &out, len(out.Draining), nil
 }
 
 func mcpCounts(c api.Counts) mcp.Counts {
-	return mcp.Counts{Total: c.Total, Online: c.Online, Busy: c.Busy, Offline: c.Offline, Draining: c.Draining}
+	return mcp.Counts{Total: c.Total, Online: c.Online, Busy: c.Busy, Offline: c.Offline, Draining: c.Draining, Reserved: c.Reserved}
+}
+
+// mcpWaiting is fleet_summary.waiting: counts, and names only in the groups'
+// cleaned fields.
+func mcpWaiting(w api.WaitingNow, now time.Time) mcp.Waiting {
+	out := mcp.Waiting{Jobs: w.Jobs, IdleRunners: w.IdleRunners, IdleCanTake: w.IdleCanTake, IdlePossible: w.IdlePossible,
+		IdleCantTake: w.IdleCantTake, IdleCantTakeReserved: w.IdleCantTakeReserved, IdleCantTakeLabels: w.IdleCantTakeLabels,
+		IdleCantTakeScope: w.IdleCantTakeScope, Groups: []mcp.WaitingGroup{}}
+	for _, g := range w.Groups {
+		if len(out.Groups) == mcp.MaxWaitingGroups {
+			out.Truncated = true
+			break
+		}
+		labels := nonNil(cleanLabels(g.Labels))
+		more := 0
+		if len(labels) > mcp.MaxWaitingLabels {
+			more, labels = len(labels)-mcp.MaxWaitingLabels, labels[:mcp.MaxWaitingLabels]
+			out.Truncated = true
+		}
+		out.Groups = append(out.Groups, mcp.WaitingGroup{Repo: mcp.Clean(g.Repo), Labels: labels, MoreLabels: more, Jobs: g.Jobs,
+			OldestWaitS: int64(max(now.Sub(g.OldestCreatedAt), 0) / time.Second), Hosted: g.Hosted,
+			Eligible: g.Eligible, EligibleBusy: g.EligibleBusy, Possible: g.Possible})
+	}
+	return out
 }
 
 // mcpSync reduces the GitHub status to the sync state: never the free-text
