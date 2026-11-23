@@ -1143,7 +1143,8 @@ function repoFilter(q) {
   if (names.length > 20) throw new ApiError(400, 'bad_request', 'at most 20 repos');
   if (raw) {
     const watched = new Set(state.cur.watched_repos.map(r => r.toLowerCase()));
-    if (!names.every(n => watched.has(n))) throw new ApiError(400, 'bad_request', 'repos must be watched repos');
+    // Its own code, like the server's, so the dashboard recovers once.
+    if (!names.every(n => watched.has(n))) throw new ApiError(400, 'unwatched_repo', 'repos must be watched repos');
   }
   return new Set(names);
 }

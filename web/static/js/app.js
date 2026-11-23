@@ -8,6 +8,7 @@ import { lucide } from './icons/lucide.js';
 import { redrawCharts } from './charts.js';
 import * as kit from './kit/index.js';
 import { forgetWatched } from './projects.js';
+import { nextNavigation } from './navstate.js';
 
 const NAV = [
   ['overview', 'Overview', 'layout-dashboard'],
@@ -146,6 +147,9 @@ document.addEventListener('visibilitychange', () => {
 
 async function route() {
   const my = ++seq;
+  // Every route change is a new navigation, even to the same URL: loads
+  // from an earlier one write nothing (projects.js, SPEC §7.1).
+  const nav = nextNavigation();
   clearTimeout(timer);
   const parsed = parseHash();
   const r = resolve(parsed);
@@ -163,6 +167,7 @@ async function route() {
     main,
     params: r.params,
     query: parsed.query,
+    nav,
     paused: false,
     data: null,
     // The header freshness stamp only belongs on pages that auto-refresh.

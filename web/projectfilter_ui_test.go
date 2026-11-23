@@ -261,26 +261,32 @@ globalThis.history = {
   get state() { return entries[at].state; },
   replaceState(s, _, url) { entries[at] = { url: url ?? entries[at].url, state: s }; },
 };
+const nav = await import("./js/navstate.js");
+let navID = nav.nextNavigation();
+// A navigation, as the router does it: a new entry and a new navigation id.
 Object.defineProperty(location, "hash", { configurable: true,
   get() { return entries[at].url; },
-  set(v) { entries.splice(at + 1); entries.push({ url: v, state: null }); at++; },
+  set(v) { entries.splice(at + 1); entries.push({ url: v, state: null }); at++; navID = nav.nextNavigation(); },
 });
 let watched = ["acme/web", "acme/api"];
 let hold = null;
 globalThis.fetch = async (path, init) => {
-  if (hold) await hold;
+  // The answer is what the server says when asked; it may arrive late.
   const body = path.startsWith("/api/ui/settings") && (!init || init.method === "GET") ? { watched_repos: watched } : {};
+  const wait = hold;
+  hold = null;
+  if (wait) await wait;
   return { ok: true, status: 200, text: async () => JSON.stringify(body) };
 };
 const projects = await import("./js/projects.js");
 const { api } = await import("./js/api.js");
-const ctxOf = () => ({ query: new URLSearchParams(location.hash.split("?")[1] || "") });
+const ctxOf = () => ({ query: new URLSearchParams(location.hash.split("?")[1] || ""), nav: navID });
 
 // 1. Abandoned load.
 let release; hold = new Promise(r => { release = r; });
 const slow = projects.selection(ctxOf(), { legacy: true });
 location.hash = "#/settings?watch=1";
-release(); hold = null;
+release();
 const left = await slow;
 console.log("abandoned: " + location.hash + " state=" + JSON.stringify(history.state) + " stored=" + store.get("agentsmith.projects") + " repos=" + left.repos.join(","));
 
@@ -293,12 +299,32 @@ const sel = await projects.selection(ctxOf());
 const chip = projects.chip({}, sel);
 console.log("after: repos=" + (sel.repos.join(",") || "all") + " url=" + location.hash + " stored=" + JSON.stringify(store.get("agentsmith.projects") ?? null));
 console.log("notice: " + (chip ? chip.textContent.trim() : "none"));
+
+// 3. Codex slot 1, round 3: back to the very same URL. Jobs with
+// repos=ACME/API waits on Settings; the user opens Settings, unwatches
+// acme/api and opens the same Jobs URL again; the old answer arrives first.
+watched = ["acme/web", "acme/api"];
+projects.forgetWatched();
+store.delete("agentsmith.projects");
+location.hash = "#/jobs?repos=ACME/API";
+let releaseOld; hold = new Promise(r => { releaseOld = r; });
+const old = projects.selection(ctxOf());
+location.hash = "#/settings?watch=1";
+watched = ["acme/web"];
+await api.patchSettings({ watched_repos: watched });
+location.hash = "#/jobs?repos=ACME/API";
+releaseOld();
+await old;
+const now = await projects.selection(ctxOf());
+console.log("same url: repos=" + (now.repos.join(",") || "all") + " url=" + location.hash + " state=" + JSON.stringify(history.state) +
+  " stored=" + JSON.stringify(store.get("agentsmith.projects") ?? null) + " dropped=" + now.dropped.join(","));
 process.exit(0);`)
 	want := strings.Join([]string{
 		"abandoned: #/settings?watch=1 state=null stored=acme/web repos=acme/web",
 		"before: acme/web",
 		`after: repos=all url=#/overview stored=null`,
-		"notice: No longer watched, so left out of the filter: acme/web.",
+		"notice: Not watched, so left out of the filter: acme/web.",
+		`same url: repos=all url=#/jobs state={"projects":""} stored=null dropped=acme/api`,
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -313,7 +339,8 @@ func TestProjectFilterStaleRejectionRecovered(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(src)
-	for _, want := range []string{"e.code === 'unwatched_repo' && !ctx.filterRetried", "forgetWatched();", "ctx.filterRetried = false;"} {
+	for _, want := range []string{"e.code === 'unwatched_repo' && !ctx.filterRetried", "forgetWatched();", "ctx.filterRetried = false;",
+		"const nav = nextNavigation();", "    nav,\n"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("app.js: no %q", want)
 		}

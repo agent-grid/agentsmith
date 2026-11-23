@@ -6,6 +6,7 @@ import { h } from './dom.js';
 import { api, afterWrite } from './api.js';
 import { lucide } from './icons/lucide.js';
 import { KEY, MAX, SEARCH_AT, resolve, label, search } from './projectstate.js';
+import { isCurrent } from './navstate.js';
 
 export { label };
 
@@ -16,15 +17,19 @@ const WATCHED_TTL_MS = 60000;
 
 // Any change made from this dashboard (watching or unwatching a repo among
 // them) drops the cache, so the next page reads the watched list afresh.
-export function forgetWatched() { watchedCache = null; }
+let watchedGen = 0;
+export function forgetWatched() { watchedCache = null; watchedGen += 1; }
 afterWrite(forgetWatched);
 
 async function watchedRepos() {
   if (watchedCache && Date.now() - watchedCache.at < WATCHED_TTL_MS) return watchedCache.list;
+  const gen = watchedGen;
   try {
     const st = await api.settings();
     const list = [...new Set((st.watched_repos || []).map(r => r.toLowerCase()))].sort();
-    watchedCache = { at: Date.now(), list };
+    // An answer asked for before the cache was dropped may predate the
+    // change that dropped it: use it, but don't keep it.
+    if (gen === watchedGen) watchedCache = { at: Date.now(), list };
     return list;
   } catch {
     return watchedCache ? watchedCache.list : null;
@@ -55,9 +60,10 @@ function entryFilter() {
 // as the filter and replaced by repos=.
 //
 // A load the user has already left (they navigated while Settings was on its
-// way) writes nothing: no URL, history entry or remembered filter.
+// way, even back to the same URL) writes nothing: no URL, history entry or
+// remembered filter. That is judged by ctx.nav, the router's navigation id,
+// not by the URL.
 export async function selection(ctx, { legacy = false } = {}) {
-  const at = location.hash;
   const q = ctx.query;
   const pick = watched => resolve({
     urlRepos: q.has('repos') ? q.get('repos') : null,
@@ -77,7 +83,7 @@ export async function selection(ctx, { legacy = false } = {}) {
     r = pick(watched);
   }
   const out = { repos: r.repos, watched: watched || [], dropped: r.dropped || [] };
-  if (location.hash !== at) return out;
+  if (!isCurrent(ctx.nav)) return out;
   if (r.remember !== null) remember(r.remember);
   const hadLegacy = legacy && q.has('repo');
   if (hadLegacy) q.delete('repo');
@@ -106,11 +112,12 @@ export function setRepos(ctx, repos) {
 }
 
 // "Filtered: acme/web ✕", under the page header; null with no filter. A
-// repo left out because it is no longer watched gets one line saying so.
+// repo left out because it isn't watched (never was, or no longer is: a
+// shared link, a typo, an unwatch) gets one line saying so.
 export function chip(ctx, sel) {
   const gone = sel && sel.dropped && sel.dropped.length
     ? h('p', { class: 'small muted proj-gone', role: 'status' },
-      `No longer watched, so left out of the filter: ${sel.dropped.join(', ')}.`)
+      `Not watched, so left out of the filter: ${sel.dropped.join(', ')}.`)
     : null;
   if (!sel || !sel.repos.length) return gone;
   return h('div', { class: 'filter-chips proj-chip', 'data-scope': 'project-chip' }, gone,
