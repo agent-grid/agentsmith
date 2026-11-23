@@ -115,8 +115,9 @@ func Main(args []string) error {
 				cfg, err := config.Load(home)
 				return err != nil || cfg.Draining()
 			},
-			Root: func() bool { return os.Geteuid() == 0 },
-			Now:  time.Now,
+			Root:  func() bool { return os.Geteuid() == 0 },
+			Allow: provision.Load,
+			Now:   time.Now,
 		})
 		if err != nil {
 			log.Printf("provision orders disabled: %v", err)

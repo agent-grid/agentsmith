@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +23,9 @@ type fakeMachine struct {
 	managed  int
 	draining bool
 	root     bool
+	allow    []string // nil: acme/web
+	allowErr error
+	gate     chan struct{} // set: an add waits for it
 	now      time.Time
 }
 
@@ -31,6 +35,9 @@ func (f *fakeMachine) machine(home string) Machine {
 	return Machine{
 		Home: home,
 		Add: func(_ context.Context, _ string, spec api.RunnerSpec, token string, _ io.Writer) ([]api.AddedRunner, error) {
+			if f.gate != nil {
+				<-f.gate
+			}
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			f.adds, f.tokens = append(f.adds, spec), append(f.tokens, token)
@@ -57,7 +64,15 @@ func (f *fakeMachine) machine(home string) Machine {
 		Managed:  func() int { return f.managed },
 		Draining: func() bool { return f.draining },
 		Root:     func() bool { return f.root },
-		Now:      func() time.Time { return f.now },
+		Allow: func() ([]string, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if f.allow == nil {
+				return []string{"acme/web"}, f.allowErr
+			}
+			return f.allow, f.allowErr
+		},
+		Now: func() time.Time { return f.now },
 	}
 }
 
@@ -253,5 +268,71 @@ func TestExecutorInterruptedOrderFails(t *testing.T) {
 	}
 	if r := e2.Recent(1)[0]; r.State != api.ProvisionFailed || !strings.Contains(r.Error, "interrupted") {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// A deny or a drain between acceptance and start stops a queued order:
+// the allowlist and drain are checked again when it starts.
+func TestOrderRecheckedAtStart(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(f *fakeMachine)
+		reason string
+	}{
+		{"denied", func(f *fakeMachine) { f.allow = []string{"other-org"} }, "repository no longer allowed on this machine"},
+		{"allowlist unreadable", func(f *fakeMachine) { f.allowErr = os.ErrPermission }, "repository no longer allowed on this machine"},
+		{"drained", func(f *fakeMachine) { f.draining = true }, "draining"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			f := &fakeMachine{now: time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC), gate: make(chan struct{})}
+			e, err := NewExecutor(t.Context(), f.machine(home))
+			if err != nil {
+				t.Fatal(err)
+			}
+			allow := []string{"acme/web"}
+			// The first order holds the worker, the second waits in the queue.
+			e.Apply([]api.ProvisionOrder{addOrder(id1, "acme/web", f.now), addOrder(id2, "acme/web", f.now)}, allow, nil)
+			waitState(t, e, id1, api.ProvisionCreating)
+			f.mu.Lock()
+			tc.change(f)
+			f.mu.Unlock()
+			close(f.gate)
+			waitState(t, e, id1, api.ProvisionRegistered)
+			r := waitState(t, e, id2, api.ProvisionRefused)
+			if r.Error != tc.reason {
+				t.Fatalf("reason %q", r.Error)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(f.adds) != 1 {
+				t.Fatalf("adds after the change: %d", len(f.adds))
+			}
+		})
+	}
+}
+
+// An order whose record cannot be saved is refused and never runs.
+func TestOrderRefusedWhenNotRecorded(t *testing.T) {
+	home := t.TempDir()
+	f := &fakeMachine{now: time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)}
+	e, err := NewExecutor(t.Context(), f.machine(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(home, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(home, 0o700) })
+	e.Apply([]api.ProvisionOrder{addOrder(id1, "acme/web", f.now)}, []string{"acme/web"}, nil)
+	r := waitState(t, e, id1, api.ProvisionRefused)
+	if r.Error != "could not record the order on this machine" {
+		t.Fatalf("reason %q", r.Error)
+	}
+	time.Sleep(50 * time.Millisecond)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.adds) != 0 {
+		t.Fatal("an unrecorded order ran")
 	}
 }

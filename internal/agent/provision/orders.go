@@ -27,7 +27,11 @@ const (
 )
 
 // ordersFile keeps each order id and its outcome, never a token, so an
-// order never runs twice, even across restarts.
+// order never runs twice, even across restarts. It lives in the agent
+// account's home, so a job on these runners can edit it: the records are a
+// convenience for not repeating work, not a security boundary. Nothing an
+// edit could unlock is beyond what that job can already do as the account
+// that owns those runners; the root-owned allowlist is the boundary.
 const ordersFile = "provision-orders.json"
 
 // Record is one order as the agent saw it.
@@ -70,8 +74,11 @@ type Machine struct {
 	// a drain holds it; Root whether the agent runs as root.
 	Managed  func() int
 	Draining func() bool
-	Root     func() bool
-	Now      func() time.Time
+	// Allow reads the root-owned allowlist again when an order starts, so
+	// a deny between acceptance and start stops it (provision.Load).
+	Allow func() ([]string, error)
+	Root  func() bool
+	Now   func() time.Time
 }
 
 type work struct {
@@ -153,6 +160,7 @@ func (e *Executor) Apply(orders []api.ProvisionOrder, allow []string, sent *api.
 			}
 		}
 	}
+	var accepted []api.ProvisionOrder
 	for _, o := range orders {
 		if !validID(o.ID) || e.index(o.ID) >= 0 {
 			continue
@@ -163,18 +171,53 @@ func (e *Executor) Apply(orders []api.ProvisionOrder, allow []string, sent *api.
 		}
 		e.records = append(e.records, rec)
 		if rec.State == api.ProvisionAccepted {
-			select {
-			case e.queue <- work{order: o}:
-			default:
-				e.records[len(e.records)-1].State = api.ProvisionRefused
-				e.records[len(e.records)-1].Error = "too many orders at once"
-			}
+			accepted = append(accepted, o)
 		}
 	}
 	e.trim()
+	// Recorded before anything runs: an order whose record could not be
+	// saved is refused, so it can never run twice after a restart.
 	if err := e.save(); err != nil {
 		log.Printf("could not save provision orders: %v", err)
+		for _, o := range accepted {
+			e.refuseLocked(o.ID, "could not record the order on this machine")
+		}
+		return
 	}
+	for _, o := range accepted {
+		select {
+		case e.queue <- work{order: o}:
+		default:
+			e.refuseLocked(o.ID, "too many orders at once")
+		}
+	}
+}
+
+// refuseLocked marks a recorded order refused; e.mu is held.
+func (e *Executor) refuseLocked(id, reason string) {
+	if i := e.index(id); i >= 0 {
+		e.records[i].State, e.records[i].Error, e.records[i].Acked = api.ProvisionRefused, reason, false
+	}
+}
+
+// startRefusal re-checks, when an order starts, what may have changed since
+// it was accepted: the allowlist, root, drain and expiry.
+func (e *Executor) startRefusal(o api.ProvisionOrder) string {
+	if e.m.Allow == nil {
+		return "repository not allowed on this machine"
+	}
+	allow, err := e.m.Allow()
+	switch {
+	case err != nil || !Allows(allow, o.Repo):
+		return "repository no longer allowed on this machine"
+	case e.m.Root():
+		return "agent runs as root, so it only watches runners"
+	case e.m.Draining():
+		return "draining"
+	case !o.ExpiresAt.After(e.m.Now()):
+		return "expired before it started"
+	}
+	return ""
 }
 
 var (
@@ -366,6 +409,13 @@ func (e *Executor) run(ctx context.Context) {
 }
 
 func (e *Executor) do(ctx context.Context, o api.ProvisionOrder) {
+	if reason := e.startRefusal(o); reason != "" {
+		e.mu.Lock()
+		delete(e.waiting, o.ID)
+		e.mu.Unlock()
+		e.set(o.ID, func(r *Record) { r.State, r.Error, r.Acked = api.ProvisionRefused, reason, false })
+		return
+	}
 	switch o.Kind {
 	case api.ProvisionAdd:
 		e.set(o.ID, func(r *Record) { r.State, r.Acked = api.ProvisionCreating, false })

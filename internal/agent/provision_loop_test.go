@@ -65,7 +65,8 @@ func TestProvisionOrdersThroughHeartbeats(t *testing.T) {
 		Remove:   func(context.Context, string, string, string, io.Writer) error { return nil },
 		RunnerID: func(string, string) int64 { return 42 },
 		Managed:  func() int { return 0 }, Draining: func() bool { return false }, Root: func() bool { return false },
-		Now: time.Now,
+		Allow: func() ([]string, error) { return []string{"acme/web"}, nil },
+		Now:   time.Now,
 	})
 	if err != nil {
 		t.Fatal(err)
