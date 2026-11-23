@@ -419,3 +419,37 @@ func (s *Store) JobSampleMachines(ctx context.Context, from, to time.Time) ([]st
 	}
 	return out, rows.Err()
 }
+
+// MachinesServing is the project filter's "serves a repo" (SPEC §7.1): the
+// machines with a runner registered to one of repos (its scope, or GitHub's
+// runner list for the repo), or that ran a job of one since from. repos are
+// canonical lower-case names.
+func (s *Store) MachinesServing(ctx context.Context, repos []string, from time.Time) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(repos) == 0 {
+		return out, nil
+	}
+	in := "(" + strings.TrimSuffix(strings.Repeat("?,", len(repos)), ",") + ")"
+	var args []any
+	for range 3 {
+		for _, r := range repos {
+			args = append(args, strings.ToLower(r))
+		}
+	}
+	args = append(args, from.Unix())
+	rows, err := s.DB.QueryContext(ctx, `SELECT machine_id FROM runners WHERE LOWER(scope) IN `+in+`
+	UNION SELECT r.machine_id FROM runners r JOIN gh_runners g ON g.id=r.github_runner_id WHERE LOWER(g.repo) IN `+in+`
+	UNION SELECT machine_id FROM jobs WHERE machine_id IS NOT NULL AND machine_id<>'' AND repo IN `+in+` AND created_at>=?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}

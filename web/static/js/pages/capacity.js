@@ -6,6 +6,7 @@ import { h, fmtPct, fmtDur, fmtNum, isNum, osLabel } from '../dom.js';
 import { api } from '../api.js';
 import { icon } from '../status.js';
 import * as ui from '../ui.js';
+import * as projects from '../projects.js';
 import * as kit from '../kit/index.js';
 import { osIcon } from '../icons/platform.js';
 import { withIcon } from '../icons/lucide.js';
@@ -25,9 +26,16 @@ export async function load(ctx) {
   const win = ui.windowOf(ctx, '7d', ui.SAMPLE_WINDOWS);
   // Settings say whether GitHub is connected and whether the target is set
   // or automatic. Capacity still renders when they fail to load.
-  const [cap, settings] = await Promise.all([api.capacity(win), api.settings().catch(() => null)]);
-  return { cap, settings };
+  const sel = await projects.selection(ctx);
+  const [cap, settings] = await Promise.all([api.capacity(win, sel.repos), api.settings().catch(() => null)]);
+  return { cap, settings, sel };
 }
+
+// Supply (machines, runners, minutes available, utilization) can't be split
+// by project: with a filter on, it says "fleet-wide" (SPEC §7.1).
+let filterOn = false;
+const fw = () => (filterOn ? projects.fleetWide() : null);
+const fwHead = text => (filterOn ? h('span', { class: 'nowrap' }, text, projects.fleetWide()) : text);
 
 const n1 = v => (isNum(v) ? fmtNum(v, Math.abs(v) >= 100 ? 0 : 1) : null);
 const signed = v => (isNum(v) ? `${v > 0 ? '+' : v < 0 ? '−' : ''}${n1(Math.abs(v))}` : null);
@@ -226,13 +234,13 @@ function measuredRow(c, win) {
         info: 'Default-branch pushes per day. A direct push counts too, so this can be higher than real merges.',
       }),
       kit.statTile({
-        label: 'Runner utilization', value: isNum(f.utilization_pct) ? fmtNum(f.utilization_pct, 0) : null, unit: '%',
+        label: 'Runner utilization', tag: fw(), value: isNum(f.utilization_pct) ? fmtNum(f.utilization_pct, 0) : null, unit: '%',
         sub: isNum(f.runners_online_avg) ? [h('span', { class: 'mono' }, n1(f.runners_online_avg)), ' runners online on average'] : null,
         meter: kit.gauge({ value: f.utilization_pct, label: 'Observed runner utilization', tone: 'muted' }),
         info: 'Busy runner time ÷ online runner time, from machine samples.',
       }),
       kit.statTile({
-        label: 'Busiest hour', value: isNum(peak) ? fmtNum(peak, 0) : null, unit: '%',
+        label: 'Busiest hour', tag: fw(), value: isNum(peak) ? fmtNum(peak, 0) : null, unit: '%',
         flag: isNum(peak) && peak > PEAK_WARN ? ui.flag('warn', `above ${PEAK_WARN}%`) : null,
         info: 'Runner utilization in the busiest hour of the window.',
       }),
@@ -313,9 +321,9 @@ function poolsTable(c) {
       cell: p => h('span', { class: 'cap-pool' }, p.name === 'fleet' ? null : osIcon(p.name), h('strong', null, poolName(p)),
         kit.infoTip(poolFacts(p, c.merges_per_day_target), { label: `${poolName(p)} runner minutes`, key: `pool:${p.name}` })),
     },
-    { label: 'Machines', num: true, cell: p => h('span', { class: 'nowrap' }, num(String(p.machines)),
+    { label: fwHead('Machines'), num: true, cell: p => h('span', { class: 'nowrap' }, num(String(p.machines)),
       p.machines_draining > 0 ? h('span', { class: 'muted small' }, ` · ${p.machines_draining} draining`) : null) },
-    { label: 'Runners online', num: true, cell: p => num(n1(p.runners_online_avg)) },
+    { label: fwHead('Runners online'), num: true, cell: p => num(n1(p.runners_online_avg)) },
     {
       label: 'Load at target', num: true,
       cell: p => h('span', { class: 'cap-load' },
@@ -323,9 +331,9 @@ function poolsTable(c) {
         num(isNum(p.load_pct) ? `${fmtNum(p.load_pct, 0)}%` : null), loadFlag(p.load_pct)),
     },
     { label: 'Headroom/day', num: true, cell: p => num(signed(p.headroom_merges_per_day)) },
-    { label: 'Utilization', num: true, cell: p => num(isNum(p.utilization_pct) ? fmtPct(p.utilization_pct, 0) : null) },
+    { label: fwHead('Utilization'), num: true, cell: p => num(isNum(p.utilization_pct) ? fmtPct(p.utilization_pct, 0) : null) },
     {
-      label: 'Busiest hour', num: true,
+      label: fwHead('Busiest hour'), num: true,
       cell: p => h('span', null, num(isNum(p.peak_hour_utilization_pct) ? fmtPct(p.peak_hour_utilization_pct, 0) : null),
         isNum(p.peak_hour_utilization_pct) && p.peak_hour_utilization_pct > PEAK_WARN ? ui.flag('warn', `above ${PEAK_WARN}%`) : null),
     },
@@ -360,10 +368,13 @@ function queueTable(ctx, c, win) {
 }
 
 export function view(ctx, data) {
-  const { cap: c, settings } = data;
+  const { cap: c, settings, sel } = data;
   const main = ctx.main;
   const win = c.window || ui.windowOf(ctx, '7d', ui.SAMPLE_WINDOWS);
-  main.appendChild(ui.pageHead(ctx, pageTitle(), ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS)));
+  filterOn = !!(sel && sel.repos.length);
+  main.appendChild(ui.pageHead(ctx, pageTitle(), projects.picker(ctx, sel), ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS)));
+  const filtered = projects.chip(ctx, sel);
+  if (filtered) main.appendChild(filtered);
 
   if (!c.fleet || !hasData(c)) {
     main.appendChild(h('section', { class: 'panel' }, emptyPage(ctx, c, settings, win)));

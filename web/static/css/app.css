@@ -498,3 +498,6 @@ tr.cap-fleet .cap-pool strong { font-weight: 600; }
   display: inline-block; margin-left: 6px; padding: 0 5px; font-size: 11px; line-height: 16px; font-weight: 400;
   color: var(--as-text-muted); border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); white-space: nowrap;
 }
+/* Machines with a project filter: rows that serve none of the repos */
+tr.not-serving > td { opacity: 0.45; }
+tr.not-serving:hover > td, tr.not-serving:focus-within > td { opacity: 0.8; }

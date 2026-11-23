@@ -113,7 +113,8 @@ export const api = {
   logout: () => call('POST', '/api/ui/logout', {}),
   me: () => call('GET', '/api/ui/me'),
   overview: (window, repos = []) => call('GET', `/api/ui/overview${qs({ window, repos: repos.join(',') })}`),
-  machines: () => call('GET', '/api/ui/machines').then(noteMachines),
+  // repos: the project filter (SPEC §7.1); each machine then says serves_filter.
+  machines: (repos = []) => call('GET', `/api/ui/machines${qs({ repos: repos.join(',') })}`).then(noteMachines),
   machine: (id, window) => call('GET', `/api/ui/machines/${enc(id)}${qs({ window })}`).then(noteMachines),
   renameMachine: (id, displayName) => call('PATCH', `/api/ui/machines/${enc(id)}`, { display_name: displayName }),
   // force revokes a machine that is not drained (SPEC.md §3.4); 409 otherwise.
@@ -123,9 +124,9 @@ export const api = {
   drainMachine: (id, until) => call('PUT', `/api/ui/machines/${enc(id)}/drain`, { until }),
   undrainMachine: id => call('DELETE', `/api/ui/machines/${enc(id)}/drain`, {}),
   jobs: params => call('GET', `/api/ui/jobs${qs(params)}`),
-  repos: window => call('GET', `/api/ui/repos${qs({ window })}`),
-  benchmarks: (repo, workflow, window) => call('GET', `/api/ui/benchmarks${qs({ repo, workflow, window })}`),
-  capacity: window => call('GET', `/api/ui/capacity${qs({ window })}`),
+  repos: (window, repos = []) => call('GET', `/api/ui/repos${qs({ window, repos: repos.join(',') })}`),
+  benchmarks: (repo, workflow, window, repos = []) => call('GET', `/api/ui/benchmarks${qs({ repo, workflow, window, repos: repos.join(',') })}`),
+  capacity: (window, repos = []) => call('GET', `/api/ui/capacity${qs({ window, repos: repos.join(',') })}`),
   // Routing (SPEC.md §3.5): where a repo's jobs can run, and why a job
   // landed where it did.
   routing: repo => { const [o, r] = repo.split('/'); return call('GET', `/api/ui/repos/${enc(o)}/${enc(r)}/routing`); },

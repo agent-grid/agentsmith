@@ -976,10 +976,14 @@ function release() {
   };
 }
 
-function machinesList(mode) {
+function machinesList(q, mode) {
   const data = scenarioData(mode);
   const now = Date.now();
-  const items = data.machines.map(m => machineView(data, m, now));
+  const only = repoFilter(q);
+  // Serves a repo: a runner registered to it, or a job of it in the last 24 h.
+  const serves = m => data.runners.some(r => r.machine === m.host.hostname && r.scope && only.has(r.scope.toLowerCase())) ||
+    data.jobs.some(j => j.machine === m && j.created >= now - DAY && j.created <= now && only.has(j.repo));
+  const items = data.machines.map(m => (only ? { ...machineView(data, m, now), serves_filter: serves(m) } : machineView(data, m, now)));
   if (joinedYet(now)) items.push(joinedMachine(machineView(scenarioData(''), MACHINES[0], now), now));
   return { items };
 }
@@ -1268,9 +1272,10 @@ function repos(q, mode) {
   const win = windowOf(q, '7d');
   const now = Date.now();
   const data = scenarioData(mode);
-  const all = jobsInWindow(data, now - WIN[win] * S, now).filter(j => j.conclusion !== 'skipped');
+  const only = repoFilter(q);
+  const all = jobsInWindow(data, now - WIN[win] * S, now).filter(j => j.conclusion !== 'skipped' && inFilter(only, j.repo));
   const byRepo = groupBy(all, j => j.repo);
-  const names = [...new Set([...state.cur.watched_repos, ...byRepo.keys()])];
+  const names = only ? [...only].sort() : [...new Set([...state.cur.watched_repos, ...byRepo.keys()])];
   const items = names.map(repo => {
     const rj = byRepo.get(repo) || [];
     const workflows = [...groupBy(rj, j => j.workflow)].map(([workflow, wj]) => ({
@@ -1303,8 +1308,11 @@ function benchmarks(q, mode) {
   // Columns: fleet machines, and one per provider outside the fleet
   // ("provider:<id>"), like the server (SPEC.md §3.1.1).
   const col = j => (j.provider === 'fleet' ? j.machine_id : `provider:${j.provider}`);
+  // repo= is the page's pick; with repos= it must be one of them.
+  const only = repoFilter(new URLSearchParams({ repos: q.get('repos') || '' }));
+  if (only && q.get('repo') && !only.has(q.get('repo').toLowerCase())) throw new ApiError(400, 'bad_request', 'repo must be one of repos');
   const all = jobsInWindow(data, now - WIN[win] * S, now)
-    .filter(j => j.provider && (j.provider !== 'fleet' || j.machine_id) && j.status === 'completed')
+    .filter(j => j.provider && (j.provider !== 'fleet' || j.machine_id) && j.status === 'completed' && inFilter(only, j.repo))
     .map(j => ({ ...j, col: col(j) }));
   const ok = all.filter(j => j.conclusion === 'success');
   // Options: pairs where at least one job has 3+ successful runs on a machine.
@@ -1367,8 +1375,9 @@ function capacity(q, mode) {
   const data = scenarioData(mode);
   const effFrom = Math.max(from, DATA_START);
   const days = Math.max(1 / 24, (now - effFrom) / DAY);
-  const all = jobsInWindow(data, from, now).filter(j => j.conclusion !== 'skipped');
-  const merges = new Set(data.jobs.filter(j => j.event === 'push' && j.branch === 'main' && j.created >= from && j.created <= now).map(j => j.head_sha)).size;
+  const only = repoFilter(q);
+  const all = jobsInWindow(data, from, now).filter(j => j.conclusion !== 'skipped' && inFilter(only, j.repo));
+  const merges = new Set(data.jobs.filter(j => j.event === 'push' && j.branch === 'main' && j.created >= from && j.created <= now && inFilter(only, j.repo)).map(j => j.head_sha)).size;
   const mergesPerDay = mode === 'empty' ? 0 : round1(merges / days);
   const target = state.cur.merges_per_day_target > 0 ? state.cur.merges_per_day_target : mergesPerDay;
   const hours = buckets(win, now, HOUR);
@@ -1450,8 +1459,11 @@ function capacity(q, mode) {
     hints,
   };
   if (critical) out.wall_workflow = critical;
+  if (only) { out.repos = [...only].sort(); out.fleet_wide = CAPACITY_FLEET_WIDE; }
   return out;
 }
+const CAPACITY_FLEET_WIDE = ['machines', 'machines_draining', 'runners_online_avg',
+  'runner_minutes_per_day_available', 'utilization_pct', 'peak_hour_utilization_pct'];
 
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
@@ -1769,7 +1781,7 @@ export async function handle(method, path, body, mode) {
   if (fleet !== undefined) return fleet;
 
   if (route === 'GET /api/ui/overview') return overview(q, mode);
-  if (route === 'GET /api/ui/machines') return machinesList(mode);
+  if (route === 'GET /api/ui/machines') return machinesList(q, mode);
   let m = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
   if (m && method === 'GET') return machineDetail(decodeURIComponent(m[1]), q, mode);
   if (m && method === 'PATCH') return renameMachine(decodeURIComponent(m[1]), body, mode);

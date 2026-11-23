@@ -17,7 +17,12 @@ const maxFilterRepos = 20
 // that isn't watched (repos= only).
 func (s *Server) projectFilter(w http.ResponseWriter, r *http.Request) ([]string, bool) {
 	q := r.URL.Query()
-	raw, one := q.Get("repos"), q.Get("repo")
+	return s.parseProjectFilter(w, r, q.Get("repos"), q.Get("repo"))
+}
+
+// parseProjectFilter is projectFilter on given values: raw is repos=, one
+// the one-repo repo= ("" when the endpoint gives repo= another meaning).
+func (s *Server) parseProjectFilter(w http.ResponseWriter, r *http.Request, raw, one string) ([]string, bool) {
 	if raw != "" && one != "" {
 		badRequest(w, "send repos or repo, not both")
 		return nil, false

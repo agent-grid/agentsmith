@@ -433,3 +433,30 @@ process.exit(0);`)
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }
+
+// PR 2: Repos, Benchmarks, Capacity and Machines carry the header picker
+// and the chip, send repos=, and Capacity and Machines say what is
+// fleet-wide; Machines dims what doesn't serve the filter.
+func TestProjectFilterOnEveryPage(t *testing.T) {
+	for _, page := range []string{"overview", "jobs", "repos", "benchmarks", "capacity", "machines"} {
+		src, err := os.ReadFile("static/js/pages/" + page + ".js")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := string(src)
+		for _, want := range []string{"projects.selection(ctx", "projects.picker(ctx", "projects.chip(ctx"} {
+			if !strings.Contains(s, want) {
+				t.Errorf("%s.js: no %s", page, want)
+			}
+		}
+	}
+	for page, want := range map[string]string{"capacity": "projects.fleetWide()", "machines": "not-serving"} {
+		src, err := os.ReadFile("static/js/pages/" + page + ".js")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(src), want) {
+			t.Errorf("%s.js: no %s", page, want)
+		}
+	}
+}

@@ -548,6 +548,9 @@ type Machine struct {
 	// an undrain the agent has not reported yet.
 	Drain     *MachineDrain `json:"drain,omitempty"`
 	Returning bool          `json:"returning,omitempty"`
+	// ServesFilter is set only with a project filter (SPEC §7.1): whether
+	// the machine serves one of the selected repos.
+	ServesFilter *bool `json:"serves_filter,omitempty"`
 	// Sparklines: hourly averages over the last 24 h, oldest first. SparkT[i]
 	// is the start of the hour that CPUSpark[i], MemSpark[i] and DiskSpark[i]
 	// average. Hours without samples are left out of every series, so there
@@ -831,6 +834,10 @@ type Capacity struct {
 	WallP95S           *float64       `json:"wall_p95_s"`              // p95 wall time of one attempt of it
 	QueueByLabels      []LabelQueue   `json:"queue_by_labels"`
 	Hints              []Hint         `json:"hints"`
+	// Repos is the project filter applied (SPEC §7.1), absent for all.
+	// FleetWide lists the pool fields the filter doesn't narrow.
+	Repos     []string `json:"repos,omitempty"`
+	FleetWide []string `json:"fleet_wide,omitempty"`
 }
 
 type CapacityPool struct {

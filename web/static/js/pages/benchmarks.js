@@ -6,6 +6,7 @@
 import { h, fmtDur, fmtPct, fmtNum, isNum, osLabel } from '../dom.js';
 import { api } from '../api.js';
 import * as ui from '../ui.js';
+import * as projects from '../projects.js';
 import * as kit from '../kit/index.js';
 import { osIcon } from '../icons/platform.js';
 
@@ -16,8 +17,24 @@ export const title = () => 'Benchmarks';
 const MIN_RUNS = 3;
 const WINDOW_WORDS = { '1h': 'last hour', '24h': 'last 24h', '7d': 'last 7 days', '14d': 'last 14 days', '30d': 'last 30 days' };
 
+// repo= and workflow= are this page's own pick. With a project filter the
+// choices are the filtered repos, and a pick outside them is dropped.
 export async function load(ctx) {
-  return api.benchmarks(ctx.query.get('repo') || '', ctx.query.get('workflow') || '', ui.windowOf(ctx, '7d'));
+  const sel = await projects.selection(ctx);
+  let repo = (ctx.query.get('repo') || '').toLowerCase();
+  let workflow = ctx.query.get('workflow') || '';
+  if (sel.repos.length && repo && !sel.repos.includes(repo)) {
+    repo = '';
+    workflow = '';
+    const q = ctx.query;
+    q.delete('repo');
+    q.delete('workflow');
+    const base = location.hash.split('?')[0];
+    const qs = q.toString().replace(/%2F/gi, '/').replace(/%2C/gi, ',');
+    history.replaceState(history.state, '', qs ? `${base}?${qs}` : base);
+  }
+  const out = await api.benchmarks(repo, workflow, ui.windowOf(ctx, '7d'), sel.repos);
+  return { ...out, sel };
 }
 
 function pageTitle() {
@@ -101,7 +118,9 @@ function columnHead(m) {
 export function view(ctx, b) {
   const main = ctx.main;
   const win = b.window || ui.windowOf(ctx, '7d');
-  main.appendChild(ui.pageHead(ctx, pageTitle(), ui.windowPicker(ctx, win)));
+  main.appendChild(ui.pageHead(ctx, pageTitle(), projects.picker(ctx, b.sel), ui.windowPicker(ctx, win)));
+  const filtered = projects.chip(ctx, b.sel);
+  if (filtered) main.appendChild(filtered);
 
   const options = b.options || [];
   if (!options.length) {

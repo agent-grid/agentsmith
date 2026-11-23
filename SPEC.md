@@ -2334,12 +2334,12 @@ Filter the whole dashboard by project (a watched repo). This section is the desi
 
 - **Job-based numbers filter cleanly**: they come from jobs, and every job has a repo.
 - **Machine numbers can't be attributed to a repo.** CPU, RAM, disk and utilization stay fleet-wide while a filter is on, and their tile or column reads "fleet-wide".
-- **Serves a repo:** a machine serves a repo when one of its runners is registered to it (managed scope or observed `repo`), or it ran a job of that repo in the window.
+- **Serves a repo:** a machine serves a repo when one of its runners is registered to it (managed scope or observed `repo`), or it ran a job of that repo in the last 24 h (the Machines page's window).
 - Settings and the machine detail page have no picker.
 - **Routing (§3.5)** needs no filter of its own: the Routing tab is on one repo's page, which names its repo (like the machine detail page, no picker there); each job's "Why here?" line goes with its row on Jobs, so the filter already applies; MCP `get_routing` names one `repo` and takes no `repos`.
 
 **API.** The UI endpoints that list or count jobs take `repos=` (comma-separated `owner/repo`, at most 20, lower-cased; an unknown or unwatched repo is a 400 with a fixed message; an unwatched one has the code `unwatched_repo`, on which the dashboard reads the watched list afresh and loads once more). A missing `repos=` means all.
-- `GET /api/ui/overview`, `/jobs`, `/repos`, `/benchmarks` and `/capacity` take it. The existing `repo=` on `/jobs` and `/benchmarks` stays and means `repos=` with one repo; both at once is a 400.
+- `GET /api/ui/overview`, `/jobs`, `/repos`, `/benchmarks` and `/capacity` take it. The existing `repo=` on `/jobs` stays and means `repos=` with one repo; both at once is a 400. On `/benchmarks`, `repo=` keeps picking the benchmark's repo: with `repos=` it must be one of them (else 400), and the choices offered are the filtered repos.
 - `GET /api/ui/machines` takes it and adds `serves_filter: true|false` per machine.
 - Responses say what is fleet-wide: `Overview.fleet_wide` and `Capacity.fleet_wide` list the fields that ignore the filter. `Capacity.project` (with a filter only) is the selected projects' own demand: `merges_per_day_observed`, `runner_minutes_per_day_used`, `runner_minutes_share_pct` and `load_pts` (their part of the fleet's `load_pct`).
 
