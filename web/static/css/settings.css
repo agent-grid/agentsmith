@@ -203,3 +203,9 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 .ca-client { margin-top: 8px; }
 .ca-client-name { font-size: 12.5px; font-weight: 600; margin-bottom: 4px; }
 .ca-http { margin-top: 12px; }
+
+/* One more step: confirm it's you */
+.gh-confirm { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.gh-confirm p { margin: 0; }
+.gh-confirm-who { gap: 10px; font-size: 14px; }
+.gh-avatar { width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--as-border); }

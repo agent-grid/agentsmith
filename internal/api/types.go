@@ -436,6 +436,8 @@ type GitHubStatus struct {
 	RateRemaining *int       `json:"rate_remaining,omitempty"`
 	Source        string     `json:"source,omitempty"`     // app | poll_token
 	Connection    string     `json:"connection,omitempty"` // GitHubConnection.State when an app connection exists
+	// ConfirmPending: see GitHubConnection.ConfirmPending (Overview only).
+	ConfirmPending bool `json:"confirm_pending,omitempty"`
 }
 
 // Machine status values.
@@ -1060,6 +1062,10 @@ type GitHubConnection struct {
 	// Administration and Metadata read ("administration:write"), from the
 	// last repo discovery. Agent Smith still calls only read endpoints.
 	ExtraPermissions []string `json:"extra_permissions,omitempty"`
+	// ConfirmPending: GitHub approved a connection with your own app, and it
+	// waits for a person to confirm the account in Settings. Not connected
+	// until then.
+	ConfirmPending bool `json:"confirm_pending,omitempty"`
 }
 
 // GitHubDeviceStart answers POST /api/ui/github/device (no-store, to the

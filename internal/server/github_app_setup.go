@@ -49,6 +49,16 @@ func (s *Server) loadCandidate(ctx context.Context) (appCandidate, bool, error) 
 	if err != nil || !found || !pastedClientIDRE.MatchString(c.ClientID) {
 		return appCandidate{}, false, err
 	}
+	// The built-in app's own Client ID pasted by hand is the built-in app,
+	// not your own one: drop it, so no flow asks for a confirm it doesn't
+	// need. A different Client ID is left alone.
+	if s.isBuiltInID(c.ClientID) {
+		if err := s.Store.DeleteSetting(ctx, store.SettingGitHubAppCandidate); err != nil {
+			return appCandidate{}, false, err
+		}
+		s.Log.Info("dropped a saved GitHub App Client ID that is the built-in app's")
+		return appCandidate{}, false, nil
+	}
 	if c.Slug != "" && !appSlugRE.MatchString(c.Slug) {
 		c.Slug = ""
 	}
@@ -69,13 +79,36 @@ func (s *Server) dropCandidateIf(ctx context.Context, clientID string) error {
 // reconnect without pasting the Client ID.
 func (s *Server) keepUIAppAsCandidate(ctx context.Context) error {
 	c, found, err := s.loadAppCredential(ctx)
-	if err != nil || !found || !c.UIApp || !pastedClientIDRE.MatchString(c.ClientID) {
+	if err != nil || !found || !c.UIApp || !pastedClientIDRE.MatchString(c.ClientID) || s.isBuiltInID(c.ClientID) {
 		return err
 	}
 	if _, have, err := s.loadCandidate(ctx); err != nil || have {
 		return err
 	}
 	return s.Store.PutSetting(ctx, store.SettingGitHubAppCandidate, appCandidate{ClientID: c.ClientID, Slug: c.Slug, SavedAt: s.Now().UTC()})
+}
+
+// isBuiltInID reports whether id is the built-in shared app's Client ID.
+func (s *Server) isBuiltInID(id string) bool {
+	return id != "" && id == s.gh.builtIn.ClientID
+}
+
+// healBuiltInCandidate runs at start: a saved candidate equal to the
+// built-in app's Client ID is dropped (loadCandidate does it).
+func (s *Server) healBuiltInCandidate(ctx context.Context) {
+	if _, _, err := s.loadCandidate(ctx); err != nil {
+		s.Log.Warn("could not check the saved GitHub App Client ID", "err", err)
+	}
+}
+
+// confirmPending reports whether a device flow is waiting for a person to
+// confirm the account (your own app, rule B2): GitHub approved, but nothing
+// is connected until someone confirms in Settings.
+func (s *Server) confirmPending() bool {
+	s.gh.mu.Lock()
+	defer s.gh.mu.Unlock()
+	f := s.gh.device.flow
+	return f != nil && f.state == api.DeviceAwaiting && f.app.Source == api.AppSourceDashboard
 }
 
 // flowApp is the app a new device flow authorizes: server.json's; else a
@@ -219,6 +252,11 @@ func (s *Server) applyAppSetup(ctx context.Context, req api.GitHubAppSetup) (int
 	case req.ClientID != "" && req.AppURL == "":
 		if !pastedClientIDRE.MatchString(req.ClientID) {
 			return http.StatusBadRequest, "a Client ID starts with Iv and has only letters, digits and dots", nil
+		}
+		if s.isBuiltInID(req.ClientID) {
+			// That is the built-in app: nothing to save, and any older
+			// candidate goes, so Connect GitHub uses the built-in app.
+			return 0, "", s.Store.DeleteSetting(ctx, store.SettingGitHubAppCandidate)
 		}
 		s.Log.Info("GitHub App candidate saved")
 		return 0, "", s.Store.PutSetting(ctx, store.SettingGitHubAppCandidate, appCandidate{ClientID: req.ClientID, SavedAt: s.Now().UTC()})

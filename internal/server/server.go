@@ -107,6 +107,7 @@ func (s *Server) Handler() http.Handler {
 // closing the store, so no loop touches the database after it is closed.
 func (s *Server) Start(ctx context.Context) {
 	s.gh.setBase(ctx)
+	s.healBuiltInCandidate(ctx)
 	s.startFleet(ctx)
 	s.startJobs(ctx)
 }

@@ -349,10 +349,17 @@ export function githubCard(ctx, store, adv) {
     }
   }
 
+  // One more step (your own app, rule B2): GitHub approved, and nothing is
+  // connected until you confirm it's you. Said plainly, so it never reads
+  // as finished.
   function paintConfirm(s) {
     fresh();
-    const ok = h('button', { class: 'btn primary', type: 'button' }, withIcon('check', `Connect as @${s.login}`));
+    const ok = h('button', { class: 'btn primary', type: 'button' }, withIcon('check', `Yes, connect as @${s.login}`));
     const no = h('button', { class: 'btn link small', type: 'button' }, 'Not me');
+    const uid = Number(s.user_id);
+    const avatar = Number.isInteger(uid) && uid > 0
+      ? h('img', { class: 'gh-avatar', src: `https://avatars.githubusercontent.com/u/${uid}?s=80`, alt: '', width: 40, height: 40 })
+      : null;
     const msg = msgEl();
     ok.addEventListener('click', async () => {
       ok.disabled = no.disabled = true;
@@ -368,7 +375,11 @@ export function githubCard(ctx, store, adv) {
       try { await api.githubDeviceCancel(); } catch { /* idempotent */ }
       reload();
     });
-    body.append(line(ok, no), msg);
+    body.append(h('div', { class: 'gh-confirm', 'data-scope': 'gh-confirm' },
+      pill('warn', 'One more step: confirm it\'s you'),
+      h('div', { class: 'row gh-confirm-who' }, avatar, h('strong', { class: 'mono' }, `@${s.login}`)),
+      h('p', { class: 'small muted' }, 'Not connected until you confirm.'),
+      line(ok, no), msg));
     focusIfIdle(ok);
   }
 
