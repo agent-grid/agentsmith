@@ -276,32 +276,23 @@ function outsideProviders(d) {
 }
 
 // Minutes and jobs per provider outside the fleet, each linking to its jobs.
-// minutesSplit is the window's runner minutes, two ways (SPEC §3.1.1):
-//   - exact (unrounded): the share and the majority warning come only from
-//     these, so the shown share is the real ratio up to display rounding;
-//   - shown: each provider's minutes and the fleet's rounded once, by
-//     shown(), for display. outsideShown is the sum of the shown provider
-//     minutes, so the line, the bar's hover minutes and the providers table
-//     add up exactly.
-// The bar's widths use the exact minutes, so it draws the real share too.
-const shown = v => Math.round(v || 0);
+// minutesSplit is the window's runner minutes (SPEC §3.1.1). One rule:
+//   - shares, the majority warning and the bar's widths use the exact
+//     (unrounded) minutes;
+//   - a shown figure is that exact amount rounded to whole minutes, and
+//     anything under 30 s reads "<1 min": the line's outside figure is the
+//     rounded exact outside total, and each provider's (bar hover, table) is
+//     its own rounded exact minutes. So a table's rounded parts need not sum
+//     exactly to the line; the info tip says so.
+const SUB_MINUTE = 0.5; // 30 s, in minutes
+const minText = v => (v > 0 && v < SUB_MINUTE ? '<1' : fmtNum(Math.round(v || 0), 0));
 function minutesSplit(d) {
   const providers = outsideProviders(d).map(p => ({ ...p, minutes: p.minutes || 0 }));
   const rm = d.runner_minutes || {};
   const fleet = isNum(rm.fleet) ? rm.fleet : (d.jobs && d.jobs.minutes) || 0;
   const outside = providers.reduce((a, p) => a + p.minutes, 0);
   const total = fleet + outside;
-  return {
-    fleet, providers, outside, total,
-    pct: total > 0 ? (outside / total) * 100 : null,
-    fleetShown: shown(fleet),
-    outsideShown: providers.reduce((a, p) => a + shown(p.minutes), 0),
-    // What is drawn and listed: providers that show at least 1 min. One
-    // that rounds to 0 adds 0 to outsideShown, so dropping its bar segment
-    // and table row keeps every shown sum exact. Its seconds still count in
-    // the exact share.
-    rows: providers.filter(p => shown(p.minutes) > 0),
-  };
+  return { fleet, providers, outside, total, pct: total > 0 ? (outside / total) * 100 : null };
 }
 
 // shareOf names what the share is of: all runner minutes, or under a
@@ -314,13 +305,13 @@ function shareOf(d) {
 }
 
 function providersPanel(d, win) {
-  const { rows: providers, total } = minutesSplit(d);
+  const { providers, total } = minutesSplit(d);
   if (!providers.length) return null;
   const jobsHref = p => `#/jobs?window=${encodeURIComponent(win)}&provider=${encodeURIComponent(p.provider)}`;
   const cols = [
     { label: 'Provider', cell: p => h('a', { href: jobsHref(p) }, p.name || providerName(p.provider)) },
     { label: 'Jobs', num: true, cell: p => (isNum(p.jobs) ? fmtNum(p.jobs, 0) : kit.dash()) },
-    { label: 'Minutes', num: true, cell: p => fmtNum(shown(p.minutes), 0) },
+    { label: 'Minutes', num: true, cell: p => minText(p.minutes) },
     { label: 'Share of runner minutes', num: true, cell: p => (total > 0 ? fmtPct(((p.minutes || 0) / total) * 100, 0) : kit.dash()) },
   ];
   const panel = panelWith([h('h2', null, `Outside fleet · ${(WINDOW_WORDS[win] || win).toLowerCase()}`)], null,
@@ -333,10 +324,9 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
   const util = d.utilization_pct;
   const utilHot = isNum(util) && util > UTIL_THRESHOLD;
   const lowCov = isNum(d.coverage_pct) && d.coverage_pct < LOW_COVERAGE;
-  const { fleet, rows: providers, outside, total, pct, fleetShown, outsideShown } = minutesSplit(d);
-  // Minutes outside that all round to 0: "<1", not "0" beside a share.
-  const outsideText = outsideShown === 0 && outside > 0 ? '<1' : fmtNum(outsideShown, 0);
-  const top = outsideShown > 0 ? topProviderName(providers) : '';
+  const { fleet, providers, outside, total, pct } = minutesSplit(d);
+  const outsideText = minText(outside);
+  const top = outside > 0 ? topProviderName(providers) : '';
   // Most runner minutes outside the fleet: flagged beside the value, like
   // utilization above its mark, so the line below stays one line.
   const mostlyOutside = isNum(pct) && pct > 50;
@@ -371,7 +361,7 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
       // One split card: the fleet's minutes, then the minutes outside it
       // and their share of all runner minutes; the bar draws both.
       kit.statTile({
-        label: 'Fleet minutes', value: fmtNum(fleetShown, 0), unit: 'min',
+        label: 'Fleet minutes', value: minText(fleet), unit: 'min',
         flag: mostlyOutside ? ui.flag('warn', `Most runner minutes (${fmtPct(pct, 0)}) ran outside the fleet`) : null,
         // One line at every width: the share says what it is a share of, and
         // only the end ("mostly …") is cut, with the whole sentence as title.
@@ -384,7 +374,8 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
           : null,
         meter: kit.stackBar({
           label: 'Runner minutes',
-          format: v => `${fmtNum(shown(v), 0)} min`,
+          format: v => `${minText(v)} min`,
+          minPct: 2, // a provider with any minutes stays a visible sliver
           legend: false,
           segments: [{ label: 'Fleet', value: fleet, tone: 'busy' },
             ...providers.map((p, i) => ({ label: p.name || providerName(p.provider), value: p.minutes, tone: i % 2 ? 'weak' : 'mid' }))],
@@ -392,7 +383,7 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
         info: [
           'Fleet minutes: job minutes (completed − started) on this fleet\'s runners, for jobs created in this window.',
           'Outside fleet: the same, on every other runner, by provider. Fleet + outside = all runner minutes; the share is of all of them.',
-          'Minutes are rounded once, per provider, so the bar and the line add up.',
+          'Shares and minutes use exact seconds; shown minutes are rounded (under 30 s shows as <1 min), so the rounded parts may not add up exactly.',
           'Providers are named from each job\'s runner labels, runner name and runner group.',
           'Other: runners outside the fleet that match no provider, such as a machine without an agent.',
         ],

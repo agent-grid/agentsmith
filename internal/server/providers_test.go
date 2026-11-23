@@ -232,3 +232,17 @@ func TestRunnerMinsShareUnrounded(t *testing.T) {
 		t.Fatalf("no minutes: %+v", z)
 	}
 }
+
+// The same rule as the card (#169, slot 1 at 2c1a185): outside is the
+// rounded exact total (87 s → 1 min, not 0 from per-provider rounding), and
+// outside_pct keeps a sub-minute outside share visible (20 s → 0 min, 1.1%).
+func TestRunnerMinsSmallOutside(t *testing.T) {
+	got := runnerMins(api.RunnerMinutes{Fleet: 30, Outside: 87.0 / 60, Total: 30 + 87.0/60})
+	if got.Outside != 1 || got.OutsidePct == nil || *got.OutsidePct <= 0 {
+		t.Fatalf("87 s: %+v", got)
+	}
+	got = runnerMins(api.RunnerMinutes{Fleet: 30, Outside: 20.0 / 60, Total: 30 + 20.0/60})
+	if got.Outside != 0 || got.OutsidePct == nil || math.Abs(float64(*got.OutsidePct)-1.1) > 0.05 {
+		t.Fatalf("20 s: %+v (pct %v)", got, got.OutsidePct)
+	}
+}
