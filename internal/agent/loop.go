@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
+	"github.com/agent-grid/agentsmith/internal/agent/provision"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/runner"
 	"github.com/agent-grid/agentsmith/internal/version"
@@ -87,6 +88,12 @@ type agentLoop struct {
 	// preflighted is the server URL whose info endpoint holds our protocol
 	// (agents above protocol 2 only).
 	preflighted string
+	// prov runs provision orders (SPEC.md §3.5); nil disables them.
+	prov *provision.Executor
+	// loadAllow reads the root-owned allowlist; provAllow is the last one
+	// read and provWarned the last problem logged.
+	loadAllow  func() ([]string, error)
+	provWarned string
 }
 
 // refusedBackoff is how often a refused agent sends a heartbeat.
@@ -174,7 +181,23 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 			beat.Runners = beat.Runners[:0]
 		}
 	}
-	a.send(ctx, beat)
+	var allow []string
+	if a.prov != nil {
+		allow = a.allowlist()
+		if allow != nil {
+			beat.Provision = a.prov.Capability(allow)
+			a.prov.Retry()
+		}
+	}
+	if result, ok := a.send(ctx, beat); ok && a.prov != nil {
+		// Orders are taken only while this machine allows provisioning;
+		// without the allowlist they are ignored, not recorded.
+		if allow != nil {
+			a.prov.Apply(result.Provision, allow, beat.Provision)
+		} else if len(result.Provision) > 0 {
+			a.warnProvision("provision orders ignored: provisioning is not enabled on this machine")
+		}
+	}
 	if first && discoveryErr == nil && ctx.Err() == nil {
 		// The answer to the first heartbeat (a drain requested while the
 		// machine was down) applies before anything starts.
@@ -347,29 +370,52 @@ func (a *agentLoop) reload() {
 	a.cfg, a.cfgFile = cfg, version
 }
 
-func (a *agentLoop) send(ctx context.Context, beat api.Heartbeat) {
+// allowlist is the root-owned allowlist, nil when provisioning is off.
+func (a *agentLoop) allowlist() []string {
+	allow, err := a.loadAllow()
+	switch {
+	case err == nil && len(allow) > 0:
+		a.provWarned = ""
+		return allow
+	case err == nil, errors.Is(err, os.ErrNotExist):
+		return nil
+	default:
+		a.warnProvision("provisioning is off: " + err.Error())
+		return nil
+	}
+}
+
+func (a *agentLoop) warnProvision(msg string) {
+	if a.provWarned != msg {
+		a.provWarned = msg
+		log.Print(msg)
+	}
+}
+
+// send posts one heartbeat; ok and the response when the server took it.
+func (a *agentLoop) send(ctx context.Context, beat api.Heartbeat) (api.HeartbeatResponse, bool) {
 	now := beat.SentAt
 	sentFor := a.cfg.MachineID
 	if a.refused != nil && now.Before(a.nextSend) {
-		return
+		return api.HeartbeatResponse{}, false
 	}
 	base, err := parseServerURL(a.cfg.ServerURL, a.cfg.AllowHTTP)
 	if err != nil {
 		log.Print("invalid server transport configuration")
-		return
+		return api.HeartbeatResponse{}, false
 	}
 	if protocolVersion > 2 && a.preflighted != a.cfg.ServerURL {
 		refused, err := preflight(ctx, a.client, base)
 		switch {
 		case refused != nil:
 			a.refuse(now, refused)
-			return
+			return api.HeartbeatResponse{}, false
 		case err != nil:
 			if ctx.Err() == nil {
 				log.Printf("server info check failed: %v", err)
 				a.setState(now, config.ServerState{State: config.StateUnreachable})
 			}
-			return
+			return api.HeartbeatResponse{}, false
 		}
 		a.preflighted = a.cfg.ServerURL
 	}
@@ -391,6 +437,7 @@ func (a *agentLoop) send(ctx context.Context, beat api.Heartbeat) {
 			next.ProtocolMin, next.ProtocolMax = result.Server.ProtocolMin, result.Server.ProtocolVersion
 		}
 		a.setState(now, next)
+		return result, true
 	case status == http.StatusUnauthorized:
 		log.Print("credential revoked; run agentsmith join again")
 		a.revoked = true
@@ -404,6 +451,7 @@ func (a *agentLoop) send(ctx context.Context, beat api.Heartbeat) {
 			a.setState(now, config.ServerState{State: config.StateUnreachable})
 		}
 	}
+	return api.HeartbeatResponse{}, false
 }
 
 // refuse records a 426 (or a local protocol refusal): one log line when the

@@ -1,0 +1,257 @@
+package provision
+
+import (
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+)
+
+type fakeMachine struct {
+	mu       sync.Mutex
+	adds     []api.RunnerSpec
+	tokens   []string
+	removes  []string
+	busy     bool
+	addErr   error
+	managed  int
+	draining bool
+	root     bool
+	now      time.Time
+}
+
+var errBusy = errors.New("busy")
+
+func (f *fakeMachine) machine(home string) Machine {
+	return Machine{
+		Home: home,
+		Add: func(_ context.Context, _ string, spec api.RunnerSpec, token string, _ io.Writer) ([]api.AddedRunner, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.adds, f.tokens = append(f.adds, spec), append(f.tokens, token)
+			if f.addErr != nil {
+				return nil, f.addErr
+			}
+			var out []api.AddedRunner
+			for i := range spec.Count {
+				out = append(out, api.AddedRunner{Name: "build-1-" + string(rune('a'+i)), Repo: spec.Repo})
+			}
+			return out, nil
+		},
+		Remove: func(_ context.Context, _, name, _ string, _ io.Writer) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if f.busy {
+				return errBusy
+			}
+			f.removes = append(f.removes, name)
+			return nil
+		},
+		Busy:     errBusy,
+		RunnerID: func(_, name string) int64 { return int64(100 + len(name)) },
+		Managed:  func() int { return f.managed },
+		Draining: func() bool { return f.draining },
+		Root:     func() bool { return f.root },
+		Now:      func() time.Time { return f.now },
+	}
+}
+
+const (
+	id1 = "0123456789abcdef0123456789abcdef"
+	id2 = "fedcba9876543210fedcba9876543210"
+	id3 = "00000000000000000000000000000003"
+)
+
+// waitState polls until order id reaches state.
+func waitState(t *testing.T, e *Executor, id, state string) Record {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		e.mu.Lock()
+		i := e.index(id)
+		var r Record
+		if i >= 0 {
+			r = e.records[i]
+		}
+		e.mu.Unlock()
+		if r.State == state {
+			return r
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("order %s never reached %s: %+v", id, state, e.Recent(10))
+	return Record{}
+}
+
+func addOrder(id, repo string, now time.Time) api.ProvisionOrder {
+	return api.ProvisionOrder{ID: id, Kind: api.ProvisionAdd, Repo: repo, Count: 2, Labels: []string{"agentsmith"},
+		RegistrationToken: "REGTOKEN_FAKE", ExpiresAt: now.Add(time.Hour)}
+}
+
+// An allowed add order runs once, in the background, with the agent's own
+// fixed labels and the repo the order names; its report carries the names
+// and GitHub ids, and is acknowledged once the server stops listing it.
+func TestExecutorAddOnceAndAck(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	home := t.TempDir()
+	f := &fakeMachine{now: time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)}
+	e, err := NewExecutor(ctx, f.machine(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	allow := []string{"acme/web"}
+	order := addOrder(id1, "Acme/Web", f.now)
+	e.Apply([]api.ProvisionOrder{order}, allow, nil)
+	r := waitState(t, e, id1, api.ProvisionRegistered)
+	if len(r.RunnerNames) != 2 || len(r.RunnerIDs) != 2 || f.adds[0].Repo != "acme/web" || f.tokens[0] != "REGTOKEN_FAKE" {
+		t.Fatalf("record %+v, adds %+v", r, f.adds)
+	}
+	// Re-delivery of the same id (with or without its token) never runs again.
+	e.Apply([]api.ProvisionOrder{order, {ID: id1}}, allow, nil)
+	time.Sleep(50 * time.Millisecond)
+	if len(f.adds) != 1 {
+		t.Fatalf("ran %d times", len(f.adds))
+	}
+	// Reported, then dropped by the server: acknowledged, no longer reported.
+	sent := e.Capability(allow)
+	if len(sent.Reports) != 1 || sent.Reports[0].State != api.ProvisionRegistered {
+		t.Fatalf("reports %+v", sent.Reports)
+	}
+	e.Apply([]api.ProvisionOrder{{ID: id1}}, allow, sent) // still listed: keep reporting
+	if len(e.Capability(allow).Reports) != 1 {
+		t.Fatal("acked while still listed")
+	}
+	e.Apply(nil, allow, sent)
+	if got := e.Capability(allow).Reports; len(got) != 0 {
+		t.Fatalf("still reported: %+v", got)
+	}
+	// The record survives a restart, so the id is still never re-run.
+	cancel()
+	ctx2, cancel2 := context.WithCancel(t.Context())
+	defer cancel2()
+	e2, err := NewExecutor(ctx2, f.machine(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e2.Apply([]api.ProvisionOrder{order}, allow, nil)
+	time.Sleep(50 * time.Millisecond)
+	if len(f.adds) != 1 {
+		t.Fatal("re-ran after restart")
+	}
+}
+
+// Everything the agent refuses, whatever the server says.
+func TestExecutorRefusals(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f := &fakeMachine{now: time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)}
+	e, err := NewExecutor(ctx, f.machine(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	allow := []string{"acme"}
+	n := 0
+	try := func(change func(*api.ProvisionOrder), setup func(), want string) {
+		t.Helper()
+		n++
+		o := addOrder(strings.Repeat("1", 30)+string(rune('a'+n/6))+string(rune('a'+n%6)), "acme/web", f.now)
+		if change != nil {
+			change(&o)
+		}
+		f.root, f.draining, f.managed = false, false, 0
+		if setup != nil {
+			setup()
+		}
+		e.Apply([]api.ProvisionOrder{o}, allow, nil)
+		r := waitState(t, e, o.ID, api.ProvisionRefused)
+		if !strings.Contains(r.Error, want) {
+			t.Errorf("error %q, want %q", r.Error, want)
+		}
+	}
+	try(func(o *api.ProvisionOrder) { o.Repo = "evil/web" }, nil, "not allowed")
+	try(func(o *api.ProvisionOrder) { o.Repo = "acme/web/../x" }, nil, "not allowed")
+	try(nil, func() { f.root = true }, "root")
+	try(nil, func() { f.draining = true }, "draining")
+	try(func(o *api.ProvisionOrder) { o.ExpiresAt = f.now }, nil, "expired")
+	try(func(o *api.ProvisionOrder) { o.Count = 9 }, nil, "count")
+	try(func(o *api.ProvisionOrder) { o.Labels = []string{"self-hosted"} }, nil, "fixed list")
+	try(func(o *api.ProvisionOrder) { o.Labels = []string{"as-Bad"} }, nil, "fixed list")
+	try(nil, func() { f.managed = 15 }, "16-runner limit")
+	try(func(o *api.ProvisionOrder) { o.RegistrationToken = "" }, nil, "token")
+	try(func(o *api.ProvisionOrder) { o.Kind = api.ProvisionRemove; o.RunnerName = "someone-elses" }, nil, "not a runner this agent created")
+	try(func(o *api.ProvisionOrder) { o.Kind = "exec" }, nil, "unknown")
+	if len(f.adds) != 0 {
+		t.Fatalf("a refused order ran: %+v", f.adds)
+	}
+	// Ids that are not 128-bit hex are ignored outright.
+	e.Apply([]api.ProvisionOrder{addOrder("../../x", "acme/web", f.now)}, allow, nil)
+	if e.index("../../x") >= 0 {
+		t.Fatal("bad id recorded")
+	}
+}
+
+// A failed add reports a fixed template and an excerpt without the token.
+// A remove runs only for a runner an order created, waits while it is
+// busy, and is never forced.
+func TestExecutorFailureAndRemove(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f := &fakeMachine{now: time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC), addErr: errors.New("config.sh failed with token REGTOKEN_FAKE\nline 2")}
+	e, err := NewExecutor(ctx, f.machine(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	allow := []string{"acme/web"}
+	e.Apply([]api.ProvisionOrder{addOrder(id1, "acme/web", f.now)}, allow, nil)
+	r := waitState(t, e, id1, api.ProvisionFailed)
+	if strings.Contains(r.Error, "REGTOKEN_FAKE") || strings.Contains(r.Error, "\n") || !strings.HasPrefix(r.Error, "could not create runners: ") {
+		t.Fatalf("error %q", r.Error)
+	}
+	f.addErr = nil
+	e.Apply([]api.ProvisionOrder{addOrder(id2, "acme/web", f.now)}, allow, nil)
+	created := waitState(t, e, id2, api.ProvisionRegistered)
+	f.busy = true
+	remove := api.ProvisionOrder{ID: id3, Kind: api.ProvisionRemove, Repo: "acme/web", RunnerName: created.RunnerNames[0],
+		RemovalToken: "REMTOKEN_FAKE", ExpiresAt: f.now.Add(time.Hour)}
+	e.Apply([]api.ProvisionOrder{remove}, allow, nil)
+	waitState(t, e, id3, api.ProvisionWaitingIdle)
+	f.mu.Lock()
+	f.busy = false
+	f.mu.Unlock()
+	e.Retry()
+	r = waitState(t, e, id3, api.ProvisionRemoved)
+	if len(f.removes) != 1 || f.removes[0] != created.RunnerNames[0] || r.RunnerNames[0] != created.RunnerNames[0] {
+		t.Fatalf("removes %v, record %+v", f.removes, r)
+	}
+}
+
+// An order running when the agent stopped is never resumed.
+func TestExecutorInterruptedOrderFails(t *testing.T) {
+	home := t.TempDir()
+	f := &fakeMachine{now: time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)}
+	ctx, cancel := context.WithCancel(t.Context())
+	e, err := NewExecutor(ctx, f.machine(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Lock()
+	e.records = append(e.records, Record{ID: id1, Kind: api.ProvisionAdd, Repo: "acme/web", State: api.ProvisionCreating})
+	if err := e.save(); err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Unlock()
+	cancel()
+	e2, err := NewExecutor(t.Context(), f.machine(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := e2.Recent(1)[0]; r.State != api.ProvisionFailed || !strings.Contains(r.Error, "interrupted") {
+		t.Fatalf("%+v", r)
+	}
+}

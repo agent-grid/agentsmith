@@ -169,7 +169,7 @@ enroll or upgrade this machine.
   sh install.sh --server [--from-dist DIR] [--listen ADDR] [--public-url URL]
                 [--insecure-http] [--user NAME] [--non-interactive]
   sh install.sh [--join URL [--join-token-file FILE] [--allow-http] [--name NAME]
-                [--re-enroll] [--user NAME]] [--non-interactive]
+                [--re-enroll] [--user NAME] [--provision-allow LIST]] [--non-interactive]
   sh install.sh --upgrade URL [--allow-http] [--allow-downgrade] [--non-interactive]
 
   --server           set up the dashboard on this machine (as root or with
@@ -195,6 +195,11 @@ enroll or upgrade this machine.
   --allow-http       allow a plain http:// dashboard URL (encrypted overlay only)
   --allow-downgrade  let --upgrade install an older or unordered build
   --re-enroll        with --join: enroll again under a new identity
+  --provision-allow LIST
+                     with --join: accept the dashboard's runner orders for
+                     these repos (owner/repo) or whole owners, comma-separated.
+                     Written root-owned; allowing an owner trusts every repo
+                     admin in it. Prints what the machine will accept
   --name NAME        display name for this machine on the dashboard
   --user NAME        as root, with --join: run the agent as this existing
                      account instead of the 'agentsmith' account the
@@ -1217,6 +1222,34 @@ install_service() { # bin
 	fi
 }
 
+# Writes the root-owned allowlist of repos (or owners) whose runner orders
+# this machine accepts (SPEC.md §3.5), then prints it. Root runs only the
+# protected copy, after checking its SHA-256. The machine is already
+# enrolled, so a failure here warns with the command to run instead.
+allow_provisioning() {
+	if ! root_owned "$install_dir" || ! root_owned "$bin"; then
+		warn "runner orders were not allowed: that needs a root-owned agentsmith; run: sudo $bin agent provision allow ENTRY"
+		return 0
+	fi
+	if [ "$(id -u)" != 0 ]; then
+		sudo_note "allowing runner orders for $provision_allow"
+	fi
+	old_ifs=$IFS
+	IFS=,
+	# shellcheck disable=SC2086 # split on commas on purpose; entries are checked
+	set -- $provision_allow
+	IFS=$old_ifs
+	for entry in "$@"; do
+		as_root /bin/sh -c "$root_script" sh exec "$install_dir" agentsmith "$want" agent provision allow "$entry" </dev/null >/dev/null ||
+			{ warn "could not allow runner orders for $entry; run: sudo $bin agent provision allow $entry"; return 0; }
+		case "$entry" in
+		*/*) ;;
+		*) say "note: allowing $entry trusts every repo admin in $entry; allow single repos ($entry/REPO) to trust fewer people" ;;
+		esac
+	done
+	"$bin" agent provision list </dev/null || true
+}
+
 # Upgrades the agent of this enrolled machine with `agentsmith upgrade`. As
 # root (or through sudo) only the protected copy runs, after root checked it;
 # otherwise the verified download runs as this user. It never installs a
@@ -1605,6 +1638,7 @@ main() {
 	re_enroll=0
 	join_token_file=""
 	svc_user=""
+	provision_allow=""
 	init_listen=""
 	init_public_url=""
 	init_insecure_http=0
@@ -1705,6 +1739,15 @@ main() {
 			allow_http=1
 			shift
 			;;
+		--provision-allow)
+			[ $# -ge 2 ] || die_usage "--provision-allow needs owner/repo (or owner), comma-separated"
+			provision_allow=$2
+			shift 2
+			;;
+		--provision-allow=*)
+			provision_allow=${1#--provision-allow=}
+			shift
+			;;
 		--allow-downgrade)
 			allow_downgrade=1
 			shift
@@ -1744,6 +1787,12 @@ main() {
 		# same way, with nothing downloaded.
 		from_dist=$(CDPATH='' cd -P -- "$from_dist" 2>/dev/null && pwd -P) ||
 			die_usage "--from-dist: no such directory"
+	fi
+	if [ -n "$provision_allow" ]; then
+		[ "$mode" = join ] || die_usage "--provision-allow only applies with --join"
+		case "$provision_allow" in
+		-* | *[!A-Za-z0-9._/,-]* | *,,* | ,* | *,) die_usage "--provision-allow takes owner/repo or owner entries, comma-separated" ;;
+		esac
 	fi
 	case "$mode" in
 	install)
@@ -1885,6 +1934,9 @@ main() {
 				join_token=""
 				say "this machine is already enrolled with $server_url; upgrading its agent instead"
 				say "the join token was not used and will expire; no runner was created from it (agentsmith runner add does that)"
+				if [ -n "$provision_allow" ]; then
+					say "--provision-allow was not applied; to accept runner orders, run: sudo agentsmith agent provision allow $(printf '%s' "$provision_allow" | cut -d, -f1)"
+				fi
 				mode=upgrade
 			fi
 			;;
@@ -1962,6 +2014,9 @@ main() {
 	elif [ "$mode" = join ]; then
 		join_machine "$bin"
 		install_service "$bin"
+		if [ -n "$provision_allow" ]; then
+			allow_provisioning
+		fi
 		if [ "$runner_failed" = 1 ]; then
 			die "enrolled and the agent service is installed, but the runner was not created (see the warning above)"
 		fi

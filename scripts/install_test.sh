@@ -854,6 +854,17 @@ for sh in $shells; do
 	inst AGENTSMITH_BASE_URL="$base/good" AGENTSMITH_INSTALL_DIR="$dir" -- --join-token-file /dev/null
 	check "rejects --join-token-file without --join with exit 2" eval '[ "$rc" = 2 ] && nothing_installed "$dir"'
 
+	# --provision-allow (SPEC.md §3.5): only with --join, entries checked
+	# before anything is downloaded.
+	dir=$(fresh_dir)
+	inst AGENTSMITH_BASE_URL="$base/good" AGENTSMITH_INSTALL_DIR="$dir" -- --provision-allow acme/web
+	check "rejects --provision-allow without --join with exit 2" eval '[ "$rc" = 2 ] && has "$out" "only applies with --join" && nothing_installed "$dir"'
+	for bad in 'acme/web;id' '-acme' 'acme,,web' 'acme web' ',acme'; do
+		dir=$(fresh_dir)
+		inst AGENTSMITH_BASE_URL="$base/good" AGENTSMITH_INSTALL_DIR="$dir" -- --join "$url" --provision-allow "$bad"
+		check "rejects --provision-allow '$bad' with exit 2" eval '[ "$rc" = 2 ] && has "$out" "owner/repo or owner entries" && nothing_installed "$dir"'
+	done
+
 	dir=$(fresh_dir)
 	inst AGENTSMITH_BASE_URL="$base/good" AGENTSMITH_INSTALL_DIR="$dir" -- --name build-1
 	check "rejects --name without --join" eval '[ "$rc" != 0 ] && nothing_installed "$dir"'

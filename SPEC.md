@@ -610,7 +610,9 @@ serving ──drain──▶ pending ──agent reports this rev──▶ drain
 [r-svcjs]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutbin/RunnerService.js#L30-L40
 [r-unit]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutbin/actions.runner.service.template#L9-L11
 
-### 3.5 Run a repo on the fleet (design, not built)
+### 3.5 Run a repo on the fleet (design; agent side built)
+
+Status: the agent side is built (PR 1): the root-owned allowlist and its CLI, the installer's `--provision-allow`, `Heartbeat.provision`, and taking, running and reporting orders. The server side (minting and delivery), the UI and routing follow.
 
 The core loop for a new user: GitHub connected, machines added, now *make my repo's jobs run here*. Today the only routes are a runner spec at join time and `agentsmith runner add` on each machine. This adds one dashboard flow for many machines, from repo to first green job, and then lets the owner see and change where jobs run (routing). The shared app stays read-only (§4.1), and observed runners are never touched.
 
@@ -636,7 +638,8 @@ A provision order is the **second instruction** a server can give an agent, afte
   - It builds the URL itself as `https://github.com/<owner>/<repo>` from the validated repo. A server-supplied URL is ignored. No GitHub Enterprise Server in this version.
   - Labels are only the default set plus fixed ones the order names from a closed list: `agentsmith`, and the rule labels `as-<slug>` described under Routing rules (`as-` plus 1–32 of `[a-z0-9-]`). Anything else is refused.
   - It names runners and directories itself (`<hostname-slug>-<4 hex>`, as `runner add` does). Directories are created exclusively, never `--replace`, so an order can never reuse, collide with or replace any runner's directory, observed or managed.
-- **Visible on the machine.** `agentsmith status` lists the allowlist and the last 10 orders (id, repo, count, state, time); `agentsmith runner list` marks runners created by an order.
+- **Visible on the machine.** `agentsmith status` lists the allowlist and the last 10 orders (time, the first 8 characters of the id, kind, repo, count, state); `agentsmith runner list` shows a runner an order created as `managed (order)`.
+- **Where orders are kept.** `provision-orders.json` in the agent home (`0600`, through a rename): per order its id, kind, repo, count, state, runner names and ids, error and time, the last 50, never a token. An order that was running when the agent stopped is marked `failed` ("interrupted") on start and never resumed. A root agent takes no orders at all.
 - **What a compromised dashboard gains**, with these rules: the pasted token during the minutes of a request, and the ability to add runners **for the repos (or owners' repos) the machine's operator allowed**, on that machine. Those runners run that owner's own workflows. It cannot register a runner for an attacker's repo, so it gains no new way to run its own code on a machine. Without the allowlist it could, which is why the allowlist is required, not optional.
 
 #### The flow
