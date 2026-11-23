@@ -583,6 +583,19 @@ func pool(p api.CapacityPool) mcp.Pool {
 	}
 }
 
+// mcpCapacityFleetWide names capacity's fleet-wide fields as the MCP result
+// spells them; queue rows aren't in it, so every field but project is.
+func mcpCapacityFleetWide(names []string) []string {
+	var out []string
+	for _, n := range names {
+		if n == "merges_per_day_target" {
+			n = "target_merges_per_day"
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
 // hintCode maps a capacity hint (fixed sentences in internal/analytics) to a
 // fixed code and its pool.
 func hintCode(text string) mcp.HintCode {
@@ -632,7 +645,11 @@ func (s *Server) toolCapacity(ctx context.Context, raw json.RawMessage) (any, in
 	}
 	out := mcp.Capacity{AsOf: mcp.Time(s.mcpNow()), Window: c.Window, TargetMergesPerDay: mcp.Dec(c.MergesPerDayTarget),
 		Fleet: pool(c.Fleet), Pools: []mcp.Pool{}, WallWorkflow: mcp.Clean(c.WallWorkflow), WallP95S: mcp.Seconds(c.WallP95S),
-		Hints: []mcp.HintCode{}, Repos: cleanRepos(c.Repos), FleetWide: c.FleetWide}
+		Hints: []mcp.HintCode{}, Repos: cleanRepos(c.Repos), FleetWide: mcpCapacityFleetWide(c.FleetWide)}
+	if p := c.Project; p != nil {
+		out.Project = &mcp.CapacityProject{MergesPerDayObserved: mcp.Dec(p.MergesPerDayObserved), RunnerMinutesPerMerge: mcp.DecPtr(p.RunnerMinutesPerMerge),
+			RunnerMinutesPerDayUsed: mcp.Dec(p.RunnerMinutesPerDay), RunnerMinutesSharePct: mcp.PctPtr(p.SharePct), LoadPts: mcp.DecPtr(p.LoadPts)}
+	}
 	for _, p := range c.Pools {
 		out.Pools = append(out.Pools, pool(p))
 	}

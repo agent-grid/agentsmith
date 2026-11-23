@@ -204,10 +204,21 @@ type Capacity struct {
 	WallWorkflow       string     `json:"wall_workflow,omitempty"`
 	WallP95S           *int64     `json:"wall_p95_s,omitempty"`
 	Hints              []HintCode `json:"hints"`
-	// Repos is the project filter applied (SPEC §7.1): demand counts those
-	// repos; FleetWide lists the pool fields (supply) it doesn't narrow.
-	Repos     []string `json:"repos,omitempty"`
-	FleetWide []string `json:"fleet_wide,omitempty"`
+	// Repos is the project filter applied (SPEC §7.1). The answer stays the
+	// fleet's, from all demand, and FleetWide names those fields; Project is
+	// the selected repos' own demand and share.
+	Repos     []string         `json:"repos,omitempty"`
+	FleetWide []string         `json:"fleet_wide,omitempty"`
+	Project   *CapacityProject `json:"project,omitempty"`
+}
+
+// CapacityProject is capacity's project: the filtered repos' own demand.
+type CapacityProject struct {
+	MergesPerDayObserved    Dec  `json:"merges_per_day_observed"`
+	RunnerMinutesPerMerge   *Dec `json:"runner_minutes_per_merge,omitempty"`
+	RunnerMinutesPerDayUsed Dec  `json:"runner_minutes_per_day_used"`
+	RunnerMinutesSharePct   *Pct `json:"runner_minutes_share_pct,omitempty"`
+	LoadPts                 *Dec `json:"load_pts,omitempty"`
 }
 
 // FailureGroup is recent failures of one job.
@@ -469,7 +480,12 @@ var CapacitySchema = Obj(map[string]Schema{
 		"pool": Str(""),
 	}, "code"), ""),
 	"repos":      Arr(Untrusted(""), "The project filter applied."),
-	"fleet_wide": Arr(Str(""), "Pool fields the filter doesn't narrow."),
+	"fleet_wide": Arr(Str(""), "Fields the filter doesn't narrow: load, headroom and hints always come from all demand."),
+	"project": Obj(map[string]Schema{
+		"merges_per_day_observed": Num(""), "runner_minutes_per_merge": Num(""), "runner_minutes_per_day_used": Num(""),
+		"runner_minutes_share_pct": Num("Their share of the fleet's runner minutes used."),
+		"load_pts":                 Num("Their part of fleet.load_pct."),
+	}, "merges_per_day_observed", "runner_minutes_per_day_used"),
 }, "as_of", "window", "target_merges_per_day", "fleet", "pools", "hints")
 
 // RecentFailuresSchema is recent_failures's outputSchema.

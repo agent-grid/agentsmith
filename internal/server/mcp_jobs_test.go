@@ -583,8 +583,8 @@ func TestMCPSyncStaleWithAppOnly(t *testing.T) {
 
 // The project filter on MCP (SPEC §5.5, §7.1): read tools take repos (watched
 // repos, at most 20) with the UI's rules; repo and repos together is an input
-// error; fleet_summary and capacity narrow job numbers only and say what is
-// fleet-wide.
+// error; fleet_summary narrows job numbers only, capacity stays the fleet's
+// and adds the selected repos' share, and both say what is fleet-wide.
 func TestMCPProjectFilter(t *testing.T) {
 	s := jobTestServer(t, true)
 	if err := s.seedDemo(t.Context()); err != nil {
@@ -637,9 +637,24 @@ func TestMCPProjectFilter(t *testing.T) {
 	if len(items(capOne, "fleet_wide")) == 0 || capAll["fleet_wide"] != nil {
 		t.Fatalf("capacity fleet_wide: %v / %v", capOne["fleet_wide"], capAll["fleet_wide"])
 	}
-	fleet := func(m map[string]any, k string) any { return m["fleet"].(map[string]any)[k] }
-	if fmt.Sprint(fleet(capAll, "machines")) != fmt.Sprint(fleet(capOne, "machines")) {
-		t.Fatal("capacity: supply changed with repos")
+	// Load, headroom, pools and hints come from all demand (review of #162):
+	// a filter never lowers the load or hides a capacity warning.
+	for _, k := range []string{"fleet", "pools", "hints", "target_merges_per_day", "wall_p95_s"} {
+		if fmt.Sprint(capAll[k]) != fmt.Sprint(capOne[k]) {
+			t.Fatalf("capacity %s moved with repos:\nall %v\none %v", k, capAll[k], capOne[k])
+		}
+	}
+	for _, f := range items(capOne, "fleet_wide") {
+		if _, ok := capOne[f.(string)]; !ok && f != "wall_workflow" && f != "wall_p95_s" {
+			t.Fatalf("capacity fleet_wide names %q, which it doesn't carry", f)
+		}
+	}
+	proj, ok := capOne["project"].(map[string]any)
+	if capAll["project"] != nil || !ok || proj["runner_minutes_per_day_used"] == nil {
+		t.Fatalf("capacity project: all %v, one %v", capAll["project"], capOne["project"])
+	}
+	if share, ok := proj["runner_minutes_share_pct"].(float64); ok && (share <= 0 || share >= 100) {
+		t.Fatalf("capacity project share %v", share)
 	}
 
 	many := make([]any, 21)
