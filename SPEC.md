@@ -610,9 +610,9 @@ serving ──drain──▶ pending ──agent reports this rev──▶ drain
 [r-svcjs]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutbin/RunnerService.js#L30-L40
 [r-unit]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutbin/actions.runner.service.template#L9-L11
 
-### 3.5 Run a repo on the fleet (design; agent side built)
+### 3.5 Run a repo on the fleet (design; agent and server sides built)
 
-Status: the agent side is built (PR 1): the root-owned allowlist and its CLI, the installer's `--provision-allow`, `Heartbeat.provision`, and taking, running and reporting orders. The server side (minting and delivery), the UI and routing follow.
+Status: the agent side is built (PR 1): the root-owned allowlist and its CLI, the installer's `--provision-allow`, `Heartbeat.provision`, and taking, running and reporting orders. The server side is built (PR 2): eligibility, the one-token request, minting, delivery, order status and audit, with the UI API rows below. The UI and routing follow.
 
 The core loop for a new user: GitHub connected, machines added, now *make my repo's jobs run here*. Today the only routes are a runner spec at join time and `agentsmith runner add` on each machine. This adds one dashboard flow for many machines, from repo to first green job, and then lets the owner see and change where jobs run (routing). The shared app stays read-only (§4.1), and observed runners are never touched.
 
@@ -872,19 +872,23 @@ type ProvisionOrder struct {
   - It records each order id and its final state in its own state (`orders`, the last 50), never the token.
   - It resends a report until the order's id leaves the server's response.
 - **The server:**
-  - **Storage:** per order: id, request or rule id, repo, machine, kind, count, labels, state, runner names and ids, error and times (table `provision_orders`, a migration). Never a token.
-  - **On restart:** undelivered orders become `expired`.
-  - **Reports:** it accepts a report only for an order of that machine.
-  - **Delivery:** it sends an order only when the machine's reported `allow` names the repo or its owner.
+  - **Storage:** per order: id, request or rule id, repo, machine, kind, count, labels, state, runner names and ids, error and times (tables `provision_requests` and `provision_orders`, migration v9). Never a token. The allowlist a machine last advertised is kept on its row (`provision_allow_json`, NULL when its last heartbeat carried no `provision`).
+  - **Order states:** the agent's states plus the server's own: `waiting` (minted, no report yet), `expired`, `cancelled`. `online` is derived when shown: a `registered` order whose runners all show a listener in the snapshot or `online` in GitHub's runner list.
+  - **Listing:** an order is listed in the reply while it is open (`waiting`, `accepted`, `creating`, `waiting_idle`). Its token goes with it only while it is `waiting` and unreported. A final report removes it from the same reply, so the agent acknowledges it.
+  - **On restart:** undelivered orders become `expired`. A delivered but unreported order stays `waiting` without its token until a report or its expiry.
+  - **Reports:** it accepts a report only for an order of that machine. A late report for an `expired` order is still recorded.
+  - **Delivery:** it sends an order only when the machine's reported `allow` names the repo or its owner. A failing allowlist, root or transport check holds the order (it waits, then expires). A drain refuses it (`refused`, "Draining"), and a revoke cancels it; both drop its token at once.
+  - **Eligibility detail:** "Agent too old" is told apart from "Provisioning not enabled here" by version: an agent that sends no `provision` and whose version is behind the server's is too old. A root agent sends no `provision`, so it shows the root line, not the allowlist fix.
+  - **Repo checks:** a failed read of the fork-PR policy stops the request, like a refusal; it is never read as "off".
 
 **UI API (§5.2).**
 
 | Method | Path | Request → Response |
 |---|---|---|
-| GET | `/api/ui/repos/{owner}/{repo}/runners` | `RepoRunners`: `runners` (machine, name, managed, status, busy, labels), `machines` (`{id, name, os, arch, eligible, default, reason, fix, other_repos, trust_warning}`), `last_fleet_job_at`, `credential` (`provision` \| `none`), `requests` (open `ProvisionRequestState`s) |
+| GET | `/api/ui/repos/{owner}/{repo}/runners` | `RepoRunners`: `watched`, `runners` (machine, name, managed, status, busy, labels), `machines` (`{id, name, os, arch, eligible, default, reason, fix, offline_since, other_repos, trust_warning, managed_runners}`; `reason` is a fixed code: `offline`, `agent_too_old`, `provision_off`, `repo_not_allowed`, `root`, `draining`, `os`, `runner_limit`, `in_progress`; `trust_warning` is `same_owner` or `other_owner`), `last_fleet_job_at`, `credential` (`provision` \| `none`), `requests` (the repo's undismissed `ProvisionRequestState`s of the last 7 days) |
 | POST | `/api/ui/repos/{owner}/{repo}/provision` | `ProvisionRequest` `{machines: [{machine_id, count, ack_trust?}], token?, remember?, password?}` → 202 `ProvisionRequestState`. `token` is write-only, never echoed or logged; `password` is required with `remember` |
-| GET | `/api/ui/provision-requests/{id}` | `ProvisionRequestState`: `{id, repo, created_at, created_by, labels, runs_on: [string], machines: [{machine_id, name, count, state, runner_names, error, updated_at, expires_at}], first_job?}` |
-| DELETE | `/api/ui/provision-requests/{id}` | Cancels undelivered orders and drops their tokens. Delivered ones run on |
+| GET | `/api/ui/provision-requests/{id}` | `ProvisionRequestState`: `{id, repo, created_at, created_by, labels, runs_on: [string], open, machines: [{machine_id, name, os, arch, count, state, runner_names, error, updated_at, expires_at}], first_job?: {job_id, name, machine, machine_id, started_at, duration_s?, url}, dismissed_at?}` |
+| DELETE | `/api/ui/provision-requests/{id}` | Cancels undelivered orders and drops their tokens. Delivered ones run on. A request with nothing left open is also dismissed from the repo page. 204 |
 | GET | `/api/ui/repos/{owner}/{repo}/test-workflow` | `{path, exists, run_url, yaml}` |
 | GET | `/api/ui/repos/{owner}/{repo}/routing` | `Routing`: per workflow job `{workflow, job, labels, machines: [{machine_id, eligible_runners, reason}], rules}` |
 | GET | `/api/ui/jobs/{id}/placement` | `Placement`: the why-here line and its facts |

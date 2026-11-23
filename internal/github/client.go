@@ -113,6 +113,14 @@ func New(base, token, version string) (*Client, error) {
 
 type Repo struct {
 	DefaultBranch string `json:"default_branch"`
+	Private       bool   `json:"private"`
+	Visibility    string `json:"visibility"` // public | private | internal
+}
+
+// ForkPRPolicy is the fork pull request workflow policy of a private or
+// internal repo (GET …/actions/permissions/fork-pr-workflows-private-repos).
+type ForkPRPolicy struct {
+	RunWorkflows bool `json:"run_workflows_from_fork_pull_requests"`
 }
 type Run struct {
 	ID         int64  `json:"id"`
@@ -185,6 +193,13 @@ type Registration struct {
 
 func (c *Client) Repo(ctx context.Context, repo string) (out Repo, err error) {
 	_, err = c.request(ctx, "GET", c.endpoint(repo, ""), &out)
+	return
+}
+
+// ForkPRPolicy reads whether fork pull requests run workflows in a private
+// or internal repo.
+func (c *Client) ForkPRPolicy(ctx context.Context, repo string) (out ForkPRPolicy, err error) {
+	_, err = c.request(ctx, "GET", c.endpoint(repo, "/actions/permissions/fork-pr-workflows-private-repos"), &out)
 	return
 }
 

@@ -1,0 +1,120 @@
+package api
+
+import "time"
+
+// UI API for "Run this repo on my fleet" (SPEC.md §3.5, §5.2).
+
+// Server-side order states (ProvisionMachineState.State). The agent reports
+// Provision* states (types.go); the server adds these.
+const (
+	ProvisionWaiting   = "waiting"   // minted, not yet reported by the agent
+	ProvisionOnline    = "online"    // registered and seen online (GitHub or the runner snapshot)
+	ProvisionExpired   = "expired"   // never picked up before it expired, or the server restarted first
+	ProvisionCancelled = "cancelled" // cancelled before the agent picked it up
+)
+
+// RepoRunners is GET /api/ui/repos/{owner}/{repo}/runners.
+type RepoRunners struct {
+	Repo           string                  `json:"repo"`
+	Watched        bool                    `json:"watched"`
+	Runners        []RepoRunner            `json:"runners"`
+	Machines       []ProvisionMachine      `json:"machines"`
+	LastFleetJobAt *time.Time              `json:"last_fleet_job_at,omitempty"`
+	Credential     string                  `json:"credential"` // "provision" (a remembered provision token) | "none"
+	Requests       []ProvisionRequestState `json:"requests"`
+}
+
+// RepoRunner is one runner scoped to the repo (or its owner), from runner
+// snapshots and GitHub's runner list. Names are agent- or GitHub-reported.
+type RepoRunner struct {
+	MachineID string   `json:"machine_id,omitempty"`
+	Machine   string   `json:"machine,omitempty"`
+	Name      string   `json:"name"`
+	Managed   bool     `json:"managed"`
+	Status    string   `json:"status"` // online | offline
+	Busy      bool     `json:"busy"`
+	Labels    []string `json:"labels"`
+}
+
+// ProvisionMachine is one machine in the "Choose machines" step.
+type ProvisionMachine struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	OS       string `json:"os"`
+	Arch     string `json:"arch"`
+	Eligible bool   `json:"eligible"`
+	// Default is whether the flow ticks it at first: eligible and no trust
+	// merge with another owner (SPEC.md §3.5 step 2).
+	Default bool `json:"default"`
+	// Reason is the first failing eligibility check, as a fixed code:
+	// offline | agent_too_old | provision_off | repo_not_allowed | root |
+	// draining | os | runner_limit | in_progress. "" when eligible.
+	Reason string `json:"reason,omitempty"`
+	// Fix is the one-line command that fixes Reason, when there is one.
+	Fix string `json:"fix,omitempty"`
+	// OfflineSince is set with reason offline.
+	OfflineSince *time.Time `json:"offline_since,omitempty"`
+	// OtherRepos are the repos (or owners) this machine's runners serve
+	// besides this one: agent-reported scopes.
+	OtherRepos []string `json:"other_repos"`
+	// TrustWarning: "" | same_owner (shown, ticked) | other_owner (needs
+	// ack_trust to be chosen).
+	TrustWarning   string `json:"trust_warning,omitempty"`
+	ManagedRunners int    `json:"managed_runners"`
+}
+
+// ProvisionRequest is POST /api/ui/repos/{owner}/{repo}/provision. Token is
+// write-only: never echoed, logged or stored unless Remember is set, which
+// needs the admin Password.
+type ProvisionRequest struct {
+	Machines []ProvisionChoice `json:"machines"`
+	Token    string            `json:"token,omitempty"`
+	Remember bool              `json:"remember,omitempty"`
+	Password string            `json:"password,omitempty"`
+}
+
+// ProvisionChoice is one chosen machine.
+type ProvisionChoice struct {
+	MachineID string `json:"machine_id"`
+	Count     int    `json:"count"`               // 1–8
+	AckTrust  bool   `json:"ack_trust,omitempty"` // required for trust_warning other_owner
+}
+
+// ProvisionRequestState is one request and its per-machine lines.
+type ProvisionRequestState struct {
+	ID          string                  `json:"id"`
+	Repo        string                  `json:"repo"`
+	CreatedAt   time.Time               `json:"created_at"`
+	CreatedBy   string                  `json:"created_by"`
+	Labels      []string                `json:"labels"`
+	RunsOn      []string                `json:"runs_on"` // one `runs-on:` value per pool, e.g. "[self-hosted, agentsmith]"
+	Open        bool                    `json:"open"`    // some order is still waiting or running
+	Machines    []ProvisionMachineState `json:"machines"`
+	FirstJob    *ProvisionFirstJob      `json:"first_job,omitempty"`
+	DismissedAt *time.Time              `json:"dismissed_at,omitempty"`
+}
+
+// ProvisionMachineState is one machine's line in a request.
+type ProvisionMachineState struct {
+	MachineID   string    `json:"machine_id"`
+	Name        string    `json:"name"`
+	OS          string    `json:"os"`
+	Arch        string    `json:"arch"`
+	Count       int       `json:"count"`
+	State       string    `json:"state"`                  // waiting | accepted | creating | registered | online | failed | refused | expired | cancelled
+	RunnerNames []string  `json:"runner_names,omitempty"` // agent-reported, cleaned
+	Error       string    `json:"error,omitempty"`        // agent-reported, cleaned
+	UpdatedAt   time.Time `json:"updated_at"`
+	ExpiresAt   time.Time `json:"expires_at"`
+}
+
+// ProvisionFirstJob is the first fleet job of the repo after the request.
+type ProvisionFirstJob struct {
+	JobID     int64     `json:"job_id"`
+	Name      string    `json:"name"`
+	Machine   string    `json:"machine"`
+	MachineID string    `json:"machine_id"`
+	StartedAt time.Time `json:"started_at"`
+	DurationS *int64    `json:"duration_s,omitempty"`
+	URL       string    `json:"url,omitempty"`
+}

@@ -295,4 +295,43 @@ ALTER TABLE runs ADD COLUMN fork_pr INTEGER;
 	`
 ALTER TABLE jobs ADD COLUMN synced_at INTEGER;
 `,
+	// v9: run a repo on the fleet (SPEC.md §3.5). provision_allow_json is
+	// the allowlist the agent last advertised (NULL: it sent no provision
+	// capability). Orders never hold a token: registration and removal
+	// tokens live in server memory only.
+	`
+ALTER TABLE machines ADD COLUMN provision_allow_json TEXT;
+
+CREATE TABLE provision_requests (
+  id           TEXT PRIMARY KEY,           -- 32 hex
+  repo         TEXT NOT NULL,              -- owner/repo, lower case
+  created_at   INTEGER NOT NULL,
+  created_by   TEXT NOT NULL,              -- dashboard
+  labels_json  TEXT NOT NULL DEFAULT '[]',
+  dismissed_at INTEGER
+);
+CREATE INDEX provision_requests_by_repo ON provision_requests(repo, created_at);
+
+CREATE TABLE provision_orders (
+  id                TEXT PRIMARY KEY,      -- 32 hex, the id sent to the agent
+  request_id        TEXT NOT NULL,
+  repo              TEXT NOT NULL,
+  machine_id        TEXT NOT NULL,
+  kind              TEXT NOT NULL,         -- add | remove
+  count             INTEGER NOT NULL DEFAULT 0,
+  labels_json       TEXT NOT NULL DEFAULT '[]',
+  runner_name       TEXT NOT NULL DEFAULT '',
+  state             TEXT NOT NULL,         -- waiting | accepted | creating | registered | waiting_idle | removed | failed | refused | expired | cancelled
+  runner_names_json TEXT NOT NULL DEFAULT '[]',
+  runner_ids_json   TEXT NOT NULL DEFAULT '[]',
+  error             TEXT NOT NULL DEFAULT '',
+  created_at        INTEGER NOT NULL,
+  updated_at        INTEGER NOT NULL,
+  expires_at        INTEGER NOT NULL,
+  delivered_at      INTEGER,               -- first response that carried it
+  reported_at       INTEGER                -- first report from the agent
+);
+CREATE INDEX provision_orders_by_machine ON provision_orders(machine_id, state);
+CREATE INDEX provision_orders_by_request ON provision_orders(request_id);
+`,
 }

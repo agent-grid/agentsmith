@@ -129,6 +129,11 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 			out.SnapshotApplied, out.RunnersChanged = true, changed
 		}
 	}
+	// The provision allowlist the agent advertises (SPEC.md §3.5); NULL
+	// when it sent none. Only the newest receipt writes it.
+	if err := storeProvisionAllow(ctx, tx, machineID, now, hb.Provision); err != nil {
+		return out, err
+	}
 	// Reported stops first: evidence is stored before any transition, and
 	// whatever the runner snapshot's freshness.
 	if out.StopsRecorded, err = recordReportedStops(ctx, tx, machineID, now, hc, hb.Drain); err != nil {

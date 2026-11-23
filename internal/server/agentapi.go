@@ -24,6 +24,10 @@ const (
 	maxString       = 256
 	maxRunnerLabels = 64
 	maxTokenLen     = 128
+	// Heartbeat.provision bounds (SPEC.md §3.5): the agent keeps at most 50
+	// orders, so at most 50 unacknowledged reports.
+	maxProvisionAllow   = 64
+	maxProvisionReports = 50
 )
 
 var rootHash = regexp.MustCompile(`^[0-9a-f]{12}$`)
@@ -298,6 +302,32 @@ func validateHeartbeat(hb *api.Heartbeat) error {
 			}
 		}
 	}
+	if p := hb.Provision; p != nil {
+		if len(p.Allow) > maxProvisionAllow {
+			return fmt.Errorf("at most %d provision allowlist entries", maxProvisionAllow)
+		}
+		for _, a := range p.Allow {
+			if err := checkString("provision allow", a); err != nil {
+				return err
+			}
+		}
+		if len(p.Reports) > maxProvisionReports {
+			return fmt.Errorf("at most %d provision reports per heartbeat", maxProvisionReports)
+		}
+		for _, rp := range p.Reports {
+			if !orderIDRE.MatchString(rp.ID) {
+				return errors.New("provision report id must be 32 lowercase hex digits")
+			}
+			if len(rp.RunnerNames) > provMaxManaged || len(rp.RunnerIDs) > provMaxManaged {
+				return fmt.Errorf("at most %d runners per provision report", provMaxManaged)
+			}
+			for _, f := range append([]string{rp.State, rp.Error}, rp.RunnerNames...) {
+				if err := checkString("provision report", f); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	if !hb.RunnersOK {
 		hb.Runners = nil
 		return nil
@@ -412,7 +442,15 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if res.RunnersChanged {
 		s.onRunnersChanged(r.Context(), id)
 	}
+	orders, err := s.provisionHeartbeat(r.Context(), id, hb.Provision)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
 	info := s.serverInfo()
 	order := res.Drain
-	writeJSON(w, http.StatusOK, api.HeartbeatResponse{ServerTime: now.UTC(), Server: &info, Drain: &order, StopsRecorded: res.StopsRecorded})
+	// The reply may carry a registration token: never cached.
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, api.HeartbeatResponse{ServerTime: now.UTC(), Server: &info, Drain: &order, StopsRecorded: res.StopsRecorded,
+		Provision: orders})
 }
