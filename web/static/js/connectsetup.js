@@ -1,0 +1,201 @@
+// Connect your agent (SPEC §5.5): the one setup block that both the Create
+// token "Created" view and the Settings "Connect an agent" card show, so the
+// two can't drift.
+//
+//   connectSetup(url, { primary }) → <div class="cs">
+//     primary  style the Copy prompt button as the view's primary action
+//              (the Created view); Settings keeps one primary per page.
+//
+// The lead option is a setup prompt the user pastes into their agent. The
+// token is never in it, and never reaches this module at all: the user saves
+// it in their own terminal with `agentsmith mcp login` (a hidden prompt), and
+// the bridge reads the saved file itself, so the token never lands in the
+// agent's transcript or history. Agent shells have no terminal the user can
+// type into, so the agent can't run that login for them.
+//
+// "Set up by hand" keeps the per-client commands behind a picker (Claude
+// Code, Codex, AgentGrid, HTTP): two numbered steps each, one copy box per
+// step. The last choice is remembered in localStorage (just the client name).
+import { h } from './dom.js';
+import * as kit from './kit/index.js';
+import { copyText } from './copy.js';
+
+export const CLIENT_KEY = 'agentsmith.connect.client';
+const COPIED_MS = 2000;
+
+// One-line shell quoting for a URL in a snippet.
+function q(s) {
+  return /^[A-Za-z0-9._~:/?#\[\]@!$&()*+,;=%-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+// The commands per client. The bridge (`agentsmith mcp <url>`) reads the
+// saved token; the HTTP form reads AGENTSMITH_MCP_TOKEN. None holds a token.
+export function snippets(url) {
+  const u = q(url);
+  return {
+    login: `agentsmith mcp login ${u}`,
+    clients: [
+      { name: 'Claude Code', bridge: `claude mcp add --scope user agentsmith -- agentsmith mcp ${u}` },
+      { name: 'Codex', bridge: `codex mcp add agentsmith -- agentsmith mcp ${u}` },
+      {
+        name: 'AgentGrid',
+        note: 'Leads and Codex workers use the Claude Code or Codex command. A Claude worker: add this to its role\'s mcpServers in .agent-grid/roles.json.',
+        bridge: JSON.stringify({ agentsmith: { command: 'agentsmith', args: ['mcp', url] } }),
+      },
+    ],
+    // Read the token into the shell without echo; it never goes in a file
+    // the agent's config holds.
+    httpEnv: 'read -rs AGENTSMITH_MCP_TOKEN && export AGENTSMITH_MCP_TOKEN',
+    http: [
+      {
+        name: 'Claude Code (.mcp.json)',
+        text: JSON.stringify({ mcpServers: { agentsmith: { type: 'http', url: `${url}/mcp`, headers: { Authorization: 'Bearer ${AGENTSMITH_MCP_TOKEN}' } } } }),
+      },
+      {
+        name: 'Codex (~/.codex/config.toml)',
+        text: `[mcp_servers.agentsmith]\nurl = "${url}/mcp"\nbearer_token_env_var = "AGENTSMITH_MCP_TOKEN"`,
+      },
+    ],
+  };
+}
+
+// The prompt an agent follows to connect itself. It never holds the token.
+export function setupPrompt(url) {
+  const sn = snippets(url);
+  const [claude, codex, grid] = sn.clients;
+  return [
+    `Connect yourself to the Agent Smith dashboard at ${url} over MCP (read only).`,
+    '',
+    'Rules: never ask me for the API token in chat; never print, log or echo it; never pass it as a command argument; never read the token file\'s contents.',
+    '',
+    '1. Find `agentsmith` with `command -v agentsmith`. If it is missing, download ' +
+      `${url}/dl/agentsmith-<os>-<arch>` + ' (os: darwin or linux; arch: amd64 or arm64) and ' +
+      `${url}/dl/checksums.txt` + ', check the SHA-256 against checksums.txt, and install it as ~/.local/bin/agentsmith (mode 755).',
+    '2. Check whether a token is saved: `test -f ~/.config/agentsmith/mcp-token` (existence only; do not open it). ' +
+      `If it is missing, stop and ask me to run \`${sn.login}\` in my own terminal, paste the token at its hidden prompt, and reply "done".`,
+    '3. Work out which client you are and add the server with its command. The bridge reads the saved token itself.',
+    `   - Claude Code: \`${claude.bridge}\``,
+    `   - Codex: \`${codex.bridge}\``,
+    `   - AgentGrid: leads and Codex workers use the command above for their client; a Claude worker adds ${grid.bridge} to its role's mcpServers in .agent-grid/roles.json.`,
+    '4. Load the new server (restart or reload MCP servers if your client needs it), call the agentsmith `fleet_summary` tool once, and tell me the result in one line. ' +
+      `If it says the token is missing, refused or saved for another dashboard, ask me to run \`${sn.login}\` again.`,
+  ].join('\n');
+}
+
+const CLIENTS = [
+  { key: 'claude', label: 'Claude Code' },
+  { key: 'codex', label: 'Codex' },
+  { key: 'agentgrid', label: 'AgentGrid' },
+  { key: 'http', label: 'HTTP' },
+];
+
+function remembered() {
+  try {
+    const v = localStorage.getItem(CLIENT_KEY);
+    return CLIENTS.some(c => c.key === v) ? v : 'claude';
+  } catch { return 'claude'; }
+}
+function remember(key) {
+  try { localStorage.setItem(CLIENT_KEY, key); } catch { /* not kept */ }
+}
+
+function step(n, label, ...body) {
+  return h('li', { class: 'cs-step' },
+    h('span', { class: 'cs-num', 'aria-hidden': 'true' }, String(n)),
+    h('div', { class: 'cs-step-body' }, h('div', { class: 'cs-label' }, label), body));
+}
+
+// The two steps for one client.
+export function manualSteps(url, key) {
+  const sn = snippets(url);
+  const [claude, codex, grid] = sn.clients;
+  const save = step(1, 'Save the token on the agent\'s machine', kit.commandBox({ text: sn.login, label: 'Copy the login command' }));
+  switch (key) {
+    case 'codex':
+      return [save, step(2, 'Add the server to Codex', kit.commandBox({ text: codex.bridge, label: 'Copy the Codex command' }))];
+    case 'agentgrid':
+      return [save, step(2, 'Add the server to a Claude worker\'s role',
+        h('div', { class: 'small muted cs-note' }, grid.note),
+        kit.commandBox({ text: grid.bridge, label: 'Copy the AgentGrid server entry' }))];
+    case 'http':
+      return [
+        step(1, 'In the shell that starts the client, set AGENTSMITH_MCP_TOKEN (asked hidden; https dashboards)', kit.commandBox({ text: sn.httpEnv, label: 'Copy the command' })),
+        step(2, 'Add the server to the client', sn.http.map(x => kit.commandBox({ text: x.text, label: `Copy the ${x.name} setup`, title: x.name }))),
+      ];
+    default:
+      return [save, step(2, 'Add the server to Claude Code', kit.commandBox({ text: claude.bridge, label: 'Copy the Claude Code command' }))];
+  }
+}
+
+export function connectSetup(url, { primary = true } = {}) {
+  const sn = snippets(url);
+  const prompt = setupPrompt(url);
+
+  // Lead: step 1 in your own terminal, step 2 the prompt.
+  const live = h('span', { class: 'cs-live small muted', 'aria-live': 'polite' });
+  const copyPrompt = h('button', { class: primary ? 'btn primary' : 'btn', type: 'button', id: 'cs-copy-prompt' }, 'Copy setup prompt for your agent');
+  const pre = h('pre', { class: 'cs-prompt-text' }, prompt);
+  const show = h('details', { class: 'cs-prompt' }, h('summary', null, 'Show the prompt'), pre);
+  let t = null;
+  copyPrompt.addEventListener('click', async () => {
+    const how = await copyText(prompt, { container: copyPrompt.closest('dialog') || undefined });
+    clearTimeout(t);
+    if (how) {
+      live.textContent = 'Copied. Paste it into your agent.';
+      t = setTimeout(() => { live.textContent = ''; }, COPIED_MS * 2);
+      return;
+    }
+    // No clipboard: open the prompt and select it.
+    show.open = true;
+    const r = document.createRange();
+    r.selectNodeContents(pre);
+    const s = getSelection();
+    s.removeAllRanges();
+    s.addRange(r);
+    live.textContent = 'Selected: press ⌘C or Ctrl+C.';
+  });
+  const quick = h('ol', { class: 'cs-steps' },
+    step(1, 'In your own terminal, save the token (it asks for it, hidden)', kit.commandBox({ text: sn.login, label: 'Copy the login command' })),
+    step(2, 'Paste this prompt into Claude Code, Codex or an AgentGrid agent: it connects itself',
+      h('div', { class: 'row cs-prompt-row' }, copyPrompt, live), show));
+
+  // By hand: one client at a time.
+  let cur = remembered();
+  const panel = h('ol', { class: 'cs-steps', role: 'tabpanel', id: 'cs-panel' });
+  const tabs = CLIENTS.map(c => {
+    const b = h('button', { type: 'button', role: 'tab', id: `cs-tab-${c.key}`, 'aria-controls': 'cs-panel', 'data-client': c.key }, c.label);
+    b.addEventListener('click', () => pick(c.key, true));
+    b.addEventListener('keydown', e => {
+      const i = CLIENTS.findIndex(x => x.key === c.key);
+      const j = e.key === 'ArrowRight' ? i + 1 : e.key === 'ArrowLeft' ? i - 1 : null;
+      if (j === null) return;
+      e.preventDefault();
+      const next = CLIENTS[(j + CLIENTS.length) % CLIENTS.length].key;
+      pick(next, true);
+      tabs.find(x => x.getAttribute('data-client') === next).focus();
+    });
+    return b;
+  });
+  function pick(key, save) {
+    cur = key;
+    if (save) remember(key);
+    for (const b of tabs) {
+      const on = b.getAttribute('data-client') === key;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+      b.setAttribute('tabindex', on ? '0' : '-1');
+    }
+    panel.setAttribute('aria-labelledby', `cs-tab-${key}`);
+    panel.replaceChildren(...manualSteps(url, key));
+  }
+  pick(cur, false);
+  const manual = h('details', { class: 'cs-manual' },
+    h('summary', null, 'Set up by hand'),
+    h('div', { class: 'seg cs-seg', role: 'tablist', 'aria-label': 'Client' }, tabs),
+    panel);
+
+  const el = h('div', { class: 'cs' }, quick, manual);
+  el.pick = key => pick(key, true);
+  el.prompt = prompt;
+  return el;
+}

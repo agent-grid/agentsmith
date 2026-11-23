@@ -9,7 +9,7 @@
 // here); ?watch=1 focuses the way to add a repo; ?agent=1 focuses Connect an
 // agent; ?add=1 is an old link and
 // goes to Machines. In mock mode, ?mock=createtoken opens the Create token
-// form, filled in.
+// form, filled in, and ?mock=created its Created view.
 import { h } from '../dom.js';
 import { api } from '../api.js';
 import * as ui from '../ui.js';
@@ -30,6 +30,12 @@ export { makeStore };
 
 let mockCreateShown = false;
 
+// A made-up created token for ?mock=created; never a real one.
+function mockCreated() {
+  return { id: 'tk_mock', name: 'claude-laptop-2', scope: 'read', state: 'active', token: 'ask_MOCKTOKENNOTREAL',
+    expires_at: new Date(Date.now() + 90 * 864e5).toISOString() };
+}
+
 export function view(ctx, st) {
   // Old links to Settings → Add machine go to the dialog on Machines.
   if (ctx.query.get('add') === '1') {
@@ -47,7 +53,10 @@ export function view(ctx, st) {
   // ?mock=createtoken: the Create token form, filled in, once per page load.
   const create = api.mode === 'createtoken' && !mockCreateShown ? 'claude-laptop-2' : '';
   if (create) mockCreateShown = true;
-  col.appendChild(connectCard(ctx, st, { demo: cardState(st) === 'demo', create }));
+  // ?mock=created: the Created view of a mock token, once per page load.
+  const created = api.mode === 'created' && !mockCreateShown ? mockCreated() : null;
+  if (created) mockCreateShown = true;
+  col.appendChild(connectCard(ctx, st, { demo: cardState(st) === 'demo', create, created }));
 
   // ?connect=1 when already connected means "add repos": the picker.
   if (ctx.query.get('connect') === '1') requestAnimationFrame(() => (cardState(st) === 'connected' ? focusWatch(main, st, adv) : focusCard(main)));
