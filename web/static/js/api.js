@@ -121,7 +121,7 @@ export const api = {
   // kind: 'poll' (the poller's read token) or 'provision' (optional, only
   // used to register runners).
   setToken: (token, kind = 'poll') => call('PUT', `/api/ui/settings/github-token${qs({ kind })}`, { token, kind }),
-  clearToken: (kind = 'poll') => call('DELETE', `/api/ui/settings/github-token${qs({ kind })}`, { token: '', kind }),
+  clearToken: (kind = 'poll', password = '') => call('DELETE', `/api/ui/settings/github-token${qs({ kind })}`, { password }),
   createJoinToken: req => call('POST', '/api/ui/join-tokens', req),
   joinTokenStatus: id => call('GET', `/api/ui/join-tokens/${encodeURIComponent(id)}`),
   revokeJoinToken: id => call('DELETE', `/api/ui/join-tokens/${encodeURIComponent(id)}`, {}),

@@ -6,7 +6,8 @@
 //   connected        the account, the repo picker (the watch list) and Disconnect.
 //   token            "Connected with a token" and the watch list.
 //   reconnect, demo  one line each.
-// Tokens, sources and server facts live under Settings → Advanced.
+// Tokens are CLI-only (the remembered runner token can be forgotten here);
+// server facts are in `agentsmith server doctor`.
 import { h } from '../dom.js';
 import { api } from '../api.js';
 import { pill } from '../status.js';
@@ -83,7 +84,7 @@ function focusIfIdle(el, ...from) {
   if (!a || a === document.body || from.includes(a)) el.focus();
 }
 
-// The effective credential per operation (SPEC §4.1 step 7), for Advanced.
+// The effective credential per operation (SPEC §4.1 step 7).
 export function sourcesFacts(st) {
   const s = (st.github_app && st.github_app.sources) || {};
   return [
@@ -144,7 +145,7 @@ export function watchList(store, { editable, onEmpty } = {}) {
   return h('div', { class: 'gh-watch' }, list, msg);
 }
 
-// Type an owner/repo to watch. Settings → Advanced, token setups only: with
+// Type an owner/repo to watch, in the card, for token setups only: with
 // an app connection the repo picker is the way to add repos.
 export function repoAddForm(store) {
   const msg = msgEl();
@@ -171,7 +172,7 @@ export function repoAddForm(store) {
   return h('div', { class: 'field' }, h('label', { for: 'repo-add' }, 'Add repository'), form, msg);
 }
 
-// githubCard(ctx, store, adv): adv.open(selector) opens Settings → Advanced
+// githubCard(ctx, store, adv): adv.open(selector) scrolls to and focuses
 // and focuses the element (the token fallback lives there).
 export function githubCard(ctx, store, adv) {
   const body = h('div', { class: 'gh-panel' });
@@ -333,7 +334,7 @@ export function githubCard(ctx, store, adv) {
 
   // GitHub approved. The built-in or server's own app has nothing to choose,
   // so the connection is confirmed at once and the repo picker shows. Only a
-  // Client ID pasted under Advanced needs a person to confirm the account
+  // Client ID set up from the ⋯ menu needs a person to confirm the account
   // first (security rule B2: a pasted ID never replaces anything unconfirmed).
   async function approved(s) {
     stop();
@@ -443,7 +444,7 @@ export function githubCard(ctx, store, adv) {
 
   function paintConnected() {
     fresh();
-    // A Client ID saved under Advanced while connected: connect with it from
+    // A Client ID saved from the ⋯ menu while connected: connect with it from
     // here. The current connection stays until that new flow is confirmed.
     let own = null;
     if (conn.candidate) {
@@ -465,7 +466,14 @@ export function githubCard(ctx, store, adv) {
   function statusLines() {
     const sync = h('span', { class: 'small muted', 'data-scope': 'gh-sync' }, 'Sync: checking…');
     api.overview('1h').then(ov => { sync.textContent = syncWords(ov && ov.github, Date.now()); }).catch(() => { sync.textContent = ''; });
-    return h('div', { class: 'gh-status' }, sync, h('span', { class: 'small muted', 'data-scope': 'gh-runners' }, runnersWords(st)));
+    const runners = h('span', { class: 'small muted', 'data-scope': 'gh-runners' }, runnersWords(st));
+    // A remembered runner token can be forgotten here (password again).
+    if (((st.github_app || {}).sources || {}).registration === 'provision_token') {
+      const forget = h('button', { class: 'btn link small', type: 'button', id: 'gh-forget' }, 'Forget');
+      forget.addEventListener('click', () => forgetTokenDialog(ctx, forget));
+      runners.append(' ', forget);
+    }
+    return h('div', { class: 'gh-status' }, sync, runners);
   }
 
   // The watch list as tick boxes over the app's installed repos. A tick
@@ -701,4 +709,37 @@ export function ownAppDialog(ctx, st) {
   ctx.paused = true;
   d.showModal();
   input.focus();
+}
+
+// Forget the remembered runner token: asks for the admin password again.
+export function forgetTokenDialog(ctx, opener) {
+  const msg = msgEl();
+  const pw = h('input', { id: 'forget-password', type: 'password', autocomplete: 'current-password' });
+  const ok = h('button', { class: 'btn danger', type: 'submit' }, 'Forget token');
+  const cancel = h('button', { class: 'btn', type: 'button' }, 'Cancel');
+  const form = h('form', { novalidate: true },
+    h('p', null, 'Add machine will ask for a token each time. To revoke it, delete it on GitHub too.'),
+    h('div', { class: 'field' }, h('label', { for: 'forget-password' }, 'Admin password'), pw),
+    msg,
+    h('div', { class: 'dlg-actions row' }, h('span', { class: 'spacer', style: 'flex:1' }), cancel, ok));
+  const d = h('dialog', { class: 'dlg', id: 'forget-token', 'aria-label': 'Forget the runner token' }, h('h2', null, 'Forget the runner token'), form);
+  cancel.addEventListener('click', () => d.close());
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    if (!pw.value) { say(msg, 'err', 'Enter the admin password.'); pw.focus(); return; }
+    ok.disabled = true;
+    try {
+      await api.clearToken('provision', pw.value);
+      d.close();
+      ctx.reload({ quiet: true, force: true });
+    } catch (err) {
+      say(msg, 'err', err.status === 401 ? 'Wrong admin password.' : err.message);
+      ok.disabled = false;
+    }
+  });
+  d.addEventListener('close', () => { ctx.paused = false; d.remove(); if (opener && opener.isConnected) opener.focus(); });
+  document.body.appendChild(d);
+  ctx.paused = true;
+  d.showModal();
+  pw.focus();
 }

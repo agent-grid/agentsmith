@@ -36,7 +36,7 @@ export function runnerTokenBox({ onInput } = {}) {
   const remember = h('input', { type: 'checkbox', id: 'jt-remember' });
   input.addEventListener('input', () => onInput && onInput());
   const el = h('div', { class: 'runner-token', 'data-scope': 'am-runner-token' },
-    h('p', { class: 'small' }, 'To create runners, add a token with Administration: write on this repo. ', link),
+    h('p', { class: 'small' }, 'To create runners, add a token with Administration: write on this repo. ', link, '. Pick this repository on GitHub\'s page.'),
     h('div', { class: 'field', style: 'margin:0 0 6px' }, h('label', { for: 'jt-runner-token', class: 'vh' }, 'Token'), input),
     h('label', { class: 'row small', style: 'gap:6px' }, remember, 'Remember for next time'));
   return {

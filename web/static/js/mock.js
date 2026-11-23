@@ -1466,11 +1466,11 @@ function getSettings() {
 //   connected       an app connection, no poll token
 //   noinstall       connected, but the app is installed on no repo yet
 //   savefail        connected; every tick fails to save (the tick reverts)
-//   own             a Client ID pasted under Advanced (confirm the account)
+//   own             a Client ID pasted from the ⋯ menu (confirm the account)
 //   runners         connected, with a remembered runner token (provision)
 //   ownconfirm      your own app approved on GitHub, waiting for the confirm
 //                   (Settings: One more step; Overview: one more step bar)
-//   connected_own   connected, and a Client ID saved under Advanced:
+//   connected_own   connected, and a Client ID saved from the ⋯ menu:
 //                   Connect with this app (confirm; the connection stays until then)
 //   token           no app, a poll token: "Connected with a token"
 //   disconnected    an app and a poll token (the default)
@@ -1790,6 +1790,7 @@ export async function handle(method, path, body, mode) {
       if (!body || typeof body.token !== 'string' || body.token.trim().length < 10) throw new ApiError(400, 'bad_request', 'That does not look like a GitHub token.');
       state.cur[field] = true;
     } else {
+      if (!body || !body.password || body.password === 'wrong') throw new ApiError(401, 'wrong_password', 'Wrong admin password.');
       state.cur[field] = false;
     }
     return null;

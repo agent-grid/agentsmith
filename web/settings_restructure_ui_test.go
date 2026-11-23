@@ -84,3 +84,22 @@ console.log([typeof pr.openProviderRules, typeof pr.providerRulesSection, src.in
 		t.Fatalf("got %q", out)
 	}
 }
+
+// A remembered runner token shows Forget; asking each time doesn't. The
+// prompt tells the user to pick the repository on GitHub's page.
+func TestForgetRememberedToken(t *testing.T) {
+	probe := `await new Promise(r => setTimeout(r, 600));
+const find = (n, id) => n.attrs && n.attrs.id === id ? n : n.kids.map(k => find(k, id)).find(Boolean);
+console.log(find(card, "gh-forget") ? "forget" : "none");`
+	if got := runCardScript(t, "runners", probe); got != "forget" {
+		t.Errorf("runners: %q", got)
+	}
+	if got := runCardScript(t, "connected", probe); got != "none" {
+		t.Errorf("connected: %q", got)
+	}
+	out := runCardScript(t, "connected", `const rt = await import("./js/runnertoken.js");
+console.log(rt.runnerTokenBox().el.textContent);`)
+	if !strings.Contains(out, "Pick this repository on GitHub's page.") {
+		t.Fatalf("prompt: %q", out)
+	}
+}
