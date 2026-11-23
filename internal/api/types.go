@@ -835,9 +835,25 @@ type Capacity struct {
 	QueueByLabels      []LabelQueue   `json:"queue_by_labels"`
 	Hints              []Hint         `json:"hints"`
 	// Repos is the project filter applied (SPEC §7.1), absent for all.
-	// FleetWide lists the pool fields the filter doesn't narrow.
+	// FleetWide lists the fields the filter doesn't narrow: everything but
+	// queue_by_labels and project. Load, headroom and the hints always come
+	// from all demand, so a filter never lowers the load or hides a warning.
 	Repos     []string `json:"repos,omitempty"`
 	FleetWide []string `json:"fleet_wide,omitempty"`
+	// Project is the selected repos' own demand, set only with a filter.
+	Project *CapacityProject `json:"project,omitempty"`
+}
+
+// CapacityProject is Capacity.project: the filtered repos' demand, shown
+// apart from the fleet-wide forecast (SPEC §7.1).
+type CapacityProject struct {
+	MergesPerDayObserved  float64  `json:"merges_per_day_observed"`
+	RunnerMinutesPerMerge *float64 `json:"runner_minutes_per_merge"`
+	RunnerMinutesPerDay   float64  `json:"runner_minutes_per_day_used"`
+	// SharePct: their part of the fleet's runner minutes used in the window.
+	SharePct *float64 `json:"runner_minutes_share_pct"`
+	// LoadPts: their part of the fleet's load_pct (load_pct × share).
+	LoadPts *float64 `json:"load_pts"`
 }
 
 type CapacityPool struct {

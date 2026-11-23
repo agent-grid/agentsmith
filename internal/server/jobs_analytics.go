@@ -96,14 +96,15 @@ func (s *Server) capacity(w http.ResponseWriter, r *http.Request) {
 // target, when set, replaces the saved merges-a-day target for this answer
 // only (the MCP what-if); it is never saved.
 //
-// repos, when set, is the project filter (SPEC §7.1): demand (jobs, merges,
-// workflow wall time, queues) counts those repos only; supply (machines,
-// runners, minutes available, utilization) stays fleet-wide and is listed
-// in fleet_wide.
+// repos, when set, is the project filter (SPEC §7.1). The answer is still
+// the fleet's, from all demand: load, headroom, the pools and the hints
+// don't move with a filter, so it never hides a capacity warning. Only
+// queue_by_labels narrows to those repos, and project gives their own
+// demand and their share of the fleet's.
 func (s *Server) computeCapacity(ctx context.Context, window string, d time.Duration, target *float64, repos ...string) (api.Capacity, error) {
 	now := s.Now().UTC()
 	from := now.Add(-d)
-	jobs, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now, Repos: repos})
+	jobs, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now})
 	if err != nil {
 		return api.Capacity{}, err
 	}
@@ -119,26 +120,13 @@ func (s *Server) computeCapacity(ctx context.Context, window string, d time.Dura
 	if err != nil {
 		return api.Capacity{}, err
 	}
-	mergeRepos := settings.WatchedRepos
-	if len(repos) > 0 {
-		mergeRepos = repos
-	}
-	merges, err := s.Store.JobMergeCount(ctx, mergeRepos, from, now)
+	merges, err := s.Store.JobMergeCount(ctx, settings.WatchedRepos, from, now)
 	if err != nil {
 		return api.Capacity{}, err
 	}
 	attempts, err := s.Store.JobWorkflowAttempts(ctx, from, now)
 	if err != nil {
 		return api.Capacity{}, err
-	}
-	if len(repos) > 0 {
-		kept := attempts[:0]
-		for _, a := range attempts {
-			if slices.Contains(repos, strings.ToLower(a.Repo)) {
-				kept = append(kept, a)
-			}
-		}
-		attempts = kept
 	}
 	intervals, err := s.Store.DrainIntervals(ctx, from, now)
 	if err != nil {
@@ -152,19 +140,43 @@ func (s *Server) computeCapacity(ctx context.Context, window string, d time.Dura
 	if target != nil {
 		t = *target
 	}
-	out := analytics.Capacity(analytics.CapacityInput{Window: window, JobWindow: d, Jobs: jobs,
+	in := analytics.CapacityInput{Window: window, JobWindow: d, Jobs: jobs,
 		Samples: samples, Machines: machines, Attempts: attempts, Merges: merges, Target: t,
-		End: now, Drains: intervals, Draining: draining})
-	if len(repos) > 0 {
-		out.Repos, out.FleetWide = repos, capacityFleetWide
+		End: now, Drains: intervals, Draining: draining}
+	out := analytics.Capacity(in)
+	if len(repos) == 0 {
+		return out, nil
 	}
+
+	// The selected repos' demand against the same supply, for their share
+	// and their queue rows only.
+	in.Jobs = slices.DeleteFunc(slices.Clone(jobs), func(j store.JobRecord) bool { return !slices.Contains(repos, strings.ToLower(j.Repo)) })
+	in.Attempts = slices.DeleteFunc(slices.Clone(attempts), func(a store.WorkflowAttempt) bool { return !slices.Contains(repos, strings.ToLower(a.Repo)) })
+	if in.Merges, err = s.Store.JobMergeCount(ctx, repos, from, now); err != nil {
+		return api.Capacity{}, err
+	}
+	part := analytics.Capacity(in)
+	out.QueueByLabels = part.QueueByLabels
+	p := &api.CapacityProject{
+		MergesPerDayObserved:  part.Fleet.MergesPerDayObserved,
+		RunnerMinutesPerMerge: part.Fleet.RunnerMinutesPerMerge,
+		RunnerMinutesPerDay:   part.Fleet.RunnerMinutesPerDay,
+	}
+	if all := out.Fleet.RunnerMinutesPerDay; all > 0 {
+		share := 100 * part.Fleet.RunnerMinutesPerDay / all
+		p.SharePct = &share
+		if out.Fleet.LoadPct != nil {
+			pts := *out.Fleet.LoadPct * share / 100
+			p.LoadPts = &pts
+		}
+	}
+	out.Repos, out.FleetWide, out.Project = repos, capacityFleetWide, p
 	return out, nil
 }
 
-// capacityFleetWide: the pool fields (fleet and each OS pool) a project
-// filter can't narrow (SPEC §7.1).
-var capacityFleetWide = []string{"machines", "machines_draining", "runners_online_avg",
-	"runner_minutes_per_day_available", "utilization_pct", "peak_hour_utilization_pct"}
+// capacityFleetWide: the Capacity fields a project filter can't narrow
+// (SPEC §7.1): all of them but queue_by_labels and project.
+var capacityFleetWide = []string{"merges_per_day_target", "fleet", "pools", "wall_workflow", "wall_p95_s", "hints"}
 
 func jobDashboardWindow(w http.ResponseWriter, r *http.Request, def string) (string, time.Duration, bool) {
 	name, d, ok := parseWindow(w, r, def)

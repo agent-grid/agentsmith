@@ -137,8 +137,9 @@ export function view(ctx, data) {
       h('a', { href: `#/machines/${encodeURIComponent(m.id)}` }, m.display_name || m.host.hostname || m.id),
       notServing(m) ? h('span', { class: 'sr' }, ' (not serving the filter)') : null,
       h('div', { class: 'small faint mono machine-os' }, osIcon(m.host.os, { labelled: false }), `${osLabel(m.host.os)} ${m.host.arch || ''}`)) },
-    { label: 'Status', cls: 'nowrap', cell: statusCell },
-    { label: 'Agent', cls: 'nowrap', cell: m => agentCell(m, rel) },
+    // A row dimmed by the project filter keeps its warnings legible.
+    { label: 'Status', cls: 'nowrap keep-contrast', cell: statusCell },
+    { label: 'Agent', cls: 'nowrap keep-contrast', cell: m => agentCell(m, rel) },
     { label: colHead('Busy runners', 'of online'), num: true, cell: runnersCell },
     { label: colHead('CPU', 'last 24h · now'), num: true, cls: 'trend-td', cell: m => trendCell(m, 'CPU', m.latest ? m.latest.cpu_pct : null, 'cpu_spark') },
     { label: colHead('RAM', 'last 24h · now'), num: true, cls: 'trend-td', cell: m => trendCell(m, 'RAM',

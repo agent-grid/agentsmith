@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -210,4 +211,71 @@ func TestProjectFilterMachinesServing(t *testing.T) {
 		t.Fatal("acme/docs: a machine serves it")
 	}
 	e.mustStatus(http.StatusBadRequest, "GET", "/api/ui/machines?repos=other/x", nil)
+}
+
+// Capacity under a project filter (SPEC §7.1, review of #162): load,
+// headroom, the pools and the hints come from all demand and don't move;
+// only queue_by_labels narrows, and project is the selected repos' share.
+func TestProjectFilterCapacityStaysFleetWide(t *testing.T) {
+	e := newTestEnv(t)
+	ms := e.seedFleet() // build-1, build-2
+	ctx := context.Background()
+	if err := e.st.PutSetting(ctx, store.SettingWatchedRepos, []string{"acme/web", "acme/api"}); err != nil {
+		t.Fatal(err)
+	}
+	now := e.now()
+	created := now.Add(-2 * time.Minute)
+	started, done := created.Add(5*time.Second), created.Add(65*time.Second)
+	// acme/web: one job; acme/api: two. All on the fleet, all one minute,
+	// each a default-branch push.
+	for i, repo := range []string{"acme/web", "acme/api", "acme/api"} {
+		run := github.Run{ID: int64(20 + i), Name: "Checks", Event: "push", Branch: "main", SHA: fmt.Sprintf("%040x", 20+i),
+			Created: created, Updated: now, Status: "completed", Attempt: 1}
+		if err := e.st.UpsertPollRun(ctx, repo, run); err != nil {
+			t.Fatal(err)
+		}
+		job := github.Job{ID: int64(200 + i), Name: "Test", Created: created, Status: "completed", Conclusion: "success",
+			Started: &started, Completed: &done, Labels: []string{"self-hosted", "linux"}}
+		if err := e.st.SavePollJobs(ctx, repo, run, []github.Job{job}, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.st.DB.Exec(`UPDATE jobs SET machine_id=?, ran_on='fleet' WHERE id=?`, ms[i%2].MachineID, 200+i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Merges count default-branch pushes.
+	for _, repo := range []string{"acme/web", "acme/api"} {
+		if err := e.st.SaveJobRepoBranch(ctx, repo, "main"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.login()
+	get := func(q string) api.Capacity {
+		return decode[api.Capacity](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/capacity?window=24h"+q, nil))
+	}
+	all, web := get(""), get("&repos=acme/web")
+	if all.Fleet.LoadPct == nil || *all.Fleet.LoadPct <= 0 {
+		t.Fatalf("no fleet load to compare: %+v", all.Fleet)
+	}
+	if !reflect.DeepEqual(all.Fleet, web.Fleet) || !reflect.DeepEqual(all.Pools, web.Pools) || !reflect.DeepEqual(all.Hints, web.Hints) ||
+		all.MergesPerDayTarget != web.MergesPerDayTarget {
+		t.Fatalf("a fleet-wide capacity number moved with the filter:\nall %+v\nweb %+v", all.Fleet, web.Fleet)
+	}
+	for _, f := range []string{"fleet", "pools", "hints", "merges_per_day_target"} {
+		if !slices.Contains(web.FleetWide, f) {
+			t.Errorf("fleet_wide %v lacks %s", web.FleetWide, f)
+		}
+	}
+	if all.Project != nil || web.Project == nil || web.Project.SharePct == nil || web.Project.LoadPts == nil {
+		t.Fatalf("project: all %+v, web %+v", all.Project, web.Project)
+	}
+	if share := *web.Project.SharePct; share < 33 || share > 34 {
+		t.Fatalf("acme/web's share of runner minutes: %.2f%%, want 1 of 3", share)
+	}
+	if pts := *web.Project.LoadPts; pts >= *all.Fleet.LoadPct || pts <= 0 {
+		t.Fatalf("acme/web's load points %.2f of %.2f", pts, *all.Fleet.LoadPct)
+	}
+	if web.Project.MergesPerDayObserved >= all.Fleet.MergesPerDayObserved {
+		t.Fatalf("acme/web merges/day %.2f, fleet %.2f", web.Project.MergesPerDayObserved, all.Fleet.MergesPerDayObserved)
+	}
 }

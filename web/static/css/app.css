@@ -499,5 +499,6 @@ tr.cap-fleet .cap-pool strong { font-weight: 600; }
   color: var(--as-text-muted); border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); white-space: nowrap;
 }
 /* Machines with a project filter: rows that serve none of the repos */
-tr.not-serving > td { opacity: 0.45; }
-tr.not-serving:hover > td, tr.not-serving:focus-within > td { opacity: 0.8; }
+/* The status and agent cells stay at full contrast: a filter never mutes a warning. */
+tr.not-serving > td:not(.keep-contrast) { opacity: 0.45; }
+tr.not-serving:hover > td:not(.keep-contrast), tr.not-serving:focus-within > td:not(.keep-contrast) { opacity: 0.8; }

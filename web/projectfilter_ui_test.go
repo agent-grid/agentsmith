@@ -450,7 +450,7 @@ func TestProjectFilterOnEveryPage(t *testing.T) {
 			}
 		}
 	}
-	for page, want := range map[string]string{"capacity": "projects.fleetWide()", "machines": "not-serving"} {
+	for page, want := range map[string]string{"capacity": "projects.fleetWide()", "machines": "keep-contrast"} {
 		src, err := os.ReadFile("static/js/pages/" + page + ".js")
 		if err != nil {
 			t.Fatal(err)
@@ -458,5 +458,33 @@ func TestProjectFilterOnEveryPage(t *testing.T) {
 		if !strings.Contains(string(src), want) {
 			t.Errorf("%s.js: no %s", page, want)
 		}
+	}
+}
+
+// In the mock, as on the server, Capacity's load, headroom, pools and hints
+// don't move with a filter (review of #162: load went 9% to 6%); only the
+// queue rows narrow, and project carries the selected repos' share.
+func TestProjectFilterMockCapacityFleetWide(t *testing.T) {
+	got := runJS(t, `
+const store = new Map();
+globalThis.window = globalThis;
+globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
+globalThis.sessionStorage = globalThis.localStorage;
+Object.defineProperty(globalThis, "location", { value: { search: "?mock=1", hash: "#/capacity" } });
+const t0 = Date.now();
+Date.now = () => t0; // both answers for the same instant
+const { handle } = await import("./js/mock.js");
+const all = await handle("GET", "/api/ui/capacity?window=7d", undefined, "1");
+const web = await handle("GET", "/api/ui/capacity?window=7d&repos=acme/web", undefined, "1");
+const same = k => JSON.stringify(all[k]) === JSON.stringify(web[k]);
+const diff = ["fleet", "pools", "hints", "merges_per_day_target"].filter(k => !same(k));
+console.log("fleet-wide same: " + (diff.length === 0) + (diff.length ? " " + diff.map(k => k + " " + JSON.stringify(all[k]) + " vs " + JSON.stringify(web[k])).join("; ") : ""));
+console.log("project: " + (all.project === undefined) + " " + (web.project.runner_minutes_share_pct > 0 && web.project.runner_minutes_share_pct < 100) +
+  " " + (web.project.load_pts < all.fleet.load_pct));
+console.log("fleet_wide: " + web.fleet_wide.includes("hints"));
+process.exit(0);`)
+	want := "fleet-wide same: true\nproject: true true true\nfleet_wide: true"
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }

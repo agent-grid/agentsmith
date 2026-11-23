@@ -31,11 +31,11 @@ export async function load(ctx) {
   return { cap, settings, sel };
 }
 
-// Supply (machines, runners, minutes available, utilization) can't be split
-// by project: with a filter on, it says "fleet-wide" (SPEC §7.1).
+// With a filter on, everything but the queue rows and the project row is
+// the fleet's, from all demand (SPEC §7.1): a filter never lowers the load
+// or hides a capacity warning. Those sections say "fleet-wide".
 let filterOn = false;
 const fw = () => (filterOn ? projects.fleetWide() : null);
-const fwHead = text => (filterOn ? h('span', { class: 'nowrap' }, text, projects.fleetWide()) : text);
 
 const n1 = v => (isNum(v) ? fmtNum(v, Math.abs(v) >= 100 ? 0 : 1) : null);
 const signed = v => (isNum(v) ? `${v > 0 ? '+' : v < 0 ? '−' : ''}${n1(Math.abs(v))}` : null);
@@ -110,6 +110,7 @@ function forecastRow(ctx, c, settings) {
   const mode = settings ? (settings.merges_per_day_target > 0 ? 'Set' : 'Automatic') : null;
   return kit.statRow({
     title: 'Forecast at target',
+    right: fw(),
     info: 'Modelled from runner minutes per merge and average runners online, at the target merge rate. Not a measurement.',
     tiles: [
       kit.statTile({
@@ -138,6 +139,40 @@ function forecastRow(ctx, c, settings) {
           'Fleet job minutes ÷ default-branch pushes, so the PR runs before a merge count toward it.',
           'Available: average runners online × 1,440 min.',
         ],
+      }),
+    ],
+  });
+}
+
+// The selected projects' own demand, apart from the fleet-wide forecast:
+// what they use and their part of the fleet's load (SPEC §7.1).
+function projectRow(c, win) {
+  const p = c.project;
+  if (!filterOn || !p) return null;
+  const name = projects.label(c.repos || []);
+  const load = c.fleet && c.fleet.load_pct;
+  return kit.statRow({
+    title: `${name} · ${WINDOW_WORDS[win] || win}`,
+    info: ['The filtered projects\' own demand. Load, headroom and the warnings below stay fleet-wide: other repos use the same runners.'],
+    tiles: [
+      kit.statTile({
+        label: 'Share of runner minutes', value: isNum(p.runner_minutes_share_pct) ? fmtNum(p.runner_minutes_share_pct, 0) : null, unit: '%',
+        sub: [h('span', { class: 'mono' }, fmtNum(p.runner_minutes_per_day_used, 0)), ' min/day used'],
+        info: 'Their fleet job minutes ÷ all fleet job minutes in the window.',
+      }),
+      kit.statTile({
+        label: 'Part of the fleet load', value: isNum(p.load_pts) ? fmtNum(p.load_pts, 0) : null,
+        of: isNum(load) ? `of ${fmtNum(load, 0)} points` : null,
+        info: 'Fleet load at target × their share of runner minutes.',
+      }),
+      kit.statTile({
+        label: 'Observed merges/day', value: n1(p.merges_per_day_observed),
+        sub: h('span', { class: 'tag' }, 'Push proxy'),
+        info: 'Default-branch pushes per day in these repos.',
+      }),
+      kit.statTile({
+        label: 'Runner minutes per merge', value: n1(p.runner_minutes_per_merge), unit: 'min',
+        info: 'Their fleet job minutes ÷ their default-branch pushes.',
       }),
     ],
   });
@@ -226,6 +261,7 @@ function measuredRow(c, win) {
   const wall = c.wall_p95_s;
   return kit.statRow({
     title: `Measured · ${WINDOW_WORDS[win] || win}`,
+    right: fw(),
     info: 'From jobs and runner samples in this window.',
     tiles: [
       kit.statTile({
@@ -234,13 +270,13 @@ function measuredRow(c, win) {
         info: 'Default-branch pushes per day. A direct push counts too, so this can be higher than real merges.',
       }),
       kit.statTile({
-        label: 'Runner utilization', tag: fw(), value: isNum(f.utilization_pct) ? fmtNum(f.utilization_pct, 0) : null, unit: '%',
+        label: 'Runner utilization', value: isNum(f.utilization_pct) ? fmtNum(f.utilization_pct, 0) : null, unit: '%',
         sub: isNum(f.runners_online_avg) ? [h('span', { class: 'mono' }, n1(f.runners_online_avg)), ' runners online on average'] : null,
         meter: kit.gauge({ value: f.utilization_pct, label: 'Observed runner utilization', tone: 'muted' }),
         info: 'Busy runner time ÷ online runner time, from machine samples.',
       }),
       kit.statTile({
-        label: 'Busiest hour', tag: fw(), value: isNum(peak) ? fmtNum(peak, 0) : null, unit: '%',
+        label: 'Busiest hour', value: isNum(peak) ? fmtNum(peak, 0) : null, unit: '%',
         flag: isNum(peak) && peak > PEAK_WARN ? ui.flag('warn', `above ${PEAK_WARN}%`) : null,
         info: 'Runner utilization in the busiest hour of the window.',
       }),
@@ -283,9 +319,9 @@ function checks(c, win) {
     rows.push({ kind: 'warn', what: 'Jobs ran outside the fleet', action: { label: 'View jobs', href: `#/jobs?window=${encodeURIComponent(win)}`, small: true } });
   }
   if (!rows.length) {
-    return h('div', { class: 'statusline cap-ok', role: 'status' }, h('span', { class: 'att-shape pass' }, icon('pass')), h('span', null, 'No capacity warnings'));
+    return h('div', { class: 'statusline cap-ok', role: 'status' }, h('span', { class: 'att-shape pass' }, icon('pass')), h('span', null, 'No capacity warnings'), fw());
   }
-  return h('section', { class: 'attention', 'aria-label': 'Capacity checks' },
+  return h('section', { class: 'attention', 'aria-label': filterOn ? 'Capacity checks, fleet-wide' : 'Capacity checks' },
     rows.map(r => h('div', { class: 'attention-item' },
       h('span', { class: ['att-shape', r.kind] }, icon(r.kind)),
       h('span', { class: 'att-what' }, r.what),
@@ -321,9 +357,9 @@ function poolsTable(c) {
       cell: p => h('span', { class: 'cap-pool' }, p.name === 'fleet' ? null : osIcon(p.name), h('strong', null, poolName(p)),
         kit.infoTip(poolFacts(p, c.merges_per_day_target), { label: `${poolName(p)} runner minutes`, key: `pool:${p.name}` })),
     },
-    { label: fwHead('Machines'), num: true, cell: p => h('span', { class: 'nowrap' }, num(String(p.machines)),
+    { label: 'Machines', num: true, cell: p => h('span', { class: 'nowrap' }, num(String(p.machines)),
       p.machines_draining > 0 ? h('span', { class: 'muted small' }, ` · ${p.machines_draining} draining`) : null) },
-    { label: fwHead('Runners online'), num: true, cell: p => num(n1(p.runners_online_avg)) },
+    { label: 'Runners online', num: true, cell: p => num(n1(p.runners_online_avg)) },
     {
       label: 'Load at target', num: true,
       cell: p => h('span', { class: 'cap-load' },
@@ -331,15 +367,15 @@ function poolsTable(c) {
         num(isNum(p.load_pct) ? `${fmtNum(p.load_pct, 0)}%` : null), loadFlag(p.load_pct)),
     },
     { label: 'Headroom/day', num: true, cell: p => num(signed(p.headroom_merges_per_day)) },
-    { label: fwHead('Utilization'), num: true, cell: p => num(isNum(p.utilization_pct) ? fmtPct(p.utilization_pct, 0) : null) },
+    { label: 'Utilization', num: true, cell: p => num(isNum(p.utilization_pct) ? fmtPct(p.utilization_pct, 0) : null) },
     {
-      label: fwHead('Busiest hour'), num: true,
+      label: 'Busiest hour', num: true,
       cell: p => h('span', null, num(isNum(p.peak_hour_utilization_pct) ? fmtPct(p.peak_hour_utilization_pct, 0) : null),
         isNum(p.peak_hour_utilization_pct) && p.peak_hour_utilization_pct > PEAK_WARN ? ui.flag('warn', `above ${PEAK_WARN}%`) : null),
     },
     { label: 'Min/merge', num: true, cell: p => num(n1(p.runner_minutes_per_merge)) },
   ], pools, { rowClass: p => (p.name === 'fleet' ? 'cap-fleet' : null) });
-  return panelWith([h('h2', null, 'By pool'), kit.infoTip([
+  return panelWith([h('h2', null, 'By pool'), fw(), kit.infoTip([
     'Load at target and headroom are forecasts; utilization and busiest hour are measured.',
     'Min/merge: fleet job minutes per default-branch push.',
   ], { label: 'About pools', key: 'capacity:pools' })], table);
@@ -347,7 +383,9 @@ function poolsTable(c) {
 
 function queueTable(ctx, c, win) {
   const q = c.queue_by_labels || [];
-  const head = [h('h2', null, 'Queue time by runner label'), kit.infoTip([
+  // The one table a filter narrows: these rows are the selected repos' jobs.
+  const scope = filterOn && c.repos ? h('span', { class: 'muted small' }, projects.label(c.repos)) : null;
+  const head = [h('h2', null, 'Queue time by runner label'), scope, kit.infoTip([
     ui.QUEUE_HELP,
     'Runner labels: the runs-on labels the job asked for.',
   ], { label: 'About queue time by runner label', key: 'capacity:queue' })];
@@ -385,6 +423,8 @@ export function view(ctx, data) {
   const status = statusRow(ctx, c, settings, win);
   if (status) main.appendChild(status);
 
+  const own = projectRow(c, win);
+  if (own) main.appendChild(own);
   main.appendChild(forecastRow(ctx, c, settings));
   main.appendChild(measuredRow(c, win));
   main.appendChild(checks(c, win));

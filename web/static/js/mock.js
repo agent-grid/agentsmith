@@ -1367,7 +1367,32 @@ function benchmarks(q, mode) {
   return { window: win, repo, workflow, options: pairs, machines, rows };
 }
 
+// Capacity under a filter, like the server (SPEC §7.1): the answer is the
+// fleet's, from all demand; only queue_by_labels narrows, and project is
+// the selected repos' own demand and share.
 function capacity(q, mode) {
+  const only = repoFilter(q);
+  const full = capacityFor(q, mode, null);
+  if (!only) return full;
+  const part = capacityFor(q, mode, only);
+  const used = full.fleet.runner_minutes_per_day_used;
+  const share = used > 0 ? (part.fleet.runner_minutes_per_day_used / used) * 100 : null;
+  return {
+    ...full,
+    queue_by_labels: part.queue_by_labels,
+    repos: [...only].sort(),
+    fleet_wide: CAPACITY_FLEET_WIDE,
+    project: {
+      merges_per_day_observed: part.fleet.merges_per_day_observed,
+      runner_minutes_per_merge: part.fleet.runner_minutes_per_merge,
+      runner_minutes_per_day_used: part.fleet.runner_minutes_per_day_used,
+      runner_minutes_share_pct: round1(share),
+      load_pts: share !== null && full.fleet.load_pct !== null ? round1(full.fleet.load_pct * share / 100) : null,
+    },
+  };
+}
+
+function capacityFor(q, mode, only) {
   let win = windowOf(q, '7d');
   if (win === '14d' || win === '30d') win = '7d'; // samples are kept 7 days; echo the effective window
   const now = Date.now();
@@ -1375,7 +1400,6 @@ function capacity(q, mode) {
   const data = scenarioData(mode);
   const effFrom = Math.max(from, DATA_START);
   const days = Math.max(1 / 24, (now - effFrom) / DAY);
-  const only = repoFilter(q);
   const all = jobsInWindow(data, from, now).filter(j => j.conclusion !== 'skipped' && inFilter(only, j.repo));
   const merges = new Set(data.jobs.filter(j => j.event === 'push' && j.branch === 'main' && j.created >= from && j.created <= now && inFilter(only, j.repo)).map(j => j.head_sha)).size;
   const mergesPerDay = mode === 'empty' ? 0 : round1(merges / days);
@@ -1459,11 +1483,9 @@ function capacity(q, mode) {
     hints,
   };
   if (critical) out.wall_workflow = critical;
-  if (only) { out.repos = [...only].sort(); out.fleet_wide = CAPACITY_FLEET_WIDE; }
   return out;
 }
-const CAPACITY_FLEET_WIDE = ['machines', 'machines_draining', 'runners_online_avg',
-  'runner_minutes_per_day_available', 'utilization_pct', 'peak_hour_utilization_pct'];
+const CAPACITY_FLEET_WIDE = ['merges_per_day_target', 'fleet', 'pools', 'wall_workflow', 'wall_p95_s', 'hints'];
 
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
