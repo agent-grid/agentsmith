@@ -41,6 +41,11 @@ function machineLines(mode, repo) {
 }
 
 function runnersFor(mode) {
+  // ?mock=1: the runners the Routing mock counts, so the status line agrees.
+  if (!FLEET_MODES.includes(mode) && mode !== 'empty') {
+    const r = (id, machine, name) => ({ machine_id: id, machine, name, managed: true, status: 'online', busy: false, labels: ['self-hosted', 'Linux', 'X64', 'agentsmith'] });
+    return [r('m_mock000000000001', 'build-1', 'build-1-3f2a'), r('m_mock000000000001', 'build-1', 'build-1-9c01'), r('m_mock000000000001', 'build-1', 'build-1-77d0'), r('m_mock000000000002', 'build-2', 'build-2-1a2b')];
+  }
   if (mode !== 'fleetdone') return [];
   return [
     { machine_id: MACHINES[0].id, machine: 'mini-1', name: 'mini-1-3f2a', managed: true, status: 'online', busy: false, labels: ['self-hosted', 'macOS', 'ARM64', 'agentsmith'] },

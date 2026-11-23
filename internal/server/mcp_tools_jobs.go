@@ -57,9 +57,20 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 		},
 		{
 			Name: "get_job", Title: "Get job",
-			Description:  "One job by its GitHub job id: the list_jobs row plus run id, attempt, event, commit, labels and runner group.",
+			Description:  "One job by its GitHub job id: the list_jobs row plus run id, attempt, event, commit, labels, runner group and placement (why it landed where it did, as a fixed code with counts).",
 			InputSchema:  mcp.Obj(map[string]mcp.Schema{"job_id": mcp.Int("GitHub job id.").With("minimum", 1)}, "job_id"),
 			OutputSchema: mcp.JobDetailSchema, Call: s.toolGetJob,
+		},
+		{
+			Name: "get_routing", Title: "Get routing", Heavy: true,
+			Description: "Where a repo's jobs can run: per workflow job (latest runs-on labels in the last 30 days), eligible fleet runners per machine, " +
+				"and for a machine with none the first reason as a fixed code (no_runner, label_mismatch with missing_labels, offline, draining, drained, org_runner). " +
+				"GitHub picks among eligible idle runners; the order cannot be seen or set.",
+			InputSchema: mcp.Obj(map[string]mcp.Schema{
+				"repo": repoArg, "workflow": workflowArg,
+				"job": mcp.Untrusted("Exact job name.").With("maxLength", 256),
+			}, "repo"),
+			OutputSchema: mcp.RoutingSchema, Call: s.toolGetRouting,
 		},
 		{
 			Name: "queue_times", Title: "Queue times", Heavy: true,
@@ -308,7 +319,62 @@ func (s *Server) toolGetJob(ctx context.Context, raw json.RawMessage) (any, int,
 		AsOf: mcp.Time(s.mcpNow()), Job: row, RunID: j.RunID, RunAttempt: j.RunAttempt,
 		Event: mcp.Clean(j.Event), HeadSHA: cleanSHA(j.HeadSHA), Labels: cleanLabels(j.Labels), RunnerGroup: mcp.Clean(j.RunnerGroup),
 	}
+	if j.Status == "completed" || j.StartedAt != nil {
+		p, err := s.placementFor(ctx, j)
+		if err != nil {
+			return nil, 0, err
+		}
+		out.Placement = mcpPlacement(p)
+	}
 	return out, 1, nil
+}
+
+func mcpPlacement(p api.Placement) *mcp.Placement {
+	out := &mcp.Placement{Reason: p.Reason, Eligible: p.Eligible, Idle: p.Idle, IdleApproximate: p.IdleApproximate,
+		Runner: mcp.Clean(p.Runner), QueueS: mcp.Seconds(p.QueueS)}
+	if p.MachineID != "" {
+		out.Machine = &mcp.MachineRef{ID: p.MachineID, Name: mcp.Clean(p.Machine)}
+	}
+	return out
+}
+
+func (s *Server) toolGetRouting(ctx context.Context, raw json.RawMessage) (any, int, error) {
+	var a struct{ Repo, Workflow, Job string }
+	if err := decodeArgs(raw, &a); err != nil {
+		return nil, 0, err
+	}
+	repo := strings.ToLower(a.Repo)
+	if !validRepo(repo) {
+		return nil, 0, &mcp.ArgError{Msg: "argument 'repo' must be owner/repo, as list_repos shows it"}
+	}
+	settings, err := s.Store.Settings(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !store.JobWatched(settings.WatchedRepos, repo) {
+		return nil, 0, mcp.Errorf("repo is not watched; call list_repos")
+	}
+	r, err := s.routingFor(ctx, repo, a.Workflow, a.Job)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := mcp.Routing{AsOf: mcp.Time(s.mcpNow()), Repo: mcp.Clean(r.Repo), Items: []mcp.RoutingJob{}}
+	for _, it := range r.Items {
+		row := mcp.RoutingJob{Workflow: mcp.Clean(it.Workflow), Job: mcp.Clean(it.Job), Labels: nonNil(cleanLabels(it.Labels)), Hosted: it.Hosted,
+			EligibleRunners: it.EligibleRunners, PossibleRunners: it.PossibleRunners, UnplacedEligible: it.UnplacedEligible,
+			Machines: []mcp.RoutingMachine{}, Rules: []string{}}
+		for _, m := range it.Machines {
+			rm := mcp.RoutingMachine{Machine: mcp.MachineRef{ID: m.MachineID, Name: mcp.Clean(m.Machine)}, EligibleRunners: m.EligibleRunners,
+				PossibleRunners: m.PossibleRunners, Reason: m.Reason, MissingLabels: cleanLabels(m.MissingLabels)}
+			if m.OfflineSince != nil {
+				t := mcp.Time(*m.OfflineSince)
+				rm.OfflineSince = &t
+			}
+			row.Machines = append(row.Machines, rm)
+		}
+		out.Items = append(out.Items, row)
+	}
+	return &out, len(out.Items), nil
 }
 
 // cleanSHA keeps a commit SHA only when it is hex.

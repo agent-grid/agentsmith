@@ -61,6 +61,8 @@ type JobDetail struct {
 	HeadSHA     string   `json:"head_sha,omitempty"`
 	Labels      []string `json:"labels,omitempty"`
 	RunnerGroup string   `json:"runner_group,omitempty"`
+	// Placement is why it landed where it did (SPEC.md §3.5).
+	Placement *Placement `json:"placement,omitempty"`
 }
 
 // WorkflowRow is one workflow of a repo.
@@ -399,6 +401,7 @@ var JobListSchema = Obj(map[string]Schema{
 var JobDetailSchema = Obj(map[string]Schema{
 	"as_of": timeS("Server time."), "job": JobRowSchema, "run_id": Int(""), "run_attempt": Int(""),
 	"event": Str(""), "head_sha": Str(""), "labels": Arr(Untrusted(""), ""), "runner_group": Untrusted(""),
+	"placement": PlacementSchema,
 }, "as_of", "job", "run_id")
 
 var workflowRowSchema = Obj(map[string]Schema{

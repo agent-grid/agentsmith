@@ -402,6 +402,8 @@ func TestMCPNoSecrets(t *testing.T) {
 			args["machine"] = ms[0].MachineID
 		case "get_job":
 			continue // no jobs in this fleet; covered by TestMCPForkAndFailures
+		case "get_routing":
+			continue // needs a watched repo; covered by TestMCPRouting
 		}
 		res := e.mcpResult(tok, tl.Name, args)
 		raw, _ := json.Marshal(res)
