@@ -193,13 +193,7 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 .ca-access { border: 0; padding: 0; margin: 0 0 12px; display: flex; flex-direction: column; gap: 4px; }
 .ca-access legend { padding: 0; margin-bottom: 4px; }
 .ca-access label { gap: 6px; font-size: 13px; }
-.ca-created { display: flex; flex-direction: column; gap: 10px; }
-.ca-once { margin: 0; font-size: 13px; }
-.ca-setup h3 { font-size: 12px; font-weight: 600; color: var(--as-text-muted); margin: 8px 0 4px; }
-.ca-setup p { margin: 8px 0 4px; }
-.ca-client { margin-top: 8px; }
-.ca-client-name { font-size: 12.5px; font-weight: 600; margin-bottom: 4px; }
-.ca-http { margin-top: 12px; }
+.ca-created { display: flex; flex-direction: column; gap: 8px; }
 
 /* One more step: confirm it's you */
 .gh-confirm { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
@@ -234,3 +228,31 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 .cpw-err:empty { display: none; }
 .cpw-why { line-height: 1.45; }
 .ca-form .dlg-actions .msg { margin-right: auto; }
+
+/* Created view: the token first, "Shown once" beside it */
+.ca-token-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ca-once { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 600; color: var(--as-warn); }
+.ca-once svg { width: 14px; height: 14px; }
+.ca-setup-title { font-size: 12px; font-weight: 600; color: var(--as-text-muted); margin: 2px 0 0; }
+
+/* Connect your agent (connectsetup.js): numbered steps, one copy box each */
+.cs { display: flex; flex-direction: column; gap: 8px; }
+.cs-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.cs-step { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 8px; align-items: start; }
+.cs-num { width: 20px; height: 20px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11.5px; font-weight: 600; color: var(--as-text-muted); border: 1px solid var(--as-border-strong); margin-top: 1px; }
+.cs-step-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.cs-label { font-size: 13px; }
+.cs-note { margin: 0; }
+.cs-prompt-row { gap: 10px; align-items: center; flex-wrap: wrap; }
+.cs-prompt summary, .cs-manual > summary { cursor: pointer; font-size: 12.5px; color: var(--as-text-muted); }
+.cs-prompt-text { margin: 6px 0 0; max-height: 180px; overflow: auto; white-space: pre-wrap; font-size: 11.5px; line-height: 1.45;
+  padding: 8px 10px; border: 1px solid var(--as-border); border-radius: var(--as-radius); background: var(--as-surface-2); }
+.cs-manual { border-top: 1px solid var(--as-border); padding-top: 8px; }
+.cs-manual[open] > summary { margin-bottom: 8px; }
+.cs-seg { margin-bottom: 8px; }
+.cs-warn { display: flex; gap: 6px; align-items: center; margin: 0; font-size: 12.5px; color: var(--as-warn); }
+.cs-warn > svg { width: 14px; height: 14px; flex: none; }
+.cpw-err .cpw-bad { color: var(--as-fail); }
+.cpw-err .cpw-hint { color: var(--as-text-muted); }
+.cs.cs-card { margin-top: 14px; }

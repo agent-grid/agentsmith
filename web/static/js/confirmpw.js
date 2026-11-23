@@ -41,10 +41,17 @@ export function errorText(err) {
   return (err && err.message) || 'Something went wrong. Try again.';
 }
 
+function isWrong(err) {
+  return !!(err && err.status === 401 && err.code === 'wrong_password');
+}
+
+// A wrong password: only "Wrong admin password." is red; the reset help (the
+// login page's words) is muted, since one typo is the usual cause.
 function errorNode(err) {
-  if (!(err && err.status === 401 && err.code === 'wrong_password')) return errorText(err);
-  return [h('strong', null, 'Wrong admin password.'), ' Forgot it? Run ', h('code', null, 'agentsmith server passwd'),
-    ' on the dashboard host. That signs everyone out and revokes every API token.'];
+  if (!isWrong(err)) return errorText(err);
+  return [h('strong', { class: 'cpw-bad' }, 'Wrong admin password.'), ' ',
+    h('span', { class: 'cpw-hint' }, 'Forgot it? Run ', h('code', null, 'agentsmith server passwd'),
+      ' on the dashboard host. That signs everyone out and revokes every API token.')];
 }
 
 let seq = 0;
@@ -83,7 +90,7 @@ export function confirmPassword({ action, confirmLabel = 'Confirm', why = '', de
     ok.textContent = on ? `${confirmLabel}…` : confirmLabel;
   }
   function showError(e) {
-    err.className = 'msg err cpw-err';
+    err.className = isWrong(e) ? 'msg cpw-err' : 'msg err cpw-err';
     err.replaceChildren(...[].concat(errorNode(e)));
   }
 

@@ -85,9 +85,9 @@ console.log(JSON.stringify(s));
 		t.Fatalf("a snippet holds a token: %s", out)
 	}
 	for _, want := range []string{
-		`agentsmith mcp login https://dash.example.com`,
-		`claude mcp add --scope user agentsmith -- agentsmith mcp https://dash.example.com`,
-		`codex mcp add agentsmith -- agentsmith mcp https://dash.example.com`,
+		`agentsmith mcp login 'https://dash.example.com'`,
+		`claude mcp add --scope user agentsmith -- agentsmith mcp 'https://dash.example.com'`,
+		`codex mcp add agentsmith -- agentsmith mcp 'https://dash.example.com'`,
 		`\"args\":[\"mcp\",\"https://dash.example.com\"]`,
 		`Bearer ${AGENTSMITH_MCP_TOKEN}`,
 		`bearer_token_env_var = \"AGENTSMITH_MCP_TOKEN\"`,

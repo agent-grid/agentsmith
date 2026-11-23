@@ -241,6 +241,6 @@ window.addEventListener('resize', () => {
   resizeT = setTimeout(redrawCharts, 150);
 });
 
-// ?mock=createtoken opens on Settings with the Create token form ready.
-if (api.mode === 'createtoken' && !location.hash) location.replace('#/settings');
+// ?mock=createtoken and ?mock=created open on Settings (Create token).
+if ((api.mode === 'createtoken' || api.mode === 'created') && !location.hash) location.replace('#/settings');
 route();

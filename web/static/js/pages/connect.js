@@ -10,6 +10,7 @@ import { pill } from '../status.js';
 import * as kit from '../kit/index.js';
 import { lucide, withIcon, setLabel } from '../icons/lucide.js';
 import { confirmPassword } from '../confirmpw.js';
+import { connectSetup, snippets } from '../connectsetup.js';
 
 export const EXPIRIES = [
   { days: 30, label: '30 days' },
@@ -32,56 +33,8 @@ function dashboardURL(st) {
   return String((st && st.public_url) || location.origin).replace(/\/+$/, '');
 }
 
-// One-line shell quoting for a URL in a snippet.
-function q(s) {
-  return /^[A-Za-z0-9._~:/?#\[\]@!$&()*+,;=%-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
-}
-
-// The setup per client. Bridge first; direct HTTP behind a disclosure.
-export function snippets(url) {
-  const u = q(url);
-  return {
-    login: `agentsmith mcp login ${u}`,
-    clients: [
-      { name: 'Claude Code', bridge: `claude mcp add --scope user agentsmith -- agentsmith mcp ${u}` },
-      { name: 'Codex', bridge: `codex mcp add agentsmith -- agentsmith mcp ${u}` },
-      {
-        name: 'AgentGrid',
-        note: 'Leads load the Claude Code or Codex server above. For a Claude worker, add it to the role\'s mcpServers in .agent-grid/roles.json:',
-        bridge: JSON.stringify({ agentsmith: { command: 'agentsmith', args: ['mcp', url] } }),
-      },
-    ],
-    http: [
-      {
-        name: 'Claude Code (.mcp.json)',
-        text: JSON.stringify({ mcpServers: { agentsmith: { type: 'http', url: `${url}/mcp`, headers: { Authorization: 'Bearer ${AGENTSMITH_MCP_TOKEN}' } } } }),
-      },
-      {
-        name: 'Codex (~/.codex/config.toml)',
-        text: `[mcp_servers.agentsmith]\nurl = "${url}/mcp"\nbearer_token_env_var = "AGENTSMITH_MCP_TOKEN"`,
-      },
-    ],
-  };
-}
-
-function setupBlock(url) {
-  const sn = snippets(url);
-  return h('div', { class: 'ca-setup' },
-    h('h3', null, 'Connect a client'),
-    h('p', { class: 'small muted' }, '1. Save the token on the agent\'s machine:'),
-    kit.commandBox({ text: sn.login, label: 'Copy the login command' }),
-    h('p', { class: 'small muted' }, '2. Add the server to the client:'),
-    sn.clients.map(c => h('div', { class: 'ca-client' },
-      h('div', { class: 'ca-client-name' }, c.name),
-      c.note ? h('p', { class: 'small muted' }, c.note) : null,
-      kit.commandBox({ text: c.bridge, label: `Copy the ${c.name} setup` }))),
-    h('details', { class: 'facts ca-http' },
-      h('summary', null, 'Connect over HTTP instead'),
-      h('p', { class: 'small muted' }, 'For an https dashboard: put the token in AGENTSMITH_MCP_TOKEN (the bridge above keeps it out of the agent\'s reach).'),
-      sn.http.map(x => h('div', { class: 'ca-client' },
-        h('div', { class: 'ca-client-name' }, x.name),
-        kit.commandBox({ text: x.text, label: `Copy the ${x.name} setup` })))));
-}
+// The setup commands live in connectsetup.js, shared with the card.
+export { snippets };
 
 const STATE_PILL = {
   active: () => null,
@@ -138,8 +91,9 @@ function tokenTable(list, reload, msg) {
 
 // connectCard is the Settings card. st is the settings object (public_url).
 // create: a name to open the Create token form with at once (the
-// ?mock=createtoken state).
-export function connectCard(ctx, st, { demo = false, create = '' } = {}) {
+// ?mock=createtoken state). created: a created token to open the dialog's
+// Created view with at once (the ?mock=created state).
+export function connectCard(ctx, st, { demo = false, create = '', created = null } = {}) {
   const body = h('div', { class: 'ca-panel' });
   const msg = msgEl();
   const url = dashboardURL(st);
@@ -160,6 +114,7 @@ export function connectCard(ctx, st, { demo = false, create = '' } = {}) {
   };
   createBtn.addEventListener('click', () => openCreate(ctx, { url, demo, opener: createBtn, onCreated: reload }));
   if (create) requestAnimationFrame(() => openCreate(ctx, { url, demo, opener: createBtn, onCreated: reload, name: create }));
+  if (created) requestAnimationFrame(() => openCreate(ctx, { url, demo, opener: createBtn, onCreated: reload, created }));
 
   // append() would turn a null child into the text "null": filter first.
   body.append(...[
@@ -169,7 +124,8 @@ export function connectCard(ctx, st, { demo = false, create = '' } = {}) {
       kit.commandBox({ text: `${url}/mcp`, label: 'Copy the MCP URL', id: 'ca-url' })),
     demo ? h('p', { class: 'small muted' }, 'Demo mode: at most 3 tokens, each expiring in a day. The agent sees the demo\'s fake fleet.') : null,
     h('div', { class: 'row ca-head' }, h('h3', null, 'API tokens'), h('span', { class: 'spacer', style: 'flex:1' }), createBtn),
-    list, msg].filter(Boolean));
+    list, msg,
+    connectSetup(url, { primary: false, card: true })].filter(Boolean));
   const loaded = reload();
   const section = h('section', { class: 'panel', id: 'connect-agent', 'data-scope': 'panel:Connect an agent' },
     h('div', { class: 'panel-head' }, h('h2', null, 'Connect an agent'), h('span', { class: 'spacer' })),
@@ -184,7 +140,7 @@ export function connectCard(ctx, st, { demo = false, create = '' } = {}) {
 // them, then "Confirm it's you" asks for the admin password and sends it with
 // the create request. After that: the token once, then the client setup.
 // name prefills the Name field (the ?mock=createtoken state).
-export function openCreate(ctx, { url, demo, opener, onCreated, name: preset = '' }) {
+export function openCreate(ctx, { url, demo, opener, onCreated, name: preset = '', created: shown = null }) {
   const name = h('input', { id: 'ca-name', type: 'text', maxlength: NAME_MAX, autocomplete: 'off', spellcheck: 'false', placeholder: 'e.g. claude-laptop', required: true, value: preset });
   // Demo tokens expire in a day whatever is asked: show that, fixed.
   const expiry = demo
@@ -204,7 +160,14 @@ export function openCreate(ctx, { url, demo, opener, onCreated, name: preset = '
     h('div', { class: 'dlg-actions' }, msg, submit));
 
   const close = h('button', { class: 'btn icon dlg-x', type: 'button', 'aria-label': 'Close', title: 'Close' }, lucide('x'));
-  const head = h('div', { class: 'row dlg-head' }, h('h2', null, 'Create token'), h('span', { class: 'spacer', style: 'flex:1' }), close);
+  const title = h('h2', null, 'Create token');
+  const head = h('div', { class: 'row dlg-head' }, title, h('span', { class: 'spacer', style: 'flex:1' }), close);
+  // Once the token exists the dialog says so.
+  const showCreated = out => {
+    title.textContent = 'Token created';
+    d.setAttribute('aria-label', 'Token created');
+    body.replaceChildren(createdView(out, url || String(out.mcp_url || '').replace(/\/mcp$/, ''), () => d.close()));
+  };
   const body = h('div', { class: 'ca-body' }, form);
   const d = h('dialog', { class: 'dlg dlg-wide', id: 'ca-dialog', 'aria-label': 'Create token' }, head, body);
   let created = false;
@@ -232,7 +195,7 @@ export function openCreate(ctx, { url, demo, opener, onCreated, name: preset = '
     });
     if (!out) return; // Cancel: the form keeps its values.
     created = true;
-    body.replaceChildren(createdView(out.value, url || String(out.value.mcp_url || '').replace(/\/mcp$/, ''), () => d.close()));
+    showCreated(out.value);
     // The Create button is gone: focus the token's Copy.
     const first = body.querySelector('button');
     if (first) first.focus();
@@ -241,19 +204,30 @@ export function openCreate(ctx, { url, demo, opener, onCreated, name: preset = '
   document.body.appendChild(d);
   ctx.paused = true;
   d.showModal();
-  name.focus();
+  if (shown) {
+    created = true;
+    showCreated(shown);
+    const first = body.querySelector('button');
+    if (first) first.focus();
+  } else {
+    name.focus();
+  }
   return d;
 }
 
+// After Create: the token first, with "Shown once" beside it, then the same
+// setup as the card.
 function createdView(out, url, done) {
   const doneBtn = h('button', { class: 'btn', type: 'button' }, 'Done');
   doneBtn.addEventListener('click', done);
   return h('div', { class: 'ca-created' },
-    h('div', { class: 'row', style: 'gap:8px' }, pill('pass', 'Created'), h('span', { class: 'small muted' },
-      `Read only · expires ${fmtTime(out.expires_at)}`)),
-    kit.commandBox({ text: out.token, label: 'Copy the token', id: 'ca-token', title: 'API token' }),
-    h('p', { class: 'ca-once' }, h('strong', null, 'Shown once. Store it like a password.'), ' Paste it when ',
-      h('code', null, 'agentsmith mcp login'), ' asks for it.'),
-    setupBlock(url),
+    h('div', { class: 'ca-token-head' },
+      h('span', { class: 'flabel' }, 'API token'),
+      h('span', { class: 'ca-once' }, lucide('circle-alert'), 'Shown once. Store it like a password.'),
+      h('span', { class: 'spacer', style: 'flex:1' }),
+      h('span', { class: 'small muted' }, `Read only · expires ${fmtTime(out.expires_at)}`)),
+    kit.commandBox({ text: out.token, label: 'Copy the token', id: 'ca-token' }),
+    h('h3', { class: 'ca-setup-title' }, 'Connect your agent'),
+    connectSetup(url),
     h('div', { class: 'dlg-actions' }, doneBtn));
 }
