@@ -170,3 +170,42 @@ func TestProviderRulesPatchReclassifies(t *testing.T) {
 		t.Fatalf("cleared = %+v", st.ProviderRules)
 	}
 }
+
+// Under a project filter, runner_minutes counts only the filtered repos'
+// jobs, as providers and jobs do: it still adds up, matches them, is not in
+// fleet_wide, and fleet_summary with the same repos agrees (SPEC §7.1).
+func TestRunnerMinutesFollowTheFilter(t *testing.T) {
+	s := jobTestServer(t, true)
+	if err := s.seedDemo(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	all, err := s.computeOverview(t.Context(), "7d", windows["7d"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ov, err := s.computeOverview(t.Context(), "7d", windows["7d"], "acme/web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := ov.RunnerMinutes
+	var providers float64
+	for _, p := range ov.Providers {
+		providers += p.Minutes
+	}
+	if m.Total != m.Fleet+m.Outside || !near(m.Outside, providers) || !near(m.Fleet, ov.Jobs.Minutes) {
+		t.Errorf("filtered: %+v; providers %v, jobs.minutes %v", m, providers, ov.Jobs.Minutes)
+	}
+	if m.Total <= 0 || m.Total >= all.RunnerMinutes.Total {
+		t.Errorf("filter did not narrow runner_minutes: %v of %v", m.Total, all.RunnerMinutes.Total)
+	}
+	for _, f := range ov.FleetWide {
+		if strings.HasPrefix(f, "runner_minutes") || f == "providers" {
+			t.Errorf("%s listed as fleet-wide", f)
+		}
+	}
+	sum := structured(t, callTool(t, s, "fleet_summary", map[string]any{"window": "7d", "repos": []any{"acme/web"}}))
+	rm := sum["runner_minutes"].(map[string]any)
+	if rm["fleet"].(float64) != math.Round(m.Fleet) || rm["outside"].(float64) != math.Round(m.Outside) {
+		t.Errorf("fleet_summary with repos: %v, overview %+v", rm, m)
+	}
+}

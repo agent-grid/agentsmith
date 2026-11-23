@@ -40,6 +40,10 @@ globalThis.HTMLTableCellElement = class extends Node {};
 globalThis.HTMLElement = Node;
 globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+// The project filter (projects.js) reads the history entry and remembers
+// the last filter; no filter here.
+globalThis.history = { state: null, replaceState() {}, pushState() {} };
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 const ov = await import("./js/pages/overview.js");
 const walk = (n, f) => { f(n); for (const k of n.kids || []) walk(k, f); };
 const card = main => {
