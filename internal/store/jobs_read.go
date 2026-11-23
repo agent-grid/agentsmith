@@ -422,7 +422,9 @@ func (s *Store) JobSampleMachines(ctx context.Context, from, to time.Time) ([]st
 
 // MachinesServing is the project filter's "serves a repo" (SPEC §7.1): the
 // machines with a runner registered to one of repos (its scope, or GitHub's
-// runner list for the repo), or that ran a job of one since from. repos are
+// runner list for the repo), or that ran a job of one since from: by when it
+// ran (completed, else started, else created), so a job created before from
+// that ran after it counts, and so does one still running. repos are
 // canonical lower-case names.
 func (s *Store) MachinesServing(ctx context.Context, repos []string, from time.Time) (map[string]bool, error) {
 	out := map[string]bool{}
@@ -439,7 +441,8 @@ func (s *Store) MachinesServing(ctx context.Context, repos []string, from time.T
 	args = append(args, from.Unix())
 	rows, err := s.DB.QueryContext(ctx, `SELECT machine_id FROM runners WHERE LOWER(scope) IN `+in+`
 	UNION SELECT r.machine_id FROM runners r JOIN gh_runners g ON g.id=r.github_runner_id WHERE LOWER(g.repo) IN `+in+`
-	UNION SELECT machine_id FROM jobs WHERE machine_id IS NOT NULL AND machine_id<>'' AND repo IN `+in+` AND created_at>=?`, args...)
+	UNION SELECT machine_id FROM jobs WHERE machine_id IS NOT NULL AND machine_id<>'' AND repo IN `+in+`
+	AND (COALESCE(completed_at, started_at, created_at)>=? OR (started_at IS NOT NULL AND completed_at IS NULL))`, args...)
 	if err != nil {
 		return nil, err
 	}

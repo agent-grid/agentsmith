@@ -1480,12 +1480,13 @@ function capacityFor(q, mode, only) {
     pools,
     wall_p95_s: criticalP95,
     queue_by_labels: queueByLabels,
+    jobs_started: queueByLabels.reduce((a, x) => a + x.jobs, 0),
     hints,
   };
   if (critical) out.wall_workflow = critical;
   return out;
 }
-const CAPACITY_FLEET_WIDE = ['merges_per_day_target', 'fleet', 'pools', 'wall_workflow', 'wall_p95_s', 'hints'];
+const CAPACITY_FLEET_WIDE = ['merges_per_day_target', 'fleet', 'pools', 'wall_workflow', 'wall_p95_s', 'jobs_started', 'hints'];
 
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 

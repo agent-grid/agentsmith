@@ -20,10 +20,12 @@ const WINDOW_WORDS = { '1h': 'last hour', '24h': 'last 24h', '7d': 'last 7 days'
 // repo= and workflow= are this page's own pick. With a project filter the
 // choices are the filtered repos, and a pick outside them is dropped.
 export async function load(ctx) {
+  const at = location.hash;
   const sel = await projects.selection(ctx);
   let repo = (ctx.query.get('repo') || '').toLowerCase();
   let workflow = ctx.query.get('workflow') || '';
-  if (sel.repos.length && repo && !sel.repos.includes(repo)) {
+  // A load the user has left (they navigated meanwhile) rewrites nothing.
+  if (sel.repos.length && repo && !sel.repos.includes(repo) && location.hash === at) {
     repo = '';
     workflow = '';
     const q = ctx.query;

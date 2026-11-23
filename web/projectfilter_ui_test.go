@@ -488,3 +488,39 @@ process.exit(0);`)
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }
+
+// Capacity's fleet sections render the same whether or not the filtered
+// repos have jobs (Codex slot 1, #162): two machines without samples and one
+// started job, then an idle repo selected. Only the project row may be empty.
+func TestProjectFilterCapacityIdleRepo(t *testing.T) {
+	dir := t.TempDir()
+	dom := filepath.Join(dir, "dom.mjs")
+	if err := os.WriteFile(dom, []byte(fakeDOM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := runJS(t, `await import("`+filepath.ToSlash(dom)+`");
+globalThis.setInterval = () => 0;
+globalThis.HTMLTableCellElement = class {};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+const page = await import("./js/pages/capacity.js");
+const pool = { name: "fleet", machines: 2, machines_draining: 0, runners_online_avg: 0, merges_per_day_observed: 0, runner_minutes_per_merge: null,
+  runner_minutes_per_day_used: 0, runner_minutes_per_day_available: 0, load_pct: null, headroom_merges_per_day: null, utilization_pct: null, peak_hour_utilization_pct: null };
+const base = { window: "7d", merges_per_day_target: 0, fleet: pool, pools: [{ ...pool, name: "linux" }], wall_p95_s: null, jobs_started: 1, hints: [] };
+const all = { ...base, queue_by_labels: [{ labels: ["self-hosted"], jobs: 1, queue_p50_s: 4, queue_p95_s: 4 }] };
+const idle = { ...base, queue_by_labels: [], repos: ["acme/idle"], fleet_wide: ["fleet", "pools", "jobs_started", "hints"],
+  project: { merges_per_day_observed: 0, runner_minutes_per_day_used: 0, runner_minutes_share_pct: 0, load_pts: null } };
+const settings = { github: { connected: true }, github_app: {}, merges_per_day_target: 0, watched_repos: ["acme/idle"] };
+const render = (cap, repos) => {
+  const main = document.createElement("main");
+  page.view({ main, query: new URLSearchParams(), params: {}, setQuery() {}, reload() {}, page_refresh: false }, { cap, settings, sel: { repos, watched: ["acme/idle", "acme/web"] } });
+  const t = main.textContent.replace(/\s+/g, " ");
+  const pageEmpty = /No jobs yet|No jobs in the (last|\d)/.test(t);
+  return (t.includes("By pool") ? "pools" : "no-pools") + " " + (pageEmpty ? "page-empty" : "jobs") + (t.includes("No acme/idle jobs started") ? " project-queue-empty" : "");
+};
+console.log("all: " + render(all, []));
+console.log("idle repo: " + render(idle, ["acme/idle"]));
+process.exit(0);`)
+	if want := "all: pools jobs\nidle repo: pools jobs project-queue-empty"; got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}

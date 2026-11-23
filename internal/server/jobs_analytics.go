@@ -144,6 +144,9 @@ func (s *Server) computeCapacity(ctx context.Context, window string, d time.Dura
 		Samples: samples, Machines: machines, Attempts: attempts, Merges: merges, Target: t,
 		End: now, Drains: intervals, Draining: draining}
 	out := analytics.Capacity(in)
+	for _, q := range out.QueueByLabels {
+		out.JobsStarted += q.Jobs
+	}
 	if len(repos) == 0 {
 		return out, nil
 	}
@@ -176,7 +179,7 @@ func (s *Server) computeCapacity(ctx context.Context, window string, d time.Dura
 
 // capacityFleetWide: the Capacity fields a project filter can't narrow
 // (SPEC §7.1): all of them but queue_by_labels and project.
-var capacityFleetWide = []string{"merges_per_day_target", "fleet", "pools", "wall_workflow", "wall_p95_s", "hints"}
+var capacityFleetWide = []string{"merges_per_day_target", "fleet", "pools", "wall_workflow", "wall_p95_s", "jobs_started", "hints"}
 
 func jobDashboardWindow(w http.ResponseWriter, r *http.Request, def string) (string, time.Duration, bool) {
 	name, d, ok := parseWindow(w, r, def)

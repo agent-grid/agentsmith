@@ -61,10 +61,12 @@ function pageTitle() {
 
 // Anything measured or modelled in this window? Jobs, runner samples and
 // workflow attempts are independent inputs, so any one of them is enough to
-// draw the tiles (the rest show the dash).
+// draw the tiles (the rest show the dash). Only fleet-wide fields count: the
+// queue rows narrow with a project filter, and an idle project must not hide
+// the fleet's sections.
 function hasJobs(c) {
   const f = c.fleet || {};
-  return (c.queue_by_labels || []).length > 0 || f.runner_minutes_per_day_used > 0 || f.merges_per_day_observed > 0 || isNum(c.wall_p95_s);
+  return c.jobs_started > 0 || f.runner_minutes_per_day_used > 0 || f.merges_per_day_observed > 0 || isNum(c.wall_p95_s);
 }
 
 function hasData(c) {
@@ -391,7 +393,8 @@ function queueTable(ctx, c, win) {
   ], { label: 'About queue time by runner label', key: 'capacity:queue' })];
   if (!q.length) {
     const act = win !== '7d' ? { label: 'View 7 days', onClick: () => ctx.setQuery({ window: '7d' }), small: true } : null;
-    return panelWith(head, kit.emptyState({ text: 'No jobs started in this window.', action: act, inline: true }));
+    const whose = filterOn && c.repos ? `${projects.label(c.repos)} jobs` : 'jobs';
+    return panelWith(head, kit.emptyState({ text: `No ${whose} started in this window.`, action: act, inline: true }));
   }
   return panelWith(head, ui.table([
     { label: 'Runner labels', cell: x => h('span', null, (x.labels || []).map(l => h('span', { class: 'tag' }, l))) },

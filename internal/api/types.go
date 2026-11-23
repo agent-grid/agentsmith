@@ -833,7 +833,11 @@ type Capacity struct {
 	WallWorkflow       string         `json:"wall_workflow,omitempty"` // busiest PR-triggered workflow
 	WallP95S           *float64       `json:"wall_p95_s"`              // p95 wall time of one attempt of it
 	QueueByLabels      []LabelQueue   `json:"queue_by_labels"`
-	Hints              []Hint         `json:"hints"`
+	// JobsStarted: fleet jobs started in the window, fleet-wide even under a
+	// project filter (queue_by_labels narrows; this doesn't), so the page
+	// shows the same fleet sections whatever the filter selects.
+	JobsStarted int    `json:"jobs_started"`
+	Hints       []Hint `json:"hints"`
 	// Repos is the project filter applied (SPEC §7.1), absent for all.
 	// FleetWide lists the fields the filter doesn't narrow: everything but
 	// queue_by_labels and project. Load, headroom and the hints always come

@@ -211,6 +211,34 @@ func TestProjectFilterMachinesServing(t *testing.T) {
 		t.Fatal("acme/docs: a machine serves it")
 	}
 	e.mustStatus(http.StatusBadRequest, "GET", "/api/ui/machines?repos=other/x", nil)
+
+	// By when a job ran, not when it was created (Codex slot 1, #162): created
+	// 25 h ago but run in the last two hours counts; done 26 h ago doesn't.
+	if err := e.st.PutSetting(ctx, store.SettingWatchedRepos, []string{"acme/web", "acme/api", "acme/docs", "acme/late", "acme/old"}); err != nil {
+		t.Fatal(err)
+	}
+	ran := func(id int64, repo string, machine string, created, started, done time.Time) {
+		t.Helper()
+		run := github.Run{ID: id, Name: "Checks", Branch: "main", Created: created, Updated: now, Status: "completed", Attempt: 1}
+		if err := e.st.UpsertPollRun(ctx, repo, run); err != nil {
+			t.Fatal(err)
+		}
+		job := github.Job{ID: id * 10, Name: "Test", Created: created, Status: "completed", Conclusion: "success", Started: &started, Completed: &done}
+		if err := e.st.SavePollJobs(ctx, repo, run, []github.Job{job}, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.st.DB.Exec(`UPDATE jobs SET machine_id=? WHERE id=?`, machine, id*10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ran(8, "acme/late", ms[0].MachineID, now.Add(-25*time.Hour), now.Add(-2*time.Hour), now.Add(-time.Hour))
+	ran(9, "acme/old", ms[1].MachineID, now.Add(-30*time.Hour), now.Add(-27*time.Hour), now.Add(-26*time.Hour))
+	if got := serves("?repos=acme/late"); !is(got["build-1"], true) {
+		t.Fatalf("acme/late: a job created 25 h ago that ran an hour ago doesn't count: %v", got["build-1"])
+	}
+	if got := serves("?repos=acme/old"); !is(got["build-2"], false) {
+		t.Fatal("acme/old: a job done 26 h ago still counts")
+	}
 }
 
 // Capacity under a project filter (SPEC §7.1, review of #162): load,
@@ -274,6 +302,16 @@ func TestProjectFilterCapacityStaysFleetWide(t *testing.T) {
 	}
 	if pts := *web.Project.LoadPts; pts >= *all.Fleet.LoadPct || pts <= 0 {
 		t.Fatalf("acme/web's load points %.2f of %.2f", pts, *all.Fleet.LoadPct)
+	}
+	// An idle repo (no jobs) changes nothing fleet-wide either (Codex slot 1,
+	// #162): jobs_started stays the fleet's, so the page shows its sections.
+	if err := e.st.PutSetting(ctx, store.SettingWatchedRepos, []string{"acme/web", "acme/api", "acme/idle"}); err != nil {
+		t.Fatal(err)
+	}
+	idle := get("&repos=acme/idle")
+	if all.JobsStarted == 0 || idle.JobsStarted != all.JobsStarted || len(idle.QueueByLabels) != 0 ||
+		!reflect.DeepEqual(all.Fleet, idle.Fleet) || !reflect.DeepEqual(all.Pools, idle.Pools) {
+		t.Fatalf("idle repo: jobs_started %d vs %d, queue rows %d", idle.JobsStarted, all.JobsStarted, len(idle.QueueByLabels))
 	}
 	if web.Project.MergesPerDayObserved >= all.Fleet.MergesPerDayObserved {
 		t.Fatalf("acme/web merges/day %.2f, fleet %.2f", web.Project.MergesPerDayObserved, all.Fleet.MergesPerDayObserved)
