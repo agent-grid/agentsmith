@@ -1759,7 +1759,8 @@ type StopAck struct {
 | GET | `/api/ui/repos?window=` | `List[RepoRollup]` (repo → workflows → jobs) |
 | GET / POST / GET / DELETE | `/api/ui/repos/{owner}/{repo}/runners`, `…/provision`, `/api/ui/provision-requests/{id}` | Run a repo on the fleet: eligibility, the one-token request, order status; see §3.5 |
 | GET / POST | `/api/ui/repos/{owner}/{repo}/test-workflow`, `/api/ui/setup/dismiss` | Make it run and the Get started checklist; see §3.5 |
-| (design) | `/api/ui/repos/{owner}/{repo}/routing`, `/api/ui/jobs/{id}/placement`, `/api/ui/routing-rules` | Routing and routing rules; see §3.5 |
+| GET | `/api/ui/repos/{owner}/{repo}/routing`, `/api/ui/jobs/{id}/placement` | Routing: where each job can run, and why a job landed there; see §3.5 |
+| (design) | `/api/ui/routing-rules` | Routing rules; see §3.5 |
 | GET | `/api/ui/benchmarks?repo=&workflow=&window=` | `Benchmarks` (empty repo/workflow → the busiest pair) |
 | GET | `/api/ui/capacity?window=` | `Capacity` |
 | GET / PUT | `/api/ui/settings` | `Settings` (unknown fields in a PUT body are ignored) |
