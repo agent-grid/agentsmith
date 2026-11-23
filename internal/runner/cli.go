@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
+	"github.com/agent-grid/agentsmith/internal/agent/provision"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 )
@@ -55,7 +56,7 @@ func Main(args []string) error {
 		if *asJSON {
 			return cliutil.WriteJSON(os.Stdout, api.List[api.LocalRunner]{Items: ToAPI(local)})
 		}
-		PrintTable(os.Stdout, local)
+		PrintTable(os.Stdout, home, local)
 		return nil
 	case "observe":
 		return observe(home, args[1:])
@@ -235,7 +236,19 @@ func quietFlags(name string) *flag.FlagSet {
 	return flags
 }
 
-func PrintTable(out io.Writer, local []Local) {
+// PrintTable prints the local runners; KIND reads "managed (order)" for a
+// runner a provision order created (SPEC.md §3.5).
+func PrintTable(out io.Writer, home string, local []Local) {
+	byOrder := map[string]bool{}
+	if records, err := provision.ReadRecords(home); err == nil {
+		for _, r := range records {
+			if r.Kind == api.ProvisionAdd && r.State == api.ProvisionRegistered {
+				for _, name := range r.RunnerNames {
+					byOrder[name] = true
+				}
+			}
+		}
+	}
 	table := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "NAME\tSCOPE\tKIND\tSTATE\tROOT")
 	for _, r := range local {
@@ -246,6 +259,9 @@ func PrintTable(out io.Writer, local []Local) {
 		kind, state := "observed", localState(r)
 		if r.Managed {
 			kind = "managed"
+			if byOrder[r.Name] {
+				kind = "managed (order)"
+			}
 		}
 		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", printable(name), printable(r.Scope), kind, state, printable(r.Root))
 	}

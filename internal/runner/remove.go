@@ -16,6 +16,16 @@ import (
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 )
 
+// ErrRunnerBusy: a removal without --force found the runner running a job.
+var ErrRunnerBusy = errors.New("runner is busy; use --force to remove it anyway")
+
+// RemoveIdle removes one managed runner only when it is idle, never forced,
+// unregistering it with token (SPEC.md §3.5 remove orders). A busy runner
+// returns ErrRunnerBusy and is left as it was.
+func RemoveIdle(ctx context.Context, home, name, token string, out io.Writer) error {
+	return removal{list: ListProcesses, stop: stopWrapper, unregister: unregisterRunner}.run(ctx, home, name, token, false, out)
+}
+
 type removal struct {
 	list       func(context.Context) ([]Process, error)
 	stop       func(context.Context, string) error
@@ -70,7 +80,7 @@ func (r removal) run(ctx context.Context, home, name, token string, force bool, 
 		if err != nil {
 			return err
 		}
-		return errors.New("runner is busy; use --force to remove it anyway")
+		return ErrRunnerBusy
 	}
 
 	_, statErr := os.Lstat(root)

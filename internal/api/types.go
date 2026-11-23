@@ -157,12 +157,18 @@ type Heartbeat struct {
 	// Drain is sent in every heartbeat by an agent that knows drain; its
 	// absence marks a legacy agent (SPEC.md §3.4).
 	Drain *DrainReport `json:"drain,omitempty"`
+	// Provision is sent in every heartbeat by an agent whose machine enabled
+	// provisioning with the root-owned allowlist (SPEC.md §3.5); absent, the
+	// server sends it no orders.
+	Provision *ProvisionCapability `json:"provision,omitempty"`
 }
 
 // HeartbeatResponse is the server's reply.
-// Server is information, never an instruction: nothing in a reply makes an
-// agent download, replace or run anything. A reply without it means a legacy
-// server. Drain is the only instruction a server gives an agent.
+// Server is information, never an instruction. Drain is an instruction
+// (SPEC.md §3.4). Provision orders are the second (§3.5): an agent acts on
+// one only when its machine's root-owned allowlist names the repo or its
+// owner. Nothing else in a reply makes an agent download, replace or run
+// anything. A reply without Server means a legacy server.
 type HeartbeatResponse struct {
 	ServerTime time.Time   `json:"server_time"`
 	Server     *ServerInfo `json:"server,omitempty"`
@@ -172,6 +178,62 @@ type HeartbeatResponse struct {
 	// only stops reporting them, and forgets a stop only once its rev is no
 	// longer the one it holds.
 	StopsRecorded []StopAck `json:"stops_recorded,omitempty"`
+	// Provision holds orders for this machine only (SPEC.md §3.5). A token
+	// is sent until the agent's first report for the order, then only the
+	// id. Never logged or stored by either side.
+	Provision []ProvisionOrder `json:"provision,omitempty"`
+}
+
+// ProvisionCapability is Heartbeat.provision (SPEC.md §3.5).
+type ProvisionCapability struct {
+	// Allow is the machine's allowlist, "owner" or "owner/repo", as read
+	// from the root-owned file. The server sends an order only for a repo
+	// it names; the agent checks again.
+	Allow   []string          `json:"allow"`
+	Reports []ProvisionReport `json:"reports"` // [] when there is nothing to report
+}
+
+// ProvisionReport states, report-side, for ProvisionReport.State.
+const (
+	ProvisionAccepted    = "accepted"
+	ProvisionCreating    = "creating"
+	ProvisionRegistered  = "registered"
+	ProvisionWaitingIdle = "waiting_idle"
+	ProvisionRemoved     = "removed"
+	ProvisionFailed      = "failed"
+	ProvisionRefused     = "refused"
+)
+
+// ProvisionReport is the agent's state for one order. The agent resends it
+// until the order's id leaves the server's response.
+type ProvisionReport struct {
+	ID          string   `json:"id"`
+	State       string   `json:"state"`                  // Provision* above
+	RunnerNames []string `json:"runner_names,omitempty"` // as registered (add) or removed (remove)
+	RunnerIDs   []int64  `json:"runner_ids,omitempty"`   // GitHub runner ids from .runner, for label changes
+	Error       string   `json:"error,omitempty"`        // fixed template + cleaned excerpt; never a token
+}
+
+// ProvisionOrder kinds.
+const (
+	ProvisionAdd    = "add"
+	ProvisionRemove = "remove"
+)
+
+// ProvisionOrder is one order for this machine (SPEC.md §3.5). The agent
+// builds the runner URL from Repo, names runners and directories itself and
+// takes only the closed label list, so an order carries no URL or name to
+// create.
+type ProvisionOrder struct {
+	ID                string    `json:"id"`                           // random, 128 bits, hex
+	Kind              string    `json:"kind"`                         // ProvisionAdd | ProvisionRemove
+	Repo              string    `json:"repo"`                         // owner/repo
+	Count             int       `json:"count,omitempty"`              // add: 1–8
+	Labels            []string  `json:"labels,omitempty"`             // add: "agentsmith" and "as-<slug>" only
+	RunnerName        string    `json:"runner_name,omitempty"`        // remove: one runner this agent created by an order
+	RegistrationToken string    `json:"registration_token,omitempty"` // add: until the first report
+	RemovalToken      string    `json:"removal_token,omitempty"`      // remove: until the first report
+	ExpiresAt         time.Time `json:"expires_at"`
 }
 
 // StopAck names one recorded stop.

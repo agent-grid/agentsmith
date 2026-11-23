@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/signal"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
+	"github.com/agent-grid/agentsmith/internal/agent/provision"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/runner"
@@ -43,7 +45,12 @@ func Main(args []string) error {
 	if isHelp(args) {
 		fmt.Println("usage: agentsmith agent [run]   # run the agent in the foreground (the service does this)")
 		fmt.Println("       agentsmith agent undrain # back in service without the server")
+		fmt.Println("       sudo agentsmith agent provision allow|deny OWNER|OWNER/REPO   # runner orders this machine accepts")
+		fmt.Println("       agentsmith agent provision list")
 		return flag.ErrHelp
+	}
+	if len(args) > 0 && args[0] == "provision" {
+		return provision.Command(args[1:], os.Stdout)
 	}
 	if len(args) > 0 && args[0] == "undrain" {
 		home, err := config.Home()
@@ -88,7 +95,35 @@ func Main(args []string) error {
 	loop := agentLoop{
 		home: home, cfg: cfg, cfgFile: cfgFile, sample: stats.New(ctx, home).Sample, list: runner.ListProcesses,
 		scan: runner.ScanProcesses, keeper: runner.NewKeeper(), drainer: runner.NewDrainer(), boot: runner.BootHash(),
-		client: newClient(), started: now,
+		client: newClient(), started: now, loadAllow: provision.Load,
+	}
+	if os.Geteuid() != 0 {
+		// A root agent only watches runners (SPEC.md §4); it takes no orders.
+		exec, err := provision.NewExecutor(ctx, provision.Machine{
+			Home: home, Add: func(ctx context.Context, home string, spec api.RunnerSpec, token string, out io.Writer) ([]api.AddedRunner, error) {
+				return runner.Add(ctx, home, spec, token, "", out)
+			},
+			Remove: runner.RemoveIdle, Busy: runner.ErrRunnerBusy, RunnerID: runner.RegisteredID,
+			Managed: func() int {
+				cfg, err := config.Load(home)
+				if err != nil {
+					return provision.MaxManaged // unknown: refuse adds
+				}
+				return len(cfg.Managed)
+			},
+			Draining: func() bool {
+				cfg, err := config.Load(home)
+				return err != nil || cfg.Draining()
+			},
+			Root:  func() bool { return os.Geteuid() == 0 },
+			Allow: provision.Load,
+			Now:   time.Now,
+		})
+		if err != nil {
+			log.Printf("provision orders disabled: %v", err)
+		} else {
+			loop.prov = exec
+		}
 	}
 	// agent.state is written at start, before the first heartbeat.
 	loop.setState(now, config.ServerState{State: config.StateStarting})
@@ -178,15 +213,40 @@ func status(ctx context.Context, home string, args []string, std streams, c clie
 	}
 	fmt.Fprintf(std.stdout, "Server: %s\nMachine: %s\n", base, cfg.MachineID)
 	printState(std.stdout, home)
+	printProvision(std.stdout, home)
 	if healthErr != nil {
 		fmt.Fprintln(std.stdout, "Health: unreachable")
 	} else {
 		fmt.Fprintln(std.stdout, "Health: reachable")
 	}
 	if listErr == nil {
-		runner.PrintTable(std.stdout, local)
+		runner.PrintTable(std.stdout, home, local)
 	}
 	return failure
+}
+
+// printProvision shows the allowlist and the last 10 provision orders
+// (SPEC.md §3.5). Order records hold validated repos and fixed states only.
+func printProvision(out io.Writer, home string) {
+	allow, err := provision.Load()
+	switch {
+	case err == nil, errors.Is(err, os.ErrNotExist):
+		provision.PrintAllowlist(out, allow)
+	default:
+		fmt.Fprintf(out, "Runner orders: off (%s)\n", cliutil.Line(err))
+	}
+	records, err := provision.ReadRecords(home)
+	if err != nil || len(records) == 0 {
+		return
+	}
+	fmt.Fprintln(out, "Recent runner orders:")
+	for i := len(records) - 1; i >= 0 && i >= len(records)-10; i-- {
+		r := records[i]
+		if !provision.ValidRepo(r.Repo) || (r.Kind != api.ProvisionAdd && r.Kind != api.ProvisionRemove) {
+			continue
+		}
+		fmt.Fprintf(out, "  %s  %s  %s %s ×%d  %s\n", r.At.UTC().Format(time.RFC3339), r.ID[:min(8, len(r.ID))], r.Kind, r.Repo, max(r.Count, 1), r.State)
+	}
 }
 
 // printState shows agent.state. Its strings pass the untrusted-version check

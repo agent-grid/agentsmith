@@ -183,6 +183,20 @@ func readIdentity(root string) (identity, bool) {
 	return parseIdentity(data)
 }
 
+// RegisteredID is the GitHub runner id a managed runner's .runner records,
+// 0 when it cannot be read.
+func RegisteredID(home, name string) int64 {
+	root := ManagedRoot(home, name)
+	if root == "" {
+		return 0
+	}
+	id, ok := readIdentity(root)
+	if !ok {
+		return 0
+	}
+	return id.ID
+}
+
 func parseIdentity(data []byte) (identity, bool) {
 	var raw struct {
 		ID   int64  `json:"agentId"`
