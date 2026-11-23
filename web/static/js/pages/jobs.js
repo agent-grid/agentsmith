@@ -404,10 +404,13 @@ export function view(ctx, d) {
     more.textContent = '';
     if (!items.length) {
       // Only the project filter on: offer all projects (Clear filters would
-      // change nothing).
+      // change nothing). With page filters too, say the project filter
+      // stays: Clear filters clears only the page's own.
       const onlyProjects = !Object.keys(f).length;
+      const scope = d.sel.repos.length ? projects.label(d.sel.repos) : '';
       body.appendChild(kit.emptyState({
-        text: onlyProjects ? `No jobs for ${projects.label(d.sel.repos)} in the last ${d.window}.` : 'No matching jobs.',
+        text: onlyProjects ? `No jobs for ${scope} in the last ${d.window}.`
+          : scope ? `No ${scope} jobs match these filters. The project filter stays on.` : 'No matching jobs.',
         action: onlyProjects
           ? { label: 'Show all projects', icon: 'filter-x', onClick: () => projects.setRepos(ctx, []) }
           : { label: 'Clear filters', icon: 'filter-x', onClick: clearAll },

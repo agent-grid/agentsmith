@@ -275,7 +275,7 @@ function providersPanel(d, win) {
   return panel;
 }
 
-function windowRow(ctx, d, win, fw = () => null) {
+function windowRow(ctx, d, win, fw = () => null, scope = '') {
   const j = d.jobs;
   const util = d.utilization_pct;
   const utilHot = isNum(util) && util > UTIL_THRESHOLD;
@@ -289,7 +289,8 @@ function windowRow(ctx, d, win, fw = () => null) {
     right: ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS),
     tiles: [
       kit.statTile({
-        label: 'Fleet jobs', value: isNum(j.count) ? fmtNum(j.count) : null,
+        // Under a filter the title names it, like the chip.
+        label: scope ? `Fleet jobs · ${scope}` : 'Fleet jobs', value: isNum(j.count) ? fmtNum(j.count) : null,
         href: `#/jobs?window=${encodeURIComponent(win)}&provider=fleet`,
         sub: isNum(j.success_pct) ? [h('span', { class: 'mono' }, fmtPct(j.success_pct, 1)), ' success'] : null,
         info: 'Jobs that ran on this fleet. Success: success ÷ (success + failure + timed out); cancelled is left out.',
@@ -481,7 +482,8 @@ export function view(ctx, data) {
   const win = d.window || ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS);
   const ls = liveState(d);
   const recent = d.recent || [];
-  main.appendChild(ui.pageHead(ctx, 'Overview', syncStatus(d.github), projects.picker(ctx, sel)));
+  // The picker is the first header action on every page (SPEC §7.1).
+  main.appendChild(ui.pageHead(ctx, 'Overview', projects.picker(ctx, sel), syncStatus(d.github)));
   const filtered = projects.chip(ctx, sel);
   if (filtered) main.appendChild(filtered);
 
@@ -513,7 +515,7 @@ export function view(ctx, data) {
   if (draining) main.appendChild(draining);
 
   main.appendChild(liveRow(d, ls, fw));
-  main.appendChild(windowRow(ctx, d, win, fw));
+  main.appendChild(windowRow(ctx, d, win, fw, sel && sel.repos.length ? projects.label(sel.repos) : ''));
   const chart = main.appendChild(runnersChart(ctx, d, win, fw));
   if (chart.draw) chart.draw();
   const byProvider = providersPanel(d, win);

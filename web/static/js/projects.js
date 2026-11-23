@@ -71,8 +71,13 @@ export async function selection(ctx, { legacy = false } = {}) {
   return { repos: r.repos, watched: watched || [] };
 }
 
+// After the picker or the chip changes the filter, the next render puts
+// focus back on the picker button (the old one is gone with the page).
+let refocus = false;
+
 // Pick repos (none: all projects): remember them and re-route.
 export function setRepos(ctx, repos) {
+  refocus = true;
   const v = [...repos].sort().join(',');
   remember(v);
   const before = location.hash;
@@ -98,10 +103,11 @@ export function fleetWide() {
   return h('span', { class: 'fleet-wide', title: 'Machine numbers can\'t be split by project: this is the whole fleet.' }, 'fleet-wide');
 }
 
-// The header picker: a button that opens a small panel of watched repos.
-// Ticks are a draft until Apply; Escape, Cancel or a click outside drop it.
-// The page doesn't refresh while the panel is open. null with no watched
-// repos (nothing to filter by).
+// The header picker, the first action in every page header: a button that
+// opens a small panel of watched repos. Ticks are a draft until Apply (or
+// Enter); clicking a repo's name applies that repo alone at once. Escape,
+// Cancel or a click outside drop the draft. The page doesn't refresh while
+// the panel is open. null with no watched repos (nothing to filter by).
 export function picker(ctx, sel) {
   const watched = sel && sel.watched;
   if (!watched || !watched.length) return null;
@@ -116,7 +122,7 @@ export function picker(ctx, sel) {
 
   const list = h('ul', { class: 'proj-list' });
   const note = h('p', { class: 'small muted proj-note', role: 'status' });
-  const all = h('button', { type: 'button', class: 'btn ghost small', 'data-key': 'projects:all' }, 'All projects');
+  const all = h('button', { type: 'button', class: 'btn small', 'data-key': 'projects:all' }, 'Show all projects');
   const apply = h('button', { type: 'button', class: 'btn primary small', 'data-key': 'projects:apply' }, 'Apply');
   const cancel = h('button', { type: 'button', class: 'btn ghost small' }, 'Cancel');
   const find = watched.length > SEARCH_AT
@@ -127,19 +133,23 @@ export function picker(ctx, sel) {
     const shown = search(watched, find ? find.value : '');
     const full = draft.size >= MAX;
     list.replaceChildren(...shown.map(r => {
-      const box = h('input', { type: 'checkbox', value: r, checked: draft.has(r), disabled: full && !draft.has(r) });
+      const box = h('input', { type: 'checkbox', value: r, checked: draft.has(r), disabled: full && !draft.has(r), 'aria-label': `Select ${r}` });
       box.addEventListener('change', () => {
         if (box.checked) draft.add(r); else draft.delete(r);
         paint();
         const again = list.querySelector(`input[value="${CSS.escape(r)}"]`);
         if (again) again.focus();
       });
-      return h('li', null, h('label', null, box, h('span', { class: 'mono' }, r)));
+      // The checkbox batches for Apply; the name applies this repo alone.
+      const only = h('button', { type: 'button', class: 'proj-only mono', title: `Show only ${r}`, 'data-key': `projects:only:${r}` }, r);
+      only.addEventListener('click', () => { close(false); setRepos(ctx, [r]); });
+      return h('li', null, h('label', { class: 'proj-tick' }, box), only);
     }));
     if (!shown.length) list.appendChild(h('li', { class: 'muted small' }, 'No matching repos.'));
     note.textContent = full ? `At most ${MAX} projects.` : draft.size ? `${draft.size} selected` : 'Showing all projects';
   };
 
+  const applyDraft = () => { const v = [...draft]; close(false); setRepos(ctx, v); };
   let onDoc = null;
   const close = (focus = true) => {
     if (pop.hidden) return;
@@ -163,12 +173,20 @@ export function picker(ctx, sel) {
   };
 
   btn.addEventListener('click', () => (pop.hidden ? open() : close()));
-  pop.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); close(); } });
+  pop.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+    // Enter applies the draft, except on a button, which does its own thing.
+    if (e.key === 'Enter' && !(e.target && e.target.tagName === 'BUTTON')) { e.preventDefault(); applyDraft(); }
+  });
   if (find) find.addEventListener('input', paint);
   all.addEventListener('click', () => { close(false); setRepos(ctx, []); });
   cancel.addEventListener('click', () => close());
-  apply.addEventListener('click', () => { const v = [...draft]; close(false); setRepos(ctx, v); });
+  apply.addEventListener('click', () => applyDraft());
 
   pop.append(...[find, list, note].filter(Boolean), h('div', { class: 'proj-actions' }, all, h('span', { class: 'spacer' }), cancel, apply));
+  if (refocus) {
+    refocus = false;
+    setTimeout(() => { if (btn.isConnected !== false) btn.focus(); }, 0);
+  }
   return wrap;
 }

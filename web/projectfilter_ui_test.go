@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -152,5 +153,89 @@ await show("fresh visit after all");`)
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The picker (SPEC §7.1): a repo's name applies that repo alone at once;
+// ticks batch until Enter or Apply; "Show all projects" is a button; after
+// the chip's ✕ the next render puts focus back on the picker button.
+func TestProjectFilterPicker(t *testing.T) {
+	dir := t.TempDir()
+	dom := filepath.Join(dir, "dom.mjs")
+	if err := os.WriteFile(dom, []byte(fakeDOM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := runJS(t, `await import("`+filepath.ToSlash(dom)+`");
+const store = new Map();
+globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
+globalThis.CSS = { escape: s => s };
+Node.prototype.replaceChildren = function (...xs) { this.kids = []; this.append(...xs); };
+const hashes = [];
+const ctx = { paused: false, setQuery(next) { hashes.push(JSON.stringify(next)); }, reload() {} };
+const projects = await import("./js/projects.js");
+const find = (n, key) => { if (n.attrs && n.attrs["data-key"] === key) return n; for (const k of n.kids || []) { const f = find(k, key); if (f) return f; } return null; };
+const fire = (n, type, ev = {}) => (n.listeners[type] || []).forEach(f => f({ preventDefault() {}, target: n, ...ev }));
+const sel = { repos: [], watched: ["acme/api", "acme/web"] };
+
+const open = p => { p.kids[1].hidden = true; fire(find(p, "projects:picker"), "click"); };
+let p = projects.picker(ctx, sel);
+console.log("all: " + find(p, "projects:all").textContent + " " + find(p, "projects:all").className);
+open(p);
+fire(find(p, "projects:only:acme/web"), "click");
+console.log("name: " + hashes.pop());
+
+p = projects.picker(ctx, sel);
+open(p);
+const boxes = []; const walk = n => { if (n.tag === "input" && n.attrs.type === "checkbox") boxes.push(n); (n.kids || []).forEach(walk); }; walk(p);
+for (const b of boxes) { b.checked = true; fire(b, "change"); }
+const pop = p.kids[1];
+fire(pop, "keydown", { key: "Enter", target: { tagName: "INPUT" } });
+console.log("enter: " + hashes.pop());
+
+const chip = projects.chip(ctx, { repos: ["acme/web"], watched: sel.watched });
+fire(find(chip, "projects:clear"), "click");
+console.log("clear: " + hashes.pop());
+p = projects.picker(ctx, sel);
+const btn = find(p, "projects:picker");
+let focused = false; btn.focus = () => { focused = true; };
+await new Promise(r => setTimeout(r, 5));
+console.log("focus after clear: " + focused);
+process.exit(0);`)
+	want := strings.Join([]string{
+		"all: Show all projects btn small",
+		`name: {"repos":"acme/web","repo":null}`,
+		`enter: {"repos":"acme/api,acme/web","repo":null}`,
+		`clear: {"repos":null,"repo":null}`,
+		"focus after clear: true",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The picker is the first header action on every page that has one, so it
+// sits in the same place everywhere (SPEC §7.1).
+func TestProjectPickerFirstInHeader(t *testing.T) {
+	pages, err := filepath.Glob("static/js/pages/*.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := regexp.MustCompile(`pageHead\(ctx, [^,]+, projects\.picker\(`)
+	n := 0
+	for _, p := range pages {
+		src, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(src), "projects.picker(") {
+			continue
+		}
+		n++
+		if !first.Match(src) {
+			t.Errorf("%s: the project picker is not the first header action", p)
+		}
+	}
+	if n == 0 {
+		t.Fatal("no page uses the project picker")
 	}
 }

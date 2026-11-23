@@ -479,9 +479,14 @@ tr.cap-fleet .cap-pool strong { font-weight: 600; }
 .proj-pop[hidden] { display: none; }
 .proj-search { width: 100%; }
 .proj-list { list-style: none; margin: 0; padding: 0; max-height: 280px; overflow-y: auto; }
-.proj-list label { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: var(--as-radius-sm); cursor: pointer; font-size: 13px; }
-.proj-list label:hover { background: var(--as-surface-2); }
-.proj-list .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proj-list li { display: flex; align-items: center; gap: 2px; border-radius: var(--as-radius-sm); }
+.proj-list li:hover { background: var(--as-surface-2); }
+.proj-tick { display: flex; align-items: center; padding: 4px 6px; cursor: pointer; }
+.proj-only {
+  flex: 1; min-width: 0; text-align: left; background: none; border: 0; padding: 4px 6px 4px 0; cursor: pointer;
+  font: inherit; font-size: 13px; color: var(--as-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.proj-only:hover { text-decoration: underline; }
 .proj-note { margin: 0; }
 .proj-actions { display: flex; align-items: center; gap: 6px; }
 .proj-actions .spacer { flex: 1; }
