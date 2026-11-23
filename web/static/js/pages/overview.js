@@ -245,7 +245,7 @@ function liveRow(d, ls, fw = () => null) {
         label: 'Busy runners', tag: fw(), value: r.busy, of: `of ${r.online} online`,
         sub: [offlineChip(r.offline, r.offline > 1 ? 'runners' : 'runner'), drainingChip(r.draining),
           r.reserved > 0 ? h('span', { class: 'stat-note', 'data-scope': 'runners-reserved' }, reservedWords(r.reserved, d.waiting && d.waiting.reserved_labels)) : null,
-          freeWords(d.waiting) ? h('span', { class: 'stat-note', 'data-scope': 'runners-free' }, freeWords(d.waiting)) : null],
+          freeWords(d.waiting, d.repos) ? h('span', { class: 'stat-note', 'data-scope': 'runners-free' }, freeWords(d.waiting, d.repos)) : null],
         meter: kit.gauge({ value: r.online ? (r.busy / r.online) * 100 : null, label: 'Busy runners, share of online' }),
         info: ['Runners running a job now, out of runners whose listener is up.',
           RESERVED_RULE,
@@ -466,6 +466,11 @@ function runnersChart(ctx, d, win, fw = () => null) {
   const draw = () => chartSlot(box, b => b.appendChild(runnerStates(b, pts, {
     height: 218,
     waiting: true,
+    // Under a project filter the can't-take band (fleet-wide data) is drawn
+    // only where the filtered lane shows waits.
+    filtered: !!(d.repos && d.repos.length),
+    // "N waiting now": the Waiting card's live number, not the bucket peak.
+    waitingNow: (() => { const ls = liveState(d); return ls.waiting.length ? liveCount(ls.waiting.length, ls.capped) : null; })(),
     stepMs: stepS * 1000,
     max: Math.max(total, sum.maxOnline, ...pts.map(p => (isNum(p.outside_busy_runners) ? Math.ceil(p.outside_busy_runners) : 0))),
     yLabel: 'Runners',

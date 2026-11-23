@@ -212,6 +212,20 @@ function series(win, now, only = null) {
   return pts;
 }
 
+// The job tiles per repo, so they follow ?repos= like the server's.
+const JOBS = {
+  'acme/web': { count: 150, success_pct: 95.3, minutes: 1390, queue_p50_s: 34, queue_p95_s: 610, duration_p50_s: 340, duration_p95_s: 1120 },
+  'acme/api': { count: 62, success_pct: 98.4, minutes: 450, queue_p50_s: 6, queue_p95_s: 40, duration_p50_s: 250, duration_p95_s: 640 },
+};
+const ALL_JOBS = { count: 212, success_pct: 96.1, minutes: 1840, queue_p50_s: 21, queue_p95_s: 540, duration_p50_s: 310, duration_p95_s: 1120 };
+function jobsFor(only) {
+  if (!only) return ALL_JOBS;
+  const picked = Object.keys(JOBS).filter(r => only.has(r));
+  if (picked.length === Object.keys(JOBS).length) return ALL_JOBS;
+  if (picked.length === 1) return JOBS[picked[0]];
+  return { count: 0, success_pct: null, minutes: 0, queue_p50_s: null, queue_p95_s: null, duration_p50_s: null, duration_p95_s: null };
+}
+
 export function waitingOverview(win, now, only = null) {
   const pic = picture(now, only);
   const online = RUNNERS.length, busy = RUNNERS.filter(r => r.busy).length;
@@ -219,7 +233,7 @@ export function waitingOverview(win, now, only = null) {
     window: win,
     machines: { total: MACHINES.length, online: MACHINES.length, busy: 2, offline: 0, draining: 0 },
     runners: { total: online, online, busy, offline: 0, draining: 0, reserved: pic.reserved },
-    jobs: { count: 212, success_pct: 96.1, minutes: 1840, queue_p50_s: 21, queue_p95_s: 540, duration_p50_s: 310, duration_p95_s: 1120 },
+    jobs: jobsFor(only),
     utilization_pct: 41, coverage_pct: 100, hosted_minutes: 0, other_minutes: 0, providers: [],
     running: LIVE.filter(j => inFilter(only, j.repo)),
     recent: [],

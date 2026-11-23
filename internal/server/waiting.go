@@ -143,10 +143,20 @@ func (s *Server) recordQueueSample(ctx context.Context, now time.Time) error {
 	if p.oldest != nil {
 		q.OldestWaitS = wait(*p.oldest)
 	}
-	// Per repo, so a project filter can sum its repos' waits.
+	// Per repo, so a project filter can sum its repos' waits: watched repos
+	// only (jobs of a repo unwatched in the last 72 h still count in the
+	// fleet row, but get no row of their own).
+	settings, err := s.Store.Settings(ctx)
+	if err != nil {
+		return err
+	}
+	watched := store.CanonicalJobRepos(settings.WatchedRepos)
 	perRepo := map[string]store.QueueSample{}
 	for _, g := range p.now.Groups {
 		k := strings.ToLower(g.Repo)
+		if !slices.Contains(watched, k) {
+			continue
+		}
 		r := perRepo[k]
 		r.T, r.Waiting = now, r.Waiting+g.Jobs
 		if w := wait(g.OldestCreatedAt); r.OldestWaitS == nil || *w > *r.OldestWaitS {

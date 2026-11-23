@@ -150,7 +150,7 @@ let hatchSeq = 0;
 // points: OverviewPt[] oldest first; stepMs: the bucket length; max: the
 // fleet's runner count (the y axis tops out at it, in whole runners).
 // tip(p) → [line, sub] for the hover and keyboard tip; label names the chart.
-export function runnerStates(container, points, { height = 170, stepMs, max = 1, tip, label, yLabel, waiting = false } = {}) {
+export function runnerStates(container, points, { height = 170, stepMs, max = 1, tip, label, yLabel, waiting = false, waitingNow = null, filtered = false } = {}) {
   if (sparkOwner && !sparkOwner.isConnected) hideSparkTip();
   const width = Math.max(320, container.clientWidth || 800);
   const left = 34, right = 6, top = yLabel ? 20 : 8, bottom = 20;
@@ -227,8 +227,10 @@ export function runnerStates(container, points, { height = 170, stepMs, max = 1,
       for (let i = run.start; i < run.end; i++) {
         const p = points[i];
         // A runner band, fleet-wide under a project filter: idle_cant_take
-        // is > 0 only while some self-hosted job waits.
-        if (!(p.idle_cant_take > 0)) continue;
+        // is > 0 only while some self-hosted job waits. Filtered, it is drawn
+        // only where the filter's lane shows waits, so another repo's queue
+        // never hatches the band above an empty lane.
+        if (!(p.idle_cant_take > 0) || (filtered && !(p.waiting_jobs > 0))) continue;
         const lo = Math.min(p.busy_runners, p.online_runners), hi = Math.min(lo + p.idle_cant_take, p.online_runners);
         if (hi <= lo) continue;
         svg.appendChild(s('rect', { class: 'cant', x: xAt(i).toFixed(2), y: yAt(hi).toFixed(1), width: Math.max(1, bw).toFixed(2), height: (yAt(lo) - yAt(hi)).toFixed(1), fill: `url(#${cantId})` }));
@@ -248,7 +250,7 @@ export function runnerStates(container, points, { height = 170, stepMs, max = 1,
   });
   if (od.trim()) svg.appendChild(s('path', { class: 'outside', d: od.trim().replace(/\s+/g, ' ') }));
 
-  if (waiting) waitingLane(svg, points, { xAt, bw, left, right, width, laneTop: base + laneGap, laneH, hatch: id });
+  if (waiting) waitingLane(svg, points, { xAt, bw, left, right, width, laneTop: base + laneGap, laneH, hatch: id, waitingNow });
 
   const timeOf = t => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
   const tipAt = i => {
@@ -287,7 +289,9 @@ export function runnerStates(container, points, { height = 170, stepMs, max = 1,
 
 // The waiting lane of runnerStates: its own 0..peak scale, bars where jobs
 // waited, a baseline where none did, hatching where there is no data.
-function waitingLane(svg, points, { xAt, bw, left, right, width, laneTop, laneH, hatch }) {
+// waitingNow: the live waiting count (the Waiting card's), never a bucket's
+// peak: the last bucket may hold 6 at its start and 0 now.
+function waitingLane(svg, points, { xAt, bw, left, right, width, laneTop, laneH, hatch, waitingNow }) {
   const laneBase = laneTop + laneH;
   const peak = Math.max(1, ...points.map(p => (isNum(p.waiting_jobs) ? p.waiting_jobs : 0)));
   const g = s('g', { class: 'waiting-lane' });
@@ -295,9 +299,8 @@ function waitingLane(svg, points, { xAt, bw, left, right, width, laneTop, laneH,
   g.appendChild(s('text', { x: left - 6, y: (laneBase + 3).toFixed(1), 'text-anchor': 'end' }, '0'));
   // Its own axis, named so 0–peak is not read as runners.
   g.appendChild(s('text', { class: 'axis-label', x: left, y: (laneTop - 4).toFixed(1) }, 'Waiting jobs'));
-  const last = points[points.length - 1];
-  if (last && last.waiting_jobs > 0) {
-    g.appendChild(s('text', { class: 'lane-now', x: width - right, y: (laneTop - 4).toFixed(1), 'text-anchor': 'end' }, `${last.waiting_jobs} waiting now`));
+  if (waitingNow) {
+    g.appendChild(s('text', { class: 'lane-now', x: width - right, y: (laneTop - 4).toFixed(1), 'text-anchor': 'end' }, `${waitingNow} waiting now`));
   }
   // Runs without data are hatched like the plot's, labelled where wide.
   let start = -1;

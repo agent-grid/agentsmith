@@ -59,8 +59,12 @@ export function routingHref(w) {
 
 // Busy runners tile: "0 of 3 idle can take the 6 waiting", only while
 // self-hosted jobs wait beside idle runners.
-export function freeWords(w) {
+// Under a project filter (repos) the card is fleet-wide but the waiting
+// count is not, so the count names its scope: "can take acme/web's 6
+// waiting", or "the selected repos' 6 waiting" for more than one.
+export function freeWords(w, repos) {
   if (!w || !w.jobs || !(w.idle_runners > 0)) return null;
   if (!(w.idle_cant_take > 0) && !(w.idle_can_take > 0)) return null;
-  return `${w.idle_can_take} of ${w.idle_runners} idle can take the ${w.jobs} waiting`;
+  const whose = !repos || !repos.length ? 'the' : repos.length === 1 ? `${repos[0]}'s` : "the selected repos'";
+  return `${w.idle_can_take} of ${w.idle_runners} idle can take ${whose} ${w.jobs} waiting`;
 }

@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/mcp"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
@@ -304,6 +306,9 @@ func TestWaitingUnderProjectFilter(t *testing.T) {
 		w.IdleCantTakeReserved != 1 || w.IdleRunners != 4 {
 		t.Fatalf("acme/api waiting: %+v", w)
 	}
+	if w.IdleRunners != all.Waiting.IdleRunners {
+		t.Fatalf("waiting.idle_runners is fleet-wide: %d with repos, %d without", w.IdleRunners, all.Waiting.IdleRunners)
+	}
 	if api1.Runners.Reserved != 1 || len(w.ReservedLabels) != 1 {
 		t.Fatalf("reserved must stay fleet-wide: %d %v", api1.Runners.Reserved, w.ReservedLabels)
 	}
@@ -348,7 +353,97 @@ func TestWaitingUnderProjectFilter(t *testing.T) {
 		t.Fatal(err)
 	}
 	fs := out.(*mcp.FleetSummary)
+	whole, _, err := s.toolFleetSummary(ctx, json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := fs.Waiting.IdleRunners, whole.(*mcp.FleetSummary).Waiting.IdleRunners; got != want {
+		t.Fatalf("fleet_summary waiting.idle_runners is fleet-wide: %d with repos, %d without", got, want)
+	}
 	if fs.Waiting.Jobs != 3 || !slices.Contains(fs.FleetWide, "waiting.idle_runners") || !slices.Contains(fs.FleetWide, "runners") {
 		t.Fatalf("fleet_summary under filter: %+v %v", fs.Waiting, fs.FleetWide)
+	}
+}
+
+// #170 review (Codex): the first successful poll must not store a false 0.
+// A new database, one queued job on GitHub: the sample after the poll
+// counts it, like the live Waiting card.
+func TestFirstPollQueueSampleCountsQueuedJob(t *testing.T) {
+	s := jobTestServer(t, false)
+	ctx := t.Context()
+	now := s.Now()
+	created := now.Add(-5 * time.Minute)
+	run := github.Run{ID: 11, Name: "CI", Event: "push", Branch: "main", Created: created, Updated: created, Status: "queued", Attempt: 1}
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "4200")
+		switch r.URL.Path {
+		case "/repos/acme/web":
+			testJSON(t, w, github.Repo{DefaultBranch: "main"})
+		case "/repos/acme/web/actions/runs":
+			testJSON(t, w, map[string]any{"workflow_runs": []github.Run{run}})
+		case "/repos/acme/web/actions/runs/11":
+			testJSON(t, w, run)
+		case "/repos/acme/web/actions/runs/11/jobs":
+			testJSON(t, w, map[string]any{"jobs": []github.Job{{ID: 21, Attempt: 1, Name: "test", Status: "queued", Created: created,
+				Labels: []string{"self-hosted", "macos"}}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer fake.Close()
+	s.jobs.githubBase = fake.URL
+	if err := s.Store.PutSetting(ctx, store.SettingWatchedRepos, []string{"acme/web"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.PutSecret(ctx, store.SecretGitHubToken, "asa_TESTTOKEN"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pollCycle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	live, err := s.waitingPicture(ctx, now)
+	if err != nil || live.now.Jobs != 1 {
+		t.Fatalf("live waiting after the poll: %d %v", live.now.Jobs, err)
+	}
+	got, err := s.Store.QueueSamples(ctx, now.Add(-time.Hour), now.Add(time.Minute))
+	if err != nil || len(got) != 1 {
+		t.Fatalf("samples: %+v %v", got, err)
+	}
+	if got[0].Waiting != 1 || got[0].OldestWaitS == nil || *got[0].OldestWaitS != 300 {
+		t.Fatalf("first sample: waiting %d oldest %v, want 1 and 300 s", got[0].Waiting, got[0].OldestWaitS)
+	}
+}
+
+// #170 security review: a repo no longer watched gets no per-repo row; the
+// fleet row still counts its jobs.
+func TestQueueSampleRowsOnlyForWatchedRepos(t *testing.T) {
+	f := newWaitingFixture(t)
+	now := f.e.now()
+	if _, err := f.e.st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, workflow_name, name, status, created_at, labels_json, synced_at)
+		VALUES (401, 3, 'acme/old', 'CI', 'test', 'queued', ?, '["self-hosted"]', ?)`, now.Add(-time.Minute).Unix(), now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.e.srv.recordQueueSample(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	var repos []string
+	rows, err := f.e.st.DB.Query(`SELECT repo FROM queue_samples ORDER BY repo`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var r string
+		if err := rows.Scan(&r); err != nil {
+			t.Fatal(err)
+		}
+		repos = append(repos, r)
+	}
+	rows.Close()
+	if strings.Join(repos, ",") != ",acme/web" {
+		t.Fatalf("rows: %q, want the fleet row and acme/web", repos)
+	}
+	all, err := f.e.st.QueueSamples(t.Context(), now.Add(-time.Minute), now)
+	if err != nil || len(all) != 1 || all[0].Waiting != 4 {
+		t.Fatalf("fleet row must count acme/old: %+v %v", all, err)
 	}
 }

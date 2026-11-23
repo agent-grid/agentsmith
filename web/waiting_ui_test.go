@@ -49,12 +49,22 @@ const text = svg => all(svg).filter(n => n.tag === "#text").map(n => n.s).join("
 // Hatched "can't take" where idle_cant_take > 0 (buckets 3 and 4).
 console.log([count(lane, "waiting"), count(lane, "waiting-lane"), count(lane, "nodata-fill"), count(lane, "cant"), count(plain, "waiting"), count(plain, "waiting-lane"), count(plain, "cant")].join(" "));
 console.log([text(lane).includes("Waiting jobs"), text(lane).includes("waiting now"), count(lane, "now")].join(" "));
-const nowPts = pts.map(p => ({ ...p })); nowPts[5].waiting_jobs = 2;
-const nowLane = ch.runnerStates({ clientWidth: 800 }, nowPts, { stepMs: 300000, max: 8, waiting: true });
-console.log([text(nowLane).includes("2 waiting now"), count(nowLane, "now")].join(" "));
+// #170 review (Codex): the last bucket peaked at 6, none wait now. "Waiting
+// now" is the live count (the Waiting card's), never the bucket peak.
+const nowPts = pts.map(p => ({ ...p })); nowPts[5].waiting_jobs = 6;
+const peakOnly = ch.runnerStates({ clientWidth: 800 }, nowPts, { stepMs: 300000, max: 8, waiting: true, waitingNow: null });
+const live = ch.runnerStates({ clientWidth: 800 }, nowPts, { stepMs: 300000, max: 8, waiting: true, waitingNow: 2 });
+// Slot 2: under a project filter the band shows only where the filter's lane
+// waits: bucket 4 waits (filtered 6), bucket 3 has can't-take data but the
+// filtered lane is 4 there too; make bucket 3 empty for the filter.
+const fPts = pts.map(p => ({ ...p })); fPts[3].waiting_jobs = 0;
+const unfiltered = ch.runnerStates({ clientWidth: 800 }, fPts, { stepMs: 300000, max: 8, waiting: true });
+const filtered = ch.runnerStates({ clientWidth: 800 }, fPts, { stepMs: 300000, max: 8, waiting: true, filtered: true });
+console.log("filter " + count(unfiltered, "cant") + " " + count(filtered, "cant"));
+console.log([text(peakOnly).includes("waiting now"), text(live).includes("2 waiting now"), text(live).includes("6 waiting now"), count(live, "now")].join(" "));
 process.exit(0);`)
-	if got != "2 1 1 2 0 0 0\ntrue false 0\ntrue 1" {
-		t.Fatalf("bars, lane, no-data runs, can't-take rects, plain bars, plain lane, plain can't-take; labels; now = %q", got)
+	if got != "2 1 1 2 0 0 0\ntrue false 0\nfilter 2 1\nfalse true false 1" {
+		t.Fatalf("bars, lane, no-data runs, can't-take rects, plain bars, plain lane, plain can't-take; labels; filter; now = %q", got)
 	}
 }
 
@@ -75,6 +85,8 @@ console.log([
   String(w.routingHref({ groups: [...now.groups, { ...now.groups[0], repo: "acme/api" }] })),
   w.freeWords(now),
   String(w.freeWords({ ...now, jobs: 0 })),
+  w.freeWords(now, ["acme/web"]),
+  w.freeWords(now, ["acme/web", "acme/api"]),
   w.reservedWords(1, ["acme-release"]),
   w.reservedWords(2, []),
   String(w.reservedWords(0, ["x"])),
@@ -92,6 +104,8 @@ console.log([
 		"null",
 		"0 of 4 idle can take the 6 waiting",
 		"null",
+		"0 of 4 idle can take acme/web's 6 waiting",
+		"0 of 4 idle can take the selected repos' 6 waiting",
 		"1 reserved (acme-release)",
 		"2 reserved",
 		"null",
@@ -166,12 +180,12 @@ const last = ov.timeseries[ov.timeseries.length - 1];
 console.log([ov.waiting.jobs, ov.waiting.idle_cant_take, ov.runners.reserved, ov.running.every(j => j.repo === "acme/api"), last.waiting_jobs, last.idle_cant_take,
   ["waiting.idle_runners", "waiting.reserved_labels", "timeseries.idle_cant_take", "runners"].every(f => ov.fleet_wide.includes(f))].join(" "));
 const web = await handle("GET", "/api/ui/overview?window=24h&repos=acme/web", null, "waiting");
-console.log([web.waiting.jobs, web.waiting.idle_cant_take, web.timeseries[web.timeseries.length - 1].waiting_jobs].join(" "));
+console.log([web.waiting.jobs, web.waiting.idle_cant_take, web.timeseries[web.timeseries.length - 1].waiting_jobs, web.jobs.count, ov.jobs.count].join(" "));
 const ms = await handle("GET", "/api/ui/machines?repos=acme/api", null, "waiting");
 console.log(ms.items.map(m => m.display_name + ":" + m.serves_filter + "/" + (m.idle_cant_take || 0)).join(","));`)
 	want := strings.Join([]string{
 		"0 0 1 true 0 4 true",
-		"6 4 6",
+		"6 4 6 150 62",
 		"mac-1:false/0,release-1:false/0,build-1:false/0,build-2:true/0,laptop-1:false/0",
 	}, "\n")
 	if got != want {
