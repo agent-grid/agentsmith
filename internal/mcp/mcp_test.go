@@ -495,6 +495,8 @@ func TestSchemasMatchTypes(t *testing.T) {
 		"list_machines": {MachineListSchema, MachineList{}},
 		"get_machine":   {MachineDetailSchema, MachineDetail{}},
 		"job":           {JobRowSchema, JobRow{}},
+		"get_job":       {JobDetailSchema, JobDetail{}},
+		"get_routing":   {RoutingSchema, Routing{}},
 	} {
 		checkSchemaType(t, name, tc.s, reflect.TypeOf(tc.v))
 	}

@@ -71,8 +71,8 @@ func TestMCPToolsOnDemo(t *testing.T) {
 	// what_needs_attention) can pass the 10 s production deadline, which
 	// internal/mcp tests on its own (TestToolErrors).
 	s.mcp.srv.Timeout = 2 * time.Minute
-	if got := len(s.mcp.srv.Tools); got != 13 {
-		t.Fatalf("%d tools, want 13", got)
+	if got := len(s.mcp.srv.Tools); got != 14 {
+		t.Fatalf("%d tools, want 14", got)
 	}
 	sum := structured(t, callTool(t, s, "fleet_summary", map[string]any{"window": "7d"}))
 	if sum["attention_count"] == nil {
@@ -123,6 +123,10 @@ func TestMCPToolsOnDemo(t *testing.T) {
 		t.Fatal("what-if target saved")
 	}
 	structured(t, callTool(t, s, "recent_failures", map[string]any{"window": "7d"}))
+	repo := items(repos, "items")[0].(map[string]any)["repo"]
+	if rt := structured(t, callTool(t, s, "get_routing", map[string]any{"repo": repo})); len(items(rt, "items")) == 0 {
+		t.Fatalf("get_routing: %v", rt)
+	}
 	structured(t, callTool(t, s, "recent_failures", map[string]any{"window": "7d", "group": false}))
 	structured(t, callTool(t, s, "flaky_jobs", map[string]any{"window": "30d", "min_commits": 1}))
 	drift := structured(t, callTool(t, s, "version_drift", nil))

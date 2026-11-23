@@ -111,6 +111,10 @@ export const api = {
   repos: window => call('GET', `/api/ui/repos${qs({ window })}`),
   benchmarks: (repo, workflow, window) => call('GET', `/api/ui/benchmarks${qs({ repo, workflow, window })}`),
   capacity: window => call('GET', `/api/ui/capacity${qs({ window })}`),
+  // Routing (SPEC.md §3.5): where a repo's jobs can run, and why a job
+  // landed where it did.
+  routing: repo => { const [o, r] = repo.split('/'); return call('GET', `/api/ui/repos/${enc(o)}/${enc(r)}/routing`); },
+  placement: id => call('GET', `/api/ui/jobs/${enc(id)}/placement`),
   // What this server can hand to agents: version, dist, targets, upgrade
   // command (SPEC.md §9.1).
   release: () => call('GET', '/api/ui/release'),

@@ -14,6 +14,7 @@ import { lucide } from '../icons/lucide.js';
 import { CONNECT_HREF } from '../ghstate.js';
 import { providerName, providerOrder } from '../providers.js';
 import { repoStatus, openRunOnFleet, repoFleetHref, hasResult } from '../fleetflow.js';
+import { routingPanel } from '../routing.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Repos';
@@ -25,10 +26,12 @@ export async function load(ctx) {
   const { owner, repo, workflow } = ctx.params;
   // The repo page also shows its runners and fleet requests (SPEC.md §3.5).
   const fleet = owner && repo && !workflow ? api.repoRunners(`${owner}/${repo}`).catch(() => null) : null;
-  const [data, runners] = await Promise.all([api.repos(ui.windowOf(ctx, '7d')), fleet]);
+  // The Routing tab (?tab=routing) reads where each job can run.
+  const routing = owner && repo && !workflow && ctx.query.get('tab') === 'routing' ? api.routing(`${owner}/${repo}`) : null;
+  const [data, runners, rt] = await Promise.all([api.repos(ui.windowOf(ctx, '7d')), fleet, routing]);
   // Make it run (runs-on line, before/after, test job) once runners exist.
   const tw = runners && hasResult(runners) ? await api.testWorkflow(`${owner}/${repo}`).catch(() => null) : null;
-  return { ...data, fleet: runners, testWorkflow: tw };
+  return { ...data, fleet: runners, routing: rt, testWorkflow: tw };
 }
 
 // ?fleet=1 (from the Repos list, the GitHub card or the checklist) opens
@@ -47,6 +50,15 @@ function repoHref(repo, ctx) {
 function wfHref(repo, wf, ctx) {
   return `${repoHref(repo, { query: new URLSearchParams() })}/${enc(wf)}${winQS(ctx)}`;
 }
+// Workflows | Routing on the repo page (SPEC.md §3.5 "Routing").
+function repoTabs(ctx, tab) {
+  return h('div', { class: 'seg', role: 'group', 'aria-label': 'Repo view' },
+    [['workflows', 'Workflows'], ['routing', 'Routing']].map(([k, label]) => h('button', {
+      type: 'button', class: k === tab ? 'on' : null, 'aria-pressed': k === tab ? 'true' : 'false', 'data-key': `tab:${k}`,
+      onclick: () => ctx.setQuery({ tab: k === 'workflows' ? null : k }),
+    }, label)));
+}
+
 function winQS(ctx) {
   const w = ctx.query.get('window');
   return w ? `?window=${enc(w)}` : '';
@@ -186,10 +198,15 @@ export function view(ctx, data) {
   const name = r ? r.repo : full;
 
   if (!workflow) {
-    main.appendChild(ui.pageHead(ctx, drillTitle([['Repos', reposHref]], name), ui.windowPicker(ctx, win)));
+    const tab = ctx.query.get('tab') === 'routing' ? 'routing' : 'workflows';
+    main.appendChild(ui.pageHead(ctx, drillTitle([['Repos', reposHref]], name), repoTabs(ctx, tab), tab === 'workflows' ? ui.windowPicker(ctx, win) : null));
     if (data.fleet) {
       main.appendChild(repoStatus(ctx, name.toLowerCase(), data.fleet, data.testWorkflow));
       openFromQuery(ctx, name.toLowerCase(), main);
+    }
+    if (tab === 'routing') {
+      panel('Routing · last 30 days', routingPanel(data.routing));
+      return;
     }
     if (!r) {
       bare(kit.notFoundState({ text: 'Repository not watched.', action: { label: 'All repos', href: reposHref, icon: 'arrow-left' } }));

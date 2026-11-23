@@ -140,3 +140,18 @@ func (s *Store) Janitor(ctx context.Context, now time.Time) (JanitorResult, erro
 	}
 	return out, nil
 }
+
+// SampleNear returns the runner counts of the machine's sample nearest t
+// within ±within, or nils when there is none (SPEC.md §3.5 placement).
+func (s *Store) SampleNear(ctx context.Context, machineID string, t time.Time, within time.Duration) (online, busy *int, err error) {
+	var on, bu sql.NullInt64
+	err = s.DB.QueryRowContext(ctx, `SELECT runners_online, runners_busy FROM samples WHERE machine_id = ? AND t BETWEEN ? AND ?
+		ORDER BY ABS(t - ?), t LIMIT 1`, machineID, Unix(t.Add(-within)), Unix(t.Add(within)), Unix(t)).Scan(&on, &bu)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return intPtr(on), intPtr(bu), nil
+}

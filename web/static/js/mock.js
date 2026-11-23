@@ -1758,6 +1758,10 @@ export async function handle(method, path, body, mode) {
   if (route === 'GET /api/ui/repos') return repos(q, mode);
   if (route === 'GET /api/ui/benchmarks') return benchmarks(q, mode);
   if (route === 'GET /api/ui/capacity') return capacity(q, mode);
+  m = p.match(/^\/api\/ui\/repos\/([^/]+)\/([^/]+)\/routing$/);
+  if (m && method === 'GET') return (await import('./mock_routing.js')).routing(`${decodeURIComponent(m[1])}/${decodeURIComponent(m[2])}`, mode);
+  m = p.match(/^\/api\/ui\/jobs\/(\d+)\/placement$/);
+  if (m && method === 'GET') return (await import('./mock_routing.js')).placement(Number(m[1]), mode);
   if (route === 'GET /api/ui/settings') return getSettings();
   if (route === 'GET /api/ui/release') return release();
   if (route === 'PUT /api/ui/settings') return putSettings(body);

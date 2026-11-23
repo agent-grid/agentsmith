@@ -13,7 +13,8 @@ The examples use `https://dash.example.com` for your dashboard's address. Use yo
 | `what_needs_attention` | Problems that are true now, most severe first: offline machines, failing runners, rising queues, high load, agents behind, full disks, a stale GitHub sync |
 | `fleet_summary` | Machines and runners by state, jobs and success rate, utilization, queue p50/p95, drift, drains, the GitHub sync |
 | `list_machines`, `get_machine` | Each machine's status, runners, CPU, memory, disk and recent jobs, with a series over 1 h, 24 h or 7 days |
-| `list_repos`, `list_jobs`, `get_job` | Repos and workflows by name; jobs, filtered, with links to GitHub |
+| `list_repos`, `list_jobs`, `get_job` | Repos and workflows by name; jobs, filtered, with links to GitHub, and why a job landed where it did |
+| `get_routing` | Where a repo's jobs can run: eligible runners per machine, and why a machine can't take a job |
 | `queue_times`, `benchmarks`, `capacity` | Wait times by labels, repo, machine or hour; job speed per machine; load and headroom |
 | `recent_failures`, `flaky_jobs` | What failed, whether a re-run passed, which jobs flip on the same commit, and on which machines |
 | `version_drift` | Which agents are behind the dashboard |

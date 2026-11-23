@@ -14,6 +14,7 @@ import { lucide, withIcon, setLabel } from '../icons/lucide.js';
 import { githubReady, CONNECT_HREF, WATCH_HREF } from '../ghstate.js';
 import { PROVIDERS, providerName, providerOptions, jobProvider } from '../providers.js';
 import { openProviderRules } from '../providerrules.js';
+import { placementLine } from '../routing.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Jobs';
@@ -129,6 +130,41 @@ export function runnerCell(job) {
   return p ? h('span', { class: 'muted nowrap' }, providerName(p)) : kit.dash();
 }
 
+// "Why here?" (SPEC.md §3.5): a disclosure under the runner of a job that
+// was picked up, filled from /placement when first opened. Open ones and
+// their answers survive the 30 s refresh.
+const whyOpen = new Set();
+const whyCache = new Map();
+
+export function whyHere(job) {
+  if (!job.started_at || !job.ran_on) return null;
+  const id = String(job.id);
+  const body = h('div', { class: 'why-body' });
+  const fill = () => {
+    if (whyCache.has(id)) {
+      body.replaceChildren(placementLine(whyCache.get(id)));
+      return;
+    }
+    body.replaceChildren(h('span', { class: 'muted' }, 'Loading…'));
+    api.placement(job.id).then(p => {
+      whyCache.set(id, p);
+      body.replaceChildren(placementLine(p));
+    }, () => body.replaceChildren(h('span', { class: 'muted' }, 'Could not load why it ran here.')));
+  };
+  const d = h('details', { class: 'why-here', open: whyOpen.has(id) },
+    h('summary', { 'data-key': `why:${id}`, tabindex: 0 }, 'Why here?'), body);
+  if (d.open) fill();
+  d.addEventListener('toggle', () => {
+    if (d.open) { whyOpen.add(id); fill(); } else whyOpen.delete(id);
+  });
+  return d;
+}
+
+function runnerWhyCell(job) {
+  const why = whyHere(job);
+  return why ? h('div', { class: 'runner-why' }, runnerCell(job), why) : runnerCell(job);
+}
+
 function queueTimeCell(job) {
   if (job.unconfirmed && WAITING.has(job.status)) return unconfirmedCell(job);
   if (WAITING.has(job.status)) {
@@ -162,7 +198,7 @@ function jobsTable(jobs) {
     { label: 'Repo', cell: j => h('span', { class: 'mono' }, j.repo), cls: 'trunc' },
     { label: 'Workflow', cell: j => j.workflow, cls: 'trunc' },
     { label: 'Branch', cell: j => (j.branch ? h('span', { class: 'mono', title: j.head_sha ? shortSHA(j.head_sha) : null }, j.branch) : null), cls: 'trunc' },
-    { label: runnerHead(), cell: runnerCell },
+    { label: runnerHead(), cell: runnerWhyCell },
     { label: queueHead(), num: true, cell: queueTimeCell },
     { label: 'Duration', num: true, cell: durationCell },
     { label: 'Started', num: true, cell: j => ago(j.started_at) },
