@@ -496,9 +496,15 @@ func jobRow(j api.Job) mcp.JobRow {
 	return out
 }
 
-// runnerMins rounds each part and sums the rounded parts, so the result
-// still adds up.
+// runnerMins rounds each part for display and sums the rounded parts, so
+// they still add up; the share comes from the unrounded minutes, as on the
+// Overview card.
 func runnerMins(m api.RunnerMinutes) mcp.RunnerMins {
 	f, o := int64(math.Round(m.Fleet)), int64(math.Round(m.Outside))
-	return mcp.RunnerMins{Fleet: f, Outside: o, Total: f + o}
+	out := mcp.RunnerMins{Fleet: f, Outside: o, Total: f + o}
+	if t := m.Fleet + m.Outside; t > 0 {
+		pct := m.Outside / t * 100
+		out.OutsidePct = mcp.PctPtr(&pct)
+	}
+	return out
 }

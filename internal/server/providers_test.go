@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"math"
 	"net/http"
 	"net/url"
@@ -72,6 +73,11 @@ func TestRunnerMinutesAddUp(t *testing.T) {
 		f, o, tot := rm["fleet"].(float64), rm["outside"].(float64), rm["total"].(float64)
 		if f+o != tot || f != math.Round(m.Fleet) || o != math.Round(m.Outside) {
 			t.Errorf("%s: fleet_summary runner_minutes %v, overview %+v", w, rm, m)
+		}
+		if m.Total > 0 {
+			if pct, _ := rm["outside_pct"].(float64); math.Abs(pct-m.Outside/m.Total*100) > 0.05 {
+				t.Errorf("%s: outside_pct %v, exact %v", w, rm["outside_pct"], m.Outside/m.Total*100)
+			}
 		}
 	}
 }
@@ -207,5 +213,22 @@ func TestRunnerMinutesFollowTheFilter(t *testing.T) {
 	rm := sum["runner_minutes"].(map[string]any)
 	if rm["fleet"].(float64) != math.Round(m.Fleet) || rm["outside"].(float64) != math.Round(m.Outside) {
 		t.Errorf("fleet_summary with repos: %v, overview %+v", rm, m)
+	}
+}
+
+// fleet_summary's share follows the card's rule: from the unrounded minutes.
+// Codex's repro on #169: 84 s on the fleet, 62 s outside, is 42.5%; the
+// rounded whole minutes (1 and 1) would say 50%.
+func TestRunnerMinsShareUnrounded(t *testing.T) {
+	got := runnerMins(api.RunnerMinutes{Fleet: 84.0 / 60, Outside: 62.0 / 60, Total: 146.0 / 60})
+	if got.Fleet != 1 || got.Outside != 1 || got.Total != 2 || got.OutsidePct == nil || math.Abs(float64(*got.OutsidePct)-42.47) > 0.01 {
+		t.Fatalf("runnerMins = %+v (pct %v), want 1+1=2 and 42.5%%", got, got.OutsidePct)
+	}
+	b, _ := json.Marshal(got)
+	if !strings.Contains(string(b), `"outside_pct":42.5`) {
+		t.Fatalf("json %s", b)
+	}
+	if z := runnerMins(api.RunnerMinutes{}); z.OutsidePct != nil {
+		t.Fatalf("no minutes: %+v", z)
 	}
 }

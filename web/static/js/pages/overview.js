@@ -276,28 +276,51 @@ function outsideProviders(d) {
 }
 
 // Minutes and jobs per provider outside the fleet, each linking to its jobs.
-// minutesSplit is the window's runner minutes, rounded to whole minutes once,
-// here: each provider's minutes, the fleet's, and the sums of those rounded
-// values. The card's value, its line, its bar and the providers table all
-// read from it, so the parts add up wherever they are shown
-// (Overview.runner_minutes and providers, SPEC §3.1.1).
+// minutesSplit is the window's runner minutes, two ways (SPEC §3.1.1):
+//   - exact (unrounded): the share and the majority warning come only from
+//     these, so the shown share is the real ratio up to display rounding;
+//   - shown: each provider's minutes and the fleet's rounded once, by
+//     shown(), for display. outsideShown is the sum of the shown provider
+//     minutes, so the line, the bar's hover minutes and the providers table
+//     add up exactly.
+// The bar's widths use the exact minutes, so it draws the real share too.
+const shown = v => Math.round(v || 0);
 function minutesSplit(d) {
-  const providers = outsideProviders(d).map(p => ({ ...p, minutes: Math.round(p.minutes || 0) }));
+  const providers = outsideProviders(d).map(p => ({ ...p, minutes: p.minutes || 0 }));
   const rm = d.runner_minutes || {};
-  const fleet = Math.round(isNum(rm.fleet) ? rm.fleet : (d.jobs && d.jobs.minutes) || 0);
+  const fleet = isNum(rm.fleet) ? rm.fleet : (d.jobs && d.jobs.minutes) || 0;
   const outside = providers.reduce((a, p) => a + p.minutes, 0);
   const total = fleet + outside;
-  return { fleet, providers, outside, total, pct: total > 0 ? (outside / total) * 100 : null };
+  return {
+    fleet, providers, outside, total,
+    pct: total > 0 ? (outside / total) * 100 : null,
+    fleetShown: shown(fleet),
+    outsideShown: providers.reduce((a, p) => a + shown(p.minutes), 0),
+    // What is drawn and listed: providers that show at least 1 min. One
+    // that rounds to 0 adds 0 to outsideShown, so dropping its bar segment
+    // and table row keeps every shown sum exact. Its seconds still count in
+    // the exact share.
+    rows: providers.filter(p => shown(p.minutes) > 0),
+  };
+}
+
+// shareOf names what the share is of: all runner minutes, or under a
+// project filter the selected projects' (the server echoes repos).
+function shareOf(d) {
+  const repos = Array.isArray(d.repos) ? d.repos : [];
+  if (repos.length === 1) return `${repos[0]}'s runner minutes`;
+  if (repos.length > 1) return 'the selected projects\' runner minutes';
+  return 'all runner minutes';
 }
 
 function providersPanel(d, win) {
-  const { providers, total } = minutesSplit(d);
+  const { rows: providers, total } = minutesSplit(d);
   if (!providers.length) return null;
   const jobsHref = p => `#/jobs?window=${encodeURIComponent(win)}&provider=${encodeURIComponent(p.provider)}`;
   const cols = [
     { label: 'Provider', cell: p => h('a', { href: jobsHref(p) }, p.name || providerName(p.provider)) },
     { label: 'Jobs', num: true, cell: p => (isNum(p.jobs) ? fmtNum(p.jobs, 0) : kit.dash()) },
-    { label: 'Minutes', num: true, cell: p => fmtNum(p.minutes || 0, 0) },
+    { label: 'Minutes', num: true, cell: p => fmtNum(shown(p.minutes), 0) },
     { label: 'Share of runner minutes', num: true, cell: p => (total > 0 ? fmtPct(((p.minutes || 0) / total) * 100, 0) : kit.dash()) },
   ];
   const panel = panelWith([h('h2', null, `Outside fleet · ${(WINDOW_WORDS[win] || win).toLowerCase()}`)], null,
@@ -310,8 +333,10 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
   const util = d.utilization_pct;
   const utilHot = isNum(util) && util > UTIL_THRESHOLD;
   const lowCov = isNum(d.coverage_pct) && d.coverage_pct < LOW_COVERAGE;
-  const { fleet, providers, outside, total, pct } = minutesSplit(d);
-  const top = outside > 0 ? topProviderName(providers) : '';
+  const { fleet, rows: providers, outside, total, pct, fleetShown, outsideShown } = minutesSplit(d);
+  // Minutes outside that all round to 0: "<1", not "0" beside a share.
+  const outsideText = outsideShown === 0 && outside > 0 ? '<1' : fmtNum(outsideShown, 0);
+  const top = outsideShown > 0 ? topProviderName(providers) : '';
   // Most runner minutes outside the fleet: flagged beside the value, like
   // utilization above its mark, so the line below stays one line.
   const mostlyOutside = isNum(pct) && pct > 50;
@@ -346,20 +371,20 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
       // One split card: the fleet's minutes, then the minutes outside it
       // and their share of all runner minutes; the bar draws both.
       kit.statTile({
-        label: 'Fleet minutes', value: fmtNum(fleet, 0), unit: 'min',
+        label: 'Fleet minutes', value: fmtNum(fleetShown, 0), unit: 'min',
         flag: mostlyOutside ? ui.flag('warn', `Most runner minutes (${fmtPct(pct, 0)}) ran outside the fleet`) : null,
         // One line at every width: the share says what it is a share of, and
         // only the end ("mostly …") is cut, with the whole sentence as title.
         sub: total > 0
           ? h('span', {
             class: 'fm-line',
-            title: `${fmtNum(outside, 0)} min outside the fleet: ${fmtPct(pct, 0)} of all runner minutes${top ? `, mostly ${top}` : ''}`,
-          }, h('span', { class: 'mono' }, fmtNum(outside, 0)), ' min outside · ', h('span', { class: 'mono' }, fmtPct(pct, 0)), ' of all',
+            title: `${outsideText} min outside the fleet: ${fmtPct(pct, 0)} of ${shareOf(d)}${top ? `, mostly ${top}` : ''}`,
+          }, h('span', { class: 'mono' }, outsideText), ' min outside · ', h('span', { class: 'mono' }, fmtPct(pct, 0)), ' of all',
           top ? `, mostly ${top}` : '')
           : null,
         meter: kit.stackBar({
           label: 'Runner minutes',
-          format: v => `${fmtNum(v, 0)} min`,
+          format: v => `${fmtNum(shown(v), 0)} min`,
           legend: false,
           segments: [{ label: 'Fleet', value: fleet, tone: 'busy' },
             ...providers.map((p, i) => ({ label: p.name || providerName(p.provider), value: p.minutes, tone: i % 2 ? 'weak' : 'mid' }))],

@@ -74,10 +74,13 @@ const (
 
 // RunnerMins splits job minutes between the fleet and outside it, in whole
 // minutes; Total is Fleet + Outside after rounding, so the parts add up.
+// OutsidePct is the share from the unrounded minutes, not from the rounded
+// ones, so it is the real ratio up to its one decimal.
 type RunnerMins struct {
-	Fleet   int64 `json:"fleet"`
-	Outside int64 `json:"outside"`
-	Total   int64 `json:"total"`
+	Fleet      int64 `json:"fleet"`
+	Outside    int64 `json:"outside"`
+	Total      int64 `json:"total"`
+	OutsidePct *Pct  `json:"outside_pct,omitempty"`
 }
 
 // FleetSummary is fleet_summary's result.
@@ -321,9 +324,10 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	"coverage_pct":    Num("Share of the window with samples."),
 	"hosted_minutes":  Int("GitHub-hosted job minutes."),
 	"runner_minutes": Obj(map[string]Schema{
-		"fleet":   Int("Job minutes on this fleet."),
-		"outside": Int("Job minutes on every runner outside it."),
-		"total":   Int("fleet + outside."),
+		"fleet":       Int("Job minutes on this fleet."),
+		"outside":     Int("Job minutes on every runner outside it."),
+		"total":       Int("fleet + outside."),
+		"outside_pct": Num("Share of runner minutes outside the fleet, from the unrounded minutes (not outside ÷ total of the rounded ones). Absent with no minutes."),
 	}, "fleet", "outside", "total"),
 	"other_minutes": Int("Minutes on runners Agent Smith cannot see."),
 	"agents": Obj(map[string]Schema{
