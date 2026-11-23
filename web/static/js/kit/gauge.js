@@ -83,12 +83,13 @@ export function segWidths(values, minPct = 0) {
 }
 
 // minPct: the narrowest a nonzero segment is drawn, in percent (default 0).
+// A segment's title, when set, replaces its "label: value" hover.
 export function stackBar({ segments = [], label, format = v => fmtNum(v, 0), legend = true, minPct = 0 } = {}) {
   const widths = segWidths(segments.map(s => s.value), minPct);
   const track = h('span', { class: 'stack-track' });
   segments.forEach((sg, i) => {
     if (!(widths[i] > 0)) return;
-    const seg = h('i', { class: ['stack-seg', sg.tone || 'mid'], title: `${sg.label}: ${format(sg.value)}` });
+    const seg = h('i', { class: ['stack-seg', sg.tone || 'mid'], title: sg.title || `${sg.label}: ${format(sg.value)}` });
     seg.style.width = `${widths[i].toFixed(2)}%`;
     track.appendChild(seg);
   });

@@ -246,3 +246,42 @@ func TestRunnerMinsSmallOutside(t *testing.T) {
 		t.Fatalf("20 s: %+v (pct %v)", got, got.OutsidePct)
 	}
 }
+
+// Codex (slot 1) on #169 at a7237ef: the boundaries, exact, the same rule as
+// the card. 30 s outside is 1 min (six 5 s jobs, which summed as minutes are
+// 0.49999999999999994); 29 s is 0; exactly half is not mostly outside.
+func TestRunnerMinsBoundaries(t *testing.T) {
+	d := func(s float64) *float64 { return &s }
+	var recs []store.JobRecord
+	for range 6 {
+		recs = append(recs, store.JobRecord{Job: api.Job{Provider: api.ProviderOther, DurationS: d(5)}})
+	}
+	recs = append(recs, store.JobRecord{Job: api.Job{Provider: api.ProviderFleet, DurationS: d(600)}})
+	_, split := providerUsage(recs)
+	if got := runnerMins(split); got.Outside != 1 || got.Fleet != 10 || got.MostlyOutside {
+		t.Fatalf("six 5 s jobs: %+v", got)
+	}
+	sumOf := func(n int, s float64) (m float64) {
+		for range n {
+			m += s / 60
+		}
+		return m
+	}
+	for _, tc := range []struct {
+		outside, fleet float64
+		want           int64
+		mostly         bool
+	}{
+		{sumOf(6, 5), 10, 1, false},         // 30 s as a float sum
+		{29.0 / 60, 10, 0, false},           // under 30 s
+		{89.0 / 60, 0, 1, true},             // 89 s rounds down
+		{90.0 / 60, 0, 2, true},             // 90 s rounds up
+		{sumOf(3, 23), 69.0 / 60, 1, false}, // 50/50: not a majority
+		{70.0 / 60, 69.0 / 60, 1, true},
+	} {
+		got := runnerMins(api.RunnerMinutes{Fleet: tc.fleet, Outside: tc.outside, Total: tc.fleet + tc.outside})
+		if got.Outside != tc.want || got.MostlyOutside != tc.mostly {
+			t.Errorf("outside %v min, fleet %v: %+v, want outside %d, mostly %v", tc.outside, tc.fleet, got, tc.want, tc.mostly)
+		}
+	}
+}

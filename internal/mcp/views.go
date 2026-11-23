@@ -81,6 +81,9 @@ type RunnerMins struct {
 	Outside    int64 `json:"outside"`
 	Total      int64 `json:"total"`
 	OutsidePct *Pct  `json:"outside_pct,omitempty"`
+	// MostlyOutside: more than half of the runner seconds ran outside the
+	// fleet (outside × 2 > total, in whole seconds), the card's warning.
+	MostlyOutside bool `json:"mostly_outside,omitempty"`
 }
 
 // FleetSummary is fleet_summary's result.
@@ -324,10 +327,11 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	"coverage_pct":    Num("Share of the window with samples."),
 	"hosted_minutes":  Int("GitHub-hosted job minutes."),
 	"runner_minutes": Obj(map[string]Schema{
-		"fleet":       Int("Job minutes on this fleet."),
-		"outside":     Int("Job minutes on every runner outside it."),
-		"total":       Int("fleet + outside."),
-		"outside_pct": Num("Share of runner minutes outside the fleet, from the unrounded minutes (not outside ÷ total of the rounded ones). Absent with no minutes."),
+		"fleet":          Int("Job minutes on this fleet."),
+		"outside":        Int("Job minutes on every runner outside it."),
+		"total":          Int("fleet + outside."),
+		"mostly_outside": Bool("More than half the runner seconds ran outside the fleet (integer comparison; exactly half is not). The Overview card's warning."),
+		"outside_pct":    Num("Share of runner minutes outside the fleet, from the unrounded minutes (not outside ÷ total of the rounded ones). Absent with no minutes."),
 	}, "fleet", "outside", "total"),
 	"other_minutes": Int("Minutes on runners Agent Smith cannot see."),
 	"agents": Obj(map[string]Schema{

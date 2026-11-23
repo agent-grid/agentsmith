@@ -60,6 +60,8 @@ async function render(providers, rm, repos) {
   if (repos) d.ov.repos = repos;
   ov.view(ctx, d);
   const c = card(main);
+  const tableRows = [];
+  walk(main, n => { if (n.attrs && /^provider:/.test(n.attrs["data-scope"] || "")) tableRows.push(n.textContent.replace(/\s+/g, " ").trim()); });
   let line = null, flag = false, segs = [];
   walk(c, n => {
     if (n.classList && n.classList.contains("fm-line")) line = n;
@@ -73,7 +75,7 @@ async function render(providers, rm, repos) {
     segLabels: segs.map(x => x.title.split(":")[0]).join("|"), segTitles: segs.map(x => x.title).join("|"),
     outsideWidth: Math.round(segs.filter(s => !s.title.startsWith("Fleet:")).reduce((a, s) => a + s.width, 0) * 100) / 100,
     minOutsideWidth: Math.min(...segs.filter(s => !s.title.startsWith("Fleet:")).map(s => s.width), 100),
-    outsideSegs, fleetSeg: mins(fleetSegment.title), fleetWidth: fleetSegment.width };
+    outsideSegs, fleetSeg: mins(fleetSegment.title), fleetWidth: fleetSegment.width, tableRows: tableRows.join("|") };
 }
 `
 
@@ -196,8 +198,8 @@ process.exit(0);`)
 		t.Fatalf("output:\n%s", got)
 	}
 	for i, want := range [][]string{
-		{`"line":"1 min outside · 5% of all,`, `"segLabels":"Fleet|GitHub-hosted|Blacksmith|Other"`, `GitHub-hosted: <1 min`, `"fleetSeg":30`},
-		{`"line":"<1 min outside · 1% of all,`, `"segLabels":"Fleet|GitHub-hosted|Other"`, `Other: <1 min`},
+		{`"line":"1 min outside · 5% of all,`, `"segLabels":"Fleet|3 providers, <1 min each"`, `3 providers, <1 min each`, `"fleetSeg":30`},
+		{`"line":"<1 min outside · 1% of all,`, `"segLabels":"Fleet|2 providers, <1 min each"`, `2 providers, <1 min each`},
 	} {
 		for _, w := range want {
 			if !strings.Contains(lines[i], w) {
@@ -227,5 +229,64 @@ console.log(w.map(x => x.toFixed(2)).join(","), w.reduce((a, x) => a + x, 0).toF
 console.log(segWidths([3, 1], 0).join(","));`)
 	if got != "94.00,2.00,2.00,2.00,0.00 100.000000\n75,25" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// Codex (slot 1) on #169 at a7237ef: the boundaries, exact. Whole seconds and
+// integer math, as fleet_summary does: 30 s shows as 1 min ("<1" only under
+// 30 s), and the warning is outside × 2 > total, so 50/50 is not a
+// majority. The inputs are what the API sends: minutes summed from short
+// jobs (six 5 s jobs are 0.49999999999999994 min; three 23 s jobs against
+// 69 s on the fleet is a 50.000000000000014% float share).
+func TestOverviewFleetMinutesBoundaries(t *testing.T) {
+	got := runJS(t, cardHarness+`
+const sumOf = (n, s) => { let m = 0; for (let i = 0; i < n; i++) m += s / 60; return m; };
+const one = (minutes, fleet) => render([{ provider: "github", name: "GitHub-hosted", jobs: 1, minutes }], { fleet, outside: minutes, total: fleet + minutes });
+console.log(JSON.stringify(await one(sumOf(6, 5), 30)));       // 30 s outside
+console.log(JSON.stringify(await one(29 / 60, 30)));           // 29 s
+console.log(JSON.stringify(await one(sumOf(3, 23), 69 / 60))); // 50/50
+console.log(JSON.stringify(await one(70 / 60, 69 / 60)));      // 70 s vs 69 s
+process.exit(0);`)
+	lines := strings.Split(got, "\n")
+	if len(lines) != 4 {
+		t.Fatalf("output:\n%s", got)
+	}
+	for i, want := range [][]string{
+		{`"line":"1 min outside`, `GitHub-hosted: 1 min`},
+		{`"line":"<1 min outside`, `GitHub-hosted: <1 min`},
+		{`"flag":false`, `50% of all`},
+		{`"flag":true`},
+	} {
+		for _, w := range want {
+			if !strings.Contains(lines[i], w) {
+				t.Errorf("case %d: lacks %s in %s", i, w, lines[i])
+			}
+		}
+	}
+}
+
+// Slot 2 on #169: every provider under 30 s is one merged sliver, so ten
+// tiny providers don't each take the bar's 2% minimum; a provider with 30 s
+// or more keeps its own segment. The table shows "<1%" for a share above 0
+// that rounds to 0.
+func TestOverviewFleetMinutesTinyProviders(t *testing.T) {
+	got := runJS(t, cardHarness+`
+const providers = [{ provider: "github", name: "GitHub-hosted", jobs: 4, minutes: 2 }];
+for (let i = 1; i <= 10; i++) providers.push({ provider: "custom:p" + i, name: "p" + i, jobs: 1, minutes: 5 / 60 });
+const outside = providers.reduce((a, p) => a + p.minutes, 0);
+console.log(JSON.stringify(await render(providers, { fleet: 100, outside, total: 100 + outside })));
+process.exit(0);`)
+	for _, want := range []string{`"segLabels":"Fleet|GitHub-hosted|10 providers, <1 min each"`, `10 providers, <1 min each`, `GitHub-hosted: 2 min`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lacks %s in %s", want, got)
+		}
+	}
+	// 170 of 6170 s is 2.8%; GitHub-hosted (1.9%) and the merged sliver
+	// (0.8%) are each drawn at the 2% minimum: 4%, not 11 slivers at 22%.
+	if !strings.Contains(got, `"outsideWidth":4,`) {
+		t.Errorf("outside width: %s", got)
+	}
+	if !strings.Contains(got, `p1 1 <1 <1%`) {
+		t.Errorf("table row for a 5 s provider: %s", got)
 	}
 }

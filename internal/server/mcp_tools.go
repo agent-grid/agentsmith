@@ -496,15 +496,20 @@ func jobRow(j api.Job) mcp.JobRow {
 	return out
 }
 
-// runnerMins rounds each part for display and sums the rounded parts, so
-// they still add up; the share comes from the unrounded minutes, as on the
-// Overview card.
+// runnerMins follows the Overview card's rule (overview.js minutesSplit),
+// in whole seconds and integer math: minutes × 60 rounds back to the whole
+// seconds the durations were; shown minutes round half up, (s + 30) / 60, so
+// 30 s is 1 min; total is the sum of the shown parts; mostly_outside is
+// outside × 2 > total, never a float share; outside_pct is exact, for
+// display.
 func runnerMins(m api.RunnerMinutes) mcp.RunnerMins {
-	f, o := int64(math.Round(m.Fleet)), int64(math.Round(m.Outside))
+	fs, os := int64(math.Round(m.Fleet*60)), int64(math.Round(m.Outside*60))
+	f, o := (fs+30)/60, (os+30)/60
 	out := mcp.RunnerMins{Fleet: f, Outside: o, Total: f + o}
-	if t := m.Fleet + m.Outside; t > 0 {
-		pct := m.Outside / t * 100
+	if t := fs + os; t > 0 {
+		pct := float64(os) / float64(t) * 100
 		out.OutsidePct = mcp.PctPtr(&pct)
+		out.MostlyOutside = os*2 > t
 	}
 	return out
 }
