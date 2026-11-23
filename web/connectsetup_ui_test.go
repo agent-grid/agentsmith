@@ -1,6 +1,8 @@
 package web
 
 import (
+	"encoding/json"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -24,6 +26,9 @@ globalThis.find = (n, pred) => pred(n) ? n : n.kids.map(k => find(k, pred)).find
 globalThis.byId = (root, id) => find(root, n => n.attrs && n.attrs.id === id);
 globalThis.fire = (n, type) => (n.listeners[type] || []).forEach(f => f({ preventDefault() {}, type }));
 globalThis.text = n => n.textContent.replace(/\s+/g, " ").trim();
+globalThis.tab = (root, key) => find(root, n => n.attrs && n.attrs.role === "tab" && n.attrs["data-client"] === key);
+globalThis.panelOf = root => find(root, n => n.attrs && n.attrs.role === "tabpanel");
+globalThis.copyPromptOf = root => find(root, n => n.tag === "button" && n.classList.contains("cs-copy-prompt"));
 `
 
 // The picker shows one client at a time, switches content, and remembers the
@@ -33,17 +38,17 @@ func TestConnectSetupPickerSwitchesAndRemembers(t *testing.T) {
 const { connectSetup, CLIENT_KEY } = await import("./js/connectsetup.js");
 const url = "https://agentsmith.example.com";
 const a = connectSetup(url);
-const panel = () => text(byId(a, "cs-panel"));
+const panel = () => text(panelOf(a));
 console.log("DEFAULT:" + panel().includes("claude mcp add") + ":" + panel().includes("codex mcp add"));
-fire(byId(a, "cs-tab-codex"), "click");
+fire(tab(a, "codex"), "click");
 console.log("CODEX:" + panel().includes("codex mcp add") + ":" + panel().includes("claude mcp add"));
-fire(byId(a, "cs-tab-http"), "click");
+fire(tab(a, "http"), "click");
 console.log("HTTP:" + panel().includes("AGENTSMITH_MCP_TOKEN") + ":" + panel().includes("bearer_token_env_var"));
-fire(byId(a, "cs-tab-agentgrid"), "click");
+fire(tab(a, "agentgrid"), "click");
 console.log("GRID:" + panel().includes("roles.json") + ":" + panel().includes('"args":["mcp","https://agentsmith.example.com"]'));
 console.log("SAVED:" + localStorage.getItem(CLIENT_KEY));
 const b = connectSetup(url);
-console.log("FRESH:" + text(byId(b, "cs-panel")).includes("roles.json") + ":" + byId(b, "cs-tab-agentgrid").attrs["aria-selected"]);
+console.log("FRESH:" + text(panelOf(b)).includes("roles.json") + ":" + tab(b, "agentgrid").attrs["aria-selected"]);
 `)
 	for _, want := range []string{
 		"DEFAULT:true:false", "CODEX:true:false", "HTTP:true:true", "GRID:true:true",
@@ -65,16 +70,16 @@ const d = openCreate(ctx, { url: "https://agentsmith.example.com", opener: null,
   created: { token: tok, name: "agent-1", scope: "read", state: "active", expires_at: new Date(Date.now() + 864e5).toISOString() } });
 const all = text(d);
 console.log("SHOWN:" + all.includes(tok) + ":" + all.includes("Shown once"));
-fire(byId(d, "cs-copy-prompt"), "click");
+fire(copyPromptOf(d), "click");
 await new Promise(r => setTimeout(r, 20));
-for (const c of ["claude", "codex", "agentgrid", "http"]) fire(byId(d, "cs-tab-" + c), "click");
+for (const c of ["claude", "codex", "agentgrid", "http"]) fire(tab(d, c), "click");
 console.log("COPIED:" + clip.length + ":" + clip.some(c => c.includes(tok)) + ":" + clip.some(c => c.includes("ask_")));
 const prompt = find(d, n => n.tag === "pre" && n.classList.contains("cs-prompt-text")).textContent;
 console.log("PROMPT_TOKEN:" + prompt.includes(tok) + ":" + prompt.includes("ask_"));
 console.log("PROMPT_HAS:" + [
-  "agentsmith mcp login https://agentsmith.example.com",
-  "claude mcp add --scope user agentsmith -- agentsmith mcp https://agentsmith.example.com",
-  "codex mcp add agentsmith -- agentsmith mcp https://agentsmith.example.com",
+  "agentsmith mcp login 'https://agentsmith.example.com'",
+  "claude mcp add --scope user agentsmith -- agentsmith mcp 'https://agentsmith.example.com'",
+  "codex mcp add agentsmith -- agentsmith mcp 'https://agentsmith.example.com'",
   "roles.json", "fleet_summary", "never ask me for the API token in chat", "never pass it as a command argument",
   "test -f ~/.config/agentsmith/mcp-token",
 ].every(s => prompt.includes(s)));
@@ -101,7 +106,7 @@ func TestCardShowsSameSetup(t *testing.T) {
 const card = connectCard(ctx, { public_url: "https://agentsmith.example.com" });
 await card.loaded;
 const s = text(card);
-console.log("CARD:" + s.includes("Copy setup prompt for your agent") + ":" + s.includes("Set up by hand") + ":" + s.includes("agentsmith mcp login https://agentsmith.example.com"));
+console.log("CARD:" + s.includes("Copy setup prompt for your agent") + ":" + s.includes("Set up by hand") + ":" + s.includes("agentsmith mcp login 'https://agentsmith.example.com'"));
 `)
 	if !strings.Contains(out, "CARD:true:true:true") {
 		t.Fatalf("card: %s", out)
@@ -121,7 +126,7 @@ const steps = wrap(manualSteps(url, "http"));
 console.log("STEP1:" + text(steps).includes("unset AGENTSMITH_MCP_TOKEN") + ":" + text(steps).includes("tool shells"));
 const warning = "This dashboard uses plain HTTP: the token is sent unencrypted unless the network itself is encrypted (for example a tailnet).";
 const plain = connectSetup(url, { insecure: true });
-const buttons = n => all(n).filter(x => x.tag === "button" && (x.classList.contains("copy-btn") || x.attrs.id === "cs-copy-prompt")).length;
+const buttons = n => all(n).filter(x => x.tag === "button" && (x.classList.contains("copy-btn") || x.classList.contains("cs-copy-prompt"))).length;
 const counts = [];
 for (const c of ["claude", "codex", "agentgrid", "http"]) {
   plain.pick(c);
@@ -213,7 +218,7 @@ function check(url) {
   const sn = snippets(url);
   const cmds = [sn.login, ...sn.clients.map(c => c.bridge)];
   const withFlag = cmds.filter(c => c.includes("--allow-http")).length;
-  const grid = JSON.parse(sn.clients[2].bridge).agentsmith.args;
+  const grid = JSON.parse(sn.clients[2].bridge).fleet_watcher.mcpServers.agentsmith.args;
   const prompt = setupPrompt(url);
   // Every agentsmith mcp command in the prompt: login (steps 2 and 4) and both bridges.
   const promptCmds = (prompt.match(/agentsmith mcp (login )?\S+( --allow-http)?/g) || []);
@@ -236,6 +241,117 @@ console.log("OTHER:" + ["http://dash.example.com", "http://192.0.2.10:7878", "ht
 		"HTTPS:4/0 false 4/0 false false false",
 		"LOOP:false,false,false,false,false",
 		"OTHER:true,true,false,false",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// Every generated shell command single-quotes the URL as one argument: zsh
+// rejects an unquoted bracketed IPv6 URL ("no matches found"). Run the
+// commands through zsh and sh with the program swapped for printf and check
+// each URL arrives as one argument, flags after it.
+func TestCommandsQuoteTheURL(t *testing.T) {
+	out := runConnectJS(t, setupDOM+`
+const { setupPrompt } = await import("./js/connectsetup.js");
+const url = "http://[fd00::1]:7878";
+const sn = snippets(url);
+const cmds = [sn.login, sn.clients[0].bridge, sn.clients[1].bridge];
+const prompt = setupPrompt(url);
+console.log("CMDS:" + JSON.stringify(cmds));
+console.log("INPROMPT:" + cmds.every(c => prompt.includes(c)));
+// The shell commands in the prompt are its backticked spans with "mcp".
+const spans = (prompt.match(/\x60[^\x60]*mcp[^\x60]*\x60/g) || []).filter(x => x.includes("http://"));
+console.log("UNQUOTED:" + /[^']http:\/\/\[/.test(cmds.join(" ")) + ":" + spans.length + ":" + spans.some(x => /[^']http:\/\/\[/.test(x)));
+`)
+	var cmds []string
+	for _, line := range strings.Split(out, "\n") {
+		if v, ok := strings.CutPrefix(line, "CMDS:"); ok {
+			if err := json.Unmarshal([]byte(v), &cmds); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if len(cmds) != 3 || !strings.Contains(out, "INPROMPT:true") || !strings.Contains(out, "UNQUOTED:false:4:false") {
+		t.Fatalf("commands: %s", out)
+	}
+	want := []string{
+		"agentsmith|mcp|login|http://[fd00::1]:7878|--allow-http",
+		"claude|mcp|add|--scope|user|agentsmith|--|agentsmith|mcp|http://[fd00::1]:7878|--allow-http",
+		"codex|mcp|add|agentsmith|--|agentsmith|mcp|http://[fd00::1]:7878|--allow-http",
+	}
+	for _, shell := range []string{"zsh", "sh"} {
+		bin, err := exec.LookPath(shell)
+		if err != nil {
+			continue
+		}
+		for i, c := range cmds {
+			// "prog a b" → p prog a b, where p prints its arguments joined by |.
+			script := `p() { (IFS='|'; printf '%s\n' "$*"); }; p ` + c
+			got, err := exec.Command(bin, "-c", script).CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s rejects %q: %v\n%s", shell, c, err, got)
+			}
+			if strings.TrimSpace(string(got)) != want[i] {
+				t.Errorf("%s: %q parsed as %q, want %q", shell, c, strings.TrimSpace(string(got)), want[i])
+			}
+		}
+	}
+}
+
+// AgentGrid: a Claude worker needs an SDK role ("backend": "sdk"), because an
+// Interactive CLI worker discards mcpServers; then a worker started with it.
+func TestAgentGridNeedsSDKRole(t *testing.T) {
+	out := runConnectJS(t, setupDOM+`
+const { manualSteps, setupPrompt } = await import("./js/connectsetup.js");
+const url = "https://agentsmith.example.com";
+const role = JSON.parse(snippets(url).clients[2].bridge);
+const name = Object.keys(role)[0];
+console.log("ROLE:" + name + ":" + role[name].backend + ":" + JSON.stringify(role[name].mcpServers.agentsmith.args));
+const d = document.createElement("ol"); d.append(...manualSteps(url, "agentgrid"));
+const s = text(d), p = setupPrompt(url);
+console.log("HAND:" + s.includes('"backend":"sdk"') + ":" + s.includes("start a worker with that role") + ":" + s.includes("Interactive CLI workers ignore mcpServers"));
+console.log("PROMPT:" + p.includes('"backend":"sdk"') + ":" + p.includes("start a worker with that role") + ":" + p.includes("Interactive CLI workers ignore mcpServers"));
+`)
+	for _, want := range []string{
+		`ROLE:fleet_watcher:sdk:["mcp","https://agentsmith.example.com"]`,
+		"HAND:true:true:true", "PROMPT:true:true:true",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// Two mounted blocks (the card, and the Created dialog over it) have no ids
+// in common; a choice in one moves the other; the prompt and "Set up by
+// hand" are never open together.
+func TestTwoBlocksUniqueIdsAndSync(t *testing.T) {
+	out := runConnectJS(t, setupDOM+`
+const bus = {};
+globalThis.addEventListener = (t, f) => { (bus[t] ||= []).push(f); };
+globalThis.removeEventListener = (t, f) => { bus[t] = (bus[t] || []).filter(x => x !== f); };
+globalThis.dispatchEvent = e => { (bus[e.type] || []).forEach(f => f(e)); return true; };
+globalThis.CustomEvent = class { constructor(t, o) { this.type = t; this.detail = o && o.detail; } };
+const { connectSetup } = await import("./js/connectsetup.js");
+const url = "https://agentsmith.example.com";
+const a = connectSetup(url, { card: true, insecure: false }), b = connectSetup(url, { insecure: false });
+const ids = el => (function all(n) { return [n, ...(n.kids || []).flatMap(all)]; })(el).map(n => n.attrs && n.attrs.id).filter(Boolean);
+const shared = ids(a).filter(x => ids(b).includes(x));
+console.log("SHARED:" + JSON.stringify(shared) + ":" + ids(a).length);
+fire(tab(b, "codex"), "click");
+console.log("SYNC:" + tab(a, "codex").attrs["aria-selected"] + ":" + text(panelOf(a)).includes("codex mcp add"));
+const details = n => (function all(x) { return [x, ...(x.kids || []).flatMap(all)]; })(n).filter(x => x.tag === "details");
+const [promptD, manualD] = [details(b).find(x => x.classList.contains("cs-prompt")), details(b).find(x => x.classList.contains("cs-manual"))];
+promptD.open = true; fire(promptD, "toggle");
+manualD.open = true; fire(manualD, "toggle");
+console.log("EXCL1:" + promptD.open + ":" + manualD.open);
+promptD.open = true; fire(promptD, "toggle");
+console.log("EXCL2:" + promptD.open + ":" + manualD.open);
+`)
+	for _, want := range []string{
+		"SHARED:[]", "SYNC:true:true", "EXCL1:false:true", "EXCL2:true:false",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("lacks %q:\n%s", want, out)
