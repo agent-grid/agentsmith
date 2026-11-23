@@ -371,3 +371,65 @@ console.log((sel.repos.join(",") || "all") + " dropped=" + sel.dropped.length + 
 		t.Fatalf("got %s, want %s", got, want)
 	}
 }
+
+// A hash assigned before the router's hashchange is already another page
+// (Codex slot 1, #157 round 4): a signed-out filtered Jobs link redirects to
+// sign-in with next=, and the filter must not rewrite that URL (main keeps
+// the deep link); a pending Settings answer delivered after Settings → Watch
+// is assigned, before hashchange, writes nothing either.
+func TestProjectFilterPendingNavigation(t *testing.T) {
+	got := runJS(t, `
+const entries = [{ url: "#/jobs?repos=acme/api&window=7d", state: null }];
+const store = new Map();
+globalThis.window = globalThis;
+const listeners = {};
+globalThis.addEventListener = (t, f) => { (listeners[t] ||= []).push(f); };
+globalThis.dispatchEvent = e => { (listeners[e.type] || []).forEach(f => f(e)); return true; };
+globalThis.CustomEvent = class { constructor(t) { this.type = t; } };
+globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
+globalThis.sessionStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.history = { get state() { return entries[0].state; }, replaceState(s, _, url) { entries[0] = { url: url ?? entries[0].url, state: s }; } };
+// Assigning the hash changes the URL now; the router (hashchange) runs later.
+Object.defineProperty(globalThis, "location", { value: { search: "", get hash() { return entries[0].url; }, set hash(v) { entries[0] = { url: v, state: null }; } } });
+// The router's 401 handler, as in app.js.
+addEventListener("as:unauthorized", () => {
+  if (!location.hash.startsWith("#/login")) {
+    const back = location.hash && !location.hash.startsWith("#/login") ? location.hash.slice(1) : "/overview";
+    location.hash = "#/login?next=" + encodeURIComponent(back);
+  }
+});
+let signedIn = false, hold = null;
+globalThis.fetch = async path => {
+  const wait = hold; hold = null;
+  if (wait) await wait;
+  if (!signedIn) return { ok: false, status: 401, text: async () => JSON.stringify({ error: { code: "unauthorized", message: "sign in" } }) };
+  return { ok: true, status: 200, text: async () => JSON.stringify(path.startsWith("/api/ui/settings") ? { watched_repos: ["acme/web", "acme/api"] } : { items: [] }) };
+};
+const nav = await import("./js/navstate.js");
+const projects = await import("./js/projects.js");
+const page = await import("./js/pages/jobs.js");
+
+// 1. Signed out.
+try { await page.load({ query: new URLSearchParams(location.hash.split("?")[1]), nav: nav.nextNavigation() }); } catch { /* the 401 */ }
+console.log("signed out: " + location.hash);
+
+// 2. Signed in: Overview waits on Settings; Settings → Watch is assigned and
+// the answer arrives before hashchange.
+signedIn = true;
+projects.forgetWatched();
+entries[0] = { url: "#/overview?repos=acme/api", state: null };
+let release; hold = new Promise(r => { release = r; });
+const pending = projects.selection({ query: new URLSearchParams("repos=acme/api"), nav: nav.nextNavigation() });
+location.hash = "#/settings?watch=1";
+release();
+await pending;
+console.log("before hashchange: " + location.hash + " state=" + JSON.stringify(history.state) + " stored=" + JSON.stringify(store.get("agentsmith.projects") ?? null));
+process.exit(0);`)
+	want := strings.Join([]string{
+		"signed out: #/login?next=%2Fjobs%3Frepos%3Dacme%2Fapi%26window%3D7d",
+		"before hashchange: #/settings?watch=1 state=null stored=null",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
