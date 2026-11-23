@@ -2285,7 +2285,7 @@ Dark, dense, numbers in a monospace face with tabular figures. The sidebar has a
    - **Only `drained` says "safe to reboot".** `idle` reads "Idle now · stop 1 listening runner".
    - **Disconnect dialog:** enabled when drained. Otherwise it shows the state, for example "Last known: drained 14:02", and a checkbox "Disconnect without draining" enables it and sends `force`.
    - **No prose:** every drain state is one line; there is no explanatory paragraph.
-3. **Jobs:** filterable, paginated table (job, repo, workflow, branch, ran on, queue, duration, result, started) linking to GitHub. An unconfirmed open job (§3.1) shows "Running? · since <time>" in place of a running duration. The Provider filter lists every provider (§3.1.1); outside the fleet the runner cell names the provider.
+3. **Jobs:** filterable (by the global project picker, §7.1, not a page Repo dropdown), paginated table (job, repo, workflow, branch, ran on, queue, duration, result, started) linking to GitHub. An unconfirmed open job (§3.1) shows "Running? · since <time>" in place of a running duration. The Provider filter lists every provider (§3.1.1); outside the fleet the runner cell names the provider.
 4. **Repos:** repo → workflow → job drill-down with runs, success %, p50/p95, minutes, queue p95, machine split (one stacked-bar segment per fleet machine and per provider). Each repo has a runner status line and **Run this repo on my fleet** (§3.5).
 5. **Benchmarks:** repo and workflow pickers; job × runner matrix: fleet machines, then providers outside the fleet; each cell shows median duration and median queue time side by side, fastest marked, ratio.
 6. **Capacity:** the model in sentences and numbers, per pool, with hints.
@@ -2303,6 +2303,53 @@ Dark, dense, numbers in a monospace face with tabular figures. The sidebar has a
 Agent versions (§9.1): the Machines table has an Agent column with the version and a marker in words ("behind server", "ahead of server", "different build", "unknown build"); a refused machine reads "Upgrade required"; a summary line above the table carries the upgrade command with a copy button; machine detail shows version, protocol and marker; Overview adds one hint line when an agent is behind or refused.
 
 The UI also runs with `?mock=1`, which swaps the API client for in-browser generated data matching `internal/api`, so it can be developed and shown before the server exists. `?mock=createtoken` opens on Settings with the Create token form filled in, to show Confirm it's you (the mock takes any password except `wrong`). `?mock=created` opens on Create token's Created view with a made-up token. `agentsmith server --demo` runs the real server on an in-memory database seeded with fake machines and jobs.
+
+### 7.1 Project filter
+
+Filter the whole dashboard by project (a watched repo). This section is the design; it ships in three PRs (below).
+
+**The picker.**
+- One global picker, the first action in the page header, in the same spot on every page it applies to: **All projects** (the default), or one or more watched repos.
+- Multi-select, with a search box once there are more than 8 watched repos. Repos are listed by name, `owner/repo`, in the UI font. Ticks are a draft applied with **Apply** (or Enter); clicking a repo's name applies that repo alone, at once. **Show all projects** is a button.
+- While a filter is on, a chip under the header says so: "Filtered: acme/web ✕" (two or more: "Filtered: 3 projects ✕"). ✕ clears it; so does picking All projects.
+- Only watched repos are offered. A repo in the URL that is not watched is dropped and the chip doesn't show it.
+
+**State.**
+- **URL:** `?repos=acme/web,acme/api` on the page's hash route, so a filtered view is shareable. Names are lower case, sorted, at most 20; anything that isn't `owner/repo` is dropped.
+- **Remembered per browser** (`localStorage`). Opening a page without `repos=` applies the remembered filter and writes it into the URL. Clearing the filter clears the remembered one.
+- **The URL wins** over the remembered filter, and a link with `repos=` becomes the remembered filter.
+- **Back and Forward restore each history entry's filter, All projects included.** The filter is kept in the entry (`history.state`), so a URL without `repos=` reached by Back or Forward means All projects; only a fresh visit without `repos=` applies the remembered filter.
+
+**Where it applies.**
+
+| Page | Filtered | Not filtered (labelled "fleet-wide") |
+|---|---|---|
+| Overview | job tiles (jobs, success %, queue p50/p95, minutes and jobs outside the fleet), the chart's jobs-started and outside-the-fleet series, live and recent jobs | machines online/busy, runners online/busy (the fleet runner series, from samples), utilization %, CPU/RAM, and the §3.5 exposure warnings and Get started list (a filter never hides a public-repo warning) |
+| Jobs | every row; the page's own **Repo** dropdown is removed (the global picker replaces it; `?repo=` links become `?repos=`) | — |
+| Repos | only the selected repos | — |
+| Benchmarks | the repo picker lists only the selected repos | — |
+| Capacity | the selected projects' own demand, shown apart (merges/day observed, runner minutes/day used, their share of the fleet's runner minutes and of its load); queue time by runner label | everything else, computed from all demand: load at target, headroom, the target, runner minutes per merge, utilization, busiest hour, workflow p95, the pools and the capacity warnings. A filter never lowers the load or hides a capacity warning |
+| Machines | every machine and runner stays listed; those that serve a selected repo are shown normally, the rest dimmed with "Not serving the filter" for screen readers | CPU, RAM, disk, utilization |
+
+- **Job-based numbers filter cleanly**: they come from jobs, and every job has a repo.
+- **Machine numbers can't be attributed to a repo.** CPU, RAM, disk and utilization stay fleet-wide while a filter is on, and their tile or column reads "fleet-wide".
+- **Serves a repo:** a machine serves a repo when one of its runners is registered to it (managed scope or observed `repo`), or it ran a job of that repo in the window.
+- Settings and the machine detail page have no picker.
+- **Routing (§3.5)** needs no filter of its own: the Routing tab is on one repo's page, which names its repo (like the machine detail page, no picker there); each job's "Why here?" line goes with its row on Jobs, so the filter already applies; MCP `get_routing` names one `repo` and takes no `repos`.
+
+**API.** The UI endpoints that list or count jobs take `repos=` (comma-separated `owner/repo`, at most 20, lower-cased; an unknown or unwatched repo is a 400 with a fixed message). A missing `repos=` means all.
+- `GET /api/ui/overview`, `/jobs`, `/repos`, `/benchmarks` and `/capacity` take it. The existing `repo=` on `/jobs` and `/benchmarks` stays and means `repos=` with one repo; both at once is a 400.
+- `GET /api/ui/machines` takes it and adds `serves_filter: true|false` per machine.
+- Responses say what is fleet-wide: `Overview.fleet_wide` and `Capacity.fleet_wide` list the fields that ignore the filter. `Capacity.project` (with a filter only) is the selected projects' own demand: `merges_per_day_observed`, `runner_minutes_per_day_used`, `runner_minutes_share_pct` and `load_pts` (their part of the fleet's `load_pct`).
+
+**MCP (§5.5).** Read tools that take `repo` stay consistent with the UI: `list_jobs`, `queue_times`, `recent_failures`, `flaky_jobs` and `list_repos` also take `repos` (a list, at most 20), and `fleet_summary` and `capacity` take `repos` with the same fleet-wide split, reported in `fleet_wide`. `repo` and `repos` together is an input error. Names follow the existing scrubbing rules.
+
+**Build order** (each a small PR, on PREVIEW first):
+1. The picker, its state and URL handling, the chip, and Jobs and Overview.
+2. Repos, Benchmarks, Capacity and Machines.
+3. MCP parity.
+
+**Tests.** URL ↔ remembered state (URL wins, clear clears both, unwatched repos dropped); each endpoint with `repos=` against an unfiltered baseline; fleet-wide fields unchanged by a filter; the Jobs page has no Repo dropdown; MCP `repo`/`repos` validation.
 
 ## 8. CLI
 
