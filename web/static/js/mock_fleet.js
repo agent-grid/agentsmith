@@ -1,0 +1,155 @@
+// Mock answers for "Run this repo on my fleet" (SPEC.md §3.5), kept apart
+// from mock.js. Scenarios (?mock=…):
+//   fleet0     no machine allows provisioning yet: step 0 shows
+//   fleet      eligible machines, one same-owner and one other-owner trust line
+//   fleetlive  a request in progress whose lines advance on each poll
+//   fleetdone  runners online and the first job landed
+// Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
+import { ApiError } from './api.js';
+
+export const FLEET_MODES = ['fleet0', 'fleet', 'fleetlive', 'fleetdone'];
+
+const iso = t => new Date(t).toISOString();
+const MACHINES = [
+  { id: 'm-1a2b3c4d', name: 'mini-1', os: 'darwin', arch: 'arm64' },
+  { id: 'm-2b3c4d5e', name: 'mini-2', os: 'darwin', arch: 'arm64' },
+  { id: 'm-3c4d5e6f', name: 'box-1', os: 'linux', arch: 'amd64' },
+  { id: 'm-4d5e6f70', name: 'box-2', os: 'linux', arch: 'amd64' },
+];
+
+const st = { request: null, polls: 0 };
+
+function machineLines(mode, repo) {
+  const now = Date.now();
+  const base = m => ({ id: m.id, name: m.name, os: m.os, arch: m.arch, eligible: false, default: false, other_repos: [], managed_runners: 0 });
+  const allowFix = `sudo agentsmith agent provision allow ${repo}`;
+  if (mode === 'fleet0') {
+    return [
+      { ...base(MACHINES[0]), reason: 'provision_off', fix: allowFix },
+      { ...base(MACHINES[1]), reason: 'provision_off', fix: allowFix },
+      { ...base(MACHINES[2]), reason: 'repo_not_allowed', fix: allowFix, other_repos: ['acme/api'], trust_warning: 'same_owner' },
+      { ...base(MACHINES[3]), reason: 'offline', offline_since: iso(now - 3 * 3600e3) },
+    ];
+  }
+  const busy = st.request && st.request.open;
+  return [
+    { ...base(MACHINES[0]), eligible: !busy, default: !busy, reason: busy ? 'in_progress' : undefined },
+    { ...base(MACHINES[1]), eligible: true, default: true, other_repos: ['acme/api'], trust_warning: 'same_owner', managed_runners: 1 },
+    { ...base(MACHINES[2]), eligible: true, default: false, other_repos: ['other-org/site'], trust_warning: 'other_owner', managed_runners: 2 },
+    { ...base(MACHINES[3]), reason: 'root', fix: 'sudo agentsmith service install agent --user USER' },
+  ];
+}
+
+function runnersFor(mode) {
+  if (mode !== 'fleetdone') return [];
+  return [
+    { machine_id: MACHINES[0].id, machine: 'mini-1', name: 'mini-1-3f2a', managed: true, status: 'online', busy: false, labels: ['self-hosted', 'macOS', 'ARM64', 'agentsmith'] },
+    { machine_id: MACHINES[0].id, machine: 'mini-1', name: 'mini-1-9c01', managed: true, status: 'online', busy: true, labels: ['self-hosted', 'macOS', 'ARM64', 'agentsmith'] },
+    { machine_id: MACHINES[1].id, machine: 'mini-2', name: 'mini-2-77d0', managed: true, status: 'offline', busy: false, labels: ['self-hosted', 'macOS', 'ARM64', 'agentsmith'] },
+  ];
+}
+
+function newRequest(repo, machines, now) {
+  return {
+    id: '0123456789abcdef0123456789abcdef', repo, created_at: iso(now), created_by: 'dashboard',
+    labels: ['agentsmith'], runs_on: ['[self-hosted, agentsmith]'], open: true,
+    machines: machines.map(c => {
+      const m = MACHINES.find(x => x.id === c.machine_id) || MACHINES[0];
+      return { machine_id: m.id, name: m.name, os: m.os, arch: m.arch, count: c.count, state: 'waiting', updated_at: iso(now), expires_at: iso(now + 3600e3) };
+    }),
+  };
+}
+
+// Each poll moves every line one step: waiting → creating → registered → online.
+const NEXT = { waiting: 'creating', creating: 'registered', registered: 'online' };
+function advance(req) {
+  const now = Date.now();
+  req.machines = req.machines.map((m, i) => {
+    const state = NEXT[m.state] || m.state;
+    const names = state === 'registered' || state === 'online' ? Array.from({ length: m.count }, (_, k) => `${m.name}-${(0x3f2a + i * 16 + k).toString(16)}`) : undefined;
+    return { ...m, state, runner_names: names, updated_at: iso(now) };
+  });
+  req.open = req.machines.some(m => m.state === 'waiting' || m.state === 'creating');
+  if (req.machines.every(m => m.state === 'online') && !req.first_job) {
+    const m = req.machines[0];
+    req.first_job = { job_id: 9001, name: 'hello', machine: m.name, machine_id: m.machine_id, started_at: iso(now - 42e3), duration_s: 42, url: 'https://github.com/acme/web/actions/runs/1/job/9001' };
+  }
+  return req;
+}
+
+function doneRequest(repo) {
+  const now = Date.now();
+  const req = newRequest(repo, [{ machine_id: MACHINES[0].id, count: 2 }], now - 600e3);
+  req.machines[0] = { ...req.machines[0], state: 'online', runner_names: ['mini-1-3f2a', 'mini-1-9c01'] };
+  req.open = false;
+  req.first_job = { job_id: 9001, name: 'test', machine: 'mini-1', machine_id: MACHINES[0].id, started_at: iso(now - 120e3), duration_s: 42, url: 'https://github.com/acme/web/actions/runs/1/job/9001' };
+  return req;
+}
+
+// handleFleet answers the fleet routes, or returns undefined for others.
+export function handleFleet(method, p, body, mode) {
+  let m = p.match(/^\/api\/ui\/repos\/([^/]+)\/([^/]+)\/(runners|provision|test-workflow)$/);
+  if (m) {
+    const repo = `${decodeURIComponent(m[1])}/${decodeURIComponent(m[2])}`.toLowerCase();
+    if (m[3] === 'runners' && method === 'GET') {
+      let requests = [];
+      if (mode === 'fleetlive') {
+        if (!st.request) st.request = newRequest(repo, [{ machine_id: MACHINES[0].id, count: 2 }, { machine_id: MACHINES[1].id, count: 1 }], Date.now());
+        requests = [st.request];
+      } else if (mode === 'fleetdone') {
+        requests = [doneRequest(repo)];
+      } else if (st.request) {
+        requests = [st.request];
+      }
+      return {
+        repo, watched: true, runners: runnersFor(mode), machines: machineLines(mode, repo),
+        last_fleet_job_at: mode === 'fleetdone' ? iso(Date.now() - 120e3) : null,
+        credential: 'none', requests,
+      };
+    }
+    if (m[3] === 'provision' && method === 'POST') {
+      if (!body || !(body.machines || []).length) throw new ApiError(400, 'bad_request', 'Choose between 1 and 50 machines.');
+      if (!body.token) throw new ApiError(400, 'token_required', `Paste a GitHub token for ${repo}.`);
+      if (body.token === 'public') throw new ApiError(409, 'public_repo', `${repo} is public: a pull request from a fork could run its code on your machines, so Agent Smith doesn't add self-hosted runners to public repos.`);
+      if (body.remember && body.password !== 'correct-horse') throw new ApiError(401, 'wrong_password', 'Wrong admin password.');
+      st.request = newRequest(repo, body.machines, Date.now());
+      return st.request;
+    }
+    if (m[3] === 'test-workflow' && method === 'GET') {
+      return {
+        path: '.github/workflows/agentsmith-hello.yml', exists: mode === 'fleetdone',
+        run_url: `https://github.com/${repo}/actions/workflows/agentsmith-hello.yml`,
+        yaml: 'name: agentsmith hello\non:\n  workflow_dispatch:\n  push:\n    paths: [.github/workflows/agentsmith-hello.yml]\njobs:\n  hello:\n    runs-on: [self-hosted, agentsmith]\n    steps:\n      - run: uname -a && echo "runner: $RUNNER_NAME"\n',
+        busiest: { workflow: 'CI', job: 'test', labels: ['ubuntu-latest'], url: `https://github.com/${repo}/actions/runs/1` },
+        runs_on: ['[self-hosted, agentsmith]'], pools: [{ os: 'darwin', arch: 'arm64', runners: 2 }],
+      };
+    }
+  }
+  m = p.match(/^\/api\/ui\/provision-requests\/([0-9a-f]{32})$/);
+  if (m) {
+    if (!st.request && mode === 'fleetdone') return doneRequest('acme/web');
+    if (!st.request) throw new ApiError(404, 'not_found', 'not found');
+    if (method === 'GET') return advance(st.request);
+    if (method === 'DELETE') {
+      st.request.machines = st.request.machines.map(x => (x.state === 'waiting' ? { ...x, state: 'cancelled' } : x));
+      st.request.open = st.request.machines.some(x => x.state === 'creating');
+      return null;
+    }
+  }
+  if (p === '/api/ui/setup/dismiss' && method === 'POST') {
+    st.setupDismissed = true;
+    return null;
+  }
+  return undefined;
+}
+
+// setupFor is Overview.setup per scenario.
+export function setupFor(mode) {
+  if (st.setupDismissed) return { github: true, machine: true, runners: true, job: true, provision_allowed: true, done: true };
+  switch (mode) {
+    case 'empty': return { github: false, machine: false, runners: false, job: false, provision_allowed: false, done: false };
+    case 'fleet0': return { github: true, machine: true, runners: false, job: false, provision_allowed: false, done: false };
+    case 'fleet': case 'fleetlive': return { github: true, machine: true, runners: false, job: false, provision_allowed: true, done: false };
+    default: return { github: true, machine: true, runners: true, job: true, provision_allowed: true, done: true };
+  }
+}

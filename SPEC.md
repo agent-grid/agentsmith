@@ -610,9 +610,9 @@ serving ──drain──▶ pending ──agent reports this rev──▶ drain
 [r-svcjs]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutbin/RunnerService.js#L30-L40
 [r-unit]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutbin/actions.runner.service.template#L9-L11
 
-### 3.5 Run a repo on the fleet (design; agent and server sides built)
+### 3.5 Run a repo on the fleet (design; agent, server and UI built)
 
-Status: the agent side is built (PR 1): the root-owned allowlist and its CLI, the installer's `--provision-allow`, `Heartbeat.provision`, and taking, running and reporting orders. The server side is built (PR 2): eligibility, the one-token request, minting, delivery, order status and audit, with the UI API rows below. The UI and routing follow.
+Status: the agent side is built (PR 1): the root-owned allowlist and its CLI, the installer's `--provision-allow`, `Heartbeat.provision`, and taking, running and reporting orders. The server side is built (PR 2): eligibility, the one-token request, minting, delivery, order status and audit, with the UI API rows below. The UI is built (PR 3): Run this repo on my fleet from Repos, the repo page and the GitHub card, the repo status line, Make it run and the Get started checklist, with `?mock=fleet0|fleet|fleetlive|fleetdone`. Routing follows.
 
 The core loop for a new user: GitHub connected, machines added, now *make my repo's jobs run here*. Today the only routes are a runner spec at join time and `agentsmith runner add` on each machine. This adds one dashboard flow for many machines, from repo to first green job, and then lets the owner see and change where jobs run (routing). The shared app stays read-only (§4.1), and observed runners are never touched.
 
@@ -890,12 +890,13 @@ type ProvisionOrder struct {
 | POST | `/api/ui/repos/{owner}/{repo}/provision` | `ProvisionRequest` `{machines: [{machine_id, count, ack_trust?}], token?, remember?, password?}` → 202 `ProvisionRequestState`. `token` is write-only, never echoed or logged; `password` is required with `remember` |
 | GET | `/api/ui/provision-requests/{id}` | `ProvisionRequestState`: `{id, repo, created_at, created_by, labels, runs_on: [string], open, machines: [{machine_id, name, os, arch, count, state, runner_names, error, updated_at, expires_at}], first_job?: {job_id, name, machine, machine_id, started_at, duration_s?, url}, dismissed_at?}` |
 | DELETE | `/api/ui/provision-requests/{id}` | Cancels undelivered orders and drops their tokens. Delivered ones run on. A request with nothing left open is also dismissed from the repo page. 204 |
-| GET | `/api/ui/repos/{owner}/{repo}/test-workflow` | `{path, exists, run_url, yaml}` |
+| GET | `/api/ui/repos/{owner}/{repo}/test-workflow` | `TestWorkflow`: `{path, exists, run_url, yaml, busiest?: {workflow, job, labels, url}, runs_on, pools: [{os, arch, runners}]}`. `exists` is whether a run of `agentsmith hello` was seen; `run_url` is GitHub's page for the workflow, where Run workflow is; `busiest` is the job with the most runs in 30 days, with the labels of its latest run, for the before/after |
+| POST | `/api/ui/setup/dismiss` | Stores `setup_done`: the checklist never shows again. 204 |
 | GET | `/api/ui/repos/{owner}/{repo}/routing` | `Routing`: per workflow job `{workflow, job, labels, machines: [{machine_id, eligible_runners, reason}], rules}` |
 | GET | `/api/ui/jobs/{id}/placement` | `Placement`: the why-here line and its facts |
 | GET / POST / DELETE | `/api/ui/routing-rules[/{id}]`, `POST …/{id}/plan` → `{plan, plan_hash}`, `POST …/{id}/apply` (`{plan_hash, acks, token?}`) | Rules, a fresh dry-run plan, and applying exactly that plan. An apply whose `plan_hash` no longer matches a fresh plan answers 409 with the new plan |
 
-`Overview.setup`: `{github, machine, runners, job, done: bool}`. Every write is CSRF-checked. Every request, order outcome, rule change and apply writes one `audit_log` row: who, repo, machine, count, order id and the allowlist decision, never a token. An apply's row also holds the plan hash and the confirmed plan.
+`Overview.setup`: `{github, machine, runners, job, provision_allowed, done: bool}`; `provision_allowed` is whether some machine allows provisioning for a repo, so the checklist can point at step 0 first. Every write is CSRF-checked. Every request, order outcome, rule change and apply writes one `audit_log` row: who, repo, machine, count, order id and the allowlist decision, never a token. An apply's row also holds the plan hash and the confirmed plan.
 
 #### Limits
 

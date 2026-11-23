@@ -12,6 +12,7 @@ import { osIcon } from '../icons/platform.js';
 import * as dr from '../drain.js';
 import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from '../ghstate.js';
 import { providerName, topProviderName, outsideLabel } from '../providers.js';
+import { setupChecklist } from '../fleetflow.js';
 
 export const refreshMs = 10000;
 export const title = () => 'Overview';
@@ -480,6 +481,10 @@ export function view(ctx, data) {
   // First run: nothing to show yet, so one line and the next step.
   // GitHub first: without it no job ever shows.
   // Jobs outside the fleet are work to show even before the first machine.
+  // Get started (SPEC.md §3.5): until all four steps are done or dismissed.
+  const setup = setupChecklist(d.setup, { onDismiss: () => ctx.reload({ quiet: true, force: true }) });
+  if (setup) main.appendChild(setup);
+
   if (d.machines.total === 0 && !ls.live.length && !recent.length && !outsideProviders(d).length) {
     main.appendChild(h('section', { class: 'panel' }, d.github.configured
       ? kit.emptyState({ text: 'No machines yet.', action: { label: 'Add machine', href: ADD_MACHINE_HREF, icon: 'plus', primary: true } })

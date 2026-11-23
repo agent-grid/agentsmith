@@ -8,6 +8,7 @@
 //   reconnect, demo  one line each.
 // Tokens are CLI-only (the remembered runner token can be forgotten here);
 // server facts are in `agentsmith server doctor`.
+import { repoFleetHref } from '../fleetflow.js';
 import { h } from '../dom.js';
 import { api } from '../api.js';
 import { pill } from '../status.js';
@@ -137,7 +138,9 @@ export function watchList(store, { editable, onEmpty } = {}) {
         rm = store.button(h('button', { class: 'btn icon danger-quiet', type: 'button', 'aria-label': `Remove ${r}`, title: `Remove ${r}` }, lucide('trash-2')));
         rm.addEventListener('click', () => remove(r, rm));
       }
-      list.appendChild(h('li', null, h('span', { class: 'mono' }, r), rm));
+      // Entry to "Run this repo on my fleet" (SPEC.md §3.5).
+      const fleet = h('a', { href: repoFleetHref(r), class: 'small nowrap' }, 'Run on my fleet');
+      list.appendChild(h('li', null, h('span', { class: 'mono' }, r), fleet, rm));
     }
   };
   paint();

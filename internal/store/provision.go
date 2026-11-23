@@ -645,3 +645,83 @@ func prefixed(p, cols string) string {
 	}
 	return strings.Join(parts, ", ")
 }
+
+// SettingSetupDone is stored once the Get started checklist is complete or
+// dismissed (SPEC.md §3.5).
+const SettingSetupDone = "setup_done"
+
+// SetupFacts are the Get started checklist's raw facts.
+type SetupFacts struct {
+	Machine          bool
+	Runners          bool
+	Job              bool
+	ProvisionAllowed bool
+}
+
+// SetupFacts reads the checklist's facts. watched is the watch list.
+func (s *Store) SetupFacts(ctx context.Context, watched []string) (SetupFacts, error) {
+	var f SetupFacts
+	var n int
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM machines WHERE last_seen_at IS NOT NULL`).Scan(&n); err != nil {
+		return f, err
+	}
+	f.Machine = n > 0
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE ran_on = 'fleet'`).Scan(&n); err != nil {
+		return f, err
+	}
+	f.Job = n > 0
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM machines WHERE revoked_at IS NULL
+		AND provision_allow_json IS NOT NULL AND provision_allow_json <> '[]'`).Scan(&n); err != nil {
+		return f, err
+	}
+	f.ProvisionAllowed = n > 0
+	for _, repo := range watched {
+		if err := s.DB.QueryRowContext(ctx, `SELECT
+			(SELECT COUNT(*) FROM gh_runners WHERE repo = ? COLLATE NOCASE AND status = 'online') +
+			(SELECT COUNT(*) FROM runners r JOIN machines m ON m.id = r.machine_id
+			  WHERE m.revoked_at IS NULL AND r.listener = 1 AND r.scope = ? COLLATE NOCASE)`, repo, repo).Scan(&n); err != nil {
+			return f, err
+		}
+		if n > 0 {
+			f.Runners = true
+			break
+		}
+	}
+	return f, nil
+}
+
+// BusiestJob returns repo's job with the most runs since since, with the
+// labels and run URL of its latest run, or nil.
+func (s *Store) BusiestJob(ctx context.Context, repo string, since time.Time) (*api.BusiestJob, error) {
+	var b api.BusiestJob
+	err := s.DB.QueryRowContext(ctx, `SELECT workflow_name, name FROM jobs WHERE repo = ? COLLATE NOCASE AND created_at >= ?
+		GROUP BY workflow_name, name ORDER BY COUNT(*) DESC, MAX(created_at) DESC LIMIT 1`, repo, Unix(since)).Scan(&b.Workflow, &b.Job)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var labels string
+	var runID int64
+	if err := s.DB.QueryRowContext(ctx, `SELECT labels_json, run_id FROM jobs WHERE repo = ? COLLATE NOCASE AND workflow_name = ? AND name = ?
+		ORDER BY created_at DESC, id DESC LIMIT 1`, repo, b.Workflow, b.Job).Scan(&labels, &runID); err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal([]byte(labels), &b.Labels)
+	if b.Labels == nil {
+		b.Labels = []string{}
+	}
+	if err := s.DB.QueryRowContext(ctx, `SELECT html_url FROM runs WHERE id = ?`, runID).Scan(&b.URL); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	return &b, nil
+}
+
+// WorkflowSeen reports whether a run of the workflow named name was seen
+// for repo.
+func (s *Store) WorkflowSeen(ctx context.Context, repo, name string) (bool, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM runs WHERE repo = ? COLLATE NOCASE AND workflow_name = ?`, repo, name).Scan(&n)
+	return n > 0, err
+}

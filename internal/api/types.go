@@ -411,6 +411,22 @@ type Overview struct {
 	// turned public, run fork pull request workflows, or could not be
 	// checked (SPEC.md §3.5); the dashboard offers to drain their machines.
 	Exposed []RepoExposure `json:"exposed"`
+	// Setup is the Get started checklist (SPEC.md §3.5).
+	Setup SetupState `json:"setup"`
+}
+
+// SetupState is Overview.setup: the four Get started steps. Done is stored
+// once all four were done or the admin dismissed the list; it never shows
+// again after that.
+type SetupState struct {
+	GitHub  bool `json:"github"`  // GitHub connected
+	Machine bool `json:"machine"` // a machine has ever heartbeated
+	Runners bool `json:"runners"` // a runner for a watched repo is online, or Job
+	Job     bool `json:"job"`     // a job ran on the fleet
+	// ProvisionAllowed: some machine allows provisioning for a repo, so
+	// "Add runners to a repo" can skip step 0.
+	ProvisionAllowed bool `json:"provision_allowed"`
+	Done             bool `json:"done"`
 }
 
 // Drift values (AgentInfo.Drift): the server's comparison of the agent's
