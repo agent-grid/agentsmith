@@ -36,6 +36,13 @@ func (p *premintStore) put(joinID int64, v premint, now time.Time) {
 	p.m[joinID] = v
 }
 
+// drop forgets the registration token held for join token joinID.
+func (p *premintStore) drop(joinID int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.m, joinID)
+}
+
 // take returns, once, the registration token minted for join token joinID,
 // when it is for repo and still valid.
 func (p *premintStore) take(joinID int64, repo string, now time.Time) (string, time.Time, bool) {

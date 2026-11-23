@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -67,5 +68,58 @@ func TestOneTimeRunnerToken(t *testing.T) {
 	e.mustStatus(http.StatusBadRequest, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{RunnerToken: oneTimeToken})
 	if strings.Contains(logs.String(), "TESTONETIME") || strings.Contains(logs.String(), "TESTWRONG") {
 		t.Fatal("a runner token reached the log")
+	}
+}
+
+// Security Lows (#153): demo refuses a runner token; a request refused by a
+// later check (here the short-link installer check) mints nothing and never
+// remembers the token; revoking the join token drops the held registration
+// token.
+func TestOneTimeRunnerTokenRefusals(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+	e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", validSettings())
+	var mints atomic.Int32
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mints.Add(1)
+		testJSON(t, w, github.Registration{Token: "asa_TESTPREMINTED", Expires: e.now().Add(time.Hour)})
+	}))
+	t.Cleanup(fake.Close)
+	e.srv.jobs.githubBase = fake.URL
+	ctx := context.Background()
+	runner := &api.RunnerSpec{Repo: "acme/web"}
+
+	// No level-3 installer in dist/: a short link is refused (409) before
+	// any mint, and Remember stores nothing.
+	resp, _ := e.do("POST", "/api/ui/join-tokens", api.JoinTokenRequest{Kind: api.JoinKindShort, TTLMinutes: 10, Runner: runner, RunnerToken: oneTimeToken, RememberRunnerToken: true})
+	if resp.StatusCode != http.StatusConflict || mints.Load() != 0 {
+		t.Fatalf("short link without installer: %d, mints %d", resp.StatusCode, mints.Load())
+	}
+	if _, found, _ := e.st.GetSecret(ctx, store.SecretGitHubProvisionToken); found {
+		t.Fatal("a refused request remembered the token")
+	}
+
+	// Revoke drops the held registration token.
+	jt := decode[api.JoinTokenResponse](t, e.mustStatus(http.StatusOK, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{Runner: runner, RunnerToken: oneTimeToken}))
+	e.srv.premints.mu.Lock()
+	_, held := e.srv.premints.m[jt.ID]
+	e.srv.premints.mu.Unlock()
+	if !held {
+		t.Fatal("no registration token held")
+	}
+	e.mustStatus(http.StatusNoContent, "DELETE", fmt.Sprintf("/api/ui/join-tokens/%d", jt.ID), nil)
+	e.srv.premints.mu.Lock()
+	_, held = e.srv.premints.m[jt.ID]
+	e.srv.premints.mu.Unlock()
+	if held {
+		t.Fatal("revoke kept the registration token")
+	}
+
+	// Demo mode never takes a runner token.
+	e.srv.Cfg.Demo = true
+	before := mints.Load()
+	e.mustStatus(http.StatusForbidden, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{Runner: runner, RunnerToken: oneTimeToken})
+	if mints.Load() != before {
+		t.Fatal("demo minted with a runner token")
 	}
 }

@@ -343,6 +343,11 @@ func (s *Server) handleGitHubTokenDelete(w http.ResponseWriter, r *http.Request)
 		s.writeInputOrInternal(w, r, err)
 		return
 	}
+	// Forgetting a stored token asks for the admin password again.
+	var req api.ClearTokenRequest
+	if !s.passwordConfirmed(w, r, &req, func() string { return req.Password }, "github token remove") {
+		return
+	}
 	if err := s.Store.DeleteSecret(r.Context(), key); err != nil {
 		s.internalError(w, r, err)
 		return
@@ -351,6 +356,9 @@ func (s *Server) handleGitHubTokenDelete(w http.ResponseWriter, r *http.Request)
 	s.onSettingsChanged(r.Context())
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// errDemoRunnerToken: the public demo never takes a GitHub token.
+var errDemoRunnerToken = errors.New("GitHub tokens are disabled in demo mode")
 
 // errInstallerOutdated: a short join link needs the level-3 install.sh in
 // <data-dir>/dist, which serves the code preset.
@@ -467,6 +475,9 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 	if req.Runner == nil && (req.RunnerToken != "" || req.RememberRunnerToken) {
 		return out, inputErrorf("runner_token needs a runner")
 	}
+	if req.RunnerToken != "" && s.Cfg.Demo {
+		return out, errDemoRunnerToken
+	}
 	specJSON := ""
 	if req.Runner != nil {
 		spec := *req.Runner
@@ -498,9 +509,20 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 		}
 		specJSON = string(b)
 	}
+	short := req.Kind == api.JoinKindShort
+	// A short link serves dist/install.sh with presets that only a level-3
+	// installer understands: without one the link would be a dead 404.
+	if short {
+		if _, err := s.joinInstaller(); err != nil {
+			return out, errInstallerOutdated
+		}
+	}
 	// A one-time runner token (SPEC §4): mint the registration token now,
-	// before the join token exists, so a GitHub refusal creates nothing.
+	// after every other check (so a refused request never remembers a
+	// token) and before the join token exists (so a GitHub refusal creates
+	// nothing).
 	var pre *premint
+	remember := ""
 	if req.Runner != nil && req.RunnerToken != "" {
 		tok, err := cleanGitHubToken(req.RunnerToken)
 		if err != nil {
@@ -513,18 +535,7 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 		}
 		pre = &premint{token: reg, expires: regExp, repo: strings.ToLower(strings.TrimSpace(req.Runner.Repo))}
 		if req.RememberRunnerToken {
-			if err := s.Store.PutSecret(ctx, store.SecretGitHubProvisionToken, tok); err != nil {
-				return out, err
-			}
-			s.Log.Info("provision token remembered")
-		}
-	}
-	short := req.Kind == api.JoinKindShort
-	// A short link serves dist/install.sh with presets that only a level-3
-	// installer understands: without one the link would be a dead 404.
-	if short {
-		if _, err := s.joinInstaller(); err != nil {
-			return out, errInstallerOutdated
+			remember = tok
 		}
 	}
 	kind := store.JoinKindLong
@@ -549,6 +560,13 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 	if pre != nil {
 		pre.joinExpires = exp
 		s.premints.put(id, *pre, now)
+	}
+	// Remembered only once everything else succeeded.
+	if remember != "" {
+		if err := s.Store.PutSecret(ctx, store.SecretGitHubProvisionToken, remember); err != nil {
+			return out, err
+		}
+		s.Log.Info("provision token remembered")
 	}
 	out = api.JoinTokenResponse{ID: id, Token: tok, ExpiresAt: exp.UTC(), Command: joinCommand(s.Cfg.PublicURL, tok)}
 	if short {
@@ -666,6 +684,10 @@ func (s *Server) handleJoinTokenCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "installer_outdated", err.Error())
 		return
 	}
+	if errors.Is(err, errDemoRunnerToken) {
+		writeError(w, http.StatusForbidden, "forbidden", err.Error())
+		return
+	}
 	if err != nil {
 		s.writeInputOrInternal(w, r, err)
 		return
@@ -735,6 +757,7 @@ func (s *Server) handleJoinTokenRevoke(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "conflict", "this join token was already used or revoked, or no longer exists")
 		return
 	}
+	s.premints.drop(id) // the registration token minted for it goes too
 	s.Log.Info("join token revoked", "join_token_id", id)
 	w.WriteHeader(http.StatusNoContent)
 }

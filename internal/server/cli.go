@@ -75,8 +75,11 @@ func (c *cli) main(args []string) error {
 	case "api-token":
 		return c.apiTokenCmd(args[1:])
 	case "github":
+		if len(args) >= 2 && args[1] == "clear-token" {
+			return c.githubClearToken(args[2:])
+		}
 		if len(args) < 2 || args[1] != "set-token" {
-			return cliutil.Usagef("usage: agentsmith server github set-token [--provision] [--token-file FILE] < token")
+			return cliutil.Usagef("usage: agentsmith server github set-token [--provision] [--token-file FILE] < token | clear-token --poll|--provision")
 		}
 		return c.githubSetToken(args[2:])
 	case "watch":

@@ -823,6 +823,12 @@ type SetTokenRequest struct {
 	Kind  string `json:"kind,omitempty"`
 }
 
+// ClearTokenRequest is the body of DELETE /api/ui/settings/github-token:
+// the admin password, asked for again.
+type ClearTokenRequest struct {
+	Password string `json:"password"`
+}
+
 type JoinTokenRequest struct {
 	TTLMinutes int         `json:"ttl_minutes,omitempty"` // default 60, max 10080 (max 60 with Runner); short: default 15, max 60
 	Uses       int         `json:"uses,omitempty"`        // default 1, max 50 (exactly 1 with Runner or short)
