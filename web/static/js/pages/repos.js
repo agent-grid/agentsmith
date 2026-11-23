@@ -13,6 +13,7 @@ import { osSlot, fillOsSlots, ensureMachines } from '../icons/platform.js';
 import { lucide } from '../icons/lucide.js';
 import { CONNECT_HREF } from '../ghstate.js';
 import { providerName, providerOrder } from '../providers.js';
+import { repoStatus, openRunOnFleet, repoFleetHref, hasResult } from '../fleetflow.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Repos';
@@ -21,7 +22,22 @@ const enc = encodeURIComponent;
 const WIDEST = '30d';
 
 export async function load(ctx) {
-  return api.repos(ui.windowOf(ctx, '7d'));
+  const { owner, repo, workflow } = ctx.params;
+  // The repo page also shows its runners and fleet requests (SPEC.md §3.5).
+  const fleet = owner && repo && !workflow ? api.repoRunners(`${owner}/${repo}`).catch(() => null) : null;
+  const [data, runners] = await Promise.all([api.repos(ui.windowOf(ctx, '7d')), fleet]);
+  // Make it run (runs-on line, before/after, test job) once runners exist.
+  const tw = runners && hasResult(runners) ? await api.testWorkflow(`${owner}/${repo}`).catch(() => null) : null;
+  return { ...data, fleet: runners, testWorkflow: tw };
+}
+
+// ?fleet=1 (from the Repos list, the GitHub card or the checklist) opens
+// "Run this repo on my fleet" once on arrival.
+function openFromQuery(ctx, repo, main) {
+  if (ctx.query.get('fleet') !== '1') return;
+  ctx.query.delete('fleet');
+  history.replaceState(null, '', location.hash.replace(/([?&])fleet=1&?/, '$1').replace(/[?&]$/, ''));
+  openRunOnFleet(ctx, repo, { opener: main.querySelector('.fleet-status .btn') });
 }
 
 function repoHref(repo, ctx) {
@@ -160,6 +176,7 @@ export function view(ctx, data) {
       { label: 'Repo', cell: r => h('a', { href: repoHref(r.repo, ctx), class: 'mono' }, r.repo) },
       { label: 'Workflows', num: true, cell: r => String(r.workflows.length) },
       ...statCols(r => r.stats),
+      { label: 'Fleet', cell: r => h('a', { href: repoFleetHref(r.repo), class: 'small nowrap' }, 'Run on my fleet') },
     ];
     panel(`Repos · ${win}`, rollupTable(cols, items, { rowHref: r => repoHref(r.repo, ctx), label: 'Repos' }), { flush: true });
     return;
@@ -170,6 +187,10 @@ export function view(ctx, data) {
 
   if (!workflow) {
     main.appendChild(ui.pageHead(ctx, drillTitle([['Repos', reposHref]], name), ui.windowPicker(ctx, win)));
+    if (data.fleet) {
+      main.appendChild(repoStatus(ctx, name.toLowerCase(), data.fleet, data.testWorkflow));
+      openFromQuery(ctx, name.toLowerCase(), main);
+    }
     if (!r) {
       bare(kit.notFoundState({ text: 'Repository not watched.', action: { label: 'All repos', href: reposHref, icon: 'arrow-left' } }));
       return;

@@ -144,3 +144,33 @@ type ExposureMachine struct {
 	Name     string `json:"name"`
 	Draining bool   `json:"draining"`
 }
+
+// TestWorkflow is GET /api/ui/repos/{owner}/{repo}/test-workflow: the
+// copyable hello workflow, whether the server has seen it run, where to
+// press Run workflow, and the repo's busiest workflow for the runs-on
+// before/after.
+type TestWorkflow struct {
+	Path    string       `json:"path"`    // .github/workflows/agentsmith-hello.yml
+	Exists  bool         `json:"exists"`  // a run of it was seen
+	RunURL  string       `json:"run_url"` // GitHub's page for the workflow, with its Run workflow button
+	YAML    string       `json:"yaml"`
+	Busiest *BusiestJob  `json:"busiest,omitempty"`
+	RunsOn  []string     `json:"runs_on"` // as in ProvisionRequestState
+	Pools   []RunnerPool `json:"pools"`
+}
+
+// BusiestJob is the repo's job with the most runs in the last 30 days and
+// the labels it last asked for.
+type BusiestJob struct {
+	Workflow string   `json:"workflow"`
+	Job      string   `json:"job"`
+	Labels   []string `json:"labels"`
+	URL      string   `json:"url,omitempty"` // its latest run on GitHub
+}
+
+// RunnerPool is one OS/arch group of the repo's fleet runners.
+type RunnerPool struct {
+	OS      string `json:"os"`
+	Arch    string `json:"arch"`
+	Runners int    `json:"runners"`
+}

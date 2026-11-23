@@ -61,6 +61,7 @@ func (s *Server) initProvision() {
 	s.mux.HandleFunc("POST /api/ui/repos/{owner}/{repo}/provision", s.requireSession(s.handleProvisionCreate))
 	s.mux.HandleFunc("GET /api/ui/provision-requests/{id}", s.requireSession(s.handleProvisionGet))
 	s.mux.HandleFunc("DELETE /api/ui/provision-requests/{id}", s.requireSession(s.handleProvisionDelete))
+	s.initProvisionSetup()
 }
 
 // startProvision ends the orders whose tokens died with the previous

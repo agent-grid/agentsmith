@@ -156,3 +156,34 @@ code .nobr { white-space: nowrap; }
 @keyframes row-new { from { background: color-mix(in srgb, var(--as-pass) 22%, transparent); } to { background: transparent; } }
 tr.row-new > td { animation: row-new 4s ease-out; }
 @media (prefers-reduced-motion: reduce) { tr.row-new > td { animation: none; background: color-mix(in srgb, var(--as-pass) 14%, transparent); } }
+
+/* Run this repo on my fleet (SPEC.md §3.5) */
+.fleet-flow { display: flex; flex-direction: column; gap: 16px; max-height: min(70vh, 720px); overflow: auto; }
+.fleet-step h3 { margin: 0 0 6px; font-size: 13.5px; font-weight: 600; }
+.fleet-step h4 { margin: 12px 0 4px; font-size: 13px; font-weight: 600; }
+.fleet-step p { margin: 4px 0; }
+.fleet-machines, .fleet-lines, .setup-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.fleet-machine { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--as-border); border-radius: 6px; }
+.fleet-machine > .row, .fleet-lines li { gap: 8px; align-items: center; flex-wrap: wrap; }
+.fleet-machine.ineligible { opacity: 0.8; }
+.fleet-count { width: 56px; }
+.fleet-ack { display: flex; gap: 6px; align-items: flex-start; }
+.fleet-flow .field { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
+.fleet-flow .field input { width: 100%; }
+.fleet-diff { margin: 6px 0; padding: 8px 10px; background: var(--as-sunken); border-radius: 6px; font-family: var(--as-font-mono); font-size: 12px; white-space: pre-wrap; }
+.fleet-diff .del { color: var(--as-fail); }
+.fleet-diff .add { color: var(--as-pass); }
+.fleet-first { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.fleet-status + .fleet-lines { margin: 8px 0 12px; }
+.msg.warn { color: var(--as-text); }
+.setup-list .panel-head { gap: 8px; margin-bottom: 8px; }
+.setup-list .panel-head h2 { margin: 0; }
+.setup-steps li { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.setup-steps li.done svg { color: var(--as-pass); }
+.setup-dot { display: inline-block; width: 10px; height: 10px; margin: 2px; border: 1.5px solid var(--as-border-strong); border-radius: 50%; }
+.fleet-request { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 14px; padding: 10px 12px; border: 1px solid var(--as-border); border-radius: 6px; }
+/* The one primary button stays in sight while the dialog body scrolls. */
+.fleet-flow form .dlg-actions { position: sticky; bottom: 0; background: var(--as-surface); padding: 10px 0 2px; margin-top: 8px; border-top: 1px solid var(--as-border); }
+.fleet-make > summary { cursor: pointer; }
+.fleet-make .fleet-step { margin-top: 8px; }
+.fleet-make .fleet-step > h3:first-child { display: none; }

@@ -610,9 +610,9 @@ serving ──drain──▶ pending ──agent reports this rev──▶ drain
 [r-svcjs]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutbin/RunnerService.js#L30-L40
 [r-unit]: https://github.com/actions/runner/blob/197ca027b90de199464dee3bb9ff198a1db60967/src/Misc/layoutbin/actions.runner.service.template#L9-L11
 
-### 3.5 Run a repo on the fleet (design; agent and server sides built)
+### 3.5 Run a repo on the fleet (design; agent, server and UI built)
 
-Status: the agent side is built (PR 1): the root-owned allowlist and its CLI, the installer's `--provision-allow`, `Heartbeat.provision`, and taking, running and reporting orders. The server side is built (PR 2): eligibility, the one-token request, minting, delivery, order status and audit, with the UI API rows below. The UI and routing follow.
+Status: the agent side is built (PR 1): the root-owned allowlist and its CLI, the installer's `--provision-allow`, `Heartbeat.provision`, and taking, running and reporting orders. The server side is built (PR 2): eligibility, the one-token request, minting, delivery, order status and audit, with the UI API rows below. The UI is built (PR 3): Run this repo on my fleet from Repos, the repo page and the GitHub card, the repo status line, Make it run and the Get started checklist, with `?mock=fleet0|fleet|fleetlive|fleetdone`. Routing follows.
 
 The core loop for a new user: GitHub connected, machines added, now *make my repo's jobs run here*. Today the only routes are a runner spec at join time and `agentsmith runner add` on each machine. This adds one dashboard flow for many machines, from repo to first green job, and then lets the owner see and change where jobs run (routing). The shared app stays read-only (§4.1), and observed runners are never touched.
 
@@ -705,11 +705,13 @@ A provision order is the **second instruction** a server can give an agent, afte
 
    - **Agent-reported text:** `error` is one fixed-template line plus a cleaned excerpt, never raw `config.sh` output. Runner names are cleaned and capped as in §4.2, and both are shown as agent-reported text.
    - **Lifetime:** a request stays on the repo page until dismissed, or for 7 days.
-7. **Make it run.** Once one machine is `online`:
+   - **Typed input is kept:** while the form is open, the eligibility refresh rebuilds only machine rows whose state changed; the token, Remember and password are never rebuilt. After submit the status says whether the pasted token was remembered or used once and dropped.
+7. **Make it run.** Once one machine is `online`. Once a request registered runners (or a fleet runner for the repo is online), reopening the dialog shows the result and Make it run, with **Add runners on more machines**, not the form; the repo page shows Make it run under the status line too.
    - **The `runs-on:` line, exact.** It is `runs-on: [self-hosted, agentsmith]` when all chosen machines share an OS and arch. Otherwise there is one line per pool, such as `runs-on: [self-hosted, agentsmith, macOS, ARM64]`, with a sentence on why mixing pools needs the OS label.
    - **Before and after:** the repo's busiest workflow file. Its path comes from the jobs the server has, and the UI links to it on GitHub. The diff shows only the `runs-on:` line changed. The dashboard never edits the repo.
+     - **Matching the OS:** when the busiest job's labels name an OS (`ubuntu-*`, `macos-*`, `windows-*`), the after line is offered only if a machine of that OS got runners, as `runs-on: [self-hosted, agentsmith, Linux]` (or `macOS`, `Windows`). Otherwise the page says plainly that the job runs on that OS today and the repo's runners are another, and offers no swap.
    - **Run a test job.**
-     - **The workflow:** a copyable 10-line `.github/workflows/agentsmith-hello.yml`, on `workflow_dispatch` and on `push` to that file. It has one job on the label that prints `uname -a` and the runner name.
+     - **The workflow:** a copyable 7-line `.github/workflows/agentsmith-hello.yml`, on `workflow_dispatch` only, so committing it doesn't run it a second time. It has one job on the label that prints `uname -a` and the runner name.
      - **It exists:** **Run a test job** opens GitHub's own "Run workflow" page for it. The dashboard does not dispatch, since that would need `Actions: write`.
      - **It doesn't exist:** the button shows the file with Copy, and "Commit it to the default branch, then press Run workflow on GitHub".
    - **First job confirmation.**
@@ -890,12 +892,13 @@ type ProvisionOrder struct {
 | POST | `/api/ui/repos/{owner}/{repo}/provision` | `ProvisionRequest` `{machines: [{machine_id, count, ack_trust?}], token?, remember?, password?}` → 202 `ProvisionRequestState`. `token` is write-only, never echoed or logged; `password` is required with `remember` |
 | GET | `/api/ui/provision-requests/{id}` | `ProvisionRequestState`: `{id, repo, created_at, created_by, labels, runs_on: [string], open, machines: [{machine_id, name, os, arch, count, state, runner_names, error, updated_at, expires_at}], first_job?: {job_id, name, machine, machine_id, started_at, duration_s?, url}, dismissed_at?}` |
 | DELETE | `/api/ui/provision-requests/{id}` | Cancels undelivered orders and drops their tokens. Delivered ones run on. A request with nothing left open is also dismissed from the repo page. 204 |
-| GET | `/api/ui/repos/{owner}/{repo}/test-workflow` | `{path, exists, run_url, yaml}` |
+| GET | `/api/ui/repos/{owner}/{repo}/test-workflow` | `TestWorkflow`: `{path, exists, run_url, yaml, busiest?: {workflow, job, labels, url}, runs_on, pools: [{os, arch, runners}]}`. `exists` is whether a run of `agentsmith hello` was seen; `run_url` is GitHub's page for the workflow, where Run workflow is; `busiest` is the job with the most runs in 30 days, with the labels of its latest run, for the before/after |
+| POST | `/api/ui/setup/dismiss` | Stores `setup_done`: the checklist never shows again. 204 |
 | GET | `/api/ui/repos/{owner}/{repo}/routing` | `Routing`: per workflow job `{workflow, job, labels, machines: [{machine_id, eligible_runners, reason}], rules}` |
 | GET | `/api/ui/jobs/{id}/placement` | `Placement`: the why-here line and its facts |
 | GET / POST / DELETE | `/api/ui/routing-rules[/{id}]`, `POST …/{id}/plan` → `{plan, plan_hash}`, `POST …/{id}/apply` (`{plan_hash, acks, token?}`) | Rules, a fresh dry-run plan, and applying exactly that plan. An apply whose `plan_hash` no longer matches a fresh plan answers 409 with the new plan |
 
-`Overview.setup`: `{github, machine, runners, job, done: bool}`. Every write is CSRF-checked. Every request, order outcome, rule change and apply writes one `audit_log` row: who, repo, machine, count, order id and the allowlist decision, never a token. An apply's row also holds the plan hash and the confirmed plan.
+`Overview.setup`: `{github, machine, runners, job, provision_allowed, done: bool}`; `provision_allowed` is whether some machine allows provisioning for a repo, so the checklist can point at step 0 first. Every write is CSRF-checked. Every request, order outcome, rule change and apply writes one `audit_log` row: who, repo, machine, count, order id and the allowlist decision, never a token. An apply's row also holds the plan hash and the confirmed plan.
 
 #### Limits
 
@@ -1755,7 +1758,8 @@ type StopAck struct {
 | GET | `/api/ui/jobs?window=&repo=&workflow=&name=&machine=&ran_on=&provider=&status=&conclusion=&branch=&limit=&cursor=` | `List[Job]` (newest first by `created_at`, then id; `window` filters on `created_at`, default 30d; `machine` is a machine id; `name` and `branch` are exact) |
 | GET | `/api/ui/repos?window=` | `List[RepoRollup]` (repo → workflows → jobs) |
 | GET / POST / GET / DELETE | `/api/ui/repos/{owner}/{repo}/runners`, `…/provision`, `/api/ui/provision-requests/{id}` | Run a repo on the fleet: eligibility, the one-token request, order status; see §3.5 |
-| (design) | `/api/ui/repos/{owner}/{repo}/test-workflow`, `…/routing`, `/api/ui/jobs/{id}/placement`, `/api/ui/routing-rules` | Make it run, routing and routing rules; see §3.5 |
+| GET / POST | `/api/ui/repos/{owner}/{repo}/test-workflow`, `/api/ui/setup/dismiss` | Make it run and the Get started checklist; see §3.5 |
+| (design) | `/api/ui/repos/{owner}/{repo}/routing`, `/api/ui/jobs/{id}/placement`, `/api/ui/routing-rules` | Routing and routing rules; see §3.5 |
 | GET | `/api/ui/benchmarks?repo=&workflow=&window=` | `Benchmarks` (empty repo/workflow → the busiest pair) |
 | GET | `/api/ui/capacity?window=` | `Capacity` |
 | GET / PUT | `/api/ui/settings` | `Settings` (unknown fields in a PUT body are ignored) |
@@ -2256,7 +2260,7 @@ UI, and end to end:
 
 Dark, dense, numbers in a monospace face with tabular figures. The sidebar has a light / dark / system theme switch (system, the default, follows the OS; the choice is remembered in the browser). Icons are a vendored subset of Lucide (ISC), drawn inline with `currentColor`; machines show a neutral platform glyph (not a vendor logo) beside their OS. Neutral greys, one accent variable, status colours as variables (pass, fail, running, queued, warn, offline); every status also has a shape or a word, never colour alone. Left nav: Overview · Machines · Jobs · Repos · Benchmarks · Capacity · Settings.
 
-1. **Overview:** design (§3.5): a Get started checklist (Connect GitHub → Add a machine → Add runners to a repo → Run a job) until done. Cards (machines online/busy, runners busy/online, jobs in window with success %, utilization %, queue p50/p95, job minutes that ran outside the fleet on hosted/other runners); busy vs online runners over time; running now (unconfirmed jobs, §3.1, are listed and marked but not counted); last 20 jobs; GitHub poll status. With a drain anywhere (§3.4): the machines card adds "1 draining", and a Draining row lists each such machine with its one-line state, marked "last known" when stale.
+1. **Overview:** a Get started checklist (Connect GitHub → Add a machine → Add runners to a repo → Run a job) until done or dismissed (§3.5). A repo with runners Agent Smith's orders created that turned public, runs fork-PR workflows or could not be checked (`Overview.exposed`, §3.5) is an attention row with **Drain these machines**. Cards (machines online/busy, runners busy/online, jobs in window with success %, utilization %, queue p50/p95, job minutes that ran outside the fleet on hosted/other runners); busy vs online runners over time; running now (unconfirmed jobs, §3.1, are listed and marked but not counted); last 20 jobs; GitHub poll status. With a drain anywhere (§3.4): the machines card adds "1 draining", and a Draining row lists each such machine with its one-line state, marked "last known" when stale.
    **Runners chart:** three states over time, never colour alone. *No data* (`null` buckets): a hatched band labelled "No data", never drawn as zero. *Idle* (sampled, none busy): the baseline is drawn. *Busy*: the busy-runner area over the online-runner area. The y axis is in whole runners, 0 to the fleet's runner count (or the highest online average, if higher). One line above the chart: "Busy in 14% of sampled 5 min intervals · peak 3 of 3 · no data 45 min" ("hours" for 7d). Busy %: the share of buckets with data in which a runner was busy; buckets without data are left out. Peak: the highest busy average rounded up, a lower bound on runners busy at once; a peak above today's runner count reads "peak 5 (fleet now 3)". Hover and arrow keys name each bucket's state. No prose.
 2. **Machines:** table (name, OS/arch, status with "last seen" for offline machines, busy of online runners, CPU, RAM and disk each as a 24 h sparkline on a shared 0–100% scale plus the current %, 24 h utilization). Hovering or focusing a sparkline shows the hour and its value; an hour-less series draws only the baseline. Offline rows show last-known values muted and no current runner counts. **Machine detail:** H1 with status; tiles for CPU, memory, disk and busy runners ("Now", or one timestamped "Last reported" snapshot when offline); CPU, memory, load and average-busy-runner charts with their latest value (1 h / 24 h / 7 d; one empty row when the window has no samples); runners (name, status, managed or read-only, labels; scope, GitHub status, version and directory id behind an info button); recent jobs. A Manage menu holds Rename, Host details and Disconnect (revoke, confirmed in a dialog with Cancel). **Drain (§3.4):**
    - **Table:** the status cell adds a drain chip with the one-line state from §3.4, a shape and a word, never colour alone.
@@ -2268,7 +2272,7 @@ Dark, dense, numbers in a monospace face with tabular figures. The sidebar has a
    - **Disconnect dialog:** enabled when drained. Otherwise it shows the state, for example "Last known: drained 14:02", and a checkbox "Disconnect without draining" enables it and sends `force`.
    - **No prose:** every drain state is one line; there is no explanatory paragraph.
 3. **Jobs:** filterable, paginated table (job, repo, workflow, branch, ran on, queue, duration, result, started) linking to GitHub. An unconfirmed open job (§3.1) shows "Running? · since <time>" in place of a running duration. The Provider filter lists every provider (§3.1.1); outside the fleet the runner cell names the provider.
-4. **Repos:** repo → workflow → job drill-down with runs, success %, p50/p95, minutes, queue p95, machine split (one stacked-bar segment per fleet machine and per provider). Design (§3.5): each repo has a runner status line and **Run this repo on my fleet**.
+4. **Repos:** repo → workflow → job drill-down with runs, success %, p50/p95, minutes, queue p95, machine split (one stacked-bar segment per fleet machine and per provider). Each repo has a runner status line and **Run this repo on my fleet** (§3.5).
 5. **Benchmarks:** repo and workflow pickers; job × runner matrix: fleet machines, then providers outside the fleet; each cell shows median duration and median queue time side by side, fastest marked, ratio.
 6. **Capacity:** the model in sentences and numbers, per pool, with hints.
 7. **Settings** is two cards, the GitHub card and Connect an agent, and nothing else.

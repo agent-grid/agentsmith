@@ -22,7 +22,7 @@ export function mockMode() {
     if (q.has('mock')) {
       const v = q.get('mock');
       if (v === '0' || v === 'off') sessionStorage.removeItem(MOCK_KEY);
-      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent'].includes(v) ? v : '1');
+      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent', 'fleet0', 'fleet', 'fleetlive', 'fleetdone'].includes(v) ? v : '1');
     }
     return sessionStorage.getItem(MOCK_KEY) || '';
   } catch {
@@ -141,4 +141,17 @@ export const api = {
   // body: { client_id } or { app_url } (SPEC §4.1, Set up GitHub)
   githubAppSave: body => call('PUT', '/api/ui/github/app', body),
   githubAppClear: () => call('DELETE', '/api/ui/github/app', {}),
+  // Run a repo on the fleet (SPEC.md §3.5). The token in provision() is
+  // write-only: the server never echoes it.
+  repoRunners: repo => call('GET', `/api/ui/repos/${repoPath(repo)}/runners`),
+  provision: (repo, req) => call('POST', `/api/ui/repos/${repoPath(repo)}/provision`, req),
+  provisionRequest: id => call('GET', `/api/ui/provision-requests/${enc(id)}`),
+  cancelProvision: id => call('DELETE', `/api/ui/provision-requests/${enc(id)}`, {}),
+  testWorkflow: repo => call('GET', `/api/ui/repos/${repoPath(repo)}/test-workflow`),
+  dismissSetup: () => call('POST', '/api/ui/setup/dismiss', {}),
 };
+
+function repoPath(repo) {
+  const [o, r] = String(repo).split('/');
+  return `${enc(o)}/${enc(r || '')}`;
+}

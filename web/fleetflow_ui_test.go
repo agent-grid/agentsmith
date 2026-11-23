@@ -1,0 +1,202 @@
+package web
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The words of "Run this repo on my fleet" (SPEC.md §3.5): eligibility
+// reasons, trust lines, per-machine order states, the repo status line, the
+// runs-on before/after, the token link's parameters and the checklist.
+func TestFleetFlowWords(t *testing.T) {
+	dir := t.TempDir()
+	dom := filepath.Join(dir, "dom.mjs")
+	if err := os.WriteFile(dom, []byte(`globalThis.GH_STATE = "connected";`+"\n"+fakeDOM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := runJS(t, `await import("`+filepath.ToSlash(dom)+`");
+const f = await import("./js/fleetflow.js");
+const now = Date.parse("2026-01-02T12:00:00Z");
+const out = [];
+out.push(f.reasonText({ reason: "provision_off" }));
+out.push(f.reasonText({ reason: "root" }));
+out.push(f.reasonText({ reason: "in_progress" }));
+out.push(f.trustText({ trust_warning: "same_owner", other_repos: ["acme/api"] }));
+out.push(f.trustText({ trust_warning: "other_owner", other_repos: ["other-org/site"] }));
+out.push(f.orderText({ state: "waiting", count: 2, expires_at: new Date(now + 52 * 60e3).toISOString() }, now));
+out.push(f.orderText({ state: "creating", count: 2 }));
+out.push(f.orderText({ state: "registered", count: 2, runner_names: ["build-1-3f2a", "build-1-9c01"] }));
+out.push(f.orderText({ state: "failed", count: 1, error: "could not create runners: digest mismatch" }));
+out.push(f.statusText({ runners: [
+  { machine_id: "a", status: "online" }, { machine_id: "a", status: "online" }, { machine_id: "b", status: "offline" }],
+  last_fleet_job_at: new Date(now - 120e3).toISOString() }, now));
+out.push(f.statusText({ runners: [] }) || "none");
+const ba = f.beforeAfter({ labels: ["ubuntu-latest"] }, [{ os: "linux", arch: "amd64" }], ["[self-hosted, agentsmith]"]);
+out.push(ba.before + " => " + ba.after);
+out.push(f.firstJobText({ machine: "build-1", name: "test", duration_s: 42 }));
+out.push(f.allowCommand("acme/web"));
+out.push(f.setupSteps({ github: true, machine: true, runners: false, job: false, provision_allowed: false }).map(s => (s.done ? "x " : "- ") + s.text + (s.hint ? " (" + s.hint + ")" : "")).join("; "));
+console.log(out.join("\n"));
+const u = new URL(f.tokenLink("acme/web"));
+console.log([u.pathname, u.searchParams.get("name"), u.searchParams.get("target_name"), u.searchParams.get("expires_in"), u.searchParams.get("administration")].join(" "));
+console.log(new URL(f.tokenLink("acme/a-very-long-repository-name-for-tests", true)).searchParams.get("name").length, new URL(f.tokenLink("acme/web", true)).searchParams.get("expires_in"));
+process.exit(0);`)
+	want := strings.Join([]string{
+		"Provisioning not enabled here",
+		"Agent runs as root, so it only watches runners",
+		"A request is already in progress",
+		"Also runs jobs for acme/api: jobs of either repo can reach the other's runners",
+		"This machine runs jobs for other-org/site. Jobs from either can reach the other's runners and secrets.",
+		"Waiting for the machine (expires in 52 min)",
+		"Creating 2 runners: downloading",
+		"Registered build-1-3f2a, build-1-9c01",
+		"Failed: could not create runners: digest mismatch",
+		"3 runners on 2 machines · 2 online · last fleet job 2m ago",
+		"none",
+		"runs-on: ubuntu-latest => runs-on: [self-hosted, agentsmith, Linux]",
+		"First job ran on build-1 · test · 42s",
+		"sudo agentsmith agent provision allow acme/web",
+		"x Connect GitHub; x Add a machine; - Add runners to a repo (first allow provisioning on a machine); - Run a job (commit a workflow with runs-on: [self-hosted, agentsmith])",
+		"/settings/personal-access-tokens/new agentsmith acme/web acme 1 write",
+		"40 30",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// A repo with fleet runners that turned public, runs fork-PR workflows or
+// could not be checked is an Overview attention row with a drain offer for
+// the machines not already draining (SPEC.md §3.5 "Limits").
+func TestExposureRows(t *testing.T) {
+	dir := t.TempDir()
+	dom := filepath.Join(dir, "dom.mjs")
+	if err := os.WriteFile(dom, []byte(`globalThis.GH_STATE = "connected";`+"\n"+fakeDOM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := runJS(t, `await import("`+filepath.ToSlash(dom)+`");
+const f = await import("./js/fleetflow.js");
+const rows = f.exposureItems([
+  { repo: "acme/web", state: "public", machines: [{ id: "a", name: "build-1" }, { id: "b", name: "build-2", draining: true }] },
+  { repo: "acme/api", state: "fork_pr", machines: [{ id: "b", name: "build-2", draining: true }] },
+  { repo: "acme/ops", state: "unknown", machines: [{ id: "c", name: "build-3" }] },
+]);
+console.log(rows.map(r => [r.kind, r.what, r.meta, r.action ? r.action.textContent : "no action"].join(" | ")).join("\n"));
+process.exit(0);`)
+	want := strings.Join([]string{
+		"fail | acme/web is public: any fork's pull request can run on its fleet runners | On build-1, build-2 (draining) | Drain these machines",
+		"fail | acme/api runs fork pull request workflows: fork code can run on its fleet runners | On build-2 (draining) | no action",
+		"warn | Can't confirm acme/ops is still private with fork PR workflows off | On build-3 | Drain these machines",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The before/after follows the OS of the machines that got runners: a
+// Linux job is never offered a swap onto macOS runners (slot 2 on #160).
+func TestBeforeAfterMatchesOS(t *testing.T) {
+	got := runJS(t, `const f = await import("./js/fleetflow.js");
+const mac = [{ os: "darwin", arch: "arm64" }], both = [{ os: "darwin", arch: "arm64" }, { os: "linux", arch: "amd64" }];
+const show = ba => ba.mismatch ? "MISMATCH " + ba.mismatch : ba.before + " => " + ba.after;
+console.log([
+  show(f.beforeAfter({ labels: ["ubuntu-latest"] }, mac, ["[self-hosted, agentsmith]"])),
+  show(f.beforeAfter({ labels: ["ubuntu-22.04"] }, both, ["[self-hosted, agentsmith, Linux, X64]", "[self-hosted, agentsmith, macOS, ARM64]"])),
+  show(f.beforeAfter({ labels: ["macos-14"] }, mac, ["[self-hosted, agentsmith]"])),
+  show(f.beforeAfter({ labels: ["self-hosted", "gpu"] }, mac, ["[self-hosted, agentsmith]"])),
+  show(f.beforeAfter({ labels: ["windows-latest"] }, [], [])),
+].join("\n"));
+process.exit(0);`)
+	want := strings.Join([]string{
+		"MISMATCH This job runs on Linux today; your runners for this repo are macOS ARM64. Moving it would run it on the wrong OS: point a job that builds on macOS ARM64 at them instead, or add runners on a Linux machine.",
+		"runs-on: ubuntu-22.04 => runs-on: [self-hosted, agentsmith, Linux]",
+		"runs-on: macos-14 => runs-on: [self-hosted, agentsmith, macOS]",
+		"runs-on: [self-hosted, gpu] => runs-on: [self-hosted, agentsmith]",
+		"MISMATCH This job runs on Windows today; your runners for this repo are none yet. Moving it would run it on the wrong OS: point a job that builds on none yet at them instead, or add runners on a Windows machine.",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Pure helpers behind the refresh, the reopen view and the token note.
+func TestFleetFlowState(t *testing.T) {
+	got := runJS(t, `const f = await import("./js/fleetflow.js");
+const a = { id: "a", name: "build-1", os: "linux", arch: "amd64", eligible: true }, b = { id: "b", name: "build-2", os: "linux", arch: "amd64", eligible: false, reason: "provision_off" };
+const shown = new Map([["a", f.machineSig(a)], ["b", f.machineSig(b)]]);
+const out = [];
+out.push([...f.rowsToRebuild(shown, [a, b])].join(",") || "none");
+out.push([...f.rowsToRebuild(shown, [a, { ...b, eligible: true, reason: "" }])].join(","));
+out.push([...f.rowsToRebuild(shown, [a, b, { id: "c", name: "build-3" }])].join(","));
+const reg = { requests: [{ open: false, machines: [{ state: "registered" }] }] };
+out.push([f.startView({}), f.startView({ requests: [{ open: true, machines: [] }] }), f.startView(reg),
+  f.startView({ runners: [{ machine_id: "a", status: "online" }] }), f.startView({ runners: [{ status: "online" }] })].join(","));
+out.push(f.tokenNote({ token: "x" }) + " | " + f.tokenNote({ token: "x", remember: true }) + " | " + (f.tokenNote({}) || "none"));
+console.log(out.join("\n"));
+process.exit(0);`)
+	want := strings.Join([]string{
+		"none",
+		"b",
+		"c",
+		"choose,status,result,result,choose",
+		"Your token was used once and not stored. | Your token is remembered until it expires; forget it on the GitHub card in Settings. | none",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// runFleetDialog opens the real dialog against the mock scenario and runs
+// check (JS) with d, find(id) and text(node) in scope.
+func runFleetDialog(t *testing.T, scenario, check string) string {
+	t.Helper()
+	dir := t.TempDir()
+	dom := filepath.Join(dir, "dom.mjs")
+	if err := os.WriteFile(dom, []byte(`globalThis.GH_STATE = "connected";`+"\n"+fakeDOM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return runJS(t, `await import("`+filepath.ToSlash(dom)+`");
+sessionStorage.setItem("agentsmith.mock", "`+scenario+`");
+sessionStorage.setItem("agentsmith.mock.authed", "1");
+globalThis.addEventListener = () => {}; globalThis.removeEventListener = () => {};
+Node.prototype.replaceChildren = function (...xs) { for (const k of this.kids) k.parent = null; this.kids = []; this.append(...xs.filter(x => x !== null && x !== undefined)); };
+Node.prototype.showModal = function () { this.open = true; };
+Node.prototype.close = function () { this.open = false; for (const l of this.listeners.close || []) l(); };
+const f = await import("./js/fleetflow.js");
+f.timing.poll = 60;
+const ctx = { paused: false, reload() {} };
+const d = f.openRunOnFleet(ctx, "acme/web");
+const find = (n, id) => n.attrs && n.attrs.id === id ? n : (n.kids || []).map(k => find(k, id)).find(Boolean);
+const text = n => n.textContent.replace(/\s+/g, " ");
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+`+check+`
+d.close();
+process.exit(0);`)
+}
+
+// The eligibility refresh never rebuilds the token form: what was typed,
+// Remember and the password survive several refreshes (slot 2 on #160).
+func TestFleetDialogRefreshKeepsInput(t *testing.T) {
+	got := runFleetDialog(t, "fleet", `await sleep(800);
+const token = find(d, "fleet-token"), remember = find(d, "fleet-remember"), pw = find(d, "fleet-password");
+token.value = "asa_TESTTOKEN"; remember.checked = true; for (const l of remember.listeners.change || []) l(); pw.value = "pw";
+await sleep(1500); // several refreshes at 120 ms
+const t2 = find(d, "fleet-token"), r2 = find(d, "fleet-remember"), p2 = find(d, "fleet-password");
+console.log([t2 === token, t2.value, r2 === remember, r2.checked, p2.value, text(d).includes("30-day expiry"), text(d).includes("Admin password")].join(" "));`)
+	if got != "true asa_TESTTOKEN true true pw true true" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// Reopening after runners registered shows the result and Make it run,
+// not the form (slot 2 on #160).
+func TestFleetDialogReopensOnResult(t *testing.T) {
+	got := runFleetDialog(t, "fleetdone", `await sleep(1200);
+const s = text(d);
+console.log([s.includes("Make it run"), s.includes("Add runners on more machines"), s.includes("Choose machines"), s.includes("First job ran on mini-1")].join(" "));`)
+	if got != "true true false true" {
+		t.Fatalf("got %q", got)
+	}
+}

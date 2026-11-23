@@ -1,6 +1,7 @@
 // In-browser mock of /api/ui (SPEC.md §5.2) for ?mock=1. Every response
 // matches internal/api/types.go: field names, nullability and envelopes.
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
+import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
 import { ApiError } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
 import { TS_SUFFIX } from './reach.js';
@@ -736,6 +737,8 @@ function overview(q, mode) {
     agents: agentCounts(machines, now),
     draining: machines.filter(hasDrain).map(m => drainSummary(m, drainView(data, m, now)))
       .sort((a, b) => a.machine_name.localeCompare(b.machine_name)),
+    setup: setupFor(mode),
+    exposed: exposedFor(mode),
   };
 }
 
@@ -1738,6 +1741,8 @@ export async function handle(method, path, body, mode) {
   if (!state.authed) throw new ApiError(401, 'unauthorized', 'Sign in to continue.');
   if (route === 'GET /api/ui/me') return me();
   if (mode === 'error') throw new ApiError(500, 'internal', 'Mock error: the server could not load this data.');
+  const fleet = handleFleet(method, p, body, mode);
+  if (fleet !== undefined) return fleet;
 
   if (route === 'GET /api/ui/overview') return overview(q, mode);
   if (route === 'GET /api/ui/machines') return machinesList(mode);
