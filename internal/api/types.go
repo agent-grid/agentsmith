@@ -548,6 +548,9 @@ type Machine struct {
 	// an undrain the agent has not reported yet.
 	Drain     *MachineDrain `json:"drain,omitempty"`
 	Returning bool          `json:"returning,omitempty"`
+	// ServesFilter is set only with a project filter (SPEC §7.1): whether
+	// the machine serves one of the selected repos.
+	ServesFilter *bool `json:"serves_filter,omitempty"`
 	// Sparklines: hourly averages over the last 24 h, oldest first. SparkT[i]
 	// is the start of the hour that CPUSpark[i], MemSpark[i] and DiskSpark[i]
 	// average. Hours without samples are left out of every series, so there
@@ -830,7 +833,31 @@ type Capacity struct {
 	WallWorkflow       string         `json:"wall_workflow,omitempty"` // busiest PR-triggered workflow
 	WallP95S           *float64       `json:"wall_p95_s"`              // p95 wall time of one attempt of it
 	QueueByLabels      []LabelQueue   `json:"queue_by_labels"`
-	Hints              []Hint         `json:"hints"`
+	// JobsStarted: fleet jobs started in the window, fleet-wide even under a
+	// project filter (queue_by_labels narrows; this doesn't), so the page
+	// shows the same fleet sections whatever the filter selects.
+	JobsStarted int    `json:"jobs_started"`
+	Hints       []Hint `json:"hints"`
+	// Repos is the project filter applied (SPEC §7.1), absent for all.
+	// FleetWide lists the fields the filter doesn't narrow: everything but
+	// queue_by_labels and project. Load, headroom and the hints always come
+	// from all demand, so a filter never lowers the load or hides a warning.
+	Repos     []string `json:"repos,omitempty"`
+	FleetWide []string `json:"fleet_wide,omitempty"`
+	// Project is the selected repos' own demand, set only with a filter.
+	Project *CapacityProject `json:"project,omitempty"`
+}
+
+// CapacityProject is Capacity.project: the filtered repos' demand, shown
+// apart from the fleet-wide forecast (SPEC §7.1).
+type CapacityProject struct {
+	MergesPerDayObserved  float64  `json:"merges_per_day_observed"`
+	RunnerMinutesPerMerge *float64 `json:"runner_minutes_per_merge"`
+	RunnerMinutesPerDay   float64  `json:"runner_minutes_per_day_used"`
+	// SharePct: their part of the fleet's runner minutes used in the window.
+	SharePct *float64 `json:"runner_minutes_share_pct"`
+	// LoadPts: their part of the fleet's load_pct (load_pct × share).
+	LoadPts *float64 `json:"load_pts"`
 }
 
 type CapacityPool struct {

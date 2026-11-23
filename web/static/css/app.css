@@ -498,3 +498,7 @@ tr.cap-fleet .cap-pool strong { font-weight: 600; }
   display: inline-block; margin-left: 6px; padding: 0 5px; font-size: 11px; line-height: 16px; font-weight: 400;
   color: var(--as-text-muted); border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); white-space: nowrap;
 }
+/* Machines with a project filter: rows that serve none of the repos */
+/* The status and agent cells stay at full contrast: a filter never mutes a warning. */
+tr.not-serving > td:not(.keep-contrast) { opacity: 0.45; }
+tr.not-serving:hover > td:not(.keep-contrast), tr.not-serving:focus-within > td:not(.keep-contrast) { opacity: 0.8; }

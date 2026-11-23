@@ -8,6 +8,7 @@
 import { h, fmtPct, fmtDur, fmtNum, isNum, pbar } from '../dom.js';
 import { api } from '../api.js';
 import * as ui from '../ui.js';
+import * as projects from '../projects.js';
 import * as kit from '../kit/index.js';
 import { osSlot, fillOsSlots, ensureMachines } from '../icons/platform.js';
 import { lucide } from '../icons/lucide.js';
@@ -22,13 +23,21 @@ export const title = () => 'Repos';
 const enc = encodeURIComponent;
 const WIDEST = '30d';
 
+// The list follows the project filter; a repo's own pages don't (they are
+// about that one repo).
 export async function load(ctx) {
+  const win = ui.windowOf(ctx, '7d');
   const { owner, repo, workflow } = ctx.params;
+  if (!owner) {
+    const sel = await projects.selection(ctx);
+    const out = await api.repos(win, sel.repos);
+    return { ...out, sel };
+  }
   // The repo page also shows its runners and fleet requests (SPEC.md §3.5).
-  const fleet = owner && repo && !workflow ? api.repoRunners(`${owner}/${repo}`).catch(() => null) : null;
+  const fleet = repo && !workflow ? api.repoRunners(`${owner}/${repo}`).catch(() => null) : null;
   // The Routing tab (?tab=routing) reads where each job can run.
-  const routing = owner && repo && !workflow && ctx.query.get('tab') === 'routing' ? api.routing(`${owner}/${repo}`) : null;
-  const [data, runners, rt] = await Promise.all([api.repos(ui.windowOf(ctx, '7d')), fleet, routing]);
+  const routing = repo && !workflow && ctx.query.get('tab') === 'routing' ? api.routing(`${owner}/${repo}`) : null;
+  const [data, runners, rt] = await Promise.all([api.repos(win), fleet, routing]);
   // Make it run (runs-on line, before/after, test job) once runners exist.
   const tw = runners && hasResult(runners) ? await api.testWorkflow(`${owner}/${repo}`).catch(() => null) : null;
   return { ...data, fleet: runners, routing: rt, testWorkflow: tw };
@@ -179,7 +188,9 @@ export function view(ctx, data) {
   if (workflow) ensureMachines(api.machines).then(() => fillOsSlots(main));
 
   if (!full) {
-    main.appendChild(ui.pageHead(ctx, 'Repos', ui.windowPicker(ctx, win)));
+    main.appendChild(ui.pageHead(ctx, 'Repos', projects.picker(ctx, data.sel), ui.windowPicker(ctx, win)));
+    const filtered = projects.chip(ctx, data.sel);
+    if (filtered) main.appendChild(filtered);
     if (!items.length) {
       bare(kit.emptyState({ text: 'No watched repos.', action: { label: 'Add repository', href: CONNECT_HREF, icon: 'plus', primary: true } }));
       return;

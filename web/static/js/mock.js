@@ -976,10 +976,14 @@ function release() {
   };
 }
 
-function machinesList(mode) {
+function machinesList(q, mode) {
   const data = scenarioData(mode);
   const now = Date.now();
-  const items = data.machines.map(m => machineView(data, m, now));
+  const only = repoFilter(q);
+  // Serves a repo: a runner registered to it, or a job of it in the last 24 h.
+  const serves = m => data.runners.some(r => r.machine === m.host.hostname && r.scope && only.has(r.scope.toLowerCase())) ||
+    data.jobs.some(j => j.machine === m && j.created >= now - DAY && j.created <= now && only.has(j.repo));
+  const items = data.machines.map(m => (only ? { ...machineView(data, m, now), serves_filter: serves(m) } : machineView(data, m, now)));
   if (joinedYet(now)) items.push(joinedMachine(machineView(scenarioData(''), MACHINES[0], now), now));
   return { items };
 }
@@ -1268,9 +1272,10 @@ function repos(q, mode) {
   const win = windowOf(q, '7d');
   const now = Date.now();
   const data = scenarioData(mode);
-  const all = jobsInWindow(data, now - WIN[win] * S, now).filter(j => j.conclusion !== 'skipped');
+  const only = repoFilter(q);
+  const all = jobsInWindow(data, now - WIN[win] * S, now).filter(j => j.conclusion !== 'skipped' && inFilter(only, j.repo));
   const byRepo = groupBy(all, j => j.repo);
-  const names = [...new Set([...state.cur.watched_repos, ...byRepo.keys()])];
+  const names = only ? [...only].sort() : [...new Set([...state.cur.watched_repos, ...byRepo.keys()])];
   const items = names.map(repo => {
     const rj = byRepo.get(repo) || [];
     const workflows = [...groupBy(rj, j => j.workflow)].map(([workflow, wj]) => ({
@@ -1303,8 +1308,11 @@ function benchmarks(q, mode) {
   // Columns: fleet machines, and one per provider outside the fleet
   // ("provider:<id>"), like the server (SPEC.md §3.1.1).
   const col = j => (j.provider === 'fleet' ? j.machine_id : `provider:${j.provider}`);
+  // repo= is the page's pick; with repos= it must be one of them.
+  const only = repoFilter(new URLSearchParams({ repos: q.get('repos') || '' }));
+  if (only && q.get('repo') && !only.has(q.get('repo').toLowerCase())) throw new ApiError(400, 'bad_request', 'repo must be one of repos');
   const all = jobsInWindow(data, now - WIN[win] * S, now)
-    .filter(j => j.provider && (j.provider !== 'fleet' || j.machine_id) && j.status === 'completed')
+    .filter(j => j.provider && (j.provider !== 'fleet' || j.machine_id) && j.status === 'completed' && inFilter(only, j.repo))
     .map(j => ({ ...j, col: col(j) }));
   const ok = all.filter(j => j.conclusion === 'success');
   // Options: pairs where at least one job has 3+ successful runs on a machine.
@@ -1359,7 +1367,32 @@ function benchmarks(q, mode) {
   return { window: win, repo, workflow, options: pairs, machines, rows };
 }
 
+// Capacity under a filter, like the server (SPEC §7.1): the answer is the
+// fleet's, from all demand; only queue_by_labels narrows, and project is
+// the selected repos' own demand and share.
 function capacity(q, mode) {
+  const only = repoFilter(q);
+  const full = capacityFor(q, mode, null);
+  if (!only) return full;
+  const part = capacityFor(q, mode, only);
+  const used = full.fleet.runner_minutes_per_day_used;
+  const share = used > 0 ? (part.fleet.runner_minutes_per_day_used / used) * 100 : null;
+  return {
+    ...full,
+    queue_by_labels: part.queue_by_labels,
+    repos: [...only].sort(),
+    fleet_wide: CAPACITY_FLEET_WIDE,
+    project: {
+      merges_per_day_observed: part.fleet.merges_per_day_observed,
+      runner_minutes_per_merge: part.fleet.runner_minutes_per_merge,
+      runner_minutes_per_day_used: part.fleet.runner_minutes_per_day_used,
+      runner_minutes_share_pct: round1(share),
+      load_pts: share !== null && full.fleet.load_pct !== null ? round1(full.fleet.load_pct * share / 100) : null,
+    },
+  };
+}
+
+function capacityFor(q, mode, only) {
   let win = windowOf(q, '7d');
   if (win === '14d' || win === '30d') win = '7d'; // samples are kept 7 days; echo the effective window
   const now = Date.now();
@@ -1367,8 +1400,8 @@ function capacity(q, mode) {
   const data = scenarioData(mode);
   const effFrom = Math.max(from, DATA_START);
   const days = Math.max(1 / 24, (now - effFrom) / DAY);
-  const all = jobsInWindow(data, from, now).filter(j => j.conclusion !== 'skipped');
-  const merges = new Set(data.jobs.filter(j => j.event === 'push' && j.branch === 'main' && j.created >= from && j.created <= now).map(j => j.head_sha)).size;
+  const all = jobsInWindow(data, from, now).filter(j => j.conclusion !== 'skipped' && inFilter(only, j.repo));
+  const merges = new Set(data.jobs.filter(j => j.event === 'push' && j.branch === 'main' && j.created >= from && j.created <= now && inFilter(only, j.repo)).map(j => j.head_sha)).size;
   const mergesPerDay = mode === 'empty' ? 0 : round1(merges / days);
   const target = state.cur.merges_per_day_target > 0 ? state.cur.merges_per_day_target : mergesPerDay;
   const hours = buckets(win, now, HOUR);
@@ -1447,11 +1480,13 @@ function capacity(q, mode) {
     pools,
     wall_p95_s: criticalP95,
     queue_by_labels: queueByLabels,
+    jobs_started: queueByLabels.reduce((a, x) => a + x.jobs, 0),
     hints,
   };
   if (critical) out.wall_workflow = critical;
   return out;
 }
+const CAPACITY_FLEET_WIDE = ['merges_per_day_target', 'fleet', 'pools', 'wall_workflow', 'wall_p95_s', 'jobs_started', 'hints'];
 
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
@@ -1769,7 +1804,7 @@ export async function handle(method, path, body, mode) {
   if (fleet !== undefined) return fleet;
 
   if (route === 'GET /api/ui/overview') return overview(q, mode);
-  if (route === 'GET /api/ui/machines') return machinesList(mode);
+  if (route === 'GET /api/ui/machines') return machinesList(q, mode);
   let m = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
   if (m && method === 'GET') return machineDetail(decodeURIComponent(m[1]), q, mode);
   if (m && method === 'PATCH') return renameMachine(decodeURIComponent(m[1]), body, mode);

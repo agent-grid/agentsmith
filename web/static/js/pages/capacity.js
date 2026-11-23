@@ -6,6 +6,7 @@ import { h, fmtPct, fmtDur, fmtNum, isNum, osLabel } from '../dom.js';
 import { api } from '../api.js';
 import { icon } from '../status.js';
 import * as ui from '../ui.js';
+import * as projects from '../projects.js';
 import * as kit from '../kit/index.js';
 import { osIcon } from '../icons/platform.js';
 import { withIcon } from '../icons/lucide.js';
@@ -25,9 +26,16 @@ export async function load(ctx) {
   const win = ui.windowOf(ctx, '7d', ui.SAMPLE_WINDOWS);
   // Settings say whether GitHub is connected and whether the target is set
   // or automatic. Capacity still renders when they fail to load.
-  const [cap, settings] = await Promise.all([api.capacity(win), api.settings().catch(() => null)]);
-  return { cap, settings };
+  const sel = await projects.selection(ctx);
+  const [cap, settings] = await Promise.all([api.capacity(win, sel.repos), api.settings().catch(() => null)]);
+  return { cap, settings, sel };
 }
+
+// With a filter on, everything but the queue rows and the project row is
+// the fleet's, from all demand (SPEC §7.1): a filter never lowers the load
+// or hides a capacity warning. Those sections say "fleet-wide".
+let filterOn = false;
+const fw = () => (filterOn ? projects.fleetWide() : null);
 
 const n1 = v => (isNum(v) ? fmtNum(v, Math.abs(v) >= 100 ? 0 : 1) : null);
 const signed = v => (isNum(v) ? `${v > 0 ? '+' : v < 0 ? '−' : ''}${n1(Math.abs(v))}` : null);
@@ -53,10 +61,12 @@ function pageTitle() {
 
 // Anything measured or modelled in this window? Jobs, runner samples and
 // workflow attempts are independent inputs, so any one of them is enough to
-// draw the tiles (the rest show the dash).
+// draw the tiles (the rest show the dash). Only fleet-wide fields count: the
+// queue rows narrow with a project filter, and an idle project must not hide
+// the fleet's sections.
 function hasJobs(c) {
   const f = c.fleet || {};
-  return (c.queue_by_labels || []).length > 0 || f.runner_minutes_per_day_used > 0 || f.merges_per_day_observed > 0 || isNum(c.wall_p95_s);
+  return c.jobs_started > 0 || f.runner_minutes_per_day_used > 0 || f.merges_per_day_observed > 0 || isNum(c.wall_p95_s);
 }
 
 function hasData(c) {
@@ -102,6 +112,7 @@ function forecastRow(ctx, c, settings) {
   const mode = settings ? (settings.merges_per_day_target > 0 ? 'Set' : 'Automatic') : null;
   return kit.statRow({
     title: 'Forecast at target',
+    right: fw(),
     info: 'Modelled from runner minutes per merge and average runners online, at the target merge rate. Not a measurement.',
     tiles: [
       kit.statTile({
@@ -130,6 +141,40 @@ function forecastRow(ctx, c, settings) {
           'Fleet job minutes ÷ default-branch pushes, so the PR runs before a merge count toward it.',
           'Available: average runners online × 1,440 min.',
         ],
+      }),
+    ],
+  });
+}
+
+// The selected projects' own demand, apart from the fleet-wide forecast:
+// what they use and their part of the fleet's load (SPEC §7.1).
+function projectRow(c, win) {
+  const p = c.project;
+  if (!filterOn || !p) return null;
+  const name = projects.label(c.repos || []);
+  const load = c.fleet && c.fleet.load_pct;
+  return kit.statRow({
+    title: `${name} · ${WINDOW_WORDS[win] || win}`,
+    info: ['The filtered projects\' own demand. Load, headroom and the warnings below stay fleet-wide: other repos use the same runners.'],
+    tiles: [
+      kit.statTile({
+        label: 'Share of runner minutes', value: isNum(p.runner_minutes_share_pct) ? fmtNum(p.runner_minutes_share_pct, 0) : null, unit: '%',
+        sub: [h('span', { class: 'mono' }, fmtNum(p.runner_minutes_per_day_used, 0)), ' min/day used'],
+        info: 'Their fleet job minutes ÷ all fleet job minutes in the window.',
+      }),
+      kit.statTile({
+        label: 'Part of the fleet load', value: isNum(p.load_pts) ? fmtNum(p.load_pts, 0) : null,
+        of: isNum(load) ? `of ${fmtNum(load, 0)} points` : null,
+        info: 'Fleet load at target × their share of runner minutes.',
+      }),
+      kit.statTile({
+        label: 'Observed merges/day', value: n1(p.merges_per_day_observed),
+        sub: h('span', { class: 'tag' }, 'Push proxy'),
+        info: 'Default-branch pushes per day in these repos.',
+      }),
+      kit.statTile({
+        label: 'Runner minutes per merge', value: n1(p.runner_minutes_per_merge), unit: 'min',
+        info: 'Their fleet job minutes ÷ their default-branch pushes.',
       }),
     ],
   });
@@ -218,6 +263,7 @@ function measuredRow(c, win) {
   const wall = c.wall_p95_s;
   return kit.statRow({
     title: `Measured · ${WINDOW_WORDS[win] || win}`,
+    right: fw(),
     info: 'From jobs and runner samples in this window.',
     tiles: [
       kit.statTile({
@@ -275,9 +321,9 @@ function checks(c, win) {
     rows.push({ kind: 'warn', what: 'Jobs ran outside the fleet', action: { label: 'View jobs', href: `#/jobs?window=${encodeURIComponent(win)}`, small: true } });
   }
   if (!rows.length) {
-    return h('div', { class: 'statusline cap-ok', role: 'status' }, h('span', { class: 'att-shape pass' }, icon('pass')), h('span', null, 'No capacity warnings'));
+    return h('div', { class: 'statusline cap-ok', role: 'status' }, h('span', { class: 'att-shape pass' }, icon('pass')), h('span', null, 'No capacity warnings'), fw());
   }
-  return h('section', { class: 'attention', 'aria-label': 'Capacity checks' },
+  return h('section', { class: 'attention', 'aria-label': filterOn ? 'Capacity checks, fleet-wide' : 'Capacity checks' },
     rows.map(r => h('div', { class: 'attention-item' },
       h('span', { class: ['att-shape', r.kind] }, icon(r.kind)),
       h('span', { class: 'att-what' }, r.what),
@@ -331,7 +377,7 @@ function poolsTable(c) {
     },
     { label: 'Min/merge', num: true, cell: p => num(n1(p.runner_minutes_per_merge)) },
   ], pools, { rowClass: p => (p.name === 'fleet' ? 'cap-fleet' : null) });
-  return panelWith([h('h2', null, 'By pool'), kit.infoTip([
+  return panelWith([h('h2', null, 'By pool'), fw(), kit.infoTip([
     'Load at target and headroom are forecasts; utilization and busiest hour are measured.',
     'Min/merge: fleet job minutes per default-branch push.',
   ], { label: 'About pools', key: 'capacity:pools' })], table);
@@ -339,13 +385,16 @@ function poolsTable(c) {
 
 function queueTable(ctx, c, win) {
   const q = c.queue_by_labels || [];
-  const head = [h('h2', null, 'Queue time by runner label'), kit.infoTip([
+  // The one table a filter narrows: these rows are the selected repos' jobs.
+  const scope = filterOn && c.repos ? h('span', { class: 'muted small' }, projects.label(c.repos)) : null;
+  const head = [h('h2', null, 'Queue time by runner label'), scope, kit.infoTip([
     ui.QUEUE_HELP,
     'Runner labels: the runs-on labels the job asked for.',
   ], { label: 'About queue time by runner label', key: 'capacity:queue' })];
   if (!q.length) {
     const act = win !== '7d' ? { label: 'View 7 days', onClick: () => ctx.setQuery({ window: '7d' }), small: true } : null;
-    return panelWith(head, kit.emptyState({ text: 'No jobs started in this window.', action: act, inline: true }));
+    const whose = filterOn && c.repos ? `${projects.label(c.repos)} jobs` : 'jobs';
+    return panelWith(head, kit.emptyState({ text: `No ${whose} started in this window.`, action: act, inline: true }));
   }
   return panelWith(head, ui.table([
     { label: 'Runner labels', cell: x => h('span', null, (x.labels || []).map(l => h('span', { class: 'tag' }, l))) },
@@ -360,10 +409,13 @@ function queueTable(ctx, c, win) {
 }
 
 export function view(ctx, data) {
-  const { cap: c, settings } = data;
+  const { cap: c, settings, sel } = data;
   const main = ctx.main;
   const win = c.window || ui.windowOf(ctx, '7d', ui.SAMPLE_WINDOWS);
-  main.appendChild(ui.pageHead(ctx, pageTitle(), ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS)));
+  filterOn = !!(sel && sel.repos.length);
+  main.appendChild(ui.pageHead(ctx, pageTitle(), projects.picker(ctx, sel), ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS)));
+  const filtered = projects.chip(ctx, sel);
+  if (filtered) main.appendChild(filtered);
 
   if (!c.fleet || !hasData(c)) {
     main.appendChild(h('section', { class: 'panel' }, emptyPage(ctx, c, settings, win)));
@@ -374,6 +426,8 @@ export function view(ctx, data) {
   const status = statusRow(ctx, c, settings, win);
   if (status) main.appendChild(status);
 
+  const own = projectRow(c, win);
+  if (own) main.appendChild(own);
   main.appendChild(forecastRow(ctx, c, settings));
   main.appendChild(measuredRow(c, win));
   main.appendChild(checks(c, win));

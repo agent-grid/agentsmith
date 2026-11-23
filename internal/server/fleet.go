@@ -256,12 +256,29 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
+	repos, ok := s.projectFilter(w, r)
+	if !ok {
+		return
+	}
+	var serving map[string]bool
+	if len(repos) > 0 {
+		// "Ran a job" looks back 24 h, the window of the page's utilization.
+		serving, err = s.Store.MachinesServing(ctx, repos, now.Add(-24*time.Hour))
+		if err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+	}
 	out := api.List[api.Machine]{Items: []api.Machine{}}
 	for _, m := range rows {
 		mm, err := s.buildMachine(ctx, m, counts[m.ID], now)
 		if err != nil {
 			s.internalError(w, r, err)
 			return
+		}
+		if serving != nil {
+			serves := serving[m.ID]
+			mm.ServesFilter = &serves
 		}
 		out.Items = append(out.Items, mm)
 	}

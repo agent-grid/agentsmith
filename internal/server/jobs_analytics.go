@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,9 +17,13 @@ func (s *Server) repos(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	repos, ok := s.projectFilter(w, r)
+	if !ok {
+		return
+	}
 	ctx := r.Context()
 	now := s.Now().UTC()
-	jobs, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-d), To: now})
+	jobs, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-d), To: now, Repos: repos})
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -28,7 +33,12 @@ func (s *Server) repos(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, api.List[api.RepoRollup]{Items: analytics.Repos(jobs, store.CanonicalJobRepos(settings.WatchedRepos))})
+	watched := store.CanonicalJobRepos(settings.WatchedRepos)
+	if len(repos) > 0 {
+		// Only the selected repos are listed (SPEC §7.1).
+		watched = repos
+	}
+	writeJSON(w, http.StatusOK, api.List[api.RepoRollup]{Items: analytics.Repos(jobs, watched)})
 }
 
 func (s *Server) benchmarks(w http.ResponseWriter, r *http.Request) {
@@ -36,14 +46,33 @@ func (s *Server) benchmarks(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	params := r.URL.Query()
+	// repo= picks the benchmark's repo, as before, and with repos= it must
+	// be one of them (SPEC §7.1); the choices are the filtered repos.
+	pick := strings.ToLower(params.Get("repo"))
+	raw := params.Get("repos")
+	one := pick
+	if raw != "" {
+		one = ""
+	}
+	repos, ok := s.parseProjectFilter(w, r, raw, one)
+	if !ok {
+		return
+	}
+	if raw != "" && pick != "" && !slices.Contains(repos, pick) {
+		badRequest(w, "repo must be one of repos")
+		return
+	}
+	if raw == "" {
+		repos = nil // repo= alone picks; it doesn't narrow the choices
+	}
 	now := s.Now().UTC()
-	jobs, err := s.Store.QueryJobs(r.Context(), store.JobQuery{From: now.Add(-d), To: now})
+	jobs, err := s.Store.QueryJobs(r.Context(), store.JobQuery{From: now.Add(-d), To: now, Repos: repos})
 	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}
-	params := r.URL.Query()
-	writeJSON(w, http.StatusOK, analytics.Benchmarks(jobs, window, strings.ToLower(params.Get("repo")), params.Get("workflow")))
+	writeJSON(w, http.StatusOK, analytics.Benchmarks(jobs, window, pick, params.Get("workflow")))
 }
 
 func (s *Server) capacity(w http.ResponseWriter, r *http.Request) {
@@ -51,7 +80,11 @@ func (s *Server) capacity(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	out, err := s.computeCapacity(r.Context(), window, d, nil)
+	repos, ok := s.projectFilter(w, r)
+	if !ok {
+		return
+	}
+	out, err := s.computeCapacity(r.Context(), window, d, nil, repos...)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -62,7 +95,13 @@ func (s *Server) capacity(w http.ResponseWriter, r *http.Request) {
 // computeCapacity is GET /api/ui/capacity for one window (at most 7 days).
 // target, when set, replaces the saved merges-a-day target for this answer
 // only (the MCP what-if); it is never saved.
-func (s *Server) computeCapacity(ctx context.Context, window string, d time.Duration, target *float64) (api.Capacity, error) {
+//
+// repos, when set, is the project filter (SPEC §7.1). The answer is still
+// the fleet's, from all demand: load, headroom, the pools and the hints
+// don't move with a filter, so it never hides a capacity warning. Only
+// queue_by_labels narrows to those repos, and project gives their own
+// demand and their share of the fleet's.
+func (s *Server) computeCapacity(ctx context.Context, window string, d time.Duration, target *float64, repos ...string) (api.Capacity, error) {
 	now := s.Now().UTC()
 	from := now.Add(-d)
 	jobs, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now})
@@ -101,10 +140,46 @@ func (s *Server) computeCapacity(ctx context.Context, window string, d time.Dura
 	if target != nil {
 		t = *target
 	}
-	return analytics.Capacity(analytics.CapacityInput{Window: window, JobWindow: d, Jobs: jobs,
+	in := analytics.CapacityInput{Window: window, JobWindow: d, Jobs: jobs,
 		Samples: samples, Machines: machines, Attempts: attempts, Merges: merges, Target: t,
-		End: now, Drains: intervals, Draining: draining}), nil
+		End: now, Drains: intervals, Draining: draining}
+	out := analytics.Capacity(in)
+	for _, q := range out.QueueByLabels {
+		out.JobsStarted += q.Jobs
+	}
+	if len(repos) == 0 {
+		return out, nil
+	}
+
+	// The selected repos' demand against the same supply, for their share
+	// and their queue rows only.
+	in.Jobs = slices.DeleteFunc(slices.Clone(jobs), func(j store.JobRecord) bool { return !slices.Contains(repos, strings.ToLower(j.Repo)) })
+	in.Attempts = slices.DeleteFunc(slices.Clone(attempts), func(a store.WorkflowAttempt) bool { return !slices.Contains(repos, strings.ToLower(a.Repo)) })
+	if in.Merges, err = s.Store.JobMergeCount(ctx, repos, from, now); err != nil {
+		return api.Capacity{}, err
+	}
+	part := analytics.Capacity(in)
+	out.QueueByLabels = part.QueueByLabels
+	p := &api.CapacityProject{
+		MergesPerDayObserved:  part.Fleet.MergesPerDayObserved,
+		RunnerMinutesPerMerge: part.Fleet.RunnerMinutesPerMerge,
+		RunnerMinutesPerDay:   part.Fleet.RunnerMinutesPerDay,
+	}
+	if all := out.Fleet.RunnerMinutesPerDay; all > 0 {
+		share := 100 * part.Fleet.RunnerMinutesPerDay / all
+		p.SharePct = &share
+		if out.Fleet.LoadPct != nil {
+			pts := *out.Fleet.LoadPct * share / 100
+			p.LoadPts = &pts
+		}
+	}
+	out.Repos, out.FleetWide, out.Project = repos, capacityFleetWide, p
+	return out, nil
 }
+
+// capacityFleetWide: the Capacity fields a project filter can't narrow
+// (SPEC §7.1): all of them but queue_by_labels and project.
+var capacityFleetWide = []string{"merges_per_day_target", "fleet", "pools", "wall_workflow", "wall_p95_s", "jobs_started", "hints"}
 
 func jobDashboardWindow(w http.ResponseWriter, r *http.Request, def string) (string, time.Duration, bool) {
 	name, d, ok := parseWindow(w, r, def)

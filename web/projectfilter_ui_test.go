@@ -433,3 +433,135 @@ process.exit(0);`)
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }
+
+// PR 2: Repos, Benchmarks, Capacity and Machines carry the header picker
+// and the chip, send repos=, and Capacity and Machines say what is
+// fleet-wide; Machines dims what doesn't serve the filter.
+func TestProjectFilterOnEveryPage(t *testing.T) {
+	for _, page := range []string{"overview", "jobs", "repos", "benchmarks", "capacity", "machines"} {
+		src, err := os.ReadFile("static/js/pages/" + page + ".js")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := string(src)
+		for _, want := range []string{"projects.selection(ctx", "projects.picker(ctx", "projects.chip(ctx"} {
+			if !strings.Contains(s, want) {
+				t.Errorf("%s.js: no %s", page, want)
+			}
+		}
+	}
+	for page, want := range map[string]string{"capacity": "projects.fleetWide()", "machines": "keep-contrast"} {
+		src, err := os.ReadFile("static/js/pages/" + page + ".js")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(src), want) {
+			t.Errorf("%s.js: no %s", page, want)
+		}
+	}
+}
+
+// In the mock, as on the server, Capacity's load, headroom, pools and hints
+// don't move with a filter (review of #162: load went 9% to 6%); only the
+// queue rows narrow, and project carries the selected repos' share.
+func TestProjectFilterMockCapacityFleetWide(t *testing.T) {
+	got := runJS(t, `
+const store = new Map();
+globalThis.window = globalThis;
+globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
+globalThis.sessionStorage = globalThis.localStorage;
+Object.defineProperty(globalThis, "location", { value: { search: "?mock=1", hash: "#/capacity" } });
+const t0 = Date.now();
+Date.now = () => t0; // both answers for the same instant
+const { handle } = await import("./js/mock.js");
+const all = await handle("GET", "/api/ui/capacity?window=7d", undefined, "1");
+const web = await handle("GET", "/api/ui/capacity?window=7d&repos=acme/web", undefined, "1");
+const same = k => JSON.stringify(all[k]) === JSON.stringify(web[k]);
+const diff = ["fleet", "pools", "hints", "merges_per_day_target"].filter(k => !same(k));
+console.log("fleet-wide same: " + (diff.length === 0) + (diff.length ? " " + diff.map(k => k + " " + JSON.stringify(all[k]) + " vs " + JSON.stringify(web[k])).join("; ") : ""));
+console.log("project: " + (all.project === undefined) + " " + (web.project.runner_minutes_share_pct > 0 && web.project.runner_minutes_share_pct < 100) +
+  " " + (web.project.load_pts < all.fleet.load_pct));
+console.log("fleet_wide: " + web.fleet_wide.includes("hints"));
+process.exit(0);`)
+	want := "fleet-wide same: true\nproject: true true true\nfleet_wide: true"
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Capacity's fleet sections render the same whether or not the filtered
+// repos have jobs (Codex slot 1, #162): two machines without samples and one
+// started job, then an idle repo selected. Only the project row may be empty.
+func TestProjectFilterCapacityIdleRepo(t *testing.T) {
+	dir := t.TempDir()
+	dom := filepath.Join(dir, "dom.mjs")
+	if err := os.WriteFile(dom, []byte(fakeDOM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := runJS(t, `await import("`+filepath.ToSlash(dom)+`");
+globalThis.setInterval = () => 0;
+globalThis.HTMLTableCellElement = class {};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+const page = await import("./js/pages/capacity.js");
+const pool = { name: "fleet", machines: 2, machines_draining: 0, runners_online_avg: 0, merges_per_day_observed: 0, runner_minutes_per_merge: null,
+  runner_minutes_per_day_used: 0, runner_minutes_per_day_available: 0, load_pct: null, headroom_merges_per_day: null, utilization_pct: null, peak_hour_utilization_pct: null };
+const base = { window: "7d", merges_per_day_target: 0, fleet: pool, pools: [{ ...pool, name: "linux" }], wall_p95_s: null, jobs_started: 1, hints: [] };
+const all = { ...base, queue_by_labels: [{ labels: ["self-hosted"], jobs: 1, queue_p50_s: 4, queue_p95_s: 4 }] };
+const idle = { ...base, queue_by_labels: [], repos: ["acme/idle"], fleet_wide: ["fleet", "pools", "jobs_started", "hints"],
+  project: { merges_per_day_observed: 0, runner_minutes_per_day_used: 0, runner_minutes_share_pct: 0, load_pts: null } };
+const settings = { github: { connected: true }, github_app: {}, merges_per_day_target: 0, watched_repos: ["acme/idle"] };
+const render = (cap, repos) => {
+  const main = document.createElement("main");
+  page.view({ main, query: new URLSearchParams(), params: {}, setQuery() {}, reload() {}, page_refresh: false }, { cap, settings, sel: { repos, watched: ["acme/idle", "acme/web"] } });
+  const t = main.textContent.replace(/\s+/g, " ");
+  const pageEmpty = /No jobs yet|No jobs in the (last|\d)/.test(t);
+  return (t.includes("By pool") ? "pools" : "no-pools") + " " + (pageEmpty ? "page-empty" : "jobs") + (t.includes("No acme/idle jobs started") ? " project-queue-empty" : "");
+};
+console.log("all: " + render(all, []));
+console.log("idle repo: " + render(idle, ["acme/idle"]));
+process.exit(0);`)
+	if want := "all: pools jobs\nidle repo: pools jobs project-queue-empty"; got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Benchmarks with a remembered filter (Codex slot 1, #162 round 3): opening
+// #/benchmarks?repo=acme/web with acme/api remembered, or a link with
+// repo=acme/web&repos=ACME/API, drops the incompatible pick from the request
+// and the URL instead of sending it and showing Retry.
+func TestProjectFilterBenchmarksPick(t *testing.T) {
+	got := runJS(t, `
+const entries = [{ url: "", state: null }];
+const store = new Map();
+globalThis.window = globalThis;
+globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
+globalThis.sessionStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.history = { get state() { return entries[0].state; }, replaceState(s, _, url) { entries[0] = { url: url ?? entries[0].url, state: s }; } };
+Object.defineProperty(globalThis, "location", { value: { search: "", get hash() { return entries[0].url; } } });
+const asked = [];
+globalThis.fetch = async path => {
+  if (path.startsWith("/api/ui/benchmarks")) asked.push(path);
+  const body = path.startsWith("/api/ui/settings") ? { watched_repos: ["acme/web", "acme/api"] } : { options: [] };
+  return { ok: true, status: 200, text: async () => JSON.stringify(body) };
+};
+const nav = await import("./js/navstate.js");
+const page = await import("./js/pages/benchmarks.js");
+const open = async (url, remembered) => {
+  if (remembered) store.set("agentsmith.projects", remembered); else store.delete("agentsmith.projects");
+  entries[0] = { url, state: null };
+  asked.length = 0;
+  await page.load({ query: new URLSearchParams(url.split("?")[1] || ""), nav: nav.nextNavigation() });
+  console.log(decodeURIComponent(asked[0]) + " | " + location.hash);
+};
+await open("#/benchmarks?repo=acme/web", "acme/api");
+await open("#/benchmarks?repo=acme/web&repos=ACME/API", "");
+await open("#/benchmarks?repo=acme/api&repos=ACME/API", "");`)
+	want := strings.Join([]string{
+		"/api/ui/benchmarks?window=7d&repos=acme/api | #/benchmarks?repos=acme/api",
+		"/api/ui/benchmarks?window=7d&repos=acme/api | #/benchmarks?repos=acme/api",
+		"/api/ui/benchmarks?repo=acme/api&window=7d&repos=acme/api | #/benchmarks?repo=acme/api&repos=acme/api",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
