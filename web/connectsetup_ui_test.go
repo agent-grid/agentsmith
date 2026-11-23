@@ -107,3 +107,43 @@ console.log("CARD:" + s.includes("Copy setup prompt for your agent") + ":" + s.i
 		t.Fatalf("card: %s", out)
 	}
 }
+
+// HTTP step 1 says who can read an exported token and how to drop it. On a
+// page served over plain http (not loopback) one warning sits above the
+// steps for every choice, and every command and copy button stays.
+func TestConnectSetupHTTPWarnings(t *testing.T) {
+	out := runConnectJS(t, setupDOM+`
+const { connectSetup, manualSteps, plainHTTP } = await import("./js/connectsetup.js");
+const url = "https://agentsmith.example.com";
+const all = n => [n, ...(n.kids || []).flatMap(all)];
+const wrap = xs => { const d = document.createElement("ol"); d.append(...xs); return d; };
+const steps = wrap(manualSteps(url, "http"));
+console.log("STEP1:" + text(steps).includes("unset AGENTSMITH_MCP_TOKEN") + ":" + text(steps).includes("tool shells"));
+const warning = "This dashboard uses plain HTTP: the token is sent unencrypted unless the network itself is encrypted (for example a tailnet).";
+const plain = connectSetup(url, { insecure: true });
+const buttons = n => all(n).filter(x => x.tag === "button" && (x.classList.contains("copy-btn") || x.attrs.id === "cs-copy-prompt")).length;
+const counts = [];
+for (const c of ["claude", "codex", "agentgrid", "http"]) {
+  plain.pick(c);
+  counts.push(c + "=" + (text(plain).split(warning).length - 1) + "/" + buttons(plain));
+}
+console.log("PLAIN:" + counts.join(","));
+console.log("FIRST:" + (plain.kids[0].attrs.class === "cs-warn"));
+console.log("HTTP_CMDS:" + text(plain).includes("export AGENTSMITH_MCP_TOKEN") + ":" + text(plain).includes("bearer_token_env_var"));
+const safe = connectSetup(url, { insecure: false });
+console.log("SAFE:" + text(safe).includes("plain HTTP"));
+const P = (protocol, hostname) => plainHTTP({ protocol, hostname });
+console.log("DETECT:" + [P("http:", "dash.example.com"), P("http:", "localhost"), P("http:", "127.0.0.1"), P("http:", "[::1]"), P("https:", "dash.example.com")].join(","));
+`)
+	for _, want := range []string{
+		"STEP1:true:true",
+		// One warning for every choice; every copy control stays: login and prompt, then the two steps (HTTP has two configs).
+		"PLAIN:claude=1/4,codex=1/4,agentgrid=1/4,http=1/5",
+		"FIRST:true", "HTTP_CMDS:true:true", "SAFE:false",
+		"DETECT:true,false,false,false,false",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+}

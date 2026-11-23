@@ -2,7 +2,8 @@
 // token "Created" view and the Settings "Connect an agent" card show, so the
 // two can't drift.
 //
-//   connectSetup(url, { primary }) → <div class="cs">
+//   connectSetup(url, { primary, insecure }) → <div class="cs">
+//     insecure  warn about plain http above the steps (default: plainHTTP())
 //     primary  style the Copy prompt button as the view's primary action
 //              (the Created view); Settings keeps one primary per page.
 //
@@ -19,6 +20,7 @@
 import { h } from './dom.js';
 import * as kit from './kit/index.js';
 import { copyText } from './copy.js';
+import { lucide } from './icons/lucide.js';
 
 export const CLIENT_KEY = 'agentsmith.connect.client';
 const COPIED_MS = 2000;
@@ -106,6 +108,17 @@ function step(n, label, ...body) {
 }
 
 // The two steps for one client.
+// True when this page came over plain http from anywhere but this machine.
+// The dashboard then warns once, above every choice: the bridge and the HTTP
+// form alike send the token to this address, so it is unencrypted unless the
+// network is (a tailnet). Plain http is allowed only when the operator
+// approved it at server start, so nothing is hidden.
+export function plainHTTP(loc = globalThis.location) {
+  if (!loc || loc.protocol !== 'http:') return false;
+  const host = String(loc.hostname || '').replace(/^\[|\]$/g, '');
+  return !(host === 'localhost' || host === '::1' || /^127\./.test(host));
+}
+
 export function manualSteps(url, key) {
   const sn = snippets(url);
   const [claude, codex, grid] = sn.clients;
@@ -119,7 +132,9 @@ export function manualSteps(url, key) {
         kit.commandBox({ text: grid.bridge, label: 'Copy the AgentGrid server entry' }))];
     case 'http':
       return [
-        step(1, 'In the shell that starts the client, set AGENTSMITH_MCP_TOKEN (asked hidden; https dashboards)', kit.commandBox({ text: sn.httpEnv, label: 'Copy the command' })),
+        step(1, 'In the shell that starts the client, set AGENTSMITH_MCP_TOKEN (asked hidden)', kit.commandBox({ text: sn.httpEnv, label: 'Copy the command' }),
+          h('div', { class: 'small muted cs-note' }, 'Every process from that shell can read it, the agent\'s tool shells too; when you are done, ',
+            h('code', null, 'unset AGENTSMITH_MCP_TOKEN'), '.')),
         step(2, 'Add the server to the client', sn.http.map(x => kit.commandBox({ text: x.text, label: `Copy the ${x.name} setup`, title: x.name }))),
       ];
     default:
@@ -127,7 +142,7 @@ export function manualSteps(url, key) {
   }
 }
 
-export function connectSetup(url, { primary = true } = {}) {
+export function connectSetup(url, { primary = true, insecure = plainHTTP() } = {}) {
   const sn = snippets(url);
   const prompt = setupPrompt(url);
 
@@ -194,7 +209,11 @@ export function connectSetup(url, { primary = true } = {}) {
     h('div', { class: 'seg cs-seg', role: 'tablist', 'aria-label': 'Client' }, tabs),
     panel);
 
-  const el = h('div', { class: 'cs' }, quick, manual);
+  const warn = insecure
+    ? h('p', { class: 'cs-warn', role: 'note' }, lucide('circle-alert'),
+      'This dashboard uses plain HTTP: the token is sent unencrypted unless the network itself is encrypted (for example a tailnet).')
+    : null;
+  const el = h('div', { class: 'cs' }, warn, quick, manual);
   el.pick = key => pick(key, true);
   el.prompt = prompt;
   return el;

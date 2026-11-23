@@ -107,7 +107,7 @@ Clients can also reach `https://dash.example.com/mcp` directly with the token in
   bearer_token_env_var = "AGENTSMITH_MCP_TOKEN"
   ```
 
-**A token in a client's environment or config file can be read by the agent's own tools**, such as a shell it runs. The bridge keeps the token in a file the agent has no reason to open, which is why every setup above uses it first.
+**A token in a client's environment or config file can be read by the agent's own tools**, such as a shell it runs. Every process started from the shell that exported it can read it; when you are done, `unset AGENTSMITH_MCP_TOKEN`. The bridge keeps the token in a file the agent has no reason to open, which is why every setup above uses it first.
 
 ## Revoke a token
 
