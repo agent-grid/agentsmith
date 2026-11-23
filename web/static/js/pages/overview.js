@@ -276,10 +276,23 @@ function outsideProviders(d) {
 }
 
 // Minutes and jobs per provider outside the fleet, each linking to its jobs.
+// minutesSplit is the window's runner minutes, rounded to whole minutes once,
+// here: each provider's minutes, the fleet's, and the sums of those rounded
+// values. The card's value, its line, its bar and the providers table all
+// read from it, so the parts add up wherever they are shown
+// (Overview.runner_minutes and providers, SPEC §3.1.1).
+function minutesSplit(d) {
+  const providers = outsideProviders(d).map(p => ({ ...p, minutes: Math.round(p.minutes || 0) }));
+  const rm = d.runner_minutes || {};
+  const fleet = Math.round(isNum(rm.fleet) ? rm.fleet : (d.jobs && d.jobs.minutes) || 0);
+  const outside = providers.reduce((a, p) => a + p.minutes, 0);
+  const total = fleet + outside;
+  return { fleet, providers, outside, total, pct: total > 0 ? (outside / total) * 100 : null };
+}
+
 function providersPanel(d, win) {
-  const providers = outsideProviders(d);
+  const { providers, total } = minutesSplit(d);
   if (!providers.length) return null;
-  const total = providers.reduce((a, p) => a + (p.minutes || 0), 0) + ((d.jobs && d.jobs.minutes) || 0);
   const jobsHref = p => `#/jobs?window=${encodeURIComponent(win)}&provider=${encodeURIComponent(p.provider)}`;
   const cols = [
     { label: 'Provider', cell: p => h('a', { href: jobsHref(p) }, p.name || providerName(p.provider)) },
@@ -297,13 +310,11 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
   const util = d.utilization_pct;
   const utilHot = isNum(util) && util > UTIL_THRESHOLD;
   const lowCov = isNum(d.coverage_pct) && d.coverage_pct < LOW_COVERAGE;
-  const providers = outsideProviders(d);
-  // One split from the server: fleet + outside = total (SPEC §5.2). An older
-  // server without it: the same sums here.
-  const rm = d.runner_minutes || {};
-  const fleet = isNum(rm.fleet) ? rm.fleet : j.minutes || 0;
-  const outside = isNum(rm.outside) ? rm.outside : providers.reduce((a, p) => a + (p.minutes || 0), 0);
-  const total = isNum(rm.total) ? rm.total : outside + fleet;
+  const { fleet, providers, outside, total, pct } = minutesSplit(d);
+  const top = outside > 0 ? topProviderName(providers) : '';
+  // Most runner minutes outside the fleet: flagged beside the value, like
+  // utilization above its mark, so the line below stays one line.
+  const mostlyOutside = isNum(pct) && pct > 50;
   return kit.statRow({
     title: WINDOW_WORDS[win] || win,
     right: ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS),
@@ -336,12 +347,15 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
       // and their share of all runner minutes; the bar draws both.
       kit.statTile({
         label: 'Fleet minutes', value: fmtNum(fleet, 0), unit: 'min',
-        // One inline span: .stat-sub is a flex row, and the parts of this
-        // phrase must not be spread apart by its gap.
+        flag: mostlyOutside ? ui.flag('warn', `Most runner minutes (${fmtPct(pct, 0)}) ran outside the fleet`) : null,
+        // One line at every width: the share says what it is a share of, and
+        // only the end ("mostly …") is cut, with the whole sentence as title.
         sub: total > 0
-          ? h('span', null, h('span', { class: 'mono' }, fmtNum(outside, 0)), ' min outside fleet · ',
-            h('span', { class: 'mono' }, fmtPct((outside / total) * 100, 0)),
-            outside > 0 && topProviderName(providers) ? [', mostly ', h('span', { class: 'nowrap' }, topProviderName(providers))] : '')
+          ? h('span', {
+            class: 'fm-line',
+            title: `${fmtNum(outside, 0)} min outside the fleet: ${fmtPct(pct, 0)} of all runner minutes${top ? `, mostly ${top}` : ''}`,
+          }, h('span', { class: 'mono' }, fmtNum(outside, 0)), ' min outside · ', h('span', { class: 'mono' }, fmtPct(pct, 0)), ' of all',
+          top ? `, mostly ${top}` : '')
           : null,
         meter: kit.stackBar({
           label: 'Runner minutes',
@@ -352,7 +366,8 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
         }),
         info: [
           'Fleet minutes: job minutes (completed − started) on this fleet\'s runners, for jobs created in this window.',
-          'Outside fleet: the same, on every other runner, by provider. Fleet + outside = all runner minutes.',
+          'Outside fleet: the same, on every other runner, by provider. Fleet + outside = all runner minutes; the share is of all of them.',
+          'Minutes are rounded once, per provider, so the bar and the line add up.',
           'Providers are named from each job\'s runner labels, runner name and runner group.',
           'Other: runners outside the fleet that match no provider, such as a machine without an agent.',
         ],

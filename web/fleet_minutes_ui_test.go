@@ -7,7 +7,7 @@ import (
 
 // ?mock=1 serves Overview.runner_minutes like the server: fleet is the
 // fleet jobs' minutes, outside is the provider rows' sum, and total is
-// fleet + outside, in every Overview window (SPEC §5.2).
+// fleet + outside, in every Overview window (SPEC §3.1.1).
 func TestMockRunnerMinutesAddUp(t *testing.T) {
 	got := runJS(t, `
 const store = new Map();
@@ -29,7 +29,9 @@ for (const w of ["1h", "24h", "7d"]) {
 }
 
 // The Overview row's last card is the split: Fleet minutes, then the
-// minutes outside the fleet and their share, from runner_minutes.
+// minutes outside the fleet and what their share is of. Minutes are rounded
+// once per provider, so the bar's per-provider minutes sum to the line's
+// number; a majority outside the fleet is flagged (#169 review).
 func TestOverviewFleetMinutesCard(t *testing.T) {
 	got := runJS(t, `
 `+fakeDOM+`
@@ -39,18 +41,58 @@ globalThis.HTMLElement = Node;
 globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 globalThis.ResizeObserver = class { observe() {} disconnect() {} };
 const ov = await import("./js/pages/overview.js");
-const main = new Node("main");
-const ctx = { main, query: new URLSearchParams("window=24h"), reload() {} };
-const d = await ov.load(ctx);
-d.ov.runner_minutes = { fleet: 1500, outside: 132, total: 1632 };
-ov.view(ctx, d);
-const text = main.textContent.replace(/\s+/g, " ");
-if (!text.includes("Fleet minutes")) console.log("NO LABEL");
-const j = text.indexOf("min outside fleet");
-console.log(j >= 0 ? text.slice(Math.max(0, j - 40), j + 30) : "MISSING: " + text.slice(0, 400));
-console.log(text.includes("Outside fleet 132") ? "old card" : "no old card");
+const walk = (n, f) => { f(n); for (const k of n.kids || []) walk(k, f); };
+const card = main => {
+  let found = null;
+  walk(main, n => { if (!found && n.attrs && n.attrs["data-scope"] === "tile:Fleet minutes") found = n; });
+  return found;
+};
+async function render(providers, rm) {
+  const main = new Node("main");
+  const ctx = { main, query: new URLSearchParams("window=24h"), reload() {} };
+  const d = await ov.load(ctx);
+  d.ov.providers = providers;
+  d.ov.runner_minutes = rm;
+  ov.view(ctx, d);
+  const c = card(main);
+  let line = null, flag = false, segs = [];
+  walk(c, n => {
+    if (n.classList && n.classList.contains("fm-line")) line = n;
+    if (n.classList && n.classList.contains("flag")) flag = true;
+    if (n.classList && n.classList.contains("stack-seg")) segs.push(n.attrs.title || "");
+  });
+  const mins = s => Number((s.match(/([0-9,]+) min/) || [0, "0"])[1].replace(/,/g, ""));
+  const outsideSegs = segs.filter(s => !s.startsWith("Fleet:")).reduce((a, s) => a + mins(s), 0);
+  return { line: line.textContent.replace(/\s+/g, " ").replace(/ ,/g, ",").trim(), title: line.attrs.title, flag, outsideSegs, fleetSeg: mins(segs.find(s => s.startsWith("Fleet:")) || "") };
+}
+// Fractions: three providers at 10.4 min round to 10 each, 30 outside
+// (rounding the 31.2 sum would say 31).
+const a = await render([
+  { provider: "github", name: "GitHub-hosted", jobs: 2, minutes: 10.4 },
+  { provider: "blacksmith", name: "Blacksmith", jobs: 2, minutes: 10.4 },
+  { provider: "other", name: "Other", jobs: 1, minutes: 10.4 },
+], { fleet: 89.6, outside: 31.2, total: 120.8 });
+console.log(JSON.stringify(a));
+const b = await render([{ provider: "blacksmith", name: "Blacksmith", jobs: 9, minutes: 12 }], { fleet: 10, outside: 12, total: 22 });
+console.log(JSON.stringify(b));
 process.exit(0); // the page starts refresh timers`)
-	if !strings.Contains(got, "1,500 min 132 min outside fleet · 8%") || !strings.Contains(got, "no old card") {
-		t.Fatalf("card text:\n%s", got)
+	lines := strings.Split(got, "\n")
+	if len(lines) != 2 {
+		t.Fatalf("output:\n%s", got)
+	}
+	// Mostly fleet: no flag; the line names what the share is of.
+	a := lines[0]
+	for _, want := range []string{`"line":"30 min outside · 25% of all, mostly GitHub-hosted"`, `"flag":false`, `"outsideSegs":30`, `"fleetSeg":90`,
+		`"title":"30 min outside the fleet: 25% of all runner minutes, mostly GitHub-hosted"`} {
+		if !strings.Contains(a, want) {
+			t.Errorf("mostly fleet: lacks %s in %s", want, a)
+		}
+	}
+	// Mostly outside (55%): flagged.
+	b := lines[1]
+	for _, want := range []string{`"line":"12 min outside · 55% of all, mostly Blacksmith"`, `"flag":true`, `"outsideSegs":12`} {
+		if !strings.Contains(b, want) {
+			t.Errorf("mostly outside: lacks %s in %s", want, b)
+		}
 	}
 }

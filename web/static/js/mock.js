@@ -1249,7 +1249,7 @@ function groupBy(arr, key) {
   return m;
 }
 
-// Overview.runner_minutes (SPEC.md §5.2): the fleet's job minutes and every
+// Overview.runner_minutes (SPEC.md §3.1.1): the fleet's job minutes and every
 // other provider's, from the same durations as summary() and
 // providerUsage(); total is fleet + outside.
 function runnerMinutes(fleetJobs, jobs) {
