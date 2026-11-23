@@ -238,7 +238,7 @@ export function view(ctx, data) {
     bare(kit.emptyState({ text: `No jobs in the last ${win}.`, action: widerAction(ctx, win, { label: `Back to ${name}`, href: repoHref(name, ctx), icon: 'arrow-left' }) }));
     return;
   }
-  const jobsHref = j => `#/jobs?repo=${enc(name)}&workflow=${enc(workflow)}&name=${enc(j.name)}&window=${enc(win)}`;
+  const jobsHref = j => `#/jobs?repos=${enc(name.toLowerCase())}&workflow=${enc(workflow)}&name=${enc(j.name)}&window=${enc(win)}`;
   const cols = [
     { label: 'Job', cell: j => h('a', { href: jobsHref(j) }, j.name), cls: 'trunc' },
     ...statCols(j => j.stats),

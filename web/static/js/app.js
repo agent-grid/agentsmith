@@ -7,6 +7,8 @@ import { themeSwitch, wordmark } from './theme.js';
 import { lucide } from './icons/lucide.js';
 import { redrawCharts } from './charts.js';
 import * as kit from './kit/index.js';
+import { forgetWatched } from './projects.js';
+import { nextNavigation } from './navstate.js';
 
 const NAV = [
   ['overview', 'Overview', 'layout-dashboard'],
@@ -145,6 +147,9 @@ document.addEventListener('visibilitychange', () => {
 
 async function route() {
   const my = ++seq;
+  // Every route change is a new navigation, even to the same URL: loads
+  // from an earlier one write nothing (projects.js, SPEC §7.1).
+  const nav = nextNavigation();
   clearTimeout(timer);
   const parsed = parseHash();
   const r = resolve(parsed);
@@ -162,6 +167,7 @@ async function route() {
     main,
     params: r.params,
     query: parsed.query,
+    nav,
     paused: false,
     data: null,
     // The header freshness stamp only belongs on pages that auto-refresh.
@@ -179,6 +185,7 @@ async function route() {
         if (mine !== seq) return;
         if (quiet && !force && (ctx.paused || isTyping(main))) return; // the user is busy; keep the page
         ctx.data = data;
+        ctx.filterRetried = false;
         const y = window.scrollY;
         // Fresh data is always applied; open tips, data tables, the chart
         // cursor and focus are carried over to the new render.
@@ -193,6 +200,14 @@ async function route() {
       } catch (e) {
         if (mine !== seq) return;
         if (e instanceof ApiError && e.status === 401) return; // redirect handles it
+        // The project filter names a repo no longer watched (unwatched in
+        // another tab, say): read the watched list afresh and load once more;
+        // the filter then drops the repo with a notice. Once only, never a loop.
+        if (e instanceof ApiError && e.code === 'unwatched_repo' && !ctx.filterRetried) {
+          ctx.filterRetried = true;
+          forgetWatched();
+          return ctx.reload({ quiet, force });
+        }
         if (quiet && ctx.data) {
           ui.flashStale(main, e);
           return;
@@ -215,7 +230,8 @@ async function route() {
         if (v === null || v === undefined || v === '') q.delete(k); else q.set(k, v);
       }
       const base = location.hash.split('?')[0] || '#/overview';
-      const qs = q.toString();
+      // repos=acme/web,acme/api reads better than escaped; '/' and ',' are fine in a query.
+      const qs = q.toString().replace(/%2F/gi, '/').replace(/%2C/gi, ',');
       location.hash = qs ? `${base}?${qs}` : base;
     },
   };

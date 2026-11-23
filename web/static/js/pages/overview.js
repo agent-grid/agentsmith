@@ -7,6 +7,7 @@ import { api } from '../api.js';
 import { runnerStates, runnerSummary, runnerChartHasData, legend, chartSlot, dataToggle } from '../charts.js';
 import { pill, icon, jobPill, unconfirmedCell } from '../status.js';
 import * as ui from '../ui.js';
+import * as projects from '../projects.js';
 import * as kit from '../kit/index.js';
 import { osIcon } from '../icons/platform.js';
 import * as dr from '../drain.js';
@@ -38,15 +39,16 @@ function liveCount(n, capped) {
 const MAX_DETAIL_FETCHES = 8;
 
 export async function load(ctx) {
+  const sel = await projects.selection(ctx);
   const [ov, machines] = await Promise.all([
-    api.overview(ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS)),
+    api.overview(ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS), sel.repos),
     api.machines().then(r => r.items || [], () => null),
   ]);
   // A machine with a drain has its own Draining row: its stopped runners
   // are expected, not a problem to name here.
   const suspects = (machines || []).filter(m => !m.drain && m.status !== 'offline' && m.runners.offline > 0).slice(0, MAX_DETAIL_FETCHES);
   const details = await Promise.all(suspects.map(m => api.machine(m.id, '1h').catch(() => null)));
-  return { ov, machines, details: details.filter(Boolean) };
+  return { ov, machines, details: details.filter(Boolean), sel };
 }
 
 const machineHref = id => `#/machines/${encodeURIComponent(id)}`;
@@ -215,7 +217,7 @@ function drainingRows(d, machines) {
     }));
 }
 
-function liveRow(d, ls) {
+function liveRow(d, ls, fw = () => null) {
   const m = d.machines, r = d.runners;
   const offlineChip = (n, what) => (n > 0 ? pill('offline', `${n} ${what} offline`) : null);
   const drainingChip = n => (n > 0 ? pill('running', `${n} draining`) : null);
@@ -223,12 +225,12 @@ function liveRow(d, ls) {
     title: 'Live now',
     tiles: [
       kit.statTile({
-        label: 'Machines online', value: m.online, of: `of ${m.total}`, href: '#/machines',
+        label: 'Machines online', tag: fw(), value: m.online, of: `of ${m.total}`, href: '#/machines',
         sub: [offlineChip(m.offline, m.offline > 1 ? 'machines' : 'machine'), drainingChip(m.draining)],
         info: ['Online: a heartbeat in the last 30 s.', 'Draining machines are counted only as draining.'],
       }),
       kit.statTile({
-        label: 'Busy runners', value: r.busy, of: `of ${r.online} online`,
+        label: 'Busy runners', tag: fw(), value: r.busy, of: `of ${r.online} online`,
         sub: [offlineChip(r.offline, r.offline > 1 ? 'runners' : 'runner'), drainingChip(r.draining)],
         meter: kit.gauge({ value: r.online ? (r.busy / r.online) * 100 : null, label: 'Busy runners, share of online' }),
         info: 'Runners running a job now, out of runners whose listener is up.',
@@ -273,7 +275,7 @@ function providersPanel(d, win) {
   return panel;
 }
 
-function windowRow(ctx, d, win) {
+function windowRow(ctx, d, win, fw = () => null, scope = '') {
   const j = d.jobs;
   const util = d.utilization_pct;
   const utilHot = isNum(util) && util > UTIL_THRESHOLD;
@@ -287,7 +289,8 @@ function windowRow(ctx, d, win) {
     right: ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS),
     tiles: [
       kit.statTile({
-        label: 'Fleet jobs', value: isNum(j.count) ? fmtNum(j.count) : null,
+        // Under a filter the title names it, like the chip.
+        label: scope ? `Fleet jobs · ${scope}` : 'Fleet jobs', value: isNum(j.count) ? fmtNum(j.count) : null,
         href: `#/jobs?window=${encodeURIComponent(win)}&provider=fleet`,
         sub: isNum(j.success_pct) ? [h('span', { class: 'mono' }, fmtPct(j.success_pct, 1)), ' success'] : null,
         info: 'Jobs that ran on this fleet. Success: success ÷ (success + failure + timed out); cancelled is left out.',
@@ -298,7 +301,7 @@ function windowRow(ctx, d, win) {
         info: 'Queue time: from GitHub creating a job to a runner starting it. Fleet jobs created in this window that have started.',
       }),
       kit.statTile({
-        label: 'Fleet utilization', value: isNum(util) ? fmtNum(util, 0) : null, unit: '%',
+        label: 'Fleet utilization', tag: fw(), value: isNum(util) ? fmtNum(util, 0) : null, unit: '%',
         flag: utilHot ? ui.flag('warn', `above ${UTIL_THRESHOLD}%`) : null,
         sub: ['Telemetry coverage ', h('span', { class: 'mono' }, isNum(d.coverage_pct) ? fmtPct(d.coverage_pct, 0) : kit.dash()),
           lowCov ? pill('warn', 'low') : null],
@@ -372,7 +375,7 @@ function runnersSummary(sum, total, stepS) {
     ], { label: 'About the busy share', key: 'runners-summary' }));
 }
 
-function runnersChart(ctx, d, win) {
+function runnersChart(ctx, d, win, fw = () => null) {
   const words = (WINDOW_WORDS[win] || win).toLowerCase();
   const pts = d.timeseries || [];
   // Draw the chart if any bucket has runner data or a CPU reading (a
@@ -384,7 +387,8 @@ function runnersChart(ctx, d, win) {
   const bucket = durWords(stepS);
   const box = h('div');
   const fmtT = t => new Date(t).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
-  const head = [h('h2', null, `Runners · ${words}`),
+  const filterNote = fw() ? h('span', { class: 'muted small', 'data-scope': 'chart-fleet-wide' }, 'Runners and CPU: ', projects.fleetWide(), ' · jobs: filtered') : null;
+  const head = [h('h2', null, `Runners · ${words}`), filterNote,
     kit.infoTip([`Averages over ${bucket} buckets.`, 'Online: runners with a listener up. Busy: runners running a job.', 'Outside fleet (dashed): jobs running on any other provider, from GitHub job times.', 'Hatched: no data, not zero.'], { label: 'About the runners chart', key: 'runners-chart' })];
   if (!has) {
     const act = d.machines.total === 0
@@ -471,12 +475,17 @@ function recentTable(jobs) {
 }
 
 export function view(ctx, data) {
-  const { ov: d, machines, details } = data;
+  const { ov: d, machines, details, sel } = data;
+  // Machine numbers can't be split by project: labelled while a filter is on.
+  const fw = () => (sel && sel.repos.length ? projects.fleetWide() : null);
   const main = ctx.main;
   const win = d.window || ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS);
   const ls = liveState(d);
   const recent = d.recent || [];
-  main.appendChild(ui.pageHead(ctx, 'Overview', syncStatus(d.github)));
+  // The picker is the first header action on every page (SPEC §7.1).
+  main.appendChild(ui.pageHead(ctx, 'Overview', projects.picker(ctx, sel), syncStatus(d.github)));
+  const filtered = projects.chip(ctx, sel);
+  if (filtered) main.appendChild(filtered);
 
   // First run: nothing to show yet, so one line and the next step.
   // GitHub first: without it no job ever shows.
@@ -505,9 +514,9 @@ export function view(ctx, data) {
   const draining = drainingRows(d, machines);
   if (draining) main.appendChild(draining);
 
-  main.appendChild(liveRow(d, ls));
-  main.appendChild(windowRow(ctx, d, win));
-  const chart = main.appendChild(runnersChart(ctx, d, win));
+  main.appendChild(liveRow(d, ls, fw));
+  main.appendChild(windowRow(ctx, d, win, fw, sel && sel.repos.length ? projects.label(sel.repos) : ''));
+  const chart = main.appendChild(runnersChart(ctx, d, win, fw));
   if (chart.draw) chart.draw();
   const byProvider = providersPanel(d, win);
   if (byProvider) main.appendChild(byProvider);

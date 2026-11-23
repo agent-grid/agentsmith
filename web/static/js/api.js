@@ -62,6 +62,15 @@ async function realCall(method, path, body) {
   return data;
 }
 
+// After a successful write from this dashboard, modules that cache what the
+// server says (the project picker's watched repos) are told to read it
+// afresh. A plain hook, not a window event: nothing else needs to hear it.
+const onWrite = new Set();
+export function afterWrite(fn) { onWrite.add(fn); }
+function changed() {
+  for (const fn of onWrite) fn();
+}
+
 async function call(method, path, body) {
   try {
     if (MODE) {
@@ -70,9 +79,13 @@ async function call(method, path, body) {
       // "error" to see how a failed background refresh looks).
       let mode = MODE;
       try { mode = sessionStorage.getItem(MOCK_KEY) || MODE; } catch { /* keep MODE */ }
-      return await mockModule.handle(method, path, body, mode);
+      const out = await mockModule.handle(method, path, body, mode);
+      if (method !== 'GET') changed();
+      return out;
     }
-    return await realCall(method, path, body);
+    const out = await realCall(method, path, body);
+    if (method !== 'GET') changed();
+    return out;
   } catch (e) {
     // A 401 means the session is gone, except wrong_password: a form that
     // re-checks the admin password (Create token) while signed in.
@@ -99,7 +112,7 @@ export const api = {
   login: password => call('POST', '/api/ui/login', { password }),
   logout: () => call('POST', '/api/ui/logout', {}),
   me: () => call('GET', '/api/ui/me'),
-  overview: window => call('GET', `/api/ui/overview${qs({ window })}`),
+  overview: (window, repos = []) => call('GET', `/api/ui/overview${qs({ window, repos: repos.join(',') })}`),
   machines: () => call('GET', '/api/ui/machines').then(noteMachines),
   machine: (id, window) => call('GET', `/api/ui/machines/${enc(id)}${qs({ window })}`).then(noteMachines),
   renameMachine: (id, displayName) => call('PATCH', `/api/ui/machines/${enc(id)}`, { display_name: displayName }),

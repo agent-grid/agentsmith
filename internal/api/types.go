@@ -413,6 +413,10 @@ type Overview struct {
 	Exposed []RepoExposure `json:"exposed"`
 	// Setup is the Get started checklist (SPEC.md §3.5).
 	Setup SetupState `json:"setup"`
+	// Repos is the project filter applied (SPEC §7.1), absent for all.
+	// FleetWide lists the fields the filter doesn't narrow.
+	Repos     []string `json:"repos,omitempty"`
+	FleetWide []string `json:"fleet_wide,omitempty"`
 }
 
 // SetupState is Overview.setup: the four Get started steps. Done is stored

@@ -19,6 +19,9 @@ type JobQuery struct {
 	Limit                                                            int
 	ActiveOnly, CompletedNewestFirst                                 bool
 	ID                                                               int64 // one job by GitHub id
+	// Repos, when set, keeps jobs of these repos only (the project filter,
+	// SPEC §7.1); canonical lower-case names.
+	Repos []string
 }
 
 type JobRecord struct {
@@ -97,6 +100,12 @@ func (s *Store) queryJobs(ctx context.Context, q JobQuery, rules []api.ProviderR
 	if q.ID > 0 {
 		query += " AND j.id=?"
 		args = append(args, q.ID)
+	}
+	if len(q.Repos) > 0 {
+		query += " AND j.repo IN (" + strings.TrimSuffix(strings.Repeat("?,", len(q.Repos)), ",") + ")"
+		for _, r := range q.Repos {
+			args = append(args, strings.ToLower(r))
+		}
 	}
 	if !q.From.IsZero() {
 		query += " AND j.created_at>=?"
@@ -363,10 +372,18 @@ func (s *Store) JobWorkflowAttempts(ctx context.Context, from, to time.Time) ([]
 	return out, rows.Err()
 }
 
-func (s *Store) JobStarts(ctx context.Context, from, to time.Time, bucket time.Duration) (map[int]int, error) {
+func (s *Store) JobStarts(ctx context.Context, from, to time.Time, bucket time.Duration, repos ...string) (map[int]int, error) {
+	filter := ""
+	args := []any{from.Unix(), int64(bucket / time.Second), from.Unix(), to.Unix(), from.Unix(), to.Unix()}
+	if len(repos) > 0 {
+		filter = " AND repo IN (" + strings.TrimSuffix(strings.Repeat("?,", len(repos)), ",") + ")"
+		for _, r := range repos {
+			args = append(args, strings.ToLower(r))
+		}
+	}
+	args = append(args, int(to.Sub(from)/bucket)+1)
 	rows, err := s.DB.QueryContext(ctx, `SELECT (started_at-?)/?, COUNT(*) FROM jobs INDEXED BY jobs_by_created
-	WHERE created_at BETWEEN ? AND ? AND started_at BETWEEN ? AND ? AND conclusion<>'skipped' GROUP BY 1 LIMIT ?`,
-		from.Unix(), int64(bucket/time.Second), from.Unix(), to.Unix(), from.Unix(), to.Unix(), int(to.Sub(from)/bucket)+1)
+	WHERE created_at BETWEEN ? AND ? AND started_at BETWEEN ? AND ? AND conclusion<>'skipped'`+filter+` GROUP BY 1 LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}

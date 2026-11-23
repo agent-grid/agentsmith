@@ -22,9 +22,13 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	params := r.URL.Query()
+	repos, ok := s.projectFilter(w, r)
+	if !ok {
+		return
+	}
 	q := store.JobQuery{
-		From: s.Now().UTC().Add(-d),
-		Repo: params.Get("repo"), Workflow: params.Get("workflow"), Name: params.Get("name"),
+		From: s.Now().UTC().Add(-d), Repos: repos,
+		Workflow: params.Get("workflow"), Name: params.Get("name"),
 		Machine: params.Get("machine"), RanOn: params.Get("ran_on"), Status: params.Get("status"),
 		Conclusion: params.Get("conclusion"), Branch: params.Get("branch"), Provider: params.Get("provider"),
 	}
@@ -72,7 +76,11 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	out, err := s.computeOverview(r.Context(), window, d)
+	repos, ok := s.projectFilter(w, r)
+	if !ok {
+		return
+	}
+	out, err := s.computeOverview(r.Context(), window, d, repos...)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -83,7 +91,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 // computeOverview is GET /api/ui/overview for one window (at most 7 days,
 // since it reads samples). The MCP fleet_summary tool uses it too, so its
 // numbers are the dashboard's.
-func (s *Server) computeOverview(ctx context.Context, window string, d time.Duration) (api.Overview, error) {
+func (s *Server) computeOverview(ctx context.Context, window string, d time.Duration, repos ...string) (api.Overview, error) {
 	var out api.Overview
 	now := s.Now().UTC()
 	from := now.Add(-d)
@@ -91,20 +99,20 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 	if err != nil {
 		return out, err
 	}
-	records, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now})
+	records, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now, Repos: repos})
 	if err != nil {
 		return out, err
 	}
-	recent, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now, CompletedNewestFirst: true, Limit: 20})
+	recent, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now, CompletedNewestFirst: true, Limit: 20, Repos: repos})
 	if err != nil {
 		return out, err
 	}
-	running, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-72 * time.Hour), To: now, ActiveOnly: true, Limit: 200})
+	running, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-72 * time.Hour), To: now, ActiveOnly: true, Limit: 200, Repos: repos})
 	if err != nil {
 		return out, err
 	}
 	bucket := bucketFor(d)
-	starts, err := s.Store.JobStarts(ctx, from, now, bucket)
+	starts, err := s.Store.JobStarts(ctx, from, now, bucket, repos...)
 	if err != nil {
 		return out, err
 	}
@@ -139,6 +147,9 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 	}
 
 	out = api.Overview{Window: window, Machines: machines, Runners: runners, GitHub: status, Recent: jobItems(recent), Running: jobItems(running)}
+	if len(repos) > 0 {
+		out.Repos, out.FleetWide = repos, overviewFleetWide
+	}
 	machineRows, err := s.Store.ListMachines(ctx)
 	if err != nil {
 		return out, err
@@ -178,7 +189,7 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 	if status.Configured {
 		// Jobs created before the window (up to 72 h, like live jobs) still
 		// count for the buckets their run overlaps.
-		earlier, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from.Add(-72 * time.Hour), To: from.Add(-time.Second)})
+		earlier, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from.Add(-72 * time.Hour), To: from.Add(-time.Second), Repos: repos})
 		if err != nil {
 			return out, err
 		}
@@ -186,6 +197,12 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 	}
 	return out, nil
 }
+
+// overviewFleetWide: what a project filter can't narrow (SPEC §7.1).
+// exposed stays whole on purpose: a filter never hides a public-repo
+// warning (SPEC §3.5), and setup is the fleet's Get started list.
+var overviewFleetWide = []string{"machines", "runners", "utilization_pct", "coverage_pct", "agents", "draining", "exposed", "setup",
+	"timeseries.busy_runners", "timeseries.online_runners", "timeseries.cpu_pct"}
 
 func overviewSeries(from time.Time, d time.Duration, starts map[int]int, samples []analytics.WeightedSample) []api.OverviewPt {
 	bucket := bucketFor(d)
