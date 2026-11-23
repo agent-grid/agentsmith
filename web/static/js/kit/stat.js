@@ -16,6 +16,7 @@
 //     info      definition for an InfoTip next to the label.
 //     infoLabel the InfoTip's accessible name (default 'About <label>').
 //     meter     a gauge() or stackBar() pinned to the tile's bottom edge.
+//     tag       a small word after the label, e.g. 'fleet-wide' (a Node).
 //     href      makes the whole value a link to a filtered view; its
 //               accessible name is '<label>: <value>'.
 //
@@ -32,7 +33,7 @@ function missing(v) {
   return v === null || v === undefined || v === '' || (typeof v === 'number' && !Number.isFinite(v));
 }
 
-export function statTile({ id, label, value, unit, of, delta, flag, sub, info, infoLabel, meter, href, title } = {}) {
+export function statTile({ id, label, value, unit, of, delta, flag, sub, info, infoLabel, meter, href, title, tag } = {}) {
   const none = missing(value);
   const valueKids = none ? [dash()] : [
     isNum(value) ? String(value) : value,
@@ -47,7 +48,8 @@ export function statTile({ id, label, value, unit, of, delta, flag, sub, info, i
   if (big.tagName === 'A') big.setAttribute('aria-label', `${label}: ${big.textContent.replace(/\s+/g, ' ').trim()}`);
   return h('div', { class: 'stat', title: title || null, 'data-scope': `tile:${id || label}` },
     h('div', { class: 'stat-label' }, h('span', null, label),
-      info ? infoTip(info, { label: infoLabel || `About ${String(label).toLowerCase()}`, key: `tile:${id || label}` }) : null),
+      info ? infoTip(info, { label: infoLabel || `About ${String(label).toLowerCase()}`, key: `tile:${id || label}` }) : null,
+      tag || null),
     h('div', { class: 'stat-main' }, big,
       delta ? h('span', { class: ['stat-delta', delta.tone || 'neutral'] }, delta.text) : null,
       flag || null),

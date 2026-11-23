@@ -99,7 +99,7 @@ export const api = {
   login: password => call('POST', '/api/ui/login', { password }),
   logout: () => call('POST', '/api/ui/logout', {}),
   me: () => call('GET', '/api/ui/me'),
-  overview: window => call('GET', `/api/ui/overview${qs({ window })}`),
+  overview: (window, repos = []) => call('GET', `/api/ui/overview${qs({ window, repos: repos.join(',') })}`),
   machines: () => call('GET', '/api/ui/machines').then(noteMachines),
   machine: (id, window) => call('GET', `/api/ui/machines/${enc(id)}${qs({ window })}`).then(noteMachines),
   renameMachine: (id, displayName) => call('PATCH', `/api/ui/machines/${enc(id)}`, { display_name: displayName }),

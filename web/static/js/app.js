@@ -215,7 +215,8 @@ async function route() {
         if (v === null || v === undefined || v === '') q.delete(k); else q.set(k, v);
       }
       const base = location.hash.split('?')[0] || '#/overview';
-      const qs = q.toString();
+      // repos=acme/web,acme/api reads better than escaped; '/' and ',' are fine in a query.
+      const qs = q.toString().replace(/%2F/gi, '/').replace(/%2C/gi, ',');
       location.hash = qs ? `${base}?${qs}` : base;
     },
   };

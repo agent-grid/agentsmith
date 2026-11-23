@@ -7,6 +7,7 @@
 import { h, ago, fmtDur, elapsed, isNum, shortSHA } from '../dom.js';
 import { api } from '../api.js';
 import * as ui from '../ui.js';
+import * as projects from '../projects.js';
 import * as kit from '../kit/index.js';
 import { pill, jobState, unconfirmedCell } from '../status.js';
 import { osIcon, osOf } from '../icons/platform.js';
@@ -19,7 +20,9 @@ import { placementLine } from '../routing.js';
 export const refreshMs = 30000;
 export const title = () => 'Jobs';
 
-const FILTERS = ['repo', 'workflow', 'name', 'machine', 'provider', 'ran_on', 'status', 'conclusion', 'branch'];
+// The repo is the global project filter (projects.js, SPEC §7.1), not one
+// of these: an old ?repo= link becomes ?repos=.
+const FILTERS = ['workflow', 'name', 'machine', 'provider', 'ran_on', 'status', 'conclusion', 'branch'];
 const MORE = ['name', 'machine', 'branch']; // behind "More filters"
 const PAGE = 50;
 
@@ -75,10 +78,12 @@ function filtersOf(ctx) {
 }
 
 export async function load(ctx) {
+  const sel = await projects.selection(ctx, { legacy: true });
   const f = filtersOf(ctx);
   const win = ui.windowOf(ctx, '24h');
+  const reposParam = sel.repos.join(',');
   const [jobs, repos, machines, rules] = await Promise.allSettled([
-    api.jobs({ ...f, window: win, limit: PAGE }),
+    api.jobs({ ...f, repos: reposParam, window: win, limit: PAGE }),
     api.repos(win),
     api.machines(),
     api.settings().then(st => st.provider_rules || []),
@@ -87,15 +92,19 @@ export async function load(ctx) {
   const items = jobs.value.items || [];
   // First run or a quiet window: settings pick the one next step. They are
   // optional, so the page renders now and the line updates when they land.
-  const settings = !items.length && !Object.keys(f).length
+  const settings = !items.length && !Object.keys(f).length && !sel.repos.length
     ? api.settings().then(st => (lastSettings = st), () => null)
     : null;
   return {
     window: win,
     filters: f,
+    sel,
+    reposParam,
     items,
     next: jobs.value.next_cursor || '',
-    repos: repos.status === 'fulfilled' ? repos.value.items || [] : [],
+    // Workflow and job choices come from the filtered projects only.
+    repos: (repos.status === 'fulfilled' ? repos.value.items || [] : [])
+      .filter(r => !sel.repos.length || sel.repos.includes(String(r.repo).toLowerCase())),
     machines: machines.status === 'fulfilled' ? machines.value.items || [] : [],
     // Custom providers from user rules join the Provider filter.
     providers: providerOptions(rules.status === 'fulfilled' ? rules.value : []),
@@ -229,7 +238,6 @@ function chips(f, d, set, clearAll, { showClear }) {
   const machineName = id => (d.machines.find(m => m.id === id) || {}).display_name || id;
   const list = [];
   const add = (keys, label, value, data = true) => list.push({ keys, label, value, data });
-  if (f.repo) add(['repo'], 'Repo', f.repo);
   if (f.workflow) add(['workflow'], 'Workflow', f.workflow);
   if (f.provider) add(['provider'], 'Provider', providerName(f.provider), false);
   if (f.ran_on) add(['ran_on'], 'Runner type', (RUNNER_TYPES.find(([v]) => v === f.ran_on) || [, f.ran_on])[1], false);
@@ -260,8 +268,7 @@ function manageProviders(d) {
 
 function toolbar(d, set) {
   const f = d.filters;
-  const repo = d.repos.find(r => r.repo === f.repo);
-  const workflows = repo ? repo.workflows : d.repos.flatMap(r => r.workflows);
+  const workflows = d.repos.flatMap(r => r.workflows);
   const wfNames = [...new Set(workflows.map(w => w.workflow))].sort();
   const wf = f.workflow ? workflows.filter(w => w.workflow === f.workflow) : workflows;
   const jobNames = [...new Set(wf.flatMap(w => w.jobs.map(j => j.name)))].sort();
@@ -313,7 +320,6 @@ function toolbar(d, set) {
 
   return h('div', { class: 'filters jobs-filters' },
     h('div', { class: 'filters-main' },
-      select('repo', 'Repo', d.repos.map(r => [r.repo, r.repo]), f.repo, v => set({ repo: v, workflow: '', name: '' })),
       select('workflow', 'Workflow', wfNames.map(w => [w, w]), f.workflow, v => set({ workflow: v, name: '' })),
       h('div', { class: 'provider-filter' },
         select('provider', 'Provider', d.providers || PROVIDERS, f.provider, v => set({ provider: v, ran_on: '' })),
@@ -352,8 +358,10 @@ function firstRunState(ctx, d, st) {
 export function view(ctx, d) {
   const main = ctx.main;
   const f = d.filters;
-  const any = Object.keys(f).length > 0;
-  main.appendChild(ui.pageHead(ctx, 'Jobs', ui.windowPicker(ctx, d.window)));
+  const any = Object.keys(f).length > 0 || d.sel.repos.length > 0;
+  main.appendChild(ui.pageHead(ctx, 'Jobs', projects.picker(ctx, d.sel), ui.windowPicker(ctx, d.window)));
+  const filtered = projects.chip(ctx, d.sel);
+  if (filtered) main.appendChild(filtered);
 
   if (!d.items.length && !any) {
     refocus = null; // no toolbar on this state
@@ -395,7 +403,15 @@ export function view(ctx, d) {
     body.textContent = '';
     more.textContent = '';
     if (!items.length) {
-      body.appendChild(kit.emptyState({ text: 'No matching jobs.', action: { label: 'Clear filters', icon: 'filter-x', onClick: clearAll } }));
+      // Only the project filter on: offer all projects (Clear filters would
+      // change nothing).
+      const onlyProjects = !Object.keys(f).length;
+      body.appendChild(kit.emptyState({
+        text: onlyProjects ? `No jobs for ${projects.label(d.sel.repos)} in the last ${d.window}.` : 'No matching jobs.',
+        action: onlyProjects
+          ? { label: 'Show all projects', icon: 'filter-x', onClick: () => projects.setRepos(ctx, []) }
+          : { label: 'Clear filters', icon: 'filter-x', onClick: clearAll },
+      }));
       more.hidden = true;
       return;
     }
@@ -412,7 +428,7 @@ export function view(ctx, d) {
         const wasPaused = ctx.paused;
         ctx.paused = true;
         try {
-          const page = await api.jobs({ ...f, window: d.window, limit: PAGE, cursor: next });
+          const page = await api.jobs({ ...f, repos: d.reposParam, window: d.window, limit: PAGE, cursor: next });
           items = items.concat(page.items || []);
           next = page.next_cursor || '';
           paint(); // stays paused: a refresh would drop the loaded pages

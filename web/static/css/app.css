@@ -465,3 +465,29 @@ tr.cap-fleet .cap-pool strong { font-weight: 600; }
 .routing-machine.ok { color: var(--as-text); }
 .routing-machine:not(.ok) { color: var(--as-text-muted); }
 .routing-wait { color: var(--as-warn); }
+
+/* Project filter (SPEC §7.1): header picker, its panel, the chip, "fleet-wide" */
+.proj { position: relative; }
+.proj-btn { max-width: 260px; }
+.proj-btn .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proj-btn.set { border-color: var(--as-text-muted); color: var(--as-text); }
+.proj-pop {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; width: 300px; max-width: calc(100vw - 32px);
+  background: var(--as-surface); border: 1px solid var(--as-border-strong); border-radius: var(--as-radius);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.18); padding: 10px; display: flex; flex-direction: column; gap: 8px;
+}
+.proj-pop[hidden] { display: none; }
+.proj-search { width: 100%; }
+.proj-list { list-style: none; margin: 0; padding: 0; max-height: 280px; overflow-y: auto; }
+.proj-list label { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: var(--as-radius-sm); cursor: pointer; font-size: 13px; }
+.proj-list label:hover { background: var(--as-surface-2); }
+.proj-list .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proj-note { margin: 0; }
+.proj-actions { display: flex; align-items: center; gap: 6px; }
+.proj-actions .spacer { flex: 1; }
+.proj-actions .btn.ghost { margin-left: 0; }
+.proj-chip { margin: -6px 0 14px; }
+.fleet-wide {
+  display: inline-block; margin-left: 6px; padding: 0 5px; font-size: 11px; line-height: 16px; font-weight: 400;
+  color: var(--as-text-muted); border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); white-space: nowrap;
+}

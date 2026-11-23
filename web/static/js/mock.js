@@ -654,11 +654,15 @@ function githubStatus(mode, now) {
   };
 }
 
+const OVERVIEW_FLEET_WIDE = ['machines', 'runners', 'utilization_pct', 'coverage_pct', 'agents', 'draining', 'exposed', 'setup',
+  'timeseries.busy_runners', 'timeseries.online_runners', 'timeseries.cpu_pct'];
+
 function overview(q, mode) {
   const win = sampleWindow(windowOf(q));
   const now = Date.now();
   const from = now - WIN[win] * S;
   const data = scenarioData(mode);
+  const only = repoFilter(q);
   const machines = data.machines;
   const status = m => machineStatus(data, m, now);
   // Machines with a drain and their runners count as draining only (SPEC §6).
@@ -677,7 +681,7 @@ function overview(q, mode) {
       if (runnerBusy(data, r, now)) rc.busy++;
     } else rc.offline++;
   }
-  const all = jobsInWindow(data, from, now);
+  const all = jobsInWindow(data, from, now).filter(j => inFilter(only, j.repo));
   const fleet = all.filter(j => j.ran_on === 'fleet' && j.conclusion !== 'skipped');
   const outsideJobs = all.filter(j => j.provider && j.provider !== 'fleet' && j.started_at)
     .map(j => ({ s: Date.parse(j.started_at), e: j.completed_at ? Date.parse(j.completed_at) : now }));
@@ -690,7 +694,7 @@ function overview(q, mode) {
     const busy = !eligible.size ? null : online ? busyAvg(data, b0, b1, eligible, now) : 0;
     let started = 0;
     if (data.jobs.length) {
-      for (let i = firstStartAtOrAfter(b0); i < FLEET.length && FLEET[i].start < b1; i++) if (FLEET[i].start <= now) started++;
+      for (let i = firstStartAtOrAfter(b0); i < FLEET.length && FLEET[i].start < b1; i++) if (FLEET[i].start <= now && inFilter(only, FLEET[i].repo)) started++;
     }
     let cpu = null;
     const ms = machines.filter(m => b0 >= DATA_START && machineOnline(m, b0) && !inOutage(b0));
@@ -712,11 +716,11 @@ function overview(q, mode) {
   const { util, coverage } = utilFrom(series, machines);
   const minutesOn = kind => round1(all.filter(j => j.ran_on === kind && j.status === 'completed').reduce((a, j) => a + (j.duration_s || 0), 0) / 60);
   // Live: active jobs from the last 72 h, independent of the window, capped at 200.
-  const live = data.jobs.map(j => (j.created <= now && j.created >= now - 3 * DAY ? jobAt(j, now) : null)).filter(j => j && j.status !== 'completed');
+  const live = data.jobs.map(j => (j.created <= now && j.created >= now - 3 * DAY ? jobAt(j, now) : null)).filter(j => j && j.status !== 'completed' && inFilter(only, j.repo));
   live.sort((a, b) => (a.status === b.status ? b.created_at.localeCompare(a.created_at) : a.status === 'in_progress' ? -1 : 1));
   live.splice(200);
   const recent = data.jobs
-    .filter(j => !j.skipped && j.end <= now && j.end >= now - 30 * DAY)
+    .filter(j => !j.skipped && j.end <= now && j.end >= now - 30 * DAY && inFilter(only, j.repo))
     .sort((a, b) => b.end - a.end)
     .slice(0, 20)
     .map(j => jobAt(j, now));
@@ -734,6 +738,7 @@ function overview(q, mode) {
     recent,
     timeseries: series.map(p => ({ t: iso(p.bt), jobs_started: p.started, busy_runners: p.busy === null ? null : Math.round(p.busy * 100) / 100, online_runners: p.online === null ? null : round1(p.online), cpu_pct: p.cpu, outside_busy_runners: p.outside })),
     github: githubStatus(mode, now),
+    ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE } : {}),
     agents: agentCounts(machines, now),
     draining: machines.filter(hasDrain).map(m => drainSummary(m, drainView(data, m, now)))
       .sort((a, b) => a.machine_name.localeCompare(b.machine_name)),
@@ -1126,6 +1131,24 @@ function decodeCursor(c) {
   }
 }
 
+// The project filter (SPEC §7.1), checked like the server: repos= is
+// watched owner/repo names, at most 20; the one-repo repo= is any repo.
+// null: all projects.
+function repoFilter(q) {
+  const raw = q.get('repos') || '', one = q.get('repo') || '';
+  if (raw && one) throw new ApiError(400, 'bad_request', 'send repos or repo, not both');
+  const names = [...new Set((raw || one).split(',').map(s => s.trim().toLowerCase()).filter(Boolean))];
+  if (!names.length) return null;
+  if (!names.every(n => REPO_RE.test(n) && n.split('/').every(p => p.replace(/\./g, '')))) throw new ApiError(400, 'bad_request', 'repos must be owner/repo names');
+  if (names.length > 20) throw new ApiError(400, 'bad_request', 'at most 20 repos');
+  if (raw) {
+    const watched = new Set(state.cur.watched_repos.map(r => r.toLowerCase()));
+    if (!names.every(n => watched.has(n))) throw new ApiError(400, 'bad_request', 'repos must be watched repos');
+  }
+  return new Set(names);
+}
+const inFilter = (set, repo) => !set || set.has(String(repo).toLowerCase());
+
 function jobsList(q, mode) {
   const data = scenarioData(mode);
   const now = Date.now();
@@ -1136,7 +1159,7 @@ function jobsList(q, mode) {
   const offset = q.get('cursor') ? decodeCursor(q.get('cursor')) : 0;
   const f = k => q.get(k) || '';
   const want = {
-    repo: f('repo'), workflow: f('workflow'), name: f('name'), machine: f('machine'),
+    repos: repoFilter(q), workflow: f('workflow'), name: f('name'), machine: f('machine'),
     ran_on: f('ran_on'), provider: f('provider'), status: f('status'), conclusion: f('conclusion'), branch: f('branch'),
   };
   const rows = [];
@@ -1144,7 +1167,7 @@ function jobsList(q, mode) {
     if (j.skipped || j.created < from) continue; // skipped jobs are excluded everywhere (SPEC §6)
     const v = jobAt(j, now);
     if (!v) continue;
-    if (want.repo && v.repo !== want.repo) continue;
+    if (!inFilter(want.repos, v.repo)) continue;
     if (want.workflow && v.workflow !== want.workflow) continue;
     if (want.name && v.name !== want.name) continue;
     if (want.machine && v.machine_id !== want.machine) continue;
