@@ -90,3 +90,67 @@ func TestJobsPageHasNoRepoDropdown(t *testing.T) {
 		t.Fatal("repos.js still links to Jobs with ?repo=")
 	}
 }
+
+// Back and Forward restore each history entry's filter, All projects
+// included (SPEC §7.1): apply acme/web on Overview, Back is All projects
+// again, Forward is acme/web; only a fresh visit uses the remembered one.
+func TestProjectFilterBackForward(t *testing.T) {
+	got := runJS(t, `
+const entries = [{ url: "#/overview", state: null }];
+let at = 0;
+const store = new Map();
+globalThis.window = globalThis;
+globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
+globalThis.sessionStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.history = {
+  get state() { return entries[at].state; },
+  replaceState(s, _, url) { entries[at] = { url: url ?? entries[at].url, state: s }; },
+  back() { at--; }, forward() { at++; },
+};
+Object.defineProperty(globalThis, "location", { value: {
+  search: "",
+  get hash() { return entries[at].url; },
+  set hash(v) { entries.splice(at + 1); entries.push({ url: v, state: null }); at++; },
+} });
+globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ watched_repos: ["acme/web", "acme/api"] }) });
+const projects = await import("./js/projects.js");
+const ctxOf = () => ({
+  query: new URLSearchParams(location.hash.split("?")[1] || ""),
+  setQuery(next) {
+    const q = new URLSearchParams(location.hash.split("?")[1] || "");
+    for (const [k, v] of Object.entries(next)) { if (v === null || v === "") q.delete(k); else q.set(k, v); }
+    const qs = q.toString().replace(/%2F/gi, "/").replace(/%2C/gi, ",");
+    location.hash = location.hash.split("?")[0] + (qs ? "?" + qs : "");
+  },
+  reload() {},
+});
+const show = async step => {
+  const sel = await projects.selection(ctxOf());
+  console.log(step + ": " + (sel.repos.join(",") || "all") + " " + location.hash);
+};
+await show("visit");
+projects.setRepos(ctxOf(), ["acme/web"]);
+await show("apply");
+history.back();
+await show("back");
+history.forward();
+await show("forward");
+location.hash = "#/jobs";
+await show("fresh visit");
+history.back(); history.back();
+await show("back twice");
+location.hash = "#/repos";
+await show("fresh visit after all");`)
+	want := strings.Join([]string{
+		"visit: all #/overview",
+		"apply: acme/web #/overview?repos=acme/web",
+		"back: all #/overview",
+		"forward: acme/web #/overview?repos=acme/web",
+		"fresh visit: acme/web #/jobs?repos=acme/web",
+		"back twice: all #/overview",
+		"fresh visit after all: all #/repos",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}

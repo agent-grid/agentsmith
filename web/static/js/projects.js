@@ -36,27 +36,37 @@ function remember(v) {
   } catch { /* storage off: the URL still carries the filter */ }
 }
 
-// selection(ctx, { legacy }) → { repos, watched }. Applies the remembered
-// filter, writes the result into the URL (without a navigation) and keeps
-// the remembered one in step. legacy: the page's old one-repo ?repo= is
-// read as the filter and replaced by repos=.
+// The filter recorded in the current history entry, or null.
+function entryFilter() {
+  const st = history.state;
+  return st && typeof st.projects === 'string' ? st.projects : null;
+}
+
+// selection(ctx, { legacy }) → { repos, watched }. Applies the URL, else
+// this history entry's own filter, else the remembered one; writes the
+// result into the URL (without a navigation) and into the history entry,
+// so Back and Forward return to it (All projects included), and keeps the
+// remembered one in step. legacy: the page's old one-repo ?repo= is read
+// as the filter and replaced by repos=.
 export async function selection(ctx, { legacy = false } = {}) {
   const watched = await watchedRepos();
   const q = ctx.query;
   const r = resolve({
     urlRepos: q.has('repos') ? q.get('repos') : null,
     urlRepo: legacy ? q.get('repo') : null,
+    entry: entryFilter(),
     stored: stored(),
     watched,
   });
   if (r.remember !== null) remember(r.remember);
   const hadLegacy = legacy && q.has('repo');
-  if ((q.get('repos') || '') !== r.url || (q.has('repos') && !r.url) || hadLegacy) {
-    if (hadLegacy) q.delete('repo');
-    if (r.url) q.set('repos', r.url); else q.delete('repos');
-    const base = location.hash.split('?')[0] || '#/overview';
-    const qs = q.toString().replace(/%2F/gi, '/').replace(/%2C/gi, ',');
-    history.replaceState(history.state, '', qs ? `${base}?${qs}` : base);
+  if (hadLegacy) q.delete('repo');
+  if (r.url) q.set('repos', r.url); else q.delete('repos');
+  const base = location.hash.split('?')[0] || '#/overview';
+  const qs = q.toString().replace(/%2F/gi, '/').replace(/%2C/gi, ',');
+  const url = qs ? `${base}?${qs}` : base;
+  if (url !== location.hash || entryFilter() !== r.url) {
+    history.replaceState({ ...(history.state || {}), projects: r.url }, '', url);
   }
   return { repos: r.repos, watched: watched || [] };
 }

@@ -3,7 +3,11 @@
 // watched repos.
 //
 // - The URL's repos= wins; a link with it becomes the remembered filter.
-// - Without repos=, the remembered filter applies and is written into the URL.
+// - Without repos=, the history entry's own filter (history.state, set when
+//   the entry was shown) applies: Back to an unfiltered page means All
+//   projects. It becomes the remembered filter.
+// - Without either (a fresh visit), the remembered filter applies and is
+//   written into the URL.
 // - The old one-repo ?repo= (Jobs links) reads as repos= with that repo.
 // - Names are lower case, sorted, at most MAX; anything that isn't
 //   owner/repo, and any repo that isn't watched, is dropped.
@@ -30,13 +34,16 @@ export function parse(raw) {
 }
 
 // resolve → { repos, url, remember }
+//   entry     the filter recorded in this history entry ('' for All
+//             projects), or null for a fresh entry
 //   url       the repos= value the URL should carry ('' for none)
 //   remember  the value to store ('' clears it), or null to leave it
 // watched null (unknown, e.g. settings failed to load) keeps every name.
-export function resolve({ urlRepos, urlRepo, stored, watched }) {
+export function resolve({ urlRepos, urlRepo, entry = null, stored, watched }) {
   const fromURL = urlRepos !== null && urlRepos !== undefined;
   const fromLegacy = !fromURL && !!urlRepo;
-  let repos = parse(fromURL ? urlRepos : fromLegacy ? urlRepo : stored);
+  const fromEntry = !fromURL && !fromLegacy && typeof entry === 'string';
+  let repos = parse(fromURL ? urlRepos : fromLegacy ? urlRepo : fromEntry ? entry : stored);
   if (watched) {
     const w = new Set(watched.map(r => String(r).toLowerCase()));
     repos = repos.filter(r => w.has(r));
