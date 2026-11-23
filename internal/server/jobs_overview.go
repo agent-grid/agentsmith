@@ -155,6 +155,9 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 	if err != nil {
 		return out, err
 	}
+	if out.Exposed, err = s.repoExposures(ctx); err != nil {
+		return out, err
+	}
 	var fleet analytics.Population
 	out.Providers = providerUsage(records)
 	for _, job := range records {

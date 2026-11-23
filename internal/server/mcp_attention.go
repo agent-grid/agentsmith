@@ -218,6 +218,27 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		}
 	}
 
+	// repo_exposed (SPEC.md §3.5): critical when public or fork-PR, a
+	// warning when unknown. Nothing is stopped automatically.
+	exposed, err := s.repoExposures(ctx)
+	if err != nil {
+		return out, err
+	}
+	for _, e := range exposed {
+		fresh(mcp.KindRepoExposed, e.CheckedAt)
+		sev, summary := mcp.SeverityCritical, fmt.Sprintf("A repo with runners created by Agent Smith on %d machines is public or runs fork pull request workflows: fork code can reach those machines. Drain them.", len(e.Machines))
+		if e.State == api.ExposureUnknown {
+			sev, summary = mcp.SeverityWarning, fmt.Sprintf("A repo with runners created by Agent Smith on %d machines could not be confirmed private without fork pull request workflows.", len(e.Machines))
+		}
+		next := mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}
+		if len(e.Machines) > 0 {
+			next = machineNext(e.Machines[0].ID)
+		}
+		add(mcp.AttentionItem{ID: mcp.KindRepoExposed + ":" + e.Repo, Kind: mcp.KindRepoExposed, Severity: sev,
+			Subject: mcp.Subject{Repo: mcp.Clean(e.Repo)}, Since: mcp.TimePtr(e.CheckedAt), Summary: summary,
+			Evidence: mcp.Evidence{Exposure: e.State, RunnersAffected: len(e.Machines)}, Next: next})
+	}
+
 	// queue_rising
 	fresh(mcp.KindQueueRising, status.LastSuccessAt)
 	if err := s.attentionQueue(ctx, now, add); err != nil {

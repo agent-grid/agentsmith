@@ -369,6 +369,7 @@ func (s *Server) handleMachineRevoke(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
+	s.endMachineOrders(r.Context(), id, api.ProvisionCancelled, "machine revoked")
 	s.Log.Info("machine revoked", "machine_id", id, "forced", req.Force)
 	w.WriteHeader(http.StatusNoContent)
 }

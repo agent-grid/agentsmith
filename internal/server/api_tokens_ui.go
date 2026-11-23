@@ -98,6 +98,12 @@ func (s *Server) handleAPITokenRevoke(w http.ResponseWriter, r *http.Request) {
 // password it carries (password(req)), with the login rate limit. It
 // answers the request itself and returns false on any failure.
 func (s *Server) passwordConfirmed(w http.ResponseWriter, r *http.Request, req any, password func() string, what string) bool {
+	return s.checkPassword(w, r, func() bool { return readObject(w, r, req, maxJSONBody) }, password, what)
+}
+
+// checkPassword is passwordConfirmed for a body already read: read (which
+// may be nil) runs under the login limiter before the check.
+func (s *Server) checkPassword(w http.ResponseWriter, r *http.Request, read func() bool, password func() string, what string) bool {
 	ip, now := clientIP(r), s.Now()
 	ok, retry := s.fleet.logins.admit(ip, now)
 	if !ok {
@@ -107,7 +113,7 @@ func (s *Server) passwordConfirmed(w http.ResponseWriter, r *http.Request, req a
 	}
 	failed := false
 	defer func() { s.fleet.logins.done(ip, failed, s.Now()) }()
-	if !readObject(w, r, req, maxJSONBody) {
+	if read != nil && !read() {
 		return false
 	}
 	hash, found, err := s.Store.AdminPasswordHash(r.Context())

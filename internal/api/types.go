@@ -407,6 +407,10 @@ type Overview struct {
 	Agents     AgentCounts     `json:"agents"` // drift and refusals; revoked machines left out
 	// Draining lists every machine with a drain, by name (SPEC.md §3.4).
 	Draining []DrainSummary `json:"draining"`
+	// Exposed lists repos with runners Agent Smith's orders created that
+	// turned public, run fork pull request workflows, or could not be
+	// checked (SPEC.md §3.5); the dashboard offers to drain their machines.
+	Exposed []RepoExposure `json:"exposed"`
 }
 
 // Drift values (AgentInfo.Drift): the server's comparison of the agent's

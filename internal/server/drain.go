@@ -268,6 +268,7 @@ func (s *Server) handleDrainPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.logDrain(id, change, store.ActorDashboard)
+	s.endMachineOrders(r.Context(), id, api.ProvisionRefused, "Draining")
 	if m, ok := s.machineOr404(w, r); ok {
 		writeJSON(w, http.StatusOK, m)
 	}
