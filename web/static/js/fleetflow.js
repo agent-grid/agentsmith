@@ -15,6 +15,7 @@ import { api } from './api.js';
 import { icon } from './status.js';
 import { lucide } from './icons/lucide.js';
 import * as kit from './kit/index.js';
+import { confirmPassword } from './confirmpw.js';
 import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from './ghstate.js';
 
 // timing.poll is how often the dialog re-reads; tests shorten it.
@@ -393,19 +394,16 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
   function credentialStep(rr) {
     const msg = h('div', { class: 'msg', role: 'status', 'aria-live': 'polite' });
     const submit = h('button', { class: 'btn primary', type: 'submit', disabled: !rr.watched }, 'Add runners');
-    let token = null, remember = null, password = null;
+    let token = null, remember = null;
     const fields = [];
     if (rr.credential === 'provision') {
       fields.push(h('p', { class: 'small' }, 'Using your remembered provision token. Forget it on the GitHub card in Settings.'));
     } else {
       token = h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', id: 'fleet-token', 'aria-label': 'GitHub token', placeholder: 'github_pat_…' });
       remember = h('input', { type: 'checkbox', id: 'fleet-remember' });
-      password = h('input', { type: 'password', autocomplete: 'current-password', id: 'fleet-password' });
-      const pwField = h('label', { class: 'field hidden' }, 'Admin password (to remember the token)', password);
       const link = h('a', { href: tokenLink(repo), target: '_blank', rel: 'noopener noreferrer' }, `Create a GitHub token for ${repo}`);
       const expiry = h('span', null, '1-day');
       remember.addEventListener('change', () => {
-        pwField.classList.toggle('hidden', !remember.checked);
         link.href = tokenLink(repo, remember.checked);
         expiry.textContent = remember.checked ? '30-day' : '1-day';
       });
@@ -413,8 +411,7 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
         h('p', null, link, h('span', { class: 'small muted' }, ' · opens GitHub with the name, owner, ', expiry, ' expiry and Administration: write filled in')),
         h('p', { class: 'small' }, 'Under ', h('strong', null, 'Repository access'), ', choose ', h('strong', null, 'Only select repositories'), ` and pick ${repo}. Then paste the token here.`),
         h('label', { class: 'field' }, 'Token', token),
-        h('label', { class: 'small row' }, remember, ' Remember this token (until it expires; needs the admin password)'),
-        pwField,
+        h('label', { class: 'small row' }, remember, ' Remember this token (until it expires; asks for the admin password)'),
         h('p', { class: 'small muted' }, 'Used once to check the repo and create one registration token per machine, then dropped. Never stored unless you tick Remember.'));
     }
     const form = h('form', { class: 'fleet-step', 'aria-label': 'GitHub token' }, h('h3', null, 'GitHub token'), ...fields, h('div', { class: 'dlg-actions' }, msg, submit));
@@ -426,16 +423,30 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
       if (token) {
         if (!token.value.trim()) { showError(msg, new Error(`Paste a GitHub token for ${repo}.`)); token.focus(); return; }
         req.token = token.value.trim();
-        if (remember.checked) { req.remember = true; req.password = password.value; }
+        if (remember.checked) req.remember = true;
       }
-      submit.disabled = true;
-      msg.className = 'msg'; msg.textContent = 'Checking the repo and creating registration tokens…';
-      try {
-        const st = await api.provision(repo, req);
+      msg.className = 'msg'; msg.textContent = '';
+      const done = st => {
         if (token) token.value = '';
-        if (password) password.value = '';
         note = tokenNote(req);
         showStatus(st.id, st);
+      };
+      // Remember stores a write credential: "Confirm it's you" asks for the
+      // admin password and sends it on this same request. Cancel keeps the
+      // form as it was.
+      if (req.remember) {
+        const out = await confirmPassword({
+          ctx, opener: submit, confirmLabel: 'Add runners',
+          why: 'Asked again because Remember stores a GitHub write token on the dashboard.',
+          action: password => api.provision(repo, { ...req, password }),
+        });
+        if (out) done(out.value);
+        return;
+      }
+      submit.disabled = true;
+      msg.textContent = 'Checking the repo and creating registration tokens…';
+      try {
+        done(await api.provision(repo, req));
       } catch (err) {
         submit.disabled = false;
         showError(msg, err);

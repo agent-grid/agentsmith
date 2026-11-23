@@ -116,7 +116,7 @@ export function handleFleet(method, p, body, mode) {
       if (!body || !(body.machines || []).length) throw new ApiError(400, 'bad_request', 'Choose between 1 and 50 machines.');
       if (!body.token) throw new ApiError(400, 'token_required', `Paste a GitHub token for ${repo}.`);
       if (body.token === 'public') throw new ApiError(409, 'public_repo', `${repo} is public: a pull request from a fork could run its code on your machines, so Agent Smith doesn't add self-hosted runners to public repos.`);
-      if (body.remember && body.password !== 'correct-horse') throw new ApiError(401, 'wrong_password', 'Wrong admin password.');
+      if (body.remember && (!body.password || body.password === 'wrong')) throw new ApiError(401, 'wrong_password', 'Wrong admin password.');
       st.request = newRequest(repo, body.machines, Date.now());
       return st.request;
     }

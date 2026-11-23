@@ -673,7 +673,7 @@ A provision order is the **second instruction** a server can give an agent, afte
    - **Use:** the token is used once for this request, only for `GET /repos/{o}/{r}`, the fork-PR policy read (below) and `POST /repos/{o}/{r}/actions/runners/registration-token`. Every reference to it is dropped when the last call returns. It is never written to the database, a log, a response or a URL, and the request body is never logged.
    - **Remember (off by default).**
      - **What it does:** stores the token as the existing provision token (write-only `secrets` row, removable in Settings).
-     - **What it asks for:** it stores a write credential, so it asks for the admin password, as API token creation does (§5.5).
+     - **What it asks for:** it stores a write credential, so it asks for the admin password, as API token creation does: Add runners with Remember ticked opens **Confirm it's you** (§5.5) with the button "Add runners", and only that confirm sends the request, with `remember` and `password` in the same body. The form has no password field; Cancel or a wrong password keeps the token and Remember as they were.
      - **How long it lasts:** a remembered token is kept only until it expires, and Settings shows the expiry date. When Remember is ticked, the link's suggested `expires_in` becomes 30 days, so remembering is useful. The user can still choose any expiry on GitHub.
 4. **Submit.** In order, before answering:
    1. The server checks every machine's eligibility again.
@@ -705,7 +705,7 @@ A provision order is the **second instruction** a server can give an agent, afte
 
    - **Agent-reported text:** `error` is one fixed-template line plus a cleaned excerpt, never raw `config.sh` output. Runner names are cleaned and capped as in §4.2, and both are shown as agent-reported text.
    - **Lifetime:** a request stays on the repo page until dismissed, or for 7 days.
-   - **Typed input is kept:** while the form is open, the eligibility refresh rebuilds only machine rows whose state changed; the token, Remember and password are never rebuilt. After submit the status says whether the pasted token was remembered or used once and dropped.
+   - **Typed input is kept:** while the form is open, the eligibility refresh rebuilds only machine rows whose state changed; the token and Remember are never rebuilt. After submit the status says whether the pasted token was remembered or used once and dropped.
 7. **Make it run.** Once one machine is `online`. Once a request registered runners (or a fleet runner for the repo is online), reopening the dialog shows the result and Make it run, with **Add runners on more machines**, not the form; the repo page shows Make it run under the status line too.
    - **The `runs-on:` line, exact.** It is `runs-on: [self-hosted, agentsmith]` when all chosen machines share an OS and arch. Otherwise there is one line per pool, such as `runs-on: [self-hosted, agentsmith, macOS, ARM64]`, with a sentence on why mixing pools needs the OS label.
    - **Before and after:** the repo's busiest workflow file. Its path comes from the jobs the server has, and the UI links to it on GitHub. The diff shows only the `runs-on:` line changed. The dashboard never edits the repo.
@@ -2079,7 +2079,7 @@ agentsmith mcp login <dashboard-url> [--allow-http]
   - expiry (30 days, 90 days, 1 year), with 90 days preselected;
   - access fixed at "Read only", with "Operate: later" shown disabled;
   - Create. It checks the fields, then opens **Confirm it's you** (below) with the button "Create token". Only that confirm sends `POST /api/ui/api-tokens`, with the password in the same request. Cancel returns to the form with its values; a wrong password keeps them too.
-- **Confirm it's you** is the one dialog for every action that asks for the admin password again (Create token; Forget the remembered runner token, §7). It holds one "Admin password" field with the login page's **Reset password** tip, one line saying why it asks ("Asked again so a signed-in browser alone cannot create a token."), Cancel, and a confirm button named after the action.
+- **Confirm it's you** is the one dialog for every action that asks for the admin password again (Create token; Forget the remembered runner token, §7; Remember on Run this repo on my fleet, §3.5). It holds one "Admin password" field with the login page's **Reset password** tip, one line saying why it asks ("Asked again so a signed-in browser alone cannot create a token."), Cancel, and a confirm button named after the action.
   - The password goes only on the request that does the action. The server checks it there (bcrypt, the login limiter). There is no separate check first and no verify endpoint. The field is cleared after every attempt and when the dialog closes.
   - A `401 wrong_password` keeps the dialog open, clears and refocuses the field, and says "Wrong admin password. Forgot it? Run `agentsmith server passwd` on the dashboard host. That signs everyone out and revokes every API token." A 429 says to wait a few minutes. Other errors show in the dialog too.
   - Enter confirms; Esc or Cancel closes it (not while the request runs, when its buttons show busy). Tab stays inside it, and focus returns to the button that opened it.
