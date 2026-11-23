@@ -54,7 +54,7 @@ flowchart LR
   BR["Browser<br/>admin"] -- "session cookie<br/>/api/ui/*" --> SRV
   AG -- "POST /api/agent/v1/heartbeat<br/>Bearer asa_…" --> SRV
   POLL -- "GET runs / jobs / runners<br/>poll token" --> API
-  SRV -- "POST registration-token (enroll only)<br/>provision token, else poll token" --> API
+  SRV -- "POST registration-token: at enroll (provision token, else poll token)<br/>and per machine for Run this repo on my fleet (pasted or remembered token only)" --> API
   RUN -- "long poll for jobs<br/>(runner's own credentials)" --> SVC
 ```
 
@@ -413,7 +413,8 @@ flowchart TB
 | `GET /repos/{o}/{r}/actions/runs/{id}/jobs?filter=all&per_page=100` | runs whose `updated_at` or `run_attempt` changed, and unfinished runs |
 | `GET /repos/{o}/{r}` | default branch, once a day |
 | `GET /repos/{o}/{r}/actions/runners?per_page=100` | every 5th cycle; a permission error (403/404) is recorded, not fatal |
-| `POST /repos/{o}/{r}/actions/runners/registration-token` | only at enroll with a runner spec |
+| `GET /repos/{o}/{r}` and `…/actions/permissions/fork-pr-workflows-private-repos` | hourly, for repos where Agent Smith's orders created runners: still private, no fork-PR workflows; a failed read counts as unknown |
+| `POST /repos/{o}/{r}/actions/runners/registration-token` | not by the poller: at enroll with a runner spec, and once per chosen machine when the admin runs a repo on the fleet (with the token pasted for that request, or the remembered provision token; never the poll token) |
 
 - Cycle gap: `poll_interval_s`, default 60, allowed 30–3600; saving settings or a token wakes the poller at once.
 - A per-token request cap and a reserve of GitHub's quota; rate limits (including secondary limits) pause the poller until GitHub's reset or retry time.
@@ -510,7 +511,7 @@ flowchart LR
   NM -- "no credential" --> PUB
   AG -- "Bearer asa_<br/>own machine only" --> HB
   DB -- "poll token: Actions read<br/>(+ Administration read for runners)" --> GHA
-  DB -- "registration: provision token,<br/>else poll token (Administration write)" --> GHA
+  DB -- "registration at enroll: provision token,<br/>else poll token; fleet flow: pasted or<br/>remembered token only (Administration write)" --> GHA
   RN -- "runner credentials" --> GHS
 ```
 
@@ -520,7 +521,7 @@ flowchart LR
 | Admin session | 32 random bytes in `as_session` (HttpOnly, SameSite=Strict, Secure under TLS) | the browser | everything under `/api/ui/*`: settings, GitHub tokens (write-only), join tokens, rename, revoke | read GitHub tokens back | 14 days; ends on logout, `server passwd` or `server init --force` |
 | Join token | `asj_` + 32 random bytes | the pasted command | enroll one machine per use; with a runner spec (single use, ≤ 1 h), also get one registration token for that repo | send heartbeats, read anything | default 1 use and 1 h |
 | Agent credential | `asa_` + 32 random bytes | `agent.json` on one machine | heartbeats for its own machine (machine id comes from the credential) | read dashboard data, mint GitHub tokens, act as another machine | until revoked |
-| GitHub poll token | PAT | `secrets.github_token`; sent only to GitHub | list runs and jobs (Actions read); list runners (needs Administration read); mint registration tokens when no provision token is set (needs Administration write) | | server keeps it until replaced or deleted; GitHub expiry applies |
+| GitHub poll token | PAT | `secrets.github_token`; sent only to GitHub | list runs and jobs (Actions read); list runners (needs Administration read); mint registration tokens at enroll when no provision token is set (needs Administration write); never for Run this repo on my fleet | | server keeps it until replaced or deleted; GitHub expiry applies |
 | GitHub provision token | PAT, optional | `secrets.github_provision_token`; sent only to GitHub | mint runner registration tokens (Administration write) | | same |
 | Registration token | from GitHub | memory of `agentsmith join` / `runner add` | register runners for one repo with `config.sh`; one token covers the requested count | | about 1 h (GitHub) |
 

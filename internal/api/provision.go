@@ -118,3 +118,29 @@ type ProvisionFirstJob struct {
 	DurationS *int64    `json:"duration_s,omitempty"`
 	URL       string    `json:"url,omitempty"`
 }
+
+// Repo exposure states (RepoExposure.State): a repo where Agent Smith's
+// orders registered runners turned public, enabled fork pull request
+// workflows, or could not be read (SPEC.md §3.5 "Limits → Repos").
+const (
+	ExposurePublic  = "public"
+	ExposureForkPR  = "fork_pr"
+	ExposureUnknown = "unknown"
+	ExposureSafe    = "safe"
+)
+
+// RepoExposure is one repo with order-created runners that is not known to
+// be safe: Overview.exposed and the what_needs_attention repo_exposed item.
+type RepoExposure struct {
+	Repo      string            `json:"repo"`
+	State     string            `json:"state"` // public | fork_pr | unknown
+	CheckedAt *time.Time        `json:"checked_at,omitempty"`
+	Machines  []ExposureMachine `json:"machines"` // where its order-created runners are; drain these
+}
+
+// ExposureMachine is a machine to offer to drain.
+type ExposureMachine struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Draining bool   `json:"draining"`
+}

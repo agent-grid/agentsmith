@@ -366,10 +366,13 @@ func (s *Store) ApplyProvisionReports(ctx context.Context, machineID string, rep
 			return nil, err
 		}
 		accepted = append(accepted, o.ID)
-		if !OrderOpen(o.State) && o.State != api.ProvisionExpired && o.State != api.ProvisionCancelled {
-			continue // final already
+		// A final state the agent reported is never moved again. One the
+		// server set without a report (expired, cancelled, or refused for a
+		// drain) yields to a late report: the agent picked it up after all,
+		// so what it did is tracked from here.
+		if !OrderOpen(o.State) && o.ReportedAt != nil {
+			continue
 		}
-		// An expired order the agent picked up after all is tracked from here.
 		names, _ := json.Marshal(nonNilStrings(rp.RunnerNames))
 		ids := rp.RunnerIDs
 		if ids == nil {
@@ -590,4 +593,55 @@ func (s *Store) ProvisionAudit(ctx context.Context) ([]AuditRow, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// ProvisionedRepos returns the repos where an order registered runners on a
+// machine that is not revoked: the repos whose exposure the poller watches
+// (SPEC.md §3.5 "Limits → Repos").
+func (s *Store) ProvisionedRepos(ctx context.Context) ([]string, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT DISTINCT o.repo FROM provision_orders o JOIN machines m ON m.id = o.machine_id
+		WHERE o.kind = 'add' AND o.state = 'registered' AND m.revoked_at IS NULL ORDER BY o.repo`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var r string
+		if err := rows.Scan(&r); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ProvisionedMachines returns the machines (not revoked) where an order
+// registered runners for repo, by display name.
+func (s *Store) ProvisionedMachines(ctx context.Context, repo string) ([]MachineRow, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+prefixed("m.", machineCols)+` FROM machines m WHERE m.revoked_at IS NULL AND m.id IN
+		(SELECT machine_id FROM provision_orders WHERE kind = 'add' AND state = 'registered' AND repo = ?)
+		ORDER BY m.display_name COLLATE NOCASE, m.id`, repo)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MachineRow
+	for rows.Next() {
+		m, err := scanMachine(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// prefixed puts p before each comma-separated column name.
+func prefixed(p, cols string) string {
+	parts := strings.Split(cols, ",")
+	for i, c := range parts {
+		parts[i] = p + strings.TrimSpace(c)
+	}
+	return strings.Join(parts, ", ")
 }

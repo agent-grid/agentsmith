@@ -29,6 +29,8 @@ type fakeGitHubRepo struct {
 	visibility string
 	forkPR     bool
 	mintStatus int // 0: mint succeeds
+	readStatus int // 0: the repo read succeeds
+	reads      atomic.Int32
 	mints      atomic.Int32
 	mu         sync.Mutex
 	auth       []string
@@ -44,11 +46,19 @@ func (e *testEnv) fakeProvisionGitHub(f *fakeGitHubRepo) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		f.mu.Lock()
+		visibility, forkPR, readStatus := f.visibility, f.forkPR, f.readStatus
+		f.mu.Unlock()
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/web":
-			testJSON(e.t, w, map[string]any{"default_branch": "main", "private": f.visibility != "public", "visibility": f.visibility})
+			f.reads.Add(1)
+			if readStatus != 0 {
+				w.WriteHeader(readStatus)
+				return
+			}
+			testJSON(e.t, w, map[string]any{"default_branch": "main", "private": visibility != "public", "visibility": visibility})
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/web/actions/permissions/fork-pr-workflows-private-repos":
-			testJSON(e.t, w, map[string]any{"run_workflows_from_fork_pull_requests": f.forkPR})
+			testJSON(e.t, w, map[string]any{"run_workflows_from_fork_pull_requests": forkPR})
 		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/web/actions/runners/registration-token":
 			if f.mintStatus != 0 {
 				w.WriteHeader(f.mintStatus)

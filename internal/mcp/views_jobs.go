@@ -321,6 +321,7 @@ type Evidence struct {
 	Rejected        string `json:"rejected,omitempty"`
 	SinceSuccessS   *int64 `json:"since_success_s,omitempty"`
 	SyncError       string `json:"sync_error,omitempty"`
+	Exposure        string `json:"exposure,omitempty"` // repo_exposed: public | fork_pr | unknown
 	RunnersAffected int    `json:"affected"`
 }
 
@@ -370,6 +371,10 @@ const (
 	KindAgentBehind     = "agent_behind"
 	KindDiskFull        = "disk_full"
 	KindGitHubSyncStale = "github_sync_stale"
+	// KindRepoExposed: a repo with runners Agent Smith's orders created is
+	// public, runs fork pull request workflows, or could not be checked
+	// (SPEC.md §3.5).
+	KindRepoExposed = "repo_exposed"
 
 	SeverityCritical = "critical"
 	SeverityWarning  = "warning"
@@ -377,7 +382,7 @@ const (
 )
 
 // AttentionKinds lists every kind, in the order Checked reports them.
-var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale}
+var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindRepoExposed}
 
 // ---------------------------------------------------------------------------
 // Schemas.
@@ -516,7 +521,8 @@ var AttentionSchema = Obj(map[string]Schema{
 			"silence_s": Int(""), "runners_online_24h": Int(""), "queue_p95_s": Int(""), "baseline_p95_s": Int(""),
 			"jobs": Int(""), "wait_s": Int(""), "load_pct": Num(""), "peak_hour_utilization_pct": Num(""),
 			"disk_pct": Num(""), "agent_version": Str(""), "server_version": Str(""), "rejected": Str(""),
-			"since_success_s": Int(""), "sync_error": Str(""), "affected": Int("Runners or jobs affected."),
+			"since_success_s": Int(""), "sync_error": Str(""), "exposure": Enum("repo_exposed: why.", "public", "fork_pr", "unknown"),
+			"affected": Int("Runners, jobs or machines affected."),
 		}, "affected"),
 		"next": Obj(map[string]Schema{"tool": Str(""), "args": Schema{"type": "object"}}, "tool", "args"),
 	}, "id", "kind", "severity", "subject", "summary", "evidence", "next"), "Most severe first."),

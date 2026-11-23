@@ -46,6 +46,10 @@ type provState struct {
 	mu     sync.Mutex
 	tokens map[string]string // order id → registration (or removal) token
 
+	// beforeCreate, when set, runs just before the request is stored.
+	// Tests use it to open a competing request at the last step.
+	beforeCreate func()
+
 	// Request timestamps for the rate limits.
 	byRepo map[string][]time.Time
 	all    []time.Time
@@ -141,6 +145,8 @@ func (p *provState) admit(repo string, now time.Time) time.Duration {
 	p.byRepo[repo] = append(p.byRepo[repo], now)
 	return 0
 }
+
+var errProvisionClient = errors.New("could not set up the GitHub client for this request")
 
 var orderIDRE = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
@@ -552,13 +558,6 @@ func (s *Server) createProvision(ctx context.Context, repo string, req api.Provi
 	if err != nil {
 		return zero, err
 	}
-	if req.Remember {
-		if err := s.Store.PutSecret(ctx, store.SecretGitHubProvisionToken, token); err != nil {
-			return zero, err
-		}
-	}
-	token = ""
-
 	now := s.Now()
 	reqID, err := newOrderID()
 	if err != nil {
@@ -580,6 +579,9 @@ func (s *Server) createProvision(ctx context.Context, repo string, req api.Provi
 			Count: counts[m.ID], Labels: labels, ExpiresAt: exp})
 		allow[id], acks[id] = m.allow, ack[m.ID]
 	}
+	if s.prov.beforeCreate != nil {
+		s.prov.beforeCreate()
+	}
 	err = s.Store.CreateProvisionRequest(ctx, store.ProvisionCreate{Request: row, Allow: allow, Ack: acks, Actor: store.ActorDashboard, IP: ip})
 	if errors.Is(err, store.ErrProvisionOpen) {
 		return zero, provErr(http.StatusConflict, "request_open", "A request for %s or one of these machines is still open.", repo)
@@ -589,6 +591,19 @@ func (s *Server) createProvision(ctx context.Context, repo string, req api.Provi
 	}
 	for i, o := range row.Orders {
 		s.prov.put(o.ID, tokens[i])
+	}
+	// Remembered only once the request exists, so a request refused at the
+	// last step (another one opened first) stores nothing.
+	if req.Remember {
+		if err := s.Store.PutSecret(ctx, store.SecretGitHubProvisionToken, token); err != nil {
+			return zero, err
+		}
+	}
+	token = ""
+	// The live checks at mint just passed: the exposure watch starts from a
+	// known-safe reading.
+	if err := s.saveExposure(ctx, repo, api.ExposureSafe, now); err != nil {
+		return zero, err
 	}
 	s.Log.Info("provision request created", "request_id", reqID, "repo", repo, "machines", len(row.Orders))
 	stored, err := s.Store.GetProvisionRequest(ctx, reqID)
@@ -604,7 +619,9 @@ func (s *Server) createProvision(ctx context.Context, repo string, req api.Provi
 func (s *Server) provisionMint(ctx context.Context, token, repo string, n int) ([]string, []time.Time, error) {
 	client, err := github.New(s.jobs.githubBase, token, api.Version)
 	if err != nil {
-		return nil, nil, err
+		// A fixed error: nothing from the setup (which saw the token)
+		// reaches a log or a response.
+		return nil, nil, errProvisionClient
 	}
 	// The request's own budget, never the poller's.
 	s.configureGitHubBudget(client, budgetKey(token), nil)

@@ -308,6 +308,11 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 			}
 		}
 	}
+	// Repos with order-created runners: still private, no fork-PR
+	// workflows (SPEC.md §3.5). Hourly per repo, before the backfill.
+	if p.checkExposure() {
+		return
+	}
 	p.backfill(repos)
 	for _, repo := range repos {
 		if !repo.listedOK {
