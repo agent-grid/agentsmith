@@ -3,13 +3,14 @@
 // two can't drift.
 //
 //   connectSetup(url, { primary, insecure }) → <div class="cs">
+//     card      the Settings card: no token yet, so step 1 says to create one
 //     insecure  warn about plain http above the steps (default: plainHTTP())
 //     primary  style the Copy prompt button as the view's primary action
 //              (the Created view); Settings keeps one primary per page.
 //
 // The lead option is a setup prompt the user pastes into their agent. The
 // token is never in it, and never reaches this module at all: the user saves
-// it in their own terminal with `agentsmith mcp login` (a hidden prompt), and
+// it in a terminal on the agent's machine with `agentsmith mcp login` (a hidden prompt), and
 // the bridge reads the saved file itself, so the token never lands in the
 // agent's transcript or history. Agent shells have no terminal the user can
 // type into, so the agent can't run that login for them.
@@ -74,7 +75,7 @@ export function setupPrompt(url) {
       `${url}/dl/agentsmith-<os>-<arch>` + ' (os: darwin or linux; arch: amd64 or arm64) and ' +
       `${url}/dl/checksums.txt` + ', check the SHA-256 against checksums.txt, and install it as ~/.local/bin/agentsmith (mode 755).',
     '2. Check whether a token is saved: `test -f ~/.config/agentsmith/mcp-token` (existence only; do not open it). ' +
-      `If it is missing, stop and ask me to run \`${sn.login}\` in my own terminal, paste the token at its hidden prompt, and reply "done".`,
+      `If it is missing, stop and ask me to run \`${sn.login}\` in a terminal on this machine (the one you run on), paste the token at its hidden prompt, and reply "done".`,
     '3. Work out which client you are and add the server with its command. The bridge reads the saved token itself.',
     `   - Claude Code: \`${claude.bridge}\``,
     `   - Codex: \`${codex.bridge}\``,
@@ -107,7 +108,6 @@ function step(n, label, ...body) {
     h('div', { class: 'cs-step-body' }, h('div', { class: 'cs-label' }, label), body));
 }
 
-// The two steps for one client.
 // True when this page came over plain http from anywhere but this machine.
 // The dashboard then warns once, above every choice: the bridge and the HTTP
 // form alike send the token to this address, so it is unencrypted unless the
@@ -119,34 +119,37 @@ export function plainHTTP(loc = globalThis.location) {
   return !(host === 'localhost' || host === '::1' || /^127\./.test(host));
 }
 
+// One client by hand. Step 1 above (mcp login) is shown once: the bridge
+// clients replace only step 2. HTTP needs no login, so it has its own two
+// steps.
 export function manualSteps(url, key) {
   const sn = snippets(url);
   const [claude, codex, grid] = sn.clients;
-  const save = step(1, 'Save the token on the agent\'s machine', kit.commandBox({ text: sn.login, label: 'Copy the login command' }));
   switch (key) {
     case 'codex':
-      return [save, step(2, 'Add the server to Codex', kit.commandBox({ text: codex.bridge, label: 'Copy the Codex command' }))];
+      return [step(2, 'Instead of the prompt, add the server to Codex', kit.commandBox({ text: codex.bridge, label: 'Copy the Codex command' }))];
     case 'agentgrid':
-      return [save, step(2, 'Add the server to a Claude worker\'s role',
+      return [step(2, 'Instead of the prompt, add the server to a Claude worker\'s role',
         h('div', { class: 'small muted cs-note' }, grid.note),
         kit.commandBox({ text: grid.bridge, label: 'Copy the AgentGrid server entry' }))];
     case 'http':
       return [
-        step(1, 'In the shell that starts the client, set AGENTSMITH_MCP_TOKEN (asked hidden)', kit.commandBox({ text: sn.httpEnv, label: 'Copy the command' }),
+        step(1, 'Instead of step 1 above: in the shell that starts the client, set AGENTSMITH_MCP_TOKEN (asked hidden)', kit.commandBox({ text: sn.httpEnv, label: 'Copy the command' }),
           h('div', { class: 'small muted cs-note' }, 'Every process from that shell can read it, the agent\'s tool shells too; when you are done, ',
             h('code', null, 'unset AGENTSMITH_MCP_TOKEN'), '.')),
         step(2, 'Add the server to the client', sn.http.map(x => kit.commandBox({ text: x.text, label: `Copy the ${x.name} setup`, title: x.name }))),
       ];
     default:
-      return [save, step(2, 'Add the server to Claude Code', kit.commandBox({ text: claude.bridge, label: 'Copy the Claude Code command' }))];
+      return [step(2, 'Instead of the prompt, add the server to Claude Code', kit.commandBox({ text: claude.bridge, label: 'Copy the Claude Code command' }))];
   }
 }
 
-export function connectSetup(url, { primary = true, insecure = plainHTTP() } = {}) {
+export function connectSetup(url, { primary = true, card = false, insecure = plainHTTP() } = {}) {
   const sn = snippets(url);
   const prompt = setupPrompt(url);
 
-  // Lead: step 1 in your own terminal, step 2 the prompt.
+  // Lead: step 1 on the agent's machine, step 2 the prompt. On the card no
+  // token exists yet, so step 1 starts with creating one.
   const live = h('span', { class: 'cs-live small muted', 'aria-live': 'polite' });
   const copyPrompt = h('button', { class: primary ? 'btn primary' : 'btn', type: 'button', id: 'cs-copy-prompt' }, 'Copy setup prompt for your agent');
   const pre = h('pre', { class: 'cs-prompt-text' }, prompt);
@@ -170,7 +173,10 @@ export function connectSetup(url, { primary = true, insecure = plainHTTP() } = {
     live.textContent = 'Selected: press ⌘C or Ctrl+C.';
   });
   const quick = h('ol', { class: 'cs-steps' },
-    step(1, 'In your own terminal, save the token (it asks for it, hidden)', kit.commandBox({ text: sn.login, label: 'Copy the login command' })),
+    step(1, card
+      ? 'Create a token above, then save it in a terminal on the machine where your agent runs (it asks for it, hidden)'
+      : 'In a terminal on the machine where your agent runs, save the token (it asks for it, hidden)',
+    kit.commandBox({ text: sn.login, label: 'Copy the login command' })),
     step(2, 'Paste this prompt into Claude Code, Codex or an AgentGrid agent: it connects itself',
       h('div', { class: 'row cs-prompt-row' }, copyPrompt, live), show));
 
@@ -213,7 +219,7 @@ export function connectSetup(url, { primary = true, insecure = plainHTTP() } = {
     ? h('p', { class: 'cs-warn', role: 'note' }, lucide('circle-alert'),
       'This dashboard uses plain HTTP: the token is sent unencrypted unless the network itself is encrypted (for example a tailnet).')
     : null;
-  const el = h('div', { class: 'cs' }, warn, quick, manual);
+  const el = h('div', { class: ['cs', card ? 'cs-card' : null] }, warn, quick, manual);
   el.pick = key => pick(key, true);
   el.prompt = prompt;
   return el;

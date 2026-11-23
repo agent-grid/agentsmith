@@ -125,8 +125,7 @@ export function connectCard(ctx, st, { demo = false, create = '', created = null
     demo ? h('p', { class: 'small muted' }, 'Demo mode: at most 3 tokens, each expiring in a day. The agent sees the demo\'s fake fleet.') : null,
     h('div', { class: 'row ca-head' }, h('h3', null, 'API tokens'), h('span', { class: 'spacer', style: 'flex:1' }), createBtn),
     list, msg,
-    h('div', { class: 'row ca-head' }, h('h3', null, 'Connect your agent')),
-    connectSetup(url, { primary: false })].filter(Boolean));
+    connectSetup(url, { primary: false, card: true })].filter(Boolean));
   const loaded = reload();
   const section = h('section', { class: 'panel', id: 'connect-agent', 'data-scope': 'panel:Connect an agent' },
     h('div', { class: 'panel-head' }, h('h2', null, 'Connect an agent'), h('span', { class: 'spacer' })),
@@ -161,7 +160,14 @@ export function openCreate(ctx, { url, demo, opener, onCreated, name: preset = '
     h('div', { class: 'dlg-actions' }, msg, submit));
 
   const close = h('button', { class: 'btn icon dlg-x', type: 'button', 'aria-label': 'Close', title: 'Close' }, lucide('x'));
-  const head = h('div', { class: 'row dlg-head' }, h('h2', null, 'Create token'), h('span', { class: 'spacer', style: 'flex:1' }), close);
+  const title = h('h2', null, 'Create token');
+  const head = h('div', { class: 'row dlg-head' }, title, h('span', { class: 'spacer', style: 'flex:1' }), close);
+  // Once the token exists the dialog says so.
+  const showCreated = out => {
+    title.textContent = 'Token created';
+    d.setAttribute('aria-label', 'Token created');
+    body.replaceChildren(createdView(out, url || String(out.mcp_url || '').replace(/\/mcp$/, ''), () => d.close()));
+  };
   const body = h('div', { class: 'ca-body' }, form);
   const d = h('dialog', { class: 'dlg dlg-wide', id: 'ca-dialog', 'aria-label': 'Create token' }, head, body);
   let created = false;
@@ -189,7 +195,7 @@ export function openCreate(ctx, { url, demo, opener, onCreated, name: preset = '
     });
     if (!out) return; // Cancel: the form keeps its values.
     created = true;
-    body.replaceChildren(createdView(out.value, url || String(out.value.mcp_url || '').replace(/\/mcp$/, ''), () => d.close()));
+    showCreated(out.value);
     // The Create button is gone: focus the token's Copy.
     const first = body.querySelector('button');
     if (first) first.focus();
@@ -200,7 +206,7 @@ export function openCreate(ctx, { url, demo, opener, onCreated, name: preset = '
   d.showModal();
   if (shown) {
     created = true;
-    body.replaceChildren(createdView(shown, url, () => d.close()));
+    showCreated(shown);
     const first = body.querySelector('button');
     if (first) first.focus();
   } else {

@@ -137,13 +137,65 @@ console.log("DETECT:" + [P("http:", "dash.example.com"), P("http:", "localhost")
 `)
 	for _, want := range []string{
 		"STEP1:true:true",
-		// One warning for every choice; every copy control stays: login and prompt, then the two steps (HTTP has two configs).
-		"PLAIN:claude=1/4,codex=1/4,agentgrid=1/4,http=1/5",
+		// One warning for every choice; every copy control stays: login, prompt and the client's command (HTTP: its env line and two configs).
+		"PLAIN:claude=1/3,codex=1/3,agentgrid=1/3,http=1/5",
 		"FIRST:true", "HTTP_CMDS:true:true", "SAFE:false",
 		"DETECT:true,false,false,false,false",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("lacks %q:\n%s", want, out)
 		}
+	}
+}
+
+// Review follow-ups (slot 2 on #173): the login command shows once with "Set
+// up by hand" open; step 1 says where it runs; the card says to create a
+// token first; the dialog title says "Token created" once it exists.
+func TestConnectSetupWordingAndOneLogin(t *testing.T) {
+	out := runConnectJS(t, setupDOM+`
+const { connectSetup } = await import("./js/connectsetup.js");
+const { openCreate } = await import("./js/pages/connect.js");
+const url = "https://agentsmith.example.com";
+const login = snippets(url).login;
+const all = n => [n, ...(n.kids || []).flatMap(all)];
+const el = connectSetup(url, { insecure: false });
+find(el, n => n.tag === "details" && n.classList.contains("cs-manual")).open = true;
+const counts = [];
+for (const c of ["claude", "codex", "agentgrid", "http"]) {
+  el.pick(c);
+  counts.push(c + "=" + all(el).filter(n => n.tag === "pre" && !n.classList.contains("cs-prompt-text") && n.textContent.trim() === login).length);
+}
+console.log("LOGIN_BOXES:" + counts.join(","));
+console.log("WHERE:" + text(el).includes("In a terminal on the machine where your agent runs, save the token") + ":" + text(el).includes("own terminal"));
+const card = connectSetup(url, { card: true, insecure: false });
+console.log("CARD:" + text(card).includes("Create a token above, then save it in a terminal on the machine where your agent runs"));
+console.log("PROMPT:" + el.prompt.includes("in a terminal on this machine") + ":" + el.prompt.includes("own terminal"));
+const d = openCreate(ctx, { url, opener: null, created: { token: "ask_TESTTOKEN", expires_at: new Date(Date.now() + 864e5).toISOString() } });
+const h2 = find(d, n => n.tag === "h2");
+console.log("TITLE:" + text(h2) + ":" + d.attrs["aria-label"]);
+`)
+	for _, want := range []string{
+		"LOGIN_BOXES:claude=1,codex=1,agentgrid=1,http=1",
+		"WHERE:true:false", "CARD:true", "PROMPT:true:false",
+		"TITLE:Token created:Token created",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// The Settings card has one heading for this ("Connect an agent"), not a
+// second "Connect your agent" inside it.
+func TestCardHasOneHeading(t *testing.T) {
+	out := runConnectJS(t, setupDOM+`
+const card = connectCard(ctx, { public_url: "https://agentsmith.example.com" });
+await card.loaded;
+const heads = [];
+(function walk(n) { if (/^h[1-6]$/.test(n.tag)) heads.push(text(n)); (n.kids || []).forEach(walk); })(card);
+console.log("HEADS:" + JSON.stringify(heads));
+`)
+	if !strings.Contains(out, `HEADS:["Connect an agent","API tokens"]`) {
+		t.Fatalf("headings: %s", out)
 	}
 }

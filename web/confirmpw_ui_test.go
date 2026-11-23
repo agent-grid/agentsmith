@@ -47,6 +47,9 @@ await tick();
 console.log("AFTER_WRONG_OPEN:" + !!byId("confirm-password") + ":pw=" + JSON.stringify(pwInput().value));
 console.log("AFTER_WRONG_ERR:" + text(find(byId("confirm-password"), n => n.attrs && n.attrs.role === "alert")));
 console.log("KEPT:" + byId("ca-name").value + ":" + byId("ca-expiry").value);
+const errEl = find(byId("confirm-password"), n => n.attrs && n.attrs.role === "alert");
+const bad = find(errEl, n => n.classList.contains("cpw-bad")), hint = find(errEl, n => n.classList.contains("cpw-hint"));
+console.log("STYLE:" + errEl.classList.contains("err") + ":" + text(bad) + ":" + text(hint).startsWith("Forgot it?"));
 
 fire(button(byId("confirm-password"), "Cancel"), "click");
 console.log("AFTER_CANCEL:" + !!byId("confirm-password") + ":" + !!byId("ca-dialog") + ":" + byId("ca-name").value + ":" + byId("ca-expiry").value);
@@ -67,6 +70,8 @@ console.log("EVENTS:[" + events.join(",") + "]");
 		`AFTER_WRONG_OPEN:true:pw=""`,
 		"Wrong admin password. Forgot it? Run agentsmith server passwd on the dashboard host. That signs everyone out and revokes every API token.",
 		"KEPT:agent-1:30",
+		// Only "Wrong admin password." is red; the reset help is muted.
+		"STYLE:false:Wrong admin password.:true",
 		"AFTER_CANCEL:false:true:agent-1:30",
 		"AFTER_RIGHT:false:true",
 		`CALLS:["wrong","right"]`,
