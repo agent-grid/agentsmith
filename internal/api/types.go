@@ -403,12 +403,16 @@ type Overview struct {
 	OtherMinutes   float64    `json:"other_minutes"`   // ran_on = other
 	// Providers is minutes and jobs per provider outside the fleet, in
 	// provider display order, providers with no jobs left out.
-	Providers  []ProviderUsage `json:"providers"`
-	Running    []Job           `json:"running"`
-	Recent     []Job           `json:"recent"`
-	Timeseries []OverviewPt    `json:"timeseries"`
-	GitHub     GitHubStatus    `json:"github"`
-	Agents     AgentCounts     `json:"agents"` // drift and refusals; revoked machines left out
+	Providers []ProviderUsage `json:"providers"`
+	// RunnerMinutes splits the window's job minutes between the fleet and
+	// every runner outside it, from the same job durations as Providers;
+	// Total is Fleet + Outside.
+	RunnerMinutes RunnerMinutes `json:"runner_minutes"`
+	Running       []Job         `json:"running"`
+	Recent        []Job         `json:"recent"`
+	Timeseries    []OverviewPt  `json:"timeseries"`
+	GitHub        GitHubStatus  `json:"github"`
+	Agents        AgentCounts   `json:"agents"` // drift and refusals; revoked machines left out
 	// Draining lists every machine with a drain, by name (SPEC.md §3.4).
 	Draining []DrainSummary `json:"draining"`
 	// Exposed lists repos with runners Agent Smith's orders created that
@@ -526,6 +530,15 @@ type Release struct {
 	Installer       string   `json:"installer"`
 	Targets         []string `json:"targets"` // "linux/amd64", … with a verified file
 	UpgradeCommand  string   `json:"upgrade_command,omitempty"`
+}
+
+// RunnerMinutes is job minutes (completed − started) of the jobs created in
+// a window that a runner picked up: on this fleet, and outside it (every
+// other provider). Total = Fleet + Outside.
+type RunnerMinutes struct {
+	Fleet   float64 `json:"fleet"`
+	Outside float64 `json:"outside"`
+	Total   float64 `json:"total"`
 }
 
 // ProviderUsage is one Overview.providers entry.

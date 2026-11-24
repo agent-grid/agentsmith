@@ -72,6 +72,20 @@ const (
 	SyncErrOther       = "error"
 )
 
+// RunnerMins splits job minutes between the fleet and outside it, in whole
+// minutes; Total is Fleet + Outside after rounding, so the parts add up.
+// OutsidePct is the share from the unrounded minutes, not from the rounded
+// ones, so it is the real ratio up to its one decimal.
+type RunnerMins struct {
+	Fleet      int64 `json:"fleet"`
+	Outside    int64 `json:"outside"`
+	Total      int64 `json:"total"`
+	OutsidePct *Pct  `json:"outside_pct,omitempty"`
+	// MostlyOutside: more than half of the runner seconds ran outside the
+	// fleet (outside × 2 > total, in whole seconds), the card's warning.
+	MostlyOutside bool `json:"mostly_outside,omitempty"`
+}
+
 // FleetSummary is fleet_summary's result.
 type FleetSummary struct {
 	AsOf           Time        `json:"as_of"`
@@ -83,6 +97,7 @@ type FleetSummary struct {
 	CoveragePct    Pct         `json:"coverage_pct"`
 	HostedMinutes  int64       `json:"hosted_minutes"`
 	OtherMinutes   int64       `json:"other_minutes"`
+	RunnerMinutes  RunnerMins  `json:"runner_minutes"`
 	Agents         AgentDrift  `json:"agents"`
 	Draining       []DrainLine `json:"draining"`
 	GitHub         SyncState   `json:"github"`
@@ -311,7 +326,14 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	"utilization_pct": Num("Busy runner time over online runner time."),
 	"coverage_pct":    Num("Share of the window with samples."),
 	"hosted_minutes":  Int("GitHub-hosted job minutes."),
-	"other_minutes":   Int("Minutes on runners Agent Smith cannot see."),
+	"runner_minutes": Obj(map[string]Schema{
+		"fleet":          Int("Job minutes on this fleet."),
+		"outside":        Int("Job minutes on every runner outside it."),
+		"total":          Int("fleet + outside."),
+		"mostly_outside": Bool("More than half the runner seconds ran outside the fleet (integer comparison; exactly half is not). The Overview card's warning."),
+		"outside_pct":    Num("Share of runner minutes outside the fleet, from the unrounded minutes (not outside ÷ total of the rounded ones). Absent with no minutes."),
+	}, "fleet", "outside", "total"),
+	"other_minutes": Int("Minutes on runners Agent Smith cannot see."),
 	"agents": Obj(map[string]Schema{
 		"behind": Int(""), "ahead": Int(""), "rejected": Int(""),
 	}, "behind", "ahead", "rejected"),
@@ -348,7 +370,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		}, "repo", "labels", "jobs", "oldest_wait_s", "hosted", "eligible", "eligible_busy", "possible"), "By repo and label set, oldest first."),
 		"truncated": Bool("Groups or labels left out: more than 20 groups, a group over 8 labels, or groups dropped to fit the 64 KiB result. The counts above always cover every waiting job."),
 	}, "jobs", "idle_runners", "idle_can_take", "idle_possible", "idle_cant_take", "idle_cant_take_reserved", "idle_cant_take_labels", "idle_cant_take_scope", "groups"),
-}, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "agents", "draining", "github", "server_version", "waiting")
+}, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "runner_minutes", "agents", "draining", "github", "server_version", "waiting")
 
 // MachineRowSchema is one list_machines item.
 var MachineRowSchema = Obj(map[string]Schema{

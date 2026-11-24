@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -173,7 +174,7 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 		return out, err
 	}
 	var fleet analytics.Population
-	out.Providers = providerUsage(records)
+	out.Providers, out.RunnerMinutes = providerUsage(records)
 	for _, job := range records {
 		switch job.RanOn {
 		case api.RanOnFleet:
@@ -346,29 +347,52 @@ func runningAfter(records []store.JobRecord, from time.Time) []store.JobRecord {
 	return out
 }
 
-// providerUsage totals jobs and minutes per provider outside the fleet.
-func providerUsage(records []store.JobRecord) []api.ProviderUsage {
+// providerUsage totals jobs and minutes per provider outside the fleet, and
+// splits all job minutes between the fleet and outside it, in one pass over
+// the same durations, so fleet + outside is the total. Durations are summed
+// as whole seconds and divided once, so a sum of many short jobs is exact
+// (six 5 s jobs are 0.5 min, not 0.49999999999999994).
+func providerUsage(records []store.JobRecord) ([]api.ProviderUsage, api.RunnerMinutes) {
 	byID := map[string]*api.ProviderUsage{}
+	provSecs := map[string]int64{}
+	var fleetS, outsideS int64
 	for _, job := range records {
-		if job.Provider == "" || job.Provider == api.ProviderFleet {
+		switch job.Provider {
+		case "":
+			continue // no runner picked it up
+		case api.ProviderFleet:
+			fleetS += jobSeconds(job)
 			continue
 		}
+		outsideS += jobSeconds(job)
 		u := byID[job.Provider]
 		if u == nil {
 			u = &api.ProviderUsage{Provider: job.Provider, Name: provider.Name(job.Provider)}
 			byID[job.Provider] = u
 		}
 		u.Jobs++
-		u.Minutes += jobMinutes(job)
+		provSecs[job.Provider] += jobSeconds(job)
 	}
 	out := make([]api.ProviderUsage, 0, len(byID))
-	for _, u := range byID {
+	for id, u := range byID {
+		u.Minutes = float64(provSecs[id]) / 60
 		out = append(out, *u)
 	}
+	split := api.RunnerMinutes{Fleet: float64(fleetS) / 60, Outside: float64(outsideS) / 60}
 	slices.SortFunc(out, func(a, b api.ProviderUsage) int {
 		return cmp.Or(cmp.Compare(provider.Order(a.Provider), provider.Order(b.Provider)), cmp.Compare(a.Name, b.Name))
 	})
-	return out
+	split.Total = float64(fleetS+outsideS) / 60
+	return out, split
+}
+
+// jobSeconds is a job's duration in whole seconds (GitHub's times are whole
+// seconds); 0 without one.
+func jobSeconds(job store.JobRecord) int64 {
+	if job.DurationS == nil {
+		return 0
+	}
+	return int64(math.Round(*job.DurationS))
 }
 
 func jobMinutes(job store.JobRecord) float64 {

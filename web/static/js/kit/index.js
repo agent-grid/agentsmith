@@ -12,7 +12,7 @@
 //   gauge({ value, max, threshold, label, format, tone, scale })
 //   snapshot(root) / restore(root, st)     keep open tips, data tables, focus
 //                                          and chart cursor across a refresh
-//   stackBar({ segments, label, format, legend })
+//   stackBar({ segments, label, format, legend, minPct })
 //   copyButton({ text, label, target, hint, inline })  icon-only, fixed size
 //   commandBox({ text, label, id })        one-line text + copy in its corner
 //

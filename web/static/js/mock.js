@@ -744,6 +744,7 @@ function overview(q, mode) {
     hosted_minutes: minutesOn('hosted'),
     other_minutes: minutesOn('other'),
     providers: providerUsage(all),
+    runner_minutes: runnerMinutes(fleet, all),
     running: live,
     recent,
     timeseries: series.map(p => ({ t: iso(p.bt), jobs_started: p.started, busy_runners: p.busy === null ? null : Math.round(p.busy * 100) / 100, online_runners: p.online === null ? null : round1(p.online), cpu_pct: p.cpu, outside_busy_runners: p.outside, ...p.queue })),
@@ -1246,6 +1247,15 @@ function groupBy(arr, key) {
     m.get(k).push(x);
   }
   return m;
+}
+
+// Overview.runner_minutes (SPEC.md §3.1.1): the fleet's job minutes and every
+// other provider's, from the same durations as summary() and
+// providerUsage(); total is fleet + outside.
+function runnerMinutes(fleetJobs, jobs) {
+  const fleet = summary(fleetJobs).minutes;
+  const outside = round1(providerUsage(jobs).reduce((a, u) => a + u.minutes, 0));
+  return { fleet, outside, total: round1(fleet + outside) };
 }
 
 // Overview.providers (SPEC.md §3.1.1): jobs and minutes per provider outside

@@ -142,6 +142,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		},
 		UtilizationPct: mcp.PctPtr(ov.UtilizationPct), CoveragePct: mcp.Pct(ov.CoveragePct),
 		HostedMinutes: int64(math.Round(ov.HostedMinutes)), OtherMinutes: int64(math.Round(ov.OtherMinutes)),
+		RunnerMinutes: runnerMins(ov.RunnerMinutes),
 		Agents:        mcp.AgentDrift{Behind: ov.Agents.Behind, Ahead: ov.Agents.Ahead, Rejected: ov.Agents.Rejected},
 		Draining:      []mcp.DrainLine{},
 		GitHub:        mcpSync(ov.GitHub, now),
@@ -491,6 +492,24 @@ func jobRow(j api.Job) mcp.JobRow {
 	}
 	if j.MachineID != "" {
 		out.Machine = &mcp.MachineRef{ID: j.MachineID, Name: mcp.Clean(j.MachineName)}
+	}
+	return out
+}
+
+// runnerMins follows the Overview card's rule (overview.js minutesSplit),
+// in whole seconds and integer math: minutes × 60 rounds back to the whole
+// seconds the durations were; shown minutes round half up, (s + 30) / 60, so
+// 30 s is 1 min; total is the sum of the shown parts; mostly_outside is
+// outside × 2 > total, never a float share; outside_pct is exact, for
+// display.
+func runnerMins(m api.RunnerMinutes) mcp.RunnerMins {
+	fs, os := int64(math.Round(m.Fleet*60)), int64(math.Round(m.Outside*60))
+	f, o := (fs+30)/60, (os+30)/60
+	out := mcp.RunnerMins{Fleet: f, Outside: o, Total: f + o}
+	if t := fs + os; t > 0 {
+		pct := float64(os) / float64(t) * 100
+		out.OutsidePct = mcp.PctPtr(&pct)
+		out.MostlyOutside = os*2 > t
 	}
 	return out
 }

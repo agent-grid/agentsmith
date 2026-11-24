@@ -276,16 +276,65 @@ function outsideProviders(d) {
 }
 
 // Minutes and jobs per provider outside the fleet, each linking to its jobs.
+// minutesSplit is the window's runner minutes (SPEC §3.1.1), as whole
+// seconds. Job durations are whole seconds, so minutes × 60 rounds back to
+// them exactly; from there everything is integer math, the same rule as
+// fleet_summary's runner_minutes (mcp_tools.go runnerMins):
+//   - shown minutes round half up: (s + 30) / 60, so 30 s is 1 min, and
+//     "<1 min" only under 30 s. The line's outside figure is the outside
+//     total; each provider's (hover, table) its own, so the rounded parts
+//     may not add up exactly (the info tip says so);
+//   - the majority warning is outside × 2 > total, never a float share;
+//   - shares and the bar's widths are exact; a share above 0 that rounds to
+//     0 reads "<1%".
+const secs = m => Math.round((m || 0) * 60);
+const minText = s => (s > 0 && s < 30 ? '<1' : fmtNum(Math.floor((s + 30) / 60), 0));
+const shareText = (s, totalS) => {
+  if (!(totalS > 0)) return null;
+  const p = (s / totalS) * 100;
+  return s > 0 && p < 0.5 ? '<1%' : fmtPct(p, 0);
+};
+function minutesSplit(d) {
+  const providers = outsideProviders(d).map(p => ({ ...p, secs: secs(p.minutes) }));
+  const rm = d.runner_minutes || {};
+  const fleetS = secs(isNum(rm.fleet) ? rm.fleet : d.jobs && d.jobs.minutes);
+  const outsideS = providers.reduce((a, p) => a + p.secs, 0);
+  const totalS = fleetS + outsideS;
+  return { fleetS, providers, outsideS, totalS, mostlyOutside: outsideS * 2 > totalS };
+}
+
+// barSegments: the fleet, each provider with 30 s or more, and every
+// provider under 30 s merged into one sliver, so many tiny providers don't
+// each take the bar's minimum width.
+function barSegments(fleetS, providers) {
+  const segs = [{ label: 'Fleet', value: fleetS, tone: 'busy' }];
+  const tiny = providers.filter(p => p.secs > 0 && p.secs < 30);
+  providers.filter(p => p.secs >= 30).forEach((p, i) => segs.push({ label: p.name || providerName(p.provider), value: p.secs, tone: i % 2 ? 'weak' : 'mid' }));
+  if (tiny.length === 1) segs.push({ label: tiny[0].name || providerName(tiny[0].provider), value: tiny[0].secs, tone: 'weak' });
+  if (tiny.length > 1) {
+    segs.push({ label: `${tiny.length} providers`, value: tiny.reduce((a, p) => a + p.secs, 0), tone: 'weak', title: `${tiny.length} providers, <1 min each` });
+  }
+  return segs;
+}
+
+// shareOf names what the share is of: all runner minutes, or under a
+// project filter the selected projects' (the server echoes repos).
+function shareOf(d) {
+  const repos = Array.isArray(d.repos) ? d.repos : [];
+  if (repos.length === 1) return `${repos[0]}'s runner minutes`;
+  if (repos.length > 1) return 'the selected projects\' runner minutes';
+  return 'all runner minutes';
+}
+
 function providersPanel(d, win) {
-  const providers = outsideProviders(d);
+  const { providers, totalS } = minutesSplit(d);
   if (!providers.length) return null;
-  const total = providers.reduce((a, p) => a + (p.minutes || 0), 0) + ((d.jobs && d.jobs.minutes) || 0);
   const jobsHref = p => `#/jobs?window=${encodeURIComponent(win)}&provider=${encodeURIComponent(p.provider)}`;
   const cols = [
     { label: 'Provider', cell: p => h('a', { href: jobsHref(p) }, p.name || providerName(p.provider)) },
     { label: 'Jobs', num: true, cell: p => (isNum(p.jobs) ? fmtNum(p.jobs, 0) : kit.dash()) },
-    { label: 'Minutes', num: true, cell: p => fmtNum(p.minutes || 0, 0) },
-    { label: 'Share of runner minutes', num: true, cell: p => (total > 0 ? fmtPct(((p.minutes || 0) / total) * 100, 0) : kit.dash()) },
+    { label: 'Minutes', num: true, cell: p => minText(p.secs) },
+    { label: 'Share of runner minutes', num: true, cell: p => shareText(p.secs, totalS) || kit.dash() },
   ];
   const panel = panelWith([h('h2', null, `Outside fleet · ${(WINDOW_WORDS[win] || win).toLowerCase()}`)], null,
     ui.table(cols, providers, { rowKey: p => `provider:${p.provider}` }), true);
@@ -297,10 +346,12 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
   const util = d.utilization_pct;
   const utilHot = isNum(util) && util > UTIL_THRESHOLD;
   const lowCov = isNum(d.coverage_pct) && d.coverage_pct < LOW_COVERAGE;
-  const fleet = j.minutes || 0;
-  const providers = outsideProviders(d);
-  const outside = providers.reduce((a, p) => a + (p.minutes || 0), 0);
-  const total = outside + fleet;
+  const { fleetS, providers, outsideS, totalS, mostlyOutside } = minutesSplit(d);
+  const outsideText = minText(outsideS);
+  const share = shareText(outsideS, totalS);
+  const top = outsideS > 0 ? topProviderName(providers) : '';
+  // Most runner minutes outside the fleet: flagged beside the value, like
+  // utilization above its mark, so the line below stays one line.
   return kit.statRow({
     title: WINDOW_WORDS[win] || win,
     right: ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS),
@@ -329,19 +380,31 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
           'Telemetry coverage: share of time with samples, across machines that checked in or sent samples in this window. A machine silent for the whole window is not counted.',
         ],
       }),
+      // One split card: the fleet's minutes, then the minutes outside it
+      // and their share of all runner minutes; the bar draws both.
       kit.statTile({
-        label: 'Outside fleet', value: fmtNum(outside, 0), unit: 'min',
-        sub: total > 0 ? [h('span', { class: 'mono' }, fmtPct((outside / total) * 100, 0)), ' of runner minutes',
-          topProviderName(providers) ? ` · mostly ${topProviderName(providers)}` : ''] : null,
+        label: 'Fleet minutes', value: minText(fleetS), unit: 'min',
+        flag: mostlyOutside ? ui.flag('warn', `Most runner minutes (${share}) ran outside the fleet`) : null,
+        // One line at every width: the share says what it is a share of, and
+        // only the end ("mostly …") is cut, with the whole sentence as title.
+        sub: totalS > 0
+          ? h('span', {
+            class: 'fm-line',
+            title: `${outsideText} min outside the fleet: ${share} of ${shareOf(d)}${top ? `, mostly ${top}` : ''}`,
+          }, h('span', { class: 'mono' }, outsideText), ' min outside · ', h('span', { class: 'mono' }, share), ' of all',
+          top ? `, mostly ${top}` : '')
+          : null,
         meter: kit.stackBar({
           label: 'Runner minutes',
-          format: v => `${fmtNum(v, 0)} min`,
+          format: v => `${minText(v)} min`,
+          minPct: 2, // a provider with any minutes stays a visible sliver
           legend: false,
-          segments: [{ label: 'Fleet', value: fleet, tone: 'busy' },
-            ...providers.map((p, i) => ({ label: p.name || providerName(p.provider), value: p.minutes, tone: i % 2 ? 'weak' : 'mid' }))],
+          segments: barSegments(fleetS, providers),
         }),
         info: [
-          'Job minutes that ran on runners outside this fleet, by provider.',
+          'Fleet minutes: job minutes (completed − started) on this fleet\'s runners, for jobs created in this window.',
+          'Outside fleet: the same, on every other runner, by provider. Fleet + outside = all runner minutes; the share is of all of them.',
+          'Shares and minutes use exact seconds; shown minutes are rounded (under 30 s shows as <1 min), so the rounded parts may not add up exactly.',
           'Providers are named from each job\'s runner labels, runner name and runner group.',
           'Other: runners outside the fleet that match no provider, such as a machine without an agent.',
         ],
