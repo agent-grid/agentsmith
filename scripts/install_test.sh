@@ -180,7 +180,11 @@ server)
 		done
 		mkdir -p "${d:?}"
 		printf '{\n  "public_url": "http://dashboard.example.com:7878"\n}\n' >"$d/server.json"
-		echo "  Password:  fake-password-not-real"
+		echo "Agent Smith server initialised in $d"
+		echo
+		echo "  Password:  FAKEPASSWORDNOTREAL"
+		echo
+		echo "Start the server with: agentsmith server run --data-dir $d"
 	fi
 	;;
 service)
@@ -1521,10 +1525,13 @@ for sh in $shells; do
 			has "$log.acct" "chown -h agentsmith-server:agentsmith-server $svc marker-before" && has "$log.acct" "runuser agentsmith-server" &&
 			log_is "server init --data-dir $svc/.agentsmith/server --listen 192.0.2.10:7878 --insecure-http home-ok" \
 				"service install server --user agentsmith-server --data-dir $svc/.agentsmith/server home-missing no-token" &&
-			dist_staged "$svc/.agentsmith/server" && has "$out" "Password:  fake-password-not-real" &&
-			has "$out" "Agent Smith dashboard: http://dashboard.example.com:7878" &&
-			has "$out" "First login: the admin password printed above (shown once)." &&
-			has "$out" "Lost it? Run: sudo -u agentsmith-server $pdir/agentsmith server passwd --data-dir $svc/.agentsmith/server"'
+			dist_staged "$svc/.agentsmith/server" && has "$out" "  Password:   FAKEPASSWORDNOTREAL" &&
+			[ "$(grep -c FAKEPASSWORDNOTREAL "$out")" = 1 ] && ! has "$out" "server run" &&
+			has "$out" "[1/7] Checking this machine" && has "$out" "[7/7] Starting the dashboard service" &&
+			has "$out" "  Dashboard:  http://dashboard.example.com:7878" &&
+			has "$out" "It is shown only this once: save it now." &&
+			has "$out" "Next: open the dashboard, sign in, and click Connect GitHub." &&
+			has "$out" "  sudo -u agentsmith-server $pdir/agentsmith server passwd --data-dir $svc/.agentsmith/server"'
 
 		# Run again: same account, no second init (the password stays),
 		# dist/ refreshed, the service installed again.
@@ -1534,7 +1541,8 @@ for sh in $shells; do
 		check "root --server again: reuses the account, keeps the dashboard and its password, refreshes dist/ and the service" eval '[ "$rc" = 0 ] &&
 			! has "$log.acct" "useradd" && has "$out" "skipping server init" &&
 			log_is "service install server --user agentsmith-server --data-dir $svc/.agentsmith/server home-missing no-token" &&
-			dist_staged "$svc/.agentsmith/server" && has "$out" "First login: your existing admin password."'
+			dist_staged "$svc/.agentsmith/server" && has "$out" "Password:   unchanged (your existing admin password)" &&
+			has "$out" "[5/7] Keeping your dashboard" && ! has "$out" "FAKEPASSWORDNOTREAL"'
 
 		dir=$(fresh_dir)
 		svc=$(fresh_dir)
@@ -1632,7 +1640,7 @@ for sh in $shells; do
 			installed_matches "$dir" "$www/release/$asset" && has "$log.acct" "useradd --system" && has "$log.acct" "sudo -u agentsmith-server" &&
 			log_is "server init --data-dir $svc/.agentsmith/server --listen 192.0.2.10:7878 --insecure-http home-missing" \
 				"sudo service install server --user agentsmith-server --data-dir $svc/.agentsmith/server home-missing no-token" &&
-			dist_staged "$svc/.agentsmith/server" && has "$out" "Agent Smith dashboard: http://dashboard.example.com:7878"'
+			dist_staged "$svc/.agentsmith/server" && has "$out" "  Dashboard:  http://dashboard.example.com:7878"'
 
 		dir=$(fresh_dir)
 		svc=$(fresh_dir)/srv
@@ -1640,6 +1648,53 @@ for sh in $shells; do
 			AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_SUDO=deny -- --server
 		check "--server whose sudo needs a password nobody can type: stops, no account, no service" eval '[ "$rc" != 0 ] &&
 			[ ! -s "$log" ] && ! has "$log.acct" "useradd" && [ ! -e "$svc" ]'
+
+		# Tailscale: a new dashboard without --listen or --public-url needs
+		# it, and says so before anything is downloaded or changed.
+		nots_path=$(printf '%s' "$PATH" | tr ':' '\n' | while IFS= read -r p; do
+			[ -x "$p/tailscale" ] || printf '%s:' "$p"
+		done)
+		nots_bin=$work/fakebin-nots
+		if [ ! -d "$nots_bin" ]; then
+			cp -R "$fakebin" "$nots_bin"
+			rm -f "$nots_bin/tailscale"
+		fi
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)/srv
+		db=$work/acct.srv.$n.db
+		: >"$db"
+		inst AGENTSMITH_INSTALLER_TEST_ROOT="$(fresh_dir)" PATH="$work/fakeroot:$work/rootls:$nots_bin:${nots_path%:}" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" \
+			AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_SUDO=deny -- --server
+		check "root --server without Tailscale: one line saying to install it, nothing downloaded or changed" eval '[ "$rc" = 1 ] &&
+			has "$out" "error: Tailscale is not installed." && has "$out" "https://tailscale.com/download" &&
+			has "$out" "--listen ADDR --public-url URL" && has "$out" "Nothing was downloaded" && ! has "$out" "[2/7]" &&
+			[ ! -s "$log" ] && ! has "$log.acct" "useradd" && nothing_installed "$dir"'
+
+		tsdown=$work/tailscale-down
+		mkdir -p "$tsdown"
+		printf '#!/bin/sh\necho "Tailscale is stopped." >&2\nexit 1\n' >"$tsdown/tailscale"
+		chmod 0755 "$tsdown/tailscale"
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)/srv
+		db=$work/acct.srv.$n.db
+		: >"$db"
+		inst AGENTSMITH_INSTALLER_TEST_ROOT="$(fresh_dir)" PATH="$work/fakeroot:$work/rootls:$tsdown:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" \
+			AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_SUDO=deny -- --server
+		check "root --server with Tailscale not connected: says to connect it, nothing downloaded or changed" eval '[ "$rc" = 1 ] &&
+			has "$out" "error: Tailscale is installed but not connected." && has "$out" "sudo tailscale up" &&
+			has "$out" "Nothing was downloaded" && [ ! -s "$log" ] && ! has "$log.acct" "useradd" && nothing_installed "$dir"'
+
+		# A step after server init fails: the new password is still shown,
+		# since a re-run skips init.
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)/srv
+		db=$work/acct.srv.$n.db
+		: >"$db"
+		inst AGENTSMITH_INSTALLER_TEST_ROOT="$(fresh_dir)" PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
+			AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" FAKE_SUDO=deny FAKE_SERVICE_FAIL=1 -- --server
+		check "root --server whose service install fails after init: the new admin password is still shown" eval '[ "$rc" != 0 ] &&
+			has "$out" "service install failed" && has "$out" "Its admin password (shown only once, save it now): FAKEPASSWORDNOTREAL" &&
+			[ "$(grep -c FAKEPASSWORDNOTREAL "$out")" = 1 ] && ! has "$out" "Done."'
 
 		dir=$(fresh_dir)
 		inst AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" -- --server --join "$url"

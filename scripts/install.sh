@@ -10,7 +10,10 @@
 #
 # The dashboard, in one line (as root or as an account that can use sudo):
 #
-#   curl --proto '=https' --proto-redir '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh -s -- --server
+#   curl --proto '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh -s -- --server
+#
+# (--proto '=https' also holds for every redirect, so --proto-redir adds
+# nothing; -f keeps an HTTP error page out of sh.)
 #
 # or from a clone: make dist && sh scripts/install.sh --server --from-dist dist
 #
@@ -24,7 +27,7 @@
 #   else (curl 6, 7, 28: "Can't reach the dashboard at <server-url>. …"); false; fi
 #   (plain http dashboard: --noproxy '*' instead of --proto '=https', and --allow-http after the URL)
 #   (upgrade: the same, with `sh -s -- --upgrade '<server-url>'` and no token)
-#   curl --proto '=https' --proto-redir '=https' -fsSL \
+#   curl --proto '=https' -fsSL \
 #     https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh
 #
 # (The GitHub release URL works anonymously once the repository is public.)
@@ -137,22 +140,66 @@
 
 set -eu
 
+# --server is what a new user runs first, so it prints a header, numbered
+# steps with indented details, and a closing summary ($pretty). The other
+# modes keep one "agentsmith: ..." line per event.
+pretty=0
+step_n=0
+step_total=7
+admin_pw=""
+
 say() {
-	printf 'agentsmith: %s\n' "$*"
+	if [ "$pretty" = 1 ]; then
+		printf '      %s\n' "$*"
+	else
+		printf 'agentsmith: %s\n' "$*"
+	fi
+}
+
+step() { # what
+	[ "$pretty" = 1 ] || return 0
+	step_n=$((step_n + 1))
+	printf '\n[%d/%d] %s\n' "$step_n" "$step_total" "$*"
 }
 
 warn() {
 	printf 'agentsmith: warning: %s\n' "$*" >&2
 }
 
+# A step that fails after `server init` created the dashboard must not lose
+# its admin password: it is shown once, and a re-run skips init.
+show_new_password() {
+	if [ -n "$admin_pw" ]; then
+		printf '\nThe dashboard was created before this error. Its admin password (shown only once, save it now): %s\n' "$admin_pw"
+		admin_pw=""
+	fi
+}
+
 die() {
+	show_new_password
+	[ "$pretty" = 0 ] || printf '\n' >&2
 	printf 'agentsmith: error: %s\n' "$*" >&2
+	exit 1
+}
+
+# die_fix PROBLEM FIX...: the problem on one line, then each way to fix it
+# on its own indented line.
+die_fix() {
+	show_new_password
+	[ "$pretty" = 0 ] || printf '\n' >&2
+	printf 'agentsmith: error: %s\n' "$1" >&2
+	shift
+	for l; do
+		printf '  %s\n' "$l" >&2
+	done
 	exit 1
 }
 
 die_code() { # code message
 	code=$1
 	shift
+	show_new_password
+	[ "$pretty" = 0 ] || printf '\n' >&2
 	printf 'agentsmith: error: %s\n' "$*" >&2
 	exit "$code"
 }
@@ -279,12 +326,12 @@ detect_platform() {
 	case "$uname_s" in
 	Darwin) os=darwin ;;
 	Linux) os=linux ;;
-	*) die "unsupported operating system: $uname_s (supported: macOS and Linux)" ;;
+	*) die "unsupported operating system: $uname_s. Agent Smith runs on macOS and Linux. Nothing was downloaded" ;;
 	esac
 	case "$uname_m" in
 	x86_64 | amd64) arch=amd64 ;;
 	aarch64 | arm64) arch=arm64 ;;
-	*) die "unsupported CPU architecture: $uname_m (supported: x86_64 and arm64)" ;;
+	*) die "unsupported CPU architecture: $uname_m. Agent Smith runs on x86_64 (amd64) and arm64. Nothing was downloaded" ;;
 	esac
 	# An x86_64 shell under Rosetta 2 on Apple silicon: install the native binary.
 	if [ "$os" = darwin ] && [ "$arch" = amd64 ] &&
@@ -303,9 +350,9 @@ check_downloader() {
 		return 0
 	fi
 	case "$base_url" in
-	https://*) die "need curl to download over HTTPS (wget cannot refuse a redirect to plain http)" ;;
+	https://*) die "need curl to download over HTTPS (wget cannot refuse a redirect to plain http). Install curl (for example: sudo apt-get install curl), then run this again. Nothing was downloaded" ;;
 	esac
-	have wget || die "need curl or wget"
+	have wget || die "need curl or wget. Install curl (for example: sudo apt-get install curl), then run this again. Nothing was downloaded"
 	# GNU wget turns a configured proxy off with --no-proxy; BusyBox wget
 	# rejects that option and uses -Y off instead.
 	if wget --help 2>&1 | grep -q -- --no-proxy; then
@@ -1504,25 +1551,75 @@ server_as() {
 # sudo user) and passed to server init, rather than by `server init
 # --tailscale` as the dashboard's hidden account, which the macOS app's CLI
 # may not answer. The same places server init looks.
+# AGENTSMITH_INSTALLER_TEST_ROOT (installer tests only) prefixes the fixed
+# paths, so a test machine's own Tailscale is never found.
+tailscale_bins() {
+	t=${AGENTSMITH_INSTALLER_TEST_ROOT:-}
+	for ts in "$(command -v tailscale 2>/dev/null || true)" "$t/opt/homebrew/bin/tailscale" "$t/usr/local/bin/tailscale" \
+		"$t/Applications/Tailscale.app/Contents/MacOS/Tailscale"; do
+		[ -n "$ts" ] && [ -x "$ts" ] && printf '%s\n' "$ts"
+	done
+	return 0
+}
+
 tailscale_ipv4() {
-	for ts in "$(command -v tailscale 2>/dev/null || true)" /opt/homebrew/bin/tailscale /usr/local/bin/tailscale \
-		/Applications/Tailscale.app/Contents/MacOS/Tailscale; do
-		[ -n "$ts" ] && [ -x "$ts" ] || continue
+	ip=$(tailscale_bins | while IFS= read -r ts; do
 		ip=$("$ts" ip -4 2>/dev/null </dev/null | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { print; exit }') || ip=""
 		if [ -n "$ip" ]; then
 			printf '%s\n' "$ip"
-			return 0
+			break
 		fi
-	done
-	return 1
+	done)
+	[ -n "$ip" ] && printf '%s\n' "$ip"
+}
+
+setup_doc=https://github.com/agent-grid/agentsmith/blob/main/docs/setup.md#full-setup
+
+# no_tailscale WHAT-WAS-DONE: the one-line answer when a new dashboard has
+# no Tailscale address, telling "not installed" from "not connected".
+no_tailscale() {
+	other="Or give the dashboard another address: --listen ADDR --public-url URL (see $setup_doc)."
+	if [ -z "$(tailscale_bins)" ]; then
+		die_fix "Tailscale is not installed. $1." \
+			"The dashboard listens on your private Tailscale network. Install Tailscale" \
+			"(https://tailscale.com/download), sign in, then run this again." "$other"
+	fi
+	die_fix "Tailscale is installed but not connected. $1." \
+		"Connect it (run: sudo tailscale up, or sign in to the Tailscale app), then run this again." "$other"
+}
+
+# check_tailscale: before anything is downloaded, a new dashboard without
+# --listen or --public-url needs this machine's Tailscale address. An
+# installed dashboard keeps its address; a dashboard account left by an
+# earlier run (or --user) is decided later, once its data directory is known.
+check_tailscale() {
+	ts_ip=""
+	if [ -n "$init_listen" ] || [ -n "$init_public_url" ]; then
+		return 0
+	fi
+	installed_server
+	if [ -n "$inst_user" ]; then
+		say "existing dashboard found (runs as '$inst_user'); it keeps its address and admin password"
+		return 0
+	fi
+	if ts_ip=$(tailscale_ipv4); then
+		say "Tailscale is connected; the dashboard will listen on $ts_ip:7878"
+		return 0
+	fi
+	if [ -n "$svc_user" ] || account_exists "$server_account"; then
+		return 0
+	fi
+	no_tailscale "Nothing was downloaded"
 }
 
 # setup_server BIN: init (first run only), stage dist/, install the service.
 setup_server() {
 	bin=$1
 	if [ "$first_run" = 0 ]; then
+		step "Keeping your dashboard"
 		say "the dashboard is already set up in $data_dir; skipping server init, so the admin password stays the same"
 	else
+		step "Creating the dashboard"
 		set -- "$bin" server init --data-dir "$data_dir"
 		if [ -n "$init_listen" ]; then
 			set -- "$@" --listen "$init_listen"
@@ -1536,20 +1633,33 @@ setup_server() {
 		if [ -z "$init_listen" ] && [ -z "$init_public_url" ]; then
 			# What --tailscale does: this machine's Tailscale address, port
 			# 7878, plain HTTP inside the tailnet.
-			ts_ip=$(tailscale_ipv4) ||
-				die "no Tailscale address (tailscale ip -4); start Tailscale, or pass --listen ADDR --public-url URL. Nothing else was changed"
+			if [ -z "${ts_ip:-}" ]; then
+				ts_ip=$(tailscale_ipv4) || no_tailscale "The dashboard was not created yet"
+			fi
 			set -- "$@" --listen "$ts_ip:7878" --insecure-http
 		fi
-		say "creating the dashboard in $data_dir"
-		server_as "$@" </dev/null ||
+		say "data directory: $data_dir"
+		# init's own summary suggests `server run`, which the service does;
+		# the password is taken from it for the summary at the end. An
+		# init whose output has another shape is shown as it is.
+		init_out=$(server_as "$@" </dev/null) || {
+			[ -z "${init_out:-}" ] || printf '%s\n' "$init_out"
 			die "server init failed (see the error above); nothing else was changed. Fix it and run this again"
+		}
+		admin_pw=$(printf '%s\n' "$init_out" | sed -n 's/^  Password:  \([A-Za-z0-9]\{8,\}\)$/\1/p' | head -n 1)
+		if [ -z "$admin_pw" ]; then
+			printf '%s\n' "$init_out"
+		fi
+		init_out=""
+		say "created; the admin password is in the summary below"
 	fi
 
 	# The release files new machines install from (SPEC.md §9): every one
 	# was checked against checksums.txt above. The whole set goes into a
 	# sibling directory first, then two renames swap it in, so dist/ is the
 	# old set or the new one, never a mix of binaries and checksums.
-	say "staging the release files for joining machines in $data_dir/dist"
+	step "Staging the release files new machines install from"
+	say "into $data_dir/dist"
 	next=$data_dir/.dist.new.$$
 	# shellcheck disable=SC2016 # expanded by the account's shell
 	server_as /bin/sh -c 'rm -rf "$1" && mkdir -m 0700 "$1"' sh "$next" </dev/null || die "cannot create $next"
@@ -1579,21 +1689,33 @@ setup_server() {
 	fi
 
 	# Root runs only the installed binary, after re-checking its SHA-256.
-	say "installing the dashboard service (system service running as $svc_user)"
+	step "Starting the dashboard service"
+	say "a system service running as $svc_user, started now and at every boot"
 	as_root /bin/sh -c "$root_script" sh exec "$install_dir" agentsmith "$want" service install server --user "$svc_user" --data-dir "$data_dir" </dev/null ||
 		die "service install failed; retry with: sudo $bin service install server --user $svc_user --data-dir $data_dir"
 
 	# shellcheck disable=SC2016 # sed program
 	url=$(server_as sed -n 's/.*"public_url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$data_dir/server.json" </dev/null | head -n 1) || url=""
-	say "done"
+	pw=$admin_pw
+	admin_pw=""
 	echo
-	echo "Agent Smith dashboard: ${url:-the URL server init printed above}"
-	if [ "$first_run" = 1 ]; then
-		echo "First login: the admin password printed above (shown once)."
+	echo "Done. The Agent Smith dashboard is running."
+	echo
+	echo "  Dashboard:  ${url:-the URL server init printed above}"
+	if [ -n "$pw" ]; then
+		echo "  Password:   $pw"
+		echo "              The admin password. It is shown only this once: save it now."
+	elif [ "$first_run" = 1 ]; then
+		echo "  Password:   the admin password printed above (shown only once)"
 	else
-		echo "First login: your existing admin password."
+		echo "  Password:   unchanged (your existing admin password)"
 	fi
-	echo "Lost it? Run: sudo -u $svc_user $bin server passwd --data-dir $data_dir"
+	pw=""
+	echo
+	echo "Next: open the dashboard, sign in, and click Connect GitHub."
+	echo
+	echo "Lost the password? Set a new one with:"
+	echo "  sudo -u $svc_user $bin server passwd --data-dir $data_dir"
 }
 
 agent_service_exists() {
@@ -1875,14 +1997,29 @@ main() {
 		esac
 	fi
 
+	if [ "$mode" = server ]; then
+		pretty=1
+		echo "Agent Smith: setting up the dashboard on this machine"
+		step "Checking this machine"
+	fi
 	detect_platform
 	if [ -z "$from_dist" ]; then
 		check_downloader
 	else
 		check_from_dist
 	fi
-	have sha256sum || have shasum || die "need sha256sum or shasum to verify the download"
-	have awk || die "need awk"
+	have sha256sum || have shasum ||
+		die "need sha256sum or shasum to verify the download. Install coreutils (for example: sudo apt-get install coreutils), then run this again. Nothing was downloaded"
+	have awk || die "need awk. Install it (for example: sudo apt-get install gawk), then run this again. Nothing was downloaded"
+	if [ "$mode" = server ]; then
+		if [ "$(id -u)" = 0 ]; then
+			say "$os/$arch, running as root"
+		else
+			say "$os/$arch, using sudo for the system steps"
+		fi
+		check_tailscale
+		step "Downloading and verifying the release"
+	fi
 
 	asset=agentsmith-$os-$arch
 	tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/agentsmith.XXXXXX") || die "cannot create a temporary directory"
@@ -1982,8 +2119,11 @@ main() {
 			*) fetch_verified "$f" ;;
 			esac
 		done
-		say "checksums ok for the release files"
+		say "checked every release file against checksums.txt"
+		step "Preparing the dashboard's account"
 		resolve_server_account
+		say "the dashboard runs as '$svc_user'; its data is in $data_dir"
+		step "Installing agentsmith"
 	fi
 
 	choose_install_dir

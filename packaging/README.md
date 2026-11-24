@@ -53,7 +53,7 @@ cp dist/agentsmith-* dist/checksums.txt dist/install.sh ~/.agentsmith/server/dis
    Once the repository is public, the direct path works too:
 
    ```sh
-   curl --proto '=https' --proto-redir '=https' -fsSL \
+   curl --proto '=https' -fsSL \
      https://github.com/agent-grid/agentsmith/releases/download/v0.1.0/install.sh | AGENTSMITH_VERSION=v0.1.0 sh
    ```
 

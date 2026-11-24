@@ -696,7 +696,7 @@ agentsmith server init --tailscale --password-stdin --json < ~/agentsmith-admin-
 
 `--json` prints `{"data_dir", "public_url", "listen", "password_file"}`. Without `--password-file` or `--password-stdin`, `server init` prints the generated password: ask the user to run that form themselves, outside your session. `server passwd` takes the same two flags.
 
-Then follow the Quickstart's steps 4 and 5 (release files into `dist/`, the service). Then connect GitHub and watch the repo. The GitHub token comes from a `0600` file, deleted afterwards:
+Then follow steps 4 and 5 of [Full setup](setup.md#full-setup) (release files into `dist/`, the service). Then connect GitHub and watch the repo. The GitHub token comes from a `0600` file, deleted afterwards:
 
 ```sh
 agentsmith server github set-token --token-file ~/poll-token.txt && rm -f ~/poll-token.txt

@@ -40,9 +40,27 @@ Those are the numbers the dashboard puts first.
 
 ## Full setup
 
-You need one machine for the dashboard (a Mac or Linux box on a private network such as Tailscale) and one or more CI machines. The dashboard machine can also be a CI machine. Each CI machine installs itself from the dashboard, so the dashboard needs the release files first.
+You need one machine for the dashboard and one or more CI machines. The dashboard machine can also be a CI machine. Each CI machine installs itself from the dashboard, so the dashboard needs the release files first; the installer puts them there.
 
-The installer does steps 1 to 5 from a clone (Go and `make`), as root or as an account that can use `sudo`, and is safe to re-run:
+**What the dashboard machine needs.** macOS or Linux on x86_64 or arm64, root or an account that can use `sudo`, `curl`, and `sha256sum` or `shasum`. By default the dashboard listens only on [Tailscale](https://tailscale.com), a private, encrypted network between your machines: install it on the dashboard machine and on every CI machine. For HTTPS or another private network, see [Another address or HTTPS](#another-address-or-https). You don't need to check any of this by hand: the installer checks it all before it downloads anything, and says what to do when something is missing.
+
+**Install the dashboard.** One line, as root or as an account that can use `sudo`; it is safe to re-run:
+
+```sh
+curl --proto '=https' -fsSL \
+  https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh \
+  | sh -s -- --server
+```
+
+`--proto '=https'` keeps curl on HTTPS for the request and every redirect GitHub answers with, and `-f` keeps an HTTP error page out of `sh`. The installer downloads the binary for this machine and the rest of the latest release (the other three binaries and `install.sh`) from GitHub, again over HTTPS only, and checks each file against the release's `checksums.txt` before it changes anything. `latest` skips pre-releases, so the first tag must be a release such as `v0.1.0`, not an `-rc`. To pin a release, fetch its own `install.sh` and set `AGENTSMITH_VERSION`:
+
+```sh
+curl --proto '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/download/v0.1.0/install.sh | AGENTSMITH_VERSION=v0.1.0 sh -s -- --server
+```
+
+Anonymous downloads from GitHub work only once the repository is public.
+
+**Or from source.** With `git`, `make` and Go (see [Building from source](#building-from-source)):
 
 ```sh
 umask 022 && git clone https://github.com/agent-grid/agentsmith && cd agentsmith
@@ -51,21 +69,40 @@ make dist && sh scripts/install.sh --server --from-dist dist
 
 It takes the binary for this machine and the rest of the release from `dist/` and checks each file against `dist/checksums.txt`. `dist/`, every folder above it and its files must belong to root or you and be closed to group and others, or the installer refuses, since root installs from them.
 
-With a published release (after the first tag), one line instead:
+**What it prints.** A header, seven numbered steps, then the URL, the admin password (once), and the next step:
 
-```sh
-curl --proto '=https' --proto-redir '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh -s -- --server
+```text
+Agent Smith: setting up the dashboard on this machine
+
+[1/7] Checking this machine
+[2/7] Downloading and verifying the release
+[3/7] Preparing the dashboard's account
+[4/7] Installing agentsmith
+[5/7] Creating the dashboard
+[6/7] Staging the release files new machines install from
+[7/7] Starting the dashboard service
+
+Done. The Agent Smith dashboard is running.
+
+  Dashboard:  http://dash.example.com:7878
+  Password:   (the admin password, shown only this once)
+
+Next: open the dashboard, sign in, and click Connect GitHub.
 ```
 
-It downloads the binary for this machine and the rest of the latest release (the other three binaries and `install.sh`) from GitHub and checks each file against the release's `checksums.txt` before it changes anything. `latest` skips pre-releases, so the first tag must be a release such as `v0.1.0`, not an `-rc`. To pin a release, fetch its own `install.sh` and set `AGENTSMITH_VERSION`:
+When something is missing it stops before it downloads anything, with one line saying what and how to fix it, for example:
 
-```sh
-curl --proto '=https' --proto-redir '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/download/v0.1.0/install.sh | AGENTSMITH_VERSION=v0.1.0 sh -s -- --server
+```text
+agentsmith: error: Tailscale is installed but not connected. Nothing was downloaded.
+  Connect it (run: sudo tailscale up, or sign in to the Tailscale app), then run this again.
+  Or give the dashboard another address: --listen ADDR --public-url URL (see …/docs/setup.md#full-setup).
 ```
 
-Anonymous downloads from GitHub work only once the repository is public.
+### Another address or HTTPS
 
-Either way, it then creates the system account `agentsmith-server` (no login, no password, no sudo; home `/var/lib/agentsmith-server`) and runs `server init` as it, the first time only, bound to this machine's Tailscale address (the installer asks `tailscale ip -4` itself and passes `--listen <address>:7878 --insecure-http`, the same as `--tailscale`), so a re-run never resets the admin password. It puts the release files in the data directory `/var/lib/agentsmith-server/.agentsmith/server/dist/`, installs and starts the system service, and prints the URL and how to sign in. Pass `--listen ADDR --public-url URL [--insecure-http]` instead of the Tailscale default, or `--user NAME` to run the dashboard as an existing account.
+Pass `--listen ADDR --public-url URL` instead of the Tailscale default: an `https://` public URL for a dashboard behind TLS, or `--insecure-http` as well for plain HTTP on another encrypted overlay network. `--user NAME` runs the dashboard as an existing account. All of these apply to the first install only; a re-run keeps the dashboard's address. Step 3 below has the details.
+
+Behind those steps, it creates the system account `agentsmith-server` (no login, no password, no sudo; home `/var/lib/agentsmith-server`) and runs `server init` as it, the first time only, bound to this machine's Tailscale address (the installer asks `tailscale ip -4` itself and passes `--listen <address>:7878 --insecure-http`, the same as `--tailscale`), so a re-run never resets the admin password. It puts the release files in the data directory `/var/lib/agentsmith-server/.agentsmith/server/dist/`, installs and starts the system service, and prints the URL and how to sign in.
 
 `sh scripts/install-server.sh` does the same from a clone but runs the dashboard as your own account; `--help` lists its options. The steps below are what both do, by hand.
 
