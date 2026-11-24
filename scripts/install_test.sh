@@ -636,6 +636,11 @@ no_token_in_output() {
 # Runs install.sh on a pseudo-terminal from script(1), feeding it the output
 # of the command in $1 as keyboard input. Wrapper script and environment as for
 # inst(). Sets $rc and $out.
+# The input command can wait for the token prompt before it types:
+# "$prompt_wait; printf ..." polls the captured output ($TTY_OUT) for up to
+# 30 s, so a slow machine does not type before the prompt turns echo off.
+prompt_wait='i=0; until grep -q "Join token (input hidden)" "$TTY_OUT" 2>/dev/null || [ "$i" -ge 300 ]; do sleep 0.1; i=$((i + 1)); done'
+
 on_tty() { # input-command wrapper-body [VAR=value ...]
 	input=$1
 	body=$2
@@ -647,9 +652,9 @@ on_tty() { # input-command wrapper-body [VAR=value ...]
 	set -- env PATH="$fakebin:$PATH" TTY_SH="$sh" TTY_INSTALLER="$installer" "$@"
 	rc=0
 	if [ "$(uname -s)" = Darwin ]; then
-		sh -c "$input" | "$@" script -q /dev/null sh "$ttyrun" >"$out" 2>&1 || rc=$?
+		TTY_OUT=$out sh -c "$input" | "$@" script -q /dev/null sh "$ttyrun" >"$out" 2>&1 || rc=$?
 	else
-		sh -c "$input" | "$@" script -q -e -c "sh '$ttyrun'" /dev/null >"$out" 2>&1 || rc=$?
+		TTY_OUT=$out sh -c "$input" | "$@" script -q -e -c "sh '$ttyrun'" /dev/null >"$out" 2>&1 || rc=$?
 	fi
 }
 
@@ -1847,8 +1852,8 @@ for sh in $shells; do
 	sh_flags=""
 
 	# No AGENTSMITH_JOIN_TOKEN but a terminal: install.sh prompts without echo.
-	# script(1) gives it a pseudo-terminal; the token is typed after a delay so
-	# that it arrives after the prompt.
+	# script(1) gives it a pseudo-terminal; the token is typed once the prompt
+	# is on screen ($prompt_wait), so it arrives after echo is off.
 	script_path=$(command -v script 2>/dev/null || true)
 	case "$(readlink -f "$script_path" 2>/dev/null || echo "$script_path")" in
 	*busybox*) script_path="" ;;
@@ -1858,7 +1863,7 @@ for sh in $shells; do
 		ah=$(fresh_dir)/agent-home
 		log=$work/log.tty.$n
 		: >"$log"
-		on_tty "sleep 2; printf '%s\\n' '$token'" '"$TTY_SH" "$TTY_INSTALLER" --join https://dashboard.example.com' \
+		on_tty "$prompt_wait; printf '%s\\n' '$token'" '"$TTY_SH" "$TTY_INSTALLER" --join https://dashboard.example.com' \
 			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_EXPECT_HOME="$ah" \
 			FAKE_LOG="$log" FAKE_TOKEN_SUM="$token_sum"
 		if [ "$(id -u)" = 0 ]; then
@@ -1898,7 +1903,7 @@ for sh in $shells; do
 
 		# Ctrl-C at the prompt: the installer exits and the terminal echoes again.
 		dir=$(fresh_dir)
-		on_tty "sleep 2; printf '\\003'; sleep 2" "trap ':' INT
+		on_tty "$prompt_wait; printf '\\003'; sleep 2" "trap ':' INT
 \"\$TTY_SH\" \"\$TTY_INSTALLER\" --join https://dashboard.example.com
 echo \"installer exit \$?\"
 echo STTY:
