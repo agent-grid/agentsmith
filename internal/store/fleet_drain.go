@@ -589,8 +589,13 @@ type auditDetail struct {
 	PrevRev int64  `json:"prev_rev,omitempty"`
 	Rev     int64  `json:"rev,omitempty"`
 	Name    string `json:"name,omitempty"`
+	OldName string `json:"old_name,omitempty"` // machine_rename: free text, stored as data
+	NewName string `json:"new_name,omitempty"` // machine_rename
 	IP      string `json:"ip,omitempty"`
 }
+
+// ActionMachineRename is the audit action of a display-name change.
+const ActionMachineRename = "machine_rename"
 
 func audit(ctx context.Context, tx *sql.Tx, now time.Time, actor, action, id string, detail auditDetail) error {
 	if actor != ActorDashboard {

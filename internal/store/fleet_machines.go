@@ -102,11 +102,35 @@ func (s *Store) MachineIDByTokenHash(ctx context.Context, hash string) (string, 
 	return id, err
 }
 
-// RenameMachine sets a machine's display name.
-func (s *Store) RenameMachine(ctx context.Context, id, name string) error {
-	res, err := s.DB.ExecContext(ctx,
-		`UPDATE machines SET display_name = ? WHERE id = ? AND revoked_at IS NULL`, name, id)
-	return oneRow(res, err)
+// RenameMachine sets a live machine's display name and, in the same
+// transaction, writes one machine_rename audit row (old and new name as
+// data, by's actor and IP). The same name again changes nothing and writes
+// no row, like the drain no-ops. A revoked or missing machine is
+// ErrNotFound and writes nothing. The caller bounds name's length.
+func (s *Store) RenameMachine(ctx context.Context, id, name string, by DrainActor) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var old string
+	err = tx.QueryRowContext(ctx, `SELECT display_name FROM machines WHERE id = ? AND revoked_at IS NULL`, id).Scan(&old)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if old == name {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE machines SET display_name = ? WHERE id = ? AND revoked_at IS NULL`, name, id); err != nil {
+		return err
+	}
+	if err := audit(ctx, tx, s.now(), by.Actor, ActionMachineRename, id, auditDetail{OldName: old, NewName: name, IP: by.IP}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // RevokeMachine revokes a machine whatever its drain state (Revoke with

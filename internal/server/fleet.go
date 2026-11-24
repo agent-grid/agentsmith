@@ -358,7 +358,7 @@ func (s *Server) handleMachinePatch(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "display_name must be 1–%d bytes", maxString)
 		return
 	}
-	err := s.Store.RenameMachine(r.Context(), r.PathValue("id"), name)
+	err := s.Store.RenameMachine(r.Context(), r.PathValue("id"), name, store.DrainActor{Actor: store.ActorDashboard, IP: clientIP(r)})
 	if errors.Is(err, store.ErrNotFound) {
 		notFound(w)
 		return

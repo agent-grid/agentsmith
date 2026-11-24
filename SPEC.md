@@ -1751,7 +1751,7 @@ type StopAck struct {
 | GET | `/api/ui/overview?window=` | `Overview` |
 | GET | `/api/ui/machines` | `List[Machine]` (each with 24 h hourly sparklines, below) |
 | GET | `/api/ui/machines/{id}?window=` | `MachineDetail` |
-| PATCH | `/api/ui/machines/{id}` body `MachinePatch` | `Machine` |
+| PATCH | `/api/ui/machines/{id}` body `MachinePatch` | `Machine`; a changed display name writes one `machine_rename` audit row in the same transaction: actor `dashboard`, the machine id, `old_name` and `new_name` (free text stored as data, at most the display-name limit, never logged elsewhere) and the client IP. The same name again writes no row; a revoked or missing machine is 404 and writes none |
 | POST | `/api/ui/machines/{id}/revoke` body `MachineRevoke` (`force`) | 204; 409 `conflict` unless the machine is `drained` by the rule of §3.4 at that moment, or `force` is true. Never rate-limited |
 | PUT | `/api/ui/machines/{id}/drain` body `DrainRequest` (`until`: `reboot` or `undrain`) | `Machine`. Starts a drain, changes `until` of the current one, or issues a new `rev` after a local undrain. 400 without a valid `until`. Only a drain start is limited: 429 with `Retry-After` past 6 per machine per hour. The same `until` again changes nothing and is never refused |
 | DELETE | `/api/ui/machines/{id}/drain` | `Machine`. Undrain. Never rate-limited; a serving machine answers 200 unchanged. It has no body and still needs `Origin` and `Content-Type: application/json` |
