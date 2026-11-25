@@ -47,20 +47,26 @@ You need one machine for the dashboard and one or more CI machines. The dashboar
 **Install the dashboard.** One line, as root or as an account that can use `sudo`; it is safe to re-run:
 
 ```sh
-{ curl --proto '=https' -fsSL \
+curl --proto '=https' -fsSL \
   https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh \
-  || echo 'exit 1'; } | sh -s -- --server
+  | sh -s -- --server
 ```
 
-`--proto '=https'` keeps curl on HTTPS for the request and every redirect GitHub answers with, and `-f` keeps an HTTP error page out of `sh`. When the download fails, curl says why and `|| echo 'exit 1'` hands `sh` a one-line script that fails, so the command exits 1 instead of reporting success; a download cut off midway runs nothing, since the installer starts only from its last line. The installer downloads the binary for this machine and the rest of the latest release (the other three binaries and `install.sh`) from GitHub, again over HTTPS only, and checks each file against the release's `checksums.txt` before it changes anything. The checksums come from the same release as the installer: they catch a damaged or mismatched download, not a tampered release. Signed checksums or release attestations are a later step. `latest` skips pre-releases, so the first tag must be a release such as `v0.1.0`, not an `-rc`. To pin a release, fetch its own `install.sh` and set `AGENTSMITH_VERSION`:
+`--proto '=https'` keeps curl on HTTPS for the request and every redirect GitHub answers with, and `-f` keeps an HTTP error page out of `sh`. A download cut off midway runs nothing: the installer starts only from its last line. The installer downloads the binary for this machine and the rest of the latest release (the other three binaries and `install.sh`) from GitHub, again over HTTPS only, and checks each file against the release's `checksums.txt` before it changes anything. The checksums come from the same release as the installer: they catch a damaged or mismatched download, not a tampered release. Signed checksums or release attestations are a later step. `latest` skips pre-releases, so the first tag must be a release such as `v0.1.0`, not an `-rc`. To pin a release, fetch its own `install.sh` and set `AGENTSMITH_VERSION`:
 
 ```sh
-{ curl --proto '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/download/v0.1.0/install.sh || echo 'exit 1'; } | AGENTSMITH_VERSION=v0.1.0 sh -s -- --server
+curl --proto '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/download/v0.1.0/install.sh | AGENTSMITH_VERSION=v0.1.0 sh -s -- --server
+```
+
+For a script, or to read the installer before it runs, download it first. This form also exits with curl's own error code (22 for a 404) when the download fails, in every shell; the pipe above exits 0 then, after curl's error line:
+
+```sh
+curl --proto '=https' -fsSL -o install.sh https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh && sh install.sh --server
 ```
 
 Anonymous downloads from GitHub work only once the repository is public.
 
-**What it prints.** A header, seven numbered steps, then the URL, the admin password (once), and the next step:
+**What it prints.** A header, seven numbered steps, then the URL, the admin password, and the next step. The admin password is shown when it's created and again at the end; it isn't stored anywhere you can read it back, so save it.
 
 ```text
 Agent Smith: setting up the dashboard on this machine
@@ -76,7 +82,7 @@ Agent Smith: setting up the dashboard on this machine
 Done. The Agent Smith dashboard is running.
 
   Dashboard:  http://dash.example.com:7878
-  Password:   (the admin password, shown only this once)
+  Password:   (the admin password)
 
 Next: open the dashboard, sign in, and click Connect GitHub.
 ```

@@ -605,7 +605,7 @@ inst() {
 		set -- "$@" "$sh" $sh_flags "$installer"
 	fi
 	rc=0
-	no_tty env PATH="$fakebin:$PATH" FAKE_LOG="$log" "$@" >"$out" 2>&1 </dev/null || rc=$?
+	no_tty env PATH="$fakebin:$PATH" FAKE_LOG="$log" AGENTSMITH_INSTALLER_TEST_SBIN="$work/fakeroot" "$@" >"$out" 2>&1 </dev/null || rc=$?
 }
 
 # Runs a command in a new session, so it has no controlling terminal and
@@ -672,7 +672,7 @@ on_tty() { # input-command wrapper-body [VAR=value ...]
 	out=$work/out.$n
 	ttyrun=$work/tty-run.$n.sh
 	printf '#!/bin/sh\n%s\nst=$?\necho TTY-DONE\nexit "$st"\n' "$body" >"$ttyrun"
-	set -- env PATH="$fakebin:$PATH" TTY_SH="$sh" TTY_INSTALLER="$installer" "$@"
+	set -- env PATH="$fakebin:$PATH" AGENTSMITH_INSTALLER_TEST_SBIN="$work/fakeroot" TTY_SH="$sh" TTY_INSTALLER="$installer" "$@"
 	rc=0
 	if [ "$(uname -s)" = Darwin ]; then
 		TTY_OUT=$out sh -c "$input" | "$@" script -q /dev/null sh "$ttyrun" >"$out" 2>&1 || rc=$?
@@ -1492,7 +1492,7 @@ for sh in $shells; do
 			printf '#!/bin/sh\necho "dscl $*" >>"${FAKE_LOG:?}.acct"\ncase "$2:$3" in -read:/Groups/agentsmith) exit 0 ;; -read:*) exit 1 ;; -list:*) exit 0 ;; esac\nexit 0\n' >"$work/fakemac/dscl"
 			chmod 0755 "$work/fakemac/dscl"
 			dir=$(fresh_dir)
-			inst PATH="$work/fakemac:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$work/acct.$n.none" \
+			inst PATH="$work/fakemac:$work/rootls:$fakebin:$PATH" AGENTSMITH_INSTALLER_TEST_SBIN="$work/fakemac" HOME="$(fresh_dir)" FAKE_ACCT_DB="$work/acct.$n.none" \
 				AGENTSMITH_ACCOUNT_HOME="$(fresh_dir)/svc" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" \
 				AGENTSMITH_JOIN_TOKEN="$token" FAKE_SUDO=deny -- --join "$url"
 			check "root join on macOS: an existing 'agentsmith' group is refused, never reused" eval '[ "$rc" != 0 ] &&
@@ -1680,28 +1680,38 @@ for sh in $shells; do
 			has "$out" "Nothing was downloaded" && ! has "$out" "[2/7]" && ! has "$out" "downloading" &&
 			[ ! -s "$log" ] && ! has "$log.acct" "useradd" && [ ! -e "$svc" ] && nothing_installed "$dir"'
 
-		# Debian: an ordinary user's PATH has no /usr/sbin, where useradd
-		# lives. The installer looks there itself.
-		if command -v useradd >/dev/null 2>&1; then
-			echo "skip  [$sh_name] useradd only in /usr/sbin (this host has useradd on PATH)"
-		else
-			nosbin=$work/fakeroot-nosbin
-			if [ ! -d "$nosbin" ]; then
-				cp -R "$work/fakeroot" "$nosbin"
-				rm -f "$nosbin/useradd"
-			fi
-			troot=$(fresh_dir)
-			mkdir -p "$troot/usr/sbin"
-			cp "$work/fakeroot/useradd" "$troot/usr/sbin/useradd"
-			dir=$(fresh_dir)
-			svc=$(fresh_dir)/srv
-			db=$work/acct.srv.$n.db
-			: >"$db"
-			inst AGENTSMITH_INSTALLER_TEST_ROOT="$troot" PATH="$nosbin:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
-				AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" FAKE_SUDO=deny -- --server
-			check "root --server with useradd only in /usr/sbin (not on PATH): finds it and creates the account" eval '[ "$rc" = 0 ] &&
-				has "$log.acct" "useradd --system --user-group --home-dir $svc --no-create-home" && ! has "$out" "no useradd"'
+		# The account tools root runs come from /usr/sbin and /sbin only (here
+		# AGENTSMITH_INSTALLER_TEST_SBIN stands in for them), never from PATH:
+		# Debian's ordinary PATH has no /usr/sbin, and a useradd planted on
+		# PATH must not be what root runs.
+		nosbin=$work/fakeroot-nosbin
+		if [ ! -d "$nosbin" ]; then
+			cp -R "$work/fakeroot" "$nosbin"
+			rm -f "$nosbin/useradd"
 		fi
+		sbin=$(fresh_dir)
+		cp "$work/fakeroot/useradd" "$sbin/useradd"
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)/srv
+		db=$work/acct.srv.$n.db
+		: >"$db"
+		inst AGENTSMITH_INSTALLER_TEST_ROOT="$(fresh_dir)" PATH="$nosbin:$work/rootls:$fakebin:$PATH" AGENTSMITH_INSTALLER_TEST_SBIN="$sbin" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" \
+			AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" FAKE_SUDO=deny -- --server
+		check "root --server with useradd only in sbin (not on PATH): finds it and creates the account" eval '[ "$rc" = 0 ] &&
+			has "$log.acct" "useradd --system --user-group --home-dir $svc --no-create-home" && ! has "$out" "no useradd"'
+
+		planted=$work/planted
+		mkdir -p "$planted"
+		printf '#!/bin/sh\necho "PLANTED useradd $*" >>"${FAKE_LOG:?}.acct"\n' >"$planted/useradd"
+		chmod 0755 "$planted/useradd"
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)/srv
+		db=$work/acct.srv.$n.db
+		: >"$db"
+		inst AGENTSMITH_INSTALLER_TEST_ROOT="$(fresh_dir)" PATH="$planted:$nosbin:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" \
+			AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" FAKE_SUDO=deny -- --server
+		check "root --server with a useradd planted on PATH: root runs the sbin one, never the planted one" eval '[ "$rc" = 0 ] &&
+			has "$log.acct" "useradd --system --user-group --home-dir $svc --no-create-home" && ! has "$log.acct" "PLANTED"'
 
 		# Tailscale: a new dashboard without --listen or --public-url needs
 		# it, and says so before anything is downloaded or changed.
@@ -1974,7 +1984,7 @@ for sh in $shells; do
 			AGENTSMITH_INSTALLER_TEST_ROOT="$(fresh_dir)" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_SUDO=none
 		check "--server on a terminal without sudo rights: asks sudo once in step 1, stops with one line, nothing downloaded" eval '[ "$rc" != 0 ] &&
 			has "$out" "sudo may ask for your password now, once" && has "$out" "is not in the sudoers file" &&
-			has "$out" "This needs an administrator account: run it as root, or as a user who can use sudo. Nothing was downloaded" &&
+			has "$out" "sudo didn'"'"'t accept the password, or this account can'"'"'t use sudo. Run it again, as root, or as a user who can use sudo. Nothing was downloaded" &&
 			! has "$out" "[2/7]" && ! has "$out" "downloading" && [ ! -s "$log" ] && ! has "$log.acct" "useradd" && [ ! -e "$svc" ] && nothing_installed "$dir"'
 
 		# Ctrl-C at the prompt: the installer exits and the terminal echoes again.

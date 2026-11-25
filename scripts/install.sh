@@ -10,11 +10,12 @@
 #
 # The dashboard, in one line (as root or as an account that can use sudo):
 #
-#   { curl --proto '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh || echo 'exit 1'; } | sh -s -- --server
+#   curl --proto '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh -s -- --server
 #
 # (--proto '=https' also holds for every redirect, so --proto-redir adds
-# nothing; -f keeps an HTTP error page out of sh; `|| echo 'exit 1'` makes a
-# failed download fail the command, since sh exits 0 on empty input.)
+# nothing; -f keeps an HTTP error page out of sh. A failed download leaves
+# sh nothing to run, and the pipe exits 0 after curl's error line; scripts
+# use `curl ... -o install.sh && sh install.sh --server`.)
 #
 # or from a clone: make dist && sh scripts/install.sh --server --from-dist dist
 #
@@ -28,8 +29,8 @@
 #   else (curl 6, 7, 28: "Can't reach the dashboard at <server-url>. …"); false; fi
 #   (plain http dashboard: --noproxy '*' instead of --proto '=https', and --allow-http after the URL)
 #   (upgrade: the same, with `sh -s -- --upgrade '<server-url>'` and no token)
-#   { curl --proto '=https' -fsSL \
-#     https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh || echo 'exit 1'; } | sh
+#   curl --proto '=https' -fsSL \
+#     https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh
 #
 # (The GitHub release URL works anonymously once the repository is public.)
 # Downloads from an https:// base URL need curl; wget is only used for a plain
@@ -810,19 +811,37 @@ free_id() {
 	return 1
 }
 
-# sbin_tool NAME: NAME from PATH, else from /usr/sbin or /sbin, where the
-# account tools live: an ordinary user's PATH on Debian has neither, and
-# sudo finds the tool there anyway. AGENTSMITH_INSTALLER_TEST_ROOT
-# (installer tests only) prefixes the fixed paths.
-sbin_tool() {
-	if t_path=$(command -v "$1" 2>/dev/null) && [ -n "$t_path" ]; then
-		printf '%s\n' "$t_path"
-		return 0
+# test_sbin: the installer tests' stand-in for /usr/sbin and /sbin
+# (AGENTSMITH_INSTALLER_TEST_SBIN), honoured only when nothing this run
+# starts can be root: the process is not root (asked of /usr/bin/id, not
+# the PATH's id, which the tests' fake root replaces) and the sudo it would
+# use is not setuid. Anywhere root runs the result, it is ignored.
+test_sbin() {
+	t_dir=${AGENTSMITH_INSTALLER_TEST_SBIN:-}
+	[ -n "$t_dir" ] || return 1
+	t_uid=$(/usr/bin/id -u 2>/dev/null) || return 1
+	[ -n "$t_uid" ] && [ "$t_uid" != 0 ] || return 1
+	t_sudo=$(command -v sudo 2>/dev/null) || t_sudo=""
+	if [ -n "$t_sudo" ] && [ -u "$t_sudo" ]; then
+		return 1
 	fi
-	for t_dir in /usr/sbin /sbin; do
-		t_path=${AGENTSMITH_INSTALLER_TEST_ROOT:-}$t_dir/$1
-		if [ -f "$t_path" ] && [ -x "$t_path" ]; then
-			printf '%s\n' "$t_path"
+	printf '%s\n' "$t_dir"
+}
+
+# sbin_tool NAME: the account tool root runs, from /usr/sbin or /sbin only,
+# never through PATH (an ordinary user's PATH on Debian has neither, and
+# what root runs must not be chosen by the caller's environment).
+sbin_tool() {
+	if t_dir=$(test_sbin); then
+		set -- "$1" "$t_dir"
+	else
+		set -- "$1" /usr/sbin /sbin
+	fi
+	t_name=$1
+	shift
+	for t_dir; do
+		if [ -f "$t_dir/$t_name" ] && [ -x "$t_dir/$t_name" ]; then
+			printf '%s\n' "$t_dir/$t_name"
 			return 0
 		fi
 	done
@@ -1623,7 +1642,7 @@ check_sudo() {
 	fi
 	say "$os/$arch, using sudo for the system steps (sudo may ask for your password now, once)"
 	sudo -v ||
-		die "This needs an administrator account: run it as root, or as a user who can use sudo. Nothing was downloaded"
+		die "sudo didn't accept the password, or this account can't use sudo. Run it again, as root, or as a user who can use sudo. Nothing was downloaded"
 }
 
 # check_tailscale: before anything is downloaded, a new dashboard without
