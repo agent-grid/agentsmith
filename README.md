@@ -26,13 +26,15 @@ Ask your AI agent about the fleet: read-only MCP at `/mcp` ([docs/connect-an-age
 
 ## ⚡ Quickstart
 
-**1. Install the dashboard.** On a Mac or Linux machine, paste:
+**1. Install the dashboard.** On a Mac or Linux machine, paste into a terminal:
 
 ```sh
-curl --proto '=https' -fsSL \
+{ curl --proto '=https' -fsSL \
   https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh \
-  | sh -s -- --server
+  || echo 'exit 1'; } | sh -s -- --server
 ```
+
+No release yet? [Install from source](docs/setup.md#install-from-source).
 
 It checks the machine first (root or sudo, and [Tailscale](https://tailscale.com) connected) and says what to fix if something is missing. It ends with:
 
@@ -47,7 +49,7 @@ Next: open the dashboard, sign in, and click Connect GitHub.
 
 **2. Connect GitHub.** Open the dashboard, sign in, click **Connect GitHub** and tick your repos.
 
-**3. Add a machine.** Machines → **Add machine**, then paste the command it shows on the new machine.
+**3. Add a machine.** Machines → **Add machine**, then paste the command it shows on the new machine. Give it a runner from the Overview's **Get started** list, or Repos → **Run this repo on my fleet**.
 
 ## 🔁 Switch a workflow
 

@@ -194,6 +194,12 @@ service)
 		echo "error: launchctl bootstrap failed" >&2
 		exit 1
 	fi
+	# FAKE_SERVICE_TERM=1: the run is interrupted here (TERM to the whole
+	# process group, as a terminal's kill or Ctrl-C would reach it).
+	if [ "${FAKE_SERVICE_TERM:-0}" = 1 ]; then
+		kill -TERM 0
+		sleep 5
+	fi
 	;;
 agent)
 	# `agent provision allow ENTRY` (as root) and `agent provision list`.
@@ -237,11 +243,24 @@ cat >"$fakebin/sudo" <<'EOF'
 # FAKE_SUDO=nopasswd: passwordless sudo, minus the privileges.
 # FAKE_SUDO=listonly: `sudo -l` allows any command, and an interactive sudo
 # runs it (the password was typed), but `sudo -n` needs a password (sudoers
-# with mixed rules). Anything else: every call needs a password.
+# with mixed rules). FAKE_SUDO=none: not in sudoers, even with the
+# password. Anything else: every call needs a password. `sudo -v` succeeds
+# when a command would run.
 nonint=0
 if [ "${1:-}" = -n ]; then
 	nonint=1
 	shift
+fi
+if [ "${FAKE_SUDO:-deny}" = none ]; then
+	echo "fakeuser is not in the sudoers file." >&2
+	exit 1
+fi
+if [ "${1:-}" = -v ]; then
+	case "${FAKE_SUDO:-deny}:$nonint" in
+	nopasswd:* | listonly:0) exit 0 ;;
+	esac
+	echo "sudo: a password is required" >&2
+	exit 1
 fi
 # `sudo -l -U NAME` (root asking about NAME): FAKE_SUDO_USER may use sudo;
 # FAKE_SUDO_LIST=error makes the lookup itself fail.
@@ -636,10 +655,14 @@ no_token_in_output() {
 # Runs install.sh on a pseudo-terminal from script(1), feeding it the output
 # of the command in $1 as keyboard input. Wrapper script and environment as for
 # inst(). Sets $rc and $out.
-# The input command can wait for the token prompt before it types:
-# "$prompt_wait; printf ..." polls the captured output ($TTY_OUT) for up to
-# 30 s, so a slow machine does not type before the prompt turns echo off.
-prompt_wait='i=0; until grep -q "Join token (input hidden)" "$TTY_OUT" 2>/dev/null || [ "$i" -ge 300 ]; do sleep 0.1; i=$((i + 1)); done'
+# Input commands for on_tty. The keyboard must not race the installer:
+# prompt_wait waits (up to 30 s) for the token prompt in the captured output
+# ($TTY_OUT), which is printed after echo is off, and sends nothing if it
+# never comes. done_wait then keeps the terminal's input open until the
+# wrapper has finished (its TTY-DONE line, up to 60 s): BSD script(1) can
+# drop typed input that is still unread when its stdin closes.
+prompt_wait='i=0; until grep -q "Join token (input hidden)" "$TTY_OUT" 2>/dev/null; do i=$((i + 1)); [ "$i" -le 300 ] || exit 0; sleep 0.1; done'
+done_wait='i=0; until grep -q "^TTY-DONE" "$TTY_OUT" 2>/dev/null; do i=$((i + 1)); [ "$i" -le 600 ] || exit 0; sleep 0.1; done'
 
 on_tty() { # input-command wrapper-body [VAR=value ...]
 	input=$1
@@ -648,7 +671,7 @@ on_tty() { # input-command wrapper-body [VAR=value ...]
 	n=$((n + 1))
 	out=$work/out.$n
 	ttyrun=$work/tty-run.$n.sh
-	printf '#!/bin/sh\n%s\n' "$body" >"$ttyrun"
+	printf '#!/bin/sh\n%s\nst=$?\necho TTY-DONE\nexit "$st"\n' "$body" >"$ttyrun"
 	set -- env PATH="$fakebin:$PATH" TTY_SH="$sh" TTY_INSTALLER="$installer" "$@"
 	rc=0
 	if [ "$(uname -s)" = Darwin ]; then
@@ -1248,7 +1271,7 @@ for sh in $shells; do
 		svc=$(fresh_dir)/svc
 		log=$work/log.roottty.$n
 		: >"$log"
-		on_tty "sleep 1" '"$TTY_SH" "$TTY_INSTALLER" --join https://dashboard.example.com' \
+		on_tty "$done_wait" '"$TTY_SH" "$TTY_INSTALLER" --join https://dashboard.example.com' \
 			PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" AGENTSMITH_ACCOUNT_HOME="$svc" \
 			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" \
 			AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=deny FAKE_LOG="$log"
@@ -1531,10 +1554,11 @@ for sh in $shells; do
 			log_is "server init --data-dir $svc/.agentsmith/server --listen 192.0.2.10:7878 --insecure-http home-ok" \
 				"service install server --user agentsmith-server --data-dir $svc/.agentsmith/server home-missing no-token" &&
 			dist_staged "$svc/.agentsmith/server" && has "$out" "  Password:   FAKEPASSWORDNOTREAL" &&
-			[ "$(grep -c FAKEPASSWORDNOTREAL "$out")" = 1 ] && ! has "$out" "server run" &&
+			[ "$(grep -c FAKEPASSWORDNOTREAL "$out")" = 2 ] && ! has "$out" "server run" &&
+			sed -n "/\[5\/7\]/,/\[6\/7\]/p" "$out" | grep -q "^          FAKEPASSWORDNOTREAL\$" &&
 			has "$out" "[1/7] Checking this machine" && has "$out" "[7/7] Starting the dashboard service" &&
 			has "$out" "  Dashboard:  http://dashboard.example.com:7878" &&
-			has "$out" "It is shown only this once: save it now." &&
+			has "$out" "shown only on this screen: save it now." && ! has "$out" "shown in step 5 above" &&
 			has "$out" "Next: open the dashboard, sign in, and click Connect GitHub." &&
 			has "$out" "  sudo -u agentsmith-server $pdir/agentsmith server passwd --data-dir $svc/.agentsmith/server"'
 
@@ -1651,8 +1675,33 @@ for sh in $shells; do
 		svc=$(fresh_dir)/srv
 		inst AGENTSMITH_INSTALLER_TEST_ROOT="$(fresh_dir)" PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_UID=1000 FAKE_ACCT_DB="$work/acct.none" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
 			AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_SUDO=deny -- --server
-		check "--server whose sudo needs a password nobody can type: stops, no account, no service" eval '[ "$rc" != 0 ] &&
-			[ ! -s "$log" ] && ! has "$log.acct" "useradd" && [ ! -e "$svc" ]'
+		check "--server whose sudo needs a password nobody can type: stops in step 1, nothing downloaded, no account, no service" eval '[ "$rc" != 0 ] &&
+			has "$out" "This needs an administrator account, and sudo cannot ask for a password here" &&
+			has "$out" "Nothing was downloaded" && ! has "$out" "[2/7]" && ! has "$out" "downloading" &&
+			[ ! -s "$log" ] && ! has "$log.acct" "useradd" && [ ! -e "$svc" ] && nothing_installed "$dir"'
+
+		# Debian: an ordinary user's PATH has no /usr/sbin, where useradd
+		# lives. The installer looks there itself.
+		if command -v useradd >/dev/null 2>&1; then
+			echo "skip  [$sh_name] useradd only in /usr/sbin (this host has useradd on PATH)"
+		else
+			nosbin=$work/fakeroot-nosbin
+			if [ ! -d "$nosbin" ]; then
+				cp -R "$work/fakeroot" "$nosbin"
+				rm -f "$nosbin/useradd"
+			fi
+			troot=$(fresh_dir)
+			mkdir -p "$troot/usr/sbin"
+			cp "$work/fakeroot/useradd" "$troot/usr/sbin/useradd"
+			dir=$(fresh_dir)
+			svc=$(fresh_dir)/srv
+			db=$work/acct.srv.$n.db
+			: >"$db"
+			inst AGENTSMITH_INSTALLER_TEST_ROOT="$troot" PATH="$nosbin:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
+				AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" FAKE_SUDO=deny -- --server
+			check "root --server with useradd only in /usr/sbin (not on PATH): finds it and creates the account" eval '[ "$rc" = 0 ] &&
+				has "$log.acct" "useradd --system --user-group --home-dir $svc --no-create-home" && ! has "$out" "no useradd"'
+		fi
 
 		# Tailscale: a new dashboard without --listen or --public-url needs
 		# it, and says so before anything is downloaded or changed.
@@ -1697,9 +1746,22 @@ for sh in $shells; do
 		: >"$db"
 		inst AGENTSMITH_INSTALLER_TEST_ROOT="$(fresh_dir)" PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
 			AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" FAKE_SUDO=deny FAKE_SERVICE_FAIL=1 -- --server
-		check "root --server whose service install fails after init: the new admin password is still shown" eval '[ "$rc" != 0 ] &&
-			has "$out" "service install failed" && has "$out" "Its admin password (shown only once, save it now): FAKEPASSWORDNOTREAL" &&
-			[ "$(grep -c FAKEPASSWORDNOTREAL "$out")" = 1 ] && ! has "$out" "Done."'
+		check "root --server whose service install fails after init: the password was shown at init, the error says where and how to reset it" eval '[ "$rc" != 0 ] &&
+			has "$out" "service install failed" && [ "$(grep -c FAKEPASSWORDNOTREAL "$out")" = 1 ] &&
+			has "$out" "its admin password is shown in step 5 above" &&
+			has "$out" "server passwd --data-dir $svc/.agentsmith/server" && ! has "$out" "Done."'
+
+		# Interrupted (TERM) during the service step, after init: the password
+		# is already on screen, and the exit says how to reset it.
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)/srv
+		db=$work/acct.srv.$n.db
+		: >"$db"
+		inst AGENTSMITH_INSTALLER_TEST_ROOT="$(fresh_dir)" PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" \
+			AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" FAKE_SUDO=deny FAKE_SERVICE_TERM=1 -- --server
+		check "root --server interrupted (TERM) after init: exits 143, the password was already shown once, the reset command is printed" eval '[ "$rc" = 143 ] &&
+			[ "$(grep -c FAKEPASSWORDNOTREAL "$out")" = 1 ] && has "$out" "its admin password is shown in step 5 above" &&
+			has "$out" "server passwd --data-dir $svc/.agentsmith/server" && ! has "$out" "Done."'
 
 		dir=$(fresh_dir)
 		inst AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" -- --server --join "$url"
@@ -1863,7 +1925,7 @@ for sh in $shells; do
 		ah=$(fresh_dir)/agent-home
 		log=$work/log.tty.$n
 		: >"$log"
-		on_tty "$prompt_wait; printf '%s\\n' '$token'" '"$TTY_SH" "$TTY_INSTALLER" --join https://dashboard.example.com' \
+		on_tty "$prompt_wait; printf '%s\\n' '$token'; $done_wait" '"$TTY_SH" "$TTY_INSTALLER" --join https://dashboard.example.com' \
 			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" FAKE_EXPECT_HOME="$ah" \
 			FAKE_LOG="$log" FAKE_TOKEN_SUM="$token_sum"
 		if [ "$(id -u)" = 0 ]; then
@@ -1877,13 +1939,13 @@ for sh in $shells; do
 			log_is "join token-ok home-ok https://dashboard.example.com -" "$svc"'
 
 		dir=$(fresh_dir)
-		on_tty "sleep 1" '"$TTY_SH" "$TTY_INSTALLER" --join https://dashboard.example.com --non-interactive' \
+		on_tty "$done_wait" '"$TTY_SH" "$TTY_INSTALLER" --join https://dashboard.example.com --non-interactive' \
 			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir"
 		check "--non-interactive on a terminal: no prompt, fails with exit 2" eval '! has "$out" "Join token (input hidden)" &&
 			has "$out" "--join needs a join token" && nothing_installed "$dir"'
 
 		dir=$(fresh_dir)
-		on_tty "sleep 1" '"$TTY_SH" "$TTY_INSTALLER" --join https://dashboard.example.com' \
+		on_tty "$done_wait" '"$TTY_SH" "$TTY_INSTALLER" --join https://dashboard.example.com' \
 			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_NONINTERACTIVE=1
 		check "AGENTSMITH_NONINTERACTIVE=1 on a terminal: no prompt" eval '! has "$out" "Join token (input hidden)" &&
 			has "$out" "--join needs a join token" && nothing_installed "$dir"'
@@ -1893,7 +1955,7 @@ for sh in $shells; do
 			ah=$(fresh_dir)/agent-home
 			log=$work/log.tty.$n
 			: >"$log"
-			on_tty "sleep 1" '"$TTY_SH" "$TTY_INSTALLER" --join https://dashboard.example.com' \
+			on_tty "$done_wait" '"$TTY_SH" "$TTY_INSTALLER" --join https://dashboard.example.com' \
 				PATH="$work/rootls:$fakebin:$PATH" AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_HOME="$ah" \
 				FAKE_EXPECT_HOME="$ah" FAKE_LOG="$log" AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=listonly
 			check "root-owned dir on a terminal: interactive sudo installs, sudo -n declines the service: user service" eval '[ "$rc" = 0 ] &&
@@ -1901,9 +1963,23 @@ for sh in $shells; do
 				log_is "join token-ok home-ok https://dashboard.example.com -" "service install agent home-ok no-token"'
 		fi
 
+		# --server on a terminal as an account that can't use sudo: `sudo -v`
+		# in step 1 fails, before anything is downloaded.
+		dir=$(fresh_dir)
+		svc=$(fresh_dir)/srv
+		log=$work/log.nosudo.$n
+		: >"$log"
+		on_tty "$done_wait" '"$TTY_SH" "$TTY_INSTALLER" --server' \
+			PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_UID=1000 FAKE_ACCT_DB="$work/acct.none" FAKE_LOG="$log" \
+			AGENTSMITH_INSTALLER_TEST_ROOT="$(fresh_dir)" AGENTSMITH_SERVER_ACCOUNT_HOME="$svc" AGENTSMITH_BASE_URL="$base/release" AGENTSMITH_INSTALL_DIR="$dir" FAKE_SUDO=none
+		check "--server on a terminal without sudo rights: asks sudo once in step 1, stops with one line, nothing downloaded" eval '[ "$rc" != 0 ] &&
+			has "$out" "sudo may ask for your password now, once" && has "$out" "is not in the sudoers file" &&
+			has "$out" "This needs an administrator account: run it as root, or as a user who can use sudo. Nothing was downloaded" &&
+			! has "$out" "[2/7]" && ! has "$out" "downloading" && [ ! -s "$log" ] && ! has "$log.acct" "useradd" && [ ! -e "$svc" ] && nothing_installed "$dir"'
+
 		# Ctrl-C at the prompt: the installer exits and the terminal echoes again.
 		dir=$(fresh_dir)
-		on_tty "$prompt_wait; printf '\\003'; sleep 2" "trap ':' INT
+		on_tty "$prompt_wait; printf '\\003'; $done_wait" "trap ':' INT
 \"\$TTY_SH\" \"\$TTY_INSTALLER\" --join https://dashboard.example.com
 echo \"installer exit \$?\"
 echo STTY:

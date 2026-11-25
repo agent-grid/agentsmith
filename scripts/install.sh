@@ -10,10 +10,11 @@
 #
 # The dashboard, in one line (as root or as an account that can use sudo):
 #
-#   curl --proto '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh -s -- --server
+#   { curl --proto '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh || echo 'exit 1'; } | sh -s -- --server
 #
 # (--proto '=https' also holds for every redirect, so --proto-redir adds
-# nothing; -f keeps an HTTP error page out of sh.)
+# nothing; -f keeps an HTTP error page out of sh; `|| echo 'exit 1'` makes a
+# failed download fail the command, since sh exits 0 on empty input.)
 #
 # or from a clone: make dist && sh scripts/install.sh --server --from-dist dist
 #
@@ -27,8 +28,8 @@
 #   else (curl 6, 7, 28: "Can't reach the dashboard at <server-url>. …"); false; fi
 #   (plain http dashboard: --noproxy '*' instead of --proto '=https', and --allow-http after the URL)
 #   (upgrade: the same, with `sh -s -- --upgrade '<server-url>'` and no token)
-#   curl --proto '=https' -fsSL \
-#     https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh
+#   { curl --proto '=https' -fsSL \
+#     https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh || echo 'exit 1'; } | sh
 #
 # (The GitHub release URL works anonymously once the repository is public.)
 # Downloads from an https:// base URL need curl; wget is only used for a plain
@@ -147,6 +148,7 @@ pretty=0
 step_n=0
 step_total=7
 admin_pw=""
+recover_hint=""
 
 say() {
 	if [ "$pretty" = 1 ]; then
@@ -166,17 +168,17 @@ warn() {
 	printf 'agentsmith: warning: %s\n' "$*" >&2
 }
 
-# A step that fails after `server init` created the dashboard must not lose
-# its admin password: it is shown once, and a re-run skips init.
-show_new_password() {
-	if [ -n "$admin_pw" ]; then
-		printf '\nThe dashboard was created before this error. Its admin password (shown only once, save it now): %s\n' "$admin_pw"
-		admin_pw=""
+# After `server init` the admin password is on screen (step 5). If the run
+# then stops (an error, Ctrl-C, TERM), the exit trap says so and how to set
+# a new one, since a re-run skips init. Only the hint, never the password.
+remind_password() {
+	if [ -n "$recover_hint" ]; then
+		printf '\nThe dashboard was created: its admin password is shown in step 5 above. Lost it? Set a new one with:\n  %s\n' "$recover_hint" >&2
+		recover_hint=""
 	fi
 }
 
 die() {
-	show_new_password
 	[ "$pretty" = 0 ] || printf '\n' >&2
 	printf 'agentsmith: error: %s\n' "$*" >&2
 	exit 1
@@ -185,7 +187,6 @@ die() {
 # die_fix PROBLEM FIX...: the problem on one line, then each way to fix it
 # on its own indented line.
 die_fix() {
-	show_new_password
 	[ "$pretty" = 0 ] || printf '\n' >&2
 	printf 'agentsmith: error: %s\n' "$1" >&2
 	shift
@@ -198,7 +199,6 @@ die_fix() {
 die_code() { # code message
 	code=$1
 	shift
-	show_new_password
 	[ "$pretty" = 0 ] || printf '\n' >&2
 	printf 'agentsmith: error: %s\n' "$*" >&2
 	exit "$code"
@@ -272,6 +272,7 @@ tty_state=""
 wget_proxy_off=""
 non_interactive=0
 cleanup() {
+	remind_password
 	if [ -n "$tty_state" ]; then
 		stty "$tty_state" </dev/tty 2>/dev/null || true
 		tty_state=""
@@ -555,7 +556,9 @@ as_root() {
 
 # The note before a sudo step.
 sudo_note() { # what
-	if [ "$non_interactive" = 1 ]; then
+	if [ "$pretty" = 1 ]; then
+		say "$1 with sudo"
+	elif [ "$non_interactive" = 1 ]; then
 		say "$1 with sudo -n"
 	else
 		say "$1 with sudo (it may ask for your password)"
@@ -807,16 +810,35 @@ free_id() {
 	return 1
 }
 
+# sbin_tool NAME: NAME from PATH, else from /usr/sbin or /sbin, where the
+# account tools live: an ordinary user's PATH on Debian has neither, and
+# sudo finds the tool there anyway. AGENTSMITH_INSTALLER_TEST_ROOT
+# (installer tests only) prefixes the fixed paths.
+sbin_tool() {
+	if t_path=$(command -v "$1" 2>/dev/null) && [ -n "$t_path" ]; then
+		printf '%s\n' "$t_path"
+		return 0
+	fi
+	for t_dir in /usr/sbin /sbin; do
+		t_path=${AGENTSMITH_INSTALLER_TEST_ROOT:-}$t_dir/$1
+		if [ -f "$t_path" ] && [ -x "$t_path" ]; then
+			printf '%s\n' "$t_path"
+			return 0
+		fi
+	done
+	return 1
+}
+
 create_account() { # name home [comment]; root steps go through as_root
 	shell=$(nologin_shell)
 	comment=${3:-Agent Smith agent}
 	say "creating the system account '$1' (home $2; no login, no password, no sudo)"
-	if have useradd; then
-		as_root useradd --system --user-group --home-dir "$2" --no-create-home --shell "$shell" --comment "$comment" "$1" </dev/null ||
+	if useradd_bin=$(sbin_tool useradd); then
+		as_root "$useradd_bin" --system --user-group --home-dir "$2" --no-create-home --shell "$shell" --comment "$comment" "$1" </dev/null ||
 			die "could not create the account '$1'; create it yourself and rerun with --user NAME"
-	elif have adduser && have addgroup; then
+	elif adduser_bin=$(sbin_tool adduser) && addgroup_bin=$(sbin_tool addgroup); then
 		# BusyBox (Alpine)
-		{ as_root addgroup -S "$1" && as_root adduser -S -D -H -h "$2" -s "$shell" -G "$1" -g "$comment" "$1"; } </dev/null ||
+		{ as_root "$addgroup_bin" -S "$1" && as_root "$adduser_bin" -S -D -H -h "$2" -s "$shell" -G "$1" -g "$comment" "$1"; } </dev/null ||
 			die "could not create the account '$1'; create it yourself and rerun with --user NAME"
 	elif have dscl; then
 		# macOS: a hidden account with an ID below 500, like other service accounts.
@@ -1573,12 +1595,12 @@ tailscale_ipv4() {
 	[ -n "$ip" ] && printf '%s\n' "$ip"
 }
 
-setup_doc=https://github.com/agent-grid/agentsmith/blob/main/docs/setup.md#full-setup
+setup_doc=https://github.com/agent-grid/agentsmith/blob/main/docs/setup.md#another-address-or-https
 
 # no_tailscale WHAT-WAS-DONE: the one-line answer when a new dashboard has
 # no Tailscale address, telling "not installed" from "not connected".
 no_tailscale() {
-	other="Or give the dashboard another address: --listen ADDR --public-url URL (see $setup_doc)."
+	other="Or give the dashboard another address: ... | sh -s -- --server --listen ADDR --public-url URL ($setup_doc)."
 	if [ -z "$(tailscale_bins)" ]; then
 		die_fix "Tailscale is not installed. $1." \
 			"The dashboard listens on your private Tailscale network. Install Tailscale" \
@@ -1586,6 +1608,22 @@ no_tailscale() {
 	fi
 	die_fix "Tailscale is installed but not connected. $1." \
 		"Connect it (run: sudo tailscale up, or sign in to the Tailscale app), then run this again." "$other"
+}
+
+# check_sudo: --server as an ordinary user needs sudo rights, not only a
+# sudo command. `sudo -v` asks for the password here, once, before anything
+# is downloaded; the later steps reuse it. Without a terminal it is
+# `sudo -n true`, which cannot tell "no rights" from "needs a password".
+check_sudo() {
+	if [ "$non_interactive" = 1 ]; then
+		say "$os/$arch, using sudo -n for the system steps"
+		sudo -n true </dev/null 2>/dev/null ||
+			die "This needs an administrator account, and sudo cannot ask for a password here (no terminal, or --non-interactive): run it as root, or in a terminal as a user who can use sudo. Nothing was downloaded"
+		return 0
+	fi
+	say "$os/$arch, using sudo for the system steps (sudo may ask for your password now, once)"
+	sudo -v ||
+		die "This needs an administrator account: run it as root, or as a user who can use sudo. Nothing was downloaded"
 }
 
 # check_tailscale: before anything is downloaded, a new dashboard without
@@ -1646,12 +1684,16 @@ setup_server() {
 			[ -z "${init_out:-}" ] || printf '%s\n' "$init_out"
 			die "server init failed (see the error above); nothing else was changed. Fix it and run this again"
 		}
+		recover_hint="sudo -u $svc_user $bin server passwd --data-dir $data_dir"
 		admin_pw=$(printf '%s\n' "$init_out" | sed -n 's/^  Password:  \([A-Za-z0-9]\{8,\}\)$/\1/p' | head -n 1)
 		if [ -z "$admin_pw" ]; then
 			printf '%s\n' "$init_out"
+		else
+			# Shown now, the moment it exists, so nothing later can lose it.
+			say "created. The admin password (shown only on this screen, save it now):"
+			printf '\n          %s\n\n' "$admin_pw"
 		fi
 		init_out=""
-		say "created; the admin password is in the summary below"
 	fi
 
 	# The release files new machines install from (SPEC.md §9): every one
@@ -1691,20 +1733,26 @@ setup_server() {
 	# Root runs only the installed binary, after re-checking its SHA-256.
 	step "Starting the dashboard service"
 	say "a system service running as $svc_user, started now and at every boot"
-	as_root /bin/sh -c "$root_script" sh exec "$install_dir" agentsmith "$want" service install server --user "$svc_user" --data-dir "$data_dir" </dev/null ||
+	svc_out=$(as_root /bin/sh -c "$root_script" sh exec "$install_dir" agentsmith "$want" service install server --user "$svc_user" --data-dir "$data_dir" </dev/null) || {
+		[ -z "${svc_out:-}" ] || printf '%s\n' "$svc_out"
 		die "service install failed; retry with: sudo $bin service install server --user $svc_user --data-dir $data_dir"
+	}
+	printf '%s\n' "$svc_out" | while IFS= read -r l; do
+		[ -z "$l" ] || say "$l"
+	done
 
 	# shellcheck disable=SC2016 # sed program
 	url=$(server_as sed -n 's/.*"public_url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$data_dir/server.json" </dev/null | head -n 1) || url=""
 	pw=$admin_pw
 	admin_pw=""
+	recover_hint=""
 	echo
 	echo "Done. The Agent Smith dashboard is running."
 	echo
 	echo "  Dashboard:  ${url:-the URL server init printed above}"
 	if [ -n "$pw" ]; then
 		echo "  Password:   $pw"
-		echo "              The admin password. It is shown only this once: save it now."
+		echo "              The admin password, shown only on this screen: save it now."
 	elif [ "$first_run" = 1 ]; then
 		echo "  Password:   the admin password printed above (shown only once)"
 	else
@@ -1932,7 +1980,7 @@ main() {
 		# No join token is read or used.
 		join_token=""
 		if [ "$(id -u)" != 0 ] && ! have sudo; then
-			die "--server sets up a system service: run it as root, or as an account that can use sudo. Nothing was downloaded"
+			die "This needs an administrator account: run it as root, or as a user who can use sudo. Nothing was downloaded"
 		fi
 		;;
 	*)
@@ -2015,7 +2063,7 @@ main() {
 		if [ "$(id -u)" = 0 ]; then
 			say "$os/$arch, running as root"
 		else
-			say "$os/$arch, using sudo for the system steps"
+			check_sudo
 		fi
 		check_tailscale
 		step "Downloading and verifying the release"
