@@ -26,30 +26,32 @@ Ask your AI agent about the fleet: read-only MCP at `/mcp` ([docs/connect-an-age
 
 ## ⚡ Quickstart
 
-The dashboard machine needs macOS or Linux, with `git`, `make`, Go, root or `sudo`, and [Tailscale](https://tailscale.com) running.
+**1. Install the dashboard.** On a Mac or Linux machine, paste into a terminal:
 
-Tailscale is a private, encrypted network between your machines. Install it on every machine; the dashboard listens only on it.
+```sh
+curl --proto '=https' -fsSL \
+  https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh \
+  | sh -s -- --server
+```
 
-1. **Install the dashboard.** Clone, build and run the installer. It prints the URL and how to sign in, and it is safe to run again.
+No release yet? [Install from source](docs/setup.md#install-from-source).
 
-   ```sh
-   umask 022 && git clone https://github.com/agent-grid/agentsmith && cd agentsmith
-   make dist && sh scripts/install.sh --server --from-dist dist
-   ```
+It checks the machine first (root or sudo, and [Tailscale](https://tailscale.com) connected) and says what to fix if something is missing. It ends with:
 
-   With a published release (after the first tag), one line instead: it downloads the release from GitHub and checks every file against the release's `checksums.txt`, so it needs no `git`, `make` or Go.
+```text
+Done. The Agent Smith dashboard is running.
 
-   ```sh
-   curl --proto '=https' --proto-redir '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh -s -- --server
-   ```
+  Dashboard:  http://dash.example.com:7878
+  Password:   (the admin password)
 
-2. **Connect GitHub.** Open the dashboard → Settings → Connect GitHub, then tick your repos.
+Next: open the dashboard, sign in, and click Connect GitHub.
+```
 
-3. **Add a machine.** Machines → **Add machine**, then run its command on the new machine: `curl -fsS --connect-timeout 10 -x '' http://HOST:7878/join/CODE | sh` (as your normal user or as root)
+The admin password is shown when it's created and again at the end; it isn't stored anywhere you can read it back, so save it.
 
-To get a runner too, add a provision token ([Full setup](docs/setup.md#full-setup), step 6). Then tick Options → **Also create a runner** and click **New command** before you copy.
+**2. Connect GitHub.** Open the dashboard, sign in, click **Connect GitHub** and tick your repos.
 
-Want HTTPS, or a network other than Tailscale? See [Full setup](docs/setup.md#full-setup).
+**3. Add a machine.** Machines → **Add machine**, then paste the command it shows on the new machine. Give it a runner from the Overview's **Get started** list, or Repos → **Run this repo on my fleet**.
 
 ## 🔁 Switch a workflow
 
