@@ -47,6 +47,7 @@ func TestRunnerMinutesAddUp(t *testing.T) {
 	if err := s.seedDemo(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	relaxMCPDeadline(s)
 	for _, w := range []string{"1h", "24h", "7d"} {
 		ov, err := s.computeOverview(t.Context(), w, windows[w])
 		if err != nil {
@@ -81,6 +82,13 @@ func TestRunnerMinutesAddUp(t *testing.T) {
 		}
 	}
 }
+
+// relaxMCPDeadline gives tool calls on a week of demo data a test-sized
+// deadline. These tests check what fleet_summary returns, not how fast:
+// under -race on a loaded CI runner it can pass the 10 s production
+// deadline (mcp.CallTimeout, unchanged), which internal/mcp tests on its
+// own (TestToolErrors). See #184.
+func relaxMCPDeadline(s *Server) { s.mcp.srv.Timeout = 2 * time.Minute }
 
 // near compares sums of the same terms added in a different order.
 func near(a, b float64) bool { return math.Abs(a-b) <= 1e-6*math.Max(1, math.Abs(a)) }
@@ -185,6 +193,7 @@ func TestRunnerMinutesFollowTheFilter(t *testing.T) {
 	if err := s.seedDemo(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	relaxMCPDeadline(s)
 	all, err := s.computeOverview(t.Context(), "7d", windows["7d"])
 	if err != nil {
 		t.Fatal(err)
