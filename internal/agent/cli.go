@@ -100,8 +100,8 @@ func Main(args []string) error {
 	if os.Geteuid() != 0 {
 		// A root agent only watches runners (SPEC.md §4); it takes no orders.
 		exec, err := provision.NewExecutor(ctx, provision.Machine{
-			Home: home, Add: func(ctx context.Context, home string, spec api.RunnerSpec, token string, out io.Writer) ([]api.AddedRunner, error) {
-				return runner.Add(ctx, home, spec, token, "", out)
+			Home: home, Add: func(ctx context.Context, home string, spec api.RunnerSpec, indexes []int, token string, out io.Writer) ([]api.AddedRunner, error) {
+				return runner.Add(ctx, home, spec, indexes, token, "", out)
 			},
 			Remove: runner.RemoveIdle, Busy: runner.ErrRunnerBusy, RunnerID: runner.RegisteredID,
 			Managed: func() int {

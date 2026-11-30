@@ -351,4 +351,10 @@ CREATE TABLE queue_samples (
   PRIMARY KEY (t, repo)
 ) WITHOUT ROWID;
 `,
+	// v11: capability runner names (SPEC.md §3.2, §3.5). An add order holds
+	// the n the server assigned to each runner it asks for; the agent names
+	// them <os>-<arch>-<n> from its own platform. '[]' on older orders.
+	`
+ALTER TABLE provision_orders ADD COLUMN runner_indexes_json TEXT NOT NULL DEFAULT '[]';
+`,
 }

@@ -26,17 +26,16 @@ func TestArchiveAndConfiguration(t *testing.T) {
 	script := `#!/bin/sh
 set -eu
 [ "$ACTIONS_RUNNER_INPUT_TOKEN" = TEST_REGISTRATION_TOKEN ]
-[ "$#" = 10 ]
+[ "$#" = 9 ]
 [ "$1" = --unattended ]
 [ "$2" = --url ]
 [ "$3" = https://github.com/acme/web ]
 [ "$4" = --name ]
-[ "$5" = build-1-abcd ]
+[ "$5" = linux-arm64-3 ]
 [ "$6" = --work ]
 [ "$7" = _work ]
 [ "$8" = --labels ]
-[ "$9" = qa,ci ]
-[ "${10}" = --no-default-labels ] || exit 1
+[ "$9" = as-gpu,overflow-ci ] || exit 1
 printf '%s' TEST_REGISTRATION_
 printf '%s\n' TOKEN
 : > .runner
@@ -74,9 +73,9 @@ printf '%s\n' TOKEN
 			t.Fatalf("%s mode = %o, want %o", path, info.Mode().Perm(), mode)
 		}
 	}
-	spec := api.RunnerSpec{Repo: "acme/web", Labels: []string{"qa", "ci"}, NoDefaultLabels: true}
+	spec := api.RunnerSpec{Repo: "acme/web", Labels: []string{"as-gpu", "overflow-ci"}}
 	var out bytes.Buffer
-	if err := configureRunner(t.Context(), root, "build-1-abcd", spec, token, &out); err != nil {
+	if err := configureRunner(t.Context(), root, "linux-arm64-3", spec, token, &out); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(filepath.Join(root, ".runner"))

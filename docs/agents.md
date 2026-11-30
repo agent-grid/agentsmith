@@ -8,7 +8,7 @@ This runbook is for an AI agent (or a person) adding a CI machine to an Agent Sm
 
 **Versions.** This runbook needs Agent Smith with non-interactive setup (`--json`, `--token-file`, `--password-file`, `install.sh --non-interactive`, `agentsmith doctor`, exit codes 0–6), on main since [#97](https://github.com/agent-grid/agentsmith/pull/97). The dashboard serves the installer and the binary from its `dist/` directory, so new machines get whatever is there. If a flag is rejected as unknown, the dashboard serves an older release: ask the admin to copy current release files into `dist/` ([full setup, step 4](setup.md#full-setup)).
 
-**Fresh shells.** Each code block sets every variable it uses, so it runs in a new shell. Replace the placeholder values (`dashboard.example.com`, `acme/web`, `as-build-1`, `ci-web`, `build-1`) with the real ones in every block. Every block runs unchanged in `sh`, `bash` and `zsh`. Where two blocks do the same thing (HTTPS or plain HTTP, path A or path B), run only the one that fits.
+**Fresh shells.** Each code block sets every variable it uses, so it runs in a new shell. Replace the placeholder values (`dashboard.example.com`, `acme/web`, `overflow-ci`, `ci-web`, `build-1`) with the real ones in every block. Every block runs unchanged in `sh`, `bash` and `zsh`. Where two blocks do the same thing (HTTPS or plain HTTP, path A or path B), run only the one that fits.
 
 **Routes.**
 
@@ -46,7 +46,7 @@ Runner-account commands are marked **[runner]**. Run them in a shell of that acc
 | Dashboard URL | `https://dashboard.example.com:7878` | The admin. No trailing path. |
 | Join token | file `~/.agentsmith-join-token` holding `asj_…` | The admin, [step 3](#3-get-a-join-token-admin). Single use, valid for 1 hour. The file name is only a convention: any `0600` file the account owns works. This runbook uses `~/.agentsmith-join-token` in every block; if you pick another name, change it everywhere. |
 | Repository | `acme/web` | The user. Must be private, checked in [step 1](#1-check-the-repository-admin). |
-| Runner label | `as-build-1` | Your choice: a label no other runner has. |
+| Runner role label | `overflow-ci` | Optional. One role, never a machine or repo name: lower case, 2–32 characters, not `release`, `sign`, `deploy` or `publish`. |
 | Runner account | `ci-web` | Set up in [step 2](#2-set-up-the-runner-account). |
 | Machine name | `build-1` | Your choice, shown on the dashboard (`--name`). The host name (`hostname -s`) is a good default. |
 
@@ -209,7 +209,7 @@ Stop here if the agent runs inside the runner account. Step 4 registers runners 
 
 Decide now whether the join should also create the runner:
 
-- **Join token with a runner (preferred).** The dashboard mints the GitHub registration token itself, so no GitHub credential comes near the CI machine. The repo must be on the dashboard's watch list, and the dashboard needs a provision token. Then [step 5](#5-add-a-runner) is not needed. (In the UI: Machines → Add machine → Options, tick "Also create a runner" with repo `acme/web`, label `as-build-1` and no default labels.)
+- **Join token with a runner (preferred).** The dashboard mints the GitHub registration token itself, so no GitHub credential comes near the CI machine. The repo must be on the dashboard's watch list, and the dashboard needs a provision token. Then [step 5](#5-add-a-runner) is not needed. (In the UI: Machines → Add machine → Options, tick "Also create a runner" with repo `acme/web`, and, optionally, the extra label `overflow-ci`.)
 - **Join token without a runner.** For a machine that gets its runner later, from a registration token you mint on the admin side ([step 5](#5-add-a-runner)).
 
 On the dashboard host, as the account that owns the dashboard's data directory, create the token straight into a new `0600` file and check it was saved. The `server` commands find the data directory at `~/.agentsmith/server` (`/var/lib/agentsmith` as root, `$AGENTSMITH_HOME/server` when that is set); if the dashboard uses another directory, add `--data-dir DIR` to every `agentsmith server …` command, here and in [For the admin](#for-the-admin-set-up-the-dashboard-without-prompts). The token never appears in the output. Run **one** of these blocks, once: each run makes a new token. The block's exit status says whether it worked.
@@ -219,7 +219,7 @@ With a runner:
 ```sh
 umask 077
 out=$(mktemp) &&
-  agentsmith server token create --runner-repo acme/web --runner-labels as-build-1 --no-default-labels > "$out" &&
+  agentsmith server token create --runner-repo acme/web --runner-labels overflow-ci > "$out" &&
   rm -f ~/.agentsmith-join-token && head -n 1 "$out" > ~/.agentsmith-join-token &&
   test -s ~/.agentsmith-join-token && echo "join token saved"
 rc=$?; rm -f "$out"; (exit "$rc")
@@ -498,20 +498,20 @@ A **registration token** lets `config.sh` register runners with one repo. It las
 
 ```sh
 REPO=acme/web
-LABEL=as-build-1
+LABEL=overflow-ci
 RUNNER_USER=ci-web
 # [admin] gh mints the registration token; [runner] runner add runs as ci-web through sudo -iu
 gh api -X POST "repos/$REPO/actions/runners/registration-token" --jq .token \
-  | sudo -iu "$RUNNER_USER" /usr/local/bin/agentsmith runner add --repo "$REPO" --labels "$LABEL" --no-default-labels --token -
+  | sudo -iu "$RUNNER_USER" /usr/local/bin/agentsmith runner add --repo "$REPO" --labels "$LABEL" --token -
 ```
 
 **From another machine** (for example your workstation, with SSH into the runner account):
 
 ```sh
 REPO=acme/web
-LABEL=as-build-1
+LABEL=overflow-ci
 gh api -X POST "repos/$REPO/actions/runners/registration-token" --jq .token \
-  | ssh -a ci-web@build-1 "/usr/local/bin/agentsmith runner add --repo $REPO --labels $LABEL --no-default-labels --token -"
+  | ssh -a ci-web@build-1 "/usr/local/bin/agentsmith runner add --repo $REPO --labels $LABEL --token -"
 # path B binary: replace /usr/local/bin/agentsmith with \$HOME/.local/bin/agentsmith
 ```
 
@@ -519,11 +519,12 @@ Without SSH, have the admin save the token into a new `0600` file owned by `ci-w
 
 ```sh
 AS=/usr/local/bin/agentsmith            # path B: AS="$HOME/.local/bin/agentsmith"
-"$AS" runner add --repo acme/web --labels as-build-1 --no-default-labels --token-file ~/.agentsmith-runner-token &&
+"$AS" runner add --repo acme/web --labels overflow-ci --token-file ~/.agentsmith-runner-token &&
   rm -f ~/.agentsmith-runner-token
 ```
 
-- `--no-default-labels` leaves the runner with **only** `as-build-1`: no `self-hosted`, OS or architecture label. Only a job whose `runs-on` is `[as-build-1]` can land here, so no existing job lands on it by accident. This runbook keeps that setup throughout.
+- The runner is named for what it is, `<os>-<arch>-<n>` (for example `linux-x64-1`), and carries GitHub's default labels `self-hosted`, its OS and its architecture, plus the one role label `overflow-ci`. Any job in the repo whose `runs-on` asks for that platform, or for `overflow-ci`, can land on it: check the repo's `runs-on: self-hosted` jobs first. `--no-default-labels` and machine- or repo-named labels are refused.
+- `--labels` takes `as-<slug>` rule labels and at most one role label: lower case, 2–32 characters, never `release`, `sign`, `deploy` or `publish`.
 - `--count N` (1–8) adds several runners, so several jobs run in parallel. Each wants a CPU core and a few GB of RAM.
 - `runner add` downloads the latest `actions/runner` release, checks its SHA-256, registers it and records it in `~/.agentsmith/agent.json`. The agent starts it within 10 seconds.
 - `--json` prints `{"runners": [{"name", "repo", "labels", "version"}]}`; runner output then goes to stderr.
@@ -550,7 +551,7 @@ gh api --paginate "repos/$REPO/actions/runners" \
   --jq '.runners[] | {name, status, busy, labels: [.labels[].name]}'
 ```
 
-Expect your runner with `"status": "online"` and the labels `["as-build-1"]`.
+Expect your runner, named like `linux-x64-1`, with `"status": "online"` and the labels `["self-hosted", "Linux", "X64", "overflow-ci"]` (or `macOS`, `ARM64`).
 
 ## 7. Prove that a job runs on it [admin]
 
@@ -561,7 +562,7 @@ Agent Smith ships a canary workflow, [`.github/workflows/selfhosted-canary.yml`]
 
 ```sh
 REPO=acme/web
-LABEL=as-build-1
+LABEL=overflow-ci
 BRANCH=$(gh repo view "$REPO" --json defaultBranchRef --jq .defaultBranchRef.name) &&
 if RUN_ID=$(gh api -X POST "repos/$REPO/actions/workflows/selfhosted-canary.yml/dispatches" \
      -f ref="$BRANCH" -f "inputs[runner_label]=$LABEL" -F return_run_details=true --jq '.workflow_run_id // empty'); then
@@ -595,14 +596,14 @@ jobs:
 ```
 
 ```yaml
-# after: the runner from this runbook (added with --no-default-labels)
+# after: any runner of that platform in the repo (the capability line)
 jobs:
   test:
-    runs-on: [as-build-1]
+    runs-on: [self-hosted, Linux, X64]
 ```
 
-- A job goes to a runner that has **every** label in its `runs-on`. The runner from step 5 has only `as-build-1`, so `[self-hosted, as-build-1]` would never match it and would wait in the queue.
-- Only if you add runners **without** `--no-default-labels` do they carry `self-hosted`, the OS and the architecture. Then `runs-on: [self-hosted, linux, x64]` or `[self-hosted, as-build-1]` work too.
+- A job goes to a runner that has **every** label in its `runs-on`. Ask for the platform the job needs (`[self-hosted, macOS, ARM64]` on a Mac), never for a machine's name, so it can use every compatible runner.
+- Add the role label, `[self-hosted, Linux, X64, overflow-ci]`, only to keep the job on runners you gave that role.
 - Self-hosted machines lack the hosted images' preinstalled tools. Keep `actions/setup-*` steps, or install toolchains on the machine once.
 - Watch the PR's checks. A job that stays queued means no online runner has all of its labels.
 

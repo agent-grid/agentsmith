@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/runnername"
 )
 
 // Limits the agent enforces whatever the server says (SPEC.md §3.5).
@@ -62,8 +63,9 @@ func (r Record) final() bool {
 // real runner functions, tests a fake.
 type Machine struct {
 	Home string
-	// Add creates managed runners (runner.Add).
-	Add func(ctx context.Context, home string, spec api.RunnerSpec, token string, out io.Writer) ([]api.AddedRunner, error)
+	// Add creates managed runners (runner.Add). indexes are the order's
+	// RunnerIndexes, nil from servers that assign none.
+	Add func(ctx context.Context, home string, spec api.RunnerSpec, indexes []int, token string, out io.Writer) ([]api.AddedRunner, error)
 	// Remove removes one managed runner only when idle (runner.RemoveIdle),
 	// returning Busy when it is running a job.
 	Remove func(ctx context.Context, home, name, token string, out io.Writer) error
@@ -223,16 +225,17 @@ func (e *Executor) startRefusal(o api.ProvisionOrder) string {
 var (
 	// ansiRE matches CSI sequences (colours, cursor moves) and OSC ones
 	// (titles, links) in config.sh output.
-	ansiRE      = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)")
-	idRE        = regexp.MustCompile(`^[0-9a-f]{32}$`)
-	ruleLabelRE = regexp.MustCompile(`^as-[a-z0-9-]{1,32}$`)
+	ansiRE = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)")
+	idRE   = regexp.MustCompile(`^[0-9a-f]{32}$`)
 )
 
 func validID(id string) bool { return idRE.MatchString(id) }
 
-// FixedLabel reports whether a label is on the closed list: "agentsmith"
-// and rule labels "as-<slug>".
-func FixedLabel(l string) bool { return l == "agentsmith" || ruleLabelRE.MatchString(l) }
+// FixedLabel reports whether a label may be on an order: rule labels
+// "as-<slug>", "agentsmith", which servers before capability runners sent
+// with every order, and one validated role label such as "overflow-ci"
+// (runnername.Label; the whole set is checked by runnername.ValidateLabels).
+func FixedLabel(l string) bool { return runnername.Label(l) }
 
 // refusal is the fixed reason an order is refused, "" when accepted.
 func (e *Executor) refusal(o api.ProvisionOrder, allow []string) string {
@@ -258,6 +261,12 @@ func (e *Executor) refusal(o api.ProvisionOrder, allow []string) string {
 			if !FixedLabel(l) {
 				return "label not on the fixed list"
 			}
+		}
+		if runnername.ValidateLabels(o.Labels) != nil {
+			return "label not on the fixed list"
+		}
+		if o.RunnerIndexes != nil && !runnername.ValidIndexes(o.RunnerIndexes, o.Count) {
+			return "invalid runner indexes"
 		}
 		if e.m.Managed()+o.Count+e.queuedAdds() > MaxManaged {
 			return fmt.Sprintf("at the %d-runner limit", MaxManaged)
@@ -423,7 +432,7 @@ func (e *Executor) do(ctx context.Context, o api.ProvisionOrder) {
 	case api.ProvisionAdd:
 		e.set(o.ID, func(r *Record) { r.State, r.Acked = api.ProvisionCreating, false })
 		spec := api.RunnerSpec{Repo: strings.ToLower(o.Repo), Labels: slices.Clone(o.Labels), Count: o.Count}
-		added, err := e.m.Add(ctx, e.m.Home, spec, o.RegistrationToken, io.Discard)
+		added, err := e.m.Add(ctx, e.m.Home, spec, o.RunnerIndexes, o.RegistrationToken, io.Discard)
 		names := make([]string, 0, len(added))
 		ids := make([]int64, 0, len(added))
 		for _, a := range added {

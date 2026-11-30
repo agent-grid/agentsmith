@@ -71,6 +71,11 @@ type ProvisionRequest struct {
 	Token    string            `json:"token,omitempty"`
 	Remember bool              `json:"remember,omitempty"`
 	Password string            `json:"password,omitempty"`
+	// Label is the one optional extra role label (e.g. overflow-ci), added
+	// to GitHub's defaults. ^[a-z][a-z0-9-]{1,31}$, none of release, sign,
+	// deploy or publish, not a default label, a machine's name or hostname,
+	// a watched repo's name or a reserved runner's label (SPEC.md §3.5).
+	Label string `json:"label,omitempty"`
 }
 
 // ProvisionChoice is one chosen machine.
@@ -87,7 +92,7 @@ type ProvisionRequestState struct {
 	CreatedAt   time.Time               `json:"created_at"`
 	CreatedBy   string                  `json:"created_by"`
 	Labels      []string                `json:"labels"`
-	RunsOn      []string                `json:"runs_on"` // one `runs-on:` value per pool, e.g. "[self-hosted, agentsmith]"
+	RunsOn      []string                `json:"runs_on"` // capability line per OS/arch pool, e.g. "[self-hosted, Linux, ARM64]", with the request's extra label last
 	Open        bool                    `json:"open"`    // some order is still waiting or running
 	Machines    []ProvisionMachineState `json:"machines"`
 	FirstJob    *ProvisionFirstJob      `json:"first_job,omitempty"`

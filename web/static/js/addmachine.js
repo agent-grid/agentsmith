@@ -18,6 +18,7 @@ import { pill } from './status.js';
 import { withIcon, lucide } from './icons/lucide.js';
 import * as kit from './kit/index.js';
 import { WATCH_HREF } from './ghstate.js';
+import { EXTRA_LABEL_RULE, extraLabelError } from './labels.js';
 import { dashboardAddress, isTailnet, TAILNET_STEPS } from './reach.js';
 
 // Longest lifetime, in minutes, of a join token that creates a runner.
@@ -61,9 +62,11 @@ export function openAddMachine(ctx, { opener } = {}) {
   const uses = h('input', { id: 'jt-uses', type: 'number', min: 1, max: 50, value: 1, class: 'mono', style: 'width:80px' });
   const want = h('input', { type: 'checkbox', id: 'jt-runner', disabled: true });
   const repo = h('select', { id: 'jt-repo' });
-  const labels = h('input', { id: 'jt-labels', type: 'text', class: 'mono', placeholder: 'mac-fleet, fast', style: 'width:100%' });
+  // New runners keep GitHub's default labels and take at most one extra
+  // role label (SPEC.md §3.2); they are named <os>-<arch>-<n>.
+  const labels = h('input', { id: 'jt-labels', type: 'text', class: 'mono', placeholder: 'e.g. overflow-ci', maxlength: 32,
+    autocomplete: 'off', spellcheck: 'false', style: 'width:100%', 'aria-describedby': 'jt-label-rule' });
   const count = h('input', { id: 'jt-count', type: 'number', min: 1, max: 8, value: 1, class: 'mono', style: 'width:80px' });
-  const noDefault = h('input', { type: 'checkbox', id: 'jt-nodefault' });
   const remake = h('button', { class: 'btn', type: 'submit', 'aria-describedby': 'jt-reason' }, withIcon('refresh-cw', 'Replace command'));
   const reason = h('span', { class: 'gate-reason', id: 'jt-reason' });
   const needRepo = h('span', { class: 'gate-reason hidden' }, 'Repository required',
@@ -82,9 +85,8 @@ export function openAddMachine(ctx, { opener } = {}) {
     if (!repo.value) return 'Repository required';
     const c = Number(count.value);
     if (!(Number.isInteger(c) && c >= 1 && c <= 8)) return 'Runner count must be 1 to 8';
-    const ls = labels.value.split(',').map(x => x.trim()).filter(Boolean);
-    if (ls.some(l => !/^[A-Za-z0-9_.-]{1,64}$/.test(l))) return 'Labels: letters, digits, . - _ only';
-    if (noDefault.checked && !ls.length) return 'Add a label: default labels are off';
+    const bad = extraLabelError(labels.value.trim());
+    if (bad) return bad;
     if (askToken && !tokenBox.value()) return 'Paste a token to create runners';
     return '';
   };
@@ -99,10 +101,9 @@ export function openAddMachine(ctx, { opener } = {}) {
     h('div', { class: 'field' }, h('label', { for: 'jt-repo' }, 'Repository'), repo),
     h('div', { class: 'row', style: 'align-items:flex-end;margin-bottom:12px' },
       h('div', { class: 'field', style: 'margin:0' }, h('label', { for: 'jt-count' }, 'Runner count'), count),
-      h('div', { class: 'field', style: 'margin:0;flex:1' }, h('label', { for: 'jt-labels' }, 'Extra labels'), labels)),
-    h('div', { class: 'row small' },
-      h('label', { class: 'row', style: 'gap:6px' }, noDefault, 'Skip default labels'),
-      kit.infoTip(['Drops the self-hosted, OS and arch labels.', 'Jobs then target the runner by your extra labels only.'], { label: 'About default labels' })),
+      h('div', { class: 'field', style: 'margin:0;flex:1' }, h('label', { for: 'jt-labels' }, 'Extra label'), labels)),
+    h('p', { class: 'small muted', id: 'jt-label-rule' }, EXTRA_LABEL_RULE,
+      ' Runners always get self-hosted, their OS and their arch, and are named like linux-arm64-3.'),
     tokenBox.el);
 
   // A runner join token is single-use and expires within RUNNER_JOIN_TTL
@@ -122,7 +123,7 @@ export function openAddMachine(ctx, { opener } = {}) {
       ttl.value = ttlBefore;
     }
     uses.disabled = want.checked;
-    for (const el of [repo, count, labels, noDefault]) el.disabled = !want.checked;
+    for (const el of [repo, count, labels]) el.disabled = !want.checked;
     for (const o of ttl.options) o.disabled = want.checked && Number(o.value) > RUNNER_JOIN_TTL;
     gate();
   };
@@ -153,7 +154,7 @@ export function openAddMachine(ctx, { opener } = {}) {
     fillReach(st && st.public_url);
   }, () => fillRepos([]));
   repo.addEventListener('change', () => tokenBox.setRepo(repo.value));
-  for (const el of [uses, count, labels, noDefault, repo]) {
+  for (const el of [uses, count, labels, repo]) {
     el.addEventListener('input', gate);
     el.addEventListener('change', gate);
   }
@@ -318,10 +319,9 @@ export function openAddMachine(ctx, { opener } = {}) {
     // Single use within the hour: the short link. Otherwise a long token.
     if (req.uses === 1 && req.ttl_minutes <= SHORT_TTL_MAX) req.kind = 'short';
     if (want.checked) {
-      const ls = labels.value.split(',').map(x => x.trim()).filter(Boolean);
+      const label = labels.value.trim();
       req.runner = { repo: repo.value, count: Number(count.value) || 1 };
-      if (ls.length) req.runner.labels = ls;
-      if (noDefault.checked) req.runner.no_default_labels = true;
+      if (label) req.runner.labels = [label];
       if (askToken) {
         // Used once by the server, then dropped (kept only on Remember).
         req.runner_token = tokenBox.value();

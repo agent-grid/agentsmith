@@ -30,7 +30,7 @@ Non-goals for v0: executing jobs ourselves (GitHub's runner does that), autoscal
    `if as_sh=$(curl -fsS --connect-timeout 10 --proto '=https' -L --max-redirs 0 -w '%{http_code}' '<public-url>/install.sh'); then case $as_sh in *200) printf '%s\n' "${as_sh%200}" | AGENTSMITH_JOIN_TOKEN=asj_… sh -s -- --join '<public-url>';; *) echo 'agentsmith: install.sh was not served with HTTP 200' >&2; false;; esac` (for a plain-HTTP dashboard on a private overlay, `--noproxy '*'` replaces `--proto '=https'` and `--allow-http` is appended)
    The script runs only when curl fetched all of it from that origin with no redirect (§9.1, Dashboard). The server itself serves the installer and binaries, so a new machine needs no GitHub access to enroll. The script installs the binary, enrolls, and installs the agent service. On a machine already enrolled with that server it upgrades in place instead and sends no token (§9.1). The machine appears within 15 s.
    Or, from the machine (design, §4.2): `agentsmith up <public-url>` prints a link and a match code; the admin approves it in the dashboard; no token is created or pasted.
-4. **Give it a runner.** Either tick "create a runner" when creating the join token (repo, labels, count), or later run `agentsmith runner add --repo owner/repo --labels x --token -` with a GitHub registration token on stdin.
+4. **Give it a runner.** Either tick "create a runner" when creating the join token (repo, labels, count), or later run `agentsmith runner add --repo owner/repo --token -` with a GitHub registration token on stdin.
 5. **Existing runners.** The agent finds runners that already run on the machine and reports them. It never starts, stops, reconfigures or deletes a runner it did not create.
 6. **Use it.** `runs-on: [self-hosted, linux, x64]` or a custom label such as `runs-on: [self-hosted, my-fleet]`.
 
@@ -120,11 +120,16 @@ The set of roots = roots seen in `ps` ∪ managed roots ∪ `observe` entries in
 
 Only `root_hash` (first 12 hex of SHA-256 of the absolute root) leaves the machine, never the path.
 
-**`agentsmith runner add --repo o/r [--labels a,b] [--no-default-labels] [--count N] [--token -]`** (refuses to run as root):
+**Capability runners** (#191). A new managed runner is generic capacity, described by what it is, never by the machine or repo it came from. This supersedes #180's free-text labels:
+- **Labels:** GitHub's defaults only (`self-hosted`, OS, arch), from the runner's own platform, nothing typed. No `agentsmith` label by default. A runner may also carry rule labels `as-<slug>` (§3.5 Routing rules) and **at most one extra role label** such as `overflow-ci`, validated, never free text: `^[a-z][a-z0-9-]{1,31}$`, not a default label (`self-hosted`, `Linux`, `macOS`, `Windows`, `X64`, `ARM64`, `ARM`, any case), containing none of `release`, `sign`, `deploy` or `publish` (case-insensitive). The server also refuses a label equal to an enrolled machine's display name or hostname, a watched repo's owner, name or `owner/repo`, or any label of a reserved runner (§7 "Waiting jobs"). `--no-default-labels` is refused. Agents still accept `agentsmith` from older servers, so mixed versions work.
+- **Names:** `<os>-<arch>-<n>`, lower case, with GitHub's label words: `linux-x64`, `linux-arm64`, `macos-x64`, `macos-arm64`, and `n` in 1–9999 (e.g. `linux-arm64-3`), unique in the runner's registration scope (the repo). For a provision order the server assigns every `n` (§3.5): it lists the repo's runners live with the request's token and adds the poller's list and the runner snapshots of the repo and of the chosen machines. `runner add` picks the next free `n` among the names this agent's managed runners use (any repo, since their directories share `runners/`). Never `--replace`: when GitHub already has a runner with that name, `config.sh` refuses, nothing is registered or replaced, and the CLI tries the next index once; a second refusal is a clear failure. An order's index that collides on the machine fails the order.
+- **Existing runners are untouched:** nothing relabels, renames or re-registers a runner already registered, and saved records keep their names and labels (for example `<hostname-slug>-<4 hex>` names carrying `agentsmith-ci`); the agent keeps serving them across restarts. Observed runners, never.
+
+**`agentsmith runner add --repo o/r [--labels as-<slug>,role] [--count N] [--token -]`** (refuses to run as root; `--no-default-labels` is refused):
 1. Registration token from stdin (`--token -`), `AGENTSMITH_RUNNER_TOKEN`, or the provision block of the enroll response. The agent's long-lived credential cannot mint tokens.
 2. Resolve the latest `actions/runner` release (`api.github.com/repos/actions/runner/releases/latest`), pick `actions-runner-{osx|linux}-{x64|arm64}-<ver>.tar.gz`, download to `cache/`, verify SHA-256 against the asset's `digest`. No digest and no `--sha256` means stop.
-3. Name `<hostname-slug>-<4 hex>`; create `runners/<name>/` exclusively (fail if it exists), extract.
-4. `./config.sh --unattended --url https://github.com/<o>/<r> --name <name> --work _work [--labels …] [--no-default-labels]` with the token in the child's `ACTIONS_RUNNER_INPUT_TOKEN` environment variable, never in argv. No `--replace`. Output is shown with the token masked. If the runner's dependency check fails on Linux, print the `sudo ./bin/installdependencies.sh` hint.
+3. Name `<os>-<arch>-<n>` (above); create `runners/<name>/` exclusively (fail if it exists), extract.
+4. `./config.sh --unattended --url https://github.com/<o>/<r> --name <name> --work _work [--labels …]` with the token in the child's `ACTIONS_RUNNER_INPUT_TOKEN` environment variable, never in argv. No `--replace`. Output is shown with the token masked. If the runner's dependency check fails on Linux, print the `sudo ./bin/installdependencies.sh` hint.
 5. Append to `agent.json` `managed`. The running agent picks it up on its next tick.
 
 **Keeping managed runners alive.** The unit of supervision is the `run.sh` wrapper, not the listener: the runner deliberately has no listener for a while during retries and self-update. The agent starts `<root>/run.sh` detached (own session, output appended to `<root>/agentsmith-run.log`) and records the wrapper's pid in `<root>/agentsmith.pid`. A managed runner is alive when that pid exists and its command is still that root's `run.sh`/`run-helper.sh`, or when a listener for the root exists. Each tick, for each managed runner that is not alive and not marked `removing`, the agent takes a per-root lock and starts one wrapper, unless it runs as root or the runner root fails the ownership check (§4). At most 5 starts per hour per runner; after that it is reported `failing` until the agent restarts or `runner add/remove` touches it. The agent never stops or restarts a live runner, so an agent upgrade does not kill jobs (the agent's service unit leaves children alone, see §8). The one exception is a drain (§3.4): the keeper then starts nothing, and the agent stops a managed runner that is idle.
@@ -636,8 +641,8 @@ A provision order is the **second instruction** a server can give an agent, afte
   - its count is at most 8, and the machine's managed runners plus the new ones total at most 16.
 - **What the agent builds itself.**
   - It builds the URL itself as `https://github.com/<owner>/<repo>` from the validated repo. A server-supplied URL is ignored. No GitHub Enterprise Server in this version.
-  - Labels are only the default set plus fixed ones the order names from a closed list: `agentsmith`, and the rule labels `as-<slug>` described under Routing rules (`as-` plus 1–32 of `[a-z0-9-]`). Anything else is refused.
-  - It names runners and directories itself (`<hostname-slug>-<4 hex>`, as `runner add` does). Directories are created exclusively, never `--replace`, so an order can never reuse, collide with or replace any runner's directory, observed or managed.
+  - Labels are only the default set plus what the order names from a closed rule: the rule labels `as-<slug>` described under Routing rules (`as-` plus 1–32 of `[a-z0-9-]`), at most one extra role label checked by the rule in §3.2, and `agentsmith`, which older servers send. Anything else is refused ("label not on the fixed list").
+  - It names runners and directories itself, `<os>-<arch>-<n>` from its own platform (§3.2). The order carries only `runner_indexes`, the `n` the server assigned (Count distinct values in 1–9999; anything else is refused); from an older server without them it picks the next free ones as `runner add` does. Directories are created exclusively, never `--replace`, so an order can never reuse, collide with or replace any runner's directory or registration, observed or managed.
 - **Visible on the machine.** `agentsmith status` lists the allowlist and the last 10 orders (time, the first 8 characters of the id, kind, repo, count, state); `agentsmith runner list` shows a runner an order created as `managed (order)`.
 - **Where orders are kept.** `provision-orders.json` in the agent home (`0600`, through a rename): per order its id, kind, repo, count, state, runner names and ids, error and time, the last 50, never a token. An order that was running when the agent stopped is marked `failed` ("interrupted") on start and never resumed. A root agent takes no orders at all.
 - **What a compromised dashboard gains**, with these rules: the pasted token during the minutes of a request, and the ability to add runners **for the repos (or owners' repos) the machine's operator allowed**, on that machine. Those runners run that owner's own workflows. It cannot register a runner for an attacker's repo, so it gains no new way to run its own code on a machine. Without the allowlist it could, which is why the allowlist is required, not optional.
@@ -707,11 +712,12 @@ A provision order is the **second instruction** a server can give an agent, afte
    - **Lifetime:** a request stays on the repo page until dismissed, or for 7 days.
    - **Typed input is kept:** while the form is open, the eligibility refresh rebuilds only machine rows whose state changed; the token and Remember are never rebuilt. After submit the status says whether the pasted token was remembered or used once and dropped.
 7. **Make it run.** Once one machine is `online`. Once a request registered runners (or a fleet runner for the repo is online), reopening the dialog shows the result and Make it run, with **Add runners on more machines**, not the form; the repo page shows Make it run under the status line too.
-   - **The `runs-on:` line, exact.** It is `runs-on: [self-hosted, agentsmith]` when all chosen machines share an OS and arch. Otherwise there is one line per pool, such as `runs-on: [self-hosted, agentsmith, macOS, ARM64]`, with a sentence on why mixing pools needs the OS label.
+   - **The `runs-on:` line, exact: the capability line.** One line per OS/arch pool of the chosen machines, GitHub's default labels plus the request's extra role label, for example `runs-on: [self-hosted, Linux, ARM64]` or `runs-on: [self-hosted, Linux, ARM64, overflow-ci]`, with the note that any job in that repo asking for that platform can use these runners. Several pools: one line each, with a sentence on why mixing pools needs the OS label. A request from before capability runners (labels `agentsmith`) shows the same capability line, which its runners also match.
+   - **Extra label (optional)** on the token step: one text field with the rule from §3.2 shown under it, checked in the form, by the server on create (400 `bad_label`) and again by the agent on the order.
    - **Before and after:** the repo's busiest workflow file. Its path comes from the jobs the server has, and the UI links to it on GitHub. The diff shows only the `runs-on:` line changed. The dashboard never edits the repo.
-     - **Matching the OS:** when the busiest job's labels name an OS (`ubuntu-*`, `macos-*`, `windows-*`), the after line is offered only if a machine of that OS got runners, as `runs-on: [self-hosted, agentsmith, Linux]` (or `macOS`, `Windows`). Otherwise the page says plainly that the job runs on that OS today and the repo's runners are another, and offers no swap.
+     - **Matching the OS:** when the busiest job's labels name an OS (`ubuntu-*`, `macos-*`, `windows-*`), the after line is offered only if a machine of that OS got runners, as that pool's capability line, such as `runs-on: [self-hosted, Linux, X64]`. Otherwise the page says plainly that the job runs on that OS today and the repo's runners are another, and offers no swap.
    - **Run a test job.**
-     - **The workflow:** a copyable 7-line `.github/workflows/agentsmith-hello.yml`, on `workflow_dispatch` only, so committing it doesn't run it a second time. It has one job on the label that prints `uname -a` and the runner name.
+     - **The workflow:** a copyable 7-line `.github/workflows/agentsmith-hello.yml`, on `workflow_dispatch` only, so committing it doesn't run it a second time. It has one job on the repo's first capability line (`[self-hosted]` before any runner exists) that prints `uname -a` and the runner name.
      - **It exists:** **Run a test job** opens GitHub's own "Run workflow" page for it. The dashboard does not dispatch, since that would need `Actions: write`.
      - **It doesn't exist:** the button shows the file with Copy, and "Commit it to the default branch, then press Run workflow on GitHub".
    - **First job confirmation.**
@@ -806,7 +812,7 @@ GitHub sends a job to a runner whose labels include **all** of the job's `runs-o
     - **Each apply:** computes a new plan (for example create 2 on build-1, add a label to 1 on build-2, remove 1 on mac-1, change nothing on observed runners), with the same credential rules as step 3 (a pasted token, or the remembered one). It shows the plan, including each per-machine trust acknowledgement from step 2 (same owner shown, another owner to acknowledge), and runs only what the admin confirmed.
   - **Label changes, closed:**
     - **Which runners:** server-side label writes (`POST`/`DELETE …/runners/{id}/labels`) touch only runner ids reported by this server's own orders.
-    - **Which labels:** only the closed list (`agentsmith`, `as-<slug>`).
+    - **Which labels:** only the closed list (`as-<slug>`, the one role label of §3.2; `agentsmith` from older servers).
     - **Never:** observed runners, and OS, arch, `self-hosted` or other labels that could pull in other jobs.
   - **Audit:** every apply writes one row with the plan's hash and its confirmed contents (machines, counts, labels, removals, acknowledgements). Every order and label change writes its own row pointing at it.
 - **Where rules are edited:**
@@ -861,7 +867,8 @@ type ProvisionOrder struct {
 	Kind              string    `json:"kind"`                         // "add" | "remove"
 	Repo              string    `json:"repo"`                         // owner/repo; the agent builds the URL
 	Count             int       `json:"count,omitempty"`              // add: 1–8
-	Labels            []string  `json:"labels,omitempty"`             // add: "agentsmith" and "as-<slug>" only
+	Labels            []string  `json:"labels,omitempty"`             // add: "as-<slug>" and at most one role label (§3.2); "agentsmith" from older servers is still accepted
+	RunnerIndexes     []int     `json:"runner_indexes,omitempty"`     // add: n of each runner <os>-<arch>-<n>, Count distinct values in 1–9999; absent from older servers
 	RunnerName        string    `json:"runner_name,omitempty"`        // remove: one runner this agent created
 	RegistrationToken string    `json:"registration_token,omitempty"` // add: until first report
 	RemovalToken      string    `json:"removal_token,omitempty"`      // remove: until first report
@@ -889,8 +896,8 @@ type ProvisionOrder struct {
 | Method | Path | Request → Response |
 |---|---|---|
 | GET | `/api/ui/repos/{owner}/{repo}/runners` | `RepoRunners`: `watched`, `runners` (machine, name, managed, status, busy, labels), `machines` (`{id, name, os, arch, eligible, default, reason, fix, offline_since, other_repos, trust_warning, managed_runners}`; `reason` is a fixed code: `offline`, `agent_too_old`, `provision_off`, `repo_not_allowed`, `root`, `draining`, `os`, `runner_limit`, `in_progress`; `trust_warning` is `same_owner` or `other_owner`), `last_fleet_job_at`, `credential` (`provision` \| `none`), `requests` (the repo's undismissed `ProvisionRequestState`s of the last 7 days) |
-| POST | `/api/ui/repos/{owner}/{repo}/provision` | `ProvisionRequest` `{machines: [{machine_id, count, ack_trust?}], token?, remember?, password?}` → 202 `ProvisionRequestState`. `token` is write-only, never echoed or logged; `password` is required with `remember` |
-| GET | `/api/ui/provision-requests/{id}` | `ProvisionRequestState`: `{id, repo, created_at, created_by, labels, runs_on: [string], open, machines: [{machine_id, name, os, arch, count, state, runner_names, error, updated_at, expires_at}], first_job?: {job_id, name, machine, machine_id, started_at, duration_s?, url}, dismissed_at?}` |
+| POST | `/api/ui/repos/{owner}/{repo}/provision` | `ProvisionRequest` `{machines: [{machine_id, count, ack_trust?}], token?, remember?, password?, label?}` (`label`: the optional extra role label, §3.2; a refused one is 400 `bad_label` before anything is minted) → 202 `ProvisionRequestState`. `token` is write-only, never echoed or logged; `password` is required with `remember` |
+| GET | `/api/ui/provision-requests/{id}` | `ProvisionRequestState`: `{id, repo, created_at, created_by, labels, runs_on: [string] (the capability line per OS/arch pool, §3.5 step 7), open, machines: [{machine_id, name, os, arch, count, state, runner_names, error, updated_at, expires_at}], first_job?: {job_id, name, machine, machine_id, started_at, duration_s?, url}, dismissed_at?}` |
 | DELETE | `/api/ui/provision-requests/{id}` | Cancels undelivered orders and drops their tokens. Delivered ones run on. A request with nothing left open is also dismissed from the repo page. 204 |
 | GET | `/api/ui/repos/{owner}/{repo}/test-workflow` | `TestWorkflow`: `{path, exists, run_url, yaml, busiest?: {workflow, job, labels, url}, runs_on, pools: [{os, arch, runners}]}`. `exists` is whether a run of `agentsmith hello` was seen; `run_url` is GitHub's page for the workflow, where Run workflow is; `busiest` is the job with the most runs in 30 days, with the labels of its latest run, for the before/after |
 | POST | `/api/ui/setup/dismiss` | Stores `setup_done`: the checklist never shows again. 204 |
@@ -1269,7 +1276,7 @@ The CLI treats every 429 as an instruction to wait: it honours `Retry-After` (or
 **The pending list.** While a request is pending, Machines shows "1 machine waiting for approval". It links to a list (reported name, source address, age) with Deny, which uses the request id. The list cannot approve. Approval happens only on the request's own page, reached by the link code, where the facts and the code are.
 
 **A runner on approve.**
-- **What the admin sets.** Approve may carry a `RunnerSpec`. It gets the same validation as a join token with a runner: the repo is on the watch list; labels, count (1 to 8) and `no_default_labels` are checked as `POST /api/ui/join-tokens` checks them. The server keeps only the spec.
+- **What the admin sets.** Approve may carry a `RunnerSpec`. It gets the same validation as a join token with a runner: the repo is on the watch list; labels (the capability rule of §3.2), count (1 to 8) and `no_default_labels` (refused) are checked as `POST /api/ui/join-tokens` checks them. The server keeps only the spec.
 - **When it is allowed.** Only with the typed code, and never on a request whose source address is loopback.
 - **At delivery.** Before the transaction, the server re-checks the watch list and mints a registration token with the provision credential (§4, Runner provisioning).
 - **If GitHub refuses.** The request stays `approved`, with `waiting: github_mint`. The CLI keeps polling, and the mint is retried at most every 10 s. When the approved window ends, the request expires and nothing joins.
@@ -2373,7 +2380,7 @@ agentsmith server init [--tailscale | --listen ADDR] [--public-url URL] [--tls-c
                        [--password-stdin | --password-file F] [--json]
 agentsmith server [run] [--data-dir DIR] [--listen ADDR] [--tls-cert F --tls-key F] [--insecure-http] [--demo]
 agentsmith server passwd [--password-stdin | --password-file F]
-agentsmith server token create [--short] [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels a,b --runner-count N --no-default-labels] [--json]
+agentsmith server token create [--short] [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels as-<slug>,role --runner-count N] [--json]
 agentsmith server github set-token [--provision] [--token-file F]   # else stdin
 agentsmith server watch add|remove|list [owner/repo]
 agentsmith server doctor [--data-dir DIR] [--json]
@@ -2387,7 +2394,7 @@ agentsmith mcp <dashboard-url> [--token-file F] [--allow-http] | mcp login <dash
 agentsmith server api-token create --name NAME [--expires 90d|30d|365d] [--json] | list [--json] | revoke ID   # §5.5
 agentsmith agent [run]
 agentsmith agent undrain                                  # on the CI machine: back in service without the server
-agentsmith runner list [--json] | add --repo o/r [--labels a,b] [--count N] [--no-default-labels] [--token - | --token-file F] [--json]
+agentsmith runner list [--json] | add --repo o/r [--labels as-<slug>,role] [--count N] [--token - | --token-file F] [--json]
 agentsmith runner remove NAME [--token - | --token-file F] [--force] | observe ROOT --name NAME [--repo o/r] [--id N]
 agentsmith service install|uninstall|status server|agent [--user USER]
 agentsmith status [--json]

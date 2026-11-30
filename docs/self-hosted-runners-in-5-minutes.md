@@ -60,8 +60,8 @@ flowchart LR
 ```
 
 - Default labels, added by GitHub: `self-hosted`, the OS (`linux`, `macOS`, `windows`) and the architecture (`x64`, `ARM`, `ARM64`).
-- Custom labels are yours: `--labels my-fleet,big-ram`.
-- With **no default labels**, a runner has only your labels, so it gets a job only when every label in the job's `runs-on` is one of them: `runs-on: [my-fleet]` matches, `[self-hosted, my-fleet]` does not. That is the safe way to try a new machine.
+- Agent Smith names new runners for what they are, `<os>-<arch>-<n>` (`linux-arm64-3`), and keeps the default labels, so a job asks for a platform: `runs-on: [self-hosted, Linux, ARM64]`.
+- One optional role label, such as `--labels overflow-ci`, keeps chosen jobs on runners with that role: `[self-hosted, Linux, ARM64, overflow-ci]`. Never name a label after a machine or a repo.
 - A job whose labels match no online runner waits in the queue (for up to 24 hours), then fails.
 
 ## 3. Repo runners and org runners
@@ -198,17 +198,17 @@ jobs:
       - run: npm ci && npm test
 ```
 
-Or only on runners you labelled `my-fleet`:
+Or only on runners you gave the role label `overflow-ci`:
 
 ```yaml
-    runs-on: [self-hosted, my-fleet]
+    runs-on: [self-hosted, linux, x64, overflow-ci]
 ```
 
 ```mermaid
 flowchart LR
   Y["runs-on"] -->|"ubuntu-latest"| H["GitHub-hosted VM<br/>billed per minute"]
   Y -->|"[self-hosted, linux, x64]"| S["any of your Linux x64 runners"]
-  Y -->|"[self-hosted, my-fleet]"| F["only runners labelled my-fleet"]
+  Y -->|"[self-hosted, linux, x64, overflow-ci]"| F["only those runners with the overflow-ci role"]
 ```
 
 - Only `runs-on` changes. Steps stay the same.

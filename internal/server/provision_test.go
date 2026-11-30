@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,8 +29,9 @@ const (
 type fakeGitHubRepo struct {
 	visibility string
 	forkPR     bool
-	mintStatus int // 0: mint succeeds
-	readStatus int // 0: the repo read succeeds
+	mintStatus int      // 0: mint succeeds
+	readStatus int      // 0: the repo read succeeds
+	runners    []string // names GitHub lists for the repo
 	reads      atomic.Int32
 	mints      atomic.Int32
 	mu         sync.Mutex
@@ -59,6 +61,14 @@ func (e *testEnv) fakeProvisionGitHub(f *fakeGitHubRepo) {
 			testJSON(e.t, w, map[string]any{"default_branch": "main", "private": visibility != "public", "visibility": visibility})
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/web/actions/permissions/fork-pr-workflows-private-repos":
 			testJSON(e.t, w, map[string]any{"run_workflows_from_fork_pull_requests": forkPR})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/web/actions/runners":
+			f.mu.Lock()
+			list := []map[string]any{}
+			for i, n := range f.runners {
+				list = append(list, map[string]any{"id": i + 1, "name": n, "status": "online", "labels": []any{}})
+			}
+			f.mu.Unlock()
+			testJSON(e.t, w, map[string]any{"total_count": len(list), "runners": list})
 		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/web/actions/runners/registration-token":
 			if f.mintStatus != 0 {
 				w.WriteHeader(f.mintStatus)
@@ -226,7 +236,8 @@ func TestProvisionFlow(t *testing.T) {
 	e.provBeat(a.AgentToken, []string{"acme/web"})
 	e.provBeat(b.AgentToken, []string{"acme"})
 	e.provBeat(c.AgentToken, []string{"acme"})
-	f := &fakeGitHubRepo{visibility: "private"}
+	// GitHub already lists linux-x64-1 (anyone's): the server skips it.
+	f := &fakeGitHubRepo{visibility: "private", runners: []string{"linux-x64-1", "build-9-3f2a"}}
 	e.fakeProvisionGitHub(f)
 
 	resp, out := e.do("POST", "/api/ui/repos/acme/web/provision", api.ProvisionRequest{Token: testPasted, Machines: []api.ProvisionChoice{
@@ -239,7 +250,7 @@ func TestProvisionFlow(t *testing.T) {
 		t.Fatal("a token was echoed")
 	}
 	st := decode[api.ProvisionRequestState](t, out)
-	if f.mints.Load() != 3 || len(st.Machines) != 3 || !st.Open || st.RunsOn[0] != "[self-hosted, agentsmith]" {
+	if f.mints.Load() != 3 || len(st.Machines) != 3 || !st.Open || len(st.RunsOn) != 1 || st.RunsOn[0] != "[self-hosted, Linux, X64]" || len(st.Labels) != 0 {
 		t.Fatalf("state: mints=%d %+v", f.mints.Load(), st)
 	}
 	for _, m := range st.Machines {
@@ -260,14 +271,16 @@ func TestProvisionFlow(t *testing.T) {
 	for range 2 {
 		orders = e.provBeat(a.AgentToken, []string{"acme/web"})
 		if len(orders) != 1 || orders[0].Count != 2 || orders[0].Repo != "acme/web" || orders[0].Kind != api.ProvisionAdd ||
-			!strings.HasPrefix(orders[0].RegistrationToken, testRegTok) || len(orders[0].Labels) != 1 || orders[0].Labels[0] != "agentsmith" {
+			!strings.HasPrefix(orders[0].RegistrationToken, testRegTok) || len(orders[0].Labels) != 0 ||
+			!reflect.DeepEqual(orders[0].RunnerIndexes, []int{2, 3}) {
 			t.Fatalf("orders for a: %+v", orders)
 		}
 	}
 	id := orders[0].ID
 	// A report from machine b for a's order is ignored; b gets only its own.
 	bOrders := e.provBeat(b.AgentToken, []string{"acme"}, api.ProvisionReport{ID: id, State: api.ProvisionFailed, Error: "nope"})
-	if len(bOrders) != 1 || bOrders[0].ID == id || bOrders[0].RegistrationToken == orders[0].RegistrationToken {
+	if len(bOrders) != 1 || bOrders[0].ID == id || bOrders[0].RegistrationToken == orders[0].RegistrationToken ||
+		!reflect.DeepEqual(bOrders[0].RunnerIndexes, []int{4}) {
 		t.Fatalf("orders for b: %+v", bOrders)
 	}
 	// The first report ends delivery: id only from then on.
@@ -526,15 +539,71 @@ func TestProvisionRateLimit(t *testing.T) {
 	}
 }
 
+// The capability line: GitHub's default labels per OS/arch pool, the
+// request's extra role label last, never the legacy agentsmith label.
 func TestRunsOn(t *testing.T) {
-	same := []api.ProvisionMachineState{{OS: "linux", Arch: "amd64"}, {OS: "linux", Arch: "amd64"}}
-	if got := runsOn(same); len(got) != 1 || got[0] != "[self-hosted, agentsmith]" {
+	same := []api.ProvisionMachineState{{OS: "linux", Arch: "arm64"}, {OS: "linux", Arch: "arm64"}}
+	if got := runsOn(same, nil); len(got) != 1 || got[0] != "[self-hosted, Linux, ARM64]" {
 		t.Fatalf("same pool: %v", got)
 	}
 	mixed := []api.ProvisionMachineState{{OS: "darwin", Arch: "arm64"}, {OS: "linux", Arch: "amd64"}}
-	got := runsOn(mixed)
-	raw, _ := json.Marshal(got)
-	if string(raw) != `["[self-hosted, agentsmith, Linux, X64]","[self-hosted, agentsmith, macOS, ARM64]"]` {
+	raw, _ := json.Marshal(runsOn(mixed, nil))
+	if string(raw) != `["[self-hosted, Linux, X64]","[self-hosted, macOS, ARM64]"]` {
 		t.Fatalf("mixed pools: %s", raw)
+	}
+	if got := runsOn(same, []string{"overflow-ci"}); len(got) != 1 || got[0] != "[self-hosted, Linux, ARM64, overflow-ci]" {
+		t.Fatalf("extra label: %v", got)
+	}
+	if got := runsOn(same, []string{"agentsmith"}); got[0] != "[self-hosted, Linux, ARM64]" {
+		t.Fatalf("legacy request: %v", got)
+	}
+}
+
+// The one optional extra role label (SPEC.md §3.5): every refusal, then an
+// accepted one reaching the order and the capability line.
+func TestProvisionExtraLabel(t *testing.T) {
+	e := newTestEnv(t)
+	e.watch("acme/web", "acme/billing")
+	a := e.mustEnroll()
+	e.login()
+	e.provBeat(a.AgentToken, []string{"acme/web"})
+	f := &fakeGitHubRepo{visibility: "private"}
+	e.fakeProvisionGitHub(f)
+	// A reserved (release) runner's labels may never be reused.
+	rel := github.Runner{ID: 7, Name: "mini-rel", Status: "online"}
+	for _, l := range []string{"self-hosted", "release-mac", "mac-mini"} {
+		rel.Labels = append(rel.Labels, struct {
+			Name string `json:"name"`
+		}{l})
+	}
+	if err := e.st.SaveGitHubRunners(context.Background(), "acme/billing", []github.Runner{rel}, e.now()); err != nil {
+		t.Fatal(err)
+	}
+	req := func(label string) api.ProvisionRequest {
+		return api.ProvisionRequest{Token: testPasted, Label: label, Machines: []api.ProvisionChoice{{MachineID: a.MachineID, Count: 1}}}
+	}
+	for label, want := range map[string]string{
+		"Overflow-CI": "lower-case", "ci.fast": "lower-case", "x": "lower-case", "two words": "lower-case",
+		"release-ci": "release", "codesign": "sign", "deploy-box": "deploy", "publish": "publish",
+		"self-hosted": "default", "linux": "default", "x64": "default", "arm64": "default",
+		"build-1": "machine's name", // display name and hostname of the enrolled machine
+		"web":     "repository's name", "billing": "repository's name", "acme": "repository's name",
+		"mac-mini": "reserved runner", "as-gpu": "rule label",
+	} {
+		resp, out := e.do("POST", "/api/ui/repos/acme/web/provision", req(label))
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(out), want) {
+			t.Errorf("%q: %d %s", label, resp.StatusCode, out)
+		}
+	}
+	if f.mints.Load() != 0 {
+		t.Fatal("a refused label still minted")
+	}
+	st := decode[api.ProvisionRequestState](t, e.mustStatus(http.StatusAccepted, "POST", "/api/ui/repos/acme/web/provision", req("overflow-ci")))
+	if !reflect.DeepEqual(st.Labels, []string{"overflow-ci"}) || !reflect.DeepEqual(st.RunsOn, []string{"[self-hosted, Linux, X64, overflow-ci]"}) {
+		t.Fatalf("state: %+v", st)
+	}
+	orders := e.provBeat(a.AgentToken, []string{"acme/web"})
+	if len(orders) != 1 || !reflect.DeepEqual(orders[0].Labels, []string{"overflow-ci"}) || !reflect.DeepEqual(orders[0].RunnerIndexes, []int{1}) {
+		t.Fatalf("order: %+v", orders)
 	}
 }

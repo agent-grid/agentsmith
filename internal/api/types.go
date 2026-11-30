@@ -86,8 +86,8 @@ type EnrollResponse struct {
 // RunnerSpec asks for managed runners on the joining machine.
 type RunnerSpec struct {
 	Repo            string   `json:"repo"`                        // "owner/repo"; must be on the watch list
-	Labels          []string `json:"labels,omitempty"`            // custom labels
-	NoDefaultLabels bool     `json:"no_default_labels,omitempty"` // drop self-hosted/OS/arch labels
+	Labels          []string `json:"labels,omitempty"`            // as-<slug> rule labels and at most one role label ("agentsmith" still accepted); added to GitHub's defaults
+	NoDefaultLabels bool     `json:"no_default_labels,omitempty"` // refused: new runners keep self-hosted/OS/arch (SPEC.md §3.2)
 	Count           int      `json:"count,omitempty"`             // default 1, max 8
 }
 
@@ -221,15 +221,16 @@ const (
 )
 
 // ProvisionOrder is one order for this machine (SPEC.md §3.5). The agent
-// builds the runner URL from Repo, names runners and directories itself and
-// takes only the closed label list, so an order carries no URL or name to
-// create.
+// builds the runner URL from Repo, names runners and directories itself
+// (<os>-<arch>-<n> from its own platform, n from RunnerIndexes) and takes
+// only the closed label list, so an order carries no URL or name to create.
 type ProvisionOrder struct {
 	ID                string    `json:"id"`                           // random, 128 bits, hex
 	Kind              string    `json:"kind"`                         // ProvisionAdd | ProvisionRemove
 	Repo              string    `json:"repo"`                         // owner/repo
 	Count             int       `json:"count,omitempty"`              // add: 1–8
-	Labels            []string  `json:"labels,omitempty"`             // add: "agentsmith" and "as-<slug>" only
+	Labels            []string  `json:"labels,omitempty"`             // add: "as-<slug>" rule labels and at most one role label (e.g. "overflow-ci"); "agentsmith" from older servers is still accepted
+	RunnerIndexes     []int     `json:"runner_indexes,omitempty"`     // add: n for each runner <os>-<arch>-<n>, Count distinct values in 1–9999; absent from older servers
 	RunnerName        string    `json:"runner_name,omitempty"`        // remove: one runner this agent created by an order
 	RegistrationToken string    `json:"registration_token,omitempty"` // add: until the first report
 	RemovalToken      string    `json:"removal_token,omitempty"`      // remove: until the first report

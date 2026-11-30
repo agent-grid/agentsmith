@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +19,7 @@ type fakeMachine struct {
 	adds     []api.RunnerSpec
 	tokens   []string
 	removes  []string
+	indexes  [][]int
 	busy     bool
 	addErr   error
 	managed  int
@@ -34,13 +36,13 @@ var errBusy = errors.New("busy")
 func (f *fakeMachine) machine(home string) Machine {
 	return Machine{
 		Home: home,
-		Add: func(_ context.Context, _ string, spec api.RunnerSpec, token string, _ io.Writer) ([]api.AddedRunner, error) {
+		Add: func(_ context.Context, _ string, spec api.RunnerSpec, indexes []int, token string, _ io.Writer) ([]api.AddedRunner, error) {
 			if f.gate != nil {
 				<-f.gate
 			}
 			f.mu.Lock()
 			defer f.mu.Unlock()
-			f.adds, f.tokens = append(f.adds, spec), append(f.tokens, token)
+			f.adds, f.tokens, f.indexes = append(f.adds, spec), append(f.tokens, token), append(f.indexes, indexes)
 			if f.addErr != nil {
 				return nil, f.addErr
 			}
@@ -197,6 +199,17 @@ func TestExecutorRefusals(t *testing.T) {
 	try(func(o *api.ProvisionOrder) { o.Count = 9 }, nil, "count")
 	try(func(o *api.ProvisionOrder) { o.Labels = []string{"self-hosted"} }, nil, "fixed list")
 	try(func(o *api.ProvisionOrder) { o.Labels = []string{"as-Bad"} }, nil, "fixed list")
+	// The extra role label is re-checked here (SPEC.md §3.5).
+	try(func(o *api.ProvisionOrder) { o.Labels = []string{"release-ci"} }, nil, "fixed list")
+	try(func(o *api.ProvisionOrder) { o.Labels = []string{"signing"} }, nil, "fixed list")
+	try(func(o *api.ProvisionOrder) { o.Labels = []string{"deploy-box"} }, nil, "fixed list")
+	try(func(o *api.ProvisionOrder) { o.Labels = []string{"publisher"} }, nil, "fixed list")
+	try(func(o *api.ProvisionOrder) { o.Labels = []string{"overflow-ci", "spare-ci"} }, nil, "fixed list")
+	try(func(o *api.ProvisionOrder) { o.Labels = []string{"Overflow_CI"} }, nil, "fixed list")
+	try(func(o *api.ProvisionOrder) { o.Labels = []string{"arm64"} }, nil, "fixed list")
+	try(func(o *api.ProvisionOrder) { o.RunnerIndexes = []int{3} }, nil, "indexes")
+	try(func(o *api.ProvisionOrder) { o.RunnerIndexes = []int{3, 3} }, nil, "indexes")
+	try(func(o *api.ProvisionOrder) { o.RunnerIndexes = []int{0, 10000} }, nil, "indexes")
 	try(nil, func() { f.managed = 15 }, "16-runner limit")
 	try(func(o *api.ProvisionOrder) { o.RegistrationToken = "" }, nil, "token")
 	try(func(o *api.ProvisionOrder) { o.Kind = api.ProvisionRemove; o.RunnerName = "someone-elses" }, nil, "not a runner this agent created")
@@ -345,5 +358,30 @@ func TestCleanErrorStripsANSI(t *testing.T) {
 	want := "could not create runners: config.sh failed: token *** rejected retry"
 	if got != want {
 		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+// A capability order: the server's indexes reach runner.Add as given, with
+// the extra role label; the legacy agentsmith label of older servers is still
+// accepted.
+func TestExecutorPassesIndexesAndRoleLabel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f := &fakeMachine{now: time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)}
+	e, err := NewExecutor(ctx, f.machine(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := addOrder(id1, "acme/web", f.now)
+	o.Labels, o.RunnerIndexes = []string{"overflow-ci"}, []int{4, 7}
+	old := addOrder(id2, "acme/web", f.now) // agentsmith, no indexes
+	e.Apply([]api.ProvisionOrder{o, old}, []string{"acme/web"}, nil)
+	waitState(t, e, id1, api.ProvisionRegistered)
+	waitState(t, e, id2, api.ProvisionRegistered)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.adds) != 2 || !reflect.DeepEqual(f.adds[0].Labels, []string{"overflow-ci"}) || !reflect.DeepEqual(f.indexes[0], []int{4, 7}) ||
+		!reflect.DeepEqual(f.adds[1].Labels, []string{"agentsmith"}) || f.indexes[1] != nil {
+		t.Fatalf("adds %+v indexes %v", f.adds, f.indexes)
 	}
 }

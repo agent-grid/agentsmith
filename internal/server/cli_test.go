@@ -226,8 +226,16 @@ func TestTokenCreateOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	c = newTestCLI("")
-	if err := c.main([]string{"token", "create", "--data-dir", dir, "--runner-repo", "acme/web", "--runner-labels", "fleet-test, gpu", "--runner-count", "2", "--no-default-labels"}); err != nil {
+	if err := c.main([]string{"token", "create", "--data-dir", dir, "--runner-repo", "acme/web", "--runner-labels", "as-gpu, overflow-ci", "--runner-count", "2"}); err != nil {
 		t.Fatal(err)
+	}
+	// Capability runners (SPEC.md §3.2): defaults are always kept, labels are
+	// rule labels plus at most one validated role label.
+	for _, args := range [][]string{{"--no-default-labels", "--runner-labels", "as-gpu"}, {"--runner-labels", "fleet test"},
+		{"--runner-labels", "overflow-ci,spare-ci"}, {"--runner-labels", "release-mac"}, {"--runner-labels", "self-hosted"}} {
+		if err := newTestCLI("").main(append([]string{"token", "create", "--data-dir", dir, "--runner-repo", "acme/web"}, args...)); err == nil {
+			t.Fatalf("accepted %v", args)
+		}
 	}
 	// Runner-spec tokens are single-use and last at most an hour (issue #12).
 	for _, args := range [][]string{{"--uses", "2"}, {"--ttl", "61m"}, {"--ttl", "2h"}, {"--uses", "50", "--ttl", "15m"}} {

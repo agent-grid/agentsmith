@@ -63,8 +63,8 @@ func Main(args []string) error {
 	case "add":
 		flags := quietFlags("runner add")
 		repo := flags.String("repo", "", "GitHub repository owner/repo")
-		labels := flags.String("labels", "", "comma-separated custom labels")
-		noDefault := flags.Bool("no-default-labels", false, "drop the self-hosted/OS/arch labels")
+		labels := flags.String("labels", "", "comma-separated as-<slug> rule labels plus at most one role label such as overflow-ci (GitHub's self-hosted, OS and arch labels are always kept)")
+		noDefault := flags.Bool("no-default-labels", false, "no longer supported: new runners keep GitHub's default labels")
 		count := flags.Int("count", 1, "runners to create (1-8)")
 		stdin := flags.String("token", "", "\"-\" reads the registration token from stdin")
 		tokenFile := flags.String("token-file", "", "read the registration token from this file")
@@ -100,7 +100,7 @@ func Main(args []string) error {
 		if *asJSON {
 			out = os.Stderr
 		}
-		added, err := Add(ctx, home, spec, token, *checksum, out)
+		added, err := Add(ctx, home, spec, nil, token, *checksum, out)
 		if *asJSON && (err == nil || len(added) > 0) {
 			if added == nil {
 				added = []api.AddedRunner{}

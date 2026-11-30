@@ -22,19 +22,26 @@ import (
 )
 
 func TestRejectUnsafeLabels(t *testing.T) {
-	for _, label := range []string{"-help", "two words", "qa\tci", "qa\u00a0ci", "qa,ci"} {
+	for _, label := range []string{"-help", "two words", "qa\tci", "qa\u00a0ci", "qa,ci", "ci.fast", "_test", "Overflow-CI",
+		"release-mac", "signer", "deploy-1", "publish", "self-hosted", "linux", "ARM64", "macos", "x64"} {
 		spec := api.RunnerSpec{Repo: "acme/web", Labels: []string{label}}
 		if err := validateLabels(spec); err == nil {
 			t.Errorf("provisioning accepted label %q", label)
 		}
 		if !strings.Contains(label, ",") {
-			if err := Main([]string{"add", "--repo", "acme/web", "--labels", label}); err == nil || !strings.Contains(err.Error(), "invalid runner label") {
+			if err := Main([]string{"add", "--repo", "acme/web", "--labels", label}); err == nil || !strings.Contains(err.Error(), "label") {
 				t.Errorf("CLI accepted label %q: %v", label, err)
 			}
 		}
 	}
-	labels := splitLabels(" qa-1, ci.fast, _test ")
-	if strings.Join(labels, ",") != "qa-1,ci.fast,_test" {
+	if err := validateLabels(api.RunnerSpec{Labels: []string{"overflow-ci", "spare-ci"}}); err == nil {
+		t.Error("accepted two extra labels")
+	}
+	if err := validateLabels(api.RunnerSpec{NoDefaultLabels: true, Labels: []string{"as-gpu"}}); err == nil {
+		t.Error("accepted --no-default-labels")
+	}
+	labels := splitLabels(" as-gpu, overflow-ci, agentsmith ")
+	if strings.Join(labels, ",") != "as-gpu,overflow-ci,agentsmith" {
 		t.Fatal("CLI did not trim each label")
 	}
 	if err := validateLabels(api.RunnerSpec{Labels: labels}); err != nil {
@@ -59,7 +66,7 @@ func TestInstallCleansFailedConfigurations(t *testing.T) {
 			}
 			archive, _ := makeArchive(t, []archiveEntry{{tar.TypeReg, "config.sh", "#!/bin/sh\n" + tc.script + "\n", 0700}})
 			var out bytes.Buffer
-			_, err := installRunner(t.Context(), home, archive, "1.2.3", api.RunnerSpec{Repo: "acme/web"}, "TEST_REGISTRATION_TOKEN", &out)
+			_, err := installRunner(t.Context(), home, archive, "1.2.3", api.RunnerSpec{Repo: "acme/web"}, "linux-x64-1", "TEST_REGISTRATION_TOKEN", &out)
 			entries, readErr := os.ReadDir(runners)
 			if readErr != nil {
 				t.Fatal(readErr)
@@ -109,7 +116,7 @@ func TestInstallPreservesRecoverableRunnerDirectory(t *testing.T) {
 			}
 			archive, _ := makeArchive(t, []archiveEntry{{tar.TypeReg, "config.sh", "#!/bin/sh\n" + tc.script + "\n", 0700}})
 			var out bytes.Buffer
-			if _, err := installRunner(t.Context(), home, archive, "1.2.3", api.RunnerSpec{Repo: "acme/web"}, "TEST_REGISTRATION_TOKEN", &out); err == nil {
+			if _, err := installRunner(t.Context(), home, archive, "1.2.3", api.RunnerSpec{Repo: "acme/web"}, "linux-x64-1", "TEST_REGISTRATION_TOKEN", &out); err == nil {
 				t.Fatal("fixture install should fail")
 			}
 			entries, err := os.ReadDir(runners)

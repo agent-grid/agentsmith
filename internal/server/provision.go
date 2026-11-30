@@ -26,6 +26,8 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/routing"
+	"github.com/agent-grid/agentsmith/internal/runnername"
 	"github.com/agent-grid/agentsmith/internal/store"
 	"github.com/agent-grid/agentsmith/internal/version"
 )
@@ -39,7 +41,6 @@ const (
 	provRequestShownFor  = 7 * 24 * time.Hour
 	provRepoPerHour      = 10
 	provDashboardPerHour = 30
-	provLabel            = "agentsmith"
 )
 
 type provState struct {
@@ -496,6 +497,9 @@ func (s *Server) createProvision(ctx context.Context, repo string, req api.Provi
 	if !store.JobWatched(settings.WatchedRepos, repo) {
 		return zero, provErr(http.StatusConflict, "not_watched", "%s is not on the watch list yet: add it first.", repo)
 	}
+	if err := s.checkExtraLabel(ctx, req.Label, repo, settings.WatchedRepos); err != nil {
+		return zero, err
+	}
 	elig, err := s.eligibility(ctx, repo)
 	if err != nil {
 		return zero, err
@@ -555,7 +559,11 @@ func (s *Server) createProvision(ctx context.Context, repo string, req api.Provi
 		}
 		token = remembered
 	}
-	tokens, expires, err := s.provisionMint(ctx, token, repo, len(chosen))
+	tokens, expires, ghNames, err := s.provisionMint(ctx, token, repo, len(chosen))
+	if err != nil {
+		return zero, err
+	}
+	indexes, err := s.assignRunnerIndexes(ctx, repo, chosen, counts, ghNames)
 	if err != nil {
 		return zero, err
 	}
@@ -564,7 +572,13 @@ func (s *Server) createProvision(ctx context.Context, repo string, req api.Provi
 	if err != nil {
 		return zero, err
 	}
-	labels := []string{provLabel}
+	// Capability runners (SPEC.md §3.2): GitHub's default labels, plus the
+	// one optional extra role label, checked above; never a machine or repo
+	// name.
+	labels := []string{}
+	if req.Label != "" {
+		labels = []string{req.Label}
+	}
 	row := store.ProvisionRequestRow{ID: reqID, Repo: repo, CreatedAt: now, CreatedBy: store.ActorDashboard, Labels: labels}
 	allow, acks := map[string]string{}, map[string]bool{}
 	for i, m := range chosen {
@@ -577,7 +591,7 @@ func (s *Server) createProvision(ctx context.Context, repo string, req api.Provi
 			exp = expires[i]
 		}
 		row.Orders = append(row.Orders, store.ProvisionOrderRow{ID: id, MachineID: m.ID, Kind: api.ProvisionAdd,
-			Count: counts[m.ID], Labels: labels, ExpiresAt: exp})
+			Count: counts[m.ID], Labels: labels, RunnerIndexes: indexes[m.ID], ExpiresAt: exp})
 		allow[id], acks[id] = m.allow, ack[m.ID]
 	}
 	if s.prov.beforeCreate != nil {
@@ -615,43 +629,52 @@ func (s *Server) createProvision(ctx context.Context, repo string, req api.Provi
 }
 
 // provisionMint reads the repo live with token, refuses public repos and
-// private ones that run fork-PR workflows, then mints n registration
-// tokens. The token is used only for these calls.
-func (s *Server) provisionMint(ctx context.Context, token, repo string, n int) ([]string, []time.Time, error) {
+// private ones that run fork-PR workflows, lists the repo's runners (for
+// the names already taken), then mints n registration tokens. The token is
+// used only for these calls.
+func (s *Server) provisionMint(ctx context.Context, token, repo string, n int) ([]string, []time.Time, []string, error) {
 	client, err := github.New(s.jobs.githubBase, token, api.Version)
 	if err != nil {
 		// A fixed error: nothing from the setup (which saw the token)
 		// reaches a log or a response.
-		return nil, nil, errProvisionClient
+		return nil, nil, nil, errProvisionClient
 	}
 	// The request's own budget, never the poller's.
 	s.configureGitHubBudget(client, budgetKey(token), nil)
 	info, err := client.Repo(ctx, repo)
 	if err != nil {
-		return nil, nil, provGitHubError(err, repo, "read")
+		return nil, nil, nil, provGitHubError(err, repo, "read")
 	}
 	if !info.Private || strings.EqualFold(info.Visibility, "public") {
-		return nil, nil, provErr(http.StatusConflict, "public_repo",
+		return nil, nil, nil, provErr(http.StatusConflict, "public_repo",
 			"%s is public: a pull request from a fork could run its code on your machines, so Agent Smith doesn't add self-hosted runners to public repos.", repo)
 	}
 	policy, err := client.ForkPRPolicy(ctx, repo)
 	if err != nil {
-		return nil, nil, provGitHubError(err, repo, "fork_policy")
+		return nil, nil, nil, provGitHubError(err, repo, "fork_policy")
 	}
 	if policy.RunWorkflows {
-		return nil, nil, provErr(http.StatusConflict, "fork_pr_workflows",
+		return nil, nil, nil, provErr(http.StatusConflict, "fork_pr_workflows",
 			"%s runs workflows from fork pull requests: fork code would reach your machines, as on a public repo. Turn that off under Settings → Actions first.", repo)
+	}
+	listed, err := client.Runners(ctx, repo)
+	if err != nil {
+		return nil, nil, nil, provGitHubError(err, repo, "list")
+	}
+	names := make([]string, 0, len(listed))
+	for _, r := range listed {
+		names = append(names, r.Name)
 	}
 	tokens, expires := make([]string, 0, n), make([]time.Time, 0, n)
 	for range n {
 		reg, err := client.Registration(ctx, repo)
 		if err != nil {
 			clear(tokens)
-			return nil, nil, provGitHubError(err, repo, "mint")
+			return nil, nil, nil, provGitHubError(err, repo, "mint")
 		}
 		tokens, expires = append(tokens, reg.Token), append(expires, reg.Expires.UTC())
 	}
-	return tokens, expires, nil
+	return tokens, expires, names, nil
 }
 
 // provGitHubError maps a GitHub failure to the SPEC's one-line reasons. It
@@ -683,27 +706,142 @@ func provGitHubError(err error, repo, step string) error {
 	}
 }
 
-// runsOn is one `runs-on:` value per pool: the shared one when every chosen
-// machine has the same OS and arch, else one per OS/arch.
-func runsOn(machines []api.ProvisionMachineState) []string {
-	pools := map[string]bool{}
-	var keys []string
-	for _, m := range machines {
-		k := runnerOSLabel(m.OS) + ", " + runnerArchLabel(m.Arch)
-		if !pools[k] {
-			pools[k] = true
-			keys = append(keys, k)
+// runsOn is the capability line per pool: one `runs-on:` value per OS and
+// arch of the chosen machines, GitHub's default labels plus the request's
+// extra role label (SPEC.md §3.5). Any job in the repo asking for that
+// platform can use these runners. The legacy agentsmith label of older
+// requests is left out: those runners have the default labels too.
+func runsOn(machines []api.ProvisionMachineState, labels []string) []string {
+	extra := ""
+	for _, l := range labels {
+		if l != runnername.Legacy {
+			extra += ", " + l
 		}
 	}
-	if len(keys) <= 1 {
-		return []string{"[self-hosted, " + provLabel + "]"}
+	pools := map[string]bool{}
+	out := []string{}
+	for _, m := range machines {
+		k := "[self-hosted, " + runnerOSLabel(m.OS) + ", " + runnerArchLabel(m.Arch) + extra + "]"
+		if !pools[k] {
+			pools[k] = true
+			out = append(out, k)
+		}
 	}
-	sort.Strings(keys)
-	out := make([]string, 0, len(keys))
-	for _, k := range keys {
-		out = append(out, "[self-hosted, "+provLabel+", "+k+"]")
-	}
+	sort.Strings(out)
 	return out
+}
+
+// checkExtraLabel checks the optional extra role label of a request: the
+// shared rule (runnername.RoleLabel), then what only the server knows. A
+// label describes a role, never a machine or a repo, and never matches a
+// reserved runner's label, so release jobs can't reach these runners.
+func (s *Server) checkExtraLabel(ctx context.Context, label, repo string, watched []string) error {
+	if label == "" {
+		return nil
+	}
+	if err := runnername.RoleLabel(label); err != nil {
+		return provErr(http.StatusBadRequest, "bad_label", "Extra label %q: %v.", label, err)
+	}
+	refuse := func(why string) error {
+		return provErr(http.StatusBadRequest, "bad_label", "Extra label %q %s: it should describe a role, such as overflow-ci.", label, why)
+	}
+	machines, err := s.Store.ListMachines(ctx)
+	if err != nil {
+		return err
+	}
+	for _, m := range machines {
+		short, _, _ := strings.Cut(m.Host.Hostname, ".")
+		if strings.EqualFold(m.DisplayName, label) || strings.EqualFold(m.Host.Hostname, label) || strings.EqualFold(short, label) {
+			return refuse("is a machine's name")
+		}
+	}
+	for _, r := range append(slices.Clone(watched), repo) {
+		owner, name, _ := strings.Cut(r, "/")
+		if strings.EqualFold(r, label) || strings.EqualFold(name, label) || strings.EqualFold(owner, label) {
+			return refuse("is a repository's name")
+		}
+	}
+	reserved := map[string]bool{}
+	snap, err := s.Store.AllRunners(ctx)
+	if err != nil {
+		return err
+	}
+	for _, r := range snap {
+		if routing.Reserved(r.Labels) {
+			for _, l := range r.Labels {
+				reserved[strings.ToLower(l)] = true
+			}
+		}
+	}
+	for _, w := range watched {
+		gh, err := s.Store.GitHubRunners(ctx, w)
+		if err != nil {
+			return err
+		}
+		for _, g := range gh {
+			if routing.Reserved(g.Labels) {
+				for _, l := range g.Labels {
+					reserved[strings.ToLower(l)] = true
+				}
+			}
+		}
+	}
+	if reserved[strings.ToLower(label)] {
+		return refuse("is a reserved runner's label")
+	}
+	return nil
+}
+
+// assignRunnerIndexes picks n for each new runner <os>-<arch>-<n>, per
+// chosen machine (SPEC.md §3.2): the smallest indexes no runner uses in the
+// repo's registration scope, as GitHub lists it now (ghNames) and as the
+// poller last saw it, nor on any chosen machine (their directories share one
+// folder), across the whole request. Every other open order is refused
+// first, so nothing else holds an index.
+func (s *Server) assignRunnerIndexes(ctx context.Context, repo string, chosen []provMachine, counts map[string]int, ghNames []string) (map[string][]int, error) {
+	taken := slices.Clone(ghNames)
+	stored, err := s.Store.GitHubRunners(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	for _, g := range stored {
+		taken = append(taken, g.Name)
+	}
+	snap, err := s.Store.AllRunners(ctx)
+	if err != nil {
+		return nil, err
+	}
+	onChosen := map[string]bool{}
+	for _, m := range chosen {
+		onChosen[m.ID] = true
+	}
+	for _, r := range snap {
+		if onChosen[r.MachineID] || strings.EqualFold(r.Scope, repo) {
+			taken = append(taken, r.Name)
+		}
+	}
+	used := map[string]map[int]bool{} // prefix -> n
+	out := map[string][]int{}
+	for _, m := range chosen {
+		prefix, ok := runnername.Prefix(m.row.Host.OS, m.row.Host.Arch)
+		if !ok {
+			return nil, provErr(http.StatusConflict, "ineligible", "%s can't take runners: %s/%s is not supported.", m.Name, m.row.Host.OS, m.row.Host.Arch)
+		}
+		if used[prefix] == nil {
+			used[prefix] = map[int]bool{}
+			for _, t := range taken {
+				if n, ok := runnername.Index(prefix, t); ok {
+					used[prefix][n] = true
+				}
+			}
+		}
+		idx, err := runnername.NextFree(used[prefix], counts[m.ID])
+		if err != nil {
+			return nil, provErr(http.StatusConflict, "ineligible", "No free runner name left for %s.", prefix)
+		}
+		out[m.ID] = idx
+	}
+	return out, nil
 }
 
 // runnerOSLabel and runnerArchLabel are GitHub's default runner labels.
@@ -789,7 +927,7 @@ func (s *Server) provisionView(ctx context.Context, rq store.ProvisionRequestRow
 		}
 		out.Machines = append(out.Machines, ms)
 	}
-	out.RunsOn = runsOn(out.Machines)
+	out.RunsOn = runsOn(out.Machines, rq.Labels)
 	first, err := s.Store.FirstFleetJobSince(ctx, rq.Repo, rq.CreatedAt)
 	if err != nil {
 		return out, err
@@ -958,7 +1096,8 @@ func (s *Server) provisionHeartbeat(ctx context.Context, machineID string, c *ap
 	var out []api.ProvisionOrder
 	var delivered []string
 	for _, o := range orders {
-		po := api.ProvisionOrder{ID: o.ID, Kind: o.Kind, Repo: o.Repo, Count: o.Count, Labels: o.Labels, RunnerName: o.RunnerName, ExpiresAt: o.ExpiresAt.UTC()}
+		po := api.ProvisionOrder{ID: o.ID, Kind: o.Kind, Repo: o.Repo, Count: o.Count, Labels: o.Labels, RunnerIndexes: o.RunnerIndexes,
+			RunnerName: o.RunnerName, ExpiresAt: o.ExpiresAt.UTC()}
 		if o.State != api.ProvisionWaiting || o.ReportedAt != nil {
 			out = append(out, po) // the agent has it: id only, until a final report
 			continue

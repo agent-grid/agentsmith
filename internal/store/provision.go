@@ -51,23 +51,25 @@ type ProvisionRequestRow struct {
 
 // ProvisionOrderRow is one order for one machine.
 type ProvisionOrderRow struct {
-	ID          string
-	RequestID   string
-	Repo        string
-	MachineID   string
-	Kind        string
-	Count       int
-	Labels      []string
-	RunnerName  string
-	State       string
-	RunnerNames []string
-	RunnerIDs   []int64
-	Error       string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-	ExpiresAt   time.Time
-	DeliveredAt *time.Time
-	ReportedAt  *time.Time
+	ID        string
+	RequestID string
+	Repo      string
+	MachineID string
+	Kind      string
+	Count     int
+	Labels    []string
+	// RunnerIndexes: add orders, the n of each <os>-<arch>-<n> runner.
+	RunnerIndexes []int
+	RunnerName    string
+	State         string
+	RunnerNames   []string
+	RunnerIDs     []int64
+	Error         string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	ExpiresAt     time.Time
+	DeliveredAt   *time.Time
+	ReportedAt    *time.Time
 }
 
 // ProvisionFact is what eligibility needs from a machine row beyond
@@ -250,9 +252,14 @@ func (s *Store) CreateProvisionRequest(ctx context.Context, c ProvisionCreate) e
 			return ErrProvisionOpen
 		}
 		ol, _ := json.Marshal(nonNilStrings(o.Labels))
-		if _, err := tx.ExecContext(ctx, `INSERT INTO provision_orders (id, request_id, repo, machine_id, kind, count, labels_json, runner_name, state,
-			created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			o.ID, req.ID, req.Repo, o.MachineID, o.Kind, o.Count, string(ol), o.RunnerName, api.ProvisionWaiting,
+		idx := o.RunnerIndexes
+		if idx == nil {
+			idx = []int{}
+		}
+		oi, _ := json.Marshal(idx)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO provision_orders (id, request_id, repo, machine_id, kind, count, labels_json, runner_indexes_json, runner_name, state,
+			created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			o.ID, req.ID, req.Repo, o.MachineID, o.Kind, o.Count, string(ol), string(oi), o.RunnerName, api.ProvisionWaiting,
 			Unix(req.CreatedAt), Unix(req.CreatedAt), Unix(o.ExpiresAt)); err != nil {
 			return err
 		}
@@ -277,19 +284,23 @@ func nonNilStrings(v []string) []string {
 	return v
 }
 
-const orderCols = `id, request_id, repo, machine_id, kind, count, labels_json, runner_name, state, runner_names_json, runner_ids_json, error,
+const orderCols = `id, request_id, repo, machine_id, kind, count, labels_json, runner_indexes_json, runner_name, state, runner_names_json, runner_ids_json, error,
 	created_at, updated_at, expires_at, delivered_at, reported_at`
 
 func scanOrder(sc interface{ Scan(...any) error }) (ProvisionOrderRow, error) {
 	var o ProvisionOrderRow
-	var labels, names, ids string
+	var labels, indexes, names, ids string
 	var created, updated, expires int64
 	var delivered, reported sql.NullInt64
-	if err := sc.Scan(&o.ID, &o.RequestID, &o.Repo, &o.MachineID, &o.Kind, &o.Count, &labels, &o.RunnerName, &o.State, &names, &ids, &o.Error,
+	if err := sc.Scan(&o.ID, &o.RequestID, &o.Repo, &o.MachineID, &o.Kind, &o.Count, &labels, &indexes, &o.RunnerName, &o.State, &names, &ids, &o.Error,
 		&created, &updated, &expires, &delivered, &reported); err != nil {
 		return o, err
 	}
 	_ = json.Unmarshal([]byte(labels), &o.Labels)
+	_ = json.Unmarshal([]byte(indexes), &o.RunnerIndexes)
+	if len(o.RunnerIndexes) == 0 {
+		o.RunnerIndexes = nil
+	}
 	_ = json.Unmarshal([]byte(names), &o.RunnerNames)
 	_ = json.Unmarshal([]byte(ids), &o.RunnerIDs)
 	o.CreatedAt, o.UpdatedAt, o.ExpiresAt = Time(created), Time(updated), Time(expires)

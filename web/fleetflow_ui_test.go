@@ -27,13 +27,13 @@ out.push(f.trustText({ trust_warning: "same_owner", other_repos: ["acme/api"] })
 out.push(f.trustText({ trust_warning: "other_owner", other_repos: ["other-org/site"] }));
 out.push(f.orderText({ state: "waiting", count: 2, expires_at: new Date(now + 52 * 60e3).toISOString() }, now));
 out.push(f.orderText({ state: "creating", count: 2 }));
-out.push(f.orderText({ state: "registered", count: 2, runner_names: ["build-1-3f2a", "build-1-9c01"] }));
+out.push(f.orderText({ state: "registered", count: 2, runner_names: ["linux-x64-1", "linux-x64-2"] }));
 out.push(f.orderText({ state: "failed", count: 1, error: "could not create runners: digest mismatch" }));
 out.push(f.statusText({ runners: [
   { machine_id: "a", status: "online" }, { machine_id: "a", status: "online" }, { machine_id: "b", status: "offline" }],
   last_fleet_job_at: new Date(now - 120e3).toISOString() }, now));
 out.push(f.statusText({ runners: [] }) || "none");
-const ba = f.beforeAfter({ labels: ["ubuntu-latest"] }, [{ os: "linux", arch: "amd64" }], ["[self-hosted, agentsmith]"]);
+const ba = f.beforeAfter({ labels: ["ubuntu-latest"] }, [{ os: "linux", arch: "amd64" }], ["[self-hosted, Linux, X64]"]);
 out.push(ba.before + " => " + ba.after);
 out.push(f.firstJobText({ machine: "build-1", name: "test", duration_s: 42 }));
 out.push(f.allowCommand("acme/web"));
@@ -51,14 +51,14 @@ process.exit(0);`)
 		"This machine runs jobs for other-org/site. Jobs from either can reach the other's runners and secrets.",
 		"Waiting for the machine (expires in 52 min)",
 		"Creating 2 runners: downloading",
-		"Registered build-1-3f2a, build-1-9c01",
+		"Registered linux-x64-1, linux-x64-2",
 		"Failed: could not create runners: digest mismatch",
 		"3 runners on 2 machines · 2 online · last fleet job 2m ago",
 		"none",
-		"runs-on: ubuntu-latest => runs-on: [self-hosted, agentsmith, Linux]",
+		"runs-on: ubuntu-latest => runs-on: [self-hosted, Linux, X64]",
 		"First job ran on build-1 · test · 42s",
 		"sudo agentsmith agent provision allow acme/web",
-		"x Connect GitHub; x Add a machine; - Add runners to a repo (first allow provisioning on a machine); - Run a job (commit a workflow with runs-on: [self-hosted, agentsmith])",
+		"x Connect GitHub; x Add a machine; - Add runners to a repo (first allow provisioning on a machine); - Run a job (commit a workflow with runs-on: [self-hosted, <OS>, <arch>])",
 		"/settings/personal-access-tokens/new agentsmith acme/web acme 1 write",
 		"40 30",
 	}, "\n")
@@ -102,18 +102,18 @@ func TestBeforeAfterMatchesOS(t *testing.T) {
 const mac = [{ os: "darwin", arch: "arm64" }], both = [{ os: "darwin", arch: "arm64" }, { os: "linux", arch: "amd64" }];
 const show = ba => ba.mismatch ? "MISMATCH " + ba.mismatch : ba.before + " => " + ba.after;
 console.log([
-  show(f.beforeAfter({ labels: ["ubuntu-latest"] }, mac, ["[self-hosted, agentsmith]"])),
-  show(f.beforeAfter({ labels: ["ubuntu-22.04"] }, both, ["[self-hosted, agentsmith, Linux, X64]", "[self-hosted, agentsmith, macOS, ARM64]"])),
-  show(f.beforeAfter({ labels: ["macos-14"] }, mac, ["[self-hosted, agentsmith]"])),
-  show(f.beforeAfter({ labels: ["self-hosted", "gpu"] }, mac, ["[self-hosted, agentsmith]"])),
+  show(f.beforeAfter({ labels: ["ubuntu-latest"] }, mac, ["[self-hosted, macOS, ARM64]"])),
+  show(f.beforeAfter({ labels: ["ubuntu-22.04"] }, both, ["[self-hosted, Linux, X64, overflow-ci]", "[self-hosted, macOS, ARM64, overflow-ci]"])),
+  show(f.beforeAfter({ labels: ["macos-14"] }, mac, ["[self-hosted, macOS, ARM64]"])),
+  show(f.beforeAfter({ labels: ["self-hosted", "gpu"] }, mac, ["[self-hosted, macOS, ARM64]"])),
   show(f.beforeAfter({ labels: ["windows-latest"] }, [], [])),
 ].join("\n"));
 process.exit(0);`)
 	want := strings.Join([]string{
 		"MISMATCH This job runs on Linux today; your runners for this repo are macOS ARM64. Moving it would run it on the wrong OS: point a job that builds on macOS ARM64 at them instead, or add runners on a Linux machine.",
-		"runs-on: ubuntu-22.04 => runs-on: [self-hosted, agentsmith, Linux]",
-		"runs-on: macos-14 => runs-on: [self-hosted, agentsmith, macOS]",
-		"runs-on: [self-hosted, gpu] => runs-on: [self-hosted, agentsmith]",
+		"runs-on: ubuntu-22.04 => runs-on: [self-hosted, Linux, X64, overflow-ci]",
+		"runs-on: macos-14 => runs-on: [self-hosted, macOS, ARM64]",
+		"runs-on: [self-hosted, gpu] => runs-on: [self-hosted, macOS, ARM64]",
 		"MISMATCH This job runs on Windows today; your runners for this repo are none yet. Moving it would run it on the wrong OS: point a job that builds on none yet at them instead, or add runners on a Windows machine.",
 	}, "\n")
 	if got != want {
@@ -240,5 +240,24 @@ const s = text(d);
 console.log([s.includes("Make it run"), s.includes("Add runners on more machines"), s.includes("Choose machines"), s.includes("First job ran on mini-1")].join(" "));`)
 	if got != "true true false true" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// The extra role label, checked in the form as the server and agent check
+// it, and the capability line built from it.
+func TestExtraLabelRule(t *testing.T) {
+	got := runJS(t, `const f = await import("./js/fleetflow.js");
+const out = ["", "overflow-ci", "Overflow", "ci.fast", "x", "release-ci", "codesign", "deploy", "publish-npm", "linux", "arm64", "self-hosted", "as-gpu", "agentsmith"]
+  .map(l => l + "=" + (f.extraLabelError(l) ? "refused" : "ok"));
+out.push(f.capabilityLine("linux", "arm64", "overflow-ci"), f.capabilityLine("darwin", "amd64"));
+console.log(out.join("\n"));
+process.exit(0);`)
+	want := strings.Join([]string{
+		"=ok", "overflow-ci=ok", "Overflow=refused", "ci.fast=refused", "x=refused", "release-ci=refused", "codesign=refused",
+		"deploy=refused", "publish-npm=refused", "linux=refused", "arm64=refused", "self-hosted=refused", "as-gpu=refused", "agentsmith=refused",
+		"[self-hosted, Linux, ARM64, overflow-ci]", "[self-hosted, macOS, X64]",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }
