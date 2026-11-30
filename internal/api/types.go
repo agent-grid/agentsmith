@@ -503,6 +503,9 @@ const (
 	ConsentProvisionOff = "provision_off"    // the machine takes no runner orders
 	ConsentRepo         = "repo_not_allowed" // it takes orders, not for this repo
 	ConsentRole         = "role_not_allowed" // for this repo, not with this role
+	// ConsentRolesFull: it would need this role, but already lists the
+	// maximum of 8 roles for the repo; no command.
+	ConsentRolesFull = "roles_full"
 )
 
 // WaitingConsent is one machine that could host the group's runners once
@@ -842,6 +845,14 @@ type RunnerOrders struct {
 	// the checks; the UI shows "machine reported an invalid entry" and no
 	// command built from it.
 	Invalid bool `json:"invalid,omitempty"`
+	// Role: the role the allow command adds. When jobs wait that this idle
+	// machine could take, the command, repo and role are the waiting
+	// group's consent suggestion (WaitingConsent), so the Machines tip and
+	// the Overview row always say the same; else ci for the natural repo.
+	Role string `json:"role,omitempty"`
+	// RolesFull: that suggestion would need a 9th role for the repo: no
+	// command, "already has the maximum of 8 roles for this repo".
+	RolesFull bool `json:"roles_full,omitempty"`
 }
 
 // RunnerOrderEntry is one allowlist entry ("owner/repo" or "owner").

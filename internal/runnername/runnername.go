@@ -272,27 +272,45 @@ func containsString(list []string, s string) bool {
 // anything that is not a letter or digit ("Release / build-linux",
 // "deploy_prod", "Publish to npm").
 //
-// The name is folded first, so a look-alike letter can't hide a word: the
-// compatibility forms NFKC would fold (fullwidth Latin, ligatures) and the
-// Cyrillic and Greek letters that look like Latin ones become ASCII. A word
-// that still mixes ASCII letters with other letters is reported as
-// "mixed-script": a release lane can't be told apart from a disguise.
+// The name is split into words of letters, digits, format characters and
+// combining marks, and each word is checked (security review, #205):
+//   - a format character (zero-width space or joiner, soft hyphen…) or a
+//     combining mark inside a word could hide a word, so the word counts as
+//     a release lane ("hidden-char"), never split on;
+//   - the word is folded: fullwidth forms, ligatures, accented Latin letters
+//     (é → e) and Cyrillic, Greek and small-capital letters that look Latin
+//     become ASCII, so "Café build" is plain ASCII;
+//   - after folding, a word with no ASCII letter or digit ("non-ascii") or
+//     one mixing ASCII letters with other letters ("mixed-script") counts
+//     as a release lane: it can't be told apart from a disguise.
+//
+// The fold is explicit tables; no Unicode normalisation dependency.
 func ReleaseLane(name string) string {
-	for _, part := range strings.FieldsFunc(foldName(name), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	}) {
-		ascii, other := false, false
-		for _, r := range part {
-			if r < 0x80 {
-				ascii = ascii || unicode.IsLetter(r)
-			} else if unicode.IsLetter(r) {
+	word := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.M, r)
+	}
+	for _, part := range strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return !word(r) }) {
+		if strings.ContainsFunc(part, func(r rune) bool { return unicode.Is(unicode.Cf, r) || unicode.Is(unicode.M, r) }) {
+			return "hidden-char"
+		}
+		f := foldName(part)
+		asciiLetter, asciiAny, other := false, false, false
+		for _, r := range f {
+			switch {
+			case r < 0x80:
+				asciiAny = true
+				asciiLetter = asciiLetter || unicode.IsLetter(r)
+			case unicode.IsLetter(r) || unicode.IsDigit(r):
 				other = true
 			}
 		}
-		if ascii && other {
+		if other && !asciiAny {
+			return "non-ascii"
+		}
+		if other && asciiLetter {
 			return "mixed-script"
 		}
-		if w := releaseWord(part); w != "" {
+		if w := releaseWord(f); w != "" {
 			return w
 		}
 	}
@@ -309,7 +327,23 @@ var confusables = map[rune]rune{
 	'ᴏ': 'o', 'ᴘ': 'p', 'ʀ': 'r', 'ꜱ': 's', 'ᴛ': 't', 'ᴜ': 'u', 'ᴠ': 'v', 'ᴡ': 'w', 'ʏ': 'y', 'ᴢ': 'z',
 }
 
-var ligatures = map[rune]string{'ﬀ': "ff", 'ﬁ': "fi", 'ﬂ': "fl", 'ﬃ': "ffi", 'ﬄ': "ffl", 'ﬅ': "st", 'ﬆ': "st", 'ĳ': "ij"}
+// accented maps accented Latin letters to their base letter.
+var accented = func() map[rune]rune {
+	m := map[rune]rune{}
+	for base, list := range map[rune]string{
+		'a': "àáâãäåāăąǎȁȃȧạảấầẩẫậắằẳẵặ", 'c': "çćĉċč", 'd': "ďđ", 'e': "èéêëēĕėęěȅȇẹẻẽếềểễệ", 'g': "ĝğġģǧ",
+		'h': "ĥħ", 'i': "ìíîïĩīĭįǐȉȋịỉ", 'j': "ĵ", 'k': "ķǩ", 'l': "ĺļľŀł", 'n': "ñńņňǹ",
+		'o': "òóôõöøōŏőǒȍȏọỏốồổỗộớờởỡợơ", 'r': "ŕŗřȑȓ", 's': "śŝşšș", 't': "ţťŧț", 'u': "ùúûüũūŭůűųǔȕȗụủứừửữựư",
+		'w': "ŵẁẃẅ", 'y': "ýÿŷỳỵỷỹ", 'z': "źżž",
+	} {
+		for _, r := range list {
+			m[r] = base
+		}
+	}
+	return m
+}()
+
+var ligatures = map[rune]string{'ﬀ': "ff", 'ﬁ': "fi", 'ﬂ': "fl", 'ﬃ': "ffi", 'ﬄ': "ffl", 'ﬅ': "st", 'ﬆ': "st", 'ĳ': "ij", 'ß': "ss", 'æ': "ae", 'œ': "oe"}
 
 // foldName lower-cases name and folds the look-alikes above to ASCII.
 func foldName(name string) string {
@@ -320,6 +354,8 @@ func foldName(name string) string {
 			b.WriteRune(unicode.ToLower(r - 0xFEE0))
 		case ligatures[r] != "":
 			b.WriteString(ligatures[r])
+		case accented[r] != 0:
+			b.WriteRune(accented[r])
 		case confusables[r] != 0:
 			b.WriteRune(confusables[r])
 		default:

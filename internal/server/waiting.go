@@ -34,6 +34,15 @@ type waitPicture struct {
 	machRes  map[string]int // machine id → online runners with a reserved label
 	machLbl  map[string][]string
 	machWait map[string]*api.MachineWaiting // serving machines, while self-hosted jobs wait
+	// consent: machine id → the consent suggestion of the oldest waiting
+	// group naming it, the one source for Machine.runner_orders' command.
+	consent map[string]consentSuggestion
+}
+
+// consentSuggestion is one WaitingConsent with its group's repo.
+type consentSuggestion struct {
+	api.WaitingConsent
+	repo string
 }
 
 // waitingPicture reads the waiting jobs and the serving runners and
@@ -41,7 +50,7 @@ type waitPicture struct {
 // only the repos' jobs wait, like the Live jobs list; every serving runner
 // is still classified against them, and reserved runners stay fleet-wide.
 func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...string) (waitPicture, error) {
-	out := waitPicture{machine: map[string]int{}, machRes: map[string]int{}, machLbl: map[string][]string{}}
+	out := waitPicture{machine: map[string]int{}, machRes: map[string]int{}, machLbl: map[string][]string{}, consent: map[string]consentSuggestion{}}
 	active, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-waitingHorizon), To: now, ActiveOnly: true, Repos: repos})
 	if err != nil {
 		return out, err
@@ -119,6 +128,11 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 		}
 		if err := consentFor(&ag, machines, facts, pressureOf, roleCheck, inProgress); err != nil {
 			return out, err
+		}
+		for _, c := range ag.Consent { // groups come oldest first
+			if _, ok := out.consent[c.MachineID]; !ok {
+				out.consent[c.MachineID] = consentSuggestion{c, strings.ToLower(ag.Repo)}
+			}
 		}
 		out.now.Groups = append(out.now.Groups, ag)
 		fleetWaits = fleetWaits || (!g.Hosted && len(g.Labels) > 0)

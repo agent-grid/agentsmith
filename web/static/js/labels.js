@@ -94,16 +94,25 @@ export function safeRunsOn(line) {
 
 // releaseLane is the release-lane word in a workflow, job or label name ("Release
 // / build-linux", "deploy_prod"), split on anything not a letter or digit.
-// Look-alikes are folded first (NFKC, then Cyrillic and Greek letters that
-// look Latin); a word still mixing ASCII and other letters is "mixed-script".
+// releaseLane, as the server's ReleaseLane: words of letters, digits,
+// format characters and combining marks; a word holding a format character
+// (zero-width, soft hyphen) or a combining mark is "hidden-char"; then
+// NFKC, accented Latin to its base letter and Cyrillic and Greek
+// look-alikes to ASCII; a word with no ASCII letter or digit is
+// "non-ascii", one mixing ASCII letters with others "mixed-script".
 const CONFUSABLES = { а: 'a', в: 'b', е: 'e', ё: 'e', к: 'k', м: 'm', н: 'h', о: 'o', р: 'p', с: 'c', т: 't', у: 'y', х: 'x', і: 'i', ї: 'i', ј: 'j',
-  ѕ: 's', ԁ: 'd', ԛ: 'q', ԝ: 'w', һ: 'h', ɡ: 'g', ı: 'i', α: 'a', β: 'b', ε: 'e', η: 'n', ι: 'i', κ: 'k', ν: 'v', ο: 'o', ρ: 'p', τ: 't', υ: 'u', χ: 'x', ω: 'w' };
+  ѕ: 's', ԁ: 'd', ԛ: 'q', ԝ: 'w', һ: 'h', ɡ: 'g', ı: 'i', α: 'a', β: 'b', ε: 'e', η: 'n', ι: 'i', κ: 'k', ν: 'v', ο: 'o', ρ: 'p', τ: 't', υ: 'u', χ: 'x', ω: 'w',
+  ß: 'ss', æ: 'ae', œ: 'oe', ø: 'o', đ: 'd', ħ: 'h', ł: 'l', ŧ: 't' };
+const foldWord = w => [...w.normalize('NFKC').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').normalize('NFC')].map(c => CONFUSABLES[c] || c).join('');
 export function releaseLane(name) {
-  const folded = [...String(name).normalize('NFKC').toLowerCase()].map(c => CONFUSABLES[c] || c).join('');
-  for (const part of folded.split(/[^\p{L}\p{N}]+/u)) {
+  for (const part of String(name).toLowerCase().split(/[^\p{L}\p{N}\p{Cf}\p{M}]+/u)) {
     if (!part) continue;
-    if (/[a-z]/.test(part) && /[^\x00-\x7f]/.test(part) && /\p{L}/u.test(part.replace(/[a-z0-9]/g, ''))) return 'mixed-script';
-    const w = releaseWord(part);
+    if (/[\p{Cf}\p{M}]/u.test(part)) return 'hidden-char';
+    const f = foldWord(part);
+    const other = /[^\x00-\x7f]/.test(f) && /[\p{L}\p{N}]/u.test(f.replace(/[\x00-\x7f]/g, ''));
+    if (other && !/[\x00-\x7f]/.test(f)) return 'non-ascii';
+    if (other && /[a-z]/.test(f)) return 'mixed-script';
+    const w = releaseWord(f);
     if (w) return w;
   }
   return '';

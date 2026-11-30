@@ -105,7 +105,7 @@ process.exit(0);`)
 		"This machine takes no runner orders from the dashboard yet: a person at the machine has to allow it first.",
 		"Runner orders: on · 2 entries", "Runner orders: off",
 		`["sudo agentsmith agent provision allow acme/web --labels ci","sudo agentsmith agent provision deny acme/web"]`,
-		"#/repos/acme/web?fleet=1", "Repos → acme/web → Run this repo on my fleet", "true", "0",
+		"#/repos/acme/web?fleet=1&role=ci", "Repos → acme/web → Run this repo on my fleet", "true", "0",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -118,12 +118,13 @@ func TestReleaseWordsLow(t *testing.T) {
 	got := runJS(t, `const l = await import("./js/labels.js");
 const roles = ["prod1", "ship2", "sign2", "promote2", "prd", "prd-ci", "prodmac", "shipios", "signmac", "productionmac", "signal-ci", "product-ci", "shipyard", "design-ci"]
   .map(x => x + "=" + (l.roleError(x) ? "refused" : "ok")).join(" ");
-const names = ["R\u0435lease", "\uff32\uff25\uff2c\uff25\uff21\uff33\uff25", "Pr\u043ed deploy", "Rel\u00e9ase x", "CI / test", "\u65e5\u672c \u30c6\u30b9\u30c8"]
+const names = ["R\u0435lease", "\uff32\uff25\uff2c\uff25\uff21\uff33\uff25", "Pr\u043ed deploy", "Rel\u00e9ase x", "CI / test", "\u65e5\u672c \u30c6\u30b9\u30c8",
+  "Caf\u00e9 build", "Re\u200blease", "Rel\u00adease", "Cafe\u0301 build", "Rel\u05d0ase"]
   .map(x => l.releaseLane(x) || "-").join(" ");
 console.log(roles + "\n" + names);
 process.exit(0);`)
 	want := "prod1=refused ship2=refused sign2=refused promote2=refused prd=refused prd-ci=refused prodmac=refused shipios=refused signmac=refused productionmac=refused signal-ci=ok product-ci=ok shipyard=ok design-ci=ok\n" +
-		"release release prod mixed-script - -"
+		"release release prod release - non-ascii - hidden-char hidden-char hidden-char mixed-script"
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
@@ -135,9 +136,66 @@ func TestMockWaitingMachinesHaveRunnerOrders(t *testing.T) {
 const w = await import("./js/mock_waiting.js");
 w.useFixture("waiting");
 const ms = w.waitingMachines(Date.now()).items;
-console.log(ms.length > 0 && ms.every(m => m.runner_orders && m.runner_orders.state === "off" && /^sudo agentsmith agent provision allow [a-z/-]+ --labels ci$|OWNER\/REPO/.test(m.runner_orders.allow_command)));
+console.log(ms.length > 0 && ms.every(m => m.runner_orders && m.runner_orders.state === "off" && /^sudo agentsmith agent provision allow ([a-z/-]+|OWNER\/REPO) --labels [a-z0-9,-]+$/.test(m.runner_orders.allow_command)));
 process.exit(0);`)
 	if got != "true" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// #205 round 2: the link prefills the suggested role; a 9th role says the
+// maximum is reached; the machine page doesn't repeat its sentence.
+func TestConsentRound2(t *testing.T) {
+	dir := t.TempDir()
+	dom := filepath.Join(dir, "dom.mjs")
+	if err := os.WriteFile(dom, []byte(`globalThis.GH_STATE = "connected";`+"\n"+fakeDOM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := runJS(t, `await import("`+filepath.ToSlash(dom)+`");
+const c = await import("./js/consent.js");
+const find = (x, p) => p(x) ? x : (x.kids || []).map(k => find(k, p)).find(Boolean);
+const g = { repo: "acme/web", consent: [
+  { machine_id: "m1", machine: "mini-1", reason: "roles_full", role: "mac-ci", command: "" },
+  { machine_id: "m2", machine: "mini-2", reason: "provision_off", role: "mac-ci", command: "sudo agentsmith agent provision allow acme/web --labels mac-ci" }] };
+const lines = c.consentLines(g);
+const link = find(lines[lines.length - 1], x => x.tag === "a");
+const off = { state: "off", allow: [], repo: "acme/web", role: "ci", allow_command: "sudo agentsmith agent provision allow acme/web --labels ci" };
+const page = c.ordersHelp(off, { lead: false })[0].textContent;
+const full = c.ordersHelp({ state: "on", allow: [], repo: "acme/web", role: "mac-ci", roles_full: true, allow_command: "" })[0].textContent;
+console.log([link.attrs.href, lines[0].textContent.includes("already has the maximum of 8 roles"), find(lines[0], x => x.tag === "pre") === undefined,
+  page.includes("only after a person at the machine allows it"), page.startsWith("On the machine, as root:"),
+  full.includes("already has the maximum of 8 roles for acme/web"), full.includes("invalid entry"),
+  c.addRunnersLink("acme/web", "x; id").kids[1].attrs.href].join("\n"));
+process.exit(0);`)
+	want := strings.Join([]string{"#/repos/acme/web?fleet=1&role=mac-ci", "true", "true", "false", "true", "true", "false", "#/repos/acme/web?fleet=1"}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// (a) in ?mock=waiting: laptop-1's Machines tooltip command is the
+// Overview row's (mac-ci), and (b) the dialog opens with that role.
+func TestMockWaitingOneSuggestionAndPrefill(t *testing.T) {
+	got := runJS(t, `globalThis.sessionStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+const w = await import("./js/mock_waiting.js");
+w.useFixture("waiting");
+const now = Date.now();
+const ov = w.waitingOverview("1h", now);
+const c = ov.waiting.groups.flatMap(g => g.consent || [])[0];
+const m = w.waitingMachines(now).items.find(x => x.id === c.machine_id);
+console.log([c.machine, c.command, m.runner_orders.allow_command, m.runner_orders.role].join("|"));
+process.exit(0);`)
+	if got != "laptop-1|sudo agentsmith agent provision allow acme/web --labels mac-ci|sudo agentsmith agent provision allow acme/web --labels mac-ci|mac-ci" {
+		t.Fatalf("got %q", got)
+	}
+	got = runFleetDialog(t, "fleet", `await sleep(200);
+const d2 = f.openRunOnFleet(ctx, "acme/web", { role: "mac-ci" });
+await sleep(900);
+const d3 = f.openRunOnFleet(ctx, "acme/web", { role: "x; id" });
+await sleep(900);
+console.log([find(d2, "fleet-extra-label") && find(d2, "fleet-extra-label").value, find(d3, "fleet-extra-label") && find(d3, "fleet-extra-label").value].join(" "));
+d2.close(); d3.close();`)
+	if !strings.HasSuffix(got, "mac-ci ci") {
+		t.Fatalf("prefill: %q", got)
 	}
 }

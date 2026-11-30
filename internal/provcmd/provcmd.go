@@ -27,7 +27,8 @@ const InvalidEntry = "machine reported an invalid entry"
 // ErrInvalid: a part of the command failed validation.
 var ErrInvalid = errors.New(InvalidEntry)
 
-const maxRoles = 8
+// MaxRoles is the most roles one allowlist entry may list.
+const MaxRoles = 8
 
 var (
 	// The agent's allowlist rules (internal/agent/provision), lower case:
@@ -58,7 +59,7 @@ func ValidRole(r string) bool { return runnername.RoleLabel(r) == nil }
 // Allow is "sudo agentsmith agent provision allow OWNER/REPO [--labels a,b]",
 // always the repo form. roles may be empty (no --labels: ci only).
 func Allow(repo string, roles []string) (string, error) {
-	if !ValidRepo(repo) || len(roles) > maxRoles {
+	if !ValidRepo(repo) || len(roles) > MaxRoles {
 		return "", ErrInvalid
 	}
 	cmd := "sudo agentsmith agent provision allow " + repo
@@ -112,7 +113,7 @@ func Sanitize(c *api.ProvisionCapability) int {
 			}
 			var keep []string
 			for _, r := range list {
-				if !ValidRole(r) || slices.Contains(keep, r) || len(keep) == maxRoles {
+				if !ValidRole(r) || slices.Contains(keep, r) || len(keep) == MaxRoles {
 					dropped++
 					continue
 				}

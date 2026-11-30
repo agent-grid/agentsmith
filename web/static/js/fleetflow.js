@@ -264,7 +264,9 @@ export function tokenNote(req) {
 
 // ---- The dialog --------------------------------------------------------
 
-export function openRunOnFleet(ctx, repo, { opener } = {}) {
+// role: a role to prefill (the consent suggestion's link), checked first.
+export function openRunOnFleet(ctx, repo, { opener, role } = {}) {
+  const presetRole = role && !roleError(role) ? role : DEFAULT_ROLE;
   const close = h('button', { class: 'btn icon dlg-x', type: 'button', 'aria-label': 'Close', title: 'Close' }, lucide('x'));
   const head = h('div', { class: 'row dlg-head' }, h('h2', null, 'Run this repo on my fleet'), h('span', { class: 'spacer', style: 'flex:1' }), close);
   const body = h('div', { class: 'dlg-body fleet-flow' }, kit.emptyState({ text: 'Loading machines…', inline: true }));
@@ -442,7 +444,7 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
         h('p', { class: 'small muted' }, 'Used once to check the repo and create one registration token per machine, then dropped. Never stored unless you tick Remember.'));
     }
     const extra = h('input', { type: 'text', id: 'fleet-extra-label', autocomplete: 'off', spellcheck: 'false', maxlength: 32,
-      value: DEFAULT_ROLE, placeholder: DEFAULT_ROLE, 'aria-describedby': 'fleet-extra-rule' });
+      value: presetRole, placeholder: DEFAULT_ROLE, 'aria-describedby': 'fleet-extra-rule' });
     fields.push(h('label', { class: 'field' }, 'Role label', extra),
       h('p', { class: 'small muted', id: 'fleet-extra-rule' }, ROLE_RULE,
         ' New runners also get self-hosted, their OS and their arch, and are named like linux-arm64-3.'));

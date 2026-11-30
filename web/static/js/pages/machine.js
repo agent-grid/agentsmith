@@ -240,7 +240,7 @@ function ordersPanel(m) {
   const o = m.runner_orders;
   if (!o) return null;
   return ui.panel('Runner orders', h('div', { class: 'orders-body', 'data-scope': 'runner-orders' },
-    h('p', null, ordersSentence(o)), ordersHelp(o, { id: 'machine-orders' })));
+    h('p', null, ordersSentence(o)), ordersHelp(o, { id: 'machine-orders', lead: false })));
 }
 
 function runnersPanel(m) {

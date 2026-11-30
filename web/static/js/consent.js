@@ -3,7 +3,7 @@
 // the exact command (repo form, never the owner form) and how to undo it.
 import { h } from './dom.js';
 import * as kit from './kit/index.js';
-import { INVALID_ENTRY, safeProvisionCommand, provisionDeny, validRepo } from './labels.js';
+import { INVALID_ENTRY, safeProvisionCommand, provisionDeny, validRepo, roleError } from './labels.js';
 
 const PLACEHOLDER_ALLOW = 'sudo agentsmith agent provision allow OWNER/REPO --labels ci';
 const PLACEHOLDER_DENY = 'sudo agentsmith agent provision deny OWNER/REPO';
@@ -55,13 +55,16 @@ export function ordersWords(o) {
 
 // ordersHelp is the detail: what the command allows, the command with
 // Copy, and the ones that undo it. Nothing for a root or too-old agent.
-export function ordersHelp(o, { id } = {}) {
+// lead: false where a sentence above already says what the command is for
+// (the machine page), so it isn't said twice.
+export function ordersHelp(o, { id, lead = true } = {}) {
   if (!o || o.state === 'root' || o.state === 'too_old') return [];
   if (o.invalid) return [h('p', { class: 'small msg warn' }, `This ${INVALID_ENTRY}, so no command is shown. Check the allowlist on the machine: agentsmith agent provision list.`)];
+  if (o.roles_full) return [h('p', { class: 'small msg warn' }, `This machine already has the maximum of 8 roles for ${o.repo}, so it can't also take ${o.role}: remove one on the machine first.`)];
   const out = [
     h('p', { class: 'small' }, o.state === 'on'
       ? 'To allow another repo or role, run this on the machine as root. --labels lists every role the repo accepts:'
-      : 'The dashboard can add runners to this machine only after a person at the machine allows it. On the machine, as root:'),
+      : lead ? 'The dashboard can add runners to this machine only after a person at the machine allows it. On the machine, as root:' : 'On the machine, as root:'),
     box(o.allow_command, { label: 'Copy the allow command', id: id ? `${id}-allow` : undefined }),
   ];
   if (!o.repo) out.push(h('p', { class: 'small muted' }, 'Replace OWNER/REPO with the repo, never just the owner: an owner trusts every repo admin in it.'));
@@ -83,28 +86,33 @@ const CONSENT_REASON = {
 
 // consentWords: one machine that could host a waiting group's runners.
 export function consentWords(c, repo) {
+  if (c.reason === 'roles_full') return `${c.machine} is idle and could host ${c.role} runners for ${repo}, but it already has the maximum of 8 roles for this repo: remove one on ${c.machine} first.`;
   const why = CONSENT_REASON[c.reason] || `doesn't take the role ${c.role} for this repo yet`;
   return `${c.machine} is idle and could host ${c.role} runners for ${repo}, but it ${why}. On ${c.machine}, as root:`;
 }
 
 // addRunnersLink: after consent the runners still need adding (slot 2 on
 // #205): a link to the existing flow, never an automatic add.
-export function addRunnersLink(repo) {
+// role prefills the dialog's role label (the suggestion's, e.g. mac-ci).
+export function addRunnersLink(repo, role) {
   const r = String(repo || '').toLowerCase();
   if (!validRepo(r)) return null;
   const [owner, name] = r.split('/');
+  const q = role && !roleError(role) ? `&role=${encodeURIComponent(role)}` : '';
   return h('div', { class: 'small consent-then' }, 'Then add the runners: ',
-    h('a', { href: `#/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}?fleet=1` }, `Repos → ${r} → Run this repo on my fleet`));
+    h('a', { href: `#/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}?fleet=1${q}` }, `Repos → ${r} → Run this repo on my fleet`));
 }
 
 // consentLines: at most max machines, each its words and the command, then
 // one link to add the runners once a machine allows it.
 export function consentLines(g, max = 2) {
-  const lines = (g.consent || []).slice(0, max).map((c, i) =>
+  const shown = (g.consent || []).slice(0, max);
+  const lines = shown.map((c, i) =>
     h('div', { class: 'consent-line' }, h('span', { class: 'small' }, consentWords(c, g.repo)),
-      box(c.command, { label: `Copy the allow command for ${c.machine}`, id: `consent-${c.machine_id}-${i}` })));
-  if (lines.length) {
-    const link = addRunnersLink(g.repo);
+      c.reason === 'roles_full' ? null : box(c.command, { label: `Copy the allow command for ${c.machine}`, id: `consent-${c.machine_id}-${i}` })));
+  const fix = shown.find(c => c.reason !== 'roles_full');
+  if (fix) {
+    const link = addRunnersLink(g.repo, fix.role);
     if (link) lines.push(link);
   }
   return lines;

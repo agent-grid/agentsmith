@@ -145,7 +145,13 @@ func TestValidateLabels(t *testing.T) {
 func TestReleaseLaneFolds(t *testing.T) {
 	for name, want := range map[string]string{
 		"R\u0435lease / build": "release", "\uff32\uff25\uff2c\uff25\uff21\uff33\uff25": "release", "\u0440rod deploy": "prod",
-		"Rel\u00e9ase": "mixed-script", "CI / test": "", "\u65e5\u672c \u30c6\u30b9\u30c8": "", "Code \ufb01x": "", "s\u0456gn": "sign",
+		"Rel\u00e9ase": "release", "CI / test": "", "Code \ufb01x": "", "s\u0456gn": "sign",
+		// #205 round 2: accented Latin folds, so these are plain words.
+		"Caf\u00e9 build": "", "Na\u00efve r\u00e9sum\u00e9 test": "", "\u00c9tape d\u00e9ploiement": "",
+		// a format character or combining mark inside a word hides nothing
+		"Re\u200blease": "hidden-char", "Rel\u00adease": "hidden-char", "Release\u200d": "hidden-char", "Cafe\u0301 build": "hidden-char",
+		// entirely non-ASCII after folding, or still mixed
+		"\u65e5\u672c \u30c6\u30b9\u30c8": "non-ascii", "\u0440\u0435\u043b\u0438\u0437": "mixed-script", "\u043b\u0438\u0437": "non-ascii", "Rel\u05d0ase": "mixed-script",
 	} {
 		if got := ReleaseLane(name); got != want {
 			t.Errorf("ReleaseLane(%q) = %q, want %q", name, got, want)

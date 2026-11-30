@@ -236,3 +236,47 @@ func TestWaitingConsentInProgressAndKeepsRoles(t *testing.T) {
 		t.Fatalf("owner entry roles: %v", got)
 	}
 }
+
+// #205 round 2 (a): the Machines row, the machine page and the Overview
+// row suggest the same command and role for the same machine. (e) A 9th
+// role is "already has the maximum of 8 roles", never "invalid entry".
+func TestOneSuggestionEverywhereAndRolesFull(t *testing.T) {
+	f := newWaitingFixture(t) // acme/web waits for [self-hosted, macos, mac-ci]
+	e := f.e
+	offMac, fullMac := e.mustEnroll(), e.mustEnroll()
+	e.consentBeat(offMac, "mini-off", "darwin", "arm64", calmSample, nil, nil)
+	eight := []string{"ci", "r1-ci", "r2-ci", "r3-ci", "r4-ci", "r5-ci", "r6-ci", "r7-ci"}
+	e.consentBeat(fullMac, "mini-full", "darwin", "arm64", calmSample, []string{"acme/web"}, map[string][]string{"acme/web": eight})
+	ov := decode[api.Overview](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
+	byID := map[string]api.WaitingConsent{}
+	for _, c := range ov.Waiting.Groups[0].Consent {
+		byID[c.MachineID] = c
+	}
+	if c := byID[offMac.MachineID]; c.Command != "sudo agentsmith agent provision allow acme/web --labels mac-ci" {
+		t.Fatalf("overview: %+v", c)
+	}
+	if c := byID[fullMac.MachineID]; c.Reason != api.ConsentRolesFull || c.Command != "" {
+		t.Fatalf("full: %+v", c)
+	}
+	ms := decode[api.List[api.Machine]](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines", nil))
+	for _, m := range ms.Items {
+		switch m.ID {
+		case offMac.MachineID:
+			if o := m.RunnerOrders; o.AllowCommand != byID[offMac.MachineID].Command || o.Role != "mac-ci" || o.Repo != "acme/web" {
+				t.Fatalf("machines row: %+v", o)
+			}
+		case fullMac.MachineID:
+			if o := m.RunnerOrders; !o.RolesFull || o.AllowCommand != "" || o.Invalid {
+				t.Fatalf("machines row full: %+v", o)
+			}
+		}
+	}
+	d := decode[api.MachineDetail](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines/"+offMac.MachineID, nil))
+	if d.RunnerOrders.AllowCommand != byID[offMac.MachineID].Command || d.RunnerOrders.Role != "mac-ci" {
+		t.Fatalf("machine page: %+v", d.RunnerOrders)
+	}
+	msg := roleNotAllowed("build-1", "acme/web", eight, "mac-ci").Error()
+	if !strings.Contains(msg, "already has the maximum of 8 roles for this repo") || strings.Contains(msg, "invalid entry") || strings.Contains(msg, "sudo") {
+		t.Fatalf("409: %s", msg)
+	}
+}

@@ -226,6 +226,11 @@ func roleAllowCommand(repo string, have []string, role string) (string, error) {
 // roles it names come from the agent: listed, and put in a command, only
 // when every one is valid.
 func roleNotAllowed(machine, repo string, have []string, role string) error {
+	if len(have) >= provcmd.MaxRoles {
+		return provErr(http.StatusConflict, "role_not_allowed",
+			"%s doesn't accept the role %s for %s, and it already has the maximum of %d roles for this repo: remove one on the machine first.",
+			machine, role, repo, provcmd.MaxRoles)
+	}
 	cmd, err := roleAllowCommand(repo, have, role)
 	if err != nil {
 		return provErr(http.StatusConflict, "role_not_allowed",

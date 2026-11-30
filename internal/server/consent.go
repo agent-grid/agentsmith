@@ -59,6 +59,7 @@ func runnerOrders(m store.MachineRow, f store.ProvisionFact, repo string) *api.R
 	if out.Invalid {
 		out.DenyCommands = nil // a partial undo list would mislead
 	}
+	out.Role = runnername.DefaultRole
 	if repo == "" {
 		out.AllowCommand = placeholderAllow
 		return out
@@ -215,6 +216,12 @@ func consentFor(ag *api.WaitingGroup, machines []routeMachine, facts map[string]
 		case !slices.Contains(runnername.RolesFor(f.Roles, ag.Repo), role):
 			c.Reason = api.ConsentRole
 			roles = append(slices.Clone(runnername.RolesFor(f.Roles, ag.Repo)), role)
+			if len(roles) > provcmd.MaxRoles {
+				// A 9th role can't be allowed: say so, no command.
+				c.Reason = api.ConsentRolesFull
+				ag.Consent = append(ag.Consent, c)
+				continue
+			}
 		default:
 			continue // allowed: Run this repo on my fleet can add runners now
 		}
@@ -251,6 +258,28 @@ func (s *Server) consentData(ctx context.Context) (consentInfo, error) {
 	return c, nil
 }
 
-func (c consentInfo) of(m store.MachineRow) *api.RunnerOrders {
-	return runnerOrders(m, c.facts[m.ID], consentRepo(c.runners, m.ID, c.watched))
+// of is a machine's runner orders. With a consent suggestion for it (sug,
+// from the waiting picture), the command, repo and role are that
+// suggestion's, the same the Overview row shows.
+func (c consentInfo) of(m store.MachineRow, sug *consentSuggestion) *api.RunnerOrders {
+	if sug == nil {
+		return runnerOrders(m, c.facts[m.ID], consentRepo(c.runners, m.ID, c.watched))
+	}
+	out := runnerOrders(m, c.facts[m.ID], sug.repo)
+	out.Repo, out.Role = sug.repo, sug.Role
+	out.AllowCommand = sug.Command
+	if sug.Reason == api.ConsentRolesFull {
+		out.RolesFull, out.AllowCommand = true, ""
+	} else if sug.Command == "" {
+		out.Invalid = true
+	}
+	return out
+}
+
+// suggestionFor is the waiting picture's consent suggestion for a machine.
+func suggestionFor(w waitPicture, id string) *consentSuggestion {
+	if s, ok := w.consent[id]; ok {
+		return &s
+	}
+	return nil
 }

@@ -2,7 +2,7 @@
 // matches internal/api/types.go: field names, nullability and envelopes.
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
-import { WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, classify, queueFields, addConsent } from './mock_waiting.js';
+import { WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, classify, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { ApiError } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
 import { TS_SUFFIX } from './reach.js';
@@ -768,17 +768,18 @@ function overview(q, mode) {
 // Runner orders per mock machine (#192): mini-1 takes orders for acme/api
 // with the role ci; the others take none.
 const MOCK_ORDERS = { 'm-7f3a1c20': { 'acme/api': ['ci'] } };
-function runnerOrdersOf(data, m) {
+function runnerOrdersOf(data, m, now) {
   const allow = MOCK_ORDERS[m.id] || {};
   const scopes = data.runners.filter(r => runnerMachine(r) === m && /^[^/]+\/[^/]+$/.test(r.scope || '')).map(r => r.scope);
   const repo = scopes[0] || '';
   const entries = Object.entries(allow).map(([entry, roles]) => ({ entry, roles }));
   const roles = (repo && allow[repo]) || ['ci'];
-  return {
-    state: entries.length ? 'on' : 'off', allow: entries, repo: repo || undefined,
+  const o = {
+    state: entries.length ? 'on' : 'off', allow: entries, repo: repo || undefined, role: 'ci',
     allow_command: `sudo agentsmith agent provision allow ${repo || 'OWNER/REPO'} --labels ${roles.join(',')}`,
     deny_commands: entries.map(e => `sudo agentsmith agent provision deny ${e.entry}`),
   };
+  return withSuggestion(o, suggestionFor(waitingPicture(data, now).waiting, m.id));
 }
 
 // Consent suggestions for each waiting group (WaitingGroup.consent).
@@ -977,7 +978,7 @@ function machineView(data, m, now) {
     runners: counts,
     utilization_pct: onSum ? round1((busySum / onSum) * 100) : null,
     agent: agentView(m, now),
-    runner_orders: runnerOrdersOf(data, m),
+    runner_orders: runnerOrdersOf(data, m, now),
     ...(() => {
       const d = drainView(data, m, now);
       if (d) return { drain: d };

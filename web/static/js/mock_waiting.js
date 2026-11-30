@@ -332,6 +332,25 @@ let FX, MACHINES, RUNNERS, LIVE, EPISODES, WANT, current = '';
 
 // useFixture: the data for mode (waiting or saturated); a no-op when it
 // is already the current one.
+// suggestionFor is the oldest waiting group's consent suggestion naming
+// machine id, with its repo (the server's waitPicture.consent).
+export function suggestionFor(w, id) {
+  for (const g of (w && w.groups) || []) {
+    const c = (g.consent || []).find(x => x.machine_id === id);
+    if (c) return { ...c, repo: g.repo };
+  }
+  return null;
+}
+
+// withSuggestion: runner_orders whose command, repo and role are the
+// suggestion's (the server's consentInfo.of).
+export function withSuggestion(o, sug) {
+  if (!sug) return o;
+  const out = { ...o, repo: sug.repo, role: sug.role, allow_command: sug.command || '' };
+  if (sug.reason === 'roles_full') { out.roles_full = true; out.allow_command = ''; }
+  return out;
+}
+
 // addConsent fills WaitingGroup.consent (#192) as the server does: idle
 // online hosts of the asked platform, with no reserved runner and no
 // pressure, not already matching, whose orders ({repo: roles}, null when
@@ -517,9 +536,10 @@ function machine(m, now, pic) {
     disk_spark: sparkTo(hours, 37.5, m.latest ? (m.latest.disk_used / m.latest.disk_total) * 100 : 37.5),
   };
   // No fixture machine takes runner orders yet (Machine.runner_orders, #192).
+  // With a consent suggestion for it, its command is the Overview row's.
   const repo = rs.map(r => r.scope).find(s => /^[^/]+\/[^/]+$/.test(s || '')) || '';
-  out.runner_orders = { state: 'off', allow: [], ...(repo ? { repo } : {}),
-    allow_command: `sudo agentsmith agent provision allow ${repo || 'OWNER/REPO'} --labels ci` };
+  out.runner_orders = withSuggestion({ state: 'off', allow: [], ...(repo ? { repo } : {}), role: 'ci',
+    allow_command: `sudo agentsmith agent provision allow ${repo || 'OWNER/REPO'} --labels ci` }, suggestionFor(pic.waiting, m.id));
   if (pm.cant) out.idle_cant_take = pm.cant;
   if (pm.labels.length) out.reserved_labels = pm.labels;
   if (pm.waiting) out.waiting = pm.waiting;

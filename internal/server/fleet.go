@@ -298,7 +298,7 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 			serves := serving[m.ID]
 			mm.ServesFilter = &serves
 		}
-		mm.RunnerOrders = consent.of(m)
+		mm.RunnerOrders = consent.of(m, suggestionFor(wait, m.ID))
 		if mm.Status != api.MachineOffline {
 			mm.Runners.Reserved, mm.IdleCantTake, mm.ReservedLabels = wait.machRes[m.ID], wait.machine[m.ID], wait.machLbl[m.ID]
 			mm.Waiting = wait.machWait[m.ID]
@@ -336,7 +336,14 @@ func (s *Server) machineOr404(w http.ResponseWriter, r *http.Request) (api.Machi
 		s.internalError(w, r, err)
 		return api.Machine{}, false
 	}
-	m.RunnerOrders = consent.of(row)
+	// The same suggestion as the Overview and Machines (fleet-wide: no
+	// project filter on a machine page).
+	wait, err := s.waitingPicture(ctx, now)
+	if err != nil {
+		s.internalError(w, r, err)
+		return api.Machine{}, false
+	}
+	m.RunnerOrders = consent.of(row, suggestionFor(wait, row.ID))
 	return m, true
 }
 
