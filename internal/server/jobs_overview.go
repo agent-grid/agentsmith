@@ -81,7 +81,9 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	out, err := s.computeOverview(r.Context(), window, d, repos...)
+	ctx, done := s.withSteps(r.Context(), "overview "+window)
+	defer done()
+	out, err := s.computeOverview(ctx, window, d, repos...)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -94,29 +96,34 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 // numbers are the dashboard's.
 func (s *Server) computeOverview(ctx context.Context, window string, d time.Duration, repos ...string) (api.Overview, error) {
 	var out api.Overview
-	now := s.Now().UTC()
+	now := s.requestNow(ctx)
 	from := now.Add(-d)
-	samples, err := s.Store.JobSamples(ctx, from, now)
+	samples, err := s.jobSamples(ctx, from, now)
 	if err != nil {
 		return out, err
 	}
+	step(ctx, "samples")
 	records, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now, Repos: repos})
 	if err != nil {
 		return out, err
 	}
+	step(ctx, "jobs")
 	recent, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now, CompletedNewestFirst: true, Limit: 20, Repos: repos})
 	if err != nil {
 		return out, err
 	}
+	step(ctx, "recent_jobs")
 	running, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-72 * time.Hour), To: now, ActiveOnly: true, Limit: 200, Repos: repos})
 	if err != nil {
 		return out, err
 	}
+	step(ctx, "live_jobs")
 	bucket := bucketFor(d)
 	starts, err := s.Store.JobStarts(ctx, from, now, bucket, repos...)
 	if err != nil {
 		return out, err
 	}
+	step(ctx, "job_starts")
 	machinesSeen, err := s.Store.JobSampleMachines(ctx, from, now)
 	if err != nil {
 		return out, err
@@ -142,10 +149,12 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 	status.Configured = cred.Source != api.SourceNone && cred.Problem == nil
 	status.WatchedRepos = len(store.CanonicalJobRepos(settings.WatchedRepos))
 	status.ConfirmPending = !s.Cfg.Demo && s.confirmPending()
+	step(ctx, "settings")
 	machines, runners, err := s.Store.JobFleetCounts(ctx, now)
 	if err != nil {
 		return out, err
 	}
+	step(ctx, "fleet_counts")
 
 	out = api.Overview{Window: window, Machines: machines, Runners: runners, GitHub: status, Recent: jobItems(recent), Running: jobItems(running)}
 	if len(repos) > 0 {
@@ -156,6 +165,7 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 		return out, err
 	}
 	out.Agents = s.agentCounts(machineRows)
+	step(ctx, "agents")
 	// Drain intervals leave utilization, coverage and the runner series;
 	// job minutes and the CPU series are kept whole (SPEC.md §6).
 	drains := analytics.NewDrains(intervals, now)
@@ -163,21 +173,27 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 	totals := analytics.Totals(weights)
 	totals.ExcludeDrains(machinesSeen, drains, now, d)
 	out.UtilizationPct, out.CoveragePct = totals.Utilization(), totals.Coverage(d)
+	step(ctx, "utilization")
 	out.Draining, err = s.drainSummaries(ctx, now)
 	if err != nil {
 		return out, err
 	}
+	step(ctx, "drains")
 	if out.Exposed, err = s.repoExposures(ctx); err != nil {
 		return out, err
 	}
+	step(ctx, "exposure")
 	if out.Setup, err = s.setupState(ctx, status.Configured); err != nil {
 		return out, err
 	}
+	step(ctx, "setup")
 	if out.MachineAlerts, _, err = s.machineAlerts(ctx, now); err != nil {
 		return out, err
 	}
+	step(ctx, "machine_alerts")
 	var fleet analytics.Population
 	out.Providers, out.RunnerMinutes = providerUsage(records)
+	step(ctx, "provider_rows")
 	for _, job := range records {
 		switch job.RanOn {
 		case api.RanOnFleet:
@@ -189,26 +205,34 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 		}
 	}
 	out.Jobs = fleet.Summary()
+	step(ctx, "job_stats")
 	out.Timeseries = overviewSeries(from, d, starts, weights)
+	step(ctx, "timeseries")
 	// Waiting jobs: live, and over time from queue samples (SPEC.md §6).
 	wait, err := s.waitingPicture(ctx, now, repos...)
 	if err != nil {
 		return out, err
 	}
 	out.Waiting, out.Runners.Reserved = wait.now, wait.reserved
+	step(ctx, "waiting")
 	queue, err := s.Store.QueueSamples(ctx, from.Add(-queueSampleSpanMax), now, repos...)
 	if err != nil {
 		return out, err
 	}
 	queueSeries(out.Timeseries, queue, bucketFor(d), queueSampleSpan(settings.PollIntervalS), now)
+	step(ctx, "queue_series")
 	if status.Configured {
 		// Jobs created before the window (up to 72 h, like live jobs) still
 		// count for the buckets their run overlaps.
-		earlier, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from.Add(-72 * time.Hour), To: from.Add(-time.Second), Repos: repos})
+		// Only those that ran outside the fleet into the window (runningAfter
+		// keeps exactly those; the store narrows to a superset first).
+		earlier, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from.Add(-72 * time.Hour), To: from.Add(-time.Second), Repos: repos,
+			OutsideRunningAfter: from})
 		if err != nil {
 			return out, err
 		}
 		outsideBusy(out.Timeseries, append(runningAfter(earlier, from), records...), bucketFor(d), now)
+		step(ctx, "outside_series")
 	}
 	return out, nil
 }

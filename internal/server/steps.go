@@ -1,0 +1,154 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+// slowRequest: an overview build or MCP tool call that takes longer than
+// this logs one line with how long each of its steps took (issue #189). A
+// variable only so a test can lower it.
+var slowRequest = time.Second
+
+// stepTimer records how long each step of one request takes. Step names are
+// fixed strings in the code: no repo, job, runner or machine name is ever
+// one, so the line carries none. It measures wall time (time.Now), never
+// the server's clock, which tests fake.
+type stepTimer struct {
+	mu          sync.Mutex
+	what        string
+	start, last time.Time
+	order       []string
+	ms          map[string]time.Duration
+}
+
+type stepKey struct{}
+
+// withSteps starts a step timer for a request named what (a fixed string:
+// "overview 24h", "mcp capacity"), unless ctx already carries one: then the
+// steps of a nested build (the overview inside fleet_summary) go into the
+// outer request's line. done logs the line when the whole was slow.
+func (s *Server) withSteps(ctx context.Context, what string) (context.Context, func()) {
+	if _, ok := ctx.Value(stepKey{}).(*stepTimer); ok {
+		return ctx, func() {}
+	}
+	now := time.Now()
+	t := &stepTimer{what: what, start: now, last: now, ms: map[string]time.Duration{}}
+	return context.WithValue(ctx, stepKey{}, t), func() { t.done(s.Log) }
+}
+
+// step ends the current step of ctx's request under name: the time since
+// the previous step (or the start) is added to it. A no-op without a timer.
+func step(ctx context.Context, name string) {
+	t, ok := ctx.Value(stepKey{}).(*stepTimer)
+	if !ok {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := time.Now()
+	if _, seen := t.ms[name]; !seen {
+		t.order = append(t.order, name)
+	}
+	t.ms[name] += now.Sub(t.last)
+	t.last = now
+}
+
+// line is the steps as "name=12ms name=340ms", in first-seen order.
+func (t *stepTimer) line() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	parts := make([]string, 0, len(t.order))
+	for _, n := range t.order {
+		parts = append(parts, fmt.Sprintf("%s=%dms", n, t.ms[n].Milliseconds()))
+	}
+	return strings.Join(parts, " ")
+}
+
+func (t *stepTimer) done(log *slog.Logger) {
+	total := time.Since(t.start)
+	if total < slowRequest || log == nil {
+		return
+	}
+	log.Warn("slow request", "what", t.what, "total_ms", total.Milliseconds(), "steps", t.line())
+}
+
+// One request's instant and its machine-sample read (issue #189). The MCP
+// fleet_summary builds the overview and then what_needs_attention, whose
+// load check computes a 7-day capacity: both read machine samples. With
+// the instant pinned for the request, both see the same now, and one 7-day
+// read serves the overview's window too: the same rows, in the same order.
+
+type nowKey struct{}
+
+// withRequestNow pins the request's instant in ctx (once).
+func (s *Server) withRequestNow(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(nowKey{}).(time.Time); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, nowKey{}, s.Now().UTC())
+}
+
+// requestNow is the instant pinned in ctx, else the server's clock now.
+func (s *Server) requestNow(ctx context.Context) time.Time {
+	if t, ok := ctx.Value(nowKey{}).(time.Time); ok {
+		return t
+	}
+	return s.Now().UTC()
+}
+
+type samplesKey struct{}
+
+type samplesMemo struct {
+	mu       sync.Mutex
+	from, to int64
+	rows     []store.JobSample
+	have     bool
+}
+
+// withSamplesMemo lets the request's machine-sample reads share one read.
+func withSamplesMemo(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(samplesKey{}).(*samplesMemo); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, samplesKey{}, &samplesMemo{})
+}
+
+// jobSamples is Store.JobSamples, served from the request's earlier read
+// when that covered [from, to] up to the same second: its rows from from
+// on, which is exactly what the store would return (they are ordered by
+// machine, then time).
+func (s *Server) jobSamples(ctx context.Context, from, to time.Time) ([]store.JobSample, error) {
+	m, _ := ctx.Value(samplesKey{}).(*samplesMemo)
+	if m == nil {
+		return s.Store.JobSamples(ctx, from, to)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.have && m.to == to.Unix() && m.from <= from.Unix() {
+		if m.from == from.Unix() {
+			return m.rows, nil
+		}
+		out := make([]store.JobSample, 0, len(m.rows))
+		for _, r := range m.rows {
+			if r.T.Unix() >= from.Unix() {
+				out = append(out, r)
+			}
+		}
+		return out, nil
+	}
+	rows, err := s.Store.JobSamples(ctx, from, to)
+	if err != nil {
+		return nil, err
+	}
+	if !m.have || to.Unix() != m.to || from.Unix() < m.from {
+		m.from, m.to, m.rows, m.have = from.Unix(), to.Unix(), rows, true
+	}
+	return rows, nil
+}

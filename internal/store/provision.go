@@ -693,10 +693,11 @@ func (s *Store) SetupFacts(ctx context.Context, watched []string) (SetupFacts, e
 		return f, err
 	}
 	f.Machine = n > 0
-	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE ran_on = 'fleet'`).Scan(&n); err != nil {
+	// Whether any fleet job ever ran: EXISTS stops at the first, where a
+	// COUNT read every job ever stored on each Overview (issue #189).
+	if err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE ran_on = 'fleet')`).Scan(&f.Job); err != nil {
 		return f, err
 	}
-	f.Job = n > 0
 	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM machines WHERE revoked_at IS NULL
 		AND provision_allow_json IS NOT NULL AND provision_allow_json <> '[]'`).Scan(&n); err != nil {
 		return f, err

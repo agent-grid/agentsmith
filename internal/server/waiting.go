@@ -68,10 +68,12 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 			out.oldest = &t
 		}
 	}
+	step(ctx, "waiting_jobs")
 	machines, _, err := s.loadFleet(ctx, nil)
 	if err != nil {
 		return out, err
 	}
+	step(ctx, "waiting_fleet")
 	var runners []routing.Runner
 	var hosts []routeMachine // per runner, its machine
 	for _, m := range machines {
@@ -105,6 +107,7 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 		inProgress[[2]string{o.MachineID, strings.ToLower(o.Repo)}] = true
 	}
 	w := routing.Classify(runners, jobs)
+	step(ctx, "waiting_routing")
 	out.reserved = w.Reserved
 	fleetWaits := false
 	press := map[string]pressureFacts{}
