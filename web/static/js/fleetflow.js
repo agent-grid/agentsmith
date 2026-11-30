@@ -17,7 +17,7 @@ import { lucide } from './icons/lucide.js';
 import * as kit from './kit/index.js';
 import { confirmPassword } from './confirmpw.js';
 import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from './ghstate.js';
-import { EXTRA_LABEL_RULE, extraLabelError } from './labels.js';
+import { ROLE_RULE, roleError, DEFAULT_ROLE } from './labels.js';
 
 // timing.poll is how often the dialog re-reads; tests shorten it.
 export const timing = { poll: 3000 };
@@ -131,14 +131,13 @@ const ARCH_LABEL = { amd64: 'X64', arm64: 'ARM64' };
 const poolText = p => `${OS_LABEL[p.os] || p.os} ${ARCH_LABEL[p.arch] || p.arch}`;
 
 // capabilityLine is a pool's runs-on value: GitHub's default labels for the
-// platform, plus the request's extra role label (SPEC.md §3.5).
-export function capabilityLine(os, arch, extra) {
-  const parts = ['self-hosted', OS_LABEL[os] || os, ARCH_LABEL[arch] || arch];
-  if (extra) parts.push(extra);
-  return `[${parts.join(', ')}]`;
+// platform plus the runners' role, ci by default (SPEC.md §3.5). Never bare
+// defaults, which would also match a release runner of that platform.
+export function capabilityLine(os, arch, role) {
+  return `[${['self-hosted', OS_LABEL[os] || os, ARCH_LABEL[arch] || arch, role || DEFAULT_ROLE].join(', ')}]`;
 }
 
-export { EXTRA_LABEL_RULE, extraLabelError } from './labels.js';
+export { ROLE_RULE, roleError, DEFAULT_ROLE } from './labels.js';
 
 // beforeAfter is the busiest job's runs-on line now and after the change,
 // matched to the OS of the machines that got runners (pools: [{os, arch}]).
@@ -149,7 +148,7 @@ export function beforeAfter(busiest, pools, runsOn) {
   const labels = busiest && busiest.labels && busiest.labels.length ? busiest.labels : ['ubuntu-latest'];
   const before = labels.length === 1 ? `runs-on: ${labels[0]}` : `runs-on: [${labels.join(', ')}]`;
   const os = jobOS(labels);
-  if (!os) return { before, after: `runs-on: ${(runsOn && runsOn[0]) || '[self-hosted]'}` };
+  if (!os) return { before, after: `runs-on: ${(runsOn && runsOn[0]) || `[self-hosted, ${DEFAULT_ROLE}]`}` };
   const all = pools || [];
   if (!all.some(p => p.os === os)) {
     const have = [...new Set(all.map(poolText))].join(' and ') || 'none yet';
@@ -347,7 +346,7 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
       }
       parts.push(form.step0, h('section', { class: 'fleet-step', 'aria-label': 'Choose machines' },
         h('h3', null, 'Choose machines'),
-        h('p', { class: 'small muted' }, 'Each runner gets the labels self-hosted, its OS and arch, and agentsmith.'),
+        h('p', { class: 'small muted' }, `Each runner gets the labels self-hosted, its OS and its arch, plus one role label (${DEFAULT_ROLE} unless you set another below), and a name like linux-arm64-3.`),
         form.list));
       parts.push(credentialStep(rr));
       body.replaceChildren(...parts);
@@ -429,20 +428,20 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
         h('p', { class: 'small muted' }, 'Used once to check the repo and create one registration token per machine, then dropped. Never stored unless you tick Remember.'));
     }
     const extra = h('input', { type: 'text', id: 'fleet-extra-label', autocomplete: 'off', spellcheck: 'false', maxlength: 32,
-      placeholder: 'e.g. overflow-ci', 'aria-describedby': 'fleet-extra-rule' });
-    fields.push(h('label', { class: 'field' }, 'Extra label', extra),
-      h('p', { class: 'small muted', id: 'fleet-extra-rule' }, EXTRA_LABEL_RULE,
-        ' New runners always get self-hosted, their OS and their arch, and are named like linux-arm64-3.'));
+      value: DEFAULT_ROLE, placeholder: DEFAULT_ROLE, 'aria-describedby': 'fleet-extra-rule' });
+    fields.push(h('label', { class: 'field' }, 'Role label', extra),
+      h('p', { class: 'small muted', id: 'fleet-extra-rule' }, ROLE_RULE,
+        ' New runners also get self-hosted, their OS and their arch, and are named like linux-arm64-3.'));
     const form = h('form', { class: 'fleet-step', 'aria-label': 'GitHub token' }, h('h3', null, 'GitHub token'), ...fields, h('div', { class: 'dlg-actions' }, msg, submit));
     form.addEventListener('submit', async e => {
       e.preventDefault();
       const chosen = [...choices.entries()].filter(([, c]) => c.on).map(([id, c]) => ({ machine_id: id, count: c.count, ack_trust: c.ack || undefined }));
       if (!chosen.length) { showError(msg, new Error('Choose at least one machine.')); return; }
       const req = { machines: chosen };
-      const label = extra.value.trim();
-      const bad = extraLabelError(label);
+      const label = extra.value.trim() || DEFAULT_ROLE;
+      const bad = roleError(label);
       if (bad) { showError(msg, new Error(bad)); extra.focus(); return; }
-      if (label) req.label = label;
+      req.label = label;
       if (token) {
         if (!token.value.trim()) { showError(msg, new Error(`Paste a GitHub token for ${repo}.`)); token.focus(); return; }
         req.token = token.value.trim();
@@ -534,12 +533,13 @@ export function firstJobLine(fj) {
 // test job helper. The dashboard never edits the repo or starts a run.
 export function makeItRunSection(st, tw) {
   const fromReq = st && st.runs_on && st.runs_on.length ? st.runs_on : null;
-  const runsOn = fromReq || (tw && tw.runs_on && tw.runs_on.length ? tw.runs_on : ['[self-hosted]']);
+  const runsOn = fromReq || (tw && tw.runs_on && tw.runs_on.length ? tw.runs_on : [`[self-hosted, ${DEFAULT_ROLE}]`]);
   const repo = (st && st.repo) || 'this repo';
   const parts = [h('h3', null, 'Make it run')];
   parts.push(h('p', { class: 'small' }, 'Point a job at your fleet with this line in its workflow:'));
   for (const line of runsOn) parts.push(kit.commandBox({ text: `runs-on: ${line}`, label: 'Copy', id: `runs-on-${line}` }));
-  parts.push(h('p', { class: 'small muted fleet-capability' }, `These runners are named for what they are, not for a machine: any job in ${repo} asking for that platform can use them.`));
+  parts.push(h('p', { class: 'small muted fleet-capability' }, `These runners are named for what they are, not for a machine: any job in ${repo} asking for that platform and role can use them.`));
+  parts.push(h('p', { class: 'small muted fleet-legacy' }, 'Workflows that still ask for agentsmith, such as runs-on: [self-hosted, agentsmith], won\'t reach these new runners: change them to the line above.'));
   if (runsOn.length > 1) {
     parts.push(h('p', { class: 'small muted' }, 'Your machines run more than one OS or architecture, so each line names one: a job built for one pool would fail on another.'));
   }
@@ -565,7 +565,8 @@ export function makeItRunSection(st, tw) {
         h('span', { class: 'small muted' }, ' opens GitHub\'s Run workflow page for agentsmith-hello.yml.')));
     } else {
       parts.push(h('p', { class: 'small' }, `Commit this file as ${tw.path} on the default branch, then press Run workflow on GitHub. It runs only when you press it.`));
-      parts.push(kit.commandBox({ text: tw.yaml, label: 'Copy file', id: 'hello-yaml' }));
+      // The test job asks for exactly the line shown above, role included.
+      parts.push(kit.commandBox({ text: String(tw.yaml || '').replace(/runs-on: .*/, `runs-on: ${runsOn[0]}`), label: 'Copy file', id: 'hello-yaml' }));
       parts.push(h('p', null, h('a', { href: tw.run_url, target: '_blank', rel: 'noopener noreferrer' }, 'Open the workflow on GitHub')));
     }
   }
@@ -579,7 +580,7 @@ export function setupSteps(s) {
     { key: 'github', done: s.github, text: 'Connect GitHub', href: CONNECT_HREF },
     { key: 'machine', done: s.machine, text: 'Add a machine', href: ADD_MACHINE_HREF },
     { key: 'runners', done: s.runners, text: 'Add runners to a repo', href: '#/repos', hint: s.provision_allowed ? '' : 'first allow provisioning on a machine' },
-    { key: 'job', done: s.job, text: 'Run a job', href: '#/repos', hint: 'commit a workflow with runs-on: [self-hosted, <OS>, <arch>]' },
+    { key: 'job', done: s.job, text: 'Run a job', href: '#/repos', hint: 'commit a workflow with runs-on: [self-hosted, <OS>, <arch>, ci]' },
   ];
 }
 

@@ -63,7 +63,7 @@ func Main(args []string) error {
 	case "add":
 		flags := quietFlags("runner add")
 		repo := flags.String("repo", "", "GitHub repository owner/repo")
-		labels := flags.String("labels", "", "comma-separated as-<slug> rule labels plus at most one role label such as overflow-ci (GitHub's self-hosted, OS and arch labels are always kept)")
+		labels := flags.String("labels", "", "one role label (default ci; e.g. overflow-ci) plus any as-<slug> rule labels, comma-separated (GitHub's self-hosted, OS and arch labels are always kept)")
 		noDefault := flags.Bool("no-default-labels", false, "no longer supported: new runners keep GitHub's default labels")
 		count := flags.Int("count", 1, "runners to create (1-8)")
 		stdin := flags.String("token", "", "\"-\" reads the registration token from stdin")

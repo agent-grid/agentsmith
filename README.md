@@ -61,10 +61,10 @@ The admin password is shown when it's created and again at the end; it isn't sto
  jobs:
    test:
 -    runs-on: ubuntu-latest
-+    runs-on: [self-hosted, linux, x64]
++    runs-on: [self-hosted, linux, x64, ci]
 ```
 
-Every runner gets three labels by default: `self-hosted`, its OS and its CPU type. A job runs on a runner that has all of its labels.
+Every runner Agent Smith adds gets `self-hosted`, its OS and its CPU type, plus one role label, `ci` unless you pick another. A job runs on a runner that has all of its labels. Always include the role: a line of only the first three would also match a release runner of the same platform.
 
 To try one machine first, add your own label under Add machine → Options → **Extra labels**. Then use `runs-on: [self-hosted, my-label]`.
 

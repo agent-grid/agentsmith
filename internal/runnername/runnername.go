@@ -27,8 +27,16 @@ var (
 )
 
 // Legacy is the label servers before capability runners added to every
-// order. New agents still accept it, so mixed versions work.
+// order. New agents still accept it, so mixed versions work; it stands in
+// for the role on those orders.
 const Legacy = "agentsmith"
+
+// DefaultRole is the role a new runner gets when none is given, and the
+// only role a machine accepts from orders unless its allowlist names others
+// (SPEC.md §3.2). Every new managed runner carries exactly one role, so a
+// suggested runs-on line is never bare defaults, which would also match a
+// release runner of the same platform.
+const DefaultRole = "ci"
 
 // defaultLabels are GitHub's default runner labels, lower case: a role
 // label may not repeat them.
@@ -37,9 +45,33 @@ var defaultLabels = map[string]bool{
 	"x64": true, "arm64": true, "arm": true,
 }
 
-// roleWords may appear nowhere in a role label: such a label would reach
-// for release, signing or deploy jobs, which never share these runners.
-var roleWords = []string{"release", "sign", "deploy", "publish"}
+// Release-lane words (SPEC.md §3.2). A role label is split on '-'; a part
+// that starts with one of roleStems (signing, production, notarize,
+// uploads…), ends with one of roleSuffixes (prerelease, autodeploy…) or
+// equals codesign refuses the label. So ios-release, prod-ci and sign are
+// refused while design-ci passes. A backstop only: each machine's allowlist
+// names the roles it accepts.
+var (
+	roleStems    = []string{"release", "sign", "deploy", "publish", "ship", "prod", "upload", "promot", "notar", "codesign"}
+	roleSuffixes = []string{"release", "deploy", "publish", "upload"}
+)
+
+// releaseWord is the release-lane word in label, "" when none.
+func releaseWord(label string) string {
+	for _, part := range strings.Split(strings.ToLower(label), "-") {
+		for _, w := range roleStems {
+			if strings.HasPrefix(part, w) {
+				return w
+			}
+		}
+		for _, w := range roleSuffixes {
+			if strings.HasSuffix(part, w) {
+				return w
+			}
+		}
+	}
+	return ""
+}
 
 // Prefix is "<os>-<arch>" for a Go GOOS/GOARCH pair, in GitHub's default
 // label words, lower case: linux-x64, linux-arm64, macos-x64, macos-arm64.
@@ -136,16 +168,14 @@ func RoleLabel(l string) error {
 	low := strings.ToLower(l)
 	switch {
 	case !roleLabelRE.MatchString(l):
-		return errors.New("an extra label must be 2 to 32 characters: a lower-case letter, then lower-case letters, digits or '-'")
+		return errors.New("a role label must be 2 to 32 characters: a lower-case letter, then lower-case letters, digits or '-'")
 	case ruleLabelRE.MatchString(l) || l == Legacy:
-		return errors.New("that label is a rule label, not an extra label")
+		return errors.New("labels starting with as- and the label agentsmith are set by Agent Smith itself; pick a role name such as ci")
 	case defaultLabels[low]:
 		return fmt.Errorf("%q is one of GitHub's default labels, which every runner already has", l)
 	}
-	for _, w := range roleWords {
-		if strings.Contains(low, w) {
-			return fmt.Errorf("an extra label may not contain %q: release, signing, deploy and publish jobs never run on shared runners", w)
-		}
+	if w := releaseWord(low); w != "" {
+		return fmt.Errorf("a role label may not use the word %q: release, signing, shipping, upload and deploy jobs never run on shared runners", w)
 	}
 	return nil
 }
@@ -170,8 +200,52 @@ func ValidateLabels(labels []string) error {
 			return fmt.Errorf("label %q: %w", l, err)
 		}
 		if roles++; roles > 1 {
-			return errors.New("at most one extra label besides as-<slug> rule labels")
+			return errors.New("exactly one role label besides as-<slug> rule labels")
 		}
 	}
 	return nil
+}
+
+// Role is the role label among labels ("" when none): the one label that
+// is neither a rule label nor the legacy agentsmith.
+func Role(labels []string) string {
+	for _, l := range labels {
+		if l != Legacy && !ruleLabelRE.MatchString(l) {
+			return l
+		}
+	}
+	return ""
+}
+
+// WithRole returns labels with DefaultRole added when they carry no role
+// and not the legacy agentsmith label (which older servers' runners use in
+// its place).
+func WithRole(labels []string) []string {
+	if Role(labels) != "" || containsString(labels, Legacy) {
+		return labels
+	}
+	return append(append([]string{}, labels...), DefaultRole)
+}
+
+// RolesFor is the roles a machine accepts from orders for repo: those its
+// allowlist lists for the repo, else for its owner, else DefaultRole.
+func RolesFor(roles map[string][]string, repo string) []string {
+	repo = strings.ToLower(repo)
+	owner, _, _ := strings.Cut(repo, "/")
+	if r, ok := roles[repo]; ok && len(r) > 0 {
+		return r
+	}
+	if r, ok := roles[owner]; ok && len(r) > 0 {
+		return r
+	}
+	return []string{DefaultRole}
+}
+
+func containsString(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }

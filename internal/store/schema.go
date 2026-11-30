@@ -357,4 +357,10 @@ CREATE TABLE queue_samples (
 	`
 ALTER TABLE provision_orders ADD COLUMN runner_indexes_json TEXT NOT NULL DEFAULT '[]';
 `,
+	// v12: role labels (SPEC.md §3.5). The role labels the machine's
+	// root-owned allowlist accepts from orders, per allow entry, as its last
+	// heartbeat reported them. NULL: an agent from before role labels.
+	`
+ALTER TABLE machines ADD COLUMN provision_roles_json TEXT;
+`,
 }

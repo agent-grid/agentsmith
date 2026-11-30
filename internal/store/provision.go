@@ -77,7 +77,10 @@ type ProvisionOrderRow struct {
 type ProvisionFact struct {
 	Advertised bool     // the last heartbeat carried Heartbeat.provision
 	Allow      []string // its allowlist
-	Draining   bool     // drain_desired = drain (draining or drained)
+	// Roles: the role labels it accepts per allow entry; nil when the agent
+	// predates role labels.
+	Roles    map[string][]string
+	Draining bool // drain_desired = drain (draining or drained)
 }
 
 // provisionAudit is the fixed detail of a provision audit row: never a
@@ -106,7 +109,7 @@ func auditProvision(ctx context.Context, tx *sql.Tx, now time.Time, actor, actio
 }
 
 func storeProvisionAllow(ctx context.Context, tx *sql.Tx, machineID string, now time.Time, c *api.ProvisionCapability) error {
-	var v any // NULL
+	var v, roles any // NULL
 	if c != nil {
 		allow := c.Allow
 		if allow == nil {
@@ -117,14 +120,21 @@ func storeProvisionAllow(ctx context.Context, tx *sql.Tx, machineID string, now 
 			return err
 		}
 		v = string(raw)
+		if c.Roles != nil {
+			raw, err := json.Marshal(c.Roles)
+			if err != nil {
+				return err
+			}
+			roles = string(raw)
+		}
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE machines SET provision_allow_json = ? WHERE id = ? AND last_seen_at = ?`, v, machineID, Unix(now))
+	_, err := tx.ExecContext(ctx, `UPDATE machines SET provision_allow_json = ?, provision_roles_json = ? WHERE id = ? AND last_seen_at = ?`, v, roles, machineID, Unix(now))
 	return err
 }
 
 // ProvisionFacts returns each live machine's provision facts.
 func (s *Store) ProvisionFacts(ctx context.Context) (map[string]ProvisionFact, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id, provision_allow_json, drain_desired FROM machines WHERE revoked_at IS NULL`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, provision_allow_json, provision_roles_json, drain_desired FROM machines WHERE revoked_at IS NULL`)
 	if err != nil {
 		return nil, err
 	}
@@ -132,14 +142,20 @@ func (s *Store) ProvisionFacts(ctx context.Context) (map[string]ProvisionFact, e
 	out := map[string]ProvisionFact{}
 	for rows.Next() {
 		var id, desired string
-		var allow sql.NullString
-		if err := rows.Scan(&id, &allow, &desired); err != nil {
+		var allow, roles sql.NullString
+		if err := rows.Scan(&id, &allow, &roles, &desired); err != nil {
 			return nil, err
 		}
 		f := ProvisionFact{Draining: desired == "drain"}
 		if allow.Valid {
 			f.Advertised = true
 			_ = json.Unmarshal([]byte(allow.String), &f.Allow)
+		}
+		if roles.Valid {
+			_ = json.Unmarshal([]byte(roles.String), &f.Roles)
+			if f.Roles == nil {
+				f.Roles = map[string][]string{}
+			}
 		}
 		out[id] = f
 	}

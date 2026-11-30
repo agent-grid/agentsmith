@@ -43,14 +43,14 @@ function machineLines(mode, repo) {
 function runnersFor(mode) {
   // ?mock=1: the runners the Routing mock counts, so the status line agrees.
   if (!FLEET_MODES.includes(mode) && mode !== 'empty') {
-    const r = (id, machine, name) => ({ machine_id: id, machine, name, managed: true, status: 'online', busy: false, labels: ['self-hosted', 'Linux', 'X64'] });
+    const r = (id, machine, name) => ({ machine_id: id, machine, name, managed: true, status: 'online', busy: false, labels: ['self-hosted', 'Linux', 'X64', 'ci'] });
     return [r('m_mock000000000001', 'build-1', 'linux-x64-1'), r('m_mock000000000001', 'build-1', 'linux-x64-2'), r('m_mock000000000001', 'build-1', 'linux-x64-3'), r('m_mock000000000002', 'build-2', 'linux-x64-4')];
   }
   if (mode !== 'fleetdone') return [];
   return [
-    { machine_id: MACHINES[0].id, machine: 'mini-1', name: 'macos-arm64-1', managed: true, status: 'online', busy: false, labels: ['self-hosted', 'macOS', 'ARM64'] },
-    { machine_id: MACHINES[0].id, machine: 'mini-1', name: 'macos-arm64-2', managed: true, status: 'online', busy: true, labels: ['self-hosted', 'macOS', 'ARM64'] },
-    { machine_id: MACHINES[1].id, machine: 'mini-2', name: 'macos-arm64-3', managed: true, status: 'offline', busy: false, labels: ['self-hosted', 'macOS', 'ARM64'] },
+    { machine_id: MACHINES[0].id, machine: 'mini-1', name: 'macos-arm64-1', managed: true, status: 'online', busy: false, labels: ['self-hosted', 'macOS', 'ARM64', 'ci'] },
+    { machine_id: MACHINES[0].id, machine: 'mini-1', name: 'macos-arm64-2', managed: true, status: 'online', busy: true, labels: ['self-hosted', 'macOS', 'ARM64', 'ci'] },
+    { machine_id: MACHINES[1].id, machine: 'mini-2', name: 'macos-arm64-3', managed: true, status: 'offline', busy: false, labels: ['self-hosted', 'macOS', 'ARM64', 'ci'] },
   ];
 }
 
@@ -60,15 +60,15 @@ const ARCHL = { amd64: 'X64', arm64: 'ARM64' };
 const NAMEOS = { linux: 'linux', darwin: 'macos' };
 const NAMEARCH = { amd64: 'x64', arm64: 'arm64' };
 
-function newRequest(repo, machines, now, label) {
+function newRequest(repo, machines, now, label = 'ci') {
   const ms = machines.map(c => MACHINES.find(x => x.id === c.machine_id) || MACHINES[0]);
-  const extra = label ? `, ${label}` : '';
+  const extra = `, ${label}`;
   const runsOn = [...new Set(ms.map(m => `[self-hosted, ${OSL[m.os]}, ${ARCHL[m.arch]}${extra}]`))].sort();
   // Indexes per <os>-<arch> prefix across the request, as the server assigns them.
   const next = {};
   return {
     id: '0123456789abcdef0123456789abcdef', repo, created_at: iso(now), created_by: 'dashboard',
-    labels: label ? [label] : [], runs_on: runsOn, open: true,
+    labels: [label], runs_on: runsOn, open: true,
     machines: machines.map((c, i) => {
       const m = ms[i];
       const prefix = `${NAMEOS[m.os]}-${NAMEARCH[m.arch]}`;
@@ -130,8 +130,8 @@ export function handleFleet(method, p, body, mode) {
       if (!body.token) throw new ApiError(400, 'token_required', `Paste a GitHub token for ${repo}.`);
       if (body.token === 'public') throw new ApiError(409, 'public_repo', `${repo} is public: a pull request from a fork could run its code on your machines, so Agent Smith doesn't add self-hosted runners to public repos.`);
       if (body.remember && (!body.password || body.password === 'wrong')) throw new ApiError(401, 'wrong_password', 'Wrong admin password.');
-      const label = body.label || '';
-      if (label && (!/^[a-z][a-z0-9-]{1,31}$/.test(label) || /release|sign|deploy|publish/.test(label) || ['self-hosted', 'linux', 'macos', 'x64', 'arm64'].includes(label) ||
+      const label = body.label || 'ci';
+      if ((!/^[a-z][a-z0-9-]{1,31}$/.test(label) || /release|sign|deploy|publish|ship|prod|upload|promote|notar/.test(label) || ['self-hosted', 'linux', 'macos', 'x64', 'arm64'].includes(label) ||
           MACHINES.some(x => x.name === label) || repo.split('/').includes(label))) {
         throw new ApiError(400, 'bad_label', `Extra label "${label}" is not allowed: it should describe a role, such as overflow-ci.`);
       }
@@ -142,9 +142,9 @@ export function handleFleet(method, p, body, mode) {
       return {
         path: '.github/workflows/agentsmith-hello.yml', exists: mode === 'fleetdone',
         run_url: `https://github.com/${repo}/actions/workflows/agentsmith-hello.yml`,
-        yaml: 'name: agentsmith hello\non: workflow_dispatch\njobs:\n  hello:\n    runs-on: [self-hosted, macOS, ARM64]\n    steps:\n      - run: uname -a && echo "runner: $RUNNER_NAME"\n',
+        yaml: 'name: agentsmith hello\non: workflow_dispatch\njobs:\n  hello:\n    runs-on: [self-hosted, macOS, ARM64, ci]\n    steps:\n      - run: uname -a && echo "runner: $RUNNER_NAME"\n',
         busiest: { workflow: 'CI', job: 'test', labels: ['ubuntu-latest'], url: `https://github.com/${repo}/actions/runs/1` },
-        runs_on: ['[self-hosted, macOS, ARM64]'], pools: [{ os: 'darwin', arch: 'arm64', runners: 2 }],
+        runs_on: ['[self-hosted, macOS, ARM64, ci]'], pools: [{ os: 'darwin', arch: 'arm64', runners: 2 }],
       };
     }
   }

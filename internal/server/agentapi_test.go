@@ -214,7 +214,8 @@ func TestEnrollRefusesBroadRunnerSpecToken(t *testing.T) {
 	jt := e.joinToken(api.JoinTokenRequest{Runner: &api.RunnerSpec{Repo: "acme/web"}})
 	var stored string
 	_ = e.st.DB.QueryRow(`SELECT runner_spec_json FROM join_tokens WHERE hash = ?`, hashToken(jt.Token)).Scan(&stored)
-	if stored != taggedSpec {
+	// A runner always gets exactly one role: ci when the request names none.
+	if stored != `{"repo":"acme/web","labels":["ci"],"count":1,"issued_under":1}` {
 		t.Fatalf("stored spec: %s", stored)
 	}
 	resp, out := e.do("POST", "/api/agent/v1/enroll", api.EnrollRequest{JoinToken: jt.Token, Host: testHost("build-1")}, withoutHeader("Origin"))
@@ -827,5 +828,41 @@ func TestHostRunsAsRootIsReported(t *testing.T) {
 	}
 	if rootOf() {
 		t.Fatal("runs_as_root stuck after the agent moved off root")
+	}
+}
+
+// A join token issued before capability runners whose labels the rules now
+// refuse (free text, a release word, two roles, no default labels, a repo's
+// name) is refused at enroll with a clear message, before the machine
+// enrolls or any registration token is minted (SPEC.md §3.2).
+func TestEnrollRefusesOldRunnerLabels(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+	e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", validSettings())
+	mints := e.fakeRegistration()
+	ctx, now := context.Background(), e.now()
+	for i, spec := range []string{
+		`{"repo":"acme/web","labels":["gpu.big_1"],"count":1,"issued_under":1}`,
+		`{"repo":"acme/web","labels":["release-mac"],"count":1,"issued_under":1}`,
+		`{"repo":"acme/web","labels":["overflow-ci","spare-ci"],"count":1,"issued_under":1}`,
+		`{"repo":"acme/web","labels":["as-x"],"no_default_labels":true,"count":1,"issued_under":1}`,
+		`{"repo":"acme/web","labels":["web"],"count":1,"issued_under":1}`,
+	} {
+		token := fmt.Sprintf("asj_TESTTOKENlabels%06d", i)
+		jt := store.JoinToken{Hash: hashToken(token), CreatedAt: now, ExpiresAt: now.Add(30 * time.Minute), UsesLeft: 1, RunnerSpecJSON: spec}
+		if _, err := e.st.CreateJoinToken(ctx, jt); err != nil {
+			t.Fatal(err)
+		}
+		resp, out := e.do("POST", "/api/agent/v1/enroll", api.EnrollRequest{JoinToken: token, Host: testHost("build-1")}, withoutHeader("Origin"))
+		eb := decode[api.ErrorResponse](t, out).Error
+		if resp.StatusCode != http.StatusForbidden || !strings.HasPrefix(eb.Message, "this join token's runner labels are no longer allowed") ||
+			!strings.HasSuffix(eb.Message, "create a new join token") {
+			t.Errorf("%s: %d %+v", spec, resp.StatusCode, eb)
+		}
+	}
+	var machines int
+	_ = e.st.DB.QueryRow(`SELECT COUNT(*) FROM machines`).Scan(&machines)
+	if machines != 0 || mints.Load() != 0 {
+		t.Fatalf("machines %d, mints %d", machines, mints.Load())
 	}
 }

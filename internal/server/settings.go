@@ -487,8 +487,15 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 		if spec.Count < 1 || spec.Count > 8 {
 			return out, inputErrorf("runner count must be 1–8")
 		}
-		if err := checkRunnerLabels(spec); err != nil {
+		// Defaults kept, exactly one role (ci when none), and the role
+		// passes the server's checks: never a machine's, repo's or reserved
+		// runner's label (SPEC.md §3.2).
+		msg, err := s.specProblem(ctx, &spec, st.WatchedRepos)
+		if err != nil {
 			return out, err
+		}
+		if msg != "" {
+			return out, inputErrorf("%s", msg)
 		}
 		b, err := json.Marshal(storedRunnerSpec{RunnerSpec: spec, IssuedUnder: runnerJoinPolicy})
 		if err != nil {
@@ -749,9 +756,10 @@ func (s *Server) handleJoinTokenRevoke(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// checkRunnerLabels: a runner a join token creates keeps GitHub's default
-// labels and adds only as-<slug> rule labels and at most one role label
-// (SPEC.md §3.2), the rule the agent applies again.
+// checkRunnerLabels is the format check that needs no database: a runner a
+// join token creates keeps GitHub's default labels and adds only as-<slug>
+// rule labels and at most one role label (SPEC.md §3.2). createJoinToken
+// then applies the server's checks (specProblem); the agent checks again.
 func checkRunnerLabels(spec api.RunnerSpec) error {
 	if spec.NoDefaultLabels {
 		return inputErrorf("new runners keep GitHub's default labels (self-hosted, OS, arch); no_default_labels is no longer supported")

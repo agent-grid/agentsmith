@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/runnername"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -101,8 +102,25 @@ func (s *Server) handleTestWorkflow(w http.ResponseWriter, r *http.Request) {
 	for _, p := range out.Pools {
 		ms = append(ms, api.ProvisionMachineState{OS: p.OS, Arch: p.Arch})
 	}
-	out.RunsOn = runsOn(ms, nil)
-	line := "[self-hosted]"
+	// The role of the repo's latest request (ci by default): the line is
+	// never bare defaults, which would also match a release runner.
+	labels := []string{runnername.DefaultRole}
+	if reqs, err := s.Store.RecentProvisionRequests(ctx, repo, time.Time{}); err != nil {
+		s.internalError(w, r, err)
+		return
+	} else if n := len(reqs); n > 0 {
+		latest := reqs[0]
+		for _, q := range reqs {
+			if q.CreatedAt.After(latest.CreatedAt) {
+				latest = q
+			}
+		}
+		if len(latest.Labels) > 0 {
+			labels = latest.Labels
+		}
+	}
+	out.RunsOn = runsOn(ms, labels)
+	line := "[self-hosted, " + strings.Join(labels, ", ") + "]"
 	if len(out.RunsOn) > 0 {
 		line = out.RunsOn[0]
 	}

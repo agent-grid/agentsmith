@@ -191,6 +191,11 @@ type ProvisionCapability struct {
 	// it names; the agent checks again.
 	Allow   []string          `json:"allow"`
 	Reports []ProvisionReport `json:"reports"` // [] when there is nothing to report
+	// Roles: the role labels this machine accepts from orders, per Allow
+	// entry, from the same root-owned file ("ci" for an entry that names
+	// none; SPEC.md §3.5). Absent from agents before role labels: the
+	// server sends them no orders that carry a role.
+	Roles map[string][]string `json:"roles,omitempty"`
 }
 
 // ProvisionReport states, report-side, for ProvisionReport.State.

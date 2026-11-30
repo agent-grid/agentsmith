@@ -46,12 +46,12 @@ Every runner carries labels. A job's `runs-on` lists labels. The job goes to an 
 
 ```mermaid
 flowchart LR
-  J1["job: runs-on: [self-hosted, linux]"]
-  J2["job: runs-on: [self-hosted, macOS, ARM64]"]
+  J1["job: runs-on: [self-hosted, linux, ci]"]
+  J2["job: runs-on: [self-hosted, macOS, ARM64, ci]"]
   J3["job: runs-on: [gpu]"]
 
-  R1["build-1-a1b2<br/>self-hosted · linux · x64"]
-  R2["mac-1-c3d4<br/>self-hosted · macOS · ARM64"]
+  R1["linux-x64-1<br/>self-hosted · linux · x64 · ci"]
+  R2["macos-arm64-1<br/>self-hosted · macOS · ARM64 · ci"]
   R3["no runner has 'gpu'"]
 
   J1 --> R1
@@ -60,8 +60,8 @@ flowchart LR
 ```
 
 - Default labels, added by GitHub: `self-hosted`, the OS (`linux`, `macOS`, `windows`) and the architecture (`x64`, `ARM`, `ARM64`).
-- Agent Smith names new runners for what they are, `<os>-<arch>-<n>` (`linux-arm64-3`), and keeps the default labels, so a job asks for a platform: `runs-on: [self-hosted, Linux, ARM64]`.
-- One optional role label, such as `--labels overflow-ci`, keeps chosen jobs on runners with that role: `[self-hosted, Linux, ARM64, overflow-ci]`. Never name a label after a machine or a repo.
+- Agent Smith names new runners for what they are, `<os>-<arch>-<n>` (`linux-arm64-3`), keeps the default labels and adds one role label, `ci` unless you pick another (`--labels overflow-ci`). A job asks for a platform and a role: `runs-on: [self-hosted, Linux, ARM64, ci]`.
+- Always include the role: `[self-hosted, Linux, ARM64]` alone would also match a release runner of that platform. Never name a label after a machine or a repo.
 - A job whose labels match no online runner waits in the queue (for up to 24 hours), then fails.
 
 ## 3. Repo runners and org runners
@@ -189,7 +189,7 @@ After, on your own Linux x64 runners:
 ```yaml
 jobs:
   test:
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, linux, x64, ci]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -198,7 +198,7 @@ jobs:
       - run: npm ci && npm test
 ```
 
-Or only on runners you gave the role label `overflow-ci`:
+Or on runners you gave another role, such as `overflow-ci`:
 
 ```yaml
     runs-on: [self-hosted, linux, x64, overflow-ci]
@@ -207,7 +207,7 @@ Or only on runners you gave the role label `overflow-ci`:
 ```mermaid
 flowchart LR
   Y["runs-on"] -->|"ubuntu-latest"| H["GitHub-hosted VM<br/>billed per minute"]
-  Y -->|"[self-hosted, linux, x64]"| S["any of your Linux x64 runners"]
+  Y -->|"[self-hosted, linux, x64, ci]"| S["any of your Linux x64 ci runners"]
   Y -->|"[self-hosted, linux, x64, overflow-ci]"| F["only those runners with the overflow-ci role"]
 ```
 

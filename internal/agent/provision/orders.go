@@ -79,6 +79,9 @@ type Machine struct {
 	// Allow reads the root-owned allowlist again when an order starts, so
 	// a deny between acceptance and start stops it (provision.Load).
 	Allow func() ([]string, error)
+	// Roles reads the role labels the allowlist accepts per entry
+	// (provision.LoadRoles); nil means runnername.DefaultRole everywhere.
+	Roles func() (map[string][]string, error)
 	Root  func() bool
 	Now   func() time.Time
 }
@@ -130,7 +133,7 @@ func NewExecutor(ctx context.Context, m Machine) (*Executor, error) {
 func (e *Executor) Capability(allow []string) *api.ProvisionCapability {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	out := &api.ProvisionCapability{Allow: slices.Clone(allow), Reports: []api.ProvisionReport{}}
+	out := &api.ProvisionCapability{Allow: slices.Clone(allow), Reports: []api.ProvisionReport{}, Roles: e.roles(allow)}
 	for _, r := range e.records {
 		if !r.Acked {
 			out.Reports = append(out.Reports, api.ProvisionReport{ID: r.ID, State: r.State,
@@ -202,6 +205,34 @@ func (e *Executor) refuseLocked(id, reason string) {
 	}
 }
 
+// roles is the role labels the machine accepts per allow entry; on any
+// error, the default only.
+func (e *Executor) roles(allow []string) map[string][]string {
+	if e.m.Roles != nil {
+		if r, err := e.m.Roles(); err == nil && r != nil {
+			return Resolve(allow, r)
+		}
+	}
+	return Resolve(allow, nil)
+}
+
+// roleRefusal: an add order carries exactly one role label the machine's
+// allowlist accepts for the repo, or, from servers before role labels, only
+// the legacy agentsmith label.
+func (e *Executor) roleRefusal(o api.ProvisionOrder, allow []string) string {
+	role := runnername.Role(o.Labels)
+	if role == "" {
+		if slices.Contains(o.Labels, runnername.Legacy) {
+			return ""
+		}
+		return "no role label"
+	}
+	if !slices.Contains(runnername.RolesFor(e.roles(allow), o.Repo), role) {
+		return fmt.Sprintf("role %s not allowed on this machine for %s", role, strings.ToLower(o.Repo))
+	}
+	return ""
+}
+
 // startRefusal re-checks, when an order starts, what may have changed since
 // it was accepted: the allowlist, root, drain and expiry.
 func (e *Executor) startRefusal(o api.ProvisionOrder) string {
@@ -218,6 +249,9 @@ func (e *Executor) startRefusal(o api.ProvisionOrder) string {
 		return "draining"
 	case !o.ExpiresAt.After(e.m.Now()):
 		return "expired before it started"
+	}
+	if o.Kind == api.ProvisionAdd {
+		return e.roleRefusal(o, allow)
 	}
 	return ""
 }
@@ -267,6 +301,9 @@ func (e *Executor) refusal(o api.ProvisionOrder, allow []string) string {
 		}
 		if o.RunnerIndexes != nil && !runnername.ValidIndexes(o.RunnerIndexes, o.Count) {
 			return "invalid runner indexes"
+		}
+		if reason := e.roleRefusal(o, allow); reason != "" {
+			return reason
 		}
 		if e.m.Managed()+o.Count+e.queuedAdds() > MaxManaged {
 			return fmt.Sprintf("at the %d-runner limit", MaxManaged)

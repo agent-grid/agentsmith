@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -26,7 +27,7 @@ func TestAllowlist(t *testing.T) {
 	if _, err := Load(); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing file: %v", err)
 	}
-	if err := Write([]string{"Acme/Web", "other-org", "acme/web"}); err != nil {
+	if err := Write([]string{"Acme/Web", "other-org", "acme/web"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := Load()
@@ -44,11 +45,11 @@ func TestAllowlist(t *testing.T) {
 		if ValidEntry(bad) {
 			t.Errorf("%q accepted", bad)
 		}
-		if err := Write([]string{bad}); err == nil {
+		if err := Write([]string{bad}, nil); err == nil {
 			t.Errorf("Write(%q) accepted", bad)
 		}
 	}
-	if err := Write(nil); err != nil {
+	if err := Write(nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Load(); !errors.Is(err, os.ErrNotExist) {
@@ -59,7 +60,7 @@ func TestAllowlist(t *testing.T) {
 func TestAllowlistRefusesUntrustedOrBadFiles(t *testing.T) {
 	path := useTempAllowlist(t)
 	euid = func() int { return 501 }
-	if err := Write([]string{"acme"}); !errors.Is(err, ErrNotRoot) {
+	if err := Write([]string{"acme"}, nil); !errors.Is(err, ErrNotRoot) {
 		t.Fatalf("non-root write: %v", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -101,11 +102,36 @@ func TestCommand(t *testing.T) {
 	if err != nil || !strings.Contains(out, "note: allowing acme trusts every repo admin in acme") || !strings.Contains(out, "acme, acme/web") {
 		t.Fatalf("%q %v", out, err)
 	}
-	if out, err = run("deny", "acme"); err != nil || !strings.HasSuffix(strings.TrimSpace(out), "for: acme/web") {
+	if out, err = run("deny", "acme"); err != nil || !strings.Contains(out, "for: acme/web\n  acme/web: roles ci") {
 		t.Fatalf("%q %v", out, err)
 	}
 	if _, err := run("allow", "bad owner"); err == nil {
 		t.Fatal("bad entry accepted")
+	}
+	// Roles per entry (SPEC.md §3.5): ci unless --labels names others.
+	out, err = run("allow", "acme/web", "--labels", "ci,overflow-ci")
+	if err != nil || !strings.Contains(out, "acme/web: roles ci, overflow-ci") {
+		t.Fatalf("%q %v", out, err)
+	}
+	roles, err := LoadRoles()
+	if err != nil || !reflect.DeepEqual(roles["acme/web"], []string{"ci", "overflow-ci"}) {
+		t.Fatalf("roles %v %v", roles, err)
+	}
+	// allow again without --labels keeps the roles; list shows them.
+	if out, err = run("allow", "acme/web"); err != nil || !strings.Contains(out, "roles ci, overflow-ci") {
+		t.Fatalf("%q %v", out, err)
+	}
+	if out, err = run("list"); err != nil || !strings.Contains(out, "acme/web: roles ci, overflow-ci") {
+		t.Fatalf("%q %v", out, err)
+	}
+	for _, bad := range [][]string{{"allow", "acme/web", "--labels", "release-mac"}, {"allow", "acme/web", "--labels", "prod-ci"},
+		{"allow", "acme/web", "--labels", ""}, {"deny", "acme/web", "--labels", "ci"}, {"allow", "acme/web", "--labels", "as-x"}} {
+		if _, err := run(bad...); err == nil {
+			t.Fatalf("%v accepted", bad)
+		}
+	}
+	if out, err = run("allow", "acme/web", "--labels", "ci"); err != nil || !strings.Contains(out, "acme/web: roles ci\n") {
+		t.Fatalf("%q %v", out, err)
 	}
 	euid = func() int { return 501 }
 	if _, err := run("allow", "acme"); err == nil || !strings.Contains(err.Error(), "sudo") {

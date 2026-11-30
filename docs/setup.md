@@ -227,7 +227,7 @@ as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' '<server-
 
 **8. Give it a runner.** Either create it with the machine, or add it later on the machine itself.
 
-With the machine: in Machines → **Add machine**, open **Options** and tick **Also create a runner**. Pick the repo (it must be watched), and set the count and, optionally, one **Extra label** (a role such as `overflow-ci`). Then click **New command**: the command shown when the dialog opened creates no runner, the new one does. The dashboard registers the runner with GitHub, so it needs a token with `Administration: write` on the repo: without a remembered one, the dialog asks for it (step 6) and uses it once; with tokens only and no provision token, the poll token is used.
+With the machine: in Machines → **Add machine**, open **Options** and tick **Also create a runner**. Pick the repo (it must be watched), and set the count and the **Role label** (`ci` by default, or another role such as `overflow-ci`). Then click **New command**: the command shown when the dialog opened creates no runner, the new one does. The dashboard registers the runner with GitHub, so it needs a token with `Administration: write` on the repo: without a remembered one, the dialog asks for it (step 6) and uses it once; with tokens only and no provision token, the poll token is used.
 
 Later, on the machine: run this with a registration token on stdin:
 
@@ -263,21 +263,21 @@ jobs:
     runs-on: ubuntu-latest
 ```
 
-After, on any of your Linux x64 runners:
+After, on any of your Linux x64 runners with the default role:
 
 ```yaml
 jobs:
   test:
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, linux, x64, ci]
 ```
 
-Or only on runners you gave a role label:
+Or on runners you gave another role:
 
 ```yaml
     runs-on: [self-hosted, linux, x64, overflow-ci]
 ```
 
-A job runs on a runner that has every label it lists. GitHub gives each self-hosted runner the default labels `self-hosted`, its OS (`linux`, `macOS`) and its architecture (`x64`, `ARM64`), plus at most one role label you pass with `--labels` (such as `overflow-ci`; `as-<slug>` rule labels too). New runners are named `<os>-<arch>-<n>`, for example `linux-arm64-3`, never after the machine or the repo, so a job asks for a platform, `runs-on: [self-hosted, Linux, ARM64]`, and any compatible runner can take it. Any job in the repo that asks for that platform can land on a new runner: check the repo's `runs-on: self-hosted` jobs before adding one. `--no-default-labels` is no longer accepted; runners added before keep their names and labels.
+A job runs on a runner that has every label it lists. GitHub gives each self-hosted runner the default labels `self-hosted`, its OS (`linux`, `macOS`) and its architecture (`x64`, `ARM64`), plus exactly one role label: `ci`, or the one you pass with `--labels` (such as `overflow-ci`; `as-<slug>` rule labels too). Always name the role in `runs-on`: the defaults alone would also match a release runner of that platform. For runners the dashboard adds, each machine accepts only the roles its allowlist names: `sudo agentsmith agent provision allow acme/web --labels ci,overflow-ci` (`ci` only by default). New runners are named `<os>-<arch>-<n>`, for example `linux-arm64-3`, never after the machine or the repo, so a job asks for a platform and a role, `runs-on: [self-hosted, Linux, ARM64, ci]`, and any compatible runner can take it. Any job in the repo that asks for that platform can land on a new runner: check the repo's `runs-on: self-hosted` jobs before adding one. `--no-default-labels` is no longer accepted; runners added before keep their names and labels.
 
 Self-hosted machines do not have the hosted runner images' preinstalled tools. `actions/setup-*` steps download what they need, or install your toolchains on the machine once.
 

@@ -33,7 +33,7 @@ out.push(f.statusText({ runners: [
   { machine_id: "a", status: "online" }, { machine_id: "a", status: "online" }, { machine_id: "b", status: "offline" }],
   last_fleet_job_at: new Date(now - 120e3).toISOString() }, now));
 out.push(f.statusText({ runners: [] }) || "none");
-const ba = f.beforeAfter({ labels: ["ubuntu-latest"] }, [{ os: "linux", arch: "amd64" }], ["[self-hosted, Linux, X64]"]);
+const ba = f.beforeAfter({ labels: ["ubuntu-latest"] }, [{ os: "linux", arch: "amd64" }], ["[self-hosted, Linux, X64, ci]"]);
 out.push(ba.before + " => " + ba.after);
 out.push(f.firstJobText({ machine: "build-1", name: "test", duration_s: 42 }));
 out.push(f.allowCommand("acme/web"));
@@ -55,10 +55,10 @@ process.exit(0);`)
 		"Failed: could not create runners: digest mismatch",
 		"3 runners on 2 machines · 2 online · last fleet job 2m ago",
 		"none",
-		"runs-on: ubuntu-latest => runs-on: [self-hosted, Linux, X64]",
+		"runs-on: ubuntu-latest => runs-on: [self-hosted, Linux, X64, ci]",
 		"First job ran on build-1 · test · 42s",
 		"sudo agentsmith agent provision allow acme/web",
-		"x Connect GitHub; x Add a machine; - Add runners to a repo (first allow provisioning on a machine); - Run a job (commit a workflow with runs-on: [self-hosted, <OS>, <arch>])",
+		"x Connect GitHub; x Add a machine; - Add runners to a repo (first allow provisioning on a machine); - Run a job (commit a workflow with runs-on: [self-hosted, <OS>, <arch>, ci])",
 		"/settings/personal-access-tokens/new agentsmith acme/web acme 1 write",
 		"40 30",
 	}, "\n")
@@ -102,18 +102,18 @@ func TestBeforeAfterMatchesOS(t *testing.T) {
 const mac = [{ os: "darwin", arch: "arm64" }], both = [{ os: "darwin", arch: "arm64" }, { os: "linux", arch: "amd64" }];
 const show = ba => ba.mismatch ? "MISMATCH " + ba.mismatch : ba.before + " => " + ba.after;
 console.log([
-  show(f.beforeAfter({ labels: ["ubuntu-latest"] }, mac, ["[self-hosted, macOS, ARM64]"])),
+  show(f.beforeAfter({ labels: ["ubuntu-latest"] }, mac, ["[self-hosted, macOS, ARM64, ci]"])),
   show(f.beforeAfter({ labels: ["ubuntu-22.04"] }, both, ["[self-hosted, Linux, X64, overflow-ci]", "[self-hosted, macOS, ARM64, overflow-ci]"])),
-  show(f.beforeAfter({ labels: ["macos-14"] }, mac, ["[self-hosted, macOS, ARM64]"])),
-  show(f.beforeAfter({ labels: ["self-hosted", "gpu"] }, mac, ["[self-hosted, macOS, ARM64]"])),
+  show(f.beforeAfter({ labels: ["macos-14"] }, mac, ["[self-hosted, macOS, ARM64, ci]"])),
+  show(f.beforeAfter({ labels: ["self-hosted", "gpu"] }, mac, ["[self-hosted, macOS, ARM64, ci]"])),
   show(f.beforeAfter({ labels: ["windows-latest"] }, [], [])),
 ].join("\n"));
 process.exit(0);`)
 	want := strings.Join([]string{
 		"MISMATCH This job runs on Linux today; your runners for this repo are macOS ARM64. Moving it would run it on the wrong OS: point a job that builds on macOS ARM64 at them instead, or add runners on a Linux machine.",
 		"runs-on: ubuntu-22.04 => runs-on: [self-hosted, Linux, X64, overflow-ci]",
-		"runs-on: macos-14 => runs-on: [self-hosted, macOS, ARM64]",
-		"runs-on: [self-hosted, gpu] => runs-on: [self-hosted, macOS, ARM64]",
+		"runs-on: macos-14 => runs-on: [self-hosted, macOS, ARM64, ci]",
+		"runs-on: [self-hosted, gpu] => runs-on: [self-hosted, macOS, ARM64, ci]",
 		"MISMATCH This job runs on Windows today; your runners for this repo are none yet. Moving it would run it on the wrong OS: point a job that builds on none yet at them instead, or add runners on a Windows machine.",
 	}, "\n")
 	if got != want {
@@ -243,21 +243,50 @@ console.log([s.includes("Make it run"), s.includes("Add runners on more machines
 	}
 }
 
-// The extra role label, checked in the form as the server and agent check
-// it, and the capability line built from it.
-func TestExtraLabelRule(t *testing.T) {
+// The role label, checked in the form as the server and agent check it:
+// release-lane words per '-'-separated part, so design-ci passes; and the
+// capability line always carries a role.
+func TestRoleRule(t *testing.T) {
 	got := runJS(t, `const f = await import("./js/fleetflow.js");
-const out = ["", "overflow-ci", "Overflow", "ci.fast", "x", "release-ci", "codesign", "deploy", "publish-npm", "linux", "arm64", "self-hosted", "as-gpu", "agentsmith"]
-  .map(l => l + "=" + (f.extraLabelError(l) ? "refused" : "ok"));
+const out = ["", "ci", "overflow-ci", "design-ci", "Overflow", "ci.fast", "x", "release", "ios-release", "prerelease", "sign", "signing",
+  "codesign", "deploy", "publish-npm", "prod-ci", "production", "ship-it", "upload", "promote", "notarize", "linux", "arm64", "self-hosted", "as-gpu", "agentsmith"]
+  .map(l => l + "=" + (f.roleError(l) ? "refused" : "ok"));
 out.push(f.capabilityLine("linux", "arm64", "overflow-ci"), f.capabilityLine("darwin", "amd64"));
+out.push(f.roleError("as-gpu"));
 console.log(out.join("\n"));
 process.exit(0);`)
 	want := strings.Join([]string{
-		"=ok", "overflow-ci=ok", "Overflow=refused", "ci.fast=refused", "x=refused", "release-ci=refused", "codesign=refused",
-		"deploy=refused", "publish-npm=refused", "linux=refused", "arm64=refused", "self-hosted=refused", "as-gpu=refused", "agentsmith=refused",
-		"[self-hosted, Linux, ARM64, overflow-ci]", "[self-hosted, macOS, X64]",
+		"=ok", "ci=ok", "overflow-ci=ok", "design-ci=ok", "Overflow=refused", "ci.fast=refused", "x=refused", "release=refused", "ios-release=refused",
+		"prerelease=refused", "sign=refused", "signing=refused", "codesign=refused", "deploy=refused", "publish-npm=refused", "prod-ci=refused",
+		"production=refused", "ship-it=refused", "upload=refused", "promote=refused", "notarize=refused", "linux=refused", "arm64=refused",
+		"self-hosted=refused", "as-gpu=refused", "agentsmith=refused",
+		"[self-hosted, Linux, ARM64, overflow-ci]", "[self-hosted, macOS, X64, ci]",
+		"Labels starting with as- and the label agentsmith are set by Agent Smith itself; pick a role name such as ci.",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Make it run: the test workflow asks for exactly the line shown (its role
+// included), and a note says workflows still asking for agentsmith won't
+// reach new runners.
+func TestMakeItRunUsesTheRoleLine(t *testing.T) {
+	dir := t.TempDir()
+	dom := filepath.Join(dir, "dom.mjs")
+	if err := os.WriteFile(dom, []byte(`globalThis.GH_STATE = "connected";`+"\n"+fakeDOM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := runJS(t, `await import("`+filepath.ToSlash(dom)+`");
+const f = await import("./js/fleetflow.js");
+const st = { repo: "acme/web", runs_on: ["[self-hosted, Linux, ARM64, overflow-ci]"], machines: [] };
+const tw = { path: ".github/workflows/agentsmith-hello.yml", exists: false, run_url: "https://github.com/acme/web",
+  yaml: "name: agentsmith hello\non: workflow_dispatch\njobs:\n  hello:\n    runs-on: [self-hosted, ci]\n    steps:\n      - run: uname -a\n" };
+const s = f.makeItRunSection(st, tw).textContent.replace(/\s+/g, " ");
+console.log([s.includes("runs-on: [self-hosted, Linux, ARM64, overflow-ci] steps"), s.includes("[self-hosted, ci]"),
+  s.includes("Workflows that still ask for agentsmith"), s.includes("won't reach these new runners")].join(" "));
+process.exit(0);`)
+	if got != "true false true true" {
+		t.Fatalf("got %q", got)
 	}
 }

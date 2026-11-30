@@ -117,6 +117,7 @@ func Main(args []string) error {
 			},
 			Root:  func() bool { return os.Geteuid() == 0 },
 			Allow: provision.Load,
+			Roles: provision.LoadRoles,
 			Now:   time.Now,
 		})
 		if err != nil {

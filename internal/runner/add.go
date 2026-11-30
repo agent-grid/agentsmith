@@ -38,6 +38,8 @@ type releaseAsset struct {
 // including those created before a later one failed.
 //
 // Names are <os>-<arch>-<n> from this machine's platform (SPEC.md §3.2).
+// Every new runner carries exactly one role label: ci unless spec names
+// another (or carries the legacy agentsmith of older servers).
 // indexes are the n the server assigned for a provision order, one per
 // runner; nil means pick the next free ones among the names this agent
 // knows. A new runner carries GitHub's default labels (self-hosted, OS,
@@ -56,6 +58,9 @@ func Add(ctx context.Context, home string, spec api.RunnerSpec, indexes []int, t
 	if err := validateLabels(spec); err != nil {
 		return nil, cliutil.Wrap(cliutil.Usage, err)
 	}
+	// Exactly one role (SPEC.md §3.2): ci when none was given, so a new
+	// runner is never default-only.
+	spec.Labels = runnername.WithRole(spec.Labels)
 	prefix, ok := runnername.Prefix(runtime.GOOS, runtime.GOARCH)
 	if !ok {
 		return nil, fmt.Errorf("managed runners are not supported on %s/%s", runtime.GOOS, runtime.GOARCH)
@@ -186,7 +191,7 @@ func validateLabels(spec api.RunnerSpec) error {
 		return errors.New("new runners keep GitHub's default labels (self-hosted, OS, arch); --no-default-labels is no longer supported")
 	}
 	if err := runnername.ValidateLabels(spec.Labels); err != nil {
-		return fmt.Errorf("%w (new runners keep self-hosted, OS and arch, and take only as-<slug> rule labels plus one extra role label such as overflow-ci)", err)
+		return fmt.Errorf("%w (new runners keep self-hosted, OS and arch, plus exactly one role label, ci unless you name another such as overflow-ci, and any as-<slug> rule labels)", err)
 	}
 	return nil
 }

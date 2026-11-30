@@ -58,9 +58,10 @@ func TestNextIndexes(t *testing.T) {
 	}
 }
 
-// One optional role label, validated: every refusal the SPEC names.
+// The role label rule: every refusal the SPEC names, and the words matched
+// per '-'-separated part, so design-ci passes and ios-release does not.
 func TestRoleLabel(t *testing.T) {
-	for _, ok := range []string{"overflow-ci", "spare", "gpu-2", "agentsmith-ci"} {
+	for _, ok := range []string{"ci", "overflow-ci", "spare", "gpu-2", "agentsmith-ci", "design-ci", "design", "laptop-ci"} {
 		if err := RoleLabel(ok); err != nil {
 			t.Errorf("%q refused: %v", ok, err)
 		}
@@ -68,16 +69,47 @@ func TestRoleLabel(t *testing.T) {
 	for _, bad := range []string{
 		// pattern
 		"x", "Overflow-ci", "1ci", "-ci", "ci_fast", "ci.fast", "two words", strings.Repeat("a", 33),
-		// role words, case-insensitive (the pattern is lower case already)
-		"release", "mac-release", "codesign", "sign-mac", "deploy", "pre-deploy", "publish-npm",
+		// release-lane words, as a part, at its start, or (some) at its end
+		"release", "ios-release", "mac-release", "prerelease", "sign", "signing", "codesign", "sign-mac",
+		"deploy", "pre-deploy", "autodeploy", "publish-npm", "ship", "ship-ios", "shipping", "prod", "prod-ci",
+		"production", "upload", "uploads-ci", "promote", "promotion", "notarize", "mac-notary",
 		// defaults
 		"self-hosted", "linux", "macos", "windows", "x64", "arm64", "arm",
-		// rule labels are not extra labels
+		// set by Agent Smith itself
 		"as-gpu", "agentsmith",
 	} {
 		if RoleLabel(bad) == nil {
 			t.Errorf("%q accepted", bad)
 		}
+	}
+	if err := RoleLabel("as-gpu"); err == nil || strings.Contains(err.Error(), "rule label") {
+		t.Errorf("jargon in %v", err)
+	}
+}
+
+// Exactly one role: ci when none is given; the legacy agentsmith stands in
+// for it. A machine accepts the roles its allowlist lists for the repo, else
+// for the owner, else ci.
+func TestRoles(t *testing.T) {
+	if got := WithRole(nil); !reflect.DeepEqual(got, []string{"ci"}) {
+		t.Fatalf("WithRole(nil) = %v", got)
+	}
+	if got := WithRole([]string{"as-gpu"}); !reflect.DeepEqual(got, []string{"as-gpu", "ci"}) {
+		t.Fatalf("rule label only: %v", got)
+	}
+	if got := WithRole([]string{"overflow-ci", "as-gpu"}); !reflect.DeepEqual(got, []string{"overflow-ci", "as-gpu"}) {
+		t.Fatalf("role kept: %v", got)
+	}
+	if got := WithRole([]string{"agentsmith"}); !reflect.DeepEqual(got, []string{"agentsmith"}) {
+		t.Fatalf("legacy: %v", got)
+	}
+	if Role([]string{"as-a", "overflow-ci"}) != "overflow-ci" || Role([]string{"agentsmith", "as-a"}) != "" {
+		t.Fatal("Role")
+	}
+	roles := map[string][]string{"acme": {"ci", "spare"}, "acme/web": {"overflow-ci"}}
+	if !reflect.DeepEqual(RolesFor(roles, "ACME/web"), []string{"overflow-ci"}) || !reflect.DeepEqual(RolesFor(roles, "acme/api"), []string{"ci", "spare"}) ||
+		!reflect.DeepEqual(RolesFor(roles, "other/x"), []string{"ci"}) || !reflect.DeepEqual(RolesFor(nil, "acme/web"), []string{"ci"}) {
+		t.Fatal("RolesFor")
 	}
 }
 

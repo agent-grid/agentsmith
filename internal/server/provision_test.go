@@ -100,13 +100,23 @@ func (e *testEnv) provBeat(token string, allow []string, reports ...api.Provisio
 		if reports == nil {
 			reports = []api.ProvisionReport{}
 		}
-		hb.Provision = &api.ProvisionCapability{Allow: allow, Reports: reports}
+		hb.Provision = &api.ProvisionCapability{Allow: allow, Reports: reports, Roles: defaultRoles(allow)}
 	}
 	code, out := e.heartbeat(token, hb)
 	if code != http.StatusOK {
 		e.t.Fatalf("heartbeat: %d %s", code, out)
 	}
 	return decode[api.HeartbeatResponse](e.t, out).Provision
+}
+
+// defaultRoles is what a current agent reports for an allowlist without
+// --labels: ci for every entry.
+func defaultRoles(allow []string) map[string][]string {
+	out := map[string][]string{}
+	for _, a := range allow {
+		out[a] = []string{"ci"}
+	}
+	return out
 }
 
 func (e *testEnv) repoRunners() api.RepoRunners {
@@ -190,7 +200,7 @@ func TestProvisionTrustWarnings(t *testing.T) {
 	beat := func(scope string) {
 		hb := api.Heartbeat{SentAt: e.now(), Host: testHost("build-1"), RunnersOK: true,
 			Runners:   []api.RunnerState{{RootHash: "aaaaaaaaaaaa", Name: "old-1", Scope: scope, Managed: true}},
-			Provision: &api.ProvisionCapability{Allow: []string{"acme/web"}, Reports: []api.ProvisionReport{}}}
+			Provision: &api.ProvisionCapability{Allow: []string{"acme/web"}, Reports: []api.ProvisionReport{}, Roles: defaultRoles([]string{"acme/web"})}}
 		if code, out := e.heartbeat(er.AgentToken, hb); code != http.StatusOK {
 			t.Fatalf("heartbeat: %d %s", code, out)
 		}
@@ -250,7 +260,7 @@ func TestProvisionFlow(t *testing.T) {
 		t.Fatal("a token was echoed")
 	}
 	st := decode[api.ProvisionRequestState](t, out)
-	if f.mints.Load() != 3 || len(st.Machines) != 3 || !st.Open || len(st.RunsOn) != 1 || st.RunsOn[0] != "[self-hosted, Linux, X64]" || len(st.Labels) != 0 {
+	if f.mints.Load() != 3 || len(st.Machines) != 3 || !st.Open || len(st.RunsOn) != 1 || st.RunsOn[0] != "[self-hosted, Linux, X64, ci]" || !reflect.DeepEqual(st.Labels, []string{"ci"}) {
 		t.Fatalf("state: mints=%d %+v", f.mints.Load(), st)
 	}
 	for _, m := range st.Machines {
@@ -271,7 +281,7 @@ func TestProvisionFlow(t *testing.T) {
 	for range 2 {
 		orders = e.provBeat(a.AgentToken, []string{"acme/web"})
 		if len(orders) != 1 || orders[0].Count != 2 || orders[0].Repo != "acme/web" || orders[0].Kind != api.ProvisionAdd ||
-			!strings.HasPrefix(orders[0].RegistrationToken, testRegTok) || len(orders[0].Labels) != 0 ||
+			!strings.HasPrefix(orders[0].RegistrationToken, testRegTok) || !reflect.DeepEqual(orders[0].Labels, []string{"ci"}) ||
 			!reflect.DeepEqual(orders[0].RunnerIndexes, []int{2, 3}) {
 			t.Fatalf("orders for a: %+v", orders)
 		}
@@ -311,7 +321,7 @@ func TestProvisionFlow(t *testing.T) {
 	hb := api.Heartbeat{SentAt: e.now().Add(time.Second), Host: testHost("build-1"), RunnersOK: true, Runners: []api.RunnerState{
 		{RootHash: "aaaaaaaaaaaa", Name: "build-1-3f2a", Scope: "acme/web", Managed: true, Listener: true},
 		{RootHash: "bbbbbbbbbbbb", Name: "build-1-9c01", Scope: "acme/web", Managed: true, Listener: true},
-	}, Provision: &api.ProvisionCapability{Allow: []string{"acme/web"}, Reports: []api.ProvisionReport{}}}
+	}, Provision: &api.ProvisionCapability{Allow: []string{"acme/web"}, Reports: []api.ProvisionReport{}, Roles: defaultRoles([]string{"acme/web"})}}
 	e.advance(time.Second)
 	if code, out := e.heartbeat(a.AgentToken, hb); code != http.StatusOK {
 		t.Fatalf("heartbeat: %d %s", code, out)
@@ -543,18 +553,23 @@ func TestProvisionRateLimit(t *testing.T) {
 // request's extra role label last, never the legacy agentsmith label.
 func TestRunsOn(t *testing.T) {
 	same := []api.ProvisionMachineState{{OS: "linux", Arch: "arm64"}, {OS: "linux", Arch: "arm64"}}
-	if got := runsOn(same, nil); len(got) != 1 || got[0] != "[self-hosted, Linux, ARM64]" {
+	if got := runsOn(same, []string{"ci"}); len(got) != 1 || got[0] != "[self-hosted, Linux, ARM64, ci]" {
 		t.Fatalf("same pool: %v", got)
 	}
 	mixed := []api.ProvisionMachineState{{OS: "darwin", Arch: "arm64"}, {OS: "linux", Arch: "amd64"}}
-	raw, _ := json.Marshal(runsOn(mixed, nil))
-	if string(raw) != `["[self-hosted, Linux, X64]","[self-hosted, macOS, ARM64]"]` {
+	raw, _ := json.Marshal(runsOn(mixed, []string{"ci"}))
+	if string(raw) != `["[self-hosted, Linux, X64, ci]","[self-hosted, macOS, ARM64, ci]"]` {
 		t.Fatalf("mixed pools: %s", raw)
 	}
-	if got := runsOn(same, []string{"overflow-ci"}); len(got) != 1 || got[0] != "[self-hosted, Linux, ARM64, overflow-ci]" {
-		t.Fatalf("extra label: %v", got)
+	if got := runsOn(same, []string{"overflow-ci"}); got[0] != "[self-hosted, Linux, ARM64, overflow-ci]" {
+		t.Fatalf("role: %v", got)
 	}
-	if got := runsOn(same, []string{"agentsmith"}); got[0] != "[self-hosted, Linux, ARM64]" {
+	// Never bare defaults: no labels gets ci; a request from before role
+	// labels keeps the agentsmith label its runners carry.
+	if got := runsOn(same, nil); got[0] != "[self-hosted, Linux, ARM64, ci]" {
+		t.Fatalf("no labels: %v", got)
+	}
+	if got := runsOn(same, []string{"agentsmith"}); got[0] != "[self-hosted, Linux, ARM64, agentsmith]" {
 		t.Fatalf("legacy request: %v", got)
 	}
 }
@@ -588,7 +603,8 @@ func TestProvisionExtraLabel(t *testing.T) {
 		"self-hosted": "default", "linux": "default", "x64": "default", "arm64": "default",
 		"build-1": "machine's name", // display name and hostname of the enrolled machine
 		"web":     "repository's name", "billing": "repository's name", "acme": "repository's name",
-		"mac-mini": "reserved runner", "as-gpu": "rule label",
+		"mac-mini": "reserved runner", "as-gpu": "set by Agent Smith itself",
+		"prod-ci": "word", "ios-release": "word", "notarize": "word", "ship-it": "word",
 	} {
 		resp, out := e.do("POST", "/api/ui/repos/acme/web/provision", req(label))
 		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(out), want) {
@@ -598,12 +614,76 @@ func TestProvisionExtraLabel(t *testing.T) {
 	if f.mints.Load() != 0 {
 		t.Fatal("a refused label still minted")
 	}
+	// The machine accepts only ci until its allowlist names overflow-ci:
+	// 409 with the consent command, nothing minted.
+	resp, out := e.do("POST", "/api/ui/repos/acme/web/provision", req("overflow-ci"))
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(string(out), "role_not_allowed") ||
+		!strings.Contains(string(out), "sudo agentsmith agent provision allow acme/web --labels ci,overflow-ci") || f.mints.Load() != 0 {
+		t.Fatalf("role not allowed: %d %s", resp.StatusCode, out)
+	}
+	hb := api.Heartbeat{SentAt: e.now(), Host: testHost("build-1"), RunnersOK: true, Provision: &api.ProvisionCapability{
+		Allow: []string{"acme/web"}, Reports: []api.ProvisionReport{}, Roles: map[string][]string{"acme/web": {"ci", "overflow-ci"}}}}
+	if code, out := e.heartbeat(a.AgentToken, hb); code != http.StatusOK {
+		t.Fatalf("heartbeat: %d %s", code, out)
+	}
 	st := decode[api.ProvisionRequestState](t, e.mustStatus(http.StatusAccepted, "POST", "/api/ui/repos/acme/web/provision", req("overflow-ci")))
 	if !reflect.DeepEqual(st.Labels, []string{"overflow-ci"}) || !reflect.DeepEqual(st.RunsOn, []string{"[self-hosted, Linux, X64, overflow-ci]"}) {
 		t.Fatalf("state: %+v", st)
 	}
-	orders := e.provBeat(a.AgentToken, []string{"acme/web"})
+	orders := e.heartbeatOrders(a.AgentToken, hb)
 	if len(orders) != 1 || !reflect.DeepEqual(orders[0].Labels, []string{"overflow-ci"}) || !reflect.DeepEqual(orders[0].RunnerIndexes, []int{1}) {
 		t.Fatalf("order: %+v", orders)
 	}
+}
+
+func (e *testEnv) heartbeatOrders(token string, hb api.Heartbeat) []api.ProvisionOrder {
+	e.t.Helper()
+	code, out := e.heartbeat(token, hb)
+	if code != http.StatusOK {
+		e.t.Fatalf("heartbeat: %d %s", code, out)
+	}
+	return decode[api.HeartbeatResponse](e.t, out).Provision
+}
+
+// No role given: ci. An agent from before role labels (its capability
+// carries no roles) would refuse a role order, so it is shown as too old.
+func TestProvisionDefaultRoleAndOldAgent(t *testing.T) {
+	e := newTestEnv(t)
+	e.watch("acme/web")
+	a := e.mustEnroll()
+	old := e.mustEnroll()
+	e.login()
+	e.provBeat(a.AgentToken, []string{"acme/web"})
+	hb := api.Heartbeat{SentAt: e.now(), Host: testHost("build-1"), RunnersOK: true,
+		Provision: &api.ProvisionCapability{Allow: []string{"acme/web"}, Reports: []api.ProvisionReport{}}}
+	if code, out := e.heartbeat(old.AgentToken, hb); code != http.StatusOK {
+		t.Fatalf("heartbeat: %d %s", code, out)
+	}
+	if m := machineLine(t, e.repoRunners(), old.MachineID); m.Eligible || m.Reason != reasonTooOld {
+		t.Fatalf("old agent: %+v", m)
+	}
+	f := &fakeGitHubRepo{visibility: "private"}
+	e.fakeProvisionGitHub(f)
+	st := decode[api.ProvisionRequestState](t, e.mustStatus(http.StatusAccepted, "POST", "/api/ui/repos/acme/web/provision",
+		api.ProvisionRequest{Token: testPasted, Machines: []api.ProvisionChoice{{MachineID: a.MachineID, Count: 1}}}))
+	if !reflect.DeepEqual(st.Labels, []string{"ci"}) || st.RunsOn[0] != "[self-hosted, Linux, X64, ci]" {
+		t.Fatalf("%+v", st)
+	}
+}
+
+// Join tokens get the server's role checks too: never a machine's or a
+// repo's name or a reserved runner's label; ci when none is given.
+func TestJoinTokenRoleChecks(t *testing.T) {
+	e := newTestEnv(t)
+	e.watch("acme/web")
+	e.mustEnroll() // build-1
+	e.login()
+	for _, label := range []string{"build-1", "web", "acme", "prod-ci", "ios-release"} {
+		req := api.JoinTokenRequest{TTLMinutes: 60, Uses: 1, Runner: &api.RunnerSpec{Repo: "acme/web", Labels: []string{label}}}
+		if resp, out := e.do("POST", "/api/ui/join-tokens", req); resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", label, resp.StatusCode, out)
+		}
+	}
+	e.mustStatus(http.StatusOK, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{TTLMinutes: 60, Uses: 1,
+		Runner: &api.RunnerSpec{Repo: "acme/web", Labels: []string{"design-ci"}}})
 }

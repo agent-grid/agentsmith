@@ -11,7 +11,7 @@ export function routing(repo, mode) {
     as_of: new Date().toISOString(),
     items: [
       {
-        workflow: 'CI', job: 'test', labels: ['self-hosted', 'Linux', 'X64'], hosted: false,
+        workflow: 'CI', job: 'test', labels: ['self-hosted', 'Linux', 'X64', 'ci'], hosted: false,
         eligible_runners: 4, possible_runners: 0, unplaced_eligible: 0, rules: [],
         machines: [
           line('m_mock000000000001', 'build-1', 3),
@@ -45,7 +45,7 @@ export function routing(repo, mode) {
 
 // placement varies by job id so every reason shows in the mock Jobs list.
 export function placement(id) {
-  const base = { job_id: id, labels: ['self-hosted', 'Linux', 'X64'], eligible: 4, idle_approximate: true };
+  const base = { job_id: id, labels: ['self-hosted', 'Linux', 'X64', 'ci'], eligible: 4, idle_approximate: true };
   switch (id % 4) {
     case 0: return { ...base, reason: 'matched', idle: 3, runner: 'linux-x64-1', runner_id: 11, machine: 'build-1', machine_id: 'm_mock000000000001', queue_s: 4, ran_on: 'fleet' };
     case 1: return { ...base, reason: 'waited_busy', idle: 0, runner: 'linux-x64-4', machine: 'build-2', machine_id: 'm_mock000000000002', queue_s: 360, ran_on: 'fleet' };
