@@ -687,3 +687,19 @@ func TestJoinTokenRoleChecks(t *testing.T) {
 	e.mustStatus(http.StatusOK, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{TTLMinutes: 60, Uses: 1,
 		Runner: &api.RunnerSpec{Repo: "acme/web", Labels: []string{"design-ci"}}})
 }
+
+// "Observed" placement matches a runner name only within the job's repo
+// (#194's rule): capability names such as linux-x64-1 repeat across repos.
+func TestPlacementScopeFits(t *testing.T) {
+	for _, tc := range []struct {
+		scope, repo string
+		want        bool
+	}{
+		{"acme/web", "acme/web", true}, {"ACME/Web", "acme/web", true}, {"acme/api", "acme/web", false},
+		{"", "acme/web", true}, {"acme", "acme/web", true}, {"acme-web", "acme/web", true}, {"a/b/c", "acme/web", true},
+	} {
+		if got := scopeFits(tc.scope, tc.repo); got != tc.want {
+			t.Errorf("scopeFits(%q, %q) = %v", tc.scope, tc.repo, got)
+		}
+	}
+}

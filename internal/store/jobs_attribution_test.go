@@ -125,3 +125,52 @@ func TestHeartbeatAttributionLeavesUnchangedHostedJobsAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Capability names repeat across repos (#191): linux-x64-1 is registered to
+// acme/web on build-1 and to acme/api on build-2. A job is attributed by
+// name only to the machine whose runner is in the job's repo (#194's rule),
+// never to the same-named runner of another repo; a repo with neither stays
+// unattributed.
+func TestAttributionSameNameTwoRepos(t *testing.T) {
+	ctx := t.Context()
+	st, err := Open(Memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	now := time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := st.DB.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, m := range []string{"build-1", "build-2"} {
+		exec("INSERT INTO machines(id,display_name,created_at,last_seen_at) VALUES (?,?,?,?)", m, m, now.Unix(), now.Unix())
+	}
+	for _, r := range [][3]string{{"build-1", "1", "acme/web"}, {"build-2", "2", "acme/api"}} {
+		exec(`INSERT INTO runners(machine_id,root_hash,name,scope,managed,first_seen_at,last_seen_at) VALUES (?,?,'linux-x64-1',?,1,?,?)`,
+			r[0], r[1], r[2], now.Unix(), now.Unix())
+	}
+	want := map[string]string{"acme/web": "build-1", "acme/api": "build-2", "acme/docs": ""}
+	i := int64(0)
+	for repo := range want {
+		i++
+		run := github.Run{ID: 700 + i, Attempt: 1, Created: now, Updated: now, Status: "completed"}
+		if err := st.UpsertPollRun(ctx, repo, run); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SavePollJobs(ctx, repo, run, []github.Job{{ID: 800 + i, RunnerName: "linux-x64-1", Created: now}}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for repo, machine := range want {
+		var got sql.NullString
+		if err := st.DB.QueryRowContext(ctx, "SELECT machine_id FROM jobs WHERE repo=?", repo).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got.String != machine {
+			t.Errorf("%s: attributed to %q, want %q", repo, got.String, machine)
+		}
+	}
+}
