@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 // GitHub numbers repository runners per repository, so the same runner id
@@ -139,5 +140,54 @@ func TestRunnerIDsRepeatAcrossRepos(t *testing.T) {
 	}
 	if obs, err := e.st.ObservedRunnersWithGitHubJob(t.Context(), unit.MachineID); err != nil || obs["ccccccccccc1"] {
 		t.Fatalf("scope acme/api matched an acme/web job: %v %v", obs, err)
+	}
+}
+
+// Slot 2's case on #194: runner id 101 is build-1's org runner (acme) and
+// build-2's acme/api runner. One acme/web job runs on build-1's runner 101.
+// build-2's drain view must not list it, and an org runner whose id only
+// collides with a repo runner's doesn't serve that repo.
+func TestRunnerID101AcrossScopes(t *testing.T) {
+	e := newTestEnv(t)
+	e.freeze()
+	e.watch("acme/web", "acme/api")
+	org, repo := e.mustEnroll(), e.mustEnroll()
+	e.login()
+	rf := &routingFixture{e: e}
+	rf.beat(org, "linux", "amd64",
+		api.RunnerState{RootHash: "aaaaaaaaaaa1", Name: "org-1", Scope: "acme", GitHubRunnerID: 101, Managed: true, Listener: true, Busy: true})
+	rf.beat(repo, "linux", "amd64",
+		api.RunnerState{RootHash: "bbbbbbbbbbb1", Name: "api-1", Scope: "acme/api", GitHubRunnerID: 101, Managed: true, Listener: true})
+	now := e.now()
+	if _, err := e.st.DB.Exec(`INSERT INTO gh_runners (repo, id, name, os, status, busy, labels_json, seen_at)
+		VALUES ('acme/api', 101, 'api-1', 'Linux', 'online', 0, '["self-hosted","linux","x64"]', ?)`, now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, workflow_name, name, status, created_at, started_at, runner_id, runner_name, labels_json, synced_at)
+		VALUES (501, 1, 'acme/web', 'CI', 'build', 'in_progress', ?, ?, 101, 'org-1', '["self-hosted","linux"]', ?)`,
+		now.Add(-2*time.Minute).Unix(), now.Add(-time.Minute).Unix(), now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	ids := func(js []store.JobRecord) []int64 {
+		var out []int64
+		for _, j := range js {
+			out = append(out, j.ID)
+		}
+		return out
+	}
+	if js, err := e.st.RunnerJobsAround(t.Context(), repo.MachineID, 101, "api-1", nil); err != nil || len(js) != 0 {
+		t.Fatalf("build-2's acme/api runner 101 lists %v (%v)", ids(js), err)
+	}
+	// The org scope is unknown, so it matches by id, as before #186.
+	if js, err := e.st.RunnerJobsAround(t.Context(), org.MachineID, 101, "org-1", nil); err != nil || len(js) != 1 || js[0].ID != 501 {
+		t.Fatalf("build-1's runner 101 lists %v (%v)", ids(js), err)
+	}
+	// Machines: acme/api's GitHub runner 101 is api-1, not build-1's org-1.
+	list := decode[api.List[api.Machine]](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines?repos=acme/api", nil))
+	for _, m := range list.Items {
+		want := m.ID == repo.MachineID
+		if m.ServesFilter == nil || *m.ServesFilter != want {
+			t.Fatalf("repos=acme/api: %s serves %v, want %v", m.ID, m.ServesFilter, want)
+		}
 	}
 }

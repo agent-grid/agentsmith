@@ -231,8 +231,9 @@ func gitHubJobInProgress(ctx context.Context, q queryer, id string) (bool, error
 // runners (ids and names) per repository, so an id or name match counts for
 // a runner registered to another repo only when that is certain (#186): a
 // well-formed owner/repo scope must be j's repo. Any other scope is unknown
-// and still counts, so these checks stay on the side of withholding "safe":
-// empty, malformed, or without a slash. A bare owner (an org runner) cannot
+// and still counts: empty, malformed, or without a slash. For observed
+// runners this is never less cautious than before #186: an unknown scope
+// matches as every runner did. A bare owner (an org runner) cannot
 // be told apart from the systemd unit-name form discovery records for an
 // observed runner (actions.runner.<owner>-<repo>.<name>.service gives
 // "<owner>-<repo>"), so both are unknown.
@@ -902,8 +903,13 @@ func (s *Store) RunnerJobsAround(ctx context.Context, machineID string, gid int6
 		FROM jobs j LEFT JOIN machines m ON j.machine_id=m.id WHERE `
 	var args []any
 	if gid != 0 {
-		query += `j.runner_id = ?`
-		args = append(args, gid)
+		// The id names this machine's runner only in its own repo (#186): a
+		// job of another repo on the same id runs on another machine. A
+		// runner no longer in the snapshot has no known scope and matches
+		// by id as before.
+		query += `j.runner_id = ? AND (NOT EXISTS (SELECT 1 FROM runners k WHERE k.machine_id = ? AND k.github_runner_id = ?)
+			OR EXISTS (SELECT 1 FROM runners k WHERE k.machine_id = ? AND k.github_runner_id = ? AND ` + runnerScopeFits("k") + `))`
+		args = append(args, gid, machineID, gid, machineID, gid)
 	} else {
 		query += `j.machine_id = ? AND j.runner_name = ?`
 		args = append(args, machineID, name)
