@@ -116,3 +116,37 @@ console.log(w.causeText({ ...old, cause: "saturated", matching: [{ machine: "mac
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }
+
+// An idle runner whose repo the agent can't read has no scope (the server
+// omits it), and os, arch or missing can be empty too: no waiting line ends
+// on a dangling "registered to", "for" or comma (#197 review). Every reason
+// with every field empty, then the cases with real data.
+func TestIdleWordsNeverEndMidSentence(t *testing.T) {
+	got := runJS(t, `const w = await import("./js/waiting.js");
+const reasons = ["other_repo", "wrong_platform", "missing_labels", "release_only", "org_runner", "something_new"];
+const bad = [];
+for (const reason of reasons) for (const runners of [1, 2]) {
+  const it = { reason, runners };
+  for (const s of [w.idleWords(it), w.shortIdle(it), w.machineWaitingWords({ match_runners: 0, match_busy: 0, pressure: [], idle: [it] }) || ""]) {
+    if (/(\bto|\bfor|\bis|\bare|\blacks?|,)\s*$/.test(s) || /\bundefined\b|\bnull\b|, ,|\s,/.test(s)) bad.push(reason + ": " + JSON.stringify(s));
+  }
+}
+console.log(bad.join("\n") || "ok");
+console.log(w.idleWords({ reason: "other_repo", runners: 1, os: "macOS", arch: "ARM64" }));
+console.log(w.shortIdle({ reason: "other_repo", runners: 1 }));
+console.log(w.idleWords({ reason: "other_repo", runners: 4, os: "Linux", arch: "ARM64", scope: "acme/api" }));
+console.log(w.shortIdle({ reason: "other_repo", runners: 4, scope: "acme/api" }));
+console.log(w.idleWords({ reason: "missing_labels", runners: 2, missing: ["mac-ci"], os: "macOS", arch: "ARM64" }));
+process.exit(0);`)
+	want := strings.Join([]string{
+		"ok",
+		"1 idle is macOS ARM64, registered to a repo the agent can't read",
+		"1 for an unknown repo",
+		"4 idle are Linux ARM64, registered to acme/api",
+		"4 for acme/api",
+		"2 idle lack mac-ci (macOS ARM64)",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
