@@ -140,14 +140,20 @@ export function causeWords(g) {
 }
 
 // One idle entry: "4 idle are Linux ARM64, registered to acme/api".
+// Every field can be empty with real data: scope is omitted for a runner
+// whose repo the agent can't read (an observed runner), os and arch for an
+// unknown platform, missing when no label is named. A line never ends on a
+// dangling "registered to", "for" or comma (#197 review).
+const scopeWords = it => it.scope || 'a repo the agent can\'t read';
+const missingWords = it => ((it.missing || []).length ? it.missing.join(', ') : 'some of the labels');
 export function idleWords(it) {
   const are = it.runners === 1 ? 'is' : 'are';
   const what = `${it.runners} idle`;
   const plat = [it.os, it.arch].filter(Boolean).join(' ');
   switch (it.reason) {
-    case 'other_repo': return `${what} ${are} ${plat}, registered to ${it.scope}`;
+    case 'other_repo': return `${what} ${are} ${plat ? `${plat}, ` : ''}registered to ${scopeWords(it)}`;
     case 'wrong_platform': return plat ? `${what} ${are} ${plat}` : `${what} ${are} on another platform`;
-    case 'missing_labels': return `${what} ${it.runners === 1 ? 'lacks' : 'lack'} ${(it.missing || []).join(', ')}${plat ? ` (${plat})` : ''}`;
+    case 'missing_labels': return `${what} ${it.runners === 1 ? 'lacks' : 'lack'} ${missingWords(it)}${plat ? ` (${plat})` : ''}`;
     case 'release_only': return `${what} ${are} release-only${it.reserved_label ? ` (${it.reserved_label})` : ''}`;
     case 'org_runner': return `${what} ${are} org runners whose group access is unknown`;
     default: return `${what} can't take them`;
@@ -273,9 +279,9 @@ export function machineWaitingWords(mw) {
 export function shortIdle(it) {
   const n = it.runners, plat = [it.os, it.arch].filter(Boolean).join(' ');
   switch (it.reason) {
-    case 'other_repo': return `${n} for ${it.scope}`;
+    case 'other_repo': return it.scope ? `${n} for ${it.scope}` : `${n} for an unknown repo`;
     case 'wrong_platform': return plat ? `${n} ${n === 1 ? 'is' : 'are'} ${plat}` : `${n} on another platform`;
-    case 'missing_labels': return `${n} ${n === 1 ? 'lacks' : 'lack'} ${(it.missing || []).join(', ')}`;
+    case 'missing_labels': return `${n} ${n === 1 ? 'lacks' : 'lack'} ${missingWords(it)}`;
     case 'release_only': return `${n} release-only`;
     default: return `${n} org runner${n > 1 ? 's' : ''}`;
   }
