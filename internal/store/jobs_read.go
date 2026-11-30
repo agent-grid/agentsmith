@@ -446,6 +446,9 @@ func (s *Store) MachinesServing(ctx context.Context, repos []string, from time.T
 		}
 	}
 	args = append(args, from.Unix())
+	// GitHub numbers repository runners per repository, so a GitHub runner
+	// id names one of this machine's runners only together with the repo
+	// (or, for an org runner, its owner) the runner is registered to (#186).
 	// Running and confirmed: only while GitHub syncs, read in (or after) the
 	// last successful sync.
 	running := `0`
@@ -454,7 +457,8 @@ func (s *Store) MachinesServing(ctx context.Context, repos []string, from time.T
 		args = append(args, Unix(fresh.lastSuccess))
 	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT machine_id FROM runners WHERE LOWER(scope) IN `+in+`
-	UNION SELECT r.machine_id FROM runners r JOIN gh_runners g ON g.id=r.github_runner_id WHERE LOWER(g.repo) IN `+in+`
+	UNION SELECT r.machine_id FROM runners r JOIN gh_runners g ON g.id=r.github_runner_id
+	  AND (LOWER(r.scope)=g.repo OR LOWER(r.scope)=substr(g.repo,1,instr(g.repo,'/')-1)) WHERE LOWER(g.repo) IN `+in+`
 	UNION SELECT machine_id FROM jobs WHERE machine_id IS NOT NULL AND machine_id<>'' AND repo IN `+in+`
 	AND (COALESCE(completed_at, started_at, created_at)>=? OR `+running+`)`, args...)
 	if err != nil {

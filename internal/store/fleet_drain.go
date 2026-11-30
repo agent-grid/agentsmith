@@ -220,22 +220,34 @@ func (s *Store) DrainReady(ctx context.Context, id string, now time.Time) (bool,
 func gitHubJobInProgress(ctx context.Context, q queryer, id string) (bool, error) {
 	var n int
 	err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs j WHERE j.status = 'in_progress' AND (j.machine_id = ?
-		OR j.runner_id IN (SELECT github_runner_id FROM runners WHERE machine_id = ? AND managed = 1 AND github_runner_id IS NOT NULL))
-		AND (EXISTS (SELECT 1 FROM runners m WHERE m.machine_id = ? AND m.managed = 1 AND
-			((m.github_runner_id IS NOT NULL AND m.github_runner_id = j.runner_id) OR (m.name <> '' AND m.name = j.runner_name)))
-		OR NOT EXISTS (SELECT 1 FROM runners r WHERE r.machine_id = ? AND r.managed = 0 AND
-			((r.github_runner_id IS NOT NULL AND r.github_runner_id = j.runner_id) OR (r.name <> '' AND r.name = j.runner_name))))`, id, id, id, id).Scan(&n)
+		OR EXISTS (SELECT 1 FROM runners k WHERE k.machine_id = ? AND k.managed = 1 AND k.github_runner_id IS NOT NULL
+			AND k.github_runner_id = j.runner_id AND `+runnerScopeFits("k")+`))
+		AND (EXISTS (SELECT 1 FROM runners m WHERE m.machine_id = ? AND m.managed = 1 AND `+runnerMatchesJob("m")+`)
+		OR NOT EXISTS (SELECT 1 FROM runners r WHERE r.machine_id = ? AND r.managed = 0 AND `+runnerMatchesJob("r")+`))`, id, id, id, id).Scan(&n)
 	return n > 0, err
+}
+
+// runnerScopeFits: runner alias a can have run job j. GitHub numbers repo
+// runners (ids and names) per repository, so an id or name match counts
+// only for a runner registered to j's repo or, as an org runner, its owner
+// (#186). A runner with no recorded scope still counts, so these checks
+// stay on the side of withholding "safe".
+func runnerScopeFits(a string) string {
+	return `(` + a + `.scope = '' OR LOWER(` + a + `.scope) = j.repo OR LOWER(` + a + `.scope) = substr(j.repo, 1, instr(j.repo, '/') - 1))`
+}
+
+// runnerMatchesJob: runner alias a is the runner GitHub says runs job j.
+func runnerMatchesJob(a string) string {
+	return `((` + a + `.github_runner_id IS NOT NULL AND ` + a + `.github_runner_id = j.runner_id) OR (` + a + `.name <> '' AND ` + a + `.name = j.runner_name)) AND ` + runnerScopeFits(a)
 }
 
 // ObservedRunnersWithGitHubJob returns the root hashes of the machine's
 // observed runners GitHub shows running a job, matched by GitHub runner id or
-// name, never by an id or name a managed runner of the machine also has.
+// name (in the job's repo or owner), never by an id or name a managed runner
+// of the machine also has.
 func (s *Store) ObservedRunnersWithGitHubJob(ctx context.Context, id string) (map[string]bool, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT DISTINCT r.root_hash FROM runners r JOIN jobs j ON j.status = 'in_progress' AND
-		((r.github_runner_id IS NOT NULL AND r.github_runner_id = j.runner_id) OR (r.name <> '' AND r.name = j.runner_name))
-		WHERE r.machine_id = ? AND r.managed = 0 AND NOT EXISTS (SELECT 1 FROM runners m WHERE m.machine_id = ? AND m.managed = 1 AND
-			((m.github_runner_id IS NOT NULL AND m.github_runner_id = j.runner_id) OR (m.name <> '' AND m.name = j.runner_name)))`, id, id)
+	rows, err := s.DB.QueryContext(ctx, `SELECT DISTINCT r.root_hash FROM runners r JOIN jobs j ON j.status = 'in_progress' AND `+runnerMatchesJob("r")+`
+		WHERE r.machine_id = ? AND r.managed = 0 AND NOT EXISTS (SELECT 1 FROM runners m WHERE m.machine_id = ? AND m.managed = 1 AND `+runnerMatchesJob("m")+`)`, id, id)
 	if err != nil {
 		return nil, err
 	}
