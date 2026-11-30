@@ -165,6 +165,10 @@ export const api = {
   // write-only: the server never echoes it.
   repoRunners: repo => call('GET', `/api/ui/repos/${repoPath(repo)}/runners`),
   provision: (repo, req) => call('POST', `/api/ui/repos/${repoPath(repo)}/provision`, req),
+  // The repo's jobs new runners with this role on these platforms ("os/arch")
+  // could take, before submit (SPEC.md §3.5).
+  jobMatches: (repo, label, platforms) => call('GET', `/api/ui/repos/${repoPath(repo)}/job-matches?` +
+    new URLSearchParams([['label', label], ...platforms.map(p => ['platform', p])]).toString()),
   provisionRequest: id => call('GET', `/api/ui/provision-requests/${enc(id)}`),
   cancelProvision: id => call('DELETE', `/api/ui/provision-requests/${enc(id)}`, {}),
   testWorkflow: repo => call('GET', `/api/ui/repos/${repoPath(repo)}/test-workflow`),

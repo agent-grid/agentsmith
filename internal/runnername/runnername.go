@@ -249,3 +249,18 @@ func containsString(list []string, s string) bool {
 	}
 	return false
 }
+
+// ReleaseLane is the release-lane word in a workflow, job or label name,
+// "" when none: the same rule as for role labels, with the name split on
+// anything that is not a letter or digit ("Release / build-linux",
+// "deploy_prod", "Publish to npm").
+func ReleaseLane(name string) string {
+	for _, part := range strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+	}) {
+		if w := releaseWord(part); w != "" {
+			return w
+		}
+	}
+	return ""
+}

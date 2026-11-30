@@ -331,7 +331,7 @@ AS=/usr/local/bin/agentsmith            # path B: AS="$HOME/.local/bin/agentsmit
 "$AS" runner list            # KIND managed, STATE online within ~10 s
 ```
 
-The runner is named for what it is, like `linux-x64-1`, and has GitHub's default labels (`self-hosted`, OS, arch) plus the role label `ci`. Any job in the repo asking for that platform and `ci` can use it. `--no-default-labels` and machine- or repo-named labels are refused; `--labels` sets the one role (`ci` by default) plus any `as-<slug>` rule labels.
+The runner is named for what it is, like `linux-x64-1`, and has GitHub's default labels (`self-hosted`, OS, arch) plus the role label `ci`. Any job in the repo whose labels are all among the runner's can land on it, including one asking for less, such as `[self-hosted, Linux]`: the role doesn't keep it off. Check the repo's `runs-on: self-hosted` jobs, release and deploy jobs above all, before adding runners. `--no-default-labels` and machine- or repo-named labels are refused; `--labels` sets the one role (`ci` by default) plus any `as-<slug>` rule labels.
 
 If Linux says to run `installdependencies.sh`, install the libraries with the OS package manager on the admin side. Do not run that script as root from the runner account's directory.
 

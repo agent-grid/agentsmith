@@ -523,7 +523,7 @@ AS=/usr/local/bin/agentsmith            # path B: AS="$HOME/.local/bin/agentsmit
   rm -f ~/.agentsmith-runner-token
 ```
 
-- The runner is named for what it is, `<os>-<arch>-<n>` (for example `linux-x64-1`), and carries GitHub's default labels `self-hosted`, its OS and its architecture, plus its one role label `ci`. Any job in the repo whose `runs-on` asks for that platform and `ci` can land on it. Jobs asking for `self-hosted` and the platform alone can too: check the repo's `runs-on: self-hosted` jobs first. `--no-default-labels` and machine- or repo-named labels are refused.
+- The runner is named for what it is, `<os>-<arch>-<n>` (for example `linux-x64-1`), and carries GitHub's default labels `self-hosted`, its OS and its architecture, plus its one role label `ci`. Any job in the repo whose `runs-on` asks for that platform and `ci` can land on it. Jobs asking for less, such as `self-hosted` and the platform alone, can too: the role doesn't keep them off, so check the repo's `runs-on: self-hosted` jobs first, release and deploy jobs above all. `--no-default-labels` and machine- or repo-named labels are refused.
 - `--labels` sets the one role (`ci` when omitted) plus any `as-<slug>` rule labels: lower case, 2–32 characters, no release-lane word.
 - `--count N` (1–8) adds several runners, so several jobs run in parallel. Each wants a CPU core and a few GB of RAM.
 - `runner add` downloads the latest `actions/runner` release, checks its SHA-256, registers it and records it in `~/.agentsmith/agent.json`. The agent starts it within 10 seconds.

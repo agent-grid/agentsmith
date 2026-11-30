@@ -558,6 +558,25 @@ func (s *Server) createProvision(ctx context.Context, repo string, req api.Provi
 		counts[c.MachineID], ack[c.MachineID] = c.Count, c.AckTrust
 		chosen = append(chosen, m)
 	}
+	// Release-lane jobs that could land on the new runners need an explicit
+	// acknowledgement (SPEC.md §3.5): the role label doesn't keep them off.
+	if !req.AckReleaseJobs {
+		jm, err := s.jobMatches(ctx, repo, req.Label, platformsOf(chosen))
+		if err != nil {
+			return zero, err
+		}
+		if jm.ReleaseLane {
+			var names []string
+			for _, m := range jm.Items {
+				if m.ReleaseWord != "" {
+					names = append(names, m.Workflow+" / "+m.Job)
+				}
+			}
+			return zero, provErr(http.StatusConflict, "release_jobs",
+				"These release-lane jobs of %s could run on the new runners: %s. Their runs-on labels are all among the runners' labels; the role label doesn't keep them off. Change those workflows first, or acknowledge to continue.",
+				repo, strings.Join(names, ", "))
+		}
+	}
 	open, err := s.Store.OpenOrders(ctx)
 	if err != nil {
 		return zero, err

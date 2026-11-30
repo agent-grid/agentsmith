@@ -208,6 +208,11 @@ for (const n of (function all(n) { return [n, ...(n.kids || []).flatMap(all)]; }
 const token = find(d, "fleet-token"), remember = find(d, "fleet-remember");
 token.value = "ghp_TESTTOKEN"; remember.checked = true; for (const l of remember.listeners.change || []) l();
 const submitForm = () => { let f = token; while (f && f.tag !== "form") f = f.parent; for (const l of f.listeners.submit || []) l({ preventDefault() {} }); };
+// The mock repo's Release / notarize job matches these runners: tick the
+// release-lane acknowledgement first (TestFleetReleaseJobsNeedAck covers it).
+await sleep(500);
+const ackR = find(d, "fleet-ack-release");
+if (ackR) ackR.checked = true;
 const pwBox = () => { const c = inBody("confirm-password"); return c && (function p(n) { return n.tag === "input" && n.attrs.type === "password" ? n : (n.kids || []).map(p).find(Boolean); })(c); };
 const confirmSubmit = () => { const c = inBody("confirm-password"); const f = (function p(n) { return n.tag === "form" ? n : (n.kids || []).map(p).find(Boolean); })(c); for (const l of f.listeners.submit || []) l({ preventDefault() {} }); };
 submitForm();
@@ -287,6 +292,32 @@ console.log([s.includes("runs-on: [self-hosted, Linux, ARM64, overflow-ci] steps
   s.includes("Workflows that still ask for agentsmith"), s.includes("won't reach these new runners")].join(" "));
 process.exit(0);`)
 	if got != "true false true true" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// Before submit the dialog lists the repo's jobs that could run on the new
+// runners (their labels all among [self-hosted, OS, arch, role]), says that
+// the role label doesn't keep them off, states the window's limit, and with
+// a release-lane job among them refuses to submit until it is acknowledged.
+func TestFleetReleaseJobsNeedAck(t *testing.T) {
+	got := runFleetDialog(t, "fleet", `await sleep(800);
+const calls = [];
+const real = api.provision;
+api.provision = (repo, req) => { calls.push(!!req.ack_release_jobs); return real(repo, req); };
+await sleep(600);
+const s = text(d);
+const token = find(d, "fleet-token");
+token.value = "ghp_TESTTOKEN";
+const submitForm = () => { let f = token; while (f && f.tag !== "form") f = f.parent; for (const l of f.listeners.submit || []) l({ preventDefault() {} }); };
+submitForm(); await sleep(300);
+const blocked = text(d).includes("tick the acknowledgement") && calls.length === 0;
+find(d, "fleet-ack-release").checked = true;
+submitForm(); await sleep(600);
+console.log([s.includes("These jobs could run on the new runners"), s.includes("Release / notarize"), s.includes("CI / test"), s.includes("CI / ui"),
+  s.includes("Nightly / gpu"), s.includes("CI / lint"), s.includes("release lane"), s.includes("doesn't keep a job that asks for less"),
+  s.includes("Workflows that haven't run"), blocked, JSON.stringify(calls)].join(" "));`)
+	if got != "true true true true false false true true true true [true]" {
 		t.Fatalf("got %q", got)
 	}
 }

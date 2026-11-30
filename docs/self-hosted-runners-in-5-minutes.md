@@ -62,6 +62,7 @@ flowchart LR
 - Default labels, added by GitHub: `self-hosted`, the OS (`linux`, `macOS`, `windows`) and the architecture (`x64`, `ARM`, `ARM64`).
 - Agent Smith names new runners for what they are, `<os>-<arch>-<n>` (`linux-arm64-3`), keeps the default labels and adds one role label, `ci` unless you pick another (`--labels overflow-ci`). A job asks for a platform and a role: `runs-on: [self-hosted, Linux, ARM64, ci]`.
 - Always include the role: `[self-hosted, Linux, ARM64]` alone would also match a release runner of that platform. Never name a label after a machine or a repo.
+- The role protects in one direction only: a job asking for it can't land on runners without it, but a job asking for less, such as `[self-hosted, linux]`, can land on these runners too. What keeps a repo's jobs off them is what those jobs ask for, plus repo scope.
 - A job whose labels match no online runner waits in the queue (for up to 24 hours), then fails.
 
 ## 3. Repo runners and org runners

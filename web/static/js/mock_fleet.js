@@ -104,8 +104,41 @@ function doneRequest(repo) {
   return req;
 }
 
+// The mock repo's jobs of the last 30 days, latest label set per job.
+const MOCK_JOBS = [
+  { workflow: 'CI', job: 'test', labels: ['self-hosted', 'macOS'] },
+  { workflow: 'CI', job: 'lint', labels: ['ubuntu-latest'] },
+  { workflow: 'CI', job: 'ui', labels: ['self-hosted', 'macOS', 'ARM64', 'ci'] },
+  { workflow: 'Release', job: 'notarize', labels: ['self-hosted', 'macOS', 'ARM64'] },
+  { workflow: 'Nightly', job: 'gpu', labels: ['self-hosted', 'gpu'] },
+];
+const RELEASE_RE = /(^|[^a-z0-9])(release|sign|deploy|publish|ship|prod|upload|promot|notar|codesign)|(release|deploy|publish|upload)($|[^a-z0-9])/;
+
+function jobMatches(repo, q) {
+  const label = (q && q.get('label')) || 'ci';
+  const plats = (q && q.getAll('platform')) || [];
+  const items = [];
+  let lane = false;
+  for (const j of MOCK_JOBS) {
+    for (const p of plats) {
+      const [os, arch] = p.split('/');
+      const have = ['self-hosted', OSL[os] || os, ARCHL[arch] || arch, label].map(x => x.toLowerCase());
+      if (!j.labels.every(l => have.includes(l.toLowerCase()))) continue;
+      const hit = [j.workflow, j.job, ...j.labels].map(x => x.toLowerCase().match(RELEASE_RE)).find(Boolean);
+      const word = hit ? (hit[2] || hit[3]) : '';
+      if (word) lane = true;
+      items.push({ workflow: j.workflow, job: j.job, labels: j.labels, runner_labels: have, release_word: word || undefined });
+      break;
+    }
+  }
+  items.sort((a, b) => (!!b.release_word - !!a.release_word) || (a.workflow + a.job).localeCompare(b.workflow + b.job));
+  return { repo, window_days: 30, items, release_lane: lane };
+}
+
 // handleFleet answers the fleet routes, or returns undefined for others.
-export function handleFleet(method, p, body, mode) {
+export function handleFleet(method, p, body, mode, q) {
+  const jm = p.match(/^\/api\/ui\/repos\/([^/]+)\/([^/]+)\/job-matches$/);
+  if (jm && method === 'GET') return jobMatches(`${decodeURIComponent(jm[1])}/${decodeURIComponent(jm[2])}`.toLowerCase(), q);
   let m = p.match(/^\/api\/ui\/repos\/([^/]+)\/([^/]+)\/(runners|provision|test-workflow)$/);
   if (m) {
     const repo = `${decodeURIComponent(m[1])}/${decodeURIComponent(m[2])}`.toLowerCase();
@@ -134,6 +167,11 @@ export function handleFleet(method, p, body, mode) {
       if ((!/^[a-z][a-z0-9-]{1,31}$/.test(label) || /release|sign|deploy|publish|ship|prod|upload|promote|notar/.test(label) || ['self-hosted', 'linux', 'macos', 'x64', 'arm64'].includes(label) ||
           MACHINES.some(x => x.name === label) || repo.split('/').includes(label))) {
         throw new ApiError(400, 'bad_label', `Extra label "${label}" is not allowed: it should describe a role, such as overflow-ci.`);
+      }
+      if (!body.ack_release_jobs) {
+        const plats = [...new Set(body.machines.map(c => MACHINES.find(x => x.id === c.machine_id)).filter(Boolean).map(x => `${x.os}/${x.arch}`))];
+        const r = jobMatches(repo, new URLSearchParams([['label', label], ...plats.map(x => ['platform', x])]));
+        if (r.release_lane) throw new ApiError(409, 'release_jobs', `These release-lane jobs of ${repo} could run on the new runners: ${r.items.filter(i => i.release_word).map(i => i.workflow + ' / ' + i.job).join(', ')}. Change those workflows first, or acknowledge to continue.`);
       }
       st.request = newRequest(repo, body.machines, Date.now(), label);
       return st.request;

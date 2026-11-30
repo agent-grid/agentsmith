@@ -16,6 +16,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/runnername"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -700,6 +701,70 @@ func TestPlacementScopeFits(t *testing.T) {
 	} {
 		if got := scopeFits(tc.scope, tc.repo); got != tc.want {
 			t.Errorf("scopeFits(%q, %q) = %v", tc.scope, tc.repo, got)
+		}
+	}
+}
+
+// Before submit, the repo's jobs whose labels are all among the new
+// runners' full label set ([self-hosted, OS, arch, role]) are listed: a role
+// label doesn't keep a job asking for a subset away. A release-lane job
+// among them needs an explicit acknowledgement on submit.
+func TestProvisionJobMatches(t *testing.T) {
+	e := newTestEnv(t)
+	e.watch("acme/web")
+	a := e.mustEnroll() // linux/amd64
+	e.login()
+	e.provBeat(a.AgentToken, []string{"acme/web"})
+	now := e.now()
+	for i, j := range []struct{ wf, name, labels string }{
+		{"CI", "test", `["self-hosted","linux"]`},                   // a subset: matches
+		{"CI", "role", `["self-hosted","Linux","x64","ci"]`},        // exactly: matches
+		{"CI", "overflow", `["self-hosted","linux","overflow-ci"]`}, // another role: no
+		{"CI", "gpu", `["self-hosted","gpu"]`},                      // no
+		{"Lint", "lint", `["ubuntu-latest"]`},                       // hosted: no
+		{"Release", "build-linux", `["self-hosted","linux","x64"]`}, // matches, release lane
+		{"Docs", "mac", `["self-hosted","macOS"]`},                  // other platform: no
+	} {
+		if _, err := e.st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, workflow_name, name, status, conclusion, created_at, labels_json)
+			VALUES (?, 1, 'acme/web', ?, ?, 'completed', 'success', ?, ?)`, 300+i, j.wf, j.name, now.Add(-time.Hour).Unix(), j.labels); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jm := decode[api.JobMatches](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/repos/acme/web/job-matches?label=ci&platform=linux/amd64", nil))
+	var got []string
+	for _, m := range jm.Items {
+		got = append(got, m.Workflow+"/"+m.Job+":"+m.ReleaseWord)
+	}
+	if !jm.ReleaseLane || jm.WindowDays != 30 || strings.Join(got, ",") != "Release/build-linux:release,CI/role:,CI/test:" {
+		t.Fatalf("matches %v %+v", got, jm)
+	}
+	// With another role the role job no longer matches; the subsets still do.
+	jm = decode[api.JobMatches](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/repos/acme/web/job-matches?label=overflow-ci&platform=linux/amd64", nil))
+	if len(jm.Items) != 3 || jm.Items[1].Job != "overflow" {
+		t.Fatalf("overflow-ci: %+v", jm.Items)
+	}
+	e.mustStatus(http.StatusBadRequest, "GET", "/api/ui/repos/acme/web/job-matches?platform=windows/amd64", nil)
+	e.mustStatus(http.StatusBadRequest, "GET", "/api/ui/repos/acme/web/job-matches?label=release-x&platform=linux/amd64", nil)
+
+	f := &fakeGitHubRepo{visibility: "private"}
+	e.fakeProvisionGitHub(f)
+	req := api.ProvisionRequest{Token: testPasted, Machines: []api.ProvisionChoice{{MachineID: a.MachineID, Count: 1}}}
+	resp, out := e.do("POST", "/api/ui/repos/acme/web/provision", req)
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(string(out), "release_jobs") || !strings.Contains(string(out), "Release / build-linux") || f.mints.Load() != 0 {
+		t.Fatalf("no ack: %d %s", resp.StatusCode, out)
+	}
+	req.AckReleaseJobs = true
+	e.mustStatus(http.StatusAccepted, "POST", "/api/ui/repos/acme/web/provision", req)
+}
+
+func TestReleaseLaneNames(t *testing.T) {
+	for name, want := range map[string]string{
+		"Release / build-linux": "release", "deploy_prod": "deploy", "Publish to npm": "publish", "Code signing": "sign",
+		"notarize-mac": "notar", "upload-assets": "upload", "Promote": "promot", "Ship it": "ship",
+		"CI / test": "", "Design review": "", "build-linux": "",
+	} {
+		if got := runnername.ReleaseLane(name); got != want {
+			t.Errorf("ReleaseLane(%q) = %q, want %q", name, got, want)
 		}
 	}
 }

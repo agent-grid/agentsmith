@@ -1868,7 +1868,7 @@ export async function handle(method, path, body, mode) {
       return rr[3] === 'runners' ? waitingRepoRunners(repo, base, Date.now()) : waitingTestWorkflow(repo, base);
     }
   }
-  const fleet = handleFleet(method, p, body, mode);
+  const fleet = handleFleet(method, p, body, mode, q);
   if (fleet !== undefined) return fleet;
 
   if (route === 'GET /api/ui/overview') return overview(q, mode);

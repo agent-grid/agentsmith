@@ -76,6 +76,33 @@ type ProvisionRequest struct {
 	// deploy or publish, not a default label, a machine's name or hostname,
 	// a watched repo's name or a reserved runner's label (SPEC.md §3.5).
 	Label string `json:"label,omitempty"`
+	// AckReleaseJobs acknowledges that release-lane jobs of the repo could
+	// run on the new runners (JobMatches.ReleaseLane); required then.
+	AckReleaseJobs bool `json:"ack_release_jobs,omitempty"`
+}
+
+// JobMatches is GET /api/ui/repos/{owner}/{repo}/job-matches: the repo's
+// jobs that could run on new runners with these labels (SPEC.md §3.5). A
+// role label doesn't keep jobs away: GitHub gives a runner every job whose
+// labels it all carries, so any job asking for a subset of the new
+// runners' labels can land there.
+type JobMatches struct {
+	Repo       string     `json:"repo"`
+	WindowDays int        `json:"window_days"` // jobs seen in the last N days only
+	Items      []JobMatch `json:"items"`
+	// ReleaseLane: some listed job's workflow, job or labels has a
+	// release-lane word; submitting then needs ack_release_jobs.
+	ReleaseLane bool `json:"release_lane"`
+}
+
+// JobMatch is one workflow job, its latest label set and the new runner
+// label set (one per chosen platform) that set is a subset of.
+type JobMatch struct {
+	Workflow     string   `json:"workflow"`
+	Job          string   `json:"job"`
+	Labels       []string `json:"labels"`
+	RunnerLabels []string `json:"runner_labels"`
+	ReleaseWord  string   `json:"release_word,omitempty"`
 }
 
 // ProvisionChoice is one chosen machine.
