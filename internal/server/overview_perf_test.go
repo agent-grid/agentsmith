@@ -69,10 +69,15 @@ func perfServerSized(tb testing.TB, size perfSize) *Server {
 // sharedPerf is testWeek, built once per test binary and shared by the
 // tests that only read it (CI took 290 s building one per test under -race).
 // It lives in the private HOME that TestMain removes at the end.
+//
+// New points the store's clock at each new Server's Now, so two tests on the
+// shared store must never run at once: sharedPerfServer holds inUse for the
+// test's whole run, and a t.Parallel() test simply waits its turn.
 var sharedPerf struct {
-	once sync.Once
-	st   *store.Store
-	err  error
+	once  sync.Once
+	st    *store.Store
+	err   error
+	inUse sync.Mutex
 }
 
 // sharedPerfServer is a fresh Server over the shared testWeek store. The
@@ -97,6 +102,8 @@ func sharedPerfServer(tb testing.TB) *Server {
 	if sharedPerf.err != nil {
 		tb.Fatal(sharedPerf.err)
 	}
+	sharedPerf.inUse.Lock()
+	tb.Cleanup(sharedPerf.inUse.Unlock)
 	return perfServerOn(tb, sharedPerf.st)
 }
 
@@ -332,6 +339,26 @@ func seedLiveShapes(ctx context.Context, st *store.Store, now time.Time) error {
 		}
 		if err := hosted(j.status, now.Add(-j.created*time.Hour), now.Add(-j.started*time.Hour), done, now.Add(-j.syncedAgo*time.Hour)); err != nil {
 			return err
+		}
+	}
+	// At each window's start (1h, 24h, 7d): outside jobs from before it that
+	// end 1 s and 3 min into it, one that ends exactly on it (out: it did not
+	// run into the window), and two GitHub stopped confirming: last seen 5 min
+	// into the window (in) and 10 min before it (out). A query cut a few
+	// minutes short, or one that ignores confirmation, misses or keeps them.
+	for _, w := range []time.Duration{time.Hour, 24 * time.Hour, 7 * 24 * time.Hour} {
+		start := now.Add(-w)
+		created, started := start.Add(-2*time.Hour), start.Add(-time.Hour)
+		for _, end := range []time.Duration{time.Second, 3 * time.Minute, 0} {
+			done := start.Add(end)
+			if err := hosted("completed", created, started, &done, now); err != nil {
+				return err
+			}
+		}
+		for _, seen := range []time.Duration{5 * time.Minute, -10 * time.Minute} {
+			if err := hosted("in_progress", created, started, nil, start.Add(seen)); err != nil {
+				return err
+			}
 		}
 	}
 	// A revoked machine whose samples stay stored: every read leaves them out.
@@ -617,7 +644,7 @@ func TestEarlierOutsideJobsSame(t *testing.T) {
 	s := sharedPerfServer(t)
 	ctx := context.Background()
 	now := s.Now().UTC()
-	for _, d := range []time.Duration{time.Hour, 24 * time.Hour} {
+	for _, d := range []time.Duration{time.Hour, 24 * time.Hour, 7 * 24 * time.Hour} {
 		from := now.Add(-d)
 		all, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from.Add(-72 * time.Hour), To: from.Add(-time.Second)})
 		if err != nil {
@@ -628,7 +655,9 @@ func TestEarlierOutsideJobsSame(t *testing.T) {
 			t.Fatal(err)
 		}
 		want, got := runningAfter(all, from), runningAfter(narrow, from)
-		if len(want) == 0 || !reflect.DeepEqual(got, want) {
+		// At least the three edge jobs that run into the window (1 s and
+		// 3 min in, and the one confirmed 5 min in).
+		if len(want) < 3 || !reflect.DeepEqual(got, want) {
 			t.Fatalf("%v: %d jobs, want %d", d, len(got), len(want))
 		}
 	}
