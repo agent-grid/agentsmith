@@ -228,12 +228,19 @@ func gitHubJobInProgress(ctx context.Context, q queryer, id string) (bool, error
 }
 
 // runnerScopeFits: runner alias a can have run job j. GitHub numbers repo
-// runners (ids and names) per repository, so an id or name match counts
-// only for a runner registered to j's repo or, as an org runner, its owner
-// (#186). A runner with no recorded scope still counts, so these checks
-// stay on the side of withholding "safe".
+// runners (ids and names) per repository, so an id or name match counts for
+// a runner registered to another repo only when that is certain (#186): a
+// well-formed owner/repo scope must be j's repo. Any other scope is unknown
+// and still counts, so these checks stay on the side of withholding "safe":
+// empty, malformed, or without a slash. A bare owner (an org runner) cannot
+// be told apart from the systemd unit-name form discovery records for an
+// observed runner (actions.runner.<owner>-<repo>.<name>.service gives
+// "<owner>-<repo>"), so both are unknown.
 func runnerScopeFits(a string) string {
-	return `(` + a + `.scope = '' OR LOWER(` + a + `.scope) = j.repo OR LOWER(` + a + `.scope) = substr(j.repo, 1, instr(j.repo, '/') - 1))`
+	sc := a + `.scope`
+	known := `(instr(` + sc + `, '/') > 1 AND substr(` + sc + `, instr(` + sc + `, '/') + 1) <> ''
+		AND instr(substr(` + sc + `, instr(` + sc + `, '/') + 1), '/') = 0 AND ` + sc + ` NOT GLOB '*[^A-Za-z0-9._/-]*')`
+	return `(NOT ` + known + ` OR LOWER(` + sc + `) = j.repo)`
 }
 
 // runnerMatchesJob: runner alias a is the runner GitHub says runs job j.

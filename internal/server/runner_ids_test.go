@@ -103,4 +103,41 @@ func TestRunnerIDsRepeatAcrossRepos(t *testing.T) {
 	if busy, err := e.st.GitHubJobInProgress(t.Context(), apiM.MachineID); err != nil || busy {
 		t.Fatalf("build-2 has no acme/web runner, but job 402 counts for it: %v %v", busy, err)
 	}
+
+	// A runner whose scope isn't a well-formed owner/repo is unknown and
+	// matches by id or name, as an empty scope does: here an observed runner
+	// found through its systemd unit (actions.runner.acme-web.web-5.service)
+	// with scope "acme-web". Its in-progress acme/web job is seen, so the
+	// drain is never told "safe" by mistake, and build-2's acme/api runners
+	// still don't match.
+	unit := e.mustEnroll()
+	rf.beat(unit, "linux", "amd64",
+		api.RunnerState{RootHash: "ccccccccccc1", Name: "web-5", Scope: "acme-web", Listener: true, Busy: true})
+	if _, err := e.st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, workflow_name, name, status, created_at, started_at, runner_id, runner_name, labels_json, synced_at)
+		VALUES (403, 1, 'acme/web', 'CI', 'lint', 'in_progress', ?, ?, 25, 'web-5', '["self-hosted","linux"]', ?)`,
+		now.Add(-2*time.Minute).Unix(), now.Add(-time.Minute).Unix(), now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	obs, err := e.st.ObservedRunnersWithGitHubJob(t.Context(), unit.MachineID)
+	if err != nil || !obs["ccccccccccc1"] {
+		t.Fatalf("unit-name scope: the observed runner's acme/web job isn't matched: %v %v", obs, err)
+	}
+	if busy, err := e.st.GitHubJobInProgress(t.Context(), apiM.MachineID); err != nil || busy {
+		t.Fatalf("build-2 after the unit-name runner: %v %v", busy, err)
+	}
+	for _, scope := range []string{"acme", "", "acme/web/extra", "acme/we b"} {
+		if _, err := e.st.DB.Exec(`UPDATE runners SET scope=? WHERE machine_id=?`, scope, unit.MachineID); err != nil {
+			t.Fatal(err)
+		}
+		if obs, err := e.st.ObservedRunnersWithGitHubJob(t.Context(), unit.MachineID); err != nil || !obs["ccccccccccc1"] {
+			t.Fatalf("scope %q is unknown and must match: %v %v", scope, obs, err)
+		}
+	}
+	// A well-formed scope of another repo never matches.
+	if _, err := e.st.DB.Exec(`UPDATE runners SET scope='acme/api' WHERE machine_id=?`, unit.MachineID); err != nil {
+		t.Fatal(err)
+	}
+	if obs, err := e.st.ObservedRunnersWithGitHubJob(t.Context(), unit.MachineID); err != nil || obs["ccccccccccc1"] {
+		t.Fatalf("scope acme/api matched an acme/web job: %v %v", obs, err)
+	}
 }
