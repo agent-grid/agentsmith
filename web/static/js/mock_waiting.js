@@ -18,6 +18,7 @@
 //
 // classify() is the mock server's stand-in for internal/routing.Classify
 // and Explain; the dashboard itself never matches labels.
+import { releaseLane } from './labels.js';
 
 export const WAITING_MODE = 'waiting';
 export const SATURATED_MODE = 'saturated';
@@ -340,10 +341,15 @@ export function addConsent(w, hosts) {
   const eqi = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
   for (const g of (w && w.groups) || []) {
     if (!g.ask || (g.ask.labels || []).length > 1 || !['no_match', 'org_only', 'busy', 'saturated'].includes(g.cause)) continue;
+    // Never for release jobs: a reserved runner matches, or a label is a release word.
+    if ((g.reserved_possible || []).length || (g.matching || []).some(x => x.reserved) || g.labels.some(l => releaseLane(l))) continue;
+    const owner = g.repo.split('/')[0];
     const role = (g.ask.labels || [])[0] || 'ci';
     const out = [];
     for (const m of hosts) {
       if (!m.idle || m.reserved || (m.pressure || []).length || (g.matching || []).some(x => x.machine_id === m.machine_id)) continue;
+      // Only machines whose runners are all repo runners of the same owner.
+      if ((m.scopes || []).some(s => !/^[^/]+\/[^/]+$/.test(s) || s.split('/')[0].toLowerCase() !== owner.toLowerCase())) continue;
       if ((g.ask.os && !eqi(g.ask.os, m.os)) || (g.ask.arch && !eqi(g.ask.arch, m.arch))) continue;
       const allowed = m.orders && m.orders[g.repo];
       const reason = !m.orders ? 'provision_off' : !allowed ? 'repo_not_allowed' : !allowed.includes(role) ? 'role_not_allowed' : '';
@@ -400,7 +406,7 @@ function picture(now, only = null) {
   // No fixture machine takes runner orders yet.
   addConsent(pic.waiting, MACHINES.map(m => {
     const rs = RUNNERS.filter(r => MACHINES[r.machine] === m);
-    return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch), idle: !rs.some(r => r.busy),
+    return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch), idle: !rs.some(r => r.busy), scopes: rs.map(r => r.scope || ''),
       reserved: rs.some(r => r.labels.some(l => /(^|[-_.])releases?($|[-_.])/i.test(l))), pressure: machinePressure(m.host, latestOf(m, false)).pressure, orders: null };
   }));
   return pic;
@@ -510,6 +516,10 @@ function machine(m, now, pic) {
     spark_t: hours.map(iso), cpu_spark: hours.map((t, i) => (busy ? 40 + (i % 5) * 6 : 5 + (i % 3))), mem_spark: sparkTo(hours, 45, m.latest ? (m.latest.mem_used / m.host.mem_total) * 100 : 45),
     disk_spark: sparkTo(hours, 37.5, m.latest ? (m.latest.disk_used / m.latest.disk_total) * 100 : 37.5),
   };
+  // No fixture machine takes runner orders yet (Machine.runner_orders, #192).
+  const repo = rs.map(r => r.scope).find(s => /^[^/]+\/[^/]+$/.test(s || '')) || '';
+  out.runner_orders = { state: 'off', allow: [], ...(repo ? { repo } : {}),
+    allow_command: `sudo agentsmith agent provision allow ${repo || 'OWNER/REPO'} --labels ci` };
   if (pm.cant) out.idle_cant_take = pm.cant;
   if (pm.labels.length) out.reserved_labels = pm.labels;
   if (pm.waiting) out.waiting = pm.waiting;

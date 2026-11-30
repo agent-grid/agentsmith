@@ -3,15 +3,41 @@
 // the exact command (repo form, never the owner form) and how to undo it.
 import { h } from './dom.js';
 import * as kit from './kit/index.js';
-import { INVALID_ENTRY, safeProvisionCommand } from './labels.js';
+import { INVALID_ENTRY, safeProvisionCommand, provisionDeny, validRepo } from './labels.js';
 
 const PLACEHOLDER_ALLOW = 'sudo agentsmith agent provision allow OWNER/REPO --labels ci';
-// checked: a server-sent provision command, re-checked (the placeholder is
-// a constant), else ''.
-const checked = cmd => (cmd === PLACEHOLDER_ALLOW ? cmd : safeProvisionCommand(cmd));
+const PLACEHOLDER_DENY = 'sudo agentsmith agent provision deny OWNER/REPO';
+// checked: a server-sent provision command, re-checked (the placeholders
+// are constants), else ''.
+const checked = cmd => (cmd === PLACEHOLDER_ALLOW || cmd === PLACEHOLDER_DENY ? cmd : safeProvisionCommand(cmd));
 const box = (cmd, opts) => (checked(cmd) ? kit.commandBox({ ...opts, text: cmd }) : h('p', { class: 'small msg warn' }, INVALID_ENTRY));
 
-// ordersWords is the short state: "Runner orders: off", "Runner orders: on
+// ordersShort is the Machines row's line, kept short so the table fits at
+// 1280 px: "Runner orders: off", "Runner orders: on · 2 repos". The tip and
+// the machine page say it in full.
+export function ordersShort(o) {
+  if (!o) return '';
+  if (o.state !== 'on') return ordersWords(o);
+  const n = (o.allow || []).length;
+  return `Runner orders: on · ${n === 1 ? o.allow[0].entry : `${n} entries`}`;
+}
+
+// ordersSentence is the machine page's first line, a full sentence.
+export function ordersSentence(o) {
+  if (!o) return '';
+  switch (o.state) {
+    case 'on':
+      return `This machine takes runner orders from the dashboard for ${(o.allow || []).map(e => `${e.entry} (roles ${(e.roles || []).join(', ')})`).join(' and ')}. A person at the machine allowed it; the dashboard can't change that list.`;
+    case 'root':
+      return 'This machine takes no runner orders: its agent runs as root, so it only watches runners.';
+    case 'too_old':
+      return 'This machine can\'t take runner orders until its agent is upgraded.';
+    default:
+      return 'This machine takes no runner orders from the dashboard yet: a person at the machine has to allow it first.';
+  }
+}
+
+// ordersWords is the full state: "Runner orders: off", "Runner orders: on
 // for acme/web: roles ci, overflow-ci".
 export function ordersWords(o) {
   if (!o) return '';
@@ -43,9 +69,11 @@ export function ordersHelp(o, { id } = {}) {
     out.push(h('p', { class: 'small' }, 'To undo it:'));
     o.deny_commands.forEach((c, i) => out.push(box(c, { label: 'Copy the deny command', id: id ? `${id}-deny-${i}` : undefined })));
   } else {
-    out.push(h('p', { class: 'small muted' }, `To undo it later: sudo agentsmith agent provision deny ${o.repo || 'OWNER/REPO'}.`));
+    // Its own code box, so no trailing period is ever copied.
+    out.push(h('p', { class: 'small muted' }, 'To undo it later:'),
+      box(o.repo ? provisionDeny(o.repo) : PLACEHOLDER_DENY, { label: 'Copy the deny command', id: id ? `${id}-undo` : undefined }));
   }
-  return out;
+  return [h('div', { class: 'orders-help' }, out)];
 }
 
 const CONSENT_REASON = {
@@ -59,9 +87,25 @@ export function consentWords(c, repo) {
   return `${c.machine} is idle and could host ${c.role} runners for ${repo}, but it ${why}. On ${c.machine}, as root:`;
 }
 
-// consentLines: at most max machines, each its words and the command.
+// addRunnersLink: after consent the runners still need adding (slot 2 on
+// #205): a link to the existing flow, never an automatic add.
+export function addRunnersLink(repo) {
+  const r = String(repo || '').toLowerCase();
+  if (!validRepo(r)) return null;
+  const [owner, name] = r.split('/');
+  return h('div', { class: 'small consent-then' }, 'Then add the runners: ',
+    h('a', { href: `#/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}?fleet=1` }, `Repos → ${r} → Run this repo on my fleet`));
+}
+
+// consentLines: at most max machines, each its words and the command, then
+// one link to add the runners once a machine allows it.
 export function consentLines(g, max = 2) {
-  return (g.consent || []).slice(0, max).map((c, i) =>
+  const lines = (g.consent || []).slice(0, max).map((c, i) =>
     h('div', { class: 'consent-line' }, h('span', { class: 'small' }, consentWords(c, g.repo)),
       box(c.command, { label: `Copy the allow command for ${c.machine}`, id: `consent-${c.machine_id}-${i}` })));
+  if (lines.length) {
+    const link = addRunnersLink(g.repo);
+    if (link) lines.push(link);
+  }
+  return lines;
 }

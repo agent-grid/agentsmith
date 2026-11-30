@@ -16,13 +16,18 @@ const DEFAULT_LABELS = new Set(['self-hosted', 'linux', 'macos', 'windows', 'x64
 // tokens; unambiguous stems at the start (and some at the end) of a part.
 // So ios-release, prod-ci and signing are refused; signal-ci, product-ci and
 // design-ci pass.
-const TOKENS = ['sign', 'signs', 'signed', 'signer', 'signers', 'signing', 'prod', 'prods', 'production',
+const TOKENS = ['sign', 'signs', 'signed', 'signer', 'signers', 'signing', 'prod', 'prods', 'production', 'prd',
   'ship', 'ships', 'shipped', 'shipping', 'shipit', 'promote', 'promotes', 'promoted', 'promotion', 'codesign'];
 const STEMS = ['release', 'deploy', 'publish', 'upload', 'notar', 'codesign', 'signing', 'promot'];
 const SUFFIXES = ['release', 'deploy', 'publish', 'upload', 'codesign'];
+// A fixed word followed by a platform word in one part (prodmac, shipios,
+// signmac) counts too; trailing digits never hide one (prod1, ship2).
+const PLATFORMS = ['mac', 'macos', 'osx', 'ios', 'ipados', 'tvos', 'watchos', 'linux', 'win', 'windows', 'android', 'arm', 'arm64', 'x64', 'x86', 'amd64'];
 export function releaseWord(l) {
   for (const part of l.toLowerCase().split('-')) {
-    const w = TOKENS.find(x => part === x) || STEMS.find(x => part.startsWith(x)) || SUFFIXES.find(x => part.endsWith(x));
+    const bare = part.replace(/[0-9]+$/, '');
+    const w = TOKENS.find(x => bare === x || (bare.startsWith(x) && PLATFORMS.includes(bare.slice(x.length))))
+      || STEMS.find(x => part.startsWith(x)) || SUFFIXES.find(x => part.endsWith(x));
     if (w) return w;
   }
   return '';
@@ -89,9 +94,16 @@ export function safeRunsOn(line) {
 
 // releaseLane is the release-lane word in a workflow, job or label name ("Release
 // / build-linux", "deploy_prod"), split on anything not a letter or digit.
+// Look-alikes are folded first (NFKC, then Cyrillic and Greek letters that
+// look Latin); a word still mixing ASCII and other letters is "mixed-script".
+const CONFUSABLES = { а: 'a', в: 'b', е: 'e', ё: 'e', к: 'k', м: 'm', н: 'h', о: 'o', р: 'p', с: 'c', т: 't', у: 'y', х: 'x', і: 'i', ї: 'i', ј: 'j',
+  ѕ: 's', ԁ: 'd', ԛ: 'q', ԝ: 'w', һ: 'h', ɡ: 'g', ı: 'i', α: 'a', β: 'b', ε: 'e', η: 'n', ι: 'i', κ: 'k', ν: 'v', ο: 'o', ρ: 'p', τ: 't', υ: 'u', χ: 'x', ω: 'w' };
 export function releaseLane(name) {
-  for (const part of String(name).toLowerCase().split(/[^a-z0-9]+/)) {
-    const w = part && releaseWord(part);
+  const folded = [...String(name).normalize('NFKC').toLowerCase()].map(c => CONFUSABLES[c] || c).join('');
+  for (const part of folded.split(/[^\p{L}\p{N}]+/u)) {
+    if (!part) continue;
+    if (/[a-z]/.test(part) && /[^\x00-\x7f]/.test(part) && /\p{L}/u.test(part.replace(/[a-z0-9]/g, ''))) return 'mixed-script';
+    const w = releaseWord(part);
     if (w) return w;
   }
   return '';

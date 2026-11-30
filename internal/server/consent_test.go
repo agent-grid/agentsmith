@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"strings"
@@ -119,15 +120,17 @@ func TestWaitingConsent(t *testing.T) {
 	}
 }
 
+func okRole(string, string) (string, error) { return "", nil }
+
 // A group asking for two labels beyond the platform, or for one that can't
 // be a role, gets no consent suggestion: new runners carry exactly one role.
 func TestWaitingConsentNeedsOneValidRole(t *testing.T) {
 	ag := api.WaitingGroup{Repo: "acme/web", Cause: api.WaitingNoMatch, Ask: &api.WaitingAsk{OS: "macOS", Labels: []string{"a-ci", "b-ci"}}}
-	if err := consentFor(&ag, nil, nil, nil); err != nil || ag.Consent != nil {
+	if err := consentFor(&ag, nil, nil, nil, okRole, nil); err != nil || ag.Consent != nil {
 		t.Fatal("two labels")
 	}
 	ag.Ask.Labels = []string{"release-mac"}
-	if err := consentFor(&ag, nil, nil, nil); err != nil || ag.Consent != nil {
+	if err := consentFor(&ag, nil, nil, nil, okRole, nil); err != nil || ag.Consent != nil {
 		t.Fatal("release role")
 	}
 }
@@ -150,5 +153,86 @@ func TestConsentCommandsRefuseInjectedFacts(t *testing.T) {
 	if o := runnerOrders(m, store.ProvisionFact{Advertised: true, Allow: []string{"acme/web"}, Roles: map[string][]string{"acme/web": {"ci"}}}, "acme/web"); o.Invalid ||
 		o.AllowCommand != "sudo agentsmith agent provision allow acme/web --labels ci" || o.DenyCommands[0] != "sudo agentsmith agent provision deny acme/web" {
 		t.Fatalf("valid: %+v", o)
+	}
+}
+
+// Security review on #205 (Medium): no consent suggestion for a group a
+// reserved runner matches (here or anywhere in the fleet), a group with a
+// release-lane label, a role the server's full checks refuse, or on a
+// machine with another owner's runner, an org runner or a runner of
+// unknown scope.
+func TestWaitingConsentMedium(t *testing.T) {
+	f := newWaitingFixture(t) // acme/web waits for [self-hosted, macos, mac-ci]
+	e := f.e
+	clean, other, org, unknown := e.mustEnroll(), e.mustEnroll(), e.mustEnroll(), e.mustEnroll()
+	e.consentBeat(clean, "mini-clean", "darwin", "arm64", calmSample, nil, nil,
+		api.RunnerState{RootHash: "e00000000001", Name: "c1", Scope: "acme/api", Listener: true})
+	e.consentBeat(other, "mini-other", "darwin", "arm64", calmSample, nil, nil,
+		api.RunnerState{RootHash: "e00000000002", Name: "o1", Scope: "other-org/site", Listener: true})
+	e.consentBeat(org, "mini-org", "darwin", "arm64", calmSample, nil, nil,
+		api.RunnerState{RootHash: "e00000000003", Name: "g1", Scope: "acme", Listener: true})
+	e.consentBeat(unknown, "mini-unknown", "darwin", "arm64", calmSample, nil, nil,
+		api.RunnerState{RootHash: "e00000000004", Name: "u1", Scope: "acme-web", Listener: true})
+	consent := func() []string {
+		ov := decode[api.Overview](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
+		var ids []string
+		for _, g := range ov.Waiting.Groups {
+			for _, c := range g.Consent {
+				ids = append(ids, c.MachineID)
+			}
+		}
+		return ids
+	}
+	if got := consent(); len(got) != 1 || got[0] != clean.MachineID {
+		t.Fatalf("only the same-owner machine: %v", got)
+	}
+	// A reserved runner anywhere in the fleet that matches the group: none.
+	e.consentBeat(f.rel, "release-1", "darwin", "arm64", calmSample, nil, nil,
+		api.RunnerState{RootHash: "bbbbbbbbbbb1", Name: "release-1-a", Scope: "acme/web", Managed: true, Listener: true, Labels: []string{"acme-release", "mac-ci", "macos"}})
+	if got := consent(); len(got) != 0 {
+		t.Fatalf("reserved match: %v", got)
+	}
+
+	ag := api.WaitingGroup{Repo: "acme/web", Cause: api.WaitingNoMatch, Labels: []string{"self-hosted", "macOS", "ios-release"},
+		Ask: &api.WaitingAsk{OS: "macOS", Labels: []string{"ios-release"}}}
+	if err := consentFor(&ag, nil, nil, nil, okRole, nil); err != nil || ag.Consent != nil {
+		t.Fatal("release label")
+	}
+	refuse := func(string, string) (string, error) { return "is a machine's name", nil }
+	ag = api.WaitingGroup{Repo: "acme/web", Cause: api.WaitingNoMatch, Labels: []string{"self-hosted", "macOS", "build-1"},
+		Ask: &api.WaitingAsk{OS: "macOS", Labels: []string{"build-1"}}}
+	if err := consentFor(&ag, nil, nil, nil, refuse, nil); err != nil || ag.Consent != nil {
+		t.Fatal("role refused by the server checks")
+	}
+}
+
+// Devin slot 1 on #205: (a) a machine with an order in progress for the
+// repo isn't suggested again; (c) the command keeps every role the machine
+// already accepts for the repo, through an owner entry too, and adds the
+// group's role.
+func TestWaitingConsentInProgressAndKeepsRoles(t *testing.T) {
+	f := newWaitingFixture(t)
+	e := f.e
+	busyMac, ownerMac := e.mustEnroll(), e.mustEnroll()
+	e.consentBeat(busyMac, "mini-busy", "darwin", "arm64", calmSample, nil, nil)
+	e.consentBeat(ownerMac, "mini-owner", "darwin", "arm64", calmSample, []string{"acme"}, map[string][]string{"acme": {"ci", "spare-ci"}})
+	now := e.now()
+	if err := e.st.CreateProvisionRequest(context.Background(), store.ProvisionCreate{Request: store.ProvisionRequestRow{
+		ID: "0123456789abcdef0123456789abcdef", Repo: "acme/web", CreatedAt: now, CreatedBy: store.ActorDashboard, Labels: []string{"mac-ci"},
+		Orders: []store.ProvisionOrderRow{{ID: "fedcba9876543210fedcba9876543210", MachineID: busyMac.MachineID, Kind: api.ProvisionAdd,
+			Count: 1, Labels: []string{"mac-ci"}, ExpiresAt: now.Add(time.Hour)}},
+	}, Actor: store.ActorDashboard}); err != nil {
+		t.Fatal(err)
+	}
+	ov := decode[api.Overview](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
+	got := map[string]string{}
+	for _, c := range ov.Waiting.Groups[0].Consent {
+		got[c.MachineID] = c.Command
+	}
+	if _, ok := got[busyMac.MachineID]; ok {
+		t.Fatalf("in progress suggested: %v", got)
+	}
+	if got[ownerMac.MachineID] != "sudo agentsmith agent provision allow acme/web --labels ci,spare-ci,mac-ci" {
+		t.Fatalf("owner entry roles: %v", got)
 	}
 }

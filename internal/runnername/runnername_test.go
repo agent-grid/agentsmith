@@ -76,6 +76,8 @@ func TestRoleLabel(t *testing.T) {
 		"deploy", "pre-deploy", "autodeploy", "publish-npm", "ship", "ship-ios", "shipping", "prod", "prod-ci",
 		"production", "upload", "uploads-ci", "promote", "promotion", "notarize", "mac-notary",
 		"signed", "signer", "ships", "shipped", "promoted", "releases", "deploying", "publisher", "codesign-mac", "mac-codesign",
+		// #205 security Low: trailing digits, prd, fixed word + platform
+		"prod1", "ship2", "sign2", "promote2", "prd", "prd-ci", "prodmac", "shipios", "signmac", "productionmac", "prdlinux",
 		// defaults
 		"self-hosted", "linux", "macos", "windows", "x64", "arm64", "arm",
 		// set by Agent Smith itself
@@ -134,5 +136,19 @@ func TestValidateLabels(t *testing.T) {
 	}
 	if !Label("agentsmith") || !Label("as-gpu") || !Label("overflow-ci") || Label("release") || Label("ci.fast") {
 		t.Fatal("Label")
+	}
+}
+
+// Job and workflow names are folded before matching: look-alike letters,
+// fullwidth forms and ligatures can't hide a release word; a word still
+// mixing scripts is flagged.
+func TestReleaseLaneFolds(t *testing.T) {
+	for name, want := range map[string]string{
+		"R\u0435lease / build": "release", "\uff32\uff25\uff2c\uff25\uff21\uff33\uff25": "release", "\u0440rod deploy": "prod",
+		"Rel\u00e9ase": "mixed-script", "CI / test": "", "\u65e5\u672c \u30c6\u30b9\u30c8": "", "Code \ufb01x": "", "s\u0456gn": "sign",
+	} {
+		if got := ReleaseLane(name); got != want {
+			t.Errorf("ReleaseLane(%q) = %q, want %q", name, got, want)
+		}
 	}
 }

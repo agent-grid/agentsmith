@@ -105,9 +105,29 @@ func consentRepo(runners []store.RunnerRow, machineID string, watched []string) 
 // the platform, or for a label that can't be a role, gets none: new
 // runners carry exactly one role.
 func consentFor(ag *api.WaitingGroup, machines []routeMachine, facts map[string]store.ProvisionFact,
-	pressureOf func(routeMachine) (pressureFacts, error)) error {
+	pressureOf func(routeMachine) (pressureFacts, error), roleCheck func(role, repo string) (string, error),
+	inProgress map[[2]string]bool) error {
 	if ag.Ask == nil || len(ag.Ask.Labels) > 1 {
 		return nil
+	}
+	// Release jobs wait for their own runner (security review, #205): no
+	// suggestion when a reserved runner matches the group, here or as a
+	// possible org runner, anywhere in the fleet, or when a label has a
+	// release-lane word.
+	if len(ag.ReservedPossible) > 0 || slices.ContainsFunc(ag.Matching, func(m api.WaitingMachine) bool { return m.Reserved > 0 }) {
+		return nil
+	}
+	for _, l := range ag.Labels {
+		if runnername.ReleaseLane(l) != "" {
+			return nil
+		}
+	}
+	for _, m := range machines {
+		for _, r := range m.runners {
+			if ok, _ := routing.Match(r.labels, ag.Labels); ok && routing.Reserved(r.labels) {
+				return nil
+			}
+		}
 	}
 	switch ag.Cause {
 	case api.WaitingNoMatch, api.WaitingOrgOnly, api.WaitingBusy, api.WaitingSaturated:
@@ -117,16 +137,26 @@ func consentFor(ag *api.WaitingGroup, machines []routeMachine, facts map[string]
 	role := runnername.DefaultRole
 	if len(ag.Ask.Labels) == 1 {
 		role = ag.Ask.Labels[0]
-		if runnername.RoleLabel(role) != nil {
-			return nil
-		}
 	}
+	// The server's full role checks, as a provision request would apply
+	// them: the rule, no machine, repo or owner name, no reserved label.
+	if msg, err := roleCheck(role, ag.Repo); err != nil {
+		return err
+	} else if msg != "" {
+		return nil
+	}
+	owner := strings.ToLower(repoOwner(ag.Repo))
 	matching := map[string]bool{}
 	for _, mm := range ag.Matching {
 		matching[mm.MachineID] = true
 	}
 	for _, m := range machines {
 		if !m.serving() || m.drained || matching[m.row.ID] || m.row.Host.RunsAsRoot {
+			continue
+		}
+		// An order for this repo is already on its way there: consent was
+		// given, the runners are coming (Devin slot 1 on #205).
+		if inProgress[[2]string{m.row.ID, strings.ToLower(ag.Repo)}] {
 			continue
 		}
 		if !slices.Contains([]string{"darwin", "linux"}, strings.ToLower(m.row.Host.OS)) {
@@ -139,6 +169,15 @@ func consentFor(ag *api.WaitingGroup, machines []routeMachine, facts map[string]
 			continue
 		}
 		idle, managed, reserved := true, 0, false
+		// Never steer an admin into merging trust between owners: skip a
+		// machine with a runner of another owner's repo, an org runner
+		// (group access unknown) or a runner of unknown scope.
+		if slices.ContainsFunc(m.runners, func(r routeRunner) bool {
+			ro, name, ok := strings.Cut(strings.ToLower(r.scope), "/")
+			return !ok || name == "" || strings.Contains(name, "/") || !provcmd.ValidRepo(ro+"/"+name) || ro != owner
+		}) {
+			continue
+		}
 		for _, r := range m.runners {
 			if r.busy {
 				idle = false

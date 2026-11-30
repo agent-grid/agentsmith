@@ -786,7 +786,7 @@ function consentHosts(data, now) {
   return data.machines.filter(m => machineOnline(m, now) && !hasDrain(m)).map(m => {
     const rs = data.runners.filter(r => runnerMachine(r) === m);
     return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch),
-      idle: !rs.some(r => runnerBusy(data, r, now)), reserved: rs.some(r => (r.labels || []).some(l => /(^|[-_.])releases?($|[-_.])/i.test(l))),
+      idle: !rs.some(r => runnerBusy(data, r, now)), scopes: rs.map(r => r.scope || ''), reserved: rs.some(r => (r.labels || []).some(l => /(^|[-_.])releases?($|[-_.])/i.test(l))),
       pressure: [], orders: MOCK_ORDERS[m.id] || null };
   });
 }

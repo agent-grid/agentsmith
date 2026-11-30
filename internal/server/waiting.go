@@ -80,6 +80,21 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 	if err != nil {
 		return out, err
 	}
+	settings, err := s.Store.Settings(ctx)
+	if err != nil {
+		return out, err
+	}
+	roleCheck := func(role, repo string) (string, error) {
+		return s.roleProblem(ctx, role, repo, settings.WatchedRepos)
+	}
+	open, err := s.Store.OpenOrders(ctx)
+	if err != nil {
+		return out, err
+	}
+	inProgress := map[[2]string]bool{} // machine id, repo
+	for _, o := range open {
+		inProgress[[2]string{o.MachineID, strings.ToLower(o.Repo)}] = true
+	}
 	w := routing.Classify(runners, jobs)
 	out.reserved = w.Reserved
 	fleetWaits := false
@@ -102,7 +117,7 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 		if err := explainGroup(&ag, g, runners, hosts, pressureOf); err != nil {
 			return out, err
 		}
-		if err := consentFor(&ag, machines, facts, pressureOf); err != nil {
+		if err := consentFor(&ag, machines, facts, pressureOf, roleCheck, inProgress); err != nil {
 			return out, err
 		}
 		out.now.Groups = append(out.now.Groups, ag)

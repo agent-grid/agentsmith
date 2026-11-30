@@ -13,8 +13,10 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // MaxIndex bounds n in <os>-<arch>-<n>.
@@ -54,8 +56,12 @@ var defaultLabels = map[string]bool{
 // refused while signal-ci, product-ci and design-ci pass. A backstop only:
 // each machine's allowlist names the roles it accepts.
 var (
-	roleTokens = []string{"sign", "signs", "signed", "signer", "signers", "signing", "prod", "prods", "production",
+	roleTokens = []string{"sign", "signs", "signed", "signer", "signers", "signing", "prod", "prods", "production", "prd",
 		"ship", "ships", "shipped", "shipping", "shipit", "promote", "promotes", "promoted", "promotion", "codesign"}
+	// platformWords may follow a fixed word in one part: prodmac, shipios,
+	// signmac are refused like prod-mac.
+	platformWords = []string{"mac", "macos", "osx", "ios", "ipados", "tvos", "watchos", "linux", "win", "windows",
+		"android", "arm", "arm64", "x64", "x86", "amd64"}
 	roleStems    = []string{"release", "deploy", "publish", "upload", "notar", "codesign", "signing", "promot"}
 	roleSuffixes = []string{"release", "deploy", "publish", "upload", "codesign"}
 )
@@ -63,8 +69,10 @@ var (
 // releaseWord is the release-lane word in label, "" when none.
 func releaseWord(label string) string {
 	for _, part := range strings.Split(strings.ToLower(label), "-") {
+		// Trailing digits don't hide a word: prod1, ship2, sign2.
+		bare := strings.TrimRight(part, "0123456789")
 		for _, w := range roleTokens {
-			if part == w {
+			if bare == w || (strings.HasPrefix(bare, w) && slices.Contains(platformWords, bare[len(w):])) {
 				return w
 			}
 		}
@@ -263,13 +271,60 @@ func containsString(list []string, s string) bool {
 // "" when none: the same rule as for role labels, with the name split on
 // anything that is not a letter or digit ("Release / build-linux",
 // "deploy_prod", "Publish to npm").
+//
+// The name is folded first, so a look-alike letter can't hide a word: the
+// compatibility forms NFKC would fold (fullwidth Latin, ligatures) and the
+// Cyrillic and Greek letters that look like Latin ones become ASCII. A word
+// that still mixes ASCII letters with other letters is reported as
+// "mixed-script": a release lane can't be told apart from a disguise.
 func ReleaseLane(name string) string {
-	for _, part := range strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+	for _, part := range strings.FieldsFunc(foldName(name), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	}) {
+		ascii, other := false, false
+		for _, r := range part {
+			if r < 0x80 {
+				ascii = ascii || unicode.IsLetter(r)
+			} else if unicode.IsLetter(r) {
+				other = true
+			}
+		}
+		if ascii && other {
+			return "mixed-script"
+		}
 		if w := releaseWord(part); w != "" {
 			return w
 		}
 	}
 	return ""
+}
+
+// confusables are letters that look like ASCII ones (Cyrillic, Greek,
+// Latin small capitals), folded to ASCII lower case.
+var confusables = map[rune]rune{
+	'а': 'a', 'в': 'b', 'е': 'e', 'ё': 'e', 'к': 'k', 'м': 'm', 'н': 'h', 'о': 'o', 'р': 'p', 'с': 'c', 'т': 't', 'у': 'y', 'х': 'x',
+	'і': 'i', 'ї': 'i', 'ј': 'j', 'ѕ': 's', 'ԁ': 'd', 'ԛ': 'q', 'ԝ': 'w', 'һ': 'h', 'ɡ': 'g', 'ⅼ': 'l', 'ı': 'i',
+	'α': 'a', 'β': 'b', 'ε': 'e', 'η': 'n', 'ι': 'i', 'κ': 'k', 'ν': 'v', 'ο': 'o', 'ρ': 'p', 'τ': 't', 'υ': 'u', 'χ': 'x', 'ω': 'w',
+	'ᴀ': 'a', 'ʙ': 'b', 'ᴄ': 'c', 'ᴅ': 'd', 'ᴇ': 'e', 'ɢ': 'g', 'ʜ': 'h', 'ɪ': 'i', 'ᴊ': 'j', 'ᴋ': 'k', 'ʟ': 'l', 'ᴍ': 'm', 'ɴ': 'n',
+	'ᴏ': 'o', 'ᴘ': 'p', 'ʀ': 'r', 'ꜱ': 's', 'ᴛ': 't', 'ᴜ': 'u', 'ᴠ': 'v', 'ᴡ': 'w', 'ʏ': 'y', 'ᴢ': 'z',
+}
+
+var ligatures = map[rune]string{'ﬀ': "ff", 'ﬁ': "fi", 'ﬂ': "fl", 'ﬃ': "ffi", 'ﬄ': "ffl", 'ﬅ': "st", 'ﬆ': "st", 'ĳ': "ij"}
+
+// foldName lower-cases name and folds the look-alikes above to ASCII.
+func foldName(name string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(name) {
+		switch {
+		case r >= 0xFF01 && r <= 0xFF5E: // fullwidth ASCII
+			b.WriteRune(unicode.ToLower(r - 0xFEE0))
+		case ligatures[r] != "":
+			b.WriteString(ligatures[r])
+		case confusables[r] != 0:
+			b.WriteRune(confusables[r])
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
