@@ -14,8 +14,8 @@ import * as dr from '../drain.js';
 import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from '../ghstate.js';
 import { providerName, topProviderName, outsideLabel } from '../providers.js';
 import { setupChecklist, exposureItems } from '../fleetflow.js';
-import { cantTakeWords, groupWords, routingHref, reservedWords, RESERVED_RULE, fleetGroups, askWords, whyLines, waitKind,
-  tileWords, tileIdleWords } from '../waiting.js';
+import { groupWords, reservedWords, RESERVED_RULE, fleetGroups, askWords, whyLines, waitKind,
+  tileWords, tileIdleWords, causeText, queueRowsPlan } from '../waiting.js';
 
 export const refreshMs = 10000;
 export const title = () => 'Overview';
@@ -133,36 +133,40 @@ function attentionItems(d, machines, details, ls) {
   // the runners that match and their machine's pressure, why each idle
   // runner can't take them. Severity like MCP: over 10 min a warning, over
   // 30 min critical.
-  const groups = fleetGroups(d.waiting);
-  const now = Date.now();
-  for (const g of groups.slice(0, MAX_GROUP_ROWS)) {
-    const waitS = Math.max(0, (now - Date.parse(g.oldest_created_at)) / 1000);
-    if (!(waitS > WAIT_ALERT_S)) continue;
+  const plan = queueRowsPlan(d.waiting, Date.now(), WAIT_ALERT_S, MAX_GROUP_ROWS);
+  const filtered = !!(d.repos && d.repos.length);
+  for (const { g, waitS } of plan.rows) {
     const [o, r] = g.repo.split('/');
     items.push({
       key: `queue:${g.repo}:${(g.labels || []).join(',')}`,
       kind: waitKind(waitS),
       what: [h('strong', null, `${g.jobs} job${g.jobs > 1 ? 's' : ''} waiting`), ` · ${g.repo} · `, h('span', { class: 'mono' }, askWords(g))],
       meta: `Oldest ${fmtDur(waitS)}`,
-      detail: whyLines(g),
-      info: kit.tipFacts([['Labels', h('span', { class: 'mono' }, (g.labels || []).join(', '))], ['Cause', g.cause || kit.dash()]]),
+      // Under a project filter the idle runners are fleet-wide, like the
+      // Busy runners card: the last line says so.
+      detail: whyLines(g).map((l, i, all) => (filtered && (g.idle || []).length && i === all.length - 1 ? [l, ' ', projects.fleetWide()] : l)),
+      info: [kit.tipFacts([['Labels', h('span', { class: 'mono' }, (g.labels || []).join(', '))], ['Why', causeText(g)]]),
+        (g.matching || []).some(m => (m.pressure || []).length) ? 'Disk, memory, swap and load are agent-reported: the machine sends them.' : null].filter(Boolean),
       actions: [
         o && r ? { label: 'Routing', href: `#/repos/${encodeURIComponent(o)}/${encodeURIComponent(r)}?tab=routing`, small: true } : null,
         ls.allQueued ? { label: 'View queue', href: QUEUE_HREF, small: true } : null,
       ],
     });
   }
-  if (!groups.length && ls.waiting.length && ls.oldest > WAIT_ALERT_S) {
-    // Only GitHub-hosted or unlabelled jobs wait: the counts, no fleet cause.
-    const w = d.waiting;
-    const why = cantTakeWords(w);
-    const groups = (w && w.groups) || [];
-    const routing = why ? routingHref(w) : null;
+  // GitHub-hosted or unlabelled jobs: one counting row from their own count
+  // and oldest wait, so an old hosted job never hides behind (or raises) the
+  // self-hosted rows. A server without Overview.waiting: the live list.
+  const legacy = !d.waiting && ls.waiting.length;
+  if (plan.other || (legacy && ls.oldest > WAIT_ALERT_S)) {
+    // Hosted jobs have no fleet route: no Routing button, no idle reasons.
+    const groups = legacy ? [] : plan.other.groups;
+    const routing = null;
+    const n = legacy ? ls.waiting.length : plan.other.jobs, oldest = legacy ? ls.oldest : plan.other.oldestS;
     items.push({
       key: 'queue',
-      kind: waitKind(ls.oldest), what: [`${liveCount(ls.waiting.length, ls.capped)} job${ls.waiting.length > 1 ? 's' : ''} waiting`,
-        why ? h('span', { class: 'att-why', 'data-scope': 'waiting-why' }, ` · ${why}`) : null],
-      meta: `Oldest ${fmtDur(ls.oldest)}`,
+      kind: waitKind(oldest), what: [`${legacy ? liveCount(n, ls.capped) : n} job${n > 1 ? 's' : ''} waiting`,
+        legacy ? null : h('span', { class: 'att-why', 'data-scope': 'waiting-why' }, ' · GitHub-hosted or unlabelled')],
+      meta: `Oldest ${fmtDur(oldest)}`,
       info: groups.length ? groups.slice(0, 6).map(g => kit.tipFacts([[h('span', { class: 'mono' }, `${g.repo} · ${(g.labels || []).join(', ') || 'no labels'}`), groupWords(g)]])) : null,
       actions: [
         routing ? { label: 'Routing', href: routing, small: true } : null,

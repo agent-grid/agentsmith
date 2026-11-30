@@ -19,7 +19,8 @@ func TestExplain(t *testing.T) {
 		{"reserved, no match", Runner{Scope: "acme/web", Labels: append(mac, "mac-release")}, WhyReserved, nil},
 		{"reserved that matches is free", Runner{Scope: "acme/web", Labels: append(mac, "mac-ci", "acme-release")}, WhyCanTake, nil},
 		{"lacks a label", Runner{Scope: "acme/web", Labels: mac}, WhyLabels, []string{"mac-ci"}},
-		{"Linux in scope", Runner{Scope: "acme/web", Labels: []string{"self-hosted", "Linux", "X64"}}, WhyLabels, []string{"macOS", "mac-ci"}},
+		{"Linux in scope: platform, not labels", Runner{Scope: "acme/web", Labels: []string{"self-hosted", "Linux", "X64"}}, WhyPlatform, nil},
+		{"org runner, other arch", Runner{Scope: "acme", Labels: []string{"self-hosted", "Linux", "X64"}}, WhyPlatform, nil},
 		{"other repo", Runner{Scope: "acme/api", Labels: append(mac, "mac-ci")}, WhyScope, nil},
 	}
 	for _, c := range cases {

@@ -61,7 +61,9 @@ function explain(r, g) {
   if (ok && repoRunner) return { reason: 'can_take' };
   if (ok && org) return { reason: 'org_runner' };
   if (reservedLabel(r.labels)) return { reason: 'release_only' };
-  if (repoRunner || org) return { reason: 'missing_labels', missing: g.labels.filter(l => !r.labels.some(x => eq(x, l))) };
+  const missing = g.labels.filter(l => !r.labels.some(x => eq(x, l)));
+  if ((repoRunner || org) && missing.some(l => OS_WORDS.some(w => eq(w, l)) || ARCH_WORDS.some(w => eq(w, l)))) return { reason: 'wrong_platform' };
+  if (repoRunner || org) return { reason: 'missing_labels', missing };
   return { reason: 'other_repo' };
 }
 
@@ -80,7 +82,7 @@ export function machinePressure(host, l) {
 }
 
 function idleOf(why, r) {
-  const it = { reason: why.reason, runners: 1, os: r.os || '', arch: r.arch || '' };
+  const it = { reason: why.reason, runners: 1, os: OS_WORDS.includes(r.os) ? r.os : '', arch: ARCH_WORDS.includes(r.arch) ? r.arch : '' };
   if (why.reason === 'other_repo') it.scope = r.scope;
   if (why.reason === 'missing_labels') it.missing = why.missing;
   if (why.reason === 'release_only') it.reserved_label = reservedLabel(r.labels);
@@ -164,7 +166,18 @@ export function classify(runners, jobs) {
         let m = out.matching.find(x => x.machine_id === r.machine_id);
         if (!m) out.matching.push(m = { machine_id: r.machine_id, machine: r.machine || r.machine_id, runners: 0, busy: 0, ...(r.pressure || { pressure: [] }) });
         m.runners++; if (r.busy) m.busy++;
-      } else if (!r.busy) addIdle(out.idle, idleOf(why, r));
+        const rl = reservedLabel(r.labels);
+        if (rl) { m.reserved = (m.reserved || 0) + 1; m.reserved_labels = [...new Set([...(m.reserved_labels || []), rl])].sort(); }
+      } else {
+        const rl = reservedLabel(r.labels);
+        if (why.reason === 'org_runner' && rl) {
+          const rp = out.reserved_possible || (out.reserved_possible = []);
+          let x = rp.find(y => y.machine_id === r.machine_id);
+          if (!x) rp.push(x = { machine_id: r.machine_id, machine: r.machine || r.machine_id, runners: 0, labels: [] });
+          x.runners++; if (!x.labels.includes(rl)) x.labels = [...x.labels, rl].sort();
+        }
+        if (!r.busy) addIdle(out.idle, idleOf(why, r));
+      }
     }
     sortIdle(out.idle);
     out.cause = causeOf(out);

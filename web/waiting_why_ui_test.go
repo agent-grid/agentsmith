@@ -29,19 +29,39 @@ console.log([
   [w.waitKind(120), w.waitKind(601), w.waitKind(1801)].join(","),
   w.machineWaitingWords({ match_runners: 2, match_busy: 2, pressure: ["disk_full"], idle: [] }),
   w.machineWaitingWords({ match_runners: 0, match_busy: 0, pressure: [], idle: [{ reason: "other_repo", runners: 4, scope: "acme/api" }] }),
+  w.reservedMatchWords({ matching: [{ machine: "release-2", runners: 1, busy: 0, reserved: 1, reserved_labels: ["mac-release"] }] }),
+  w.reservedMatchWords({ matching: [], reserved_possible: [{ machine: "org-1", runners: 2, labels: ["acme-release"] }] }),
+  String(w.reservedMatchWords(g)),
+  w.idleWords({ reason: "wrong_platform", runners: 2, os: "Linux", arch: "X64" }),
+  w.idleWords({ reason: "wrong_platform", runners: 1, os: "", arch: "" }),
+  w.shortIdle({ reason: "missing_labels", runners: 1, missing: ["mac-ci"] }),
+  w.shortIdle({ reason: "wrong_platform", runners: 1, os: "Linux", arch: "X64" }),
+  JSON.stringify(w.machineWaitingWords({ match_runners: 0, idle: [{ reason: "release_only", runners: 1, reserved_label: "acme-release" }] })),
+  JSON.stringify(w.machineWaitingWords({ match_runners: 0, idle: [{ reason: "missing_labels", runners: 1, missing: ["mac-ci"] }] })),
+  w.machineWaitingWords({ match_runners: 1, match_busy: 0, idle: [] }),
 ].join("\n"));`)
 	want := strings.Join([]string{
 		"macOS · mac-ci",
 		"2 match, both busy, on mac-1. The machine that can take them is 94% disk-full and swapping",
 		"4 idle are Linux ARM64, registered to acme/api · 2 idle lack mac-ci (macOS ARM64) · 2 idle are release-only (acme-release, mac-release)",
-		"acme/web's 7 waiting need macOS · mac-ci: 2 match, both busy, on mac-1",
+		"acme/web's 7 waiting need macOS · mac-ci: 2 match, both busy, on mac-1, which is 94% disk-full and swapping",
 		"8 idle can't take them: 4 for acme/api · 2 lack mac-ci · 2 release-only",
 		"no online runner matches",
 		"2 match, 1 idle, on mac-1",
 		"2 match, both busy, on mac-1",
 		"queued,warn,fail",
-		"2 match waiting, busy",
+		"2 runners match, busy",
 		"4 for acme/api",
+		"Can run on a release-only runner (mac-release)",
+		"May run on 2 release-only org runners (acme-release)",
+		"null",
+		"2 idle are Linux X64",
+		"1 idle is on another platform",
+		"1 lacks mac-ci",
+		"1 is Linux X64",
+		"\"1 release\u2011only\"",
+		"\"1 lacks mac\u2011ci\"",
+		"1 runner matches, 1 idle",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -65,6 +85,32 @@ console.log([w.waiting.jobs, w.runners.online, w.waiting.groups[0].cause].join("
 		"7 11 3 2 saturated mac-1 disk_full+memory_swap other_repo:4,missing_labels:2,release_only:1,release_only:1",
 		"mac-1=match2,build-1=other_repo,build-2=,laptop-1=missing_labels,release-1=release_only,release-2=release_only",
 		"6 8 busy",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Slot 1 (#195): the tip says the cause in the row's words; a queue that
+// mixes an old hosted job with young self-hosted jobs gets the hosted
+// counting row and no self-hosted row, and the reverse.
+func TestQueueRowsPlanMixed(t *testing.T) {
+	got := runJS(t, `const w = await import("./js/waiting.js");
+const now = Date.parse("2026-11-30T12:00:00Z");
+const at = m => new Date(now - m * 60000).toISOString();
+const hosted = { repo: "acme/web", labels: ["ubuntu-latest"], jobs: 2, hosted: true, oldest_created_at: at(40) };
+const young = { repo: "acme/web", labels: ["self-hosted", "macOS"], jobs: 3, hosted: false, oldest_created_at: at(0.5), eligible: 1, eligible_busy: 1, matching: [{ machine: "mac-1", runners: 1, busy: 1, pressure: [] }], cause: "busy" };
+const old = { ...young, oldest_created_at: at(20) };
+const show = p => [p.rows.map(r => r.g.labels.join("+") + "@" + Math.round(r.waitS / 60)).join(",") || "-", p.other ? p.other.jobs + "@" + Math.round(p.other.oldestS / 60) : "-"].join(" ");
+console.log(show(w.queueRowsPlan({ groups: [hosted, young] }, now, 60, 3)));
+console.log(show(w.queueRowsPlan({ groups: [old, { ...hosted, oldest_created_at: at(0.2) }] }, now, 60, 3)));
+console.log(w.causeText(old));
+console.log(w.causeText({ ...old, cause: "saturated", matching: [{ machine: "mac-1", runners: 1, busy: 1, pressure: ["disk_full"], disk_pct: 94 }] }));`)
+	want := strings.Join([]string{
+		"- 2@40",
+		"self-hosted+macOS@20 -",
+		"1 matches, busy, on mac-1",
+		"The machine that can take them is 94% disk-full",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

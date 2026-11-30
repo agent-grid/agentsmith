@@ -399,7 +399,7 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp
 		}
 		ev := mcp.Evidence{WaitS: secondsSince(now, w.oldest), Jobs: ptr(w.n), RunnersAffected: w.n}
 		if g, ok := why[w.group]; ok {
-			ev.Cause, ev.Matching, ev.Idle = mcpWaitWhy(g)
+			ev.Cause, ev.Matching, ev.Idle, ev.ReservedPossible = mcpWaitWhy(g)
 		}
 		add(mcp.AttentionItem{ID: mcp.KindQueueRising + ":wait:" + shortHash(k.repo+"|"+k.labels), Kind: mcp.KindQueueRising,
 			Severity: sev, Subject: mcp.Subject{Repo: w.repo, Labels: w.labels}, Since: mcp.TimePtr(&w.oldest),
@@ -481,16 +481,21 @@ func rejectedSummary(id, reason string) string {
 
 // mcpWaitWhy is a waiting group's explanation for MCP: codes, ids and
 // numbers; repo, label and reserved-label names cleaned, in their fields.
-func mcpWaitWhy(g api.WaitingGroup) (string, []mcp.WaitMatching, []mcp.WaitIdle) {
+func mcpWaitWhy(g api.WaitingGroup) (string, []mcp.WaitMatching, []mcp.WaitIdle, []mcp.WaitReserved) {
 	var matching []mcp.WaitMatching
 	for _, m := range g.Matching {
 		matching = append(matching, mcp.WaitMatching{MachineID: m.MachineID, Runners: m.Runners, Busy: m.Busy,
-			Pressure: nonNil(m.Pressure), DiskPct: mcp.PctPtr(m.DiskPct), MemPct: mcp.PctPtr(m.MemPct)})
+			Pressure: nonNil(m.Pressure), Reserved: m.Reserved, ReservedLabels: cleanLabels(m.ReservedLabels),
+			DiskPct: mcp.PctPtr(m.DiskPct), MemPct: mcp.PctPtr(m.MemPct)})
 	}
 	var idle []mcp.WaitIdle
 	for _, it := range g.Idle {
 		idle = append(idle, mcp.WaitIdle{Reason: it.Reason, Runners: it.Runners, OS: it.OS, Arch: it.Arch, Scope: mcp.Clean(it.Scope),
 			Missing: cleanLabels(it.Missing), ReservedLabel: mcp.Clean(it.ReservedLabel)})
 	}
-	return g.Cause, matching, idle
+	var possible []mcp.WaitReserved
+	for _, r := range g.ReservedPossible {
+		possible = append(possible, mcp.WaitReserved{MachineID: r.MachineID, Runners: r.Runners, Labels: nonNil(cleanLabels(r.Labels))})
+	}
+	return g.Cause, matching, idle, possible
 }

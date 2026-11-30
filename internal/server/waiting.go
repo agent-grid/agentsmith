@@ -326,7 +326,20 @@ func explainGroup(ag *api.WaitingGroup, g routing.Group, runners []routing.Runne
 			if r.Busy {
 				ag.Matching[k].Busy++
 			}
+			if l := routing.ReservedLabel(r.Labels); l != "" {
+				ag.Matching[k].Reserved++
+				ag.Matching[k].ReservedLabels = addSorted(ag.Matching[k].ReservedLabels, l)
+			}
 			continue
+		}
+		if l := routing.ReservedLabel(r.Labels); why.Reason == routing.WhyPossible && l != "" {
+			i := slices.IndexFunc(ag.ReservedPossible, func(x api.WaitingReserved) bool { return x.MachineID == m.row.ID })
+			if i < 0 {
+				i = len(ag.ReservedPossible)
+				ag.ReservedPossible = append(ag.ReservedPossible, api.WaitingReserved{MachineID: m.row.ID, Machine: m.row.DisplayName})
+			}
+			ag.ReservedPossible[i].Runners++
+			ag.ReservedPossible[i].Labels = addSorted(ag.ReservedPossible[i].Labels, l)
 		}
 		if r.Busy {
 			continue
@@ -338,8 +351,18 @@ func explainGroup(ag *api.WaitingGroup, g routing.Group, runners []routing.Runne
 	return nil
 }
 
+// knownWord is w when it is one of words, else "": host.os and host.arch
+// are agent text, so only the known label words pass (security review).
+func knownWord(w string, words []string) string {
+	if slices.Contains(words, w) {
+		return w
+	}
+	return ""
+}
+
 func idleOf(why routing.Why, r routing.Runner, m routeMachine) api.WaitingIdle {
-	it := api.WaitingIdle{Reason: why.Reason, Runners: 1, OS: runnerOSLabel(m.row.Host.OS), Arch: runnerArchLabel(m.row.Host.Arch)}
+	it := api.WaitingIdle{Reason: why.Reason, Runners: 1, OS: knownWord(runnerOSLabel(m.row.Host.OS), routing.OSWords),
+		Arch: knownWord(runnerArchLabel(m.row.Host.Arch), routing.ArchWords)}
 	switch why.Reason {
 	case routing.WhyScope:
 		it.Scope = r.Scope

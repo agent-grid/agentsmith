@@ -208,3 +208,77 @@ func TestMachinePressureBoundaries(t *testing.T) {
 		t.Errorf("no sample: %v", got)
 	}
 }
+
+// Security review of #195: a waiting group that would run on a release-only
+// runner is flagged (reserved on its matching entry, reserved_possible for
+// an org runner), with counts and cause unchanged; an OS or arch word the
+// agent made up reads as "".
+func TestWaitingWhyReservedMatchAndUnknownOS(t *testing.T) {
+	e := newTestEnv(t)
+	e.freeze()
+	e.watch("acme/web", "acme/api")
+	rel, org, odd, lnx := e.mustEnroll(), e.mustEnroll(), e.mustEnroll(), e.mustEnroll()
+	e.login()
+	now := e.now()
+	beat := func(er api.EnrollResponse, goos, arch string, runners ...api.RunnerState) {
+		t.Helper()
+		h := testHost("build-1")
+		h.OS, h.Arch = goos, arch
+		if code, out := e.heartbeat(er.AgentToken, api.Heartbeat{SentAt: now, Host: h, RunnersOK: true, Runners: runners}); code != http.StatusOK {
+			t.Fatalf("heartbeat: %d %s", code, out)
+		}
+	}
+	beat(rel, "darwin", "arm64", api.RunnerState{RootHash: "1a0000000000", Name: "release-2-r", Scope: "acme/web", Managed: true, Listener: true, Labels: []string{"mac-release"}})
+	beat(org, "darwin", "arm64", api.RunnerState{RootHash: "2a0000000000", Name: "org-r", Scope: "acme", Managed: true, Listener: true, Labels: []string{"acme-release"}})
+	beat(lnx, "linux", "amd64", api.RunnerState{RootHash: "4a0000000000", Name: "lnx-r", Scope: "acme/web", Managed: true, Listener: true})
+	beat(odd, "plan9", "mips", api.RunnerState{RootHash: "3a0000000000", Name: "odd-r", Scope: "acme/api", Managed: true, Listener: true})
+	if _, err := e.st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, workflow_name, name, status, created_at, labels_json, synced_at)
+		VALUES (601, 1, 'acme/web', 'CI', 'test', 'queued', ?, '["self-hosted","macOS"]', ?)`, now.Add(-15*time.Minute).Unix(), now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	status, _ := e.st.JobGitHubStatus(t.Context())
+	status.Configured, status.LastSuccessAt = true, &now
+	if err := e.st.PutState(t.Context(), "github_status", status); err != nil {
+		t.Fatal(err)
+	}
+	ov := decode[api.Overview](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
+	g := ov.Waiting.Groups[0]
+	if g.Eligible != 1 || g.Possible != 1 || g.Cause != api.WaitingIdleMatch {
+		t.Fatalf("counts and cause must not change: %+v", g)
+	}
+	if len(g.Matching) != 1 || g.Matching[0].Reserved != 1 || !slices.Equal(g.Matching[0].ReservedLabels, []string{"mac-release"}) {
+		t.Fatalf("matching reserved flag: %+v", g.Matching)
+	}
+	if len(g.ReservedPossible) != 1 || g.ReservedPossible[0].MachineID != org.MachineID || !slices.Equal(g.ReservedPossible[0].Labels, []string{"acme-release"}) {
+		t.Fatalf("reserved_possible: %+v", g.ReservedPossible)
+	}
+	// Slot 2: a Linux runner for the repo is another platform, not a
+	// missing label; no label would fix it.
+	if k := slices.IndexFunc(g.Idle, func(x api.WaitingIdle) bool { return x.Reason == "wrong_platform" }); k < 0 ||
+		g.Idle[k].OS != "Linux" || g.Idle[k].Arch != "X64" || len(g.Idle[k].Missing) != 0 ||
+		slices.ContainsFunc(g.Idle, func(x api.WaitingIdle) bool { return x.Reason == "missing_labels" }) {
+		t.Fatalf("platform mismatch: %+v", g.Idle)
+	}
+	i := slices.IndexFunc(g.Idle, func(x api.WaitingIdle) bool { return x.Reason == "other_repo" })
+	if i < 0 || g.Idle[i].OS != "" || g.Idle[i].Arch != "" {
+		t.Fatalf("unknown host words must read as empty: %+v", g.Idle)
+	}
+
+	att, err := e.srv.attention(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range att.Items {
+		if it.Kind != mcp.KindQueueRising || it.Evidence.WaitS == nil {
+			continue
+		}
+		ev := it.Evidence
+		j := slices.IndexFunc(ev.Idle, func(x mcp.WaitIdle) bool { return x.Reason == "other_repo" })
+		if len(ev.Matching) != 1 || ev.Matching[0].Reserved != 1 || len(ev.ReservedPossible) != 1 || j < 0 || ev.Idle[j].OS != "" || ev.Idle[j].Arch != "" {
+			raw, _ := json.Marshal(ev)
+			t.Fatalf("MCP evidence: %s", raw)
+		}
+		return
+	}
+	t.Fatal("no queue item")
+}

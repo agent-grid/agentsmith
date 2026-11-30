@@ -475,10 +475,13 @@ type WaitingGroup struct {
 	// runners that can take them and whether that machine is under
 	// pressure. Idle: every idle runner that can't take them, grouped by
 	// reason and by what it is. Absent for a hosted or unlabelled group.
-	Ask      *WaitingAsk      `json:"ask,omitempty"`
-	Cause    string           `json:"cause,omitempty"`
-	Matching []WaitingMachine `json:"matching,omitempty"`
-	Idle     []WaitingIdle    `json:"idle,omitempty"`
+	Ask *WaitingAsk `json:"ask,omitempty"`
+	// ReservedPossible: matching org runners (possible) with a reserved
+	// label, per machine; a flag like WaitingMachine.reserved.
+	ReservedPossible []WaitingReserved `json:"reserved_possible,omitempty"`
+	Cause            string            `json:"cause,omitempty"`
+	Matching         []WaitingMachine  `json:"matching,omitempty"`
+	Idle             []WaitingIdle     `json:"idle,omitempty"`
 }
 
 // Waiting causes (WaitingGroup.cause), one per group.
@@ -517,14 +520,29 @@ type WaitingMachine struct {
 	Runners   int      `json:"runners"`
 	Busy      int      `json:"busy"`
 	Pressure  []string `json:"pressure"` // Pressure* codes; empty when none
-	DiskPct   *float64 `json:"disk_pct,omitempty"`
-	MemPct    *float64 `json:"mem_pct,omitempty"`
-	SwapUsed  *uint64  `json:"swap_used,omitempty"` // bytes
-	LoadPct   *float64 `json:"load_pct,omitempty"`  // 5-minute load ÷ cores × 100
+	// Reserved: of Runners, those with a reserved label (release-only).
+	// GitHub gives them these jobs too; a flag, never a change to counts or
+	// cause. ReservedLabels names the labels.
+	Reserved       int      `json:"reserved,omitempty"`
+	ReservedLabels []string `json:"reserved_labels,omitempty"`
+	DiskPct        *float64 `json:"disk_pct,omitempty"`
+	MemPct         *float64 `json:"mem_pct,omitempty"`
+	SwapUsed       *uint64  `json:"swap_used,omitempty"` // bytes
+	LoadPct        *float64 `json:"load_pct,omitempty"`  // 5-minute load ÷ cores × 100
+}
+
+// WaitingReserved is a machine's matching org runners with a reserved label.
+type WaitingReserved struct {
+	MachineID string   `json:"machine_id"`
+	Machine   string   `json:"machine"`
+	Runners   int      `json:"runners"`
+	Labels    []string `json:"labels"`
 }
 
 // WaitingIdle is idle runners that can't take a waiting group, by reason
-// (routing Why* codes other than can_take) and what they are: OS and arch,
+// (routing Why* codes other than can_take: other_repo, wrong_platform,
+// missing_labels, release_only, org_runner) and what they are: OS and arch
+// (a known label word, else ""),
 // with the repo or org they are registered to (other_repo), the labels
 // they lack (missing_labels) or their reserved label (release_only).
 type WaitingIdle struct {
