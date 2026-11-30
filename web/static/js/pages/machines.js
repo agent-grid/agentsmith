@@ -3,7 +3,7 @@
 import { h, fmtPct, fmtBytes, isNum, na, fmtAgo, fmtISO, osLabel } from '../dom.js';
 import { api } from '../api.js';
 import { sparkTrend } from '../charts.js';
-import { machinePill, icon } from '../status.js';
+import { machinePill, icon, pill } from '../status.js';
 import * as ui from '../ui.js';
 import * as projects from '../projects.js';
 import * as kit from '../kit/index.js';
@@ -13,6 +13,7 @@ import { drainChip } from '../drain.js';
 import { openAddMachine } from '../addmachine.js';
 import { isHighlighted } from '../joined.js';
 import { reservedWords, RESERVED_RULE, machineWaitingWords, idleWords, pressureWords } from '../waiting.js';
+import { alertOf, alertKind, alertWords, diskLevel } from '../pressure.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Machines';
@@ -56,14 +57,34 @@ function series(m, key) {
 
 // Current % + 24 h trend. Above 75% warns, above 90% is bad (online only).
 // Offline rows show the last-known value, muted and unjudged.
-function trendCell(m, label, pct, key, detail) {
+// opts.level overrides the 75/90 flag (RAM and disk use the pressure
+// thresholds, SPEC.md §6); opts.why its words; opts.sub a second line.
+function trendCell(m, label, pct, key, detail, opts = {}) {
   const offline = m.status === 'offline';
-  const level = offline ? null : ui.levelOf(pct, 75, 90);
+  const level = offline ? null : ('level' in opts ? opts.level : ui.levelOf(pct, 75, 90));
   const to = Date.now();
   return h('span', { class: ['trend-cell', offline ? 'stale' : null], title: offline && isNum(pct) ? `Last reported ${fmtAgo(m.last_seen_at)}` : detail || null },
     sparkTrend(series(m, key), { label, from: to - 24 * 3600 * 1000, to, muted: offline, key: `spark:${m.id}:${key.replace('_spark', '')}` }),
     h('span', { class: 'trend-now' }, isNum(pct) ? fmtPct(pct, 0) : kit.dash()),
-    h('span', { class: 'trend-flag' }, level ? ui.flag(level, level === 'fail' ? 'above 90%' : 'above 75%') : null));
+    h('span', { class: 'trend-flag' }, level ? ui.flag(level, opts.why || (level === 'fail' ? 'above 90%' : 'above 75%')) : null),
+    opts.sub ? h('span', { class: 'trend-sub small muted' }, opts.sub) : null);
+}
+
+// RAM: flagged only for memory pressure (≥ 90% with swap, sustained), like
+// MCP memory_pressure; swap in use shows under it. Agent-reported.
+function ramCell(m) {
+  const l = m.latest, a = alertOf(m, 'memory_pressure');
+  const swap = l && l.swap_used >= 1024 ** 3 ? `swap ${fmtBytes(l.swap_used)}` : null;
+  return trendCell(m, 'RAM', l ? pctOf(l.mem_used, m.host.mem_total) : null, 'mem_spark',
+    l ? `${fmtBytes(l.mem_used)} of ${fmtBytes(m.host.mem_total)}${l.swap_used ? `, ${fmtBytes(l.swap_used)} swap` : ''} (agent-reported)` : null,
+    { level: a ? alertKind(a) : null, why: a ? 'memory full and swapping' : null, sub: swap });
+}
+
+// Disk: flagged at 90% (warning) and 95% (critical), like MCP disk_full.
+function diskCell(m) {
+  const l = m.latest, pct = l ? pctOf(l.disk_used, l.disk_total) : null, level = diskLevel(pct);
+  return trendCell(m, 'Disk', pct, 'disk_spark', l ? `${fmtBytes(l.disk_used)} of ${fmtBytes(l.disk_total)} (agent-reported)` : null,
+    { level, why: level === 'fail' ? 'at or above 95%' : 'at or above 90%' });
 }
 
 function statusCell(m) {
@@ -75,8 +96,13 @@ function statusCell(m) {
     base = h('span', { class: 'status-cell' }, machinePill('offline'),
       m.last_seen_at ? h('span', { class: 'seen-badge', title: fmtISO(m.last_seen_at) }, `last seen ${fmtAgo(m.last_seen_at)}`) : null);
   }
-  // Drain is a second fact beside the status (SPEC §5.2), on its own line.
-  return chip ? h('span', { class: 'status-stack' }, base, chip) : base;
+  // Drain is a second fact beside the status (SPEC §5.2), on its own line;
+  // so is "jobs slow" (job data, SPEC.md §6 "Machine pressure").
+  const slow = alertOf(m, 'jobs_slow');
+  const slowChip = slow ? h('span', { class: 'small muted nowrap', 'data-scope': `jobs-slow:${m.id}`, title: alertWords(slow).tip },
+    pill('warn', `jobs ${slow.factor.toFixed(1)}× slower`)) : null;
+  if (!chip && !slowChip) return base;
+  return h('span', { class: 'status-stack' }, base, chip, slowChip);
 }
 
 // Busy of online, now. An offline machine has no current count. Reserved
@@ -164,12 +190,8 @@ export function view(ctx, data) {
     { label: 'Agent', cls: 'nowrap keep-contrast', cell: m => agentCell(m, rel) },
     { label: colHead('Busy runners', 'of online'), num: true, cell: runnersCell },
     { label: colHead('CPU', 'last 24h · now'), num: true, cls: 'trend-td', cell: m => trendCell(m, 'CPU', m.latest ? m.latest.cpu_pct : null, 'cpu_spark') },
-    { label: colHead('RAM', 'last 24h · now'), num: true, cls: 'trend-td', cell: m => trendCell(m, 'RAM',
-      m.latest ? pctOf(m.latest.mem_used, m.host.mem_total) : null, 'mem_spark',
-      m.latest ? `${fmtBytes(m.latest.mem_used)} of ${fmtBytes(m.host.mem_total)}` : null) },
-    { label: colHead('Disk', 'last 24h · now'), num: true, cls: 'trend-td', cell: m => trendCell(m, 'Disk',
-      m.latest ? pctOf(m.latest.disk_used, m.latest.disk_total) : null, 'disk_spark',
-      m.latest ? `${fmtBytes(m.latest.disk_used)} of ${fmtBytes(m.latest.disk_total)}` : null) },
+    { label: colHead('RAM', 'agent-reported'), num: true, cls: 'trend-td', cell: ramCell },
+    { label: colHead('Disk', 'agent-reported'), num: true, cls: 'trend-td', cell: diskCell },
     { label: [h('span', { class: 'th-tip' }, '24h utilization', kit.infoTip('Busy runner time ÷ online runner time over the last 24 hours.', { label: 'About 24h utilization' }))],
       num: true, cell: m => (isNum(m.utilization_pct) ? h('span', { class: m.status === 'offline' ? 'muted' : null }, fmtPct(m.utilization_pct, 0)) : na()) },
   ];

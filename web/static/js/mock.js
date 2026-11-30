@@ -756,6 +756,7 @@ function overview(q, mode) {
     setup: setupFor(mode),
     exposed: exposedFor(mode),
     waiting: pic.waiting,
+    machine_alerts: diskAlerts(machines.map(m => machineView(data, m, now))),
   };
   if (pic.reserved) out.runners.reserved = pic.reserved;
   return out;
@@ -1006,6 +1007,19 @@ function release() {
   };
 }
 
+// The server's disk_full for the simulated fleet (SPEC.md §6): warning at
+// 90%, critical at 95%. The simulation has no memory pressure or slow jobs.
+function diskAlerts(views) {
+  const out = [];
+  for (const v of views) {
+    const l = v.latest;
+    if (!l || !l.disk_total) continue;
+    const pct = Math.min(100, (l.disk_used / l.disk_total) * 100);
+    if (pct >= 90) out.push({ kind: 'disk_full', severity: pct >= 95 ? 'critical' : 'warning', machine_id: v.id, machine: v.display_name, disk_pct: round1(pct) });
+  }
+  return out;
+}
+
 function machinesList(q, mode) {
   const data = scenarioData(mode);
   const now = Date.now();
@@ -1022,6 +1036,8 @@ function machinesList(q, mode) {
       if (pm.reserved) { v.runners.reserved = pm.reserved; v.reserved_labels = pm.labels; }
       if (pm.cant) v.idle_cant_take = pm.cant;
     }
+    const alerts = diskAlerts([v]);
+    if (alerts.length) v.alerts = alerts;
     return v;
   });
   if (joinedYet(now)) items.push(joinedMachine(machineView(scenarioData(''), MACHINES[0], now), now));

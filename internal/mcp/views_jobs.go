@@ -338,7 +338,12 @@ type Evidence struct {
 	Rejected        string `json:"rejected,omitempty"`
 	SinceSuccessS   *int64 `json:"since_success_s,omitempty"`
 	SyncError       string `json:"sync_error,omitempty"`
-	Exposure        string `json:"exposure,omitempty"` // repo_exposed: public | fork_pr | unknown
+	Exposure        string `json:"exposure,omitempty"`  // repo_exposed: public | fork_pr | unknown
+	MemPct          *Pct   `json:"mem_pct,omitempty"`   // memory_pressure, agent-reported
+	SwapUsed        *int64 `json:"swap_used,omitempty"` // memory_pressure, bytes, agent-reported
+	P50S            *int64 `json:"p50_s,omitempty"`     // jobs_slow: last 6 h
+	BaselineP50S    *int64 `json:"baseline_p50_s,omitempty"`
+	Factor          *Pct   `json:"factor,omitempty"` // jobs_slow: p50 ÷ baseline
 	RunnersAffected int    `json:"affected"`
 	// The waiting queue item (queue_rising with wait_s): why its jobs wait,
 	// as fixed codes and ids (SPEC.md §7 "Waiting jobs"). Names sit only in
@@ -437,6 +442,11 @@ const (
 	// public, runs fork pull request workflows, or could not be checked
 	// (SPEC.md §3.5).
 	KindRepoExposed = "repo_exposed"
+	// Machine pressure (SPEC.md §6, #188): memory full and swapping for a
+	// while (agent-reported), and job p50 on one machine over twice its
+	// own baseline (from GitHub's job records; heartbeats cannot fake it).
+	KindMemoryPressure = "memory_pressure"
+	KindJobsSlow       = "jobs_slow"
 
 	SeverityCritical = "critical"
 	SeverityWarning  = "warning"
@@ -444,7 +454,7 @@ const (
 )
 
 // AttentionKinds lists every kind, in the order Checked reports them.
-var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindRepoExposed}
+var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindRepoExposed, KindMemoryPressure, KindJobsSlow}
 
 // ---------------------------------------------------------------------------
 // Schemas.
@@ -590,7 +600,10 @@ var AttentionSchema = Obj(map[string]Schema{
 		"evidence": Obj(map[string]Schema{
 			"silence_s": Int(""), "runners_online_24h": Int(""), "queue_p95_s": Int(""), "baseline_p95_s": Int(""),
 			"jobs": Int(""), "wait_s": Int(""), "load_pct": Num(""), "peak_hour_utilization_pct": Num(""),
-			"disk_pct": Num(""), "agent_version": Str(""), "server_version": Str(""), "rejected": Str(""),
+			"disk_pct": Num("disk_full: agent-reported."), "agent_version": Str(""),
+			"mem_pct": Num("memory_pressure: agent-reported."), "swap_used": Int("memory_pressure: bytes, agent-reported."),
+			"p50_s":          Int("jobs_slow: p50 job duration on the machine over the last 6 h, from GitHub's job records."),
+			"baseline_p50_s": Int("jobs_slow: p50 over the 7 days before."), "factor": Num("jobs_slow: p50 ÷ baseline."), "server_version": Str(""), "rejected": Str(""),
 			"since_success_s": Int(""), "sync_error": Str(""), "exposure": Enum("repo_exposed: why.", "public", "fork_pr", "unknown"),
 			"affected": Int("Runners, jobs or machines affected."),
 			"cause":    Enum("Waiting item: why its jobs wait.", WaitCauses...),

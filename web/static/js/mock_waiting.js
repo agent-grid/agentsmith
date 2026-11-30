@@ -313,6 +313,15 @@ const FIXTURES = {
       ROUTING: repo => (repo.toLowerCase() === 'acme/api'
         ? [['Tests', 'go test', LNX], ['Tests', 'arm build', ARM]]
         : [['CI', 'e2e (safari)', WANT], ['CI', 'unit (macos)', WANT], ['Release', 'publish', [...LNX, 'acme-release']]]),
+      // #188 on the same machine: disk 94% (warning), memory full and
+      // swapping for 6 h (critical), jobs 3.2× their usual time.
+      ALERTS: now => [
+        { kind: 'memory_pressure', severity: 'critical', machine_id: 'm_satd00000000001', machine: 'mac-1', since: iso(now - 6 * HOUR),
+          mem_pct: 99.4, swap_used: 35 * GiB },
+        { kind: 'disk_full', severity: 'warning', machine_id: 'm_satd00000000001', machine: 'mac-1', since: iso(now - 3 * DAY), disk_pct: 94 },
+        { kind: 'jobs_slow', severity: 'warning', machine_id: 'm_satd00000000001', machine: 'mac-1', p50_s: 960, baseline_p50_s: 300,
+          jobs: 14, baseline_jobs: 210, factor: 3.2 },
+      ],
     };
   },
 };
@@ -437,6 +446,7 @@ export function waitingOverview(win, now, only = null) {
     exposed: [],
     setup: { github: true, machine: true, runners: true, job: true, provision_allowed: true, done: true },
     waiting: pic.waiting,
+    machine_alerts: FX.ALERTS ? FX.ALERTS(now) : [],
   };
 }
 
@@ -463,6 +473,8 @@ function machine(m, now, pic) {
   if (pm.cant) out.idle_cant_take = pm.cant;
   if (pm.labels.length) out.reserved_labels = pm.labels;
   if (pm.waiting) out.waiting = pm.waiting;
+  const alerts = (FX.ALERTS ? FX.ALERTS(now) : []).filter(a => a.machine_id === m.id);
+  if (alerts.length) out.alerts = alerts;
   return out;
 }
 

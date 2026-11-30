@@ -163,24 +163,25 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 				Next:     mcp.Next{Tool: "version_drift", Args: map[string]string{}}})
 		}
 
-		// disk_full
-		if l := m.Latest; l != nil && l.DiskTotal > 0 {
-			pct := min(100, float64(l.DiskUsed)/float64(l.DiskTotal)*100)
-			if pct >= attnDiskWarn {
-				sev := mcp.SeverityWarning
-				if pct >= attnDiskCrit {
-					sev = mcp.SeverityCritical
-				}
-				at := diskFullSince(samples)
-				add(mcp.AttentionItem{ID: mcp.KindDiskFull + ":" + m.ID, Kind: mcp.KindDiskFull, Severity: sev,
-					Subject: mcp.Subject{Machine: ref}, Since: mcp.TimePtr(at),
-					Summary:  fmt.Sprintf("The agent's disk on machine %s is %.0f%% full.", m.ID, pct),
-					Evidence: mcp.Evidence{DiskPct: mcp.PctPtr(&pct), RunnersAffected: m.Runners.Total}, Next: machineNext(m.ID)})
-			}
-		} else if m.Latest == nil || m.Latest.DiskTotal == 0 {
-			checked[mcp.KindDiskFull].Unknown = append(checked[mcp.KindDiskFull].Unknown, m.ID)
-		}
+		fresh(mcp.KindMemoryPressure, m.LastSeenAt)
 	}
+
+	// disk_full, memory_pressure and jobs_slow: the same alerts as the
+	// Overview and Machines (machineAlerts), so the three never disagree.
+	alerts, diskUnknown, err := s.machineAlerts(ctx, now)
+	if err != nil {
+		return out, err
+	}
+	checked[mcp.KindDiskFull].Unknown = append(checked[mcp.KindDiskFull].Unknown, diskUnknown...)
+	total := map[string]int{}
+	for _, mm := range machines {
+		total[mm.m.ID] = mm.m.Runners.Total
+	}
+	for _, a := range alerts {
+		it := mcpMachineAlert(a, total[a.MachineID], now)
+		add(it)
+	}
+	fresh(mcp.KindJobsSlow, status0(ctx, s))
 
 	// github_sync_stale
 	status, err := s.Store.JobGitHubStatus(ctx)
@@ -498,4 +499,42 @@ func mcpWaitWhy(g api.WaitingGroup) (string, []mcp.WaitMatching, []mcp.WaitIdle,
 		possible = append(possible, mcp.WaitReserved{MachineID: r.MachineID, Runners: r.Runners, Labels: nonNil(cleanLabels(r.Labels))})
 	}
 	return g.Cause, matching, idle, possible
+}
+
+// status0 is the last successful GitHub sync: jobs_slow's data time.
+func status0(ctx context.Context, s *Server) *time.Time {
+	st, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil {
+		return nil
+	}
+	return st.LastSuccessAt
+}
+
+// mcpMachineAlert is one machine alert as an attention item: the summary
+// a fixed template with the machine id and numbers only.
+func mcpMachineAlert(a api.MachineAlert, runners int, now time.Time) mcp.AttentionItem {
+	sev := mcp.SeverityWarning
+	if a.Severity == "critical" {
+		sev = mcp.SeverityCritical
+	}
+	it := mcp.AttentionItem{ID: a.Kind + ":" + a.MachineID, Kind: a.Kind, Severity: sev,
+		Subject: mcp.Subject{Machine: &mcp.MachineRef{ID: a.MachineID, Name: mcp.Clean(a.Machine)}}, Since: mcp.TimePtr(a.Since),
+		Evidence: mcp.Evidence{RunnersAffected: runners}, Next: machineNext(a.MachineID)}
+	switch a.Kind {
+	case api.AlertDiskFull:
+		it.Summary = fmt.Sprintf("The agent's disk on machine %s is %.0f%% full.", a.MachineID, *a.DiskPct)
+		it.Evidence.DiskPct = mcp.PctPtr(a.DiskPct)
+	case api.AlertMemoryPressure:
+		it.Summary = fmt.Sprintf("Machine %s has had memory %.0f%% full and swap in use for %s.", a.MachineID, *a.MemPct, humanDur(now.Sub(*a.Since)))
+		it.Evidence.MemPct = mcp.PctPtr(a.MemPct)
+		if a.SwapUsed != nil {
+			it.Evidence.SwapUsed = ptr(int64(min(*a.SwapUsed, 1<<62)))
+		}
+	case api.AlertJobsSlow:
+		it.Summary = fmt.Sprintf("Jobs on machine %s took %.1fx their usual time: p50 %s over the last 6 hours (%d jobs), against %s over the 7 days before.",
+			a.MachineID, *a.Factor, humanDur(time.Duration(*a.P50S)*time.Second), a.Jobs, humanDur(time.Duration(*a.BaselineP50S)*time.Second))
+		it.Evidence.P50S, it.Evidence.BaselineP50S, it.Evidence.Jobs = mcp.Seconds(a.P50S), mcp.Seconds(a.BaselineP50S), ptr(a.Jobs)
+		it.Evidence.Factor = mcp.PctPtr(a.Factor)
+	}
+	return it
 }
