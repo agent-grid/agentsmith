@@ -239,10 +239,12 @@ gh api -X POST repos/acme/web/actions/runners/registration-token --jq .token \
 **Let the dashboard add runners to this machine later.** A machine takes runner orders from the dashboard only for the repos a person at the machine allowed, in a root-owned file the dashboard can't change:
 
 ```sh
-sudo agentsmith agent provision allow acme/web    # one repo (or a whole owner: acme)
+sudo agentsmith agent provision allow acme/web --labels ci   # one repo, role ci (or a whole owner: acme)
 agentsmith agent provision list                   # what this machine accepts
 sudo agentsmith agent provision deny acme/web
 ```
+
+**What it allows, and how to undo it.** `allow acme/web --labels ci` lets the dashboard add runners to this machine for `acme/web` only, each with the role `ci` (`--labels` lists every role the repo accepts; `ci` when you leave it out). It allows nothing else: the dashboard still can't run commands, change this list or add runners for other repos. `sudo agentsmith agent provision deny acme/web` takes it back; runners already added stay until you remove them. The dashboard shows each machine's state on Machines ("Runner orders: off"), on the machine page and, when jobs wait for runners an idle machine could host, in the waiting explanation, always with the exact command to copy.
 
 Allowing a whole owner (`acme`) trusts every repo admin in it; allowing `acme/web` trusts only that repo's admins. To allow it while joining, add `--provision-allow acme/web` (comma-separated entries) to the install command; the installer applies it as root and prints "This machine will accept runner orders for: …". Without the allowlist the agent takes no orders at all. A root agent never takes orders.
 

@@ -350,3 +350,19 @@ process.exit(0);`)
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }
+
+// #200: the "asks for less" example follows the chosen machines' platform
+// (the mock's are Macs), and an invalid role says why the job list is gone.
+func TestFleetMatchesExampleAndInvalidRole(t *testing.T) {
+	got := runFleetDialog(t, "fleet", `await sleep(1400);
+const before = text(d);
+const role = find(d, "fleet-extra-label");
+role.value = "release-x"; for (const l of role.listeners.input || []) l();
+await sleep(600);
+const after = text(d);
+console.log([before.includes("such as [self-hosted, macOS], away"), before.includes("[self-hosted, Linux], away"),
+  after.includes("Can't list them until the role label is valid"), after.includes("These jobs could run on the new runners")].join(" "));`)
+	if got != "true false true true" {
+		t.Fatalf("got %q", got)
+	}
+}

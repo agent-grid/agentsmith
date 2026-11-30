@@ -12,13 +12,17 @@ export const ROLE_RULE = 'One role for these runners, ci unless you need another
 
 const DEFAULT_LABELS = new Set(['self-hosted', 'linux', 'macos', 'windows', 'x64', 'arm64', 'arm']);
 // Release-lane words, per '-'-separated part, as the server and agent check
-// them: a part starting with a stem (signing, production, notarize…) or
-// ending with a suffix (prerelease…) refuses the role; design-ci passes.
-const STEMS = ['release', 'sign', 'deploy', 'publish', 'ship', 'prod', 'upload', 'promot', 'notar', 'codesign'];
-const SUFFIXES = ['release', 'deploy', 'publish', 'upload'];
+// them: short words that start ordinary ones (sign, prod, ship) only as whole
+// tokens; unambiguous stems at the start (and some at the end) of a part.
+// So ios-release, prod-ci and signing are refused; signal-ci, product-ci and
+// design-ci pass.
+const TOKENS = ['sign', 'signs', 'signed', 'signer', 'signers', 'signing', 'prod', 'prods', 'production',
+  'ship', 'ships', 'shipped', 'shipping', 'shipit', 'promote', 'promotes', 'promoted', 'promotion', 'codesign'];
+const STEMS = ['release', 'deploy', 'publish', 'upload', 'notar', 'codesign', 'signing', 'promot'];
+const SUFFIXES = ['release', 'deploy', 'publish', 'upload', 'codesign'];
 export function releaseWord(l) {
   for (const part of l.toLowerCase().split('-')) {
-    const w = STEMS.find(x => part.startsWith(x)) || SUFFIXES.find(x => part.endsWith(x));
+    const w = TOKENS.find(x => part === x) || STEMS.find(x => part.startsWith(x)) || SUFFIXES.find(x => part.endsWith(x));
     if (w) return w;
   }
   return '';
@@ -81,4 +85,14 @@ export function safeProvisionCommand(cmd) {
 // "]" only, else ''.
 export function safeRunsOn(line) {
   return /^\[[A-Za-z0-9._-]+(?:, [A-Za-z0-9._-]+)*\]$/.test(String(line || '')) ? line : '';
+}
+
+// releaseLane is the release-lane word in a workflow, job or label name ("Release
+// / build-linux", "deploy_prod"), split on anything not a letter or digit.
+export function releaseLane(name) {
+  for (const part of String(name).toLowerCase().split(/[^a-z0-9]+/)) {
+    const w = part && releaseWord(part);
+    if (w) return w;
+  }
+  return '';
 }

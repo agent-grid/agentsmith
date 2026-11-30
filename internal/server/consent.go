@@ -1,0 +1,217 @@
+package server
+
+// Runner-order consent, made visible (#192, SPEC.md §3.5, §7). Consent
+// stays an on-machine root command (sudo agentsmith agent provision allow);
+// the dashboard only shows where it stands and the exact command, always in
+// the repo form, never the owner form, with how to undo it.
+
+import (
+	"context"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/provcmd"
+	"github.com/agent-grid/agentsmith/internal/routing"
+	"github.com/agent-grid/agentsmith/internal/runnername"
+	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/version"
+)
+
+// placeholderAllow is the allow command when no single repo is the natural
+// one: a constant, never built from reported text.
+const placeholderAllow = "sudo agentsmith agent provision allow OWNER/REPO --labels ci"
+
+// runnerOrders is a machine's consent view. repo is the repo to name in the
+// allow command ("" for the OWNER/REPO placeholder).
+func runnerOrders(m store.MachineRow, f store.ProvisionFact, repo string) *api.RunnerOrders {
+	out := &api.RunnerOrders{Allow: []api.RunnerOrderEntry{}, Repo: repo}
+	roles := []string{runnername.DefaultRole}
+	switch {
+	case m.Host.RunsAsRoot:
+		out.State = api.RunnerOrdersRoot
+	case !f.Advertised && version.Compare(m.Host.AgentVersion, api.Version) == version.Older:
+		out.State = api.RunnerOrdersTooOld
+	case !f.Advertised:
+		out.State = api.RunnerOrdersOff
+	case f.Roles == nil:
+		out.State = api.RunnerOrdersTooOld
+	default:
+		out.State = api.RunnerOrdersOn
+	}
+	// Entries and roles are agent-reported: shown and put in a command only
+	// when every one passes provcmd's checks (also applied at ingest).
+	for _, e := range f.Allow {
+		r := runnername.RolesFor(f.Roles, e) // the entry's own roles, ci when it names none
+		deny, err := provcmd.Deny(e)
+		valid := err == nil
+		for _, role := range r {
+			valid = valid && provcmd.ValidRole(role)
+		}
+		if !valid {
+			out.Invalid = true
+			continue
+		}
+		out.Allow = append(out.Allow, api.RunnerOrderEntry{Entry: e, Roles: slices.Clone(r)})
+		out.DenyCommands = append(out.DenyCommands, deny)
+	}
+	if out.Invalid {
+		out.DenyCommands = nil // a partial undo list would mislead
+	}
+	if repo == "" {
+		out.AllowCommand = placeholderAllow
+		return out
+	}
+	if out.State == api.RunnerOrdersOn && allowEntry(f.Allow, repo) != "" {
+		// Already allowed: the command keeps its roles (allow replaces them).
+		roles = runnername.RolesFor(f.Roles, repo)
+	}
+	cmd, err := provcmd.Allow(repo, roles)
+	if err != nil {
+		out.Invalid = true
+	}
+	out.AllowCommand = cmd
+	return out
+}
+
+// consentRepo is the repo a machine's allow command names: the watched repo
+// most of its runners are registered to, else the only watched repo, else
+// "" (the OWNER/REPO placeholder).
+func consentRepo(runners []store.RunnerRow, machineID string, watched []string) string {
+	count := map[string]int{}
+	for _, r := range runners {
+		sc := strings.ToLower(r.Scope)
+		if r.MachineID == machineID && strings.Count(sc, "/") == 1 && store.JobWatched(watched, sc) {
+			count[sc]++
+		}
+	}
+	best := ""
+	for repo, n := range count {
+		if n > count[best] || (n == count[best] && repo < best) {
+			best = repo
+		}
+	}
+	if best == "" && len(watched) == 1 {
+		best = strings.ToLower(watched[0])
+	}
+	return best
+}
+
+// consentFor lists, for one waiting group, the idle online machines that
+// could host its runners but don't take runner orders for its repo and
+// role yet (#192). #195's rule holds: never a machine under pressure or one
+// hosting a reserved runner. A group asking for more than one label beyond
+// the platform, or for a label that can't be a role, gets none: new
+// runners carry exactly one role.
+func consentFor(ag *api.WaitingGroup, machines []routeMachine, facts map[string]store.ProvisionFact,
+	pressureOf func(routeMachine) (pressureFacts, error)) error {
+	if ag.Ask == nil || len(ag.Ask.Labels) > 1 {
+		return nil
+	}
+	switch ag.Cause {
+	case api.WaitingNoMatch, api.WaitingOrgOnly, api.WaitingBusy, api.WaitingSaturated:
+	default:
+		return nil
+	}
+	role := runnername.DefaultRole
+	if len(ag.Ask.Labels) == 1 {
+		role = ag.Ask.Labels[0]
+		if runnername.RoleLabel(role) != nil {
+			return nil
+		}
+	}
+	matching := map[string]bool{}
+	for _, mm := range ag.Matching {
+		matching[mm.MachineID] = true
+	}
+	for _, m := range machines {
+		if !m.serving() || m.drained || matching[m.row.ID] || m.row.Host.RunsAsRoot {
+			continue
+		}
+		if !slices.Contains([]string{"darwin", "linux"}, strings.ToLower(m.row.Host.OS)) {
+			continue
+		}
+		if ag.Ask.OS != "" && !strings.EqualFold(ag.Ask.OS, runnerOSLabel(m.row.Host.OS)) {
+			continue
+		}
+		if ag.Ask.Arch != "" && !strings.EqualFold(ag.Ask.Arch, runnerArchLabel(m.row.Host.Arch)) {
+			continue
+		}
+		idle, managed, reserved := true, 0, false
+		for _, r := range m.runners {
+			if r.busy {
+				idle = false
+			}
+			if r.managed {
+				managed++
+			}
+			if routing.Reserved(r.labels) {
+				reserved = true
+			}
+		}
+		if !idle || reserved || managed+1 > provMaxManaged {
+			continue
+		}
+		p, err := pressureOf(m)
+		if err != nil {
+			return err
+		}
+		if len(p.codes) > 0 {
+			continue
+		}
+		f := facts[m.row.ID]
+		if !f.Advertised && version.Compare(m.row.Host.AgentVersion, api.Version) == version.Older {
+			continue // an upgrade, not consent, comes first
+		}
+		c := api.WaitingConsent{MachineID: m.row.ID, Machine: m.row.DisplayName, Role: role}
+		roles := []string{role}
+		switch {
+		case !f.Advertised:
+			c.Reason = api.ConsentProvisionOff
+		case f.Roles == nil:
+			continue // too old for role labels
+		case allowEntry(f.Allow, ag.Repo) == "":
+			c.Reason = api.ConsentRepo
+		case !slices.Contains(runnername.RolesFor(f.Roles, ag.Repo), role):
+			c.Reason = api.ConsentRole
+			roles = append(slices.Clone(runnername.RolesFor(f.Roles, ag.Repo)), role)
+		default:
+			continue // allowed: Run this repo on my fleet can add runners now
+		}
+		// "" when a reported role fails the checks: the UI then shows
+		// provcmd.InvalidEntry, never a command.
+		c.Command, _ = provcmd.Allow(strings.ToLower(ag.Repo), roles)
+		ag.Consent = append(ag.Consent, c)
+	}
+	sort.SliceStable(ag.Consent, func(i, j int) bool { return ag.Consent[i].Machine < ag.Consent[j].Machine })
+	return nil
+}
+
+// consentInfo is what the runner-orders view of every machine reads once.
+type consentInfo struct {
+	facts   map[string]store.ProvisionFact
+	runners []store.RunnerRow
+	watched []string
+}
+
+func (s *Server) consentData(ctx context.Context) (consentInfo, error) {
+	var c consentInfo
+	var err error
+	if c.facts, err = s.Store.ProvisionFacts(ctx); err != nil {
+		return c, err
+	}
+	if c.runners, err = s.Store.AllRunners(ctx); err != nil {
+		return c, err
+	}
+	st, err := s.Store.Settings(ctx)
+	if err != nil {
+		return c, err
+	}
+	c.watched = st.WatchedRepos
+	return c, nil
+}
+
+func (c consentInfo) of(m store.MachineRow) *api.RunnerOrders {
+	return runnerOrders(m, c.facts[m.ID], consentRepo(c.runners, m.ID, c.watched))
+}

@@ -14,6 +14,7 @@ import { openAddMachine } from '../addmachine.js';
 import { isHighlighted } from '../joined.js';
 import { reservedWords, RESERVED_RULE, machineWaitingWords, idleWords, pressureWords } from '../waiting.js';
 import { alertOf, alertKind, alertWords, diskLevel, slowWords } from '../pressure.js';
+import { ordersWords, ordersHelp } from '../consent.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Machines';
@@ -141,9 +142,14 @@ function agentCell(m, rel) {
   const a = ag.agentOf(m);
   const version = a.version || m.host.agent_version;
   const rem = ag.remedyFor(m, rel);
+  // Runner orders (#192): the state, and the command behind the tip.
+  const o = m.runner_orders;
+  const orders = o ? h('div', { class: 'small muted runner-orders', 'data-scope': `runner-orders:${m.id}` }, ordersWords(o),
+    ordersHelp(o).length ? kit.infoTip(ordersHelp(o, { id: `orders-${m.id}` }), { label: `Runner orders on ${m.display_name}`, key: `orders:${m.id}` }) : null) : null;
   return h('span', { class: 'agent-cell' },
     h('span', { class: 'agent-ver' }, version ? h('span', { class: 'mono' }, version) : kit.dash(), ag.driftMarker(m)),
-    rem && rem.text ? h('div', { class: 'small muted agent-remedy' }, rem.text) : null);
+    rem && rem.text ? h('div', { class: 'small muted agent-remedy' }, rem.text) : null,
+    orders);
 }
 
 // Above the table, only when something is off: how many agents are behind,

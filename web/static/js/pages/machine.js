@@ -10,6 +10,7 @@ import { lucide, withIcon } from '../icons/lucide.js';
 import { osIcon } from '../icons/platform.js';
 import * as ag from '../agent.js';
 import * as dr from '../drain.js';
+import { ordersWords, ordersHelp } from '../consent.js';
 
 export const refreshMs = 30000;
 export const title = ctx => (ctx.data ? ctx.data.display_name : 'Machine');
@@ -233,6 +234,15 @@ function charts(ctx, main, m, win) {
 
 // Runner inventory: four plain columns; scope, GitHub status, version and
 // the directory id sit behind each runner's InfoTip (D25).
+// Runner orders (#192): whether the dashboard may add runners here, and the
+// on-machine command that allows (or undoes) it.
+function ordersPanel(m) {
+  const o = m.runner_orders;
+  if (!o) return null;
+  return ui.panel('Runner orders', h('div', { class: 'orders-body', 'data-scope': 'runner-orders' },
+    h('p', null, ordersWords(o).replace(/^Runner orders: /, '')), ordersHelp(o, { id: 'machine-orders' })));
+}
+
 function runnersPanel(m) {
   const runners = m.runner_list || [];
   const machineOnline = m.status !== 'offline';
@@ -271,6 +281,8 @@ export function view(ctx, m) {
   main.appendChild(tiles(m));
   charts(ctx, main, m, win);
   main.appendChild(runnersPanel(m));
+  const orders = ordersPanel(m);
+  if (orders) main.appendChild(orders);
 
   const jobs = m.recent_jobs || [];
   main.appendChild(ui.panel('Recent jobs',

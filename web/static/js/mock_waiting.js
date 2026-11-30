@@ -331,6 +331,31 @@ let FX, MACHINES, RUNNERS, LIVE, EPISODES, WANT, current = '';
 
 // useFixture: the data for mode (waiting or saturated); a no-op when it
 // is already the current one.
+// addConsent fills WaitingGroup.consent (#192) as the server does: idle
+// online hosts of the asked platform, with no reserved runner and no
+// pressure, not already matching, whose orders ({repo: roles}, null when
+// off) don't allow the group's repo and role yet.
+// hosts: [{ machine_id, machine, os, arch, idle, reserved, pressure, orders }]
+export function addConsent(w, hosts) {
+  const eqi = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+  for (const g of (w && w.groups) || []) {
+    if (!g.ask || (g.ask.labels || []).length > 1 || !['no_match', 'org_only', 'busy', 'saturated'].includes(g.cause)) continue;
+    const role = (g.ask.labels || [])[0] || 'ci';
+    const out = [];
+    for (const m of hosts) {
+      if (!m.idle || m.reserved || (m.pressure || []).length || (g.matching || []).some(x => x.machine_id === m.machine_id)) continue;
+      if ((g.ask.os && !eqi(g.ask.os, m.os)) || (g.ask.arch && !eqi(g.ask.arch, m.arch))) continue;
+      const allowed = m.orders && m.orders[g.repo];
+      const reason = !m.orders ? 'provision_off' : !allowed ? 'repo_not_allowed' : !allowed.includes(role) ? 'role_not_allowed' : '';
+      if (!reason) continue;
+      const roles = reason === 'role_not_allowed' ? [...allowed, role] : [role];
+      out.push({ machine_id: m.machine_id, machine: m.machine, reason, role, command: `sudo agentsmith agent provision allow ${g.repo} --labels ${roles.join(',')}` });
+    }
+    if (out.length) g.consent = out;
+  }
+  return w;
+}
+
 export function useFixture(mode) {
   const name = mode === SATURATED_MODE ? 'saturated' : 'waiting';
   if (current === name) return;
@@ -371,7 +396,14 @@ function picture(now, only = null) {
       pressure: machinePressure(m.host, latestOf(m, r.busy)) };
   });
   const jobs = LIVE.filter(j => j.status === 'queued' && inFilter(only, j.repo)).map(j => ({ repo: j.repo, labels: j.labels, created: Date.parse(j.created_at) }));
-  return classify(runners, jobs, now);
+  const pic = classify(runners, jobs, now);
+  // No fixture machine takes runner orders yet.
+  addConsent(pic.waiting, MACHINES.map(m => {
+    const rs = RUNNERS.filter(r => MACHINES[r.machine] === m);
+    return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch), idle: !rs.some(r => r.busy),
+      reserved: rs.some(r => r.labels.some(l => /(^|[-_.])releases?($|[-_.])/i.test(l))), pressure: machinePressure(m.host, latestOf(m, false)).pressure, orders: null };
+  }));
+  return pic;
 }
 
 const WIN = { '1h': 3600, '24h': 86400, '7d': 7 * 86400 };

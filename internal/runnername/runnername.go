@@ -45,20 +45,29 @@ var defaultLabels = map[string]bool{
 	"x64": true, "arm64": true, "arm": true,
 }
 
-// Release-lane words (SPEC.md §3.2). A role label is split on '-'; a part
-// that starts with one of roleStems (signing, production, notarize,
-// uploads…), ends with one of roleSuffixes (prerelease, autodeploy…) or
-// equals codesign refuses the label. So ios-release, prod-ci and sign are
-// refused while design-ci passes. A backstop only: each machine's allowlist
-// names the roles it accepts.
+// Release-lane words (SPEC.md §3.2), matched per '-'-separated part. Short
+// words that start ordinary ones (sign → signal, prod → product, ship →
+// shipyard) are matched only as whole tokens or fixed forms (roleTokens);
+// unambiguous stems match the start of a part (roleStems: releases,
+// deploying, notarize…) and some the end (roleSuffixes: prerelease,
+// autodeploy). So ios-release, prod-ci, sign, signing and notarize are
+// refused while signal-ci, product-ci and design-ci pass. A backstop only:
+// each machine's allowlist names the roles it accepts.
 var (
-	roleStems    = []string{"release", "sign", "deploy", "publish", "ship", "prod", "upload", "promot", "notar", "codesign"}
-	roleSuffixes = []string{"release", "deploy", "publish", "upload"}
+	roleTokens = []string{"sign", "signs", "signed", "signer", "signers", "signing", "prod", "prods", "production",
+		"ship", "ships", "shipped", "shipping", "shipit", "promote", "promotes", "promoted", "promotion", "codesign"}
+	roleStems    = []string{"release", "deploy", "publish", "upload", "notar", "codesign", "signing", "promot"}
+	roleSuffixes = []string{"release", "deploy", "publish", "upload", "codesign"}
 )
 
 // releaseWord is the release-lane word in label, "" when none.
 func releaseWord(label string) string {
 	for _, part := range strings.Split(strings.ToLower(label), "-") {
+		for _, w := range roleTokens {
+			if part == w {
+				return w
+			}
+		}
 		for _, w := range roleStems {
 			if strings.HasPrefix(part, w) {
 				return w

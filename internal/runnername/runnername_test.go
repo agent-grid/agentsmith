@@ -61,7 +61,9 @@ func TestNextIndexes(t *testing.T) {
 // The role label rule: every refusal the SPEC names, and the words matched
 // per '-'-separated part, so design-ci passes and ios-release does not.
 func TestRoleLabel(t *testing.T) {
-	for _, ok := range []string{"ci", "overflow-ci", "spare", "gpu-2", "agentsmith-ci", "design-ci", "design", "laptop-ci"} {
+	for _, ok := range []string{"ci", "overflow-ci", "spare", "gpu-2", "agentsmith-ci", "design-ci", "design", "laptop-ci",
+		// #200: ordinary words that start like a release word
+		"signal-ci", "product-ci", "signal", "producer", "shipyard", "signature-check", "prodigy"} {
 		if err := RoleLabel(ok); err != nil {
 			t.Errorf("%q refused: %v", ok, err)
 		}
@@ -73,6 +75,7 @@ func TestRoleLabel(t *testing.T) {
 		"release", "ios-release", "mac-release", "prerelease", "sign", "signing", "codesign", "sign-mac",
 		"deploy", "pre-deploy", "autodeploy", "publish-npm", "ship", "ship-ios", "shipping", "prod", "prod-ci",
 		"production", "upload", "uploads-ci", "promote", "promotion", "notarize", "mac-notary",
+		"signed", "signer", "ships", "shipped", "promoted", "releases", "deploying", "publisher", "codesign-mac", "mac-codesign",
 		// defaults
 		"self-hosted", "linux", "macos", "windows", "x64", "arm64", "arm",
 		// set by Agent Smith itself

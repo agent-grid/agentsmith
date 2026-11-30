@@ -282,6 +282,11 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
+	consent, err := s.consentData(ctx)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
 	out := api.List[api.Machine]{Items: []api.Machine{}}
 	for _, m := range rows {
 		mm, err := s.buildMachine(ctx, m, counts[m.ID], now)
@@ -293,6 +298,7 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 			serves := serving[m.ID]
 			mm.ServesFilter = &serves
 		}
+		mm.RunnerOrders = consent.of(m)
 		if mm.Status != api.MachineOffline {
 			mm.Runners.Reserved, mm.IdleCantTake, mm.ReservedLabels = wait.machRes[m.ID], wait.machine[m.ID], wait.machLbl[m.ID]
 			mm.Waiting = wait.machWait[m.ID]
@@ -325,6 +331,12 @@ func (s *Server) machineOr404(w http.ResponseWriter, r *http.Request) (api.Machi
 		s.internalError(w, r, err)
 		return api.Machine{}, false
 	}
+	consent, err := s.consentData(ctx)
+	if err != nil {
+		s.internalError(w, r, err)
+		return api.Machine{}, false
+	}
+	m.RunnerOrders = consent.of(row)
 	return m, true
 }
 

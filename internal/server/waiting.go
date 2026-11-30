@@ -76,6 +76,10 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 			}
 		}
 	}
+	facts, err := s.Store.ProvisionFacts(ctx)
+	if err != nil {
+		return out, err
+	}
 	w := routing.Classify(runners, jobs)
 	out.reserved = w.Reserved
 	fleetWaits := false
@@ -96,6 +100,9 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 		ag := api.WaitingGroup{Repo: g.Repo, Labels: nonNil(g.Labels), Jobs: g.Jobs,
 			OldestCreatedAt: g.Oldest, Hosted: g.Hosted, Eligible: g.Eligible, EligibleBusy: g.EligibleBusy, Possible: g.Possible}
 		if err := explainGroup(&ag, g, runners, hosts, pressureOf); err != nil {
+			return out, err
+		}
+		if err := consentFor(&ag, machines, facts, pressureOf); err != nil {
 			return out, err
 		}
 		out.now.Groups = append(out.now.Groups, ag)

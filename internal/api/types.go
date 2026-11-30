@@ -491,6 +491,28 @@ type WaitingGroup struct {
 	Cause            string            `json:"cause,omitempty"`
 	Matching         []WaitingMachine  `json:"matching,omitempty"`
 	Idle             []WaitingIdle     `json:"idle,omitempty"`
+	// Consent: idle online machines that could host runners for this group
+	// (platform fits, no reserved runner, not under pressure, under the
+	// managed-runner limit) but don't take runner orders for its repo and
+	// role yet, with the on-machine command that would allow them.
+	Consent []WaitingConsent `json:"consent,omitempty"`
+}
+
+// Consent reasons (WaitingConsent.reason).
+const (
+	ConsentProvisionOff = "provision_off"    // the machine takes no runner orders
+	ConsentRepo         = "repo_not_allowed" // it takes orders, not for this repo
+	ConsentRole         = "role_not_allowed" // for this repo, not with this role
+)
+
+// WaitingConsent is one machine that could host the group's runners once
+// a person at the machine allows it.
+type WaitingConsent struct {
+	MachineID string `json:"machine_id"`
+	Machine   string `json:"machine"`
+	Reason    string `json:"reason"` // Consent*
+	Role      string `json:"role"`
+	Command   string `json:"command"` // sudo agentsmith agent provision allow OWNER/REPO --labels …
 }
 
 // Waiting causes (WaitingGroup.cause), one per group.
@@ -777,6 +799,10 @@ type Machine struct {
 	// an undrain the agent has not reported yet.
 	Drain     *MachineDrain `json:"drain,omitempty"`
 	Returning bool          `json:"returning,omitempty"`
+	// RunnerOrders: whether the machine takes runner orders from the
+	// dashboard (SPEC.md §3.5), from its last heartbeat, with the on-machine
+	// command that allows them and the ones that undo it (SPEC.md §7).
+	RunnerOrders *RunnerOrders `json:"runner_orders,omitempty"`
 	// ServesFilter is set only with a project filter (SPEC §7.1): whether
 	// the machine serves one of the selected repos.
 	ServesFilter *bool `json:"serves_filter,omitempty"`
@@ -789,6 +815,39 @@ type Machine struct {
 	CPUSpark  []float64   `json:"cpu_spark"`
 	MemSpark  []float64   `json:"mem_spark"`
 	DiskSpark []float64   `json:"disk_spark"`
+}
+
+// RunnerOrders states (RunnerOrders.State).
+const (
+	RunnerOrdersOn     = "on"      // the root-owned allowlist names repos
+	RunnerOrdersOff    = "off"     // no allowlist: the machine takes no orders
+	RunnerOrdersRoot   = "root"    // the agent runs as root: it only watches runners
+	RunnerOrdersTooOld = "too_old" // the agent predates runner orders or role labels
+)
+
+// RunnerOrders is a machine's consent to runner orders (Machine.runner_orders).
+// The consent stays an on-machine root command; the dashboard only shows it.
+type RunnerOrders struct {
+	State string `json:"state"` // RunnerOrders*
+	// Allow: the allowlist entries and the role labels each accepts.
+	Allow []RunnerOrderEntry `json:"allow"`
+	// AllowCommand: sudo agentsmith agent provision allow OWNER/REPO
+	// --labels ci, always the repo form. Repo is the repo it names, ""
+	// when the command shows the OWNER/REPO placeholder.
+	AllowCommand string `json:"allow_command"`
+	Repo         string `json:"repo,omitempty"`
+	// DenyCommands undo it: one provision deny per allowlist entry.
+	DenyCommands []string `json:"deny_commands,omitempty"`
+	// Invalid: the machine reported an allowlist entry or role that fails
+	// the checks; the UI shows "machine reported an invalid entry" and no
+	// command built from it.
+	Invalid bool `json:"invalid,omitempty"`
+}
+
+// RunnerOrderEntry is one allowlist entry ("owner/repo" or "owner").
+type RunnerOrderEntry struct {
+	Entry string   `json:"entry"`
+	Roles []string `json:"roles"`
 }
 
 type MachinePatch struct {
