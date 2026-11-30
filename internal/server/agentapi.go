@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/provcmd"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -432,6 +433,12 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if err := validateHeartbeat(&hb); err != nil {
 		badRequest(w, "%s", err.Error())
 		return
+	}
+	// Allowlist entries and roles end up in commands an admin copies: keep
+	// only lower-case owner or owner/repo entries and valid role labels.
+	// The values are never logged.
+	if n := provcmd.Sanitize(hb.Provision); n > 0 {
+		s.Log.Warn("heartbeat: dropped invalid provision allowlist values", "code", "provision_invalid_entry", "machine_id", id, "dropped", n)
 	}
 	now := s.Now()
 	// A zero sent_at counts as now; one far in the future is clamped so a

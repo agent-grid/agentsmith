@@ -35,3 +35,50 @@ export function roleError(l) {
   if (w) return `A role label may not use the word "${w}": release, signing, shipping, upload and deploy jobs never run on shared runners.`;
   return '';
 }
+
+// Provision commands (sudo agentsmith agent provision allow|deny), built and
+// checked here for the UI as internal/provcmd does on the server: only a
+// lower-case owner/repo (GitHub's name rules) and role labels ever reach a
+// command a person copies. Anything else gets no command, only
+// INVALID_ENTRY. Repos, roles and allowlist entries can come from an agent's
+// heartbeat or a link.
+export const INVALID_ENTRY = 'machine reported an invalid entry';
+const OWNER_RE = /^[a-z0-9][a-z0-9-]{0,38}$/;
+const NAME_RE = /^[a-z0-9._-]{1,100}$/;
+
+export function validEntry(e) {
+  const s = String(e || '');
+  const i = s.indexOf('/');
+  if (i < 0) return OWNER_RE.test(s);
+  const owner = s.slice(0, i), name = s.slice(i + 1);
+  return OWNER_RE.test(owner) && NAME_RE.test(name) && name !== '.' && name !== '..';
+}
+export const validRepo = r => String(r || '').includes('/') && validEntry(r);
+
+// provisionAllow is the allow command, '' when any part is invalid.
+export function provisionAllow(repo, roles = []) {
+  if (!validRepo(repo) || roles.length > 8 || roles.some(r => roleError(r) || !r)) return '';
+  const list = [...new Set(roles)];
+  return `sudo agentsmith agent provision allow ${repo}${list.length ? ` --labels ${list.join(',')}` : ''}`;
+}
+
+export function provisionDeny(entry) {
+  return validEntry(entry) ? `sudo agentsmith agent provision deny ${entry}` : '';
+}
+
+// safeProvisionCommand re-checks a provision command the server sent: it
+// must be exactly one built from valid parts, else ''.
+export function safeProvisionCommand(cmd) {
+  const s = String(cmd || '');
+  let m = s.match(/^sudo agentsmith agent provision allow (\S+)(?: --labels (\S+))?$/);
+  if (m) return provisionAllow(m[1], m[2] ? m[2].split(',') : []) === s ? s : '';
+  m = s.match(/^sudo agentsmith agent provision deny (\S+)$/);
+  if (m) return provisionDeny(m[1]) === s ? s : '';
+  return '';
+}
+
+// safeRunsOn: a runs-on value people paste into a workflow: "[" label words
+// "]" only, else ''.
+export function safeRunsOn(line) {
+  return /^\[[A-Za-z0-9._-]+(?:, [A-Za-z0-9._-]+)*\]$/.test(String(line || '')) ? line : '';
+}

@@ -26,6 +26,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/provcmd"
 	"github.com/agent-grid/agentsmith/internal/routing"
 	"github.com/agent-grid/agentsmith/internal/runnername"
 	"github.com/agent-grid/agentsmith/internal/store"
@@ -192,19 +193,18 @@ func allowEntry(allow []string, repo string) string {
 
 // Eligibility reasons (api.ProvisionMachine.Reason), in check order.
 const (
-	reasonOffline     = "offline"
-	reasonTooOld      = "agent_too_old"
-	reasonProvOff     = "provision_off"
-	reasonNotAllowed  = "repo_not_allowed"
-	reasonRoot        = "root"
-	reasonDraining    = "draining"
-	reasonOS          = "os"
-	reasonLimit       = "runner_limit"
-	reasonInProgress  = "in_progress"
-	trustSameOwner    = "same_owner"
-	trustOtherOwner   = "other_owner"
-	rootFixCommand    = "sudo agentsmith service install agent --user USER"
-	provAllowFixShape = "sudo agentsmith agent provision allow %s"
+	reasonOffline    = "offline"
+	reasonTooOld     = "agent_too_old"
+	reasonProvOff    = "provision_off"
+	reasonNotAllowed = "repo_not_allowed"
+	reasonRoot       = "root"
+	reasonDraining   = "draining"
+	reasonOS         = "os"
+	reasonLimit      = "runner_limit"
+	reasonInProgress = "in_progress"
+	trustSameOwner   = "same_owner"
+	trustOtherOwner  = "other_owner"
+	rootFixCommand   = "sudo agentsmith service install agent --user USER"
 )
 
 // provMachine is one machine's eligibility plus what submit needs.
@@ -215,11 +215,24 @@ type provMachine struct {
 	row   store.MachineRow
 }
 
-// roleAllowCommand is the consent command that adds role to an allow
-// entry's roles (SPEC.md §3.5).
-func roleAllowCommand(entry string, have []string, role string) string {
-	list := append(slices.Clone(have), role)
-	return fmt.Sprintf(provAllowFixShape, entry) + " --labels " + strings.Join(list, ",")
+// roleAllowCommand is the consent command that adds role to repo's roles
+// (SPEC.md §3.5), in the repo form, built by provcmd from validated parts
+// only: have comes from the agent's heartbeat.
+func roleAllowCommand(repo string, have []string, role string) (string, error) {
+	return provcmd.Allow(repo, append(slices.Clone(have), role))
+}
+
+// roleNotAllowed is the 409 for a role a chosen machine doesn't accept. The
+// roles it names come from the agent: listed, and put in a command, only
+// when every one is valid.
+func roleNotAllowed(machine, repo string, have []string, role string) error {
+	cmd, err := roleAllowCommand(repo, have, role)
+	if err != nil {
+		return provErr(http.StatusConflict, "role_not_allowed",
+			"%s doesn't accept the role %s for %s, and the %s, so no command is shown.", machine, role, repo, provcmd.InvalidEntry)
+	}
+	return provErr(http.StatusConflict, "role_not_allowed",
+		"%s accepts only the role %s for %s. To allow %s, run this on the machine: %s", machine, strings.Join(have, ", "), repo, role, cmd)
 }
 
 // eligibility computes every machine's line for repo (SPEC.md §3.5
@@ -276,7 +289,7 @@ func (s *Server) eligibility(ctx context.Context, repo string) ([]provMachine, e
 			}
 			pm.TrustWarning = trustSameOwner
 		}
-		allowFix := fmt.Sprintf(provAllowFixShape, repo)
+		allowFix, _ := provcmd.Allow(repo, nil) // "" (no command) when repo isn't a valid owner/repo
 		switch {
 		case !m.Current(now):
 			pm.Reason, pm.OfflineSince = reasonOffline, m.LastSeenAt
@@ -546,10 +559,7 @@ func (s *Server) createProvision(ctx context.Context, repo string, req api.Provi
 			return zero, provErr(http.StatusConflict, "ineligible", "%s would pass the %d-runner limit.", m.Name, provMaxManaged)
 		}
 		if !slices.Contains(runnername.RolesFor(m.roles, repo), req.Label) {
-			e := provErr(http.StatusConflict, "role_not_allowed",
-				"%s accepts only the role %s for %s. To allow %s, run this on the machine: %s", m.Name,
-				strings.Join(runnername.RolesFor(m.roles, repo), ", "), repo, req.Label, roleAllowCommand(m.allow, runnername.RolesFor(m.roles, repo), req.Label))
-			return zero, e
+			return zero, roleNotAllowed(m.Name, repo, runnername.RolesFor(m.roles, repo), req.Label)
 		}
 		if m.TrustWarning == trustOtherOwner && !c.AckTrust {
 			return zero, provErr(http.StatusConflict, "trust_ack",
@@ -756,14 +766,23 @@ func runsOn(machines []api.ProvisionMachineState, labels []string) []string {
 	if runnername.Role(labels) == "" && !slices.Contains(labels, runnername.Legacy) {
 		labels = append(slices.Clone(labels), runnername.DefaultRole)
 	}
+	// The line is copied into a workflow: only label words that pass the
+	// rules, and only machines whose OS and arch are GitHub's words (the
+	// agent reports them).
 	extra := ""
 	for _, l := range labels {
-		extra += ", " + l
+		if runnername.Label(l) {
+			extra += ", " + l
+		}
 	}
 	pools := map[string]bool{}
 	out := []string{}
 	for _, m := range machines {
-		k := "[self-hosted, " + runnerOSLabel(m.OS) + ", " + runnerArchLabel(m.Arch) + extra + "]"
+		goos, arch := runnerOSLabel(m.OS), runnerArchLabel(m.Arch)
+		if goos == "" || arch == "" {
+			continue
+		}
+		k := "[self-hosted, " + goos + ", " + arch + extra + "]"
 		if !pools[k] {
 			pools[k] = true
 			out = append(out, k)
@@ -915,7 +934,9 @@ func (s *Server) assignRunnerIndexes(ctx context.Context, repo string, chosen []
 	return out, nil
 }
 
-// runnerOSLabel and runnerArchLabel are GitHub's default runner labels.
+// runnerOSLabel and runnerArchLabel are GitHub's default runner labels,
+// "" for anything else: host.os and host.arch are agent text, and these go
+// into runs-on lines and workflow YAML that people copy.
 func runnerOSLabel(goos string) string {
 	switch strings.ToLower(goos) {
 	case "darwin":
@@ -925,7 +946,7 @@ func runnerOSLabel(goos string) string {
 	case "windows":
 		return "Windows"
 	}
-	return goos
+	return ""
 }
 
 func runnerArchLabel(goarch string) string {
@@ -937,7 +958,7 @@ func runnerArchLabel(goarch string) string {
 	case "arm":
 		return "ARM"
 	}
-	return goarch
+	return ""
 }
 
 // provisionView builds a request's state, deriving online from runner

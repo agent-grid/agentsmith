@@ -174,8 +174,14 @@ func TestProvisionEligibility(t *testing.T) {
 	if m := machineLine(t, e.repoRunners(), er.MachineID); m.Reason != reasonNotAllowed {
 		t.Fatalf("other repo allowed: %+v", m)
 	}
-	// The owner allowed: eligible and ticked by default.
+	// An entry that isn't lower case is dropped at ingest (real agents
+	// lower-case their file): still not allowed.
 	e.provBeat(er.AgentToken, []string{"ACME"})
+	if m := machineLine(t, e.repoRunners(), er.MachineID); m.Reason != reasonNotAllowed {
+		t.Fatalf("upper-case entry kept: %+v", m)
+	}
+	// The owner allowed: eligible and ticked by default.
+	e.provBeat(er.AgentToken, []string{"acme"})
 	if m := machineLine(t, e.repoRunners(), er.MachineID); !m.Eligible || !m.Default || m.Reason != "" {
 		t.Fatalf("owner allowed: %+v", m)
 	}
