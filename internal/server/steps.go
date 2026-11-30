@@ -77,7 +77,11 @@ func (t *stepTimer) done(log *slog.Logger) {
 	if total < slowRequest || log == nil {
 		return
 	}
-	log.Warn("slow request", "what", t.what, "total_ms", total.Milliseconds(), "steps", t.line())
+	steps := t.line()
+	if steps == "" {
+		steps = "none" // a tool with no named steps
+	}
+	log.Warn("slow request", "what", t.what, "total_ms", total.Milliseconds(), "steps", steps)
 }
 
 // One request's instant and its machine-sample read (issue #189). The MCP
@@ -106,6 +110,9 @@ func (s *Server) requestNow(ctx context.Context) time.Time {
 
 type samplesKey struct{}
 
+// samplesMemo holds one read of machine samples for a request. rows is
+// READ-ONLY: every caller of jobSamples gets this slice (or one cut from
+// it) and must never write to it or the ints it points at.
 type samplesMemo struct {
 	mu       sync.Mutex
 	from, to int64
@@ -163,6 +170,8 @@ func (s *Server) jobSamples(ctx context.Context, from, to time.Time) ([]store.Jo
 
 type reqMemoKey struct{}
 
+// reqMemo's slices are READ-ONLY: every caller in the request gets the
+// same backing arrays, so none may append to, sort or write into them.
 type reqMemo struct {
 	mu     sync.Mutex
 	util   map[string][]store.UtilSample // machine \x00 since \x00 until
@@ -183,7 +192,7 @@ func withRequestMemo(ctx context.Context) context.Context {
 }
 
 // utilSamples is Store.UtilSamples, read once per machine and range in a
-// request with a memo. Callers only read the slice.
+// request with a memo. The slice is shared: read only.
 func (s *Server) utilSamples(ctx context.Context, machineID string, since, until time.Time) ([]store.UtilSample, error) {
 	m, _ := ctx.Value(reqMemoKey{}).(*reqMemo)
 	if m == nil {
@@ -207,7 +216,7 @@ func (s *Server) utilSamples(ctx context.Context, machineID string, since, until
 }
 
 // machineAlerts is computeMachineAlerts, once per instant in a request with
-// a memo. Callers only read the slices.
+// a memo. The slices are shared: read only.
 func (s *Server) machineAlerts(ctx context.Context, now time.Time) ([]api.MachineAlert, []string, error) {
 	m, _ := ctx.Value(reqMemoKey{}).(*reqMemo)
 	if m == nil {

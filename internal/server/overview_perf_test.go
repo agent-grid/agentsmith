@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,53 +21,125 @@ import (
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
-// perfServer is a dashboard on a file database (as in production, not
-// :memory:) holding a busy week (issue #189): the demo fleet (four machines,
-// nine runners, two repos), agent samples every 10 s for 7 days, about 1,500
-// jobs a day, and a queue sample a minute with per-repo rows. Jobs are
-// never pruned, so a dashboard that has run for a while holds far more job
-// history than samples: eight more weeks of jobs and runs sit before it.
-func perfServer(tb testing.TB) *Server { return perfServerSized(tb, 8, 10) }
+// perfSize is how busy a perf dataset is (issue #189).
+type perfSize struct {
+	historyWeeks int           // weeks of jobs before the sampled week
+	sample       time.Duration // agent samples per machine (agents send one every 10 s)
+	jobs         time.Duration // a run per repo, three jobs each
+	queue        time.Duration // queue samples
+}
 
-// perfServerSized: historyWeeks of jobs before the sampled week, and agent
-// samples every sampleS seconds.
-func perfServerSized(tb testing.TB, historyWeeks int, sampleS int) *Server {
+var (
+	// busyWeek backs the benchmarks and the AGENTSMITH_PERF numbers: samples
+	// every 10 s for 7 days, about 4,300 jobs a day, a queue sample a minute,
+	// and eight more weeks of jobs (never pruned) before them.
+	busyWeek = perfSize{historyWeeks: 8, sample: 10 * time.Second, jobs: 2 * time.Minute, queue: time.Minute}
+	// guardWeek is the timing guard's: a week, lighter.
+	guardWeek = perfSize{sample: 30 * time.Second, jobs: 2 * time.Minute, queue: time.Minute}
+	// testWeek is the shared fixture of the equivalence and logging tests:
+	// a full week, so 1h, 24h and 7d each have rows and boundary rows (the
+	// cadences divide the hour and line up on the window edges), and the
+	// LIVE-like shapes, at about LIVE's size, so the package stays fast
+	// under -race in CI.
+	testWeek = perfSize{sample: 5 * time.Minute, jobs: 20 * time.Minute, queue: 10 * time.Minute}
+)
+
+// perfNow is every perf dataset's "now".
+var perfNow = time.Date(2026, 1, 9, 16, 0, 0, 0, time.UTC)
+
+// perfServer is a dashboard on a file database (as in production, not
+// :memory:) holding a busy week: the demo fleet (four machines, nine
+// runners, two repos) plus busyWeek and the LIVE-like shapes.
+func perfServer(tb testing.TB) *Server { return perfServerSized(tb, busyWeek) }
+
+// perfServerSized builds a private dataset of the given size.
+func perfServerSized(tb testing.TB, size perfSize) *Server {
 	tb.Helper()
-	dir := tb.TempDir()
-	st, err := store.Open(filepath.Join(dir, "agentsmith.db"))
+	st, err := store.Open(filepath.Join(tb.TempDir(), "agentsmith.db"))
 	if err != nil {
 		tb.Fatal(err)
 	}
 	tb.Cleanup(func() { _ = st.Close() })
+	if err := seedPerf(st, size); err != nil {
+		tb.Fatal(err)
+	}
+	return perfServerOn(tb, st)
+}
+
+// sharedPerf is testWeek, built once per test binary and shared by the
+// tests that only read it (CI took 290 s building one per test under -race).
+// It lives in the private HOME that TestMain removes at the end.
+var sharedPerf struct {
+	once sync.Once
+	st   *store.Store
+	err  error
+}
+
+// sharedPerfServer is a fresh Server over the shared testWeek store. The
+// store is READ-ONLY for its users: a test that writes to it (a setting, a
+// row) would change what every later test sees. The Server is the test's
+// own, so it may set its logger or MCP timeout.
+func sharedPerfServer(tb testing.TB) *Server {
+	tb.Helper()
+	sharedPerf.once.Do(func() {
+		dir, err := os.MkdirTemp(os.Getenv("HOME"), "perf-*")
+		if err != nil {
+			sharedPerf.err = err
+			return
+		}
+		st, err := store.Open(filepath.Join(dir, "agentsmith.db"))
+		if err != nil {
+			sharedPerf.err = err
+			return
+		}
+		sharedPerf.st, sharedPerf.err = st, seedPerf(st, testWeek)
+	})
+	if sharedPerf.err != nil {
+		tb.Fatal(sharedPerf.err)
+	}
+	return perfServerOn(tb, sharedPerf.st)
+}
+
+// perfServerOn is a demo Server over st at perfNow. New starts no
+// background loop (Start does); its one write is idempotent.
+func perfServerOn(tb testing.TB, st *store.Store) *Server {
+	tb.Helper()
 	s, err := New(Config{Demo: true, Listen: "127.0.0.1:7878"}, st, nil)
 	if err != nil {
 		tb.Fatal(err)
 	}
-	now := time.Date(2026, 1, 9, 16, 0, 0, 0, time.UTC)
-	s.Now = func() time.Time { return now }
-	ctx := context.Background()
-	if err := s.seedDemo(ctx); err != nil {
-		tb.Fatal(err)
-	}
-	if err := seedBusyWeek(ctx, st, now, historyWeeks, sampleS); err != nil {
-		tb.Fatal(err)
-	}
-	if err := seedLiveShapes(ctx, st, now); err != nil {
-		tb.Fatal(err)
-	}
-	// Connected and syncing, as on a live dashboard: the overview then also
-	// reads earlier jobs for the outside-the-fleet series, and open jobs are
-	// confirmed.
-	if err := st.PutSecret(ctx, store.SecretGitHubToken, "ghp_TESTTOKENNOTREAL"); err != nil {
-		tb.Fatal(err)
-	}
-	if err := st.PutState(ctx, "github_status", api.GitHubStatus{Configured: true, LastSuccessAt: &now}); err != nil {
-		tb.Fatal(err)
-	}
+	s.Now = func() time.Time { return perfNow }
 	return s
 }
 
-func seedBusyWeek(ctx context.Context, st *store.Store, now time.Time, historyWeeks, sampleS int) error {
+// seedPerf fills st: the demo, the busy week of the given size, the
+// LIVE-like shapes, and a connected, syncing GitHub (the overview then also
+// reads earlier jobs for the outside-the-fleet series, and open jobs are
+// confirmed).
+func seedPerf(st *store.Store, size perfSize) error {
+	ctx := context.Background()
+	s, err := New(Config{Demo: true, Listen: "127.0.0.1:7878"}, st, nil)
+	if err != nil {
+		return err
+	}
+	now := perfNow
+	s.Now = func() time.Time { return now }
+	if err := s.seedDemo(ctx); err != nil {
+		return err
+	}
+	if err := seedBusyWeek(ctx, st, now, size); err != nil {
+		return err
+	}
+	if err := seedLiveShapes(ctx, st, now); err != nil {
+		return err
+	}
+	if err := st.PutSecret(ctx, store.SecretGitHubToken, "ghp_TESTTOKENNOTREAL"); err != nil {
+		return err
+	}
+	return st.PutState(ctx, "github_status", api.GitHubStatus{Configured: true, LastSuccessAt: &now})
+}
+
+func seedBusyWeek(ctx context.Context, st *store.Store, now time.Time, size perfSize) error {
 	tx, err := st.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -89,10 +162,15 @@ func seedBusyWeek(ctx context.Context, st *store.Store, now time.Time, historyWe
 	// Samples every sampleS seconds per machine (agents send one every 10 s;
 	// the demo has one every 30 s).
 	for i, m := range machines {
-		for at := start; at.Before(now); at = at.Add(time.Duration(sampleS) * time.Second) {
+		for at := start; at.Before(now); at = at.Add(size.sample) {
 			busy := (at.Unix()/600 + int64(i)) % 3
+			// Now and then discovery failed: no runner counts (NULL).
+			var online, busyN any = 3, busy
+			if (at.Unix()/60+int64(i))%37 == 0 {
+				online, busyN = nil, nil
+			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO samples(machine_id,t,cpu_pct,load1,load5,load15,mem_used,swap_used,disk_total,disk_used,runners_online,runners_busy)
-				VALUES (?,?,?,1,1,1,1000,0,100000,50000,3,?) ON CONFLICT(machine_id,t) DO NOTHING`, m, at.Unix(), float64(20+busy*20), busy); err != nil {
+				VALUES (?,?,?,1,1,1,1000,0,100000,50000,?,?) ON CONFLICT(machine_id,t) DO NOTHING`, m, at.Unix(), float64(20+busy*20), online, busyN); err != nil {
 				return err
 			}
 		}
@@ -101,7 +179,7 @@ func seedBusyWeek(ctx context.Context, st *store.Store, now time.Time, historyWe
 	// for nine weeks (the last one beside the samples).
 	repos := []string{"acme/web", "acme/api"}
 	runID, jobID := int64(9_000_000), int64(90_000_000)
-	for at := start.Add(-time.Duration(historyWeeks) * 7 * 24 * time.Hour); at.Before(now); at = at.Add(2 * time.Minute) {
+	for at := start.Add(-time.Duration(size.historyWeeks) * 7 * 24 * time.Hour); at.Before(now); at = at.Add(size.jobs) {
 		for ri, repo := range repos {
 			runID++
 			event, branch := "pull_request", fmt.Sprintf("feature-%d", runID%40)
@@ -142,7 +220,7 @@ func seedBusyWeek(ctx context.Context, st *store.Store, now time.Time, historyWe
 		}
 	}
 	// A queue sample a minute: the fleet row and both repos.
-	for at := start; at.Before(now); at = at.Add(time.Minute) {
+	for at := start; at.Before(now); at = at.Add(size.queue) {
 		w := int((at.Unix() / 60) % 5)
 		for _, repo := range []string{"", "acme/web", "acme/api"} {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO queue_samples(t,repo,waiting,oldest_wait_s,idle_cant_take) VALUES (?,?,?,?,0)
@@ -253,6 +331,17 @@ func seedLiveShapes(ctx context.Context, st *store.Store, now time.Time) error {
 			done = &d
 		}
 		if err := hosted(j.status, now.Add(-j.created*time.Hour), now.Add(-j.started*time.Hour), done, now.Add(-j.syncedAgo*time.Hour)); err != nil {
+			return err
+		}
+	}
+	// A revoked machine whose samples stay stored: every read leaves them out.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO machines (id, display_name, token_hash, os, created_at, revoked_at) VALUES ('m_revoked', 'gone-1', 'hash-revoked', 'linux', ?, ?)`,
+		now.Add(-8*24*time.Hour).Unix(), now.Add(-2*24*time.Hour).Unix()); err != nil {
+		return err
+	}
+	for at := now.Add(-store.SampleRetention); at.Before(now); at = at.Add(time.Hour) {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO samples(machine_id,t,cpu_pct,load1,load5,load15,mem_used,swap_used,disk_total,disk_used,runners_online,runners_busy)
+			VALUES ('m_revoked',?,90,1,1,1,1000,0,100000,99000,2,2)`, at.Unix()); err != nil {
 			return err
 		}
 	}
@@ -376,7 +465,7 @@ func TestOverviewPerfGuard(t *testing.T) {
 	if testing.Short() {
 		t.Skip("-short")
 	}
-	s := perfServerSized(t, 0, 30)
+	s := perfServerSized(t, guardWeek)
 	s.mcp.srv.Timeout = time.Minute
 	type check struct {
 		name    string
@@ -440,7 +529,7 @@ func sameJSON(t *testing.T, a, b any) bool {
 // (issue #189): the overview at every window and the attention list are
 // the same with and without them.
 func TestSharedSamplesSameResults(t *testing.T) {
-	s := perfServerSized(t, 0, 60)
+	s := sharedPerfServer(t)
 	plain := context.Background()
 	shared := withSamplesMemo(s.withRequestNow(plain))
 	now := s.requestNow(shared)
@@ -491,7 +580,7 @@ func TestSharedSamplesSameResults(t *testing.T) {
 // per-machine samples once: the same alerts as computing them afresh, and
 // what_needs_attention the same with or without an outer memo.
 func TestRequestMemoSameResults(t *testing.T) {
-	s := perfServerSized(t, 0, 60)
+	s := sharedPerfServer(t)
 	ctx := context.Background()
 	now := s.Now().UTC()
 	want, wantUnknown, err := s.computeMachineAlerts(ctx, now)
@@ -525,7 +614,7 @@ func TestRequestMemoSameResults(t *testing.T) {
 // the outside-the-fleet jobs that run into it, the LIVE-like stuck and
 // unconfirmed ones included.
 func TestEarlierOutsideJobsSame(t *testing.T) {
-	s := perfServerSized(t, 1, 300)
+	s := sharedPerfServer(t)
 	ctx := context.Background()
 	now := s.Now().UTC()
 	for _, d := range []time.Duration{time.Hour, 24 * time.Hour} {
@@ -548,7 +637,7 @@ func TestEarlierOutsideJobsSame(t *testing.T) {
 // A slow request logs one line of step names and milliseconds (issue #189):
 // fixed names only, no repo, job, runner or machine name.
 func TestSlowRequestLogsSteps(t *testing.T) {
-	s := perfServerSized(t, 0, 300)
+	s := sharedPerfServer(t)
 	var buf bytes.Buffer
 	s.Log = slog.New(redact.NewHandler(slog.NewTextHandler(&buf, nil)))
 	old := slowRequest
@@ -565,7 +654,7 @@ func TestSlowRequestLogsSteps(t *testing.T) {
 	// The Machines list and a machine page (after #204, #205).
 	s.handleMachines(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/ui/machines", nil))
 	var id string
-	if err := s.Store.DB.QueryRow(`SELECT id FROM machines ORDER BY id LIMIT 1`).Scan(&id); err != nil {
+	if err := s.Store.DB.QueryRow(`SELECT id FROM machines WHERE revoked_at IS NULL ORDER BY id LIMIT 1`).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	mr := httptest.NewRequest("GET", "/api/ui/machines/"+id, nil)
@@ -583,6 +672,13 @@ func TestSlowRequestLogsSteps(t *testing.T) {
 		if strings.Contains(out, leak) {
 			t.Errorf("the slow-request line names %q:\n%s", leak, out)
 		}
+	}
+	// A slow tool with no named steps says so rather than logging nothing.
+	buf.Reset()
+	_, done = s.withSteps(context.Background(), "mcp list_machines")
+	done()
+	if !strings.Contains(buf.String(), "steps=none") {
+		t.Errorf("a slow request without steps: %s", buf.String())
 	}
 	if n := strings.Count(out, "slow request"); n != 4 {
 		t.Errorf("%d slow-request lines, want 4 (one per request, nested steps in the outer one):\n%s", n, out)
