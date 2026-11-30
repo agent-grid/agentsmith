@@ -70,6 +70,8 @@ func machineNext(id string) mcp.Next {
 
 // attention evaluates every kind.
 func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
+	// Its per-machine samples and machineAlerts' are one read (issue #189).
+	ctx = withRequestMemo(ctx)
 	now := s.requestNow(ctx)
 	out := mcp.Attention{AsOf: mcp.Time(now.Truncate(time.Second)), Items: []mcp.AttentionItem{}, Checked: []mcp.Checked{}}
 	machines, err := s.mcpMachines(ctx)
@@ -118,7 +120,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			}
 		}
 
-		samples, err := s.Store.UtilSamples(ctx, m.ID, now.Add(-attnDiskSinceLookbck), now)
+		samples, err := s.utilSamples(ctx, m.ID, now.Add(-attnDiskSinceLookbck), now)
 		if err != nil {
 			return out, err
 		}

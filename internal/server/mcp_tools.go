@@ -140,7 +140,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 	// The overview and the attention count below (whose load check is a
 	// 7-day capacity) see one instant and share one 7-day sample read; the
 	// overview's window is cut from it (issue #189).
-	ctx = withSamplesMemo(s.withRequestNow(ctx))
+	ctx = withRequestMemo(withSamplesMemo(s.withRequestNow(ctx)))
 	at := s.requestNow(ctx)
 	if _, err := s.jobSamples(ctx, at.Add(-windows["7d"]), at); err != nil {
 		return nil, 0, err

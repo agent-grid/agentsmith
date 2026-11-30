@@ -487,6 +487,40 @@ func TestSharedSamplesSameResults(t *testing.T) {
 	}
 }
 
+// A request's memo (issue #189, after #204) serves machineAlerts and the
+// per-machine samples once: the same alerts as computing them afresh, and
+// what_needs_attention the same with or without an outer memo.
+func TestRequestMemoSameResults(t *testing.T) {
+	s := perfServerSized(t, 0, 60)
+	ctx := context.Background()
+	now := s.Now().UTC()
+	want, wantUnknown, err := s.computeMachineAlerts(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memo := withRequestMemo(ctx)
+	for range 2 {
+		got, unknown, err := s.machineAlerts(memo, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(unknown, wantUnknown) {
+			t.Fatal("memoized machine alerts differ")
+		}
+	}
+	a, err := s.attention(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.attention(withRequestMemo(s.withRequestNow(ctx)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameJSON(t, a, b) {
+		t.Fatal("attention differs with an outer memo")
+	}
+}
+
 // The narrower read of jobs before the window (issue #189) keeps exactly
 // the outside-the-fleet jobs that run into it, the LIVE-like stuck and
 // unconfirmed ones included.
@@ -528,9 +562,19 @@ func TestSlowRequestLogsSteps(t *testing.T) {
 		t.Fatal(err)
 	}
 	done()
+	// The Machines list and a machine page (after #204, #205).
+	s.handleMachines(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/ui/machines", nil))
+	var id string
+	if err := s.Store.DB.QueryRow(`SELECT id FROM machines ORDER BY id LIMIT 1`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	mr := httptest.NewRequest("GET", "/api/ui/machines/"+id, nil)
+	mr.SetPathValue("id", id)
+	s.handleMachineDetail(httptest.NewRecorder(), mr)
 	out := buf.String()
 	for _, want := range []string{`what="mcp fleet_summary"`, `what="overview 24h"`, "shared_samples=", "samples=", "waiting_routing=", "setup=",
-		"exposure=", "timeseries=", "provider_rows=", "attn_load=", "cap_samples="} {
+		"machine_alerts=", "attn_machine_alerts=", "exposure=", "timeseries=", "provider_rows=", "attn_load=", "cap_samples=",
+		`what=machines`, `what="machine 24h"`, "consent=", "waiting="} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in\n%s", want, out)
 		}
@@ -540,7 +584,7 @@ func TestSlowRequestLogsSteps(t *testing.T) {
 			t.Errorf("the slow-request line names %q:\n%s", leak, out)
 		}
 	}
-	if n := strings.Count(out, "slow request"); n != 2 {
-		t.Errorf("%d slow-request lines, want 2 (one per request, nested steps in the outer one):\n%s", n, out)
+	if n := strings.Count(out, "slow request"); n != 4 {
+		t.Errorf("%d slow-request lines, want 4 (one per request, nested steps in the outer one):\n%s", n, out)
 	}
 }

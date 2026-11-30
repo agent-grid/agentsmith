@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -151,4 +152,79 @@ func (s *Server) jobSamples(ctx context.Context, from, to time.Time) ([]store.Jo
 		m.from, m.to, m.rows, m.have = from.Unix(), to.Unix(), rows, true
 	}
 	return rows, nil
+}
+
+// One request's per-machine utilization samples and machine alerts (issue
+// #189, after #204): what_needs_attention reads each machine's last 24 h of
+// samples, then machineAlerts reads the same range again; fleet_summary
+// builds the overview's alerts and then attention's. Within a request the
+// second read is served from the first: the same rows for the same machine
+// and range, the same alerts for the same instant.
+
+type reqMemoKey struct{}
+
+type reqMemo struct {
+	mu     sync.Mutex
+	util   map[string][]store.UtilSample // machine \x00 since \x00 until
+	alerts map[int64]alertsMemo          // by now (unix nanoseconds)
+}
+
+type alertsMemo struct {
+	alerts      []api.MachineAlert
+	diskUnknown []string
+}
+
+// withRequestMemo lets the request share its utilization and alert reads.
+func withRequestMemo(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(reqMemoKey{}).(*reqMemo); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, reqMemoKey{}, &reqMemo{util: map[string][]store.UtilSample{}, alerts: map[int64]alertsMemo{}})
+}
+
+// utilSamples is Store.UtilSamples, read once per machine and range in a
+// request with a memo. Callers only read the slice.
+func (s *Server) utilSamples(ctx context.Context, machineID string, since, until time.Time) ([]store.UtilSample, error) {
+	m, _ := ctx.Value(reqMemoKey{}).(*reqMemo)
+	if m == nil {
+		return s.Store.UtilSamples(ctx, machineID, since, until)
+	}
+	key := fmt.Sprintf("%s\x00%d\x00%d", machineID, since.UnixNano(), until.UnixNano())
+	m.mu.Lock()
+	rows, ok := m.util[key]
+	m.mu.Unlock()
+	if ok {
+		return rows, nil
+	}
+	rows, err := s.Store.UtilSamples(ctx, machineID, since, until)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	m.util[key] = rows
+	m.mu.Unlock()
+	return rows, nil
+}
+
+// machineAlerts is computeMachineAlerts, once per instant in a request with
+// a memo. Callers only read the slices.
+func (s *Server) machineAlerts(ctx context.Context, now time.Time) ([]api.MachineAlert, []string, error) {
+	m, _ := ctx.Value(reqMemoKey{}).(*reqMemo)
+	if m == nil {
+		return s.computeMachineAlerts(ctx, now)
+	}
+	m.mu.Lock()
+	got, ok := m.alerts[now.UnixNano()]
+	m.mu.Unlock()
+	if ok {
+		return got.alerts, got.diskUnknown, nil
+	}
+	alerts, unknown, err := s.computeMachineAlerts(ctx, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	m.mu.Lock()
+	m.alerts[now.UnixNano()] = alertsMemo{alerts, unknown}
+	m.mu.Unlock()
+	return alerts, unknown, nil
 }
