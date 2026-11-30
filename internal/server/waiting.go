@@ -33,6 +33,7 @@ type waitPicture struct {
 	machine  map[string]int // machine id → idle runners that can't take (reserved left out)
 	machRes  map[string]int // machine id → online runners with a reserved label
 	machLbl  map[string][]string
+	machWait map[string]*api.MachineWaiting // serving machines, while self-hosted jobs wait
 }
 
 // waitingPicture reads the waiting jobs and the serving runners and
@@ -63,6 +64,7 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 		return out, err
 	}
 	var runners []routing.Runner
+	var hosts []routeMachine // per runner, its machine
 	for _, m := range machines {
 		if !m.serving() {
 			continue
@@ -70,16 +72,39 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 		for _, r := range m.runners {
 			if r.listener {
 				runners = append(runners, routing.Runner{MachineID: m.row.ID, Scope: r.scope, Labels: r.labels, Busy: r.busy})
+				hosts = append(hosts, m)
 			}
 		}
 	}
 	w := routing.Classify(runners, jobs)
 	out.reserved = w.Reserved
 	fleetWaits := false
+	press := map[string]pressureFacts{}
+	pressureOf := func(m routeMachine) (pressureFacts, error) {
+		if p, ok := press[m.row.ID]; ok {
+			return p, nil
+		}
+		latest, err := s.Store.LatestSample(ctx, m.row.ID)
+		if err != nil {
+			return pressureFacts{}, err
+		}
+		p := machinePressure(m.row.Host, latest)
+		press[m.row.ID] = p
+		return p, nil
+	}
 	for _, g := range w.Groups {
-		out.now.Groups = append(out.now.Groups, api.WaitingGroup{Repo: g.Repo, Labels: nonNil(g.Labels), Jobs: g.Jobs,
-			OldestCreatedAt: g.Oldest, Hosted: g.Hosted, Eligible: g.Eligible, EligibleBusy: g.EligibleBusy, Possible: g.Possible})
+		ag := api.WaitingGroup{Repo: g.Repo, Labels: nonNil(g.Labels), Jobs: g.Jobs,
+			OldestCreatedAt: g.Oldest, Hosted: g.Hosted, Eligible: g.Eligible, EligibleBusy: g.EligibleBusy, Possible: g.Possible}
+		if err := explainGroup(&ag, g, runners, hosts, pressureOf); err != nil {
+			return out, err
+		}
+		out.now.Groups = append(out.now.Groups, ag)
 		fleetWaits = fleetWaits || (!g.Hosted && len(g.Labels) > 0)
+	}
+	if fleetWaits {
+		if out.machWait, err = machineWaiting(w.Groups, runners, hosts, pressureOf); err != nil {
+			return out, err
+		}
 	}
 	if out.now.Groups == nil {
 		out.now.Groups = []api.WaitingGroup{}
@@ -214,4 +239,216 @@ func queueSeries(points []api.OverviewPt, samples []store.QueueSample, bucket, s
 			}
 		}
 	}
+}
+
+// Machine pressure (SPEC.md §7 "Waiting jobs"): the honest cause when the
+// runners that match are busy and slow rather than missing.
+const (
+	pressureMemPct    = 90.0    // memory used, % of host.mem_total
+	pressureSwapBytes = 1 << 30 // with at least this much swap in use
+)
+
+type pressureFacts struct {
+	codes           []string
+	disk, mem, load *float64
+	swap            *uint64
+}
+
+// machinePressure reads a machine's latest sample: disk at or above
+// attnDiskWarn, memory at or above pressureMemPct with pressureSwapBytes of
+// swap in use, or the 1-minute load above attnLoadWarn % of its cores.
+func machinePressure(h api.Host, l *api.Sample) pressureFacts {
+	p := pressureFacts{codes: []string{}}
+	if l == nil {
+		return p
+	}
+	if l.DiskTotal > 0 {
+		v := min(100, float64(l.DiskUsed)/float64(l.DiskTotal)*100)
+		p.disk = &v
+		if v >= attnDiskWarn {
+			p.codes = append(p.codes, api.PressureDisk)
+		}
+	}
+	if h.MemTotal > 0 {
+		v := min(100, float64(l.MemUsed)/float64(h.MemTotal)*100)
+		swap := l.SwapUsed
+		p.mem, p.swap = &v, &swap
+		if v >= pressureMemPct && swap >= pressureSwapBytes {
+			p.codes = append(p.codes, api.PressureMemory)
+		}
+	}
+	if h.Cores > 0 {
+		v := l.Load1 / float64(h.Cores) * 100
+		p.load = &v
+		if v > attnLoadWarn {
+			p.codes = append(p.codes, api.PressureLoad)
+		}
+	}
+	return p
+}
+
+// explainGroup fills a self-hosted group's ask, matching machines, idle
+// reasons and cause, from routing.Explain per runner.
+func explainGroup(ag *api.WaitingGroup, g routing.Group, runners []routing.Runner, hosts []routeMachine,
+	pressureOf func(routeMachine) (pressureFacts, error)) error {
+	switch {
+	case g.Hosted:
+		ag.Cause = api.WaitingHosted
+		return nil
+	case len(g.Labels) == 0:
+		ag.Cause = api.WaitingNoLabels
+		return nil
+	}
+	ask := routing.AskOf(g.Labels)
+	ag.Ask = &api.WaitingAsk{OS: ask.OS, Arch: ask.Arch, Labels: nonNil(ask.Extra)}
+	byMachine := map[string]int{} // machine id → index in ag.Matching
+	idle := map[string]int{}      // idle key → index in ag.Idle
+	for i, r := range runners {
+		m := hosts[i]
+		why := routing.Explain(r, g)
+		if why.Reason == routing.WhyCanTake {
+			k, ok := byMachine[m.row.ID]
+			if !ok {
+				p, err := pressureOf(m)
+				if err != nil {
+					return err
+				}
+				k = len(ag.Matching)
+				byMachine[m.row.ID] = k
+				ag.Matching = append(ag.Matching, api.WaitingMachine{MachineID: m.row.ID, Machine: m.row.DisplayName,
+					Pressure: p.codes, DiskPct: p.disk, MemPct: p.mem, SwapUsed: p.swap, LoadPct: p.load})
+			}
+			ag.Matching[k].Runners++
+			if r.Busy {
+				ag.Matching[k].Busy++
+			}
+			continue
+		}
+		if r.Busy {
+			continue
+		}
+		addIdle(&ag.Idle, idle, idleOf(why, r, m))
+	}
+	sortIdle(ag.Idle)
+	ag.Cause = groupCause(*ag)
+	return nil
+}
+
+func idleOf(why routing.Why, r routing.Runner, m routeMachine) api.WaitingIdle {
+	it := api.WaitingIdle{Reason: why.Reason, Runners: 1, OS: runnerOSLabel(m.row.Host.OS), Arch: runnerArchLabel(m.row.Host.Arch)}
+	switch why.Reason {
+	case routing.WhyScope:
+		it.Scope = r.Scope
+	case routing.WhyLabels:
+		it.Missing = why.Missing
+	case routing.WhyReserved:
+		it.ReservedLabel = routing.ReservedLabel(r.Labels)
+	}
+	return it
+}
+
+// addIdle counts it into list, merged with an entry of the same reason and
+// facts.
+func addIdle(list *[]api.WaitingIdle, index map[string]int, it api.WaitingIdle) {
+	k := strings.Join([]string{it.Reason, it.OS, it.Arch, strings.ToLower(it.Scope), strings.ToLower(strings.Join(it.Missing, ",")), strings.ToLower(it.ReservedLabel)}, "\x00")
+	if i, ok := index[k]; ok {
+		(*list)[i].Runners++
+		return
+	}
+	index[k] = len(*list)
+	*list = append(*list, it)
+}
+
+// sortIdle: most runners first, then by reason, so the main cause leads.
+func sortIdle(list []api.WaitingIdle) {
+	slices.SortStableFunc(list, func(a, b api.WaitingIdle) int {
+		if a.Runners != b.Runners {
+			return b.Runners - a.Runners
+		}
+		return strings.Compare(a.Reason, b.Reason)
+	})
+}
+
+func groupCause(g api.WaitingGroup) string {
+	switch {
+	case g.Eligible == 0 && g.Possible > 0:
+		return api.WaitingOrgOnly
+	case g.Eligible == 0:
+		return api.WaitingNoMatch
+	case g.EligibleBusy < g.Eligible:
+		return api.WaitingIdleMatch
+	}
+	for _, m := range g.Matching {
+		if len(m.Pressure) > 0 {
+			return api.WaitingSaturated
+		}
+	}
+	return api.WaitingBusy
+}
+
+// machineWaiting is each serving machine's part in the jobs waiting now:
+// runners that can take some self-hosted group, and idle ones that can take
+// none, explained against the oldest group they are registered for (else
+// the oldest), so a Machines row reads like the attention row.
+func machineWaiting(groups []routing.Group, runners []routing.Runner, hosts []routeMachine,
+	pressureOf func(routeMachine) (pressureFacts, error)) (map[string]*api.MachineWaiting, error) {
+	var fleet []routing.Group // oldest first
+	for _, g := range groups {
+		if !g.Hosted && len(g.Labels) > 0 {
+			fleet = append(fleet, g)
+		}
+	}
+	out := map[string]*api.MachineWaiting{}
+	index := map[string]map[string]int{}
+	for i, r := range runners {
+		m := hosts[i]
+		mw := out[m.row.ID]
+		if mw == nil {
+			mw = &api.MachineWaiting{Pressure: []string{}, Idle: []api.WaitingIdle{}}
+			out[m.row.ID], index[m.row.ID] = mw, map[string]int{}
+		}
+		match, possible := false, false
+		for _, g := range fleet {
+			switch routing.Explain(r, g).Reason {
+			case routing.WhyCanTake:
+				match = true
+			case routing.WhyPossible:
+				possible = true
+			}
+		}
+		if match {
+			mw.MatchRunners++
+			if r.Busy {
+				mw.MatchBusy++
+			}
+			continue
+		}
+		if r.Busy || possible {
+			continue
+		}
+		against := fleet[0]
+		for _, g := range fleet {
+			if repo, org := routing.Scope(r.Scope, g.Repo); repo || org {
+				against = g
+				break
+			}
+		}
+		addIdle(&mw.Idle, index[m.row.ID], idleOf(routing.Explain(r, against), r, m))
+	}
+	for id, mw := range out {
+		sortIdle(mw.Idle)
+		if mw.MatchRunners > 0 {
+			for i := range runners {
+				if hosts[i].row.ID == id {
+					p, err := pressureOf(hosts[i])
+					if err != nil {
+						return nil, err
+					}
+					mw.Pressure = p.codes
+					break
+				}
+			}
+		}
+	}
+	return out, nil
 }

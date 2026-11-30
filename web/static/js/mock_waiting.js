@@ -9,10 +9,19 @@
 //                  runners are busy with acme/api. Queue samples began 18 h
 //                  ago: before that the chart's lane reads "No queue data".
 //
-// classify() is the mock server's stand-in for internal/routing.Classify;
-// the dashboard itself never matches labels.
+//   ?mock=saturated  #187: seven acme/web jobs have waited 49 minutes for
+//                  [self-hosted, macOS, mac-ci]. The two runners that match
+//                  are busy on mac-1, whose disk is 94% full and which
+//                  swaps (15.9 of 16 GiB, 35 GiB of swap). Idle: four Linux
+//                  ARM64 runners registered to acme/api, two laptop-1
+//                  runners without mac-ci, two release-only runners.
+//
+// classify() is the mock server's stand-in for internal/routing.Classify
+// and Explain; the dashboard itself never matches labels.
 
 export const WAITING_MODE = 'waiting';
+export const SATURATED_MODE = 'saturated';
+export const WAITING_MODES = [WAITING_MODE, SATURATED_MODE];
 
 const S = 1000, MIN = 60 * S, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const GiB = 1024 ** 3;
@@ -28,7 +37,69 @@ const hasAll = (have, want) => want.every(w => have.some(x => eq(x, w)));
 const hosted = labels => labels.length > 0 && !labels.some(l => eq(l, 'self-hosted')) && labels.some(l => /^(ubuntu|windows|macos)-/i.test(l));
 const reservedLabel = labels => labels.find(l => l.toLowerCase().split(/[-_.:/]/).some(w => w === 'release' || w === 'releases')) || '';
 
-// runners: [{ machine_id, scope, labels, busy }] online and serving.
+export const osWord = os => ({ darwin: 'macOS', linux: 'Linux', windows: 'Windows' })[os] || os || '';
+export const archWord = a => ({ amd64: 'X64', arm64: 'ARM64', arm: 'ARM' })[a] || a || '';
+const OS_WORDS = ['macOS', 'Linux', 'Windows'], ARCH_WORDS = ['X64', 'ARM64', 'ARM'];
+
+// routing.AskOf: OS, arch and the other labels beyond self-hosted.
+function askOf(labels) {
+  const a = { os: '', arch: '', labels: [] };
+  for (const l of labels) {
+    const os = OS_WORDS.find(w => eq(w, l)), arch = ARCH_WORDS.find(w => eq(w, l));
+    if (eq(l, 'self-hosted')) continue;
+    if (!a.os && os) a.os = os;
+    else if (!a.arch && arch) a.arch = arch;
+    else a.labels.push(l);
+  }
+  return a;
+}
+
+// routing.Explain: why runner r can or can't take group g.
+function explain(r, g) {
+  const repoRunner = eq(r.scope || '', g.repo), org = eq(r.scope || '', g.repo.split('/')[0]);
+  const ok = hasAll(r.labels, g.labels);
+  if (ok && repoRunner) return { reason: 'can_take' };
+  if (ok && org) return { reason: 'org_runner' };
+  if (reservedLabel(r.labels)) return { reason: 'release_only' };
+  if (repoRunner || org) return { reason: 'missing_labels', missing: g.labels.filter(l => !r.labels.some(x => eq(x, l))) };
+  return { reason: 'other_repo' };
+}
+
+// The server's machinePressure: disk ≥ 90%; memory ≥ 90% with ≥ 1 GiB of
+// swap; 1-minute load above 70% of the cores.
+export function machinePressure(host, l) {
+  const out = { pressure: [] };
+  if (!l) return out;
+  if (l.disk_total) { out.disk_pct = Math.min(100, (l.disk_used / l.disk_total) * 100); if (out.disk_pct >= 90) out.pressure.push('disk_full'); }
+  if (host.mem_total) {
+    out.mem_pct = Math.min(100, (l.mem_used / host.mem_total) * 100); out.swap_used = l.swap_used || 0;
+    if (out.mem_pct >= 90 && out.swap_used >= GiB) out.pressure.push('memory_swap');
+  }
+  if (host.cores) { out.load_pct = (l.load1 / host.cores) * 100; if (out.load_pct > 70) out.pressure.push('load_high'); }
+  return out;
+}
+
+function idleOf(why, r) {
+  const it = { reason: why.reason, runners: 1, os: r.os || '', arch: r.arch || '' };
+  if (why.reason === 'other_repo') it.scope = r.scope;
+  if (why.reason === 'missing_labels') it.missing = why.missing;
+  if (why.reason === 'release_only') it.reserved_label = reservedLabel(r.labels);
+  return it;
+}
+function addIdle(list, it) {
+  const k = x => [x.reason, x.os, x.arch, (x.scope || '').toLowerCase(), (x.missing || []).join(',').toLowerCase(), (x.reserved_label || '').toLowerCase()].join('\0');
+  const hit = list.find(x => k(x) === k(it));
+  if (hit) hit.runners++; else list.push(it);
+}
+const sortIdle = list => list.sort((a, b) => b.runners - a.runners || a.reason.localeCompare(b.reason));
+function causeOf(g) {
+  if (!g.eligible) return g.possible ? 'org_only' : 'no_match';
+  if (g.eligible_busy < g.eligible) return 'idle_match';
+  return g.matching.some(m => m.pressure.length) ? 'saturated' : 'busy';
+}
+
+// runners: [{ machine_id, machine, os, arch, scope, labels, busy, pressure? }]
+// online and serving (os/arch in label words; pressure: machinePressure).
 // jobs: [{ repo, labels, created }] waiting. → { waiting, reserved, perMachine }
 export function classify(runners, jobs) {
   const groups = new Map();
@@ -76,10 +147,49 @@ export function classify(runners, jobs) {
   }
   w.idle_cant_take = w.idle_cant_take_reserved + w.idle_cant_take_labels + w.idle_cant_take_scope;
   w.reserved_labels = [...reservedLabels].sort();
-  w.groups = list.sort((a, b) => a.oldest - b.oldest || a.repo.localeCompare(b.repo)).map(g => ({
-    repo: g.repo, labels: g.labels, jobs: g.jobs, oldest_created_at: iso(g.oldest), hosted: g.hosted,
-    eligible: g.eligible, eligible_busy: g.eligible_busy, possible: g.possible,
-  }));
+  list.sort((a, b) => a.oldest - b.oldest || a.repo.localeCompare(b.repo));
+  const fleet = list.filter(g => !g.hosted && g.labels.length);
+  w.groups = list.map(g => {
+    const out = {
+      repo: g.repo, labels: g.labels, jobs: g.jobs, oldest_created_at: iso(g.oldest), hosted: g.hosted,
+      eligible: g.eligible, eligible_busy: g.eligible_busy, possible: g.possible,
+    };
+    if (g.hosted) return { ...out, cause: 'hosted' };
+    if (!g.labels.length) return { ...out, cause: 'labels_unknown' };
+    out.ask = askOf(g.labels);
+    out.matching = []; out.idle = [];
+    for (const r of runners) {
+      const why = explain(r, g);
+      if (why.reason === 'can_take') {
+        let m = out.matching.find(x => x.machine_id === r.machine_id);
+        if (!m) out.matching.push(m = { machine_id: r.machine_id, machine: r.machine || r.machine_id, runners: 0, busy: 0, ...(r.pressure || { pressure: [] }) });
+        m.runners++; if (r.busy) m.busy++;
+      } else if (!r.busy) addIdle(out.idle, idleOf(why, r));
+    }
+    sortIdle(out.idle);
+    out.cause = causeOf(out);
+    if (!out.matching.length) delete out.matching;
+    if (!out.idle.length) delete out.idle;
+    return out;
+  });
+  // Machine.waiting: against the oldest group each runner is registered
+  // for, else the oldest (the server's machineWaiting).
+  if (fleet.length) {
+    for (const r of runners) {
+      const pm = perMachine.get(r.machine_id);
+      const mw = pm.waiting || (pm.waiting = { match_runners: 0, match_busy: 0, pressure: [], idle: [] });
+      const whys = fleet.map(g => explain(r, g).reason);
+      if (whys.includes('can_take')) {
+        mw.match_runners++; if (r.busy) mw.match_busy++;
+        mw.pressure = (r.pressure && r.pressure.pressure) || [];
+        continue;
+      }
+      if (r.busy || whys.includes('org_runner')) continue;
+      const against = fleet.find(g => eq(r.scope || '', g.repo) || eq(r.scope || '', g.repo.split('/')[0])) || fleet[0];
+      addIdle(mw.idle, idleOf(explain(r, against), r));
+    }
+    for (const pm of perMachine.values()) if (pm.waiting) sortIdle(pm.waiting.idle);
+  }
   return { waiting: w, reserved: reservedN, perMachine };
 }
 
@@ -103,32 +213,112 @@ export function queueFields(bt, b1, jobs, since, now, idleCantTake = 0, fleetJob
 }
 
 // ---------------------------------------------------------------------------
-// ?mock=waiting fixture.
+// Fixtures: ?mock=waiting and ?mock=saturated share every function below;
+// useFixture(mode) picks the data.
 
 const MAC = ['self-hosted', 'macOS', 'ARM64'];
 const LNX = ['self-hosted', 'Linux', 'X64'];
-const WANT = ['self-hosted', 'macos', 'mac-ci'];
+const ARM = ['self-hosted', 'Linux', 'ARM64'];
 
 const host = (name, os, arch, cpu, cores, mem) => ({ hostname: name, os, arch, cpu_model: cpu, cores, mem_total: mem * GiB, kernel: os === 'darwin' ? 'Darwin 24.6.0' : '6.8.0-49-generic', uptime_s: 3 * 86400, agent_version: 'v0.4.0', runs_as_root: false });
-const MACHINES = [
-  { id: 'm_wait00000000001', display_name: 'mac-1', host: host('mac-1', 'darwin', 'arm64', 'Apple M2 Pro', 10, 32) },
-  { id: 'm_wait00000000002', display_name: 'release-1', host: host('release-1', 'darwin', 'arm64', 'Apple M2', 8, 16) },
-  { id: 'm_wait00000000003', display_name: 'build-1', host: host('build-1', 'linux', 'amd64', 'AMD EPYC 7B13', 8, 16) },
-  { id: 'm_wait00000000004', display_name: 'build-2', host: host('build-2', 'linux', 'amd64', 'AMD EPYC 7B13', 8, 16) },
-  { id: 'm_wait00000000005', display_name: 'laptop-1', host: host('laptop-1', 'darwin', 'arm64', 'Apple M3', 8, 24) },
-];
-const RUNNERS = [
-  { machine: 0, name: 'mac-1-a1', scope: 'acme/web', labels: [...MAC, 'mac-ci'], busy: true },
-  { machine: 0, name: 'mac-1-b2', scope: 'acme/web', labels: [...MAC, 'mac-ci'], busy: true },
-  { machine: 1, name: 'release-1-r1', scope: 'acme/web', labels: [...MAC, 'acme-release'], busy: false },
-  { machine: 2, name: 'build-1-c3', scope: 'acme/web', labels: [...LNX], busy: false },
-  { machine: 2, name: 'build-1-d4', scope: 'acme/web', labels: [...LNX], busy: false },
-  { machine: 3, name: 'build-2-e5', scope: 'acme/api', labels: [...LNX], busy: true },
-  { machine: 3, name: 'build-2-f6', scope: 'acme/api', labels: [...LNX], busy: true },
-  { machine: 4, name: 'laptop-1-g7', scope: 'acme/web', labels: [...MAC], busy: false },
-];
-// Waiting: oldest 11m 58s, then one every two minutes or so.
-const WAITING_AGES_S = [718, 590, 455, 330, 205, 70];
+
+const FIXTURES = {
+  waiting: () => {
+    const WANT = ['self-hosted', 'macos', 'mac-ci'];
+    return {
+      WANT, LANE_REPO: 'acme/web',
+      MACHINES: [
+        { id: 'm_wait00000000001', display_name: 'mac-1', host: host('mac-1', 'darwin', 'arm64', 'Apple M2 Pro', 10, 32) },
+        { id: 'm_wait00000000002', display_name: 'release-1', host: host('release-1', 'darwin', 'arm64', 'Apple M2', 8, 16) },
+        { id: 'm_wait00000000003', display_name: 'build-1', host: host('build-1', 'linux', 'amd64', 'AMD EPYC 7B13', 8, 16) },
+        { id: 'm_wait00000000004', display_name: 'build-2', host: host('build-2', 'linux', 'amd64', 'AMD EPYC 7B13', 8, 16) },
+        { id: 'm_wait00000000005', display_name: 'laptop-1', host: host('laptop-1', 'darwin', 'arm64', 'Apple M3', 8, 24) },
+      ],
+      RUNNERS: [
+        { machine: 0, name: 'mac-1-a1', scope: 'acme/web', labels: [...MAC, 'mac-ci'], busy: true },
+        { machine: 0, name: 'mac-1-b2', scope: 'acme/web', labels: [...MAC, 'mac-ci'], busy: true },
+        { machine: 1, name: 'release-1-r1', scope: 'acme/web', labels: [...MAC, 'acme-release'], busy: false },
+        { machine: 2, name: 'build-1-c3', scope: 'acme/web', labels: [...LNX], busy: false },
+        { machine: 2, name: 'build-1-d4', scope: 'acme/web', labels: [...LNX], busy: false },
+        { machine: 3, name: 'build-2-e5', scope: 'acme/api', labels: [...LNX], busy: true },
+        { machine: 3, name: 'build-2-f6', scope: 'acme/api', labels: [...LNX], busy: true },
+        { machine: 4, name: 'laptop-1-g7', scope: 'acme/web', labels: [...MAC], busy: false },
+      ],
+      // [runner index, repo, workflow, name, labels, created ago s, started ago s]
+      RUNNING: [[0, 'acme/web', 'CI', 'e2e (safari)', WANT, 1530, 1490], [1, 'acme/web', 'CI', 'unit (macos)', WANT, 905, 880],
+        [5, 'acme/api', 'Tests', 'go test', LNX, 400, 395], [6, 'acme/api', 'Tests', 'race', LNX, 400, 392]],
+      // Waiting: oldest 11m 58s, then one every two minutes or so.
+      WAITING_AGES_S: [718, 590, 455, 330, 205, 70],
+      EPISODES: [
+        [16 * HOUR, 15.5 * HOUR, 3, 4],
+        [11 * HOUR + 20 * MIN, 10 * HOUR + 35 * MIN, 5, 4],
+        [6 * HOUR, 5 * HOUR + 50 * MIN, 2, 3],
+        [2 * HOUR + 40 * MIN, 2 * HOUR, 4, 4],
+        [12 * MIN, 0, 6, 4],
+      ],
+      ROUTING: repo => (repo.toLowerCase() === 'acme/api'
+        ? [['Tests', 'go test', LNX], ['Tests', 'race', LNX]]
+        : [['CI', 'e2e (safari)', WANT], ['CI', 'unit (macos)', WANT], ['Release', 'publish', [...MAC, 'acme-release']]]),
+    };
+  },
+  saturated: () => {
+    const WANT = ['self-hosted', 'macOS', 'mac-ci'];
+    // mac-1: 94% disk, 15.9 of 16 GiB, 35 GiB of swap: disk_full and memory_swap.
+    const hot = { disk_total: 500 * GiB, disk_used: 470 * GiB, mem_used: Math.round(15.9 * GiB), swap_used: 35 * GiB, load1: 4.5, cpu_pct: 71 };
+    return {
+      WANT, LANE_REPO: 'acme/web',
+      MACHINES: [
+        { id: 'm_satd00000000001', display_name: 'mac-1', host: host('mac-1', 'darwin', 'arm64', 'Apple M2', 8, 16), latest: hot },
+        { id: 'm_satd00000000002', display_name: 'build-1', host: host('build-1', 'linux', 'arm64', 'Ampere Altra', 8, 16) },
+        { id: 'm_satd00000000003', display_name: 'build-2', host: host('build-2', 'linux', 'amd64', 'AMD EPYC 7B13', 8, 16) },
+        { id: 'm_satd00000000004', display_name: 'laptop-1', host: host('laptop-1', 'darwin', 'arm64', 'Apple M3', 8, 24) },
+        { id: 'm_satd00000000005', display_name: 'release-1', host: host('release-1', 'linux', 'amd64', 'AMD EPYC 7B13', 4, 8) },
+        { id: 'm_satd00000000006', display_name: 'release-2', host: host('release-2', 'darwin', 'arm64', 'Apple M2', 8, 16) },
+      ],
+      RUNNERS: [
+        { machine: 0, name: 'mac-1-a1', scope: 'acme/web', labels: [...MAC, 'mac-ci'], busy: true },
+        { machine: 0, name: 'mac-1-b2', scope: 'acme/web', labels: [...MAC, 'mac-ci'], busy: true },
+        { machine: 1, name: 'build-1-c1', scope: 'acme/api', labels: [...ARM], busy: false },
+        { machine: 1, name: 'build-1-c2', scope: 'acme/api', labels: [...ARM], busy: false },
+        { machine: 1, name: 'build-1-c3', scope: 'acme/api', labels: [...ARM], busy: false },
+        { machine: 1, name: 'build-1-c4', scope: 'acme/api', labels: [...ARM], busy: false },
+        { machine: 2, name: 'build-2-d1', scope: 'acme/api', labels: [...LNX], busy: true },
+        { machine: 3, name: 'laptop-1-e1', scope: 'acme/web', labels: [...MAC], busy: false },
+        { machine: 3, name: 'laptop-1-e2', scope: 'acme/web', labels: [...MAC], busy: false },
+        { machine: 4, name: 'release-1-r1', scope: 'acme/web', labels: [...LNX, 'acme-release'], busy: false },
+        { machine: 5, name: 'release-2-r2', scope: 'acme/web', labels: [...MAC, 'mac-release'], busy: false },
+      ],
+      RUNNING: [[0, 'acme/web', 'CI', 'e2e (safari)', WANT, 3900, 2980], [1, 'acme/web', 'CI', 'unit (macos)', WANT, 3600, 2950],
+        [6, 'acme/api', 'Tests', 'go test', LNX, 300, 295]],
+      // Seven waiting, the oldest 49 minutes.
+      WAITING_AGES_S: [2940, 2700, 2410, 2100, 1500, 820, 240],
+      EPISODES: [
+        [20 * HOUR, 19.4 * HOUR, 4, 8],
+        [9 * HOUR, 8 * HOUR + 10 * MIN, 5, 8],
+        [55 * MIN, 0, 7, 8],
+      ],
+      ROUTING: repo => (repo.toLowerCase() === 'acme/api'
+        ? [['Tests', 'go test', LNX], ['Tests', 'arm build', ARM]]
+        : [['CI', 'e2e (safari)', WANT], ['CI', 'unit (macos)', WANT], ['Release', 'publish', [...LNX, 'acme-release']]]),
+    };
+  },
+};
+
+let FX, MACHINES, RUNNERS, LIVE, EPISODES, WANT, current = '';
+
+// useFixture: the data for mode (waiting or saturated); a no-op when it
+// is already the current one.
+export function useFixture(mode) {
+  const name = mode === SATURATED_MODE ? 'saturated' : 'waiting';
+  if (current === name) return;
+  current = name;
+  FX = FIXTURES[name]();
+  ({ MACHINES, RUNNERS, EPISODES, WANT } = FX);
+  LIVE = [
+    ...FX.RUNNING.map(([ri, repo, wf, n, labels, c, st]) => job(repo, wf, n, labels, c, st, RUNNERS[ri])),
+    ...FX.WAITING_AGES_S.map((age, i) => job('acme/web', 'CI', i % 2 ? 'unit (macos)' : 'e2e (safari)', WANT, age, null)),
+  ];
+}
 
 let jobSeq = 44100000000;
 function job(repo, workflow, name, labels, createdAgoS, startedAgoS, runner) {
@@ -147,19 +337,16 @@ function job(repo, workflow, name, labels, createdAgoS, startedAgoS, runner) {
   }
   return out;
 }
-const LIVE = [
-  job('acme/web', 'CI', 'e2e (safari)', WANT, 1530, 1490, RUNNERS[0]),
-  job('acme/web', 'CI', 'unit (macos)', WANT, 905, 880, RUNNERS[1]),
-  job('acme/api', 'Tests', 'go test', LNX, 400, 395, RUNNERS[5]),
-  job('acme/api', 'Tests', 'race', LNX, 400, 392, RUNNERS[6]),
-  ...WAITING_AGES_S.map((age, i) => job('acme/web', 'CI', i % 2 ? 'unit (macos)' : 'e2e (safari)', WANT, age, null)),
-];
 
 // only: a project filter (a Set of repos) or null. Only its jobs wait; every
 // runner is still classified against them (reserved stays fleet-wide).
 const inFilter = (only, repo) => !only || only.has(repo.toLowerCase());
 function picture(now, only = null) {
-  const runners = RUNNERS.map(r => ({ machine_id: MACHINES[r.machine].id, scope: r.scope, labels: r.labels, busy: r.busy }));
+  const runners = RUNNERS.map(r => {
+    const m = MACHINES[r.machine];
+    return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch), scope: r.scope, labels: r.labels, busy: r.busy,
+      pressure: machinePressure(m.host, latestOf(m, r.busy)) };
+  });
   const jobs = LIVE.filter(j => j.status === 'queued' && inFilter(only, j.repo)).map(j => ({ repo: j.repo, labels: j.labels, created: Date.parse(j.created_at) }));
   return classify(runners, jobs, now);
 }
@@ -168,20 +355,13 @@ const WIN = { '1h': 3600, '24h': 86400, '7d': 7 * 86400 };
 const STEP = { '1h': 60, '24h': 300, '7d': 3600 };
 const QUEUE_SINCE = T0 - 18 * HOUR;
 
-// Stretches where jobs waited, as [start ago, end ago, most waiting, idle
-// that couldn't take them], newest last; the last one is now.
-const EPISODES = [
-  [16 * HOUR, 15.5 * HOUR, 3, 4],
-  [11 * HOUR + 20 * MIN, 10 * HOUR + 35 * MIN, 5, 4],
-  [6 * HOUR, 5 * HOUR + 50 * MIN, 2, 3],
-  [2 * HOUR + 40 * MIN, 2 * HOUR, 4, 4],
-  [12 * MIN, 0, 6, 4],
-];
+// Stretches where jobs waited (FX.EPISODES): [start ago, end ago, most
+// waiting, idle that couldn't take them], newest last; the last one is now.
 
 // Every waiting stretch is acme/web's: a filter without it has none, while
 // the can't-take band (a runner band) stays fleet-wide.
 function series(win, now, only = null) {
-  const lane = inFilter(only, 'acme/web');
+  const lane = inFilter(only, FX.LANE_REPO);
   const step = STEP[win] * S;
   const from = now - WIN[win] * S;
   const pts = [];
@@ -190,7 +370,7 @@ function series(win, now, only = null) {
     const x = bt / HOUR;
     // Busy 2–4 of 8: the chart's headroom the waiting jobs can't use.
     const busy = Math.round((3 + Math.sin(x * 0.9) * 0.8 + Math.sin(x * 2.3) * 0.4) * 100) / 100;
-    const p = { t: iso(bt), jobs_started: Math.max(0, Math.round(2 + Math.sin(x * 1.7) * 2)), busy_runners: busy, online_runners: 8, cpu_pct: Math.round(busy * 9 + 8), outside_busy_runners: 0 };
+    const p = { t: iso(bt), jobs_started: Math.max(0, Math.round(2 + Math.sin(x * 1.7) * 2)), busy_runners: busy, online_runners: RUNNERS.length, cpu_pct: Math.round(busy * 9 + 8), outside_busy_runners: 0 };
     if (b1 <= QUEUE_SINCE) Object.assign(p, { waiting_jobs: null, waiting_oldest_s: null, idle_cant_take: null });
     else {
       let n = 0, oldest = 0, cant = 0;
@@ -231,7 +411,7 @@ export function waitingOverview(win, now, only = null) {
   const online = RUNNERS.length, busy = RUNNERS.filter(r => r.busy).length;
   return {
     window: win,
-    machines: { total: MACHINES.length, online: MACHINES.length, busy: 2, offline: 0, draining: 0 },
+    machines: { total: MACHINES.length, online: MACHINES.length, busy: new Set(RUNNERS.filter(r => r.busy).map(r => r.machine)).size, offline: 0, draining: 0 },
     runners: { total: online, online, busy, offline: 0, draining: 0, reserved: pic.reserved },
     jobs: jobsFor(only),
     utilization_pct: 41, coverage_pct: 100, hosted_minutes: 0, other_minutes: 0, providers: [],
@@ -247,6 +427,12 @@ export function waitingOverview(win, now, only = null) {
   };
 }
 
+// The machine's latest sample: its fixture's, else calm (busier when busy).
+function latestOf(m, busy) {
+  const l = { cpu_pct: busy ? 62 : 6, load1: busy ? 5.1 : 0.4, mem_used: Math.round(m.host.mem_total * 0.45), swap_used: 0, disk_total: 400 * GiB, disk_used: 150 * GiB };
+  return { ...l, ...(m.latest || {}) };
+}
+
 function machine(m, now, pic) {
   const rs = RUNNERS.filter(r => MACHINES[r.machine] === m);
   const busy = rs.filter(r => r.busy).length;
@@ -255,7 +441,7 @@ function machine(m, now, pic) {
   const out = {
     id: m.id, display_name: m.display_name, host: m.host, status: busy ? 'busy' : 'online',
     created_at: iso(now - 30 * DAY), last_seen_at: iso(now - 4 * S),
-    latest: { t: iso(now - 4 * S), cpu_pct: busy ? 62 : 6, load1: busy ? 5.1 : 0.4, load5: 3, load15: 2, mem_used: Math.round(m.host.mem_total * 0.45), swap_used: 0, disk_total: 400 * GiB, disk_used: 150 * GiB, runners_online: rs.length, runners_busy: busy },
+    latest: { t: iso(now - 4 * S), load5: 3, load15: 2, ...latestOf(m, busy > 0), runners_online: rs.length, runners_busy: busy },
     runners: { total: rs.length, online: rs.length, busy, offline: 0, draining: 0, ...(pm.reserved ? { reserved: pm.reserved } : {}) },
     utilization_pct: busy ? 58 : 12,
     agent: { version: 'v0.4.0', protocol_version: 2, drift: 'current' },
@@ -263,6 +449,7 @@ function machine(m, now, pic) {
   };
   if (pm.cant) out.idle_cant_take = pm.cant;
   if (pm.labels.length) out.reserved_labels = pm.labels;
+  if (pm.waiting) out.waiting = pm.waiting;
   return out;
 }
 
@@ -282,9 +469,8 @@ export function waitingTestWorkflow(repo, base) {
     const h = MACHINES[r.machine].host, k = `${h.os}/${h.arch}`;
     pools.set(k, { os: h.os, arch: h.arch, runners: ((pools.get(k) || {}).runners || 0) + 1 });
   }
-  const busiest = repo.toLowerCase() === 'acme/api'
-    ? { workflow: 'Tests', job: 'go test', labels: LNX }
-    : { workflow: 'CI', job: 'e2e (safari)', labels: WANT };
+  const [workflow, job, labels] = FX.ROUTING(repo)[0];
+  const busiest = { workflow, job, labels };
   return { ...base, busiest: { ...busiest, url: `https://github.com/${repo}/actions/runs/1` }, pools: [...pools.values()] };
 }
 
@@ -306,9 +492,7 @@ export function waitingRouting(repo, now) {
     return { workflow, job, labels, hosted: hosted(labels), eligible_runners: machines.reduce((a, l) => a + l.eligible_runners, 0),
       possible_runners: 0, unplaced_eligible: 0, rules: [], machines };
   };
-  const items = repo.toLowerCase() === 'acme/api'
-    ? [row('Tests', 'go test', LNX), row('Tests', 'race', LNX)]
-    : [row('CI', 'e2e (safari)', WANT), row('CI', 'unit (macos)', WANT), row('Release', 'publish', [...MAC, 'acme-release'])];
+  const items = FX.ROUTING(repo).map(([wf, j, labels]) => row(wf, j, labels));
   return { repo, as_of: iso(now), items };
 }
 
@@ -330,3 +514,5 @@ export function waitingMachineDetail(id, now) {
   }));
   return { ...base, window: '24h', series: [], runner_list: runnerList, recent_jobs: LIVE.filter(j => j.machine_id === m.id) };
 }
+
+useFixture(WAITING_MODE);
