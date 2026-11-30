@@ -16,18 +16,15 @@ import (
 	"unicode/utf8"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/runnername"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
-var (
-	repoRE  = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
-	labelRE = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
-)
+var repoRE = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
 const (
 	maxWatchedRepos   = 50
 	maxGitHubTokenLen = 512
-	maxLabels         = 32
 )
 
 // inputError is a validation failure that maps to 400.
@@ -450,13 +447,8 @@ func checkJoinTokenRequest(req api.JoinTokenRequest) (ttl, uses int, err error) 
 	if c := req.Runner.Count; c != 0 && (c < 1 || c > 8) {
 		return 0, 0, inputErrorf("runner count must be 1–8")
 	}
-	if len(req.Runner.Labels) > maxLabels {
-		return 0, 0, inputErrorf("at most %d runner labels", maxLabels)
-	}
-	for _, l := range req.Runner.Labels {
-		if !labelRE.MatchString(l) {
-			return 0, 0, inputErrorf("runner labels must match [A-Za-z0-9_.-]{1,64}")
-		}
+	if err := checkRunnerLabels(*req.Runner); err != nil {
+		return 0, 0, err
 	}
 	return ttl, uses, nil
 }
@@ -495,13 +487,15 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 		if spec.Count < 1 || spec.Count > 8 {
 			return out, inputErrorf("runner count must be 1–8")
 		}
-		if len(spec.Labels) > maxLabels {
-			return out, inputErrorf("at most %d runner labels", maxLabels)
+		// Defaults kept, exactly one role (ci when none), and the role
+		// passes the server's checks: never a machine's, repo's or reserved
+		// runner's label (SPEC.md §3.2).
+		msg, err := s.specProblem(ctx, &spec, st.WatchedRepos)
+		if err != nil {
+			return out, err
 		}
-		for _, l := range spec.Labels {
-			if !labelRE.MatchString(l) {
-				return out, inputErrorf("runner label %q must match [A-Za-z0-9_.-]{1,64}", l)
-			}
+		if msg != "" {
+			return out, inputErrorf("%s", msg)
 		}
 		b, err := json.Marshal(storedRunnerSpec{RunnerSpec: spec, IssuedUnder: runnerJoinPolicy})
 		if err != nil {
@@ -760,4 +754,18 @@ func (s *Server) handleJoinTokenRevoke(w http.ResponseWriter, r *http.Request) {
 	s.premints.drop(id) // the registration token minted for it goes too
 	s.Log.Info("join token revoked", "join_token_id", id)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// checkRunnerLabels is the format check that needs no database: a runner a
+// join token creates keeps GitHub's default labels and adds only as-<slug>
+// rule labels and at most one role label (SPEC.md §3.2). createJoinToken
+// then applies the server's checks (specProblem); the agent checks again.
+func checkRunnerLabels(spec api.RunnerSpec) error {
+	if spec.NoDefaultLabels {
+		return inputErrorf("new runners keep GitHub's default labels (self-hosted, OS, arch); no_default_labels is no longer supported")
+	}
+	if err := runnername.ValidateLabels(spec.Labels); err != nil {
+		return inputErrorf("runner labels: %v", err)
+	}
+	return nil
 }

@@ -227,13 +227,13 @@ as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' '<server-
 
 **8. Give it a runner.** Either create it with the machine, or add it later on the machine itself.
 
-With the machine: in Machines → **Add machine**, open **Options** and tick **Also create a runner**. Pick the repo (it must be watched), and set the count and any **Extra labels**. Then click **New command**: the command shown when the dialog opened creates no runner, the new one does. The dashboard registers the runner with GitHub, so it needs a token with `Administration: write` on the repo: without a remembered one, the dialog asks for it (step 6) and uses it once; with tokens only and no provision token, the poll token is used.
+With the machine: in Machines → **Add machine**, open **Options** and tick **Also create a runner**. Pick the repo (it must be watched), and set the count and the **Role label** (`ci` by default, or another role such as `overflow-ci`). Then click **New command**: the command shown when the dialog opened creates no runner, the new one does. The dashboard registers the runner with GitHub, so it needs a token with `Administration: write` on the repo: without a remembered one, the dialog asks for it (step 6) and uses it once; with tokens only and no provision token, the poll token is used.
 
 Later, on the machine: run this with a registration token on stdin:
 
 ```sh
 gh api -X POST repos/acme/web/actions/runners/registration-token --jq .token \
-  | agentsmith runner add --repo acme/web --labels my-fleet --token -
+  | agentsmith runner add --repo acme/web --token -
 ```
 
 **Let the dashboard add runners to this machine later.** A machine takes runner orders from the dashboard only for the repos a person at the machine allowed, in a root-owned file the dashboard can't change:
@@ -263,21 +263,21 @@ jobs:
     runs-on: ubuntu-latest
 ```
 
-After, on any of your Linux x64 runners:
+After, on any of your Linux x64 runners with the default role:
 
 ```yaml
 jobs:
   test:
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, linux, x64, ci]
 ```
 
-Or only on runners that carry your own label:
+Or on runners you gave another role:
 
 ```yaml
-    runs-on: [self-hosted, my-fleet]
+    runs-on: [self-hosted, linux, x64, overflow-ci]
 ```
 
-A job runs on a runner that has every label it lists. GitHub gives each self-hosted runner the default labels `self-hosted`, its OS (`linux`, `macOS`) and its architecture (`x64`, `ARM64`), plus the labels you pass with `--labels`. With `--no-default-labels` the runner gets only your labels, so a job reaches it only by naming one of them, for example `runs-on: [my-fleet]`. That is the safe way to try a new machine: no existing job can land on it by accident.
+A job runs on a runner that has every label it lists. GitHub gives each self-hosted runner the default labels `self-hosted`, its OS (`linux`, `macOS`) and its architecture (`x64`, `ARM64`), plus exactly one role label: `ci`, or the one you pass with `--labels` (such as `overflow-ci`; `as-<slug>` rule labels too). Always name the role in `runs-on`: the defaults alone would also match a release runner of that platform. For runners the dashboard adds, each machine accepts only the roles its allowlist names: `sudo agentsmith agent provision allow acme/web --labels ci,overflow-ci` (`ci` only by default). New runners are named `<os>-<arch>-<n>`, for example `linux-arm64-3`, never after the machine or the repo, so a job asks for a platform and a role, `runs-on: [self-hosted, Linux, ARM64, ci]`, and any compatible runner can take it. Any job in the repo that asks for that platform can land on a new runner: check the repo's `runs-on: self-hosted` jobs before adding one. `--no-default-labels` is no longer accepted; runners added before keep their names and labels. The role doesn't keep other jobs off the runner: GitHub gives a runner every job whose labels it all carries, so a job asking for less, such as `[self-hosted, linux]`, lands there too, a release job written that way included. What keeps a repo's jobs off is what they ask for, plus repo scope, so check the repo's `runs-on: self-hosted` jobs before adding runners. The dashboard lists, before you add runners, the repo's jobs from the last 30 days that could land on them; workflows that haven't run in that time aren't in the list.
 
 Self-hosted machines do not have the hosted runner images' preinstalled tools. `actions/setup-*` steps download what they need, or install your toolchains on the machine once.
 
@@ -326,7 +326,7 @@ agentsmith server init [--tailscale | --listen ADDR] [--public-url URL] [--insec
                        [--password-stdin | --password-file F] [--json]
 agentsmith server [run] [--data-dir DIR] [--listen ADDR] [--tls-cert F --tls-key F] [--demo]
 agentsmith server passwd [--password-stdin | --password-file F]
-agentsmith server token create [--short] [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels a,b --runner-count N --no-default-labels] [--json]
+agentsmith server token create [--short] [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels as-<slug>,role --runner-count N] [--json]
 agentsmith server api-token create --name NAME [--expires 30d|90d|365d] [--json] | list [--json] | revoke ID
 agentsmith server github set-token [--provision] [--token-file F]   # else stdin
 agentsmith server watch add|remove|list [owner/repo]
@@ -359,7 +359,7 @@ agentsmith version [--features]
 | `agent [run]` | Runs the agent: stats, runner discovery, heartbeats, managed-runner keeper. |
 | `agent provision allow\|deny OWNER\|OWNER/REPO`, `agent provision list` | The root-owned allowlist of repos (or whole owners) whose runner orders from the dashboard this machine accepts (SPEC.md §3.5). `allow` and `deny` need root; `list` prints it. The installer's `--provision-allow LIST` does the same while joining. |
 | `runner list` | Lists the runners on this machine. |
-| `runner add --repo o/r [--labels a,b] [--no-default-labels] [--count N] [--token -]` | Downloads, verifies and registers a managed runner. Refuses to run as root. |
+| `runner add --repo o/r [--labels as-<slug>,role] [--count N] [--token -]` | Downloads, verifies and registers a managed runner named `<os>-<arch>-<n>`, with GitHub's default labels. Refuses to run as root. |
 | `runner remove NAME [--token -] [--force]` | Stops, unregisters (with a removal token) and deletes a managed runner. Refuses while it is busy unless `--force`. |
 | `runner observe ROOT --name NAME [--repo o/r] [--id N]` | Names a runner the agent cannot identify on its own; `--id` is its GitHub runner id. |
 | `service install\|uninstall\|status server\|agent [--user USER]` | Manages the launchd or systemd service. As root it installs a system service running as `USER`; otherwise a per-user service. |

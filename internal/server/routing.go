@@ -305,7 +305,9 @@ func (s *Server) placementFor(ctx context.Context, j store.JobRecord) (api.Place
 				continue
 			}
 			for _, r := range m.runners {
-				if strings.EqualFold(r.name, j.RunnerName) && !r.managed {
+				// Capability names repeat across repos (#191): the name
+				// counts only for a runner in the job's repo, by #194's rule.
+				if strings.EqualFold(r.name, j.RunnerName) && !r.managed && scopeFits(r.scope, j.Repo) {
 					p.Reason = api.PlacementObserved
 				}
 			}
@@ -366,4 +368,15 @@ func (s *Server) handlePlacement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, p)
+}
+
+// scopeFits is store.runnerScopeFits in Go (#194): a runner can have run a
+// job of repo unless its scope is a well-formed owner/repo of another repo.
+// An unknown scope (empty, malformed, a bare owner or the systemd unit form)
+// still fits, the cautious side for an observed runner.
+func scopeFits(scope, repo string) bool {
+	owner, name, ok := strings.Cut(scope, "/")
+	known := ok && owner != "" && name != "" && !strings.Contains(name, "/") &&
+		strings.Trim(scope, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-") == ""
+	return !known || strings.EqualFold(scope, repo)
 }

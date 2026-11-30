@@ -17,6 +17,7 @@ import { lucide } from './icons/lucide.js';
 import * as kit from './kit/index.js';
 import { confirmPassword } from './confirmpw.js';
 import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from './ghstate.js';
+import { ROLE_RULE, roleError, DEFAULT_ROLE } from './labels.js';
 
 // timing.poll is how often the dialog re-reads; tests shorten it.
 export const timing = { poll: 3000 };
@@ -129,21 +130,33 @@ const OS_LABEL = { linux: 'Linux', darwin: 'macOS', windows: 'Windows' };
 const ARCH_LABEL = { amd64: 'X64', arm64: 'ARM64' };
 const poolText = p => `${OS_LABEL[p.os] || p.os} ${ARCH_LABEL[p.arch] || p.arch}`;
 
+// capabilityLine is a pool's runs-on value: GitHub's default labels for the
+// platform plus the runners' role, ci by default (SPEC.md §3.5). Never bare
+// defaults, which would also match a release runner of that platform.
+export function capabilityLine(os, arch, role) {
+  return `[${['self-hosted', OS_LABEL[os] || os, ARCH_LABEL[arch] || arch, role || DEFAULT_ROLE].join(', ')}]`;
+}
+
+export { ROLE_RULE, roleError, DEFAULT_ROLE } from './labels.js';
+
 // beforeAfter is the busiest job's runs-on line now and after the change,
 // matched to the OS of the machines that got runners (pools: [{os, arch}]).
-// A job that asks for an OS no machine has gets mismatch, a plain sentence,
-// instead of a swap that would move it onto the wrong OS.
+// The after line is that pool's capability line (runsOn). A job that asks
+// for an OS no machine has gets mismatch, a plain sentence, instead of a
+// swap that would move it onto the wrong OS.
 export function beforeAfter(busiest, pools, runsOn) {
   const labels = busiest && busiest.labels && busiest.labels.length ? busiest.labels : ['ubuntu-latest'];
   const before = labels.length === 1 ? `runs-on: ${labels[0]}` : `runs-on: [${labels.join(', ')}]`;
   const os = jobOS(labels);
-  if (!os) return { before, after: `runs-on: ${(runsOn && runsOn[0]) || '[self-hosted, agentsmith]'}` };
+  if (!os) return { before, after: `runs-on: ${(runsOn && runsOn[0]) || `[self-hosted, ${DEFAULT_ROLE}]`}` };
   const all = pools || [];
   if (!all.some(p => p.os === os)) {
     const have = [...new Set(all.map(poolText))].join(' and ') || 'none yet';
     return { before, mismatch: `This job runs on ${OS_LABEL[os]} today; your runners for this repo are ${have}. Moving it would run it on the wrong OS: point a job that builds on ${have} at them instead, or add runners on a ${OS_LABEL[os]} machine.` };
   }
-  return { before, after: `runs-on: [self-hosted, agentsmith, ${OS_LABEL[os]}]` };
+  const line = (runsOn || []).find(l => l.includes(`, ${OS_LABEL[os]}, `));
+  const pool = all.find(p => p.os === os);
+  return { before, after: `runs-on: ${line || capabilityLine(os, pool.arch)}` };
 }
 
 export function firstJobText(fj) {
@@ -267,6 +280,10 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
   // Choices survive the eligibility refresh: machine id → { on, count, ack }.
   const choices = new Map();
   let inForm = true;
+  // The machines of the last refresh, and the "jobs that could run here"
+  // refresh, set by the token step.
+  let lastMachines = [];
+  let refreshMatches = () => {};
 
   const showError = (el, err) => { el.className = 'msg err'; el.textContent = err.message || String(err); };
 
@@ -312,6 +329,7 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
 
   function renderChoose(rr) {
     const machines = rr.machines || [];
+    lastMachines = machines;
     // Machines that already run this repo are not ticked again by default.
     const runsRepo = new Set((rr.runners || []).map(r => r.machine_id).filter(Boolean));
     for (const m of machines) {
@@ -333,7 +351,7 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
       }
       parts.push(form.step0, h('section', { class: 'fleet-step', 'aria-label': 'Choose machines' },
         h('h3', null, 'Choose machines'),
-        h('p', { class: 'small muted' }, 'Each runner gets the labels self-hosted, its OS and arch, and agentsmith.'),
+        h('p', { class: 'small muted' }, `Each runner gets the labels self-hosted, its OS and its arch, plus one role label (${DEFAULT_ROLE} unless you set another below), and a name like linux-arm64-3.`),
         form.list));
       parts.push(credentialStep(rr));
       body.replaceChildren(...parts);
@@ -368,7 +386,7 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
 
   function machineRow(m, c) {
     const box = h('input', { type: 'checkbox', checked: c.on, disabled: !m.eligible || (m.trust_warning === 'other_owner' && !c.ack), 'aria-label': `Use ${m.name}` });
-    box.addEventListener('change', () => { c.on = box.checked; });
+    box.addEventListener('change', () => { c.on = box.checked; refreshMatches(); });
     const count = h('input', { type: 'number', min: 1, max: MAX_COUNT, value: c.count, class: 'fleet-count', disabled: !m.eligible, 'aria-label': `Runners on ${m.name}` });
     count.addEventListener('input', () => { c.count = Math.min(MAX_COUNT, Math.max(1, parseInt(count.value, 10) || 1)); });
     const lines = [];
@@ -382,7 +400,7 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
       lines.push(h('div', { class: 'small' }, trustText(m)));
     } else if (m.trust_warning === 'other_owner') {
       const ack = h('input', { type: 'checkbox', checked: c.ack });
-      ack.addEventListener('change', () => { c.ack = ack.checked; box.disabled = !ack.checked; if (!ack.checked) { box.checked = false; c.on = false; } });
+      ack.addEventListener('change', () => { c.ack = ack.checked; box.disabled = !ack.checked; if (!ack.checked) { box.checked = false; c.on = false; } refreshMatches(); });
       lines.push(h('label', { class: 'small fleet-ack' }, ack, ' ', trustText(m)));
     }
     return h('li', { class: ['fleet-machine', m.eligible ? null : 'ineligible'] },
@@ -414,12 +432,76 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
         h('label', { class: 'small row' }, remember, ' Remember this token (until it expires; asks for the admin password)'),
         h('p', { class: 'small muted' }, 'Used once to check the repo and create one registration token per machine, then dropped. Never stored unless you tick Remember.'));
     }
+    const extra = h('input', { type: 'text', id: 'fleet-extra-label', autocomplete: 'off', spellcheck: 'false', maxlength: 32,
+      value: DEFAULT_ROLE, placeholder: DEFAULT_ROLE, 'aria-describedby': 'fleet-extra-rule' });
+    fields.push(h('label', { class: 'field' }, 'Role label', extra),
+      h('p', { class: 'small muted', id: 'fleet-extra-rule' }, ROLE_RULE,
+        ' New runners also get self-hosted, their OS and their arch, and are named like linux-arm64-3.'));
+    // Which of this repo's jobs could run on the new runners: every job whose
+    // runs-on labels are all among [self-hosted, OS, arch, role]. The role
+    // label doesn't keep a job that asks for less away.
+    const matches = h('section', { class: 'fleet-matches', 'aria-label': 'Jobs that could run on the new runners', 'aria-live': 'polite' });
+    const ackRelease = h('input', { type: 'checkbox', id: 'fleet-ack-release' });
+    let releaseLane = false, matchSeq = 0, matchTimer = null;
+    const platforms = () => [...new Set([...choices].filter(([, c]) => c.on).map(([id]) => {
+      const m = lastMachines.find(x => x.id === id);
+      return m ? `${m.os}/${m.arch}` : '';
+    }).filter(Boolean))];
+    const renderMatches = jm => {
+      releaseLane = !!jm.release_lane;
+      if (!releaseLane) ackRelease.checked = false;
+      const parts = [h('h4', null, 'These jobs could run on the new runners')];
+      if (!jm.items.length) {
+        parts.push(h('p', { class: 'small' }, `None of ${repo}'s jobs from the last ${jm.window_days} days asks only for labels these runners carry.`));
+      } else {
+        parts.push(h('ul', { class: 'fleet-match-list' }, jm.items.map(m => h('li', { class: m.release_word ? 'release' : null },
+          h('strong', null, `${m.workflow} / ${m.job}`), h('span', { class: 'small muted' }, ` runs-on: [${m.labels.join(', ')}]`),
+          m.release_word ? h('span', { class: 'small fleet-release-word' }, ` · release lane ("${m.release_word}")`) : null))));
+      }
+      parts.push(h('p', { class: 'small muted' }, 'GitHub gives a runner every job whose runs-on labels it all carries, so the role label doesn\'t keep a job that asks for less, such as [self-hosted, Linux], away. What keeps a job off these runners is what it asks for, plus repo scope.'),
+        h('p', { class: 'small muted' }, `Only jobs that ran in the last ${jm.window_days} days are checked. Workflows that haven't run, such as dispatch-only release workflows, aren't: check their runs-on lines in the YAML too.`));
+      if (releaseLane) {
+        parts.push(h('div', { class: 'msg warn fleet-release', role: 'alert' }, lucide('circle-alert', { size: 14 }), ' ',
+          h('strong', null, 'Release-lane jobs could run on these runners.'),
+          ' A release, deploy, publish or signing job that lands here runs with its secrets on this machine. Change those workflows to ask for their own runner first.'),
+        h('label', { class: 'small row fleet-ack-release' }, ackRelease, ' I\'ve checked: these release-lane jobs may run on the new runners'));
+      }
+      matches.replaceChildren(...parts);
+    };
+    refreshMatches = () => {
+      clearTimeout(matchTimer);
+      matchTimer = setTimeout(async () => {
+        const label = extra.value.trim() || DEFAULT_ROLE;
+        const plats = platforms();
+        const seq = ++matchSeq;
+        if (roleError(label) || !plats.length) { releaseLane = false; matches.replaceChildren(); return; }
+        try {
+          const jm = await api.jobMatches(repo, label, plats);
+          if (seq === matchSeq) renderMatches(jm);
+        } catch (err) {
+          if (seq === matchSeq) matches.replaceChildren(h('p', { class: 'small muted' }, 'Could not list the jobs that could run on these runners: ', err.message || String(err)));
+        }
+      }, 250);
+    };
+    extra.addEventListener('input', refreshMatches);
+    fields.push(matches);
+    refreshMatches();
     const form = h('form', { class: 'fleet-step', 'aria-label': 'GitHub token' }, h('h3', null, 'GitHub token'), ...fields, h('div', { class: 'dlg-actions' }, msg, submit));
     form.addEventListener('submit', async e => {
       e.preventDefault();
       const chosen = [...choices.entries()].filter(([, c]) => c.on).map(([id, c]) => ({ machine_id: id, count: c.count, ack_trust: c.ack || undefined }));
       if (!chosen.length) { showError(msg, new Error('Choose at least one machine.')); return; }
       const req = { machines: chosen };
+      const label = extra.value.trim() || DEFAULT_ROLE;
+      const bad = roleError(label);
+      if (bad) { showError(msg, new Error(bad)); extra.focus(); return; }
+      req.label = label;
+      if (releaseLane && !ackRelease.checked) {
+        showError(msg, new Error('Release-lane jobs could run on these runners: check them, then tick the acknowledgement.'));
+        ackRelease.focus();
+        return;
+      }
+      if (releaseLane) req.ack_release_jobs = true;
       if (token) {
         if (!token.value.trim()) { showError(msg, new Error(`Paste a GitHub token for ${repo}.`)); token.focus(); return; }
         req.token = token.value.trim();
@@ -510,10 +592,14 @@ export function firstJobLine(fj) {
 // Step 7: the exact runs-on line, the busiest job's before/after and the
 // test job helper. The dashboard never edits the repo or starts a run.
 export function makeItRunSection(st, tw) {
-  const runsOn = (st && st.runs_on) || (tw && tw.runs_on) || ['[self-hosted, agentsmith]'];
+  const fromReq = st && st.runs_on && st.runs_on.length ? st.runs_on : null;
+  const runsOn = fromReq || (tw && tw.runs_on && tw.runs_on.length ? tw.runs_on : [`[self-hosted, ${DEFAULT_ROLE}]`]);
+  const repo = (st && st.repo) || 'this repo';
   const parts = [h('h3', null, 'Make it run')];
   parts.push(h('p', { class: 'small' }, 'Point a job at your fleet with this line in its workflow:'));
   for (const line of runsOn) parts.push(kit.commandBox({ text: `runs-on: ${line}`, label: 'Copy', id: `runs-on-${line}` }));
+  parts.push(h('p', { class: 'small muted fleet-capability' }, `These runners are named for what they are, not for a machine. This line keeps the job on runners with this role. It doesn't keep other jobs off them: GitHub gives a runner every job whose runs-on labels it all carries, so any job in ${repo} asking for a subset, such as [self-hosted, Linux], can land there too. What protects them is what ${repo}'s jobs ask for, plus repo scope.`));
+  parts.push(h('p', { class: 'small muted fleet-legacy' }, 'Workflows that still ask for agentsmith, such as runs-on: [self-hosted, agentsmith], won\'t reach these new runners: change them to the line above.'));
   if (runsOn.length > 1) {
     parts.push(h('p', { class: 'small muted' }, 'Your machines run more than one OS or architecture, so each line names one: a job built for one pool would fail on another.'));
   }
@@ -539,7 +625,8 @@ export function makeItRunSection(st, tw) {
         h('span', { class: 'small muted' }, ' opens GitHub\'s Run workflow page for agentsmith-hello.yml.')));
     } else {
       parts.push(h('p', { class: 'small' }, `Commit this file as ${tw.path} on the default branch, then press Run workflow on GitHub. It runs only when you press it.`));
-      parts.push(kit.commandBox({ text: tw.yaml, label: 'Copy file', id: 'hello-yaml' }));
+      // The test job asks for exactly the line shown above, role included.
+      parts.push(kit.commandBox({ text: String(tw.yaml || '').replace(/runs-on: .*/, `runs-on: ${runsOn[0]}`), label: 'Copy file', id: 'hello-yaml' }));
       parts.push(h('p', null, h('a', { href: tw.run_url, target: '_blank', rel: 'noopener noreferrer' }, 'Open the workflow on GitHub')));
     }
   }
@@ -553,7 +640,7 @@ export function setupSteps(s) {
     { key: 'github', done: s.github, text: 'Connect GitHub', href: CONNECT_HREF },
     { key: 'machine', done: s.machine, text: 'Add a machine', href: ADD_MACHINE_HREF },
     { key: 'runners', done: s.runners, text: 'Add runners to a repo', href: '#/repos', hint: s.provision_allowed ? '' : 'first allow provisioning on a machine' },
-    { key: 'job', done: s.job, text: 'Run a job', href: '#/repos', hint: 'commit a workflow with runs-on: [self-hosted, agentsmith]' },
+    { key: 'job', done: s.job, text: 'Run a job', href: '#/repos', hint: 'commit a workflow with runs-on: [self-hosted, <OS>, <arch>, ci]' },
   ];
 }
 

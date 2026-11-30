@@ -56,7 +56,7 @@ func TestProvisionOrdersThroughHeartbeats(t *testing.T) {
 	var addsMu sync.Mutex
 	exec, err := provision.NewExecutor(t.Context(), provision.Machine{
 		Home: home,
-		Add: func(_ context.Context, _ string, spec api.RunnerSpec, _ string, _ io.Writer) ([]api.AddedRunner, error) {
+		Add: func(_ context.Context, _ string, spec api.RunnerSpec, _ []int, _ string, _ io.Writer) ([]api.AddedRunner, error) {
 			addsMu.Lock()
 			defer addsMu.Unlock()
 			adds = append(adds, spec)

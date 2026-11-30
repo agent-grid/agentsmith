@@ -26,6 +26,8 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/routing"
+	"github.com/agent-grid/agentsmith/internal/runnername"
 	"github.com/agent-grid/agentsmith/internal/store"
 	"github.com/agent-grid/agentsmith/internal/version"
 )
@@ -39,7 +41,6 @@ const (
 	provRequestShownFor  = 7 * 24 * time.Hour
 	provRepoPerHour      = 10
 	provDashboardPerHour = 30
-	provLabel            = "agentsmith"
 )
 
 type provState struct {
@@ -209,8 +210,16 @@ const (
 // provMachine is one machine's eligibility plus what submit needs.
 type provMachine struct {
 	api.ProvisionMachine
-	allow string // the allowlist entry that admits the repo
+	allow string              // the allowlist entry that admits the repo
+	roles map[string][]string // the role labels it accepts, per allow entry
 	row   store.MachineRow
+}
+
+// roleAllowCommand is the consent command that adds role to an allow
+// entry's roles (SPEC.md §3.5).
+func roleAllowCommand(entry string, have []string, role string) string {
+	list := append(slices.Clone(have), role)
+	return fmt.Sprintf(provAllowFixShape, entry) + " --labels " + strings.Join(list, ",")
 }
 
 // eligibility computes every machine's line for repo (SPEC.md §3.5
@@ -279,6 +288,10 @@ func (s *Server) eligibility(ctx context.Context, repo string) ([]provMachine, e
 			pm.Reason, pm.Fix = reasonTooOld, upgradeCommand(s.Cfg.PublicURL)
 		case !f.Advertised:
 			pm.Reason, pm.Fix = reasonProvOff, allowFix
+		case f.Roles == nil:
+			// An agent from before role labels refuses every order that
+			// carries one: it needs an upgrade first.
+			pm.Reason, pm.Fix = reasonTooOld, upgradeCommand(s.Cfg.PublicURL)
 		case allowEntry(f.Allow, repo) == "":
 			pm.Reason, pm.Fix = reasonNotAllowed, allowFix
 		case m.Host.RunsAsRoot:
@@ -294,6 +307,7 @@ func (s *Server) eligibility(ctx context.Context, repo string) ([]provMachine, e
 		default:
 			pm.Eligible = true
 			pm.allow = allowEntry(f.Allow, repo)
+			pm.roles = f.Roles
 		}
 		pm.Default = pm.Eligible && pm.TrustWarning != trustOtherOwner
 		out = append(out, pm)
@@ -496,6 +510,13 @@ func (s *Server) createProvision(ctx context.Context, repo string, req api.Provi
 	if !store.JobWatched(settings.WatchedRepos, repo) {
 		return zero, provErr(http.StatusConflict, "not_watched", "%s is not on the watch list yet: add it first.", repo)
 	}
+	// Exactly one role (SPEC.md §3.2): ci unless the request names another.
+	if req.Label == "" {
+		req.Label = runnername.DefaultRole
+	}
+	if err := s.checkExtraLabel(ctx, req.Label, repo, settings.WatchedRepos); err != nil {
+		return zero, err
+	}
 	elig, err := s.eligibility(ctx, repo)
 	if err != nil {
 		return zero, err
@@ -524,12 +545,37 @@ func (s *Server) createProvision(ctx context.Context, repo string, req api.Provi
 		if m.ManagedRunners+c.Count > provMaxManaged {
 			return zero, provErr(http.StatusConflict, "ineligible", "%s would pass the %d-runner limit.", m.Name, provMaxManaged)
 		}
+		if !slices.Contains(runnername.RolesFor(m.roles, repo), req.Label) {
+			e := provErr(http.StatusConflict, "role_not_allowed",
+				"%s accepts only the role %s for %s. To allow %s, run this on the machine: %s", m.Name,
+				strings.Join(runnername.RolesFor(m.roles, repo), ", "), repo, req.Label, roleAllowCommand(m.allow, runnername.RolesFor(m.roles, repo), req.Label))
+			return zero, e
+		}
 		if m.TrustWarning == trustOtherOwner && !c.AckTrust {
 			return zero, provErr(http.StatusConflict, "trust_ack",
 				"%s runs jobs for another owner: acknowledge that jobs from either can reach the other's runners and secrets.", m.Name)
 		}
 		counts[c.MachineID], ack[c.MachineID] = c.Count, c.AckTrust
 		chosen = append(chosen, m)
+	}
+	// Release-lane jobs that could land on the new runners need an explicit
+	// acknowledgement (SPEC.md §3.5): the role label doesn't keep them off.
+	if !req.AckReleaseJobs {
+		jm, err := s.jobMatches(ctx, repo, req.Label, platformsOf(chosen))
+		if err != nil {
+			return zero, err
+		}
+		if jm.ReleaseLane {
+			var names []string
+			for _, m := range jm.Items {
+				if m.ReleaseWord != "" {
+					names = append(names, m.Workflow+" / "+m.Job)
+				}
+			}
+			return zero, provErr(http.StatusConflict, "release_jobs",
+				"These release-lane jobs of %s could run on the new runners: %s. Their runs-on labels are all among the runners' labels; the role label doesn't keep them off. Change those workflows first, or acknowledge to continue.",
+				repo, strings.Join(names, ", "))
+		}
 	}
 	open, err := s.Store.OpenOrders(ctx)
 	if err != nil {
@@ -555,7 +601,11 @@ func (s *Server) createProvision(ctx context.Context, repo string, req api.Provi
 		}
 		token = remembered
 	}
-	tokens, expires, err := s.provisionMint(ctx, token, repo, len(chosen))
+	tokens, expires, ghNames, err := s.provisionMint(ctx, token, repo, len(chosen))
+	if err != nil {
+		return zero, err
+	}
+	indexes, err := s.assignRunnerIndexes(ctx, repo, chosen, counts, ghNames)
 	if err != nil {
 		return zero, err
 	}
@@ -564,7 +614,9 @@ func (s *Server) createProvision(ctx context.Context, repo string, req api.Provi
 	if err != nil {
 		return zero, err
 	}
-	labels := []string{provLabel}
+	// Capability runners (SPEC.md §3.2): GitHub's default labels plus
+	// exactly one role, checked above; never a machine or repo name.
+	labels := []string{req.Label}
 	row := store.ProvisionRequestRow{ID: reqID, Repo: repo, CreatedAt: now, CreatedBy: store.ActorDashboard, Labels: labels}
 	allow, acks := map[string]string{}, map[string]bool{}
 	for i, m := range chosen {
@@ -577,7 +629,7 @@ func (s *Server) createProvision(ctx context.Context, repo string, req api.Provi
 			exp = expires[i]
 		}
 		row.Orders = append(row.Orders, store.ProvisionOrderRow{ID: id, MachineID: m.ID, Kind: api.ProvisionAdd,
-			Count: counts[m.ID], Labels: labels, ExpiresAt: exp})
+			Count: counts[m.ID], Labels: labels, RunnerIndexes: indexes[m.ID], ExpiresAt: exp})
 		allow[id], acks[id] = m.allow, ack[m.ID]
 	}
 	if s.prov.beforeCreate != nil {
@@ -615,43 +667,52 @@ func (s *Server) createProvision(ctx context.Context, repo string, req api.Provi
 }
 
 // provisionMint reads the repo live with token, refuses public repos and
-// private ones that run fork-PR workflows, then mints n registration
-// tokens. The token is used only for these calls.
-func (s *Server) provisionMint(ctx context.Context, token, repo string, n int) ([]string, []time.Time, error) {
+// private ones that run fork-PR workflows, lists the repo's runners (for
+// the names already taken), then mints n registration tokens. The token is
+// used only for these calls.
+func (s *Server) provisionMint(ctx context.Context, token, repo string, n int) ([]string, []time.Time, []string, error) {
 	client, err := github.New(s.jobs.githubBase, token, api.Version)
 	if err != nil {
 		// A fixed error: nothing from the setup (which saw the token)
 		// reaches a log or a response.
-		return nil, nil, errProvisionClient
+		return nil, nil, nil, errProvisionClient
 	}
 	// The request's own budget, never the poller's.
 	s.configureGitHubBudget(client, budgetKey(token), nil)
 	info, err := client.Repo(ctx, repo)
 	if err != nil {
-		return nil, nil, provGitHubError(err, repo, "read")
+		return nil, nil, nil, provGitHubError(err, repo, "read")
 	}
 	if !info.Private || strings.EqualFold(info.Visibility, "public") {
-		return nil, nil, provErr(http.StatusConflict, "public_repo",
+		return nil, nil, nil, provErr(http.StatusConflict, "public_repo",
 			"%s is public: a pull request from a fork could run its code on your machines, so Agent Smith doesn't add self-hosted runners to public repos.", repo)
 	}
 	policy, err := client.ForkPRPolicy(ctx, repo)
 	if err != nil {
-		return nil, nil, provGitHubError(err, repo, "fork_policy")
+		return nil, nil, nil, provGitHubError(err, repo, "fork_policy")
 	}
 	if policy.RunWorkflows {
-		return nil, nil, provErr(http.StatusConflict, "fork_pr_workflows",
+		return nil, nil, nil, provErr(http.StatusConflict, "fork_pr_workflows",
 			"%s runs workflows from fork pull requests: fork code would reach your machines, as on a public repo. Turn that off under Settings → Actions first.", repo)
+	}
+	listed, err := client.Runners(ctx, repo)
+	if err != nil {
+		return nil, nil, nil, provGitHubError(err, repo, "list")
+	}
+	names := make([]string, 0, len(listed))
+	for _, r := range listed {
+		names = append(names, r.Name)
 	}
 	tokens, expires := make([]string, 0, n), make([]time.Time, 0, n)
 	for range n {
 		reg, err := client.Registration(ctx, repo)
 		if err != nil {
 			clear(tokens)
-			return nil, nil, provGitHubError(err, repo, "mint")
+			return nil, nil, nil, provGitHubError(err, repo, "mint")
 		}
 		tokens, expires = append(tokens, reg.Token), append(expires, reg.Expires.UTC())
 	}
-	return tokens, expires, nil
+	return tokens, expires, names, nil
 }
 
 // provGitHubError maps a GitHub failure to the SPEC's one-line reasons. It
@@ -683,27 +744,175 @@ func provGitHubError(err error, repo, step string) error {
 	}
 }
 
-// runsOn is one `runs-on:` value per pool: the shared one when every chosen
-// machine has the same OS and arch, else one per OS/arch.
-func runsOn(machines []api.ProvisionMachineState) []string {
+// runsOn is the capability line per pool: one `runs-on:` value per OS and
+// arch of the chosen machines, GitHub's default labels plus the request's
+// extra role label (SPEC.md §3.5). Any job in the repo asking for that
+// platform can use these runners. The legacy agentsmith label of older
+// requests is left out: those runners have the default labels too.
+func runsOn(machines []api.ProvisionMachineState, labels []string) []string {
+	// Never bare defaults: they would also match a release runner of the
+	// same platform. A request always has its role (or, from before role
+	// labels, the legacy agentsmith label its runners carry).
+	if runnername.Role(labels) == "" && !slices.Contains(labels, runnername.Legacy) {
+		labels = append(slices.Clone(labels), runnername.DefaultRole)
+	}
+	extra := ""
+	for _, l := range labels {
+		extra += ", " + l
+	}
 	pools := map[string]bool{}
-	var keys []string
+	out := []string{}
 	for _, m := range machines {
-		k := runnerOSLabel(m.OS) + ", " + runnerArchLabel(m.Arch)
+		k := "[self-hosted, " + runnerOSLabel(m.OS) + ", " + runnerArchLabel(m.Arch) + extra + "]"
 		if !pools[k] {
 			pools[k] = true
-			keys = append(keys, k)
+			out = append(out, k)
 		}
 	}
-	if len(keys) <= 1 {
-		return []string{"[self-hosted, " + provLabel + "]"}
-	}
-	sort.Strings(keys)
-	out := make([]string, 0, len(keys))
-	for _, k := range keys {
-		out = append(out, "[self-hosted, "+provLabel+", "+k+"]")
-	}
+	sort.Strings(out)
 	return out
+}
+
+// checkExtraLabel checks a request's role label as provErr 400 bad_label.
+func (s *Server) checkExtraLabel(ctx context.Context, label, repo string, watched []string) error {
+	msg, err := s.roleProblem(ctx, label, repo, watched)
+	if err != nil {
+		return err
+	}
+	if msg != "" {
+		return provErr(http.StatusBadRequest, "bad_label", "%s", msg)
+	}
+	return nil
+}
+
+// roleProblem checks a new runner's role label, "" when it may be used: the
+// shared rule (runnername.RoleLabel), then what only the server knows. A
+// role describes a role, never a machine or a repo, and never matches a
+// reserved runner's label, so release jobs can't reach these runners. Used
+// by provision requests, join tokens and enroll (SPEC.md §3.2).
+func (s *Server) roleProblem(ctx context.Context, label, repo string, watched []string) (string, error) {
+	if err := runnername.RoleLabel(label); err != nil {
+		return fmt.Sprintf("Role label %q: %v.", label, err), nil
+	}
+	refuse := func(why string) string {
+		return fmt.Sprintf("Role label %q %s: it should describe a role, such as ci or overflow-ci.", label, why)
+	}
+	machines, err := s.Store.ListMachines(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, m := range machines {
+		short, _, _ := strings.Cut(m.Host.Hostname, ".")
+		if strings.EqualFold(m.DisplayName, label) || strings.EqualFold(m.Host.Hostname, label) || strings.EqualFold(short, label) {
+			return refuse("is a machine's name"), nil
+		}
+	}
+	for _, r := range append(slices.Clone(watched), repo) {
+		owner, name, _ := strings.Cut(r, "/")
+		if strings.EqualFold(r, label) || strings.EqualFold(name, label) || strings.EqualFold(owner, label) {
+			return refuse("is a repository's name"), nil
+		}
+	}
+	reserved := map[string]bool{}
+	snap, err := s.Store.AllRunners(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, r := range snap {
+		if routing.Reserved(r.Labels) {
+			for _, l := range r.Labels {
+				reserved[strings.ToLower(l)] = true
+			}
+		}
+	}
+	for _, w := range watched {
+		gh, err := s.Store.GitHubRunners(ctx, w)
+		if err != nil {
+			return "", err
+		}
+		for _, g := range gh {
+			if routing.Reserved(g.Labels) {
+				for _, l := range g.Labels {
+					reserved[strings.ToLower(l)] = true
+				}
+			}
+		}
+	}
+	if reserved[strings.ToLower(label)] {
+		return refuse("is a reserved runner's label"), nil
+	}
+	return "", nil
+}
+
+// specProblem checks a join token's runner spec labels (create and, again,
+// enroll): defaults kept, rule labels plus exactly one role (ci when none),
+// and the role passes roleProblem. "" when fine; the spec's labels gain the
+// default role.
+func (s *Server) specProblem(ctx context.Context, spec *api.RunnerSpec, watched []string) (string, error) {
+	if spec.NoDefaultLabels {
+		return "new runners keep GitHub's default labels (self-hosted, OS, arch); no_default_labels is no longer supported", nil
+	}
+	if err := runnername.ValidateLabels(spec.Labels); err != nil {
+		return "runner labels: " + err.Error(), nil
+	}
+	spec.Labels = runnername.WithRole(spec.Labels)
+	role := runnername.Role(spec.Labels)
+	if role == "" { // legacy agentsmith only
+		return "", nil
+	}
+	return s.roleProblem(ctx, role, spec.Repo, watched)
+}
+
+// assignRunnerIndexes picks n for each new runner <os>-<arch>-<n>, per
+// chosen machine (SPEC.md §3.2): the smallest indexes no runner uses in the
+// repo's registration scope, as GitHub lists it now (ghNames) and as the
+// poller last saw it, nor on any chosen machine (their directories share one
+// folder), across the whole request. Every other open order is refused
+// first, so nothing else holds an index.
+func (s *Server) assignRunnerIndexes(ctx context.Context, repo string, chosen []provMachine, counts map[string]int, ghNames []string) (map[string][]int, error) {
+	taken := slices.Clone(ghNames)
+	stored, err := s.Store.GitHubRunners(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	for _, g := range stored {
+		taken = append(taken, g.Name)
+	}
+	snap, err := s.Store.AllRunners(ctx)
+	if err != nil {
+		return nil, err
+	}
+	onChosen := map[string]bool{}
+	for _, m := range chosen {
+		onChosen[m.ID] = true
+	}
+	for _, r := range snap {
+		if onChosen[r.MachineID] || strings.EqualFold(r.Scope, repo) {
+			taken = append(taken, r.Name)
+		}
+	}
+	used := map[string]map[int]bool{} // prefix -> n
+	out := map[string][]int{}
+	for _, m := range chosen {
+		prefix, ok := runnername.Prefix(m.row.Host.OS, m.row.Host.Arch)
+		if !ok {
+			return nil, provErr(http.StatusConflict, "ineligible", "%s can't take runners: %s/%s is not supported.", m.Name, m.row.Host.OS, m.row.Host.Arch)
+		}
+		if used[prefix] == nil {
+			used[prefix] = map[int]bool{}
+			for _, t := range taken {
+				if n, ok := runnername.Index(prefix, t); ok {
+					used[prefix][n] = true
+				}
+			}
+		}
+		idx, err := runnername.NextFree(used[prefix], counts[m.ID])
+		if err != nil {
+			return nil, provErr(http.StatusConflict, "ineligible", "No free runner name left for %s.", prefix)
+		}
+		out[m.ID] = idx
+	}
+	return out, nil
 }
 
 // runnerOSLabel and runnerArchLabel are GitHub's default runner labels.
@@ -789,7 +998,7 @@ func (s *Server) provisionView(ctx context.Context, rq store.ProvisionRequestRow
 		}
 		out.Machines = append(out.Machines, ms)
 	}
-	out.RunsOn = runsOn(out.Machines)
+	out.RunsOn = runsOn(out.Machines, rq.Labels)
 	first, err := s.Store.FirstFleetJobSince(ctx, rq.Repo, rq.CreatedAt)
 	if err != nil {
 		return out, err
@@ -958,7 +1167,8 @@ func (s *Server) provisionHeartbeat(ctx context.Context, machineID string, c *ap
 	var out []api.ProvisionOrder
 	var delivered []string
 	for _, o := range orders {
-		po := api.ProvisionOrder{ID: o.ID, Kind: o.Kind, Repo: o.Repo, Count: o.Count, Labels: o.Labels, RunnerName: o.RunnerName, ExpiresAt: o.ExpiresAt.UTC()}
+		po := api.ProvisionOrder{ID: o.ID, Kind: o.Kind, Repo: o.Repo, Count: o.Count, Labels: o.Labels, RunnerIndexes: o.RunnerIndexes,
+			RunnerName: o.RunnerName, ExpiresAt: o.ExpiresAt.UTC()}
 		if o.State != api.ProvisionWaiting || o.ReportedAt != nil {
 			out = append(out, po) // the agent has it: id only, until a final report
 			continue

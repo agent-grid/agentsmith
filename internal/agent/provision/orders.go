@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/runnername"
 )
 
 // Limits the agent enforces whatever the server says (SPEC.md §3.5).
@@ -62,8 +63,9 @@ func (r Record) final() bool {
 // real runner functions, tests a fake.
 type Machine struct {
 	Home string
-	// Add creates managed runners (runner.Add).
-	Add func(ctx context.Context, home string, spec api.RunnerSpec, token string, out io.Writer) ([]api.AddedRunner, error)
+	// Add creates managed runners (runner.Add). indexes are the order's
+	// RunnerIndexes, nil from servers that assign none.
+	Add func(ctx context.Context, home string, spec api.RunnerSpec, indexes []int, token string, out io.Writer) ([]api.AddedRunner, error)
 	// Remove removes one managed runner only when idle (runner.RemoveIdle),
 	// returning Busy when it is running a job.
 	Remove func(ctx context.Context, home, name, token string, out io.Writer) error
@@ -77,6 +79,9 @@ type Machine struct {
 	// Allow reads the root-owned allowlist again when an order starts, so
 	// a deny between acceptance and start stops it (provision.Load).
 	Allow func() ([]string, error)
+	// Roles reads the role labels the allowlist accepts per entry
+	// (provision.LoadRoles); nil means runnername.DefaultRole everywhere.
+	Roles func() (map[string][]string, error)
 	Root  func() bool
 	Now   func() time.Time
 }
@@ -128,7 +133,7 @@ func NewExecutor(ctx context.Context, m Machine) (*Executor, error) {
 func (e *Executor) Capability(allow []string) *api.ProvisionCapability {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	out := &api.ProvisionCapability{Allow: slices.Clone(allow), Reports: []api.ProvisionReport{}}
+	out := &api.ProvisionCapability{Allow: slices.Clone(allow), Reports: []api.ProvisionReport{}, Roles: e.roles(allow)}
 	for _, r := range e.records {
 		if !r.Acked {
 			out.Reports = append(out.Reports, api.ProvisionReport{ID: r.ID, State: r.State,
@@ -200,6 +205,34 @@ func (e *Executor) refuseLocked(id, reason string) {
 	}
 }
 
+// roles is the role labels the machine accepts per allow entry; on any
+// error, the default only.
+func (e *Executor) roles(allow []string) map[string][]string {
+	if e.m.Roles != nil {
+		if r, err := e.m.Roles(); err == nil && r != nil {
+			return Resolve(allow, r)
+		}
+	}
+	return Resolve(allow, nil)
+}
+
+// roleRefusal: an add order carries exactly one role label the machine's
+// allowlist accepts for the repo, or, from servers before role labels, only
+// the legacy agentsmith label.
+func (e *Executor) roleRefusal(o api.ProvisionOrder, allow []string) string {
+	role := runnername.Role(o.Labels)
+	if role == "" {
+		if slices.Contains(o.Labels, runnername.Legacy) {
+			return ""
+		}
+		return "no role label"
+	}
+	if !slices.Contains(runnername.RolesFor(e.roles(allow), o.Repo), role) {
+		return fmt.Sprintf("role %s not allowed on this machine for %s", role, strings.ToLower(o.Repo))
+	}
+	return ""
+}
+
 // startRefusal re-checks, when an order starts, what may have changed since
 // it was accepted: the allowlist, root, drain and expiry.
 func (e *Executor) startRefusal(o api.ProvisionOrder) string {
@@ -217,22 +250,26 @@ func (e *Executor) startRefusal(o api.ProvisionOrder) string {
 	case !o.ExpiresAt.After(e.m.Now()):
 		return "expired before it started"
 	}
+	if o.Kind == api.ProvisionAdd {
+		return e.roleRefusal(o, allow)
+	}
 	return ""
 }
 
 var (
 	// ansiRE matches CSI sequences (colours, cursor moves) and OSC ones
 	// (titles, links) in config.sh output.
-	ansiRE      = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)")
-	idRE        = regexp.MustCompile(`^[0-9a-f]{32}$`)
-	ruleLabelRE = regexp.MustCompile(`^as-[a-z0-9-]{1,32}$`)
+	ansiRE = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)")
+	idRE   = regexp.MustCompile(`^[0-9a-f]{32}$`)
 )
 
 func validID(id string) bool { return idRE.MatchString(id) }
 
-// FixedLabel reports whether a label is on the closed list: "agentsmith"
-// and rule labels "as-<slug>".
-func FixedLabel(l string) bool { return l == "agentsmith" || ruleLabelRE.MatchString(l) }
+// FixedLabel reports whether a label may be on an order: rule labels
+// "as-<slug>", "agentsmith", which servers before capability runners sent
+// with every order, and one validated role label such as "overflow-ci"
+// (runnername.Label; the whole set is checked by runnername.ValidateLabels).
+func FixedLabel(l string) bool { return runnername.Label(l) }
 
 // refusal is the fixed reason an order is refused, "" when accepted.
 func (e *Executor) refusal(o api.ProvisionOrder, allow []string) string {
@@ -258,6 +295,15 @@ func (e *Executor) refusal(o api.ProvisionOrder, allow []string) string {
 			if !FixedLabel(l) {
 				return "label not on the fixed list"
 			}
+		}
+		if runnername.ValidateLabels(o.Labels) != nil {
+			return "label not on the fixed list"
+		}
+		if o.RunnerIndexes != nil && !runnername.ValidIndexes(o.RunnerIndexes, o.Count) {
+			return "invalid runner indexes"
+		}
+		if reason := e.roleRefusal(o, allow); reason != "" {
+			return reason
 		}
 		if e.m.Managed()+o.Count+e.queuedAdds() > MaxManaged {
 			return fmt.Sprintf("at the %d-runner limit", MaxManaged)
@@ -423,7 +469,7 @@ func (e *Executor) do(ctx context.Context, o api.ProvisionOrder) {
 	case api.ProvisionAdd:
 		e.set(o.ID, func(r *Record) { r.State, r.Acked = api.ProvisionCreating, false })
 		spec := api.RunnerSpec{Repo: strings.ToLower(o.Repo), Labels: slices.Clone(o.Labels), Count: o.Count}
-		added, err := e.m.Add(ctx, e.m.Home, spec, o.RegistrationToken, io.Discard)
+		added, err := e.m.Add(ctx, e.m.Home, spec, o.RunnerIndexes, o.RegistrationToken, io.Discard)
 		names := make([]string, 0, len(added))
 		ids := make([]int64, 0, len(added))
 		for _, a := range added {

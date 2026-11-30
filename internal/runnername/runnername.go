@@ -1,0 +1,266 @@
+// Package runnername holds the capability rules for new managed runners
+// (SPEC.md §3.2, §3.5): names are <os>-<arch>-<n> from the machine's own
+// platform, and the only label a new runner may add is the closed rule label
+// as-<slug> (agentsmith is still accepted from old servers). Nothing here
+// ever puts a host, machine or repository name into a runner name or label.
+//
+// It applies to runners being created. Runners already registered, and
+// their saved records, are never checked against it: they keep their names
+// and labels.
+package runnername
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// MaxIndex bounds n in <os>-<arch>-<n>.
+const MaxIndex = 9999
+
+var (
+	nameRE      = regexp.MustCompile(`^(linux|macos)-(x64|arm64)-([1-9][0-9]{0,3})$`)
+	ruleLabelRE = regexp.MustCompile(`^as-[a-z0-9-]{1,32}$`)
+	roleLabelRE = regexp.MustCompile(`^[a-z][a-z0-9-]{1,31}$`)
+)
+
+// Legacy is the label servers before capability runners added to every
+// order. New agents still accept it, so mixed versions work; it stands in
+// for the role on those orders.
+const Legacy = "agentsmith"
+
+// DefaultRole is the role a new runner gets when none is given, and the
+// only role a machine accepts from orders unless its allowlist names others
+// (SPEC.md §3.2). Every new managed runner carries exactly one role, so a
+// suggested runs-on line is never bare defaults, which would also match a
+// release runner of the same platform.
+const DefaultRole = "ci"
+
+// defaultLabels are GitHub's default runner labels, lower case: a role
+// label may not repeat them.
+var defaultLabels = map[string]bool{
+	"self-hosted": true, "linux": true, "macos": true, "windows": true,
+	"x64": true, "arm64": true, "arm": true,
+}
+
+// Release-lane words (SPEC.md §3.2). A role label is split on '-'; a part
+// that starts with one of roleStems (signing, production, notarize,
+// uploads…), ends with one of roleSuffixes (prerelease, autodeploy…) or
+// equals codesign refuses the label. So ios-release, prod-ci and sign are
+// refused while design-ci passes. A backstop only: each machine's allowlist
+// names the roles it accepts.
+var (
+	roleStems    = []string{"release", "sign", "deploy", "publish", "ship", "prod", "upload", "promot", "notar", "codesign"}
+	roleSuffixes = []string{"release", "deploy", "publish", "upload"}
+)
+
+// releaseWord is the release-lane word in label, "" when none.
+func releaseWord(label string) string {
+	for _, part := range strings.Split(strings.ToLower(label), "-") {
+		for _, w := range roleStems {
+			if strings.HasPrefix(part, w) {
+				return w
+			}
+		}
+		for _, w := range roleSuffixes {
+			if strings.HasSuffix(part, w) {
+				return w
+			}
+		}
+	}
+	return ""
+}
+
+// Prefix is "<os>-<arch>" for a Go GOOS/GOARCH pair, in GitHub's default
+// label words, lower case: linux-x64, linux-arm64, macos-x64, macos-arm64.
+func Prefix(goos, goarch string) (string, bool) {
+	var os, arch string
+	switch strings.ToLower(goos) {
+	case "linux":
+		os = "linux"
+	case "darwin":
+		os = "macos"
+	default:
+		return "", false
+	}
+	switch strings.ToLower(goarch) {
+	case "amd64":
+		arch = "x64"
+	case "arm64":
+		arch = "arm64"
+	default:
+		return "", false
+	}
+	return os + "-" + arch, true
+}
+
+// Name is prefix-n.
+func Name(prefix string, n int) string { return prefix + "-" + strconv.Itoa(n) }
+
+// Valid reports whether name is a capability name.
+func Valid(name string) bool { return nameRE.MatchString(name) }
+
+// Index is n when name (any case) is prefix-n.
+func Index(prefix, name string) (int, bool) {
+	m := nameRE.FindStringSubmatch(strings.ToLower(name))
+	if m == nil || m[1]+"-"+m[2] != prefix {
+		return 0, false
+	}
+	n, err := strconv.Atoi(m[3])
+	return n, err == nil
+}
+
+// Next returns count free indexes for prefix, the smallest first, skipping
+// every index a taken name (any case) already uses.
+func Next(prefix string, taken []string, count int) ([]int, error) {
+	used := map[int]bool{}
+	for _, t := range taken {
+		if n, ok := Index(prefix, t); ok {
+			used[n] = true
+		}
+	}
+	return NextFree(used, count)
+}
+
+// NextFree returns count indexes not in used, the smallest first, and marks
+// them used.
+func NextFree(used map[int]bool, count int) ([]int, error) {
+	var out []int
+	for n := 1; n <= MaxIndex && len(out) < count; n++ {
+		if !used[n] {
+			used[n] = true
+			out = append(out, n)
+		}
+	}
+	if len(out) < count {
+		return nil, errors.New("no free runner index left")
+	}
+	return out, nil
+}
+
+// ValidIndexes reports whether idx holds count distinct indexes in range.
+func ValidIndexes(idx []int, count int) bool {
+	if len(idx) != count {
+		return false
+	}
+	seen := map[int]bool{}
+	for _, n := range idx {
+		if n < 1 || n > MaxIndex || seen[n] {
+			return false
+		}
+		seen[n] = true
+	}
+	return true
+}
+
+// Label reports whether a new runner may carry l on its own: a rule label
+// as-<slug>, the legacy agentsmith, or a valid role label.
+func Label(l string) bool { return l == Legacy || ruleLabelRE.MatchString(l) || RoleLabel(l) == nil }
+
+// RoleLabel checks the one optional capability/role label a new runner may
+// carry besides rule labels (e.g. overflow-ci). It is validated, never free
+// text: ^[a-z][a-z0-9-]{1,31}$, not a default label, containing none of
+// release, sign, deploy or publish. The server also refuses machine and
+// repo names and reserved runners' labels, which only it knows.
+func RoleLabel(l string) error {
+	low := strings.ToLower(l)
+	switch {
+	case !roleLabelRE.MatchString(l):
+		return errors.New("a role label must be 2 to 32 characters: a lower-case letter, then lower-case letters, digits or '-'")
+	case ruleLabelRE.MatchString(l) || l == Legacy:
+		return errors.New("labels starting with as- and the label agentsmith are set by Agent Smith itself; pick a role name such as ci")
+	case defaultLabels[low]:
+		return fmt.Errorf("%q is one of GitHub's default labels, which every runner already has", l)
+	}
+	if w := releaseWord(low); w != "" {
+		return fmt.Errorf("a role label may not use the word %q: release, signing, shipping, upload and deploy jobs never run on shared runners", w)
+	}
+	return nil
+}
+
+// ValidateLabels checks the labels a new runner adds to GitHub's defaults:
+// any number of rule labels as-<slug> (at most 8 labels in all), the legacy
+// agentsmith, and at most one role label.
+func ValidateLabels(labels []string) error {
+	if len(labels) > 8 {
+		return errors.New("at most 8 runner labels")
+	}
+	roles, seen := 0, map[string]bool{}
+	for _, l := range labels {
+		if seen[l] {
+			return fmt.Errorf("label %q is given twice", l)
+		}
+		seen[l] = true
+		if l == Legacy || ruleLabelRE.MatchString(l) {
+			continue
+		}
+		if err := RoleLabel(l); err != nil {
+			return fmt.Errorf("label %q: %w", l, err)
+		}
+		if roles++; roles > 1 {
+			return errors.New("exactly one role label besides as-<slug> rule labels")
+		}
+	}
+	return nil
+}
+
+// Role is the role label among labels ("" when none): the one label that
+// is neither a rule label nor the legacy agentsmith.
+func Role(labels []string) string {
+	for _, l := range labels {
+		if l != Legacy && !ruleLabelRE.MatchString(l) {
+			return l
+		}
+	}
+	return ""
+}
+
+// WithRole returns labels with DefaultRole added when they carry no role
+// and not the legacy agentsmith label (which older servers' runners use in
+// its place).
+func WithRole(labels []string) []string {
+	if Role(labels) != "" || containsString(labels, Legacy) {
+		return labels
+	}
+	return append(append([]string{}, labels...), DefaultRole)
+}
+
+// RolesFor is the roles a machine accepts from orders for repo: those its
+// allowlist lists for the repo, else for its owner, else DefaultRole.
+func RolesFor(roles map[string][]string, repo string) []string {
+	repo = strings.ToLower(repo)
+	owner, _, _ := strings.Cut(repo, "/")
+	if r, ok := roles[repo]; ok && len(r) > 0 {
+		return r
+	}
+	if r, ok := roles[owner]; ok && len(r) > 0 {
+		return r
+	}
+	return []string{DefaultRole}
+}
+
+func containsString(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
+// ReleaseLane is the release-lane word in a workflow, job or label name,
+// "" when none: the same rule as for role labels, with the name split on
+// anything that is not a letter or digit ("Release / build-linux",
+// "deploy_prod", "Publish to npm").
+func ReleaseLane(name string) string {
+	for _, part := range strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+	}) {
+		if w := releaseWord(part); w != "" {
+			return w
+		}
+	}
+	return ""
+}

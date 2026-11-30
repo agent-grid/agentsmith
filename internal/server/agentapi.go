@@ -167,6 +167,18 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 				fmt.Sprintf("repo %s is no longer on the watch list; add it in Settings or create a join token without a runner", spec.Repo))
 			return
 		}
+		// A token issued before capability runners may carry labels the
+		// rules now refuse: refuse it before the machine enrolls or any
+		// registration token is taken or minted (SPEC.md §3.2).
+		if msg, err := s.specProblem(ctx, &spec, settings.WatchedRepos); err != nil {
+			s.internalError(w, r, err)
+			return
+		} else if msg != "" {
+			s.Log.Warn("enroll refused: join token's runner labels are no longer allowed", "join_token_id", jt.ID)
+			writeError(w, http.StatusForbidden, "forbidden",
+				"this join token's runner labels are no longer allowed ("+msg+"); create a new join token")
+			return
+		}
 		tok, exp, ok := s.premints.take(jt.ID, spec.Repo, s.Now())
 		if !ok {
 			tok, exp, err = s.mintRegistrationToken(ctx, spec.Repo)
@@ -305,6 +317,22 @@ func validateHeartbeat(hb *api.Heartbeat) error {
 	if p := hb.Provision; p != nil {
 		if len(p.Allow) > maxProvisionAllow {
 			return fmt.Errorf("at most %d provision allowlist entries", maxProvisionAllow)
+		}
+		if len(p.Roles) > maxProvisionAllow {
+			return fmt.Errorf("at most %d provision role entries", maxProvisionAllow)
+		}
+		for k, list := range p.Roles {
+			if err := checkString("provision role entry", k); err != nil {
+				return err
+			}
+			if len(list) > 8 {
+				return errors.New("at most 8 roles per provision allowlist entry")
+			}
+			for _, r := range list {
+				if err := checkString("provision role", r); err != nil {
+					return err
+				}
+			}
 		}
 		for _, a := range p.Allow {
 			if err := checkString("provision allow", a); err != nil {

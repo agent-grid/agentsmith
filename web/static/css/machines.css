@@ -189,3 +189,12 @@ tr.row-new > td { animation: row-new 4s ease-out; }
 .fleet-make .fleet-step > h3:first-child { display: none; }
 .status-stack.end { align-items: flex-end; }
 .status-stack.end .runners-note { max-width: 7.5em; white-space: normal; text-align: right; line-height: 1.25; }
+
+/* Run this repo on my fleet: the jobs that could land on the new runners */
+.fleet-matches h4 { margin: 12px 0 6px; }
+.fleet-match-list { margin: 0 0 6px; padding-left: 18px; font-size: 13px; }
+.fleet-match-list li.release strong, .fleet-release-word { color: var(--as-fail); }
+.msg.warn.fleet-release { display: block; margin-top: 8px; padding: 8px 10px; font-size: 13px; line-height: 1.45;
+  border: 1px solid var(--as-fail); border-radius: var(--as-radius); background: color-mix(in srgb, var(--as-fail) 8%, transparent); }
+.msg.warn.fleet-release svg { color: var(--as-fail); vertical-align: -2px; }
+.fleet-ack-release { margin-top: 6px; font-weight: 600; }

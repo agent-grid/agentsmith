@@ -203,7 +203,7 @@ func join(ctx context.Context, home string, args []string, std streams) error {
 		if !p.ExpiresAt.IsZero() && time.Now().After(p.ExpiresAt) {
 			runnerErr = errors.New("enrolled, but the runner registration token expired; add the runner with `agentsmith runner add --repo " + p.Repo + " --token -`")
 		} else {
-			result.Runners, runnerErr = runner.Add(ctx, home, p.RunnerSpec, p.RegistrationToken, "", log)
+			result.Runners, runnerErr = runner.Add(ctx, home, p.RunnerSpec, nil, p.RegistrationToken, "", log)
 			if runnerErr != nil {
 				// %v, not %w: the machine did enroll, so this is exit 1 whatever
 				// code the runner error carried.

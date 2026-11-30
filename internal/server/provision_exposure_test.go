@@ -155,7 +155,7 @@ func TestProvisionClientErrorHidesToken(t *testing.T) {
 	if strings.Contains(string(out), testPasted) || strings.Contains(logs.String(), testPasted) {
 		t.Fatal("the token leaked from a client setup error")
 	}
-	if _, _, err := e.srv.provisionMint(context.Background(), testPasted, "acme/web", 1); err == nil || strings.Contains(err.Error(), testPasted) {
+	if _, _, _, err := e.srv.provisionMint(context.Background(), testPasted, "acme/web", 1); err == nil || strings.Contains(err.Error(), testPasted) {
 		t.Fatalf("mint error: %v", err)
 	}
 }
