@@ -17,6 +17,7 @@ import { setupChecklist, exposureItems } from '../fleetflow.js';
 import { groupWords, reservedWords, RESERVED_RULE, fleetGroups, askWords, whyLines, waitKind,
   tileWords, tileIdleWords, causeText, queueRowsPlan } from '../waiting.js';
 import { alertWords, alertKind } from '../pressure.js';
+import { consentLines } from '../consent.js';
 
 export const refreshMs = 10000;
 export const title = () => 'Overview';
@@ -161,7 +162,8 @@ function attentionItems(d, machines, details, ls) {
       meta: `Oldest ${fmtDur(waitS)}`,
       // Under a project filter the idle runners are fleet-wide, like the
       // Busy runners card: the last line says so.
-      detail: whyLines(g).map((l, i, all) => (filtered && (g.idle || []).length && i === all.length - 1 ? [l, ' ', projects.fleetWide()] : l)),
+      detail: [...whyLines(g).map((l, i, all) => (filtered && (g.idle || []).length && i === all.length - 1 ? [l, ' ', projects.fleetWide()] : l)),
+        ...consentLines(g)],
       info: [kit.tipFacts([['Labels', h('span', { class: 'mono' }, (g.labels || []).join(', '))], ['Why', causeText(g)]]),
         (g.matching || []).some(m => (m.pressure || []).length) ? 'Disk, memory, swap and load are agent-reported: the machine sends them.' : null].filter(Boolean),
       actions: [

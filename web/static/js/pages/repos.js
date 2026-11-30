@@ -48,8 +48,10 @@ export async function load(ctx) {
 function openFromQuery(ctx, repo, main) {
   if (ctx.query.get('fleet') !== '1') return;
   ctx.query.delete('fleet');
-  history.replaceState(null, '', location.hash.replace(/([?&])fleet=1&?/, '$1').replace(/[?&]$/, ''));
-  openRunOnFleet(ctx, repo, { opener: main.querySelector('.fleet-status .btn') });
+  history.replaceState(null, '', location.hash.replace(/([?&])fleet=1&?/, '$1').replace(/([?&])role=[^&]*&?/, '$1').replace(/[?&]$/, ''));
+  // ?role= (from a consent suggestion's link) prefills the role.
+  const role = ctx.query.get('role') || undefined;
+  openRunOnFleet(ctx, repo, { opener: main.querySelector('.fleet-status .btn'), role });
 }
 
 function repoHref(repo, ctx) {

@@ -18,6 +18,7 @@
 //
 // classify() is the mock server's stand-in for internal/routing.Classify
 // and Explain; the dashboard itself never matches labels.
+import { releaseLane } from './labels.js';
 
 export const WAITING_MODE = 'waiting';
 export const SATURATED_MODE = 'saturated';
@@ -331,6 +332,55 @@ let FX, MACHINES, RUNNERS, LIVE, EPISODES, WANT, current = '';
 
 // useFixture: the data for mode (waiting or saturated); a no-op when it
 // is already the current one.
+// suggestionFor is the oldest waiting group's consent suggestion naming
+// machine id, with its repo (the server's waitPicture.consent).
+export function suggestionFor(w, id) {
+  for (const g of (w && w.groups) || []) {
+    const c = (g.consent || []).find(x => x.machine_id === id);
+    if (c) return { ...c, repo: g.repo };
+  }
+  return null;
+}
+
+// withSuggestion: runner_orders whose command, repo and role are the
+// suggestion's (the server's consentInfo.of).
+export function withSuggestion(o, sug) {
+  if (!sug) return o;
+  const out = { ...o, repo: sug.repo, role: sug.role, allow_command: sug.command || '' };
+  if (sug.reason === 'roles_full') { out.roles_full = true; out.allow_command = ''; }
+  return out;
+}
+
+// addConsent fills WaitingGroup.consent (#192) as the server does: idle
+// online hosts of the asked platform, with no reserved runner and no
+// pressure, not already matching, whose orders ({repo: roles}, null when
+// off) don't allow the group's repo and role yet.
+// hosts: [{ machine_id, machine, os, arch, idle, reserved, pressure, orders }]
+export function addConsent(w, hosts) {
+  const eqi = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+  for (const g of (w && w.groups) || []) {
+    if (!g.ask || (g.ask.labels || []).length > 1 || !['no_match', 'org_only', 'busy', 'saturated'].includes(g.cause)) continue;
+    // Never for release jobs: a reserved runner matches, or a label is a release word.
+    if ((g.reserved_possible || []).length || (g.matching || []).some(x => x.reserved) || g.labels.some(l => releaseLane(l))) continue;
+    const owner = g.repo.split('/')[0];
+    const role = (g.ask.labels || [])[0] || 'ci';
+    const out = [];
+    for (const m of hosts) {
+      if (!m.idle || m.reserved || (m.pressure || []).length || (g.matching || []).some(x => x.machine_id === m.machine_id)) continue;
+      // Only machines whose runners are all repo runners of the same owner.
+      if ((m.scopes || []).some(s => !/^[^/]+\/[^/]+$/.test(s) || s.split('/')[0].toLowerCase() !== owner.toLowerCase())) continue;
+      if ((g.ask.os && !eqi(g.ask.os, m.os)) || (g.ask.arch && !eqi(g.ask.arch, m.arch))) continue;
+      const allowed = m.orders && m.orders[g.repo];
+      const reason = !m.orders ? 'provision_off' : !allowed ? 'repo_not_allowed' : !allowed.includes(role) ? 'role_not_allowed' : '';
+      if (!reason) continue;
+      const roles = reason === 'role_not_allowed' ? [...allowed, role] : [role];
+      out.push({ machine_id: m.machine_id, machine: m.machine, reason, role, command: `sudo agentsmith agent provision allow ${g.repo} --labels ${roles.join(',')}` });
+    }
+    if (out.length) g.consent = out;
+  }
+  return w;
+}
+
 export function useFixture(mode) {
   const name = mode === SATURATED_MODE ? 'saturated' : 'waiting';
   if (current === name) return;
@@ -371,7 +421,14 @@ function picture(now, only = null) {
       pressure: machinePressure(m.host, latestOf(m, r.busy)) };
   });
   const jobs = LIVE.filter(j => j.status === 'queued' && inFilter(only, j.repo)).map(j => ({ repo: j.repo, labels: j.labels, created: Date.parse(j.created_at) }));
-  return classify(runners, jobs, now);
+  const pic = classify(runners, jobs, now);
+  // No fixture machine takes runner orders yet.
+  addConsent(pic.waiting, MACHINES.map(m => {
+    const rs = RUNNERS.filter(r => MACHINES[r.machine] === m);
+    return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch), idle: !rs.some(r => r.busy), scopes: rs.map(r => r.scope || ''),
+      reserved: rs.some(r => r.labels.some(l => /(^|[-_.])releases?($|[-_.])/i.test(l))), pressure: machinePressure(m.host, latestOf(m, false)).pressure, orders: null };
+  }));
+  return pic;
 }
 
 const WIN = { '1h': 3600, '24h': 86400, '7d': 7 * 86400 };
@@ -478,6 +535,11 @@ function machine(m, now, pic) {
     spark_t: hours.map(iso), cpu_spark: hours.map((t, i) => (busy ? 40 + (i % 5) * 6 : 5 + (i % 3))), mem_spark: sparkTo(hours, 45, m.latest ? (m.latest.mem_used / m.host.mem_total) * 100 : 45),
     disk_spark: sparkTo(hours, 37.5, m.latest ? (m.latest.disk_used / m.latest.disk_total) * 100 : 37.5),
   };
+  // No fixture machine takes runner orders yet (Machine.runner_orders, #192).
+  // With a consent suggestion for it, its command is the Overview row's.
+  const repo = rs.map(r => r.scope).find(s => /^[^/]+\/[^/]+$/.test(s || '')) || '';
+  out.runner_orders = withSuggestion({ state: 'off', allow: [], ...(repo ? { repo } : {}), role: 'ci',
+    allow_command: `sudo agentsmith agent provision allow ${repo || 'OWNER/REPO'} --labels ci` }, suggestionFor(pic.waiting, m.id));
   if (pm.cant) out.idle_cant_take = pm.cant;
   if (pm.labels.length) out.reserved_labels = pm.labels;
   if (pm.waiting) out.waiting = pm.waiting;

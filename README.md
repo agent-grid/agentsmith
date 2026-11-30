@@ -66,7 +66,7 @@ The admin password is shown when it's created and again at the end; it isn't sto
 
 Every runner Agent Smith adds gets `self-hosted`, its OS and its CPU type, plus one role label, `ci` unless you pick another. A job runs on a runner that has all of its labels. Always include the role: a line of only the first three would also match a release runner of the same platform. The role doesn't keep other jobs off the runner: GitHub gives a runner every job whose labels it all carries, so a job asking for less, such as `[self-hosted, linux]`, lands there too, a release job written that way included. What keeps a repo's jobs off is what they ask for, plus repo scope, so check the repo's `runs-on: self-hosted` jobs before adding runners.
 
-To try one machine first, add your own label under Add machine → Options → **Extra labels**. Then use `runs-on: [self-hosted, my-label]`.
+For a separate lane, set another role under Add machine → Options → **Role label** (`ci` by default), for example `overflow-ci`. Then use `runs-on: [self-hosted, linux, x64, overflow-ci]`.
 
 ## ✨ Features
 

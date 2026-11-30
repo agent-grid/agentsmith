@@ -264,7 +264,9 @@ export function tokenNote(req) {
 
 // ---- The dialog --------------------------------------------------------
 
-export function openRunOnFleet(ctx, repo, { opener } = {}) {
+// role: a role to prefill (the consent suggestion's link), checked first.
+export function openRunOnFleet(ctx, repo, { opener, role } = {}) {
+  const presetRole = role && !roleError(role) ? role : DEFAULT_ROLE;
   const close = h('button', { class: 'btn icon dlg-x', type: 'button', 'aria-label': 'Close', title: 'Close' }, lucide('x'));
   const head = h('div', { class: 'row dlg-head' }, h('h2', null, 'Run this repo on my fleet'), h('span', { class: 'spacer', style: 'flex:1' }), close);
   const body = h('div', { class: 'dlg-body fleet-flow' }, kit.emptyState({ text: 'Loading machines…', inline: true }));
@@ -442,7 +444,7 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
         h('p', { class: 'small muted' }, 'Used once to check the repo and create one registration token per machine, then dropped. Never stored unless you tick Remember.'));
     }
     const extra = h('input', { type: 'text', id: 'fleet-extra-label', autocomplete: 'off', spellcheck: 'false', maxlength: 32,
-      value: DEFAULT_ROLE, placeholder: DEFAULT_ROLE, 'aria-describedby': 'fleet-extra-rule' });
+      value: presetRole, placeholder: DEFAULT_ROLE, 'aria-describedby': 'fleet-extra-rule' });
     fields.push(h('label', { class: 'field' }, 'Role label', extra),
       h('p', { class: 'small muted', id: 'fleet-extra-rule' }, ROLE_RULE,
         ' New runners also get self-hosted, their OS and their arch, and are named like linux-arm64-3.'));
@@ -456,7 +458,12 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
       const m = lastMachines.find(x => x.id === id);
       return m ? `${m.os}/${m.arch}` : '';
     }).filter(Boolean))];
-    const renderMatches = jm => {
+    // The "asks for less" example, for the chosen platform: [self-hosted, OS].
+    const lessExample = plats => {
+      const os = [...new Set(plats.map(p => OS_LABEL[p.split('/')[0]] || p.split('/')[0]))];
+      return os.length === 1 ? `[self-hosted, ${os[0]}]` : '[self-hosted]';
+    };
+    const renderMatches = (jm, plats) => {
       releaseLane = !!jm.release_lane;
       if (!releaseLane) ackRelease.checked = false;
       const parts = [h('h4', null, 'These jobs could run on the new runners')];
@@ -467,7 +474,7 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
           h('strong', null, `${m.workflow} / ${m.job}`), h('span', { class: 'small muted' }, ` runs-on: [${m.labels.join(', ')}]`),
           m.release_word ? h('span', { class: 'small fleet-release-word' }, ` · release lane ("${m.release_word}")`) : null))));
       }
-      parts.push(h('p', { class: 'small muted' }, 'GitHub gives a runner every job whose runs-on labels it all carries, so the role label doesn\'t keep a job that asks for less, such as [self-hosted, Linux], away. What keeps a job off these runners is what it asks for, plus repo scope.'),
+      parts.push(h('p', { class: 'small muted' }, `GitHub gives a runner every job whose runs-on labels it all carries, so the role label doesn't keep a job that asks for less, such as ${lessExample(plats)}, away. What keeps a job off these runners is what it asks for, plus repo scope.`),
         h('p', { class: 'small muted' }, `Only jobs that ran in the last ${jm.window_days} days are checked. Workflows that haven't run, such as dispatch-only release workflows, aren't: check their runs-on lines in the YAML too.`));
       if (releaseLane) {
         parts.push(h('div', { class: 'msg warn fleet-release', role: 'alert' }, lucide('circle-alert', { size: 14 }), ' ',
@@ -483,10 +490,18 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
         const label = extra.value.trim() || DEFAULT_ROLE;
         const plats = platforms();
         const seq = ++matchSeq;
-        if (roleError(label) || !plats.length) { releaseLane = false; matches.replaceChildren(); return; }
+        const why = roleError(label);
+        if (why || !plats.length) {
+          releaseLane = false;
+          matches.replaceChildren(h('h4', null, 'These jobs could run on the new runners'),
+            h('p', { class: 'small muted fleet-matches-why' }, why
+              ? `Can't list them until the role label is valid: ${why}`
+              : 'Choose at least one machine to see which of this repo\'s jobs could run on its new runners.'));
+          return;
+        }
         try {
           const jm = await api.jobMatches(repo, label, plats);
-          if (seq === matchSeq) renderMatches(jm);
+          if (seq === matchSeq) renderMatches(jm, plats);
         } catch (err) {
           if (seq === matchSeq) matches.replaceChildren(h('p', { class: 'small muted' }, 'Could not list the jobs that could run on these runners: ', err.message || String(err)));
         }
@@ -598,6 +613,13 @@ export function firstJobLine(fj) {
     fj.url ? h('a', { href: fj.url, target: '_blank', rel: 'noopener noreferrer' }, text) : text);
 }
 
+// lessThan is a subset of a capability line, for the "asks for less"
+// example: "[self-hosted, macOS, ARM64, ci]" → "[self-hosted, macOS]".
+export function lessThan(line) {
+  const parts = String(line || '').replace(/^\[|\]$/g, '').split(',').map(x => x.trim()).filter(Boolean);
+  return `[${parts.slice(0, Math.min(2, parts.length)).join(', ')}]`;
+}
+
 // Step 7: the exact runs-on line, the busiest job's before/after and the
 // test job helper. The dashboard never edits the repo or starts a run.
 export function makeItRunSection(st, tw) {
@@ -608,7 +630,7 @@ export function makeItRunSection(st, tw) {
   parts.push(h('p', { class: 'small' }, 'Point a job at your fleet with this line in its workflow:'));
   // Only well-formed label lines reach a copy box (they come from agent-reported platforms).
   for (const line of runsOn.filter(safeRunsOn)) parts.push(kit.commandBox({ text: `runs-on: ${line}`, label: 'Copy', id: `runs-on-${line}` }));
-  parts.push(h('p', { class: 'small muted fleet-capability' }, `These runners are named for what they are, not for a machine. This line keeps the job on runners with this role. It doesn't keep other jobs off them: GitHub gives a runner every job whose runs-on labels it all carries, so any job in ${repo} asking for a subset, such as [self-hosted, Linux], can land there too. What protects them is what ${repo}'s jobs ask for, plus repo scope.`));
+  parts.push(h('p', { class: 'small muted fleet-capability' }, `These runners are named for what they are, not for a machine. This line keeps the job on runners with this role. It doesn't keep other jobs off them: GitHub gives a runner every job whose runs-on labels it all carries, so any job in ${repo} asking for a subset, such as ${lessThan(runsOn[0])}, can land there too. What protects them is what ${repo}'s jobs ask for, plus repo scope.`));
   parts.push(h('p', { class: 'small muted fleet-legacy' }, 'Workflows that still ask for agentsmith, such as runs-on: [self-hosted, agentsmith], won\'t reach these new runners: change them to the line above.'));
   if (runsOn.length > 1) {
     parts.push(h('p', { class: 'small muted' }, 'Your machines run more than one OS or architecture, so each line names one: a job built for one pool would fail on another.'));

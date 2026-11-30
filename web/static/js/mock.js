@@ -2,7 +2,7 @@
 // matches internal/api/types.go: field names, nullability and envelopes.
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
-import { WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, classify, queueFields } from './mock_waiting.js';
+import { WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, classify, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { ApiError } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
 import { TS_SUFFIX } from './reach.js';
@@ -765,6 +765,33 @@ function overview(q, mode) {
 // Overview.waiting for the simulated fleet: confirmed jobs not started,
 // and online runners of serving machines (mock_waiting.classify).
 // only: a project filter (a Set of repos) or null: only its jobs wait.
+// Runner orders per mock machine (#192): mini-1 takes orders for acme/api
+// with the role ci; the others take none.
+const MOCK_ORDERS = { 'm-7f3a1c20': { 'acme/api': ['ci'] } };
+function runnerOrdersOf(data, m, now) {
+  const allow = MOCK_ORDERS[m.id] || {};
+  const scopes = data.runners.filter(r => runnerMachine(r) === m && /^[^/]+\/[^/]+$/.test(r.scope || '')).map(r => r.scope);
+  const repo = scopes[0] || '';
+  const entries = Object.entries(allow).map(([entry, roles]) => ({ entry, roles }));
+  const roles = (repo && allow[repo]) || ['ci'];
+  const o = {
+    state: entries.length ? 'on' : 'off', allow: entries, repo: repo || undefined, role: 'ci',
+    allow_command: `sudo agentsmith agent provision allow ${repo || 'OWNER/REPO'} --labels ${roles.join(',')}`,
+    deny_commands: entries.map(e => `sudo agentsmith agent provision deny ${e.entry}`),
+  };
+  return withSuggestion(o, suggestionFor(waitingPicture(data, now).waiting, m.id));
+}
+
+// Consent suggestions for each waiting group (WaitingGroup.consent).
+function consentHosts(data, now) {
+  return data.machines.filter(m => machineOnline(m, now) && !hasDrain(m)).map(m => {
+    const rs = data.runners.filter(r => runnerMachine(r) === m);
+    return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch),
+      idle: !rs.some(r => runnerBusy(data, r, now)), scopes: rs.map(r => r.scope || ''), reserved: rs.some(r => (r.labels || []).some(l => /(^|[-_.])releases?($|[-_.])/i.test(l))),
+      pressure: [], orders: MOCK_ORDERS[m.id] || null };
+  });
+}
+
 function waitingPicture(data, now, only = null) {
   const runners = data.runners
     .filter(r => !hasDrain(runnerMachine(r)) && machineOnline(runnerMachine(r), now) && runnerListening(r, now))
@@ -775,7 +802,9 @@ function waitingPicture(data, now, only = null) {
     });
   const jobs = data.jobs.filter(j => !j.skipped && j.created <= now && j.created >= now - 3 * DAY && j.start > now && (!only || only.has(j.repo)))
     .map(j => ({ repo: j.repo, labels: j.labels || [], created: j.created }));
-  return classify(runners, jobs);
+  const pic = classify(runners, jobs);
+  addConsent(pic.waiting, consentHosts(data, now));
+  return pic;
 }
 
 function runnerBusy(data, r, now) {
@@ -949,6 +978,7 @@ function machineView(data, m, now) {
     runners: counts,
     utilization_pct: onSum ? round1((busySum / onSum) * 100) : null,
     agent: agentView(m, now),
+    runner_orders: runnerOrdersOf(data, m, now),
     ...(() => {
       const d = drainView(data, m, now);
       if (d) return { drain: d };

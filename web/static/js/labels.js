@@ -12,13 +12,22 @@ export const ROLE_RULE = 'One role for these runners, ci unless you need another
 
 const DEFAULT_LABELS = new Set(['self-hosted', 'linux', 'macos', 'windows', 'x64', 'arm64', 'arm']);
 // Release-lane words, per '-'-separated part, as the server and agent check
-// them: a part starting with a stem (signing, production, notarize…) or
-// ending with a suffix (prerelease…) refuses the role; design-ci passes.
-const STEMS = ['release', 'sign', 'deploy', 'publish', 'ship', 'prod', 'upload', 'promot', 'notar', 'codesign'];
-const SUFFIXES = ['release', 'deploy', 'publish', 'upload'];
+// them: short words that start ordinary ones (sign, prod, ship) only as whole
+// tokens; unambiguous stems at the start (and some at the end) of a part.
+// So ios-release, prod-ci and signing are refused; signal-ci, product-ci and
+// design-ci pass.
+const TOKENS = ['sign', 'signs', 'signed', 'signer', 'signers', 'signing', 'prod', 'prods', 'production', 'prd',
+  'ship', 'ships', 'shipped', 'shipping', 'shipit', 'promote', 'promotes', 'promoted', 'promotion', 'codesign'];
+const STEMS = ['release', 'deploy', 'publish', 'upload', 'notar', 'codesign', 'signing', 'promot'];
+const SUFFIXES = ['release', 'deploy', 'publish', 'upload', 'codesign'];
+// A fixed word followed by a platform word in one part (prodmac, shipios,
+// signmac) counts too; trailing digits never hide one (prod1, ship2).
+const PLATFORMS = ['mac', 'macos', 'osx', 'ios', 'ipados', 'tvos', 'watchos', 'linux', 'win', 'windows', 'android', 'arm', 'arm64', 'x64', 'x86', 'amd64'];
 export function releaseWord(l) {
   for (const part of l.toLowerCase().split('-')) {
-    const w = STEMS.find(x => part.startsWith(x)) || SUFFIXES.find(x => part.endsWith(x));
+    const bare = part.replace(/[0-9]+$/, '');
+    const w = TOKENS.find(x => bare === x || (bare.startsWith(x) && PLATFORMS.includes(bare.slice(x.length))))
+      || STEMS.find(x => part.startsWith(x)) || SUFFIXES.find(x => part.endsWith(x));
     if (w) return w;
   }
   return '';
@@ -81,4 +90,30 @@ export function safeProvisionCommand(cmd) {
 // "]" only, else ''.
 export function safeRunsOn(line) {
   return /^\[[A-Za-z0-9._-]+(?:, [A-Za-z0-9._-]+)*\]$/.test(String(line || '')) ? line : '';
+}
+
+// releaseLane is the release-lane word in a workflow, job or label name ("Release
+// / build-linux", "deploy_prod"), split on anything not a letter or digit.
+// releaseLane, as the server's ReleaseLane: words of letters, digits,
+// format characters and combining marks; a word holding a format character
+// (zero-width, soft hyphen) or a combining mark is "hidden-char"; then
+// NFKC, accented Latin to its base letter and Cyrillic and Greek
+// look-alikes to ASCII; a word with no ASCII letter or digit is
+// "non-ascii", one mixing ASCII letters with others "mixed-script".
+const CONFUSABLES = { а: 'a', в: 'b', е: 'e', ё: 'e', к: 'k', м: 'm', н: 'h', о: 'o', р: 'p', с: 'c', т: 't', у: 'y', х: 'x', і: 'i', ї: 'i', ј: 'j',
+  ѕ: 's', ԁ: 'd', ԛ: 'q', ԝ: 'w', һ: 'h', ɡ: 'g', ı: 'i', α: 'a', β: 'b', ε: 'e', η: 'n', ι: 'i', κ: 'k', ν: 'v', ο: 'o', ρ: 'p', τ: 't', υ: 'u', χ: 'x', ω: 'w',
+  ß: 'ss', æ: 'ae', œ: 'oe', ø: 'o', đ: 'd', ħ: 'h', ł: 'l', ŧ: 't' };
+const foldWord = w => [...w.normalize('NFKC').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').normalize('NFC')].map(c => CONFUSABLES[c] || c).join('');
+export function releaseLane(name) {
+  for (const part of String(name).toLowerCase().split(/[^\p{L}\p{N}\p{Cf}\p{M}]+/u)) {
+    if (!part) continue;
+    if (/[\p{Cf}\p{M}]/u.test(part)) return 'hidden-char';
+    const f = foldWord(part);
+    const other = /[^\x00-\x7f]/.test(f) && /[\p{L}\p{N}]/u.test(f.replace(/[\x00-\x7f]/g, ''));
+    if (other && !/[\x00-\x7f]/.test(f)) return 'non-ascii';
+    if (other && /[a-z]/.test(f)) return 'mixed-script';
+    const w = releaseWord(f);
+    if (w) return w;
+  }
+  return '';
 }

@@ -6,7 +6,7 @@
 //   fleetdone  runners online and the first job landed
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { ApiError } from './api.js';
-import { provisionAllow } from './labels.js';
+import { provisionAllow, releaseLane } from './labels.js';
 
 export const FLEET_MODES = ['fleet0', 'fleet', 'fleetlive', 'fleetdone'];
 
@@ -113,7 +113,6 @@ const MOCK_JOBS = [
   { workflow: 'Release', job: 'notarize', labels: ['self-hosted', 'macOS', 'ARM64'] },
   { workflow: 'Nightly', job: 'gpu', labels: ['self-hosted', 'gpu'] },
 ];
-const RELEASE_RE = /(^|[^a-z0-9])(release|sign|deploy|publish|ship|prod|upload|promot|notar|codesign)|(release|deploy|publish|upload)($|[^a-z0-9])/;
 
 function jobMatches(repo, q) {
   const label = (q && q.get('label')) || 'ci';
@@ -125,8 +124,7 @@ function jobMatches(repo, q) {
       const [os, arch] = p.split('/');
       const have = ['self-hosted', OSL[os] || os, ARCHL[arch] || arch, label].map(x => x.toLowerCase());
       if (!j.labels.every(l => have.includes(l.toLowerCase()))) continue;
-      const hit = [j.workflow, j.job, ...j.labels].map(x => x.toLowerCase().match(RELEASE_RE)).find(Boolean);
-      const word = hit ? (hit[2] || hit[3]) : '';
+      const word = [j.workflow, j.job, ...j.labels].map(releaseLane).find(Boolean) || '';
       if (word) lane = true;
       items.push({ workflow: j.workflow, job: j.job, labels: j.labels, runner_labels: have, release_word: word || undefined });
       break;
@@ -165,7 +163,7 @@ export function handleFleet(method, p, body, mode, q) {
       if (body.token === 'public') throw new ApiError(409, 'public_repo', `${repo} is public: a pull request from a fork could run its code on your machines, so Agent Smith doesn't add self-hosted runners to public repos.`);
       if (body.remember && (!body.password || body.password === 'wrong')) throw new ApiError(401, 'wrong_password', 'Wrong admin password.');
       const label = body.label || 'ci';
-      if ((!/^[a-z][a-z0-9-]{1,31}$/.test(label) || /release|sign|deploy|publish|ship|prod|upload|promote|notar/.test(label) || ['self-hosted', 'linux', 'macos', 'x64', 'arm64'].includes(label) ||
+      if ((!/^[a-z][a-z0-9-]{1,31}$/.test(label) || !!releaseLane(label) || ['self-hosted', 'linux', 'macos', 'x64', 'arm64'].includes(label) ||
           MACHINES.some(x => x.name === label) || repo.split('/').includes(label))) {
         throw new ApiError(400, 'bad_label', `Extra label "${label}" is not allowed: it should describe a role, such as overflow-ci.`);
       }

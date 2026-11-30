@@ -765,8 +765,8 @@ func TestProvisionJobMatches(t *testing.T) {
 
 func TestReleaseLaneNames(t *testing.T) {
 	for name, want := range map[string]string{
-		"Release / build-linux": "release", "deploy_prod": "deploy", "Publish to npm": "publish", "Code signing": "sign",
-		"notarize-mac": "notar", "upload-assets": "upload", "Promote": "promot", "Ship it": "ship",
+		"Release / build-linux": "release", "deploy_prod": "deploy", "Publish to npm": "publish", "Code signing": "signing", "Signal relay": "", "Product docs": "",
+		"notarize-mac": "notar", "upload-assets": "upload", "Promote": "promote", "Ship it": "ship",
 		"CI / test": "", "Design review": "", "build-linux": "",
 	} {
 		if got := runnername.ReleaseLane(name); got != want {

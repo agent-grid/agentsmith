@@ -61,7 +61,9 @@ func TestNextIndexes(t *testing.T) {
 // The role label rule: every refusal the SPEC names, and the words matched
 // per '-'-separated part, so design-ci passes and ios-release does not.
 func TestRoleLabel(t *testing.T) {
-	for _, ok := range []string{"ci", "overflow-ci", "spare", "gpu-2", "agentsmith-ci", "design-ci", "design", "laptop-ci"} {
+	for _, ok := range []string{"ci", "overflow-ci", "spare", "gpu-2", "agentsmith-ci", "design-ci", "design", "laptop-ci",
+		// #200: ordinary words that start like a release word
+		"signal-ci", "product-ci", "signal", "producer", "shipyard", "signature-check", "prodigy"} {
 		if err := RoleLabel(ok); err != nil {
 			t.Errorf("%q refused: %v", ok, err)
 		}
@@ -73,6 +75,9 @@ func TestRoleLabel(t *testing.T) {
 		"release", "ios-release", "mac-release", "prerelease", "sign", "signing", "codesign", "sign-mac",
 		"deploy", "pre-deploy", "autodeploy", "publish-npm", "ship", "ship-ios", "shipping", "prod", "prod-ci",
 		"production", "upload", "uploads-ci", "promote", "promotion", "notarize", "mac-notary",
+		"signed", "signer", "ships", "shipped", "promoted", "releases", "deploying", "publisher", "codesign-mac", "mac-codesign",
+		// #205 security Low: trailing digits, prd, fixed word + platform
+		"prod1", "ship2", "sign2", "promote2", "prd", "prd-ci", "prodmac", "shipios", "signmac", "productionmac", "prdlinux",
 		// defaults
 		"self-hosted", "linux", "macos", "windows", "x64", "arm64", "arm",
 		// set by Agent Smith itself
@@ -131,5 +136,25 @@ func TestValidateLabels(t *testing.T) {
 	}
 	if !Label("agentsmith") || !Label("as-gpu") || !Label("overflow-ci") || Label("release") || Label("ci.fast") {
 		t.Fatal("Label")
+	}
+}
+
+// Job and workflow names are folded before matching: look-alike letters,
+// fullwidth forms and ligatures can't hide a release word; a word still
+// mixing scripts is flagged.
+func TestReleaseLaneFolds(t *testing.T) {
+	for name, want := range map[string]string{
+		"R\u0435lease / build": "release", "\uff32\uff25\uff2c\uff25\uff21\uff33\uff25": "release", "\u0440rod deploy": "prod",
+		"Rel\u00e9ase": "release", "CI / test": "", "Code \ufb01x": "", "s\u0456gn": "sign",
+		// #205 round 2: accented Latin folds, so these are plain words.
+		"Caf\u00e9 build": "", "Na\u00efve r\u00e9sum\u00e9 test": "", "\u00c9tape d\u00e9ploiement": "",
+		// a format character or combining mark inside a word hides nothing
+		"Re\u200blease": "hidden-char", "Rel\u00adease": "hidden-char", "Release\u200d": "hidden-char", "Cafe\u0301 build": "hidden-char",
+		// entirely non-ASCII after folding, or still mixed
+		"\u65e5\u672c \u30c6\u30b9\u30c8": "non-ascii", "\u0440\u0435\u043b\u0438\u0437": "mixed-script", "\u043b\u0438\u0437": "non-ascii", "Rel\u05d0ase": "mixed-script",
+	} {
+		if got := ReleaseLane(name); got != want {
+			t.Errorf("ReleaseLane(%q) = %q, want %q", name, got, want)
+		}
 	}
 }
