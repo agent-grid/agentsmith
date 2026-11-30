@@ -188,8 +188,8 @@ func (s *Store) ListRunners(ctx context.Context, machineID string) ([]api.Runner
 	rows, err := s.DB.QueryContext(ctx,
 		`SELECT r.root_hash, r.name, r.scope, r.github_runner_id, r.listener, r.busy, r.managed, r.failing,
 		        r.version, r.labels_json, r.last_seen_at,
-		        (SELECT g.labels_json FROM gh_runners g WHERE g.id = r.github_runner_id AND g.repo = r.scope),
-		        (SELECT g.status FROM gh_runners g WHERE g.id = r.github_runner_id AND g.repo = r.scope)
+		        (SELECT g.labels_json FROM gh_runners g WHERE g.id = r.github_runner_id AND g.repo = LOWER(r.scope)),
+		        (SELECT g.status FROM gh_runners g WHERE g.id = r.github_runner_id AND g.repo = LOWER(r.scope))
 		 FROM runners r WHERE r.machine_id = ? ORDER BY r.name COLLATE NOCASE, r.root_hash`, machineID)
 	if err != nil {
 		return nil, err
