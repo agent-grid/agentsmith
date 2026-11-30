@@ -17,14 +17,21 @@ import { lucide } from './icons/lucide.js';
 import * as kit from './kit/index.js';
 import { confirmPassword } from './confirmpw.js';
 import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from './ghstate.js';
-import { ROLE_RULE, roleError, DEFAULT_ROLE } from './labels.js';
+import { ROLE_RULE, roleError, DEFAULT_ROLE, INVALID_ENTRY, provisionAllow, safeProvisionCommand, safeRunsOn } from './labels.js';
 
 // timing.poll is how often the dialog re-reads; tests shorten it.
 export const timing = { poll: 3000 };
 const MAX_COUNT = 8;
 const enc = encodeURIComponent;
 
-export const allowCommand = repo => `sudo agentsmith agent provision allow ${repo}`;
+// The allow command for repo, '' when repo isn't a valid owner/repo.
+export const allowCommand = repo => provisionAllow(String(repo || '').toLowerCase());
+
+// A copy box for a provision command, or the fixed line when it can't be
+// built safely.
+function commandOrInvalid(cmd, opts) {
+  return cmd ? kit.commandBox({ ...opts, text: cmd }) : h('p', { class: 'small msg warn' }, INVALID_ENTRY);
+}
 
 // The fine-grained token page, prefilled with GitHub's documented
 // parameters. Repository selection has no parameter: the dialog names it.
@@ -361,7 +368,7 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
     form.step0.replaceChildren(...(needAllow.length ? [h('section', { class: 'fleet-step', 'aria-label': 'Allow provisioning' },
       h('h3', null, 'Step 0 · Allow provisioning on the machine'),
       h('p', { class: 'small' }, `Run this once on each machine below. Agent Smith can only add runners for repos the machine allows; the dashboard can't change that list.`),
-      kit.commandBox({ text: allowCommand(repo), label: 'Copy command', id: 'fleet-allow' }),
+      commandOrInvalid(allowCommand(repo), { label: 'Copy command', id: 'fleet-allow' }),
       h('p', { class: 'small muted' }, `Still needed on: ${needAllow.map(m => m.name).join(', ')}. They turn eligible on their next heartbeat.`))] : []));
     // Rows: only new or changed ones are built; the others keep their nodes.
     const shown = new Map([...form.rows].map(([id, r]) => [id, r.sig]));
@@ -394,7 +401,9 @@ export function openRunOnFleet(ctx, repo, { opener } = {}) {
       lines.push(h('div', { class: 'small muted' }, reasonText(m), m.reason === 'provision_off' || m.reason === 'repo_not_allowed' ? ' · see step 0' : ''));
       // The allow command is step 0's, shown once above.
       const allow = m.reason === 'provision_off' || m.reason === 'repo_not_allowed';
-      if (m.fix && !allow) lines.push(kit.commandBox({ text: m.fix, label: 'Copy', id: `fix-${m.id}` }));
+      // A provision command from the server is checked again before Copy.
+      const fix = m.fix && m.fix.startsWith('sudo agentsmith agent provision') ? safeProvisionCommand(m.fix) : m.fix;
+      if (m.fix && !allow) lines.push(commandOrInvalid(fix, { label: 'Copy', id: `fix-${m.id}` }));
       if (m.reason === 'root') lines.push(h('div', { class: 'small muted' }, 'Replace USER with the account that should own the runners.'));
     } else if (m.trust_warning === 'same_owner') {
       lines.push(h('div', { class: 'small' }, trustText(m)));
@@ -597,7 +606,8 @@ export function makeItRunSection(st, tw) {
   const repo = (st && st.repo) || 'this repo';
   const parts = [h('h3', null, 'Make it run')];
   parts.push(h('p', { class: 'small' }, 'Point a job at your fleet with this line in its workflow:'));
-  for (const line of runsOn) parts.push(kit.commandBox({ text: `runs-on: ${line}`, label: 'Copy', id: `runs-on-${line}` }));
+  // Only well-formed label lines reach a copy box (they come from agent-reported platforms).
+  for (const line of runsOn.filter(safeRunsOn)) parts.push(kit.commandBox({ text: `runs-on: ${line}`, label: 'Copy', id: `runs-on-${line}` }));
   parts.push(h('p', { class: 'small muted fleet-capability' }, `These runners are named for what they are, not for a machine. This line keeps the job on runners with this role. It doesn't keep other jobs off them: GitHub gives a runner every job whose runs-on labels it all carries, so any job in ${repo} asking for a subset, such as [self-hosted, Linux], can land there too. What protects them is what ${repo}'s jobs ask for, plus repo scope.`));
   parts.push(h('p', { class: 'small muted fleet-legacy' }, 'Workflows that still ask for agentsmith, such as runs-on: [self-hosted, agentsmith], won\'t reach these new runners: change them to the line above.'));
   if (runsOn.length > 1) {
@@ -626,7 +636,7 @@ export function makeItRunSection(st, tw) {
     } else {
       parts.push(h('p', { class: 'small' }, `Commit this file as ${tw.path} on the default branch, then press Run workflow on GitHub. It runs only when you press it.`));
       // The test job asks for exactly the line shown above, role included.
-      parts.push(kit.commandBox({ text: String(tw.yaml || '').replace(/runs-on: .*/, `runs-on: ${runsOn[0]}`), label: 'Copy file', id: 'hello-yaml' }));
+      parts.push(kit.commandBox({ text: String(tw.yaml || '').replace(/runs-on: .*/, `runs-on: ${safeRunsOn(runsOn[0]) || '[self-hosted, ci]'}`), label: 'Copy file', id: 'hello-yaml' }));
       parts.push(h('p', null, h('a', { href: tw.run_url, target: '_blank', rel: 'noopener noreferrer' }, 'Open the workflow on GitHub')));
     }
   }

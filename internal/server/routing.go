@@ -64,7 +64,13 @@ type routeFleet struct {
 
 // defaultRunnerLabels are the labels GitHub gives every self-hosted runner.
 func defaultRunnerLabels(h api.Host) []string {
-	return []string{"self-hosted", runnerOSLabel(h.OS), runnerArchLabel(h.Arch)}
+	out := []string{"self-hosted"}
+	for _, l := range []string{runnerOSLabel(h.OS), runnerArchLabel(h.Arch)} {
+		if l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 // loadFleet reads every live machine and its runners. A repo runner's

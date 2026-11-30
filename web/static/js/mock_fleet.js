@@ -6,6 +6,7 @@
 //   fleetdone  runners online and the first job landed
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { ApiError } from './api.js';
+import { provisionAllow } from './labels.js';
 
 export const FLEET_MODES = ['fleet0', 'fleet', 'fleetlive', 'fleetdone'];
 
@@ -22,7 +23,7 @@ const st = { request: null, polls: 0 };
 function machineLines(mode, repo) {
   const now = Date.now();
   const base = m => ({ id: m.id, name: m.name, os: m.os, arch: m.arch, eligible: false, default: false, other_repos: [], managed_runners: 0 });
-  const allowFix = `sudo agentsmith agent provision allow ${repo}`;
+  const allowFix = provisionAllow(repo);
   if (mode === 'fleet0') {
     return [
       { ...base(MACHINES[0]), reason: 'provision_off', fix: allowFix },

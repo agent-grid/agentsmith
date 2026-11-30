@@ -115,8 +115,15 @@ func (s *Server) handleTestWorkflow(w http.ResponseWriter, r *http.Request) {
 				latest = q
 			}
 		}
-		if len(latest.Labels) > 0 {
-			labels = latest.Labels
+		// Only label words that pass the rules reach the copyable YAML.
+		var valid []string
+		for _, l := range latest.Labels {
+			if runnername.Label(l) {
+				valid = append(valid, l)
+			}
+		}
+		if len(valid) > 0 {
+			labels = valid
 		}
 	}
 	out.RunsOn = runsOn(ms, labels)
