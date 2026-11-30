@@ -396,6 +396,7 @@ var (
 type Next struct {
 	Tool string            `json:"tool"`
 	Args map[string]string `json:"args"`
+	Hint string            `json:"hint,omitempty"` // fixed text: what to do
 }
 
 // AttentionItem is one condition that is true now.
@@ -444,7 +445,8 @@ const (
 	KindRepoExposed = "repo_exposed"
 	// Machine pressure (SPEC.md §6, #188): memory full and swapping for a
 	// while (agent-reported), and job p50 on one machine over twice its
-	// own baseline (from GitHub's job records; heartbeats cannot fake it).
+	// own baseline (GitHub job durations; a forged heartbeat can only move
+	// jobs onto its own machine or leave them unattributed).
 	KindMemoryPressure = "memory_pressure"
 	KindJobsSlow       = "jobs_slow"
 
@@ -625,7 +627,7 @@ var AttentionSchema = Obj(map[string]Schema{
 				"reserved_label": Untrusted("release_only: the label that reserves them."),
 			}, "reason", "runners", "os", "arch"), "Waiting item: idle runners that can't take the jobs, by reason."),
 		}, "affected"),
-		"next": Obj(map[string]Schema{"tool": Str(""), "args": Schema{"type": "object"}}, "tool", "args"),
+		"next": Obj(map[string]Schema{"tool": Str(""), "args": Schema{"type": "object"}, "hint": Str("Fixed text: what to do.")}, "tool", "args"),
 	}, "id", "kind", "severity", "subject", "summary", "evidence", "next"), "Most severe first."),
 	"checked": Arr(Obj(map[string]Schema{
 		"kind": Enum("", AttentionKinds...), "data_at": timeS("Newest data the kind used."),

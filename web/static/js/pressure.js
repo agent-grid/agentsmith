@@ -13,17 +13,24 @@ export const alertKind = a => (a.severity === 'critical' ? 'fail' : 'warn');
 
 const fmtX = f => `${f >= 10 ? Math.round(f) : f.toFixed(1)}×`;
 
-// { what, meta, tip } for one alert's row; machine names are text.
+// "jobs take 3.2× their usual time": the one wording, Overview and Machines.
+export const slowWords = a => `jobs take ${fmtX(a.factor)} their usual time`;
+
+// { what, meta, tip, hint } for one alert's row; machine names are text.
+// A duration runs from since to the last sample (last_at), never to now.
 export function alertWords(a, now = Date.now()) {
-  const since = a.since ? fmtDur(Math.max(0, (now - Date.parse(a.since)) / 1000)) : null;
+  const end = a.last_at ? Date.parse(a.last_at) : now;
+  const since = a.since ? fmtDur(Math.max(0, (end - Date.parse(a.since)) / 1000)) : null;
+  const hint = a.hint || null;
   switch (a.kind) {
     case 'disk_full':
-      return { what: `disk ${Math.round(a.disk_pct)}% full`, meta: since ? `for ${since}` : null, tip: AGENT_REPORTED };
+      return { what: `disk ${Math.round(a.disk_pct)}% full${a.disk_free != null ? ` (${fmtBytes(a.disk_free)} free)` : ''}`,
+        meta: since ? `for ${since}` : null, tip: AGENT_REPORTED, hint };
     case 'memory_pressure':
       return { what: `memory ${Math.round(a.mem_pct)}% full and swapping${a.swap_used ? ` ${fmtBytes(a.swap_used)}` : ''}`,
-        meta: since ? `for ${since}` : null, tip: AGENT_REPORTED };
+        meta: since ? `for ${since}` : null, tip: AGENT_REPORTED, hint };
     case 'jobs_slow':
-      return { what: `jobs take ${fmtX(a.factor)} their usual time`,
+      return { what: slowWords(a), hint,
         meta: `p50 ${fmtDur(a.p50_s)} vs ${fmtDur(a.baseline_p50_s)}`,
         tip: `p50 job duration over the last 6 h (${a.jobs} jobs) against the 7 days before (${a.baseline_jobs} jobs). ${JOB_DATA}` };
     default:

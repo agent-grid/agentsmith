@@ -11,14 +11,14 @@ func TestMachinePressureWords(t *testing.T) {
 const now = Date.parse("2026-11-30T12:00:00Z");
 const w = a => { const x = p.alertWords(a, now); return [x.what, x.meta].filter(Boolean).join(" | "); };
 console.log([
-  w({ kind: "disk_full", severity: "warning", disk_pct: 94.2, since: "2026-11-30T10:00:00Z" }),
+  w({ kind: "disk_full", severity: "warning", disk_pct: 94.2, disk_free: 14 * 1024 ** 3, since: "2026-11-30T10:00:00Z", last_at: "2026-11-30T11:00:00Z" }),
   w({ kind: "memory_pressure", severity: "critical", mem_pct: 99.4, swap_used: 35 * 1024 ** 3, since: "2026-11-30T06:00:00Z" }),
   w({ kind: "jobs_slow", severity: "warning", factor: 3.2, p50_s: 960, baseline_p50_s: 300, jobs: 14, baseline_jobs: 210 }),
   [p.diskLevel(89.9), p.diskLevel(90), p.diskLevel(95)].map(String).join(","),
   p.alertKind({ severity: "critical" }) + "," + p.alertKind({ severity: "warning" }),
 ].join("\n"));`)
 	want := strings.Join([]string{
-		"disk 94% full | for 2h 00m",
+		"disk 94% full (14.0 GiB free) | for 1h 00m",
 		"memory 99% full and swapping 35.0 GiB | for 6h 00m",
 		"jobs take 3.2× their usual time | p50 16m 00s vs 5m 00s",
 		"null,warn,fail",

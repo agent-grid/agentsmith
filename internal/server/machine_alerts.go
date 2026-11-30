@@ -59,7 +59,10 @@ func memPressureRun(memTotal uint64, samples []store.UtilSample) (since time.Tim
 }
 
 // slowJobs compares one machine's recent job p50 with its own baseline,
-// from GitHub's job records only (never agent samples). ok is false when
+// from GitHub's job durations (never agent samples; which machine a job
+// counts against comes from runner identities the agents report, so a
+// forged heartbeat can only move jobs onto its own machine or leave them
+// unattributed). ok is false when
 // either side has too few jobs.
 func slowJobs(jobs []store.JobRecord, now time.Time) (p50, base *float64, n, nb int, ok bool) {
 	var recent, before []float64
@@ -109,27 +112,37 @@ func (s *Server) machineAlerts(ctx context.Context, now time.Time) (alerts []api
 		if err != nil {
 			return nil, nil, err
 		}
+		// Disk and memory only from a fresh sample (the machine_offline
+		// threshold): an offline machine shows only its offline row, and a
+		// stale reading never counts up.
+		fresh := latest != nil && now.Sub(latest.T) < attnOfflineAfter
+		var lastAt *time.Time
+		if latest != nil {
+			t := latest.T
+			lastAt = &t
+		}
 		// disk_full: the latest reading, warn at 90%, critical at 95%.
-		if latest != nil && latest.DiskTotal > 0 {
+		if latest != nil && latest.DiskTotal > 0 && fresh {
 			pct := min(100, float64(latest.DiskUsed)/float64(latest.DiskTotal)*100)
 			if pct >= attnDiskWarn {
+				free := latest.DiskTotal - min(latest.DiskUsed, latest.DiskTotal)
 				a := base
-				a.Kind, a.Severity, a.DiskPct, a.Since = api.AlertDiskFull, "warning", &pct, diskFullSince(samples)
+				a.Kind, a.Severity, a.DiskPct, a.DiskFree, a.Since, a.LastAt, a.Hint = api.AlertDiskFull, "warning", &pct, &free, diskFullSince(samples), lastAt, api.HintDiskFull
 				if pct >= attnDiskCrit {
 					a.Severity = "critical"
 				}
 				alerts = append(alerts, a)
 			}
-		} else {
+		} else if latest == nil || latest.DiskTotal == 0 {
 			diskUnknown = append(diskUnknown, m.ID)
 		}
 		// memory_pressure: memory full and swapping, sustained.
-		if since, _, ok := memPressureRun(m.Host.MemTotal, samples); ok && latest != nil {
+		if since, _, ok := memPressureRun(m.Host.MemTotal, samples); ok && fresh {
 			mem := min(100, float64(latest.MemUsed)/float64(m.Host.MemTotal)*100)
 			swap := latest.SwapUsed
 			a := base
-			a.Kind, a.Severity, a.Since, a.MemPct, a.SwapUsed = api.AlertMemoryPressure, "warning", &since, &mem, &swap
-			if now.Sub(since) >= memPressureCrit {
+			a.Kind, a.Severity, a.Since, a.LastAt, a.MemPct, a.SwapUsed, a.Hint = api.AlertMemoryPressure, "warning", &since, lastAt, &mem, &swap, api.HintMemoryPressure
+			if latest.T.Sub(since) >= memPressureCrit {
 				a.Severity = "critical"
 			}
 			alerts = append(alerts, a)
@@ -138,7 +151,7 @@ func (s *Server) machineAlerts(ctx context.Context, now time.Time) (alerts []api
 		if p50, b, n, nb, ok := slowJobs(byMachine[m.ID], now); ok && *b > 0 && *p50 > slowFactor**b {
 			f := *p50 / *b
 			a := base
-			a.Kind, a.Severity, a.P50S, a.BaselineP50S, a.Jobs, a.BaselineJobs, a.Factor = api.AlertJobsSlow, "warning", p50, b, n, nb, &f
+			a.Kind, a.Severity, a.P50S, a.BaselineP50S, a.Jobs, a.BaselineJobs, a.Factor, a.Hint = api.AlertJobsSlow, "warning", p50, b, n, nb, &f, api.HintJobsSlow
 			alerts = append(alerts, a)
 		}
 	}

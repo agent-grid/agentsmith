@@ -584,7 +584,16 @@ const (
 	AlertJobsSlow       = "jobs_slow"       // job p50 on this machine over 2× its 7-day baseline (GitHub job data)
 )
 
+// Machine alert hints (MachineAlert.hint): what to do, one per kind.
+const (
+	HintDiskFull       = "Free space or clear runner work dirs."
+	HintMemoryPressure = "Run fewer runners or add memory."
+	HintJobsSlow       = "Check disk, swap and load on this machine."
+)
+
 // MachineAlert is one machine problem (SPEC.md §6 "Machine pressure").
+// Disk and memory alerts come only from a sample newer than the offline
+// threshold: an offline machine has only its offline row.
 // Severity is "warning" or "critical". Disk and memory numbers are
 // agent-reported; the jobs_slow numbers come from GitHub's job records.
 type MachineAlert struct {
@@ -593,9 +602,13 @@ type MachineAlert struct {
 	MachineID string     `json:"machine_id"`
 	Machine   string     `json:"machine"`
 	Since     *time.Time `json:"since,omitempty"`
-	DiskPct   *float64   `json:"disk_pct,omitempty"`
-	MemPct    *float64   `json:"mem_pct,omitempty"`
-	SwapUsed  *uint64    `json:"swap_used,omitempty"` // bytes
+	// LastAt: the sample the disk or memory alert rests on; a duration is
+	// Since to LastAt, never to now.
+	LastAt   *time.Time `json:"last_at,omitempty"`
+	DiskPct  *float64   `json:"disk_pct,omitempty"`
+	DiskFree *uint64    `json:"disk_free,omitempty"` // bytes
+	MemPct   *float64   `json:"mem_pct,omitempty"`
+	SwapUsed *uint64    `json:"swap_used,omitempty"` // bytes
 	// jobs_slow: p50 job duration in the last 6 h and in the 7 days
 	// before, the job counts, and p50 ÷ baseline.
 	P50S         *float64 `json:"p50_s,omitempty"`
@@ -603,6 +616,7 @@ type MachineAlert struct {
 	Jobs         int      `json:"jobs,omitempty"`
 	BaselineJobs int      `json:"baseline_jobs,omitempty"`
 	Factor       *float64 `json:"factor,omitempty"`
+	Hint         string   `json:"hint"` // Hint* text
 }
 
 // SetupState is Overview.setup: the four Get started steps. Done is stored

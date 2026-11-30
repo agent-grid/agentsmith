@@ -79,7 +79,8 @@ func TestMachineAlerts(t *testing.T) {
 	h.MemTotal = 16 << 30
 	var samples []api.Sample
 	for i := range 4 {
-		samples = append(samples, api.Sample{T: now.Add(-time.Duration(70-i*20) * time.Minute), MemUsed: 16<<30 - 100<<20, SwapUsed: 35 << 30,
+		// 75 minutes of pressure up to a fresh sample now.
+		samples = append(samples, api.Sample{T: now.Add(-time.Duration(75-i*25) * time.Minute), MemUsed: 16<<30 - 100<<20, SwapUsed: 35 << 30,
 			DiskTotal: 500 << 30, DiskUsed: 480 << 30})
 	}
 	if code, out := e.heartbeat(mac.AgentToken, api.Heartbeat{SentAt: now, Host: h, RunnersOK: true, Samples: samples}); code != http.StatusOK {
@@ -146,5 +147,58 @@ func TestMachineAlerts(t *testing.T) {
 	if sev[mcp.KindMemoryPressure+":"+mac.MachineID] != mcp.SeverityCritical || sev[mcp.KindDiskFull+":"+mac.MachineID] != mcp.SeverityCritical ||
 		sev[mcp.KindJobsSlow+":"+slow.MachineID] != mcp.SeverityWarning {
 		t.Fatalf("MCP: %v", sev)
+	}
+}
+
+// Slot 2 on #204: an offline machine keeps no pressure row. Its stale
+// readings neither stay "disk 94% full" nor count memory pressure up; only
+// machine_offline remains, in MCP too.
+func TestMachineAlertsOffline(t *testing.T) {
+	e := newTestEnv(t)
+	e.freeze()
+	mac := e.mustEnroll()
+	e.login()
+	now := e.now()
+	h := testHost("mac-1")
+	h.MemTotal = 16 << 30
+	var samples []api.Sample
+	for i := range 4 {
+		samples = append(samples, api.Sample{T: now.Add(-time.Duration(30-i*10) * time.Minute), MemUsed: 16<<30 - 100<<20, SwapUsed: 35 << 30,
+			DiskTotal: 500 << 30, DiskUsed: 470 << 30})
+	}
+	if code, out := e.heartbeat(mac.AgentToken, api.Heartbeat{SentAt: now, Host: h, RunnersOK: true, Samples: samples}); code != http.StatusOK {
+		t.Fatalf("heartbeat: %d %s", code, out)
+	}
+	alerts, _, err := e.srv.machineAlerts(t.Context(), now)
+	if err != nil || len(alerts) != 2 {
+		t.Fatalf("online: %+v %v", alerts, err)
+	}
+	for _, a := range alerts {
+		if a.Hint == "" || a.LastAt == nil {
+			t.Errorf("%s: hint %q last %v", a.Kind, a.Hint, a.LastAt)
+		}
+		if a.Kind == api.AlertDiskFull && (a.DiskFree == nil || *a.DiskFree != 30<<30) {
+			t.Errorf("disk free: %v", a.DiskFree)
+		}
+		if a.Kind == api.AlertMemoryPressure && a.Severity != "warning" {
+			t.Errorf("30 min of pressure is a warning: %s", a.Severity)
+		}
+	}
+
+	// Three hours later, silent: no pressure rows, only offline.
+	e.advance(3 * time.Hour)
+	later := e.now()
+	alerts, _, err = e.srv.machineAlerts(t.Context(), later)
+	if err != nil || len(alerts) != 0 {
+		t.Fatalf("offline machine kept pressure rows: %+v %v", alerts, err)
+	}
+	att, err := e.srv.attention(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range att.Items {
+		if it.Kind == mcp.KindDiskFull || it.Kind == mcp.KindMemoryPressure {
+			t.Fatalf("MCP kept %s for an offline machine", it.ID)
+		}
 	}
 }

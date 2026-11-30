@@ -520,18 +520,19 @@ func mcpMachineAlert(a api.MachineAlert, runners int, now time.Time) mcp.Attenti
 	it := mcp.AttentionItem{ID: a.Kind + ":" + a.MachineID, Kind: a.Kind, Severity: sev,
 		Subject: mcp.Subject{Machine: &mcp.MachineRef{ID: a.MachineID, Name: mcp.Clean(a.Machine)}}, Since: mcp.TimePtr(a.Since),
 		Evidence: mcp.Evidence{RunnersAffected: runners}, Next: machineNext(a.MachineID)}
+	it.Next.Hint = a.Hint
 	switch a.Kind {
 	case api.AlertDiskFull:
 		it.Summary = fmt.Sprintf("The agent's disk on machine %s is %.0f%% full.", a.MachineID, *a.DiskPct)
 		it.Evidence.DiskPct = mcp.PctPtr(a.DiskPct)
 	case api.AlertMemoryPressure:
-		it.Summary = fmt.Sprintf("Machine %s has had memory %.0f%% full and swap in use for %s.", a.MachineID, *a.MemPct, humanDur(now.Sub(*a.Since)))
+		it.Summary = fmt.Sprintf("Machine %s has had memory %.0f%% full and swap in use for %s.", a.MachineID, *a.MemPct, humanDur(a.LastAt.Sub(*a.Since)))
 		it.Evidence.MemPct = mcp.PctPtr(a.MemPct)
 		if a.SwapUsed != nil {
 			it.Evidence.SwapUsed = ptr(int64(min(*a.SwapUsed, 1<<62)))
 		}
 	case api.AlertJobsSlow:
-		it.Summary = fmt.Sprintf("Jobs on machine %s took %.1fx their usual time: p50 %s over the last 6 hours (%d jobs), against %s over the 7 days before.",
+		it.Summary = fmt.Sprintf("Jobs on machine %s take %.1f× their usual time: p50 %s over the last 6 hours (%d jobs), against %s over the 7 days before.",
 			a.MachineID, *a.Factor, humanDur(time.Duration(*a.P50S)*time.Second), a.Jobs, humanDur(time.Duration(*a.BaselineP50S)*time.Second))
 		it.Evidence.P50S, it.Evidence.BaselineP50S, it.Evidence.Jobs = mcp.Seconds(a.P50S), mcp.Seconds(a.BaselineP50S), ptr(a.Jobs)
 		it.Evidence.Factor = mcp.PctPtr(a.Factor)

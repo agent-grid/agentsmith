@@ -13,7 +13,7 @@ import { drainChip } from '../drain.js';
 import { openAddMachine } from '../addmachine.js';
 import { isHighlighted } from '../joined.js';
 import { reservedWords, RESERVED_RULE, machineWaitingWords, idleWords, pressureWords } from '../waiting.js';
-import { alertOf, alertKind, alertWords, diskLevel } from '../pressure.js';
+import { alertOf, alertKind, alertWords, diskLevel, slowWords } from '../pressure.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Machines';
@@ -99,8 +99,8 @@ function statusCell(m) {
   // Drain is a second fact beside the status (SPEC §5.2), on its own line;
   // so is "jobs slow" (job data, SPEC.md §6 "Machine pressure").
   const slow = alertOf(m, 'jobs_slow');
-  const slowChip = slow ? h('span', { class: 'small muted nowrap', 'data-scope': `jobs-slow:${m.id}`, title: alertWords(slow).tip },
-    pill('warn', `jobs ${slow.factor.toFixed(1)}× slower`)) : null;
+  const slowChip = slow ? h('span', { class: 'small muted jobs-slow', 'data-scope': `jobs-slow:${m.id}`, title: alertWords(slow).tip },
+    pill('warn', slowWords(slow))) : null;
   if (!chip && !slowChip) return base;
   return h('span', { class: 'status-stack' }, base, chip, slowChip);
 }
@@ -133,7 +133,7 @@ function runnersCell(m) {
   return h('span', { class: ['status-stack', 'end'], 'data-scope': `runners-notes:${m.id}`, title: tip }, count, notes.map(n => h('span', { class: 'muted small runners-note' }, n)));
 }
 
-const colHead = (label, sub) => [label, h('div', { class: 'th-sub' }, sub)];
+const colHead = (label, sub, sub2) => [label, h('div', { class: 'th-sub' }, sub), sub2 ? h('div', { class: 'th-sub' }, sub2) : null];
 
 // Agent: the version and a marker in words; no marker when current. A row
 // the installer line cannot fix says what can, in one line.
@@ -190,8 +190,8 @@ export function view(ctx, data) {
     { label: 'Agent', cls: 'nowrap keep-contrast', cell: m => agentCell(m, rel) },
     { label: colHead('Busy runners', 'of online'), num: true, cell: runnersCell },
     { label: colHead('CPU', 'last 24h · now'), num: true, cls: 'trend-td', cell: m => trendCell(m, 'CPU', m.latest ? m.latest.cpu_pct : null, 'cpu_spark') },
-    { label: colHead('RAM', 'agent-reported'), num: true, cls: 'trend-td', cell: ramCell },
-    { label: colHead('Disk', 'agent-reported'), num: true, cls: 'trend-td', cell: diskCell },
+    { label: colHead('RAM', 'last 24h · now', 'agent-reported'), num: true, cls: 'trend-td', cell: ramCell },
+    { label: colHead('Disk', 'last 24h · now', 'agent-reported'), num: true, cls: 'trend-td', cell: diskCell },
     { label: [h('span', { class: 'th-tip' }, '24h utilization', kit.infoTip('Busy runner time ÷ online runner time over the last 24 hours.', { label: 'About 24h utilization' }))],
       num: true, cell: m => (isNum(m.utilization_pct) ? h('span', { class: m.status === 'offline' ? 'muted' : null }, fmtPct(m.utilization_pct, 0)) : na()) },
   ];

@@ -129,6 +129,7 @@ function attentionItems(d, machines, details, ls) {
       kind: alertKind(a),
       what: [m ? osIcon(m.host && m.host.os) : null, h('strong', null, a.machine), ` ${w.what}`],
       meta: w.meta,
+      detail: w.hint ? [w.hint] : null,
       info: w.tip,
       action: viewMachine(a.machine_id),
     });

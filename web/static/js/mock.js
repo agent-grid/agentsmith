@@ -1015,7 +1015,10 @@ function diskAlerts(views) {
     const l = v.latest;
     if (!l || !l.disk_total) continue;
     const pct = Math.min(100, (l.disk_used / l.disk_total) * 100);
-    if (pct >= 90) out.push({ kind: 'disk_full', severity: pct >= 95 ? 'critical' : 'warning', machine_id: v.id, machine: v.display_name, disk_pct: round1(pct) });
+    // Only a fresh reading: an offline machine has only its offline row.
+    if (v.status === 'offline') continue;
+    if (pct >= 90) out.push({ kind: 'disk_full', severity: pct >= 95 ? 'critical' : 'warning', machine_id: v.id, machine: v.display_name, disk_pct: round1(pct),
+      disk_free: l.disk_total - l.disk_used, last_at: l.t, hint: 'Free space or clear runner work dirs.' });
   }
   return out;
 }
