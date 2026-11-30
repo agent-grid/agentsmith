@@ -66,7 +66,7 @@ function explain(r, g) {
 }
 
 // The server's machinePressure: disk ≥ 90%; memory ≥ 90% with ≥ 1 GiB of
-// swap; 1-minute load above 70% of the cores.
+// swap; 5-minute load above 100% of the cores.
 export function machinePressure(host, l) {
   const out = { pressure: [] };
   if (!l) return out;
@@ -75,7 +75,7 @@ export function machinePressure(host, l) {
     out.mem_pct = Math.min(100, (l.mem_used / host.mem_total) * 100); out.swap_used = l.swap_used || 0;
     if (out.mem_pct >= 90 && out.swap_used >= GiB) out.pressure.push('memory_swap');
   }
-  if (host.cores) { out.load_pct = (l.load1 / host.cores) * 100; if (out.load_pct > 70) out.pressure.push('load_high'); }
+  if (host.cores) { out.load_pct = ((l.load5 || 0) / host.cores) * 100; if (out.load_pct > 100) out.pressure.push('load_high'); }
   return out;
 }
 
@@ -264,7 +264,7 @@ const FIXTURES = {
   saturated: () => {
     const WANT = ['self-hosted', 'macOS', 'mac-ci'];
     // mac-1: 94% disk, 15.9 of 16 GiB, 35 GiB of swap: disk_full and memory_swap.
-    const hot = { disk_total: 500 * GiB, disk_used: 470 * GiB, mem_used: Math.round(15.9 * GiB), swap_used: 35 * GiB, load1: 4.5, cpu_pct: 71 };
+    const hot = { disk_total: 500 * GiB, disk_used: 470 * GiB, mem_used: Math.round(15.9 * GiB), swap_used: 35 * GiB, load1: 4.5, load5: 4.2, cpu_pct: 71 };
     return {
       WANT, LANE_REPO: 'acme/web',
       MACHINES: [
@@ -429,7 +429,7 @@ export function waitingOverview(win, now, only = null) {
 
 // The machine's latest sample: its fixture's, else calm (busier when busy).
 function latestOf(m, busy) {
-  const l = { cpu_pct: busy ? 62 : 6, load1: busy ? 5.1 : 0.4, mem_used: Math.round(m.host.mem_total * 0.45), swap_used: 0, disk_total: 400 * GiB, disk_used: 150 * GiB };
+  const l = { cpu_pct: busy ? 62 : 6, load1: busy ? 5.1 : 0.4, load5: busy ? 4 : 0.3, mem_used: Math.round(m.host.mem_total * 0.45), swap_used: 0, disk_total: 400 * GiB, disk_used: 150 * GiB };
   return { ...l, ...(m.latest || {}) };
 }
 
@@ -441,7 +441,7 @@ function machine(m, now, pic) {
   const out = {
     id: m.id, display_name: m.display_name, host: m.host, status: busy ? 'busy' : 'online',
     created_at: iso(now - 30 * DAY), last_seen_at: iso(now - 4 * S),
-    latest: { t: iso(now - 4 * S), load5: 3, load15: 2, ...latestOf(m, busy > 0), runners_online: rs.length, runners_busy: busy },
+    latest: { t: iso(now - 4 * S), load15: 2, ...latestOf(m, busy > 0), runners_online: rs.length, runners_busy: busy },
     runners: { total: rs.length, online: rs.length, busy, offline: 0, draining: 0, ...(pm.reserved ? { reserved: pm.reserved } : {}) },
     utilization_pct: busy ? 58 : 12,
     agent: { version: 'v0.4.0', protocol_version: 2, drift: 'current' },

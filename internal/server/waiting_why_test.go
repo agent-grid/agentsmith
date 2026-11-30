@@ -182,7 +182,8 @@ func join(l []string) string {
 }
 
 // Pressure at its boundaries (SPEC.md §7 "Waiting jobs"): disk at 90%,
-// memory at 90% with 1 GiB of swap, load above 70% of the cores.
+// memory at 90% with 1 GiB of swap, 5-minute load above 100% of the cores
+// (a busy machine at 70–100% is not saturated; the 1-minute load is not read).
 func TestMachinePressureBoundaries(t *testing.T) {
 	h := api.Host{Cores: 10, MemTotal: 100 << 30}
 	cases := []struct {
@@ -190,11 +191,13 @@ func TestMachinePressureBoundaries(t *testing.T) {
 		s    api.Sample
 		want []string
 	}{
-		{"calm", api.Sample{DiskTotal: 100, DiskUsed: 89, MemUsed: 89 << 30, SwapUsed: 2 << 30, Load1: 7}, []string{}},
+		{"calm", api.Sample{DiskTotal: 100, DiskUsed: 89, MemUsed: 89 << 30, SwapUsed: 2 << 30, Load5: 7}, []string{}},
+		{"busy, not overloaded", api.Sample{Load1: 25, Load5: 9.5}, []string{}},
+		{"load at exactly the cores", api.Sample{Load5: 10}, []string{}},
 		{"disk at 90%", api.Sample{DiskTotal: 100, DiskUsed: 90}, []string{api.PressureDisk}},
 		{"memory full, little swap", api.Sample{MemUsed: 95 << 30, SwapUsed: 1<<30 - 1}, []string{}},
 		{"memory full and swapping", api.Sample{MemUsed: 90 << 30, SwapUsed: 1 << 30}, []string{api.PressureMemory}},
-		{"load above 70%", api.Sample{Load1: 7.1}, []string{api.PressureLoad}},
+		{"5-minute load above the cores", api.Sample{Load5: 10.1}, []string{api.PressureLoad}},
 	}
 	for _, c := range cases {
 		if got := machinePressure(h, &c.s).codes; !slices.Equal(got, c.want) {

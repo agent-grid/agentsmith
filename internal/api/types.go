@@ -496,7 +496,7 @@ const (
 const (
 	PressureDisk   = "disk_full"   // disk at or above 90%
 	PressureMemory = "memory_swap" // memory at or above 90% and at least 1 GiB of swap in use
-	PressureLoad   = "load_high"   // 1-minute load above 70% of its cores
+	PressureLoad   = "load_high"   // 5-minute load above 100% of its cores
 )
 
 // WaitingAsk is what a waiting group's labels ask for, in GitHub's label
@@ -520,7 +520,7 @@ type WaitingMachine struct {
 	DiskPct   *float64 `json:"disk_pct,omitempty"`
 	MemPct    *float64 `json:"mem_pct,omitempty"`
 	SwapUsed  *uint64  `json:"swap_used,omitempty"` // bytes
-	LoadPct   *float64 `json:"load_pct,omitempty"`  // 1-minute load ÷ cores × 100
+	LoadPct   *float64 `json:"load_pct,omitempty"`  // 5-minute load ÷ cores × 100
 }
 
 // WaitingIdle is idle runners that can't take a waiting group, by reason

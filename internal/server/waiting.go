@@ -246,6 +246,10 @@ func queueSeries(points []api.OverviewPt, samples []store.QueueSample, bucket, s
 const (
 	pressureMemPct    = 90.0    // memory used, % of host.mem_total
 	pressureSwapBytes = 1 << 30 // with at least this much swap in use
+	// pressureLoadPct: the 5-minute load above all of the machine's cores.
+	// Saturated means overloaded, not busy: a machine running jobs on most
+	// of its cores is busy, and its runners are simply taken.
+	pressureLoadPct = 100.0
 )
 
 type pressureFacts struct {
@@ -256,7 +260,7 @@ type pressureFacts struct {
 
 // machinePressure reads a machine's latest sample: disk at or above
 // attnDiskWarn, memory at or above pressureMemPct with pressureSwapBytes of
-// swap in use, or the 1-minute load above attnLoadWarn % of its cores.
+// swap in use, or the 5-minute load above pressureLoadPct % of its cores.
 func machinePressure(h api.Host, l *api.Sample) pressureFacts {
 	p := pressureFacts{codes: []string{}}
 	if l == nil {
@@ -278,9 +282,9 @@ func machinePressure(h api.Host, l *api.Sample) pressureFacts {
 		}
 	}
 	if h.Cores > 0 {
-		v := l.Load1 / float64(h.Cores) * 100
+		v := l.Load5 / float64(h.Cores) * 100
 		p.load = &v
-		if v > attnLoadWarn {
+		if v > pressureLoadPct {
 			p.codes = append(p.codes, api.PressureLoad)
 		}
 	}

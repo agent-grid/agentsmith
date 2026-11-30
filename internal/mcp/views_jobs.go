@@ -585,7 +585,7 @@ var AttentionSchema = Obj(map[string]Schema{
 			"cause":    Enum("Waiting item: why its jobs wait.", WaitCauses...),
 			"matching": Arr(Obj(map[string]Schema{
 				"machine_id": Str("Machine id (m_…)."), "runners": Int("Online runners there that can take the jobs."), "busy": Int(""),
-				"pressure": Arr(Enum("", WaitPressures...), "Disk at or above 90%; memory at or above 90% with 1 GiB of swap in use; 1-minute load above 70% of cores."),
+				"pressure": Arr(Enum("", WaitPressures...), "Disk at or above 90%; memory at or above 90% with 1 GiB of swap in use; 5-minute load above 100% of cores."),
 				"disk_pct": Num(""), "mem_pct": Num(""),
 			}, "machine_id", "runners", "busy", "pressure"), "Waiting item: machines whose runners match."),
 			"idle": Arr(Obj(map[string]Schema{
