@@ -1,0 +1,48 @@
+// Machine pressure (SPEC.md §6 "Machine pressure", #188): the words for
+// MachineAlert. The server decides (the same rules as MCP); this words it.
+import { fmtDur, fmtBytes } from './dom.js';
+
+// Disk thresholds, the same as MCP disk_full (warn ≥ 90%, critical ≥ 95%).
+export const DISK_WARN = 90, DISK_CRIT = 95;
+
+export const AGENT_REPORTED = 'Disk, memory and swap are agent-reported: the machine sends them.';
+export const JOB_DATA = 'From GitHub’s job records for this machine, not from the machine itself.';
+
+// The attention-row kind for a severity.
+export const alertKind = a => (a.severity === 'critical' ? 'fail' : 'warn');
+
+const fmtX = f => `${f >= 10 ? Math.round(f) : f.toFixed(1)}×`;
+
+// "jobs take 3.2× their usual time": the one wording, Overview and Machines.
+export const slowWords = a => `jobs take ${fmtX(a.factor)} their usual time`;
+
+// { what, meta, tip, hint } for one alert's row; machine names are text.
+// A duration runs from since to the last sample (last_at), never to now.
+export function alertWords(a, now = Date.now()) {
+  const end = a.last_at ? Date.parse(a.last_at) : now;
+  const since = a.since ? fmtDur(Math.max(0, (end - Date.parse(a.since)) / 1000)) : null;
+  const hint = a.hint || null;
+  switch (a.kind) {
+    case 'disk_full':
+      return { what: `disk ${Math.round(a.disk_pct)}% full${a.disk_free != null ? ` (${fmtBytes(a.disk_free)} free)` : ''}`,
+        meta: since ? `for ${since}` : null, tip: AGENT_REPORTED, hint };
+    case 'memory_pressure':
+      return { what: `memory ${Math.round(a.mem_pct)}% full and swapping${a.swap_used ? ` ${fmtBytes(a.swap_used)}` : ''}`,
+        meta: since ? `for ${since}` : null, tip: AGENT_REPORTED, hint };
+    case 'jobs_slow':
+      return { what: slowWords(a), hint,
+        meta: `p50 ${fmtDur(a.p50_s)} vs ${fmtDur(a.baseline_p50_s)}`,
+        tip: `p50 job duration over the last 6 h (${a.jobs} jobs) against the 7 days before (${a.baseline_jobs} jobs). ${JOB_DATA}` };
+    default:
+      return { what: a.kind, meta: null, tip: null };
+  }
+}
+
+// The worst alert of a kind on a machine, or null.
+export const alertOf = (m, kind) => (m.alerts || []).find(a => a.kind === kind) || null;
+
+// The flag level for a disk percentage, by the disk_full thresholds.
+export function diskLevel(pct) {
+  if (pct == null) return null;
+  return pct >= DISK_CRIT ? 'fail' : pct >= DISK_WARN ? 'warn' : null;
+}

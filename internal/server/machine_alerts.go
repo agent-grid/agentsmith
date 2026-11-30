@@ -1,0 +1,180 @@
+package server
+
+// Machine pressure (SPEC.md §6 "Machine pressure", #188): a machine whose
+// disk is full, whose memory is full and swapping for a while, or whose
+// jobs got slow is a problem in its own right, not only a reason jobs
+// wait. One computation feeds the Overview's attention rows, the Machines
+// rows and MCP what_needs_attention, so they always agree. Disk and memory
+// reuse #195's thresholds (attnDiskWarn, pressureMemPct, pressureSwapBytes).
+
+import (
+	"cmp"
+	"context"
+	"slices"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/analytics"
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+const (
+	// memory_pressure is sustained: every sample of a trailing run at or
+	// above pressureMemPct with pressureSwapBytes of swap, at least this
+	// many samples spanning at least memPressureSustain. Critical once it
+	// has lasted memPressureCrit.
+	memPressureSustain    = 10 * time.Minute
+	memPressureMinSamples = 3
+	memPressureCrit       = time.Hour
+
+	// jobs_slow: p50 duration of the jobs that ran on the machine in the
+	// last slowWindow, against the slowBaseline before it, both with at
+	// least slowMinJobs jobs; flagged above slowFactor×.
+	slowWindow   = 6 * time.Hour
+	slowBaseline = 7 * 24 * time.Hour
+	slowFactor   = 2.0
+	slowMinJobs  = 10
+)
+
+// memUnderPressure is #195's memory_swap test on one reading.
+func memUnderPressure(memTotal, memUsed, swap uint64) bool {
+	return memTotal > 0 && float64(memUsed)/float64(memTotal)*100 >= pressureMemPct && swap >= pressureSwapBytes
+}
+
+// memPressureRun is the trailing run of samples under memory pressure:
+// when it began, how many samples, and whether it is sustained.
+func memPressureRun(memTotal uint64, samples []store.UtilSample) (since time.Time, n int, sustained bool) {
+	for i := len(samples) - 1; i >= 0; i-- {
+		s := samples[i]
+		if !memUnderPressure(memTotal, s.MemUsed, s.SwapUsed) {
+			break
+		}
+		since, n = store.Time(s.T), n+1
+	}
+	if n == 0 {
+		return since, 0, false
+	}
+	last := store.Time(samples[len(samples)-1].T)
+	return since, n, n >= memPressureMinSamples && last.Sub(since) >= memPressureSustain
+}
+
+// slowJobs compares one machine's recent job p50 with its own baseline,
+// from GitHub's job durations (never agent samples; which machine a job
+// counts against comes from runner identities the agents report, so a
+// forged heartbeat can only move jobs onto its own machine or leave them
+// unattributed). ok is false when
+// either side has too few jobs.
+func slowJobs(jobs []store.JobRecord, now time.Time) (p50, base *float64, n, nb int, ok bool) {
+	var recent, before []float64
+	for _, j := range jobs {
+		if j.DurationS == nil || j.Status != "completed" {
+			continue
+		}
+		switch {
+		case !j.CreatedAt.Before(now.Add(-slowWindow)):
+			recent = append(recent, *j.DurationS)
+		case !j.CreatedAt.Before(now.Add(-slowWindow - slowBaseline)):
+			before = append(before, *j.DurationS)
+		}
+	}
+	n, nb = len(recent), len(before)
+	if n < slowMinJobs || nb < slowMinJobs {
+		return nil, nil, n, nb, false
+	}
+	return analytics.Percentile(recent, .5), analytics.Percentile(before, .5), n, nb, true
+}
+
+// machineAlerts evaluates every live machine, worst first. diskUnknown
+// lists machines with no disk reading (for MCP's checked list).
+func (s *Server) machineAlerts(ctx context.Context, now time.Time) (alerts []api.MachineAlert, diskUnknown []string, err error) {
+	rows, err := s.Store.ListMachines(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	fleetJobs, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-slowWindow - slowBaseline), To: now, RanOn: api.RanOnFleet})
+	if err != nil {
+		return nil, nil, err
+	}
+	byMachine := map[string][]store.JobRecord{}
+	for _, j := range fleetJobs {
+		if j.MachineID != "" {
+			byMachine[j.MachineID] = append(byMachine[j.MachineID], j)
+		}
+	}
+	alerts = []api.MachineAlert{}
+	for _, m := range rows {
+		base := api.MachineAlert{MachineID: m.ID, Machine: m.DisplayName}
+		latest, err := s.Store.LatestSample(ctx, m.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		samples, err := s.Store.UtilSamples(ctx, m.ID, now.Add(-attnDiskSinceLookbck), now)
+		if err != nil {
+			return nil, nil, err
+		}
+		// Disk and memory only from a fresh sample (the machine_offline
+		// threshold): an offline machine shows only its offline row, and a
+		// stale reading never counts up.
+		fresh := latest != nil && now.Sub(latest.T) < attnOfflineAfter
+		var lastAt *time.Time
+		if latest != nil {
+			t := latest.T
+			lastAt = &t
+		}
+		// disk_full: the latest reading, warn at 90%, critical at 95%.
+		if latest != nil && latest.DiskTotal > 0 && fresh {
+			pct := min(100, float64(latest.DiskUsed)/float64(latest.DiskTotal)*100)
+			if pct >= attnDiskWarn {
+				free := latest.DiskTotal - min(latest.DiskUsed, latest.DiskTotal)
+				a := base
+				a.Kind, a.Severity, a.DiskPct, a.DiskFree, a.Since, a.LastAt, a.Hint = api.AlertDiskFull, "warning", &pct, &free, diskFullSince(samples), lastAt, api.HintDiskFull
+				if pct >= attnDiskCrit {
+					a.Severity = "critical"
+				}
+				alerts = append(alerts, a)
+			}
+		} else if latest == nil || latest.DiskTotal == 0 {
+			diskUnknown = append(diskUnknown, m.ID)
+		}
+		// memory_pressure: memory full and swapping, sustained.
+		if since, _, ok := memPressureRun(m.Host.MemTotal, samples); ok && fresh {
+			mem := min(100, float64(latest.MemUsed)/float64(m.Host.MemTotal)*100)
+			swap := latest.SwapUsed
+			a := base
+			a.Kind, a.Severity, a.Since, a.LastAt, a.MemPct, a.SwapUsed, a.Hint = api.AlertMemoryPressure, "warning", &since, lastAt, &mem, &swap, api.HintMemoryPressure
+			if latest.T.Sub(since) >= memPressureCrit {
+				a.Severity = "critical"
+			}
+			alerts = append(alerts, a)
+		}
+		// jobs_slow: GitHub job durations on this machine.
+		if p50, b, n, nb, ok := slowJobs(byMachine[m.ID], now); ok && *b > 0 && *p50 > slowFactor**b {
+			f := *p50 / *b
+			a := base
+			a.Kind, a.Severity, a.P50S, a.BaselineP50S, a.Jobs, a.BaselineJobs, a.Factor, a.Hint = api.AlertJobsSlow, "warning", p50, b, n, nb, &f, api.HintJobsSlow
+			alerts = append(alerts, a)
+		}
+	}
+	slices.SortStableFunc(alerts, func(a, b api.MachineAlert) int {
+		return cmp.Or(cmp.Compare(alertRank(a.Severity), alertRank(b.Severity)), cmp.Compare(a.Machine, b.Machine), cmp.Compare(a.Kind, b.Kind))
+	})
+	return alerts, diskUnknown, nil
+}
+
+func alertRank(sev string) int {
+	if sev == "critical" {
+		return 0
+	}
+	return 1
+}
+
+// alertsFor is one machine's alerts.
+func alertsFor(all []api.MachineAlert, id string) []api.MachineAlert {
+	var out []api.MachineAlert
+	for _, a := range all {
+		if a.MachineID == id {
+			out = append(out, a)
+		}
+	}
+	return out
+}

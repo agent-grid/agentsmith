@@ -173,6 +173,9 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 	if out.Setup, err = s.setupState(ctx, status.Configured); err != nil {
 		return out, err
 	}
+	if out.MachineAlerts, _, err = s.machineAlerts(ctx, now); err != nil {
+		return out, err
+	}
 	var fleet analytics.Population
 	out.Providers, out.RunnerMinutes = providerUsage(records)
 	for _, job := range records {
@@ -217,7 +220,7 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 // reserved ones and the chart's can't-take band stay fleet-wide.
 var overviewFleetWide = []string{"machines", "runners", "utilization_pct", "coverage_pct", "agents", "draining", "exposed", "setup",
 	"timeseries.busy_runners", "timeseries.online_runners", "timeseries.cpu_pct", "timeseries.idle_cant_take",
-	"waiting.idle_runners", "waiting.reserved_labels"}
+	"waiting.idle_runners", "waiting.reserved_labels", "machine_alerts"}
 
 func overviewSeries(from time.Time, d time.Duration, starts map[int]int, samples []analytics.WeightedSample) []api.OverviewPt {
 	bucket := bucketFor(d)

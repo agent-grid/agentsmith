@@ -16,6 +16,7 @@ import { providerName, topProviderName, outsideLabel } from '../providers.js';
 import { setupChecklist, exposureItems } from '../fleetflow.js';
 import { groupWords, reservedWords, RESERVED_RULE, fleetGroups, askWords, whyLines, waitKind,
   tileWords, tileIdleWords, causeText, queueRowsPlan } from '../waiting.js';
+import { alertWords, alertKind } from '../pressure.js';
 
 export const refreshMs = 10000;
 export const title = () => 'Overview';
@@ -116,6 +117,22 @@ function attentionItems(d, machines, details, ls) {
         items.push({ key: `runner:${md.id}:${r.root_hash}`, kind: 'offline', what: [name, ' not listening', ...on], action: viewMachine(md.id) });
       }
     }
+  }
+  // Machine pressure and slow jobs (SPEC.md §6, #188): the server's
+  // MachineAlerts, the same kinds and severities as MCP. Critical first.
+  const byId = new Map((machines || []).map(m => [m.id, m]));
+  for (const a of d.machine_alerts || []) {
+    const w = alertWords(a);
+    const m = byId.get(a.machine_id);
+    items.push({
+      key: `${a.kind}:${a.machine_id}`,
+      kind: alertKind(a),
+      what: [m ? osIcon(m.host && m.host.os) : null, h('strong', null, a.machine), ` ${w.what}`],
+      meta: w.meta,
+      detail: w.hint ? [w.hint] : null,
+      info: w.tip,
+      action: viewMachine(a.machine_id),
+    });
   }
   // One line for agent versions: behind this server, or refused.
   const ag = d.agents || {};

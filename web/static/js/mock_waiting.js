@@ -313,6 +313,16 @@ const FIXTURES = {
       ROUTING: repo => (repo.toLowerCase() === 'acme/api'
         ? [['Tests', 'go test', LNX], ['Tests', 'arm build', ARM]]
         : [['CI', 'e2e (safari)', WANT], ['CI', 'unit (macos)', WANT], ['Release', 'publish', [...LNX, 'acme-release']]]),
+      // #188 on the same machine: disk 94% (warning), memory full and
+      // swapping for 6 h (critical), jobs 3.2× their usual time.
+      ALERTS: now => [
+        { kind: 'memory_pressure', severity: 'critical', machine_id: 'm_satd00000000001', machine: 'mac-1', since: iso(now - 6 * HOUR),
+          last_at: iso(now - 4 * S), mem_pct: 99.4, swap_used: 35 * GiB, hint: 'Run fewer runners or add memory.' },
+        { kind: 'disk_full', severity: 'warning', machine_id: 'm_satd00000000001', machine: 'mac-1', since: iso(now - 3 * DAY),
+          last_at: iso(now - 4 * S), disk_pct: 94, disk_free: 30 * GiB, hint: 'Free space or clear runner work dirs.' },
+        { kind: 'jobs_slow', severity: 'warning', machine_id: 'm_satd00000000001', machine: 'mac-1', p50_s: 960, baseline_p50_s: 300,
+          jobs: 14, baseline_jobs: 210, factor: 3.2, hint: 'Check disk, swap and load on this machine.' },
+      ],
     };
   },
 };
@@ -437,6 +447,7 @@ export function waitingOverview(win, now, only = null) {
     exposed: [],
     setup: { github: true, machine: true, runners: true, job: true, provision_allowed: true, done: true },
     waiting: pic.waiting,
+    machine_alerts: FX.ALERTS ? FX.ALERTS(now) : [],
   };
 }
 
@@ -444,6 +455,12 @@ export function waitingOverview(win, now, only = null) {
 function latestOf(m, busy) {
   const l = { cpu_pct: busy ? 62 : 6, load1: busy ? 5.1 : 0.4, load5: busy ? 4 : 0.3, mem_used: Math.round(m.host.mem_total * 0.45), swap_used: 0, disk_total: 400 * GiB, disk_used: 150 * GiB };
   return { ...l, ...(m.latest || {}) };
+}
+
+// An hourly series that climbs from `from` to `to` over the last 12 hours,
+// so a pressured machine's chart ends at its current reading.
+function sparkTo(hours, from, to) {
+  return hours.map((t, i) => Math.round((i < 12 ? from : from + ((to - from) * (i - 11)) / (hours.length - 12)) * 10) / 10);
 }
 
 function machine(m, now, pic) {
@@ -458,11 +475,14 @@ function machine(m, now, pic) {
     runners: { total: rs.length, online: rs.length, busy, offline: 0, draining: 0, ...(pm.reserved ? { reserved: pm.reserved } : {}) },
     utilization_pct: busy ? 58 : 12,
     agent: { version: 'v0.4.0', protocol_version: 2, drift: 'current' },
-    spark_t: hours.map(iso), cpu_spark: hours.map((t, i) => (busy ? 40 + (i % 5) * 6 : 5 + (i % 3))), mem_spark: hours.map(() => 45), disk_spark: hours.map(() => 37.5),
+    spark_t: hours.map(iso), cpu_spark: hours.map((t, i) => (busy ? 40 + (i % 5) * 6 : 5 + (i % 3))), mem_spark: sparkTo(hours, 45, m.latest ? (m.latest.mem_used / m.host.mem_total) * 100 : 45),
+    disk_spark: sparkTo(hours, 37.5, m.latest ? (m.latest.disk_used / m.latest.disk_total) * 100 : 37.5),
   };
   if (pm.cant) out.idle_cant_take = pm.cant;
   if (pm.labels.length) out.reserved_labels = pm.labels;
   if (pm.waiting) out.waiting = pm.waiting;
+  const alerts = (FX.ALERTS ? FX.ALERTS(now) : []).filter(a => a.machine_id === m.id);
+  if (alerts.length) out.alerts = alerts;
   return out;
 }
 

@@ -276,6 +276,12 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
+	// Pressure and slow jobs per row (SPEC.md §6 "Machine pressure").
+	alerts, _, err := s.machineAlerts(ctx, now)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
 	out := api.List[api.Machine]{Items: []api.Machine{}}
 	for _, m := range rows {
 		mm, err := s.buildMachine(ctx, m, counts[m.ID], now)
@@ -291,6 +297,7 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 			mm.Runners.Reserved, mm.IdleCantTake, mm.ReservedLabels = wait.machRes[m.ID], wait.machine[m.ID], wait.machLbl[m.ID]
 			mm.Waiting = wait.machWait[m.ID]
 		}
+		mm.Alerts = alertsFor(alerts, m.ID)
 		out.Items = append(out.Items, mm)
 	}
 	writeJSON(w, http.StatusOK, out)

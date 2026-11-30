@@ -427,6 +427,9 @@ type Overview struct {
 	Exposed []RepoExposure `json:"exposed"`
 	// Setup is the Get started checklist (SPEC.md §3.5).
 	Setup SetupState `json:"setup"`
+	// MachineAlerts: machines under pressure or whose jobs got slow
+	// (SPEC.md §6 "Machine pressure"), worst first; fleet-wide.
+	MachineAlerts []MachineAlert `json:"machine_alerts"`
 	// Repos is the project filter applied (SPEC §7.1), absent for all.
 	// FleetWide lists the fields the filter doesn't narrow.
 	Repos     []string `json:"repos,omitempty"`
@@ -571,6 +574,49 @@ type MachineWaiting struct {
 	MatchBusy    int           `json:"match_busy"`
 	Pressure     []string      `json:"pressure"`
 	Idle         []WaitingIdle `json:"idle"`
+}
+
+// Machine alert kinds (MachineAlert.kind), the same codes as MCP
+// what_needs_attention.
+const (
+	AlertDiskFull       = "disk_full"       // agent-reported disk ≥ 90% (critical ≥ 95%)
+	AlertMemoryPressure = "memory_pressure" // agent-reported memory ≥ 90% with ≥ 1 GiB swap, sustained
+	AlertJobsSlow       = "jobs_slow"       // job p50 on this machine over 2× its 7-day baseline (GitHub job data)
+)
+
+// Machine alert hints (MachineAlert.hint): what to do, one per kind.
+const (
+	HintDiskFull       = "Free space or clear runner work dirs."
+	HintMemoryPressure = "Run fewer runners or add memory."
+	HintJobsSlow       = "Check disk, swap and load on this machine."
+)
+
+// MachineAlert is one machine problem (SPEC.md §6 "Machine pressure").
+// Disk and memory alerts come only from a sample newer than the offline
+// threshold: an offline machine has only its offline row.
+// Severity is "warning" or "critical". Disk and memory numbers are
+// agent-reported; the jobs_slow numbers come from GitHub's job records.
+type MachineAlert struct {
+	Kind      string     `json:"kind"`
+	Severity  string     `json:"severity"`
+	MachineID string     `json:"machine_id"`
+	Machine   string     `json:"machine"`
+	Since     *time.Time `json:"since,omitempty"`
+	// LastAt: the sample the disk or memory alert rests on; a duration is
+	// Since to LastAt, never to now.
+	LastAt   *time.Time `json:"last_at,omitempty"`
+	DiskPct  *float64   `json:"disk_pct,omitempty"`
+	DiskFree *uint64    `json:"disk_free,omitempty"` // bytes
+	MemPct   *float64   `json:"mem_pct,omitempty"`
+	SwapUsed *uint64    `json:"swap_used,omitempty"` // bytes
+	// jobs_slow: p50 job duration in the last 6 h and in the 7 days
+	// before, the job counts, and p50 ÷ baseline.
+	P50S         *float64 `json:"p50_s,omitempty"`
+	BaselineP50S *float64 `json:"baseline_p50_s,omitempty"`
+	Jobs         int      `json:"jobs,omitempty"`
+	BaselineJobs int      `json:"baseline_jobs,omitempty"`
+	Factor       *float64 `json:"factor,omitempty"`
+	Hint         string   `json:"hint"` // Hint* text
 }
 
 // SetupState is Overview.setup: the four Get started steps. Done is stored
@@ -722,9 +768,11 @@ type Machine struct {
 	ReservedLabels []string `json:"reserved_labels,omitempty"`
 	// Waiting: its part in the jobs waiting now (SPEC.md §7 "Waiting
 	// jobs"); absent when nothing self-hosted waits or it is offline.
-	Waiting        *MachineWaiting `json:"waiting,omitempty"`
-	UtilizationPct *float64        `json:"utilization_pct"` // last 24 h
-	Agent          AgentInfo       `json:"agent"`           // version, protocol, drift and refusal (§9.1)
+	Waiting *MachineWaiting `json:"waiting,omitempty"`
+	// Alerts: this machine's MachineAlerts (SPEC.md §6 "Machine pressure").
+	Alerts         []MachineAlert `json:"alerts,omitempty"`
+	UtilizationPct *float64       `json:"utilization_pct"` // last 24 h
+	Agent          AgentInfo      `json:"agent"`           // version, protocol, drift and refusal (§9.1)
 	// Drain is absent while the machine serves (SPEC.md §3.4). Returning is
 	// an undrain the agent has not reported yet.
 	Drain     *MachineDrain `json:"drain,omitempty"`
