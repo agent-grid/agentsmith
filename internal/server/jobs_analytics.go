@@ -102,16 +102,18 @@ func (s *Server) capacity(w http.ResponseWriter, r *http.Request) {
 // queue_by_labels narrows to those repos, and project gives their own
 // demand and their share of the fleet's.
 func (s *Server) computeCapacity(ctx context.Context, window string, d time.Duration, target *float64, repos ...string) (api.Capacity, error) {
-	now := s.Now().UTC()
+	now := s.requestNow(ctx)
 	from := now.Add(-d)
 	jobs, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now})
 	if err != nil {
 		return api.Capacity{}, err
 	}
-	samples, err := s.Store.JobSamples(ctx, from, now)
+	step(ctx, "cap_jobs")
+	samples, err := s.jobSamples(ctx, from, now)
 	if err != nil {
 		return api.Capacity{}, err
 	}
+	step(ctx, "cap_samples")
 	machines, err := s.Store.JobMachines(ctx)
 	if err != nil {
 		return api.Capacity{}, err
@@ -136,6 +138,7 @@ func (s *Server) computeCapacity(ctx context.Context, window string, d time.Dura
 	if err != nil {
 		return api.Capacity{}, err
 	}
+	step(ctx, "cap_reads")
 	t := settings.MergesPerDayTarget
 	if target != nil {
 		t = *target
@@ -144,6 +147,7 @@ func (s *Server) computeCapacity(ctx context.Context, window string, d time.Dura
 		Samples: samples, Machines: machines, Attempts: attempts, Merges: merges, Target: t,
 		End: now, Drains: intervals, Draining: draining}
 	out := analytics.Capacity(in)
+	step(ctx, "cap_model")
 	for _, q := range out.QueueByLabels {
 		out.JobsStarted += q.Jobs
 	}

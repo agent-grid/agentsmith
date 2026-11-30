@@ -29,7 +29,17 @@ const (
 )
 
 func (s *Server) mcpTools() []mcp.Tool {
-	return append(s.mcpFleetTools(), append(s.mcpJobTools(), s.mcpAttentionTool())...)
+	tools := append(s.mcpFleetTools(), append(s.mcpJobTools(), s.mcpAttentionTool())...)
+	// Every call times its steps; a slow one logs them (issue #189).
+	for i := range tools {
+		call, what := tools[i].Call, "mcp "+tools[i].Name
+		tools[i].Call = func(ctx context.Context, raw json.RawMessage) (any, int, error) {
+			ctx, done := s.withSteps(ctx, what)
+			defer done()
+			return call(ctx, raw)
+		}
+	}
+	return tools
 }
 
 func (s *Server) mcpFleetTools() []mcp.Tool {
@@ -127,6 +137,15 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 	if d > windows["7d"] {
 		window, d = "7d", windows["7d"]
 	}
+	// The overview and the attention count below (whose load check is a
+	// 7-day capacity) see one instant and share one 7-day sample read; the
+	// overview's window is cut from it (issue #189).
+	ctx = withRequestMemo(withSamplesMemo(s.withRequestNow(ctx)))
+	at := s.requestNow(ctx)
+	if _, err := s.jobSamples(ctx, at.Add(-windows["7d"]), at); err != nil {
+		return nil, 0, err
+	}
+	step(ctx, "shared_samples")
 	ov, err := s.computeOverview(ctx, window, d, repos...)
 	if err != nil {
 		return nil, 0, err

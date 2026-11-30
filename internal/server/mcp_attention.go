@@ -70,12 +70,15 @@ func machineNext(id string) mcp.Next {
 
 // attention evaluates every kind.
 func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
-	now := s.Now().UTC()
+	// Its per-machine samples and machineAlerts' are one read (issue #189).
+	ctx = withRequestMemo(ctx)
+	now := s.requestNow(ctx)
 	out := mcp.Attention{AsOf: mcp.Time(now.Truncate(time.Second)), Items: []mcp.AttentionItem{}, Checked: []mcp.Checked{}}
 	machines, err := s.mcpMachines(ctx)
 	if err != nil {
 		return out, err
 	}
+	step(ctx, "attn_machines")
 	add := func(it mcp.AttentionItem) { out.Items = append(out.Items, it) }
 	checked := map[string]*mcp.Checked{}
 	for _, k := range mcp.AttentionKinds {
@@ -117,7 +120,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			}
 		}
 
-		samples, err := s.Store.UtilSamples(ctx, m.ID, now.Add(-attnDiskSinceLookbck), now)
+		samples, err := s.utilSamples(ctx, m.ID, now.Add(-attnDiskSinceLookbck), now)
 		if err != nil {
 			return out, err
 		}
@@ -166,6 +169,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		fresh(mcp.KindMemoryPressure, m.LastSeenAt)
 	}
 
+	step(ctx, "attn_per_machine")
 	// disk_full, memory_pressure and jobs_slow: the same alerts as the
 	// Overview and Machines (machineAlerts), so the three never disagree.
 	alerts, diskUnknown, err := s.machineAlerts(ctx, now)
@@ -182,6 +186,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		add(it)
 	}
 	fresh(mcp.KindJobsSlow, status0(ctx, s))
+	step(ctx, "attn_machine_alerts")
 
 	// github_sync_stale
 	status, err := s.Store.JobGitHubStatus(ctx)
@@ -223,6 +228,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 
 	// repo_exposed (SPEC.md §3.5): critical when public or fork-PR, a
 	// warning when unknown. Nothing is stopped automatically.
+	step(ctx, "attn_sync")
 	exposed, err := s.repoExposures(ctx)
 	if err != nil {
 		return out, err
@@ -242,17 +248,20 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			Evidence: mcp.Evidence{Exposure: e.State, RunnersAffected: len(e.Machines)}, Next: next})
 	}
 
+	step(ctx, "attn_exposure")
 	// queue_rising
 	fresh(mcp.KindQueueRising, status.LastSuccessAt)
 	if err := s.attentionQueue(ctx, now, add); err != nil {
 		return out, err
 	}
+	step(ctx, "attn_queue")
 
 	// load_high
 	capa, err := s.computeCapacity(ctx, "7d", windows["7d"], nil)
 	if err != nil {
 		return out, err
 	}
+	step(ctx, "attn_load")
 	fresh(mcp.KindLoadHigh, status.LastSuccessAt)
 	for _, p := range append([]api.CapacityPool{capa.Fleet}, capa.Pools...) {
 		load, peak := p.LoadPct, p.PeakHourUtilizationPct

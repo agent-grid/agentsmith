@@ -86,7 +86,9 @@ func slowJobs(jobs []store.JobRecord, now time.Time) (p50, base *float64, n, nb 
 
 // machineAlerts evaluates every live machine, worst first. diskUnknown
 // lists machines with no disk reading (for MCP's checked list).
-func (s *Server) machineAlerts(ctx context.Context, now time.Time) (alerts []api.MachineAlert, diskUnknown []string, err error) {
+// computeMachineAlerts builds the alerts; machineAlerts (steps.go) serves
+// a request's repeat call from its memo.
+func (s *Server) computeMachineAlerts(ctx context.Context, now time.Time) (alerts []api.MachineAlert, diskUnknown []string, err error) {
 	rows, err := s.Store.ListMachines(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -108,7 +110,7 @@ func (s *Server) machineAlerts(ctx context.Context, now time.Time) (alerts []api
 		if err != nil {
 			return nil, nil, err
 		}
-		samples, err := s.Store.UtilSamples(ctx, m.ID, now.Add(-attnDiskSinceLookbck), now)
+		samples, err := s.utilSamples(ctx, m.ID, now.Add(-attnDiskSinceLookbck), now)
 		if err != nil {
 			return nil, nil, err
 		}

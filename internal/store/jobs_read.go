@@ -22,6 +22,11 @@ type JobQuery struct {
 	// Repos, when set, keeps jobs of these repos only (the project filter,
 	// SPEC §7.1); canonical lower-case names.
 	Repos []string
+	// OutsideRunningAfter, when set, keeps only jobs that ran outside the
+	// fleet (hosted or other), started, and did not complete at or before
+	// it: the only ones the Overview's outside-the-fleet series can use
+	// from before its window (issue #189).
+	OutsideRunningAfter time.Time
 }
 
 type JobRecord struct {
@@ -121,6 +126,10 @@ func (s *Store) queryJobs(ctx context.Context, q JobQuery, rules []api.ProviderR
 	}
 	if outside {
 		query += " AND j.ran_on IN ('hosted','other')"
+	}
+	if !q.OutsideRunningAfter.IsZero() {
+		query += " AND j.ran_on IN ('hosted','other') AND j.started_at IS NOT NULL AND (j.completed_at IS NULL OR j.completed_at>?)"
+		args = append(args, q.OutsideRunningAfter.Unix())
 	}
 	if q.ActiveOnly {
 		query += " AND j.status IN ('in_progress','queued','waiting','pending','requested')"
@@ -241,24 +250,66 @@ type JobSample struct {
 }
 
 func (s *Store) JobSamples(ctx context.Context, from, to time.Time) ([]JobSample, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT m.id,m.os,s.t,s.cpu_pct,s.runners_online,s.runners_busy
-		FROM machines m JOIN samples s ON m.id=s.machine_id
-		WHERE m.revoked_at IS NULL AND s.t BETWEEN ? AND ? ORDER BY m.id,s.t`, from.Unix(), to.Unix())
+	// Machine by machine, each a primary-key range already in time order:
+	// the same rows in the same order (machine id, then time) as one join
+	// ORDER BY m.id,s.t, without sorting the window's samples (issue #189).
+	machines, err := s.DB.QueryContext(ctx, `SELECT id,os FROM machines WHERE revoked_at IS NULL ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var samples []JobSample
-	for rows.Next() {
-		var sample JobSample
-		var t int64
-		if err := rows.Scan(&sample.MachineID, &sample.OS, &t, &sample.CPU, &sample.Online, &sample.Busy); err != nil {
+	type machine struct{ id, os string }
+	var ms []machine
+	for machines.Next() {
+		var m machine
+		if err := machines.Scan(&m.id, &m.os); err != nil {
+			machines.Close()
 			return nil, err
 		}
-		sample.T = Time(t)
-		samples = append(samples, sample)
+		ms = append(ms, m)
 	}
-	return samples, rows.Err()
+	machines.Close()
+	if err := machines.Err(); err != nil {
+		return nil, err
+	}
+	var samples []JobSample
+	// The runner counts point into slabs, not one allocation per sample.
+	var slab []int
+	for _, m := range ms {
+		rows, err := s.DB.QueryContext(ctx, `SELECT t,cpu_pct,runners_online,runners_busy FROM samples
+			WHERE machine_id=? AND t BETWEEN ? AND ? ORDER BY t`, m.id, from.Unix(), to.Unix())
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var t int64
+			var cpu float64
+			var online, busy sql.NullInt64
+			if err := rows.Scan(&t, &cpu, &online, &busy); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			sample := JobSample{MachineID: m.id, OS: m.os, T: Time(t), CPU: cpu}
+			if online.Valid || busy.Valid {
+				if cap(slab)-len(slab) < 2 {
+					slab = make([]int, 0, 8192)
+				}
+				if online.Valid {
+					slab = append(slab, int(online.Int64))
+					sample.Online = &slab[len(slab)-1]
+				}
+				if busy.Valid {
+					slab = append(slab, int(busy.Int64))
+					sample.Busy = &slab[len(slab)-1]
+				}
+			}
+			samples = append(samples, sample)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return samples, nil
 }
 
 // JobFleetCounts counts machines and runners for the Overview. A machine
