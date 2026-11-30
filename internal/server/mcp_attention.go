@@ -20,6 +20,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/analytics"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/routing"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -30,7 +31,8 @@ const (
 	attnQueueP95         = 120.0 // seconds
 	attnQueueFactor      = 2.0
 	attnQueueMinJobs     = 10
-	attnQueueWaitCrit    = 10 * time.Minute
+	attnQueueWaitWarn    = 10 * time.Minute // a wait above it is an item: warning
+	attnQueueWaitCrit    = 30 * time.Minute // critical above it (the Overview's queue row too)
 	attnLoadWarn         = 70.0
 	attnLoadCrit         = 100.0
 	attnPeakWarn         = 85.0
@@ -347,7 +349,7 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp
 	}
 	// Every job that has already waited over 10 minutes, with no page
 	// limit: newer queued jobs cannot crowd out the oldest stalled one.
-	queued, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-72 * time.Hour), To: now.Add(-attnQueueWaitCrit), Status: "queued"})
+	queued, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-72 * time.Hour), To: now.Add(-attnQueueWaitWarn), Status: "queued"})
 	if err != nil {
 		return err
 	}
@@ -357,11 +359,12 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp
 		oldest time.Time
 		labels []string
 		repo   string
+		group  string // routing.GroupKey, to find its Overview.waiting group
 	}
 	waits := map[key]*wait{}
 	for _, q := range queued {
 		// An unconfirmed row may have started long ago: not a stalled queue.
-		if q.Unconfirmed || !selfHosted(q.Labels) || now.Sub(q.CreatedAt) <= attnQueueWaitCrit {
+		if q.Unconfirmed || !selfHosted(q.Labels) || now.Sub(q.CreatedAt) <= attnQueueWaitWarn {
 			continue
 		}
 		labels := cleanLabels(q.Labels)
@@ -369,7 +372,7 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp
 		k := key{strings.ToLower(q.Repo), strings.Join(labels, ",")}
 		w := waits[k]
 		if w == nil {
-			w = &wait{oldest: q.CreatedAt, labels: labels, repo: mcp.Clean(q.Repo)}
+			w = &wait{oldest: q.CreatedAt, labels: labels, repo: mcp.Clean(q.Repo), group: routing.GroupKey(q.Repo, q.Labels)}
 			waits[k] = w
 		}
 		w.n++
@@ -377,11 +380,31 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp
 			w.oldest = q.CreatedAt
 		}
 	}
+	if len(waits) == 0 {
+		return nil
+	}
+	// Why they wait: the Overview's per-group explanation, by group key.
+	pic, err := s.waitingPicture(ctx, now)
+	if err != nil {
+		return err
+	}
+	why := map[string]api.WaitingGroup{}
+	for _, g := range pic.now.Groups {
+		why[routing.GroupKey(g.Repo, g.Labels)] = g
+	}
 	for k, w := range waits {
+		sev := mcp.SeverityWarning
+		if now.Sub(w.oldest) > attnQueueWaitCrit {
+			sev = mcp.SeverityCritical
+		}
+		ev := mcp.Evidence{WaitS: secondsSince(now, w.oldest), Jobs: ptr(w.n), RunnersAffected: w.n}
+		if g, ok := why[w.group]; ok {
+			ev.Cause, ev.Matching, ev.Idle, ev.ReservedPossible = mcpWaitWhy(g)
+		}
 		add(mcp.AttentionItem{ID: mcp.KindQueueRising + ":wait:" + shortHash(k.repo+"|"+k.labels), Kind: mcp.KindQueueRising,
-			Severity: mcp.SeverityCritical, Subject: mcp.Subject{Repo: w.repo, Labels: w.labels}, Since: mcp.TimePtr(&w.oldest),
+			Severity: sev, Subject: mcp.Subject{Repo: w.repo, Labels: w.labels}, Since: mcp.TimePtr(&w.oldest),
 			Summary:  fmt.Sprintf("%d job(s) have waited more than 10 minutes for a self-hosted runner; the longest %s.", w.n, humanDur(now.Sub(w.oldest))),
-			Evidence: mcp.Evidence{WaitS: secondsSince(now, w.oldest), Jobs: ptr(w.n), RunnersAffected: w.n},
+			Evidence: ev,
 			Next:     mcp.Next{Tool: "list_jobs", Args: map[string]string{"repo": w.repo, "status": "queued"}}})
 	}
 	return nil
@@ -454,4 +477,25 @@ func rejectedSummary(id, reason string) string {
 		return fmt.Sprintf("The server refuses the agent on machine %s because the agent is newer than the server; upgrade the server. The machine reports nothing until then.", id)
 	}
 	return fmt.Sprintf("The server refuses the agent on machine %s because the agent is too old; upgrade the agent. The machine reports nothing until then.", id)
+}
+
+// mcpWaitWhy is a waiting group's explanation for MCP: codes, ids and
+// numbers; repo, label and reserved-label names cleaned, in their fields.
+func mcpWaitWhy(g api.WaitingGroup) (string, []mcp.WaitMatching, []mcp.WaitIdle, []mcp.WaitReserved) {
+	var matching []mcp.WaitMatching
+	for _, m := range g.Matching {
+		matching = append(matching, mcp.WaitMatching{MachineID: m.MachineID, Runners: m.Runners, Busy: m.Busy,
+			Pressure: nonNil(m.Pressure), Reserved: m.Reserved, ReservedLabels: cleanLabels(m.ReservedLabels),
+			DiskPct: mcp.PctPtr(m.DiskPct), MemPct: mcp.PctPtr(m.MemPct)})
+	}
+	var idle []mcp.WaitIdle
+	for _, it := range g.Idle {
+		idle = append(idle, mcp.WaitIdle{Reason: it.Reason, Runners: it.Runners, OS: it.OS, Arch: it.Arch, Scope: mcp.Clean(it.Scope),
+			Missing: cleanLabels(it.Missing), ReservedLabel: mcp.Clean(it.ReservedLabel)})
+	}
+	var possible []mcp.WaitReserved
+	for _, r := range g.ReservedPossible {
+		possible = append(possible, mcp.WaitReserved{MachineID: r.MachineID, Runners: r.Runners, Labels: nonNil(cleanLabels(r.Labels))})
+	}
+	return g.Cause, matching, idle, possible
 }

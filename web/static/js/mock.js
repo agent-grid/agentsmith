@@ -2,7 +2,7 @@
 // matches internal/api/types.go: field names, nullability and envelopes.
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
-import { WAITING_MODE, waitingOverview, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, classify, queueFields } from './mock_waiting.js';
+import { WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, classify, queueFields } from './mock_waiting.js';
 import { ApiError } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
 import { TS_SUFFIX } from './reach.js';
@@ -767,7 +767,11 @@ function overview(q, mode) {
 function waitingPicture(data, now, only = null) {
   const runners = data.runners
     .filter(r => !hasDrain(runnerMachine(r)) && machineOnline(runnerMachine(r), now) && runnerListening(r, now))
-    .map(r => ({ machine_id: runnerMachine(r).id, scope: r.scope || '', labels: r.labels || r.github_labels || [], busy: runnerBusy(data, r, now) }));
+    .map(r => {
+      const m = runnerMachine(r);
+      return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch), scope: r.scope || '',
+        labels: r.labels || r.github_labels || [], busy: runnerBusy(data, r, now), pressure: { pressure: [] } };
+    });
   const jobs = data.jobs.filter(j => !j.skipped && j.created <= now && j.created >= now - 3 * DAY && j.start > now && (!only || only.has(j.repo)))
     .map(j => ({ repo: j.repo, labels: j.labels || [], created: j.created }));
   return classify(runners, jobs);
@@ -1845,7 +1849,8 @@ export async function handle(method, path, body, mode) {
   if (!state.authed) throw new ApiError(401, 'unauthorized', 'Sign in to continue.');
   if (route === 'GET /api/ui/me') return me();
   if (mode === 'error') throw new ApiError(500, 'internal', 'Mock error: the server could not load this data.');
-  if (mode === WAITING_MODE) {
+  if (WAITING_MODES.includes(mode)) {
+    useFixture(mode);
     if (route === 'GET /api/ui/overview') {
       const only = repoFilter(q);
       return { ...waitingOverview(sampleWindow(windowOf(q)), Date.now(), only), ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE } : {}) };

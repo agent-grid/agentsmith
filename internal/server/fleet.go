@@ -289,6 +289,7 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 		}
 		if mm.Status != api.MachineOffline {
 			mm.Runners.Reserved, mm.IdleCantTake, mm.ReservedLabels = wait.machRes[m.ID], wait.machine[m.ID], wait.machLbl[m.ID]
+			mm.Waiting = wait.machWait[m.ID]
 		}
 		out.Items = append(out.Items, mm)
 	}

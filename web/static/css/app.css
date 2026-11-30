@@ -516,3 +516,5 @@ tr.not-serving:hover > td:not(.keep-contrast), tr.not-serving:focus-within > td:
    so the explanation reads quieter than the count. */
 .att-why { color: var(--as-text-muted); }
 .chart-summary-part { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+/* Why a waiting group waits (#187): its match and idle lines under the row. */
+.att-detail { flex-basis: 100%; margin: -2px 0 2px 26px; color: var(--as-text-muted); font-size: 12px; line-height: 1.45; }

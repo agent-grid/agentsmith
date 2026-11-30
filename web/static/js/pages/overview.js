@@ -14,13 +14,16 @@ import * as dr from '../drain.js';
 import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from '../ghstate.js';
 import { providerName, topProviderName, outsideLabel } from '../providers.js';
 import { setupChecklist, exposureItems } from '../fleetflow.js';
-import { cantTakeWords, groupWords, routingHref, freeWords, reservedWords, RESERVED_RULE } from '../waiting.js';
+import { groupWords, reservedWords, RESERVED_RULE, fleetGroups, askWords, whyLines, waitKind,
+  tileWords, tileIdleWords, causeText, queueRowsPlan } from '../waiting.js';
 
 export const refreshMs = 10000;
 export const title = () => 'Overview';
 
 // A job waiting longer than this makes the attention rows.
 const WAIT_ALERT_S = 60;
+// At most this many waiting groups get their own attention row.
+const MAX_GROUP_ROWS = 3;
 // Overview.running is the live list: active jobs from the last 72 h,
 // independent of the window, capped by the server at this many.
 const LIVE_CAP = 200;
@@ -126,18 +129,44 @@ function attentionItems(d, machines, details, ls) {
       action: { label: 'View machines', href: '#/machines', small: true },
     });
   }
-  if (ls.waiting.length && ls.oldest > WAIT_ALERT_S) {
-    // Jobs waiting while runners sit idle: say how many idle runners can't
-    // take them and why (SPEC.md §7 "Waiting jobs").
-    const w = d.waiting;
-    const why = cantTakeWords(w);
-    const groups = (w && w.groups) || [];
-    const routing = why ? routingHref(w) : null;
+  // One row per self-hosted waiting group (#187): what the jobs ask for,
+  // the runners that match and their machine's pressure, why each idle
+  // runner can't take them. Severity like MCP: over 10 min a warning, over
+  // 30 min critical.
+  const plan = queueRowsPlan(d.waiting, Date.now(), WAIT_ALERT_S, MAX_GROUP_ROWS);
+  const filtered = !!(d.repos && d.repos.length);
+  for (const { g, waitS } of plan.rows) {
+    const [o, r] = g.repo.split('/');
+    items.push({
+      key: `queue:${g.repo}:${(g.labels || []).join(',')}`,
+      kind: waitKind(waitS),
+      what: [h('strong', null, `${g.jobs} job${g.jobs > 1 ? 's' : ''} waiting`), ` · ${g.repo} · `, h('span', { class: 'mono' }, askWords(g))],
+      meta: `Oldest ${fmtDur(waitS)}`,
+      // Under a project filter the idle runners are fleet-wide, like the
+      // Busy runners card: the last line says so.
+      detail: whyLines(g).map((l, i, all) => (filtered && (g.idle || []).length && i === all.length - 1 ? [l, ' ', projects.fleetWide()] : l)),
+      info: [kit.tipFacts([['Labels', h('span', { class: 'mono' }, (g.labels || []).join(', '))], ['Why', causeText(g)]]),
+        (g.matching || []).some(m => (m.pressure || []).length) ? 'Disk, memory, swap and load are agent-reported: the machine sends them.' : null].filter(Boolean),
+      actions: [
+        o && r ? { label: 'Routing', href: `#/repos/${encodeURIComponent(o)}/${encodeURIComponent(r)}?tab=routing`, small: true } : null,
+        ls.allQueued ? { label: 'View queue', href: QUEUE_HREF, small: true } : null,
+      ],
+    });
+  }
+  // GitHub-hosted or unlabelled jobs: one counting row from their own count
+  // and oldest wait, so an old hosted job never hides behind (or raises) the
+  // self-hosted rows. A server without Overview.waiting: the live list.
+  const legacy = !d.waiting && ls.waiting.length;
+  if (plan.other || (legacy && ls.oldest > WAIT_ALERT_S)) {
+    // Hosted jobs have no fleet route: no Routing button, no idle reasons.
+    const groups = legacy ? [] : plan.other.groups;
+    const routing = null;
+    const n = legacy ? ls.waiting.length : plan.other.jobs, oldest = legacy ? ls.oldest : plan.other.oldestS;
     items.push({
       key: 'queue',
-      kind: 'queued', what: [`${liveCount(ls.waiting.length, ls.capped)} job${ls.waiting.length > 1 ? 's' : ''} waiting`,
-        why ? h('span', { class: 'att-why', 'data-scope': 'waiting-why' }, ` · ${why}`) : null],
-      meta: `Oldest ${fmtDur(ls.oldest)}`,
+      kind: waitKind(oldest), what: [`${legacy ? liveCount(n, ls.capped) : n} job${n > 1 ? 's' : ''} waiting`,
+        legacy ? null : h('span', { class: 'att-why', 'data-scope': 'waiting-why' }, ' · GitHub-hosted or unlabelled')],
+      meta: `Oldest ${fmtDur(oldest)}`,
       info: groups.length ? groups.slice(0, 6).map(g => kit.tipFacts([[h('span', { class: 'mono' }, `${g.repo} · ${(g.labels || []).join(', ') || 'no labels'}`), groupWords(g)]])) : null,
       actions: [
         routing ? { label: 'Routing', href: routing, small: true } : null,
@@ -169,7 +198,8 @@ function attention(items) {
       it.meta ? h('span', { class: 'att-meta' }, it.meta) : null,
       it.info ? kit.infoTip(it.info, { label: 'Details', key: it.key }) : null,
       h('span', { class: 'spacer' }),
-      (it.actions || [it.action]).filter(Boolean).map(a => kit.action(a)))));
+      (it.actions || [it.action]).filter(Boolean).map(a => kit.action(a)),
+      it.detail ? h('div', { class: 'att-detail', 'data-scope': `${it.key}:why` }, it.detail.map(l => h('div', null, l))) : null)));
 }
 
 // GitHub sync status for the page header: one compact item, counters in the
@@ -245,7 +275,8 @@ function liveRow(d, ls, fw = () => null) {
         label: 'Busy runners', tag: fw(), value: r.busy, of: `of ${r.online} online`,
         sub: [offlineChip(r.offline, r.offline > 1 ? 'runners' : 'runner'), drainingChip(r.draining),
           r.reserved > 0 ? h('span', { class: 'stat-note', 'data-scope': 'runners-reserved' }, reservedWords(r.reserved, d.waiting && d.waiting.reserved_labels)) : null,
-          freeWords(d.waiting, d.repos) ? h('span', { class: 'stat-note', 'data-scope': 'runners-free' }, freeWords(d.waiting, d.repos)) : null],
+          tileWords(d.waiting) ? h('span', { class: 'stat-note', 'data-scope': 'runners-free' }, tileWords(d.waiting)) : null,
+          tileIdleWords(d.waiting) ? h('span', { class: 'stat-note', 'data-scope': 'runners-idle-why' }, tileIdleWords(d.waiting)) : null],
         meter: kit.gauge({ value: r.online ? (r.busy / r.online) * 100 : null, label: 'Busy runners, share of online' }),
         info: ['Runners running a job now, out of runners whose listener is up.',
           RESERVED_RULE,

@@ -339,7 +339,10 @@ func TestMCPAttention(t *testing.T) {
 			wait = it
 		}
 	}
-	if wait == nil || wait["severity"] != mcp.SeverityCritical || wait["subject"].(map[string]any)["repo"] != "acme/web" ||
+	// Over 10 minutes is a warning, over 30 critical (#187); its cause is a
+	// fixed code.
+	if wait == nil || wait["severity"] != mcp.SeverityWarning || wait["subject"].(map[string]any)["repo"] != "acme/web" ||
+		wait["evidence"].(map[string]any)["cause"] != "no_match" ||
 		strings.Contains(wait["summary"].(string), "acme") {
 		t.Fatalf("queue wait: %v", wait)
 	}
@@ -528,7 +531,7 @@ func TestMCPJobFindings(t *testing.T) {
 	}
 	found := false
 	for _, it := range att.Items {
-		found = found || (strings.HasPrefix(it.ID, mcp.KindQueueRising+":wait:") && it.Severity == mcp.SeverityCritical)
+		found = found || (strings.HasPrefix(it.ID, mcp.KindQueueRising+":wait:") && it.Severity == mcp.SeverityWarning)
 	}
 	if !found {
 		t.Fatal("the 15-minute wait behind 600 newer jobs was missed")

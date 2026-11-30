@@ -12,7 +12,7 @@ import * as ag from '../agent.js';
 import { drainChip } from '../drain.js';
 import { openAddMachine } from '../addmachine.js';
 import { isHighlighted } from '../joined.js';
-import { reservedWords, RESERVED_RULE } from '../waiting.js';
+import { reservedWords, RESERVED_RULE, machineWaitingWords, idleWords, pressureWords } from '../waiting.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Machines';
@@ -87,14 +87,22 @@ function runnersCell(m) {
   const count = h('span', { class: 'nowrap', title: `${m.runners.total} runners in total` },
     String(m.runners.busy), h('span', { class: 'muted' }, ` of ${m.runners.online}`));
   // Short in the cell so the table fits at 1280 px; the tip says it in full.
+  // Its part in the jobs waiting now (#187): runners that match them (and
+  // this machine's pressure), or why its idle runners can't take them.
+  const l = m.latest;
+  const diskPct = l && l.disk_total ? (l.disk_used / l.disk_total) * 100 : null;
+  const waiting = machineWaitingWords(m.waiting);
   const notes = [
-    m.runners.reserved > 0 ? `${m.runners.reserved} reserved` : null,
-    m.idle_cant_take > 0 ? `${m.idle_cant_take} can't take waiting` : null,
+    m.runners.reserved > 0 && !(m.waiting && m.waiting.idle || []).some(it => it.reason === 'release_only') ? `${m.runners.reserved} reserved` : null,
+    waiting || (m.idle_cant_take > 0 ? `${m.idle_cant_take} can't take waiting` : null),
   ].filter(Boolean);
   if (!notes.length) return count;
+  const mw = m.waiting;
   const tip = [
     m.runners.reserved > 0 ? `${reservedWords(m.runners.reserved, m.reserved_labels)}. ${RESERVED_RULE}` : null,
-    m.idle_cant_take > 0 ? `${m.idle_cant_take} idle, can't take the jobs waiting now (labels or repo don't match).` : null,
+    mw && mw.match_runners ? `${mw.match_runners} of its runners can take jobs waiting now, ${mw.match_busy} busy${(mw.pressure || []).length ? `; it is ${pressureWords({ pressure: mw.pressure, disk_pct: diskPct })} (agent-reported)` : ''}.` : null,
+    ...((mw && mw.idle) || []).map(it => `${idleWords(it)}: can't take the jobs waiting now.`),
+    !mw && m.idle_cant_take > 0 ? `${m.idle_cant_take} idle, can't take the jobs waiting now (labels or repo don't match).` : null,
   ].filter(Boolean).join('\n');
   return h('span', { class: ['status-stack', 'end'], 'data-scope': `runners-notes:${m.id}`, title: tip }, count, notes.map(n => h('span', { class: 'muted small runners-note' }, n)));
 }

@@ -470,6 +470,101 @@ type WaitingGroup struct {
 	Eligible     int `json:"eligible"`
 	EligibleBusy int `json:"eligible_busy"`
 	Possible     int `json:"possible"`
+	// Why they wait (SPEC.md §7 "Waiting jobs"). Ask: what the labels ask
+	// for. Cause: one Waiting* code. Matching: per machine, the online
+	// runners that can take them and whether that machine is under
+	// pressure. Idle: every idle runner that can't take them, grouped by
+	// reason and by what it is. Absent for a hosted or unlabelled group.
+	Ask *WaitingAsk `json:"ask,omitempty"`
+	// ReservedPossible: matching org runners (possible) with a reserved
+	// label, per machine; a flag like WaitingMachine.reserved.
+	ReservedPossible []WaitingReserved `json:"reserved_possible,omitempty"`
+	Cause            string            `json:"cause,omitempty"`
+	Matching         []WaitingMachine  `json:"matching,omitempty"`
+	Idle             []WaitingIdle     `json:"idle,omitempty"`
+}
+
+// Waiting causes (WaitingGroup.cause), one per group.
+const (
+	WaitingHosted    = "hosted"         // GitHub-hosted labels: no fleet runner takes it
+	WaitingNoLabels  = "labels_unknown" // its labels are not known yet
+	WaitingNoMatch   = "no_match"       // no online runner matches
+	WaitingOrgOnly   = "org_only"       // only org runners match: group access unknown
+	WaitingIdleMatch = "idle_match"     // a matching runner is idle: GitHub should start one soon
+	WaitingBusy      = "busy"           // every matching runner is busy
+	WaitingSaturated = "saturated"      // every matching runner is busy and a machine of theirs is under pressure
+)
+
+// Machine pressure codes (WaitingMachine.pressure, MachineWaiting.pressure).
+const (
+	PressureDisk   = "disk_full"   // disk at or above 90%
+	PressureMemory = "memory_swap" // memory at or above 90% and at least 1 GiB of swap in use
+	PressureLoad   = "load_high"   // 5-minute load above 100% of its cores
+)
+
+// WaitingAsk is what a waiting group's labels ask for, in GitHub's label
+// words: os ("macOS", "Linux", "Windows") and arch ("X64", "ARM64", "ARM"),
+// "" when the labels name none, and the labels beyond self-hosted, OS and
+// arch.
+type WaitingAsk struct {
+	OS     string   `json:"os,omitempty"`
+	Arch   string   `json:"arch,omitempty"`
+	Labels []string `json:"labels"`
+}
+
+// WaitingMachine is one machine with online runners that match a waiting
+// group, and its latest pressure.
+type WaitingMachine struct {
+	MachineID string   `json:"machine_id"`
+	Machine   string   `json:"machine"`
+	Runners   int      `json:"runners"`
+	Busy      int      `json:"busy"`
+	Pressure  []string `json:"pressure"` // Pressure* codes; empty when none
+	// Reserved: of Runners, those with a reserved label (release-only).
+	// GitHub gives them these jobs too; a flag, never a change to counts or
+	// cause. ReservedLabels names the labels.
+	Reserved       int      `json:"reserved,omitempty"`
+	ReservedLabels []string `json:"reserved_labels,omitempty"`
+	DiskPct        *float64 `json:"disk_pct,omitempty"`
+	MemPct         *float64 `json:"mem_pct,omitempty"`
+	SwapUsed       *uint64  `json:"swap_used,omitempty"` // bytes
+	LoadPct        *float64 `json:"load_pct,omitempty"`  // 5-minute load ÷ cores × 100
+}
+
+// WaitingReserved is a machine's matching org runners with a reserved label.
+type WaitingReserved struct {
+	MachineID string   `json:"machine_id"`
+	Machine   string   `json:"machine"`
+	Runners   int      `json:"runners"`
+	Labels    []string `json:"labels"`
+}
+
+// WaitingIdle is idle runners that can't take a waiting group, by reason
+// (routing Why* codes other than can_take: other_repo, wrong_platform,
+// missing_labels, release_only, org_runner) and what they are: OS and arch
+// (a known label word, else ""),
+// with the repo or org they are registered to (other_repo), the labels
+// they lack (missing_labels) or their reserved label (release_only).
+type WaitingIdle struct {
+	Reason        string   `json:"reason"`
+	Runners       int      `json:"runners"`
+	OS            string   `json:"os"`
+	Arch          string   `json:"arch"`
+	Scope         string   `json:"scope,omitempty"`
+	Missing       []string `json:"missing,omitempty"`
+	ReservedLabel string   `json:"reserved_label,omitempty"`
+}
+
+// MachineWaiting is Machine.waiting: the machine's part in the jobs waiting
+// now. Match counts its online runners that can take a waiting group (and
+// of those, busy), with its pressure; Idle its idle runners that can take
+// none, grouped as in WaitingGroup.idle against the oldest waiting group
+// each is registered for (else the oldest).
+type MachineWaiting struct {
+	MatchRunners int           `json:"match_runners"`
+	MatchBusy    int           `json:"match_busy"`
+	Pressure     []string      `json:"pressure"`
+	Idle         []WaitingIdle `json:"idle"`
 }
 
 // SetupState is Overview.setup: the four Get started steps. Done is stored
@@ -618,9 +713,12 @@ type Machine struct {
 	IdleCantTake int `json:"idle_cant_take,omitempty"`
 	// ReservedLabels: the labels that make this machine's online runners
 	// reserved (Runners.reserved), distinct and sorted.
-	ReservedLabels []string  `json:"reserved_labels,omitempty"`
-	UtilizationPct *float64  `json:"utilization_pct"` // last 24 h
-	Agent          AgentInfo `json:"agent"`           // version, protocol, drift and refusal (§9.1)
+	ReservedLabels []string `json:"reserved_labels,omitempty"`
+	// Waiting: its part in the jobs waiting now (SPEC.md §7 "Waiting
+	// jobs"); absent when nothing self-hosted waits or it is offline.
+	Waiting        *MachineWaiting `json:"waiting,omitempty"`
+	UtilizationPct *float64        `json:"utilization_pct"` // last 24 h
+	Agent          AgentInfo       `json:"agent"`           // version, protocol, drift and refusal (§9.1)
 	// Drain is absent while the machine serves (SPEC.md §3.4). Returning is
 	// an undrain the agent has not reported yet.
 	Drain     *MachineDrain `json:"drain,omitempty"`

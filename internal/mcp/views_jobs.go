@@ -340,7 +340,52 @@ type Evidence struct {
 	SyncError       string `json:"sync_error,omitempty"`
 	Exposure        string `json:"exposure,omitempty"` // repo_exposed: public | fork_pr | unknown
 	RunnersAffected int    `json:"affected"`
+	// The waiting queue item (queue_rising with wait_s): why its jobs wait,
+	// as fixed codes and ids (SPEC.md §7 "Waiting jobs"). Names sit only in
+	// the untrusted structured fields (scope, missing, reserved_label).
+	Cause            string         `json:"cause,omitempty"`
+	ReservedPossible []WaitReserved `json:"reserved_possible,omitempty"`
+	Matching         []WaitMatching `json:"matching,omitempty"`
+	Idle             []WaitIdle     `json:"idle,omitempty"`
 }
+
+// WaitMatching is one machine whose online runners can take the jobs.
+type WaitMatching struct {
+	MachineID string   `json:"machine_id"`
+	Runners   int      `json:"runners"`
+	Busy      int      `json:"busy"`
+	Pressure  []string `json:"pressure"`
+	Reserved  int      `json:"reserved,omitempty"`
+	// ReservedLabels: cleaned; agent or GitHub text.
+	ReservedLabels []string `json:"reserved_labels,omitempty"`
+	DiskPct        *Pct     `json:"disk_pct,omitempty"`
+	MemPct         *Pct     `json:"mem_pct,omitempty"`
+}
+
+// WaitReserved is a machine's matching org runners with a reserved label.
+type WaitReserved struct {
+	MachineID string   `json:"machine_id"`
+	Runners   int      `json:"runners"`
+	Labels    []string `json:"labels"`
+}
+
+// WaitIdle is idle runners that can't take the jobs, by reason.
+type WaitIdle struct {
+	Reason        string   `json:"reason"`
+	Runners       int      `json:"runners"`
+	OS            string   `json:"os"`
+	Arch          string   `json:"arch"`
+	Scope         string   `json:"scope,omitempty"`
+	Missing       []string `json:"missing,omitempty"`
+	ReservedLabel string   `json:"reserved_label,omitempty"`
+}
+
+// Waiting causes, idle reasons and pressure codes (SPEC.md §7).
+var (
+	WaitCauses    = []string{"hosted", "labels_unknown", "no_match", "org_only", "idle_match", "busy", "saturated"}
+	WaitReasons   = []string{"org_runner", "release_only", "wrong_platform", "missing_labels", "other_repo"}
+	WaitPressures = []string{"disk_full", "memory_swap", "load_high"}
+)
 
 // Next names the tool call that shows more.
 type Next struct {
@@ -548,6 +593,24 @@ var AttentionSchema = Obj(map[string]Schema{
 			"disk_pct": Num(""), "agent_version": Str(""), "server_version": Str(""), "rejected": Str(""),
 			"since_success_s": Int(""), "sync_error": Str(""), "exposure": Enum("repo_exposed: why.", "public", "fork_pr", "unknown"),
 			"affected": Int("Runners, jobs or machines affected."),
+			"cause":    Enum("Waiting item: why its jobs wait.", WaitCauses...),
+			"matching": Arr(Obj(map[string]Schema{
+				"machine_id": Str("Machine id (m_…)."), "runners": Int("Online runners there that can take the jobs."), "busy": Int(""),
+				"pressure": Arr(Enum("", WaitPressures...), "Agent-reported: disk at or above 90%; memory at or above 90% with 1 GiB of swap in use; 5-minute load above 100% of cores."),
+				"disk_pct": Num("Agent-reported."), "mem_pct": Num("Agent-reported."),
+				"reserved":        Int("Of runners, those with a reserved (release-only) label: these jobs can run on them."),
+				"reserved_labels": Arr(Untrusted(""), "The reserved labels."),
+			}, "machine_id", "runners", "busy", "pressure"), "Waiting item: machines whose runners match."),
+			"reserved_possible": Arr(Obj(map[string]Schema{
+				"machine_id": Str("Machine id (m_…)."), "runners": Int(""), "labels": Arr(Untrusted(""), "The reserved labels."),
+			}, "machine_id", "runners", "labels"), "Waiting item: matching org runners with a reserved label (possible: group access unknown)."),
+			"idle": Arr(Obj(map[string]Schema{
+				"reason": Enum("", WaitReasons...), "runners": Int(""),
+				"os":    Enum("GitHub's OS label word; empty when the agent reported another.", "", "macOS", "Linux", "Windows"),
+				"arch":  Enum("GitHub's arch label word; empty when the agent reported another.", "", "X64", "ARM64", "ARM"),
+				"scope": Untrusted("other_repo: the repo or org they are registered to."), "missing": Arr(Untrusted(""), "missing_labels: the labels they lack."),
+				"reserved_label": Untrusted("release_only: the label that reserves them."),
+			}, "reason", "runners", "os", "arch"), "Waiting item: idle runners that can't take the jobs, by reason."),
 		}, "affected"),
 		"next": Obj(map[string]Schema{"tool": Str(""), "args": Schema{"type": "object"}}, "tool", "args"),
 	}, "id", "kind", "severity", "subject", "summary", "evidence", "next"), "Most severe first."),
