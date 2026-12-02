@@ -31,6 +31,12 @@ import { trendSummary, trendChart, trendData, daysBeforeHistory, TREND_SERIES } 
 // history reaches back 60 days, Overview.windows).
 const OVERVIEW_WINDOWS = ['1h', '24h', '7d', '14d', '30d', '90d'];
 const WINDOW_DAYS = { '7d': 7, '14d': 14, '30d': 30, '90d': 90 };
+// Drill-downs to the Jobs page carry the Overview's window; Jobs goes back
+// 30 days, so past that they open its last 30 days and say so.
+function jobsLink(win) {
+  const ok = ui.WINDOWS.includes(win);
+  return { win: ok ? win : '30d', note: ok ? null : 'opens the Jobs page for the last 30 days, its longest window' };
+}
 // The window's length in ms.
 const WINDOW_MS = { '1h': 3600e3, '24h': 86400e3, '7d': 7 * 86400e3, '14d': 14 * 86400e3, '30d': 30 * 86400e3, '90d': 90 * 86400e3 };
 // Sample-based numbers cover less than the window (Overview.sample_window).
@@ -397,9 +403,10 @@ function shareOf(d) {
 function providersPanel(d, win) {
   const { providers, totalS } = minutesSplit(d);
   if (!providers.length) return null;
-  const jobsHref = p => `#/jobs?window=${encodeURIComponent(win)}&provider=${encodeURIComponent(p.provider)}`;
+  const jl = jobsLink(win);
+  const jobsHref = p => `#/jobs?window=${encodeURIComponent(jl.win)}&provider=${encodeURIComponent(p.provider)}`;
   const cols = [
-    { label: 'Provider', cell: p => h('a', { href: jobsHref(p) }, p.name || providerName(p.provider)) },
+    { label: 'Provider', cell: p => h('a', { href: jobsHref(p), title: jl.note }, p.name || providerName(p.provider)) },
     { label: 'Jobs', num: true, cell: p => (isNum(p.jobs) ? fmtNum(p.jobs, 0) : kit.dash()) },
     { label: 'Minutes', num: true, cell: p => minText(p.secs) },
     { label: 'Share of runner minutes', num: true, cell: p => shareText(p.secs, totalS) || kit.dash() },
@@ -437,7 +444,7 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
       kit.statTile({
         // Under a filter the title names it, like the chip.
         label: scope ? `Fleet jobs · ${scope}` : 'Fleet jobs', value: isNum(j.count) ? fmtNum(j.count) : null,
-        href: `#/jobs?window=${encodeURIComponent(win)}&provider=fleet`,
+        href: `#/jobs?window=${encodeURIComponent(jobsLink(win).win)}&provider=fleet`, hrefNote: jobsLink(win).note,
         sub: isNum(j.success_pct) ? [h('span', { class: 'mono' }, fmtPct(j.success_pct, 1)), ' success'] : null,
         info: 'Jobs that ran on this fleet. Success: success ÷ (success + failure + timed out); cancelled is left out.',
       }),
@@ -654,9 +661,10 @@ function queueTrendPanel(d, win) {
   const box = h('div', { class: 'trend-box' });
   const data = trendData(days);
   const before = daysBeforeHistory(days, d.history_start);
-  const legendRow = legend([...TREND_SERIES].reverse().map(sr => [`trend-${sr.cls}`, sr.label]).concat([['trend-n', 'Jobs per day']]));
+  const legendRow = legend([...TREND_SERIES].reverse().map(sr => [`trend-${sr.cls}`, sr.label]).concat([['trend-n', 'Fleet jobs per day']]));
   const head = [h('h2', null, `Queue time per day · ${words}`), kit.infoTip([
     'Queue time: from GitHub creating a job to a runner starting it, for fleet jobs (the same jobs as the queue tile), by the UTC day each was created.',
+    'The slowest day is the whole day (not today) with at least 20 fleet jobs whose 95th percentile was highest.',
     'Median, 95th and 99th percentile per day, on a log scale (1s, 10s, 1m, 10m, 1h): seconds and minutes both stay readable. The bars below are how many jobs each day had.',
     'A day without jobs is a gap, never zero. The first and last days are partial.',
     before ? 'Shaded: before job history starts, no records.' : 'Job records are kept indefinitely; machine samples 7 days.',
@@ -771,8 +779,8 @@ export function view(ctx, data) {
     true));
 
   // The Jobs page goes back 30 days.
-  const jobsWin = ui.WINDOWS.includes(win) ? win : '30d';
-  const allJobs = kit.action({ label: 'View all jobs', href: `#/jobs?window=${encodeURIComponent(jobsWin)}`, icon: 'arrow-right', small: true });
+  const jl = jobsLink(win);
+  const allJobs = kit.action({ label: jl.note ? 'View jobs, last 30 days' : 'View all jobs', href: `#/jobs?window=${encodeURIComponent(jl.win)}`, icon: 'arrow-right', small: true });
   let recentBody;
   if (recent.length) recentBody = recentTable(recent);
   else if (!d.github.configured) recentBody = kit.emptyState({ text: 'No jobs yet.', action: { label: 'Connect GitHub', href: CONNECT_HREF, small: true }, inline: true });

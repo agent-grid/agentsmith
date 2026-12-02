@@ -547,3 +547,36 @@ func (s *Store) OldestJob(ctx context.Context, repos ...string) (*time.Time, err
 	}
 	return NullTime(oldest), nil
 }
+
+// FleetStartsByDay counts the fleet jobs (not skipped) that started in
+// [from, to], per day since origin (index (started_at − origin) / 24 h),
+// whenever they were created: a job created before the window that starts
+// inside it counts (SPEC.md §5.2, Overview.queue_trend jobs_started). Jobs
+// are looked up from createdFrom, a bound for the index: GitHub drops a job
+// no runner picked up within 24 hours, so the caller passes from − 72 h,
+// like the Overview's live jobs. repos: the project filter, canonical names.
+func (s *Store) FleetStartsByDay(ctx context.Context, origin, createdFrom, from, to time.Time, repos ...string) (map[int]int, error) {
+	filter := ""
+	args := []any{origin.Unix(), createdFrom.Unix(), to.Unix(), from.Unix(), to.Unix()}
+	if len(repos) > 0 {
+		filter = " AND repo IN (" + strings.TrimSuffix(strings.Repeat("?,", len(repos)), ",") + ")"
+		for _, r := range repos {
+			args = append(args, strings.ToLower(r))
+		}
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT (started_at-?)/86400, COUNT(*) FROM jobs INDEXED BY jobs_by_created
+	WHERE created_at BETWEEN ? AND ? AND started_at BETWEEN ? AND ? AND conclusion<>'skipped' AND ran_on='fleet'`+filter+` GROUP BY 1`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := make(map[int]int)
+	for rows.Next() {
+		var i, n int
+		if err := rows.Scan(&i, &n); err != nil {
+			return nil, err
+		}
+		counts[i] = n
+	}
+	return counts, rows.Err()
+}

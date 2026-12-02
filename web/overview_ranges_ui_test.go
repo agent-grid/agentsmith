@@ -37,6 +37,7 @@ console.log(qt.dayText(days[4]));
 console.log(qt.dayText(days[3]));
 console.log("before history " + qt.daysBeforeHistory(days, "2026-11-19T09:30:00Z"));
 console.log(qt.trendSummary(days, { queue_p50_s: 11, queue_p95_s: 95, queue_p99_s: 290 }).textContent.replace(/\s+/g, " ").replace(/ \)/g, ")").trim());
+console.log("utc on chart " + all.some(n => n.tag === "text" && /UTC/.test(n.textContent)));
 process.exit(0);`)
 	want := strings.Join([]string{
 		"classes are space-separated: true",
@@ -44,10 +45,11 @@ process.exit(0);`)
 		"dots 12",
 		"no history 1 true",
 		"bars 4",
-		"21 Nov · no jobs",
-		"20 Nov · 52 jobs · median 10s · 95th 1m 30s · 99th 5m 00s",
+		"21 Nov (UTC) · no jobs",
+		"20 Nov (UTC) · 52 jobs · median 10s · 95th 1m 30s · 99th 5m 00s",
 		"before history 2",
-		"Median 11s · 95th 1m 35s · 99th 4m 50s · over 158 started fleet jobs · slowest day 23 Nov (95th 3m 20s)",
+		"Median 11s · 95th 1m 35s · 99th 4m 50s · over 158 started fleet jobs · slowest day 22 Nov (95th 1m 40s)",
+		"utc on chart true",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -116,5 +118,95 @@ func TestOverviewLongWindowWords(t *testing.T) {
 	}
 	if strings.Contains(s, "ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS)") {
 		t.Error("the Overview window picker still offers only the sample windows")
+	}
+}
+
+// The trend's scale reaches the data (Codex review of #214): waits of 24 h
+// and 48 h sit at different heights, and the top tick names the top.
+// Slowest day (slot 2): whole days with at least 20 jobs only.
+func TestQueueTrendScaleAndSlowestDay(t *testing.T) {
+	dir := t.TempDir()
+	dom := filepath.Join(dir, "dom.mjs")
+	if err := os.WriteFile(dom, []byte(fakeDOM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := runJS(t, `await import("`+filepath.ToSlash(dom)+`");
+const qt = await import("./js/queuetrend.js");
+const day = (d, n, p50, p95, p99, extra = {}) => ({ day: "2026-11-" + d, jobs_started: n, n, p50_s: p50, p95_s: p95, p99_s: p99, ...extra });
+const days = [day("20", 30, 60, 3600, 86400), day("21", 30, 120, 7200, 172800)];
+const svg = qt.trendChart(document.createElement("div"), days, {});
+const all = []; const walk = n => { all.push(n); (n.kids || []).forEach(walk); }; walk(svg);
+const p99 = all.filter(n => n.tag === "circle" && n.attrs.class === "trend-dot p99").map(n => n.attrs.cy);
+console.log("24h and 48h at different heights " + (p99.length === 2 && p99[0] !== p99[1]));
+const labels = all.filter(n => n.tag === "text").map(n => n.textContent);
+console.log("top tick " + qt.logTop(172800) + " labelled " + labels.includes("2d") + ", 1d too " + labels.includes("1d"));
+console.log("logTop 5 days " + qt.logTop(5 * 86400) + ", 100 days " + qt.logTop(100 * 86400));
+const slow = d => (qt.slowestDay(d) || { day: "none" }).day;
+console.log("slowest " + slow([
+  day("20", 25, 5, 100, 200), day("21", 19, 5, 900, 900),   // too few jobs
+  day("22", 40, 5, 300, 600), day("23", 50, 5, 999, 999, { partial: true }), // today
+]));
+console.log("none qualify " + slow([day("21", 3, 5, 900, 900), day("22", 50, 5, 100, 100, { partial: true })]));
+process.exit(0);`)
+	want := strings.Join([]string{
+		"24h and 48h at different heights true",
+		"top tick 172800 labelled true, 1d too true",
+		"logTop 5 days 604800, 100 days 8640000",
+		"slowest 2026-11-22",
+		"none qualify none",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// ?mock=waiting shows the trend and the history note at 14d and 30d, as
+// ?mock=1 does (slot 2 review of #214).
+func TestMockWaitingLongWindows(t *testing.T) {
+	got := runJS(t, `
+const store = new Map();
+globalThis.window = globalThis;
+globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
+globalThis.sessionStorage = globalThis.localStorage;
+Object.defineProperty(globalThis, "location", { value: { search: "?mock=waiting", hash: "#/overview" } });
+const { handle } = await import("./js/mock.js");
+for (const w of ["7d", "14d", "30d"]) {
+  const ov = await handle("GET", "/api/ui/overview?window=" + w, undefined, "waiting");
+  const hs = Date.parse(ov.history_start);
+  const before = ov.queue_trend.filter(d => d.day < ov.history_start.slice(0, 10));
+  console.log(w + ": trend " + ov.queue_trend.length + ", history inside " + (hs > Date.now() - (parseInt(w) * 86400e3)) +
+    ", gaps before it " + before.every(d => d.n === 0 && d.p50_s === null) + ", data after " + ov.queue_trend.some(d => d.n > 0));
+}
+process.exit(0);`)
+	want := strings.Join([]string{
+		"7d: trend 0, history inside false, gaps before it true, data after false",
+		"14d: trend 15, history inside true, gaps before it true, data after true",
+		"30d: trend 31, history inside true, gaps before it true, data after true",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Past 30 days the Overview's drill-downs open Jobs for its last 30 days
+// and say so; up to 30 days they carry the window (Codex review of #214).
+func TestOverviewJobsLinksCarryTheWindow(t *testing.T) {
+	src, err := os.ReadFile("static/js/pages/overview.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(src)
+	for _, want := range []string{
+		"function jobsLink(win)",
+		"`#/jobs?window=${encodeURIComponent(jobsLink(win).win)}&provider=fleet`, hrefNote: jobsLink(win).note",
+		"`#/jobs?window=${encodeURIComponent(jl.win)}&provider=${encodeURIComponent(p.provider)}`",
+		"jl.note ? 'View jobs, last 30 days' : 'View all jobs'",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("overview.js: no %q", want)
+		}
+	}
+	if strings.Contains(s, "`#/jobs?window=${encodeURIComponent(win)}") {
+		t.Error("overview.js still links to Jobs with the raw Overview window")
 	}
 }

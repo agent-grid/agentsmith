@@ -231,7 +231,13 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 	out.Jobs = fleet.Summary()
 	step(ctx, "job_stats")
 	if d >= 14*24*time.Hour {
-		out.QueueTrend = analytics.QueueTrend(records, from, now)
+		// Starts by start time: a job created before the window that starts
+		// in it counts (looked up from 72 h before, like live jobs).
+		starts, err := s.Store.FleetStartsByDay(ctx, analytics.TrendOrigin(from), from.Add(-72*time.Hour), from, now, repos...)
+		if err != nil {
+			return out, err
+		}
+		out.QueueTrend = analytics.QueueTrend(records, starts, from, now)
 		step(ctx, "queue_trend")
 	}
 	out.Timeseries = overviewSeries(sfrom, sd, starts, weights)
@@ -263,12 +269,16 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 			}
 			inSeries = records
 		} else {
-			// A longer window already holds them: the 7-day answer's jobs.
+			// A longer window already holds them: the 7-day answer's jobs,
+			// split on whole seconds exactly as the store's queries above
+			// (created_at >= sfrom, and >= sfrom − 72 h, as Unix seconds), so
+			// a clock with a fraction of a second gives the same buckets.
+			lo, hi := sfrom.Add(-72*time.Hour).Unix(), sfrom.Unix()
 			for _, j := range records {
-				switch {
-				case !j.CreatedAt.Before(sfrom):
+				switch c := j.CreatedAt.Unix(); {
+				case c >= hi:
 					inSeries = append(inSeries, j)
-				case !j.CreatedAt.Before(sfrom.Add(-72 * time.Hour)):
+				case c >= lo:
 					earlier = append(earlier, j)
 				}
 			}

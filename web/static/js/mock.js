@@ -2,7 +2,7 @@
 // matches internal/api/types.go: field names, nullability and envelopes.
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
-import { WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, classify, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
+import { WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, classify, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { ApiError } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
 import { TS_SUFFIX } from './reach.js';
@@ -610,7 +610,10 @@ function offeredWindows(oldest, now) {
 // Overview.queue_trend (SPEC.md §5.2): one entry per UTC day of the window.
 // n and the percentiles from the fleet jobs created that day that have
 // started (the queue tile's population); a day with none is a gap (null).
-function queueTrend(all, from, now) {
+// starts: fleet jobs (any creation time) that started in [from, now], by
+// start day, as the server's FleetStartsByDay; the percentiles keep the
+// window's jobs by creation day.
+function queueTrend(all, from, now, starts = []) {
   const dayOf = t => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); };
   const first = dayOf(from), last = dayOf(now);
   const days = [];
@@ -618,12 +621,9 @@ function queueTrend(all, from, now) {
   const at = t => days[Math.floor((dayOf(t) - first) / DAY)];
   for (const j of all) {
     if (j.conclusion === 'skipped') continue;
-    if (j.started_at) {
-      const st = Date.parse(j.started_at);
-      if (st >= from && st <= now && at(st)) at(st).started++;
-    }
     if (j.ran_on === 'fleet' && typeof j.queue_s === 'number' && at(Date.parse(j.created_at))) at(Date.parse(j.created_at)).q.push(j.queue_s);
   }
+  for (const st of starts) if (st >= from && st <= now && at(st)) at(st).started++;
   return days.map((d, i) => {
     const out = { day: new Date(d.t).toISOString().slice(0, 10), jobs_started: d.started, n: d.q.length,
       p50_s: pctl(d.q, 50), p95_s: pctl(d.q, 95), p99_s: pctl(d.q, 99) };
@@ -788,7 +788,10 @@ function overview(q, mode) {
     windows: offeredWindows(allOldest, now),
     sample_window: win,
     history_start: oldest === null ? null : iso(oldest),
-    queue_trend: OVERVIEW_WIN[jobWin] >= 14 * 86400 ? queueTrend(all, jobFrom, now) : [],
+    queue_trend: OVERVIEW_WIN[jobWin] >= 14 * 86400
+      ? queueTrend(all, jobFrom, now, jobsInWindow(data, jobFrom - 3 * DAY, now)
+        .filter(j => inFilter(only, j.repo) && j.ran_on === 'fleet' && j.conclusion !== 'skipped' && j.started_at).map(j => Date.parse(j.started_at)))
+      : [],
     machines: mc,
     runners: rc,
     jobs: summary(fleet),
@@ -1959,7 +1962,9 @@ export async function handle(method, path, body, mode) {
     if (route === 'GET /api/ui/overview') {
       const only = repoFilter(q);
       const w = overviewWindowOf(q);
-      return { ...waitingOverview(sampleWindow(w), Date.now(), only), window: w, sample_window: sampleWindow(w), windows: offeredWindows(null, 0), history_start: null, queue_trend: [],
+      const now = Date.now();
+      return { ...waitingOverview(sampleWindow(w), now, only), window: w, sample_window: sampleWindow(w), windows: offeredWindows(null, 0),
+        history_start: waitingHistoryStart(now), queue_trend: waitingTrend(OVERVIEW_WIN[w] * S, now, only),
         ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE } : {}) };
     }
     if (route === 'GET /api/ui/machines') return waitingMachines(Date.now(), repoFilter(q));

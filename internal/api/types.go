@@ -751,12 +751,12 @@ type JobSummary struct {
 // runner sample in the bucket (none added yet, all offline, drained or with
 // unknown counts); 0 means sampled and nothing busy or online. Unknown is
 // null, never 0.
-// QueueDay is one UTC day of Overview.queue_trend. N, P50S, P95S and P99S
-// describe the queue time of the fleet jobs created that day that have
-// started (the population of the Overview's queue tile); the percentiles
-// are null when N is 0, a gap, never 0. JobsStarted counts every job that
-// started that day (as timeseries jobs_started). Partial: the day is cut by
-// the window's start or is today.
+// QueueDay is one UTC day of Overview.queue_trend. Both counts are fleet
+// jobs. N, P50S, P95S and P99S: the queue time of the fleet jobs created
+// that day that have started (the population of the Overview's queue tile);
+// the percentiles are null when N is 0, a gap, never 0. JobsStarted: the
+// fleet jobs that started that day, whenever created. Partial: the day is
+// cut by the window's start or is today.
 type QueueDay struct {
 	Day         string   `json:"day"` // YYYY-MM-DD, UTC
 	JobsStarted int      `json:"jobs_started"`

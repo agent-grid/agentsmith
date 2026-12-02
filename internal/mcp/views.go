@@ -394,8 +394,8 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	"history_start": timeS("When the oldest job record was created (of the filtered repos with repos); absent with none. A window starting earlier holds less job history than its name."),
 	"queue_trend": Arr(Obj(map[string]Schema{
 		"day":          Str("UTC date, YYYY-MM-DD."),
-		"jobs_started": Int("Jobs that started that day, any runner."),
-		"n":            Int("Fleet jobs created that day that have started: the queue times' count."),
+		"jobs_started": Int("Fleet jobs that started that day (UTC), whenever they were created."),
+		"n":            Int("Fleet jobs created that day (UTC) that have started: the count behind p50_s, p95_s and p99_s."),
 		"p50_s":        Int("Absent when n is 0: no data, not 0."), "p95_s": Int(""), "p99_s": Int(""),
 		"partial": Bool("The day is cut by the window's start, or is today."),
 	}, "day", "jobs_started", "n"), "Daily queue time, oldest first; for windows of 14d and more."),

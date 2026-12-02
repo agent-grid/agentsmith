@@ -221,3 +221,90 @@ func TestOverviewLiveShapedTimings(t *testing.T) {
 		}
 	}
 }
+
+// The same sample bucket gives the same outside-the-fleet number at 7d and
+// at 30d (Codex review of #214): with a clock half past the second, hosted
+// jobs created exactly on the 72-hour lookback and on the series' start,
+// running into it, count the same in both.
+func TestOverviewOutsideSeriesSameAt7dAnd30d(t *testing.T) {
+	s := jobTestServer(t, false)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 1, 12, 0, 0, 500_000_000, time.UTC) // half past the second
+	s.Now = func() time.Time { return at }
+	if err := s.Store.PutSecret(ctx, store.SecretGitHubToken, "ghp_TESTTOKENNOTREAL"); err != nil {
+		t.Fatal(err)
+	}
+	sfrom := at.Add(-7 * 24 * time.Hour)
+	hosted := func(id int, created, done time.Time) {
+		t.Helper()
+		if _, err := s.Store.DB.Exec(`INSERT INTO jobs(id,run_id,repo,name,status,conclusion,created_at,started_at,completed_at,ran_on,runner_name,runner_group_name,labels_json)
+			VALUES (?,?,'acme/web','release','completed','success',?,?,?,'hosted','GitHub Actions 2','GitHub Actions','["ubuntu-latest"]')`,
+			id, id, created.Unix(), created.Unix(), done.Unix()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hosted(1, time.Unix(sfrom.Add(-72*time.Hour).Unix(), 0), sfrom.Add(30*time.Minute)) // on the lookback boundary
+	hosted(2, time.Unix(sfrom.Unix(), 0), sfrom.Add(40*time.Minute))                    // on the series' start
+	hosted(3, time.Unix(sfrom.Unix()-1, 0), sfrom.Add(20*time.Minute))                  // a second before it
+	week, err := s.computeOverview(ctx, "7d", overviewWindows["7d"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	month, err := s.computeOverview(ctx, "30d", overviewWindows["30d"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(week.Timeseries) == 0 || week.Timeseries[0].OutsideBusyRunners == nil || *week.Timeseries[0].OutsideBusyRunners == 0 {
+		t.Fatalf("7d: no outside runners in the first bucket: %+v", week.Timeseries[:1])
+	}
+	for i := range week.Timeseries {
+		a, b := week.Timeseries[i].OutsideBusyRunners, month.Timeseries[i].OutsideBusyRunners
+		if (a == nil) != (b == nil) || (a != nil && *a != *b) {
+			t.Fatalf("bucket %d (%s): 7d %v, 30d %v outside runners", i, week.Timeseries[i].T.Format(time.RFC3339), deref(a), deref(b))
+		}
+	}
+}
+
+func deref(p *float64) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+// Daily starts count by start time (Codex review of #214): a fleet job
+// created a minute before the window that starts inside it counts on its
+// start day; the percentiles keep the jobs created in the window. The same
+// numbers reach MCP fleet_summary.
+func TestOverviewTrendStartsByStartTime(t *testing.T) {
+	s := jobTestServer(t, false)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	s.Now = func() time.Time { return at }
+	from := at.Add(-14 * 24 * time.Hour)
+	fleet := func(id int, created, started time.Time) {
+		t.Helper()
+		if _, err := s.Store.DB.Exec(`INSERT INTO jobs(id,run_id,repo,name,status,conclusion,created_at,started_at,completed_at,ran_on,runner_name,labels_json)
+			VALUES (?,?,'acme/web','test','completed','success',?,?,?,'fleet','build-1-r1','["self-hosted"]')`,
+			id, id, created.Unix(), started.Unix(), started.Add(time.Minute).Unix()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fleet(1, from.Add(-time.Minute), from.Add(2*time.Minute)) // created before the window
+	fleet(2, from.Add(time.Minute), from.Add(2*time.Minute))
+	ov, err := s.computeOverview(ctx, "14d", overviewWindows["14d"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := ov.QueueTrend[0]
+	if first.JobsStarted != 2 || first.N != 1 || first.P50S == nil || *first.P50S != 60 {
+		t.Fatalf("first day: %+v (want 2 started, n 1 with a 60 s queue)", first)
+	}
+	total := 0
+	for _, d := range ov.QueueTrend {
+		total += d.JobsStarted
+	}
+	if total != 2 {
+		t.Fatalf("%d starts over the window, want 2", total)
+	}
+}
