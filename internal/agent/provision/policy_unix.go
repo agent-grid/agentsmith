@@ -12,6 +12,8 @@ import (
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 )
 
+var enableRunnerHost = func(string) error { return nil }
+
 func defaultPath() string {
 	if runtime.GOOS == "darwin" {
 		return "/Library/Application Support/agentsmith/provision.json"

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -17,11 +18,15 @@ import (
 const installRecordName = "install.json"
 
 type installRecord struct {
-	Agent   installAccount `json:"agent"`
-	Machine installFileID  `json:"machine_id"`
-	Home    string         `json:"home"`
-	HomeID  installFileID  `json:"home_id"`
-	BinDir  installFileID  `json:"bin_dir_id"`
+	Agent     installAccount  `json:"agent"`
+	Machine   installFileID   `json:"machine_id"`
+	Home      string          `json:"home"`
+	HomeID    installFileID   `json:"home_id"`
+	BinDir    installFileID   `json:"bin_dir_id"`
+	Runner    *installAccount `json:"runner,omitempty"`
+	HostID    *installFileID  `json:"runner_host_id,omitempty"`
+	RunnersID *installFileID  `json:"runners_id,omitempty"`
+	WorkID    *installFileID  `json:"work_id,omitempty"`
 }
 
 type installFileID struct {
@@ -41,7 +46,7 @@ func scopedSCMEntry(parent windows.Handle, name string, access, disposition uint
 	}
 	attrs := windows.OBJECT_ATTRIBUTES{
 		Length: uint32(unsafe.Sizeof(windows.OBJECT_ATTRIBUTES{})), RootDirectory: parent,
-		ObjectName: ntName, Attributes: windows.OBJ_CASE_INSENSITIVE, SecurityDescriptor: sd,
+		ObjectName: ntName, Attributes: windows.OBJ_CASE_INSENSITIVE | windows.OBJ_DONT_REPARSE, SecurityDescriptor: sd,
 	}
 	opts := uint32(windows.FILE_OPEN_REPARSE_POINT | windows.FILE_SYNCHRONOUS_IO_NONALERT)
 	if dir {
@@ -155,7 +160,7 @@ func loadInstallRecord(machine windows.Handle) (installRecord, error) {
 	}
 	file := os.NewFile(uintptr(handle), installRecordName)
 	defer file.Close()
-	if err := inspectSCMFileACL(handle, installOwnsSCMFile, installOwnsSCMFile, ^uint32(0)); err != nil {
+	if err := inspectSCMFileACL(handle, installOwnsSCMFile, installOwnsSCMFile, fileMutation); err != nil {
 		return installRecord{}, err
 	}
 	if err := requireProtectedSCMDACL(handle); err != nil {
@@ -170,7 +175,9 @@ func loadInstallRecord(machine windows.Handle) (installRecord, error) {
 		return installRecord{}, err
 	}
 	var record installRecord
-	if len(body) > 4096 || json.Unmarshal(body, &record) != nil || !accountName.MatchString(record.Agent.Name) || record.Agent.Role != "agent" {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if len(body) > 4096 || dec.Decode(&record) != nil || dec.Decode(new(any)) != io.EOF || !accountName.MatchString(record.Agent.Name) || record.Agent.Role != "agent" {
 		return installRecord{}, errors.New("invalid Agent Smith installation record")
 	}
 	want, err := scmEntryID(machine, true)
@@ -185,7 +192,17 @@ func writeInstallRecord(machine windows.Handle, record installRecord) error {
 	if err != nil {
 		return err
 	}
-	sd, err := windows.SecurityDescriptorFromString("O:BAD:P(A;;FA;;;BA)(A;;FA;;;SY)")
+	sddl := "O:BAD:P(A;;FA;;;BA)(A;;FA;;;SY)"
+	if record.Runner != nil {
+		for _, id := range []string{record.Agent.SID, record.Runner.SID} {
+			sid, err := windows.StringToSid(id)
+			if err != nil {
+				return err
+			}
+			sddl += "(A;;FR;;;" + sid.String() + ")"
+		}
+	}
+	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
 		return err
 	}
@@ -207,21 +224,21 @@ func writeInstallRecord(machine windows.Handle, record installRecord) error {
 	if err := file.Sync(); err != nil {
 		return err
 	}
-	if err := renameSCMEntry(handle, installRecordName); err != nil {
+	if err := renameSCMRecord(handle, machine, record.Runner != nil); err != nil {
 		return err
 	}
 	complete = true
 	return nil
 }
 
-func renameSCMEntry(handle windows.Handle, name string) error {
+func renameSCMRecord(handle, parent windows.Handle, replace bool) error {
 	type renameInfo struct {
-		replace uint32 // disabled: the destination must not exist
+		replace uint32
 		root    windows.Handle
 		length  uint32
 		name    uint16
 	}
-	u16, err := windows.UTF16FromString(name)
+	u16, err := windows.UTF16FromString(installRecordName)
 	if err != nil {
 		return err
 	}
@@ -230,7 +247,10 @@ func renameSCMEntry(handle windows.Handle, name string) error {
 	size := unsafe.Sizeof(info) + uintptr(len(u16)*2)
 	buf := make([]byte, size)
 	data := (*renameInfo)(unsafe.Pointer(&buf[0]))
-	// A simple name and a null RootDirectory mean the handle's own parent.
+	data.root = parent
+	if replace {
+		data.replace = 1
+	}
 	data.length = uint32(len(u16) * 2)
 	copy(unsafe.Slice(&data.name, len(u16)), u16)
 	return windows.NtSetInformationFile(handle, new(windows.IO_STATUS_BLOCK), &buf[0], uint32(size), windows.FileRenameInformation)

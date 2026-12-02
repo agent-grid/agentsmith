@@ -29,6 +29,8 @@ const maxFileSize = 64 << 10
 // path are owned by root, not writable by group or others, with no foreign
 // ACL write (config.Trust with EUID 0). Tests replace it.
 var checkPath = checkPolicyPath
+var readPolicy = openPolicy
+var savePolicy = writePolicy
 var euid = policyEUID
 
 type file struct {
@@ -148,7 +150,7 @@ func normalizeRoles(allow []string, roles map[string][]string) (map[string][]str
 
 func loadFile() (file, error) {
 	var zero file
-	f, err := openPolicy()
+	f, err := readPolicy()
 	if err != nil {
 		return zero, err
 	}
@@ -217,7 +219,7 @@ func Write(entries []string, roles map[string][]string) error {
 	if err != nil {
 		return err
 	}
-	return writePolicy(list, clean)
+	return savePolicy(list, clean)
 }
 
 // TrustNote is printed when a whole owner is allowed (SPEC.md §3.5).

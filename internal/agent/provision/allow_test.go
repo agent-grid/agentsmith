@@ -1,10 +1,12 @@
 package provision
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -19,6 +21,34 @@ func useTempAllowlist(t *testing.T) string {
 		return err
 	}, func() int { return 0 }
 	t.Cleanup(func() { Path, checkPath, euid = oldPath, oldCheck, oldEUID })
+	oldEnable := enableRunnerHost
+	enableRunnerHost = func(string) error { return nil }
+	t.Cleanup(func() { enableRunnerHost = oldEnable })
+	if runtime.GOOS == "windows" {
+		// Parser and CLI tests use an ordinary temporary file. The Windows
+		// integration tests exercise the real NT opens and ACL decisions.
+		oldRead, oldSave := readPolicy, savePolicy
+		t.Cleanup(func() { readPolicy, savePolicy = oldRead, oldSave })
+		readPolicy = func() (*os.File, error) {
+			if err := checkPath(path); err != nil {
+				return nil, err
+			}
+			return os.Open(path)
+		}
+		savePolicy = func(entries []string, roles map[string][]string) error {
+			if len(entries) == 0 {
+				return os.Remove(path)
+			}
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				return err
+			}
+			b, err := json.Marshal(file{Allow: entries, Roles: roles})
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(path, b, 0600)
+		}
+	}
 	return path
 }
 
@@ -134,7 +164,18 @@ func TestCommand(t *testing.T) {
 		t.Fatalf("%q %v", out, err)
 	}
 	euid = func() int { return 501 }
-	if _, err := run("allow", "acme"); err == nil || !strings.Contains(err.Error(), "sudo") {
+	if _, err := run("allow", "acme"); err == nil || !strings.Contains(err.Error(), privilegeHint) {
 		t.Fatalf("non-root: %v", err)
+	}
+}
+
+func TestFailedRunnerHostEnableLeavesPolicyUnchanged(t *testing.T) {
+	path := useTempAllowlist(t)
+	enableRunnerHost = func(string) error { return errors.New("runner installation refused") }
+	if err := Command([]string{"allow", "acme/web"}, new(strings.Builder)); err == nil {
+		t.Fatal("accepted incomplete installation")
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("failed enable wrote a policy")
 	}
 }

@@ -1,9 +1,12 @@
 package runner
 
 import (
+	"crypto/sha1"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -223,25 +226,32 @@ func validateRunnerToken(token windows.Token) error {
 	return nil
 }
 
+// Windows assigns S-1-5-80 service SIDs from the upper-case UTF-16LE
+// service name. This also works on an observe-only installation, before
+// SCM has a runner service for LookupAccountName to resolve.
+func runnerHostServiceSID() string {
+	name := utf16.Encode([]rune(strings.ToUpper(runnerService)))
+	raw := make([]byte, 2*len(name))
+	for i, c := range name {
+		binary.LittleEndian.PutUint16(raw[2*i:], c)
+	}
+	digest := sha1.Sum(raw)
+	sid := "S-1-5-80"
+	for i := 0; i < len(digest); i += 4 {
+		sid += fmt.Sprintf("-%d", binary.LittleEndian.Uint32(digest[i:]))
+	}
+	return sid
+}
+
 func ProtectAgentProcess() error {
 	level, err := integrity(windows.GetCurrentProcessToken())
 	if err != nil {
 		return err
 	}
-	// OWNER RIGHTS prevents implicit owner WRITE_DAC. The mandatory label
-	// also denies reads and writes from every lower-integrity process.
-	descriptor, err := windows.SecurityDescriptorFromString(fmt.Sprintf("D:P(D;;WDWO;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)S:(ML;;NRNW;;;S-1-16-%d)", level))
-	if err != nil {
-		return err
-	}
-	dacl, _, err := descriptor.DACL()
-	if err != nil {
-		return err
-	}
-	label, _, err := descriptor.SACL()
-	if err != nil {
-		return err
-	}
+	// Use High on service objects so elevated admin clients can verify
+	// peer identity. Medium CI jobs are denied both reads and writes.
+	labelLevel := min(level, uint32(0x3000))
+	peer := ""
 	var token windows.Token
 	if err = windows.OpenProcessToken(windows.CurrentProcess(), windows.WRITE_DAC|windows.WRITE_OWNER|windows.TOKEN_ADJUST_DEFAULT|windows.TOKEN_QUERY, &token); err != nil {
 		return err
@@ -253,6 +263,22 @@ func ProtectAgentProcess() error {
 	if insideService, err := svc.IsWindowsService(); err != nil {
 		return err
 	} else if insideService {
+		if level <= 0x2000 {
+			return errors.New("service must run above Medium integrity")
+		}
+		agent, err := scmServiceIdentity(agentService, false)
+		if err != nil {
+			return err
+		}
+		self, err := token.GetTokenUser()
+		if err != nil {
+			return err
+		}
+		if self.User.Sid.Equals(agent.sid) {
+			peer = runnerHostServiceSID()
+		} else {
+			peer = agent.sid.String()
+		}
 		groups, err := token.GetTokenGroups()
 		if err != nil {
 			return err
@@ -271,8 +297,29 @@ func ProtectAgentProcess() error {
 			return err
 		}
 	}
-	for _, h := range []windows.Handle{windows.Handle(token), windows.CurrentProcess()} {
-		if err := windows.SetSecurityInfo(h, windows.SE_KERNEL_OBJECT, windows.PROTECTED_DACL_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.LABEL_SECURITY_INFORMATION, nil, nil, dacl, label); err != nil {
+	for _, object := range []struct {
+		handle windows.Handle
+		query  uint32
+	}{
+		{windows.Handle(token), windows.TOKEN_QUERY}, {windows.CurrentProcess(), windows.PROCESS_QUERY_LIMITED_INFORMATION},
+	} {
+		rights := "D:P(D;;WDWO;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)"
+		if peer != "" {
+			rights += fmt.Sprintf("(A;;0x%x;;;%s)", object.query, peer)
+		}
+		sd, err := windows.SecurityDescriptorFromString(rights + fmt.Sprintf("S:(ML;;NRNW;;;S-1-16-%d)", labelLevel))
+		if err != nil {
+			return err
+		}
+		dacl, _, err := sd.DACL()
+		if err != nil {
+			return err
+		}
+		label, _, err := sd.SACL()
+		if err != nil {
+			return err
+		}
+		if err := windows.SetSecurityInfo(object.handle, windows.SE_KERNEL_OBJECT, windows.PROTECTED_DACL_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.LABEL_SECURITY_INFORMATION, nil, nil, dacl, label); err != nil {
 			return err
 		}
 	}

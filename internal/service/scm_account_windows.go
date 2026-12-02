@@ -179,7 +179,7 @@ type lsaUnicodeString struct {
 	buffer           *uint16
 }
 
-func accountLogonRights(sid *windows.SID, remove bool) error {
+func accountLogonRights(sid *windows.SID, remove bool, extra ...string) error {
 	attrs := lsaObjectAttributes{length: uint32(unsafe.Sizeof(lsaObjectAttributes{}))}
 	const policyAccess = 0x0800 | 0x0010 // POLICY_LOOKUP_NAMES | POLICY_CREATE_ACCOUNT
 	var policy windows.Handle
@@ -189,7 +189,7 @@ func accountLogonRights(sid *windows.SID, remove bool) error {
 	}
 	defer lsaClose.Call(uintptr(policy))
 	var rights []lsaUnicodeString
-	for _, right := range []string{"SeServiceLogonRight", "SeDenyInteractiveLogonRight", "SeDenyRemoteInteractiveLogonRight", "SeDenyNetworkLogonRight"} {
+	for _, right := range append([]string{"SeServiceLogonRight", "SeDenyInteractiveLogonRight", "SeDenyRemoteInteractiveLogonRight", "SeDenyNetworkLogonRight"}, extra...) {
 		text, _ := windows.UTF16FromString(right)
 		rights = append(rights, lsaUnicodeString{uint16((len(text) - 1) * 2), uint16(len(text) * 2), &text[0]})
 	}

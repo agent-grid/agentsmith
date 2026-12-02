@@ -11,9 +11,12 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/agent-grid/agentsmith/internal/service"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc/mgr"
 )
+
+var enableRunnerHost = service.EnableRunnerHost
 
 const privilegeHint = "changing the provisioning allowlist requires an elevated Administrator prompt"
 
@@ -104,7 +107,7 @@ func policyRelative(parent windows.Handle, name string, access, disposition, opt
 
 // The root handle anchors every subsequent open, including creation,
 // validation, rename and deletion. No elevated operation repairs an ACL.
-func policyDirectory(create bool) (windows.Handle, error) {
+func policyDirectory() (windows.Handle, error) {
 	dir := filepath.Dir(Path)
 	v := filepath.VolumeName(dir)
 	if len(v) != 2 || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
@@ -123,14 +126,7 @@ func policyDirectory(create bool) (windows.Handle, error) {
 	for i, part := range parts {
 		last := i == len(parts)-1
 		child, e := policyRelative(h, part, windows.FILE_TRAVERSE, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE, nil)
-		if last && create && errors.Is(e, os.ErrNotExist) {
-			sd, err := newPolicyDescriptor(true)
-			if err != nil {
-				windows.CloseHandle(h)
-				return 0, err
-			}
-			child, e = policyRelative(h, part, windows.FILE_TRAVERSE, windows.FILE_CREATE, windows.FILE_DIRECTORY_FILE, sd)
-		}
+
 		windows.CloseHandle(h)
 		if e != nil {
 			return 0, e
@@ -144,34 +140,43 @@ func policyDirectory(create bool) (windows.Handle, error) {
 	return h, nil
 }
 
-func newPolicyDescriptor(directory bool) (*windows.SECURITY_DESCRIPTOR, error) {
+func newPolicyDescriptor() (*windows.SECURITY_DESCRIPTOR, error) {
 	scm, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
 	if err != nil {
 		return nil, err
 	}
 	defer windows.CloseServiceHandle(scm)
-	sh, err := windows.OpenService(scm, windows.StringToUTF16Ptr("agentsmith-agent"), windows.SERVICE_QUERY_CONFIG)
-	if err != nil {
-		return nil, err
+
+	sddl := "O:BAD:P(A;;FA;;;BA)(A;;FA;;;SY)"
+	for _, name := range []string{"agentsmith-agent", "agentsmith-runners"} {
+		sh, err := windows.OpenService(scm, windows.StringToUTF16Ptr(name), windows.SERVICE_QUERY_CONFIG)
+		if err != nil {
+			return nil, err
+		}
+		unit := mgr.Service{Handle: sh}
+		cfg, err := unit.Config()
+		unit.Close()
+		if err != nil {
+			return nil, err
+		}
+		account := cfg.ServiceStartName
+		if local, ok := strings.CutPrefix(account, `.\`); ok {
+			machine, err := windows.ComputerName()
+			if err != nil {
+				return nil, err
+			}
+			account = machine + `\` + local
+		}
+		sid, _, kind, err := windows.LookupSID("", account)
+		if err != nil {
+			return nil, err
+		}
+		if kind != windows.SidTypeUser {
+			return nil, errors.New("invalid service account")
+		}
+		sddl += "(A;;FR;;;" + sid.String() + ")"
 	}
-	svc := mgr.Service{Handle: sh}
-	defer svc.Close()
-	cfg, err := svc.Config()
-	if err != nil {
-		return nil, err
-	}
-	sid, _, kind, err := windows.LookupSID("", cfg.ServiceStartName)
-	if err != nil {
-		return nil, err
-	}
-	if kind != windows.SidTypeUser {
-		return nil, errors.New("invalid agent service account")
-	}
-	rights := "FR"
-	if directory {
-		rights = "FRFX"
-	}
-	return windows.SecurityDescriptorFromString("O:BAD:P(A;;FA;;;BA)(A;;FA;;;SY)(A;;" + rights + ";;;" + sid.String() + ")")
+	return windows.SecurityDescriptorFromString(sddl)
 }
 func policyFile(dir windows.Handle, name string, access uint32) (*os.File, error) {
 	h, err := policyRelative(dir, name, access, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE, nil)
@@ -185,7 +190,7 @@ func policyFile(dir windows.Handle, name string, access uint32) (*os.File, error
 	return os.NewFile(uintptr(h), Path), nil
 }
 func openPolicy() (*os.File, error) {
-	dir, err := policyDirectory(false)
+	dir, err := policyDirectory()
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +210,7 @@ func disposePolicy(h windows.Handle) error {
 	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, &remove, 1)
 }
 func writePolicy(list []string, roles map[string][]string) error {
-	dir, err := policyDirectory(len(list) > 0)
+	dir, err := policyDirectory()
 	if len(list) == 0 && errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -230,7 +235,7 @@ func writePolicy(list []string, roles map[string][]string) error {
 	if len(list) == 0 {
 		return nil
 	}
-	sd, err := newPolicyDescriptor(false)
+	sd, err := newPolicyDescriptor()
 	if err != nil {
 		return err
 	}
@@ -280,7 +285,7 @@ func writePolicy(list []string, roles map[string][]string) error {
 // InstalledWorkRoot identifies the installer-created asw directory. Missing
 // identity data never authorizes an existing directory by its name alone.
 func InstalledWorkRoot() (uint32, uint64, error) {
-	dir, err := policyDirectory(false)
+	dir, err := policyDirectory()
 	if err != nil {
 		return 0, 0, err
 	}

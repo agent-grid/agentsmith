@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 	"unsafe"
@@ -29,7 +30,9 @@ type serviceIdentity struct {
 	pid uint32
 }
 
-func scmIdentity(name string) (serviceIdentity, error) {
+func scmIdentity(name string) (serviceIdentity, error) { return scmServiceIdentity(name, true) }
+
+func scmServiceIdentity(name string, running bool) (serviceIdentity, error) {
 	var id serviceIdentity
 	scm, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
 	if err != nil {
@@ -46,12 +49,23 @@ func scmIdentity(name string) (serviceIdentity, error) {
 	if err != nil {
 		return id, err
 	}
-	sid, _, kind, err := windows.LookupSID("", c.ServiceStartName)
+	account := c.ServiceStartName
+	if local, ok := strings.CutPrefix(account, `.\`); ok {
+		computer, err := windows.ComputerName()
+		if err != nil {
+			return id, err
+		}
+		account = computer + `\` + local
+	}
+	sid, _, kind, err := windows.LookupSID("", account)
 	if err != nil {
 		return id, err
 	}
 	if kind != windows.SidTypeUser || !sid.IsValid() {
 		return id, errors.New("unexpected service account")
+	}
+	if !running {
+		return serviceIdentity{sid: sid}, nil
 	}
 	status, err := service.Query()
 	if err != nil {
@@ -217,7 +231,7 @@ func serveHost(ctx context.Context, ready func()) error {
 	if me.pid != uint32(os.Getpid()) || !tokenUser.User.Sid.Equals(me.sid) {
 		return errors.New("runner host identity mismatch")
 	}
-	agent, err := scmIdentity(agentService)
+	agent, err := scmServiceIdentity(agentService, false)
 	if err != nil {
 		return err
 	}
@@ -281,7 +295,7 @@ func serveHostRequest(ctx context.Context, h windows.Handle, home string, keeper
 		return
 	}
 	var pid uint32
-	if windows.GetNamedPipeClientProcessId(h, &pid) != nil || pid != agent.pid {
+	if windows.GetNamedPipeClientProcessId(h, &pid) != nil || verifyServicePeer(pid, agent) != nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)

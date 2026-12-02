@@ -155,7 +155,7 @@ func verifyPipeServer(h windows.Handle, service string) error {
 		return err
 	}
 	var pid uint32
-	if err = windows.GetNamedPipeServerProcessId(h, &pid); err != nil || pid != peer.pid {
+	if err = windows.GetNamedPipeServerProcessId(h, &pid); err != nil || verifyServicePeer(pid, peer) != nil {
 		return fmt.Errorf("unexpected %s server PID", service)
 	}
 	sd, err := windows.GetSecurityInfo(h, windows.SE_KERNEL_OBJECT, windows.OWNER_SECURITY_INFORMATION)
@@ -165,6 +165,32 @@ func verifyPipeServer(h windows.Handle, service string) error {
 	owner, _, err := sd.Owner()
 	if err != nil || owner == nil || !owner.Equals(peer.sid) {
 		return errors.New("untrusted pipe owner")
+	}
+	return nil
+}
+
+// A pipe's owner and the service configuration alone do not identify the
+// live peer. Inspect the token of the PID bound to this pipe connection.
+func verifyServicePeer(pid uint32, service serviceIdentity) error {
+	if pid == 0 || pid != service.pid {
+		return errors.New("pipe peer is not the SCM process")
+	}
+	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(process)
+	var token windows.Token
+	if err := windows.OpenProcessToken(process, windows.TOKEN_QUERY, &token); err != nil {
+		return err
+	}
+	defer token.Close()
+	user, err := token.GetTokenUser()
+	if err != nil {
+		return err
+	}
+	if !service.sid.Equals(user.User.Sid) {
+		return errors.New("pipe peer account differs from SCM")
 	}
 	return nil
 }
