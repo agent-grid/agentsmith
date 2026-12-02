@@ -89,6 +89,7 @@ func TestJobSummary(t *testing.T) {
 	nearMetric(t, out.SuccessPct, 100.0/3)
 	nearMetric(t, out.QueueP50S, 20)
 	nearMetric(t, out.QueueP95S, 29)
+	nearMetric(t, out.QueueP99S, 29.8)
 	nearMetric(t, out.DurationP50S, 57.5)
 	var empty Population
 	if s := empty.Summary(); s.SuccessPct != nil || s.DurationP95S != nil || s.QueueP50S != nil {

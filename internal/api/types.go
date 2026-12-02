@@ -727,6 +727,7 @@ type JobSummary struct {
 	Minutes      float64  `json:"minutes"`
 	QueueP50S    *float64 `json:"queue_p50_s"`
 	QueueP95S    *float64 `json:"queue_p95_s"`
+	QueueP99S    *float64 `json:"queue_p99_s"`
 	DurationP50S *float64 `json:"duration_p50_s"`
 	DurationP95S *float64 `json:"duration_p95_s"`
 }

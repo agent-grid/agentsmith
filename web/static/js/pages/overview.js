@@ -391,6 +391,15 @@ function providersPanel(d, win) {
   return panel;
 }
 
+// The median queue tile's tail: the 95th percentile, then the 99th on its own
+// line below it, over the same jobs. With no queue time at all there is no
+// line; a missing 99th beside a 95th shows the quiet dash, never 0.
+export function queueTailLines(j) {
+  if (!isNum(j.queue_p95_s)) return null;
+  const line = (label, v) => h('span', { class: 'stat-sub-line' }, `${label} `,
+    isNum(v) ? h('span', { class: 'mono' }, fmtDur(v)) : kit.dash());
+  return [line('95th percentile', j.queue_p95_s), line('99th percentile', j.queue_p99_s)];
+}
 function windowRow(ctx, d, win, fw = () => null, scope = '') {
   const j = d.jobs;
   const util = d.utilization_pct;
@@ -415,8 +424,8 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
       }),
       kit.statTile({
         label: 'Median queue time', value: isNum(j.queue_p50_s) ? fmtDur(j.queue_p50_s) : null,
-        sub: isNum(j.queue_p95_s) ? ['95th percentile ', h('span', { class: 'mono' }, fmtDur(j.queue_p95_s))] : null,
-        info: 'Queue time: from GitHub creating a job to a runner starting it. Fleet jobs created in this window that have started.',
+        sub: queueTailLines(j),
+        info: 'Queue time: from GitHub creating a job to a runner starting it. Fleet jobs created in this window that have started. The 95th and 99th percentiles are over the same jobs.',
       }),
       kit.statTile({
         label: 'Fleet utilization', tag: fw(), value: isNum(util) ? fmtNum(util, 0) : null, unit: '%',

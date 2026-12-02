@@ -34,6 +34,7 @@ type JobStats struct {
 	Minutes      int64  `json:"minutes"`
 	QueueP50S    *int64 `json:"queue_p50_s,omitempty"`
 	QueueP95S    *int64 `json:"queue_p95_s,omitempty"`
+	QueueP99S    *int64 `json:"queue_p99_s,omitempty"`
 	DurationP50S *int64 `json:"duration_p50_s,omitempty"`
 	DurationP95S *int64 `json:"duration_p95_s,omitempty"`
 }
@@ -321,7 +322,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	"runners":  countsSchema,
 	"jobs": Obj(map[string]Schema{
 		"count": Int("Jobs that ran on the fleet."), "success_pct": Num(""), "minutes": Int(""),
-		"queue_p50_s": Int(""), "queue_p95_s": Int(""), "duration_p50_s": Int(""), "duration_p95_s": Int(""),
+		"queue_p50_s": Int(""), "queue_p95_s": Int(""), "queue_p99_s": Int(""), "duration_p50_s": Int(""), "duration_p95_s": Int(""),
 	}, "count", "minutes"),
 	"utilization_pct": Num("Busy runner time over online runner time."),
 	"coverage_pct":    Num("Share of the window with samples."),

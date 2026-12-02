@@ -292,7 +292,7 @@ Runners created with `agentsmith runner add` (or by a join token with a runner s
 ## What the dashboard shows
 
 - **Utilization**: busy runner-seconds divided by online runner-seconds over the window, for the fleet and per machine. Machine samples are kept 7 days, so sample-based numbers (utilization, available runner minutes, peak hour) cover at most the last 7 days.
-- **Queue time**: from GitHub creating a job to a runner picking it up, p50 and p95, overall and per label set.
+- **Queue time**: from GitHub creating a job to a runner picking it up, p50 and p95 overall and per label set, and p99 overall.
 - **Duration**: from a job starting to completing; running jobs are shown separately and skipped jobs are left out.
 - **Benchmarks**: for one job, the median and p90 duration of successful runs on each machine (at least 3 runs), and each machine's ratio to the fastest.
 - **Capacity (an estimate)**: merges per day, runner minutes per merge, runner minutes available per day, load at a target merge rate, headroom in merges per day before load reaches 70 %, peak-hour utilization, and workflow wall time p95 (first job created to last job completed) for your busiest pull request workflow. Merges per day is a proxy: distinct commits pushed to each watched repo's default branch, so a direct push counts too.
