@@ -992,7 +992,7 @@ Status: design (P0), not built. This section is the source of truth for the agen
 - **Starting a process as another account.** Neither service ever does it, and no password is ever stored or handled at run time. SCM starts each service as its own account. The runner host starts runners under a restricted form of its own token (Managed runners).
 - **The runner side is installed lazily.** An observe-only machine (a host with only observed runners, say) gets only `<agent-user>` and `agentsmith-agent`.
   - **Created on first enable:** the runner account, the runner host service `agentsmith-runners`, the runner host's own directory, the runners directory and `%SystemDrive%\asw`. They are created the first time managed runners are enabled there, by the elevated `agent provision allow … [--runner-user NAME]` (default `agentsmith-runner`), under the same account rules and records as `service install` (below).
-  - **How the agent learns of it:** at start, the agent reads `install.json`, which only Administrators write and it may read. After first enable, the elevated `provision allow` tells the running agent over `agentsmith-admin` (`runner_side_enabled`), and the agent reads `install.json` again and creates the runners pipe.
+  - **How the agent learns of it:** at start, the agent reads `install.json`, which only Administrators write and it may read. After first enable, the elevated `provision allow` tells the running agent over `agentsmith-admin` (`runner_side_enabled`), and the agent reads `install.json` again and creates the runners pipe. That notification and the read at start are the only triggers: the agent never polls `install.json` on its ticks. If the agent is not running at enable, its next start picks the change up.
   - **Not enabled is a state, not a fault.** `install.json` has no runner role:
     - discovery needs no runner host for a complete tick;
     - upgrade and rollback touch only the agent service;
@@ -1010,11 +1010,11 @@ Status: design (P0), not built. This section is the source of truth for the agen
     - **With the lock held,** the agent answers with its managed set and keeps the lock until the teardown ends, so no add can start in between.
   - **What counts as "no managed runner remains":** all three agree. Never the host's records, and missing state never counts as empty:
     - the agent's managed set (its own state, which jobs cannot write);
-    - the `agentsmith-<root_hash>` job objects that exist;
-    - any `Runner.Listener.exe` or `Runner.Worker.exe` in the process table under the runners directory.
+    - the `agentsmith-<root_hash>` job objects that exist, which the elevated `deny --all` checks itself;
+    - any `Runner.Listener.exe` or `Runner.Worker.exe` under the runners directory, in the process table, which it also reads itself.
 
     If the agent does not answer, or a view cannot be read, `deny --all` removes nothing and says why.
-  - **How they are removed:** the runner host service is stopped and deleted. The runner account is deleted only when `install.json` records it with the same SID, and its profile is deleted by SID (`DeleteProfileW`). A profile that cannot be deleted is listed for the operator, so no later account sits beside its leftovers. Its directories go through handles under the elevated-command rules (File protections), and anything left is listed.
+  - **How they are removed:** the runner host service is stopped and deleted. The runner account is deleted only when `install.json` records it with the same SID, and its profile is deleted by SID: `DeleteProfileW`, else the profile folder through handles under the elevated-command rules, never following a reparse point. A profile that cannot be deleted is listed for the operator, so no later account sits beside its leftovers. Its directories go through handles under the elevated-command rules (File protections), and anything left is listed.
 
 **Privileged means observe-only.** On Windows, §4's "root" reads as *privileged*. A token is privileged when any of these holds:
 - its user is SYSTEM (`S-1-5-18`);
@@ -1067,7 +1067,7 @@ A privileged agent service discovers and reports, but it sends no managed-runner
 - **Bounded:** messages are one JSON object per line, at most 64 KiB, from a fixed set. Anything else closes the connection. Secrets on a pipe are never logged.
 - **The runner host is trusted for its own runners only.** What it reports is bounded like a heartbeat runner snapshot (§4 Input bounds): names that match §3.2's naming, roots under the runners directory, fixed states.
 - **A taken pipe name is reported, not hidden.** When the agent cannot create a pipe because the name is taken (a squatter during a restart, say), it retries every 10 s and reports the machine **degraded** in each heartbeat (`Heartbeat.degraded`: `admin_pipe_taken` or `runners_pipe_taken`). The dashboard shows "Degraded: a control pipe is taken by another process", with the fix "stop the runner host's jobs, or reboot".
-  - **Before first enable,** the runners pipe name is free, so a local process can take it first. The enable then reports `runners_pipe_taken`, and so do `agentsmith doctor` and every managed-runner refusal on that machine. Nothing reaches the squatter, because the runner host checks the server first.
+  - **Before first enable,** the runners pipe name is free, so a local process can take it first. The enable then reports `runners_pipe_taken`. So do `agentsmith doctor` (check `windows.pipes`, `fail`) and every managed-runner refusal on that machine: "managed runners are unavailable: the runners pipe is taken by another process (degraded); stop the runner host's jobs, or reboot". The dashboard shows the machine as degraded, with that fixed reason. It is a denial of service only: nothing reaches the squatter, because the runner host checks the server first.
 
 **What runs elevated and what doesn't.**
 
@@ -1096,7 +1096,7 @@ A privileged agent service discovers and reports, but it sends no managed-runner
   - `%ProgramData%\agentsmith`: only with Administrators or SYSTEM as owner, the expected protected DACL, and an `install.json` inside;
   - `%SystemDrive%\asw`: only when `install.json` lists it with the same file ID;
   - otherwise it refuses, naming the folder to remove. It never re-ACLs a folder that exists (Elevated commands below), because an owner keeps `WRITE_DAC` anyway.
-- **The work directories are trust-walked too.** Before it starts a runner, the runner host walks `%SystemDrive%\asw` and that runner's work directory as the agent walks its home. The create-only exception for directories above a tree covers `%SystemDrive%\` above `asw`.
+- **The work directories are trust-walked too.** Before it starts a runner, the runner host walks `%SystemDrive%\asw` and that runner's work directory as the agent walks its home. The trust walk's exception for directories above a tree covers `%SystemDrive%\` above `asw`.
 - **Job-writable:** the runners directory and the work directories, since jobs run as `<runner-user>`. The agent reads what it needs there (`.runner` identity fields, `agentsmith-run.log`) as untrusted input: no-follow opens, bounded reads, never executed. The runner host's records and cache are not there (above), and the host still validates them on read: names per §3.2, fixed states, pids only as job-object members (Managed runners).
 - **The runner host follows the elevated-command rules in the job-writable trees** (File protections): handle-relative opens, create-and-rename writes, no hard links, and no recursive delete that follows a reparse point. It runs at a higher integrity level than the jobs that can write there.
 
@@ -1106,7 +1106,11 @@ A privileged agent service discovers and reports, but it sends no managed-runner
   - **Reparse points:** a component that is one (symbolic link, junction, mount point) is refused. Windows has no counterpart of the root-owned macOS links that §4 allows.
   - **Owner:** the tree's own account SID, SYSTEM, BUILTIN\Administrators or TrustedInstaller.
   - **Foreign write:** an allow ACE for any other SID that grants `DELETE`, `WRITE_DAC`, `WRITE_OWNER`, `FILE_DELETE_CHILD`, `FILE_WRITE_DATA`/`FILE_ADD_FILE`, `FILE_APPEND_DATA`/`FILE_ADD_SUBDIRECTORY`, `FILE_WRITE_ATTRIBUTES`, `FILE_WRITE_EA`, or a generic write or all right makes the path untrusted.
-  - **One exception, for directories above a tree only** (`%ProgramData%`, `%SystemDrive%\`): add-file and add-subdirectory pass there. They let others create new names beside ours, never rename or replace ours. A name someone else created first fails the owner check.
+  - **One exception, for directories above a tree only** (`%ProgramData%`, `%SystemDrive%\`): four rights pass there for any SID: `FILE_ADD_FILE`, `FILE_ADD_SUBDIRECTORY`, `FILE_WRITE_EA` and `FILE_WRITE_ATTRIBUTES`. Stock `%ProgramData%` grants Users exactly these (`(CI)(WD,AD,WEA,WA)`).
+    - **None of them can take our folder.** Renaming, replacing or re-ACLing a child needs `DELETE` on it, `FILE_DELETE_CHILD` on the parent, `WRITE_DAC` or `WRITE_OWNER`, and all of those are still refused there.
+    - **None of them can make the directory a junction.** A directory above a tree always holds that tree, so it is never empty, and only an empty directory can become one.
+    - **A name someone else created first** fails the owner check.
+    - **The tree itself stays strict.** The tree's root and everything below it get no exception: any of these four rights for another SID there makes the path untrusted.
   - **ACE kinds:** inherit-only ACEs do not apply to the object itself, and deny ACEs pass. Conditional, callback and object ACEs, and anything that cannot be parsed, fail closed.
   - **`agent.json`:** owned by the agent's SID, SYSTEM or Administrators, with no ACE for anyone else, for every command that reads it.
 - **Elevated commands in the agent home, the runners directory or the work directories.** These trees are job-writable, or agent-writable. That is where Windows elevation bugs live: a junction, hard link or oplock planted where a privileged process is about to write, re-ACL or delete. So every elevated command follows these rules there:
@@ -1164,7 +1168,7 @@ A privileged agent service discovers and reports, but it sends no managed-runner
   - the service's ImagePath target (`RunnerService.exe` and anything else it names) and every directory above it.
 - **Effective access, not a list of SIDs.** For each object the agent computes the effective access of `<runner-user>` as a job holds it: its groups, plus Everyone, Authenticated Users, Users and LOCAL, at Medium integrity. It also computes that of `<agent-user>`. It uses AuthZ (`AuthzAccessCheck`) against the descriptor it read.
 - **What it flags:**
-  - `write`: any right on the trust walk's write list, on any object in the chain. Above the root and above the ImagePath target, create-only rights pass, as in the trust walk. Inside the root, `bin*` and `externals*` they count, because a new file there can be loaded.
+  - `write`: any right on the trust walk's write list, on any object in the chain. Above the root and above the ImagePath target, the four rights of the trust walk's exception pass (add-file, add-subdirectory, write-EA, write-attributes). From the root down they count, because a new or changed file there can be loaded.
   - `.env` and `.path` writable count as `write`, because either could add a job hook or put a planted program on the runner's path.
   - `credentials_read`: any read right on `.credentials*`.
   - `unknown`: a descriptor that cannot be read, or a reparse point anywhere in the chain. Treated as exposed.
@@ -1288,7 +1292,7 @@ A privileged agent service discovers and reports, but it sends no managed-runner
   - **Exposure:** a machine with an `observed_runner_exposed` runner is ineligible, whatever the allowlist says.
 
 **What the dashboard shows for a Windows machine (§7).**
-- **Commands:** wherever it shows a `sudo agentsmith …` command (consent, the allowlist and role commands, the fleet flow's fixes), it shows the elevated PowerShell form, labelled "in an elevated PowerShell": `& "$env:ProgramFiles\agentsmith\agentsmith.exe" agent provision allow acme/web`. On a Windows machine without managed runners yet, one clause sits beside it: "The first time, this also creates the runner account and the `agentsmith-runners` service."
+- **Commands:** wherever it shows a `sudo agentsmith …` command (consent, the allowlist and role commands, the fleet flow's fixes), it shows the elevated PowerShell form, labelled "in an elevated PowerShell": `& "$env:ProgramFiles\agentsmith\agentsmith.exe" agent provision allow acme/web`. On a Windows machine without managed runners yet, one clause sits beside it: "The first time, this also creates a local runner account (`agentsmith-runner` unless `--runner-user` names another) and the `agentsmith-runners` service."
 - **A privileged agent:** in place of "Agent runs as root, so it only watches runners", the line reads "Agent runs privileged, so it only watches runners", with the fix `& "$env:ProgramFiles\agentsmith\agentsmith.exe" service install agent --user <agent-user>`.
 - **The glyph:** a neutral Windows platform glyph (a plain window shape), never Microsoft's logo (§7).
 
@@ -1296,7 +1300,7 @@ A privileged agent service discovers and reports, but it sends no managed-runner
 1. The two-account boundary: jobs as `<runner-user>`; the runner host never running job-writable code under its own token; registration from High-labelled staging; the pipes and their mutual checks; and what a job can still reach.
 2. The job token: no privileges, the deny-only SIDs, Medium integrity, no inherited handles. Plus the services' own process and token DACLs.
 3. Privileged means observe-only, and the account refusals.
-4. The trust walk, its exception for create-only rights above a tree, and the rules for elevated commands in writable trees.
+4. The trust walk; its exception for directories above a tree (add-file, add-subdirectory, write-EA and write-attributes only, never at or below the tree's root); and the rules for elevated commands in writable trees.
 5. `observed_runner_exposed`.
 6. SCM access: the agent queries services and holds no right to control any.
 7. Ctrl-C on the launcher's private console, the check just before sending, stale commands across incomplete ticks, and the `run.cmd` question.
@@ -1321,7 +1325,7 @@ A privileged agent service discovers and reports, but it sends no managed-runner
     - a squatter on either pipe name: the elevated CLI sends nothing, the runner host sends nothing, and the machine reports degraded;
     - an admin client at High integrity is served, and the agent holds no usable impersonation token afterwards;
     - two managed runners: stopping one with Ctrl-C leaves the other running, and a worker that appears just before the stop holds it back;
-    - the trust walk on real DACLs, and the elevated-command rules: a planted junction, a hard link and a swapped component are each refused;
+    - the trust walk on real DACLs: stock `%ProgramData%` (`Users:(CI)(WD,AD,WEA,WA)`) passes above the agent home, and the same four rights on the home itself fail. The elevated-command rules too: a planted junction, a hard link and a swapped component are each refused;
     - `service install` and `uninstall`; squatted `%ProgramData%\agentsmith` and `%SystemDrive%\asw` refused;
     - lazy install: an observe-only machine has no runner account, runner host or `agentsmith-runners` pipe. The first `provision allow` creates them. `provision deny --all` removes them, profile included, when no managed runner remains, and refuses while one does;
     - teardown races: an add racing `deny --all` (it waits for the lock, or refuses after 10 minutes, and never removes under a live add); an unavailable host with a surviving runner; and forged records, none of which may remove the runner side under a live runner;
