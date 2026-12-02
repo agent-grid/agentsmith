@@ -116,13 +116,13 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 	a.ticked = true
 	if discoveryErr == nil {
 		local = runner.Snapshot(a.home, a.cfg, scan.Processes)
-		if !first {
+		if !first && scan.CanManage() {
 			a.keeper.Reconcile(probe, a.home, local)
 		}
 	} else {
 		log.Print("runner discovery failed")
 	}
-	runnersOK := discoveryErr == nil && len(local) <= 128
+	runnersOK := discoveryErr == nil && scan.CanManage() && len(local) <= 128
 	drained := runner.DrainResult{State: api.ReportDraining}
 	switch {
 	case a.drainer != nil && discoveryErr == nil:
@@ -192,13 +192,13 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 	if result, ok := a.send(ctx, beat); ok && a.prov != nil {
 		// Orders are taken only while this machine allows provisioning;
 		// without the allowlist they are ignored, not recorded.
-		if allow != nil {
+		if allow != nil && runnersOK {
 			a.prov.Apply(result.Provision, allow, beat.Provision)
 		} else if len(result.Provision) > 0 {
 			a.warnProvision("provision orders ignored: provisioning is not enabled on this machine")
 		}
 	}
-	if first && discoveryErr == nil && ctx.Err() == nil {
+	if first && discoveryErr == nil && scan.CanManage() && ctx.Err() == nil {
 		// The answer to the first heartbeat (a drain requested while the
 		// machine was down) applies before anything starts.
 		a.reload()

@@ -42,7 +42,7 @@ type restartHistory struct {
 
 func NewKeeper() *Keeper {
 	return &Keeper{
-		now: time.Now, start: startRunner, list: ListProcesses, alive: wrapperAlive,
+		now: time.Now, start: startRunner, list: managementProcesses, alive: wrapperAlive,
 		wrappers: wrapperInProcessList,
 		euid:     runnerEUID,
 		trust:    func(path string) error { return config.SystemTrust().CheckPath(path) },

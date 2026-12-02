@@ -341,6 +341,9 @@ func managedConsole(args []string) error {
 }
 
 func startWithAccount(root string, token windows.Token) error {
+	if _, err := managementProcesses(context.Background()); err != nil {
+		return err
+	}
 	if err := validateRunnerToken(token); err != nil {
 		return err
 	}
@@ -511,6 +514,15 @@ func consoleBreak(args []string) error {
 	}
 	if ok, _, err := kernel.NewProc("AttachConsole").Call(uintptr(pid)); ok == 0 {
 		return err
+	}
+	processes, err := managementProcesses(context.Background())
+	if err != nil {
+		return err
+	}
+	for _, p := range processes {
+		if p.Worker && strings.EqualFold(physicalRoot(root), physicalRoot(p.Root)) {
+			return ErrRunnerBusy
+		}
 	}
 	// Hold the process handle across delivery so the PID cannot be reused.
 	// A worker or any other descendant in the job prevents delivery.

@@ -25,7 +25,7 @@ var ErrRunnerBusy = errors.New("runner is busy; use --force to remove it anyway"
 // unregistering it with token (SPEC.md §3.5 remove orders). A busy runner
 // returns ErrRunnerBusy and is left as it was.
 func RemoveIdle(ctx context.Context, home, name, token string, out io.Writer) error {
-	return removal{list: ListProcesses, stop: stopWrapper, unregister: unregisterRunner}.run(ctx, home, name, token, false, out)
+	return removal{list: managementProcesses, stop: stopWrapper, unregister: unregisterRunner}.run(ctx, home, name, token, false, out)
 }
 
 type removal struct {
@@ -126,6 +126,9 @@ func (r removal) run(ctx context.Context, home, name, token string, force bool, 
 			} else if err != nil {
 				return err
 			}
+		}
+		if err := releaseWork(root); err != nil {
+			return err
 		}
 		if err := os.RemoveAll(root); err != nil {
 			return err

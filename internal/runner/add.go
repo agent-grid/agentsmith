@@ -48,6 +48,11 @@ func Add(ctx context.Context, home string, spec api.RunnerSpec, indexes []int, t
 	if runnerEUID() == 0 {
 		return nil, errors.New("runner add must run as the runner's non-root user, not root; rerun it as that user")
 	}
+	if runtime.GOOS == "windows" {
+		if _, err := managementProcesses(ctx); err != nil {
+			return nil, err
+		}
+	}
 	count := spec.Count
 	if count == 0 {
 		count = 1
@@ -330,11 +335,14 @@ func installRunner(ctx context.Context, home, archive, version string, spec api.
 	if err := extractArchive(archive, root); err != nil {
 		return "", errors.Join(fmt.Errorf("extract runner archive: %w", err), os.RemoveAll(root))
 	}
+	if err := claimWork(root); err != nil {
+		return "", errors.Join(err, os.RemoveAll(root))
+	}
 	if err := configureRunner(ctx, root, name, spec, token, out); err != nil {
 		configErr := fmt.Errorf("configure %s: %w", name, err)
 		if _, serr := os.Lstat(filepath.Join(root, ".runner")); errors.Is(err, errNameTaken) && errors.Is(serr, os.ErrNotExist) {
 			// GitHub refused the name: nothing was registered or replaced.
-			return "", errors.Join(configErr, os.RemoveAll(root))
+			return "", errors.Join(configErr, releaseWork(root), os.RemoveAll(root))
 		}
 		_, settingsErr := os.Lstat(filepath.Join(root, ".runner"))
 		var exit runnerConfigExit
@@ -349,7 +357,7 @@ func installRunner(ctx context.Context, home, archive, version string, spec api.
 			fmt.Fprintf(out, "From the retained runner directory %q, run sudo ./bin/installdependencies.sh.\n", root)
 			return "", configErr
 		}
-		return "", errors.Join(configErr, os.RemoveAll(root))
+		return "", errors.Join(configErr, releaseWork(root), os.RemoveAll(root))
 	}
 	if err := config.Update(home, func(cfg *config.Config) error {
 		cfg.Managed = append(cfg.Managed, config.Managed{Name: name, Repo: spec.Repo, Version: version, Labels: spec.Labels})

@@ -148,7 +148,7 @@ func Main(args []string) error {
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		remove := removal{list: ListProcesses, stop: stopWrapper, unregister: unregisterRunner}
+		remove := removal{list: managementProcesses, stop: stopWrapper, unregister: unregisterRunner}
 		return remove.run(ctx, home, args[1], token, *force, os.Stdout)
 	default:
 		return usage
