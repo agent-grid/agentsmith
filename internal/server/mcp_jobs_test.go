@@ -79,6 +79,11 @@ func TestMCPToolsOnDemo(t *testing.T) {
 	if sum["attention_count"] == nil {
 		t.Fatal("fleet_summary has no attention_count")
 	}
+	// p99 is over the same jobs as p95, so it sits between p95 and max.
+	sj := sum["jobs"].(map[string]any)
+	if p95, p99 := sj["queue_p95_s"], sj["queue_p99_s"]; p95 == nil || p99 == nil || p99.(float64) < p95.(float64) {
+		t.Fatalf("fleet_summary queue p95 %v, p99 %v", p95, p99)
+	}
 	repos := structured(t, callTool(t, s, "list_repos", nil))
 	if len(items(repos, "items")) == 0 || len(items(items(repos, "items")[0].(map[string]any), "workflows")) == 0 {
 		t.Fatalf("list_repos: %v", repos)
@@ -104,6 +109,12 @@ func TestMCPToolsOnDemo(t *testing.T) {
 		q := structured(t, callTool(t, s, "queue_times", map[string]any{"window": "7d", "group_by": g}))
 		if q["overall"].(map[string]any)["n"].(float64) == 0 || (g != "none" && len(items(q, "groups")) == 0) {
 			t.Fatalf("queue_times %s: %v", g, q)
+		}
+		for _, st := range append([]any{q["overall"]}, items(q, "groups")...) {
+			m := st.(map[string]any)
+			if p95, p99, hi := m["p95_s"].(float64), m["p99_s"].(float64), m["max_s"].(float64); p99 < p95 || p99 > hi {
+				t.Fatalf("queue_times %s: p95 %v, p99 %v, max %v", g, p95, p99, hi)
+			}
 		}
 	}
 	bench := structured(t, callTool(t, s, "benchmarks", nil))

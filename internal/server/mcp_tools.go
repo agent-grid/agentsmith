@@ -48,7 +48,7 @@ func (s *Server) mcpFleetTools() []mcp.Tool {
 			Name:  "fleet_summary",
 			Title: "Fleet summary",
 			Heavy: true, // it counts what_needs_attention
-			Description: "Machines and runners by state, jobs in the window with success rate, utilization, queue p50/p95, " +
+			Description: "Machines and runners by state, jobs in the window with success rate, utilization, queue p50/p95/p99, " +
 				"hosted minutes, agent drift, draining machines and the GitHub sync state. Start here.",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"window": mcp.WindowArg("24h", "1h", "24h", "7d", "14d", "30d").With("description",
@@ -156,7 +156,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		Machines: mcpCounts(ov.Machines), Runners: mcpCounts(ov.Runners),
 		Jobs: mcp.JobStats{
 			Count: ov.Jobs.Count, SuccessPct: mcp.PctPtr(ov.Jobs.SuccessPct), Minutes: int64(math.Round(ov.Jobs.Minutes)),
-			QueueP50S: mcp.Seconds(ov.Jobs.QueueP50S), QueueP95S: mcp.Seconds(ov.Jobs.QueueP95S),
+			QueueP50S: mcp.Seconds(ov.Jobs.QueueP50S), QueueP95S: mcp.Seconds(ov.Jobs.QueueP95S), QueueP99S: mcp.Seconds(ov.Jobs.QueueP99S),
 			DurationP50S: mcp.Seconds(ov.Jobs.DurationP50S), DurationP95S: mcp.Seconds(ov.Jobs.DurationP95S),
 		},
 		UtilizationPct: mcp.PctPtr(ov.UtilizationPct), CoveragePct: mcp.Pct(ov.CoveragePct),

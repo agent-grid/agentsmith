@@ -103,6 +103,7 @@ type QueueStats struct {
 	N    int    `json:"n"`
 	P50S *int64 `json:"p50_s,omitempty"`
 	P95S *int64 `json:"p95_s,omitempty"`
+	P99S *int64 `json:"p99_s,omitempty"`
 	MaxS *int64 `json:"max_s,omitempty"`
 }
 
@@ -112,6 +113,7 @@ type QueueGroup struct {
 	N    int    `json:"n"`
 	P50S *int64 `json:"p50_s,omitempty"`
 	P95S *int64 `json:"p95_s,omitempty"`
+	P99S *int64 `json:"p99_s,omitempty"`
 	MaxS *int64 `json:"max_s,omitempty"`
 }
 
@@ -492,7 +494,7 @@ var RepoListSchema = Obj(map[string]Schema{
 	}, "repo", "runs", "jobs", "minutes", "workflows"), ""),
 }, "as_of", "window", "items")
 
-var queueStatsProps = map[string]Schema{"n": Int(""), "p50_s": secs(""), "p95_s": secs(""), "max_s": secs("")}
+var queueStatsProps = map[string]Schema{"n": Int(""), "p50_s": secs(""), "p95_s": secs(""), "p99_s": secs(""), "max_s": secs("")}
 
 // QueueTimesSchema is queue_times's outputSchema.
 var QueueTimesSchema = Obj(map[string]Schema{
@@ -502,7 +504,7 @@ var QueueTimesSchema = Obj(map[string]Schema{
 	"previous": Obj(queueStatsProps, "n"),
 	"groups": Arr(Obj(map[string]Schema{
 		"key": Untrusted("Group: labels, repo, machine id or hour (00-23 UTC)."), "n": Int(""),
-		"p50_s": secs(""), "p95_s": secs(""), "max_s": secs(""),
+		"p50_s": secs(""), "p95_s": secs(""), "p99_s": secs(""), "max_s": secs(""),
 	}, "key", "n"), ""),
 	"queued_now": Int("Jobs waiting for a runner now."), "longest_wait_s": secs(""), "longest_wait_job_id": Int(""),
 }, "as_of", "window", "group_by", "overall", "previous", "groups", "queued_now")

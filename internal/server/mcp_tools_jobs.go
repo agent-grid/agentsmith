@@ -75,7 +75,7 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 		},
 		{
 			Name: "queue_times", Title: "Queue times", Heavy: true,
-			Description: "How long jobs waited for a runner: p50, p95 and max overall and per group, the previous window of equal length, and jobs queued right now.",
+			Description: "How long jobs waited for a runner: p50, p95, p99 and max overall and per group, the previous window of equal length, and jobs queued right now.",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"window": mcp.WindowArg("24h", allWindows...), "repo": repoArg, "repos": reposArg, "workflow": workflowArg,
 				"group_by": mcp.Enum("Default none.", "none", "labels", "repo", "machine", "hour"),
@@ -447,7 +447,7 @@ func queueStats(qs []float64) mcp.QueueStats {
 	if len(qs) == 0 {
 		return out
 	}
-	out.P50S, out.P95S = mcp.Seconds(analytics.Percentile(qs, .5)), mcp.Seconds(analytics.Percentile(qs, .95))
+	out.P50S, out.P95S, out.P99S = mcp.Seconds(analytics.Percentile(qs, .5)), mcp.Seconds(analytics.Percentile(qs, .95)), mcp.Seconds(analytics.Percentile(qs, .99))
 	m := slices.Max(qs)
 	out.MaxS = mcp.Seconds(&m)
 	return out
@@ -503,7 +503,7 @@ func (s *Server) toolQueueTimes(ctx context.Context, raw json.RawMessage) (any, 
 		Overall: queueStats(cur), Previous: queueStats(prev), Groups: []mcp.QueueGroup{}}
 	for k, qs := range groups {
 		st := queueStats(qs)
-		out.Groups = append(out.Groups, mcp.QueueGroup{Key: k, N: st.N, P50S: st.P50S, P95S: st.P95S, MaxS: st.MaxS})
+		out.Groups = append(out.Groups, mcp.QueueGroup{Key: k, N: st.N, P50S: st.P50S, P95S: st.P95S, P99S: st.P99S, MaxS: st.MaxS})
 	}
 	slices.SortFunc(out.Groups, func(x, y mcp.QueueGroup) int { return cmp.Or(cmp.Compare(y.N, x.N), cmp.Compare(x.Key, y.Key)) })
 	if len(out.Groups) > mcpMaxLimit {
