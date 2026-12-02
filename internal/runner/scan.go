@@ -2,7 +2,6 @@ package runner
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -11,8 +10,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-
-	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 // PSLine is one process of the raw process list. Matching on Args is
@@ -23,11 +20,13 @@ type PSLine struct {
 	Args      string
 }
 
-// Scan is one `ps` run: the runner processes (listeners and workers) and the
-// raw list that drain reads for wrappers, launchers and visibility.
+// Scan holds one discovery pass. On Unix, Lines is the raw process list
+// that drain reads for wrappers, launchers and visibility.
 type Scan struct {
 	Processes []Process
 	Lines     []PSLine
+
+	windowsVisible bool
 }
 
 var psLine = regexp.MustCompile(`^[ \t]*([0-9]+)[ \t]+([0-9]+)[ \t]+(\S+)[ \t]+(.*)$`)
@@ -50,20 +49,14 @@ func ParseScan(data []byte) Scan {
 	return scan
 }
 
-// ScanProcesses runs ps once for the whole tick.
-func ScanProcesses(ctx context.Context) (Scan, error) {
-	out, err := platform.PSOutput(ctx, "-A", "-ww", "-o", "pid=,ppid=,user=,args=")
-	if err != nil {
-		return Scan{}, err
-	}
-	return ParseScan(out), nil
-}
-
-// Visible reports whether a successful process list can see the whole
-// machine: it shows pid 1 and at least one process of another user, and on
+// Visible reports whether discovery can see the machine’s runner processes.
+// On Unix a full process list shows pid 1 and at least one process of another user, and on
 // Linux /proc is mounted without hidepid (procHidden). me holds the names
 // ps may print for this account.
 func Visible(scan Scan, me map[string]bool, procHidden func() (bool, error)) bool {
+	if scan.windowsVisible {
+		return true
+	}
 	pid1, other := false, false
 	for _, l := range scan.Lines {
 		if l.PID == 1 {
