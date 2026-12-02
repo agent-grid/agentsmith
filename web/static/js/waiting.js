@@ -5,19 +5,19 @@
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 
-// "3 lack the jobs' labels, 1 is kept for releases": each reason with its
-// count, in the order the server classifies them.
+// "3 don't have the jobs' labels, 1 is kept for releases": each reason with
+// its count, in the order the server classifies them.
 export function cantTakeReasons(w) {
   const theirs = w.jobs === 1 ? "the job's labels" : "the jobs' labels";
   return [
-    w.idle_cant_take_labels > 0 ? plural(w.idle_cant_take_labels, `lacks ${theirs}`, `lack ${theirs}`) : null,
+    w.idle_cant_take_labels > 0 ? plural(w.idle_cant_take_labels, `doesn't have ${theirs}`, `don't have ${theirs}`) : null,
     w.idle_cant_take_reserved > 0 ? plural(w.idle_cant_take_reserved, 'is kept for releases', 'are kept for releases') : null,
     w.idle_cant_take_scope > 0 ? plural(w.idle_cant_take_scope, 'is registered to another repo', 'are registered to another repo') : null,
   ].filter(Boolean).join(', ');
 }
 
-// "4 idle runners can't take them: 3 lack the jobs' labels, 1 is kept for
-// releases", or null when every idle runner could (or none is idle, or
+// "4 idle runners can't take them: 3 don't have the jobs' labels, 1 is kept
+// for releases", or null when every idle runner could (or none is idle, or
 // nothing self-hosted waits).
 export function cantTakeWords(w) {
   if (!w || !w.jobs || !(w.idle_cant_take > 0)) return null;
@@ -139,13 +139,22 @@ export function causeWords(g) {
   return null;
 }
 
-// One idle entry: "4 idle are Linux ARM64, registered to acme/api".
+// One idle entry: "4 idle are Linux ARM64, registered to acme/api", "2 idle
+// don't have the mac-ci label (macOS ARM64)", "2 idle are kept for releases
+// (acme-release)".
 // Every field can be empty with real data: scope is omitted for a runner
 // whose repo the agent can't read (an observed runner), os and arch for an
 // unknown platform, missing when no label is named. A line never ends on a
 // dangling "registered to", "for" or comma (#197 review).
 const scopeWords = it => it.scope || 'a repo the agent can\'t read';
-const missingWords = it => ((it.missing || []).length ? it.missing.join(', ') : 'some of the labels');
+// "the mac-ci label", "the a and b labels", or the jobs' labels when none
+// is named.
+export function missingWords(it) {
+  const l = it.missing || [];
+  if (!l.length) return "some of the jobs' labels";
+  if (l.length === 1) return `the ${l[0]} label`;
+  return `the ${l.slice(0, -1).join(', ')} and ${l[l.length - 1]} labels`;
+}
 export function idleWords(it) {
   const are = it.runners === 1 ? 'is' : 'are';
   const what = `${it.runners} idle`;
@@ -153,15 +162,16 @@ export function idleWords(it) {
   switch (it.reason) {
     case 'other_repo': return `${what} ${are} ${plat ? `${plat}, ` : ''}registered to ${scopeWords(it)}`;
     case 'wrong_platform': return plat ? `${what} ${are} ${plat}` : `${what} ${are} on another platform`;
-    case 'missing_labels': return `${what} ${it.runners === 1 ? 'lacks' : 'lack'} ${missingWords(it)}${plat ? ` (${plat})` : ''}`;
-    case 'release_only': return `${what} ${are} release-only${it.reserved_label ? ` (${it.reserved_label})` : ''}`;
+    case 'missing_labels': return `${what} ${it.runners === 1 ? "doesn't" : "don't"} have ${missingWords(it)}${plat ? ` (${plat})` : ''}`;
+    case 'release_only': return `${what} ${are} kept for releases${it.reserved_label ? ` (${it.reserved_label})` : ''}`;
     case 'org_runner': return `${what} ${are} org runners whose group access is unknown`;
     default: return `${what} can't take them`;
   }
 }
 
 // Idle entries for words: release-only runners merged into one entry with
-// all their labels, whatever their OS ("2 idle are release-only (a, b)").
+// all their labels, whatever their OS ("2 idle are kept for releases (a,
+// b)").
 export function mergedIdle(list) {
   const out = [];
   let rel = null;
@@ -244,45 +254,61 @@ export function tileWords(w) {
   return `${g.repo}'s ${g.jobs} waiting need ${askWords(g)}: ${matchWords(g)}${sat}${more}`;
 }
 
-// The Busy runners tile's idle line: "8 idle can't: 4 other repo · 2 lack
-// mac-ci · 2 release-only".
+// The Busy runners tile's idle line: "8 idle runners can't take them: 4
+// registered to acme/api · 2 without the mac-ci label · 2 kept for
+// releases".
 export function tileIdleWords(w) {
   const g = fleetGroups(w)[0];
   const idle = mergedIdle(g && g.idle);
   const n = idle.reduce((a, it) => a + it.runners, 0);
   if (!n) return null;
-  const short = it => shortIdle(it);
-  return `${n} idle can't take them: ${idle.map(short).join(' · ')}`;
+  return `${plural(n, 'idle runner', 'idle runners')} can't take them: ${idle.map(shortIdle).join(' · ')}`;
 }
 
-// A Machines row's waiting line (Machine.waiting), short to fit the column:
-// "2 match waiting, busy", "4 for acme/api", "2 lack mac-ci",
-// "release-only". Pressure stays in the tip: the row's RAM and disk cells
-// already flag it.
+// A Machines row's waiting line (Machine.waiting), short enough for the
+// column (two or three lines) yet whole without its tip: "2 match the
+// waiting jobs, both busy", "3 idle can't take the waiting jobs: they need
+// the size-m label". Pressure stays in the tip: the row's RAM and disk
+// cells already flag it.
 export function machineWaitingWords(mw) {
   if (!mw) return null;
-  // Non-breaking hyphens: "mac-ci" and "release-only" never split.
+  // Non-breaking hyphens: "mac-ci" and "acme-release" never split.
   const nb = t => t.replace(/-/g, '\u2011');
   if (mw.match_runners) {
-    const n = mw.match_runners;
-    const busy = mw.match_busy === n ? 'busy' : `${n - mw.match_busy} idle`;
-    return nb(`${n} runner${n > 1 ? 's' : ''} match${n > 1 ? '' : 'es'}, ${busy}`);
+    const n = mw.match_runners, busy = mw.match_busy;
+    const state = busy === n ? (n === 1 ? 'busy' : n === 2 ? 'both busy' : 'all busy') : `${n - busy} idle`;
+    return nb(`${n} ${n === 1 ? 'matches' : 'match'} the waiting jobs, ${state}`);
   }
   const idle = mergedIdle(mw.idle);
   if (!idle.length) return null;
-  if (idle.length > 1) return nb(`${idle.reduce((a, x) => a + x.runners, 0)} can't take waiting`);
-  return nb(shortIdle(idle[0]));
+  const n = idle.reduce((a, x) => a + x.runners, 0);
+  const head = `${n} idle can't take the waiting jobs`;
+  return nb(idle.length > 1 ? head : `${head}: ${machineWhy(idle[0])}`);
 }
 
-// One idle entry, short: "4 for acme/api", "1 lacks mac-ci", "2 lack
-// mac-ci", "2 are Linux X64", "1 release-only", "1 org runner".
+// Why one machine's idle runners can't take the waiting jobs, after "N idle
+// can't take the waiting jobs: ".
+function machineWhy(it) {
+  const plat = [it.os, it.arch].filter(Boolean).join(' ');
+  switch (it.reason) {
+    case 'other_repo': return `registered to ${it.scope || 'another repo'}`;
+    case 'wrong_platform': return plat ? `they are ${plat}` : 'another platform';
+    case 'missing_labels': return `they need ${missingWords(it)}`;
+    case 'release_only': return 'kept for releases';
+    default: return 'org runners, access unknown';
+  }
+}
+
+// One idle entry, short, for the Busy runners tile: "4 registered to
+// acme/api", "2 without the mac-ci label", "2 are Linux X64", "2 kept for
+// releases", "1 org runner, access unknown".
 export function shortIdle(it) {
   const n = it.runners, plat = [it.os, it.arch].filter(Boolean).join(' ');
   switch (it.reason) {
-    case 'other_repo': return it.scope ? `${n} for ${it.scope}` : `${n} for an unknown repo`;
+    case 'other_repo': return `${n} registered to ${it.scope || 'an unknown repo'}`;
     case 'wrong_platform': return plat ? `${n} ${n === 1 ? 'is' : 'are'} ${plat}` : `${n} on another platform`;
-    case 'missing_labels': return `${n} ${n === 1 ? 'lacks' : 'lack'} ${missingWords(it)}`;
-    case 'release_only': return `${n} release-only`;
-    default: return `${n} org runner${n > 1 ? 's' : ''}`;
+    case 'missing_labels': return `${n} without ${missingWords(it)}`;
+    case 'release_only': return `${n} kept for releases`;
+    default: return `${plural(n, 'org runner', 'org runners')}, access unknown`;
   }
 }

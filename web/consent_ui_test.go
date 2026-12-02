@@ -34,17 +34,18 @@ func TestConsentWords(t *testing.T) {
 const c = await import("./js/consent.js");
 const on = { state: "on", allow: [{ entry: "acme/web", roles: ["ci", "overflow-ci"] }], repo: "acme/web",
   allow_command: "sudo agentsmith agent provision allow acme/web --labels ci,overflow-ci", deny_commands: ["sudo agentsmith agent provision deny acme/web"] };
-const off = { state: "off", allow: [], allow_command: "sudo agentsmith agent provision allow OWNER/REPO --labels ci" };
+const off = { state: "off", allow: [], allow_command: "sudo agentsmith agent provision allow OWNER/REPO --labels <size>" };
 const help = o => c.ordersHelp(o).map(n => n.textContent).join(" | ");
 console.log([c.ordersWords(on), c.ordersWords(off), c.ordersWords({ state: "root" }), help(off), help(on), c.ordersHelp({ state: "root" }).length,
   c.consentWords({ machine: "mini-2", role: "mac-ci", reason: "provision_off" }, "acme/web"),
   c.consentWords({ machine: "mini-3", role: "mac-ci", reason: "role_not_allowed" }, "acme/web")].join("\n"));
 process.exit(0);`)
 	for _, want := range []string{
-		"Runner orders: on for acme/web: roles ci, overflow-ci",
-		"Runner orders: off",
-		"only watches runners",
-		"sudo agentsmith agent provision allow OWNER/REPO --labels ci",
+		"Accepts new runners from the dashboard for acme/web: roles ci, overflow-ci",
+		"Watch only: this machine doesn't accept new runners from the dashboard",
+		"Watch only: the agent runs as root, so it doesn't accept new runners from the dashboard",
+		"as root: sudo agentsmith agent provision allow OWNER/REPO --labels <size>",
+		"Replace <size> with the runners' size, such as size-s.",
 		"Replace OWNER/REPO with the repo, never just the owner",
 		"To undo it later: sudo agentsmith agent provision deny OWNER/REPO",
 		"To undo it: sudo agentsmith agent provision deny acme/web",
@@ -102,8 +103,8 @@ console.log([c.ordersSentence(off), c.ordersShort(on), c.ordersShort(off), JSON.
   link && link.attrs.href, link && link.textContent, c.addRunnersLink("acme/web; id") === null, c.consentLines({ repo: "acme/web" }).length].join("\n"));
 process.exit(0);`)
 	want := strings.Join([]string{
-		"This machine takes no runner orders from the dashboard yet: a person at the machine has to allow it first.",
-		"Runner orders: on · 2 entries", "Runner orders: off",
+		"Watch only: this machine doesn't accept new runners from the dashboard yet. A person at the machine has to allow it first.",
+		"Accepts new runners from the dashboard · 2 entries", "Watch only: takes no new runners from the dashboard",
 		`["sudo agentsmith agent provision allow acme/web --labels ci","sudo agentsmith agent provision deny acme/web"]`,
 		"#/repos/acme/web?fleet=1&role=ci", "Repos → acme/web → Run this repo on my fleet", "true", "0",
 	}, "\n")
@@ -136,7 +137,7 @@ func TestMockWaitingMachinesHaveRunnerOrders(t *testing.T) {
 const w = await import("./js/mock_waiting.js");
 w.useFixture("waiting");
 const ms = w.waitingMachines(Date.now()).items;
-console.log(ms.length > 0 && ms.every(m => m.runner_orders && m.runner_orders.state === "off" && /^sudo agentsmith agent provision allow ([a-z/-]+|OWNER\/REPO) --labels [a-z0-9,-]+$/.test(m.runner_orders.allow_command)));
+console.log(ms.length > 0 && ms.every(m => m.runner_orders && m.runner_orders.state === "off" && /^sudo agentsmith agent provision allow ([a-z/-]+|OWNER\/REPO) --labels <size>$/.test(m.runner_orders.allow_command)));
 process.exit(0);`)
 	if got != "true" {
 		t.Fatalf("got %q", got)
@@ -173,8 +174,10 @@ process.exit(0);`)
 	}
 }
 
-// (a) in ?mock=waiting: laptop-1's Machines tooltip command is the
-// Overview row's (mac-ci), and (b) the dialog opens with that role.
+// (a) in ?mock=waiting: the Overview row suggests mac-ci for laptop-1, but
+// its Machines tooltip shows the <size> placeholder: mac-ci isn't a label
+// its runners carry, and the dashboard never suggests one that isn't.
+// (b) the dialog opens with the suggested role.
 func TestMockWaitingOneSuggestionAndPrefill(t *testing.T) {
 	got := runJS(t, `globalThis.sessionStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 const w = await import("./js/mock_waiting.js");
@@ -185,7 +188,7 @@ const c = ov.waiting.groups.flatMap(g => g.consent || [])[0];
 const m = w.waitingMachines(now).items.find(x => x.id === c.machine_id);
 console.log([c.machine, c.command, m.runner_orders.allow_command, m.runner_orders.role].join("|"));
 process.exit(0);`)
-	if got != "laptop-1|sudo agentsmith agent provision allow acme/web --labels mac-ci|sudo agentsmith agent provision allow acme/web --labels mac-ci|mac-ci" {
+	if got != "laptop-1|sudo agentsmith agent provision allow acme/web --labels mac-ci|sudo agentsmith agent provision allow acme/web --labels <size>|" {
 		t.Fatalf("got %q", got)
 	}
 	got = runFleetDialog(t, "fleet", `await sleep(200);
@@ -197,5 +200,36 @@ console.log([find(d2, "fleet-extra-label") && find(d2, "fleet-extra-label").valu
 d2.close(); d3.close();`)
 	if !strings.HasSuffix(got, "mac-ci ci") {
 		t.Fatalf("prefill: %q", got)
+	}
+}
+
+// The <size> placeholder (no label of the machine's own to suggest): the
+// command shows, the hint names a size and the machine's pool labels, and
+// a command with anything else after --labels < is refused.
+func TestConsentSizePlaceholder(t *testing.T) {
+	dir := t.TempDir()
+	dom := filepath.Join(dir, "dom.mjs")
+	if err := os.WriteFile(dom, []byte(`globalThis.GH_STATE = "connected";`+"\n"+fakeDOM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := runJS(t, `await import("`+filepath.ToSlash(dom)+`");
+const c = await import("./js/consent.js");
+const help = o => c.ordersHelp(o, { pool: c.poolLabels({ os: "linux", arch: "amd64" }) }).map(n => n.textContent).join(" | ");
+const ok = { state: "off", allow: [], repo: "acme/web", allow_command: "sudo agentsmith agent provision allow acme/web --labels <size>" };
+const bad = { ...ok, allow_command: "sudo agentsmith agent provision allow acme/web; id --labels <size>" };
+console.log([help(ok), help(bad), c.poolLabels({ os: "darwin", arch: "arm64" }).join(","), c.poolLabels({ os: "plan9" }).length].join("\n"));
+process.exit(0);`)
+	for _, want := range []string{
+		"as root: sudo agentsmith agent provision allow acme/web --labels <size>",
+		"Replace <size> with the runners' size, such as size-s. They also carry this machine's pool labels: self-hosted, linux, x64.",
+		"machine reported an invalid entry",
+		"self-hosted,macos,arm64\n0",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "allow acme/web; id") {
+		t.Errorf("unsafe command shown:\n%s", got)
 	}
 }

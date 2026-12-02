@@ -19,15 +19,25 @@ import (
 	"github.com/agent-grid/agentsmith/internal/version"
 )
 
+// placeholderSize stands in for the label the allow command adds when the
+// machine has no suggestion of its own: a size (size-s, size-m), never a
+// vendor or infrastructure name, and never a label the machine doesn't
+// carry (SPEC.md §7). Pasted as it is, the shell refuses it, so nothing is
+// allowed by accident.
+const placeholderSize = "<size>"
+
 // placeholderAllow is the allow command when no single repo is the natural
 // one: a constant, never built from reported text.
-const placeholderAllow = "sudo agentsmith agent provision allow OWNER/REPO --labels ci"
+const placeholderAllow = "sudo agentsmith agent provision allow OWNER/REPO --labels " + placeholderSize
 
 // runnerOrders is a machine's consent view. repo is the repo to name in the
-// allow command ("" for the OWNER/REPO placeholder).
-func runnerOrders(m store.MachineRow, f store.ProvisionFact, repo string) *api.RunnerOrders {
+// allow command ("" for the OWNER/REPO placeholder); role the role the
+// command adds ("" for the <size> placeholder).
+func runnerOrders(m store.MachineRow, f store.ProvisionFact, repo, role string) *api.RunnerOrders {
 	out := &api.RunnerOrders{Allow: []api.RunnerOrderEntry{}, Repo: repo}
-	roles := []string{runnername.DefaultRole}
+	if !provcmd.ValidRole(role) {
+		role = ""
+	}
 	switch {
 	case m.Host.RunsAsRoot:
 		out.State = api.RunnerOrdersRoot
@@ -59,10 +69,14 @@ func runnerOrders(m store.MachineRow, f store.ProvisionFact, repo string) *api.R
 	if out.Invalid {
 		out.DenyCommands = nil // a partial undo list would mislead
 	}
-	out.Role = runnername.DefaultRole
+	out.Role = role
 	if repo == "" {
 		out.AllowCommand = placeholderAllow
 		return out
+	}
+	var roles []string
+	if role != "" {
+		roles = []string{role}
 	}
 	if out.State == api.RunnerOrdersOn && allowEntry(f.Allow, repo) != "" {
 		// Already allowed: the command keeps its roles (allow replaces them).
@@ -71,8 +85,27 @@ func runnerOrders(m store.MachineRow, f store.ProvisionFact, repo string) *api.R
 	cmd, err := provcmd.Allow(repo, roles)
 	if err != nil {
 		out.Invalid = true
+		return out
+	}
+	if len(roles) == 0 {
+		cmd += " --labels " + placeholderSize
 	}
 	out.AllowCommand = cmd
+	return out
+}
+
+// roleLabels are the role labels runners carry (GitHub's default labels,
+// rule labels and reserved ones are never roles).
+func roleLabels(runners []routeRunner) []string {
+	var out []string
+	for _, r := range runners {
+		for _, l := range r.labels {
+			if provcmd.ValidRole(l) && !slices.Contains(out, l) {
+				out = append(out, l)
+			}
+		}
+	}
+	slices.Sort(out)
 	return out
 }
 
@@ -258,14 +291,18 @@ func (s *Server) consentData(ctx context.Context) (consentInfo, error) {
 	return c, nil
 }
 
-// of is a machine's runner orders. With a consent suggestion for it (sug,
-// from the waiting picture), the command, repo and role are that
-// suggestion's, the same the Overview row shows.
-func (c consentInfo) of(m store.MachineRow, sug *consentSuggestion) *api.RunnerOrders {
-	if sug == nil {
-		return runnerOrders(m, c.facts[m.ID], consentRepo(c.runners, m.ID, c.watched))
+// of is a machine's runner orders. With a consent suggestion for it from
+// the waiting picture whose role is a label the machine's runners already
+// carry (own), the command, repo and role are that suggestion's, the same
+// the Overview row shows. Otherwise the command shows the <size>
+// placeholder: a role only the waiting jobs ask for would read as the
+// machine's own.
+func (c consentInfo) of(m store.MachineRow, w waitPicture) *api.RunnerOrders {
+	sug := suggestionFor(w, m.ID)
+	if sug == nil || !slices.Contains(w.own[m.ID], sug.Role) {
+		return runnerOrders(m, c.facts[m.ID], consentRepo(c.runners, m.ID, c.watched), "")
 	}
-	out := runnerOrders(m, c.facts[m.ID], sug.repo)
+	out := runnerOrders(m, c.facts[m.ID], sug.repo, sug.Role)
 	out.Repo, out.Role = sug.repo, sug.Role
 	out.AllowCommand = sug.Command
 	if sug.Reason == api.ConsentRolesFull {

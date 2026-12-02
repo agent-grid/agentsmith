@@ -842,13 +842,18 @@ function runnerOrdersOf(data, m, now) {
   const scopes = data.runners.filter(r => runnerMachine(r) === m && /^[^/]+\/[^/]+$/.test(r.scope || '')).map(r => r.scope);
   const repo = scopes[0] || '';
   const entries = Object.entries(allow).map(([entry, roles]) => ({ entry, roles }));
-  const roles = (repo && allow[repo]) || ['ci'];
+  // An allowed repo keeps its roles; otherwise the <size> placeholder.
+  const roles = (repo && allow[repo]) || [];
   const o = {
-    state: entries.length ? 'on' : 'off', allow: entries, repo: repo || undefined, role: 'ci',
-    allow_command: `sudo agentsmith agent provision allow ${repo || 'OWNER/REPO'} --labels ${roles.join(',')}`,
+    state: entries.length ? 'on' : 'off', allow: entries, repo: repo || undefined,
+    allow_command: `sudo agentsmith agent provision allow ${repo || 'OWNER/REPO'} --labels ${roles.length ? roles.join(',') : '<size>'}`,
     deny_commands: entries.map(e => `sudo agentsmith agent provision deny ${e.entry}`),
   };
-  return withSuggestion(o, suggestionFor(waitingPicture(data, now).waiting, m.id));
+  // The suggestion only when its role is a label the machine's runners
+  // carry (the server's consentInfo.of).
+  const sug = suggestionFor(waitingPicture(data, now).waiting, m.id);
+  const own = sug && data.runners.some(r => runnerMachine(r) === m && (r.labels || []).includes(sug.role));
+  return withSuggestion(o, own ? sug : null);
 }
 
 // Consent suggestions for each waiting group (WaitingGroup.consent).

@@ -869,8 +869,10 @@ type RunnerOrders struct {
 	// Allow: the allowlist entries and the role labels each accepts.
 	Allow []RunnerOrderEntry `json:"allow"`
 	// AllowCommand: sudo agentsmith agent provision allow OWNER/REPO
-	// --labels ci, always the repo form. Repo is the repo it names, ""
-	// when the command shows the OWNER/REPO placeholder.
+	// --labels <size>, always the repo form. Repo is the repo it names, ""
+	// when the command shows the OWNER/REPO placeholder. <size> stands in
+	// for the label when the machine has none to suggest: never a vendor
+	// or infrastructure name, nor a label its runners don't carry.
 	AllowCommand string `json:"allow_command"`
 	Repo         string `json:"repo,omitempty"`
 	// DenyCommands undo it: one provision deny per allowlist entry.
@@ -879,10 +881,11 @@ type RunnerOrders struct {
 	// the checks; the UI shows "machine reported an invalid entry" and no
 	// command built from it.
 	Invalid bool `json:"invalid,omitempty"`
-	// Role: the role the allow command adds. When jobs wait that this idle
-	// machine could take, the command, repo and role are the waiting
+	// Role: the role the allow command adds, "" with <size>. When jobs
+	// wait that this idle machine could take and its runners already carry
+	// the suggested role, the command, repo and role are the waiting
 	// group's consent suggestion (WaitingConsent), so the Machines tip and
-	// the Overview row always say the same; else ci for the natural repo.
+	// the Overview row say the same.
 	Role string `json:"role,omitempty"`
 	// RolesFull: that suggestion would need a 9th role for the repo: no
 	// command, "already has the maximum of 8 roles for this repo".

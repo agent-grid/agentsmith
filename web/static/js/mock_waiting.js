@@ -16,13 +16,19 @@
 //                  ARM64 runners registered to acme/api, two laptop-1
 //                  runners without mac-ci, two release-only runners.
 //
+//   ?mock=labels  four acme/web jobs ask for [self-hosted, linux, x64,
+//                  size-m]; big-1's two size-m runners are busy. build-1
+//                  has three observed idle size-s runners and takes no
+//                  runner orders: they can't take the jobs.
+//
 // classify() is the mock server's stand-in for internal/routing.Classify
 // and Explain; the dashboard itself never matches labels.
 import { releaseLane } from './labels.js';
 
 export const WAITING_MODE = 'waiting';
 export const SATURATED_MODE = 'saturated';
-export const WAITING_MODES = [WAITING_MODE, SATURATED_MODE];
+export const LABELS_MODE = 'labels';
+export const WAITING_MODES = [WAITING_MODE, SATURATED_MODE, LABELS_MODE];
 
 const S = 1000, MIN = 60 * S, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const GiB = 1024 ** 3;
@@ -237,6 +243,28 @@ const ARM = ['self-hosted', 'Linux', 'ARM64'];
 const host = (name, os, arch, cpu, cores, mem) => ({ hostname: name, os, arch, cpu_model: cpu, cores, mem_total: mem * GiB, kernel: os === 'darwin' ? 'Darwin 24.6.0' : '6.8.0-49-generic', uptime_s: 3 * 86400, agent_version: 'v0.4.0', runs_as_root: false });
 
 const FIXTURES = {
+  labels: () => {
+    const WANT = ['self-hosted', 'linux', 'x64', 'size-m'];
+    return {
+      WANT, LANE_REPO: 'acme/web',
+      MACHINES: [
+        { id: 'm_lbls00000000001', display_name: 'big-1', host: host('big-1', 'linux', 'amd64', 'AMD EPYC 9454P', 32, 128) },
+        { id: 'm_lbls00000000002', display_name: 'build-1', host: host('build-1', 'linux', 'amd64', 'AMD EPYC 7B13', 4, 16) },
+      ],
+      RUNNERS: [
+        { machine: 0, name: 'big-1-a1', scope: 'acme/web', labels: [...LNX, 'size-m'], busy: true },
+        { machine: 0, name: 'big-1-b2', scope: 'acme/web', labels: [...LNX, 'size-m'], busy: true },
+        { machine: 1, name: 'build-1-c1', scope: 'acme/web', labels: [...LNX, 'size-s'], busy: false },
+        { machine: 1, name: 'build-1-c2', scope: 'acme/web', labels: [...LNX, 'size-s'], busy: false },
+        { machine: 1, name: 'build-1-c3', scope: 'acme/web', labels: [...LNX, 'size-s'], busy: false },
+      ],
+      RUNNING: [[0, 'acme/web', 'CI', 'e2e', WANT, 1300, 1250], [1, 'acme/web', 'CI', 'build', WANT, 900, 870]],
+      WAITING_AGES_S: [840, 610, 380, 120],
+      EPISODES: [[5 * HOUR, 4 * HOUR + 40 * MIN, 2, 3], [15 * MIN, 0, 4, 3]],
+      WAITING_NAMES: ['e2e', 'build'],
+      ROUTING: () => [['CI', 'e2e', WANT], ['CI', 'build', WANT]],
+    };
+  },
   waiting: () => {
     const WANT = ['self-hosted', 'macos', 'mac-ci'];
     return {
@@ -382,14 +410,14 @@ export function addConsent(w, hosts) {
 }
 
 export function useFixture(mode) {
-  const name = mode === SATURATED_MODE ? 'saturated' : 'waiting';
+  const name = mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE ? 'labels' : 'waiting';
   if (current === name) return;
   current = name;
   FX = FIXTURES[name]();
   ({ MACHINES, RUNNERS, EPISODES, WANT } = FX);
   LIVE = [
     ...FX.RUNNING.map(([ri, repo, wf, n, labels, c, st]) => job(repo, wf, n, labels, c, st, RUNNERS[ri])),
-    ...FX.WAITING_AGES_S.map((age, i) => job('acme/web', 'CI', i % 2 ? 'unit (macos)' : 'e2e (safari)', WANT, age, null)),
+    ...FX.WAITING_AGES_S.map((age, i) => job('acme/web', 'CI', FX.WAITING_NAMES ? FX.WAITING_NAMES[i % FX.WAITING_NAMES.length] : i % 2 ? 'unit (macos)' : 'e2e (safari)', WANT, age, null)),
   ];
 }
 
@@ -564,8 +592,12 @@ function machine(m, now, pic) {
   // No fixture machine takes runner orders yet (Machine.runner_orders, #192).
   // With a consent suggestion for it, its command is the Overview row's.
   const repo = rs.map(r => r.scope).find(s => /^[^/]+\/[^/]+$/.test(s || '')) || '';
-  out.runner_orders = withSuggestion({ state: 'off', allow: [], ...(repo ? { repo } : {}), role: 'ci',
-    allow_command: `sudo agentsmith agent provision allow ${repo || 'OWNER/REPO'} --labels ci` }, suggestionFor(pic.waiting, m.id));
+  // The suggestion only when its role is a label the machine's runners
+  // carry; else the <size> placeholder (the server's consentInfo.of).
+  const sug = suggestionFor(pic.waiting, m.id);
+  const own = sug && rs.some(r => r.labels.includes(sug.role));
+  out.runner_orders = withSuggestion({ state: 'off', allow: [], ...(repo ? { repo } : {}),
+    allow_command: `sudo agentsmith agent provision allow ${repo || 'OWNER/REPO'} --labels <size>` }, own ? sug : null);
   if (pm.cant) out.idle_cant_take = pm.cant;
   if (pm.labels.length) out.reserved_labels = pm.labels;
   if (pm.waiting) out.waiting = pm.waiting;

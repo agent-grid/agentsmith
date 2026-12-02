@@ -54,7 +54,7 @@ func TestMachineRunnerOrders(t *testing.T) {
 		got[m.ID] = m.RunnerOrders
 	}
 	if o := got[off.MachineID]; o == nil || o.State != api.RunnerOrdersOff || o.Repo != "acme/api" ||
-		o.AllowCommand != "sudo agentsmith agent provision allow acme/api --labels ci" || len(o.Allow) != 0 || len(o.DenyCommands) != 0 {
+		o.AllowCommand != "sudo agentsmith agent provision allow acme/api --labels <size>" || o.Role != "" || len(o.Allow) != 0 || len(o.DenyCommands) != 0 {
 		t.Fatalf("off: %+v", o)
 	}
 	if o := got[on.MachineID]; o == nil || o.State != api.RunnerOrdersOn || len(o.Allow) != 1 || o.Allow[0].Entry != "acme/web" ||
@@ -63,7 +63,7 @@ func TestMachineRunnerOrders(t *testing.T) {
 		t.Fatalf("on: %+v", o)
 	}
 	// Two watched repos and no runners: the placeholder, still the repo form.
-	if o := got[on.MachineID]; o.Repo != "" || o.AllowCommand != "sudo agentsmith agent provision allow OWNER/REPO --labels ci" {
+	if o := got[on.MachineID]; o.Repo != "" || o.AllowCommand != "sudo agentsmith agent provision allow OWNER/REPO --labels <size>" {
 		t.Fatalf("on command: %+v", o)
 	}
 	// An owner entry is shown (and undone) as it is; the suggested allow
@@ -145,12 +145,12 @@ func TestConsentCommandsRefuseInjectedFacts(t *testing.T) {
 		{Advertised: true, Allow: []string{"acme/web"}, Roles: map[string][]string{"acme/web": {"ci", "$(id)"}}},
 		{Advertised: true, Allow: []string{"acme/web"}, Roles: map[string][]string{"acme/web": {"ci && id"}}},
 	} {
-		o := runnerOrders(m, f, "acme/web")
+		o := runnerOrders(m, f, "acme/web", "")
 		if !o.Invalid || len(o.DenyCommands) != 0 || strings.ContainsAny(o.AllowCommand, ";$&|`\n") || strings.Contains(o.AllowCommand, "evil") {
 			t.Errorf("%+v: %+v", f, o)
 		}
 	}
-	if o := runnerOrders(m, store.ProvisionFact{Advertised: true, Allow: []string{"acme/web"}, Roles: map[string][]string{"acme/web": {"ci"}}}, "acme/web"); o.Invalid ||
+	if o := runnerOrders(m, store.ProvisionFact{Advertised: true, Allow: []string{"acme/web"}, Roles: map[string][]string{"acme/web": {"ci"}}}, "acme/web", ""); o.Invalid ||
 		o.AllowCommand != "sudo agentsmith agent provision allow acme/web --labels ci" || o.DenyCommands[0] != "sudo agentsmith agent provision deny acme/web" {
 		t.Fatalf("valid: %+v", o)
 	}
@@ -238,22 +238,32 @@ func TestWaitingConsentInProgressAndKeepsRoles(t *testing.T) {
 }
 
 // #205 round 2 (a): the Machines row, the machine page and the Overview
-// row suggest the same command and role for the same machine. (e) A 9th
-// role is "already has the maximum of 8 roles", never "invalid entry".
+// row suggest the same command and role for the same machine when its
+// runners already carry that role. A machine whose runners don't gets the
+// <size> placeholder, never its own custom label nor the jobs' one: the
+// dashboard never suggests a vendor or infrastructure name. (e) A 9th role is "already has the maximum of
+// 8 roles", never "invalid entry".
 func TestOneSuggestionEverywhereAndRolesFull(t *testing.T) {
 	f := newWaitingFixture(t) // acme/web waits for [self-hosted, macos, mac-ci]
 	e := f.e
-	offMac, fullMac := e.mustEnroll(), e.mustEnroll()
-	e.consentBeat(offMac, "mini-off", "darwin", "arm64", calmSample, nil, nil)
+	ownMac, bareMac, fullMac := e.mustEnroll(), e.mustEnroll(), e.mustEnroll()
+	// Idle mac-ci runners of acme/api: they carry the role but not the repo.
+	e.consentBeat(ownMac, "mini-own", "darwin", "arm64", calmSample, nil, nil,
+		api.RunnerState{RootHash: "ccccccccccc1", Name: "mini-own-a", Scope: "acme/api", Managed: true, Listener: true, Labels: []string{"mac-ci"}})
+	e.consentBeat(bareMac, "mini-bare", "darwin", "arm64", calmSample, nil, nil,
+		api.RunnerState{RootHash: "ccccccccccc2", Name: "mini-bare-a", Scope: "acme/api", Managed: true, Listener: true, Labels: []string{"cloud-ci"}})
 	eight := []string{"ci", "r1-ci", "r2-ci", "r3-ci", "r4-ci", "r5-ci", "r6-ci", "r7-ci"}
-	e.consentBeat(fullMac, "mini-full", "darwin", "arm64", calmSample, []string{"acme/web"}, map[string][]string{"acme/web": eight})
+	e.consentBeat(fullMac, "mini-full", "darwin", "arm64", calmSample, []string{"acme/web"}, map[string][]string{"acme/web": eight},
+		api.RunnerState{RootHash: "ccccccccccc3", Name: "mini-full-a", Scope: "acme/api", Managed: true, Listener: true, Labels: []string{"mac-ci"}})
 	ov := decode[api.Overview](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
 	byID := map[string]api.WaitingConsent{}
 	for _, c := range ov.Waiting.Groups[0].Consent {
 		byID[c.MachineID] = c
 	}
-	if c := byID[offMac.MachineID]; c.Command != "sudo agentsmith agent provision allow acme/web --labels mac-ci" {
-		t.Fatalf("overview: %+v", c)
+	for _, id := range []string{ownMac.MachineID, bareMac.MachineID} {
+		if c := byID[id]; c.Command != "sudo agentsmith agent provision allow acme/web --labels mac-ci" {
+			t.Fatalf("overview: %+v", c)
+		}
 	}
 	if c := byID[fullMac.MachineID]; c.Reason != api.ConsentRolesFull || c.Command != "" {
 		t.Fatalf("full: %+v", c)
@@ -261,9 +271,13 @@ func TestOneSuggestionEverywhereAndRolesFull(t *testing.T) {
 	ms := decode[api.List[api.Machine]](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines", nil))
 	for _, m := range ms.Items {
 		switch m.ID {
-		case offMac.MachineID:
-			if o := m.RunnerOrders; o.AllowCommand != byID[offMac.MachineID].Command || o.Role != "mac-ci" || o.Repo != "acme/web" {
+		case ownMac.MachineID:
+			if o := m.RunnerOrders; o.AllowCommand != byID[ownMac.MachineID].Command || o.Role != "mac-ci" || o.Repo != "acme/web" {
 				t.Fatalf("machines row: %+v", o)
+			}
+		case bareMac.MachineID:
+			if o := m.RunnerOrders; o.AllowCommand != "sudo agentsmith agent provision allow acme/api --labels <size>" || o.Role != "" || strings.Contains(o.AllowCommand, "cloud-ci") {
+				t.Fatalf("machines row, role not its own: %+v", o)
 			}
 		case fullMac.MachineID:
 			if o := m.RunnerOrders; !o.RolesFull || o.AllowCommand != "" || o.Invalid {
@@ -271,9 +285,13 @@ func TestOneSuggestionEverywhereAndRolesFull(t *testing.T) {
 			}
 		}
 	}
-	d := decode[api.MachineDetail](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines/"+offMac.MachineID, nil))
-	if d.RunnerOrders.AllowCommand != byID[offMac.MachineID].Command || d.RunnerOrders.Role != "mac-ci" {
+	d := decode[api.MachineDetail](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines/"+ownMac.MachineID, nil))
+	if d.RunnerOrders.AllowCommand != byID[ownMac.MachineID].Command || d.RunnerOrders.Role != "mac-ci" {
 		t.Fatalf("machine page: %+v", d.RunnerOrders)
+	}
+	d = decode[api.MachineDetail](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines/"+bareMac.MachineID, nil))
+	if strings.Contains(d.RunnerOrders.AllowCommand, "mac-ci") || d.RunnerOrders.Role != "" {
+		t.Fatalf("machine page, role not its own: %+v", d.RunnerOrders)
 	}
 	msg := roleNotAllowed("build-1", "acme/web", eight, "mac-ci").Error()
 	if !strings.Contains(msg, "already has the maximum of 8 roles for this repo") || strings.Contains(msg, "invalid entry") || strings.Contains(msg, "sudo") {
