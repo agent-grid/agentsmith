@@ -29,9 +29,13 @@ expect() { # expect ok|fail NAME YAML
 	fi
 }
 
-guard='${{ github.event_name != '\''pull_request'\'' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('\''["OWNER","MEMBER","COLLABORATOR"]'\''), github.event.pull_request.author_association)) }}'
-# A guard that differs in any way, even only by an extra allowed role, fails.
-loose=$(printf '%s' "$guard" | sed 's/"COLLABORATOR"/"COLLABORATOR","CONTRIBUTOR"/')
+guard='${{ github.event_name != '\''pull_request'\'' || github.event.pull_request.head.repo.full_name == github.repository }}'
+# A guard that differs in any way fails. The earlier form that also required
+# author_association OWNER, MEMBER or COLLABORATOR is refused: GitHub reports
+# an org member with private membership as CONTRIBUTOR, so it skipped the
+# owner's own pull requests (#216).
+old='${{ github.event_name != '\''pull_request'\'' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('\''["OWNER","MEMBER","COLLABORATOR"]'\''), github.event.pull_request.author_association)) }}'
+weak='${{ github.event_name != '\''pull_request'\'' || github.event.pull_request.head.repo.full_name != '\'''\'' }}'
 
 expect ok pr-guarded "on: [push, pull_request]
 jobs:
@@ -72,10 +76,15 @@ jobs:
   a:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, agentsmith-ci]"
-expect fail pr-loose-guard "on: pull_request
+expect fail pr-old-author-association-guard "on: pull_request
 jobs:
   a:
-    if: $loose
+    if: $old
+    runs-on: [self-hosted, agentsmith-ci]"
+expect fail pr-weak-guard "on: pull_request
+jobs:
+  a:
+    if: $weak
     runs-on: [self-hosted, agentsmith-ci]"
 expect fail pr-quoted-key '"on": {"pull_request": {}}
 jobs: {a: {runs-on: [self-hosted, agentsmith-ci]}}'
@@ -110,7 +119,7 @@ expect fail no-on 'jobs:
   a:
     runs-on: [self-hosted, agentsmith-ci]'
 
-# Self-hosted jobs need the guard even when no pull request triggers them.
+# Every job needs the guard, in every workflow, whatever its runner.
 expect ok push-guarded "on:
   push:
     tags: ['v*']
@@ -132,10 +141,33 @@ expect fail selfhosted-string 'on: workflow_dispatch
 jobs:
   a:
     runs-on: self-hosted'
-expect ok push-hosted-unguarded 'on: push
+expect fail push-hosted-unguarded 'on: push
 jobs:
   a:
     runs-on: ubuntu-latest'
+expect fail runner-group-map 'on: push
+jobs:
+  a:
+    runs-on:
+      group: ci-machines
+      labels: [agentsmith-ci]'
+expect fail runner-group-map-pr 'on: pull_request
+jobs:
+  a:
+    runs-on: {group: ci-machines, labels: [agentsmith-ci]}'
+expect fail runs-on-expression 'on: workflow_dispatch
+jobs:
+  a:
+    runs-on: ${{ inputs.runner }}'
+expect fail reusable-call 'on: push
+jobs:
+  a:
+    uses: ./.github/workflows/other.yml'
+expect ok reusable-call-guarded "on: push
+jobs:
+  a:
+    if: $guard
+    uses: ./.github/workflows/other.yml"
 expect fail not-yaml 'on: [unclosed'
 
 # The repo's own workflows must pass.

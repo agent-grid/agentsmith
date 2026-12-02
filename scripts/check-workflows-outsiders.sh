@@ -1,18 +1,20 @@
 #!/bin/sh
 # check-workflows-outsiders.sh [DIR]: fail if any workflow could run CI for
-# someone outside this repository: a pull request from a fork, or from an
-# author who is not an owner, member or collaborator.
+# someone outside this repository: a pull request from a fork.
 #
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), like
 # check-workflows-selfhosted.sh, so quoted keys and flow forms are seen as
 # GitHub sees them. A workflow may be triggered only by push, pull_request,
 # workflow_dispatch or schedule: pull_request_target, workflow_run,
 # issue_comment and the rest can run for outsiders and are refused. Every job
-# in a workflow triggered by pull_request, and every job on a self-hosted
-# runner, must carry exactly the job-level `if:` below (GUARD): it lets push,
+# in every workflow, whatever its runs-on (a label list, a runner group map,
+# an expression) and reusable workflow calls included, must carry exactly the
+# job-level `if:` below (GUARD): it lets push,
 # workflow_dispatch and schedule through, and a pull request only when its
-# head branch is in this repository and its author is an OWNER, MEMBER or
-# COLLABORATOR.
+# head branch is in this repository. Only someone with write access can push
+# a branch here, so that proves an insider; an outsider's pull request always
+# comes from a fork. author_association is not used: GitHub reports an org
+# member with private membership as CONTRIBUTOR, which would block the owner.
 #
 # This is defence in depth, not the boundary: a fork's pull request runs the
 # workflow files from its own branch, so it could drop the guard. The boundary
@@ -22,7 +24,7 @@
 set -eu
 
 # Keep in step with every guarded job in .github/workflows.
-GUARD="\${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('[\"OWNER\",\"MEMBER\",\"COLLABORATOR\"]'), github.event.pull_request.author_association)) }}"
+GUARD="\${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}"
 export GUARD
 
 dir=${1:-.github/workflows}
@@ -52,11 +54,9 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		bad=1
 		continue
 	fi
-	pr=0
 	for e in $events; do
 		case "$e" in
-		push | workflow_dispatch | schedule) ;;
-		pull_request) pr=1 ;;
+		push | pull_request | workflow_dispatch | schedule) ;;
 		pull_request_target)
 			echo "$f: pull_request_target runs a fork's pull request with this repository's secrets and write token; never use it" >&2
 			bad=1
@@ -67,23 +67,11 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 			;;
 		esac
 	done
-	# Jobs reachable from pull_request, or on a self-hosted runner, without
-	# the guard.
-	jobs=$(PR=$pr "$yq" -r '
-		(.jobs // {}) | to_entries | .[]
-		| select(
-			(strenv(PR) == "1")
-			or (.value["runs-on"] == "self-hosted")
-			or ((.value["runs-on"] | tag) == "!!seq" and (.value["runs-on"] | any_c(. == "self-hosted")))
-		)
-		| select(.value.if != strenv(GUARD))
-		| .key' "$f")
+	# Every job, whatever its runner: a runs-on group map, an expression or
+	# a reusable workflow call can land on a self-hosted runner too.
+	jobs=$("$yq" -r '(.jobs // {}) | to_entries | .[] | select(.value.if != strenv(GUARD)) | .key' "$f")
 	for j in $jobs; do
-		if [ "$pr" = 1 ]; then
-			echo "$f: job $j runs for pull requests without the outsider guard (see scripts/check-workflows-outsiders.sh)" >&2
-		else
-			echo "$f: job $j runs on a self-hosted runner without the outsider guard (see scripts/check-workflows-outsiders.sh)" >&2
-		fi
+		echo "$f: job $j lacks the outsider guard (see scripts/check-workflows-outsiders.sh)" >&2
 		bad=1
 	done
 done
