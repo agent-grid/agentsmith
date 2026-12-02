@@ -36,26 +36,80 @@ func (t Trust) CheckInfo(path string, info fs.FileInfo) error {
 }
 
 func checkWindowsPath(path string, expected fs.FileInfo, private bool) error {
-	paths, err := windowsPathComponents(path)
-	if err != nil {
-		return err
-	}
 	identity, err := stateWindowsIdentity()
 	if err != nil {
 		return err
 	}
-	aboveHome, err := windowsHomeAncestors()
+	file, err := walkWindowsHandles(path, identity, windowsWalk{expected: expected, private: private})
 	if err != nil {
 		return err
 	}
-	return walkWindowsTrust(paths, identity.agent, func(part string, root bool) (windowsTrustEntry, error) {
-		policy := windowsACLPolicy{agent: identity.agent, allowCreate: aboveHome(part)}
-		if part == paths[len(paths)-1] {
-			policy.private = private
-			return inspectWindowsPath(part, root, expected, policy)
+	return file.Close()
+}
+
+type windowsWalk struct {
+	expected                   fs.FileInfo
+	private, directory, create bool
+}
+
+// Only the drive root is opened by an absolute name. Each subsequent
+// component is opened against the still-live preceding directory handle.
+func walkWindowsHandles(path string, identity windowsStateIdentity, options windowsWalk) (*os.File, error) {
+	paths, err := windowsPathComponents(path)
+	if err != nil {
+		return nil, err
+	}
+	aboveHome, err := windowsHomeAncestors()
+	if err != nil {
+		return nil, err
+	}
+	var parent *os.File
+	err = walkWindowsTrust(paths, identity.agent, func(part string, root bool) (windowsTrustEntry, error) {
+		final := part == paths[len(paths)-1]
+		policy := windowsACLPolicy{agent: identity.agent, ancestor: aboveHome(part), private: final && options.private}
+		var child *os.File
+		var err error
+		if root {
+			child, err = openWindowsRoot(part)
+		} else {
+			access := uint32(windowsMetadataAccess)
+			if !final || options.directory {
+				access |= windows.FILE_TRAVERSE
+			}
+			child, err = openRelativeWindows(parent, filepath.Base(part), access, windows.FILE_OPEN, 0, nil)
+			if options.create && errors.Is(err, fs.ErrNotExist) {
+				child, err = newPrivateWindows(parent, filepath.Base(part), true, access, identity)
+				if errors.Is(err, fs.ErrExist) {
+					child, err = openRelativeWindows(parent, filepath.Base(part), access, windows.FILE_OPEN, 0, nil)
+				} else {
+					policy.private = true
+				}
+			}
 		}
-		return inspectWindowsPath(part, root, nil, policy)
+		if err != nil {
+			return windowsTrustEntry{}, err
+		}
+		if parent != nil {
+			parent.Close()
+		}
+		parent = child
+		var expected fs.FileInfo
+		if final {
+			expected = options.expected
+		}
+		entry, err := inspectWindowsHandle(child, root, expected, policy)
+		if err == nil && options.directory && !entry.dir && !entry.reparse {
+			err = errors.New("not a directory")
+		}
+		return entry, err
 	})
+	if err != nil {
+		if parent != nil {
+			parent.Close()
+		}
+		return nil, err
+	}
+	return parent, nil
 }
 
 func windowsHomeAncestors() (func(string) bool, error) {
@@ -85,8 +139,7 @@ func windowsPathComponents(path string) ([]string, error) {
 		return paths, nil
 	}
 	for _, part := range strings.Split(rest, `\`) {
-		if !filepath.IsLocal(part) || part == "." || part == ".." ||
-			strings.ContainsAny(part, ":*?\"<>|\x00") || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
+		if !validWindowsStateName(part) {
 			return nil, fmt.Errorf("%s: invalid agent state path component", path)
 		}
 		paths = append(paths, filepath.Join(paths[len(paths)-1], part))
@@ -109,22 +162,26 @@ func windowsAgentSID() (string, error) {
 	return sid, nil
 }
 
-const windowsShareAll = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
+const (
+	windowsShareAll       = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
+	windowsMetadataAccess = windows.READ_CONTROL | windows.FILE_READ_ATTRIBUTES
+)
 
-func inspectWindowsPath(path string, root bool, expected fs.FileInfo, policy windowsACLPolicy) (windowsTrustEntry, error) {
+func openWindowsRoot(path string) (*os.File, error) {
 	pathPtr, err := windows.UTF16PtrFromString(`\\?\` + path)
 	if err != nil {
-		return windowsTrustEntry{}, err
+		return nil, err
 	}
-	handle, err := windows.CreateFile(pathPtr, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES,
-		windowsShareAll, nil, windows.OPEN_EXISTING,
+	handle, err := windows.CreateFile(pathPtr, windowsMetadataAccess|windows.FILE_TRAVERSE, windowsShareAll, nil, windows.OPEN_EXISTING,
 		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
 	if err != nil {
-		return windowsTrustEntry{}, err
+		return nil, err
 	}
-	file := os.NewFile(uintptr(handle), path)
-	defer file.Close()
+	return os.NewFile(uintptr(handle), path), nil
+}
 
+func inspectWindowsHandle(file *os.File, root bool, expected fs.FileInfo, policy windowsACLPolicy) (windowsTrustEntry, error) {
+	handle := windows.Handle(file.Fd())
 	var attrs windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(handle, &attrs); err != nil {
 		return windowsTrustEntry{}, err
@@ -135,6 +192,9 @@ func inspectWindowsPath(path string, root bool, expected fs.FileInfo, policy win
 	}
 	if entry.reparse {
 		return entry, nil
+	}
+	if !entry.dir && attrs.NumberOfLinks != 1 {
+		return windowsTrustEntry{}, errors.New("agent state files must have exactly one hard link")
 	}
 	if root {
 		if err := checkWindowsVolumeRoot(handle); err != nil {
@@ -155,7 +215,7 @@ func inspectWindowsPath(path string, root bool, expected fs.FileInfo, policy win
 	if err != nil {
 		return windowsTrustEntry{}, err
 	}
-	policy.allowCreate = entry.dir && policy.allowCreate
+	policy.ancestor = entry.dir && policy.ancestor
 	entry.owner, entry.writeGrant, err = windowsACLWrite(sd, policy)
 	return entry, err
 }
@@ -188,8 +248,8 @@ func checkWindowsVolumeRoot(handle windows.Handle) error {
 }
 
 type windowsACLPolicy struct {
-	agent                string
-	private, allowCreate bool
+	agent             string
+	private, ancestor bool
 }
 
 func windowsACLWrite(sd *windows.SECURITY_DESCRIPTOR, policy windowsACLPolicy) (owner, grant string, err error) {
@@ -234,7 +294,7 @@ func windowsACLWrite(sd *windows.SECURITY_DESCRIPTOR, policy windowsACLPolicy) (
 		if policy.private && (ace.flags&windows.INHERITED_ACE != 0 || !windowsPrivateSID(ace.sid, policy.agent)) {
 			return "", "", errors.New("private state DACL must contain only explicit entries for the agent, SYSTEM and Administrators")
 		}
-		grant, err := ace.foreignWrite(policy.agent, policy.allowCreate)
+		grant, err := ace.foreignWrite(policy.agent, policy.ancestor)
 		if err != nil || grant != "" {
 			return owner, grant, err
 		}
@@ -267,6 +327,7 @@ func readWindowsACE(acl *windows.ACL, index uint32) (windowsACE, error) {
 		return windowsACE{}, errors.New("truncated DACL ACE SID")
 	}
 	data := unsafe.Slice((*byte)(unsafe.Pointer(raw)), size)
+	// Basic ACEs have no trailing payload. Refuse extra bytes as well as truncation.
 	if size != sidOffset+sidHeaderSize+4*int(data[sidOffset+1]) {
 		return windowsACE{}, errors.New("invalid DACL ACE SID length")
 	}

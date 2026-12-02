@@ -57,8 +57,23 @@ func MakePrivateDirs(path string) error {
 	return os.Chmod(path, 0700)
 }
 
-func openStateFile(path string) (*os.File, error) {
-	return platform.OpenNoFollow(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+func ElevatedWindows() (bool, error) { return false, nil }
+
+type stateDir struct{ path string }
+
+func openStateDir(path string, create bool) (*stateDir, error) {
+	if create {
+		if err := EnsureHome(path); err != nil {
+			return nil, err
+		}
+	}
+	return &stateDir{path: path}, nil
+}
+
+func (*stateDir) Close() {}
+
+func (dir *stateDir) openFile(name string) (*os.File, error) {
+	return platform.OpenNoFollow(filepath.Join(dir.path, name), os.O_RDONLY|syscall.O_NONBLOCK, 0)
 }
 
 func checkConfigFile(path string, info os.FileInfo) error {
@@ -68,12 +83,28 @@ func checkConfigFile(path string, info os.FileInfo) error {
 	return SystemTrust().CheckInfo(path, info)
 }
 
-func createStateTemp(dir, prefix, suffix string) (*os.File, error) {
-	return os.CreateTemp(dir, prefix+"*"+suffix)
-}
-
-func setStateMode(file *os.File) error {
-	return file.Chmod(0600)
+func (dir *stateDir) replace(name, pattern string, write func(*os.File) error) error {
+	file, err := os.CreateTemp(dir.path, pattern)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	defer file.Close()
+	if name == stateFile {
+		if err := file.Chmod(0600); err != nil {
+			return err
+		}
+	}
+	if err := write(file); err != nil {
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), filepath.Join(dir.path, name))
 }
 
 func stateOwner(_ string, info os.FileInfo) (uint32, error) {
@@ -84,8 +115,8 @@ func stateOwner(_ string, info os.FileInfo) (uint32, error) {
 	return uid, nil
 }
 
-func openStateLock(path string) (*os.File, error) {
-	return platform.OpenNoFollow(path, os.O_CREATE|os.O_RDWR|syscall.O_NONBLOCK, 0600)
+func (dir *stateDir) openLock(name string) (*os.File, error) {
+	return platform.OpenNoFollow(filepath.Join(dir.path, name), os.O_CREATE|os.O_RDWR|syscall.O_NONBLOCK, 0600)
 }
 
 func lockStateFile(file *os.File, nonblocking bool) error {

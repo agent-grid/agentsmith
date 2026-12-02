@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -66,8 +65,17 @@ func Load(home string) (Config, error) {
 }
 
 func LoadVersion(home string) (Config, os.FileInfo, error) {
+	dir, err := openStateDir(home, false)
+	if err != nil {
+		return Config{}, nil, err
+	}
+	defer dir.Close()
+	return dir.loadVersion()
+}
+
+func (dir *stateDir) loadVersion() (Config, os.FileInfo, error) {
 	var cfg Config
-	file, err := openStateFile(filepath.Join(home, "agent.json"))
+	file, err := dir.openFile("agent.json")
 	if err != nil {
 		return cfg, nil, err
 	}
@@ -103,52 +111,59 @@ func Update(home string, change func(*Config) error) error {
 }
 
 // Tx reads and writes agent.json while the config lock is held.
-type Tx struct{ home string }
+type Tx struct{ dir *stateDir }
 
 // Load reads agent.json.
-func (tx *Tx) Load() (Config, error) { return Load(tx.home) }
+func (tx *Tx) Load() (Config, error) {
+	cfg, _, err := tx.dir.loadVersion()
+	return cfg, err
+}
 
 // Save replaces agent.json atomically: a private temp file, fsync, rename.
 func (tx *Tx) Save(cfg Config) error {
-	file, err := createStateTemp(tx.home, ".agent-", ".json")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	encoder := json.NewEncoder(file)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(cfg); err != nil {
-		file.Close()
-		return errors.New("could not encode agent.json")
-	}
-	if err := file.Sync(); err != nil {
-		file.Close()
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	return os.Rename(file.Name(), filepath.Join(tx.home, "agent.json"))
+	return tx.dir.replace("agent.json", ".agent-*.json", func(file *os.File) error {
+		encoder := json.NewEncoder(file)
+		encoder.SetIndent("", "  ")
+		if err := encoder.Encode(cfg); err != nil {
+			return errors.New("could not encode agent.json")
+		}
+		return nil
+	})
 }
 
 // Locked runs fn with the config lock (flock on .config.lock) held: the lock
 // that join, agent undrain, runner add and runner remove write under. A drain
 // stop takes it after the per-root lock, never the other way round.
 func Locked(home string, fn func(*Tx) error) error {
-	lock, err := Lock(home, "config", false)
+	dir, err := openStateDir(home, true)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.locked(fn)
+}
+
+func (dir *stateDir) locked(fn func(*Tx) error) error {
+	lock, err := dir.lock("config", false)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	return fn(&Tx{home: home})
+	return fn(&Tx{dir: dir})
 }
 
 // Lock releases the lock when its returned file is closed.
 func Lock(home, name string, nonblocking bool) (*os.File, error) {
-	if err := EnsureHome(home); err != nil {
+	dir, err := openStateDir(home, true)
+	if err != nil {
 		return nil, err
 	}
-	file, err := openStateLock(filepath.Join(home, "."+name+".lock"))
+	defer dir.Close()
+	return dir.lock(name, nonblocking)
+}
+
+func (dir *stateDir) lock(name string, nonblocking bool) (*os.File, error) {
+	file, err := dir.openLock("." + name + ".lock")
 	if err != nil {
 		return nil, err
 	}

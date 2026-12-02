@@ -17,21 +17,18 @@ type windowsStateIdentity struct {
 	owner string
 }
 
-// Elevated writers use the account configured in SCM for the agent ACE.
-// They create state as Administrators (or SYSTEM) without impersonating it.
+// Elevated metadata checks compare owners against the SCM-configured agent account.
 func stateWindowsIdentity() (windowsStateIdentity, error) {
 	user, err := windowsAgentSID()
 	if err != nil {
 		return windowsStateIdentity{}, err
 	}
 	identity := windowsStateIdentity{agent: user, owner: user}
-	var elevated, size uint32
-	err = windows.GetTokenInformation(windows.GetCurrentProcessToken(), windows.TokenElevation,
-		(*byte)(unsafe.Pointer(&elevated)), uint32(unsafe.Sizeof(elevated)), &size)
+	elevated, err := windowsElevated(user)
 	if err != nil {
-		return windowsStateIdentity{}, fmt.Errorf("read agent token elevation: %w", err)
+		return windowsStateIdentity{}, err
 	}
-	if elevated == 0 && user != windowsSystemSID {
+	if !elevated {
 		return identity, nil
 	}
 	agent, err := installedWindowsAgentSID()
@@ -45,6 +42,29 @@ func stateWindowsIdentity() (windowsStateIdentity, error) {
 	return identity, nil
 }
 
+// ElevatedWindows reports whether the process is elevated or runs as SYSTEM.
+func ElevatedWindows() (bool, error) {
+	user, err := windowsAgentSID()
+	if err != nil {
+		return false, err
+	}
+	return windowsElevated(user)
+}
+
+func windowsElevated(user string) (bool, error) {
+	if user == windowsSystemSID {
+		return true, nil
+	}
+	var elevated, size uint32
+	err := windows.GetTokenInformation(windows.GetCurrentProcessToken(), windows.TokenElevation,
+		(*byte)(unsafe.Pointer(&elevated)), uint32(unsafe.Sizeof(elevated)), &size)
+	if err != nil {
+		return false, fmt.Errorf("read agent token elevation: %w", err)
+	}
+	return elevated != 0, nil
+}
+
+// TODO: Read the recorded agent SID from install.json once service install writes it (§3.6).
 func installedWindowsAgentSID() (string, error) {
 	scm, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
 	if err != nil {

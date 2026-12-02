@@ -33,26 +33,34 @@ const githubProbeURL = "https://api.github.com/rate_limit"
 // that carries host facts and no samples and says runners_ok=false, so the
 // server keeps the runner set it has.
 type doctor struct {
-	home         string
-	executable   func() (string, error)
-	lookPath     func(string) (string, error)
-	service      func(context.Context) service.Probe
-	agentRunning func(home string) bool
-	client       client
-	host         func(context.Context) api.Host
-	list         func(context.Context) ([]runner.Process, error)
-	alive        func(context.Context, string) (bool, error)
-	github       func(context.Context) (int, error)
-	now          func() time.Time
+	skipAgentState bool
+	home           string
+	executable     func() (string, error)
+	lookPath       func(string) (string, error)
+	service        func(context.Context) service.Probe
+	agentRunning   func(home string) bool
+	client         client
+	host           func(context.Context) api.Host
+	list           func(context.Context) ([]runner.Process, error)
+	alive          func(context.Context, string) (bool, error)
+	github         func(context.Context) (int, error)
+	now            func() time.Time
 }
 
 func DoctorMain(args []string) error {
-	home, err := config.Home()
+	elevated, err := config.ElevatedWindows()
 	if err != nil {
 		return err
 	}
+	var home string
+	if !elevated {
+		home, err = config.Home()
+		if err != nil {
+			return err
+		}
+	}
 	d := doctor{
-		home: home, executable: os.Executable, lookPath: exec.LookPath,
+		home: home, skipAgentState: elevated, executable: os.Executable, lookPath: exec.LookPath,
 		service:      func(ctx context.Context) service.Probe { return service.ProbeService(ctx, "agent") },
 		agentRunning: agentLockHeld, client: newClient(), host: stats.Host,
 		list: runner.ListProcesses, alive: runner.ManagedAlive, github: probeGitHub, now: time.Now,
@@ -119,12 +127,18 @@ func (c *checks) add(name, status, message, fix string) {
 func (d doctor) run(ctx context.Context) api.DoctorReport {
 	var out checks
 	d.checkBinary(&out)
-	cfg, enrolled := d.checkInstall(&out)
-	d.checkService(ctx, &out)
-	if enrolled {
-		d.checkServer(ctx, &out, cfg)
+	if d.skipAgentState {
+		out.add("install.config", api.CheckWarn, "agent config, server connection and configured runner checks skipped while elevated",
+			"run doctor as the agent account to check its connection")
+		d.checkService(ctx, &out)
+	} else {
+		cfg, enrolled := d.checkInstall(&out)
+		d.checkService(ctx, &out)
+		if enrolled {
+			d.checkServer(ctx, &out, cfg)
+		}
+		d.checkRunners(ctx, &out, cfg)
 	}
-	d.checkRunners(ctx, &out, cfg)
 	d.checkGitHub(ctx, &out)
 	report := api.DoctorReport{OK: true, Checks: out}
 	for _, c := range out {
@@ -202,7 +216,7 @@ const joinHintFix = "create a join token on the server (`agentsmith server token
 func (d doctor) checkService(ctx context.Context, out *checks) {
 	const name = "service"
 	p := d.service(ctx)
-	running := d.agentRunning(d.home)
+	running := !d.skipAgentState && d.agentRunning(d.home)
 	install := "agentsmith service install agent (with sudo for a system service)"
 	switch {
 	case p.Manager == "":
