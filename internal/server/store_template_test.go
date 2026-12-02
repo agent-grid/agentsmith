@@ -111,8 +111,8 @@ func demoTemplatePath() (string, error) {
 
 // demoTestServer is jobTestServer(t, true) with the demo already seeded
 // (12 s under -race when seeded per test), on the test's own writable copy
-// of the demo template. A second seedDemo on it is a no-op.
-// TestDemoMakesEachJobsEndpointUseful still seeds from scratch.
+// of the demo template. TestDemoMakesEachJobsEndpointUseful still seeds
+// from scratch, and the perf datasets start from a copy too (openPerfStore).
 func demoTestServer(t *testing.T) *Server {
 	t.Helper()
 	return jobTestServerOn(t, true, func(path string) (*store.Store, error) {

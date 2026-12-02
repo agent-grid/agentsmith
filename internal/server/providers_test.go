@@ -44,9 +44,6 @@ func TestProviderUsage(t *testing.T) {
 // providers, in every Overview window.
 func TestRunnerMinutesAddUp(t *testing.T) {
 	s := demoTestServer(t)
-	if err := s.seedDemo(t.Context()); err != nil {
-		t.Fatal(err)
-	}
 	relaxMCPDeadline(s)
 	for _, w := range []string{"1h", "24h", "7d"} {
 		ov, err := s.computeOverview(t.Context(), w, windows[w])
@@ -190,9 +187,6 @@ func TestProviderRulesPatchReclassifies(t *testing.T) {
 // fleet_wide, and fleet_summary with the same repos agrees (SPEC §7.1).
 func TestRunnerMinutesFollowTheFilter(t *testing.T) {
 	s := demoTestServer(t)
-	if err := s.seedDemo(t.Context()); err != nil {
-		t.Fatal(err)
-	}
 	relaxMCPDeadline(s)
 	all, err := s.computeOverview(t.Context(), "7d", windows["7d"])
 	if err != nil {
