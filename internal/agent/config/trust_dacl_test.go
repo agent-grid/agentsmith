@@ -24,6 +24,8 @@ func TestWindowsDACLWritePolicy(t *testing.T) {
 		{"owner rights is a distinct SID", windowsACE{"S-1-3-4", 0, 0, 0x40000}, true},
 		{"foreign generic write", windowsACE{testForeignSID, 0, 0, 0x40000000}, true},
 		{"foreign append", windowsACE{testForeignSID, 0, 0, 0x4}, true},
+		{"foreign change extended attributes", windowsACE{testForeignSID, 0, 0, 0x10}, true},
+		{"ProgramData mask inside the home", windowsACE{testForeignSID, 0, 0x02, 0x116}, true},
 		{"foreign change attributes", windowsACE{testForeignSID, 0, 0, 0x100}, true},
 		{"foreign delete child", windowsACE{testForeignSID, 0, 0, 0x40}, true},
 		{"foreign delete", windowsACE{testForeignSID, 0, 0, 0x10000}, true},
@@ -95,7 +97,7 @@ func TestWindowsTrustAncestorWalk(t *testing.T) {
 }
 
 func TestWindowsCreateExceptionLocation(t *testing.T) {
-	home := []string{`C:\`, `C:\ProgramData`, `C:\ProgramDatagentsmith`, `C:\ProgramDatagentsmithgent`}
+	home := []string{`C:\`, `C:\ProgramData`, `C:\ProgramData\agentsmith`, `C:\ProgramData\agentsmith\agent`}
 	for _, path := range []string{`c:\`, home[1], home[2]} {
 		if !aboveWindowsHome(path, home) {
 			t.Errorf("excluded ancestor %q", path)
@@ -113,7 +115,7 @@ func TestWindowsAncestorCreateException(t *testing.T) {
 		mask    uint32
 		allowed bool
 	}{
-		{0x2, true}, {0x4, true}, {0x6, true}, {0x46, false},
+		{0x2, true}, {0x4, true}, {0x6, true}, {0x10, true}, {0x100, true}, {0x116, true}, {0x156, false},
 		{0x10006, false}, {0x40006, false}, {0x80006, false},
 		{0x40000006, false}, {0x10000006, false},
 	} {
@@ -121,6 +123,26 @@ func TestWindowsAncestorCreateException(t *testing.T) {
 		grant, err := ace.foreignWrite(testAgentSID, true)
 		if err != nil || (grant == "") != tt.allowed {
 			t.Errorf("mask %#x: grant = %q, error = %v", tt.mask, grant, err)
+		}
+	}
+}
+
+func TestWindowsReservedStateNames(t *testing.T) {
+	reserved := []string{"CON", "PrN", "AUX", "nul", "CONIN$", "CONOUT$", "COM¹", "LPT²", "COM³"}
+	for digit := '1'; digit <= '9'; digit++ {
+		reserved = append(reserved, "CoM"+string(digit), "lPt"+string(digit))
+	}
+	for _, name := range reserved {
+		for _, suffix := range []string{"", ".txt", ".tar.gz", ".", " ", " .txt"} {
+			full := name + suffix
+			if validWindowsStateName(full) {
+				t.Errorf("accepted Windows device name %q", full)
+			}
+		}
+	}
+	for _, name := range []string{"control", "auxiliary", "nulled.txt", "COM10.txt", "LPT10", ".config.lock", "runner data"} {
+		if !validWindowsStateName(name) {
+			t.Errorf("refused ordinary Windows name %q", name)
 		}
 	}
 }

@@ -19,8 +19,11 @@ const (
 	// Win32 file access masks. File and directory write/append bits overlap
 	// with directory add-file/add-subdirectory. Deletion, metadata changes,
 	// and changes to security information also count as writes.
-	windowsAddMask   = 0x00000006   // FILE_ADD_FILE and FILE_ADD_SUBDIRECTORY on a directory.
-	windowsWriteMask = 0x00000156 | // Write/append data, write EA, delete child, write attributes.
+	// Stock ProgramData grants these rights to Users. They allow new names
+	// and changes to the ancestor's own metadata, without granting delete,
+	// replacement or control over an existing child's DACL.
+	windowsAncestorWriteMask = 0x00000116
+	windowsWriteMask         = 0x00000156 | // Write/append data, write EA, delete child, write attributes.
 		0x000d0000 | // DELETE, WRITE_DAC, WRITE_OWNER.
 		0x03000000 | // ACCESS_SYSTEM_SECURITY, MAXIMUM_ALLOWED.
 		0x50000000 // GENERIC_WRITE, GENERIC_ALL.
@@ -32,7 +35,7 @@ type windowsACE struct {
 	mask        uint32
 }
 
-func (ace windowsACE) foreignWrite(agent string, allowCreate bool) (string, error) {
+func (ace windowsACE) foreignWrite(agent string, ancestor bool) (string, error) {
 	if ace.kind != windowsAllowACE && ace.kind != windowsDenyACE {
 		return "", fmt.Errorf("unsupported DACL ACE type %d", ace.kind)
 	}
@@ -45,8 +48,8 @@ func (ace windowsACE) foreignWrite(agent string, allowCreate bool) (string, erro
 		return "", nil
 	}
 	write := ace.mask & windowsWriteMask
-	if allowCreate {
-		write &^= windowsAddMask
+	if ancestor {
+		write &^= windowsAncestorWriteMask
 	}
 	if write != 0 && !windowsTrustedSID(ace.sid, agent) {
 		return fmt.Sprintf("SID %s grants access mask %#08x", ace.sid, ace.mask), nil

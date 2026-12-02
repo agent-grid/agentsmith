@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"unsafe"
 
 	"github.com/agent-grid/agentsmith/internal/platform"
@@ -28,121 +29,148 @@ func Home() (string, error) {
 }
 
 func EnsureHome(home string) error {
-	if err := MakePrivateDirs(home); err != nil {
+	dir, err := openStateDir(home, true)
+	if err != nil {
 		return err
 	}
-	return checkWindowsPath(home, nil, true)
+	return dir.file.Close()
 }
 
-// MakePrivateDirs only creates children under an already trusted directory.
-// Existing parents are checked in order and keep their original DACLs.
+// MakePrivateDirs creates directories one component at a time through verified handles.
 func MakePrivateDirs(path string) error {
-	paths, err := windowsPathComponents(path)
+	identity, err := directWindowsStateIdentity()
 	if err != nil {
 		return err
 	}
-	identity, err := stateWindowsIdentity()
+	dir, err := walkWindowsHandles(path, identity, windowsWalk{directory: true, create: true})
 	if err != nil {
 		return err
 	}
-	aboveHome, err := windowsHomeAncestors()
+	return dir.Close()
+}
+
+type stateDir struct {
+	file     *os.File
+	identity windowsStateIdentity
+}
+
+func directWindowsStateIdentity() (windowsStateIdentity, error) {
+	user, err := windowsAgentSID()
 	if err != nil {
-		return err
+		return windowsStateIdentity{}, err
 	}
-	return walkWindowsTrust(paths, identity.agent, func(part string, root bool) (windowsTrustEntry, error) {
-		entry, err := inspectWindowsPath(part, root, nil, windowsACLPolicy{agent: identity.agent, allowCreate: aboveHome(part)})
-		if !root && errors.Is(err, fs.ErrNotExist) {
-			if _, err := createPrivateWindows(part, true, identity); err != nil && !errors.Is(err, fs.ErrExist) {
-				return windowsTrustEntry{}, err
-			}
-			entry, err = inspectWindowsPath(part, false, nil, windowsACLPolicy{agent: identity.agent, private: true})
-		}
-		if err == nil && !entry.dir && !entry.reparse {
-			err = errors.New("not a directory")
-		}
-		return entry, err
-	})
-}
-
-func openStateFile(path string) (*os.File, error) {
-	if err := SystemTrust().CheckPath(path); err != nil {
-		return nil, err
+	elevated, err := windowsElevated(user)
+	if err != nil {
+		return windowsStateIdentity{}, err
 	}
-	return openWindowsState(path, windows.GENERIC_READ, windows.OPEN_EXISTING, nil)
+	if elevated {
+		return windowsStateIdentity{}, errors.New("elevated access to agent state requires the agent service")
+	}
+	return windowsStateIdentity{agent: user, owner: user}, nil
 }
 
-func checkConfigFile(path string, info os.FileInfo) error {
-	return checkWindowsPath(path, info, true)
-}
-
-func setStateMode(*os.File) error {
-	// Creation supplies the protected DACL before the file is visible.
-	return nil
-}
-
-func stateOwner(path string, info os.FileInfo) (uint32, error) {
-	const noUnixUID = ^uint32(0)
-	return noUnixUID, checkWindowsPath(path, info, true)
-}
-
-func openStateLock(path string) (*os.File, error) {
-	paths, err := windowsPathComponents(path)
+func openStateDir(path string, create bool) (*stateDir, error) {
+	identity, err := directWindowsStateIdentity()
 	if err != nil {
 		return nil, err
 	}
-	path = paths[len(paths)-1]
-	identity, err := stateWindowsIdentity()
+	file, err := walkWindowsHandles(path, identity, windowsWalk{directory: true, private: create, create: create})
 	if err != nil {
 		return nil, err
 	}
-	file, err := createPrivateWindows(path, false, identity)
+	return &stateDir{file: file, identity: identity}, nil
+}
+
+func (dir *stateDir) Close() { dir.file.Close() }
+
+func (dir *stateDir) openFile(name string) (*os.File, error) {
+	file, err := openRelativeWindows(dir.file, name, windows.GENERIC_READ, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE, nil)
+	return dir.checkFile(file, err)
+}
+
+func (dir *stateDir) openLock(name string) (*os.File, error) {
+	const access = windows.GENERIC_READ | windows.GENERIC_WRITE
+	file, err := newPrivateWindows(dir.file, name, false, access, dir.identity)
 	if errors.Is(err, fs.ErrExist) {
-		file, err = openWindowsState(path, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.OPEN_EXISTING, nil)
+		file, err = openRelativeWindows(dir.file, name, access, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE, nil)
 	}
+	return dir.checkFile(file, err)
+}
+
+func (dir *stateDir) checkFile(file *os.File, err error) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	info, err := file.Stat()
-	if err == nil && !info.Mode().IsRegular() {
-		err = fmt.Errorf("%s: expected a regular lock file", path)
-	}
-	if err == nil {
-		err = checkWindowsPath(path, info, true)
-	}
-	if err != nil {
+	if err := dir.checkOpenFile(file); err != nil {
 		file.Close()
 		return nil, err
 	}
 	return file, nil
 }
 
-func openWindowsState(path string, access, disposition uint32, sa *windows.SecurityAttributes) (*os.File, error) {
-	pathPtr, err := windows.UTF16PtrFromString(`\\?\` + filepath.FromSlash(path))
+func (dir *stateDir) checkOpenFile(file *os.File) error {
+	entry, err := inspectWindowsHandle(file, false, nil, windowsACLPolicy{agent: dir.identity.agent, private: true})
+	if err == nil && (entry.reparse || entry.dir || entry.writeGrant != "") {
+		err = errors.New("expected a trusted regular agent state file")
+	}
+	if err != nil {
+		return &os.PathError{Op: "inspect", Path: file.Name(), Err: err}
+	}
+	return nil
+}
+
+// The Windows open checks security and link count directly on the data handle.
+func checkConfigFile(string, os.FileInfo) error { return nil }
+
+func stateOwner(string, os.FileInfo) (uint32, error) {
+	const noUnixUID = ^uint32(0)
+	return noUnixUID, nil
+}
+
+func lockStateFile(file *os.File, nonblocking bool) error {
+	return platform.Lock(file, false, nonblocking)
+}
+
+func openRelativeWindows(parent *os.File, name string, access, disposition, options uint32, sd *windows.SECURITY_DESCRIPTOR) (*os.File, error) {
+	if !validWindowsStateName(name) {
+		return nil, fmt.Errorf("invalid Windows state basename %q", name)
+	}
+	objectName, err := windows.NewNTUnicodeString(name)
 	if err != nil {
 		return nil, err
 	}
-	handle, err := windows.CreateFile(pathPtr, access, windowsShareAll, sa, disposition,
-		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
-	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	oa := windows.OBJECT_ATTRIBUTES{
+		Length:             uint32(unsafe.Sizeof(windows.OBJECT_ATTRIBUTES{})),
+		RootDirectory:      windows.Handle(parent.Fd()),
+		ObjectName:         objectName,
+		Attributes:         windows.OBJ_CASE_INSENSITIVE | windows.OBJ_DONT_REPARSE,
+		SecurityDescriptor: sd,
 	}
-	var attrs windows.ByHandleFileInformation
-	err = windows.GetFileInformationByHandle(handle, &attrs)
-	if err == nil && attrs.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		err = errors.New("reparse points are forbidden in agent state paths")
+	// A new directory uses an exclusive single-component create. An
+	// existing component is opened with reparse processing suppressed.
+	if options&windows.FILE_DIRECTORY_FILE == 0 {
+		options |= windows.FILE_OPEN_REPARSE_POINT
 	}
+	var handle windows.Handle
+	var iosb windows.IO_STATUS_BLOCK
+	err = windows.NtCreateFile(&handle, access|windows.SYNCHRONIZE, &oa, &iosb, nil, 0, windowsShareAll,
+		disposition, options|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
+	path := filepath.Join(parent.Name(), name)
 	if err != nil {
-		windows.CloseHandle(handle)
-		return nil, &os.PathError{Op: "inspect", Path: path, Err: err}
+		return nil, &os.PathError{Op: "open relative", Path: path, Err: windowsFileError(err)}
 	}
 	return os.NewFile(uintptr(handle), path), nil
 }
 
-func lockStateFile(file *os.File, _ bool) error {
-	return platform.Lock(file, false, true)
+func windowsFileError(err error) error {
+	var status windows.NTStatus
+	if errors.As(err, &status) {
+		return status.Errno()
+	}
+	return err
 }
 
-func privateWindowsAttributes(identity windowsStateIdentity) (*windows.SecurityAttributes, error) {
+func newPrivateWindows(parent *os.File, name string, directory bool, access uint32, identity windowsStateIdentity) (*os.File, error) {
 	dacl := "D:P(A;;FA;;;SY)(A;;FA;;;BA)"
 	if identity.agent != windowsSystemSID && identity.agent != windowsAdministratorsSID {
 		dacl += "(A;;FA;;;" + identity.agent + ")"
@@ -151,48 +179,108 @@ func privateWindowsAttributes(identity windowsStateIdentity) (*windows.SecurityA
 	if err != nil {
 		return nil, err
 	}
-	return &windows.SecurityAttributes{
-		Length:             uint32(unsafe.Sizeof(windows.SecurityAttributes{})),
-		SecurityDescriptor: sd,
-	}, nil
+	options := uint32(windows.FILE_NON_DIRECTORY_FILE)
+	if directory {
+		options = windows.FILE_DIRECTORY_FILE
+	}
+	return openRelativeWindows(parent, name, access, windows.FILE_CREATE, options, sd)
 }
 
-// createPrivateWindows uses an explicit protected DACL in the creation
-// call, so even an empty new file never exists with inherited access.
-func createPrivateWindows(path string, dir bool, identity windowsStateIdentity) (*os.File, error) {
-	sa, err := privateWindowsAttributes(identity)
-	if err != nil {
-		return nil, err
+func (dir *stateDir) replace(name, pattern string, write func(*os.File) error) error {
+	target, err := dir.openFile(name)
+	if err == nil {
+		target.Close()
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
-	if !dir {
-		return openWindowsState(path, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.CREATE_NEW, sa)
-	}
-	pathPtr, err := windows.UTF16PtrFromString(`\\?\` + path)
-	if err != nil {
-		return nil, err
-	}
-	if err := windows.CreateDirectory(pathPtr, sa); err != nil {
-		return nil, &os.PathError{Op: "mkdir", Path: path, Err: err}
-	}
-	return nil, nil
-}
 
-func createStateTemp(dir, prefix, suffix string) (*os.File, error) {
-	if err := SystemTrust().CheckPath(dir); err != nil {
-		return nil, err
-	}
-	identity, err := stateWindowsIdentity()
-	if err != nil {
-		return nil, err
-	}
 	for range 10 {
 		var random [16]byte
 		rand.Read(random[:])
-		path := filepath.Join(dir, prefix+hex.EncodeToString(random[:])+suffix)
-		file, err := createPrivateWindows(path, false, identity)
-		if !errors.Is(err, fs.ErrExist) {
-			return file, err
+		temp := strings.Replace(pattern, "*", hex.EncodeToString(random[:]), 1)
+		file, err := newPrivateWindows(dir.file, temp, false, windows.GENERIC_WRITE|windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES|windows.DELETE, dir.identity)
+		if errors.Is(err, fs.ErrExist) {
+			continue
 		}
+		if err != nil {
+			return err
+		}
+		return dir.finishReplacement(file, name, write)
 	}
-	return nil, errors.New("could not create unique agent state file")
+	return errors.New("could not create unique agent state file")
+}
+
+func (dir *stateDir) finishReplacement(file *os.File, name string, write func(*os.File) error) (err error) {
+	committed := false
+	defer func() {
+		if !committed {
+			// The staging name may have changed. Delete the actual file
+			// object we created instead of resolving that name again.
+			var iosb windows.IO_STATUS_BLOCK
+			deleteFile := byte(1)
+			cleanup := windows.NtSetInformationFile(windows.Handle(file.Fd()), &iosb, &deleteFile, 1, windows.FileDispositionInformation)
+			err = errors.Join(err, windowsFileError(cleanup))
+		}
+		err = errors.Join(err, file.Close())
+	}()
+	if err := dir.checkOpenFile(file); err != nil {
+		return err
+	}
+	if err := write(file); err != nil {
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		return err
+	}
+	if err := dir.checkOpenFile(file); err != nil {
+		return err
+	}
+	target, err := dir.openFile(name)
+	if err == nil {
+		defer target.Close()
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := renameWindowsState(file, dir.file, name, target != nil); err != nil {
+		return err
+	}
+	committed = true
+	return nil
+}
+
+func renameWindowsState(file, parent *os.File, name string, replace bool) error {
+	if !validWindowsStateName(name) {
+		return fmt.Errorf("invalid Windows state basename %q", name)
+	}
+	utf16, err := windows.UTF16FromString(name)
+	if err != nil {
+		return err
+	}
+	// FILE_RENAME_INFORMATION for FileRenameInformationEx uses a
+	// ULONG flags field and a variable-length, unterminated UTF-16 name.
+	type renameInfo struct {
+		flags  uint32
+		root   windows.Handle
+		length uint32
+		name   [1]uint16
+	}
+	var layout renameInfo
+	offset := int(unsafe.Offsetof(layout.name))
+	nameUnits := len(utf16) - 1
+	size := offset + 2*nameUnits
+	buf := make([]byte, max(size, int(unsafe.Sizeof(layout))))
+	info := (*renameInfo)(unsafe.Pointer(&buf[0]))
+	if replace {
+		info.flags = windows.FILE_RENAME_REPLACE_IF_EXISTS | windows.FILE_RENAME_POSIX_SEMANTICS
+	}
+	info.root = windows.Handle(parent.Fd())
+	info.length = uint32(2 * nameUnits)
+	copy(unsafe.Slice((*uint16)(unsafe.Pointer(&buf[offset])), nameUnits), utf16[:nameUnits])
+	var iosb windows.IO_STATUS_BLOCK
+	const fileRenameInformationEx = 65
+	err = windows.NtSetInformationFile(windows.Handle(file.Fd()), &iosb, &buf[0], uint32(size), fileRenameInformationEx)
+	if err != nil {
+		return &os.PathError{Op: "replace relative", Path: filepath.Join(parent.Name(), name), Err: windowsFileError(err)}
+	}
+	return nil
 }

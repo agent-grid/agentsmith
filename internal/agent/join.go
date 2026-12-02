@@ -40,6 +40,20 @@ var FindHome = config.Home
 const joinUsage = "usage: agentsmith join <server-url> [-] [--token-file FILE] [--allow-http] [--name NAME] [--re-enroll] [--json] | agentsmith join --check <server-url> [--allow-http]"
 
 func JoinMain(args []string) error {
+	return joinMain(args, config.ElevatedWindows)
+}
+
+func joinMain(args []string, elevation func() (bool, error)) error {
+	if isHelp(args) {
+		return join(context.Background(), "", args, osStreams())
+	}
+	elevated, err := elevation()
+	if err != nil {
+		return err
+	}
+	if elevated {
+		return cliutil.Usagef("Windows join is not yet supported elevated; run as the agent account, or retry after the service is installed with admin pipe support")
+	}
 	home, err := FindHome()
 	if err != nil {
 		return err
