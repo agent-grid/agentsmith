@@ -194,15 +194,22 @@ func saveWrapperPID(cmd *exec.Cmd, record *os.File, path string) (err error) {
 }
 
 func runnerEnv() []string {
+	return allowedRunnerEnv(os.Environ())
+}
+func allowedRunnerEnv(entries []string) []string {
 	env := make([]string, 0)
-	for _, entry := range os.Environ() {
+	for _, entry := range entries {
 		key, _, _ := strings.Cut(entry, "=")
 		if runtime.GOOS == "windows" {
 			key = strings.ToUpper(key)
+			switch key {
+			case "SYSTEMDRIVE", "USERDOMAIN", "USERNAME", "HOMEDRIVE", "HOMEPATH", "COMMONPROGRAMFILES", "NUMBER_OF_PROCESSORS", "OS", "SYSTEMROOT", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "COMSPEC", "PATHEXT", "PROCESSOR_ARCHITECTURE":
+				env = append(env, entry)
+				continue
+			}
 		}
 		switch key {
-		case "SYSTEMROOT", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "COMSPEC", "PATHEXT", "PROCESSOR_ARCHITECTURE",
-			"HOME", "USER", "LOGNAME", "PATH", "LANG", "LANGUAGE", "TZ", "TMPDIR",
+		case "HOME", "USER", "LOGNAME", "PATH", "LANG", "LANGUAGE", "TZ", "TMPDIR",
 			"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
 			"SSL_CERT_FILE", "SSL_CERT_DIR":
 			env = append(env, entry)
@@ -214,3 +221,5 @@ func runnerEnv() []string {
 	}
 	return env
 }
+
+func Privileged() bool { return runnerEUID() == 0 }

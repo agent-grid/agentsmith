@@ -438,12 +438,12 @@ func runConfig(ctx context.Context, root string, args []string, token string, ou
 	if err != nil {
 		return err
 	}
+	cmd.Dir = root
 	release, err := restrictConfig(cmd)
 	if err != nil {
 		return err
 	}
 	defer release()
-	cmd.Dir = root
 	cmd.Env = append(runnerEnv(), "ACTIONS_RUNNER_INPUT_TOKEN="+token)
 	cmd.Stdout, cmd.Stderr = masked, masked
 	cmd.WaitDelay = 2 * time.Second

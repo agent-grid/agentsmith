@@ -8,8 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
+
 	"regexp"
 
 	"slices"
@@ -151,10 +150,7 @@ func normalizeRoles(allow []string, roles map[string][]string) (map[string][]str
 
 func loadFile() (file, error) {
 	var zero file
-	if err := checkPath(Path); err != nil {
-		return zero, err
-	}
-	f, err := os.Open(Path)
+	f, err := openPolicy()
 	if err != nil {
 		return zero, err
 	}
@@ -217,44 +213,7 @@ func Write(entries []string, roles map[string][]string) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(Path)
-	if err := preparePolicyWrite(dir); err != nil {
-		return err
-	}
-	if len(list) == 0 {
-		if err := os.Remove(Path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return nil
-	}
-	if err := ensurePolicyDir(dir); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(file{Allow: list, Roles: clean}, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".provision-*.json")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	defer os.Remove(name)
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := protectPolicyFile(tmp); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(name, Path); err != nil {
-		return err
-	}
-	return checkPath(Path)
+	return writePolicy(list, clean)
 }
 
 // TrustNote is printed when a whole owner is allowed (SPEC.md §3.5).

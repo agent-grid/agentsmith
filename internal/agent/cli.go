@@ -66,6 +66,9 @@ func Main(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := runner.ProtectAgentProcess(); err != nil {
+		return fmt.Errorf("protect agent process: %w", err)
+	}
 	// Refuse agent state another account could change: the agent and its
 	// keeper act on it with this process's privileges.
 	if err := config.SystemTrust().CheckPath(home); errors.Is(err, os.ErrNotExist) {
@@ -97,7 +100,7 @@ func Main(args []string) error {
 		scan: runner.ScanProcesses, keeper: runner.NewKeeper(), drainer: runner.NewDrainer(), boot: runner.BootHash(),
 		client: newClient(), started: now, loadAllow: provision.Load,
 	}
-	if os.Geteuid() != 0 {
+	if !runner.Privileged() {
 		// A root agent only watches runners (SPEC.md §4); it takes no orders.
 		exec, err := provision.NewExecutor(ctx, provision.Machine{
 			Home: home, Add: func(ctx context.Context, home string, spec api.RunnerSpec, indexes []int, token string, out io.Writer) ([]api.AddedRunner, error) {
@@ -115,7 +118,7 @@ func Main(args []string) error {
 				cfg, err := config.Load(home)
 				return err != nil || cfg.Draining()
 			},
-			Root:  func() bool { return os.Geteuid() == 0 },
+			Root:  runner.Privileged,
 			Allow: provision.Load,
 			Roles: provision.LoadRoles,
 			Now:   time.Now,

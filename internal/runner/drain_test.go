@@ -870,7 +870,7 @@ func TestDrainSignalIsOneSIGINTToTheGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(200 * time.Millisecond)
-	if err := NewDrainer().signal(cmd.Process.Pid); err != nil {
+	if err := NewDrainer().signal("", wrapperPID{PID: cmd.Process.Pid}); err != nil {
 		t.Fatal(err)
 	}
 	_ = cmd.Wait()

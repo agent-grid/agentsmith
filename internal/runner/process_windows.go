@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/agent-grid/agentsmith/internal/agent/config"
+	"io"
 
 	"golang.org/x/sys/windows"
 	"os"
@@ -26,12 +27,13 @@ const configEntry = `bin\Runner.Listener.exe`
 var kernel = windows.NewLazySystemDLL("kernel32.dll")
 var openJob = kernel.NewProc("OpenJobObjectW")
 var createJob = kernel.NewProc("CreateJobObjectW")
-var restrictToken = windows.NewLazySystemDLL("advapi32.dll").NewProc("CreateRestrictedToken")
 
 // runnerEUID maps any privileged or indeterminate token to the keeper's root
 // refusal. Group enumeration includes UAC's deny-only Administrators SID.
 func runnerEUID() int {
-	t := windows.GetCurrentProcessToken()
+	return tokenEUID(windows.GetCurrentProcessToken())
+}
+func tokenEUID(t windows.Token) int {
 	user, err := t.GetTokenUser()
 	if err != nil || user.User.Sid.IsWellKnown(windows.WinLocalSystemSid) {
 		return 0
@@ -74,26 +76,103 @@ func runnerEUID() int {
 	return -1
 }
 
-func restrictedToken() (windows.Token, error) {
-	if runnerEUID() == 0 {
-		return 0, errors.New("managed runners require an unprivileged account")
+// TODO(SPEC §3.6): the account broker supplies a distinct, restricted
+// primary token for this managed root. Never substitute the service token.
+func accountToken(root string) (windows.Token, error) {
+	return 0, errors.New("dedicated Windows runner account unavailable")
+}
+
+func tokenInfo(t windows.Token, class uint32) ([]byte, error) {
+	var n uint32
+	if err := windows.GetTokenInformation(t, class, nil, 0, &n); err != windows.ERROR_INSUFFICIENT_BUFFER || n == 0 {
+		return nil, errors.New("token information unavailable")
 	}
-	sid, err := windows.CreateWellKnownSid(windows.WinServiceSid)
+	data := make([]byte, n)
+	err := windows.GetTokenInformation(t, class, &data[0], n, &n)
+	return data, err
+}
+func integrity(t windows.Token) (uint32, error) {
+	b, err := tokenInfo(t, windows.TokenIntegrityLevel)
 	if err != nil {
 		return 0, err
 	}
-	group := windows.SIDAndAttributes{Sid: sid}
+	sid := (*windows.Tokenmandatorylabel)(unsafe.Pointer(&b[0])).Label.Sid
+	if sid == nil || !sid.IsValid() || sid.SubAuthorityCount() != 1 {
+		return 0, errors.New("invalid token integrity label")
+	}
+	return sid.SubAuthority(0), nil
+}
+func validateRunnerToken(token windows.Token) error {
+	agent := windows.GetCurrentProcessToken()
+	user, err := token.GetTokenUser()
+	if err != nil {
+		return err
+	}
+	service, err := agent.GetTokenUser()
+	if err != nil {
+		return err
+	}
+	r, err := token.IsRestricted()
+	if err != nil {
+		return err
+	}
+	lower, err := integrity(token)
+	if err != nil {
+		return err
+	}
+	higher, err := integrity(agent)
+	if err != nil {
+		return err
+	}
+	if !isolatedAccount(user.User.Sid.Equals(service.User.Sid), tokenEUID(token) == 0, r, lower, higher) {
+		return errors.New("unsafe runner account token")
+	}
+	groups, err := token.GetTokenGroups()
+	if err != nil {
+		return err
+	}
+	for _, g := range groups.AllGroups() {
+		if (g.Attributes&windows.SE_GROUP_LOGON_ID == windows.SE_GROUP_LOGON_ID || strings.HasPrefix(g.Sid.String(), "S-1-5-80-") || g.Sid.IsWellKnown(windows.WinServiceSid)) && g.Attributes&windows.SE_GROUP_USE_FOR_DENY_ONLY == 0 {
+			return errors.New("runner token contains an active service or logon SID")
+		}
+	}
+	b, err := tokenInfo(token, windows.TokenPrivileges)
+	if err != nil {
+		return err
+	}
+	var forbidden windows.LUID
+	ptr, _ := windows.UTF16PtrFromString("SeImpersonatePrivilege")
+	if err := windows.LookupPrivilegeValue(nil, ptr, &forbidden); err != nil {
+		return err
+	}
+	for _, p := range (*windows.Tokenprivileges)(unsafe.Pointer(&b[0])).AllPrivileges() {
+		if p.Luid == forbidden {
+			return errors.New("runner has impersonation privilege")
+		}
+	}
+	return nil
+}
+
+func ProtectAgentProcess() error {
+	descriptor, err := windows.SecurityDescriptorFromString("D:P(A;;GA;;;SY)(A;;GA;;;BA)")
+	if err != nil {
+		return err
+	}
+	dacl, _, err := descriptor.DACL()
+	if err != nil {
+		return err
+	}
 	var token windows.Token
-	var original windows.Token
-	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_DUPLICATE|windows.TOKEN_QUERY, &original); err != nil {
-		return 0, err
+	if err = windows.OpenProcessToken(windows.CurrentProcess(), windows.WRITE_DAC, &token); err != nil {
+		return err
 	}
-	defer original.Close()
-	ok, _, err := restrictToken.Call(uintptr(original), 1, 1, uintptr(unsafe.Pointer(&group)), 0, 0, 0, 0, uintptr(unsafe.Pointer(&token)))
-	if ok == 0 {
-		return 0, err
+	defer token.Close()
+	for _, h := range []windows.Handle{windows.Handle(token), windows.CurrentProcess()} {
+		if err := windows.SetSecurityInfo(h, windows.SE_KERNEL_OBJECT, windows.PROTECTED_DACL_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+			return err
+		}
 	}
-	return token, nil
+	return nil
 }
 
 const configScriptName = "config.cmd"
@@ -131,11 +210,15 @@ func configCommand(ctx context.Context, script string, args []string) (*exec.Cmd
 }
 
 func restrictConfig(cmd *exec.Cmd) (func(), error) {
-	t, err := restrictedToken()
+	t, err := accountToken(cmd.Dir)
 	if err != nil {
 		return nil, err
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(t)}
+	if err := validateRunnerToken(t); err != nil {
+		t.Close()
+		return nil, err
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(t), NoInheritHandles: true}
 	return func() { t.Close() }, nil
 }
 
@@ -199,38 +282,82 @@ func wrapperInProcessList(_ context.Context, root string) (bool, error) {
 }
 
 func startRunner(root string) error {
-	script := filepath.Join(root, configEntry)
-	if err := config.SystemTrust().CheckPath(script); err != nil {
+	exe, err := os.Executable()
+	if err != nil {
 		return err
 	}
-	token, err := restrictedToken()
+	cmd := exec.Command(exe, "runner", "managed-console", root)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE, HideWindow: true}
+	ready, w, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer ready.Close()
+	cmd.Stdout = w
+	err = cmd.Start()
+	w.Close()
+	if err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	var ack [1]byte
+	if _, err := io.ReadFull(ready, ack[:]); err != nil || ack[0] != 1 {
+		return errors.New("managed console could not start runner")
+	}
+	return nil
+}
+
+// The trusted console host holds the job handle across agent upgrades.
+// It has its own console; only the child starts a new process group there.
+func managedConsole(args []string) error {
+	if len(args) != 1 || runnerEUID() == 0 {
+		return errors.New("invalid runner console request")
+	}
+	if err := ProtectAgentProcess(); err != nil {
+		return err
+	}
+	root := args[0]
+	home, err := config.Home()
+	if err != nil {
+		return err
+	}
+	name := filepath.Base(root)
+	if ManagedRoot(home, name) != root {
+		return errors.New("invalid managed root")
+	}
+	cfg, err := config.Load(home)
+	if err != nil {
+		return err
+	}
+	if cfg.Draining() || !slices.ContainsFunc(cfg.Managed, func(m config.Managed) bool { return m.Name == name && m.State != config.Removing }) {
+		return errors.New("runner no longer eligible")
+	}
+	token, err := accountToken(root)
 	if err != nil {
 		return err
 	}
 	defer token.Close()
+	return startWithAccount(root, token)
+}
+
+func startWithAccount(root string, token windows.Token) error {
+	if err := validateRunnerToken(token); err != nil {
+		return err
+	}
+	if err := config.SystemTrust().CheckPath(filepath.Join(root, "run.cmd")); err != nil {
+		return err
+	}
 	job, err := newJob(root)
 	if err != nil {
 		return err
 	}
 	defer windows.CloseHandle(job)
-	output, err := openRunnerFile(filepath.Join(root, "agentsmith-run.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	sys, err := windows.GetSystemDirectory()
 	if err != nil {
 		return err
 	}
-	defer output.Close()
-	input, err := os.Open(os.DevNull)
-	if err != nil {
-		return err
-	}
-	defer input.Close()
-	var handles [2]windows.Handle
-	for i, f := range []*os.File{input, output} {
-		if err := windows.DuplicateHandle(windows.CurrentProcess(), windows.Handle(f.Fd()), windows.CurrentProcess(), &handles[i], 0, true, windows.DUPLICATE_SAME_ACCESS); err != nil {
-			return err
-		}
-		defer windows.CloseHandle(handles[i])
-	}
-	attrs, err := windows.NewProcThreadAttributeList(2)
+	script := filepath.Join(sys, "cmd.exe")
+	attrs, err := windows.NewProcThreadAttributeList(1)
 	if err != nil {
 		return err
 	}
@@ -240,24 +367,13 @@ func startRunner(root string) error {
 	if err = attrs.Update(0x2000d, unsafe.Pointer(&job), unsafe.Sizeof(job)); err != nil {
 		return err
 	}
-	if err = attrs.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&handles[0]), unsafe.Sizeof(handles)); err != nil {
-		return err
-	}
 	si := windows.StartupInfoEx{ProcThreadAttributeList: attrs.List()}
 	si.Cb = uint32(unsafe.Sizeof(si))
-	si.Flags = windows.STARTF_USESTDHANDLES
-	si.StdInput = handles[0]
-	si.StdOutput = handles[1]
-	si.StdErr = handles[1]
-	// A service may have no console. Allocate one before starting a group:
-	// CREATE_NEW_CONSOLE on the listener would ignore CREATE_NEW_PROCESS_GROUP.
-	var attached [1]uint32
-	if n, _, _ := kernel.NewProc("GetConsoleProcessList").Call(uintptr(unsafe.Pointer(&attached[0])), 1); n == 0 {
-		if ok, _, e := kernel.NewProc("AllocConsole").Call(); ok == 0 {
-			return e
-		}
+	profile, err := token.Environ(false)
+	if err != nil {
+		return err
 	}
-	env := runnerEnv()
+	env := allowedRunnerEnv(profile)
 	slices.SortFunc(env, func(a, b string) int { return strings.Compare(strings.ToUpper(a), strings.ToUpper(b)) })
 	block := utf16.Encode([]rune(strings.Join(env, "\x00") + "\x00\x00"))
 	app, err := windows.UTF16PtrFromString(script)
@@ -268,12 +384,12 @@ func startRunner(root string) error {
 	if err != nil {
 		return err
 	}
-	cmd, err := windows.UTF16PtrFromString(windows.ComposeCommandLine([]string{script, "run"}))
+	cmd, err := windows.UTF16PtrFromString(windows.EscapeArg(script) + ` /d /v:off /c .\run.cmd >>agentsmith-run.log 2>&1`)
 	if err != nil {
 		return err
 	}
 	var pi windows.ProcessInformation
-	if err := windows.CreateProcessAsUser(token, app, cmd, nil, nil, true, windows.CREATE_NEW_PROCESS_GROUP|windows.EXTENDED_STARTUPINFO_PRESENT|windows.CREATE_UNICODE_ENVIRONMENT, &block[0], dir, &si.StartupInfo, &pi); err != nil {
+	if err := windows.CreateProcessAsUser(token, app, cmd, nil, nil, false, windows.CREATE_NEW_PROCESS_GROUP|windows.EXTENDED_STARTUPINFO_PRESENT|windows.CREATE_UNICODE_ENVIRONMENT, &block[0], dir, &si.StartupInfo, &pi); err != nil {
 		return err
 	}
 	defer windows.CloseHandle(pi.Process)
@@ -291,7 +407,20 @@ func startRunner(root string) error {
 	if err = errors.Join(err, record.Close()); err != nil {
 		return err
 	}
-	return os.Rename(record.Name(), filepath.Join(root, pidFile))
+	if err := os.Rename(record.Name(), filepath.Join(root, pidFile)); err != nil {
+		return err
+	}
+	// The host stays alive even if the requesting agent has gone away.
+	_, _ = os.Stdout.Write([]byte{1})
+	os.Stdout.Close()
+	for {
+		members, err := jobMembers(root)
+		if err == nil && len(members) == 0 {
+			return nil
+		}
+		time.Sleep(time.Second)
+	}
+
 }
 
 func created(h windows.Handle) (int64, error) {
@@ -331,7 +460,11 @@ func matchesListener(h windows.Handle, root string, rec wrapperPID) (bool, error
 	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &n); err != nil {
 		return false, err
 	}
-	return strings.EqualFold(windows.UTF16ToString(buf[:n]), filepath.Join(root, configEntry)), nil
+	sys, err := windows.GetSystemDirectory()
+	if err != nil {
+		return false, err
+	}
+	return strings.EqualFold(windows.UTF16ToString(buf[:n]), filepath.Join(sys, "cmd.exe")), nil
 }
 
 func signalIdle(root string, rec wrapperPID) error {
@@ -385,8 +518,27 @@ func consoleBreak(args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(members) != 1 || members[0] != uintptr(pid) {
-		return ErrRunnerBusy
+	if !slices.Contains(members, uintptr(pid)) {
+		return errors.New("runner left job")
+	}
+	for _, member := range members {
+		if member == uintptr(pid) {
+			continue
+		}
+		other, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(member))
+		if err != nil {
+			return err
+		}
+		var buf [32768]uint16
+		n := uint32(len(buf))
+		err = windows.QueryFullProcessImageName(other, 0, &buf[0], &n)
+		windows.CloseHandle(other)
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(windows.UTF16ToString(buf[:n]), filepath.Join(root, configEntry)) {
+			return ErrRunnerBusy
+		}
 	}
 	return windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, uint32(pid))
 }

@@ -36,3 +36,7 @@ func windowsConfigArgs(args []string, drive string) ([]string, error) {
 	args[6] = drive + `\asw\` + args[4][strings.LastIndexByte(args[4], '-')+1:]
 	return args, nil
 }
+
+func isolatedAccount(sameUser, privileged, restricted bool, runnerIL, agentIL uint32) bool {
+	return !sameUser && !privileged && restricted && runnerIL < agentIL
+}
