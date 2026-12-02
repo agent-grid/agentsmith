@@ -155,6 +155,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 			Count: ov.Jobs.Count, SuccessPct: mcp.PctPtr(ov.Jobs.SuccessPct), Minutes: int64(math.Round(ov.Jobs.Minutes)),
 			QueueP50S: mcp.Seconds(ov.Jobs.QueueP50S), QueueP95S: mcp.Seconds(ov.Jobs.QueueP95S), QueueP99S: mcp.Seconds(ov.Jobs.QueueP99S),
 			DurationP50S: mcp.Seconds(ov.Jobs.DurationP50S), DurationP95S: mcp.Seconds(ov.Jobs.DurationP95S),
+			DurationMeanS: mcp.Seconds(ov.Jobs.DurationMeanS),
 		},
 		UtilizationPct: mcp.PctPtr(ov.UtilizationPct), CoveragePct: mcp.Pct(ov.CoveragePct),
 		HostedMinutes: int64(math.Round(ov.HostedMinutes)), OtherMinutes: int64(math.Round(ov.OtherMinutes)),

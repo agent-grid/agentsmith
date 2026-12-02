@@ -474,16 +474,16 @@ function series(win, now, only = null) {
 
 // The job tiles per repo, so they follow ?repos= like the server's.
 const JOBS = {
-  'acme/web': { count: 150, success_pct: 95.3, minutes: 1390, queue_p50_s: 34, queue_p95_s: 610, queue_p99_s: 1180, duration_p50_s: 340, duration_p95_s: 1120 },
-  'acme/api': { count: 62, success_pct: 98.4, minutes: 450, queue_p50_s: 6, queue_p95_s: 40, queue_p99_s: 95, duration_p50_s: 250, duration_p95_s: 640 },
+  'acme/web': { count: 150, success_pct: 95.3, minutes: 1390, queue_p50_s: 34, queue_p95_s: 610, queue_p99_s: 1180, duration_p50_s: 340, duration_p95_s: 1120, duration_mean_s: 556 },
+  'acme/api': { count: 62, success_pct: 98.4, minutes: 450, queue_p50_s: 6, queue_p95_s: 40, queue_p99_s: 95, duration_p50_s: 250, duration_p95_s: 640, duration_mean_s: 435 },
 };
-const ALL_JOBS = { count: 212, success_pct: 96.1, minutes: 1840, queue_p50_s: 21, queue_p95_s: 540, queue_p99_s: 1150, duration_p50_s: 310, duration_p95_s: 1120 };
+const ALL_JOBS = { count: 212, success_pct: 96.1, minutes: 1840, queue_p50_s: 21, queue_p95_s: 540, queue_p99_s: 1150, duration_p50_s: 310, duration_p95_s: 1120, duration_mean_s: 521 };
 function jobsFor(only) {
   if (!only) return ALL_JOBS;
   const picked = Object.keys(JOBS).filter(r => only.has(r));
   if (picked.length === Object.keys(JOBS).length) return ALL_JOBS;
   if (picked.length === 1) return JOBS[picked[0]];
-  return { count: 0, success_pct: null, minutes: 0, queue_p50_s: null, queue_p95_s: null, queue_p99_s: null, duration_p50_s: null, duration_p95_s: null };
+  return { count: 0, success_pct: null, minutes: 0, queue_p50_s: null, queue_p95_s: null, queue_p99_s: null, duration_p50_s: null, duration_p95_s: null, duration_mean_s: null };
 }
 
 // The fixture's job history starts 9 days ago (SPEC.md §7 "Job history
