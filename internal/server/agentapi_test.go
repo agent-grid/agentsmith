@@ -684,7 +684,7 @@ func TestHeartbeatNumbersSanitised(t *testing.T) {
 	e := newTestEnv(t)
 	er := e.mustEnroll()
 	now := e.now().Truncate(time.Second)
-	wild := api.Sample{T: now, CPUPct: 1e308, Load1: -5, Load5: 1e300, Load15: 2, MemUsed: 1 << 63, SwapUsed: 1, DiskTotal: 1 << 62, DiskUsed: 1,
+	wild := api.Sample{T: now, CPUPct: 1e308, Load1: new(float64(-5)), Load5: new(float64(1e300)), Load15: new(float64(2)), MemUsed: 1 << 63, SwapUsed: 1, DiskTotal: 1 << 62, DiskUsed: 1,
 		RunnersOnline: intp(2), RunnersBusy: intp(9)}
 	neg := api.Sample{T: now.Add(-10 * time.Second), CPUPct: -3, RunnersOnline: intp(1 << 30), RunnersBusy: intp(1)}
 	h := testHost("build-1")
@@ -693,7 +693,7 @@ func TestHeartbeatNumbersSanitised(t *testing.T) {
 		t.Fatalf("%d %s", code, out)
 	}
 	s, _ := e.st.LatestSample(context.Background(), er.MachineID)
-	if s.CPUPct != 100 || s.Load1 != 0 || s.Load5 != maxLoad || s.MemUsed != maxBytes || s.DiskTotal != maxBytes || *s.RunnersBusy != 2 {
+	if s.CPUPct != 100 || *s.Load1 != 0 || *s.Load5 != maxLoad || *s.Load15 != 2 || s.MemUsed != maxBytes || s.DiskTotal != maxBytes || *s.RunnersBusy != 2 {
 		t.Fatalf("not clamped: %+v busy=%d", s, *s.RunnersBusy)
 	}
 	// The fleet responses stay valid JSON inside the contract.

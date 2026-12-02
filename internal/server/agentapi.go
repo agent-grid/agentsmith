@@ -266,11 +266,21 @@ func clampCount(p *int) *int {
 	return &v
 }
 
-// sanitizeSample clamps a sample into the contract: cpu 0–100, loads 0–1e6,
-// byte counts ≤ 1 EiB, runner counts 0–10000 with busy ≤ online.
+// clampLoad keeps a load average in 0–maxLoad; null (no load average, as on
+// Windows) stays null, never 0.
+func clampLoad(p *float64) *float64 {
+	if p == nil {
+		return nil
+	}
+	v := clampF(*p, 0, maxLoad)
+	return &v
+}
+
+// sanitizeSample clamps a sample into the contract: cpu 0–100, loads 0–1e6
+// or null, byte counts ≤ 1 EiB, runner counts 0–10000 with busy ≤ online.
 func sanitizeSample(sm api.Sample) api.Sample {
 	sm.CPUPct = clampF(sm.CPUPct, 0, 100)
-	sm.Load1, sm.Load5, sm.Load15 = clampF(sm.Load1, 0, maxLoad), clampF(sm.Load5, 0, maxLoad), clampF(sm.Load15, 0, maxLoad)
+	sm.Load1, sm.Load5, sm.Load15 = clampLoad(sm.Load1), clampLoad(sm.Load5), clampLoad(sm.Load15)
 	sm.MemUsed, sm.SwapUsed = min(sm.MemUsed, maxBytes), min(sm.SwapUsed, maxBytes)
 	sm.DiskTotal, sm.DiskUsed = min(sm.DiskTotal, maxBytes), min(sm.DiskUsed, maxBytes)
 	sm.RunnersOnline, sm.RunnersBusy = clampCount(sm.RunnersOnline), clampCount(sm.RunnersBusy)

@@ -247,7 +247,7 @@ type SeriesPt struct {
 	CPUPct      Pct  `json:"cpu_pct"`
 	MemPct      *Pct `json:"mem_pct,omitempty"`
 	DiskPct     *Pct `json:"disk_pct,omitempty"`
-	Load1       Pct  `json:"load1"` // one decimal, like a percentage
+	Load1       *Pct `json:"load1,omitempty"` // one decimal, like a percentage; absent without a load average (Windows)
 	BusyRunners *Pct `json:"busy_runners,omitempty"`
 }
 
@@ -461,8 +461,8 @@ var MachineDetailSchema = Obj(map[string]Schema{
 	}),
 	"series": Arr(Obj(map[string]Schema{
 		"t": timeS("Bucket start."), "cpu_pct": Num(""), "mem_pct": Num(""), "disk_pct": Num(""),
-		"load1": Num(""), "busy_runners": Num(""),
-	}, "t", "cpu_pct", "load1"), "1h: 1-minute buckets; 24h: 15-minute; 7d: 1-hour."),
+		"load1": Num("1-minute load average; absent on Windows, which has none."), "busy_runners": Num(""),
+	}, "t", "cpu_pct"), "1h: 1-minute buckets; 24h: 15-minute; 7d: 1-hour."),
 	"runners": Arr(Obj(map[string]Schema{
 		"name": Untrusted(""), "root_hash": Str(""), "managed": Bool(""), "listener": Bool(""),
 		"busy": Bool(""), "failing": Bool(""), "labels": Arr(Untrusted(""), ""), "github_status": Str(""),

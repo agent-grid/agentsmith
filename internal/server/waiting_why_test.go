@@ -41,8 +41,8 @@ func newSaturatedFixture(t *testing.T) *saturatedFixture {
 			t.Fatalf("heartbeat: %d %s", code, out)
 		}
 	}
-	calm := api.Sample{CPUPct: 5, Load1: 0.5, MemUsed: 6 << 30, DiskTotal: 500 << 30, DiskUsed: 100 << 30}
-	full := api.Sample{CPUPct: 90, Load1: 3, MemUsed: 16<<30 - 100<<20, SwapUsed: 35 << 30, DiskTotal: 500 << 30, DiskUsed: 470 << 30}
+	calm := api.Sample{CPUPct: 5, Load1: new(float64(0.5)), MemUsed: 6 << 30, DiskTotal: 500 << 30, DiskUsed: 100 << 30}
+	full := api.Sample{CPUPct: 90, Load1: new(float64(3)), MemUsed: 16<<30 - 100<<20, SwapUsed: 35 << 30, DiskTotal: 500 << 30, DiskUsed: 470 << 30}
 	rs := func(prefix, scope string, n int, busy bool, labels ...string) []api.RunnerState {
 		var out []api.RunnerState
 		for i := range n {
@@ -149,7 +149,7 @@ func TestWaitingWhyBusyAndNoMatch(t *testing.T) {
 	h := testHost("mac-1")
 	h.OS, h.Arch, h.Cores, h.MemTotal = "darwin", "arm64", 8, 16<<30
 	now := f.e.now()
-	calm := api.Sample{T: now, CPUPct: 50, Load1: 2, MemUsed: 8 << 30, DiskTotal: 500 << 30, DiskUsed: 100 << 30}
+	calm := api.Sample{T: now, CPUPct: 50, Load1: new(float64(2)), MemUsed: 8 << 30, DiskTotal: 500 << 30, DiskUsed: 100 << 30}
 	runners := []api.RunnerState{
 		{RootHash: "aa0000000000", Name: "m-a", Scope: "acme/web", Managed: true, Listener: true, Busy: true, Labels: []string{"mac-ci"}},
 		{RootHash: "aa0000000001", Name: "m-b", Scope: "acme/web", Managed: true, Listener: true, Busy: true, Labels: []string{"mac-ci"}},
@@ -191,13 +191,17 @@ func TestMachinePressureBoundaries(t *testing.T) {
 		s    api.Sample
 		want []string
 	}{
-		{"calm", api.Sample{DiskTotal: 100, DiskUsed: 89, MemUsed: 89 << 30, SwapUsed: 2 << 30, Load5: 7}, []string{}},
-		{"busy, not overloaded", api.Sample{Load1: 25, Load5: 9.5}, []string{}},
-		{"load at exactly the cores", api.Sample{Load5: 10}, []string{}},
+		{"calm", api.Sample{DiskTotal: 100, DiskUsed: 89, MemUsed: 89 << 30, SwapUsed: 2 << 30, Load5: new(float64(7))}, []string{}},
+		{"busy, not overloaded", api.Sample{Load1: new(float64(25)), Load5: new(float64(9.5))}, []string{}},
+		{"load at exactly the cores", api.Sample{Load5: new(float64(10))}, []string{}},
 		{"disk at 90%", api.Sample{DiskTotal: 100, DiskUsed: 90}, []string{api.PressureDisk}},
 		{"memory full, little swap", api.Sample{MemUsed: 95 << 30, SwapUsed: 1<<30 - 1}, []string{}},
 		{"memory full and swapping", api.Sample{MemUsed: 90 << 30, SwapUsed: 1 << 30}, []string{api.PressureMemory}},
-		{"5-minute load above the cores", api.Sample{Load5: 10.1}, []string{api.PressureLoad}},
+		{"5-minute load above the cores", api.Sample{Load5: new(float64(10.1))}, []string{api.PressureLoad}},
+		// Windows has no load average: null is never read as overloaded,
+		// even with a 1-minute value beside it.
+		{"no load average", api.Sample{Load1: nil, Load5: nil, Load15: nil}, []string{}},
+		{"no 5-minute load", api.Sample{Load1: new(float64(99))}, []string{}},
 	}
 	for _, c := range cases {
 		if got := machinePressure(h, &c.s).codes; !slices.Equal(got, c.want) {
@@ -206,6 +210,10 @@ func TestMachinePressureBoundaries(t *testing.T) {
 	}
 	if got := machinePressure(h, nil).codes; len(got) != 0 {
 		t.Errorf("no sample: %v", got)
+	}
+	// Its load_pct stays null, never 0.
+	if p := machinePressure(h, &api.Sample{MemUsed: 1 << 30, DiskTotal: 100, DiskUsed: 1}); p.load != nil || p.mem == nil || p.disk == nil {
+		t.Errorf("no load average: load %v, mem %v, disk %v", p.load, p.mem, p.disk)
 	}
 }
 

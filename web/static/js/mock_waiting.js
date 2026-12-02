@@ -84,7 +84,7 @@ function explain(r, g) {
 }
 
 // The server's machinePressure: disk ≥ 90%; memory ≥ 90% with ≥ 1 GiB of
-// swap; 5-minute load above 100% of the cores.
+// swap; 5-minute load above 100% of the cores (a null load never is).
 export function machinePressure(host, l) {
   const out = { pressure: [] };
   if (!l) return out;
@@ -93,7 +93,8 @@ export function machinePressure(host, l) {
     out.mem_pct = Math.min(100, (l.mem_used / host.mem_total) * 100); out.swap_used = l.swap_used || 0;
     if (out.mem_pct >= 90 && out.swap_used >= GiB) out.pressure.push('memory_swap');
   }
-  if (host.cores) { out.load_pct = ((l.load5 || 0) / host.cores) * 100; if (out.load_pct > 100) out.pressure.push('load_high'); }
+  // No load average (Windows: null) is never load_high, and has no load_pct.
+  if (host.cores && typeof l.load5 === 'number') { out.load_pct = (l.load5 / host.cores) * 100; if (out.load_pct > 100) out.pressure.push('load_high'); }
   return out;
 }
 

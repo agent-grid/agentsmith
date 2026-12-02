@@ -4,12 +4,21 @@ package stats
 
 import (
 	"context"
-	"fmt"
+	"errors"
+	"time"
 
-	"github.com/agent-grid/agentsmith/internal/platform"
+	"github.com/shirou/gopsutil/v4/cpu"
 )
 
-// fallbackCPU: machine metrics on Windows come in a later change.
-func fallbackCPU(context.Context) (float64, error) {
-	return 0, fmt.Errorf("CPU sampling is %w", platform.ErrNotOnWindows)
+// fallbackCPU measures CPU over a short interval when the system-wide
+// counters (GetSystemTimes) failed or did not advance between ticks.
+func fallbackCPU(ctx context.Context) (float64, error) {
+	pct, err := cpu.PercentWithContext(ctx, 250*time.Millisecond, false)
+	if err != nil {
+		return 0, err
+	}
+	if len(pct) == 0 {
+		return 0, errors.New("no CPU percentage")
+	}
+	return min(100, max(0, pct[0])), nil
 }

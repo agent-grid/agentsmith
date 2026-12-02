@@ -207,7 +207,7 @@ func (e *testEnv) heartbeat(agentToken string, hb any) (int, []byte) {
 func intp(v int) *int { return &v }
 
 func sampleAt(t time.Time, online, busy *int) api.Sample {
-	return api.Sample{T: t, CPUPct: 50, Load1: 1, MemUsed: 4 << 30, DiskTotal: 100 << 30, DiskUsed: 10 << 30,
+	return api.Sample{T: t, CPUPct: 50, Load1: new(float64(1)), MemUsed: 4 << 30, DiskTotal: 100 << 30, DiskUsed: 10 << 30,
 		RunnersOnline: online, RunnersBusy: busy}
 }
 
