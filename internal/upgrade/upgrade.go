@@ -20,6 +20,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -67,6 +68,14 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if runtime.GOOS == "windows" {
+		env, err := DefaultWinEnv(stdout, stderr)
+		if err != nil {
+			fmt.Fprintf(stderr, "agentsmith upgrade: %v\n", err)
+			return ExitRefused
+		}
+		return RunWindows(ctx, env, opts)
+	}
 	return Run(ctx, DefaultEnv(stdout, stderr), opts)
 }
 
@@ -137,8 +146,9 @@ func (r *run) fail(code int, format string, a ...any) int {
 func Run(ctx context.Context, env *Env, opts Options) int {
 	r := &run{ctx: ctx, env: env, opts: opts}
 	if env.GOOS == "windows" {
-		// The Windows flow (SCM restart, rename swap) is not in this build.
-		return r.fail(ExitRefused, "agentsmith upgrade is not available on Windows yet; it arrives with the next release. Nothing changed")
+		// Windows has its own flow (RunWindows); this one relies on Unix
+		// owners, modes and links.
+		return r.fail(ExitRefused, "internal error: the Unix upgrade path does not run on Windows")
 	}
 	if code, ok := r.locate(); !ok {
 		return code
@@ -332,81 +342,25 @@ func (r *run) installedVersion(bin string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	v, ok := strings.CutPrefix(strings.TrimSpace(out), "agentsmith ")
+	v, ok := parseVersionOutput(out)
 	if !ok {
 		return "", errors.New("unexpected version output")
 	}
-	return version.Untrusted(strings.TrimSpace(v)), nil
+	return v, nil
 }
 
 func (r *run) upgrade() int {
 	env, opts := r.env, r.opts
-	var serverURL string
-	allowHTTP := opts.AllowHTTP
-	switch {
-	case env.Euid == 0:
-		// agent.json is writable by the account that runs CI jobs: root takes
-		// neither the address, nor the HTTP approval, nor a digest from it.
-		if opts.Server == "" {
-			return r.fail(ExitUsage, "as root, --server URL is required")
-		}
-		serverURL = opts.Server
-	case r.cfg != nil:
-		serverURL, allowHTTP = r.cfg.ServerURL, r.cfg.AllowHTTP
-		if opts.Server != "" {
-			allowHTTP = allowHTTP || opts.AllowHTTP
-		}
-	default:
-		serverURL = opts.Server
+	base, allowHTTP, ref := pickServer(opts, env.Euid == 0, r.cfg, "as root, --server URL is required")
+	if ref != nil {
+		return r.fail(ref.code, "%s", ref.msg)
 	}
-	if serverURL == "" {
-		return r.fail(ExitRefused, "no server: this machine is not enrolled; pass --server URL")
-	}
-	base, err := serverBase(serverURL, allowHTTP)
-	if err != nil {
-		return r.fail(ExitRefused, "%v", err)
-	}
-	if opts.Server != "" {
-		given, err := serverBase(opts.Server, allowHTTP)
-		if err != nil {
-			return r.fail(ExitRefused, "%v", err)
-		}
-		if r.cfg != nil && r.cfg.ServerURL != "" {
-			enrolled, err := serverBase(r.cfg.ServerURL, true)
-			if err != nil || !sameServer(given, enrolled) {
-				return r.fail(ExitRefused, "--server is not the server this machine is enrolled with; upgrade follows the enrolled server")
-			}
-		}
-		base = given
-	}
-
 	client := env.HTTP(allowHTTP)
-	m, err := fetchManifest(r.ctx, client, base)
-	if err != nil {
-		return r.fail(ExitRefused, "%v", err)
+	o, ref := readOffer(r.ctx, client, base, env.GOOS, env.GOARCH, opts)
+	if ref != nil {
+		return r.fail(ref.code, "%s", ref.msg)
 	}
-	name := "agentsmith-" + env.GOOS + "-" + env.GOARCH
-	var file *api.ManifestFile
-	for i := range m.Files {
-		if m.Files[i].Name == name {
-			file = &m.Files[i]
-		}
-	}
-	want := ""
-	if file != nil {
-		want = strings.ToLower(file.SHA256)
-	}
-	serverVersion := version.Untrusted(m.Version)
-	// --sha256 is checked first, on every path.
-	if opts.SHA256 != "" && opts.SHA256 != want {
-		return r.fail(ExitRefused, "the server's %s does not have the SHA-256 given with --sha256; nothing changed", name)
-	}
-	if m.Dist != api.DistCurrent {
-		return r.fail(ExitRefused, "the server's dist/ is %s, so it offers no binary to upgrade to; nothing changed", version.Untrusted(m.Dist))
-	}
-	if file == nil || !hexDigest.MatchString(want) || file.Size <= 0 || file.Size > maxBinary {
-		return r.fail(ExitRefused, "the server offers no %s; nothing changed", name)
-	}
+	file, want, serverVersion := o.file, o.want, o.version
 
 	liveEntry, err := r.dir.trustedEntry(r.live, env.Owner)
 	if err != nil {
@@ -420,28 +374,8 @@ func (r *run) upgrade() int {
 	if err != nil {
 		installed = version.Invalid
 	}
-	if installed == version.Invalid && !opts.Force {
-		// The file did not answer `version` like an agentsmith binary, so it
-		// may not be one: no downgrade rule can apply and no flag but an
-		// explicit --force replaces it.
-		return r.fail(ExitRefused, "%s did not answer `version` like an agentsmith binary; nothing changed. Check that this is the installed agent", r.binary)
-	}
-	// Only a server build older than the installed one needs
-	// --allow-downgrade. Builds stamped with a bare commit cannot be ordered;
-	// they proceed, because the bytes are pinned by the manifest's SHA-256
-	// (and --sha256 when given).
-	rel := version.Compare(installed, serverVersion)
-	switch rel {
-	case version.Newer:
-		if !opts.AllowDowngrade {
-			return r.fail(ExitRefused, "the server's build (%s) is older than the installed one (%s); pass --allow-downgrade to install it anyway", serverVersion, installed)
-		}
-		if r.draining() && !opts.Force {
-			return r.fail(ExitRefused, "this machine is draining; --allow-downgrade needs --force here")
-		}
-	case version.Older:
-	default:
-		r.say("the order of %s and %s is unknown; the download's integrity is proven by its SHA-256", installed, serverVersion)
+	if ref := checkOrder(installed, serverVersion, r.binary, opts, r.draining, func(s string) { r.say("%s", s) }); ref != nil {
+		return r.fail(ref.code, "%s", ref.msg)
 	}
 	if err := r.packageGuard(); err != nil {
 		return r.fail(ExitRefused, "%v", err)

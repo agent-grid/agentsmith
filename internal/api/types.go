@@ -763,14 +763,17 @@ type AgentCounts struct {
 // Release is GET /api/ui/release: what this server can hand to agents.
 // UpgradeCommand is the installer line (built by the same function as the
 // join command, no token) and is empty when no command applies.
+// UpgradeCommandWindows is the elevated PowerShell line for a Windows
+// machine (SPEC.md §3.6), empty when none applies.
 type Release struct {
-	Version         string   `json:"version"`
-	ProtocolVersion int      `json:"protocol_version"`
-	ProtocolMin     int      `json:"protocol_min"`
-	Dist            string   `json:"dist"`
-	Installer       string   `json:"installer"`
-	Targets         []string `json:"targets"` // "linux/amd64", … with a verified file
-	UpgradeCommand  string   `json:"upgrade_command,omitempty"`
+	Version               string   `json:"version"`
+	ProtocolVersion       int      `json:"protocol_version"`
+	ProtocolMin           int      `json:"protocol_min"`
+	Dist                  string   `json:"dist"`
+	Installer             string   `json:"installer"`
+	Targets               []string `json:"targets"` // "linux/amd64", … with a verified file
+	UpgradeCommand        string   `json:"upgrade_command,omitempty"`
+	UpgradeCommandWindows string   `json:"upgrade_command_windows,omitempty"`
 }
 
 // RunnerMinutes is job minutes (completed − started) of the jobs created in
