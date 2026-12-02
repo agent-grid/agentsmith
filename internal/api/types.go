@@ -399,7 +399,21 @@ type Counts struct {
 }
 
 type Overview struct {
-	Window         string     `json:"window"`
+	Window string `json:"window"`
+	// Windows are the windows the Overview offers now (SPEC.md §7): 1h,
+	// 24h, 7d, 14d and 30d, and 90d once job history reaches back 60 days.
+	Windows []string `json:"windows"`
+	// SampleWindow is the span the sample-based fields cover: utilization,
+	// coverage and the timeseries. Machine samples are kept 7 days, so for
+	// a longer window it is "7d" (the last 7 days), else the window itself.
+	SampleWindow string `json:"sample_window"`
+	// HistoryStart is when the oldest job record was created (under a
+	// project filter, the oldest of those repos); null with no jobs. A
+	// window that starts before it holds less job history than its name.
+	HistoryStart *time.Time `json:"history_start"`
+	// QueueTrend is the daily queue time over the whole window, for
+	// windows of 14 days and more; empty for shorter ones (SPEC.md §5.2).
+	QueueTrend     []QueueDay `json:"queue_trend"`
 	Machines       Counts     `json:"machines"`
 	Runners        Counts     `json:"runners"`
 	Jobs           JobSummary `json:"jobs"`            // jobs that ran on the fleet
@@ -737,6 +751,22 @@ type JobSummary struct {
 // runner sample in the bucket (none added yet, all offline, drained or with
 // unknown counts); 0 means sampled and nothing busy or online. Unknown is
 // null, never 0.
+// QueueDay is one UTC day of Overview.queue_trend. N, P50S, P95S and P99S
+// describe the queue time of the fleet jobs created that day that have
+// started (the population of the Overview's queue tile); the percentiles
+// are null when N is 0, a gap, never 0. JobsStarted counts every job that
+// started that day (as timeseries jobs_started). Partial: the day is cut by
+// the window's start or is today.
+type QueueDay struct {
+	Day         string   `json:"day"` // YYYY-MM-DD, UTC
+	JobsStarted int      `json:"jobs_started"`
+	N           int      `json:"n"`
+	P50S        *float64 `json:"p50_s"`
+	P95S        *float64 `json:"p95_s"`
+	P99S        *float64 `json:"p99_s"`
+	Partial     bool     `json:"partial,omitempty"`
+}
+
 type OverviewPt struct {
 	T             time.Time `json:"t"`
 	JobsStarted   int       `json:"jobs_started"`

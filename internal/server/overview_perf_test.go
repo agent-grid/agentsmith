@@ -41,7 +41,12 @@ var (
 	// cadences divide the hour and line up on the window edges), and the
 	// LIVE-like shapes, at about LIVE's size, so the package stays fast
 	// under -race in CI.
-	testWeek = perfSize{sample: 5 * time.Minute, jobs: 20 * time.Minute, queue: 10 * time.Minute}
+	// liveMonth is LIVE's shape over a month (issue #189, the long Overview
+	// windows): about LIVE's 78k samples (four machines every 30 s for the 7
+	// days kept) and about 580 jobs a day for five weeks, so a 30-day window
+	// is full of jobs.
+	liveMonth = perfSize{historyWeeks: 4, sample: 30 * time.Second, jobs: 15 * time.Minute, queue: time.Minute}
+	testWeek  = perfSize{sample: 5 * time.Minute, jobs: 20 * time.Minute, queue: 10 * time.Minute}
 )
 
 // perfNow is every perf dataset's "now".
@@ -418,6 +423,25 @@ func BenchmarkOverview7d(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		overviewTiming(b, s, "7d")
+	}
+}
+
+// The Overview on a LIVE-shaped month, 7d and 30d.
+func BenchmarkOverviewLive7d(b *testing.B)  { benchOverviewLive(b, "7d") }
+func BenchmarkOverviewLive30d(b *testing.B) { benchOverviewLive(b, "30d") }
+
+func benchOverviewLive(b *testing.B, window string) {
+	s := perfServerSized(b, liveMonth)
+	d := 7 * 24 * time.Hour
+	switch window {
+	case "30d":
+		d = 30 * 24 * time.Hour
+	}
+	b.ResetTimer()
+	for range b.N {
+		if _, err := s.computeOverview(context.Background(), window, d); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 

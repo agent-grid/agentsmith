@@ -587,8 +587,49 @@ function buckets(win, now, size) {
 }
 
 // Sample-based numbers cover at most 7 days (SPEC §6); echo the effective window.
+// Machine samples are kept 7 days: a longer window's sample-based fields
+// cover the last 7 days (SPEC.md §5.2).
 function sampleWindow(win) {
-  return win === '14d' || win === '30d' ? '7d' : win;
+  return WIN[win] > WIN['7d'] || win === '90d' ? '7d' : win;
+}
+
+// The Overview's windows (SPEC.md §7): the shared ones plus 90d, offered
+// once job history reaches back 60 days.
+const OVERVIEW_WIN = { ...WIN, '90d': 90 * 86400 };
+function overviewWindowOf(q) {
+  const w = q.get('window') || '24h';
+  if (!(w in OVERVIEW_WIN)) throw new ApiError(400, 'bad_request', 'window must be one of 1h, 24h, 7d, 14d, 30d, 90d');
+  return w;
+}
+function offeredWindows(oldest, now) {
+  const out = ['1h', '24h', '7d', '14d', '30d'];
+  if (oldest !== null && oldest <= now - 60 * DAY) out.push('90d');
+  return out;
+}
+
+// Overview.queue_trend (SPEC.md §5.2): one entry per UTC day of the window.
+// n and the percentiles from the fleet jobs created that day that have
+// started (the queue tile's population); a day with none is a gap (null).
+function queueTrend(all, from, now) {
+  const dayOf = t => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); };
+  const first = dayOf(from), last = dayOf(now);
+  const days = [];
+  for (let t = first; t <= last; t += DAY) days.push({ t, q: [], started: 0 });
+  const at = t => days[Math.floor((dayOf(t) - first) / DAY)];
+  for (const j of all) {
+    if (j.conclusion === 'skipped') continue;
+    if (j.started_at) {
+      const st = Date.parse(j.started_at);
+      if (st >= from && st <= now && at(st)) at(st).started++;
+    }
+    if (j.ran_on === 'fleet' && typeof j.queue_s === 'number' && at(Date.parse(j.created_at))) at(Date.parse(j.created_at)).q.push(j.queue_s);
+  }
+  return days.map((d, i) => {
+    const out = { day: new Date(d.t).toISOString().slice(0, 10), jobs_started: d.started, n: d.q.length,
+      p50_s: pctl(d.q, 50), p95_s: pctl(d.q, 95), p99_s: pctl(d.q, 99) };
+    if ((i === 0 && d.t < from) || i === days.length - 1) out.partial = true;
+    return out;
+  });
 }
 
 // Did machine m report samples at b0? Offline time and time before the
@@ -661,8 +702,11 @@ const OVERVIEW_FLEET_WIDE = ['machines', 'runners', 'utilization_pct', 'coverage
   'waiting.idle_runners', 'waiting.reserved_labels'];
 
 function overview(q, mode) {
-  const win = sampleWindow(windowOf(q));
+  // Jobs over the whole window; samples over the last 7 days at most.
+  const jobWin = overviewWindowOf(q);
+  const win = sampleWindow(jobWin);
   const now = Date.now();
+  const jobFrom = now - OVERVIEW_WIN[jobWin] * S;
   const from = now - WIN[win] * S;
   const data = scenarioData(mode);
   const only = repoFilter(q);
@@ -684,9 +728,10 @@ function overview(q, mode) {
       if (runnerBusy(data, r, now)) rc.busy++;
     } else rc.offline++;
   }
-  const all = jobsInWindow(data, from, now).filter(j => inFilter(only, j.repo));
+  const all = jobsInWindow(data, jobFrom, now).filter(j => inFilter(only, j.repo));
+  const sampled = jobWin === win ? all : all.filter(j => Date.parse(j.created_at) >= from);
   const fleet = all.filter(j => j.ran_on === 'fleet' && j.conclusion !== 'skipped');
-  const outsideJobs = all.filter(j => j.provider && j.provider !== 'fleet' && j.started_at)
+  const outsideJobs = sampled.filter(j => j.provider && j.provider !== 'fleet' && j.started_at)
     .map(j => ({ s: Date.parse(j.started_at), e: j.completed_at ? Date.parse(j.completed_at) : now }));
   const size = bucketSize(win);
   // Queue samples began 3 h before load (SPEC §6 "Waiting jobs"): earlier
@@ -735,8 +780,15 @@ function overview(q, mode) {
     .sort((a, b) => b.end - a.end)
     .slice(0, 20)
     .map(j => jobAt(j, now));
+  const histJobs = data.jobs.filter(j => inFilter(only, j.repo));
+  const oldest = histJobs.length ? Math.min(...histJobs.map(j => j.created)) : null;
+  const allOldest = data.jobs.length ? Math.min(...data.jobs.map(j => j.created)) : null;
   const out = {
-    window: win,
+    window: jobWin,
+    windows: offeredWindows(allOldest, now),
+    sample_window: win,
+    history_start: oldest === null ? null : iso(oldest),
+    queue_trend: OVERVIEW_WIN[jobWin] >= 14 * 86400 ? queueTrend(all, jobFrom, now) : [],
     machines: mc,
     runners: rc,
     jobs: summary(fleet),
@@ -1492,8 +1544,10 @@ function capacity(q, mode) {
 }
 
 function capacityFor(q, mode, only) {
-  let win = windowOf(q, '7d');
-  if (win === '14d' || win === '30d') win = '7d'; // samples are kept 7 days; echo the effective window
+  const win = windowOf(q, '7d');
+  // Built from machine samples, kept 7 days: a longer window is refused,
+  // as on the server, never quietly answered for 7 days.
+  if (WIN[win] > WIN['7d']) throw new ApiError(400, 'bad_request', 'window must be one of 1h, 24h, 7d: machine samples are kept 7 days');
   const now = Date.now();
   const from = now - WIN[win] * S;
   const data = scenarioData(mode);
@@ -1903,7 +1957,9 @@ export async function handle(method, path, body, mode) {
     useFixture(mode);
     if (route === 'GET /api/ui/overview') {
       const only = repoFilter(q);
-      return { ...waitingOverview(sampleWindow(windowOf(q)), Date.now(), only), ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE } : {}) };
+      const w = overviewWindowOf(q);
+      return { ...waitingOverview(sampleWindow(w), Date.now(), only), window: w, sample_window: sampleWindow(w), windows: offeredWindows(null, 0), history_start: null, queue_trend: [],
+        ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE } : {}) };
     }
     if (route === 'GET /api/ui/machines') return waitingMachines(Date.now(), repoFilter(q));
     const wm = p.match(/^\/api\/ui\/machines\/([^/]+)$/);

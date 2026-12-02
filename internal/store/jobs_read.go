@@ -528,3 +528,22 @@ func (s *Store) MachinesServing(ctx context.Context, repos []string, from time.T
 	}
 	return out, rows.Err()
 }
+
+// OldestJob is when the oldest job record was created (of repos, when
+// given: canonical lower-case names), or nil with none: where the
+// dashboard's job history starts (SPEC.md §5.2). Skipped jobs count: they
+// are still history GitHub reported.
+func (s *Store) OldestJob(ctx context.Context, repos ...string) (*time.Time, error) {
+	query, args := `SELECT MIN(created_at) FROM jobs`, []any{}
+	if len(repos) > 0 {
+		query += ` WHERE repo IN (` + strings.TrimSuffix(strings.Repeat("?,", len(repos)), ",") + `)`
+		for _, r := range repos {
+			args = append(args, strings.ToLower(r))
+		}
+	}
+	var oldest sql.NullInt64
+	if err := s.DB.QueryRowContext(ctx, query, args...).Scan(&oldest); err != nil {
+		return nil, err
+	}
+	return NullTime(oldest), nil
+}

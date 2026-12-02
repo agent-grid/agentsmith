@@ -310,9 +310,10 @@ func TestMCPFleetTools(t *testing.T) {
 	if sum["server_version"] != api.Version || sum["window"] != "24h" {
 		t.Fatalf("summary: %v", sum)
 	}
-	// Sample-based windows stop at 7 days; the result says so.
-	if w := e.mcpCall(tok, "fleet_summary", map[string]any{"window": "30d"})["window"]; w != "7d" {
-		t.Fatalf("30d window echoed %v", w)
+	// 30d is answered for 30 days of jobs; the sample-based fields say
+	// they cover the last 7 days (samples are kept 7 days).
+	if l := e.mcpCall(tok, "fleet_summary", map[string]any{"window": "30d"}); l["window"] != "30d" || l["sample_window"] != "7d" {
+		t.Fatalf("30d: window %v, sample_window %v", l["window"], l["sample_window"])
 	}
 
 	// list_machines: rows, filters, pages.
