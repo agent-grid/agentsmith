@@ -1,11 +1,17 @@
 package runner
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"unsafe"
+
+	"github.com/agent-grid/agentsmith/internal/agent/config"
 
 	"golang.org/x/sys/windows"
 )
@@ -114,6 +120,16 @@ func removeRegistration(root string) error {
 	return os.RemoveAll(dir)
 }
 func pinArchive(archive string) (func(), error) {
+	unpin, err := pinDirectories(filepath.Dir(archive))
+	if err != nil {
+		return nil, err
+	}
+	pinned := false
+	defer func() {
+		if !pinned {
+			unpin()
+		}
+	}()
 	p, err := windows.UTF16PtrFromString(archive)
 	if err != nil {
 		return nil, err
@@ -127,5 +143,83 @@ func pinArchive(archive string) (func(), error) {
 		windows.CloseHandle(h)
 		return nil, errors.New("untrusted cached release")
 	}
-	return func() { windows.CloseHandle(h) }, nil
+	pinned = true
+	return func() { windows.CloseHandle(h); unpin() }, nil
+}
+
+const configScriptName = "config.cmd"
+
+func configCommand(ctx context.Context, script string, args []string) (*exec.Cmd, error) {
+	root := filepath.Dir(script)
+	// Upstream's batch preamble inserts its own directory into a single-quoted
+	// PowerShell literal. Only pass directory spellings safe in both shells.
+	if !windowsBatchDirectory.MatchString(root) {
+		return nil, errors.New("runner directory contains batch metacharacters")
+	}
+	if err := config.SystemTrust().CheckPath(script); err != nil {
+		return nil, err
+	}
+	sys, err := windows.GetSystemDirectory()
+	if err != nil {
+		return nil, err
+	}
+	args, err = windowsConfigArgs(args, filepath.VolumeName(sys))
+	if err != nil {
+		return nil, err
+	}
+	for i, arg := range args {
+		if arg == "--work" {
+			if err := config.SystemTrust().CheckPath(filepath.Dir(args[i+1])); err != nil {
+				return nil, err
+			}
+			if err := config.SystemTrust().CheckPath(args[i+1]); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, err
+			}
+		}
+	}
+	cmd := exec.CommandContext(ctx, filepath.Join(sys, "cmd.exe"), append([]string{"/d", "/v:off", "/c", `.\config.cmd`}, args...)...)
+	return cmd, nil
+}
+
+func restrictConfig(cmd *exec.Cmd) (func(), error) {
+	if !insideHost() {
+		return nil, errors.New("registration requires the runner host")
+	}
+	// Run only from the verified private configuration tree, which carries
+	// the host integrity label. Every script and DLL there was extracted by
+	// the host; CI jobs have never had write access.
+	unpin, err := pinDirectories(cmd.Dir)
+	if err != nil {
+		return nil, err
+	}
+	pinned := false
+	defer func() {
+		if !pinned {
+			unpin()
+		}
+	}()
+	h, err := readPrivateDirectory(cmd.Dir)
+	if err != nil {
+		return nil, err
+	}
+	sys, err := windows.GetSystemDirectory()
+	if err != nil {
+		windows.CloseHandle(h)
+		return nil, err
+	}
+	profile := filepath.Join(cmd.Dir, ".agentsmith-config-profile")
+	if err := os.MkdirAll(profile, 0700); err != nil {
+		windows.CloseHandle(h)
+		return nil, err
+	}
+	win, err := windows.GetWindowsDirectory()
+	if err != nil {
+		windows.CloseHandle(h)
+		return nil, err
+	}
+	ps := filepath.Join(sys, "WindowsPowerShell", "v1.0")
+	cmd.Env = []string{"SYSTEMROOT=" + win, "WINDIR=" + win, "SYSTEMDRIVE=" + filepath.VolumeName(win), "COMSPEC=" + filepath.Join(sys, "cmd.exe"), "PATH=" + sys + ";" + ps, "PATHEXT=.COM;.EXE;.BAT;.CMD", "PSModulePath=" + filepath.Join(ps, "Modules"), "USERPROFILE=" + profile, "APPDATA=" + profile, "LOCALAPPDATA=" + profile, "HOME=" + profile, "TEMP=" + profile, "TMP=" + profile}
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW, CmdLine: windows.EscapeArg(cmd.Path) + ` /d /v:off /s /c ""` + filepath.Join(cmd.Dir, configScriptName) + `" ` + strings.Join(cmd.Args[5:], " ") + `"`}
+	pinned = true
+	return func() { windows.CloseHandle(h); unpin() }, nil
 }

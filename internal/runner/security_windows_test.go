@@ -106,3 +106,92 @@ func TestDefaultJobDoesNotKillOnClose(t *testing.T) {
 		t.Fatal("job kills on close")
 	}
 }
+
+// Run from the Windows VM canary workflow after it has registered a managed
+// runner. A manually launched shell cannot attest the identity of a CI job.
+func TestManagedJobCannotOpenServiceProcessesOrTokens(t *testing.T) {
+	if os.Getenv("GITHUB_ACTIONS") != "true" {
+		t.Skip("requires a VM workflow running on a managed runner")
+	}
+	host, err := scmIdentity(runnerService)
+	if err != nil {
+		t.Skip("runner host not installed on this workflow machine")
+	}
+	token := windows.GetCurrentProcessToken()
+	user, err := token.GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !user.User.Sid.Equals(host.sid) {
+		t.Skip("workflow is running on an observed runner")
+	}
+	if il, err := integrity(token); err != nil || il != 0x2000 {
+		t.Fatal("job must run at Medium integrity")
+	}
+	if ok, err := token.IsRestricted(); err != nil || !ok {
+		t.Fatal("job token is not restricted")
+	}
+	var inJob uint32
+	if ok, _, err := kernel.NewProc("IsProcessInJob").Call(uintptr(windows.CurrentProcess()), 0, uintptr(unsafe.Pointer(&inJob))); ok == 0 || inJob == 0 {
+		t.Fatalf("process is not in a job: %v", err)
+	}
+	var changeNotify windows.LUID
+	if err := windows.LookupPrivilegeValue(nil, windows.StringToUTF16Ptr("SeChangeNotifyPrivilege"), &changeNotify); err != nil {
+		t.Fatal(err)
+	}
+	info, err := tokenInfo(token, windows.TokenPrivileges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range (*windows.Tokenprivileges)(unsafe.Pointer(&info[0])).AllPrivileges() {
+		if p.Luid != changeNotify {
+			t.Fatal("job retains a service privilege")
+		}
+	}
+	groups, err := token.GetTokenGroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range groups.AllGroups() {
+		if denyJobGroup(g) && g.Attributes&windows.SE_GROUP_USE_FOR_DENY_ONLY == 0 {
+			t.Fatal("job retains an enabled service or logon group")
+		}
+	}
+	agent, err := scmIdentity(agentService)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agent.sid.Equals(host.sid) {
+		t.Fatal("services share an account")
+	}
+	for _, peer := range []serviceIdentity{agent, host} {
+		for _, access := range []uint32{windows.PROCESS_VM_READ, windows.PROCESS_VM_WRITE, windows.PROCESS_CREATE_THREAD, windows.PROCESS_DUP_HANDLE} {
+			h, e := windows.OpenProcess(access, false, peer.pid)
+			if e == nil {
+				windows.CloseHandle(h)
+			}
+			if !errors.Is(e, windows.ERROR_ACCESS_DENIED) {
+				t.Fatalf("service process right %#x returned %v", access, e)
+			}
+		}
+		h, e := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, peer.pid)
+		if errors.Is(e, windows.ERROR_ACCESS_DENIED) {
+			continue
+		}
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, right := range []uint32{windows.TOKEN_QUERY, windows.TOKEN_DUPLICATE} {
+			var serviceToken windows.Token
+			e = windows.OpenProcessToken(h, right, &serviceToken)
+			if e == nil {
+				serviceToken.Close()
+			}
+			if !errors.Is(e, windows.ERROR_ACCESS_DENIED) {
+				windows.CloseHandle(h)
+				t.Fatalf("service token right %#x returned %v", right, e)
+			}
+		}
+		windows.CloseHandle(h)
+	}
+}
