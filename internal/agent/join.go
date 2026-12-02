@@ -18,6 +18,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/platform"
 	"github.com/agent-grid/agentsmith/internal/runner"
+	"github.com/agent-grid/agentsmith/internal/service"
 	"github.com/agent-grid/agentsmith/internal/stats"
 )
 
@@ -202,7 +203,7 @@ func join(ctx context.Context, home string, args []string, std streams) error {
 	if response.Provision != nil {
 		p := response.Provision
 		if std.observeOnly {
-			runnerErr = errors.New("enrolled, but managed runners are not enabled on this machine")
+			runnerErr = service.ErrWindowsManagedRunnersDisabled
 		} else if !p.ExpiresAt.IsZero() && time.Now().After(p.ExpiresAt) {
 			runnerErr = errors.New("enrolled, but the runner registration token expired; add the runner with `agentsmith runner add --repo " + p.Repo + " --token -`")
 		} else {

@@ -473,11 +473,13 @@ func enrollAndStartSCMAgent(service *mgr.Service, sid *windows.SID, joinURL stri
 	if err := service.SetRecoveryActionsOnNonCrashFailures(false); err != nil {
 		return err
 	}
-	if err := enrollSCMAgent(service, sid, joinURL, allowHTTP, token); err != nil {
-		return err
+	enrollResult := enrollSCMAgent(service, sid, joinURL, allowHTTP, token)
+	recoveryErr := service.SetRecoveryActionsOnNonCrashFailures(true)
+	if enrollResult != nil && !errors.Is(enrollResult, ErrWindowsManagedRunnersDisabled) {
+		return enrollResult
 	}
-	if err := service.SetRecoveryActionsOnNonCrashFailures(true); err != nil {
-		return err
+	if recoveryErr != nil {
+		return recoveryErr
 	}
 	if err := service.Start(); err != nil {
 		return err
@@ -485,10 +487,13 @@ func enrollAndStartSCMAgent(service *mgr.Service, sid *windows.SID, joinURL stri
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	status, err = waitSCMAgent(ctx, service, func(s svc.Status) bool { return s.State == svc.Running || s.State == svc.Stopped })
-	if err == nil && status.State == svc.Stopped {
+	if err != nil {
+		return err
+	}
+	if status.State == svc.Stopped {
 		return fmt.Errorf("the agent service stopped during startup (Windows exit %d, agent exit %d)", status.Win32ExitCode, status.ServiceSpecificExitCode)
 	}
-	return err
+	return enrollResult
 }
 
 func installedSCMBinary() (string, error) {

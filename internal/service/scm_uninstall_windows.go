@@ -178,7 +178,7 @@ func removeRecordedBinaryDir(path string, id installFileID) error {
 	// placed unrelated files in it later. Leave those entries alone.
 	for _, entry := range entries {
 		switch strings.ToLower(entry.Name()) {
-		case "agentsmith.exe", "agentsmith.prev.exe":
+		case "agentsmith.exe":
 		default:
 			return fmt.Errorf("unowned installation directory entry %q", entry.Name())
 		}

@@ -84,6 +84,17 @@ func scmEntryID(handle windows.Handle, dir bool) (installFileID, error) {
 // to the pinned parent at a time. Only add-file and add-directory rights are
 // accepted from other accounts on ancestors.
 func openSCMDirectory(path string, access uint32, owner func(string) bool) (windows.Handle, error) {
+	return walkSCMDirectory(path, access, func(h windows.Handle, final bool) error {
+		allowed := adminOwnsSCMFile
+		if final {
+			allowed = owner
+		}
+		above := uint32(fileMutation) &^ (windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA)
+		return inspectSCMFileACL(h, allowed, allowed, above)
+	})
+}
+
+func walkSCMDirectory(path string, access uint32, inspect func(windows.Handle, bool) error) (windows.Handle, error) {
 	path = filepath.Clean(path)
 	volume := filepath.VolumeName(path)
 	if !filepath.IsAbs(path) || len(volume) != 2 || strings.Contains(path[2:], ":") {
@@ -95,31 +106,36 @@ func openSCMDirectory(path string, access uint32, owner func(string) bool) (wind
 		return 0, errors.New("service data requires a local fixed drive")
 	}
 	parts := strings.FieldsFunc(path[len(volume):], func(r rune) bool { return r == '\\' || r == '/' })
-	current, err := openSCMFile(root, windows.FILE_TRAVERSE, true)
+	rootAccess := uint32(windows.FILE_TRAVERSE)
+	if len(parts) == 0 {
+		rootAccess |= access
+	}
+	current, err := openSCMFile(root, rootAccess, true)
 	if err != nil {
 		return 0, err
 	}
-	above := uint32(fileMutation) &^ (windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA)
-	if err := inspectSCMFileACL(current, adminOwnsSCMFile, adminOwnsSCMFile, above); err != nil {
-		windows.CloseHandle(current)
-		return 0, err
+	if inspect != nil {
+		if err := inspect(current, len(parts) == 0); err != nil {
+			windows.CloseHandle(current)
+			return 0, err
+		}
 	}
 	for i, part := range parts {
-		mask := above
+		final := i == len(parts)-1
 		want := uint32(windows.FILE_TRAVERSE)
-		allowed := adminOwnsSCMFile
-		if i == len(parts)-1 {
+		if final {
 			want |= access
-			allowed = owner
 		}
 		next, err := scopedSCMEntry(current, part, want, windows.FILE_OPEN, true, nil)
 		windows.CloseHandle(current)
 		if err != nil {
 			return 0, err
 		}
-		if err := inspectSCMFileACL(next, allowed, allowed, mask); err != nil {
-			windows.CloseHandle(next)
-			return 0, err
+		if inspect != nil {
+			if err := inspect(next, final); err != nil {
+				windows.CloseHandle(next)
+				return 0, err
+			}
 		}
 		current = next
 	}

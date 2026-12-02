@@ -21,6 +21,8 @@ import (
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
+const scmJoinRunnerDisabled uint32 = 100
+
 const bootstrapPipePrefix = `\\.\pipe\agentsmith-join-`
 
 type agentHandler struct {
@@ -92,6 +94,9 @@ func (h agentHandler) Execute(args []string, requests <-chan svc.ChangeRequest, 
 			// handles to, or send controls to, any runner children.
 			if ctx.Err() != nil && len(args) == 1 {
 				return false, 0
+			}
+			if errors.Is(err, ErrWindowsManagedRunnersDisabled) {
+				return true, scmJoinRunnerDisabled
 			}
 			if code := cliutil.Code(err); code != 0 {
 				return true, uint32(code)
@@ -176,6 +181,9 @@ func enrollSCMAgent(service *mgr.Service, sid *windows.SID, origin string, allow
 		return err
 	}
 	if status.Win32ExitCode == uint32(windows.ERROR_SERVICE_SPECIFIC_ERROR) {
+		if status.ServiceSpecificExitCode == scmJoinRunnerDisabled {
+			return ErrWindowsManagedRunnersDisabled
+		}
 		switch code := int(status.ServiceSpecificExitCode); code {
 		case cliutil.Usage:
 			return cliutil.Usagef("the agent refused the enrollment input")
