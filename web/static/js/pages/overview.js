@@ -434,7 +434,7 @@ export function jobsLines(j) {
     ? h('span', { class: 'stat-sub-line' }, h('span', { class: 'mono' }, fmtPct(j.success_pct, 1)), ' success') : null;
   const dur = v => (isNum(v) ? h('span', { class: 'mono' }, fmtDur(v)) : kit.dash());
   const duration = h('span', { class: 'stat-sub-line', 'data-scope': 'job-duration' },
-    'avg duration ', dur(j.duration_mean_s), ' · median ', dur(j.duration_p50_s));
+    'Duration: avg ', dur(j.duration_mean_s), ' · median ', dur(j.duration_p50_s));
   return [success, duration];
 }
 function windowRow(ctx, d, win, fw = () => null, scope = '') {
@@ -459,7 +459,7 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
         href: `#/jobs?window=${encodeURIComponent(jobsLink(win).win)}&provider=fleet`, hrefNote: jobsLink(win).note,
         sub: jobsLines(j),
         info: [
-          'Jobs that ran on this fleet. Success: success ÷ (success + failure + timed out); cancelled is left out.',
+          'Jobs that ran on this fleet. Success: success ÷ (success + failure + timed out); cancelled is left out of the success rate.',
           'Duration: from a runner starting a job to the job finishing; queue time is not included. Over the jobs that finished after starting, whether they succeeded, failed, timed out or were cancelled, since each held a runner that long. Skipped jobs never ran and are left out; running jobs count once they finish.',
           'Average is the mean; the median is the middle job, less pulled up by a few long ones.',
         ],
