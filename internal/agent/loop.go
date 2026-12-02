@@ -116,16 +116,16 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 	a.ticked = true
 	if discoveryErr == nil {
 		local = runner.Snapshot(a.home, a.cfg, scan.Processes)
-		if !first {
-			a.keeper.Reconcile(probe, a.home, local)
-		}
 	} else {
 		log.Print("runner discovery failed")
 	}
-	runnersOK := discoveryErr == nil && len(local) <= 128
-	drained := runner.DrainResult{State: api.ReportDraining}
+	runnersOK := discoveryErr == nil && !scan.Incomplete && len(local) <= 128
+	if runnersOK && !first {
+		a.keeper.Reconcile(probe, a.home, local)
+	}
+	drained := runner.DrainResult{State: api.ReportDraining, LimitedView: scan.Incomplete}
 	switch {
-	case a.drainer != nil && discoveryErr == nil:
+	case a.drainer != nil && discoveryErr == nil && !scan.Incomplete:
 		drained = a.drainer.Tick(probe, now, a.home, a.cfg, scan, local, runnersOK)
 		a.reload()
 	case a.drainer != nil:
@@ -135,7 +135,7 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 
 	sample, host, err := a.sample(probe, now)
 	if err == nil {
-		if discoveryErr == nil {
+		if runnersOK {
 			online, busy := 0, 0
 			for _, r := range local {
 				if r.Listener {
@@ -186,10 +186,12 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 		allow = a.allowlist()
 		if allow != nil {
 			beat.Provision = a.prov.Capability(allow)
-			a.prov.Retry()
+			if !scan.Incomplete {
+				a.prov.Retry()
+			}
 		}
 	}
-	if result, ok := a.send(ctx, beat); ok && a.prov != nil {
+	if result, ok := a.send(ctx, beat); ok && a.prov != nil && !scan.Incomplete {
 		// Orders are taken only while this machine allows provisioning;
 		// without the allowlist they are ignored, not recorded.
 		if allow != nil {
@@ -198,7 +200,7 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 			a.warnProvision("provision orders ignored: provisioning is not enabled on this machine")
 		}
 	}
-	if first && discoveryErr == nil && ctx.Err() == nil {
+	if first && runnersOK && ctx.Err() == nil {
 		// The answer to the first heartbeat (a drain requested while the
 		// machine was down) applies before anything starts.
 		a.reload()

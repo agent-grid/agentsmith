@@ -421,4 +421,8 @@ INSERT INTO samples_v17 (machine_id, t, cpu_pct, load1, load5, load15, mem_used,
 DROP TABLE samples;
 ALTER TABLE samples_v17 RENAME TO samples;
 `,
+	// v18: the last complete observed Windows runner ACL warning.
+	`
+ALTER TABLE runners ADD COLUMN observed_runner_exposed INTEGER NOT NULL DEFAULT 0;
+`,
 }

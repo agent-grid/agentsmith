@@ -58,16 +58,16 @@ func TestParseIdentity(t *testing.T) {
 func TestIdentityPrecedence(t *testing.T) {
 	root := t.TempDir()
 	cfg := config.Config{Observe: []config.Observed{{Root: root, Name: "fallback", Repo: "acme/web"}}}
-	snapshot := Snapshot(t.TempDir(), cfg, nil)
-	if len(snapshot) != 1 || snapshot[0].Name != "fallback" || snapshot[0].Managed {
+	local := snapshot(t.TempDir(), cfg, nil, nil)
+	if len(local) != 1 || local[0].Name != "fallback" || local[0].Managed {
 		t.Fatal("observe mapping not applied")
 	}
 	if err := os.WriteFile(filepath.Join(root, ".runner"), []byte(`{"agentId":42,"agentName":"build-1"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	snapshot = Snapshot(t.TempDir(), cfg, nil)
-	if snapshot[0].Name != "build-1" || snapshot[0].GitHubRunnerID != 42 || snapshot[0].Scope != "acme/web" ||
-		len(snapshot[0].RootHash) != 12 || snapshot[0].Listener {
+	local = snapshot(t.TempDir(), cfg, nil, nil)
+	if local[0].Name != "build-1" || local[0].GitHubRunnerID != 42 || local[0].Scope != "acme/web" ||
+		len(local[0].RootHash) != 12 || local[0].Listener {
 		t.Fatal("runner identity was not merged with its mapping")
 	}
 }

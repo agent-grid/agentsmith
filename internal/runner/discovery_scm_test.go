@@ -48,7 +48,7 @@ func TestWindowsServiceRunnerSnapshot(t *testing.T) {
 	if err != nil || !Visible(scan, nil, nil) {
 		t.Fatalf("expected a fully visible scan, error = %v", err)
 	}
-	got := Snapshot(home, cfg, scan.Processes)
+	got := snapshot(home, cfg, scan.Processes, nil)
 	if len(got) != 4 {
 		t.Fatalf("got %d roots, want 4", len(got))
 	}
@@ -123,7 +123,7 @@ func TestWindowsRunnerRejectsUnverifiedAncestry(t *testing.T) {
 				services = []windowsRunnerService{tt.service}
 			}
 			scan := matchWindowsRunners(tt.table, services)
-			if Visible(scan, nil, nil) {
+			if !scan.Incomplete || Visible(scan, nil, nil) {
 				t.Error("unmatched runner processes should report limited visibility")
 			}
 			if len(scan.Processes) != len(services) {
@@ -151,7 +151,7 @@ func TestWindowsRunnerVisibilityOnReadFailure(t *testing.T) {
 				},
 				func(context.Context) ([]windowsProcess, error) { return nil, failure },
 			)
-			if !errors.Is(err, failure) || Visible(scan, nil, nil) {
+			if !errors.Is(err, failure) || !scan.Incomplete || Visible(scan, nil, nil) {
 				t.Fatal("failed discovery should propagate the error and have limited visibility")
 			}
 		})

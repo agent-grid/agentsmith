@@ -231,6 +231,10 @@ func (d *Drainer) Tick(ctx context.Context, now time.Time, home string, cfg conf
 		d.seenObserved = nil
 		return DrainResult{State: api.ReportServing}
 	}
+	if scan.Incomplete {
+		d.ScanFailed()
+		return DrainResult{State: api.ReportDraining, LimitedView: true}
+	}
 	if d.seenObserved == nil {
 		d.seenObserved = map[string]bool{}
 	}

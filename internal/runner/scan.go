@@ -23,8 +23,9 @@ type PSLine struct {
 // Scan holds one discovery pass. On Unix, Lines is the raw process list
 // that drain reads for wrappers, launchers and visibility.
 type Scan struct {
-	Processes []Process
-	Lines     []PSLine
+	Processes  []Process
+	Lines      []PSLine
+	Incomplete bool // the snapshot cannot be used for runner counts or decisions
 
 	windowsVisible bool
 }
@@ -54,6 +55,9 @@ func ParseScan(data []byte) Scan {
 // Linux /proc is mounted without hidepid (procHidden). me holds the names
 // ps may print for this account.
 func Visible(scan Scan, me map[string]bool, procHidden func() (bool, error)) bool {
+	if scan.Incomplete {
+		return false
+	}
 	if scan.windowsVisible {
 		return true
 	}

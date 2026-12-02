@@ -866,3 +866,26 @@ func TestEnrollRefusesOldRunnerLabels(t *testing.T) {
 		t.Fatalf("machines %d, mints %d", machines, mints.Load())
 	}
 }
+
+func TestHeartbeatObservedRunnerExposure(t *testing.T) {
+	e := newTestEnv(t)
+	enrolled := e.mustEnroll()
+	runner := api.RunnerState{RootHash: "aaaaaaaaaaaa", ObservedRunnerExposed: true}
+	now := e.now()
+	send := func(complete bool, wantExposed bool) {
+		t.Helper()
+		hb := api.Heartbeat{SentAt: now, Host: testHost("build-1"), RunnersOK: complete, Runners: []api.RunnerState{runner}}
+		if status, body := e.heartbeat(enrolled.AgentToken, hb); status != http.StatusOK {
+			t.Fatalf("heartbeat: %d %s", status, body)
+		}
+		rows, err := e.st.ListRunners(t.Context(), enrolled.MachineID)
+		if err != nil || len(rows) != 1 || rows[0].RootHash != runner.RootHash || rows[0].ObservedRunnerExposed != wantExposed {
+			t.Fatalf("reported exposure did not persist as expected, error = %v", err)
+		}
+		now = now.Add(time.Second)
+	}
+	send(true, true)
+	runner.ObservedRunnerExposed = false
+	send(false, true)
+	send(true, false)
+}

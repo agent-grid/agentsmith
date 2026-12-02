@@ -101,6 +101,10 @@ func resolveRoot(root string) string {
 }
 
 func Snapshot(home string, cfg config.Config, processes []Process) []Local {
+	return snapshot(home, cfg, processes, observedRunnerACLCheck)
+}
+
+func snapshot(home string, cfg config.Config, processes []Process, inspectObserved func(string) bool) []Local {
 	byRoot := make(map[string]*Local)
 	rootInfo := func(root string) *Local {
 		key := physicalRoot(root)
@@ -158,17 +162,20 @@ func Snapshot(home string, cfg config.Config, processes []Process) []Local {
 
 	wanted := make(map[string]bool)
 	for key, local := range byRoot {
-		identity, ok := readIdentity(local.Root)
-		if ok {
-			if identity.ID != 0 {
-				local.GitHubRunnerID = identity.ID
-			}
-			if identity.Name != "" {
-				local.Name = identity.Name
-			}
-			if identity.Scope != "" {
-				local.Scope = identity.Scope
-			}
+		var found identity
+		if !local.Managed && inspectObserved != nil {
+			local.ObservedRunnerExposed = inspectObserved(local.Root)
+		} else {
+			found, _ = readIdentity(local.Root)
+		}
+		if found.ID != 0 {
+			local.GitHubRunnerID = found.ID
+		}
+		if found.Name != "" {
+			local.Name = found.Name
+		}
+		if found.Scope != "" {
+			local.Scope = found.Scope
 		}
 		if local.Name == "" && !local.Managed {
 			if fallback, ok := serviceIdentities[local]; ok {

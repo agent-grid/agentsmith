@@ -98,16 +98,19 @@ func readWindowsRunnerProcesses(ctx context.Context) ([]windowsProcess, error) {
 	if err != nil {
 		return nil, err
 	}
-	created := make(map[int]int64, len(current))
-	for _, p := range current {
-		created[p.pid] = p.created
-	}
-	for i := range table {
-		if p := &table[i]; p.created <= 0 || p.created != created[p.pid] {
-			p.root = ""
+	identifiedProcesses := make(map[int]windowsProcess)
+	for _, p := range table {
+		if p.root != "" && p.created > 0 {
+			identifiedProcesses[p.pid] = p
 		}
 	}
-	return table, nil
+	for i := range current {
+		p := &current[i]
+		if known, ok := identifiedProcesses[p.pid]; ok && known.created == p.created {
+			p.root = known.root
+		}
+	}
+	return current, nil
 }
 
 func readWindowsProcessImage(pid int) (string, error) {

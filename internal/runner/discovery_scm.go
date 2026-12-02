@@ -29,11 +29,11 @@ func scanWindowsRunners(ctx context.Context, listServices func(context.Context) 
 	// take the place of a service PID in the process snapshot.
 	services, err := listServices(ctx)
 	if err != nil {
-		return Scan{}, err
+		return Scan{Incomplete: true}, err
 	}
 	table, err := listProcesses(ctx)
 	if err != nil {
-		return Scan{}, err
+		return Scan{Incomplete: true}, err
 	}
 	return matchWindowsRunners(table, services), nil
 }
@@ -48,7 +48,7 @@ func matchWindowsRunners(table []windowsProcess, services []windowsRunnerService
 	serviceRoots := make(map[int]string)
 	for _, service := range services {
 		if service.restricted {
-			scan.windowsVisible = false
+			scan.Incomplete = true
 			continue
 		}
 		if service.root == "" || !isWindowsRunnerService(service.name) {
@@ -56,12 +56,17 @@ func matchWindowsRunners(table []windowsProcess, services []windowsRunnerService
 		}
 		scan.Processes = append(scan.Processes, Process{Root: service.root, registration: true, serviceName: service.name})
 		host := byPID[service.pid]
+		if service.pid == 0 {
+			continue
+		}
 		if host.created <= 0 || host.created > service.queriedAt || !strings.EqualFold(host.image, runnerServiceImage) {
+			scan.Incomplete = true
 			continue
 		}
 		if _, duplicate := serviceRoots[host.pid]; duplicate {
 			// A PID claimed by multiple services cannot establish a root.
 			serviceRoots[host.pid] = ""
+			scan.Incomplete = true
 		} else {
 			serviceRoots[host.pid] = service.root
 		}
@@ -71,7 +76,7 @@ func matchWindowsRunners(table []windowsProcess, services []windowsRunnerService
 	for _, p := range table {
 		if strings.EqualFold(p.image, runnerServiceImage) && serviceRoots[p.pid] == "" {
 			// SCM can silently omit a service whose status ACL denies us.
-			scan.windowsVisible = false
+			scan.Incomplete = true
 			if p.root != "" {
 				scan.Processes = append(scan.Processes, Process{Root: p.root, registration: true})
 			}
@@ -87,7 +92,7 @@ func matchWindowsRunners(table []windowsProcess, services []windowsRunnerService
 			listenerRoots[p.pid] = root
 			scan.Processes = append(scan.Processes, Process{PID: p.pid, PPID: p.ppid, Root: root})
 		} else {
-			scan.windowsVisible = false
+			scan.Incomplete = true
 		}
 	}
 	for _, p := range table {
@@ -97,7 +102,7 @@ func matchWindowsRunners(table []windowsProcess, services []windowsRunnerService
 		if root := listenerRoots[p.ppid]; root != "" && olderWindowsParent(byPID[p.ppid], p) {
 			scan.Processes = append(scan.Processes, Process{PID: p.pid, PPID: p.ppid, Root: root, Worker: true})
 		} else {
-			scan.windowsVisible = false
+			scan.Incomplete = true
 		}
 	}
 	return scan

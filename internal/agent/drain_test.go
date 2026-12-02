@@ -376,3 +376,32 @@ func TestAgentKeepsAStopUntilTheServerAcknowledgesIt(t *testing.T) {
 		t.Fatalf("an acknowledged stop of an old rev stayed: %+v", got)
 	}
 }
+
+func TestAgentIncompleteDiscoverySkipsManagementAndRunnerCounts(t *testing.T) {
+	d := newDrainServer(t)
+	d.set(api.DesiredDrain, 42)
+	a := drainLoop(t, d)
+	root := t.TempDir()
+	a.scan = func(context.Context) (runner.Scan, error) {
+		return runner.Scan{Incomplete: true, Processes: []runner.Process{{PID: 11, Root: root}}}, nil
+	}
+	now := time.Now()
+	a.tick(t.Context(), now)
+	a.tick(t.Context(), now.Add(time.Second))
+	if want := "heartbeat,heartbeat"; strings.Join(d.events, ",") != want {
+		t.Fatalf("events = %v, want only heartbeats", d.events)
+	}
+	for _, beat := range d.beats {
+		if beat.RunnersOK || len(beat.Runners) != 0 {
+			t.Fatal("partial inventory must not be sent as a runner snapshot")
+		}
+		for _, sample := range beat.Samples {
+			if sample.RunnersOnline != nil || sample.RunnersBusy != nil {
+				t.Fatal("runner counts from an incomplete scan must remain unknown")
+			}
+		}
+	}
+	if got := d.last().Drain; got == nil || !got.LimitedView || got.State != api.ReportDraining {
+		t.Fatal("the drain report should retain limited visibility")
+	}
+}

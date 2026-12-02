@@ -20,7 +20,13 @@ import (
 
 func ListProcesses(ctx context.Context) ([]Process, error) {
 	scan, err := ScanProcesses(ctx)
-	return scan.Processes, err
+	if err != nil {
+		return nil, err
+	}
+	if scan.Incomplete {
+		return nil, errors.New("Windows runner discovery is incomplete")
+	}
+	return scan.Processes, nil
 }
 
 func ScanProcesses(ctx context.Context) (Scan, error) {

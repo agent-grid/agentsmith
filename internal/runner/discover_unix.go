@@ -34,3 +34,6 @@ func readPS(ctx context.Context) ([]byte, error) {
 func openRunnerIdentity(path string) (*os.File, error) {
 	return platform.OpenNoFollow(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 }
+
+// Only Windows has the observed-runner DACL check.
+var observedRunnerACLCheck func(string) bool
