@@ -17,6 +17,10 @@ Use `example.com`, `build-1`, `acme/web`, `/home/runner` style placeholders. Git
 
 Every job in every workflow in this repository runs on our self-hosted runners: `runs-on: [self-hosted, agentsmith-ci]`. Zero GitHub-hosted minutes: no `ubuntu-latest`, no hosted fallback, no hosted matrix leg, no reusable workflows. The Policy workflow runs `scripts/check-workflows-selfhosted.sh` and fails the build otherwise. Tools a job needs are fetched with a pinned SHA-256 (`scripts/ci-tool.sh`); the runners are persistent, so jobs check out with `clean: true` and remove what they build. Releases run only on a dedicated `agentsmith-release` runner where no PR or branch job ever runs; that label is allowed in `release.yml` only.
 
+## No CI for outsiders: hard rule
+
+No workflow runs for a pull request from outside this repository. Every job in every workflow (any `runs-on`, reusable workflow calls included) carries the same job-level `if:`: a pull request runs only when its head repo is this repository (only someone with write access can push a branch here; an outsider's pull request always comes from a fork); push, `workflow_dispatch` and `schedule` are unaffected. Don't gate on `author_association`: GitHub reports an org member with private membership as `CONTRIBUTOR`. Never use `pull_request_target`, `workflow_run`, `issue_comment` or any other trigger an outsider can fire. The Policy workflow runs `scripts/check-workflows-outsiders.sh`, which parses every workflow and fails otherwise. An outside contribution gets CI only after a maintainer has read it and pushed it again as a branch of this repository (CONTRIBUTING.md). If the repository ever turns public, follow the controls in SPEC.md §11 first.
+
 ## Conventions
 
 - Go, stdlib-first. `CGO_ENABLED=0` must build for darwin/linux × amd64/arm64.
