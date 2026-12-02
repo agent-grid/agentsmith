@@ -1678,7 +1678,7 @@ The Go types in `internal/api/types.go` are the contract. Every endpoint below r
 - Unknown or not-yet-observed values are `null` or omitted, never `0` or `""` standing in for "unknown".
 - Lists are `{ "items": [...], "next_cursor": "…" }`; `next_cursor` is absent on the last page.
 - Errors are `{ "error": { "code": "snake_case", "message": "human text" } }` with a fitting status (400 `bad_request`, 401 `unauthorized`, 403 `forbidden`, 404 `not_found`, 409 `conflict`, 426 `upgrade_required` (agent API only, body `UpgradeRequired`), 429 `rate_limited`, 500 `internal`).
-- `window` query values: `1h`, `24h`, `7d`, `14d`, `30d`; the Overview also takes `90d`. Answers built from machine samples (kept 7 days, §6) take at most `7d`: Capacity refuses `14d` and `30d` with a 400, never quietly answering for 7 days.
+- `window` query values: `1h`, `24h`, `7d`, `14d`, `30d`; the Overview also takes `90d`. Answers built from machine samples (kept 7 days, §6) cover at most 7 days and say so, never quietly: `window` echoes the request and a second field names the span covered (Capacity `effective_window`, the Overview's sample-based fields `sample_window`).
 
 ### 5.1 Agent API
 
@@ -1772,7 +1772,7 @@ type StopAck struct {
 | GET | `/api/ui/repos/{owner}/{repo}/routing`, `/api/ui/jobs/{id}/placement` | Routing: where each job can run, and why a job landed there; see §3.5 |
 | (design) | `/api/ui/routing-rules` | Routing rules; see §3.5 |
 | GET | `/api/ui/benchmarks?repo=&workflow=&window=` | `Benchmarks` (empty repo/workflow → the busiest pair) |
-| GET | `/api/ui/capacity?window=` | `Capacity`. `window` at most `7d` (machine samples); `14d` or `30d` is a 400 |
+| GET | `/api/ui/capacity?window=` | `Capacity`. Built from machine samples, kept 7 days: `14d` and `30d` are answered for the last 7 days; `window` echoes the request and `effective_window` is the span every number covers (`7d` then, else the window) |
 | GET / PUT | `/api/ui/settings` | `Settings` (unknown fields in a PUT body are ignored) |
 | PUT / DELETE | `/api/ui/settings/github-token?kind=poll\|provision` body `SetTokenRequest` | 204 |
 | POST | `/api/ui/join-tokens` body `JoinTokenRequest` | `JoinTokenResponse` (`id`, `token`, `expires_at`, `command`; with `kind: "short"` also `short_command`; `no-store`) |
@@ -1986,7 +1986,7 @@ The tools call the same store queries and analytics as the UI API (§5.2, §6), 
 - **Every tool** is annotated `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true` and `openWorldHint: false`. Each has an `inputSchema` and an `outputSchema`.
 - **Results** come back as `structuredContent` that matches the `outputSchema`, plus one `text` block holding the same JSON, for clients that read only text.
 - **Shared arguments:**
-  - `window`: `1h`, `24h`, `7d`, `14d` or `30d` (`fleet_summary` also `90d`). Sample-based numbers stop at 7 days, as in §6, and the result says which window they cover (`fleet_summary`: `sample_window`; `capacity`: it echoes the window actually used).
+  - `window`: `1h`, `24h`, `7d`, `14d` or `30d` (`fleet_summary` also `90d`). Sample-based numbers stop at 7 days, as in §6, and the result says which window they cover (`fleet_summary`: `sample_window`; `capacity`: `effective_window`, with `window` echoing the request).
   - `limit`: default 25, at most 100.
   - `cursor`: opaque. It encodes only a position, never a filter or a scope, so a tampered cursor at worst returns another page under the same filters.
 - **Machines** are named by id or by exact display name (case-insensitive). An ambiguous name is a tool error that lists the matching ids.
@@ -2002,7 +2002,7 @@ The tools call the same store queries and analytics as the UI API (§5.2, §6), 
 | `get_routing` | `repo` (one; no `repos`, §7.1), `workflow`, `job` | §3.5 routing: per workflow job seen in the last 30 days, its latest `labels`, `hosted`, `eligible_runners`, `possible_runners` (org runners), `unplaced_eligible`, and per machine `eligible_runners` or a `reason` code (`no_runner`, `label_mismatch` with `missing_labels`, `offline` with `offline_since`, `draining`, `drained`, `org_runner`); `rules` (none yet) |
 | `queue_times` | `window` (24h), `repo` or `repos`, `workflow`, `group_by` (`none`, `labels`, `repo`, `machine` or `hour`) | Queue time (§6) p50, p95, p99 and max, with `n`, overall and per group; the same for the previous window of equal length, as `previous`; jobs queued right now, with the longest current wait |
 | `benchmarks` | `repo`, `workflow`, `window` (30d) | The §6 benchmark for the pair (the busiest pair when omitted): per job, per machine `n`, p50, p90, success % and `ratio`, with the fastest marked |
-| `capacity` | `window` (7d), `target_merges_per_day` (optional; a what-if, never saved), `repos` | Per pool and fleet-wide: merges a day observed, runner-minutes per merge, available runner-minutes, `load_pct`, `headroom_merges_per_day`, peak-hour utilization, workflow wall time p95, and the §6 hints as fixed codes with their numbers. With `repos` all of that stays the fleet's (from all demand, listed in `fleet_wide`) and `project` adds their own demand and share (§7.1) |
+| `capacity` | `window` (7d), `target_merges_per_day` (optional; a what-if, never saved), `repos` | `window` echoes the request and `effective_window` names the span every number covers: machine samples are kept 7 days, so `14d` and `30d` are answered for the last 7 days (`effective_window: 7d`). Per pool and fleet-wide: merges a day observed, runner-minutes per merge, available runner-minutes, `load_pct`, `headroom_merges_per_day`, peak-hour utilization, workflow wall time p95, and the §6 hints as fixed codes with their numbers. With `repos` all of that stays the fleet's (from all demand, listed in `fleet_wide`) and `project` adds their own demand and share (§7.1) |
 | `recent_failures` | `window` (24h), `repo` or `repos`, `workflow`, `machine`, `group` (true), `limit` | Jobs that ended in `failure` or `timed_out`, newest first. Grouped by (repo, workflow, job name): `count`, `last_at`, `machines` and `branches`, whether the same commit later passed (a re-run), and the newest job's `url` |
 | `flaky_jobs` | `window` (7d; at most 30d), `repo` or `repos`, `min_commits` (3), `limit` | Per (repo, workflow, job name): `flips` (commits on which the job both passed and failed, across runs and attempts), `commits`, `flip_pct`, `failure_pct`, `last_flip_at`, and the failures per machine, so "fails only on build-3" shows. Ranked by `flips`, then `flip_pct` |
 | `version_drift` | — | The server's version, protocol window and `dist` state. Per machine: agent version, protocol, `drift` and refusal. The upgrade command (§9.1) when one applies; it holds no secret |

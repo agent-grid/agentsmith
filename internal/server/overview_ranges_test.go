@@ -131,8 +131,9 @@ func TestOverviewQueueTrendPopulation(t *testing.T) {
 	}
 }
 
-// The Overview answers 90d; Capacity, built from machine samples, refuses
-// a window past 7 days instead of quietly answering for 7 (the old clamp).
+// The Overview answers 90d; Capacity, built from machine samples, answers
+// 14d and 30d for the last 7 days and says so (effective_window), where the
+// old clamp quietly answered "7d".
 func TestOverviewAndCapacityWindows(t *testing.T) {
 	s := jobTestServer(t, true)
 	if err := s.seedDemo(t.Context()); err != nil {
@@ -144,8 +145,9 @@ func TestOverviewAndCapacityWindows(t *testing.T) {
 		"/api/ui/overview?window=30d":   http.StatusOK,
 		"/api/ui/overview?window=1y":    http.StatusBadRequest,
 		"/api/ui/capacity?window=7d":    http.StatusOK,
-		"/api/ui/capacity?window=14d":   http.StatusBadRequest,
-		"/api/ui/capacity?window=30d":   http.StatusBadRequest,
+		"/api/ui/capacity?window=14d":   http.StatusOK,
+		"/api/ui/capacity?window=30d":   http.StatusOK,
+		"/api/ui/capacity?window=90d":   http.StatusBadRequest,
 		"/api/ui/overview?window=bogus": http.StatusBadRequest,
 	} {
 		if code := request(path).Code; code != want {
@@ -156,6 +158,20 @@ func TestOverviewAndCapacityWindows(t *testing.T) {
 	decodeEndpoint(t, request("/api/ui/overview?window=30d"), &ov)
 	if ov.Window != "30d" || ov.SampleWindow != "7d" || len(ov.QueueTrend) != 31 {
 		t.Fatalf("30d: window %q, sample_window %q, %d trend days", ov.Window, ov.SampleWindow, len(ov.QueueTrend))
+	}
+	for w, eff := range map[string]string{"24h": "24h", "7d": "7d", "14d": "7d", "30d": "7d"} {
+		var c api.Capacity
+		decodeEndpoint(t, request("/api/ui/capacity?window="+w), &c)
+		if c.Window != w || c.EffectiveWindow != eff {
+			t.Errorf("capacity %s: window %q, effective_window %q, want %q", w, c.Window, c.EffectiveWindow, eff)
+		}
+	}
+	var c7, c30 api.Capacity
+	decodeEndpoint(t, request("/api/ui/capacity?window=7d"), &c7)
+	decodeEndpoint(t, request("/api/ui/capacity?window=30d"), &c30)
+	c7.Window, c30.Window = "", ""
+	if !sameJSON(t, c7, c30) {
+		t.Error("capacity 30d is not the 7-day answer")
 	}
 	// One job older than 60 days: 90d is offered.
 	old := s.Now().Add(-61 * 24 * time.Hour).Unix()

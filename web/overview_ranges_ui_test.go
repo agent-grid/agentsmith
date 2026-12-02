@@ -57,7 +57,7 @@ process.exit(0);`)
 // The mock answers longer windows like the server (SPEC.md §5.2): jobs over
 // the whole window, the sample-based fields exactly the 7-day answer, a
 // daily trend over every day of the window, where job history starts, and
-// Capacity refusing a window past 7 days.
+// Capacity answering 30d for 7 days and saying so.
 func TestMockOverviewLongWindows(t *testing.T) {
 	got := runJS(t, `
 const store = new Map();
@@ -81,8 +81,9 @@ const startDay = month.history_start.slice(0, 10);
 console.log("gaps before history: " + month.queue_trend.filter(d => d.day < startDay).every(d => d.n === 0 && d.p50_s === null && d.p99_s === null));
 console.log("days with data: " + (month.queue_trend.filter(d => d.n > 0).length >= 9));
 console.log("windows " + month.windows.join(","));
-try { await handle("GET", "/api/ui/capacity?window=30d", undefined, "1"); console.log("capacity 30d answered"); }
-catch (e) { console.log("capacity 30d: " + e.status); }
+const cap = await handle("GET", "/api/ui/capacity?window=30d", undefined, "1");
+const cap7 = await handle("GET", "/api/ui/capacity?window=7d", undefined, "1");
+console.log("capacity 30d: window " + cap.window + ", effective_window " + cap.effective_window + ", the 7-day numbers " + (JSON.stringify(cap.fleet) === JSON.stringify(cap7.fleet)));
 process.exit(0);`)
 	want := strings.Join([]string{
 		"30d window 30d sample_window 7d (7d: 7d)",
@@ -93,7 +94,7 @@ process.exit(0);`)
 		"gaps before history: true",
 		"days with data: true",
 		"windows 1h,24h,7d,14d,30d",
-		"capacity 30d: 400",
+		"capacity 30d: window 30d, effective_window 7d, the 7-day numbers true",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

@@ -411,7 +411,8 @@ function queueTable(ctx, c, win) {
 export function view(ctx, data) {
   const { cap: c, settings, sel } = data;
   const main = ctx.main;
-  const win = c.window || ui.windowOf(ctx, '7d', ui.SAMPLE_WINDOWS);
+  // The span the numbers cover (at most 7 days of samples).
+  const win = c.effective_window || c.window || ui.windowOf(ctx, '7d', ui.SAMPLE_WINDOWS);
   filterOn = !!(sel && sel.repos.length);
   main.appendChild(ui.pageHead(ctx, pageTitle(), projects.picker(ctx, sel), ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS)));
   const filtered = projects.chip(ctx, sel);

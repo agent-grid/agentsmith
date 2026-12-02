@@ -1544,10 +1544,10 @@ function capacity(q, mode) {
 }
 
 function capacityFor(q, mode, only) {
-  const win = windowOf(q, '7d');
-  // Built from machine samples, kept 7 days: a longer window is refused,
-  // as on the server, never quietly answered for 7 days.
-  if (WIN[win] > WIN['7d']) throw new ApiError(400, 'bad_request', 'window must be one of 1h, 24h, 7d: machine samples are kept 7 days');
+  // Built from machine samples, kept 7 days: 14d and 30d are answered for
+  // the last 7 days, and effective_window says so (as on the server).
+  const asked = windowOf(q, '7d');
+  const win = sampleWindow(asked);
   const now = Date.now();
   const from = now - WIN[win] * S;
   const data = scenarioData(mode);
@@ -1627,7 +1627,8 @@ function capacityFor(q, mode, only) {
   if (otherMin > 0) hints.push({ level: 'warn', text: `${Math.round(otherMin)} job minutes ran on other runners this dashboard cannot see (unclassified).` });
   if (!hints.length && mode !== 'empty') hints.push({ level: 'ok', text: 'The fleet has headroom at the current merge rate.' });
   const out = {
-    window: win,
+    window: asked,
+    effective_window: win,
     merges_per_day_target: target,
     fleet,
     pools,

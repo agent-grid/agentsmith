@@ -1156,7 +1156,11 @@ type BenchmarkCell struct {
 // Capacity is an estimate (SPEC.md §6). Sample-based numbers use at most the
 // last 7 days; Window echoes the effective window.
 type Capacity struct {
-	Window             string         `json:"window"`
+	Window string `json:"window"` // as requested
+	// EffectiveWindow is the span every number covers: Capacity is built
+	// from machine samples, kept 7 days, so a longer window is answered for
+	// its last 7 days and says so here ("7d"); else the window itself.
+	EffectiveWindow    string         `json:"effective_window"`
 	MergesPerDayTarget float64        `json:"merges_per_day_target"`
 	Fleet              CapacityPool   `json:"fleet"`
 	Pools              []CapacityPool `json:"pools"`                   // by OS

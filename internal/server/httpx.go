@@ -120,16 +120,14 @@ func parseOverviewWindow(w http.ResponseWriter, r *http.Request, def string) (st
 	return name, d, true
 }
 
-// parseSampleWindow is parseWindow for answers built from machine samples,
-// which are kept 7 days (Capacity): a longer window is refused, never
-// quietly answered for 7 days.
-func parseSampleWindow(w http.ResponseWriter, r *http.Request, def string) (string, time.Duration, bool) {
-	name, d, ok := parseWindow(w, r, def)
-	if ok && d > store.SampleRetention {
-		badRequest(w, "window must be one of 1h, 24h, 7d: machine samples are kept 7 days")
-		return "", 0, false
+// sampleSpan is the span an answer built from machine samples (kept 7
+// days) can cover for a window: the window itself up to 7d, else 7d. The
+// answer reports it beside the window asked for, never in its place.
+func sampleSpan(window string, d time.Duration) (string, time.Duration) {
+	if d > store.SampleRetention {
+		return "7d", store.SampleRetention
 	}
-	return name, d, ok
+	return window, d
 }
 
 // parseWindow reads ?window=, falling back to def (which must be a valid

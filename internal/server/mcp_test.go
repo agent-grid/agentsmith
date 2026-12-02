@@ -315,6 +315,12 @@ func TestMCPFleetTools(t *testing.T) {
 	if l := e.mcpCall(tok, "fleet_summary", map[string]any{"window": "30d"}); l["window"] != "30d" || l["sample_window"] != "7d" {
 		t.Fatalf("30d: window %v, sample_window %v", l["window"], l["sample_window"])
 	}
+	// capacity takes 14d and 30d and says it answered for 7 days.
+	for w, eff := range map[string]string{"7d": "7d", "14d": "7d", "30d": "7d", "24h": "24h"} {
+		if l := e.mcpCall(tok, "capacity", map[string]any{"window": w}); l["window"] != w || l["effective_window"] != eff {
+			t.Fatalf("capacity %s: window %v, effective_window %v", w, l["window"], l["effective_window"])
+		}
+	}
 
 	// list_machines: rows, filters, pages.
 	list := e.mcpCall(tok, "list_machines", nil)

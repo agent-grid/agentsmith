@@ -105,10 +105,7 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 	var out api.Overview
 	now := s.requestNow(ctx)
 	from := now.Add(-d)
-	sampleWindow, sd := window, d
-	if d > store.SampleRetention {
-		sampleWindow, sd = "7d", store.SampleRetention
-	}
+	sampleWindow, sd := sampleSpan(window, d)
 	sfrom := now.Add(-sd)
 	samples, err := s.jobSamples(ctx, sfrom, now)
 	if err != nil {

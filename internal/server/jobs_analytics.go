@@ -76,19 +76,23 @@ func (s *Server) benchmarks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) capacity(w http.ResponseWriter, r *http.Request) {
-	window, d, ok := parseSampleWindow(w, r, "7d")
+	window, d, ok := parseWindow(w, r, "7d")
 	if !ok {
 		return
 	}
+	// Built from machine samples: 14d and 30d are answered for the last 7
+	// days, with effective_window saying so (SPEC.md §5.2).
+	eff, ed := sampleSpan(window, d)
 	repos, ok := s.projectFilter(w, r)
 	if !ok {
 		return
 	}
-	out, err := s.computeCapacity(r.Context(), window, d, nil, repos...)
+	out, err := s.computeCapacity(r.Context(), eff, ed, nil, repos...)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}
+	out.Window = window
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -147,6 +151,7 @@ func (s *Server) computeCapacity(ctx context.Context, window string, d time.Dura
 		Samples: samples, Machines: machines, Attempts: attempts, Merges: merges, Target: t,
 		End: now, Drains: intervals, Draining: draining}
 	out := analytics.Capacity(in)
+	out.EffectiveWindow = window // callers set Window to the window asked for
 	step(ctx, "cap_model")
 	for _, q := range out.QueueByLabels {
 		out.JobsStarted += q.Jobs
