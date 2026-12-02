@@ -967,7 +967,7 @@ type ProvisionOrder struct {
 ### 3.6 Windows hosts
 
 Status: design (P0), not built. This section is the source of truth for the agent on Windows.
-- **How it is organised:** by area. The order in which the areas ship is the separate "Delivery order (pending decision)" note at the end, which can change without touching the rest.
+- **How it is organised:** by area. The order in which the areas ship is the separate "Delivery order" note at the end, which can change without touching the rest.
 - **Agent only:** `agentsmith server` stays macOS and Linux. On Windows the binary refuses every `server` subcommand with one line and exit 2.
 - **Everything else:** where this section says nothing, the macOS and Linux rule applies unchanged.
 
@@ -978,7 +978,7 @@ Status: design (P0), not built. This section is the source of truth for the agen
   - `host.os` is `windows`;
   - `host.arch` is `amd64` or `arm64` (`runtime.GOARCH`);
   - `host.kernel` is the build string `10.0.<build>.<UBR>`.
-- **arm64:** Decision pending (recommended: build, ship and list windows/arm64 like every other target, but test only x64 until arm64 hardware is available).
+- **arm64:** Decided: windows/arm64 is built, shipped and listed like every other target, and tested only on x64 until arm64 hardware is available.
 
 **Privileged means observe-only.** On Windows, §4's "root" reads as *privileged*. The agent's token is privileged when any of these holds:
 - its user is SYSTEM (`S-1-5-18`);
@@ -988,7 +988,7 @@ Status: design (P0), not built. This section is the source of truth for the agen
 
 A privileged agent discovers and reports runners, but it starts no managed runner and takes no provision order, and `runner add`/`remove` refuse to run. `host.runs_as_root` keeps its name and carries this meaning. `SeImpersonatePrivilege` is not on the list, because every service process holds it (see Managed runners).
 
-**The agent's account.** A dedicated, local, non-admin user, `<agent-user>`. Decision pending (recommended: a dedicated local user whose password only SCM holds). The alternative is a virtual service account, `NT SERVICE\agentsmith-agent`: it needs no password, but its profile lives among the system's service profiles, and managed runners' jobs would run as it.
+**The agent's account.** Decided: a dedicated, local, non-admin user, `<agent-user>`, whose password only SCM holds. Not a virtual service account (`NT SERVICE\…`).
 - **Creating it.** `agentsmith service install agent --user <agent-user>`, from an elevated prompt, creates the account when it is missing:
   - **The password:** a random 32-byte password, generated in memory, set on the account and passed to SCM for the service, then discarded. Agent Smith never prints, logs or writes it. Running `service install` again sets a new one.
   - **Flags:** the password never expires and the user cannot change it.
@@ -996,7 +996,7 @@ A privileged agent discovers and reports runners, but it starts no managed runne
 - **Refusals.** For a new or an existing account, in one line before anything changes. Every lookup fails closed, and groups are matched by SID, never by localised name. Refused:
   - a member of Administrators, Backup Operators, Server Operators, Account Operators, Print Operators, Hyper-V Administrators, Remote Desktop Users, Remote Management Users or Network Configuration Operators;
   - an account that holds any privilege on the privileged list;
-  - SYSTEM, LocalService, NetworkService and other well-known accounts; a domain or Microsoft account (only local accounts); and, unless the decision above goes the other way, any `NT SERVICE\…` account;
+  - SYSTEM, LocalService, NetworkService and other well-known accounts; a domain or Microsoft account (only local accounts); and any `NT SERVICE\…` account;
   - an account with SSH login keys: `<profile>\.ssh\authorized_keys`, or listed in `%ProgramData%\ssh\administrators_authorized_keys`;
   - **never an observed runner's account:** the account of any `actions.runner.*` service on the machine, or the owner of any running `Runner.Listener.exe`.
 
@@ -1073,7 +1073,7 @@ A privileged agent discovers and reports runners, but it starts no managed runne
   - **The token** comes from `-JoinTokenFile`, `AGENTSMITH_JOIN_TOKEN` or a prompt without echo, and reaches `join` on stdin only.
   - **Elevation:** it refuses a non-elevated session.
   - **Already enrolled:** on a machine enrolled with that URL, it upgrades instead (§9.1).
-- **Which comes first:** Decision pending (recommended: the manual path first, then `install.ps1`, so a first Windows machine can join before the installer is reviewed).
+- **Which comes first:** Decided: the manual path, with `join`, ships first, and `install.ps1` follows.
 
 **Upgrade (§9.1 on Windows).** `agentsmith upgrade` keeps its contract, with these rules:
 - **Elevation:** it runs elevated only, since the binary's directory is Administrators-only. Otherwise it exits 2 with the fix.
@@ -1125,7 +1125,7 @@ A privileged agent discovers and reports runners, but it starts no managed runne
   - **Who may write it:** owned by Administrators or SYSTEM and writable only by them. The agent's SID may read it.
   - **Checked** with the trust walk before every read. A file that fails counts as absent.
   - **The CLI:** `agentsmith agent provision allow|deny|list` needs an elevated prompt where the other platforms need `sudo`.
-- **The runner model:** Decision pending (recommended: children of the agent in a job object, as above). The alternative, one Windows service per runner, needs an Administrators token for every add, so it cannot follow a dashboard order.
+- **The runner model:** Decided: managed runners are the agent's children in a job object, as above. Never one Windows service per runner, which would need an Administrators token for every add.
 
 **For the security review: Windows-specific rules.**
 1. Privileged means observe-only, and the account refusals.
@@ -1149,14 +1149,14 @@ A privileged agent discovers and reports runners, but it starts no managed runne
     - the keeper, Ctrl-C delivery and the job object;
     - zip extraction and the restricted token;
     - `install.ps1`, with Pester.
-  - **Required?** Decision pending (recommended: required on those PRs).
+  - **Required:** decided. The job is a required check on those PRs.
 - **Before any production Windows machine:** the live canaries of §3.4 and §9.1 on the test VM, with a managed runner on a canary role and a `workflow_dispatch` job.
 - **A production machine that already runs an observed runner:**
   - a read-only inspection comes first, then enrolment, metrics and observation;
   - its runner, service, account, directories and their ACLs stay untouched;
   - any new runner there takes a canary role first.
 
-**Delivery order (pending decision).** Each step is a small PR. This note can change without touching anything above.
+**Delivery order.** Each step is a small PR. This note can change without touching anything above.
 1. This SPEC.
 2. Build portability: the `_windows` files, and the CI cross-compile and vet.
 3. File protections.
@@ -1169,7 +1169,7 @@ A privileged agent discovers and reports runners, but it starts no managed runne
 10. Provisioning.
 11. `install.ps1`.
 
-Proposed: observation first (2–7), then managed runners (8–10), then 11. Managed runners need 2–6 too: an agent must enrol, report and see its own runners. So putting managed runners first moves only upgrade (7), to after 8–10.
+Enrolment, metrics and observation come first (2–7), then managed runners (8–10), then 11.
 
 ## 4. Security model
 
