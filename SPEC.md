@@ -24,7 +24,7 @@ Non-goals for v0: executing jobs ourselves (GitHub's runner does that), autoscal
 
 ## 2. Core flows
 
-1. **Dashboard (2 min).** `curl --proto '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh -s -- --server` (a failed download shows curl's error but the pipe exits 0; scripts use `curl … -o install.sh && sh install.sh --server`, which exits with curl's code) (§9) does all of this step, from the latest GitHub release; from a clone, `make dist && sh scripts/install.sh --server --from-dist dist` does the same. By hand: install the binary, `agentsmith server init --tailscale` (or `--listen`/`--public-url`), copy the release files (four binaries, `checksums.txt`, `install.sh`) into `<data-dir>/dist` so the server can hand them to new machines, then `sudo agentsmith service install server --user <service-user> --data-dir <data-dir>`. Init prints the URL and the admin password once (or takes it from `--password-stdin`, or writes it `0600` to `--password-file`).
+1. **Dashboard (2 min).** `curl --proto '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh -s -- --server` (a failed download shows curl's error but the pipe exits 0; scripts use `curl … -o install.sh && sh install.sh --server`, which exits with curl's code) (§9) does all of this step, from the latest GitHub release; from a clone, `make dist && sh scripts/install.sh --server --from-dist dist` does the same. By hand: install the binary, `agentsmith server init --tailscale` (or `--listen`/`--public-url`), copy the release files (four binaries, six with Windows (§3.6), `checksums.txt`, `install.sh`) into `<data-dir>/dist` so the server can hand them to new machines, then `sudo agentsmith service install server --user <service-user> --data-dir <data-dir>`. Init prints the URL and the admin password once (or takes it from `--password-stdin`, or writes it `0600` to `--password-file`).
 2. **Connect GitHub.** Settings → **Connect GitHub** (device flow, §4.1, with the built-in app): copy the code, approve on GitHub, then tick repos to watch; each tick saves at once. Or pipe a token to `agentsmith server github set-token` (CLI only); the card then reads "Connected with a token", takes repos as `owner/repo`, and still offers Connect GitHub.
 3. **Add a machine (one command).** Machines → **Add machine** says which address the new machine must reach (with a "Not on your tailnet yet?" hint for a Tailscale address or name) and shows the short join link `curl -fsS --connect-timeout 10 [-x ''] <public-url>/join/<code> | sh` (§4, Short join link; single use, 15 minutes). Behind "Show full command", and in its place when the server's `dist/install.sh` predates short links, it shows:
    `if as_sh=$(curl -fsS --connect-timeout 10 --proto '=https' -L --max-redirs 0 -w '%{http_code}' '<public-url>/install.sh'); then case $as_sh in *200) printf '%s\n' "${as_sh%200}" | AGENTSMITH_JOIN_TOKEN=asj_… sh -s -- --join '<public-url>';; *) echo 'agentsmith: install.sh was not served with HTTP 200' >&2; false;; esac` (for a plain-HTTP dashboard on a private overlay, `--noproxy '*'` replaces `--proto '=https'` and `--allow-http` is appended)
@@ -132,7 +132,7 @@ Only `root_hash` (first 12 hex of SHA-256 of the absolute root) leaves the machi
 4. `./config.sh --unattended --url https://github.com/<o>/<r> --name <name> --work _work [--labels …]` with the token in the child's `ACTIONS_RUNNER_INPUT_TOKEN` environment variable, never in argv. No `--replace`. Output is shown with the token masked. If the runner's dependency check fails on Linux, print the `sudo ./bin/installdependencies.sh` hint. On Windows the command is `config.cmd`, under §3.6's argument rules.
 5. Append to `agent.json` `managed`. The running agent picks it up on its next tick.
 
-**Keeping managed runners alive.** The unit of supervision is the `run.sh` wrapper, not the listener: the runner deliberately has no listener for a while during retries and self-update. The agent starts `<root>/run.sh` detached (own session, output appended to `<root>/agentsmith-run.log`) and records the wrapper's pid in `<root>/agentsmith.pid`. A managed runner is alive when that pid exists and its command is still that root's `run.sh`/`run-helper.sh`, or when a listener for the root exists. Each tick, for each managed runner that is not alive and not marked `removing`, the agent takes a per-root lock and starts one wrapper, unless it runs as root or the runner root fails the ownership check (§4). At most 5 starts per hour per runner; after that it is reported `failing` until the agent restarts or `runner add/remove` touches it. The agent never stops or restarts a live runner, so an agent upgrade does not kill jobs (the agent's service unit leaves children alone, see §8). The one exception is a drain (§3.4): the keeper then starts nothing, and the agent stops a managed runner that is idle. On Windows the wrapper is `run.cmd`, kept in a job object that does not kill on close (§3.6).
+**Keeping managed runners alive.** The unit of supervision is the `run.sh` wrapper, not the listener: the runner deliberately has no listener for a while during retries and self-update. The agent starts `<root>/run.sh` detached (own session, output appended to `<root>/agentsmith-run.log`) and records the wrapper's pid in `<root>/agentsmith.pid`. A managed runner is alive when that pid exists and its command is still that root's `run.sh`/`run-helper.sh`, or when a listener for the root exists. Each tick, for each managed runner that is not alive and not marked `removing`, the agent takes a per-root lock and starts one wrapper, unless it runs as root or the runner root fails the ownership check (§4). At most 5 starts per hour per runner; after that it is reported `failing` until the agent restarts or `runner add/remove` touches it. The agent never stops or restarts a live runner, so an agent upgrade does not kill jobs (the agent's service unit leaves children alone, see §8). The one exception is a drain (§3.4): the keeper then starts nothing, and the agent stops a managed runner that is idle. On Windows the runner host, under its own account, starts `run.cmd` on a private console in a job object that does not kill on close (§3.6).
 
 **`agentsmith runner remove NAME [--token -] [--force]`**: managed only. First marks the runner `removing` in `agent.json` so the keeper leaves it alone. Refuses while the runner is busy unless `--force`; the busy check is repeated under the per-root lock just before the signal (to add with §3.4, which has the same check). Stops the wrapper's own process group (the pid it recorded; SIGINT, then SIGKILL after 10 s; on Windows a console Ctrl-C, then the end of its job object after 10 s, §3.6) and checks it is gone. Runs `config.sh remove` with a removal token if one is given; if unregistering fails the directory and the `removing` state are kept so the command can be retried. Then deletes the directory and the entry.
 
@@ -897,7 +897,7 @@ type ProvisionOrder struct {
 
 | Method | Path | Request → Response |
 |---|---|---|
-| GET | `/api/ui/repos/{owner}/{repo}/runners` | `RepoRunners`: `watched`, `runners` (machine, name, managed, status, busy, labels), `machines` (`{id, name, os, arch, eligible, default, reason, fix, offline_since, other_repos, trust_warning, managed_runners}`; `reason` is a fixed code: `offline`, `agent_too_old`, `provision_off`, `repo_not_allowed`, `root`, `draining`, `os`, `runner_limit`, `in_progress`; `trust_warning` is `same_owner` or `other_owner`), `last_fleet_job_at`, `credential` (`provision` \| `none`), `requests` (the repo's undismissed `ProvisionRequestState`s of the last 7 days) |
+| GET | `/api/ui/repos/{owner}/{repo}/runners` | `RepoRunners`: `watched`, `runners` (machine, name, managed, status, busy, labels), `machines` (`{id, name, os, arch, eligible, default, reason, fix, offline_since, other_repos, trust_warning, managed_runners}`; `reason` is a fixed code: `offline`, `agent_too_old`, `provision_off`, `repo_not_allowed`, `root`, `draining`, `os`, `runner_limit`, `in_progress`, and on Windows `observed_runner_exposed` (§3.6); `trust_warning` is `same_owner` or `other_owner`), `last_fleet_job_at`, `credential` (`provision` \| `none`), `requests` (the repo's undismissed `ProvisionRequestState`s of the last 7 days) |
 | POST | `/api/ui/repos/{owner}/{repo}/provision` | `ProvisionRequest` `{machines: [{machine_id, count, ack_trust?}], token?, remember?, password?, label?}` (`label`: the runners' role, §3.2, `ci` when absent; a refused one is 400 `bad_label`, one a chosen machine doesn't accept 409 `role_not_allowed`; `ack_release_jobs`: required when release-lane jobs could run on the new runners, else 409 `release_jobs`; all before anything is minted) → 202 `ProvisionRequestState`. `token` is write-only, never echoed or logged; `password` is required with `remember` |
 | GET | `/api/ui/provision-requests/{id}` | `ProvisionRequestState`: `{id, repo, created_at, created_by, labels, runs_on: [string] (the capability line per OS/arch pool, §3.5 step 7), open, machines: [{machine_id, name, os, arch, count, state, runner_names, error, updated_at, expires_at}], first_job?: {job_id, name, machine, machine_id, started_at, duration_s?, url}, dismissed_at?}` |
 | DELETE | `/api/ui/provision-requests/{id}` | Cancels undelivered orders and drops their tokens. Delivered ones run on. A request with nothing left open is also dismissed from the repo page. 204 |
@@ -966,106 +966,194 @@ type ProvisionOrder struct {
 
 ### 3.6 Windows hosts
 
-Status: design (P0), not built. This section is the source of truth for the agent on Windows.
+Status: design (P0), not built. This section is the source of truth for the agent on Windows. The review of #229 (Codex, and the security review) is folded in.
 - **How it is organised:** by area. The order in which the areas ship is the separate "Delivery order" note at the end, which can change without touching the rest.
 - **Agent only:** `agentsmith server` stays macOS and Linux. On Windows the binary refuses every `server` subcommand with one line and exit 2.
 - **Everything else:** where this section says nothing, the macOS and Linux rule applies unchanged.
 
 **Platforms.**
 - **Targets:** windows/amd64 and windows/arm64, built `CGO_ENABLED=0` like the other targets.
-- **Supported versions:** Windows Server 2022 or later, and Windows 11. Tested on Windows Server 2025 x64.
+- **Supported versions:** Windows Server 2022 or later, and Windows 11, which is build 20348 or later. Tested on Windows Server 2025 x64. On an older build (Windows 10, Windows Server 2019), every agent command refuses at start, exit 1: `agentsmith: error: Windows build <n> is older than supported (Windows Server 2022 or Windows 11)`.
 - **Host facts:**
   - `host.os` is `windows`;
   - `host.arch` is `amd64` or `arm64` (`runtime.GOARCH`);
   - `host.kernel` is the build string `10.0.<build>.<UBR>`.
 - **arm64:** Decided: windows/arm64 is built, shipped and listed like every other target, and tested only on x64 until arm64 hardware is available.
 
-**Privileged means observe-only.** On Windows, §4's "root" reads as *privileged*. The agent's token is privileged when any of these holds:
+**Two accounts, two services: the boundary.** On macOS and Linux the agent and its managed runners share one account, and §4 accepts that as one trust domain. On Windows they do not: a CI job must not be able to read the agent's credential or reach the agent's process. A service holds `SeImpersonatePrivilege`, and from there the usual route leads to SYSTEM. So there are two dedicated, local, non-admin accounts, each running one service, and each with a password that only SCM holds:
+
+| Account | Service | What it does | What it never does |
+|---|---|---|---|
+| `<agent-user>` | `agentsmith-agent` (`agentsmith agent run`) | Holds `agent.json` and the agent credential; heartbeats; discovery and metrics; takes orders; decides what managed runners exist and when they run | Runs job code; starts a runner process |
+| `<runner-user>` | `agentsmith-runners` (`agentsmith runner host`) | The runner host. It registers, starts, stops and removes managed runners, which are its children, and the jobs run as this account | Holds the agent credential; reads the agent home; takes orders from anything but the agent |
+
+- **Decided:** a dedicated non-admin local user whose password only SCM holds, never a virtual service account (`NT SERVICE\…`). The runner account is the second such user.
+- **Also decided:** managed runners are children in a job object, never one Windows service per runner. Since the review, their parent is the runner host, not the agent itself.
+- **Starting a process as another account.** Neither service ever does it, and no password is ever stored or handled at run time. SCM starts each service as its own account. The runner host starts runners under (a restricted form of) its own token.
+
+**Privileged means observe-only.** On Windows, §4's "root" reads as *privileged*. A token is privileged when any of these holds:
 - its user is SYSTEM (`S-1-5-18`);
 - it is elevated;
 - it carries BUILTIN\Administrators (`S-1-5-32-544`) in any state, deny-only included;
 - it holds any of `SeDebugPrivilege`, `SeTcbPrivilege`, `SeBackupPrivilege`, `SeRestorePrivilege`, `SeTakeOwnershipPrivilege`, `SeLoadDriverPrivilege`, `SeCreateTokenPrivilege` or `SeAssignPrimaryTokenPrivilege`, enabled or not.
 
-A privileged agent discovers and reports runners, but it starts no managed runner and takes no provision order, and `runner add`/`remove` refuse to run. `host.runs_as_root` keeps its name and carries this meaning. `SeImpersonatePrivilege` is not on the list, because every service process holds it (see Managed runners).
+A privileged agent service discovers and reports, but it sends no managed-runner work to the runner host and takes no provision order. A privileged runner host starts nothing. `host.runs_as_root` keeps its name and carries this meaning. `SeImpersonatePrivilege` is not on the list, because every service process holds it; Managed runners shows how jobs are kept from it.
 
-**The agent's account.** Decided: a dedicated, local, non-admin user, `<agent-user>`, whose password only SCM holds. Not a virtual service account (`NT SERVICE\…`).
-- **Creating it.** `agentsmith service install agent --user <agent-user>`, from an elevated prompt, creates the account when it is missing:
-  - **The password:** a random 32-byte password, generated in memory, set on the account and passed to SCM for the service, then discarded. Agent Smith never prints, logs or writes it. Running `service install` again sets a new one.
-  - **Flags:** the password never expires and the user cannot change it.
-  - **Rights:** `SeServiceLogonRight`, plus `SeDenyInteractiveLogonRight`, `SeDenyRemoteInteractiveLogonRight` and `SeDenyNetworkLogonRight`, so the account can only run as a service.
-- **Refusals.** For a new or an existing account, in one line before anything changes. Every lookup fails closed, and groups are matched by SID, never by localised name. Refused:
+**The accounts.**
+- **Creating them.** `agentsmith service install agent --user <agent-user> --runner-user <runner-user>`, from an elevated prompt, creates each account that is missing.
+- **Only accounts Agent Smith created.** Each account it creates is recorded in `%ProgramData%\agentsmith\install.json`, in the Administrators-only machine directory: its role, its name and its SID.
+  - **An existing account** is accepted only when that record lists it by name **and** the same SID. An account deleted and made again has a new SID, so it does not match.
+  - **Any other existing account** is refused in one line before anything changes: "<name> already exists and was not created by Agent Smith; choose another name". Its password, rights and groups are never touched.
+- **For an account Agent Smith created:**
+  - **The password:** a random 32-byte password, generated in memory, set on the account and passed to SCM for that account's service, then discarded. Agent Smith never prints, logs or writes it. Running `service install` again sets new ones.
+  - **Flags:** the password never expires, and the user cannot change it.
+  - **Rights:** `SeServiceLogonRight`, plus `SeDenyInteractiveLogonRight`, `SeDenyRemoteInteractiveLogonRight` and `SeDenyNetworkLogonRight`, so each account can only run as a service.
+- **Refusals.** For each account, new or existing, in one line before anything changes. Every lookup fails closed, and groups are matched by SID, never by localised name. Refused:
   - a member of Administrators, Backup Operators, Server Operators, Account Operators, Print Operators, Hyper-V Administrators, Remote Desktop Users, Remote Management Users or Network Configuration Operators;
   - an account that holds any privilege on the privileged list;
-  - SYSTEM, LocalService, NetworkService and other well-known accounts; a domain or Microsoft account (only local accounts); and any `NT SERVICE\…` account;
+  - SYSTEM, LocalService, NetworkService and other well-known accounts; any `NT SERVICE\…` account; and a domain or Microsoft account (only local accounts);
   - an account with SSH login keys: `<profile>\.ssh\authorized_keys`, or listed in `%ProgramData%\ssh\administrators_authorized_keys`;
+  - the same account for both roles;
   - **never an observed runner's account:** the account of any `actions.runner.*` service on the machine, or the owner of any running `Runner.Listener.exe`.
 
-**The agent service.**
-- **Registration:** `agentsmith-agent`, logging on as `.\<agent-user>`, starting automatically (delayed start).
-- **Binary path:** quoted: `"<ProgramFiles>\agentsmith\agentsmith.exe" agent run`, never unquoted.
+**The services.**
+- **Registration:** both start automatically (delayed start).
+- **Binary path:** always quoted: `"<ProgramFiles>\agentsmith\agentsmith.exe" agent run` and `… runner host`, never unquoted.
 - **On failure:** restart after 10 s, then every 60 s. This is §8's `Restart=always`.
-- **Children survive it:** stopping or restarting the service never stops a runner. Managed runners live in a job object that does not kill on close (Managed runners), which is §8's `KillMode=process`.
-- **Control:** the service keeps SCM's default DACL, so the agent account cannot reconfigure it.
-- **Logs:** `<agent home>\logs\agent.log`, through the redactor (§4), rotated at 10 MiB, keeping 3 files.
+- **Runners outlive both services.** Stopping or restarting either service never stops a runner. A runner lives in a job object that does not kill on close, which is §8's `KillMode=process`. A restarted runner host finds its runners again by their job objects (Managed runners).
+- **Control:** both keep SCM's default DACL, so neither account can reconfigure either service.
+- **The services lock their own process down at start.** Each sets its own process's DACL (`SetSecurityInfo` on the current process) to: SYSTEM and Administrators full; its own user SID `PROCESS_QUERY_LIMITED_INFORMATION` and `SYNCHRONIZE` only. Nothing that writes memory, creates threads, duplicates handles or opens the token. Each sets the same on its primary token object.
+- **Logs:** each service writes `<its home>\logs\<role>.log`, through the redactor (§4), rotated at 10 MiB, keeping 3 files.
+
+**The control channels.** Two named pipes, both created by the agent service as server. Each is created with `FILE_FLAG_FIRST_PIPE_INSTANCE` and one instance, so a squatter is detected (the agent then logs it and serves nothing). Each carries an explicit System mandatory label with no-write-up, so a job's lowered token cannot write to it.
+
+| Pipe | Who may connect | Checked on every connection | What flows |
+|---|---|---|---|
+| `\\.\pipe\agentsmith-runners` | the runner account's SID only (DACL) | The client's PID (`GetNamedPipeClientProcessId`) is the PID SCM reports for `agentsmith-runners`. The runner host checks the server's PID against `agentsmith-agent` the same way | From the agent: the desired runner set; `serve` or `drain`; `add` with the registration token; `remove` with the removal token; `stop`. From the host: each runner's state and the order reports |
+| `\\.\pipe\agentsmith-admin` | Administrators and SYSTEM (DACL) | The client's token is elevated and carries Administrators enabled (`ImpersonateNamedPipeClient`, then a token check) | Elevated CLI requests: `join` (URL, `allow_http`, the token), `agent undrain`, `runner add`/`remove` (with their tokens), `runner list`. Then one reply, with the exit code |
+
+- **Bounded:** messages are one JSON object per line, at most 64 KiB, from a fixed set. Anything else closes the connection. Secrets on a pipe are never logged.
+- **The runner host is trusted for its own runners only.** What it reports is bounded like a heartbeat runner snapshot (§4 Input bounds): names that match §3.2's naming, roots under the runners directory, fixed states.
+
+**What runs elevated and what doesn't.**
+
+| Who | Commands |
+|---|---|
+| An elevated prompt | Placing the binary; `service install`/`uninstall` (accounts, directories, services); `agent provision allow\|deny\|list` (the allowlist file); `upgrade`; `doctor` (reads only) |
+| The agent service, as `<agent-user>` | Enrolling (`join`'s work) and every write in the agent home; heartbeats; orders |
+| The runner host, as `<runner-user>` | Runner registration (`config.cmd`), running, stopping and removing runners |
+
+- **`join` on Windows is a client.** Run from an elevated prompt, it sends the URL, `--allow-http` and the token (from stdin) to the agent over `agentsmith-admin`. The agent enrols as its own account, writes `agent.json`, and, for a join token with a runner spec, sends the `add` to the runner host. The CLI prints the agent's result and exit code.
+- **The other clients:** `agent undrain`, `runner add`/`remove`/`list` work the same way. The elevated CLI never writes the agent home or registers a runner itself. The service that does the work applies every rule a direct command would (§3.2, §3.4, §3.5).
+- **Elevated commands never take settings from agent-writable or runner-writable state** (`agent.json`, the runner host's records, anything in the agent home, the runners directory or the work directories). The server URL, `allow_http`, a digest, a path or a command comes from the operator's arguments, or from SCM's configuration of the services, which only Administrators can write (§9.1, Security).
 
 **Paths.**
 
-| What | Where |
-|---|---|
-| Binary | `%ProgramFiles%\agentsmith\agentsmith.exe`, inheriting Program Files' ACL: Administrators, SYSTEM and TrustedInstaller write; Users read and execute |
-| Machine directory | `%ProgramData%\agentsmith`, created by `service install` with a protected DACL: Administrators and SYSTEM full control, the agent's SID read. It holds the provision allowlist |
-| Agent home | `%ProgramData%\agentsmith\agent` (`AGENTSMITH_HOME` overrides it), with the protected DACL below: `agent.json`, `agent.state`, `runners\`, `cache\`, `logs\` |
-| Runner work directories | `%SystemDrive%\asw\<n>`. Short, because many toolchains still fail past 260 characters. `service install` creates `%SystemDrive%\asw` with the agent home's DACL |
+| What | Where | Protected DACL (no inheritance) |
+|---|---|---|
+| Binary | `%ProgramFiles%\agentsmith\agentsmith.exe` | Program Files' own, inherited: Administrators, SYSTEM and TrustedInstaller write; Users read and execute |
+| Machine directory | `%ProgramData%\agentsmith` | Administrators and SYSTEM full; both accounts read. It holds the provision allowlist |
+| Agent home | `%ProgramData%\agentsmith\agent` (`AGENTSMITH_HOME` overrides it): `agent.json`, `agent.state`, `cache\`, `logs\` | `<agent-user>`, SYSTEM and Administrators full. Nothing for `<runner-user>` |
+| Runners directory | `%ProgramData%\agentsmith\runners`: one root per managed runner, the runner host's records, `logs\` | `<runner-user>`, SYSTEM and Administrators full; `<agent-user>` read |
+| Work directories | `%SystemDrive%\asw\<n>`. Short, because many toolchains still fail past 260 characters | As the runners directory |
 
-**File protections: ACLs instead of modes.** Where the other platforms create a file `0600` or a directory `0700`, Windows creates it with a protected DACL, which inherits no ACEs. It grants full control to the agent's SID, SYSTEM and BUILTIN\Administrators.
-- **The Administrators entry works only when elevated.** A filtered admin token holds that group deny-only, so a non-elevated process (an admin's or anyone else's) cannot open these files. Elevated `join`, `agent undrain`, `doctor`, `upgrade` and `service` rely on it.
+- **Squatting.** Any user can create folders in `%ProgramData%` and in `%SystemDrive%\`, so `service install` creates both trees itself, and keeps one that already exists only when it can prove it made it:
+  - `%ProgramData%\agentsmith`: only with Administrators or SYSTEM as owner, the expected protected DACL, and an `install.json` inside;
+  - `%SystemDrive%\asw`: only when `install.json` lists it with the same file ID;
+  - otherwise it refuses, naming the folder to remove. It never re-ACLs a folder that exists (Elevated commands below), because an owner keeps `WRITE_DAC` anyway.
+- **The work directories are trust-walked too.** Before it starts a runner, the runner host walks `%SystemDrive%\asw` and that runner's work directory as the agent walks its home. The create-only exception for directories above a tree covers `%SystemDrive%\` above `asw`.
+- **Job-writable:** the runners directory and the work directories, since jobs run as `<runner-user>`. The agent reads what it needs there (`.runner` identity fields, `agentsmith-run.log`, the host's records) as untrusted input: no-follow opens, bounded reads, never executed.
+
+**File protections: ACLs instead of modes.** Where the other platforms create a file `0600` or a directory `0700`, Windows creates it with the protected DACL of its tree (Paths).
+- **The Administrators entry works only when elevated.** A filtered admin token holds that group deny-only, so a non-elevated process cannot open these files. An elevated admin could take ownership anyway, so the entry grants nothing new.
 - **The trust walk (§4, Agent state ownership).** Every component from the drive root is opened with `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS`, and its security is read from that open handle, so the object checked is the object opened.
   - **Reparse points:** a component that is one (symbolic link, junction, mount point) is refused. Windows has no counterpart of the root-owned macOS links that §4 allows.
-  - **Owner:** the agent's SID, SYSTEM, BUILTIN\Administrators or TrustedInstaller.
+  - **Owner:** the tree's own account SID, SYSTEM, BUILTIN\Administrators or TrustedInstaller.
   - **Foreign write:** an allow ACE for any other SID that grants `DELETE`, `WRITE_DAC`, `WRITE_OWNER`, `FILE_DELETE_CHILD`, `FILE_WRITE_DATA`/`FILE_ADD_FILE`, `FILE_APPEND_DATA`/`FILE_ADD_SUBDIRECTORY`, `FILE_WRITE_ATTRIBUTES`, `FILE_WRITE_EA`, or a generic write or all right makes the path untrusted.
-  - **One exception, for directories above the agent home only:** add-file and add-subdirectory pass there. `%ProgramData%` grants them to Users, and they let others create new names beside ours, never rename or replace ours. A name someone else created first fails the owner check, so `service install` refuses a pre-existing `%ProgramData%\agentsmith` it did not create.
+  - **One exception, for directories above a tree only** (`%ProgramData%`, `%SystemDrive%\`): add-file and add-subdirectory pass there. They let others create new names beside ours, never rename or replace ours. A name someone else created first fails the owner check.
   - **ACE kinds:** inherit-only ACEs do not apply to the object itself, and deny ACEs pass. Conditional, callback and object ACEs, and anything that cannot be parsed, fail closed.
   - **`agent.json`:** owned by the agent's SID, SYSTEM or Administrators, with no ACE for anyone else, for every command that reads it.
+- **Elevated commands in the agent home, the runners directory or the work directories.** These trees are job-writable, or agent-writable. That is where Windows elevation bugs live: a junction, hard link or oplock planted where a privileged process is about to write, re-ACL or delete. So every elevated command follows these rules there:
+  - **Open relative to a handle.** Each component is opened relative to the directory handle of the one before, with `FILE_FLAG_OPEN_REPARSE_POINT`, and each opened handle is checked (by file ID) to be the object the walk trusted. A path string is never resolved again after the check.
+  - **Never write through an existing file.** A write creates a new file (`CREATE_NEW`, a random name, through the same directory handle) and renames it over the target by handle (`FILE_RENAME_INFO`).
+  - **No hard links.** An existing file with more than one link (`GetFileInformationByHandle`) is refused before it is read as trusted input, replaced or re-ACLed.
+  - **No repair of existing objects.** An elevated command never changes the owner or DACL of an existing object in these trees. It creates new objects, or refuses with the `icacls` fix as text.
+  - **No recursive delete.** `service uninstall` removes the services and the accounts' rights. It deletes the trees only through handles under these rules; anything else stays, and is listed for the operator.
 - **Locks:** `LockFileEx`, exclusive and fail-immediately, on the same lock files where the other platforms use `flock`.
 - **No-follow opens:** where the other platforms open with `O_NOFOLLOW`, Windows opens with `FILE_FLAG_OPEN_REPARSE_POINT` and refuses the handle when it is a reparse point.
-- **Secret files (§8):** "a private regular file" means not a reparse point, owned by the caller, and no ACE granting read to anyone but the caller, SYSTEM and Administrators. A file that fails gets exit 2 and the fix as an `icacls` line.
+- **Secret files (§8):** "a private regular file" means not a reparse point, one link, owned by the caller, and no ACE granting read to anyone but the caller, SYSTEM and Administrators. A file that fails gets exit 2 and the fix as an `icacls` line.
 - **Terminals:** where §8 says a secret on stdin refuses a terminal, a terminal is a console handle (`GetConsoleMode` succeeds). A prompt without echo clears `ENABLE_ECHO_INPUT`.
 
-**Discovery.** For observed and managed runners alike, every 10 s, with no privilege, no handle to another user's process and no signal:
-1. **Runner services.** SCM lists the services named `actions.runner.*`. For each, the agent reads its configuration and status, which needs only `SERVICE_QUERY_CONFIG` and `SERVICE_QUERY_STATUS`. Those give the binary path (ImagePath), the account, the state and the PID. ImagePath names `<root>\bin\RunnerService.exe`, and the root is the parent of `bin`. A service the agent may not query is reported with an empty name and logged once. The agent never asks for any control right.
-2. **The process table.** One `NtQuerySystemInformation` (`SystemProcessInformation`) call gives every process's pid, parent pid, create time and image name, without opening any process. The full image path of a `Runner.Listener.exe` or `Runner.Worker.exe` comes from `SystemProcessIdInformation`, by pid, also without a handle. A parent counts only when it was created before the child, so a reused pid is never taken for a parent.
-3. **A listener's root.** A listener belongs to a root when its image path is `<root>\bin\Runner.Listener.exe` or `<root>\bin.<version>\Runner.Listener.exe`, compared case-insensitively on canonical paths. Failing that, it belongs to the root whose service process (or managed runner's job object) it descends from.
+**Discovery.** The agent discovers observed and managed runners alike, every 10 s. It needs no privilege, opens no handle to another user's process, and sends no signal.
+1. **Runner services.** SCM lists the services named `actions.runner.*`. For each, the agent reads its configuration and status, which needs only `SERVICE_QUERY_CONFIG` and `SERVICE_QUERY_STATUS`. That gives the binary path (ImagePath), the account, the state and the PID. ImagePath names `<root>\bin\RunnerService.exe`, and the root is the parent of `bin`. The agent never asks for any control right.
+2. **The process table.** One `NtQuerySystemInformation` (`SystemProcessInformation`) call gives every process's pid, parent pid, create time and image name, without opening any process. The full image path of a `RunnerService.exe`, `Runner.Listener.exe` or `Runner.Worker.exe` comes from `SystemProcessIdInformation`, by pid, also without a handle. A parent counts only when it was created before the child, so a reused pid is never taken for a parent.
+3. **A listener's root.** A listener belongs to a root when its image path is `<root>\bin\Runner.Listener.exe` or `<root>\bin.<version>\Runner.Listener.exe`, compared case-insensitively on canonical paths.
 4. **State.** `listener`: a listener exists for the root. `busy`: a `Runner.Worker.exe` whose parent is that listener, the same rule as §3.2.
 5. **Identity,** in order:
    - `<root>\.runner` if readable: only `agentId`, `agentName` and `gitHubUrl`, as §3.2. Never `.credentials*`, `.env`, `.path` or `_diag`;
    - an `observe` entry;
    - the service name, `actions.runner.<scope>.<name>`, best effort, since the runner shortens long names;
    - otherwise unnamed.
-6. **`root_hash`:** the first 12 hex of SHA-256 of the root's canonical path: absolute, without a `\\?\` prefix, with `\` separators, lower-cased. NTFS compares names case-insensitively, so case must not give one root two hashes.
-7. **Failure:** if the process table cannot be read, the tick reports `runners_ok: false`, as §3.2.
+6. **`root_hash`:** the first 12 hex of SHA-256 of the root's canonical path, built the same way whichever route found the root, so the service route and the process route give one id:
+   - absolute, in long-path form: 8.3 names (`PROGRA~1`) expanded with `GetLongPathName`, and environment variables in an ImagePath expanded;
+   - volume-normalized: an NT device path (`\Device\HarddiskVolume3\…`, as the process table gives it) mapped to its drive letter, or to `\\?\Volume{GUID}\…` when no letter maps;
+   - without a `\\?\` prefix, with `\` separators, and case-folded with Go's `strings.ToLower`. NTFS compares names case-insensitively, so case must not give one root two hashes.
+7. **A tick is complete** only when all of these succeeded:
+   - the process table;
+   - SCM's enumeration;
+   - the configuration and status of every listed `actions.runner.*` service;
+   - the image path of every runner process;
+   - for managed runners, the runner host's state.
+
+   It is also incomplete when a `RunnerService.exe` or `Runner.Listener.exe` runs that maps to no listed service, no observe entry and no managed root. SCM silently leaves out services the caller may not query, so a running runner that nothing explains means a gap.
+8. **An incomplete tick acts on nothing.**
+   - The heartbeat reports `runners_ok: false`, so the server keeps its prior snapshot (§5.1).
+   - The keeper starts nothing.
+   - Drain counts the tick as a failed scan: no stop is reserved or sent, and the ready streak ends (§3.4).
+   - A gap that persists is logged once, naming its cause (for example "an `actions.runner.*` service could not be queried"), never a path.
 
 **Observed runners are left exactly as they are.** On Windows, the agent never signals one, never sends it a service control (stop, pause or start), and never opens its processes. It runs and writes nothing in its directory. The runner's service and account, its directory, its tool cache, and anything its operator set up around it (hooks and the folders and ACLs they use) stay untouched.
 
+**`observed_runner_exposed`.** Managed runners' jobs run as a local user, which belongs to Users and Authenticated Users. If an observed runner's files grant those groups write access, a job could replace that runner's binaries. It would then run as the observed runner's account, with that runner's secrets. So every discovery cycle, the agent reads, for each observed runner, the security descriptor (and only that) of its root, each `bin*` directory, `_work`, `.runner`, `.credentials` and `.credentials_rsaparams`.
+- **How it reads:** `READ_CONTROL` through `GetSecurityInfo`, on a handle opened with `FILE_FLAG_OPEN_REPARSE_POINT`. This is the only open of `.credentials*` that Agent Smith ever makes, and it never reads their contents.
+- **What it flags:**
+  - any right on the trust walk's write list for Everyone, Authenticated Users, Users, INTERACTIVE, `<agent-user>` or `<runner-user>`;
+  - on `.credentials*`, any read right for those same SIDs.
+- **An unreadable descriptor** counts as `unknown`, and is treated as exposed.
+- **What happens:**
+  - The runner's `RunnerState.exposed` carries the fixed codes (`write`, `credentials_read`, `unknown`).
+  - `what_needs_attention` raises a warning item, `observed_runner_exposed`, with the machine id and the root's `root_hash` only, never a path.
+  - The machine is ineligible for runner orders and for consent suggestions (§3.5) until a cycle finds the runner clean.
+- **The fix is the owner's.** The dashboard shows it as text: remove the broad grants with `icacls`. On the machine, `agentsmith doctor` prints the exact command with the path. The agent never changes an observed runner's ACLs.
+
 **Metrics (§3.3).**
 - **CPU:** from system times.
-- **Memory:** physical memory in use.
-- **Swap:** the pagefile in use.
+- **Memory:** physical memory in use, `TotalPhys − AvailPhys` (`GlobalMemoryStatusEx`).
+- **Swap:** pagefile **use**: in-use pages × page size, summed over the pagefiles (`SystemPageFileInformation`), out of their allocated size. Never commit charge, so #204's `memory_pressure` (high memory **and** swap in use) does not fire on every busy Windows host.
 - **Disk:** total and used of the volume holding the agent home.
 - **Load:** Windows has no load average, so `load1`, `load5` and `load15` are null in every Windows sample.
   - The agent never sends a stand-in: gopsutil's emulated value averages the processor queue, which is a different quantity.
-  - The dashboard shows "—", and the machine page's load chart reads "No load average on Windows".
+  - Null is carried end to end: the `samples` columns, through one additive migration on top of main's latest (v13 today), which rebuilds `samples` with `load1`, `load5` and `load15` nullable and copies every row, so old rows keep their values; the bucket reads, where an average over a bucket with no load is null and is scanned as null, never 0; the UI ("—", and "No load average on Windows" on the machine page) and MCP (`load1` is optional in `get_machine`'s series and left out when null, §5.5).
   - Nothing else uses load. §6's metrics come from runner counts and job times, so utilization, capacity and attention are unchanged.
 - **`boot` (§3.4):** the first 12 hex of SHA-256 of the boot time from `SystemTimeOfDayInformation`, which is stable for one boot.
 
+**Downloads.** A Windows machine gets its binary from the dashboard's `/dl`, as other machines do (§5.3, §9.1).
+- **How the binaries reach `dist/`:** `make dist` builds both `agentsmith-windows-<arch>.exe` files beside the four others. `install.sh --server` fetches all six (from the release, or `--from-dist`) and checks them against `checksums.txt`; a server upgrade copies the same `dist/` (§9.1).
+- **What the manifest advertises:** it lists the Windows files only when they are present and verified.
+- **Unsigned in v1:** the `.exe` carries no Authenticode signature, so SmartScreen or Defender may warn. The install relies on the SHA-256 check against `checksums.txt`. Code signing is out of scope for v1, as are signed releases (§9.1).
+- **Add machine's Windows choice:**
+  - its download lines use the manifest's exact file name, `.exe` included;
+  - when `dist/` lacks the Windows binaries, it shows "Windows binaries missing from this dashboard: refresh dist" in place of the steps.
+
 **Install and enrolment.**
+- **Decided:** the manual path ships first, with `join`. `install.ps1` follows, and its availability is tracked separately: the dashboard offers it only once `dist/install.ps1` exists.
 - **The manual path,** in an elevated PowerShell on the CI machine:
-  1. Download `agentsmith-windows-<arch>.exe` and `checksums.txt` from `<public_url>/dl/`. Check `Get-FileHash -Algorithm SHA256` against the file's `checksums.txt` line, and place the file as `%ProgramFiles%\agentsmith\agentsmith.exe`. For Windows, Add machine shows these lines with the URL and arch filled in.
-  2. `agentsmith service install agent --user <agent-user>`: the account (rules above), the machine directory, the agent home and the service, left stopped.
-  3. `agentsmith join <public_url> -`, with the join token on stdin. It finds the home from the installed service (§9.1, Detection) and writes `agent.json` there under the protected DACL.
-  4. `Start-Service agentsmith-agent`.
+  1. Download the manifest's `agentsmith-windows-<arch>.exe` and `checksums.txt` from `<public_url>/dl/`. Check `Get-FileHash -Algorithm SHA256` against the file's `checksums.txt` line, and place the file as `%ProgramFiles%\agentsmith\agentsmith.exe`. Add machine shows these lines with the URL and file name filled in.
+  2. `& "$env:ProgramFiles\agentsmith\agentsmith.exe" service install agent --user <agent-user> --runner-user <runner-user>`: the accounts, the directories and both services, started. The agent waits, unenrolled, for step 3.
+  3. `$token | & "$env:ProgramFiles\agentsmith\agentsmith.exe" join '<public_url>' -`, with `--allow-http` added for an `http://` `public_url` that the server approved (§4). The agent enrols, as its own account, over `agentsmith-admin`.
 
   The short link (`curl … | sh`) is not offered for a Windows machine.
-- **`install.ps1`.** It runs on Windows PowerShell 5.1, so PowerShell 7 is never required, and it is served at `<public_url>/install.ps1` as `install.sh` is. It automates the steps above under `install.sh`'s trust rules (§9.1, Security):
+- **`install.ps1`** runs on Windows PowerShell 5.1, so PowerShell 7 is never required. It is served at `<public_url>/install.ps1` as `install.sh` is, and automates the steps above under `install.sh`'s trust rules (§9.1, Security):
   - **The pasted line** fetches the whole script from `public_url`'s origin and follows no redirect. It runs the script only after a final HTTP 200 with a complete body. Anything else prints one line and runs nothing.
   - **Downloads** inside the script stay on that origin with no redirect. A binary must match its `checksums.txt` SHA-256 before it is placed.
   - **Plain HTTP** only when `public_url` is `http://` and the server approved plain HTTP (§4), with `-AllowHttp`, and with proxies bypassed for the session. For https, TLS 1.2 or later is turned on for the session only.
@@ -1073,43 +1161,50 @@ A privileged agent discovers and reports runners, but it starts no managed runne
   - **The token** comes from `-JoinTokenFile`, `AGENTSMITH_JOIN_TOKEN` or a prompt without echo, and reaches `join` on stdin only.
   - **Elevation:** it refuses a non-elevated session.
   - **Already enrolled:** on a machine enrolled with that URL, it upgrades instead (§9.1).
-- **Which comes first:** Decided: the manual path, with `join`, ships first, and `install.ps1` follows.
 
 **Upgrade (§9.1 on Windows).** `agentsmith upgrade` keeps its contract, with these rules:
 - **Elevation:** it runs elevated only, since the binary's directory is Administrators-only. Otherwise it exits 2 with the fix.
+- **`--server` is required.** It is never taken from `agent.json` (§9.1: root never trusts it, and Windows upgrade is always elevated).
+- **The download:** it fetches the manifest's exact file name for its target (`agentsmith-windows-<arch>.exe`), never a name built without `.exe`.
 - **Lock and journal:** `LockFileEx` on `<binary dir>\.agentsmith-upgrade.lock`. The journal is §9.1's.
 - **The swap:**
-  1. The staged file is downloaded into the binary's directory under a random name, checked against the manifest's SHA-256, and checked for reparse points.
+  1. The staged file is downloaded into the binary's directory under a random name, checked against the manifest's SHA-256, and checked for reparse points and links.
   2. The running `agentsmith.exe` is renamed `agentsmith.prev.exe`: Windows lets a running image be renamed, though not replaced.
   3. The staged file is renamed `agentsmith.exe`.
 
   Windows cannot fsync a directory, so each file is flushed (`FlushFileBuffers`) before each rename.
-- **Restart:** through SCM: stop, wait until stopped, start. Confirmation and rollback are §9.1's. Managed runners survive the restart, as on the other platforms.
-- **The dashboard's command:** for a Windows machine it is the elevated `& "$env:ProgramFiles\agentsmith\agentsmith.exe" upgrade --server '<public_url>'`, plus `--allow-http` for an `http://` `public_url`, until `install.ps1 -Upgrade` exists.
+- **Restart:** both services, through SCM: stop, wait until stopped, start. Confirmation and rollback are §9.1's. Managed runners survive, as on the other platforms.
+- **The dashboard's command:** for a Windows machine it is the elevated `& "$env:ProgramFiles\agentsmith\agentsmith.exe" upgrade --server '<public_url>'`, plus `--allow-http` for an approved `http://` `public_url`.
 
 **Managed runners.**
-- **Adding one** (`runner add`, or a provision `add`):
-  1. **Download:** `actions-runner-win-{x64|arm64}-<ver>.zip` into `cache\`, checked against the asset's `digest`. As §3.2: no digest and no `--sha256` means stop.
-  2. **Extract:** with `archive/zip`, under `archive.go`'s rules plus Windows ones:
+- **Adding one.** A provision `add`, `runner add` through `agentsmith-admin`, or a join token's runner spec all become an `add` that the agent sends to the runner host. The host:
+  1. **Downloads** `actions-runner-win-{x64|arm64}-<ver>.zip` into its cache, checked against the asset's `digest`. As §3.2: no digest and no `--sha256` means stop.
+  2. **Extracts** it with `archive/zip`, under `archive.go`'s rules plus Windows ones:
      - no absolute or drive-letter paths, and no `..`;
      - no `:`, which would name an alternate data stream;
      - no reserved device names (`CON`, `NUL`, `COM1`…) and no trailing dots or spaces;
      - names unique case-insensitively, and no link entries;
      - size and count caps unchanged.
-  3. **Name and labels:** `windows-x64-<n>` or `windows-arm64-<n>` (§3.2, Names). GitHub's default labels (`self-hosted`, `Windows`, `X64`/`ARM64`) plus the role (§3.2).
-  4. **Register:** `config.cmd --unattended --url https://github.com/<o>/<r> --name <name> --work <work dir> --labels <role>`, with the token only in `ACTIONS_RUNNER_INPUT_TOKEN`.
+  3. **Names and labels it:** `windows-x64-<n>` or `windows-arm64-<n>` (§3.2, Names). GitHub's default labels (`self-hosted`, `Windows`, `X64`/`ARM64`) plus the role (§3.2), and any `as-<slug>`.
+  4. **Registers it:** `%SystemRoot%\System32\cmd.exe /d /c "<root>\config.cmd" --unattended --url https://github.com/<o>/<r> --name <name> --work <work dir> --labels <labels>`. cmd.exe is called by its absolute path and the script by its absolute path, never through a `PATH` or current-directory lookup. The token goes only in `ACTIONS_RUNNER_INPUT_TOKEN`.
      - **Never** `--runasservice`, `--windowslogonaccount` or `--windowslogonpassword`: Agent Smith never creates a Windows service for a runner and never handles a Windows password for one.
-     - **Arguments:** cmd.exe re-parses a batch file's arguments, so the agent builds every argument from validated values, and each must match `^[A-Za-z0-9._/:\\-]+$`. Never a free string.
+     - **Arguments:** cmd.exe re-parses a batch file's arguments, so every argument is built from validated values and must match `^[A-Za-z0-9._/:\\,-]+$`. The comma separates labels. Never `%`, `!`, `^`, `&`, `|`, `<`, `>`, quotes or spaces.
+     - **Who can see the token:** registration runs at the runner host's integrity level, never at the jobs' lowered one (below). So no running job can read `config.cmd`'s environment.
+- **The job token.** Every runner process, and through it every job, starts under a token the runner host derives from its own. Each rule closes a route from a job to the services or to SYSTEM:
+  - `CreateRestrictedToken` with `DISABLE_MAX_PRIVILEGE`, so no `SeImpersonatePrivilege` and no other privilege but `SeChangeNotifyPrivilege`;
+  - **deny-only SIDs:** `SERVICE` (`S-1-5-6`), the runner host's per-service SID (`NT SERVICE\agentsmith-runners`, `S-1-5-80-…`), and the service's logon SID. So no ACE meant for the service matches a job;
+  - **a lower integrity level:** Medium, strictly below the services' level. The mandatory policy on process and token objects (no-write-up, no-read-up) then refuses a job any write or read into the runner host, the agent, their tokens and the pipes, whatever a DACL says;
+  - **no inherited handles** beyond stdio: an explicit handle list (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`) with the log file and `NUL` only.
+
+  The `runner ctrl-c` helper (below) runs under the same token rules. If a common toolchain needs something these rules take away, the security review decides; the Windows CI job proves each rule from a real job (Testing).
 - **Keeping it alive.**
-  - **The child:** the agent starts `run.cmd` as its own child, with the allowlisted environment (below) and output appended to `agentsmith-run.log`.
-  - **The job object:** one per runner, named `agentsmith-<root_hash>`, with a DACL for the agent's SID only, and without `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. So an agent restart or upgrade never ends a job.
-  - **Alive:** the pid record holds the pid and its create time, and "alive" is §3.2's rule with the job object's process list in place of the process group.
-  - **To prove on the test VM:** whether `run.cmd` allows a clean Ctrl-C (cmd.exe may prompt "Terminate batch job?"). If it doesn't, the agent supervises `bin\Runner.Listener.exe run` directly and applies `run-helper`'s exit-code rules itself (§3.4's table).
-- **A restricted token.** Managed runners start under a restricted copy of the agent's own token: `CreateRestrictedToken` with `DISABLE_MAX_PRIVILEGE`, and the `SERVICE` SID (`S-1-5-6`) set deny-only.
-  - **Why:** without it, CI jobs inherit the service logon's `SeImpersonatePrivilege`, the usual way from a service account to SYSTEM.
-  - **Cost:** a restricted version of the caller's own token needs no extra privilege to start a process.
-  - **To prove on the test VM** with real runner jobs. If a common toolchain needs a dropped privilege, the security review decides.
-- **The environment.** The Windows counterpart of §4's Runner environment, an allowlist:
+  - **Each runner is its own group, on its own console.** The runner host starts `%SystemRoot%\System32\cmd.exe /d /c "<root>\run.cmd"` with `CREATE_NEW_CONSOLE` and `SW_HIDE` (`STARTF_USESHOWWINDOW`), never `DETACHED_PROCESS`, plus `CREATE_NEW_PROCESS_GROUP` and `CREATE_SUSPENDED`. Output goes to the log file through the handle list. It assigns the process to the runner's job object, then resumes it, so a console event reaches exactly one runner.
+  - **Ctrl-C has to be switched back on.** A new process group starts with Ctrl-C ignored, and children inherit that. So the group's first process is the internal launcher (`agentsmith runner launch`, the same binary). It turns Ctrl-C handling back on for its children, ignores the event itself, and starts `run.cmd`.
+  - **The job object:** one per runner, named `agentsmith-<root_hash>`, with a DACL for the runner host's SID and a System mandatory label, and without `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` or breakaway. A restarted runner host reopens it by name.
+  - **The environment:** the allowlist below, with output appended to `agentsmith-run.log`.
+  - **Alive:** the host's record holds the pid and its create time, and "alive" is §3.2's rule with the job object's process list in place of the process group.
+  - **To prove on the test VM:** whether `run.cmd` lets Ctrl-C through cleanly (cmd.exe may prompt "Terminate batch job?"). If it doesn't, the launcher supervises `bin\Runner.Listener.exe run` directly and applies `run-helper`'s exit-code rules itself (§3.4's table).
+- **The environment allowlist,** the Windows counterpart of §4's Runner environment:
   - `SystemRoot`, `windir`, `SystemDrive`, `ComSpec`, `PATHEXT`, `PATH`, `TEMP`, `TMP`;
   - `USERPROFILE`, `USERNAME`, `USERDOMAIN`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`;
   - `ProgramData`, `ProgramFiles`, `ProgramFiles(x86)`, `CommonProgramFiles`;
@@ -1118,38 +1213,54 @@ A privileged agent discovers and reports runners, but it starts no managed runne
 
   No `AGENTSMITH_*` reaches a job.
 - **Resource limits:** none, as on the other platforms. The job object is for tracking; a memory or CPU cap through it is later.
-- **Stop, drain and remove.** Windows has no SIGINT, so the agent sends a console Ctrl-C to the runner's console. A short-lived internal helper, `agentsmith runner ctrl-c`, attaches to that console and generates `CTRL_C_EVENT`, which `Runner.Listener` treats as SIGINT (§3.4's table).
-  - **Drain** sends it only to an idle managed runner, under §3.4's checks (steps 3–6), with the job object and image path in place of the process group and `run.sh`. It never calls `TerminateProcess` or `TerminateJobObject` while a `Runner.Worker.exe` lives in the runner's job.
-  - **`runner remove`** sends Ctrl-C and waits 10 s. It then ends the job only if no worker lives in it, or with `--force` (the counterpart of SIGKILL). Last, `config.cmd remove`, with the removal token in the environment.
+- **Stop, drain and remove.** Windows has no SIGINT, so the runner host sends a console Ctrl-C. The `runner ctrl-c` helper attaches to that runner's private console and generates `CTRL_C_EVENT`, which reaches only that console's processes. `Runner.Listener` treats it as SIGINT (§3.4's table).
+  - **Who it may reach:** only a pid that is in that runner's job object, with the create time on record. Never an observed runner.
+  - **Checked again just before:** immediately before sending, the host checks again that no `Runner.Worker.exe` lives in the job. If one does, nothing is sent.
+  - **Drain** sends it only to an idle managed runner, under §3.4's checks (steps 3–6), with the job object and image path in place of the process group and `run.sh`, and only after complete discovery ticks. It never calls `TerminateProcess` or `TerminateJobObject` while a `Runner.Worker.exe` lives in the runner's job.
+  - **`runner remove`** sends Ctrl-C and waits 10 s. It then ends the job only if no worker lives in it, or with `--force` (the counterpart of SIGKILL). Last, `config.cmd remove`, started like registration, with the removal token in the environment.
+- **What a job can still reach.** Everything that runs as `<runner-user>` at its level: other managed runners' files and processes, and their `.credentials`. That is the same shared domain §4 describes for the other platforms, one account per machine for all its managed runners. It cannot reach the agent home, the agent credential, either service's process or token, the pipes, or the allowlist.
 - **The provision allowlist (§3.5, Trust):** `%ProgramData%\agentsmith\provision.json`.
-  - **Who may write it:** owned by Administrators or SYSTEM and writable only by them. The agent's SID may read it.
+  - **Who may write it:** owned by Administrators or SYSTEM and writable only by them. Both accounts may read it.
   - **Checked** with the trust walk before every read. A file that fails counts as absent.
   - **The CLI:** `agentsmith agent provision allow|deny|list` needs an elevated prompt where the other platforms need `sudo`.
-- **The runner model:** Decided: managed runners are the agent's children in a job object, as above. Never one Windows service per runner, which would need an Administrators token for every add.
+  - **Exposure:** a machine with an `observed_runner_exposed` runner is ineligible, whatever the allowlist says.
+
+**What the dashboard shows for a Windows machine (§7).**
+- **Commands:** wherever it shows a `sudo agentsmith …` command (consent, the allowlist and role commands, the fleet flow's fixes), it shows the elevated PowerShell form, labelled "in an elevated PowerShell": `& "$env:ProgramFiles\agentsmith\agentsmith.exe" agent provision allow acme/web`.
+- **A privileged agent:** in place of "Agent runs as root, so it only watches runners", the line reads "Agent runs privileged, so it only watches runners", with the fix `& "$env:ProgramFiles\agentsmith\agentsmith.exe" service install agent --user <agent-user> --runner-user <runner-user>`.
+- **The glyph:** a neutral Windows platform glyph (a plain window shape), never Microsoft's logo (§7).
 
 **For the security review: Windows-specific rules.**
-1. Privileged means observe-only, and the account refusals.
-2. The trust walk's exception for create-only rights on directories above the agent home.
-3. The restricted token for managed runners.
-4. SCM access: the agent queries services and holds no right to control any.
-5. Ctrl-C delivery by console attach, and the `run.cmd` question.
-6. `install.ps1`, fetched into a string and run with `Invoke-Expression`, carries the same trust as `curl | sh` (§9.1, Security).
-7. Elevated `join` and `agent undrain` writing into the agent home, through the Administrators entry.
+1. The two-account boundary: jobs as `<runner-user>`, the pipes and their checks, and what a job can still reach.
+2. The job token: no privileges, the deny-only SIDs, Medium integrity, no inherited handles. Plus the services' own process and token DACLs.
+3. Privileged means observe-only, and the account refusals.
+4. The trust walk, its exception for create-only rights above a tree, and the rules for elevated commands in writable trees.
+5. `observed_runner_exposed`.
+6. SCM access: the agent queries services and holds no right to control any.
+7. Ctrl-C on a private console, the check just before sending, and the `run.cmd` question.
+8. `install.ps1`, fetched into a string and run with `Invoke-Expression`, carries the same trust as `curl | sh` (§9.1, Security).
 
 **Testing.**
 - **Linux CI (today's runner):**
   - cross-compiles and vets windows/amd64 and windows/arm64;
-  - runs the platform-neutral logic with fakes: ACE evaluation from SDDL fixtures, service-name parsing, the process tree from a recorded process table, the zip rules, argument validation, and null load end to end.
+  - runs the platform-neutral logic with fakes: ACE evaluation from SDDL fixtures, service-name parsing, the process tree from a recorded process table, incomplete-tick detection, the zip rules, argument validation, the pipe messages, and null load end to end (store, buckets, UI, MCP).
 - **A Windows CI job,** on a dedicated, non-production Windows test VM registered only to this repo. Never a machine that runs another project's jobs.
   - **When:** on PRs that touch Windows files: `*_windows.go`, `internal/{agent/config,runner,service,stats,upgrade}/`, `scripts/install.ps1` and this section.
+  - **Required, decided.** A required check that always reports.
+    - **No path filter on the workflow.** A short Linux job decides whether Windows files changed. The Windows job runs only then (a job-level condition), and a final job, the required check, passes when the Windows job passed or was not needed. So an unrelated PR gets a passing no-op, never a check stuck at "Expected".
+    - **#216's outsider guard** (§11, No CI for outsiders) is on every job of it, the Windows one included: the test VM is a persistent self-hosted runner of this repo.
   - **What:** `go test ./...` without `-race`, which needs cgo on Windows, plus tests that need a real Windows:
-    - the trust walk on real DACLs;
-    - `service install` and `uninstall` with a scratch service;
-    - discovery against a scratch `actions.runner.*` service;
-    - the keeper, Ctrl-C delivery and the job object;
-    - zip extraction and the restricted token;
-    - `install.ps1`, with Pester.
-  - **Required:** decided. The job is a required check on those PRs.
+    - **from a real managed job:**
+      - it cannot open the agent's or the runner host's process with any write, thread, handle-duplication or memory right, and cannot open either token;
+      - it lacks `SeImpersonatePrivilege` and every other privilege but `SeChangeNotifyPrivilege`;
+      - it runs at Medium integrity;
+      - it cannot read `agent.json` or connect to either pipe;
+    - two managed runners: stopping one with Ctrl-C leaves the other running, and a worker that appears just before the stop holds it back;
+    - the trust walk on real DACLs, and the elevated-command rules: a planted junction, a hard link and a swapped component are each refused;
+    - `service install` and `uninstall`, both accounts, squatted `%ProgramData%\agentsmith` and `%SystemDrive%\asw` refused;
+    - discovery against a scratch `actions.runner.*` service, a service the agent may not query (an incomplete tick), and `observed_runner_exposed` on a scratch runner with broad grants;
+    - `join` through `agentsmith-admin`, with and without a runner spec;
+    - zip extraction, upgrade, and `install.ps1` with Pester.
 - **Before any production Windows machine:** the live canaries of §3.4 and §9.1 on the test VM, with a managed runner on a canary role and a `workflow_dispatch` job.
 - **A production machine that already runs an observed runner:**
   - a read-only inspection comes first, then enrolment, metrics and observation;
@@ -1159,12 +1270,12 @@ A privileged agent discovers and reports runners, but it starts no managed runne
 **Delivery order.** Each step is a small PR. This note can change without touching anything above.
 1. This SPEC.
 2. Build portability: the `_windows` files, and the CI cross-compile and vet.
-3. File protections.
-4. Metrics.
-5. Discovery.
-6. Service, manual install and enrolment; the dist targets; the server accepting `windows`.
+3. File protections and the elevated-command rules.
+4. Metrics, with null load through the store, UI and MCP.
+5. Discovery, the complete-tick rule and `observed_runner_exposed`.
+6. The services, both accounts, the pipes, the manual install and enrolment; the dist targets; the server accepting `windows`.
 7. Upgrade.
-8. Managed runners: add and the keeper.
+8. Managed runners: the runner host, add, the job token and the keeper.
 9. Stop, drain and remove.
 10. Provisioning.
 11. `install.ps1`.
@@ -1196,7 +1307,7 @@ The dashboard is for a private network (Tailscale, WireGuard or a trusted LAN). 
 - **What a heartbeat response may carry (§9.1).** The informational `server` object (the server's version and protocol window), the drain instruction (§3.4) and provision orders (§3.5), which only a machine that opted in with a root-owned allowlist accepts. `server` is never an instruction. Apart from provision orders, nothing in any reply makes an agent download, replace or run anything. The agent credential also has one read-only call, `GET /api/agent/v1/credential`, which checks only itself, returns its own machine id and the public `ServerInfo`, and writes nothing.
 - **GitHub token.** Lives only in the server's SQLite `secrets` table (`0600` file in a `0700` dir). No API returns it; Settings shows only "configured". A fine-grained PAT has one repository selection and one permission set, so least privilege needs two tokens: the poll token (`Actions: read` on the watched repos, plus `Administration: read` if you want runner labels) and an optional provision token (`Administration: write` on only the repos where the server may register runners). Registration tokens are minted with the provision token, falling back to the poll token for enroll and `up` only; the fleet flow and routing rules (§3.5) never use the poll token.
 - **Connect GitHub (device flow).** See §4.1. The app connection is read-only; the provision PAT stays the only way to register runners, and the pasted poll PAT stays as a fallback.
-- **Process isolation.** Run the server under an OS account that no CI job runs as; otherwise a job can read the database. The agent and its managed runners share an account, so treat them as one trust domain: a job there can read and rewrite `agent.json`, replace runner files and interfere with sibling runners on that account. What it gains from Agent Smith is bounded to forged heartbeats for that one machine. Keep that account without sudo, and keep the server's credentials, binary and service files unwritable by any account that runs jobs. On Windows, managed runners also start under a restricted token without the service logon's `SeImpersonatePrivilege` (§3.6).
+- **Process isolation.** Run the server under an OS account that no CI job runs as; otherwise a job can read the database. The agent and its managed runners share an account, so treat them as one trust domain: a job there can read and rewrite `agent.json`, replace runner files and interfere with sibling runners on that account. What it gains from Agent Smith is bounded to forged heartbeats for that one machine. Keep that account without sudo, and keep the server's credentials, binary and service files unwritable by any account that runs jobs. On Windows they are not one domain: jobs run as a separate runner account under a restricted, Medium-integrity token, and cannot reach the agent's credential, process or token (§3.6).
 - **Agent state ownership.** `agent run` refuses to start, with a one-line error naming the path, unless the agent home is trusted. A path is trusted when it is walked as the kernel resolves it, one component at a time from `/`, and every directory passed through (including those reached only by following a symlink) and the final file are owned by the agent's effective UID or root, are not group- or world-writable, and carry no ACL entry granting write to another account. Shared sticky directories such as `/tmp` are world-writable, so they do not qualify. Each symlink on the way must itself be owned by the effective UID or root, and the walk continues on its target; the root-owned macOS links `/var`, `/tmp`, `/etc` → `/private/…` pass on that basis. ACLs: on macOS any *allow* entry for someone other than the owner or root granting `write`, `append`, `add_file`, `add_subdirectory`, `delete_child`, `delete`, `writeattr`, `writeextattr`, `writesecurity` or `chown` makes the path untrusted; deny-only entries (the default home's `group:everyone deny delete`) are fine. Without cgo the ACL is read by running `/bin/ls -ldeq` with a fixed environment, and output it cannot parse fails closed. On Linux a `system.posix_acl_access` named user (other than the owner or root) or named group entry with write makes it untrusted. Once every traversed directory is trusted no other account can rename, replace or redirect anything on the path, so opening or executing it by path afterwards reaches what was checked. `agent.json` must also be owned by the effective UID or root with no foreign ACL grant, for every command that reads it. Before creating its lock or starting a managed runner the keeper checks the runner root, and before exec it checks `run.sh` the same way; otherwise the runner is reported `failing` and the refusal is logged once. Observed runners are only read, so their ownership is not checked. On Windows the same rule is §3.6's DACL walk: allowed owners, no foreign write ACE, no reparse point.
 - **Root agent is observe-only.** Under effective UID 0 the keeper never starts managed runners: their files belong to the runner account, and running them as root would cross that account boundary. Managed runners are still discovered and reported. The agent logs one warning the first time it skips them. `runner add` and `runner remove` already refuse root. Run the agent as the runner account (`service install agent --user USER`). The agent reports `host.runs_as_root` (effective UID 0) in every enroll and heartbeat; the dashboard stores the last value (`machines.runs_as_root`, migration v5) and shows it on `Machine.host`, so Add machine can say a new machine is observe-only. Agents that predate it omit the field (false). On Windows, "root" reads as *privileged*: SYSTEM, an Administrators member, an elevated token, or a token holding one of the privileges §3.6 lists. `host.runs_as_root` carries that meaning there.
 - **Input bounds.** Heartbeat body ≤ 256 KiB, ≤ 120 samples, ≤ 128 runners, strings ≤ 256 bytes, `root_hash` exactly 12 lowercase hex digits, samples more than 5 min in the future or older than 7 days are dropped, the rest keep their own time. Liveness uses server receipt time. A runner snapshot whose `sent_at` is older than the stored one is ignored. Samples dedupe on `(machine_id, t)`. Other JSON bodies ≤ 64 KiB.
@@ -1902,9 +2013,10 @@ Both request bodies carry a top-level integer `protocol_version` (absent or 0 re
 
 Run a repo on the fleet (§3.5) adds `Heartbeat.provision` (`ProvisionCapability`: the machine's owner allowlist and order reports) and `HeartbeatResponse.provision` (orders); §3.5 holds their types and trust rules.
 
-**Windows (§3.6).** Two contract changes, both in `internal/api`:
+**Windows (§3.6).** Contract changes, all in `internal/api`:
 - `Host.os` takes `windows`. MCP `list_machines` accepts `os: windows`, and pools named `windows` (§5.5) follow.
-- `Sample.load1`, `load5` and `load15` become nullable (`*float64`), and are null in every Windows sample. The machine page's `SamplePt.load1` is null in a bucket with no load, and MCP `get_machine` leaves it out.
+- `Sample.load1`, `load5` and `load15` become nullable (`*float64`), and are null in every Windows sample. One additive migration (v13 on today's main) rebuilds `samples` with those columns nullable, and old rows keep their values. The machine page's `SamplePt.load1` is null in a bucket with no load, and MCP `get_machine`'s output schema makes `load1` optional and leaves it out (§5.5).
+- `RunnerState.exposed`: on Windows, for an observed runner, the fixed codes `write`, `credentials_read` and `unknown` (§3.6, `observed_runner_exposed`); absent elsewhere.
 - **No protocol bump.** macOS and Linux agents keep sending numbers, and only a Windows agent sends null. A server that predates this release would read that null as 0, and it does not accept `windows` anyway: a Windows agent needs a server from the same release.
 
 Enroll answers 502 `bad_gateway` with a fixed message when a runner spec is attached and GitHub refuses to mint the registration token; the join token is not consumed, so the agent can retry.
@@ -2208,7 +2320,7 @@ The tools call the same store queries and analytics as the UI API (§5.2, §6), 
 | `fleet_summary` | `window` (24h; up to 90d), `repos` | Job numbers over the whole window; utilization and coverage over `sample_window` (at most the last 7 days); `history_start` (absent with no jobs); for 14d and more `queue_trend`, the Overview's daily queue time (percentiles absent on a day without jobs). Machines and runners (`total`, `online`, `busy`, `offline`, `draining`); jobs in the window with success %, duration p50 and p95 and the mean (`duration_mean_s`); utilization and coverage; queue p50, p95 and p99; hosted and other minutes; `runner_minutes` (`fleet`, `outside`, `total` in whole minutes: each part rounded, `total` their sum; and `outside_pct`, the share from the unrounded minutes, never from the rounded ones; `fleet` and `outside` are each the exact total in whole seconds, shown as (seconds + 30) / 60 minutes, as on the card; `mostly_outside` when outside × 2 > total seconds; from `Overview.runner_minutes` for the same window and filter); agents behind, ahead and refused; machines with a drain and their one-line state; the GitHub sync state (`ok`, `last_success_at`, `next_retry_at`, a fixed error code); the server version; `attention_count` from `what_needs_attention`; and `waiting` (§7 "Waiting jobs"): the live counts of `Overview.waiting` and up to 20 groups (`repo`, `labels` with at most 8 and `more_labels` for the rest, `jobs`, `oldest_wait_s`, `hosted`, `eligible`, `eligible_busy`, `possible`). Over 64 KiB, groups are dropped from the end to fit; `truncated` says groups or labels were left out, and the counts still cover every waiting job. `runners.reserved` when nonzero. With `repos`, `waiting` counts only their jobs (like the live queue), classifying every idle runner against them; `waiting.idle_runners` and `runners.reserved` stay fleet-wide |
 | `list_repos` | `window` (7d), `repos` | The watched repos with runs, jobs, success %, duration p50 and p95, minutes, queue p95, and their workflows by name, so an agent knows what to filter on |
 | `list_machines` | `status` (`online`, `busy`, `offline`, `draining`), `os`, `limit`, `cursor` | One compact row per machine: `id`, `name`, `os`, `arch`, `status`, `last_seen_at`, `runners` (`online`, `busy`, `total`, `failing`), the latest `cpu_pct`, `mem_pct` and `disk_pct`, `utilization_24h_pct`, `agent` (`version`, `drift`, `rejected`) and `drain` (state, or absent) |
-| `get_machine` | `machine`, `window` (24h; `1h`, `24h` or `7d`) | The row above; host facts (`cpu_model`, `cores`, `mem_total`, `kernel`, `uptime_s`); a bucketed series of `cpu_pct`, `mem_pct`, `disk_pct`, `load1` and `busy_runners` (1h in 1-minute buckets, 24h in 15-minute buckets, 7d in 1-hour buckets, so at most 168 points); runners (`name`, `managed`, `listener`, `busy`, `failing`, `labels`, `github_status`); and its last 5 jobs |
+| `get_machine` | `machine`, `window` (24h; `1h`, `24h` or `7d`) | The row above; host facts (`cpu_model`, `cores`, `mem_total`, `kernel`, `uptime_s`); a bucketed series of `cpu_pct`, `mem_pct`, `disk_pct`, `load1` and `busy_runners` (1h in 1-minute buckets, 24h in 15-minute buckets, 7d in 1-hour buckets, so at most 168 points; `load1` is optional, left out where load is null, as on Windows, §3.6); runners (`name`, `managed`, `listener`, `busy`, `failing`, `labels`, `github_status`); and its last 5 jobs |
 | `list_jobs` | `window` (24h) or `since`/`until` (ISO, inside what is stored); `repo` or `repos`, `workflow`, `name`, `branch`, `status`, `conclusion`, `machine`, `ran_on` (provider: `fleet`, `hosted` or `other`), `limit`, `cursor` | Newest first by `created_at`: `id`, `repo`, `workflow`, `name`, `branch`, `status`, `conclusion`, `created_at`, `started_at`, `completed_at`, `queue_s`, `duration_s`, `ran_on`, `machine` (`id`, `name`), `runner_name`, `url` |
 | `get_job` | `job_id` | One job: the row above plus `run_id`, `run_attempt`, `event`, `head_sha`, `labels`, `runner_group` and, once picked up, `placement` (§3.5: `reason` `matched`, `waited_busy`, `hosted`, `observed` or `unknown`; `eligible`, `idle`, `idle_approximate`, `runner`, `machine`, `queue_s`) |
 | `get_routing` | `repo` (one; no `repos`, §7.1), `workflow`, `job` | §3.5 routing: per workflow job seen in the last 30 days, its latest `labels`, `hosted`, `eligible_runners`, `possible_runners` (org runners), `unplaced_eligible`, and per machine `eligible_runners` or a `reason` code (`no_runner`, `label_mismatch` with `missing_labels`, `offline` with `offline_since`, `draining`, `drained`, `org_runner`); `rules` (none yet) |
@@ -2250,6 +2362,7 @@ Results are built from dedicated MCP view types, an allowlist, never by serializ
 | `jobs_slow` | the p50 duration of jobs that ran on the machine in the last 6 h is above twice its p50 over the 7 days before, with at least 10 jobs on each side (§6) | warning |
 | `github_sync_stale` | no successful GitHub poll for 15 minutes, or a throttle or permission error is in place | warning. Every number that depends on jobs may then be stale |
 | `repo_exposed` | a repo where Agent Smith's orders registered runners is public, runs fork pull request workflows, or could not be confirmed otherwise (§3.5 "Limits") | critical; warning when unknown. Its machines should be drained |
+| `observed_runner_exposed` | on a Windows machine, an observed runner's files grant write to broad groups or to Agent Smith's accounts, or read on `.credentials*`, or cannot be checked (§3.6). Only the machine id and `root_hash`, never a path | warning. The machine is ineligible for runner orders until fixed |
 
 - **One item** holds:
   - `id`: kind plus subject, stable while the condition lasts, so a poller can tell what is new;
@@ -2548,8 +2661,9 @@ Dark, dense, numbers in a monospace face with tabular figures. The sidebar has a
 8. **Login.** Empty states say what to do next (no machines → the add-machine command; no token → where to paste it).
 
 Windows machines (§3.6):
-- **Machines:** they show the Windows platform glyph. Load reads "—", and the machine page's load chart reads "No load average on Windows".
-- **Add machine:** a Windows choice shows the manual steps (later `install.ps1`) in place of the short link.
+- **Machines:** they show a neutral Windows platform glyph (a plain window shape, never Microsoft's logo). Load reads "—", and the machine page's load chart reads "No load average on Windows".
+- **Add machine:** a Windows choice shows the manual steps, with the manifest's exact `.exe` name, in place of the short link. It reads "Windows binaries missing from this dashboard: refresh dist" when `dist/` lacks them, and offers `install.ps1` once that exists.
+- **Commands:** every `sudo agentsmith …` the dashboard shows has an elevated-PowerShell form for a Windows machine. A privileged agent reads "Agent runs privileged, so it only watches runners", with the `service install` fix (§3.6).
 
 Agent versions (§9.1): the Machines table has an Agent column with the version and a marker in words ("behind server", "ahead of server", "different build", "unknown build"); a refused machine reads "Upgrade required"; a summary line above the table carries the upgrade command with a copy button; machine detail shows version, protocol and marker; Overview adds one hint line when an agent is behind or refused.
 
@@ -2735,12 +2849,12 @@ When the machine is not enrolled, the server checks are left out. Paths and name
 - **Live reload.** `GET /__dev/reload` (session required; at most 8 streams at once, 503 beyond) is a server-sent-events stream. It sends `hello` with the server's start time on connect, then `reload` whenever a file under the served directories changes (mtimes polled every 500 ms). `GET /__dev/reload.js` is a same-origin script, added to `index.html` as `<script src="__dev/reload.js">`. It reloads the page on `reload` or when `hello` changes (the server restarted). When the stream fails it asks `/api/ui/me`. A 401 after a working stream means the session ended, for example after a restart, so it loads the page again. A page with no session shows a note pointing at the sign-in link. There is no inline script, so the CSP is unchanged. These routes exist only in `--dev`; otherwise they are 404.
 - **Never in production.** The flags are never stored in `server.json`. `service install` refuses `--dev`, `--dev-ui` and `--dev-signin-file` and never writes them into a unit. `server doctor` warns (`server.dev`) while dev mode is on.
 
-**Services.** As root: macOS LaunchDaemon `dev.agentsmith.<role>` with `UserName` (from `--user`, default `SUDO_USER`), `KeepAlive`, `AbandonProcessGroup` (so managed runners survive an agent restart); Linux systemd unit `agentsmith-<role>.service` with `User=`, `Restart=always`, `KillMode=process`. Not root: macOS LaunchAgent in `~/Library/LaunchAgents`; Linux `systemctl --user` unit plus a note about `loginctl enable-linger`. Logs go to `<home>/logs/<role>.log` on macOS and the journal on Linux. Windows (§3.6): the service `agentsmith-agent` under the service manager, logging on as the dedicated account that `service install` creates. It restarts on failure, leaves managed runners running, and logs to `<agent home>\logs`. There `service install`, `join`, `agent provision` and every command that changes machine state need an elevated prompt: where this section says `sudo`, Windows reads it as that.
+**Services.** As root: macOS LaunchDaemon `dev.agentsmith.<role>` with `UserName` (from `--user`, default `SUDO_USER`), `KeepAlive`, `AbandonProcessGroup` (so managed runners survive an agent restart); Linux systemd unit `agentsmith-<role>.service` with `User=`, `Restart=always`, `KillMode=process`. Not root: macOS LaunchAgent in `~/Library/LaunchAgents`; Linux `systemctl --user` unit plus a note about `loginctl enable-linger`. Logs go to `<home>/logs/<role>.log` on macOS and the journal on Linux. Windows (§3.6): two services under the service manager. `agentsmith-agent` runs as `<agent-user>`; the runner host, `agentsmith-runners`, runs as `<runner-user>`. Both accounts are created by `service install` and recorded in `install.json`. The services restart on failure and leave managed runners running. Elevated: `service install`/`uninstall`, `agent provision`, `upgrade` and `doctor`; where this section says `sudo`, Windows reads "an elevated PowerShell". `join`, `agent undrain` and `runner add`/`remove`/`list` are elevated clients of the agent's admin pipe: the services do the work as their own accounts.
 
 ## 9. Distribution
 
 - **`scripts/install.sh`** (POSIX sh): detect OS/arch, download `agentsmith-<os>-<arch>` and `checksums.txt` from `AGENTSMITH_BASE_URL` (default: the GitHub release download URL; the server presets its own `/dl`), verify SHA-256, install to `/usr/local/bin` (sudo when needed) or `~/.local/bin`. With `--join URL`: run `agentsmith join` (token from `--join-token-file` or `AGENTSMITH_JOIN_TOKEN`, handed over on stdin), then install the agent service (system service when `sudo -n` works, else a user service). With `--upgrade URL [--allow-downgrade]`, or `--join URL` on a machine already enrolled with URL: upgrade in place with `agentsmith upgrade`, no token (§9.1); `--re-enroll` makes `--join` enroll a new identity on a machine enrolled elsewhere. `--non-interactive` (or `AGENTSMITH_NONINTERACTIVE=1`, or no terminal) never prompts: a missing token is an error and every sudo runs with `-n`. Managed runners refuse to run as root, so on a machine where you are root, join as an ordinary user or create one first.
-  - **`--server`** (as root, or through `sudo`; idempotent) sets up the dashboard: it also fetches the other three binaries and `install.sh` (from the release, or with `--from-dist DIR` from a clone's `make dist`, which lists `install.sh` in its `checksums.txt` too) and checks each against `checksums.txt` (which must list `install.sh`, as a release's does) before anything changes; creates the system account `agentsmith-server` (no login, no password, no sudo; home `AGENTSMITH_SERVER_ACCOUNT_HOME`, default `/var/lib/agentsmith-server`; an existing one only when the installer's marker says it made it; `--user NAME` picks an existing account instead, never root or the agent's account); installs the binary into a root-owned directory; runs `server init --data-dir <home>/.agentsmith/server` as that account only when `server.json` is missing (default: the installer asks `tailscale ip -4` as root or the sudo user, since the macOS app's CLI may not answer the hidden account, and passes `--listen <ip>:7878 --insecure-http`, which is what `--tailscale` does; `--listen`, `--public-url` and `--insecure-http` are passed through instead), so a re-run never resets the password; writes the six release files into `<data-dir>/dist` as that account (root never writes into the account's directories); then `service install server --user <account> --data-dir <data-dir>` from the installed binary after root re-checks its SHA-256. Before it downloads anything it checks the machine and stops with one line naming the problem, then indented lines with the fix: a supported OS and CPU, root or sudo rights (`sudo -v`, which asks for the password there, once; `sudo -n true` without a terminal), `curl` (for HTTPS) and `sha256sum` or `shasum`, and, for a new dashboard without `--listen` or `--public-url`, a Tailscale address, telling "not installed" from "installed but not connected" (an installed dashboard service keeps its address and skips this check). It prints numbered steps and ends with a summary: the URL, the new admin password (taken from `server init`'s output, whose own summary is not shown since the service already runs the dashboard) or "unchanged" on a re-run, the next step (Connect GitHub) and the `server passwd` command. The new password is also shown in step 5, the moment `server init` creates it, and is never stored anywhere it can be read back; any exit after init (an error, Ctrl-C, TERM) prints where it was shown and the `server passwd` command, never the password.
+  - **`--server`** (as root, or through `sudo`; idempotent) sets up the dashboard: it also fetches the other three binaries, the two Windows `.exe` files (§3.6) and `install.sh` (from the release, or with `--from-dist DIR` from a clone's `make dist`, which lists `install.sh` in its `checksums.txt` too) and checks each against `checksums.txt` (which must list `install.sh`, as a release's does) before anything changes; creates the system account `agentsmith-server` (no login, no password, no sudo; home `AGENTSMITH_SERVER_ACCOUNT_HOME`, default `/var/lib/agentsmith-server`; an existing one only when the installer's marker says it made it; `--user NAME` picks an existing account instead, never root or the agent's account); installs the binary into a root-owned directory; runs `server init --data-dir <home>/.agentsmith/server` as that account only when `server.json` is missing (default: the installer asks `tailscale ip -4` as root or the sudo user, since the macOS app's CLI may not answer the hidden account, and passes `--listen <ip>:7878 --insecure-http`, which is what `--tailscale` does; `--listen`, `--public-url` and `--insecure-http` are passed through instead), so a re-run never resets the password; writes the six release files into `<data-dir>/dist` as that account (root never writes into the account's directories); then `service install server --user <account> --data-dir <data-dir>` from the installed binary after root re-checks its SHA-256. Before it downloads anything it checks the machine and stops with one line naming the problem, then indented lines with the fix: a supported OS and CPU, root or sudo rights (`sudo -v`, which asks for the password there, once; `sudo -n true` without a terminal), `curl` (for HTTPS) and `sha256sum` or `shasum`, and, for a new dashboard without `--listen` or `--public-url`, a Tailscale address, telling "not installed" from "installed but not connected" (an installed dashboard service keeps its address and skips this check). It prints numbered steps and ends with a summary: the URL, the new admin password (taken from `server init`'s output, whose own summary is not shown since the service already runs the dashboard) or "unchanged" on a re-run, the next step (Connect GitHub) and the `server passwd` command. The new password is also shown in step 5, the moment `server init` creates it, and is never stored anywhere it can be read back; any exit after init (an error, Ctrl-C, TERM) prints where it was shown and the `server passwd` command, never the password.
 - **`scripts/install.ps1`** (Windows PowerShell 5.1; §3.6): the Windows installer, under `install.sh`'s trust rules. Until it exists, Windows machines use the manual path of §3.6.
 - **`make dist`** cross-compiles the four binaries (six with `agentsmith-windows-amd64.exe` and `agentsmith-windows-arm64.exe`, §3.6) plus `checksums.txt` into `dist/`; copying that directory into the server's data dir is what makes `/dl` work.
 - **GoReleaser** (`.goreleaser.yaml`): the same binaries (the Windows ones zipped), tarballs, checksums, `.deb`/`.rpm` through nfpm, and a Homebrew formula for a tap repo (publishing switched on when the repo goes public). A release workflow runs on tags.
@@ -2930,7 +3044,7 @@ Replace, restart and recovery are one serialized operation. An exclusive lock on
    - Otherwise **replace**. The installed version comes from running the installed binary with `version` (as the service account when root), never from `agent.state`. An installed file that does not answer `version` the way `agentsmith` does needs `--force`.
      - The server's build is `older`: stop, unless `--allow-downgrade`.
      - The two cannot be ordered (`unknown`, `different`, or equal strings with different bytes): proceed without a flag. The manifest's SHA-256 (and `--sha256` when given) pins the bytes; the output says in one line that the order is unknown and the digest proved the download.
-5. **Stage.** Create `.agentsmith-upgrade-<random>` in the binary's own directory with `O_EXCL|O_NOFOLLOW`, mode `0600`. Download `/dl/agentsmith-<os>-<arch>` into it, stopping at the manifest's `size` (at most 256 MiB); a shorter or longer body fails. Fsync. If the running `upgrade` executable itself has the manifest's SHA-256, nothing is downloaded: it is copied into the staged file, or, when it already sits in that directory (the installer's protected copy, hashed before root ran it), it is the staged file.
+5. **Stage.** Create `.agentsmith-upgrade-<random>` in the binary's own directory with `O_EXCL|O_NOFOLLOW`, mode `0600`. Download `/dl/agentsmith-<os>-<arch>` (on Windows the manifest's exact name, `agentsmith-windows-<arch>.exe`, §3.6) into it, stopping at the manifest's `size` (at most 256 MiB); a shorter or longer body fails. Fsync. If the running `upgrade` executable itself has the manifest's SHA-256, nothing is downloaded: it is copied into the staged file, or, when it already sits in that directory (the installer's protected copy, hashed before root ran it), it is the staged file.
 6. **Verify.** The staged file's SHA-256 must equal the manifest's; only then is it made executable. Then run `<staged> version` and require the manifest's version, and `<staged> version --features` for the drain guard (step 8): as the service account with only its own groups when root, with a clean environment, no inherited file descriptors, working directory `/` and a 10 s timeout. Each `version` run gets its own process group, killed whole on timeout, and the wait for its stdout is bounded. Any failure deletes the staged file and changes nothing.
 7. **Replace atomically, in journaled phases.** Give the staged file the old binary's owner and mode exactly `0755`: no setuid, setgid or sticky bit and no group or other write is carried over. Then, under the lock:
    1. Write the journal (below) with op `replace`.
