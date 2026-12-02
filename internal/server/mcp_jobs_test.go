@@ -63,7 +63,7 @@ func items(m map[string]any, key string) []any {
 // TestMCPToolsOnDemo runs every tool on the demo fleet: /mcp serves fake
 // data in demo mode, and every result matches its schema.
 func TestMCPToolsOnDemo(t *testing.T) {
-	s := jobTestServer(t, true)
+	s := demoTestServer(t)
 	if err := s.seedDemo(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -605,7 +605,7 @@ func TestMCPSyncStaleWithAppOnly(t *testing.T) {
 // error; fleet_summary narrows job numbers only, capacity stays the fleet's
 // and adds the selected repos' share, and both say what is fleet-wide.
 func TestMCPProjectFilter(t *testing.T) {
-	s := jobTestServer(t, true)
+	s := demoTestServer(t)
 	if err := s.seedDemo(t.Context()); err != nil {
 		t.Fatal(err)
 	}
