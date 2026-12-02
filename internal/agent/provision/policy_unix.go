@@ -5,10 +5,11 @@ package provision
 import (
 	"encoding/json"
 	"errors"
-	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"os"
 	"path/filepath"
 	"runtime"
+
+	"github.com/agent-grid/agentsmith/internal/agent/config"
 )
 
 func defaultPath() string {

@@ -22,7 +22,6 @@ import (
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
-
 	"github.com/agent-grid/agentsmith/internal/runnername"
 )
 

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -182,7 +183,8 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 		}
 	}
 	var allow []string
-	if a.prov != nil {
+	policyVisible := runtime.GOOS != "windows" || (discoveryErr == nil && scan.CanManage())
+	if a.prov != nil && policyVisible {
 		allow = a.allowlist()
 		if allow != nil {
 			beat.Provision = a.prov.Capability(allow)
@@ -192,7 +194,7 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 	if result, ok := a.send(ctx, beat); ok && a.prov != nil {
 		// Orders are taken only while this machine allows provisioning;
 		// without the allowlist they are ignored, not recorded.
-		if allow != nil && runnersOK {
+		if allow != nil && policyVisible {
 			a.prov.Apply(result.Provision, allow, beat.Provision)
 		} else if len(result.Provision) > 0 {
 			a.warnProvision("provision orders ignored: provisioning is not enabled on this machine")

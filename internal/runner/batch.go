@@ -2,9 +2,10 @@ package runner
 
 import (
 	"errors"
-	"github.com/agent-grid/agentsmith/internal/runnername"
 	"regexp"
 	"strings"
+
+	"github.com/agent-grid/agentsmith/internal/runnername"
 )
 
 var windowsBatchDirectory = regexp.MustCompile(`^[a-zA-Z]:[\\a-zA-Z0-9._ -]+$`)

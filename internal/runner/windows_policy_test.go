@@ -2,12 +2,13 @@ package runner
 
 import (
 	"archive/zip"
-	"github.com/agent-grid/agentsmith/internal/api"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/api"
 )
 
 func TestWindowsRegistrationInputs(t *testing.T) {

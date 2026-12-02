@@ -8,9 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-
 	"regexp"
-
 	"slices"
 	"strings"
 

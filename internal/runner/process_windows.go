@@ -6,10 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"io"
-
-	"golang.org/x/sys/windows"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +17,10 @@ import (
 	"time"
 	"unicode/utf16"
 	"unsafe"
+
+	"github.com/agent-grid/agentsmith/internal/agent/config"
+
+	"golang.org/x/sys/windows"
 )
 
 const configEntry = `bin\Runner.Listener.exe`
@@ -154,7 +155,13 @@ func validateRunnerToken(token windows.Token) error {
 }
 
 func ProtectAgentProcess() error {
-	descriptor, err := windows.SecurityDescriptorFromString("D:P(A;;GA;;;SY)(A;;GA;;;BA)")
+	level, err := integrity(windows.GetCurrentProcessToken())
+	if err != nil {
+		return err
+	}
+	// OWNER RIGHTS prevents implicit owner WRITE_DAC. The mandatory label
+	// also denies reads and writes from every lower-integrity process.
+	descriptor, err := windows.SecurityDescriptorFromString(fmt.Sprintf("D:P(D;;WDWO;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)S:(ML;;NRNW;;;S-1-16-%d)", level))
 	if err != nil {
 		return err
 	}
@@ -162,13 +169,17 @@ func ProtectAgentProcess() error {
 	if err != nil {
 		return err
 	}
+	label, _, err := descriptor.SACL()
+	if err != nil {
+		return err
+	}
 	var token windows.Token
-	if err = windows.OpenProcessToken(windows.CurrentProcess(), windows.WRITE_DAC, &token); err != nil {
+	if err = windows.OpenProcessToken(windows.CurrentProcess(), windows.WRITE_DAC|windows.WRITE_OWNER, &token); err != nil {
 		return err
 	}
 	defer token.Close()
 	for _, h := range []windows.Handle{windows.Handle(token), windows.CurrentProcess()} {
-		if err := windows.SetSecurityInfo(h, windows.SE_KERNEL_OBJECT, windows.PROTECTED_DACL_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		if err := windows.SetSecurityInfo(h, windows.SE_KERNEL_OBJECT, windows.PROTECTED_DACL_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.LABEL_SECURITY_INFORMATION, nil, nil, dacl, label); err != nil {
 			return err
 		}
 	}
@@ -267,6 +278,10 @@ func jobMembers(root string) ([]uintptr, error) {
 		return nil, err
 	}
 	defer windows.CloseHandle(windows.Handle(h))
+	return membersOfJob(windows.Handle(h))
+}
+
+func membersOfJob(h windows.Handle) ([]uintptr, error) {
 	// JOBOBJECT_BASIC_PROCESS_ID_LIST begins with two DWORDs.
 	var buf struct {
 		Assigned, Count uint32
@@ -401,6 +416,18 @@ func startWithAccount(root string, token windows.Token) error {
 	if err := windows.CreateProcessAsUser(token, app, cmd, nil, nil, false, windows.CREATE_NEW_PROCESS_GROUP|windows.EXTENDED_STARTUPINFO_PRESENT|windows.CREATE_UNICODE_ENVIRONMENT, &block[0], dir, &si.StartupInfo, &pi); err != nil {
 		return err
 	}
+	// From here the child can accept work. Even a failed PID publication
+	// must keep the name live and must never terminate the runner.
+	defer func() {
+		os.Stdout.Close()
+		for {
+			members, err := membersOfJob(job)
+			if err == nil && len(members) == 0 {
+				return
+			}
+			time.Sleep(time.Second)
+		}
+	}()
 	defer windows.CloseHandle(pi.Process)
 	defer windows.CloseHandle(pi.Thread)
 	start, err := created(pi.Process)
@@ -421,15 +448,7 @@ func startWithAccount(root string, token windows.Token) error {
 	}
 	// The host stays alive even if the requesting agent has gone away.
 	_, _ = os.Stdout.Write([]byte{1})
-	os.Stdout.Close()
-	for {
-		members, err := jobMembers(root)
-		if err == nil && len(members) == 0 {
-			return nil
-		}
-		time.Sleep(time.Second)
-	}
-
+	return nil
 }
 
 func created(h windows.Handle) (int64, error) {

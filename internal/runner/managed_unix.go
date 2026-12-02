@@ -5,8 +5,6 @@ package runner
 import (
 	"context"
 	"errors"
-	"github.com/agent-grid/agentsmith/internal/agent/config"
-	"github.com/agent-grid/agentsmith/internal/platform"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +12,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/agent-grid/agentsmith/internal/agent/config"
+	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 const configEntry = "config.sh"
