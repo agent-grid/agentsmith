@@ -235,7 +235,10 @@ func restrictConfig(cmd *exec.Cmd) (func(), error) {
 		return nil, err
 	}
 	cmd.Env = allowedRunnerEnv(env)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(t), NoInheritHandles: true, CreationFlags: windows.CREATE_NO_WINDOW}
+	// Configuration is a bounded foreground operation. os/exec's explicit
+	// stdio handle list carries both streams to the token masker and exit
+	// classifier. Job processes are started separately with inheritance off.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(t), CreationFlags: windows.CREATE_NO_WINDOW}
 	return func() { t.Close() }, nil
 }
 
