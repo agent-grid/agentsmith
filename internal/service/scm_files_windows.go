@@ -119,11 +119,12 @@ func readSCMTokenFile(path string) (string, error) {
 	if err != nil || len(filepath.VolumeName(full)) != 2 || strings.Contains(full[2:], ":") {
 		return "", fail()
 	}
-	real, err := filepath.EvalSymlinks(full)
-	if err != nil || !strings.EqualFold(real, full) {
+	parent, err := walkSCMDirectory(filepath.Dir(full), 0, nil)
+	if err != nil {
 		return "", fail()
 	}
-	handle, err := openSCMFile(full, windows.FILE_GENERIC_READ, false)
+	defer windows.CloseHandle(parent)
+	handle, err := scopedSCMEntry(parent, filepath.Base(full), windows.FILE_GENERIC_READ, windows.FILE_OPEN, false, nil)
 	if err != nil {
 		return "", fail()
 	}

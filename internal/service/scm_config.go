@@ -6,6 +6,10 @@ import (
 	"time"
 )
 
+// ErrWindowsManagedRunnersDisabled means enrollment succeeded but the
+// optional runner request requires the separate Windows runner host.
+var ErrWindowsManagedRunnersDisabled = errors.New("enrolled, but managed runners are not enabled on this machine")
+
 const scmAgent = "agentsmith-agent"
 const scmUsage = "usage: agentsmith service install agent [--user USER] [--join URL [--allow-http] [--join-token-file FILE]] | service enroll agent --join URL [--allow-http] [--join-token-file FILE] | service uninstall|status agent"
 
