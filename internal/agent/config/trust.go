@@ -1,3 +1,5 @@
+//go:build !windows
+
 package config
 
 import (
@@ -13,35 +15,6 @@ import (
 	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
-// FileOwner is the part of a file's metadata that the trust check reads.
-type FileOwner struct {
-	UID  uint32
-	Mode fs.FileMode
-	// ACLWrite names an ACL entry that lets an account other than the owner
-	// (or root) write or change the file, such as "group:staff allow
-	// add_file". Empty when there is none.
-	ACLWrite string
-}
-
-// Trust decides whether this process may act on agent state at a path.
-//
-// CheckPath walks the path the way the kernel resolves it, one component at a
-// time from /. Every directory it passes through, including those reached only
-// by following a symlink, and the final file must be owned by EUID or root,
-// must not be writable by group or others (sticky directories such as /tmp
-// get no exemption), and must carry no ACL entry granting another account
-// write access. A symlink must itself be owned by EUID or root; the walk then
-// continues on its target. When the check passes, no other account can
-// rename, replace or redirect anything along the path, so opening or
-// executing it by path afterwards reaches the object that was checked.
-//
-// The fields are a seam so tests can simulate other owners and root.
-type Trust struct {
-	EUID     int
-	Lstat    func(string) (FileOwner, error)
-	Readlink func(string) (string, error)
-}
-
 // SystemTrust checks real files for the process's effective UID.
 func SystemTrust() Trust {
 	return Trust{EUID: os.Geteuid(), Lstat: lstatOwner, Readlink: os.Readlink}
@@ -51,7 +24,9 @@ func SystemTrust() Trust {
 const maxSymlinks = 40
 
 // CheckPath returns a one-line, actionable error when path is not trusted.
-// A missing component yields an error wrapping fs.ErrNotExist.
+// A missing component yields an error wrapping fs.ErrNotExist. It walks in
+// kernel resolution order, including symlink targets, and only trusts entries
+// owned by the EUID or root with no foreign mode or ACL write grants.
 func (t Trust) CheckPath(path string) error {
 	if !filepath.IsAbs(path) {
 		return fmt.Errorf("%s: agent state paths must be absolute", path)
