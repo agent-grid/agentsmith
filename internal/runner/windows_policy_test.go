@@ -135,3 +135,24 @@ func TestHostFramesRejectTrailingAndOversizedMessages(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsZIPRefusesExcessiveDeclaredSize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runner.zip")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := zip.NewWriter(f)
+	if _, err := w.CreateRaw(&zip.FileHeader{Name: "bin/file", Method: zip.Store, UncompressedSize64: (2 << 30) + 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractZIP(path, t.TempDir()); err == nil || !strings.Contains(err.Error(), "size limit") {
+		t.Fatalf("oversized ZIP: %v", err)
+	}
+}

@@ -107,7 +107,7 @@ func policyRelative(parent windows.Handle, name string, access, disposition, opt
 
 // The root handle anchors every subsequent open, including creation,
 // validation, rename and deletion. No elevated operation repairs an ACL.
-func policyDirectory() (windows.Handle, error) {
+func policyDirectory(finalAccess uint32) (windows.Handle, error) {
 	dir := filepath.Dir(Path)
 	v := filepath.VolumeName(dir)
 	if len(v) != 2 || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
@@ -125,7 +125,11 @@ func policyDirectory() (windows.Handle, error) {
 	parts := strings.Split(dir[3:], `\`)
 	for i, part := range parts {
 		last := i == len(parts)-1
-		child, e := policyRelative(h, part, windows.FILE_TRAVERSE, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE, nil)
+		access := uint32(windows.FILE_TRAVERSE)
+		if last {
+			access |= finalAccess
+		}
+		child, e := policyRelative(h, part, access, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE, nil)
 
 		windows.CloseHandle(h)
 		if e != nil {
@@ -190,7 +194,7 @@ func policyFile(dir windows.Handle, name string, access uint32) (*os.File, error
 	return os.NewFile(uintptr(h), Path), nil
 }
 func openPolicy() (*os.File, error) {
-	dir, err := policyDirectory()
+	dir, err := policyDirectory(0)
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +214,7 @@ func disposePolicy(h windows.Handle) error {
 	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, &remove, 1)
 }
 func writePolicy(list []string, roles map[string][]string) error {
-	dir, err := policyDirectory()
+	dir, err := policyDirectory(windows.FILE_WRITE_DATA)
 	if len(list) == 0 && errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -285,7 +289,7 @@ func writePolicy(list []string, roles map[string][]string) error {
 // InstalledWorkRoot identifies the installer-created asw directory. Missing
 // identity data never authorizes an existing directory by its name alone.
 func InstalledWorkRoot() (uint32, uint64, error) {
-	dir, err := policyDirectory()
+	dir, err := policyDirectory(0)
 	if err != nil {
 		return 0, 0, err
 	}

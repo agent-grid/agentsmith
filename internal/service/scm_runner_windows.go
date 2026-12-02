@@ -280,12 +280,28 @@ func startRunnerHost(unit *mgr.Service) error {
 	if err != nil {
 		return err
 	}
-	switch state.State {
-	case svc.Running, svc.StartPending:
-		return nil
-	case svc.Stopped:
-		return unit.Start()
-	default:
-		return errors.New("runner host is changing state; retry provisioning")
+	if state.State == svc.Stopped {
+		if err := unit.Start(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
+			return err
+		}
+	}
+	deadline := time.Now().Add(45 * time.Second)
+	for {
+		state, err := unit.Query()
+		if err != nil {
+			return err
+		}
+		switch state.State {
+		case svc.Running:
+			return nil
+		case svc.StartPending:
+			if time.Now().Before(deadline) {
+				time.Sleep(150 * time.Millisecond)
+				continue
+			}
+			return errors.New("runner host did not become ready before timeout")
+		default:
+			return fmt.Errorf("runner host did not start (SCM state %d, service exit %d)", state.State, state.ServiceSpecificExitCode)
+		}
 	}
 }
