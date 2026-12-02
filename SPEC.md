@@ -1003,10 +1003,11 @@ Status: design (P0), not built. This section is the source of truth for the agen
     - upgrade starts the service again and reports it if it fails.
   - **Until then:** the agent creates no `agentsmith-runners` pipe. A managed-runner request (a provision order, `runner add`, or a join token's runner spec) is refused with the fix "managed runners are not enabled on this machine: run `agent provision allow <owner/repo>` in an elevated PowerShell". After a join this is the existing runner error (§8, `runner_error`): the machine is enrolled, and the runner is not created.
   - **Removed by `service uninstall`,** and by the elevated `agent provision deny --all` once no managed runner remains. While one does, `deny --all` empties the allowlist, removes nothing, and lists the runners to remove first (`runner remove`).
-  - **Teardown is serialized with runner work.** `deny --all` first tells the agent over `agentsmith-admin` to stop new managed work. The agent then:
-    - refuses every new add or order;
-    - lets in-flight work finish or fail, up to 10 minutes;
-    - only then answers with its managed set.
+  - **Teardown is serialized with runner work, by one lock.** The agent holds one managed-work lock.
+    - **Who takes it:** every add (a provision order, `runner add`, a join token's runner spec), from acceptance to its final state, and teardown.
+    - **What `deny --all` does:** it asks the agent over `agentsmith-admin` to tear down. The agent first refuses every new add or order, then waits for the lock, up to 10 minutes, while an add is in progress.
+    - **If the add doesn't finish in time,** `deny --all` refuses and removes nothing: "a managed runner is being created; try again".
+    - **With the lock held,** the agent answers with its managed set and keeps the lock until the teardown ends, so no add can start in between.
   - **What counts as "no managed runner remains":** all three agree. Never the host's records, and missing state never counts as empty:
     - the agent's managed set (its own state, which jobs cannot write);
     - the `agentsmith-<root_hash>` job objects that exist;
@@ -1323,7 +1324,7 @@ A privileged agent service discovers and reports, but it sends no managed-runner
     - the trust walk on real DACLs, and the elevated-command rules: a planted junction, a hard link and a swapped component are each refused;
     - `service install` and `uninstall`; squatted `%ProgramData%\agentsmith` and `%SystemDrive%\asw` refused;
     - lazy install: an observe-only machine has no runner account, runner host or `agentsmith-runners` pipe. The first `provision allow` creates them. `provision deny --all` removes them, profile included, when no managed runner remains, and refuses while one does;
-    - teardown races: an add racing `deny --all`; an unavailable host with a surviving runner; and forged records, none of which may remove the runner side under a live runner;
+    - teardown races: an add racing `deny --all` (it waits for the lock, or refuses after 10 minutes, and never removes under a live add); an unavailable host with a surviving runner; and forged records, none of which may remove the runner side under a live runner;
     - an observe-only upgrade and rollback with the agent service alone; an enabled runner side with the host stopped (`failing`, not "not enabled");
     - discovery against a scratch `actions.runner.*` service; a service the agent may not query (an incomplete tick, and commands sent before it go stale); a runner started by hand (observed, the tick complete); and `observed_runner_exposed` on a scratch runner with a writable `bin` DLL, a writable `.env`, and a readable `.credentials`;
     - `join` through `agentsmith-admin`, with and without a runner spec;
