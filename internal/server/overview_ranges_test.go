@@ -135,7 +135,7 @@ func TestOverviewQueueTrendPopulation(t *testing.T) {
 // 14d and 30d for the last 7 days and says so (effective_window), where the
 // old clamp quietly answered "7d".
 func TestOverviewAndCapacityWindows(t *testing.T) {
-	s := jobTestServer(t, true)
+	s := demoTestServer(t)
 	if err := s.seedDemo(t.Context()); err != nil {
 		t.Fatal(err)
 	}

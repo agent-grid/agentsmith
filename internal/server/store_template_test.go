@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/agent-grid/agentsmith/internal/store"
 )
@@ -23,6 +25,9 @@ import (
 // and TestDevEndpointsAbsentWithoutDev open a new store directly, as do the
 // CLI tests that run `server` on an empty data dir, and the store package's
 // own migration tests.
+//
+// The tests that read the seeded demo copy a second template the same way
+// (demoTestServer).
 //
 // Templates live in the private HOME that TestMain removes at the end. Only
 // the helpers below write them, once each; the files are then made read-only.
@@ -78,6 +83,45 @@ func (tpl *storeTemplate) build(name string, fill func(path string) (*store.Stor
 
 func migratedTemplatePath() (string, error) {
 	return migratedTemplate.build("store-template", func(path string) (*store.Store, error) { return store.Open(path) })
+}
+
+var demoTemplate storeTemplate
+
+// demoTemplatePath is the migrated template with the demo seeded, as
+// jobTestServer(t, true) then seedDemo would leave it: the same Config and
+// the same fixed clock (jobTestNow).
+func demoTemplatePath() (string, error) {
+	return demoTemplate.build("demo-template", func(path string) (*store.Store, error) {
+		st, err := openMigratedStore(path)
+		if err != nil {
+			return nil, err
+		}
+		s, err := New(Config{Demo: true, Listen: "127.0.0.1:7878"}, st, nil)
+		if err == nil {
+			s.Now = func() time.Time { return jobTestNow }
+			err = s.seedDemo(context.Background())
+		}
+		if err != nil {
+			_ = st.Close()
+			return nil, err
+		}
+		return st, nil
+	})
+}
+
+// demoTestServer is jobTestServer(t, true) with the demo already seeded
+// (12 s under -race when seeded per test), on the test's own writable copy
+// of the demo template. A second seedDemo on it is a no-op.
+// TestDemoMakesEachJobsEndpointUseful still seeds from scratch.
+func demoTestServer(t *testing.T) *Server {
+	t.Helper()
+	return jobTestServerOn(t, true, func(path string) (*store.Store, error) {
+		tpl, err := demoTemplatePath()
+		if err != nil {
+			return nil, err
+		}
+		return openTemplateStore(tpl, path)
+	})
 }
 
 // openTemplateStore copies the template at tpl to path (which must not exist

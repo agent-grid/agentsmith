@@ -8,7 +8,7 @@ import (
 )
 
 func TestDemoShowsEveryDriftAndARefusal(t *testing.T) {
-	s := jobTestServer(t, true)
+	s := demoTestServer(t)
 	if err := s.seedDemo(t.Context()); err != nil {
 		t.Fatal(err)
 	}

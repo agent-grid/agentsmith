@@ -43,7 +43,7 @@ func TestProviderUsage(t *testing.T) {
 // rows, and the fleet part is the fleet jobs' minutes, on the demo's mix of
 // providers, in every Overview window.
 func TestRunnerMinutesAddUp(t *testing.T) {
-	s := jobTestServer(t, true)
+	s := demoTestServer(t)
 	if err := s.seedDemo(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestProviderRulesPatchReclassifies(t *testing.T) {
 // jobs, as providers and jobs do: it still adds up, matches them, is not in
 // fleet_wide, and fleet_summary with the same repos agrees (SPEC §7.1).
 func TestRunnerMinutesFollowTheFilter(t *testing.T) {
-	s := jobTestServer(t, true)
+	s := demoTestServer(t)
 	if err := s.seedDemo(t.Context()); err != nil {
 		t.Fatal(err)
 	}
