@@ -229,3 +229,5 @@ func launchRunner() error { return errors.New("console launcher requires Windows
 
 func wrapperRecordPath(root string) string { return filepath.Join(root, pidFile) }
 func unregisterMarker(root string) string  { return filepath.Join(root, ".agentsmith-unregistered") }
+
+func pinExtractionDirectory(string) (func(), error) { return func() {}, nil }

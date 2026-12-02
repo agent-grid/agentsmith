@@ -729,7 +729,8 @@ func TestProvisionJobMatches(t *testing.T) {
 		{"CI", "gpu", `["self-hosted","gpu"]`},                      // no
 		{"Lint", "lint", `["ubuntu-latest"]`},                       // hosted: no
 		{"Release", "build-linux", `["self-hosted","linux","x64"]`}, // matches, release lane
-		{"Docs", "mac", `["self-hosted","macOS"]`},                  // other platform: no
+		{"CI", "windows", `["self-hosted","Windows","X64"]`},
+		{"Docs", "mac", `["self-hosted","macOS"]`}, // other platform: no
 	} {
 		if _, err := e.st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, workflow_name, name, status, conclusion, created_at, labels_json)
 			VALUES (?, 1, 'acme/web', ?, ?, 'completed', 'success', ?, ?)`, 300+i, j.wf, j.name, now.Add(-time.Hour).Unix(), j.labels); err != nil {
@@ -749,7 +750,11 @@ func TestProvisionJobMatches(t *testing.T) {
 	if len(jm.Items) != 3 || jm.Items[1].Job != "overflow" {
 		t.Fatalf("overflow-ci: %+v", jm.Items)
 	}
-	e.mustStatus(http.StatusBadRequest, "GET", "/api/ui/repos/acme/web/job-matches?platform=windows/amd64", nil)
+	jm = decode[api.JobMatches](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/repos/acme/web/job-matches?platform=windows/amd64", nil))
+	if len(jm.Items) != 1 || jm.Items[0].Job != "windows" || jm.ReleaseLane {
+		t.Fatalf("Windows job matches: %+v", jm)
+	}
+	e.mustStatus(http.StatusBadRequest, "GET", "/api/ui/repos/acme/web/job-matches?platform=windows/386", nil)
 	e.mustStatus(http.StatusBadRequest, "GET", "/api/ui/repos/acme/web/job-matches?label=release-x&platform=linux/amd64", nil)
 
 	f := &fakeGitHubRepo{visibility: "private"}

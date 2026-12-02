@@ -23,6 +23,11 @@ func extractZIP(archive, destination string) error {
 	if len(z.File) > 50000 {
 		return errors.New("excessive runner archive entries")
 	}
+	release, err := pinExtractionDirectory(destination)
+	if err != nil {
+		return err
+	}
+	defer release()
 	root, err := os.OpenRoot(destination)
 	if err != nil {
 		return err

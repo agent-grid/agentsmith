@@ -129,6 +129,11 @@ func privateIntegrity(sid *windows.SID) bool {
 func publishSettings(root string) error {
 	// Copy only the runner's own registration records. Each destination must
 	// be a new regular file beneath the opened job layout.
+	release, err := pinDirectories(root)
+	if err != nil {
+		return err
+	}
+	defer release()
 	live, err := os.OpenRoot(root)
 	if err != nil {
 		return err

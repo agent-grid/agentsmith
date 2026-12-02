@@ -338,10 +338,29 @@ func runHostRequest(ctx context.Context, home string, q hostRequest, k *Keeper) 
 	if err != nil {
 		return r, err
 	}
+	root := ManagedRoot(home, q.Name)
 	if managedIndex(cfg, q.Name) < 0 {
+		if q.Op == "remove" {
+			// A successful reply may be lost between the two services.
+			// Acknowledge a retry only after checking that the managed
+			// directory, its Job Object members and runner processes are gone.
+			if _, statErr := os.Lstat(root); errors.Is(statErr, os.ErrNotExist) {
+				members, e := jobMembers(root)
+				if e != nil {
+					return r, e
+				}
+				activity := removal{list: managementProcesses}
+				listener, busy, e := activity.runnerActivity(ctx, root)
+				if e != nil {
+					return r, e
+				}
+				if len(members) == 0 && !listener && !busy {
+					return r, nil
+				}
+			}
+		}
 		return r, errors.New("unknown runner")
 	}
-	root := ManagedRoot(home, q.Name)
 	switch q.Op {
 	case "remove":
 		err = removal{managementProcesses, stopWrapper, unregisterRunner}.run(ctx, home, q.Name, q.Token, false, io.Discard)
@@ -408,7 +427,14 @@ func hostAdd(ctx context.Context, home string, spec api.RunnerSpec, indexes []in
 	return r.Added, err
 }
 func hostRemove(ctx context.Context, home, name, token string) error {
-	_, err := hostCall(ctx, hostRequest{Op: "remove", Name: name, Token: token})
+	cfg, err := config.Load(home)
+	if err != nil {
+		return err
+	}
+	if managedIndex(cfg, name) < 0 {
+		return errors.New("runner is not managed by agentsmith")
+	}
+	_, err = hostCall(ctx, hostRequest{Op: "remove", Name: name, Token: token})
 	if err != nil {
 		return err
 	}

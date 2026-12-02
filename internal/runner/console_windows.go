@@ -165,7 +165,14 @@ func launchRunner() error {
 	if err != nil {
 		return err
 	}
+	// Select the upstream batch launcher by default. The VM can compare
+	// direct Listener behavior using the same console, token and Job Object.
+	const useBatchLauncher = true
+	entry := `"` + filepath.Join(root, configEntry) + `" run`
+	if useBatchLauncher {
+		entry = `"` + filepath.Join(root, "run.cmd") + `"`
+	}
 	cmd := exec.Command(filepath.Join(sys, "cmd.exe"))
-	cmd.SysProcAttr = &syscall.SysProcAttr{NoInheritHandles: true, CmdLine: windows.EscapeArg(cmd.Path) + ` /d /v:off /s /c ""` + filepath.Join(root, "run.cmd") + `" >>agentsmith-run.log 2>&1"`}
+	cmd.SysProcAttr = &syscall.SysProcAttr{NoInheritHandles: true, CmdLine: windows.EscapeArg(cmd.Path) + ` /d /v:off /s /c "` + entry + ` >>agentsmith-run.log 2>&1"`}
 	return cmd.Run()
 }

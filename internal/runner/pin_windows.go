@@ -45,3 +45,5 @@ func pinDirectories(path string) (func(), error) {
 	}
 	return release, nil
 }
+
+func pinExtractionDirectory(path string) (func(), error) { return pinDirectories(path) }
