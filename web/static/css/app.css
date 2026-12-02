@@ -518,3 +518,28 @@ tr.not-serving:hover > td:not(.keep-contrast), tr.not-serving:focus-within > td:
 .chart-summary-part { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 /* Why a waiting group waits (#187): its match and idle lines under the row. */
 .att-detail { flex-basis: 100%; margin: -2px 0 2px 26px; color: var(--as-text-muted); font-size: 12px; line-height: 1.45; }
+
+/* Overview, longer windows (SPEC §7): the job-history note, the 7-day
+   sample label and the daily queue time chart. */
+.history-note { gap: 8px; color: var(--as-text); }
+.history-note svg { color: var(--as-text-muted); flex: none; }
+.samples-kept { color: var(--as-text-muted); }
+.trend-panel .chart-summary { margin-bottom: 6px; }
+.queue-trend .trend-line { fill: none; stroke-linejoin: round; stroke-linecap: round; }
+.queue-trend .trend-line.p50 { stroke: var(--as-chart-line); stroke-width: 2.25; }
+.queue-trend .trend-line.p95 { stroke: var(--as-running); stroke-width: 1.75; }
+.queue-trend .trend-line.p99 { stroke: var(--as-warn); stroke-width: 1.5; stroke-dasharray: 4 3; }
+.queue-trend .trend-dot.p50 { fill: var(--as-chart-line); }
+.queue-trend .trend-dot.p95 { fill: var(--as-running); }
+.queue-trend .trend-dot.p99 { fill: var(--as-warn); }
+.queue-trend .trend-n { fill: var(--as-chart-online); }
+.queue-trend .trend-n.partial { opacity: 0.55; }
+.queue-trend .nohist { fill: var(--as-sunken); }
+.queue-trend text.nohist-label { fill: var(--as-text-muted); font-family: var(--as-font-sans); font-size: 11px; }
+.queue-trend .trend-hit:hover { fill: color-mix(in srgb, var(--as-text) 6%, transparent); }
+.swatch.trend-p50 { background: var(--as-chart-line); height: 2px; }
+.swatch.trend-p95 { background: var(--as-running); height: 2px; }
+.swatch.trend-p99 { height: 0; border-radius: 0; border-top: 2px dashed var(--as-warn); }
+.swatch.trend-n { background: var(--as-chart-online); border: 1px solid var(--as-border-strong); }
+.queue-trend text.lane-label { font-family: var(--as-font-sans); fill: var(--as-text-muted); }
+.samples-kept-line { margin-bottom: 4px; }

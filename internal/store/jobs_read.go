@@ -528,3 +528,54 @@ func (s *Store) MachinesServing(ctx context.Context, repos []string, from time.T
 	}
 	return out, rows.Err()
 }
+
+// OldestJob is when the oldest job record was created (of repos, when
+// given: canonical lower-case names), or nil with none: where the
+// dashboard's job history starts (SPEC.md §5.2). Skipped jobs count: they
+// are still history GitHub reported.
+func (s *Store) OldestJob(ctx context.Context, repos ...string) (*time.Time, error) {
+	query, args := `SELECT MIN(created_at) FROM jobs`, []any{}
+	if len(repos) > 0 {
+		query += ` WHERE repo IN (` + strings.TrimSuffix(strings.Repeat("?,", len(repos)), ",") + `)`
+		for _, r := range repos {
+			args = append(args, strings.ToLower(r))
+		}
+	}
+	var oldest sql.NullInt64
+	if err := s.DB.QueryRowContext(ctx, query, args...).Scan(&oldest); err != nil {
+		return nil, err
+	}
+	return NullTime(oldest), nil
+}
+
+// FleetStartsByDay counts the fleet jobs (not skipped) that started in
+// [from, to], per day since origin (index (started_at − origin) / 24 h),
+// whenever they were created: selected by start time alone, so a job
+// created long before the window (a stale or long-queued record) that
+// starts inside it counts (SPEC.md §5.2, Overview.queue_trend
+// jobs_started). repos: the project filter, canonical names.
+func (s *Store) FleetStartsByDay(ctx context.Context, origin, from, to time.Time, repos ...string) (map[int]int, error) {
+	filter := ""
+	args := []any{origin.Unix(), from.Unix(), to.Unix()}
+	if len(repos) > 0 {
+		filter = " AND repo IN (" + strings.TrimSuffix(strings.Repeat("?,", len(repos)), ",") + ")"
+		for _, r := range repos {
+			args = append(args, strings.ToLower(r))
+		}
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT (started_at-?)/86400, COUNT(*) FROM jobs
+	WHERE started_at BETWEEN ? AND ? AND conclusion<>'skipped' AND ran_on='fleet'`+filter+` GROUP BY 1`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := make(map[int]int)
+	for rows.Next() {
+		var i, n int
+		if err := rows.Scan(&i, &n); err != nil {
+			return nil, err
+		}
+		counts[i] = n
+	}
+	return counts, rows.Err()
+}

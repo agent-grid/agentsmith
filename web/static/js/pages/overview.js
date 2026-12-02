@@ -1,7 +1,13 @@
 // Overview: is the fleet healthy, how busy is it, are jobs waiting.
 // Layout: attention rows (only when something is wrong), a "Live now" tile
-// row, a tile row for the picked window, the runners chart, the live jobs
-// table and recent completed jobs. Definitions sit behind InfoTips.
+// row, a tile row for the picked window, the daily queue time (windows of
+// 14 days and more), the runners chart, the live jobs table and recent
+// completed jobs. Definitions sit behind InfoTips.
+//
+// Windows past 7 days (SPEC.md §7): job numbers cover the whole window;
+// utilization, coverage and the runners chart cover the last 7 days (machine
+// samples are kept 7 days) and say so; a window that starts before job
+// history says where history starts.
 import { h, fmtPct, fmtDur, fmtNum, isNum, ago, elapsed } from '../dom.js';
 import { api } from '../api.js';
 import { runnerStates, runnerSummary, waitingSummary, runnerChartHasData, legend, chartSlot, dataToggle } from '../charts.js';
@@ -18,6 +24,24 @@ import { groupWords, reservedWords, RESERVED_RULE, fleetGroups, askWords, whyLin
   tileWords, tileIdleWords, causeText, queueRowsPlan } from '../waiting.js';
 import { alertWords, alertKind } from '../pressure.js';
 import { consentLines } from '../consent.js';
+import { lucide } from '../icons/lucide.js';
+import { trendSummary, trendChart, trendData, daysBeforeHistory, TREND_SERIES } from '../queuetrend.js';
+
+// The Overview's windows; the server says which it offers now (90d once job
+// history reaches back 60 days, Overview.windows).
+const OVERVIEW_WINDOWS = ['1h', '24h', '7d', '14d', '30d', '90d'];
+const WINDOW_DAYS = { '7d': 7, '14d': 14, '30d': 30, '90d': 90 };
+// Drill-downs to the Jobs page carry the Overview's window; Jobs goes back
+// 30 days, so past that they open its last 30 days and say so.
+function jobsLink(win) {
+  const ok = ui.WINDOWS.includes(win);
+  return { win: ok ? win : '30d', note: ok ? null : 'opens the Jobs page for the last 30 days, its longest window' };
+}
+// The window's length in ms.
+const WINDOW_MS = { '1h': 3600e3, '24h': 86400e3, '7d': 7 * 86400e3, '14d': 14 * 86400e3, '30d': 30 * 86400e3, '90d': 90 * 86400e3 };
+// Sample-based numbers cover less than the window (Overview.sample_window).
+const shortSamples = (d, win) => !!d.sample_window && d.sample_window !== win;
+const SAMPLES_KEPT = 'machine samples kept 7 days';
 
 export const refreshMs = 10000;
 export const title = () => 'Overview';
@@ -34,7 +58,7 @@ const UTIL_THRESHOLD = 70;
 // Telemetry coverage below this gets a "low" flag.
 const LOW_COVERAGE = 80;
 
-const WINDOW_WORDS = { '1h': 'Last hour', '24h': 'Last 24h', '7d': 'Last 7 days' };
+const WINDOW_WORDS = { '1h': 'Last hour', '24h': 'Last 24h', '7d': 'Last 7 days', '14d': 'Last 14 days', '30d': 'Last 30 days', '90d': 'Last 90 days' };
 
 // "12", or "200+" when the live list hit the cap and counts are lower bounds.
 function liveCount(n, capped) {
@@ -47,7 +71,7 @@ const MAX_DETAIL_FETCHES = 8;
 export async function load(ctx) {
   const sel = await projects.selection(ctx);
   const [ov, machines] = await Promise.all([
-    api.overview(ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS), sel.repos),
+    api.overview(ui.windowOf(ctx, '24h', OVERVIEW_WINDOWS), sel.repos),
     api.machines().then(r => r.items || [], () => null),
   ]);
   // A machine with a drain has its own Draining row: its stopped runners
@@ -379,9 +403,10 @@ function shareOf(d) {
 function providersPanel(d, win) {
   const { providers, totalS } = minutesSplit(d);
   if (!providers.length) return null;
-  const jobsHref = p => `#/jobs?window=${encodeURIComponent(win)}&provider=${encodeURIComponent(p.provider)}`;
+  const jl = jobsLink(win);
+  const jobsHref = p => `#/jobs?window=${encodeURIComponent(jl.win)}&provider=${encodeURIComponent(p.provider)}`;
   const cols = [
-    { label: 'Provider', cell: p => h('a', { href: jobsHref(p) }, p.name || providerName(p.provider)) },
+    { label: 'Provider', cell: p => h('a', { href: jobsHref(p), title: jl.note }, p.name || providerName(p.provider)) },
     { label: 'Jobs', num: true, cell: p => (isNum(p.jobs) ? fmtNum(p.jobs, 0) : kit.dash()) },
     { label: 'Minutes', num: true, cell: p => minText(p.secs) },
     { label: 'Share of runner minutes', num: true, cell: p => shareText(p.secs, totalS) || kit.dash() },
@@ -411,14 +436,15 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
   const top = outsideS > 0 ? topProviderName(providers) : '';
   // Most runner minutes outside the fleet: flagged beside the value, like
   // utilization above its mark, so the line below stays one line.
+  const short = shortSamples(d, win);
   return kit.statRow({
     title: WINDOW_WORDS[win] || win,
-    right: ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS),
+    right: ui.windowPicker(ctx, win, d.windows && d.windows.length ? d.windows : OVERVIEW_WINDOWS.slice(0, 5)),
     tiles: [
       kit.statTile({
         // Under a filter the title names it, like the chip.
         label: scope ? `Fleet jobs · ${scope}` : 'Fleet jobs', value: isNum(j.count) ? fmtNum(j.count) : null,
-        href: `#/jobs?window=${encodeURIComponent(win)}&provider=fleet`,
+        href: `#/jobs?window=${encodeURIComponent(jobsLink(win).win)}&provider=fleet`, hrefNote: jobsLink(win).note,
         sub: isNum(j.success_pct) ? [h('span', { class: 'mono' }, fmtPct(j.success_pct, 1)), ' success'] : null,
         info: 'Jobs that ran on this fleet. Success: success ÷ (success + failure + timed out); cancelled is left out.',
       }),
@@ -428,15 +454,19 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
         info: 'Queue time: from GitHub creating a job to a runner starting it. Fleet jobs created in this window that have started. The 95th and 99th percentiles are over the same jobs.',
       }),
       kit.statTile({
-        label: 'Fleet utilization', tag: fw(), value: isNum(util) ? fmtNum(util, 0) : null, unit: '%',
+        label: 'Fleet utilization', tag: [fw(), short ? h('span', { class: 'fleet-wide', 'data-scope': 'samples-7d', title: `Utilization and coverage cover the last 7 days: ${SAMPLES_KEPT}.` }, 'last 7 days') : null],
+        value: isNum(util) ? fmtNum(util, 0) : null, unit: '%',
         flag: utilHot ? ui.flag('warn', `above ${UTIL_THRESHOLD}%`) : null,
-        sub: ['Telemetry coverage ', h('span', { class: 'mono' }, isNum(d.coverage_pct) ? fmtPct(d.coverage_pct, 0) : kit.dash()),
+        // One line at 1280, so the row keeps its height.
+        sub: [short ? h('span', { class: 'samples-kept' }, 'Samples kept 7 days · ') : null,
+          short ? 'coverage ' : 'Telemetry coverage ', h('span', { class: 'mono' }, isNum(d.coverage_pct) ? fmtPct(d.coverage_pct, 0) : kit.dash()),
           lowCov ? pill('warn', 'low') : null],
         meter: kit.gauge({ value: util, threshold: UTIL_THRESHOLD, label: 'Fleet utilization' }),
         info: [
           'Busy runner time ÷ online runner time, from machine samples.',
           `The mark is ${UTIL_THRESHOLD}%: above it, jobs start to queue.`,
           'Telemetry coverage: share of time with samples, across machines that checked in or sent samples in this window. A machine silent for the whole window is not counted.',
+          'Machine samples are kept 7 days: for a longer window, utilization and coverage cover its last 7 days, never zeros for the rest.',
         ],
       }),
       // One split card: the fleet's minutes, then the minutes outside it
@@ -533,7 +563,9 @@ function waitingWords(ws, unit) {
 }
 
 function runnersChart(ctx, d, win, fw = () => null) {
-  const words = (WINDOW_WORDS[win] || win).toLowerCase();
+  // Past 7 days the chart is the last 7 days: samples go no further back.
+  const short = shortSamples(d, win);
+  const words = (WINDOW_WORDS[short ? d.sample_window : win] || win).toLowerCase();
   const pts = d.timeseries || [];
   // Draw the chart if any bucket has runner data or a CPU reading (a
   // sampled fleet with zero runners online is a real zero series), or jobs
@@ -545,12 +577,15 @@ function runnersChart(ctx, d, win, fw = () => null) {
   const box = h('div');
   const fmtT = t => new Date(t).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
   const filterNote = fw() ? h('span', { class: 'muted small', 'data-scope': 'chart-fleet-wide' }, 'Runners and CPU: ', projects.fleetWide(), ' · jobs: filtered') : null;
+  // Under the header, so the header (legend, View data) stays one line.
+  const keptNote = short ? h('div', { class: 'muted small samples-kept-line', 'data-scope': 'chart-samples-7d' },
+    `The last 7 days: ${SAMPLES_KEPT}.`) : null;
   const head = [h('h2', null, `Runners · ${words}`), filterNote,
     kit.infoTip([`Averages over ${bucket} buckets.`, 'Online: runners with a listener up. Busy: runners running a job.', 'Outside fleet (dashed): jobs running on any other provider, from GitHub job times.', 'Idle, can\'t take waiting jobs (hatched, over the online band): while jobs wait, idle runners that match none of them. Only the rest of the idle band is spare capacity for them.', 'Jobs waiting (lane below, its own scale): most jobs waiting for a runner at once, from queue samples.', 'Hatched: no data, not zero.'], { label: 'About the runners chart', key: 'runners-chart' })];
   if (!has) {
     const act = d.machines.total === 0
       ? { label: 'Add machine', href: ADD_MACHINE_HREF, icon: 'plus', small: true }
-      : win !== '7d' ? { label: 'Show 7 days', onClick: () => ctx.setQuery({ window: '7d' }), small: true }
+      : win !== '7d' && !short ? { label: 'Show 7 days', onClick: () => ctx.setQuery({ window: '7d' }), small: true }
         : { label: 'View machines', href: '#/machines', small: true };
     return panelWith(head, null, kit.emptyState({ text: `No runner samples in the ${words}.`, action: act, inline: true }), true);
   }
@@ -600,8 +635,45 @@ function runnersChart(ctx, d, win, fw = () => null) {
     tip,
   })));
   const legendRow = legend([['online', 'Online'], ['busy', 'Busy'], ['idle', 'Idle'], ['cant', 'Idle, can\'t take waiting jobs'], ['outside', outsideLabel(outsideProviders(d))], ['waiting', 'Jobs waiting'], ['nodata', 'No data']]);
-  const panel = panelWith(head, [legendRow, data.button], [runnersSummary(sum, total, stepS, ws), box, data.box]);
+  const panel = panelWith(head, [legendRow, data.button], [keptNote, runnersSummary(sum, total, stepS, ws), box, data.box]);
   panel.draw = draw;
+  return panel;
+}
+
+// "Job history starts 21 Nov": the window reaches back before the oldest
+// job record, so it holds fewer days of jobs than its name (SPEC.md §7).
+function historyNote(d, win) {
+  if (!d.history_start || !WINDOW_MS[win]) return null;
+  const start = Date.parse(d.history_start);
+  const now = Date.now();
+  if (!isNum(start) || start <= now - WINDOW_MS[win]) return null;
+  const date = new Date(start).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  const held = Math.max(0, (now - start) / 86400e3);
+  const days = WINDOW_DAYS[win];
+  const span = days ? ` This window holds ${held < 1 ? 'less than a day' : `${Math.round(held)} of its ${days} days`} of jobs.` : '';
+  return h('div', { class: 'statusline history-note', role: 'note', 'data-scope': 'history-note' },
+    lucide('info', { size: 14 }), h('span', null, h('strong', null, `Job history starts ${date}.`), span));
+}
+
+// Queue time per day: the main view at 14 days and more (Overview.queue_trend).
+function queueTrendPanel(d, win) {
+  const days = d.queue_trend || [];
+  if (!days.length) return null;
+  const words = (WINDOW_WORDS[win] || win).toLowerCase();
+  const box = h('div', { class: 'trend-box' });
+  const data = trendData(days);
+  const before = daysBeforeHistory(days, d.history_start);
+  const legendRow = legend([...TREND_SERIES].reverse().map(sr => [`trend-${sr.cls}`, sr.label]).concat([['trend-n', 'Fleet jobs per day']]));
+  const head = [h('h2', null, `Queue time per day · ${words}`), kit.infoTip([
+    'Queue time: from GitHub creating a job to a runner starting it, for fleet jobs (the same jobs as the queue tile), by the UTC day each was created.',
+    'The slowest day is the whole day (not today) with at least 20 fleet jobs whose 95th percentile was highest.',
+    'Median, 95th and 99th percentile per day, on a log scale (1s, 10s, 1m, 10m, 1h): seconds and minutes both stay readable. The bars below are how many jobs each day had.',
+    'A day without jobs is a gap, never zero. The first and last days are partial.',
+    before ? 'Shaded: before job history starts, no records.' : 'Job records are kept indefinitely; machine samples 7 days.',
+  ], { label: 'About queue time per day', key: 'queue-trend' })];
+  const panel = panelWith(head, [legendRow, data.button], [trendSummary(days, d.jobs), box, data.box]);
+  panel.classList.add('trend-panel');
+  panel.draw = () => chartSlot(box, b => b.appendChild(trendChart(b, days, { historyStart: d.history_start })));
   return panel;
 }
 
@@ -689,6 +761,13 @@ export function view(ctx, data) {
 
   main.appendChild(liveRow(d, ls, fw));
   main.appendChild(windowRow(ctx, d, win, fw, sel && sel.repos.length ? projects.label(sel.repos) : ''));
+  const history = historyNote(d, win);
+  if (history) main.appendChild(history);
+  const trend = queueTrendPanel(d, win);
+  if (trend) {
+    main.appendChild(trend);
+    trend.draw();
+  }
   const chart = main.appendChild(runnersChart(ctx, d, win, fw));
   if (chart.draw) chart.draw();
   const byProvider = providersPanel(d, win);
@@ -701,7 +780,9 @@ export function view(ctx, data) {
     ls.live.length ? liveTable(ls.live) : kit.emptyState({ text: 'Nothing running or waiting.', action: { label: 'View jobs', href: '#/jobs', small: true }, inline: true }),
     true));
 
-  const allJobs = kit.action({ label: 'View all jobs', href: `#/jobs?window=${encodeURIComponent(win)}`, icon: 'arrow-right', small: true });
+  // The Jobs page goes back 30 days.
+  const jl = jobsLink(win);
+  const allJobs = kit.action({ label: jl.note ? 'View jobs, last 30 days' : 'View all jobs', href: `#/jobs?window=${encodeURIComponent(jl.win)}`, icon: 'arrow-right', small: true });
   let recentBody;
   if (recent.length) recentBody = recentTable(recent);
   else if (!d.github.configured) recentBody = kit.emptyState({ text: 'No jobs yet.', action: { label: 'Connect GitHub', href: CONNECT_HREF, small: true }, inline: true });

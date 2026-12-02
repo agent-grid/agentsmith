@@ -51,8 +51,8 @@ func (s *Server) mcpFleetTools() []mcp.Tool {
 			Description: "Machines and runners by state, jobs in the window with success rate, utilization, queue p50/p95/p99, " +
 				"hosted minutes, agent drift, draining machines and the GitHub sync state. Start here.",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
-				"window": mcp.WindowArg("24h", "1h", "24h", "7d", "14d", "30d").With("description",
-					"Time window; default 24h. 14d and 30d are answered for 7d, jobs included (the dashboard's overview window); the result echoes the window used."),
+				"window": mcp.WindowArg("24h", "1h", "24h", "7d", "14d", "30d", "90d").With("description",
+					"Time window; default 24h. Job numbers cover the whole window; utilization and coverage cover at most the last 7 days (sample_window), since machine samples are kept 7 days. history_start says where job history begins; 14d and longer add a daily queue_trend."),
 				"repos": mcpReposArg.With("description",
 					"Watched repos (owner/repo), at most 20: job numbers count only them; machine, runner and utilization numbers stay fleet-wide and are listed in fleet_wide."),
 			}),
@@ -133,10 +133,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 	if a.Window == "" {
 		a.Window = "24h"
 	}
-	window, d := a.Window, windows[a.Window]
-	if d > windows["7d"] {
-		window, d = "7d", windows["7d"]
-	}
+	window, d := a.Window, overviewWindows[a.Window]
 	// The overview and the attention count below (whose load check is a
 	// 7-day capacity) see one instant and share one 7-day sample read; the
 	// overview's window is cut from it (issue #189).
@@ -168,6 +165,12 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		ServerVersion: api.Version,
 		Repos:         cleanRepos(ov.Repos),
 		FleetWide:     mcpFleetWide(ov.FleetWide),
+		SampleWindow:  ov.SampleWindow,
+		HistoryStart:  mcp.TimePtr(ov.HistoryStart),
+	}
+	for _, q := range ov.QueueTrend {
+		out.QueueTrend = append(out.QueueTrend, mcp.QueueDay{Day: q.Day, JobsStarted: q.JobsStarted, N: q.N,
+			P50S: mcp.Seconds(q.P50S), P95S: mcp.Seconds(q.P95S), P99S: mcp.Seconds(q.P99S), Partial: q.Partial})
 	}
 	// The overview's "configured" is the legacy poll token; the sync state
 	// uses the effective credential (an app connection counts).

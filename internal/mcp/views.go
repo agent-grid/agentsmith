@@ -109,6 +109,25 @@ type FleetSummary struct {
 	Repos     []string `json:"repos,omitempty"`
 	FleetWide []string `json:"fleet_wide,omitempty"`
 	Waiting   Waiting  `json:"waiting"`
+	// SampleWindow is the span of utilization_pct and coverage_pct: the
+	// window up to 7d, else the last 7 days (samples are kept 7 days).
+	SampleWindow string `json:"sample_window"`
+	// HistoryStart is when the oldest job record was created; absent with
+	// none. A window starting before it holds less history than its name.
+	HistoryStart *Time `json:"history_start,omitempty"`
+	// QueueTrend is the daily queue time, for windows of 14d and more.
+	QueueTrend []QueueDay `json:"queue_trend,omitempty"`
+}
+
+// QueueDay is one UTC day of fleet_summary's queue_trend.
+type QueueDay struct {
+	Day         string `json:"day"`
+	JobsStarted int    `json:"jobs_started"`
+	N           int    `json:"n"`
+	P50S        *int64 `json:"p50_s,omitempty"` // absent when N is 0
+	P95S        *int64 `json:"p95_s,omitempty"`
+	P99S        *int64 `json:"p99_s,omitempty"`
+	Partial     bool   `json:"partial,omitempty"`
 }
 
 // Cut implements Pager: the last waiting group goes; the counts stay.
@@ -371,7 +390,16 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		}, "repo", "labels", "jobs", "oldest_wait_s", "hosted", "eligible", "eligible_busy", "possible"), "By repo and label set, oldest first."),
 		"truncated": Bool("Groups or labels left out: more than 20 groups, a group over 8 labels, or groups dropped to fit the 64 KiB result. The counts above always cover every waiting job."),
 	}, "jobs", "idle_runners", "idle_can_take", "idle_possible", "idle_cant_take", "idle_cant_take_reserved", "idle_cant_take_labels", "idle_cant_take_scope", "groups"),
-}, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "runner_minutes", "agents", "draining", "github", "server_version", "waiting")
+	"sample_window": Str("The span of utilization_pct and coverage_pct: the window up to 7d, else 7d (the last 7 days; machine samples are kept 7 days)."),
+	"history_start": timeS("When the oldest job record was created (of the filtered repos with repos); absent with none. A window starting earlier holds less job history than its name."),
+	"queue_trend": Arr(Obj(map[string]Schema{
+		"day":          Str("UTC date, YYYY-MM-DD."),
+		"jobs_started": Int("Fleet jobs that started that day (UTC), whenever they were created."),
+		"n":            Int("Fleet jobs created that day (UTC) that have started: the count behind p50_s, p95_s and p99_s."),
+		"p50_s":        Int("Absent when n is 0: no data, not 0."), "p95_s": Int(""), "p99_s": Int(""),
+		"partial": Bool("The day is cut by the window's start, or is today."),
+	}, "day", "jobs_started", "n"), "Daily queue time, oldest first; for windows of 14d and more."),
+}, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "runner_minutes", "agents", "draining", "github", "server_version", "waiting", "sample_window")
 
 // MachineRowSchema is one list_machines item.
 var MachineRowSchema = Obj(map[string]Schema{

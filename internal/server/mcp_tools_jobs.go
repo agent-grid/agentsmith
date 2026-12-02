@@ -90,7 +90,7 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 		},
 		{
 			Name: "capacity", Title: "Capacity", Heavy: true,
-			Description: "Per pool and fleet-wide: merges a day, runner minutes per merge, load at the target, headroom, peak-hour utilization, workflow wall time, and hints as fixed codes. target_merges_per_day is a what-if, never saved.",
+			Description: "Per pool and fleet-wide: merges a day, runner minutes per merge, load at the target, headroom, peak-hour utilization, workflow wall time, and hints as fixed codes. target_merges_per_day is a what-if, never saved. Built from machine samples, kept 7 days: 14d and 30d are answered for the last 7 days, and effective_window says so (window echoes the request).",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"window":                mcp.WindowArg("7d", allWindows...),
 				"target_merges_per_day": mcp.Num("What-if target.").With("minimum", 0, "maximum", 100000),
@@ -641,14 +641,12 @@ func (s *Server) toolCapacity(ctx context.Context, raw json.RawMessage) (any, in
 		return nil, 0, err
 	}
 	window, d := windowOr(a.Window, "7d")
-	if d > windows["7d"] {
-		window, d = "7d", windows["7d"]
-	}
-	c, err := s.computeCapacity(ctx, window, d, a.Target, repos...)
+	eff, ed := sampleSpan(window, d)
+	c, err := s.computeCapacity(ctx, eff, ed, a.Target, repos...)
 	if err != nil {
 		return nil, 0, err
 	}
-	out := mcp.Capacity{AsOf: mcp.Time(s.mcpNow()), Window: c.Window, TargetMergesPerDay: mcp.Dec(c.MergesPerDayTarget),
+	out := mcp.Capacity{AsOf: mcp.Time(s.mcpNow()), Window: window, EffectiveWindow: c.EffectiveWindow, TargetMergesPerDay: mcp.Dec(c.MergesPerDayTarget),
 		Fleet: pool(c.Fleet), Pools: []mcp.Pool{}, WallWorkflow: mcp.Clean(c.WallWorkflow), WallP95S: mcp.Seconds(c.WallP95S),
 		Hints: []mcp.HintCode{}, Repos: cleanRepos(c.Repos), FleetWide: mcpCapacityFleetWide(c.FleetWide)}
 	if p := c.Project; p != nil {

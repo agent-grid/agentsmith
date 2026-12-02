@@ -198,8 +198,10 @@ const (
 
 // Capacity is capacity's result.
 type Capacity struct {
-	AsOf               Time       `json:"as_of"`
-	Window             string     `json:"window"`
+	AsOf   Time   `json:"as_of"`
+	Window string `json:"window"` // as requested
+	// EffectiveWindow is the span the numbers cover: at most 7d (samples).
+	EffectiveWindow    string     `json:"effective_window"`
 	TargetMergesPerDay Dec        `json:"target_merges_per_day"`
 	Fleet              Pool       `json:"fleet"`
 	Pools              []Pool     `json:"pools"`
@@ -531,8 +533,10 @@ var poolSchema = Obj(map[string]Schema{
 
 // CapacitySchema is capacity's outputSchema.
 var CapacitySchema = Obj(map[string]Schema{
-	"as_of": timeS("Server time."), "window": Str(""), "target_merges_per_day": Num(""),
-	"fleet": poolSchema, "pools": Arr(poolSchema, ""),
+	"as_of": timeS("Server time."), "window": Str("The window asked for."),
+	"effective_window":      Str("The span every number covers: the window up to 7d, else 7d (the last 7 days; machine samples are kept 7 days)."),
+	"target_merges_per_day": Num(""),
+	"fleet":                 poolSchema, "pools": Arr(poolSchema, ""),
 	"wall_workflow": Untrusted("Busiest pull request workflow."), "wall_p95_s": Int(""),
 	"hints": Arr(Obj(map[string]Schema{
 		"code": Enum("", HintLoadOver70, HintPeakOver85, HintSingleMachine, HintQueueOver120, HintWallOver600, HintOutsideFleet, HintUnknown),
@@ -545,7 +549,7 @@ var CapacitySchema = Obj(map[string]Schema{
 		"runner_minutes_share_pct": Num("Their share of the fleet's runner minutes used."),
 		"load_pts":                 Num("Their part of fleet.load_pct."),
 	}, "merges_per_day_observed", "runner_minutes_per_day_used"),
-}, "as_of", "window", "target_merges_per_day", "fleet", "pools", "hints")
+}, "as_of", "window", "effective_window", "target_merges_per_day", "fleet", "pools", "hints")
 
 // RecentFailuresSchema is recent_failures's outputSchema.
 var RecentFailuresSchema = Obj(map[string]Schema{

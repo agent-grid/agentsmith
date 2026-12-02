@@ -486,6 +486,32 @@ function jobsFor(only) {
   return { count: 0, success_pct: null, minutes: 0, queue_p50_s: null, queue_p95_s: null, queue_p99_s: null, duration_p50_s: null, duration_p95_s: null };
 }
 
+// The fixture's job history starts 9 days ago (SPEC.md §7 "Job history
+// starts"): longer windows show the note and gaps before it.
+const HISTORY_MS = 9 * DAY;
+export const waitingHistoryStart = now => iso(now - HISTORY_MS);
+
+// Overview.queue_trend for the fixture, for windows of 14 days and more
+// (winMs): one entry per UTC day, gaps before job history starts, steady
+// days after it around the fixture's own percentiles (deterministic).
+export function waitingTrend(winMs, now, only = null) {
+  if (winMs < 14 * DAY) return [];
+  const j = jobsFor(only);
+  const dayOf = t => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); };
+  const from = now - winMs, first = dayOf(from), last = dayOf(now), start = now - HISTORY_MS;
+  const out = [];
+  for (let t = first; t <= last; t += DAY) {
+    const live = j.count > 0 && t + DAY > start;
+    const f = 0.8 + ((Math.floor(t / DAY) * 37) % 9) / 20; // 0.8 to 1.2, the same for a day at any window
+    const n = live ? Math.max(1, Math.round((j.count / 9) * f)) : 0;
+    const day = { day: new Date(t).toISOString().slice(0, 10), jobs_started: n, n,
+      p50_s: live ? Math.round(j.queue_p50_s * f) : null, p95_s: live ? Math.round(j.queue_p95_s * f) : null, p99_s: live ? Math.round(j.queue_p99_s * f) : null };
+    if ((t === first && t < from) || t === last) day.partial = true;
+    out.push(day);
+  }
+  return out;
+}
+
 export function waitingOverview(win, now, only = null) {
   const pic = picture(now, only);
   const online = RUNNERS.length, busy = RUNNERS.filter(r => r.busy).length;
