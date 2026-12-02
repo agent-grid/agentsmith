@@ -231,9 +231,9 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 	out.Jobs = fleet.Summary()
 	step(ctx, "job_stats")
 	if d >= 14*24*time.Hour {
-		// Starts by start time: a job created before the window that starts
-		// in it counts (looked up from 72 h before, like live jobs).
-		starts, err := s.Store.FleetStartsByDay(ctx, analytics.TrendOrigin(from), from.Add(-72*time.Hour), from, now, repos...)
+		// Starts by start time alone: a job created any time before the
+		// window that starts in it counts.
+		starts, err := s.Store.FleetStartsByDay(ctx, analytics.TrendOrigin(from), from, now, repos...)
 		if err != nil {
 			return out, err
 		}

@@ -500,9 +500,9 @@ export function waitingTrend(winMs, now, only = null) {
   const dayOf = t => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); };
   const from = now - winMs, first = dayOf(from), last = dayOf(now), start = now - HISTORY_MS;
   const out = [];
-  for (let t = first, i = 0; t <= last; t += DAY, i++) {
+  for (let t = first; t <= last; t += DAY) {
     const live = j.count > 0 && t + DAY > start;
-    const f = 0.8 + ((i * 37) % 9) / 20; // 0.8 to 1.2
+    const f = 0.8 + ((Math.floor(t / DAY) * 37) % 9) / 20; // 0.8 to 1.2, the same for a day at any window
     const n = live ? Math.max(1, Math.round((j.count / 9) * f)) : 0;
     const day = { day: new Date(t).toISOString().slice(0, 10), jobs_started: n, n,
       p50_s: live ? Math.round(j.queue_p50_s * f) : null, p95_s: live ? Math.round(j.queue_p95_s * f) : null, p99_s: live ? Math.round(j.queue_p99_s * f) : null };

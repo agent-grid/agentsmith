@@ -577,8 +577,10 @@ function runnersChart(ctx, d, win, fw = () => null) {
   const box = h('div');
   const fmtT = t => new Date(t).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
   const filterNote = fw() ? h('span', { class: 'muted small', 'data-scope': 'chart-fleet-wide' }, 'Runners and CPU: ', projects.fleetWide(), ' · jobs: filtered') : null;
-  const keptNote = short ? h('span', { class: 'muted small', 'data-scope': 'chart-samples-7d' }, SAMPLES_KEPT) : null;
-  const head = [h('h2', null, `Runners · ${words}`), keptNote, filterNote,
+  // Under the header, so the header (legend, View data) stays one line.
+  const keptNote = short ? h('div', { class: 'muted small samples-kept-line', 'data-scope': 'chart-samples-7d' },
+    `The last 7 days: ${SAMPLES_KEPT}.`) : null;
+  const head = [h('h2', null, `Runners · ${words}`), filterNote,
     kit.infoTip([`Averages over ${bucket} buckets.`, 'Online: runners with a listener up. Busy: runners running a job.', 'Outside fleet (dashed): jobs running on any other provider, from GitHub job times.', 'Idle, can\'t take waiting jobs (hatched, over the online band): while jobs wait, idle runners that match none of them. Only the rest of the idle band is spare capacity for them.', 'Jobs waiting (lane below, its own scale): most jobs waiting for a runner at once, from queue samples.', 'Hatched: no data, not zero.'], { label: 'About the runners chart', key: 'runners-chart' })];
   if (!has) {
     const act = d.machines.total === 0
@@ -633,7 +635,7 @@ function runnersChart(ctx, d, win, fw = () => null) {
     tip,
   })));
   const legendRow = legend([['online', 'Online'], ['busy', 'Busy'], ['idle', 'Idle'], ['cant', 'Idle, can\'t take waiting jobs'], ['outside', outsideLabel(outsideProviders(d))], ['waiting', 'Jobs waiting'], ['nodata', 'No data']]);
-  const panel = panelWith(head, [legendRow, data.button], [runnersSummary(sum, total, stepS, ws), box, data.box]);
+  const panel = panelWith(head, [legendRow, data.button], [keptNote, runnersSummary(sum, total, stepS, ws), box, data.box]);
   panel.draw = draw;
   return panel;
 }

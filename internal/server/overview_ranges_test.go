@@ -272,10 +272,10 @@ func deref(p *float64) any {
 	return *p
 }
 
-// Daily starts count by start time (Codex review of #214): a fleet job
-// created a minute before the window that starts inside it counts on its
-// start day; the percentiles keep the jobs created in the window. The same
-// numbers reach MCP fleet_summary.
+// Daily starts count by start time alone (Codex review of #214, twice): a
+// fleet job created a minute, or 4 days, before the window that starts
+// inside it counts on its start day; the percentiles keep the jobs created
+// in the window. The same numbers reach MCP fleet_summary.
 func TestOverviewTrendStartsByStartTime(t *testing.T) {
 	s := jobTestServer(t, false)
 	ctx := context.Background()
@@ -290,21 +290,32 @@ func TestOverviewTrendStartsByStartTime(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	fleet(1, from.Add(-time.Minute), from.Add(2*time.Minute)) // created before the window
-	fleet(2, from.Add(time.Minute), from.Add(2*time.Minute))
+	fleet(1, from.Add(-time.Minute), from.Add(2*time.Minute))    // created just before the window
+	fleet(2, from.Add(time.Minute), from.Add(2*time.Minute))     // created in it
+	fleet(3, from.Add(-4*24*time.Hour), from.Add(3*time.Minute)) // created 4 days before it (a stale record)
 	ov, err := s.computeOverview(ctx, "14d", overviewWindows["14d"])
 	if err != nil {
 		t.Fatal(err)
 	}
 	first := ov.QueueTrend[0]
-	if first.JobsStarted != 2 || first.N != 1 || first.P50S == nil || *first.P50S != 60 {
-		t.Fatalf("first day: %+v (want 2 started, n 1 with a 60 s queue)", first)
+	if first.JobsStarted != 3 || first.N != 1 || first.P50S == nil || *first.P50S != 60 {
+		t.Fatalf("first day: %+v (want 3 started, n 1 with a 60 s queue)", first)
 	}
 	total := 0
 	for _, d := range ov.QueueTrend {
 		total += d.JobsStarted
 	}
-	if total != 2 {
-		t.Fatalf("%d starts over the window, want 2", total)
+	if total != 3 {
+		t.Fatalf("%d starts over the window, want 3", total)
+	}
+	s.mcp.srv.Timeout = time.Minute
+	sum := structured(t, callTool(t, s, "fleet_summary", map[string]any{"window": "14d"}))
+	days := items(sum, "queue_trend")
+	if len(days) == 0 {
+		t.Fatal("fleet_summary 14d: no queue_trend")
+	}
+	d0 := days[0].(map[string]any)
+	if d0["jobs_started"] != float64(3) || d0["n"] != float64(1) {
+		t.Fatalf("fleet_summary first day: %v (want jobs_started 3, n 1)", d0)
 	}
 }

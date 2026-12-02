@@ -111,7 +111,8 @@ func TestOverviewLongWindowWords(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(src)
-	for _, want := range []string{"ui.windowOf(ctx, '24h', OVERVIEW_WINDOWS)", "machine samples kept 7 days", "Job history starts", "queueTrendPanel(d, win)"} {
+	for _, want := range []string{"ui.windowOf(ctx, '24h', OVERVIEW_WINDOWS)", "machine samples kept 7 days", "Job history starts", "queueTrendPanel(d, win)",
+		"[keptNote, runnersSummary("} {
 		if !strings.Contains(s, want) {
 			t.Errorf("overview.js: no %q", want)
 		}
@@ -174,14 +175,16 @@ for (const w of ["7d", "14d", "30d"]) {
   const ov = await handle("GET", "/api/ui/overview?window=" + w, undefined, "waiting");
   const hs = Date.parse(ov.history_start);
   const before = ov.queue_trend.filter(d => d.day < ov.history_start.slice(0, 10));
+  const n = ov.queue_trend.reduce((a, d) => a + d.n, 0);
   console.log(w + ": trend " + ov.queue_trend.length + ", history inside " + (hs > Date.now() - (parseInt(w) * 86400e3)) +
-    ", gaps before it " + before.every(d => d.n === 0 && d.p50_s === null) + ", data after " + ov.queue_trend.some(d => d.n > 0));
+    ", gaps before it " + before.every(d => d.n === 0 && d.p50_s === null) + ", data after " + ov.queue_trend.some(d => d.n > 0) +
+    ", tiles follow the trend " + (!n || ov.jobs.count === n));
 }
 process.exit(0);`)
 	want := strings.Join([]string{
-		"7d: trend 0, history inside false, gaps before it true, data after false",
-		"14d: trend 15, history inside true, gaps before it true, data after true",
-		"30d: trend 31, history inside true, gaps before it true, data after true",
+		"7d: trend 0, history inside false, gaps before it true, data after false, tiles follow the trend true",
+		"14d: trend 15, history inside true, gaps before it true, data after true, tiles follow the trend true",
+		"30d: trend 31, history inside true, gaps before it true, data after true, tiles follow the trend true",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

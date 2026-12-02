@@ -542,3 +542,4 @@ tr.not-serving:hover > td:not(.keep-contrast), tr.not-serving:focus-within > td:
 .swatch.trend-p99 { height: 0; border-radius: 0; border-top: 2px dashed var(--as-warn); }
 .swatch.trend-n { background: var(--as-chart-online); border: 1px solid var(--as-border-strong); }
 .queue-trend text.lane-label { font-family: var(--as-font-sans); fill: var(--as-text-muted); }
+.samples-kept-line { margin-bottom: 4px; }

@@ -607,6 +607,13 @@ function offeredWindows(oldest, now) {
   return out;
 }
 
+// A fixture's job tiles for count jobs: minutes in proportion, rates and
+// percentiles as they are.
+function scaleJobs(j, count) {
+  if (!j.count) return j;
+  return { ...j, count, minutes: Math.round(j.minutes * count / j.count) };
+}
+
 // Overview.queue_trend (SPEC.md §5.2): one entry per UTC day of the window.
 // n and the percentiles from the fleet jobs created that day that have
 // started (the queue tile's population); a day with none is a gap (null).
@@ -789,7 +796,7 @@ function overview(q, mode) {
     sample_window: win,
     history_start: oldest === null ? null : iso(oldest),
     queue_trend: OVERVIEW_WIN[jobWin] >= 14 * 86400
-      ? queueTrend(all, jobFrom, now, jobsInWindow(data, jobFrom - 3 * DAY, now)
+      ? queueTrend(all, jobFrom, now, jobsInWindow(data, 0, now)
         .filter(j => inFilter(only, j.repo) && j.ran_on === 'fleet' && j.conclusion !== 'skipped' && j.started_at).map(j => Date.parse(j.started_at)))
       : [],
     machines: mc,
@@ -1963,8 +1970,13 @@ export async function handle(method, path, body, mode) {
       const only = repoFilter(q);
       const w = overviewWindowOf(q);
       const now = Date.now();
-      return { ...waitingOverview(sampleWindow(w), now, only), window: w, sample_window: sampleWindow(w), windows: offeredWindows(null, 0),
-        history_start: waitingHistoryStart(now), queue_trend: waitingTrend(OVERVIEW_WIN[w] * S, now, only),
+      const base = waitingOverview(sampleWindow(w), now, only);
+      const trend = waitingTrend(OVERVIEW_WIN[w] * S, now, only);
+      // Past 7 days the job tiles follow the trend: the same fleet jobs,
+      // minutes in proportion (the fixture's tiles stand for 7 days).
+      const jobs = trend.length ? scaleJobs(base.jobs, trend.reduce((a, d) => a + d.n, 0)) : base.jobs;
+      return { ...base, jobs, window: w, sample_window: sampleWindow(w), windows: offeredWindows(null, 0),
+        history_start: waitingHistoryStart(now), queue_trend: trend,
         ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE } : {}) };
     }
     if (route === 'GET /api/ui/machines') return waitingMachines(Date.now(), repoFilter(q));
