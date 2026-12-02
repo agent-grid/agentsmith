@@ -90,32 +90,58 @@ var sharedPerf struct {
 	inUse sync.Mutex
 }
 
-// perfSlabSamples is how many samples with runner counts fill one of
-// store.JobSamples's 8,192-int slabs (two counts each).
-const perfSlabSamples = 4096
+// perfSlabInts is the size of the slabs store.JobSamples packs runner
+// counts into: a new slab of this many ints whenever fewer than 2 are left.
+const perfSlabInts = 8192
+
+// jobSampleSlabs replays store.JobSamples's slab rule over the samples it
+// returned, in its order: the slots the read fills and the slabs it
+// allocates for them.
+func jobSampleSlabs(samples []store.JobSample) (slots, slabs int) {
+	left := 0
+	for _, x := range samples {
+		need := 0
+		if x.Online != nil {
+			need++
+		}
+		if x.Busy != nil {
+			need++
+		}
+		if need == 0 {
+			continue
+		}
+		if left < 2 {
+			slabs++
+			left = perfSlabInts
+		}
+		slots += need
+		left -= need
+	}
+	return slots, slabs
+}
 
 // thinPerfSamples deliberately thins the shared fixture's sample density
 // (#218): one sample every 5 minutes per machine, plus each machine's
-// latest, which the demo keeps in step with its runners. Deleting rows only
-// keeps the demo's 45-minute outage a gap. Its tests compare two paths over
-// the same data, so they need samples in and on the edge of every window,
-// not LIVE's density; the 7d slice still holds more than one slab of
-// samples with runner counts, so the JobSamples slab rollover stays
-// covered. Timing that depends on density lives in TestOverviewPerfGuard and
-// TestOverviewLiveShapedTimings, on their own full-density datasets.
+// latest, which the demo keeps in step with its runners. (The fixture has
+// no sample gap: the busy week's own 5-minute samples fill the demo's
+// 45-minute outage.) Its tests compare two paths over the same data, so
+// they need samples in and on the edge of every window, not LIVE's
+// density. The 7d read must still fill at least one and a half slabs, so
+// the JobSamples slab rollover stays covered with half a slab to spare:
+// the guard below replays the read's own slab rule. Timing that depends on
+// density lives in TestOverviewPerfGuard and TestOverviewLiveShapedTimings,
+// on their own full-density datasets.
 func thinPerfSamples(st *store.Store) error {
 	if _, err := st.DB.Exec(`DELETE FROM samples WHERE t % 300 != 0
 		AND t < (SELECT MAX(s2.t) FROM samples s2 WHERE s2.machine_id = samples.machine_id)`); err != nil {
 		return err
 	}
-	var n int
-	if err := st.DB.QueryRow(`SELECT COUNT(*) FROM samples WHERE t BETWEEN ? AND ?
-		AND (runners_online IS NOT NULL OR runners_busy IS NOT NULL)`,
-		perfNow.Add(-7*24*time.Hour).Unix(), perfNow.Unix()).Scan(&n); err != nil {
+	samples, err := st.JobSamples(context.Background(), perfNow.Add(-7*24*time.Hour), perfNow)
+	if err != nil {
 		return err
 	}
-	if n <= perfSlabSamples {
-		return fmt.Errorf("the shared perf fixture's 7d slice has %d samples with runner counts, want more than %d so the JobSamples slab rolls over", n, perfSlabSamples)
+	if slots, slabs := jobSampleSlabs(samples); slabs < 2 || slots < perfSlabInts+perfSlabInts/2 {
+		return fmt.Errorf("the shared perf fixture's 7d JobSamples read fills %d slab slots in %d slabs, want at least %d (one and a half slabs) so the slab rolls over", slots, slabs, perfSlabInts+perfSlabInts/2)
 	}
 	return nil
 }
