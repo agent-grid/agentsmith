@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -57,6 +58,16 @@ func Main(args []string) error {
 		if err != nil {
 			return cliutil.Errorf(cliutil.Failure, "%v", err)
 		}
+		if runtime.GOOS == "windows" {
+			if len(args) != 1 {
+				return cliutil.Usagef("usage: agentsmith agent undrain")
+			}
+			r, err := runner.AdminCall(context.Background(), runner.AdminRequest{Op: "undrain"})
+			if err == nil {
+				fmt.Fprint(os.Stdout, r.Output)
+			}
+			return err
+		}
 		return undrain(home, args[1:], os.Stdout)
 	}
 	if len(args) != 0 && (len(args) != 1 || args[0] != "run") {
@@ -68,6 +79,27 @@ func Main(args []string) error {
 	}
 	if err := runner.ProtectAgentProcess(); err != nil {
 		return fmt.Errorf("protect agent process: %w", err)
+	}
+	adminCtx, closeAdmin := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer closeAdmin()
+	servingAdmin, err := runner.ServeAdmin(adminCtx, func(ctx context.Context, q runner.AdminRequest) (runner.AdminReply, error) {
+		return dispatchAdmin(ctx, home, q)
+	})
+	if err != nil {
+		return err
+	}
+	if servingAdmin {
+		for {
+			_, _, err := config.LoadVersion(home)
+			if !errors.Is(err, os.ErrNotExist) {
+				break
+			}
+			select {
+			case <-adminCtx.Done():
+				return nil
+			case <-time.After(time.Second):
+			}
+		}
 	}
 	// Refuse agent state another account could change: the agent and its
 	// keeper act on it with this process's privileges.

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -44,10 +45,13 @@ func JoinMain(args []string) error {
 	if err != nil {
 		return err
 	}
-	return join(context.Background(), home, args, osStreams())
+	return joinMode(context.Background(), home, args, osStreams(), runtime.GOOS == "windows")
 }
 
 func join(ctx context.Context, home string, args []string, std streams) error {
+	return joinMode(ctx, home, args, std, false)
+}
+func joinMode(ctx context.Context, home string, args []string, std streams, remote bool) error {
 	if isHelp(args) {
 		fmt.Fprintln(std.stdout, joinUsage+"\n  The join token comes from stdin (-), --token-file (mode 0600) or AGENTSMITH_JOIN_TOKEN.\n  --check prints none, other, enrolled, revoked or unverified and changes nothing.")
 		return flag.ErrHelp
@@ -86,6 +90,45 @@ func join(ctx context.Context, home string, args []string, std streams) error {
 	}
 	if token != "" && *tokenFile != "" {
 		return cliutil.Usagef("give the join token once: on stdin (-), with --token-file, or in AGENTSMITH_JOIN_TOKEN")
+	}
+	readToken := func() error {
+		switch {
+		case token == "-":
+			if std.stdinTTY {
+				return cliutil.Usagef("`join URL -` reads the token from stdin, which is a terminal; pipe it in, or use --token-file FILE or AGENTSMITH_JOIN_TOKEN")
+			}
+			token, err = config.ReadToken(std.stdin)
+			if err != nil {
+				return cliutil.Wrap(cliutil.Usage, err)
+			}
+		case token != "":
+			fmt.Fprintln(std.stderr, "agentsmith: warning: a join token in the arguments lands in shell history and the process list; pipe it to `join URL -` or use --token-file next time")
+		case *tokenFile != "":
+			if token, err = cliutil.ReadSecretFile(*tokenFile, 4096); err != nil {
+				return err
+			}
+		default:
+			token = strings.TrimSpace(os.Getenv("AGENTSMITH_JOIN_TOKEN"))
+		}
+		if token == "" {
+			return cliutil.Usagef("join token required: pipe it to `agentsmith join URL -`, pass --token-file FILE, or set AGENTSMITH_JOIN_TOKEN (create one with `agentsmith server token create`)")
+		}
+		return nil
+	}
+	if remote {
+		if !check {
+			if token != "" && token != "-" {
+				return cliutil.Usagef("pipe the join token to stdin")
+			}
+			if err := readToken(); err != nil {
+				return err
+			}
+		}
+		r, err := runner.AdminCall(ctx, runner.AdminRequest{Op: "join", URL: base.String(), Token: token, AllowHTTP: *allowHTTP, DisplayName: *name, ReEnroll: *reEnroll, JSON: *asJSON, Check: check})
+		if err == nil {
+			fmt.Fprint(std.stdout, r.Output)
+		}
+		return err
 	}
 	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -139,26 +182,8 @@ func join(ctx context.Context, home string, args []string, std streams) error {
 		}
 	}
 
-	switch {
-	case token == "-":
-		if std.stdinTTY {
-			return cliutil.Usagef("`join URL -` reads the token from stdin, which is a terminal; pipe it in, or use --token-file FILE or AGENTSMITH_JOIN_TOKEN")
-		}
-		token, err = config.ReadToken(std.stdin)
-		if err != nil {
-			return cliutil.Wrap(cliutil.Usage, err)
-		}
-	case token != "":
-		fmt.Fprintln(std.stderr, "agentsmith: warning: a join token in the arguments lands in shell history and the process list; pipe it to `join URL -` or use --token-file next time")
-	case *tokenFile != "":
-		if token, err = cliutil.ReadSecretFile(*tokenFile, 4096); err != nil {
-			return err
-		}
-	default:
-		token = strings.TrimSpace(os.Getenv("AGENTSMITH_JOIN_TOKEN"))
-	}
-	if token == "" {
-		return cliutil.Usagef("join token required: pipe it to `agentsmith join URL -`, pass --token-file FILE, or set AGENTSMITH_JOIN_TOKEN (create one with `agentsmith server token create`)")
+	if err := readToken(); err != nil {
+		return err
 	}
 	if protocolVersion > 2 {
 		refused, err := preflight(ctx, c, base)
