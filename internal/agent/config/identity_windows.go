@@ -35,9 +35,6 @@ func stateWindowsIdentity() (windowsStateIdentity, error) {
 		return identity, nil
 	}
 	agent, err := installedWindowsAgentSID()
-	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
-		return identity, nil
-	}
 	if err != nil {
 		return windowsStateIdentity{}, fmt.Errorf("read installed agent account: %w", err)
 	}
