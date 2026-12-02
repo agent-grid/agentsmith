@@ -110,7 +110,7 @@ func stopAndDeleteSCMAgent(manager *mgr.Mgr, settings scmAgentConfig) error {
 		return err
 	}
 	if cfg.ServiceType != windows.SERVICE_WIN32_OWN_PROCESS || cfg.BinaryPathName != settings.commandLine() ||
-		!strings.EqualFold(cfg.ServiceStartName, settings.startName()) {
+		!matchesSCMLocalAccount(cfg.ServiceStartName, settings.account) {
 		return ErrForeignUnit
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)

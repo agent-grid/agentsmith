@@ -58,3 +58,11 @@ type installAccount struct {
 func (a installAccount) matches(name, sid string) bool {
 	return a.Role == "agent" && a.SID != "" && a.SID == sid && strings.EqualFold(a.Name, name)
 }
+
+// localSCMAccount accepts only an explicitly local account. SCM can
+// return the machine name as the qualifier even when registered with ".".
+func localSCMAccount(principal, computer string) (string, bool) {
+	qualifier, account, ok := strings.Cut(principal, `\`)
+	local := qualifier == "." || (computer != "" && strings.EqualFold(qualifier, computer))
+	return account, ok && local && accountName.MatchString(account)
+}
