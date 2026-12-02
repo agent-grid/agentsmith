@@ -38,19 +38,23 @@ var (
 	guardWeek = perfSize{sample: 30 * time.Second, jobs: 2 * time.Minute, queue: time.Minute}
 	// testWeek is the shared fixture of the equivalence and logging tests:
 	// a full week, so 1h, 24h and 7d each have rows and boundary rows (the
-	// cadences divide the hour and line up on the window edges), and the
-	// LIVE-like shapes, at about LIVE's size, so the package stays fast
-	// under -race in CI.
+	// cadences divide the hour and line up on the window edges; the first
+	// job sits on the 7d edge, so history starts there), plus the LIVE-like
+	// shapes. The demo under it already holds about LIVE's 78k samples, so
+	// its own jobs come once an hour (#218): no test counts them, and fewer
+	// keep the package fast under -race on 2-core CI.
 	// liveMonth is LIVE's shape over a month (issue #189, the long Overview
 	// windows): about LIVE's 78k samples (four machines every 30 s for the 7
 	// days kept) and about 580 jobs a day for five weeks, so a 30-day window
 	// is full of jobs.
 	liveMonth = perfSize{historyWeeks: 4, sample: 30 * time.Second, jobs: 15 * time.Minute, queue: time.Minute}
-	testWeek  = perfSize{sample: 5 * time.Minute, jobs: 20 * time.Minute, queue: 10 * time.Minute}
+	testWeek  = perfSize{sample: 5 * time.Minute, jobs: time.Hour, queue: 30 * time.Minute}
 )
 
-// perfNow is every perf dataset's "now".
-var perfNow = time.Date(2026, 1, 9, 16, 0, 0, 0, time.UTC)
+// perfNow is every perf dataset's "now": jobTestServer's clock, so a perf
+// dataset starts from a copy of the demo template (demoTestServer) instead
+// of seeding the demo again (#218). Every expectation is relative to it.
+var perfNow = jobTestNow
 
 // perfServer is a dashboard on a file database (as in production, not
 // :memory:) holding a busy week: the demo fleet (four machines, nine
@@ -60,7 +64,7 @@ func perfServer(tb testing.TB) *Server { return perfServerSized(tb, busyWeek) }
 // perfServerSized builds a private dataset of the given size.
 func perfServerSized(tb testing.TB, size perfSize) *Server {
 	tb.Helper()
-	st, err := store.Open(filepath.Join(tb.TempDir(), "agentsmith.db"))
+	st, err := openPerfStore(filepath.Join(tb.TempDir(), "agentsmith.db"))
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -97,7 +101,7 @@ func sharedPerfServer(tb testing.TB) *Server {
 			sharedPerf.err = err
 			return
 		}
-		st, err := store.Open(filepath.Join(dir, "agentsmith.db"))
+		st, err := openPerfStore(filepath.Join(dir, "agentsmith.db"))
 		if err != nil {
 			sharedPerf.err = err
 			return
@@ -124,21 +128,23 @@ func perfServerOn(tb testing.TB, st *store.Store) *Server {
 	return s
 }
 
-// seedPerf fills st: the demo, the busy week of the given size, the
-// LIVE-like shapes, and a connected, syncing GitHub (the overview then also
-// reads earlier jobs for the outside-the-fleet series, and open jobs are
-// confirmed).
+// openPerfStore opens a new perf database at path: a private, writable copy
+// of the demo template, seeded at perfNow like seedDemo would.
+func openPerfStore(path string) (*store.Store, error) {
+	tpl, err := demoTemplatePath()
+	if err != nil {
+		return nil, err
+	}
+	return openTemplateStore(tpl, path)
+}
+
+// seedPerf fills st, which already holds the demo (openPerfStore): the busy
+// week of the given size, the LIVE-like shapes, and a connected, syncing
+// GitHub (the overview then also reads earlier jobs for the
+// outside-the-fleet series, and open jobs are confirmed).
 func seedPerf(st *store.Store, size perfSize) error {
 	ctx := context.Background()
-	s, err := New(Config{Demo: true, Listen: "127.0.0.1:7878"}, st, nil)
-	if err != nil {
-		return err
-	}
 	now := perfNow
-	s.Now = func() time.Time { return now }
-	if err := s.seedDemo(ctx); err != nil {
-		return err
-	}
 	if err := seedBusyWeek(ctx, st, now, size); err != nil {
 		return err
 	}
