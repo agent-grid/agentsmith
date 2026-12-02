@@ -25,12 +25,12 @@ async function jobs(over) {
   return { lines, all: t.textContent };
 }
 const a = await jobs({ count: 212, success_pct: 96.1, duration_mean_s: 450, duration_p50_s: 310 });
-console.log(JSON.stringify(a.lines), /queue time is not included/.test(a.all), /cancelled/.test(a.all), /Skipped jobs never ran/.test(a.all));
+console.log(JSON.stringify(a.lines), /queue time is not included/.test(a.all), /left out of the success rate/.test(a.all), /Skipped jobs never ran/.test(a.all));
 const b = await jobs({ count: 3, success_pct: null, duration_mean_s: null, duration_p50_s: null });
 console.log(JSON.stringify(b.lines));
 process.exit(0);`)
-	want := `["96.1% success","avg duration 7m 30s · median 5m 10s"] true true true
-["avg duration – not available · median – not available"]`
+	want := `["96.1% success","Duration: avg 7m 30s · median 5m 10s"] true true true
+["Duration: avg – not available · median – not available"]`
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
