@@ -74,6 +74,9 @@ func lockRunner(home, name string) (*os.File, error) {
 	if !managedName.MatchString(name) {
 		return nil, errors.New("invalid managed runner name")
 	}
+	if runtime.GOOS == "windows" && !insideHost() {
+		return config.Lock(home, "runner-"+name, true)
+	}
 	return config.Lock(managedDirectory(home), name, true)
 }
 

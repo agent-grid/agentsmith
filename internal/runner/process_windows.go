@@ -261,7 +261,18 @@ func restrictConfig(cmd *exec.Cmd) (func(), error) {
 		windows.CloseHandle(h)
 		return nil, err
 	}
-	cmd.Env = append(runnerEnv(), "PATH="+sys+";"+filepath.Join(sys, "WindowsPowerShell", "v1.0"))
+	profile := filepath.Join(cmd.Dir, ".agentsmith-config-profile")
+	if err := os.MkdirAll(profile, 0700); err != nil {
+		windows.CloseHandle(h)
+		return nil, err
+	}
+	win, err := windows.GetWindowsDirectory()
+	if err != nil {
+		windows.CloseHandle(h)
+		return nil, err
+	}
+	ps := filepath.Join(sys, "WindowsPowerShell", "v1.0")
+	cmd.Env = []string{"SYSTEMROOT=" + win, "WINDIR=" + win, "SYSTEMDRIVE=" + filepath.VolumeName(win), "COMSPEC=" + filepath.Join(sys, "cmd.exe"), "PATH=" + sys + ";" + ps, "PATHEXT=.COM;.EXE;.BAT;.CMD", "PSModulePath=" + filepath.Join(ps, "Modules"), "USERPROFILE=" + profile, "APPDATA=" + profile, "LOCALAPPDATA=" + profile, "HOME=" + profile, "TEMP=" + profile, "TMP=" + profile}
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW, CmdLine: windows.EscapeArg(cmd.Path) + ` /d /v:off /s /c ""` + filepath.Join(cmd.Dir, configScriptName) + `" ` + strings.Join(cmd.Args[5:], " ") + `"`}
 	return func() { windows.CloseHandle(h) }, nil
 }
@@ -273,11 +284,29 @@ func jobName(root string) *uint16 {
 }
 
 func newJob(root string) (windows.Handle, error) {
-	u, err := windows.GetCurrentProcessToken().GetTokenUser()
+	groups, err := windows.GetCurrentProcessToken().GetTokenGroups()
 	if err != nil {
 		return 0, err
 	}
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;;GA;;;" + u.User.Sid.String() + ")")
+	var logon string
+	for _, g := range groups.AllGroups() {
+		if g.Attributes&windows.SE_GROUP_LOGON_ID == windows.SE_GROUP_LOGON_ID {
+			logon = g.Sid.String()
+			break
+		}
+	}
+	if logon == "" {
+		return 0, errors.New("runner host has no logon SID")
+	}
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return 0, err
+	}
+	level, err := integrity(windows.GetCurrentProcessToken())
+	if err != nil {
+		return 0, err
+	}
+	sd, err := windows.SecurityDescriptorFromString(fmt.Sprintf("D:P(D;;WDWO;;;OW)(A;;GA;;;SY)(A;;GA;;;%s)(A;;0x4;;;%s)S:(ML;;NW;;;S-1-16-%d)", logon, user.User.Sid.String(), level))
 	if err != nil {
 		return 0, err
 	}
@@ -421,11 +450,10 @@ func startWithAccount(root string, token windows.Token) error {
 		return err
 	}
 	defer windows.CloseHandle(job)
-	sys, err := windows.GetSystemDirectory()
+	script, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	script := filepath.Join(sys, "cmd.exe")
 	attrs, err := windows.NewProcThreadAttributeList(1)
 	if err != nil {
 		return err
@@ -453,7 +481,7 @@ func startWithAccount(root string, token windows.Token) error {
 	if err != nil {
 		return err
 	}
-	cmd, err := windows.UTF16PtrFromString(windows.EscapeArg(script) + ` /d /v:off /s /c ""` + filepath.Join(root, "run.cmd") + `" >>agentsmith-run.log 2>&1"`)
+	cmd, err := windows.UTF16PtrFromString(windows.ComposeCommandLine([]string{script, "runner", "launch"}))
 	if err != nil {
 		return err
 	}
@@ -534,11 +562,11 @@ func matchesListener(h windows.Handle, root string, rec wrapperPID) (bool, error
 	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &n); err != nil {
 		return false, err
 	}
-	sys, err := windows.GetSystemDirectory()
+	exe, err := os.Executable()
 	if err != nil {
 		return false, err
 	}
-	return strings.EqualFold(windows.UTF16ToString(buf[:n]), filepath.Join(sys, "cmd.exe")), nil
+	return strings.EqualFold(windows.UTF16ToString(buf[:n]), exe), nil
 }
 
 func signalIdle(root string, rec wrapperPID) error {
@@ -549,7 +577,12 @@ func signalIdle(root string, rec wrapperPID) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "runner", "console-break", root, strconv.Itoa(rec.PID), strconv.FormatInt(rec.Start, 10))
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS}
+	t, err := restrictedAccount()
+	if err != nil {
+		return err
+	}
+	defer t.Close()
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS, Token: syscall.Token(t), NoInheritHandles: true}
 	return cmd.Run()
 }
 
@@ -619,7 +652,12 @@ func consoleBreak(args []string) error {
 		if err != nil {
 			return err
 		}
-		if !strings.EqualFold(windows.UTF16ToString(buf[:n]), filepath.Join(root, configEntry)) {
+		img := windows.UTF16ToString(buf[:n])
+		sys, err := windows.GetSystemDirectory()
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(img, filepath.Join(sys, "cmd.exe")) && !strings.EqualFold(img, filepath.Join(root, configEntry)) {
 			return ErrRunnerBusy
 		}
 	}
@@ -676,4 +714,33 @@ func openRunnerFile(path string, flags int, _ os.FileMode) (*os.File, error) {
 		return nil, errors.New("invalid managed runner file")
 	}
 	return os.NewFile(uintptr(h), path), nil
+}
+
+// launchRunner is the first process in the new console group, already at
+// job integrity. New groups initially ignore Ctrl-C. Reset that flag before
+// starting cmd.exe; our own handler does not propagate to its children.
+func launchRunner() error {
+	root, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	if !windowsBatchDirectory.MatchString(root) {
+		return errors.New("invalid runner directory")
+	}
+	if il, err := integrity(windows.GetCurrentProcessToken()); err != nil || il != 0x2000 || runnerEUID() == 0 {
+		return errors.New("launcher requires a Medium-integrity runner token")
+	}
+	if ok, _, e := kernel.NewProc("SetConsoleCtrlHandler").Call(0, 0); ok == 0 {
+		return e
+	}
+	if ok, _, e := kernel.NewProc("SetConsoleCtrlHandler").Call(ignoreConsole, 1); ok == 0 {
+		return e
+	}
+	sys, err := windows.GetSystemDirectory()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(filepath.Join(sys, "cmd.exe"))
+	cmd.SysProcAttr = &syscall.SysProcAttr{NoInheritHandles: true, CmdLine: windows.EscapeArg(cmd.Path) + ` /d /v:off /s /c ""` + filepath.Join(root, "run.cmd") + `" >>agentsmith-run.log 2>&1"`}
+	return cmd.Run()
 }

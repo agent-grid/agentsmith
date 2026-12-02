@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"github.com/agent-grid/agentsmith/internal/runnername"
 	"io"
+	"slices"
+	"strings"
 
 	"github.com/agent-grid/agentsmith/internal/api"
 )
@@ -43,6 +46,32 @@ func decodeHost(data []byte, v any) error {
 	dec.DisallowUnknownFields()
 	if dec.Decode(v) != nil || dec.Decode(new(any)) != io.EOF {
 		return errors.New("invalid runner host message")
+	}
+	return nil
+}
+
+func validateAdded(arch string, spec api.RunnerSpec, indexes []int, added []api.AddedRunner, complete bool) error {
+	count := spec.Count
+	if count == 0 {
+		count = 1
+	}
+	bad := errors.New("invalid runner host registration report")
+	if count < 1 || count > 8 || len(added) > count || (complete && len(added) != count) || (indexes != nil && !runnername.ValidIndexes(indexes, count)) {
+		return bad
+	}
+	prefix, ok := runnername.Prefix("windows", arch)
+	if !ok {
+		return bad
+	}
+	seen := make(map[string]bool, len(added))
+	for i, a := range added {
+		if !runnername.Valid(a.Name) || !strings.HasPrefix(a.Name, prefix+"-") || seen[a.Name] || a.Repo != spec.Repo || !releaseVersion.MatchString(a.Version) || !slices.Equal(a.Labels, runnername.WithRole(spec.Labels)) {
+			return bad
+		}
+		if indexes != nil && a.Name != runnername.Name(prefix, indexes[i]) {
+			return bad
+		}
+		seen[a.Name] = true
 	}
 	return nil
 }

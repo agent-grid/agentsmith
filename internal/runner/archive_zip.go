@@ -60,7 +60,7 @@ func extractZIP(archive, destination string) error {
 }
 
 func safeZIPPath(name string) bool {
-	if !fs.ValidPath(name) || name == "." || !filepath.IsLocal(name) || strings.ContainsAny(name, `\:<>"|?*`) {
+	if strings.ContainsFunc(name, func(r rune) bool { return r < 32 }) || !fs.ValidPath(name) || name == "." || !filepath.IsLocal(name) || strings.ContainsAny(name, `\:<>"|?*`) {
 		return false
 	}
 	for _, p := range strings.Split(name, "/") {

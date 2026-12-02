@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -101,17 +102,8 @@ func hostCall(ctx context.Context, req hostRequest) (hostReply, error) {
 		return reply, err
 	}
 	defer windows.CloseHandle(h)
-	var pid uint32
-	if err = windows.GetNamedPipeServerProcessId(h, &pid); err != nil || pid != host.pid {
-		return reply, errors.New("runner pipe is not owned by the SCM runner host")
-	}
-	sd, err := windows.GetSecurityInfo(h, windows.SE_KERNEL_OBJECT, windows.OWNER_SECURITY_INFORMATION)
-	if err != nil {
+	if err := verifyPipeServer(h, runnerService); err != nil {
 		return reply, err
-	}
-	owner, _, err := sd.Owner()
-	if err != nil || owner == nil || !owner.Equals(host.sid) {
-		return reply, errors.New("untrusted runner pipe owner")
 	}
 	mode := uint32(windows.PIPE_READMODE_MESSAGE)
 	if err := windows.SetNamedPipeHandleState(h, &mode, nil, nil); err != nil {
@@ -371,17 +363,8 @@ func remoteKeep(ctx context.Context, name string) bool {
 }
 func hostAdd(ctx context.Context, home string, spec api.RunnerSpec, indexes []int, token, checksum string, out io.Writer) ([]api.AddedRunner, error) {
 	r, err := hostCall(ctx, hostRequest{Op: "add", Spec: spec, Indexes: indexes, Token: token, Digest: checksum})
-	maxAdded := spec.Count
-	if maxAdded == 0 {
-		maxAdded = 1
-	}
-	if len(r.Added) > maxAdded {
-		return nil, errors.New("invalid registration report")
-	}
-	for _, a := range r.Added {
-		if !runnername.Valid(a.Name) || a.Repo != spec.Repo || !releaseVersion.MatchString(a.Version) || !slices.Equal(a.Labels, runnername.WithRole(spec.Labels)) {
-			return nil, errors.New("invalid registration report")
-		}
+	if e := validateAdded(runtime.GOARCH, spec, indexes, r.Added, err == nil); e != nil {
+		return nil, e
 	}
 	if len(r.Added) > 0 {
 		save := config.Update(home, func(cfg *config.Config) error {

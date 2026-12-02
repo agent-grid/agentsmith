@@ -180,10 +180,6 @@ func (k *Keeper) keepRunning(ctx context.Context, home string, r *Local, now tim
 // Tests use it to stop there; it is nil otherwise.
 var publishHook func(*exec.Cmd) error
 
-// wrapperInProcessList reports whether ps shows a process whose command is
-// root's run.sh or run-helper.sh (isWrapperCommand), whether or not its pid was
-// recorded.
-
 func saveWrapperPID(cmd *exec.Cmd, record *os.File, path string) (err error) {
 	defer func() {
 		if err != nil && !errors.Is(err, syscall.ESRCH) {

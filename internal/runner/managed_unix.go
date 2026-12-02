@@ -224,3 +224,5 @@ func AdminCall(context.Context, AdminRequest) (AdminReply, error) {
 	return AdminReply{}, errors.New("admin pipe requires Windows")
 }
 func ServeAdmin(context.Context, AdminHandler) (bool, error) { return false, nil }
+
+func launchRunner() error { return errors.New("console launcher requires Windows") }

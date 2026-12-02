@@ -103,3 +103,35 @@ func TestWindowsZIPExtraction(t *testing.T) {
 		})
 	}
 }
+
+func TestHostReportBoundToRequestedPlatformAndIndexes(t *testing.T) {
+	spec := api.RunnerSpec{Repo: "acme/web", Count: 2}
+	newRunner := func(name string) api.AddedRunner {
+		return api.AddedRunner{Name: name, Repo: spec.Repo, Labels: []string{"ci"}, Version: "1.2.3"}
+	}
+	a, b := newRunner("windows-x64-2"), newRunner("windows-x64-3")
+	for _, tc := range []struct {
+		reply           []api.AddedRunner
+		complete, valid bool
+	}{
+		{[]api.AddedRunner{a, b}, true, true}, {[]api.AddedRunner{a}, false, true},
+		{[]api.AddedRunner{a}, true, false}, {[]api.AddedRunner{a, a}, true, false}, {[]api.AddedRunner{b, a}, true, false},
+		{[]api.AddedRunner{newRunner("linux-x64-2"), b}, true, false},
+	} {
+		if (validateAdded("amd64", spec, []int{2, 3}, tc.reply, tc.complete) == nil) != tc.valid {
+			t.Fatal("unexpected host report verdict")
+		}
+	}
+}
+func TestHostFramesRejectTrailingAndOversizedMessages(t *testing.T) {
+	var r hostRequest
+	valid := []byte("{\"op\":\"keep\",\"name\":\"windows-x64-1\"}\n")
+	if err := decodeHost(valid, &r); err != nil {
+		t.Fatal(err)
+	}
+	for _, frame := range [][]byte{append(slices.Clone(valid), valid...), []byte("{\"op\":\"add\",\"unknown\":true}\n"), []byte("{}{}\n"), make([]byte, hostMessageLimit+1)} {
+		if decodeHost(frame, &r) == nil {
+			t.Fatal("invalid frame accepted")
+		}
+	}
+}
