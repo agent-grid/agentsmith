@@ -103,7 +103,7 @@ func TestR2ReleaseNoCommandForUnusablePublicURL(t *testing.T) {
 		if rel.UpgradeCommand != "" {
 			t.Errorf("public_url %q: command %q", bad, rel.UpgradeCommand)
 		}
-		if rel.Dist != api.DistCurrent || rel.Installer != api.InstallerOK || len(rel.Targets) != 4 {
+		if rel.Dist != api.DistCurrent || rel.Installer != api.InstallerOK || len(rel.Targets) != len(allTargets) {
 			t.Errorf("public_url %q: release %+v", bad, rel)
 		}
 	}

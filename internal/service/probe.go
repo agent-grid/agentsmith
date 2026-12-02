@@ -58,6 +58,11 @@ func ProbeService(ctx context.Context, role string) Probe {
 func probe(env probeEnv, role string) Probe {
 	u := unit{role: role}
 	switch env.goos {
+	case "windows":
+		if role == "agent" {
+			return probeSCMAgent()
+		}
+		return Probe{Detail: "Windows SCM supports the agent only"}
 	case "darwin":
 		p := Probe{Manager: "launchd", Name: u.launchLabel()}
 		candidates := []struct {

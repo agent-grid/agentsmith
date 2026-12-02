@@ -83,6 +83,8 @@ func FindAgent(opts FindOptions) (*AgentUnit, error) {
 	}
 	var manager string
 	switch opts.GOOS {
+	case "windows":
+		return findSCMAgent()
 	case "darwin":
 		manager = "launchd"
 		if opts.SystemPath == "" {

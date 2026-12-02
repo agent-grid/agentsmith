@@ -201,7 +201,9 @@ func join(ctx context.Context, home string, args []string, std streams) error {
 	var runnerErr error
 	if response.Provision != nil {
 		p := response.Provision
-		if !p.ExpiresAt.IsZero() && time.Now().After(p.ExpiresAt) {
+		if std.observeOnly {
+			runnerErr = errors.New("enrolled, but managed runners are not enabled on this machine")
+		} else if !p.ExpiresAt.IsZero() && time.Now().After(p.ExpiresAt) {
 			runnerErr = errors.New("enrolled, but the runner registration token expired; add the runner with `agentsmith runner add --repo " + p.Repo + " --token -`")
 		} else {
 			result.Runners, runnerErr = runner.Add(ctx, home, p.RunnerSpec, nil, p.RegistrationToken, "", log)

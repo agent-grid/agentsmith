@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/user"
+	"runtime"
 	"strconv"
 
 	"github.com/agent-grid/agentsmith/internal/agent"
@@ -64,13 +65,17 @@ func run(argv []string, stdout, stderr io.Writer) int {
 	var err error
 	switch cmd {
 	case "server":
-		err = server.Main(args)
+		if runtime.GOOS == "windows" {
+			err = cliutil.Usagef("run the dashboard on macOS or Linux; Windows supports the agent")
+		} else {
+			err = server.Main(args)
+		}
 	case "join":
-		err = agent.JoinMain(args)
+		err = joinAgent(args)
 	case "mcp":
 		err = mcpbridge.Main(args, mcpbridge.OSEnv())
 	case "agent":
-		err = agent.Main(args)
+		err = runAgent(args)
 	case "status":
 		err = agent.StatusMain(args)
 	case "doctor":
