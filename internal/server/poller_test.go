@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,9 +17,12 @@ import (
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
+// jobTestNow is jobTestServer's fixed clock.
+var jobTestNow = time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)
+
 func jobTestServer(t *testing.T, demo bool) *Server {
 	t.Helper()
-	st, err := store.Open(store.Memory)
+	st, err := openMigratedStore(filepath.Join(t.TempDir(), dbFileName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +35,7 @@ func jobTestServer(t *testing.T, demo bool) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.Now = func() time.Time { return time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC) }
+	s.Now = func() time.Time { return jobTestNow }
 	return s
 }
 

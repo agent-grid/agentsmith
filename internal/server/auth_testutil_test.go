@@ -47,7 +47,7 @@ func newTestEnv(t *testing.T) *testEnv {
 func newTestEnvWith(t *testing.T, adjust func(*Config)) *testEnv {
 	t.Helper()
 	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, dbFileName))
+	st, err := openMigratedStore(filepath.Join(dir, dbFileName))
 	if err != nil {
 		t.Fatal(err)
 	}
