@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -34,6 +35,9 @@ type removal struct {
 }
 
 func (r removal) run(ctx context.Context, home, name, token string, force bool, out io.Writer) error {
+	if runnerEUID() == 0 && runtime.GOOS == "windows" {
+		return errors.New("managed removal requires an unprivileged account")
+	}
 	root := ManagedRoot(home, name)
 	if root == "" {
 		return errors.New("invalid managed runner name")
@@ -65,7 +69,7 @@ func (r removal) run(ctx context.Context, home, name, token string, force bool, 
 	}
 
 	listener, busy, err := r.runnerActivity(ctx, root)
-	if err != nil || (busy && !force) {
+	if err != nil || (busy && (!force || runtime.GOOS == "windows")) {
 		// This attempt never acted on the runner. Restore normal supervision
 		// unless a previous attempt had already put it into removal.
 		if !wasRemoving {
@@ -173,63 +177,6 @@ func (r removal) runnerActivity(ctx context.Context, root string) (listener, bus
 
 func stopWrapper(ctx context.Context, root string) error {
 	return stopWrapperAfter(ctx, root, 10*time.Second)
-}
-
-func stopWrapperAfter(ctx context.Context, root string, grace time.Duration) error {
-	record, err := readWrapper(root)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	verified, err := verifyWrapper(probe, root, record)
-	if err != nil {
-		return err
-	}
-	if !verified {
-		alive, err := groupAlive(record.PID)
-		if err != nil {
-			return err
-		}
-		if alive {
-			return errors.New("will not signal an unverified runner process group")
-		}
-		return nil
-	}
-
-	members, err := groupMembers(probe, record)
-	if err != nil {
-		return err
-	}
-	if err := signalVerifiedGroup(record.PID, syscall.SIGINT); err != nil {
-		return err
-	}
-	if gone, err := waitForGroup(ctx, record.PID, grace); err != nil || gone {
-		return err
-	}
-	// The wrapper may have exited since SIGINT. Require a kernel-verified
-	// original member before sending SIGKILL to a group with that number.
-	if !hasOriginalMember(record.PID, members) {
-		alive, err := groupAlive(record.PID)
-		if err != nil || !alive {
-			return err
-		}
-		return errors.New("could not verify remaining runner process group")
-	}
-	if err := signalVerifiedGroup(record.PID, syscall.SIGKILL); err != nil {
-		return err
-	}
-	gone, err := waitForGroup(ctx, record.PID, 5*time.Second)
-	if err != nil {
-		return err
-	}
-	if !gone {
-		return errors.New("runner wrapper process group did not exit")
-	}
-	return nil
 }
 
 func groupMembers(ctx context.Context, record wrapperPID) (map[int]processIdentity, error) {

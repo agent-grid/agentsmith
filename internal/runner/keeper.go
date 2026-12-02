@@ -8,13 +8,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
-	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 type Keeper struct {
@@ -44,7 +44,7 @@ func NewKeeper() *Keeper {
 	return &Keeper{
 		now: time.Now, start: startRunner, list: ListProcesses, alive: wrapperAlive,
 		wrappers: wrapperInProcessList,
-		euid:     os.Geteuid,
+		euid:     runnerEUID,
 		trust:    func(path string) error { return config.SystemTrust().CheckPath(path) },
 		history:  make(map[string]restartHistory),
 	}
@@ -165,60 +165,6 @@ func (k *Keeper) keepRunning(ctx context.Context, home string, r *Local, now tim
 	}
 }
 
-func startRunner(root string) error {
-	script := filepath.Join(root, "run.sh")
-	if info, err := os.Lstat(script); err != nil || !info.Mode().IsRegular() {
-		return errors.New("managed runner script is missing or invalid")
-	}
-	// Every directory on the way and the script itself are owned by this
-	// account or root, with no foreign write access, so nobody else can swap
-	// what the path below resolves to between this check and exec.
-	if err := config.SystemTrust().CheckPath(script); err != nil {
-		return err
-	}
-
-	output, err := platform.OpenNoFollow(filepath.Join(root, "agentsmith-run.log"),
-		os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NONBLOCK, 0600)
-	if err != nil {
-		return err
-	}
-	defer output.Close()
-	if info, err := output.Stat(); err != nil || !info.Mode().IsRegular() {
-		return errors.New("managed runner log is not a regular file")
-	}
-	record, err := os.CreateTemp(root, ".agentsmith-pid-*")
-	if err != nil {
-		return err
-	}
-	defer record.Close()
-	defer os.Remove(record.Name())
-
-	cmd := exec.Command(script)
-	cmd.Dir = root
-	cmd.Env = runnerEnv()
-	if err := platform.NewSession(cmd); err != nil {
-		return err
-	}
-	cmd.Stdout, cmd.Stderr = output, output
-	// A nil Stdin connects the child to the null device.
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	defer func() {
-		go func() { _ = cmd.Wait() }()
-	}()
-	// From here the record is published whatever happens to the agent's
-	// context: startRunner takes none, and a SIGTERM only ends the loop
-	// between ticks. Only a forced stop can land in this gap; the next keeper
-	// then finds the wrapper by its command line (wrapperInProcessList).
-	if publishHook != nil {
-		if err := publishHook(cmd); err != nil {
-			return err
-		}
-	}
-	return saveWrapperPID(cmd, record, filepath.Join(root, pidFile))
-}
-
 // publishHook runs between starting a wrapper and publishing its pid record.
 // Tests use it to stop there; it is nil otherwise.
 var publishHook func(*exec.Cmd) error
@@ -226,18 +172,6 @@ var publishHook func(*exec.Cmd) error
 // wrapperInProcessList reports whether ps shows a process whose command is
 // root's run.sh or run-helper.sh (isWrapperCommand), whether or not its pid was
 // recorded.
-func wrapperInProcessList(ctx context.Context, root string) (bool, error) {
-	out, err := exec.CommandContext(ctx, "ps", "-A", "-ww", "-o", "args=").Output()
-	if err != nil {
-		return false, err
-	}
-	for _, line := range strings.Split(string(out), "\n") {
-		if isWrapperCommand(root, strings.TrimSpace(line)) {
-			return true, nil
-		}
-	}
-	return false, nil
-}
 
 func saveWrapperPID(cmd *exec.Cmd, record *os.File, path string) (err error) {
 	defer func() {
@@ -263,8 +197,12 @@ func runnerEnv() []string {
 	env := make([]string, 0)
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
+		if runtime.GOOS == "windows" {
+			key = strings.ToUpper(key)
+		}
 		switch key {
-		case "HOME", "USER", "LOGNAME", "PATH", "LANG", "LANGUAGE", "TZ", "TMPDIR",
+		case "SYSTEMROOT", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "COMSPEC", "PATHEXT", "PROCESSOR_ARCHITECTURE",
+			"HOME", "USER", "LOGNAME", "PATH", "LANG", "LANGUAGE", "TZ", "TMPDIR",
 			"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
 			"SSL_CERT_FILE", "SSL_CERT_DIR":
 			env = append(env, entry)

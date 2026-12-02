@@ -22,7 +22,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
-	"github.com/agent-grid/agentsmith/internal/platform"
+
 	"github.com/agent-grid/agentsmith/internal/runnername"
 )
 
@@ -45,7 +45,7 @@ type releaseAsset struct {
 // knows. A new runner carries GitHub's default labels (self-hosted, OS,
 // arch) plus only rule labels (as-<slug>, or agentsmith from old servers).
 func Add(ctx context.Context, home string, spec api.RunnerSpec, indexes []int, token, checksum string, out io.Writer) ([]api.AddedRunner, error) {
-	if os.Geteuid() == 0 {
+	if runnerEUID() == 0 {
 		return nil, errors.New("runner add must run as the runner's non-root user, not root; rerun it as that user")
 	}
 	count := spec.Count
@@ -235,7 +235,9 @@ func resolveRelease(ctx context.Context, client *http.Client) (string, releaseAs
 }
 
 func archiveSuffix() string {
-	if runtime.GOOS == "windows" {return ".zip"}
+	if runtime.GOOS == "windows" {
+		return ".zip"
+	}
 	return ".tar.gz"
 }
 
@@ -424,19 +426,23 @@ func runConfig(ctx context.Context, root string, args []string, token string, ou
 	if token == "" || len(token) > 4096 || strings.ContainsAny(token, " \t\r\n\x00") {
 		return errors.New("invalid runner token")
 	}
-	script := filepath.Join(root, "config.sh")
+	script := filepath.Join(root, configScriptName)
 	if info, err := os.Lstat(script); err != nil || !info.Mode().IsRegular() {
-		return errors.New("runner archive does not contain a regular config.sh")
+		return errors.New("runner archive does not contain a regular configuration executable")
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	masked := &maskedOutput{out: out, token: token}
-	cmd := exec.CommandContext(ctx, "/bin/sh", append([]string{"-c", `umask 077; exec "$@"`, "agentsmith", script}, args...)...)
-	if err := platform.NewProcessGroup(cmd); err != nil {
+	cmd, err := configCommand(ctx, script, args)
+	if err != nil {
 		return err
 	}
-	cmd.Cancel = func() error { return killStartedGroup(cmd) }
+	release, err := restrictConfig(cmd)
+	if err != nil {
+		return err
+	}
+	defer release()
 	cmd.Dir = root
 	cmd.Env = append(runnerEnv(), "ACTIONS_RUNNER_INPUT_TOKEN="+token)
 	cmd.Stdout, cmd.Stderr = masked, masked

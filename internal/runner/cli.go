@@ -30,6 +30,9 @@ func Main(args []string) error {
 		fmt.Println("       agentsmith runner remove NAME [--token - | --token-file F] [--force] | observe ROOT --name NAME [--repo o/r] [--id N]")
 		return flag.ErrHelp
 	}
+	if args[0] == "console-break" {
+		return consoleBreak(args[1:])
+	}
 	home, err := config.Home()
 	if err != nil {
 		return err
@@ -87,7 +90,7 @@ func Main(args []string) error {
 		if err := validateLabels(spec); err != nil {
 			return cliutil.Wrap(cliutil.Usage, err)
 		}
-		if os.Geteuid() == 0 {
+		if runnerEUID() == 0 {
 			return errors.New("runner add must run as the runner's non-root user, not root; rerun it as that user")
 		}
 		token, err := readRunnerToken(*stdin, *tokenFile)
@@ -131,7 +134,7 @@ func Main(args []string) error {
 		if flags.NArg() != 0 || (*stdin != "" && *stdin != "-") || (*stdin != "" && *tokenFile != "") {
 			return cliutil.Usagef("invalid runner remove options; pass the removal token with --token - (stdin) or --token-file FILE")
 		}
-		if os.Geteuid() == 0 {
+		if runnerEUID() == 0 {
 			return errors.New("runner remove must run as the runner's non-root user, not root; rerun it as that user")
 		}
 		var token string
