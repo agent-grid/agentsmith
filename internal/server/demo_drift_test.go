@@ -9,9 +9,6 @@ import (
 
 func TestDemoShowsEveryDriftAndARefusal(t *testing.T) {
 	s := demoTestServer(t)
-	if err := s.seedDemo(t.Context()); err != nil {
-		t.Fatal(err)
-	}
 	if err := s.Store.RefreshJobDemo(t.Context(), s.Now().Add(10*time.Second)); err != nil {
 		t.Fatal(err)
 	}

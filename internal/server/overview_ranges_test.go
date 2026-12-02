@@ -136,9 +136,6 @@ func TestOverviewQueueTrendPopulation(t *testing.T) {
 // old clamp quietly answered "7d".
 func TestOverviewAndCapacityWindows(t *testing.T) {
 	s := demoTestServer(t)
-	if err := s.seedDemo(t.Context()); err != nil {
-		t.Fatal(err)
-	}
 	request := jobEndpointRequests(t, s)
 	for path, want := range map[string]int{
 		"/api/ui/overview?window=90d":   http.StatusOK,
