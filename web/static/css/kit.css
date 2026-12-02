@@ -70,8 +70,10 @@ a.stat-value:hover { color: var(--as-link); }
 /* A sub line that must stay one line (Overview Fleet minutes): its end is
    cut with an ellipsis; the title holds the whole sentence. */
 .stat-sub .fm-line { flex: 1 1 auto; min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* Two short lines in one sub (Overview queue tile: p95, then p99). */
-.stat-sub .stat-sub-line { flex: 0 0 100%; }
+/* Two short lines in one sub (Overview queue tile: p95, then p99), set
+   tight so the tile is no taller than its row's others (113 px at 1280). */
+.stat-sub:has(> .stat-sub-line) { row-gap: 0; }
+.stat-sub .stat-sub-line { flex: 0 0 100%; line-height: 15px; }
 .stat-meter { margin-top: auto; padding-top: 10px; }
 
 /* Gauge with a threshold marker */

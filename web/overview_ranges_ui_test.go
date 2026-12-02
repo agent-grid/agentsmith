@@ -36,7 +36,7 @@ console.log("bars " + all.filter(n => n.tag === "rect" && cls(n).includes("trend
 console.log(qt.dayText(days[4]));
 console.log(qt.dayText(days[3]));
 console.log("before history " + qt.daysBeforeHistory(days, "2026-11-19T09:30:00Z"));
-console.log(qt.trendSummary(days, { queue_p50_s: 11, queue_p95_s: 95 }).textContent.replace(/\s+/g, " ").replace(/ \)/g, ")").trim());
+console.log(qt.trendSummary(days, { queue_p50_s: 11, queue_p95_s: 95, queue_p99_s: 290 }).textContent.replace(/\s+/g, " ").replace(/ \)/g, ")").trim());
 process.exit(0);`)
 	want := strings.Join([]string{
 		"classes are space-separated: true",
@@ -47,7 +47,7 @@ process.exit(0);`)
 		"21 Nov · no jobs",
 		"20 Nov · 52 jobs · median 10s · 95th 1m 30s · 99th 5m 00s",
 		"before history 2",
-		"Median 11s · 95th percentile 1m 35s · over 158 started fleet jobs · slowest day 23 Nov (95th 3m 20s)",
+		"Median 11s · 95th 1m 35s · 99th 4m 50s · over 158 started fleet jobs · slowest day 23 Nov (95th 3m 20s)",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

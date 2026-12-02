@@ -450,7 +450,8 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
         label: 'Fleet utilization', tag: [fw(), short ? h('span', { class: 'fleet-wide', 'data-scope': 'samples-7d', title: `Utilization and coverage cover the last 7 days: ${SAMPLES_KEPT}.` }, 'last 7 days') : null],
         value: isNum(util) ? fmtNum(util, 0) : null, unit: '%',
         flag: utilHot ? ui.flag('warn', `above ${UTIL_THRESHOLD}%`) : null,
-        sub: [short ? h('span', { class: 'samples-kept' }, 'Machine samples kept 7 days · ') : null,
+        // One line at 1280, so the row keeps its height.
+        sub: [short ? h('span', { class: 'samples-kept' }, 'Samples kept 7 days · ') : null,
           short ? 'coverage ' : 'Telemetry coverage ', h('span', { class: 'mono' }, isNum(d.coverage_pct) ? fmtPct(d.coverage_pct, 0) : kit.dash()),
           lowCov ? pill('warn', 'low') : null],
         meter: kit.gauge({ value: util, threshold: UTIL_THRESHOLD, label: 'Fleet utilization' }),

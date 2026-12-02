@@ -5,7 +5,8 @@
 // shaded "no job history".
 //
 //   trendSummary(days, jobs) → the line above the chart (whole-window
-//                              median and 95th, the count, the slowest day)
+//                              median, 95th and 99th, the count, the
+//                              slowest day)
 //   trendChart(container, days, { historyStart, height }) → <svg>
 //   trendData(days)          → { button, box }: the same numbers as a table
 import { h, s, isNum, fmtDur, fmtNum } from './dom.js';
@@ -47,7 +48,9 @@ export function trendSummary(days, jobs) {
   return h('div', { class: 'chart-summary', 'data-scope': 'trend-summary' },
     h('span', null, 'Median ', h('span', { class: 'mono' }, fmtDur(jobs && jobs.queue_p50_s))),
     sep(),
-    h('span', null, '95th percentile ', h('span', { class: 'mono' }, fmtDur(jobs && jobs.queue_p95_s))),
+    h('span', null, '95th ', h('span', { class: 'mono' }, fmtDur(jobs && jobs.queue_p95_s))),
+    sep(),
+    h('span', null, '99th ', h('span', { class: 'mono' }, fmtDur(jobs && jobs.queue_p99_s))),
     sep(),
     h('span', null, 'over ', h('span', { class: 'mono' }, fmtNum(n)), ` started fleet job${n === 1 ? '' : 's'}`),
     slow ? [sep(), h('span', null, 'slowest day ', h('span', { class: 'mono' }, dayWords(slow.day)),
