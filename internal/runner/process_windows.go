@@ -210,7 +210,7 @@ func configCommand(ctx context.Context, script string, args []string) (*exec.Cmd
 }
 
 func restrictConfig(cmd *exec.Cmd) (func(), error) {
-	t, err := accountToken(cmd.Dir)
+	t, err := restrictedAccount(cmd.Dir)
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +218,13 @@ func restrictConfig(cmd *exec.Cmd) (func(), error) {
 		t.Close()
 		return nil, err
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(t), NoInheritHandles: true}
+	env, err := t.Environ(false)
+	if err != nil {
+		t.Close()
+		return nil, err
+	}
+	cmd.Env = allowedRunnerEnv(env)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(t), NoInheritHandles: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	return func() { t.Close() }, nil
 }
 
@@ -332,7 +338,7 @@ func managedConsole(args []string) error {
 	if cfg.Draining() || !slices.ContainsFunc(cfg.Managed, func(m config.Managed) bool { return m.Name == name && m.State != config.Removing }) {
 		return errors.New("runner no longer eligible")
 	}
-	token, err := accountToken(root)
+	token, err := restrictedAccount(root)
 	if err != nil {
 		return err
 	}

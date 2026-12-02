@@ -191,7 +191,7 @@ const configScriptName = configEntry
 
 var openRunnerFile = platform.OpenNoFollow
 
-func restrictConfig(*exec.Cmd) (func(), error) { return func() {}, nil }
+func restrictConfig(cmd *exec.Cmd) (func(), error) { cmd.Env = runnerEnv(); return func() {}, nil }
 
 func ProtectAgentProcess() error    { return nil }
 func managedConsole([]string) error { return errors.New("managed consoles require Windows") }
