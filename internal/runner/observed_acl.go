@@ -61,26 +61,46 @@ func (acl runnerACL) grants(sid string, wanted runnerACLAccess) bool {
 	return false
 }
 
-// observedRunnerExposed examines only security descriptors and directory entry
-// names. An unreadable descriptor provides no evidence of exposure.
-func observedRunnerExposed(root, agentSID string, children func(string) []string, acl func(string) (runnerACL, error)) bool {
+type observedACLProbe struct {
+	children func(string) []string
+	walk     func(string, func(string) bool)
+	read     func(string) (runnerACL, error)
+}
+
+// exposed examines only security descriptors and directory entry names.
+// An unreadable descriptor provides no evidence of exposure.
+func (probe observedACLProbe) exposed(root, agentSID string) bool {
 	check := func(path string, wanted runnerACLAccess) bool {
-		dacl, err := acl(path)
+		dacl, err := probe.read(path)
 		return err == nil && dacl.exposes(wanted, agentSID)
 	}
+	checkTree := func(dir string) bool {
+		if check(dir, runnerACLWrite) {
+			return true
+		}
+		var exposed bool
+		probe.walk(dir, func(path string) bool {
+			exposed = check(path, runnerACLWrite)
+			return exposed
+		})
+		return exposed
+	}
 	exposed := check(root, runnerACLWrite)
-	for _, name := range []string{"bin", "_work", ".runner"} {
+	for _, name := range []string{"_work", ".runner", ".env", ".path", filepath.Join("bin", runnerServiceImage)} {
 		exposed = check(filepath.Join(root, name), runnerACLWrite) || exposed
 	}
+	for _, name := range []string{"bin", "externals"} {
+		exposed = checkTree(filepath.Join(root, name)) || exposed
+	}
 	seen := make(map[string]bool)
-	for _, name := range children(root) {
+	for _, name := range probe.children(root) {
 		lower := strings.ToLower(name)
 		seen[lower] = true
 		switch {
 		case strings.HasPrefix(lower, ".credentials"):
 			exposed = check(filepath.Join(root, name), runnerACLRead|runnerACLWrite) || exposed
 		case strings.HasPrefix(lower, "bin."):
-			exposed = check(filepath.Join(root, name), runnerACLWrite) || exposed
+			exposed = checkTree(filepath.Join(root, name)) || exposed
 		}
 	}
 	// Known credential names may be queryable even when directory listing is denied.

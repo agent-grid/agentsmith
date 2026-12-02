@@ -4,6 +4,7 @@ package runner
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"unsafe"
@@ -25,7 +26,12 @@ func inspectObservedRunner(root string) bool {
 	if user, err := windows.GetCurrentProcessToken().GetTokenUser(); err == nil {
 		sid = user.User.Sid.String()
 	}
-	return observedRunnerExposed(root, sid, observedRunnerChildren, readObservedRunnerACL)
+	probe := observedACLProbe{
+		children: observedRunnerChildren,
+		walk:     walkObservedRunnerTree,
+		read:     readObservedRunnerACL,
+	}
+	return probe.exposed(root, sid)
 }
 
 func observedRunnerChildren(root string) []string {
@@ -38,6 +44,17 @@ func observedRunnerChildren(root string) []string {
 		names = append(names, entry.Name())
 	}
 	return names
+}
+
+func walkObservedRunnerTree(root string, found func(string) bool) {
+	// WalkDir enumerates metadata without opening any file for contents
+	// and does not follow directory symlinks or junctions.
+	_ = filepath.WalkDir(root, func(path string, _ fs.DirEntry, err error) error {
+		if err == nil && path != root && found(path) {
+			return fs.SkipAll
+		}
+		return nil
+	})
 }
 
 func readObservedRunnerACL(path string) (runnerACL, error) {
