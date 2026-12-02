@@ -990,6 +990,11 @@ Status: design (P0), not built. This section is the source of truth for the agen
 - **Decided:** a dedicated non-admin local user whose password only SCM holds, never a virtual service account (`NT SERVICE\…`). The runner account is the second such user.
 - **Also decided:** managed runners are children in a job object, never one Windows service per runner. Since the review, their parent is the runner host, not the agent itself.
 - **Starting a process as another account.** Neither service ever does it, and no password is ever stored or handled at run time. SCM starts each service as its own account. The runner host starts runners under (a restricted form of) its own token.
+- **The runner side is installed lazily.** An observe-only machine (a host with only observed runners, say) gets only `<agent-user>` and `agentsmith-agent`.
+  - **Created on first enable:** the runner account, the runner host service `agentsmith-runners`, the runners directory and `%SystemDrive%\asw`. They are created the first time managed runners are enabled there, by the elevated `agent provision allow … [--runner-user NAME]` (default `agentsmith-runner`), under the same account rules and records as `service install` (below).
+  - **Until then:** the agent creates no `agentsmith-runners` pipe. A managed-runner request (a provision order, `runner add`, or a join token's runner spec) is refused with the fix "managed runners are not enabled on this machine: run `agent provision allow <owner/repo>` in an elevated PowerShell". After a join this is the existing runner error (§8, `runner_error`): the machine is enrolled, and the runner is not created.
+  - **Removed by `service uninstall`,** and by the elevated `agent provision deny --all` once no managed runner remains. While one does, `deny --all` empties the allowlist, removes nothing, and lists the runners to remove first (`runner remove`).
+  - **How they are removed:** the runner host service is stopped and deleted. The runner account is deleted only when `install.json` records it with the same SID. The two directories go through handles under the elevated-command rules (File protections), and anything left is listed.
 
 **Privileged means observe-only.** On Windows, §4's "root" reads as *privileged*. A token is privileged when any of these holds:
 - its user is SYSTEM (`S-1-5-18`);
@@ -1000,7 +1005,7 @@ Status: design (P0), not built. This section is the source of truth for the agen
 A privileged agent service discovers and reports, but it sends no managed-runner work to the runner host and takes no provision order. A privileged runner host starts nothing. `host.runs_as_root` keeps its name and carries this meaning. `SeImpersonatePrivilege` is not on the list, because every service process holds it; Managed runners shows how jobs are kept from it.
 
 **The accounts.**
-- **Creating them.** `agentsmith service install agent --user <agent-user> --runner-user <runner-user>`, from an elevated prompt, creates each account that is missing.
+- **Creating them.** `agentsmith service install agent --user <agent-user>`, from an elevated prompt, creates the agent account when it is missing. The runner account is created later, on first enable (above).
 - **Only accounts Agent Smith created.** Each account it creates is recorded in `%ProgramData%\agentsmith\install.json`, in the Administrators-only machine directory: its role, its name and its SID.
   - **An existing account** is accepted only when that record lists it by name **and** the same SID. An account deleted and made again has a new SID, so it does not match.
   - **Any other existing account** is refused in one line before anything changes: "<name> already exists and was not created by Agent Smith; choose another name". Its password, rights and groups are never touched.
@@ -1057,7 +1062,7 @@ A privileged agent service discovers and reports, but it sends no managed-runner
 | Runners directory | `%ProgramData%\agentsmith\runners`: one root per managed runner, the runner host's records, `logs\` | `<runner-user>`, SYSTEM and Administrators full; `<agent-user>` read |
 | Work directories | `%SystemDrive%\asw\<n>`. Short, because many toolchains still fail past 260 characters | As the runners directory |
 
-- **Squatting.** Any user can create folders in `%ProgramData%` and in `%SystemDrive%\`, so `service install` creates both trees itself, and keeps one that already exists only when it can prove it made it:
+- **Squatting.** Any user can create folders in `%ProgramData%` and in `%SystemDrive%\`, so Agent Smith creates both trees itself: `%ProgramData%\agentsmith` at `service install`, and `%SystemDrive%\asw` on first enable. It keeps one that already exists only when it can prove it made it:
   - `%ProgramData%\agentsmith`: only with Administrators or SYSTEM as owner, the expected protected DACL, and an `install.json` inside;
   - `%SystemDrive%\asw`: only when `install.json` lists it with the same file ID;
   - otherwise it refuses, naming the folder to remove. It never re-ACLs a folder that exists (Elevated commands below), because an owner keeps `WRITE_DAC` anyway.
@@ -1149,8 +1154,9 @@ A privileged agent service discovers and reports, but it sends no managed-runner
 - **Decided:** the manual path ships first, with `join`. `install.ps1` follows, and its availability is tracked separately: the dashboard offers it only once `dist/install.ps1` exists.
 - **The manual path,** in an elevated PowerShell on the CI machine:
   1. Download the manifest's `agentsmith-windows-<arch>.exe` and `checksums.txt` from `<public_url>/dl/`. Check `Get-FileHash -Algorithm SHA256` against the file's `checksums.txt` line, and place the file as `%ProgramFiles%\agentsmith\agentsmith.exe`. Add machine shows these lines with the URL and file name filled in.
-  2. `& "$env:ProgramFiles\agentsmith\agentsmith.exe" service install agent --user <agent-user> --runner-user <runner-user>`: the accounts, the directories and both services, started. The agent waits, unenrolled, for step 3.
-  3. `$token | & "$env:ProgramFiles\agentsmith\agentsmith.exe" join '<public_url>' -`, with `--allow-http` added for an `http://` `public_url` that the server approved (§4). The agent enrols, as its own account, over `agentsmith-admin`.
+  2. `& "$env:ProgramFiles\agentsmith\agentsmith.exe" service install agent --user <agent-user>`: the agent account, the machine directory, the agent home and the agent service, started. The agent waits, unenrolled, for step 3. No runner account or runner host yet.
+  3. `$token | & "$env:ProgramFiles\agentsmith\agentsmith.exe" join '<public_url>' -`, with `--allow-http` added for an `http://` `public_url` that the server approved (§4). The agent enrols, as its own account, over `agentsmith-admin`. The machine is now observed.
+  4. **Only for managed runners:** `& "$env:ProgramFiles\agentsmith\agentsmith.exe" agent provision allow <owner/repo>`. The first time, this creates the runner account and the runner host.
 
   The short link (`curl … | sh`) is not offered for a Windows machine.
 - **`install.ps1`** runs on Windows PowerShell 5.1, so PowerShell 7 is never required. It is served at `<public_url>/install.ps1` as `install.sh` is, and automates the steps above under `install.sh`'s trust rules (§9.1, Security):
@@ -1227,7 +1233,7 @@ A privileged agent service discovers and reports, but it sends no managed-runner
 
 **What the dashboard shows for a Windows machine (§7).**
 - **Commands:** wherever it shows a `sudo agentsmith …` command (consent, the allowlist and role commands, the fleet flow's fixes), it shows the elevated PowerShell form, labelled "in an elevated PowerShell": `& "$env:ProgramFiles\agentsmith\agentsmith.exe" agent provision allow acme/web`.
-- **A privileged agent:** in place of "Agent runs as root, so it only watches runners", the line reads "Agent runs privileged, so it only watches runners", with the fix `& "$env:ProgramFiles\agentsmith\agentsmith.exe" service install agent --user <agent-user> --runner-user <runner-user>`.
+- **A privileged agent:** in place of "Agent runs as root, so it only watches runners", the line reads "Agent runs privileged, so it only watches runners", with the fix `& "$env:ProgramFiles\agentsmith\agentsmith.exe" service install agent --user <agent-user>`.
 - **The glyph:** a neutral Windows platform glyph (a plain window shape), never Microsoft's logo (§7).
 
 **For the security review: Windows-specific rules.**
@@ -1257,7 +1263,8 @@ A privileged agent service discovers and reports, but it sends no managed-runner
       - it cannot read `agent.json` or connect to either pipe;
     - two managed runners: stopping one with Ctrl-C leaves the other running, and a worker that appears just before the stop holds it back;
     - the trust walk on real DACLs, and the elevated-command rules: a planted junction, a hard link and a swapped component are each refused;
-    - `service install` and `uninstall`, both accounts, squatted `%ProgramData%\agentsmith` and `%SystemDrive%\asw` refused;
+    - `service install` and `uninstall`; squatted `%ProgramData%\agentsmith` and `%SystemDrive%\asw` refused;
+    - lazy install: an observe-only machine has no runner account, runner host or `agentsmith-runners` pipe. The first `provision allow` creates them. `provision deny --all` removes them when no managed runner remains, and refuses while one does;
     - discovery against a scratch `actions.runner.*` service, a service the agent may not query (an incomplete tick), and `observed_runner_exposed` on a scratch runner with broad grants;
     - `join` through `agentsmith-admin`, with and without a runner spec;
     - zip extraction, upgrade, and `install.ps1` with Pester.
@@ -1273,9 +1280,9 @@ A privileged agent service discovers and reports, but it sends no managed-runner
 3. File protections and the elevated-command rules.
 4. Metrics, with null load through the store, UI and MCP.
 5. Discovery, the complete-tick rule and `observed_runner_exposed`.
-6. The services, both accounts, the pipes, the manual install and enrolment; the dist targets; the server accepting `windows`.
+6. The agent service and its account, the admin pipe, the manual install and enrolment; the dist targets; the server accepting `windows`.
 7. Upgrade.
-8. Managed runners: the runner host, add, the job token and the keeper.
+8. Managed runners: the runner host and its account, created on first enable; the runners pipe, add, the job token and the keeper.
 9. Stop, drain and remove.
 10. Provisioning.
 11. `install.ps1`.
@@ -2849,7 +2856,7 @@ When the machine is not enrolled, the server checks are left out. Paths and name
 - **Live reload.** `GET /__dev/reload` (session required; at most 8 streams at once, 503 beyond) is a server-sent-events stream. It sends `hello` with the server's start time on connect, then `reload` whenever a file under the served directories changes (mtimes polled every 500 ms). `GET /__dev/reload.js` is a same-origin script, added to `index.html` as `<script src="__dev/reload.js">`. It reloads the page on `reload` or when `hello` changes (the server restarted). When the stream fails it asks `/api/ui/me`. A 401 after a working stream means the session ended, for example after a restart, so it loads the page again. A page with no session shows a note pointing at the sign-in link. There is no inline script, so the CSP is unchanged. These routes exist only in `--dev`; otherwise they are 404.
 - **Never in production.** The flags are never stored in `server.json`. `service install` refuses `--dev`, `--dev-ui` and `--dev-signin-file` and never writes them into a unit. `server doctor` warns (`server.dev`) while dev mode is on.
 
-**Services.** As root: macOS LaunchDaemon `dev.agentsmith.<role>` with `UserName` (from `--user`, default `SUDO_USER`), `KeepAlive`, `AbandonProcessGroup` (so managed runners survive an agent restart); Linux systemd unit `agentsmith-<role>.service` with `User=`, `Restart=always`, `KillMode=process`. Not root: macOS LaunchAgent in `~/Library/LaunchAgents`; Linux `systemctl --user` unit plus a note about `loginctl enable-linger`. Logs go to `<home>/logs/<role>.log` on macOS and the journal on Linux. Windows (§3.6): two services under the service manager. `agentsmith-agent` runs as `<agent-user>`; the runner host, `agentsmith-runners`, runs as `<runner-user>`. Both accounts are created by `service install` and recorded in `install.json`. The services restart on failure and leave managed runners running. Elevated: `service install`/`uninstall`, `agent provision`, `upgrade` and `doctor`; where this section says `sudo`, Windows reads "an elevated PowerShell". `join`, `agent undrain` and `runner add`/`remove`/`list` are elevated clients of the agent's admin pipe: the services do the work as their own accounts.
+**Services.** As root: macOS LaunchDaemon `dev.agentsmith.<role>` with `UserName` (from `--user`, default `SUDO_USER`), `KeepAlive`, `AbandonProcessGroup` (so managed runners survive an agent restart); Linux systemd unit `agentsmith-<role>.service` with `User=`, `Restart=always`, `KillMode=process`. Not root: macOS LaunchAgent in `~/Library/LaunchAgents`; Linux `systemctl --user` unit plus a note about `loginctl enable-linger`. Logs go to `<home>/logs/<role>.log` on macOS and the journal on Linux. Windows (§3.6): two services under the service manager. `agentsmith-agent` runs as `<agent-user>`, created by `service install`. The runner host, `agentsmith-runners`, runs as `<runner-user>` and exists only once managed runners are enabled (the first elevated `agent provision allow`). Both accounts are recorded in `install.json`. The services restart on failure and leave managed runners running. Elevated: `service install`/`uninstall`, `agent provision`, `upgrade` and `doctor`; where this section says `sudo`, Windows reads "an elevated PowerShell". `join`, `agent undrain` and `runner add`/`remove`/`list` are elevated clients of the agent's admin pipe: the services do the work as their own accounts.
 
 ## 9. Distribution
 
