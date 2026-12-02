@@ -71,7 +71,7 @@ func hostStateHome() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(data, "agentsmith", "runners", "control"), nil
+	return filepath.Join(data, "agentsmith", "runner-host"), nil
 }
 
 func hostCall(ctx context.Context, req hostRequest) (hostReply, error) {
@@ -246,6 +246,18 @@ func serveHost(ctx context.Context, ready func()) error {
 	if err != nil {
 		return err
 	}
+	// The installer creates this private sibling of the job-writable roots.
+	// Pin it and its parents for the lifetime of the broker.
+	unpin, err := pinDirectories(home)
+	if err != nil {
+		return err
+	}
+	defer unpin()
+	private, err := readPrivateDirectory(home)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(private)
 	keeper := NewKeeper()
 	hostActive.Store(true)
 	defer hostActive.Store(false)
@@ -355,7 +367,7 @@ func managedDirectory(home string) string {
 	if err != nil {
 		return ""
 	}
-	return filepath.Dir(dir)
+	return filepath.Join(filepath.Dir(dir), "runners")
 }
 func remoteKeep(ctx context.Context, name string) bool {
 	r, err := hostCall(ctx, hostRequest{Op: "keep", Name: name})

@@ -53,8 +53,15 @@ func reduceAccount(account windows.Token) (windows.Token, error) {
 		}
 		restricting = append(restricting, windows.SIDAndAttributes{Sid: sid})
 	}
+	// DISABLE_MAX_PRIVILEGE leaves SeChangeNotifyPrivilege in the token.
+	// Supply the complete deletion list, including disabled privileges.
+	info, err := tokenInfo(account, windows.TokenPrivileges)
+	if err != nil {
+		return 0, err
+	}
+	privileges := (*windows.Tokenprivileges)(unsafe.Pointer(&info[0])).AllPrivileges()
 	var token windows.Token
-	ok, _, err := createRestricted.Call(uintptr(account), 1, uintptr(len(deny)), uintptr(unsafe.Pointer(unsafe.SliceData(deny))), 0, 0, uintptr(len(restricting)), uintptr(unsafe.Pointer(&restricting[0])), uintptr(unsafe.Pointer(&token)))
+	ok, _, err := createRestricted.Call(uintptr(account), 0, uintptr(len(deny)), uintptr(unsafe.Pointer(unsafe.SliceData(deny))), uintptr(len(privileges)), uintptr(unsafe.Pointer(unsafe.SliceData(privileges))), uintptr(len(restricting)), uintptr(unsafe.Pointer(&restricting[0])), uintptr(unsafe.Pointer(&token)))
 	if ok == 0 {
 		return 0, err
 	}
@@ -210,15 +217,8 @@ func validateRunnerToken(token windows.Token) error {
 	if err != nil {
 		return err
 	}
-	var allowed windows.LUID
-	ptr, _ := windows.UTF16PtrFromString("SeChangeNotifyPrivilege")
-	if err := windows.LookupPrivilegeValue(nil, ptr, &allowed); err != nil {
-		return err
-	}
-	for _, p := range (*windows.Tokenprivileges)(unsafe.Pointer(&b[0])).AllPrivileges() {
-		if p.Luid != allowed {
-			return errors.New("runner token retains a service privilege")
-		}
+	if (*windows.Tokenprivileges)(unsafe.Pointer(&b[0])).PrivilegeCount != 0 {
+		return errors.New("runner token retains privileges")
 	}
 	return nil
 }

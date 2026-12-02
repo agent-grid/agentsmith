@@ -135,18 +135,12 @@ func TestManagedJobCannotOpenServiceProcessesOrTokens(t *testing.T) {
 	if ok, _, err := kernel.NewProc("IsProcessInJob").Call(uintptr(windows.CurrentProcess()), 0, uintptr(unsafe.Pointer(&inJob))); ok == 0 || inJob == 0 {
 		t.Fatalf("process is not in a job: %v", err)
 	}
-	var changeNotify windows.LUID
-	if err := windows.LookupPrivilegeValue(nil, windows.StringToUTF16Ptr("SeChangeNotifyPrivilege"), &changeNotify); err != nil {
-		t.Fatal(err)
-	}
 	info, err := tokenInfo(token, windows.TokenPrivileges)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range (*windows.Tokenprivileges)(unsafe.Pointer(&info[0])).AllPrivileges() {
-		if p.Luid != changeNotify {
-			t.Fatal("job retains a service privilege")
-		}
+	if (*windows.Tokenprivileges)(unsafe.Pointer(&info[0])).PrivilegeCount != 0 {
+		t.Fatal("job retains privileges")
 	}
 	groups, err := token.GetTokenGroups()
 	if err != nil {

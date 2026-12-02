@@ -17,19 +17,19 @@ import (
 )
 
 func configRoot(root string) string {
-	return filepath.Join(filepath.Dir(root), ".registration-"+filepath.Base(root))
+	return filepath.Join(filepath.Dir(filepath.Dir(root)), "runner-host", ".registration-"+filepath.Base(root))
 }
 
 // The registration layout is separate from run.cmd's writable layout. Its
-// inheritable System label denies jobs both reads and writes, including to
+// inheritable High label denies jobs both reads and writes, including to
 // the credentials and libraries used later by config.cmd remove.
 func createRegistration(root, archive string) error {
 	dir := configRoot(root)
-	u, err := windows.GetCurrentProcessToken().GetTokenUser()
+	sid, _, _, err := windows.LookupSID("", `NT SERVICE\`+runnerService)
 	if err != nil {
 		return err
 	}
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;" + u.User.Sid.String() + ")S:(ML;OICI;NWNR;;;SI)")
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;" + sid.String() + ")S:(ML;OICI;NWNR;;;HI)")
 	if err != nil {
 		return err
 	}
@@ -68,14 +68,18 @@ func readPrivateDirectory(dir string) (windows.Handle, error) {
 				if e = windows.GetAce(acl, i, &ace); e != nil {
 					break
 				}
-				if ace.Header.AceType == 0x11 && ace.Header.AceFlags&0x0b == 3 && ace.Mask&3 == 3 && (*windows.SID)(unsafe.Pointer(&ace.SidStart)).IsWellKnown(windows.WinSystemLabelSid) {
+				if ace.Header.AceType == 0x11 && ace.Header.AceFlags&0x0b == 3 && ace.Mask&3 == 3 && privateIntegrity((*windows.SID)(unsafe.Pointer(&ace.SidStart))) {
 					return h, nil
 				}
 			}
 		}
 	}
 	windows.CloseHandle(h)
-	return 0, errors.New("registration tree lacks an inheritable System integrity label")
+	return 0, errors.New("registration tree lacks an inheritable High integrity label")
+}
+
+func privateIntegrity(sid *windows.SID) bool {
+	return sid.IsWellKnown(windows.WinHighLabelSid) || sid.IsWellKnown(windows.WinSystemLabelSid)
 }
 
 func publishSettings(root string) error {

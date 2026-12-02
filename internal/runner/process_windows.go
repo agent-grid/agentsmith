@@ -102,9 +102,11 @@ func startWithAccount(root string, token windows.Token) error {
 	if !windowsBatchDirectory.MatchString(root) {
 		return errors.New("invalid Windows runner directory")
 	}
-	if err := pinnedWork(root, func(path string) error { return config.SystemTrust().CheckPath(path) }); err != nil {
+	work, err := pinClaimedWork(root)
+	if err != nil {
 		return err
 	}
+	defer work.Close()
 	// Ignore console signals in the custodian until it detaches. The flag
 	// is process-local (unlike the inheritable NULL Ctrl-C handler).
 	if ok, _, e := kernel.NewProc("SetConsoleCtrlHandler").Call(ignoreConsole, 1); ok == 0 {
