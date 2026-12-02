@@ -255,6 +255,44 @@ Two failures look alike but are not:
 
 **9. Check that it takes a job.** This repository ships [`.github/workflows/selfhosted-canary.yml`](../.github/workflows/selfhosted-canary.yml), a manual workflow with one input, `runner_label`. Copy it into the repo the runner serves. Have the fleet owner assign a unique neutral `canary-*` role such as `canary-build-1` to a dedicated ordinary runner and [verify it is the only match](agents.md#6-check-the-runner). Run it from the Actions tab with that label. The workflow skips labels containing privileged or quarantine terms. Its own steps print the machine's OS, architecture, CPU count and memory, then `canary ok`. It needs no secrets and no token permissions, and only collaborators with write access can run it. Use it only in a private repository: GitHub's runner itself writes the runner name and the machine name into every job's "Set up job" log, and logs of public repositories are public.
 
+## Install the Windows agent
+
+Use Windows 11 or Windows Server 2022 or later and an elevated 64-bit Windows PowerShell. Use your dashboard URL in place of `https://dash.example.com`. Its dist must contain `checksums.txt`, the Windows executables and, for the script path, `install.ps1`.
+
+### Manual first install
+
+1. Download `agentsmith-windows-amd64.exe` (or `agentsmith-windows-arm64.exe`) and `checksums.txt` from the dashboard's `/dl/` directory. Require HTTP 200 from that origin with redirects disabled. Compare `Get-FileHash -Algorithm SHA256 -LiteralPath .\agentsmith-windows-amd64.exe` with the single entry for that filename in `checksums.txt`. Continue only if they match.
+2. Place the verified executable at `%ProgramFiles%\agentsmith\agentsmith.exe`. The directory and executable must be owned by Administrators, SYSTEM or TrustedInstaller. Give the service user read and execute access and reserve writes for administrators.
+3. Register the stopped service and enroll it. Create a join token and put it in a regular local file you own with one hard link and an ACL granting access only to you, SYSTEM and Administrators.
+
+```powershell
+$exe = Join-Path $env:ProgramFiles 'agentsmith\agentsmith.exe'
+& $exe service install agent --user ci-agent
+& $exe join 'https://dash.example.com' - --token-file '<private-token-file>'
+& $exe service status agent
+```
+
+Use a new local account name in place of `ci-agent`. The first command creates it and its protected state under `%ProgramData%\agentsmith`. The second starts a one-time SCM session that runs `join` as the service account, then starts the regular service. For plain HTTP on an approved encrypted overlay, add `--allow-http` to the enrollment command.
+
+### Install with PowerShell
+
+Fetch the installer from the dashboard you trust. The following HTTPS example runs it in memory only after a complete HTTP 200. This also works when the current execution policy prevents running a saved script.
+
+```powershell
+$oldTls = [Net.ServicePointManager]::SecurityProtocol
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $reply = Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -ErrorAction Stop `
+        -Uri 'https://dash.example.com/install.ps1'
+    if ($reply.StatusCode -ne 200 -or -not $reply.Content) { throw 'Expected HTTP 200 with an installer' }
+    & ([ScriptBlock]::Create($reply.Content)) -JoinTokenFile '<private-token-file>'
+} finally {
+    [Net.ServicePointManager]::SecurityProtocol = $oldTls
+}
+```
+
+If your execution policy permits saved scripts, save the verified HTTP 200 response and run `powershell.exe -File .\install.ps1 -JoinTokenFile '<private-token-file>'`. You can also supply the token through `AGENTSMITH_JOIN_TOKEN`. On an approved HTTP overlay, fetch the initial script without a proxy and pass `-AllowHttp` when you invoke it.
+
 ## Use it in a workflow
 
 Before:

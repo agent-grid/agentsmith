@@ -44,6 +44,7 @@ func (s *Server) initFleet() error {
 
 	m.HandleFunc("GET /healthz", s.handleHealthz)
 	m.HandleFunc("GET /install.sh", s.handleInstallScript)
+	m.HandleFunc("GET /install.ps1", s.handleInstallScript)
 	m.HandleFunc("GET /dl/manifest.json", s.handleManifest)
 	m.HandleFunc("GET /dl/{name}", s.handleDownload)
 	m.HandleFunc("/", s.handleUI) // embedded UI; JSON 404 for unknown /api/ paths

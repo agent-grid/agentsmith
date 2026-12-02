@@ -27,13 +27,20 @@ var accountName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_.-]*$`)
 
 func Main(args []string) error {
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
-		fmt.Println(usage)
+		if runtime.GOOS == "windows" {
+			fmt.Println(scmUsage)
+		} else {
+			fmt.Println(usage)
+		}
 		return flag.ErrHelp
 	}
 	if len(args) < 2 || (args[1] != "server" && args[1] != "agent") {
 		return cliutil.Usagef("%s", usage)
 	}
 	action, role := args[0], args[1]
+	if runtime.GOOS == "windows" {
+		return windowsService(action, role, args[2:])
+	}
 	if action != "install" && action != "uninstall" && action != "status" {
 		return cliutil.Usagef("%s", usage)
 	}

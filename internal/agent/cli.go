@@ -24,10 +24,11 @@ import (
 
 // streams carries the process streams so commands can be tested.
 type streams struct {
-	stdin    io.Reader
-	stdinTTY bool
-	stdout   io.Writer
-	stderr   io.Writer
+	stdin       io.Reader
+	stdinTTY    bool
+	stdout      io.Writer
+	stderr      io.Writer
+	observeOnly bool
 }
 
 func osStreams() streams {
@@ -62,6 +63,17 @@ func Main(args []string) error {
 	if len(args) != 0 && (len(args) != 1 || args[0] != "run") {
 		return cliutil.Usagef("usage: agentsmith agent [run]")
 	}
+	// SIGTERM cancels ctx. A keeper pass in flight still finishes: once a
+	// wrapper has started, its pid record is written whatever ctx says, and the
+	// loop returns only between ticks.
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	return Run(ctx, func() {})
+}
+
+// Run owns the heartbeat loop. Cancellation lets an in-flight keeper pass
+// finish writing its PID records and leaves child runners running.
+func Run(ctx context.Context, ready func()) error {
 	home, err := config.Home()
 	if err != nil {
 		return err
@@ -86,11 +98,6 @@ func Main(args []string) error {
 	}
 	defer lock.Close()
 
-	// SIGTERM cancels ctx. A keeper pass in flight still finishes: once a
-	// wrapper has started, its pid record is written whatever ctx says, and the
-	// loop returns only between ticks.
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
 	now := time.Now()
 	loop := agentLoop{
 		home: home, cfg: cfg, cfgFile: cfgFile, sample: stats.New(ctx, home).Sample, list: runner.ListProcesses,
@@ -128,6 +135,7 @@ func Main(args []string) error {
 	}
 	// agent.state is written at start, before the first heartbeat.
 	loop.setState(now, config.ServerState{State: config.StateStarting})
+	ready()
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	for {
