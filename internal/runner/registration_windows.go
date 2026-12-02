@@ -13,6 +13,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 
+	"github.com/agent-grid/agentsmith/internal/service"
 	"golang.org/x/sys/windows"
 )
 
@@ -59,23 +60,66 @@ func readPrivateDirectory(dir string) (windows.Handle, error) {
 		windows.CloseHandle(h)
 		return 0, errors.New("invalid private registration directory")
 	}
-	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION)
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION|windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err == nil {
-		acl, _, e := sd.SACL()
-		if e == nil && acl != nil {
-			for i := uint32(0); i < uint32(acl.AceCount); i++ {
-				var ace *windows.ACCESS_ALLOWED_ACE
-				if e = windows.GetAce(acl, i, &ace); e != nil {
-					break
-				}
-				if ace.Header.AceType == 0x11 && ace.Header.AceFlags&0x0b == 3 && ace.Mask&3 == 3 && privateIntegrity((*windows.SID)(unsafe.Pointer(&ace.SidStart))) {
-					return h, nil
-				}
+		err = verifyPrivateDACL(sd)
+	}
+	if err != nil {
+		windows.CloseHandle(h)
+		return 0, err
+	}
+	acl, _, e := sd.SACL()
+	if e == nil && acl != nil {
+		for i := uint32(0); i < uint32(acl.AceCount); i++ {
+			var ace *windows.ACCESS_ALLOWED_ACE
+			if e = windows.GetAce(acl, i, &ace); e != nil {
+				break
+			}
+			if ace.Header.AceType == 0x11 && ace.Header.AceFlags&0x0b == 3 && ace.Mask&3 == 3 && privateIntegrity((*windows.SID)(unsafe.Pointer(&ace.SidStart))) {
+				return h, nil
 			}
 		}
 	}
 	windows.CloseHandle(h)
 	return 0, errors.New("registration tree lacks an inheritable High integrity label")
+}
+
+func verifyPrivateDACL(sd *windows.SECURITY_DESCRIPTOR) error {
+	control, _, err := sd.Control()
+	if err != nil || control&windows.SE_DACL_PROTECTED == 0 {
+		return errors.New("unprotected runner host DACL")
+	}
+	owner, _, err := sd.Owner()
+	if err != nil || owner == nil {
+		return errors.New("missing runner host directory owner")
+	}
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return err
+	}
+	trusted := func(sid *windows.SID) bool {
+		return sid.IsWellKnown(windows.WinLocalSystemSid) || sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) || sid.String() == service.RunnerHostSID()
+	}
+	if !trusted(owner) && !owner.Equals(user.User.Sid) {
+		return errors.New("unexpected runner host directory owner")
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil || dacl == nil {
+		return errors.New("missing runner host directory DACL")
+	}
+	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, i, &ace); err != nil {
+			return err
+		}
+		if ace.Header.AceType == windows.ACCESS_DENIED_ACE_TYPE {
+			continue
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || ace.Header.AceSize < 16 || !trusted((*windows.SID)(unsafe.Pointer(&ace.SidStart))) {
+			return errors.New("foreign grant on runner host directory")
+		}
+	}
+	return nil
 }
 
 func privateIntegrity(sid *windows.SID) bool {

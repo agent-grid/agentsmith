@@ -226,3 +226,6 @@ func AdminCall(context.Context, AdminRequest) (AdminReply, error) {
 func ServeAdmin(context.Context, AdminHandler) (bool, error) { return false, nil }
 
 func launchRunner() error { return errors.New("console launcher requires Windows") }
+
+func wrapperRecordPath(root string) string { return filepath.Join(root, pidFile) }
+func unregisterMarker(root string) string  { return filepath.Join(root, ".agentsmith-unregistered") }

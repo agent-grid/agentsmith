@@ -11,6 +11,7 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/agent-grid/agentsmith/internal/service"
 	"golang.org/x/sys/windows"
 )
 
@@ -110,11 +111,15 @@ func TestDefaultJobDoesNotKillOnClose(t *testing.T) {
 // Run from the Windows VM canary workflow after it has registered a managed
 // runner. A manually launched shell cannot attest the identity of a CI job.
 func TestManagedJobCannotOpenServiceProcessesOrTokens(t *testing.T) {
-	if os.Getenv("GITHUB_ACTIONS") != "true" {
+	required := os.Getenv("AGENTSMITH_TEST_MANAGED_JOB") == "1"
+	if !required && os.Getenv("GITHUB_ACTIONS") != "true" {
 		t.Skip("requires a VM workflow running on a managed runner")
 	}
 	host, err := scmIdentity(runnerService)
 	if err != nil {
+		if required {
+			t.Fatalf("cannot identify installed runner host: %v", err)
+		}
 		t.Skip("runner host not installed on this workflow machine")
 	}
 	token := windows.GetCurrentProcessToken()
@@ -123,6 +128,9 @@ func TestManagedJobCannotOpenServiceProcessesOrTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !user.User.Sid.Equals(host.sid) {
+		if required {
+			t.Fatal("workflow identity differs from the installed runner account")
+		}
 		t.Skip("workflow is running on an observed runner")
 	}
 	if il, err := integrity(token); err != nil || il != 0x2000 {
@@ -187,5 +195,18 @@ func TestManagedJobCannotOpenServiceProcessesOrTokens(t *testing.T) {
 			}
 		}
 		windows.CloseHandle(h)
+	}
+}
+
+func TestServiceSIDMatchesWindows(t *testing.T) {
+	sid, _, _, err := windows.LookupSID("", `NT SERVICE\`+runnerService)
+	if err != nil {
+		if errors.Is(err, windows.ERROR_NONE_MAPPED) {
+			t.Skip("service SID resolution needs the installed runner host")
+		}
+		t.Fatal(err)
+	}
+	if sid.String() != service.RunnerHostSID() {
+		t.Fatal("computed service SID differs from Windows")
 	}
 }

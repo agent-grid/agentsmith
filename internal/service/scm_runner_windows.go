@@ -126,22 +126,18 @@ type runnerInstallDir struct {
 	parent windows.Handle
 	name   string
 	id     **installFileID
-	sddl   string
 }
 
-func runnerDirectories(machine, drive windows.Handle, r *installRecord, serviceSID string) []runnerInstallDir {
-	full := "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
-	live := full + "(A;OICI;FA;;;" + r.Runner.SID + ")(A;OICI;FRFX;;;" + r.Agent.SID + ")"
-	host := full + "(A;OICI;FA;;;" + serviceSID + ")S:(ML;OICI;NWNR;;;HI)"
+func runnerDirectories(machine, drive windows.Handle, r *installRecord) []runnerInstallDir {
 	return []runnerInstallDir{
-		{drive, "asw", &r.WorkID, live},
-		{machine, "runners", &r.RunnersID, live},
-		{machine, "runner-host", &r.HostID, host},
+		{drive, "asw", &r.WorkID},
+		{machine, "runners", &r.RunnersID},
+		{machine, "runner-host", &r.HostID},
 	}
 }
 
 func checkRunnerDirectories(machine, drive windows.Handle, record installRecord) error {
-	for _, d := range runnerDirectories(machine, drive, &record, "") {
+	for _, d := range runnerDirectories(machine, drive, &record) {
 		h, err := scopedSCMEntry(d.parent, d.name, 0, windows.FILE_OPEN, true, nil)
 		if err != nil {
 			return err
@@ -170,7 +166,7 @@ func installRunnerSide(manager *mgr.Mgr, machine, drive windows.Handle, r instal
 	}
 	// Refuse even an empty pre-existing directory. Never repair it.
 	r.Runner = &installAccount{Role: "runner", Name: account}
-	for _, d := range runnerDirectories(machine, drive, &r, "") {
+	for _, d := range runnerDirectories(machine, drive, &r) {
 		h, err := scopedSCMEntry(d.parent, d.name, 0, windows.FILE_OPEN, true, nil)
 		if err == nil {
 			windows.CloseHandle(h)
@@ -229,12 +225,19 @@ func installRunnerSide(manager *mgr.Mgr, machine, drive windows.Handle, r instal
 	if err != nil {
 		return err
 	}
-	for _, d := range runnerDirectories(machine, drive, &r, hostSID.String()) {
-		sd, err := windows.SecurityDescriptorFromString(d.sddl)
-		if err != nil {
-			return err
+	if hostSID.String() != RunnerHostSID() {
+		return errors.New("runner service SID differs from Windows")
+	}
+	agentSID, err := windows.StringToSid(r.Agent.SID)
+	if err != nil {
+		return err
+	}
+	for _, d := range runnerDirectories(machine, drive, &r) {
+		owner, options := sid, scmDirOptions{reader: agentSID}
+		if d.name == "runner-host" {
+			owner, options = hostSID, scmDirOptions{high: true}
 		}
-		h, err := scopedSCMEntry(d.parent, d.name, windows.DELETE, windows.FILE_CREATE, true, sd)
+		h, err := createSCMDirectoryAt(d.parent, d.name, "FA", owner, options)
 		if err != nil {
 			return err
 		}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/agent-grid/agentsmith/internal/service"
 	"golang.org/x/sys/windows"
 )
 
@@ -18,20 +19,6 @@ func jobName(root string) *uint16 {
 }
 
 func newJob(root string) (windows.Handle, error) {
-	groups, err := windows.GetCurrentProcessToken().GetTokenGroups()
-	if err != nil {
-		return 0, err
-	}
-	var logon string
-	for _, g := range groups.AllGroups() {
-		if g.Attributes&windows.SE_GROUP_LOGON_ID == windows.SE_GROUP_LOGON_ID {
-			logon = g.Sid.String()
-			break
-		}
-	}
-	if logon == "" {
-		return 0, errors.New("runner host has no logon SID")
-	}
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		return 0, err
@@ -40,7 +27,7 @@ func newJob(root string) (windows.Handle, error) {
 	if err != nil {
 		return 0, err
 	}
-	sd, err := windows.SecurityDescriptorFromString(fmt.Sprintf("D:P(D;;WDWO;;;OW)(A;;GA;;;SY)(A;;GA;;;%s)(A;;0x4;;;%s)S:(ML;;NW;;;S-1-16-%d)", logon, user.User.Sid.String(), level))
+	sd, err := windows.SecurityDescriptorFromString(fmt.Sprintf("D:P(D;;WDWO;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;%s)(A;;0x20004;;;%s)S:(ML;;NW;;;S-1-16-%d)", service.RunnerHostSID(), user.User.Sid.String(), level))
 	if err != nil {
 		return 0, err
 	}
@@ -60,7 +47,7 @@ func newJob(root string) (windows.Handle, error) {
 }
 
 func jobMembers(root string) ([]uintptr, error) {
-	h, _, err := openJob.Call(4, 0, uintptr(unsafe.Pointer(jobName(root)))) // JOB_OBJECT_QUERY
+	h, _, err := openJob.Call(4|windows.READ_CONTROL, 0, uintptr(unsafe.Pointer(jobName(root)))) // JOB_OBJECT_QUERY | READ_CONTROL
 	if h == 0 {
 		if err == windows.ERROR_FILE_NOT_FOUND {
 			return nil, nil
@@ -68,6 +55,34 @@ func jobMembers(root string) ([]uintptr, error) {
 		return nil, err
 	}
 	defer windows.CloseHandle(windows.Handle(h))
+	// A lower-integrity process can reserve a vacant name but cannot put
+	// a High mandatory label on its object. Refuse it even for idle checks.
+	sd, err := windows.GetSecurityInfo(windows.Handle(h), windows.SE_KERNEL_OBJECT, windows.LABEL_SECURITY_INFORMATION|windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return nil, err
+	}
+	owner, _, err := sd.Owner()
+	if err != nil || owner == nil {
+		return nil, errors.New("missing managed job owner")
+	}
+	self, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return nil, err
+	}
+	if !owner.Equals(self.User.Sid) {
+		return nil, errors.New("unexpected managed job owner")
+	}
+	labels, _, err := sd.SACL()
+	if err != nil || labels == nil || labels.AceCount != 1 {
+		return nil, errors.New("missing managed job integrity label")
+	}
+	var ace *windows.ACCESS_ALLOWED_ACE
+	if err := windows.GetAce(labels, 0, &ace); err != nil {
+		return nil, err
+	}
+	if ace.Header.AceSize < 16 || ace.Header.AceType != 0x11 || ace.Mask&1 == 0 || !privateIntegrity((*windows.SID)(unsafe.Pointer(&ace.SidStart))) {
+		return nil, errors.New("unexpected managed job integrity label")
+	}
 	return membersOfJob(windows.Handle(h))
 }
 

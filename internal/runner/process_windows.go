@@ -185,7 +185,8 @@ func startWithAccount(root string, token windows.Token) error {
 	if err != nil {
 		return err
 	}
-	record, err := os.CreateTemp(root, ".agentsmith-pid-*")
+	path := wrapperRecordPath(root)
+	record, err := os.CreateTemp(filepath.Dir(path), ".agentsmith-pid-*")
 	if err != nil {
 		return err
 	}
@@ -194,7 +195,7 @@ func startWithAccount(root string, token windows.Token) error {
 	if err = errors.Join(err, record.Close()); err != nil {
 		return err
 	}
-	if err := os.Rename(record.Name(), filepath.Join(root, pidFile)); err != nil {
+	if err := os.Rename(record.Name(), path); err != nil {
 		return err
 	}
 	// The host stays alive even if the requesting agent has gone away.
@@ -262,9 +263,12 @@ func openRunnerFile(path string, flags int, _ os.FileMode) (*os.File, error) {
 		return nil, err
 	}
 	var info windows.ByHandleFileInformation
-	if err := windows.GetFileInformationByHandle(h, &info); err != nil || info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil || info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 || info.NumberOfLinks != 1 {
 		windows.CloseHandle(h)
 		return nil, errors.New("invalid managed runner file")
 	}
 	return os.NewFile(uintptr(h), path), nil
 }
+
+func wrapperRecordPath(root string) string { return configRoot(root) + ".pid" }
+func unregisterMarker(root string) string  { return configRoot(root) + ".unregistered" }

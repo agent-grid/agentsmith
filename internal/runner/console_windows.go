@@ -18,6 +18,10 @@ import (
 )
 
 func signalIdle(root string, rec wrapperPID) error {
+	saved, err := readWrapper(root)
+	if err != nil || rec != saved {
+		return errors.New("runner record changed")
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -51,10 +55,6 @@ func consoleBreak(args []string) error {
 		return err
 	}
 	rec := wrapperPID{PID: pid, Start: start}
-	saved, err := readWrapper(root)
-	if err != nil || saved != rec {
-		return errors.New("runner record changed")
-	}
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 	if err != nil {
 		return err

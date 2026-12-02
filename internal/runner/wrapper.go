@@ -30,7 +30,7 @@ const pidFile = "agentsmith.pid"
 
 func readWrapper(root string) (wrapperPID, error) {
 	var record wrapperPID
-	file, err := openRunnerFile(filepath.Join(root, pidFile), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	file, err := openRunnerFile(wrapperRecordPath(root), os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return record, err
 	}

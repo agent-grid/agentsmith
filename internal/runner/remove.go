@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -114,7 +113,7 @@ func (r removal) run(ctx context.Context, home, name, token string, force bool, 
 			return errors.New("runner processes remain outside the verified wrapper group")
 		}
 		if token != "" {
-			marker := filepath.Join(root, ".agentsmith-unregistered")
+			marker := unregisterMarker(root)
 			if _, err := os.Lstat(marker); errors.Is(err, os.ErrNotExist) {
 				if err := r.unregister(ctx, root, token, out); err != nil {
 					return fmt.Errorf("unregister failed; runner remains marked removing: %w", err)
@@ -138,6 +137,13 @@ func (r removal) run(ctx context.Context, home, name, token string, force bool, 
 		}
 		if err := os.RemoveAll(root); err != nil {
 			return err
+		}
+	}
+	if runtime.GOOS == "windows" {
+		for _, path := range []string{unregisterMarker(root), wrapperRecordPath(root)} {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
 		}
 	}
 	if err := config.Update(home, func(cfg *config.Config) error {

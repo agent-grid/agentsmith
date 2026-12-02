@@ -2,14 +2,12 @@ package runner
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -53,14 +51,6 @@ func ParsePS(data []byte) []Process {
 		processes = append(processes, Process{PID: pid, PPID: ppid, Root: filepath.Clean(string(fields[3])), Worker: string(fields[4]) == "Worker"})
 	}
 	return processes
-}
-
-func ListProcesses(ctx context.Context) ([]Process, error) {
-	out, err := exec.CommandContext(ctx, "ps", "-A", "-ww", "-o", "pid=,ppid=,user=,args=").Output()
-	if err != nil {
-		return nil, err
-	}
-	return ParsePS(out), nil
 }
 
 // managedName: a managed runner's name, which is also its directory under

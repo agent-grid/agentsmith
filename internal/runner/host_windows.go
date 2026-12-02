@@ -238,7 +238,7 @@ func serveHost(ctx context.Context, ready func()) error {
 	if agent.sid.Equals(me.sid) {
 		return errors.New("agent and runner host accounts must differ")
 	}
-	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY|windows.TOKEN_DUPLICATE, &hostPrimary); err != nil {
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY|windows.TOKEN_DUPLICATE|windows.TOKEN_ADJUST_DEFAULT|windows.TOKEN_ASSIGN_PRIMARY, &hostPrimary); err != nil {
 		return err
 	}
 	defer hostPrimary.Close()

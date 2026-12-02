@@ -1,6 +1,8 @@
 package service
 
 import (
+	"crypto/sha1"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"golang.org/x/sys/windows"
@@ -9,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode/utf16"
 	"unsafe"
 )
 
@@ -85,4 +88,58 @@ func openSCMService(manager *mgr.Mgr, name string, access uint32) (*mgr.Service,
 		return nil, err
 	}
 	return &mgr.Service{Name: name, Handle: handle}, nil
+}
+
+// Windows assigns S-1-5-80 service SIDs from the upper-case UTF-16LE
+// service name. This also works on an observe-only installation, before
+// SCM has a runner service for LookupAccountName to resolve.
+func RunnerHostSID() string {
+	name := utf16.Encode([]rune(strings.ToUpper(runnerUnit)))
+	raw := make([]byte, 2*len(name))
+	for i, c := range name {
+		binary.LittleEndian.PutUint16(raw[2*i:], c)
+	}
+	digest := sha1.Sum(raw)
+	sid := "S-1-5-80"
+	for i := 0; i < len(digest); i += 4 {
+		sid += fmt.Sprintf("-%d", binary.LittleEndian.Uint32(digest[i:]))
+	}
+	return sid
+}
+
+type scmDirOptions struct {
+	reader *windows.SID
+	high   bool
+}
+
+// Both stages use create-only, handle-relative directory creation. At
+// initial agent install, reserve directory read/traverse for the future
+// runner service SID. First enable never edits existing directory ACLs.
+func createSCMDirectoryAt(parent windows.Handle, name, access string, sid *windows.SID, extra ...scmDirOptions) (windows.Handle, error) {
+	sddl := "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+	flags := ""
+	switch access {
+	case "FA":
+		flags = "OICI"
+	case "GRGX":
+		if strings.EqualFold(name, "agentsmith") {
+			sddl += "(A;;FRFX;;;" + RunnerHostSID() + ")"
+		}
+	default:
+		return 0, errors.New("unexpected installer directory access")
+	}
+	sddl += "(A;" + flags + ";" + access + ";;;" + sid.String() + ")"
+	if len(extra) != 0 {
+		if extra[0].reader != nil {
+			sddl += "(A;OICI;FRFX;;;" + extra[0].reader.String() + ")"
+		}
+		if extra[0].high {
+			sddl += "S:(ML;OICI;NWNR;;;HI)"
+		}
+	}
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		return 0, err
+	}
+	return scopedSCMEntry(parent, name, windows.FILE_LIST_DIRECTORY|windows.FILE_WRITE_DATA|windows.FILE_APPEND_DATA|windows.DELETE, windows.FILE_CREATE, true, sd)
 }

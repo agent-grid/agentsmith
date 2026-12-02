@@ -1,14 +1,13 @@
 package runner
 
 import (
-	"crypto/sha1"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"strings"
-	"unicode/utf16"
+
 	"unsafe"
 
+	"github.com/agent-grid/agentsmith/internal/service"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 )
@@ -226,23 +225,6 @@ func validateRunnerToken(token windows.Token) error {
 	return nil
 }
 
-// Windows assigns S-1-5-80 service SIDs from the upper-case UTF-16LE
-// service name. This also works on an observe-only installation, before
-// SCM has a runner service for LookupAccountName to resolve.
-func runnerHostServiceSID() string {
-	name := utf16.Encode([]rune(strings.ToUpper(runnerService)))
-	raw := make([]byte, 2*len(name))
-	for i, c := range name {
-		binary.LittleEndian.PutUint16(raw[2*i:], c)
-	}
-	digest := sha1.Sum(raw)
-	sid := "S-1-5-80"
-	for i := 0; i < len(digest); i += 4 {
-		sid += fmt.Sprintf("-%d", binary.LittleEndian.Uint32(digest[i:]))
-	}
-	return sid
-}
-
 func ProtectAgentProcess() error {
 	level, err := integrity(windows.GetCurrentProcessToken())
 	if err != nil {
@@ -275,7 +257,7 @@ func ProtectAgentProcess() error {
 			return err
 		}
 		if self.User.Sid.Equals(agent.sid) {
-			peer = runnerHostServiceSID()
+			peer = service.RunnerHostSID()
 		} else {
 			peer = agent.sid.String()
 		}

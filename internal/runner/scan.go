@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"regexp"
@@ -51,15 +50,6 @@ func ParseScan(data []byte) Scan {
 		scan.Lines = append(scan.Lines, PSLine{PID: pid, PPID: ppid, User: string(m[3]), Args: strings.TrimRight(string(m[4]), " \t\r")})
 	}
 	return scan
-}
-
-// ScanProcesses runs ps once for the whole tick.
-func ScanProcesses(ctx context.Context) (Scan, error) {
-	out, err := exec.CommandContext(ctx, "ps", "-A", "-ww", "-o", "pid=,ppid=,user=,args=").Output()
-	if err != nil {
-		return Scan{}, err
-	}
-	return ParseScan(out), nil
 }
 
 // Visible reports whether a successful process list can see the whole
