@@ -91,8 +91,11 @@ func TestJobSummary(t *testing.T) {
 	nearMetric(t, out.QueueP95S, 29)
 	nearMetric(t, out.QueueP99S, 29.8)
 	nearMetric(t, out.DurationP50S, 57.5)
+	// The mean is over the same jobs as the percentiles (skipped left out),
+	// so mean × those jobs is the summary's minutes.
+	nearMetric(t, out.DurationMeanS, 190.0/4)
 	var empty Population
-	if s := empty.Summary(); s.SuccessPct != nil || s.DurationP95S != nil || s.QueueP50S != nil {
+	if s := empty.Summary(); s.SuccessPct != nil || s.DurationP95S != nil || s.QueueP50S != nil || s.DurationMeanS != nil {
 		t.Fatalf("empty summary = %+v", s)
 	}
 }

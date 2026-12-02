@@ -475,6 +475,11 @@ function pctl(values, p) {
   const lo = Math.floor(idx), hi = Math.ceil(idx);
   return Math.round((v[lo] + (v[hi] - v[lo]) * (idx - lo)) * 10) / 10;
 }
+// The mean of the numbers among values, null with none (never 0).
+function mean(values) {
+  const v = values.filter(x => typeof x === 'number');
+  return v.length ? round1(v.reduce((a, x) => a + x, 0) / v.length) : null;
+}
 const round1 = v => (v === null || v === undefined ? null : Math.round(v * 10) / 10);
 const round2 = v => Math.round(v * 100) / 100;
 
@@ -499,6 +504,7 @@ function summary(jobs) {
     queue_p99_s: pctl(jobs.map(j => j.queue_s), 99),
     duration_p50_s: pctl(done.map(j => j.duration_s), 50),
     duration_p95_s: pctl(done.map(j => j.duration_s), 95),
+    duration_mean_s: mean(done.map(j => j.duration_s)),
   };
 }
 
