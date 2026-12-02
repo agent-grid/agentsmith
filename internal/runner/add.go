@@ -223,15 +223,20 @@ func resolveRelease(ctx context.Context, client *http.Client) (string, releaseAs
 	if !releaseVersion.MatchString(version) {
 		return "", releaseAsset{}, errors.New("invalid GitHub runner release version")
 	}
-	osName := map[string]string{"darwin": "osx", "linux": "linux"}[runtime.GOOS]
+	osName := map[string]string{"darwin": "osx", "linux": "linux", "windows": "win"}[runtime.GOOS]
 	arch := map[string]string{"amd64": "x64", "arm64": "arm64"}[runtime.GOARCH]
-	name := fmt.Sprintf("actions-runner-%s-%s-%s.tar.gz", osName, arch, version)
+	name := fmt.Sprintf("actions-runner-%s-%s-%s%s", osName, arch, version, archiveSuffix())
 	for _, asset := range release.Assets {
 		if asset.Name == name {
 			return version, asset, nil
 		}
 	}
 	return "", releaseAsset{}, fmt.Errorf("GitHub runner release has no %s asset", name)
+}
+
+func archiveSuffix() string {
+	if runtime.GOOS == "windows" {return ".zip"}
+	return ".tar.gz"
 }
 
 func expectedDigest(asset releaseAsset, checksum string) ([]byte, error) {
@@ -271,7 +276,7 @@ func downloadRelease(ctx context.Context, client *http.Client, cache, downloadUR
 		return "", fmt.Errorf("runner download returned HTTP %d", resp.StatusCode)
 	}
 
-	file, err := os.CreateTemp(cache, "runner-*.tar.gz")
+	file, err := os.CreateTemp(cache, "runner-*"+archiveSuffix())
 	if err != nil {
 		return "", err
 	}
