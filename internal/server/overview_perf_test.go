@@ -75,8 +75,9 @@ func perfServerSized(tb testing.TB, size perfSize) *Server {
 	return perfServerOn(tb, st)
 }
 
-// sharedPerf is testWeek, built once per test binary and shared by the
-// tests that only read it (CI took 290 s building one per test under -race).
+// sharedPerf is testWeek with its samples thinned (thinPerfSamples), built
+// once per test binary and shared by the tests that only read it (CI took
+// 290 s building one per test under -race).
 // It lives in the private HOME that TestMain removes at the end.
 //
 // New points the store's clock at each new Server's Now, so two tests on the
@@ -87,6 +88,36 @@ var sharedPerf struct {
 	st    *store.Store
 	err   error
 	inUse sync.Mutex
+}
+
+// perfSlabSamples is how many samples with runner counts fill one of
+// store.JobSamples's 8,192-int slabs (two counts each).
+const perfSlabSamples = 4096
+
+// thinPerfSamples deliberately thins the shared fixture's sample density
+// (#218): one sample every 5 minutes per machine, plus each machine's
+// latest, which the demo keeps in step with its runners. Deleting rows only
+// keeps the demo's 45-minute outage a gap. Its tests compare two paths over
+// the same data, so they need samples in and on the edge of every window,
+// not LIVE's density; the 7d slice still holds more than one slab of
+// samples with runner counts, so the JobSamples slab rollover stays
+// covered. Timing that depends on density lives in TestOverviewPerfGuard and
+// TestOverviewLiveShapedTimings, on their own full-density datasets.
+func thinPerfSamples(st *store.Store) error {
+	if _, err := st.DB.Exec(`DELETE FROM samples WHERE t % 300 != 0
+		AND t < (SELECT MAX(s2.t) FROM samples s2 WHERE s2.machine_id = samples.machine_id)`); err != nil {
+		return err
+	}
+	var n int
+	if err := st.DB.QueryRow(`SELECT COUNT(*) FROM samples WHERE t BETWEEN ? AND ?
+		AND (runners_online IS NOT NULL OR runners_busy IS NOT NULL)`,
+		perfNow.Add(-7*24*time.Hour).Unix(), perfNow.Unix()).Scan(&n); err != nil {
+		return err
+	}
+	if n <= perfSlabSamples {
+		return fmt.Errorf("the shared perf fixture's 7d slice has %d samples with runner counts, want more than %d so the JobSamples slab rolls over", n, perfSlabSamples)
+	}
+	return nil
 }
 
 // sharedPerfServer is a fresh Server over the shared testWeek store. The
@@ -106,7 +137,10 @@ func sharedPerfServer(tb testing.TB) *Server {
 			sharedPerf.err = err
 			return
 		}
-		sharedPerf.st, sharedPerf.err = st, seedPerf(st, testWeek)
+		sharedPerf.st = st
+		if sharedPerf.err = seedPerf(st, testWeek); sharedPerf.err == nil {
+			sharedPerf.err = thinPerfSamples(st)
+		}
 	})
 	if sharedPerf.err != nil {
 		tb.Fatal(sharedPerf.err)
