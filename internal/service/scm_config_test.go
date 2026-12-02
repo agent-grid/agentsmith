@@ -64,3 +64,16 @@ func TestInstallRecordIdentifiesOnlyItsOwnAccount(t *testing.T) {
 		t.Fatal("a runner account cannot authorize agent setup or removal")
 	}
 }
+
+func TestLocalSCMAccount(t *testing.T) {
+	for _, principal := range []string{`.\ci-agent`, `BUILD-1\ci-agent`} {
+		if name, ok := localSCMAccount(principal, "build-1"); !ok || name != "ci-agent" {
+			t.Errorf("local principal %q resolved to %q, %t", principal, name, ok)
+		}
+	}
+	for _, principal := range []string{`DOMAIN\ci-agent`, `ci-agent`, `NT AUTHORITY\SYSTEM`, `.\ci-agent\extra`} {
+		if _, ok := localSCMAccount(principal, "build-1"); ok {
+			t.Errorf("accepted foreign or invalid principal %q", principal)
+		}
+	}
+}

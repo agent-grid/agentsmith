@@ -88,27 +88,20 @@ func adminOwnsSCMFile(sid string) bool {
 }
 
 func checkSCMBinaryACL(path string) error {
-	for _, entry := range []struct {
-		name string
-		dir  bool
-	}{{filepath.Dir(filepath.Dir(path)), true}, {filepath.Dir(path), true}, {path, false}} {
-		handle, err := openSCMFile(entry.name, windows.FILE_READ_ATTRIBUTES, entry.dir)
-		if err != nil {
-			return err
-		}
-		mask := uint32(fileMutation)
-		if entry.name == filepath.Dir(filepath.Dir(path)) {
-			// Creating a new sibling name under Program Files is harmless.
-			// The installation directory itself must bar all foreign writes.
-			mask &^= windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA
-		}
-		err = inspectSCMFileACL(handle, adminOwnsSCMFile, adminOwnsSCMFile, mask)
-		windows.CloseHandle(handle)
-		if err != nil {
-			return err
-		}
+	parent, err := openSCMDirectory(filepath.Dir(path), 0, adminOwnsSCMFile)
+	if err != nil {
+		return err
 	}
-	return nil
+	defer windows.CloseHandle(parent)
+	if err := inspectSCMFileACL(parent, adminOwnsSCMFile, adminOwnsSCMFile, fileMutation); err != nil {
+		return err
+	}
+	handle, err := scopedSCMEntry(parent, filepath.Base(path), 0, windows.FILE_OPEN, false, nil)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(handle)
+	return inspectSCMFileACL(handle, adminOwnsSCMFile, adminOwnsSCMFile, fileMutation)
 }
 
 func readSCMTokenFile(path string) (string, error) {

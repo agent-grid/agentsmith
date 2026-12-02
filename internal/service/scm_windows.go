@@ -392,7 +392,7 @@ func registerSCMAgent(manager *mgr.Mgr, settings scmAgentConfig, password string
 			return nil, err
 		}
 		if !rotate || cfg.ServiceType != windows.SERVICE_WIN32_OWN_PROCESS ||
-			!strings.EqualFold(cfg.ServiceStartName, settings.startName()) || cfg.BinaryPathName != settings.commandLine() {
+			!matchesSCMLocalAccount(cfg.ServiceStartName, settings.account) || cfg.BinaryPathName != settings.commandLine() {
 			return nil, ErrForeignUnit
 		}
 	} else if !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
@@ -507,10 +507,6 @@ func installedSCMBinary() (string, error) {
 	}
 	if !strings.EqualFold(binary, expected) {
 		return "", errors.New("install the verified agentsmith.exe under Program Files before registering the service")
-	}
-	real, err := filepath.EvalSymlinks(binary)
-	if err != nil || !strings.EqualFold(real, binary) {
-		return "", errors.New("the installed agent executable must not resolve through a symlink or junction")
 	}
 	if err := checkSCMBinaryACL(binary); err != nil {
 		return "", fmt.Errorf("check installed executable security: %w", err)
@@ -642,11 +638,11 @@ func findSCMAgent() (*AgentUnit, error) {
 	if err != nil {
 		return nil, err
 	}
+	account, local := lookupSCMLocalAccount(cfg.ServiceStartName)
 	args, err := windows.DecomposeCommandLine(cfg.BinaryPathName)
-	if err != nil || len(args) != 3 || !strings.EqualFold(args[0], expected) ||
+	if err != nil || !local || len(args) != 3 || !strings.EqualFold(args[0], expected) ||
 		cfg.ServiceType != windows.SERVICE_WIN32_OWN_PROCESS || args[1] != "agent" || args[2] != "run" ||
-		cfg.BinaryPathName != (scmAgentConfig{binary: args[0]}).commandLine() ||
-		!strings.HasPrefix(cfg.ServiceStartName, `.\`) || !accountName.MatchString(strings.TrimPrefix(cfg.ServiceStartName, `.\`)) {
+		cfg.BinaryPathName != (scmAgentConfig{binary: args[0]}).commandLine() {
 		return nil, ErrForeignUnit
 	}
 	key, err := registry.OpenKey(registry.LOCAL_MACHINE, scmRegistryPath, registry.QUERY_VALUE)
@@ -662,5 +658,21 @@ func findSCMAgent() (*AgentUnit, error) {
 	if !ok || !validPath(home) {
 		return nil, ErrForeignUnit
 	}
-	return &AgentUnit{Manager: "scm", System: true, Binary: args[0], Home: home, Account: cfg.ServiceStartName}, nil
+	return &AgentUnit{Manager: "scm", System: true, Binary: args[0], Home: home, Account: (scmAgentConfig{account: account}).startName()}, nil
+}
+
+func lookupSCMLocalAccount(principal string) (string, bool) {
+	if account, ok := localSCMAccount(principal, ""); ok {
+		return account, true
+	}
+	computer, err := windows.ComputerName()
+	if err != nil {
+		return "", false
+	}
+	return localSCMAccount(principal, computer)
+}
+
+func matchesSCMLocalAccount(principal, expected string) bool {
+	account, local := lookupSCMLocalAccount(principal)
+	return local && strings.EqualFold(account, expected)
 }
