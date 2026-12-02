@@ -164,11 +164,17 @@ func loadFile() (file, error) {
 	if err != nil {
 		return zero, err
 	}
+	if len(data) > maxFileSize {
+		return zero, errors.New("provision policy exceeds size limit")
+	}
 	var parsed file
 	dec := json.NewDecoder(strings.NewReader(string(data)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&parsed); err != nil {
 		return zero, fmt.Errorf("%s: %w", Path, err)
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return zero, errors.New("trailing data in provision policy")
 	}
 	allow, err := normalize(parsed.Allow)
 	if err != nil {

@@ -66,7 +66,7 @@ func TestAllowlistRefusesUntrustedOrBadFiles(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, body := range []string{`{"allow":["acme"],"extra":1}`, `{"allow":["bad owner"]}`, `not json`} {
+	for _, body := range []string{`{"allow":["acme"],"extra":1}`, `{"allow":["bad owner"]}`, `not json`, `{"allow":["acme"]} garbage`, `{"allow":["acme"]} {}`} {
 		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
