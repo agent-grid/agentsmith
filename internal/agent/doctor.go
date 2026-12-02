@@ -18,6 +18,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
+	"github.com/agent-grid/agentsmith/internal/platform"
 	"github.com/agent-grid/agentsmith/internal/runner"
 	"github.com/agent-grid/agentsmith/internal/service"
 	"github.com/agent-grid/agentsmith/internal/stats"
@@ -387,15 +388,15 @@ func probeGitHub(ctx context.Context) (int, error) {
 // It opens the lock read-only and never creates it; a shared probe lock is
 // released at once.
 func agentLockHeld(home string) bool {
-	f, err := os.OpenFile(filepath.Join(home, ".agent.lock"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := platform.OpenNoFollow(filepath.Join(home, ".agent.lock"), os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+	if err := platform.Lock(f, true, true); err != nil {
 		return errors.Is(err, syscall.EWOULDBLOCK)
 	}
-	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	_ = platform.Unlock(f)
 	return false
 }
 

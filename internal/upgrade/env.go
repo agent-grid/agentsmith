@@ -22,6 +22,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/platform"
 	"github.com/agent-grid/agentsmith/internal/service"
 )
 
@@ -90,8 +91,9 @@ func processAlive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	err := platform.Signal(pid, 0)
+	// Where a process cannot be probed (Windows, for now), it counts as alive.
+	return err == nil || errors.Is(err, syscall.EPERM) || errors.Is(err, platform.ErrNotOnWindows)
 }
 
 func procExe(pid int) (string, bool) {
@@ -126,8 +128,10 @@ func runBinary(ctx context.Context, bin string, args []string, account *service.
 	// Its own process group, killed whole on timeout, and a bounded wait for
 	// stdout: a child left in the background holding the pipe cannot keep
 	// the upgrade (and its directory lock) waiting.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	if err := platform.NewProcessGroup(cmd); err != nil {
+		return "", err
+	}
+	cmd.Cancel = func() error { return platform.SignalGroup(cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second
 	if os.Geteuid() == 0 {
 		uid, gid := uint32(65534), uint32(65534)
@@ -138,7 +142,9 @@ func runBinary(ctx context.Context, bin string, args []string, account *service.
 			g, _ := strconv.ParseUint(nobody.Gid, 10, 32)
 			uid, gid = uint32(u), uint32(g)
 		}
-		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uid, Gid: gid, Groups: []uint32{gid}}
+		if err := platform.RunAs(cmd, uid, gid); err != nil {
+			return "", err
+		}
 	}
 	var out bytes.Buffer
 	cmd.Stdout = &limitedWriter{w: &out, n: 4096}

@@ -14,7 +14,8 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
-	"unsafe"
+
+	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 // Exit codes. Stable: scripts and agents branch on them.
@@ -206,7 +207,7 @@ func flagProblem(fs *flag.FlagSet, err error) string {
 // file group or others can access, and an empty result. It never repeats the
 // path in an error (a secret may have been passed by mistake).
 func ReadSecretFile(path string, limit int64) (string, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := platform.OpenNoFollow(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", Usagef("cannot open the secret file: %v; give the path of a regular file you can read", errors.Unwrap(err))
 	}
@@ -250,7 +251,7 @@ func CheckNewSecretPath(path string) error {
 // no descriptor opened earlier can see the secret. On failure the partial
 // file is removed.
 func WriteSecretFile(path, secret string) (err error) {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	f, err := platform.OpenNoFollow(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, os.ErrExist) {
 		return Usagef("the password file already exists; remove it or give a new path (it is never overwritten)")
 	}
@@ -274,15 +275,6 @@ func WriteSecretFile(path, secret string) (err error) {
 		return err
 	}
 	return f.Close()
-}
-
-// IsTerminal reports whether f is an interactive terminal: the terminal
-// ioctl succeeds on it (isatty). /dev/null and other character devices are
-// not terminals.
-func IsTerminal(f *os.File) bool {
-	var t syscall.Termios
-	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), uintptr(ioctlReadTermios), uintptr(unsafe.Pointer(&t)))
-	return errno == 0
 }
 
 // shellSafe matches arguments a POSIX shell takes literally.

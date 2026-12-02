@@ -17,12 +17,12 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
+	"github.com/agent-grid/agentsmith/internal/platform"
 	"github.com/agent-grid/agentsmith/internal/runnername"
 )
 
@@ -428,7 +428,9 @@ func runConfig(ctx context.Context, root string, args []string, token string, ou
 	defer cancel()
 	masked := &maskedOutput{out: out, token: token}
 	cmd := exec.CommandContext(ctx, "/bin/sh", append([]string{"-c", `umask 077; exec "$@"`, "agentsmith", script}, args...)...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := platform.NewProcessGroup(cmd); err != nil {
+		return err
+	}
 	cmd.Cancel = func() error { return killStartedGroup(cmd) }
 	cmd.Dir = root
 	cmd.Env = append(runnerEnv(), "ACTIONS_RUNNER_INPUT_TOKEN="+token)

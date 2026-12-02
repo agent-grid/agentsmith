@@ -19,6 +19,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/platform"
 	"github.com/agent-grid/agentsmith/internal/runnername"
 )
 
@@ -181,7 +182,7 @@ type identity struct {
 }
 
 func readIdentity(root string) (identity, bool) {
-	file, err := os.OpenFile(filepath.Join(root, ".runner"), os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	file, err := platform.OpenNoFollow(filepath.Join(root, ".runner"), os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return identity{}, false
 	}

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 // Server states in agent.state (SPEC.md §9.1). StateStarting is written once
@@ -82,7 +84,7 @@ func WriteState(home string, state AgentState) error {
 // owner so a privileged caller can require the service account.
 func ReadState(home string) (AgentState, uint32, error) {
 	var state AgentState
-	file, err := os.OpenFile(filepath.Join(home, stateFile), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := platform.OpenNoFollow(filepath.Join(home, stateFile), os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return state, 0, err
 	}
@@ -91,12 +93,12 @@ func ReadState(home string) (AgentState, uint32, error) {
 	if err != nil {
 		return state, 0, err
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
+	uid, ok := platform.FileUID(info)
 	if !info.Mode().IsRegular() || !ok || info.Size() > maxStateSize {
 		return state, 0, errors.New("agent.state must be a regular file of at most 4 KiB")
 	}
 	if err := json.NewDecoder(io.LimitReader(file, maxStateSize)).Decode(&state); err != nil {
 		return AgentState{}, 0, errors.New("invalid agent.state")
 	}
-	return state, stat.Uid, nil
+	return state, uid, nil
 }

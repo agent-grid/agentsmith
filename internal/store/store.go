@@ -21,6 +21,8 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite" // pure-Go SQLite driver, registered as "sqlite"
+
+	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 // OnlineAfter is how recent a heartbeat must be for a machine (and its
@@ -209,7 +211,7 @@ func OpenSnapshot(path string) (st *Store, closeFn func(), err error) {
 // copyPrivate copies a regular file to a new 0600 file. A missing source is
 // an error only when required.
 func copyPrivate(src, dst string, required bool) error {
-	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	in, err := platform.OpenNoFollow(src, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) && !required {
 		return nil
 	}

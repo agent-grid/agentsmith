@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/docs"
+	"github.com/agent-grid/agentsmith/internal/platform"
 	"github.com/agent-grid/agentsmith/web"
 )
 
@@ -53,7 +54,7 @@ func (s *Server) openDist(name string) (*os.File, fs.FileInfo, error) {
 	if li, err := os.Lstat(path); err != nil || !li.Mode().IsRegular() {
 		return nil, nil, errNotDist
 	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := platform.OpenNoFollow(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, nil, errNotDist
 	}

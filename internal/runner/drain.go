@@ -23,6 +23,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 // Drain timing.
@@ -60,7 +61,7 @@ type LogState struct {
 // missing log is an empty one.
 func ReadRunLog(root string) (LogState, error) {
 	state := LogState{LastRunning: -1}
-	file, err := os.OpenFile(filepath.Join(root, "agentsmith-run.log"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := platform.OpenNoFollow(filepath.Join(root, "agentsmith-run.log"), os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return state, nil
 	}

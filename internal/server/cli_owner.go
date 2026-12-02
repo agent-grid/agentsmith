@@ -2,14 +2,15 @@ package server
 
 import (
 	"os"
-	"syscall"
+
+	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 // ownerUID returns the owning uid of fi when the platform reports one.
 func ownerUID(fi os.FileInfo) (int, bool) {
-	st, ok := fi.Sys().(*syscall.Stat_t)
+	uid, ok := platform.FileUID(fi)
 	if !ok {
 		return 0, false
 	}
-	return int(st.Uid), true
+	return int(uid), true
 }
