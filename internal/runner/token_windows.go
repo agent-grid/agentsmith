@@ -10,19 +10,19 @@ import (
 
 var createRestricted = windows.NewLazySystemDLL("advapi32.dll").NewProc("CreateRestrictedToken")
 
-// Filter a broker-supplied account token, never a copy of the agent token.
-// The returned primary token belongs to the caller.
-func restrictedAccount(root string) (windows.Token, error) {
-	account, err := accountToken(root)
-	if err != nil {
-		return 0, err
+// Open the runner host's own primary token before locking down its DACL.
+// The agent service never opens or receives this token.
+var hostPrimary windows.Token
+
+func restrictedAccount() (windows.Token, error) {
+	if !insideHost() || hostPrimary == 0 {
+		return 0, errors.New("runner host token unavailable")
 	}
-	defer account.Close()
-	return reduceAccount(account)
+	return reduceAccount(hostPrimary)
 }
 func reduceAccount(account windows.Token) (windows.Token, error) {
 	self := windows.GetCurrentProcessToken()
-	caller, err := self.GetTokenUser()
+	agent, err := scmIdentity(agentService)
 	if err != nil {
 		return 0, err
 	}
@@ -30,7 +30,7 @@ func reduceAccount(account windows.Token) (windows.Token, error) {
 	if err != nil {
 		return 0, err
 	}
-	if caller.User.Sid.Equals(user.User.Sid) || tokenEUID(account) == 0 {
+	if agent.sid.Equals(user.User.Sid) || tokenEUID(account) == 0 {
 		return 0, errors.New("runner needs a distinct non-admin account")
 	}
 	groups, err := account.GetTokenGroups()
@@ -60,6 +60,10 @@ func reduceAccount(account windows.Token) (windows.Token, error) {
 		token.Close()
 		return 0, err
 	}
+	if err := setObjectDefaults(token, "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;"+user.User.Sid.String()+")"); err != nil {
+		token.Close()
+		return 0, err
+	}
 	if err := validateRunnerToken(token); err != nil {
 		token.Close()
 		return 0, err
@@ -71,21 +75,25 @@ func lowerIntegrity(token, agent windows.Token) error {
 	if err != nil {
 		return err
 	}
-	current, err := integrity(token)
-	if err != nil {
-		return err
+	if agentIL <= 0x2000 {
+		return errors.New("runner host must run above Medium integrity")
 	}
-	if current < agentIL {
-		return nil
-	}
-	label := windows.WELL_KNOWN_SID_TYPE(windows.WinLowLabelSid)
-	if agentIL > 0x2000 {
-		label = windows.WinMediumLabelSid
-	}
-	sid, err := windows.CreateWellKnownSid(label)
+	sid, err := windows.CreateWellKnownSid(windows.WinMediumLabelSid)
 	if err != nil {
 		return err
 	}
 	level := windows.Tokenmandatorylabel{Label: windows.SIDAndAttributes{Sid: sid, Attributes: windows.SE_GROUP_INTEGRITY}}
 	return windows.SetTokenInformation(token, windows.TokenIntegrityLevel, (*byte)(unsafe.Pointer(&level)), level.Size())
+}
+
+func setObjectDefaults(t windows.Token, sddl string) error {
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		return err
+	}
+	acl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	return windows.SetTokenInformation(t, windows.TokenDefaultDacl, (*byte)(unsafe.Pointer(&acl)), uint32(unsafe.Sizeof(acl)))
 }

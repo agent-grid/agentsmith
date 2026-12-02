@@ -9,21 +9,20 @@ import (
 	"strings"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
+	"github.com/agent-grid/agentsmith/internal/agent/provision"
 	"github.com/agent-grid/agentsmith/internal/runnername"
 
 	"golang.org/x/sys/windows"
 )
 
-// TODO(SPEC §3.6): installation must CREATE_NEW the short work root and
-// supply its file identity from administrator-controlled state to the broker.
-// A directory that merely has the expected path or ACL proves no provenance.
 type workRootID struct {
 	Volume uint32
 	Index  uint64
 }
 
 func installedWorkRootID() (workRootID, error) {
-	return workRootID{}, errors.New("installer work root identity unavailable")
+	volume, index, err := provision.InstalledWorkRoot()
+	return workRootID{volume, index}, err
 }
 
 func pinnedWork(root string, fn func(string) error) error {

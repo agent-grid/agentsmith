@@ -173,8 +173,8 @@ func newPolicyDescriptor(directory bool) (*windows.SECURITY_DESCRIPTOR, error) {
 	}
 	return windows.SecurityDescriptorFromString("O:BAD:P(A;;FA;;;BA)(A;;FA;;;SY)(A;;" + rights + ";;;" + sid.String() + ")")
 }
-func policyFile(dir windows.Handle, access uint32) (*os.File, error) {
-	h, err := policyRelative(dir, filepath.Base(Path), access, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE, nil)
+func policyFile(dir windows.Handle, name string, access uint32) (*os.File, error) {
+	h, err := policyRelative(dir, name, access, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +190,7 @@ func openPolicy() (*os.File, error) {
 		return nil, err
 	}
 	defer windows.CloseHandle(dir)
-	return policyFile(dir, windows.FILE_READ_DATA)
+	return policyFile(dir, filepath.Base(Path), windows.FILE_READ_DATA)
 }
 func checkPolicyPath(string) error {
 	f, err := openPolicy()
@@ -214,7 +214,7 @@ func writePolicy(list []string, roles map[string][]string) error {
 	}
 	defer windows.CloseHandle(dir)
 	// An untrusted existing target (including a hard link) is never replaced.
-	target, err := policyFile(dir, windows.DELETE)
+	target, err := policyFile(dir, filepath.Base(Path), windows.DELETE)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -275,4 +275,34 @@ func writePolicy(list []string, roles map[string][]string) error {
 	err = windows.NtSetInformationFile(h, new(windows.IO_STATUS_BLOCK), (*byte)(unsafe.Pointer(&ri)), uint32(unsafe.Offsetof(ri.Name))+ri.Length, windows.FileRenameInformation)
 	renamed = err == nil
 	return err
+}
+
+// InstalledWorkRoot identifies the installer-created asw directory. Missing
+// identity data never authorizes an existing directory by its name alone.
+func InstalledWorkRoot() (uint32, uint64, error) {
+	dir, err := policyDirectory(false)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer windows.CloseHandle(dir)
+	f, err := policyFile(dir, "install.json", windows.FILE_READ_DATA)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxFileSize+1))
+	if err != nil {
+		return 0, 0, err
+	}
+	var record struct {
+		WorkID struct{ Volume, High, Low uint32 } `json:"work_id"`
+	}
+	if len(data) > maxFileSize || json.Unmarshal(data, &record) != nil {
+		return 0, 0, errors.New("invalid installer record")
+	}
+	id := uint64(record.WorkID.High)<<32 | uint64(record.WorkID.Low)
+	if id == 0 {
+		return 0, 0, errors.New("installer record has no work directory identity")
+	}
+	return record.WorkID.Volume, id, nil
 }

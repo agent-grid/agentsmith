@@ -44,6 +44,13 @@ type releaseAsset struct {
 // knows. A new runner carries GitHub's default labels (self-hosted, OS,
 // arch) plus only rule labels (as-<slug>, or agentsmith from old servers).
 func Add(ctx context.Context, home string, spec api.RunnerSpec, indexes []int, token, checksum string, out io.Writer) ([]api.AddedRunner, error) {
+	if runtime.GOOS == "windows" {
+		return hostAdd(ctx, home, spec, indexes, token, checksum, out)
+	}
+	return addLocal(ctx, home, spec, indexes, token, checksum, out)
+}
+
+func addLocal(ctx context.Context, home string, spec api.RunnerSpec, indexes []int, token, checksum string, out io.Writer) ([]api.AddedRunner, error) {
 	if runnerEUID() == 0 {
 		return nil, errors.New("runner add must run as the runner's non-root user, not root; rerun it as that user")
 	}
@@ -82,7 +89,7 @@ func Add(ctx context.Context, home string, spec api.RunnerSpec, indexes []int, t
 		return nil, err
 	}
 	cache := filepath.Join(home, "cache")
-	runners := filepath.Join(home, "runners")
+	runners := managedDirectory(home)
 	for _, dir := range []string{cache, runners} {
 		if err := config.EnsureHome(dir); err != nil {
 			return nil, err
@@ -111,6 +118,11 @@ func Add(ctx context.Context, home string, spec api.RunnerSpec, indexes []int, t
 		return nil, err
 	}
 	defer os.Remove(archive)
+	unpin, err := pinArchive(archive)
+	if err != nil {
+		return nil, err
+	}
+	defer unpin()
 	if err := verifyRelease(archive, expected); err != nil {
 		return nil, err
 	}
@@ -337,13 +349,16 @@ func installRunner(ctx context.Context, home, archive, version string, spec api.
 	if err := claimWork(root); err != nil {
 		return "", errors.Join(err, os.RemoveAll(root))
 	}
-	if err := configureRunner(ctx, root, name, spec, token, out); err != nil {
+	if err := createRegistration(root, archive); err != nil {
+		return "", errors.Join(err, releaseWork(root), os.RemoveAll(root))
+	}
+	if err := configureRunner(ctx, configRoot(root), name, spec, token, out); err != nil {
 		configErr := fmt.Errorf("configure %s: %w", name, err)
-		if _, serr := os.Lstat(filepath.Join(root, ".runner")); errors.Is(err, errNameTaken) && errors.Is(serr, os.ErrNotExist) {
+		if _, serr := os.Lstat(filepath.Join(configRoot(root), ".runner")); errors.Is(err, errNameTaken) && errors.Is(serr, os.ErrNotExist) {
 			// GitHub refused the name: nothing was registered or replaced.
-			return "", errors.Join(configErr, releaseWork(root), os.RemoveAll(root))
+			return "", errors.Join(configErr, removeRegistration(root), releaseWork(root), os.RemoveAll(root))
 		}
-		_, settingsErr := os.Lstat(filepath.Join(root, ".runner"))
+		_, settingsErr := os.Lstat(filepath.Join(configRoot(root), ".runner"))
 		var exit runnerConfigExit
 		if !errors.Is(settingsErr, os.ErrNotExist) || errors.Is(err, errRunnerSettings) || errors.As(err, &exit) {
 			printRegistrationRecovery(out, spec.Repo, name)
@@ -356,7 +371,11 @@ func installRunner(ctx context.Context, home, archive, version string, spec api.
 			fmt.Fprintf(out, "From the retained runner directory %q, run sudo ./bin/installdependencies.sh.\n", root)
 			return "", configErr
 		}
-		return "", errors.Join(configErr, releaseWork(root), os.RemoveAll(root))
+		return "", errors.Join(configErr, removeRegistration(root), releaseWork(root), os.RemoveAll(root))
+	}
+	if err := publishSettings(root); err != nil {
+		printRegistrationRecovery(out, spec.Repo, name)
+		return "", err
 	}
 	if err := config.Update(home, func(cfg *config.Config) error {
 		cfg.Managed = append(cfg.Managed, config.Managed{Name: name, Repo: spec.Repo, Version: version, Labels: spec.Labels})
@@ -414,6 +433,7 @@ func configureRunner(ctx context.Context, root, name string, spec api.RunnerSpec
 }
 
 func unregisterRunner(ctx context.Context, root, token string, out io.Writer) error {
+	root = configRoot(root)
 	// Upstream accepts the removal token through the environment and doesn't
 	// allow --unattended on remove. The child has no interactive stdin.
 	if err := runConfig(ctx, root, []string{"remove"}, token, out); err != nil {

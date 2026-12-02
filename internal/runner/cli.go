@@ -30,6 +30,9 @@ func Main(args []string) error {
 		fmt.Println("       agentsmith runner remove NAME [--token - | --token-file F] [--force] | observe ROOT --name NAME [--repo o/r] [--id N]")
 		return flag.ErrHelp
 	}
+	if len(args) == 1 && args[0] == "host" {
+		return runHostService()
+	}
 	if args[0] == "managed-console" {
 		return managedConsole(args[1:])
 	}

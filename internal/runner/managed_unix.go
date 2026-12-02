@@ -5,6 +5,8 @@ package runner
 import (
 	"context"
 	"errors"
+	"github.com/agent-grid/agentsmith/internal/api"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -199,3 +201,21 @@ func managedConsole([]string) error { return errors.New("managed consoles requir
 
 func claimWork(string) error   { return nil }
 func releaseWork(string) error { return nil }
+
+func managedDirectory(home string) string     { return filepath.Join(home, "runners") }
+func insideHost() bool                        { return false }
+func configureHostDrainer(*Drainer)           {}
+func runHostService() error                   { return errors.New("runner host requires Windows") }
+func remoteKeep(context.Context, string) bool { return true }
+func hostAdd(context.Context, string, api.RunnerSpec, []int, string, string, io.Writer) ([]api.AddedRunner, error) {
+	return nil, errors.New("runner host requires Windows")
+}
+func hostRemove(context.Context, string, string, string) error {
+	return errors.New("runner host requires Windows")
+}
+
+func pinArchive(string) (func(), error)       { return func() {}, nil }
+func configRoot(root string) string           { return root }
+func createRegistration(string, string) error { return nil }
+func publishSettings(string) error            { return nil }
+func removeRegistration(string) error         { return nil }

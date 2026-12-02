@@ -89,6 +89,17 @@ func (k *Keeper) Reconcile(ctx context.Context, home string, roots []Local) {
 }
 
 func (k *Keeper) keepRunning(ctx context.Context, home string, r *Local, now time.Time) {
+	if runtime.GOOS == "windows" && !insideHost() {
+		cfg, err := config.Load(home)
+		if err != nil || cfg.Draining() {
+			return
+		}
+		if !slices.ContainsFunc(cfg.Managed, func(m config.Managed) bool { return m.Name == filepath.Base(r.Root) && m.State != config.Removing }) {
+			return
+		}
+		r.Failing = remoteKeep(ctx, filepath.Base(r.Root))
+		return
+	}
 	// Validate the whole path before creating the lock file beside the root
 	// or running anything in it.
 	if err := k.trust(r.Root); err != nil {

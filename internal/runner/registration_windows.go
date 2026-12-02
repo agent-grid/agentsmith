@@ -1,0 +1,131 @@
+package runner
+
+import (
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+func configRoot(root string) string {
+	return filepath.Join(filepath.Dir(root), ".registration-"+filepath.Base(root))
+}
+
+// The registration layout is separate from run.cmd's writable layout. Its
+// inheritable System label denies jobs both reads and writes, including to
+// the credentials and libraries used later by config.cmd remove.
+func createRegistration(root, archive string) error {
+	dir := configRoot(root)
+	u, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return err
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;" + u.User.Sid.String() + ")S:(ML;OICI;NWNR;;;SI)")
+	if err != nil {
+		return err
+	}
+	p, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return err
+	}
+	sa := windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(sa))
+	if err := windows.CreateDirectory(p, &sa); err != nil {
+		return err
+	}
+	return extractZIP(archive, dir)
+}
+
+func readPrivateDirectory(dir string) (windows.Handle, error) {
+	p, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return 0, err
+	}
+	h, err := windows.CreateFile(p, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return 0, err
+	}
+	var info windows.ByHandleFileInformation
+	if err = windows.GetFileInformationByHandle(h, &info); err != nil || info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != windows.FILE_ATTRIBUTE_DIRECTORY {
+		windows.CloseHandle(h)
+		return 0, errors.New("invalid private registration directory")
+	}
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION)
+	if err == nil {
+		acl, _, e := sd.SACL()
+		if e == nil && acl != nil {
+			for i := uint32(0); i < uint32(acl.AceCount); i++ {
+				var ace *windows.ACCESS_ALLOWED_ACE
+				if e = windows.GetAce(acl, i, &ace); e != nil {
+					break
+				}
+				if ace.Header.AceType == 0x11 && ace.Header.AceFlags&0x0b == 3 && ace.Mask&3 == 3 && (*windows.SID)(unsafe.Pointer(&ace.SidStart)).IsWellKnown(windows.WinSystemLabelSid) {
+					return h, nil
+				}
+			}
+		}
+	}
+	windows.CloseHandle(h)
+	return 0, errors.New("registration tree lacks an inheritable System integrity label")
+}
+
+func publishSettings(root string) error {
+	// Copy only the runner's own registration records. Each destination must
+	// be a new regular file beneath the opened job layout.
+	live, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer live.Close()
+	for _, name := range []string{".runner", ".credentials", ".credentials_rsaparams"} {
+		in, err := openRunnerFile(filepath.Join(configRoot(root), name), os.O_RDONLY, 0)
+		if err != nil {
+			return err
+		}
+		out, err := live.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			in.Close()
+			return err
+		}
+		n, e := io.Copy(out, io.LimitReader(in, (1<<20)+1))
+		if err := errors.Join(e, in.Close(), out.Close()); err != nil {
+			return err
+		}
+		if n > 1<<20 {
+			return errors.New("registration record exceeds size limit")
+		}
+	}
+	return nil
+}
+func removeRegistration(root string) error {
+	dir := configRoot(root)
+	h, err := readPrivateDirectory(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	windows.CloseHandle(h)
+	// Only a clean, private layout is eligible for removal.
+	return os.RemoveAll(dir)
+}
+func pinArchive(archive string) (func(), error) {
+	p, err := windows.UTF16PtrFromString(archive)
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, err
+	}
+	var info windows.ByHandleFileInformation
+	if err = windows.GetFileInformationByHandle(h, &info); err != nil || info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 || info.NumberOfLinks != 1 {
+		windows.CloseHandle(h)
+		return nil, errors.New("untrusted cached release")
+	}
+	return func() { windows.CloseHandle(h) }, nil
+}

@@ -166,7 +166,7 @@ type idleCount struct {
 
 // NewDrainer returns a drainer on the real process table.
 func NewDrainer() *Drainer {
-	return &Drainer{
+	d := &Drainer{
 		list: managementProcesses, log: ReadRunLog,
 		verify: verifyForStop, signal: signalIdle,
 		groupLive: groupLive, wrapperAlive: wrapperAlive, euid: runnerEUID,
@@ -174,6 +174,8 @@ func NewDrainer() *Drainer {
 		me:         CurrentUserNames(),
 		procHidden: ProcHidden, isRunnerDir: HoldsListener,
 	}
+	configureHostDrainer(d)
+	return d
 }
 
 func verifyForStop(ctx context.Context, root string) (wrapperPID, bool) {

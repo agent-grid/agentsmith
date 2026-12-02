@@ -74,7 +74,7 @@ func lockRunner(home, name string) (*os.File, error) {
 	if !managedName.MatchString(name) {
 		return nil, errors.New("invalid managed runner name")
 	}
-	return config.Lock(filepath.Join(home, "runners"), name, true)
+	return config.Lock(managedDirectory(home), name, true)
 }
 
 func validateRunnerDir(root string) error {

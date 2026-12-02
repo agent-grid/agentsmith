@@ -81,7 +81,7 @@ func ManagedRoot(home, name string) string {
 	if !managedName.MatchString(name) {
 		return ""
 	}
-	return filepath.Join(home, "runners", name)
+	return filepath.Join(managedDirectory(home), name)
 }
 
 // physicalRoot is used for identity only. Operations keep the configured path.

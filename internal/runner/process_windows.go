@@ -21,10 +21,17 @@ import (
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/svc"
 )
 
 const configEntry = `bin\Runner.Listener.exe`
 
+var ignoreConsole = syscall.NewCallback(func(event uint32) uintptr {
+	if event == windows.CTRL_C_EVENT || event == windows.CTRL_BREAK_EVENT {
+		return 1
+	}
+	return 0
+})
 var kernel = windows.NewLazySystemDLL("kernel32.dll")
 var openJob = kernel.NewProc("OpenJobObjectW")
 var createJob = kernel.NewProc("CreateJobObjectW")
@@ -77,12 +84,6 @@ func tokenEUID(t windows.Token) int {
 	return -1
 }
 
-// TODO(SPEC §3.6): the account broker supplies a distinct, restricted
-// primary token for this managed root. Never substitute the service token.
-func accountToken(root string) (windows.Token, error) {
-	return 0, errors.New("dedicated Windows runner account unavailable")
-}
-
 func tokenInfo(t windows.Token, class uint32) ([]byte, error) {
 	var n uint32
 	if err := windows.GetTokenInformation(t, class, nil, 0, &n); err != windows.ERROR_INSUFFICIENT_BUFFER || n == 0 {
@@ -109,7 +110,7 @@ func validateRunnerToken(token windows.Token) error {
 	if err != nil {
 		return err
 	}
-	service, err := agent.GetTokenUser()
+	service, err := scmIdentity(agentService)
 	if err != nil {
 		return err
 	}
@@ -125,7 +126,7 @@ func validateRunnerToken(token windows.Token) error {
 	if err != nil {
 		return err
 	}
-	if !isolatedAccount(user.User.Sid.Equals(service.User.Sid), tokenEUID(token) == 0, r, lower, higher) {
+	if lower != 0x2000 || !isolatedAccount(user.User.Sid.Equals(service.sid), tokenEUID(token) == 0, r, lower, higher) {
 		return errors.New("unsafe runner account token")
 	}
 	groups, err := token.GetTokenGroups()
@@ -141,14 +142,14 @@ func validateRunnerToken(token windows.Token) error {
 	if err != nil {
 		return err
 	}
-	var forbidden windows.LUID
-	ptr, _ := windows.UTF16PtrFromString("SeImpersonatePrivilege")
-	if err := windows.LookupPrivilegeValue(nil, ptr, &forbidden); err != nil {
+	var allowed windows.LUID
+	ptr, _ := windows.UTF16PtrFromString("SeChangeNotifyPrivilege")
+	if err := windows.LookupPrivilegeValue(nil, ptr, &allowed); err != nil {
 		return err
 	}
 	for _, p := range (*windows.Tokenprivileges)(unsafe.Pointer(&b[0])).AllPrivileges() {
-		if p.Luid == forbidden {
-			return errors.New("runner has impersonation privilege")
+		if p.Luid != allowed {
+			return errors.New("runner token retains a service privilege")
 		}
 	}
 	return nil
@@ -174,10 +175,34 @@ func ProtectAgentProcess() error {
 		return err
 	}
 	var token windows.Token
-	if err = windows.OpenProcessToken(windows.CurrentProcess(), windows.WRITE_DAC|windows.WRITE_OWNER, &token); err != nil {
+	if err = windows.OpenProcessToken(windows.CurrentProcess(), windows.WRITE_DAC|windows.WRITE_OWNER|windows.TOKEN_ADJUST_DEFAULT|windows.TOKEN_QUERY, &token); err != nil {
 		return err
 	}
 	defer token.Close()
+	// Protect high-integrity descendants (including the registration shell,
+	// PowerShell and Listener) from startup. Their inherited token default
+	// DACL grants the service logon SID, which is deny-only in every job.
+	if insideService, err := svc.IsWindowsService(); err != nil {
+		return err
+	} else if insideService {
+		groups, err := token.GetTokenGroups()
+		if err != nil {
+			return err
+		}
+		var logon string
+		for _, g := range groups.AllGroups() {
+			if g.Attributes&windows.SE_GROUP_LOGON_ID == windows.SE_GROUP_LOGON_ID {
+				logon = g.Sid.String()
+				break
+			}
+		}
+		if logon == "" {
+			return errors.New("missing service logon SID")
+		}
+		if err := setObjectDefaults(token, "D:P(D;;WDWO;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;"+logon+")"); err != nil {
+			return err
+		}
+	}
 	for _, h := range []windows.Handle{windows.Handle(token), windows.CurrentProcess()} {
 		if err := windows.SetSecurityInfo(h, windows.SE_KERNEL_OBJECT, windows.PROTECTED_DACL_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.LABEL_SECURITY_INFORMATION, nil, nil, dacl, label); err != nil {
 			return err
@@ -221,25 +246,24 @@ func configCommand(ctx context.Context, script string, args []string) (*exec.Cmd
 }
 
 func restrictConfig(cmd *exec.Cmd) (func(), error) {
-	t, err := restrictedAccount(cmd.Dir)
+	if !insideHost() {
+		return nil, errors.New("registration requires the runner host")
+	}
+	// Run only from the verified private configuration tree, which carries
+	// the host integrity label. Every script and DLL there was extracted by
+	// the host; CI jobs have never had write access.
+	h, err := readPrivateDirectory(cmd.Dir)
 	if err != nil {
 		return nil, err
 	}
-	if err := validateRunnerToken(t); err != nil {
-		t.Close()
-		return nil, err
-	}
-	env, err := t.Environ(false)
+	sys, err := windows.GetSystemDirectory()
 	if err != nil {
-		t.Close()
+		windows.CloseHandle(h)
 		return nil, err
 	}
-	cmd.Env = allowedRunnerEnv(env)
-	// Configuration is a bounded foreground operation. os/exec's explicit
-	// stdio handle list carries both streams to the token masker and exit
-	// classifier. Job processes are started separately with inheritance off.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(t), CreationFlags: windows.CREATE_NO_WINDOW}
-	return func() { t.Close() }, nil
+	cmd.Env = append(runnerEnv(), "PATH="+sys+";"+filepath.Join(sys, "WindowsPowerShell", "v1.0"))
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW, CmdLine: windows.EscapeArg(cmd.Path) + ` /d /v:off /s /c ""` + filepath.Join(cmd.Dir, configScriptName) + `" ` + strings.Join(cmd.Args[5:], " ") + `"`}
+	return func() { windows.CloseHandle(h) }, nil
 }
 
 func jobName(root string) *uint16 {
@@ -310,8 +334,16 @@ func startRunner(root string) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(exe, "runner", "managed-console", root)
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE, HideWindow: true}
+	token, err := restrictedAccount()
+	if err != nil {
+		return err
+	}
+	defer token.Close()
+	if err := windows.SetHandleInformation(windows.Handle(token), windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT); err != nil {
+		return err
+	}
+	cmd := exec.Command(exe, "runner", "managed-console", root, strconv.FormatUint(uint64(token), 10))
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE, HideWindow: true, AdditionalInheritedHandles: []syscall.Handle{syscall.Handle(token)}}
 	ready, w, err := os.Pipe()
 	if err != nil {
 		return err
@@ -334,14 +366,11 @@ func startRunner(root string) error {
 // The trusted console host holds the job handle across agent upgrades.
 // It has its own console; only the child starts a new process group there.
 func managedConsole(args []string) error {
-	if len(args) != 1 || runnerEUID() == 0 {
+	if len(args) != 2 || runnerEUID() == 0 {
 		return errors.New("invalid runner console request")
 	}
-	if err := ProtectAgentProcess(); err != nil {
-		return err
-	}
 	root := args[0]
-	home, err := config.Home()
+	home, err := hostStateHome()
 	if err != nil {
 		return err
 	}
@@ -356,7 +385,8 @@ func managedConsole(args []string) error {
 	if cfg.Draining() || !slices.ContainsFunc(cfg.Managed, func(m config.Managed) bool { return m.Name == name && m.State != config.Removing }) {
 		return errors.New("runner no longer eligible")
 	}
-	token, err := restrictedAccount(root)
+	raw, err := strconv.ParseUint(args[1], 10, 64)
+	token := windows.Token(raw)
 	if err != nil {
 		return err
 	}
@@ -365,6 +395,18 @@ func managedConsole(args []string) error {
 }
 
 func startWithAccount(root string, token windows.Token) error {
+	if !windowsBatchDirectory.MatchString(root) {
+		return errors.New("invalid Windows runner directory")
+	}
+	if err := pinnedWork(root, func(path string) error { return config.SystemTrust().CheckPath(path) }); err != nil {
+		return err
+	}
+	// Ignore console signals in the custodian until it detaches. The flag
+	// is process-local (unlike the inheritable NULL Ctrl-C handler).
+	if ok, _, e := kernel.NewProc("SetConsoleCtrlHandler").Call(ignoreConsole, 1); ok == 0 {
+		return e
+	}
+
 	if _, err := managementProcesses(context.Background()); err != nil {
 		return err
 	}
@@ -411,7 +453,7 @@ func startWithAccount(root string, token windows.Token) error {
 	if err != nil {
 		return err
 	}
-	cmd, err := windows.UTF16PtrFromString(windows.EscapeArg(script) + ` /d /v:off /c .\run.cmd >>agentsmith-run.log 2>&1`)
+	cmd, err := windows.UTF16PtrFromString(windows.EscapeArg(script) + ` /d /v:off /s /c ""` + filepath.Join(root, "run.cmd") + `" >>agentsmith-run.log 2>&1"`)
 	if err != nil {
 		return err
 	}
@@ -431,6 +473,7 @@ func startWithAccount(root string, token windows.Token) error {
 			time.Sleep(time.Second)
 		}
 	}()
+	_, _, _ = kernel.NewProc("FreeConsole").Call()
 	defer windows.CloseHandle(pi.Process)
 	defer windows.CloseHandle(pi.Thread)
 	start, err := created(pi.Process)
