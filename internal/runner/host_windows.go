@@ -395,7 +395,10 @@ func runHostRequest(ctx context.Context, home string, q hostRequest, k *Keeper) 
 var hostActive atomic.Bool
 
 func insideHost() bool { return hostActive.Load() }
-func managedDirectory(home string) string {
+
+var managedDirectory = installedManagedDirectory
+
+func installedManagedDirectory(_ string) string {
 	dir, err := hostStateHome()
 	if err != nil {
 		return ""

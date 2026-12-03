@@ -3,8 +3,8 @@ package runner
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
-
 	"unsafe"
 
 	"github.com/agent-grid/agentsmith/internal/service"
@@ -175,11 +175,25 @@ func integrity(t windows.Token) (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
+	if len(b) < int(unsafe.Sizeof(windows.Tokenmandatorylabel{})) {
+		return 0, errors.New("truncated token integrity label")
+	}
 	sid := (*windows.Tokenmandatorylabel)(unsafe.Pointer(&b[0])).Label.Sid
-	if sid == nil || !sid.IsValid() || sid.SubAuthorityCount() != 1 {
+	return integrityRID(sid)
+}
+
+func integrityRID(sid *windows.SID) (uint32, error) {
+	if sid == nil || !sid.IsValid() {
 		return 0, errors.New("invalid token integrity label")
 	}
-	return sid.SubAuthority(0), nil
+	// ConvertSidToStringSid copies the SID. GetSidSubAuthorityCount returns
+	// an interior pointer into the Go-owned token information buffer.
+	value, ok := strings.CutPrefix(sid.String(), "S-1-16-")
+	rid, err := strconv.ParseUint(value, 10, 32)
+	if !ok || err != nil {
+		return 0, errors.New("invalid token integrity label")
+	}
+	return uint32(rid), nil
 }
 func validateRunnerToken(token windows.Token) error {
 	agent := windows.GetCurrentProcessToken()

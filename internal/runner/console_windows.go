@@ -64,9 +64,25 @@ func consoleBreak(args []string) error {
 	if err != nil || !ok {
 		return errors.New("runner identity changed")
 	}
+	return signalConsoleGroup(uint32(pid), func() error { return verifyIdleGroup(root, pid) })
+}
+
+// The caller holds the verified target process open until delivery completes.
+// Attach in the detached sender, then make the final idle check before signalling.
+func signalConsoleGroup(pid uint32, verifyIdle func() error) error {
+	if pid <= 1 {
+		return errors.New("invalid console group")
+	}
 	if ok, _, err := kernel.NewProc("AttachConsole").Call(uintptr(pid)); ok == 0 {
 		return err
 	}
+	if err := verifyIdle(); err != nil {
+		return err
+	}
+	return windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, pid)
+}
+
+func verifyIdleGroup(root string, pid int) error {
 	processes, err := managementProcesses(context.Background())
 	if err != nil {
 		return err
@@ -109,7 +125,7 @@ func consoleBreak(args []string) error {
 			return ErrRunnerBusy
 		}
 	}
-	return windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, uint32(pid))
+	return nil
 }
 
 func stopWrapperAfter(ctx context.Context, root string, grace time.Duration) error {

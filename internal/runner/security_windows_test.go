@@ -8,12 +8,32 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"unsafe"
 
 	"github.com/agent-grid/agentsmith/internal/service"
 	"golang.org/x/sys/windows"
 )
+
+// Tests that pass a fixture home must never claim a directory in ProgramData.
+func init() {
+	managedDirectory = func(home string) string {
+		if home == "" {
+			return ""
+		}
+		return filepath.Join(home, "runners")
+	}
+}
+
+func TestManagedRootUsesFixtureHome(t *testing.T) {
+	home := t.TempDir()
+	if got := ManagedRoot(home, "build-1-abcd"); got != filepath.Join(home, "runners", "build-1-abcd") {
+		t.Fatal("managed runner fixture escaped its temporary home")
+	}
+}
 
 // The child hardens its real process and primary token. Hold an ordinary
 // query handle across hardening to test the token DACL independently of the
@@ -33,7 +53,11 @@ func TestAgentProcessAndTokenDenyJobAccess(t *testing.T) {
 		return
 	}
 	if runnerEUID() == 0 {
-		t.Skip("requires a non-administrator job account")
+		const requirement = "run from an ordinary local user session outside Administrators, without elevated or operator privileges"
+		if os.Getenv("AGENTSMITH_TEST_NONADMIN") == "1" {
+			t.Fatal(requirement)
+		}
+		t.Skip(requirement)
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -108,8 +132,10 @@ func TestDefaultJobDoesNotKillOnClose(t *testing.T) {
 	}
 }
 
-// Run from the Windows VM canary workflow after it has registered a managed
-// runner. A manually launched shell cannot attest the identity of a CI job.
+// On the CI box install the agent service, enable provisioning, register a
+// managed runner and route this workflow to that runner. Set
+// AGENTSMITH_TEST_MANAGED_JOB=1 to fail if the SCM services or job identity
+// are missing. An interactive shell cannot attest the workflow job token.
 func TestManagedJobCannotOpenServiceProcessesOrTokens(t *testing.T) {
 	required := os.Getenv("AGENTSMITH_TEST_MANAGED_JOB") == "1"
 	if !required && os.Getenv("GITHUB_ACTIONS") != "true" {
@@ -199,14 +225,42 @@ func TestManagedJobCannotOpenServiceProcessesOrTokens(t *testing.T) {
 }
 
 func TestServiceSIDMatchesWindows(t *testing.T) {
-	sid, _, _, err := windows.LookupSID("", `NT SERVICE\`+runnerService)
+	// SCM can derive a service SID before the service is installed.
+	system, err := windows.GetSystemDirectory()
 	if err != nil {
-		if errors.Is(err, windows.ERROR_NONE_MAPPED) {
-			t.Skip("service SID resolution needs the installed runner host")
-		}
 		t.Fatal(err)
 	}
-	if sid.String() != service.RunnerHostSID() {
-		t.Fatal("computed service SID differs from Windows")
+	output, err := exec.CommandContext(t.Context(), filepath.Join(system, "sc.exe"), "showsid", runnerService).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(strings.Fields(string(output)), service.RunnerHostSID()) {
+		t.Fatal("computed service SID differs from sc.exe showsid")
+	}
+}
+
+func TestIntegrityReadsTokenLabel(t *testing.T) {
+	// Exercise the real Go-backed GetTokenInformation buffer under -race.
+	token := windows.GetCurrentProcessToken()
+	rid, err := integrity(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := tokenInfo(token, windows.TokenIntegrityLevel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	label := (*windows.Tokenmandatorylabel)(unsafe.Pointer(&b[0])).Label.Sid
+	if got := label.String(); got != fmt.Sprintf("S-1-16-%d", rid) {
+		t.Fatalf("integrity RID %#x disagrees with token label %q", rid, got)
+	}
+	for _, value := range []string{"S-1-5-18", "S-1-16-8192-1"} {
+		sid, err := windows.StringToSid(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := integrityRID(sid); err == nil {
+			t.Errorf("accepted non-label %s", value)
+		}
 	}
 }

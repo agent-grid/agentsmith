@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"unsafe"
 
@@ -131,7 +132,9 @@ func localAccountSID(account string) (*windows.SID, error) {
 		return nil, errors.New("service account must be a dedicated local user")
 	}
 	// The built-in Administrator and Guest remain special even when renamed.
-	if rid := sid.SubAuthority(uint32(sid.SubAuthorityCount()) - 1); rid < 1000 {
+	value := sid.String()
+	rid, err := strconv.ParseUint(value[strings.LastIndexByte(value, '-')+1:], 10, 32)
+	if err != nil || rid < 1000 {
 		return nil, errors.New("service account must be a dedicated local user")
 	}
 	return sid, nil
