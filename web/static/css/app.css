@@ -562,13 +562,14 @@ tr.not-serving:hover > td:not(.keep-contrast), tr.not-serving:focus-within > td:
   .main .stat-label > span:first-child { overflow: visible; overflow-wrap: anywhere; }
   [data-scope="runner-label-status"] { flex-wrap: wrap; }
   [data-scope="runner-label-status"] .btn { min-height: 44px; }
-  .page-head { gap: 8px; }
+  .page-head { position: relative; gap: 8px; }
   .page-head > .spacer { flex-basis: 100%; height: 0; }
-  .proj-pop { position: fixed; top: min(42dvh, 285px); inset-inline: 12px; width: auto; max-height: min(58dvh - 12px, 470px); }
+  .proj { position: static; }
+  .proj-pop { inset-inline: 0; width: auto; max-width: none; max-height: min(44dvh, 360px); overflow-y: auto; }
   .proj-list { min-height: 44px; max-height: 280px; }
   .proj-btn, .proj-tick, .proj-only, .proj-actions .btn, .proj-search { min-height: 44px; }
   .proj-tick { min-width: 44px; justify-content: center; }
-  .proj-actions { flex-wrap: wrap; }
+  .proj-actions { flex: none; flex-wrap: wrap; }
   .proj-chip .chip-x { width: 44px; height: 44px; }
 }
 

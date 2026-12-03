@@ -4,6 +4,7 @@
 /* Table header sub-label and InfoTip in a header */
 table.t th .th-sub { font-weight: 400; font-size: 10.5px; color: var(--as-text-faint); }
 .th-tip { display: inline-flex; align-items: center; gap: 4px; }
+.machine-label-match { white-space: normal; }
 
 /* Resource cell: 24 h trend + current % on one 0–100% scale (issue #69) */
 table.t td.trend-td { padding-top: 4px; padding-bottom: 4px; }

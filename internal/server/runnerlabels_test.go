@@ -94,3 +94,38 @@ func TestRunnerLabelFilterStaleAndEmpty(t *testing.T) {
 		t.Fatalf("confirmed empty labels: %+v", got)
 	}
 }
+
+func TestRunnerLabelFilterOutOfOrderSameSecond(t *testing.T) {
+	f := newWaitingFixture(t)
+	er := f.mac
+	f.e.advance(500 * time.Millisecond)
+	current := f.e.now()
+	send := func(sent time.Time, label string) {
+		t.Helper()
+		hb := api.Heartbeat{SentAt: sent, Host: testHost("mac-1"), RunnersOK: true, Runners: []api.RunnerState{
+			{RootHash: "aaaaaaaaaaa1", Name: "mac-1-a", Scope: "acme/web", Labels: []string{label}, Listener: true, Busy: true},
+		}}
+		if code, out := f.e.heartbeat(er.AgentToken, hb); code != http.StatusOK {
+			t.Fatalf("heartbeat: %d %s", code, out)
+		}
+	}
+	get := func(label string) api.RunnerLabelCounts {
+		t.Helper()
+		return decode[api.RunnerLabels](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/runner-labels?runner_labels="+label, nil)).Matching
+	}
+
+	send(current, "current-ci")
+	f.e.advance(100 * time.Millisecond)
+	send(current.Add(-100*time.Millisecond), "old-ci")
+	if got := get("current-ci"); got != (api.RunnerLabelCounts{Total: 1, Unknown: 1}) {
+		t.Errorf("latest scan should remain visible with unknown live status: %+v", got)
+	}
+	if got := get("old-ci"); got != (api.RunnerLabelCounts{}) {
+		t.Errorf("superseded scan should not contribute labels or counts: %+v", got)
+	}
+
+	send(f.e.now(), "current-ci")
+	if got := get("current-ci"); got != (api.RunnerLabelCounts{Total: 1, Online: 1, Busy: 1}) {
+		t.Errorf("newer scan should restore live counts: %+v", got)
+	}
+}

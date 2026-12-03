@@ -118,15 +118,18 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	}
 	if hb.RunnersOK {
 		var storedSent sql.NullInt64
-		if err := tx.QueryRowContext(ctx, `SELECT runners_sent_at FROM machines WHERE id = ?`, machineID).Scan(&storedSent); err != nil {
+		var storedSubsec int64
+		if err := tx.QueryRowContext(ctx, `SELECT runners_sent_at, runners_sent_subsec_ns FROM machines WHERE id = ?`, machineID).
+			Scan(&storedSent, &storedSubsec); err != nil {
 			return out, err
 		}
-		if !storedSent.Valid || Unix(hb.SentAt) >= storedSent.Int64 {
+		if !storedSent.Valid || !hb.SentAt.Before(time.Unix(storedSent.Int64, storedSubsec)) {
 			changed, err := replaceRunners(ctx, tx, machineID, now, hb.Runners)
 			if err != nil {
 				return out, err
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE machines SET runners_sent_at = ?, runner_snapshot_current = ? WHERE id = ?`, Unix(hb.SentAt), boolInt(latest == nil), machineID); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE machines SET runners_sent_at = ?, runners_sent_subsec_ns = ?, runner_snapshot_current = ? WHERE id = ?`,
+				Unix(hb.SentAt), hb.SentAt.Nanosecond(), boolInt(latest == nil), machineID); err != nil {
 				return out, err
 			}
 			out.SnapshotApplied, out.RunnersChanged = true, changed
