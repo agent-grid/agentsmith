@@ -211,3 +211,18 @@ tr.row-new > td { animation: row-new 4s ease-out; }
 .orders-help .copybox-text { white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: visible; font-size: 12px; }
 .runner-orders { white-space: normal; max-width: 220px; }
 .consent-then { margin-top: 4px; }
+
+.machine-job-report p { margin: 0; }
+.machine-job-stats { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 8px 0; }
+.machine-job-stats dd { margin: 0; font-weight: 600; }
+.machine-job-compact-result { display: none; }
+@media (max-width: 520px) {
+  .machine-job-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+  .machine-job-stats div:first-child { grid-column: 1 / -1; }
+  .machine-jobs-table table.t { table-layout: fixed; }
+  .machine-jobs-table table.t :is(th, td) { padding-inline: 6px; }
+  .machine-jobs-table table.t :is(th, td):nth-child(n + 3) { display: none; }
+  .machine-jobs-table table.t td:is(.trunc, .num) { white-space: normal; overflow-wrap: anywhere; }
+  .machine-job-compact-result { display: block; margin-top: 3px; }
+  .machine-job-compact-result .pill { gap: 4px; white-space: normal; }
+}
