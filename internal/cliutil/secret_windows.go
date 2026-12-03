@@ -17,6 +17,15 @@ func openSecretFile(path string) (*os.File, error) {
 	return os.NewFile(uintptr(handle), path), nil
 }
 
+// ReadWindowsSecretFileHandle reads a private token from a file opened
+// relative to a verified directory. The caller retains the handle.
+func ReadWindowsSecretFileHandle(f *os.File, limit int64) (string, error) {
+	if err := platform.CheckWindowsPrivateFile(windows.Handle(f.Fd())); err != nil {
+		return "", Usagef("cannot read the secret file: %v", err)
+	}
+	return readSecretContents(f, limit)
+}
+
 func createSecretFile(path string) (*os.File, error) {
 	handle, err := platform.CreateWindowsPrivateFile(path, windows.GENERIC_WRITE|windows.DELETE)
 	if err != nil {

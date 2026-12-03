@@ -207,6 +207,10 @@ func ReadSecretFile(path string, limit int64) (string, error) {
 		return "", err
 	}
 	defer f.Close()
+	return readSecretContents(f, limit)
+}
+
+func readSecretContents(f *os.File, limit int64) (string, error) {
 	b, err := io.ReadAll(io.LimitReader(bufio.NewReader(f), limit+1))
 	if err != nil {
 		return "", fmt.Errorf("cannot read the secret file: %v", secretFileError(err))
