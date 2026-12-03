@@ -13,7 +13,8 @@ import (
 
 type JobQuery struct {
 	Repo, Workflow, Name, Machine, RanOn, Status, Conclusion, Branch string
-	Provider                                                         string // api.Provider*; classified on read
+	Provider                                                         string    // api.Provider*; classified on read
+	StartedFrom, StartedTo                                           time.Time // bounds and ordering for machine history
 	From, To, CursorTime                                             time.Time
 	CursorID                                                         int64
 	Limit                                                            int
@@ -50,13 +51,13 @@ func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) 
 	}
 	switch q.Provider {
 	case "":
-		return s.queryJobs(ctx, q, rules, fresh, false)
+		return queryJobs(ctx, s.DB, q, rules, fresh, false)
 	case api.ProviderFleet:
 		if q.RanOn != "" && q.RanOn != api.RanOnFleet {
 			return []JobRecord{}, nil
 		}
 		q.RanOn = api.RanOnFleet
-		return s.queryJobs(ctx, q, rules, fresh, false)
+		return queryJobs(ctx, s.DB, q, rules, fresh, false)
 	}
 	want, limit := q.Provider, q.Limit
 	out := make([]JobRecord, 0)
@@ -66,7 +67,7 @@ func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) 
 		q.Limit = max(limit*4, 200)
 	}
 	for {
-		page, err := s.queryJobs(ctx, q, rules, fresh, true)
+		page, err := queryJobs(ctx, s.DB, q, rules, fresh, true)
 		if err != nil {
 			return nil, err
 		}
@@ -86,12 +87,21 @@ func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) 
 	}
 }
 
-func (s *Store) queryJobs(ctx context.Context, q JobQuery, rules []api.ProviderRule, fresh freshness, outside bool) ([]JobRecord, error) {
+const jobsNotSkipped = "j.conclusion<>'skipped'"
+const jobStartWindow = " AND j.started_at>=? AND j.started_at<=?"
+
+type jobReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func queryJobs(ctx context.Context, db jobReader, q JobQuery, rules []api.ProviderRule, fresh freshness, outside bool) ([]JobRecord, error) {
 	query := `SELECT ` + jobCols + ` FROM jobs j`
-	if !q.From.IsZero() && (q.Machine != "" || q.Status != "" || q.ActiveOnly || q.CompletedNewestFirst) {
+	if q.Machine != "" && !q.StartedFrom.IsZero() {
+		query += " INDEXED BY jobs_by_machine"
+	} else if !q.From.IsZero() && (q.Machine != "" || q.Status != "" || q.ActiveOnly || q.CompletedNewestFirst) {
 		query += " INDEXED BY jobs_by_created"
 	}
-	query += " LEFT JOIN machines m ON j.machine_id=m.id WHERE j.conclusion<>'skipped'"
+	query += " LEFT JOIN machines m ON j.machine_id=m.id WHERE " + jobsNotSkipped
 	var args []any
 	for _, filter := range []struct{ column, value string }{
 		{"repo", strings.ToLower(q.Repo)}, {"workflow_name", q.Workflow}, {"name", q.Name}, {"machine_id", q.Machine},
@@ -120,6 +130,10 @@ func (s *Store) queryJobs(ctx context.Context, q JobQuery, rules []api.ProviderR
 		query += " AND j.created_at<=?"
 		args = append(args, q.To.Unix())
 	}
+	if !q.StartedFrom.IsZero() {
+		query += jobStartWindow
+		args = append(args, q.StartedFrom.Unix(), q.StartedTo.Unix())
+	}
 	if !q.CursorTime.IsZero() {
 		query += " AND (j.created_at,j.id)<(?,?)"
 		args = append(args, q.CursorTime.Unix(), q.CursorID)
@@ -136,6 +150,8 @@ func (s *Store) queryJobs(ctx context.Context, q JobQuery, rules []api.ProviderR
 	}
 	if q.CompletedNewestFirst {
 		query += " AND j.status='completed' AND j.completed_at IS NOT NULL ORDER BY j.completed_at DESC,j.id DESC"
+	} else if !q.StartedFrom.IsZero() {
+		query += " ORDER BY j.started_at DESC,j.id DESC"
 	} else {
 		query += " ORDER BY j.created_at DESC,j.id DESC"
 	}
@@ -143,7 +159,7 @@ func (s *Store) queryJobs(ctx context.Context, q JobQuery, rules []api.ProviderR
 		query += " LIMIT ?"
 		args = append(args, q.Limit)
 	}
-	rows, err := s.DB.QueryContext(ctx, query, args...)
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -490,7 +506,11 @@ func (s *Store) MachinesServing(ctx context.Context, repos []string, from time.T
 		return nil, err
 	}
 	in := "(" + strings.TrimSuffix(strings.Repeat("?,", len(repos)), ",") + ")"
-	var args []any
+	args := make([]any, 0, len(repos)*4+4)
+	for _, repo := range repos {
+		args = append(args, strings.ToLower(repo))
+	}
+	args = windowsEvidenceArgs(s.now(), args...)
 	for range 3 {
 		for _, r := range repos {
 			args = append(args, strings.ToLower(r))
@@ -509,7 +529,10 @@ func (s *Store) MachinesServing(ctx context.Context, repos []string, from time.T
 		running = `(status='in_progress' AND started_at IS NOT NULL AND completed_at IS NULL AND synced_at>=?)`
 		args = append(args, Unix(fresh.lastSuccess))
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT machine_id FROM runners WHERE LOWER(scope) IN `+in+`
+	scope := `SELECT repo,id FROM gh_runners WHERE repo IN ` + in
+	rows, err := s.DB.QueryContext(ctx, windowsServiceRunners(scope)+`
+	SELECT machine_id FROM resolved
+	UNION SELECT machine_id FROM runners WHERE LOWER(scope) IN `+in+`
 	UNION SELECT r.machine_id FROM runners r JOIN gh_runners g ON g.id=r.github_runner_id
 	  AND (LOWER(r.scope)=g.repo OR LOWER(r.scope)=substr(g.repo,1,instr(g.repo,'/')-1))
 	  AND (r.name='' OR g.name='' OR LOWER(g.name)=LOWER(r.name)) WHERE LOWER(g.repo) IN `+in+`

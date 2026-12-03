@@ -369,10 +369,24 @@ func validateHeartbeat(hb *api.Heartbeat) error {
 		}
 		for _, f := range []struct{ name, v string }{
 			{"runner root_hash", rs.RootHash}, {"runner name", rs.Name}, {"runner scope", rs.Scope}, {"runner version", rs.Version},
+			{"runner service scope hint", rs.ServiceScopeHint},
 		} {
 			if err := checkString(f.name, f.v); err != nil {
 				return err
 			}
+		}
+		switch rs.IdentitySource {
+		case "", "config", "observe":
+			if rs.ServiceScopeHint != "" {
+				return errors.New("runner service hint requires service identity")
+			}
+		case "service":
+			if hb.Host.OS != "windows" || rs.Managed || rs.Scope != "" || rs.GitHubRunnerID != 0 ||
+				rs.Name == "" || rs.ServiceScopeHint == "" || strings.Contains(rs.ServiceScopeHint, "/") {
+				return errors.New("invalid Windows runner service identity")
+			}
+		default:
+			return errors.New("unknown runner identity source")
 		}
 		switch rs.Drain {
 		case "", api.RunnerJob, api.RunnerStopping, api.RunnerStuck, api.RunnerUncertain, api.RunnerStopped,

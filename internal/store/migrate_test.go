@@ -6,7 +6,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
 )
 
 // TestMigrateV1ToV2 opens a populated v1 database with this binary: v2 is
@@ -102,5 +106,80 @@ func copyFile(t *testing.T, from, to string) {
 	defer out.Close()
 	if _, err := io.Copy(out, in); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Windows attribution shipped in v13. Label freshness must upgrade both
+// that database and the previous schema without replacing existing rows.
+func TestMigrateRunnerLabelFreshness(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version int
+	}{
+		{"before Windows attribution", 12},
+		{"with Windows attribution", 13},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Date(2026, 1, 5, 16, 0, 0, 0, time.UTC)
+			path := filepath.Join(t.TempDir(), "agentsmith.db")
+			all := migrations
+			migrations = all[:tc.version]
+			old, err := Open(path)
+			migrations = all
+			if err != nil {
+				t.Fatal(err)
+			}
+			exec := func(q string, args ...any) {
+				t.Helper()
+				if _, err := old.DB.ExecContext(ctx, q, args...); err != nil {
+					old.Close()
+					t.Fatal(err)
+				}
+			}
+			exec(`INSERT INTO machines (id, display_name, os, token_hash, created_at, last_seen_at, runners_sent_at)
+				VALUES ('m_1', 'Build 1', 'windows', 'hash-1', ?, ?, ?)`, now.Unix(), now.Unix(), now.Unix())
+			exec(`INSERT INTO runners (machine_id, root_hash, name, listener, busy, labels_json, first_seen_at, last_seen_at)
+				VALUES ('m_1', 'aaaaaaaaaaaa', 'build-1-pr', 1, 1, '["local-ci"]', ?, ?)`, now.Unix(), now.Unix())
+			exec(`INSERT INTO jobs (id, run_id, repo, name, status, created_at, runner_id, runner_name, ran_on, machine_id)
+				VALUES (7, 1, 'acme/web', 'Build', 'completed', ?, 42, 'build-1-pr', 'fleet', 'm_1')`, now.Unix())
+			if tc.version == 13 {
+				exec(`UPDATE runners SET identity_source = 'service', service_scope_hint = 'acme-web' WHERE machine_id = 'm_1'`)
+			}
+			if err := old.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			s, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			var schema, indexes int
+			if err := s.DB.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&schema); err != nil || schema != len(migrations) {
+				t.Fatalf("migrated schema: %d, %v", schema, err)
+			}
+			if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'index'
+				AND name IN ('jobs_by_repo_runner', 'gh_runners_by_repo_name')`).Scan(&indexes); err != nil || indexes != 2 {
+				t.Fatalf("Windows attribution indexes: %d, %v", indexes, err)
+			}
+			wantSource, wantHint := "", ""
+			if tc.version == 13 {
+				wantSource, wantHint = "service", "acme-web"
+			}
+			runners, err := s.ListRunners(ctx, "m_1")
+			if err != nil || len(runners) != 1 || runners[0].IdentitySource != wantSource || runners[0].ServiceScopeHint != wantHint {
+				t.Fatalf("stored runner identity: %+v, %v", runners, err)
+			}
+			jobs, err := s.QueryJobs(ctx, JobQuery{ID: 7})
+			if err != nil || len(jobs) != 1 || jobs[0].MachineID != "m_1" || jobs[0].RanOn != api.RanOnFleet {
+				t.Fatalf("stored job attribution: %+v, %v", jobs, err)
+			}
+			runnerLabels, err := s.RunnerLabelSnapshots(ctx, now)
+			if err != nil || len(runnerLabels) != 1 || !runnerLabels[0].Serving || runnerLabels[0].Current ||
+				!slices.Equal(runnerLabels[0].Labels, []string{"local-ci"}) {
+				t.Fatalf("retained inventory should have labels and unknown live status: %+v, %v", runnerLabels, err)
+			}
+		})
 	}
 }
