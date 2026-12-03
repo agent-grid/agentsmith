@@ -991,10 +991,22 @@ type DrainSummary struct {
 
 type MachineDetail struct {
 	Machine
-	Window     string     `json:"window"`
-	Series     []SamplePt `json:"series"`
-	RunnerList []Runner   `json:"runner_list"`
-	RecentJobs []Job      `json:"recent_jobs"`
+	Window     string          `json:"window"`
+	Series     []SamplePt      `json:"series"`
+	RunnerList []Runner        `json:"runner_list"`
+	RecentJobs []Job           `json:"recent_jobs"`
+	JobStats   MachineJobStats `json:"job_stats"`
+}
+
+// MachineJobStats covers attributed jobs that started in the selected window.
+// Only jobs with a valid completed duration contribute to the duration statistics.
+type MachineJobStats struct {
+	Started       int      `json:"started"`
+	Timed         int      `json:"timed"`
+	DurationMeanS *float64 `json:"duration_mean_s"`
+	DurationP50S  *float64 `json:"duration_p50_s"`
+	DurationP95S  *float64 `json:"duration_p95_s"`
+	DurationP99S  *float64 `json:"duration_p99_s"`
 }
 
 // SamplePt is one bucket of machine stats (averages unless noted).

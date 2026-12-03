@@ -13,7 +13,8 @@ import (
 
 type JobQuery struct {
 	Repo, Workflow, Name, Machine, RanOn, Status, Conclusion, Branch string
-	Provider                                                         string // api.Provider*; classified on read
+	Provider                                                         string    // api.Provider*; classified on read
+	StartedFrom, StartedTo                                           time.Time // bounds and ordering for machine history
 	From, To, CursorTime                                             time.Time
 	CursorID                                                         int64
 	Limit                                                            int
@@ -120,6 +121,14 @@ func (s *Store) queryJobs(ctx context.Context, q JobQuery, rules []api.ProviderR
 		query += " AND j.created_at<=?"
 		args = append(args, q.To.Unix())
 	}
+	if !q.StartedFrom.IsZero() {
+		query += " AND j.started_at>=?"
+		args = append(args, q.StartedFrom.Unix())
+	}
+	if !q.StartedTo.IsZero() {
+		query += " AND j.started_at<=?"
+		args = append(args, q.StartedTo.Unix())
+	}
 	if !q.CursorTime.IsZero() {
 		query += " AND (j.created_at,j.id)<(?,?)"
 		args = append(args, q.CursorTime.Unix(), q.CursorID)
@@ -136,6 +145,8 @@ func (s *Store) queryJobs(ctx context.Context, q JobQuery, rules []api.ProviderR
 	}
 	if q.CompletedNewestFirst {
 		query += " AND j.status='completed' AND j.completed_at IS NOT NULL ORDER BY j.completed_at DESC,j.id DESC"
+	} else if !q.StartedFrom.IsZero() {
+		query += " ORDER BY j.started_at DESC,j.id DESC"
 	} else {
 		query += " ORDER BY j.created_at DESC,j.id DESC"
 	}

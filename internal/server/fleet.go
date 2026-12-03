@@ -370,7 +370,9 @@ func (s *Server) handleMachineDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// ctx is the request's, with its step timer.
-	series, err := s.Store.SeriesBuckets(ctx, m.ID, s.Now().Add(-d), bucketFor(d), m.Host.MemTotal)
+	now := s.Now()
+	from := now.Add(-d)
+	series, err := s.Store.SeriesBuckets(ctx, m.ID, from, bucketFor(d), m.Host.MemTotal)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -380,9 +382,14 @@ func (s *Server) handleMachineDetail(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
+	recent, stats, err := s.machineJobHistory(ctx, m.ID, from, now)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, api.MachineDetail{
 		Machine: m, Window: win, Series: series, RunnerList: runners,
-		RecentJobs: []api.Job{}, // filled by the jobs half once it exposes a per-machine query
+		RecentJobs: recent, JobStats: stats,
 	})
 }
 
