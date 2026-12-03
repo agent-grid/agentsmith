@@ -1,21 +1,19 @@
 name: Self-hosted canary
 
-# Proves that a newly joined machine takes a job: dispatch it from the Actions
-# tab with the unique label of the machine's runner. It stays in the repo as
-# the acceptance test for adding machines. Only collaborators with write access
-# can dispatch it. No checkout, no secrets, no third-party actions, no token
-# permissions. The input is used only in runs-on, never in a shell line. Its
-# own steps print OS, architecture, CPU count and memory only, but GitHub's
-# runner writes the runner name and the machine name into the "Set up job"
-# log of every job, so keep this workflow in private repositories only.
+# Dispatch from the Actions tab to check whether the selected CI pool can take
+# a job. Only collaborators with write access can dispatch it. No checkout, no
+# secrets, no third-party actions, no token permissions. Keep this workflow
+# private because its logs identify the runner and machine.
 
 on:
   workflow_dispatch:
     inputs:
-      runner_label:
-        description: Label of the runner to test (use the new runner's unique label)
+      pool:
+        description: CI pool to test
         required: true
-        type: string
+        type: choice
+        default: agentsmith-ci
+        options: [agentsmith-ci, linux-x64]
 
 permissions: {}
 
@@ -23,14 +21,18 @@ jobs:
   canary:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: [self-hosted, "${{ inputs.runner_label }}"]
+    # The self-hosted policy checks this exact expression and both fixed lists.
+    runs-on: ${{ fromJSON(inputs.pool == 'linux-x64' && '["self-hosted","linux","x64"]' || '["self-hosted","agentsmith-ci"]') }}
     timeout-minutes: 5
     steps:
       - name: Machine
         shell: sh
         run: |
-          echo "os: $(uname -s) $(uname -r)"
-          echo "arch: $(uname -m)"
+          uname -a
+          printf 'runner: %s\n' "$RUNNER_NAME"
+          if [ -n "${RUNNER_LABELS:-}" ]; then
+            printf 'runner labels: %s\n' "$RUNNER_LABELS"
+          fi
           if command -v nproc >/dev/null 2>&1; then
             echo "cpus: $(nproc)"
           else

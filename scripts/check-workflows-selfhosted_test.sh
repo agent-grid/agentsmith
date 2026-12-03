@@ -32,7 +32,7 @@ expect() { # expect ok|fail NAME YAML [FILE]
 expect ok selfhosted 'jobs:
   a:
     runs-on: [self-hosted, agentsmith-ci]'
-expect ok selfhosted-input 'jobs:
+expect fail selfhosted-input 'jobs:
   a:
     runs-on: [self-hosted, "${{ inputs.runner_label }}"]   # unique label'
 expect ok comment-mention '# runs-on: ubuntu-latest is not allowed
@@ -101,7 +101,7 @@ expect fail escaped-key 'jobs:
 expect fail quoted-uses 'jobs:
   a:
     "uses": ./.github/workflows/other.yml'
-expect fail uppercase 'jobs:
+expect ok uppercase 'jobs:
   a:
     runs-on: [Self-Hosted, agentsmith-ci]'
 expect fail missing-runs-on 'jobs:
@@ -114,6 +114,51 @@ expect fail dotfile 'jobs:
 expect fail dotfile-yaml 'jobs:
   a:
     runs-on: ubuntu-latest' .hidden.yaml
+
+expect_selector() { # expect_selector ok|fail NAME SELECTOR [FILE]
+	expect "$1" "$2" "jobs:
+  canary:
+    runs-on: $3" "${4:-w.yml}"
+}
+
+expect_selector ok pool '[self-hosted, linux, x64]'
+expect_selector ok pool-size-s '[SeLf-HoStEd, Linux, X64, SIZE-S]'
+expect_selector ok pool-size-m '[self-hosted, linux, x64, size-m]'
+expect_selector ok pool-size-l '[self-hosted, linux, x64, size-l]'
+expect_selector fail two-sizes '[self-hosted, linux, x64, size-s, size-m]'
+expect_selector fail duplicate-size '[self-hosted, linux, x64, size-s, SIZE-S]'
+expect_selector fail unknown-size '[self-hosted, linux, x64, size-xl]'
+expect_selector fail extra-label '[self-hosted, linux, x64, build-1]'
+expect_selector fail wrong-arch '[self-hosted, linux, arm64]'
+expect_selector fail wrong-os '[self-hosted, macos, x64]'
+expect_selector fail missing-arch '[self-hosted, linux, size-s]'
+expect_selector fail pool-selfhosted-not-first '[linux, self-hosted, x64]'
+expect_selector fail pool-mixed-with-legacy '[self-hosted, linux, x64, agentsmith-ci]'
+expect_selector fail non-string-label '[self-hosted, linux, x64, 42]'
+expect_selector fail joined-label '["self-hosted, linux, x64"]'
+
+expect_selector ok release-legacy-case '[Self-Hosted, AgentSmith-Release]' release.yml
+expect_selector ok release-single '[agentsmith-release]' release.yml
+expect_selector ok release-platform '[Release-Linux-X64]' release.yml
+expect_selector fail release-platform-elsewhere '[Release-Linux-X64]' release-check.yml
+expect_selector fail release-platform-alternate-file '[release-linux-x64]' release.yaml
+expect_selector fail release-in-pool '[self-hosted, linux, x64, agentsmith-release]' release.yml
+expect_selector fail pool-in-release '[self-hosted, linux, x64]' release.yml
+expect_selector fail legacy-in-release '[self-hosted, agentsmith-ci]' release.yml
+
+expect_selector ok quarantine '[Quarantine-Build-1]' selfhosted-canary.yml
+expect_selector fail quarantine-elsewhere '[quarantine-build-1]'
+expect_selector fail quarantine-mixed '[self-hosted, linux, x64, quarantine-build-1]' selfhosted-canary.yml
+expect_selector fail quarantine-empty-name '[quarantine-]' selfhosted-canary.yml
+expect_selector fail quarantine-input '["quarantine-${{ inputs.runner_label }}"]' selfhosted-canary.yml
+
+canary_selector=$(cat <<'EOF'
+${{ fromJSON(inputs.pool == 'linux-x64' && '["self-hosted","linux","x64"]' || '["self-hosted","agentsmith-ci"]') }}
+EOF
+)
+expect_selector ok canary-choice "$canary_selector" selfhosted-canary.yml
+expect_selector fail canary-choice-elsewhere "$canary_selector"
+expect_selector fail canary-free-text '${{ fromJSON(inputs.pool) }}' selfhosted-canary.yml
 
 # The repo's own workflows must pass.
 if sh "$check" "$here/../.github/workflows" >/dev/null 2>&1; then

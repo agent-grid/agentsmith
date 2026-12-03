@@ -555,17 +555,16 @@ Expect your runner, named like `linux-x64-1`, with `"status": "online"` and the 
 
 ## 7. Prove that a job runs on it [admin]
 
-Agent Smith ships a canary workflow, [`.github/workflows/selfhosted-canary.yml`](../.github/workflows/selfhosted-canary.yml). It takes one input, `runner_label`, runs on `runs-on: ${{ inputs.runner_label }}`, prints the OS, architecture, CPU count and memory, then `canary ok`. It uses no secrets and no token permissions. GitHub writes the runner name and machine name into its log, another reason to keep runners off public repos.
+Agent Smith ships a manual canary workflow, [`.github/workflows/selfhosted-canary.yml`](../.github/workflows/selfhosted-canary.yml). Its `pool` choice selects one of Agent Smith's two CI pools. The job prints the runner name, OS, architecture, CPU count and memory, then `canary ok`. It uses no secrets and no token permissions. Keep it in private repositories because the logs identify the runner and machine.
 
-1. Add the file to the repo's default branch through a pull request. GitHub offers `workflow_dispatch` only for workflows on the default branch. Ask first if the user has not asked you to change the repo.
+1. To test a specific runner in the repository it serves, copy the workflow there, replace `runs-on` with a literal list of labels that matches only that runner, and remove the dispatch inputs. Add the file to the repo's default branch through a pull request. GitHub offers `workflow_dispatch` only for workflows on the default branch. Ask first if the user has not asked you to change the repo.
 2. Dispatch it, select exactly the run you started, wait for it and check its log. This is one block; run it whole:
 
 ```sh
 REPO=acme/web
-LABEL=ci
 BRANCH=$(gh repo view "$REPO" --json defaultBranchRef --jq .defaultBranchRef.name) &&
 if RUN_ID=$(gh api -X POST "repos/$REPO/actions/workflows/selfhosted-canary.yml/dispatches" \
-     -f ref="$BRANCH" -f "inputs[runner_label]=$LABEL" -F return_run_details=true --jq '.workflow_run_id // empty'); then
+     -f ref="$BRANCH" -F return_run_details=true --jq '.workflow_run_id // empty'); then
   if [ -n "$RUN_ID" ]; then
     echo "run id: $RUN_ID"
     gh run watch "$RUN_ID" --repo "$REPO" --exit-status &&
@@ -579,10 +578,10 @@ fi
 ```
 
 - The dispatch API returns the new run's ID, and the block follows exactly that run.
-- If GitHub returns no ID (an older API answers 204 with no body), the run still started. The canary has no input unique to this dispatch, so another run cannot be told apart reliably. Open the Actions tab, pick the run you started (Self-hosted canary, triggered by you just now, with your label), and run `gh run watch <id> --repo acme/web --exit-status` on it.
+- If GitHub returns no ID (an older API answers 204 with no body), the run still started. Open the Actions tab, pick the Self-hosted canary run you just triggered, and run `gh run watch <id> --repo acme/web --exit-status` on it.
 - If the dispatch failed, fix the error first. **Never dispatch again** without checking the Actions tab: a run may have started anyway.
 
-`gh run watch --exit-status` exits 0 when the run succeeded. Without `gh`, use the Actions tab: Self-hosted canary → Run workflow, with the label, then open that run. If the repo is on the watch list, the job also appears on the dashboard's Jobs page about a minute later, with this machine under "Ran on".
+`gh run watch --exit-status` exits 0 when the run succeeded. Without `gh`, use the Actions tab to run Self-hosted canary, then open that run. If the repo is on the watch list, the job also appears on the dashboard's Jobs page about a minute later, with this machine under "Ran on".
 
 ## 8. Switch `runs-on` [admin]
 

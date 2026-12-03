@@ -253,7 +253,7 @@ Two failures look alike but are not:
 - **The dashboard cannot get a registration token** (no provision token with an app connection, or the token lacks `Administration: write` on the repo, or the repo is no longer watched). The join fails before enrolling: the machine does not join and the code is not spent. Fix the token, then run the same command again before it expires, or make a new one.
 - **The runner fails to set up on the machine** after the machine enrolled. The installer still installs the agent service, says so, and exits non-zero. Add the runner with the command above.
 
-**9. Check that it takes a job.** This repository ships [`.github/workflows/selfhosted-canary.yml`](../.github/workflows/selfhosted-canary.yml), a manual workflow with one input, `runner_label`. Copy it into the repo the runner serves and run it from the Actions tab with the new runner's unique label. Its own steps print the machine's OS, architecture, CPU count and memory, then `canary ok`. It needs no secrets and no token permissions, and only collaborators with write access can run it. Use it only in a private repository: GitHub's runner itself writes the runner name and the machine name into every job's "Set up job" log, and logs of public repositories are public.
+**9. Check that it takes a job.** Follow [the canary instructions](agents.md#7-prove-that-a-job-runs-on-it-admin) to copy the manual workflow into the private repository the runner serves, set a fixed selector that matches only the new runner, and run it from the Actions tab.
 
 ## Use it in a workflow
 
