@@ -506,7 +506,11 @@ func (s *Store) MachinesServing(ctx context.Context, repos []string, from time.T
 		return nil, err
 	}
 	in := "(" + strings.TrimSuffix(strings.Repeat("?,", len(repos)), ",") + ")"
-	var args []any
+	args := make([]any, 0, len(repos)*4+4)
+	for _, repo := range repos {
+		args = append(args, strings.ToLower(repo))
+	}
+	args = windowsEvidenceArgs(s.now(), args...)
 	for range 3 {
 		for _, r := range repos {
 			args = append(args, strings.ToLower(r))
@@ -525,7 +529,10 @@ func (s *Store) MachinesServing(ctx context.Context, repos []string, from time.T
 		running = `(status='in_progress' AND started_at IS NOT NULL AND completed_at IS NULL AND synced_at>=?)`
 		args = append(args, Unix(fresh.lastSuccess))
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT machine_id FROM runners WHERE LOWER(scope) IN `+in+`
+	scope := `SELECT repo,id FROM gh_runners WHERE repo IN ` + in
+	rows, err := s.DB.QueryContext(ctx, windowsServiceRunners(scope)+`
+	SELECT machine_id FROM resolved
+	UNION SELECT machine_id FROM runners WHERE LOWER(scope) IN `+in+`
 	UNION SELECT r.machine_id FROM runners r JOIN gh_runners g ON g.id=r.github_runner_id
 	  AND (LOWER(r.scope)=g.repo OR LOWER(r.scope)=substr(g.repo,1,instr(g.repo,'/')-1))
 	  AND (r.name='' OR g.name='' OR LOWER(g.name)=LOWER(r.name)) WHERE LOWER(g.repo) IN `+in+`
