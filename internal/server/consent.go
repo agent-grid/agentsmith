@@ -160,7 +160,7 @@ func consentFor(ag *api.WaitingGroup, machines []routeMachine, facts map[string]
 		if inProgress[[2]string{m.row.ID, strings.ToLower(ag.Repo)}] {
 			continue
 		}
-		if !slices.Contains([]string{"darwin", "linux"}, strings.ToLower(m.row.Host.OS)) {
+		if !slices.Contains([]string{"darwin", "linux", "windows"}, strings.ToLower(m.row.Host.OS)) {
 			continue
 		}
 		if ag.Ask.OS != "" && !strings.EqualFold(ag.Ask.OS, runnerOSLabel(m.row.Host.OS)) {

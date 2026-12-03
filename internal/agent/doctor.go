@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -156,21 +157,36 @@ func (d doctor) checkBinary(out *checks) {
 		self, err = filepath.EvalSymlinks(self)
 	}
 	if err != nil {
-		out.add(name, api.CheckWarn, "agentsmith "+api.Version+"; cannot resolve this binary's path", "reinstall with install.sh")
+		installer := "install.sh"
+		if runtime.GOOS == "windows" {
+			installer = "install.ps1"
+		}
+		out.add(name, api.CheckWarn, "agentsmith "+api.Version+"; cannot resolve this binary's path", "reinstall with "+installer)
 		return
 	}
 	msg := fmt.Sprintf("agentsmith %s at %s", api.Version, self)
 	onPath, err := d.lookPath("agentsmith")
 	if err != nil {
-		out.add(name, api.CheckWarn, msg+"; agentsmith is not on PATH", "export PATH="+cliutil.ShellQuote(filepath.Dir(self))+`:"$PATH"`)
+		out.add(name, api.CheckWarn, msg+"; agentsmith is not on PATH", pathFix(runtime.GOOS, filepath.Dir(self)))
 		return
 	}
 	if resolved, err := filepath.EvalSymlinks(onPath); err == nil && resolved != self {
 		out.add(name, api.CheckWarn, msg+"; PATH runs "+resolved+" instead",
-			"remove the other copy, or: export PATH="+cliutil.ShellQuote(filepath.Dir(self))+`:"$PATH"`)
+			"remove the other copy, or run "+pathFix(runtime.GOOS, filepath.Dir(self)))
 		return
 	}
 	out.add(name, api.CheckOK, msg, "")
+}
+
+func pathFix(goos, dir string) string {
+	if goos == "windows" {
+		return "$env:Path = " + powerShellQuote(dir+";") + " + $env:Path"
+	}
+	return "export PATH=" + cliutil.ShellQuote(dir) + `:"$PATH"`
+}
+
+func powerShellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
 }
 
 // checkInstall checks the agent home and agent.json modes and enrollment.
@@ -218,6 +234,9 @@ func (d doctor) checkService(ctx context.Context, out *checks) {
 	p := d.service(ctx)
 	running := !d.skipAgentState && d.agentRunning(d.home)
 	install := "agentsmith service install agent (with sudo for a system service)"
+	if p.Manager == "scm" {
+		install = "run agentsmith service install agent in an elevated PowerShell"
+	}
 	switch {
 	case p.Manager == "":
 		if running {
@@ -416,6 +435,9 @@ func agentLockHeld(home string) bool {
 
 // logHint is where the service logs, quoted when it is a path.
 func logHint(p service.Probe, home string) string {
+	if p.Manager == "scm" {
+		return powerShellQuote(p.LogHint(home))
+	}
 	if p.Manager == "launchd" {
 		return cliutil.ShellQuote(p.LogHint(home))
 	}

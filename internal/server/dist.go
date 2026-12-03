@@ -21,12 +21,19 @@ import (
 	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
-// distTargets are the four binaries a dist/ can hold, in manifest order.
+// distTargets are the six binaries a dist/ can hold, in manifest order.
 var distTargets = []struct{ os, arch string }{
 	{"darwin", "amd64"}, {"darwin", "arm64"}, {"linux", "amd64"}, {"linux", "arm64"},
+	{"windows", "amd64"}, {"windows", "arm64"},
 }
 
-func binaryName(goos, goarch string) string { return "agentsmith-" + goos + "-" + goarch }
+func binaryName(goos, goarch string) string {
+	name := "agentsmith-" + goos + "-" + goarch
+	if goos == "windows" {
+		name += ".exe"
+	}
+	return name
+}
 
 // installerLevelRE is the installer-level marker line; level 2 adds
 // --upgrade. It must appear in the first installerMarkerLines lines.
@@ -297,7 +304,7 @@ func (s *Server) release() api.Release {
 	for _, f := range m.Files {
 		rest := strings.TrimPrefix(f.Name, "agentsmith-")
 		goos, goarch, _ := strings.Cut(rest, "-")
-		out.Targets = append(out.Targets, goos+"/"+goarch)
+		out.Targets = append(out.Targets, goos+"/"+strings.TrimSuffix(goarch, ".exe"))
 	}
 	if m.Dist == api.DistCurrent && m.Installer == api.InstallerOK && safeForQuotes(s.Cfg.PublicURL) {
 		out.UpgradeCommand = upgradeCommand(s.Cfg.PublicURL)

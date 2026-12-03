@@ -3,14 +3,14 @@
 #   make build   bin/agentsmith for this machine
 #   make test    go test -race ./...
 #   make lint    gofmt check + go vet
-#   make dist    four standalone binaries (no cgo), checksums.txt and install.sh in dist/
+#   make dist    six standalone binaries (no cgo), checksums.txt and installers in dist/
 #
 # VERSION defaults to `git describe`; override with `make dist VERSION=v1.2.3`.
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.0.0-dev)
 PKG     := github.com/agent-grid/agentsmith
 LDFLAGS := -s -w -X $(PKG)/internal/api.Version=$(VERSION)
-TARGETS := darwin/arm64 darwin/amd64 linux/amd64 linux/arm64
+TARGETS := darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64 windows/arm64
 GO      ?= go
 
 # sha256sum on Linux, shasum -a 256 on macOS; both print "<hex>  <file>".
@@ -37,13 +37,14 @@ dist:
 	umask 022 && mkdir -p dist
 	@set -e; umask 022; for t in $(TARGETS); do \
 		os=$${t%/*}; arch=$${t#*/}; \
-		echo "build dist/agentsmith-$$os-$$arch"; \
+		name=agentsmith-$$os-$$arch; if [ "$$os" = windows ]; then name=$$name.exe; fi; \
+		echo "build dist/$$name"; \
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath \
-			-ldflags "$(LDFLAGS)" -o dist/agentsmith-$$os-$$arch ./cmd/agentsmith; \
+			-ldflags "$(LDFLAGS)" -o dist/$$name ./cmd/agentsmith; \
 	done
-	umask 022 && cp scripts/install.sh dist/install.sh
+	umask 022 && cp scripts/install.sh scripts/install.ps1 dist/
 	chmod 0755 dist/install.sh
-	umask 022 && cd dist && $(SHA256) agentsmith-* install.sh > checksums.txt
+	umask 022 && cd dist && $(SHA256) agentsmith-* install.sh install.ps1 > checksums.txt
 	@echo "dist/ ready ($(VERSION)):"; ls -l dist
 
 # Runs scripts/install_test.sh (needs python3; builds dist first).
