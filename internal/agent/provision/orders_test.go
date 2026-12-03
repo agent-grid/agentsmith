@@ -347,7 +347,11 @@ func TestOrderRefusedWhenNotRecorded(t *testing.T) {
 	}
 	// The final rename cannot publish a regular file over a directory,
 	// regardless of the current user's privileges or platform.
-	if err := os.Mkdir(filepath.Join(home, ordersFile), 0o700); err != nil {
+	record := filepath.Join(home, ordersFile)
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(record, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	e.Apply([]api.ProvisionOrder{addOrder(id1, "acme/web", f.now)}, []string{"acme/web"}, nil)
