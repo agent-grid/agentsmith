@@ -543,3 +543,9 @@ tr.not-serving:hover > td:not(.keep-contrast), tr.not-serving:focus-within > td:
 .swatch.trend-n { background: var(--as-chart-online); border: 1px solid var(--as-border-strong); }
 .queue-trend text.lane-label { font-family: var(--as-font-sans); fill: var(--as-text-muted); }
 .samples-kept-line { margin-bottom: 4px; }
+
+@media (max-width: 600px) {
+  .proj-pop { position: fixed; top: auto; inset-inline: 16px; margin-top: 6px; width: auto; }
+}
+.proj-chip .chip-list { min-width: 0; }
+.proj-chip .chip { max-width: 100%; }

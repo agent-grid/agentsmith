@@ -2387,6 +2387,15 @@ Filter the whole dashboard by project (a watched repo). This section is the desi
 
 **Tests.** URL ↔ remembered state (URL wins, clear clears both, unwatched repos dropped); each endpoint with `repos=` against an unfiltered baseline; fleet-wide fields unchanged by a filter; the Jobs page has no Repo dropdown; MCP `repo`/`repos` validation.
 
+
+### 7.2 Runner label filter
+
+Place **All labels** beside the project picker on Overview, Machines and Capacity. The filter uses `runner_labels=` on the hash route, with up to 20 comma-separated known labels. The URL wins over the current history entry and the browser's remembered selection. Clearing labels leaves the project selection in place. A label that is no longer reported remains selected until cleared, so a saved view cannot silently broaden.
+
+`GET /api/ui/runner-labels?repos=&runner_labels=` returns the available label names and, with selected labels, totals and per-machine counts of matching runners. A single runner must have every selected label, case-insensitively, and be registered to one of the selected repos when projects are selected. Org registration alone cannot establish a project's runner-group access. Options and matches come from reported runner labels or the GitHub runner list for the same runner. Host facts, proposed labels and job requests do not supply actual runner labels. Online counts require a current, non-draining machine and a listener. Busy and reserved counts describe those online runners, and may overlap.
+
+Machines keeps all rows and warnings, dims machines without a matching runner, and shows the matching counts alongside the existing machine data. Overview and Capacity show a separate live matching-runner summary. Overview counts waiting jobs that requested every selected label, and Capacity narrows the queue-time groups by the labels those jobs requested. These are demand figures. They do not imply that a matching runner is eligible to take those jobs. Existing health warnings, history, utilization and load forecasts retain their project or fleet scope.
+
 ## 8. CLI
 
 ```

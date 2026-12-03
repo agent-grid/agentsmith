@@ -35,13 +35,14 @@ const (
 // routeRunner is one runner a machine reports, with its labels as GitHub
 // matches them.
 type routeRunner struct {
-	name     string
-	scope    string
-	org      bool // owner-scoped: an org runner (set by forRepo)
-	managed  bool
-	listener bool
-	busy     bool
-	labels   []string
+	name        string
+	scope       string
+	org         bool // owner-scoped: an org runner (set by forRepo)
+	managed     bool
+	listener    bool
+	busy        bool
+	labels      []string
+	knownLabels []string // reported by the agent or GitHub, without inferred defaults
 }
 
 // routeMachine is one machine and its runners.
@@ -128,15 +129,19 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 		}
 		for _, r := range byMachine[m.ID] {
 			labels := append(defaultRunnerLabels(m.Host), r.Labels...)
+			knownLabels := r.Labels
 			scope, name := strings.ToLower(r.Scope), strings.ToLower(r.Name)
 			if g, ok := gh[scope][name]; ok {
 				placed[scope+"\x00"+name] = true
 				if len(g.Labels) > 0 {
 					labels = g.Labels
+					if r.GitHubID == nil || *r.GitHubID == g.ID {
+						knownLabels = g.Labels
+					}
 				}
 			}
 			rm.runners = append(rm.runners, routeRunner{name: r.Name, scope: r.Scope, managed: r.Managed,
-				listener: r.Listener, busy: r.Busy, labels: labels})
+				listener: r.Listener, busy: r.Busy, labels: labels, knownLabels: knownLabels})
 		}
 		out = append(out, rm)
 	}

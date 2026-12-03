@@ -56,6 +56,7 @@ func (s *Server) initFleet() error {
 	m.HandleFunc("POST /api/ui/login", s.handleLogin)
 	m.HandleFunc("POST /api/ui/logout", s.requireSession(s.handleLogout))
 	m.HandleFunc("GET /api/ui/me", s.requireSession(s.handleMe))
+	m.HandleFunc("GET /api/ui/runner-labels", s.requireSession(s.handleRunnerLabels))
 	m.HandleFunc("GET /api/ui/machines", s.requireSession(s.handleMachines))
 	m.HandleFunc("GET /api/ui/machines/{id}", s.requireSession(s.handleMachineDetail))
 	m.HandleFunc("PATCH /api/ui/machines/{id}", s.requireSession(s.handleMachinePatch))

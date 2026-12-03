@@ -1146,6 +1146,36 @@ function machinesList(q, mode) {
   return { items };
 }
 
+function runnerLabels(q, mode, waiting = false) {
+  const now = Date.now();
+  const only = repoFilter(q);
+  const selected = (q.get('runner_labels') || '').toLowerCase().split(',').filter(Boolean);
+  const options = new Set();
+  const empty = () => ({ total: 0, online: 0, busy: 0, reserved: 0 });
+  const matching = empty();
+  const by_machine = {};
+  const items = waiting ? waitingMachines(now).items : machinesList(q, mode).items;
+  for (const m of items) {
+    const detail = waiting ? waitingMachineDetail(m.id, now) : machineDetail(m.id, new URLSearchParams(), mode);
+    const counts = empty();
+    for (const r of detail.runner_list || []) {
+      const known = (r.github_labels || r.labels || []).map(label => label.toLowerCase());
+      for (const label of known) options.add(label);
+      if (!selected.length || !selected.every(label => known.includes(label)) || (only && !only.has(r.scope?.toLowerCase()))) continue;
+      counts.total++;
+      if (m.status !== 'offline' && !m.drain && r.listener) {
+        counts.online++;
+        if (r.busy) counts.busy++;
+        if (known.some(label => /(?:^|[-_.:/])releases?(?:$|[-_.:/])/.test(label))) counts.reserved++;
+      }
+    }
+    if (!counts.total) continue;
+    by_machine[m.id] = counts;
+    for (const k of Object.keys(matching)) matching[k] += counts[k];
+  }
+  return { options: [...options].sort(), matching, by_machine };
+}
+
 // A machine joins about 8 s after an Add machine command is made, in every
 // scenario (an empty fleet too). Its first heartbeat lands about 5 s later.
 // ?mock=rootagent: its agent runs as root (observe-only). The list and the
@@ -1972,6 +2002,7 @@ export async function handle(method, path, body, mode) {
   if (mode === 'error') throw new ApiError(500, 'internal', 'Mock error: the server could not load this data.');
   if (WAITING_MODES.includes(mode)) {
     useFixture(mode);
+    if (route === 'GET /api/ui/runner-labels') return runnerLabels(q, mode, true);
     if (route === 'GET /api/ui/overview') {
       const only = repoFilter(q);
       const w = overviewWindowOf(q);
@@ -2003,6 +2034,7 @@ export async function handle(method, path, body, mode) {
 
   if (route === 'GET /api/ui/overview') return overview(q, mode);
   if (route === 'GET /api/ui/machines') return machinesList(q, mode);
+  if (route === 'GET /api/ui/runner-labels') return runnerLabels(q, mode);
   let m = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
   if (m && method === 'GET') return machineDetail(decodeURIComponent(m[1]), q, mode);
   if (m && method === 'PATCH') return renameMachine(decodeURIComponent(m[1]), body, mode);

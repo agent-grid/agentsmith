@@ -14,6 +14,7 @@ import { runnerStates, runnerSummary, waitingSummary, runnerChartHasData, legend
 import { pill, icon, jobPill, unconfirmedCell } from '../status.js';
 import * as ui from '../ui.js';
 import * as projects from '../projects.js';
+import * as labels from '../runnerlabels.js';
 import * as kit from '../kit/index.js';
 import { osIcon } from '../icons/platform.js';
 import * as dr from '../drain.js';
@@ -70,15 +71,16 @@ const MAX_DETAIL_FETCHES = 8;
 
 export async function load(ctx) {
   const sel = await projects.selection(ctx);
-  const [ov, machines] = await Promise.all([
+  const [ov, machines, labelSel] = await Promise.all([
     api.overview(ui.windowOf(ctx, '24h', OVERVIEW_WINDOWS), sel.repos),
     api.machines().then(r => r.items || [], () => null),
+    labels.selection(ctx, sel.repos),
   ]);
   // A machine with a drain has its own Draining row: its stopped runners
   // are expected, not a problem to name here.
   const suspects = (machines || []).filter(m => !m.drain && m.status !== 'offline' && m.runners.offline > 0).slice(0, MAX_DETAIL_FETCHES);
   const details = await Promise.all(suspects.map(m => api.machine(m.id, '1h').catch(() => null)));
-  return { ov, machines, details: details.filter(Boolean), sel };
+  return { ov, machines, details: details.filter(Boolean), sel, labelSel };
 }
 
 const machineHref = id => `#/machines/${encodeURIComponent(id)}`;
@@ -736,7 +738,7 @@ function recentTable(jobs) {
 }
 
 export function view(ctx, data) {
-  const { ov: d, machines, details, sel } = data;
+  const { ov: d, machines, details, sel, labelSel } = data;
   // Machine numbers can't be split by project: labelled while a filter is on.
   const fw = () => (sel && sel.repos.length ? projects.fleetWide() : null);
   const main = ctx.main;
@@ -744,9 +746,11 @@ export function view(ctx, data) {
   const ls = liveState(d);
   const recent = d.recent || [];
   // The picker is the first header action on every page (SPEC §7.1).
-  main.appendChild(ui.pageHead(ctx, 'Overview', projects.picker(ctx, sel), syncStatus(d.github)));
-  const filtered = projects.chip(ctx, sel);
-  if (filtered) main.appendChild(filtered);
+  main.appendChild(ui.pageHead(ctx, 'Overview', projects.picker(ctx, sel), labels.picker(ctx, labelSel), syncStatus(d.github)));
+  const filters = labels.chips(ctx, projects.chip(ctx, sel), labelSel);
+  if (filters) main.appendChild(filters);
+  const matching = labels.summary(labelSel, d.waiting);
+  if (matching) main.appendChild(matching);
 
   // First run: nothing to show yet, so one line and the next step.
   // GitHub first: without it no job ever shows.

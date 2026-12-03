@@ -114,6 +114,7 @@ export const api = {
   me: () => call('GET', '/api/ui/me'),
   overview: (window, repos = []) => call('GET', `/api/ui/overview${qs({ window, repos: repos.join(',') })}`),
   // repos: the project filter (SPEC §7.1); each machine then says serves_filter.
+  runnerLabels: (repos, labels) => call('GET', `/api/ui/runner-labels${qs({ repos: repos.join(','), runner_labels: labels.join(',') })}`),
   machines: (repos = []) => call('GET', `/api/ui/machines${qs({ repos: repos.join(',') })}`).then(noteMachines),
   machine: (id, window) => call('GET', `/api/ui/machines/${enc(id)}${qs({ window })}`).then(noteMachines),
   renameMachine: (id, displayName) => call('PATCH', `/api/ui/machines/${enc(id)}`, { display_name: displayName }),

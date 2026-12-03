@@ -1,0 +1,58 @@
+package server
+
+import (
+	"net/http"
+	"reflect"
+	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/github"
+)
+
+func TestRunnerLabelFilter(t *testing.T) {
+	f := newWaitingFixture(t)
+	rf := &routingFixture{e: f.e}
+	rf.beat(f.build1, "linux", "amd64",
+		api.RunnerState{RootHash: "ccccccccccc1", Name: "build-1-a", Scope: "acme/web", Listener: true, Labels: []string{"Fast"}},
+		api.RunnerState{RootHash: "ccccccccccc2", Name: "build-1-b", Scope: "acme/web", Listener: true, Labels: []string{"Linux"}},
+		api.RunnerState{RootHash: "ccccccccccc3", Name: "build-1-c", Scope: "acme/api", Listener: true, Labels: []string{"fast", "LINUX"}},
+		api.RunnerState{RootHash: "ccccccccccc4", Name: "build-1-d", Scope: "acme", Listener: true, Labels: []string{"fast", "linux"}},
+	)
+	rf.beat(f.build2, "linux", "amd64",
+		api.RunnerState{RootHash: "ddddddddddd1", Name: "build-2-a", Scope: "acme/web", Labels: []string{"fast", "Linux"}},
+	)
+	runners := decode[[]github.Runner](t, []byte(`[{"id":1,"name":"build-1-a","labels":[{"name":"Fast"},{"name":"gpu"}]}]`))
+	if err := f.e.st.SaveGitHubRunners(t.Context(), "acme/web", runners, f.e.now()); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		query string
+		want  api.RunnerLabelCounts
+	}{
+		{"", api.RunnerLabelCounts{}},
+		{"?repos=Acme/Web&runner_labels=FAST,liNUX,fast", api.RunnerLabelCounts{Total: 1}},
+		{"?repos=acme/api&runner_labels=fast,linux", api.RunnerLabelCounts{Total: 1, Online: 1}},
+		{"?runner_labels=fast,linux", api.RunnerLabelCounts{Total: 3, Online: 2}},
+		{"?repos=acme/web&runner_labels=gpu", api.RunnerLabelCounts{Total: 1, Online: 1}},
+		{"?runner_labels=self-hosted", api.RunnerLabelCounts{}},
+		{"?runner_labels=MAC-CI", api.RunnerLabelCounts{Total: 2, Online: 2, Busy: 2}},
+		{"?runner_labels=acme-release", api.RunnerLabelCounts{Total: 1, Online: 1, Reserved: 1}},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			got := decode[api.RunnerLabels](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/runner-labels"+tc.query, nil))
+			if got.Matching != tc.want {
+				t.Fatalf("matching: %+v want %+v", got.Matching, tc.want)
+			}
+			if want := []string{"acme-release", "fast", "gpu", "linux", "mac-ci"}; !reflect.DeepEqual(got.Options, want) {
+				t.Fatalf("options: %v want %v", got.Options, want)
+			}
+			if tc.want.Total == 1 && tc.want.Online == 0 {
+				if got.ByMachine[f.build2.MachineID] != tc.want || len(got.ByMachine) != 1 {
+					t.Fatalf("per machine: %+v", got.ByMachine)
+				}
+			}
+		})
+	}
+	f.e.mustStatus(http.StatusBadRequest, "GET", "/api/ui/runner-labels?repos=acme/unwatched&runner_labels=fast", nil)
+}

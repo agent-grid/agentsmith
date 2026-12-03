@@ -6,6 +6,7 @@ import { sparkTrend } from '../charts.js';
 import { machinePill, icon, pill } from '../status.js';
 import * as ui from '../ui.js';
 import * as projects from '../projects.js';
+import * as labels from '../runnerlabels.js';
 import * as kit from '../kit/index.js';
 import { osIcon } from '../icons/platform.js';
 import * as ag from '../agent.js';
@@ -23,8 +24,10 @@ export async function load(ctx) {
   // The release only decides which upgrade command to show; the page works
   // without it (and against a server that predates it).
   const sel = await projects.selection(ctx);
-  const [list, release] = await Promise.all([api.machines(sel.repos), api.release().catch(() => null)]);
-  return { ...list, release, sel };
+  const [list, release, labelSel] = await Promise.all([
+    api.machines(sel.repos), api.release().catch(() => null), labels.selection(ctx, sel.repos),
+  ]);
+  return { ...list, release, sel, labelSel };
 }
 
 // With a project filter every machine stays listed; one that serves none of
@@ -172,15 +175,17 @@ function driftLine(items, rel) {
 export function view(ctx, data) {
   const main = ctx.main;
   const items = data.items || [];
+  const { sel, labelSel } = data;
+  const byMachine = labelSel && labelSel.selected.length ? labelSel.byMachine : null;
+  const dim = m => byMachine ? !Object.hasOwn(byMachine, m.id) : notServing(m);
+  main.appendChild(ui.pageHead(ctx, 'Machines', projects.picker(ctx, sel), labels.picker(ctx, labelSel), items.length ? addButton(ctx, false) : null));
+  const filters = labels.chips(ctx, projects.chip(ctx, sel), labelSel);
+  if (filters) main.appendChild(filters);
   if (!items.length) {
-    main.appendChild(ui.pageHead(ctx, 'Machines'));
     main.appendChild(h('div', { class: 'panel' }, kit.emptyState({ text: 'No machines yet.', action: addButton(ctx, true) })));
     openFromQuery(ctx, main);
     return;
   }
-  main.appendChild(ui.pageHead(ctx, 'Machines', projects.picker(ctx, data.sel), addButton(ctx, false)));
-  const filtered = projects.chip(ctx, data.sel);
-  if (filtered) main.appendChild(filtered);
   openFromQuery(ctx, main);
   const filterOn = !!(data.sel && data.sel.repos.length);
   const online = items.filter(m => m.status !== 'offline').length;
@@ -190,12 +195,16 @@ export function view(ctx, data) {
   const cols = [
     { label: 'Machine', cls: 'nowrap', cell: m => h('span', null,
       h('a', { href: `#/machines/${encodeURIComponent(m.id)}` }, m.display_name || m.host.hostname || m.id),
-      notServing(m) ? h('span', { class: 'sr' }, ' (not serving the filter)') : null,
+      dim(m) ? h('span', { class: 'sr' }, byMachine ? ' (does not match the label filter)' : ' (not serving the filter)') : null,
       h('div', { class: 'small faint mono machine-os' }, osIcon(m.host.os, { labelled: false }), `${osLabel(m.host.os)} ${m.host.arch || ''}`)) },
     // A row dimmed by the project filter keeps its warnings legible.
     { label: 'Status', cls: 'nowrap keep-contrast', cell: statusCell },
     { label: 'Agent', cls: 'nowrap keep-contrast', cell: m => agentCell(m, rel) },
     { label: colHead('Busy runners', 'of online'), num: true, cell: runnersCell },
+    ...(byMachine ? [{ label: colHead('Matching runners', 'busy · online · total'), num: true, cell: m => {
+      const counts = Object.hasOwn(byMachine, m.id) ? byMachine[m.id] : null;
+      return h('span', { class: 'mono nowrap' }, counts ? `${counts.busy} · ${counts.online} · ${counts.total}` : '0 · 0 · 0');
+    } }] : []),
     { label: colHead('CPU', 'last 24h · now'), num: true, cls: 'trend-td', cell: m => trendCell(m, 'CPU', m.latest ? m.latest.cpu_pct : null, 'cpu_spark') },
     { label: colHead('RAM', 'last 24h · now', 'agent-reported'), num: true, cls: 'trend-td', cell: ramCell },
     { label: colHead('Disk', 'last 24h · now', 'agent-reported'), num: true, cls: 'trend-td', cell: diskCell },
@@ -203,8 +212,11 @@ export function view(ctx, data) {
       num: true, cell: m => (isNum(m.utilization_pct) ? h('span', { class: m.status === 'offline' ? 'muted' : null }, fmtPct(m.utilization_pct, 0)) : na()) },
   ];
   const serving = items.filter(m => m.serves_filter === true).length;
-  const title = `${items.length} machines · ${online} online${filterOn ? ` · ${serving} serving ${projects.label(data.sel.repos)}` : ''}`;
+  const scope = byMachine ? ` · ${items.filter(m => !dim(m)).length} matching`
+    : filterOn ? ` · ${serving} serving ${projects.label(sel.repos)}` : '';
+  const title = `${items.length} machines · ${online} online${scope}`;
   main.appendChild(ui.panel(title,
-    ui.table(cols, items, { rowHref: m => `#/machines/${encodeURIComponent(m.id)}`, rowClass: m => [m.status === 'offline' ? 'offline-row' : '', isHighlighted(m.id) ? 'row-new' : '', notServing(m) ? 'not-serving' : ''].filter(Boolean).join(' ') || null }), { flush: true }));
+    ui.table(cols, items, { rowHref: m => `#/machines/${encodeURIComponent(m.id)}`, rowClass: m => [m.status === 'offline' ? 'offline-row' : '', isHighlighted(m.id) ? 'row-new' : '', dim(m) ? 'not-serving' : ''].filter(Boolean).join(' ') || null }), { flush: true }));
+  if (byMachine) main.appendChild(h('p', { class: 'small muted' }, 'Matching counts use reported labels. Busy runner totals and resource metrics cover each machine.'));
   if (filterOn) main.appendChild(h('p', { class: 'small muted', 'data-scope': 'machines-fleet-wide' }, 'CPU, RAM, disk and utilization are per machine, for all its work: ', projects.fleetWide()));
 }
