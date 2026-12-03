@@ -186,7 +186,7 @@ func (s *Store) RunnerCountsByMachine(ctx context.Context) (map[string]RunnerCou
 // GitHub's view (labels, status) is joined from gh_runners when known.
 func (s *Store) ListRunners(ctx context.Context, machineID string) ([]api.Runner, error) {
 	now := s.now()
-	rows, err := s.DB.QueryContext(ctx, windowsServiceRunners+`
+	rows, err := s.DB.QueryContext(ctx, windowsServiceRunners(windowsMachineScope)+`
 		SELECT r.root_hash, r.name, r.scope, r.github_runner_id, r.listener, r.busy, r.managed, r.failing,
 		       r.version, r.labels_json, r.last_seen_at, r.identity_source, r.service_scope_hint,
 		       g.labels_json, g.status
@@ -194,7 +194,7 @@ func (s *Store) ListRunners(ctx context.Context, machineID string) ([]api.Runner
 		LEFT JOIN resolved w ON w.machine_id=r.machine_id AND w.root_hash=r.root_hash
 		LEFT JOIN gh_runners g ON g.id=COALESCE(r.github_runner_id,w.id) AND g.repo=COALESCE(w.repo,lower(r.scope))
 		WHERE r.machine_id=? ORDER BY r.name COLLATE NOCASE, r.root_hash`,
-		now.Add(-windowsServiceReportMaxAge).Unix(), now.Add(-windowsRunnerInventoryMaxAge).Unix(), machineID)
+		append(windowsEvidenceArgs(now, machineID), machineID)...)
 	if err != nil {
 		return nil, err
 	}

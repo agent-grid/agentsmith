@@ -145,6 +145,9 @@ func (s *Store) SavePollJobs(ctx context.Context, repo string, run github.Run, j
 	if err := attributeJobs(ctx, tx, "run_id=?", run.ID, now); err != nil {
 		return err
 	}
+	if err := resolveWindowsServiceJobs(ctx, tx, now, windowsRunScope, run.ID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE runs SET jobs_synced_updated_at=?,jobs_synced_attempt=?
 		WHERE id=? AND updated_at=? AND run_attempt=?`, run.Updated.Unix(), attempt, run.ID, run.Updated.Unix(), attempt); err != nil {
 		return err
@@ -193,14 +196,11 @@ func (s *Store) RetryAttribution(ctx context.Context, machineID string, now time
 		now, now.Add(-72*time.Hour).Unix(), machineID, machineID); err != nil {
 		return err
 	}
-	return resolveWindowsServiceJobs(ctx, s.DB, now, "resolved.machine_id=?", machineID)
+	return resolveWindowsServiceJobs(ctx, s.DB, now, windowsMachineScope, machineID)
 }
 
 func attributeJobs(ctx context.Context, db pollRunExecutor, where string, arg any, now time.Time) error {
-	if err := resolveJobs(ctx, db, "", "j."+where, now, arg); err != nil {
-		return err
-	}
-	return resolveWindowsServiceJobs(ctx, db, now, "j."+where, arg)
+	return resolveJobs(ctx, db, "", "j."+where, now, arg)
 }
 
 func resolveJobs(ctx context.Context, db pollRunExecutor, index, where string, now time.Time, args ...any) error {
@@ -216,6 +216,10 @@ func resolveJobs(ctx context.Context, db pollRunExecutor, index, where string, n
 	    (j.runner_id=r.github_runner_id OR (j.runner_name<>'' AND j.runner_name=r.name))
 	  JOIN machines m ON m.id=r.machine_id AND m.revoked_at IS NULL
 	  WHERE (lower(r.scope)=j.repo OR lower(r.scope)=substr(j.repo,1,instr(j.repo,'/')-1))
+	    AND NOT (m.os='windows' AND r.managed=0 AND r.identity_source='' AND r.github_runner_id IS NULL
+	      AND EXISTS (SELECT 1 FROM settings, json_each(settings.value_json) watched
+	        WHERE settings.key='watched_repos' AND instr(watched.value,'/')>0
+	          AND lower(replace(watched.value,'/','-'))=lower(r.scope)))
 	    AND (j.runner_id=r.github_runner_id OR (j.runner_name<>'' AND j.runner_name=r.name AND m.last_seen_at>=?))
 	), resolved AS MATERIALIZED (
 	  SELECT id, CASE
@@ -256,7 +260,7 @@ func (s *Store) SaveGitHubRunners(ctx context.Context, repo string, runners []gi
 		}
 	}
 	if len(runners) > 0 {
-		if err := resolveWindowsServiceJobs(ctx, tx, now, "resolved.repo=?", repo); err != nil {
+		if err := resolveWindowsServiceJobs(ctx, tx, now, windowsRepoScope, repo); err != nil {
 			return err
 		}
 	}

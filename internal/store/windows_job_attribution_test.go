@@ -1,6 +1,7 @@
 package store
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -30,6 +31,10 @@ func TestWindowsServiceAttribution(t *testing.T) {
 		{name: "runner ID missing on job", order: "JHI", change: "unknown job runner"},
 		{name: "canonical report on temporary machine", order: "JHI", change: "canonical", want: "build-2"},
 		{name: "prior job on temporary machine", order: "JHI", change: "prior"},
+		{name: "prior job with colliding ID and another name", order: "JHI", change: "different prior", want: "build-1"},
+		{name: "different name on job", order: "JHI", change: "different name"},
+		{name: "missing name on job", order: "JHI", change: "no name"},
+		{name: "duplicate reports despite prior ownership", order: "JHI", change: "two reports and prior"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -71,9 +76,16 @@ func TestWindowsServiceAttribution(t *testing.T) {
 				exec(`INSERT INTO runners(machine_id,root_hash,name,scope,github_runner_id,first_seen_at,last_seen_at)
 					VALUES ('build-2','b','windows-pr',?,30,?,?)`, repo, now.Unix(), now.Unix())
 			}
-			if tc.change == "prior" {
-				exec(`INSERT INTO jobs(id,run_id,repo,name,status,created_at,runner_id,machine_id)
-					VALUES (2,10,?,'Other build','completed',?,30,'build-2')`, repo, started.Unix())
+			if tc.change == "prior" || tc.change == "different prior" || tc.change == "two reports and prior" {
+				owner, name := "build-2", "windows-pr"
+				if tc.change == "different prior" {
+					name = "org-runner"
+				}
+				if tc.change == "two reports and prior" {
+					owner = "build-1"
+				}
+				exec(`INSERT INTO jobs(id,run_id,repo,name,status,created_at,runner_id,runner_name,machine_id)
+					VALUES (2,10,?,'Other build','completed',?,30,?,?)`, repo, started.Unix(), name, owner)
 			}
 
 			verify := func(want string) {
@@ -97,8 +109,15 @@ func TestWindowsServiceAttribution(t *testing.T) {
 				if tc.change == "unknown job runner" {
 					runnerID = nil
 				}
+				name := "windows-pr"
+				switch tc.change {
+				case "different name":
+					name = "org-runner"
+				case "no name":
+					name = ""
+				}
 				job := github.Job{ID: 1, Created: started, Started: &started, Completed: &completed,
-					Status: "completed", Conclusion: "success", RunnerID: runnerID, RunnerName: "windows-pr"}
+					Status: "completed", Conclusion: "success", RunnerID: runnerID, RunnerName: name}
 				if err := st.SavePollJobs(ctx, repo, run, []github.Job{job}, now); err != nil {
 					t.Fatal(err)
 				}
@@ -117,7 +136,7 @@ func TestWindowsServiceAttribution(t *testing.T) {
 				}
 				exec(`INSERT INTO runners(machine_id,root_hash,name,scope,identity_source,service_scope_hint,first_seen_at,last_seen_at)
 					VALUES ('build-1','a','windows-pr',?,?,?,?,?)`, scope, source, hint, seen.Unix(), seen.Unix())
-				if tc.change == "two reports" {
+				if tc.change == "two reports" || tc.change == "two reports and prior" {
 					exec(`INSERT INTO runners(machine_id,root_hash,name,identity_source,service_scope_hint,first_seen_at,last_seen_at)
 						VALUES ('build-2','b','windows-pr','service','example-org-web',?,?)`, now.Unix(), now.Unix())
 				}
@@ -162,6 +181,40 @@ func TestWindowsServiceAttribution(t *testing.T) {
 				}
 			}
 			verify(tc.want)
+			if tc.change == "organization" {
+				// A flattened SCM identity is ambiguous with this org's name.
+				const orgRepo = "example-org-web/docs"
+				run := github.Run{ID: 12, Created: now, Updated: now, Status: "completed"}
+				if err := st.UpsertPollRun(ctx, orgRepo, run); err != nil {
+					t.Fatal(err)
+				}
+				job := github.Job{ID: 4, Created: now, RunnerName: "windows-pr", Status: "completed"}
+				if err := st.SavePollJobs(ctx, orgRepo, run, []github.Job{job}, now); err != nil {
+					t.Fatal(err)
+				}
+				if err := st.RetryAttribution(ctx, "build-1", now); err != nil {
+					t.Fatal(err)
+				}
+				ambiguous, err := st.QueryJobs(ctx, JobQuery{Repo: orgRepo, ID: 4})
+				if err != nil || len(ambiguous) != 1 || ambiguous[0].MachineID != "" {
+					t.Fatalf("legacy scope was treated as canonical: %+v / %v", ambiguous, err)
+				}
+				exec("UPDATE runners SET identity_source='observe' WHERE machine_id='build-1'")
+				if err := st.RetryAttribution(ctx, "build-1", now); err != nil {
+					t.Fatal(err)
+				}
+				canonical, err := st.QueryJobs(ctx, JobQuery{Repo: orgRepo, ID: 4})
+				if err != nil || len(canonical) != 1 || canonical[0].MachineID != "build-1" {
+					t.Fatalf("canonical observe scope was lost: %+v / %v", canonical, err)
+				}
+			}
+			if tc.change == "" {
+				st.Clock = func() time.Time { return now }
+				serving, err := st.MachinesServing(ctx, []string{repo}, now.Add(-24*time.Hour))
+				if err != nil || !serving["build-1"] || serving["build-2"] {
+					t.Fatalf("project filter ignored the verified registration: %+v / %v", serving, err)
+				}
+			}
 
 			// The same name and ID can exist in another repo. That job belongs
 			// to its canonical machine, with no effect on our matching job.
@@ -171,6 +224,52 @@ func TestWindowsServiceAttribution(t *testing.T) {
 				t.Fatal(err)
 			}
 			verify(tc.want)
+		})
+	}
+}
+
+func TestWindowsServiceAttributionQueryPlan(t *testing.T) {
+	ctx := t.Context()
+	st, err := Open(Memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	now := time.Now()
+	for _, tc := range []struct {
+		name, scope string
+		arg         any
+	}{
+		{"run", windowsRunScope, int64(1)},
+		{"repo", windowsRepoScope, "acme/web"},
+		{"snapshot", windowsSnapshotScope, `[["acme-web","build-1-pr"]]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, err := st.DB.QueryContext(ctx, "EXPLAIN QUERY PLAN "+windowsServiceRunners(tc.scope)+windowsServiceJobUpdate,
+				windowsEvidenceArgs(now, tc.arg)...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			var plan []string
+			for rows.Next() {
+				var id, parent, aux int
+				var detail string
+				if err := rows.Scan(&id, &parent, &aux, &detail); err != nil {
+					t.Fatal(err)
+				}
+				plan = append(plan, detail)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			report := strings.Join(plan, "\n")
+			if !strings.Contains(report, "SEARCH j USING") ||
+				!strings.Contains(report, "jobs_by_repo_runner (repo=? AND runner_id=? AND runner_name=? AND machine_id=?)") ||
+				!strings.Contains(report, "SEARCH g USING INDEX sqlite_autoindex_gh_runners_1 (repo=? AND id=?)") ||
+				!strings.Contains(report, "SEARCH other USING COVERING INDEX gh_runners_by_repo_name") {
+				t.Fatalf("expected targeted job and runner lookups:\n%s", report)
+			}
 		})
 	}
 }

@@ -367,6 +367,7 @@ ALTER TABLE machines ADD COLUMN provision_roles_json TEXT;
 	`
 ALTER TABLE runners ADD COLUMN identity_source TEXT NOT NULL DEFAULT '';
 ALTER TABLE runners ADD COLUMN service_scope_hint TEXT NOT NULL DEFAULT '';
-CREATE INDEX jobs_by_repo_runner ON jobs(repo, runner_id) WHERE runner_id IS NOT NULL;
+CREATE INDEX jobs_by_repo_runner ON jobs(repo, runner_id, runner_name, machine_id) WHERE runner_id IS NOT NULL;
+CREATE INDEX gh_runners_by_repo_name ON gh_runners(repo, name);
 `,
 }
