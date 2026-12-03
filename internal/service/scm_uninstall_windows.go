@@ -46,9 +46,14 @@ func uninstallSCMAgent(manager *mgr.Mgr) error {
 	if err != nil {
 		return err
 	}
-	sid, accountErr := localAccountSID(record.Agent.Name)
+	sid, err := windows.StringToSid(record.Agent.SID)
+	if err != nil || !strings.HasPrefix(sid.String(), "S-1-5-21-") ||
+		sid.SubAuthority(uint32(sid.SubAuthorityCount())-1) < 1000 {
+		return errors.New("install.json has an invalid dedicated account SID")
+	}
+	current, accountErr := localAccountSID(record.Agent.Name)
 	switch {
-	case accountErr == nil && !record.Agent.matches(record.Agent.Name, sid.String()):
+	case accountErr == nil && !current.Equals(sid):
 		return errors.New("the local account has a different SID from install.json; it was left untouched")
 	case accountErr != nil && !errors.Is(accountErr, accountMissing):
 		return accountErr
@@ -62,43 +67,82 @@ func uninstallSCMAgent(manager *mgr.Mgr) error {
 	}); err != nil {
 		return err
 	}
-	if accountErr == nil {
-		if err := deleteSCMProfile(sid); err != nil {
-			return fmt.Errorf("remove the dedicated service account profile: %w", err)
-		}
-		if err := accountLogonRights(sid, true); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("remove the dedicated service account rights: %w", err)
-		}
-		if err := deleteSCMAccount(record.Agent.Name); err != nil {
-			return err
-		}
-	}
 
-	if err := removeRecordedHome(machine, machinePath, record); err != nil {
-		return fmt.Errorf("service removed; left the recorded agent home: %w", err)
+	cleanup := scmCleanup{
+		removeRights: func() error {
+			err := accountLogonRights(sid, true)
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		},
+		removeAccount: func() error { return deleteRecordedSCMAccount(sid) },
+		removeProfile: func() error { return deleteSCMProfile(sid) },
+		removeHome:    func() error { return removeRecordedHome(machine, machinePath, record) },
+		removeBinary:  func() error { return removeRecordedBinaryDir(filepath.Dir(binary), record.BinDir) },
+		finish:        func() error { return removeSCMInstallRecord(machineFile) },
+		profileBusy: func(err error) bool {
+			return errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION) ||
+				errors.Is(err, windows.ERROR_BUSY)
+		},
+		wait: func() { time.Sleep(500 * time.Millisecond) },
 	}
-	entries, err := machineFile.ReadDir(-1)
+	return cleanup.run()
+}
+
+func removeSCMInstallRecord(machine *os.File) error {
+	entries, err := machine.ReadDir(-1)
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
 		if entry.Name() != installRecordName {
-			return fmt.Errorf("service removed; left an unowned machine directory entry %q", entry.Name())
+			return fmt.Errorf("left an unowned machine directory entry %q", entry.Name())
 		}
 	}
-
-	if err := removeRecordedBinaryDir(filepath.Dir(binary), record.BinDir); err != nil {
-		return fmt.Errorf("service removed; left the recorded installation directory: %w", err)
-	}
-	if err := removeNamedSCMFile(machine, installRecordName); err != nil {
+	handle := windows.Handle(machine.Fd())
+	if err := removeNamedSCMFile(handle, installRecordName); err != nil {
 		return err
 	}
-	return markSCMDeleted(machine)
+	return markSCMDeleted(handle)
+}
+
+// NetUserDel takes a name. Resolve the recorded SID in the local SAM and
+// check the resulting name still resolves to that SID before deleting it.
+func deleteRecordedSCMAccount(sid *windows.SID) error {
+	name, domain, kind, err := sid.LookupAccount("")
+	if errors.Is(err, windows.ERROR_NONE_MAPPED) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	computer, err := windows.ComputerName()
+	if err != nil {
+		return err
+	}
+	if kind != windows.SidTypeUser || !strings.EqualFold(domain, computer) {
+		return errors.New("the recorded SID is not a local user")
+	}
+	current, err := localAccountSID(name)
+	if errors.Is(err, accountMissing) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !current.Equals(sid) {
+		return errors.New("the account no longer matches the recorded SID")
+	}
+	if err := deleteSCMAccount(name); !errors.Is(err, accountMissing) {
+		return err
+	}
+	return nil
 }
 
 func stopAndDeleteSCMAgent(manager *mgr.Mgr, settings scmAgentConfig) error {
 	service, err := manager.OpenService(scmAgent)
-	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) || errors.Is(err, windows.ERROR_SERVICE_MARKED_FOR_DELETE) {
+	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
 		return nil
 	}
 	if err != nil {
@@ -119,6 +163,16 @@ func stopAndDeleteSCMAgent(manager *mgr.Mgr, settings scmAgentConfig) error {
 	if err != nil {
 		return err
 	}
+	var process windows.Handle
+	if status.ProcessId != 0 {
+		process, err = windows.OpenProcess(windows.SYNCHRONIZE, false, status.ProcessId)
+		if err != nil && !errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+			return fmt.Errorf("open the agent service process for exit verification: %w", err)
+		}
+		if process != 0 {
+			defer windows.CloseHandle(process)
+		}
+	}
 	if status.State != svc.Stopped && status.State != svc.StopPending {
 		if _, err := service.Control(svc.Stop); err != nil && !errors.Is(err, windows.ERROR_SERVICE_NOT_ACTIVE) {
 			return err
@@ -127,7 +181,21 @@ func stopAndDeleteSCMAgent(manager *mgr.Mgr, settings scmAgentConfig) error {
 	if _, err := waitSCMAgent(ctx, service, func(s svc.Status) bool { return s.State == svc.Stopped }); err != nil {
 		return err
 	}
-	return service.Delete()
+	if err := service.Delete(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_MARKED_FOR_DELETE) {
+		return err
+	}
+	if process != 0 {
+		deadline, _ := ctx.Deadline()
+		remaining := max(0, time.Until(deadline).Milliseconds())
+		result, err := windows.WaitForSingleObject(process, uint32(remaining))
+		if err != nil {
+			return fmt.Errorf("wait for the agent service process to exit: %w", err)
+		}
+		if result != windows.WAIT_OBJECT_0 {
+			return errors.New("the agent service process has not exited; run `agentsmith service uninstall agent` again after it exits")
+		}
+	}
+	return nil
 }
 
 func removeRecordedHome(machine windows.Handle, machinePath string, record installRecord) error {
@@ -219,7 +287,7 @@ func deleteSCMProfile(sid *windows.SID) error {
 	key.Close()
 	identity, _ := windows.UTF16PtrFromString(sid.String())
 	ok, _, err := deleteProfileW.Call(uintptr(unsafe.Pointer(identity)), 0, 0)
-	if ok == 0 {
+	if ok == 0 && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil

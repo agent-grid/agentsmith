@@ -274,6 +274,10 @@ $exe = Join-Path $env:ProgramFiles 'agentsmith\agentsmith.exe'
 
 Use a new local account name in place of `ci-agent`. The first command creates it and its protected state under `%ProgramData%\agentsmith`. The second starts a one-time SCM session that runs `join` as the service account, then starts the regular service. For plain HTTP on an approved encrypted overlay, add `--allow-http` to the enrollment command.
 
+### Uninstall on Windows
+
+Run `agentsmith service uninstall agent` from an elevated PowerShell. Keep a verified copy of `agentsmith.exe` outside the installation directory if you need to retry. Exit 8 means Windows still has the service account profile loaded. The command lists what remains. Reboot and run `agentsmith service uninstall agent` again with the saved copy.
+
 ### Install with PowerShell
 
 Fetch the installer from the dashboard you trust. The following HTTPS example runs it in memory only after a complete HTTP 200. This also works when the current execution policy prevents running a saved script.
