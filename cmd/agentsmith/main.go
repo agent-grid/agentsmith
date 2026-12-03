@@ -10,6 +10,7 @@ import (
 	"os/user"
 	"runtime"
 	"strconv"
+	"strings"
 
 	"github.com/agent-grid/agentsmith/internal/agent"
 	"github.com/agent-grid/agentsmith/internal/agent/config"
@@ -51,6 +52,14 @@ Exit codes: 0 ok, 1 error, 2 usage, 3 not configured, 4 server unreachable,
 stdin or by file.
 `
 
+func usageFor(goos string) string {
+	if goos == "windows" {
+		return strings.Replace(usage, "agentsmith service install|uninstall|status server|agent",
+			"agentsmith service install|enroll|uninstall|status agent", 1)
+	}
+	return usage
+}
+
 func main() {
 	agent.FindHome = agentHome
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -58,7 +67,7 @@ func main() {
 
 func run(argv []string, stdout, stderr io.Writer) int {
 	if len(argv) == 0 {
-		fmt.Fprint(stderr, usage)
+		fmt.Fprint(stderr, usageFor(runtime.GOOS))
 		return cliutil.Usage
 	}
 	cmd, args := argv[0], argv[1:]
@@ -94,7 +103,7 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintln(stdout, "agentsmith", api.Version)
 	case "help", "--help", "-h":
-		fmt.Fprint(stdout, usage)
+		fmt.Fprint(stdout, usageFor(runtime.GOOS))
 	default:
 		err = cliutil.Usagef("unknown command; run `agentsmith help` for the list")
 	}

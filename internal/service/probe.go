@@ -14,8 +14,8 @@ import (
 // Probe is what `doctor` learns about an installed service. Read-only: it
 // stats unit files and asks launchctl/systemctl for state, nothing else.
 type Probe struct {
-	Manager   string // "launchd" or "systemd"; "" on other systems
-	Name      string // launchd label or systemd unit name
+	Manager   string // "launchd", "systemd" or "scm"; "" on other systems
+	Name      string // service identifier
 	Installed bool
 	System    bool   // system (root) service rather than a per-user one
 	Path      string // the plist or unit file found
@@ -134,6 +134,8 @@ func firstLine(s string) string {
 // RestartHint is the command that restarts an installed service.
 func (p Probe) RestartHint() string {
 	switch p.Manager {
+	case "scm":
+		return "run Start-Service -Name " + p.Name + " in an elevated PowerShell"
 	case "launchd":
 		if p.System {
 			return "sudo launchctl kickstart -k system/" + p.Name
@@ -151,6 +153,8 @@ func (p Probe) RestartHint() string {
 // LogHint says where the service logs go.
 func (p Probe) LogHint(home string) string {
 	switch p.Manager {
+	case "scm":
+		return filepath.Join(home, "logs", "agent.log")
 	case "launchd":
 		return filepath.Join(home, "logs", strings.TrimPrefix(p.Name, "dev.agentsmith.")+".log")
 	case "systemd":
