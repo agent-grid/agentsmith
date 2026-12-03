@@ -55,7 +55,7 @@ func DefaultWinEnv(stdout, stderr io.Writer) (*WinEnv, error) {
 		ProgramFiles: pf, ProgramData: pd,
 		OpenDir:     openWinDir,
 		OpenService: openAgentService,
-		AgentHome:   func() string { return agentHomeWin(pd) },
+		AgentHome:   func() (string, error) { return agentHomeWin(pd) },
 		ReadFile:    readNoReparse,
 		RunBinary:   runBinaryWin,
 		HTTP:        httpClient,
@@ -398,25 +398,87 @@ func readNoReparse(path string, max int64) ([]byte, error) {
 	return data, nil
 }
 
-// agentHomeWin is AGENTSMITH_HOME from the service's registry environment,
-// else <ProgramData>\agentsmith\agent (SPEC.md §3.6, Paths).
-func agentHomeWin(programData string) string {
-	def := filepath.Join(programData, "agentsmith", "agent")
+// agentHomeWin is the agent home `service install` recorded (WinEnv.AgentHome):
+// <ProgramData>\agentsmith\install.json, held to the rules that command
+// writes it under, cross-checked with the service's registry environment.
+func agentHomeWin(programData string) (string, error) {
+	machine := filepath.Join(programData, "agentsmith")
+	def := filepath.Join(machine, "agent")
+	home, err := recordedHome(machine)
+	if errors.Is(err, fs.ErrNotExist) {
+		home = def
+	} else if err != nil {
+		return "", err
+	}
+	if reg, ok := registryHome(); ok && !strings.EqualFold(reg, home) {
+		return "", errors.New("the service's AGENTSMITH_HOME differs from install.json")
+	}
+	return home, nil
+}
+
+// recordedHome reads install.json without following a reparse point: the
+// machine directory and the file owned by SYSTEM or Administrators with no
+// write for anyone else, the file a single-link regular file of at most
+// 4 KiB. fs.ErrNotExist when there is no record.
+func recordedHome(machine string) (string, error) {
+	dh, _, err := openNoReparse(machine, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, windows.OPEN_EXISTING, nil, true)
+	if err != nil {
+		return "", err
+	}
+	defer windows.CloseHandle(dh)
+	if err := ownedByAdmins(dh); err != nil {
+		return "", fmt.Errorf("%s %v", machine, err)
+	}
+	p := filepath.Join(machine, installRecordName)
+	h, info, err := openNoReparse(p, windows.GENERIC_READ, windows.FILE_SHARE_READ, windows.OPEN_EXISTING, nil, false)
+	if err != nil {
+		return "", err
+	}
+	f := os.NewFile(uintptr(h), p)
+	defer f.Close()
+	if info.NumberOfLinks != 1 {
+		return "", fmt.Errorf("%s has more than one link", p)
+	}
+	if err := ownedByAdmins(h); err != nil {
+		return "", fmt.Errorf("%s %v", p, err)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxInstallRecord+1))
+	if err != nil {
+		return "", err
+	}
+	return installRecordHome(data)
+}
+
+// ownedByAdmins: owner SYSTEM or Administrators, and winTrust's rule on the
+// DACL (no one else may change it).
+func ownedByAdmins(h windows.Handle) error {
+	sec, err := securityOf(h)
+	if err != nil {
+		return err
+	}
+	if sec.Owner != sidSystem && sec.Owner != sidAdministrators {
+		return fmt.Errorf("is owned by %s, not by SYSTEM or Administrators", sec.Owner)
+	}
+	return winTrust(sec, false)
+}
+
+// registryHome is AGENTSMITH_HOME from the service's registry environment.
+func registryHome() (string, bool) {
 	k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services\`+WinServiceName, registry.QUERY_VALUE)
 	if err != nil {
-		return def
+		return "", false
 	}
 	defer k.Close()
 	env, _, err := k.GetStringsValue("Environment")
 	if err != nil {
-		return def
+		return "", false
 	}
 	for _, kv := range env {
-		if k, v, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, "AGENTSMITH_HOME") && filepath.IsAbs(v) {
-			return filepath.Clean(v)
+		if k, v, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, "AGENTSMITH_HOME") {
+			return strings.TrimRight(v, `\`), true
 		}
 	}
-	return def
+	return "", false
 }
 
 // scmService is the agent service, opened with query, start and stop rights

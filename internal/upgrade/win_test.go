@@ -1,6 +1,7 @@
 package upgrade
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -609,5 +610,49 @@ func TestWinSamePath(t *testing.T) {
 func TestManifestName(t *testing.T) {
 	if manifestName("windows", "arm64") != "agentsmith-windows-arm64.exe" || manifestName("linux", "amd64") != "agentsmith-linux-amd64" {
 		t.Fatal(manifestName("windows", "arm64"))
+	}
+}
+
+// The agent home comes from install.json, as `service install` writes it.
+func TestInstallRecordHome(t *testing.T) {
+	rec := func(role, home string) []byte {
+		return []byte(`{"agent":{"role":"` + role + `","name":"build-agent","sid":"S-1-5-21-1-2-3-1001"},"home":"` + strings.ReplaceAll(home, `\`, `\\`) + `","machine_id":{"volume":1,"high":0,"low":2}}`)
+	}
+	if got, err := installRecordHome(rec("agent", fakeHome)); err != nil || got != fakeHome {
+		t.Fatalf("home %q, %v", got, err)
+	}
+	if got, _ := installRecordHome(rec("agent", `D:\asdata\agent\`)); got != `D:\asdata\agent` {
+		t.Fatalf("trailing separator kept: %q", got)
+	}
+	for name, data := range map[string][]byte{
+		"other role":    rec("server", fakeHome),
+		"relative":      rec("agent", `agentsmith\agent`),
+		"UNC":           rec("agent", `\\build-1\share\agent`),
+		"device":        rec("agent", `\\?\C:\agent`),
+		"stream":        rec("agent", `C:\agent:hidden`),
+		"dot-dot":       rec("agent", `C:\ProgramData\..\Users\agent`),
+		"forward slash": rec("agent", `C:/ProgramData/agent`),
+		"empty":         rec("agent", ""),
+		"not JSON":      []byte("home=C:\\x"),
+		"too large":     append(rec("agent", fakeHome), make([]byte, maxInstallRecord)...),
+	} {
+		if got, err := installRecordHome(data); err == nil {
+			t.Errorf("%s: accepted %q", name, got)
+		}
+	}
+}
+
+// A record that fails its checks stops the run before anything changes.
+func TestWinAgentHomeRefused(t *testing.T) {
+	h := newWinHarness(t, buildA)
+	h.enroll(false)
+	h.serve("v1.1.0", buildN)
+	h.homeErr = errors.New("install.json is owned by S-1-5-21-1-2-3-1001, not by SYSTEM or Administrators")
+	if code := h.run(h.server()); code != ExitRefused || !strings.Contains(h.err.String(), "agent home") {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	h.assertLayout(buildA, nil)
+	if len(h.scm.ops) != 0 || len(h.dir.log) != 0 {
+		t.Fatalf("ops %q log %q", h.scm.ops, h.dir.log)
 	}
 }

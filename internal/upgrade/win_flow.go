@@ -136,9 +136,14 @@ type WinEnv struct {
 	OpenDir func(dir string, hook func(step string) error) (winDir, error)
 	// OpenService opens the agent service; nil, nil when it is not installed.
 	OpenService func() (winService, error)
-	// AgentHome is the service's AGENTSMITH_HOME, or the default
-	// <ProgramData>\agentsmith\agent.
-	AgentHome func() string
+	// AgentHome is the agent home `service install` recorded: the `home` of
+	// <ProgramData>\agentsmith\install.json, which must be a single-link
+	// regular file owned and writable only by SYSTEM and Administrators,
+	// cross-checked with the service's registry AGENTSMITH_HOME. With no
+	// install.json it is the default <ProgramData>\agentsmith\agent. A
+	// record that fails its checks, or a registry home that differs, is an
+	// error: the run stops before anything changes.
+	AgentHome func() (string, error)
 	// ReadFile reads an untrusted file (agent.json, agent.state): no reparse
 	// point, a regular file, at most max bytes.
 	ReadFile func(path string, max int64) ([]byte, error)
@@ -263,7 +268,11 @@ func RunWindows(ctx context.Context, env *WinEnv, opts Options) int {
 		return r.fail(ExitRefused, "%v", err)
 	}
 	if env.AgentHome != nil {
-		r.home = env.AgentHome()
+		home, err := env.AgentHome()
+		if err != nil {
+			return r.fail(ExitRefused, "cannot find the agent home: %v; run %s from an elevated prompt, then upgrade again", err, winFixService)
+		}
+		r.home = home
 	}
 	r.cfg = r.readConfig()
 	if opts.Rollback {
@@ -296,6 +305,52 @@ func (r *winRun) preflight(svc winService) error {
 		return fail("is disabled")
 	}
 	return nil
+}
+
+// installRecordName is the record `service install` writes in
+// <ProgramData>\agentsmith (the machine directory).
+const installRecordName = "install.json"
+
+// maxInstallRecord bounds install.json, as `service install` does.
+const maxInstallRecord = 4096
+
+// installRecordHome reads the agent home from install.json: an agent role and
+// an absolute path on a local drive, nothing else trusted from it.
+func installRecordHome(data []byte) (string, error) {
+	if len(data) > maxInstallRecord {
+		return "", errors.New("install.json is larger than 4 KiB")
+	}
+	var rec struct {
+		Agent struct {
+			Role string `json:"role"`
+		} `json:"agent"`
+		Home string `json:"home"`
+	}
+	if json.Unmarshal(data, &rec) != nil || rec.Agent.Role != "agent" {
+		return "", errors.New("install.json is not an agent installation record")
+	}
+	if !winLocalAbs(rec.Home) {
+		return "", errors.New("install.json names no absolute local agent home")
+	}
+	return strings.TrimRight(rec.Home, `\`), nil
+}
+
+// winLocalAbs: X:\… with no other colon (no stream name), no UNC or device
+// path, no . or .. component.
+func winLocalAbs(p string) bool {
+	if len(p) < 3 || p[1] != ':' || p[2] != '\\' || strings.ContainsAny(p[2:], ":/*?\"<>|") {
+		return false
+	}
+	c := p[0] | 0x20
+	if c < 'a' || c > 'z' {
+		return false
+	}
+	for _, part := range strings.Split(p[3:], `\`) {
+		if part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 // parseServiceCommand reads `"<exe>" arg…`. SCM's command line must quote the

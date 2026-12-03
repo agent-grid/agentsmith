@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -73,8 +72,12 @@ func TestWinRealDefaults(t *testing.T) {
 	if _, err := env.Elevated(); err != nil {
 		t.Fatal(err)
 	}
-	if home := agentHomeWin(env.ProgramData); !strings.HasPrefix(strings.ToLower(home), strings.ToLower(env.ProgramData)) && os.Getenv("CI") == "" {
-		t.Logf("agent home from the service: %s", home)
+	// Without an install.json the home is the default; with one, its home.
+	home, err := agentHomeWin(env.ProgramData)
+	if err != nil {
+		t.Logf("install.json present and refused: %v", err)
+	} else if !winLocalAbs(home) {
+		t.Fatalf("agent home %q", home)
 	}
 }
 

@@ -337,6 +337,8 @@ type winHarness struct {
 	hook      func(string) error
 	out, err  bytes.Buffer
 	versions  []string // RunBinary calls, by file
+	home      string   // the recorded agent home
+	homeErr   error    // install.json failed its checks
 }
 
 func newWinHarness(t *testing.T, installed []byte) *winHarness {
@@ -347,7 +349,7 @@ func newWinHarness(t *testing.T, installed []byte) *winHarness {
 		dir: d, files: map[string][]byte{}, alive: map[int]bool{runnerPID: true},
 		exe: map[int]string{runnerPID: runnerImage}, img: map[int]*fakeEntry{}, nextPID: 100,
 	}
-	h := &winHarness{t: t, dir: d, scm: scm, elevated: true, now: time.Unix(1_800_000_000, 0)}
+	h := &winHarness{t: t, dir: d, scm: scm, elevated: true, now: time.Unix(1_800_000_000, 0), home: fakeHome}
 	scm.Start() // the agent runs the installed build
 	scm.ops = nil
 	h.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -402,7 +404,7 @@ func (h *winHarness) env() *WinEnv {
 			}
 			return h.scm, nil
 		},
-		AgentHome: func() string { return fakeHome },
+		AgentHome: func() (string, error) { return h.home, h.homeErr },
 		ReadFile: func(path string, max int64) ([]byte, error) {
 			h.scm.mu.Lock()
 			defer h.scm.mu.Unlock()
