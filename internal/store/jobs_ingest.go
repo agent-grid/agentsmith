@@ -187,14 +187,20 @@ func (s *Store) RetryAttribution(ctx context.Context, machineID string, now time
 	if machineID == "" {
 		return nil
 	}
-	return resolveJobs(ctx, s.DB, " INDEXED BY jobs_by_created", `j.created_at>=? AND (
+	if err := resolveJobs(ctx, s.DB, " INDEXED BY jobs_by_created", `j.created_at>=? AND (
 		j.runner_id IN (SELECT github_runner_id FROM runners WHERE machine_id=? AND github_runner_id IS NOT NULL)
 		OR j.runner_name IN (SELECT name FROM runners WHERE machine_id=? AND name<>''))`,
-		now, now.Add(-72*time.Hour).Unix(), machineID, machineID)
+		now, now.Add(-72*time.Hour).Unix(), machineID, machineID); err != nil {
+		return err
+	}
+	return resolveWindowsServiceJobs(ctx, s.DB, now, "resolved.machine_id=?", machineID)
 }
 
 func attributeJobs(ctx context.Context, db pollRunExecutor, where string, arg any, now time.Time) error {
-	return resolveJobs(ctx, db, "", "j."+where, now, arg)
+	if err := resolveJobs(ctx, db, "", "j."+where, now, arg); err != nil {
+		return err
+	}
+	return resolveWindowsServiceJobs(ctx, db, now, "j."+where, arg)
 }
 
 func resolveJobs(ctx context.Context, db pollRunExecutor, index, where string, now time.Time, args ...any) error {
@@ -246,6 +252,11 @@ func (s *Store) SaveGitHubRunners(ctx context.Context, repo string, runners []gi
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO gh_runners(repo,id,name,os,status,busy,labels_json,seen_at)
 		 VALUES (?,?,?,?,?,?,?,?)`, repo, runner.ID, runner.Name, runner.OS, runner.Status, runner.Busy, jobLabels(labels), now.Unix()); err != nil {
+			return err
+		}
+	}
+	if len(runners) > 0 {
+		if err := resolveWindowsServiceJobs(ctx, tx, now, "resolved.repo=?", repo); err != nil {
 			return err
 		}
 	}

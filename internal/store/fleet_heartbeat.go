@@ -147,13 +147,13 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 }
 
 type runnerKey struct {
-	name, scope string
-	gid         int64
+	name, scope, identitySource, serviceScopeHint string
+	gid                                           int64
 }
 
 func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.Time, runners []api.RunnerState) (changed bool, err error) {
 	existing := map[string]runnerKey{}
-	rows, err := tx.QueryContext(ctx, `SELECT root_hash, name, scope, github_runner_id FROM runners WHERE machine_id = ?`, machineID)
+	rows, err := tx.QueryContext(ctx, `SELECT root_hash, name, scope, github_runner_id, identity_source, service_scope_hint FROM runners WHERE machine_id = ?`, machineID)
 	if err != nil {
 		return false, err
 	}
@@ -161,7 +161,7 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 		var root string
 		var k runnerKey
 		var gid sql.NullInt64
-		if err := rows.Scan(&root, &k.name, &k.scope, &gid); err != nil {
+		if err := rows.Scan(&root, &k.name, &k.scope, &gid, &k.identitySource, &k.serviceScopeHint); err != nil {
 			rows.Close()
 			return false, err
 		}
@@ -176,7 +176,7 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 	seen := map[string]bool{}
 	for _, r := range runners {
 		seen[r.RootHash] = true
-		if old, ok := existing[r.RootHash]; !ok || old != (runnerKey{r.Name, r.Scope, r.GitHubRunnerID}) {
+		if old, ok := existing[r.RootHash]; !ok || old != (runnerKey{r.Name, r.Scope, r.IdentitySource, r.ServiceScopeHint, r.GitHubRunnerID}) {
 			changed = true
 		}
 		labels := r.Labels
@@ -190,15 +190,16 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 		}
 		_, err := tx.ExecContext(ctx,
 			`INSERT INTO runners (machine_id, root_hash, name, scope, github_runner_id, listener, busy, managed, failing,
-			   version, labels_json, first_seen_at, last_seen_at, drain, signalled_at, interrupted)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			   version, labels_json, first_seen_at, last_seen_at, drain, signalled_at, interrupted, identity_source, service_scope_hint)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(machine_id, root_hash) DO UPDATE SET name = excluded.name, scope = excluded.scope,
 			   github_runner_id = excluded.github_runner_id, listener = excluded.listener, busy = excluded.busy,
 			   managed = excluded.managed, failing = excluded.failing, version = excluded.version,
 			   labels_json = excluded.labels_json, last_seen_at = excluded.last_seen_at, drain = excluded.drain,
-			   signalled_at = excluded.signalled_at, interrupted = excluded.interrupted`,
+			   signalled_at = excluded.signalled_at, interrupted = excluded.interrupted,
+			   identity_source = excluded.identity_source, service_scope_hint = excluded.service_scope_hint`,
 			machineID, r.RootHash, r.Name, r.Scope, gid, r.Listener, r.Busy, r.Managed, r.Failing,
-			r.Version, string(lj), Unix(now), Unix(now), r.Drain, nullTimePtr(r.SignalledAt), r.Interrupted)
+			r.Version, string(lj), Unix(now), Unix(now), r.Drain, nullTimePtr(r.SignalledAt), r.Interrupted, r.IdentitySource, r.ServiceScopeHint)
 		if err != nil {
 			return false, err
 		}
