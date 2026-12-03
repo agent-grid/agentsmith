@@ -42,6 +42,7 @@ type routeRunner struct {
 	listener    bool
 	busy        bool
 	labels      []string
+	observedAt  time.Time
 	knownLabels []string // reported by the agent or GitHub, without inferred defaults
 }
 
@@ -102,16 +103,20 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 		}
 	}
 	gh := map[string]map[string]store.GitHubRunnerRow{} // repo → name → row
+	byRepoID := map[string]map[int64][]string{}
 	for _, repo := range ghRepos {
 		rows, err := s.Store.GitHubRunners(ctx, repo)
 		if err != nil {
 			return nil, nil, err
 		}
 		byName := map[string]store.GitHubRunnerRow{}
+		byID := map[int64][]string{}
 		for _, g := range rows {
 			byName[strings.ToLower(g.Name)] = g
+			byID[g.ID] = g.Labels
 		}
-		gh[strings.ToLower(repo)] = byName
+		scope := strings.ToLower(repo)
+		gh[scope], byRepoID[scope] = byName, byID
 	}
 	byMachine := map[string][]store.RunnerRow{}
 	for _, r := range snap {
@@ -131,17 +136,19 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 			labels := append(defaultRunnerLabels(m.Host), r.Labels...)
 			knownLabels := r.Labels
 			scope, name := strings.ToLower(r.Scope), strings.ToLower(r.Name)
+			if r.GitHubID != nil {
+				if confirmed, found := byRepoID[scope][*r.GitHubID]; found {
+					knownLabels = confirmed
+				}
+			}
 			if g, ok := gh[scope][name]; ok {
 				placed[scope+"\x00"+name] = true
 				if len(g.Labels) > 0 {
 					labels = g.Labels
-					if r.GitHubID == nil || *r.GitHubID == g.ID {
-						knownLabels = g.Labels
-					}
 				}
 			}
 			rm.runners = append(rm.runners, routeRunner{name: r.Name, scope: r.Scope, managed: r.Managed,
-				listener: r.Listener, busy: r.Busy, labels: labels, knownLabels: knownLabels})
+				listener: r.Listener, busy: r.Busy, labels: labels, knownLabels: knownLabels, observedAt: r.LastSeenAt})
 		}
 		out = append(out, rm)
 	}

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
@@ -13,15 +14,15 @@ func TestRunnerLabelFilter(t *testing.T) {
 	f := newWaitingFixture(t)
 	rf := &routingFixture{e: f.e}
 	rf.beat(f.build1, "linux", "amd64",
-		api.RunnerState{RootHash: "ccccccccccc1", Name: "build-1-a", Scope: "acme/web", Listener: true, Labels: []string{"Fast"}},
+		api.RunnerState{RootHash: "ccccccccccc1", Name: "build-1-a", Scope: "acme/web", GitHubRunnerID: 1, Listener: true, Labels: []string{"Fast"}},
 		api.RunnerState{RootHash: "ccccccccccc2", Name: "build-1-b", Scope: "acme/web", Listener: true, Labels: []string{"Linux"}},
 		api.RunnerState{RootHash: "ccccccccccc3", Name: "build-1-c", Scope: "acme/api", Listener: true, Labels: []string{"fast", "LINUX"}},
 		api.RunnerState{RootHash: "ccccccccccc4", Name: "build-1-d", Scope: "acme", Listener: true, Labels: []string{"fast", "linux"}},
 	)
 	rf.beat(f.build2, "linux", "amd64",
-		api.RunnerState{RootHash: "ddddddddddd1", Name: "build-2-a", Scope: "acme/web", Labels: []string{"fast", "Linux"}},
+		api.RunnerState{RootHash: "ddddddddddd1", Name: "renamed-runner", Scope: "acme/web", Labels: []string{"fast", "Linux"}},
 	)
-	runners := decode[[]github.Runner](t, []byte(`[{"id":1,"name":"build-1-a","labels":[{"name":"Fast"},{"name":"gpu"}]}]`))
+	runners := decode[[]github.Runner](t, []byte(`[{"id":1,"name":"renamed-runner","labels":[{"name":"Fast"},{"name":"gpu"}]}]`))
 	if err := f.e.st.SaveGitHubRunners(t.Context(), "acme/web", runners, f.e.now()); err != nil {
 		t.Fatal(err)
 	}
@@ -55,4 +56,29 @@ func TestRunnerLabelFilter(t *testing.T) {
 		})
 	}
 	f.e.mustStatus(http.StatusBadRequest, "GET", "/api/ui/runner-labels?repos=acme/unwatched&runner_labels=fast", nil)
+}
+
+func TestRunnerLabelFilterStaleAndEmpty(t *testing.T) {
+	f := newWaitingFixture(t)
+	f.e.advance(2 * time.Minute)
+	if code, out := f.e.heartbeat(f.mac.AgentToken, api.Heartbeat{SentAt: f.e.now(), Host: testHost("mac-1")}); code != http.StatusOK {
+		t.Fatalf("failed discovery heartbeat: %d %s", code, out)
+	}
+	get := func(label string) api.RunnerLabelCounts {
+		return decode[api.RunnerLabels](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/runner-labels?runner_labels="+label, nil)).Matching
+	}
+	if got := get("mac-ci"); got != (api.RunnerLabelCounts{Total: 2, Unknown: 2}) {
+		t.Fatalf("stale runner state: %+v", got)
+	}
+	rf := &routingFixture{e: f.e}
+	rf.beat(f.mac, "darwin", "arm64",
+		api.RunnerState{RootHash: "aaaaaaaaaaa1", Name: "mac-1-a", Scope: "acme/web", GitHubRunnerID: 1, Listener: true, Labels: []string{"mac-ci"}},
+	)
+	confirmed := decode[[]github.Runner](t, []byte(`[{"id":1,"name":"mac-1-a","labels":[]}]`))
+	if err := f.e.st.SaveGitHubRunners(t.Context(), "acme/web", confirmed, f.e.now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := get("mac-ci"); got != (api.RunnerLabelCounts{}) {
+		t.Fatalf("confirmed empty labels: %+v", got)
+	}
 }

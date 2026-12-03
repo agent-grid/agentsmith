@@ -71,10 +71,10 @@ const MAX_DETAIL_FETCHES = 8;
 
 export async function load(ctx) {
   const sel = await projects.selection(ctx);
-  const [ov, machines, labelSel] = await Promise.all([
+  const labelSel = labels.selection(ctx, sel.repos);
+  const [ov, machines] = await Promise.all([
     api.overview(ui.windowOf(ctx, '24h', OVERVIEW_WINDOWS), sel.repos),
     api.machines().then(r => r.items || [], () => null),
-    labels.selection(ctx, sel.repos),
   ]);
   // A machine with a drain has its own Draining row: its stopped runners
   // are expected, not a problem to name here.
@@ -749,6 +749,8 @@ export function view(ctx, data) {
   main.appendChild(ui.pageHead(ctx, 'Overview', projects.picker(ctx, sel), labels.picker(ctx, labelSel), syncStatus(d.github)));
   const filters = labels.chips(ctx, projects.chip(ctx, sel), labelSel);
   if (filters) main.appendChild(filters);
+  const labelStatus = labels.status(ctx, labelSel);
+  if (labelStatus) main.appendChild(labelStatus);
   const matching = labels.summary(labelSel, d.waiting);
   if (matching) main.appendChild(matching);
 

@@ -4,6 +4,7 @@
 //   Provider     Fleet · GitHub-hosted · Blacksmith · … · Other (provider, SPEC §3.1.1)
 //   Runner       the fleet machine's name, or the provider; a dash until assigned
 //   Status       Queued · Pending · Awaiting approval · Running · Passed · Failed · …
+import { replaceCurrent } from '../navstate.js';
 import { h, ago, fmtDur, elapsed, isNum, shortSHA } from '../dom.js';
 import { api } from '../api.js';
 import * as ui from '../ui.js';
@@ -64,7 +65,7 @@ function normalize(ctx) {
   if (!q.get('status') || !q.get('conclusion')) return;
   q.delete('status');
   const base = location.hash.split('?')[0];
-  history.replaceState(history.state, '', `${base}?${q.toString()}`);
+  replaceCurrent(ctx.nav, history.state, `${base}?${q.toString()}`);
 }
 
 function filtersOf(ctx) {

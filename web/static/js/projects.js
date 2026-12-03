@@ -5,8 +5,8 @@
 import { h } from './dom.js';
 import { api, afterWrite } from './api.js';
 import { lucide } from './icons/lucide.js';
-import { KEY, resolve, label } from './projectstate.js';
-import { isCurrent } from './navstate.js';
+import { KEY, MAX, SEARCH_AT, resolve, label } from './projectstate.js';
+import { isCurrent, replaceCurrent } from './navstate.js';
 import { filterPicker } from './filterpicker.js';
 
 export { label };
@@ -93,7 +93,7 @@ export async function selection(ctx, { legacy = false } = {}) {
   const qs = q.toString().replace(/%2F/gi, '/').replace(/%2C/gi, ',');
   const url = qs ? `${base}?${qs}` : base;
   if (url !== location.hash || entryFilter() !== r.url) {
-    history.replaceState({ ...(history.state || {}), projects: r.url }, '', url);
+    replaceCurrent(ctx.nav, { ...history.state, projects: r.url }, url);
   }
   return out;
 }
@@ -104,6 +104,7 @@ let refocus = false;
 
 // Pick repos (none: all projects): remember them and re-route.
 export function setRepos(ctx, repos) {
+  if (!isCurrent(ctx.nav)) return;
   refocus = true;
   const v = [...repos].sort().join(',');
   remember(v);
@@ -146,7 +147,7 @@ export function picker(ctx, sel) {
   if (!watched || !watched.length) return null;
   const node = filterPicker(ctx, {
     key: 'projects', kind: 'project', itemName: 'repos', icon: 'folder-git-2',
-    options: watched, selected: sel.repos, caption: label(sel.repos),
+    options: watched, selected: sel.repos, caption: label(sel.repos), limit: MAX, searchAt: SEARCH_AT,
     onApply: repos => setRepos(ctx, repos), refocus,
   });
   refocus = false;

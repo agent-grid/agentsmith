@@ -42,13 +42,12 @@ export function pageHead(ctx, title, ...right) {
     h('span', { class: 'spacer' }),
     ...right,
     updated);
-  if (fresh) startUpdatedClock(updated);
+  if (fresh) startUpdatedClock(updated, ctx.updatedAt);
   return head;
 }
 
 let clockT = null;
-function startUpdatedClock(el) {
-  const at = Date.now();
+function startUpdatedClock(el, at = Date.now()) {
   clearInterval(clockT);
   const paint = () => { el.textContent = `updated ${fmtAgo(new Date(at).toISOString())}`; };
   paint();

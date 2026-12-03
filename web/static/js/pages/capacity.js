@@ -28,8 +28,9 @@ export async function load(ctx) {
   // Settings say whether GitHub is connected and whether the target is set
   // or automatic. Capacity still renders when they fail to load.
   const sel = await projects.selection(ctx);
-  const [cap, settings, labelSel] = await Promise.all([
-    api.capacity(win, sel.repos), api.settings().catch(() => null), labels.selection(ctx, sel.repos),
+  const labelSel = labels.selection(ctx, sel.repos);
+  const [cap, settings] = await Promise.all([
+    api.capacity(win, sel.repos), api.settings().catch(() => null),
   ]);
   return { cap, settings, sel, labelSel };
 }
@@ -420,6 +421,8 @@ export function view(ctx, data) {
   main.appendChild(ui.pageHead(ctx, pageTitle(), projects.picker(ctx, sel), labels.picker(ctx, labelSel), ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS)));
   const filters = labels.chips(ctx, projects.chip(ctx, sel), labelSel);
   if (filters) main.appendChild(filters);
+  const labelStatus = labels.status(ctx, labelSel);
+  if (labelStatus) main.appendChild(labelStatus);
   const matching = labels.summary(labelSel);
   if (matching) main.appendChild(matching);
 

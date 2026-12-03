@@ -2,10 +2,10 @@ import { h, fmtNum } from './dom.js';
 import { api } from './api.js';
 import { lucide } from './icons/lucide.js';
 import { filterPicker } from './filterpicker.js';
-import { MAX } from './projectstate.js';
-import { isCurrent } from './navstate.js';
+import { isCurrent, replaceCurrent } from './navstate.js';
 import { panel } from './ui.js';
 
+const MAX = 20;
 const PARAM = 'runner_labels';
 const STORAGE = 'agentsmith.runnerLabels';
 const normalize = label => label.trim().toLowerCase();
@@ -22,7 +22,7 @@ function remember(value) {
   } catch { /* the URL still carries the filter */ }
 }
 
-export async function selection(ctx, repos) {
+export function selection(ctx, repos) {
   const entry = history.state && history.state.runnerLabels;
   const raw = ctx.query.get(PARAM) ?? (typeof entry === 'string' ? entry : stored());
   const selected = parse(raw);
@@ -33,17 +33,53 @@ export async function selection(ctx, repos) {
     const qs = ctx.query.toString().replace(/%2F/gi, '/').replace(/%2C/gi, ',');
     const url = qs ? `${base}?${qs}` : base;
     if (url !== location.hash || entry !== value) {
-      history.replaceState({ ...history.state, runnerLabels: value }, '', url);
+      replaceCurrent(ctx.nav, { ...history.state, runnerLabels: value }, url);
     }
     remember(value);
   }
-  const snapshot = await api.runnerLabels(repos, selected);
-  const options = [...new Set([...snapshot.options, ...selected])].sort();
-  return { selected, options, matching: snapshot.matching, byMachine: snapshot.by_machine };
+  const key = JSON.stringify([repos, selected]);
+  if (ctx.runnerLabels?.key !== key) {
+    const sel = { key, selected, options: selected };
+    sel.refresh = () => refresh(ctx, sel, repos);
+    ctx.runnerLabels = sel;
+  }
+  const sel = ctx.runnerLabels;
+  if (isCurrent(ctx.nav)) sel.refresh();
+  return sel;
+}
+
+function refresh(ctx, sel, repos) {
+  if (sel.pending || !isCurrent(ctx.nav)) return;
+  sel.pending = true;
+  sel.failed = false;
+  api.runnerLabels(repos, sel.selected).then(snapshot => {
+    sel.options = [...new Set([...snapshot.options, ...sel.selected])].sort();
+    sel.matching = snapshot.matching;
+    sel.byMachine = snapshot.by_machine;
+  }, () => {
+    sel.failed = true;
+  }).finally(() => {
+    sel.pending = false;
+    if (ctx.runnerLabels === sel && isCurrent(ctx.nav)) ctx.repaint?.();
+  });
+}
+
+export function status(ctx, sel) {
+  if (!sel) return null;
+  if (sel.failed) return h('div', { class: 'statusline', role: 'status', 'data-scope': 'runner-label-status' },
+    h('span', null, sel.matching ? 'Runner labels could not refresh. Showing the last results.' : 'Runner labels could not load.'),
+    h('span', { class: 'spacer' }),
+    h('button', { type: 'button', class: 'btn small', 'data-key': 'runner-labels:retry', onclick: () => {
+      sel.refresh();
+      ctx.repaint?.();
+    } }, 'Retry labels'));
+  if (sel.pending && !sel.matching) return h('div', { class: 'statusline', role: 'status', 'data-scope': 'runner-label-status' }, 'Loading runner labels…');
+  return null;
 }
 
 let refocus = false;
 function apply(ctx, labels) {
+  if (!isCurrent(ctx.nav)) return;
   refocus = true;
   const value = [...labels].sort().join(',');
   remember(value);
@@ -58,7 +94,7 @@ export function picker(ctx, sel) {
   if (!sel || !sel.options.length) return null;
   const node = filterPicker(ctx, {
     key: 'runner-labels', kind: 'label', itemName: 'labels', icon: 'tag',
-    options: sel.options, selected: sel.selected, caption: caption(sel.selected),
+    options: sel.options, selected: sel.selected, caption: caption(sel.selected), limit: MAX, searchAt: 8,
     onApply: labels => apply(ctx, labels), refocus,
   });
   refocus = false;
@@ -97,8 +133,8 @@ export function summary(sel, waiting) {
   const groups = (waiting && waiting.groups || []).filter(g => requested(g.labels, sel.selected));
   const jobs = groups.reduce((sum, g) => sum + g.jobs, 0);
   return panel('Matching runners now', h('div', null,
-    h('div', null, counts.total
-      ? `${fmtNum(counts.total)} matching · ${fmtNum(counts.online)} online · ${fmtNum(counts.busy)} busy · ${fmtNum(counts.reserved)} reserved`
+    !counts ? h('div', null, 'Matching runner counts unavailable.') : h('div', null, counts.total
+      ? `${fmtNum(counts.total)} matching · ${fmtNum(counts.online)} online · ${fmtNum(counts.busy)} busy · ${fmtNum(counts.reserved)} reserved${counts.unknown ? ` · ${fmtNum(counts.unknown)} status unknown` : ''}`
       : 'No runners match all selected labels and projects.'),
     waiting ? h('div', { class: 'small' }, `${fmtNum(jobs)} waiting ${jobs === 1 ? 'job requests' : 'jobs request'} all selected labels.`) : null,
     h('div', { class: 'small muted' }, 'Other figures keep their project or fleet scope.')));

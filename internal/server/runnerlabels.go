@@ -62,7 +62,14 @@ func runnerLabelInventory(fleet []routeMachine, repos, labels []string) api.Runn
 				continue
 			}
 			counts.Total++
-			if machine.serving() && runner.listener {
+			if !machine.serving() {
+				continue
+			}
+			if runner.observedAt.Before(*machine.row.LastSeenAt) {
+				counts.Unknown++
+				continue
+			}
+			if runner.listener {
 				counts.Online++
 				if runner.busy {
 					counts.Busy++
@@ -78,6 +85,7 @@ func runnerLabelInventory(fleet []routeMachine, repos, labels []string) api.Runn
 			out.Matching.Online += counts.Online
 			out.Matching.Busy += counts.Busy
 			out.Matching.Reserved += counts.Reserved
+			out.Matching.Unknown += counts.Unknown
 		}
 	}
 	for label := range options {

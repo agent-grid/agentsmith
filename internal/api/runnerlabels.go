@@ -13,4 +13,5 @@ type RunnerLabelCounts struct {
 	Online   int `json:"online"`
 	Busy     int `json:"busy"`
 	Reserved int `json:"reserved"`
+	Unknown  int `json:"unknown,omitempty"`
 }

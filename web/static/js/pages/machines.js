@@ -1,5 +1,6 @@
 // Machines: one row per enrolled machine. Each resource cell is the current
 // value plus its 24 h hourly trend on a shared 0–100% scale (issue #69).
+import { replaceCurrent } from '../navstate.js';
 import { h, fmtPct, fmtBytes, isNum, na, fmtAgo, fmtISO, osLabel } from '../dom.js';
 import { api } from '../api.js';
 import { sparkTrend } from '../charts.js';
@@ -24,8 +25,9 @@ export async function load(ctx) {
   // The release only decides which upgrade command to show; the page works
   // without it (and against a server that predates it).
   const sel = await projects.selection(ctx);
-  const [list, release, labelSel] = await Promise.all([
-    api.machines(sel.repos), api.release().catch(() => null), labels.selection(ctx, sel.repos),
+  const labelSel = labels.selection(ctx, sel.repos);
+  const [list, release] = await Promise.all([
+    api.machines(sel.repos), api.release().catch(() => null),
   ]);
   return { ...list, release, sel, labelSel };
 }
@@ -45,7 +47,7 @@ function addButton(ctx, primary) {
 function openFromQuery(ctx, main) {
   if (ctx.query.get('add') !== '1') return;
   ctx.query.delete('add');
-  history.replaceState(null, '', location.hash.replace(/([?&])add=1&?/, '$1').replace(/[?&]$/, ''));
+  replaceCurrent(ctx.nav, history.state, location.hash.replace(/([?&])add=1&?/, '$1').replace(/[?&]$/, ''));
   openAddMachine(ctx, { opener: main.querySelector('[data-key="machines:add"]') });
 }
 
@@ -176,11 +178,13 @@ export function view(ctx, data) {
   const main = ctx.main;
   const items = data.items || [];
   const { sel, labelSel } = data;
-  const byMachine = labelSel && labelSel.selected.length ? labelSel.byMachine : null;
+  const byMachine = labelSel?.selected.length ? labelSel.byMachine : null;
   const dim = m => byMachine ? !Object.hasOwn(byMachine, m.id) : notServing(m);
   main.appendChild(ui.pageHead(ctx, 'Machines', projects.picker(ctx, sel), labels.picker(ctx, labelSel), items.length ? addButton(ctx, false) : null));
   const filters = labels.chips(ctx, projects.chip(ctx, sel), labelSel);
   if (filters) main.appendChild(filters);
+  const labelStatus = labels.status(ctx, labelSel);
+  if (labelStatus) main.appendChild(labelStatus);
   if (!items.length) {
     main.appendChild(h('div', { class: 'panel' }, kit.emptyState({ text: 'No machines yet.', action: addButton(ctx, true) })));
     openFromQuery(ctx, main);
@@ -200,11 +204,13 @@ export function view(ctx, data) {
     // A row dimmed by the project filter keeps its warnings legible.
     { label: 'Status', cls: 'nowrap keep-contrast', cell: statusCell },
     { label: 'Agent', cls: 'nowrap keep-contrast', cell: m => agentCell(m, rel) },
-    { label: colHead('Busy runners', 'of online'), num: true, cell: runnersCell },
-    ...(byMachine ? [{ label: colHead('Matching runners', 'busy · online · total'), num: true, cell: m => {
+    { label: colHead('Busy runners', 'of online'), num: true, cell: m => {
+      if (!byMachine) return runnersCell(m);
       const counts = Object.hasOwn(byMachine, m.id) ? byMachine[m.id] : null;
-      return h('span', { class: 'mono nowrap' }, counts ? `${counts.busy} · ${counts.online} · ${counts.total}` : '0 · 0 · 0');
-    } }] : []),
+      return h('div', null, runnersCell(m), h('div', { class: 'machine-label-match muted small' },
+        `${counts?.total || 0} matching`,
+        counts?.unknown ? h('div', null, `${counts.unknown} status unknown`) : null));
+    } },
     { label: colHead('CPU', 'last 24h · now'), num: true, cls: 'trend-td', cell: m => trendCell(m, 'CPU', m.latest ? m.latest.cpu_pct : null, 'cpu_spark') },
     { label: colHead('RAM', 'last 24h · now', 'agent-reported'), num: true, cls: 'trend-td', cell: ramCell },
     { label: colHead('Disk', 'last 24h · now', 'agent-reported'), num: true, cls: 'trend-td', cell: diskCell },

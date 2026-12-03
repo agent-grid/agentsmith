@@ -1,14 +1,13 @@
 import { h } from './dom.js';
 import { lucide } from './icons/lucide.js';
-import { MAX, SEARCH_AT, search } from './projectstate.js';
 
 // Both header filters use the same draft, keyboard and apply behavior.
-export function filterPicker(ctx, { key, kind, itemName, icon, options, selected, caption, onApply, refocus }) {
+export function filterPicker(ctx, { key, kind, itemName, icon, options, selected, caption, limit, searchAt, onApply, refocus }) {
   const draft = new Set(selected);
   const btn = h('button', {
     type: 'button', class: ['btn', 'proj-btn', selected.length ? 'set' : null],
     'aria-haspopup': 'dialog', 'aria-expanded': 'false', 'data-key': `${key}:picker`,
-    title: selected.length ? selected.join(', ') : null,
+    'aria-label': selected.length ? `${caption}: ${selected.join(', ')}` : null,
   }, lucide(icon), h('span', { class: 'lbl' }, caption));
   const pop = h('div', { class: 'proj-pop', role: 'dialog', 'aria-label': `Filter by ${kind}`, hidden: true });
   const wrap = h('div', { class: 'proj' }, btn, pop);
@@ -18,13 +17,14 @@ export function filterPicker(ctx, { key, kind, itemName, icon, options, selected
   const all = h('button', { type: 'button', class: 'btn small', 'data-key': `${key}:all` }, `Show all ${kind}s`);
   const apply = h('button', { type: 'button', class: 'btn primary small', 'data-key': `${key}:apply` }, 'Apply');
   const cancel = h('button', { type: 'button', class: 'btn ghost small' }, 'Cancel');
-  const find = options.length > SEARCH_AT
+  const find = options.length > searchAt
     ? h('input', { type: 'search', class: 'proj-search', placeholder: `Search ${itemName}`, 'aria-label': `Search ${itemName}`, autocomplete: 'off' })
     : null;
 
   const paint = () => {
-    const shown = search(options, find ? find.value : '');
-    const full = draft.size >= MAX;
+    const term = find ? find.value.trim().toLowerCase() : '';
+    const shown = options.filter(item => item.toLowerCase().includes(term));
+    const full = draft.size >= limit;
     list.replaceChildren(...shown.map(r => {
       const box = h('input', { type: 'checkbox', value: r, checked: draft.has(r), disabled: full && !draft.has(r), 'aria-label': `Select ${r}` });
       box.addEventListener('change', () => {
@@ -33,16 +33,20 @@ export function filterPicker(ctx, { key, kind, itemName, icon, options, selected
         const again = list.querySelector(`input[value="${CSS.escape(r)}"]`);
         if (again) again.focus();
       });
-      // The checkbox batches for Apply; the name applies this repo alone.
-      const only = h('button', { type: 'button', class: 'proj-only mono', title: `Show only ${r}`, 'data-key': `${key}:only:${r}` }, r);
-      only.addEventListener('click', () => { close(false); onApply([r]); });
+      // The checkbox batches for Apply; the name applies this choice alone.
+      const only = h('button', { type: 'button', class: 'proj-only mono', 'data-key': `${key}:only:${r}` }, r);
+      only.addEventListener('click', () => submit([r]));
       return h('li', null, h('label', { class: 'proj-tick' }, box), only);
     }));
     if (!shown.length) list.appendChild(h('li', { class: 'muted small' }, `No matching ${itemName}.`));
-    note.textContent = full ? `At most ${MAX} ${kind}s.` : draft.size ? `${draft.size} selected` : `Showing all ${kind}s`;
+    note.textContent = full ? `At most ${limit} ${kind}s.` : draft.size ? `${draft.size} selected` : `Showing all ${kind}s`;
   };
 
-  const applyDraft = () => { const v = [...draft]; close(false); onApply(v); };
+  const submit = value => {
+    close(false);
+    onApply(value);
+  };
+  const applyDraft = () => submit([...draft]);
   let onDoc = null;
   const close = (focus = true) => {
     if (pop.hidden) return;
@@ -52,6 +56,7 @@ export function filterPicker(ctx, { key, kind, itemName, icon, options, selected
     ctx.closeHeaderFilter = null;
     ctx.paused = false;
     if (focus) btn.focus();
+    queueMicrotask(() => ctx.flushRepaint?.());
   };
   const open = () => {
     ctx.closeHeaderFilter?.(false);
@@ -75,7 +80,7 @@ export function filterPicker(ctx, { key, kind, itemName, icon, options, selected
     if (e.key === 'Enter' && !(e.target && e.target.tagName === 'BUTTON')) { e.preventDefault(); applyDraft(); }
   });
   if (find) find.addEventListener('input', paint);
-  all.addEventListener('click', () => { close(false); onApply([]); });
+  all.addEventListener('click', () => submit([]));
   cancel.addEventListener('click', () => close());
   apply.addEventListener('click', () => applyDraft());
 

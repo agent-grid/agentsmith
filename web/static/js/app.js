@@ -8,7 +8,7 @@ import { lucide } from './icons/lucide.js';
 import { redrawCharts } from './charts.js';
 import * as kit from './kit/index.js';
 import { forgetWatched } from './projects.js';
-import { nextNavigation } from './navstate.js';
+import { isCurrent, nextNavigation } from './navstate.js';
 
 const NAV = [
   ['overview', 'Overview', 'layout-dashboard'],
@@ -146,6 +146,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 async function route() {
+  current?.ctx.closeHeaderFilter?.(false);
   const my = ++seq;
   // Every route change is a new navigation, even to the same URL: loads
   // from an earlier one write nothing (projects.js, SPEC §7.1).
@@ -163,6 +164,17 @@ async function route() {
   const mod = await PAGES[r.key]();
   if (my !== seq) return;
   const main = r.key === 'login' ? loginShell() : shell(r.nav);
+  const draw = (data, keep) => {
+    const y = window.scrollY;
+    const kept = keep ? kit.snapshot(main) : null;
+    clear(main);
+    mod.view(ctx, data);
+    if (keep) {
+      window.scrollTo(0, y);
+      kit.restore(main, kept);
+    }
+  };
+  let repaintPending = false;
   const ctx = {
     main,
     params: r.params,
@@ -172,6 +184,17 @@ async function route() {
     data: null,
     // The header freshness stamp only belongs on pages that auto-refresh.
     page_refresh: !!mod.refreshMs,
+    repaint() {
+      repaintPending = true;
+      ctx.flushRepaint();
+    },
+    flushRepaint() {
+      if (!repaintPending || !isCurrent(nav) || !ctx.data || ctx.paused || isTyping(main)) return;
+      repaintPending = false;
+      const stale = main.querySelector('[data-stale]');
+      draw(ctx.data, true);
+      if (stale) main.prepend(stale);
+    },
     // Re-run load() and view(). quiet: keep the current content while loading.
     // quiet: keep the current content while loading. force: an explicit
     // refresh after the user's own save, which skips the busy guard.
@@ -182,23 +205,15 @@ async function route() {
       }
       try {
         const data = await mod.load(ctx);
-        if (mine !== seq) return;
+        if (mine !== seq || !isCurrent(nav)) return;
         if (quiet && !force && (ctx.paused || isTyping(main))) return; // the user is busy; keep the page
         ctx.data = data;
         ctx.filterRetried = false;
-        const y = window.scrollY;
-        // Fresh data is always applied; open tips, data tables, the chart
-        // cursor and focus are carried over to the new render.
-        const kept = quiet ? kit.snapshot(main) : null;
-        clear(main);
-        mod.view(ctx, data);
-        if (quiet) {
-          window.scrollTo(0, y);
-          kit.restore(main, kept);
-        }
+        repaintPending = false;
         ctx.updatedAt = Date.now();
+        draw(data, quiet);
       } catch (e) {
-        if (mine !== seq) return;
+        if (mine !== seq || !isCurrent(nav)) return;
         if (e instanceof ApiError && e.status === 401) return; // redirect handles it
         // The project filter names a repo no longer watched (unwatched in
         // another tab, say): read the watched list afresh and load once more;
@@ -225,6 +240,7 @@ async function route() {
     },
     // Update query params on the current route without a full navigation.
     setQuery(next) {
+      if (!isCurrent(nav)) return;
       const q = new URLSearchParams(parsed.query);
       for (const [k, v] of Object.entries(next)) {
         if (v === null || v === undefined || v === '') q.delete(k); else q.set(k, v);
