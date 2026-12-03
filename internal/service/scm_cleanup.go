@@ -3,17 +3,25 @@ package service
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 )
 
 const scmProfileBusyExit = 8
 
+const (
+	scmProfileRetryWindow = 2 * time.Minute
+	scmProfileFirstDelay  = 500 * time.Millisecond
+	scmProfileMaxDelay    = 10 * time.Second
+)
+
 type scmCleanup struct {
 	removeRights, removeAccount, removeProfile func() error
 	removeHome, removeBinary, finish           func() error
 	profileBusy                                func(error) bool
-	wait                                       func()
+	now                                        func() time.Time
+	wait                                       func(time.Duration)
 }
 
 func (c scmCleanup) run() error {
@@ -26,16 +34,7 @@ func (c scmCleanup) run() error {
 	do("service account rights", c.removeRights)
 	do("service account", c.removeAccount)
 
-	var profileErr error
-	for attempt := 0; attempt < 6; attempt++ {
-		if attempt != 0 {
-			c.wait()
-		}
-		profileErr = c.removeProfile()
-		if profileErr == nil || !c.profileBusy(profileErr) {
-			break
-		}
-	}
+	profileErr := c.retryProfileRemoval()
 	if profileErr != nil {
 		left = append(left, fmt.Sprintf("service account profile (%v)", profileErr))
 	}
@@ -52,4 +51,21 @@ func (c scmCleanup) run() error {
 		return cliutil.Errorf(scmProfileBusyExit, "%s. Reboot, then %s.", message, retry)
 	}
 	return fmt.Errorf("%s. Resolve the reported errors, then %s.", message, retry)
+}
+
+func (c scmCleanup) retryProfileRemoval() error {
+	deadline := c.now().Add(scmProfileRetryWindow)
+	delay := scmProfileFirstDelay
+	for {
+		err := c.removeProfile()
+		if err == nil || !c.profileBusy(err) {
+			return err
+		}
+		remaining := deadline.Sub(c.now())
+		if remaining <= 0 {
+			return err
+		}
+		c.wait(min(delay, remaining))
+		delay = min(2*delay, scmProfileMaxDelay)
+	}
 }

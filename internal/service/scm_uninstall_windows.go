@@ -85,7 +85,8 @@ func uninstallSCMAgent(manager *mgr.Mgr) error {
 			return errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION) ||
 				errors.Is(err, windows.ERROR_BUSY)
 		},
-		wait: func() { time.Sleep(500 * time.Millisecond) },
+		now:  time.Now,
+		wait: time.Sleep,
 	}
 	return cleanup.run()
 }
@@ -274,8 +275,9 @@ func removeNamedSCMFile(parent windows.Handle, name string) error {
 var deleteProfileW = windows.NewLazySystemDLL("userenv.dll").NewProc("DeleteProfileW")
 
 func deleteSCMProfile(sid *windows.SID) error {
-	// Let the Windows profile service find and remove the registered
-	// profile for this SID. Never construct a profile path from a username.
+	// Check only the profile registration under HKLM and close it before
+	// asking Windows to delete the profile. Leave the user's hive unopened
+	// so the User Profile Service can unload it asynchronously.
 	key, err := registry.OpenKey(registry.LOCAL_MACHINE,
 		`SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\`+sid.String(), registry.QUERY_VALUE)
 	if errors.Is(err, os.ErrNotExist) {

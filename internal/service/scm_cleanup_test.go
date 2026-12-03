@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 )
@@ -12,7 +13,9 @@ import (
 func TestSCMUninstallFinishesEverythingButBusyProfileAndRetries(t *testing.T) {
 	busy := errors.New("profile hive is loaded")
 	var calls []string
-	var attempts, waits int
+	var waits []time.Duration
+	now := time.Unix(0, 0)
+	start := now
 	loaded := true
 	step := func(name string) func() error {
 		return func() error {
@@ -25,35 +28,80 @@ func TestSCMUninstallFinishesEverythingButBusyProfileAndRetries(t *testing.T) {
 		removeHome: step("home"), removeBinary: step("binary"), finish: step("record"),
 		removeProfile: func() error {
 			calls = append(calls, "profile")
-			attempts++
 			if loaded {
 				return busy
 			}
 			return nil
 		},
 		profileBusy: func(err error) bool { return errors.Is(err, busy) },
-		wait:        func() { waits++ },
+		now:         func() time.Time { return now },
+		wait: func(delay time.Duration) {
+			waits = append(waits, delay)
+			now = now.Add(delay)
+		},
 	}
 
 	err := cleanup.run()
-	if cliutil.Code(err) != scmProfileBusyExit || attempts != 6 || waits != 5 {
-		t.Fatalf("busy cleanup: %v, %d attempts, %d waits", err, attempts, waits)
+	if cliutil.Code(err) != scmProfileBusyExit || now.Sub(start) != 2*time.Minute {
+		t.Fatalf("busy cleanup: %v after %v", err, now.Sub(start))
+	}
+	wantWaits := []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}
+	for range 10 {
+		wantWaits = append(wantWaits, 10*time.Second)
+	}
+	wantWaits = append(wantWaits, 4500*time.Millisecond)
+	if !slices.Equal(waits, wantWaits) {
+		t.Fatalf("retry delays = %v, want %v", waits, wantWaits)
 	}
 	for _, want := range []string{"service account profile", "installation record", "Reboot", "agentsmith service uninstall agent"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q is missing %q", err, want)
 		}
 	}
-	if want := []string{"rights", "account", "profile", "profile", "profile", "profile", "profile", "profile", "home", "binary"}; !slices.Equal(calls, want) {
+	want := append([]string{"rights", "account"}, slices.Repeat([]string{"profile"}, len(wantWaits)+1)...)
+	want = append(want, "home", "binary")
+	if !slices.Equal(calls, want) {
 		t.Fatalf("first run = %v, want %v", calls, want)
 	}
 
 	loaded = false
 	calls = nil
+	waits = nil
 	if err := cleanup.run(); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"rights", "account", "profile", "home", "binary", "record"}; !slices.Equal(calls, want) {
 		t.Fatalf("retry = %v, want %v", calls, want)
+	}
+	if len(waits) != 0 {
+		t.Fatalf("rerun with an unloaded profile waited %v", waits)
+	}
+}
+
+func TestSCMProfileRetryStopsWhenProfileUnloads(t *testing.T) {
+	busy := errors.New("profile hive is loaded")
+	var attempts int
+	var waits []time.Duration
+	now := time.Unix(0, 0)
+	cleanup := scmCleanup{
+		removeProfile: func() error {
+			attempts++
+			if attempts <= 3 {
+				return busy
+			}
+			return nil
+		},
+		profileBusy: func(err error) bool { return errors.Is(err, busy) },
+		now:         func() time.Time { return now },
+		wait: func(delay time.Duration) {
+			waits = append(waits, delay)
+			now = now.Add(delay)
+		},
+	}
+	if err := cleanup.retryProfileRemoval(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second}; attempts != 4 || !slices.Equal(waits, want) {
+		t.Fatalf("got %d attempts and waits %v, want 4 attempts and %v", attempts, waits, want)
 	}
 }
