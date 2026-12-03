@@ -7,7 +7,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -72,28 +74,35 @@ func TestSecretFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	fi, err := os.Stat(p)
-	if err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("mode %v, want 0600", fi.Mode().Perm())
+	if err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600) {
+		t.Fatalf("stat: %v, %v", fi, err)
 	}
 	got, err := ReadSecretFile(p, 64)
 	if err != nil || got != "s3cret-TEST" {
 		t.Fatalf("ReadSecretFile = %q, %v", got, err)
 	}
-	link := filepath.Join(dir, "link")
-	if err := os.Symlink(p, link); err != nil {
+	t.Run("symlink", func(t *testing.T) {
+		link := filepath.Join(dir, "link")
+		if err := os.Symlink(p, link); err != nil {
+			if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
+				t.Skip("creating a symlink requires a Windows privilege or Developer Mode")
+			}
+			t.Fatal(err)
+		}
+		if err := WriteSecretFile(link, "x"); err == nil {
+			t.Fatal("wrote through a symlink")
+		}
+		if b, _ := os.ReadFile(p); string(b) != "s3cret-TEST\n" {
+			t.Fatal("symlink target changed")
+		}
+		if _, err := ReadSecretFile(link, 64); Code(err) != Usage {
+			t.Fatalf("read through a symlink: %v", err)
+		}
+	})
+	empty := filepath.Join(dir, "empty")
+	if err := WriteSecretFile(empty, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteSecretFile(link, "x"); err == nil {
-		t.Fatal("wrote through a symlink")
-	}
-	if b, _ := os.ReadFile(p); string(b) != "s3cret-TEST\n" {
-		t.Fatal("symlink target changed")
-	}
-	if _, err := ReadSecretFile(link, 64); Code(err) != Usage {
-		t.Fatalf("read through a symlink: %v", err)
-	}
-	empty := filepath.Join(dir, "empty")
-	_ = os.WriteFile(empty, []byte("\n"), 0o600)
 	if _, err := ReadSecretFile(empty, 64); Code(err) != Usage {
 		t.Fatal("empty secret file accepted")
 	}
@@ -142,7 +151,7 @@ func TestWriteSecretFileRefusesExistingPaths(t *testing.T) {
 	if got, _ := os.ReadFile(victim); string(got) != "important\n" {
 		t.Errorf("hard-link target changed to %q", got)
 	}
-	if fi, _ := os.Stat(victim); fi.Mode().Perm() != 0o644 {
+	if fi, _ := os.Stat(victim); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o644 {
 		t.Errorf("hard-link target mode changed to %04o", fi.Mode().Perm())
 	}
 	if err := WriteSecretFile(link, "x"); err != nil && strings.Contains(err.Error(), link) {
@@ -151,6 +160,9 @@ func TestWriteSecretFileRefusesExistingPaths(t *testing.T) {
 }
 
 func TestReadSecretFileRefusesLooseModes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows enforces DACLs instead of Unix permission bits")
+	}
 	p := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(p, []byte("asj_TESTTOKEN\n"), 0o600); err != nil {
 		t.Fatal(err)

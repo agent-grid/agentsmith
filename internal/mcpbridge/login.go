@@ -19,7 +19,6 @@ import (
 	"syscall"
 
 	"github.com/agent-grid/agentsmith/internal/cliutil"
-	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 // saved is the token file: the token and the dashboard it was checked
@@ -49,8 +48,8 @@ func readSaved(home string) (saved, error) {
 	return s, nil
 }
 
-// writeSaved replaces the token file by rename: a new 0600 file in a 0700
-// directory, written and synced, then renamed over the old one. A symlink
+// writeSaved writes and syncs a private file, then renames it over the
+// old one in a private directory. A symlink
 // at the target or the directory is refused, never followed.
 func writeSaved(home string, s saved) error {
 	p := tokenPath(home)
@@ -58,15 +57,8 @@ func writeSaved(home string, s saved) error {
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return fmt.Errorf("cannot create the config directory: %v", errors.Unwrap(err))
 	}
-	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("cannot create the config directory: %v", errors.Unwrap(err))
-	}
-	fi, err := os.Lstat(dir)
-	if err != nil || !fi.IsDir() {
-		return cliutil.Usagef("%s must be a directory, not a symlink", dir)
-	}
-	if fi.Mode().Perm()&0o077 != 0 {
-		return cliutil.Usagef("%s is accessible to group or others (mode %04o); run `chmod 700 %s` and retry", dir, fi.Mode().Perm(), cliutil.ShellQuote(dir))
+	if err := ensureTokenDir(dir); err != nil {
+		return err
 	}
 	if fi, err := os.Lstat(p); err == nil && !fi.Mode().IsRegular() {
 		return cliutil.Usagef("%s is not a regular file (a symlink?); remove it and retry", p)
@@ -76,34 +68,14 @@ func writeSaved(home string, s saved) error {
 		return err
 	}
 	tmp := filepath.Join(dir, ".mcp-token."+hex.EncodeToString(b))
-	f, err := platform.OpenNoFollow(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return fmt.Errorf("cannot write the token file: %v", errors.Unwrap(err))
-	}
-	ok := false
-	defer func() {
-		if !ok {
-			f.Close()
-			os.Remove(tmp)
-		}
-	}()
-	if err := f.Chmod(0o600); err != nil {
-		return err
-	}
 	data, _ := json.Marshal(s)
-	if _, err := f.Write(append(data, '\n')); err != nil {
+	if err := cliutil.WriteSecretFile(tmp, string(data)); err != nil {
 		return err
 	}
-	if err := f.Sync(); err != nil {
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
+	defer os.Remove(tmp)
 	if err := os.Rename(tmp, p); err != nil {
 		return fmt.Errorf("cannot replace the token file: %v", errors.Unwrap(err))
 	}
-	ok = true
 	return nil
 }
 
