@@ -185,13 +185,15 @@ export function ranOnCell(job) {
   return h('span', { class: 'faint nowrap' }, 'not started');
 }
 
-export function jobNameCell(job) {
-  return h('td', { class: 'trunc', title: `${job.name} · run ${job.run_id}${job.run_attempt ? ' attempt ' + job.run_attempt : ''}` }, ghLink(job.html_url, job.name));
+export function jobNameCell(job, compactResult = false) {
+  return h('td', { class: 'trunc', title: `${job.name} · run ${job.run_id}${job.run_attempt ? ' attempt ' + job.run_attempt : ''}` },
+    ghLink(job.html_url, job.name),
+    compactResult ? h('span', { class: 'machine-job-compact-result' }, jobPill(job)) : null);
 }
 
 // Standard jobs table used by Overview, Jobs and Machine detail.
 export function jobsTable(jobs, { compact = false, machine = false } = {}) {
-  const job = { label: 'Job', cell: jobNameCell };
+  const job = { label: 'Job', cell: j => jobNameCell(j, machine) };
   const duration = { label: 'Duration', num: true, cell: durCell };
   const result = { label: 'Result', cell: jobPill };
   const cols = [
