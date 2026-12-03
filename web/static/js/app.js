@@ -123,6 +123,24 @@ function isTyping(main) {
   return !!active && main.contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName);
 }
 
+// A refresh must leave a pressed control mounted until its click runs.
+let pressed = false;
+let releaseTimer;
+document.addEventListener('pointerdown', () => {
+  clearTimeout(releaseTimer);
+  pressed = true;
+}, true);
+function releasePointer() {
+  clearTimeout(releaseTimer);
+  releaseTimer = setTimeout(() => {
+    pressed = false;
+    current?.ctx.flushRepaint?.();
+  }, 0);
+}
+document.addEventListener('pointerup', releasePointer, true);
+document.addEventListener('pointercancel', releasePointer, true);
+window.addEventListener('blur', releasePointer);
+
 let timer = null;
 function schedule() {
   clearTimeout(timer);
@@ -133,7 +151,7 @@ function schedule() {
 async function tick() {
   if (!current) return;
   const ctx = current.ctx;
-  if (document.hidden || ctx.paused || isTyping(ctx.main)) { schedule(); return; }
+  if (document.hidden || pressed || ctx.paused || isTyping(ctx.main)) { schedule(); return; }
   await ctx.reload({ quiet: true });
   schedule();
 }
@@ -167,11 +185,13 @@ async function route() {
   const draw = (data, keep) => {
     const y = window.scrollY;
     const kept = keep ? kit.snapshot(main) : null;
+    const horizontal = keep ? [...main.querySelectorAll('.table-wrap')].map(e => e.scrollLeft) : [];
     clear(main);
     mod.view(ctx, data);
     if (keep) {
       window.scrollTo(0, y);
       kit.restore(main, kept);
+      main.querySelectorAll('.table-wrap').forEach((e, i) => { e.scrollLeft = horizontal[i] || 0; });
     }
   };
   let repaintPending = false;
@@ -189,7 +209,7 @@ async function route() {
       ctx.flushRepaint();
     },
     flushRepaint() {
-      if (!repaintPending || !isCurrent(nav) || !ctx.data || ctx.paused || isTyping(main)) return;
+      if (!repaintPending || !isCurrent(nav) || !ctx.data || pressed || ctx.paused || isTyping(main)) return;
       repaintPending = false;
       const stale = main.querySelector('[data-stale]');
       draw(ctx.data, true);
@@ -206,7 +226,7 @@ async function route() {
       try {
         const data = await mod.load(ctx);
         if (mine !== seq || !isCurrent(nav)) return;
-        if (quiet && !force && (ctx.paused || isTyping(main))) return; // the user is busy; keep the page
+        if (quiet && !force && (pressed || ctx.paused || isTyping(main))) return; // the user is busy; keep the page
         ctx.data = data;
         ctx.filterRetried = false;
         repaintPending = false;

@@ -35,15 +35,13 @@ const (
 // routeRunner is one runner a machine reports, with its labels as GitHub
 // matches them.
 type routeRunner struct {
-	name        string
-	scope       string
-	org         bool // owner-scoped: an org runner (set by forRepo)
-	managed     bool
-	listener    bool
-	busy        bool
-	labels      []string
-	observedAt  time.Time
-	knownLabels []string // reported by the agent or GitHub, without inferred defaults
+	name     string
+	scope    string
+	org      bool // owner-scoped: an org runner (set by forRepo)
+	managed  bool
+	listener bool
+	busy     bool
+	labels   []string
 }
 
 // routeMachine is one machine and its runners.
@@ -103,20 +101,16 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 		}
 	}
 	gh := map[string]map[string]store.GitHubRunnerRow{} // repo → name → row
-	byRepoID := map[string]map[int64][]string{}
 	for _, repo := range ghRepos {
 		rows, err := s.Store.GitHubRunners(ctx, repo)
 		if err != nil {
 			return nil, nil, err
 		}
 		byName := map[string]store.GitHubRunnerRow{}
-		byID := map[int64][]string{}
 		for _, g := range rows {
 			byName[strings.ToLower(g.Name)] = g
-			byID[g.ID] = g.Labels
 		}
-		scope := strings.ToLower(repo)
-		gh[scope], byRepoID[scope] = byName, byID
+		gh[strings.ToLower(repo)] = byName
 	}
 	byMachine := map[string][]store.RunnerRow{}
 	for _, r := range snap {
@@ -134,13 +128,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 		}
 		for _, r := range byMachine[m.ID] {
 			labels := append(defaultRunnerLabels(m.Host), r.Labels...)
-			knownLabels := r.Labels
 			scope, name := strings.ToLower(r.Scope), strings.ToLower(r.Name)
-			if r.GitHubID != nil {
-				if confirmed, found := byRepoID[scope][*r.GitHubID]; found {
-					knownLabels = confirmed
-				}
-			}
 			if g, ok := gh[scope][name]; ok {
 				placed[scope+"\x00"+name] = true
 				if len(g.Labels) > 0 {
@@ -148,7 +136,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 				}
 			}
 			rm.runners = append(rm.runners, routeRunner{name: r.Name, scope: r.Scope, managed: r.Managed,
-				listener: r.Listener, busy: r.Busy, labels: labels, knownLabels: knownLabels, observedAt: r.LastSeenAt})
+				listener: r.Listener, busy: r.Busy, labels: labels})
 		}
 		out = append(out, rm)
 	}

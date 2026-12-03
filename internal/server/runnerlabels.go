@@ -8,6 +8,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/routing"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 func filterLabel(label string) string {
@@ -33,7 +34,7 @@ func (s *Server) handleRunnerLabels(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	fleet, _, err := s.loadFleet(r.Context(), nil)
+	fleet, err := s.Store.RunnerLabelSnapshots(r.Context(), s.Now())
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -41,52 +42,44 @@ func (s *Server) handleRunnerLabels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, runnerLabelInventory(fleet, repos, labels))
 }
 
-func runnerLabelInventory(fleet []routeMachine, repos, labels []string) api.RunnerLabels {
+func runnerLabelInventory(fleet []store.RunnerLabelSnapshot, repos, labels []string) api.RunnerLabels {
 	out := api.RunnerLabels{Options: []string{}, ByMachine: map[string]api.RunnerLabelCounts{}}
 	options := map[string]bool{}
-	for _, machine := range fleet {
-		var counts api.RunnerLabelCounts
-		for _, runner := range machine.runners {
-			var known []string
-			for _, raw := range runner.knownLabels {
-				if label := filterLabel(raw); label != "" {
-					options[label] = true
-					known = append(known, label)
-				}
-			}
-			// Org registration alone does not establish access to a repo.
-			if len(labels) == 0 || (len(repos) > 0 && !slices.Contains(repos, strings.ToLower(runner.scope))) {
-				continue
-			}
-			if matches, _ := routing.Match(known, labels); !matches {
-				continue
-			}
-			counts.Total++
-			if !machine.serving() {
-				continue
-			}
-			if runner.observedAt.Before(*machine.row.LastSeenAt) {
-				counts.Unknown++
-				continue
-			}
-			if runner.listener {
-				counts.Online++
-				if runner.busy {
-					counts.Busy++
-				}
-				if routing.Reserved(known) {
-					counts.Reserved++
-				}
+	for _, runner := range fleet {
+		var known []string
+		for _, raw := range runner.Labels {
+			if label := filterLabel(raw); label != "" {
+				options[label] = true
+				known = append(known, label)
 			}
 		}
-		if counts.Total > 0 {
-			out.ByMachine[machine.row.ID] = counts
-			out.Matching.Total += counts.Total
-			out.Matching.Online += counts.Online
-			out.Matching.Busy += counts.Busy
-			out.Matching.Reserved += counts.Reserved
-			out.Matching.Unknown += counts.Unknown
+		// Org registration alone does not establish access to a repo.
+		if len(labels) == 0 || (len(repos) > 0 && !slices.Contains(repos, strings.ToLower(runner.Scope))) {
+			continue
 		}
+		if matches, _ := routing.Match(known, labels); !matches {
+			continue
+		}
+		counts := out.ByMachine[runner.MachineID]
+		counts.Total++
+		out.Matching.Total++
+		if runner.Serving && !runner.Current {
+			counts.Unknown++
+			out.Matching.Unknown++
+		}
+		if runner.Serving && runner.Current && runner.Listener {
+			counts.Online++
+			out.Matching.Online++
+			if runner.Busy {
+				counts.Busy++
+				out.Matching.Busy++
+			}
+			if routing.Reserved(known) {
+				counts.Reserved++
+				out.Matching.Reserved++
+			}
+		}
+		out.ByMachine[runner.MachineID] = counts
 	}
 	for label := range options {
 		out.Options = append(out.Options, label)

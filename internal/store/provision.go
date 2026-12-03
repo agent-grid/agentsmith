@@ -164,20 +164,19 @@ func (s *Store) ProvisionFacts(ctx context.Context) (map[string]ProvisionFact, e
 
 // RunnerRow is one runner of a machine's latest snapshot.
 type RunnerRow struct {
-	MachineID  string
-	Name       string
-	Scope      string
-	GitHubID   *int64
-	Listener   bool
-	Busy       bool
-	Managed    bool
-	Labels     []string
-	LastSeenAt time.Time
+	MachineID string
+	Name      string
+	Scope     string
+	GitHubID  *int64
+	Listener  bool
+	Busy      bool
+	Managed   bool
+	Labels    []string
 }
 
 // AllRunners returns every runner of every live machine.
 func (s *Store) AllRunners(ctx context.Context) ([]RunnerRow, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT r.machine_id, r.name, r.scope, r.github_runner_id, r.listener, r.busy, r.managed, r.labels_json, r.last_seen_at
+	rows, err := s.DB.QueryContext(ctx, `SELECT r.machine_id, r.name, r.scope, r.github_runner_id, r.listener, r.busy, r.managed, r.labels_json
 		FROM runners r JOIN machines m ON m.id = r.machine_id WHERE m.revoked_at IS NULL ORDER BY r.machine_id, r.name`)
 	if err != nil {
 		return nil, err
@@ -188,15 +187,13 @@ func (s *Store) AllRunners(ctx context.Context) ([]RunnerRow, error) {
 		var r RunnerRow
 		var gid sql.NullInt64
 		var labels string
-		var seen int64
-		if err := rows.Scan(&r.MachineID, &r.Name, &r.Scope, &gid, &r.Listener, &r.Busy, &r.Managed, &labels, &seen); err != nil {
+		if err := rows.Scan(&r.MachineID, &r.Name, &r.Scope, &gid, &r.Listener, &r.Busy, &r.Managed, &labels); err != nil {
 			return nil, err
 		}
 		if gid.Valid {
 			r.GitHubID = &gid.Int64
 		}
 		_ = json.Unmarshal([]byte(labels), &r.Labels)
-		r.LastSeenAt = Time(seen)
 		out = append(out, r)
 	}
 	return out, rows.Err()

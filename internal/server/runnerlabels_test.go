@@ -60,7 +60,7 @@ func TestRunnerLabelFilter(t *testing.T) {
 
 func TestRunnerLabelFilterStaleAndEmpty(t *testing.T) {
 	f := newWaitingFixture(t)
-	f.e.advance(2 * time.Minute)
+	f.e.advance(500 * time.Millisecond)
 	if code, out := f.e.heartbeat(f.mac.AgentToken, api.Heartbeat{SentAt: f.e.now(), Host: testHost("mac-1")}); code != http.StatusOK {
 		t.Fatalf("failed discovery heartbeat: %d %s", code, out)
 	}
@@ -74,6 +74,18 @@ func TestRunnerLabelFilterStaleAndEmpty(t *testing.T) {
 	rf.beat(f.mac, "darwin", "arm64",
 		api.RunnerState{RootHash: "aaaaaaaaaaa1", Name: "mac-1-a", Scope: "acme/web", GitHubRunnerID: 1, Listener: true, Labels: []string{"mac-ci"}},
 	)
+	if got := get("mac-ci"); got != (api.RunnerLabelCounts{Total: 1, Online: 1}) {
+		t.Fatalf("recovered discovery: %+v", got)
+	}
+	// A delayed failed heartbeat from the same second cannot invalidate a
+	// newer, successful discovery.
+	older := f.e.now().Add(-100 * time.Millisecond)
+	if _, err := f.e.st.ApplyHeartbeat(t.Context(), f.mac.MachineID, older, api.Heartbeat{SentAt: older, Host: testHost("mac-1")}); err != nil {
+		t.Fatal(err)
+	}
+	if got := get("mac-ci"); got != (api.RunnerLabelCounts{Total: 1, Online: 1}) {
+		t.Fatalf("delayed failure changed newer snapshot: %+v", got)
+	}
 	confirmed := decode[[]github.Runner](t, []byte(`[{"id":1,"name":"mac-1-a","labels":[]}]`))
 	if err := f.e.st.SaveGitHubRunners(t.Context(), "acme/web", confirmed, f.e.now()); err != nil {
 		t.Fatal(err)

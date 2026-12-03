@@ -6,6 +6,7 @@ import { isCurrent, replaceCurrent } from './navstate.js';
 import { panel } from './ui.js';
 
 const MAX = 20;
+const INVENTORY_TIMEOUT_MS = 10000;
 const PARAM = 'runner_labels';
 const STORAGE = 'agentsmith.runnerLabels';
 const normalize = label => label.trim().toLowerCase();
@@ -51,8 +52,9 @@ export function selection(ctx, repos) {
 function refresh(ctx, sel, repos) {
   if (sel.pending || !isCurrent(ctx.nav)) return;
   sel.pending = true;
-  sel.failed = false;
-  api.runnerLabels(repos, sel.selected).then(snapshot => {
+  api.runnerLabels(repos, sel.selected, AbortSignal.timeout(INVENTORY_TIMEOUT_MS)).then(snapshot => {
+    sel.failed = false;
+    sel.unreported = sel.selected.filter(label => !snapshot.options.includes(label));
     sel.options = [...new Set([...snapshot.options, ...sel.selected])].sort();
     sel.matching = snapshot.matching;
     sel.byMachine = snapshot.by_machine;
@@ -69,11 +71,13 @@ export function status(ctx, sel) {
   if (sel.failed) return h('div', { class: 'statusline', role: 'status', 'data-scope': 'runner-label-status' },
     h('span', null, sel.matching ? 'Runner labels could not refresh. Showing the last results.' : 'Runner labels could not load.'),
     h('span', { class: 'spacer' }),
-    h('button', { type: 'button', class: 'btn small', 'data-key': 'runner-labels:retry', onclick: () => {
+    h('button', { type: 'button', class: 'btn small', 'data-key': 'runner-labels:retry', disabled: sel.pending, onclick: () => {
       sel.refresh();
       ctx.repaint?.();
-    } }, 'Retry labels'));
-  if (sel.pending && !sel.matching) return h('div', { class: 'statusline', role: 'status', 'data-scope': 'runner-label-status' }, 'Loading runner labels…');
+    } }, sel.pending ? 'Retrying labels…' : 'Retry labels'));
+  if (sel.pending) return h('div', { class: 'statusline', role: 'status', 'data-scope': 'runner-label-status' },
+    sel.matching ? 'Refreshing runner labels. Showing the last results.' : 'Loading runner labels…');
+  if (sel.matching && !sel.options.length) return h('div', { class: 'statusline', role: 'status' }, 'No runner labels reported.');
   return null;
 }
 
@@ -94,7 +98,7 @@ export function picker(ctx, sel) {
   if (!sel || !sel.options.length) return null;
   const node = filterPicker(ctx, {
     key: 'runner-labels', kind: 'label', itemName: 'labels', icon: 'tag',
-    options: sel.options, selected: sel.selected, caption: caption(sel.selected), limit: MAX, searchAt: 8,
+    options: sel.options, selected: sel.selected, unreported: sel.unreported, caption: caption(sel.selected), limit: MAX, searchAt: 8,
     onApply: labels => apply(ctx, labels), refocus,
   });
   refocus = false;
@@ -109,7 +113,8 @@ function chip(ctx, sel) {
       h('button', {
         type: 'button', class: 'chip-x', 'aria-label': 'Clear the label filter', title: 'Clear',
         onclick: () => apply(ctx, []),
-      }, lucide('x', { size: 12 }))));
+      }, lucide('x', { size: 12 }))),
+    sel.unreported?.length ? h('li', { class: 'muted small unreported-labels' }, `Unreported: ${sel.unreported.join(', ')}`) : null);
 }
 
 export function chips(ctx, project, labels) {

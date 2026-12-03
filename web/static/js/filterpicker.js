@@ -2,7 +2,7 @@ import { h } from './dom.js';
 import { lucide } from './icons/lucide.js';
 
 // Both header filters use the same draft, keyboard and apply behavior.
-export function filterPicker(ctx, { key, kind, itemName, icon, options, selected, caption, limit, searchAt, onApply, refocus }) {
+export function filterPicker(ctx, { key, kind, itemName, icon, options, selected, unreported = [], caption, limit, searchAt, onApply, refocus }) {
   const draft = new Set(selected);
   const btn = h('button', {
     type: 'button', class: ['btn', 'proj-btn', selected.length ? 'set' : null],
@@ -34,7 +34,8 @@ export function filterPicker(ctx, { key, kind, itemName, icon, options, selected
         if (again) again.focus();
       });
       // The checkbox batches for Apply; the name applies this choice alone.
-      const only = h('button', { type: 'button', class: 'proj-only mono', 'data-key': `${key}:only:${r}` }, r);
+      const only = h('button', { type: 'button', class: 'proj-only mono', 'data-key': `${key}:only:${r}` },
+        r, unreported.includes(r) ? h('span', { class: 'muted small' }, ' (unreported)') : null);
       only.addEventListener('click', () => submit([r]));
       return h('li', null, h('label', { class: 'proj-tick' }, box), only);
     }));
@@ -52,11 +53,11 @@ export function filterPicker(ctx, { key, kind, itemName, icon, options, selected
     if (pop.hidden) return;
     pop.hidden = true;
     btn.setAttribute('aria-expanded', 'false');
-    document.removeEventListener('mousedown', onDoc, true);
+    document.removeEventListener('click', onDoc, true);
     ctx.closeHeaderFilter = null;
     ctx.paused = false;
     if (focus) btn.focus();
-    queueMicrotask(() => ctx.flushRepaint?.());
+    setTimeout(() => ctx.flushRepaint?.(), 0);
   };
   const open = () => {
     ctx.closeHeaderFilter?.(false);
@@ -69,7 +70,7 @@ export function filterPicker(ctx, { key, kind, itemName, icon, options, selected
     btn.setAttribute('aria-expanded', 'true');
     ctx.paused = true;
     onDoc = e => { if (!wrap.contains(e.target)) close(false); };
-    document.addEventListener('mousedown', onDoc, true);
+    document.addEventListener('click', onDoc, true);
     (find || list.querySelector('input') || apply).focus();
   };
 

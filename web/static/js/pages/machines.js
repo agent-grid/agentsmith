@@ -209,6 +209,8 @@ export function view(ctx, data) {
       const counts = Object.hasOwn(byMachine, m.id) ? byMachine[m.id] : null;
       return h('div', null, runnersCell(m), h('div', { class: 'machine-label-match muted small' },
         `${counts?.total || 0} matching`,
+        counts?.total ? h('div', null, `${counts.busy} busy · ${counts.online} online`) : null,
+        counts?.reserved ? h('div', null, `${counts.reserved} reserved`) : null,
         counts?.unknown ? h('div', null, `${counts.unknown} status unknown`) : null));
     } },
     { label: colHead('CPU', 'last 24h · now'), num: true, cls: 'trend-td', cell: m => trendCell(m, 'CPU', m.latest ? m.latest.cpu_pct : null, 'cpu_spark') },

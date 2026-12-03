@@ -363,4 +363,10 @@ ALTER TABLE provision_orders ADD COLUMN runner_indexes_json TEXT NOT NULL DEFAUL
 	`
 ALTER TABLE machines ADD COLUMN provision_roles_json TEXT;
 `,
+	// v13: runner inventory distinguishes a current snapshot from retained
+	// labels after a failed discovery heartbeat. Receipt precision breaks ties.
+	`
+ALTER TABLE machines ADD COLUMN heartbeat_received_ns INTEGER;
+ALTER TABLE machines ADD COLUMN runner_snapshot_current INTEGER NOT NULL DEFAULT 0;
+`,
 }

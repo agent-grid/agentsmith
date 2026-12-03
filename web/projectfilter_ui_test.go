@@ -582,12 +582,16 @@ let entry = { hash: "#/overview?runner_labels=linux", state: null };
 globalThis.location = { search: "", get hash() { return entry.hash; } };
 globalThis.history = { get state() { return entry.state; }, replaceState(state, _, hash) { entry = { state, hash }; } };
 globalThis.localStorage = { getItem: k => store.get(k), setItem: (k,v) => store.set(k,v), removeItem: k => store.delete(k) };
-let release;
+let release, timeout;
 let requests = 0;
-globalThis.fetch = path => {
+AbortSignal.timeout = () => (timeout = new AbortController()).signal;
+globalThis.fetch = (path, { signal }) => {
   if (path.startsWith("/api/ui/settings")) return Promise.resolve(response({ watched_repos: ["acme/web"] }));
   requests++;
-  return new Promise((resolve, reject) => { release = res => res ? resolve(response(res)) : reject(new Error("offline")); });
+  return new Promise((resolve, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    release = res => res ? resolve(response(res)) : reject(new Error("offline"));
+  });
 };
 const response = body => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
 const snapshot = { options: ["linux", "macos"], matching: { total: 1 }, by_machine: {} };
@@ -624,6 +628,15 @@ release(null);
 await flush();
 console.log("refresh failure", sel.failed, sel.matching.total, paints);
 sel.refresh();
+console.log("retry stale", sel.pending, sel.failed, sel.matching.total);
+timeout.abort();
+await flush();
+console.log("timeout", sel.pending, sel.failed, sel.matching.total, paints);
+sel.refresh();
+release(snapshot);
+await flush();
+console.log("timeout retry", sel.failed, sel.matching.total, paints);
+sel.refresh();
 entry = { hash: "#/overview", state: { runnerLabels: "" } };
 release(snapshot);
 await flush();
@@ -638,7 +651,10 @@ await flush();
 		"initial failure true true 1",
 		"recovered false 1 2",
 		"refresh failure true 1 3",
-		"history clear 0 3 false",
+		"retry stale true true 1",
+		"timeout false true 1 4",
+		"timeout retry false 1 5",
+		"history clear 0 5 false",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
