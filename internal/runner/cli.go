@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -30,6 +31,18 @@ func Main(args []string) error {
 		fmt.Println("       agentsmith runner remove NAME [--token - | --token-file F] [--force] | observe ROOT --name NAME [--repo o/r] [--id N]")
 		return flag.ErrHelp
 	}
+	if len(args) == 1 && args[0] == "launch" {
+		return launchRunner()
+	}
+	if len(args) == 1 && args[0] == "host" {
+		return runHostService()
+	}
+	if args[0] == "managed-console" {
+		return managedConsole(args[1:])
+	}
+	if args[0] == "console-break" {
+		return consoleBreak(args[1:])
+	}
 	home, err := config.Home()
 	if err != nil {
 		return err
@@ -43,6 +56,13 @@ func Main(args []string) error {
 		}
 		if flags.NArg() != 0 {
 			return cliutil.Usagef("usage: agentsmith runner list [--json]")
+		}
+		if runtime.GOOS == "windows" {
+			r, err := AdminCall(context.Background(), AdminRequest{Op: "list", JSON: *asJSON})
+			if err == nil {
+				fmt.Fprint(os.Stdout, r.Output)
+			}
+			return err
 		}
 		cfg, err := config.Load(home)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -87,7 +107,7 @@ func Main(args []string) error {
 		if err := validateLabels(spec); err != nil {
 			return cliutil.Wrap(cliutil.Usage, err)
 		}
-		if os.Geteuid() == 0 {
+		if runtime.GOOS != "windows" && runnerEUID() == 0 {
 			return errors.New("runner add must run as the runner's non-root user, not root; rerun it as that user")
 		}
 		token, err := readRunnerToken(*stdin, *tokenFile)
@@ -100,7 +120,19 @@ func Main(args []string) error {
 		if *asJSON {
 			out = os.Stderr
 		}
-		added, err := Add(ctx, home, spec, nil, token, *checksum, out)
+		var added []api.AddedRunner
+		if runtime.GOOS == "windows" {
+			var r AdminReply
+			r, err = AdminCall(ctx, AdminRequest{Op: "add", Spec: spec, Token: token, Digest: *checksum})
+			added = r.Added
+			if err == nil && !*asJSON {
+				for _, a := range added {
+					fmt.Fprintf(out, "Managed runner added: %s\n", a.Name)
+				}
+			}
+		} else {
+			added, err = Add(ctx, home, spec, nil, token, *checksum, out)
+		}
 		if *asJSON && (err == nil || len(added) > 0) {
 			if added == nil {
 				added = []api.AddedRunner{}
@@ -131,7 +163,7 @@ func Main(args []string) error {
 		if flags.NArg() != 0 || (*stdin != "" && *stdin != "-") || (*stdin != "" && *tokenFile != "") {
 			return cliutil.Usagef("invalid runner remove options; pass the removal token with --token - (stdin) or --token-file FILE")
 		}
-		if os.Geteuid() == 0 {
+		if runtime.GOOS != "windows" && runnerEUID() == 0 {
 			return errors.New("runner remove must run as the runner's non-root user, not root; rerun it as that user")
 		}
 		var token string
@@ -142,7 +174,11 @@ func Main(args []string) error {
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		remove := removal{list: ListProcesses, stop: stopWrapper, unregister: unregisterRunner}
+		if runtime.GOOS == "windows" {
+			_, err := AdminCall(ctx, AdminRequest{Op: "remove", Name: args[1], Token: token})
+			return err
+		}
+		remove := removal{list: managementProcesses, stop: stopWrapper, unregister: unregisterRunner}
 		return remove.run(ctx, home, args[1], token, *force, os.Stdout)
 	default:
 		return usage

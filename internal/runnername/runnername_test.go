@@ -8,6 +8,7 @@ import (
 
 func TestPrefixAndNames(t *testing.T) {
 	for _, tc := range []struct{ goos, goarch, want string }{
+		{"windows", "amd64", "windows-x64"}, {"windows", "arm64", "windows-arm64"},
 		{"linux", "amd64", "linux-x64"}, {"linux", "arm64", "linux-arm64"},
 		{"darwin", "arm64", "macos-arm64"}, {"darwin", "amd64", "macos-x64"},
 	} {
@@ -15,8 +16,8 @@ func TestPrefixAndNames(t *testing.T) {
 			t.Errorf("Prefix(%s, %s) = %q, %v", tc.goos, tc.goarch, got, ok)
 		}
 	}
-	if _, ok := Prefix("windows", "amd64"); ok {
-		t.Error("windows is not a managed-runner platform")
+	if _, ok := Prefix("windows", "386"); ok {
+		t.Error("windows/386 is not a managed-runner platform")
 	}
 	for _, n := range []string{"linux-arm64-3", "macos-x64-9999", "linux-x64-1"} {
 		if !Valid(n) {

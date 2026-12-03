@@ -23,7 +23,7 @@ import (
 const MaxIndex = 9999
 
 var (
-	nameRE      = regexp.MustCompile(`^(linux|macos)-(x64|arm64)-([1-9][0-9]{0,3})$`)
+	nameRE      = regexp.MustCompile(`^(linux|macos|windows)-(x64|arm64)-([1-9][0-9]{0,3})$`)
 	ruleLabelRE = regexp.MustCompile(`^as-[a-z0-9-]{1,32}$`)
 	roleLabelRE = regexp.MustCompile(`^[a-z][a-z0-9-]{1,31}$`)
 )
@@ -95,8 +95,8 @@ func releaseWord(label string) string {
 func Prefix(goos, goarch string) (string, bool) {
 	var os, arch string
 	switch strings.ToLower(goos) {
-	case "linux":
-		os = "linux"
+	case "linux", "windows":
+		os = strings.ToLower(goos)
 	case "darwin":
 		os = "macos"
 	default:

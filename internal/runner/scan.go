@@ -5,11 +5,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -25,8 +26,10 @@ type PSLine struct {
 // Scan is one `ps` run: the runner processes (listeners and workers) and the
 // raw list that drain reads for wrappers, launchers and visibility.
 type Scan struct {
-	Processes []Process
-	Lines     []PSLine
+	Incomplete     bool
+	windowsVisible bool
+	Processes      []Process
+	Lines          []PSLine
 }
 
 var psLine = regexp.MustCompile(`^[ \t]*([0-9]+)[ \t]+([0-9]+)[ \t]+(\S+)[ \t]+(.*)$`)
@@ -47,15 +50,6 @@ func ParseScan(data []byte) Scan {
 		scan.Lines = append(scan.Lines, PSLine{PID: pid, PPID: ppid, User: string(m[3]), Args: strings.TrimRight(string(m[4]), " \t\r")})
 	}
 	return scan
-}
-
-// ScanProcesses runs ps once for the whole tick.
-func ScanProcesses(ctx context.Context) (Scan, error) {
-	out, err := exec.CommandContext(ctx, "ps", "-A", "-ww", "-o", "pid=,ppid=,user=,args=").Output()
-	if err != nil {
-		return Scan{}, err
-	}
-	return ParseScan(out), nil
 }
 
 // Visible reports whether a successful process list can see the whole
@@ -253,4 +247,23 @@ func (l Launchers) Observed(i int, observed, held map[string]bool) bool {
 		any = any || observed[r]
 	}
 	return any
+}
+
+// CanManage excludes partial SCM and process snapshots. An unported scanner
+// also lacks native Windows visibility and cannot authorize a mutation.
+func (s Scan) CanManage() bool {
+	return !s.Incomplete && (runtime.GOOS != "windows" || s.windowsVisible)
+}
+func managementProcesses(ctx context.Context) ([]Process, error) {
+	if runtime.GOOS != "windows" {
+		return ListProcesses(ctx)
+	}
+	scan, err := ScanProcesses(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !scan.CanManage() {
+		return nil, errors.New("incomplete Windows runner discovery")
+	}
+	return scan.Processes, nil
 }

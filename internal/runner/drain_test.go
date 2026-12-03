@@ -81,7 +81,7 @@ func newDrainFixture(t *testing.T, names ...string) *drainFixture {
 		verify: func(_ context.Context, root string) (wrapperPID, bool) {
 			return wrapperPID{PID: f.pid(root), Start: 7}, f.vouched[root]
 		},
-		signal:    func(pgid int) error { f.signals = append(f.signals, pgid); return nil },
+		signal:    func(_ string, rec wrapperPID) error { f.signals = append(f.signals, rec.PID); return nil },
 		groupLive: func(rec wrapperPID, _ string, _ Scan) bool { return f.live[rec.PID] },
 		wrapperAlive: func(_ context.Context, root string) (bool, error) {
 			return f.wrappers[root], nil
@@ -870,7 +870,7 @@ func TestDrainSignalIsOneSIGINTToTheGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(200 * time.Millisecond)
-	if err := NewDrainer().signal(cmd.Process.Pid); err != nil {
+	if err := NewDrainer().signal("", wrapperPID{PID: cmd.Process.Pid}); err != nil {
 		t.Fatal(err)
 	}
 	_ = cmd.Wait()

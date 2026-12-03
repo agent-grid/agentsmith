@@ -3,6 +3,7 @@
 package runner
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/agent-grid/agentsmith/internal/platform"
@@ -18,4 +19,13 @@ func bootID() (string, error) {
 // list counts as hidden.
 var ProcHidden = func() (bool, error) {
 	return true, fmt.Errorf("reading process visibility is %w", platform.ErrNotOnWindows)
+}
+
+func ScanProcesses(context.Context) (Scan, error) {
+	return Scan{Incomplete: true}, fmt.Errorf("Windows runner discovery: %w", platform.ErrNotOnWindows)
+}
+
+func ListProcesses(ctx context.Context) ([]Process, error) {
+	_, err := ScanProcesses(ctx)
+	return nil, err
 }

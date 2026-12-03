@@ -2,14 +2,12 @@ package runner
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -55,14 +53,6 @@ func ParsePS(data []byte) []Process {
 	return processes
 }
 
-func ListProcesses(ctx context.Context) ([]Process, error) {
-	out, err := exec.CommandContext(ctx, "ps", "-A", "-ww", "-o", "pid=,ppid=,user=,args=").Output()
-	if err != nil {
-		return nil, err
-	}
-	return ParsePS(out), nil
-}
-
 // managedName: a managed runner's name, which is also its directory under
 // runners/. The old form is <host slug>-<4 hex>; new runners are
 // <os>-<arch>-<n> (runnername). Both stay valid, so runners created before
@@ -81,7 +71,11 @@ func ManagedRoot(home, name string) string {
 	if !managedName.MatchString(name) {
 		return ""
 	}
-	return filepath.Join(home, "runners", name)
+	dir := managedDirectory(home)
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, name)
 }
 
 // physicalRoot is used for identity only. Operations keep the configured path.

@@ -17,13 +17,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
-	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 // Drain timing.
@@ -61,7 +61,7 @@ type LogState struct {
 // missing log is an empty one.
 func ReadRunLog(root string) (LogState, error) {
 	state := LogState{LastRunning: -1}
-	file, err := platform.OpenNoFollow(filepath.Join(root, "agentsmith-run.log"), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	file, err := openRunnerFile(filepath.Join(root, "agentsmith-run.log"), os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return state, nil
 	}
@@ -136,7 +136,7 @@ type Drainer struct {
 	verify func(ctx context.Context, root string) (wrapperPID, bool)
 	// signal sends SIGINT to a verified process group. Drain sends nothing
 	// else.
-	signal func(pgid int) error
+	signal func(string, wrapperPID) error
 	// groupLive reports whether a reserved group still runs.
 	groupLive func(rec wrapperPID, root string, scan Scan) bool
 	// wrapperAlive is the keeper's liveness check of a managed wrapper.
@@ -166,14 +166,16 @@ type idleCount struct {
 
 // NewDrainer returns a drainer on the real process table.
 func NewDrainer() *Drainer {
-	return &Drainer{
-		list: ListProcesses, log: ReadRunLog,
-		verify: verifyForStop, signal: func(pgid int) error { return signalVerifiedGroup(pgid, syscall.SIGINT) },
-		groupLive: groupLive, wrapperAlive: wrapperAlive, euid: os.Geteuid,
+	d := &Drainer{
+		list: managementProcesses, log: ReadRunLog,
+		verify: verifyForStop, signal: signalIdle,
+		groupLive: groupLive, wrapperAlive: wrapperAlive, euid: runnerEUID,
 		trust:      func(path string) error { return config.SystemTrust().CheckPath(path) },
 		me:         CurrentUserNames(),
 		procHidden: ProcHidden, isRunnerDir: HoldsListener,
 	}
+	configureHostDrainer(d)
+	return d
 }
 
 func verifyForStop(ctx context.Context, root string) (wrapperPID, bool) {
@@ -193,6 +195,10 @@ func verifyForStop(ctx context.Context, root string) (wrapperPID, bool) {
 // groupLive: the reserved leader still runs with its start time, or the
 // group exists and a listener for the root is still in the list.
 func groupLive(rec wrapperPID, root string, scan Scan) bool {
+	if runtime.GOOS == "windows" {
+		live, err := wrapperInProcessList(context.Background(), root)
+		return live || err != nil
+	}
 	if cur, err := kernelProcess(rec.PID); err == nil && cur.start == rec.Start {
 		return true
 	}
@@ -561,7 +567,7 @@ func (d *Drainer) stop(ctx context.Context, now time.Time, home string, cfg conf
 			return err // no reservation, no signal; the next tick may try again
 		}
 		reserved = true
-		if err := d.signal(rec.PID); err != nil {
+		if err := d.signal(r.Root, rec); err != nil {
 			// Whether it went out is unknown: the stop stays uncertain and
 			// is never retried.
 			log.Printf("drain: signal to managed runner %s failed", r.RootHash)

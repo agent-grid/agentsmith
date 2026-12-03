@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -21,6 +22,9 @@ const usage = "usage: sudo agentsmith agent provision allow OWNER|OWNER/REPO [--
 func Command(args []string, out io.Writer) error {
 	if len(args) == 0 {
 		return cliutil.Usagef("%s", usage)
+	}
+	if runtime.GOOS == "windows" && euid() != 0 {
+		return cliutil.Errorf(cliutil.Failure, "%s", privilegeHint)
 	}
 	cur, err := loadFile()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -44,9 +48,16 @@ func Command(args []string, out io.Writer) error {
 	var labels []string
 	labelsSet := false
 	var positional []string
+	var account string
 	for i := 0; i < len(rest); i++ {
 		a := rest[i]
 		switch {
+		case runtime.GOOS == "windows" && args[0] == "allow" && a == "--runner-user" && i+1 < len(rest):
+			if account != "" || rest[i+1] == "" {
+				return cliutil.Usagef("--runner-user requires one account name")
+			}
+			account = rest[i+1]
+			i++
 		case a == "--labels" && i+1 < len(rest):
 			labels, labelsSet = splitList(rest[i+1]), true
 			i++
@@ -89,6 +100,20 @@ func Command(args []string, out io.Writer) error {
 			roles[entry] = labels
 		case cur.Roles[entry] != nil:
 			roles[entry] = cur.Roles[entry] // allow again without --labels keeps its roles
+		}
+	}
+	if args[0] == "allow" {
+		if euid() != 0 {
+			return cliutil.Errorf(cliutil.Failure, "%s", privilegeHint)
+		}
+		if _, err := normalize(next); err != nil {
+			return err
+		}
+		if _, err := normalizeRoles(next, roles); err != nil {
+			return err
+		}
+		if err := enableRunnerHost(account); err != nil {
+			return err
 		}
 	}
 	if err := Write(next, roles); errors.Is(err, ErrNotRoot) {

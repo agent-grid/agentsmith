@@ -13,6 +13,9 @@ import (
 )
 
 func extractArchive(archive, destination string) error {
+	if strings.HasSuffix(archive, ".zip") {
+		return extractZIP(archive, destination)
+	}
 	file, err := os.Open(archive)
 	if err != nil {
 		return err

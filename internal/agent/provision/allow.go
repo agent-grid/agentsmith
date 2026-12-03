@@ -8,14 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 
-	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/runnername"
 )
 
@@ -23,13 +19,6 @@ import (
 // (sudo agentsmith agent provision allow, or the installer); the agent
 // account, and so any job on its runners, cannot. Tests point it elsewhere.
 var Path = defaultPath()
-
-func defaultPath() string {
-	if runtime.GOOS == "darwin" {
-		return "/Library/Application Support/agentsmith/provision.json"
-	}
-	return "/etc/agentsmith/provision.json"
-}
 
 // MaxEntries caps the allowlist.
 const MaxEntries = 100
@@ -39,14 +28,10 @@ const maxFileSize = 64 << 10
 // checkPath enforces the root rule: the file and every directory on its
 // path are owned by root, not writable by group or others, with no foreign
 // ACL write (config.Trust with EUID 0). Tests replace it.
-var checkPath = func(path string) error {
-	t := config.SystemTrust()
-	t.EUID = 0
-	return t.CheckPath(path)
-}
-
-// euid is the effective user id; tests replace it.
-var euid = os.Geteuid
+var checkPath = checkPolicyPath
+var readPolicy = openPolicy
+var savePolicy = writePolicy
+var euid = policyEUID
 
 type file struct {
 	Allow []string `json:"allow"`
@@ -165,10 +150,7 @@ func normalizeRoles(allow []string, roles map[string][]string) (map[string][]str
 
 func loadFile() (file, error) {
 	var zero file
-	if err := checkPath(Path); err != nil {
-		return zero, err
-	}
-	f, err := os.Open(Path)
+	f, err := readPolicy()
 	if err != nil {
 		return zero, err
 	}
@@ -184,11 +166,17 @@ func loadFile() (file, error) {
 	if err != nil {
 		return zero, err
 	}
+	if len(data) > maxFileSize {
+		return zero, errors.New("provision policy exceeds size limit")
+	}
 	var parsed file
 	dec := json.NewDecoder(strings.NewReader(string(data)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&parsed); err != nil {
 		return zero, fmt.Errorf("%s: %w", Path, err)
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return zero, errors.New("trailing data in provision policy")
 	}
 	allow, err := normalize(parsed.Allow)
 	if err != nil {
@@ -213,7 +201,7 @@ func Allows(allow []string, repo string) bool {
 }
 
 // ErrNotRoot is returned by Write when not running as root.
-var ErrNotRoot = errors.New("changing the provisioning allowlist needs root: run it with sudo")
+var ErrNotRoot = errors.New(privilegeHint)
 
 // Write replaces the allowlist with entries and their roles (root only).
 // The file is written 0644 in a 0755 directory, both owned by root, through
@@ -231,41 +219,7 @@ func Write(entries []string, roles map[string][]string) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(Path)
-	if len(list) == 0 {
-		if err := os.Remove(Path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return nil
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(file{Allow: list, Roles: clean}, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".provision-*.json")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	defer os.Remove(name)
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(name, Path); err != nil {
-		return err
-	}
-	return checkPath(Path)
+	return savePolicy(list, clean)
 }
 
 // TrustNote is printed when a whole owner is allowed (SPEC.md §3.5).
