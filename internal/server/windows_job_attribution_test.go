@@ -46,7 +46,7 @@ func TestWindowsServiceHeartbeatAttributesRetainedJob(t *testing.T) {
 	host.OS = "windows"
 	runner := api.RunnerState{
 		RootHash: "0123456789ab", Name: "build-1-pr", Listener: true, Busy: true,
-		IdentitySource: "observe",
+		IdentitySource: "observe", Labels: []string{"local-ci"},
 	}
 	hb := api.Heartbeat{SentAt: now, Host: host, RunnersOK: true, Runners: []api.RunnerState{runner}}
 	if code, body := e.heartbeat(er.AgentToken, hb); code != http.StatusOK {
@@ -63,6 +63,17 @@ func TestWindowsServiceHeartbeatAttributesRetainedJob(t *testing.T) {
 		}
 	}
 	getJobMachine("")
+
+	checkCounts := func(path string, want api.RunnerLabelCounts) {
+		t.Helper()
+		got := decode[api.RunnerLabels](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/runner-labels?runner_labels="+path, nil))
+		if got.Matching != want {
+			t.Fatalf("%s: matches %+v, want %+v", path, got.Matching, want)
+		}
+	}
+	checkCounts("windows", api.RunnerLabelCounts{})
+	checkCounts("local-ci", api.RunnerLabelCounts{Total: 1, Online: 1, Busy: 1})
+	checkCounts("local-ci&repos=acme/web", api.RunnerLabelCounts{})
 
 	e.advance(500 * time.Millisecond)
 	hb.SentAt = e.now()
@@ -84,15 +95,9 @@ func TestWindowsServiceHeartbeatAttributesRetainedJob(t *testing.T) {
 		t.Fatalf("runner provenance and independent inventory: %+v", actual)
 	}
 
-	checkCounts := func(path string, want api.RunnerLabelCounts) {
-		t.Helper()
-		got := decode[api.RunnerLabels](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/runner-labels?runner_labels="+path, nil))
-		if got.Matching != want {
-			t.Fatalf("%s: matches %+v, want %+v", path, got.Matching, want)
-		}
-	}
-	checkCounts("local-ci", api.RunnerLabelCounts{Total: 1, Online: 1, Busy: 1})
-	checkCounts("local-ci&repos=acme/web", api.RunnerLabelCounts{})
+	checkCounts("windows", api.RunnerLabelCounts{Total: 1, Online: 1, Busy: 1})
+	checkCounts("WiNdOwS&repos=acme/web", api.RunnerLabelCounts{Total: 1, Online: 1, Busy: 1})
+	checkCounts("local-ci", api.RunnerLabelCounts{})
 
 	e.advance(100 * time.Millisecond)
 	// An older scan in this same second cannot replace the service evidence
@@ -105,7 +110,7 @@ func TestWindowsServiceHeartbeatAttributesRetainedJob(t *testing.T) {
 		t.Fatalf("stale heartbeat: %d %s", code, body)
 	}
 	getJobMachine(er.MachineID)
-	checkCounts("local-ci", api.RunnerLabelCounts{Total: 1, Unknown: 1})
+	checkCounts("windows&repos=acme/web", api.RunnerLabelCounts{Total: 1, Unknown: 1})
 	checkCounts("old-ci", api.RunnerLabelCounts{})
 	stored, err := e.st.ListRunners(ctx, er.MachineID)
 	if err != nil || len(stored) != 1 || stored[0].IdentitySource != "service" || stored[0].ServiceScopeHint != "acme-web" {
@@ -118,7 +123,18 @@ func TestWindowsServiceHeartbeatAttributesRetainedJob(t *testing.T) {
 		t.Fatalf("fresh heartbeat: %d %s", code, body)
 	}
 	getJobMachine(er.MachineID)
-	checkCounts("local-ci", api.RunnerLabelCounts{Total: 1, Online: 1, Busy: 1})
+
+	checkCounts("windows&repos=acme/web", api.RunnerLabelCounts{Total: 1, Online: 1, Busy: 1})
+
+	other := e.mustEnroll()
+	hb.Host.Hostname = "build-2"
+	if code, body := e.heartbeat(other.AgentToken, hb); code != http.StatusOK {
+		t.Fatalf("competing heartbeat: %d %s", code, body)
+	}
+	getJobMachine(er.MachineID)
+	checkCounts("windows", api.RunnerLabelCounts{})
+	checkCounts("local-ci", api.RunnerLabelCounts{Total: 2, Online: 2, Busy: 2})
+	checkCounts("local-ci&repos=acme/web", api.RunnerLabelCounts{})
 }
 
 func TestWindowsServiceSnapshotRetries(t *testing.T) {

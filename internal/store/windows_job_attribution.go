@@ -13,13 +13,14 @@ const (
 	windowsServiceReportMaxAge   = 5 * time.Minute
 	windowsRunnerInventoryMaxAge = 30 * time.Minute
 
-	windowsRepoScope    = `SELECT repo,id FROM gh_runners WHERE repo=?`
-	windowsRunScope     = `SELECT DISTINCT repo,runner_id AS id FROM jobs WHERE run_id=? AND machine_id IS NULL AND runner_id IS NOT NULL`
-	windowsMachineScope = `SELECT g.repo,g.id FROM runners r
+	windowsRepoScope  = `SELECT repo,id FROM gh_runners WHERE repo=?`
+	windowsRunScope   = `SELECT DISTINCT repo,runner_id AS id FROM jobs WHERE run_id=? AND machine_id IS NULL AND runner_id IS NOT NULL`
+	windowsFleetScope = `SELECT g.repo,g.id FROM runners r
 	  JOIN machines m ON m.id=r.machine_id AND m.os='windows'
 	  JOIN unique_hints h ON h.hint=lower(CASE r.identity_source WHEN 'service' THEN r.service_scope_hint ELSE r.scope END)
 	  JOIN gh_runners g ON g.repo=h.repo AND g.name=r.name
-	  WHERE r.machine_id=? AND r.github_runner_id IS NULL AND r.managed=0`
+	  WHERE r.github_runner_id IS NULL AND r.managed=0`
+	windowsMachineScope  = windowsFleetScope + ` AND r.machine_id=?`
 	windowsSnapshotScope = `WITH evidence AS MATERIALIZED (
 	  SELECT lower(json_extract(value,'$.hint')) AS hint, lower(json_extract(value,'$.scope')) AS scope,
 	    json_extract(value,'$.name') AS name, json_extract(value,'$.id') AS id FROM json_each(?)

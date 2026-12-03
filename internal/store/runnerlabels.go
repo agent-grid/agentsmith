@@ -20,11 +20,14 @@ type RunnerLabelSnapshot struct {
 }
 
 func (s *Store) RunnerLabelSnapshots(ctx context.Context, now time.Time) ([]RunnerLabelSnapshot, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT r.machine_id, r.scope, COALESCE(g.labels_json, r.labels_json),
+	args := append(windowsEvidenceArgs(now), Unix(now.Add(-OnlineAfter)))
+	rows, err := s.DB.QueryContext(ctx, windowsServiceRunners(windowsFleetScope)+`
+		SELECT r.machine_id, COALESCE(w.repo, r.scope), COALESCE(g.labels_json, r.labels_json),
 		(COALESCE(`+CurrentSQL+`, 0) AND m.drain_desired <> 'drain'), m.runner_snapshot_current, r.listener, r.busy
 		FROM runners r JOIN machines m ON m.id = r.machine_id
-		LEFT JOIN gh_runners g ON g.repo = LOWER(r.scope) AND g.id = r.github_runner_id
-		WHERE m.revoked_at IS NULL`, Unix(now.Add(-OnlineAfter)))
+		LEFT JOIN resolved w ON w.machine_id = r.machine_id AND w.root_hash = r.root_hash
+		LEFT JOIN gh_runners g ON g.repo = COALESCE(w.repo, LOWER(r.scope)) AND g.id = COALESCE(r.github_runner_id, w.id)
+		WHERE m.revoked_at IS NULL`, args...)
 	if err != nil {
 		return nil, err
 	}
