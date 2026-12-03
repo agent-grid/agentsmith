@@ -37,9 +37,6 @@ type waitPicture struct {
 	// consent: machine id → the consent suggestion of the oldest waiting
 	// group naming it, the one source for Machine.runner_orders' command.
 	consent map[string]consentSuggestion
-	// own: machine id → the role labels its runners carry (GitHub's labels
-	// when it lists them), so runner_orders never names another label.
-	own map[string][]string
 }
 
 // consentSuggestion is one WaitingConsent with its group's repo.
@@ -53,7 +50,7 @@ type consentSuggestion struct {
 // only the repos' jobs wait, like the Live jobs list; every serving runner
 // is still classified against them, and reserved runners stay fleet-wide.
 func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...string) (waitPicture, error) {
-	out := waitPicture{machine: map[string]int{}, machRes: map[string]int{}, machLbl: map[string][]string{}, consent: map[string]consentSuggestion{}, own: map[string][]string{}}
+	out := waitPicture{machine: map[string]int{}, machRes: map[string]int{}, machLbl: map[string][]string{}, consent: map[string]consentSuggestion{}}
 	active, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-waitingHorizon), To: now, ActiveOnly: true, Repos: repos})
 	if err != nil {
 		return out, err
@@ -80,7 +77,6 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 	var runners []routing.Runner
 	var hosts []routeMachine // per runner, its machine
 	for _, m := range machines {
-		out.own[m.row.ID] = roleLabels(m.runners)
 		if !m.serving() {
 			continue
 		}

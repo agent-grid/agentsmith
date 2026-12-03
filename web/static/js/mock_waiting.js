@@ -17,13 +17,13 @@
 //                  runners without mac-ci, two release-only runners.
 //
 //   ?mock=labels  four acme/web jobs ask for [self-hosted, linux, x64,
-//                  size-m]; big-1's two size-m runners are busy. build-1
+//                  large]; big-1's two large runners are busy. build-1
 //                  has three observed idle size-s runners and takes no
 //                  runner orders: they can't take the jobs.
 //
 // classify() is the mock server's stand-in for internal/routing.Classify
 // and Explain; the dashboard itself never matches labels.
-import { releaseLane } from './labels.js';
+import { suggestedSize, releaseLane } from './labels.js';
 
 export const WAITING_MODE = 'waiting';
 export const SATURATED_MODE = 'saturated';
@@ -244,7 +244,7 @@ const host = (name, os, arch, cpu, cores, mem) => ({ hostname: name, os, arch, c
 
 const FIXTURES = {
   labels: () => {
-    const WANT = ['self-hosted', 'linux', 'x64', 'size-m'];
+    const WANT = ['self-hosted', 'linux', 'x64', 'large'];
     return {
       WANT, LANE_REPO: 'acme/web',
       MACHINES: [
@@ -252,11 +252,11 @@ const FIXTURES = {
         { id: 'm_lbls00000000002', display_name: 'build-1', host: host('build-1', 'linux', 'amd64', 'AMD EPYC 7B13', 4, 16) },
       ],
       RUNNERS: [
-        { machine: 0, name: 'big-1-a1', scope: 'acme/web', labels: [...LNX, 'size-m'], busy: true },
-        { machine: 0, name: 'big-1-b2', scope: 'acme/web', labels: [...LNX, 'size-m'], busy: true },
-        { machine: 1, name: 'build-1-c1', scope: 'acme/web', labels: [...LNX, 'size-s'], busy: false },
-        { machine: 1, name: 'build-1-c2', scope: 'acme/web', labels: [...LNX, 'size-s'], busy: false },
-        { machine: 1, name: 'build-1-c3', scope: 'acme/web', labels: [...LNX, 'size-s'], busy: false },
+        { machine: 0, name: 'big-1-a1', scope: 'acme/web', labels: [...LNX, 'large'], busy: true },
+        { machine: 0, name: 'big-1-b2', scope: 'acme/web', labels: [...LNX, 'large'], busy: true },
+        { machine: 1, name: 'build-1-c1', scope: 'acme/web', labels: [...LNX, 'size-s'], busy: false, managed: false },
+        { machine: 1, name: 'build-1-c2', scope: 'acme/web', labels: [...LNX, 'size-s'], busy: false, managed: false },
+        { machine: 1, name: 'build-1-c3', scope: 'acme/web', labels: [...LNX, 'size-s'], busy: false, managed: false },
       ],
       RUNNING: [[0, 'acme/web', 'CI', 'e2e', WANT, 1300, 1250], [1, 'acme/web', 'CI', 'build', WANT, 900, 870]],
       WAITING_AGES_S: [840, 610, 380, 120],
@@ -391,7 +391,8 @@ export function addConsent(w, hosts) {
     // Never for release jobs: a reserved runner matches, or a label is a release word.
     if ((g.reserved_possible || []).length || (g.matching || []).some(x => x.reserved) || g.labels.some(l => releaseLane(l))) continue;
     const owner = g.repo.split('/')[0];
-    const role = (g.ask.labels || [])[0] || 'ci';
+    const role = (g.ask.labels || [])[0];
+    if (!suggestedSize(role)) continue;
     const out = [];
     for (const m of hosts) {
       if (!m.idle || m.reserved || (m.pressure || []).length || (g.matching || []).some(x => x.machine_id === m.machine_id)) continue;
@@ -402,6 +403,7 @@ export function addConsent(w, hosts) {
       const reason = !m.orders ? 'provision_off' : !allowed ? 'repo_not_allowed' : !allowed.includes(role) ? 'role_not_allowed' : '';
       if (!reason) continue;
       const roles = reason === 'role_not_allowed' ? [...allowed, role] : [role];
+      if (!roles.every(suggestedSize)) continue;
       out.push({ machine_id: m.machine_id, machine: m.machine, reason, role, command: `sudo agentsmith agent provision allow ${g.repo} --labels ${roles.join(',')}` });
     }
     if (out.length) g.consent = out;
@@ -589,15 +591,10 @@ function machine(m, now, pic) {
     spark_t: hours.map(iso), cpu_spark: hours.map((t, i) => (busy ? 40 + (i % 5) * 6 : 5 + (i % 3))), mem_spark: sparkTo(hours, 45, m.latest ? (m.latest.mem_used / m.host.mem_total) * 100 : 45),
     disk_spark: sparkTo(hours, 37.5, m.latest ? (m.latest.disk_used / m.latest.disk_total) * 100 : 37.5),
   };
-  // No fixture machine takes runner orders yet (Machine.runner_orders, #192).
-  // With a consent suggestion for it, its command is the Overview row's.
+  // Mirror the server: use the waiting group's size suggestion or a template.
   const repo = rs.map(r => r.scope).find(s => /^[^/]+\/[^/]+$/.test(s || '')) || '';
-  // The suggestion only when its role is a label the machine's runners
-  // carry; else the <size> placeholder (the server's consentInfo.of).
-  const sug = suggestionFor(pic.waiting, m.id);
-  const own = sug && rs.some(r => r.labels.includes(sug.role));
   out.runner_orders = withSuggestion({ state: 'off', allow: [], ...(repo ? { repo } : {}),
-    allow_command: `sudo agentsmith agent provision allow ${repo || 'OWNER/REPO'} --labels <size>` }, own ? sug : null);
+    allow_command: `sudo agentsmith agent provision allow ${repo || 'OWNER/REPO'} --labels <size>` }, suggestionFor(pic.waiting, m.id));
   if (pm.cant) out.idle_cant_take = pm.cant;
   if (pm.labels.length) out.reserved_labels = pm.labels;
   if (pm.waiting) out.waiting = pm.waiting;
@@ -610,7 +607,7 @@ function machine(m, now, pic) {
 // fleet mock's answer (base) so the status line counts the same runners.
 export function waitingRepoRunners(repo, base, now) {
   const runners = RUNNERS.filter(r => r.scope.toLowerCase() === repo.toLowerCase()).map(r => ({
-    machine_id: MACHINES[r.machine].id, machine: MACHINES[r.machine].display_name, name: r.name, managed: true,
+    machine_id: MACHINES[r.machine].id, machine: MACHINES[r.machine].display_name, name: r.name, managed: r.managed !== false,
     status: 'online', busy: r.busy, labels: r.labels,
   }));
   return { ...base, runners, last_fleet_job_at: runners.some(r => r.busy) ? iso(now - 25 * S) : null };
@@ -662,7 +659,7 @@ export function waitingMachineDetail(id, now) {
   if (!m) return undefined;
   const base = machine(m, now, picture(now));
   const runnerList = RUNNERS.filter(r => MACHINES[r.machine] === m).map((r, i) => ({
-    root_hash: `${m.id.slice(-6)}${String(i).padStart(6, '0')}`, name: r.name, scope: r.scope, listener: true, busy: r.busy, managed: true,
+    root_hash: `${m.id.slice(-6)}${String(i).padStart(6, '0')}`, name: r.name, scope: r.scope, listener: true, busy: r.busy, managed: r.managed !== false,
     version: '2.321.0', labels: r.labels, machine_id: m.id, last_seen_at: iso(now - 4 * S), github_labels: r.labels, github_status: 'online',
   }));
   return { ...base, window: '24h', series: [], runner_list: runnerList, recent_jobs: LIVE.filter(j => j.machine_id === m.id) };

@@ -247,7 +247,9 @@ enroll or upgrade this machine.
                      with --join: accept the dashboard's runner orders for
                      these repos (owner/repo) or whole owners, comma-separated.
                      Written root-owned; allowing an owner trusts every repo
-                     admin in it. Prints what the machine will accept
+                     admin in it. New entries use the current default role (ci).
+                     To allow size roles, use agent provision allow with
+                     --labels size-s,size-m on the machine.
   --name NAME        display name for this machine on the dashboard
   --user NAME        as root, with --join: run the agent as this existing
                      account instead of the 'agentsmith' account the
@@ -1258,7 +1260,7 @@ join_machine() { # bin; sets $runner_failed
 		# the token's runner spec, so this failure was the runner only.
 		runner_failed=1
 		warn "this machine is enrolled, but creating its runner failed (see the error above)"
-		warn "installing the agent service anyway; add the runner later with: $bin runner add --repo OWNER/REPO --token -"
+		warn "installing the agent service anyway; add the runner later with: $bin runner add --repo OWNER/REPO --labels <size> --token - (replace <size> with size-s or size-m)"
 		return 0
 	fi
 	case "$join_rc" in
@@ -1316,7 +1318,7 @@ install_service() { # bin
 # enrolled, so a failure here warns with the command to run instead.
 allow_provisioning() {
 	if ! root_owned "$install_dir" || ! root_owned "$bin"; then
-		warn "runner orders were not allowed: that needs a root-owned agentsmith; run: sudo $bin agent provision allow ENTRY"
+		warn "runner orders were not allowed: that needs a root-owned agentsmith; run: sudo $bin agent provision allow ENTRY --labels <size> (replace <size> with the roles to allow, keeping any existing roles)"
 		return 0
 	fi
 	if [ "$(id -u)" != 0 ]; then
@@ -1329,7 +1331,7 @@ allow_provisioning() {
 	IFS=$old_ifs
 	for entry in "$@"; do
 		as_root /bin/sh -c "$root_script" sh exec "$install_dir" agentsmith "$want" agent provision allow "$entry" </dev/null >/dev/null ||
-			{ warn "could not allow runner orders for $entry; run: sudo $bin agent provision allow $entry"; return 0; }
+			{ warn "could not allow runner orders for $entry; run: sudo $bin agent provision allow $entry --labels <size> (replace <size> with the roles to allow, keeping any existing roles)"; return 0; }
 		case "$entry" in
 		*/*) ;;
 		*) say "note: allowing $entry trusts every repo admin in $entry; allow single repos ($entry/REPO) to trust fewer people" ;;
@@ -2139,7 +2141,7 @@ main() {
 				say "this machine is already enrolled with $server_url; upgrading its agent instead"
 				say "the join token was not used and will expire; no runner was created from it (agentsmith runner add does that)"
 				if [ -n "$provision_allow" ]; then
-					say "--provision-allow was not applied; to accept runner orders, run: sudo agentsmith agent provision allow $(printf '%s' "$provision_allow" | cut -d, -f1)"
+					say "--provision-allow was not applied; to accept runner orders, run: sudo agentsmith agent provision allow $(printf '%s' "$provision_allow" | cut -d, -f1) --labels <size> (replace <size> with the roles to allow, keeping any existing roles)"
 				fi
 				mode=upgrade
 			fi

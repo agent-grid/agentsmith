@@ -177,7 +177,7 @@ func ValidIndexes(idx []int, count int) bool {
 func Label(l string) bool { return l == Legacy || ruleLabelRE.MatchString(l) || RoleLabel(l) == nil }
 
 // RoleLabel checks the one optional capability/role label a new runner may
-// carry besides rule labels (e.g. overflow-ci). It is validated, never free
+// carry besides rule labels (e.g. size-m). It is validated, never free
 // text: ^[a-z][a-z0-9-]{1,31}$, not a default label, containing none of
 // release, sign, deploy or publish. The server also refuses machine and
 // repo names and reserved runners' labels, which only it knows.
@@ -187,7 +187,7 @@ func RoleLabel(l string) error {
 	case !roleLabelRE.MatchString(l):
 		return errors.New("a role label must be 2 to 32 characters: a lower-case letter, then lower-case letters, digits or '-'")
 	case ruleLabelRE.MatchString(l) || l == Legacy:
-		return errors.New("labels starting with as- and the label agentsmith are set by Agent Smith itself; pick a role name such as ci")
+		return errors.New("labels starting with as- and the label agentsmith are set by Agent Smith itself; pick a role label such as size-s")
 	case defaultLabels[low]:
 		return fmt.Errorf("%q is one of GitHub's default labels, which every runner already has", l)
 	}

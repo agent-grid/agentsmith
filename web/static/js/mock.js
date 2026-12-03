@@ -835,8 +835,8 @@ function overview(q, mode) {
 // and online runners of serving machines (mock_waiting.classify).
 // only: a project filter (a Set of repos) or null: only its jobs wait.
 // Runner orders per mock machine (#192): mini-1 takes orders for acme/api
-// with the role ci; the others take none.
-const MOCK_ORDERS = { 'm-7f3a1c20': { 'acme/api': ['ci'] } };
+// with the role size-s; the others take none.
+const MOCK_ORDERS = { 'm-7f3a1c20': { 'acme/api': ['size-s'] } };
 function runnerOrdersOf(data, m, now) {
   const allow = MOCK_ORDERS[m.id] || {};
   const scopes = data.runners.filter(r => runnerMachine(r) === m && /^[^/]+\/[^/]+$/.test(r.scope || '')).map(r => r.scope);
@@ -849,11 +849,7 @@ function runnerOrdersOf(data, m, now) {
     allow_command: `sudo agentsmith agent provision allow ${repo || 'OWNER/REPO'} --labels ${roles.length ? roles.join(',') : '<size>'}`,
     deny_commands: entries.map(e => `sudo agentsmith agent provision deny ${e.entry}`),
   };
-  // The suggestion only when its role is a label the machine's runners
-  // carry (the server's consentInfo.of).
-  const sug = suggestionFor(waitingPicture(data, now).waiting, m.id);
-  const own = sug && data.runners.some(r => runnerMachine(r) === m && (r.labels || []).includes(sug.role));
-  return withSuggestion(o, own ? sug : null);
+  return withSuggestion(o, suggestionFor(waitingPicture(data, now).waiting, m.id));
 }
 
 // Consent suggestions for each waiting group (WaitingGroup.consent).

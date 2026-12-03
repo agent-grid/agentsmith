@@ -3,12 +3,9 @@
 // the exact command (repo form, never the owner form) and how to undo it.
 import { h } from './dom.js';
 import * as kit from './kit/index.js';
-import { INVALID_ENTRY, safeProvisionCommand, provisionDeny, validRepo, roleError } from './labels.js';
+import { INVALID_ENTRY, safeProvisionCommand, provisionDeny, validRepo, provisionSizeTemplate, SIZE_HINT, suggestedSize } from './labels.js';
 
-// <size>: the label the allow command adds when the machine has none of its
-// own to suggest: a size (size-s, size-m), never a vendor or infrastructure
-// name. Pasted as it is, the shell refuses it.
-const SIZE = '<size>';
+const SIZE = SIZE_HINT;
 const PLACEHOLDER_ALLOW = `sudo agentsmith agent provision allow OWNER/REPO --labels ${SIZE}`;
 const PLACEHOLDER_DENY = 'sudo agentsmith agent provision deny OWNER/REPO';
 // checked: a server-sent provision command, re-checked (the placeholders
@@ -16,11 +13,10 @@ const PLACEHOLDER_DENY = 'sudo agentsmith agent provision deny OWNER/REPO';
 function checked(cmd) {
   if (cmd === PLACEHOLDER_ALLOW || cmd === PLACEHOLDER_DENY) return cmd;
   const s = String(cmd || '');
-  if (s.endsWith(` --labels ${SIZE}`)) {
-    const head = s.slice(0, -` --labels ${SIZE}`.length);
-    return /^sudo agentsmith agent provision allow \S+$/.test(head) && safeProvisionCommand(head) === head ? s : '';
-  }
-  return safeProvisionCommand(s);
+  const allow = /^sudo agentsmith agent provision allow (\S+) --labels (\S+)$/.exec(s);
+  if (!allow) return s.startsWith('sudo agentsmith agent provision deny ') ? safeProvisionCommand(s) : '';
+  if (allow[2] === SIZE) return provisionSizeTemplate(allow[1]) === s ? s : '';
+  return allow[2].split(',').every(suggestedSize) ? safeProvisionCommand(s) : '';
 }
 
 // poolLabels: the labels GitHub gives every runner on a host of this OS and
@@ -32,13 +28,9 @@ export function poolLabels(host) {
 }
 const box = (cmd, opts) => (checked(cmd) ? kit.commandBox({ ...opts, text: cmd }) : h('p', { class: 'small msg warn' }, INVALID_ENTRY));
 
-// ordersShort is the Machines row's line, whole without its tip yet short
-// enough for the column at 1280 px: "Watch only: takes no new runners from
-// the dashboard", "Accepts new runners from the dashboard · acme/web". The
-// tip and the machine page say it in full.
+// The Machines row shows the full watch-only state and summarizes enabled entries.
 export function ordersShort(o) {
   if (!o) return '';
-  if (o.state === 'off') return 'Watch only: takes no new runners from the dashboard';
   if (o.state !== 'on') return ordersWords(o);
   const n = (o.allow || []).length;
   return `Accepts new runners from the dashboard · ${n === 1 ? o.allow[0].entry : `${n} entries`}`;
@@ -53,7 +45,7 @@ export function ordersSentence(o) {
     case 'root':
       return "Watch only: this machine's agent runs as root, so it doesn't accept new runners from the dashboard.";
     case 'too_old':
-      return 'This machine can\'t take runner orders until its agent is upgraded.';
+      return ordersWords(o) + '.';
     default:
       return "Watch only: this machine doesn't accept new runners from the dashboard yet. A person at the machine has to allow it first.";
   }
@@ -61,7 +53,7 @@ export function ordersSentence(o) {
 
 // ordersWords is the full state, in words that need no tip: "Watch only:
 // this machine doesn't accept new runners from the dashboard", "Accepts new
-// runners from the dashboard for acme/web: roles ci, overflow-ci".
+// runners from the dashboard for acme/web: roles size-s, size-m".
 export function ordersWords(o) {
   if (!o) return '';
   switch (o.state) {
@@ -85,7 +77,9 @@ export function ordersHelp(o, { id, lead = true, pool = [] } = {}) {
   if (!o || o.state === 'root' || o.state === 'too_old') return [];
   if (o.invalid) return [h('p', { class: 'small msg warn' }, `This ${INVALID_ENTRY}, so no command is shown. Check the allowlist on the machine: agentsmith agent provision list.`)];
   if (o.roles_full) return [h('p', { class: 'small msg warn' }, `This machine already has the maximum of 8 roles for ${o.repo}, so it can't also take ${o.role}: remove one on the machine first.`)];
-  const out = [
+  const out = o.state === 'on' && !o.allow_command ? [
+    h('p', { class: 'small' }, 'To add a size label, update the allowlist on this machine and keep its existing roles. Use agentsmith agent provision list to see them.'),
+  ] : [
     h('p', { class: 'small' }, o.state === 'on'
       ? 'To allow another repo or role, run this on the machine as root. --labels lists every role the repo accepts:'
       : lead ? 'The dashboard can add runners to this machine only after a person at the machine allows it. On the machine, as root:' : 'On the machine, as root:'),
@@ -120,12 +114,12 @@ export function consentWords(c, repo) {
 
 // addRunnersLink: after consent the runners still need adding (slot 2 on
 // #205): a link to the existing flow, never an automatic add.
-// role prefills the dialog's role label (the suggestion's, e.g. mac-ci).
+// role prefills the dialog's role label (the suggestion's, e.g. size-m).
 export function addRunnersLink(repo, role) {
   const r = String(repo || '').toLowerCase();
   if (!validRepo(r)) return null;
   const [owner, name] = r.split('/');
-  const q = role && !roleError(role) ? `&role=${encodeURIComponent(role)}` : '';
+  const q = suggestedSize(role) ? `&role=${encodeURIComponent(role)}` : '';
   return h('div', { class: 'small consent-then' }, 'Then add the runners: ',
     h('a', { href: `#/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}?fleet=1${q}` }, `Repos → ${r} → Run this repo on my fleet`));
 }
@@ -133,7 +127,7 @@ export function addRunnersLink(repo, role) {
 // consentLines: at most max machines, each its words and the command, then
 // one link to add the runners once a machine allows it.
 export function consentLines(g, max = 2) {
-  const shown = (g.consent || []).slice(0, max);
+  const shown = (g.consent || []).filter(c => suggestedSize(c.role)).slice(0, max);
   const lines = shown.map((c, i) =>
     h('div', { class: 'consent-line' }, h('span', { class: 'small' }, consentWords(c, g.repo)),
       c.reason === 'roles_full' ? null : box(c.command, { label: `Copy the allow command for ${c.machine}`, id: `consent-${c.machine_id}-${i}` })));

@@ -234,7 +234,7 @@ type ProvisionOrder struct {
 	Kind              string    `json:"kind"`                         // ProvisionAdd | ProvisionRemove
 	Repo              string    `json:"repo"`                         // owner/repo
 	Count             int       `json:"count,omitempty"`              // add: 1–8
-	Labels            []string  `json:"labels,omitempty"`             // add: "as-<slug>" rule labels and at most one role label (e.g. "overflow-ci"); "agentsmith" from older servers is still accepted
+	Labels            []string  `json:"labels,omitempty"`             // add: "as-<slug>" rule labels and at most one role label (e.g. "size-m"); "agentsmith" from older servers is still accepted
 	RunnerIndexes     []int     `json:"runner_indexes,omitempty"`     // add: n for each runner <os>-<arch>-<n>, Count distinct values in 1–9999; absent from older servers
 	RunnerName        string    `json:"runner_name,omitempty"`        // remove: one runner this agent created by an order
 	RegistrationToken string    `json:"registration_token,omitempty"` // add: until the first report
@@ -527,8 +527,8 @@ const (
 type WaitingConsent struct {
 	MachineID string `json:"machine_id"`
 	Machine   string `json:"machine"`
-	Reason    string `json:"reason"` // Consent*
-	Role      string `json:"role"`
+	Reason    string `json:"reason"`  // Consent*
+	Role      string `json:"role"`    // an explicit size-s or size-m requested by the waiting jobs
 	Command   string `json:"command"` // sudo agentsmith agent provision allow OWNER/REPO --labels …
 }
 
@@ -871,8 +871,9 @@ type RunnerOrders struct {
 	// AllowCommand: sudo agentsmith agent provision allow OWNER/REPO
 	// --labels <size>, always the repo form. Repo is the repo it names, ""
 	// when the command shows the OWNER/REPO placeholder. <size> stands in
-	// for the label when the machine has none to suggest: never a vendor
-	// or infrastructure name, nor a label its runners don't carry.
+	// for a size the owner chooses. A concrete suggestion uses only size-s
+	// or size-m. Existing allowlists with other roles are shown under Allow
+	// and edited on the machine without a suggested command.
 	AllowCommand string `json:"allow_command"`
 	Repo         string `json:"repo,omitempty"`
 	// DenyCommands undo it: one provision deny per allowlist entry.
@@ -882,8 +883,8 @@ type RunnerOrders struct {
 	// command built from it.
 	Invalid bool `json:"invalid,omitempty"`
 	// Role: the role the allow command adds, "" with <size>. When jobs
-	// wait that this idle machine could take and its runners already carry
-	// the suggested role, the command, repo and role are the waiting
+	// wait that this idle machine could host with the requested size, the
+	// command, repo and role are the waiting
 	// group's consent suggestion (WaitingConsent), so the Machines tip and
 	// the Overview row say the same.
 	Role string `json:"role,omitempty"`

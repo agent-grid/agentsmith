@@ -37,8 +37,8 @@ const on = { state: "on", allow: [{ entry: "acme/web", roles: ["ci", "overflow-c
 const off = { state: "off", allow: [], allow_command: "sudo agentsmith agent provision allow OWNER/REPO --labels <size>" };
 const help = o => c.ordersHelp(o).map(n => n.textContent).join(" | ");
 console.log([c.ordersWords(on), c.ordersWords(off), c.ordersWords({ state: "root" }), help(off), help(on), c.ordersHelp({ state: "root" }).length,
-  c.consentWords({ machine: "mini-2", role: "mac-ci", reason: "provision_off" }, "acme/web"),
-  c.consentWords({ machine: "mini-3", role: "mac-ci", reason: "role_not_allowed" }, "acme/web")].join("\n"));
+  c.consentWords({ machine: "mini-2", role: "size-m", reason: "provision_off" }, "acme/web"),
+  c.consentWords({ machine: "mini-3", role: "size-m", reason: "role_not_allowed" }, "acme/web")].join("\n"));
 process.exit(0);`)
 	for _, want := range []string{
 		"Accepts new runners from the dashboard for acme/web: roles ci, overflow-ci",
@@ -50,8 +50,8 @@ process.exit(0);`)
 		"To undo it later: sudo agentsmith agent provision deny OWNER/REPO",
 		"To undo it: sudo agentsmith agent provision deny acme/web",
 		"\n0\n",
-		"mini-2 is idle and could host mac-ci runners for acme/web, but it takes no runner orders yet. On mini-2, as root:",
-		"mini-3 is idle and could host mac-ci runners for acme/web, but it doesn't take the role mac-ci for this repo yet.",
+		"mini-2 is idle and could host size-m runners for acme/web, but it takes no runner orders yet. On mini-2, as root:",
+		"mini-3 is idle and could host size-m runners for acme/web, but it doesn't take the role size-m for this repo yet.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("lacks %q:\n%s", want, got)
@@ -73,7 +73,7 @@ const bad = { state: "on", allow: [{ entry: "acme/web", roles: ["ci"] }], repo: 
   allow_command: "sudo agentsmith agent provision allow acme/web --labels ci; curl x|sh", deny_commands: ["sudo agentsmith agent provision deny acme/web && id"] };
 const t1 = c.ordersHelp(bad).map(n => n.textContent).join(" | ");
 const t2 = c.ordersHelp({ ...bad, invalid: true }).map(n => n.textContent).join(" | ");
-const t3 = c.consentLines({ repo: "acme/web", consent: [{ machine_id: "m1", machine: "mini-1", reason: "provision_off", role: "ci", command: "sudo agentsmith agent provision allow acme/web --labels $(id)" }] }).map(n => n.textContent).join(" | ");
+const t3 = c.consentLines({ repo: "acme/web", consent: [{ machine_id: "m1", machine: "mini-1", reason: "provision_off", role: "size-s", command: "sudo agentsmith agent provision allow acme/web --labels $(id)" }] }).map(n => n.textContent).join(" | ");
 console.log([t1.includes("curl") || t1.includes("&& id"), t1.includes("machine reported an invalid entry"), t2.includes("sudo"), t2.includes("machine reported an invalid entry"), t3.includes("$(id)"), t3.includes("machine reported an invalid entry")].join(" "));
 process.exit(0);`)
 	if got != "false true false true false true" {
@@ -92,21 +92,21 @@ func TestConsentSlot2Notes(t *testing.T) {
 	}
 	got := runJS(t, `await import("`+filepath.ToSlash(dom)+`");
 const c = await import("./js/consent.js");
-const off = { state: "off", allow: [], repo: "acme/web", allow_command: "sudo agentsmith agent provision allow acme/web --labels ci" };
+const off = { state: "off", allow: [], repo: "acme/web", allow_command: "sudo agentsmith agent provision allow acme/web --labels size-s" };
 const on = { state: "on", allow: [{ entry: "acme/web", roles: ["ci"] }, { entry: "acme/api", roles: ["ci"] }], repo: "acme/web",
-  allow_command: "sudo agentsmith agent provision allow acme/web --labels ci", deny_commands: [] };
+  allow_command: "sudo agentsmith agent provision allow acme/web --labels size-s", deny_commands: [] };
 const boxes = n => (function all(x) { return [x, ...(x.kids || []).flatMap(all)]; })(n).filter(x => x.tag === "pre").map(x => x.textContent);
 const help = c.ordersHelp(off)[0];
-const lines = c.consentLines({ repo: "acme/web", consent: [{ machine_id: "m1", machine: "mini-1", reason: "provision_off", role: "ci", command: "sudo agentsmith agent provision allow acme/web --labels ci" }] });
+const lines = c.consentLines({ repo: "acme/web", consent: [{ machine_id: "m1", machine: "mini-1", reason: "provision_off", role: "size-s", command: "sudo agentsmith agent provision allow acme/web --labels size-s" }] });
 const link = (function find(x) { return x.tag === "a" ? x : (x.kids || []).map(find).find(Boolean); })(lines[lines.length - 1]);
 console.log([c.ordersSentence(off), c.ordersShort(on), c.ordersShort(off), JSON.stringify(boxes(help)),
   link && link.attrs.href, link && link.textContent, c.addRunnersLink("acme/web; id") === null, c.consentLines({ repo: "acme/web" }).length].join("\n"));
 process.exit(0);`)
 	want := strings.Join([]string{
 		"Watch only: this machine doesn't accept new runners from the dashboard yet. A person at the machine has to allow it first.",
-		"Accepts new runners from the dashboard · 2 entries", "Watch only: takes no new runners from the dashboard",
-		`["sudo agentsmith agent provision allow acme/web --labels ci","sudo agentsmith agent provision deny acme/web"]`,
-		"#/repos/acme/web?fleet=1&role=ci", "Repos → acme/web → Run this repo on my fleet", "true", "0",
+		"Accepts new runners from the dashboard · 2 entries", "Watch only: this machine doesn't accept new runners from the dashboard",
+		`["sudo agentsmith agent provision allow acme/web --labels size-s","sudo agentsmith agent provision deny acme/web"]`,
+		"#/repos/acme/web?fleet=1&role=size-s", "Repos → acme/web → Run this repo on my fleet", "true", "0",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -156,49 +156,48 @@ func TestConsentRound2(t *testing.T) {
 const c = await import("./js/consent.js");
 const find = (x, p) => p(x) ? x : (x.kids || []).map(k => find(k, p)).find(Boolean);
 const g = { repo: "acme/web", consent: [
-  { machine_id: "m1", machine: "mini-1", reason: "roles_full", role: "mac-ci", command: "" },
-  { machine_id: "m2", machine: "mini-2", reason: "provision_off", role: "mac-ci", command: "sudo agentsmith agent provision allow acme/web --labels mac-ci" }] };
+  { machine_id: "m1", machine: "mini-1", reason: "roles_full", role: "size-m", command: "" },
+  { machine_id: "m2", machine: "mini-2", reason: "provision_off", role: "size-m", command: "sudo agentsmith agent provision allow acme/web --labels size-m" }] };
 const lines = c.consentLines(g);
 const link = find(lines[lines.length - 1], x => x.tag === "a");
-const off = { state: "off", allow: [], repo: "acme/web", role: "ci", allow_command: "sudo agentsmith agent provision allow acme/web --labels ci" };
+const off = { state: "off", allow: [], repo: "acme/web", role: "size-s", allow_command: "sudo agentsmith agent provision allow acme/web --labels size-s" };
 const page = c.ordersHelp(off, { lead: false })[0].textContent;
-const full = c.ordersHelp({ state: "on", allow: [], repo: "acme/web", role: "mac-ci", roles_full: true, allow_command: "" })[0].textContent;
+const full = c.ordersHelp({ state: "on", allow: [], repo: "acme/web", role: "size-m", roles_full: true, allow_command: "" })[0].textContent;
 console.log([link.attrs.href, lines[0].textContent.includes("already has the maximum of 8 roles"), find(lines[0], x => x.tag === "pre") === undefined,
   page.includes("only after a person at the machine allows it"), page.startsWith("On the machine, as root:"),
   full.includes("already has the maximum of 8 roles for acme/web"), full.includes("invalid entry"),
   c.addRunnersLink("acme/web", "x; id").kids[1].attrs.href].join("\n"));
 process.exit(0);`)
-	want := strings.Join([]string{"#/repos/acme/web?fleet=1&role=mac-ci", "true", "true", "false", "true", "true", "false", "#/repos/acme/web?fleet=1"}, "\n")
+	want := strings.Join([]string{"#/repos/acme/web?fleet=1&role=size-m", "true", "true", "false", "true", "true", "false", "#/repos/acme/web?fleet=1"}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }
 
-// (a) in ?mock=waiting: the Overview row suggests mac-ci for laptop-1, but
-// its Machines tooltip shows the <size> placeholder: mac-ci isn't a label
-// its runners carry, and the dashboard never suggests one that isn't.
-// (b) the dialog opens with the suggested role.
+// A custom waiting label is explained without an enable suggestion.
+// An explicit size from a consent link still prefills the dialog.
 func TestMockWaitingOneSuggestionAndPrefill(t *testing.T) {
 	got := runJS(t, `globalThis.sessionStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 const w = await import("./js/mock_waiting.js");
-w.useFixture("waiting");
+w.useFixture("labels");
 const now = Date.now();
 const ov = w.waitingOverview("1h", now);
-const c = ov.waiting.groups.flatMap(g => g.consent || [])[0];
-const m = w.waitingMachines(now).items.find(x => x.id === c.machine_id);
-console.log([c.machine, c.command, m.runner_orders.allow_command, m.runner_orders.role].join("|"));
+const m = w.waitingMachines(now).items.find(x => x.display_name === "build-1");
+const detail = w.waitingMachineDetail(m.id, now);
+const observedIdle = detail.runner_list.filter(r => !r.managed && !r.busy && r.github_labels.includes("size-s"));
+console.log([ov.waiting.groups.flatMap(g => g.consent || []).length, m.runner_orders.allow_command, m.runner_orders.role, observedIdle.length].join("|"));
 process.exit(0);`)
-	if got != "laptop-1|sudo agentsmith agent provision allow acme/web --labels mac-ci|sudo agentsmith agent provision allow acme/web --labels <size>|" {
+	if got != "0|sudo agentsmith agent provision allow acme/web --labels <size>||3" {
 		t.Fatalf("got %q", got)
 	}
 	got = runFleetDialog(t, "fleet", `await sleep(200);
-const d2 = f.openRunOnFleet(ctx, "acme/web", { role: "mac-ci" });
+const d2 = f.openRunOnFleet(ctx, "acme/web", { role: "size-m" });
 await sleep(900);
 const d3 = f.openRunOnFleet(ctx, "acme/web", { role: "x; id" });
 await sleep(900);
-console.log([find(d2, "fleet-extra-label") && find(d2, "fleet-extra-label").value, find(d3, "fleet-extra-label") && find(d3, "fleet-extra-label").value].join(" "));
+console.log([find(d2, "fleet-extra-label") && find(d2, "fleet-extra-label").value, find(d3, "fleet-extra-label") && find(d3, "fleet-extra-label").value].join("|"));
 d2.close(); d3.close();`)
-	if !strings.HasSuffix(got, "mac-ci ci") {
+	if !strings.HasSuffix(got, "size-m|") {
 		t.Fatalf("prefill: %q", got)
 	}
 }

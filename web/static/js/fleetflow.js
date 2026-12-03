@@ -17,7 +17,7 @@ import { lucide } from './icons/lucide.js';
 import * as kit from './kit/index.js';
 import { confirmPassword } from './confirmpw.js';
 import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from './ghstate.js';
-import { ROLE_RULE, roleError, DEFAULT_ROLE, INVALID_ENTRY, provisionAllow, safeProvisionCommand, safeRunsOn } from './labels.js';
+import { ROLE_RULE, roleError, DEFAULT_ROLE, INVALID_ENTRY, provisionSizeTemplate, safeProvisionCommand, safeRunsOn } from './labels.js';
 
 // timing.poll is how often the dialog re-reads; tests shorten it.
 export const timing = { poll: 3000 };
@@ -25,7 +25,7 @@ const MAX_COUNT = 8;
 const enc = encodeURIComponent;
 
 // The allow command for repo, '' when repo isn't a valid owner/repo.
-export const allowCommand = repo => provisionAllow(String(repo || '').toLowerCase());
+export const allowCommand = repo => provisionSizeTemplate(String(repo || '').toLowerCase());
 
 // A copy box for a provision command, or the fixed line when it can't be
 // built safely.
@@ -266,7 +266,7 @@ export function tokenNote(req) {
 
 // role: a role to prefill (the consent suggestion's link), checked first.
 export function openRunOnFleet(ctx, repo, { opener, role } = {}) {
-  const presetRole = role && !roleError(role) ? role : DEFAULT_ROLE;
+  const presetRole = role && !roleError(role) ? role : '';
   const close = h('button', { class: 'btn icon dlg-x', type: 'button', 'aria-label': 'Close', title: 'Close' }, lucide('x'));
   const head = h('div', { class: 'row dlg-head' }, h('h2', null, 'Run this repo on my fleet'), h('span', { class: 'spacer', style: 'flex:1' }), close);
   const body = h('div', { class: 'dlg-body fleet-flow' }, kit.emptyState({ text: 'Loading machines…', inline: true }));
@@ -371,6 +371,7 @@ export function openRunOnFleet(ctx, repo, { opener, role } = {}) {
       h('h3', null, 'Step 0 · Allow provisioning on the machine'),
       h('p', { class: 'small' }, `Run this once on each machine below. Agent Smith can only add runners for repos the machine allows; the dashboard can't change that list.`),
       commandOrInvalid(allowCommand(repo), { label: 'Copy command', id: 'fleet-allow' }),
+      h('p', { class: 'small muted' }, 'Replace <size> with size-s or size-m. Enter the same label when adding the runners.'),
       h('p', { class: 'small muted' }, `Still needed on: ${needAllow.map(m => m.name).join(', ')}. They turn eligible on their next heartbeat.`))] : []));
     // Rows: only new or changed ones are built; the others keep their nodes.
     const shown = new Map([...form.rows].map(([id, r]) => [id, r.sig]));
@@ -444,7 +445,7 @@ export function openRunOnFleet(ctx, repo, { opener, role } = {}) {
         h('p', { class: 'small muted' }, 'Used once to check the repo and create one registration token per machine, then dropped. Never stored unless you tick Remember.'));
     }
     const extra = h('input', { type: 'text', id: 'fleet-extra-label', autocomplete: 'off', spellcheck: 'false', maxlength: 32,
-      value: presetRole, placeholder: DEFAULT_ROLE, 'aria-describedby': 'fleet-extra-rule' });
+      value: presetRole, placeholder: 'size-s', 'aria-describedby': 'fleet-extra-rule' });
     fields.push(h('label', { class: 'field' }, 'Role label', extra),
       h('p', { class: 'small muted', id: 'fleet-extra-rule' }, ROLE_RULE,
         ' New runners also get self-hosted, their OS and their arch, and are named like linux-arm64-3.'));
@@ -672,7 +673,7 @@ export function setupSteps(s) {
     { key: 'github', done: s.github, text: 'Connect GitHub', href: CONNECT_HREF },
     { key: 'machine', done: s.machine, text: 'Add a machine', href: ADD_MACHINE_HREF },
     { key: 'runners', done: s.runners, text: 'Add runners to a repo', href: '#/repos', hint: s.provision_allowed ? '' : 'first allow provisioning on a machine' },
-    { key: 'job', done: s.job, text: 'Run a job', href: '#/repos', hint: 'commit a workflow with runs-on: [self-hosted, <OS>, <arch>, ci]' },
+    { key: 'job', done: s.job, text: 'Run a job', href: '#/repos', hint: 'commit a workflow with the pool labels and the role your runners carry' },
   ];
 }
 
