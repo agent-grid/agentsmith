@@ -51,7 +51,7 @@ func CreateWindowsPrivateFile(path string, access uint32) (windows.Handle, error
 		return windows.InvalidHandle, err
 	}
 	sa := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
-	handle, err := windows.CreateFile(name, access|windows.READ_CONTROL, 0, &sa,
+	handle, err := windows.CreateFile(name, access|windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES, 0, &sa,
 		windows.CREATE_NEW, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
 		return windows.InvalidHandle, err
@@ -122,19 +122,29 @@ func windowsPrivatePath(path string) (*uint16, error) {
 	return windows.UTF16PtrFromString(`\\?\` + abs)
 }
 
-func checkWindowsPrivateObject(handle windows.Handle, user string, directory bool) error {
+func windowsDiskObject(handle windows.Handle, directory bool) (windows.ByHandleFileInformation, error) {
+	var info windows.ByHandleFileInformation
 	kind, err := windows.GetFileType(handle)
+	if err != nil {
+		return info, err
+	}
+	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
+		return info, err
+	}
+	isDir := info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0
+	if kind != windows.FILE_TYPE_DISK || info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || isDir != directory {
+		return info, errors.New("unexpected file type or reparse point")
+	}
+	return info, nil
+}
+
+func checkWindowsPrivateObject(handle windows.Handle, user string, directory bool) error {
+	info, err := windowsDiskObject(handle, directory)
 	if err != nil {
 		return err
 	}
-	var info windows.ByHandleFileInformation
-	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
-		return err
-	}
-	isDir := info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0
-	if kind != windows.FILE_TYPE_DISK || info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 ||
-		isDir != directory || (!directory && info.NumberOfLinks != 1) {
-		return errors.New("expected a regular private object without reparse points or file hard links")
+	if !directory && info.NumberOfLinks != 1 {
+		return errors.New("the file must have exactly one hard link")
 	}
 	var volumeFlags uint32
 	if err := windows.GetVolumeInformationByHandle(handle, nil, 0, nil, nil, &volumeFlags, nil, 0); err != nil {
