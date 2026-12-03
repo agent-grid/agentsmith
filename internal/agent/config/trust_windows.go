@@ -9,8 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"unsafe"
 
+	"github.com/agent-grid/agentsmith/internal/platform"
 	"golang.org/x/sys/windows"
 )
 
@@ -307,33 +307,6 @@ func windowsPrivateSID(sid, agent string) bool {
 }
 
 func readWindowsACE(acl *windows.ACL, index uint32) (windowsACE, error) {
-	var raw *windows.ACCESS_ALLOWED_ACE
-	if err := windows.GetAce(acl, index, &raw); err != nil {
-		return windowsACE{}, err
-	}
-	if raw == nil {
-		return windowsACE{}, errors.New("missing DACL ACE")
-	}
-	header := raw.Header
-	if header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE && header.AceType != windows.ACCESS_DENIED_ACE_TYPE {
-		return windowsACE{}, fmt.Errorf("unsupported DACL ACE type %d", header.AceType)
-	}
-	// A basic allow/deny ACE stores its SID immediately after the access
-	// mask. Check the SID header and its subauthority count before reading.
-	const sidOffset = int(unsafe.Offsetof(windows.ACCESS_ALLOWED_ACE{}.SidStart))
-	const sidHeaderSize = 8
-	size := int(header.AceSize)
-	if size < sidOffset+sidHeaderSize {
-		return windowsACE{}, errors.New("truncated DACL ACE SID")
-	}
-	data := unsafe.Slice((*byte)(unsafe.Pointer(raw)), size)
-	// Basic ACEs have no trailing payload. Refuse extra bytes as well as truncation.
-	if size != sidOffset+sidHeaderSize+4*int(data[sidOffset+1]) {
-		return windowsACE{}, errors.New("invalid DACL ACE SID length")
-	}
-	sid := (*windows.SID)(unsafe.Pointer(&raw.SidStart))
-	if !sid.IsValid() {
-		return windowsACE{}, errors.New("invalid DACL ACE SID")
-	}
-	return windowsACE{sid.String(), header.AceType, header.AceFlags, uint32(raw.Mask)}, nil
+	sid, kind, flags, mask, err := platform.WindowsBasicACE(acl, index)
+	return windowsACE{sid: sid, kind: kind, flags: flags, mask: mask}, err
 }

@@ -31,6 +31,10 @@ type installFileID struct {
 }
 
 func scopedSCMEntry(parent windows.Handle, name string, access, disposition uint32, dir bool, sd *windows.SECURITY_DESCRIPTOR) (windows.Handle, error) {
+	return openSCMEntry(parent, name, access, disposition, dir, sd, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
+}
+
+func openSCMEntry(parent windows.Handle, name string, access, disposition uint32, dir bool, sd *windows.SECURITY_DESCRIPTOR, share uint32) (windows.Handle, error) {
 	if !filepath.IsLocal(name) || name == "." || name == ".." || strings.ContainsAny(name, `\/:*?"<>|`) ||
 		strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
 		return 0, errors.New("invalid Windows service directory entry")
@@ -53,7 +57,7 @@ func scopedSCMEntry(parent windows.Handle, name string, access, disposition uint
 	var status windows.IO_STATUS_BLOCK
 	err = windows.NtCreateFile(&handle, access|windows.SYNCHRONIZE|windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES,
 		&attrs, &status, nil, 0,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, disposition, opts, 0, 0)
+		share, disposition, opts, 0, 0)
 	if err != nil {
 		if nt, ok := err.(windows.NTStatus); ok {
 			return 0, nt.Errno()
