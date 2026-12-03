@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -49,7 +50,20 @@ func TestOpenMemoryAndDefaults(t *testing.T) {
 }
 
 func TestOpenFilePermissionsAndReopen(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "data dir?x=1#y%z")
+	t.Run("portable filename", func(t *testing.T) {
+		testOpenFilePermissionsAndReopen(t, "data dir#y%z")
+	})
+	t.Run("question mark in filename", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows filenames cannot contain a question mark")
+		}
+		testOpenFilePermissionsAndReopen(t, "data dir?x=1#y%z")
+	})
+}
+
+func testOpenFilePermissionsAndReopen(t *testing.T, name string) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), name)
 	path := filepath.Join(dir, "agentsmith.db")
 	s, err := Open(path)
 	if err != nil {
@@ -65,11 +79,11 @@ func TestOpenFilePermissionsAndReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("db mode = %v, want 0600", fi.Mode().Perm())
 	}
 	di, _ := os.Stat(dir)
-	if di.Mode().Perm() != 0o700 {
+	if runtime.GOOS != "windows" && di.Mode().Perm() != 0o700 {
 		t.Fatalf("dir mode = %v, want 0700", di.Mode().Perm())
 	}
 
