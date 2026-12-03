@@ -218,4 +218,8 @@ tr.row-new > td { animation: row-new 4s ease-out; }
 @media (max-width: 520px) {
   .machine-job-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
   .machine-job-stats div:first-child { grid-column: 1 / -1; }
+  .machine-jobs-table table.t { table-layout: fixed; }
+  .machine-jobs-table table.t :is(th, td) { padding-inline: 6px; }
+  .machine-jobs-table table.t :is(th, td):nth-child(n + 3) { display: none; }
+  .machine-jobs-table table.t td.trunc { white-space: normal; overflow-wrap: anywhere; }
 }

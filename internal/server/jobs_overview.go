@@ -355,25 +355,20 @@ func overviewSeries(from time.Time, d time.Duration, starts map[int]int, samples
 
 // machineJobHistory uses the same attributed jobs for the count and the recent list.
 func (s *Server) machineJobHistory(ctx context.Context, machineID string, from, to time.Time) ([]api.Job, api.MachineJobStats, error) {
-	const recentLimit = 20
-	records, err := s.Store.QueryJobs(ctx, store.JobQuery{Machine: machineID, StartedFrom: from, StartedTo: to})
+	window, err := s.Store.MachineJobHistory(ctx, machineID, from, to, 20)
 	if err != nil {
 		return nil, api.MachineJobStats{}, err
 	}
-	durations := make([]float64, 0, len(records))
-	for _, record := range records {
-		if record.DurationS != nil {
-			durations = append(durations, *record.DurationS)
-		}
-	}
+	durations := window.Durations
+	slices.Sort(durations)
 	stats := api.MachineJobStats{
-		Started: len(records), Timed: len(durations),
+		Started: window.Started, Timed: len(durations),
 		DurationMeanS: analytics.Mean(durations),
-		DurationP50S:  analytics.Percentile(durations, .50),
-		DurationP95S:  analytics.Percentile(durations, .95),
-		DurationP99S:  analytics.Percentile(durations, .99),
+		DurationP50S:  analytics.SortedPercentile(durations, .50),
+		DurationP95S:  analytics.SortedPercentile(durations, .95),
+		DurationP99S:  analytics.SortedPercentile(durations, .99),
 	}
-	return jobItems(records[:min(len(records), recentLimit)]), stats, nil
+	return jobItems(window.Recent), stats, nil
 }
 
 func jobItems(records []store.JobRecord) []api.Job {

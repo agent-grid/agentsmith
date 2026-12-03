@@ -273,7 +273,7 @@ function jobsPanel(m, win) {
   const stats = m.job_stats || {};
   const windowLabel = WIN_WORDS[win] || `last ${win}`;
   const facts = [
-    ['Jobs started', stats.started ? fmtNum(stats.started) : null],
+    ['Jobs started', fmtNum(stats.started)],
     ['Mean', isNum(stats.duration_mean_s) ? fmtDur(stats.duration_mean_s) : null],
     ['Median', isNum(stats.duration_p50_s) ? fmtDur(stats.duration_p50_s) : null],
     ['P95', isNum(stats.duration_p95_s) ? fmtDur(stats.duration_p95_s) : null],
@@ -281,15 +281,19 @@ function jobsPanel(m, win) {
   ];
   const report = h('div', { class: 'panel-body machine-job-report' },
     h('p', { class: 'muted small' }, `Jobs attributed to this machine · ${windowLabel}`),
-    h('dl', { class: 'machine-job-stats' }, facts.map(([label, value]) =>
-      h('div', null, h('dt', { class: 'muted small' }, label), h('dd', { class: 'mono' }, value ?? kit.dash())))),
+    stats.started ? h('dl', { class: 'machine-job-stats' }, facts.map(([label, value]) =>
+      h('div', null, h('dt', { class: 'muted small' }, label), h('dd', { class: 'mono' }, value ?? kit.dash())))) : null,
     stats.started ? h('p', { class: 'muted small' },
       `Execution time from start to finish · ${fmtNum(stats.timed)} of ${fmtNum(stats.started)} jobs timed`,
       stats.started > jobs.length ? ` · Showing the latest ${jobs.length}` : null) : null);
-  return ui.panel('Recent jobs', [report, jobs.length ? ui.jobsTable(jobs) : kit.emptyState({
+  return ui.panel('Recent jobs', [report, jobs.length ? ui.jobsTable(jobs, { machine: true }) : kit.emptyState({
     text: 'No attributed GitHub jobs with a recorded start in this window. Jobs awaiting attribution may be missing.',
     inline: true,
-  })], { flush: true, right: h('a', { href: `#/jobs?machine=${encodeURIComponent(m.id)}`, class: 'small' }, 'All jobs on this machine') });
+  })], { flush: true, right: jobs.length ? h('a', {
+    href: `#/jobs?machine=${encodeURIComponent(m.id)}&window=${encodeURIComponent(win)}`,
+    title: 'Jobs uses creation time and the current project filter',
+    class: 'small',
+  }, 'Browse in Jobs') : null });
 }
 
 export function view(ctx, m) {

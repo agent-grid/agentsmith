@@ -382,11 +382,13 @@ func (s *Server) handleMachineDetail(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
+	step(ctx, "machine_runners")
 	recent, stats, err := s.machineJobHistory(ctx, m.ID, from, now)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}
+	step(ctx, "machine_jobs")
 	writeJSON(w, http.StatusOK, api.MachineDetail{
 		Machine: m, Window: win, Series: series, RunnerList: runners,
 		RecentJobs: recent, JobStats: stats,

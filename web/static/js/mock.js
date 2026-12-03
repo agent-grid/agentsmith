@@ -1189,15 +1189,18 @@ function machineJobHistory(jobs, win, now) {
 }
 
 function machineDetail(id, q, mode) {
-  if (id === JOINED_ID && joinedYet(Date.now())) return joinedMachine(machineDetail(MACHINES[0].id, q, ''), Date.now());
-  const win = sampleWindow(windowOf(q));
-  const { data, m } = findMachine(mode, id);
   const now = Date.now();
+  const win = windowOf(q);
+  if (id === JOINED_ID && joinedYet(now)) {
+    const seed = machineDetail(MACHINES[0].id, q, '');
+    return joinedMachine({ ...seed, ...machineJobHistory([], win, now) }, now);
+  }
+  const { data, m } = findMachine(mode, id);
   const base = machineView(data, m, now);
   const ids = new Set([m.id]);
   const size = win === '1h' ? MIN : win === '24h' ? 5 * MIN : HOUR;
   const series = [];
-  for (const [b0, b1, bt] of buckets(win, now, size)) {
+  for (const [b0, b1, bt] of buckets(sampleWindow(win), now, size)) {
     if (!hasSamples(m, b0)) continue;
     const on = onlineAvg(data, b0, b1, ids);
     const busy = on ? busyAvg(data, b0, b1, ids, now) : 0;

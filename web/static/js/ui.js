@@ -190,19 +190,23 @@ export function jobNameCell(job) {
 }
 
 // Standard jobs table used by Overview, Jobs and Machine detail.
-export function jobsTable(jobs, { compact = false } = {}) {
+export function jobsTable(jobs, { compact = false, machine = false } = {}) {
+  const job = { label: 'Job', cell: jobNameCell };
+  const duration = { label: 'Duration', num: true, cell: durCell };
+  const result = { label: 'Result', cell: jobPill };
   const cols = [
-    { label: 'Result', cell: j => jobPill(j) },
-    { label: 'Job', cell: j => jobNameCell(j) },
+    ...(machine ? [job, duration, result] : [result, job]),
     { label: 'Repo', cell: j => h('span', { class: 'mono' }, j.repo), cls: 'trunc' },
     { label: 'Workflow', cell: j => j.workflow, cls: 'trunc' },
     { label: 'Branch', cell: j => (j.branch ? h('span', { class: 'mono', title: j.head_sha ? shortSHA(j.head_sha) : null }, j.branch) : null), cls: 'trunc' },
-    { label: 'Ran on', cell: j => ranOnCell(j) },
-    { label: 'Queue', num: true, title: QUEUE_HELP, cell: j => queueCell(j) },
-    { label: 'Duration', num: true, cell: j => durCell(j) },
+    ...(machine ? [] : [{ label: 'Ran on', cell: ranOnCell }]),
+    { label: 'Queue', num: true, title: QUEUE_HELP, cell: queueCell },
+    ...(machine ? [] : [duration]),
     { label: compact ? 'Created' : 'Started', num: true, cell: j => compact ? ago(j.created_at) : ago(j.started_at) },
   ];
-  return table(cols, jobs, { rowKey: j => `job:${j.id}` });
+  const wrap = table(cols, jobs, { rowKey: j => `job:${j.id}` });
+  if (machine) wrap.classList.add('machine-jobs-table');
+  return wrap;
 }
 
 export function mutedLink(href, text) {
