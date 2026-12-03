@@ -7,7 +7,8 @@
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
 # CI jobs must use the Linux x64 pool (optionally with one size) or the
 # legacy agentsmith-ci selector. Release jobs use dedicated release labels.
-# The canary can also use quarantine labels or the fixed pool choice below.
+# The canary can also use quarantine labels or the dispatch label checked by
+# check-workflows-outsiders.sh.
 # GitHub matches labels case-insensitively. Reusable workflows are refused
 # because their runner cannot be checked here.
 #
@@ -28,10 +29,6 @@ fi
 
 bad=0
 found=0
-canary_selector=$(cat <<'EOF'
-${{ fromJSON(inputs.pool == 'linux-x64' && '["self-hosted","linux","x64"]' || '["self-hosted","agentsmith-ci"]') }}
-EOF
-)
 # Every file GitHub could load as a workflow, dotfiles included.
 for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 	[ -f "$f" ] || continue
@@ -40,7 +37,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 	# Convert only literal string labels. Check the length below so that
 	# a selector containing a non-string value cannot pass after filtering.
 	# shellcheck disable=SC2016  # yq variables and the Actions expression marker are literal
-	if ! jobs=$(WORKFLOW_FILE="$workflow" CANARY_SELECTOR="$canary_selector" "$yq" -r '
+	if ! jobs=$(WORKFLOW_FILE="$workflow" "$yq" -r '
 		(.jobs // {}) | to_entries | .[]
 		| .value["runs-on"] as $selector
 		| [$selector | select(type == "!!seq") | .[] | select(type == "!!str") | downcase] as $labels
@@ -55,6 +52,8 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 					or ($count == 1 and ($labels | any_c(test("^(agentsmith-release|release-[a-z0-9]+-[a-z0-9]+)$"))))
 				))
 				or ($canary and $count > 0 and ($labels | all_c(test("^quarantine-.+$") and (contains("${{") | not))))
+				or ($canary and .key == "canary" and $count == 2
+					and $labels[0] == "self-hosted" and $selector[1] == "${{ inputs.runner_label }}")
 				or (($release | not) and (
 					($count == 2 and $labels[0] == "self-hosted" and $labels[1] == "agentsmith-ci")
 					or (
@@ -66,8 +65,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 				))
 			)
 		) as $valid_list
-		| ($canary and .key == "canary" and $selector == strenv(CANARY_SELECTOR)) as $fixed_choice
-		| select((.value | has("uses")) or (($valid_list or $fixed_choice) | not))
+		| select((.value | has("uses")) or ($valid_list | not))
 		| .key' "$f" 2>&1); then
 		echo "$f: unable to check runs-on: $jobs" >&2
 		bad=1

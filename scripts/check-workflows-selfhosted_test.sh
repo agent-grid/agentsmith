@@ -152,12 +152,13 @@ expect_selector fail quarantine-mixed '[self-hosted, linux, x64, quarantine-buil
 expect_selector fail quarantine-empty-name '[quarantine-]' selfhosted-canary.yml
 expect_selector fail quarantine-input '["quarantine-${{ inputs.runner_label }}"]' selfhosted-canary.yml
 
-canary_selector=$(cat <<'EOF'
-${{ fromJSON(inputs.pool == 'linux-x64' && '["self-hosted","linux","x64"]' || '["self-hosted","agentsmith-ci"]') }}
-EOF
-)
-expect_selector ok canary-choice "$canary_selector" selfhosted-canary.yml
-expect_selector fail canary-choice-elsewhere "$canary_selector"
+targeted_selector='[Self-Hosted, "${{ inputs.runner_label }}"]'
+expect_selector ok canary-targeted "$targeted_selector" selfhosted-canary.yml
+expect_selector fail canary-targeted-elsewhere "$targeted_selector"
+expect fail canary-targeted-other-job "jobs:
+  other:
+    runs-on: $targeted_selector" selfhosted-canary.yml
+expect_selector fail canary-targeted-extra '[self-hosted, "${{ inputs.runner_label }}", linux]' selfhosted-canary.yml
 expect_selector fail canary-free-text '${{ fromJSON(inputs.pool) }}' selfhosted-canary.yml
 
 # The repo's own workflows must pass.

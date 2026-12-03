@@ -15,11 +15,11 @@ if [ -z "${YQ:-}" ]; then
 fi
 export YQ
 
-expect() { # expect ok|fail NAME YAML
+expect() { # expect ok|fail NAME YAML [FILE]
 	want=$1 name=$2
 	d="$tmp/$name"
 	mkdir -p "$d"
-	printf '%s\n' "$3" >"$d/w.yml"
+	printf '%s\n' "$3" >"$d/${4:-w.yml}"
 	if sh "$check" "$d" >/dev/null 2>&1; then got=ok; else got=fail; fi
 	if [ "$got" != "$want" ]; then
 		echo "FAIL $name: want $want, got $got"
@@ -169,6 +169,39 @@ jobs:
     if: $guard
     uses: ./.github/workflows/other.yml"
 expect fail not-yaml 'on: [unclosed'
+
+canary_guard=$("$YQ" -r '.jobs.canary.if' "$here/../.github/workflows/selfhosted-canary.yml")
+canary_dispatch='  workflow_dispatch:
+    inputs:
+      runner_label:
+        required: true
+        type: string'
+canary_selector='[self-hosted, "${{ inputs.runner_label }}"]'
+expect ok canary-targeted "on:
+$canary_dispatch
+jobs:
+  canary:
+    if: $canary_guard
+    runs-on: $canary_selector" selfhosted-canary.yml
+expect fail canary-targeted-no-label-guard "on:
+$canary_dispatch
+jobs:
+  canary:
+    if: $guard
+    runs-on: $canary_selector" selfhosted-canary.yml
+expect fail canary-targeted-other-trigger "on:
+$canary_dispatch
+  push:
+jobs:
+  canary:
+    if: $canary_guard
+    runs-on: $canary_selector" selfhosted-canary.yml
+expect fail canary-targeted-other-file "on:
+$canary_dispatch
+jobs:
+  canary:
+    if: $canary_guard
+    runs-on: $canary_selector"
 
 # The repo's own workflows must pass.
 if sh "$check" "$here/../.github/workflows" >/dev/null 2>&1; then
