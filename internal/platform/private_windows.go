@@ -122,6 +122,16 @@ func windowsPrivatePath(path string) (*uint16, error) {
 	return windows.UTF16PtrFromString(`\\?\` + abs)
 }
 
+// CheckWindowsPrivateFile verifies a caller-owned open handle without
+// resolving its path again.
+func CheckWindowsPrivateFile(handle windows.Handle) error {
+	user, err := windowsProcessUser()
+	if err != nil {
+		return err
+	}
+	return checkWindowsPrivateObject(handle, user, false)
+}
+
 func windowsDiskObject(handle windows.Handle, directory bool) (windows.ByHandleFileInformation, error) {
 	var info windows.ByHandleFileInformation
 	kind, err := windows.GetFileType(handle)
@@ -157,7 +167,7 @@ func checkWindowsPrivateObject(handle windows.Handle, user string, directory boo
 	if err != nil {
 		return err
 	}
-	if !sd.IsValid() {
+	if sd == nil || !sd.IsValid() {
 		return errors.New("invalid file security descriptor")
 	}
 	owner, _, err := sd.Owner()
@@ -198,6 +208,11 @@ func WindowsBasicACE(acl *windows.ACL, index uint32) (sid string, kind, flags by
 	header := raw.Header
 	if header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE && header.AceType != windows.ACCESS_DENIED_ACE_TYPE {
 		return "", 0, 0, 0, fmt.Errorf("unsupported DACL ACE type %d", header.AceType)
+	}
+	const inheritanceFlags = windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE |
+		windows.NO_PROPAGATE_INHERIT_ACE | windows.INHERIT_ONLY_ACE | windows.INHERITED_ACE
+	if header.AceFlags & ^byte(inheritanceFlags) != 0 {
+		return "", 0, 0, 0, errors.New("unsupported DACL ACE flags")
 	}
 	const sidOffset = int(unsafe.Offsetof(windows.ACCESS_ALLOWED_ACE{}.SidStart))
 	const sidHeaderSize = 8
