@@ -889,3 +889,58 @@ func TestHeartbeatObservedRunnerExposure(t *testing.T) {
 	send(false, true)
 	send(true, false)
 }
+
+func TestHeartbeatServiceIdentityIsOnlyAHint(t *testing.T) {
+	e := newTestEnv(t)
+	enrolled := e.mustEnroll()
+	now := e.now()
+	service := api.RunnerState{
+		RootHash: "aaaaaaaaaaaa", Name: "Build.V2", IdentitySource: api.RunnerIdentityService, ServiceScopeHint: "Acme-App-Web",
+	}
+	host := testHost("build-1")
+	host.OS = "windows"
+	send := func(runner api.RunnerState, wantStatus int) {
+		t.Helper()
+		hb := api.Heartbeat{SentAt: now, Host: host, RunnersOK: true, Runners: []api.RunnerState{runner}}
+		if status, body := e.heartbeat(enrolled.AgentToken, hb); status != wantStatus {
+			t.Fatalf("heartbeat: %d %s, want %d", status, body, wantStatus)
+		}
+		now = now.Add(time.Second)
+	}
+	read := func() api.Runner {
+		t.Helper()
+		rows, err := e.st.ListRunners(t.Context(), enrolled.MachineID)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("expected one runner, error = %v", err)
+		}
+		return rows[0]
+	}
+	send(service, http.StatusOK)
+	if row := read(); row.Scope != "" || row.GitHubRunnerID != 0 || row.Name != service.Name ||
+		row.IdentitySource != service.IdentitySource || row.ServiceScopeHint != service.ServiceScopeHint {
+		t.Fatal("the server should persist the exact hint and name without setting a canonical identity")
+	}
+	long := service
+	long.Name = strings.Repeat("界", 85) // 255 bytes, within the 256-byte field limit
+	send(long, http.StatusOK)
+	if row := read(); row.Name != long.Name {
+		t.Fatal("SCM identity should preserve the exact Unicode name")
+	}
+	long.Name += "界"
+	send(long, http.StatusBadRequest)
+	invalid := service
+	invalid.Scope = "Acme-App-Web"
+	send(invalid, http.StatusBadRequest)
+	invalid = service
+	invalid.GitHubRunnerID = 42
+	send(invalid, http.StatusBadRequest)
+
+	observed := service
+	observed.IdentitySource, observed.ServiceScopeHint = api.RunnerIdentityObserve, ""
+	observed.Scope, observed.GitHubRunnerID = "acme/app-web", 42
+	send(observed, http.StatusOK)
+	if row := read(); row.IdentitySource != observed.IdentitySource || row.ServiceScopeHint != "" ||
+		row.Scope != observed.Scope || row.GitHubRunnerID != observed.GitHubRunnerID {
+		t.Fatal("explicit observation should replace the service hint")
+	}
+}

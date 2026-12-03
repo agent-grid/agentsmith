@@ -119,6 +119,9 @@ func snapshot(home string, cfg config.Config, processes []Process, inspectObserv
 		if filepath.IsAbs(observed.Root) {
 			local := rootInfo(filepath.Clean(observed.Root))
 			local.Name, local.Scope, local.GitHubRunnerID = observed.Name, observed.Repo, observed.ID
+			if observed.Name != "" || observed.Repo != "" || observed.ID != 0 {
+				local.IdentitySource = api.RunnerIdentityObserve
+			}
 		}
 	}
 	for _, managed := range cfg.Managed {
@@ -126,17 +129,18 @@ func snapshot(home string, cfg config.Config, processes []Process, inspectObserv
 			local := rootInfo(root)
 			local.Root = root
 			local.Managed, local.Name, local.Scope = true, managed.Name, managed.Repo
+			local.IdentitySource = api.RunnerIdentityConfig
 			local.Labels, local.Version = managed.Labels, managed.Version
 			local.Removing = managed.State == config.Removing
 		}
 	}
-	serviceIdentities := make(map[*Local]identity)
+	serviceIdentities := make(map[*Local]serviceIdentity)
 	listeners := make(map[int]*Local)
 	for _, process := range processes {
 		if !process.Worker {
 			local := rootInfo(process.Root)
 			if process.registration {
-				if fallback := windowsServiceIdentity(process.serviceName); fallback.Name != "" {
+				if fallback := windowsServiceIdentity(process.serviceName); fallback.name != "" {
 					if _, exists := serviceIdentities[local]; !exists {
 						serviceIdentities[local] = fallback
 					}
@@ -168,6 +172,9 @@ func snapshot(home string, cfg config.Config, processes []Process, inspectObserv
 		} else {
 			found, _ = readIdentity(local.Root)
 		}
+		if found.ID != 0 || found.Name != "" || found.Scope != "" {
+			local.IdentitySource = api.RunnerIdentityConfig
+		}
 		if found.ID != 0 {
 			local.GitHubRunnerID = found.ID
 		}
@@ -179,9 +186,10 @@ func snapshot(home string, cfg config.Config, processes []Process, inspectObserv
 		}
 		if local.Name == "" && !local.Managed {
 			if fallback, ok := serviceIdentities[local]; ok {
-				local.Name = fallback.Name
-				if local.Scope == "" {
-					local.Scope = fallback.Scope
+				local.Name = fallback.name
+				if local.IdentitySource == "" {
+					local.IdentitySource = api.RunnerIdentityService
+					local.ServiceScopeHint = fallback.scopeHint
 				}
 			} else {
 				wanted[key] = true

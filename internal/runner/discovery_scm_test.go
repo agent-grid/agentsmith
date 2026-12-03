@@ -2,12 +2,14 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
+	"github.com/agent-grid/agentsmith/internal/api"
 )
 
 func TestWindowsServiceRunnerSnapshot(t *testing.T) {
@@ -30,7 +32,7 @@ func TestWindowsServiceRunnerSnapshot(t *testing.T) {
 	services := []windowsRunnerService{
 		{name: "actions.runner.acme-web.alpha", root: alpha, pid: 10, queriedAt: 500},
 		{name: "actions.runner.acme-build.beta", root: beta, pid: 20, queriedAt: 500},
-		{name: "Actions.Runner.acme-web.offline.v2", root: offline},
+		{name: "Actions.Runner.Acme-App-Web.Offline.V2", root: offline},
 	}
 	table := []windowsProcess{
 		{pid: 10, image: "RunnerService.exe", created: 100},
@@ -53,20 +55,33 @@ func TestWindowsServiceRunnerSnapshot(t *testing.T) {
 		t.Fatalf("got %d roots, want 4", len(got))
 	}
 	if a := got[0]; a.Root != alpha || !a.Listener || !a.Busy || a.Managed ||
-		a.Name != "from-observe" || a.Scope != "acme/web" || a.GitHubRunnerID != 42 {
+		a.Name != "from-observe" || a.Scope != "acme/web" || a.GitHubRunnerID != 42 || a.IdentitySource != api.RunnerIdentityObserve || a.ServiceScopeHint != "" {
 		t.Error("first service should report its live busy listener with observe-entry identity")
 	}
 	if b := got[1]; b.Root != beta || !b.Listener || b.Busy || b.Managed ||
-		b.Name != "from-file" || b.Scope != "acme/build" || b.GitHubRunnerID != 43 {
+		b.Name != "from-file" || b.Scope != "acme/build" || b.GitHubRunnerID != 43 || b.IdentitySource != api.RunnerIdentityConfig || b.ServiceScopeHint != "" {
 		t.Error("second service should report its idle listener with .runner identity")
 	}
 	if c := got[2]; c.Root != configured || c.Listener || c.Busy || c.Managed ||
-		c.Name != "unregistered" || c.Scope != "acme/web" || c.GitHubRunnerID != 44 {
+		c.Name != "unregistered" || c.Scope != "acme/web" || c.GitHubRunnerID != 44 || c.IdentitySource != api.RunnerIdentityObserve || c.ServiceScopeHint != "" {
 		t.Error("an observe entry without a service should remain offline")
 	}
 	if o := got[3]; o.Root != offline || o.Listener || o.Busy || o.Managed ||
-		o.Name != "offline.v2" || o.Scope != "acme-web" || o.GitHubRunnerID != 0 {
-		t.Error("the stopped service should remain offline with service-name identity")
+		o.Name != "Offline.V2" || o.Scope != "" || o.GitHubRunnerID != 0 ||
+		o.IdentitySource != api.RunnerIdentityService || o.ServiceScopeHint != "Acme-App-Web" {
+		t.Error("the stopped service should keep its exact name and publish only an opaque scope hint")
+	}
+	data, err := json.Marshal(got[3].RunnerState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if fields["identity_source"] != "service" || fields["service_scope_hint"] != "Acme-App-Web" ||
+		fields["name"] != "Offline.V2" || fields["scope"] != nil || fields["github_runner_id"] != nil {
+		t.Fatalf("unexpected service identity on the wire: %s", data)
 	}
 }
 

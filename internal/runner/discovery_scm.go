@@ -130,15 +130,20 @@ func olderWindowsParent(parent, child windowsProcess) bool {
 	return parent.pid > 0 && parent.created > 0 && parent.created < child.created
 }
 
-func windowsServiceIdentity(serviceName string) identity {
+type serviceIdentity struct {
+	name      string
+	scopeHint string
+}
+
+func windowsServiceIdentity(serviceName string) serviceIdentity {
 	if !isWindowsRunnerService(serviceName) {
-		return identity{}
+		return serviceIdentity{}
 	}
 	scope, name, ok := strings.Cut(serviceName[len(runnerServicePrefix):], ".")
 	if !ok || scope == "" || name == "" {
-		return identity{}
+		return serviceIdentity{}
 	}
-	return identity{Name: name, Scope: scope}
+	return serviceIdentity{name: name, scopeHint: scope}
 }
 
 func isWindowsRunnerService(name string) bool {

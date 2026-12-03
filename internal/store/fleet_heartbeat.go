@@ -20,7 +20,7 @@ const (
 type HeartbeatResult struct {
 	SamplesStored   int
 	SnapshotApplied bool // false when runners_ok was false or the snapshot was stale
-	RunnersChanged  bool // a runner appeared or its name, scope or GitHub id changed
+	RunnersChanged  bool // a runner appeared or its identity changed
 	// Drain is the instruction for the reply (SPEC.md §3.4), after this
 	// heartbeat's effect on it (a reboot return).
 	Drain api.DrainOrder

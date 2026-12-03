@@ -2189,6 +2189,8 @@ Enroll answers 502 `bad_gateway` with a fixed message when a runner spec is atta
 
 `Heartbeat.runners` is a full snapshot when `runners_ok` is true; the server replaces that machine's runner set. When false (discovery failed or was incomplete) the server keeps what it had. An observed Windows runner can include the optional boolean `observed_runner_exposed`. The server keeps it with the runner identified by `root_hash`, and a subsequent complete snapshot can clear it.
 
+Runner identity from agent configuration or a readable managed registration uses `identity_source: config`, and an explicit observation entry uses `identity_source: observe`. If identity comes only from a Windows SCM service name, the agent sends `identity_source: service`, the exact runner name, and `service_scope_hint` with the exact service-name scope fragment. In that case `scope` is empty and `github_runner_id` is absent. The hint is opaque. GitHub runner resolution belongs to the server and requires a unique watched-repository match and an exact name match in GitHub's runner list (#207).
+
 **Drain (§3.4).** Types in `internal/api`:
 
 ```go

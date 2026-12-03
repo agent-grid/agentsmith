@@ -142,6 +142,13 @@ type RunnerState struct {
 	Interrupted bool       `json:"interrupted,omitempty"`  // evidence of a job around that stop
 }
 
+// Runner identity sources used by discovery.
+const (
+	RunnerIdentityConfig  = "config"
+	RunnerIdentityObserve = "observe"
+	RunnerIdentityService = "service"
+)
+
 // Runner drain states (RunnerState.Drain, DrainRunner.State).
 const (
 	RunnerJob       = "job"       // shows a job

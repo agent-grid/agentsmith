@@ -168,7 +168,15 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 	if beat.RunnersOK {
 		for _, r := range local {
 			state := r.RunnerState
-			state.Name, state.Scope, state.Version = wireString(state.Name), wireString(state.Scope), wireString(state.Version)
+			if state.IdentitySource != api.RunnerIdentityService {
+				state.Name = wireString(state.Name)
+			} else if len(state.Name) > 256 || len(state.ServiceScopeHint) > 256 {
+				// The server refuses a heartbeat with a field over 256
+				// bytes, and a cut name would not be the exact name it
+				// resolves: send the runner without a service identity.
+				state.Name, state.IdentitySource, state.ServiceScopeHint = "", "", ""
+			}
+			state.Scope, state.Version = wireString(state.Scope), wireString(state.Version)
 			state.Labels = nil
 			for _, label := range r.Labels {
 				state.Labels = append(state.Labels, wireString(label))
