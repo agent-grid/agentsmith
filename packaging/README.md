@@ -7,8 +7,9 @@ Releases are built by [GoReleaser](https://goreleaser.com) from `.goreleaser.yam
 | Artifact | Used by |
 |---|---|
 | `agentsmith-<os>-<arch>` for darwin and linux, amd64 and arm64 (standalone binaries built without cgo) | `scripts/install.sh`, which downloads exactly these names, and the dashboard's `/dl` |
-| `checksums.txt` (`<sha256>  <file>` lines for every artifact, including `install.sh`) | `install.sh` refuses to install a binary whose hash is missing or different |
-| `install.sh` | the dashboard's `/install.sh`, and direct installs from GitHub once the repository is public |
+| `agentsmith-windows-<arch>.exe` and `agentsmith_<version>_windows_<arch>.zip` for amd64 and arm64 | The dashboard serves the executables to Windows agents. The ZIP is for manual downloads. |
+| `checksums.txt` (`<sha256>  <file>` lines for every artifact) | The installers refuse to run an executable whose hash is missing or different |
+| `install.sh` and `install.ps1` | The dashboard serves each installer. `install.sh` also installs directly from GitHub once the repository is public. |
 | `agentsmith_<version>_<os>_<arch>.tar.gz` (binary, LICENSE, README) | the Homebrew cask |
 | `.deb` and `.rpm` (binary at `/usr/bin/agentsmith`) | `dpkg -i` / `rpm -i`; they enable or start no service |
 
@@ -16,18 +17,18 @@ The version stamped into the binary (`agentsmith version`) is the `git describe`
 
 ## Deploy a release to a dashboard
 
-New machines install from the dashboard, which serves `/install.sh` and `/dl/*` from `<data-dir>/dist/`. The data directory is `~/.agentsmith/server` of the account that runs the dashboard, `/var/lib/agentsmith` when it runs as root, or whatever `--data-dir` says. Put the four binaries, `checksums.txt` and `install.sh` there, either from a release:
+New machines install from the dashboard, which serves `/install.sh`, `/install.ps1`, and `/dl/*` from `<data-dir>/dist/`. The data directory is `~/.agentsmith/server` of the account that runs the dashboard, `/var/lib/agentsmith` when it runs as root, or whatever `--data-dir` says. Put the six binaries, `checksums.txt` and both installers there, either from a release:
 
 ```sh
 gh release download v0.1.0 --repo agent-grid/agentsmith --dir dist \
-  --pattern 'agentsmith-*' --pattern checksums.txt --pattern install.sh
+  --pattern 'agentsmith-*' --pattern checksums.txt --pattern install.sh --pattern install.ps1
 ```
 
 (the GitHub CLI needs access while the repository is private), or from a source build with `make dist`. Then:
 
 ```sh
 mkdir -p ~/.agentsmith/server/dist
-cp dist/agentsmith-* dist/checksums.txt dist/install.sh ~/.agentsmith/server/dist/
+cp dist/agentsmith-* dist/checksums.txt dist/install.sh dist/install.ps1 ~/.agentsmith/server/dist/
 ```
 
 ## Cut a release
@@ -57,7 +58,7 @@ cp dist/agentsmith-* dist/checksums.txt dist/install.sh ~/.agentsmith/server/dis
      https://github.com/agent-grid/agentsmith/releases/download/v0.1.0/install.sh | AGENTSMITH_VERSION=v0.1.0 sh
    ```
 
-CI builds a snapshot of every commit the same way and runs `sh scripts/check-release.sh dist` on it: the four binaries, a `checksums.txt` with one matching entry for each and for `install.sh`, and an install from them through a local HTTP server. That is everything the one-line dashboard install (`install.sh --server`) fetches from a release.
+CI builds a snapshot of every commit the same way and runs `sh scripts/check-release.sh dist` on it: the six raw binaries, the installers, their checksums, and an install through a local HTTP server.
 
 To build the same artifacts locally without publishing:
 

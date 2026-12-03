@@ -7,12 +7,9 @@
 #
 # The release is assembled as GitHub would publish it, from GoReleaser's
 # artifacts.json: each "Binary" artifact under its asset name (the raw
-# binaries are not copied into dist/ under that name), checksums.txt, and
-# install.sh, a release extra file (this checkout's scripts/install.sh).
-# It must hold the four agentsmith-<os>-<arch> binaries and a checksums.txt
-# with exactly one matching entry for each of them and for install.sh:
-# --server fetches all six and refuses the release when one is missing or
-# differs.
+# binaries are not copied into dist/ under that name), checksums.txt and
+# the release installers. The checksum file must have exactly one
+# matching entry per raw binary and installer.
 
 set -eu
 
@@ -36,7 +33,7 @@ for a in json.load(open(os.path.join(out, "artifacts.json"))):
         shutil.copy(a["path"], os.path.join(dest, a["name"]))
 ' "$out" "$dir"
 cp "$out/checksums.txt" "$dir/checksums.txt"
-cp "$root/scripts/install.sh" "$dir/install.sh"
+cp "$root/scripts/install.sh" "$root/scripts/install.ps1" "$dir/"
 
 sha() {
 	if command -v sha256sum >/dev/null 2>&1; then
@@ -53,8 +50,8 @@ entry() {
 
 fail=0
 [ -f "$dir/checksums.txt" ] || { echo "check-release: no $dir/checksums.txt" >&2; exit 1; }
-for t in darwin-amd64 darwin-arm64 linux-amd64 linux-arm64; do
-	f=agentsmith-$t
+for f in agentsmith-darwin-amd64 agentsmith-darwin-arm64 agentsmith-linux-amd64 agentsmith-linux-arm64 \
+	agentsmith-windows-amd64.exe agentsmith-windows-arm64.exe install.sh install.ps1; do
 	if [ ! -f "$dir/$f" ]; then
 		echo "check-release: missing $f" >&2
 		fail=1
@@ -66,13 +63,6 @@ for t in darwin-amd64 darwin-arm64 linux-amd64 linux-arm64; do
 		fail=1
 	fi
 done
-if ! want=$(entry install.sh); then
-	echo "check-release: checksums.txt has no single entry for install.sh" >&2
-	fail=1
-elif [ "$want" != "$(sha "$root/scripts/install.sh")" ]; then
-	echo "check-release: the install.sh entry is not scripts/install.sh" >&2
-	fail=1
-fi
 [ "$fail" = 0 ] || exit 1
 
 # Serve the release as GitHub does and install from it with its own

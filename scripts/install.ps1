@@ -1,0 +1,282 @@
+#requires -Version 5.1
+# @@BASE_URL@@
+#
+# Agent Smith installer for Windows. Run from an elevated 64-bit PowerShell.
+# It downloads this machine's executable and checksums.txt from the dashboard,
+# verifies SHA-256, installs under Program Files, and enrolls as the service user.
+#
+#   powershell.exe -File .\install.ps1 -JoinTokenFile <private-file>
+#
+# A script saved to disk runs under the current execution policy. The setup
+# docs show how to fetch the entire script with a final HTTP 200 and run it
+# in memory when the policy disallows saved scripts.
+#
+# Options:
+#   -JoinTokenFile FILE   use a private file owned by the current user
+#   -AllowHttp            permit plain HTTP on an approved encrypted overlay
+#
+# Environment:
+#   AGENTSMITH_BASE_URL   dashboard download URL ending in /dl for a raw script
+#   AGENTSMITH_JOIN_TOKEN join token if -JoinTokenFile is omitted
+#
+# Exit status: 0 done, 1 failed, 2 bad arguments. Enrollment exit codes
+# 3 (not configured), 4 (unreachable) and 5 (refused) pass through.
+#
+# GET /install.ps1 replaces line 2 only. This remains a comment so param()
+# is the first executable statement for both -File and an in-memory script.
+
+[CmdletBinding(PositionalBinding = $false)]
+param(
+    [string]$JoinTokenFile,
+    [switch]$AllowHttp
+)
+
+$ErrorActionPreference = 'Stop'
+$scriptSource = $MyInvocation.MyCommand.ScriptBlock.Ast.Extent.Text
+$fromFile = $MyInvocation.MyCommand.CommandType -eq 'ExternalScript'
+
+
+function Fail-Usage([string]$Message) {
+    [Console]::Error.WriteLine("agentsmith: $Message")
+    throw [System.Management.Automation.ErrorRecord]::new(
+        [ArgumentException]::new('invalid installer input'), 'AgentSmithInstallerUsage',
+        [System.Management.Automation.ErrorCategory]::InvalidArgument, $null)
+}
+
+function Get-DistFile([Uri]$Uri, [string]$Destination, [long]$Limit) {
+    $request = [Net.HttpWebRequest][Net.WebRequest]::Create($Uri)
+    $request.AllowAutoRedirect = $false
+    $request.Timeout = 10000
+    $request.ReadWriteTimeout = 30000
+    if ($Uri.Scheme -eq 'http') {
+        $request.Proxy = $null
+    }
+    $response = $request.GetResponse()
+    try {
+        if ([int]$response.StatusCode -ne 200 -or $response.ContentLength -gt $Limit) {
+            throw 'the dashboard did not serve a complete HTTP 200 download'
+        }
+        $source = $response.GetResponseStream()
+        $target = [IO.File]::Open($Destination, 'CreateNew', 'Write', 'None')
+        try {
+            $buffer = New-Object byte[] 65536
+            $total = 0L
+            while (($count = $source.Read($buffer, 0, $buffer.Length)) -ne 0) {
+                $total += $count
+                if ($total -gt $Limit) { throw 'a download exceeded the size limit' }
+                $target.Write($buffer, 0, $count)
+            }
+            if ($total -eq 0 -or ($response.ContentLength -ge 0 -and $total -ne $response.ContentLength)) {
+                throw 'the dashboard download was incomplete'
+            }
+        } finally {
+            $target.Dispose()
+        }
+    } finally {
+        $response.Dispose()
+    }
+}
+
+function Assert-ProtectedInstallPath([string]$Path) {
+    if ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) {
+        throw 'the installation path contains a reparse point'
+    }
+    $acl = Get-Acl -LiteralPath $Path
+    $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+    if ($trustedOwners -notcontains $descriptor.Owner.Value -or $null -eq $descriptor.DiscretionaryAcl) {
+        throw 'the installation path requires an Administrators-owned ACL'
+    }
+    foreach ($ace in $descriptor.DiscretionaryAcl) {
+        if ($ace.AceFlags -band [Security.AccessControl.AceFlags]::InheritOnly) { continue }
+        if ($ace.AceType -eq [Security.AccessControl.AceType]::AccessDenied) { continue }
+        if ($ace.AceType -ne [Security.AccessControl.AceType]::AccessAllowed) {
+            throw 'the installation path has an unsupported ACL entry'
+        }
+        # Include write attributes, delete-child, generic write and generic all.
+        if (($ace.AccessMask -band 0x530D0156) -and $trustedOwners -notcontains $ace.SecurityIdentifier.Value) {
+            throw 'the installation path is writable by another account'
+        }
+    }
+}
+
+function New-ProtectedStage([string]$Path) {
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetOwner($admins)
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in @($admins, $system, $authenticated)) {
+        $rights = if ($sid -eq $authenticated) { 'ReadAndExecute' } else { 'FullControl' }
+        $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, $rights, 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+        $acl.AddAccessRule($rule)
+    }
+    $null = [IO.Directory]::CreateDirectory($Path, $acl)
+    Assert-ProtectedInstallPath $Path
+}
+
+function Quote-Argument([string]$Value) {
+    # Quote for Windows CommandLineToArgvW, including trailing backslashes.
+    $Value = [regex]::Replace($Value, '(\\*)"', '$1$1\"')
+    return '"' + [regex]::Replace($Value, '(\\+)$', '$1$1') + '"'
+}
+
+function Invoke-Enrollment([string]$Executable, [string]$Action, [string]$Origin, [string]$Token) {
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $Executable
+    $start.WorkingDirectory = [IO.Path]::GetDirectoryName($Executable)
+    $start.Arguments = "service $Action agent --join " + (Quote-Argument $Origin)
+    if ($AllowHttp) { $start.Arguments += ' --allow-http' }
+    if ($JoinTokenFile) { $start.Arguments += ' --join-token-file ' + (Quote-Argument $JoinTokenFile) }
+    $start.UseShellExecute = $false
+    $start.RedirectStandardInput = $true
+    $start.EnvironmentVariables.Remove('AGENTSMITH_JOIN_TOKEN')
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        try {
+            if (-not $JoinTokenFile) { $process.StandardInput.WriteLine($Token) }
+        } finally {
+            $process.StandardInput.Close()
+        }
+        $process.WaitForExit()
+        return $process.ExitCode
+    } finally {
+        $process.Dispose()
+    }
+}
+
+
+function Install-Agent {
+    $stage = $null
+    $oldTLS = [Net.ServicePointManager]::SecurityProtocol
+    $step = 'check the installation'
+    try {
+        $admins = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+        $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+        $authenticated = [Security.Principal.SecurityIdentifier]::new('S-1-5-11')
+        $trustedOwners = @($admins.Value, $system.Value, 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+        if (-not $principal.IsInRole($admins) -or -not [Environment]::Is64BitProcess) {
+            Fail-Usage 'run the installer from an elevated 64-bit PowerShell'
+        }
+
+        $lines = $scriptSource -split '\r?\n', 3
+        $base = $env:AGENTSMITH_BASE_URL
+        if ($lines.Length -ge 2 -and $lines[1] -cmatch "^# AGENTSMITH_BASE_URL='([^']+)'$") {
+            $base = $Matches[1]
+        }
+        $uri = $null
+        if (-not [Uri]::TryCreate($base, [UriKind]::Absolute, [ref]$uri) -or
+            $uri.Scheme -notin @('https', 'http') -or -not $uri.Host -or $uri.UserInfo -or
+            $uri.Query -or $uri.Fragment -or $uri.AbsolutePath -cne '/dl' -or $base -match '[\x00-\x20"\\?#]') {
+            Fail-Usage 'use an HTTPS dashboard download URL ending in /dl'
+        }
+        if ($uri.Scheme -eq 'http' -and -not $AllowHttp) {
+            Fail-Usage 'plain HTTP requires -AllowHttp on an approved encrypted overlay'
+        }
+        $origin = $uri.GetLeftPart([UriPartial]::Authority)
+        $transportFlags = @()
+        if ($uri.Scheme -eq 'http') { $transportFlags += '--allow-http' }
+        $token = $env:AGENTSMITH_JOIN_TOKEN
+        if ($JoinTokenFile -and $token) {
+            Fail-Usage 'supply the join token once, in -JoinTokenFile or AGENTSMITH_JOIN_TOKEN'
+        }
+
+        if ($uri.Scheme -eq 'https') {
+            $tls = [Net.SecurityProtocolType]::Tls12
+            if ([enum]::IsDefined([Net.SecurityProtocolType], 'Tls13')) {
+                $tls = $tls -bor [Net.SecurityProtocolType]::Tls13
+            }
+            [Net.ServicePointManager]::SecurityProtocol = $tls
+        }
+        $programFiles = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
+        if (-not $programFiles -or ([IO.File]::GetAttributes($programFiles) -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Program Files must be a real system directory'
+        }
+        $install = Join-Path $programFiles 'agentsmith'
+        $executable = Join-Path $install 'agentsmith.exe'
+        $action = 'install'
+        if (Test-Path -LiteralPath $install) {
+            Assert-ProtectedInstallPath $install
+            Assert-ProtectedInstallPath $executable
+            $service = Get-Service -Name 'agentsmith-agent' -ErrorAction SilentlyContinue
+            if ($service) {
+                $step = 'check enrollment with the dashboard'
+                $state = & $executable join --check $origin @transportFlags
+                if ($LASTEXITCODE -ne 0) { return $LASTEXITCODE }
+                if ($state -ceq 'enrolled') {
+                    & $executable upgrade --server $origin @transportFlags | Out-Host
+                    return $LASTEXITCODE
+                }
+                if ($state -cne 'none') {
+                    Fail-Usage 'the installed agent has an existing enrollment that needs manual repair'
+                }
+                $action = 'enroll'
+            }
+        }
+
+        if (-not $JoinTokenFile -and [string]::IsNullOrWhiteSpace($token)) {
+            Fail-Usage 'give a join token in -JoinTokenFile or AGENTSMITH_JOIN_TOKEN'
+        }
+        if (-not (Test-Path -LiteralPath $install)) {
+            $step = 'download and verify Agent Smith'
+            $cpu = @(Get-CimInstance -ClassName Win32_Processor)[0].Architecture
+            $arch = switch ($cpu) {
+                9 { 'amd64' }
+                12 { 'arm64' }
+                default { Fail-Usage 'Windows amd64 or arm64 is required' }
+            }
+            $asset = "agentsmith-windows-$arch.exe"
+            $stage = Join-Path $programFiles ('.agentsmith-' + [Guid]::NewGuid().ToString('N'))
+            New-ProtectedStage $stage
+            $checksums = Join-Path $stage 'checksums.txt'
+            $binary = Join-Path $stage 'agentsmith.exe'
+            Get-DistFile ([Uri]"$origin/dl/checksums.txt") $checksums 1048576
+            Get-DistFile ([Uri]"$origin/dl/$asset") $binary 134217728
+            $entries = @(
+                foreach ($line in [IO.File]::ReadLines($checksums)) {
+                    $fields = $line.Trim() -split '\s+'
+                    if ($fields.Length -eq 2 -and ($fields[1] -creplace '^\*', '') -ceq $asset) {
+                        $fields[0]
+                    }
+                }
+            )
+            if ($entries.Count -ne 1 -or $entries[0] -notmatch '\A[0-9a-fA-F]{64}\z' -or
+                (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash -ine $entries[0]) {
+                throw 'the executable does not match its unique SHA-256 checksum'
+            }
+            $acl = Get-Acl -LiteralPath $binary
+            $acl.SetOwner($admins)
+            Set-Acl -LiteralPath $binary -AclObject $acl
+            [IO.File]::Delete($checksums)
+            Assert-ProtectedInstallPath $binary
+            [IO.Directory]::Move($stage, $install)
+            $stage = $null
+        }
+        $step = 'enroll as the service account'
+        $exitCode = Invoke-Enrollment $executable $action $origin $token
+        if ($exitCode -eq 0) { [Console]::WriteLine('Agent Smith is enrolled and running.') }
+        return $exitCode
+    } catch {
+        # Exceptions from the network, process creation and token path can
+        # contain user-supplied values. Report only the stage that failed.
+        if ($_.FullyQualifiedErrorId -eq 'AgentSmithInstallerUsage') { return 2 }
+        [Console]::Error.WriteLine("agentsmith: could not $step")
+        return 1
+    } finally {
+        [Net.ServicePointManager]::SecurityProtocol = $oldTLS
+        if ($stage -and [IO.Directory]::Exists($stage)) {
+            try {
+                Assert-ProtectedInstallPath $stage
+                [IO.File]::Delete((Join-Path $stage 'checksums.txt'))
+                [IO.File]::Delete((Join-Path $stage 'agentsmith.exe'))
+                [IO.Directory]::Delete($stage)
+            } catch {
+                [Console]::Error.WriteLine('agentsmith: could not remove the installer staging directory')
+            }
+        }
+    }
+}
+
+$result = Install-Agent
+if ($fromFile) { exit $result }
+$global:LASTEXITCODE = $result

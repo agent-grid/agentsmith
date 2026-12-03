@@ -1,0 +1,79 @@
+package service
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestSCMAgentConfig(t *testing.T) {
+	for _, binary := range []string{`C:\Program Files\agentsmith\agentsmith.exe`, `D:\Apps\agentsmith\agentsmith.exe`} {
+		settings := scmAgentConfig{binary: binary, account: "ci-agent", home: `C:\ProgramData\agentsmith\agent`}
+		if got, want := settings.commandLine(), `"`+binary+`" agent run`; got != want {
+			t.Errorf("SCM command = %q, want %q", got, want)
+		}
+		if !slices.Equal(settings.args(), []string{"agent", "run"}) ||
+			settings.startName() != `.\ci-agent` ||
+			!slices.Equal(settings.environment(), []string{`AGENTSMITH_HOME=C:\ProgramData\agentsmith\agent`}) {
+			t.Fatalf("unexpected SCM agent configuration: %+v", settings)
+		}
+	}
+}
+
+func TestWindowsServiceAccountRefusals(t *testing.T) {
+	lookupFailed := errors.New("lookup failed")
+	for _, tt := range []struct {
+		name       string
+		admin, rdp bool
+		groupErr   error
+		runners    []string
+		runnerErr  error
+		want       string
+	}{
+		{name: "dedicated", runners: []string{"S-1-5-21-2"}},
+		{name: "administrator", admin: true, want: "Administrators"},
+		{name: "remote desktop", rdp: true, want: "Remote Desktop Users"},
+		{name: "observed runner", runners: []string{"s-1-5-21-1"}, want: "observed runner"},
+		{name: "unknown groups", groupErr: lookupFailed, want: "group memberships"},
+		{name: "unknown runner accounts", runnerErr: lookupFailed, want: "accounts of observed runners"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := checkSCMAccount("S-1-5-21-1", func() (bool, bool, error) {
+				return tt.admin, tt.rdp, tt.groupErr
+			}, func() ([]string, error) {
+				return tt.runners, tt.runnerErr
+			})
+			if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+				t.Fatalf("account check returned %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestInstallRecordIdentifiesOnlyItsOwnAccount(t *testing.T) {
+	record := installAccount{Role: "agent", Name: "ci-agent", SID: "S-1-5-21-1001"}
+	if !record.matches("Ci-Agent", "S-1-5-21-1001") {
+		t.Fatal("the same local Windows account should match the installation record")
+	}
+	if record.matches("ci-agent", "S-1-5-21-1002") || record.matches("other", "S-1-5-21-1001") {
+		t.Fatal("a replaced or renamed account must not match the installation record")
+	}
+	record.Role = "runner"
+	if record.matches("ci-agent", "S-1-5-21-1001") {
+		t.Fatal("a runner account cannot authorize agent setup or removal")
+	}
+}
+
+func TestLocalSCMAccount(t *testing.T) {
+	for _, principal := range []string{`.\ci-agent`, `BUILD-1\ci-agent`} {
+		if name, ok := localSCMAccount(principal, "build-1"); !ok || name != "ci-agent" {
+			t.Errorf("local principal %q resolved to %q, %t", principal, name, ok)
+		}
+	}
+	for _, principal := range []string{`DOMAIN\ci-agent`, `ci-agent`, `NT AUTHORITY\SYSTEM`, `.\ci-agent\extra`} {
+		if _, ok := localSCMAccount(principal, "build-1"); ok {
+			t.Errorf("accepted foreign or invalid principal %q", principal)
+		}
+	}
+}

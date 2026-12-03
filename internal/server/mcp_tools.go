@@ -65,7 +65,7 @@ func (s *Server) mcpFleetTools() []mcp.Tool {
 			Description: "One compact row per machine: status, runners, latest CPU, memory and disk, 24 h utilization, agent version and drain.",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"status": mcp.Enum("Only machines in this state.", "online", "busy", "offline", "draining"),
-				"os":     mcp.Enum("Only this OS.", "darwin", "linux"),
+				"os":     mcp.Enum("Only this OS.", "darwin", "linux", "windows"),
 				"limit":  mcp.LimitArg,
 				"cursor": mcp.CursorArg,
 			}),

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -33,26 +34,34 @@ const githubProbeURL = "https://api.github.com/rate_limit"
 // that carries host facts and no samples and says runners_ok=false, so the
 // server keeps the runner set it has.
 type doctor struct {
-	home         string
-	executable   func() (string, error)
-	lookPath     func(string) (string, error)
-	service      func(context.Context) service.Probe
-	agentRunning func(home string) bool
-	client       client
-	host         func(context.Context) api.Host
-	list         func(context.Context) ([]runner.Process, error)
-	alive        func(context.Context, string) (bool, error)
-	github       func(context.Context) (int, error)
-	now          func() time.Time
+	skipAgentState bool
+	home           string
+	executable     func() (string, error)
+	lookPath       func(string) (string, error)
+	service        func(context.Context) service.Probe
+	agentRunning   func(home string) bool
+	client         client
+	host           func(context.Context) api.Host
+	list           func(context.Context) ([]runner.Process, error)
+	alive          func(context.Context, string) (bool, error)
+	github         func(context.Context) (int, error)
+	now            func() time.Time
 }
 
 func DoctorMain(args []string) error {
-	home, err := config.Home()
+	elevated, err := config.ElevatedWindows()
 	if err != nil {
 		return err
 	}
+	var home string
+	if !elevated {
+		home, err = config.Home()
+		if err != nil {
+			return err
+		}
+	}
 	d := doctor{
-		home: home, executable: os.Executable, lookPath: exec.LookPath,
+		home: home, skipAgentState: elevated, executable: os.Executable, lookPath: exec.LookPath,
 		service:      func(ctx context.Context) service.Probe { return service.ProbeService(ctx, "agent") },
 		agentRunning: agentLockHeld, client: newClient(), host: stats.Host,
 		list: runner.ListProcesses, alive: runner.ManagedAlive, github: probeGitHub, now: time.Now,
@@ -119,12 +128,18 @@ func (c *checks) add(name, status, message, fix string) {
 func (d doctor) run(ctx context.Context) api.DoctorReport {
 	var out checks
 	d.checkBinary(&out)
-	cfg, enrolled := d.checkInstall(&out)
-	d.checkService(ctx, &out)
-	if enrolled {
-		d.checkServer(ctx, &out, cfg)
+	if d.skipAgentState {
+		out.add("install.config", api.CheckWarn, "agent config, server connection and configured runner checks skipped while elevated",
+			"run doctor as the agent account to check its connection")
+		d.checkService(ctx, &out)
+	} else {
+		cfg, enrolled := d.checkInstall(&out)
+		d.checkService(ctx, &out)
+		if enrolled {
+			d.checkServer(ctx, &out, cfg)
+		}
+		d.checkRunners(ctx, &out, cfg)
 	}
-	d.checkRunners(ctx, &out, cfg)
 	d.checkGitHub(ctx, &out)
 	report := api.DoctorReport{OK: true, Checks: out}
 	for _, c := range out {
@@ -142,21 +157,36 @@ func (d doctor) checkBinary(out *checks) {
 		self, err = filepath.EvalSymlinks(self)
 	}
 	if err != nil {
-		out.add(name, api.CheckWarn, "agentsmith "+api.Version+"; cannot resolve this binary's path", "reinstall with install.sh")
+		installer := "install.sh"
+		if runtime.GOOS == "windows" {
+			installer = "install.ps1"
+		}
+		out.add(name, api.CheckWarn, "agentsmith "+api.Version+"; cannot resolve this binary's path", "reinstall with "+installer)
 		return
 	}
 	msg := fmt.Sprintf("agentsmith %s at %s", api.Version, self)
 	onPath, err := d.lookPath("agentsmith")
 	if err != nil {
-		out.add(name, api.CheckWarn, msg+"; agentsmith is not on PATH", "export PATH="+cliutil.ShellQuote(filepath.Dir(self))+`:"$PATH"`)
+		out.add(name, api.CheckWarn, msg+"; agentsmith is not on PATH", pathFix(runtime.GOOS, filepath.Dir(self)))
 		return
 	}
 	if resolved, err := filepath.EvalSymlinks(onPath); err == nil && resolved != self {
 		out.add(name, api.CheckWarn, msg+"; PATH runs "+resolved+" instead",
-			"remove the other copy, or: export PATH="+cliutil.ShellQuote(filepath.Dir(self))+`:"$PATH"`)
+			"remove the other copy, or run "+pathFix(runtime.GOOS, filepath.Dir(self)))
 		return
 	}
 	out.add(name, api.CheckOK, msg, "")
+}
+
+func pathFix(goos, dir string) string {
+	if goos == "windows" {
+		return "$env:Path = " + powerShellQuote(dir+";") + " + $env:Path"
+	}
+	return "export PATH=" + cliutil.ShellQuote(dir) + `:"$PATH"`
+}
+
+func powerShellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
 }
 
 // checkInstall checks the agent home and agent.json modes and enrollment.
@@ -202,8 +232,11 @@ const joinHintFix = "create a join token on the server (`agentsmith server token
 func (d doctor) checkService(ctx context.Context, out *checks) {
 	const name = "service"
 	p := d.service(ctx)
-	running := d.agentRunning(d.home)
+	running := !d.skipAgentState && d.agentRunning(d.home)
 	install := "agentsmith service install agent (with sudo for a system service)"
+	if p.Manager == "scm" {
+		install = "run agentsmith service install agent in an elevated PowerShell"
+	}
 	switch {
 	case p.Manager == "":
 		if running {
@@ -402,6 +435,9 @@ func agentLockHeld(home string) bool {
 
 // logHint is where the service logs, quoted when it is a path.
 func logHint(p service.Probe, home string) string {
+	if p.Manager == "scm" {
+		return powerShellQuote(p.LogHint(home))
+	}
 	if p.Manager == "launchd" {
 		return cliutil.ShellQuote(p.LogHint(home))
 	}

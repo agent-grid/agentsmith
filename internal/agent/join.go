@@ -19,6 +19,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/platform"
 	"github.com/agent-grid/agentsmith/internal/runner"
+	"github.com/agent-grid/agentsmith/internal/service"
 	"github.com/agent-grid/agentsmith/internal/stats"
 )
 
@@ -41,6 +42,20 @@ var FindHome = config.Home
 const joinUsage = "usage: agentsmith join <server-url> [-] [--token-file FILE] [--allow-http] [--name NAME] [--re-enroll] [--json] | agentsmith join --check <server-url> [--allow-http]"
 
 func JoinMain(args []string) error {
+	return joinMain(args, config.ElevatedWindows)
+}
+
+func joinMain(args []string, elevation func() (bool, error)) error {
+	if isHelp(args) {
+		return join(context.Background(), "", args, osStreams())
+	}
+	elevated, err := elevation()
+	if err != nil {
+		return err
+	}
+	if elevated {
+		return cliutil.Usagef("Windows join is not yet supported elevated; run as the agent account, or retry after the service is installed with admin pipe support")
+	}
 	home, err := FindHome()
 	if err != nil {
 		return err
@@ -209,7 +224,9 @@ func join(ctx context.Context, home string, args []string, std streams) error {
 	var runnerErr error
 	if response.Provision != nil {
 		p := response.Provision
-		if !p.ExpiresAt.IsZero() && time.Now().After(p.ExpiresAt) {
+		if std.observeOnly {
+			runnerErr = service.ErrWindowsManagedRunnersDisabled
+		} else if !p.ExpiresAt.IsZero() && time.Now().After(p.ExpiresAt) {
 			runnerErr = errors.New("enrolled, but the runner registration token expired; add the runner with `agentsmith runner add --repo " + p.Repo + " --token -`")
 		} else {
 			result.Runners, runnerErr = runner.Add(ctx, home, p.RunnerSpec, nil, p.RegistrationToken, "", log)
