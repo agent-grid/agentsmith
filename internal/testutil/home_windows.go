@@ -38,6 +38,8 @@ func isolatedHomeEnv(home string, env map[string]string) map[string]string {
 	env["USERPROFILE"] = home
 	env["TEMP"] = home
 	env["TMP"] = home
+	// GetTempPath2 uses SystemTemp for the SYSTEM account.
+	env["SystemTemp"] = home
 	return env
 }
 
