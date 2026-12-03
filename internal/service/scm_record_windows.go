@@ -80,18 +80,32 @@ func scmEntryID(handle windows.Handle, dir bool) (installFileID, error) {
 	return installFileID{Volume: info.VolumeSerialNumber, High: info.FileIndexHigh, Low: info.FileIndexLow}, nil
 }
 
-// openSCMDirectory walks from the drive root, opening one component relative
-// to the pinned parent at a time. Only add-file and add-directory rights are
-// accepted from other accounts on ancestors.
+// openSCMDirectory walks from the drive root through pinned parent handles.
+// The final directory is strict unless the caller is creating a child in it.
 func openSCMDirectory(path string, access uint32, owner func(string) bool) (windows.Handle, error) {
+	return openSCMDirectoryFor(path, access, owner, false)
+}
+
+func openSCMDirectoryFor(path string, access uint32, owner func(string) bool, creatingChild bool) (windows.Handle, error) {
 	return walkSCMDirectory(path, access, func(h windows.Handle, final bool) error {
 		allowed := adminOwnsSCMFile
 		if final {
 			allowed = owner
 		}
-		above := uint32(fileMutation) &^ (windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA)
-		return inspectSCMFileACL(h, allowed, allowed, above)
+		return inspectSCMFileACL(h, allowed, allowed, scmDirectoryMutationMask(!final || creatingChild))
 	})
+}
+
+func scmDirectoryMutationMask(ancestor bool) uint32 {
+	if ancestor {
+		// Match the state trust walk. Stock ProgramData gives Users these
+		// rights on the parent itself without letting them remove or
+		// replace an existing child or change its security descriptor.
+		const stockAncestorWrites = windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA |
+			windows.FILE_WRITE_EA | windows.FILE_WRITE_ATTRIBUTES
+		return uint32(fileMutation) &^ stockAncestorWrites
+	}
+	return fileMutation
 }
 
 func walkSCMDirectory(path string, access uint32, inspect func(windows.Handle, bool) error) (windows.Handle, error) {
