@@ -9,8 +9,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 func TestCodes(t *testing.T) {
@@ -83,12 +84,7 @@ func TestSecretFiles(t *testing.T) {
 	}
 	t.Run("symlink", func(t *testing.T) {
 		link := filepath.Join(dir, "link")
-		if err := os.Symlink(p, link); err != nil {
-			if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
-				t.Skip("creating a symlink requires a Windows privilege or Developer Mode")
-			}
-			t.Fatal(err)
-		}
+		testutil.Symlink(t, p, link)
 		if err := WriteSecretFile(link, "x"); err == nil {
 			t.Fatal("wrote through a symlink")
 		}

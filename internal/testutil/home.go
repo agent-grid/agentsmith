@@ -17,10 +17,9 @@ import (
 //		os.Exit(testutil.IsolateAgentHome(m, config.SystemTrust().CheckPath))
 //	}
 //
-// The directory's whole path passes check, as agent state must: under the
-// temp dir when it does (macOS), else under the user's cache or home
-// directory (Ubuntu's /tmp, or a TMPDIR below it, does not). Tests can still
-// t.Setenv their own values on top.
+// On macOS and Linux the directory's whole path passes check. Windows
+// creates a directory with a protected DACL and uses it for USERPROFILE
+// and temporary files too. Tests can still t.Setenv their own values.
 func IsolateAgentHome(m *testing.M, check func(string) error) int {
 	home, err := isolatedHome(check)
 	if err != nil {
@@ -28,16 +27,12 @@ func IsolateAgentHome(m *testing.M, check func(string) error) int {
 		return 1
 	}
 	defer os.RemoveAll(home)
-	for k, v := range map[string]string{"HOME": home, "AGENTSMITH_HOME": filepath.Join(home, ".agentsmith")} {
+	env := map[string]string{"HOME": home, "AGENTSMITH_HOME": filepath.Join(home, ".agentsmith")}
+	for k, v := range isolatedHomeEnv(home, env) {
 		if err := os.Setenv(k, v); err != nil {
 			fmt.Fprintln(os.Stderr, "testutil:", err)
 			return 1
 		}
 	}
 	return m.Run()
-}
-
-// isolatedHome makes the private directory IsolateAgentHome points HOME at.
-func isolatedHome(check func(string) error) (string, error) {
-	return privateDir(check, "agentsmith-test-home-*", append([]string{os.TempDir()}, userDirs()...)...)
 }

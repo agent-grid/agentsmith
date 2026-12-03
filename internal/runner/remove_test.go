@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -98,6 +99,9 @@ func TestRemoveBusyAndObservedRunner(t *testing.T) {
 }
 
 func TestRemoveRefusesBusyPhysicalRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Unix runner accepts an aliased home while Windows trust rejects reparse points")
+	}
 	home, root := keeperFixture(t)
 	link := filepath.Join(t.TempDir(), "alias")
 	if err := os.Symlink(filepath.Dir(home), link); err != nil {

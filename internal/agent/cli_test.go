@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/runner"
 	"github.com/agent-grid/agentsmith/internal/service"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 const (
@@ -76,6 +78,12 @@ func fakeServer(t *testing.T, enrollStatus, beatStatus int, beats *[]api.Heartbe
 	return srv
 }
 
+func testAgentHome(t *testing.T) string {
+	t.Helper()
+	testutil.RequireDirectAgentState(t, config.SystemTrust().CheckPath)
+	return filepath.Join(t.TempDir(), "agent")
+}
+
 func TestJoinExitCodes(t *testing.T) {
 	t.Setenv("AGENTSMITH_JOIN_TOKEN", "")
 	ok := fakeServer(t, http.StatusOK, http.StatusOK, nil)
@@ -85,16 +93,17 @@ func TestJoinExitCodes(t *testing.T) {
 	gone.Close()
 
 	tokenFile := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(tokenFile, []byte(testJoinToken+"\n"), 0o600); err != nil {
+	if err := cliutil.WriteSecretFile(tokenFile, testJoinToken); err != nil {
 		t.Fatal(err)
 	}
-	cases := []struct {
+	type joinCase struct {
 		name  string
 		args  []string
 		stdin string
 		tty   bool
 		code  int
-	}{
+	}
+	cases := []joinCase{
 		{"no url", nil, "", false, cliutil.Usage},
 		{"no token anywhere", []string{ok.URL}, "", false, cliutil.Usage},
 		{"empty stdin", []string{ok.URL, "-"}, "", false, cliutil.Usage},
@@ -108,9 +117,17 @@ func TestJoinExitCodes(t *testing.T) {
 		{"stdin token", []string{ok.URL, "-"}, testJoinToken + "\n", false, cliutil.OK},
 		{"token file", []string{ok.URL, "--token-file", tokenFile}, "", false, cliutil.OK},
 	}
+	if runtime.GOOS == "windows" {
+		cases = append(cases, joinCase{"join token file", []string{ok.URL, "--join-token-file", tokenFile}, "", false, cliutil.OK})
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			home := filepath.Join(t.TempDir(), "agent")
+			switch tc.name {
+			case "no url", "unknown flag", "plain http to a remote host", "token twice":
+			default:
+				testutil.RequireDirectAgentState(t, config.SystemTrust().CheckPath)
+			}
 			s := pipedStreams(tc.stdin)
 			s.stdinTTY = tc.tty
 			err := join(t.Context(), home, tc.args, s.streams)
@@ -137,7 +154,7 @@ func errString(err error) string {
 func TestJoinPositionalTokenWarns(t *testing.T) {
 	srv := fakeServer(t, http.StatusOK, http.StatusOK, nil)
 	s := pipedStreams("")
-	if err := join(t.Context(), filepath.Join(t.TempDir(), "agent"), []string{srv.URL, testJoinToken}, s.streams); err != nil {
+	if err := join(t.Context(), testAgentHome(t), []string{srv.URL, testJoinToken}, s.streams); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(s.errOut.String(), "discouraged") && !strings.Contains(s.errOut.String(), "shell history") {
@@ -147,7 +164,7 @@ func TestJoinPositionalTokenWarns(t *testing.T) {
 
 func TestJoinJSON(t *testing.T) {
 	srv := fakeServer(t, http.StatusOK, http.StatusOK, nil)
-	home := filepath.Join(t.TempDir(), "agent")
+	home := testAgentHome(t)
 	s := pipedStreams(testJoinToken)
 	if err := join(t.Context(), home, []string{srv.URL, "-", "--name", "build-1", "--json"}, s.streams); err != nil {
 		t.Fatal(err)
@@ -172,7 +189,7 @@ func TestJoinJSON(t *testing.T) {
 
 func enrolledHome(t *testing.T, serverURL string) string {
 	t.Helper()
-	home := filepath.Join(t.TempDir(), "agent")
+	home := testAgentHome(t)
 	if err := config.EnsureHome(home); err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +210,7 @@ func TestStatusJSONAndExitCodes(t *testing.T) {
 
 	t.Run("not enrolled", func(t *testing.T) {
 		s := pipedStreams("")
-		err := status(t.Context(), filepath.Join(t.TempDir(), "agent"), []string{"--json"}, s.streams, newClient(), noProcesses)
+		err := status(t.Context(), testAgentHome(t), []string{"--json"}, s.streams, newClient(), noProcesses)
 		if cliutil.Code(err) != cliutil.NotConfigured {
 			t.Fatalf("exit code %d, want 3", cliutil.Code(err))
 		}
@@ -312,7 +329,7 @@ func TestDoctorAllOK(t *testing.T) {
 
 func TestDoctorFailures(t *testing.T) {
 	t.Run("not enrolled", func(t *testing.T) {
-		d := fakeDoctor(t, filepath.Join(t.TempDir(), "agent"))
+		d := fakeDoctor(t, testAgentHome(t))
 		d.service = func(context.Context) service.Probe {
 			return service.Probe{Manager: "systemd", Name: "agentsmith-agent.service"}
 		}
@@ -353,6 +370,9 @@ func TestDoctorFailures(t *testing.T) {
 		}
 	})
 	t.Run("home mode", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("chmod changes Unix permissions only")
+		}
 		srv := fakeServer(t, http.StatusOK, http.StatusOK, nil)
 		home := enrolledHome(t, srv.URL)
 		if err := os.Chmod(home, 0o755); err != nil {
@@ -425,7 +445,7 @@ func TestDoctorRunners(t *testing.T) {
 }
 
 func TestAgentLockHeld(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "agent")
+	home := testAgentHome(t)
 	if agentLockHeld(home) {
 		t.Fatal("no lock file, but reported running")
 	}
@@ -450,11 +470,14 @@ func TestAgentLockHeld(t *testing.T) {
 
 func TestJoinHelpAndLooseTokenFile(t *testing.T) {
 	s := pipedStreams("")
-	if err := join(t.Context(), filepath.Join(t.TempDir(), "agent"), []string{"-h"}, s.streams); cliutil.Code(err) != cliutil.OK || !strings.Contains(s.out.String(), "usage: agentsmith join") {
+	if err := join(t.Context(), "", []string{"-h"}, s.streams); cliutil.Code(err) != cliutil.OK || !strings.Contains(s.out.String(), "usage: agentsmith join") {
 		t.Fatalf("join -h: %v %q", err, s.out)
 	}
 	if err := Main([]string{"-h"}); cliutil.Code(err) != cliutil.OK {
 		t.Fatalf("agent -h: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		return // Windows DACL refusals are covered by cliutil's Windows tests.
 	}
 	srv := fakeServer(t, http.StatusOK, http.StatusOK, nil)
 	loose := filepath.Join(t.TempDir(), "token")
@@ -464,7 +487,7 @@ func TestJoinHelpAndLooseTokenFile(t *testing.T) {
 	if err := os.Chmod(loose, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	home := filepath.Join(t.TempDir(), "agent")
+	home := testAgentHome(t)
 	err := join(t.Context(), home, []string{srv.URL, "--token-file", loose}, pipedStreams("").streams)
 	if cliutil.Code(err) != cliutil.Usage || !strings.Contains(err.Error(), "chmod 600") {
 		t.Fatalf("0644 token file: %v", err)
