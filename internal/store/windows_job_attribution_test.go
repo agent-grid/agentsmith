@@ -34,6 +34,7 @@ func TestWindowsServiceAttribution(t *testing.T) {
 		{name: "prior job with colliding ID and another name", order: "JHI", change: "different prior", want: "build-1"},
 		{name: "different name on job", order: "JHI", change: "different name"},
 		{name: "missing name on job", order: "JHI", change: "no name"},
+		{name: "ambiguous legacy competitor cannot veto", order: "JHI", change: "legacy competitor", want: "build-1"},
 		{name: "duplicate reports despite prior ownership", order: "JHI", change: "two reports and prior"},
 	}
 	for _, tc := range cases {
@@ -71,6 +72,10 @@ func TestWindowsServiceAttribution(t *testing.T) {
 			}
 			if err := st.PutSetting(ctx, SettingWatchedRepos, watched); err != nil {
 				t.Fatal(err)
+			}
+			if tc.change == "legacy competitor" {
+				exec(`INSERT INTO runners(machine_id,root_hash,name,scope,first_seen_at,last_seen_at)
+					VALUES ('build-2','b','windows-pr','example-org',?,?)`, now.Unix(), now.Unix())
 			}
 			if tc.change == "canonical" {
 				exec(`INSERT INTO runners(machine_id,root_hash,name,scope,github_runner_id,first_seen_at,last_seen_at)
@@ -199,6 +204,20 @@ func TestWindowsServiceAttribution(t *testing.T) {
 				if err != nil || len(ambiguous) != 1 || ambiguous[0].MachineID != "" {
 					t.Fatalf("legacy scope was treated as canonical: %+v / %v", ambiguous, err)
 				}
+				if err := st.PutSetting(ctx, SettingWatchedRepos, []string{orgRepo}); err != nil {
+					t.Fatal(err)
+				}
+				job.ID = 5
+				if err := st.SavePollJobs(ctx, orgRepo, run, []github.Job{job}, now); err != nil {
+					t.Fatal(err)
+				}
+				if err := st.RetryAttribution(ctx, "build-1", now); err != nil {
+					t.Fatal(err)
+				}
+				ambiguous, err = st.QueryJobs(ctx, JobQuery{Repo: orgRepo, ID: 5})
+				if err != nil || len(ambiguous) != 1 || ambiguous[0].MachineID != "" {
+					t.Fatalf("unwatching a repo made a legacy hint canonical: %+v / %v", ambiguous, err)
+				}
 				exec("UPDATE runners SET identity_source='observe' WHERE machine_id='build-1'")
 				if err := st.RetryAttribution(ctx, "build-1", now); err != nil {
 					t.Fatal(err)
@@ -242,7 +261,7 @@ func TestWindowsServiceAttributionQueryPlan(t *testing.T) {
 	}{
 		{"run", windowsRunScope, int64(1)},
 		{"repo", windowsRepoScope, "acme/web"},
-		{"snapshot", windowsSnapshotScope, `[["acme-web","build-1-pr"]]`},
+		{"snapshot", windowsSnapshotScope, `[{"hint":"acme-web","name":"build-1-pr"}]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rows, err := st.DB.QueryContext(ctx, "EXPLAIN QUERY PLAN "+windowsServiceRunners(tc.scope)+windowsServiceJobUpdate,

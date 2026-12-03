@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -19,10 +20,26 @@ const (
 	  JOIN unique_hints h ON h.hint=lower(CASE r.identity_source WHEN 'service' THEN r.service_scope_hint ELSE r.scope END)
 	  JOIN gh_runners g ON g.repo=h.repo AND g.name=r.name
 	  WHERE r.machine_id=? AND r.github_runner_id IS NULL AND r.managed=0`
-	windowsSnapshotScope = `SELECT g.repo,g.id FROM json_each(?) report
-	  CROSS JOIN unique_hints h ON h.hint=lower(json_extract(report.value,'$[0]'))
-	  CROSS JOIN gh_runners g ON g.repo=h.repo AND g.name=json_extract(report.value,'$[1]')`
+	windowsSnapshotScope = `WITH evidence AS MATERIALIZED (
+	  SELECT lower(json_extract(value,'$.hint')) AS hint, lower(json_extract(value,'$.scope')) AS scope,
+	    json_extract(value,'$.name') AS name, json_extract(value,'$.id') AS id FROM json_each(?)
+	)
+	SELECT g.repo,g.id FROM evidence e
+	CROSS JOIN unique_hints h ON h.hint=e.hint
+	CROSS JOIN gh_runners g ON g.repo=h.repo AND g.name=e.name
+	UNION
+	SELECT g.repo,g.id FROM evidence e
+	CROSS JOIN watched w ON w.repo=e.scope OR substr(w.repo,1,instr(w.repo,'/')-1)=e.scope
+	CROSS JOIN gh_runners g ON g.repo=w.repo AND (g.id=e.id OR g.name=e.name)
+	WHERE e.scope<>''`
 )
+
+// A flattened legacy scope has no provenance. The watch list can determine
+// whether it resolves, but cannot turn it into an explicit organization.
+func legacyWindowsServiceHint(r, m string) string {
+	return `(` + m + `.os='windows' AND ` + r + `.managed=0 AND ` + r + `.identity_source=''
+	  AND ` + r + `.github_runner_id IS NULL AND instr(` + r + `.scope,'/')=0 AND instr(` + r + `.scope,'-')>0)`
+}
 
 // windowsServiceRunners scopes inventory candidates to the triggering runner
 // registrations, then checks all competing reports for those registrations.
@@ -44,7 +61,7 @@ func windowsServiceRunners(scope string) string {
 	  JOIN machines m ON m.id=r.machine_id
 	  WHERE m.os='windows' AND m.revoked_at IS NULL AND r.managed=0 AND r.last_seen_at>=?
 	    AND r.github_runner_id IS NULL AND r.name<>''
-	    AND ((r.identity_source='service' AND r.scope='') OR r.identity_source='')
+	    AND ((r.identity_source='service' AND r.scope='') OR ` + legacyWindowsServiceHint("r", "m") + `)
 	    AND NOT EXISTS (SELECT 1 FROM watched w WHERE substr(w.repo,1,instr(w.repo,'/')-1)=h.hint)
 	    AND g.id>0 AND g.seen_at>=?
 	    AND (lower(g.os)='windows' OR (lower(g.os) IN ('','unknown') AND EXISTS (
@@ -58,6 +75,7 @@ func windowsServiceRunners(scope string) string {
 	  WHERE NOT EXISTS (
 	    SELECT 1 FROM runners registered JOIN machines host ON host.id=registered.machine_id
 	    WHERE host.revoked_at IS NULL AND registered.machine_id<>c.machine_id
+	      AND NOT ` + legacyWindowsServiceHint("registered", "host") + `
 	      AND (lower(registered.scope)=c.repo OR lower(registered.scope)=substr(c.repo,1,instr(c.repo,'/')-1))
 	      AND (registered.github_runner_id=c.id OR registered.name=c.name)
 	  ) AND NOT EXISTS (
@@ -84,24 +102,40 @@ func resolveWindowsServiceJobs(ctx context.Context, db pollRunExecutor, now time
 	return err
 }
 
-func serviceReportKey(rs api.RunnerState) [2]string {
-	if rs.Managed || rs.Name == "" || rs.GitHubRunnerID != 0 {
-		return [2]string{}
-	}
-	var hint string
-	switch rs.IdentitySource {
-	case "service":
-		hint = rs.ServiceScopeHint
-	case "":
-		hint = rs.Scope
-	}
-	return [2]string{hint, rs.Name}
+type windowsRunnerEvidence struct {
+	Hint  string `json:"hint,omitempty"`
+	Scope string `json:"scope,omitempty"`
+	Name  string `json:"name,omitempty"`
+	ID    int64  `json:"id,omitempty"`
 }
 
-func retrySnapshotServiceJobs(ctx context.Context, tx pollRunExecutor, now time.Time, reports map[[2]string]struct{}) error {
-	keys := make([][2]string, 0, len(reports))
+func windowsServiceEvidence(r api.RunnerState, windows bool) windowsRunnerEvidence {
+	if !windows || r.Managed || r.Name == "" || r.GitHubRunnerID != 0 {
+		return windowsRunnerEvidence{}
+	}
+	if r.IdentitySource == "service" {
+		return windowsRunnerEvidence{Hint: r.ServiceScopeHint, Name: r.Name}
+	}
+	if r.IdentitySource == "" && strings.Contains(r.Scope, "-") && !strings.Contains(r.Scope, "/") {
+		return windowsRunnerEvidence{Hint: r.Scope, Name: r.Name}
+	}
+	return windowsRunnerEvidence{}
+}
+
+func previousRunnerEvidence(r api.RunnerState, windows bool) windowsRunnerEvidence {
+	if evidence := windowsServiceEvidence(r, windows); evidence.Hint != "" {
+		return evidence
+	}
+	if r.Scope != "" && (r.Name != "" || r.GitHubRunnerID != 0) {
+		return windowsRunnerEvidence{Scope: r.Scope, Name: r.Name, ID: r.GitHubRunnerID}
+	}
+	return windowsRunnerEvidence{}
+}
+
+func retrySnapshotServiceJobs(ctx context.Context, tx pollRunExecutor, now time.Time, reports map[windowsRunnerEvidence]struct{}) error {
+	keys := make([]windowsRunnerEvidence, 0, len(reports))
 	for key := range reports {
-		if key[0] != "" {
+		if key.Hint != "" || key.Scope != "" {
 			keys = append(keys, key)
 		}
 	}

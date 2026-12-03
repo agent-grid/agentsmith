@@ -216,10 +216,7 @@ func resolveJobs(ctx context.Context, db pollRunExecutor, index, where string, n
 	    (j.runner_id=r.github_runner_id OR (j.runner_name<>'' AND j.runner_name=r.name))
 	  JOIN machines m ON m.id=r.machine_id AND m.revoked_at IS NULL
 	  WHERE (lower(r.scope)=j.repo OR lower(r.scope)=substr(j.repo,1,instr(j.repo,'/')-1))
-	    AND NOT (m.os='windows' AND r.managed=0 AND r.identity_source='' AND r.github_runner_id IS NULL
-	      AND EXISTS (SELECT 1 FROM settings, json_each(settings.value_json) watched
-	        WHERE settings.key='watched_repos' AND instr(watched.value,'/')>0
-	          AND lower(replace(watched.value,'/','-'))=lower(r.scope)))
+	    AND NOT `+legacyWindowsServiceHint("r", "m")+`
 	    AND (j.runner_id=r.github_runner_id OR (j.runner_name<>'' AND j.runner_name=r.name AND m.last_seen_at>=?))
 	), resolved AS MATERIALIZED (
 	  SELECT id, CASE

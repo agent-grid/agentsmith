@@ -149,11 +149,17 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 type runnerKey struct {
 	name, scope, identitySource, serviceScopeHint string
 	gid                                           int64
+	managed                                       bool
+}
+
+func (k runnerKey) runnerState() api.RunnerState {
+	return api.RunnerState{Name: k.name, Scope: k.scope, IdentitySource: k.identitySource, ServiceScopeHint: k.serviceScopeHint,
+		GitHubRunnerID: k.gid, Managed: k.managed}
 }
 
 func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.Time, runners []api.RunnerState, windows bool) (changed bool, err error) {
 	existing := map[string]runnerKey{}
-	reports := map[[2]string]struct{}{}
+	reports := map[windowsRunnerEvidence]struct{}{}
 	rows, err := tx.QueryContext(ctx, `SELECT root_hash, name, scope, github_runner_id, identity_source, service_scope_hint, managed FROM runners WHERE machine_id = ?`, machineID)
 	if err != nil {
 		return false, err
@@ -162,17 +168,12 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 		var root string
 		var k runnerKey
 		var gid sql.NullInt64
-		var managed bool
-		if err := rows.Scan(&root, &k.name, &k.scope, &gid, &k.identitySource, &k.serviceScopeHint, &managed); err != nil {
+		if err := rows.Scan(&root, &k.name, &k.scope, &gid, &k.identitySource, &k.serviceScopeHint, &k.managed); err != nil {
 			rows.Close()
 			return false, err
 		}
 		k.gid = gid.Int64
 		existing[root] = k
-		if windows {
-			reports[serviceReportKey(api.RunnerState{Name: k.name, Scope: k.scope, GitHubRunnerID: k.gid,
-				IdentitySource: k.identitySource, ServiceScopeHint: k.serviceScopeHint, Managed: managed})] = struct{}{}
-		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -182,11 +183,14 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 	seen := map[string]bool{}
 	for _, r := range runners {
 		seen[r.RootHash] = true
-		if windows {
-			reports[serviceReportKey(r)] = struct{}{}
+		if evidence := windowsServiceEvidence(r, windows); evidence.Hint != "" {
+			reports[evidence] = struct{}{}
 		}
-		if old, ok := existing[r.RootHash]; !ok || old != (runnerKey{r.Name, r.Scope, r.IdentitySource, r.ServiceScopeHint, r.GitHubRunnerID}) {
+		if old, ok := existing[r.RootHash]; !ok || old != (runnerKey{r.Name, r.Scope, r.IdentitySource, r.ServiceScopeHint, r.GitHubRunnerID, r.Managed}) {
 			changed = true
+			if ok {
+				reports[previousRunnerEvidence(old.runnerState(), windows)] = struct{}{}
+			}
 		}
 		labels := r.Labels
 		if labels == nil {
@@ -213,8 +217,9 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 			return false, err
 		}
 	}
-	for root := range existing {
+	for root, old := range existing {
 		if !seen[root] {
+			reports[previousRunnerEvidence(old.runnerState(), windows)] = struct{}{}
 			if _, err := tx.ExecContext(ctx, `DELETE FROM runners WHERE machine_id = ? AND root_hash = ?`, machineID, root); err != nil {
 				return false, err
 			}
