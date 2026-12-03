@@ -523,7 +523,7 @@ func scmBinaryPath() (string, error) {
 }
 
 func createSCMDirectory(path, access string, sid *windows.SID) (windows.Handle, error) {
-	parent, err := openSCMDirectory(filepath.Dir(path), windows.FILE_APPEND_DATA, adminOwnsSCMFile)
+	parent, err := openSCMDirectoryFor(filepath.Dir(path), windows.FILE_APPEND_DATA, adminOwnsSCMFile, true)
 	if err != nil {
 		return 0, err
 	}
