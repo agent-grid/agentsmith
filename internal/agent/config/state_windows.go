@@ -171,11 +171,7 @@ func windowsFileError(err error) error {
 }
 
 func newPrivateWindows(parent *os.File, name string, directory bool, access uint32, identity windowsStateIdentity) (*os.File, error) {
-	dacl := "D:P(A;;FA;;;SY)(A;;FA;;;BA)"
-	if identity.agent != windowsSystemSID && identity.agent != windowsAdministratorsSID {
-		dacl += "(A;;FA;;;" + identity.agent + ")"
-	}
-	sd, err := windows.SecurityDescriptorFromString("O:" + identity.owner + dacl)
+	sd, err := platform.WindowsPrivateSecurity(identity.owner, identity.agent)
 	if err != nil {
 		return nil, err
 	}
