@@ -17,6 +17,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/runner"
 )
 
@@ -86,7 +87,7 @@ func refusal(reason, serverVersion string) api.UpgradeRequired {
 
 func enrolledHandshakeHome(t *testing.T, serverURL string) string {
 	t.Helper()
-	home := filepath.Join(t.TempDir(), "agent")
+	home := testAgentHome(t)
 	if err := config.Update(home, func(cfg *config.Config) error {
 		cfg.ServerURL, cfg.AllowHTTP, cfg.MachineID, cfg.AgentToken = serverURL, true, "m_build1", "asa_TESTTOKEN"
 		return nil
@@ -132,7 +133,7 @@ func TestRequestsCarryProtocolVersion(t *testing.T) {
 			writeJSONReply(w, 200, api.HeartbeatResponse{Server: &api.ServerInfo{Version: "v0.4.0", ProtocolVersion: 2, ProtocolMin: 1}})
 		}
 	})
-	home := filepath.Join(t.TempDir(), "agent")
+	home := testAgentHome(t)
 	if err := join(t.Context(), home, []string{srv.URL, "-"}, ioStreams(strings.NewReader("asj_TESTTOKEN\n"), io.Discard)); err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +294,7 @@ func TestAgentAboveProtocol2PreflightsLegacyServer(t *testing.T) {
 	})
 	logs := captureLog(t)
 
-	home := filepath.Join(t.TempDir(), "agent")
+	home := testAgentHome(t)
 	err := join(t.Context(), home, []string{srv.URL, "-"}, ioStreams(strings.NewReader("asj_TESTTOKEN\n"), io.Discard))
 	if err == nil || srv.count("/api/agent/v1/enroll") != 0 || srv.count("/api/agent/v1/info") != 1 {
 		t.Fatalf("join against a legacy server: err=%v hits=%v", err, srv.hits)
@@ -338,13 +339,13 @@ func TestAgentAboveProtocol2PreflightsLegacyServer(t *testing.T) {
 }
 
 func TestConfigUpdateKeepsDrain(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "agent")
+	home := testAgentHome(t)
 	if err := config.EnsureHome(home); err != nil {
 		t.Fatal(err)
 	}
 	raw := `{"server_url":"https://ci.example.com","machine_id":"m_build1","agent_token":"asa_TESTTOKEN","managed":[],"observe":[],` +
 		`"drain":{"desired":"drain","rev":1763726400000,"override":false,"stops":[{"runner":"build-1-abcd","signalled_at":"2026-11-21T12:00:00Z"}],"future":{"x":1}}}`
-	if err := os.WriteFile(filepath.Join(home, "agent.json"), []byte(raw), 0600); err != nil {
+	if err := cliutil.WriteSecretFile(filepath.Join(home, "agent.json"), raw); err != nil {
 		t.Fatal(err)
 	}
 	if err := config.Update(home, func(cfg *config.Config) error {

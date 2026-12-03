@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -73,6 +74,9 @@ func TestServiceReinstallAndIdempotentUninstall(t *testing.T) {
 }
 
 func TestServiceMkdirCreatesPrivateParents(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the launchd and systemd mkdir fixture runs a POSIX shell")
+	}
 	base := t.TempDir()
 	paths := []string{filepath.Join(base, "new"), filepath.Join(base, "new", "state"), filepath.Join(base, "new", "state", "logs")}
 	// Run the same mkdir command used after dropping privileges for system install.

@@ -104,14 +104,14 @@ func TestJoinCheckClassifies(t *testing.T) {
 
 func TestJoinCheckSendsNothingForNoneAndOther(t *testing.T) {
 	srv := credentialServer(t, 200, "m_build1")
-	missing := filepath.Join(t.TempDir(), "not-created")
+	missing := testAgentHome(t)
 	if got, err := checkWord(t, missing, srv.URL, "--allow-http"); err != nil || got != EnrollNone {
 		t.Fatalf("no home: %q %v", got, err)
 	}
 	if _, err := os.Lstat(missing); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("check created the agent home")
 	}
-	unenrolled := filepath.Join(t.TempDir(), "agent")
+	unenrolled := testAgentHome(t)
 	if err := config.Update(unenrolled, func(cfg *config.Config) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +252,7 @@ func TestJoinReEnrollNeverSendsOldCredential(t *testing.T) {
 }
 
 func TestStatusPrintsStateWithoutForgedText(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "agent")
+	home := testAgentHome(t)
 	if err := config.EnsureHome(home); err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +289,7 @@ func TestConcurrentJoinsEnrollOnce(t *testing.T) {
 			writeJSONReply(w, 401, api.ErrorResponse{})
 		}
 	})
-	home := filepath.Join(t.TempDir(), "agent")
+	home := testAgentHome(t)
 	var wg sync.WaitGroup
 	errs := make([]error, 4)
 	for i := range errs {

@@ -3,14 +3,13 @@ package store
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
-	"syscall"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 func fileDigest(t *testing.T, path string) [32]byte {
@@ -146,12 +145,7 @@ func TestOpenSnapshotRefusesMissingAndSymlink(t *testing.T) {
 	}
 	w.Close()
 	link := filepath.Join(dir, "agentsmith.db")
-	if err := os.Symlink(real, link); err != nil {
-		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
-			t.Skip("creating a symlink requires a Windows privilege or Developer Mode")
-		}
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, real, link)
 	if _, _, err := OpenSnapshot(link); err == nil {
 		t.Fatal("followed a symlinked database")
 	}

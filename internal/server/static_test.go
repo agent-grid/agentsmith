@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 func writeDist(t *testing.T, dataDir string, files map[string]string) {
@@ -140,9 +142,7 @@ func TestDistRefusesSymlinks(t *testing.T) {
 	writeDist(t, e.srv.Cfg.DataDir, map[string]string{"checksums.txt": "sums\n"})
 	dist := filepath.Join(e.srv.Cfg.DataDir, "dist")
 	for _, name := range []string{"agentsmith-linux-amd64", "install.sh"} {
-		if err := os.Symlink(outside, filepath.Join(dist, name)); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Symlink(t, outside, filepath.Join(dist, name))
 	}
 	if err := os.Mkdir(filepath.Join(dist, "agentsmith-linux-arm64"), 0o755); err != nil {
 		t.Fatal(err)
@@ -164,9 +164,7 @@ func TestDistRefusesSymlinks(t *testing.T) {
 	if err := os.RemoveAll(dist); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(real, dist); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, real, dist)
 	if resp, _ := e.do("GET", "/dl/checksums.txt", nil); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("symlinked dist dir served: %d", resp.StatusCode)
 	}

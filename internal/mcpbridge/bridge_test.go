@@ -12,10 +12,11 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 
 	"github.com/agent-grid/agentsmith/internal/cliutil"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 const testToken = "ask_testtokenaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -304,12 +305,7 @@ func TestLoginTerminalAndSymlink(t *testing.T) {
 	victim := filepath.Join(t.TempDir(), "victim")
 	os.WriteFile(victim, []byte("keep\n"), 0o600)
 	os.Remove(p)
-	if err := os.Symlink(victim, p); err != nil {
-		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
-			t.Skip("creating a symlink requires a Windows privilege or Developer Mode")
-		}
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, victim, p)
 	if err := Main([]string{"login", d.srv.URL}, env); err == nil {
 		t.Fatal("symlinked target accepted")
 	}

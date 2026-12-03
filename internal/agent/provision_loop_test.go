@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -25,7 +24,7 @@ import (
 // reported on the following heartbeats until the server stops listing it.
 // Without the allowlist, orders are ignored and nothing is advertised.
 func TestProvisionOrdersThroughHeartbeats(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "agent")
+	home := testAgentHome(t)
 	if err := config.EnsureHome(home); err != nil {
 		t.Fatal(err)
 	}

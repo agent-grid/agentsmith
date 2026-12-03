@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -579,6 +580,9 @@ func TestJoinScriptNotTraced(t *testing.T) {
 // The pasted commands fail fast, and the long one says why in one line, when
 // the dashboard cannot be reached (here: a port nothing listens on).
 func TestPastedCommandsFailFastWhenUnreachable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Linux and macOS installer command uses /bin/sh")
+	}
 	if _, err := exec.LookPath("curl"); err != nil {
 		t.Skip("curl is not installed")
 	}

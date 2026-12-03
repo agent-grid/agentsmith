@@ -10,11 +10,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // devToken is the dev server's current one-time sign-in token.
@@ -289,7 +292,7 @@ func TestDevSignInFile(t *testing.T) {
 	check := func(want string) {
 		t.Helper()
 		fi, err := os.Lstat(path)
-		if err != nil || fi.Mode().Perm() != 0o600 || !fi.Mode().IsRegular() {
+		if err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600) || !fi.Mode().IsRegular() {
 			t.Fatalf("sign-in file: %v %v", fi, err)
 		}
 		if b, _ := os.ReadFile(path); string(b) != want+"\n" {
@@ -308,9 +311,7 @@ func TestDevSignInFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = os.Remove(path)
-	if err := os.Symlink(target, path); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, target, path)
 	if _, err := e.srv.PublishDevSignIn(); err != nil {
 		t.Fatal(err)
 	}

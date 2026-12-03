@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -798,7 +799,7 @@ func TestDrainCLI(t *testing.T) {
 	if _, err := os.Stat(empty + "/" + dbFileName); err == nil {
 		t.Fatal("the CLI created a database")
 	}
-	if os.Geteuid() != 0 {
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
 		if err := checkDataDirOwner("/"); err == nil {
 			t.Fatal("a root-owned data directory was accepted")
 		}
