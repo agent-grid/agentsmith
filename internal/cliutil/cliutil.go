@@ -13,9 +13,6 @@ import (
 	"os"
 	"regexp"
 	"strings"
-	"syscall"
-
-	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 // Exit codes. Stable: scripts and agents branch on them.
@@ -202,27 +199,17 @@ func flagProblem(fs *flag.FlagSet, err error) string {
 	return "invalid flag syntax"
 }
 
-// ReadSecretFile reads a secret from a regular file of at most limit bytes
-// and trims surrounding whitespace. It refuses symlinks, other file types, a
-// file group or others can access, and an empty result. It never repeats the
-// path in an error (a secret may have been passed by mistake).
+// ReadSecretFile opens a private regular file, reads at most limit bytes,
+// and trims surrounding whitespace. Errors never repeat the supplied path.
 func ReadSecretFile(path string, limit int64) (string, error) {
-	f, err := platform.OpenNoFollow(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return "", Usagef("cannot open the secret file: %v; give the path of a regular file you can read", errors.Unwrap(err))
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() {
-		return "", Usagef("the secret file must be a regular file, not a symlink, device or pipe")
-	}
-	// Checked on the opened descriptor, so the file cannot be swapped after.
-	if fi.Mode().Perm()&0o077 != 0 {
-		return "", Usagef("the secret file is accessible to group or others (mode %04o); run `chmod 600 <file>` and retry", fi.Mode().Perm())
-	}
-	b, err := io.ReadAll(io.LimitReader(bufio.NewReader(f), limit+1))
+	f, err := openSecretFile(path)
 	if err != nil {
 		return "", err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(bufio.NewReader(f), limit+1))
+	if err != nil {
+		return "", fmt.Errorf("cannot read the secret file: %v", secretFileError(err))
 	}
 	if int64(len(b)) > limit {
 		return "", Usagef("the secret file is longer than %d bytes", limit)
@@ -245,36 +232,39 @@ func CheckNewSecretPath(path string) error {
 	return nil
 }
 
-// WriteSecretFile writes secret and a newline to a new file at path, mode
-// 0600. It never writes through an existing directory entry: a planted file,
-// a hard link or a symlink there is refused (O_CREAT|O_EXCL|O_NOFOLLOW), so
-// no descriptor opened earlier can see the secret. On failure the partial
-// file is removed.
+// WriteSecretFile writes a secret and newline to a new private file. An
+// existing entry is refused. On failure the partial file is removed.
 func WriteSecretFile(path, secret string) (err error) {
-	f, err := platform.OpenNoFollow(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := createSecretFile(path)
 	if errors.Is(err, os.ErrExist) {
 		return Usagef("the password file already exists; remove it or give a new path (it is never overwritten)")
 	}
 	if err != nil {
-		return fmt.Errorf("cannot create the password file: %v", errors.Unwrap(err))
+		return fmt.Errorf("cannot create the password file: %v", secretFileError(err))
 	}
 	defer func() {
 		if err != nil {
-			f.Close()
-			os.Remove(path)
+			removeIncompleteSecret(f)
 		}
 	}()
-	// The umask can only remove bits; make the mode exact on our own fd.
-	if err := f.Chmod(0o600); err != nil {
-		return err
-	}
 	if _, err := f.WriteString(secret + "\n"); err != nil {
-		return err
+		return fmt.Errorf("cannot write the password file: %v", secretFileError(err))
 	}
 	if err := f.Sync(); err != nil {
-		return err
+		return fmt.Errorf("cannot sync the password file: %v", secretFileError(err))
 	}
-	return f.Close()
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("cannot close the password file: %v", secretFileError(err))
+	}
+	return nil
+}
+
+func secretFileError(err error) error {
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		return pathErr.Err
+	}
+	return err
 }
 
 // shellSafe matches arguments a POSIX shell takes literally.

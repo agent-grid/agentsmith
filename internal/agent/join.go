@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -49,7 +50,11 @@ func JoinMain(args []string) error {
 
 func join(ctx context.Context, home string, args []string, std streams) error {
 	if isHelp(args) {
-		fmt.Fprintln(std.stdout, joinUsage+"\n  The join token comes from stdin (-), --token-file (mode 0600) or AGENTSMITH_JOIN_TOKEN.\n  --check prints none, other, enrolled, revoked or unverified and changes nothing.")
+		if runtime.GOOS == "windows" {
+			fmt.Fprintln(std.stdout, strings.ReplaceAll(joinUsage, "--token-file", "--join-token-file")+"\n  The join token comes from stdin (-), --join-token-file (private DACL) or AGENTSMITH_JOIN_TOKEN.\n  --check prints none, other, enrolled, revoked or unverified and changes nothing.")
+		} else {
+			fmt.Fprintln(std.stdout, joinUsage+"\n  The join token comes from stdin (-), --token-file (mode 0600) or AGENTSMITH_JOIN_TOKEN.\n  --check prints none, other, enrolled, revoked or unverified and changes nothing.")
+		}
 		return flag.ErrHelp
 	}
 	check := len(args) > 0 && args[0] == "--check"
@@ -69,6 +74,9 @@ func join(ctx context.Context, home string, args []string, std streams) error {
 	allowHTTP := flags.Bool("allow-http", false, "allow a plain http:// server on an encrypted overlay network")
 	name := flags.String("name", "", "display name of this machine")
 	tokenFile := flags.String("token-file", "", "read the join token from this file")
+	if runtime.GOOS == "windows" {
+		flags.StringVar(tokenFile, "join-token-file", "", "read the join token from this file")
+	}
 	asJSON := flags.Bool("json", false, "print one JSON object; logs go to stderr")
 	reEnroll := flags.Bool("re-enroll", false, "enroll under a new identity even when already enrolled")
 	if err := cliutil.Parse(flags, args, std.stdout, std.stderr); err != nil {
