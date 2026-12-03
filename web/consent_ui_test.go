@@ -202,6 +202,56 @@ d2.close(); d3.close();`)
 	}
 }
 
+func TestInfrastructureLabelsStayOutOfDashboardSuggestions(t *testing.T) {
+	got := runJS(t, cardHarness+`
+const { addConsent, classify } = await import("./js/mock_waiting.js");
+const { ordersHelp, poolLabels } = await import("./js/consent.js");
+const labels = ["self-hosted", "linux", "x64", "hetzner"];
+const runner = { machine_id: "m1", machine: "build-1", scope: "acme/api",
+  os: "Linux", arch: "X64", busy: false, labels: [...labels, "shard-bench"] };
+const waiting = classify([runner], [{ repo: "acme/web", labels, created: Date.now() - 240000 }]).waiting;
+addConsent(waiting, [{ ...runner, idle: true, scopes: [runner.scope], orders: null }]);
+const g = waiting.groups[0];
+if (g.cause !== "no_match" || g.idle[0].scope !== runner.scope || (g.consent || []).length) {
+  throw new Error("Unexpected mock waiting group: " + JSON.stringify(g));
+}
+
+// Exercise the Overview renderer even if an older server sends a custom-role hint.
+const roles = ["hetzner", "shard-bench", "ci"];
+g.consent = roles.map(role => ({ machine_id: runner.machine_id, machine: runner.machine, role,
+  reason: "provision_off", command: "sudo agentsmith agent provision allow acme/web --labels " + role }));
+const main = new Node("main");
+const ctx = { main, query: new URLSearchParams("window=24h"), reload() {} };
+const data = await ov.load(ctx);
+data.ov.waiting = waiting;
+ov.view(ctx, data);
+let row;
+let suggestedLink = false;
+walk(main, n => {
+  if (n.attrs?.["data-scope"] === "queue:acme/web:" + labels.join(",")) row = n;
+  if (n.attrs?.href?.includes("fleet=1&role=")) suggestedLink = true;
+});
+if (!row || !row.textContent.includes("hetzner") || !row.textContent.includes("registered to acme/api") ||
+    suggestedLink || /could host|provision allow|shard-bench/.test(row.textContent)) {
+  throw new Error("Unexpected Overview waiting row: " + row?.textContent);
+}
+
+const allow = "sudo agentsmith agent provision allow acme/api --labels ";
+const pool = poolLabels({ os: "linux", arch: "amd64" });
+for (const role of ["<size>", ...roles, "size-s,shard-bench"]) {
+  const commands = [];
+  const help = ordersHelp({ state: "off", repo: runner.scope, allow_command: allow + role }, { pool })[0];
+  walk(help, n => { if (n.tag === "pre") commands.push(n.textContent); });
+  const want = [...(role === "<size>" ? [allow + role] : []), "sudo agentsmith agent provision deny acme/api"];
+  if (JSON.stringify(commands) !== JSON.stringify(want)) throw new Error("Unexpected commands: " + commands.join(" | "));
+}
+console.log("ok");
+process.exit(0);`)
+	if got != "ok" {
+		t.Fatalf("got %q", got)
+	}
+}
+
 // The <size> placeholder (no label of the machine's own to suggest): the
 // command shows, the hint names a size and the machine's pool labels, and
 // a command with anything else after --labels < is refused.

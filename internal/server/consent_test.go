@@ -132,6 +132,52 @@ func TestWaitingLegacyRoleHasNoSuggestion(t *testing.T) {
 	}
 }
 
+func TestWaitingInfrastructureLabelsHaveNoSuggestion(t *testing.T) {
+	e := newTestEnv(t)
+	e.freeze()
+	e.watch("acme/web", "acme/api")
+	machine := e.mustEnroll()
+	e.login()
+	// This idle machine has both custom labels and could host new runners,
+	// but its existing runner belongs to another repo of the same owner.
+	e.consentBeat(machine, "build-1", "linux", "amd64", calmSample, nil, nil,
+		api.RunnerState{RootHash: "aaaaaaaaaaa1", Name: "build-1-a", Scope: "acme/api", Listener: true,
+			Labels: []string{"hetzner", "shard-bench"}})
+	now := e.now()
+	if _, err := e.st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, workflow_name, name, status, created_at, labels_json, synced_at)
+		VALUES (201, 1, 'acme/web', 'CI', 'test', 'queued', ?, '["self-hosted","linux","x64","hetzner"]', ?)`,
+		now.Add(-4*time.Minute).Unix(), now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.PutState(t.Context(), "github_status", api.GitHubStatus{Configured: true, LastSuccessAt: &now}); err != nil {
+		t.Fatal(err)
+	}
+	ov := decode[api.Overview](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
+	if len(ov.Waiting.Groups) != 1 {
+		t.Fatalf("waiting groups: %+v", ov.Waiting.Groups)
+	}
+	g := ov.Waiting.Groups[0]
+	if g.Cause != api.WaitingNoMatch || g.Ask == nil || !slices.Equal(g.Ask.Labels, []string{"hetzner"}) ||
+		len(g.Idle) != 1 || g.Idle[0].Scope != "acme/api" || len(g.Consent) != 0 {
+		t.Fatalf("waiting group must explain the scope mismatch without suggesting consent: %+v", g)
+	}
+
+	machines := decode[api.List[api.Machine]](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines", nil))
+	if len(machines.Items) != 1 || machines.Items[0].ID != machine.MachineID {
+		t.Fatalf("machines: %+v", machines.Items)
+	}
+	detail := decode[api.MachineDetail](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines/"+machine.MachineID, nil))
+	if len(detail.RunnerList) != 1 || !slices.Equal(detail.RunnerList[0].Labels, []string{"hetzner", "shard-bench"}) {
+		t.Fatalf("runner labels: %+v", detail.RunnerList)
+	}
+	for _, orders := range []*api.RunnerOrders{machines.Items[0].RunnerOrders, detail.RunnerOrders} {
+		if orders == nil || orders.State != api.RunnerOrdersOff || orders.Role != "" ||
+			orders.AllowCommand != "sudo agentsmith agent provision allow acme/api --labels <size>" {
+			t.Fatalf("runner orders must use the size placeholder: %+v", orders)
+		}
+	}
+}
+
 func okRole(string, string) (string, error) { return "", nil }
 
 // A group asking for two labels beyond the platform, or for one that can't
