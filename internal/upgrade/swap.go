@@ -9,6 +9,8 @@ import (
 	"os"
 	"slices"
 	"syscall"
+
+	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 // Swap operations (design review F4).
@@ -33,7 +35,7 @@ type journal struct {
 }
 
 func (d *protectedDir) readJournal() (*journal, error) {
-	f, err := d.root.OpenFile(journalName, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := platform.RootOpenNoFollow(d.root, journalName, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -74,7 +76,7 @@ func (d *protectedDir) writeJournal(j *journal) error {
 		return err
 	}
 	name := randomName(journalTemp)
-	f, err := d.root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
+	f, err := platform.RootOpenNoFollow(d.root, name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}

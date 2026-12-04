@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
+	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 // Names in the binary's directory.
@@ -45,43 +46,50 @@ type protectedDir struct {
 // uid or root, closed to group and other write, and without an ACL entry that
 // lets another account change it. A sticky world-writable directory such as
 // /tmp fails. It then resolves the physical path and returns its identity.
-func checkAncestry(path string, trust config.Trust) (string, *syscall.Stat_t, error) {
+func checkAncestry(path string, trust config.Trust) (string, dirID, error) {
 	if err := trust.CheckPath(path); err != nil {
-		return "", nil, fmt.Errorf("%v; another account could swap the binary", err)
+		return "", dirID{}, fmt.Errorf("%v; another account could swap the binary", err)
 	}
 	physical, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return "", nil, fmt.Errorf("cannot resolve %s", path)
+		return "", dirID{}, fmt.Errorf("cannot resolve %s", path)
 	}
 	physical = filepath.Clean(physical)
 	if !filepath.IsAbs(physical) {
-		return "", nil, errors.New("binary directory must be absolute")
+		return "", dirID{}, errors.New("binary directory must be absolute")
 	}
-	var st syscall.Stat_t
-	if err := syscall.Lstat(physical, &st); err != nil {
-		return "", nil, fmt.Errorf("cannot inspect %s", physical)
+	info, err := os.Lstat(physical)
+	if err != nil {
+		return "", dirID{}, fmt.Errorf("cannot inspect %s", physical)
 	}
-	if st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
-		return "", nil, fmt.Errorf("%s is not a directory", physical)
+	dev, ino, ok := platform.FileID(info)
+	if !ok {
+		return "", dirID{}, fmt.Errorf("cannot inspect %s", physical)
 	}
-	return physical, &st, nil
+	if !info.Mode().IsDir() {
+		return "", dirID{}, fmt.Errorf("%s is not a directory", physical)
+	}
+	return physical, dirID{dev: dev, ino: ino}, nil
 }
+
+// dirID is a directory's device and inode.
+type dirID struct{ dev, ino uint64 }
 
 func openProtected(dir string, trust config.Trust, hook func(string) error) (*protectedDir, error) {
 	physical, st, err := checkAncestry(dir, trust)
 	if err != nil {
 		return nil, err
 	}
-	lock, err := os.OpenFile(physical, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	lock, err := platform.OpenDirNoFollow(physical)
 	if err != nil {
 		return nil, fmt.Errorf("cannot open %s", physical)
 	}
-	d := &protectedDir{path: physical, lock: lock, dev: uint64(st.Dev), ino: st.Ino, trust: trust, hook: hook}
+	d := &protectedDir{path: physical, lock: lock, dev: st.dev, ino: st.ino, trust: trust, hook: hook}
 	if err := d.sameFile(lock.Stat()); err != nil {
 		lock.Close()
 		return nil, err
 	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := platform.Lock(lock, false, true); err != nil {
 		lock.Close()
 		return nil, errors.New("another agentsmith upgrade or rollback is running on this binary")
 	}
@@ -102,8 +110,8 @@ func (d *protectedDir) sameFile(info os.FileInfo, err error) error {
 	if err != nil {
 		return err
 	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || uint64(st.Dev) != d.dev || st.Ino != d.ino {
+	dev, ino, ok := platform.FileID(info)
+	if !ok || dev != d.dev || ino != d.ino {
 		return fmt.Errorf("%s changed while it was being checked", d.path)
 	}
 	return nil
@@ -117,7 +125,7 @@ func (d *protectedDir) recheck() error {
 	if err != nil {
 		return err
 	}
-	if physical != d.path || uint64(st.Dev) != d.dev || st.Ino != d.ino {
+	if physical != d.path || st.dev != d.dev || st.ino != d.ino {
 		return fmt.Errorf("%s changed during the upgrade", d.path)
 	}
 	return d.sameFile(d.root.Stat("."))
@@ -162,7 +170,7 @@ type entry struct {
 // hashEntry opens name in the directory without following a link and without
 // blocking, requires a regular file and hashes it from that one descriptor.
 func (d *protectedDir) hashEntry(name string) (*entry, error) {
-	f, err := d.root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := platform.RootOpenNoFollow(d.root, name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, fs.ErrNotExist
@@ -174,7 +182,7 @@ func (d *protectedDir) hashEntry(name string) (*entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	st, ok := info.Sys().(*syscall.Stat_t)
+	uid, ok := platform.FileUID(info)
 	if !info.Mode().IsRegular() || !ok {
 		return nil, fmt.Errorf("%s is not a regular file", name)
 	}
@@ -182,7 +190,7 @@ func (d *protectedDir) hashEntry(name string) (*entry, error) {
 	if _, err := io.Copy(h, f); err != nil {
 		return nil, err
 	}
-	return &entry{name: name, sha256: hex.EncodeToString(h.Sum(nil)), info: info, uid: st.Uid}, nil
+	return &entry{name: name, sha256: hex.EncodeToString(h.Sum(nil)), info: info, uid: uid}, nil
 }
 
 // trustedEntry is hashEntry plus the rule that no other account can write

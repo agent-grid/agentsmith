@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 const Removing = "removing"
@@ -114,7 +116,7 @@ func Load(home string) (Config, error) {
 
 func LoadVersion(home string) (Config, os.FileInfo, error) {
 	var cfg Config
-	file, err := os.OpenFile(filepath.Join(home, "agent.json"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := platform.OpenNoFollow(filepath.Join(home, "agent.json"), os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return cfg, nil, err
 	}
@@ -195,15 +197,11 @@ func Lock(home, name string, nonblocking bool) (*os.File, error) {
 	if err := EnsureHome(home); err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(filepath.Join(home, "."+name+".lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	file, err := platform.OpenNoFollow(filepath.Join(home, "."+name+".lock"), os.O_CREATE|os.O_RDWR|syscall.O_NONBLOCK, 0600)
 	if err != nil {
 		return nil, err
 	}
-	flags := syscall.LOCK_EX
-	if nonblocking {
-		flags |= syscall.LOCK_NB
-	}
-	if err := syscall.Flock(int(file.Fd()), flags); err != nil {
+	if err := platform.Lock(file, false, nonblocking); err != nil {
 		file.Close()
 		return nil, fmt.Errorf("acquire %s lock: %w", name, err)
 	}

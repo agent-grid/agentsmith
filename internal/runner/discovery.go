@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/platform"
 	"github.com/agent-grid/agentsmith/internal/runnername"
 )
 
@@ -55,7 +55,7 @@ func ParsePS(data []byte) []Process {
 }
 
 func ListProcesses(ctx context.Context) ([]Process, error) {
-	out, err := exec.CommandContext(ctx, "ps", "-A", "-ww", "-o", "pid=,ppid=,user=,args=").Output()
+	out, err := platform.PSOutput(ctx, "-A", "-ww", "-o", "pid=,ppid=,user=,args=")
 	if err != nil {
 		return nil, err
 	}
@@ -181,7 +181,7 @@ type identity struct {
 }
 
 func readIdentity(root string) (identity, bool) {
-	file, err := os.OpenFile(filepath.Join(root, ".runner"), os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	file, err := platform.OpenNoFollow(filepath.Join(root, ".runner"), os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return identity{}, false
 	}

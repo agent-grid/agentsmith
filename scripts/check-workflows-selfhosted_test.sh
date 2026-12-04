@@ -81,7 +81,7 @@ expect fail reusable 'jobs:
 ordinary_call() {
 	printf 'jobs:\n  %s:\n    if: guarded\n    uses: %s\n    with:\n      lane: %s\n' "$1" "$2" "$3"
 }
-ordinary_pin=agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@b6ef47d606e894aaf359fc38bfc40a428a5a659d
+ordinary_pin=agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@c5536a5a71de0cbd2313c3e622792ea0b6635027
 expect ok pinned-test "$(ordinary_call test "$ordinary_pin" test)" ci.yml
 expect ok pinned-policy "$(ordinary_call policy "$ordinary_pin" policy)" policy.yml
 expect ok pinned-snapshot "$(ordinary_call release-snapshot "$ordinary_pin" release-snapshot)" release-check.yml

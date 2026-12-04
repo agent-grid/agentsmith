@@ -16,6 +16,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
+	"github.com/agent-grid/agentsmith/internal/platform"
 	"github.com/agent-grid/agentsmith/internal/runner"
 	"github.com/agent-grid/agentsmith/internal/stats"
 )
@@ -282,9 +283,9 @@ func loadEnrollment(home string) (config.Config, error) {
 		return config.Config{}, errors.New("the agent home cannot be read; run this as the account that runs the agent")
 	}
 	if os.Geteuid() == 0 {
-		owner, okFile := info.Sys().(*syscall.Stat_t)
-		dir, okDir := homeInfo.Sys().(*syscall.Stat_t)
-		if !okFile || !okDir || owner.Uid != dir.Uid {
+		owner, okFile := platform.FileUID(info)
+		dir, okDir := platform.FileUID(homeInfo)
+		if !okFile || !okDir || owner != dir {
 			return config.Config{}, errors.New("agent.json is not owned by the agent home's account")
 		}
 	}

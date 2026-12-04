@@ -31,6 +31,6 @@ jobs:
   release-snapshot:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    uses: agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@b6ef47d606e894aaf359fc38bfc40a428a5a659d
+    uses: agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@c5536a5a71de0cbd2313c3e622792ea0b6635027
     with:
       lane: release-snapshot

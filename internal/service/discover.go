@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 // AgentUnit is an installed agent service as `service install agent` wrote
@@ -133,7 +135,7 @@ const maxUnitSize = 64 << 10
 // be a regular file owned by owner, without group or other write, and at most
 // max bytes. os.ErrNotExist is returned as is.
 func ReadUntrusted(path string, owner uint32, max int64) ([]byte, error) {
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := platform.OpenNoFollow(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, os.ErrNotExist
@@ -145,8 +147,8 @@ func ReadUntrusted(path string, owner uint32, max int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !info.Mode().IsRegular() || !ok || st.Uid != owner || info.Mode().Perm()&0022 != 0 || info.Size() > max {
+	uid, ok := platform.FileUID(info)
+	if !info.Mode().IsRegular() || !ok || uid != owner || info.Mode().Perm()&0022 != 0 || info.Size() > max {
 		return nil, fmt.Errorf("%s must be a regular file owned by uid %d, without group or other write, and at most %d bytes", filepath.Base(path), owner, max)
 	}
 	data, err := io.ReadAll(io.LimitReader(file, max+1))
