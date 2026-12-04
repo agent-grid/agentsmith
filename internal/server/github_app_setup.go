@@ -33,9 +33,12 @@ var (
 	permNameRE = regexp.MustCompile(`^[a-z_]{1,64}$`)
 )
 
-// readPermissions is what Agent Smith asks for: anything else, or any
-// access other than read, is reported (B4).
-var readPermissions = map[string]bool{"actions": true, "administration": true, "metadata": true}
+// readPermissions are the repository permissions used by the shared app and
+// the optional organization permission used for runner groups.
+var readPermissions = map[string]bool{
+	"actions": true, "administration": true, "metadata": true,
+	"organization_self_hosted_runners": true,
+}
 
 type appCandidate struct {
 	ClientID string    `json:"client_id"`
@@ -184,7 +187,7 @@ func installedSlug(insts []github.Installation) string {
 }
 
 // extraPermissions lists, sorted, every installation permission beyond
-// read on actions, administration and metadata, as "name:access". Names
+// the read permissions Agent Smith uses, as "name:access". Names
 // that are not plain identifiers read "other".
 func extraPermissions(insts []github.Installation) []string {
 	set := map[string]bool{}

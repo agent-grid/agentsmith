@@ -178,9 +178,12 @@ export function view(ctx, data) {
   const main = ctx.main;
   const items = data.items || [];
   const { sel, labelSel } = data;
-  const byMachine = labelSel?.selected.length ? labelSel.byMachine : null;
-  const dim = m => byMachine ? !Object.hasOwn(byMachine, m.id) : notServing(m);
-  main.appendChild(ui.pageHead(ctx, 'Machines', projects.picker(ctx, sel), labels.picker(ctx, labelSel), items.length ? addButton(ctx, false) : null));
+  const groupOn = !!labelSel?.groups.length;
+  const byMachine = labels.matchInventory(labelSel) ? labelSel.byMachine || {} : null;
+  const complete = labels.active(labelSel) && labels.complete(labelSel);
+  const match = m => Object.hasOwn(byMachine || {}, m.id) ? byMachine[m.id] : null;
+  const dim = m => byMachine && complete ? !match(m) : !groupOn && notServing(m);
+  main.appendChild(ui.pageHead(ctx, 'Machines', projects.picker(ctx, sel), labels.picker(ctx, labelSel), labels.groupPicker(ctx, labelSel), items.length ? addButton(ctx, false) : null));
   const filters = labels.chips(ctx, projects.chip(ctx, sel), labelSel);
   if (filters) main.appendChild(filters);
   const labelStatus = labels.status(ctx, labelSel);
@@ -199,14 +202,14 @@ export function view(ctx, data) {
   const cols = [
     { label: 'Machine', cls: 'nowrap', cell: m => h('span', null,
       h('a', { href: `#/machines/${encodeURIComponent(m.id)}` }, m.display_name || m.host.hostname || m.id),
-      dim(m) ? h('span', { class: 'sr' }, byMachine ? ' (does not match the label filter)' : ' (not serving the filter)') : null,
+      dim(m) ? h('span', { class: 'sr' }, byMachine ? ' (does not match the runner filters)' : ' (not serving the filter)') : null,
       h('div', { class: 'small faint mono machine-os' }, osIcon(m.host.os, { labelled: false }), `${osLabel(m.host.os)} ${m.host.arch || ''}`)) },
     // A row dimmed by the project filter keeps its warnings legible.
     { label: 'Status', cls: 'nowrap keep-contrast', cell: statusCell },
     { label: 'Agent', cls: 'nowrap keep-contrast', cell: m => agentCell(m, rel) },
     { label: colHead('Busy runners', 'of online'), num: true, cell: m => {
-      if (!byMachine) return runnersCell(m);
-      const counts = Object.hasOwn(byMachine, m.id) ? byMachine[m.id] : null;
+      const counts = match(m);
+      if (!counts && !(byMachine && complete)) return runnersCell(m);
       return h('div', null, runnersCell(m), h('div', { class: 'machine-label-match muted small' },
         `${counts?.total || 0} matching`,
         counts?.total ? h('div', null, `${counts.busy} busy · ${counts.online} online`) : null,
@@ -221,11 +224,14 @@ export function view(ctx, data) {
 
   ];
   const serving = items.filter(m => m.serves_filter === true).length;
-  const scope = byMachine ? ` · ${items.filter(m => !dim(m)).length} matching`
-    : filterOn ? ` · ${serving} serving ${projects.label(sel.repos)}` : '';
+  const matched = items.filter(m => match(m)).length;
+  const scope = byMachine && (complete || matched) ? ` · ${matched} matching`
+    : filterOn && !groupOn ? ` · ${serving} serving ${projects.label(sel.repos)}` : '';
   const title = `${items.length} machines · ${online} online${scope}`;
   main.appendChild(ui.panel(title,
     ui.table(cols, items, { rowHref: m => `#/machines/${encodeURIComponent(m.id)}`, rowClass: m => [m.status === 'offline' ? 'offline-row' : '', isHighlighted(m.id) ? 'row-new' : '', dim(m) ? 'not-serving' : ''].filter(Boolean).join(' ') || null }), { flush: true }));
-  if (byMachine) main.appendChild(h('p', { class: 'small muted' }, 'Matching counts use reported labels. Busy runner totals and resource metrics cover each machine.'));
+  if (byMachine && (complete || matched)) main.appendChild(h('p', { class: 'small muted' }, groupOn
+    ? 'Matching counts use verified runner group membership. Busy runner totals and resource metrics cover each machine.'
+    : 'Matching counts use reported labels. Busy runner totals and resource metrics cover each machine.'));
   if (filterOn) main.appendChild(h('p', { class: 'small muted', 'data-scope': 'machines-fleet-wide' }, 'CPU, RAM, disk and utilization are per machine, for all its work: ', projects.fleetWide()));
 }

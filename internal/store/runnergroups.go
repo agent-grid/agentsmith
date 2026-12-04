@@ -1,0 +1,83 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"time"
+)
+
+type RunnerGroup struct {
+	ID      int64
+	Name    string
+	Repos   []string
+	Members map[int64][]string // nil labels are unreported; [] is verified empty
+}
+
+type RunnerGroupSnapshot struct {
+	AttemptAt  time.Time
+	Credential string
+	Watched    []string
+	LastOK     bool
+	Verified   bool
+	Groups     []RunnerGroup
+}
+
+// SaveRunnerGroups publishes a whole owner at once. A failed attempt leaves
+// the last verified memberships and repository access in place.
+func (s *Store) SaveRunnerGroups(ctx context.Context, owner string, snapshot RunnerGroupSnapshot) error {
+	watched, err := json.Marshal(snapshot.Watched)
+	if err != nil {
+		return err
+	}
+	var groups any
+	if snapshot.LastOK {
+		raw, err := json.Marshal(snapshot.Groups)
+		if err != nil {
+			return err
+		}
+		groups = string(raw)
+	}
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO github_runner_groups (owner, attempt_at_ns, credential, watched_json, last_ok, groups_json)
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(owner) DO UPDATE SET
+		attempt_at_ns=excluded.attempt_at_ns, credential=excluded.credential, watched_json=excluded.watched_json,
+		last_ok=excluded.last_ok, groups_json=COALESCE(excluded.groups_json, github_runner_groups.groups_json)
+		WHERE excluded.attempt_at_ns >= github_runner_groups.attempt_at_ns`,
+		owner, snapshot.AttemptAt.UnixNano(), snapshot.Credential, string(watched), snapshot.LastOK, groups)
+	return err
+}
+
+func (s *Store) RunnerGroupSnapshots(ctx context.Context, owners []string) (map[string]RunnerGroupSnapshot, error) {
+	keys, err := json.Marshal(owners)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT owner, attempt_at_ns, credential, watched_json, last_ok, groups_json
+		FROM github_runner_groups WHERE owner IN (SELECT value FROM json_each(?))`, string(keys))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]RunnerGroupSnapshot, len(owners))
+	for rows.Next() {
+		var owner, watched string
+		var at int64
+		var groups sql.NullString
+		var snapshot RunnerGroupSnapshot
+		if err := rows.Scan(&owner, &at, &snapshot.Credential, &watched, &snapshot.LastOK, &groups); err != nil {
+			return nil, err
+		}
+		snapshot.AttemptAt = time.Unix(0, at)
+		snapshot.Verified = groups.Valid
+		if err := json.Unmarshal([]byte(watched), &snapshot.Watched); err != nil {
+			return nil, err
+		}
+		if groups.Valid {
+			if err := json.Unmarshal([]byte(groups.String), &snapshot.Groups); err != nil {
+				return nil, err
+			}
+		}
+		out[owner] = snapshot
+	}
+	return out, rows.Err()
+}

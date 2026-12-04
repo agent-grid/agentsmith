@@ -149,6 +149,9 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 			s.Log.Warn("could not record queue sample")
 		}
 	}
+	if cycle.status.NextRetryAt == nil {
+		s.refreshRunnerGroups(ctx, client, cred, repos, delay)
+	}
 	return delay, nil
 }
 

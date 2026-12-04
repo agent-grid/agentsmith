@@ -1,11 +1,20 @@
 package api
 
 // RunnerLabels is the dashboard's inventory of known runner labels and,
-// when filtered, the counts of runners matching the project and labels.
+// when filtered, the counts of runners matching the project, group and labels.
 type RunnerLabels struct {
-	Options   []string                     `json:"options"`
-	Matching  RunnerLabelCounts            `json:"matching"`
-	ByMachine map[string]RunnerLabelCounts `json:"by_machine"`
+	GroupOptions []RunnerGroupOption          `json:"group_options"`
+	GroupsStatus string                       `json:"groups_status"`
+	Options      []string                     `json:"options"`
+	Matching     RunnerLabelCounts            `json:"matching"`
+	ByMachine    map[string]RunnerLabelCounts `json:"by_machine"`
+}
+
+type RunnerGroupOption struct {
+	Key   string `json:"key"`
+	Owner string `json:"owner"`
+	ID    int64  `json:"id"`
+	Name  string `json:"name"`
 }
 
 type RunnerLabelCounts struct {

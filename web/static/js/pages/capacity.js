@@ -418,7 +418,7 @@ export function view(ctx, data) {
   // The span the numbers cover (at most 7 days of samples).
   const win = c.effective_window || c.window || ui.windowOf(ctx, '7d', ui.SAMPLE_WINDOWS);
   filterOn = !!(sel && sel.repos.length);
-  main.appendChild(ui.pageHead(ctx, pageTitle(), projects.picker(ctx, sel), labels.picker(ctx, labelSel), ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS)));
+  main.appendChild(ui.pageHead(ctx, pageTitle(), projects.picker(ctx, sel), labels.picker(ctx, labelSel), labels.groupPicker(ctx, labelSel), ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS)));
   const filters = labels.chips(ctx, projects.chip(ctx, sel), labelSel);
   if (filters) main.appendChild(filters);
   const labelStatus = labels.status(ctx, labelSel);
