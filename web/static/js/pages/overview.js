@@ -746,7 +746,7 @@ export function view(ctx, data) {
   const ls = liveState(d);
   const recent = d.recent || [];
   // The picker is the first header action on every page (SPEC §7.1).
-  main.appendChild(ui.pageHead(ctx, 'Overview', projects.picker(ctx, sel), labels.picker(ctx, labelSel), syncStatus(d.github)));
+  main.appendChild(ui.pageHead(ctx, 'Overview', projects.picker(ctx, sel), labels.picker(ctx, labelSel), labels.groupPicker(ctx, labelSel), syncStatus(d.github)));
   const filters = labels.chips(ctx, projects.chip(ctx, sel), labelSel);
   if (filters) main.appendChild(filters);
   const labelStatus = labels.status(ctx, labelSel);
