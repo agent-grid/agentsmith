@@ -1,0 +1,93 @@
+name: Ordinary CI
+
+on:
+  workflow_call:
+    inputs:
+      lane:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  ordinary:
+    name: ${{ inputs.lane }}
+    if: >-
+      ${{ github.repository == 'agent-grid/agentsmith'
+      && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+      || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+      || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/')))
+      && ((inputs.lane == 'test' && startsWith(github.workflow_ref, 'agent-grid/agentsmith/.github/workflows/ci.yml@'))
+      || (inputs.lane == 'policy' && startsWith(github.workflow_ref, 'agent-grid/agentsmith/.github/workflows/policy.yml@'))
+      || (inputs.lane == 'release-snapshot' && startsWith(github.workflow_ref, 'agent-grid/agentsmith/.github/workflows/release-check.yml@'))) }}
+    runs-on:
+      group: self-hosted-fleet
+      labels: [self-hosted, linux, x64]
+    timeout-minutes: ${{ fromJSON(inputs.lane == 'test' && '30' || inputs.lane == 'policy' && '10' || '20') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: ${{ inputs.lane == 'test' && '1' || '0' }}
+          persist-credentials: false
+          clean: true
+      - name: no GitHub-hosted runners
+        if: ${{ inputs.lane == 'policy' }}
+        run: |
+          sh scripts/check-workflows-selfhosted_test.sh
+          sh scripts/check-workflows-selfhosted.sh
+      - name: no CI for outsiders
+        if: ${{ inputs.lane == 'policy' }}
+        run: |
+          sh scripts/check-workflows-outsiders_test.sh
+          sh scripts/check-workflows-outsiders.sh
+      - name: gitleaks
+        if: ${{ inputs.lane == 'policy' }}
+        run: |
+          sh scripts/ci-tool.sh gitleaks "$RUNNER_TEMP/bin"
+          # Scan only the history reachable from this commit, not every branch on the remote.
+          "$RUNNER_TEMP/bin/gitleaks" git --redact --verbose --log-opts="HEAD" .
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+      - name: modules verified
+        if: ${{ inputs.lane == 'test' }}
+        run: go mod verify
+      - name: gofmt
+        if: ${{ inputs.lane == 'test' }}
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - name: vet
+        if: ${{ inputs.lane == 'test' }}
+        run: go vet ./...
+      - name: test
+        if: ${{ inputs.lane == 'test' }}
+        run: go test -race -timeout 25m ./...
+      - name: build all targets
+        if: ${{ inputs.lane == 'test' }}
+        run: |
+          for t in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
+            GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -o /dev/null ./cmd/agentsmith
+          done
+      - name: toolchain pin script tests
+        if: ${{ inputs.lane == 'test' }}
+        run: sh scripts/check-go-toolchain_test.sh
+      - name: toolchain pin
+        if: ${{ inputs.lane == 'test' }}
+        run: |
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/agentsmith" ./cmd/agentsmith
+          scripts/check-go-toolchain.sh "$RUNNER_TEMP/agentsmith"
+      - name: docs tests
+        if: ${{ inputs.lane == 'policy' }}
+        run: go test ./docs
+      - name: goreleaser snapshot
+        if: ${{ inputs.lane == 'release-snapshot' }}
+        run: |
+          sh scripts/ci-tool.sh goreleaser "$RUNNER_TEMP/bin"
+          "$RUNNER_TEMP/bin/goreleaser" release --snapshot --clean --skip=publish
+      - name: release layout and install
+        if: ${{ inputs.lane == 'release-snapshot' }}
+        run: sh scripts/check-release.sh dist
+      - name: clean the workspace
+        if: ${{ always() && inputs.lane == 'release-snapshot' }}
+        run: rm -rf dist

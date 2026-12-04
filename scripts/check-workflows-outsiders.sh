@@ -5,11 +5,11 @@
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), like
 # check-workflows-selfhosted.sh, so quoted keys and flow forms are seen as
 # GitHub sees them. A workflow may be triggered only by push, pull_request,
-# workflow_dispatch or schedule: pull_request_target, workflow_run,
+# workflow_dispatch or schedule, plus the dedicated ordinary workflow_call: pull_request_target, workflow_run,
 # issue_comment and the rest can run for outsiders and are refused. Every job
 # in every workflow, whatever its runs-on (a label list, a runner group map,
 # an expression) and reusable workflow calls included, must carry exactly the
-# job-level `if:` below (GUARD): it lets push,
+# job-level `if:` below (GUARD, or ORDINARY_GUARD in the callee). GUARD lets push,
 # workflow_dispatch and schedule through, and a pull request only when its
 # head branch is in this repository. Only someone with write access can push
 # a branch here, so that proves an insider; an outsider's pull request always
@@ -25,7 +25,14 @@ set -eu
 
 # Keep in step with every guarded job in .github/workflows.
 GUARD="\${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}"
-export GUARD
+ORDINARY_GUARD='${{ github.repository == '\''agent-grid/agentsmith'\'''
+ORDINARY_GUARD="$ORDINARY_GUARD "'&& ((github.event_name == '\''pull_request'\'' && github.event.pull_request.head.repo.full_name == github.repository)'
+ORDINARY_GUARD="$ORDINARY_GUARD "'|| (github.event_name == '\''push'\'' && github.ref == '\''refs/heads/main'\'')'
+ORDINARY_GUARD="$ORDINARY_GUARD "'|| (github.event_name == '\''workflow_dispatch'\'' && startsWith(github.ref, '\''refs/heads/'\'')))'
+ORDINARY_GUARD="$ORDINARY_GUARD "'&& ((inputs.lane == '\''test'\'' && startsWith(github.workflow_ref, '\''agent-grid/agentsmith/.github/workflows/ci.yml@'\''))'
+ORDINARY_GUARD="$ORDINARY_GUARD "'|| (inputs.lane == '\''policy'\'' && startsWith(github.workflow_ref, '\''agent-grid/agentsmith/.github/workflows/policy.yml@'\''))'
+ORDINARY_GUARD="$ORDINARY_GUARD "'|| (inputs.lane == '\''release-snapshot'\'' && startsWith(github.workflow_ref, '\''agent-grid/agentsmith/.github/workflows/release-check.yml@'\''))) }}'
+export GUARD ORDINARY_GUARD
 
 dir=${1:-.github/workflows}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -56,7 +63,18 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 	fi
 	for e in $events; do
 		case "$e" in
-		push | pull_request | workflow_dispatch | schedule) ;;
+		push | pull_request | workflow_dispatch | schedule)
+			if [ "${f##*/}" = ordinary-ci.yml ]; then
+				echo "$f: ordinary CI must be callable only" >&2
+				bad=1
+			fi
+			;;
+		workflow_call)
+			if [ "${f##*/}" != ordinary-ci.yml ]; then
+				echo "$f: only ordinary-ci.yml may use workflow_call" >&2
+				bad=1
+			fi
+			;;
 		pull_request_target)
 			echo "$f: pull_request_target runs a fork's pull request with this repository's secrets and write token; never use it" >&2
 			bad=1
@@ -69,7 +87,11 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 	done
 	# Every job, whatever its runner: a runs-on group map, an expression or
 	# a reusable workflow call can land on a self-hosted runner too.
-	jobs=$("$yq" -r '(.jobs // {}) | to_entries | .[] | select(.value.if != strenv(GUARD)) | .key' "$f")
+	expected=$GUARD
+	if [ "${f##*/}" = ordinary-ci.yml ]; then
+		expected=$ORDINARY_GUARD
+	fi
+	jobs=$(GUARD="$expected" "$yq" -r '(.jobs // {}) | to_entries | .[] | select(.value.if != strenv(GUARD)) | .key' "$f")
 	for j in $jobs; do
 		echo "$f: job $j lacks the outsider guard (see scripts/check-workflows-outsiders.sh)" >&2
 		bad=1

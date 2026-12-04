@@ -170,6 +170,23 @@ jobs:
     uses: ./.github/workflows/other.yml"
 expect fail not-yaml 'on: [unclosed'
 
+# Only the protected-main callee can declare workflow_call, and its guard
+# cannot be replaced by the less restrictive caller guard.
+mkdir -p "$tmp/callee"
+ordinary="$here/../.github/workflows/ordinary-ci.yml"
+cp "$ordinary" "$tmp/callee/ordinary-ci.yml"
+sh "$check" "$tmp/callee" >/dev/null
+awk '{ print } /^on:$/ { print "  push:" }' "$ordinary" >"$tmp/callee/ordinary-ci.yml"
+if sh "$check" "$tmp/callee" >/dev/null 2>&1; then
+	echo "FAIL ordinary-ci accepted an additional push trigger"
+	fail=1
+fi
+sed 's/github.event.pull_request.head.repo.full_name == github.repository/true/' "$ordinary" >"$tmp/callee/ordinary-ci.yml"
+if sh "$check" "$tmp/callee" >/dev/null 2>&1; then
+	echo "FAIL ordinary-ci accepted a weaker PR guard"
+	fail=1
+fi
+
 # The repo's own workflows must pass.
 if sh "$check" "$here/../.github/workflows" >/dev/null 2>&1; then
 	echo "ok   repo-workflows"
