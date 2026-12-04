@@ -191,7 +191,7 @@ func validateLabels(spec api.RunnerSpec) error {
 		return errors.New("new runners keep GitHub's default labels (self-hosted, OS, arch); --no-default-labels is no longer supported")
 	}
 	if err := runnername.ValidateLabels(spec.Labels); err != nil {
-		return fmt.Errorf("%w (new runners keep self-hosted, OS and arch, plus exactly one role label, ci unless you name another such as overflow-ci, and any as-<slug> rule labels)", err)
+		return fmt.Errorf("%w (new runners keep self-hosted, OS and arch, plus exactly one role label, ci unless you name another such as size-m, and any as-<slug> rule labels)", err)
 	}
 	return nil
 }

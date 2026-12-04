@@ -64,7 +64,7 @@ export function openAddMachine(ctx, { opener } = {}) {
   const repo = h('select', { id: 'jt-repo' });
   // New runners keep GitHub's default labels and carry exactly one role,
   // ci by default (SPEC.md §3.2); they are named <os>-<arch>-<n>.
-  const labels = h('input', { id: 'jt-labels', type: 'text', class: 'mono', value: DEFAULT_ROLE, placeholder: DEFAULT_ROLE, maxlength: 32,
+  const labels = h('input', { id: 'jt-labels', type: 'text', class: 'mono', placeholder: 'size-s', maxlength: 32,
     autocomplete: 'off', spellcheck: 'false', style: 'width:100%', 'aria-describedby': 'jt-label-rule' });
   const count = h('input', { id: 'jt-count', type: 'number', min: 1, max: 8, value: 1, class: 'mono', style: 'width:80px' });
   const remake = h('button', { class: 'btn', type: 'submit', 'aria-describedby': 'jt-reason' }, withIcon('refresh-cw', 'Replace command'));

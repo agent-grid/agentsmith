@@ -393,7 +393,10 @@ func TestPasswordFileRefusesUnsafeTargets(t *testing.T) {
 func TestTokenFilesMustBePrivate(t *testing.T) {
 	dir := initForTest(t)
 	f := filepath.Join(t.TempDir(), "gh")
-	if err := os.WriteFile(f, []byte("ghp_TESTTOKENloose00000000000000000000\n"), 0o644); err != nil {
+	if err := os.WriteFile(f, []byte("ghp_TESTTOKENloose00000000000000000000\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(f, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	err := newTestCLI("").main([]string{"github", "set-token", "--data-dir", dir, "--token-file", f})
@@ -595,7 +598,12 @@ func TestInputCheckedBeforeDataDirIsTouched(t *testing.T) {
 		t.Fatal(err)
 	}
 	loose := filepath.Join(t.TempDir(), "gh")
-	_ = os.WriteFile(loose, []byte("ghp_TESTTOKENloose0000\n"), 0o644)
+	if err := os.WriteFile(loose, []byte("ghp_TESTTOKENloose0000\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(loose, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for _, args := range [][]string{
 		{"github", "set-token", "--data-dir", dir, "--token-file", loose},
 		{"github", "set-token", "--data-dir", dir},

@@ -3,23 +3,37 @@
 // the exact command (repo form, never the owner form) and how to undo it.
 import { h } from './dom.js';
 import * as kit from './kit/index.js';
-import { INVALID_ENTRY, safeProvisionCommand, provisionDeny, validRepo, roleError } from './labels.js';
+import { INVALID_ENTRY, safeProvisionCommand, provisionDeny, validRepo, provisionSizeTemplate, SIZE_HINT, suggestedSize } from './labels.js';
 
-const PLACEHOLDER_ALLOW = 'sudo agentsmith agent provision allow OWNER/REPO --labels ci';
+const SIZE = SIZE_HINT;
+const PLACEHOLDER_ALLOW = `sudo agentsmith agent provision allow OWNER/REPO --labels ${SIZE}`;
 const PLACEHOLDER_DENY = 'sudo agentsmith agent provision deny OWNER/REPO';
 // checked: a server-sent provision command, re-checked (the placeholders
 // are constants), else ''.
-const checked = cmd => (cmd === PLACEHOLDER_ALLOW || cmd === PLACEHOLDER_DENY ? cmd : safeProvisionCommand(cmd));
+function checked(cmd) {
+  if (cmd === PLACEHOLDER_ALLOW || cmd === PLACEHOLDER_DENY) return cmd;
+  const s = String(cmd || '');
+  const allow = /^sudo agentsmith agent provision allow (\S+) --labels (\S+)$/.exec(s);
+  if (!allow) return s.startsWith('sudo agentsmith agent provision deny ') ? safeProvisionCommand(s) : '';
+  if (allow[2] === SIZE) return provisionSizeTemplate(allow[1]) === s ? s : '';
+  return allow[2].split(',').every(suggestedSize) ? safeProvisionCommand(s) : '';
+}
+
+// poolLabels: the labels GitHub gives every runner on a host of this OS and
+// arch, the machine's pool: "self-hosted, linux, x64".
+export function poolLabels(host) {
+  const os = { linux: 'linux', darwin: 'macos', windows: 'windows' }[String(host && host.os || '').toLowerCase()];
+  const arch = { amd64: 'x64', arm64: 'arm64', arm: 'arm' }[String(host && host.arch || '').toLowerCase()];
+  return os ? ['self-hosted', os, ...(arch ? [arch] : [])] : [];
+}
 const box = (cmd, opts) => (checked(cmd) ? kit.commandBox({ ...opts, text: cmd }) : h('p', { class: 'small msg warn' }, INVALID_ENTRY));
 
-// ordersShort is the Machines row's line, kept short so the table fits at
-// 1280 px: "Runner orders: off", "Runner orders: on · 2 repos". The tip and
-// the machine page say it in full.
+// The Machines row shows the full watch-only state and summarizes enabled entries.
 export function ordersShort(o) {
   if (!o) return '';
   if (o.state !== 'on') return ordersWords(o);
   const n = (o.allow || []).length;
-  return `Runner orders: on · ${n === 1 ? o.allow[0].entry : `${n} entries`}`;
+  return `Accepts new runners from the dashboard · ${n === 1 ? o.allow[0].entry : `${n} entries`}`;
 }
 
 // ordersSentence is the machine page's first line, a full sentence.
@@ -29,38 +43,43 @@ export function ordersSentence(o) {
     case 'on':
       return `This machine takes runner orders from the dashboard for ${(o.allow || []).map(e => `${e.entry} (roles ${(e.roles || []).join(', ')})`).join(' and ')}. A person at the machine allowed it; the dashboard can't change that list.`;
     case 'root':
-      return 'This machine takes no runner orders: its agent runs as root, so it only watches runners.';
+      return "Watch only: this machine's agent runs as root, so it doesn't accept new runners from the dashboard.";
     case 'too_old':
-      return 'This machine can\'t take runner orders until its agent is upgraded.';
+      return ordersWords(o) + '.';
     default:
-      return 'This machine takes no runner orders from the dashboard yet: a person at the machine has to allow it first.';
+      return "Watch only: this machine doesn't accept new runners from the dashboard yet. A person at the machine has to allow it first.";
   }
 }
 
-// ordersWords is the full state: "Runner orders: off", "Runner orders: on
-// for acme/web: roles ci, overflow-ci".
+// ordersWords is the full state, in words that need no tip: "Watch only:
+// this machine doesn't accept new runners from the dashboard", "Accepts new
+// runners from the dashboard for acme/web: roles size-s, size-m".
 export function ordersWords(o) {
   if (!o) return '';
   switch (o.state) {
     case 'on':
-      return `Runner orders: on for ${(o.allow || []).map(e => `${e.entry}: roles ${(e.roles || []).join(', ')}`).join('; ')}`;
+      return `Accepts new runners from the dashboard for ${(o.allow || []).map(e => `${e.entry}: roles ${(e.roles || []).join(', ')}`).join('; ')}`;
     case 'root':
-      return 'Runner orders: no (the agent runs as root, so it only watches runners)';
+      return "Watch only: the agent runs as root, so it doesn't accept new runners from the dashboard";
     case 'too_old':
-      return 'Runner orders: upgrade the agent first';
+      return 'Watch only: upgrade the agent before it can accept new runners from the dashboard';
     default:
-      return 'Runner orders: off';
+      return "Watch only: this machine doesn't accept new runners from the dashboard";
   }
 }
 
 // ordersHelp is the detail: what the command allows, the command with
 // Copy, and the ones that undo it. Nothing for a root or too-old agent.
 // lead: false where a sentence above already says what the command is for
-// (the machine page), so it isn't said twice.
-export function ordersHelp(o, { id, lead = true } = {}) {
+// (the machine page), so it isn't said twice. pool: the machine's pool
+// labels (poolLabels), named beside the <size> placeholder.
+export function ordersHelp(o, { id, lead = true, pool = [] } = {}) {
   if (!o || o.state === 'root' || o.state === 'too_old') return [];
   if (o.invalid) return [h('p', { class: 'small msg warn' }, `This ${INVALID_ENTRY}, so no command is shown. Check the allowlist on the machine: agentsmith agent provision list.`)];
   if (o.roles_full) return [h('p', { class: 'small msg warn' }, `This machine already has the maximum of 8 roles for ${o.repo}, so it can't also take ${o.role}: remove one on the machine first.`)];
+  if (o.state === 'on' && (!o.repo || !o.allow_command)) {
+    return [h('p', { class: 'small orders-help' }, 'To add a size label, update the allowlist on this machine and keep its existing roles. Use agentsmith agent provision list to see them.')];
+  }
   const out = [
     h('p', { class: 'small' }, o.state === 'on'
       ? 'To allow another repo or role, run this on the machine as root. --labels lists every role the repo accepts:'
@@ -68,6 +87,9 @@ export function ordersHelp(o, { id, lead = true } = {}) {
     box(o.allow_command, { label: 'Copy the allow command', id: id ? `${id}-allow` : undefined }),
   ];
   if (!o.repo) out.push(h('p', { class: 'small muted' }, 'Replace OWNER/REPO with the repo, never just the owner: an owner trusts every repo admin in it.'));
+  if (String(o.allow_command || '').endsWith(` --labels ${SIZE}`)) {
+    out.push(h('p', { class: 'small muted' }, `Replace ${SIZE} with the runners' size, such as size-s.${pool.length ? ` They also carry this machine's pool labels: ${pool.join(', ')}.` : ''}`));
+  }
   if ((o.deny_commands || []).length) {
     out.push(h('p', { class: 'small' }, 'To undo it:'));
     o.deny_commands.forEach((c, i) => out.push(box(c, { label: 'Copy the deny command', id: id ? `${id}-deny-${i}` : undefined })));
@@ -93,12 +115,12 @@ export function consentWords(c, repo) {
 
 // addRunnersLink: after consent the runners still need adding (slot 2 on
 // #205): a link to the existing flow, never an automatic add.
-// role prefills the dialog's role label (the suggestion's, e.g. mac-ci).
+// role prefills the dialog's role label (the suggestion's, e.g. size-m).
 export function addRunnersLink(repo, role) {
   const r = String(repo || '').toLowerCase();
   if (!validRepo(r)) return null;
   const [owner, name] = r.split('/');
-  const q = role && !roleError(role) ? `&role=${encodeURIComponent(role)}` : '';
+  const q = suggestedSize(role) ? `&role=${encodeURIComponent(role)}` : '';
   return h('div', { class: 'small consent-then' }, 'Then add the runners: ',
     h('a', { href: `#/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}?fleet=1${q}` }, `Repos → ${r} → Run this repo on my fleet`));
 }
@@ -106,7 +128,7 @@ export function addRunnersLink(repo, role) {
 // consentLines: at most max machines, each its words and the command, then
 // one link to add the runners once a machine allows it.
 export function consentLines(g, max = 2) {
-  const shown = (g.consent || []).slice(0, max);
+  const shown = (g.consent || []).filter(c => suggestedSize(c.role)).slice(0, max);
   const lines = shown.map((c, i) =>
     h('div', { class: 'consent-line' }, h('span', { class: 'small' }, consentWords(c, g.repo)),
       c.reason === 'roles_full' ? null : box(c.command, { label: `Copy the allow command for ${c.machine}`, id: `consent-${c.machine_id}-${i}` })));

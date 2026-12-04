@@ -109,10 +109,38 @@ func demoTemplatePath() (string, error) {
 	})
 }
 
-// demoTestServer is jobTestServer(t, true) with the demo already seeded
-// (12 s under -race when seeded per test), on the test's own writable copy
-// of the demo template. TestDemoMakesEachJobsEndpointUseful still seeds
-// from scratch, and the perf datasets start from a copy too (openPerfStore).
+var sparseDemoTemplate storeTemplate
+
+// sparseDemoTestServer keeps the demo's entire job history and fleet state.
+// Tests of totals, filtering and window bounds only need one sample per
+// five-minute chart bucket and each machine's latest sample. Full demo
+// smoke tests and density-sensitive benchmarks use the original data.
+func sparseDemoTestServer(t *testing.T) *Server {
+	t.Helper()
+	return jobTestServerOn(t, true, func(path string) (*store.Store, error) {
+		tpl, err := sparseDemoTemplate.build("sparse-demo-template", func(path string) (*store.Store, error) {
+			full, err := demoTemplatePath()
+			if err != nil {
+				return nil, err
+			}
+			st, err := openTemplateStore(full, path)
+			if err != nil {
+				return nil, err
+			}
+			if err := thinDemoSamples(st); err != nil {
+				_ = st.Close()
+				return nil, err
+			}
+			return st, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		return openTemplateStore(tpl, path)
+	})
+}
+
+// demoTestServer gives the test a private copy of the full demo.
 func demoTestServer(t *testing.T) *Server {
 	t.Helper()
 	return jobTestServerOn(t, true, func(path string) (*store.Store, error) {
@@ -122,6 +150,14 @@ func demoTestServer(t *testing.T) *Server {
 		}
 		return openTemplateStore(tpl, path)
 	})
+}
+
+// thinDemoSamples keeps every five-minute bucket and the latest sample per
+// machine. It leaves a demo outage empty and retains current runner counts.
+func thinDemoSamples(st *store.Store) error {
+	_, err := st.DB.Exec(`DELETE FROM samples WHERE t % 300 != 0
+		AND t < (SELECT MAX(s2.t) FROM samples s2 WHERE s2.machine_id = samples.machine_id)`)
+	return err
 }
 
 // openTemplateStore copies the template at tpl to path (which must not exist

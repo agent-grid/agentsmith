@@ -166,7 +166,7 @@ func TestProvisionEligibility(t *testing.T) {
 	// No capability: provisioning is off, with the repo-first fix.
 	e.provBeat(er.AgentToken, nil)
 	m := machineLine(t, e.repoRunners(), er.MachineID)
-	if m.Eligible || m.Reason != reasonProvOff || m.Fix != "sudo agentsmith agent provision allow acme/web" {
+	if m.Eligible || m.Reason != reasonProvOff || m.Fix != "sudo agentsmith agent provision allow acme/web --labels <size>" {
 		t.Fatalf("no capability: %+v", m)
 	}
 	// Another repo allowed only.
@@ -622,10 +622,10 @@ func TestProvisionExtraLabel(t *testing.T) {
 		t.Fatal("a refused label still minted")
 	}
 	// The machine accepts only ci until its allowlist names overflow-ci:
-	// 409 with the consent command, nothing minted.
+	// 409 with instructions to preserve its current roles, nothing minted.
 	resp, out := e.do("POST", "/api/ui/repos/acme/web/provision", req("overflow-ci"))
 	if resp.StatusCode != http.StatusConflict || !strings.Contains(string(out), "role_not_allowed") ||
-		!strings.Contains(string(out), "sudo agentsmith agent provision allow acme/web --labels ci,overflow-ci") || f.mints.Load() != 0 {
+		!strings.Contains(string(out), "keep all existing roles") || strings.Contains(string(out), "sudo") || f.mints.Load() != 0 {
 		t.Fatalf("role not allowed: %d %s", resp.StatusCode, out)
 	}
 	hb := api.Heartbeat{SentAt: e.now(), Host: testHost("build-1"), RunnersOK: true, Provision: &api.ProvisionCapability{

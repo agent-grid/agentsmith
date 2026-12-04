@@ -6,7 +6,7 @@
 //   fleetdone  runners online and the first job landed
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { ApiError } from './api.js';
-import { provisionAllow, releaseLane } from './labels.js';
+import { provisionSizeTemplate, releaseLane } from './labels.js';
 
 export const FLEET_MODES = ['fleet0', 'fleet', 'fleetlive', 'fleetdone'];
 
@@ -23,7 +23,7 @@ const st = { request: null, polls: 0 };
 function machineLines(mode, repo) {
   const now = Date.now();
   const base = m => ({ id: m.id, name: m.name, os: m.os, arch: m.arch, eligible: false, default: false, other_repos: [], managed_runners: 0 });
-  const allowFix = provisionAllow(repo);
+  const allowFix = provisionSizeTemplate(repo);
   if (mode === 'fleet0') {
     return [
       { ...base(MACHINES[0]), reason: 'provision_off', fix: allowFix },
@@ -49,9 +49,9 @@ function runnersFor(mode) {
   }
   if (mode !== 'fleetdone') return [];
   return [
-    { machine_id: MACHINES[0].id, machine: 'mini-1', name: 'macos-arm64-1', managed: true, status: 'online', busy: false, labels: ['self-hosted', 'macOS', 'ARM64', 'ci'] },
-    { machine_id: MACHINES[0].id, machine: 'mini-1', name: 'macos-arm64-2', managed: true, status: 'online', busy: true, labels: ['self-hosted', 'macOS', 'ARM64', 'ci'] },
-    { machine_id: MACHINES[1].id, machine: 'mini-2', name: 'macos-arm64-3', managed: true, status: 'offline', busy: false, labels: ['self-hosted', 'macOS', 'ARM64', 'ci'] },
+    { machine_id: MACHINES[0].id, machine: 'mini-1', name: 'macos-arm64-1', managed: true, status: 'online', busy: false, labels: ['self-hosted', 'macOS', 'ARM64', DEMO_SIZE] },
+    { machine_id: MACHINES[0].id, machine: 'mini-1', name: 'macos-arm64-2', managed: true, status: 'online', busy: true, labels: ['self-hosted', 'macOS', 'ARM64', DEMO_SIZE] },
+    { machine_id: MACHINES[1].id, machine: 'mini-2', name: 'macos-arm64-3', managed: true, status: 'offline', busy: false, labels: ['self-hosted', 'macOS', 'ARM64', DEMO_SIZE] },
   ];
 }
 
@@ -60,6 +60,7 @@ const OSL = { linux: 'Linux', darwin: 'macOS' };
 const ARCHL = { amd64: 'X64', arm64: 'ARM64' };
 const NAMEOS = { linux: 'linux', darwin: 'macos' };
 const NAMEARCH = { amd64: 'x64', arm64: 'arm64' };
+const DEMO_SIZE = 'size-s';
 
 function newRequest(repo, machines, now, label = 'ci') {
   const ms = machines.map(c => MACHINES.find(x => x.id === c.machine_id) || MACHINES[0]);
@@ -98,7 +99,7 @@ function advance(req) {
 
 function doneRequest(repo) {
   const now = Date.now();
-  const req = newRequest(repo, [{ machine_id: MACHINES[0].id, count: 2 }], now - 600e3);
+  const req = newRequest(repo, [{ machine_id: MACHINES[0].id, count: 2 }], now - 600e3, DEMO_SIZE);
   req.machines[0] = { ...req.machines[0], state: 'online', runner_names: ['macos-arm64-1', 'macos-arm64-2'] };
   req.open = false;
   req.first_job = { job_id: 9001, name: 'test', machine: 'mini-1', machine_id: MACHINES[0].id, started_at: iso(now - 120e3), duration_s: 42, url: 'https://github.com/acme/web/actions/runs/1/job/9001' };
@@ -144,7 +145,7 @@ export function handleFleet(method, p, body, mode, q) {
     if (m[3] === 'runners' && method === 'GET') {
       let requests = [];
       if (mode === 'fleetlive') {
-        if (!st.request) st.request = newRequest(repo, [{ machine_id: MACHINES[0].id, count: 2 }, { machine_id: MACHINES[1].id, count: 1 }], Date.now());
+        if (!st.request) st.request = newRequest(repo, [{ machine_id: MACHINES[0].id, count: 2 }, { machine_id: MACHINES[1].id, count: 1 }], Date.now(), DEMO_SIZE);
         requests = [st.request];
       } else if (mode === 'fleetdone') {
         requests = [doneRequest(repo)];
@@ -165,7 +166,7 @@ export function handleFleet(method, p, body, mode, q) {
       const label = body.label || 'ci';
       if ((!/^[a-z][a-z0-9-]{1,31}$/.test(label) || !!releaseLane(label) || ['self-hosted', 'linux', 'macos', 'x64', 'arm64'].includes(label) ||
           MACHINES.some(x => x.name === label) || repo.split('/').includes(label))) {
-        throw new ApiError(400, 'bad_label', `Extra label "${label}" is not allowed: it should describe a role, such as overflow-ci.`);
+        throw new ApiError(400, 'bad_label', `Extra label "${label}" is not allowed: it should describe a role, such as size-m.`);
       }
       if (!body.ack_release_jobs) {
         const plats = [...new Set(body.machines.map(c => MACHINES.find(x => x.id === c.machine_id)).filter(Boolean).map(x => `${x.os}/${x.arch}`))];
@@ -176,12 +177,13 @@ export function handleFleet(method, p, body, mode, q) {
       return st.request;
     }
     if (m[3] === 'test-workflow' && method === 'GET') {
+      const line = `[self-hosted, macOS, ARM64, ${st.request?.labels?.[0] || DEMO_SIZE}]`;
       return {
         path: '.github/workflows/agentsmith-hello.yml', exists: mode === 'fleetdone',
         run_url: `https://github.com/${repo}/actions/workflows/agentsmith-hello.yml`,
-        yaml: 'name: agentsmith hello\non: workflow_dispatch\njobs:\n  hello:\n    runs-on: [self-hosted, macOS, ARM64, ci]\n    steps:\n      - run: uname -a && echo "runner: $RUNNER_NAME"\n',
+        yaml: `name: agentsmith hello\non: workflow_dispatch\njobs:\n  hello:\n    runs-on: ${line}\n    steps:\n      - run: uname -a && echo "runner: $RUNNER_NAME"\n`,
         busiest: { workflow: 'CI', job: 'test', labels: ['ubuntu-latest'], url: `https://github.com/${repo}/actions/runs/1` },
-        runs_on: ['[self-hosted, macOS, ARM64, ci]'], pools: [{ os: 'darwin', arch: 'arm64', runners: 2 }],
+        runs_on: [line], pools: [{ os: 'darwin', arch: 'arm64', runners: 2 }],
       };
     }
   }
