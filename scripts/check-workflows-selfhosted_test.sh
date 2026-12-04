@@ -151,6 +151,22 @@ expect fail general-missing-group 'jobs:
   test:
     runs-on: [general-ci]' ci.yml
 
+posix_selector='{group: self-hosted-ci, labels: [general-ci, posix]}'
+expect ok posix-policy "jobs: {policy: {runs-on: $posix_selector}}" ordinary-ci.yml
+expect ok posix-snapshot "jobs: {release-snapshot: {runs-on: $posix_selector}}" ordinary-ci.yml
+expect ok posix-label-case-order 'jobs:
+  policy:
+    runs-on: {group: self-hosted-ci, labels: [POSIX, General-CI]}' ordinary-ci.yml
+expect fail posix-test "jobs: {test: {runs-on: $posix_selector}}" ordinary-ci.yml
+expect fail posix-other-file "jobs: {policy: {runs-on: $posix_selector}}" policy.yml
+expect fail posix-release "jobs: {release-snapshot: {runs-on: $posix_selector}}" release.yml
+expect fail posix-missing-general 'jobs:
+  policy:
+    runs-on: {group: self-hosted-ci, labels: [posix]}' ordinary-ci.yml
+expect fail posix-extra-label 'jobs:
+  release-snapshot:
+    runs-on: {group: self-hosted-ci, labels: [general-ci, posix, windows]}' ordinary-ci.yml
+
 expect_pool ok pool '[self-hosted, linux, x64]'
 expect_selector fail old-group-name '{group: self-hosted-fleet, labels: [self-hosted, linux, x64]}'
 expect_pool ok pool-size-s '[SeLf-HoStEd, Linux, X64, SIZE-S]'

@@ -5,9 +5,10 @@
 #
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
-# CI jobs must use Linux x64 in self-hosted-ci (optionally with one size)
-# or the legacy agentsmith-ci selector. The ordinary test job can use
-# general-ci. Release jobs use dedicated labels.
+# CI jobs may use Linux x64 in self-hosted-ci (optionally with one size)
+# or the legacy agentsmith-ci selector. Ordinary test uses general-ci.
+# Ordinary policy and release-snapshot may use general-ci with posix.
+# Publishing jobs use dedicated release labels.
 # The canary can also use quarantine labels or the dispatch label checked by
 # check-workflows-outsiders.sh.
 # GitHub matches labels case-insensitively. Only the three ordinary workflows
@@ -48,6 +49,8 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| (strenv(WORKFLOW_FILE) == "selfhosted-canary.yml") as $canary
 		| ((strenv(WORKFLOW_FILE) == "ci.yml" or strenv(WORKFLOW_FILE) == "ordinary-ci.yml")
 			and .key == "test") as $general_test
+		| (strenv(WORKFLOW_FILE) == "ordinary-ci.yml"
+			and (.key == "policy" or .key == "release-snapshot")) as $posix_job
 		| (
 			($list | type) == "!!seq" and ($list | length) == $count
 			and (
@@ -66,6 +69,9 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 					and ($selector | keys | length) == 2 and $selector.group == "self-hosted-ci"
 					and (
 						($general_test and $count == 1 and $labels[0] == "general-ci")
+						or ($posix_job and $count == 2
+							and ($labels | any_c(. == "general-ci"))
+							and ($labels | any_c(. == "posix")))
 						or ($labels[0] == "self-hosted"
 							and ($labels | any_c(. == "linux"))
 							and ($labels | any_c(. == "x64"))
