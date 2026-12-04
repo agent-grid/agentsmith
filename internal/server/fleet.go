@@ -56,6 +56,7 @@ func (s *Server) initFleet() error {
 	m.HandleFunc("POST /api/ui/login", s.handleLogin)
 	m.HandleFunc("POST /api/ui/logout", s.requireSession(s.handleLogout))
 	m.HandleFunc("GET /api/ui/me", s.requireSession(s.handleMe))
+	m.HandleFunc("GET /api/ui/runner-labels", s.requireSession(s.handleRunnerLabels))
 	m.HandleFunc("GET /api/ui/machines", s.requireSession(s.handleMachines))
 	m.HandleFunc("GET /api/ui/machines/{id}", s.requireSession(s.handleMachineDetail))
 	m.HandleFunc("PATCH /api/ui/machines/{id}", s.requireSession(s.handleMachinePatch))
@@ -304,7 +305,7 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 			serves := serving[m.ID]
 			mm.ServesFilter = &serves
 		}
-		mm.RunnerOrders = consent.of(m, suggestionFor(wait, m.ID))
+		mm.RunnerOrders = consent.of(m, wait)
 		if mm.Status != api.MachineOffline {
 			mm.Runners.Reserved, mm.IdleCantTake, mm.ReservedLabels = wait.machRes[m.ID], wait.machine[m.ID], wait.machLbl[m.ID]
 			mm.Waiting = wait.machWait[m.ID]
@@ -352,7 +353,7 @@ func (s *Server) machineOr404(w http.ResponseWriter, r *http.Request) (api.Machi
 		return api.Machine{}, false
 	}
 	step(ctx, "waiting")
-	m.RunnerOrders = consent.of(row, suggestionFor(wait, row.ID))
+	m.RunnerOrders = consent.of(row, wait)
 	return m, true
 }
 
@@ -370,7 +371,9 @@ func (s *Server) handleMachineDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// ctx is the request's, with its step timer.
-	series, err := s.Store.SeriesBuckets(ctx, m.ID, s.Now().Add(-d), bucketFor(d), m.Host.MemTotal)
+	now := s.Now()
+	from := now.Add(-d)
+	series, err := s.Store.SeriesBuckets(ctx, m.ID, from, bucketFor(d), m.Host.MemTotal)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -380,9 +383,16 @@ func (s *Server) handleMachineDetail(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
+	step(ctx, "machine_runners")
+	recent, stats, err := s.machineJobHistory(ctx, m.ID, from, now)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	step(ctx, "machine_jobs")
 	writeJSON(w, http.StatusOK, api.MachineDetail{
 		Machine: m, Window: win, Series: series, RunnerList: runners,
-		RecentJobs: []api.Job{}, // filled by the jobs half once it exposes a per-machine query
+		RecentJobs: recent, JobStats: stats,
 	})
 }
 

@@ -78,6 +78,21 @@ expect fail reusable 'jobs:
   a:
     uses: ./.github/workflows/other.yml'
 
+ordinary_call() {
+	printf 'jobs:\n  %s:\n    if: guarded\n    uses: %s\n    with:\n      lane: %s\n' "$1" "$2" "$3"
+}
+ordinary_pin=agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@41ebfc1f512929c9ad0306c02590e8df1a8608a2
+expect ok pinned-test "$(ordinary_call test "$ordinary_pin" test)" ci.yml
+expect ok pinned-policy "$(ordinary_call policy "$ordinary_pin" policy)" policy.yml
+expect ok pinned-snapshot "$(ordinary_call release-snapshot "$ordinary_pin" release-snapshot)" release-check.yml
+expect fail pinned-wrong-lane "$(ordinary_call test "$ordinary_pin" policy)" ci.yml
+expect fail pinned-wrong-file "$(ordinary_call test "$ordinary_pin" test)" release.yml
+expect fail pinned-wrong-job "$(ordinary_call other "$ordinary_pin" other)" ci.yml
+expect fail pinned-floating "$(ordinary_call test "${ordinary_pin%@*}@main" test)" ci.yml
+expect fail pinned-previous "$(ordinary_call policy "${ordinary_pin%@*}@c5536a5a71de0cbd2313c3e622792ea0b6635027" policy)" policy.yml
+expect fail pinned-secrets "$(ordinary_call test "$ordinary_pin" test)
+    secrets: inherit" ci.yml
+
 # Valid YAML forms that a line-based check would miss (review of #155).
 expect fail quoted-key 'jobs:
   a:
@@ -121,21 +136,64 @@ expect_selector() { # expect_selector ok|fail NAME SELECTOR [FILE]
     runs-on: $3" "${4:-w.yml}"
 }
 
-expect_selector ok pool '[self-hosted, linux, x64]'
-expect_selector ok pool-size-s '[SeLf-HoStEd, Linux, X64, SIZE-S]'
-expect_selector ok pool-size-m '[self-hosted, linux, x64, size-m]'
-expect_selector ok pool-size-l '[self-hosted, linux, x64, size-l]'
-expect_selector fail two-sizes '[self-hosted, linux, x64, size-s, size-m]'
-expect_selector fail duplicate-size '[self-hosted, linux, x64, size-s, SIZE-S]'
-expect_selector fail unknown-size '[self-hosted, linux, x64, size-xl]'
-expect_selector fail extra-label '[self-hosted, linux, x64, build-1]'
-expect_selector fail wrong-arch '[self-hosted, linux, arm64]'
-expect_selector fail wrong-os '[self-hosted, macos, x64]'
-expect_selector fail missing-arch '[self-hosted, linux, size-s]'
-expect_selector fail pool-selfhosted-not-first '[linux, self-hosted, x64]'
-expect_selector fail pool-mixed-with-legacy '[self-hosted, linux, x64, agentsmith-ci]'
-expect_selector fail non-string-label '[self-hosted, linux, x64, 42]'
-expect_selector fail joined-label '["self-hosted, linux, x64"]'
+expect_pool() { # expect_pool ok|fail NAME LABELS [FILE]
+	expect_selector "$1" "$2" "{group: self-hosted-ci, labels: $3}" "${4:-w.yml}"
+}
+
+general_selector='{group: self-hosted-ci, labels: [general-ci]}'
+expect ok general-test "jobs: {test: {runs-on: $general_selector}}" ci.yml
+expect ok general-callee-test "jobs: {test: {runs-on: $general_selector}}" ordinary-ci.yml
+expect fail general-other-job "jobs: {policy: {runs-on: $general_selector}}" ordinary-ci.yml
+expect fail general-release "jobs: {test: {runs-on: $general_selector}}" release.yml
+expect fail general-extra-capability 'jobs:
+  test:
+    runs-on: {group: self-hosted-ci, labels: [general-ci, posix]}' ci.yml
+expect fail general-missing-group 'jobs:
+  test:
+    runs-on: [general-ci]' ci.yml
+
+posix_selector='{group: self-hosted-ci, labels: [general-ci, posix]}'
+expect ok posix-policy "jobs: {policy: {runs-on: $posix_selector}}" ordinary-ci.yml
+expect ok posix-snapshot "jobs: {release-snapshot: {runs-on: $posix_selector}}" ordinary-ci.yml
+expect ok posix-label-case-order 'jobs:
+  policy:
+    runs-on: {group: self-hosted-ci, labels: [POSIX, General-CI]}' ordinary-ci.yml
+expect fail posix-test "jobs: {test: {runs-on: $posix_selector}}" ordinary-ci.yml
+expect fail posix-other-file "jobs: {policy: {runs-on: $posix_selector}}" policy.yml
+expect fail posix-release "jobs: {release-snapshot: {runs-on: $posix_selector}}" release.yml
+expect fail posix-missing-general 'jobs:
+  policy:
+    runs-on: {group: self-hosted-ci, labels: [posix]}' ordinary-ci.yml
+expect fail posix-extra-label 'jobs:
+  release-snapshot:
+    runs-on: {group: self-hosted-ci, labels: [general-ci, posix, windows]}' ordinary-ci.yml
+
+expect_pool ok pool '[self-hosted, linux, x64]'
+expect_selector fail old-group-name '{group: self-hosted-fleet, labels: [self-hosted, linux, x64]}'
+expect_pool ok pool-size-s '[SeLf-HoStEd, Linux, X64, SIZE-S]'
+expect_pool ok pool-size-m '[self-hosted, linux, x64, size-m]'
+expect_pool ok pool-size-l '[self-hosted, linux, x64, size-l]'
+expect_pool fail two-sizes '[self-hosted, linux, x64, size-s, size-m]'
+expect_pool fail duplicate-size '[self-hosted, linux, x64, size-s, SIZE-S]'
+expect_pool fail unknown-size '[self-hosted, linux, x64, size-xl]'
+expect_pool fail extra-label '[self-hosted, linux, x64, build-1]'
+expect_pool fail wrong-arch '[self-hosted, linux, arm64]'
+expect_pool fail wrong-os '[self-hosted, macos, x64]'
+expect_pool fail missing-arch '[self-hosted, linux, size-s]'
+expect_pool fail pool-selfhosted-not-first '[linux, self-hosted, x64]'
+expect_pool fail pool-mixed-with-legacy '[self-hosted, linux, x64, agentsmith-ci]'
+expect_pool fail non-string-label '[self-hosted, linux, x64, 42]'
+expect_pool fail joined-label '["self-hosted, linux, x64"]'
+expect_pool fail scalar-label linux
+expect_pool fail pool-only-legacy '[self-hosted, agentsmith-ci]'
+expect_pool fail pool-mixed-with-release '[self-hosted, linux, x64, agentsmith-release]'
+expect_pool fail pool-in-release '[self-hosted, linux, x64]' release.yml
+expect_selector fail bare-pool '[self-hosted, linux, x64]'
+expect_selector fail group-without-labels '{group: self-hosted-ci}'
+expect_selector fail labels-without-group '{labels: [self-hosted, linux, x64]}'
+expect_selector fail wrong-group '{group: another-group, labels: [self-hosted, linux, x64]}'
+expect_selector fail dynamic-group '{group: "${{ inputs.group }}", labels: [self-hosted, linux, x64]}'
+expect_selector fail extra-group-key '{group: self-hosted-ci, labels: [self-hosted, linux, x64], extra: true}'
 
 expect_selector ok release-legacy-case '[Self-Hosted, AgentSmith-Release]' release.yml
 expect_selector ok release-single '[agentsmith-release]' release.yml
@@ -143,7 +201,6 @@ expect_selector ok release-platform '[Release-Linux-X64]' release.yml
 expect_selector fail release-platform-elsewhere '[Release-Linux-X64]' release-check.yml
 expect_selector fail release-platform-alternate-file '[release-linux-x64]' release.yaml
 expect_selector fail release-in-pool '[self-hosted, linux, x64, agentsmith-release]' release.yml
-expect_selector fail pool-in-release '[self-hosted, linux, x64]' release.yml
 expect_selector fail legacy-in-release '[self-hosted, agentsmith-ci]' release.yml
 
 expect_selector ok quarantine '[Quarantine-Build-1]' selfhosted-canary.yml

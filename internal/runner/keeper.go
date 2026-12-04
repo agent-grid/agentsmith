@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
+	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 type Keeper struct {
@@ -176,8 +177,8 @@ func startRunner(root string) error {
 		return err
 	}
 
-	output, err := os.OpenFile(filepath.Join(root, "agentsmith-run.log"),
-		os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	output, err := platform.OpenNoFollow(filepath.Join(root, "agentsmith-run.log"),
+		os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NONBLOCK, 0600)
 	if err != nil {
 		return err
 	}
@@ -195,7 +196,9 @@ func startRunner(root string) error {
 	cmd := exec.Command(script)
 	cmd.Dir = root
 	cmd.Env = runnerEnv()
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := platform.NewSession(cmd); err != nil {
+		return err
+	}
 	cmd.Stdout, cmd.Stderr = output, output
 	// A nil Stdin connects the child to the null device.
 	if err := cmd.Start(); err != nil {
@@ -224,7 +227,7 @@ var publishHook func(*exec.Cmd) error
 // root's run.sh or run-helper.sh (isWrapperCommand), whether or not its pid was
 // recorded.
 func wrapperInProcessList(ctx context.Context, root string) (bool, error) {
-	out, err := exec.CommandContext(ctx, "ps", "-A", "-ww", "-o", "args=").Output()
+	out, err := platform.PSOutput(ctx, "-A", "-ww", "-o", "args=")
 	if err != nil {
 		return false, err
 	}

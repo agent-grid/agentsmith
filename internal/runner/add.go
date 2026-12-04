@@ -17,12 +17,12 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
+	"github.com/agent-grid/agentsmith/internal/platform"
 	"github.com/agent-grid/agentsmith/internal/runnername"
 )
 
@@ -191,7 +191,7 @@ func validateLabels(spec api.RunnerSpec) error {
 		return errors.New("new runners keep GitHub's default labels (self-hosted, OS, arch); --no-default-labels is no longer supported")
 	}
 	if err := runnername.ValidateLabels(spec.Labels); err != nil {
-		return fmt.Errorf("%w (new runners keep self-hosted, OS and arch, plus exactly one role label, ci unless you name another such as overflow-ci, and any as-<slug> rule labels)", err)
+		return fmt.Errorf("%w (new runners keep self-hosted, OS and arch, plus exactly one role label, ci unless you name another such as size-m, and any as-<slug> rule labels)", err)
 	}
 	return nil
 }
@@ -428,7 +428,9 @@ func runConfig(ctx context.Context, root string, args []string, token string, ou
 	defer cancel()
 	masked := &maskedOutput{out: out, token: token}
 	cmd := exec.CommandContext(ctx, "/bin/sh", append([]string{"-c", `umask 077; exec "$@"`, "agentsmith", script}, args...)...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := platform.NewProcessGroup(cmd); err != nil {
+		return err
+	}
 	cmd.Cancel = func() error { return killStartedGroup(cmd) }
 	cmd.Dir = root
 	cmd.Env = append(runnerEnv(), "ACTIONS_RUNNER_INPUT_TOKEN="+token)

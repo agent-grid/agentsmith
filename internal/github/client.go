@@ -112,6 +112,11 @@ func New(base, token, version string) (*Client, error) {
 }
 
 type Repo struct {
+	ID       int64  `json:"id"`
+	FullName string `json:"full_name"`
+	Owner    struct {
+		Type string `json:"type"`
+	} `json:"owner"`
 	DefaultBranch string `json:"default_branch"`
 	Private       bool   `json:"private"`
 	Visibility    string `json:"visibility"` // public | private | internal
@@ -245,11 +250,17 @@ func (c *Client) Runners(ctx context.Context, repo string) ([]Runner, error) {
 }
 
 func pages[T, B any](ctx context.Context, c *Client, u *url.URL, items func(B) ([]T, *int), id func(T) int64) ([]T, error) {
+	return readPages(ctx, c, u, items, id, false)
+}
+
+func readPages[T, B any](ctx context.Context, c *Client, u *url.URL, items func(B) ([]T, *int), id func(T) int64, groupInventory bool) ([]T, error) {
+	first := u
 	var out []T
 	var expected *int
 	ids := make(map[int64]bool)
 	for seen := map[string]bool{}; u != nil; {
-		if seen[u.String()] {
+		if seen[u.String()] || (groupInventory && (len(seen) == 100 || u.Path != first.Path ||
+			u.Query().Get("visible_to_repository") != first.Query().Get("visible_to_repository"))) {
 			return nil, ErrPagination
 		}
 		seen[u.String()] = true
@@ -259,6 +270,9 @@ func pages[T, B any](ctx context.Context, c *Client, u *url.URL, items func(B) (
 			return nil, err
 		}
 		page, total := items(body)
+		if groupInventory && (page == nil || len(page) > 100 || total == nil || *total < 0 || *total > 10000 || len(out)+len(page) > *total) {
+			return nil, ErrPagination
+		}
 		if total != nil {
 			if expected != nil && *expected != *total {
 				return nil, ErrPagination

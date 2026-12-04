@@ -26,8 +26,8 @@ import (
 // CLI tests that run `server` on an empty data dir, and the store package's
 // own migration tests.
 //
-// The tests that read the seeded demo copy a second template the same way
-// (demoTestServer).
+// Tests that read the seeded demo copy the full or sparse demo template
+// the same way.
 //
 // Templates live in the private HOME that TestMain removes at the end. Only
 // the helpers below write them, once each; the files are then made read-only.
@@ -109,19 +109,46 @@ func demoTemplatePath() (string, error) {
 	})
 }
 
-// demoTestServer is jobTestServer(t, true) with the demo already seeded
-// (12 s under -race when seeded per test), on the test's own writable copy
-// of the demo template. TestDemoMakesEachJobsEndpointUseful still seeds
-// from scratch, and the perf datasets start from a copy too (openPerfStore).
-func demoTestServer(t *testing.T) *Server {
+var sparseDemoTemplate storeTemplate
+
+// sparseDemoTestServer keeps the demo's entire job history and fleet state.
+// Tests of totals, filtering and window bounds only need one sample per
+// five-minute chart bucket and each machine's latest sample. Full demo
+// smoke tests and density-sensitive benchmarks use the original data.
+func sparseDemoTestServer(t *testing.T) *Server {
 	t.Helper()
-	return jobTestServerOn(t, true, func(path string) (*store.Store, error) {
-		tpl, err := demoTemplatePath()
+	return jobTestServerOn(t, true, openSparseDemoStore)
+}
+
+// openSparseDemoStore opens a private, writable copy of the sparse demo.
+func openSparseDemoStore(path string) (*store.Store, error) {
+	tpl, err := sparseDemoTemplate.build("sparse-demo-template", func(path string) (*store.Store, error) {
+		full, err := demoTemplatePath()
 		if err != nil {
 			return nil, err
 		}
-		return openTemplateStore(tpl, path)
+		st, err := openTemplateStore(full, path)
+		if err != nil {
+			return nil, err
+		}
+		if err := thinDemoSamples(st); err != nil {
+			_ = st.Close()
+			return nil, err
+		}
+		return st, nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return openTemplateStore(tpl, path)
+}
+
+// thinDemoSamples keeps every five-minute bucket and the latest sample per
+// machine. It leaves a demo outage empty and retains current runner counts.
+func thinDemoSamples(st *store.Store) error {
+	_, err := st.DB.Exec(`DELETE FROM samples WHERE t % 300 != 0
+		AND t < (SELECT MAX(s2.t) FROM samples s2 WHERE s2.machine_id = samples.machine_id)`)
+	return err
 }
 
 // openTemplateStore copies the template at tpl to path (which must not exist

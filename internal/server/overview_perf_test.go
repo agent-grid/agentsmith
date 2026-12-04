@@ -36,24 +36,24 @@ var (
 	busyWeek = perfSize{historyWeeks: 8, sample: 10 * time.Second, jobs: 2 * time.Minute, queue: time.Minute}
 	// guardWeek is the timing guard's: a week, lighter.
 	guardWeek = perfSize{sample: 30 * time.Second, jobs: 2 * time.Minute, queue: time.Minute}
-	// testWeek is the shared fixture of the equivalence and logging tests:
-	// a full week, so 1h, 24h and 7d each have rows and boundary rows (the
-	// cadences divide the hour and line up on the window edges; the first
-	// job sits on the 7d edge, so history starts there), plus the LIVE-like
-	// shapes. The demo under it already holds about LIVE's 78k samples, so
-	// its own jobs come once an hour (#218): no test counts them, and fewer
-	// keep the package fast under -race on 2-core CI.
 	// liveMonth is LIVE's shape over a month (issue #189, the long Overview
 	// windows): about LIVE's 78k samples (four machines every 30 s for the 7
 	// days kept) and about 580 jobs a day for five weeks, so a 30-day window
 	// is full of jobs.
 	liveMonth = perfSize{historyWeeks: 4, sample: 30 * time.Second, jobs: 15 * time.Minute, queue: time.Minute}
-	testWeek  = perfSize{sample: 5 * time.Minute, jobs: time.Hour, queue: 30 * time.Minute}
+
+	// testWeek is the shared fixture of the equivalence and logging tests:
+	// a full week, so 1h, 24h and 7d each have rows and boundary rows (the
+	// cadences divide the hour and line up on the window edges; the first
+	// job sits on the 7d edge, so history starts there), plus the LIVE-like
+	// shapes. Its own jobs come once an hour (#218) to keep the package
+	// fast under -race on 2-core CI.
+	testWeek = perfSize{sample: 5 * time.Minute, jobs: time.Hour, queue: 30 * time.Minute}
 )
 
 // perfNow is every perf dataset's "now": jobTestServer's clock, so a perf
-// dataset starts from a copy of the demo template (demoTestServer) instead
-// of seeding the demo again (#218). Every expectation is relative to it.
+// dataset starts from a copy of a demo template instead of seeding it again (#218). Every expectation
+// is relative to it.
 var perfNow = jobTestNow
 
 // perfServer is a dashboard on a file database (as in production, not
@@ -75,7 +75,7 @@ func perfServerSized(tb testing.TB, size perfSize) *Server {
 	return perfServerOn(tb, st)
 }
 
-// sharedPerf is testWeek with its samples thinned (thinPerfSamples), built
+// sharedPerf is the sparse demo with testWeek seeded over it, built
 // once per test binary and shared by the tests that only read it (CI took
 // 290 s building one per test under -race).
 // It lives in the private HOME that TestMain removes at the end.
@@ -120,22 +120,10 @@ func jobSampleSlabs(samples []store.JobSample) (slots, slabs int) {
 	return slots, slabs
 }
 
-// thinPerfSamples deliberately thins the shared fixture's sample density
-// (#218): one sample every 5 minutes per machine, plus each machine's
-// latest, which the demo keeps in step with its runners. (The fixture has
-// no sample gap: the busy week's own 5-minute samples fill the demo's
-// 45-minute outage.) Its tests compare two paths over the same data, so
-// they need samples in and on the edge of every window, not LIVE's
-// density. The 7d read must still fill at least one and a half slabs, so
-// the JobSamples slab rollover stays covered with half a slab to spare:
-// the guard below replays the read's own slab rule. Timing that depends on
-// density lives in TestOverviewPerfGuard and TestOverviewLiveShapedTimings,
-// on their own full-density datasets.
-func thinPerfSamples(st *store.Store) error {
-	if _, err := st.DB.Exec(`DELETE FROM samples WHERE t % 300 != 0
-		AND t < (SELECT MAX(s2.t) FROM samples s2 WHERE s2.machine_id = samples.machine_id)`); err != nil {
-		return err
-	}
+// checkPerfSampleSlabs guards the shared fixture's 7d JobSamples read.
+// At least one and a half slabs keeps the rollover covered with half a
+// slab to spare. Density-sensitive timing tests use their own fixtures.
+func checkPerfSampleSlabs(st *store.Store) error {
 	samples, err := st.JobSamples(context.Background(), perfNow.Add(-7*24*time.Hour), perfNow)
 	if err != nil {
 		return err
@@ -158,14 +146,16 @@ func sharedPerfServer(tb testing.TB) *Server {
 			sharedPerf.err = err
 			return
 		}
-		st, err := openPerfStore(filepath.Join(dir, "agentsmith.db"))
+		st, err := openSparseDemoStore(filepath.Join(dir, "agentsmith.db"))
 		if err != nil {
 			sharedPerf.err = err
 			return
 		}
 		sharedPerf.st = st
+		// testWeek adds only five-minute or hourly samples, so those rows
+		// survive the same thinning applied to the demo template.
 		if sharedPerf.err = seedPerf(st, testWeek); sharedPerf.err == nil {
-			sharedPerf.err = thinPerfSamples(st)
+			sharedPerf.err = checkPerfSampleSlabs(st)
 		}
 	})
 	if sharedPerf.err != nil {
@@ -198,7 +188,7 @@ func openPerfStore(path string) (*store.Store, error) {
 	return openTemplateStore(tpl, path)
 }
 
-// seedPerf fills st, which already holds the demo (openPerfStore): the busy
+// seedPerf fills st, which already holds the demo: the busy
 // week of the given size, the LIVE-like shapes, and a connected, syncing
 // GitHub (the overview then also reads earlier jobs for the
 // outside-the-fleet series, and open jobs are confirmed).

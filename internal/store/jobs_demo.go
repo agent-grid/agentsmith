@@ -93,7 +93,7 @@ func seedDemoFleet(ctx context.Context, tx *sql.Tx, start, now time.Time) error 
 			last = now.Add(-18 * time.Hour)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO machines(id,display_name,hostname,os,arch,cpu_model,cores,mem_total,kernel,
-			uptime_s,agent_version,created_at,last_seen_at) VALUES (?,?,?,?,?,?,?,?,'demo',?,?,?,?)`,
+			uptime_s,agent_version,created_at,last_seen_at,runner_snapshot_current) VALUES (?,?,?,?,?,?,?,?,'demo',?,?,?,?,1)`,
 			m.name, m.name, m.name, m.os, m.arch, "Demo CPU", 8+i*4, (16+8*i)*1<<30, int(last.Sub(start).Seconds()), api.Version, start.Unix(), last.Unix()); err != nil {
 			return err
 		}

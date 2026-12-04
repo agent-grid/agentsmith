@@ -15,11 +15,11 @@ if [ -z "${YQ:-}" ]; then
 fi
 export YQ
 
-expect() { # expect ok|fail NAME YAML [FILE]
+expect() { # expect ok|fail NAME YAML
 	want=$1 name=$2
 	d="$tmp/$name"
 	mkdir -p "$d"
-	printf '%s\n' "$3" >"$d/${4:-w.yml}"
+	printf '%s\n' "$3" >"$d/w.yml"
 	if sh "$check" "$d" >/dev/null 2>&1; then got=ok; else got=fail; fi
 	if [ "$got" != "$want" ]; then
 		echo "FAIL $name: want $want, got $got"
@@ -170,59 +170,71 @@ jobs:
     uses: ./.github/workflows/other.yml"
 expect fail not-yaml 'on: [unclosed'
 
-canary_guard=$("$YQ" -r '.jobs.canary.if' "$here/../.github/workflows/selfhosted-canary.yml")
-canary_dispatch='  workflow_dispatch:
-    inputs:
-      runner_label:
-        required: true
-        type: string'
-canary_selector='[self-hosted, "${{ inputs.runner_label }}"]'
-expect ok canary-targeted "on:
-$canary_dispatch
-jobs:
-  canary:
-    if: $canary_guard
-    runs-on: $canary_selector" selfhosted-canary.yml
-expect fail canary-targeted-no-label-guard "on:
-$canary_dispatch
-jobs:
-  canary:
-    if: $guard
-    runs-on: $canary_selector" selfhosted-canary.yml
-canary_without_namespace=$(printf '%s\n' "$canary_guard" | sed "s/startsWith(inputs.runner_label, 'canary-')/true/")
-expect fail canary-targeted-no-namespace "on:
-$canary_dispatch
-jobs:
-  canary:
-    if: $canary_without_namespace
-    runs-on: $canary_selector" selfhosted-canary.yml
-canary_prefix_only=$(printf '%s\n' "$canary_guard" | sed "s/contains(inputs.runner_label, 'release')/startsWith(inputs.runner_label, 'release-')/")
-expect fail canary-targeted-release-variants "on:
-$canary_dispatch
-jobs:
-  canary:
-    if: $canary_prefix_only
-    runs-on: $canary_selector" selfhosted-canary.yml
-canary_without_deploy_deny=$(printf '%s\n' "$canary_guard" | sed "s/!contains(inputs.runner_label, 'deploy')/true/")
-expect fail canary-targeted-no-privileged-role-deny "on:
-$canary_dispatch
-jobs:
-  canary:
-    if: $canary_without_deploy_deny
-    runs-on: $canary_selector" selfhosted-canary.yml
-expect fail canary-targeted-other-trigger "on:
-$canary_dispatch
-  push:
-jobs:
-  canary:
-    if: $canary_guard
-    runs-on: $canary_selector" selfhosted-canary.yml
-expect fail canary-targeted-other-file "on:
-$canary_dispatch
-jobs:
-  canary:
-    if: $canary_guard
-    runs-on: $canary_selector"
+# Only the staged ordinary callee can declare workflow_call, and its guard
+# cannot be replaced by the less restrictive caller guard.
+mkdir -p "$tmp/callee"
+ordinary="$here/../.github/workflows/ordinary-ci.yml"
+cp "$ordinary" "$tmp/callee/ordinary-ci.yml"
+sh "$check" "$tmp/callee" >/dev/null
+awk '{ print } /^on:$/ { print "  push:" }' "$ordinary" >"$tmp/callee/ordinary-ci.yml"
+if sh "$check" "$tmp/callee" >/dev/null 2>&1; then
+	echo "FAIL ordinary-ci accepted an additional push trigger"
+	fail=1
+fi
+sed 's/github.event.pull_request.head.repo.full_name == github.repository/true/' "$ordinary" >"$tmp/callee/ordinary-ci.yml"
+if sh "$check" "$tmp/callee" >/dev/null 2>&1; then
+	echo "FAIL ordinary-ci accepted a weaker PR guard"
+	fail=1
+fi
+
+# Check the exact caller/ref mapping and the job keys used by the host guard.
+for mutation in wrong-caller wrong-lane wrong-job weaker-base wrong-pr-ref wrong-base-ref missing-tag-dispatch; do
+	case "$mutation" in
+	wrong-caller) sed 's@/ci.yml@@g' "$ordinary" ;;
+	wrong-lane) sed "s/inputs.lane == 'test'/inputs.lane == 'policy'/" "$ordinary" ;;
+	wrong-job) sed 's/^  test:$/  ordinary:/' "$ordinary" ;;
+	weaker-base) sed 's/github.event.pull_request.base.repo.full_name == github.repository/true/' "$ordinary" ;;
+	wrong-pr-ref) sed 's@refs/pull/{0}/merge@refs/pull/{0}/head@' "$ordinary" ;;
+	wrong-base-ref) sed 's/github.event.pull_request.base.ref/github.event.pull_request.head.ref/' "$ordinary" ;;
+	missing-tag-dispatch) sed "s@ || startsWith(github.ref, 'refs/tags/')@@" "$ordinary" ;;
+	esac >"$tmp/callee/ordinary-ci.yml"
+	if sh "$check" "$tmp/callee" >/dev/null 2>&1; then
+		echo "FAIL ordinary-ci accepted $mutation"
+		fail=1
+	fi
+done
+
+# The dispatch-only canary must keep its narrow input, runner and job contract.
+canary="$here/../.github/workflows/selfhosted-canary.yml"
+mkdir -p "$tmp/canary"
+cp "$canary" "$tmp/canary/selfhosted-canary.yml"
+sh "$check" "$tmp/canary" >/dev/null
+
+for mutation in extra-trigger loose-input extra-input broader-selector namespace privileged-role write-token; do
+	case "$mutation" in
+	extra-trigger) awk '{ print } /^on:$/ { print "  push:" }' "$canary" ;;
+	loose-input) sed 's/required: true/required: false/' "$canary" ;;
+	extra-input) awk '{ print } /        type: string/ { print "      extra:"; print "        type: string" }' "$canary" ;;
+	broader-selector) sed 's/runs-on:.*/runs-on: [self-hosted, agentsmith-ci]/' "$canary" ;;
+	namespace) sed "s/startsWith(inputs.runner_label, 'canary-')/true/" "$canary" ;;
+	privileged-role) sed "s/!contains(inputs.runner_label, 'deploy')/true/" "$canary" ;;
+	write-token) sed 's/permissions: {}/permissions: {contents: write}/' "$canary" ;;
+	esac >"$tmp/canary/selfhosted-canary.yml"
+	if sh "$check" "$tmp/canary" >/dev/null 2>&1; then
+		echo "FAIL targeted canary accepted $mutation"
+		fail=1
+	else
+		echo "ok   targeted-canary-$mutation"
+	fi
+done
+
+# The protected canary guard is scoped to its exact file.
+mkdir -p "$tmp/canary-wrong-file"
+cp "$canary" "$tmp/canary-wrong-file/w.yml"
+if sh "$check" "$tmp/canary-wrong-file" >/dev/null 2>&1; then
+	echo "FAIL targeted canary guard accepted in another workflow"
+	fail=1
+fi
 
 # The repo's own workflows must pass.
 if sh "$check" "$here/../.github/workflows" >/dev/null 2>&1; then

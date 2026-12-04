@@ -10,11 +10,16 @@ import (
 )
 
 func Percentile(values []float64, quantile float64) *float64 {
+	values = slices.Clone(values)
+	slices.Sort(values)
+	return SortedPercentile(values, quantile)
+}
+
+// SortedPercentile interpolates over values already sorted in ascending order.
+func SortedPercentile(values []float64, quantile float64) *float64 {
 	if len(values) == 0 {
 		return nil
 	}
-	values = slices.Clone(values)
-	slices.Sort(values)
 	rank := float64(len(values)-1) * quantile
 	lower, upper := int(math.Floor(rank)), int(math.Ceil(rank))
 	value := values[lower] + (values[upper]-values[lower])*(rank-float64(lower))

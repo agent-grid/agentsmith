@@ -13,12 +13,12 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
+	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 const usage = "usage: agentsmith service install|uninstall|status server|agent [--user USER] [--data-dir DIR]"
@@ -277,7 +277,14 @@ func makeLogs(u unit, target *user.User, uid uint32) error {
 // stdin, stdout and stderr.
 func mkdirAsAccount(dir string, uid, gid uint32) *exec.Cmd {
 	cmd := privateMkdir(dir)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Credential: &syscall.Credential{Uid: uid, Gid: gid, Groups: []uint32{gid}}}
+	// On Windows neither is supported yet: Run then fails with that error.
+	if err := platform.NewSession(cmd); err != nil {
+		cmd.Err = err
+		return cmd
+	}
+	if err := platform.RunAs(cmd, uid, gid); err != nil {
+		cmd.Err = err
+	}
 	return cmd
 }
 

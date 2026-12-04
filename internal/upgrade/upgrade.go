@@ -26,6 +26,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/platform"
 	"github.com/agent-grid/agentsmith/internal/service"
 	"github.com/agent-grid/agentsmith/internal/version"
 )
@@ -247,7 +248,7 @@ func (r *run) locate() (int, bool) {
 		}
 	}
 	if env.Euid != 0 {
-		if err := syscall.Access(filepath.Dir(binary), 0x2 /* W_OK */); err != nil {
+		if err := platform.Access(filepath.Dir(binary), 0x2 /* W_OK */); err != nil {
 			return r.fail(ExitRefused, "%s is not writable; run: sudo agentsmith upgrade --server URL", filepath.Dir(binary)), false
 		}
 	}
@@ -462,8 +463,12 @@ func (r *run) upgrade() int {
 		}
 	}
 	if env.Euid == 0 {
-		st := liveEntry.info.Sys().(*syscall.Stat_t)
-		if err := r.dir.root.Lchown(staged, int(st.Uid), int(st.Gid)); err != nil {
+		uid, gid, ok := platform.FileOwner(liveEntry.info)
+		if !ok {
+			r.dir.root.Remove(staged)
+			return r.fail(ExitRefused, "could not set the owner of the new binary")
+		}
+		if err := r.dir.root.Lchown(staged, int(uid), int(gid)); err != nil {
 			r.dir.root.Remove(staged)
 			return r.fail(ExitRefused, "could not set the owner of the new binary")
 		}
@@ -533,7 +538,7 @@ func (r *run) runsLiveFile(pid int) bool {
 // `version`.
 func (r *run) stage(client *http.Client, base *url.URL, file *api.ManifestFile, want, serverVersion string) (string, int) {
 	name := randomName(tempPrefix)
-	f, err := r.dir.root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
+	f, err := platform.RootOpenNoFollow(r.dir.root, name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return "", r.fail(ExitRefused, "could not create a staged file in %s", r.dir.path)
 	}

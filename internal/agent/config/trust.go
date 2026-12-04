@@ -9,7 +9,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
+
+	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 // FileOwner is the part of a file's metadata that the trust check reads.
@@ -177,7 +178,7 @@ func lstatOwner(path string) (FileOwner, error) {
 	}
 	owner, ok := ownerOf(info)
 	if !ok {
-		return FileOwner{}, errors.New("file owner unavailable")
+		return FileOwner{}, errOwnerUnavailable
 	}
 	if owner.Mode&fs.ModeSymlink == 0 || symlinkACLs {
 		if owner.ACLWrite, err = aclWrite(path, owner.UID); err != nil {
@@ -187,14 +188,14 @@ func lstatOwner(path string) (FileOwner, error) {
 	return owner, nil
 }
 
-// ownerOf reads the owner from syscall.Stat_t, which has a uint32 Uid on
-// both darwin and linux.
+// ownerOf reads the owner's uid (syscall.Stat_t on darwin and linux; none
+// on Windows, so every check there fails).
 func ownerOf(info fs.FileInfo) (FileOwner, bool) {
-	st, ok := info.Sys().(*syscall.Stat_t)
+	uid, ok := platform.FileUID(info)
 	if !ok {
 		return FileOwner{}, false
 	}
-	return FileOwner{UID: st.Uid, Mode: info.Mode()}, true
+	return FileOwner{UID: uid, Mode: info.Mode()}, true
 }
 
 func unwrapPathError(err error) error {

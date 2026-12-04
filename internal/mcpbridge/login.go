@@ -19,6 +19,7 @@ import (
 	"syscall"
 
 	"github.com/agent-grid/agentsmith/internal/cliutil"
+	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 // saved is the token file: the token and the dashboard it was checked
@@ -75,7 +76,7 @@ func writeSaved(home string, s saved) error {
 		return err
 	}
 	tmp := filepath.Join(dir, ".mcp-token."+hex.EncodeToString(b))
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	f, err := platform.OpenNoFollow(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fmt.Errorf("cannot write the token file: %v", errors.Unwrap(err))
 	}

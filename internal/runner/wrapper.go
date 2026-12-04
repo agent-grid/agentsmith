@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
+	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 type wrapperPID struct {
@@ -29,7 +30,7 @@ const pidFile = "agentsmith.pid"
 
 func readWrapper(root string) (wrapperPID, error) {
 	var record wrapperPID
-	file, err := os.OpenFile(filepath.Join(root, pidFile), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := platform.OpenNoFollow(filepath.Join(root, pidFile), os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return record, err
 	}
@@ -60,7 +61,7 @@ func verifyWrapper(ctx context.Context, root string, record wrapperPID) (bool, e
 	if current.group != record.PID || current.session != record.PID {
 		return false, errors.New("recorded process does not own its process group")
 	}
-	out, err := exec.CommandContext(ctx, "ps", "-p", strconv.Itoa(record.PID), "-ww", "-o", "args=").Output()
+	out, err := platform.PSOutput(ctx, "-p", strconv.Itoa(record.PID), "-ww", "-o", "args=")
 	after, probeErr := kernelProcess(record.PID)
 	if errors.Is(probeErr, syscall.ESRCH) || (probeErr == nil && after != current) {
 		return false, nil
@@ -122,7 +123,7 @@ func killStartedGroup(cmd *exec.Cmd) error {
 	if pid <= 1 {
 		return errors.New("invalid child process group")
 	}
-	if err := syscall.Kill(-pid, syscall.SIGKILL); errors.Is(err, syscall.ESRCH) {
+	if err := platform.SignalGroup(pid, syscall.SIGKILL); errors.Is(err, syscall.ESRCH) {
 		return os.ErrProcessDone
 	} else {
 		return err

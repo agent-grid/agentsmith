@@ -58,12 +58,15 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	protocol := max(hb.ProtocolVersion, 1)
 	res, err := tx.ExecContext(ctx,
 		`UPDATE machines SET hostname = ?, os = ?, arch = ?, cpu_model = ?, cores = ?, mem_total = ?, kernel = ?,
-		        uptime_s = ?, agent_version = ?, last_seen_at = ?, protocol_version = ?, runs_as_root = ?
+		        uptime_s = ?, agent_version = ?, last_seen_at = ?, protocol_version = ?, runs_as_root = ?,
+		        heartbeat_received_ns = ?, runner_snapshot_current = 0
 		 WHERE id = ? AND revoked_at IS NULL AND token_hash IS NOT NULL
-		   AND (last_seen_at IS NULL OR last_seen_at <= ?)`,
+		   AND (last_seen_at IS NULL OR last_seen_at <= ?)
+		   AND (heartbeat_received_ns IS NULL OR heartbeat_received_ns <= ?)`,
 		h.Hostname, h.OS, h.Arch, h.CPUModel, h.Cores, clampU64(h.MemTotal), h.Kernel,
-		clampU64(h.UptimeS), h.AgentVersion, Unix(now), protocol, boolInt(h.RunsAsRoot), machineID, Unix(now))
-	if err := oneRow(res, err); errors.Is(err, ErrNotFound) {
+		clampU64(h.UptimeS), h.AgentVersion, Unix(now), protocol, boolInt(h.RunsAsRoot), now.UnixNano(), machineID, Unix(now), now.UnixNano())
+	latest := oneRow(res, err)
+	if errors.Is(latest, ErrNotFound) {
 		var live int
 		if err := tx.QueryRowContext(ctx,
 			`SELECT COUNT(*) FROM machines WHERE id = ? AND revoked_at IS NULL AND token_hash IS NOT NULL`, machineID).Scan(&live); err != nil {
@@ -72,8 +75,8 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 		if live == 0 {
 			return out, ErrNotFound
 		}
-	} else if err != nil {
-		return out, err
+	} else if latest != nil {
+		return out, latest
 	}
 	// An accepted heartbeat clears a refusal only when it was received later
 	// than the last refusal; in the same second the refusal wins.
@@ -115,15 +118,18 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	}
 	if hb.RunnersOK {
 		var storedSent sql.NullInt64
-		if err := tx.QueryRowContext(ctx, `SELECT runners_sent_at FROM machines WHERE id = ?`, machineID).Scan(&storedSent); err != nil {
+		var storedSubsec int64
+		if err := tx.QueryRowContext(ctx, `SELECT runners_sent_at, runners_sent_subsec_ns FROM machines WHERE id = ?`, machineID).
+			Scan(&storedSent, &storedSubsec); err != nil {
 			return out, err
 		}
-		if !storedSent.Valid || Unix(hb.SentAt) >= storedSent.Int64 {
-			changed, err := replaceRunners(ctx, tx, machineID, now, hb.Runners)
+		if !storedSent.Valid || !hb.SentAt.Before(time.Unix(storedSent.Int64, storedSubsec)) {
+			changed, err := replaceRunners(ctx, tx, machineID, now, hb.Runners, h.OS == "windows")
 			if err != nil {
 				return out, err
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE machines SET runners_sent_at = ? WHERE id = ?`, Unix(hb.SentAt), machineID); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE machines SET runners_sent_at = ?, runners_sent_subsec_ns = ?, runner_snapshot_current = ? WHERE id = ?`,
+				Unix(hb.SentAt), hb.SentAt.Nanosecond(), boolInt(latest == nil), machineID); err != nil {
 				return out, err
 			}
 			out.SnapshotApplied, out.RunnersChanged = true, changed
@@ -147,13 +153,20 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 }
 
 type runnerKey struct {
-	name, scope string
-	gid         int64
+	name, scope, identitySource, serviceScopeHint string
+	gid                                           int64
+	managed                                       bool
 }
 
-func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.Time, runners []api.RunnerState) (changed bool, err error) {
+func (k runnerKey) runnerState() api.RunnerState {
+	return api.RunnerState{Name: k.name, Scope: k.scope, IdentitySource: k.identitySource, ServiceScopeHint: k.serviceScopeHint,
+		GitHubRunnerID: k.gid, Managed: k.managed}
+}
+
+func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.Time, runners []api.RunnerState, windows bool) (changed bool, err error) {
 	existing := map[string]runnerKey{}
-	rows, err := tx.QueryContext(ctx, `SELECT root_hash, name, scope, github_runner_id FROM runners WHERE machine_id = ?`, machineID)
+	reports := map[windowsRunnerEvidence]struct{}{}
+	rows, err := tx.QueryContext(ctx, `SELECT root_hash, name, scope, github_runner_id, identity_source, service_scope_hint, managed FROM runners WHERE machine_id = ?`, machineID)
 	if err != nil {
 		return false, err
 	}
@@ -161,7 +174,7 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 		var root string
 		var k runnerKey
 		var gid sql.NullInt64
-		if err := rows.Scan(&root, &k.name, &k.scope, &gid); err != nil {
+		if err := rows.Scan(&root, &k.name, &k.scope, &gid, &k.identitySource, &k.serviceScopeHint, &k.managed); err != nil {
 			rows.Close()
 			return false, err
 		}
@@ -176,8 +189,14 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 	seen := map[string]bool{}
 	for _, r := range runners {
 		seen[r.RootHash] = true
-		if old, ok := existing[r.RootHash]; !ok || old != (runnerKey{r.Name, r.Scope, r.GitHubRunnerID}) {
+		if evidence := windowsServiceEvidence(r, windows); evidence.Hint != "" {
+			reports[evidence] = struct{}{}
+		}
+		if old, ok := existing[r.RootHash]; !ok || old != (runnerKey{r.Name, r.Scope, r.IdentitySource, r.ServiceScopeHint, r.GitHubRunnerID, r.Managed}) {
 			changed = true
+			if ok {
+				reports[previousRunnerEvidence(old.runnerState(), windows)] = struct{}{}
+			}
 		}
 		labels := r.Labels
 		if labels == nil {
@@ -190,27 +209,29 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 		}
 		_, err := tx.ExecContext(ctx,
 			`INSERT INTO runners (machine_id, root_hash, name, scope, github_runner_id, listener, busy, managed, failing,
-			   version, labels_json, first_seen_at, last_seen_at, drain, signalled_at, interrupted)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			   version, labels_json, first_seen_at, last_seen_at, drain, signalled_at, interrupted, identity_source, service_scope_hint)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(machine_id, root_hash) DO UPDATE SET name = excluded.name, scope = excluded.scope,
 			   github_runner_id = excluded.github_runner_id, listener = excluded.listener, busy = excluded.busy,
 			   managed = excluded.managed, failing = excluded.failing, version = excluded.version,
 			   labels_json = excluded.labels_json, last_seen_at = excluded.last_seen_at, drain = excluded.drain,
-			   signalled_at = excluded.signalled_at, interrupted = excluded.interrupted`,
+			   signalled_at = excluded.signalled_at, interrupted = excluded.interrupted,
+			   identity_source = excluded.identity_source, service_scope_hint = excluded.service_scope_hint`,
 			machineID, r.RootHash, r.Name, r.Scope, gid, r.Listener, r.Busy, r.Managed, r.Failing,
-			r.Version, string(lj), Unix(now), Unix(now), r.Drain, nullTimePtr(r.SignalledAt), r.Interrupted)
+			r.Version, string(lj), Unix(now), Unix(now), r.Drain, nullTimePtr(r.SignalledAt), r.Interrupted, r.IdentitySource, r.ServiceScopeHint)
 		if err != nil {
 			return false, err
 		}
 	}
-	for root := range existing {
+	for root, old := range existing {
 		if !seen[root] {
+			reports[previousRunnerEvidence(old.runnerState(), windows)] = struct{}{}
 			if _, err := tx.ExecContext(ctx, `DELETE FROM runners WHERE machine_id = ? AND root_hash = ?`, machineID, root); err != nil {
 				return false, err
 			}
 		}
 	}
-	return changed, nil
+	return changed, retrySnapshotServiceJobs(ctx, tx, now, reports)
 }
 
 func nullTimePtr(t *time.Time) any {

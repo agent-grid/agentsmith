@@ -21,30 +21,6 @@ jobs:
   policy:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: [self-hosted, agentsmith-ci]
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-          clean: true
-      - name: no GitHub-hosted runners
-        run: |
-          sh scripts/check-workflows-selfhosted_test.sh
-          sh scripts/check-workflows-selfhosted.sh
-      - name: no CI for outsiders
-        run: |
-          sh scripts/check-workflows-outsiders_test.sh
-          sh scripts/check-workflows-outsiders.sh
-      - name: gitleaks
-        run: |
-          sh scripts/ci-tool.sh gitleaks "$RUNNER_TEMP/bin"
-          # Scan only the history reachable from this commit, not every branch on the remote.
-          "$RUNNER_TEMP/bin/gitleaks" git --redact --verbose --log-opts="HEAD" .
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: "1.27.4"
-          cache: false
-      - name: docs tests
-        run: go test ./docs
+    uses: agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@41ebfc1f512929c9ad0306c02590e8df1a8608a2
+    with:
+      lane: policy

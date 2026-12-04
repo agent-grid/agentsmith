@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
+	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 // ErrRunnerBusy: a removal without --force found the runner running a job.
@@ -232,7 +232,7 @@ func stopWrapperAfter(ctx context.Context, root string, grace time.Duration) err
 }
 
 func groupMembers(ctx context.Context, record wrapperPID) (map[int]processIdentity, error) {
-	out, err := exec.CommandContext(ctx, "ps", "-A", "-o", "pid=,pgid=").Output()
+	out, err := platform.PSOutput(ctx, "-A", "-o", "pid=,pgid=")
 	if err != nil {
 		return nil, errors.New("could not list runner process group")
 	}
@@ -271,7 +271,7 @@ func signalVerifiedGroup(pgid int, sig syscall.Signal) error {
 	if pgid <= 1 {
 		return errors.New("invalid runner process group")
 	}
-	err := syscall.Kill(-pgid, sig)
+	err := platform.SignalGroup(pgid, sig)
 	// macOS can return EPERM while the verified group contains only zombies.
 	if errors.Is(err, syscall.ESRCH) || errors.Is(err, syscall.EPERM) {
 		return nil
@@ -283,7 +283,7 @@ func groupAlive(pgid int) (bool, error) {
 	if pgid <= 1 {
 		return false, errors.New("invalid runner process group")
 	}
-	switch err := syscall.Kill(-pgid, 0); {
+	switch err := platform.SignalGroup(pgid, 0); {
 	case err == nil || errors.Is(err, syscall.EPERM):
 		return true, nil
 	case errors.Is(err, syscall.ESRCH):

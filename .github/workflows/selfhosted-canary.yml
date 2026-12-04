@@ -1,9 +1,13 @@
 name: Self-hosted canary
 
-# Dispatch with the unique custom label of the runner to test. Only
-# collaborators with write access can dispatch it. No checkout, no secrets,
-# no third-party actions, no token permissions. Keep this workflow private
-# because its logs identify the runner and machine.
+# Proves that a newly joined machine takes a job: dispatch it from the Actions
+# tab with the unique canary-* label of a dedicated ordinary runner. It stays in the repo as
+# the acceptance test for adding machines. Only collaborators with write access
+# can dispatch it. No checkout, no secrets, no third-party actions, no token
+# permissions. The input is used only in runs-on, never in a shell line. Its
+# own steps print OS, architecture, CPU count and memory only, but GitHub's
+# runner writes the runner name and the machine name into the "Set up job"
+# log of every job, so keep this workflow in private repositories only.
 
 on:
   workflow_dispatch:
@@ -39,11 +43,8 @@ jobs:
       - name: Machine
         shell: sh
         run: |
-          uname -a
-          printf 'runner: %s\n' "$RUNNER_NAME"
-          if [ -n "${RUNNER_LABELS:-}" ]; then
-            printf 'runner labels: %s\n' "$RUNNER_LABELS"
-          fi
+          echo "os: $(uname -s) $(uname -r)"
+          echo "arch: $(uname -m)"
           if command -v nproc >/dev/null 2>&1; then
             echo "cpus: $(nproc)"
           else

@@ -1,0 +1,172 @@
+name: Ordinary CI
+
+on:
+  workflow_call:
+    inputs:
+      lane:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: >-
+      ${{ github.repository == 'agent-grid/agentsmith'
+      && inputs.lane == 'test'
+      && ((github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.base.repo.full_name == github.repository
+      && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)
+      && (github.workflow_ref == format('agent-grid/agentsmith/.github/workflows/ci.yml@{0}', github.ref)
+      || github.workflow_ref == format('agent-grid/agentsmith/.github/workflows/ci.yml@refs/heads/{0}', github.event.pull_request.base.ref)))
+      || (((github.event_name == 'push' && github.ref == 'refs/heads/main')
+      || (github.event_name == 'workflow_dispatch'
+      && (startsWith(github.ref, 'refs/heads/') || startsWith(github.ref, 'refs/tags/'))))
+      && github.workflow_ref == format('agent-grid/agentsmith/.github/workflows/ci.yml@{0}', github.ref))) }}
+    runs-on:
+      group: self-hosted-ci
+      labels: [general-ci]
+    # At 2 vCPU, the server race tests can exceed Go's default 10-minute
+    # per-package limit. -timeout 25m leaves room within the 30-minute job.
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          clean: true
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+      - name: Select the macOS build SDK
+        if: runner.os == 'macOS'
+        env:
+          DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+        run: |
+          sdk_version=$(xcrun --sdk macosx --show-sdk-version)
+          sdk_root=$(xcrun --sdk macosx --show-sdk-path)
+          expected_sdk="$DEVELOPER_DIR/Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.5.sdk"
+          if [[ "$sdk_version" != "26.5" || "$sdk_root" != "$expected_sdk" || ! -d "$sdk_root" ]]; then
+            printf 'Expected macOS SDK 26.5 at %s. Found SDK %s at %s.\n' "$expected_sdk" "$sdk_version" "$sdk_root" >&2
+            exit 1
+          fi
+          printf 'DEVELOPER_DIR=%s\nSDKROOT=%s\n' "$DEVELOPER_DIR" "$sdk_root" >> "$GITHUB_ENV"
+          printf 'Using macOS SDK %s at %s.\n' "$sdk_version" "$sdk_root"
+      - name: modules verified
+        run: go mod verify
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - name: vet
+        run: go vet ./...
+      - name: test
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -timeout 25m ./...
+      - name: build all targets
+        run: |
+          build_dir=$(mktemp -d)
+          trap 'rm -rf "$build_dir"' EXIT
+          for t in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
+            GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -o "$build_dir/agentsmith" ./cmd/agentsmith
+          done
+      - name: windows build and vet
+        run: |
+          for arch in amd64 arm64; do
+            GOOS=windows GOARCH=$arch CGO_ENABLED=0 go build ./...
+            GOOS=windows GOARCH=$arch CGO_ENABLED=0 go vet ./...
+          done
+      - name: toolchain pin script tests
+        run: sh scripts/check-go-toolchain_test.sh
+      - name: toolchain pin
+        run: |
+          build_dir=$(mktemp -d)
+          trap 'rm -rf "$build_dir"' EXIT
+          CGO_ENABLED=0 go build -o "$build_dir/agentsmith" ./cmd/agentsmith
+          sh scripts/check-go-toolchain.sh "$build_dir/agentsmith"
+
+  policy:
+    if: >-
+      ${{ github.repository == 'agent-grid/agentsmith'
+      && inputs.lane == 'policy'
+      && ((github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.base.repo.full_name == github.repository
+      && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)
+      && (github.workflow_ref == format('agent-grid/agentsmith/.github/workflows/policy.yml@{0}', github.ref)
+      || github.workflow_ref == format('agent-grid/agentsmith/.github/workflows/policy.yml@refs/heads/{0}', github.event.pull_request.base.ref)))
+      || (((github.event_name == 'push' && github.ref == 'refs/heads/main')
+      || (github.event_name == 'workflow_dispatch'
+      && (startsWith(github.ref, 'refs/heads/') || startsWith(github.ref, 'refs/tags/'))))
+      && github.workflow_ref == format('agent-grid/agentsmith/.github/workflows/policy.yml@{0}', github.ref))) }}
+    runs-on:
+      group: self-hosted-ci
+      labels: [general-ci, posix]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          clean: true
+      - name: no GitHub-hosted runners
+        run: |
+          sh scripts/check-workflows-selfhosted_test.sh
+          sh scripts/check-workflows-selfhosted.sh
+      - name: no CI for outsiders
+        run: |
+          sh scripts/check-workflows-outsiders_test.sh
+          sh scripts/check-workflows-outsiders.sh
+      - name: gitleaks
+        run: |
+          sh scripts/ci-tool.sh gitleaks "$RUNNER_TEMP/bin"
+          # Scan only the history reachable from this commit, not every branch on the remote.
+          "$RUNNER_TEMP/bin/gitleaks" git --redact --verbose --log-opts="HEAD" .
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+      - name: docs tests
+        run: go test ./docs
+
+  release-snapshot:
+    if: >-
+      ${{ github.repository == 'agent-grid/agentsmith'
+      && inputs.lane == 'release-snapshot'
+      && ((github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.base.repo.full_name == github.repository
+      && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)
+      && (github.workflow_ref == format('agent-grid/agentsmith/.github/workflows/release-check.yml@{0}', github.ref)
+      || github.workflow_ref == format('agent-grid/agentsmith/.github/workflows/release-check.yml@refs/heads/{0}', github.event.pull_request.base.ref)))
+      || (((github.event_name == 'push' && github.ref == 'refs/heads/main')
+      || (github.event_name == 'workflow_dispatch'
+      && (startsWith(github.ref, 'refs/heads/') || startsWith(github.ref, 'refs/tags/'))))
+      && github.workflow_ref == format('agent-grid/agentsmith/.github/workflows/release-check.yml@{0}', github.ref))) }}
+    runs-on:
+      group: self-hosted-ci
+      labels: [general-ci, posix]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          clean: true
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+      - name: goreleaser snapshot
+        run: |
+          sh scripts/ci-tool.sh goreleaser "$RUNNER_TEMP/bin"
+          "$RUNNER_TEMP/bin/goreleaser" release --snapshot --clean --skip=publish
+      - name: release layout and install
+        run: sh scripts/check-release.sh dist
+      - name: clean the workspace
+        if: always()
+        run: rm -rf dist

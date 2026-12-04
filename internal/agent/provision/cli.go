@@ -12,7 +12,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/runnername"
 )
 
-const usage = "usage: sudo agentsmith agent provision allow OWNER|OWNER/REPO [--labels ci,overflow-ci] | deny OWNER|OWNER/REPO, or agentsmith agent provision list"
+const usage = "usage: sudo agentsmith agent provision allow OWNER|OWNER/REPO [--labels size-s,size-m] | deny OWNER|OWNER/REPO, or agentsmith agent provision list"
 
 // Command is `agentsmith agent provision allow|deny|list` (SPEC.md §3.5):
 // the root-owned allowlist of repos, or whole owners, whose runner orders
@@ -67,7 +67,7 @@ func Command(args []string, out io.Writer) error {
 	}
 	if labelsSet {
 		if len(labels) == 0 {
-			return cliutil.Usagef("--labels needs at least one role label, such as ci")
+			return cliutil.Usagef("--labels needs at least one role label, such as size-s")
 		}
 		for _, l := range labels {
 			if err := runnername.RoleLabel(l); err != nil {
