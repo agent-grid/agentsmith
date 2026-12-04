@@ -22,7 +22,7 @@ jobs:
       || (inputs.lane == 'policy' && startsWith(github.workflow_ref, 'agent-grid/agentsmith/.github/workflows/policy.yml@'))
       || (inputs.lane == 'release-snapshot' && startsWith(github.workflow_ref, 'agent-grid/agentsmith/.github/workflows/release-check.yml@'))) }}
     runs-on:
-      group: self-hosted-fleet
+      group: self-hosted-ci
       labels: [self-hosted, linux, x64]
     timeout-minutes: ${{ fromJSON(inputs.lane == 'test' && '30' || inputs.lane == 'policy' && '10' || '20') }}
     steps:
