@@ -135,15 +135,11 @@ func TestOverviewQueueTrendPopulation(t *testing.T) {
 // 14d and 30d for the last 7 days and says so (effective_window), where the
 // old clamp quietly answered "7d".
 func TestOverviewAndCapacityWindows(t *testing.T) {
-	s := demoTestServer(t)
+	s := sparseDemoTestServer(t)
 	request := jobEndpointRequests(t, s)
 	for path, want := range map[string]int{
 		"/api/ui/overview?window=90d":   http.StatusOK,
-		"/api/ui/overview?window=30d":   http.StatusOK,
 		"/api/ui/overview?window=1y":    http.StatusBadRequest,
-		"/api/ui/capacity?window=7d":    http.StatusOK,
-		"/api/ui/capacity?window=14d":   http.StatusOK,
-		"/api/ui/capacity?window=30d":   http.StatusOK,
 		"/api/ui/capacity?window=90d":   http.StatusBadRequest,
 		"/api/ui/overview?window=bogus": http.StatusBadRequest,
 	} {
@@ -156,16 +152,16 @@ func TestOverviewAndCapacityWindows(t *testing.T) {
 	if ov.Window != "30d" || ov.SampleWindow != "7d" || len(ov.QueueTrend) != 31 {
 		t.Fatalf("30d: window %q, sample_window %q, %d trend days", ov.Window, ov.SampleWindow, len(ov.QueueTrend))
 	}
+	capacities := make(map[string]api.Capacity, 4)
 	for w, eff := range map[string]string{"24h": "24h", "7d": "7d", "14d": "7d", "30d": "7d"} {
 		var c api.Capacity
 		decodeEndpoint(t, request("/api/ui/capacity?window="+w), &c)
 		if c.Window != w || c.EffectiveWindow != eff {
 			t.Errorf("capacity %s: window %q, effective_window %q, want %q", w, c.Window, c.EffectiveWindow, eff)
 		}
+		capacities[w] = c
 	}
-	var c7, c30 api.Capacity
-	decodeEndpoint(t, request("/api/ui/capacity?window=7d"), &c7)
-	decodeEndpoint(t, request("/api/ui/capacity?window=30d"), &c30)
+	c7, c30 := capacities["7d"], capacities["30d"]
 	c7.Window, c30.Window = "", ""
 	if !sameJSON(t, c7, c30) {
 		t.Error("capacity 30d is not the 7-day answer")
