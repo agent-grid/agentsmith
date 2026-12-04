@@ -1,0 +1,11 @@
+Browser capture commit f6efa39151348a54e1cf6e69023a5b3b7aea6afb
+Integrated commit 4ee811998bc7b4e18fee85998d3b3ea0eef526e3
+Integrated main a266b9bd9cc1f48bb3427e397d7677a53ba74e65
+Shared web/static Git tree aef225fc70b41ebacf53c4b22080fd6e51b2fae0
+Captured and personally inspected before integration in isolated headless Chromium. Capture SHA-256 entries are in SHA256SUMS.txt.
+Only these paths differ between the capture and integrated commits:
+.github/workflows/ci.yml
+.github/workflows/policy.yml
+.github/workflows/release-check.yml
+scripts/check-workflows-selfhosted.sh
+scripts/check-workflows-selfhosted_test.sh
