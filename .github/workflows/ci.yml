@@ -36,6 +36,6 @@ jobs:
   test:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    uses: agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@c5536a5a71de0cbd2313c3e622792ea0b6635027
+    uses: agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@41ebfc1f512929c9ad0306c02590e8df1a8608a2
     with:
       lane: test
