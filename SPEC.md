@@ -2400,6 +2400,22 @@ Place **All labels** beside the project picker on Overview, Machines and Capacit
 
 Machines keeps all rows and warnings, dims machines without a matching runner, and shows the matching counts alongside the existing machine data. Overview and Capacity show a separate live matching-runner summary. Overview counts waiting jobs that requested every selected label, and Capacity narrows the queue-time groups by the labels those jobs requested. These are demand figures. They do not imply that a matching runner is eligible to take those jobs. Existing health warnings, history, utilization and load forecasts retain their project or fleet scope. The inventory loads independently. Inventory requests time out after ten seconds. Retried requests keep the stale indicator visible until a successful replacement.
 
+### 7.3 Runner group filter
+
+Overview, Machines and Capacity put **Runner groups** beside Projects and Runner labels. A group option is a GitHub organization runner group, identified by its case-insensitive owner and positive numeric GitHub group ID. Its display name comes from GitHub. Multiple groups match any selected group. Project, group and label filters intersect on one runner, and all selected labels are required. Group membership, repository access and labels never come from a runner name or an assumed label. With no group selected, group discovery does not change the existing label and project behavior.
+
+Extend `GET /api/ui/runner-labels` with comma-separated `runner_groups=owner:id` (up to 20), `group_options` entries with `key`, `owner`, `id`, and `name`, and `groups_status` of `available`, `partial`, `stale` or `unavailable`. The hash route uses `runner_groups` and the same URL, history and remembered selection precedence as labels. Clearing one filter leaves the other two applied. Unknown selections remain visible and removable. Both pickers offer choices independently of the current selection.
+
+Read group membership through the authenticated GitHub organization runner-group API. Match the local organization registration by exact owner and runner ID. Use verified group repository access to match a selected project for these group filters, and use GitHub labels for the same verified membership when available. A matching runner is not proof that a particular workflow is eligible. Repository-scoped runners and unresolved organization runner identities cannot inherit group membership. Preserve the last verified scope on refresh failure and surface incomplete or stale evidence. Group selection narrows matching live capacity only. Requested job labels keep their existing demand meaning, and fleet warnings, utilization, history and forecasts retain their existing scopes.
+
+| State | Expected behavior | Verification |
+| --- | --- | --- |
+| First authorized complete discovery | Group IDs, names, exact memberships and repo access become visible together. | GitHub client fixtures, inventory API tests and isolated picker QA |
+| Incomplete or failed discovery | Show partial, stale or unavailable status. Do not turn unknown membership into confirmed zero. Ordinary label-only filtering remains usable. | Failed, partial and recovered discovery tests |
+| Renamed, moved or removed group | A successful refresh uses the same ID for a rename and replaces the old membership. Saved removed selections remain removable. | Snapshot replacement and picker tests |
+| Project, group and label applied | A single runner satisfies all filter dimensions. A disjoint match stays empty. | API and isolated browser tests |
+| Clear, Back and Forward | Restore the correct three selections without replaying stale responses. | Picker navigation tests and isolated browser QA |
+
 ## 8. CLI
 
 ```
