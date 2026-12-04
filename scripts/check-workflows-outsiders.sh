@@ -42,7 +42,46 @@ ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.
 && !contains(inputs.runner_label, 'quarantine') }}
 EOF
 )
-export CANARY_GUARD
+# Mirror the canary's literal contract so extra keys, shell commands and
+# expressions fail closed. The guard is inserted separately below.
+CANARY_CONTRACT=$(cat <<'EOF'
+name: Self-hosted canary
+on:
+  workflow_dispatch:
+    inputs:
+      runner_label:
+        description: Unique canary-* label on a dedicated ordinary runner
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  canary:
+    runs-on: [self-hosted, "${{ inputs.runner_label }}"]
+    timeout-minutes: 5
+    steps:
+      - name: Machine
+        shell: sh
+        run: |
+          echo "os: $(uname -s) $(uname -r)"
+          echo "arch: $(uname -m)"
+          if command -v nproc >/dev/null 2>&1; then
+            echo "cpus: $(nproc)"
+          else
+            echo "cpus: $(sysctl -n hw.ncpu)"
+          fi
+          if [ -r /proc/meminfo ]; then
+            awk '/^MemTotal:/ { printf "memory: %d MiB\n", $2 / 1024 }' /proc/meminfo
+          else
+            echo "memory: $(( $(sysctl -n hw.memsize) / 1048576 )) MiB"
+          fi
+      - name: Canary
+        shell: sh
+        run: echo "canary ok"
+EOF
+)
+export CANARY_GUARD CANARY_CONTRACT
 
 ordinary_guard() {
 	lane=$1
@@ -122,19 +161,15 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 	# a reusable workflow call can land on a self-hosted runner too.
 	if [ "${f##*/}" = selfhosted-canary.yml ]; then
 		if ! "$yq" -e '
-			.on as $events
-			| $events.workflow_dispatch.inputs as $inputs
+			(strenv(CANARY_CONTRACT) | from_yaml
+				| .jobs.canary.if = strenv(CANARY_GUARD) | sort_keys(..) | to_json(0) | trim) as $expected
 			| .jobs.canary as $job
 			| [
-				($events | type) == "!!map", ($events | keys | length) == 1,
-				($inputs | type) == "!!map", ($inputs | keys | length) == 1,
-				$inputs.runner_label.type == "string", $inputs.runner_label.required == true,
-				(.permissions | type) == "!!map", (.permissions | keys | length) == 0,
-				(.jobs | keys | length) == 1, $job.if == strenv(CANARY_GUARD),
-				($job["runs-on"] | type) == "!!seq", ($job["runs-on"] | length) == 2,
-				$job["runs-on"][0] == "self-hosted", $job["runs-on"][1] == "${{ inputs.runner_label }}"
+				(($job | has("permissions") | not)
+					or ((($job.permissions | type) == "!!map") and (($job.permissions | keys | length) == 0))),
+				(del(.jobs.canary.permissions) | sort_keys(..) | to_json(0) | trim) == $expected
 			] | all' "$f" >/dev/null; then
-			echo "$f: expected one dispatch-only canary with a guarded runner_label and no token permissions" >&2
+			echo "$f: expected the literal dispatch-only canary, empty permissions and two approved shell steps" >&2
 			bad=1
 		fi
 		continue

@@ -560,7 +560,7 @@ Expect your runner, named like `linux-x64-1`, with `"status": "online"`, the def
 Agent Smith ships a canary workflow, [`.github/workflows/selfhosted-canary.yml`](../.github/workflows/selfhosted-canary.yml). It takes one required string input, `runner_label`, and targets literal `self-hosted` plus that exact label. It prints the OS, architecture, CPU count and memory, then `canary ok`. It uses no secrets and no token permissions. GitHub writes the runner name and machine name into its log, another reason to keep runners off public repos.
 
 1. Add the file to the repo's default branch through a pull request. GitHub offers `workflow_dispatch` only for workflows on the default branch. Ask first if the user has not asked you to change the repo.
-2. Use the unique label verified in step 6. Saved dispatches keep the same `runner_label` input and need a neutral `canary-*` value. Labels containing privileged or quarantine terms are refused. Dispatch it, wait for that run and check its log.
+2. Use the unique label verified in step 6. Saved dispatches keep the same `runner_label` input. Supply the registered `canary-*` role, using only lowercase ASCII letters, digits, and hyphens when creating it. Labels containing privileged or quarantine terms are refused. Dispatch it, wait for that run and check its log.
 
 ```sh
 REPO=acme/web
