@@ -35,9 +35,10 @@ export function mockMode() {
 const MODE = mockMode();
 let mockModule = null;
 
-async function realCall(method, path, body) {
+async function realCall(method, path, body, signal) {
   const init = {
     method,
+    signal,
     credentials: 'same-origin',
     cache: 'no-store',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
@@ -71,7 +72,7 @@ function changed() {
   for (const fn of onWrite) fn();
 }
 
-async function call(method, path, body) {
+async function call(method, path, body, signal) {
   try {
     if (MODE) {
       if (!mockModule) mockModule = await import('./mock.js');
@@ -83,7 +84,7 @@ async function call(method, path, body) {
       if (method !== 'GET') changed();
       return out;
     }
-    const out = await realCall(method, path, body);
+    const out = await realCall(method, path, body, signal);
     if (method !== 'GET') changed();
     return out;
   } catch (e) {
@@ -113,7 +114,10 @@ export const api = {
   logout: () => call('POST', '/api/ui/logout', {}),
   me: () => call('GET', '/api/ui/me'),
   overview: (window, repos = []) => call('GET', `/api/ui/overview${qs({ window, repos: repos.join(',') })}`),
-  // repos: the project filter (SPEC §7.1); each machine then says serves_filter.
+  runnerLabels: (repos, labels, groups, signal) => call('GET', `/api/ui/runner-labels${qs({
+    repos: repos.join(','), runner_labels: labels.join(','), runner_groups: groups.join(','),
+  })}`, undefined, signal),
+  // Each machine then says serves_filter when repos is set (SPEC §7.1).
   machines: (repos = []) => call('GET', `/api/ui/machines${qs({ repos: repos.join(',') })}`).then(noteMachines),
   machine: (id, window) => call('GET', `/api/ui/machines/${enc(id)}${qs({ window })}`).then(noteMachines),
   renameMachine: (id, displayName) => call('PATCH', `/api/ui/machines/${enc(id)}`, { display_name: displayName }),

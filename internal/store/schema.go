@@ -370,4 +370,22 @@ ALTER TABLE runners ADD COLUMN service_scope_hint TEXT NOT NULL DEFAULT '';
 CREATE INDEX jobs_by_repo_runner ON jobs(repo, runner_id, runner_name, machine_id) WHERE runner_id IS NOT NULL;
 CREATE INDEX gh_runners_by_repo_name ON gh_runners(repo, name);
 `,
+	// v14: runner inventory distinguishes a current snapshot from retained
+	// labels after a failed discovery heartbeat. Preserve receipt and scan precision.
+	`
+ALTER TABLE machines ADD COLUMN heartbeat_received_ns INTEGER;
+ALTER TABLE machines ADD COLUMN runners_sent_subsec_ns INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE machines ADD COLUMN runner_snapshot_current INTEGER NOT NULL DEFAULT 0;
+`,
+	// v15: one complete organization runner group snapshot per watched owner.
+	`
+CREATE TABLE github_runner_groups (
+  owner            TEXT PRIMARY KEY,
+  attempt_at_ns    INTEGER NOT NULL,
+  credential       TEXT NOT NULL,
+  watched_json     TEXT NOT NULL,
+  last_ok          INTEGER NOT NULL,
+  groups_json      TEXT
+) WITHOUT ROWID;
+`,
 }

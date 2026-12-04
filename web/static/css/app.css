@@ -171,7 +171,7 @@ tr.offline-row .pbar > i { background: var(--as-offline); }
 .swatch.outside { height: 0; border-radius: 0; border-top: 2px dashed var(--as-chart-line); }
 
 /* Tables */
-.table-wrap { overflow-x: auto; }
+.table-wrap { position: relative; overflow-x: auto; }
 table.t { width: 100%; border-collapse: collapse; font-size: 12.5px; font-family: var(--as-font-sans); }
 table.t th {
   text-align: left; font-weight: 500; color: var(--as-text-muted); font-size: 11.5px;
@@ -543,3 +543,34 @@ tr.not-serving:hover > td:not(.keep-contrast), tr.not-serving:focus-within > td:
 .swatch.trend-n { background: var(--as-chart-online); border: 1px solid var(--as-border-strong); }
 .queue-trend text.lane-label { font-family: var(--as-font-sans); fill: var(--as-text-muted); }
 .samples-kept-line { margin-bottom: 4px; }
+
+.proj-chip .chip-list { min-width: 0; }
+.proj-chip .chip { max-width: 100%; }
+.proj-tick input { accent-color: var(--as-text-muted); }
+.proj-tick input:focus-visible { outline: 2px solid var(--as-text); outline-offset: 2px; }
+
+@media (max-width: 600px) {
+  .shell { grid-template-columns: minmax(0, 1fr); background: var(--as-bg); }
+  .side { position: static; height: auto; padding: 8px 0 0; border: 0; border-bottom: 1px solid var(--as-border); }
+  .brand { padding: 0 12px; }
+  .nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .nav a { min-height: 44px; padding: 6px 8px; gap: 6px; border-left: 0; border-bottom: 2px solid transparent; }
+  .nav a.active { border-bottom-color: var(--as-text); }
+  .side-foot { flex-direction: row; align-items: center; gap: 16px; padding: 4px 12px; margin: 0; }
+  .main { padding: 14px 12px 28px; }
+  .main .stat-label, .main .stat-value { white-space: normal; }
+  .main .stat-label > span:first-child { overflow: visible; overflow-wrap: anywhere; }
+  [data-scope="runner-label-status"] { flex-wrap: wrap; }
+  [data-scope="runner-label-status"] .btn { min-height: 44px; }
+  .page-head { position: relative; gap: 8px; }
+  .page-head > .spacer { flex-basis: 100%; height: 0; }
+  .proj { position: static; }
+  .proj-pop { inset-inline: 0; width: auto; max-width: none; max-height: min(44dvh, 360px); overflow-y: auto; }
+  .proj-list { min-height: 44px; max-height: 280px; }
+  .proj-btn, .proj-tick, .proj-only, .proj-actions .btn, .proj-search { min-height: 44px; }
+  .proj-tick { min-width: 44px; justify-content: center; }
+  .proj-actions { flex: none; flex-wrap: wrap; }
+  .proj-chip .chip-x { width: 44px; height: 44px; }
+}
+
+.unreported-labels { overflow-wrap: anywhere; align-self: center; }

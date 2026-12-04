@@ -26,8 +26,8 @@ import (
 // CLI tests that run `server` on an empty data dir, and the store package's
 // own migration tests.
 //
-// The tests that read the seeded demo copy a second template the same way
-// (demoTestServer).
+// Tests that read the seeded demo copy the full or sparse demo template
+// the same way.
 //
 // Templates live in the private HOME that TestMain removes at the end. Only
 // the helpers below write them, once each; the files are then made read-only.
@@ -117,39 +117,30 @@ var sparseDemoTemplate storeTemplate
 // smoke tests and density-sensitive benchmarks use the original data.
 func sparseDemoTestServer(t *testing.T) *Server {
 	t.Helper()
-	return jobTestServerOn(t, true, func(path string) (*store.Store, error) {
-		tpl, err := sparseDemoTemplate.build("sparse-demo-template", func(path string) (*store.Store, error) {
-			full, err := demoTemplatePath()
-			if err != nil {
-				return nil, err
-			}
-			st, err := openTemplateStore(full, path)
-			if err != nil {
-				return nil, err
-			}
-			if err := thinDemoSamples(st); err != nil {
-				_ = st.Close()
-				return nil, err
-			}
-			return st, nil
-		})
-		if err != nil {
-			return nil, err
-		}
-		return openTemplateStore(tpl, path)
-	})
+	return jobTestServerOn(t, true, openSparseDemoStore)
 }
 
-// demoTestServer gives the test a private copy of the full demo.
-func demoTestServer(t *testing.T) *Server {
-	t.Helper()
-	return jobTestServerOn(t, true, func(path string) (*store.Store, error) {
-		tpl, err := demoTemplatePath()
+// openSparseDemoStore opens a private, writable copy of the sparse demo.
+func openSparseDemoStore(path string) (*store.Store, error) {
+	tpl, err := sparseDemoTemplate.build("sparse-demo-template", func(path string) (*store.Store, error) {
+		full, err := demoTemplatePath()
 		if err != nil {
 			return nil, err
 		}
-		return openTemplateStore(tpl, path)
+		st, err := openTemplateStore(full, path)
+		if err != nil {
+			return nil, err
+		}
+		if err := thinDemoSamples(st); err != nil {
+			_ = st.Close()
+			return nil, err
+		}
+		return st, nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return openTemplateStore(tpl, path)
 }
 
 // thinDemoSamples keeps every five-minute bucket and the latest sample per

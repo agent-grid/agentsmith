@@ -149,11 +149,17 @@ const RUNNERS = [
   { machine: 'box-1', root_hash: '7c8d9e0f1a2b', name: 'box-1-7c8d', scope: 'acme/web', github_runner_id: 105, managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'], failingSince: HEALTHY ? undefined : T0 - 2 * DAY },
   { machine: 'box-2', root_hash: '1f2e3d4c5b6a', name: 'box-2-1f2e', scope: 'acme/web', github_runner_id: 106, managed: true, version: '2.320.0', labels: [...LNX, 'linux-fleet'] },
   { machine: 'box-2', root_hash: '6b5a4c3d2e1f', name: 'ci-linux-2', scope: 'acme/api', github_runner_id: 61, managed: false, github_labels: [...LNX], stoppedAt: HEALTHY ? undefined : T0 - 3 * HOUR - 50 * MIN },
-  // Runners with no scope never take a simulated job.
+  // These runners don't take simulated repo jobs. Organization membership
+  // and repository access for the inventory are supplied separately below.
   { machine: 'box-1', root_hash: 'e1d2c3b4a596', name: 'ci-linux-svc', managed: false },
-  { machine: 'mini-3', root_hash: '4c5d6e7f8091', name: 'mini-3-4c5d', managed: true, version: '2.321.0', labels: [...MAC, 'mac-fleet'] },
-  { machine: 'box-3', root_hash: '8e9fa0b1c2d3', name: 'box-3-8e9f', managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'] },
-  { machine: 'box-4', root_hash: '2a3b4c5d6e7f', name: 'box-4-2a3b', managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'] },
+  { machine: 'mini-3', root_hash: '4c5d6e7f8091', name: 'mini-3-4c5d', scope: 'acme', github_runner_id: 107, managed: true, version: '2.321.0', labels: [...MAC, 'mac-fleet', 'self-hosted-ci'] },
+  { machine: 'box-3', root_hash: '8e9fa0b1c2d3', name: 'box-3-8e9f', scope: 'acme', github_runner_id: 108, managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'] },
+  { machine: 'box-4', root_hash: '2a3b4c5d6e7f', name: 'box-4-2a3b', scope: 'acme', github_runner_id: 109, managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'] },
+];
+
+const RUNNER_GROUPS = [
+  { owner: 'acme', id: 11, name: 'self-hosted-ci', members: [108, 109], repos: ['acme/web'] },
+  { owner: 'acme', id: 12, name: 'Apple builds', members: [107], repos: ['acme/web', 'acme/api'] },
 ];
 
 // When a managed runner stopped for its machine's drain (stops land 20 s
@@ -1147,6 +1153,44 @@ function machinesList(q, mode) {
   return { items };
 }
 
+function runnerLabels(q, mode, waiting = false) {
+  const now = Date.now();
+  const only = repoFilter(q);
+  const selected = (q.get('runner_labels') || '').toLowerCase().split(',').filter(Boolean);
+  const groupKeys = new Set((q.get('runner_groups') || '').toLowerCase().split(',').filter(Boolean));
+  const groups = waiting || mode === 'empty' ? [] : RUNNER_GROUPS;
+  const options = new Set();
+  const empty = () => ({ total: 0, online: 0, busy: 0, reserved: 0 });
+  const matching = empty();
+  const by_machine = {};
+  const items = waiting ? waitingMachines(now).items : machinesList(q, mode).items;
+  for (const m of items) {
+    const detail = waiting ? waitingMachineDetail(m.id, now) : machineDetail(m.id, new URLSearchParams(), mode);
+    const counts = empty();
+    for (const r of detail.runner_list || []) {
+      const known = (r.github_labels || r.labels || []).map(label => label.toLowerCase());
+      for (const label of known) options.add(label);
+      if ((!selected.length && !groupKeys.size) || !selected.every(label => known.includes(label))) continue;
+      const scope = r.scope?.toLowerCase();
+      if (groupKeys.size) {
+        if (!groups.some(g => groupKeys.has(`${g.owner}:${g.id}`) && g.owner === scope
+          && g.members.includes(r.github_runner_id) && (!only || g.repos.some(repo => only.has(repo))))) continue;
+      } else if (only && !only.has(scope)) continue;
+      counts.total++;
+      if (m.status !== 'offline' && !m.drain && r.listener) {
+        counts.online++;
+        if (r.busy) counts.busy++;
+        if (known.some(label => /(?:^|[-_.:/])releases?(?:$|[-_.:/])/.test(label))) counts.reserved++;
+      }
+    }
+    if (!counts.total) continue;
+    by_machine[m.id] = counts;
+    for (const k of Object.keys(matching)) matching[k] += counts[k];
+  }
+  const group_options = groups.map(({ owner, id, name }) => ({ key: `${owner}:${id}`, owner, id, name }));
+  return { options: [...options].sort(), matching, by_machine, group_options, groups_status: 'available' };
+}
+
 // A machine joins about 8 s after an Add machine command is made, in every
 // scenario (an empty fleet too). Its first heartbeat lands about 5 s later.
 // ?mock=rootagent: its agent runs as root (observe-only). The list and the
@@ -1987,6 +2031,7 @@ export async function handle(method, path, body, mode) {
   if (mode === 'error') throw new ApiError(500, 'internal', 'Mock error: the server could not load this data.');
   if (WAITING_MODES.includes(mode)) {
     useFixture(mode);
+    if (route === 'GET /api/ui/runner-labels') return runnerLabels(q, mode, true);
     if (route === 'GET /api/ui/overview') {
       const only = repoFilter(q);
       const w = overviewWindowOf(q);
@@ -2021,6 +2066,7 @@ export async function handle(method, path, body, mode) {
 
   if (route === 'GET /api/ui/overview') return overview(q, mode);
   if (route === 'GET /api/ui/machines') return machinesList(q, mode);
+  if (route === 'GET /api/ui/runner-labels') return runnerLabels(q, mode);
   let m = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
   if (m && method === 'GET') return machineDetail(decodeURIComponent(m[1]), q, mode);
   if (m && method === 'PATCH') return renameMachine(decodeURIComponent(m[1]), body, mode);
