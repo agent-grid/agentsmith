@@ -1,7 +1,7 @@
 name: Self-hosted canary
 
 # Proves that a newly joined machine takes a job: dispatch it from the Actions
-# tab with the unique label of the machine's runner. It stays in the repo as
+# tab with the unique canary-* label of a dedicated ordinary runner. It stays in the repo as
 # the acceptance test for adding machines. Only collaborators with write access
 # can dispatch it. No checkout, no secrets, no third-party actions, no token
 # permissions. The input is used only in runs-on, never in a shell line. Its
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       runner_label:
-        description: Label of the runner to test (use the new runner's unique label)
+        description: Unique canary-* label on a dedicated ordinary runner
         required: true
         type: string
 
@@ -21,8 +21,22 @@ permissions: {}
 
 jobs:
   canary:
-    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    # GitHub evaluates this guard before runner selection. The outsider
+    # policy checks the same-repo predicate and the label restrictions. The
+    # namespace excludes shared labels. Use a neutral identifier because the
+    # privileged-role checks conservatively match substrings.
+    if: >-
+      ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && github.event_name == 'workflow_dispatch'
+      && startsWith(inputs.runner_label, 'canary-') && inputs.runner_label != 'canary-'
+      && !endsWith(inputs.runner_label, ' ')
+      && !contains(toJSON(inputs.runner_label), '\')
+      && !contains(inputs.runner_label, 'release') && !contains(inputs.runner_label, 'deploy')
+      && !contains(inputs.runner_label, 'sign') && !contains(inputs.runner_label, 'prod')
+      && !contains(inputs.runner_label, 'prd') && !contains(inputs.runner_label, 'ship')
+      && !contains(inputs.runner_label, 'promot') && !contains(inputs.runner_label, 'publish')
+      && !contains(inputs.runner_label, 'upload') && !contains(inputs.runner_label, 'notar')
+      && !contains(inputs.runner_label, 'quarantine') }}
     runs-on: [self-hosted, "${{ inputs.runner_label }}"]
     timeout-minutes: 5
     steps:

@@ -204,6 +204,53 @@ for mutation in wrong-caller wrong-lane wrong-job weaker-base wrong-pr-ref wrong
 	fi
 done
 
+# The dispatch-only canary must keep its narrow input, runner and job contract.
+canary="$here/../.github/workflows/selfhosted-canary.yml"
+mkdir -p "$tmp/canary"
+cp "$canary" "$tmp/canary/selfhosted-canary.yml"
+sh "$check" "$tmp/canary" >/dev/null
+awk '{ print } /^  canary:$/ { print "    permissions: {}" }' "$canary" >"$tmp/canary/selfhosted-canary.yml"
+sh "$check" "$tmp/canary" >/dev/null
+
+for mutation in extra-trigger loose-input extra-input broader-selector namespace privileged-role write-token \
+	job-write-token checkout secret-interpolation direct-input \
+	workflow-env job-env workflow-defaults job-defaults step-env step-shell step-if; do
+	case "$mutation" in
+	extra-trigger) awk '{ print } /^on:$/ { print "  push:" }' "$canary" ;;
+	loose-input) sed 's/required: true/required: false/' "$canary" ;;
+	extra-input) awk '{ print } /        type: string/ { print "      extra:"; print "        type: string" }' "$canary" ;;
+	broader-selector) sed 's/runs-on:.*/runs-on: [self-hosted, agentsmith-ci]/' "$canary" ;;
+	namespace) sed "s/startsWith(inputs.runner_label, 'canary-')/true/" "$canary" ;;
+	privileged-role) sed "s/!contains(inputs.runner_label, 'deploy')/true/" "$canary" ;;
+	write-token) sed 's/permissions: {}/permissions: {contents: write}/' "$canary" ;;
+	job-write-token) awk '{ print } /^  canary:$/ { print "    permissions: {contents: write}" }' "$canary" ;;
+	checkout) awk '{ print } /^    steps:$/ { print "      - uses: actions/checkout@v7" }' "$canary" ;;
+	secret-interpolation) sed 's/run: echo "canary ok"/run: echo "${{ secrets.CANARY_TEST_SECRET }}"/' "$canary" ;;
+	direct-input) sed 's/run: echo "canary ok"/run: echo "${{ inputs.runner_label }}"/' "$canary" ;;
+	workflow-env) awk '{ print } /^permissions: / { print "env: {BASH_ENV: example.sh}" }' "$canary" ;;
+	job-env) awk '{ print } /^  canary:$/ { print "    env: {PATH: /example/bin}" }' "$canary" ;;
+	workflow-defaults) awk '{ print } /^permissions: / { print "defaults: {run: {working-directory: example}}" }' "$canary" ;;
+	job-defaults) awk '{ print } /^  canary:$/ { print "    defaults: {run: {working-directory: example}}" }' "$canary" ;;
+	step-env) awk '{ print } /^      - name: Canary$/ { print "        env: {PATH: /example/bin}" }' "$canary" ;;
+	step-shell) sed 's/        shell: sh/        shell: bash/' "$canary" ;;
+	step-if) awk '{ print } /^      - name: Canary$/ { print "        if: false" }' "$canary" ;;
+	esac >"$tmp/canary/selfhosted-canary.yml"
+	if sh "$check" "$tmp/canary" >/dev/null 2>&1; then
+		echo "FAIL targeted canary accepted $mutation"
+		fail=1
+	else
+		echo "ok   targeted-canary-$mutation"
+	fi
+done
+
+# The protected canary guard is scoped to its exact file.
+mkdir -p "$tmp/canary-wrong-file"
+cp "$canary" "$tmp/canary-wrong-file/w.yml"
+if sh "$check" "$tmp/canary-wrong-file" >/dev/null 2>&1; then
+	echo "FAIL targeted canary guard accepted in another workflow"
+	fail=1
+fi
+
 # The repo's own workflows must pass.
 if sh "$check" "$here/../.github/workflows" >/dev/null 2>&1; then
 	echo "ok   repo-workflows"

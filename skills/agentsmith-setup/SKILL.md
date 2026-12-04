@@ -337,13 +337,13 @@ If Linux says to run `installdependencies.sh`, install the libraries with the OS
 
 ## 6. Verify a job ran [admin]
 
-Add `.github/workflows/selfhosted-canary.yml` from the Agent Smith repo to the default branch of `acme/web` by PR (ask first). Then dispatch it and follow exactly that run:
+For this check, use a dedicated ordinary runner with a unique neutral role such as `canary-build-1` in the creation command in step 3 or 5. Have the fleet owner [verify exactly one match](../../docs/agents.md#6-check-the-runner), including organization runners. Add `.github/workflows/selfhosted-canary.yml` from the Agent Smith repo to the default branch of `acme/web` by PR (ask first). Saved dispatches still use `runner_label` and need a `canary-*` value without privileged or quarantine terms. Then dispatch it and follow exactly that run:
 
 ```sh
 REPO=acme/web
 BRANCH=$(gh repo view "$REPO" --json defaultBranchRef --jq .defaultBranchRef.name) &&
 if RUN_ID=$(gh api -X POST "repos/$REPO/actions/workflows/selfhosted-canary.yml/dispatches" \
-     -f ref="$BRANCH" -f "inputs[runner_label]=ci" -F return_run_details=true --jq '.workflow_run_id // empty'); then
+     -f ref="$BRANCH" -f "inputs[runner_label]=canary-build-1" -F return_run_details=true --jq '.workflow_run_id // empty'); then
   if [ -n "$RUN_ID" ]; then
     gh run watch "$RUN_ID" --repo "$REPO" --exit-status &&
       gh run view "$RUN_ID" --repo "$REPO" --log | grep 'canary ok'

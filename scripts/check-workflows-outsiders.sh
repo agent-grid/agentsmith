@@ -9,7 +9,7 @@
 # issue_comment and the rest can run for outsiders and are refused. Every job
 # in every workflow, whatever its runs-on (a label list, a runner group map,
 # an expression) and reusable workflow calls included, must carry exactly the
-# job-level `if:` below (GUARD, or the corresponding lane guard in the callee). GUARD lets push,
+# job-level `if:` below (GUARD, the targeted canary guard, or the callee lane guard). GUARD lets push,
 # workflow_dispatch and schedule through, and a pull request only when its
 # head branch is in this repository. Only someone with write access can push
 # a branch here, so that proves an insider; an outsider's pull request always
@@ -25,6 +25,64 @@ set -eu
 
 # Keep in step with every guarded job in .github/workflows.
 GUARD="\${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}"
+# Match the folded job condition. The canary namespace excludes default
+# selectors. Substrings cover the privileged words in runnername and
+# routing.ReservedLabel independently of delimiters and platform suffixes.
+CANARY_GUARD=$(paste -s -d ' ' - <<'EOF'
+${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+&& github.event_name == 'workflow_dispatch'
+&& startsWith(inputs.runner_label, 'canary-') && inputs.runner_label != 'canary-'
+&& !endsWith(inputs.runner_label, ' ')
+&& !contains(toJSON(inputs.runner_label), '\')
+&& !contains(inputs.runner_label, 'release') && !contains(inputs.runner_label, 'deploy')
+&& !contains(inputs.runner_label, 'sign') && !contains(inputs.runner_label, 'prod')
+&& !contains(inputs.runner_label, 'prd') && !contains(inputs.runner_label, 'ship')
+&& !contains(inputs.runner_label, 'promot') && !contains(inputs.runner_label, 'publish')
+&& !contains(inputs.runner_label, 'upload') && !contains(inputs.runner_label, 'notar')
+&& !contains(inputs.runner_label, 'quarantine') }}
+EOF
+)
+# Mirror the canary's literal contract so extra keys, shell commands and
+# expressions fail closed. The guard is inserted separately below.
+CANARY_CONTRACT=$(cat <<'EOF'
+name: Self-hosted canary
+on:
+  workflow_dispatch:
+    inputs:
+      runner_label:
+        description: Unique canary-* label on a dedicated ordinary runner
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  canary:
+    runs-on: [self-hosted, "${{ inputs.runner_label }}"]
+    timeout-minutes: 5
+    steps:
+      - name: Machine
+        shell: sh
+        run: |
+          echo "os: $(uname -s) $(uname -r)"
+          echo "arch: $(uname -m)"
+          if command -v nproc >/dev/null 2>&1; then
+            echo "cpus: $(nproc)"
+          else
+            echo "cpus: $(sysctl -n hw.ncpu)"
+          fi
+          if [ -r /proc/meminfo ]; then
+            awk '/^MemTotal:/ { printf "memory: %d MiB\n", $2 / 1024 }' /proc/meminfo
+          else
+            echo "memory: $(( $(sysctl -n hw.memsize) / 1048576 )) MiB"
+          fi
+      - name: Canary
+        shell: sh
+        run: echo "canary ok"
+EOF
+)
+export CANARY_GUARD CANARY_CONTRACT
+
 ordinary_guard() {
 	lane=$1
 	caller="agent-grid/agentsmith/.github/workflows/$2.yml"
@@ -101,6 +159,21 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 	done
 	# Every job, whatever its runner: a runs-on group map, an expression or
 	# a reusable workflow call can land on a self-hosted runner too.
+	if [ "${f##*/}" = selfhosted-canary.yml ]; then
+		if ! "$yq" -e '
+			(strenv(CANARY_CONTRACT) | from_yaml
+				| .jobs.canary.if = strenv(CANARY_GUARD) | sort_keys(..) | to_json(0) | trim) as $expected
+			| .jobs.canary as $job
+			| [
+				(($job | has("permissions") | not)
+					or ((($job.permissions | type) == "!!map") and (($job.permissions | keys | length) == 0))),
+				(del(.jobs.canary.permissions) | sort_keys(..) | to_json(0) | trim) == $expected
+			] | all' "$f" >/dev/null; then
+			echo "$f: expected the literal dispatch-only canary, empty permissions and two approved shell steps" >&2
+			bad=1
+		fi
+		continue
+	fi
 	if [ "${f##*/}" = ordinary-ci.yml ]; then
 		jobs=$("$yq" -r '(.jobs // {}) | keys | .[] | select(. != "test" and . != "policy" and . != "release-snapshot")' "$f")
 		for lane in test policy release-snapshot; do

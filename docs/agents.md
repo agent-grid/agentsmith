@@ -212,6 +212,8 @@ Decide now whether the join should also create the runner:
 - **Join token with a runner (preferred).** The dashboard mints the GitHub registration token itself, so no GitHub credential comes near the CI machine. The repo must be on the dashboard's watch list, and the dashboard needs a provision token. Then [step 5](#5-add-a-runner) is not needed. (In the UI: Machines → Add machine → Options, tick "Also create a runner" with repo `acme/web`, and choose the role label `size-s`.)
 - **Join token without a runner.** For a machine that gets its runner later, from a registration token you mint on the admin side ([step 5](#5-add-a-runner)).
 
+For the targeted canary in [step 7](#7-prove-that-a-job-runs-on-it-admin), use a dedicated ordinary runner. Have the fleet owner assign a unique neutral `canary-*` role such as `canary-build-1`. Use that role in the runner creation examples in this step or step 5.
+
 On the dashboard host, as the account that owns the dashboard's data directory, create the token straight into a new `0600` file and check it was saved. The `server` commands find the data directory at `~/.agentsmith/server` (`/var/lib/agentsmith` as root, `$AGENTSMITH_HOME/server` when that is set); if the dashboard uses another directory, add `--data-dir DIR` to every `agentsmith server …` command, here and in [For the admin](#for-the-admin-set-up-the-dashboard-without-prompts). The token never appears in the output. Run **one** of these blocks, once: each run makes a new token. The block's exit status says whether it worked.
 
 With a runner:
@@ -551,18 +553,18 @@ gh api --paginate "repos/$REPO/actions/runners" \
   --jq '.runners[] | {name, status, busy, labels: [.labels[].name]}'
 ```
 
-Expect your runner, named like `linux-x64-1`, with `"status": "online"` and the labels `["self-hosted", "Linux", "X64", "ci"]` (or `macOS`, `ARM64`).
+Expect your runner, named like `linux-x64-1`, with `"status": "online"`, the default GitHub platform labels, and its configured role. For the canary, verify that the dedicated ordinary runner is the only match for its `canary-*` label among repository-visible runners, including organization runners.
 
 ## 7. Prove that a job runs on it [admin]
 
-Agent Smith ships a canary workflow, [`.github/workflows/selfhosted-canary.yml`](../.github/workflows/selfhosted-canary.yml). It takes one input, `runner_label`, runs on `runs-on: ${{ inputs.runner_label }}`, prints the OS, architecture, CPU count and memory, then `canary ok`. It uses no secrets and no token permissions. GitHub writes the runner name and machine name into its log, another reason to keep runners off public repos.
+Agent Smith ships a canary workflow, [`.github/workflows/selfhosted-canary.yml`](../.github/workflows/selfhosted-canary.yml). It takes one required string input, `runner_label`, and targets literal `self-hosted` plus that exact label. It prints the OS, architecture, CPU count and memory, then `canary ok`. It uses no secrets and no token permissions. GitHub writes the runner name and machine name into its log, another reason to keep runners off public repos.
 
 1. Add the file to the repo's default branch through a pull request. GitHub offers `workflow_dispatch` only for workflows on the default branch. Ask first if the user has not asked you to change the repo.
-2. Dispatch it, select exactly the run you started, wait for it and check its log. This is one block; run it whole:
+2. Use the unique label verified in step 6. Saved dispatches keep the same `runner_label` input. Supply the registered `canary-*` role, using only lowercase ASCII letters, digits, and hyphens when creating it. Labels containing privileged or quarantine terms are refused. Dispatch it, wait for that run and check its log.
 
 ```sh
 REPO=acme/web
-LABEL=size-s
+LABEL=canary-build-1
 BRANCH=$(gh repo view "$REPO" --json defaultBranchRef --jq .defaultBranchRef.name) &&
 if RUN_ID=$(gh api -X POST "repos/$REPO/actions/workflows/selfhosted-canary.yml/dispatches" \
      -f ref="$BRANCH" -f "inputs[runner_label]=$LABEL" -F return_run_details=true --jq '.workflow_run_id // empty'); then
