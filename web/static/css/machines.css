@@ -217,7 +217,8 @@ tr.row-new > td { animation: row-new 4s ease-out; }
   table.t:has(.runner-orders) :is(th, td) { padding-inline: 6px; }
   table.t:has(.runner-orders) th { white-space: normal; }
   table.t:has(.runner-orders) .status-cell { flex-wrap: wrap; gap: 4px; max-width: 10em; }
-  table.t:has(.runner-orders) .drain-pill { white-space: normal; max-width: 10em; }
+  table.t:has(.runner-orders) .drain-pill { align-items: flex-start; max-width: 10em; }
+  table.t:has(.runner-orders) .drain-pill .word { white-space: normal; }
   table.t:has(.runner-orders) .agent-remedy { max-width: 12em; overflow-wrap: anywhere; }
   table.t:has(.runner-orders) .trend-cell { gap: 4px; }
   table.t:has(.runner-orders) .spark.trend { width: 52px; }
