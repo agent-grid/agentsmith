@@ -125,6 +125,18 @@ expect_pool() { # expect_pool ok|fail NAME LABELS [FILE]
 	expect_selector "$1" "$2" "{group: self-hosted-ci, labels: $3}" "${4:-w.yml}"
 }
 
+posix_selector='{group: self-hosted-ci, labels: [general-ci, posix]}'
+expect ok posix-test "jobs: {test: {runs-on: $posix_selector}}" ci.yml
+expect ok posix-callee-test "jobs: {test: {runs-on: $posix_selector}}" ordinary-ci.yml
+expect fail posix-other-job "jobs: {policy: {runs-on: $posix_selector}}" ordinary-ci.yml
+expect fail posix-release "jobs: {test: {runs-on: $posix_selector}}" release.yml
+expect fail posix-missing-capability 'jobs:
+  test:
+    runs-on: {group: self-hosted-ci, labels: [general-ci]}' ci.yml
+expect fail posix-missing-group 'jobs:
+  test:
+    runs-on: [general-ci, posix]' ci.yml
+
 expect_pool ok pool '[self-hosted, linux, x64]'
 expect_selector fail old-group-name '{group: self-hosted-fleet, labels: [self-hosted, linux, x64]}'
 expect_pool ok pool-size-s '[SeLf-HoStEd, Linux, X64, SIZE-S]'
