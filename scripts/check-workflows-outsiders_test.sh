@@ -170,6 +170,40 @@ jobs:
     uses: ./.github/workflows/other.yml"
 expect fail not-yaml 'on: [unclosed'
 
+# Only the staged ordinary callee can declare workflow_call, and its guard
+# cannot be replaced by the less restrictive caller guard.
+mkdir -p "$tmp/callee"
+ordinary="$here/../.github/workflows/ordinary-ci.yml"
+cp "$ordinary" "$tmp/callee/ordinary-ci.yml"
+sh "$check" "$tmp/callee" >/dev/null
+awk '{ print } /^on:$/ { print "  push:" }' "$ordinary" >"$tmp/callee/ordinary-ci.yml"
+if sh "$check" "$tmp/callee" >/dev/null 2>&1; then
+	echo "FAIL ordinary-ci accepted an additional push trigger"
+	fail=1
+fi
+sed 's/github.event.pull_request.head.repo.full_name == github.repository/true/' "$ordinary" >"$tmp/callee/ordinary-ci.yml"
+if sh "$check" "$tmp/callee" >/dev/null 2>&1; then
+	echo "FAIL ordinary-ci accepted a weaker PR guard"
+	fail=1
+fi
+
+# Check the exact caller/ref mapping and the job keys used by the host guard.
+for mutation in wrong-caller wrong-lane wrong-job weaker-base wrong-pr-ref wrong-base-ref missing-tag-dispatch; do
+	case "$mutation" in
+	wrong-caller) sed 's@/ci.yml@@g' "$ordinary" ;;
+	wrong-lane) sed "s/inputs.lane == 'test'/inputs.lane == 'policy'/" "$ordinary" ;;
+	wrong-job) sed 's/^  test:$/  ordinary:/' "$ordinary" ;;
+	weaker-base) sed 's/github.event.pull_request.base.repo.full_name == github.repository/true/' "$ordinary" ;;
+	wrong-pr-ref) sed 's@refs/pull/{0}/merge@refs/pull/{0}/head@' "$ordinary" ;;
+	wrong-base-ref) sed 's/github.event.pull_request.base.ref/github.event.pull_request.head.ref/' "$ordinary" ;;
+	missing-tag-dispatch) sed "s@ || startsWith(github.ref, 'refs/tags/')@@" "$ordinary" ;;
+	esac >"$tmp/callee/ordinary-ci.yml"
+	if sh "$check" "$tmp/callee" >/dev/null 2>&1; then
+		echo "FAIL ordinary-ci accepted $mutation"
+		fail=1
+	fi
+done
+
 # The repo's own workflows must pass.
 if sh "$check" "$here/../.github/workflows" >/dev/null 2>&1; then
 	echo "ok   repo-workflows"
