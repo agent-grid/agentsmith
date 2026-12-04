@@ -872,7 +872,9 @@ type RunnerOrders struct {
 	Allow []RunnerOrderEntry `json:"allow"`
 	// AllowCommand: sudo agentsmith agent provision allow OWNER/REPO
 	// --labels <size>, always the repo form. Repo is the repo it names, ""
-	// when the command shows the OWNER/REPO placeholder. <size> stands in
+	// when there is no natural repo. Only watch-only machines can get the
+	// OWNER/REPO template in the UI; enabled machines with no natural repo
+	// have no suggested command. <size> stands in
 	// for a size the owner chooses. A concrete suggestion uses only size-s
 	// or size-m. Existing allowlists with other roles are shown under Allow
 	// and edited on the machine without a suggested command.

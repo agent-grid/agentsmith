@@ -291,7 +291,7 @@ export function machineWaitingWords(mw) {
 function machineWhy(it) {
   const plat = [it.os, it.arch].filter(Boolean).join(' ');
   switch (it.reason) {
-    case 'other_repo': return `registered to ${it.scope || 'another repo'}`;
+    case 'other_repo': return it.scope ? `registered to ${it.scope}` : 'for an unknown repo';
     case 'wrong_platform': return plat ? `they are ${plat}` : 'another platform';
     case 'missing_labels': return `they need ${missingWords(it)}`;
     case 'release_only': return 'kept for releases';

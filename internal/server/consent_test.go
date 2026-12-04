@@ -37,10 +37,11 @@ var calmSample = api.Sample{CPUPct: 5, Load1: 0.5, MemUsed: 2 << 30, DiskTotal: 
 func TestMachineRunnerOrders(t *testing.T) {
 	e := newTestEnv(t)
 	e.watch("acme/web", "acme/api")
-	off, on, owner, root := e.mustEnroll(), e.mustEnroll(), e.mustEnroll(), e.mustEnroll()
+	off, offUnknown, on, owner, root := e.mustEnroll(), e.mustEnroll(), e.mustEnroll(), e.mustEnroll(), e.mustEnroll()
 	e.login()
 	e.consentBeat(off, "mini-1", "darwin", "arm64", calmSample, nil, nil,
 		api.RunnerState{RootHash: "aaaaaaaaaaa1", Name: "mini-1-a", Scope: "acme/api", Listener: true})
+	e.consentBeat(offUnknown, "mini-3", "darwin", "arm64", calmSample, nil, nil)
 	e.consentBeat(on, "mini-2", "darwin", "arm64", calmSample, []string{"acme/web"}, map[string][]string{"acme/web": {"ci", "overflow-ci"}})
 	e.consentBeat(owner, "box-1", "linux", "amd64", calmSample, []string{"acme"}, map[string][]string{"acme": {"ci"}})
 	h := testHost("box-2")
@@ -57,27 +58,33 @@ func TestMachineRunnerOrders(t *testing.T) {
 		o.AllowCommand != "sudo agentsmith agent provision allow acme/api --labels <size>" || o.Role != "" || len(o.Allow) != 0 || len(o.DenyCommands) != 0 {
 		t.Fatalf("off: %+v", o)
 	}
+	if o := got[offUnknown.MachineID]; o == nil || o.State != api.RunnerOrdersOff || o.Repo != "" ||
+		o.AllowCommand != "sudo agentsmith agent provision allow OWNER/REPO --labels <size>" || len(o.DenyCommands) != 0 {
+		t.Fatalf("off without repo: %+v", o)
+	}
 	if o := got[on.MachineID]; o == nil || o.State != api.RunnerOrdersOn || len(o.Allow) != 1 || o.Allow[0].Entry != "acme/web" ||
 		!slices.Equal(o.Allow[0].Roles, []string{"ci", "overflow-ci"}) ||
 		!slices.Equal(o.DenyCommands, []string{"sudo agentsmith agent provision deny acme/web"}) {
 		t.Fatalf("on: %+v", o)
 	}
-	// Two watched repos and no runners: the placeholder, still the repo form.
-	if o := got[on.MachineID]; o.Repo != "" || o.AllowCommand != "sudo agentsmith agent provision allow OWNER/REPO --labels <size>" {
+	// Two watched repos and no runners: an enabled machine has no safe target.
+	if o := got[on.MachineID]; o.Repo != "" || o.AllowCommand != "" {
 		t.Fatalf("on command: %+v", o)
 	}
-	// An owner entry is shown (and undone) as it is; the suggested allow
-	// is never the owner form.
+	// An owner entry is reported as it is, without a suggested allow.
 	if o := got[owner.MachineID]; o == nil || o.State != api.RunnerOrdersOn || o.Allow[0].Entry != "acme" ||
-		o.DenyCommands[0] != "sudo agentsmith agent provision deny acme" || !strings.Contains(o.AllowCommand, "allow OWNER/REPO") {
+		o.DenyCommands[0] != "sudo agentsmith agent provision deny acme" || o.AllowCommand != "" {
 		t.Fatalf("owner: %+v", o)
 	}
 	if o := got[root.MachineID]; o == nil || o.State != api.RunnerOrdersRoot {
 		t.Fatalf("root: %+v", o)
 	}
-	m := decode[api.MachineDetail](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines/"+off.MachineID, nil))
-	if m.Machine.RunnerOrders == nil || m.Machine.RunnerOrders.State != api.RunnerOrdersOff {
-		t.Fatalf("detail: %+v", m.Machine.RunnerOrders)
+	for _, id := range []string{off.MachineID, offUnknown.MachineID, on.MachineID} {
+		m := decode[api.MachineDetail](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines/"+id, nil))
+		o := m.Machine.RunnerOrders
+		if o == nil || o.State != got[id].State || o.Repo != got[id].Repo || o.AllowCommand != got[id].AllowCommand {
+			t.Fatalf("detail for %s: %+v, list: %+v", id, o, got[id])
+		}
 	}
 }
 

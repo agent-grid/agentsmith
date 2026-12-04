@@ -39,7 +39,7 @@ func allowSizeTemplate(repo string) string {
 const placeholderAllow = "sudo agentsmith agent provision allow OWNER/REPO --labels " + placeholderSize
 
 // runnerOrders is a machine's consent view. repo is the repo to name in the
-// allow command ("" for the OWNER/REPO placeholder); role the role the
+// allow command ("" when there is no natural repo); role the role the
 // command adds ("" for the <size> placeholder).
 func runnerOrders(m store.MachineRow, f store.ProvisionFact, repo, role string) *api.RunnerOrders {
 	out := &api.RunnerOrders{Allow: []api.RunnerOrderEntry{}, Repo: repo}
@@ -79,7 +79,9 @@ func runnerOrders(m store.MachineRow, f store.ProvisionFact, repo, role string) 
 	}
 	out.Role = role
 	if repo == "" {
-		out.AllowCommand = placeholderAllow
+		if out.State != api.RunnerOrdersOn {
+			out.AllowCommand = placeholderAllow
+		}
 		return out
 	}
 	var roles []string

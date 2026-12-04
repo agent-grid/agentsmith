@@ -77,9 +77,10 @@ export function ordersHelp(o, { id, lead = true, pool = [] } = {}) {
   if (!o || o.state === 'root' || o.state === 'too_old') return [];
   if (o.invalid) return [h('p', { class: 'small msg warn' }, `This ${INVALID_ENTRY}, so no command is shown. Check the allowlist on the machine: agentsmith agent provision list.`)];
   if (o.roles_full) return [h('p', { class: 'small msg warn' }, `This machine already has the maximum of 8 roles for ${o.repo}, so it can't also take ${o.role}: remove one on the machine first.`)];
-  const out = o.state === 'on' && !o.allow_command ? [
-    h('p', { class: 'small' }, 'To add a size label, update the allowlist on this machine and keep its existing roles. Use agentsmith agent provision list to see them.'),
-  ] : [
+  if (o.state === 'on' && (!o.repo || !o.allow_command)) {
+    return [h('p', { class: 'small orders-help' }, 'To add a size label, update the allowlist on this machine and keep its existing roles. Use agentsmith agent provision list to see them.')];
+  }
+  const out = [
     h('p', { class: 'small' }, o.state === 'on'
       ? 'To allow another repo or role, run this on the machine as root. --labels lists every role the repo accepts:'
       : lead ? 'The dashboard can add runners to this machine only after a person at the machine allows it. On the machine, as root:' : 'On the machine, as root:'),

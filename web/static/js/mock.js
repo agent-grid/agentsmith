@@ -846,7 +846,7 @@ function runnerOrdersOf(data, m, now) {
   const roles = (repo && allow[repo]) || [];
   const o = {
     state: entries.length ? 'on' : 'off', allow: entries, repo: repo || undefined,
-    allow_command: `sudo agentsmith agent provision allow ${repo || 'OWNER/REPO'} --labels ${roles.length ? roles.join(',') : '<size>'}`,
+    allow_command: entries.length && !repo ? '' : `sudo agentsmith agent provision allow ${repo || 'OWNER/REPO'} --labels ${roles.length ? roles.join(',') : '<size>'}`,
     deny_commands: entries.map(e => `sudo agentsmith agent provision deny ${e.entry}`),
   };
   return withSuggestion(o, suggestionFor(waitingPicture(data, now).waiting, m.id));

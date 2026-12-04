@@ -250,6 +250,8 @@ const FIXTURES = {
       MACHINES: [
         { id: 'm_lbls00000000001', display_name: 'big-1', host: host('big-1', 'linux', 'amd64', 'AMD EPYC 9454P', 32, 128) },
         { id: 'm_lbls00000000002', display_name: 'build-1', host: host('build-1', 'linux', 'amd64', 'AMD EPYC 7B13', 4, 16) },
+        { id: 'm_lbls00000000003', display_name: 'ready-1', host: host('ready-1', 'linux', 'amd64', 'AMD EPYC 7B13', 4, 16),
+          orders: { 'acme/web': ['ci', 'overflow-ci'] } },
       ],
       RUNNERS: [
         { machine: 0, name: 'big-1-a1', scope: 'acme/web', labels: [...LNX, 'large'], busy: true },
@@ -452,11 +454,10 @@ function picture(now, only = null) {
   });
   const jobs = LIVE.filter(j => j.status === 'queued' && inFilter(only, j.repo)).map(j => ({ repo: j.repo, labels: j.labels, created: Date.parse(j.created_at) }));
   const pic = classify(runners, jobs, now);
-  // No fixture machine takes runner orders yet.
   addConsent(pic.waiting, MACHINES.map(m => {
     const rs = RUNNERS.filter(r => MACHINES[r.machine] === m);
     return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch), idle: !rs.some(r => r.busy), scopes: rs.map(r => r.scope || ''),
-      reserved: rs.some(r => r.labels.some(l => /(^|[-_.])releases?($|[-_.])/i.test(l))), pressure: machinePressure(m.host, latestOf(m, false)).pressure, orders: null };
+      reserved: rs.some(r => r.labels.some(l => /(^|[-_.])releases?($|[-_.])/i.test(l))), pressure: machinePressure(m.host, latestOf(m, false)).pressure, orders: m.orders || null };
   }));
   return pic;
 }
@@ -579,7 +580,7 @@ function sparkTo(hours, from, to) {
 function machine(m, now, pic) {
   const rs = RUNNERS.filter(r => MACHINES[r.machine] === m);
   const busy = rs.filter(r => r.busy).length;
-  const pm = pic.perMachine.get(m.id) || { reserved: 0, cant: 0 };
+  const pm = pic.perMachine.get(m.id) || { reserved: 0, cant: 0, labels: [] };
   const hours = Array.from({ length: 24 }, (_, i) => now - (24 - i) * HOUR);
   const out = {
     id: m.id, display_name: m.display_name, host: m.host, status: busy ? 'busy' : 'online',
@@ -593,8 +594,10 @@ function machine(m, now, pic) {
   };
   // Mirror the server: use the waiting group's size suggestion or a template.
   const repo = rs.map(r => r.scope).find(s => /^[^/]+\/[^/]+$/.test(s || '')) || '';
-  out.runner_orders = withSuggestion({ state: 'off', allow: [], ...(repo ? { repo } : {}),
-    allow_command: `sudo agentsmith agent provision allow ${repo || 'OWNER/REPO'} --labels <size>` }, suggestionFor(pic.waiting, m.id));
+  const allow = Object.entries(m.orders || {}).map(([entry, roles]) => ({ entry, roles }));
+  out.runner_orders = withSuggestion({ state: m.orders ? 'on' : 'off', allow, ...(repo ? { repo } : {}),
+    allow_command: m.orders && !repo ? '' : `sudo agentsmith agent provision allow ${repo || 'OWNER/REPO'} --labels <size>`,
+    deny_commands: allow.map(e => `sudo agentsmith agent provision deny ${e.entry}`) }, suggestionFor(pic.waiting, m.id));
   if (pm.cant) out.idle_cant_take = pm.cant;
   if (pm.labels.length) out.reserved_labels = pm.labels;
   if (pm.waiting) out.waiting = pm.waiting;

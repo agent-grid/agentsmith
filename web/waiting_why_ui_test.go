@@ -134,6 +134,7 @@ for (const reason of reasons) for (const runners of [1, 2]) {
 console.log(bad.join("\n") || "ok");
 console.log(w.idleWords({ reason: "other_repo", runners: 1, os: "macOS", arch: "ARM64" }));
 console.log(w.shortIdle({ reason: "other_repo", runners: 1 }));
+console.log(w.machineWaitingWords({ idle: [{ reason: "other_repo", runners: 1 }] }));
 console.log(w.idleWords({ reason: "other_repo", runners: 4, os: "Linux", arch: "ARM64", scope: "acme/api" }));
 console.log(w.shortIdle({ reason: "other_repo", runners: 4, scope: "acme/api" }));
 console.log(w.idleWords({ reason: "missing_labels", runners: 2, missing: ["mac-ci"], os: "macOS", arch: "ARM64" }));
@@ -142,6 +143,7 @@ process.exit(0);`)
 		"ok",
 		"1 idle is macOS ARM64, registered to a repo the agent can't read",
 		"1 registered to an unknown repo",
+		"1 idle can't take the waiting jobs: for an unknown repo",
 		"4 idle are Linux ARM64, registered to acme/api",
 		"4 registered to acme/api",
 		"2 idle don't have the mac-ci label (macOS ARM64)",

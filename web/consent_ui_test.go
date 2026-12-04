@@ -184,6 +184,14 @@ const now = Date.now();
 const ov = w.waitingOverview("1h", now);
 const m = w.waitingMachines(now).items.find(x => x.display_name === "build-1");
 const detail = w.waitingMachineDetail(m.id, now);
+const ready = w.waitingMachines(now).items.find(x => x.display_name === "ready-1");
+const readyOrders = ready.runner_orders;
+const readyDetail = w.waitingMachineDetail(ready.id, now);
+if (readyOrders.state !== "on" || readyOrders.repo || readyOrders.allow_command ||
+    readyOrders.allow[0].roles.join(",") !== "ci,overflow-ci" || readyDetail.runner_list.length ||
+    JSON.stringify(readyOrders) !== JSON.stringify(readyDetail.runner_orders)) {
+  throw new Error("Unexpected enabled machine fixture: " + JSON.stringify(readyOrders));
+}
 const observedIdle = detail.runner_list.filter(r => !r.managed && !r.busy && r.github_labels.includes("size-s"));
 console.log([ov.waiting.groups.flatMap(g => g.consent || []).length, m.runner_orders.allow_command, m.runner_orders.role, observedIdle.length].join("|"));
 process.exit(0);`)
@@ -280,5 +288,39 @@ process.exit(0);`)
 	}
 	if strings.Contains(got, "allow acme/web; id") {
 		t.Errorf("unsafe command shown:\n%s", got)
+	}
+}
+
+func TestConsentWithNoSuggestedRepo(t *testing.T) {
+	got := runJS(t, cardHarness+`
+const { ordersHelp } = await import("./js/consent.js");
+const allow = "sudo agentsmith agent provision allow OWNER/REPO --labels <size>";
+const undo = "sudo agentsmith agent provision deny OWNER/REPO";
+const pool = ["self-hosted", "linux", "x64"];
+const on = { state: "on", allow: [{ entry: "acme/web", roles: ["ci", "overflow-ci"] }],
+  deny_commands: ["sudo agentsmith agent provision deny acme/web"] };
+for (const lead of [true, false]) {
+  const render = o => {
+    const nodes = ordersHelp(o, { lead, pool });
+    const boxes = [];
+    nodes.forEach(n => walk(n, x => { if (x.tag === "pre") boxes.push(x.textContent); }));
+    return [nodes.map(n => n.textContent).join(" "), boxes];
+  };
+  for (const allow_command of ["", allow]) {
+    const [text, boxes] = render({ ...on, allow_command });
+    if (!text.includes("keep its existing roles") || /OWNER\/REPO|Replace <size>|To undo/.test(text) || boxes.length) {
+      throw new Error("Unexpected enabled guidance: " + text);
+    }
+  }
+  const [text, boxes] = render({ state: "off", allow: [], allow_command: allow });
+  if (!text.includes("Replace OWNER/REPO") || !text.includes("Replace <size>") ||
+      !text.includes(pool.join(", ")) || JSON.stringify(boxes) !== JSON.stringify([allow, undo])) {
+    throw new Error("Unexpected watch-only guidance: " + text);
+  }
+}
+console.log("ok");
+process.exit(0);`)
+	if got != "ok" {
+		t.Fatalf("got %q", got)
 	}
 }
