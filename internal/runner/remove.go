@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -233,7 +232,7 @@ func stopWrapperAfter(ctx context.Context, root string, grace time.Duration) err
 }
 
 func groupMembers(ctx context.Context, record wrapperPID) (map[int]processIdentity, error) {
-	out, err := exec.CommandContext(ctx, "ps", "-A", "-o", "pid=,pgid=").Output()
+	out, err := platform.PSOutput(ctx, "-A", "-o", "pid=,pgid=")
 	if err != nil {
 		return nil, errors.New("could not list runner process group")
 	}

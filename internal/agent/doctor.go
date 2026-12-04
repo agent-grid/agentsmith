@@ -264,6 +264,10 @@ func (d doctor) checkServer(ctx context.Context, out *checks, cfg config.Config)
 
 func (d doctor) checkRunners(ctx context.Context, out *checks, cfg config.Config) {
 	processes, err := d.list(ctx)
+	if errors.Is(err, platform.ErrNotOnWindows) {
+		out.add("runners.discovery", api.CheckFail, "runner discovery is not supported on Windows yet", "")
+		return
+	}
 	if err != nil {
 		out.add("runners.discovery", api.CheckFail, "runner discovery failed: `ps` did not run", "make sure ps is on PATH for this user")
 		return

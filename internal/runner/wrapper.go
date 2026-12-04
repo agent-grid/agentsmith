@@ -61,7 +61,7 @@ func verifyWrapper(ctx context.Context, root string, record wrapperPID) (bool, e
 	if current.group != record.PID || current.session != record.PID {
 		return false, errors.New("recorded process does not own its process group")
 	}
-	out, err := exec.CommandContext(ctx, "ps", "-p", strconv.Itoa(record.PID), "-ww", "-o", "args=").Output()
+	out, err := platform.PSOutput(ctx, "-p", strconv.Itoa(record.PID), "-ww", "-o", "args=")
 	after, probeErr := kernelProcess(record.PID)
 	if errors.Is(probeErr, syscall.ESRCH) || (probeErr == nil && after != current) {
 		return false, nil

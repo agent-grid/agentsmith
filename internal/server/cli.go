@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/cliutil"
+	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 const serverUsage = `Usage:
@@ -57,6 +59,9 @@ func osCLI() *cli {
 func Main(args []string) error { return osCLI().main(args) }
 
 func (c *cli) main(args []string) error {
+	if runtime.GOOS == "windows" {
+		return fmt.Errorf("server role: %w", platform.ErrNotOnWindows)
+	}
 	if len(args) == 0 {
 		return c.run(nil)
 	}

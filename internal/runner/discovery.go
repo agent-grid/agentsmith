@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -56,7 +55,7 @@ func ParsePS(data []byte) []Process {
 }
 
 func ListProcesses(ctx context.Context) ([]Process, error) {
-	out, err := exec.CommandContext(ctx, "ps", "-A", "-ww", "-o", "pid=,ppid=,user=,args=").Output()
+	out, err := platform.PSOutput(ctx, "-A", "-ww", "-o", "pid=,ppid=,user=,args=")
 	if err != nil {
 		return nil, err
 	}

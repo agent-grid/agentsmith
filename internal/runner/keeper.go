@@ -227,7 +227,7 @@ var publishHook func(*exec.Cmd) error
 // root's run.sh or run-helper.sh (isWrapperCommand), whether or not its pid was
 // recorded.
 func wrapperInProcessList(ctx context.Context, root string) (bool, error) {
-	out, err := exec.CommandContext(ctx, "ps", "-A", "-ww", "-o", "args=").Output()
+	out, err := platform.PSOutput(ctx, "-A", "-ww", "-o", "args=")
 	if err != nil {
 		return false, err
 	}
