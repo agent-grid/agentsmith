@@ -353,16 +353,22 @@ func overviewSeries(from time.Time, d time.Duration, starts map[int]int, samples
 	return points
 }
 
-// recentJobsForMachine returns the latest jobs assigned to one machine.
-func (s *Server) recentJobsForMachine(ctx context.Context, machineID string, limit int) ([]api.Job, error) {
-	if machineID == "" || limit <= 0 {
-		return []api.Job{}, nil
-	}
-	records, err := s.Store.QueryJobs(ctx, store.JobQuery{Machine: machineID, From: s.Now().UTC().Add(-windows["30d"]), Limit: limit})
+// machineJobHistory uses the same attributed jobs for the count and the recent list.
+func (s *Server) machineJobHistory(ctx context.Context, machineID string, from, to time.Time) ([]api.Job, api.MachineJobStats, error) {
+	window, err := s.Store.MachineJobHistory(ctx, machineID, from, to, 20)
 	if err != nil {
-		return nil, err
+		return nil, api.MachineJobStats{}, err
 	}
-	return jobItems(records), nil
+	durations := window.Durations
+	slices.Sort(durations)
+	stats := api.MachineJobStats{
+		Started: window.Started, Timed: len(durations),
+		DurationMeanS: analytics.Mean(durations),
+		DurationP50S:  analytics.SortedPercentile(durations, .50),
+		DurationP95S:  analytics.SortedPercentile(durations, .95),
+		DurationP99S:  analytics.SortedPercentile(durations, .99),
+	}
+	return jobItems(window.Recent), stats, nil
 }
 
 func jobItems(records []store.JobRecord) []api.Job {

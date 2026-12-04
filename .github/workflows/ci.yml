@@ -1,8 +1,8 @@
 name: CI
 
-# Every job in this repository runs on our own self-hosted runners
-# (label agentsmith-ci): zero GitHub-hosted minutes. The policy workflow
-# fails the build if any workflow could run on a GitHub-hosted runner.
+# Ordinary CI runs on Linux x64 in the self-hosted-ci group. The policy
+# workflow enforces zero GitHub-hosted minutes, and releases use a dedicated
+# selector in release.yml.
 # Docs-only changes skip this workflow; the policy workflow still checks them.
 
 on:
@@ -36,11 +36,12 @@ jobs:
   test:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: [self-hosted, agentsmith-ci]
-    # 2-core self-hosted runners (CPUQuota 200%): internal/server takes about
-    # 9.3 min under -race there, close to go test's 10-minute per-package
-    # default; with #214's tests it goes over. -timeout 25m gives it room and
-    # still stops one hung package before it eats the whole 30 m job.
+    # Needs about 2 vCPU and 3.5 GiB per job.
+    runs-on:
+      group: self-hosted-ci
+      labels: [self-hosted, linux, x64]
+    # At 2 vCPU, the server race tests can exceed Go's default 10-minute
+    # per-package limit. -timeout 25m leaves room within the 30-minute job.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

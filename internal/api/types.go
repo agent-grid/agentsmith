@@ -119,16 +119,18 @@ type Sample struct {
 
 // RunnerState is one GitHub Actions runner as seen by the agent.
 type RunnerState struct {
-	RootHash       string   `json:"root_hash"`                  // first 12 hex of sha256(abs runner root); stable key
-	Name           string   `json:"name,omitempty"`             // runner name; empty when it could not be determined
-	Scope          string   `json:"scope,omitempty"`            // "owner/repo" or "org"
-	GitHubRunnerID int64    `json:"github_runner_id,omitempty"` // .runner agentId when readable
-	Listener       bool     `json:"listener"`                   // Runner.Listener process alive
-	Busy           bool     `json:"busy"`                       // Runner.Worker child alive
-	Managed        bool     `json:"managed"`                    // created by agentsmith
-	Failing        bool     `json:"failing,omitempty"`          // keeper gave up restarting
-	Version        string   `json:"version,omitempty"`          // managed runners only
-	Labels         []string `json:"labels,omitempty"`           // managed runners only (agent knows what it set)
+	IdentitySource   string   `json:"identity_source,omitempty"`    // "service", "config", or "observe"
+	ServiceScopeHint string   `json:"service_scope_hint,omitempty"` // flattened repository slug from Windows SCM
+	RootHash         string   `json:"root_hash"`                    // first 12 hex of sha256(abs runner root); stable key
+	Name             string   `json:"name,omitempty"`               // runner name; empty when it could not be determined
+	Scope            string   `json:"scope,omitempty"`              // "owner/repo" or "org"
+	GitHubRunnerID   int64    `json:"github_runner_id,omitempty"`   // .runner agentId when readable
+	Listener         bool     `json:"listener"`                     // Runner.Listener process alive
+	Busy             bool     `json:"busy"`                         // Runner.Worker child alive
+	Managed          bool     `json:"managed"`                      // created by agentsmith
+	Failing          bool     `json:"failing,omitempty"`            // keeper gave up restarting
+	Version          string   `json:"version,omitempty"`            // managed runners only
+	Labels           []string `json:"labels,omitempty"`             // managed runners only (agent knows what it set)
 	// Set only while the agent holds a drain instruction (SPEC.md §3.4).
 	Drain       string     `json:"drain,omitempty"`        // RunnerJob … RunnerWrapper
 	SignalledAt *time.Time `json:"signalled_at,omitempty"` // time of the stop reservation
@@ -991,10 +993,22 @@ type DrainSummary struct {
 
 type MachineDetail struct {
 	Machine
-	Window     string     `json:"window"`
-	Series     []SamplePt `json:"series"`
-	RunnerList []Runner   `json:"runner_list"`
-	RecentJobs []Job      `json:"recent_jobs"`
+	Window     string          `json:"window"`
+	Series     []SamplePt      `json:"series"`
+	RunnerList []Runner        `json:"runner_list"`
+	RecentJobs []Job           `json:"recent_jobs"`
+	JobStats   MachineJobStats `json:"job_stats"`
+}
+
+// MachineJobStats covers attributed jobs that started in the selected window.
+// Only jobs with a valid completed duration contribute to the duration statistics.
+type MachineJobStats struct {
+	Started       int      `json:"started"`
+	Timed         int      `json:"timed"`
+	DurationMeanS *float64 `json:"duration_mean_s"`
+	DurationP50S  *float64 `json:"duration_p50_s"`
+	DurationP95S  *float64 `json:"duration_p95_s"`
+	DurationP99S  *float64 `json:"duration_p99_s"`
 }
 
 // SamplePt is one bucket of machine stats (averages unless noted).
