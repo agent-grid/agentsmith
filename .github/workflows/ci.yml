@@ -1,6 +1,6 @@
 name: CI
 
-# Ordinary CI runs on Linux x64 in the self-hosted-fleet group. The policy
+# Ordinary CI runs on Linux x64 in the self-hosted-ci group. The policy
 # workflow enforces zero GitHub-hosted minutes, and releases use a dedicated
 # selector in release.yml.
 # Docs-only changes skip this workflow; the policy workflow still checks them.
@@ -38,7 +38,7 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     # Needs about 2 vCPU and 3.5 GiB per job.
     runs-on:
-      group: self-hosted-fleet
+      group: self-hosted-ci
       labels: [self-hosted, linux, x64]
     # At 2 vCPU, the server race tests can exceed Go's default 10-minute
     # per-package limit. -timeout 25m leaves room within the 30-minute job.

@@ -5,7 +5,7 @@
 #
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
-# CI jobs must use Linux x64 in self-hosted-fleet (optionally with one size)
+# CI jobs must use Linux x64 in self-hosted-ci (optionally with one size)
 # or the legacy agentsmith-ci selector. Release jobs use dedicated labels.
 # The canary can also use quarantine labels or the dispatch label checked by
 # check-workflows-outsiders.sh.
@@ -60,7 +60,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 						and $labels[0] == "self-hosted" and $labels[1] == "agentsmith-ci")
 				))
 				or (($release | not) and ($selector | type) == "!!map"
-					and ($selector | keys | length) == 2 and $selector.group == "self-hosted-fleet"
+					and ($selector | keys | length) == 2 and $selector.group == "self-hosted-ci"
 					and $labels[0] == "self-hosted"
 					and ($labels | any_c(. == "linux"))
 					and ($labels | any_c(. == "x64"))
