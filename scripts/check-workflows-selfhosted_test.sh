@@ -78,6 +78,20 @@ expect fail reusable 'jobs:
   a:
     uses: ./.github/workflows/other.yml'
 
+ordinary_call() {
+	printf 'jobs:\n  %s:\n    if: guarded\n    uses: %s\n    with:\n      lane: %s\n' "$1" "$2" "$3"
+}
+ordinary_pin=agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@2efffc242609d1a8e1233a969f4c416a99054289
+expect ok pinned-test "$(ordinary_call test "$ordinary_pin" test)" ci.yml
+expect ok pinned-policy "$(ordinary_call policy "$ordinary_pin" policy)" policy.yml
+expect ok pinned-snapshot "$(ordinary_call release-snapshot "$ordinary_pin" release-snapshot)" release-check.yml
+expect fail pinned-wrong-lane "$(ordinary_call test "$ordinary_pin" policy)" ci.yml
+expect fail pinned-wrong-file "$(ordinary_call test "$ordinary_pin" test)" release.yml
+expect fail pinned-wrong-job "$(ordinary_call other "$ordinary_pin" other)" ci.yml
+expect fail pinned-floating "$(ordinary_call test "${ordinary_pin%@*}@main" test)" ci.yml
+expect fail pinned-secrets "$(ordinary_call test "$ordinary_pin" test)
+    secrets: inherit" ci.yml
+
 # Valid YAML forms that a line-based check would miss (review of #155).
 expect fail quoted-key 'jobs:
   a:

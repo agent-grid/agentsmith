@@ -10,8 +10,8 @@
 # general-ci. Release jobs use dedicated labels.
 # The canary can also use quarantine labels or the dispatch label checked by
 # check-workflows-outsiders.sh.
-# GitHub matches labels case-insensitively. Reusable workflows are refused
-# because their runner cannot be checked here.
+# GitHub matches labels case-insensitively. Only the three ordinary workflows
+# may call the reviewed commit, with their matching lane and no secrets.
 #
 # This is a cost and hygiene guard, not a security boundary: a PR can edit
 # it. Set YQ to a yq binary to skip the download.
@@ -73,14 +73,22 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 					)
 				))
 		) as $valid_list
-		| select((.value | has("uses")) or ($valid_list | not))
+		| ((strenv(WORKFLOW_FILE) == "ci.yml" and .key == "test")
+			or (strenv(WORKFLOW_FILE) == "policy.yml" and .key == "policy")
+			or (strenv(WORKFLOW_FILE) == "release-check.yml" and .key == "release-snapshot")) as $ordinary_caller
+		| .value as $job
+		| ($ordinary_caller
+			and ($job.uses == "agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@2efffc242609d1a8e1233a969f4c416a99054289")
+			and (($job | keys | length) == 3) and ($job | has("if"))
+			and (($job.with | keys | length) == 1) and ($job.with.lane == .key)) as $valid_call
+		| select((if (.value | has("uses")) then $valid_call else $valid_list end) | not)
 		| .key' "$f" 2>&1); then
 		echo "$f: unable to check runs-on: $jobs" >&2
 		bad=1
 		continue
 	fi
 	for j in $jobs; do
-		echo "$f: job $j must use an approved runs-on selector and no reusable workflow" >&2
+		echo "$f: job $j must use an approved selector or the pinned ordinary workflow for this job" >&2
 		bad=1
 	done
 done
