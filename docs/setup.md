@@ -229,11 +229,13 @@ as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' '<server-
 
 With the machine: in Machines → **Add machine**, open **Options** and tick **Also create a runner**. Pick the repo (it must be watched), and set the count and the **Role label** (`ci` by default, or another role such as `overflow-ci`). Then click **New command**: the command shown when the dialog opened creates no runner, the new one does. The dashboard registers the runner with GitHub, so it needs a token with `Administration: write` on the repo: without a remembered one, the dialog asks for it (step 6) and uses it once; with tokens only and no provision token, the poll token is used.
 
+For the targeted canary in step 9, create one runner and set **Role label** to a unique value such as `canary-build-1` before generating the join command.
+
 Later, on the machine: run this with a registration token on stdin:
 
 ```sh
 gh api -X POST repos/acme/web/actions/runners/registration-token --jq .token \
-  | agentsmith runner add --repo acme/web --token -
+  | agentsmith runner add --repo acme/web --labels canary-build-1 --token -
 ```
 
 **Let the dashboard add runners to this machine later.** A machine takes runner orders from the dashboard only for the repos a person at the machine allowed, in a root-owned file the dashboard can't change:
@@ -265,12 +267,12 @@ jobs:
     runs-on: ubuntu-latest
 ```
 
-After, on any of your Linux x64 runners with the default role:
+After, on the Linux x64 runner created in step 8:
 
 ```yaml
 jobs:
   test:
-    runs-on: [self-hosted, linux, x64, ci]
+    runs-on: [self-hosted, linux, x64, canary-build-1]
 ```
 
 Or on runners you gave another role:

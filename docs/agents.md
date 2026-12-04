@@ -209,8 +209,10 @@ Stop here if the agent runs inside the runner account. Step 4 registers runners 
 
 Decide now whether the join should also create the runner:
 
-- **Join token with a runner (preferred).** The dashboard mints the GitHub registration token itself, so no GitHub credential comes near the CI machine. The repo must be on the dashboard's watch list, and the dashboard needs a provision token. Then [step 5](#5-add-a-runner) is not needed. (In the UI: Machines → Add machine → Options, tick "Also create a runner" with repo `acme/web`, and, optionally, the role label `ci`.)
+- **Join token with a runner (preferred).** The dashboard mints the GitHub registration token itself, so no GitHub credential comes near the CI machine. The repo must be on the dashboard's watch list, and the dashboard needs a provision token. Then [step 5](#5-add-a-runner) is not needed. In Machines → Add machine → Options, tick "Also create a runner", choose repo `acme/web`, set the count to one and set the role label to `canary-build-1`.
 - **Join token without a runner.** For a machine that gets its runner later, from a registration token you mint on the admin side ([step 5](#5-add-a-runner)).
+
+Choose a role label used by no other runner visible to the repository. This walkthrough uses `canary-build-1` through registration, lookup, and dispatch. If you choose another unique role, substitute it in each step.
 
 On the dashboard host, as the account that owns the dashboard's data directory, create the token straight into a new `0600` file and check it was saved. The `server` commands find the data directory at `~/.agentsmith/server` (`/var/lib/agentsmith` as root, `$AGENTSMITH_HOME/server` when that is set); if the dashboard uses another directory, add `--data-dir DIR` to every `agentsmith server …` command, here and in [For the admin](#for-the-admin-set-up-the-dashboard-without-prompts). The token never appears in the output. Run **one** of these blocks, once: each run makes a new token. The block's exit status says whether it worked.
 
@@ -219,7 +221,7 @@ With a runner:
 ```sh
 umask 077
 out=$(mktemp) &&
-  agentsmith server token create --runner-repo acme/web --runner-labels ci > "$out" &&
+  agentsmith server token create --runner-repo acme/web --runner-labels canary-build-1 > "$out" &&
   rm -f ~/.agentsmith-join-token && head -n 1 "$out" > ~/.agentsmith-join-token &&
   test -s ~/.agentsmith-join-token && echo "join token saved"
 rc=$?; rm -f "$out"; (exit "$rc")
@@ -498,7 +500,7 @@ A **registration token** lets `config.sh` register runners with one repo. It las
 
 ```sh
 REPO=acme/web
-LABEL=ci
+LABEL=canary-build-1
 RUNNER_USER=ci-web
 # [admin] gh mints the registration token; [runner] runner add runs as ci-web through sudo -iu
 gh api -X POST "repos/$REPO/actions/runners/registration-token" --jq .token \
@@ -509,7 +511,7 @@ gh api -X POST "repos/$REPO/actions/runners/registration-token" --jq .token \
 
 ```sh
 REPO=acme/web
-LABEL=ci
+LABEL=canary-build-1
 gh api -X POST "repos/$REPO/actions/runners/registration-token" --jq .token \
   | ssh -a ci-web@build-1 "/usr/local/bin/agentsmith runner add --repo $REPO --labels $LABEL --token -"
 # path B binary: replace /usr/local/bin/agentsmith with \$HOME/.local/bin/agentsmith
@@ -519,11 +521,11 @@ Without SSH, have the admin save the token into a new `0600` file owned by `ci-w
 
 ```sh
 AS=/usr/local/bin/agentsmith            # path B: AS="$HOME/.local/bin/agentsmith"
-"$AS" runner add --repo acme/web --labels ci --token-file ~/.agentsmith-runner-token &&
+"$AS" runner add --repo acme/web --labels canary-build-1 --token-file ~/.agentsmith-runner-token &&
   rm -f ~/.agentsmith-runner-token
 ```
 
-- The runner is named for what it is, `<os>-<arch>-<n>` (for example `linux-x64-1`), and carries GitHub's default labels `self-hosted`, its OS and its architecture, plus its one role label `ci`. Any job in the repo whose `runs-on` asks for that platform and `ci` can land on it. Jobs asking for less, such as `self-hosted` and the platform alone, can too: the role doesn't keep them off, so check the repo's `runs-on: self-hosted` jobs first, release and deploy jobs above all. `--no-default-labels` and machine- or repo-named labels are refused.
+- The runner is named for what it is, `<os>-<arch>-<n>` (for example `linux-x64-1`), and carries GitHub's default labels `self-hosted`, its OS and its architecture, plus its one role label `canary-build-1`. Any job in the repo whose `runs-on` asks for that platform and `canary-build-1` can land on it. Jobs asking for less, such as `self-hosted` and the platform alone, can too: the role doesn't keep them off, so check the repo's `runs-on: self-hosted` jobs first, release and deploy jobs above all. `--no-default-labels` and machine- or repo-named labels are refused.
 - `--labels` sets the one role (`ci` when omitted) plus any `as-<slug>` rule labels: lower case, 2–32 characters, no release-lane word.
 - `--count N` (1–8) adds several runners, so several jobs run in parallel. Each wants a CPU core and a few GB of RAM.
 - `runner add` downloads the latest `actions/runner` release, checks its SHA-256, registers it and records it in `~/.agentsmith/agent.json`. The agent starts it within 10 seconds.
@@ -548,17 +550,17 @@ Expect one row per runner with `KIND managed` and `STATE online`, or `busy` whil
 ```sh
 REPO=acme/web
 gh api --paginate "repos/$REPO/actions/runners" \
-  --jq '.runners[] | {name, status, busy, labels: [.labels[].name]}'
+  --jq '.runners[] | select(any(.labels[]; (.name | ascii_downcase) == "canary-build-1")) | {name, status, busy, labels: [.labels[].name]}'
 ```
 
-Expect your runner, named like `linux-x64-1`, with `"status": "online"` and the labels `["self-hosted", "Linux", "X64", "ci"]` (or `macOS`, `ARM64`).
+Expect exactly one result for your runner, named like `linux-x64-1`, with `"status": "online"` and labels including `["self-hosted", "Linux", "X64", "canary-build-1"]` (or the runner's own OS and architecture). Confirm the label is unique across all runners available to the repository, including any organization runners.
 
 ## 7. Prove that a job runs on it [admin]
 
 Agent Smith ships a manual canary workflow, [`.github/workflows/selfhosted-canary.yml`](../.github/workflows/selfhosted-canary.yml). It takes one required string input, `runner_label`, and targets `self-hosted` plus that exact label. The job prints the runner name, OS, architecture, CPU count and memory, then `canary ok`. It uses no secrets and no token permissions. Keep it in private repositories because its logs identify the runner and machine.
 
 1. Add the file to the repo's default branch through a pull request. GitHub offers `workflow_dispatch` only for workflows on the default branch. Ask first if the user has not asked you to change the repo.
-2. In the repository's Actions runner inventory, confirm that the custom label matches only the intended runner. The canary skips jobs with missing, default, pool, release or quarantine labels. Dispatch it and check for `canary ok` in the exact run's log:
+2. Use the unique label verified in step 6. The canary skips jobs with missing labels, GitHub's default labels, `ci`, `agentsmith`, `agentsmith-ci`, size labels, `as-*`, `quarantine-*`, or labels containing `release`. Dispatch it and check for `canary ok` in the exact run's log:
 
 ```sh
 REPO=acme/web
@@ -596,10 +598,10 @@ jobs:
 ```
 
 ```yaml
-# after: any ci runner of that platform in the repo (the capability line)
+# after: any runner with this platform and role in the repo
 jobs:
   test:
-    runs-on: [self-hosted, Linux, X64, ci]
+    runs-on: [self-hosted, Linux, X64, canary-build-1]
 ```
 
 - A job goes to a runner that has **every** label in its `runs-on`. Ask for the platform the job needs and the role (`[self-hosted, macOS, ARM64, ci]` on a Mac), never for a machine's name, so it can use every compatible runner. Never leave the role out: the defaults alone also match a release runner of that platform.

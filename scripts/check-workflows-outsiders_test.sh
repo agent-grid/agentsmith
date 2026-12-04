@@ -189,6 +189,20 @@ jobs:
   canary:
     if: $guard
     runs-on: $canary_selector" selfhosted-canary.yml
+canary_without_defaults=$(printf '%s\n' "$canary_guard" | sed 's/"ci","agentsmith",//')
+expect fail canary-targeted-default-roles "on:
+$canary_dispatch
+jobs:
+  canary:
+    if: $canary_without_defaults
+    runs-on: $canary_selector" selfhosted-canary.yml
+canary_prefix_only=$(printf '%s\n' "$canary_guard" | sed "s/contains(inputs.runner_label, 'release')/startsWith(inputs.runner_label, 'release-')/")
+expect fail canary-targeted-release-variants "on:
+$canary_dispatch
+jobs:
+  canary:
+    if: $canary_prefix_only
+    runs-on: $canary_selector" selfhosted-canary.yml
 expect fail canary-targeted-other-trigger "on:
 $canary_dispatch
   push:

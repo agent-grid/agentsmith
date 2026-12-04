@@ -27,8 +27,17 @@ set -eu
 # Keep in step with every guarded job in .github/workflows.
 GUARD="\${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}"
 export GUARD
-CANARY_GUARD=$(cat <<'EOF'
-${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event_name == 'workflow_dispatch' && inputs.runner_label != '' && !startsWith(inputs.runner_label, ' ') && !endsWith(inputs.runner_label, ' ') && !contains(toJSON(inputs.runner_label), '\') && !contains(fromJSON('["self-hosted","linux","macos","windows","x64","x86","arm","arm64","agentsmith-ci","size-s","size-m","size-l","agentsmith-release"]'), inputs.runner_label) && !startsWith(inputs.runner_label, 'release-') && !startsWith(inputs.runner_label, 'quarantine-') }}
+# Match the workflow's folded job condition, including the non-targetable
+# defaults in runnername and release reservations in routing.ReservedLabel.
+CANARY_GUARD=$(paste -s -d ' ' - <<'EOF'
+${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+&& github.event_name == 'workflow_dispatch'
+&& inputs.runner_label != ''
+&& !startsWith(inputs.runner_label, ' ') && !endsWith(inputs.runner_label, ' ')
+&& !contains(toJSON(inputs.runner_label), '\')
+&& !contains(fromJSON('["self-hosted","linux","macos","windows","x64","x86","arm","arm64","ci","agentsmith","agentsmith-ci","size-s","size-m","size-l"]'), inputs.runner_label)
+&& !contains(inputs.runner_label, 'release')
+&& !startsWith(inputs.runner_label, 'quarantine-') && !startsWith(inputs.runner_label, 'as-') }}
 EOF
 )
 export CANARY_GUARD
