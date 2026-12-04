@@ -80,7 +80,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 			bad=1
 			;;
 		*)
-			echo "$f: trigger $e is not allowed (only push, pull_request, workflow_dispatch and schedule)" >&2
+			echo "$f: trigger $e is not approved for this workflow" >&2
 			bad=1
 			;;
 		esac
