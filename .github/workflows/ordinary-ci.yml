@@ -27,7 +27,7 @@ jobs:
       && github.workflow_ref == format('agent-grid/agentsmith/.github/workflows/ci.yml@{0}', github.ref))) }}
     runs-on:
       group: self-hosted-ci
-      labels: [general-ci, posix]
+      labels: [general-ci]
     # At 2 vCPU, the server race tests can exceed Go's default 10-minute
     # per-package limit. -timeout 25m leaves room within the 30-minute job.
     timeout-minutes: 30

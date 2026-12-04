@@ -125,17 +125,17 @@ expect_pool() { # expect_pool ok|fail NAME LABELS [FILE]
 	expect_selector "$1" "$2" "{group: self-hosted-ci, labels: $3}" "${4:-w.yml}"
 }
 
-posix_selector='{group: self-hosted-ci, labels: [general-ci, posix]}'
-expect ok posix-test "jobs: {test: {runs-on: $posix_selector}}" ci.yml
-expect ok posix-callee-test "jobs: {test: {runs-on: $posix_selector}}" ordinary-ci.yml
-expect fail posix-other-job "jobs: {policy: {runs-on: $posix_selector}}" ordinary-ci.yml
-expect fail posix-release "jobs: {test: {runs-on: $posix_selector}}" release.yml
-expect fail posix-missing-capability 'jobs:
+general_selector='{group: self-hosted-ci, labels: [general-ci]}'
+expect ok general-test "jobs: {test: {runs-on: $general_selector}}" ci.yml
+expect ok general-callee-test "jobs: {test: {runs-on: $general_selector}}" ordinary-ci.yml
+expect fail general-other-job "jobs: {policy: {runs-on: $general_selector}}" ordinary-ci.yml
+expect fail general-release "jobs: {test: {runs-on: $general_selector}}" release.yml
+expect fail general-extra-capability 'jobs:
   test:
-    runs-on: {group: self-hosted-ci, labels: [general-ci]}' ci.yml
-expect fail posix-missing-group 'jobs:
+    runs-on: {group: self-hosted-ci, labels: [general-ci, posix]}' ci.yml
+expect fail general-missing-group 'jobs:
   test:
-    runs-on: [general-ci, posix]' ci.yml
+    runs-on: [general-ci]' ci.yml
 
 expect_pool ok pool '[self-hosted, linux, x64]'
 expect_selector fail old-group-name '{group: self-hosted-fleet, labels: [self-hosted, linux, x64]}'
