@@ -182,7 +182,7 @@ func TestInstallationPermissionWarning(t *testing.T) {
 		t.Fatalf("no permissions reported, yet a warning: %+v", list.ExtraPermissions)
 	}
 	installations(f, `{"total_count":2,"installations":[`+
-		`{"id":1,"app_slug":"agent-smith-test","permissions":{"actions":"read","administration":"write","metadata":"read"}},`+
+		`{"id":1,"app_slug":"agent-smith-test","permissions":{"actions":"read","administration":"write","metadata":"read","organization_self_hosted_runners":"read"}},`+
 		`{"id":2,"app_slug":"agent-smith-test","permissions":{"metadata":"read","contents":"read","<b>x</b>":"admin"}}]}`)
 	list = decode[api.GitHubRepoList](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/github/repos", nil))
 	want := []string{"administration:write", "contents:read", "other:admin"}

@@ -1,0 +1,233 @@
+import { h, fmtNum } from './dom.js';
+import { api } from './api.js';
+import { lucide } from './icons/lucide.js';
+import { filterPicker } from './filterpicker.js';
+import { isCurrent, replaceCurrent } from './navstate.js';
+import { panel } from './ui.js';
+
+const MAX = 20;
+const INVENTORY_TIMEOUT_MS = 10000;
+const LABELS = { param: 'runner_labels', state: 'runnerLabels', key: 'runner-labels' };
+const GROUPS = { param: 'runner_groups', state: 'runnerGroups', key: 'runner-groups' };
+const normalize = label => label.trim().toLowerCase();
+const labelKey = raw => {
+  const label = normalize(raw);
+  return new TextEncoder().encode(label).length <= 256 && !/[\u0000-\u001f\u007f-\u009f,]/.test(label) ? label : '';
+};
+function groupKey(raw) {
+  const match = /^([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?):0*([1-9][0-9]{0,18})$/.exec(normalize(raw));
+  if (!match) return '';
+  const [, owner, id] = match;
+  return id.length === 19 && id > '9223372036854775807' ? '' : `${owner}:${id}`;
+}
+const parse = (value, key) => [...new Set((value || '').split(',').map(key).filter(Boolean))].sort().slice(0, MAX);
+
+function stored(filter) {
+  try { return localStorage.getItem(`agentsmith.${filter.state}`); } catch { return ''; }
+}
+
+function remember(filter, value) {
+  try {
+    const key = `agentsmith.${filter.state}`;
+    if (value) localStorage.setItem(key, value); else localStorage.removeItem(key);
+  } catch { /* the URL still carries the filter */ }
+}
+
+function read(ctx, filter, key) {
+  const entry = history.state?.[filter.state];
+  return parse(ctx.query.get(filter.param) ?? (typeof entry === 'string' ? entry : stored(filter)), key);
+}
+
+export function selection(ctx, repos) {
+  const selected = read(ctx, LABELS, labelKey);
+  const groups = read(ctx, GROUPS, groupKey);
+  if (isCurrent(ctx.nav)) {
+    const state = { ...history.state };
+    for (const [filter, values] of [[LABELS, selected], [GROUPS, groups]]) {
+      const value = values.join(',');
+      if (value) ctx.query.set(filter.param, value); else ctx.query.delete(filter.param);
+      state[filter.state] = value;
+      remember(filter, value);
+    }
+    const base = location.hash.split('?')[0];
+    const qs = ctx.query.toString().replace(/%2F/gi, '/').replace(/%2C/gi, ',');
+    const url = qs ? `${base}?${qs}` : base;
+    if (url !== location.hash || [LABELS, GROUPS].some(f => history.state?.[f.state] !== state[f.state])) {
+      replaceCurrent(ctx.nav, state, url);
+    }
+  }
+  const key = JSON.stringify([repos, selected, groups]);
+  if (ctx.runnerLabels?.key !== key) {
+    const sel = { key, selected, groups, options: selected, groupOptions: new Map() };
+    sel.refresh = () => refresh(ctx, sel, repos);
+    ctx.runnerLabels = sel;
+  }
+  const sel = ctx.runnerLabels;
+  if (isCurrent(ctx.nav)) sel.refresh();
+  return sel;
+}
+
+function refresh(ctx, sel, repos) {
+  if (sel.pending || !isCurrent(ctx.nav)) return;
+  sel.pending = true;
+  api.runnerLabels(repos, sel.selected, sel.groups, AbortSignal.timeout(INVENTORY_TIMEOUT_MS)).then(snapshot => {
+    if (ctx.runnerLabels !== sel || !isCurrent(ctx.nav)) return;
+    const options = snapshot.options || [];
+    sel.unreported = sel.selected.filter(label => !options.includes(label));
+    sel.options = [...new Set([...options, ...sel.selected])].sort();
+    sel.groupOptions = new Map((snapshot.group_options || []).map(option => [groupKey(option.key), option]).filter(([key]) => key));
+    sel.groupsStatus = GROUP_STATUS.has(snapshot.groups_status) ? snapshot.groups_status : 'unavailable';
+    sel.matching = snapshot.matching;
+    sel.byMachine = snapshot.by_machine;
+    sel.loaded = true;
+    sel.failed = false;
+  }).catch(() => {
+    if (isCurrent(ctx.nav)) sel.failed = true;
+  }).finally(() => {
+    sel.pending = false;
+    if (ctx.runnerLabels === sel && isCurrent(ctx.nav)) ctx.repaint?.();
+  });
+}
+
+const GROUP_STATUS = new Map([
+  ['available', ''],
+  ['partial', 'Runner group inventory is incomplete. Some matches may be missing.'],
+  ['stale', 'Runner group inventory is stale. Showing matches from the last verified membership.'],
+  ['unavailable', 'Runner group inventory is unavailable.'],
+]);
+
+export function status(ctx, sel) {
+  if (!sel) return null;
+  const inventory = sel.groups.length ? 'runner filters' : 'runner labels';
+  const subject = sel.groups.length ? 'Runner filters' : 'Runner labels';
+  const retry = sel.groups.length ? 'runner filters' : 'labels';
+  const groupNotice = GROUP_STATUS.get(sel.groupsStatus);
+  const lines = [];
+  if (sel.failed) {
+    lines.push(h('div', { class: 'statusline', role: 'status', 'data-scope': 'runner-label-status' },
+      h('span', null, sel.loaded ? `${subject} could not refresh. Showing the last results.` : `${subject} could not load.`),
+      h('span', { class: 'spacer' }),
+      h('button', { type: 'button', class: 'btn small', 'data-key': 'runner-labels:retry', disabled: sel.pending, onclick: () => {
+        sel.refresh();
+        ctx.repaint?.();
+      } }, sel.pending ? `Retrying ${retry}…` : `Retry ${retry}`)));
+  } else if (sel.pending) {
+    lines.push(h('div', { class: 'statusline', role: 'status', 'data-scope': 'runner-label-status' },
+      sel.loaded ? `Refreshing ${inventory}. Showing the last results.` : `Loading ${inventory}…`));
+  } else if (sel.loaded && !sel.options.length) {
+    lines.push(h('div', { class: 'statusline', role: 'status' }, 'No runner labels reported.'));
+  }
+  if (groupNotice) lines.push(h('div', { class: 'statusline', role: 'status' }, groupNotice));
+  return lines.length ? h('div', null, lines) : null;
+}
+
+let refocus;
+function apply(ctx, filter, values) {
+  if (!isCurrent(ctx.nav)) return;
+  refocus = filter;
+  const value = [...values].sort().join(',');
+  remember(filter, value);
+  const before = location.hash;
+  ctx.setQuery({ [filter.param]: value });
+  if (before === location.hash) ctx.reload();
+}
+
+const caption = labels => labels.length === 1 ? labels[0] : labels.length ? `${labels.length} labels` : 'All labels';
+
+export function picker(ctx, sel) {
+  if (!sel || !sel.options.length) return null;
+  return pickerFor(ctx, LABELS, {
+    kind: 'label', itemName: 'labels', icon: 'tag', options: sel.options,
+    selected: sel.selected, unreported: sel.unreported, caption: caption(sel.selected),
+  });
+}
+
+const groupName = (sel, key) => sel.groupOptions.get(key)?.name || key;
+const missingGroups = sel => sel.loaded ? sel.groups.filter(key => !sel.groupOptions.has(key)) : [];
+const missingText = sel => sel.groupsStatus === 'available' ? 'unreported' : 'unverified';
+
+export function groupPicker(ctx, sel) {
+  if (!sel) return null;
+  const display = key => groupName(sel, key);
+  const options = [...new Set([...sel.groupOptions.keys(), ...sel.groups])]
+    .sort((a, b) => display(a).localeCompare(display(b)) || a.localeCompare(b));
+  return pickerFor(ctx, GROUPS, {
+    kind: 'runner group', itemName: 'runner groups', icon: 'server', options, selected: sel.groups,
+    caption: sel.groups.length === 1 ? display(sel.groups[0])
+      : sel.groups.length ? `${sel.groups.length} runner groups` : 'Runner groups',
+    selectionLabel: 'Runner groups',
+    display, detail: key => sel.groupOptions.get(key)?.owner,
+    unreported: missingGroups(sel), missingText: missingText(sel),
+    emptyText: !options.length ? GROUP_STATUS.get(sel.groupsStatus) || (sel.pending ? 'Loading runner groups…'
+      : sel.failed ? 'Runner groups could not load.' : 'No runner groups reported.') : undefined,
+  });
+}
+
+function pickerFor(ctx, filter, props) {
+  const node = filterPicker(ctx, {
+    ...props, key: filter.key, limit: MAX, searchAt: 8,
+    onApply: values => apply(ctx, filter, values), refocus: refocus === filter,
+  });
+  if (refocus === filter) refocus = undefined;
+  return node;
+}
+
+function chip(ctx, filter, kind, values, missing, missingLabel) {
+  if (!values.length) return null;
+  const names = values.join(', ');
+  return h('ul', { class: 'chip-list', 'aria-label': `Runner ${kind} filter` }, h('li', { class: 'chip' },
+    h('span', { class: 'chip-k' }, kind === 'label' ? 'Labels:' : 'Groups:'),
+    h('span', { class: 'chip-v', title: names }, names),
+    h('button', {
+      type: 'button', class: 'chip-x', 'aria-label': `Clear the ${kind} filter`, title: 'Clear', 'data-key': `${filter.key}:clear`,
+      onclick: () => apply(ctx, filter, []),
+    }, lucide('x', { size: 12 }))),
+  missing?.length ? h('li', { class: 'muted small unreported-labels' }, `${missingLabel}: ${missing.join(', ')}`) : null);
+}
+
+export function chips(ctx, project, sel) {
+  if (!sel) return project;
+  const labelChip = chip(ctx, LABELS, 'label', sel.selected, sel.unreported, 'Unreported');
+  const groupChip = chip(ctx, GROUPS, 'group', sel.groups.map(key => groupName(sel, key)), missingGroups(sel),
+    missingText(sel) === 'unreported' ? 'Unreported groups' : 'Unverified groups');
+  if (!labelChip && !groupChip) return project;
+  if (project?.classList.contains('filter-chips')) {
+    for (const active of [labelChip, groupChip].filter(Boolean)) project.appendChild(active);
+    return project;
+  }
+  return h('div', { class: 'filter-chips proj-chip' }, project, labelChip, groupChip);
+}
+
+export function requested(have, selected) {
+  const labels = new Set((have || []).map(normalize));
+  return selected.every(label => labels.has(label));
+}
+
+export function active(sel) {
+  return !!(sel?.selected.length || sel?.groups.length);
+}
+
+export function complete(sel) {
+  return !sel.groups.length || (sel.groupsStatus === 'available' && !sel.failed);
+}
+
+export function matchInventory(sel) {
+  if (!active(sel) || (sel.groups.length && sel.groupsStatus === 'unavailable')) return null;
+  return sel.matching;
+}
+
+export function summary(sel, waiting) {
+  if (!active(sel)) return null;
+  const counts = matchInventory(sel);
+  const groups = (waiting && waiting.groups || []).filter(g => requested(g.labels, sel.selected));
+  const jobs = groups.reduce((sum, g) => sum + g.jobs, 0);
+  let result = sel.pending && !sel.loaded ? 'Loading matching runners…' : 'Matching runner counts unavailable.';
+  if (counts?.total) {
+    result = `${fmtNum(counts.total)} matching · ${fmtNum(counts.online)} online · ${fmtNum(counts.busy)} busy · ${fmtNum(counts.reserved)} reserved${counts.unknown ? ` · ${fmtNum(counts.unknown)} status unknown` : ''}`;
+  } else if (counts && complete(sel)) {
+    result = sel.groups.length ? 'No runners match the selected filters.' : 'No runners match all selected labels and projects.';
+  }
+  return panel('Matching runners now', h('div', null, h('div', null, result),
+    waiting && sel.selected.length ? h('div', { class: 'small' }, `${fmtNum(jobs)} waiting ${jobs === 1 ? 'job requests' : 'jobs request'} all selected labels.`) : null,
+    h('div', { class: 'small muted' }, 'Other figures keep their project or fleet scope.')));
+}

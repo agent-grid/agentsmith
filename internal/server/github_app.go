@@ -354,12 +354,18 @@ func (s *Server) refreshApp(ctx context.Context, used credVersion) (appCredentia
 }
 
 // appAuth is the github.Auth for the app connection.
-type appAuth struct{ s *Server }
+type appAuth struct {
+	s            *Server
+	connectionID string
+}
 
 func (a appAuth) Token(ctx context.Context) (string, any, error) {
 	c, err := a.s.appToken(ctx)
 	if err != nil {
 		return "", nil, err
+	}
+	if a.connectionID != "" && a.connectionID != c.ConnectionID {
+		return "", nil, errAppConnChanged
 	}
 	return c.AccessToken, c.version(), nil
 }
@@ -384,7 +390,8 @@ type pollCredential struct {
 	Source    string // api.SourceApp, api.SourcePollToken or api.SourceNone
 	Token     string // poll PAT
 	BudgetKey string
-	Problem   error // app connection present but unusable
+	GroupKey  string // stable through app token refreshes, changes on reconnection
+	Problem   error  // app connection present but unusable
 }
 
 func (s *Server) pollingCredential(ctx context.Context) (pollCredential, error) {
@@ -393,7 +400,7 @@ func (s *Server) pollingCredential(ctx context.Context) (pollCredential, error) 
 		return pollCredential{}, err
 	}
 	if found {
-		pc := pollCredential{Source: api.SourceApp, BudgetKey: appBudgetKey(c.UserID)}
+		pc := pollCredential{Source: api.SourceApp, BudgetKey: appBudgetKey(c.UserID), GroupKey: c.ConnectionID}
 		switch s.appReason(c) {
 		case "":
 		case "client_id_changed":
@@ -407,7 +414,7 @@ func (s *Server) pollingCredential(ctx context.Context) (pollCredential, error) 
 	if err != nil || tok == "" {
 		return pollCredential{Source: api.SourceNone}, err
 	}
-	return pollCredential{Source: api.SourcePollToken, Token: tok, BudgetKey: budgetKey(tok)}, nil
+	return pollCredential{Source: api.SourcePollToken, Token: tok, BudgetKey: budgetKey(tok), GroupKey: budgetKey(tok)}, nil
 }
 
 // newGitHubClient returns an API client for cred with the shared budget.
@@ -415,7 +422,7 @@ func (s *Server) newGitHubClient(cred pollCredential, onRequest func()) (*github
 	var client *github.Client
 	var err error
 	if cred.Source == api.SourceApp {
-		client, err = github.NewWithAuth(s.jobs.githubBase, appAuth{s}, api.Version)
+		client, err = github.NewWithAuth(s.jobs.githubBase, appAuth{s: s}, api.Version)
 	} else {
 		client, err = github.New(s.jobs.githubBase, cred.Token, api.Version)
 	}

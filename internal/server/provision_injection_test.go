@@ -61,8 +61,8 @@ func TestRoleNotAllowedCommand(t *testing.T) {
 			t.Errorf("%q: %s", bad, msg)
 		}
 	}
-	msg := roleNotAllowed("build-1", "acme/web", []string{"ci"}, "overflow-ci").Error()
-	if !strings.HasSuffix(msg, "run this on the machine: sudo agentsmith agent provision allow acme/web --labels ci,overflow-ci") {
+	msg := roleNotAllowed("build-1", "acme/web", []string{"size-s"}, "size-m").Error()
+	if !strings.HasSuffix(msg, "run this on the machine: sudo agentsmith agent provision allow acme/web --labels size-s,size-m") {
 		t.Fatalf("good: %s", msg)
 	}
 	if msg := roleNotAllowed("build-1", "acme/web", []string{"ci"}, "x; id").Error(); strings.Contains(msg, "sudo") {

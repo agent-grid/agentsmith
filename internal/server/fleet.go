@@ -56,6 +56,7 @@ func (s *Server) initFleet() error {
 	m.HandleFunc("POST /api/ui/login", s.handleLogin)
 	m.HandleFunc("POST /api/ui/logout", s.requireSession(s.handleLogout))
 	m.HandleFunc("GET /api/ui/me", s.requireSession(s.handleMe))
+	m.HandleFunc("GET /api/ui/runner-labels", s.requireSession(s.handleRunnerLabels))
 	m.HandleFunc("GET /api/ui/machines", s.requireSession(s.handleMachines))
 	m.HandleFunc("GET /api/ui/machines/{id}", s.requireSession(s.handleMachineDetail))
 	m.HandleFunc("PATCH /api/ui/machines/{id}", s.requireSession(s.handleMachinePatch))
@@ -304,7 +305,7 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 			serves := serving[m.ID]
 			mm.ServesFilter = &serves
 		}
-		mm.RunnerOrders = consent.of(m, suggestionFor(wait, m.ID))
+		mm.RunnerOrders = consent.of(m, wait)
 		if mm.Status != api.MachineOffline {
 			mm.Runners.Reserved, mm.IdleCantTake, mm.ReservedLabels = wait.machRes[m.ID], wait.machine[m.ID], wait.machLbl[m.ID]
 			mm.Waiting = wait.machWait[m.ID]
@@ -352,7 +353,7 @@ func (s *Server) machineOr404(w http.ResponseWriter, r *http.Request) (api.Machi
 		return api.Machine{}, false
 	}
 	step(ctx, "waiting")
-	m.RunnerOrders = consent.of(row, suggestionFor(wait, row.ID))
+	m.RunnerOrders = consent.of(row, wait)
 	return m, true
 }
 

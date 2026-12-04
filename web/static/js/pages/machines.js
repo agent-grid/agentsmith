@@ -1,11 +1,13 @@
 // Machines: one row per enrolled machine. Each resource cell is the current
 // value plus its 24 h hourly trend on a shared 0–100% scale (issue #69).
+import { replaceCurrent } from '../navstate.js';
 import { h, fmtPct, fmtBytes, isNum, na, fmtAgo, fmtISO, osLabel } from '../dom.js';
 import { api } from '../api.js';
 import { sparkTrend } from '../charts.js';
 import { machinePill, icon, pill } from '../status.js';
 import * as ui from '../ui.js';
 import * as projects from '../projects.js';
+import * as labels from '../runnerlabels.js';
 import * as kit from '../kit/index.js';
 import { osIcon } from '../icons/platform.js';
 import * as ag from '../agent.js';
@@ -14,7 +16,7 @@ import { openAddMachine } from '../addmachine.js';
 import { isHighlighted } from '../joined.js';
 import { reservedWords, RESERVED_RULE, machineWaitingWords, idleWords, pressureWords } from '../waiting.js';
 import { alertOf, alertKind, alertWords, diskLevel, slowWords } from '../pressure.js';
-import { ordersShort, ordersWords, ordersHelp } from '../consent.js';
+import { ordersShort, ordersWords, ordersHelp, poolLabels } from '../consent.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Machines';
@@ -23,8 +25,11 @@ export async function load(ctx) {
   // The release only decides which upgrade command to show; the page works
   // without it (and against a server that predates it).
   const sel = await projects.selection(ctx);
-  const [list, release] = await Promise.all([api.machines(sel.repos), api.release().catch(() => null)]);
-  return { ...list, release, sel };
+  const labelSel = labels.selection(ctx, sel.repos);
+  const [list, release] = await Promise.all([
+    api.machines(sel.repos), api.release().catch(() => null),
+  ]);
+  return { ...list, release, sel, labelSel };
 }
 
 // With a project filter every machine stays listed; one that serves none of
@@ -42,7 +47,7 @@ function addButton(ctx, primary) {
 function openFromQuery(ctx, main) {
   if (ctx.query.get('add') !== '1') return;
   ctx.query.delete('add');
-  history.replaceState(null, '', location.hash.replace(/([?&])add=1&?/, '$1').replace(/[?&]$/, ''));
+  replaceCurrent(ctx.nav, history.state, location.hash.replace(/([?&])add=1&?/, '$1').replace(/[?&]$/, ''));
   openAddMachine(ctx, { opener: main.querySelector('[data-key="machines:add"]') });
 }
 
@@ -120,8 +125,8 @@ function runnersCell(m) {
   const diskPct = l && l.disk_total ? (l.disk_used / l.disk_total) * 100 : null;
   const waiting = machineWaitingWords(m.waiting);
   const notes = [
-    m.runners.reserved > 0 && !(m.waiting && m.waiting.idle || []).some(it => it.reason === 'release_only') ? `${m.runners.reserved} reserved` : null,
-    waiting || (m.idle_cant_take > 0 ? `${m.idle_cant_take} can't take waiting` : null),
+    m.runners.reserved > 0 && !(m.waiting && m.waiting.idle || []).some(it => it.reason === 'release_only') ? `${m.runners.reserved} reserved for releases` : null,
+    waiting || (m.idle_cant_take > 0 ? `${m.idle_cant_take} idle can't take the waiting jobs` : null),
   ].filter(Boolean);
   if (!notes.length) return count;
   const mw = m.waiting;
@@ -144,7 +149,7 @@ function agentCell(m, rel) {
   const rem = ag.remedyFor(m, rel);
   // Runner orders (#192): the state, and the command behind the tip.
   const o = m.runner_orders;
-  const help = o ? ordersHelp(o, { id: `orders-${m.id}` }) : [];
+  const help = o ? ordersHelp(o, { id: `orders-${m.id}`, pool: poolLabels(m.host) }) : [];
   const orders = o ? h('div', { class: 'small muted runner-orders', 'data-scope': `runner-orders:${m.id}`, title: ordersWords(o) }, ordersShort(o),
     help.length ? kit.infoTip([h('p', { class: 'small' }, ordersWords(o)), ...help], { label: `Runner orders on ${m.display_name}`, key: `orders:${m.id}` }) : null) : null;
   return h('span', { class: 'agent-cell' },
@@ -172,15 +177,22 @@ function driftLine(items, rel) {
 export function view(ctx, data) {
   const main = ctx.main;
   const items = data.items || [];
+  const { sel, labelSel } = data;
+  const groupOn = !!labelSel?.groups.length;
+  const byMachine = labels.matchInventory(labelSel) ? labelSel.byMachine || {} : null;
+  const complete = labels.active(labelSel) && labels.complete(labelSel);
+  const match = m => Object.hasOwn(byMachine || {}, m.id) ? byMachine[m.id] : null;
+  const dim = m => byMachine && complete ? !match(m) : !groupOn && notServing(m);
+  main.appendChild(ui.pageHead(ctx, 'Machines', projects.picker(ctx, sel), labels.picker(ctx, labelSel), labels.groupPicker(ctx, labelSel), items.length ? addButton(ctx, false) : null));
+  const filters = labels.chips(ctx, projects.chip(ctx, sel), labelSel);
+  if (filters) main.appendChild(filters);
+  const labelStatus = labels.status(ctx, labelSel);
+  if (labelStatus) main.appendChild(labelStatus);
   if (!items.length) {
-    main.appendChild(ui.pageHead(ctx, 'Machines'));
     main.appendChild(h('div', { class: 'panel' }, kit.emptyState({ text: 'No machines yet.', action: addButton(ctx, true) })));
     openFromQuery(ctx, main);
     return;
   }
-  main.appendChild(ui.pageHead(ctx, 'Machines', projects.picker(ctx, data.sel), addButton(ctx, false)));
-  const filtered = projects.chip(ctx, data.sel);
-  if (filtered) main.appendChild(filtered);
   openFromQuery(ctx, main);
   const filterOn = !!(data.sel && data.sel.repos.length);
   const online = items.filter(m => m.status !== 'offline').length;
@@ -190,21 +202,36 @@ export function view(ctx, data) {
   const cols = [
     { label: 'Machine', cls: 'nowrap', cell: m => h('span', null,
       h('a', { href: `#/machines/${encodeURIComponent(m.id)}` }, m.display_name || m.host.hostname || m.id),
-      notServing(m) ? h('span', { class: 'sr' }, ' (not serving the filter)') : null,
+      dim(m) ? h('span', { class: 'sr' }, byMachine ? ' (does not match the runner filters)' : ' (not serving the filter)') : null,
       h('div', { class: 'small faint mono machine-os' }, osIcon(m.host.os, { labelled: false }), `${osLabel(m.host.os)} ${m.host.arch || ''}`)) },
     // A row dimmed by the project filter keeps its warnings legible.
     { label: 'Status', cls: 'nowrap keep-contrast', cell: statusCell },
     { label: 'Agent', cls: 'nowrap keep-contrast', cell: m => agentCell(m, rel) },
-    { label: colHead('Busy runners', 'of online'), num: true, cell: runnersCell },
+    { label: colHead('Busy runners', 'of online'), num: true, cell: m => {
+      const counts = match(m);
+      if (!counts && !(byMachine && complete)) return runnersCell(m);
+      return h('div', null, runnersCell(m), h('div', { class: 'machine-label-match muted small' },
+        `${counts?.total || 0} matching`,
+        counts?.total ? h('div', null, `${counts.busy} busy · ${counts.online} online`) : null,
+        counts?.reserved ? h('div', null, `${counts.reserved} reserved`) : null,
+        counts?.unknown ? h('div', null, `${counts.unknown} status unknown`) : null));
+    } },
+    { label: [h('span', { class: 'th-tip' }, '24h utilization', kit.infoTip('Busy runner time ÷ online runner time over the last 24 hours.', { label: 'About 24h utilization' }))],
+      num: true, cell: m => (isNum(m.utilization_pct) ? h('span', { class: m.status === 'offline' ? 'muted' : null }, fmtPct(m.utilization_pct, 0)) : na()) },
     { label: colHead('CPU', 'last 24h · now'), num: true, cls: 'trend-td', cell: m => trendCell(m, 'CPU', m.latest ? m.latest.cpu_pct : null, 'cpu_spark') },
     { label: colHead('RAM', 'last 24h · now', 'agent-reported'), num: true, cls: 'trend-td', cell: ramCell },
     { label: colHead('Disk', 'last 24h · now', 'agent-reported'), num: true, cls: 'trend-td', cell: diskCell },
-    { label: [h('span', { class: 'th-tip' }, '24h utilization', kit.infoTip('Busy runner time ÷ online runner time over the last 24 hours.', { label: 'About 24h utilization' }))],
-      num: true, cell: m => (isNum(m.utilization_pct) ? h('span', { class: m.status === 'offline' ? 'muted' : null }, fmtPct(m.utilization_pct, 0)) : na()) },
+
   ];
   const serving = items.filter(m => m.serves_filter === true).length;
-  const title = `${items.length} machines · ${online} online${filterOn ? ` · ${serving} serving ${projects.label(data.sel.repos)}` : ''}`;
+  const matched = items.filter(m => match(m)).length;
+  const scope = byMachine && (complete || matched) ? ` · ${matched} matching`
+    : filterOn && !groupOn ? ` · ${serving} serving ${projects.label(sel.repos)}` : '';
+  const title = `${items.length} machines · ${online} online${scope}`;
   main.appendChild(ui.panel(title,
-    ui.table(cols, items, { rowHref: m => `#/machines/${encodeURIComponent(m.id)}`, rowClass: m => [m.status === 'offline' ? 'offline-row' : '', isHighlighted(m.id) ? 'row-new' : '', notServing(m) ? 'not-serving' : ''].filter(Boolean).join(' ') || null }), { flush: true }));
+    ui.table(cols, items, { rowHref: m => `#/machines/${encodeURIComponent(m.id)}`, rowClass: m => [m.status === 'offline' ? 'offline-row' : '', isHighlighted(m.id) ? 'row-new' : '', dim(m) ? 'not-serving' : ''].filter(Boolean).join(' ') || null }), { flush: true }));
+  if (byMachine && (complete || matched)) main.appendChild(h('p', { class: 'small muted' }, groupOn
+    ? 'Matching counts use verified runner group membership. Busy runner totals and resource metrics cover each machine.'
+    : 'Matching counts use reported labels. Busy runner totals and resource metrics cover each machine.'));
   if (filterOn) main.appendChild(h('p', { class: 'small muted', 'data-scope': 'machines-fleet-wide' }, 'CPU, RAM, disk and utilization are per machine, for all its work: ', projects.fleetWide()));
 }

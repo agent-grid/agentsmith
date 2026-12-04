@@ -236,6 +236,11 @@ func roleNotAllowed(machine, repo string, have []string, role string) error {
 		return provErr(http.StatusConflict, "role_not_allowed",
 			"%s doesn't accept the role %s for %s, and the %s, so no command is shown.", machine, role, repo, provcmd.InvalidEntry)
 	}
+	if !suggestedSize(role) || slices.ContainsFunc(have, func(existing string) bool { return !suggestedSize(existing) }) {
+		return provErr(http.StatusConflict, "role_not_allowed",
+			"%s doesn't accept the role %s for %s. Choose an allowed role or update the allowlist on the machine and keep all existing roles.",
+			machine, role, repo)
+	}
 	return provErr(http.StatusConflict, "role_not_allowed",
 		"%s accepts only the role %s for %s. To allow %s, run this on the machine: %s", machine, strings.Join(have, ", "), repo, role, cmd)
 }
@@ -294,7 +299,7 @@ func (s *Server) eligibility(ctx context.Context, repo string) ([]provMachine, e
 			}
 			pm.TrustWarning = trustSameOwner
 		}
-		allowFix, _ := provcmd.Allow(repo, nil) // "" (no command) when repo isn't a valid owner/repo
+		allowFix := allowSizeTemplate(repo)
 		switch {
 		case !m.Current(now):
 			pm.Reason, pm.OfflineSince = reasonOffline, m.LastSeenAt
@@ -819,7 +824,7 @@ func (s *Server) roleProblem(ctx context.Context, label, repo string, watched []
 		return fmt.Sprintf("Role label %q: %v.", label, err), nil
 	}
 	refuse := func(why string) string {
-		return fmt.Sprintf("Role label %q %s: it should describe a role, such as ci or overflow-ci.", label, why)
+		return fmt.Sprintf("Role label %q %s: it should describe a role, such as size-s or size-m.", label, why)
 	}
 	machines, err := s.Store.ListMachines(ctx)
 	if err != nil {

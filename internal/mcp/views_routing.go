@@ -66,7 +66,7 @@ var RoutingSchema = Obj(map[string]Schema{
 	"as_of":     timeS("Server time."), "repo": Untrusted("owner/repo."),
 	"items": Arr(Obj(map[string]Schema{
 		"workflow": Untrusted("Workflow name."), "job": Untrusted("Job name."),
-		"labels":           Arr(Untrusted(""), "The job's runs-on labels, from its latest run."),
+		"labels":           Arr(Untrusted(""), "Labels requested by the job in its latest run."),
 		"hosted":           Bool("The labels name a GitHub-hosted image: no fleet runner can take it."),
 		"eligible_runners": Int("Over all machines."), "possible_runners": Int("Org runners, possibly eligible."),
 		"unplaced_eligible": Int("Matching runners GitHub lists that no machine with an agent reports."),

@@ -26,7 +26,7 @@ func Main(args []string) error {
 		return usage
 	}
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
-		fmt.Println("usage: agentsmith runner list [--json] | add --repo o/r [--labels a,b] [--count N] [--no-default-labels] [--token - | --token-file F] [--json]")
+		fmt.Println("usage: agentsmith runner list [--json] | add --repo o/r [--labels size-s] [--count N] [--no-default-labels] [--token - | --token-file F] [--json]")
 		fmt.Println("       agentsmith runner remove NAME [--token - | --token-file F] [--force] | observe ROOT --name NAME [--repo o/r] [--id N]")
 		return flag.ErrHelp
 	}
@@ -63,7 +63,7 @@ func Main(args []string) error {
 	case "add":
 		flags := quietFlags("runner add")
 		repo := flags.String("repo", "", "GitHub repository owner/repo")
-		labels := flags.String("labels", "", "one role label (default ci; e.g. overflow-ci) plus any as-<slug> rule labels, comma-separated (GitHub's self-hosted, OS and arch labels are always kept)")
+		labels := flags.String("labels", "", "one role label (e.g. size-s or size-m; defaults to ci) plus any as-<slug> rule labels, comma-separated (GitHub's self-hosted, OS and arch labels are always kept)")
 		noDefault := flags.Bool("no-default-labels", false, "no longer supported: new runners keep GitHub's default labels")
 		count := flags.Int("count", 1, "runners to create (1-8)")
 		stdin := flags.String("token", "", "\"-\" reads the registration token from stdin")

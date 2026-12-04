@@ -57,8 +57,8 @@ process.exit(0);`)
 		"none",
 		"runs-on: ubuntu-latest => runs-on: [self-hosted, Linux, X64, ci]",
 		"First job ran on build-1 · test · 42s",
-		"sudo agentsmith agent provision allow acme/web",
-		"x Connect GitHub; x Add a machine; - Add runners to a repo (first allow provisioning on a machine); - Run a job (commit a workflow with runs-on: [self-hosted, <OS>, <arch>, ci])",
+		"sudo agentsmith agent provision allow acme/web --labels <size>",
+		"x Connect GitHub; x Add a machine; - Add runners to a repo (first allow provisioning on a machine); - Run a job (commit a workflow with the pool labels and the role your runners carry)",
 		"/settings/personal-access-tokens/new agentsmith acme/web acme 1 write",
 		"40 30",
 	}, "\n")
@@ -266,7 +266,7 @@ process.exit(0);`)
 		"production=refused", "ship-it=refused", "upload=refused", "promote=refused", "notarize=refused", "linux=refused", "arm64=refused",
 		"self-hosted=refused", "as-gpu=refused", "agentsmith=refused",
 		"[self-hosted, Linux, ARM64, overflow-ci]", "[self-hosted, macOS, X64, ci]",
-		"Labels starting with as- and the label agentsmith are set by Agent Smith itself; pick a role name such as ci.",
+		"Labels starting with as- and the label agentsmith are set by Agent Smith itself; pick a role label such as size-s.",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -342,7 +342,7 @@ out.push(l.safeRunsOn("[self-hosted, Linux, X64, ci]"), l.safeRunsOn("[self-host
 console.log(out.join("\n"));
 process.exit(0);`)
 	want := strings.Join([]string{"true", "true", "true",
-		"sudo agentsmith agent provision allow acme/web --labels ci,overflow-ci", "sudo agentsmith agent provision allow acme/web",
+		"sudo agentsmith agent provision allow acme/web --labels ci,overflow-ci", "sudo agentsmith agent provision allow acme/web --labels <size>",
 		"sudo agentsmith agent provision deny acme",
 		"sudo agentsmith agent provision allow acme/web --labels ci,overflow-ci", "true", "true", "true",
 		"[self-hosted, Linux, X64, ci]", "true", "true"}, "\n")

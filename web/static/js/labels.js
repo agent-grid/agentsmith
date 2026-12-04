@@ -1,5 +1,5 @@
 // The role label every new managed runner carries (SPEC.md §3.2): exactly
-// one, ci unless the user names another such as overflow-ci, checked here as
+// one, ci unless the user names another such as size-s, checked here as
 // the server and the agent check it. Never a default label, never a
 // release, signing, shipping, upload or deploy word. The server also refuses
 // machine and repo names and reserved runners' labels, which only it knows,
@@ -7,8 +7,10 @@
 // No imports, so it runs under Node.
 
 export const DEFAULT_ROLE = 'ci';
+export const SIZE_HINT = '<size>';
+export const suggestedSize = role => role === 'size-s' || role === 'size-m';
 
-export const ROLE_RULE = 'One role for these runners, ci unless you need another such as overflow-ci: a lower-case letter, then lower-case letters, digits or -, 2 to 32 characters. Not a machine or repository name, and no release-lane word (release, sign, deploy, publish, ship, prod, upload, promote, notarize). Each machine accepts only the roles it allows (sudo agentsmith agent provision allow OWNER/REPO --labels ci,…).';
+export const ROLE_RULE = 'Choose a size label such as size-s or size-m. Leaving this blank uses the current default, ci. A role starts with a lower-case letter, then lower-case letters, digits or -, 2 to 32 characters. Not a machine or repository name, and no release-lane word (release, sign, deploy, publish, ship, prod, upload, promote, notarize). Each machine accepts only the roles it allows (sudo agentsmith agent provision allow OWNER/REPO --labels size-s,size-m).';
 
 const DEFAULT_LABELS = new Set(['self-hosted', 'linux', 'macos', 'windows', 'x64', 'arm64', 'arm']);
 // Release-lane words, per '-'-separated part, as the server and agent check
@@ -38,7 +40,7 @@ export function releaseWord(l) {
 export function roleError(l) {
   if (!l) return '';
   if (!/^[a-z][a-z0-9-]{1,31}$/.test(l)) return 'A role label is 2 to 32 characters: a lower-case letter, then lower-case letters, digits or -.';
-  if (/^as-/.test(l) || l === 'agentsmith') return 'Labels starting with as- and the label agentsmith are set by Agent Smith itself; pick a role name such as ci.';
+  if (/^as-/.test(l) || l === 'agentsmith') return 'Labels starting with as- and the label agentsmith are set by Agent Smith itself; pick a role label such as size-s.';
   if (DEFAULT_LABELS.has(l)) return `${l} is one of GitHub's default labels, which every runner already has.`;
   const w = releaseWord(l);
   if (w) return `A role label may not use the word "${w}": release, signing, shipping, upload and deploy jobs never run on shared runners.`;
@@ -69,6 +71,11 @@ export function provisionAllow(repo, roles = []) {
   if (!validRepo(repo) || roles.length > 8 || roles.some(r => roleError(r) || !r)) return '';
   const list = [...new Set(roles)];
   return `sudo agentsmith agent provision allow ${repo}${list.length ? ` --labels ${list.join(',')}` : ''}`;
+}
+
+export function provisionSizeTemplate(repo) {
+  const command = provisionAllow(repo);
+  return command ? `${command} --labels ${SIZE_HINT}` : '';
 }
 
 export function provisionDeny(entry) {

@@ -43,7 +43,7 @@ func TestProviderUsage(t *testing.T) {
 // rows, and the fleet part is the fleet jobs' minutes, on the demo's mix of
 // providers, in every Overview window.
 func TestRunnerMinutesAddUp(t *testing.T) {
-	s := demoTestServer(t)
+	s := sparseDemoTestServer(t)
 	relaxMCPDeadline(s)
 	for _, w := range []string{"1h", "24h", "7d"} {
 		ov, err := s.computeOverview(t.Context(), w, windows[w])
@@ -186,7 +186,7 @@ func TestProviderRulesPatchReclassifies(t *testing.T) {
 // jobs, as providers and jobs do: it still adds up, matches them, is not in
 // fleet_wide, and fleet_summary with the same repos agrees (SPEC §7.1).
 func TestRunnerMinutesFollowTheFilter(t *testing.T) {
-	s := demoTestServer(t)
+	s := sparseDemoTestServer(t)
 	relaxMCPDeadline(s)
 	all, err := s.computeOverview(t.Context(), "7d", windows["7d"])
 	if err != nil {
