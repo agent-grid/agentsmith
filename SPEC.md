@@ -105,6 +105,30 @@ Every job a runner picked up also has a `provider`: who supplied the runner. It 
 
 **UI.** Providers are shown by name wherever "outside fleet" appears: Overview minutes and jobs per provider; Jobs filter chips per provider; Repos stacked bars per provider; Benchmarks compares the same job on a provider and a fleet machine, duration and queue time side by side; the Runners chart draws outside-fleet busy runners as a series separate from the fleet's. `?mock=` data covers every provider.
 
+#### 3.1.2 Research: job evidence from managed runners
+
+**Status.** This records research and open questions. Agent Smith ingests job records from GitHub (§3.1). Windows service attribution can link a retained GitHub job to its machine, and machine detail shows attributed jobs and execution statistics (§5.2). If GitHub never supplies a job record, the dashboard has no job to show. A runner heartbeat can show local activity during that gap.
+
+**Signals in Actions Runner v2.338.0.**
+
+| Source | Evidence and limits |
+|---|---|
+| [Listener output][machine-jobs-listener] | The managed runner's wrapper log (§3.4) can show the display name and UTC timestamps for dispatch and completion, including an outcome when the completion line is written. Dispatch can precede the worker starting. The text is an implementation detail, and it supplies no repository, run ID, job ID or queue time. A crash or interrupted capture can leave only the dispatch line. |
+| [Started and completed hooks][machine-jobs-hooks] | The hook process can see default variables such as repository, run ID, run attempt, YAML job key, workflow and runner name. A matrix shares a YAML key across its legs. These fields supply neither an exact REST job ID nor the final job conclusion. The runner waits synchronously under the runner account. A failed started hook fails the job, and setup or process failure can prevent a hook from running. |
+
+**Boundary for further research.** Start with managed runners that Agent Smith already supervises. Leave observed runners and their files outside this research, including any Windows runner identified from its service. Preserve operator hooks. Any future implementation needs a security review before changing what leaves the machine. Use a bounded allowlist of derived fields, with no raw logs, step output, diagnostic files or job environment capture.
+
+A machine report would be a separate observation. Runner-account code can forge or omit one. GitHub remains authoritative for GitHub job rows, queue time and placement. Keep uncertain matches separate, especially where a matrix, a rerun or repeated display names makes a local observation ambiguous. A future implementation must prove its join and handle missing, repeated and out-of-order evidence before using reports in any aggregate.
+
+**Open questions.**
+
+- Can we obtain useful timing from the existing managed wrapper log alone, or do hooks supply enough extra identity to justify their effect on job execution? Measure setup failures, missing completions and hook latency first.
+- What identity and timing are sufficient to reconcile a report with one GitHub job? Decide how to display unknown or conflicting evidence and how long to keep it.
+- Should unmatched reports appear as a separate list during an outage, including for unwatched repositories? Decide their visibility and retention before considering counts or duration statistics.
+
+[machine-jobs-listener]: https://github.com/actions/runner/blob/v2.338.0/src/Runner.Listener/JobDispatcher.cs#L378
+[machine-jobs-hooks]: https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/run-scripts
+
 ### 3.2 Runners on a machine
 
 Two kinds, never mixed up:
