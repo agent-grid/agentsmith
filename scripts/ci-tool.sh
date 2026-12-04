@@ -1,5 +1,5 @@
 #!/bin/sh
-# ci-tool.sh TOOL DESTDIR: download a pinned CI tool for this Linux machine,
+# ci-tool.sh TOOL DESTDIR: download a pinned CI tool for this runner,
 # check it against a SHA-256 pinned here, and unpack its binary into DESTDIR.
 # Used by the workflows, which run on our own self-hosted runners only.
 # To bump a tool, change its version and both checksums from the release's
@@ -12,7 +12,7 @@ dest=${2:?usage: ci-tool.sh gitleaks|goreleaser|yq DESTDIR}
 case "$(uname -s)/$(uname -m)" in
 Linux/aarch64 | Linux/arm64) arch=arm64 ;;
 Linux/x86_64 | Linux/amd64) arch=amd64 ;;
-Darwin/arm64) arch=darwin-arm64 ;; # yq only, for running the policy check locally
+Darwin/arm64) arch=darwin-arm64 ;;
 *)
 	echo "ci-tool: unsupported runner $(uname -s)/$(uname -m)" >&2
 	exit 2
@@ -30,6 +30,11 @@ gitleaks/amd64)
 	sum=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 	bin=gitleaks
 	;;
+gitleaks/darwin-arm64)
+	url=https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_darwin_arm64.tar.gz
+	sum=b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5
+	bin=gitleaks
+	;;
 goreleaser/arm64)
 	url=https://github.com/goreleaser/goreleaser/releases/download/v2.20.3/goreleaser_Linux_arm64.tar.gz
 	sum=cfce0afc7bcc14447df211cc10c0012cfc395646070bcf23e840b16cbce6d204
@@ -38,6 +43,11 @@ goreleaser/arm64)
 goreleaser/amd64)
 	url=https://github.com/goreleaser/goreleaser/releases/download/v2.20.3/goreleaser_Linux_x86_64.tar.gz
 	sum=a36d5d7d07a5e538e052cef2a9f93f1cd4af493cf5a3712b9177c1ebe360f0e7
+	bin=goreleaser
+	;;
+goreleaser/darwin-arm64)
+	url=https://github.com/goreleaser/goreleaser/releases/download/v2.20.3/goreleaser_Darwin_arm64.tar.gz
+	sum=c1423474ab35ab6d7669d87d403dc9ddebf6013a11d3de7309ba840765a19af1
 	bin=goreleaser
 	;;
 yq/arm64)
