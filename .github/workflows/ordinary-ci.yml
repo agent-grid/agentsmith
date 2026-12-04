@@ -105,7 +105,7 @@ jobs:
       && github.workflow_ref == format('agent-grid/agentsmith/.github/workflows/policy.yml@{0}', github.ref))) }}
     runs-on:
       group: self-hosted-ci
-      labels: [self-hosted, linux, x64]
+      labels: [general-ci, posix]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -149,7 +149,7 @@ jobs:
       && github.workflow_ref == format('agent-grid/agentsmith/.github/workflows/release-check.yml@{0}', github.ref))) }}
     runs-on:
       group: self-hosted-ci
-      labels: [self-hosted, linux, x64]
+      labels: [general-ci, posix]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
