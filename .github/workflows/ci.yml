@@ -1,6 +1,6 @@
 name: CI
 
-# Ordinary CI runs on Linux x64 in the self-hosted-ci group. The policy
+# CI test uses general-ci with POSIX capability in the self-hosted-ci group. The policy
 # workflow enforces zero GitHub-hosted minutes, and releases use a dedicated
 # selector in release.yml.
 # Docs-only changes skip this workflow; the policy workflow still checks them.
@@ -39,10 +39,13 @@ jobs:
     # Needs about 2 vCPU and 3.5 GiB per job.
     runs-on:
       group: self-hosted-ci
-      labels: [self-hosted, linux, x64]
+      labels: [general-ci, posix]
     # At 2 vCPU, the server race tests can exceed Go's default 10-minute
     # per-package limit. -timeout 25m leaves room within the 30-minute job.
     timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,15 +62,21 @@ jobs:
       - name: vet
         run: go vet ./...
       - name: test
+        env:
+          CGO_ENABLED: "1"
         run: go test -race -timeout 25m ./...
       - name: build all targets
         run: |
+          build_dir=$(mktemp -d)
+          trap 'rm -rf "$build_dir"' EXIT
           for t in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
-            GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -o /dev/null ./cmd/agentsmith
+            GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -o "$build_dir/agentsmith" ./cmd/agentsmith
           done
       - name: toolchain pin script tests
         run: sh scripts/check-go-toolchain_test.sh
       - name: toolchain pin
         run: |
-          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/agentsmith" ./cmd/agentsmith
-          scripts/check-go-toolchain.sh "$RUNNER_TEMP/agentsmith"
+          build_dir=$(mktemp -d)
+          trap 'rm -rf "$build_dir"' EXIT
+          CGO_ENABLED=0 go build -o "$build_dir/agentsmith" ./cmd/agentsmith
+          sh scripts/check-go-toolchain.sh "$build_dir/agentsmith"
