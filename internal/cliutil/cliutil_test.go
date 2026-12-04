@@ -107,10 +107,12 @@ func TestSecretFiles(t *testing.T) {
 func TestWriteSecretFileRefusesExistingPaths(t *testing.T) {
 	dir := t.TempDir()
 	planted := filepath.Join(dir, "pw")
-	if err := os.WriteFile(planted, nil, 0o666); err != nil {
+	if err := os.WriteFile(planted, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_ = os.Chmod(planted, 0o666)
+	if err := os.Chmod(planted, 0o666); err != nil {
+		t.Fatal(err)
+	}
 	spy, err := os.Open(planted) // opened while the file was 0666
 	if err != nil {
 		t.Fatal(err)
@@ -124,7 +126,10 @@ func TestWriteSecretFileRefusesExistingPaths(t *testing.T) {
 	}
 
 	victim := filepath.Join(dir, "victim.conf")
-	if err := os.WriteFile(victim, []byte("important\n"), 0o644); err != nil {
+	if err := os.WriteFile(victim, []byte("important\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(victim, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(dir, "pw2")
