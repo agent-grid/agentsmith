@@ -46,12 +46,12 @@ Every runner carries labels. A job's `runs-on` lists labels. The job goes to an 
 
 ```mermaid
 flowchart LR
-  J1["job: runs-on: [self-hosted, linux, ci]"]
-  J2["job: runs-on: [self-hosted, macOS, ARM64, ci]"]
+  J1["job: runs-on: [self-hosted, linux, x64, size-s]"]
+  J2["job: runs-on: [self-hosted, macOS, ARM64, size-s]"]
   J3["job: runs-on: [gpu]"]
 
-  R1["linux-x64-1<br/>self-hosted · linux · x64 · ci"]
-  R2["macos-arm64-1<br/>self-hosted · macOS · ARM64 · ci"]
+  R1["linux-x64-1<br/>self-hosted · linux · x64 · size-s"]
+  R2["macos-arm64-1<br/>self-hosted · macOS · ARM64 · size-s"]
   R3["no runner has 'gpu'"]
 
   J1 --> R1
@@ -60,7 +60,7 @@ flowchart LR
 ```
 
 - Default labels, added by GitHub: `self-hosted`, the OS (`linux`, `macOS`, `windows`) and the architecture (`x64`, `ARM`, `ARM64`).
-- Agent Smith names new runners for what they are, `<os>-<arch>-<n>` (`linux-arm64-3`), keeps the default labels and adds one role label, `ci` unless you pick another (`--labels overflow-ci`). A job asks for a platform and a role: `runs-on: [self-hosted, Linux, ARM64, ci]`.
+- Agent Smith names new runners for what they are, `<os>-<arch>-<n>` (`linux-arm64-3`), keeps the default labels and adds one role label, `ci` unless you pick another (`--labels size-m`). A job asks for a platform and a role: `runs-on: [self-hosted, Linux, ARM64, size-s]`.
 - Always include the role: `[self-hosted, Linux, ARM64]` alone would also match a release runner of that platform. Never name a label after a machine or a repo.
 - The role protects in one direction only: a job asking for it can't land on runners without it, but a job asking for less, such as `[self-hosted, linux]`, can land on these runners too. What keeps a repo's jobs off them is what those jobs ask for, plus repo scope.
 - A job whose labels match no online runner waits in the queue (for up to 24 hours), then fails.
@@ -185,12 +185,12 @@ jobs:
       - run: npm ci && npm test
 ```
 
-After, on your own Linux x64 runners:
+After, on your own Linux x64 runners after choosing `size-s` as their role:
 
 ```yaml
 jobs:
   test:
-    runs-on: [self-hosted, linux, x64, ci]
+    runs-on: [self-hosted, linux, x64, size-s]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -199,17 +199,17 @@ jobs:
       - run: npm ci && npm test
 ```
 
-Or on runners you gave another role, such as `overflow-ci`:
+Or on runners you gave another role, such as `size-m`:
 
 ```yaml
-    runs-on: [self-hosted, linux, x64, overflow-ci]
+    runs-on: [self-hosted, linux, x64, size-m]
 ```
 
 ```mermaid
 flowchart LR
   Y["runs-on"] -->|"ubuntu-latest"| H["GitHub-hosted VM<br/>billed per minute"]
-  Y -->|"[self-hosted, linux, x64, ci]"| S["any of your Linux x64 ci runners"]
-  Y -->|"[self-hosted, linux, x64, overflow-ci]"| F["only those runners with the overflow-ci role"]
+  Y -->|"[self-hosted, linux, x64, size-s]"| S["any of your Linux x64 size-s runners"]
+  Y -->|"[self-hosted, linux, x64, size-m]"| F["only those runners with the size-m role"]
 ```
 
 - Only `runs-on` changes. Steps stay the same.

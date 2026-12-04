@@ -383,7 +383,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"idle_cant_take_labels":   Int("Of those: in scope for the job's repo or org, labels missing."),
 		"idle_cant_take_scope":    Int("Of those: registered to another repo or org."),
 		"groups": Arr(Obj(map[string]Schema{
-			"repo": Untrusted("owner/repo."), "labels": Arr(Untrusted(""), "runs-on labels, at most 8."),
+			"repo": Untrusted("owner/repo."), "labels": Arr(Untrusted(""), "Labels requested by the waiting jobs, at most 8."),
 			"more_labels": Int("Labels left out of labels (and N more)."),
 			"jobs":        Int(""), "oldest_wait_s": Int("How long the oldest has waited."),
 			"hosted":        Bool("GitHub-hosted labels: no fleet runner takes it."),
