@@ -188,13 +188,15 @@ if sh "$check" "$tmp/callee" >/dev/null 2>&1; then
 fi
 
 # Check the exact caller/ref mapping and the job keys used by the host guard.
-for mutation in wrong-caller wrong-lane wrong-job weaker-base wrong-pr-ref; do
+for mutation in wrong-caller wrong-lane wrong-job weaker-base wrong-pr-ref wrong-base-ref missing-tag-dispatch; do
 	case "$mutation" in
 	wrong-caller) sed 's@/ci.yml@@g' "$ordinary" ;;
 	wrong-lane) sed "s/inputs.lane == 'test'/inputs.lane == 'policy'/" "$ordinary" ;;
 	wrong-job) sed 's/^  test:$/  ordinary:/' "$ordinary" ;;
 	weaker-base) sed 's/github.event.pull_request.base.repo.full_name == github.repository/true/' "$ordinary" ;;
 	wrong-pr-ref) sed 's@refs/pull/{0}/merge@refs/pull/{0}/head@' "$ordinary" ;;
+	wrong-base-ref) sed 's/github.event.pull_request.base.ref/github.event.pull_request.head.ref/' "$ordinary" ;;
+	missing-tag-dispatch) sed "s@ || startsWith(github.ref, 'refs/tags/')@@" "$ordinary" ;;
 	esac >"$tmp/callee/ordinary-ci.yml"
 	if sh "$check" "$tmp/callee" >/dev/null 2>&1; then
 		echo "FAIL ordinary-ci accepted $mutation"

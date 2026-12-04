@@ -34,12 +34,12 @@ ordinary_guard() {
 && ((github.event_name == 'pull_request'
 && github.event.pull_request.head.repo.full_name == github.repository
 && github.event.pull_request.base.repo.full_name == github.repository
-&& github.event.pull_request.base.ref == 'main'
 && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)
 && (github.workflow_ref == format('$caller@{0}', github.ref)
-|| github.workflow_ref == '$caller@refs/heads/main'))
+|| github.workflow_ref == format('$caller@refs/heads/{0}', github.event.pull_request.base.ref)))
 || (((github.event_name == 'push' && github.ref == 'refs/heads/main')
-|| (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/')))
+|| (github.event_name == 'workflow_dispatch'
+&& (startsWith(github.ref, 'refs/heads/') || startsWith(github.ref, 'refs/tags/'))))
 && github.workflow_ref == format('$caller@{0}', github.ref))) }}
 EOF
 }
