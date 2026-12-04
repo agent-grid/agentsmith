@@ -65,6 +65,14 @@ jobs:
           for t in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
             GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -o /dev/null ./cmd/agentsmith
           done
+      - name: windows build and vet
+        # Windows support lands in steps; until then everything must still
+        # compile and vet there, and what is not ported fails closed.
+        run: |
+          for a in amd64 arm64; do
+            GOOS=windows GOARCH=$a CGO_ENABLED=0 go build ./...
+            GOOS=windows GOARCH=$a CGO_ENABLED=0 go vet ./...
+          done
       - name: toolchain pin script tests
         run: sh scripts/check-go-toolchain_test.sh
       - name: toolchain pin

@@ -6,12 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 // PSLine is one process of the raw process list. Matching on Args is
@@ -51,7 +52,7 @@ func ParseScan(data []byte) Scan {
 
 // ScanProcesses runs ps once for the whole tick.
 func ScanProcesses(ctx context.Context) (Scan, error) {
-	out, err := exec.CommandContext(ctx, "ps", "-A", "-ww", "-o", "pid=,ppid=,user=,args=").Output()
+	out, err := platform.PSOutput(ctx, "-A", "-ww", "-o", "pid=,ppid=,user=,args=")
 	if err != nil {
 		return Scan{}, err
 	}

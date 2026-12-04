@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 func systemdIdentities(wanted map[string]bool) map[string]identity {
@@ -51,7 +53,7 @@ func scanSystemdUnits(dirs []string, wanted map[string]bool) map[string]identity
 }
 
 func unitWorkingDirectory(path string) string {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := platform.OpenNoFollow(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return ""
 	}

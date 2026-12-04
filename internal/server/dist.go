@@ -15,10 +15,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 // distTargets are the four binaries a dist/ can hold, in manifest order.
@@ -118,8 +118,8 @@ func (s *Server) distStamps() map[string]fileStamp {
 		var st fileStamp
 		if fi, err := os.Lstat(s.distDir() + "/" + n); err == nil {
 			st = fileStamp{ok: true, size: fi.Size(), mtime: fi.ModTime().UnixNano()}
-			if sys, ok := fi.Sys().(*syscall.Stat_t); ok {
-				st.ino = uint64(sys.Ino)
+			if _, ino, ok := platform.FileID(fi); ok {
+				st.ino = ino
 			}
 		}
 		out[n] = st
