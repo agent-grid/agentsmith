@@ -60,7 +60,7 @@ func Main(args []string) error { return osCLI().main(args) }
 
 func (c *cli) main(args []string) error {
 	if runtime.GOOS == "windows" {
-		return fmt.Errorf("server role: %w", platform.ErrNotOnWindows)
+		return cliutil.Usagef("server role: %w", platform.ErrNotOnWindows)
 	}
 	if len(args) == 0 {
 		return c.run(nil)
