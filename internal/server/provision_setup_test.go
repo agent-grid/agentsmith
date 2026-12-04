@@ -52,8 +52,8 @@ func TestTestWorkflow(t *testing.T) {
 	e.login()
 	tw := decode[api.TestWorkflow](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/repos/acme/web/test-workflow", nil))
 	if tw.Exists || tw.Path != helloPath || tw.RunURL != "https://github.com/acme/web/actions/workflows/agentsmith-hello.yml" ||
-		!strings.Contains(tw.YAML, "runs-on: [self-hosted, agentsmith]") || !strings.Contains(tw.YAML, "on: workflow_dispatch") || strings.Contains(tw.YAML, "push") ||
-		len(tw.RunsOn) != 1 || tw.RunsOn[0] != "[self-hosted, agentsmith]" || tw.Busiest != nil {
+		!strings.Contains(tw.YAML, "runs-on: [self-hosted, ci]") || strings.Contains(tw.YAML, "agentsmith]") || !strings.Contains(tw.YAML, "on: workflow_dispatch") || strings.Contains(tw.YAML, "push") ||
+		tw.RunsOn == nil || len(tw.RunsOn) != 0 || tw.Busiest != nil {
 		t.Fatalf("%+v", tw)
 	}
 	if n := strings.Count(strings.TrimSpace(tw.YAML), "\n") + 1; n > 10 {

@@ -76,19 +76,23 @@ func (s *Server) benchmarks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) capacity(w http.ResponseWriter, r *http.Request) {
-	window, d, ok := jobDashboardWindow(w, r, "7d")
+	window, d, ok := parseWindow(w, r, "7d")
 	if !ok {
 		return
 	}
+	// Built from machine samples: 14d and 30d are answered for the last 7
+	// days, with effective_window saying so (SPEC.md §5.2).
+	eff, ed := sampleSpan(window, d)
 	repos, ok := s.projectFilter(w, r)
 	if !ok {
 		return
 	}
-	out, err := s.computeCapacity(r.Context(), window, d, nil, repos...)
+	out, err := s.computeCapacity(r.Context(), eff, ed, nil, repos...)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}
+	out.Window = window
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -102,16 +106,18 @@ func (s *Server) capacity(w http.ResponseWriter, r *http.Request) {
 // queue_by_labels narrows to those repos, and project gives their own
 // demand and their share of the fleet's.
 func (s *Server) computeCapacity(ctx context.Context, window string, d time.Duration, target *float64, repos ...string) (api.Capacity, error) {
-	now := s.Now().UTC()
+	now := s.requestNow(ctx)
 	from := now.Add(-d)
 	jobs, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now})
 	if err != nil {
 		return api.Capacity{}, err
 	}
-	samples, err := s.Store.JobSamples(ctx, from, now)
+	step(ctx, "cap_jobs")
+	samples, err := s.jobSamples(ctx, from, now)
 	if err != nil {
 		return api.Capacity{}, err
 	}
+	step(ctx, "cap_samples")
 	machines, err := s.Store.JobMachines(ctx)
 	if err != nil {
 		return api.Capacity{}, err
@@ -136,6 +142,7 @@ func (s *Server) computeCapacity(ctx context.Context, window string, d time.Dura
 	if err != nil {
 		return api.Capacity{}, err
 	}
+	step(ctx, "cap_reads")
 	t := settings.MergesPerDayTarget
 	if target != nil {
 		t = *target
@@ -144,6 +151,8 @@ func (s *Server) computeCapacity(ctx context.Context, window string, d time.Dura
 		Samples: samples, Machines: machines, Attempts: attempts, Merges: merges, Target: t,
 		End: now, Drains: intervals, Draining: draining}
 	out := analytics.Capacity(in)
+	out.EffectiveWindow = window // callers set Window to the window asked for
+	step(ctx, "cap_model")
 	for _, q := range out.QueueByLabels {
 		out.JobsStarted += q.Jobs
 	}
@@ -180,11 +189,3 @@ func (s *Server) computeCapacity(ctx context.Context, window string, d time.Dura
 // capacityFleetWide: the Capacity fields a project filter can't narrow
 // (SPEC §7.1): all of them but queue_by_labels and project.
 var capacityFleetWide = []string{"merges_per_day_target", "fleet", "pools", "wall_workflow", "wall_p95_s", "jobs_started", "hints"}
-
-func jobDashboardWindow(w http.ResponseWriter, r *http.Request, def string) (string, time.Duration, bool) {
-	name, d, ok := parseWindow(w, r, def)
-	if d > windows["7d"] {
-		return "7d", windows["7d"], ok
-	}
-	return name, d, ok
-}

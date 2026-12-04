@@ -33,7 +33,7 @@ function missing(v) {
   return v === null || v === undefined || v === '' || (typeof v === 'number' && !Number.isFinite(v));
 }
 
-export function statTile({ id, label, value, unit, of, delta, flag, sub, info, infoLabel, meter, href, title, tag } = {}) {
+export function statTile({ id, label, value, unit, of, delta, flag, sub, info, infoLabel, meter, href, hrefNote, title, tag } = {}) {
   const none = missing(value);
   const valueKids = none ? [dash()] : [
     isNum(value) ? String(value) : value,
@@ -45,7 +45,12 @@ export function statTile({ id, label, value, unit, of, delta, flag, sub, info, i
     : h('div', { class: 'stat-value' }, valueKids);
   // A link's name carries the tile label too ("Machines online: 3 of 4"),
   // so a list of links still says where each one goes.
-  if (big.tagName === 'A') big.setAttribute('aria-label', `${label}: ${big.textContent.replace(/\s+/g, ' ').trim()}`);
+  // hrefNote says where the link goes when that is not the tile's own scope
+  // ("opens the last 30 days"): in the name and as the link's title.
+  if (big.tagName === 'A') {
+    big.setAttribute('aria-label', `${label}: ${big.textContent.replace(/\s+/g, ' ').trim()}${hrefNote ? ` (${hrefNote})` : ''}`);
+    if (hrefNote) big.setAttribute('title', hrefNote);
+  }
   return h('div', { class: 'stat', title: title || null, 'data-scope': `tile:${id || label}` },
     h('div', { class: 'stat-label' }, h('span', null, label),
       info ? infoTip(info, { label: infoLabel || `About ${String(label).toLowerCase()}`, key: `tile:${id || label}` }) : null,

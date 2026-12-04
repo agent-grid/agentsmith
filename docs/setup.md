@@ -40,9 +40,66 @@ Those are the numbers the dashboard puts first.
 
 ## Full setup
 
-You need one machine for the dashboard (a Mac or Linux box on a private network such as Tailscale) and one or more CI machines. The dashboard machine can also be a CI machine. Each CI machine installs itself from the dashboard, so the dashboard needs the release files first.
+You need one machine for the dashboard and one or more CI machines. The dashboard machine can also be a CI machine. Each CI machine installs itself from the dashboard, so the dashboard needs the release files first; the installer puts them there.
 
-The installer does steps 1 to 5 from a clone (Go and `make`), as root or as an account that can use `sudo`, and is safe to re-run:
+**What the dashboard machine needs.** macOS or Linux on x86_64 or arm64, root or an account that can use `sudo`, `curl`, and `sha256sum` or `shasum`. By default the dashboard listens only on [Tailscale](https://tailscale.com), a private, encrypted network between your machines: install it on the dashboard machine and on every CI machine. For HTTPS or another private network, see [Another address or HTTPS](#another-address-or-https). You don't need to check any of this by hand: the installer checks it all before it downloads anything, and says what to do when something is missing.
+
+**Install the dashboard.** One line, as root or as an account that can use `sudo`; it is safe to re-run:
+
+```sh
+curl --proto '=https' -fsSL \
+  https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh \
+  | sh -s -- --server
+```
+
+`--proto '=https'` keeps curl on HTTPS for the request and every redirect GitHub answers with, and `-f` keeps an HTTP error page out of `sh`. A download cut off midway runs nothing: the installer starts only from its last line. The installer downloads the binary for this machine and the rest of the latest release (the other three binaries and `install.sh`) from GitHub, again over HTTPS only, and checks each file against the release's `checksums.txt` before it changes anything. The checksums come from the same release as the installer: they catch a damaged or mismatched download, not a tampered release. Signed checksums or release attestations are a later step. `latest` skips pre-releases, so the first tag must be a release such as `v0.1.0`, not an `-rc`. To pin a release, fetch its own `install.sh` and set `AGENTSMITH_VERSION`:
+
+```sh
+curl --proto '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/download/v0.1.0/install.sh | AGENTSMITH_VERSION=v0.1.0 sh -s -- --server
+```
+
+For a script, or to read the installer before it runs, download it first. This form also exits with curl's own error code (22 for a 404) when the download fails, in every shell; the pipe above exits 0 then, after curl's error line:
+
+```sh
+curl --proto '=https' -fsSL -o install.sh https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh && sh install.sh --server
+```
+
+Anonymous downloads from GitHub work only once the repository is public.
+
+**What it prints.** A header, seven numbered steps, then the URL, the admin password, and the next step. The admin password is shown when it's created and again at the end; it isn't stored anywhere you can read it back, so save it.
+
+```text
+Agent Smith: setting up the dashboard on this machine
+
+[1/7] Checking this machine
+[2/7] Downloading and verifying the release
+[3/7] Preparing the dashboard's account
+[4/7] Installing agentsmith
+[5/7] Creating the dashboard
+[6/7] Staging the release files new machines install from
+[7/7] Starting the dashboard service
+
+Done. The Agent Smith dashboard is running.
+
+  Dashboard:  http://dash.example.com:7878
+  Password:   (the admin password)
+
+Next: open the dashboard, sign in, and click Connect GitHub.
+```
+
+When something is missing it stops before it downloads anything, with one line saying what and how to fix it, for example:
+
+```text
+agentsmith: error: Tailscale is installed but not connected. Nothing was downloaded.
+  Connect it (run: sudo tailscale up, or sign in to the Tailscale app), then run this again.
+  Or give the dashboard another address: ... | sh -s -- --server --listen ADDR --public-url URL (…/docs/setup.md#another-address-or-https).
+```
+
+Behind the seven steps, it creates the system account `agentsmith-server` (no login, no password, no sudo; home `/var/lib/agentsmith-server`) and runs `server init` as it, the first time only, bound to this machine's Tailscale address (the installer asks `tailscale ip -4` itself and passes `--listen <address>:7878 --insecure-http`, the same as `--tailscale`), so a re-run never resets the admin password. It puts the release files in the data directory `/var/lib/agentsmith-server/.agentsmith/server/dist/`, installs and starts the system service, and prints the URL and how to sign in.
+
+### Install from source
+
+With `git`, `make` and Go (see [Building from source](#building-from-source)):
 
 ```sh
 umask 022 && git clone https://github.com/agent-grid/agentsmith && cd agentsmith
@@ -51,23 +108,13 @@ make dist && sh scripts/install.sh --server --from-dist dist
 
 It takes the binary for this machine and the rest of the release from `dist/` and checks each file against `dist/checksums.txt`. `dist/`, every folder above it and its files must belong to root or you and be closed to group and others, or the installer refuses, since root installs from them.
 
-With a published release (after the first tag), one line instead:
+### Another address or HTTPS
 
-```sh
-curl --proto '=https' --proto-redir '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh -s -- --server
-```
+Pass `--listen ADDR --public-url URL` instead of the Tailscale default: an `https://` public URL for a dashboard behind TLS, or `--insecure-http` as well for plain HTTP on another encrypted overlay network. `--user NAME` runs the dashboard as an existing account. All of these apply to the first install only; a re-run keeps the dashboard's address. [Step by step](#step-by-step), step 3, has the details.
 
-It downloads the binary for this machine and the rest of the latest release (the other three binaries and `install.sh`) from GitHub and checks each file against the release's `checksums.txt` before it changes anything. `latest` skips pre-releases, so the first tag must be a release such as `v0.1.0`, not an `-rc`. To pin a release, fetch its own `install.sh` and set `AGENTSMITH_VERSION`:
+### Step by step
 
-```sh
-curl --proto '=https' --proto-redir '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/download/v0.1.0/install.sh | AGENTSMITH_VERSION=v0.1.0 sh -s -- --server
-```
-
-Anonymous downloads from GitHub work only once the repository is public.
-
-Either way, it then creates the system account `agentsmith-server` (no login, no password, no sudo; home `/var/lib/agentsmith-server`) and runs `server init` as it, the first time only, bound to this machine's Tailscale address (the installer asks `tailscale ip -4` itself and passes `--listen <address>:7878 --insecure-http`, the same as `--tailscale`), so a re-run never resets the admin password. It puts the release files in the data directory `/var/lib/agentsmith-server/.agentsmith/server/dist/`, installs and starts the system service, and prints the URL and how to sign in. Pass `--listen ADDR --public-url URL [--insecure-http]` instead of the Tailscale default, or `--user NAME` to run the dashboard as an existing account.
-
-`sh scripts/install-server.sh` does the same from a clone but runs the dashboard as your own account; `--help` lists its options. The steps below are what both do, by hand.
+`sh scripts/install-server.sh` does the same as the installer from a clone but runs the dashboard as your own account; `--help` lists its options. Steps 1 to 5 are what both do, by hand; steps 6 to 9 come after either.
 
 **1. Get the release files.** You need the four binaries (`agentsmith-darwin-amd64`, `agentsmith-darwin-arm64`, `agentsmith-linux-amd64`, `agentsmith-linux-arm64`), `checksums.txt` and `install.sh` in one directory, `dist/`. Either build them from a clone (Go and `make`, see [Building from source](#building-from-source)):
 
@@ -180,22 +227,24 @@ as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' '<server-
 
 **8. Give it a runner.** Either create it with the machine, or add it later on the machine itself.
 
-With the machine: in Machines → **Add machine**, open **Options** and tick **Also create a runner**. Pick the repo (it must be watched), and set the count and any **Extra labels**. Then click **New command**: the command shown when the dialog opened creates no runner, the new one does. The dashboard registers the runner with GitHub, so it needs a token with `Administration: write` on the repo: without a remembered one, the dialog asks for it (step 6) and uses it once; with tokens only and no provision token, the poll token is used.
+With the machine: in Machines → **Add machine**, open **Options** and tick **Also create a runner**. Pick the repo (it must be watched), and set the count and the **Role label** (`ci` by default, or another role such as `overflow-ci`). Then click **New command**: the command shown when the dialog opened creates no runner, the new one does. The dashboard registers the runner with GitHub, so it needs a token with `Administration: write` on the repo: without a remembered one, the dialog asks for it (step 6) and uses it once; with tokens only and no provision token, the poll token is used.
 
 Later, on the machine: run this with a registration token on stdin:
 
 ```sh
 gh api -X POST repos/acme/web/actions/runners/registration-token --jq .token \
-  | agentsmith runner add --repo acme/web --labels my-fleet --token -
+  | agentsmith runner add --repo acme/web --token -
 ```
 
 **Let the dashboard add runners to this machine later.** A machine takes runner orders from the dashboard only for the repos a person at the machine allowed, in a root-owned file the dashboard can't change:
 
 ```sh
-sudo agentsmith agent provision allow acme/web    # one repo (or a whole owner: acme)
+sudo agentsmith agent provision allow acme/web --labels ci   # one repo, role ci (or a whole owner: acme)
 agentsmith agent provision list                   # what this machine accepts
 sudo agentsmith agent provision deny acme/web
 ```
+
+**What it allows, and how to undo it.** `allow acme/web --labels ci` lets the dashboard add runners to this machine for `acme/web` only, each with the role `ci` (`--labels` lists every role the repo accepts; `ci` when you leave it out). It allows nothing else: the dashboard still can't run commands, change this list or add runners for other repos. `sudo agentsmith agent provision deny acme/web` takes it back; runners already added stay until you remove them. The dashboard shows each machine's state on Machines ("Runner orders: off"), on the machine page and, when jobs wait for runners an idle machine could host, in the waiting explanation, always with the exact command to copy.
 
 Allowing a whole owner (`acme`) trusts every repo admin in it; allowing `acme/web` trusts only that repo's admins. To allow it while joining, add `--provision-allow acme/web` (comma-separated entries) to the install command; the installer applies it as root and prints "This machine will accept runner orders for: …". Without the allowlist the agent takes no orders at all. A root agent never takes orders.
 
@@ -216,21 +265,21 @@ jobs:
     runs-on: ubuntu-latest
 ```
 
-After, on any of your Linux x64 runners:
+After, on any of your Linux x64 runners with the default role:
 
 ```yaml
 jobs:
   test:
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, linux, x64, ci]
 ```
 
-Or only on runners that carry your own label:
+Or on runners you gave another role:
 
 ```yaml
-    runs-on: [self-hosted, my-fleet]
+    runs-on: [self-hosted, linux, x64, overflow-ci]
 ```
 
-A job runs on a runner that has every label it lists. GitHub gives each self-hosted runner the default labels `self-hosted`, its OS (`linux`, `macOS`) and its architecture (`x64`, `ARM64`), plus the labels you pass with `--labels`. With `--no-default-labels` the runner gets only your labels, so a job reaches it only by naming one of them, for example `runs-on: [my-fleet]`. That is the safe way to try a new machine: no existing job can land on it by accident.
+A job runs on a runner that has every label it lists. GitHub gives each self-hosted runner the default labels `self-hosted`, its OS (`linux`, `macOS`) and its architecture (`x64`, `ARM64`), plus exactly one role label: `ci`, or the one you pass with `--labels` (such as `overflow-ci`; `as-<slug>` rule labels too). Always name the role in `runs-on`: the defaults alone would also match a release runner of that platform. For runners the dashboard adds, each machine accepts only the roles its allowlist names: `sudo agentsmith agent provision allow acme/web --labels ci,overflow-ci` (`ci` only by default). New runners are named `<os>-<arch>-<n>`, for example `linux-arm64-3`, never after the machine or the repo, so a job asks for a platform and a role, `runs-on: [self-hosted, Linux, ARM64, ci]`, and any compatible runner can take it. Any job in the repo that asks for that platform can land on a new runner: check the repo's `runs-on: self-hosted` jobs before adding one. `--no-default-labels` is no longer accepted; runners added before keep their names and labels. The role doesn't keep other jobs off the runner: GitHub gives a runner every job whose labels it all carries, so a job asking for less, such as `[self-hosted, linux]`, lands there too, a release job written that way included. What keeps a repo's jobs off is what they ask for, plus repo scope, so check the repo's `runs-on: self-hosted` jobs before adding runners. The dashboard lists, before you add runners, the repo's jobs from the last 30 days that could land on them; workflows that haven't run in that time aren't in the list.
 
 Self-hosted machines do not have the hosted runner images' preinstalled tools. `actions/setup-*` steps download what they need, or install your toolchains on the machine once.
 
@@ -243,10 +292,11 @@ Runners created with `agentsmith runner add` (or by a join token with a runner s
 ## What the dashboard shows
 
 - **Utilization**: busy runner-seconds divided by online runner-seconds over the window, for the fleet and per machine. Machine samples are kept 7 days, so sample-based numbers (utilization, available runner minutes, peak hour) cover at most the last 7 days.
-- **Queue time**: from GitHub creating a job to a runner picking it up, p50 and p95, overall and per label set.
+- **Queue time**: from GitHub creating a job to a runner picking it up, p50 and p95 overall and per label set, and p99 overall. The Overview goes back 14 and 30 days (90 once job history reaches back 60 days), and from 14 days shows the queue time per day: median, 95th and 99th percentile, with a gap for a day without jobs. Job records are kept indefinitely; a window that starts before the first job says where job history starts.
 - **Duration**: from a job starting to completing; running jobs are shown separately and skipped jobs are left out.
 - **Benchmarks**: for one job, the median and p90 duration of successful runs on each machine (at least 3 runs), and each machine's ratio to the fastest.
 - **Capacity (an estimate)**: merges per day, runner minutes per merge, runner minutes available per day, load at a target merge rate, headroom in merges per day before load reaches 70 %, peak-hour utilization, and workflow wall time p95 (first job created to last job completed) for your busiest pull request workflow. Merges per day is a proxy: distinct commits pushed to each watched repo's default branch, so a direct push counts too.
+- **Fleet minutes**: job minutes (start to completion) that ran on your fleet in the window, beside the minutes outside it and their share; fleet + outside is every runner minute of the window.
 - **Hosted and other minutes**: job minutes from watched repos that ran outside your fleet, on GitHub-hosted runners or on runners Agent Smith cannot see. "Hosted" is a heuristic (the job ran in GitHub's default hosted runner group; larger hosted runners in custom groups can be missed); "other" means unclassified, such as a runner Agent Smith does not see.
 
 ## Security model
@@ -278,7 +328,7 @@ agentsmith server init [--tailscale | --listen ADDR] [--public-url URL] [--insec
                        [--password-stdin | --password-file F] [--json]
 agentsmith server [run] [--data-dir DIR] [--listen ADDR] [--tls-cert F --tls-key F] [--demo]
 agentsmith server passwd [--password-stdin | --password-file F]
-agentsmith server token create [--short] [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels a,b --runner-count N --no-default-labels] [--json]
+agentsmith server token create [--short] [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels as-<slug>,role --runner-count N] [--json]
 agentsmith server api-token create --name NAME [--expires 30d|90d|365d] [--json] | list [--json] | revoke ID
 agentsmith server github set-token [--provision] [--token-file F]   # else stdin
 agentsmith server watch add|remove|list [owner/repo]
@@ -311,7 +361,7 @@ agentsmith version [--features]
 | `agent [run]` | Runs the agent: stats, runner discovery, heartbeats, managed-runner keeper. |
 | `agent provision allow\|deny OWNER\|OWNER/REPO`, `agent provision list` | The root-owned allowlist of repos (or whole owners) whose runner orders from the dashboard this machine accepts (SPEC.md §3.5). `allow` and `deny` need root; `list` prints it. The installer's `--provision-allow LIST` does the same while joining. |
 | `runner list` | Lists the runners on this machine. |
-| `runner add --repo o/r [--labels a,b] [--no-default-labels] [--count N] [--token -]` | Downloads, verifies and registers a managed runner. Refuses to run as root. |
+| `runner add --repo o/r [--labels as-<slug>,role] [--count N] [--token -]` | Downloads, verifies and registers a managed runner named `<os>-<arch>-<n>`, with GitHub's default labels. Refuses to run as root. |
 | `runner remove NAME [--token -] [--force]` | Stops, unregisters (with a removal token) and deletes a managed runner. Refuses while it is busy unless `--force`. |
 | `runner observe ROOT --name NAME [--repo o/r] [--id N]` | Names a runner the agent cannot identify on its own; `--id` is its GitHub runner id. |
 | `service install\|uninstall\|status server\|agent [--user USER]` | Manages the launchd or systemd service. As root it installs a system service running as `USER`; otherwise a per-user service. |

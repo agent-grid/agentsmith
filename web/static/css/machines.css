@@ -189,3 +189,40 @@ tr.row-new > td { animation: row-new 4s ease-out; }
 .fleet-make .fleet-step > h3:first-child { display: none; }
 .status-stack.end { align-items: flex-end; }
 .status-stack.end .runners-note { max-width: 7.5em; white-space: normal; text-align: right; line-height: 1.25; }
+
+/* Run this repo on my fleet: the jobs that could land on the new runners */
+.fleet-matches h4 { margin: 12px 0 6px; }
+.fleet-match-list { margin: 0 0 6px; padding-left: 18px; font-size: 13px; }
+.fleet-match-list li.release strong, .fleet-release-word { color: var(--as-fail); }
+.msg.warn.fleet-release { display: block; margin-top: 8px; padding: 8px 10px; font-size: 13px; line-height: 1.45;
+  border: 1px solid var(--as-fail); border-radius: var(--as-radius); background: color-mix(in srgb, var(--as-fail) 8%, transparent); }
+.msg.warn.fleet-release svg { color: var(--as-fail); vertical-align: -2px; }
+.fleet-ack-release { margin-top: 6px; font-weight: 600; }
+/* Machine pressure (SPEC.md §6): swap under the RAM value. */
+.trend-cell:has(.trend-sub) { flex-wrap: wrap; row-gap: 0; }
+.trend-sub { flex-basis: 100%; text-align: right; font-size: 11px; line-height: 1.2; }
+.jobs-slow { white-space: normal; max-width: 11em; display: inline-block; line-height: 1.3; }
+.jobs-slow .pill, .jobs-slow .pill .word { white-space: normal; align-items: flex-start; }
+
+/* Runner orders (#192): commands in the tip wrap so the repo and role are
+   visible before Copy; the Machines row line stays short and wraps. */
+.infotip-pop:has(.orders-help) { max-width: 420px; }
+.orders-help { display: flex; flex-direction: column; gap: 6px; }
+.orders-help .copybox-text { white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: visible; font-size: 12px; }
+.runner-orders { white-space: normal; max-width: 220px; }
+.consent-then { margin-top: 4px; }
+
+.machine-job-report p { margin: 0; }
+.machine-job-stats { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 8px 0; }
+.machine-job-stats dd { margin: 0; font-weight: 600; }
+.machine-job-compact-result { display: none; }
+@media (max-width: 520px) {
+  .machine-job-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+  .machine-job-stats div:first-child { grid-column: 1 / -1; }
+  .machine-jobs-table table.t { table-layout: fixed; }
+  .machine-jobs-table table.t :is(th, td) { padding-inline: 6px; }
+  .machine-jobs-table table.t :is(th, td):nth-child(n + 3) { display: none; }
+  .machine-jobs-table table.t td:is(.trunc, .num) { white-space: normal; overflow-wrap: anywhere; }
+  .machine-job-compact-result { display: block; margin-top: 3px; }
+  .machine-job-compact-result .pill { gap: 4px; white-space: normal; }
+}

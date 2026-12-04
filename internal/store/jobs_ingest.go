@@ -145,6 +145,9 @@ func (s *Store) SavePollJobs(ctx context.Context, repo string, run github.Run, j
 	if err := attributeJobs(ctx, tx, "run_id=?", run.ID, now); err != nil {
 		return err
 	}
+	if err := resolveWindowsServiceJobs(ctx, tx, now, windowsRunScope, run.ID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE runs SET jobs_synced_updated_at=?,jobs_synced_attempt=?
 		WHERE id=? AND updated_at=? AND run_attempt=?`, run.Updated.Unix(), attempt, run.ID, run.Updated.Unix(), attempt); err != nil {
 		return err
@@ -187,10 +190,13 @@ func (s *Store) RetryAttribution(ctx context.Context, machineID string, now time
 	if machineID == "" {
 		return nil
 	}
-	return resolveJobs(ctx, s.DB, " INDEXED BY jobs_by_created", `j.created_at>=? AND (
+	if err := resolveJobs(ctx, s.DB, " INDEXED BY jobs_by_created", `j.created_at>=? AND (
 		j.runner_id IN (SELECT github_runner_id FROM runners WHERE machine_id=? AND github_runner_id IS NOT NULL)
 		OR j.runner_name IN (SELECT name FROM runners WHERE machine_id=? AND name<>''))`,
-		now, now.Add(-72*time.Hour).Unix(), machineID, machineID)
+		now, now.Add(-72*time.Hour).Unix(), machineID, machineID); err != nil {
+		return err
+	}
+	return resolveWindowsServiceJobs(ctx, s.DB, now, windowsMachineScope, machineID)
 }
 
 func attributeJobs(ctx context.Context, db pollRunExecutor, where string, arg any, now time.Time) error {
@@ -210,6 +216,7 @@ func resolveJobs(ctx context.Context, db pollRunExecutor, index, where string, n
 	    (j.runner_id=r.github_runner_id OR (j.runner_name<>'' AND j.runner_name=r.name))
 	  JOIN machines m ON m.id=r.machine_id AND m.revoked_at IS NULL
 	  WHERE (lower(r.scope)=j.repo OR lower(r.scope)=substr(j.repo,1,instr(j.repo,'/')-1))
+	    AND NOT `+legacyWindowsServiceHint("r", "m")+`
 	    AND (j.runner_id=r.github_runner_id OR (j.runner_name<>'' AND j.runner_name=r.name AND m.last_seen_at>=?))
 	), resolved AS MATERIALIZED (
 	  SELECT id, CASE
@@ -246,6 +253,11 @@ func (s *Store) SaveGitHubRunners(ctx context.Context, repo string, runners []gi
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO gh_runners(repo,id,name,os,status,busy,labels_json,seen_at)
 		 VALUES (?,?,?,?,?,?,?,?)`, repo, runner.ID, runner.Name, runner.OS, runner.Status, runner.Busy, jobLabels(labels), now.Unix()); err != nil {
+			return err
+		}
+	}
+	if len(runners) > 0 {
+		if err := resolveWindowsServiceJobs(ctx, tx, now, windowsRepoScope, repo); err != nil {
 			return err
 		}
 	}

@@ -10,11 +10,16 @@ import (
 )
 
 func Percentile(values []float64, quantile float64) *float64 {
+	values = slices.Clone(values)
+	slices.Sort(values)
+	return SortedPercentile(values, quantile)
+}
+
+// SortedPercentile interpolates over values already sorted in ascending order.
+func SortedPercentile(values []float64, quantile float64) *float64 {
 	if len(values) == 0 {
 		return nil
 	}
-	values = slices.Clone(values)
-	slices.Sort(values)
 	rank := float64(len(values)-1) * quantile
 	lower, upper := int(math.Floor(rank)), int(math.Ceil(rank))
 	value := values[lower] + (values[upper]-values[lower])*(rank-float64(lower))
@@ -51,9 +56,23 @@ func (p *Population) Add(job api.Job) {
 func (p Population) Summary() api.JobSummary {
 	return api.JobSummary{
 		Count: p.Count, SuccessPct: Percent(float64(p.Success), float64(p.Decided)), Minutes: p.Seconds / 60,
-		QueueP50S: Percentile(p.Queues, .50), QueueP95S: Percentile(p.Queues, .95),
+		QueueP50S: Percentile(p.Queues, .50), QueueP95S: Percentile(p.Queues, .95), QueueP99S: Percentile(p.Queues, .99),
 		DurationP50S: Percentile(p.Durations, .50), DurationP95S: Percentile(p.Durations, .95),
+		DurationMeanS: Mean(p.Durations),
 	}
+}
+
+// Mean is the arithmetic mean, nil for no values.
+func Mean(values []float64) *float64 {
+	if len(values) == 0 {
+		return nil
+	}
+	var sum float64
+	for _, v := range values {
+		sum += v
+	}
+	mean := sum / float64(len(values))
+	return &mean
 }
 
 func Percent(n, d float64) *float64 {

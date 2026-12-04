@@ -245,7 +245,9 @@ func (s *Server) buildMachine(ctx context.Context, m store.MachineRow, rc store.
 
 // handleMachines: GET /api/ui/machines.
 func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
-	ctx, now := r.Context(), s.Now()
+	ctx, done := s.withSteps(r.Context(), "machines")
+	defer done()
+	now := s.Now()
 	rows, err := s.Store.ListMachines(ctx)
 	if err != nil {
 		s.internalError(w, r, err)
@@ -271,11 +273,26 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 	}
 	// Honest capacity per machine (SPEC.md §7 "Waiting jobs"): reserved
 	// runners, and idle ones that can take none of the jobs waiting now.
+	step(ctx, "machine_rows")
 	wait, err := s.waitingPicture(ctx, now, repos...)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}
+	step(ctx, "waiting")
+	// Pressure and slow jobs per row (SPEC.md §6 "Machine pressure").
+	alerts, _, err := s.machineAlerts(ctx, now)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	step(ctx, "machine_alerts")
+	consent, err := s.consentData(ctx)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	step(ctx, "consent")
 	out := api.List[api.Machine]{Items: []api.Machine{}}
 	for _, m := range rows {
 		mm, err := s.buildMachine(ctx, m, counts[m.ID], now)
@@ -287,9 +304,12 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 			serves := serving[m.ID]
 			mm.ServesFilter = &serves
 		}
+		mm.RunnerOrders = consent.of(m, suggestionFor(wait, m.ID))
 		if mm.Status != api.MachineOffline {
 			mm.Runners.Reserved, mm.IdleCantTake, mm.ReservedLabels = wait.machRes[m.ID], wait.machine[m.ID], wait.machLbl[m.ID]
+			mm.Waiting = wait.machWait[m.ID]
 		}
+		mm.Alerts = alertsFor(alerts, m.ID)
 		out.Items = append(out.Items, mm)
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -317,6 +337,22 @@ func (s *Server) machineOr404(w http.ResponseWriter, r *http.Request) (api.Machi
 		s.internalError(w, r, err)
 		return api.Machine{}, false
 	}
+	step(ctx, "machine")
+	consent, err := s.consentData(ctx)
+	if err != nil {
+		s.internalError(w, r, err)
+		return api.Machine{}, false
+	}
+	step(ctx, "consent")
+	// The same suggestion as the Overview and Machines (fleet-wide: no
+	// project filter on a machine page).
+	wait, err := s.waitingPicture(ctx, now)
+	if err != nil {
+		s.internalError(w, r, err)
+		return api.Machine{}, false
+	}
+	step(ctx, "waiting")
+	m.RunnerOrders = consent.of(row, suggestionFor(wait, row.ID))
 	return m, true
 }
 
@@ -326,12 +362,17 @@ func (s *Server) handleMachineDetail(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	ctx, done := s.withSteps(r.Context(), "machine "+win)
+	defer done()
+	r = r.WithContext(ctx)
 	m, ok := s.machineOr404(w, r)
 	if !ok {
 		return
 	}
-	ctx := r.Context()
-	series, err := s.Store.SeriesBuckets(ctx, m.ID, s.Now().Add(-d), bucketFor(d), m.Host.MemTotal)
+	// ctx is the request's, with its step timer.
+	now := s.Now()
+	from := now.Add(-d)
+	series, err := s.Store.SeriesBuckets(ctx, m.ID, from, bucketFor(d), m.Host.MemTotal)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -341,9 +382,16 @@ func (s *Server) handleMachineDetail(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
+	step(ctx, "machine_runners")
+	recent, stats, err := s.machineJobHistory(ctx, m.ID, from, now)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	step(ctx, "machine_jobs")
 	writeJSON(w, http.StatusOK, api.MachineDetail{
 		Machine: m, Window: win, Series: series, RunnerList: runners,
-		RecentJobs: []api.Job{}, // filled by the jobs half once it exposes a per-machine query
+		RecentJobs: recent, JobStats: stats,
 	})
 }
 
@@ -358,7 +406,7 @@ func (s *Server) handleMachinePatch(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "display_name must be 1–%d bytes", maxString)
 		return
 	}
-	err := s.Store.RenameMachine(r.Context(), r.PathValue("id"), name)
+	err := s.Store.RenameMachine(r.Context(), r.PathValue("id"), name, store.DrainActor{Actor: store.ActorDashboard, IP: clientIP(r)})
 	if errors.Is(err, store.ErrNotFound) {
 		notFound(w)
 		return

@@ -86,8 +86,8 @@ type EnrollResponse struct {
 // RunnerSpec asks for managed runners on the joining machine.
 type RunnerSpec struct {
 	Repo            string   `json:"repo"`                        // "owner/repo"; must be on the watch list
-	Labels          []string `json:"labels,omitempty"`            // custom labels
-	NoDefaultLabels bool     `json:"no_default_labels,omitempty"` // drop self-hosted/OS/arch labels
+	Labels          []string `json:"labels,omitempty"`            // as-<slug> rule labels and at most one role label ("agentsmith" still accepted); added to GitHub's defaults
+	NoDefaultLabels bool     `json:"no_default_labels,omitempty"` // refused: new runners keep self-hosted/OS/arch (SPEC.md §3.2)
 	Count           int      `json:"count,omitempty"`             // default 1, max 8
 }
 
@@ -119,16 +119,18 @@ type Sample struct {
 
 // RunnerState is one GitHub Actions runner as seen by the agent.
 type RunnerState struct {
-	RootHash       string   `json:"root_hash"`                  // first 12 hex of sha256(abs runner root); stable key
-	Name           string   `json:"name,omitempty"`             // runner name; empty when it could not be determined
-	Scope          string   `json:"scope,omitempty"`            // "owner/repo" or "org"
-	GitHubRunnerID int64    `json:"github_runner_id,omitempty"` // .runner agentId when readable
-	Listener       bool     `json:"listener"`                   // Runner.Listener process alive
-	Busy           bool     `json:"busy"`                       // Runner.Worker child alive
-	Managed        bool     `json:"managed"`                    // created by agentsmith
-	Failing        bool     `json:"failing,omitempty"`          // keeper gave up restarting
-	Version        string   `json:"version,omitempty"`          // managed runners only
-	Labels         []string `json:"labels,omitempty"`           // managed runners only (agent knows what it set)
+	IdentitySource   string   `json:"identity_source,omitempty"`    // "service", "config", or "observe"
+	ServiceScopeHint string   `json:"service_scope_hint,omitempty"` // flattened repository slug from Windows SCM
+	RootHash         string   `json:"root_hash"`                    // first 12 hex of sha256(abs runner root); stable key
+	Name             string   `json:"name,omitempty"`               // runner name; empty when it could not be determined
+	Scope            string   `json:"scope,omitempty"`              // "owner/repo" or "org"
+	GitHubRunnerID   int64    `json:"github_runner_id,omitempty"`   // .runner agentId when readable
+	Listener         bool     `json:"listener"`                     // Runner.Listener process alive
+	Busy             bool     `json:"busy"`                         // Runner.Worker child alive
+	Managed          bool     `json:"managed"`                      // created by agentsmith
+	Failing          bool     `json:"failing,omitempty"`            // keeper gave up restarting
+	Version          string   `json:"version,omitempty"`            // managed runners only
+	Labels           []string `json:"labels,omitempty"`             // managed runners only (agent knows what it set)
 	// Set only while the agent holds a drain instruction (SPEC.md §3.4).
 	Drain       string     `json:"drain,omitempty"`        // RunnerJob … RunnerWrapper
 	SignalledAt *time.Time `json:"signalled_at,omitempty"` // time of the stop reservation
@@ -191,6 +193,11 @@ type ProvisionCapability struct {
 	// it names; the agent checks again.
 	Allow   []string          `json:"allow"`
 	Reports []ProvisionReport `json:"reports"` // [] when there is nothing to report
+	// Roles: the role labels this machine accepts from orders, per Allow
+	// entry, from the same root-owned file ("ci" for an entry that names
+	// none; SPEC.md §3.5). Absent from agents before role labels: the
+	// server sends them no orders that carry a role.
+	Roles map[string][]string `json:"roles,omitempty"`
 }
 
 // ProvisionReport states, report-side, for ProvisionReport.State.
@@ -221,15 +228,16 @@ const (
 )
 
 // ProvisionOrder is one order for this machine (SPEC.md §3.5). The agent
-// builds the runner URL from Repo, names runners and directories itself and
-// takes only the closed label list, so an order carries no URL or name to
-// create.
+// builds the runner URL from Repo, names runners and directories itself
+// (<os>-<arch>-<n> from its own platform, n from RunnerIndexes) and takes
+// only the closed label list, so an order carries no URL or name to create.
 type ProvisionOrder struct {
 	ID                string    `json:"id"`                           // random, 128 bits, hex
 	Kind              string    `json:"kind"`                         // ProvisionAdd | ProvisionRemove
 	Repo              string    `json:"repo"`                         // owner/repo
 	Count             int       `json:"count,omitempty"`              // add: 1–8
-	Labels            []string  `json:"labels,omitempty"`             // add: "agentsmith" and "as-<slug>" only
+	Labels            []string  `json:"labels,omitempty"`             // add: "as-<slug>" rule labels and at most one role label (e.g. "overflow-ci"); "agentsmith" from older servers is still accepted
+	RunnerIndexes     []int     `json:"runner_indexes,omitempty"`     // add: n for each runner <os>-<arch>-<n>, Count distinct values in 1–9999; absent from older servers
 	RunnerName        string    `json:"runner_name,omitempty"`        // remove: one runner this agent created by an order
 	RegistrationToken string    `json:"registration_token,omitempty"` // add: until the first report
 	RemovalToken      string    `json:"removal_token,omitempty"`      // remove: until the first report
@@ -393,7 +401,21 @@ type Counts struct {
 }
 
 type Overview struct {
-	Window         string     `json:"window"`
+	Window string `json:"window"`
+	// Windows are the windows the Overview offers now (SPEC.md §7): 1h,
+	// 24h, 7d, 14d and 30d, and 90d once job history reaches back 60 days.
+	Windows []string `json:"windows"`
+	// SampleWindow is the span the sample-based fields cover: utilization,
+	// coverage and the timeseries. Machine samples are kept 7 days, so for
+	// a longer window it is "7d" (the last 7 days), else the window itself.
+	SampleWindow string `json:"sample_window"`
+	// HistoryStart is when the oldest job record was created (under a
+	// project filter, the oldest of those repos); null with no jobs. A
+	// window that starts before it holds less job history than its name.
+	HistoryStart *time.Time `json:"history_start"`
+	// QueueTrend is the daily queue time over the whole window, for
+	// windows of 14 days and more; empty for shorter ones (SPEC.md §5.2).
+	QueueTrend     []QueueDay `json:"queue_trend"`
 	Machines       Counts     `json:"machines"`
 	Runners        Counts     `json:"runners"`
 	Jobs           JobSummary `json:"jobs"`            // jobs that ran on the fleet
@@ -403,12 +425,16 @@ type Overview struct {
 	OtherMinutes   float64    `json:"other_minutes"`   // ran_on = other
 	// Providers is minutes and jobs per provider outside the fleet, in
 	// provider display order, providers with no jobs left out.
-	Providers  []ProviderUsage `json:"providers"`
-	Running    []Job           `json:"running"`
-	Recent     []Job           `json:"recent"`
-	Timeseries []OverviewPt    `json:"timeseries"`
-	GitHub     GitHubStatus    `json:"github"`
-	Agents     AgentCounts     `json:"agents"` // drift and refusals; revoked machines left out
+	Providers []ProviderUsage `json:"providers"`
+	// RunnerMinutes splits the window's job minutes between the fleet and
+	// every runner outside it, from the same job durations as Providers;
+	// Total is Fleet + Outside.
+	RunnerMinutes RunnerMinutes `json:"runner_minutes"`
+	Running       []Job         `json:"running"`
+	Recent        []Job         `json:"recent"`
+	Timeseries    []OverviewPt  `json:"timeseries"`
+	GitHub        GitHubStatus  `json:"github"`
+	Agents        AgentCounts   `json:"agents"` // drift and refusals; revoked machines left out
 	// Draining lists every machine with a drain, by name (SPEC.md §3.4).
 	Draining []DrainSummary `json:"draining"`
 	// Exposed lists repos with runners Agent Smith's orders created that
@@ -417,6 +443,9 @@ type Overview struct {
 	Exposed []RepoExposure `json:"exposed"`
 	// Setup is the Get started checklist (SPEC.md §3.5).
 	Setup SetupState `json:"setup"`
+	// MachineAlerts: machines under pressure or whose jobs got slow
+	// (SPEC.md §6 "Machine pressure"), worst first; fleet-wide.
+	MachineAlerts []MachineAlert `json:"machine_alerts"`
 	// Repos is the project filter applied (SPEC §7.1), absent for all.
 	// FleetWide lists the fields the filter doesn't narrow.
 	Repos     []string `json:"repos,omitempty"`
@@ -466,6 +495,169 @@ type WaitingGroup struct {
 	Eligible     int `json:"eligible"`
 	EligibleBusy int `json:"eligible_busy"`
 	Possible     int `json:"possible"`
+	// Why they wait (SPEC.md §7 "Waiting jobs"). Ask: what the labels ask
+	// for. Cause: one Waiting* code. Matching: per machine, the online
+	// runners that can take them and whether that machine is under
+	// pressure. Idle: every idle runner that can't take them, grouped by
+	// reason and by what it is. Absent for a hosted or unlabelled group.
+	Ask *WaitingAsk `json:"ask,omitempty"`
+	// ReservedPossible: matching org runners (possible) with a reserved
+	// label, per machine; a flag like WaitingMachine.reserved.
+	ReservedPossible []WaitingReserved `json:"reserved_possible,omitempty"`
+	Cause            string            `json:"cause,omitempty"`
+	Matching         []WaitingMachine  `json:"matching,omitempty"`
+	Idle             []WaitingIdle     `json:"idle,omitempty"`
+	// Consent: idle online machines that could host runners for this group
+	// (platform fits, no reserved runner, not under pressure, under the
+	// managed-runner limit) but don't take runner orders for its repo and
+	// role yet, with the on-machine command that would allow them.
+	Consent []WaitingConsent `json:"consent,omitempty"`
+}
+
+// Consent reasons (WaitingConsent.reason).
+const (
+	ConsentProvisionOff = "provision_off"    // the machine takes no runner orders
+	ConsentRepo         = "repo_not_allowed" // it takes orders, not for this repo
+	ConsentRole         = "role_not_allowed" // for this repo, not with this role
+	// ConsentRolesFull: it would need this role, but already lists the
+	// maximum of 8 roles for the repo; no command.
+	ConsentRolesFull = "roles_full"
+)
+
+// WaitingConsent is one machine that could host the group's runners once
+// a person at the machine allows it.
+type WaitingConsent struct {
+	MachineID string `json:"machine_id"`
+	Machine   string `json:"machine"`
+	Reason    string `json:"reason"` // Consent*
+	Role      string `json:"role"`
+	Command   string `json:"command"` // sudo agentsmith agent provision allow OWNER/REPO --labels …
+}
+
+// Waiting causes (WaitingGroup.cause), one per group.
+const (
+	WaitingHosted    = "hosted"         // GitHub-hosted labels: no fleet runner takes it
+	WaitingNoLabels  = "labels_unknown" // its labels are not known yet
+	WaitingNoMatch   = "no_match"       // no online runner matches
+	WaitingOrgOnly   = "org_only"       // only org runners match: group access unknown
+	WaitingIdleMatch = "idle_match"     // a matching runner is idle: GitHub should start one soon
+	WaitingBusy      = "busy"           // every matching runner is busy
+	WaitingSaturated = "saturated"      // every matching runner is busy and a machine of theirs is under pressure
+)
+
+// Machine pressure codes (WaitingMachine.pressure, MachineWaiting.pressure).
+const (
+	PressureDisk   = "disk_full"   // disk at or above 90%
+	PressureMemory = "memory_swap" // memory at or above 90% and at least 1 GiB of swap in use
+	PressureLoad   = "load_high"   // 5-minute load above 100% of its cores
+)
+
+// WaitingAsk is what a waiting group's labels ask for, in GitHub's label
+// words: os ("macOS", "Linux", "Windows") and arch ("X64", "ARM64", "ARM"),
+// "" when the labels name none, and the labels beyond self-hosted, OS and
+// arch.
+type WaitingAsk struct {
+	OS     string   `json:"os,omitempty"`
+	Arch   string   `json:"arch,omitempty"`
+	Labels []string `json:"labels"`
+}
+
+// WaitingMachine is one machine with online runners that match a waiting
+// group, and its latest pressure.
+type WaitingMachine struct {
+	MachineID string   `json:"machine_id"`
+	Machine   string   `json:"machine"`
+	Runners   int      `json:"runners"`
+	Busy      int      `json:"busy"`
+	Pressure  []string `json:"pressure"` // Pressure* codes; empty when none
+	// Reserved: of Runners, those with a reserved label (release-only).
+	// GitHub gives them these jobs too; a flag, never a change to counts or
+	// cause. ReservedLabels names the labels.
+	Reserved       int      `json:"reserved,omitempty"`
+	ReservedLabels []string `json:"reserved_labels,omitempty"`
+	DiskPct        *float64 `json:"disk_pct,omitempty"`
+	MemPct         *float64 `json:"mem_pct,omitempty"`
+	SwapUsed       *uint64  `json:"swap_used,omitempty"` // bytes
+	LoadPct        *float64 `json:"load_pct,omitempty"`  // 5-minute load ÷ cores × 100
+}
+
+// WaitingReserved is a machine's matching org runners with a reserved label.
+type WaitingReserved struct {
+	MachineID string   `json:"machine_id"`
+	Machine   string   `json:"machine"`
+	Runners   int      `json:"runners"`
+	Labels    []string `json:"labels"`
+}
+
+// WaitingIdle is idle runners that can't take a waiting group, by reason
+// (routing Why* codes other than can_take: other_repo, wrong_platform,
+// missing_labels, release_only, org_runner) and what they are: OS and arch
+// (a known label word, else ""),
+// with the repo or org they are registered to (other_repo), the labels
+// they lack (missing_labels) or their reserved label (release_only).
+type WaitingIdle struct {
+	Reason        string   `json:"reason"`
+	Runners       int      `json:"runners"`
+	OS            string   `json:"os"`
+	Arch          string   `json:"arch"`
+	Scope         string   `json:"scope,omitempty"`
+	Missing       []string `json:"missing,omitempty"`
+	ReservedLabel string   `json:"reserved_label,omitempty"`
+}
+
+// MachineWaiting is Machine.waiting: the machine's part in the jobs waiting
+// now. Match counts its online runners that can take a waiting group (and
+// of those, busy), with its pressure; Idle its idle runners that can take
+// none, grouped as in WaitingGroup.idle against the oldest waiting group
+// each is registered for (else the oldest).
+type MachineWaiting struct {
+	MatchRunners int           `json:"match_runners"`
+	MatchBusy    int           `json:"match_busy"`
+	Pressure     []string      `json:"pressure"`
+	Idle         []WaitingIdle `json:"idle"`
+}
+
+// Machine alert kinds (MachineAlert.kind), the same codes as MCP
+// what_needs_attention.
+const (
+	AlertDiskFull       = "disk_full"       // agent-reported disk ≥ 90% (critical ≥ 95%)
+	AlertMemoryPressure = "memory_pressure" // agent-reported memory ≥ 90% with ≥ 1 GiB swap, sustained
+	AlertJobsSlow       = "jobs_slow"       // job p50 on this machine over 2× its 7-day baseline (GitHub job data)
+)
+
+// Machine alert hints (MachineAlert.hint): what to do, one per kind.
+const (
+	HintDiskFull       = "Free space or clear runner work dirs."
+	HintMemoryPressure = "Run fewer runners or add memory."
+	HintJobsSlow       = "Check disk, swap and load on this machine."
+)
+
+// MachineAlert is one machine problem (SPEC.md §6 "Machine pressure").
+// Disk and memory alerts come only from a sample newer than the offline
+// threshold: an offline machine has only its offline row.
+// Severity is "warning" or "critical". Disk and memory numbers are
+// agent-reported; the jobs_slow numbers come from GitHub's job records.
+type MachineAlert struct {
+	Kind      string     `json:"kind"`
+	Severity  string     `json:"severity"`
+	MachineID string     `json:"machine_id"`
+	Machine   string     `json:"machine"`
+	Since     *time.Time `json:"since,omitempty"`
+	// LastAt: the sample the disk or memory alert rests on; a duration is
+	// Since to LastAt, never to now.
+	LastAt   *time.Time `json:"last_at,omitempty"`
+	DiskPct  *float64   `json:"disk_pct,omitempty"`
+	DiskFree *uint64    `json:"disk_free,omitempty"` // bytes
+	MemPct   *float64   `json:"mem_pct,omitempty"`
+	SwapUsed *uint64    `json:"swap_used,omitempty"` // bytes
+	// jobs_slow: p50 job duration in the last 6 h and in the 7 days
+	// before, the job counts, and p50 ÷ baseline.
+	P50S         *float64 `json:"p50_s,omitempty"`
+	BaselineP50S *float64 `json:"baseline_p50_s,omitempty"`
+	Jobs         int      `json:"jobs,omitempty"`
+	BaselineJobs int      `json:"baseline_jobs,omitempty"`
+	Factor       *float64 `json:"factor,omitempty"`
+	Hint         string   `json:"hint"` // Hint* text
 }
 
 // SetupState is Overview.setup: the four Get started steps. Done is stored
@@ -528,6 +720,15 @@ type Release struct {
 	UpgradeCommand  string   `json:"upgrade_command,omitempty"`
 }
 
+// RunnerMinutes is job minutes (completed − started) of the jobs created in
+// a window that a runner picked up: on this fleet, and outside it (every
+// other provider). Total = Fleet + Outside.
+type RunnerMinutes struct {
+	Fleet   float64 `json:"fleet"`
+	Outside float64 `json:"outside"`
+	Total   float64 `json:"total"`
+}
+
 // ProviderUsage is one Overview.providers entry.
 type ProviderUsage struct {
 	Provider string  `json:"provider"` // Provider*
@@ -542,8 +743,12 @@ type JobSummary struct {
 	Minutes      float64  `json:"minutes"`
 	QueueP50S    *float64 `json:"queue_p50_s"`
 	QueueP95S    *float64 `json:"queue_p95_s"`
+	QueueP99S    *float64 `json:"queue_p99_s"`
 	DurationP50S *float64 `json:"duration_p50_s"`
 	DurationP95S *float64 `json:"duration_p95_s"`
+	// DurationMeanS is the mean over the same jobs as the duration
+	// percentiles; null when none has a duration, never 0.
+	DurationMeanS *float64 `json:"duration_mean_s"`
 }
 
 // OverviewPt is one time bucket (1 min for 1h, 5 min for 24h, 1 h for 7d).
@@ -551,6 +756,22 @@ type JobSummary struct {
 // runner sample in the bucket (none added yet, all offline, drained or with
 // unknown counts); 0 means sampled and nothing busy or online. Unknown is
 // null, never 0.
+// QueueDay is one UTC day of Overview.queue_trend. Both counts are fleet
+// jobs. N, P50S, P95S and P99S: the queue time of the fleet jobs created
+// that day that have started (the population of the Overview's queue tile);
+// the percentiles are null when N is 0, a gap, never 0. JobsStarted: the
+// fleet jobs that started that day, whenever created. Partial: the day is
+// cut by the window's start or is today.
+type QueueDay struct {
+	Day         string   `json:"day"` // YYYY-MM-DD, UTC
+	JobsStarted int      `json:"jobs_started"`
+	N           int      `json:"n"`
+	P50S        *float64 `json:"p50_s"`
+	P95S        *float64 `json:"p95_s"`
+	P99S        *float64 `json:"p99_s"`
+	Partial     bool     `json:"partial,omitempty"`
+}
+
 type OverviewPt struct {
 	T             time.Time `json:"t"`
 	JobsStarted   int       `json:"jobs_started"`
@@ -605,13 +826,22 @@ type Machine struct {
 	IdleCantTake int `json:"idle_cant_take,omitempty"`
 	// ReservedLabels: the labels that make this machine's online runners
 	// reserved (Runners.reserved), distinct and sorted.
-	ReservedLabels []string  `json:"reserved_labels,omitempty"`
-	UtilizationPct *float64  `json:"utilization_pct"` // last 24 h
-	Agent          AgentInfo `json:"agent"`           // version, protocol, drift and refusal (§9.1)
+	ReservedLabels []string `json:"reserved_labels,omitempty"`
+	// Waiting: its part in the jobs waiting now (SPEC.md §7 "Waiting
+	// jobs"); absent when nothing self-hosted waits or it is offline.
+	Waiting *MachineWaiting `json:"waiting,omitempty"`
+	// Alerts: this machine's MachineAlerts (SPEC.md §6 "Machine pressure").
+	Alerts         []MachineAlert `json:"alerts,omitempty"`
+	UtilizationPct *float64       `json:"utilization_pct"` // last 24 h
+	Agent          AgentInfo      `json:"agent"`           // version, protocol, drift and refusal (§9.1)
 	// Drain is absent while the machine serves (SPEC.md §3.4). Returning is
 	// an undrain the agent has not reported yet.
 	Drain     *MachineDrain `json:"drain,omitempty"`
 	Returning bool          `json:"returning,omitempty"`
+	// RunnerOrders: whether the machine takes runner orders from the
+	// dashboard (SPEC.md §3.5), from its last heartbeat, with the on-machine
+	// command that allows them and the ones that undo it (SPEC.md §7).
+	RunnerOrders *RunnerOrders `json:"runner_orders,omitempty"`
 	// ServesFilter is set only with a project filter (SPEC §7.1): whether
 	// the machine serves one of the selected repos.
 	ServesFilter *bool `json:"serves_filter,omitempty"`
@@ -624,6 +854,47 @@ type Machine struct {
 	CPUSpark  []float64   `json:"cpu_spark"`
 	MemSpark  []float64   `json:"mem_spark"`
 	DiskSpark []float64   `json:"disk_spark"`
+}
+
+// RunnerOrders states (RunnerOrders.State).
+const (
+	RunnerOrdersOn     = "on"      // the root-owned allowlist names repos
+	RunnerOrdersOff    = "off"     // no allowlist: the machine takes no orders
+	RunnerOrdersRoot   = "root"    // the agent runs as root: it only watches runners
+	RunnerOrdersTooOld = "too_old" // the agent predates runner orders or role labels
+)
+
+// RunnerOrders is a machine's consent to runner orders (Machine.runner_orders).
+// The consent stays an on-machine root command; the dashboard only shows it.
+type RunnerOrders struct {
+	State string `json:"state"` // RunnerOrders*
+	// Allow: the allowlist entries and the role labels each accepts.
+	Allow []RunnerOrderEntry `json:"allow"`
+	// AllowCommand: sudo agentsmith agent provision allow OWNER/REPO
+	// --labels ci, always the repo form. Repo is the repo it names, ""
+	// when the command shows the OWNER/REPO placeholder.
+	AllowCommand string `json:"allow_command"`
+	Repo         string `json:"repo,omitempty"`
+	// DenyCommands undo it: one provision deny per allowlist entry.
+	DenyCommands []string `json:"deny_commands,omitempty"`
+	// Invalid: the machine reported an allowlist entry or role that fails
+	// the checks; the UI shows "machine reported an invalid entry" and no
+	// command built from it.
+	Invalid bool `json:"invalid,omitempty"`
+	// Role: the role the allow command adds. When jobs wait that this idle
+	// machine could take, the command, repo and role are the waiting
+	// group's consent suggestion (WaitingConsent), so the Machines tip and
+	// the Overview row always say the same; else ci for the natural repo.
+	Role string `json:"role,omitempty"`
+	// RolesFull: that suggestion would need a 9th role for the repo: no
+	// command, "already has the maximum of 8 roles for this repo".
+	RolesFull bool `json:"roles_full,omitempty"`
+}
+
+// RunnerOrderEntry is one allowlist entry ("owner/repo" or "owner").
+type RunnerOrderEntry struct {
+	Entry string   `json:"entry"`
+	Roles []string `json:"roles"`
 }
 
 type MachinePatch struct {
@@ -722,10 +993,22 @@ type DrainSummary struct {
 
 type MachineDetail struct {
 	Machine
-	Window     string     `json:"window"`
-	Series     []SamplePt `json:"series"`
-	RunnerList []Runner   `json:"runner_list"`
-	RecentJobs []Job      `json:"recent_jobs"`
+	Window     string          `json:"window"`
+	Series     []SamplePt      `json:"series"`
+	RunnerList []Runner        `json:"runner_list"`
+	RecentJobs []Job           `json:"recent_jobs"`
+	JobStats   MachineJobStats `json:"job_stats"`
+}
+
+// MachineJobStats covers attributed jobs that started in the selected window.
+// Only jobs with a valid completed duration contribute to the duration statistics.
+type MachineJobStats struct {
+	Started       int      `json:"started"`
+	Timed         int      `json:"timed"`
+	DurationMeanS *float64 `json:"duration_mean_s"`
+	DurationP50S  *float64 `json:"duration_p50_s"`
+	DurationP95S  *float64 `json:"duration_p95_s"`
+	DurationP99S  *float64 `json:"duration_p99_s"`
 }
 
 // SamplePt is one bucket of machine stats (averages unless noted).
@@ -890,7 +1173,11 @@ type BenchmarkCell struct {
 // Capacity is an estimate (SPEC.md §6). Sample-based numbers use at most the
 // last 7 days; Window echoes the effective window.
 type Capacity struct {
-	Window             string         `json:"window"`
+	Window string `json:"window"` // as requested
+	// EffectiveWindow is the span every number covers: Capacity is built
+	// from machine samples, kept 7 days, so a longer window is answered for
+	// its last 7 days and says so here ("7d"); else the window itself.
+	EffectiveWindow    string         `json:"effective_window"`
 	MergesPerDayTarget float64        `json:"merges_per_day_target"`
 	Fleet              CapacityPool   `json:"fleet"`
 	Pools              []CapacityPool `json:"pools"`                   // by OS

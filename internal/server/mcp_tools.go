@@ -29,7 +29,17 @@ const (
 )
 
 func (s *Server) mcpTools() []mcp.Tool {
-	return append(s.mcpFleetTools(), append(s.mcpJobTools(), s.mcpAttentionTool())...)
+	tools := append(s.mcpFleetTools(), append(s.mcpJobTools(), s.mcpAttentionTool())...)
+	// Every call times its steps; a slow one logs them (issue #189).
+	for i := range tools {
+		call, what := tools[i].Call, "mcp "+tools[i].Name
+		tools[i].Call = func(ctx context.Context, raw json.RawMessage) (any, int, error) {
+			ctx, done := s.withSteps(ctx, what)
+			defer done()
+			return call(ctx, raw)
+		}
+	}
+	return tools
 }
 
 func (s *Server) mcpFleetTools() []mcp.Tool {
@@ -38,11 +48,11 @@ func (s *Server) mcpFleetTools() []mcp.Tool {
 			Name:  "fleet_summary",
 			Title: "Fleet summary",
 			Heavy: true, // it counts what_needs_attention
-			Description: "Machines and runners by state, jobs in the window with success rate, utilization, queue p50/p95, " +
+			Description: "Machines and runners by state, jobs in the window with success rate, utilization, queue p50/p95/p99, " +
 				"hosted minutes, agent drift, draining machines and the GitHub sync state. Start here.",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
-				"window": mcp.WindowArg("24h", "1h", "24h", "7d", "14d", "30d").With("description",
-					"Time window; default 24h. 14d and 30d are answered for 7d, jobs included (the dashboard's overview window); the result echoes the window used."),
+				"window": mcp.WindowArg("24h", "1h", "24h", "7d", "14d", "30d", "90d").With("description",
+					"Time window; default 24h. Job numbers cover the whole window; utilization and coverage cover at most the last 7 days (sample_window), since machine samples are kept 7 days. history_start says where job history begins; 14d and longer add a daily queue_trend."),
 				"repos": mcpReposArg.With("description",
 					"Watched repos (owner/repo), at most 20: job numbers count only them; machine, runner and utilization numbers stay fleet-wide and are listed in fleet_wide."),
 			}),
@@ -123,10 +133,16 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 	if a.Window == "" {
 		a.Window = "24h"
 	}
-	window, d := a.Window, windows[a.Window]
-	if d > windows["7d"] {
-		window, d = "7d", windows["7d"]
+	window, d := a.Window, overviewWindows[a.Window]
+	// The overview and the attention count below (whose load check is a
+	// 7-day capacity) see one instant and share one 7-day sample read; the
+	// overview's window is cut from it (issue #189).
+	ctx = withRequestMemo(withSamplesMemo(s.withRequestNow(ctx)))
+	at := s.requestNow(ctx)
+	if _, err := s.jobSamples(ctx, at.Add(-windows["7d"]), at); err != nil {
+		return nil, 0, err
 	}
+	step(ctx, "shared_samples")
 	ov, err := s.computeOverview(ctx, window, d, repos...)
 	if err != nil {
 		return nil, 0, err
@@ -137,17 +153,25 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		Machines: mcpCounts(ov.Machines), Runners: mcpCounts(ov.Runners),
 		Jobs: mcp.JobStats{
 			Count: ov.Jobs.Count, SuccessPct: mcp.PctPtr(ov.Jobs.SuccessPct), Minutes: int64(math.Round(ov.Jobs.Minutes)),
-			QueueP50S: mcp.Seconds(ov.Jobs.QueueP50S), QueueP95S: mcp.Seconds(ov.Jobs.QueueP95S),
+			QueueP50S: mcp.Seconds(ov.Jobs.QueueP50S), QueueP95S: mcp.Seconds(ov.Jobs.QueueP95S), QueueP99S: mcp.Seconds(ov.Jobs.QueueP99S),
 			DurationP50S: mcp.Seconds(ov.Jobs.DurationP50S), DurationP95S: mcp.Seconds(ov.Jobs.DurationP95S),
+			DurationMeanS: mcp.Seconds(ov.Jobs.DurationMeanS),
 		},
 		UtilizationPct: mcp.PctPtr(ov.UtilizationPct), CoveragePct: mcp.Pct(ov.CoveragePct),
 		HostedMinutes: int64(math.Round(ov.HostedMinutes)), OtherMinutes: int64(math.Round(ov.OtherMinutes)),
+		RunnerMinutes: runnerMins(ov.RunnerMinutes),
 		Agents:        mcp.AgentDrift{Behind: ov.Agents.Behind, Ahead: ov.Agents.Ahead, Rejected: ov.Agents.Rejected},
 		Draining:      []mcp.DrainLine{},
 		GitHub:        mcpSync(ov.GitHub, now),
 		ServerVersion: api.Version,
 		Repos:         cleanRepos(ov.Repos),
 		FleetWide:     mcpFleetWide(ov.FleetWide),
+		SampleWindow:  ov.SampleWindow,
+		HistoryStart:  mcp.TimePtr(ov.HistoryStart),
+	}
+	for _, q := range ov.QueueTrend {
+		out.QueueTrend = append(out.QueueTrend, mcp.QueueDay{Day: q.Day, JobsStarted: q.JobsStarted, N: q.N,
+			P50S: mcp.Seconds(q.P50S), P95S: mcp.Seconds(q.P95S), P99S: mcp.Seconds(q.P99S), Partial: q.Partial})
 	}
 	// The overview's "configured" is the legacy poll token; the sync state
 	// uses the effective credential (an app connection counts).
@@ -491,6 +515,24 @@ func jobRow(j api.Job) mcp.JobRow {
 	}
 	if j.MachineID != "" {
 		out.Machine = &mcp.MachineRef{ID: j.MachineID, Name: mcp.Clean(j.MachineName)}
+	}
+	return out
+}
+
+// runnerMins follows the Overview card's rule (overview.js minutesSplit),
+// in whole seconds and integer math: minutes × 60 rounds back to the whole
+// seconds the durations were; shown minutes round half up, (s + 30) / 60, so
+// 30 s is 1 min; total is the sum of the shown parts; mostly_outside is
+// outside × 2 > total, never a float share; outside_pct is exact, for
+// display.
+func runnerMins(m api.RunnerMinutes) mcp.RunnerMins {
+	fs, os := int64(math.Round(m.Fleet*60)), int64(math.Round(m.Outside*60))
+	f, o := (fs+30)/60, (os+30)/60
+	out := mcp.RunnerMins{Fleet: f, Outside: o, Total: f + o}
+	if t := fs + os; t > 0 {
+		pct := float64(os) / float64(t) * 100
+		out.OutsidePct = mcp.PctPtr(&pct)
+		out.MostlyOutside = os*2 > t
 	}
 	return out
 }

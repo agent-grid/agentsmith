@@ -51,23 +51,25 @@ type ProvisionRequestRow struct {
 
 // ProvisionOrderRow is one order for one machine.
 type ProvisionOrderRow struct {
-	ID          string
-	RequestID   string
-	Repo        string
-	MachineID   string
-	Kind        string
-	Count       int
-	Labels      []string
-	RunnerName  string
-	State       string
-	RunnerNames []string
-	RunnerIDs   []int64
-	Error       string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-	ExpiresAt   time.Time
-	DeliveredAt *time.Time
-	ReportedAt  *time.Time
+	ID        string
+	RequestID string
+	Repo      string
+	MachineID string
+	Kind      string
+	Count     int
+	Labels    []string
+	// RunnerIndexes: add orders, the n of each <os>-<arch>-<n> runner.
+	RunnerIndexes []int
+	RunnerName    string
+	State         string
+	RunnerNames   []string
+	RunnerIDs     []int64
+	Error         string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	ExpiresAt     time.Time
+	DeliveredAt   *time.Time
+	ReportedAt    *time.Time
 }
 
 // ProvisionFact is what eligibility needs from a machine row beyond
@@ -75,7 +77,10 @@ type ProvisionOrderRow struct {
 type ProvisionFact struct {
 	Advertised bool     // the last heartbeat carried Heartbeat.provision
 	Allow      []string // its allowlist
-	Draining   bool     // drain_desired = drain (draining or drained)
+	// Roles: the role labels it accepts per allow entry; nil when the agent
+	// predates role labels.
+	Roles    map[string][]string
+	Draining bool // drain_desired = drain (draining or drained)
 }
 
 // provisionAudit is the fixed detail of a provision audit row: never a
@@ -104,7 +109,7 @@ func auditProvision(ctx context.Context, tx *sql.Tx, now time.Time, actor, actio
 }
 
 func storeProvisionAllow(ctx context.Context, tx *sql.Tx, machineID string, now time.Time, c *api.ProvisionCapability) error {
-	var v any // NULL
+	var v, roles any // NULL
 	if c != nil {
 		allow := c.Allow
 		if allow == nil {
@@ -115,14 +120,21 @@ func storeProvisionAllow(ctx context.Context, tx *sql.Tx, machineID string, now 
 			return err
 		}
 		v = string(raw)
+		if c.Roles != nil {
+			raw, err := json.Marshal(c.Roles)
+			if err != nil {
+				return err
+			}
+			roles = string(raw)
+		}
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE machines SET provision_allow_json = ? WHERE id = ? AND last_seen_at = ?`, v, machineID, Unix(now))
+	_, err := tx.ExecContext(ctx, `UPDATE machines SET provision_allow_json = ?, provision_roles_json = ? WHERE id = ? AND last_seen_at = ?`, v, roles, machineID, Unix(now))
 	return err
 }
 
 // ProvisionFacts returns each live machine's provision facts.
 func (s *Store) ProvisionFacts(ctx context.Context) (map[string]ProvisionFact, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id, provision_allow_json, drain_desired FROM machines WHERE revoked_at IS NULL`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, provision_allow_json, provision_roles_json, drain_desired FROM machines WHERE revoked_at IS NULL`)
 	if err != nil {
 		return nil, err
 	}
@@ -130,14 +142,20 @@ func (s *Store) ProvisionFacts(ctx context.Context) (map[string]ProvisionFact, e
 	out := map[string]ProvisionFact{}
 	for rows.Next() {
 		var id, desired string
-		var allow sql.NullString
-		if err := rows.Scan(&id, &allow, &desired); err != nil {
+		var allow, roles sql.NullString
+		if err := rows.Scan(&id, &allow, &roles, &desired); err != nil {
 			return nil, err
 		}
 		f := ProvisionFact{Draining: desired == "drain"}
 		if allow.Valid {
 			f.Advertised = true
 			_ = json.Unmarshal([]byte(allow.String), &f.Allow)
+		}
+		if roles.Valid {
+			_ = json.Unmarshal([]byte(roles.String), &f.Roles)
+			if f.Roles == nil {
+				f.Roles = map[string][]string{}
+			}
 		}
 		out[id] = f
 	}
@@ -250,9 +268,14 @@ func (s *Store) CreateProvisionRequest(ctx context.Context, c ProvisionCreate) e
 			return ErrProvisionOpen
 		}
 		ol, _ := json.Marshal(nonNilStrings(o.Labels))
-		if _, err := tx.ExecContext(ctx, `INSERT INTO provision_orders (id, request_id, repo, machine_id, kind, count, labels_json, runner_name, state,
-			created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			o.ID, req.ID, req.Repo, o.MachineID, o.Kind, o.Count, string(ol), o.RunnerName, api.ProvisionWaiting,
+		idx := o.RunnerIndexes
+		if idx == nil {
+			idx = []int{}
+		}
+		oi, _ := json.Marshal(idx)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO provision_orders (id, request_id, repo, machine_id, kind, count, labels_json, runner_indexes_json, runner_name, state,
+			created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			o.ID, req.ID, req.Repo, o.MachineID, o.Kind, o.Count, string(ol), string(oi), o.RunnerName, api.ProvisionWaiting,
 			Unix(req.CreatedAt), Unix(req.CreatedAt), Unix(o.ExpiresAt)); err != nil {
 			return err
 		}
@@ -277,19 +300,23 @@ func nonNilStrings(v []string) []string {
 	return v
 }
 
-const orderCols = `id, request_id, repo, machine_id, kind, count, labels_json, runner_name, state, runner_names_json, runner_ids_json, error,
+const orderCols = `id, request_id, repo, machine_id, kind, count, labels_json, runner_indexes_json, runner_name, state, runner_names_json, runner_ids_json, error,
 	created_at, updated_at, expires_at, delivered_at, reported_at`
 
 func scanOrder(sc interface{ Scan(...any) error }) (ProvisionOrderRow, error) {
 	var o ProvisionOrderRow
-	var labels, names, ids string
+	var labels, indexes, names, ids string
 	var created, updated, expires int64
 	var delivered, reported sql.NullInt64
-	if err := sc.Scan(&o.ID, &o.RequestID, &o.Repo, &o.MachineID, &o.Kind, &o.Count, &labels, &o.RunnerName, &o.State, &names, &ids, &o.Error,
+	if err := sc.Scan(&o.ID, &o.RequestID, &o.Repo, &o.MachineID, &o.Kind, &o.Count, &labels, &indexes, &o.RunnerName, &o.State, &names, &ids, &o.Error,
 		&created, &updated, &expires, &delivered, &reported); err != nil {
 		return o, err
 	}
 	_ = json.Unmarshal([]byte(labels), &o.Labels)
+	_ = json.Unmarshal([]byte(indexes), &o.RunnerIndexes)
+	if len(o.RunnerIndexes) == 0 {
+		o.RunnerIndexes = nil
+	}
 	_ = json.Unmarshal([]byte(names), &o.RunnerNames)
 	_ = json.Unmarshal([]byte(ids), &o.RunnerIDs)
 	o.CreatedAt, o.UpdatedAt, o.ExpiresAt = Time(created), Time(updated), Time(expires)
@@ -666,10 +693,11 @@ func (s *Store) SetupFacts(ctx context.Context, watched []string) (SetupFacts, e
 		return f, err
 	}
 	f.Machine = n > 0
-	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE ran_on = 'fleet'`).Scan(&n); err != nil {
+	// Whether any fleet job ever ran: EXISTS stops at the first, where a
+	// COUNT read every job ever stored on each Overview (issue #189).
+	if err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE ran_on = 'fleet')`).Scan(&f.Job); err != nil {
 		return f, err
 	}
-	f.Job = n > 0
 	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM machines WHERE revoked_at IS NULL
 		AND provision_allow_json IS NOT NULL AND provision_allow_json <> '[]'`).Scan(&n); err != nil {
 		return f, err

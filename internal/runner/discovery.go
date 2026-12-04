@@ -19,6 +19,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/runnername"
 )
 
 type Process struct {
@@ -61,7 +62,19 @@ func ListProcesses(ctx context.Context) ([]Process, error) {
 	return ParsePS(out), nil
 }
 
-var managedName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*-[a-f0-9]{4}$`)
+// managedName: a managed runner's name, which is also its directory under
+// runners/. The old form is <host slug>-<4 hex>; new runners are
+// <os>-<arch>-<n> (runnername). Both stay valid, so runners created before
+// keep serving.
+var managedName = managedNameRE{}
+
+type managedNameRE struct{}
+
+var oldManagedName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*-[a-f0-9]{4}$`)
+
+func (managedNameRE) MatchString(name string) bool {
+	return oldManagedName.MatchString(name) || runnername.Valid(name)
+}
 
 func ManagedRoot(home, name string) string {
 	if !managedName.MatchString(name) {

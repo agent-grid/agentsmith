@@ -10,6 +10,7 @@ import { lucide, withIcon } from '../icons/lucide.js';
 import { osIcon } from '../icons/platform.js';
 import * as ag from '../agent.js';
 import * as dr from '../drain.js';
+import { ordersSentence, ordersHelp } from '../consent.js';
 
 export const refreshMs = 30000;
 export const title = ctx => (ctx.data ? ctx.data.display_name : 'Machine');
@@ -233,6 +234,15 @@ function charts(ctx, main, m, win) {
 
 // Runner inventory: four plain columns; scope, GitHub status, version and
 // the directory id sit behind each runner's InfoTip (D25).
+// Runner orders (#192): whether the dashboard may add runners here, and the
+// on-machine command that allows (or undoes) it.
+function ordersPanel(m) {
+  const o = m.runner_orders;
+  if (!o) return null;
+  return ui.panel('Runner orders', h('div', { class: 'orders-body', 'data-scope': 'runner-orders' },
+    h('p', null, ordersSentence(o)), ordersHelp(o, { id: 'machine-orders', lead: false })));
+}
+
 function runnersPanel(m) {
   const runners = m.runner_list || [];
   const machineOnline = m.status !== 'offline';
@@ -258,6 +268,34 @@ function runnersPanel(m) {
     { flush: true });
 }
 
+function jobsPanel(m, win) {
+  const jobs = m.recent_jobs || [];
+  const stats = m.job_stats || {};
+  const windowLabel = WIN_WORDS[win] || `last ${win}`;
+  const facts = [
+    ['Jobs started', fmtNum(stats.started)],
+    ['Mean', isNum(stats.duration_mean_s) ? fmtDur(stats.duration_mean_s) : null],
+    ['Median', isNum(stats.duration_p50_s) ? fmtDur(stats.duration_p50_s) : null],
+    ['P95', isNum(stats.duration_p95_s) ? fmtDur(stats.duration_p95_s) : null],
+    ['P99', isNum(stats.duration_p99_s) ? fmtDur(stats.duration_p99_s) : null],
+  ];
+  const report = h('div', { class: 'panel-body machine-job-report' },
+    h('p', { class: 'muted small' }, `Jobs attributed to this machine · ${windowLabel}`),
+    stats.started ? h('dl', { class: 'machine-job-stats' }, facts.map(([label, value]) =>
+      h('div', null, h('dt', { class: 'muted small' }, label), h('dd', { class: 'mono' }, value ?? kit.dash())))) : null,
+    stats.started ? h('p', { class: 'muted small' },
+      `Execution time from start to finish · ${fmtNum(stats.timed)} of ${fmtNum(stats.started)} jobs timed`,
+      stats.started > jobs.length ? ` · Showing the latest ${jobs.length}` : null) : null);
+  return ui.panel('Recent jobs', [report, jobs.length ? ui.jobsTable(jobs, { machine: true }) : kit.emptyState({
+    text: 'No attributed GitHub jobs with a recorded start in this window. Jobs awaiting attribution may be missing.',
+    inline: true,
+  })], { flush: true, right: jobs.length ? h('a', {
+    href: `#/jobs?machine=${encodeURIComponent(m.id)}&window=${encodeURIComponent(win)}`,
+    title: 'Jobs uses creation time and the current project filter',
+    class: 'small',
+  }, 'Browse in Jobs') : null });
+}
+
 export function view(ctx, m) {
   const main = ctx.main;
   const win = m.window || ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS);
@@ -271,11 +309,10 @@ export function view(ctx, m) {
   main.appendChild(tiles(m));
   charts(ctx, main, m, win);
   main.appendChild(runnersPanel(m));
+  const orders = ordersPanel(m);
+  if (orders) main.appendChild(orders);
 
-  const jobs = m.recent_jobs || [];
-  main.appendChild(ui.panel('Recent jobs',
-    jobs.length ? ui.jobsTable(jobs) : kit.emptyState({ text: 'No jobs on this machine.', inline: true, action: { label: 'View fleet jobs', href: '#/jobs' } }),
-    { flush: true, right: jobs.length ? h('a', { href: `#/jobs?machine=${encodeURIComponent(m.id)}`, class: 'small' }, 'All jobs on this machine') : null }));
+  main.appendChild(jobsPanel(m, win));
 }
 
 // A modal <dialog>. The page refresh waits while it is open.

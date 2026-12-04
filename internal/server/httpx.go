@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 // Body size limits (SPEC.md §4).
@@ -82,6 +83,51 @@ var windows = map[string]time.Duration{
 	"7d":  7 * 24 * time.Hour,
 	"14d": 14 * 24 * time.Hour,
 	"30d": 30 * 24 * time.Hour,
+}
+
+// overviewWindows are the Overview's windows (SPEC.md §7): the shared ones
+// plus 90d, which the dashboard offers once job history reaches back
+// historyFor90d (Overview.windows) but the API always answers.
+var overviewWindows = map[string]time.Duration{
+	"1h": time.Hour, "24h": 24 * time.Hour, "7d": 7 * 24 * time.Hour,
+	"14d": 14 * 24 * time.Hour, "30d": 30 * 24 * time.Hour, "90d": 90 * 24 * time.Hour,
+}
+
+// historyFor90d is how far back job history must reach before the
+// Overview offers 90d.
+const historyFor90d = 60 * 24 * time.Hour
+
+// offeredWindows are the Overview's windows given the oldest job record.
+func offeredWindows(oldest *time.Time, now time.Time) []string {
+	out := []string{"1h", "24h", "7d", "14d", "30d"}
+	if oldest != nil && !oldest.After(now.Add(-historyFor90d)) {
+		out = append(out, "90d")
+	}
+	return out
+}
+
+// parseOverviewWindow is parseWindow for the Overview's windows.
+func parseOverviewWindow(w http.ResponseWriter, r *http.Request, def string) (string, time.Duration, bool) {
+	name := r.URL.Query().Get("window")
+	if name == "" {
+		name = def
+	}
+	d, ok := overviewWindows[name]
+	if !ok {
+		badRequest(w, "window must be one of 1h, 24h, 7d, 14d, 30d, 90d")
+		return "", 0, false
+	}
+	return name, d, true
+}
+
+// sampleSpan is the span an answer built from machine samples (kept 7
+// days) can cover for a window: the window itself up to 7d, else 7d. The
+// answer reports it beside the window asked for, never in its place.
+func sampleSpan(window string, d time.Duration) (string, time.Duration) {
+	if d > store.SampleRetention {
+		return "7d", store.SampleRetention
+	}
+	return window, d
 }
 
 // parseWindow reads ?window=, falling back to def (which must be a valid

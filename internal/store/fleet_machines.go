@@ -102,11 +102,35 @@ func (s *Store) MachineIDByTokenHash(ctx context.Context, hash string) (string, 
 	return id, err
 }
 
-// RenameMachine sets a machine's display name.
-func (s *Store) RenameMachine(ctx context.Context, id, name string) error {
-	res, err := s.DB.ExecContext(ctx,
-		`UPDATE machines SET display_name = ? WHERE id = ? AND revoked_at IS NULL`, name, id)
-	return oneRow(res, err)
+// RenameMachine sets a live machine's display name and, in the same
+// transaction, writes one machine_rename audit row (old and new name as
+// data, by's actor and IP). The same name again changes nothing and writes
+// no row, like the drain no-ops. A revoked or missing machine is
+// ErrNotFound and writes nothing. The caller bounds name's length.
+func (s *Store) RenameMachine(ctx context.Context, id, name string, by DrainActor) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var old string
+	err = tx.QueryRowContext(ctx, `SELECT display_name FROM machines WHERE id = ? AND revoked_at IS NULL`, id).Scan(&old)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if old == name {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE machines SET display_name = ? WHERE id = ? AND revoked_at IS NULL`, name, id); err != nil {
+		return err
+	}
+	if err := audit(ctx, tx, s.now(), by.Actor, ActionMachineRename, id, auditDetail{OldName: old, NewName: name, IP: by.IP}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // RevokeMachine revokes a machine whatever its drain state (Revoke with
@@ -161,12 +185,16 @@ func (s *Store) RunnerCountsByMachine(ctx context.Context) (map[string]RunnerCou
 // ListRunners returns the runners of one machine, by name then root hash.
 // GitHub's view (labels, status) is joined from gh_runners when known.
 func (s *Store) ListRunners(ctx context.Context, machineID string) ([]api.Runner, error) {
-	rows, err := s.DB.QueryContext(ctx,
-		`SELECT r.root_hash, r.name, r.scope, r.github_runner_id, r.listener, r.busy, r.managed, r.failing,
-		        r.version, r.labels_json, r.last_seen_at,
-		        (SELECT g.labels_json FROM gh_runners g WHERE g.id = r.github_runner_id AND g.repo = r.scope),
-		        (SELECT g.status FROM gh_runners g WHERE g.id = r.github_runner_id AND g.repo = r.scope)
-		 FROM runners r WHERE r.machine_id = ? ORDER BY r.name COLLATE NOCASE, r.root_hash`, machineID)
+	now := s.now()
+	rows, err := s.DB.QueryContext(ctx, windowsServiceRunners(windowsMachineScope)+`
+		SELECT r.root_hash, r.name, r.scope, r.github_runner_id, r.listener, r.busy, r.managed, r.failing,
+		       r.version, r.labels_json, r.last_seen_at, r.identity_source, r.service_scope_hint,
+		       g.labels_json, g.status
+		FROM runners r
+		LEFT JOIN resolved w ON w.machine_id=r.machine_id AND w.root_hash=r.root_hash
+		LEFT JOIN gh_runners g ON g.id=COALESCE(r.github_runner_id,w.id) AND g.repo=COALESCE(w.repo,lower(r.scope))
+		WHERE r.machine_id=? ORDER BY r.name COLLATE NOCASE, r.root_hash`,
+		append(windowsEvidenceArgs(now, machineID), machineID)...)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +207,7 @@ func (s *Store) ListRunners(ctx context.Context, machineID string) ([]api.Runner
 		var ghLabels, ghStatus sql.NullString
 		var seen int64
 		if err := rows.Scan(&r.RootHash, &r.Name, &r.Scope, &gid, &r.Listener, &r.Busy, &r.Managed, &r.Failing,
-			&r.Version, &labels, &seen, &ghLabels, &ghStatus); err != nil {
+			&r.Version, &labels, &seen, &r.IdentitySource, &r.ServiceScopeHint, &ghLabels, &ghStatus); err != nil {
 			return nil, err
 		}
 		r.GitHubRunnerID = gid.Int64

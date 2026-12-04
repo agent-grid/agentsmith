@@ -103,6 +103,7 @@ type QueueStats struct {
 	N    int    `json:"n"`
 	P50S *int64 `json:"p50_s,omitempty"`
 	P95S *int64 `json:"p95_s,omitempty"`
+	P99S *int64 `json:"p99_s,omitempty"`
 	MaxS *int64 `json:"max_s,omitempty"`
 }
 
@@ -112,6 +113,7 @@ type QueueGroup struct {
 	N    int    `json:"n"`
 	P50S *int64 `json:"p50_s,omitempty"`
 	P95S *int64 `json:"p95_s,omitempty"`
+	P99S *int64 `json:"p99_s,omitempty"`
 	MaxS *int64 `json:"max_s,omitempty"`
 }
 
@@ -196,8 +198,10 @@ const (
 
 // Capacity is capacity's result.
 type Capacity struct {
-	AsOf               Time       `json:"as_of"`
-	Window             string     `json:"window"`
+	AsOf   Time   `json:"as_of"`
+	Window string `json:"window"` // as requested
+	// EffectiveWindow is the span the numbers cover: at most 7d (samples).
+	EffectiveWindow    string     `json:"effective_window"`
 	TargetMergesPerDay Dec        `json:"target_merges_per_day"`
 	Fleet              Pool       `json:"fleet"`
 	Pools              []Pool     `json:"pools"`
@@ -338,14 +342,65 @@ type Evidence struct {
 	Rejected        string `json:"rejected,omitempty"`
 	SinceSuccessS   *int64 `json:"since_success_s,omitempty"`
 	SyncError       string `json:"sync_error,omitempty"`
-	Exposure        string `json:"exposure,omitempty"` // repo_exposed: public | fork_pr | unknown
+	Exposure        string `json:"exposure,omitempty"`  // repo_exposed: public | fork_pr | unknown
+	MemPct          *Pct   `json:"mem_pct,omitempty"`   // memory_pressure, agent-reported
+	SwapUsed        *int64 `json:"swap_used,omitempty"` // memory_pressure, bytes, agent-reported
+	P50S            *int64 `json:"p50_s,omitempty"`     // jobs_slow: last 6 h
+	BaselineP50S    *int64 `json:"baseline_p50_s,omitempty"`
+	Factor          *Pct   `json:"factor,omitempty"` // jobs_slow: p50 ÷ baseline
 	RunnersAffected int    `json:"affected"`
+	// The waiting queue item (queue_rising with wait_s): why its jobs wait,
+	// as fixed codes and ids (SPEC.md §7 "Waiting jobs"). Names sit only in
+	// the untrusted structured fields (scope, missing, reserved_label).
+	Cause            string         `json:"cause,omitempty"`
+	ReservedPossible []WaitReserved `json:"reserved_possible,omitempty"`
+	Matching         []WaitMatching `json:"matching,omitempty"`
+	Idle             []WaitIdle     `json:"idle,omitempty"`
 }
+
+// WaitMatching is one machine whose online runners can take the jobs.
+type WaitMatching struct {
+	MachineID string   `json:"machine_id"`
+	Runners   int      `json:"runners"`
+	Busy      int      `json:"busy"`
+	Pressure  []string `json:"pressure"`
+	Reserved  int      `json:"reserved,omitempty"`
+	// ReservedLabels: cleaned; agent or GitHub text.
+	ReservedLabels []string `json:"reserved_labels,omitempty"`
+	DiskPct        *Pct     `json:"disk_pct,omitempty"`
+	MemPct         *Pct     `json:"mem_pct,omitempty"`
+}
+
+// WaitReserved is a machine's matching org runners with a reserved label.
+type WaitReserved struct {
+	MachineID string   `json:"machine_id"`
+	Runners   int      `json:"runners"`
+	Labels    []string `json:"labels"`
+}
+
+// WaitIdle is idle runners that can't take the jobs, by reason.
+type WaitIdle struct {
+	Reason        string   `json:"reason"`
+	Runners       int      `json:"runners"`
+	OS            string   `json:"os"`
+	Arch          string   `json:"arch"`
+	Scope         string   `json:"scope,omitempty"`
+	Missing       []string `json:"missing,omitempty"`
+	ReservedLabel string   `json:"reserved_label,omitempty"`
+}
+
+// Waiting causes, idle reasons and pressure codes (SPEC.md §7).
+var (
+	WaitCauses    = []string{"hosted", "labels_unknown", "no_match", "org_only", "idle_match", "busy", "saturated"}
+	WaitReasons   = []string{"org_runner", "release_only", "wrong_platform", "missing_labels", "other_repo"}
+	WaitPressures = []string{"disk_full", "memory_swap", "load_high"}
+)
 
 // Next names the tool call that shows more.
 type Next struct {
 	Tool string            `json:"tool"`
 	Args map[string]string `json:"args"`
+	Hint string            `json:"hint,omitempty"` // fixed text: what to do
 }
 
 // AttentionItem is one condition that is true now.
@@ -392,6 +447,12 @@ const (
 	// public, runs fork pull request workflows, or could not be checked
 	// (SPEC.md §3.5).
 	KindRepoExposed = "repo_exposed"
+	// Machine pressure (SPEC.md §6, #188): memory full and swapping for a
+	// while (agent-reported), and job p50 on one machine over twice its
+	// own baseline (GitHub job durations; a forged heartbeat can only move
+	// jobs onto its own machine or leave them unattributed).
+	KindMemoryPressure = "memory_pressure"
+	KindJobsSlow       = "jobs_slow"
 
 	SeverityCritical = "critical"
 	SeverityWarning  = "warning"
@@ -399,7 +460,7 @@ const (
 )
 
 // AttentionKinds lists every kind, in the order Checked reports them.
-var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindRepoExposed}
+var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindRepoExposed, KindMemoryPressure, KindJobsSlow}
 
 // ---------------------------------------------------------------------------
 // Schemas.
@@ -435,7 +496,7 @@ var RepoListSchema = Obj(map[string]Schema{
 	}, "repo", "runs", "jobs", "minutes", "workflows"), ""),
 }, "as_of", "window", "items")
 
-var queueStatsProps = map[string]Schema{"n": Int(""), "p50_s": secs(""), "p95_s": secs(""), "max_s": secs("")}
+var queueStatsProps = map[string]Schema{"n": Int(""), "p50_s": secs(""), "p95_s": secs(""), "p99_s": secs(""), "max_s": secs("")}
 
 // QueueTimesSchema is queue_times's outputSchema.
 var QueueTimesSchema = Obj(map[string]Schema{
@@ -445,7 +506,7 @@ var QueueTimesSchema = Obj(map[string]Schema{
 	"previous": Obj(queueStatsProps, "n"),
 	"groups": Arr(Obj(map[string]Schema{
 		"key": Untrusted("Group: labels, repo, machine id or hour (00-23 UTC)."), "n": Int(""),
-		"p50_s": secs(""), "p95_s": secs(""), "max_s": secs(""),
+		"p50_s": secs(""), "p95_s": secs(""), "p99_s": secs(""), "max_s": secs(""),
 	}, "key", "n"), ""),
 	"queued_now": Int("Jobs waiting for a runner now."), "longest_wait_s": secs(""), "longest_wait_job_id": Int(""),
 }, "as_of", "window", "group_by", "overall", "previous", "groups", "queued_now")
@@ -472,8 +533,10 @@ var poolSchema = Obj(map[string]Schema{
 
 // CapacitySchema is capacity's outputSchema.
 var CapacitySchema = Obj(map[string]Schema{
-	"as_of": timeS("Server time."), "window": Str(""), "target_merges_per_day": Num(""),
-	"fleet": poolSchema, "pools": Arr(poolSchema, ""),
+	"as_of": timeS("Server time."), "window": Str("The window asked for."),
+	"effective_window":      Str("The span every number covers: the window up to 7d, else 7d (the last 7 days; machine samples are kept 7 days)."),
+	"target_merges_per_day": Num(""),
+	"fleet":                 poolSchema, "pools": Arr(poolSchema, ""),
 	"wall_workflow": Untrusted("Busiest pull request workflow."), "wall_p95_s": Int(""),
 	"hints": Arr(Obj(map[string]Schema{
 		"code": Enum("", HintLoadOver70, HintPeakOver85, HintSingleMachine, HintQueueOver120, HintWallOver600, HintOutsideFleet, HintUnknown),
@@ -486,7 +549,7 @@ var CapacitySchema = Obj(map[string]Schema{
 		"runner_minutes_share_pct": Num("Their share of the fleet's runner minutes used."),
 		"load_pts":                 Num("Their part of fleet.load_pct."),
 	}, "merges_per_day_observed", "runner_minutes_per_day_used"),
-}, "as_of", "window", "target_merges_per_day", "fleet", "pools", "hints")
+}, "as_of", "window", "effective_window", "target_merges_per_day", "fleet", "pools", "hints")
 
 // RecentFailuresSchema is recent_failures's outputSchema.
 var RecentFailuresSchema = Obj(map[string]Schema{
@@ -545,11 +608,32 @@ var AttentionSchema = Obj(map[string]Schema{
 		"evidence": Obj(map[string]Schema{
 			"silence_s": Int(""), "runners_online_24h": Int(""), "queue_p95_s": Int(""), "baseline_p95_s": Int(""),
 			"jobs": Int(""), "wait_s": Int(""), "load_pct": Num(""), "peak_hour_utilization_pct": Num(""),
-			"disk_pct": Num(""), "agent_version": Str(""), "server_version": Str(""), "rejected": Str(""),
+			"disk_pct": Num("disk_full: agent-reported."), "agent_version": Str(""),
+			"mem_pct": Num("memory_pressure: agent-reported."), "swap_used": Int("memory_pressure: bytes, agent-reported."),
+			"p50_s":          Int("jobs_slow: p50 job duration on the machine over the last 6 h, from GitHub's job records."),
+			"baseline_p50_s": Int("jobs_slow: p50 over the 7 days before."), "factor": Num("jobs_slow: p50 ÷ baseline."), "server_version": Str(""), "rejected": Str(""),
 			"since_success_s": Int(""), "sync_error": Str(""), "exposure": Enum("repo_exposed: why.", "public", "fork_pr", "unknown"),
 			"affected": Int("Runners, jobs or machines affected."),
+			"cause":    Enum("Waiting item: why its jobs wait.", WaitCauses...),
+			"matching": Arr(Obj(map[string]Schema{
+				"machine_id": Str("Machine id (m_…)."), "runners": Int("Online runners there that can take the jobs."), "busy": Int(""),
+				"pressure": Arr(Enum("", WaitPressures...), "Agent-reported: disk at or above 90%; memory at or above 90% with 1 GiB of swap in use; 5-minute load above 100% of cores."),
+				"disk_pct": Num("Agent-reported."), "mem_pct": Num("Agent-reported."),
+				"reserved":        Int("Of runners, those with a reserved (release-only) label: these jobs can run on them."),
+				"reserved_labels": Arr(Untrusted(""), "The reserved labels."),
+			}, "machine_id", "runners", "busy", "pressure"), "Waiting item: machines whose runners match."),
+			"reserved_possible": Arr(Obj(map[string]Schema{
+				"machine_id": Str("Machine id (m_…)."), "runners": Int(""), "labels": Arr(Untrusted(""), "The reserved labels."),
+			}, "machine_id", "runners", "labels"), "Waiting item: matching org runners with a reserved label (possible: group access unknown)."),
+			"idle": Arr(Obj(map[string]Schema{
+				"reason": Enum("", WaitReasons...), "runners": Int(""),
+				"os":    Enum("GitHub's OS label word; empty when the agent reported another.", "", "macOS", "Linux", "Windows"),
+				"arch":  Enum("GitHub's arch label word; empty when the agent reported another.", "", "X64", "ARM64", "ARM"),
+				"scope": Untrusted("other_repo: the repo or org they are registered to."), "missing": Arr(Untrusted(""), "missing_labels: the labels they lack."),
+				"reserved_label": Untrusted("release_only: the label that reserves them."),
+			}, "reason", "runners", "os", "arch"), "Waiting item: idle runners that can't take the jobs, by reason."),
 		}, "affected"),
-		"next": Obj(map[string]Schema{"tool": Str(""), "args": Schema{"type": "object"}}, "tool", "args"),
+		"next": Obj(map[string]Schema{"tool": Str(""), "args": Schema{"type": "object"}, "hint": Str("Fixed text: what to do.")}, "tool", "args"),
 	}, "id", "kind", "severity", "subject", "summary", "evidence", "next"), "Most severe first."),
 	"checked": Arr(Obj(map[string]Schema{
 		"kind": Enum("", AttentionKinds...), "data_at": timeS("Newest data the kind used."),

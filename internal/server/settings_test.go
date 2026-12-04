@@ -173,6 +173,11 @@ func TestJoinTokens(t *testing.T) {
 		"unwatched repo": {Runner: &api.RunnerSpec{Repo: "acme/other"}},
 		"too many":       {Runner: &api.RunnerSpec{Repo: "acme/web", Count: 9}},
 		"bad label":      {Runner: &api.RunnerSpec{Repo: "acme/web", Labels: []string{"has space"}}},
+		"no defaults":    {Runner: &api.RunnerSpec{Repo: "acme/web", Labels: []string{"as-gpu"}, NoDefaultLabels: true}},
+		"two roles":      {Runner: &api.RunnerSpec{Repo: "acme/web", Labels: []string{"overflow-ci", "spare-ci"}}},
+		"release label":  {Runner: &api.RunnerSpec{Repo: "acme/web", Labels: []string{"release-mac"}}},
+		"default label":  {Runner: &api.RunnerSpec{Repo: "acme/web", Labels: []string{"linux"}}},
+		"free text":      {Runner: &api.RunnerSpec{Repo: "acme/web", Labels: []string{"gpu.big_1"}}},
 		"label too long": {Runner: &api.RunnerSpec{Repo: "acme/web", Labels: []string{strings.Repeat("l", 65)}}},
 		"empty label":    {Runner: &api.RunnerSpec{Repo: "acme/web", Labels: []string{""}}},
 	}
@@ -184,11 +189,11 @@ func TestJoinTokens(t *testing.T) {
 	// Without a runner spec the wide limits still apply.
 	e.mustStatus(http.StatusOK, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{TTLMinutes: 10080, Uses: 50})
 	jt = decode[api.JoinTokenResponse](t, e.mustStatus(http.StatusOK, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{TTLMinutes: 60, Uses: 1,
-		Runner: &api.RunnerSpec{Repo: "ACME/web", Labels: []string{"fleet-test", "gpu.big_1"}, Count: 8, NoDefaultLabels: true}}))
+		Runner: &api.RunnerSpec{Repo: "ACME/web", Labels: []string{"as-gpu", "overflow-ci"}, Count: 8}}))
 	var specJSON string
 	_ = e.st.DB.QueryRow(`SELECT runner_spec_json FROM join_tokens WHERE hash = ?`, hashToken(jt.Token)).Scan(&specJSON)
 	var spec api.RunnerSpec
-	if err := json.Unmarshal([]byte(specJSON), &spec); err != nil || spec.Repo != "acme/web" || spec.Count != 8 || !spec.NoDefaultLabels || len(spec.Labels) != 2 {
+	if err := json.Unmarshal([]byte(specJSON), &spec); err != nil || spec.Repo != "acme/web" || spec.Count != 8 || spec.NoDefaultLabels || len(spec.Labels) != 2 {
 		t.Fatalf("stored spec %q: %v", specJSON, err)
 	}
 }

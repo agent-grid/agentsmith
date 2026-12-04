@@ -97,6 +97,7 @@ func New(cfg Config, st *store.Store, log *slog.Logger) (*Server, error) {
 	s.initGitHubApp()
 	s.initMCP()
 	s.initProvision()
+	s.initProvisionMatches()
 	s.initRouting()
 	return s, nil
 }

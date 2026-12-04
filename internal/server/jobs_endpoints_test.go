@@ -157,26 +157,25 @@ func TestJobsDashboardContract(t *testing.T) {
 	if len(overview.Running) != 6 || overview.Running[5].ID != 43 {
 		t.Fatal("active jobs did not use the independent 72-hour window")
 	}
+	// 30d is answered for 30 days of jobs; the sample-based series covers
+	// the last 7 days (samples are kept 7 days) and says so.
 	decodeEndpoint(t, request("/api/ui/overview?window=30d"), &overview)
-	if overview.Window != "7d" || len(overview.Timeseries) != 168 || len(overview.Running) != 6 {
-		t.Fatal("overview did not clamp the whole window")
+	if overview.Window != "30d" || overview.SampleWindow != "7d" || len(overview.Timeseries) != 168 || len(overview.Running) != 6 {
+		t.Fatalf("overview 30d: window %q, sample_window %q, %d buckets", overview.Window, overview.SampleWindow, len(overview.Timeseries))
 	}
 	var wide, narrow api.Capacity
 	decodeEndpoint(t, request("/api/ui/capacity?window=30d"), &wide)
 	decodeEndpoint(t, request("/api/ui/capacity?window=7d"), &narrow)
+	// Capacity answers 30d for the last 7 days, echoing the window asked for
+	// and naming the span covered.
+	if wide.Window != "30d" || wide.EffectiveWindow != "7d" || narrow.EffectiveWindow != "7d" {
+		t.Fatalf("capacity 30d: window %q, effective_window %q", wide.Window, wide.EffectiveWindow)
+	}
+	wide.Window, narrow.Window = "", ""
 	w, _ := json.Marshal(wide)
 	n, _ := json.Marshal(narrow)
 	if string(w) != string(n) {
-		t.Fatal("capacity did not clamp the whole window")
-	}
-
-	jobs, err := s.recentJobsForMachine(ctx, "build-1", 2)
-	if err != nil || len(jobs) != 2 || jobs[0].ID != 21 || jobs[1].ID != 20 {
-		t.Fatalf("machine recent jobs = %+v, error = %v", jobs, err)
-	}
-	jobs, err = s.recentJobsForMachine(ctx, "build-2", 2)
-	if err != nil || jobs == nil || len(jobs) != 0 {
-		t.Fatalf("empty machine jobs = %+v, error = %v", jobs, err)
+		t.Fatal("capacity 30d is not the 7-day answer")
 	}
 
 	var repos api.List[api.RepoRollup]
@@ -253,7 +252,7 @@ func TestDemoMakesEachJobsEndpointUseful(t *testing.T) {
 	}
 	var capacity api.Capacity
 	decodeEndpoint(t, request("/api/ui/capacity?window=30d"), &capacity)
-	if capacity.Window != "7d" || len(capacity.Pools) != 2 || capacity.Fleet.MergesPerDayObserved <= 0 ||
+	if capacity.Window != "30d" || capacity.EffectiveWindow != "7d" || len(capacity.Pools) != 2 || capacity.Fleet.MergesPerDayObserved <= 0 ||
 		capacity.WallP95S == nil || len(capacity.QueueByLabels) == 0 || len(capacity.Hints) == 0 {
 		t.Fatalf("demo capacity is missing estimates: %+v", capacity)
 	}

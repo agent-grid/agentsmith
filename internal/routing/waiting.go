@@ -83,7 +83,7 @@ func Classify(runners []Runner, jobs []Job) Waiting {
 	var out Waiting
 	index := map[string]int{}
 	for _, j := range jobs {
-		key := strings.ToLower(j.Repo) + "\x00" + labelKey(j.Labels)
+		key := GroupKey(j.Repo, j.Labels)
 		i, ok := index[key]
 		if !ok {
 			i = len(out.Groups)

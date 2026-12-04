@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/provcmd"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -167,6 +168,18 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 				fmt.Sprintf("repo %s is no longer on the watch list; add it in Settings or create a join token without a runner", spec.Repo))
 			return
 		}
+		// A token issued before capability runners may carry labels the
+		// rules now refuse: refuse it before the machine enrolls or any
+		// registration token is taken or minted (SPEC.md §3.2).
+		if msg, err := s.specProblem(ctx, &spec, settings.WatchedRepos); err != nil {
+			s.internalError(w, r, err)
+			return
+		} else if msg != "" {
+			s.Log.Warn("enroll refused: join token's runner labels are no longer allowed", "join_token_id", jt.ID)
+			writeError(w, http.StatusForbidden, "forbidden",
+				"this join token's runner labels are no longer allowed ("+msg+"); create a new join token")
+			return
+		}
 		tok, exp, ok := s.premints.take(jt.ID, spec.Repo, s.Now())
 		if !ok {
 			tok, exp, err = s.mintRegistrationToken(ctx, spec.Repo)
@@ -306,6 +319,22 @@ func validateHeartbeat(hb *api.Heartbeat) error {
 		if len(p.Allow) > maxProvisionAllow {
 			return fmt.Errorf("at most %d provision allowlist entries", maxProvisionAllow)
 		}
+		if len(p.Roles) > maxProvisionAllow {
+			return fmt.Errorf("at most %d provision role entries", maxProvisionAllow)
+		}
+		for k, list := range p.Roles {
+			if err := checkString("provision role entry", k); err != nil {
+				return err
+			}
+			if len(list) > 8 {
+				return errors.New("at most 8 roles per provision allowlist entry")
+			}
+			for _, r := range list {
+				if err := checkString("provision role", r); err != nil {
+					return err
+				}
+			}
+		}
 		for _, a := range p.Allow {
 			if err := checkString("provision allow", a); err != nil {
 				return err
@@ -340,10 +369,24 @@ func validateHeartbeat(hb *api.Heartbeat) error {
 		}
 		for _, f := range []struct{ name, v string }{
 			{"runner root_hash", rs.RootHash}, {"runner name", rs.Name}, {"runner scope", rs.Scope}, {"runner version", rs.Version},
+			{"runner service scope hint", rs.ServiceScopeHint},
 		} {
 			if err := checkString(f.name, f.v); err != nil {
 				return err
 			}
+		}
+		switch rs.IdentitySource {
+		case "", "config", "observe":
+			if rs.ServiceScopeHint != "" {
+				return errors.New("runner service hint requires service identity")
+			}
+		case "service":
+			if hb.Host.OS != "windows" || rs.Managed || rs.Scope != "" || rs.GitHubRunnerID != 0 ||
+				rs.Name == "" || rs.ServiceScopeHint == "" || strings.Contains(rs.ServiceScopeHint, "/") {
+				return errors.New("invalid Windows runner service identity")
+			}
+		default:
+			return errors.New("unknown runner identity source")
 		}
 		switch rs.Drain {
 		case "", api.RunnerJob, api.RunnerStopping, api.RunnerStuck, api.RunnerUncertain, api.RunnerStopped,
@@ -404,6 +447,12 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if err := validateHeartbeat(&hb); err != nil {
 		badRequest(w, "%s", err.Error())
 		return
+	}
+	// Allowlist entries and roles end up in commands an admin copies: keep
+	// only lower-case owner or owner/repo entries and valid role labels.
+	// The values are never logged.
+	if n := provcmd.Sanitize(hb.Provision); n > 0 {
+		s.Log.Warn("heartbeat: dropped invalid provision allowlist values", "code", "provision_invalid_entry", "machine_id", id, "dropped", n)
 	}
 	now := s.Now()
 	// A zero sent_at counts as now; one far in the future is clamped so a

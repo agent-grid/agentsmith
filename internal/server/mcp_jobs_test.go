@@ -63,10 +63,7 @@ func items(m map[string]any, key string) []any {
 // TestMCPToolsOnDemo runs every tool on the demo fleet: /mcp serves fake
 // data in demo mode, and every result matches its schema.
 func TestMCPToolsOnDemo(t *testing.T) {
-	s := jobTestServer(t, true)
-	if err := s.seedDemo(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	s := demoTestServer(t)
 	// This test checks what each tool returns on a week of demo data. Under
 	// -race on a shared CI runner, fleet_summary (overview plus
 	// what_needs_attention) can pass the 10 s production deadline, which
@@ -78,6 +75,15 @@ func TestMCPToolsOnDemo(t *testing.T) {
 	sum := structured(t, callTool(t, s, "fleet_summary", map[string]any{"window": "7d"}))
 	if sum["attention_count"] == nil {
 		t.Fatal("fleet_summary has no attention_count")
+	}
+	// p99 is over the same jobs as p95, so it sits between p95 and max.
+	sj := sum["jobs"].(map[string]any)
+	if p95, p99 := sj["queue_p95_s"], sj["queue_p99_s"]; p95 == nil || p99 == nil || p99.(float64) < p95.(float64) {
+		t.Fatalf("fleet_summary queue p95 %v, p99 %v", p95, p99)
+	}
+	// The mean duration sits beside the median, over the same jobs.
+	if mean, p50 := sj["duration_mean_s"], sj["duration_p50_s"]; mean == nil || p50 == nil || mean.(float64) <= 0 {
+		t.Fatalf("fleet_summary duration mean %v, median %v", mean, p50)
 	}
 	repos := structured(t, callTool(t, s, "list_repos", nil))
 	if len(items(repos, "items")) == 0 || len(items(items(repos, "items")[0].(map[string]any), "workflows")) == 0 {
@@ -104,6 +110,12 @@ func TestMCPToolsOnDemo(t *testing.T) {
 		q := structured(t, callTool(t, s, "queue_times", map[string]any{"window": "7d", "group_by": g}))
 		if q["overall"].(map[string]any)["n"].(float64) == 0 || (g != "none" && len(items(q, "groups")) == 0) {
 			t.Fatalf("queue_times %s: %v", g, q)
+		}
+		for _, st := range append([]any{q["overall"]}, items(q, "groups")...) {
+			m := st.(map[string]any)
+			if p95, p99, hi := m["p95_s"].(float64), m["p99_s"].(float64), m["max_s"].(float64); p99 < p95 || p99 > hi {
+				t.Fatalf("queue_times %s: p95 %v, p99 %v, max %v", g, p95, p99, hi)
+			}
 		}
 	}
 	bench := structured(t, callTool(t, s, "benchmarks", nil))
@@ -339,7 +351,10 @@ func TestMCPAttention(t *testing.T) {
 			wait = it
 		}
 	}
-	if wait == nil || wait["severity"] != mcp.SeverityCritical || wait["subject"].(map[string]any)["repo"] != "acme/web" ||
+	// Over 10 minutes is a warning, over 30 critical (#187); its cause is a
+	// fixed code.
+	if wait == nil || wait["severity"] != mcp.SeverityWarning || wait["subject"].(map[string]any)["repo"] != "acme/web" ||
+		wait["evidence"].(map[string]any)["cause"] != "no_match" ||
 		strings.Contains(wait["summary"].(string), "acme") {
 		t.Fatalf("queue wait: %v", wait)
 	}
@@ -528,7 +543,7 @@ func TestMCPJobFindings(t *testing.T) {
 	}
 	found := false
 	for _, it := range att.Items {
-		found = found || (strings.HasPrefix(it.ID, mcp.KindQueueRising+":wait:") && it.Severity == mcp.SeverityCritical)
+		found = found || (strings.HasPrefix(it.ID, mcp.KindQueueRising+":wait:") && it.Severity == mcp.SeverityWarning)
 	}
 	if !found {
 		t.Fatal("the 15-minute wait behind 600 newer jobs was missed")
@@ -587,10 +602,7 @@ func TestMCPSyncStaleWithAppOnly(t *testing.T) {
 // error; fleet_summary narrows job numbers only, capacity stays the fleet's
 // and adds the selected repos' share, and both say what is fleet-wide.
 func TestMCPProjectFilter(t *testing.T) {
-	s := jobTestServer(t, true)
-	if err := s.seedDemo(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	s := demoTestServer(t)
 	s.mcp.srv.Timeout = 2 * time.Minute
 	st, err := s.Store.Settings(t.Context())
 	if err != nil || len(st.WatchedRepos) < 2 {

@@ -33,7 +33,7 @@ Date.now = () => realNow() + 20000;
 const code = await handle("GET", "/api/ui/join-tokens/" + created.id, null, "empty");
 const list = await handle("GET", "/api/ui/machines", null, "empty");
 const m = await handle("GET", "/api/ui/machines/" + code.machine_id + "?window=24h", null, "empty");
-console.log([code.state, code.machine_id, list.items.map(x => x.id).join("+"), m.id, m.status].join(","));`
+console.log([code.state, code.machine_id, list.items.map(x => x.id).join("+"), m.id, m.status, m.recent_jobs.length, m.job_stats.started, m.job_stats.timed, m.job_stats.duration_mean_s === null].join(","));`
 	if err := os.WriteFile(script, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ console.log([code.state, code.machine_id, list.items.map(x => x.id).join("+"), m
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, out)
 	}
-	if got, want := strings.TrimSpace(string(out)), "used,build-5,build-5,build-5,online"; got != want {
+	if got, want := strings.TrimSpace(string(out)), "used,build-5,build-5,build-5,online,0,0,0,true"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }

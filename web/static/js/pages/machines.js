@@ -3,7 +3,7 @@
 import { h, fmtPct, fmtBytes, isNum, na, fmtAgo, fmtISO, osLabel } from '../dom.js';
 import { api } from '../api.js';
 import { sparkTrend } from '../charts.js';
-import { machinePill, icon } from '../status.js';
+import { machinePill, icon, pill } from '../status.js';
 import * as ui from '../ui.js';
 import * as projects from '../projects.js';
 import * as kit from '../kit/index.js';
@@ -12,7 +12,9 @@ import * as ag from '../agent.js';
 import { drainChip } from '../drain.js';
 import { openAddMachine } from '../addmachine.js';
 import { isHighlighted } from '../joined.js';
-import { reservedWords, RESERVED_RULE } from '../waiting.js';
+import { reservedWords, RESERVED_RULE, machineWaitingWords, idleWords, pressureWords } from '../waiting.js';
+import { alertOf, alertKind, alertWords, diskLevel, slowWords } from '../pressure.js';
+import { ordersShort, ordersWords, ordersHelp } from '../consent.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Machines';
@@ -56,14 +58,34 @@ function series(m, key) {
 
 // Current % + 24 h trend. Above 75% warns, above 90% is bad (online only).
 // Offline rows show the last-known value, muted and unjudged.
-function trendCell(m, label, pct, key, detail) {
+// opts.level overrides the 75/90 flag (RAM and disk use the pressure
+// thresholds, SPEC.md §6); opts.why its words; opts.sub a second line.
+function trendCell(m, label, pct, key, detail, opts = {}) {
   const offline = m.status === 'offline';
-  const level = offline ? null : ui.levelOf(pct, 75, 90);
+  const level = offline ? null : ('level' in opts ? opts.level : ui.levelOf(pct, 75, 90));
   const to = Date.now();
   return h('span', { class: ['trend-cell', offline ? 'stale' : null], title: offline && isNum(pct) ? `Last reported ${fmtAgo(m.last_seen_at)}` : detail || null },
     sparkTrend(series(m, key), { label, from: to - 24 * 3600 * 1000, to, muted: offline, key: `spark:${m.id}:${key.replace('_spark', '')}` }),
     h('span', { class: 'trend-now' }, isNum(pct) ? fmtPct(pct, 0) : kit.dash()),
-    h('span', { class: 'trend-flag' }, level ? ui.flag(level, level === 'fail' ? 'above 90%' : 'above 75%') : null));
+    h('span', { class: 'trend-flag' }, level ? ui.flag(level, opts.why || (level === 'fail' ? 'above 90%' : 'above 75%')) : null),
+    opts.sub ? h('span', { class: 'trend-sub small muted' }, opts.sub) : null);
+}
+
+// RAM: flagged only for memory pressure (≥ 90% with swap, sustained), like
+// MCP memory_pressure; swap in use shows under it. Agent-reported.
+function ramCell(m) {
+  const l = m.latest, a = alertOf(m, 'memory_pressure');
+  const swap = l && l.swap_used >= 1024 ** 3 ? `swap ${fmtBytes(l.swap_used)}` : null;
+  return trendCell(m, 'RAM', l ? pctOf(l.mem_used, m.host.mem_total) : null, 'mem_spark',
+    l ? `${fmtBytes(l.mem_used)} of ${fmtBytes(m.host.mem_total)}${l.swap_used ? `, ${fmtBytes(l.swap_used)} swap` : ''} (agent-reported)` : null,
+    { level: a ? alertKind(a) : null, why: a ? 'memory full and swapping' : null, sub: swap });
+}
+
+// Disk: flagged at 90% (warning) and 95% (critical), like MCP disk_full.
+function diskCell(m) {
+  const l = m.latest, pct = l ? pctOf(l.disk_used, l.disk_total) : null, level = diskLevel(pct);
+  return trendCell(m, 'Disk', pct, 'disk_spark', l ? `${fmtBytes(l.disk_used)} of ${fmtBytes(l.disk_total)} (agent-reported)` : null,
+    { level, why: level === 'fail' ? 'at or above 95%' : 'at or above 90%' });
 }
 
 function statusCell(m) {
@@ -75,8 +97,13 @@ function statusCell(m) {
     base = h('span', { class: 'status-cell' }, machinePill('offline'),
       m.last_seen_at ? h('span', { class: 'seen-badge', title: fmtISO(m.last_seen_at) }, `last seen ${fmtAgo(m.last_seen_at)}`) : null);
   }
-  // Drain is a second fact beside the status (SPEC §5.2), on its own line.
-  return chip ? h('span', { class: 'status-stack' }, base, chip) : base;
+  // Drain is a second fact beside the status (SPEC §5.2), on its own line;
+  // so is "jobs slow" (job data, SPEC.md §6 "Machine pressure").
+  const slow = alertOf(m, 'jobs_slow');
+  const slowChip = slow ? h('span', { class: 'small muted jobs-slow', 'data-scope': `jobs-slow:${m.id}`, title: alertWords(slow).tip },
+    pill('warn', slowWords(slow))) : null;
+  if (!chip && !slowChip) return base;
+  return h('span', { class: 'status-stack' }, base, chip, slowChip);
 }
 
 // Busy of online, now. An offline machine has no current count. Reserved
@@ -87,19 +114,27 @@ function runnersCell(m) {
   const count = h('span', { class: 'nowrap', title: `${m.runners.total} runners in total` },
     String(m.runners.busy), h('span', { class: 'muted' }, ` of ${m.runners.online}`));
   // Short in the cell so the table fits at 1280 px; the tip says it in full.
+  // Its part in the jobs waiting now (#187): runners that match them (and
+  // this machine's pressure), or why its idle runners can't take them.
+  const l = m.latest;
+  const diskPct = l && l.disk_total ? (l.disk_used / l.disk_total) * 100 : null;
+  const waiting = machineWaitingWords(m.waiting);
   const notes = [
-    m.runners.reserved > 0 ? `${m.runners.reserved} reserved` : null,
-    m.idle_cant_take > 0 ? `${m.idle_cant_take} can't take waiting` : null,
+    m.runners.reserved > 0 && !(m.waiting && m.waiting.idle || []).some(it => it.reason === 'release_only') ? `${m.runners.reserved} reserved` : null,
+    waiting || (m.idle_cant_take > 0 ? `${m.idle_cant_take} can't take waiting` : null),
   ].filter(Boolean);
   if (!notes.length) return count;
+  const mw = m.waiting;
   const tip = [
     m.runners.reserved > 0 ? `${reservedWords(m.runners.reserved, m.reserved_labels)}. ${RESERVED_RULE}` : null,
-    m.idle_cant_take > 0 ? `${m.idle_cant_take} idle, can't take the jobs waiting now (labels or repo don't match).` : null,
+    mw && mw.match_runners ? `${mw.match_runners} of its runners can take jobs waiting now, ${mw.match_busy} busy${(mw.pressure || []).length ? `; it is ${pressureWords({ pressure: mw.pressure, disk_pct: diskPct })} (agent-reported)` : ''}.` : null,
+    ...((mw && mw.idle) || []).map(it => `${idleWords(it)}: can't take the jobs waiting now.`),
+    !mw && m.idle_cant_take > 0 ? `${m.idle_cant_take} idle, can't take the jobs waiting now (labels or repo don't match).` : null,
   ].filter(Boolean).join('\n');
   return h('span', { class: ['status-stack', 'end'], 'data-scope': `runners-notes:${m.id}`, title: tip }, count, notes.map(n => h('span', { class: 'muted small runners-note' }, n)));
 }
 
-const colHead = (label, sub) => [label, h('div', { class: 'th-sub' }, sub)];
+const colHead = (label, sub, sub2) => [label, h('div', { class: 'th-sub' }, sub), sub2 ? h('div', { class: 'th-sub' }, sub2) : null];
 
 // Agent: the version and a marker in words; no marker when current. A row
 // the installer line cannot fix says what can, in one line.
@@ -107,9 +142,15 @@ function agentCell(m, rel) {
   const a = ag.agentOf(m);
   const version = a.version || m.host.agent_version;
   const rem = ag.remedyFor(m, rel);
+  // Runner orders (#192): the state, and the command behind the tip.
+  const o = m.runner_orders;
+  const help = o ? ordersHelp(o, { id: `orders-${m.id}` }) : [];
+  const orders = o ? h('div', { class: 'small muted runner-orders', 'data-scope': `runner-orders:${m.id}`, title: ordersWords(o) }, ordersShort(o),
+    help.length ? kit.infoTip([h('p', { class: 'small' }, ordersWords(o)), ...help], { label: `Runner orders on ${m.display_name}`, key: `orders:${m.id}` }) : null) : null;
   return h('span', { class: 'agent-cell' },
     h('span', { class: 'agent-ver' }, version ? h('span', { class: 'mono' }, version) : kit.dash(), ag.driftMarker(m)),
-    rem && rem.text ? h('div', { class: 'small muted agent-remedy' }, rem.text) : null);
+    rem && rem.text ? h('div', { class: 'small muted agent-remedy' }, rem.text) : null,
+    orders);
 }
 
 // Above the table, only when something is off: how many agents are behind,
@@ -156,12 +197,8 @@ export function view(ctx, data) {
     { label: 'Agent', cls: 'nowrap keep-contrast', cell: m => agentCell(m, rel) },
     { label: colHead('Busy runners', 'of online'), num: true, cell: runnersCell },
     { label: colHead('CPU', 'last 24h · now'), num: true, cls: 'trend-td', cell: m => trendCell(m, 'CPU', m.latest ? m.latest.cpu_pct : null, 'cpu_spark') },
-    { label: colHead('RAM', 'last 24h · now'), num: true, cls: 'trend-td', cell: m => trendCell(m, 'RAM',
-      m.latest ? pctOf(m.latest.mem_used, m.host.mem_total) : null, 'mem_spark',
-      m.latest ? `${fmtBytes(m.latest.mem_used)} of ${fmtBytes(m.host.mem_total)}` : null) },
-    { label: colHead('Disk', 'last 24h · now'), num: true, cls: 'trend-td', cell: m => trendCell(m, 'Disk',
-      m.latest ? pctOf(m.latest.disk_used, m.latest.disk_total) : null, 'disk_spark',
-      m.latest ? `${fmtBytes(m.latest.disk_used)} of ${fmtBytes(m.latest.disk_total)}` : null) },
+    { label: colHead('RAM', 'last 24h · now', 'agent-reported'), num: true, cls: 'trend-td', cell: ramCell },
+    { label: colHead('Disk', 'last 24h · now', 'agent-reported'), num: true, cls: 'trend-td', cell: diskCell },
     { label: [h('span', { class: 'th-tip' }, '24h utilization', kit.infoTip('Busy runner time ÷ online runner time over the last 24 hours.', { label: 'About 24h utilization' }))],
       num: true, cell: m => (isNum(m.utilization_pct) ? h('span', { class: m.status === 'offline' ? 'muted' : null }, fmtPct(m.utilization_pct, 0)) : na()) },
   ];

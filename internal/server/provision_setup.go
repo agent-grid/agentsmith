@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/runnername"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -19,17 +20,19 @@ const (
 	helloName = "agentsmith hello"
 )
 
-// helloYAML is the copyable test workflow: one job on the fleet label that
-// prints the machine and the runner name. It runs only on
-// workflow_dispatch, so committing it doesn't run it a second time.
-const helloYAML = `name: agentsmith hello
+// helloYAML is the copyable test workflow: one job on the repo's capability
+// line (SPEC.md §3.5) that prints the machine and the runner name. It runs
+// only on workflow_dispatch, so committing it doesn't run it a second time.
+func helloYAML(runsOn string) string {
+	return `name: agentsmith hello
 on: workflow_dispatch
 jobs:
   hello:
-    runs-on: [self-hosted, agentsmith]
+    runs-on: ` + runsOn + `
     steps:
       - run: uname -a && echo "runner: $RUNNER_NAME"
 `
+}
 
 func (s *Server) initProvisionSetup() {
 	s.mux.HandleFunc("GET /api/ui/repos/{owner}/{repo}/test-workflow", s.requireSession(s.handleTestWorkflow))
@@ -80,7 +83,7 @@ func (s *Server) handleTestWorkflow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	out := api.TestWorkflow{Path: helloPath, YAML: helloYAML, Pools: []api.RunnerPool{},
+	out := api.TestWorkflow{Path: helloPath, Pools: []api.RunnerPool{},
 		RunURL: "https://github.com/" + repo + "/actions/workflows/agentsmith-hello.yml"}
 	var err error
 	if out.Exists, err = s.Store.WorkflowSeen(ctx, repo, helloName); err != nil {
@@ -99,12 +102,41 @@ func (s *Server) handleTestWorkflow(w http.ResponseWriter, r *http.Request) {
 	for _, p := range out.Pools {
 		ms = append(ms, api.ProvisionMachineState{OS: p.OS, Arch: p.Arch})
 	}
-	out.RunsOn = runsOn(ms)
+	// The role of the repo's latest request (ci by default): the line is
+	// never bare defaults, which would also match a release runner.
+	labels := []string{runnername.DefaultRole}
+	if reqs, err := s.Store.RecentProvisionRequests(ctx, repo, time.Time{}); err != nil {
+		s.internalError(w, r, err)
+		return
+	} else if n := len(reqs); n > 0 {
+		latest := reqs[0]
+		for _, q := range reqs {
+			if q.CreatedAt.After(latest.CreatedAt) {
+				latest = q
+			}
+		}
+		// Only label words that pass the rules reach the copyable YAML.
+		var valid []string
+		for _, l := range latest.Labels {
+			if runnername.Label(l) {
+				valid = append(valid, l)
+			}
+		}
+		if len(valid) > 0 {
+			labels = valid
+		}
+	}
+	out.RunsOn = runsOn(ms, labels)
+	line := "[self-hosted, " + strings.Join(labels, ", ") + "]"
+	if len(out.RunsOn) > 0 {
+		line = out.RunsOn[0]
+	}
+	out.YAML = helloYAML(line)
 	writeJSON(w, http.StatusOK, out)
 }
 
-// repoPools groups the repo's fleet runners carrying the agentsmith label
-// (or created by an order) by their machine's OS and arch.
+// repoPools groups the repo's fleet runners (scoped to the repo) by their
+// machine's OS and arch: the capability pools a job can ask for.
 func (s *Server) repoPools(ctx context.Context, repo string) ([]api.RunnerPool, error) {
 	machines, err := s.Store.ListMachines(ctx)
 	if err != nil {

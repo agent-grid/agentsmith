@@ -277,7 +277,7 @@ func (e *testEnv) seedFleet() []api.EnrollResponse {
 		if code, body := e.heartbeat(er.AgentToken, hb); code != 200 {
 			e.t.Fatalf("heartbeat: %d %s", code, body)
 		}
-		if err := e.st.RenameMachine(context.Background(), er.MachineID, name); err != nil {
+		if err := e.st.RenameMachine(context.Background(), er.MachineID, name, store.DrainActor{Actor: store.ActorCLI}); err != nil {
 			e.t.Fatal(err)
 		}
 		out = append(out, er)
@@ -310,9 +310,16 @@ func TestMCPFleetTools(t *testing.T) {
 	if sum["server_version"] != api.Version || sum["window"] != "24h" {
 		t.Fatalf("summary: %v", sum)
 	}
-	// Sample-based windows stop at 7 days; the result says so.
-	if w := e.mcpCall(tok, "fleet_summary", map[string]any{"window": "30d"})["window"]; w != "7d" {
-		t.Fatalf("30d window echoed %v", w)
+	// 30d is answered for 30 days of jobs; the sample-based fields say
+	// they cover the last 7 days (samples are kept 7 days).
+	if l := e.mcpCall(tok, "fleet_summary", map[string]any{"window": "30d"}); l["window"] != "30d" || l["sample_window"] != "7d" {
+		t.Fatalf("30d: window %v, sample_window %v", l["window"], l["sample_window"])
+	}
+	// capacity takes 14d and 30d and says it answered for 7 days.
+	for w, eff := range map[string]string{"7d": "7d", "14d": "7d", "30d": "7d", "24h": "24h"} {
+		if l := e.mcpCall(tok, "capacity", map[string]any{"window": w}); l["window"] != w || l["effective_window"] != eff {
+			t.Fatalf("capacity %s: window %v, effective_window %v", w, l["window"], l["effective_window"])
+		}
 	}
 
 	// list_machines: rows, filters, pages.
@@ -366,7 +373,7 @@ func TestMCPFleetTools(t *testing.T) {
 	if res["isError"] != true || !strings.Contains(fmt.Sprint(res["content"]), "unknown machine 'build-9'; call list_machines") {
 		t.Fatalf("unknown machine: %v", res)
 	}
-	if err := e.st.RenameMachine(context.Background(), ms[1].MachineID, "Build-1"); err != nil {
+	if err := e.st.RenameMachine(context.Background(), ms[1].MachineID, "Build-1", store.DrainActor{Actor: store.ActorCLI}); err != nil {
 		t.Fatal(err)
 	}
 	res = e.mcpResult(tok, "get_machine", map[string]any{"machine": "build-1"})

@@ -13,7 +13,7 @@
 //     tone       'busy' (default), 'warn', 'fail' or 'muted'.
 //     scale      true shows "0 · threshold · max" under the bar.
 //
-//   stackBar({ segments, label, format, legend })
+//   stackBar({ segments, label, format, legend, minPct })
 //                                          → <div class="stackbar">
 //     segments   [{ label, value, tone }] in display order; tone is one of
 //                'strong', 'mid', 'weak' (neutral shades; categories, not
@@ -66,15 +66,33 @@ export function gauge({ value, max = 100, threshold, label, format = pctText, to
   return el;
 }
 
-export function stackBar({ segments = [], label, format = v => fmtNum(v, 0), legend = true } = {}) {
-  const total = segments.reduce((a, s) => a + (isNum(s.value) && s.value > 0 ? s.value : 0), 0);
+// segWidths is each value's share of the total in percent. With minPct,
+// a nonzero share below it is drawn at minPct (a visible sliver), and that
+// room comes from the larger segments in proportion to their size.
+export function segWidths(values, minPct = 0) {
+  const pos = values.map(v => (isNum(v) && v > 0 ? v : 0));
+  const total = pos.reduce((a, v) => a + v, 0);
+  if (!total) return pos.map(() => 0);
+  const raw = pos.map(v => (v / total) * 100);
+  if (!minPct) return raw;
+  const small = raw.map(w => w > 0 && w < minPct);
+  const need = raw.reduce((a, w, i) => a + (small[i] ? minPct - w : 0), 0);
+  const big = raw.reduce((a, w, i) => a + (!small[i] ? w : 0), 0);
+  if (!need || big <= need) return raw;
+  return raw.map((w, i) => (w <= 0 ? 0 : small[i] ? minPct : w - need * (w / big)));
+}
+
+// minPct: the narrowest a nonzero segment is drawn, in percent (default 0).
+// A segment's title, when set, replaces its "label: value" hover.
+export function stackBar({ segments = [], label, format = v => fmtNum(v, 0), legend = true, minPct = 0 } = {}) {
+  const widths = segWidths(segments.map(s => s.value), minPct);
   const track = h('span', { class: 'stack-track' });
-  for (const sg of segments) {
-    if (!isNum(sg.value) || sg.value <= 0 || !total) continue;
-    const seg = h('i', { class: ['stack-seg', sg.tone || 'mid'], title: `${sg.label}: ${format(sg.value)}` });
-    seg.style.width = `${((sg.value / total) * 100).toFixed(2)}%`;
+  segments.forEach((sg, i) => {
+    if (!(widths[i] > 0)) return;
+    const seg = h('i', { class: ['stack-seg', sg.tone || 'mid'], title: sg.title || `${sg.label}: ${format(sg.value)}` });
+    seg.style.width = `${widths[i].toFixed(2)}%`;
     track.appendChild(seg);
-  }
+  });
   const summary = segments.map(sg => `${sg.label} ${isNum(sg.value) ? format(sg.value) : 'not available'}`).join(', ');
   return h('div', { class: 'stackbar' },
     h('div', { role: 'img', 'aria-label': `${label ? label + ': ' : ''}${summary}` }, track),

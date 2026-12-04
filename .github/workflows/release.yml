@@ -19,8 +19,14 @@ permissions:
 
 jobs:
   test:
+    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: [self-hosted, agentsmith-release]
-    timeout-minutes: 20
+    # 2-core self-hosted runners (CPUQuota 200%): internal/server takes about
+    # 9.3 min under -race there, close to go test's 10-minute per-package
+    # default; with #214's tests it goes over. -timeout 25m gives it room and
+    # still stops one hung package before it eats the whole 30 m job.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,9 +37,11 @@ jobs:
           go-version: "1.27.4"
           cache: false
       - name: test
-        run: go test -race ./...
+        run: go test -race -timeout 25m ./...
 
   release:
+    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     needs: test
     runs-on: [self-hosted, agentsmith-release]
     timeout-minutes: 20

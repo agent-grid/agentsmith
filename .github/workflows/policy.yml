@@ -1,7 +1,8 @@
 name: Policy
 
 # Runs on every change, docs included: no GitHub-hosted runners in any
-# workflow, no secrets in history, and the docs tests. Self-hosted only.
+# workflow, no CI for pull requests from outside this repository, no secrets
+# in history, and the docs tests. Self-hosted only.
 
 on:
   pull_request:
@@ -18,6 +19,8 @@ concurrency:
 
 jobs:
   policy:
+    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: [self-hosted, agentsmith-ci]
     timeout-minutes: 10
     steps:
@@ -30,6 +33,10 @@ jobs:
         run: |
           sh scripts/check-workflows-selfhosted_test.sh
           sh scripts/check-workflows-selfhosted.sh
+      - name: no CI for outsiders
+        run: |
+          sh scripts/check-workflows-outsiders_test.sh
+          sh scripts/check-workflows-outsiders.sh
       - name: gitleaks
         run: |
           sh scripts/ci-tool.sh gitleaks "$RUNNER_TEMP/bin"

@@ -34,8 +34,11 @@ type JobStats struct {
 	Minutes      int64  `json:"minutes"`
 	QueueP50S    *int64 `json:"queue_p50_s,omitempty"`
 	QueueP95S    *int64 `json:"queue_p95_s,omitempty"`
+	QueueP99S    *int64 `json:"queue_p99_s,omitempty"`
 	DurationP50S *int64 `json:"duration_p50_s,omitempty"`
 	DurationP95S *int64 `json:"duration_p95_s,omitempty"`
+	// DurationMeanS: the mean over the same jobs as the percentiles.
+	DurationMeanS *int64 `json:"duration_mean_s,omitempty"`
 }
 
 // AgentDrift counts agents behind, ahead of and refused by the server.
@@ -72,6 +75,20 @@ const (
 	SyncErrOther       = "error"
 )
 
+// RunnerMins splits job minutes between the fleet and outside it, in whole
+// minutes; Total is Fleet + Outside after rounding, so the parts add up.
+// OutsidePct is the share from the unrounded minutes, not from the rounded
+// ones, so it is the real ratio up to its one decimal.
+type RunnerMins struct {
+	Fleet      int64 `json:"fleet"`
+	Outside    int64 `json:"outside"`
+	Total      int64 `json:"total"`
+	OutsidePct *Pct  `json:"outside_pct,omitempty"`
+	// MostlyOutside: more than half of the runner seconds ran outside the
+	// fleet (outside × 2 > total, in whole seconds), the card's warning.
+	MostlyOutside bool `json:"mostly_outside,omitempty"`
+}
+
 // FleetSummary is fleet_summary's result.
 type FleetSummary struct {
 	AsOf           Time        `json:"as_of"`
@@ -83,6 +100,7 @@ type FleetSummary struct {
 	CoveragePct    Pct         `json:"coverage_pct"`
 	HostedMinutes  int64       `json:"hosted_minutes"`
 	OtherMinutes   int64       `json:"other_minutes"`
+	RunnerMinutes  RunnerMins  `json:"runner_minutes"`
 	Agents         AgentDrift  `json:"agents"`
 	Draining       []DrainLine `json:"draining"`
 	GitHub         SyncState   `json:"github"`
@@ -93,6 +111,25 @@ type FleetSummary struct {
 	Repos     []string `json:"repos,omitempty"`
 	FleetWide []string `json:"fleet_wide,omitempty"`
 	Waiting   Waiting  `json:"waiting"`
+	// SampleWindow is the span of utilization_pct and coverage_pct: the
+	// window up to 7d, else the last 7 days (samples are kept 7 days).
+	SampleWindow string `json:"sample_window"`
+	// HistoryStart is when the oldest job record was created; absent with
+	// none. A window starting before it holds less history than its name.
+	HistoryStart *Time `json:"history_start,omitempty"`
+	// QueueTrend is the daily queue time, for windows of 14d and more.
+	QueueTrend []QueueDay `json:"queue_trend,omitempty"`
+}
+
+// QueueDay is one UTC day of fleet_summary's queue_trend.
+type QueueDay struct {
+	Day         string `json:"day"`
+	JobsStarted int    `json:"jobs_started"`
+	N           int    `json:"n"`
+	P50S        *int64 `json:"p50_s,omitempty"` // absent when N is 0
+	P95S        *int64 `json:"p95_s,omitempty"`
+	P99S        *int64 `json:"p99_s,omitempty"`
+	Partial     bool   `json:"partial,omitempty"`
 }
 
 // Cut implements Pager: the last waiting group goes; the counts stay.
@@ -306,12 +343,20 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	"runners":  countsSchema,
 	"jobs": Obj(map[string]Schema{
 		"count": Int("Jobs that ran on the fleet."), "success_pct": Num(""), "minutes": Int(""),
-		"queue_p50_s": Int(""), "queue_p95_s": Int(""), "duration_p50_s": Int(""), "duration_p95_s": Int(""),
+		"queue_p50_s": Int(""), "queue_p95_s": Int(""), "queue_p99_s": Int(""), "duration_p50_s": Int(""), "duration_p95_s": Int(""),
+		"duration_mean_s": Int("Mean duration of the jobs with a duration (completed, started); absent with none."),
 	}, "count", "minutes"),
 	"utilization_pct": Num("Busy runner time over online runner time."),
 	"coverage_pct":    Num("Share of the window with samples."),
 	"hosted_minutes":  Int("GitHub-hosted job minutes."),
-	"other_minutes":   Int("Minutes on runners Agent Smith cannot see."),
+	"runner_minutes": Obj(map[string]Schema{
+		"fleet":          Int("Job minutes on this fleet."),
+		"outside":        Int("Job minutes on every runner outside it."),
+		"total":          Int("fleet + outside."),
+		"mostly_outside": Bool("More than half the runner seconds ran outside the fleet (integer comparison; exactly half is not). The Overview card's warning."),
+		"outside_pct":    Num("Share of runner minutes outside the fleet, from the unrounded minutes (not outside ÷ total of the rounded ones). Absent with no minutes."),
+	}, "fleet", "outside", "total"),
+	"other_minutes": Int("Minutes on runners Agent Smith cannot see."),
 	"agents": Obj(map[string]Schema{
 		"behind": Int(""), "ahead": Int(""), "rejected": Int(""),
 	}, "behind", "ahead", "rejected"),
@@ -348,7 +393,16 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		}, "repo", "labels", "jobs", "oldest_wait_s", "hosted", "eligible", "eligible_busy", "possible"), "By repo and label set, oldest first."),
 		"truncated": Bool("Groups or labels left out: more than 20 groups, a group over 8 labels, or groups dropped to fit the 64 KiB result. The counts above always cover every waiting job."),
 	}, "jobs", "idle_runners", "idle_can_take", "idle_possible", "idle_cant_take", "idle_cant_take_reserved", "idle_cant_take_labels", "idle_cant_take_scope", "groups"),
-}, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "agents", "draining", "github", "server_version", "waiting")
+	"sample_window": Str("The span of utilization_pct and coverage_pct: the window up to 7d, else 7d (the last 7 days; machine samples are kept 7 days)."),
+	"history_start": timeS("When the oldest job record was created (of the filtered repos with repos); absent with none. A window starting earlier holds less job history than its name."),
+	"queue_trend": Arr(Obj(map[string]Schema{
+		"day":          Str("UTC date, YYYY-MM-DD."),
+		"jobs_started": Int("Fleet jobs that started that day (UTC), whenever they were created."),
+		"n":            Int("Fleet jobs created that day (UTC) that have started: the count behind p50_s, p95_s and p99_s."),
+		"p50_s":        Int("Absent when n is 0: no data, not 0."), "p95_s": Int(""), "p99_s": Int(""),
+		"partial": Bool("The day is cut by the window's start, or is today."),
+	}, "day", "jobs_started", "n"), "Daily queue time, oldest first; for windows of 14d and more."),
+}, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "runner_minutes", "agents", "draining", "github", "server_version", "waiting", "sample_window")
 
 // MachineRowSchema is one list_machines item.
 var MachineRowSchema = Obj(map[string]Schema{

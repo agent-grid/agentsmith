@@ -2,7 +2,6 @@ package runner
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -24,6 +23,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
+	"github.com/agent-grid/agentsmith/internal/runnername"
 )
 
 const latestRelease = "https://api.github.com/repos/actions/runner/releases/latest"
@@ -36,7 +36,15 @@ type releaseAsset struct {
 
 // Add creates spec.Count managed runners and returns the ones it saved,
 // including those created before a later one failed.
-func Add(ctx context.Context, home string, spec api.RunnerSpec, token, checksum string, out io.Writer) ([]api.AddedRunner, error) {
+//
+// Names are <os>-<arch>-<n> from this machine's platform (SPEC.md §3.2).
+// Every new runner carries exactly one role label: ci unless spec names
+// another (or carries the legacy agentsmith of older servers).
+// indexes are the n the server assigned for a provision order, one per
+// runner; nil means pick the next free ones among the names this agent
+// knows. A new runner carries GitHub's default labels (self-hosted, OS,
+// arch) plus only rule labels (as-<slug>, or agentsmith from old servers).
+func Add(ctx context.Context, home string, spec api.RunnerSpec, indexes []int, token, checksum string, out io.Writer) ([]api.AddedRunner, error) {
 	if os.Geteuid() == 0 {
 		return nil, errors.New("runner add must run as the runner's non-root user, not root; rerun it as that user")
 	}
@@ -49,6 +57,16 @@ func Add(ctx context.Context, home string, spec api.RunnerSpec, token, checksum 
 	}
 	if err := validateLabels(spec); err != nil {
 		return nil, cliutil.Wrap(cliutil.Usage, err)
+	}
+	// Exactly one role (SPEC.md §3.2): ci when none was given, so a new
+	// runner is never default-only.
+	spec.Labels = runnername.WithRole(spec.Labels)
+	prefix, ok := runnername.Prefix(runtime.GOOS, runtime.GOARCH)
+	if !ok {
+		return nil, fmt.Errorf("managed runners are not supported on %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+	if indexes != nil && !runnername.ValidIndexes(indexes, count) {
+		return nil, errors.New("invalid runner indexes in the order")
 	}
 	if token == "" || len(token) > 4096 || strings.ContainsAny(token, " \t\r\n\x00") {
 		return nil, cliutil.Usagef("a GitHub runner registration token is required: pipe it to --token -, or pass --token-file FILE")
@@ -94,7 +112,20 @@ func Add(ctx context.Context, home string, spec api.RunnerSpec, token, checksum 
 	}
 	var added []api.AddedRunner
 	for i := 0; i < count; i++ {
-		name, err := installRunner(ctx, home, archive, version, spec, token, out)
+		var name string
+		if indexes != nil {
+			// The server chose this index from every runner GitHub lists for
+			// the repo; a collision here fails the order, never renames.
+			name = runnername.Name(prefix, indexes[i])
+			if taken, terr := knownNames(home); terr != nil {
+				return added, terr
+			} else if containsFold(taken, name) {
+				return added, fmt.Errorf("runner %d of %d: a runner named %s already exists on this machine; nothing was replaced", i+1, count, name)
+			}
+			_, err = installRunner(ctx, home, archive, version, spec, name, token, out)
+		} else {
+			name, err = installNext(ctx, home, archive, version, spec, prefix, token, out)
+		}
 		if err != nil {
 			return added, fmt.Errorf("runner %d of %d: %w", i+1, count, err)
 		}
@@ -103,16 +134,64 @@ func Add(ctx context.Context, home string, spec api.RunnerSpec, token, checksum 
 	return added, nil
 }
 
-var customLabel = regexp.MustCompile(`^[A-Za-z0-9_.][A-Za-z0-9_.-]*$`)
-
-func validateLabels(spec api.RunnerSpec) error {
-	if len(spec.Labels) > 64 || (spec.NoDefaultLabels && len(spec.Labels) == 0) {
-		return errors.New("provide 1 to 64 custom labels when default labels are disabled")
+// installNext picks the next free index among the names this agent knows
+// (its managed runners, whatever the repo, since their directories share
+// one folder). When config.sh reports that GitHub already has a runner with
+// that name, it tries the next index once; never --replace.
+func installNext(ctx context.Context, home, archive, version string, spec api.RunnerSpec, prefix, token string, out io.Writer) (string, error) {
+	taken, err := knownNames(home)
+	if err != nil {
+		return "", err
 	}
-	for _, label := range spec.Labels {
-		if len(label) > 256 || !customLabel.MatchString(label) {
-			return errors.New("invalid runner label")
+	for attempt := 0; ; attempt++ {
+		idx, err := runnername.Next(prefix, taken, 1)
+		if err != nil {
+			return "", err
 		}
+		name := runnername.Name(prefix, idx[0])
+		_, err = installRunner(ctx, home, archive, version, spec, name, token, out)
+		if !errors.Is(err, errNameTaken) || attempt == 1 {
+			return name, err
+		}
+		fmt.Fprintf(out, "GitHub already has a runner named %s; trying the next index.\n", name)
+		taken = append(taken, name)
+	}
+}
+
+// knownNames are the names of this agent's managed runners.
+func knownNames(home string) ([]string, error) {
+	cfg, err := config.Load(home)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(cfg.Managed))
+	for _, m := range cfg.Managed {
+		out = append(out, m.Name)
+	}
+	return out, nil
+}
+
+func containsFold(list []string, s string) bool {
+	for _, v := range list {
+		if strings.EqualFold(v, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// validateLabels: a new runner keeps GitHub's default labels and adds only
+// rule labels (SPEC.md §3.2). Saved records of existing runners are never
+// checked against this.
+func validateLabels(spec api.RunnerSpec) error {
+	if spec.NoDefaultLabels {
+		return errors.New("new runners keep GitHub's default labels (self-hosted, OS, arch); --no-default-labels is no longer supported")
+	}
+	if err := runnername.ValidateLabels(spec.Labels); err != nil {
+		return fmt.Errorf("%w (new runners keep self-hosted, OS and arch, plus exactly one role label, ci unless you name another such as overflow-ci, and any as-<slug> rule labels)", err)
 	}
 	return nil
 }
@@ -226,21 +305,18 @@ func verifyRelease(path string, expected []byte) error {
 var errRunnerDependencies = errors.New("runner dependencies are missing")
 var errRunnerSettings = errors.New("config.sh did not create a regular .runner file")
 
-var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
+// errNameTaken: config.sh refused because GitHub already has a runner with
+// this name in the scope. Nothing was registered.
+var errNameTaken = errors.New("GitHub already has a runner with this name")
 
-func installRunner(ctx context.Context, home, archive, version string, spec api.RunnerSpec, token string, out io.Writer) (string, error) {
-	hostname, _ := os.Hostname()
-	slug := strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(hostname), "-"), "-")
-	if slug == "" {
-		slug = "runner"
+func installRunner(ctx context.Context, home, archive, version string, spec api.RunnerSpec, name, token string, out io.Writer) (string, error) {
+	if !runnername.Valid(name) {
+		return "", errors.New("invalid runner name")
 	}
-	slug = strings.TrimRight(slug[:min(40, len(slug))], "-")
-	var suffix [2]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		return "", err
-	}
-	name := slug + "-" + hex.EncodeToString(suffix[:])
 	root := ManagedRoot(home, name)
+	if root == "" {
+		return "", errors.New("invalid runner name")
+	}
 	if err := os.Mkdir(root, 0700); err != nil {
 		return "", fmt.Errorf("create exclusive runner directory: %w", err)
 	}
@@ -249,6 +325,10 @@ func installRunner(ctx context.Context, home, archive, version string, spec api.
 	}
 	if err := configureRunner(ctx, root, name, spec, token, out); err != nil {
 		configErr := fmt.Errorf("configure %s: %w", name, err)
+		if _, serr := os.Lstat(filepath.Join(root, ".runner")); errors.Is(err, errNameTaken) && errors.Is(serr, os.ErrNotExist) {
+			// GitHub refused the name: nothing was registered or replaced.
+			return "", errors.Join(configErr, os.RemoveAll(root))
+		}
 		_, settingsErr := os.Lstat(filepath.Join(root, ".runner"))
 		var exit runnerConfigExit
 		if !errors.Is(settingsErr, os.ErrNotExist) || errors.Is(err, errRunnerSettings) || errors.As(err, &exit) {
@@ -279,16 +359,38 @@ func printRegistrationRecovery(out io.Writer, repo, name string) {
 	fmt.Fprintf(out, "Runner %q may be registered on GitHub. Remove it in %s → Settings → Actions → Runners.\n", name, repo)
 }
 
-func configureRunner(ctx context.Context, root, name string, spec api.RunnerSpec, token string, out io.Writer) error {
+// configArgs are config.sh's arguments for a new runner. Never --replace:
+// a runner with the same name, ours or anyone's, is never taken over.
+func configArgs(name string, spec api.RunnerSpec) []string {
 	args := []string{"--unattended", "--url", "https://github.com/" + spec.Repo, "--name", name, "--work", "_work"}
 	if len(spec.Labels) > 0 {
 		args = append(args, "--labels", strings.Join(spec.Labels, ","))
 	}
-	if spec.NoDefaultLabels {
-		args = append(args, "--no-default-labels")
-	}
+	return args
+}
 
-	if err := runConfig(ctx, root, args, token, out); err != nil {
+// sameName is config.sh's message when a runner with the name exists and
+// --replace was not given.
+var sameName = regexp.MustCompile(`(?i)runner exists with the same name|already exists with the same name`)
+
+// tail keeps the last bytes written, to read config.sh's verdict.
+type tail struct{ b []byte }
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.b = append(t.b, p...)
+	if len(t.b) > 8192 {
+		t.b = t.b[len(t.b)-8192:]
+	}
+	return len(p), nil
+}
+
+func configureRunner(ctx context.Context, root, name string, spec api.RunnerSpec, token string, out io.Writer) error {
+	args := configArgs(name, spec)
+	seen := &tail{}
+	if err := runConfig(ctx, root, args, token, io.MultiWriter(out, seen)); err != nil {
+		if sameName.Match(seen.b) {
+			return fmt.Errorf("%w: %s", errNameTaken, name)
+		}
 		return err
 	}
 	if info, err := os.Lstat(filepath.Join(root, ".runner")); err != nil || !info.Mode().IsRegular() {

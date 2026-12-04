@@ -2,7 +2,7 @@
 // matches internal/api/types.go: field names, nullability and envelopes.
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
-import { WAITING_MODE, waitingOverview, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, classify, queueFields } from './mock_waiting.js';
+import { WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, classify, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { ApiError } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
 import { TS_SUFFIX } from './reach.js';
@@ -475,6 +475,11 @@ function pctl(values, p) {
   const lo = Math.floor(idx), hi = Math.ceil(idx);
   return Math.round((v[lo] + (v[hi] - v[lo]) * (idx - lo)) * 10) / 10;
 }
+// The mean of the numbers among values, null with none (never 0).
+function mean(values) {
+  const v = values.filter(x => typeof x === 'number');
+  return v.length ? round1(v.reduce((a, x) => a + x, 0) / v.length) : null;
+}
 const round1 = v => (v === null || v === undefined ? null : Math.round(v * 10) / 10);
 const round2 = v => Math.round(v * 100) / 100;
 
@@ -496,8 +501,10 @@ function summary(jobs) {
     minutes: round1(done.reduce((a, j) => a + (j.duration_s || 0), 0) / 60),
     queue_p50_s: pctl(jobs.map(j => j.queue_s), 50),
     queue_p95_s: pctl(jobs.map(j => j.queue_s), 95),
+    queue_p99_s: pctl(jobs.map(j => j.queue_s), 99),
     duration_p50_s: pctl(done.map(j => j.duration_s), 50),
     duration_p95_s: pctl(done.map(j => j.duration_s), 95),
+    duration_mean_s: mean(done.map(j => j.duration_s)),
   };
 }
 
@@ -586,8 +593,56 @@ function buckets(win, now, size) {
 }
 
 // Sample-based numbers cover at most 7 days (SPEC §6); echo the effective window.
+// Machine samples are kept 7 days: a longer window's sample-based fields
+// cover the last 7 days (SPEC.md §5.2).
 function sampleWindow(win) {
-  return win === '14d' || win === '30d' ? '7d' : win;
+  return WIN[win] > WIN['7d'] || win === '90d' ? '7d' : win;
+}
+
+// The Overview's windows (SPEC.md §7): the shared ones plus 90d, offered
+// once job history reaches back 60 days.
+const OVERVIEW_WIN = { ...WIN, '90d': 90 * 86400 };
+function overviewWindowOf(q) {
+  const w = q.get('window') || '24h';
+  if (!(w in OVERVIEW_WIN)) throw new ApiError(400, 'bad_request', 'window must be one of 1h, 24h, 7d, 14d, 30d, 90d');
+  return w;
+}
+function offeredWindows(oldest, now) {
+  const out = ['1h', '24h', '7d', '14d', '30d'];
+  if (oldest !== null && oldest <= now - 60 * DAY) out.push('90d');
+  return out;
+}
+
+// A fixture's job tiles for count jobs: minutes in proportion, rates and
+// percentiles as they are.
+function scaleJobs(j, count) {
+  if (!j.count) return j;
+  return { ...j, count, minutes: Math.round(j.minutes * count / j.count) };
+}
+
+// Overview.queue_trend (SPEC.md §5.2): one entry per UTC day of the window.
+// n and the percentiles from the fleet jobs created that day that have
+// started (the queue tile's population); a day with none is a gap (null).
+// starts: fleet jobs (any creation time) that started in [from, now], by
+// start day, as the server's FleetStartsByDay; the percentiles keep the
+// window's jobs by creation day.
+function queueTrend(all, from, now, starts = []) {
+  const dayOf = t => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); };
+  const first = dayOf(from), last = dayOf(now);
+  const days = [];
+  for (let t = first; t <= last; t += DAY) days.push({ t, q: [], started: 0 });
+  const at = t => days[Math.floor((dayOf(t) - first) / DAY)];
+  for (const j of all) {
+    if (j.conclusion === 'skipped') continue;
+    if (j.ran_on === 'fleet' && typeof j.queue_s === 'number' && at(Date.parse(j.created_at))) at(Date.parse(j.created_at)).q.push(j.queue_s);
+  }
+  for (const st of starts) if (st >= from && st <= now && at(st)) at(st).started++;
+  return days.map((d, i) => {
+    const out = { day: new Date(d.t).toISOString().slice(0, 10), jobs_started: d.started, n: d.q.length,
+      p50_s: pctl(d.q, 50), p95_s: pctl(d.q, 95), p99_s: pctl(d.q, 99) };
+    if ((i === 0 && d.t < from) || i === days.length - 1) out.partial = true;
+    return out;
+  });
 }
 
 // Did machine m report samples at b0? Offline time and time before the
@@ -660,8 +715,11 @@ const OVERVIEW_FLEET_WIDE = ['machines', 'runners', 'utilization_pct', 'coverage
   'waiting.idle_runners', 'waiting.reserved_labels'];
 
 function overview(q, mode) {
-  const win = sampleWindow(windowOf(q));
+  // Jobs over the whole window; samples over the last 7 days at most.
+  const jobWin = overviewWindowOf(q);
+  const win = sampleWindow(jobWin);
   const now = Date.now();
+  const jobFrom = now - OVERVIEW_WIN[jobWin] * S;
   const from = now - WIN[win] * S;
   const data = scenarioData(mode);
   const only = repoFilter(q);
@@ -683,9 +741,10 @@ function overview(q, mode) {
       if (runnerBusy(data, r, now)) rc.busy++;
     } else rc.offline++;
   }
-  const all = jobsInWindow(data, from, now).filter(j => inFilter(only, j.repo));
+  const all = jobsInWindow(data, jobFrom, now).filter(j => inFilter(only, j.repo));
+  const sampled = jobWin === win ? all : all.filter(j => Date.parse(j.created_at) >= from);
   const fleet = all.filter(j => j.ran_on === 'fleet' && j.conclusion !== 'skipped');
-  const outsideJobs = all.filter(j => j.provider && j.provider !== 'fleet' && j.started_at)
+  const outsideJobs = sampled.filter(j => j.provider && j.provider !== 'fleet' && j.started_at)
     .map(j => ({ s: Date.parse(j.started_at), e: j.completed_at ? Date.parse(j.completed_at) : now }));
   const size = bucketSize(win);
   // Queue samples began 3 h before load (SPEC §6 "Waiting jobs"): earlier
@@ -734,8 +793,18 @@ function overview(q, mode) {
     .sort((a, b) => b.end - a.end)
     .slice(0, 20)
     .map(j => jobAt(j, now));
+  const histJobs = data.jobs.filter(j => inFilter(only, j.repo));
+  const oldest = histJobs.length ? Math.min(...histJobs.map(j => j.created)) : null;
+  const allOldest = data.jobs.length ? Math.min(...data.jobs.map(j => j.created)) : null;
   const out = {
-    window: win,
+    window: jobWin,
+    windows: offeredWindows(allOldest, now),
+    sample_window: win,
+    history_start: oldest === null ? null : iso(oldest),
+    queue_trend: OVERVIEW_WIN[jobWin] >= 14 * 86400
+      ? queueTrend(all, jobFrom, now, jobsInWindow(data, 0, now)
+        .filter(j => inFilter(only, j.repo) && j.ran_on === 'fleet' && j.conclusion !== 'skipped' && j.started_at).map(j => Date.parse(j.started_at)))
+      : [],
     machines: mc,
     runners: rc,
     jobs: summary(fleet),
@@ -744,6 +813,7 @@ function overview(q, mode) {
     hosted_minutes: minutesOn('hosted'),
     other_minutes: minutesOn('other'),
     providers: providerUsage(all),
+    runner_minutes: runnerMinutes(fleet, all),
     running: live,
     recent,
     timeseries: series.map(p => ({ t: iso(p.bt), jobs_started: p.started, busy_runners: p.busy === null ? null : Math.round(p.busy * 100) / 100, online_runners: p.online === null ? null : round1(p.online), cpu_pct: p.cpu, outside_busy_runners: p.outside, ...p.queue })),
@@ -755,6 +825,7 @@ function overview(q, mode) {
     setup: setupFor(mode),
     exposed: exposedFor(mode),
     waiting: pic.waiting,
+    machine_alerts: diskAlerts(machines.map(m => machineView(data, m, now))),
   };
   if (pic.reserved) out.runners.reserved = pic.reserved;
   return out;
@@ -763,13 +834,46 @@ function overview(q, mode) {
 // Overview.waiting for the simulated fleet: confirmed jobs not started,
 // and online runners of serving machines (mock_waiting.classify).
 // only: a project filter (a Set of repos) or null: only its jobs wait.
+// Runner orders per mock machine (#192): mini-1 takes orders for acme/api
+// with the role ci; the others take none.
+const MOCK_ORDERS = { 'm-7f3a1c20': { 'acme/api': ['ci'] } };
+function runnerOrdersOf(data, m, now) {
+  const allow = MOCK_ORDERS[m.id] || {};
+  const scopes = data.runners.filter(r => runnerMachine(r) === m && /^[^/]+\/[^/]+$/.test(r.scope || '')).map(r => r.scope);
+  const repo = scopes[0] || '';
+  const entries = Object.entries(allow).map(([entry, roles]) => ({ entry, roles }));
+  const roles = (repo && allow[repo]) || ['ci'];
+  const o = {
+    state: entries.length ? 'on' : 'off', allow: entries, repo: repo || undefined, role: 'ci',
+    allow_command: `sudo agentsmith agent provision allow ${repo || 'OWNER/REPO'} --labels ${roles.join(',')}`,
+    deny_commands: entries.map(e => `sudo agentsmith agent provision deny ${e.entry}`),
+  };
+  return withSuggestion(o, suggestionFor(waitingPicture(data, now).waiting, m.id));
+}
+
+// Consent suggestions for each waiting group (WaitingGroup.consent).
+function consentHosts(data, now) {
+  return data.machines.filter(m => machineOnline(m, now) && !hasDrain(m)).map(m => {
+    const rs = data.runners.filter(r => runnerMachine(r) === m);
+    return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch),
+      idle: !rs.some(r => runnerBusy(data, r, now)), scopes: rs.map(r => r.scope || ''), reserved: rs.some(r => (r.labels || []).some(l => /(^|[-_.])releases?($|[-_.])/i.test(l))),
+      pressure: [], orders: MOCK_ORDERS[m.id] || null };
+  });
+}
+
 function waitingPicture(data, now, only = null) {
   const runners = data.runners
     .filter(r => !hasDrain(runnerMachine(r)) && machineOnline(runnerMachine(r), now) && runnerListening(r, now))
-    .map(r => ({ machine_id: runnerMachine(r).id, scope: r.scope || '', labels: r.labels || r.github_labels || [], busy: runnerBusy(data, r, now) }));
+    .map(r => {
+      const m = runnerMachine(r);
+      return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch), scope: r.scope || '',
+        labels: r.labels || r.github_labels || [], busy: runnerBusy(data, r, now), pressure: { pressure: [] } };
+    });
   const jobs = data.jobs.filter(j => !j.skipped && j.created <= now && j.created >= now - 3 * DAY && j.start > now && (!only || only.has(j.repo)))
     .map(j => ({ repo: j.repo, labels: j.labels || [], created: j.created }));
-  return classify(runners, jobs);
+  const pic = classify(runners, jobs);
+  addConsent(pic.waiting, consentHosts(data, now));
+  return pic;
 }
 
 function runnerBusy(data, r, now) {
@@ -943,6 +1047,7 @@ function machineView(data, m, now) {
     runners: counts,
     utilization_pct: onSum ? round1((busySum / onSum) * 100) : null,
     agent: agentView(m, now),
+    runner_orders: runnerOrdersOf(data, m, now),
     ...(() => {
       const d = drainView(data, m, now);
       if (d) return { drain: d };
@@ -1001,6 +1106,22 @@ function release() {
   };
 }
 
+// The server's disk_full for the simulated fleet (SPEC.md §6): warning at
+// 90%, critical at 95%. The simulation has no memory pressure or slow jobs.
+function diskAlerts(views) {
+  const out = [];
+  for (const v of views) {
+    const l = v.latest;
+    if (!l || !l.disk_total) continue;
+    const pct = Math.min(100, (l.disk_used / l.disk_total) * 100);
+    // Only a fresh reading: an offline machine has only its offline row.
+    if (v.status === 'offline') continue;
+    if (pct >= 90) out.push({ kind: 'disk_full', severity: pct >= 95 ? 'critical' : 'warning', machine_id: v.id, machine: v.display_name, disk_pct: round1(pct),
+      disk_free: l.disk_total - l.disk_used, last_at: l.t, hint: 'Free space or clear runner work dirs.' });
+  }
+  return out;
+}
+
 function machinesList(q, mode) {
   const data = scenarioData(mode);
   const now = Date.now();
@@ -1017,6 +1138,8 @@ function machinesList(q, mode) {
       if (pm.reserved) { v.runners.reserved = pm.reserved; v.reserved_labels = pm.labels; }
       if (pm.cant) v.idle_cant_take = pm.cant;
     }
+    const alerts = diskAlerts([v]);
+    if (alerts.length) v.alerts = alerts;
     return v;
   });
   if (joinedYet(now)) items.push(joinedMachine(machineView(scenarioData(''), MACHINES[0], now), now));
@@ -1050,16 +1173,34 @@ function findMachine(mode, id) {
 // The machine a mock Add machine command enrolled (see machinesList).
 const JOINED_ID = 'build-5';
 
+function machineJobHistory(jobs, win, now) {
+  const from = now - WIN[win] * S;
+  const started = jobs.filter(j => j.started_at && Date.parse(j.started_at) >= from &&
+    Date.parse(j.started_at) <= now && j.conclusion !== 'skipped')
+    .sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at) || b.id - a.id);
+  const durations = started.map(j => j.duration_s).filter(v => typeof v === 'number');
+  return {
+    recent_jobs: started.slice(0, 20),
+    job_stats: {
+      started: started.length, timed: durations.length, duration_mean_s: mean(durations),
+      duration_p50_s: pctl(durations, 50), duration_p95_s: pctl(durations, 95), duration_p99_s: pctl(durations, 99),
+    },
+  };
+}
+
 function machineDetail(id, q, mode) {
-  if (id === JOINED_ID && joinedYet(Date.now())) return joinedMachine(machineDetail(MACHINES[0].id, q, ''), Date.now());
-  const win = sampleWindow(windowOf(q));
-  const { data, m } = findMachine(mode, id);
   const now = Date.now();
+  const win = windowOf(q);
+  if (id === JOINED_ID && joinedYet(now)) {
+    const seed = machineDetail(MACHINES[0].id, q, '');
+    return joinedMachine({ ...seed, ...machineJobHistory([], win, now) }, now);
+  }
+  const { data, m } = findMachine(mode, id);
   const base = machineView(data, m, now);
   const ids = new Set([m.id]);
   const size = win === '1h' ? MIN : win === '24h' ? 5 * MIN : HOUR;
   const series = [];
-  for (const [b0, b1, bt] of buckets(win, now, size)) {
+  for (const [b0, b1, bt] of buckets(sampleWindow(win), now, size)) {
     if (!hasSamples(m, b0)) continue;
     const on = onlineAvg(data, b0, b1, ids);
     const busy = on ? busyAvg(data, b0, b1, ids, now) : 0;
@@ -1089,12 +1230,8 @@ function machineDetail(id, q, mode) {
     }
     return out;
   });
-  const recent = data.jobs
-    .filter(j => j.machine === m && j.start <= now)
-    .sort((a, b) => b.created - a.created || b.id - a.id)
-    .slice(0, 25)
-    .map(j => jobAt(j, now));
-  return { ...base, window: win, series, runner_list: runnerList, recent_jobs: recent };
+  const jobs = data.jobs.filter(j => j.machine === m && j.created <= now).map(j => jobAt(j, now));
+  return { ...base, window: win, series, runner_list: runnerList, ...machineJobHistory(jobs, win, now) };
 }
 
 function renameMachine(id, body, mode) {
@@ -1246,6 +1383,15 @@ function groupBy(arr, key) {
     m.get(k).push(x);
   }
   return m;
+}
+
+// Overview.runner_minutes (SPEC.md §3.1.1): the fleet's job minutes and every
+// other provider's, from the same durations as summary() and
+// providerUsage(); total is fleet + outside.
+function runnerMinutes(fleetJobs, jobs) {
+  const fleet = summary(fleetJobs).minutes;
+  const outside = round1(providerUsage(jobs).reduce((a, u) => a + u.minutes, 0));
+  return { fleet, outside, total: round1(fleet + outside) };
 }
 
 // Overview.providers (SPEC.md §3.1.1): jobs and minutes per provider outside
@@ -1428,8 +1574,10 @@ function capacity(q, mode) {
 }
 
 function capacityFor(q, mode, only) {
-  let win = windowOf(q, '7d');
-  if (win === '14d' || win === '30d') win = '7d'; // samples are kept 7 days; echo the effective window
+  // Built from machine samples, kept 7 days: 14d and 30d are answered for
+  // the last 7 days, and effective_window says so (as on the server).
+  const asked = windowOf(q, '7d');
+  const win = sampleWindow(asked);
   const now = Date.now();
   const from = now - WIN[win] * S;
   const data = scenarioData(mode);
@@ -1509,7 +1657,8 @@ function capacityFor(q, mode, only) {
   if (otherMin > 0) hints.push({ level: 'warn', text: `${Math.round(otherMin)} job minutes ran on other runners this dashboard cannot see (unclassified).` });
   if (!hints.length && mode !== 'empty') hints.push({ level: 'ok', text: 'The fleet has headroom at the current merge rate.' });
   const out = {
-    window: win,
+    window: asked,
+    effective_window: win,
     merges_per_day_target: target,
     fleet,
     pools,
@@ -1835,15 +1984,28 @@ export async function handle(method, path, body, mode) {
   if (!state.authed) throw new ApiError(401, 'unauthorized', 'Sign in to continue.');
   if (route === 'GET /api/ui/me') return me();
   if (mode === 'error') throw new ApiError(500, 'internal', 'Mock error: the server could not load this data.');
-  if (mode === WAITING_MODE) {
+  if (WAITING_MODES.includes(mode)) {
+    useFixture(mode);
     if (route === 'GET /api/ui/overview') {
       const only = repoFilter(q);
-      return { ...waitingOverview(sampleWindow(windowOf(q)), Date.now(), only), ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE } : {}) };
+      const w = overviewWindowOf(q);
+      const now = Date.now();
+      const base = waitingOverview(sampleWindow(w), now, only);
+      const trend = waitingTrend(OVERVIEW_WIN[w] * S, now, only);
+      // Past 7 days the job tiles follow the trend: the same fleet jobs,
+      // minutes in proportion (the fixture's tiles stand for 7 days).
+      const jobs = trend.length ? scaleJobs(base.jobs, trend.reduce((a, d) => a + d.n, 0)) : base.jobs;
+      return { ...base, jobs, window: w, sample_window: sampleWindow(w), windows: offeredWindows(null, 0),
+        history_start: waitingHistoryStart(now), queue_trend: trend,
+        ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE } : {}) };
     }
     if (route === 'GET /api/ui/machines') return waitingMachines(Date.now(), repoFilter(q));
     const wm = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
     const detail = wm && method === 'GET' ? waitingMachineDetail(decodeURIComponent(wm[1]), Date.now()) : undefined;
-    if (detail) return detail;
+    if (detail) {
+      const win = windowOf(q);
+      return { ...detail, window: win, ...machineJobHistory(detail.recent_jobs, win, Date.now()) };
+    }
     const wr = p.match(/^\/api\/ui\/repos\/([^/]+)\/([^/]+)\/routing$/);
     if (wr && method === 'GET') return waitingRouting(`${decodeURIComponent(wr[1])}/${decodeURIComponent(wr[2])}`, Date.now());
     const rr = p.match(/^\/api\/ui\/repos\/([^/]+)\/([^/]+)\/(runners|test-workflow)$/);
@@ -1853,7 +2015,7 @@ export async function handle(method, path, body, mode) {
       return rr[3] === 'runners' ? waitingRepoRunners(repo, base, Date.now()) : waitingTestWorkflow(repo, base);
     }
   }
-  const fleet = handleFleet(method, p, body, mode);
+  const fleet = handleFleet(method, p, body, mode, q);
   if (fleet !== undefined) return fleet;
 
   if (route === 'GET /api/ui/overview') return overview(q, mode);

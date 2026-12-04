@@ -20,6 +20,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/analytics"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/routing"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -30,7 +31,8 @@ const (
 	attnQueueP95         = 120.0 // seconds
 	attnQueueFactor      = 2.0
 	attnQueueMinJobs     = 10
-	attnQueueWaitCrit    = 10 * time.Minute
+	attnQueueWaitWarn    = 10 * time.Minute // a wait above it is an item: warning
+	attnQueueWaitCrit    = 30 * time.Minute // critical above it (the Overview's queue row too)
 	attnLoadWarn         = 70.0
 	attnLoadCrit         = 100.0
 	attnPeakWarn         = 85.0
@@ -68,12 +70,15 @@ func machineNext(id string) mcp.Next {
 
 // attention evaluates every kind.
 func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
-	now := s.Now().UTC()
+	// Its per-machine samples and machineAlerts' are one read (issue #189).
+	ctx = withRequestMemo(ctx)
+	now := s.requestNow(ctx)
 	out := mcp.Attention{AsOf: mcp.Time(now.Truncate(time.Second)), Items: []mcp.AttentionItem{}, Checked: []mcp.Checked{}}
 	machines, err := s.mcpMachines(ctx)
 	if err != nil {
 		return out, err
 	}
+	step(ctx, "attn_machines")
 	add := func(it mcp.AttentionItem) { out.Items = append(out.Items, it) }
 	checked := map[string]*mcp.Checked{}
 	for _, k := range mcp.AttentionKinds {
@@ -115,7 +120,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			}
 		}
 
-		samples, err := s.Store.UtilSamples(ctx, m.ID, now.Add(-attnDiskSinceLookbck), now)
+		samples, err := s.utilSamples(ctx, m.ID, now.Add(-attnDiskSinceLookbck), now)
 		if err != nil {
 			return out, err
 		}
@@ -161,24 +166,27 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 				Next:     mcp.Next{Tool: "version_drift", Args: map[string]string{}}})
 		}
 
-		// disk_full
-		if l := m.Latest; l != nil && l.DiskTotal > 0 {
-			pct := min(100, float64(l.DiskUsed)/float64(l.DiskTotal)*100)
-			if pct >= attnDiskWarn {
-				sev := mcp.SeverityWarning
-				if pct >= attnDiskCrit {
-					sev = mcp.SeverityCritical
-				}
-				at := diskFullSince(samples)
-				add(mcp.AttentionItem{ID: mcp.KindDiskFull + ":" + m.ID, Kind: mcp.KindDiskFull, Severity: sev,
-					Subject: mcp.Subject{Machine: ref}, Since: mcp.TimePtr(at),
-					Summary:  fmt.Sprintf("The agent's disk on machine %s is %.0f%% full.", m.ID, pct),
-					Evidence: mcp.Evidence{DiskPct: mcp.PctPtr(&pct), RunnersAffected: m.Runners.Total}, Next: machineNext(m.ID)})
-			}
-		} else if m.Latest == nil || m.Latest.DiskTotal == 0 {
-			checked[mcp.KindDiskFull].Unknown = append(checked[mcp.KindDiskFull].Unknown, m.ID)
-		}
+		fresh(mcp.KindMemoryPressure, m.LastSeenAt)
 	}
+
+	step(ctx, "attn_per_machine")
+	// disk_full, memory_pressure and jobs_slow: the same alerts as the
+	// Overview and Machines (machineAlerts), so the three never disagree.
+	alerts, diskUnknown, err := s.machineAlerts(ctx, now)
+	if err != nil {
+		return out, err
+	}
+	checked[mcp.KindDiskFull].Unknown = append(checked[mcp.KindDiskFull].Unknown, diskUnknown...)
+	total := map[string]int{}
+	for _, mm := range machines {
+		total[mm.m.ID] = mm.m.Runners.Total
+	}
+	for _, a := range alerts {
+		it := mcpMachineAlert(a, total[a.MachineID], now)
+		add(it)
+	}
+	fresh(mcp.KindJobsSlow, status0(ctx, s))
+	step(ctx, "attn_machine_alerts")
 
 	// github_sync_stale
 	status, err := s.Store.JobGitHubStatus(ctx)
@@ -220,6 +228,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 
 	// repo_exposed (SPEC.md §3.5): critical when public or fork-PR, a
 	// warning when unknown. Nothing is stopped automatically.
+	step(ctx, "attn_sync")
 	exposed, err := s.repoExposures(ctx)
 	if err != nil {
 		return out, err
@@ -239,17 +248,20 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			Evidence: mcp.Evidence{Exposure: e.State, RunnersAffected: len(e.Machines)}, Next: next})
 	}
 
+	step(ctx, "attn_exposure")
 	// queue_rising
 	fresh(mcp.KindQueueRising, status.LastSuccessAt)
 	if err := s.attentionQueue(ctx, now, add); err != nil {
 		return out, err
 	}
+	step(ctx, "attn_queue")
 
 	// load_high
 	capa, err := s.computeCapacity(ctx, "7d", windows["7d"], nil)
 	if err != nil {
 		return out, err
 	}
+	step(ctx, "attn_load")
 	fresh(mcp.KindLoadHigh, status.LastSuccessAt)
 	for _, p := range append([]api.CapacityPool{capa.Fleet}, capa.Pools...) {
 		load, peak := p.LoadPct, p.PeakHourUtilizationPct
@@ -347,7 +359,7 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp
 	}
 	// Every job that has already waited over 10 minutes, with no page
 	// limit: newer queued jobs cannot crowd out the oldest stalled one.
-	queued, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-72 * time.Hour), To: now.Add(-attnQueueWaitCrit), Status: "queued"})
+	queued, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-72 * time.Hour), To: now.Add(-attnQueueWaitWarn), Status: "queued"})
 	if err != nil {
 		return err
 	}
@@ -357,11 +369,12 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp
 		oldest time.Time
 		labels []string
 		repo   string
+		group  string // routing.GroupKey, to find its Overview.waiting group
 	}
 	waits := map[key]*wait{}
 	for _, q := range queued {
 		// An unconfirmed row may have started long ago: not a stalled queue.
-		if q.Unconfirmed || !selfHosted(q.Labels) || now.Sub(q.CreatedAt) <= attnQueueWaitCrit {
+		if q.Unconfirmed || !selfHosted(q.Labels) || now.Sub(q.CreatedAt) <= attnQueueWaitWarn {
 			continue
 		}
 		labels := cleanLabels(q.Labels)
@@ -369,7 +382,7 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp
 		k := key{strings.ToLower(q.Repo), strings.Join(labels, ",")}
 		w := waits[k]
 		if w == nil {
-			w = &wait{oldest: q.CreatedAt, labels: labels, repo: mcp.Clean(q.Repo)}
+			w = &wait{oldest: q.CreatedAt, labels: labels, repo: mcp.Clean(q.Repo), group: routing.GroupKey(q.Repo, q.Labels)}
 			waits[k] = w
 		}
 		w.n++
@@ -377,11 +390,31 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp
 			w.oldest = q.CreatedAt
 		}
 	}
+	if len(waits) == 0 {
+		return nil
+	}
+	// Why they wait: the Overview's per-group explanation, by group key.
+	pic, err := s.waitingPicture(ctx, now)
+	if err != nil {
+		return err
+	}
+	why := map[string]api.WaitingGroup{}
+	for _, g := range pic.now.Groups {
+		why[routing.GroupKey(g.Repo, g.Labels)] = g
+	}
 	for k, w := range waits {
+		sev := mcp.SeverityWarning
+		if now.Sub(w.oldest) > attnQueueWaitCrit {
+			sev = mcp.SeverityCritical
+		}
+		ev := mcp.Evidence{WaitS: secondsSince(now, w.oldest), Jobs: ptr(w.n), RunnersAffected: w.n}
+		if g, ok := why[w.group]; ok {
+			ev.Cause, ev.Matching, ev.Idle, ev.ReservedPossible = mcpWaitWhy(g)
+		}
 		add(mcp.AttentionItem{ID: mcp.KindQueueRising + ":wait:" + shortHash(k.repo+"|"+k.labels), Kind: mcp.KindQueueRising,
-			Severity: mcp.SeverityCritical, Subject: mcp.Subject{Repo: w.repo, Labels: w.labels}, Since: mcp.TimePtr(&w.oldest),
+			Severity: sev, Subject: mcp.Subject{Repo: w.repo, Labels: w.labels}, Since: mcp.TimePtr(&w.oldest),
 			Summary:  fmt.Sprintf("%d job(s) have waited more than 10 minutes for a self-hosted runner; the longest %s.", w.n, humanDur(now.Sub(w.oldest))),
-			Evidence: mcp.Evidence{WaitS: secondsSince(now, w.oldest), Jobs: ptr(w.n), RunnersAffected: w.n},
+			Evidence: ev,
 			Next:     mcp.Next{Tool: "list_jobs", Args: map[string]string{"repo": w.repo, "status": "queued"}}})
 	}
 	return nil
@@ -454,4 +487,64 @@ func rejectedSummary(id, reason string) string {
 		return fmt.Sprintf("The server refuses the agent on machine %s because the agent is newer than the server; upgrade the server. The machine reports nothing until then.", id)
 	}
 	return fmt.Sprintf("The server refuses the agent on machine %s because the agent is too old; upgrade the agent. The machine reports nothing until then.", id)
+}
+
+// mcpWaitWhy is a waiting group's explanation for MCP: codes, ids and
+// numbers; repo, label and reserved-label names cleaned, in their fields.
+func mcpWaitWhy(g api.WaitingGroup) (string, []mcp.WaitMatching, []mcp.WaitIdle, []mcp.WaitReserved) {
+	var matching []mcp.WaitMatching
+	for _, m := range g.Matching {
+		matching = append(matching, mcp.WaitMatching{MachineID: m.MachineID, Runners: m.Runners, Busy: m.Busy,
+			Pressure: nonNil(m.Pressure), Reserved: m.Reserved, ReservedLabels: cleanLabels(m.ReservedLabels),
+			DiskPct: mcp.PctPtr(m.DiskPct), MemPct: mcp.PctPtr(m.MemPct)})
+	}
+	var idle []mcp.WaitIdle
+	for _, it := range g.Idle {
+		idle = append(idle, mcp.WaitIdle{Reason: it.Reason, Runners: it.Runners, OS: it.OS, Arch: it.Arch, Scope: mcp.Clean(it.Scope),
+			Missing: cleanLabels(it.Missing), ReservedLabel: mcp.Clean(it.ReservedLabel)})
+	}
+	var possible []mcp.WaitReserved
+	for _, r := range g.ReservedPossible {
+		possible = append(possible, mcp.WaitReserved{MachineID: r.MachineID, Runners: r.Runners, Labels: nonNil(cleanLabels(r.Labels))})
+	}
+	return g.Cause, matching, idle, possible
+}
+
+// status0 is the last successful GitHub sync: jobs_slow's data time.
+func status0(ctx context.Context, s *Server) *time.Time {
+	st, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil {
+		return nil
+	}
+	return st.LastSuccessAt
+}
+
+// mcpMachineAlert is one machine alert as an attention item: the summary
+// a fixed template with the machine id and numbers only.
+func mcpMachineAlert(a api.MachineAlert, runners int, now time.Time) mcp.AttentionItem {
+	sev := mcp.SeverityWarning
+	if a.Severity == "critical" {
+		sev = mcp.SeverityCritical
+	}
+	it := mcp.AttentionItem{ID: a.Kind + ":" + a.MachineID, Kind: a.Kind, Severity: sev,
+		Subject: mcp.Subject{Machine: &mcp.MachineRef{ID: a.MachineID, Name: mcp.Clean(a.Machine)}}, Since: mcp.TimePtr(a.Since),
+		Evidence: mcp.Evidence{RunnersAffected: runners}, Next: machineNext(a.MachineID)}
+	it.Next.Hint = a.Hint
+	switch a.Kind {
+	case api.AlertDiskFull:
+		it.Summary = fmt.Sprintf("The agent's disk on machine %s is %.0f%% full.", a.MachineID, *a.DiskPct)
+		it.Evidence.DiskPct = mcp.PctPtr(a.DiskPct)
+	case api.AlertMemoryPressure:
+		it.Summary = fmt.Sprintf("Machine %s has had memory %.0f%% full and swap in use for %s.", a.MachineID, *a.MemPct, humanDur(a.LastAt.Sub(*a.Since)))
+		it.Evidence.MemPct = mcp.PctPtr(a.MemPct)
+		if a.SwapUsed != nil {
+			it.Evidence.SwapUsed = ptr(int64(min(*a.SwapUsed, 1<<62)))
+		}
+	case api.AlertJobsSlow:
+		it.Summary = fmt.Sprintf("Jobs on machine %s take %.1f× their usual time: p50 %s over the last 6 hours (%d jobs), against %s over the 7 days before.",
+			a.MachineID, *a.Factor, humanDur(time.Duration(*a.P50S)*time.Second), a.Jobs, humanDur(time.Duration(*a.BaselineP50S)*time.Second))
+		it.Evidence.P50S, it.Evidence.BaselineP50S, it.Evidence.Jobs = mcp.Seconds(a.P50S), mcp.Seconds(a.BaselineP50S), ptr(a.Jobs)
+		it.Evidence.Factor = mcp.PctPtr(a.Factor)
+	}
+	return it
 }

@@ -351,4 +351,23 @@ CREATE TABLE queue_samples (
   PRIMARY KEY (t, repo)
 ) WITHOUT ROWID;
 `,
+	// v11: capability runner names (SPEC.md §3.2, §3.5). An add order holds
+	// the n the server assigned to each runner it asks for; the agent names
+	// them <os>-<arch>-<n> from its own platform. '[]' on older orders.
+	`
+ALTER TABLE provision_orders ADD COLUMN runner_indexes_json TEXT NOT NULL DEFAULT '[]';
+`,
+	// v12: role labels (SPEC.md §3.5). The role labels the machine's
+	// root-owned allowlist accepts from orders, per allow entry, as its last
+	// heartbeat reported them. NULL: an agent from before role labels.
+	`
+ALTER TABLE machines ADD COLUMN provision_roles_json TEXT;
+`,
+	// v13: Windows service evidence is stored separately from canonical runner identity.
+	`
+ALTER TABLE runners ADD COLUMN identity_source TEXT NOT NULL DEFAULT '';
+ALTER TABLE runners ADD COLUMN service_scope_hint TEXT NOT NULL DEFAULT '';
+CREATE INDEX jobs_by_repo_runner ON jobs(repo, runner_id, runner_name, machine_id) WHERE runner_id IS NOT NULL;
+CREATE INDEX gh_runners_by_repo_name ON gh_runners(repo, name);
+`,
 }
