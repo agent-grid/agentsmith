@@ -458,7 +458,10 @@ func TestJoinHelpAndLooseTokenFile(t *testing.T) {
 	}
 	srv := fakeServer(t, http.StatusOK, http.StatusOK, nil)
 	loose := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(loose, []byte(testJoinToken+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(loose, []byte(testJoinToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(loose, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	home := filepath.Join(t.TempDir(), "agent")

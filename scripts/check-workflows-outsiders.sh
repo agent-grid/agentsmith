@@ -5,11 +5,11 @@
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), like
 # check-workflows-selfhosted.sh, so quoted keys and flow forms are seen as
 # GitHub sees them. A workflow may be triggered only by push, pull_request,
-# workflow_dispatch or schedule: pull_request_target, workflow_run,
+# workflow_dispatch or schedule, plus the dedicated ordinary workflow_call: pull_request_target, workflow_run,
 # issue_comment and the rest can run for outsiders and are refused. Every job
 # in every workflow, whatever its runs-on (a label list, a runner group map,
 # an expression) and reusable workflow calls included, must carry exactly the
-# job-level `if:` below (GUARD): it lets push,
+# job-level `if:` below (GUARD, or the corresponding lane guard in the callee). GUARD lets push,
 # workflow_dispatch and schedule through, and a pull request only when its
 # head branch is in this repository. Only someone with write access can push
 # a branch here, so that proves an insider; an outsider's pull request always
@@ -25,7 +25,28 @@ set -eu
 
 # Keep in step with every guarded job in .github/workflows.
 GUARD="\${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}"
-export GUARD
+ordinary_guard() {
+	lane=$1
+	caller="agent-grid/agentsmith/.github/workflows/$2.yml"
+	cat <<EOF | tr '\n' ' ' | sed 's/ $//'
+\${{ github.repository == 'agent-grid/agentsmith'
+&& inputs.lane == '$lane'
+&& ((github.event_name == 'pull_request'
+&& github.event.pull_request.head.repo.full_name == github.repository
+&& github.event.pull_request.base.repo.full_name == github.repository
+&& github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)
+&& (github.workflow_ref == format('$caller@{0}', github.ref)
+|| github.workflow_ref == format('$caller@refs/heads/{0}', github.event.pull_request.base.ref)))
+|| (((github.event_name == 'push' && github.ref == 'refs/heads/main')
+|| (github.event_name == 'workflow_dispatch'
+&& (startsWith(github.ref, 'refs/heads/') || startsWith(github.ref, 'refs/tags/'))))
+&& github.workflow_ref == format('$caller@{0}', github.ref))) }}
+EOF
+}
+ORDINARY_TEST_GUARD=$(ordinary_guard test ci)
+ORDINARY_POLICY_GUARD=$(ordinary_guard policy policy)
+ORDINARY_SNAPSHOT_GUARD=$(ordinary_guard release-snapshot release-check)
+export GUARD ORDINARY_TEST_GUARD ORDINARY_POLICY_GUARD ORDINARY_SNAPSHOT_GUARD
 
 dir=${1:-.github/workflows}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -56,20 +77,46 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 	fi
 	for e in $events; do
 		case "$e" in
-		push | pull_request | workflow_dispatch | schedule) ;;
+		push | pull_request | workflow_dispatch | schedule)
+			if [ "${f##*/}" = ordinary-ci.yml ]; then
+				echo "$f: ordinary CI must be callable only" >&2
+				bad=1
+			fi
+			;;
+		workflow_call)
+			if [ "${f##*/}" != ordinary-ci.yml ]; then
+				echo "$f: only ordinary-ci.yml may use workflow_call" >&2
+				bad=1
+			fi
+			;;
 		pull_request_target)
 			echo "$f: pull_request_target runs a fork's pull request with this repository's secrets and write token; never use it" >&2
 			bad=1
 			;;
 		*)
-			echo "$f: trigger $e is not allowed (only push, pull_request, workflow_dispatch and schedule)" >&2
+			echo "$f: trigger $e is not approved for this workflow" >&2
 			bad=1
 			;;
 		esac
 	done
 	# Every job, whatever its runner: a runs-on group map, an expression or
 	# a reusable workflow call can land on a self-hosted runner too.
-	jobs=$("$yq" -r '(.jobs // {}) | to_entries | .[] | select(.value.if != strenv(GUARD)) | .key' "$f")
+	if [ "${f##*/}" = ordinary-ci.yml ]; then
+		jobs=$("$yq" -r '(.jobs // {}) | keys | .[] | select(. != "test" and . != "policy" and . != "release-snapshot")' "$f")
+		for lane in test policy release-snapshot; do
+			case "$lane" in
+			test) expected=$ORDINARY_TEST_GUARD ;;
+			policy) expected=$ORDINARY_POLICY_GUARD ;;
+			release-snapshot) expected=$ORDINARY_SNAPSHOT_GUARD ;;
+			esac
+			actual=$(ORDINARY_LANE="$lane" "$yq" -r '.jobs[strenv(ORDINARY_LANE)].if' "$f")
+			if [ "$actual" != "$expected" ]; then
+				jobs="$jobs $lane"
+			fi
+		done
+	else
+		jobs=$("$yq" -r '(.jobs // {}) | to_entries | .[] | select(.value.if != strenv(GUARD)) | .key' "$f")
+	fi
 	for j in $jobs; do
 		echo "$f: job $j lacks the outsider guard (see scripts/check-workflows-outsiders.sh)" >&2
 		bad=1
