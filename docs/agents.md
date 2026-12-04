@@ -212,7 +212,7 @@ Decide now whether the join should also create the runner:
 - **Join token with a runner (preferred).** The dashboard mints the GitHub registration token itself, so no GitHub credential comes near the CI machine. The repo must be on the dashboard's watch list, and the dashboard needs a provision token. Then [step 5](#5-add-a-runner) is not needed. In Machines → Add machine → Options, tick "Also create a runner", choose repo `acme/web`, set the count to one and set the role label to `canary-build-1`.
 - **Join token without a runner.** For a machine that gets its runner later, from a registration token you mint on the admin side ([step 5](#5-add-a-runner)).
 
-Choose a role label used by no other runner visible to the repository. This walkthrough uses `canary-build-1` through registration, lookup, and dispatch. If you choose another unique role, substitute it in each step.
+Use a dedicated ordinary canary runner with a `canary-*` role label used by no other runner visible to the repository. This walkthrough uses `canary-build-1` through registration, lookup, and dispatch. If you choose another unique canary role, substitute it in each step.
 
 On the dashboard host, as the account that owns the dashboard's data directory, create the token straight into a new `0600` file and check it was saved. The `server` commands find the data directory at `~/.agentsmith/server` (`/var/lib/agentsmith` as root, `$AGENTSMITH_HOME/server` when that is set); if the dashboard uses another directory, add `--data-dir DIR` to every `agentsmith server …` command, here and in [For the admin](#for-the-admin-set-up-the-dashboard-without-prompts). The token never appears in the output. Run **one** of these blocks, once: each run makes a new token. The block's exit status says whether it worked.
 
@@ -560,7 +560,7 @@ Expect exactly one result for your runner, named like `linux-x64-1`, with `"stat
 Agent Smith ships a manual canary workflow, [`.github/workflows/selfhosted-canary.yml`](../.github/workflows/selfhosted-canary.yml). It takes one required string input, `runner_label`, and targets `self-hosted` plus that exact label. The job prints the runner name, OS, architecture, CPU count and memory, then `canary ok`. It uses no secrets and no token permissions. Keep it in private repositories because its logs identify the runner and machine.
 
 1. Add the file to the repo's default branch through a pull request. GitHub offers `workflow_dispatch` only for workflows on the default branch. Ask first if the user has not asked you to change the repo.
-2. Use the unique label verified in step 6. The canary skips jobs with missing labels, GitHub's default labels, `ci`, `agentsmith`, `agentsmith-ci`, size labels, `as-*`, `quarantine-*`, or labels containing `release`. Dispatch it and check for `canary ok` in the exact run's log:
+2. Use the unique label verified in step 6. Keep saved calls on the same `runner_label` input and update values outside `canary-*`, including old shared roles. Use a neutral label such as `canary-build-1` on a dedicated ordinary runner. The job skips labels containing privileged or quarantine terms even inside the namespace. The fleet owner assigns labels and confirms the intended runner is the only match. Dispatch it and check for `canary ok` in the exact run's log:
 
 ```sh
 REPO=acme/web

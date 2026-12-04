@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       runner_label:
-        description: Unique custom label of the runner to test
+        description: Unique canary-* label on a dedicated ordinary runner
         required: true
         type: string
 
@@ -19,17 +19,20 @@ jobs:
   canary:
     # GitHub evaluates this guard before runner selection. The outsider
     # policy checks the same-repo predicate and the label restrictions. The
-    # JSON escape check rejects control characters before label matching.
-    # Deny release anywhere to cover reserved labels with any separator.
+    # namespace excludes shared labels. Use a neutral identifier because the
+    # privileged-role checks conservatively match substrings.
     if: >-
       ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       && github.event_name == 'workflow_dispatch'
-      && inputs.runner_label != ''
-      && !startsWith(inputs.runner_label, ' ') && !endsWith(inputs.runner_label, ' ')
+      && startsWith(inputs.runner_label, 'canary-') && inputs.runner_label != 'canary-'
+      && !endsWith(inputs.runner_label, ' ')
       && !contains(toJSON(inputs.runner_label), '\')
-      && !contains(fromJSON('["self-hosted","linux","macos","windows","x64","x86","arm","arm64","ci","agentsmith","agentsmith-ci","size-s","size-m","size-l"]'), inputs.runner_label)
-      && !contains(inputs.runner_label, 'release')
-      && !startsWith(inputs.runner_label, 'quarantine-') && !startsWith(inputs.runner_label, 'as-') }}
+      && !contains(inputs.runner_label, 'release') && !contains(inputs.runner_label, 'deploy')
+      && !contains(inputs.runner_label, 'sign') && !contains(inputs.runner_label, 'prod')
+      && !contains(inputs.runner_label, 'prd') && !contains(inputs.runner_label, 'ship')
+      && !contains(inputs.runner_label, 'promot') && !contains(inputs.runner_label, 'publish')
+      && !contains(inputs.runner_label, 'upload') && !contains(inputs.runner_label, 'notar')
+      && !contains(inputs.runner_label, 'quarantine') }}
     runs-on: [self-hosted, "${{ inputs.runner_label }}"]
     timeout-minutes: 5
     steps:

@@ -229,7 +229,7 @@ as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' '<server-
 
 With the machine: in Machines → **Add machine**, open **Options** and tick **Also create a runner**. Pick the repo (it must be watched), and set the count and the **Role label** (`ci` by default, or another role such as `overflow-ci`). Then click **New command**: the command shown when the dialog opened creates no runner, the new one does. The dashboard registers the runner with GitHub, so it needs a token with `Administration: write` on the repo: without a remembered one, the dialog asks for it (step 6) and uses it once; with tokens only and no provision token, the poll token is used.
 
-For the targeted canary in step 9, create one runner and set **Role label** to a unique value such as `canary-build-1` before generating the join command.
+For the targeted canary in step 9, have the fleet owner create one dedicated ordinary runner and set **Role label** to a unique `canary-*` value such as `canary-build-1` before generating the join command.
 
 Later, on the machine: run this with a registration token on stdin:
 

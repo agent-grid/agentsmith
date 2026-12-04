@@ -27,17 +27,21 @@ set -eu
 # Keep in step with every guarded job in .github/workflows.
 GUARD="\${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}"
 export GUARD
-# Match the workflow's folded job condition, including the non-targetable
-# defaults in runnername and release reservations in routing.ReservedLabel.
+# Match the folded job condition. The canary namespace excludes default
+# selectors. Substrings cover the privileged words in runnername and
+# routing.ReservedLabel independently of delimiters and platform suffixes.
 CANARY_GUARD=$(paste -s -d ' ' - <<'EOF'
 ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
 && github.event_name == 'workflow_dispatch'
-&& inputs.runner_label != ''
-&& !startsWith(inputs.runner_label, ' ') && !endsWith(inputs.runner_label, ' ')
+&& startsWith(inputs.runner_label, 'canary-') && inputs.runner_label != 'canary-'
+&& !endsWith(inputs.runner_label, ' ')
 && !contains(toJSON(inputs.runner_label), '\')
-&& !contains(fromJSON('["self-hosted","linux","macos","windows","x64","x86","arm","arm64","ci","agentsmith","agentsmith-ci","size-s","size-m","size-l"]'), inputs.runner_label)
-&& !contains(inputs.runner_label, 'release')
-&& !startsWith(inputs.runner_label, 'quarantine-') && !startsWith(inputs.runner_label, 'as-') }}
+&& !contains(inputs.runner_label, 'release') && !contains(inputs.runner_label, 'deploy')
+&& !contains(inputs.runner_label, 'sign') && !contains(inputs.runner_label, 'prod')
+&& !contains(inputs.runner_label, 'prd') && !contains(inputs.runner_label, 'ship')
+&& !contains(inputs.runner_label, 'promot') && !contains(inputs.runner_label, 'publish')
+&& !contains(inputs.runner_label, 'upload') && !contains(inputs.runner_label, 'notar')
+&& !contains(inputs.runner_label, 'quarantine') }}
 EOF
 )
 export CANARY_GUARD

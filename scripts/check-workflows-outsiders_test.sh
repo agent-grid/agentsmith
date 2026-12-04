@@ -189,12 +189,12 @@ jobs:
   canary:
     if: $guard
     runs-on: $canary_selector" selfhosted-canary.yml
-canary_without_defaults=$(printf '%s\n' "$canary_guard" | sed 's/"ci","agentsmith",//')
-expect fail canary-targeted-default-roles "on:
+canary_without_namespace=$(printf '%s\n' "$canary_guard" | sed "s/startsWith(inputs.runner_label, 'canary-')/true/")
+expect fail canary-targeted-no-namespace "on:
 $canary_dispatch
 jobs:
   canary:
-    if: $canary_without_defaults
+    if: $canary_without_namespace
     runs-on: $canary_selector" selfhosted-canary.yml
 canary_prefix_only=$(printf '%s\n' "$canary_guard" | sed "s/contains(inputs.runner_label, 'release')/startsWith(inputs.runner_label, 'release-')/")
 expect fail canary-targeted-release-variants "on:
@@ -202,6 +202,13 @@ $canary_dispatch
 jobs:
   canary:
     if: $canary_prefix_only
+    runs-on: $canary_selector" selfhosted-canary.yml
+canary_without_deploy_deny=$(printf '%s\n' "$canary_guard" | sed "s/!contains(inputs.runner_label, 'deploy')/true/")
+expect fail canary-targeted-no-privileged-role-deny "on:
+$canary_dispatch
+jobs:
+  canary:
+    if: $canary_without_deploy_deny
     runs-on: $canary_selector" selfhosted-canary.yml
 expect fail canary-targeted-other-trigger "on:
 $canary_dispatch
