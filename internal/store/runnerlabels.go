@@ -12,6 +12,7 @@ import (
 type RunnerLabelSnapshot struct {
 	MachineID string
 	Scope     string
+	RunnerID  int64
 	Labels    []string
 	Serving   bool
 	Current   bool
@@ -22,7 +23,7 @@ type RunnerLabelSnapshot struct {
 func (s *Store) RunnerLabelSnapshots(ctx context.Context, now time.Time) ([]RunnerLabelSnapshot, error) {
 	args := append(windowsEvidenceArgs(now), Unix(now.Add(-OnlineAfter)))
 	rows, err := s.DB.QueryContext(ctx, windowsServiceRunners(windowsFleetScope)+`
-		SELECT r.machine_id, COALESCE(w.repo, r.scope), COALESCE(g.labels_json, r.labels_json),
+		SELECT r.machine_id, COALESCE(w.repo, r.scope), COALESCE(r.github_runner_id, 0), COALESCE(g.labels_json, r.labels_json),
 		(COALESCE(`+CurrentSQL+`, 0) AND m.drain_desired <> 'drain'), m.runner_snapshot_current, r.listener, r.busy
 		FROM runners r JOIN machines m ON m.id = r.machine_id
 		LEFT JOIN resolved w ON w.machine_id = r.machine_id AND w.root_hash = r.root_hash
@@ -36,7 +37,7 @@ func (s *Store) RunnerLabelSnapshots(ctx context.Context, now time.Time) ([]Runn
 	for rows.Next() {
 		var runner RunnerLabelSnapshot
 		var labels string
-		if err := rows.Scan(&runner.MachineID, &runner.Scope, &labels, &runner.Serving, &runner.Current, &runner.Listener, &runner.Busy); err != nil {
+		if err := rows.Scan(&runner.MachineID, &runner.Scope, &runner.RunnerID, &labels, &runner.Serving, &runner.Current, &runner.Listener, &runner.Busy); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(labels), &runner.Labels)

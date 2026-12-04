@@ -118,6 +118,7 @@ func TestMigrateRunnerLabelFreshness(t *testing.T) {
 	}{
 		{"before Windows attribution", 12},
 		{"with Windows attribution", 13},
+		{"with runner-label freshness", 14},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -143,7 +144,7 @@ func TestMigrateRunnerLabelFreshness(t *testing.T) {
 				VALUES ('m_1', 'aaaaaaaaaaaa', 'build-1-pr', 1, 1, '["local-ci"]', ?, ?)`, now.Unix(), now.Unix())
 			exec(`INSERT INTO jobs (id, run_id, repo, name, status, created_at, runner_id, runner_name, ran_on, machine_id)
 				VALUES (7, 1, 'acme/web', 'Build', 'completed', ?, 42, 'build-1-pr', 'fleet', 'm_1')`, now.Unix())
-			if tc.version == 13 {
+			if tc.version >= 13 {
 				exec(`UPDATE runners SET identity_source = 'service', service_scope_hint = 'acme-web' WHERE machine_id = 'm_1'`)
 			}
 			if err := old.Close(); err != nil {
@@ -155,6 +156,10 @@ func TestMigrateRunnerLabelFreshness(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer s.Close()
+			groups, err := s.RunnerGroupSnapshots(ctx, []string{"acme"})
+			if err != nil || len(groups) != 0 {
+				t.Fatalf("group evidence after upgrade: %v, %v", groups, err)
+			}
 			var schema, indexes int
 			if err := s.DB.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&schema); err != nil || schema != len(migrations) {
 				t.Fatalf("migrated schema: %d, %v", schema, err)
@@ -164,7 +169,7 @@ func TestMigrateRunnerLabelFreshness(t *testing.T) {
 				t.Fatalf("Windows attribution indexes: %d, %v", indexes, err)
 			}
 			wantSource, wantHint := "", ""
-			if tc.version == 13 {
+			if tc.version >= 13 {
 				wantSource, wantHint = "service", "acme-web"
 			}
 			runners, err := s.ListRunners(ctx, "m_1")

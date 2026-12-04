@@ -34,27 +34,45 @@ func (s *Server) handleRunnerLabels(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	fleet, err := s.Store.RunnerLabelSnapshots(r.Context(), s.Now())
+	groups, msg := parseRunnerGroups(r.URL.Query().Get("runner_groups"))
+	if msg != "" {
+		badRequest(w, "%s", msg)
+		return
+	}
+	now := s.Now()
+	fleet, err := s.Store.RunnerLabelSnapshots(r.Context(), now)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, runnerLabelInventory(fleet, repos, labels))
+	inventory, err := s.runnerGroupInventory(r.Context(), now)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, runnerLabelInventory(fleet, repos, labels, groups, inventory))
 }
 
-func runnerLabelInventory(fleet []store.RunnerLabelSnapshot, repos, labels []string) api.RunnerLabels {
-	out := api.RunnerLabels{Options: []string{}, ByMachine: map[string]api.RunnerLabelCounts{}}
+func runnerLabelInventory(fleet []store.RunnerLabelSnapshot, repos, labels []string, selected map[string]bool, groups runnerGroupsInventory) api.RunnerLabels {
+	out := api.RunnerLabels{Options: []string{}, GroupOptions: groups.options, GroupsStatus: groups.status, ByMachine: map[string]api.RunnerLabelCounts{}}
 	options := map[string]bool{}
 	for _, runner := range fleet {
-		var known []string
-		for _, raw := range runner.Labels {
-			if label := filterLabel(raw); label != "" {
-				options[label] = true
-				known = append(known, label)
+		owner := strings.ToLower(runner.Scope)
+		member := groups.members[owner][runner.RunnerID]
+		known := inventoryLabels(options, runner.Labels)
+		groupLabels := inventoryLabels(options, member.labels)
+		current := runner.Current
+		if len(selected) > 0 {
+			if !selected[member.key] || (len(repos) > 0 && !slices.ContainsFunc(repos, func(repo string) bool {
+				return slices.Contains(member.repos, repo) && slices.Contains(groups.watched[owner], repo)
+			})) {
+				continue
 			}
-		}
-		// Org registration alone does not establish access to a repo.
-		if len(labels) == 0 || (len(repos) > 0 && !slices.Contains(repos, strings.ToLower(runner.Scope))) {
+			if member.labels != nil {
+				known = groupLabels
+			}
+			current = current && member.fresh
+		} else if len(labels) == 0 || (len(repos) > 0 && !slices.Contains(repos, owner)) {
 			continue
 		}
 		if matches, _ := routing.Match(known, labels); !matches {
@@ -63,11 +81,11 @@ func runnerLabelInventory(fleet []store.RunnerLabelSnapshot, repos, labels []str
 		counts := out.ByMachine[runner.MachineID]
 		counts.Total++
 		out.Matching.Total++
-		if runner.Serving && !runner.Current {
+		if runner.Serving && !current {
 			counts.Unknown++
 			out.Matching.Unknown++
 		}
-		if runner.Serving && runner.Current && runner.Listener {
+		if runner.Serving && current && runner.Listener {
 			counts.Online++
 			out.Matching.Online++
 			if runner.Busy {
@@ -86,4 +104,15 @@ func runnerLabelInventory(fleet []store.RunnerLabelSnapshot, repos, labels []str
 	}
 	slices.Sort(out.Options)
 	return out
+}
+
+func inventoryLabels(options map[string]bool, labels []string) []string {
+	var known []string
+	for _, raw := range labels {
+		if label := filterLabel(raw); label != "" {
+			options[label] = true
+			known = append(known, label)
+		}
+	}
+	return known
 }

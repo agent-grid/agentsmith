@@ -377,4 +377,15 @@ ALTER TABLE machines ADD COLUMN heartbeat_received_ns INTEGER;
 ALTER TABLE machines ADD COLUMN runners_sent_subsec_ns INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE machines ADD COLUMN runner_snapshot_current INTEGER NOT NULL DEFAULT 0;
 `,
+	// v15: one complete organization runner group snapshot per watched owner.
+	`
+CREATE TABLE github_runner_groups (
+  owner            TEXT PRIMARY KEY,
+  attempt_at_ns    INTEGER NOT NULL,
+  credential       TEXT NOT NULL,
+  watched_json     TEXT NOT NULL,
+  last_ok          INTEGER NOT NULL,
+  groups_json      TEXT
+) WITHOUT ROWID;
+`,
 }
