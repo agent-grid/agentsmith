@@ -1174,16 +1174,34 @@ function findMachine(mode, id) {
 // The machine a mock Add machine command enrolled (see machinesList).
 const JOINED_ID = 'build-5';
 
+function machineJobHistory(jobs, win, now) {
+  const from = now - WIN[win] * S;
+  const started = jobs.filter(j => j.started_at && Date.parse(j.started_at) >= from &&
+    Date.parse(j.started_at) <= now && j.conclusion !== 'skipped')
+    .sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at) || b.id - a.id);
+  const durations = started.map(j => j.duration_s).filter(v => typeof v === 'number');
+  return {
+    recent_jobs: started.slice(0, 20),
+    job_stats: {
+      started: started.length, timed: durations.length, duration_mean_s: mean(durations),
+      duration_p50_s: pctl(durations, 50), duration_p95_s: pctl(durations, 95), duration_p99_s: pctl(durations, 99),
+    },
+  };
+}
+
 function machineDetail(id, q, mode) {
-  if (id === JOINED_ID && joinedYet(Date.now())) return joinedMachine(machineDetail(MACHINES[0].id, q, ''), Date.now());
-  const win = sampleWindow(windowOf(q));
-  const { data, m } = findMachine(mode, id);
   const now = Date.now();
+  const win = windowOf(q);
+  if (id === JOINED_ID && joinedYet(now)) {
+    const seed = machineDetail(MACHINES[0].id, q, '');
+    return joinedMachine({ ...seed, ...machineJobHistory([], win, now) }, now);
+  }
+  const { data, m } = findMachine(mode, id);
   const base = machineView(data, m, now);
   const ids = new Set([m.id]);
   const size = win === '1h' ? MIN : win === '24h' ? 5 * MIN : HOUR;
   const series = [];
-  for (const [b0, b1, bt] of buckets(win, now, size)) {
+  for (const [b0, b1, bt] of buckets(sampleWindow(win), now, size)) {
     if (!hasSamples(m, b0)) continue;
     const on = onlineAvg(data, b0, b1, ids);
     const busy = on ? busyAvg(data, b0, b1, ids, now) : 0;
@@ -1213,12 +1231,8 @@ function machineDetail(id, q, mode) {
     }
     return out;
   });
-  const recent = data.jobs
-    .filter(j => j.machine === m && j.start <= now)
-    .sort((a, b) => b.created - a.created || b.id - a.id)
-    .slice(0, 25)
-    .map(j => jobAt(j, now));
-  return { ...base, window: win, series, runner_list: runnerList, recent_jobs: recent };
+  const jobs = data.jobs.filter(j => j.machine === m && j.created <= now).map(j => jobAt(j, now));
+  return { ...base, window: win, series, runner_list: runnerList, ...machineJobHistory(jobs, win, now) };
 }
 
 function renameMachine(id, body, mode) {
@@ -1989,7 +2003,10 @@ export async function handle(method, path, body, mode) {
     if (route === 'GET /api/ui/machines') return waitingMachines(Date.now(), repoFilter(q));
     const wm = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
     const detail = wm && method === 'GET' ? waitingMachineDetail(decodeURIComponent(wm[1]), Date.now()) : undefined;
-    if (detail) return detail;
+    if (detail) {
+      const win = windowOf(q);
+      return { ...detail, window: win, ...machineJobHistory(detail.recent_jobs, win, Date.now()) };
+    }
     const wr = p.match(/^\/api\/ui\/repos\/([^/]+)\/([^/]+)\/routing$/);
     if (wr && method === 'GET') return waitingRouting(`${decodeURIComponent(wr[1])}/${decodeURIComponent(wr[2])}`, Date.now());
     const rr = p.match(/^\/api\/ui\/repos\/([^/]+)\/([^/]+)\/(runners|test-workflow)$/);

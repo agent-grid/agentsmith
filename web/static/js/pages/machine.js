@@ -268,6 +268,34 @@ function runnersPanel(m) {
     { flush: true });
 }
 
+function jobsPanel(m, win) {
+  const jobs = m.recent_jobs || [];
+  const stats = m.job_stats || {};
+  const windowLabel = WIN_WORDS[win] || `last ${win}`;
+  const facts = [
+    ['Jobs started', fmtNum(stats.started)],
+    ['Mean', isNum(stats.duration_mean_s) ? fmtDur(stats.duration_mean_s) : null],
+    ['Median', isNum(stats.duration_p50_s) ? fmtDur(stats.duration_p50_s) : null],
+    ['P95', isNum(stats.duration_p95_s) ? fmtDur(stats.duration_p95_s) : null],
+    ['P99', isNum(stats.duration_p99_s) ? fmtDur(stats.duration_p99_s) : null],
+  ];
+  const report = h('div', { class: 'panel-body machine-job-report' },
+    h('p', { class: 'muted small' }, `Jobs attributed to this machine · ${windowLabel}`),
+    stats.started ? h('dl', { class: 'machine-job-stats' }, facts.map(([label, value]) =>
+      h('div', null, h('dt', { class: 'muted small' }, label), h('dd', { class: 'mono' }, value ?? kit.dash())))) : null,
+    stats.started ? h('p', { class: 'muted small' },
+      `Execution time from start to finish · ${fmtNum(stats.timed)} of ${fmtNum(stats.started)} jobs timed`,
+      stats.started > jobs.length ? ` · Showing the latest ${jobs.length}` : null) : null);
+  return ui.panel('Recent jobs', [report, jobs.length ? ui.jobsTable(jobs, { machine: true }) : kit.emptyState({
+    text: 'No attributed GitHub jobs with a recorded start in this window. Jobs awaiting attribution may be missing.',
+    inline: true,
+  })], { flush: true, right: jobs.length ? h('a', {
+    href: `#/jobs?machine=${encodeURIComponent(m.id)}&window=${encodeURIComponent(win)}`,
+    title: 'Jobs uses creation time and the current project filter',
+    class: 'small',
+  }, 'Browse in Jobs') : null });
+}
+
 export function view(ctx, m) {
   const main = ctx.main;
   const win = m.window || ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS);
@@ -284,10 +312,7 @@ export function view(ctx, m) {
   const orders = ordersPanel(m);
   if (orders) main.appendChild(orders);
 
-  const jobs = m.recent_jobs || [];
-  main.appendChild(ui.panel('Recent jobs',
-    jobs.length ? ui.jobsTable(jobs) : kit.emptyState({ text: 'No jobs on this machine.', inline: true, action: { label: 'View fleet jobs', href: '#/jobs' } }),
-    { flush: true, right: jobs.length ? h('a', { href: `#/jobs?machine=${encodeURIComponent(m.id)}`, class: 'small' }, 'All jobs on this machine') : null }));
+  main.appendChild(jobsPanel(m, win));
 }
 
 // A modal <dialog>. The page refresh waits while it is open.

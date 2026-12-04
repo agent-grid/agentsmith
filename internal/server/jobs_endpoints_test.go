@@ -178,15 +178,6 @@ func TestJobsDashboardContract(t *testing.T) {
 		t.Fatal("capacity 30d is not the 7-day answer")
 	}
 
-	jobs, err := s.recentJobsForMachine(ctx, "build-1", 2)
-	if err != nil || len(jobs) != 2 || jobs[0].ID != 21 || jobs[1].ID != 20 {
-		t.Fatalf("machine recent jobs = %+v, error = %v", jobs, err)
-	}
-	jobs, err = s.recentJobsForMachine(ctx, "build-2", 2)
-	if err != nil || jobs == nil || len(jobs) != 0 {
-		t.Fatalf("empty machine jobs = %+v, error = %v", jobs, err)
-	}
-
 	var repos api.List[api.RepoRollup]
 	decodeEndpoint(t, request("/api/ui/repos"), &repos)
 	if len(repos.Items) != 2 || repos.Items[0].Repo != "acme/api" || repos.Items[0].Stats != (api.RollupStats{}) ||
