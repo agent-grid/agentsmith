@@ -200,6 +200,13 @@ const btn = find(p, "projects:picker");
 let focused = false; btn.focus = () => { focused = true; };
 await new Promise(r => setTimeout(r, 5));
 console.log("focus after clear: " + focused);
+const second = projects.picker(ctx, sel);
+open(p);
+open(second);
+console.log("switch: " + p.kids[1].hidden + " " + second.kids[1].hidden + " " + ctx.paused);
+ctx.closeHeaderFilter(false);
+console.log("teardown: " + second.kids[1].hidden + " " + ctx.paused);
+
 process.exit(0);`)
 	want := strings.Join([]string{
 		"all: Show all projects btn small",
@@ -207,6 +214,8 @@ process.exit(0);`)
 		`enter: {"repos":"acme/api,acme/web","repo":null}`,
 		`clear: {"repos":null,"repo":null}`,
 		"focus after clear: true",
+		"switch: true false true",
+		"teardown: true false",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -560,6 +569,92 @@ await open("#/benchmarks?repo=acme/api&repos=ACME/API", "");`)
 		"/api/ui/benchmarks?window=7d&repos=acme/api | #/benchmarks?repos=acme/api",
 		"/api/ui/benchmarks?window=7d&repos=acme/api | #/benchmarks?repos=acme/api",
 		"/api/ui/benchmarks?repo=acme/api&window=7d&repos=acme/api | #/benchmarks?repo=acme/api&repos=acme/api",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestRunnerLabelFilterNavigationAndInventory(t *testing.T) {
+	got := runJS(t, `
+const store = new Map([["agentsmith.runnerLabels", "linux"]]);
+let entry = { hash: "#/overview?runner_labels=linux", state: null };
+globalThis.location = { search: "", get hash() { return entry.hash; } };
+globalThis.history = { get state() { return entry.state; }, replaceState(state, _, hash) { entry = { state, hash }; } };
+globalThis.localStorage = { getItem: k => store.get(k), setItem: (k,v) => store.set(k,v), removeItem: k => store.delete(k) };
+let release, timeout;
+let requests = 0;
+AbortSignal.timeout = () => (timeout = new AbortController()).signal;
+globalThis.fetch = (path, { signal }) => {
+  if (path.startsWith("/api/ui/settings")) return Promise.resolve(response({ watched_repos: ["acme/web"] }));
+  requests++;
+  return new Promise((resolve, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    release = res => res ? resolve(response(res)) : reject(new Error("offline"));
+  });
+};
+const response = body => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+const snapshot = { options: ["linux", "macos"], matching: { total: 1 }, by_machine: {} };
+const projects = await import("./js/projects.js");
+const labels = await import("./js/runnerlabels.js");
+const { nextNavigation } = await import("./js/navstate.js");
+const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+let paints = 0;
+const context = () => ({
+  nav: nextNavigation(),
+  query: new URLSearchParams(location.hash.split("?")[1]),
+  repaint() { paints++; },
+});
+let ctx = context();
+const loadingProjects = projects.selection(ctx);
+entry = { hash: "#/overview?runner_labels=MACOS", state: null };
+const project = await loadingProjects;
+labels.selection(ctx, project.repos);
+console.log("pending navigation", location.hash, entry.state === null, store.get("agentsmith.runnerLabels"), requests);
+
+ctx = context();
+const sel = labels.selection(ctx, []);
+console.log("pending", sel.selected.join(), sel.pending, sel.matching === undefined);
+release(null);
+await flush();
+console.log("initial failure", sel.failed, sel.matching === undefined, paints);
+sel.refresh();
+release(snapshot);
+await flush();
+console.log("recovered", sel.failed, sel.matching.total, paints);
+
+labels.selection(ctx, []);
+release(null);
+await flush();
+console.log("refresh failure", sel.failed, sel.matching.total, paints);
+sel.refresh();
+console.log("retry stale", sel.pending, sel.failed, sel.matching.total);
+timeout.abort();
+await flush();
+console.log("timeout", sel.pending, sel.failed, sel.matching.total, paints);
+sel.refresh();
+release(snapshot);
+await flush();
+console.log("timeout retry", sel.failed, sel.matching.total, paints);
+sel.refresh();
+entry = { hash: "#/overview", state: { runnerLabels: "" } };
+release(snapshot);
+await flush();
+const cleared = labels.selection(context(), []);
+console.log("history clear", cleared.selected.length, paints, store.has("agentsmith.runnerLabels"));
+release(snapshot);
+await flush();
+`)
+	want := strings.Join([]string{
+		"pending navigation #/overview?runner_labels=MACOS true linux 0",
+		"pending macos true true",
+		"initial failure true true 1",
+		"recovered false 1 2",
+		"refresh failure true 1 3",
+		"retry stale true true 1",
+		"timeout false true 1 4",
+		"timeout retry false 1 5",
+		"history clear 0 5 false",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

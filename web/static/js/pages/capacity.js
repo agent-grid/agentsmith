@@ -7,6 +7,7 @@ import { api } from '../api.js';
 import { icon } from '../status.js';
 import * as ui from '../ui.js';
 import * as projects from '../projects.js';
+import * as labels from '../runnerlabels.js';
 import * as kit from '../kit/index.js';
 import { osIcon } from '../icons/platform.js';
 import { withIcon } from '../icons/lucide.js';
@@ -27,8 +28,11 @@ export async function load(ctx) {
   // Settings say whether GitHub is connected and whether the target is set
   // or automatic. Capacity still renders when they fail to load.
   const sel = await projects.selection(ctx);
-  const [cap, settings] = await Promise.all([api.capacity(win, sel.repos), api.settings().catch(() => null)]);
-  return { cap, settings, sel };
+  const labelSel = labels.selection(ctx, sel.repos);
+  const [cap, settings] = await Promise.all([
+    api.capacity(win, sel.repos), api.settings().catch(() => null),
+  ]);
+  return { cap, settings, sel, labelSel };
 }
 
 // With a filter on, everything but the queue rows and the project row is
@@ -383,21 +387,21 @@ function poolsTable(c) {
   ], { label: 'About pools', key: 'capacity:pools' })], table);
 }
 
-function queueTable(ctx, c, win) {
-  const q = c.queue_by_labels || [];
+function queueTable(ctx, c, win, selected) {
+  const q = (c.queue_by_labels || []).filter(row => labels.requested(row.labels, selected));
   // The one table a filter narrows: these rows are the selected repos' jobs.
   const scope = filterOn && c.repos ? h('span', { class: 'muted small' }, projects.label(c.repos)) : null;
-  const head = [h('h2', null, 'Queue time by runner label'), scope, kit.infoTip([
+  const head = [h('h2', null, selected.length ? 'Queue time by requested label' : 'Queue time by runner label'), scope, kit.infoTip([
     ui.QUEUE_HELP,
     'Runner labels: the runs-on labels the job asked for.',
   ], { label: 'About queue time by runner label', key: 'capacity:queue' })];
   if (!q.length) {
     const act = win !== '7d' ? { label: 'View 7 days', onClick: () => ctx.setQuery({ window: '7d' }), small: true } : null;
     const whose = filterOn && c.repos ? `${projects.label(c.repos)} jobs` : 'jobs';
-    return panelWith(head, kit.emptyState({ text: `No ${whose} started in this window.`, action: act, inline: true }));
+    return panelWith(head, kit.emptyState({ text: selected.length ? `No ${whose} with all selected labels started in this window.` : `No ${whose} started in this window.`, action: act, inline: true }));
   }
   return panelWith(head, ui.table([
-    { label: 'Runner labels', cell: x => h('span', null, (x.labels || []).map(l => h('span', { class: 'tag' }, l))) },
+    { label: selected.length ? 'Requested labels' : 'Runner labels', cell: x => h('span', null, (x.labels || []).map(l => h('span', { class: 'tag' }, l))) },
     { label: 'Jobs', num: true, cell: x => fmtNum(x.jobs) },
     { label: 'Median', num: true, cell: x => (isNum(x.queue_p50_s) ? fmtDur(x.queue_p50_s) : kit.dash()) },
     {
@@ -409,14 +413,18 @@ function queueTable(ctx, c, win) {
 }
 
 export function view(ctx, data) {
-  const { cap: c, settings, sel } = data;
+  const { cap: c, settings, sel, labelSel } = data;
   const main = ctx.main;
   // The span the numbers cover (at most 7 days of samples).
   const win = c.effective_window || c.window || ui.windowOf(ctx, '7d', ui.SAMPLE_WINDOWS);
   filterOn = !!(sel && sel.repos.length);
-  main.appendChild(ui.pageHead(ctx, pageTitle(), projects.picker(ctx, sel), ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS)));
-  const filtered = projects.chip(ctx, sel);
-  if (filtered) main.appendChild(filtered);
+  main.appendChild(ui.pageHead(ctx, pageTitle(), projects.picker(ctx, sel), labels.picker(ctx, labelSel), ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS)));
+  const filters = labels.chips(ctx, projects.chip(ctx, sel), labelSel);
+  if (filters) main.appendChild(filters);
+  const labelStatus = labels.status(ctx, labelSel);
+  if (labelStatus) main.appendChild(labelStatus);
+  const matching = labels.summary(labelSel);
+  if (matching) main.appendChild(matching);
 
   if (!c.fleet || !hasData(c)) {
     main.appendChild(h('section', { class: 'panel' }, emptyPage(ctx, c, settings, win)));
@@ -433,5 +441,5 @@ export function view(ctx, data) {
   main.appendChild(measuredRow(c, win));
   main.appendChild(checks(c, win));
   main.appendChild(poolsTable(c));
-  main.appendChild(queueTable(ctx, c, win));
+  main.appendChild(queueTable(ctx, c, win, labelSel?.selected || []));
 }

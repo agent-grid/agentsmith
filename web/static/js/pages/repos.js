@@ -5,6 +5,7 @@
 // not "Watched repos". A repo missing from it is confirmed not watched. A
 // workflow missing from a repo may just be quiet in this window, so it gets a
 // wider window, never "not found".
+import { replaceCurrent } from '../navstate.js';
 import { h, fmtPct, fmtDur, fmtNum, isNum, pbar } from '../dom.js';
 import { api } from '../api.js';
 import * as ui from '../ui.js';
@@ -48,7 +49,7 @@ export async function load(ctx) {
 function openFromQuery(ctx, repo, main) {
   if (ctx.query.get('fleet') !== '1') return;
   ctx.query.delete('fleet');
-  history.replaceState(null, '', location.hash.replace(/([?&])fleet=1&?/, '$1').replace(/([?&])role=[^&]*&?/, '$1').replace(/[?&]$/, ''));
+  replaceCurrent(ctx.nav, history.state, location.hash.replace(/([?&])fleet=1&?/, '$1').replace(/([?&])role=[^&]*&?/, '$1').replace(/[?&]$/, ''));
   // ?role= (from a consent suggestion's link) prefills the role.
   const role = ctx.query.get('role') || undefined;
   openRunOnFleet(ctx, repo, { opener: main.querySelector('.fleet-status .btn'), role });

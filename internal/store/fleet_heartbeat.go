@@ -58,12 +58,15 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	protocol := max(hb.ProtocolVersion, 1)
 	res, err := tx.ExecContext(ctx,
 		`UPDATE machines SET hostname = ?, os = ?, arch = ?, cpu_model = ?, cores = ?, mem_total = ?, kernel = ?,
-		        uptime_s = ?, agent_version = ?, last_seen_at = ?, protocol_version = ?, runs_as_root = ?
+		        uptime_s = ?, agent_version = ?, last_seen_at = ?, protocol_version = ?, runs_as_root = ?,
+		        heartbeat_received_ns = ?, runner_snapshot_current = 0
 		 WHERE id = ? AND revoked_at IS NULL AND token_hash IS NOT NULL
-		   AND (last_seen_at IS NULL OR last_seen_at <= ?)`,
+		   AND (last_seen_at IS NULL OR last_seen_at <= ?)
+		   AND (heartbeat_received_ns IS NULL OR heartbeat_received_ns <= ?)`,
 		h.Hostname, h.OS, h.Arch, h.CPUModel, h.Cores, clampU64(h.MemTotal), h.Kernel,
-		clampU64(h.UptimeS), h.AgentVersion, Unix(now), protocol, boolInt(h.RunsAsRoot), machineID, Unix(now))
-	if err := oneRow(res, err); errors.Is(err, ErrNotFound) {
+		clampU64(h.UptimeS), h.AgentVersion, Unix(now), protocol, boolInt(h.RunsAsRoot), now.UnixNano(), machineID, Unix(now), now.UnixNano())
+	latest := oneRow(res, err)
+	if errors.Is(latest, ErrNotFound) {
 		var live int
 		if err := tx.QueryRowContext(ctx,
 			`SELECT COUNT(*) FROM machines WHERE id = ? AND revoked_at IS NULL AND token_hash IS NOT NULL`, machineID).Scan(&live); err != nil {
@@ -72,8 +75,8 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 		if live == 0 {
 			return out, ErrNotFound
 		}
-	} else if err != nil {
-		return out, err
+	} else if latest != nil {
+		return out, latest
 	}
 	// An accepted heartbeat clears a refusal only when it was received later
 	// than the last refusal; in the same second the refusal wins.
@@ -115,15 +118,18 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	}
 	if hb.RunnersOK {
 		var storedSent sql.NullInt64
-		if err := tx.QueryRowContext(ctx, `SELECT runners_sent_at FROM machines WHERE id = ?`, machineID).Scan(&storedSent); err != nil {
+		var storedSubsec int64
+		if err := tx.QueryRowContext(ctx, `SELECT runners_sent_at, runners_sent_subsec_ns FROM machines WHERE id = ?`, machineID).
+			Scan(&storedSent, &storedSubsec); err != nil {
 			return out, err
 		}
-		if !storedSent.Valid || Unix(hb.SentAt) >= storedSent.Int64 {
+		if !storedSent.Valid || !hb.SentAt.Before(time.Unix(storedSent.Int64, storedSubsec)) {
 			changed, err := replaceRunners(ctx, tx, machineID, now, hb.Runners, h.OS == "windows")
 			if err != nil {
 				return out, err
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE machines SET runners_sent_at = ? WHERE id = ?`, Unix(hb.SentAt), machineID); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE machines SET runners_sent_at = ?, runners_sent_subsec_ns = ?, runner_snapshot_current = ? WHERE id = ?`,
+				Unix(hb.SentAt), hb.SentAt.Nanosecond(), boolInt(latest == nil), machineID); err != nil {
 				return out, err
 			}
 			out.SnapshotApplied, out.RunnersChanged = true, changed
