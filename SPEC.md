@@ -71,7 +71,7 @@ Known limit: a re-run of a run created more than 24 h ago is not picked up. Fiel
 
 Rate limits: a 403/429 with `Retry-After`, or with `x-ratelimit-remaining: 0`, is throttling: set `next_retry_at` from the header (at least 60 s for a secondary limit without one) and skip cycles until then. Any other 403 is a permission problem for that call only: record it and carry on. In-progress runs are refreshed before backfill (see "Open runs are re-read until final" below). `GitHubStatus` exposes `last_success_at`, `next_retry_at`, `last_error`, `rate_remaining`, so stale data is visible. No ETag handling in v0.
 
-**Which machine ran a job.** `jobs.runner_id` is matched to a runner an agent reported with the same `github_runner_id` (and a compatible scope). If the agent could not read the id, the fallback is `runner_name` when exactly one machine reports that name with a compatible scope. Conflicting reports and anything else are `machine_id = NULL`. Attribution is retried for unattributed jobs of the last 72 h whenever a machine reports a runner for the first time. `ran_on` is `fleet` (attributed), `hosted` (`runner_group_name == "GitHub Actions"`; a heuristic, since larger hosted runners can sit in custom groups), `other` (unclassified: a runner we do not see, such as a third-party runner service or a machine without an agent), or absent until a runner picks the job up. Showing `hosted` and `other` is deliberate: that is the work that ran outside the fleet. Research note (§3.6, not built): machines may also report the jobs their managed runners ran, so a GitHub gap does not hide fleet jobs; GitHub's rows stay the record.
+**Which machine ran a job.** `jobs.runner_id` is matched to a runner an agent reported with the same `github_runner_id` (and a compatible scope). If the agent could not read the id, the fallback is `runner_name` when exactly one machine reports that name with a compatible scope. Conflicting reports and anything else are `machine_id = NULL`. Attribution is retried for unattributed jobs of the last 72 h whenever a machine reports a runner for the first time. `ran_on` is `fleet` (attributed), `hosted` (`runner_group_name == "GitHub Actions"`; a heuristic, since larger hosted runners can sit in custom groups), `other` (unclassified: a runner we do not see, such as a third-party runner service or a machine without an agent), or absent until a runner picks the job up. Showing `hosted` and `other` is deliberate: that is the work that ran outside the fleet.
 
 **Windows service evidence.** A Windows runner seen through the Service Control Manager can report its exact service-derived runner name and flattened repository hint in `identity_source: "service"` and `service_scope_hint`, with empty `scope` and no `github_runner_id`. The source can also be `config` or `observe` for explicit identity. An untagged, unmanaged Windows snapshot without an ID treats a hyphenated one-component scope as a service hint. The watch list can resolve the hint but cannot make it a canonical organization scope. A hint that also names a watched organization is ambiguous. Legacy hints are excluded from ordinary organization-name attribution and from canonical conflict checks. To recover jobs, the server requires a report received within five minutes, exactly one watched repository matching the hint and exactly one exact-name runner in that repository's GitHub inventory, polled within 30 minutes. The inventory must report Windows or return an unknown OS with a Windows label. A different machine reporting that canonical runner, a second service report for the same registration, or a retained job already linked to another machine for the same registration prevents this fallback. A retained job must carry the same canonical repository, GitHub runner ID and exact runner name. Snapshots retry while committing both old and new identities, so a fresh report or removal or replacement of a competing service or canonical identity can make previously ingested jobs eligible. Inventory updates and job ingestion retry in their own transactions. Missing or conflicting evidence leaves the job unattributed. Machine detail uses the verified registration for GitHub status and labels, and the Machines project filter counts it as serving that repository. GitHub's busy field never changes the local process-based busy state.
 
@@ -104,6 +104,30 @@ Every job a runner picked up also has a `provider`: who supplied the runner. It 
 **API.** `Job.provider` (`internal/api` `Provider*` constants: `fleet`, `github`, `github-larger`, `blacksmith`, `depot`, `namespace`, `warpbuild`, `buildjet`, `ubicloud`, `other`). `Overview.providers` lists `{provider, name, jobs, minutes}` for every provider outside the fleet with jobs in the window, in the order of the table above (GitHub first, other last). `MachineShare.provider` is set on every share; outside the fleet there is one share per provider, named by it (`GitHub-hosted` and `other` keep their existing names). `ran_on`, `hosted_minutes` and `other_minutes` are unchanged. `Overview.runner_minutes` (`RunnerMinutes`: `fleet`, `outside`, `total`) splits the window's job minutes (completed − started, for jobs created in the window that a runner picked up) between the fleet and every provider outside it. It is computed in one pass over the same durations as `providers`, so `outside` is the sum of the provider rows, `fleet` equals `jobs.minutes`, and `total = fleet + outside`. Under a project filter (§7.1) it counts only the filtered repos' jobs, as `providers` and `jobs` do, so it is not in `fleet_wide`. `GET /api/ui/jobs?provider=` filters on it (paged after classification). `OverviewPt.outside_busy_runners` is the average number of jobs running outside the fleet in the bucket, from job start and completion times (null without GitHub). Benchmarks columns (`MachineRef`) include one per provider outside the fleet, `id` = `provider:<provider>` with `provider` set, and `BenchmarkCell.queue_p50_s` is the median queue time over every run in the cell.
 
 **UI.** Providers are shown by name wherever "outside fleet" appears: Overview minutes and jobs per provider; Jobs filter chips per provider; Repos stacked bars per provider; Benchmarks compares the same job on a provider and a fleet machine, duration and queue time side by side; the Runners chart draws outside-fleet busy runners as a series separate from the fleet's. `?mock=` data covers every provider.
+
+#### 3.1.2 Research: job evidence from managed runners
+
+**Status.** This records research and open questions. Agent Smith ingests job records from GitHub (§3.1). Windows service attribution can link a retained GitHub job to its machine, and machine detail shows attributed jobs and execution statistics (§5.2). If GitHub never supplies a job record, the dashboard has no job to show. A runner heartbeat can show local activity during that gap.
+
+**Signals in Actions Runner v2.338.0.**
+
+| Source | Evidence and limits |
+|---|---|
+| [Listener output][machine-jobs-listener] | The managed runner's wrapper log (§3.4) can show the display name and UTC timestamps for dispatch and completion, including an outcome when the completion line is written. Dispatch can precede the worker starting. The text is an implementation detail, and it supplies no repository, run ID, job ID or queue time. A crash or interrupted capture can leave only the dispatch line. |
+| [Started and completed hooks][machine-jobs-hooks] | The hook process can see default variables such as repository, run ID, run attempt, YAML job key, workflow and runner name. A matrix shares a YAML key across its legs. These fields supply neither an exact REST job ID nor the final job conclusion. The runner waits synchronously under the runner account. A failed started hook fails the job, and setup or process failure can prevent a hook from running. |
+
+**Boundary for further research.** Start with managed runners that Agent Smith already supervises. Leave observed runners and their files outside this research, including any Windows runner identified from its service. Preserve operator hooks. Any future implementation needs a security review before changing what leaves the machine. Use a bounded allowlist of derived fields, with no raw logs, step output, diagnostic files or job environment capture.
+
+A machine report would be a separate observation. Runner-account code can forge or omit one. GitHub remains authoritative for GitHub job rows, queue time and placement. Keep uncertain matches separate, especially where a matrix, a rerun or repeated display names makes a local observation ambiguous. A future implementation must prove its join and handle missing, repeated and out-of-order evidence before using reports in any aggregate.
+
+**Open questions.**
+
+- Can we obtain useful timing from the existing managed wrapper log alone, or do hooks supply enough extra identity to justify their effect on job execution? Measure setup failures, missing completions and hook latency first.
+- What identity and timing are sufficient to reconcile a report with one GitHub job? Decide how to display unknown or conflicting evidence and how long to keep it.
+- Should unmatched reports appear as a separate list during an outage, including for unwatched repositories? Decide their visibility and retention before considering counts or duration statistics.
+
+[machine-jobs-listener]: https://github.com/actions/runner/blob/v2.338.0/src/Runner.Listener/JobDispatcher.cs#L378
+[machine-jobs-hooks]: https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/run-scripts
 
 ### 3.2 Runners on a machine
 
@@ -965,164 +989,6 @@ type ProvisionOrder struct {
 - **What a compromised dashboard gains:** the pasted token during a request, plus adding runners for allowed repos or owners on machines that opted in. No new way to run its own code on a machine.
 - **Who mints:** the server, as reviewed. Browser minting only protects the pasted token against database or backup theft, which is moot without Remember. It doesn't protect against a compromised dashboard, and it puts registration tokens in the browser.
 - **Still open, for its own opinion:** routing-rule writes via MCP (`operate`), and all of phase 2 (a standing write credential, just-in-time configs, webhooks).
-
-### 3.6 Jobs reported by the machines (research note, not built)
-
-Status: research note for the owner and a security opinion. Nothing here is built. Today every job, including those that ran on fleet machines, comes from the GitHub poller (§3.1). The agent reports only whether each runner is busy. So a GitHub gap (rate limit, outage, revoked token, a repo not watched yet) also hides the fleet's own jobs. The proposal: machines report the jobs their managed runners ran. GitHub stays the source for queue time, branches, workflow names and jobs that ran outside the fleet.
-
-**Since this note was first written.** Main has since built the unconfirmed-jobs rule (§3.1), runner providers (§3.1.1), Run a repo on the fleet with Routing (§3.5), waiting jobs (§6, §7) and the project filter (§7.1). None of them closes the gap:
-- §3.1's rule keeps a stale open job from being counted as running, but a job GitHub never reported still does not appear.
-- Runners that §3.5's orders create are managed runners, so this proposal covers them like any other.
-- §3.5's first-job confirmation still reads GitHub's `ran_on = fleet`. This note does not change that.
-- The cross-references below point to main's current sections. Nothing in this note changes main's built design.
-
-**What a runner exposes (actions/runner 2.338.0, read from source).**
-
-| Source | What it gives | Reliability |
-|---|---|---|
-| **Listener console lines**, in the `agentsmith-run.log` the agent already captures for managed runners (§3.2) | `<UTC time>: Running job: <display name>`, and after the job `<UTC time>: Job <display name> completed with result: <Succeeded\|SucceededWithIssues\|Failed\|Canceled\|Skipped\|Abandoned>`, both to the second. A completed line is printed even when job setup fails or the job is cancelled or abandoned | The text is unchanged since 2019, apart from v2.289.0, which was out for about 3 hours. It is not a documented format. Drain (§3.4) already parses it. No repo, run or job id |
-| **Job hooks**: `ACTIONS_RUNNER_HOOK_JOB_STARTED` and `ACTIONS_RUNNER_HOOK_JOB_COMPLETED` name a script | The runner runs the script with `bash -e` (`sh` without bash), on the host, as the runner account, with `GITHUB_REPOSITORY`, `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_JOB` (the YAML key, which matrix jobs share), `GITHUB_WORKFLOW`, `GITHUB_SHA`, `RUNNER_NAME`, and `ACTIONS_ID_TOKEN_REQUEST_*` when the job has `id-token` permission. It does not pass workflow `env:`, secrets or `GITHUB_TOKEN` | Documented. Since v2.289.0, with `.sh` running under bash since v2.293.0. Managed runners download the latest release and update themselves, so these versions are always met |
-| — limits of the hooks | The completed hook gets **no result**. Both run with `always()`, but neither runs when job setup fails (an action download, for example). The completed hook also does not run on a runner shutdown or a killed worker. A started hook that exits non-zero **fails the job**, and hooks have no timeout. Each adds a "Set up runner" or "Complete runner" step, holding the script path, to every job log. `$GITHUB_ENV` cannot change the hook's `GITHUB_*`, but `$GITHUB_PATH` can put another `bash` in front of the completed hook | Documented, and confirmed in source |
-| — where the variables are read | From the listener's process environment, and from `<root>/.env`, which the listener loads at start and which wins on a clash. A change needs a runner restart | Source |
-| **`_diag/Worker_*.log`** (one per job) and `Runner_*.log` | The Worker log holds the whole job message as JSON, with variables and context, masked by the secret masker. The Runner log holds a request id and a job GUID. The runner deletes them after 30 days | Internal trace output, not a stable format, and it holds job content. **Never read** (§3.2 already forbids opening `_diag`) |
-| `_work/_temp/_github_workflow/event.json` | The event payload, wiped at the start and end of each job | Job content. Never read |
-| `.runner` | `AgentId` (the GitHub runner id), `AgentName`, `GitHubUrl` and pool fields. Nothing per job | Already read: only those three fields |
-| `job.check_run_id`, the REST job id | Exists only in the job context, not as an environment variable, so a hook cannot see it | No exact job id reaches the machine |
-| Process arguments | `Runner.Worker spawnclient <fd> <fd>` and `Runner.Listener run [--jitconfig <credential>]`. `GITHUB_*` exist only in step child processes, not in the worker's own environment | No job identity, and the listener's arguments may carry a credential: only matched as paths, never sent (§3.2) |
-
-**Observed runners** (another account) give nothing usable without crossing that account's boundary:
-- **Process environment:** on Linux, `/proc/<pid>/environ` is mode `0400` and needs ptrace read access (the same uid, or `CAP_SYS_PTRACE`). On macOS, `KERN_PROCARGS2` refuses another uid. The `GITHUB_*` variables are in step processes, which hold job secrets too.
-- **Logs:** `_diag` readability depends on that account's home and umask, and the log holds the masked job message.
-- **What is left:** the listener lines go to that owner's terminal or service log, and only `ps` and `.runner` stay readable.
-- **The root agent** could read all of this. It must not: that would read other accounts' job secrets, and the root agent only observes (§4).
-
-So **an opt-in hook installed by the runner's owner is the only clean route**. The hook writes into a drop directory owned by the agent's account, on a root-owned path. That directory is mode `1733`: other accounts can create files in it but cannot list, read or delete them. The agent accepts a file only when the file's owner uid is the uid that runs that observed runner's listener. This needs its own design and review, and v1 leaves it out (decision 1).
-
-**Proposal for managed runners.**
-1. **Hooks.** The agent writes two scripts into each managed runner root, including runners created by §3.5's orders:
-   - `agentsmith-job-started.sh` and `agentsmith-job-completed.sh`, mode `0700`;
-   - each contains one guarded line, `'<absolute agentsmith path>' runner job-event started|completed '<root>' >/dev/null 2>&1 || true`, then `exit 0`. So no failure of ours, not even a missing binary, can fail a job.
-
-   The agent adds the two hook variables to the wrapper's environment when it starts `run.sh` (`runnerEnv`, §3.2). The scripts exist for as long as the root does.
-   - **No restarts.** A live runner is never restarted to add the hooks: they take effect at its next wrapper start.
-   - **A `.env` hook of the operator's own wins.** The agent then gets no hook records for that runner and falls back to the listener lines.
-   - **Opting out:** a per-runner `job_hooks: false` in `agent.json` turns them off (decision 2).
-2. **`agentsmith runner job-event`** runs inside the job, as the runner account.
-   - **What it reads:** exactly these variables, and no other: `GITHUB_REPOSITORY`, `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_JOB`, `GITHUB_WORKFLOW` and `RUNNER_NAME`. It never touches the network.
-   - **What it writes:** one line, at most 1 KiB, the fields plus its own clock to the millisecond, appended to `<root>/agentsmith-jobs.jsonl` (`0600`, no link followed). It stops writing past 256 KiB.
-   - **Time and exit:** it finishes within 1 s and always exits 0.
-3. **Assembly.** Each tick, the agent joins, per runner, in order: the listener's "Running job" line, the started hook line, the completed hook line and the listener's completed line. A runner runs one job at a time, so the order pairs them. One record holds:
-   - **identity:** `repo`, `run_id`, `run_attempt` and `job_key`, from the hook;
-   - **names:** `name` (the display name, from the listener) and `workflow`;
-   - **the runner:** `runner_name` and `github_runner_id` (from `.runner`);
-   - **times:** `started_at` (the started hook, or else the "Running job" line) and `completed_at` (the completed line, or else the completed hook);
-   - **`result`:** `Succeeded` and `SucceededWithIssues` become `success`; `Failed`, `failure`; `Canceled`, `cancelled`; `Skipped`, `skipped`; anything else, `unknown`.
-
-   A job with no hook record, such as a setup failure, is reported from the listener lines alone, without a run id. The agent gives each record a local `seq` and keeps at most 1,000 unsent (the oldest go first, counted in `jobs_dropped`).
-4. **Heartbeat.** Up to 32 records per heartbeat. An open record (started, not completed) is sent once and then again when it completes.
-5. **Server.** Records go into their own table, never into `jobs`, and are merged into GitHub's record only when it arrives (Merge, below).
-
-**Contract (`internal/api`).** A contract change. No protocol bump: every field is optional, and its absence has a defined meaning (§9.1, Versions).
-- **`Heartbeat` gains `jobs []JobReport`.** An agent sends it only after a response showed `jobs_recorded`, so a legacy server is never sent records it would drop.
-- **`JobReport`:**
-  - `seq`, `root_hash`, `runner_name` and `github_runner_id`;
-  - `repo`, `run_id`, `run_attempt` and `job_key`;
-  - `name` and `workflow`;
-  - `started_at` and `completed_at`;
-  - `result` and `source` (`hook+listener`, `listener` or `hook`).
-- **`HeartbeatResponse` gains `jobs_recorded []int64`:** the seqs the server stored or refused for good. Both are final, so the agent deletes them. A server that takes reports always sends the field, even empty; that is the capability signal, like the drain report (§5.1).
-- **`Heartbeat` gains `jobs_dropped`,** a counter.
-- **`Job` (UI) and `JobRow` (MCP, §5.5):**
-  - gains `source` (`github` or `machine`), a `report` block (the machine's times, result and runner, plus `mismatch` reasons) and `report_id`;
-  - for a row only a machine reported, `id`, the GitHub job id, is absent, which follows §5's "unknown is omitted" rule. Its `ran_on` and `provider` (§3.1.1) are `fleet`, and it has no `placement` (§3.5, Routing);
-  - consumers to update: Jobs, machine detail, Overview "running now" and recent, and the MCP `list_jobs`, `get_job` and `recent_failures` (§5.5). The project filter (§7.1) applies to these rows like any job, since every report carries a repo.
-- **`RunnerState` gains `job_reporting`:** `hooks`, `listener` or `off`.
-- **Store:** one additive migration on top of main's latest (v10 today), the table `job_reports` (`machine_id`, `root_hash`, `seq`, the fields above, `received_at`, `job_id` (the matched GitHub job, NULL until matched) and `mismatch` bits). Unique on (`machine_id`, `seq`), and on `job_id` where it is set.
-
-**Accepting a report.** All of these must hold; otherwise the report is refused, its seq acknowledged, and the refusal counted per machine.
-- `root_hash` is a **managed** runner in this machine's stored runner set, and `repo` equals that runner's registered scope (case-insensitive). A machine can report only its own runners, each only for its own repo.
-- **Fields:**
-  - `repo` matches `owner/name`;
-  - `run_id` is between 1 and 2⁵³;
-  - `run_attempt` is between 1 and 1,000;
-  - `job_key` matches `^[A-Za-z_][A-Za-z0-9_-]{0,99}$`;
-  - `name`, `workflow` and `runner_name` follow the free-text rules of §4.2 (Reported facts), with names up to 256 bytes;
-  - `result` is one of the enum values.
-- **Times:**
-  - not more than 5 minutes ahead of the server, and not older than 7 days;
-  - `completed_at` is at or after `started_at`;
-  - no job longer than 5 days (GitHub's limit for self-hosted runners).
-- **One job at a time:** a runner's reports never overlap in time, and at most 360 start on one runner in an hour.
-
-**Merge.** GitHub's row is the record, and a report never writes to it.
-- **Candidates:** a report matches the GitHub job with the same `repo`, `run_id` and `run_attempt` whose runner is the report's. That means `runner_id` equals `github_runner_id`, or, while GitHub has no runner id, `runner_name` matches.
-- **Choosing one:**
-  - With several candidates (one runner can run two jobs of one attempt in turn), the display name decides.
-  - Then the closest `started_at` within 5 minutes.
-  - A tie leaves the report unmatched and flagged `ambiguous`.
-- **Without a run id** (listener only): `repo`, runner and display name must match, and `started_at` must be within 2 minutes.
-- **When it runs:** on every GitHub job upsert, and on every stored report. A GitHub job matches at most one report.
-- **After a match,** GitHub's values are used everywhere: names, times, result, queue time and attribution (§3.1). The report stays as evidence.
-- **Disagreements are flagged as `mismatch`, never corrected:**
-  - a different result;
-  - start or end more than 2 minutes apart;
-  - GitHub attributing the job to another machine.
-
-  A machine with mismatches gets a `job_report_mismatch` item in `what_needs_attention` (§5.5; decision 5).
-- **Unmatched reports:**
-  - shown in the Jobs list as "reported by build-3, not yet seen on GitHub";
-  - marked `unseen` once 72 hours of healthy polling of that repo pass without a match. The name is not `unconfirmed`, which §3.1 already uses for an open GitHub job the poller stopped confirming;
-  - pruned after 30 days.
-- **An open report** counts as running only while its machine is online and that runner is busy. Otherwise it is listed and marked but not counted, like an unconfirmed open job (§3.1, "Unconfirmed jobs"). So a vanished machine never leaves a job "running" forever.
-- **Metrics (§6) on unmatched reports** (decision 3):
-  - counted in job lists, job counts, fleet minutes, duration and success %, each marked as machine-reported;
-  - never in queue time (only GitHub knows `created_at`), waiting jobs or queue samples (§6, "Waiting jobs"; a reported job has already started), benchmarks (a machine could make itself look fast) or `flaky_jobs` (a report carries no commit).
-
-**Trust.**
-- **Who can forge:**
-  - the agent's account, which includes every CI job on it (§4);
-  - a compromised agent, which can send any heartbeat.
-- **What they gain:**
-  - fake or missing unmatched jobs, on that machine's own rows, for the repos its runners are registered to;
-  - mismatch flags on GitHub-confirmed jobs.
-- **What they cannot touch:**
-  - GitHub's rows and attribution;
-  - another machine;
-  - queue time and benchmarks.
-- **Why it is bounded:**
-  - the source is marked on every row;
-  - reports live in a separate table;
-  - each machine is limited to its own managed runners and their repos;
-  - there are rate and overlap limits;
-  - disagreements are surfaced as mismatches, never applied;
-  - unseen rows are labelled.
-
-**What never leaves the machine.**
-- job logs, step output, `_diag`, `event.json`, `_work`;
-- the job's environment beyond the six variables above (so never `ACTIONS_ID_TOKEN_REQUEST_*`), and secrets;
-- `.env`, `.credentials*`, and any line of `agentsmith-run.log` as text.
-
-Only the parsed fields above leave, cleaned and bounded. If built, this would relax §3.4's rule that no text from the log is sent (step 4, "Reading the log") for exactly one value, the job's display name, which GitHub also shows.
-
-**Tests (for the build).**
-- **Hooks:**
-  - the hook scripts against a fake runner that runs them with `bash -e`: a missing binary, a full spool, a slow disk and a hostile `PATH` never fail the job, and the script always exits 0;
-  - `job-event` reads only the allowlisted variables (with a planted token in the environment).
-- **Assembly:** each fixture order: setup failure, cancel, abandon, shutdown with no completed hook, a `.env` hook of the operator's own, and the v2.289.0 line format.
-- **Server:**
-  - the acceptance rules: another machine's root, an observed runner, a wrong repo, overlap, rate, and the time bounds;
-  - the merge, including two jobs of one attempt on one runner, a matrix, listener-only reports, a mismatch on each field and ambiguity;
-  - GitHub's rows byte-identical before and after;
-  - legacy server and legacy agent in both directions.
-- **Metrics:** unmatched reports are excluded from queue time and benchmarks.
-
-**Decisions to take** (each with the recommended default):
-1. **Scope of v1:** managed runners only. Observed runners later, through the owner's opt-in hook and the drop directory, after their own review.
-2. **Hooks in job logs:** on for every managed runner, with a per-runner opt-out. Every job log on a managed runner then shows "Set up runner" and "Complete runner" steps with the script path, which names the runner account's home.
-3. **Unmatched reports in metrics:** in lists, counts, fleet minutes, duration and success %, labelled. Never in queue time, waiting jobs, benchmarks or `flaky_jobs`.
-4. **Repos not on the watch list:** accept reports for a runner's registered repo and show them as "not watched", since that is exactly the job GitHub polling misses. The project filter (§7.1) offers only watched repos, so these rows show under All projects.
-5. **Mismatches:** raise a `job_report_mismatch` warning in `what_needs_attention`.
-6. **Retention of unmatched reports:** `unseen` after 72 hours of healthy polling, pruned after 30 days.
 
 ## 4. Security model
 
