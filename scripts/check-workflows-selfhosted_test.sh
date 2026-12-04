@@ -122,10 +122,11 @@ expect_selector() { # expect_selector ok|fail NAME SELECTOR [FILE]
 }
 
 expect_pool() { # expect_pool ok|fail NAME LABELS [FILE]
-	expect_selector "$1" "$2" "{group: self-hosted-fleet, labels: $3}" "${4:-w.yml}"
+	expect_selector "$1" "$2" "{group: self-hosted-ci, labels: $3}" "${4:-w.yml}"
 }
 
 expect_pool ok pool '[self-hosted, linux, x64]'
+expect_selector fail old-group-name '{group: self-hosted-fleet, labels: [self-hosted, linux, x64]}'
 expect_pool ok pool-size-s '[SeLf-HoStEd, Linux, X64, SIZE-S]'
 expect_pool ok pool-size-m '[self-hosted, linux, x64, size-m]'
 expect_pool ok pool-size-l '[self-hosted, linux, x64, size-l]'
@@ -145,11 +146,11 @@ expect_pool fail pool-only-legacy '[self-hosted, agentsmith-ci]'
 expect_pool fail pool-mixed-with-release '[self-hosted, linux, x64, agentsmith-release]'
 expect_pool fail pool-in-release '[self-hosted, linux, x64]' release.yml
 expect_selector fail bare-pool '[self-hosted, linux, x64]'
-expect_selector fail group-without-labels '{group: self-hosted-fleet}'
+expect_selector fail group-without-labels '{group: self-hosted-ci}'
 expect_selector fail labels-without-group '{labels: [self-hosted, linux, x64]}'
 expect_selector fail wrong-group '{group: another-group, labels: [self-hosted, linux, x64]}'
 expect_selector fail dynamic-group '{group: "${{ inputs.group }}", labels: [self-hosted, linux, x64]}'
-expect_selector fail extra-group-key '{group: self-hosted-fleet, labels: [self-hosted, linux, x64], extra: true}'
+expect_selector fail extra-group-key '{group: self-hosted-ci, labels: [self-hosted, linux, x64], extra: true}'
 
 expect_selector ok release-legacy-case '[Self-Hosted, AgentSmith-Release]' release.yml
 expect_selector ok release-single '[agentsmith-release]' release.yml
