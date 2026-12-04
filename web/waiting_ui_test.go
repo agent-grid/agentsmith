@@ -93,8 +93,8 @@ console.log([
   w.cantTakeWords({ jobs: 1, idle_cant_take: 1, idle_cant_take_scope: 1 }),
 ].join("\n"));`)
 	want := strings.Join([]string{
-		"4 idle runners can't take them: 3 lack the jobs' labels, 1 is kept for releases",
-		"3 idle runners can't take them: 3 lack the jobs' labels",
+		"4 idle runners can't take them: 3 don't have the jobs' labels, 1 is kept for releases",
+		"3 idle runners can't take them: 3 don't have the jobs' labels",
 		"null",
 		"6 waiting · 2 eligible runners, both busy",
 		"1 waiting · no eligible runner online · 1 org runner may match",

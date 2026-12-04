@@ -1,6 +1,6 @@
 name: CI
 
-# Ordinary CI runs on Linux x64 in the self-hosted-fleet group. The policy
+# Ordinary CI runs on general-ci in the self-hosted-ci group. The policy
 # workflow enforces zero GitHub-hosted minutes, and releases use a dedicated
 # selector in release.yml.
 # Docs-only changes skip this workflow; the policy workflow still checks them.
@@ -36,38 +36,6 @@ jobs:
   test:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    # Needs about 2 vCPU and 3.5 GiB per job.
-    runs-on:
-      group: self-hosted-fleet
-      labels: [self-hosted, linux, x64]
-    # At 2 vCPU, the server race tests can exceed Go's default 10-minute
-    # per-package limit. -timeout 25m leaves room within the 30-minute job.
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          clean: true
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: "1.27.4"
-          cache: false
-      - name: modules verified
-        run: go mod verify
-      - name: gofmt
-        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
-      - name: vet
-        run: go vet ./...
-      - name: test
-        run: go test -race -timeout 25m ./...
-      - name: build all targets
-        run: |
-          for t in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
-            GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -o /dev/null ./cmd/agentsmith
-          done
-      - name: toolchain pin script tests
-        run: sh scripts/check-go-toolchain_test.sh
-      - name: toolchain pin
-        run: |
-          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/agentsmith" ./cmd/agentsmith
-          scripts/check-go-toolchain.sh "$RUNNER_TEMP/agentsmith"
+    uses: agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@b6ef47d606e894aaf359fc38bfc40a428a5a659d
+    with:
+      lane: test

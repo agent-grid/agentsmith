@@ -8,7 +8,7 @@ import (
 )
 
 func TestDemoShowsEveryDriftAndARefusal(t *testing.T) {
-	s := demoTestServer(t)
+	s := sparseDemoTestServer(t)
 	if err := s.Store.RefreshJobDemo(t.Context(), s.Now().Add(10*time.Second)); err != nil {
 		t.Fatal(err)
 	}

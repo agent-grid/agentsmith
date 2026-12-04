@@ -43,25 +43,25 @@ console.log([
 	want := strings.Join([]string{
 		"macOS · mac-ci",
 		"2 match, both busy, on mac-1. The machine that can take them is 94% disk-full and swapping",
-		"4 idle are Linux ARM64, registered to acme/api · 2 idle lack mac-ci (macOS ARM64) · 2 idle are release-only (acme-release, mac-release)",
+		"4 idle are Linux ARM64, registered to acme/api · 2 idle don't have the mac-ci label (macOS ARM64) · 2 idle are kept for releases (acme-release, mac-release)",
 		"acme/web's 7 waiting need macOS · mac-ci: 2 match, both busy, on mac-1, which is 94% disk-full and swapping",
-		"8 idle can't take them: 4 for acme/api · 2 lack mac-ci · 2 release-only",
+		"8 idle runners can't take them: 4 registered to acme/api · 2 without the mac-ci label · 2 kept for releases",
 		"no online runner matches",
 		"2 match, 1 idle, on mac-1",
 		"2 match, both busy, on mac-1",
 		"queued,warn,fail",
-		"2 runners match, busy",
-		"4 for acme/api",
+		"2 match the waiting jobs, both busy",
+		"4 idle can't take the waiting jobs: registered to acme/api",
 		"Can run on a release-only runner (mac-release)",
 		"May run on 2 release-only org runners (acme-release)",
 		"null",
 		"2 idle are Linux X64",
 		"1 idle is on another platform",
-		"1 lacks mac-ci",
+		"1 without the mac-ci label",
 		"1 is Linux X64",
-		"\"1 release\u2011only\"",
-		"\"1 lacks mac\u2011ci\"",
-		"1 runner matches, 1 idle",
+		"\"1 idle can't take the waiting jobs: kept for releases\"",
+		"\"1 idle can't take the waiting jobs: they need the mac\u2011ci label\"",
+		"1 matches the waiting jobs, 1 idle",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -134,6 +134,7 @@ for (const reason of reasons) for (const runners of [1, 2]) {
 console.log(bad.join("\n") || "ok");
 console.log(w.idleWords({ reason: "other_repo", runners: 1, os: "macOS", arch: "ARM64" }));
 console.log(w.shortIdle({ reason: "other_repo", runners: 1 }));
+console.log(w.machineWaitingWords({ idle: [{ reason: "other_repo", runners: 1 }] }));
 console.log(w.idleWords({ reason: "other_repo", runners: 4, os: "Linux", arch: "ARM64", scope: "acme/api" }));
 console.log(w.shortIdle({ reason: "other_repo", runners: 4, scope: "acme/api" }));
 console.log(w.idleWords({ reason: "missing_labels", runners: 2, missing: ["mac-ci"], os: "macOS", arch: "ARM64" }));
@@ -141,10 +142,11 @@ process.exit(0);`)
 	want := strings.Join([]string{
 		"ok",
 		"1 idle is macOS ARM64, registered to a repo the agent can't read",
-		"1 for an unknown repo",
+		"1 registered to an unknown repo",
+		"1 idle can't take the waiting jobs: for an unknown repo",
 		"4 idle are Linux ARM64, registered to acme/api",
-		"4 for acme/api",
-		"2 idle lack mac-ci (macOS ARM64)",
+		"4 registered to acme/api",
+		"2 idle don't have the mac-ci label (macOS ARM64)",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

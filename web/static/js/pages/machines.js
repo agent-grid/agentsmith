@@ -16,7 +16,7 @@ import { openAddMachine } from '../addmachine.js';
 import { isHighlighted } from '../joined.js';
 import { reservedWords, RESERVED_RULE, machineWaitingWords, idleWords, pressureWords } from '../waiting.js';
 import { alertOf, alertKind, alertWords, diskLevel, slowWords } from '../pressure.js';
-import { ordersShort, ordersWords, ordersHelp } from '../consent.js';
+import { ordersShort, ordersWords, ordersHelp, poolLabels } from '../consent.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Machines';
@@ -125,8 +125,8 @@ function runnersCell(m) {
   const diskPct = l && l.disk_total ? (l.disk_used / l.disk_total) * 100 : null;
   const waiting = machineWaitingWords(m.waiting);
   const notes = [
-    m.runners.reserved > 0 && !(m.waiting && m.waiting.idle || []).some(it => it.reason === 'release_only') ? `${m.runners.reserved} reserved` : null,
-    waiting || (m.idle_cant_take > 0 ? `${m.idle_cant_take} can't take waiting` : null),
+    m.runners.reserved > 0 && !(m.waiting && m.waiting.idle || []).some(it => it.reason === 'release_only') ? `${m.runners.reserved} reserved for releases` : null,
+    waiting || (m.idle_cant_take > 0 ? `${m.idle_cant_take} idle can't take the waiting jobs` : null),
   ].filter(Boolean);
   if (!notes.length) return count;
   const mw = m.waiting;
@@ -149,7 +149,7 @@ function agentCell(m, rel) {
   const rem = ag.remedyFor(m, rel);
   // Runner orders (#192): the state, and the command behind the tip.
   const o = m.runner_orders;
-  const help = o ? ordersHelp(o, { id: `orders-${m.id}` }) : [];
+  const help = o ? ordersHelp(o, { id: `orders-${m.id}`, pool: poolLabels(m.host) }) : [];
   const orders = o ? h('div', { class: 'small muted runner-orders', 'data-scope': `runner-orders:${m.id}`, title: ordersWords(o) }, ordersShort(o),
     help.length ? kit.infoTip([h('p', { class: 'small' }, ordersWords(o)), ...help], { label: `Runner orders on ${m.display_name}`, key: `orders:${m.id}` }) : null) : null;
   return h('span', { class: 'agent-cell' },

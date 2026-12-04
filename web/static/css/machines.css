@@ -189,7 +189,7 @@ tr.row-new > td { animation: row-new 4s ease-out; }
 .fleet-make .fleet-step { margin-top: 8px; }
 .fleet-make .fleet-step > h3:first-child { display: none; }
 .status-stack.end { align-items: flex-end; }
-.status-stack.end .runners-note { max-width: 7.5em; white-space: normal; text-align: right; line-height: 1.25; }
+.status-stack.end .runners-note { width: 12em; white-space: normal; overflow-wrap: anywhere; text-align: right; line-height: 1.25; font-family: var(--as-font-sans); }
 
 /* Run this repo on my fleet: the jobs that could land on the new runners */
 .fleet-matches h4 { margin: 12px 0 6px; }
@@ -210,8 +210,20 @@ tr.row-new > td { animation: row-new 4s ease-out; }
 .infotip-pop:has(.orders-help) { max-width: 420px; }
 .orders-help { display: flex; flex-direction: column; gap: 6px; }
 .orders-help .copybox-text { white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: visible; font-size: 12px; }
-.runner-orders { white-space: normal; max-width: 220px; }
+.runner-orders { width: 12em; white-space: normal; line-height: 1.3; }
 .consent-then { margin-top: 4px; }
+
+/* Keep utilization visible at laptop widths, including rows with warnings. */
+@media (max-width: 1536px) {
+  table.t:has(.runner-orders) :is(th, td) { padding-inline: 6px; }
+  table.t:has(.runner-orders) th { white-space: normal; }
+  table.t:has(.runner-orders) .status-cell { flex-wrap: wrap; gap: 4px; max-width: 10em; }
+  table.t:has(.runner-orders) .drain-pill { align-items: flex-start; max-width: 10em; }
+  table.t:has(.runner-orders) .drain-pill .word { white-space: normal; }
+  table.t:has(.runner-orders) .agent-remedy { max-width: 12em; overflow-wrap: anywhere; }
+  table.t:has(.runner-orders) .trend-cell { gap: 4px; }
+  table.t:has(.runner-orders) .spark.trend { width: 52px; }
+}
 
 .machine-job-report p { margin: 0; }
 .machine-job-stats { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 8px 0; }

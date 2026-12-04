@@ -63,7 +63,7 @@ func items(m map[string]any, key string) []any {
 // TestMCPToolsOnDemo runs every tool on the demo fleet: /mcp serves fake
 // data in demo mode, and every result matches its schema.
 func TestMCPToolsOnDemo(t *testing.T) {
-	s := demoTestServer(t)
+	s := sparseDemoTestServer(t)
 	// This test checks what each tool returns on a week of demo data. Under
 	// -race on a shared CI runner, fleet_summary (overview plus
 	// what_needs_attention) can pass the 10 s production deadline, which
@@ -602,7 +602,7 @@ func TestMCPSyncStaleWithAppOnly(t *testing.T) {
 // error; fleet_summary narrows job numbers only, capacity stays the fleet's
 // and adds the selected repos' share, and both say what is fleet-wide.
 func TestMCPProjectFilter(t *testing.T) {
-	s := demoTestServer(t)
+	s := sparseDemoTestServer(t)
 	s.mcp.srv.Timeout = 2 * time.Minute
 	st, err := s.Store.Settings(t.Context())
 	if err != nil || len(st.WatchedRepos) < 2 {

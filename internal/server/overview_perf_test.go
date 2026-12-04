@@ -132,8 +132,7 @@ func jobSampleSlabs(samples []store.JobSample) (slots, slabs int) {
 // density lives in TestOverviewPerfGuard and TestOverviewLiveShapedTimings,
 // on their own full-density datasets.
 func thinPerfSamples(st *store.Store) error {
-	if _, err := st.DB.Exec(`DELETE FROM samples WHERE t % 300 != 0
-		AND t < (SELECT MAX(s2.t) FROM samples s2 WHERE s2.machine_id = samples.machine_id)`); err != nil {
+	if err := thinDemoSamples(st); err != nil {
 		return err
 	}
 	samples, err := st.JobSamples(context.Background(), perfNow.Add(-7*24*time.Hour), perfNow)
