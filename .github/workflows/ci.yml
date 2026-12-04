@@ -1,6 +1,6 @@
 name: CI
 
-# CI test uses general-ci with POSIX capability in the self-hosted-ci group. The policy
+# CI test uses general-ci in the self-hosted-ci group. The policy
 # workflow enforces zero GitHub-hosted minutes, and releases use a dedicated
 # selector in release.yml.
 # Docs-only changes skip this workflow; the policy workflow still checks them.
@@ -39,7 +39,7 @@ jobs:
     # Needs about 2 vCPU and 3.5 GiB per job.
     runs-on:
       group: self-hosted-ci
-      labels: [general-ci, posix]
+      labels: [general-ci]
     # At 2 vCPU, the server race tests can exceed Go's default 10-minute
     # per-package limit. -timeout 25m leaves room within the 30-minute job.
     timeout-minutes: 30
