@@ -50,7 +50,8 @@ type ProvisionMachine struct {
 	// offline | agent_too_old | provision_off | repo_not_allowed | root |
 	// draining | os | runner_limit | in_progress. "" when eligible.
 	Reason string `json:"reason,omitempty"`
-	// Fix is the one-line command that fixes Reason, when there is one.
+	// Fix is a command for Reason, when available. An allow command uses
+	// <size> to mark the role the owner must choose before running it.
 	Fix string `json:"fix,omitempty"`
 	// OfflineSince is set with reason offline.
 	OfflineSince *time.Time `json:"offline_since,omitempty"`
@@ -71,7 +72,7 @@ type ProvisionRequest struct {
 	Token    string            `json:"token,omitempty"`
 	Remember bool              `json:"remember,omitempty"`
 	Password string            `json:"password,omitempty"`
-	// Label is the one optional extra role label (e.g. overflow-ci), added
+	// Label is the one optional extra role label (e.g. size-m), added
 	// to GitHub's defaults. ^[a-z][a-z0-9-]{1,31}$, none of release, sign,
 	// deploy or publish, not a default label, a machine's name or hostname,
 	// a watched repo's name or a reserved runner's label (SPEC.md §3.5).
@@ -119,7 +120,7 @@ type ProvisionRequestState struct {
 	CreatedAt   time.Time               `json:"created_at"`
 	CreatedBy   string                  `json:"created_by"`
 	Labels      []string                `json:"labels"`
-	RunsOn      []string                `json:"runs_on"` // capability line per OS/arch pool, e.g. "[self-hosted, Linux, ARM64]", with the request's extra label last
+	RunsOn      []string                `json:"runs_on"` // capability line per OS/arch pool, e.g. "[self-hosted, Linux, ARM64, size-s]", with the request's role last
 	Open        bool                    `json:"open"`    // some order is still waiting or running
 	Machines    []ProvisionMachineState `json:"machines"`
 	FirstJob    *ProvisionFirstJob      `json:"first_job,omitempty"`

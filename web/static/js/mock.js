@@ -835,17 +835,18 @@ function overview(q, mode) {
 // and online runners of serving machines (mock_waiting.classify).
 // only: a project filter (a Set of repos) or null: only its jobs wait.
 // Runner orders per mock machine (#192): mini-1 takes orders for acme/api
-// with the role ci; the others take none.
-const MOCK_ORDERS = { 'm-7f3a1c20': { 'acme/api': ['ci'] } };
+// with the role size-s; the others take none.
+const MOCK_ORDERS = { 'm-7f3a1c20': { 'acme/api': ['size-s'] } };
 function runnerOrdersOf(data, m, now) {
   const allow = MOCK_ORDERS[m.id] || {};
   const scopes = data.runners.filter(r => runnerMachine(r) === m && /^[^/]+\/[^/]+$/.test(r.scope || '')).map(r => r.scope);
   const repo = scopes[0] || '';
   const entries = Object.entries(allow).map(([entry, roles]) => ({ entry, roles }));
-  const roles = (repo && allow[repo]) || ['ci'];
+  // An allowed repo keeps its roles; otherwise the <size> placeholder.
+  const roles = (repo && allow[repo]) || [];
   const o = {
-    state: entries.length ? 'on' : 'off', allow: entries, repo: repo || undefined, role: 'ci',
-    allow_command: `sudo agentsmith agent provision allow ${repo || 'OWNER/REPO'} --labels ${roles.join(',')}`,
+    state: entries.length ? 'on' : 'off', allow: entries, repo: repo || undefined,
+    allow_command: entries.length && !repo ? '' : `sudo agentsmith agent provision allow ${repo || 'OWNER/REPO'} --labels ${roles.length ? roles.join(',') : '<size>'}`,
     deny_commands: entries.map(e => `sudo agentsmith agent provision deny ${e.entry}`),
   };
   return withSuggestion(o, suggestionFor(waitingPicture(data, now).waiting, m.id));

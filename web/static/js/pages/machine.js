@@ -10,7 +10,7 @@ import { lucide, withIcon } from '../icons/lucide.js';
 import { osIcon } from '../icons/platform.js';
 import * as ag from '../agent.js';
 import * as dr from '../drain.js';
-import { ordersSentence, ordersHelp } from '../consent.js';
+import { ordersSentence, ordersHelp, poolLabels } from '../consent.js';
 
 export const refreshMs = 30000;
 export const title = ctx => (ctx.data ? ctx.data.display_name : 'Machine');
@@ -240,7 +240,7 @@ function ordersPanel(m) {
   const o = m.runner_orders;
   if (!o) return null;
   return ui.panel('Runner orders', h('div', { class: 'orders-body', 'data-scope': 'runner-orders' },
-    h('p', null, ordersSentence(o)), ordersHelp(o, { id: 'machine-orders', lead: false })));
+    h('p', null, ordersSentence(o)), ordersHelp(o, { id: 'machine-orders', lead: false, pool: poolLabels(m.host) })));
 }
 
 function runnersPanel(m) {

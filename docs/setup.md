@@ -227,26 +227,26 @@ as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' '<server-
 
 **8. Give it a runner.** Either create it with the machine, or add it later on the machine itself.
 
-With the machine: in Machines → **Add machine**, open **Options** and tick **Also create a runner**. Pick the repo (it must be watched), and set the count and the **Role label** (`ci` by default, or another role such as `overflow-ci`). Then click **New command**: the command shown when the dialog opened creates no runner, the new one does. The dashboard registers the runner with GitHub, so it needs a token with `Administration: write` on the repo: without a remembered one, the dialog asks for it (step 6) and uses it once; with tokens only and no provision token, the poll token is used.
+With the machine: in Machines → **Add machine**, open **Options** and tick **Also create a runner**. Pick the repo (it must be watched), and set the count and the **Role label**. Choose `size-s` for the example below. Leaving it blank uses the current default, `ci`. Then click **New command**: the command shown when the dialog opened creates no runner, the new one does. The dashboard registers the runner with GitHub, so it needs a token with `Administration: write` on the repo: without a remembered one, the dialog asks for it (step 6) and uses it once; with tokens only and no provision token, the poll token is used.
 
 Later, on the machine: run this with a registration token on stdin:
 
 ```sh
 gh api -X POST repos/acme/web/actions/runners/registration-token --jq .token \
-  | agentsmith runner add --repo acme/web --token -
+  | agentsmith runner add --repo acme/web --labels size-s --token -
 ```
 
 **Let the dashboard add runners to this machine later.** A machine takes runner orders from the dashboard only for the repos a person at the machine allowed, in a root-owned file the dashboard can't change:
 
 ```sh
-sudo agentsmith agent provision allow acme/web --labels ci   # one repo, role ci (or a whole owner: acme)
+sudo agentsmith agent provision allow acme/web --labels size-s   # one repo, role size-s (or a whole owner: acme)
 agentsmith agent provision list                   # what this machine accepts
 sudo agentsmith agent provision deny acme/web
 ```
 
-**What it allows, and how to undo it.** `allow acme/web --labels ci` lets the dashboard add runners to this machine for `acme/web` only, each with the role `ci` (`--labels` lists every role the repo accepts; `ci` when you leave it out). It allows nothing else: the dashboard still can't run commands, change this list or add runners for other repos. `sudo agentsmith agent provision deny acme/web` takes it back; runners already added stay until you remove them. The dashboard shows each machine's state on Machines ("Runner orders: off"), on the machine page and, when jobs wait for runners an idle machine could host, in the waiting explanation, always with the exact command to copy.
+**What it allows, and how to undo it.** `allow acme/web --labels size-s` lets the dashboard add runners to this machine for `acme/web` only, each with the role `size-s` (`--labels` lists every role the repo accepts; `ci` when you leave it out). It allows nothing else: the dashboard still can't run commands, change this list or add runners for other repos. `sudo agentsmith agent provision deny acme/web` takes it back; runners already added stay until you remove them. The dashboard shows each machine's state on Machines ("Watch only: this machine doesn't accept new runners from the dashboard"), on the machine page and, when jobs wait for runners an idle machine could host, in the waiting explanation, with the applicable command and instructions.
 
-Allowing a whole owner (`acme`) trusts every repo admin in it; allowing `acme/web` trusts only that repo's admins. To allow it while joining, add `--provision-allow acme/web` (comma-separated entries) to the install command; the installer applies it as root and prints "This machine will accept runner orders for: …". Without the allowlist the agent takes no orders at all. A root agent never takes orders.
+Allowing a whole owner (`acme`) trusts every repo admin in it; allowing `acme/web` trusts only that repo's admins. To allow it while joining, add `--provision-allow acme/web` (comma-separated entries) to the install command; the installer applies it as root and prints "This machine will accept runner orders for: …". New entries accept `ci`. To allow `size-s` or `size-m`, use the explicit allow command above and include any roles you want to keep. Without the allowlist the agent takes no orders at all. A root agent never takes orders.
 
 Two failures look alike but are not:
 
@@ -265,21 +265,21 @@ jobs:
     runs-on: ubuntu-latest
 ```
 
-After, on any of your Linux x64 runners with the default role:
+After, on any of your Linux x64 runners you gave the `size-s` role:
 
 ```yaml
 jobs:
   test:
-    runs-on: [self-hosted, linux, x64, ci]
+    runs-on: [self-hosted, linux, x64, size-s]
 ```
 
 Or on runners you gave another role:
 
 ```yaml
-    runs-on: [self-hosted, linux, x64, overflow-ci]
+    runs-on: [self-hosted, linux, x64, size-m]
 ```
 
-A job runs on a runner that has every label it lists. GitHub gives each self-hosted runner the default labels `self-hosted`, its OS (`linux`, `macOS`) and its architecture (`x64`, `ARM64`), plus exactly one role label: `ci`, or the one you pass with `--labels` (such as `overflow-ci`; `as-<slug>` rule labels too). Always name the role in `runs-on`: the defaults alone would also match a release runner of that platform. For runners the dashboard adds, each machine accepts only the roles its allowlist names: `sudo agentsmith agent provision allow acme/web --labels ci,overflow-ci` (`ci` only by default). New runners are named `<os>-<arch>-<n>`, for example `linux-arm64-3`, never after the machine or the repo, so a job asks for a platform and a role, `runs-on: [self-hosted, Linux, ARM64, ci]`, and any compatible runner can take it. Any job in the repo that asks for that platform can land on a new runner: check the repo's `runs-on: self-hosted` jobs before adding one. `--no-default-labels` is no longer accepted; runners added before keep their names and labels. The role doesn't keep other jobs off the runner: GitHub gives a runner every job whose labels it all carries, so a job asking for less, such as `[self-hosted, linux]`, lands there too, a release job written that way included. What keeps a repo's jobs off is what they ask for, plus repo scope, so check the repo's `runs-on: self-hosted` jobs before adding runners. The dashboard lists, before you add runners, the repo's jobs from the last 30 days that could land on them; workflows that haven't run in that time aren't in the list.
+A job runs on a runner that has every label it lists. GitHub gives each self-hosted runner the default labels `self-hosted`, its OS (`linux`, `macOS`) and its architecture (`x64`, `ARM64`), plus exactly one role label: `ci`, or the one you pass with `--labels` (such as `size-m`; `as-<slug>` rule labels too). Always name the role in `runs-on`: the defaults alone would also match a release runner of that platform. For runners the dashboard adds, each machine accepts only the roles its allowlist names: `sudo agentsmith agent provision allow acme/web --labels size-s,size-m` (`ci` only by default). New runners are named `<os>-<arch>-<n>`, for example `linux-arm64-3`, never after the machine or the repo, so a job asks for a platform and a role, `runs-on: [self-hosted, Linux, ARM64, size-s]`, and any compatible runner can take it. Any job in the repo that asks for that platform can land on a new runner: check the repo's `runs-on: self-hosted` jobs before adding one. `--no-default-labels` is no longer accepted; runners added before keep their names and labels. The role doesn't keep other jobs off the runner: GitHub gives a runner every job whose labels it all carries, so a job asking for less, such as `[self-hosted, linux]`, lands there too, a release job written that way included. What keeps a repo's jobs off is what they ask for, plus repo scope, so check the repo's `runs-on: self-hosted` jobs before adding runners. The dashboard lists, before you add runners, the repo's jobs from the last 30 days that could land on them; workflows that haven't run in that time aren't in the list.
 
 Self-hosted machines do not have the hosted runner images' preinstalled tools. `actions/setup-*` steps download what they need, or install your toolchains on the machine once.
 
@@ -328,7 +328,7 @@ agentsmith server init [--tailscale | --listen ADDR] [--public-url URL] [--insec
                        [--password-stdin | --password-file F] [--json]
 agentsmith server [run] [--data-dir DIR] [--listen ADDR] [--tls-cert F --tls-key F] [--demo]
 agentsmith server passwd [--password-stdin | --password-file F]
-agentsmith server token create [--short] [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels as-<slug>,role --runner-count N] [--json]
+agentsmith server token create [--short] [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels size-s --runner-count N] [--json]
 agentsmith server api-token create --name NAME [--expires 30d|90d|365d] [--json] | list [--json] | revoke ID
 agentsmith server github set-token [--provision] [--token-file F]   # else stdin
 agentsmith server watch add|remove|list [owner/repo]
@@ -361,7 +361,7 @@ agentsmith version [--features]
 | `agent [run]` | Runs the agent: stats, runner discovery, heartbeats, managed-runner keeper. |
 | `agent provision allow\|deny OWNER\|OWNER/REPO`, `agent provision list` | The root-owned allowlist of repos (or whole owners) whose runner orders from the dashboard this machine accepts (SPEC.md §3.5). `allow` and `deny` need root; `list` prints it. The installer's `--provision-allow LIST` does the same while joining. |
 | `runner list` | Lists the runners on this machine. |
-| `runner add --repo o/r [--labels as-<slug>,role] [--count N] [--token -]` | Downloads, verifies and registers a managed runner named `<os>-<arch>-<n>`, with GitHub's default labels. Refuses to run as root. |
+| `runner add --repo o/r [--labels size-s] [--count N] [--token -]` | Downloads, verifies and registers a managed runner named `<os>-<arch>-<n>`, with GitHub's default labels. Refuses to run as root. |
 | `runner remove NAME [--token -] [--force]` | Stops, unregisters (with a removal token) and deletes a managed runner. Refuses while it is busy unless `--force`. |
 | `runner observe ROOT --name NAME [--repo o/r] [--id N]` | Names a runner the agent cannot identify on its own; `--id` is its GitHub runner id. |
 | `service install\|uninstall\|status server\|agent [--user USER]` | Manages the launchd or systemd service. As root it installs a system service running as `USER`; otherwise a per-user service. |

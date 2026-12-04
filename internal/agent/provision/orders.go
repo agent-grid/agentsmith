@@ -267,7 +267,7 @@ func validID(id string) bool { return idRE.MatchString(id) }
 
 // FixedLabel reports whether a label may be on an order: rule labels
 // "as-<slug>", "agentsmith", which servers before capability runners sent
-// with every order, and one validated role label such as "overflow-ci"
+// with every order, and one validated role label such as "size-m"
 // (runnername.Label; the whole set is checked by runnername.ValidateLabels).
 func FixedLabel(l string) bool { return runnername.Label(l) }
 

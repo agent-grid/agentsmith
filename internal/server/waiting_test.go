@@ -27,6 +27,11 @@ type waitingFixture struct {
 
 func newWaitingFixture(t *testing.T) *waitingFixture {
 	t.Helper()
+	return newWaitingFixtureWithRole(t, "mac-ci")
+}
+
+func newWaitingFixtureWithRole(t *testing.T, role string) *waitingFixture {
+	t.Helper()
 	e := newTestEnv(t)
 	e.freeze()
 	e.watch("acme/web", "acme/api")
@@ -34,8 +39,8 @@ func newWaitingFixture(t *testing.T) *waitingFixture {
 	e.login()
 	rf := &routingFixture{e: e}
 	rf.beat(f.mac, "darwin", "arm64",
-		api.RunnerState{RootHash: "aaaaaaaaaaa1", Name: "mac-1-a", Scope: "acme/web", Managed: true, Listener: true, Busy: true, Labels: []string{"mac-ci"}},
-		api.RunnerState{RootHash: "aaaaaaaaaaa2", Name: "mac-1-b", Scope: "acme/web", Managed: true, Listener: true, Busy: true, Labels: []string{"mac-ci"}})
+		api.RunnerState{RootHash: "aaaaaaaaaaa1", Name: "mac-1-a", Scope: "acme/web", Managed: true, Listener: true, Busy: true, Labels: []string{role}},
+		api.RunnerState{RootHash: "aaaaaaaaaaa2", Name: "mac-1-b", Scope: "acme/web", Managed: true, Listener: true, Busy: true, Labels: []string{role}})
 	rf.beat(f.rel, "darwin", "arm64",
 		api.RunnerState{RootHash: "bbbbbbbbbbb1", Name: "release-1-a", Scope: "acme/web", Managed: true, Listener: true, Labels: []string{"acme-release"}})
 	rf.beat(f.build1, "linux", "amd64",
@@ -63,7 +68,7 @@ func newWaitingFixture(t *testing.T) *waitingFixture {
 			synced = now.Unix()
 		}
 		if _, err := e.st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, workflow_name, name, status, created_at, labels_json, synced_at)
-			VALUES (?, 1, 'acme/web', 'CI', 'test', ?, ?, ?, ?)`, j.id, j.status, now.Add(-time.Duration(j.ageMin)*time.Minute).Unix(), j.labels, synced); err != nil {
+			VALUES (?, 1, 'acme/web', 'CI', 'test', ?, ?, ?, ?)`, j.id, j.status, now.Add(-time.Duration(j.ageMin)*time.Minute).Unix(), strings.ReplaceAll(j.labels, "mac-ci", role), synced); err != nil {
 			t.Fatal(err)
 		}
 	}
