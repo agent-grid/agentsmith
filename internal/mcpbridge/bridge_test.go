@@ -166,11 +166,18 @@ func TestBridgeTokenSources(t *testing.T) {
 	}
 	// --token-file: private-file rules.
 	f := filepath.Join(t.TempDir(), "tok")
-	os.WriteFile(f, []byte(testToken+"\n"), 0o644)
+	if err := os.WriteFile(f, []byte(testToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(f, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := Main([]string{d.srv.URL, "--token-file", f}, env); err == nil {
 		t.Fatal("0644 token file accepted")
 	}
-	os.Chmod(f, 0o600)
+	if err := os.Chmod(f, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	env, out, _ := testEnv(t, one)
 	if err := Main([]string{d.srv.URL, "--token-file", f}, env); err != nil || len(lines(out.String())) != 1 {
 		t.Fatalf("token file: %v %s", err, out)

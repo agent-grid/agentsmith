@@ -78,6 +78,20 @@ expect fail reusable 'jobs:
   a:
     uses: ./.github/workflows/other.yml'
 
+ordinary_call() {
+	printf 'jobs:\n  %s:\n    if: guarded\n    uses: %s\n    with:\n      lane: %s\n' "$1" "$2" "$3"
+}
+ordinary_pin=agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@b6ef47d606e894aaf359fc38bfc40a428a5a659d
+expect ok pinned-test "$(ordinary_call test "$ordinary_pin" test)" ci.yml
+expect ok pinned-policy "$(ordinary_call policy "$ordinary_pin" policy)" policy.yml
+expect ok pinned-snapshot "$(ordinary_call release-snapshot "$ordinary_pin" release-snapshot)" release-check.yml
+expect fail pinned-wrong-lane "$(ordinary_call test "$ordinary_pin" policy)" ci.yml
+expect fail pinned-wrong-file "$(ordinary_call test "$ordinary_pin" test)" release.yml
+expect fail pinned-wrong-job "$(ordinary_call other "$ordinary_pin" other)" ci.yml
+expect fail pinned-floating "$(ordinary_call test "${ordinary_pin%@*}@main" test)" ci.yml
+expect fail pinned-secrets "$(ordinary_call test "$ordinary_pin" test)
+    secrets: inherit" ci.yml
+
 # Valid YAML forms that a line-based check would miss (review of #155).
 expect fail quoted-key 'jobs:
   a:
@@ -122,10 +136,23 @@ expect_selector() { # expect_selector ok|fail NAME SELECTOR [FILE]
 }
 
 expect_pool() { # expect_pool ok|fail NAME LABELS [FILE]
-	expect_selector "$1" "$2" "{group: self-hosted-fleet, labels: $3}" "${4:-w.yml}"
+	expect_selector "$1" "$2" "{group: self-hosted-ci, labels: $3}" "${4:-w.yml}"
 }
 
+general_selector='{group: self-hosted-ci, labels: [general-ci]}'
+expect ok general-test "jobs: {test: {runs-on: $general_selector}}" ci.yml
+expect ok general-callee-test "jobs: {test: {runs-on: $general_selector}}" ordinary-ci.yml
+expect fail general-other-job "jobs: {policy: {runs-on: $general_selector}}" ordinary-ci.yml
+expect fail general-release "jobs: {test: {runs-on: $general_selector}}" release.yml
+expect fail general-extra-capability 'jobs:
+  test:
+    runs-on: {group: self-hosted-ci, labels: [general-ci, posix]}' ci.yml
+expect fail general-missing-group 'jobs:
+  test:
+    runs-on: [general-ci]' ci.yml
+
 expect_pool ok pool '[self-hosted, linux, x64]'
+expect_selector fail old-group-name '{group: self-hosted-fleet, labels: [self-hosted, linux, x64]}'
 expect_pool ok pool-size-s '[SeLf-HoStEd, Linux, X64, SIZE-S]'
 expect_pool ok pool-size-m '[self-hosted, linux, x64, size-m]'
 expect_pool ok pool-size-l '[self-hosted, linux, x64, size-l]'
@@ -145,11 +172,11 @@ expect_pool fail pool-only-legacy '[self-hosted, agentsmith-ci]'
 expect_pool fail pool-mixed-with-release '[self-hosted, linux, x64, agentsmith-release]'
 expect_pool fail pool-in-release '[self-hosted, linux, x64]' release.yml
 expect_selector fail bare-pool '[self-hosted, linux, x64]'
-expect_selector fail group-without-labels '{group: self-hosted-fleet}'
+expect_selector fail group-without-labels '{group: self-hosted-ci}'
 expect_selector fail labels-without-group '{labels: [self-hosted, linux, x64]}'
 expect_selector fail wrong-group '{group: another-group, labels: [self-hosted, linux, x64]}'
 expect_selector fail dynamic-group '{group: "${{ inputs.group }}", labels: [self-hosted, linux, x64]}'
-expect_selector fail extra-group-key '{group: self-hosted-fleet, labels: [self-hosted, linux, x64], extra: true}'
+expect_selector fail extra-group-key '{group: self-hosted-ci, labels: [self-hosted, linux, x64], extra: true}'
 
 expect_selector ok release-legacy-case '[Self-Hosted, AgentSmith-Release]' release.yml
 expect_selector ok release-single '[agentsmith-release]' release.yml
