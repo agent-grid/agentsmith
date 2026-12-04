@@ -78,7 +78,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 			or (strenv(WORKFLOW_FILE) == "release-check.yml" and .key == "release-snapshot")) as $ordinary_caller
 		| .value as $job
 		| ($ordinary_caller
-			and ($job.uses == "agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@2efffc242609d1a8e1233a969f4c416a99054289")
+			and ($job.uses == "agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@b6ef47d606e894aaf359fc38bfc40a428a5a659d")
 			and (($job | keys | length) == 3) and ($job | has("if"))
 			and (($job.with | keys | length) == 1) and ($job.with.lane == .key)) as $valid_call
 		| select((if (.value | has("uses")) then $valid_call else $valid_list end) | not)
