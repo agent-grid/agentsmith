@@ -565,6 +565,11 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 		s.Log.Info("provision token remembered")
 	}
 	out = api.JoinTokenResponse{ID: id, Token: tok, ExpiresAt: exp.UTC(), Command: joinCommand(s.Cfg.PublicURL, tok)}
+	out.Windows = s.windowsInstallState()
+	if out.Windows == api.WindowsInstallOK {
+		out.PowerShellCommand = powerShellCommand(s.Cfg.PublicURL, tok, false)
+		if short { out.PowerShellShortCommand = powerShellCommand(s.Cfg.PublicURL, tok, true) }
+	}
 	if short {
 		out.ShortCommand = shortJoinCommand(s.Cfg.PublicURL, tok)
 	}

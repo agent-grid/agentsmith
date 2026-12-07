@@ -24,6 +24,10 @@ import (
 // plain-HTTP setting and the code preset on line 2 and spend nothing; only
 // the enroll transaction spends the code. Every invalid case is the same
 // 404; no redirects, ranges or 304s. The code never reaches a log.
+//
+// Windows (SPEC.md §3.6): `irm '<public_url>/join/<code>.ps1' … | iex`. The
+// same code with the .ps1 suffix serves install.ps1 with the same presets,
+// under every rule above. A code is not bound to an OS.
 
 const (
 	shortCodePrefix    = "asc_"
@@ -31,6 +35,7 @@ const (
 	shortTTLDefault    = 15 // minutes
 	shortTTLMax        = 60
 	joinPathPrefix     = "/join"
+	joinPSSuffix       = ".ps1" // /join/<code>.ps1 serves the Windows installer
 	joinRedactedPath   = "/join/[redacted]"
 	joinNotFoundBody   = "agentsmith: this join link is not valid or has expired\n"
 	joinScriptMinLevel = 3 // installer level that understands the presets
@@ -234,7 +239,8 @@ func (s *Server) joinScript(r *http.Request) ([]byte, bool) {
 	if !ok || r.URL.RawPath != "" {
 		return nil, false
 	}
-	code = strings.ToLower(code)
+	// /join/<code>.ps1 is the same code for the Windows installer.
+	code, windows := strings.CutSuffix(strings.ToLower(code), joinPSSuffix)
 	if !shortCodeRE.MatchString(code) {
 		return nil, false
 	}
@@ -249,11 +255,24 @@ func (s *Server) joinScript(r *http.Request) ([]byte, bool) {
 	if jt.Kind != store.JoinKindShort || !shortRowOK(jt) {
 		return nil, false
 	}
+	var out []byte
+	if windows {
+		b, err := s.joinPowerShellInstaller()
+		if err != nil {
+			return nil, false
+		}
+		out, err = renderJoinPowerShell(b, s.Cfg.PublicURL, token)
+		if err != nil {
+			s.Log.Error("join script: install.ps1 or public_url cannot carry the presets")
+			return nil, false
+		}
+		return out, true
+	}
 	b, err := s.joinInstaller()
 	if err != nil {
 		return nil, false
 	}
-	out, err := renderJoinScript(b, s.Cfg.PublicURL, token)
+	out, err = renderJoinScript(b, s.Cfg.PublicURL, token)
 	if err != nil {
 		s.Log.Error("join script: public_url is not safe to embed")
 		return nil, false
@@ -270,17 +289,46 @@ func shortRowOK(jt store.JoinToken) bool {
 // joinInstaller reads dist/install.sh and requires an installer that
 // understands the presets.
 func (s *Server) joinInstaller() ([]byte, error) {
-	f, _, err := s.openDist("install.sh")
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	b, err := s.readDistInstaller("install.sh")
 	if err != nil {
 		return nil, err
 	}
 	if installerLevelOf(b) < joinScriptMinLevel {
 		return nil, errors.New("install.sh is older than the join link")
+	}
+	return b, nil
+}
+
+// joinPowerShellInstaller is joinInstaller for dist/install.ps1: the level
+// marker says it reads the presets from line 2.
+func (s *Server) joinPowerShellInstaller() ([]byte, error) {
+	b, err := s.readDistInstaller("install.ps1")
+	if err != nil {
+		return nil, err
+	}
+	if installerLevelOf(b) < joinScriptMinLevel {
+		return nil, errors.New("install.ps1 is older than the join link")
+	}
+	return b, nil
+}
+
+// maxInstallerSize bounds an installer read from dist/.
+const maxInstallerSize = 1 << 20
+
+// readDistInstaller reads dist/<name> under the /dl rules; a longer file is
+// an error, never a cut-off script.
+func (s *Server) readDistInstaller(name string) ([]byte, error) {
+	f, _, err := s.openDist(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxInstallerSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxInstallerSize {
+		return nil, errors.New("installer exceeds the size limit")
 	}
 	return b, nil
 }
@@ -316,6 +364,57 @@ func renderJoinScript(script []byte, publicURL, token string) ([]byte, error) {
 	}
 	// set +x first: under `sh -x` the code assignment below is not traced.
 	preset := "set +x; AGENTSMITH_BASE_URL='" + publicURL + "/dl'; as_preset_join='" + publicURL + "'"
+	if strings.HasPrefix(publicURL, "http://") {
+		preset += "; as_preset_allow_http=1"
+	}
+	preset += "; as_preset_token='" + token + "'"
+	lines[1] = []byte(preset)
+	return bytes.Join(lines, []byte("\n")), nil
+}
+
+// psInstallerTail is how install.ps1 must end: everything runs from
+// Install-Agent, called once at the end. PowerShell parses a whole script
+// before it runs any of it, so a cut-off download runs nothing.
+const psInstallerTail = `
+$result = Install-Agent
+if ($fromFile) { exit $result }
+$global:LASTEXITCODE = $result
+`
+
+// psLineSafe reports whether s can sit inside single quotes on a PowerShell
+// line: printable ASCII with no quote, backtick or backslash. PowerShell also
+// reads the Unicode quotation marks as quotes, so nothing above ASCII passes.
+func psLineSafe(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c <= ' ' || c > '~' || c == '\'' || c == '`' || c == '\' || c == '"' {
+			return false
+		}
+	}
+	return true
+}
+
+// renderJoinPowerShell replaces line 2 of install.ps1 (the base URL marker)
+// with the presets and changes nothing else. The line stays a comment, so
+// param() remains the script's first statement; the installer reads its own
+// line 2 (SPEC.md §3.6). The presets carry the same names as install.sh's.
+func renderJoinPowerShell(script []byte, publicURL, token string) ([]byte, error) {
+	if !psLineSafe(publicURL) {
+		return nil, errUnsafePublicURL
+	}
+	if !ascTokenRE.MatchString(token) {
+		return nil, errors.New("bad code")
+	}
+	lines := bytes.SplitN(script, []byte("\n"), 3)
+	if len(lines) != 3 || strings.TrimSuffix(string(lines[1]), "\r") != "# "+baseURLMarker {
+		return nil, errors.New("install.ps1 has no base URL marker on line 2")
+	}
+	if !bytes.HasSuffix(bytes.ReplaceAll(script, []byte("\r\n"), []byte("\n")), []byte(psInstallerTail)) {
+		return nil, errors.New("install.ps1 does not end by calling Install-Agent")
+	}
+	preset := "# AGENTSMITH_BASE_URL='" + publicURL + "/dl'; as_preset_join='" + publicURL + "'"
 	if strings.HasPrefix(publicURL, "http://") {
 		preset += "; as_preset_allow_http=1"
 	}
