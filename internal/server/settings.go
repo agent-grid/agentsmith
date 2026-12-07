@@ -568,7 +568,9 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 	out.Windows = s.windowsInstallState()
 	if out.Windows == api.WindowsInstallOK {
 		out.PowerShellCommand = powerShellCommand(s.Cfg.PublicURL, tok, false)
-		if short { out.PowerShellShortCommand = powerShellCommand(s.Cfg.PublicURL, tok, true) }
+		if short {
+			out.PowerShellShortCommand = powerShellCommand(s.Cfg.PublicURL, tok, true)
+		}
 	}
 	if short {
 		out.ShortCommand = shortJoinCommand(s.Cfg.PublicURL, tok)
