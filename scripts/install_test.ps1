@@ -33,6 +33,28 @@ try {
     $JoinTokenFile = $null
     $AllowHttp = $false
     $full = "# AGENTSMITH_BASE_URL='https://example.com/dl'; as_preset_join='https://example.com'; as_preset_token='asc_testtesttesttest'"
+    # Exercise the dashboard's in-memory invocation with the whole installer.
+    # Replace only the execution tail: all source capture and function definitions
+    # remain intact, but Install-Agent can never run in this regression.
+    $normalized = $source.Replace("`r`n", "`n")
+    $executionTail = '$result = Install-Agent' + "`n" +
+        'if ($fromFile) { exit $result }' + "`n" +
+        '$global:LASTEXITCODE = $result' + "`n"
+    Assert ($normalized.EndsWith($executionTail)) 'installer execution tail changed; refusing full-source invocation'
+    $assertionTail = @'
+Assert ($scriptSource -ceq $body) 'in-memory invocation lost the full downloaded source'
+Assert (($scriptSource -split '\r?\n')[1] -ceq $full) 'in-memory source lost the preset line'
+Assert (-not $fromFile) 'scriptblock invocation classified as a file'
+$capturedSettings = Get-InstallerSettings $scriptSource
+Assert ($capturedSettings.Token -ceq 'asc_testtesttesttest') 'captured source presets did not parse'
+'@
+    $servedLines = $normalized.Substring(0, $normalized.Length - $executionTail.Length) -split "`n", 3
+    $servedLines[1] = $full
+    $instrumented = ($servedLines -join "`n") + $assertionTail.Replace("`r`n", "`n") + "`n"
+    foreach ($newline in @("`n", "`r`n")) {
+        $body = $instrumented.Replace("`n", $newline)
+        & ([scriptblock]::Create($body))
+    }
     $settings = Settings $full
     Assert ($settings.Token -ceq 'asc_testtesttesttest' -and $settings.Origin -ceq 'https://example.com') 'HTTPS presets lost'
     $http = "# AGENTSMITH_BASE_URL='http://example.com/dl'; as_preset_join='http://example.com'; as_preset_allow_http=1; as_preset_token='asc_testtesttesttest'"
