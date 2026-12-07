@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sort"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 func fileDigest(t *testing.T, path string) [32]byte {
@@ -143,9 +145,7 @@ func TestOpenSnapshotRefusesMissingAndSymlink(t *testing.T) {
 	}
 	w.Close()
 	link := filepath.Join(dir, "agentsmith.db")
-	if err := os.Symlink(real, link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, real, link)
 	if _, _, err := OpenSnapshot(link); err == nil {
 		t.Fatal("followed a symlinked database")
 	}

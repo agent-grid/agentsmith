@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/platform"
 	"github.com/agent-grid/agentsmith/internal/runner"
+	"github.com/agent-grid/agentsmith/internal/service"
 	"github.com/agent-grid/agentsmith/internal/stats"
 )
 
@@ -40,6 +42,20 @@ var FindHome = config.Home
 const joinUsage = "usage: agentsmith join <server-url> [-] [--token-file FILE] [--allow-http] [--name NAME] [--re-enroll] [--json] | agentsmith join --check <server-url> [--allow-http]"
 
 func JoinMain(args []string) error {
+	return joinMain(args, config.ElevatedWindows)
+}
+
+func joinMain(args []string, elevation func() (bool, error)) error {
+	if isHelp(args) {
+		return join(context.Background(), "", args, osStreams())
+	}
+	elevated, err := elevation()
+	if err != nil {
+		return err
+	}
+	if elevated {
+		return cliutil.Usagef("Windows join is not yet supported elevated; run as the agent account, or retry after the service is installed with admin pipe support")
+	}
 	home, err := FindHome()
 	if err != nil {
 		return err
@@ -49,7 +65,11 @@ func JoinMain(args []string) error {
 
 func join(ctx context.Context, home string, args []string, std streams) error {
 	if isHelp(args) {
-		fmt.Fprintln(std.stdout, joinUsage+"\n  The join token comes from stdin (-), --token-file (mode 0600) or AGENTSMITH_JOIN_TOKEN.\n  --check prints none, other, enrolled, revoked or unverified and changes nothing.")
+		if runtime.GOOS == "windows" {
+			fmt.Fprintln(std.stdout, strings.ReplaceAll(joinUsage, "--token-file", "--join-token-file")+"\n  The join token comes from stdin (-), --join-token-file (private DACL) or AGENTSMITH_JOIN_TOKEN.\n  --check prints none, other, enrolled, revoked or unverified and changes nothing.")
+		} else {
+			fmt.Fprintln(std.stdout, joinUsage+"\n  The join token comes from stdin (-), --token-file (mode 0600) or AGENTSMITH_JOIN_TOKEN.\n  --check prints none, other, enrolled, revoked or unverified and changes nothing.")
+		}
 		return flag.ErrHelp
 	}
 	check := len(args) > 0 && args[0] == "--check"
@@ -69,6 +89,9 @@ func join(ctx context.Context, home string, args []string, std streams) error {
 	allowHTTP := flags.Bool("allow-http", false, "allow a plain http:// server on an encrypted overlay network")
 	name := flags.String("name", "", "display name of this machine")
 	tokenFile := flags.String("token-file", "", "read the join token from this file")
+	if runtime.GOOS == "windows" {
+		flags.StringVar(tokenFile, "join-token-file", "", "read the join token from this file")
+	}
 	asJSON := flags.Bool("json", false, "print one JSON object; logs go to stderr")
 	reEnroll := flags.Bool("re-enroll", false, "enroll under a new identity even when already enrolled")
 	if err := cliutil.Parse(flags, args, std.stdout, std.stderr); err != nil {
@@ -201,7 +224,9 @@ func join(ctx context.Context, home string, args []string, std streams) error {
 	var runnerErr error
 	if response.Provision != nil {
 		p := response.Provision
-		if !p.ExpiresAt.IsZero() && time.Now().After(p.ExpiresAt) {
+		if std.observeOnly {
+			runnerErr = service.ErrWindowsManagedRunnersDisabled
+		} else if !p.ExpiresAt.IsZero() && time.Now().After(p.ExpiresAt) {
 			runnerErr = errors.New("enrolled, but the runner registration token expired; add the runner with `agentsmith runner add --repo " + p.Repo + " --token -`")
 		} else {
 			result.Runners, runnerErr = runner.Add(ctx, home, p.RunnerSpec, nil, p.RegistrationToken, "", log)

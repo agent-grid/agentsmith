@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 const ownTestTarget = "agentsmith-linux-amd64"
@@ -63,7 +65,10 @@ func (d *distEnv) makeDist(targets ...string) {
 	d.write("install.sh", []byte(goodInstaller))
 }
 
-var allTargets = []string{"agentsmith-darwin-amd64", "agentsmith-darwin-arm64", "agentsmith-linux-amd64", "agentsmith-linux-arm64"}
+var allTargets = []string{
+	"agentsmith-darwin-amd64", "agentsmith-darwin-arm64", "agentsmith-linux-amd64", "agentsmith-linux-arm64",
+	"agentsmith-windows-amd64.exe", "agentsmith-windows-arm64.exe",
+}
 
 func (d *distEnv) get() api.Manifest {
 	d.t.Helper()
@@ -98,7 +103,7 @@ func TestManifestStates(t *testing.T) {
 	d.makeDist(allTargets...)
 	d.recheck()
 	m := d.get()
-	if m.Dist != api.DistCurrent || m.Installer != api.InstallerOK || len(m.Files) != 4 {
+	if m.Dist != api.DistCurrent || m.Installer != api.InstallerOK || len(m.Files) != len(allTargets) {
 		t.Fatalf("make dist: %+v", m)
 	}
 	if m.Version != api.Version || m.ProtocolVersion != api.ProtocolVersion || m.ProtocolMin != api.ProtocolMin {
@@ -108,6 +113,11 @@ func TestManifestStates(t *testing.T) {
 		if f.SHA256 != sum(binBytes(f.Name)) || f.Size != int64(len(binBytes(f.Name))) {
 			t.Fatalf("file %+v", f)
 		}
+	}
+
+	wantTargets := "darwin/amd64,darwin/arm64,linux/amd64,linux/arm64,windows/amd64,windows/arm64"
+	if got := strings.Join(d.srv.release().Targets, ","); got != wantTargets {
+		t.Fatalf("release targets = %s, want %s", got, wantTargets)
 	}
 
 	// stale: the running server is not the dist/ entry for its own target.
@@ -144,9 +154,7 @@ func TestManifestInconsistent(t *testing.T) {
 	// A binary that is a symlink is not servable under the /dl rules.
 	d.makeDist(allTargets...)
 	_ = os.Remove(filepath.Join(d.dir, "agentsmith-linux-arm64"))
-	if err := os.Symlink(d.self, filepath.Join(d.dir, "agentsmith-linux-arm64")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, d.self, filepath.Join(d.dir, "agentsmith-linux-arm64"))
 	d.recheck()
 	if m := d.get(); m.Dist != api.DistInconsistent {
 		t.Fatalf("symlinked binary: %+v", m)
@@ -178,7 +186,7 @@ func TestManifestRehash(t *testing.T) {
 	d.write("checksums.txt", []byte(cs.String()))
 	d.recheck()
 	m := d.get()
-	if m.Dist != api.DistCurrent || len(m.Files) != 4 {
+	if m.Dist != api.DistCurrent || len(m.Files) != len(allTargets) {
 		t.Fatalf("after only checksums.txt changed: %+v", m)
 	}
 	for _, f := range m.Files {

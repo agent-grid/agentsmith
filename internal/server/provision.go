@@ -321,7 +321,7 @@ func (s *Server) eligibility(ctx context.Context, repo string) ([]provMachine, e
 			pm.Reason, pm.Fix = reasonRoot, rootFixCommand
 		case f.Draining:
 			pm.Reason = reasonDraining
-		case !slices.Contains([]string{"darwin", "linux"}, strings.ToLower(m.Host.OS)):
+		case !slices.Contains([]string{"darwin", "linux", "windows"}, strings.ToLower(m.Host.OS)):
 			pm.Reason = reasonOS
 		case pm.ManagedRunners+1 > provMaxManaged:
 			pm.Reason = reasonLimit

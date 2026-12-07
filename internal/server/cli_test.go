@@ -85,7 +85,7 @@ func TestInitDefaultsAndForce(t *testing.T) {
 	}
 	for path, want := range map[string]os.FileMode{dir: 0o700, filepath.Join(dir, configFileName): 0o600, filepath.Join(dir, dbFileName): 0o600} {
 		fi, err := os.Stat(path)
-		if err != nil || fi.Mode().Perm() != want {
+		if err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != want) {
 			t.Fatalf("%s: mode %v, want %v (%v)", filepath.Base(path), fi.Mode().Perm(), want, err)
 		}
 	}
@@ -344,6 +344,9 @@ func TestPasswdCLI(t *testing.T) {
 }
 
 func TestDefaultDataDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("this default-data-directory test asserts Unix shell home and path conventions")
+	}
 	home := t.TempDir()
 	t.Setenv("AGENTSMITH_HOME", home)
 	if d, _ := defaultDataDir(); d != filepath.Join(home, "server") {
@@ -513,6 +516,9 @@ func TestRunServeErrorStopsBackgroundWork(t *testing.T) {
 
 // On SIGINT, run shuts down gracefully and leaves no background loop behind.
 func TestRunSignalStopsBackgroundWork(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Go does not implement sending os.Interrupt on Windows")
+	}
 	// Catch SIGINT in the test too, so a signal can never kill the test
 	// binary even if run has already returned and dropped its handler.
 	sigc := make(chan os.Signal, 1)
@@ -590,6 +596,9 @@ func TestServerWaitStopsBackgroundLoops(t *testing.T) {
 }
 
 func TestAdminTightensDataDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Unix server tightens permission bits and checks Unix owners")
+	}
 	dir := initForTest(t)
 	_ = os.Chmod(dir, 0o755)
 	_ = os.Chmod(filepath.Join(dir, configFileName), 0o644)

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 func writeDist(t *testing.T, dataDir string, files map[string]string) {
@@ -24,19 +26,23 @@ func writeDist(t *testing.T, dataDir string, files map[string]string) {
 func TestDownloadAllowlist(t *testing.T) {
 	e := newTestEnv(t)
 	writeDist(t, e.srv.Cfg.DataDir, map[string]string{
-		"agentsmith-linux-amd64":   "BINARY-linux-amd64",
-		"agentsmith-darwin-arm64":  "BINARY-darwin-arm64",
-		"checksums.txt":            "abc  agentsmith-linux-amd64\n",
-		"secret.txt":               "do not serve",
-		"agentsmith-windows-amd64": "nope",
+		"agentsmith-linux-amd64":       "BINARY-linux-amd64",
+		"agentsmith-darwin-arm64":      "BINARY-darwin-arm64",
+		"checksums.txt":                "abc  agentsmith-linux-amd64\n",
+		"secret.txt":                   "do not serve",
+		"agentsmith-windows-amd64":     "nope",
+		"agentsmith-windows-amd64.exe": "BINARY-windows-amd64",
+		"agentsmith-windows-arm64.exe": "BINARY-windows-arm64",
 	})
 	if err := os.WriteFile(filepath.Join(e.srv.Cfg.DataDir, "server.json"), []byte(`{"listen":"127.0.0.1:7878"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for path, want := range map[string]string{
-		"/dl/agentsmith-linux-amd64":  "BINARY-linux-amd64",
-		"/dl/agentsmith-darwin-arm64": "BINARY-darwin-arm64",
-		"/dl/checksums.txt":           "abc  agentsmith-linux-amd64\n",
+		"/dl/agentsmith-linux-amd64":       "BINARY-linux-amd64",
+		"/dl/agentsmith-darwin-arm64":      "BINARY-darwin-arm64",
+		"/dl/agentsmith-windows-amd64.exe": "BINARY-windows-amd64",
+		"/dl/agentsmith-windows-arm64.exe": "BINARY-windows-arm64",
+		"/dl/checksums.txt":                "abc  agentsmith-linux-amd64\n",
 	} {
 		resp, out := e.do("GET", path, nil)
 		if resp.StatusCode != http.StatusOK || string(out) != want {
@@ -83,6 +89,30 @@ func TestInstallScript(t *testing.T) {
 	e.srv.Cfg.PublicURL = "http://x'; rm -rf ~; '"
 	if resp, out := e.do("GET", "/install.sh", nil); resp.StatusCode != http.StatusInternalServerError || strings.Contains(string(out), "rm -rf") {
 		t.Fatalf("unsafe public url served: %d %q", resp.StatusCode, out)
+	}
+}
+
+func TestPowerShellInstaller(t *testing.T) {
+	e := newTestEnv(t)
+	if resp, _ := e.do("GET", "/install.ps1", nil); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing installer: %d", resp.StatusCode)
+	}
+	const raw = "#requires -Version 5.1\n# @@BASE_URL@@\nparam()\n# @@BASE_URL@@\n"
+	writeDist(t, e.srv.Cfg.DataDir, map[string]string{"install.ps1": raw})
+	e.srv.Cfg.PublicURL = "https://dash.example.com"
+	resp, out := e.do("GET", "/install.ps1", nil)
+	want := strings.Replace(raw, "# @@BASE_URL@@", "# AGENTSMITH_BASE_URL='https://dash.example.com/dl'", 1)
+	if resp.StatusCode != http.StatusOK || string(out) != want {
+		t.Fatalf("installer: %d %q, want %q", resp.StatusCode, out, want)
+	}
+	if resp, out := e.do("GET", "/dl/install.ps1", nil); resp.StatusCode != http.StatusOK || string(out) != raw {
+		t.Fatalf("raw installer: %d %q", resp.StatusCode, out)
+	}
+	if _, err := renderPowerShellInstaller([]byte("\n# not the marker\nparam()"), e.srv.Cfg.PublicURL); err == nil {
+		t.Fatal("served installer without a line-2 marker")
+	}
+	if _, err := renderPowerShellInstaller([]byte(raw), "https://example.com/'"); err == nil {
+		t.Fatal("served installer with an unsafe public URL")
 	}
 }
 
@@ -140,9 +170,7 @@ func TestDistRefusesSymlinks(t *testing.T) {
 	writeDist(t, e.srv.Cfg.DataDir, map[string]string{"checksums.txt": "sums\n"})
 	dist := filepath.Join(e.srv.Cfg.DataDir, "dist")
 	for _, name := range []string{"agentsmith-linux-amd64", "install.sh"} {
-		if err := os.Symlink(outside, filepath.Join(dist, name)); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Symlink(t, outside, filepath.Join(dist, name))
 	}
 	if err := os.Mkdir(filepath.Join(dist, "agentsmith-linux-arm64"), 0o755); err != nil {
 		t.Fatal(err)
@@ -164,9 +192,7 @@ func TestDistRefusesSymlinks(t *testing.T) {
 	if err := os.RemoveAll(dist); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(real, dist); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, real, dist)
 	if resp, _ := e.do("GET", "/dl/checksums.txt", nil); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("symlinked dist dir served: %d", resp.StatusCode)
 	}

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -52,6 +53,9 @@ var pasteShells = []string{"/bin/sh", "/bin/dash", "/bin/bash", "/bin/zsh"}
 // test, so the line means the same in sh, bash and zsh.
 func runBootstrap(t *testing.T, cmd string, extraEnv ...string) (ran bool, err error, out string) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the Linux and macOS installer command needs a POSIX shell")
+	}
 	first := true
 	for _, shell := range pasteShells {
 		if _, statErr := os.Stat(shell); statErr != nil {

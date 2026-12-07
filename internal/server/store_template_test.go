@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -206,7 +207,7 @@ func TestStoreTemplateCopiesArePrivate(t *testing.T) {
 		t.Fatalf("a write to one copy shows in another: %q, %v", v, err)
 	}
 	tpl, _ := migratedTemplatePath()
-	if fi, err := os.Stat(tpl); err != nil || fi.Mode().Perm() != 0o400 {
+	if fi, err := os.Stat(tpl); err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o400) || fi.Mode().Perm()&0o222 != 0 {
 		t.Fatalf("template %v, %v: want a read-only file", fi, err)
 	}
 }
