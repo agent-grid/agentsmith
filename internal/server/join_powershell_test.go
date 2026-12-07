@@ -80,3 +80,25 @@ func TestPowerShellPresetSafety(t *testing.T) {
 		t.Fatal("truncated script accepted")
 	}
 }
+
+func TestWindowsJoinAvailability(t *testing.T) {
+	e, _ := joinEnv(t)
+	b, err := os.ReadFile("../../scripts/install.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	amd, arm := "fake amd64 executable", "fake arm64 executable"
+	manifest := sum(b) + "  install.ps1\n" + sum([]byte(amd)) + "  agentsmith-windows-amd64.exe\n" + sum([]byte(arm)) + "  agentsmith-windows-arm64.exe\n"
+	writeDist(t, e.srv.Cfg.DataDir, map[string]string{"install.ps1": string(b), "agentsmith-windows-amd64.exe": amd, "agentsmith-windows-arm64.exe": arm, "checksums.txt": manifest})
+	jt := e.shortCode(api.JoinTokenRequest{})
+	if jt.Windows != api.WindowsInstallOK || jt.PowerShellCommand == "" || jt.PowerShellShortCommand == "" {
+		t.Fatal("verified Windows dist not offered")
+	}
+	for _, installerSum := range []string{"", sum(b) + "  install.ps1\n" + sum(b) + "  install.ps1\n", "invalid  install.ps1\n", strings.Repeat("0", 64) + "  install.ps1\n"} {
+		checksums := installerSum + sum([]byte(amd)) + "  agentsmith-windows-amd64.exe\n" + sum([]byte(arm)) + "  agentsmith-windows-arm64.exe\n"
+		writeDist(t, e.srv.Cfg.DataDir, map[string]string{"checksums.txt": checksums})
+		if e.srv.windowsInstallState() != api.WindowsInstallerOutdated {
+			t.Fatal("unverified installer accepted with valid binaries")
+		}
+	}
+}
