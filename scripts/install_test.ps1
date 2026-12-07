@@ -11,6 +11,7 @@ foreach ($name in @('Fail-Usage', 'Get-InstallerSettings', 'Test-TokenPromptAvai
 }
 $savedBase = $env:AGENTSMITH_BASE_URL
 $savedToken = $env:AGENTSMITH_JOIN_TOKEN
+$savedNonInteractive = $env:AGENTSMITH_NONINTERACTIVE
 $script:checks = 0
 function Assert($condition, $message) {
     if (-not $condition) { throw $message }
@@ -26,6 +27,7 @@ function Reject([string]$line) {
     Assert $rejected 'unsafe preset accepted'
 }
 try {
+    $env:AGENTSMITH_NONINTERACTIVE = $null
     $env:AGENTSMITH_BASE_URL = 'https://example.com/dl'
     $env:AGENTSMITH_JOIN_TOKEN = $null
     $JoinTokenFile = $null
@@ -75,6 +77,7 @@ try {
     function Read-Host { param($Prompt, [switch]$AsSecureString)
         Assert ([bool]$AsSecureString) 'token prompt echoed input'
         $script:promptCount++
+        if ($script:hostError) { throw [System.Management.Automation.PSInvalidOperationException]::new('test host cannot read input') }
         ConvertTo-SecureString $script:promptValue -AsPlainText -Force
     }
     $script:promptCount = 0
@@ -95,7 +98,18 @@ try {
     function Test-TokenPromptAvailable { return $script:promptAvailable }
     $script:promptAvailable = $true
     $NonInteractive = $false
+    foreach ($value in @('1', 'true', 'false', ' ', '00')) {
+        $env:AGENTSMITH_NONINTERACTIVE = $value
+        $rejected = $false
+        try { $null = Read-JoinToken } catch {
+            if ($_.FullyQualifiedErrorId -ne 'AgentSmithInstallerUsage') { throw }
+            $rejected = $true
+        }
+        Assert ($rejected -and $promptCount -eq 0) 'environment noninteractive flag called Read-Host'
+    }
+    $env:AGENTSMITH_NONINTERACTIVE = '0'
     Assert ((Read-JoinToken) -ceq $promptValue) 'secure prompt token lost'
+    $env:AGENTSMITH_NONINTERACTIVE = $null
     $script:promptValue = ' '
     $emptyRejected = $false
     try { $null = Read-JoinToken } catch { $emptyRejected = $true }
@@ -132,22 +146,33 @@ try {
     $script:promptCount = 0
     $script:upgraded = $false
     $script:testState = 'enrolled'
+    $env:AGENTSMITH_NONINTERACTIVE = '1'
     $NonInteractive = $true
     $script:promptAvailable = $false
     Assert ((Install-Agent) -eq 0 -and $upgraded -and $promptCount -eq 0) 'enrolled machine prompted instead of upgrading'
     $script:testState = 'none'
     Assert ((Install-Agent) -eq 2 -and $promptCount -eq 0) 'noninteractive enrollment prompted'
     $NonInteractive = $false
+    $env:AGENTSMITH_NONINTERACTIVE = $null
     Assert ((Install-Agent) -eq 2 -and $promptCount -eq 0) 'missing terminal enrollment prompted'
     $script:promptAvailable = $true
+    $env:AGENTSMITH_NONINTERACTIVE = '1'
+    Assert ((Install-Agent) -eq 2 -and $promptCount -eq 0) 'environment noninteractive enrollment prompted'
+    $env:AGENTSMITH_NONINTERACTIVE = $null
+    $script:hostError = $true
+    Assert ((Install-Agent) -eq 2 -and $promptCount -eq 1) 'Read-Host host failure was not a usage error'
+    $script:hostError = $false
+    $script:promptCount = 0
     $script:promptValue = 'asj_TESTTOKEN'
     Assert ((Install-Agent) -eq 0 -and $promptCount -eq 1) 'missing token did not prompt after check'
     $env:AGENTSMITH_JOIN_TOKEN = 'asj_TESTTOKEN'
     $NonInteractive = $true
+    $env:AGENTSMITH_NONINTERACTIVE = '1'
     $script:promptAvailable = $false
     Assert ((Install-Agent) -eq 0 -and $promptCount -eq 1) 'existing token prompted'
     Write-Output "PASS: $checks installer checks (no installation performed)"
 } finally {
     $env:AGENTSMITH_BASE_URL = $savedBase
     $env:AGENTSMITH_JOIN_TOKEN = $savedToken
+    $env:AGENTSMITH_NONINTERACTIVE = $savedNonInteractive
 }

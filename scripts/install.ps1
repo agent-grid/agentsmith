@@ -19,6 +19,7 @@
 # Environment:
 #   AGENTSMITH_BASE_URL   dashboard download URL ending in /dl for a raw script
 #   AGENTSMITH_JOIN_TOKEN join token if -JoinTokenFile is omitted
+#   AGENTSMITH_NONINTERACTIVE nonempty and not 0 disables token prompting
 #   When neither token source is supplied, prompt without echo after checking
 #   whether the machine is already enrolled.
 #
@@ -97,7 +98,8 @@ function Test-TokenPromptAvailable(
 
 function Read-JoinToken {
     $canPrompt = $false
-    if (-not $NonInteractive) {
+    $environmentNonInteractive = $env:AGENTSMITH_NONINTERACTIVE -and $env:AGENTSMITH_NONINTERACTIVE -cne '0'
+    if (-not $NonInteractive -and -not $environmentNonInteractive) {
         # Console properties can throw when the host has no console. Refuse
         # prompting in that case as well as in redirected or unattended hosts.
         try { $canPrompt = Test-TokenPromptAvailable } catch { $canPrompt = $false }
@@ -105,7 +107,11 @@ function Read-JoinToken {
     if (-not $canPrompt) {
         Fail-Usage 'a join token is required; use -JoinTokenFile or AGENTSMITH_JOIN_TOKEN when prompting is unavailable'
     }
-    $secret = Read-Host -Prompt 'Join token' -AsSecureString
+    try {
+        $secret = Read-Host -Prompt 'Join token' -AsSecureString
+    } catch [System.Management.Automation.PSInvalidOperationException] {
+        Fail-Usage 'the host cannot prompt for a join token; use -JoinTokenFile or AGENTSMITH_JOIN_TOKEN'
+    }
     $pointer = [IntPtr]::Zero
     try {
         $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secret)
