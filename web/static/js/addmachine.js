@@ -231,7 +231,10 @@ export function openAddMachine(ctx, { opener } = {}) {
         stop();
         words.replaceChildren(pill('offline', jc.state === 'expired' ? 'Command expired' : 'Revoked'));
         revoke.remove();
-        if (row === (current && current.row)) out.querySelectorAll('.copy-btn').forEach(b => { b.disabled = true; });
+        if (row === (current && current.row)) {
+          out.dataset.inactive = 'true';
+          out.querySelectorAll('.copy-btn').forEach(b => { b.disabled = true; });
+        }
         return;
       }
       words.replaceChildren(pill('running', 'Waiting for the machine…'));
@@ -281,7 +284,8 @@ export function openAddMachine(ctx, { opener } = {}) {
       // Replace: the old invitation stays visible, with its Revoke, until
       // its revoke succeeds. If it was used meanwhile, that machine joined.
       const old = current;
-      out.replaceChildren(commandBox(res, req, commandPlatform, index => { commandPlatform = index; }));
+      out.dataset.inactive = 'false';
+      out.replaceChildren(commandBox(res, req, commandPlatform, index => { commandPlatform = index; }, () => out.dataset.inactive === 'true'));
       const copy = out.querySelector('.copy-btn');
       if (copy) copy.focus();
       current = res.id ? watchInvite(res.id, '') : null;
@@ -358,10 +362,10 @@ export function openAddMachine(ctx, { opener } = {}) {
 
 // The command with Copy and the one usage line; the long form behind
 // "Show full command" when there is a short one.
-function commandBox(res, req, platform, onSelect) {
+function commandBox(res, req, platform, onSelect, isInactive) {
   const panel = h('div', { role: 'tabpanel', id: 'am-platform-panel' });
   const tabs = ['macOS/Linux', 'Windows'].map((label, index) => {
-    const b = h('button', { type: 'button', role: 'tab', class: 'btn', 'aria-controls': 'am-platform-panel' }, label);
+    const b = h('button', { type: 'button', role: 'tab', 'aria-controls': 'am-platform-panel' }, label);
     b.addEventListener('click', () => select(index));
     b.addEventListener('keydown', e => {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
@@ -382,9 +386,10 @@ function commandBox(res, req, platform, onSelect) {
     });
     panel.setAttribute('aria-labelledby', tabs[index].id);
     panel.replaceChildren(platformCommandBox(res, req, index === 1));
+    if (isInactive()) panel.querySelectorAll('.copy-btn').forEach(b => { b.disabled = true; });
   };
   select(platform);
-  return h('div', null, h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Machine operating system' }, tabs), panel);
+  return h('div', null, h('div', { class: 'seg am-platforms', role: 'tablist', 'aria-label': 'Machine operating system' }, tabs), panel);
 }
 
 function platformCommandBox(res, req, windows) {

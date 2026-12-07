@@ -1928,6 +1928,22 @@ function githubRoute(method, p, body) {
 }
 
 // Join tokens made in this tab: id → { kind, expires, revoked, created }.
+// Mirror the server's PowerShell 5.1 checked-fetch wrapper. Download the entire
+// HTTP 200 body before invoking it; pipeline evaluation can run partial input.
+function mockPowerShellCommand(url, token, short) {
+  const target = short ? url + '/join/' + token.slice(4) + '.ps1' : url + '/install.ps1';
+  let cmd = "& { $ErrorActionPreference='Stop'; try { $r=[Net.HttpWebRequest][Net.WebRequest]::Create('" + target + "'); $r.AllowAutoRedirect=$false; $r.Timeout=10000; $r.ReadWriteTimeout=30000; ";
+  if (url.startsWith('http://')) cmd += '$r.Proxy=$null; ';
+  cmd += "$p=$r.GetResponse(); try { if ([int]$p.StatusCode -ne 200) { throw 'HTTP status' }; $m=[IO.MemoryStream]::new(); try { $p.GetResponseStream().CopyTo($m); if ($p.ContentLength -ge 0 -and $m.Length -ne $p.ContentLength) { throw 'Incomplete download' }; $body=[Text.Encoding]::UTF8.GetString($m.ToArray()) } finally { $m.Dispose() } } finally { $p.Dispose() }; ";
+  if (short) cmd += '& ([scriptblock]::Create($body))';
+  else {
+    cmd += "$old=$env:AGENTSMITH_JOIN_TOKEN; try { $env:AGENTSMITH_JOIN_TOKEN='" + token + "'; & ([scriptblock]::Create($body))";
+    if (url.startsWith('http://')) cmd += ' -AllowHttp';
+    cmd += ' } finally { $env:AGENTSMITH_JOIN_TOKEN=$old }';
+  }
+  return cmd + " } catch { Write-Error 'Agent Smith installation failed' } }";
+}
+
 const joinCodes = new Map();
 
 function joinToken(body) {
@@ -1970,8 +1986,8 @@ function joinToken(body) {
   const windowsStatus = new URLSearchParams(location.search).get('windows') || 'ok';
   out.windows = ['ok', 'binaries_missing', 'installer_missing', 'installer_outdated'].includes(windowsStatus) ? windowsStatus : 'ok';
   if (out.windows === 'ok') {
-    out.powershell_command = `$env:AGENTSMITH_JOIN_TOKEN='${token}'; try { $r=Invoke-WebRequest '${windowsURL}/install.ps1' -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 10 -ErrorAction Stop; if ($r.StatusCode -ne 200) { throw 'Installer requires HTTP 200' }; & ([scriptblock]::Create($r.Content)) -Join '${windowsURL}'${SCENARIO === 'tailnet' ? ' -AllowHttp' : ''} } finally { Remove-Item Env:AGENTSMITH_JOIN_TOKEN -ErrorAction SilentlyContinue }`;
-    if (short) out.powershell_short_command = `irm '${windowsURL}/join/${token.slice(4)}.ps1' -MaximumRedirection 0 -TimeoutSec 10 | iex`;
+    out.powershell_command = mockPowerShellCommand(windowsURL, token, false);
+    if (short) out.powershell_short_command = mockPowerShellCommand(windowsURL, token, true);
   }
   if (short) {
     out.short_command = SCENARIO === 'tailnet'

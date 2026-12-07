@@ -29,6 +29,12 @@ globalThis.location = new URL("http://127.0.0.1/?mock=empty#/machines");
 const { handle } = await import("./js/mock.js");
 const created = await handle("POST", "/api/ui/join-tokens", { kind: "short" }, "empty");
 if (created.windows !== "ok" || !created.powershell_command.includes(created.token) || !created.powershell_short_command.includes("/join/" + created.token.slice(4) + ".ps1")) throw new Error("Windows commands must share the invitation");
+for (const command of [created.powershell_command, created.powershell_short_command]) {
+  for (const required of ["HttpWebRequest", "AllowAutoRedirect=$false", "StatusCode -ne 200", "CopyTo($m)", "ContentLength", "& ([scriptblock]::Create($body))"]) {
+    if (!command.includes(required)) throw new Error("Windows checked fetch missing: " + required);
+  }
+  if (command.includes(" -Join ") || command.includes("| iex")) throw new Error("Unsupported Windows invocation");
+}
 for (const status of ["binaries_missing", "installer_missing", "installer_outdated"]) {
   location.search = "?mock=empty&windows=" + status;
   const unavailable = await handle("POST", "/api/ui/join-tokens", { kind: "short" }, "empty");
