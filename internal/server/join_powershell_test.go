@@ -16,6 +16,8 @@ func TestPowerShellJoin(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeDist(t, e.srv.Cfg.DataDir, map[string]string{"install.ps1": string(b)})
+	manifest := sum(b) + "  install.ps1\n"
+	writeDist(t, e.srv.Cfg.DataDir, map[string]string{"checksums.txt": manifest})
 	jt := e.shortCode(api.JoinTokenRequest{})
 	p := "/join/" + pathCode(jt.Token) + ".ps1"
 	for _, method := range []string{"GET", "HEAD", "GET"} {
@@ -35,6 +37,23 @@ func TestPowerShellJoin(t *testing.T) {
 		if r.StatusCode != http.StatusNotFound {
 			t.Fatalf("invalid suffix %q: %d", suffix, r.StatusCode)
 		}
+	}
+	for _, checksums := range []string{"", manifest + manifest, "invalid  install.ps1\n", strings.Repeat("0", 64) + "  install.ps1\n"} {
+		writeDist(t, e.srv.Cfg.DataDir, map[string]string{"checksums.txt": checksums})
+		e.resetJoinLimits()
+		r, _ := e.raw("GET", p, nil)
+		if r.StatusCode != http.StatusNotFound {
+			t.Fatal("unverified installer served")
+		}
+		if e.srv.windowsInstallState() == api.WindowsInstallOK {
+			t.Fatal("unverified installer advertised")
+		}
+	}
+	writeDist(t, e.srv.Cfg.DataDir, map[string]string{"checksums.txt": manifest, "install.ps1": string(b) + "# changed\n"})
+	e.resetJoinLimits()
+	r, _ := e.raw("GET", p, nil)
+	if r.StatusCode != http.StatusNotFound {
+		t.Fatal("installer changed after invitation was served")
 	}
 }
 

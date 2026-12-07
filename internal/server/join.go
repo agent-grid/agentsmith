@@ -309,6 +309,16 @@ func (s *Server) joinPowerShellInstaller() ([]byte, error) {
 	if installerLevelOf(b) < joinScriptMinLevel {
 		return nil, errors.New("install.ps1 is older than the join link")
 	}
+	f, _, err := s.openDist("checksums.txt")
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	sums := parseChecksums(io.LimitReader(f, maxChecksumsBytes), []string{"install.ps1"})
+	got, _, err := hashReader(bytes.NewReader(b))
+	if err != nil || sums["install.ps1"] == "" || got != sums["install.ps1"] {
+		return nil, errors.New("install.ps1 checksum is missing or mismatched")
+	}
 	return b, nil
 }
 

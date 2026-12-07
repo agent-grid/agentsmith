@@ -22,11 +22,13 @@ func (s *Server) windowsInstallState() string {
 	}
 	defer f.Close()
 	sums := parseChecksums(io.LimitReader(f, maxChecksumsBytes), names)
-	if want, listed := sums["install.ps1"]; listed {
+	if want := sums["install.ps1"]; want != "" {
 		got, _, _ := hashReader(strings.NewReader(string(b)))
 		if got != want {
 			return api.WindowsInstallerOutdated
 		}
+	} else {
+		return api.WindowsInstallerOutdated
 	}
 	for _, name := range names[1:] {
 		got, _, ok := s.hashDist(name)
