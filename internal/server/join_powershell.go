@@ -46,9 +46,6 @@ func powerShellCommand(publicURL, token string, short bool) string {
 	u := publicURL + "/install.ps1"
 	if short {
 		u = publicURL + "/join/" + strings.TrimPrefix(token, shortCodePrefix) + ".ps1"
-		if strings.HasPrefix(publicURL, "https://") {
-			return "& { try { irm '" + u + "' -MaximumRedirection 0 -TimeoutSec 10 -ErrorAction Stop | iex } catch { [Console]::Error.WriteLine('Agent Smith installation failed'); $global:LASTEXITCODE=1 } }"
-		}
 	}
 	cmd := "& { $ErrorActionPreference='Stop'; try { $r=[Net.HttpWebRequest][Net.WebRequest]::Create('" + u + "'); $r.AllowAutoRedirect=$false; $r.Timeout=10000; $r.ReadWriteTimeout=30000; "
 	if strings.HasPrefix(publicURL, "http://") {
