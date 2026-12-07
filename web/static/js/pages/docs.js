@@ -84,7 +84,9 @@ const SECTIONS = [
       tip: [
         'The join token is shown once; a runner spec makes it single-use and at most 1 hour.',
         'A GitHub refusal to mint a registration token answers 502 and does not use up the join token.',
-        'Copy the command from Machines → Add machine rather than retyping it.',
+        'Choose macOS/Linux or Windows in Machines → Add machine and copy its command. Windows requires elevated Windows PowerShell (Run as administrator).',
+        'The Windows /join/<code>.ps1 link shares the same single-use token and expiry. Fetching either script spends nothing; enrollment does.',
+        'The Windows tab explains missing or outdated release files. Refresh the dashboard’s dist directory from the same release.',
       ],
     },
     {

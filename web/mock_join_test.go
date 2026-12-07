@@ -28,6 +28,12 @@ globalThis.sessionStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v
 globalThis.location = new URL("http://127.0.0.1/?mock=empty#/machines");
 const { handle } = await import("./js/mock.js");
 const created = await handle("POST", "/api/ui/join-tokens", { kind: "short" }, "empty");
+if (created.windows !== "ok" || !created.powershell_command.includes(created.token) || !created.powershell_short_command.includes("/join/" + created.token.slice(4) + ".ps1")) throw new Error("Windows commands must share the invitation");
+for (const status of ["binaries_missing", "installer_missing", "installer_outdated"]) {
+  location.search = "?mock=empty&windows=" + status;
+  const unavailable = await handle("POST", "/api/ui/join-tokens", { kind: "short" }, "empty");
+  if (unavailable.windows !== status || unavailable.powershell_command || unavailable.powershell_short_command) throw new Error("Unavailable Windows commands exposed");
+}
 const realNow = Date.now;
 Date.now = () => realNow() + 20000;
 const code = await handle("GET", "/api/ui/join-tokens/" + created.id, null, "empty");

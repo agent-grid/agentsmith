@@ -259,6 +259,16 @@ Two failures look alike but are not:
 
 Use Windows 11 or Windows Server 2022 or later and an elevated 64-bit Windows PowerShell. Use your dashboard URL in place of `https://dash.example.com`. Its dist must contain `checksums.txt`, the Windows executables and, for the script path, `install.ps1`.
 
+### Install from Add machine
+
+Machines > Add machine has **macOS/Linux** and **Windows** tabs sharing one invitation. On Windows, open Windows PowerShell with **Run as administrator**, then paste the copied command. PowerShell 5.1 is supported. **Show full command** offers the full installer command when a reverse proxy might log URLs.
+
+The Windows short form fetches /join/<code>.ps1 with redirects disabled and a 10-second timeout. It uses the same single-use token, expiry (15 minutes by default), and Revoke control as the macOS/Linux link. Fetching either script spends nothing; enrollment does. Switching tabs creates no new token. Treat both commands as secrets.
+
+If Windows binaries, install.ps1, or a current verified installer are unavailable, the tab explains which release files to refresh in the dashboard's dist directory. Refresh files from the same release, including checksums.txt (or run make dist).
+
+PowerShell presets pin the origin, token and transport choice and reject conflicting overrides. Without a preset or supplied token, an interactive installer asks without echo; non-interactive use fails rather than prompting. Enrollment tokens are passed on stdin, never as process arguments.
+
 ### Manual first install
 
 1. Download `agentsmith-windows-amd64.exe` (or `agentsmith-windows-arm64.exe`) and `checksums.txt` from the dashboard's `/dl/` directory. Require HTTP 200 from that origin with redirects disabled. Compare `Get-FileHash -Algorithm SHA256 -LiteralPath .\agentsmith-windows-amd64.exe` with the single entry for that filename in `checksums.txt`. Continue only if they match.
@@ -451,4 +461,4 @@ It prints a one-time sign-in link (`<url>/__dev/signin?t=…`, on the loopback a
 
 ## Roadmap
 
-Not in v0, planned or under consideration: webhooks instead of polling; whole-org watch and org-scoped runners; ephemeral and just-in-time runners, and VM-per-job isolation; autoscaling; a Windows agent; alerts; a published Homebrew tap and apt repository; multiple users and SSO; automatic TLS; cache and artifact metrics; hardware cost inputs. See [SPEC.md](../SPEC.md) for the full list.
+Not in v0, planned or under consideration: webhooks instead of polling; whole-org watch and org-scoped runners; ephemeral and just-in-time runners, and VM-per-job isolation; autoscaling; alerts; a published Homebrew tap and apt repository; multiple users and SSO; automatic TLS; cache and artifact metrics; hardware cost inputs. See [SPEC.md](../SPEC.md) for the full list.

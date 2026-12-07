@@ -1966,6 +1966,13 @@ function joinToken(body) {
       ? `if as_sh=$(curl -fsS --connect-timeout 10 --noproxy '*' -L --max-redirs 0 -w '%{http_code}' '${TAILNET_URL}/install.sh'); then case $as_sh in *200) printf '%s\\n' "\${as_sh%200}" | AGENTSMITH_JOIN_TOKEN=${token} sh -s -- --join '${TAILNET_URL}' --allow-http${fetchScriptEnd.replace(PUBLIC_URL, TAILNET_URL)}`
       : `${fetchScript(PUBLIC_URL)} AGENTSMITH_JOIN_TOKEN=${token} sh -s -- --join '${PUBLIC_URL}'${fetchScriptEnd}`,
   };
+  const windowsURL = SCENARIO === 'tailnet' ? TAILNET_URL : PUBLIC_URL;
+  const windowsStatus = new URLSearchParams(location.search).get('windows') || 'ok';
+  out.windows = ['ok', 'binaries_missing', 'installer_missing', 'installer_outdated'].includes(windowsStatus) ? windowsStatus : 'ok';
+  if (out.windows === 'ok') {
+    out.powershell_command = `$env:AGENTSMITH_JOIN_TOKEN='${token}'; try { $r=Invoke-WebRequest '${windowsURL}/install.ps1' -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 10 -ErrorAction Stop; if ($r.StatusCode -ne 200) { throw 'Installer requires HTTP 200' }; & ([scriptblock]::Create($r.Content)) -Join '${windowsURL}'${SCENARIO === 'tailnet' ? ' -AllowHttp' : ''} } finally { Remove-Item Env:AGENTSMITH_JOIN_TOKEN -ErrorAction SilentlyContinue }`;
+    if (short) out.powershell_short_command = `irm '${windowsURL}/join/${token.slice(4)}.ps1' -MaximumRedirection 0 -TimeoutSec 10 | iex`;
+  }
   if (short) {
     out.short_command = SCENARIO === 'tailnet'
       ? `curl -fsS --connect-timeout 10 -x '' ${TAILNET_URL}/join/${token.slice(4)} | sh`

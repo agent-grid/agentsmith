@@ -572,3 +572,13 @@ flowchart LR
 | Retention | raw samples 7 days | samples 7 days; runs, jobs, repos and machine rows are never cleaned up; logs are never rotated |
 | Constant-time comparisons | "Constant-time comparisons" | no `crypto/subtle`; session, join and agent tokens are matched by SHA-256 hash lookup in SQLite, and the password by bcrypt |
 | Version drift and agent upgrade | §5.4 and §9.1: protocol window, 426 `upgrade_required`, `agentsmith upgrade`, in-place installer upgrade | built (#77); the four live canary tests have not been run yet; see [Version drift](#4-multiple-machines) |
+
+### Windows join commands
+
+Machines > Add machine has **macOS/Linux** and **Windows** tabs sharing one invitation. On Windows, open Windows PowerShell with **Run as administrator**, then paste the copied command. PowerShell 5.1 is supported. **Show full command** offers the full installer command when a reverse proxy might log URLs.
+
+The Windows short form fetches /join/<code>.ps1 with redirects disabled and a 10-second timeout. It uses the same single-use token, expiry (15 minutes by default), and Revoke control as the macOS/Linux link. Fetching either script spends nothing; enrollment does. Switching tabs creates no new token. Treat both commands as secrets.
+
+If Windows binaries, install.ps1, or a current verified installer are unavailable, the tab explains which release files to refresh in the dashboard's dist directory. Refresh files from the same release, including checksums.txt (or run make dist).
+
+PowerShell presets pin the origin, token and transport choice and reject conflicting overrides. Without a preset or supplied token, an interactive installer asks without echo; non-interactive use fails rather than prompting. Enrollment tokens are passed on stdin, never as process arguments.

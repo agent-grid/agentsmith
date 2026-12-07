@@ -261,6 +261,7 @@ export function openAddMachine(ctx, { opener } = {}) {
     return { id, row, stop, revoke: doRevoke, state: () => last };
   };
 
+  let commandPlatform = 0;
   const create = async req => {
     creating = true;
     gate();
@@ -280,7 +281,7 @@ export function openAddMachine(ctx, { opener } = {}) {
       // Replace: the old invitation stays visible, with its Revoke, until
       // its revoke succeeds. If it was used meanwhile, that machine joined.
       const old = current;
-      out.replaceChildren(commandBox(res, req));
+      out.replaceChildren(commandBox(res, req, commandPlatform, index => { commandPlatform = index; }));
       const copy = out.querySelector('.copy-btn');
       if (copy) copy.focus();
       current = res.id ? watchInvite(res.id, '') : null;
@@ -357,13 +358,52 @@ export function openAddMachine(ctx, { opener } = {}) {
 
 // The command with Copy and the one usage line; the long form behind
 // "Show full command" when there is a short one.
-function commandBox(res, req) {
-  const main = res.short_command || res.command;
-  const full = res.short_command
+function commandBox(res, req, platform, onSelect) {
+  const panel = h('div', { role: 'tabpanel', id: 'am-platform-panel' });
+  const tabs = ['macOS/Linux', 'Windows'].map((label, index) => {
+    const b = h('button', { type: 'button', role: 'tab', class: 'btn', 'aria-controls': 'am-platform-panel' }, label);
+    b.addEventListener('click', () => select(index));
+    b.addEventListener('keydown', e => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+      e.preventDefault();
+      const next = e.key === 'Home' ? 0 : e.key === 'End' ? 1 : 1 - index;
+      select(next);
+      tabs[next].focus();
+    });
+    return b;
+  });
+  const select = index => {
+    onSelect(index);
+    tabs.forEach((tab, i) => {
+      tab.setAttribute('aria-selected', String(i === index));
+      tab.tabIndex = i === index ? 0 : -1;
+      tab.classList.toggle('on', i === index);
+      tab.id = `am-platform-${i}`;
+    });
+    panel.setAttribute('aria-labelledby', tabs[index].id);
+    panel.replaceChildren(platformCommandBox(res, req, index === 1));
+  };
+  select(platform);
+  return h('div', null, h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Machine operating system' }, tabs), panel);
+}
+
+function platformCommandBox(res, req, windows) {
+  if (windows && (res.windows !== 'ok' || !res.powershell_command)) {
+    const reasons = {
+      binaries_missing: 'Windows binaries missing from this dashboard. Refresh dist with the Windows executables and checksums.txt from this release (or run make dist).',
+      installer_missing: 'Windows installer missing from this dashboard. Copy install.ps1 and checksums.txt from this release into the server’s dist directory (or run make dist).',
+      installer_outdated: 'Windows installer outdated or unverified. Refresh the server’s dist directory with install.ps1 and checksums.txt from this release (or run make dist).',
+    };
+    return h('p', { class: 'muted', role: 'status' }, reasons[res.windows] || 'Windows installation is unavailable on this dashboard. Update the server and refresh dist with this release’s files.');
+  }
+  const command = windows ? res.powershell_command : res.command;
+  const short = windows ? res.powershell_short_command : res.short_command;
+  const main = short || command;
+  const full = short
     ? h('details', { class: 'facts am-full' }, h('summary', null, 'Show full command'),
-      kit.commandBox({ text: res.command, label: 'Copy the full command' }))
+      kit.commandBox({ text: command, label: 'Copy the full command' }))
     : null;
-  const title = res.fallback
+  const title = windows ? 'Run in an elevated Windows PowerShell (Run as administrator)' : res.fallback
     ? h('span', { class: 'row am-title' }, 'Full join command', h('span', { class: 'tag' }, 'Short link unavailable'),
       kit.infoTip(['The server\'s dist/install.sh is older than this agentsmith, so a short link would not work.',
         'Refresh dist: copy this release\'s files (or run make dist) into <data-dir>/dist.'], { label: 'Why no short link' }))
