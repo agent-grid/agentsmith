@@ -1,0 +1,119 @@
+# Run with Windows PowerShell 5.1. Extract functions without executing the installer.
+$ErrorActionPreference = 'Stop'
+$source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'install.ps1'))
+$parseErrors = $null
+$ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$parseErrors)
+if ($parseErrors.Count) { throw 'installer syntax errors' }
+if (($source -split '\r?\n')[2] -cne '# agentsmith-installer-level: 3') { throw 'missing level 3 marker' }
+foreach ($name in @('Fail-Usage', 'Get-InstallerSettings', 'Read-JoinToken')) {
+    $node = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+    . ([scriptblock]::Create($node.Extent.Text))
+}
+$savedBase = $env:AGENTSMITH_BASE_URL
+$savedToken = $env:AGENTSMITH_JOIN_TOKEN
+$script:checks = 0
+function Assert($condition, $message) {
+    if (-not $condition) { throw $message }
+    $script:checks++
+}
+function Settings([string]$line) { Get-InstallerSettings ("#requires -Version 5.1`n$line`n") }
+function Reject([string]$line) {
+    $rejected = $false
+    try { $null = Settings $line } catch {
+        if ($_.FullyQualifiedErrorId -ne 'AgentSmithInstallerUsage') { throw }
+        $rejected = $true
+    }
+    Assert $rejected 'unsafe preset accepted'
+}
+try {
+    $env:AGENTSMITH_BASE_URL = 'https://example.com/dl'
+    $env:AGENTSMITH_JOIN_TOKEN = $null
+    $JoinTokenFile = $null
+    $AllowHttp = $false
+    $full = "# AGENTSMITH_BASE_URL='https://example.com/dl'; as_preset_join='https://example.com'; as_preset_token='asc_testtesttesttest'"
+    $settings = Settings $full
+    Assert ($settings.Token -ceq 'asc_testtesttesttest' -and $settings.Origin -ceq 'https://example.com') 'HTTPS presets lost'
+    $http = "# AGENTSMITH_BASE_URL='http://example.com/dl'; as_preset_join='http://example.com'; as_preset_allow_http=1; as_preset_token='asc_testtesttesttest'"
+    Assert ((Settings $http).AllowHttp) 'HTTP approval lost'
+    Assert ((Settings '# @@BASE_URL@@').Origin -ceq 'https://example.com') 'raw environment base lost'
+    Assert ((Settings "# AGENTSMITH_BASE_URL='https://example.com/dl'").Origin -ceq 'https://example.com') 'base-only preset lost'
+    foreach ($bad in @(
+        ($full + '; Write-Output unsafe'),
+        $full.Replace('asc_testtesttesttest', 'asc_TEST''TOKEN'),
+        $full.Replace("join='https://example.com'", "join='https://other.example.com'"),
+        $full.Replace("join='https://example.com'", "join='https://example.com/path'"),
+        $full.Replace('/dl', '/other'),
+        $full.Replace('/dl', '/dl?query'),
+        $full.Replace('/dl', '/dl#fragment'),
+        $full.Replace('https://example.com/dl', 'https://user@example.com/dl'),
+        $full.Replace('asc_testtesttesttest', 'asj_TESTTOKEN'),
+        $full.Replace('; as_preset_token', '; unknown=1; as_preset_token'),
+        $http.Replace('; as_preset_allow_http=1', ''),
+        $http.Replace('allow_http=1', 'allow_http=0'),
+        '# malformed preset'
+    )) { Reject $bad }
+    $AllowHttp = $true
+    Reject $full
+    $AllowHttp = $false
+    $JoinTokenFile = 'private-token-file'
+    Reject $full
+    $JoinTokenFile = $null
+    $env:AGENTSMITH_JOIN_TOKEN = 'asj_TESTTOKEN'
+    Reject $full
+    $env:AGENTSMITH_JOIN_TOKEN = $null
+
+    function Read-Host { param($Prompt, [switch]$AsSecureString)
+        Assert ([bool]$AsSecureString) 'token prompt echoed input'
+        $script:promptCount++
+        ConvertTo-SecureString $script:promptValue -AsPlainText -Force
+    }
+    $script:promptCount = 0
+    $script:promptValue = 'asj_TESTTOKEN'
+    Assert ((Read-JoinToken) -ceq $promptValue) 'secure prompt token lost'
+    $script:promptValue = ' '
+    $emptyRejected = $false
+    try { $null = Read-JoinToken } catch { $emptyRejected = $true }
+    Assert $emptyRejected 'blank prompt accepted'
+
+    # Exercise the real enrollment decision flow, replacing platform checks and
+    # every machine-facing operation. No downloads, process launches or service changes.
+    $node = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Install-Agent' }, $true)
+    $flow = $node.Extent.Text
+    $start = $flow.IndexOf('        $admins =')
+    $end = $flow.IndexOf('        $settings =')
+    $flow = $flow.Remove($start, $end - $start)
+    $start = $flow.IndexOf('        $programFiles =')
+    $end = $flow.IndexOf('        $install =')
+    $flow = $flow.Remove($start, $end - $start).Insert($start, "        `$programFiles = 'TestDrive:'`n")
+    $flow = $flow.Replace('& $executable', 'Invoke-TestAgent')
+    . ([scriptblock]::Create($flow))
+    function Join-Path { param($Path, $ChildPath) "$Path/$ChildPath" }
+    function Test-Path { return $true }
+    function Assert-ProtectedInstallPath {}
+    function Get-Service { return 'test service' }
+    function Invoke-TestAgent {
+        $global:LASTEXITCODE = 0
+        if ($args[0] -eq 'join') { return $script:testState }
+        if ($args[0] -eq 'upgrade') { $script:upgraded = $true; return }
+        throw 'unexpected agent operation'
+    }
+    function Invoke-Enrollment {
+        param($Executable, $Action, $Origin, $Token)
+        Assert ($Action -eq 'enroll' -and $Token -ceq 'asj_TESTTOKEN') 'enrollment inputs changed'
+        return 0
+    }
+    $scriptSource = "#requires -Version 5.1`n# AGENTSMITH_BASE_URL='https://example.com/dl'`n"
+    $script:promptCount = 0
+    $script:upgraded = $false
+    $script:testState = 'enrolled'
+    Assert ((Install-Agent) -eq 0 -and $upgraded -and $promptCount -eq 0) 'enrolled machine prompted instead of upgrading'
+    $script:testState = 'none'
+    $script:promptValue = 'asj_TESTTOKEN'
+    Assert ((Install-Agent) -eq 0 -and $promptCount -eq 1) 'missing token did not prompt after check'
+    $env:AGENTSMITH_JOIN_TOKEN = 'asj_TESTTOKEN'
+    Assert ((Install-Agent) -eq 0 -and $promptCount -eq 1) 'existing token prompted'
+    Write-Output "PASS: $checks installer checks (no installation performed)"
+} finally {
+    $env:AGENTSMITH_BASE_URL = $savedBase
+    $env:AGENTSMITH_JOIN_TOKEN = $savedToken
+}

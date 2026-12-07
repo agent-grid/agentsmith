@@ -1,6 +1,6 @@
 #requires -Version 5.1
 # @@BASE_URL@@
-#
+# agentsmith-installer-level: 3
 # Agent Smith installer for Windows. Run from an elevated 64-bit PowerShell.
 # It downloads this machine's executable and checksums.txt from the dashboard,
 # verifies SHA-256, installs under Program Files, and enrolls as the service user.
@@ -18,11 +18,13 @@
 # Environment:
 #   AGENTSMITH_BASE_URL   dashboard download URL ending in /dl for a raw script
 #   AGENTSMITH_JOIN_TOKEN join token if -JoinTokenFile is omitted
+#   When neither token source is supplied, prompt without echo after checking
+#   whether the machine is already enrolled.
 #
 # Exit status: 0 done, 1 failed, 2 bad arguments. Enrollment exit codes
 # 3 (not configured), 4 (unreachable) and 5 (refused) pass through.
 #
-# GET /install.ps1 replaces line 2 only. This remains a comment so param()
+# GET /install.ps1 and /join/<code> replace line 2 only. This remains a comment so param()
 # is the first executable statement for both -File and an in-memory script.
 
 [CmdletBinding(PositionalBinding = $false)]
@@ -41,6 +43,59 @@ function Fail-Usage([string]$Message) {
     throw [System.Management.Automation.ErrorRecord]::new(
         [ArgumentException]::new('invalid installer input'), 'AgentSmithInstallerUsage',
         [System.Management.Automation.ErrorCategory]::InvalidArgument, $null)
+}
+
+function Get-InstallerSettings([string]$Source) {
+    $lines = $Source -split '\r?\n', 3
+    $base = $env:AGENTSMITH_BASE_URL
+    $token = $env:AGENTSMITH_JOIN_TOKEN
+    $http = [bool]$AllowHttp
+    $join = $null
+    if ($lines.Length -lt 2) { Fail-Usage 'missing installer preset line' }
+    $line = $lines[1]
+    if ($line -cne '# @@BASE_URL@@') {
+        $pattern = "\A# AGENTSMITH_BASE_URL='([^'\r\n]+)'(?:; as_preset_join='([^'\r\n]+)'(; as_preset_allow_http=1)?; as_preset_token='(asc_[a-z2-7]{16})')?\z"
+        if ($line -cnotmatch $pattern) { Fail-Usage 'invalid installer preset line' }
+        $base = $Matches[1]
+        if ($Matches[2]) {
+            $join = $Matches[2]
+            $http = [bool]$Matches[3]
+            $presetToken = $Matches[4]
+            if ($JoinTokenFile -or $env:AGENTSMITH_JOIN_TOKEN -or $AllowHttp) {
+                Fail-Usage 'join-link presets cannot be combined with token or transport options'
+            }
+            $token = $presetToken
+        }
+    }
+    $uri = $null
+    if (-not [Uri]::TryCreate($base, [UriKind]::Absolute, [ref]$uri) -or
+        $uri.Scheme -notin @('https', 'http') -or -not $uri.Host -or $uri.UserInfo -or
+        $uri.Query -or $uri.Fragment -or $uri.AbsolutePath -cne '/dl' -or $base -match '[\x00-\x20"\\?#]') {
+        Fail-Usage 'use an HTTPS dashboard download URL ending in /dl'
+    }
+    $origin = $uri.GetLeftPart([UriPartial]::Authority)
+    if ($join -and $join -cne $origin) { Fail-Usage 'join preset must match the download origin' }
+    if ($uri.Scheme -eq 'http' -and -not $http) {
+        Fail-Usage 'plain HTTP requires -AllowHttp on an approved encrypted overlay'
+    }
+    if ($JoinTokenFile -and $token) {
+        Fail-Usage 'supply the join token once, in -JoinTokenFile or AGENTSMITH_JOIN_TOKEN'
+    }
+    return @{ Uri = $uri; Origin = $origin; Token = $token; AllowHttp = $http }
+}
+
+function Read-JoinToken {
+    $secret = Read-Host -Prompt 'Join token' -AsSecureString
+    $pointer = [IntPtr]::Zero
+    try {
+        $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secret)
+        $value = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer)
+        if ([string]::IsNullOrWhiteSpace($value)) { Fail-Usage 'a join token is required' }
+        return $value
+    } finally {
+        if ($pointer -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
+        if ($secret) { $secret.Dispose() }
+    }
 }
 
 function Get-DistFile([Uri]$Uri, [string]$Destination, [long]$Limit) {
@@ -173,27 +228,13 @@ function Install-Agent {
             Fail-Usage 'run the installer from an elevated 64-bit PowerShell'
         }
 
-        $lines = $scriptSource -split '\r?\n', 3
-        $base = $env:AGENTSMITH_BASE_URL
-        if ($lines.Length -ge 2 -and $lines[1] -cmatch "^# AGENTSMITH_BASE_URL='([^']+)'$") {
-            $base = $Matches[1]
-        }
-        $uri = $null
-        if (-not [Uri]::TryCreate($base, [UriKind]::Absolute, [ref]$uri) -or
-            $uri.Scheme -notin @('https', 'http') -or -not $uri.Host -or $uri.UserInfo -or
-            $uri.Query -or $uri.Fragment -or $uri.AbsolutePath -cne '/dl' -or $base -match '[\x00-\x20"\\?#]') {
-            Fail-Usage 'use an HTTPS dashboard download URL ending in /dl'
-        }
-        if ($uri.Scheme -eq 'http' -and -not $AllowHttp) {
-            Fail-Usage 'plain HTTP requires -AllowHttp on an approved encrypted overlay'
-        }
-        $origin = $uri.GetLeftPart([UriPartial]::Authority)
+        $settings = Get-InstallerSettings $scriptSource
+        $uri = $settings.Uri
+        $origin = $settings.Origin
+        $AllowHttp = $settings.AllowHttp
+        $token = $settings.Token
         $transportFlags = @()
         if ($uri.Scheme -eq 'http') { $transportFlags += '--allow-http' }
-        $token = $env:AGENTSMITH_JOIN_TOKEN
-        if ($JoinTokenFile -and $token) {
-            Fail-Usage 'supply the join token once, in -JoinTokenFile or AGENTSMITH_JOIN_TOKEN'
-        }
 
         if ($uri.Scheme -eq 'https') {
             $tls = [Net.SecurityProtocolType]::Tls12
@@ -230,7 +271,7 @@ function Install-Agent {
         }
 
         if (-not $JoinTokenFile -and [string]::IsNullOrWhiteSpace($token)) {
-            Fail-Usage 'give a join token in -JoinTokenFile or AGENTSMITH_JOIN_TOKEN'
+            $token = Read-JoinToken
         }
         if (-not (Test-Path -LiteralPath $install)) {
             $step = 'download and verify Agent Smith'
