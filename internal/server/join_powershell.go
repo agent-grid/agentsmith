@@ -15,6 +15,9 @@ func (s *Server) windowsInstallState() string {
 	if installerLevelOf(b) < joinScriptMinLevel {
 		return api.WindowsInstallerOutdated
 	}
+	if _, err := renderJoinPowerShell(b, s.Cfg.PublicURL, "asc_aaaaaaaaaaaaaaaa"); err != nil {
+		return api.WindowsInstallerOutdated
+	}
 	names := []string{"install.ps1", binaryName("windows", "amd64"), binaryName("windows", "arm64")}
 	f, _, err := s.openDist("checksums.txt")
 	if err != nil {
@@ -55,7 +58,7 @@ func powerShellCommand(publicURL, token string, short bool) string {
 	}
 	cmd += "$p=$r.GetResponse(); try { if ([int]$p.StatusCode -ne 200) { throw 'HTTP status' }; $m=[IO.MemoryStream]::new(); try { $p.GetResponseStream().CopyTo($m); if ($p.ContentLength -ge 0 -and $m.Length -ne $p.ContentLength) { throw 'Incomplete download' }; $body=[Text.Encoding]::UTF8.GetString($m.ToArray()) } finally { $m.Dispose() } } finally { $p.Dispose() }; "
 	if short {
-		cmd += "Invoke-Expression $body"
+		cmd += "& ([scriptblock]::Create($body))"
 	} else {
 		cmd += "$old=$env:AGENTSMITH_JOIN_TOKEN; try { $env:AGENTSMITH_JOIN_TOKEN='" + token + "'; & ([scriptblock]::Create($body))"
 		if strings.HasPrefix(publicURL, "http://") {

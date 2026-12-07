@@ -1574,7 +1574,8 @@ type JoinTokenResponse struct {
 	// AGENTSMITH_JOIN_TOKEN.
 	PowerShellCommand string `json:"powershell_command,omitempty"`
 	// PowerShellShortCommand (kind short only):
-	// irm '<public_url>/join/<code>.ps1' -MaximumRedirection 0 -TimeoutSec 10 | iex
+	// Fetches <public_url>/join/<code>.ps1 without redirects and executes
+	// a scriptblock only after a complete HTTP 200 response.
 	PowerShellShortCommand string `json:"powershell_short_command,omitempty"`
 }
 
