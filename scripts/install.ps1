@@ -14,6 +14,7 @@
 # Options:
 #   -JoinTokenFile FILE   use a private file owned by the current user
 #   -AllowHttp            permit plain HTTP on an approved encrypted overlay
+#   -NonInteractive       fail rather than prompt for a missing join token
 #
 # Environment:
 #   AGENTSMITH_BASE_URL   dashboard download URL ending in /dl for a raw script
@@ -30,7 +31,8 @@
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$JoinTokenFile,
-    [switch]$AllowHttp
+    [switch]$AllowHttp,
+    [switch]$NonInteractive
 )
 
 $ErrorActionPreference = 'Stop'
@@ -84,7 +86,25 @@ function Get-InstallerSettings([string]$Source) {
     return @{ Uri = $uri; Origin = $origin; Token = $token; AllowHttp = $http }
 }
 
+function Test-TokenPromptAvailable(
+    [bool]$UserInteractive = [Environment]::UserInteractive,
+    [bool]$InputRedirected = [Console]::IsInputRedirected,
+    [string[]]$HostArguments = [Environment]::GetCommandLineArgs()
+) {
+    return $UserInteractive -and -not $InputRedirected -and
+        -not @($HostArguments | Where-Object { $_ -match '^-(noni|noninteractive)$' }).Count
+}
+
 function Read-JoinToken {
+    $canPrompt = $false
+    if (-not $NonInteractive) {
+        # Console properties can throw when the host has no console. Refuse
+        # prompting in that case as well as in redirected or unattended hosts.
+        try { $canPrompt = Test-TokenPromptAvailable } catch { $canPrompt = $false }
+    }
+    if (-not $canPrompt) {
+        Fail-Usage 'a join token is required; use -JoinTokenFile or AGENTSMITH_JOIN_TOKEN when prompting is unavailable'
+    }
     $secret = Read-Host -Prompt 'Join token' -AsSecureString
     $pointer = [IntPtr]::Zero
     try {

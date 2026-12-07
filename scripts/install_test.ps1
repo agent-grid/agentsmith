@@ -5,7 +5,7 @@ $parseErrors = $null
 $ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$parseErrors)
 if ($parseErrors.Count) { throw 'installer syntax errors' }
 if (($source -split '\r?\n')[2] -cne '# agentsmith-installer-level: 3') { throw 'missing level 3 marker' }
-foreach ($name in @('Fail-Usage', 'Get-InstallerSettings', 'Read-JoinToken')) {
+foreach ($name in @('Fail-Usage', 'Get-InstallerSettings', 'Test-TokenPromptAvailable', 'Read-JoinToken')) {
     $node = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
     . ([scriptblock]::Create($node.Extent.Text))
 }
@@ -62,6 +62,16 @@ try {
     Reject $full
     $env:AGENTSMITH_JOIN_TOKEN = $null
 
+    Assert (Test-TokenPromptAvailable -UserInteractive $true -InputRedirected $false -HostArguments @('powershell.exe')) 'interactive console refused'
+    Assert (-not (Test-TokenPromptAvailable -UserInteractive $true -InputRedirected $true -HostArguments @())) 'redirected stdin accepted'
+    Assert (-not (Test-TokenPromptAvailable -UserInteractive $false -InputRedirected $false -HostArguments @())) 'unattended environment accepted'
+    foreach ($flag in @('-NonInteractive', '-noni')) {
+        Assert (-not (Test-TokenPromptAvailable -UserInteractive $true -InputRedirected $false -HostArguments @('powershell.exe', $flag))) 'noninteractive host accepted'
+    }
+    # Model host availability without depending on the test runner's console.
+    function Test-TokenPromptAvailable { return $script:promptAvailable }
+    $script:promptAvailable = $true
+    $NonInteractive = $false
     function Read-Host { param($Prompt, [switch]$AsSecureString)
         Assert ([bool]$AsSecureString) 'token prompt echoed input'
         $script:promptCount++
@@ -69,6 +79,22 @@ try {
     }
     $script:promptCount = 0
     $script:promptValue = 'asj_TESTTOKEN'
+    foreach ($mode in @('switch', 'missing-terminal', 'console-error')) {
+        $NonInteractive = $mode -eq 'switch'
+        $script:promptAvailable = $false
+        if ($mode -eq 'console-error') {
+            function Test-TokenPromptAvailable { throw 'no console' }
+        }
+        $rejected = $false
+        try { $null = Read-JoinToken } catch {
+            if ($_.FullyQualifiedErrorId -ne 'AgentSmithInstallerUsage') { throw }
+            $rejected = $true
+        }
+        Assert ($rejected -and $promptCount -eq 0) 'unattended token request called Read-Host'
+    }
+    function Test-TokenPromptAvailable { return $script:promptAvailable }
+    $script:promptAvailable = $true
+    $NonInteractive = $false
     Assert ((Read-JoinToken) -ceq $promptValue) 'secure prompt token lost'
     $script:promptValue = ' '
     $emptyRejected = $false
@@ -106,11 +132,19 @@ try {
     $script:promptCount = 0
     $script:upgraded = $false
     $script:testState = 'enrolled'
+    $NonInteractive = $true
+    $script:promptAvailable = $false
     Assert ((Install-Agent) -eq 0 -and $upgraded -and $promptCount -eq 0) 'enrolled machine prompted instead of upgrading'
     $script:testState = 'none'
+    Assert ((Install-Agent) -eq 2 -and $promptCount -eq 0) 'noninteractive enrollment prompted'
+    $NonInteractive = $false
+    Assert ((Install-Agent) -eq 2 -and $promptCount -eq 0) 'missing terminal enrollment prompted'
+    $script:promptAvailable = $true
     $script:promptValue = 'asj_TESTTOKEN'
     Assert ((Install-Agent) -eq 0 -and $promptCount -eq 1) 'missing token did not prompt after check'
     $env:AGENTSMITH_JOIN_TOKEN = 'asj_TESTTOKEN'
+    $NonInteractive = $true
+    $script:promptAvailable = $false
     Assert ((Install-Agent) -eq 0 -and $promptCount -eq 1) 'existing token prompted'
     Write-Output "PASS: $checks installer checks (no installation performed)"
 } finally {
