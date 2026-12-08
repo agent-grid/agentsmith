@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -85,7 +84,7 @@ func (k recordingKeeper) Reconcile(_ context.Context, home string, _ []runner.Lo
 
 func drainLoop(t *testing.T, d *drainServer) *agentLoop {
 	t.Helper()
-	home := filepath.Join(t.TempDir(), "agent")
+	home := testAgentHome(t)
 	if err := config.Update(home, func(cfg *config.Config) error {
 		cfg.ServerURL, cfg.AllowHTTP, cfg.MachineID, cfg.AgentToken = d.srv.URL, true, "m_build1", "asa_TESTTOKEN"
 		return nil
@@ -275,7 +274,7 @@ func TestAgentUndrainSetsOverrideSurvivesARestartAndEndsOnANewInstruction(t *tes
 }
 
 func TestAgentUndrainExitCodes(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "agent")
+	home := testAgentHome(t)
 	if err := undrain(home, []string{"x"}, os.Stdout); err == nil || !strings.Contains(err.Error(), "usage") {
 		t.Fatalf("usage: %v", err)
 	}

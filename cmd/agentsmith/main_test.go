@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/agent/config"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 func TestRunExitCodesAndErrors(t *testing.T) {
@@ -34,6 +38,12 @@ func TestRunExitCodesAndErrors(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			if tc.code == 3 && tc.args[0] == "status" {
+				testutil.RequireDirectAgentState(t, config.SystemTrust().CheckPath)
+			}
+			if runtime.GOOS == "windows" && tc.args[0] == "server" && tc.code == 3 {
+				t.Skip("the server CLI is supported on macOS and Linux")
+			}
 			var stdout, stderr bytes.Buffer
 			if got := run(tc.args, &stdout, &stderr); got != tc.code {
 				t.Fatalf("exit %d, want %d; stderr: %s", got, tc.code, &stderr)

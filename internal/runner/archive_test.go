@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -21,6 +22,9 @@ type archiveEntry struct {
 }
 
 func TestArchiveAndConfiguration(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the runner tarball fixture executes config.sh and checks Unix permissions")
+	}
 	const token = "TEST_REGISTRATION_TOKEN"
 	root := t.TempDir()
 	script := `#!/bin/sh

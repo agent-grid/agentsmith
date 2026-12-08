@@ -3,6 +3,7 @@ package runner
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -10,6 +11,9 @@ import (
 )
 
 func TestParsePS(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Darwin and Linux ps fixtures use Unix paths")
+	}
 	for _, tc := range []struct {
 		name, busyRoot string
 		n              int
@@ -73,6 +77,9 @@ func TestIdentityPrecedence(t *testing.T) {
 }
 
 func TestSystemdIdentity(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("systemd unit WorkingDirectory uses a Unix path")
+	}
 	dir := t.TempDir()
 	data, err := os.ReadFile(filepath.Join("testdata", "service-unit.txt"))
 	if err != nil {
@@ -89,6 +96,9 @@ func TestSystemdIdentity(t *testing.T) {
 }
 
 func TestPhysicalRunnerIdentity(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the legacy Unix runner accepts aliased paths and starts run.sh")
+	}
 	base := t.TempDir()
 	physicalHome := filepath.Join(base, "physical")
 	aliasHome := filepath.Join(base, "alias")

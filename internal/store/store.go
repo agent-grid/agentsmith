@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -76,7 +77,7 @@ func Open(path string) (*Store, error) {
 		if err != nil {
 			return nil, err
 		}
-		dsn = (&url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}).String()
+		dsn = sqliteFileURI(abs)
 	}
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout(5000)")
@@ -106,6 +107,16 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// sqliteFileURI escapes metacharacters in the path and keeps a Windows
+// drive letter in the path, where SQLite expects it.
+func sqliteFileURI(path string) string {
+	path = filepath.ToSlash(path)
+	if runtime.GOOS == "windows" {
+		path = "/" + path
+	}
+	return (&url.URL{Scheme: "file", Path: path}).String()
 }
 
 // Close closes the database.
@@ -190,7 +201,7 @@ func OpenSnapshot(path string) (st *Store, closeFn func(), err error) {
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "query_only(1)")
-	dsn := (&url.URL{Scheme: "file", Path: filepath.ToSlash(copyPath)}).String() + "?" + q.Encode()
+	dsn := sqliteFileURI(copyPath) + "?" + q.Encode()
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, nil, err

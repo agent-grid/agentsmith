@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 const ownTestTarget = "agentsmith-linux-amd64"
@@ -144,9 +146,7 @@ func TestManifestInconsistent(t *testing.T) {
 	// A binary that is a symlink is not servable under the /dl rules.
 	d.makeDist(allTargets...)
 	_ = os.Remove(filepath.Join(d.dir, "agentsmith-linux-arm64"))
-	if err := os.Symlink(d.self, filepath.Join(d.dir, "agentsmith-linux-arm64")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, d.self, filepath.Join(d.dir, "agentsmith-linux-arm64"))
 	d.recheck()
 	if m := d.get(); m.Dist != api.DistInconsistent {
 		t.Fatalf("symlinked binary: %+v", m)

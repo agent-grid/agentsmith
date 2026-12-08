@@ -1,10 +1,10 @@
+//go:build !windows
+
 package upgrade
 
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,11 +37,6 @@ func fakeBinary(ver string, drain, modern bool) []byte {
 		features = `echo "features:` + f + `"`
 	}
 	return []byte(fmt.Sprintf("#!/bin/sh\n# build %s\ncase \"$1 $2\" in\n\"version --features\") %s ;;\n\"version \") echo \"agentsmith %s\" ;;\nesac\n", ver, features, ver))
-}
-
-func sum(b []byte) string {
-	h := sha256.Sum256(b)
-	return hex.EncodeToString(h[:])
 }
 
 // fakeServer serves /dl/manifest.json and the binary.

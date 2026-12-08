@@ -9,11 +9,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/agent-grid/agentsmith/internal/cliutil"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 const testToken = "ask_testtokenaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -166,16 +169,21 @@ func TestBridgeTokenSources(t *testing.T) {
 	}
 	// --token-file: private-file rules.
 	f := filepath.Join(t.TempDir(), "tok")
-	if err := os.WriteFile(f, []byte(testToken+"\n"), 0o600); err != nil {
-		t.Fatal(err)
+	if runtime.GOOS != "windows" {
+		if err := os.WriteFile(f, []byte(testToken+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(f, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := Main([]string{d.srv.URL, "--token-file", f}, env); err == nil {
+			t.Fatal("0644 token file accepted")
+		}
+		if err := os.Remove(f); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.Chmod(f, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := Main([]string{d.srv.URL, "--token-file", f}, env); err == nil {
-		t.Fatal("0644 token file accepted")
-	}
-	if err := os.Chmod(f, 0o600); err != nil {
+	if err := cliutil.WriteSecretFile(f, testToken); err != nil {
 		t.Fatal(err)
 	}
 	env, out, _ := testEnv(t, one)
@@ -242,10 +250,10 @@ func TestLogin(t *testing.T) {
 	}
 	p := tokenPath(env.Home)
 	fi, err := os.Lstat(p)
-	if err != nil || fi.Mode().Perm() != 0o600 {
+	if err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600) {
 		t.Fatalf("file mode: %v %v", fi, err)
 	}
-	if di, _ := os.Lstat(filepath.Dir(p)); di.Mode().Perm() != 0o700 {
+	if di, _ := os.Lstat(filepath.Dir(p)); runtime.GOOS != "windows" && di.Mode().Perm() != 0o700 {
 		t.Fatalf("dir mode %v", di.Mode().Perm())
 	}
 	if len(d.body) != 1 || !strings.Contains(d.body[0], `"tools/list"`) {
@@ -302,9 +310,7 @@ func TestLoginTerminalAndSymlink(t *testing.T) {
 	victim := filepath.Join(t.TempDir(), "victim")
 	os.WriteFile(victim, []byte("keep\n"), 0o600)
 	os.Remove(p)
-	if err := os.Symlink(victim, p); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, victim, p)
 	if err := Main([]string{"login", d.srv.URL}, env); err == nil {
 		t.Fatal("symlinked target accepted")
 	}
@@ -317,10 +323,12 @@ func TestLoginTerminalAndSymlink(t *testing.T) {
 		t.Fatal("symlinked token file read")
 	}
 	// A config dir open to others is refused.
-	os.Remove(p)
-	os.Chmod(filepath.Dir(p), 0o755)
-	if err := Main([]string{"login", d.srv.URL}, env); err == nil || !strings.Contains(err.Error(), "chmod 700") {
-		t.Fatalf("open dir: %v", err)
+	if runtime.GOOS != "windows" {
+		os.Remove(p)
+		os.Chmod(filepath.Dir(p), 0o755)
+		if err := Main([]string{"login", d.srv.URL}, env); err == nil || !strings.Contains(err.Error(), "chmod 700") {
+			t.Fatalf("open dir: %v", err)
+		}
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -344,10 +345,15 @@ func TestOrderRefusedWhenNotRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(home, 0o500); err != nil {
+	// The final rename cannot publish a regular file over a directory,
+	// regardless of the current user's privileges or platform.
+	record := filepath.Join(home, ordersFile)
+	if err := os.Remove(record); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(home, 0o700) })
+	if err := os.Mkdir(record, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	e.Apply([]api.ProvisionOrder{addOrder(id1, "acme/web", f.now)}, []string{"acme/web"}, nil)
 	r := waitState(t, e, id1, api.ProvisionRefused)
 	if r.Error != "could not record the order on this machine" {

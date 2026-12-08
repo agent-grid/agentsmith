@@ -14,10 +14,24 @@ import (
 
 func pathErr(op, path string) error { return &fs.PathError{Op: op, Path: path, Err: ErrNotOnWindows} }
 
-// OpenNoFollow: Windows has no O_NOFOLLOW, and a plain open would follow a
-// symlink or junction, so it is refused.
-func OpenNoFollow(path string, _ int, _ fs.FileMode) (*os.File, error) {
-	return nil, pathErr("open", path)
+// OpenNoFollow opens an existing regular disk file for reading, on a local
+// fixed drive and through no reparse point (openWindowsLocal). Windows
+// callers writing protected state need a service-specific creation policy.
+func OpenNoFollow(path string, flags int, _ fs.FileMode) (*os.File, error) {
+	if flags & ^syscall.O_NONBLOCK != os.O_RDONLY {
+		return nil, pathErr("open", path)
+	}
+	handle, err := openWindowsLocal(path, windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE, nil)
+	if err != nil {
+		return nil, &fs.PathError{Op: "open", Path: path, Err: err}
+	}
+	if _, err := windowsDiskObject(handle, false); err != nil {
+		windows.CloseHandle(handle)
+		return nil, &fs.PathError{Op: "open", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(handle), path), nil
 }
 
 // RootOpenNoFollow is refused like OpenNoFollow.
