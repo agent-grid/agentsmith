@@ -45,7 +45,7 @@ const REPO_ERRORS = {
   sso_required: 'An org needs SSO authorization for this app.',
   forbidden: 'GitHub refused the listing.',
   suspended: 'The installation is suspended.',
-  rate_limited: 'GitHub rate limit reached. Retry later.',
+  rate_limited: 'GitHub rate limit reached. The list may be incomplete; retry later.',
   reconnect_needed: 'Reconnect GitHub to list repos.',
   not_connected: 'Not connected.',
   unavailable: 'Could not reach GitHub.',
@@ -556,8 +556,7 @@ export function githubCard(ctx, store, adv) {
       } else if (res.error) {
         const retry = h('button', { class: 'btn small', type: 'button' }, withIcon('refresh-cw', 'Retry'));
         retry.addEventListener('click', load);
-        const msg = res.error === 'rate_limited' && shown.length ? 'GitHub rate limit reached. Showing the last list; retry later.' : REPO_ERRORS[res.error] || res.error;
-        list.append(h('div', { class: 'row msg err gh-repo-err' }, msg, retry));
+        list.append(h('div', { class: 'row msg err gh-repo-err' }, REPO_ERRORS[res.error] || res.error, retry));
       }
       const others = (store.st.watched_repos || []).filter(r => !shown.some(x => x.full_name.toLowerCase() === r.toLowerCase()));
       if (others.length) list.append(line(h('span', { class: 'faint small' }, `Also watching ${others.join(', ')}`)));

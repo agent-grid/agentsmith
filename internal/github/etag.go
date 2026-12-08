@@ -9,7 +9,9 @@ import (
 // the last 200 answer, so a later GET can send If-None-Match and reuse the
 // body on 304. It lives in memory only and is bounded by total body bytes,
 // evicting the least recently used entry first. A response is never served
-// to another key, so nothing crosses tokens.
+// under another budget key; an app connection's key spans its token
+// refreshes, and GitHub checks If-None-Match against the token that sends
+// it. The server clears it when a credential is replaced or removed.
 type ETagCache struct {
 	mu       sync.Mutex
 	maxBytes int
@@ -52,12 +54,25 @@ func (c *ETagCache) put(e etagEntry) {
 	}
 }
 
+func (c *ETagCache) drop(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.remove(key)
+}
+
 func (c *ETagCache) remove(key string) {
 	if el, ok := c.entries[key]; ok {
 		c.bytes -= len(el.Value.(*etagEntry).body)
 		c.order.Remove(el)
 		delete(c.entries, key)
 	}
+}
+
+// Clear drops every cached response.
+func (c *ETagCache) Clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.bytes, c.order, c.entries = 0, list.New(), make(map[string]*list.Element)
 }
 
 // Len reports the number of cached responses.

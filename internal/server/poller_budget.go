@@ -98,14 +98,16 @@ func (s *Server) editGitHubBudget(ctx context.Context, key string, edit func(*gi
 func (s *Server) configureGitHubBudget(client *github.Client, key string, pollBudget bool, onRequest func(int)) {
 	client.ETags, client.ETagKey = s.jobs.etags, key
 	client.BeforeRequest = func(ctx context.Context) error {
+		var pause *githubPause
 		err := s.editGitHubBudget(ctx, key, func(b *githubBudget) error {
 			now := s.Now().UTC()
-			pause := b.limitPause(now)
+			pause = b.limitPause(now)
 			if pause == nil && pollBudget {
 				pause = b.pause(now, s.jobs.requestLimit)
 			}
 			if pause != nil {
-				return pause
+				// Save the pause (PausedUntil) without counting a request.
+				return nil
 			}
 			if b.Minutes == nil {
 				b.Minutes = make(map[int64]int)
@@ -119,10 +121,16 @@ func (s *Server) configureGitHubBudget(client *github.Client, key string, pollBu
 			}
 			return nil
 		})
-		if err == nil && onRequest != nil {
+		if err != nil {
+			return err
+		}
+		if pause != nil {
+			return pause
+		}
+		if onRequest != nil {
 			onRequest(1)
 		}
-		return err
+		return nil
 	}
 	client.AfterResponse = func(ctx context.Context, rate github.Rate, failure *github.HTTPError) error {
 		return s.editGitHubBudget(ctx, key, func(b *githubBudget) error {

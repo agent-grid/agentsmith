@@ -87,7 +87,8 @@ func (s *Server) mintWith(ctx context.Context, token, repo string) (string, time
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	s.configureGitHubBudget(client, budgetKey(token), true, nil)
+	// Minting is not paused by the poller's budget, only by GitHub's limits.
+	s.configureGitHubBudget(client, budgetKey(token), false, nil)
 	reg, err := client.Registration(ctx, strings.ToLower(repo))
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("mint runner registration token: %w", err)
@@ -98,6 +99,15 @@ func (s *Server) mintWith(ctx context.Context, token, repo string) (string, time
 func (s *Server) onRunnersChanged(ctx context.Context, machineID string) {
 	if err := s.Store.RetryAttribution(ctx, machineID, s.Now()); err != nil && ctx.Err() == nil {
 		s.Log.Warn("could not retry job attribution")
+	}
+}
+
+// credentialChanged drops the conditional-read cache when the poll token is
+// replaced or removed (SPEC.md §3.1). The poller also clears it whenever its
+// budget key changes, which covers a token saved through the CLI.
+func (s *Server) credentialChanged(secretKey string) {
+	if secretKey == store.SecretGitHubToken {
+		s.jobs.etags.Clear()
 	}
 }
 

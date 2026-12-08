@@ -70,6 +70,7 @@ func (s *Server) handleConnectionDelete(w http.ResponseWriter, r *http.Request) 
 		s.internalError(w, r, err)
 		return
 	}
+	s.jobs.etags.Clear()
 	s.Log.Info("GitHub App disconnected locally")
 	s.onSettingsChanged(r.Context())
 	w.WriteHeader(http.StatusNoContent)
@@ -126,6 +127,7 @@ func (s *Server) discoverRepos(ctx context.Context) api.GitHubRepoList {
 		out.Error = discoveryError(err, s.Now())
 		out.Incomplete = out.Error == "incomplete"
 		s.discoveryFallback(ctx, c.ConnectionID, &out)
+		s.rememberDiscovery(c.ConnectionID, out)
 		return out
 	}
 	// A user token lists only this app's installations, so their app_slug
@@ -189,6 +191,16 @@ func (s *Server) discoverRepos(ctx context.Context) api.GitHubRepoList {
 	return out
 }
 
+// completeDiscovery: GitHub answered every page. No installations, or only
+// suspended ones, is a complete (empty) answer.
+func completeDiscovery(out api.GitHubRepoList) bool {
+	switch out.Error {
+	case "", "no_installations", "suspended":
+		return !out.Incomplete
+	}
+	return false
+}
+
 // lastDiscovery is the last complete repo listing, kept for one connection
 // at a time: a new connection's listing replaces it.
 type lastDiscovery struct {
@@ -201,7 +213,7 @@ type lastDiscovery struct {
 // incomplete, so Settings still shows the repos.
 func (s *Server) discoveryFallback(ctx context.Context, connectionID string, out *api.GitHubRepoList) {
 	switch {
-	case out.Error == "" && !out.Incomplete:
+	case completeDiscovery(*out):
 		if err := s.Store.PutState(ctx, "github_discovery", lastDiscovery{connectionID, out.Items}); err != nil {
 			s.Log.Warn("could not save the repo listing")
 		}
@@ -215,16 +227,20 @@ func (s *Server) discoveryFallback(ctx context.Context, connectionID string, out
 }
 
 // rememberDiscovery records what this connection may add to the watch list.
-// A complete, error-free listing replaces the cached set, so a repo GitHub no
-// longer lists cannot be added from an old listing. A failed or incomplete
-// listing keeps the previous set (it seeds one only when there is none yet).
+// A complete listing (completeDiscovery) replaces the cached set, so a repo
+// GitHub no longer lists cannot be added from an old listing. A failed or
+// incomplete listing keeps the previous set; it seeds one only when there is
+// none yet and it has repos (such as the stored listing served on
+// rate_limited).
 // The cached sets are never mutated after they are stored: readers may hold
 // one without the lock.
 func (s *Server) rememberDiscovery(connectionID string, out api.GitHubRepoList) {
-	complete := out.Error == "" && !out.Incomplete
+	complete := completeDiscovery(out)
 	s.gh.mu.Lock()
 	defer s.gh.mu.Unlock()
-	if _, have := s.gh.discovered[connectionID]; have && !complete {
+	// A failed listing with nothing in it seeds nothing: a later listing
+	// (or the stored one) may still seed the set.
+	if _, have := s.gh.discovered[connectionID]; !complete && (have || len(out.Items) == 0) {
 		return
 	}
 	set := make(map[string]bool, len(out.Items))

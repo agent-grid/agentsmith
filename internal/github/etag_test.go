@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -54,5 +55,35 @@ func TestRunPage304KeepsPagination(t *testing.T) {
 	}
 	if len(statuses) != 2 || statuses[1] != 304 {
 		t.Fatalf("statuses %v", statuses)
+	}
+}
+
+// A 200 without an ETag, a 404 or a 410 drops the stored entry.
+func TestETagEntryDroppedWithoutETagOrOnGone(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusNotFound, http.StatusGone} {
+		var plain atomic.Bool
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !plain.Load() {
+				w.Header().Set("ETag", `"r1"`)
+				fmt.Fprint(w, `{"id":1}`)
+				return
+			}
+			w.WriteHeader(status)
+			fmt.Fprint(w, `{"id":1}`)
+		}))
+		c, err := New(ts.URL, "asa_TESTTOKEN", "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.ETags, c.ETagKey = NewETagCache(1<<20), "key"
+		if _, err := c.Run(t.Context(), "acme/web", 1); err != nil || c.ETags.Len() != 1 {
+			t.Fatalf("not cached: %v", err)
+		}
+		plain.Store(true)
+		_, _ = c.Run(t.Context(), "acme/web", 1)
+		if c.ETags.Len() != 0 {
+			t.Fatalf("HTTP %d kept the stale entry", status)
+		}
+		ts.Close()
 	}
 }

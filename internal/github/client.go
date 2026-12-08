@@ -404,6 +404,9 @@ func (c *Client) attempt(ctx context.Context, method string, u *url.URL, dst any
 		}
 	}
 	if failure != nil {
+		if cached && (failure.Status == http.StatusNotFound || failure.Status == http.StatusGone) {
+			c.ETags.drop(entry.key)
+		}
 		return nil, failure
 	}
 	if rate.NotModified {
@@ -424,13 +427,16 @@ func (c *Client) attempt(ctx context.Context, method string, u *url.URL, dst any
 		return nil, ErrDecode
 	}
 	next, err := c.nextLink(u, resp.Header.Values("Link")...)
-	if err == nil && cached {
-		if entry.etag = resp.Header.Get("ETag"); entry.etag != "" {
+	if cached {
+		// Keep only an answer that has an ETag; drop an older one otherwise.
+		if entry.etag = resp.Header.Get("ETag"); entry.etag != "" && err == nil {
 			entry.body, entry.next = body, ""
 			if next != nil {
 				entry.next = next.String()
 			}
 			c.ETags.put(entry)
+		} else {
+			c.ETags.drop(entry.key)
 		}
 	}
 	return next, err

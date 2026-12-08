@@ -698,7 +698,7 @@ func (s *Server) provisionMint(ctx context.Context, token, repo string, n int) (
 		return nil, nil, nil, errProvisionClient
 	}
 	// The request's own budget, never the poller's.
-	s.configureGitHubBudget(client, budgetKey(token), true, nil)
+	s.configureGitHubBudget(client, budgetKey(token), false, nil)
 	info, err := client.Repo(ctx, repo)
 	if err != nil {
 		return nil, nil, nil, provGitHubError(err, repo, "read")

@@ -106,6 +106,7 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 		return delay, err
 	}
 	if previous != key {
+		s.jobs.etags.Clear()
 		status.NextRetryAt, status.RateRemaining, status.LastError = nil, nil, ""
 		if err := s.Store.PutState(ctx, "github_poll_budget_key", key); err != nil {
 			return delay, err
@@ -174,6 +175,8 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	}
 	if cycle.status.NextRetryAt == nil {
 		s.refreshRunnerGroups(ctx, client, cred, repos, delay)
+		// Runner group reads count in cycle.requests too: pace them.
+		delay = pacedDelay(delay, cycle.requests, s.jobs.requestLimit)
 	}
 	return delay, nil
 }
@@ -294,8 +297,8 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 			repo.open = append(open[start:], open[:start]...)
 		}
 	}
-	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.active }, 0) ||
-		p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.recent }, 0) {
+	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.active }, noLimit) ||
+		p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.recent }, noLimit) {
 		return
 	}
 
@@ -315,7 +318,7 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 			}
 		}
 	}
-	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.refresh }, 0) {
+	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.refresh }, noLimit) {
 		return
 	}
 	if p.server.jobs.cycles%5 == 1 {
@@ -361,7 +364,6 @@ func (p *pollCycle) loadListings(repo *repoCycle, hours int) error {
 	repo.liveFrom = maxTime(repo.liveFrom, backfillFrom)
 	if len(state.Live.Slices) == 0 {
 		state.Live = github.NewRunListing(repo.liveFrom, p.now.Truncate(time.Hour).Add(time.Hour))
-
 	}
 	if !state.HistoryStarted {
 		historyEnd := repo.info.FirstPoll.Add(-24*time.Hour - time.Second)
@@ -486,6 +488,10 @@ func (p *pollCycle) backfill(repos []*repoCycle) {
 	_ = p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.old }, end)
 }
 
+// noLimit is syncQueues' request end for work that is not capped. A computed
+// end is a cap even when it is 0 or already reached.
+const noLimit = -1
+
 func (p *pollCycle) syncQueues(repos []*repoCycle, queue func(*repoCycle) *[]runPollWork, requestEnd int) bool {
 	for more := true; more; {
 		more = false
@@ -494,7 +500,7 @@ func (p *pollCycle) syncQueues(repos []*repoCycle, queue func(*repoCycle) *[]run
 			if len(*pending) == 0 {
 				continue
 			}
-			if requestEnd > 0 && p.requests >= requestEnd {
+			if requestEnd != noLimit && p.requests >= requestEnd {
 				return false
 			}
 			more = true
