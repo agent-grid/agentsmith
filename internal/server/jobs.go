@@ -19,10 +19,12 @@ type jobsState struct {
 	cycles       int
 	budgetMu     sync.Mutex
 	requestLimit int
+	// etags caches conditional GitHub reads across cycles (SPEC.md §3.1).
+	etags *github.ETagCache
 }
 
 func (s *Server) initJobs() error {
-	s.jobs = &jobsState{wake: make(chan struct{}, 1), requestLimit: hourlyGitHubRequests}
+	s.jobs = &jobsState{wake: make(chan struct{}, 1), requestLimit: hourlyGitHubRequests, etags: github.NewETagCache(etagCacheBytes)}
 	s.mux.HandleFunc("GET /api/ui/jobs", s.requireSession(s.listJobs))
 	s.mux.HandleFunc("GET /api/ui/overview", s.requireSession(s.overview))
 	s.mux.HandleFunc("GET /api/ui/repos", s.requireSession(s.repos))
@@ -85,7 +87,7 @@ func (s *Server) mintWith(ctx context.Context, token, repo string) (string, time
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	s.configureGitHubBudget(client, budgetKey(token), nil)
+	s.configureGitHubBudget(client, budgetKey(token), true, nil)
 	reg, err := client.Registration(ctx, strings.ToLower(repo))
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("mint runner registration token: %w", err)

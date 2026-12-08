@@ -51,6 +51,9 @@ type pollCycle struct {
 	budgetKey string
 	requests  int
 	liveOK    bool
+	// Per-cycle caps on optional work, lowered as the hourly budget fills
+	// (optionalCap).
+	openRunCap, backfillCap int
 }
 
 func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
@@ -99,11 +102,16 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 			return delay, err
 		}
 	}
-	budget, err := s.readGitHubBudget(ctx, key)
-	if err != nil {
+	// An edit, not a read: a budget pause persists its resume time.
+	var budget githubBudget
+	var pause *githubPause
+	if err := s.editGitHubBudget(ctx, key, func(b *githubBudget) error {
+		pause, budget = b.pause(now, s.jobs.requestLimit), *b
+		return nil
+	}); err != nil {
 		return delay, err
 	}
-	if pause := budget.pause(now, s.jobs.requestLimit); pause != nil {
+	if pause != nil {
 		status.NextRetryAt, status.RateRemaining = &pause.at, budget.Remaining
 		if status.LastError == "" {
 			status.LastError = pause.Error()
@@ -111,8 +119,11 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 		return max(time.Second, pause.at.Sub(now)), s.Store.PutState(ctx, "github_status", status)
 	}
 	status.NextRetryAt, status.LastError = nil, ""
-	cycle := pollCycle{server: s, ctx: ctx, now: now, status: status, budgetKey: key}
-	client, err := s.newGitHubClient(cred, func() { cycle.requests++ })
+	used := budget.used(now)
+	cycle := pollCycle{server: s, ctx: ctx, now: now, status: status, budgetKey: key,
+		openRunCap:  optionalCap(openRunRefreshesPerRepo, used, s.jobs.requestLimit, 1),
+		backfillCap: optionalCap(backfillRequestsPerCycle, used, s.jobs.requestLimit, 0)}
+	client, err := s.newGitHubClient(cred, func(n int) { cycle.requests += n })
 	if err != nil {
 		return delay, err
 	}
@@ -122,12 +133,15 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	if cycle.liveOK {
 		cycle.status.LastSuccessAt = &now
 	}
-	budget, err = s.readGitHubBudget(ctx, key)
-	if err != nil {
+	delay = pacedDelay(delay, cycle.requests, s.jobs.requestLimit)
+	if err := s.editGitHubBudget(ctx, key, func(b *githubBudget) error {
+		pause, budget = b.pause(s.Now().UTC(), s.jobs.requestLimit), *b
+		return nil
+	}); err != nil {
 		return delay, err
 	}
 	cycle.status.RateRemaining = budget.Remaining
-	if pause := budget.pause(s.Now().UTC(), s.jobs.requestLimit); pause != nil {
+	if pause != nil {
 		cycle.status.NextRetryAt = &pause.at
 		if cycle.status.LastError == "" {
 			cycle.status.LastError = pause.Error()
@@ -162,12 +176,13 @@ type repoCycle struct {
 	live, history                 github.RunListing
 	historyDone, recoveredMissing bool
 	active, recent, old, retries  []runPollWork
-	refreshed, listed, missing    map[int64]bool
+	refresh                       []runPollWork
+	open                          []github.Run // open runs the live listing missed
+	listed, missing               map[int64]bool
 	// listedOK: the live listing advanced this cycle, so the repository
 	// itself is readable and a 404 on one run means that run is gone.
-	listedOK  bool
-	gone      []int64
-	refreshes int
+	listedOK bool
+	gone     []int64
 }
 
 type runPollWork struct {
@@ -207,7 +222,9 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 			}
 			info.FirstPoll = &p.now
 		}
-		repo := &repoCycle{name: name, info: info, refreshed: make(map[int64]bool), listed: make(map[int64]bool), missing: make(map[int64]bool), liveFrom: p.now.Add(-24 * time.Hour)}
+		// The live window starts on the hour so its listing URL stays the same
+		// for an hour and can be answered 304 (SPEC.md §3.1).
+		repo := &repoCycle{name: name, info: info, listed: make(map[int64]bool), missing: make(map[int64]bool), liveFrom: p.now.Add(-24 * time.Hour).Truncate(time.Hour)}
 		if err := p.loadListings(repo, backfillHours); err != nil {
 			if p.record(name, "load listing progress", err) {
 				return
@@ -216,39 +233,6 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 		}
 		repos = append(repos, repo)
 	}
-	// Service the already-known jobs outside the recent listing first.
-	for _, repo := range repos {
-		runs, err := st.PendingPollRuns(p.ctx, repo.name)
-		if p.record(repo.name, "read pending runs", err) {
-			return
-		}
-		var open []github.Run
-		for _, run := range runs {
-			if run.Status != "completed" && run.Created.Before(repo.liveFrom) {
-				open = append(open, run)
-			}
-		}
-		// Rotate so a backlog over the cap is worked through in turn.
-		if len(open) > openRunRefreshesPerRepo {
-			start := p.server.jobs.cycles % len(open)
-			open = append(open[start:], open[:start]...)
-		}
-		for _, run := range open {
-			if repo.refreshes >= openRunRefreshesPerRepo {
-				break
-			}
-			repo.refreshed[run.ID] = true
-			repo.refreshes++
-			if p.queueRun(repo, &repo.active, run, true) {
-				return
-			}
-		}
-	}
-
-	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.active }, 0) {
-		return
-	}
-
 	// Persist one page at a time, sharing turns across repositories.
 	for more := true; more; {
 		more = false
@@ -277,19 +261,12 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 		if p.record(repo.name, "read pending runs", err) {
 			return
 		}
+		var open []github.Run
 		for _, run := range runs {
-			if repo.refreshed[run.ID] {
-				continue
-			}
 			if run.Status != "completed" {
-				refresh := !repo.listed[run.ID]
-				if refresh {
-					if repo.refreshes >= openRunRefreshesPerRepo {
-						continue
-					}
-					repo.refreshes++
-				}
-				if p.queueRun(repo, &repo.active, run, refresh) {
+				if !repo.listed[run.ID] {
+					open = append(open, run)
+				} else if p.queueRun(repo, &repo.active, run, false) {
 					return
 				}
 			} else if !run.Created.Before(repo.liveFrom) &&
@@ -303,6 +280,10 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 				}
 			}
 		}
+		if len(open) > 0 {
+			start := p.server.jobs.cycles % len(open)
+			repo.open = append(open[start:], open[:start]...)
+		}
 	}
 	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.active }, 0) ||
 		p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.recent }, 0) {
@@ -315,6 +296,19 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 		}
 	}
 	p.liveOK = p.status.LastError == ""
+	// Optional work from here on: a budget stop no longer undoes the sync.
+	// Open runs the live listing does not cover are re-read by id, up to
+	// openRunCap per repository, rotating so a backlog is worked through.
+	for _, repo := range repos {
+		for _, run := range repo.open[:min(len(repo.open), p.openRunCap)] {
+			if p.queueRun(repo, &repo.refresh, run, true) {
+				return
+			}
+		}
+	}
+	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.refresh }, 0) {
+		return
+	}
 	if p.server.jobs.cycles%5 == 1 {
 		for _, repo := range repos {
 			if p.refreshRunners(repo.name) {
@@ -357,7 +351,7 @@ func (p *pollCycle) loadListings(repo *repoCycle, hours int) error {
 	backfillFrom := repo.info.FirstPoll.Add(-time.Duration(min(max(hours, 1), 168)) * time.Hour)
 	repo.liveFrom = maxTime(repo.liveFrom, backfillFrom)
 	if len(state.Live.Slices) == 0 {
-		state.Live = github.NewRunListing(repo.liveFrom, p.now)
+		state.Live = github.NewRunListing(repo.liveFrom, p.now.Truncate(time.Hour).Add(time.Hour))
 
 	}
 	if !state.HistoryStarted {
@@ -445,16 +439,16 @@ func (p *pollCycle) queueRun(repo *repoCycle, queue *[]runPollWork, run github.R
 }
 
 func (p *pollCycle) backfill(repos []*repoCycle) {
-	end := p.requests + backfillRequestsPerCycle
+	end := p.requests + p.backfillCap
 	for _, repo := range repos {
 		slices.SortStableFunc(repo.retries, func(a, b runPollWork) int { return a.failures.NextRetryAt.Compare(b.failures.NextRetryAt) })
 	}
-	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.retries }, p.requests+backfillRequestsPerCycle/2) {
+	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.retries }, p.requests+p.backfillCap/2) {
 		return
 	}
 	// Drain stored historical jobs and page through old listings in separate
 	// slices so a large backlog cannot starve discovery (or the reverse).
-	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.old }, min(end, p.requests+backfillRequestsPerCycle/4)) {
+	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.old }, min(end, p.requests+p.backfillCap/4)) {
 		return
 	}
 	for p.requests < end {

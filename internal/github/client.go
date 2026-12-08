@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,11 @@ type Client struct {
 	// fixed token, and gets one chance to refresh it after a 401 (the request
 	// is then retried exactly once).
 	Auth Auth
+	// ETags, with a non-empty ETagKey (the credential's budget key), makes
+	// the conditional reads (Run, the run listing, runner groups) send
+	// If-None-Match and reuse the cached body on 304.
+	ETags   *ETagCache
+	ETagKey string
 }
 
 // Auth is a versioned credential source (SPEC.md §4.1 step 6).
@@ -43,6 +49,9 @@ const maxResponseBody = 8 << 20
 type Rate struct {
 	Remaining *int
 	Reset     time.Time
+	// NotModified: GitHub answered a conditional request with 304, which
+	// does not count against its primary rate limit.
+	NotModified bool
 }
 
 var (
@@ -209,7 +218,7 @@ func (c *Client) ForkPRPolicy(ctx context.Context, repo string) (out ForkPRPolic
 }
 
 func (c *Client) Run(ctx context.Context, repo string, id int64) (out Run, err error) {
-	_, err = c.request(ctx, "GET", c.endpoint(repo, fmt.Sprintf("/actions/runs/%d", id)), &out)
+	_, err = c.conditional(ctx, c.endpoint(repo, fmt.Sprintf("/actions/runs/%d", id)), &out)
 	return
 }
 
@@ -265,7 +274,8 @@ func readPages[T, B any](ctx context.Context, c *Client, u *url.URL, items func(
 		}
 		seen[u.String()] = true
 		var body B
-		next, err := c.request(ctx, "GET", u, &body)
+		// Runner group inventories are conditional reads; job pages are not.
+		next, err := c.send(ctx, "GET", u, &body, groupInventory && c.cacheable())
 		if err != nil {
 			return nil, err
 		}
@@ -311,21 +321,32 @@ func validSegment(s string) bool {
 }
 
 func (c *Client) request(ctx context.Context, method string, u *url.URL, dst any) (*url.URL, error) {
+	return c.send(ctx, method, u, dst, false)
+}
+
+// conditional is a GET that uses the ETag cache when the client has one.
+func (c *Client) conditional(ctx context.Context, u *url.URL, dst any) (*url.URL, error) {
+	return c.send(ctx, "GET", u, dst, c.cacheable())
+}
+
+func (c *Client) cacheable() bool { return c.ETags != nil && c.ETagKey != "" }
+
+func (c *Client) send(ctx context.Context, method string, u *url.URL, dst any, cached bool) (*url.URL, error) {
 	if u == nil || u.User != nil || u.Scheme != c.base.Scheme || u.Host != c.base.Host {
 		return nil, ErrPagination
 	}
-	next, err := c.attempt(ctx, method, u, dst)
+	next, err := c.attempt(ctx, method, u, dst, cached)
 	var failure *HTTPError
 	if c.Auth != nil && errors.As(err, &failure) && failure.Status == http.StatusUnauthorized {
 		if rerr := c.Auth.Unauthorized(ctx, failure.version); rerr != nil {
 			return nil, rerr
 		}
-		next, err = c.attempt(ctx, method, u, dst)
+		next, err = c.attempt(ctx, method, u, dst, cached)
 	}
 	return next, err
 }
 
-func (c *Client) attempt(ctx context.Context, method string, u *url.URL, dst any) (*url.URL, error) {
+func (c *Client) attempt(ctx context.Context, method string, u *url.URL, dst any, cached bool) (*url.URL, error) {
 	token, version := c.token, any(nil)
 	if c.Auth != nil {
 		var err error
@@ -341,6 +362,14 @@ func (c *Client) attempt(ctx context.Context, method string, u *url.URL, dst any
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	req.Header.Set("User-Agent", "agentsmith/"+c.version)
+	var entry etagEntry
+	if cached {
+		var hit bool
+		if entry, hit = c.ETags.get(c.ETagKey + "\x00" + u.String()); hit {
+			req.Header.Set("If-None-Match", entry.etag)
+		}
+		entry.key = c.ETagKey + "\x00" + u.String()
+	}
 	if c.BeforeRequest != nil {
 		if err := c.BeforeRequest(ctx); err != nil {
 			return nil, err
@@ -359,8 +388,9 @@ func (c *Client) attempt(ctx context.Context, method string, u *url.URL, dst any
 		rate.Reset = time.Unix(n, 0).UTC()
 	}
 	c.Remaining = rate.Remaining
+	rate.NotModified = resp.StatusCode == http.StatusNotModified && entry.etag != ""
 	var failure *HTTPError
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if (resp.StatusCode < 200 || resp.StatusCode >= 300) && !rate.NotModified {
 		failure = &HTTPError{Status: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After"), Remaining: rate.Remaining, Reset: rate.Reset,
 			SSO: resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-GitHub-SSO") != "", version: version}
 		if failure.Status == 403 && failure.RetryAfter == "" && (rate.Remaining == nil || *rate.Remaining != 0) {
@@ -376,10 +406,39 @@ func (c *Client) attempt(ctx context.Context, method string, u *url.URL, dst any
 	if failure != nil {
 		return nil, failure
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBody)).Decode(dst); err != nil {
+	if rate.NotModified {
+		// The page did not change: its body and next link are the cached ones.
+		if err := json.Unmarshal(entry.body, dst); err != nil {
+			return nil, ErrDecode
+		}
+		if entry.next == "" {
+			return nil, nil
+		}
+		return c.nextLink(u, "<"+entry.next+`>; rel="next"`)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody))
+	if err != nil {
+		return nil, ErrTransport
+	}
+	if err := json.NewDecoder(bytes.NewReader(body)).Decode(dst); err != nil {
 		return nil, ErrDecode
 	}
-	for _, header := range resp.Header.Values("Link") {
+	next, err := c.nextLink(u, resp.Header.Values("Link")...)
+	if err == nil && cached {
+		if entry.etag = resp.Header.Get("ETag"); entry.etag != "" {
+			entry.body, entry.next = body, ""
+			if next != nil {
+				entry.next = next.String()
+			}
+			c.ETags.put(entry)
+		}
+	}
+	return next, err
+}
+
+// nextLink returns the rel="next" target of the Link headers, if any.
+func (c *Client) nextLink(u *url.URL, headers ...string) (*url.URL, error) {
+	for _, header := range headers {
 		for _, link := range strings.Split(header, ",") {
 			target, attributes, _ := strings.Cut(strings.TrimSpace(link), ">")
 			if !strings.Contains(attributes, `rel="next"`) || !strings.HasPrefix(target, "<") {

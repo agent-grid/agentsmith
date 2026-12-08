@@ -418,7 +418,12 @@ func (s *Server) pollingCredential(ctx context.Context) (pollCredential, error) 
 }
 
 // newGitHubClient returns an API client for cred with the shared budget.
-func (s *Server) newGitHubClient(cred pollCredential, onRequest func()) (*github.Client, error) {
+// onRequest: see configureGitHubBudget.
+func (s *Server) newGitHubClient(cred pollCredential, onRequest func(int)) (*github.Client, error) {
+	return s.newBudgetClient(cred, true, onRequest)
+}
+
+func (s *Server) newBudgetClient(cred pollCredential, pollBudget bool, onRequest func(int)) (*github.Client, error) {
 	var client *github.Client
 	var err error
 	if cred.Source == api.SourceApp {
@@ -429,7 +434,7 @@ func (s *Server) newGitHubClient(cred pollCredential, onRequest func()) (*github
 	if err != nil {
 		return nil, err
 	}
-	s.configureGitHubBudget(client, cred.BudgetKey, onRequest)
+	s.configureGitHubBudget(client, cred.BudgetKey, pollBudget, onRequest)
 	return client, nil
 }
 

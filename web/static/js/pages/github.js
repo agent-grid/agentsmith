@@ -556,7 +556,8 @@ export function githubCard(ctx, store, adv) {
       } else if (res.error) {
         const retry = h('button', { class: 'btn small', type: 'button' }, withIcon('refresh-cw', 'Retry'));
         retry.addEventListener('click', load);
-        list.append(h('div', { class: 'row msg err gh-repo-err' }, REPO_ERRORS[res.error] || res.error, retry));
+        const msg = res.error === 'rate_limited' && shown.length ? 'GitHub rate limit reached. Showing the last list; retry later.' : REPO_ERRORS[res.error] || res.error;
+        list.append(h('div', { class: 'row msg err gh-repo-err' }, msg, retry));
       }
       const others = (store.st.watched_repos || []).filter(r => !shown.some(x => x.full_name.toLowerCase() === r.toLowerCase()));
       if (others.length) list.append(line(h('span', { class: 'faint small' }, `Also watching ${others.join(', ')}`)));

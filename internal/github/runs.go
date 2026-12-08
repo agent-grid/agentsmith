@@ -51,7 +51,7 @@ func (c *Client) RunPage(ctx context.Context, repo string, listing *RunListing) 
 		Runs  []Run `json:"workflow_runs"`
 		Total *int  `json:"total_count"`
 	}
-	next, err := c.request(ctx, "GET", u, &body)
+	next, err := c.conditional(ctx, u, &body)
 	if err != nil {
 		return nil, err
 	}
