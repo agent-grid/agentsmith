@@ -58,6 +58,14 @@ func uninstallSCMAgent(manager *mgr.Mgr) error {
 	case accountErr != nil && !errors.Is(accountErr, accountMissing):
 		return accountErr
 	}
+	// An observed runner may have been moved onto the recorded account since
+	// install. Its logon rights, account and profile are then not ours to
+	// remove: stop before touching the service or anything else.
+	if err := checkObservedRunners(sid.String(), func() ([]string, error) {
+		return observedRunnerAccounts(manager)
+	}); err != nil {
+		return fmt.Errorf("%w; nothing was removed", err)
+	}
 	binary, err := scmBinaryPath()
 	if err != nil {
 		return err

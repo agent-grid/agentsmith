@@ -51,6 +51,31 @@ func TestWindowsServiceAccountRefusals(t *testing.T) {
 	}
 }
 
+// Uninstall runs only the observed-runner half of the account check: a
+// runner moved onto the recorded SID, or runner accounts that cannot be
+// listed, must stop it before it removes anything.
+func TestObservedRunnerCheckFailsClosed(t *testing.T) {
+	lookupFailed := errors.New("lookup failed")
+	for _, tt := range []struct {
+		name    string
+		runners []string
+		err     error
+		want    string
+	}{
+		{name: "no runners"},
+		{name: "other accounts", runners: []string{"S-1-5-21-2", "S-1-5-18"}},
+		{name: "runner service on the recorded SID", runners: []string{"S-1-5-21-2", "s-1-5-21-1"}, want: "owns an observed runner"},
+		{name: "runner accounts unknown", err: lookupFailed, want: "accounts of observed runners"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := checkObservedRunners("S-1-5-21-1", func() ([]string, error) { return tt.runners, tt.err })
+			if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+				t.Fatalf("observed runner check returned %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestInstallRecordIdentifiesOnlyItsOwnAccount(t *testing.T) {
 	record := installAccount{Role: "agent", Name: "ci-agent", SID: "S-1-5-21-1001"}
 	if !record.matches("Ci-Agent", "S-1-5-21-1001") {

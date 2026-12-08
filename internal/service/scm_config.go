@@ -37,6 +37,13 @@ func checkSCMAccount(sid string, memberships func() (admin, remoteDesktop bool, 
 	case remoteDesktop:
 		return errors.New("the service account belongs to Remote Desktop Users")
 	}
+	return checkObservedRunners(sid, observed)
+}
+
+// checkObservedRunners fails closed when an observed runner uses sid, or when
+// the runner accounts cannot be determined. Install, enroll and uninstall all
+// call it before they change the service, the account or its profile.
+func checkObservedRunners(sid string, observed func() ([]string, error)) error {
 	accounts, err := observed()
 	if err != nil {
 		return errors.New("could not verify the accounts of observed runners")

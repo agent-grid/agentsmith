@@ -214,44 +214,49 @@ func lsaError(status uintptr) error {
 func verifySCMAccount(manager *mgr.Mgr, account string, sid *windows.SID) error {
 	return checkSCMAccount(sid.String(), func() (bool, bool, error) {
 		return restrictedAccountGroups(account)
-	}, func() ([]string, error) {
-		names, err := manager.ListServices()
+	}, func() ([]string, error) { return observedRunnerAccounts(manager) })
+}
+
+// observedRunnerAccounts returns the SIDs that observed runners run as: the
+// logon account of every actions.runner.* service that is not LocalSystem,
+// and the owner of every live Runner.Listener.exe.
+func observedRunnerAccounts(manager *mgr.Mgr) ([]string, error) {
+	names, err := manager.ListServices()
+	if err != nil {
+		return nil, err
+	}
+	var accounts []string
+	for _, name := range names {
+		if !strings.HasPrefix(strings.ToLower(name), "actions.runner.") {
+			continue
+		}
+		service, err := openSCMService(manager, name, windows.SERVICE_QUERY_CONFIG)
 		if err != nil {
 			return nil, err
 		}
-		var accounts []string
-		for _, name := range names {
-			if !strings.HasPrefix(strings.ToLower(name), "actions.runner.") {
-				continue
-			}
-			service, err := openSCMService(manager, name, windows.SERVICE_QUERY_CONFIG)
-			if err != nil {
-				return nil, err
-			}
-			cfg, err := service.Config()
-			service.Close()
-			if err != nil {
-				return nil, err
-			}
-			if strings.EqualFold(cfg.ServiceStartName, "LocalSystem") {
-				continue
-			}
-			principal := cfg.ServiceStartName
-			if local, ok := strings.CutPrefix(principal, `.\`); ok {
-				computer, err := windows.ComputerName()
-				if err != nil {
-					return nil, err
-				}
-				principal = computer + `\` + local
-			}
-			owner, _, _, err := windows.LookupSID("", principal)
-			if err != nil {
-				return nil, err
-			}
-			accounts = append(accounts, owner.String())
+		cfg, err := service.Config()
+		service.Close()
+		if err != nil {
+			return nil, err
 		}
-		return observedListenerAccounts(accounts)
-	})
+		if strings.EqualFold(cfg.ServiceStartName, "LocalSystem") {
+			continue
+		}
+		principal := cfg.ServiceStartName
+		if local, ok := strings.CutPrefix(principal, `.\`); ok {
+			computer, err := windows.ComputerName()
+			if err != nil {
+				return nil, err
+			}
+			principal = computer + `\` + local
+		}
+		owner, _, _, err := windows.LookupSID("", principal)
+		if err != nil {
+			return nil, err
+		}
+		accounts = append(accounts, owner.String())
+	}
+	return observedListenerAccounts(accounts)
 }
 
 func observedListenerAccounts(accounts []string) ([]string, error) {
