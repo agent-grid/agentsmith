@@ -227,17 +227,25 @@ func (s *Server) buildManifest(selfSHA, ownTarget string) api.Manifest {
 	var files []api.ManifestFile
 	for _, t := range distTargets {
 		name := binaryName(t.os, t.arch)
+		// The Windows binaries were added after the Unix release format
+		// was fixed, and the server never runs on Windows. A Windows binary
+		// that cannot be verified is left out of the manifest, so Windows
+		// installs and upgrades refuse it, but it does not withdraw the
+		// verified Unix binaries that Unix upgrades depend on.
+		isolated := t.os == "windows"
 		sum, size, ok := s.hashDist(name)
 		if !ok {
 			// An absent target is left out; a present file that cannot be
 			// read under the /dl rules is not servable either.
-			if _, err := os.Lstat(s.distDir() + "/" + name); err == nil {
+			if _, err := os.Lstat(s.distDir() + "/" + name); err == nil && !isolated {
 				consistent = false
 			}
 			continue
 		}
 		if sums[name] == "" || sums[name] != sum {
-			consistent = false
+			if !isolated {
+				consistent = false
+			}
 			continue
 		}
 		files = append(files, api.ManifestFile{Name: name, SHA256: sum, Size: size})

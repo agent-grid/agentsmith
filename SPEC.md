@@ -3206,7 +3206,7 @@ Kept apart from the drain fields of #78: the two sets share no key and neither r
 
 - **`dist` states:**
   - `missing`: no `dist/` or no `checksums.txt`.
-  - `inconsistent`: a binary in `dist/` does not hash to its `checksums.txt` entry, or the server's own OS/arch has no entry.
+  - `inconsistent`: a darwin or linux binary in `dist/` does not hash to its `checksums.txt` entry or is not servable, or the server's own OS/arch has no entry. A Windows binary that fails the same checks is left out of `files` (so Windows installs and upgrades refuse it) without changing `dist`: the server never runs on Windows, and a bad Windows asset must not withdraw the verified Unix binaries that Unix upgrades depend on.
   - `stale`: consistent, but the entry for the server's own OS/arch is not the SHA-256 of the running server executable.
   - `current`: consistent, and that entry equals the SHA-256 of the running server executable.
 - **How it is computed:**

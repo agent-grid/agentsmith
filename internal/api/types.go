@@ -377,7 +377,7 @@ type ManifestFile struct {
 // dist/ states (Manifest.Dist, Release.Dist).
 const (
 	DistMissing      = "missing"      // no dist/ or no checksums.txt
-	DistInconsistent = "inconsistent" // a binary does not hash to its entry, or the server's own target has none
+	DistInconsistent = "inconsistent" // a darwin/linux binary does not hash to its entry, or the server's own target has none (a bad Windows binary is only left out)
 	DistStale        = "stale"        // consistent, but the server's own entry is not the running executable
 	DistCurrent      = "current"      // consistent, and the server's own entry is the running executable
 )
