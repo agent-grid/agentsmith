@@ -96,12 +96,21 @@ const GROUP_STATUS = new Map([
   ['unavailable', 'Runner group inventory is unavailable.'],
 ]);
 
-export function status(ctx, sel) {
+// The runner group inventory notice as an Overview Warnings row, or null.
+export function groupNoticeItem(sel) {
+  const text = sel && GROUP_STATUS.get(sel.groupsStatus);
+  if (!text) return null;
+  return { key: `runner-groups:${sel.groupsStatus}`, kind: 'warn', what: text };
+}
+
+// groupNotice: false leaves the inventory notice out (the Overview shows it
+// under Warnings).
+export function status(ctx, sel, { groupNotice: withNotice = true } = {}) {
   if (!sel) return null;
   const inventory = sel.groups.length ? 'runner filters' : 'runner labels';
   const subject = sel.groups.length ? 'Runner filters' : 'Runner labels';
   const retry = sel.groups.length ? 'runner filters' : 'labels';
-  const groupNotice = GROUP_STATUS.get(sel.groupsStatus);
+  const groupNotice = withNotice ? GROUP_STATUS.get(sel.groupsStatus) : '';
   const lines = [];
   if (sel.failed) {
     lines.push(h('div', { class: 'statusline', role: 'status', 'data-scope': 'runner-label-status' },
