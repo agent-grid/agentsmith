@@ -88,19 +88,33 @@ type scopedRunner struct {
 // any runner reports (the label picker's options).
 func runnersInScope(fleet []store.RunnerLabelSnapshot, repos, labels []string, selected map[string]bool, groups runnerGroupsInventory) ([]scopedRunner, map[string]bool) {
 	options := map[string]bool{}
-	// A GitHub runner id an agent reported belongs to that runner: another
-	// runner without an id never takes it by name.
+	// A name match stands for one GitHub runner only when nothing else can
+	// be it: no fleet runner reported the member's id, exactly one fleet
+	// runner without an id has that owner and name (a re-registration can
+	// leave an old row with the same name), and the owner is not also a
+	// watched repo's flattened systemd/service slug (owner-repo), which a
+	// repo runner's identity would carry.
 	claimed := map[string]bool{}
+	named := map[[2]string]int{}
 	for _, runner := range fleet {
 		if runner.RunnerID != 0 {
 			claimed[runnerGroupKey(runnerOwner(runner), runner.RunnerID)] = true
+		} else {
+			named[[2]string{runnerOwner(runner), runner.Name}]++
+		}
+	}
+	flattened := map[string]bool{}
+	for _, repos := range groups.watched {
+		for _, repo := range repos {
+			flattened[strings.ReplaceAll(repo, "/", "-")] = true
 		}
 	}
 	var out []scopedRunner
 	for _, runner := range fleet {
 		owner := runnerOwner(runner)
 		member := groups.member(owner, runner.RunnerID, runner.Name)
-		if runner.RunnerID == 0 && member.key != "" && claimed[runnerGroupKey(owner, groups.names[owner][runner.Name])] {
+		if runner.RunnerID == 0 && member.key != "" && (claimed[runnerGroupKey(owner, groups.names[owner][runner.Name])] ||
+			named[[2]string{owner, runner.Name}] != 1 || flattened[owner]) {
 			member = runnerGroupMember{}
 		}
 		known := inventoryLabels(options, runner.Labels)

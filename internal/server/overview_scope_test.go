@@ -76,6 +76,9 @@ func TestOverviewScopedToRunnerGroup(t *testing.T) {
 			fmt.Fprint(w, `{"total_count":0,"runners":[]}`)
 		case strings.HasPrefix(r.URL.Path, "/repos/"):
 			fmt.Fprintf(w, `{"id":100,"full_name":%q,"owner":{"type":"Organization"},"default_branch":"main"}`, strings.TrimPrefix(r.URL.Path, "/repos/"))
+		case r.URL.Path == "/orgs/other/actions/runner-groups":
+			// An owner whose groups are never readable: never verified.
+			w.WriteHeader(http.StatusForbidden)
 		case r.URL.Path == "/orgs/acme/actions/runner-groups":
 			fmt.Fprint(w, `{"total_count":2,"runner_groups":[{"id":1,"name":"ci","inherited":false},{"id":2,"name":"release","inherited":false}]}`)
 		case r.URL.Path == "/orgs/acme/actions/runner-groups/1/runners":
@@ -88,7 +91,7 @@ func TestOverviewScopedToRunnerGroup(t *testing.T) {
 		}
 	}))
 	defer fake.Close()
-	configurePollTest(t, e.srv, fake.URL, "asa_TESTPOLL", []string{"acme/web"})
+	configurePollTest(t, e.srv, fake.URL, "asa_TESTPOLL", []string{"acme/web", "other/api"})
 	if err := e.st.PutSecret(t.Context(), store.SecretGitHubProvisionToken, "asa_TESTPROVISION"); err != nil {
 		t.Fatal(err)
 	}
@@ -117,12 +120,24 @@ func TestOverviewScopedToRunnerGroup(t *testing.T) {
 	if _, err := e.srv.pollCycle(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	// A fleet-wide queue sample: 3 idle runners couldn't take waiting jobs.
+	if err := e.st.AddQueueSample(t.Context(), store.QueueSample{T: e.now().Add(-time.Minute), Waiting: 2, IdleCantTake: 3}, nil); err != nil {
+		t.Fatal(err)
+	}
+	cantTake := func(ov api.Overview) (n int) {
+		for _, p := range ov.Timeseries {
+			if p.IdleCantTake != nil {
+				n = max(n, *p.IdleCantTake)
+			}
+		}
+		return
+	}
 	all := overview("")
 	if all.RunnerScope != nil || all.Runners.Total != 13 || all.Machines.Total != 3 {
 		t.Fatalf("unscoped: %+v %+v %+v", all.RunnerScope, all.Runners, all.Machines)
 	}
-	if online, busy := peak(all); online != 13 || busy != 13 {
-		t.Fatalf("unscoped series peak %v/%v", online, busy)
+	if online, busy := peak(all); online != 13 || busy != 13 || cantTake(all) != 3 {
+		t.Fatalf("unscoped series peak %v/%v, idle can't take %d", online, busy, cantTake(all))
 	}
 
 	matching := decode[api.RunnerLabels](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/runner-labels?runner_groups=acme:1", nil))
@@ -131,7 +146,7 @@ func TestOverviewScopedToRunnerGroup(t *testing.T) {
 	}
 	ci := overview("runner_groups=acme:1")
 	s := ci.RunnerScope
-	if s == nil || !s.Scoped || s.GroupsStatus != "available" || s.SharedMachines != 1 ||
+	if s == nil || !s.Scoped || s.GroupsStatus != "partial" || s.SharedMachines != 1 ||
 		len(s.Groups) != 1 || s.Groups[0].Name != "ci" {
 		t.Fatalf("scope: %+v", s)
 	}
@@ -144,6 +159,12 @@ func TestOverviewScopedToRunnerGroup(t *testing.T) {
 	// build-3's samples count its 5 runners; 2 of them are in ci.
 	if online, busy := peak(ci); online != 10 || busy != 10 {
 		t.Fatalf("scoped series peak %v/%v, want 10/10", online, busy)
+	}
+	// idle_cant_take is known fleet-wide only: never shown as ci's.
+	for _, p := range ci.Timeseries {
+		if p.IdleCantTake != nil {
+			t.Fatalf("scoped series kept fleet-wide idle_cant_take at %v: %d", p.T, *p.IdleCantTake)
+		}
 	}
 	if ci.UtilizationPct == nil || *ci.UtilizationPct != 100 {
 		t.Fatalf("scoped utilization %v", ci.UtilizationPct)
@@ -159,6 +180,40 @@ func TestOverviewScopedToRunnerGroup(t *testing.T) {
 	filtered := overview("repos=acme/web&runner_groups=acme:1")
 	if filtered.Runners.Total != 10 || slices.Contains(filtered.FleetWide, "runners") {
 		t.Fatalf("project + group: %+v %v", filtered.Runners, filtered.FleetWide)
+	}
+	// "other" was never verified: its membership is unknown, so the numbers
+	// stay fleet-wide and say so, never a confirmed 0 of 0.
+	if other := overview("runner_groups=other:1"); other.RunnerScope == nil || other.RunnerScope.Scoped ||
+		other.RunnerScope.GroupsStatus != "partial" || other.Runners.Total != 13 {
+		t.Fatalf("unverified owner: %+v %+v", other.RunnerScope, other.Runners)
+	}
+	// A group a verified owner doesn't have (removed or empty): a real zero.
+	if gone := overview("runner_groups=acme:99"); gone.RunnerScope == nil || !gone.RunnerScope.Scoped ||
+		gone.Runners.Total != 0 || gone.Machines.Total != 0 {
+		t.Fatalf("missing group: %+v %+v %+v", gone.RunnerScope, gone.Runners, gone.Machines)
+	}
+	// Labels alone scope too.
+	if lab := overview("runner_labels=Self-Hosted"); lab.RunnerScope == nil || !lab.RunnerScope.Scoped ||
+		lab.RunnerScope.GroupsStatus != "" || lab.Runners.Total != 13 {
+		t.Fatalf("label scope: %+v %+v", lab.RunnerScope, lab.Runners)
+	}
+	if none := overview("runner_labels=gpu"); none.Runners.Total != 0 || none.Machines.Total != 0 {
+		t.Fatalf("unmatched label: %+v %+v", none.Runners, none.Machines)
+	}
+	for _, bad := range []string{"runner_groups=acme:0", "runner_groups=acme/web:1", "runner_groups=acme:1,",
+		"runner_labels=l0,l1,l2,l3,l4,l5,l6,l7,l8,l9,l10,l11,l12,l13,l14,l15,l16,l17,l18,l19,l20"} {
+		e.mustStatus(http.StatusBadRequest, "GET", "/api/ui/overview?window=1h&"+bad, nil)
+	}
+	// Membership goes stale: the last verified membership still scopes,
+	// with live counts, labelled stale; never 0 of 0.
+	e.advance(2 * runnerGroupRefreshInterval)
+	beat()
+	stale := overview("runner_groups=acme:1")
+	if s := stale.RunnerScope; s == nil || !s.Scoped || s.GroupsStatus != "stale" {
+		t.Fatalf("stale scope: %+v", s)
+	}
+	if want := (api.Counts{Total: 10, Online: 10, Busy: 4}); stale.Runners != want {
+		t.Fatalf("stale runners: %+v, want %+v", stale.Runners, want)
 	}
 }
 
@@ -186,16 +241,36 @@ func TestRunnerGroupMemberByIDOrName(t *testing.T) {
 			t.Errorf("member(%q, %d, %q) = %q, want %q", tc.owner, tc.id, tc.name, got, tc.want)
 		}
 	}
-	// An id another fleet runner reported is never taken by name.
-	fleet := []store.RunnerLabelSnapshot{
-		{MachineID: "m1", Scope: "acme", RunnerID: 7, Name: "renamed", Serving: true, Current: true, Listener: true},
-		{MachineID: "m2", Scope: "acme", Name: "a", Serving: true, Current: true, Listener: true},
-		{MachineID: "m2", Scope: "acme", Name: "b", Serving: true, Current: true, Listener: true},
-		{MachineID: "m3", ServiceHint: "acme", Name: "b", Serving: true, Current: true, Listener: true},
+	// A name match must stand for one GitHub runner (fleet runners below
+	// have no id unless set).
+	inv.members["acme"][10] = runnerGroupMember{key: "acme:1", fresh: true}
+	inv.names["acme"]["c"] = 10
+	inv.members["acme-web"] = map[int64]runnerGroupMember{5: {key: "acme-web:1", fresh: true}}
+	inv.names["acme-web"] = map[string]int64{"w": 5}
+	inv.watched = map[string][]string{"acme": {"acme/web"}}
+	run := func(machine, scope, hint, name string, id int64) store.RunnerLabelSnapshot {
+		return store.RunnerLabelSnapshot{MachineID: machine, Scope: scope, ServiceHint: hint, RunnerID: id, Name: name,
+			Serving: true, Current: true, Listener: true}
 	}
-	inv.watched = map[string][]string{}
-	got := runnerLabelInventory(fleet, nil, nil, map[string]bool{"acme:1": true}, inv)
-	if got.Matching.Total != 3 || got.ByMachine["m1"].Total != 1 || got.ByMachine["m2"].Total != 1 || got.ByMachine["m3"].Total != 1 {
-		t.Fatalf("claimed id or service owner: %+v", got)
+	for _, tc := range []struct {
+		name  string
+		fleet []store.RunnerLabelSnapshot
+		want  int
+	}{
+		{"unique name", []store.RunnerLabelSnapshot{run("m1", "acme", "", "c", 0)}, 1},
+		// The member's id reported by another runner: that runner is it.
+		{"claimed id", []store.RunnerLabelSnapshot{run("m1", "acme", "", "renamed", 7), run("m2", "acme", "", "a", 0)}, 1},
+		// A re-registration's old row, or a service identity, with the same
+		// owner and name: either could be the member, so neither counts.
+		{"two rows, one name", []store.RunnerLabelSnapshot{run("m1", "acme", "", "c", 0), run("m2", "acme", "", "c", 0)}, 0},
+		{"config and service rows", []store.RunnerLabelSnapshot{run("m1", "acme", "", "c", 0), run("m2", "", "acme", "c", 0)}, 0},
+		// "acme-web" is also acme/web's flattened systemd slug.
+		{"flattened repo slug", []store.RunnerLabelSnapshot{run("m1", "acme-web", "", "w", 0)}, 0},
+		{"service owner", []store.RunnerLabelSnapshot{run("m1", "", "acme", "c", 0)}, 1},
+	} {
+		groups := map[string]bool{"acme:1": true, "acme-web:1": true}
+		if got := runnerLabelInventory(tc.fleet, nil, nil, groups, inv).Matching.Total; got != tc.want {
+			t.Errorf("%s: %d matching, want %d", tc.name, got, tc.want)
+		}
 	}
 }

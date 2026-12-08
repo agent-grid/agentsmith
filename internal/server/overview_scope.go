@@ -50,10 +50,14 @@ func (s *Server) overviewRunnerScope(ctx context.Context, now time.Time, repos [
 		slices.SortFunc(info.Groups, func(a, b api.RunnerGroupOption) int { return strings.Compare(a.Key, b.Key) })
 	}
 	scope := &overviewScope{info: info, machines: map[string]int{}}
-	// Without a group inventory nothing is known to be in a group: the
-	// numbers stay fleet-wide and say so, never zeros.
-	if len(f.groups) > 0 && inventory.status == "unavailable" {
-		return scope, nil
+	// Without a verified inventory for every selected group's owner,
+	// membership is unknown, not empty: the numbers stay fleet-wide and say
+	// so, never zeros (§7.3).
+	for key := range f.groups {
+		owner, _, _ := strings.Cut(key, ":")
+		if _, verified := inventory.members[owner]; !verified {
+			return scope, nil
+		}
 	}
 	info.Scoped = true
 	scope.runners, _ = runnersInScope(fleet, repos, f.labels, f.groups, inventory)
@@ -97,12 +101,12 @@ func (sc *overviewScope) machineIDs(in []string) []string {
 }
 
 // counts are the live machine and runner counts in scope, by the rules of
-// the "Matching runners" line: a runner whose membership is not current
-// is neither online nor offline.
+// the unscoped counts (JobFleetCounts): membership is the last verified
+// one, stale or not (runner_scope.groups_status says which), so a stale
+// inventory never turns live runners into zeros.
 func (sc *overviewScope) counts() (machines, runners api.Counts) {
 	type machine struct{ serving, draining, busy bool }
 	seen := map[string]*machine{}
-	unknown := 0
 	for _, r := range sc.runners {
 		m := seen[r.MachineID]
 		if m == nil {
@@ -113,8 +117,6 @@ func (sc *overviewScope) counts() (machines, runners api.Counts) {
 		switch {
 		case r.Draining:
 			runners.Draining++
-		case r.Serving && !r.current:
-			unknown++
 		case r.Serving && r.Listener:
 			runners.Online++
 			if r.Busy {
@@ -126,7 +128,7 @@ func (sc *overviewScope) counts() (machines, runners api.Counts) {
 			}
 		}
 	}
-	runners.Offline = runners.Total - runners.Online - runners.Draining - unknown
+	runners.Offline = runners.Total - runners.Online - runners.Draining
 	for _, m := range seen {
 		machines.Total++
 		switch {
@@ -143,7 +145,7 @@ func (sc *overviewScope) counts() (machines, runners api.Counts) {
 	return machines, runners
 }
 
-// overviewRunnerScoped: the Overview fields a runner filter narrows, out
-// of overviewFleetWide.
+// overviewRunnerScoped: the Overview fields a runner filter narrows (or,
+// for idle_cant_take, nulls), out of overviewFleetWide.
 var overviewRunnerScoped = []string{"machines", "runners", "utilization_pct", "coverage_pct",
-	"timeseries.busy_runners", "timeseries.online_runners", "timeseries.cpu_pct"}
+	"timeseries.busy_runners", "timeseries.online_runners", "timeseries.cpu_pct", "timeseries.idle_cant_take"}

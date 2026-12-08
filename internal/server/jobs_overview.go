@@ -287,6 +287,13 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 		return out, err
 	}
 	queueSeries(out.Timeseries, queue, bucket, queueSampleSpan(settings.PollIntervalS), now)
+	if scoped {
+		// Queue samples record idle_cant_take for the whole fleet only:
+		// under a runner scope it is unknown, never another group's runners.
+		for i := range out.Timeseries {
+			out.Timeseries[i].IdleCantTake = nil
+		}
+	}
 	step(ctx, "queue_series")
 	if status.Configured {
 		// Jobs created before the series (up to 72 h, like live jobs) still
