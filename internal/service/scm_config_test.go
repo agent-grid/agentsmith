@@ -39,6 +39,8 @@ func TestWindowsServiceAccountRefusals(t *testing.T) {
 		{name: "observed runner", runners: []string{"s-1-5-21-1"}, want: "observed runner"},
 		{name: "unknown groups", groupErr: lookupFailed, want: "group memberships"},
 		{name: "unknown runner accounts", runnerErr: lookupFailed, want: "accounts of observed runners"},
+		{name: "stale runner service named", runnerErr: runnerServiceError("actions.runner.acme-web.build-1", "cannot be opened", lookupFailed),
+			want: `could not verify the accounts of observed runners: runner service "actions.runner.acme-web.build-1" cannot be opened`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			err := checkSCMAccount("S-1-5-21-1", func() (bool, bool, error) {
@@ -68,6 +70,8 @@ func TestObservedRunnerCheckFailsClosed(t *testing.T) {
 		{name: "other accounts", runners: []string{"S-1-5-21-2", "S-1-5-18"}},
 		{name: "runner service on the recorded SID", runners: []string{"S-1-5-21-2", "s-1-5-21-1"}, want: "owns an observed runner"},
 		{name: "runner accounts unknown", err: lookupFailed, want: "accounts of observed runners"},
+		{name: "stale runner service named", err: runnerServiceError("actions.runner.acme-web.build-1",
+			"logs on as an account that does not resolve (deleted?)", lookupFailed), want: `runner service "actions.runner.acme-web.build-1" logs on as an account that does not resolve`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			err := checkObservedRunners("S-1-5-21-1", func() ([]string, error) { return tt.runners, tt.err })
@@ -125,13 +129,20 @@ func TestUninstallRefusesTheInstalledExecutable(t *testing.T) {
 	if err := os.Link(installed, linked); err != nil {
 		t.Fatal(err)
 	}
+	// Another name for the installation directory, as an 8.3 short name or a
+	// \\?\ path would be on Windows.
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(install, alias); err != nil {
+		t.Fatal(err)
+	}
 	for _, tt := range []struct {
 		name, executable string
 		refuse           bool
 	}{
 		{"installed binary", installed, true},
 		{"another file in the installation directory", filepath.Join(install, "agentsmith.prev.exe"), true},
-		{"same directory in another case", filepath.Join(filepath.Dir(install), "AGENTSMITH", "agentsmith.exe"), true},
+		{"same directory under another name", filepath.Join(alias, "other.exe"), true},
+		{"directory that cannot be read", filepath.Join(root, "missing", "agentsmith.exe"), true},
 		{"hard link to the installed binary", linked, true},
 		{"verified copy elsewhere", copied, false},
 	} {

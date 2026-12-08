@@ -232,12 +232,12 @@ func observedRunnerAccounts(manager *mgr.Mgr) ([]string, error) {
 		}
 		service, err := openSCMService(manager, name, windows.SERVICE_QUERY_CONFIG)
 		if err != nil {
-			return nil, err
+			return nil, runnerServiceError(name, "cannot be opened", err)
 		}
 		cfg, err := service.Config()
 		service.Close()
 		if err != nil {
-			return nil, err
+			return nil, runnerServiceError(name, "has no readable configuration", err)
 		}
 		if strings.EqualFold(cfg.ServiceStartName, "LocalSystem") {
 			continue
@@ -246,13 +246,13 @@ func observedRunnerAccounts(manager *mgr.Mgr) ([]string, error) {
 		if local, ok := strings.CutPrefix(principal, `.\`); ok {
 			computer, err := windows.ComputerName()
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("the computer name: %w", err)
 			}
 			principal = computer + `\` + local
 		}
 		owner, _, _, err := windows.LookupSID("", principal)
 		if err != nil {
-			return nil, err
+			return nil, runnerServiceError(name, "logs on as an account that does not resolve (deleted?)", err)
 		}
 		accounts = append(accounts, owner.String())
 	}
@@ -272,7 +272,7 @@ func observedListenerAccounts(accounts []string) ([]string, error) {
 		}
 		sid, err := listenerOwner(entry.ProcessID)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("Runner.Listener.exe (pid %d) has no readable owner: %w", entry.ProcessID, err)
 		}
 		if sid != nil {
 			accounts = append(accounts, sid.String())

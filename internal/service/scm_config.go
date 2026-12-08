@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,13 +43,20 @@ func checkSCMAccount(sid string, memberships func() (admin, remoteDesktop bool, 
 	return checkObservedRunners(sid, observed)
 }
 
+// runnerServiceError names the runner service whose account could not be
+// determined, so the operator knows which one to fix or remove. It carries
+// the service name and the Windows error only, never runner data.
+func runnerServiceError(service, problem string, err error) error {
+	return fmt.Errorf("runner service %q %s: %v", service, problem, err)
+}
+
 // checkObservedRunners fails closed when an observed runner uses sid, or when
 // the runner accounts cannot be determined. Install, enroll and uninstall all
 // call it before they change the service, the account or its profile.
 func checkObservedRunners(sid string, observed func() ([]string, error)) error {
 	accounts, err := observed()
 	if err != nil {
-		return errors.New("could not verify the accounts of observed runners")
+		return fmt.Errorf("could not verify the accounts of observed runners: %v", err)
 	}
 	for _, account := range accounts {
 		if strings.EqualFold(account, sid) {
@@ -82,7 +90,15 @@ func localSCMAccount(principal, computer string) (string, bool) {
 // It runs before anything is changed.
 func checkUninstallExecutable(executable, installed string) error {
 	dir := filepath.Dir(installed)
-	inside := strings.EqualFold(filepath.Clean(filepath.Dir(executable)), filepath.Clean(dir))
+	// The directories are compared by file identity, not by path: an 8.3
+	// short name, a \\?\ prefix or a link names the same directory under
+	// another string. A running executable whose directory cannot be read is
+	// treated as inside (fail closed).
+	inside := true
+	if exeDir, err := os.Stat(filepath.Dir(executable)); err == nil {
+		installDir, err := os.Stat(dir)
+		inside = err == nil && os.SameFile(exeDir, installDir)
+	}
 	if !inside {
 		running, errRunning := os.Stat(executable)
 		target, errTarget := os.Stat(installed)
