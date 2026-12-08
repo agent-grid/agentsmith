@@ -14,7 +14,7 @@ import * as ag from '../agent.js';
 import { drainChip } from '../drain.js';
 import { openAddMachine } from '../addmachine.js';
 import { isHighlighted } from '../joined.js';
-import { reservedWords, RESERVED_RULE, machineWaitingWords, idleWords, pressureWords } from '../waiting.js';
+import { reservedWords, RESERVED_RULE, machineWaitingWords, machineWaitingTip } from '../waiting.js';
 import { alertOf, alertKind, alertWords, diskLevel, slowWords } from '../pressure.js';
 import { ordersShort, ordersWords, ordersHelp, poolLabels } from '../consent.js';
 
@@ -132,8 +132,7 @@ function runnersCell(m) {
   const mw = m.waiting;
   const tip = [
     m.runners.reserved > 0 ? `${reservedWords(m.runners.reserved, m.reserved_labels)}. ${RESERVED_RULE}` : null,
-    mw && mw.match_runners ? `${mw.match_runners} of its runners can take jobs waiting now, ${mw.match_busy} busy${(mw.pressure || []).length ? `; it is ${pressureWords({ pressure: mw.pressure, disk_pct: diskPct })} (agent-reported)` : ''}.` : null,
-    ...((mw && mw.idle) || []).map(it => `${idleWords(it)}: can't take the jobs waiting now.`),
+    ...machineWaitingTip(mw, diskPct),
     !mw && m.idle_cant_take > 0 ? `${m.idle_cant_take} idle, can't take the jobs waiting now (labels or repo don't match).` : null,
   ].filter(Boolean).join('\n');
   return h('span', { class: ['status-stack', 'end'], 'data-scope': `runners-notes:${m.id}`, title: tip }, count, notes.map(n => h('span', { class: 'muted small runners-note' }, n)));

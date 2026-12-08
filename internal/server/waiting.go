@@ -344,32 +344,36 @@ func explainGroup(ag *api.WaitingGroup, g routing.Group, runners []routing.Runne
 	}
 	ask := routing.AskOf(g.Labels)
 	ag.Ask = &api.WaitingAsk{OS: ask.OS, Arch: ask.Arch, Labels: nonNil(ask.Extra)}
-	byMachine := map[string]int{} // machine id → index in ag.Matching
-	idle := map[string]int{}      // idle key → index in ag.Idle
+	idle := map[string]int{} // idle key → index in ag.Idle
 	for i, r := range runners {
 		m := hosts[i]
 		why := routing.Explain(r, g)
-		if why.Reason == routing.WhyCanTake {
-			k, ok := byMachine[m.row.ID]
-			if !ok {
+		if why.Reason == routing.WhyCanTake || why.Reason == routing.WhyPossible {
+			list := &ag.Matching
+			if why.Reason == routing.WhyPossible {
+				list = &ag.PossibleMatching
+			}
+			k := slices.IndexFunc(*list, func(x api.WaitingMachine) bool { return x.MachineID == m.row.ID })
+			if k < 0 {
 				p, err := pressureOf(m)
 				if err != nil {
 					return err
 				}
-				k = len(ag.Matching)
-				byMachine[m.row.ID] = k
-				ag.Matching = append(ag.Matching, api.WaitingMachine{MachineID: m.row.ID, Machine: m.row.DisplayName,
+				k = len(*list)
+				*list = append(*list, api.WaitingMachine{MachineID: m.row.ID, Machine: m.row.DisplayName,
 					Pressure: p.codes, DiskPct: p.disk, MemPct: p.mem, SwapUsed: p.swap, LoadPct: p.load})
 			}
-			ag.Matching[k].Runners++
+			(*list)[k].Runners++
 			if r.Busy {
-				ag.Matching[k].Busy++
+				(*list)[k].Busy++
 			}
-			if l := routing.ReservedLabel(r.Labels); l != "" {
-				ag.Matching[k].Reserved++
-				ag.Matching[k].ReservedLabels = addSorted(ag.Matching[k].ReservedLabels, l)
+			if l := routing.ReservedLabel(r.Labels); l != "" && why.Reason == routing.WhyCanTake {
+				(*list)[k].Reserved++
+				(*list)[k].ReservedLabels = addSorted((*list)[k].ReservedLabels, l)
 			}
-			continue
+			if why.Reason == routing.WhyCanTake {
+				continue
+			}
 		}
 		if l := routing.ReservedLabel(r.Labels); why.Reason == routing.WhyPossible && l != "" {
 			i := slices.IndexFunc(ag.ReservedPossible, func(x api.WaitingReserved) bool { return x.MachineID == m.row.ID })
@@ -489,6 +493,12 @@ func machineWaiting(groups []routing.Group, runners []routing.Runner, hosts []ro
 			}
 			continue
 		}
+		if possible {
+			mw.PossibleRunners++
+			if r.Busy {
+				mw.PossibleBusy++
+			}
+		}
 		if r.Busy || possible {
 			continue
 		}
@@ -503,7 +513,7 @@ func machineWaiting(groups []routing.Group, runners []routing.Runner, hosts []ro
 	}
 	for id, mw := range out {
 		sortIdle(mw.Idle)
-		if mw.MatchRunners > 0 {
+		if mw.MatchRunners+mw.PossibleRunners > 0 {
 			for i := range runners {
 				if hosts[i].row.ID == id {
 					p, err := pressureOf(hosts[i])

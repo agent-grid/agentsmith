@@ -409,7 +409,7 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp
 		}
 		ev := mcp.Evidence{WaitS: secondsSince(now, w.oldest), Jobs: ptr(w.n), RunnersAffected: w.n}
 		if g, ok := why[w.group]; ok {
-			ev.Cause, ev.Matching, ev.Idle, ev.ReservedPossible = mcpWaitWhy(g)
+			mcpWaitWhy(g, &ev)
 		}
 		add(mcp.AttentionItem{ID: mcp.KindQueueRising + ":wait:" + shortHash(k.repo+"|"+k.labels), Kind: mcp.KindQueueRising,
 			Severity: sev, Subject: mcp.Subject{Repo: w.repo, Labels: w.labels}, Since: mcp.TimePtr(&w.oldest),
@@ -489,25 +489,27 @@ func rejectedSummary(id, reason string) string {
 	return fmt.Sprintf("The server refuses the agent on machine %s because the agent is too old; upgrade the agent. The machine reports nothing until then.", id)
 }
 
-// mcpWaitWhy is a waiting group's explanation for MCP: codes, ids and
-// numbers; repo, label and reserved-label names cleaned, in their fields.
-func mcpWaitWhy(g api.WaitingGroup) (string, []mcp.WaitMatching, []mcp.WaitIdle, []mcp.WaitReserved) {
-	var matching []mcp.WaitMatching
-	for _, m := range g.Matching {
-		matching = append(matching, mcp.WaitMatching{MachineID: m.MachineID, Runners: m.Runners, Busy: m.Busy,
-			Pressure: nonNil(m.Pressure), Reserved: m.Reserved, ReservedLabels: cleanLabels(m.ReservedLabels),
-			DiskPct: mcp.PctPtr(m.DiskPct), MemPct: mcp.PctPtr(m.MemPct)})
+// mcpWaitWhy fills a waiting group's explanation for MCP into ev: codes,
+// ids and numbers; repo, label and reserved-label names cleaned, in their
+// fields.
+func mcpWaitWhy(g api.WaitingGroup, ev *mcp.Evidence) {
+	machines := func(ms []api.WaitingMachine) []mcp.WaitMatching {
+		var out []mcp.WaitMatching
+		for _, m := range ms {
+			out = append(out, mcp.WaitMatching{MachineID: m.MachineID, Runners: m.Runners, Busy: m.Busy,
+				Pressure: nonNil(m.Pressure), Reserved: m.Reserved, ReservedLabels: cleanLabels(m.ReservedLabels),
+				DiskPct: mcp.PctPtr(m.DiskPct), MemPct: mcp.PctPtr(m.MemPct)})
+		}
+		return out
 	}
-	var idle []mcp.WaitIdle
+	ev.Cause, ev.Matching, ev.PossibleMatching = g.Cause, machines(g.Matching), machines(g.PossibleMatching)
 	for _, it := range g.Idle {
-		idle = append(idle, mcp.WaitIdle{Reason: it.Reason, Runners: it.Runners, OS: it.OS, Arch: it.Arch, Scope: mcp.Clean(it.Scope),
+		ev.Idle = append(ev.Idle, mcp.WaitIdle{Reason: it.Reason, Runners: it.Runners, OS: it.OS, Arch: it.Arch, Scope: mcp.Clean(it.Scope),
 			Missing: cleanLabels(it.Missing), ReservedLabel: mcp.Clean(it.ReservedLabel)})
 	}
-	var possible []mcp.WaitReserved
 	for _, r := range g.ReservedPossible {
-		possible = append(possible, mcp.WaitReserved{MachineID: r.MachineID, Runners: r.Runners, Labels: nonNil(cleanLabels(r.Labels))})
+		ev.ReservedPossible = append(ev.ReservedPossible, mcp.WaitReserved{MachineID: r.MachineID, Runners: r.Runners, Labels: nonNil(cleanLabels(r.Labels))})
 	}
-	return g.Cause, matching, idle, possible
 }
 
 // status0 is the last successful GitHub sync: jobs_slow's data time.

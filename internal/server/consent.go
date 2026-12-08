@@ -200,10 +200,11 @@ func consentFor(ag *api.WaitingGroup, machines []routeMachine, facts map[string]
 		idle, managed, reserved := true, 0, false
 		// Never steer an admin into merging trust between owners: skip a
 		// machine with a runner of another owner's repo, an org runner
-		// (group access unknown) or a runner of unknown scope.
+		// (group access unknown) or a runner of unknown scope; a scope
+		// resolved from a flattened service hint is not a known one.
 		if slices.ContainsFunc(m.runners, func(r routeRunner) bool {
 			ro, name, ok := strings.Cut(strings.ToLower(r.scope), "/")
-			return !ok || name == "" || strings.Contains(name, "/") || !provcmd.ValidRepo(ro+"/"+name) || ro != owner
+			return r.hinted || !ok || name == "" || strings.Contains(name, "/") || !provcmd.ValidRepo(ro+"/"+name) || ro != owner
 		}) {
 			continue
 		}

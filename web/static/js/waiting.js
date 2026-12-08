@@ -110,16 +110,23 @@ const names = ms => {
   return n.length <= 2 ? n.join(' and ') : `${n.slice(0, 2).join(', ')} and ${n.length - 2} more`;
 };
 
-// "2 match, both busy, on mac-1", "1 matches, idle, on mac-1", "none match".
+// "busy", "both busy", "1 idle", "all idle": n runners, busy of them busy.
+const stateWords = (n, busy) => busy === n ? (n === 1 ? 'busy' : n === 2 ? 'both busy' : 'all busy')
+  : busy ? `${n - busy} idle` : (n === 1 ? 'idle' : 'all idle');
+
+// "2 match, both busy, on mac-1", "1 matches, idle, on mac-1", or for org
+// runners only (group access unknown, so possible, never certain): "1 org
+// runner may match, busy, on build-1".
 export function matchWords(g) {
   const ms = (g && g.matching) || [];
   const n = ms.reduce((a, m) => a + m.runners, 0), busy = ms.reduce((a, m) => a + m.busy, 0);
-  if (!n) return g && g.possible ? `none match for sure: ${plural(g.possible, 'org runner', 'org runners')} might` : 'no online runner matches';
-  const verb = n === 1 ? '1 matches' : `${n} match`;
-  let state;
-  if (busy === n) state = n === 1 ? 'busy' : n === 2 ? 'both busy' : 'all busy';
-  else state = busy ? `${n - busy} idle` : (n === 1 ? 'idle' : 'all idle');
-  return `${verb}, ${state}, on ${names(ms)}`;
+  if (!n) {
+    const ps = (g && g.possible_matching) || [];
+    const pn = ps.reduce((a, m) => a + m.runners, 0), pb = ps.reduce((a, m) => a + m.busy, 0);
+    if (pn) return `${plural(pn, 'org runner', 'org runners')} may match, ${stateWords(pn, pb)}, on ${names(ps)}`;
+    return g && g.possible ? `none match for sure: ${plural(g.possible, 'org runner', 'org runners')} might` : 'no online runner matches';
+  }
+  return `${n === 1 ? '1 matches' : `${n} match`}, ${stateWords(n, busy)}, on ${names(ms)}`;
 }
 
 // The one-line cause: "the machine that can take them, mac-1, is 94%
@@ -146,7 +153,9 @@ export function causeWords(g) {
 // whose repo the agent can't read (an observed runner), os and arch for an
 // unknown platform, missing when no label is named. A line never ends on a
 // dangling "registered to", "for" or comma (#197 review).
-const scopeWords = it => it.scope || 'a repo the agent can\'t read';
+// No scope: the agent couldn't read the registration, or it was only a
+// flattened Windows service hint (owner-repo) the server could not resolve.
+const scopeWords = it => it.scope ? `registered to ${it.scope}` : 'registration unknown';
 // "the mac-ci label", "the a and b labels", or the jobs' labels when none
 // is named.
 export function missingWords(it) {
@@ -160,7 +169,7 @@ export function idleWords(it) {
   const what = `${it.runners} idle`;
   const plat = [it.os, it.arch].filter(Boolean).join(' ');
   switch (it.reason) {
-    case 'other_repo': return `${what} ${are} ${plat ? `${plat}, ` : ''}registered to ${scopeWords(it)}`;
+    case 'other_repo': return `${what} ${are} ${plat ? `${plat}, ` : ''}${scopeWords(it)}`;
     case 'wrong_platform': return plat ? `${what} ${are} ${plat}` : `${what} ${are} on another platform`;
     case 'missing_labels': return `${what} ${it.runners === 1 ? "doesn't" : "don't"} have ${missingWords(it)}${plat ? ` (${plat})` : ''}`;
     case 'release_only': return `${what} ${are} kept for releases${it.reserved_label ? ` (${it.reserved_label})` : ''}`;
@@ -171,18 +180,28 @@ export function idleWords(it) {
 
 // Idle entries for words: release-only runners merged into one entry with
 // all their labels, whatever their OS ("2 idle are kept for releases (a,
-// b)").
-export function mergedIdle(list) {
+// b)"). With words (an entry's text), entries that would read the same
+// apart from their count are merged too: the server groups by facts a
+// line may not show (scope for missing labels), and a reason is never
+// listed twice with the same words.
+export function mergedIdle(list, words) {
   const out = [];
   let rel = null;
   for (const it of list || []) {
-    if (it.reason !== 'release_only') { out.push(it); continue; }
+    if (it.reason !== 'release_only') { out.push({ ...it }); continue; }
     if (!rel) out.push(rel = { ...it, os: '', arch: '', labels: [] });
     else rel.runners += it.runners;
     if (it.reserved_label && !rel.labels.includes(it.reserved_label)) rel.labels.push(it.reserved_label);
     rel.reserved_label = rel.labels.join(', ');
   }
-  return out.sort((a, b) => b.runners - a.runners);
+  if (!words) return out.sort((a, b) => b.runners - a.runners);
+  const byText = new Map();
+  for (const it of out) {
+    const k = words({ ...it, runners: 2 });
+    const hit = byText.get(k);
+    if (hit) hit.runners += it.runners; else byText.set(k, it);
+  }
+  return [...byText.values()].sort((a, b) => b.runners - a.runners);
 }
 
 // A matching runner that is release-only is still a match (GitHub gives it
@@ -230,7 +249,7 @@ export function whyLines(g) {
   const lines = [cause && g.cause === 'saturated' ? `${matchWords(g)}. ${cause[0].toUpperCase()}${cause.slice(1)}` : [matchWords(g), cause].filter(Boolean).join('; ')];
   const reserved = reservedMatchWords(g);
   if (reserved) lines.push(reserved);
-  const idle = mergedIdle(g.idle).map(idleWords);
+  const idle = mergedIdle(g.idle, idleWords).map(idleWords);
   if (idle.length) lines.push(idle.join(' · '));
   return lines;
 }
@@ -259,7 +278,7 @@ export function tileWords(w) {
 // releases".
 export function tileIdleWords(w) {
   const g = fleetGroups(w)[0];
-  const idle = mergedIdle(g && g.idle);
+  const idle = mergedIdle(g && g.idle, shortIdle);
   const n = idle.reduce((a, it) => a + it.runners, 0);
   if (!n) return null;
   return `${plural(n, 'idle runner', 'idle runners')} can't take them: ${idle.map(shortIdle).join(' · ')}`;
@@ -279,11 +298,28 @@ export function machineWaitingWords(mw) {
     const state = busy === n ? (n === 1 ? 'busy' : n === 2 ? 'both busy' : 'all busy') : `${n - busy} idle`;
     return nb(`${n} ${n === 1 ? 'matches' : 'match'} the waiting jobs, ${state}`);
   }
-  const idle = mergedIdle(mw.idle);
+  if (mw.possible_runners) {
+    const n = mw.possible_runners;
+    return nb(`${plural(n, 'org runner', 'org runners')} may match the waiting jobs, ${stateWords(n, mw.possible_busy || 0)}`);
+  }
+  const idle = mergedIdle(mw.idle, machineWhy);
   if (!idle.length) return null;
   const n = idle.reduce((a, x) => a + x.runners, 0);
   const head = `${n} idle can't take the waiting jobs`;
   return nb(idle.length > 1 ? head : `${head}: ${machineWhy(idle[0])}`);
+}
+
+// A Machines row's tip lines for Machine.waiting, in full: its runners that
+// match (with the machine's agent-reported pressure), its org runners that
+// may match, and each idle entry. diskPct: the machine's latest disk %.
+export function machineWaitingTip(mw, diskPct) {
+  if (!mw) return [];
+  const press = (mw.pressure || []).length ? `; it is ${pressureWords({ pressure: mw.pressure, disk_pct: diskPct })} (agent-reported)` : '';
+  return [
+    mw.match_runners ? `${mw.match_runners} of its runners can take jobs waiting now, ${mw.match_busy} busy${press}.` : null,
+    mw.possible_runners ? `${plural(mw.possible_runners, 'org runner', 'org runners')} may take jobs waiting now (group access unknown), ${mw.possible_busy || 0} busy${mw.match_runners ? '' : press}.` : null,
+    ...(mw.idle || []).map(it => `${idleWords(it)}: can't take the jobs waiting now.`),
+  ].filter(Boolean);
 }
 
 // Why one machine's idle runners can't take the waiting jobs, after "N idle
@@ -291,7 +327,7 @@ export function machineWaitingWords(mw) {
 function machineWhy(it) {
   const plat = [it.os, it.arch].filter(Boolean).join(' ');
   switch (it.reason) {
-    case 'other_repo': return it.scope ? `registered to ${it.scope}` : 'for an unknown repo';
+    case 'other_repo': return scopeWords(it);
     case 'wrong_platform': return plat ? `they are ${plat}` : 'another platform';
     case 'missing_labels': return `they need ${missingWords(it)}`;
     case 'release_only': return 'kept for releases';
@@ -300,14 +336,14 @@ function machineWhy(it) {
 }
 
 // One idle entry, short, for the Busy runners tile: "4 registered to
-// acme/api", "2 without the mac-ci label", "2 are Linux X64", "2 kept for
+// acme/api", "5 Linux without the mac-ci label", "2 are Linux X64", "2 kept for
 // releases", "1 org runner, access unknown".
 export function shortIdle(it) {
   const n = it.runners, plat = [it.os, it.arch].filter(Boolean).join(' ');
   switch (it.reason) {
-    case 'other_repo': return `${n} registered to ${it.scope || 'an unknown repo'}`;
+    case 'other_repo': return it.scope ? `${n} registered to ${it.scope}` : `${n} whose registration is unknown`;
     case 'wrong_platform': return plat ? `${n} ${n === 1 ? 'is' : 'are'} ${plat}` : `${n} on another platform`;
-    case 'missing_labels': return `${n} without ${missingWords(it)}`;
+    case 'missing_labels': return `${n}${it.os ? ` ${it.os}` : ''} without ${missingWords(it)}`;
     case 'release_only': return `${n} kept for releases`;
     default: return `${plural(n, 'org runner', 'org runners')}, access unknown`;
   }

@@ -21,6 +21,14 @@
 //                  has three observed idle size-s runners and takes no
 //                  runner orders: they can't take the jobs.
 //
+//   ?mock=orgbusy  #274: two acme/web jobs ask for [self-hosted, gpu]. The
+//                  only runner with gpu is build-1's org runner (acme),
+//                  busy: "1 org runner may match, busy, on build-1". Idle:
+//                  five Linux and one macOS acme/web runner without gpu
+//                  (one line each, never twice the same words), one kept
+//                  for releases, and win-1's runner whose flattened service
+//                  scope did not resolve ("registration unknown").
+//
 // classify() is the mock server's stand-in for internal/routing.Classify
 // and Explain; the dashboard itself never matches labels.
 import { suggestedSize, releaseLane } from './labels.js';
@@ -28,7 +36,8 @@ import { suggestedSize, releaseLane } from './labels.js';
 export const WAITING_MODE = 'waiting';
 export const SATURATED_MODE = 'saturated';
 export const LABELS_MODE = 'labels';
-export const WAITING_MODES = [WAITING_MODE, SATURATED_MODE, LABELS_MODE];
+export const ORG_BUSY_MODE = 'orgbusy';
+export const WAITING_MODES = [WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE];
 
 const S = 1000, MIN = 60 * S, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const GiB = 1024 ** 3;
@@ -169,6 +178,12 @@ export function classify(runners, jobs) {
     out.matching = []; out.idle = [];
     for (const r of runners) {
       const why = explain(r, g);
+      if (why.reason === 'org_runner') {
+        const pm = out.possible_matching || (out.possible_matching = []);
+        let m = pm.find(x => x.machine_id === r.machine_id);
+        if (!m) pm.push(m = { machine_id: r.machine_id, machine: r.machine || r.machine_id, runners: 0, busy: 0, ...(r.pressure || { pressure: [] }) });
+        m.runners++; if (r.busy) m.busy++;
+      }
       if (why.reason === 'can_take') {
         let m = out.matching.find(x => x.machine_id === r.machine_id);
         if (!m) out.matching.push(m = { machine_id: r.machine_id, machine: r.machine || r.machine_id, runners: 0, busy: 0, ...(r.pressure || { pressure: [] }) });
@@ -204,7 +219,12 @@ export function classify(runners, jobs) {
         mw.pressure = (r.pressure && r.pressure.pressure) || [];
         continue;
       }
-      if (r.busy || whys.includes('org_runner')) continue;
+      if (whys.includes('org_runner')) {
+        mw.possible_runners = (mw.possible_runners || 0) + 1; if (r.busy) mw.possible_busy = (mw.possible_busy || 0) + 1;
+        if (!mw.match_runners) mw.pressure = (r.pressure && r.pressure.pressure) || [];
+        continue;
+      }
+      if (r.busy) continue;
       const against = fleet.find(g => eq(r.scope || '', g.repo) || eq(r.scope || '', g.repo.split('/')[0])) || fleet[0];
       addIdle(mw.idle, idleOf(explain(r, against), r));
     }
@@ -243,6 +263,32 @@ const ARM = ['self-hosted', 'Linux', 'ARM64'];
 const host = (name, os, arch, cpu, cores, mem) => ({ hostname: name, os, arch, cpu_model: cpu, cores, mem_total: mem * GiB, kernel: os === 'darwin' ? 'Darwin 24.6.0' : '6.8.0-49-generic', uptime_s: 3 * 86400, agent_version: 'v0.4.0', runs_as_root: false });
 
 const FIXTURES = {
+  orgbusy: () => {
+    const WANT = ['self-hosted', 'gpu'];
+    const web = (machine, name, labels, busy = false) => ({ machine, name, scope: 'acme/web', labels, busy });
+    return {
+      WANT, LANE_REPO: 'acme/web', WAITING_NAMES: ['gpu-test'],
+      MACHINES: [
+        { id: 'm_orgb00000000001', display_name: 'build-1', host: host('build-1', 'linux', 'amd64', 'AMD EPYC 7B13', 8, 32) },
+        { id: 'm_orgb00000000002', display_name: 'build-2', host: host('build-2', 'linux', 'amd64', 'AMD EPYC 7B13', 16, 64) },
+        { id: 'm_orgb00000000003', display_name: 'mac-1', host: host('mac-1', 'darwin', 'arm64', 'Apple M2', 8, 16) },
+        { id: 'm_orgb00000000004', display_name: 'release-1', host: host('release-1', 'linux', 'amd64', 'AMD EPYC 7B13', 4, 8) },
+        { id: 'm_orgb00000000005', display_name: 'win-1', host: host('win-1', 'windows', 'amd64', 'AMD EPYC 7B13', 4, 16) },
+      ],
+      RUNNERS: [
+        { machine: 0, name: 'build-1-gpu', scope: 'acme', labels: [...LNX, 'gpu'], busy: true },
+        ...[1, 2, 3, 4, 5].map(i => web(1, `build-2-c${i}`, LNX)),
+        web(2, 'mac-1-a1', MAC),
+        web(3, 'release-1-r1', [...LNX, 'acme-release']),
+        // A flattened service scope the server could not resolve: no scope.
+        { machine: 4, name: 'win-1-a1', scope: '', labels: ['self-hosted', 'Windows', 'X64'], busy: false },
+      ],
+      RUNNING: [[0, 'acme/web', 'CI', 'gpu-test', WANT, 1300, 1250]],
+      WAITING_AGES_S: [760, 410],
+      EPISODES: [[15 * MIN, 0, 2, 8]],
+      ROUTING: () => [['CI', 'gpu-test', WANT]],
+    };
+  },
   labels: () => {
     const WANT = ['self-hosted', 'linux', 'x64', 'large'];
     return {
@@ -414,7 +460,7 @@ export function addConsent(w, hosts) {
 }
 
 export function useFixture(mode) {
-  const name = mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE ? 'labels' : 'waiting';
+  const name = mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : 'waiting';
   if (current === name) return;
   current = name;
   FX = FIXTURES[name]();

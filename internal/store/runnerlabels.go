@@ -52,3 +52,26 @@ func (s *Store) RunnerLabelSnapshots(ctx context.Context, now time.Time) ([]Runn
 	}
 	return out, rows.Err()
 }
+
+// ResolvedWindowsRunners is the Windows service runners whose flattened
+// hint the store resolves to a repo (windowsServiceRunners' checks: a fresh
+// GitHub row, Windows, a name GitHub lists once, one fleet machine
+// reporting it), keyed by machine id and root hash. The one resolver for
+// the Runner labels page, job attribution and routing.
+func (s *Store) ResolvedWindowsRunners(ctx context.Context, now time.Time) (map[[2]string]string, error) {
+	rows, err := s.DB.QueryContext(ctx, windowsServiceRunners(windowsFleetScope)+`
+		SELECT machine_id, root_hash, repo FROM resolved`, windowsEvidenceArgs(now)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[[2]string]string{}
+	for rows.Next() {
+		var machine, root, repo string
+		if err := rows.Scan(&machine, &root, &repo); err != nil {
+			return nil, err
+		}
+		out[[2]string{machine, root}] = repo
+	}
+	return out, rows.Err()
+}

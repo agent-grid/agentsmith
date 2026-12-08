@@ -45,7 +45,7 @@ console.log([
 		"2 match, both busy, on mac-1. The machine that can take them is 94% disk-full and swapping",
 		"4 idle are Linux ARM64, registered to acme/api · 2 idle don't have the mac-ci label (macOS ARM64) · 2 idle are kept for releases (acme-release, mac-release)",
 		"acme/web's 7 waiting need macOS · mac-ci: 2 match, both busy, on mac-1, which is 94% disk-full and swapping",
-		"8 idle runners can't take them: 4 registered to acme/api · 2 without the mac-ci label · 2 kept for releases",
+		"8 idle runners can't take them: 4 registered to acme/api · 2 macOS without the mac-ci label · 2 kept for releases",
 		"no online runner matches",
 		"2 match, 1 idle, on mac-1",
 		"2 match, both busy, on mac-1",
@@ -141,12 +141,94 @@ console.log(w.idleWords({ reason: "missing_labels", runners: 2, missing: ["mac-c
 process.exit(0);`)
 	want := strings.Join([]string{
 		"ok",
-		"1 idle is macOS ARM64, registered to a repo the agent can't read",
-		"1 registered to an unknown repo",
-		"1 idle can't take the waiting jobs: for an unknown repo",
+		"1 idle is macOS ARM64, registration unknown",
+		"1 whose registration is unknown",
+		"1 idle can't take the waiting jobs: registration unknown",
 		"4 idle are Linux ARM64, registered to acme/api",
 		"4 registered to acme/api",
 		"2 idle don't have the mac-ci label (macOS ARM64)",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// #274: a busy org runner that is the only match reads as a possible match
+// on its machine, never "no online runner matches"; idle reasons never
+// repeat in the same words; an unresolved flattened scope reads as unknown.
+func TestWaitingOrgBusyWords(t *testing.T) {
+	got := runJS(t, `const w = await import("./js/waiting.js");
+const g = { repo: "acme/web", labels: ["self-hosted", "gpu"], jobs: 2, eligible: 0, eligible_busy: 0, possible: 1, cause: "org_only",
+  ask: { os: "", arch: "", labels: ["gpu"] },
+  possible_matching: [{ machine_id: "m_1", machine: "build-1", runners: 1, busy: 1, pressure: [] }],
+  idle: [
+    { reason: "missing_labels", runners: 3, os: "Linux", arch: "X64", scope: "acme/web", missing: ["gpu"] },
+    { reason: "missing_labels", runners: 2, os: "Linux", arch: "X64", scope: "acme", missing: ["gpu"] },
+    { reason: "missing_labels", runners: 1, os: "macOS", arch: "ARM64", missing: ["gpu"] },
+    { reason: "release_only", runners: 1, os: "Linux", arch: "X64", reserved_label: "acme-release" },
+    { reason: "other_repo", runners: 1, os: "Windows", arch: "X64" },
+  ] };
+const ov = { jobs: 2, groups: [g] };
+console.log([
+  w.tileWords(ov),
+  w.tileIdleWords(ov),
+  ...w.whyLines(g),
+  w.matchWords({ ...g, possible_matching: [{ machine: "build-1", runners: 2, busy: 1 }] }),
+  w.machineWaitingWords({ match_runners: 0, match_busy: 0, possible_runners: 1, possible_busy: 1, pressure: [], idle: [] }),
+  w.machineWaitingWords({ match_runners: 0, match_busy: 0, pressure: [], idle: g.idle.slice(0, 3) }),
+].join("\n"));
+// Visible idle text never lists the same words twice.
+for (const words of [w.tileIdleWords(ov), w.whyLines(g)[1]]) {
+  const parts = words.replace(/^[^:]*: /, "").split(" · ").map(p => p.replace(/^\d+ /, ""));
+  if (new Set(parts).size !== parts.length) console.log("repeated: " + words);
+}`)
+	want := strings.Join([]string{
+		"acme/web's 2 waiting need gpu: 1 org runner may match, busy, on build-1",
+		"8 idle runners can't take them: 5 Linux without the gpu label · 1 macOS without the gpu label · 1 kept for releases · 1 whose registration is unknown",
+		"1 org runner may match, busy, on build-1",
+		"5 idle don't have the gpu label (Linux X64) · 1 idle doesn't have the gpu label (macOS ARM64) · 1 idle is kept for releases (acme-release) · 1 idle is Windows X64, registration unknown",
+		"2 org runners may match, 1 idle, on build-1",
+		"1 org runner may match the waiting jobs, busy",
+		"6 idle can't take the waiting jobs: they need the gpu label",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// ?mock=orgbusy: the mock server tells the #274 story the same way.
+func TestMockOrgBusy(t *testing.T) {
+	got := runJS(t, mockPrelude+`
+const w = await import("./js/waiting.js");
+const ov = await handle("GET", "/api/ui/overview?window=24h", null, "orgbusy");
+console.log(w.tileWords(ov.waiting));
+console.log(w.tileIdleWords(ov.waiting));
+const ms = await handle("GET", "/api/ui/machines", null, "orgbusy");
+const b1 = ms.items.find(m => m.display_name === "build-1").waiting;
+console.log(w.machineWaitingWords(b1));
+console.log(w.machineWaitingTip(b1).join("|"));`)
+	want := strings.Join([]string{
+		"acme/web's 2 waiting need gpu: 1 org runner may match, busy, on build-1",
+		"8 idle runners can't take them: 5 Linux without the gpu label · 1 macOS without the gpu label · 1 whose registration is unknown · 1 kept for releases",
+		"1 org runner may match the waiting jobs, busy",
+		"1 org runner may take jobs waiting now (group access unknown), 1 busy.",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Review of #275: a machine whose only part in the wait is an org runner
+// gets a tip line, with its pressure, like a matching one.
+func TestMachineWaitingTipOrgRunner(t *testing.T) {
+	got := runJS(t, `const w = await import("./js/waiting.js");
+console.log(w.machineWaitingTip({ match_runners: 0, match_busy: 0, possible_runners: 1, possible_busy: 1, pressure: ["disk_full"], idle: [] }, 94.2).join("|"));
+console.log(w.machineWaitingTip({ match_runners: 2, match_busy: 2, possible_runners: 2, possible_busy: 0, pressure: [], idle: [{ reason: "release_only", runners: 1, reserved_label: "acme-release" }] }).join("|"));
+console.log(w.machineWaitingTip(null).length);`)
+	want := strings.Join([]string{
+		"1 org runner may take jobs waiting now (group access unknown), 1 busy; it is 94% disk-full (agent-reported).",
+		"2 of its runners can take jobs waiting now, 2 busy.|2 org runners may take jobs waiting now (group access unknown), 0 busy.|1 idle is kept for releases (acme-release): can't take the jobs waiting now.",
+		"0",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

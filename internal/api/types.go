@@ -532,7 +532,10 @@ type WaitingGroup struct {
 	ReservedPossible []WaitingReserved `json:"reserved_possible,omitempty"`
 	Cause            string            `json:"cause,omitempty"`
 	Matching         []WaitingMachine  `json:"matching,omitempty"`
-	Idle             []WaitingIdle     `json:"idle,omitempty"`
+	// PossibleMatching: per machine, the online org runners that match
+	// (possible only: group access unknown) and how many are busy.
+	PossibleMatching []WaitingMachine `json:"possible_matching,omitempty"`
+	Idle             []WaitingIdle    `json:"idle,omitempty"`
 	// Consent: idle online machines that could host runners for this group
 	// (platform fits, no reserved runner, not under pressure, under the
 	// managed-runner limit) but don't take runner orders for its repo and
@@ -637,10 +640,14 @@ type WaitingIdle struct {
 // none, grouped as in WaitingGroup.idle against the oldest waiting group
 // each is registered for (else the oldest).
 type MachineWaiting struct {
-	MatchRunners int           `json:"match_runners"`
-	MatchBusy    int           `json:"match_busy"`
-	Pressure     []string      `json:"pressure"`
-	Idle         []WaitingIdle `json:"idle"`
+	MatchRunners int `json:"match_runners"`
+	MatchBusy    int `json:"match_busy"`
+	// PossibleRunners: org runners that match some group (possible only),
+	// PossibleBusy of them busy. Omitted when 0.
+	PossibleRunners int           `json:"possible_runners,omitempty"`
+	PossibleBusy    int           `json:"possible_busy,omitempty"`
+	Pressure        []string      `json:"pressure"`
+	Idle            []WaitingIdle `json:"idle"`
 }
 
 // Machine alert kinds (MachineAlert.kind), the same codes as MCP
