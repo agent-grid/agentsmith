@@ -106,10 +106,6 @@ func TestAdminObserveWritesAgentState(t *testing.T) {
 // requests → error reply and agent.json untouched.
 func TestAdminRefusalsLeaveStateUnchanged(t *testing.T) {
 	f := newAdminFixture(t)
-	file := filepath.Join(f.root, "file")
-	if err := os.WriteFile(file, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
 	valid := config.Observed{Root: f.root, Name: "build-1-release", ID: 1234}
 	with := func(change func(*config.Observed)) string {
 		entry := valid
@@ -124,9 +120,8 @@ func TestAdminRefusalsLeaveStateUnchanged(t *testing.T) {
 		{"non-admin client", observeRequest(valid), false, "elevated administrator or SYSTEM"},
 		{"relative root", with(func(e *config.Observed) { e.Root = "runners/build-1" }), true, "absolute"},
 		{"unclean root", with(func(e *config.Observed) { e.Root = f.root + "/../build-1-release" }), true, "absolute, clean"},
-		{"missing root", with(func(e *config.Observed) { e.Root = filepath.Join(f.root, "absent") }), true, "existing directory"},
-		{"file root", with(func(e *config.Observed) { e.Root = file }), true, "existing directory"},
-		{"root inside state dir", with(func(e *config.Observed) { e.Root = f.home }), true, "state directory"},
+		{"root is the state dir", with(func(e *config.Observed) { e.Root = f.home }), true, "state directory"},
+		{"root inside state dir, absent", with(func(e *config.Observed) { e.Root = filepath.Join(f.home, "runners", "x") }), true, "state directory"},
 		{"empty name", with(func(e *config.Observed) { e.Name = " " }), true, "--name"},
 		{"long name", with(func(e *config.Observed) { e.Name = strings.Repeat("n", 257) }), true, "--name"},
 		{"negative id", with(func(e *config.Observed) { e.ID = -1 }), true, "--id"},
@@ -151,6 +146,37 @@ func TestAdminRefusalsLeaveStateUnchanged(t *testing.T) {
 		if strings.Contains(line, f.root) || strings.Contains(line, f.home) {
 			t.Fatalf("log line leaks a path: %q", line)
 		}
+	}
+}
+
+// Observe exists for runners the agent cannot read: a root it cannot even
+// stat (EACCES under a 0700 home of another user) or that is not there yet
+// is accepted; only the state-dir check refuses.
+func TestObserveAcceptsUnreadableRoot(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can stat through a mode 000 directory")
+	}
+	f := newAdminFixture(t)
+	locked := filepath.Join(filepath.Dir(f.root), "locked")
+	root := filepath.Join(locked, "runner")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0700) })
+	if _, err := os.Stat(root); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("fixture: stat = %v, want a permission error", err)
+	}
+	absent := filepath.Join(f.root, "not-yet")
+	for _, r := range []string{root, absent} {
+		if reply := f.serve(t, observeRequest(config.Observed{Root: r, Name: "build-1"}), true); !reply.OK {
+			t.Fatalf("%s refused: %s", filepath.Base(r), reply.Error)
+		}
+	}
+	if cfg, err := config.Load(f.home); err != nil || len(cfg.Observe) != 3 {
+		t.Fatalf("entries = %+v, %v", cfg.Observe, err)
 	}
 }
 

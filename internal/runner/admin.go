@@ -70,10 +70,10 @@ func validateObserve(home string, entry config.Observed) error {
 	if !filepath.IsAbs(entry.Root) || filepath.Clean(entry.Root) != entry.Root {
 		return cliutil.Usagef("observe ROOT must be an absolute, clean path")
 	}
-	if info, err := os.Stat(entry.Root); err != nil || !info.IsDir() {
-		return cliutil.Usagef("observe ROOT must be an existing directory the agent account can see")
-	}
-	if home != "" && within(physicalRoot(home), physicalRoot(entry.Root)) {
+	// No existence check: observe exists for runners whose files the agent
+	// cannot read, often not even stat. The state-dir check is lexical for
+	// the same reason; only the agent's own home is resolved.
+	if home != "" && (within(home, entry.Root) || within(physicalRoot(home), entry.Root)) {
 		return cliutil.Usagef("observe ROOT must not be inside the agent's state directory")
 	}
 	return nil
