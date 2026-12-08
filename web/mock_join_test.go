@@ -30,7 +30,7 @@ const { handle } = await import("./js/mock.js");
 const created = await handle("POST", "/api/ui/join-tokens", { kind: "short" }, "empty");
 if (created.windows !== "ok" || !created.powershell_command.includes(created.token) || !created.powershell_short_command.includes("/join/" + created.token.slice(4) + ".ps1")) throw new Error("Windows commands must share the invitation");
 for (const command of [created.powershell_command, created.powershell_short_command]) {
-  for (const required of ["HttpWebRequest", "AllowAutoRedirect=$false", "$c -ne 200", "ReadToEnd()", "ContentLength", "& ([scriptblock]::Create($body))", "$Host.UI.WriteErrorLine("]) {
+  for (const required of ["HttpWebRequest", "AllowAutoRedirect=$false", "$c -ne 200", "ReadToEnd()", "ContentLength", "& ([scriptblock]::Create($body))", "$Host.UI.WriteErrorLine(", "LanguageMode -ne 'FullLanguage'"]) {
     if (!command.includes(required)) throw new Error("Windows checked fetch missing: " + required);
   }
   if (command.includes(" -Join ") || command.includes("| iex")) throw new Error("Unsupported Windows invocation");

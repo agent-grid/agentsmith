@@ -1937,8 +1937,9 @@ export function mockPowerShellCommand(url, token, short) {
   const notServed = short
     ? 'agentsmith: the join link was not served as a complete HTTP 200 response'
     : 'agentsmith: install.ps1 was not served as a complete HTTP 200 response';
+  const languageGuard = "if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { Write-Warning 'agentsmith: this PowerShell session is restricted (constrained language mode); the installer needs an unrestricted elevated PowerShell'; $global:LASTEXITCODE=1; return }; ";
   const gone = short ? "if ($c -eq 404) { $e+=': it may have expired, been used or been revoked' }; " : '';
-  let cmd = "& { $ErrorActionPreference='Stop'; $body=$null; $c=0; try { $r=[Net.HttpWebRequest][Net.WebRequest]::Create('" + target + "'); $r.AllowAutoRedirect=$false; $r.Timeout=10000; $r.ReadWriteTimeout=30000; ";
+  let cmd = "& { $ErrorActionPreference='Stop'; " + languageGuard + "$body=$null; $c=0; try { $r=[Net.HttpWebRequest][Net.WebRequest]::Create('" + target + "'); $r.AllowAutoRedirect=$false; $r.Timeout=10000; $r.ReadWriteTimeout=30000; ";
   if (plain) cmd += '$r.Proxy=$null; ';
   cmd += "$p=$r.GetResponse(); try { $c=[int]$p.StatusCode; if ($c -ne 200) { throw 'HTTP status' }; $s=[IO.StreamReader]::new($p.GetResponseStream(),[Text.UTF8Encoding]::new($false),$false); try { $t=$s.ReadToEnd() } finally { $s.Dispose() }; if ($p.ContentLength -ge 0 -and [Text.Encoding]::UTF8.GetByteCount($t) -ne $p.ContentLength) { throw 'Incomplete download' }; $body=$t } finally { $p.Dispose() } } "
     + "catch { $body=$null; $x=$_.Exception; while ($x -and $x -isnot [Net.WebException]) { $x=$x.InnerException }; $e='" + notServed + "'; "

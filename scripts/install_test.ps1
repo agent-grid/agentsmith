@@ -363,6 +363,7 @@ Assert ($capturedSettings.Token -ceq 'asc_testtesttesttest') 'captured source pr
     function Get-Service { return 'test service' }
     function Invoke-TestAgent {
         $global:LASTEXITCODE = 0
+        if ($env:AGENTSMITH_JOIN_TOKEN) { $script:agentSawToken = $true }
         if ($args[0] -eq 'join') { return $script:testState }
         if ($args[0] -eq 'upgrade') { $script:upgraded = $true; return }
         throw 'unexpected agent operation'
@@ -399,7 +400,12 @@ Assert ($capturedSettings.Token -ceq 'asc_testtesttesttest') 'captured source pr
     $NonInteractive = $true
     $env:AGENTSMITH_NONINTERACTIVE = '1'
     $script:promptAvailable = $false
+    $script:agentSawToken = $false
     Assert ((Install-Agent) -eq 0 -and $promptCount -eq 1) 'existing token prompted'
+    Assert (-not $agentSawToken) 'the agent commands inherited the join token from the environment'
+    Assert ($env:AGENTSMITH_JOIN_TOKEN -ceq 'asj_TESTTOKEN') 'the caller lost its AGENTSMITH_JOIN_TOKEN'
+    $script:testState = 'enrolled'
+    Assert ((Install-Agent) -eq 0 -and -not $agentSawToken -and $env:AGENTSMITH_JOIN_TOKEN -ceq 'asj_TESTTOKEN') 'upgrade inherited the join token'
     Write-Output "PASS: $checks installer checks on PowerShell $($PSVersionTable.PSVersion) (no installation performed)"
 } finally {
     $env:AGENTSMITH_BASE_URL = $savedBase

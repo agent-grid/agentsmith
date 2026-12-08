@@ -1573,9 +1573,9 @@ type JoinTokenResponse struct {
 	// it fetches <public_url>/install.ps1 without redirects and, after a
 	// complete HTTP 200, runs it with the token in AGENTSMITH_JOIN_TOKEN.
 	PowerShellCommand string `json:"powershell_command,omitempty"`
-	// PowerShellShortCommand (kind short only):
-	// Fetches <public_url>/join/<code>.ps1 without redirects and executes
-	// a scriptblock only after a complete HTTP 200 response.
+	// PowerShellShortCommand (kind short only) fetches
+	// <public_url>/join/<code>.ps1 without redirects and runs it as one
+	// script block only after a complete HTTP 200 response.
 	PowerShellShortCommand string `json:"powershell_short_command,omitempty"`
 }
 

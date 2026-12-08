@@ -257,6 +257,8 @@ function Invoke-Enrollment([string]$Executable, [string]$Action, [string]$Origin
 
 function Install-Agent {
     $stage = $null
+    $environmentToken = $null
+    $tokenTaken = $false
     $oldTLS = [Net.ServicePointManager]::SecurityProtocol
     $step = 'check the installation'
     try {
@@ -272,6 +274,11 @@ function Install-Agent {
         }
 
         $settings = Get-InstallerSettings $scriptSource
+        # Read once, then out of the environment until the end: the agent
+        # commands started below would inherit it. Enrollment gets it on stdin.
+        $environmentToken = $env:AGENTSMITH_JOIN_TOKEN
+        $env:AGENTSMITH_JOIN_TOKEN = $null
+        $tokenTaken = $true
         $uri = $settings.Uri
         $origin = $settings.Origin
         $AllowHttp = $settings.AllowHttp
@@ -363,6 +370,7 @@ function Install-Agent {
         return 1
     } finally {
         [Net.ServicePointManager]::SecurityProtocol = $oldTLS
+        if ($tokenTaken) { $env:AGENTSMITH_JOIN_TOKEN = $environmentToken }
         if ($stage -and [IO.Directory]::Exists($stage)) {
             try {
                 Assert-ProtectedInstallPath $stage

@@ -417,6 +417,9 @@ function platformCommandBox(res, req, windows) {
   return h('div', { class: 'am-cmd' },
     kit.commandBox({ text: main, label: 'Copy command', id: 'jt-command', title }),
     h('div', { class: 'small muted am-line' }, usageLine(req.uses || 1, req.ttl_minutes || DEFAULT_TTL)),
+    // The visible start of the PowerShell line is the same for every
+    // invitation, so say what the whole line does.
+    windows ? h('div', { class: 'small muted am-line' }, 'Downloads the installer from this dashboard and runs it only after a complete download.') : null,
     full);
 }
 

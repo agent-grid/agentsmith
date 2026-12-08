@@ -72,8 +72,8 @@ func newShortCode() (string, error) {
 // isJoinPath reports whether a request path belongs to the join route in any
 // shape (any letter case, extra slashes, dot segments, a trailing slash).
 // Such requests never reach the ServeMux, whose path cleaning would answer
-// 301, and are logged as /join/[redacted]. Only the exact lower-case
-// /join/<code> can serve a script; every other shape gets the 404.
+// 301, and are logged as /join/[redacted]. Only the exact /join/<code> and
+// /join/<code>.ps1 can serve a script; every other shape gets the 404.
 func isJoinPath(p string) bool {
 	p = strings.ToLower(p)
 	trimmed := strings.TrimLeft(p, "/")

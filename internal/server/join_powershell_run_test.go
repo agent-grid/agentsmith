@@ -43,7 +43,8 @@ func TestPowerShellCommandText(t *testing.T) {
 		}
 		for kind, cmd := range map[string]string{"short": short, "full": full} {
 			for _, want := range []string{
-				"$ErrorActionPreference='Stop'", "[Net.HttpWebRequest][Net.WebRequest]::Create('", "$r.AllowAutoRedirect=$false",
+				"& { $ErrorActionPreference='Stop'; if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { Write-Warning 'agentsmith: ",
+				"[Net.HttpWebRequest][Net.WebRequest]::Create('", "$r.AllowAutoRedirect=$false",
 				"$r.Timeout=10000", "$r.ReadWriteTimeout=30000", "$c=[int]$p.StatusCode; if ($c -ne 200) { throw",
 				"$t=$s.ReadToEnd()", "GetByteCount($t) -ne $p.ContentLength", "& ([scriptblock]::Create($body))",
 				"$e='agentsmith: Can''t reach the dashboard at " + u + ". ", "$e='agentsmith: this machine does not trust the TLS certificate of " + u + "'",
@@ -166,7 +167,7 @@ type psRun struct {
 func runPowerShell(t *testing.T, host, cmd string) psRun {
 	t.Helper()
 	marker := filepath.Join(t.TempDir(), "ran")
-	after := "; [Console]::Out.WriteLine('after exit=' + $LASTEXITCODE + ' token=' + $env:AGENTSMITH_JOIN_TOKEN)"
+	after := "; Write-Output ('after exit=' + $LASTEXITCODE + ' token=' + $env:AGENTSMITH_JOIN_TOKEN)" // a cmdlet: a restricted session allows no .NET call
 	c := exec.Command(host, "-NoProfile", "-NonInteractive", "-Command", "$global:LASTEXITCODE=0; "+cmd+after)
 	c.Env = append(os.Environ(), "AS_MARKER="+marker, "AGENTSMITH_JOIN_TOKEN=asj_PREVIOUS", "NO_COLOR=1")
 	var stdout, stderr bytes.Buffer
@@ -339,6 +340,26 @@ func TestPowerShellCommandRuns(t *testing.T) {
 			s := scriptServer(t, false, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(script)) })
 			for kind, cmd := range psForms(s.URL, code, token) {
 				wantFailure(name+" "+kind+" "+what, runPowerShell(t, host, cmd), failed)
+			}
+		}
+		// A restricted session (constrained language mode) allows no .NET
+		// call: one warning line, nothing fetched, nothing of the command.
+		fetched := false
+		restricted := scriptServer(t, false, func(w http.ResponseWriter, r *http.Request) { fetched = true; serve(w, r) })
+		for kind, cmd := range psForms(restricted.URL, code, token) {
+			r := runPowerShell(t, host, "$ExecutionContext.SessionState.LanguageMode='ConstrainedLanguage'; "+cmd)
+			const warning = "WARNING: agentsmith: this PowerShell session is restricted (constrained language mode); the installer needs an unrestricted elevated PowerShell"
+			// Windows PowerShell wraps a warning at the console width.
+			if r.ran || fetched || r.stderr != "" || !strings.Contains(strings.Join(strings.Fields(r.stdout), " "), warning) {
+				t.Fatalf("%s %s in a restricted session: ran=%v fetched=%v stderr=%q stdout=%q", name, kind, r.ran, fetched, r.stderr, r.stdout)
+			}
+			if r.exit != "1" || r.token != "asj_PREVIOUS" {
+				t.Fatalf("%s %s in a restricted session: $LASTEXITCODE=%q AGENTSMITH_JOIN_TOKEN=%q", name, kind, r.exit, r.token)
+			}
+			for _, secret := range []string{pathCode(code), token, "HttpWebRequest", "At line:"} {
+				if strings.Contains(r.stdout, secret) {
+					t.Fatalf("%s %s in a restricted session repeats the command (%q): %s", name, kind, secret, r.stdout)
+				}
 			}
 		}
 	}

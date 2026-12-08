@@ -126,6 +126,13 @@ func (s *Server) distStamp(name string) fileStamp {
 //     with a StreamReader and not copied into a memory buffer.
 //   - It never calls exit, so a pasted line cannot close the user's shell; a
 //     failure sets $LASTEXITCODE to 1.
+//   - psLanguageGuard comes first: a session an administrator has restricted
+//     (constrained language mode) allows no .NET call at all, neither the
+//     fetch nor $Host.UI, and would answer with a raw error that quotes part
+//     of this line. Write-Warning is a cmdlet, works there, and prints only
+//     its text.
+const psLanguageGuard = "if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { Write-Warning 'agentsmith: this PowerShell session is restricted (constrained language mode); the installer needs an unrestricted elevated PowerShell'; $global:LASTEXITCODE=1; return }; "
+
 func powerShellCommand(publicURL, token string, short bool) string {
 	if !psLineSafe(publicURL) || !psLineSafe(token) {
 		return ""
@@ -139,7 +146,7 @@ func powerShellCommand(publicURL, token string, short bool) string {
 		notServed = "agentsmith: the join link was not served as a complete HTTP 200 response"
 		gone = "if ($c -eq 404) { $e+=': it may have expired, been used or been revoked' }; "
 	}
-	cmd := "& { $ErrorActionPreference='Stop'; $body=$null; $c=0; try { $r=[Net.HttpWebRequest][Net.WebRequest]::Create('" + u + "'); $r.AllowAutoRedirect=$false; $r.Timeout=10000; $r.ReadWriteTimeout=30000; "
+	cmd := "& { $ErrorActionPreference='Stop'; " + psLanguageGuard + "$body=$null; $c=0; try { $r=[Net.HttpWebRequest][Net.WebRequest]::Create('" + u + "'); $r.AllowAutoRedirect=$false; $r.Timeout=10000; $r.ReadWriteTimeout=30000; "
 	if plain {
 		cmd += "$r.Proxy=$null; "
 	}
