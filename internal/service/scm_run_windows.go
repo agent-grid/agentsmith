@@ -29,17 +29,20 @@ const scmJoinEnrolledElsewhere uint32 = 101
 const bootstrapPipePrefix = `\\.\pipe\agentsmith-join-`
 
 type agentHandler struct {
-	run  func(context.Context, func()) error
-	join func(context.Context, string, bool, io.Reader) error
+	run   func(context.Context, func()) error
+	join  func(context.Context, string, bool, io.Reader) error
+	admin func(context.Context) error
 }
 
-func RunAgentService(run func(context.Context, func()) error, join func(context.Context, string, bool, io.Reader) error) error {
+// RunAgentService runs the agent under SCM. admin serves elevated
+// `runner observe` and `runner list` requests (SPEC.md §3.6) while it runs.
+func RunAgentService(run func(context.Context, func()) error, join func(context.Context, string, bool, io.Reader) error, admin func(context.Context) error) error {
 	isService, err := svc.IsWindowsService()
 	if err != nil {
 		return err
 	}
 	if isService {
-		return svc.Run(scmAgent, agentHandler{run: run, join: join})
+		return svc.Run(scmAgent, agentHandler{run: run, join: join, admin: admin})
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -61,7 +64,7 @@ func (h agentHandler) Execute(args []string, requests <-chan svc.ChangeRequest, 
 		}
 		switch {
 		case len(args) == 1:
-			done <- runSCMAgent(ctx, ready, h.run)
+			done <- runSCMAgent(ctx, ready, h.run, h.admin)
 		case len(args) == 4 && strings.HasPrefix(args[1], bootstrapPipePrefix):
 			ready() // accept stop while enrollment is running
 			done <- h.bootstrap(ctx, args[1], args[2], args[3] == "allow-http")

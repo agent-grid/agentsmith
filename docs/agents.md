@@ -555,6 +555,19 @@ gh api --paginate "repos/$REPO/actions/runners" \
 
 Expect your runner, named like `linux-x64-1`, with `"status": "online"`, the default GitHub platform labels, and its configured role. For the canary, verify that the dedicated ordinary runner is the only match for its `canary-*` label among repository-visible runners, including organization runners.
 
+### Windows: name a runner this agent only watches [admin]
+
+On Windows the agent's state belongs to the agent account, and an elevated prompt cannot write it directly. From an elevated PowerShell (or as SYSTEM), with the `agentsmith-agent` service running, `runner observe` hands the entry to the agent service, which checks it and writes it as the agent account:
+
+```powershell
+# [admin] elevated PowerShell; the agent service writes the entry
+& "$env:ProgramFiles\agentsmith\agentsmith.exe" runner observe C:\runners\build-1-release --name build-1-release --repo acme/web --id 1234
+# [admin] read-only, answered by the agent service
+& "$env:ProgramFiles\agentsmith\agentsmith.exe" runner list
+```
+
+The root must be an existing directory outside the agent home. The agent picks the entry up on its next discovery pass. It never starts, stops or changes the observed runner or its service. With the service stopped the command fails with `start the agentsmith-agent service, or run as the agent account`. A non-elevated account other than the agent account is refused.
+
 ## 7. Prove that a job runs on it [admin]
 
 Agent Smith ships a canary workflow, [`.github/workflows/selfhosted-canary.yml`](../.github/workflows/selfhosted-canary.yml). It takes one required string input, `runner_label`, and targets literal `self-hosted` plus that exact label. It prints the OS, architecture, CPU count and memory, then `canary ok`. It uses no secrets and no token permissions. GitHub writes the runner name and machine name into its log, another reason to keep runners off public repos.

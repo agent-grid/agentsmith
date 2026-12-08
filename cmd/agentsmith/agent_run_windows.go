@@ -2,12 +2,13 @@ package main
 
 import (
 	"github.com/agent-grid/agentsmith/internal/agent"
+	"github.com/agent-grid/agentsmith/internal/runner"
 	"github.com/agent-grid/agentsmith/internal/service"
 )
 
 func runAgent(args []string) error {
 	if len(args) == 1 && args[0] == "run" {
-		return service.RunAgentService(agent.Run, agent.JoinService)
+		return service.RunAgentService(agent.Run, agent.JoinService, runner.ServeAdminPipe)
 	}
 	return agent.Main(args)
 }

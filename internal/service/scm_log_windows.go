@@ -13,7 +13,7 @@ import (
 
 const serviceLogLimit = 10 << 20
 
-func runSCMAgent(ctx context.Context, ready func(), run func(context.Context, func()) error) error {
+func runSCMAgent(ctx context.Context, ready func(), run func(context.Context, func()) error, admin func(context.Context) error) error {
 	home, err := config.Home()
 	if err != nil {
 		return err
@@ -32,6 +32,15 @@ func runSCMAgent(ctx context.Context, ready func(), run func(context.Context, fu
 	previous := log.Writer()
 	log.SetOutput(output)
 	defer log.SetOutput(previous)
+	if admin != nil {
+		adminCtx, stopAdmin := context.WithCancel(ctx)
+		defer stopAdmin()
+		go func() {
+			if err := admin(adminCtx); err != nil && adminCtx.Err() == nil {
+				log.Print("admin pipe stopped: ", err)
+			}
+		}()
+	}
 	err = run(ctx, ready)
 	if err != nil {
 		log.Print(err)

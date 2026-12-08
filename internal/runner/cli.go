@@ -45,17 +45,21 @@ func Main(args []string) error {
 		if flags.NArg() != 0 {
 			return cliutil.Usagef("usage: agentsmith runner list [--json]")
 		}
-		cfg, err := config.Load(home)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		var runners []api.LocalRunner
+		var local []Local
+		if routed, err := adminRoute(); err != nil {
+			return err
+		} else if routed {
+			reply, err := callAdminService(adminRequest{Op: adminList})
+			if err != nil {
+				return err
+			}
+			runners, local = reply.Runners, fromAPI(reply.Runners)
+		} else if runners, local, err = localRunners(context.Background(), home); err != nil {
 			return err
 		}
-		processes, err := ListProcesses(context.Background())
-		if err != nil {
-			return errors.New("runner discovery failed: `ps` did not run; check that ps is on PATH")
-		}
-		local := Snapshot(home, cfg, processes)
 		if *asJSON {
-			return cliutil.WriteJSON(os.Stdout, api.List[api.LocalRunner]{Items: ToAPI(local)})
+			return cliutil.WriteJSON(os.Stdout, api.List[api.LocalRunner]{Items: runners})
 		}
 		PrintTable(os.Stdout, home, local)
 		return nil
@@ -217,18 +221,17 @@ func observe(home string, args []string) error {
 	if err != nil {
 		return err
 	}
-	key := physicalRoot(root)
-	record := config.Observed{Root: root, Name: *name, Repo: *repo, ID: *id}
-	return config.Update(home, func(cfg *config.Config) error {
-		for i := range cfg.Observe {
-			if physicalRoot(cfg.Observe[i].Root) == key {
-				cfg.Observe[i] = record
-				return nil
-			}
+	entry := config.Observed{Root: root, Name: *name, Repo: *repo, ID: *id}
+	if routed, err := adminRoute(); err != nil {
+		return err
+	} else if routed {
+		if _, err := callAdminService(adminRequest{Op: adminObserve, Observe: &entry}); err != nil {
+			return err
 		}
-		cfg.Observe = append(cfg.Observe, record)
+		fmt.Println("the agentsmith-agent service added the observe entry; the agent picks it up on its next discovery pass")
 		return nil
-	})
+	}
+	return applyObserve(home, entry)
 }
 
 // validObserveScope accepts no scope, a repository runner's owner/repo, or an
