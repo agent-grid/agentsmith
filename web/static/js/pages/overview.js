@@ -73,7 +73,7 @@ export async function load(ctx) {
   const sel = await projects.selection(ctx);
   const labelSel = labels.selection(ctx, sel.repos);
   const [ov, machines] = await Promise.all([
-    api.overview(ui.windowOf(ctx, '24h', OVERVIEW_WINDOWS), sel.repos),
+    api.overview(ui.windowOf(ctx, '24h', OVERVIEW_WINDOWS), sel.repos, labelSel.selected, labelSel.groups),
     api.machines().then(r => r.items || [], () => null),
   ]);
   // A machine with a drain has its own Draining row: its stopped runners
@@ -594,7 +594,16 @@ function runnersChart(ctx, d, win, fw = () => null) {
   const bucket = durWords(stepS);
   const box = h('div');
   const fmtT = t => new Date(t).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
-  const filterNote = fw() ? h('span', { class: 'muted small', 'data-scope': 'chart-fleet-wide' }, 'Runners and CPU: ', projects.fleetWide(), ' · jobs: filtered') : null;
+  const rs = d.runner_scope;
+  let filterNote = null;
+  if (rs) {
+    const shared = rs.shared_machines;
+    filterNote = h('span', { class: 'muted small', 'data-scope': 'chart-runner-scope' }, 'Runners and CPU: ', fw(),
+      rs.scoped ? h('span', { title: 'Samples are per machine: past buckets count the machines hosting these runners now, clipped to how many of them each hosts.' },
+        ' · by current membership', shared ? ` · ${shared} shared machine${shared > 1 ? 's' : ''} clipped` : '') : null);
+  } else if (fw()) {
+    filterNote = h('span', { class: 'muted small', 'data-scope': 'chart-fleet-wide' }, 'Runners and CPU: ', projects.fleetWide(), ' · jobs: filtered');
+  }
   // Under the header, so the header (legend, View data) stays one line.
   const keptNote = short ? h('div', { class: 'muted small samples-kept-line', 'data-scope': 'chart-samples-7d' },
     `The last 7 days: ${SAMPLES_KEPT}.`) : null;
@@ -737,10 +746,28 @@ function recentTable(jobs) {
   ], jobs, { rowKey: j => `job:${j.id}` });
 }
 
+const SCOPE_STATUS = { partial: 'incomplete', stale: 'stale' };
+// The scope of the runner numbers under a runner filter: "in self-hosted-ci",
+// or "fleet-wide" when no group inventory is known.
+export function runnerScopeTag(rs) {
+  if (!rs) return null;
+  if (!rs.scoped) {
+    return h('span', { class: 'fleet-wide', 'data-scope': 'runner-scope', title: 'Runner group inventory is unavailable, so these numbers are the whole fleet, not the selected groups.' },
+      'fleet-wide · groups unavailable');
+  }
+  const names = [...(rs.groups || []).map(g => g.name || g.key), ...(rs.labels || [])];
+  const words = names.length > 2 ? `${names.length} filters` : names.join(' · ');
+  const status = SCOPE_STATUS[rs.groups_status];
+  return h('span', { class: 'fleet-wide', 'data-scope': 'runner-scope',
+    title: `Only runners in ${names.join(', ')} and the machines hosting them.${status ? ` Group membership is ${status}: the last verified membership is used.` : ''}` },
+  `in ${words}${status ? ` · ${status}` : ''}`);
+}
+
 export function view(ctx, data) {
   const { ov: d, machines, details, sel, labelSel } = data;
-  // Machine numbers can't be split by project: labelled while a filter is on.
-  const fw = () => (sel && sel.repos.length ? projects.fleetWide() : null);
+  // Machine numbers can't be split by project: labelled while a filter is
+  // on. A runner filter scopes them: the tag names the scope instead.
+  const fw = () => runnerScopeTag(d.runner_scope) || (sel && sel.repos.length ? projects.fleetWide() : null);
   const main = ctx.main;
   const win = d.window || ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS);
   const ls = liveState(d);
@@ -751,7 +778,8 @@ export function view(ctx, data) {
   if (filters) main.appendChild(filters);
   const labelStatus = labels.status(ctx, labelSel);
   if (labelStatus) main.appendChild(labelStatus);
-  const matching = labels.summary(labelSel, d.waiting);
+  const matching = labels.summary(labelSel, d.waiting, d.runner_scope?.scoped
+    ? 'The machine, runner and utilization figures and the runners chart cover these runners; job figures keep their project or fleet scope.' : undefined);
   if (matching) main.appendChild(matching);
 
   // First run: nothing to show yet, so one line and the next step.

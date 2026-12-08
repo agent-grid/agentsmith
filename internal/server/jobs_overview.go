@@ -81,9 +81,13 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	filter, ok := parseRunnerFilter(w, r)
+	if !ok {
+		return
+	}
 	ctx, done := s.withSteps(r.Context(), "overview "+window)
 	defer done()
-	out, err := s.computeOverview(ctx, window, d, repos...)
+	out, err := s.computeOverviewScoped(ctx, window, d, filter, repos...)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -102,6 +106,12 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 // are kept 7 days (SPEC.md §5.2). They are then exactly the 7-day answer,
 // never padded with zeros or empty buckets for the older part.
 func (s *Server) computeOverview(ctx context.Context, window string, d time.Duration, repos ...string) (api.Overview, error) {
+	return s.computeOverviewScoped(ctx, window, d, runnerFilter{}, repos...)
+}
+
+// computeOverviewScoped is computeOverview under a runner filter: its
+// runner numbers cover the runners in scope (overviewScope).
+func (s *Server) computeOverviewScoped(ctx context.Context, window string, d time.Duration, filter runnerFilter, repos ...string) (api.Overview, error) {
 	var out api.Overview
 	now := s.requestNow(ctx)
 	from := now.Add(-d)
@@ -110,6 +120,14 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 	samples, err := s.jobSamples(ctx, sfrom, now)
 	if err != nil {
 		return out, err
+	}
+	scope, err := s.overviewRunnerScope(ctx, now, repos, filter)
+	if err != nil {
+		return out, err
+	}
+	scoped := scope != nil && scope.info.Scoped
+	if scoped {
+		samples = scope.samples(samples)
 	}
 	step(ctx, "samples")
 	records, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now, Repos: repos})
@@ -137,6 +155,9 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 	if err != nil {
 		return out, err
 	}
+	if scoped {
+		machinesSeen = scope.machineIDs(machinesSeen)
+	}
 	intervals, err := s.Store.DrainIntervals(ctx, sfrom, now)
 	if err != nil {
 		return out, err
@@ -163,12 +184,21 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 	if err != nil {
 		return out, err
 	}
+	if scoped {
+		machines, runners = scope.counts()
+	}
 	step(ctx, "fleet_counts")
 
 	out = api.Overview{Window: window, SampleWindow: sampleWindow, Machines: machines, Runners: runners, GitHub: status,
 		Recent: jobItems(recent), Running: jobItems(running), QueueTrend: []api.QueueDay{}}
 	if len(repos) > 0 {
 		out.Repos, out.FleetWide = repos, overviewFleetWide
+		if scoped {
+			out.FleetWide = slices.DeleteFunc(slices.Clone(overviewFleetWide), func(f string) bool { return slices.Contains(overviewRunnerScoped, f) })
+		}
+	}
+	if scope != nil {
+		out.RunnerScope = scope.info
 	}
 	// Where job history starts: the windows offered (90d once it reaches
 	// back 60 days, decided fleet-wide) and the "job history starts" note
@@ -247,7 +277,10 @@ func (s *Server) computeOverview(ctx context.Context, window string, d time.Dura
 	if err != nil {
 		return out, err
 	}
-	out.Waiting, out.Runners.Reserved = wait.now, wait.reserved
+	out.Waiting = wait.now
+	if !scoped {
+		out.Runners.Reserved = wait.reserved
+	}
 	step(ctx, "waiting")
 	queue, err := s.Store.QueueSamples(ctx, sfrom.Add(-queueSampleSpanMax), now, repos...)
 	if err != nil {
