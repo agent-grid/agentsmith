@@ -51,6 +51,7 @@ export function writeState(st) {
   try {
     if (!Object.keys(st.dismissed).length && !st.collapsed) localStorage.removeItem(STORE_KEY);
     else localStorage.setItem(STORE_KEY, JSON.stringify(st));
+    mem = null; // storage works (again): it is the source of truth
   } catch {
     mem = copy(st); // storage off: kept for this page load
   }

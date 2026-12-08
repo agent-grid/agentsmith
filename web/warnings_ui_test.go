@@ -175,3 +175,30 @@ console.log("dismissed kept: " + !byKey(s, "warnings:dismiss:a") + " " + !!byKey
 		t.Fatalf("got %q", got)
 	}
 }
+
+// Storage full: setItem throws, removeItem works. Restoring the last
+// dismissal removes the key and the row comes back; the in-memory copy
+// never outlives a successful write.
+func TestWarningsStorageFull(t *testing.T) {
+	got := runJS(t, fakeDOM+`
+const local = new Map();
+let full = true;
+globalThis.localStorage = { getItem: k => local.get(k) ?? null, setItem(k, v) { if (full) throw new Error("QuotaExceededError"); local.set(k, v); }, removeItem: k => local.delete(k) };
+const w = await import("./js/warnings.js");
+const all = n => [n, ...(n.kids || []).flatMap(all)];
+const byKey = (root, k) => all(root).find(n => n.attrs && n.attrs["data-key"] === k);
+const items = [{ key: "a", kind: "warn", what: "A" }, { key: "b", kind: "fail", what: "B" }];
+let s = w.section(items, { repaint() {} });
+byKey(s, "warnings:dismiss:a").listeners.click[0]();
+s = w.section(items, { repaint() {} });
+const hidden = !byKey(s, "warnings:dismiss:a");
+byKey(s, "warnings:show-dismissed").listeners.click[0]();
+s = w.section(items, { repaint() {} });
+byKey(s, "warnings:restore:a").listeners.click[0]();
+s = w.section(items, { repaint() {} });
+console.log("hidden " + hidden + ", restored " + !!byKey(s, "warnings:dismiss:a"));
+`)
+	if got != "hidden true, restored true" {
+		t.Fatalf("got %q", got)
+	}
+}

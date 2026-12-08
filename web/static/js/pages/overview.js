@@ -753,6 +753,9 @@ export function view(ctx, data) {
   if (setup) main.appendChild(setup);
 
   if (d.machines.total === 0 && !ls.live.length && !recent.length && !outsideProviders(d).length) {
+    // No Warnings section on this page: the inventory notice stays a line.
+    const notice = labels.groupNoticeItem(labelSel);
+    if (notice) main.appendChild(h('div', { class: 'statusline', role: 'status' }, notice.what));
     main.appendChild(h('section', { class: 'panel' }, d.github.configured
       ? kit.emptyState({ text: 'No machines yet.', action: { label: 'Add machine', href: ADD_MACHINE_HREF, icon: 'plus', primary: true } })
       : kit.emptyState({ text: 'GitHub is not connected.', action: { label: 'Connect GitHub', href: CONNECT_HREF, icon: 'plug', primary: true } })));

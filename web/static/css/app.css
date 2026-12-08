@@ -463,16 +463,15 @@ tr.cap-fleet .cap-pool strong { font-weight: 600; }
 .warnings-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 32px; }
 .warnings-head h2 { margin: 0; font-size: 13px; font-weight: 600; }
 .warnings-head .spacer { flex: 1; }
-.warnings-head .btn.ghost { margin-left: 0; }
+.warnings .btn.ghost { margin-left: 0; }
 .warnings-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px; margin-left: -4px; border: 0; border-radius: var(--as-radius); background: transparent; color: var(--as-text); font: inherit; cursor: pointer; }
 span.warnings-toggle { cursor: default; color: var(--as-text-muted); }
 button.warnings-toggle:hover { background: var(--as-surface-2); }
-button.warnings-toggle:focus-visible { outline: 2px solid var(--as-text); outline-offset: 2px; }
 .warnings-toggle .chev { display: inline-flex; color: var(--as-text-muted); transition: transform .12s ease; }
 .warnings-toggle .chev.open { transform: rotate(90deg); }
 .warnings-sum { color: var(--as-text-muted); font-size: 12px; }
 .warnings-rows { border-top: 1px solid var(--as-border); }
-.warnings .warn-dismiss { width: 26px; height: 26px; padding: 4px; }
+.warnings .btn.warn-dismiss { width: 28px; height: 28px; padding: 4px; }
 .warnings-dismissed { border-top: 1px dashed var(--as-border); }
 .attention-item.dismissed .att-what, .attention-item.dismissed .att-meta { color: var(--as-text-muted); }
 .attention-item.dismissed .att-shape { color: var(--as-text-muted); }
@@ -587,7 +586,7 @@ tr.not-serving:hover > td:not(.keep-contrast), tr.not-serving:focus-within > td:
   [data-scope="runner-label-status"] { flex-wrap: wrap; }
   [data-scope="runner-label-status"] .btn { min-height: 44px; }
   .warnings .btn, .warnings-toggle { min-height: 44px; }
-  .warnings .warn-dismiss { width: 44px; height: 44px; }
+  .warnings .btn.warn-dismiss { width: 44px; height: 44px; }
   .warnings-sum { flex-basis: 100%; order: 5; }
   .page-head { position: relative; gap: 8px; }
   .page-head > .spacer { flex-basis: 100%; height: 0; }
