@@ -192,3 +192,79 @@ func TestWindowsBinaryHashIsCached(t *testing.T) {
 		t.Fatal("a restored Windows dist is not offered")
 	}
 }
+
+// What decides whether the Windows command is offered, and what the served
+// script carries: each check has a case that only it refuses.
+func TestWindowsOfferChecks(t *testing.T) {
+	e, _ := joinEnv(t)
+	windowsDist(t, e)
+	installer, err := os.ReadFile("../../scripts/install.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A long token has the full command and no short link.
+	long := e.joinToken(api.JoinTokenRequest{})
+	if long.Windows != api.WindowsInstallOK || long.PowerShellCommand == "" || long.PowerShellShortCommand != "" || long.ShortCommand != "" {
+		t.Fatalf("long token: windows=%q, short PowerShell command present=%v", long.Windows, long.PowerShellShortCommand != "")
+	}
+	if !strings.Contains(long.PowerShellCommand, "$env:AGENTSMITH_JOIN_TOKEN='"+long.Token+"'") || !strings.Contains(long.PowerShellCommand, "/install.ps1'") {
+		t.Fatal("the full command does not hand over this token")
+	}
+	short := e.shortCode(api.JoinTokenRequest{})
+	if !strings.Contains(short.PowerShellShortCommand, "/join/"+pathCode(short.Token)+".ps1'") || strings.Contains(short.PowerShellShortCommand, short.Token) {
+		t.Fatal("the short command does not fetch this code's link")
+	}
+	p := "/join/" + pathCode(short.Token) + ".ps1"
+
+	// An installer that is listed in checksums.txt and intact, but cannot
+	// carry the presets, is not offered and not served.
+	replace := func(script string) {
+		t.Helper()
+		amd, arm := "fake amd64 executable", "fake arm64 executable"
+		manifest := sum([]byte(script)) + "  install.ps1\n" + sum([]byte(amd)) + "  agentsmith-windows-amd64.exe\n" + sum([]byte(arm)) + "  agentsmith-windows-arm64.exe\n"
+		writeDist(t, e.srv.Cfg.DataDir, map[string]string{"install.ps1": script, "checksums.txt": manifest})
+		e.resetJoinLimits()
+	}
+	text := strings.ReplaceAll(string(installer), "\r\n", "\n")
+	for what, script := range map[string]string{
+		"no level marker":              strings.Replace(text, "# agentsmith-installer-level: 3\n", "#\n", 1),
+		"an older level":               strings.Replace(text, "# agentsmith-installer-level: 3\n", "# agentsmith-installer-level: 2\n", 1),
+		"no base URL marker on line 2": strings.Replace(text, "# @@BASE_URL@@\n", "# base url\n", 1),
+		"the marker inside other text": strings.Replace(text, "# @@BASE_URL@@\n", "# see @@BASE_URL@@ below\n", 1),
+		"no Install-Agent tail":        strings.TrimSuffix(text, "$global:LASTEXITCODE = $result\n"),
+	} {
+		if script == text {
+			t.Fatalf("%s: the installer text did not change", what)
+		}
+		replace(script)
+		if got := e.srv.windowsInstallState(); got != api.WindowsInstallerOutdated {
+			t.Fatalf("%s: windows=%q, want %q", what, got, api.WindowsInstallerOutdated)
+		}
+		if r, _ := e.raw("GET", p, nil); r.StatusCode != http.StatusNotFound {
+			t.Fatalf("%s: served with %d", what, r.StatusCode)
+		}
+	}
+	replace(text)
+	if r, _ := e.raw("GET", p, nil); r.StatusCode != http.StatusOK || e.srv.windowsInstallState() != api.WindowsInstallOK {
+		t.Fatal("the intact installer is not served again")
+	}
+
+	// Plain HTTP reaches the installer as a preset, and only for http.
+	for u, plain := range map[string]bool{"https://example.com": false, "http://build-1.example.com:7878": true, "http://[fd00::1]:7878": true} {
+		out, err := renderJoinPowerShell(installer, u, psTestCode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := strings.TrimSuffix(strings.SplitN(string(out), "\n", 3)[1], "\r")
+		want := "# AGENTSMITH_BASE_URL='" + u + "/dl'; as_preset_join='" + u + "'"
+		if plain {
+			want += "; as_preset_allow_http=1"
+		}
+		if want += "; as_preset_token='" + psTestCode + "'"; line != want {
+			t.Fatalf("preset line for %s:\n got %s\nwant %s", u, line, want)
+		}
+		if w := psLoggedWord(string(out)); w != "" {
+			t.Fatalf("the served script for %s contains %q", u, w)
+		}
+	}
+}

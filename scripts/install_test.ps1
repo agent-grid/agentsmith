@@ -58,6 +58,25 @@ Assert ($capturedSettings.Token -ceq 'asc_testtesttesttest') 'captured source pr
         $body = $instrumented.Replace("`n", $newline)
         & ([scriptblock]::Create($body))
     }
+    # PowerShell writes a script that names certain APIs to its event log, with
+    # everything in it. The served installer, whose line 2 holds the code, must
+    # not be one of them. A code of this run's own tells its events from older ones.
+    do {
+        $logCode = 'asc_' + -join (1..16 | ForEach-Object { 'abcdefghijklmnopqrstuvwxyz234567'[(Get-Random -Maximum 32)] })
+    } while ($logCode -match 'emit')
+    $served = ($servedLines -join "`n").Replace('asc_testtesttesttest', $logCode)
+    Assert ($served.Contains("as_preset_token='$logCode'")) 'the log check lost its code'
+    & ([scriptblock]::Create($served))
+    $logName = if ($PSVersionTable.PSEdition -eq 'Core') { 'PowerShellCore/Operational' } else { 'Microsoft-Windows-PowerShell/Operational' }
+    $logged = $null
+    try {
+        Start-Sleep -Milliseconds 800
+        $logged = @(Get-WinEvent -LogName $logName -FilterXPath '*[System[EventID=4104]]' -MaxEvents 300 -ErrorAction Stop |
+            Where-Object { $_.Message.Contains($logCode) }).Count
+    } catch {
+        Write-Output "note: the $logName event log cannot be read here; the installer's event-log check was skipped"
+    }
+    if ($null -ne $logged) { Assert ($logged -eq 0) 'PowerShell wrote the served installer, with its join code, to the event log' }
     $settings = Settings $full
     Assert ($settings.Token -ceq 'asc_testtesttesttest' -and $settings.Origin -ceq 'https://example.com') 'HTTPS presets lost'
     $http = "# AGENTSMITH_BASE_URL='http://example.com/dl'; as_preset_join='http://example.com'; as_preset_allow_http=1; as_preset_token='asc_testtesttesttest'"
@@ -237,10 +256,22 @@ Assert ($capturedSettings.Token -ceq 'asc_testtesttesttest') 'captured source pr
                 $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::ASCII)
                 $request = $reader.ReadLine()
                 while ($reader.ReadLine()) { }
-                $body = $files[($request -split ' ')[1]]
+                # An entry is the body, or @{ Status; Location; Declared; Body } for a
+                # redirect or a Content-Length that differs from what is sent.
+                $entry = $files[($request -split ' ')[1]]
                 $status = '200 OK'
+                $extra = ''
+                $body = $entry
+                $declared = $null
+                if ($entry -is [hashtable]) {
+                    $body = $entry.Body
+                    if ($entry.Status) { $status = $entry.Status }
+                    if ($entry.Location) { $extra = "Location: $($entry.Location)`r`n" }
+                    $declared = $entry.Declared
+                }
                 if ($null -eq $body) { $status = '404 Not Found'; $body = [byte[]]@() }
-                $head = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $status`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n")
+                if ($null -eq $declared) { $declared = $body.Length }
+                $head = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $status`r`n${extra}Content-Length: $declared`r`nConnection: close`r`n`r`n")
                 $stream.Write($head, 0, $head.Length)
                 $stream.Write($body, 0, $body.Length)
                 $stream.Flush()
@@ -269,12 +300,20 @@ Assert ($capturedSettings.Token -ceq 'asc_testtesttesttest') 'captured source pr
                 @{ Name = 'a missing executable'; Files = @{ '/dl/checksums.txt' = "$sha  $asset`n" } },
                 @{ Name = 'an executable that differs from its checksum'; Files = @{ '/dl/checksums.txt' = "$sha  $asset`n"; "/dl/$asset" = $bad } },
                 @{ Name = 'a duplicated checksum entry'; Files = @{ '/dl/checksums.txt' = "$sha  $asset`n$sha  $asset`n"; "/dl/$asset" = $payload } },
-                @{ Name = 'a checksum for another file only'; Files = @{ '/dl/checksums.txt' = "$sha  agentsmith-linux-amd64`n"; "/dl/$asset" = $payload } })) {
+                @{ Name = 'a checksum for another file only'; Files = @{ '/dl/checksums.txt' = "$sha  agentsmith-linux-amd64`n"; "/dl/$asset" = $payload } },
+                @{ Name = 'an executable behind a redirect'; Files = @{ '/dl/checksums.txt' = "$sha  $asset`n"; '/dl/elsewhere.exe' = $payload
+                        "/dl/$asset" = @{ Status = '302 Found'; Location = '/dl/elsewhere.exe'; Body = $payload } } },
+                @{ Name = 'a checksums.txt behind a redirect'; Files = @{ '/dl/elsewhere.txt' = "$sha  $asset`n"; "/dl/$asset" = $payload
+                        '/dl/checksums.txt' = @{ Status = '301 Moved Permanently'; Location = '/dl/elsewhere.txt'; Body = [Text.Encoding]::ASCII.GetBytes("$sha  $asset`n") } } },
+                @{ Name = 'an executable cut before its Content-Length'; Files = @{ '/dl/checksums.txt' = "$sha  $asset`n"
+                        "/dl/$asset" = @{ Declared = $payload.Length + 100; Body = $payload } } },
+                @{ Name = 'a checksums.txt over the size limit'; Files = @{ "/dl/$asset" = $payload
+                        '/dl/checksums.txt' = ("$sha  $asset`n" + ('#' * 1048576) + "`n") } })) {
             $files.Clear()
             foreach ($key in $case.Files.Keys) {
                 $value = $case.Files[$key]
                 if ($value -is [string]) { $value = [Text.Encoding]::ASCII.GetBytes($value) }
-                $files[$key] = [byte[]]$value
+                if ($value -is [hashtable]) { $files[$key] = $value } else { $files[$key] = [byte[]]$value }
             }
             $script:enrolled = $null
             Assert ((Install-Agent) -eq 1 -and -not $enrolled) "install continued after $($case.Name)"

@@ -1935,14 +1935,18 @@ export function mockPowerShellCommand(url, token, short) {
   const plain = url.startsWith('http://');
   const target = short ? url + '/join/' + token.slice(4) + '.ps1' : url + '/install.ps1';
   const notServed = short
-    ? 'agentsmith: the join link was not served with HTTP 200; it may have expired, been used or been revoked'
-    : 'agentsmith: install.ps1 was not served with HTTP 200';
-  let cmd = "& { $ErrorActionPreference='Stop'; $body=$null; try { $r=[Net.HttpWebRequest][Net.WebRequest]::Create('" + target + "'); $r.AllowAutoRedirect=$false; $r.Timeout=10000; $r.ReadWriteTimeout=30000; ";
+    ? 'agentsmith: the join link was not served as a complete HTTP 200 response'
+    : 'agentsmith: install.ps1 was not served as a complete HTTP 200 response';
+  const gone = short ? "if ($c -eq 404) { $e+=': it may have expired, been used or been revoked' }; " : '';
+  let cmd = "& { $ErrorActionPreference='Stop'; $body=$null; $c=0; try { $r=[Net.HttpWebRequest][Net.WebRequest]::Create('" + target + "'); $r.AllowAutoRedirect=$false; $r.Timeout=10000; $r.ReadWriteTimeout=30000; ";
   if (plain) cmd += '$r.Proxy=$null; ';
-  cmd += "$p=$r.GetResponse(); try { if ([int]$p.StatusCode -ne 200) { throw 'HTTP status' }; $m=[IO.MemoryStream]::new(); try { $p.GetResponseStream().CopyTo($m); if ($p.ContentLength -ge 0 -and $m.Length -ne $p.ContentLength) { throw 'Incomplete download' }; $body=[Text.Encoding]::UTF8.GetString($m.ToArray()) } finally { $m.Dispose() } } finally { $p.Dispose() } } "
-    + 'catch { $body=$null; $x=$_.Exception; while ($x -and $x -isnot [Net.WebException]) { $x=$x.InnerException }; '
-    + "if ($x -and -not $x.Response -and ([string]$x.Status -in 'ConnectFailure','NameResolutionFailure','Timeout' -or $x.GetBaseException() -is [Net.Sockets.SocketException])) { [Console]::Error.WriteLine('agentsmith: Can''t reach the dashboard at " + url + ". Is this machine on the same network (Tailscale)?') } "
-    + "else { [Console]::Error.WriteLine('" + notServed + "') }; $global:LASTEXITCODE=1 }; "
+  cmd += "$p=$r.GetResponse(); try { $c=[int]$p.StatusCode; if ($c -ne 200) { throw 'HTTP status' }; $s=[IO.StreamReader]::new($p.GetResponseStream(),[Text.UTF8Encoding]::new($false),$false); try { $t=$s.ReadToEnd() } finally { $s.Dispose() }; if ($p.ContentLength -ge 0 -and [Text.Encoding]::UTF8.GetByteCount($t) -ne $p.ContentLength) { throw 'Incomplete download' }; $body=$t } finally { $p.Dispose() } } "
+    + "catch { $body=$null; $x=$_.Exception; while ($x -and $x -isnot [Net.WebException]) { $x=$x.InnerException }; $e='" + notServed + "'; "
+    + 'if ($x -and $x.Response) { $c=[int]$x.Response.StatusCode }; '
+    + "if ($c -and $c -ne 200) { $e+=' (HTTP '+$c+')'; " + gone + '} '
+    + "elseif ($x -and ([string]$x.Status -in 'TrustFailure','SecureChannelFailure' -or $x.GetBaseException() -is [Security.Authentication.AuthenticationException])) { $e='agentsmith: this machine does not trust the TLS certificate of " + url + "' } "
+    + "elseif ($x -and ([string]$x.Status -in 'ConnectFailure','NameResolutionFailure','Timeout' -or $x.GetBaseException() -is [Net.Sockets.SocketException])) { $e='agentsmith: Can''t reach the dashboard at " + url + ". Is this machine on the same network (Tailscale)?' }; "
+    + '$Host.UI.WriteErrorLine($e); $global:LASTEXITCODE=1 }; '
     + 'if ($null -ne $body) { try { ';
   if (short) cmd += '& ([scriptblock]::Create($body))';
   else {
@@ -1950,7 +1954,7 @@ export function mockPowerShellCommand(url, token, short) {
     if (plain) cmd += ' -AllowHttp';
     cmd += ' } finally { $env:AGENTSMITH_JOIN_TOKEN=$old }';
   }
-  return cmd + " } catch { [Console]::Error.WriteLine('agentsmith: installation failed'); $global:LASTEXITCODE=1 } } }";
+  return cmd + " } catch { $Host.UI.WriteErrorLine('agentsmith: installation failed'); $global:LASTEXITCODE=1 } } }";
 }
 
 // Join tokens made in this tab: id → { kind, expires, revoked, created }.

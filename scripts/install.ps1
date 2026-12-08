@@ -28,6 +28,13 @@
 #
 # GET /install.ps1 and /join/<code>.ps1 replace line 2 only. This remains a comment so
 # param() is the first executable statement for both -File and an in-memory script.
+#
+# PowerShell writes a script to its event log, whole, when its text contains one
+# of a fixed list of API names, even in a comment; other accounts can read that
+# log, and line 2 can hold a join code. This file must contain none of those
+# names. TestPowerShellAvoidsLoggedWords (internal/server) holds the list.
+#
+# Messages go through $Host.UI so that ISE and remote sessions show them too.
 
 [CmdletBinding(PositionalBinding = $false)]
 param(
@@ -42,7 +49,7 @@ $fromFile = $MyInvocation.MyCommand.CommandType -eq 'ExternalScript'
 
 
 function Fail-Usage([string]$Message) {
-    [Console]::Error.WriteLine("agentsmith: $Message")
+    $Host.UI.WriteErrorLine("agentsmith: $Message")
     throw [System.Management.Automation.ErrorRecord]::new(
         [ArgumentException]::new('invalid installer input'), 'AgentSmithInstallerUsage',
         [System.Management.Automation.ErrorCategory]::InvalidArgument, $null)
@@ -104,7 +111,7 @@ function Read-JoinToken {
     $canPrompt = $false
     $environmentNonInteractive = $env:AGENTSMITH_NONINTERACTIVE -and $env:AGENTSMITH_NONINTERACTIVE -cne '0'
     if (-not $NonInteractive -and -not $environmentNonInteractive) {
-        # Console properties can throw when the host has no console. Refuse
+        # Reading the console state can throw when the host has no console. Refuse
         # prompting in that case as well as in redirected or unattended hosts.
         try { $canPrompt = Test-TokenPromptAvailable } catch { $canPrompt = $false }
     }
@@ -116,14 +123,13 @@ function Read-JoinToken {
     } catch [System.Management.Automation.PSInvalidOperationException] {
         Fail-Usage 'the host cannot prompt for a join token; use -JoinTokenFile or AGENTSMITH_JOIN_TOKEN'
     }
-    $pointer = [IntPtr]::Zero
     try {
-        $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secret)
-        $value = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer)
+        # NetworkCredential reads the text back without the interop calls whose
+        # names PowerShell logs (see the note at the top of this file).
+        $value = [Net.NetworkCredential]::new('', $secret).Password
         if ([string]::IsNullOrWhiteSpace($value)) { Fail-Usage 'a join token is required' }
         return $value
     } finally {
-        if ($pointer -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
         if ($secret) { $secret.Dispose() }
     }
 }
@@ -347,13 +353,13 @@ function Install-Agent {
         }
         $step = 'enroll as the service account'
         $exitCode = Invoke-Enrollment $executable $action $origin $token
-        if ($exitCode -eq 0) { [Console]::WriteLine('Agent Smith is enrolled and running.') }
+        if ($exitCode -eq 0) { $Host.UI.WriteLine('Agent Smith is enrolled and running.') }
         return $exitCode
     } catch {
         # Exceptions from the network, process creation and token path can
         # contain user-supplied values. Report only the stage that failed.
         if ($_.FullyQualifiedErrorId -eq 'AgentSmithInstallerUsage') { return 2 }
-        [Console]::Error.WriteLine("agentsmith: could not $step")
+        $Host.UI.WriteErrorLine("agentsmith: could not $step")
         return 1
     } finally {
         [Net.ServicePointManager]::SecurityProtocol = $oldTLS
@@ -364,7 +370,7 @@ function Install-Agent {
                 [IO.File]::Delete((Join-Path $stage 'agentsmith.exe'))
                 [IO.Directory]::Delete($stage)
             } catch {
-                [Console]::Error.WriteLine('agentsmith: could not remove the installer staging directory')
+                $Host.UI.WriteErrorLine('agentsmith: could not remove the installer staging directory')
             }
         }
     }

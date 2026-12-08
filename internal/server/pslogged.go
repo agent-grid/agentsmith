@@ -1,0 +1,147 @@
+package server
+
+import "strings"
+
+// psLoggedWords are the names PowerShell treats as suspicious: it writes any
+// script block whose text contains one of them to its Operational event log
+// as a warning (event 4104), with script block logging turned off, and other
+// accounts on the machine can read that log. Windows PowerShell 5.1 looks at
+// the type and member names a block uses; PowerShell 7 matches the text, in
+// any letter case and inside longer words, comments and strings included.
+//
+// The pasted PowerShell line and scripts/install.ps1 must therefore contain
+// none of them: the line holds the join code or token, and the served script
+// holds the code on line 2. The list is PowerShell's own (CheckSuspiciousContent
+// in System.Management.Automation, engine/runtime/CompiledScriptBlock.cs).
+var psLoggedWords = []string{
+	"Add-Type",
+	"DllImport",
+	"DefineDynamicAssembly",
+	"DefineDynamicModule",
+	"DefineType",
+	"DefineConstructor",
+	"CreateType",
+	"DefineLiteral",
+	"DefineEnum",
+	"DefineField",
+	"ILGenerator",
+	"Emit",
+	"UnverifiableCodeAttribute",
+	"DefinePInvokeMethod",
+	"GetTypes",
+	"GetAssemblies",
+	"Methods",
+	"Properties",
+	"GetConstructor",
+	"GetConstructors",
+	"GetDefaultMembers",
+	"GetEvent",
+	"GetEvents",
+	"GetField",
+	"GetFields",
+	"GetInterface",
+	"GetInterfaceMap",
+	"GetInterfaces",
+	"GetMember",
+	"GetMembers",
+	"GetMethod",
+	"GetMethods",
+	"GetNestedType",
+	"GetNestedTypes",
+	"GetProperties",
+	"GetProperty",
+	"InvokeMember",
+	"MakeArrayType",
+	"MakeByRefType",
+	"MakeGenericType",
+	"MakePointerType",
+	"DeclaringMethod",
+	"DeclaringType",
+	"ReflectedType",
+	"TypeHandle",
+	"TypeInitializer",
+	"UnderlyingSystemType",
+	"InteropServices",
+	"Marshal",
+	"AllocHGlobal",
+	"PtrToStructure",
+	"StructureToPtr",
+	"FreeHGlobal",
+	"IntPtr",
+	"MemoryStream",
+	"DeflateStream",
+	"FromBase64String",
+	"EncodedCommand",
+	"Bypass",
+	"ToBase64String",
+	"ExpandString",
+	"GetPowerShell",
+	"OpenProcess",
+	"VirtualAlloc",
+	"VirtualFree",
+	"WriteProcessMemory",
+	"CreateUserThread",
+	"CloseHandle",
+	"GetDelegateForFunctionPointer",
+	"kernel32",
+	"CreateThread",
+	"memcpy",
+	"LoadLibrary",
+	"GetModuleHandle",
+	"GetProcAddress",
+	"VirtualProtect",
+	"FreeLibrary",
+	"ReadProcessMemory",
+	"CreateRemoteThread",
+	"AdjustTokenPrivileges",
+	"WriteByte",
+	"WriteInt32",
+	"OpenThreadToken",
+	"PtrToString",
+	"ZeroFreeGlobalAllocUnicode",
+	"OpenProcessToken",
+	"GetTokenInformation",
+	"SetThreadToken",
+	"ImpersonateLoggedOnUser",
+	"RevertToSelf",
+	"GetLogonSessionData",
+	"CreateProcessWithToken",
+	"DuplicateTokenEx",
+	"OpenWindowStation",
+	"OpenDesktop",
+	"MiniDumpWriteDump",
+	"AddSecurityPackage",
+	"EnumerateSecurityPackages",
+	"GetProcessHandle",
+	"DangerousGetHandle",
+	"CryptoServiceProvider",
+	"Cryptography",
+	"RijndaelManaged",
+	"SHA1Managed",
+	"CryptoStream",
+	"CreateEncryptor",
+	"CreateDecryptor",
+	"TransformFinalBlock",
+	"DeviceIoControl",
+	"SetInformationProcess",
+	"PasswordDeriveBytes",
+	"GetAsyncKeyState",
+	"GetKeyboardState",
+	"GetForegroundWindow",
+	"BindingFlags",
+	"NonPublic",
+	"ScriptBlockLogging",
+	"LogPipelineExecutionDetails",
+	"ProtectedEventLogging",
+}
+
+// psLoggedWord returns the first listed name that s contains, or "".
+func psLoggedWord(s string) string {
+	s = strings.ToLower(s)
+	for _, w := range psLoggedWords {
+		if strings.Contains(s, strings.ToLower(w)) {
+			return w
+		}
+	}
+	return ""
+}

@@ -30,11 +30,12 @@ const { handle } = await import("./js/mock.js");
 const created = await handle("POST", "/api/ui/join-tokens", { kind: "short" }, "empty");
 if (created.windows !== "ok" || !created.powershell_command.includes(created.token) || !created.powershell_short_command.includes("/join/" + created.token.slice(4) + ".ps1")) throw new Error("Windows commands must share the invitation");
 for (const command of [created.powershell_command, created.powershell_short_command]) {
-  for (const required of ["HttpWebRequest", "AllowAutoRedirect=$false", "StatusCode -ne 200", "CopyTo($m)", "ContentLength", "& ([scriptblock]::Create($body))"]) {
+  for (const required of ["HttpWebRequest", "AllowAutoRedirect=$false", "$c -ne 200", "ReadToEnd()", "ContentLength", "& ([scriptblock]::Create($body))", "$Host.UI.WriteErrorLine("]) {
     if (!command.includes(required)) throw new Error("Windows checked fetch missing: " + required);
   }
   if (command.includes(" -Join ") || command.includes("| iex")) throw new Error("Unsupported Windows invocation");
   if (command.includes("Write-Error")) throw new Error("Write-Error prints the pasted command, with its code or token");
+  if (command.includes("MemoryStream")) throw new Error("PowerShell logs a line that names MemoryStream, with its code or token");
 }
 const withRunner = await handle("POST", "/api/ui/join-tokens", { kind: "short", ttl_minutes: 10, runner: { repo: "acme/web", count: 1, labels: ["ci"] } }, "fleet");
 if (withRunner.windows !== "runner_unsupported" || withRunner.powershell_command || withRunner.powershell_short_command || !withRunner.short_command) throw new Error("A runner invitation must have no Windows command");

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/api"
 )
 
 // The pasted PowerShell line (SPEC.md §3.6): what it must contain, and what it
@@ -41,18 +44,20 @@ func TestPowerShellCommandText(t *testing.T) {
 		for kind, cmd := range map[string]string{"short": short, "full": full} {
 			for _, want := range []string{
 				"$ErrorActionPreference='Stop'", "[Net.HttpWebRequest][Net.WebRequest]::Create('", "$r.AllowAutoRedirect=$false",
-				"$r.Timeout=10000", "$r.ReadWriteTimeout=30000", "if ([int]$p.StatusCode -ne 200) { throw",
-				"$p.GetResponseStream().CopyTo($m)", "$m.Length -ne $p.ContentLength", "& ([scriptblock]::Create($body))",
-				"[Console]::Error.WriteLine('agentsmith: Can''t reach the dashboard at " + u + ". ", "$global:LASTEXITCODE=1",
+				"$r.Timeout=10000", "$r.ReadWriteTimeout=30000", "$c=[int]$p.StatusCode; if ($c -ne 200) { throw",
+				"$t=$s.ReadToEnd()", "GetByteCount($t) -ne $p.ContentLength", "& ([scriptblock]::Create($body))",
+				"$e='agentsmith: Can''t reach the dashboard at " + u + ". ", "$e='agentsmith: this machine does not trust the TLS certificate of " + u + "'",
+				"$Host.UI.WriteErrorLine($e); $global:LASTEXITCODE=1", "$Host.UI.WriteErrorLine('agentsmith: installation failed'); $global:LASTEXITCODE=1",
 			} {
 				if !strings.Contains(cmd, want) {
 					t.Fatalf("%s %s: missing %q in %s", u, kind, want, cmd)
 				}
 			}
 			// Write-Error and throw outside a try print the invoking line,
-			// which is this command; exit would close the user's shell; a
-			// double quote would need escaping wherever the line is passed on.
-			for _, never := range []string{"Write-Error", "Write-Host", "| iex", "Invoke-Expression", "exit", "\"", "\n", " -Join "} {
+			// which is this command; [Console] is silent in ISE and remote
+			// sessions; exit would close the user's shell; a double quote
+			// would need escaping wherever the line is passed on.
+			for _, never := range []string{"Write-Error", "Write-Host", "[Console]", "| iex", "Invoke-Expression", "exit", "\"", "\n", " -Join "} {
 				if strings.Contains(cmd, never) {
 					t.Fatalf("%s %s: must not contain %q: %s", u, kind, never, cmd)
 				}
@@ -67,15 +72,57 @@ func TestPowerShellCommandText(t *testing.T) {
 		if strings.Contains(full, "& ([scriptblock]::Create($body)) -AllowHttp }") != plain || strings.Contains(short, "-AllowHttp") {
 			t.Fatalf("%s: -AllowHttp goes to the full command for plain http only: %s", u, full)
 		}
+		// Only the short link's 404 means the code is gone.
+		if !strings.Contains(short, "if ($c -eq 404) { $e+=': it may have expired, been used or been revoked' }") || strings.Contains(full, "revoked") {
+			t.Fatalf("%s: the expired hint belongs to the short link's 404 only", u)
+		}
 	}
 	// A public_url or token that cannot sit in single quotes gives no command.
-	for _, u := range []string{"", "https://example.com/'", "https://example.com/`", "https://example.com/\"", "https://example.com/ x", "https://example.com/\u2019"} {
+	for _, u := range []string{"", "https://example.com/'", "https://example.com/`", "https://example.com/\"", "https://example.com/ x", "https://example.com/\\", "https://example.com/\u2019"} {
 		if powerShellCommand(u, psTestToken, false) != "" || powerShellCommand(u, psTestCode, true) != "" {
 			t.Fatalf("unsafe public_url %q gave a command", u)
 		}
 	}
 	if powerShellCommand("https://example.com", "asj_TEST'TOKEN", false) != "" {
 		t.Fatal("unsafe token gave a command")
+	}
+}
+
+// PowerShell writes a script block that contains one of psLoggedWords to its
+// event log, which other accounts can read. Neither the pasted line nor the
+// installer (whose line 2 holds the code) may contain one, anywhere.
+func TestPowerShellAvoidsLoggedWords(t *testing.T) {
+	for in, want := range map[string]string{
+		"$m=[IO.MemoryStream]::new()": "MemoryStream", "[runtime.interopservices.marshal]": "InteropServices",
+		"asc_abcdemitfghijklm": "Emit", "# console properties": "Properties", "asc_abcdefghijklmnop": "", "$s.ReadToEnd()": "",
+	} {
+		if got := psLoggedWord(in); got != want {
+			t.Fatalf("psLoggedWord(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if len(psLoggedWords) < 100 {
+		t.Fatalf("the list of logged names was cut: %d", len(psLoggedWords))
+	}
+	for _, u := range []string{"https://example.com", "http://build-1.example.com:7878", "http://[fd00::1]:7878"} {
+		for kind, cmd := range psForms(u, psTestCode, psTestToken) {
+			if w := psLoggedWord(cmd); w != "" {
+				t.Fatalf("the %s command for %s contains %q: PowerShell would log it, code or token included", kind, u, w)
+			}
+		}
+	}
+	installer, err := os.ReadFile("../../scripts/install.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := psLoggedWord(string(installer)); w != "" {
+		t.Fatalf("scripts/install.ps1 contains %q: PowerShell 7 would log the whole served script, with the join code on line 2", w)
+	}
+	// Tokens are drawn again until they hold none: "emit" is four letters.
+	e := newTestEnv(t)
+	for i := 0; i < 20; i++ {
+		if w := psLoggedWord(e.joinToken(api.JoinTokenRequest{}).Token); w != "" {
+			t.Fatalf("a join token contains %q", w)
+		}
 	}
 }
 
@@ -140,89 +187,111 @@ func runPowerShell(t *testing.T, host, cmd string) psRun {
 }
 
 // psForms are the two pasted lines for one dashboard URL.
-func psForms(u string) map[string]string {
-	return map[string]string{"short": powerShellCommand(u, psTestCode, true), "full": powerShellCommand(u, psTestToken, false)}
+func psForms(u, code, token string) map[string]string {
+	return map[string]string{"short": powerShellCommand(u, code, true), "full": powerShellCommand(u, token, false)}
 }
 
-func servePSScript(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/install.ps1" && r.URL.Path != "/join/"+pathCode(psTestCode)+".ps1" {
-		http.NotFound(w, r)
-		return
-	}
-	_, _ = w.Write([]byte(psMarkerScript))
-}
-
-// A failure must print exactly one fixed line and nothing of the command.
-func wantPSFailure(t *testing.T, what string, r psRun, line string) {
+// psRandom is n random characters of the short code's alphabet that spell no
+// logged name, so one run's secrets can be told from another's in the event log.
+func psRandom(t *testing.T, n int) string {
 	t.Helper()
-	if r.ran {
-		t.Fatalf("%s: the fetched script ran", what)
-	}
-	if r.stderr != line {
-		t.Fatalf("%s: stderr is %q, want exactly %q", what, r.stderr, line)
-	}
-	for _, secret := range []string{pathCode(psTestCode), psTestToken, "HttpWebRequest", "scriptblock", "At line:"} {
-		if strings.Contains(r.stderr, secret) || strings.Contains(r.stdout, secret) {
-			t.Fatalf("%s: the failure output repeats the command (%q):\n%s\n%s", what, secret, r.stdout, r.stderr)
+	const alphabet = "abcdefghijklmnopqrstuvwxyz234567"
+	for {
+		b := make([]byte, n)
+		if _, err := rand.Read(b); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if r.exit != "1" || r.token != "asj_PREVIOUS" {
-		t.Fatalf("%s: after the line $LASTEXITCODE=%q AGENTSMITH_JOIN_TOKEN=%q", what, r.exit, r.token)
+		for i := range b {
+			b[i] = alphabet[int(b[i])%len(alphabet)]
+		}
+		if psLoggedWord(string(b)) == "" {
+			return string(b)
+		}
 	}
 }
 
 func TestPowerShellCommandRuns(t *testing.T) {
 	hosts := psHosts(t)
-	const (
-		notServedShort = "agentsmith: the join link was not served with HTTP 200; it may have expired, been used or been revoked"
-		notServedFull  = "agentsmith: install.ps1 was not served with HTTP 200"
-		failed         = "agentsmith: installation failed"
-	)
-	notServed := map[string]string{"short": notServedShort, "full": notServedFull}
+	t.Logf("PowerShell hosts: %v", hosts)
+	code, token := "asc_"+psRandom(t, 16), "asj_test"+psRandom(t, 24)
+	const failed = "agentsmith: installation failed"
+	notServed := map[string]string{
+		"short": "agentsmith: the join link was not served as a complete HTTP 200 response",
+		"full":  "agentsmith: install.ps1 was not served as a complete HTTP 200 response",
+	}
+	serve := func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/install.ps1" && r.URL.Path != "/join/"+pathCode(code)+".ps1" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(psMarkerScript))
+	}
+	// A failure must print exactly one fixed line and nothing of the command.
+	wantFailure := func(what string, r psRun, line string) {
+		t.Helper()
+		if r.ran {
+			t.Fatalf("%s: the fetched script ran", what)
+		}
+		if r.stderr != line {
+			t.Fatalf("%s: stderr is %q, want exactly %q", what, r.stderr, line)
+		}
+		for _, secret := range []string{pathCode(code), token, "HttpWebRequest", "scriptblock", "At line:"} {
+			if strings.Contains(r.stderr, secret) || strings.Contains(r.stdout, secret) {
+				t.Fatalf("%s: the failure output repeats the command (%q):\n%s\n%s", what, secret, r.stdout, r.stderr)
+			}
+		}
+		if r.exit != "1" || r.token != "asj_PREVIOUS" {
+			t.Fatalf("%s: after the line $LASTEXITCODE=%q AGENTSMITH_JOIN_TOKEN=%q", what, r.exit, r.token)
+		}
+	}
 
-	good := scriptServer(t, false, servePSScript)
-	other := scriptServer(t, false, servePSScript)
-	refused := map[string]http.HandlerFunc{}
-	add := func(name string, h http.HandlerFunc) { refused[name] = h }
-	add("a 404", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(psMarkerScript))
-	})
-	add("a cross-origin redirect", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Location", other.URL+r.URL.Path)
-		w.WriteHeader(http.StatusFound)
-		_, _ = w.Write([]byte(psMarkerScript)) // a 3xx body must never run either
-	})
-	add("a same-origin redirect", func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/elsewhere") {
-			_, _ = w.Write([]byte(psMarkerScript))
-			return
+	good := scriptServer(t, false, serve)
+	other := scriptServer(t, false, serve)
+	type refusal struct {
+		what   string
+		suffix map[string]string // appended to the not-served line, per form
+		h      http.HandlerFunc
+	}
+	status := func(code int) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte(psMarkerScript)) // an error or 3xx body must never run
 		}
-		http.Redirect(w, r, "/elsewhere"+r.URL.Path, http.StatusMovedPermanently)
-	})
-	add("a 302 without Location", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusFound)
-		_, _ = w.Write([]byte(psMarkerScript))
-	})
-	add("a 201", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(psMarkerScript))
-	})
-	add("a body cut before Content-Length", func(w http.ResponseWriter, r *http.Request) {
-		hj, ok := w.(http.Hijacker)
-		if !ok {
-			t.Error("no hijacker")
-			return
-		}
-		conn, buf, err := hj.Hijack()
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nContent-Type: text/plain\r\n\r\n" + psMarkerScript)
-		_ = buf.Flush()
-		_ = conn.Close()
-	})
+	}
+	both := func(s string) map[string]string { return map[string]string{"short": s, "full": s} }
+	refused := []refusal{
+		{"a 404", map[string]string{"short": " (HTTP 404): it may have expired, been used or been revoked", "full": " (HTTP 404)"}, status(http.StatusNotFound)},
+		{"a 429", both(" (HTTP 429)"), status(http.StatusTooManyRequests)},
+		{"a 500", both(" (HTTP 500)"), status(http.StatusInternalServerError)},
+		{"a 201", both(" (HTTP 201)"), status(http.StatusCreated)},
+		{"a 302 without Location", both(" (HTTP 302)"), status(http.StatusFound)},
+		{"a cross-origin redirect", both(" (HTTP 302)"), func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Location", other.URL+r.URL.Path)
+			status(http.StatusFound)(w, r)
+		}},
+		{"a same-origin redirect", both(" (HTTP 301)"), func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/elsewhere") {
+				_, _ = w.Write([]byte(psMarkerScript))
+				return
+			}
+			http.Redirect(w, r, "/elsewhere"+r.URL.Path, http.StatusMovedPermanently)
+		}},
+		{"a body cut before Content-Length", both(""), func(w http.ResponseWriter, r *http.Request) {
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("no hijacker")
+				return
+			}
+			conn, buf, err := hj.Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nContent-Type: text/plain\r\n\r\n" + psMarkerScript)
+			_ = buf.Flush()
+			_ = conn.Close()
+		}},
+	}
 
 	// A port nothing listens on: the dashboard cannot be reached.
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -232,18 +301,18 @@ func TestPowerShellCommandRuns(t *testing.T) {
 	closed := "http://" + l.Addr().String()
 	l.Close()
 	// An https dashboard whose certificate this machine does not trust.
-	untrusted := scriptServer(t, true, servePSScript)
+	untrusted := scriptServer(t, true, serve)
 	// A 200 whose script fails: a parse error (which would print the script,
 	// presets and all) and a thrown error.
-	broken := map[string]string{"an unparsable script": "param(\n'asc_abcdefghijklmnop' {{{\n", "a script that throws": "throw 'asc_abcdefghijklmnop " + psTestToken + "'\n"}
+	broken := map[string]string{"an unparsable script": "param(\n'" + code + "' {{{\n", "a script that throws": "throw '" + code + " " + token + "'\n"}
 
 	for _, host := range hosts {
 		name := filepath.Base(host)
-		for kind, cmd := range psForms(good.URL) {
+		for kind, cmd := range psForms(good.URL, code, token) {
 			r := runPowerShell(t, host, cmd)
 			want := "allow=False token=asj_PREVIOUS"
 			if kind == "full" {
-				want = "allow=True token=" + psTestToken // plain http: -AllowHttp
+				want = "allow=True token=" + token // plain http: -AllowHttp
 			}
 			if !r.ran || r.marker != want || r.stderr != "" {
 				t.Fatalf("%s %s from the chosen origin: ran=%v marker=%q stderr=%q", name, kind, r.ran, r.marker, r.stderr)
@@ -252,23 +321,94 @@ func TestPowerShellCommandRuns(t *testing.T) {
 				t.Fatalf("%s %s: after the line $LASTEXITCODE=%q AGENTSMITH_JOIN_TOKEN=%q", name, kind, r.exit, r.token)
 			}
 		}
-		for what, h := range refused {
-			s := scriptServer(t, false, h)
-			for kind, cmd := range psForms(s.URL) {
-				wantPSFailure(t, name+" "+kind+" "+what, runPowerShell(t, host, cmd), notServed[kind])
+		for _, c := range refused {
+			s := scriptServer(t, false, c.h)
+			for kind, cmd := range psForms(s.URL, code, token) {
+				wantFailure(name+" "+kind+" "+c.what, runPowerShell(t, host, cmd), notServed[kind]+c.suffix[kind])
 			}
 		}
-		for kind, cmd := range psForms(closed) {
-			wantPSFailure(t, name+" "+kind+" unreachable", runPowerShell(t, host, cmd),
+		for kind, cmd := range psForms(closed, code, token) {
+			wantFailure(name+" "+kind+" unreachable", runPowerShell(t, host, cmd),
 				"agentsmith: Can't reach the dashboard at "+closed+". Is this machine on the same network (Tailscale)?")
 		}
-		for kind, cmd := range psForms(untrusted.URL) {
-			wantPSFailure(t, name+" "+kind+" untrusted certificate", runPowerShell(t, host, cmd), notServed[kind])
+		for kind, cmd := range psForms(untrusted.URL, code, token) {
+			wantFailure(name+" "+kind+" untrusted certificate", runPowerShell(t, host, cmd),
+				"agentsmith: this machine does not trust the TLS certificate of "+untrusted.URL)
 		}
 		for what, script := range broken {
 			s := scriptServer(t, false, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(script)) })
-			for kind, cmd := range psForms(s.URL) {
-				wantPSFailure(t, name+" "+kind+" "+what, runPowerShell(t, host, cmd), failed)
+			for kind, cmd := range psForms(s.URL, code, token) {
+				wantFailure(name+" "+kind+" "+what, runPowerShell(t, host, cmd), failed)
+			}
+		}
+	}
+
+	// Windows PowerShell wrote none of this run's lines to its event log.
+	// (PowerShell 7 logs through a provider a portable copy does not have;
+	// TestPowerShellAvoidsLoggedWords covers its rule.)
+	if runtime.GOOS != "windows" {
+		return
+	}
+	ps, err := exec.LookPath("powershell.exe")
+	if err != nil {
+		return
+	}
+	query := "$e = @(Get-WinEvent -LogName 'Microsoft-Windows-PowerShell/Operational' -FilterXPath '*[System[EventID=4104]]' -MaxEvents 500 -ErrorAction Stop); " +
+		"[Console]::Out.WriteLine('logged=' + @($e | Where-Object { $_.Message.Contains('" + pathCode(code) + "') -or $_.Message.Contains('" + token + "') }).Count)"
+	out, err := exec.Command(ps, "-NoProfile", "-NonInteractive", "-Command", query).Output()
+	if err != nil || !strings.Contains(string(out), "logged=") {
+		t.Logf("the PowerShell event log cannot be read here; skipping that check (%v)", err)
+		return
+	}
+	if !strings.Contains(string(out), "logged=0") {
+		t.Fatalf("Windows PowerShell wrote the pasted command to its event log: %s", strings.TrimSpace(string(out)))
+	}
+	t.Log("the Windows PowerShell event log holds none of this run's commands")
+}
+
+// The preset line the server writes must be the one the installer reads. Both
+// sides are hand-written patterns, so the real Get-InstallerSettings parses
+// the real renderJoinPowerShell output here. Only that function and Fail-Usage
+// are taken from the script; the installer itself never runs.
+func TestPowerShellInstallerReadsServerPresets(t *testing.T) {
+	hosts := psHosts(t)
+	installer, err := os.ReadFile("../../scripts/install.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	harness := filepath.Join(dir, "read-presets.ps1")
+	if err := os.WriteFile(harness, []byte(`param([string]$Path)
+$ErrorActionPreference = 'Stop'
+$source = [IO.File]::ReadAllText($Path)
+$ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$null)
+foreach ($name in @('Fail-Usage', 'Get-InstallerSettings')) {
+    $node = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+    . ([scriptblock]::Create($node.Extent.Text))
+}
+$JoinTokenFile = $null
+$AllowHttp = $false
+$env:AGENTSMITH_JOIN_TOKEN = $null
+$env:AGENTSMITH_BASE_URL = $null
+$settings = Get-InstallerSettings $source
+[Console]::Out.WriteLine('origin=' + $settings.Origin + ' token=' + $settings.Token + ' http=' + $settings.AllowHttp)
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i, u := range []string{"https://example.com", "https://Dash.Example.com:443", "http://build-1.example.com:7878", "http://[fd00::1]:7878", "https://[2001:db8::1]:8443"} {
+		rendered, err := renderJoinPowerShell(installer, u, psTestCode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := filepath.Join(dir, "served-"+string(rune('a'+i))+".ps1")
+		if err := os.WriteFile(script, rendered, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		want := "origin=" + u + " token=" + psTestCode + " http=" + map[bool]string{true: "True", false: "False"}[strings.HasPrefix(u, "http://")]
+		for _, host := range hosts {
+			out, err := exec.Command(host, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", harness, "-Path", script).CombinedOutput()
+			if got := strings.TrimSpace(string(out)); err != nil || got != want {
+				t.Fatalf("%s reading the presets for %s: %v\n got %q\nwant %q", filepath.Base(host), u, err, got, want)
 			}
 		}
 	}

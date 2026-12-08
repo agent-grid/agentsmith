@@ -107,17 +107,23 @@ func (s *Server) distStamp(name string) fileStamp {
 //
 //   - The fetch follows no redirect and, for plain http (an approved
 //     overlay), uses no proxy. Nothing runs unless the answer is HTTP 200 with
-//     a complete body: the script is read into memory first and then invoked
-//     as one script block, never piped into evaluation.
-//   - A failure prints one fixed line with [Console]::Error.WriteLine. The
-//     dashboard counts as unreachable for a refused connection, an unknown
-//     host or a timeout: .NET Framework says so in WebException.Status, .NET
-//     (PowerShell 7) reports a refused connection as UnknownError over a
-//     SocketException, so the innermost exception is looked at too.
-//     Write-Error and an uncaught exception both print the invoking line,
-//     which is this command with the code or token in it, so neither is used.
-//     The dashboard URL in the unreachable message is public_url, not the
-//     fetched URL.
+//     a complete body: the script is read to its end first and then invoked as
+//     one script block, never piped into evaluation.
+//   - A failure prints one fixed line through $Host.UI.WriteErrorLine, which
+//     every host shows (a console, ISE, a remote session). Write-Error and an
+//     uncaught exception both print the invoking line, which is this command
+//     with the code or token in it, so neither is used. The line says which
+//     of four things happened: the dashboard cannot be reached, its
+//     certificate is not trusted, it did not serve the script (with the HTTP
+//     status when there is one), or the script could not be run. The
+//     dashboard URL in the first is public_url, never the fetched URL.
+//   - .NET Framework reports a refused connection or an untrusted certificate
+//     in WebException.Status; .NET (PowerShell 7) reports UnknownError over a
+//     SocketException or AuthenticationException, so the innermost exception
+//     is looked at too.
+//   - The line contains none of psLoggedWords, or PowerShell would write it,
+//     code or token included, to its event log. That is why the body is read
+//     with a StreamReader and not copied into a memory buffer.
 //   - It never calls exit, so a pasted line cannot close the user's shell; a
 //     failure sets $LASTEXITCODE to 1.
 func powerShellCommand(publicURL, token string, short bool) string {
@@ -126,19 +132,24 @@ func powerShellCommand(publicURL, token string, short bool) string {
 	}
 	plain := strings.HasPrefix(publicURL, "http://")
 	u := publicURL + "/install.ps1"
-	notServed := "agentsmith: install.ps1 was not served with HTTP 200"
+	notServed := "agentsmith: install.ps1 was not served as a complete HTTP 200 response"
+	gone := ""
 	if short {
 		u = publicURL + "/join/" + strings.TrimPrefix(token, shortCodePrefix) + ".ps1"
-		notServed = "agentsmith: the join link was not served with HTTP 200; it may have expired, been used or been revoked"
+		notServed = "agentsmith: the join link was not served as a complete HTTP 200 response"
+		gone = "if ($c -eq 404) { $e+=': it may have expired, been used or been revoked' }; "
 	}
-	cmd := "& { $ErrorActionPreference='Stop'; $body=$null; try { $r=[Net.HttpWebRequest][Net.WebRequest]::Create('" + u + "'); $r.AllowAutoRedirect=$false; $r.Timeout=10000; $r.ReadWriteTimeout=30000; "
+	cmd := "& { $ErrorActionPreference='Stop'; $body=$null; $c=0; try { $r=[Net.HttpWebRequest][Net.WebRequest]::Create('" + u + "'); $r.AllowAutoRedirect=$false; $r.Timeout=10000; $r.ReadWriteTimeout=30000; "
 	if plain {
 		cmd += "$r.Proxy=$null; "
 	}
-	cmd += "$p=$r.GetResponse(); try { if ([int]$p.StatusCode -ne 200) { throw 'HTTP status' }; $m=[IO.MemoryStream]::new(); try { $p.GetResponseStream().CopyTo($m); if ($p.ContentLength -ge 0 -and $m.Length -ne $p.ContentLength) { throw 'Incomplete download' }; $body=[Text.Encoding]::UTF8.GetString($m.ToArray()) } finally { $m.Dispose() } } finally { $p.Dispose() } } " +
-		"catch { $body=$null; $x=$_.Exception; while ($x -and $x -isnot [Net.WebException]) { $x=$x.InnerException }; " +
-		"if ($x -and -not $x.Response -and ([string]$x.Status -in 'ConnectFailure','NameResolutionFailure','Timeout' -or $x.GetBaseException() -is [Net.Sockets.SocketException])) { [Console]::Error.WriteLine('agentsmith: Can''t reach the dashboard at " + publicURL + ". Is this machine on the same network (Tailscale)?') } " +
-		"else { [Console]::Error.WriteLine('" + notServed + "') }; $global:LASTEXITCODE=1 }; " +
+	cmd += "$p=$r.GetResponse(); try { $c=[int]$p.StatusCode; if ($c -ne 200) { throw 'HTTP status' }; $s=[IO.StreamReader]::new($p.GetResponseStream(),[Text.UTF8Encoding]::new($false),$false); try { $t=$s.ReadToEnd() } finally { $s.Dispose() }; if ($p.ContentLength -ge 0 -and [Text.Encoding]::UTF8.GetByteCount($t) -ne $p.ContentLength) { throw 'Incomplete download' }; $body=$t } finally { $p.Dispose() } } " +
+		"catch { $body=$null; $x=$_.Exception; while ($x -and $x -isnot [Net.WebException]) { $x=$x.InnerException }; $e='" + notServed + "'; " +
+		"if ($x -and $x.Response) { $c=[int]$x.Response.StatusCode }; " +
+		"if ($c -and $c -ne 200) { $e+=' (HTTP '+$c+')'; " + gone + "} " +
+		"elseif ($x -and ([string]$x.Status -in 'TrustFailure','SecureChannelFailure' -or $x.GetBaseException() -is [Security.Authentication.AuthenticationException])) { $e='agentsmith: this machine does not trust the TLS certificate of " + publicURL + "' } " +
+		"elseif ($x -and ([string]$x.Status -in 'ConnectFailure','NameResolutionFailure','Timeout' -or $x.GetBaseException() -is [Net.Sockets.SocketException])) { $e='agentsmith: Can''t reach the dashboard at " + publicURL + ". Is this machine on the same network (Tailscale)?' }; " +
+		"$Host.UI.WriteErrorLine($e); $global:LASTEXITCODE=1 }; " +
 		"if ($null -ne $body) { try { "
 	if short {
 		cmd += "& ([scriptblock]::Create($body))"
@@ -149,5 +160,5 @@ func powerShellCommand(publicURL, token string, short bool) string {
 		}
 		cmd += " } finally { $env:AGENTSMITH_JOIN_TOKEN=$old }"
 	}
-	return cmd + " } catch { [Console]::Error.WriteLine('agentsmith: installation failed'); $global:LASTEXITCODE=1 } } }"
+	return cmd + " } catch { $Host.UI.WriteErrorLine('agentsmith: installation failed'); $global:LASTEXITCODE=1 } } }"
 }

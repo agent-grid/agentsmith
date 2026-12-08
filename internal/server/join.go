@@ -394,7 +394,7 @@ func psLineSafe(s string) bool {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
-		if c := s[i]; c <= 32 || c > 126 || c == 39 || c == 96 || c == 92 || c == 34 {
+		if c := s[i]; c <= ' ' || c > '~' || c == '\'' || c == '`' || c == '\\' || c == '"' {
 			return false
 		}
 	}
