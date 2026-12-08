@@ -2,6 +2,8 @@ package service
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -72,4 +74,23 @@ func localSCMAccount(principal, computer string) (string, bool) {
 	qualifier, account, ok := strings.Cut(principal, `\`)
 	local := qualifier == "." || (computer != "" && strings.EqualFold(qualifier, computer))
 	return account, ok && local && accountName.MatchString(account)
+}
+
+// checkUninstallExecutable refuses to uninstall from a binary inside the
+// installation directory: Windows cannot delete a running image, so the
+// directory would survive after the service, account and home were removed.
+// It runs before anything is changed.
+func checkUninstallExecutable(executable, installed string) error {
+	dir := filepath.Dir(installed)
+	inside := strings.EqualFold(filepath.Clean(filepath.Dir(executable)), filepath.Clean(dir))
+	if !inside {
+		running, errRunning := os.Stat(executable)
+		target, errTarget := os.Stat(installed)
+		inside = errRunning == nil && errTarget == nil && os.SameFile(running, target)
+	}
+	if inside {
+		return errors.New("uninstall cannot remove the copy of agentsmith.exe it is running from; copy agentsmith.exe outside " +
+			dir + " and run service uninstall agent from that copy. Nothing was removed")
+	}
+	return nil
 }

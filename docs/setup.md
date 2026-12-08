@@ -276,7 +276,7 @@ Use a new local account name in place of `ci-agent`. The first command creates i
 
 ### Uninstall on Windows
 
-Run `agentsmith service uninstall agent` from an elevated PowerShell. Keep a verified copy of `agentsmith.exe` outside the installation directory if you need to retry. Uninstall retries profile deletion for up to two minutes. If Windows still has the service account profile loaded, the command lists what remains and exits 8. Reboot and run `agentsmith service uninstall agent` again with the saved copy.
+Copy `agentsmith.exe` out of the installation directory first, then run `agentsmith service uninstall agent` from that copy in an elevated PowerShell. Windows can't delete a running binary, so uninstall refuses to run from inside the installation directory and changes nothing. Keep the copy until uninstall finishes. Uninstall retries profile deletion for up to two minutes. If Windows still has the service account profile loaded, the command lists what remains and exits 8. Reboot and run `agentsmith service uninstall agent` again from the copy.
 
 ### Install with PowerShell
 

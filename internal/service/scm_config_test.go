@@ -2,6 +2,8 @@ package service
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -100,5 +102,47 @@ func TestLocalSCMAccount(t *testing.T) {
 		if _, ok := localSCMAccount(principal, "build-1"); ok {
 			t.Errorf("accepted foreign or invalid principal %q", principal)
 		}
+	}
+}
+
+func TestUninstallRefusesTheInstalledExecutable(t *testing.T) {
+	root := t.TempDir()
+	install := filepath.Join(root, "agentsmith")
+	elsewhere := filepath.Join(root, "saved")
+	for _, dir := range []string{install, elsewhere} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installed := filepath.Join(install, "agentsmith.exe")
+	copied := filepath.Join(elsewhere, "agentsmith.exe")
+	linked := filepath.Join(elsewhere, "linked.exe")
+	for _, p := range []string{installed, copied} {
+		if err := os.WriteFile(p, []byte("binary"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(installed, linked); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, executable string
+		refuse           bool
+	}{
+		{"installed binary", installed, true},
+		{"another file in the installation directory", filepath.Join(install, "agentsmith.prev.exe"), true},
+		{"same directory in another case", filepath.Join(filepath.Dir(install), "AGENTSMITH", "agentsmith.exe"), true},
+		{"hard link to the installed binary", linked, true},
+		{"verified copy elsewhere", copied, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := checkUninstallExecutable(tt.executable, installed)
+			if tt.refuse != (err != nil) {
+				t.Fatalf("checkUninstallExecutable(%q) = %v, want refuse=%t", tt.executable, err, tt.refuse)
+			}
+			if err != nil && !strings.Contains(err.Error(), "Nothing was removed") {
+				t.Fatalf("refusal does not say nothing was removed: %v", err)
+			}
+		})
 	}
 }
