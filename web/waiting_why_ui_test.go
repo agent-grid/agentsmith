@@ -142,7 +142,7 @@ process.exit(0);`)
 	want := strings.Join([]string{
 		"ok",
 		"1 idle is macOS ARM64, registration unknown",
-		"1 with registration unknown",
+		"1 whose registration is unknown",
 		"1 idle can't take the waiting jobs: registration unknown",
 		"4 idle are Linux ARM64, registered to acme/api",
 		"4 registered to acme/api",
@@ -184,7 +184,7 @@ for (const words of [w.tileIdleWords(ov), w.whyLines(g)[1]]) {
 }`)
 	want := strings.Join([]string{
 		"acme/web's 2 waiting need gpu: 1 org runner may match, busy, on build-1",
-		"8 idle runners can't take them: 5 Linux without the gpu label · 1 macOS without the gpu label · 1 kept for releases · 1 with registration unknown",
+		"8 idle runners can't take them: 5 Linux without the gpu label · 1 macOS without the gpu label · 1 kept for releases · 1 whose registration is unknown",
 		"1 org runner may match, busy, on build-1",
 		"5 idle don't have the gpu label (Linux X64) · 1 idle doesn't have the gpu label (macOS ARM64) · 1 idle is kept for releases (acme-release) · 1 idle is Windows X64, registration unknown",
 		"2 org runners may match, 1 idle, on build-1",
@@ -204,11 +204,31 @@ const ov = await handle("GET", "/api/ui/overview?window=24h", null, "orgbusy");
 console.log(w.tileWords(ov.waiting));
 console.log(w.tileIdleWords(ov.waiting));
 const ms = await handle("GET", "/api/ui/machines", null, "orgbusy");
-console.log(w.machineWaitingWords(ms.items.find(m => m.display_name === "build-1").waiting));`)
+const b1 = ms.items.find(m => m.display_name === "build-1").waiting;
+console.log(w.machineWaitingWords(b1));
+console.log(w.machineWaitingTip(b1).join("|"));`)
 	want := strings.Join([]string{
 		"acme/web's 2 waiting need gpu: 1 org runner may match, busy, on build-1",
-		"8 idle runners can't take them: 5 Linux without the gpu label · 1 macOS without the gpu label · 1 with registration unknown · 1 kept for releases",
+		"8 idle runners can't take them: 5 Linux without the gpu label · 1 macOS without the gpu label · 1 whose registration is unknown · 1 kept for releases",
 		"1 org runner may match the waiting jobs, busy",
+		"1 org runner may take jobs waiting now (group access unknown), 1 busy.",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Review of #275: a machine whose only part in the wait is an org runner
+// gets a tip line, with its pressure, like a matching one.
+func TestMachineWaitingTipOrgRunner(t *testing.T) {
+	got := runJS(t, `const w = await import("./js/waiting.js");
+console.log(w.machineWaitingTip({ match_runners: 0, match_busy: 0, possible_runners: 1, possible_busy: 1, pressure: ["disk_full"], idle: [] }, 94.2).join("|"));
+console.log(w.machineWaitingTip({ match_runners: 2, match_busy: 2, possible_runners: 2, possible_busy: 0, pressure: [], idle: [{ reason: "release_only", runners: 1, reserved_label: "acme-release" }] }).join("|"));
+console.log(w.machineWaitingTip(null).length);`)
+	want := strings.Join([]string{
+		"1 org runner may take jobs waiting now (group access unknown), 1 busy; it is 94% disk-full (agent-reported).",
+		"2 of its runners can take jobs waiting now, 2 busy.|2 org runners may take jobs waiting now (group access unknown), 0 busy.|1 idle is kept for releases (acme-release): can't take the jobs waiting now.",
+		"0",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

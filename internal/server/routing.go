@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -98,9 +99,12 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 		return nil, nil, err
 	}
 	now := s.Now()
+	// Group labels are extra evidence: an unreadable credential or snapshot
+	// leaves today's labels, never a failed fleet page.
 	groups, err := s.runnerGroupInventory(ctx, now)
 	if err != nil {
-		return nil, nil, err
+		s.Log.Warn("runner group inventory unavailable; org runner labels fall back to the defaults", "err", err)
+		groups = runnerGroupsInventory{}
 	}
 	ids := make([]runnerIdentity, len(snap))
 	for i, r := range snap {
@@ -129,6 +133,12 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 			}
 		}
 	}
+	// A hint's repo is read too, to confirm it (below).
+	for i, r := range snap {
+		if k := strings.ToLower(r.Scope); hinted[i] && strings.Contains(k, "/") && !slices.ContainsFunc(ghRepos, func(x string) bool { return strings.EqualFold(x, k) }) {
+			ghRepos = append(ghRepos, k)
+		}
+	}
 	gh := map[string]map[string]store.GitHubRunnerRow{} // repo → name → row
 	for _, repo := range ghRepos {
 		rows, err := s.Store.GitHubRunners(ctx, repo)
@@ -140,6 +150,16 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 			byName[strings.ToLower(g.Name)] = g
 		}
 		gh[strings.ToLower(repo)] = byName
+	}
+	// A hint resolves to a repo only when GitHub's runner list for that repo
+	// names the runner, as on the Runner labels page; else the registration
+	// is unknown, never a certain runner.
+	for i, r := range snap {
+		if k := strings.ToLower(r.Scope); hinted[i] && strings.Contains(k, "/") {
+			if _, ok := gh[k][strings.ToLower(r.Name)]; !ok {
+				snap[i].Scope = ""
+			}
+		}
 	}
 	byMachine := map[string][]int{} // machine id → indexes in snap
 	for i, r := range snap {

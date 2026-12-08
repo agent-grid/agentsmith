@@ -12,6 +12,19 @@ import (
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
+// waitGroup is the waiting group with labels, or fails.
+func waitGroup(t *testing.T, e *testEnv, labels ...string) api.WaitingGroup {
+	t.Helper()
+	ov := decode[api.Overview](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
+	for _, g := range ov.Waiting.Groups {
+		if slices.Equal(g.Labels, labels) {
+			return g
+		}
+	}
+	t.Fatalf("no group %v in %+v", labels, ov.Waiting.Groups)
+	return api.WaitingGroup{}
+}
+
 // #274: two acme/web jobs wait for [self-hosted, gpu]. The only runner with
 // gpu is build-1's org runner (acme), busy; GitHub's repo runner lists never
 // include it and the agent reports no labels for an observed runner, so its
@@ -90,9 +103,8 @@ func TestWaitingBusyOrgRunnerLabelsFromGroups(t *testing.T) {
 		g.PossibleMatching[0].Runners != 1 || g.PossibleMatching[0].Busy != 1 {
 		t.Fatalf("possible matching: %+v", g.PossibleMatching)
 	}
-	// The flattened scope is never shown as a registration: the unique
-	// hint resolved to acme/web (so the runner lacks gpu); the other one
-	// is unknown.
+	// A flattened scope is never shown as a registration: neither hint is
+	// confirmed by GitHub's runner list, so both registrations are unknown.
 	type row struct{ reason, os, scope, missing string }
 	var got []row
 	for _, it := range g.Idle {
@@ -101,7 +113,7 @@ func TestWaitingBusyOrgRunnerLabelsFromGroups(t *testing.T) {
 			t.Fatalf("flattened scope shown as a registration: %+v", it)
 		}
 	}
-	want := []row{{"missing_labels", "Linux", "", "gpu"}, {"missing_labels", "Windows", "", "gpu"}, {"other_repo", "Windows", "", ""}}
+	want := []row{{"missing_labels", "Linux", "", "gpu"}, {"other_repo", "Windows", "", ""}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("idle:\n got %+v\nwant %+v", got, want)
 	}
@@ -163,5 +175,68 @@ func TestWaitingOrgRunnerAmbiguousName(t *testing.T) {
 	ov := decode[api.Overview](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
 	if g := ov.Waiting.Groups[0]; g.Cause != api.WaitingNoMatch || g.Possible != 0 {
 		t.Fatalf("group: %+v", g)
+	}
+}
+
+// Review of #275: a Windows service hint is a guess. It makes a runner
+// certain (eligible) only when GitHub's runner list for the repo names it,
+// as on the Runner labels page; otherwise the registration is unknown.
+func TestWaitingServiceHintNeedsGitHubConfirmation(t *testing.T) {
+	f := newOrgBusyFixture(t, true)
+	now := f.e.now()
+	if _, err := f.e.st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, workflow_name, name, status, created_at, labels_json, synced_at)
+		VALUES (790, 1, 'acme/web', 'CI', 'win', 'queued', ?, '["self-hosted","Windows"]', ?)`, now.Add(-5*time.Minute).Unix(), now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if g := waitGroup(t, f.e, "self-hosted", "Windows"); g.Eligible != 0 || g.Cause != api.WaitingNoMatch {
+		t.Fatalf("unconfirmed hint: eligible %d cause %q", g.Eligible, g.Cause)
+	}
+	if _, err := f.e.st.DB.Exec(`INSERT INTO gh_runners (repo, id, name, os, status, busy, labels_json, seen_at)
+		VALUES ('acme/web', 301, 'win-1-a', 'windows', 'online', 0, '["self-hosted","Windows","X64"]', ?)`, now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if g := waitGroup(t, f.e, "self-hosted", "Windows"); g.Eligible != 1 || g.Cause != api.WaitingIdleMatch {
+		t.Fatalf("confirmed hint: eligible %d cause %q", g.Eligible, g.Cause)
+	}
+}
+
+// Review of #275: an unreadable GitHub App record makes the group
+// inventory fail; the fleet pages carry on with today's labels.
+func TestWaitingFleetPagesSurviveBrokenAppRecord(t *testing.T) {
+	f := newOrgBusyFixture(t, true)
+	if err := f.e.st.PutSecret(t.Context(), store.SecretGitHubApp, "{not json"); err != nil {
+		t.Fatal(err)
+	}
+	ms := decode[api.List[api.Machine]](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/machines", nil))
+	f.e.mustStatus(http.StatusOK, "GET", "/api/ui/repos/acme/web/routing", nil)
+	for _, m := range ms.Items {
+		if m.ID == f.other.MachineID && (m.Waiting == nil || len(m.Waiting.Idle) != 1 || m.Waiting.Idle[0].Reason != "missing_labels") {
+			t.Fatalf("build-2 waiting: %+v", m.Waiting)
+		}
+	}
+	// The Overview's GitHub status reads the credential itself (as on main);
+	// its waiting picture does not fail.
+	pic, err := f.e.srv.waitingPicture(t.Context(), f.e.now())
+	if err != nil || len(pic.now.Groups) != 1 || pic.now.Groups[0].Cause != api.WaitingNoMatch || len(pic.now.Groups[0].Idle) == 0 {
+		t.Fatalf("waiting explanation: %v %+v", err, pic.now.Groups)
+	}
+}
+
+// A name that is both a watched owner and a watched repo's flattened slug
+// is ambiguous: unknown, never the owner.
+func TestResolveHint(t *testing.T) {
+	for _, c := range []struct {
+		watched map[string][]string
+		want    string
+	}{
+		{map[string][]string{"acme": {"acme/web"}}, "acme/web"},
+		{map[string][]string{"acme-web": {"acme-web/site"}}, "acme-web"},
+		{map[string][]string{"acme": {"acme/web"}, "acme-web": {"acme-web/site"}}, ""},
+		{map[string][]string{"acme": {"acme/web-x"}, "acme-web": nil}, "acme-web"},
+		{map[string][]string{"beta": {"beta/x"}}, ""},
+	} {
+		if got := (runnerGroupsInventory{watched: c.watched}).resolveHint("ACME-web"); got != c.want {
+			t.Errorf("%v: %q, want %q", c.watched, got, c.want)
+		}
 	}
 }

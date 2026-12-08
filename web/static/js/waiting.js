@@ -309,6 +309,19 @@ export function machineWaitingWords(mw) {
   return nb(idle.length > 1 ? head : `${head}: ${machineWhy(idle[0])}`);
 }
 
+// A Machines row's tip lines for Machine.waiting, in full: its runners that
+// match (with the machine's agent-reported pressure), its org runners that
+// may match, and each idle entry. diskPct: the machine's latest disk %.
+export function machineWaitingTip(mw, diskPct) {
+  if (!mw) return [];
+  const press = (mw.pressure || []).length ? `; it is ${pressureWords({ pressure: mw.pressure, disk_pct: diskPct })} (agent-reported)` : '';
+  return [
+    mw.match_runners ? `${mw.match_runners} of its runners can take jobs waiting now, ${mw.match_busy} busy${press}.` : null,
+    mw.possible_runners ? `${plural(mw.possible_runners, 'org runner', 'org runners')} may take jobs waiting now (group access unknown), ${mw.possible_busy || 0} busy${mw.match_runners ? '' : press}.` : null,
+    ...(mw.idle || []).map(it => `${idleWords(it)}: can't take the jobs waiting now.`),
+  ].filter(Boolean);
+}
+
 // Why one machine's idle runners can't take the waiting jobs, after "N idle
 // can't take the waiting jobs: ".
 function machineWhy(it) {
@@ -328,7 +341,7 @@ function machineWhy(it) {
 export function shortIdle(it) {
   const n = it.runners, plat = [it.os, it.arch].filter(Boolean).join(' ');
   switch (it.reason) {
-    case 'other_repo': return it.scope ? `${n} registered to ${it.scope}` : `${n} with registration unknown`;
+    case 'other_repo': return it.scope ? `${n} registered to ${it.scope}` : `${n} whose registration is unknown`;
     case 'wrong_platform': return plat ? `${n} ${n === 1 ? 'is' : 'are'} ${plat}` : `${n} on another platform`;
     case 'missing_labels': return `${n}${it.os ? ` ${it.os}` : ''} without ${missingWords(it)}`;
     case 'release_only': return `${n} kept for releases`;

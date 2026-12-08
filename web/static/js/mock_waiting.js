@@ -221,6 +221,7 @@ export function classify(runners, jobs) {
       }
       if (whys.includes('org_runner')) {
         mw.possible_runners = (mw.possible_runners || 0) + 1; if (r.busy) mw.possible_busy = (mw.possible_busy || 0) + 1;
+        if (!mw.match_runners) mw.pressure = (r.pressure && r.pressure.pressure) || [];
         continue;
       }
       if (r.busy) continue;
