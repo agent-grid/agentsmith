@@ -151,7 +151,7 @@ Two kinds, never mixed up:
 
 The set of roots = roots seen in `ps` ∪ managed roots ∪ `observe` entries in `agent.json`. For each root, identity comes from, in order:
 1. `<root>/.runner` if readable: decode only `agentId`, `agentName`, `gitHubUrl` (tolerate a UTF-8 BOM and missing fields). Never open `.credentials*`, `.env`, `.path` or `_diag`.
-2. An `observe` entry (`agentsmith runner observe <root> --name NAME [--repo o/r] [--id GITHUB_RUNNER_ID]`), for runners owned by another OS user whose files the agent cannot read.
+2. An `observe` entry (`agentsmith runner observe <root> --name NAME [--repo o/r | --repo o] [--id GITHUB_RUNNER_ID]`), for runners owned by another OS user whose files the agent cannot read. The scope is `owner/repo` for a repository runner and `owner` alone for an organization (or user) runner, the same scope `.runner` yields; the entry's scope becomes the runner's `scope` unchanged. The GitHub runner id (`--id`) is the primary way a job is matched to the runner, the name the fallback, and the scope limits the match differently in two places. **Job attribution** (`ran_on = fleet`) needs a scope: an `owner/repo` scope matches jobs in that repo only, an `owner` scope matches jobs in any of that owner's repos, and a runner with no scope is never attributed (its jobs stay `other`), whatever its id. So give `--repo` for the runner's jobs to count as this machine's; `--id` alone is not enough. **Drain and busy matching** (§3.4) narrows only for a full `owner/repo` scope; an `owner` scope or none fits every repo there, and the id or name decides.
 3. Linux only, best effort: a systemd unit named `actions.runner.<scope>.<name>.service` whose `WorkingDirectory` is the root.
 4. Otherwise the runner is reported with an empty name; the UI shows "unnamed runner" with a hint to map it.
 
@@ -2932,7 +2932,7 @@ agentsmith server api-token create --name NAME [--expires 90d|30d|365d] [--json]
 agentsmith agent [run]
 agentsmith agent undrain                                  # on the CI machine: back in service without the server
 agentsmith runner list [--json] | add --repo o/r [--labels as-<slug>,role] [--count N] [--token - | --token-file F] [--json]
-agentsmith runner remove NAME [--token - | --token-file F] [--force] | observe ROOT --name NAME [--repo o/r] [--id N]
+agentsmith runner remove NAME [--token - | --token-file F] [--force] | observe ROOT --name NAME [--repo o/r | --repo o] [--id N]
 agentsmith service install|uninstall|status server|agent [--user USER]
 agentsmith status [--json]
 agentsmith doctor [--json]

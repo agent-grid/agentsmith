@@ -174,3 +174,48 @@ func TestAttributionSameNameTwoRepos(t *testing.T) {
 		}
 	}
 }
+
+// An observed organization runner has an owner-only scope; the job's GitHub
+// runner id still attributes the job to its machine. Without a scope the same
+// id is never attributed (#272, SPEC.md §3.2).
+func TestAttributionObservedOwnerScope(t *testing.T) {
+	for _, tc := range []struct{ scope, machine, ranOn string }{
+		{"acme", "build-1", "fleet"},
+		{"", "", "other"},
+	} {
+		t.Run("scope="+tc.scope, func(t *testing.T) { testObservedScopeAttribution(t, tc.scope, tc.machine, tc.ranOn) })
+	}
+}
+
+func testObservedScopeAttribution(t *testing.T, scope, wantMachine, wantRanOn string) {
+	ctx := t.Context()
+	st, err := Open(Memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	now := time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)
+	if _, err := st.DB.ExecContext(ctx, "INSERT INTO machines(id,display_name,created_at,last_seen_at) VALUES ('build-1','build-1',?,?)", now.Unix(), now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB.ExecContext(ctx, `INSERT INTO runners(machine_id,root_hash,name,scope,managed,github_runner_id,first_seen_at,last_seen_at)
+		VALUES ('build-1','1','org-runner',?,0,77,?,?)`, scope, now.Unix(), now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	run := github.Run{ID: 900, Attempt: 1, Created: now, Updated: now, Status: "completed"}
+	if err := st.UpsertPollRun(ctx, "acme/web", run); err != nil {
+		t.Fatal(err)
+	}
+	id := int64(77)
+	if err := st.SavePollJobs(ctx, "acme/web", run, []github.Job{{ID: 901, RunnerName: "renamed-on-github", RunnerID: &id, Created: now}}, now); err != nil {
+		t.Fatal(err)
+	}
+	var machine sql.NullString
+	var ranOn string
+	if err := st.DB.QueryRowContext(ctx, "SELECT machine_id,ran_on FROM jobs WHERE id=901").Scan(&machine, &ranOn); err != nil {
+		t.Fatal(err)
+	}
+	if machine.String != wantMachine || machine.Valid != (wantMachine != "") || ranOn != wantRanOn {
+		t.Fatalf("scope %q: attributed to %v / %q, want %q / %q", scope, machine, ranOn, wantMachine, wantRanOn)
+	}
+}

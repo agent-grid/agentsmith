@@ -3,6 +3,7 @@ package runner
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
@@ -134,5 +135,32 @@ func TestPhysicalRunnerIdentity(t *testing.T) {
 	key := physicalRoot(root)
 	if got := scanSystemdUnits([]string{base}, map[string]bool{key: true}); got[key].Name != "build-1" {
 		t.Fatal("systemd WorkingDirectory alias did not match the runner")
+	}
+}
+
+func TestObserveScope(t *testing.T) {
+	root := t.TempDir()
+	for _, scope := range []string{"acme", "acme/web", ""} {
+		home := filepath.Join(t.TempDir(), "home")
+		args := []string{root, "--name", "build-1"}
+		if scope != "" {
+			args = append(args, "--repo", scope)
+		}
+		if err := observe(home, args); err != nil {
+			t.Fatalf("--repo %q: %v", scope, err)
+		}
+		cfg, err := config.Load(home)
+		if err != nil || len(cfg.Observe) != 1 || cfg.Observe[0].Repo != scope {
+			t.Fatalf("--repo %q stored as %#v", scope, cfg.Observe)
+		}
+	}
+	for _, scope := range []string{"a/b/c", "/x", "x/", "/", "acme web", "acme/w@b", ".acme", strings.Repeat("a", 257)} {
+		if err := observe(filepath.Join(t.TempDir(), "home"), []string{root, "--name", "build-1", "--repo", scope}); err == nil {
+			t.Errorf("--repo %q accepted", scope)
+		}
+	}
+	snapshot := Snapshot(t.TempDir(), config.Config{Observe: []config.Observed{{Root: root, Name: "build-1", Repo: "acme"}}}, nil)
+	if len(snapshot) != 1 || snapshot[0].Scope != "acme" || snapshot[0].Managed {
+		t.Fatalf("owner-only observe scope not reported: %#v", snapshot)
 	}
 }
