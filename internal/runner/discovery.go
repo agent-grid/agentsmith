@@ -104,7 +104,7 @@ func Snapshot(home string, cfg config.Config, processes []Process) []Local {
 	return snapshot(home, cfg, processes, observedRunnerACLCheck)
 }
 
-func snapshot(home string, cfg config.Config, processes []Process, inspectObserved func(string) bool) []Local {
+func snapshot(home string, cfg config.Config, processes []Process, inspectObserved func(string) []string) []Local {
 	byRoot := make(map[string]*Local)
 	rootInfo := func(root string) *Local {
 		key := physicalRoot(root)
@@ -168,7 +168,7 @@ func snapshot(home string, cfg config.Config, processes []Process, inspectObserv
 	for key, local := range byRoot {
 		var found identity
 		if !local.Managed && inspectObserved != nil {
-			local.ObservedRunnerExposed = inspectObserved(local.Root)
+			local.Exposed = inspectObserved(local.Root)
 		} else {
 			found, _ = readIdentity(local.Root)
 		}

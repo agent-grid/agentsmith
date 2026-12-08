@@ -1,8 +1,12 @@
 package runner
 
 import (
+	"errors"
+	"io/fs"
 	"path/filepath"
 	"strings"
+
+	"github.com/agent-grid/agentsmith/internal/api"
 )
 
 const everyoneSID = "S-1-1-0"
@@ -61,53 +65,103 @@ func (acl runnerACL) grants(sid string, wanted runnerACLAccess) bool {
 	return false
 }
 
+// errObservedReparsePoint reports a reparse point in an observed runner's
+// tree: what it leads to is not checked, so it counts as unknown.
+var errObservedReparsePoint = errors.New("reparse point in an observed runner tree")
+
 type observedACLProbe struct {
-	children func(string) []string
-	walk     func(string, func(string) bool)
-	read     func(string) (runnerACL, error)
+	// children lists the names directly in the root; an error leaves the
+	// wildcard targets unchecked.
+	children func(string) ([]string, error)
+	// walk visits every path below a directory without following reparse
+	// points; visit returns true to stop. A walk error leaves part of the
+	// tree unchecked.
+	walk func(string, func(string) bool) error
+	read func(string) (runnerACL, error)
 }
 
-// exposed examines only security descriptors and directory entry names.
-// An unreadable descriptor provides no evidence of exposure.
-func (probe observedACLProbe) exposed(root, agentSID string) bool {
-	check := func(path string, wanted runnerACLAccess) bool {
+// exposed examines only security descriptors and directory entry names,
+// and returns the fixed codes of SPEC.md §3.6 in the order write,
+// credentials_read, unknown, or nil when every check is clear. A missing
+// object is clear; a descriptor that cannot be read, a reparse point or a
+// listing that fails is unknown, which counts as exposed.
+func (probe observedACLProbe) exposed(root, agentSID string) []string {
+	var write, credentialsRead, unknown bool
+	readable := func(path string) (runnerACL, bool) {
 		dacl, err := probe.read(path)
-		return err == nil && dacl.exposes(wanted, agentSID)
+		if errors.Is(err, fs.ErrNotExist) {
+			return runnerACL{}, false
+		}
+		if err != nil {
+			unknown = true
+			return runnerACL{}, false
+		}
+		return dacl, true
 	}
-	checkTree := func(dir string) bool {
-		if check(dir, runnerACLWrite) {
+	checkWrite := func(path string) bool {
+		dacl, ok := readable(path)
+		if ok && dacl.exposes(runnerACLWrite, agentSID) {
+			write = true
 			return true
 		}
-		var exposed bool
-		probe.walk(dir, func(path string) bool {
-			exposed = check(path, runnerACLWrite)
-			return exposed
-		})
-		return exposed
+		return false
 	}
-	exposed := check(root, runnerACLWrite)
+	checkTree := func(dir string) {
+		if checkWrite(dir) {
+			return
+		}
+		if err := probe.walk(dir, checkWrite); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			unknown = true
+		}
+	}
+	checkCredentials := func(path string) {
+		dacl, ok := readable(path)
+		if !ok {
+			return
+		}
+		if dacl.exposes(runnerACLWrite, agentSID) {
+			write = true
+		}
+		if dacl.exposes(runnerACLRead, agentSID) {
+			credentialsRead = true
+		}
+	}
+	checkWrite(root)
 	for _, name := range []string{"_work", ".runner", ".env", ".path", filepath.Join("bin", runnerServiceImage)} {
-		exposed = check(filepath.Join(root, name), runnerACLWrite) || exposed
+		checkWrite(filepath.Join(root, name))
 	}
 	for _, name := range []string{"bin", "externals"} {
-		exposed = checkTree(filepath.Join(root, name)) || exposed
+		checkTree(filepath.Join(root, name))
 	}
 	seen := make(map[string]bool)
-	for _, name := range probe.children(root) {
+	names, err := probe.children(root)
+	if err != nil {
+		unknown = true
+	}
+	for _, name := range names {
 		lower := strings.ToLower(name)
 		seen[lower] = true
 		switch {
 		case strings.HasPrefix(lower, ".credentials"):
-			exposed = check(filepath.Join(root, name), runnerACLRead|runnerACLWrite) || exposed
+			checkCredentials(filepath.Join(root, name))
 		case strings.HasPrefix(lower, "bin."):
-			exposed = checkTree(filepath.Join(root, name)) || exposed
+			checkTree(filepath.Join(root, name))
 		}
 	}
 	// Known credential names may be queryable even when directory listing is denied.
 	for _, name := range []string{".credentials", ".credentials_rsaparams"} {
 		if !seen[name] {
-			exposed = check(filepath.Join(root, name), runnerACLRead|runnerACLWrite) || exposed
+			checkCredentials(filepath.Join(root, name))
 		}
 	}
-	return exposed
+	var codes []string
+	for _, c := range []struct {
+		set  bool
+		code string
+	}{{write, api.ExposedWrite}, {credentialsRead, api.ExposedCredentialsRead}, {unknown, api.ExposedUnknown}} {
+		if c.set {
+			codes = append(codes, c.code)
+		}
+	}
+	return codes
 }

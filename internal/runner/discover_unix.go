@@ -36,4 +36,4 @@ func openRunnerIdentity(path string) (*os.File, error) {
 }
 
 // Only Windows has the observed-runner DACL check.
-var observedRunnerACLCheck func(string) bool
+var observedRunnerACLCheck func(string) []string

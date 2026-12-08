@@ -328,27 +328,28 @@ type Subject struct {
 
 // Evidence holds the numbers behind an item.
 type Evidence struct {
-	SilenceS        *int64 `json:"silence_s,omitempty"`
-	RunnersOnline   *int   `json:"runners_online_24h,omitempty"`
-	QueueP95S       *int64 `json:"queue_p95_s,omitempty"`
-	BaselineP95S    *int64 `json:"baseline_p95_s,omitempty"`
-	Jobs            *int   `json:"jobs,omitempty"`
-	WaitS           *int64 `json:"wait_s,omitempty"`
-	LoadPct         *Pct   `json:"load_pct,omitempty"`
-	PeakHourPct     *Pct   `json:"peak_hour_utilization_pct,omitempty"`
-	DiskPct         *Pct   `json:"disk_pct,omitempty"`
-	AgentVersion    string `json:"agent_version,omitempty"`
-	ServerVersion   string `json:"server_version,omitempty"`
-	Rejected        string `json:"rejected,omitempty"`
-	SinceSuccessS   *int64 `json:"since_success_s,omitempty"`
-	SyncError       string `json:"sync_error,omitempty"`
-	Exposure        string `json:"exposure,omitempty"`  // repo_exposed: public | fork_pr | unknown
-	MemPct          *Pct   `json:"mem_pct,omitempty"`   // memory_pressure, agent-reported
-	SwapUsed        *int64 `json:"swap_used,omitempty"` // memory_pressure, bytes, agent-reported
-	P50S            *int64 `json:"p50_s,omitempty"`     // jobs_slow: last 6 h
-	BaselineP50S    *int64 `json:"baseline_p50_s,omitempty"`
-	Factor          *Pct   `json:"factor,omitempty"` // jobs_slow: p50 ÷ baseline
-	RunnersAffected int    `json:"affected"`
+	SilenceS        *int64   `json:"silence_s,omitempty"`
+	RunnersOnline   *int     `json:"runners_online_24h,omitempty"`
+	QueueP95S       *int64   `json:"queue_p95_s,omitempty"`
+	BaselineP95S    *int64   `json:"baseline_p95_s,omitempty"`
+	Jobs            *int     `json:"jobs,omitempty"`
+	WaitS           *int64   `json:"wait_s,omitempty"`
+	LoadPct         *Pct     `json:"load_pct,omitempty"`
+	PeakHourPct     *Pct     `json:"peak_hour_utilization_pct,omitempty"`
+	DiskPct         *Pct     `json:"disk_pct,omitempty"`
+	AgentVersion    string   `json:"agent_version,omitempty"`
+	ServerVersion   string   `json:"server_version,omitempty"`
+	Rejected        string   `json:"rejected,omitempty"`
+	SinceSuccessS   *int64   `json:"since_success_s,omitempty"`
+	SyncError       string   `json:"sync_error,omitempty"`
+	Exposure        string   `json:"exposure,omitempty"`  // repo_exposed: public | fork_pr | unknown
+	ExposedCodes    []string `json:"exposed,omitempty"`   // observed_runner_exposed: write | credentials_read | unknown
+	MemPct          *Pct     `json:"mem_pct,omitempty"`   // memory_pressure, agent-reported
+	SwapUsed        *int64   `json:"swap_used,omitempty"` // memory_pressure, bytes, agent-reported
+	P50S            *int64   `json:"p50_s,omitempty"`     // jobs_slow: last 6 h
+	BaselineP50S    *int64   `json:"baseline_p50_s,omitempty"`
+	Factor          *Pct     `json:"factor,omitempty"` // jobs_slow: p50 ÷ baseline
+	RunnersAffected int      `json:"affected"`
 	// The waiting queue item (queue_rising with wait_s): why its jobs wait,
 	// as fixed codes and ids (SPEC.md §7 "Waiting jobs"). Names sit only in
 	// the untrusted structured fields (scope, missing, reserved_label).
@@ -456,6 +457,10 @@ const (
 	// jobs onto its own machine or leave them unattributed).
 	KindMemoryPressure = "memory_pressure"
 	KindJobsSlow       = "jobs_slow"
+	// KindObservedRunnerExposed: an observed Windows runner's files let a
+	// job change what it runs or read its credentials, or could not be
+	// checked (SPEC.md §3.6). Subject: the machine and the root_hash only.
+	KindObservedRunnerExposed = "observed_runner_exposed"
 
 	SeverityCritical = "critical"
 	SeverityWarning  = "warning"
@@ -463,7 +468,7 @@ const (
 )
 
 // AttentionKinds lists every kind, in the order Checked reports them.
-var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindRepoExposed, KindMemoryPressure, KindJobsSlow}
+var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindRepoExposed, KindMemoryPressure, KindJobsSlow, KindObservedRunnerExposed}
 
 // ---------------------------------------------------------------------------
 // Schemas.
@@ -616,6 +621,7 @@ var AttentionSchema = Obj(map[string]Schema{
 			"p50_s":          Int("jobs_slow: p50 job duration on the machine over the last 6 h, from GitHub's job records."),
 			"baseline_p50_s": Int("jobs_slow: p50 over the 7 days before."), "factor": Num("jobs_slow: p50 ÷ baseline."), "server_version": Str(""), "rejected": Str(""),
 			"since_success_s": Int(""), "sync_error": Str(""), "exposure": Enum("repo_exposed: why.", "public", "fork_pr", "unknown"),
+			"exposed":  Arr(Enum("", "write", "credentials_read", "unknown"), "observed_runner_exposed: the runner's fixed codes."),
 			"affected": Int("Runners, jobs or machines affected."),
 			"cause":    Enum("Waiting item: why its jobs wait.", WaitCauses...),
 			"matching": Arr(Obj(map[string]Schema{

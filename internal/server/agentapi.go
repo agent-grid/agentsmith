@@ -49,6 +49,27 @@ func checkString(field, v string) error {
 	return nil
 }
 
+// checkExposed accepts RunnerState.exposed only from a Windows agent, for an
+// observed runner, as distinct fixed codes in SPEC.md §3.6's order.
+func checkExposed(os string, rs api.RunnerState) error {
+	if len(rs.Exposed) == 0 {
+		return nil
+	}
+	if os != "windows" || rs.Managed {
+		return errors.New("runner exposed codes are for observed Windows runners only")
+	}
+	order := []string{api.ExposedWrite, api.ExposedCredentialsRead, api.ExposedUnknown}
+	next := 0
+	for _, code := range rs.Exposed {
+		i := slices.Index(order[next:], code)
+		if i < 0 {
+			return errors.New("runner exposed codes must be distinct write, credentials_read or unknown, in that order")
+		}
+		next += i + 1
+	}
+	return nil
+}
+
 func checkHost(h api.Host) error {
 	for _, f := range []struct{ name, v string }{
 		{"host.hostname", h.Hostname}, {"host.os", h.OS}, {"host.arch", h.Arch}, {"host.cpu_model", h.CPUModel},
@@ -384,6 +405,9 @@ func validateHeartbeat(hb *api.Heartbeat) error {
 			if err := checkString(f.name, f.v); err != nil {
 				return err
 			}
+		}
+		if err := checkExposed(hb.Host.OS, rs); err != nil {
+			return err
 		}
 		switch rs.IdentitySource {
 		case "", "config", "observe":

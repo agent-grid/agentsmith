@@ -48,7 +48,7 @@ const (
 func (s *Server) mcpAttentionTool() mcp.Tool {
 	return mcp.Tool{
 		Name: "what_needs_attention", Title: "What needs attention", Heavy: true,
-		Description: "A ranked list of problems that are true now: offline machines, failing runners, rising queues, high load, agents behind, full disks and a stale GitHub sync. " +
+		Description: "A ranked list of problems that are true now: offline machines, failing runners, rising queues, high load, agents behind, full disks, a stale GitHub sync and exposed observed Windows runners. " +
 			"Each item has a stable id, a severity, the subject, the numbers and the next tool to call. Poll at most once a minute; ok is true when the list is empty.",
 		InputSchema: mcp.Obj(nil), OutputSchema: mcp.AttentionSchema,
 		Call: func(ctx context.Context, _ json.RawMessage) (any, int, error) {
@@ -148,6 +148,20 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			add(mcp.AttentionItem{ID: mcp.KindRunnerFailing + ":" + m.ID + ":" + r.RootHash, Kind: mcp.KindRunnerFailing, Severity: sev,
 				Subject: mcp.Subject{Machine: ref, Runner: mcp.Clean(cmp.Or(r.Name, r.RootHash))}, Since: mcp.TimePtr(at),
 				Summary: summary, Evidence: mcp.Evidence{RunnersAffected: 1}, Next: machineNext(m.ID)})
+		}
+
+		// observed_runner_exposed (SPEC.md §3.6): reported, never a path.
+		if m.Host.OS == "windows" {
+			fresh(mcp.KindObservedRunnerExposed, m.LastSeenAt)
+		}
+		for _, r := range mm.runners {
+			if r.Managed || len(r.Exposed) == 0 {
+				continue
+			}
+			add(mcp.AttentionItem{ID: mcp.KindObservedRunnerExposed + ":" + m.ID + ":" + r.RootHash, Kind: mcp.KindObservedRunnerExposed,
+				Severity: mcp.SeverityWarning, Subject: mcp.Subject{Machine: ref, Runner: r.RootHash},
+				Summary:  fmt.Sprintf("An observed runner on machine %s has files a job could change or read, or that could not be checked.", m.ID),
+				Evidence: mcp.Evidence{ExposedCodes: r.Exposed, RunnersAffected: 1}, Next: machineNext(m.ID)})
 		}
 
 		// agent_behind

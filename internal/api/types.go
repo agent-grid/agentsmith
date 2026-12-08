@@ -123,24 +123,32 @@ type Sample struct {
 
 // RunnerState is one GitHub Actions runner as seen by the agent.
 type RunnerState struct {
-	IdentitySource        string   `json:"identity_source,omitempty"`         // "service", "config", or "observe"
-	ServiceScopeHint      string   `json:"service_scope_hint,omitempty"`      // flattened repository slug from Windows SCM
-	RootHash              string   `json:"root_hash"`                         // first 12 hex of sha256(abs runner root); stable key
-	Name                  string   `json:"name,omitempty"`                    // runner name; empty when it could not be determined
-	Scope                 string   `json:"scope,omitempty"`                   // "owner/repo" or "org"
-	GitHubRunnerID        int64    `json:"github_runner_id,omitempty"`        // .runner agentId when readable
-	Listener              bool     `json:"listener"`                          // Runner.Listener process alive
-	Busy                  bool     `json:"busy"`                              // Runner.Worker child alive
-	Managed               bool     `json:"managed"`                           // created by agentsmith
-	ObservedRunnerExposed bool     `json:"observed_runner_exposed,omitempty"` // observed Windows runner has an overly broad ACL
-	Failing               bool     `json:"failing,omitempty"`                 // keeper gave up restarting
-	Version               string   `json:"version,omitempty"`                 // managed runners only
-	Labels                []string `json:"labels,omitempty"`                  // managed runners only (agent knows what it set)
+	IdentitySource   string   `json:"identity_source,omitempty"`    // "service", "config", or "observe"
+	ServiceScopeHint string   `json:"service_scope_hint,omitempty"` // flattened repository slug from Windows SCM
+	RootHash         string   `json:"root_hash"`                    // first 12 hex of sha256(abs runner root); stable key
+	Name             string   `json:"name,omitempty"`               // runner name; empty when it could not be determined
+	Scope            string   `json:"scope,omitempty"`              // "owner/repo" or "org"
+	GitHubRunnerID   int64    `json:"github_runner_id,omitempty"`   // .runner agentId when readable
+	Listener         bool     `json:"listener"`                     // Runner.Listener process alive
+	Busy             bool     `json:"busy"`                         // Runner.Worker child alive
+	Managed          bool     `json:"managed"`                      // created by agentsmith
+	Exposed          []string `json:"exposed,omitempty"`            // observed Windows runner: Exposed* codes (SPEC.md §3.6)
+	Failing          bool     `json:"failing,omitempty"`            // keeper gave up restarting
+	Version          string   `json:"version,omitempty"`            // managed runners only
+	Labels           []string `json:"labels,omitempty"`             // managed runners only (agent knows what it set)
 	// Set only while the agent holds a drain instruction (SPEC.md §3.4).
 	Drain       string     `json:"drain,omitempty"`        // RunnerJob … RunnerWrapper
 	SignalledAt *time.Time `json:"signalled_at,omitempty"` // time of the stop reservation
 	Interrupted bool       `json:"interrupted,omitempty"`  // evidence of a job around that stop
 }
+
+// RunnerState.Exposed codes for an observed Windows runner (SPEC.md §3.6),
+// sent in this order. Any code means the runner is exposed.
+const (
+	ExposedWrite           = "write"            // a job could change what the runner runs
+	ExposedCredentialsRead = "credentials_read" // a job could read .credentials*
+	ExposedUnknown         = "unknown"          // a descriptor could not be read, or a reparse point
+)
 
 // Runner identity sources used by discovery.
 const (
