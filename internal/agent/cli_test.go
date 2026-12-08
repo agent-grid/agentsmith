@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,7 +12,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -499,47 +497,32 @@ func TestJoinHelpAndLooseTokenFile(t *testing.T) {
 	}
 }
 
-// A Windows join refuses before it reads the token, creates the agent home
-// or calls the server, and says so in its help; join --check still works.
-func TestWindowsJoinRefusesBeforeEnrolling(t *testing.T) {
-	saved := directJoin
-	directJoin = false
-	t.Cleanup(func() { directJoin = saved })
+// The Windows form of join (run as the agent account, not elevated) takes
+// the token from --join-token-file, says so in its help, and enrols; an
+// elevated join is refused earlier, in joinMain.
+func TestWindowsJoinTokenFileEnrols(t *testing.T) {
+	saved := windowsJoin
+	windowsJoin = true
+	t.Cleanup(func() { windowsJoin = saved })
 	t.Setenv("AGENTSMITH_JOIN_TOKEN", "")
-	var enrolls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/agent/v1/enroll" {
-			enrolls.Add(1)
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	t.Cleanup(srv.Close)
-	home := filepath.Join(t.TempDir(), "agent")
 
 	help := pipedStreams("")
-	if err := join(t.Context(), home, []string{"-h"}, help.streams); cliutil.Code(err) != cliutil.OK ||
-		!strings.Contains(help.out.String(), "agent service") || !strings.Contains(help.out.String(), "--join-token-file") {
+	if err := join(t.Context(), "", []string{"-h"}, help.streams); cliutil.Code(err) != cliutil.OK ||
+		!strings.Contains(help.out.String(), "not elevated") || !strings.Contains(help.out.String(), "--join-token-file") {
 		t.Fatalf("join -h: %v %q", err, help.out)
 	}
-	for _, args := range [][]string{{srv.URL, "-"}, {srv.URL, "--join-token-file", filepath.Join(t.TempDir(), "missing")}} {
-		s := pipedStreams(testJoinToken + "\n")
-		err := join(t.Context(), home, args, s.streams)
-		if err == nil || !strings.Contains(err.Error(), "agent service") || strings.Contains(err.Error(), testJoinToken) {
-			t.Fatalf("join %v: %v", args[1:], err)
-		}
-		if rest, _ := io.ReadAll(s.streams.stdin); string(rest) != testJoinToken+"\n" {
-			t.Fatalf("join %v read the token from stdin", args[1:])
-		}
+	srv := fakeServer(t, http.StatusOK, http.StatusOK, nil)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := cliutil.WriteSecretFile(tokenFile, testJoinToken); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Lstat(home); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("a refused join created the agent home: %v", err)
+	home := testAgentHome(t)
+	s := pipedStreams("")
+	if err := join(t.Context(), home, []string{srv.URL, "--join-token-file", tokenFile}, s.streams); err != nil {
+		t.Fatalf("join --join-token-file: %v", err)
 	}
-	if n := enrolls.Load(); n != 0 {
-		t.Fatalf("a refused join sent %d enroll requests", n)
-	}
-	check := pipedStreams("")
-	if err := join(t.Context(), home, []string{"--check", srv.URL}, check.streams); err != nil || strings.TrimSpace(check.out.String()) != EnrollNone {
-		t.Fatalf("join --check: %v %q", err, check.out)
+	if cfg, err := config.Load(home); err != nil || cfg.MachineID == "" || cfg.AgentToken == "" {
+		t.Fatalf("not enrolled: %+v %v", cfg, err)
 	}
 }
 

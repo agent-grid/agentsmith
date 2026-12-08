@@ -38,13 +38,14 @@ const (
 // ~/.agentsmith.
 var FindHome = config.Home
 
-// directJoin is false on Windows, where enrolment is the agent service's
-// work and join is its client over the admin pipe (SPEC.md §3.6). This
-// build has neither, so a Windows join enrols nothing: it refuses before it
-// reads the token or creates the agent home. join --check still works.
-var directJoin = runtime.GOOS != "windows"
+// windowsJoin selects the Windows form of join: the --join-token-file
+// spelling and its help. Run as the agent account and not elevated, join
+// writes the agent state through the verified handles of the Windows trust
+// walk; an elevated join is refused before the home is located (joinMain)
+// until the service routes it over the admin pipe (SPEC.md §3.6).
+var windowsJoin = runtime.GOOS == "windows"
 
-const windowsJoinRefusal = "On Windows, join enrols through the Agent Smith agent service (SPEC §3.6), which this build does not include yet; only join --check works"
+const windowsJoinHelp = "On Windows, run join as the agent account, not elevated (SPEC §3.6).\n  The join token comes from stdin (-), --join-token-file (a file only you, SYSTEM and Administrators can access) or AGENTSMITH_JOIN_TOKEN"
 
 const joinUsage = "usage: agentsmith join <server-url> [-] [--token-file FILE] [--allow-http] [--name NAME] [--re-enroll] [--json] | agentsmith join --check <server-url> [--allow-http]"
 
@@ -72,8 +73,8 @@ func joinMain(args []string, elevation func() (bool, error)) error {
 
 func join(ctx context.Context, home string, args []string, std streams) error {
 	if isHelp(args) {
-		if !directJoin {
-			fmt.Fprintln(std.stdout, strings.ReplaceAll(joinUsage, "--token-file", "--join-token-file")+"\n  "+windowsJoinRefusal+".\n  --check prints none, other, enrolled, revoked or unverified and changes nothing.")
+		if windowsJoin {
+			fmt.Fprintln(std.stdout, strings.ReplaceAll(joinUsage, "--token-file", "--join-token-file")+"\n  "+windowsJoinHelp+".\n  --check prints none, other, enrolled, revoked or unverified and changes nothing.")
 		} else {
 			fmt.Fprintln(std.stdout, joinUsage+"\n  The join token comes from stdin (-), --token-file (mode 0600) or AGENTSMITH_JOIN_TOKEN.\n  --check prints none, other, enrolled, revoked or unverified and changes nothing.")
 		}
@@ -96,7 +97,7 @@ func join(ctx context.Context, home string, args []string, std streams) error {
 	allowHTTP := flags.Bool("allow-http", false, "allow a plain http:// server on an encrypted overlay network")
 	name := flags.String("name", "", "display name of this machine")
 	tokenFile := flags.String("token-file", "", "read the join token from this file")
-	if !directJoin {
+	if windowsJoin {
 		flags.StringVar(tokenFile, "join-token-file", "", "read the join token from this file")
 	}
 	asJSON := flags.Bool("json", false, "print one JSON object; logs go to stderr")
@@ -129,11 +130,6 @@ func join(ctx context.Context, home string, args []string, std streams) error {
 		}
 		fmt.Fprintln(std.stdout, state)
 		return nil
-	}
-
-	if !directJoin {
-		// Before the token is read or the agent home is created.
-		return errors.New(windowsJoinRefusal)
 	}
 
 	log := std.stdout
