@@ -119,13 +119,17 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 	} else {
 		log.Print("runner discovery failed")
 	}
-	runnersOK := discoveryErr == nil && !scan.Incomplete && len(local) <= 128
-	if runnersOK && !first {
+	// complete gates local supervision, the sample's runner counts and the
+	// first-tick reload; runnersOK adds the heartbeat's 128-runner cap and
+	// gates only what is sent (SPEC.md §3.2).
+	complete := discoveryErr == nil && !scan.Incomplete
+	runnersOK := complete && len(local) <= 128
+	if complete && !first {
 		a.keeper.Reconcile(probe, a.home, local)
 	}
 	drained := runner.DrainResult{State: api.ReportDraining, LimitedView: scan.Incomplete}
 	switch {
-	case a.drainer != nil && discoveryErr == nil && !scan.Incomplete:
+	case a.drainer != nil && complete:
 		drained = a.drainer.Tick(probe, now, a.home, a.cfg, scan, local, runnersOK)
 		a.reload()
 	case a.drainer != nil:
@@ -135,7 +139,7 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 
 	sample, host, err := a.sample(probe, now)
 	if err == nil {
-		if runnersOK {
+		if complete {
 			online, busy := 0, 0
 			for _, r := range local {
 				if r.Listener {
@@ -208,7 +212,7 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 			a.warnProvision("provision orders ignored: provisioning is not enabled on this machine")
 		}
 	}
-	if first && runnersOK && ctx.Err() == nil {
+	if first && complete && ctx.Err() == nil {
 		// The answer to the first heartbeat (a drain requested while the
 		// machine was down) applies before anything starts.
 		a.reload()
