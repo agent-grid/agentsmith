@@ -455,6 +455,29 @@ tr.cap-fleet .cap-pool strong { font-weight: 600; }
 .docs-drift th { width: 180px; text-align: left; font-weight: 500; color: var(--as-text-muted); }
 /* Overview Draining rows (SPEC §7): the attention row layout, a neutral edge */
 .attention.draining { border-left-color: var(--as-running); }
+
+/* Overview Warnings (SPEC §7): the attention rows under a heading with a
+   count and severity summary; the edge takes the worst active severity. */
+.attention.warnings.edge-fail { border-left-color: var(--as-fail); }
+.attention.warnings.edge-none { border-left-color: var(--as-border-strong); }
+.warnings-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 32px; }
+.warnings-head h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.warnings-head .spacer { flex: 1; }
+.warnings .btn.ghost { margin-left: 0; }
+.warnings-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px; margin-left: -4px; border: 0; border-radius: var(--as-radius); background: transparent; color: var(--as-text); font: inherit; cursor: pointer; }
+span.warnings-toggle { cursor: default; color: var(--as-text-muted); }
+button.warnings-toggle:hover { background: var(--as-surface-2); }
+.warnings-toggle .chev { display: inline-flex; color: var(--as-text-muted); transition: transform .12s ease; }
+.warnings-toggle .chev.open { transform: rotate(90deg); }
+.warnings-sum { color: var(--as-text-muted); font-size: 12px; }
+.warnings-rows { border-top: 1px solid var(--as-border); }
+.warnings .btn.warn-dismiss { width: 28px; height: 28px; padding: 4px; }
+.warnings-dismissed { border-top: 1px dashed var(--as-border); }
+.attention-item.dismissed .att-what, .attention-item.dismissed .att-meta { color: var(--as-text-muted); }
+.attention-item.dismissed .att-shape { color: var(--as-text-muted); }
+.warnings-restore-all { display: flex; justify-content: flex-end; padding: 4px 0; }
+@media (prefers-reduced-motion: reduce) { .warnings-toggle .chev { transition: none; } }
+@media (forced-colors: active) { .warnings-toggle { border: 1px solid ButtonText; } }
 .draining-head { margin: 4px 0 2px; font-size: 12px; font-weight: 600; color: var(--as-text-muted); }
 .att-shape.running { color: var(--as-running); }
 .att-shape.pass { color: var(--as-pass); }
@@ -562,6 +585,9 @@ tr.not-serving:hover > td:not(.keep-contrast), tr.not-serving:focus-within > td:
   .main .stat-label > span:first-child { overflow: visible; overflow-wrap: anywhere; }
   [data-scope="runner-label-status"] { flex-wrap: wrap; }
   [data-scope="runner-label-status"] .btn { min-height: 44px; }
+  .warnings .btn, .warnings-toggle { min-height: 44px; }
+  .warnings .btn.warn-dismiss { width: 44px; height: 44px; }
+  .warnings-sum { flex-basis: 100%; order: 5; }
   .page-head { position: relative; gap: 8px; }
   .page-head > .spacer { flex-basis: 100%; height: 0; }
   .proj { position: static; }
