@@ -37,11 +37,8 @@ func WindowsPrivateSecurity(owner, account string) (*windows.SECURITY_DESCRIPTOR
 }
 
 // CreateWindowsPrivateFile opens a new file with its DACL set at creation.
+// The file is created relative to a parent reached by openWindowsLocal.
 func CreateWindowsPrivateFile(path string, access uint32) (windows.Handle, error) {
-	name, err := windowsPrivatePath(path)
-	if err != nil {
-		return windows.InvalidHandle, err
-	}
 	user, err := windowsProcessUser()
 	if err != nil {
 		return windows.InvalidHandle, err
@@ -50,9 +47,8 @@ func CreateWindowsPrivateFile(path string, access uint32) (windows.Handle, error
 	if err != nil {
 		return windows.InvalidHandle, err
 	}
-	sa := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
-	handle, err := windows.CreateFile(name, access|windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES, 0, &sa,
-		windows.CREATE_NEW, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	handle, err := openWindowsLocal(path, access|windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES, 0,
+		windows.FILE_CREATE, windows.FILE_NON_DIRECTORY_FILE, sd)
 	if err != nil {
 		return windows.InvalidHandle, err
 	}
@@ -65,10 +61,6 @@ func CreateWindowsPrivateFile(path string, access uint32) (windows.Handle, error
 
 // CreateWindowsPrivateDir creates a single directory with a protected DACL.
 func CreateWindowsPrivateDir(path string) error {
-	name, err := windowsPrivatePath(path)
-	if err != nil {
-		return err
-	}
 	user, err := windowsProcessUser()
 	if err != nil {
 		return err
@@ -77,29 +69,29 @@ func CreateWindowsPrivateDir(path string) error {
 	if err != nil {
 		return err
 	}
-	sa := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
-	return windows.CreateDirectory(name, &sa)
+	handle, err := openWindowsLocal(path, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,
+		windows.FILE_CREATE, windows.FILE_DIRECTORY_FILE, sd)
+	if err != nil {
+		return err
+	}
+	return windows.CloseHandle(handle)
 }
 
 // OpenWindowsPrivateObject verifies the owner, access and object type on
 // the returned handle, which the caller must close. The process user is
 // also the agent account when invoked in the agent service.
 func OpenWindowsPrivateObject(path string, directory bool) (windows.Handle, error) {
-	name, err := windowsPrivatePath(path)
-	if err != nil {
-		return windows.InvalidHandle, err
-	}
 	user, err := windowsProcessUser()
 	if err != nil {
 		return windows.InvalidHandle, err
 	}
-	flags := uint32(windows.FILE_FLAG_OPEN_REPARSE_POINT)
 	access := uint32(windows.GENERIC_READ)
+	options := uint32(windows.FILE_NON_DIRECTORY_FILE)
 	if directory {
-		flags |= windows.FILE_FLAG_BACKUP_SEMANTICS
 		access = windows.READ_CONTROL | windows.FILE_READ_ATTRIBUTES
+		options = windows.FILE_DIRECTORY_FILE
 	}
-	handle, err := windows.CreateFile(name, access, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, flags, 0)
+	handle, err := openWindowsLocal(path, access, windows.FILE_SHARE_READ, windows.FILE_OPEN, options, nil)
 	if err != nil {
 		return windows.InvalidHandle, err
 	}
@@ -110,16 +102,109 @@ func OpenWindowsPrivateObject(path string, directory bool) (windows.Handle, erro
 	return handle, nil
 }
 
-func windowsPrivatePath(path string) (*uint16, error) {
+// windowsLocalPath splits an absolute path on a local fixed drive into its
+// drive root and the names below it. Device paths, UNC shares, mapped
+// network drives, removable media and alternate data streams are refused.
+func windowsLocalPath(path string) (root string, names []string, err error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return nil, errors.New("cannot resolve the file path")
+		return "", nil, errors.New("cannot resolve the file path")
 	}
-	// Reject device paths, remote shares and alternate data streams.
-	if len(filepath.VolumeName(abs)) != 2 || !filepath.IsAbs(abs) || strings.Contains(abs[2:], ":") {
-		return nil, errors.New("expected a local drive path without an alternate stream")
+	volume := filepath.VolumeName(abs)
+	if len(volume) != 2 || volume[1] != ':' || !filepath.IsAbs(abs) || strings.Contains(abs[2:], ":") {
+		return "", nil, errors.New("expected a local drive path without an alternate stream")
 	}
-	return windows.UTF16PtrFromString(`\\?\` + abs)
+	root = volume + `\`
+	rootName, err := windows.UTF16PtrFromString(root)
+	if err != nil {
+		return "", nil, err
+	}
+	if windows.GetDriveType(rootName) != windows.DRIVE_FIXED {
+		return "", nil, errors.New("expected a path on a local fixed drive")
+	}
+	names = strings.FieldsFunc(abs[len(volume):], func(r rune) bool { return r == '\\' || r == '/' })
+	if len(names) == 0 {
+		return "", nil, errors.New("expected a path below the drive root")
+	}
+	for _, name := range names {
+		if name == "." || name == ".." || strings.ContainsAny(name, `*?"<>|`) ||
+			strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
+			return "", nil, errors.New("invalid name in the file path")
+		}
+	}
+	return root, names, nil
+}
+
+// openWindowsLocal walks from the root of a local fixed drive, opening each
+// directory relative to the handle of its parent and refusing reparse
+// points (symbolic links, junctions, mount points) at every step, so no
+// parent can redirect the open or creation to another tree or volume. The
+// last name is opened with the caller's access, share, disposition, create
+// options and security descriptor, without following a reparse point; the
+// caller checks the object it gets.
+func openWindowsLocal(path string, access, share, disposition, options uint32, sd *windows.SECURITY_DESCRIPTOR) (windows.Handle, error) {
+	root, names, err := windowsLocalPath(path)
+	if err != nil {
+		return windows.InvalidHandle, err
+	}
+	rootName, err := windows.UTF16PtrFromString(`\\?\` + root)
+	if err != nil {
+		return windows.InvalidHandle, err
+	}
+	const shareAll = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
+	current, err := windows.CreateFile(rootName, windows.FILE_TRAVERSE|windows.FILE_READ_ATTRIBUTES, shareAll, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return windows.InvalidHandle, err
+	}
+	for i, name := range names {
+		var next windows.Handle
+		if i == len(names)-1 {
+			next, err = openWindowsRelative(current, name, access, share, disposition, options, sd)
+		} else {
+			next, err = openWindowsRelative(current, name, windows.FILE_TRAVERSE|windows.FILE_READ_ATTRIBUTES, shareAll,
+				windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE, nil)
+			if err == nil {
+				if _, err = windowsDiskObject(next, true); err != nil {
+					windows.CloseHandle(next)
+				}
+			}
+		}
+		windows.CloseHandle(current)
+		if err != nil {
+			return windows.InvalidHandle, err
+		}
+		current = next
+	}
+	return current, nil
+}
+
+// openWindowsRelative opens or creates one name in the directory parent
+// without following a reparse point. The handle does synchronous I/O, so it
+// can back an *os.File.
+func openWindowsRelative(parent windows.Handle, name string, access, share, disposition, options uint32, sd *windows.SECURITY_DESCRIPTOR) (windows.Handle, error) {
+	ntName, err := windows.NewNTUnicodeString(name)
+	if err != nil {
+		return windows.InvalidHandle, err
+	}
+	attrs := windows.OBJECT_ATTRIBUTES{
+		Length:             uint32(unsafe.Sizeof(windows.OBJECT_ATTRIBUTES{})),
+		RootDirectory:      parent,
+		ObjectName:         ntName,
+		Attributes:         windows.OBJ_CASE_INSENSITIVE,
+		SecurityDescriptor: sd,
+	}
+	var handle windows.Handle
+	var status windows.IO_STATUS_BLOCK
+	err = windows.NtCreateFile(&handle, access|windows.SYNCHRONIZE, &attrs, &status, nil, 0, share, disposition,
+		options|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
+	if err != nil {
+		if nt, ok := err.(windows.NTStatus); ok {
+			return windows.InvalidHandle, nt.Errno()
+		}
+		return windows.InvalidHandle, err
+	}
+	return handle, nil
 }
 
 // CheckWindowsPrivateFile verifies a caller-owned open handle without

@@ -14,19 +14,16 @@ import (
 
 func pathErr(op, path string) error { return &fs.PathError{Op: op, Path: path, Err: ErrNotOnWindows} }
 
-// OpenNoFollow opens an existing regular disk file for reading. Windows
+// OpenNoFollow opens an existing regular disk file for reading, on a local
+// fixed drive and through no reparse point (openWindowsLocal). Windows
 // callers writing protected state need a service-specific creation policy.
 func OpenNoFollow(path string, flags int, _ fs.FileMode) (*os.File, error) {
 	if flags & ^syscall.O_NONBLOCK != os.O_RDONLY {
 		return nil, pathErr("open", path)
 	}
-	name, err := windowsPrivatePath(path)
-	if err != nil {
-		return nil, &fs.PathError{Op: "open", Path: path, Err: err}
-	}
-	handle, err := windows.CreateFile(name, windows.GENERIC_READ,
+	handle, err := openWindowsLocal(path, windows.GENERIC_READ,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+		windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE, nil)
 	if err != nil {
 		return nil, &fs.PathError{Op: "open", Path: path, Err: err}
 	}
