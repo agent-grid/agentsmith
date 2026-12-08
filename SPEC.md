@@ -1377,6 +1377,7 @@ A privileged agent service discovers and reports, but it sends no managed-runner
   - cross-compiles and vets windows/amd64 and windows/arm64;
   - runs the platform-neutral logic with fakes: ACE evaluation from SDDL fixtures, service-name parsing, the process tree from a recorded process table, incomplete-tick detection, the zip rules, argument validation, the pipe messages, the closed-admission reason and report acknowledgement, the server/workstation floors (at and just below each build, including a client at 20348), and null load end to end (store, buckets, UI, MCP).
 - **A Windows CI job,** on a dedicated, non-production Windows test VM registered only to this repo. Never a machine that runs another project's jobs.
+  - **No Windows test machine exists now:** the earlier test VM was deleted. The Windows CI job needs a new dedicated one before it can run; until then, the tests below that need a real Windows are not run.
   - **When:** on PRs that touch Windows files: `*_windows.go`, `internal/{agent/config,runner,service,stats,upgrade}/`, `scripts/install.ps1` and this section.
   - **Required, decided.** A required check that always reports.
     - **No path filter on the workflow.** A short Linux job decides whether Windows files changed. The Windows job runs only then (a job-level condition), and a final job, the required check, passes when the Windows job passed or was not needed. So an unrelated PR gets a passing no-op, never a check stuck at "Expected".
