@@ -148,11 +148,11 @@ agentsmith server init --tailscale
 
 `--tailscale` binds the dashboard to this machine's Tailscale address only. For another private network use `--listen ADDR` and `--public-url URL`. Plain HTTP beyond loopback needs your explicit opt-in: `--tailscale` records it, and for another encrypted overlay you pass `--insecure-http`. Without that opt-in or TLS (`--tls-cert`, `--tls-key` on `agentsmith server`), `server init` and `server run` refuse: the dashboard does not start. Init prints the dashboard URL and the admin password, once.
 
-**4. Give the dashboard the files to serve.** The dashboard serves `/install.sh` and `/dl/*` from `<data-dir>/dist/`. The data directory is `~/.agentsmith/server` of the account that runs the dashboard (`/var/lib/agentsmith` when it runs as root), unless you passed `--data-dir`:
+**4. Give the dashboard the files to serve.** The dashboard serves `/install.sh`, `/install.ps1` and `/dl/*` from `<data-dir>/dist/`. The data directory is `~/.agentsmith/server` of the account that runs the dashboard (`/var/lib/agentsmith` when it runs as root), unless you passed `--data-dir`:
 
 ```sh
 mkdir -p ~/.agentsmith/server/dist
-cp dist/agentsmith-* dist/checksums.txt dist/install.sh ~/.agentsmith/server/dist/
+cp dist/agentsmith-* dist/checksums.txt dist/install.sh dist/install.ps1 ~/.agentsmith/server/dist/
 ```
 
 Do the same after each upgrade, so new machines get the current version.
@@ -439,10 +439,10 @@ cd agentsmith
 make build      # bin/agentsmith
 make test       # go test -race ./...
 make lint       # gofmt and go vet
-make dist       # dist/: four standalone binaries, checksums.txt and install.sh
+make dist       # dist/: six standalone binaries, checksums.txt, install.sh and install.ps1
 ```
 
-`make dist` builds `agentsmith-<os>-<arch>` for darwin and linux on amd64 and arm64. Copy the files in `dist/` into the dashboard's `<data-dir>/dist/` (Full setup, step 4) and the dashboard serves them to new machines at `/install.sh` and `/dl`. Set the version with `make dist VERSION=v0.1.0`.
+`make dist` builds `agentsmith-<os>-<arch>` for darwin and linux, and `agentsmith-windows-<arch>.exe`, on amd64 and arm64. Copy the files in `dist/` into the dashboard's `<data-dir>/dist/` (Full setup, step 4) and the dashboard serves them to new machines at `/install.sh`, `/install.ps1` and `/dl`. On a Windows machine, `make install-test-windows` runs the PowerShell installer's checks without installing anything. Set the version with `make dist VERSION=v0.1.0`.
 
 The installer on its own:
 
