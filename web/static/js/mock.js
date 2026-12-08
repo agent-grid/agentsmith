@@ -510,6 +510,7 @@ function summary(jobs) {
     queue_p99_s: pctl(jobs.map(j => j.queue_s), 99),
     duration_p50_s: pctl(done.map(j => j.duration_s), 50),
     duration_p95_s: pctl(done.map(j => j.duration_s), 95),
+    duration_p99_s: pctl(done.map(j => j.duration_s), 99),
     duration_mean_s: mean(done.map(j => j.duration_s)),
   };
 }

@@ -772,6 +772,7 @@ type JobSummary struct {
 	QueueP99S    *float64 `json:"queue_p99_s"`
 	DurationP50S *float64 `json:"duration_p50_s"`
 	DurationP95S *float64 `json:"duration_p95_s"`
+	DurationP99S *float64 `json:"duration_p99_s"`
 	// DurationMeanS is the mean over the same jobs as the duration
 	// percentiles; null when none has a duration, never 0.
 	DurationMeanS *float64 `json:"duration_mean_s"`
