@@ -101,12 +101,16 @@ type RunnerProvision struct {
 }
 
 // Sample is one stats sample (every 10 s).
+//
+// Load1, Load5 and Load15 are the 1, 5 and 15-minute load averages, null
+// where the OS has none (Windows). The JSON stays compatible both ways: an
+// older agent always sends numbers, and an older server decodes null as 0.
 type Sample struct {
 	T         time.Time `json:"t"`
 	CPUPct    float64   `json:"cpu_pct"`
-	Load1     float64   `json:"load1"`
-	Load5     float64   `json:"load5"`
-	Load15    float64   `json:"load15"`
+	Load1     *float64  `json:"load1"`
+	Load5     *float64  `json:"load5"`
+	Load15    *float64  `json:"load15"`
 	MemUsed   uint64    `json:"mem_used"`
 	SwapUsed  uint64    `json:"swap_used"`
 	DiskTotal uint64    `json:"disk_total"`
@@ -1057,7 +1061,7 @@ type SamplePt struct {
 	CPUPct      float64   `json:"cpu_pct"`
 	CPUMaxPct   float64   `json:"cpu_max_pct"`
 	MemPct      float64   `json:"mem_pct"`
-	Load1       float64   `json:"load1"`
+	Load1       *float64  `json:"load1"` // null when no sample in the bucket has a load (Windows)
 	BusyRunners float64   `json:"busy_runners"`
 }
 

@@ -300,6 +300,8 @@ type pressureFacts struct {
 // machinePressure reads a machine's latest sample: disk at or above
 // attnDiskWarn, memory at or above pressureMemPct with pressureSwapBytes of
 // swap in use, or the 5-minute load above pressureLoadPct % of its cores.
+// A machine without a load average (Windows: null) is never load_high, and
+// its load_pct stays null.
 func machinePressure(h api.Host, l *api.Sample) pressureFacts {
 	p := pressureFacts{codes: []string{}}
 	if l == nil {
@@ -320,8 +322,8 @@ func machinePressure(h api.Host, l *api.Sample) pressureFacts {
 			p.codes = append(p.codes, api.PressureMemory)
 		}
 	}
-	if h.Cores > 0 {
-		v := l.Load5 / float64(h.Cores) * 100
+	if h.Cores > 0 && l.Load5 != nil {
+		v := *l.Load5 / float64(h.Cores) * 100
 		p.load = &v
 		if v > pressureLoadPct {
 			p.codes = append(p.codes, api.PressureLoad)

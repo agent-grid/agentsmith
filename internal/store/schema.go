@@ -397,4 +397,28 @@ CREATE TABLE github_runner_groups (
 ALTER TABLE runs ADD COLUMN jobs_read_at INTEGER;
 UPDATE jobs SET started_at = NULL WHERE status IN ('queued', 'waiting', 'pending', 'requested');
 `,
+	// v17: load averages are nullable (SPEC.md §3.3): Windows has none, and
+	// its agent sends null, stored as NULL, never 0. SQLite can't drop NOT
+	// NULL in place, so the table is rebuilt with the same rows.
+	`
+CREATE TABLE samples_v17 (
+  machine_id     TEXT NOT NULL,
+  t              INTEGER NOT NULL,
+  cpu_pct        REAL NOT NULL,
+  load1          REAL,                    -- NULL when the OS has no load average (Windows)
+  load5          REAL,
+  load15         REAL,
+  mem_used       INTEGER NOT NULL,
+  swap_used      INTEGER NOT NULL,
+  disk_total     INTEGER NOT NULL,
+  disk_used      INTEGER NOT NULL,
+  runners_online INTEGER,                 -- NULL when discovery failed at that tick
+  runners_busy   INTEGER,
+  PRIMARY KEY (machine_id, t)
+) WITHOUT ROWID;
+INSERT INTO samples_v17 (machine_id, t, cpu_pct, load1, load5, load15, mem_used, swap_used, disk_total, disk_used, runners_online, runners_busy)
+  SELECT machine_id, t, cpu_pct, load1, load5, load15, mem_used, swap_used, disk_total, disk_used, runners_online, runners_busy FROM samples;
+DROP TABLE samples;
+ALTER TABLE samples_v17 RENAME TO samples;
+`,
 }

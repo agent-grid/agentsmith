@@ -14,7 +14,7 @@ type SeriesPoint struct {
 	CPUPct      float64
 	MemPct      *float64 // nil when the machine's memory total is unknown
 	DiskPct     *float64 // nil when no sample in the bucket has a disk total
-	Load1       float64
+	Load1       *float64 // nil when no sample in the bucket has a load (Windows)
 	BusyRunners *float64 // nil when runner discovery failed throughout
 }
 

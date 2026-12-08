@@ -111,7 +111,18 @@ const MACHINES = [
     agent: { protocol_version: 2 },
     offlineSince: HEALTHY ? null : T0 - 41 * MIN,
   },
+  // ?mock=windows: a Windows machine (SPEC.md §3.3). Windows has no load
+  // average, so its samples carry load1/5/15 null, never 0.
+  ...(SCENARIO === 'windows' ? [{
+    id: 'm-8a2d4c19', display_name: 'win-1', perf: 1.15, idle: 4, disk_total: 476 * GiB, disk_used: 190 * GiB,
+    host: { hostname: 'win-1', os: 'windows', arch: 'amd64', cpu_model: 'AMD Ryzen 9 7950X', cores: 16, mem_total: 64 * GiB, kernel: '10.0.26100.2314 Build 26100.2314', uptime_s: 0, agent_version: 'v0.4.0' },
+    agent: { protocol_version: 2 },
+    offlineSince: null,
+  }] : []),
 ].map((m, i) => ({ ...m, created_at: DATA_START - (2 + i) * HOUR, revoked: false }));
+
+// Load averages as the agent reports them: null on Windows (none there).
+const loadOf = (m, v) => (m.host.os === 'windows' ? null : round1(v));
 
 // Drains by machine id (SPEC.md §3.4). from: the request; kind picks the
 // scenario drainView renders. ?mock=healthy has none. Mutated by PUT and
@@ -1041,9 +1052,9 @@ function machineView(data, m, now) {
     latest: {
       t: iso(lastSeen),
       cpu_pct: round1(cpu),
-      load1: round1((cpu / 100) * m.host.cores * 1.1),
-      load5: round1((cpu / 100) * m.host.cores * 0.9),
-      load15: round1((cpu / 100) * m.host.cores * 0.8),
+      load1: loadOf(m, (cpu / 100) * m.host.cores * 1.1),
+      load5: loadOf(m, (cpu / 100) * m.host.cores * 0.9),
+      load15: loadOf(m, (cpu / 100) * m.host.cores * 0.8),
       mem_used: Math.round((m.host.mem_total * memPct) / 100),
       swap_used: m.host.os === 'darwin' ? Math.round(1.2 * GiB) : 0,
       disk_total: m.disk_total,
@@ -1256,7 +1267,7 @@ function machineDetail(id, q, mode) {
       cpu_pct: round1(cpu),
       cpu_max_pct: round1(Math.min(100, cpu * 1.35 + 4)),
       mem_pct: round1(38 + (on ? busy / on : 0) * 30 + wobble(b0 / 900000) * 5),
-      load1: round1((cpu / 100) * m.host.cores * 1.1),
+      load1: loadOf(m, (cpu / 100) * m.host.cores * 1.1),
       busy_runners: round1(busy),
     });
   }

@@ -12,7 +12,6 @@ import (
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/disk"
 	"github.com/shirou/gopsutil/v4/host"
-	"github.com/shirou/gopsutil/v4/load"
 	"github.com/shirou/gopsutil/v4/mem"
 )
 
@@ -36,21 +35,19 @@ func (s *Sampler) Sample(ctx context.Context, now time.Time) (api.Sample, api.Ho
 	if err != nil {
 		return sample, facts, fmt.Errorf("sample CPU: %w", err)
 	}
-	avg, err := load.AvgWithContext(ctx)
+	sample.Load1, sample.Load5, sample.Load15, err = loadAvg(ctx)
 	if err != nil {
 		return sample, facts, fmt.Errorf("sample load: %w", err)
 	}
-	sample.Load1, sample.Load5, sample.Load15 = avg.Load1, avg.Load5, avg.Load15
 	memory, err := mem.VirtualMemoryWithContext(ctx)
 	if err != nil {
 		return sample, facts, fmt.Errorf("sample memory: %w", err)
 	}
 	facts.MemTotal, sample.MemUsed = memory.Total, memory.Used
-	swap, err := mem.SwapMemoryWithContext(ctx)
+	sample.SwapUsed, err = swapUsed(ctx)
 	if err != nil {
 		return sample, facts, fmt.Errorf("sample swap: %w", err)
 	}
-	sample.SwapUsed = swap.Used
 	volume, err := disk.UsageWithContext(ctx, s.home)
 	if err != nil {
 		return sample, facts, fmt.Errorf("sample disk: %w", err)

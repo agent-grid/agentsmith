@@ -29,7 +29,7 @@ func (e *testEnv) consentBeat(er api.EnrollResponse, name, goos, arch string, sa
 	}
 }
 
-var calmSample = api.Sample{CPUPct: 5, Load1: 0.5, MemUsed: 2 << 30, DiskTotal: 500 << 30, DiskUsed: 100 << 30}
+var calmSample = api.Sample{CPUPct: 5, Load1: new(float64(0.5)), MemUsed: 2 << 30, DiskTotal: 500 << 30, DiskUsed: 100 << 30}
 
 // Machines rows and the machine page show whether a machine takes runner
 // orders, the exact allow command (repo form, never the owner form) and how
@@ -96,7 +96,7 @@ func TestWaitingConsent(t *testing.T) {
 	f := newWaitingFixtureWithRole(t, "size-m") // acme/web waits for [self-hosted, macos, size-m]; mac-1 busy, release-1 reserved
 	e := f.e
 	offMac, roleMac, readyMac, fullMac := e.mustEnroll(), e.mustEnroll(), e.mustEnroll(), e.mustEnroll()
-	full := api.Sample{CPUPct: 90, Load1: 3, MemUsed: 2 << 30, DiskTotal: 500 << 30, DiskUsed: 480 << 30}
+	full := api.Sample{CPUPct: 90, Load1: new(float64(3)), MemUsed: 2 << 30, DiskTotal: 500 << 30, DiskUsed: 480 << 30}
 	e.consentBeat(offMac, "mini-off", "darwin", "arm64", calmSample, nil, nil)
 	e.consentBeat(roleMac, "mini-role", "darwin", "arm64", calmSample, []string{"acme/web"}, map[string][]string{"acme/web": {"size-s"}})
 	e.consentBeat(readyMac, "mini-ready", "darwin", "arm64", calmSample, []string{"acme/web"}, map[string][]string{"acme/web": {"size-m"}})

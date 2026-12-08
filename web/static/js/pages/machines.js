@@ -10,6 +10,7 @@ import * as projects from '../projects.js';
 import * as labels from '../runnerlabels.js';
 import * as kit from '../kit/index.js';
 import { osIcon } from '../icons/platform.js';
+import { loadLine } from '../load.js';
 import * as ag from '../agent.js';
 import { drainChip } from '../drain.js';
 import { openAddMachine } from '../addmachine.js';
@@ -74,6 +75,12 @@ function trendCell(m, label, pct, key, detail, opts = {}) {
     h('span', { class: 'trend-now' }, isNum(pct) ? fmtPct(pct, 0) : kit.dash()),
     h('span', { class: 'trend-flag' }, level ? ui.flag(level, opts.why || (level === 'fail' ? 'above 90%' : 'above 75%')) : null),
     opts.sub ? h('span', { class: 'trend-sub small muted' }, opts.sub) : null);
+}
+
+// CPU: its hover names the load, or "No load on Windows" (null load, never 0).
+function cpuCell(m) {
+  const l = m.latest;
+  return trendCell(m, 'CPU', l ? l.cpu_pct : null, 'cpu_spark', l ? `${loadLine(l, m.host)} · ${m.host.cores || '?'} cores` : null);
 }
 
 // RAM: flagged only for memory pressure (≥ 90% with swap, sustained), like
@@ -217,7 +224,7 @@ export function view(ctx, data) {
     } },
     { label: [h('span', { class: 'th-tip' }, '24h utilization', kit.infoTip('Busy runner time ÷ online runner time over the last 24 hours.', { label: 'About 24h utilization' }))],
       num: true, cell: m => (isNum(m.utilization_pct) ? h('span', { class: m.status === 'offline' ? 'muted' : null }, fmtPct(m.utilization_pct, 0)) : na()) },
-    { label: colHead('CPU', 'last 24h · now'), num: true, cls: 'trend-td', cell: m => trendCell(m, 'CPU', m.latest ? m.latest.cpu_pct : null, 'cpu_spark') },
+    { label: colHead('CPU', 'last 24h · now'), num: true, cls: 'trend-td', cell: cpuCell },
     { label: colHead('RAM', 'last 24h · now', 'agent-reported'), num: true, cls: 'trend-td', cell: ramCell },
     { label: colHead('Disk', 'last 24h · now', 'agent-reported'), num: true, cls: 'trend-td', cell: diskCell },
 

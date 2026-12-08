@@ -11,6 +11,7 @@ import { osIcon } from '../icons/platform.js';
 import * as ag from '../agent.js';
 import * as dr from '../drain.js';
 import { ordersSentence, ordersHelp, poolLabels } from '../consent.js';
+import { hasLoad, loadLine, noLoadText, LOAD_INFO, NO_LOAD_INFO } from '../load.js';
 
 export const refreshMs = 30000;
 export const title = ctx => (ctx.data ? ctx.data.display_name : 'Machine');
@@ -184,8 +185,8 @@ function tiles(m) {
     title: offline ? (l ? `Last reported ${fmtAgo(l.t)}` : 'Last reported') : 'Now',
     tiles: [
       kit.statTile({ label: 'CPU', value: isNum(cpu) ? fmtNum(cpu, 0) : null, unit: '%', flag: flagOf(cpu),
-        info: 'Load: the 1-, 5- and 15-minute load averages.',
-        sub: l ? `load ${fmtNum(l.load1, 1)} ${fmtNum(l.load5, 1)} ${fmtNum(l.load15, 1)} · ${host.cores || '?'} cores` : null, meter: meter(cpu, 'CPU') }),
+        info: l && !hasLoad(l) ? NO_LOAD_INFO : LOAD_INFO,
+        sub: l ? h('span', { 'data-scope': 'cpu-load' }, `${loadLine(l, host)} · ${host.cores || '?'} cores`) : null, meter: meter(cpu, 'CPU') }),
       kit.statTile({ label: 'Memory', value: isNum(mem) ? fmtNum(mem, 0) : null, unit: '%', flag: flagOf(mem),
         sub: l ? `${fmtBytes(l.mem_used)} of ${fmtBytes(host.mem_total)}` : null, meter: meter(mem, 'Memory') }),
       kit.statTile({ label: 'Disk', value: isNum(disk) ? fmtNum(disk, 0) : null, unit: '%', flag: flagOf(disk),
@@ -224,9 +225,16 @@ function charts(ctx, main, m, win) {
   chartPanel(grid, 'Memory %', series.map(p => ({ t: p.t, v: p.mem_pct })), {
     from, to, max: 100, fmt: v => v.toFixed(0), bucket, latest: pct, cell: pct, tip: p => `memory ${fmtPct(p.v, 0)}`,
   });
-  chartPanel(grid, `Load (1 min) · ${host.cores || '?'} cores`, series.map(p => ({ t: p.t, v: p.load1 })), {
-    from, to, fmt: v => v.toFixed(1), bucket, latest: v => fmtNum(v, 1), cell: v => fmtNum(v, 2), tip: p => `load ${fmtNum(p.v, 2)}`,
-  });
+  // No load average at all (Windows): one line in its place, never a chart
+  // of zeros. A gap in an otherwise loaded series stays a gap.
+  if (series.some(p => isNum(p.load1))) {
+    chartPanel(grid, `Load (1 min) · ${host.cores || '?'} cores`, series.map(p => ({ t: p.t, v: p.load1 })), {
+      from, to, fmt: v => v.toFixed(1), bucket, latest: v => fmtNum(v, 1), cell: v => fmtNum(v, 2), tip: p => `load ${fmtNum(p.v, 2)}`,
+    });
+  } else {
+    grid.appendChild(ui.panel(`Load · ${host.cores || '?'} cores`,
+      h('div', { 'data-scope': 'no-load' }, kit.emptyState({ text: `${noLoadText(host)}. ${host.os === 'windows' ? NO_LOAD_INFO : 'This machine reported no load average.'}`, inline: true }))));
+  }
   chartPanel(grid, 'Average busy runners', series.map(p => ({ t: p.t, v: p.busy_runners })), {
     from, to, max: Math.max(1, m.runners.total), integer: true, bucket, latest: v => fmtNum(v, 1), cell: v => fmtNum(v, 2), tip: p => `average busy ${fmtNum(p.v, 1)}`,
   });
