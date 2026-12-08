@@ -422,8 +422,9 @@ export function queueTailLines(j) {
   return [line('95th percentile', j.queue_p95_s), line('99th percentile', j.queue_p99_s)];
 }
 // The Fleet jobs tile: success %, then the mean job duration with the
-// median beside it, on its own line (Overview.jobs). With no finished job,
-// both are the quiet dash, never 0.
+// median beside it, on its own line, and the 95th and 99th percentile on the
+// line below (Overview.jobs, all over the same jobs). With no finished job,
+// each is the quiet dash, never 0.
 export function jobsLines(j) {
   if (!j) return null;
   const success = isNum(j.success_pct)
@@ -431,7 +432,9 @@ export function jobsLines(j) {
   const dur = v => (isNum(v) ? h('span', { class: 'mono' }, fmtDur(v)) : kit.dash());
   const duration = h('span', { class: 'stat-sub-line', 'data-scope': 'job-duration' },
     'Duration: avg ', dur(j.duration_mean_s), ' · median ', dur(j.duration_p50_s));
-  return [success, duration];
+  const tail = h('span', { class: 'stat-sub-line', 'data-scope': 'job-duration-tail' },
+    'p95 ', dur(j.duration_p95_s), ' · p99 ', dur(j.duration_p99_s));
+  return [success, duration, tail];
 }
 function windowRow(ctx, d, win, fw = () => null, scope = '') {
   const j = d.jobs;
@@ -457,7 +460,7 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
         info: [
           'Jobs that ran on this fleet. Success: success ÷ (success + failure + timed out); cancelled is left out of the success rate.',
           'Duration: from a runner starting a job to the job finishing; queue time is not included. Over the jobs that finished after starting, whether they succeeded, failed, timed out or were cancelled, since each held a runner that long. Skipped jobs never ran and are left out, as are re-run copies (a finished job GitHub copied into a re-run); running jobs count once they finish.',
-          'Average is the mean; the median is the middle job, less pulled up by a few long ones.',
+          'Average is the mean; the median is the middle job, less pulled up by a few long ones. p95 and p99 are the tail: 95% and 99% of those jobs finished within that time.',
         ],
       }),
       kit.statTile({

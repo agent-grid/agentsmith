@@ -58,7 +58,7 @@ func (p Population) Summary() api.JobSummary {
 		Count: p.Count, SuccessPct: Percent(float64(p.Success), float64(p.Decided)), Minutes: p.Seconds / 60,
 		QueueP50S: Percentile(p.Queues, .50), QueueP95S: Percentile(p.Queues, .95), QueueP99S: Percentile(p.Queues, .99),
 		DurationP50S: Percentile(p.Durations, .50), DurationP95S: Percentile(p.Durations, .95),
-		DurationMeanS: Mean(p.Durations),
+		DurationP99S: Percentile(p.Durations, .99), DurationMeanS: Mean(p.Durations),
 	}
 }
 

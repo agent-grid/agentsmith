@@ -85,6 +85,9 @@ func TestMCPToolsOnDemo(t *testing.T) {
 	if mean, p50 := sj["duration_mean_s"], sj["duration_p50_s"]; mean == nil || p50 == nil || mean.(float64) <= 0 {
 		t.Fatalf("fleet_summary duration mean %v, median %v", mean, p50)
 	}
+	if p95, p99 := sj["duration_p95_s"], sj["duration_p99_s"]; p95 == nil || p99 == nil || p99.(float64) < p95.(float64) {
+		t.Fatalf("fleet_summary duration p95 %v, p99 %v", p95, p99)
+	}
 	repos := structured(t, callTool(t, s, "list_repos", nil))
 	if len(items(repos, "items")) == 0 || len(items(items(repos, "items")[0].(map[string]any), "workflows")) == 0 {
 		t.Fatalf("list_repos: %v", repos)
