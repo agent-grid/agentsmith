@@ -156,6 +156,15 @@ func seedDemoJobs(ctx context.Context, tx *sql.Tx, now time.Time) error {
 			for j, name := range names {
 				id := int64(i*20 + attempt*5 + j + 4000)
 				job := demoJob(id, i, attempt, j, name, created)
+				if attempt > 1 {
+					// "Re-run failed jobs": GitHub copies a job that passed
+					// into the new attempt with the first attempt's runner and
+					// times (SPEC.md §6 "Re-run copies").
+					if first := demoJob(id, i, 1, j, name, created); first.Conclusion == "success" && first.RunnerID != nil && first.RunnerName != "" {
+						job.RunnerID, job.RunnerName, job.RunnerGroup, job.Labels = first.RunnerID, first.RunnerName, first.RunnerGroup, first.Labels
+						job.Started, job.Completed, job.Conclusion = first.Started, first.Completed, first.Conclusion
+					}
+				}
 				if i >= 298 {
 					updateDemoLiveJob(&job, now, i, j)
 				}

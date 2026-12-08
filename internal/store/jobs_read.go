@@ -28,6 +28,10 @@ type JobQuery struct {
 	// it: the only ones the Overview's outside-the-fleet series can use
 	// from before its window (issue #189).
 	OutsideRunningAfter time.Time
+	// IncludeCopies keeps re-run copies (api.Job.Copied): for the Jobs list
+	// and lookups of one job only. Every statistic reads without them
+	// (SPEC.md §6 "Re-run copies").
+	IncludeCopies bool
 }
 
 type JobRecord struct {
@@ -88,6 +92,28 @@ func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) 
 }
 
 const jobsNotSkipped = "j.conclusion<>'skipped'"
+
+// notCopied is the SQL side of api.Job.Copied, negated: a re-run copy is a
+// finished job GitHub copied into a later attempt, keeping the original's
+// start, so it started before it was created (SPEC.md §6 "Re-run copies").
+// prefix is the table alias with its dot ("j."), or "".
+func notCopied(prefix string) string {
+	return "(" + prefix + "started_at IS NULL OR " + prefix + "started_at>=" + prefix + "created_at)"
+}
+
+// countedJob is the statistics population in SQL, the same rule as
+// api.Job.Counted: not skipped and not a re-run copy. Every minute, count,
+// duration and queue statistic reads its jobs through it (or QueryJobs,
+// which applies it unless IncludeCopies).
+func countedJob(prefix string) string {
+	return prefix + "conclusion<>'skipped' AND " + notCopied(prefix)
+}
+
+// isCopy is api.Job.Copied from a job's raw times: started before created.
+func isCopy(created int64, started sql.NullInt64) bool {
+	return started.Valid && started.Int64 < created
+}
+
 const jobStartWindow = " AND j.started_at>=? AND j.started_at<=?"
 
 type jobReader interface {
@@ -102,6 +128,9 @@ func queryJobs(ctx context.Context, db jobReader, q JobQuery, rules []api.Provid
 		query += " INDEXED BY jobs_by_created"
 	}
 	query += " LEFT JOIN machines m ON j.machine_id=m.id WHERE " + jobsNotSkipped
+	if !q.IncludeCopies {
+		query += " AND " + notCopied("j.")
+	}
 	var args []any
 	for _, filter := range []struct{ column, value string }{
 		{"repo", strings.ToLower(q.Repo)}, {"workflow_name", q.Workflow}, {"name", q.Name}, {"machine_id", q.Machine},
@@ -232,6 +261,7 @@ func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobReco
 		return job, err
 	}
 	job.CreatedAt, job.StartedAt, job.CompletedAt = Time(created), NullTime(started), NullTime(completed)
+	job.Copied = isCopy(created, started)
 	if id.Valid {
 		job.RunnerID = &id.Int64
 	}
@@ -422,7 +452,7 @@ type WorkflowAttempt struct {
 // granularity, including jobs finishing after the attempt's creation window.
 func (s *Store) JobWorkflowAttempts(ctx context.Context, from, to time.Time) ([]WorkflowAttempt, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT j.repo,MAX(j.workflow_name),MAX(j.completed_at)-MIN(j.created_at)
-	FROM jobs j WHERE j.conclusion<>'skipped'
+	FROM jobs j WHERE `+countedJob("j.")+`
 	AND (j.run_id,j.run_attempt) IN (
 		SELECT run_id,run_attempt FROM jobs WHERE created_at BETWEEN ? AND ?
 	) GROUP BY j.repo,j.run_id,j.run_attempt
@@ -456,7 +486,7 @@ func (s *Store) JobStarts(ctx context.Context, from, to time.Time, bucket time.D
 	}
 	args = append(args, int(to.Sub(from)/bucket)+1)
 	rows, err := s.DB.QueryContext(ctx, `SELECT (started_at-?)/?, COUNT(*) FROM jobs INDEXED BY jobs_by_created
-	WHERE created_at BETWEEN ? AND ? AND started_at BETWEEN ? AND ? AND conclusion<>'skipped'`+filter+` GROUP BY 1 LIMIT ?`, args...)
+	WHERE created_at BETWEEN ? AND ? AND started_at BETWEEN ? AND ? AND `+countedJob("")+filter+` GROUP BY 1 LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -577,7 +607,7 @@ func (s *Store) OldestJob(ctx context.Context, repos ...string) (*time.Time, err
 	return NullTime(oldest), nil
 }
 
-// FleetStartsByDay counts the fleet jobs (not skipped) that started in
+// FleetStartsByDay counts the fleet jobs (not skipped, not re-run copies) that started in
 // [from, to], per day since origin (index (started_at − origin) / 24 h),
 // whenever they were created: selected by start time alone, so a job
 // created long before the window (a stale or long-queued record) that
@@ -593,7 +623,7 @@ func (s *Store) FleetStartsByDay(ctx context.Context, origin, from, to time.Time
 		}
 	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT (started_at-?)/86400, COUNT(*) FROM jobs
-	WHERE started_at BETWEEN ? AND ? AND conclusion<>'skipped' AND ran_on='fleet'`+filter+` GROUP BY 1`, args...)
+	WHERE started_at BETWEEN ? AND ? AND `+countedJob("")+` AND ran_on='fleet'`+filter+` GROUP BY 1`, args...)
 	if err != nil {
 		return nil, err
 	}

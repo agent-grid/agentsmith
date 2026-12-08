@@ -459,7 +459,7 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
         sub: jobsLines(j),
         info: [
           'Jobs that ran on this fleet. Success: success ÷ (success + failure + timed out); cancelled is left out of the success rate.',
-          'Duration: from a runner starting a job to the job finishing; queue time is not included. Over the jobs that finished after starting, whether they succeeded, failed, timed out or were cancelled, since each held a runner that long. Skipped jobs never ran and are left out; running jobs count once they finish.',
+          'Duration: from a runner starting a job to the job finishing; queue time is not included. Over the jobs that finished after starting, whether they succeeded, failed, timed out or were cancelled, since each held a runner that long. Skipped jobs never ran and are left out, as are re-run copies (a finished job GitHub copied into a re-run); running jobs count once they finish.',
           'Average is the mean; the median is the middle job, less pulled up by a few long ones. p95 and p99 are the tail: 95% and 99% of those jobs finished within that time.',
         ],
       }),

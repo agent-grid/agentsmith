@@ -201,9 +201,24 @@ function runnerHead() {
   return h('span', { class: 'th-info' }, 'Runner', kit.infoTip(RUNNER_TYPE_HELP, { label: 'About runner types', key: 'jobs:runner-types' }));
 }
 
+// A re-run copy (SPEC.md §6): GitHub copied this finished job into a later
+// attempt of its run; it did not run again, so no statistic counts it.
+const COPY_TIP = 'GitHub copied this finished job into a later attempt when the run was re-run. It did not run again, so it is not counted in minutes, durations, queue times or job counts.';
+
+export function copyTag(job) {
+  if (!job.copied) return null;
+  return h('span', { class: 'row job-copy' }, h('span', { class: 'tag' }, 'Re-run copy'),
+    kit.infoTip(COPY_TIP, { label: 'About re-run copies', key: `jobs:copy:${job.id}` }));
+}
+
+function statusCopyCell(job) {
+  const tag = copyTag(job);
+  return tag ? h('span', { class: 'status-copy' }, statusCell(job), tag) : statusCell(job);
+}
+
 function jobsTable(jobs) {
   return ui.table([
-    { label: 'Status', cell: statusCell },
+    { label: 'Status', cell: statusCopyCell },
     { label: 'Job', cell: j => ui.jobNameCell(j) },
     { label: 'Repo', cell: j => h('span', { class: 'mono' }, j.repo), cls: 'trunc' },
     { label: 'Workflow', cell: j => j.workflow, cls: 'trunc' },

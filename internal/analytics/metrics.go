@@ -33,7 +33,7 @@ type Population struct {
 }
 
 func (p *Population) Add(job api.Job) {
-	if job.Conclusion == "skipped" {
+	if !job.Counted() {
 		return
 	}
 	p.Count++

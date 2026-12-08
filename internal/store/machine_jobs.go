@@ -33,7 +33,7 @@ func (s *Store) MachineJobHistory(ctx context.Context, machineID string, from, t
 	rows, err := tx.QueryContext(ctx, `SELECT CASE
 		WHEN j.status='completed' AND j.completed_at>=j.started_at THEN j.completed_at-j.started_at
 		END
-		FROM jobs j INDEXED BY jobs_by_machine WHERE j.machine_id=? AND `+jobsNotSkipped+jobStartWindow,
+		FROM jobs j INDEXED BY jobs_by_machine WHERE j.machine_id=? AND `+countedJob("j.")+jobStartWindow,
 		machineID, from.Unix(), to.Unix())
 	if err != nil {
 		return out, err

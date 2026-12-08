@@ -32,6 +32,9 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		Workflow: params.Get("workflow"), Name: params.Get("name"),
 		Machine: params.Get("machine"), RanOn: params.Get("ran_on"), Status: params.Get("status"),
 		Conclusion: params.Get("conclusion"), Branch: params.Get("branch"), Provider: params.Get("provider"),
+		// The list shows re-run copies, marked copied; no statistic counts
+		// them (SPEC.md §6 "Re-run copies").
+		IncludeCopies: true,
 	}
 	limit := 50
 	if raw := params.Get("limit"); raw != "" {

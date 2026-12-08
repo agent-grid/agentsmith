@@ -67,7 +67,7 @@ func Capacity(in CapacityInput) api.Capacity {
 		poolWeights[sample.OS] = append(poolWeights[sample.OS], sample)
 	}
 	for _, job := range in.Jobs {
-		if job.Conclusion == "skipped" {
+		if !job.Counted() {
 			continue
 		}
 		if job.RanOn == api.RanOnFleet {
@@ -200,7 +200,7 @@ func labelQueues(jobs []store.JobRecord) []api.LabelQueue {
 	}
 	groups := make(map[string]*group)
 	for _, job := range jobs {
-		if job.QueueS == nil || job.Conclusion == "skipped" {
+		if job.QueueS == nil || !job.Counted() {
 			continue
 		}
 		labels := append([]string{}, job.Labels...)

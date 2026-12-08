@@ -355,7 +355,7 @@ func (s *Server) handlePlacement(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 		return
 	}
-	jobs, err := s.Store.QueryJobs(r.Context(), store.JobQuery{ID: id, Limit: 1})
+	jobs, err := s.Store.QueryJobs(r.Context(), store.JobQuery{ID: id, Limit: 1, IncludeCopies: true})
 	if err != nil {
 		s.internalError(w, r, err)
 		return

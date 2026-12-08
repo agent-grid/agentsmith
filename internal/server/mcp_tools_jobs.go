@@ -360,7 +360,7 @@ func (s *Server) toolGetJob(ctx context.Context, raw json.RawMessage) (any, int,
 	if err := decodeArgs(raw, &a); err != nil {
 		return nil, 0, err
 	}
-	records, err := s.Store.QueryJobs(ctx, store.JobQuery{ID: a.JobID, Limit: 1})
+	records, err := s.Store.QueryJobs(ctx, store.JobQuery{ID: a.JobID, Limit: 1, IncludeCopies: true})
 	if err != nil {
 		return nil, 0, err
 	}
