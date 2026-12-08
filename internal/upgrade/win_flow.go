@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,20 +14,20 @@ import (
 	"strings"
 	"time"
 
-	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/service"
 	"github.com/agent-grid/agentsmith/internal/version"
 )
 
 // `agentsmith upgrade` on Windows (SPEC.md §9.1, §3.6 "Upgrade"). It keeps
 // the contract of the other platforms: the same manifest and digest checks,
-// --sha256, the --allow-http rules, the downgrade rule, the drain guard, the
-// journal and the exit codes. What differs:
+// --sha256, the --allow-http rules, the downgrade rule, the journal and the
+// exit codes. What differs:
 //
 //   - The binary is %ProgramFiles%\agentsmith\agentsmith.exe, which only
 //     Administrators, SYSTEM and TrustedInstaller may change, so the command
-//     runs elevated only, and as root does on Unix it takes nothing from
-//     agent.json but the drain state and the enrolled server to compare.
+//     runs elevated only. It never reads the agent's own state (#232): no
+//     drain state and no enrolled server to compare, and versions come from
+//     the admin-only version record.
 //   - A running image cannot be replaced, only renamed: the live binary is
 //     renamed agentsmith.prev.exe and the verified staged file, written under
 //     a protected DACL in the same directory, is renamed agentsmith.exe. No
@@ -140,21 +139,17 @@ type WinEnv struct {
 	OpenDir func(dir string, hook func(step string) error) (winDir, error)
 	// OpenService opens the agent service; nil, nil when it is not installed.
 	OpenService func() (winService, error)
-	// AgentHome is the agent home `service install` recorded: the `home` of
-	// <ProgramData>\agentsmith\install.json, which must be a single-link
-	// regular file owned and writable only by SYSTEM and Administrators,
-	// cross-checked with the service's registry AGENTSMITH_HOME. With no
-	// install.json it is the default <ProgramData>\agentsmith\agent. A
-	// record that fails its checks, or a registry home that differs, is an
-	// error: the run stops before anything changes.
-	AgentHome func() (string, error)
-	// ReadFile reads an untrusted file (agent.json, agent.state): no reparse
-	// point, a regular file, at most max bytes.
-	ReadFile func(path string, max int64) ([]byte, error)
-	HTTP     func(allowHTTP bool) *http.Client
-	Alive    func(pid int) bool
+	// There is deliberately no way here to read the agent home: the agent's
+	// state belongs to the service account, and an elevated process never
+	// opens it (#232). Every file this flow touches is in the binary's
+	// directory, through OpenDir.
+	HTTP  func(allowHTTP bool) *http.Client
+	Alive func(pid int) bool
 	// ProcExe is the image path of pid.
 	ProcExe func(pid int) (string, bool)
+	// ProcImageSum is the SHA-256 of the image pid runs, read through the
+	// path the process handle reports.
+	ProcImageSum func(pid int) (string, error)
 	// OpenProcess opens pid for a later forced stop. While the handle is
 	// open Windows cannot reuse the pid, so what it ends is the process that
 	// was open, never a later one with the same number.
@@ -164,7 +159,10 @@ type WinEnv struct {
 	Sleep          func(time.Duration)
 	StopTimeout    time.Duration
 	ConfirmTimeout time.Duration
-	Out, Err       io.Writer
+	// SettleTime is how long the new agent must keep running, as the same
+	// pid, before a restart counts as confirmed.
+	SettleTime time.Duration
+	Out, Err   io.Writer
 }
 
 // winProcess is one process, held by handle.
@@ -212,10 +210,10 @@ type winRun struct {
 	binary     string // <ProgramFiles>\agentsmith\agentsmith.exe
 	dir        winDir
 	svc        winService // nil: no agent service installed
-	home       string     // the agent home, for agent.json and agent.state
-	cfg        *config.Config
-	recovered  string   // the op of recoveredJ, or empty
-	recoveredJ *journal // an operation a previous run did not confirm
+	recoveredJ *journal   // an operation a previous run did not confirm
+	// failedSum is the build a recovered restore or rollback took off the
+	// machine: an offer of it is reported, never retried.
+	failedSum string
 }
 
 func (r *winRun) say(format string, a ...any) {
@@ -269,28 +267,89 @@ func RunWindows(ctx context.Context, env *WinEnv, opts Options) int {
 	defer dir.Close()
 	r.dir = dir
 
-	// An interrupted swap is finished first, before any decision.
-	if j, err := winRecover(dir, env.Hook); err != nil {
+	// --check only reports: it reads the journal and changes nothing, not
+	// even the leftovers of a crashed run.
+	if opts.Check {
+		j, err := winReadJournal(dir)
+		if err != nil {
+			return r.fail(ExitUnconfirmed, "%v; nothing was changed", err)
+		}
+		if j != nil {
+			return r.reportRecorded(j)
+		}
+	} else if j, err := winRecover(dir, env.Hook); err != nil {
 		return r.fail(ExitUnconfirmed, "%v; nothing else was changed", err)
 	} else if j != nil {
-		r.recovered, r.recoveredJ = j.Op, j
-		r.say("finished an interrupted %s", j.Op)
+		r.recoveredJ = j
+		r.say("finished the files of an interrupted %s", j.Op)
 	}
 	if err := r.trusted(winLive); err != nil {
 		return r.fail(ExitRefused, "%v", err)
 	}
-	if env.AgentHome != nil {
-		home, err := env.AgentHome()
-		if err != nil {
-			return r.fail(ExitRefused, "cannot find the agent home: %v; run %s from an elevated prompt, then upgrade again", err, winFixService)
+	// A recovered operation is always finished before any new decision.
+	if r.recoveredJ != nil {
+		if code, done := r.finishRecovered(); done {
+			return code
 		}
-		r.home = home
 	}
-	r.cfg = r.readConfig()
 	if opts.Rollback {
 		return r.rollback()
 	}
 	return r.upgrade()
+}
+
+// reportRecorded is --check with a recorded operation: what the next run
+// finishes first. Nothing is renamed or removed.
+func (r *winRun) reportRecorded(j *journal) int {
+	what := map[string]string{
+		opReplace:  "restart the agent on the new build and confirm it, or restore the previous build",
+		opRestore:  "restart the agent on the restored build and confirm it; the build that did not start is not retried",
+		opRollback: "restart the agent on the rolled-back build and confirm it; it is never swapped back",
+	}[j.Op]
+	r.say("an interrupted %s is recorded in %s; the next run without --check first finishes its files, then will %s. Nothing was changed",
+		j.Op, winJoin(r.dir.Path(), journalName), what)
+	return ExitOK
+}
+
+// finishRecovered finishes the recovered operation: the build it left at the
+// binary is restarted and confirmed (or, for a replace, restored). done means
+// the run ends here with code.
+func (r *winRun) finishRecovered() (code int, done bool) {
+	j := r.recoveredJ
+	r.recoveredJ = nil
+	switch j.Op {
+	case opRollback, opRestore:
+		r.say("the interrupted %s put %s back; restarting it, never swapping back", j.Op, label(r.recordedVersion(j.Target), j.Target))
+		if code := r.confirmBuild(j.Target, r.recordedVersion(j.Target)); code != ExitOK {
+			return r.fail(ExitUnconfirmed, "the agent on the build the interrupted %s restored (%s) did not confirm; it stays on disk", j.Op, label(r.recordedVersion(j.Target), j.Target)), true
+		}
+		if r.opts.Rollback {
+			r.say("the interrupted %s is the rollback; not swapping again", j.Op)
+			return ExitOK, true
+		}
+		r.failedSum = j.WantPrev
+		return 0, false
+	case opReplace:
+		ver := r.recordedVersion(j.Target)
+		r.say("the interrupted replace left %s unconfirmed; restarting it", label(ver, j.Target))
+		if code := r.confirmBuild(j.Target, ver); code != ExitOK {
+			if r.svc == nil || j.WantPrev == "" {
+				return code, true
+			}
+			return r.restore(j.Target, j.WantPrev, r.recordedVersion(j.WantPrev)), true
+		}
+		return 0, false
+	}
+	return r.fail(ExitUnconfirmed, "the upgrade journal names an unknown operation %q", j.Op), true
+}
+
+// confirmBuild confirms the build at the binary: a restart through SCM, or
+// on disk when no agent service is installed.
+func (r *winRun) confirmBuild(sum, ver string) int {
+	if r.svc == nil {
+		return r.confirmDisk(sum, ver, "no agent service is installed; nothing was restarted")
+	}
+	return r.restartAndConfirm(sum, ver)
 }
 
 // preflight checks the service as SCM has it loaded: it runs this binary,
@@ -317,52 +376,6 @@ func (r *winRun) preflight(svc winService) error {
 		return fail("is disabled")
 	}
 	return nil
-}
-
-// installRecordName is the record `service install` writes in
-// <ProgramData>\agentsmith (the machine directory).
-const installRecordName = "install.json"
-
-// maxInstallRecord bounds install.json, as `service install` does.
-const maxInstallRecord = 4096
-
-// installRecordHome reads the agent home from install.json: an agent role and
-// an absolute path on a local drive, nothing else trusted from it.
-func installRecordHome(data []byte) (string, error) {
-	if len(data) > maxInstallRecord {
-		return "", errors.New("install.json is larger than 4 KiB")
-	}
-	var rec struct {
-		Agent struct {
-			Role string `json:"role"`
-		} `json:"agent"`
-		Home string `json:"home"`
-	}
-	if json.Unmarshal(data, &rec) != nil || rec.Agent.Role != "agent" {
-		return "", errors.New("install.json is not an agent installation record")
-	}
-	if !winLocalAbs(rec.Home) {
-		return "", errors.New("install.json names no absolute local agent home")
-	}
-	return strings.TrimRight(rec.Home, `\`), nil
-}
-
-// winLocalAbs: X:\… with no other colon (no stream name), no UNC or device
-// path, no . or .. component.
-func winLocalAbs(p string) bool {
-	if len(p) < 3 || p[1] != ':' || p[2] != '\\' || strings.ContainsAny(p[2:], ":/*?\"<>|") {
-		return false
-	}
-	c := p[0] | 0x20
-	if c < 'a' || c > 'z' {
-		return false
-	}
-	for _, part := range strings.Split(p[3:], `\`) {
-		if part == "." || part == ".." {
-			return false
-		}
-	}
-	return true
 }
 
 // parseServiceCommand reads `"<exe>" arg…`. SCM's command line must quote the
@@ -399,62 +412,87 @@ func (r *winRun) trusted(name string) error {
 	return nil
 }
 
-func (r *winRun) readConfig() *config.Config {
-	if r.home == "" || r.env.ReadFile == nil {
-		return nil
-	}
-	data, err := r.env.ReadFile(winJoin(r.home, "agent.json"), 1<<20)
-	if err != nil {
-		return nil
-	}
-	var cfg config.Config
-	if json.Unmarshal(data, &cfg) != nil {
-		return nil
-	}
-	return &cfg
-}
-
-// draining reads agent.json again on every call (design review R2/F5).
-// Without a service nothing starts; an unreadable file counts as draining.
-func (r *winRun) draining() bool {
-	if r.svc == nil || r.home == "" {
-		return false
-	}
-	data, err := r.env.ReadFile(winJoin(r.home, "agent.json"), 1<<20)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false
-	}
-	var cfg config.Config
-	if err != nil || json.Unmarshal(data, &cfg) != nil {
-		return true
-	}
-	return cfg.Draining()
-}
-
 // No agentsmith binary is ever run by this elevated process: not the
-// download, not the installed binary, not agentsmith.prev.exe. A binary's
-// identity is its SHA-256, pinned by the manifest (and --sha256) before the
-// swap; its version is what the agent itself reports in agent.state after
-// SCM has started it as the service account. Every Windows build supports
-// drain and writes agent.state (both predate the Windows agent), so the
-// drain guard and the agent.state confirmation need no probe here.
+// download, not the installed binary, not agentsmith.prev.exe. And nothing
+// in the agent home is read: it belongs to the service account (#232). A
+// build's identity is its SHA-256: pinned by the manifest (and --sha256)
+// before the swap, and after the restart it is the digest of the image SCM's
+// new agent process runs. Versions come only from the version record below.
 
-// installedVersion is the version the running agent reports in agent.state,
-// when agent.state names the pid SCM reports for the service; otherwise
-// version.Unknown, and the order of the two builds is not checked.
-func (r *winRun) installedVersion() string {
-	if r.svc == nil || r.home == "" {
-		return version.Unknown
+// The version record is <binary dir>\.agentsmith-versions.json, written only
+// by elevated install and upgrade, created with a protected DACL for SYSTEM
+// and Administrators: {"versions": {sha256: version}}. It is trusted only
+// when its owner and DACL pass the same check as the binary.
+const winVersionsName = service.UpgradeVersionsName
+
+// recordedVersion is the version the record holds for sum, or "".
+func (r *winRun) recordedVersion(sum string) string {
+	rec, ok := r.readVersions()
+	if !ok {
+		return ""
 	}
-	st, err := r.svc.Status()
-	if err != nil || st.State != winRunning || st.PID <= 0 {
-		return version.Unknown
+	v := version.Untrusted(rec[sum])
+	if v == version.Invalid {
+		return ""
 	}
-	pid, ver, ok := r.agentState()
-	if !ok || pid != st.PID {
-		return version.Unknown
+	return v
+}
+
+func (r *winRun) readVersions() (map[string]string, bool) {
+	if r.dir.Check(winVersionsName) != nil {
+		return nil, false
 	}
-	return ver
+	data, err := r.dir.Read(winVersionsName, 64<<10)
+	if err != nil {
+		return nil, false
+	}
+	rec, err := service.ParseVersionRecord(data)
+	return rec, err == nil
+}
+
+// recordVersion adds sum → ver to the record once that build is confirmed.
+// Entries for builds no longer at the binary or .prev are dropped. A failure
+// is reported and changes nothing else.
+func (r *winRun) recordVersion(sum, ver string) {
+	if ver == "" || ver == version.Unknown {
+		return
+	}
+	keep := map[string]bool{sum: true}
+	for _, name := range []string{winLive, winPrev} {
+		if h, err := r.dir.Hash(name); err == nil {
+			keep[h] = true
+		}
+	}
+	old, _ := r.readVersions()
+	data, err := service.VersionRecord(old, keep, sum, ver)
+	if err == nil {
+		tmp := randomName(journalTemp)
+		var f io.WriteCloser
+		if f, err = r.dir.Create(tmp); err == nil {
+			_, err = f.Write(data)
+			if cerr := f.Close(); err == nil {
+				err = cerr
+			}
+			if err == nil {
+				err = r.dir.Publish(tmp, winVersionsName)
+			}
+			if err != nil {
+				r.dir.Remove(tmp)
+			}
+		}
+	}
+	if err != nil {
+		r.say("note: could not update the version record (%v); the downgrade rule will see this build as unknown", err)
+	}
+}
+
+// installedVersion is the record's version for the live digest, whatever the
+// service's state; version.Unknown when the record has none.
+func (r *winRun) installedVersion(liveSum string) string {
+	if v := r.recordedVersion(liveSum); v != "" {
+		return v
+	}
+	return version.Unknown
 }
 
 // label names a build for the output: its version when known, else its
@@ -497,7 +535,7 @@ func checkPEHeader(head []byte, goarch string) error {
 
 func (r *winRun) upgrade() int {
 	env, opts := r.env, r.opts
-	base, allowHTTP, ref := pickServer(opts, true, r.cfg, "on Windows --server URL is required: the elevated prompt takes no address from agent.json")
+	base, allowHTTP, ref := pickServer(opts, true, nil, "on Windows --server URL is required: the elevated prompt never reads the agent's own state")
 	if ref != nil {
 		return r.fail(ref.code, "%s", ref.msg)
 	}
@@ -509,11 +547,26 @@ func (r *winRun) upgrade() int {
 	if err != nil {
 		return r.fail(ExitRefused, "cannot read %s", r.binary)
 	}
+	if r.failedSum != "" && o.want == r.failedSum {
+		return r.fail(ExitRestored, "the server still offers the build that did not start (%s); this machine runs the restored build %s again, and that build was not retried",
+			label(o.version, o.want), label(r.recordedVersion(liveSum), liveSum))
+	}
 	if liveSum == o.want {
 		return r.restartOnly(o.version)
 	}
-	installed := r.installedVersion()
-	if ref := checkOrder(installed, o.version, r.binary, opts, r.draining, func(s string) { r.say("%s", s) }); ref != nil {
+	installed := r.installedVersion(liveSum)
+	if installed == version.Unknown {
+		// Fail closed: without a record the order of the two builds cannot
+		// be checked, so the download may be a downgrade.
+		r.say("the installed version is unknown: the version record has no entry for %s's SHA-256 (%s)", r.binary, label("", liveSum))
+		if !opts.AllowDowngrade {
+			if opts.Check {
+				r.say("would refuse: pass --allow-downgrade to replace it with the server's build %s anyway", o.version)
+				return ExitOK
+			}
+			return r.fail(ExitRefused, "the installed version is unknown, so the downgrade rule cannot be checked; pass --allow-downgrade to replace it with the server's build %s anyway. Nothing changed", o.version)
+		}
+	} else if ref := checkOrder(installed, o.version, r.binary, opts, func() bool { return false }, func(s string) { r.say("%s", s) }); ref != nil {
 		return r.fail(ref.code, "%s", ref.msg)
 	}
 	if opts.Check {
@@ -535,7 +588,7 @@ func (r *winRun) upgrade() int {
 	}
 	r.say("replaced %s with %s (previous kept as %s)", r.binary, o.version, winPrev)
 	if r.svc == nil {
-		return r.confirmDisk(o.want, "no agent service is installed; nothing was restarted")
+		return r.confirmDisk(o.want, o.version, "no agent service is installed; nothing was restarted")
 	}
 	if code := r.restartAndConfirm(o.want, o.version); code == ExitOK {
 		return ExitOK
@@ -544,8 +597,8 @@ func (r *winRun) upgrade() int {
 }
 
 // stage writes the server's build to a new file under a protected DACL in the
-// binary's directory, verifies its digest, runs its `version`, and only then
-// gives it the binary's DACL.
+// binary's directory, verifies its digest and reads (never runs) its PE
+// header, and only then gives it the binary's DACL.
 func (r *winRun) stage(o *offer) (string, int) {
 	name := randomName(tempPrefix) + winExeExt
 	f, err := r.dir.Create(name)
@@ -574,11 +627,14 @@ func (r *winRun) stage(o *offer) (string, int) {
 		return "", r.fail(ExitRefused, "the download does not match the manifest's SHA-256; nothing changed")
 	}
 	// The download is never run here: its bytes are pinned by the digest,
-	// and its version is confirmed from agent.state once SCM runs it.
+	// and after the restart SCM's process must run an image with that digest.
 	if err := checkPEHeader(head.b, r.env.GOARCH); err != nil {
 		discard()
 		return "", r.fail(ExitRefused, "%v; nothing changed", err)
 	}
+	// The record maps this pinned digest to the manifest's version from now
+	// on, so a later run knows it even if this one stops before confirming.
+	r.recordVersion(o.want, o.version)
 	if err := r.dir.Release(name); err != nil {
 		discard()
 		return "", r.fail(ExitRefused, "could not set the permissions of the new binary; nothing changed")
@@ -617,44 +673,34 @@ func (r *winRun) source(o *offer) (io.ReadCloser, error) {
 // is replaced, and this run owns no backup.
 func (r *winRun) restartOnly(serverVersion string) int {
 	if r.svc == nil {
-		if err := winDone(r.dir); err != nil {
-			return r.fail(ExitUnconfirmed, "could not remove the finished upgrade journal: %v", err)
-		}
 		r.say("%s is already the server's build %s; no agent service is installed", r.binary, serverVersion)
 		return ExitOK
 	}
-	// After a recovered operation the running agent may still be the image
-	// from before the swap, renamed but reported under the live path: only a
-	// confirmed restart finishes that operation.
-	if st, err := r.svc.Status(); r.recovered == "" && err == nil && st.State == winRunning && st.PID > 0 {
-		if exe, ok := r.env.ProcExe(st.PID); ok && winSamePath(exe, r.binary) {
-			r.say("up to date: the agent already runs the server's build %s", serverVersion)
-			return ExitOK
-		}
+	// Any recovered operation was finished (and confirmed) before this, so
+	// an agent running the live image's digest runs this build.
+	want, err := r.dir.Hash(winLive)
+	if err != nil {
+		return r.fail(ExitRefused, "cannot read %s", r.binary)
+	}
+	if st, err := r.svc.Status(); err == nil && st.State == winRunning && st.PID > 0 && r.imageIs(st.PID, want) {
+		r.say("up to date: the agent already runs the server's build %s", serverVersion)
+		return ExitOK
 	}
 	if r.opts.Check {
 		r.say("%s is already the server's build %s; would restart the agent", r.binary, serverVersion)
 		return ExitOK
 	}
-	want, err := r.dir.Hash(winLive)
-	if err != nil {
-		return r.fail(ExitRefused, "cannot read %s", r.binary)
-	}
 	if code := r.restartAndConfirm(want, serverVersion); code != ExitOK {
-		// A recovered replace that does not confirm is restored, as the
-		// interrupted run would have done.
-		if j := r.recoveredJ; j != nil && j.Op == opReplace && j.Target == want && j.WantPrev != "" {
-			return r.restore(want, j.WantPrev, "")
-		}
 		return r.fail(ExitUnconfirmed, "the agent did not confirm a restart; the binary was not touched (restart only)")
 	}
 	return ExitOK
 }
 
-func (r *winRun) confirmDisk(want, note string) int {
+func (r *winRun) confirmDisk(want, ver, note string) int {
 	if sum, err := r.dir.Hash(winLive); err != nil || sum != want {
 		return r.fail(ExitUnconfirmed, "%s does not have the expected SHA-256 after the swap", r.binary)
 	}
+	r.recordVersion(want, ver)
 	if err := winDone(r.dir); err != nil {
 		return r.fail(ExitUnconfirmed, "could not remove the finished upgrade journal: %v", err)
 	}
@@ -730,12 +776,13 @@ func (r *winRun) waitStopped(timeout time.Duration) bool {
 	}
 }
 
-// restartAndConfirm restarts only the agent service and waits for the new
-// agent: SCM reports it running as a pid other than the old one, the old pid
-// is gone, that pid's image is the live path, the live file has the intended
-// digest, and (for this design or later) agent.state names that pid and the
-// intended version.
-func (r *winRun) restartAndConfirm(want, wantVersion string) int {
+// restartAndConfirm restarts only the agent service and confirms the new
+// agent from SCM and the process alone (nothing in the agent home is read):
+// SCM reports the service running as a pid other than the old one, the old
+// process is gone, the new pid's image is the binary's path and hashes to
+// want, and it stays running as that same pid for SettleTime. Then the
+// recorded operation is done, and the version record learns want → ver.
+func (r *winRun) restartAndConfirm(want, ver string) int {
 	old, oldPID, forced, err := r.restartService()
 	if old != nil {
 		defer old.Close()
@@ -753,27 +800,30 @@ func (r *winRun) restartAndConfirm(want, wantVersion string) int {
 		r.fail(ExitUnconfirmed, "%v", err)
 		return ExitUnconfirmed
 	}
-	deadline := r.env.Now().Add(r.env.ConfirmTimeout)
+	deadline := r.env.Now().Add(r.env.ConfirmTimeout + r.env.SettleTime)
+	settled, since := 0, time.Time{}
 	for {
 		st, err := r.svc.Status()
-		if err == nil && st.State == winRunning && st.PID > 0 && st.PID != oldPID && oldGone() {
-			exeOK := true
-			if exe, ok := r.env.ProcExe(st.PID); ok {
-				exeOK = winSamePath(exe, r.binary)
-			}
-			if exeOK && r.agentStateMatches(st.PID, wantVersion) {
-				if sum, err := r.dir.Hash(winLive); err == nil && sum == want {
-					// Confirmed: the recorded operation, if any, is done.
-					if err := winDone(r.dir); err != nil {
-						r.fail(ExitUnconfirmed, "the agent restarted, but the finished upgrade journal could not be removed: %v", err)
-						return ExitUnconfirmed
-					}
-					_, ver, _ := r.agentState()
-					r.say("the agent restarted as pid %d, version %s", st.PID, ver)
-					return ExitOK
-				}
+		ok := err == nil && st.State == winRunning && st.PID > 0 && st.PID != oldPID && oldGone() && r.imageIs(st.PID, want)
+		switch {
+		case ok && settled != st.PID:
+			settled, since = st.PID, r.env.Now()
+		case !ok && settled != 0:
+			r.say("the new agent (pid %d) stopped running within %s of starting", settled, r.env.SettleTime)
+			return ExitUnconfirmed
+		}
+		if ok && !r.env.Now().Before(since.Add(r.env.SettleTime)) {
+			if sum, err := r.dir.Hash(winLive); err != nil || sum != want {
 				return ExitUnconfirmed
 			}
+			r.recordVersion(want, ver)
+			// Confirmed: the recorded operation, if any, is done.
+			if err := winDone(r.dir); err != nil {
+				r.fail(ExitUnconfirmed, "the agent restarted, but the finished upgrade journal could not be removed: %v", err)
+				return ExitUnconfirmed
+			}
+			r.say("the agent restarted as pid %d running %s", st.PID, label(ver, want))
+			return ExitOK
 		}
 		if r.env.Now().After(deadline) || r.ctx.Err() != nil {
 			return ExitUnconfirmed
@@ -782,34 +832,15 @@ func (r *winRun) restartAndConfirm(want, wantVersion string) int {
 	}
 }
 
-// agentState reads agent.state from the agent home: the pid and version the
-// running agent wrote, as the service account. The file is untrusted: read
-// without following a reparse point, size-bounded, the version checked.
-func (r *winRun) agentState() (pid int, ver string, ok bool) {
-	if r.home == "" {
-		return 0, "", false
+// imageIs: pid runs the binary's path, and the image it runs hashes to want.
+// Anything that cannot be read is not a match (fail closed).
+func (r *winRun) imageIs(pid int, want string) bool {
+	exe, ok := r.env.ProcExe(pid)
+	if !ok || !winSamePath(exe, r.binary) || r.env.ProcImageSum == nil {
+		return false
 	}
-	data, err := r.env.ReadFile(winJoin(r.home, "agent.state"), 64<<10)
-	if err != nil {
-		return 0, "", false
-	}
-	var st struct {
-		PID     int    `json:"pid"`
-		Version string `json:"version"`
-	}
-	if json.Unmarshal(data, &st) != nil {
-		return 0, "", false
-	}
-	return st.PID, version.Untrusted(st.Version), true
-}
-
-// agentStateMatches: agent.state names pid and, when wantVersion is given,
-// that version. A rollback or restore has no version to want (no binary is
-// run to ask): its build is pinned by digest and the agent must still name
-// its pid.
-func (r *winRun) agentStateMatches(pid int, wantVersion string) bool {
-	got, ver, ok := r.agentState()
-	return ok && got == pid && (wantVersion == "" || ver == wantVersion)
+	sum, err := r.env.ProcImageSum(pid)
+	return err == nil && sum == want
 }
 
 // restore puts the previous binary back after the new one did not confirm.
@@ -829,7 +860,7 @@ func (r *winRun) restore(newSum, oldSum, oldVersion string) int {
 	if oldVersion == version.Unknown {
 		oldVersion = ""
 	}
-	if code := r.restartAndConfirm(oldSum, oldVersion); code != ExitOK {
+	if code := r.confirmBuild(oldSum, oldVersion); code != ExitOK {
 		return r.fail(ExitUnconfirmed, "the new agent did not start; the previous binary (%s) is back on disk but its restart was not confirmed", label(oldVersion, oldSum))
 	}
 	return r.fail(ExitRestored, "the new agent did not start; this machine runs the OLD version %s again", label(oldVersion, oldSum))
@@ -839,9 +870,6 @@ func (r *winRun) restore(newSum, oldSum, oldVersion string) int {
 // confirms. It needs no network and restores nothing by itself if that
 // binary fails.
 func (r *winRun) rollback() int {
-	if r.recovered == opRollback || r.recovered == opRestore {
-		return r.finishRecoveredRollback()
-	}
 	if err := r.trusted(winPrev); errors.Is(err, fs.ErrNotExist) {
 		return r.fail(ExitRefused, "there is no %s to roll back to", winJoin(r.dir.Path(), winPrev))
 	} else if err != nil {
@@ -859,29 +887,10 @@ func (r *winRun) rollback() int {
 	if err := winSwap(r.dir, j, r.env.Hook); err != nil {
 		return r.fail(ExitUnconfirmed, "the rollback stopped: %v; run agentsmith upgrade --rollback again to finish it", err)
 	}
-	r.say("rolled back %s to %s", r.binary, label("", prevSum))
-	if r.svc == nil {
-		return r.confirmDisk(prevSum, "no agent service is installed; nothing was restarted")
-	}
-	if code := r.restartAndConfirm(prevSum, ""); code != ExitOK {
-		return r.fail(ExitUnconfirmed, "the rolled-back agent did not confirm; %s is %s on disk", r.binary, label("", prevSum))
-	}
-	return ExitOK
-}
-
-// finishRecoveredRollback: this run finished an interrupted rollback or
-// restore; that swap is the rollback asked for, so it never swaps again.
-func (r *winRun) finishRecoveredRollback() int {
-	sum, err := r.dir.Hash(winLive)
-	if err != nil {
-		return r.fail(ExitUnconfirmed, "cannot read %s", r.binary)
-	}
-	r.say("the interrupted %s is the rollback: %s is %s; not swapping again", r.recovered, r.binary, label("", sum))
-	if r.svc == nil {
-		return r.confirmDisk(sum, "no agent service is installed; nothing was restarted")
-	}
-	if code := r.restartAndConfirm(sum, ""); code != ExitOK {
-		return r.fail(ExitUnconfirmed, "the rolled-back agent did not confirm; %s is %s on disk", r.binary, label("", sum))
+	prevVersion := r.recordedVersion(prevSum)
+	r.say("rolled back %s to %s", r.binary, label(prevVersion, prevSum))
+	if code := r.confirmBuild(prevSum, prevVersion); code != ExitOK {
+		return r.fail(ExitUnconfirmed, "the rolled-back agent did not confirm; %s is %s on disk", r.binary, label(prevVersion, prevSum))
 	}
 	return ExitOK
 }

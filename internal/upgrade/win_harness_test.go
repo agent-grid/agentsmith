@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/service"
 )
 
 // The Windows flow runs here against a fake directory and a fake SCM, on
@@ -28,7 +29,6 @@ const (
 	fakePF      = `C:\Program Files`
 	fakeDir     = `C:\Program Files\agentsmith`
 	fakeBin     = `C:\Program Files\agentsmith\agentsmith.exe`
-	fakeHome    = `C:\ProgramData\agentsmith\agent`
 	runnerPID   = 4242 // an observed runner's Runner.Listener.exe
 	runnerImage = `C:\actions-runner\bin\Runner.Listener.exe`
 )
@@ -282,7 +282,8 @@ type fakeSCM struct {
 	ops       []string
 	stopHangs bool // the agent ignores the stop until its process is ended
 	dir       *fakeWinDir
-	files     map[string][]byte // agent.json, agent.state by path
+	now       func() time.Time
+	exitAt    time.Time // a "flaky" build's agent exits at this time
 	alive     map[int]bool
 	exe       map[int]string
 	img       map[int]*fakeEntry // the file each agent pid runs, wherever it is renamed
@@ -292,6 +293,10 @@ func (s *fakeSCM) Config() (winServiceConfig, error) { return s.cfg, nil }
 func (s *fakeSCM) Status() (winStatus, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.exitAt.IsZero() && s.now != nil && !s.now().Before(s.exitAt) {
+		s.exitAt = time.Time{}
+		s.exitLocked()
+	}
 	return winStatus{State: s.state, PID: s.pid}, nil
 }
 func (s *fakeSCM) Stop() error {
@@ -336,9 +341,9 @@ func (s *fakeSCM) Start() error {
 	s.img[s.pid] = s.dir.files[winLive]
 	s.img[s.pid].running = true
 	s.dir.mu.Unlock()
-	ver := buildFields(live)[1]
-	st, _ := json.Marshal(map[string]any{"pid": s.pid, "version": ver})
-	s.files[winJoin(fakeHome, "agent.state")] = st
+	if bytes.Contains(live, []byte("flaky")) && s.now != nil {
+		s.exitAt = s.now().Add(5 * time.Second) // runs, then exits within the settle window
+	}
 	return nil
 }
 func (s *fakeSCM) Close() error { return nil }
@@ -354,14 +359,13 @@ type winHarness struct {
 	killed    []int
 	openErr   error  // OpenProcess fails
 	afterOpen func() // runs between OpenProcess and SCM's second answer
+	imageErr  bool   // ProcImageSum fails
 	now       time.Time
 	srv       *httptest.Server
 	manifest  api.Manifest
 	body      []byte
 	hook      func(string) error
 	out, err  bytes.Buffer
-	home      string // the recorded agent home
-	homeErr   error  // install.json failed its checks
 }
 
 func newWinHarness(t *testing.T, installed []byte) *winHarness {
@@ -369,11 +373,13 @@ func newWinHarness(t *testing.T, installed []byte) *winHarness {
 	d.put(winLive, installed)
 	scm := &fakeSCM{
 		cfg: winServiceConfig{BinaryPathName: `"` + fakeBin + `" agent run`, OwnProcess: true},
-		dir: d, files: map[string][]byte{}, alive: map[int]bool{runnerPID: true},
+		dir: d, alive: map[int]bool{runnerPID: true},
 		exe: map[int]string{runnerPID: runnerImage}, img: map[int]*fakeEntry{}, nextPID: 100,
 	}
-	h := &winHarness{t: t, dir: d, scm: scm, elevated: true, now: time.Unix(1_800_000_000, 0), home: fakeHome}
-	scm.Start() // the agent runs the installed build
+	h := &winHarness{t: t, dir: d, scm: scm, elevated: true, now: time.Unix(1_800_000_000, 0)}
+	scm.now = func() time.Time { return h.now }
+	h.recordVersion(installed) // service install records the build it installs
+	scm.Start()                // the agent runs the installed build
 	scm.ops = nil
 	h.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -396,13 +402,36 @@ func (h *winHarness) serve(ver string, body []byte) {
 		Files: []api.ManifestFile{{Name: manifestName("windows", "amd64"), SHA256: sum(body), Size: int64(len(body))}}}
 }
 
-func (h *winHarness) enroll(drain bool) {
-	cfg := map[string]any{"server_url": h.srv.URL, "machine_id": "m1"}
-	if drain {
-		cfg["drain"] = map[string]any{"desired": "drain", "rev": 1}
+// recordVersion adds build → its version to the version record, as an
+// elevated install or a confirmed upgrade does.
+func (h *winHarness) recordVersion(build []byte) {
+	f := buildFields(build)
+	if len(f) < 2 {
+		return
 	}
-	data, _ := json.Marshal(cfg)
-	h.scm.files[winJoin(fakeHome, "agent.json")] = data
+	old := map[string]string{}
+	if e := h.dir.files[winVersionsName]; e != nil {
+		old, _ = service.ParseVersionRecord(e.data)
+	}
+	keep := map[string]bool{}
+	for k := range old {
+		keep[k] = true
+	}
+	data, err := service.VersionRecord(old, keep, sum(build), f[1])
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.dir.put(winVersionsName, data)
+}
+
+// recorded is the version record's entry for build.
+func (h *winHarness) recorded(build []byte) string {
+	e := h.dir.files[winVersionsName]
+	if e == nil {
+		return ""
+	}
+	rec, _ := service.ParseVersionRecord(e.data)
+	return rec[sum(build)]
 }
 
 func (h *winHarness) env() *WinEnv {
@@ -427,15 +456,6 @@ func (h *winHarness) env() *WinEnv {
 			}
 			return h.scm, nil
 		},
-		AgentHome: func() (string, error) { return h.home, h.homeErr },
-		ReadFile: func(path string, max int64) ([]byte, error) {
-			h.scm.mu.Lock()
-			defer h.scm.mu.Unlock()
-			if b, ok := h.scm.files[path]; ok {
-				return b, nil
-			}
-			return nil, fs.ErrNotExist
-		},
 		HTTP: httpClient,
 		Alive: func(pid int) bool {
 			h.scm.mu.Lock()
@@ -447,6 +467,15 @@ func (h *winHarness) env() *WinEnv {
 			defer h.scm.mu.Unlock()
 			p, ok := h.scm.exe[pid]
 			return p, ok
+		},
+		ProcImageSum: func(pid int) (string, error) {
+			h.scm.mu.Lock()
+			defer h.scm.mu.Unlock()
+			e := h.scm.img[pid]
+			if e == nil || h.imageErr {
+				return "", errors.New("image unreadable")
+			}
+			return sum(e.data), nil
 		},
 		OpenProcess: func(pid int) (winProcess, error) {
 			if h.openErr != nil {
@@ -463,6 +492,7 @@ func (h *winHarness) env() *WinEnv {
 		Sleep:          func(d time.Duration) { h.now = h.now.Add(d) },
 		StopTimeout:    30 * time.Second,
 		ConfirmTimeout: 60 * time.Second,
+		SettleTime:     15 * time.Second,
 		Out:            &h.out, Err: &h.err,
 	}
 }

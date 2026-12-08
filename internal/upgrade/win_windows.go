@@ -17,7 +17,6 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 )
@@ -30,7 +29,7 @@ import (
 // a verified binary also lets Users read and execute it (the agent account
 // runs it), as the Program Files ACL it would inherit does.
 const (
-	sddlStaged = "D:P(A;;FA;;;SY)(A;;FA;;;BA)"
+	sddlStaged = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"
 	sddlBinary = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)"
 )
 
@@ -49,16 +48,15 @@ func DefaultWinEnv(stdout, stderr io.Writer) (*WinEnv, error) {
 		GOARCH: runtime.GOARCH, Executable: exe,
 		Elevated:     func() (bool, error) { return windows.GetCurrentProcessToken().IsElevated(), nil },
 		ProgramFiles: pf, ProgramData: pd,
-		OpenDir:     openWinDir,
-		OpenService: openAgentService,
-		AgentHome:   func() (string, error) { return agentHomeWin(pd) },
-		ReadFile:    readNoReparse,
-		HTTP:        httpClient,
-		Alive:       aliveWin,
-		ProcExe:     procExeWin,
-		OpenProcess: openProcessWin,
-		Now:         time.Now, Sleep: time.Sleep,
-		StopTimeout: 30 * time.Second, ConfirmTimeout: 60 * time.Second,
+		OpenDir:      openWinDir,
+		OpenService:  openAgentService,
+		HTTP:         httpClient,
+		Alive:        aliveWin,
+		ProcExe:      procExeWin,
+		ProcImageSum: procImageSumWin,
+		OpenProcess:  openProcessWin,
+		Now:          time.Now, Sleep: time.Sleep,
+		StopTimeout: 30 * time.Second, ConfirmTimeout: 60 * time.Second, SettleTime: 15 * time.Second,
 		Out: stdout, Err: stderr,
 	}, nil
 }
@@ -179,8 +177,16 @@ func openWinDir(dir string, _ func(string) error) (winDir, error) {
 			return nil, fmt.Errorf("%s %v; another account could swap the binary", cur, err)
 		}
 	}
+	// Created with an explicit protected DACL (SYSTEM and Administrators),
+	// never one inherited from Program Files: uninstall checks it as an
+	// admin-only file.
+	lockSA, err := securityAttributes(sddlStaged)
+	if err != nil {
+		d.Close()
+		return nil, err
+	}
 	h, _, err := openNoReparse(filepath.Join(clean, winLockName), windows.GENERIC_READ|windows.GENERIC_WRITE,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, windows.OPEN_ALWAYS, nil, false)
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, windows.OPEN_ALWAYS, lockSA, false)
 	if err != nil {
 		d.Close()
 		return nil, fmt.Errorf("cannot open the upgrade lock in %s", clean)
@@ -393,89 +399,6 @@ func readNoReparse(path string, max int64) ([]byte, error) {
 	return data, nil
 }
 
-// agentHomeWin is the agent home `service install` recorded (WinEnv.AgentHome):
-// <ProgramData>\agentsmith\install.json, held to the rules that command
-// writes it under, cross-checked with the service's registry environment.
-func agentHomeWin(programData string) (string, error) {
-	machine := filepath.Join(programData, "agentsmith")
-	def := filepath.Join(machine, "agent")
-	home, err := recordedHome(machine)
-	if errors.Is(err, fs.ErrNotExist) {
-		home = def
-	} else if err != nil {
-		return "", err
-	}
-	if reg, ok := registryHome(); ok && !strings.EqualFold(reg, home) {
-		return "", errors.New("the service's AGENTSMITH_HOME differs from install.json")
-	}
-	return home, nil
-}
-
-// recordedHome reads install.json without following a reparse point: the
-// machine directory and the file owned by SYSTEM or Administrators with no
-// write for anyone else, the file a single-link regular file of at most
-// 4 KiB. fs.ErrNotExist when there is no record.
-func recordedHome(machine string) (string, error) {
-	dh, _, err := openNoReparse(machine, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, windows.OPEN_EXISTING, nil, true)
-	if err != nil {
-		return "", err
-	}
-	defer windows.CloseHandle(dh)
-	if err := ownedByAdmins(dh); err != nil {
-		return "", fmt.Errorf("%s %v", machine, err)
-	}
-	p := filepath.Join(machine, installRecordName)
-	h, info, err := openNoReparse(p, windows.GENERIC_READ, windows.FILE_SHARE_READ, windows.OPEN_EXISTING, nil, false)
-	if err != nil {
-		return "", err
-	}
-	f := os.NewFile(uintptr(h), p)
-	defer f.Close()
-	if info.NumberOfLinks != 1 {
-		return "", fmt.Errorf("%s has more than one link", p)
-	}
-	if err := ownedByAdmins(h); err != nil {
-		return "", fmt.Errorf("%s %v", p, err)
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxInstallRecord+1))
-	if err != nil {
-		return "", err
-	}
-	return installRecordHome(data)
-}
-
-// ownedByAdmins: owner SYSTEM or Administrators, and winTrust's rule on the
-// DACL (no one else may change it).
-func ownedByAdmins(h windows.Handle) error {
-	sec, err := securityOf(h)
-	if err != nil {
-		return err
-	}
-	if sec.Owner != sidSystem && sec.Owner != sidAdministrators {
-		return fmt.Errorf("is owned by %s, not by SYSTEM or Administrators", sec.Owner)
-	}
-	return winTrust(sec, false)
-}
-
-// registryHome is AGENTSMITH_HOME from the service's registry environment.
-func registryHome() (string, bool) {
-	k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services\`+WinServiceName, registry.QUERY_VALUE)
-	if err != nil {
-		return "", false
-	}
-	defer k.Close()
-	env, _, err := k.GetStringsValue("Environment")
-	if err != nil {
-		return "", false
-	}
-	for _, kv := range env {
-		if k, v, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, "AGENTSMITH_HOME") {
-			return strings.TrimRight(v, `\`), true
-		}
-	}
-	return "", false
-}
-
 // scmService is the agent service, opened with query, start and stop rights
 // only: no right to change its configuration, and no handle to any other
 // service.
@@ -557,10 +480,6 @@ func (s *scmService) Close() error {
 	return err
 }
 
-// runBinaryWin runs a verified or installed binary with a clean environment,
-// working directory the system root, no window, and a 10 s timeout. The
-// process is put in a job object that kills on close, so the whole tree ends
-// with it, and the wait for its stdout is bounded.
 func aliveWin(pid int) bool {
 	if pid <= 0 {
 		return false
@@ -573,6 +492,26 @@ func aliveWin(pid int) bool {
 	defer windows.CloseHandle(h)
 	ev, err := windows.WaitForSingleObject(h, 0)
 	return err == nil && ev == uint32(windows.WAIT_TIMEOUT)
+}
+
+// procImageSumWin hashes the image pid runs: the path its process handle
+// reports, opened without following a reparse point.
+func procImageSumWin(pid int) (string, error) {
+	exe, ok := procExeWin(pid)
+	if !ok {
+		return "", errors.New("the process image path is unreadable")
+	}
+	h, _, err := openNoReparse(exe, windows.GENERIC_READ, shareAll, windows.OPEN_EXISTING, nil, false)
+	if err != nil {
+		return "", err
+	}
+	f := os.NewFile(uintptr(h), exe)
+	defer f.Close()
+	sum := sha256.New()
+	if _, err := io.Copy(sum, io.LimitReader(f, maxBinary+1)); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(sum.Sum(nil)), nil
 }
 
 func procExeWin(pid int) (string, bool) {

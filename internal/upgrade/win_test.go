@@ -1,8 +1,12 @@
 package upgrade
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"maps"
+	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -21,7 +25,6 @@ var (
 // stop and start the agent service through SCM and confirm.
 func TestWinUpgradeReplaceSequence(t *testing.T) {
 	h := newWinHarness(t, buildA)
-	h.enroll(false)
 	h.serve("v1.1.0", buildN)
 	oldPID := h.scm.pid
 	if code := h.run(h.server()); code != ExitOK {
@@ -49,8 +52,11 @@ func TestWinUpgradeReplaceSequence(t *testing.T) {
 	if h.scm.state != winRunning || h.scm.pid == oldPID || h.scm.alive[oldPID] {
 		t.Fatalf("service %v pid %d (old %d)", h.scm.state, h.scm.pid, oldPID)
 	}
-	if h.dir.data(journalName) != nil || len(h.dir.names()) != 2 {
+	if h.dir.data(journalName) != nil || !slices.Equal(h.dir.names(), []string{winVersionsName, winLive, winPrev}) {
 		t.Fatalf("leftovers: %q", h.dir.names())
+	}
+	if h.recorded(buildN) != "v1.1.0" || h.recorded(buildA) != "v1.0.0" {
+		t.Fatalf("version record: N=%q A=%q", h.recorded(buildN), h.recorded(buildA))
 	}
 	if !strings.Contains(h.out.String(), "restarted as pid") {
 		t.Fatalf("output: %s", h.out.String())
@@ -65,7 +71,6 @@ func TestWinUpgradeReplaceSequence(t *testing.T) {
 // keeps it on disk until a later run removes it.
 func TestWinUpgradeDropsOldPrev(t *testing.T) {
 	h := newWinHarness(t, buildA)
-	h.enroll(false)
 	h.dir.put(winPrev, buildB).running = true // e.g. a co-located process
 	h.serve("v1.1.0", buildN)
 	if code := h.run(h.server()); code != ExitOK {
@@ -88,7 +93,6 @@ func TestWinUpgradeDropsOldPrev(t *testing.T) {
 
 func TestWinUpgradeRefusesWithoutElevation(t *testing.T) {
 	h := newWinHarness(t, buildA)
-	h.enroll(false)
 	h.serve("v1.1.0", buildN)
 	h.elevated = false
 	for _, args := range [][]string{{h.server()}, {"--rollback"}} {
@@ -108,7 +112,6 @@ func TestWinUpgradeRefusesWithoutElevation(t *testing.T) {
 
 func TestWinUpgradeDigestMismatch(t *testing.T) {
 	h := newWinHarness(t, buildA)
-	h.enroll(false)
 	h.serve("v1.1.0", buildN)
 	h.body = winBuild("v1.1.9", true, false) // same size, other bytes than the manifest's
 	code := h.run(h.server())
@@ -116,14 +119,13 @@ func TestWinUpgradeDigestMismatch(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, h.err.String())
 	}
 	h.assertLayout(buildA, nil)
-	if len(h.dir.names()) != 1 || len(h.scm.ops) != 0 {
+	if !slices.Equal(h.dir.names(), []string{winVersionsName, winLive}) || len(h.scm.ops) != 0 {
 		t.Fatalf("left %q, SCM ops %q", h.dir.names(), h.scm.ops)
 	}
 }
 
 func TestWinUpgradeSHA256Pin(t *testing.T) {
 	h := newWinHarness(t, buildA)
-	h.enroll(false)
 	h.serve("v1.1.0", buildN)
 	code := h.run(h.server(), "--sha256="+sum(buildB))
 	if code != ExitRefused || !strings.Contains(h.err.String(), "--sha256") {
@@ -137,7 +139,6 @@ func TestWinUpgradeSHA256Pin(t *testing.T) {
 
 func TestWinUpgradeServerRules(t *testing.T) {
 	h := newWinHarness(t, buildA)
-	h.enroll(false)
 	h.serve("v1.1.0", buildN)
 	// Elevated, like root: agent.json gives no address.
 	if code := h.run(); code != ExitUsage || !strings.Contains(h.err.String(), "--server URL is required") {
@@ -151,16 +152,13 @@ func TestWinUpgradeServerRules(t *testing.T) {
 	if code := h.run("--allow-http"); code != ExitUsage {
 		t.Fatalf("--allow-http alone: exit %d", code)
 	}
-	// Upgrade follows the enrolled server.
-	if code := h.run("--server=https://other.example.com"); code != ExitRefused || !strings.Contains(h.err.String(), "enrolled") {
-		t.Fatalf("other server: exit %d: %s", code, h.err.String())
-	}
+	// The enrolled server is not compared on Windows: agent.json belongs to
+	// the service account and is never read elevated (#232).
 	h.assertLayout(buildA, nil)
 }
 
 func TestWinUpgradeDowngrade(t *testing.T) {
 	h := newWinHarness(t, buildA)
-	h.enroll(false)
 	h.serve("v0.9.0", buildB)
 	if code := h.run(h.server()); code != ExitRefused || !strings.Contains(h.err.String(), "--allow-downgrade") {
 		t.Fatalf("exit %d: %s", code, h.err.String())
@@ -174,7 +172,6 @@ func TestWinUpgradeDowngrade(t *testing.T) {
 
 func TestWinUpgradeCheckChangesNothing(t *testing.T) {
 	h := newWinHarness(t, buildA)
-	h.enroll(false)
 	h.serve("v1.1.0", buildN)
 	if code := h.run(h.server(), "--check"); code != ExitOK || !strings.Contains(h.out.String(), "would replace") {
 		t.Fatalf("exit %d: %s%s", code, h.out.String(), h.err.String())
@@ -189,7 +186,6 @@ func TestWinUpgradeCheckChangesNothing(t *testing.T) {
 // restarted, exit 3, and the failed build stays as .prev.exe.
 func TestWinUpgradeRestoresOnFailedStart(t *testing.T) {
 	h := newWinHarness(t, buildA)
-	h.enroll(false)
 	broken := winBuild("v1.1.0", true, true)
 	h.serve("v1.1.0", broken)
 	code := h.run(h.server())
@@ -209,7 +205,6 @@ func TestWinUpgradeRestoresOnFailedStart(t *testing.T) {
 
 func TestWinRollback(t *testing.T) {
 	h := newWinHarness(t, buildN)
-	h.enroll(false)
 	h.dir.put(winPrev, buildA)
 	if code := h.run("--rollback"); code != ExitOK {
 		t.Fatalf("exit %d: %s", code, h.err.String())
@@ -256,7 +251,6 @@ func TestWinRollbackRefusals(t *testing.T) {
 // SCM reports; the runner is never ended.
 func TestWinForcedStopEndsOnlyTheAgent(t *testing.T) {
 	h := newWinHarness(t, buildA)
-	h.enroll(false)
 	h.serve("v1.1.0", buildN)
 	h.scm.stopHangs = true
 	agentPID := h.scm.pid
@@ -292,7 +286,6 @@ func TestWinForcedStopNeedsAPinnedProcess(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newWinHarness(t, buildA)
-			h.enroll(false)
 			h.serve("v1.1.0", buildN)
 			h.scm.stopHangs = true
 			agentPID := h.scm.pid
@@ -324,7 +317,6 @@ func TestWinPreflight(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newWinHarness(t, buildA)
-			h.enroll(false)
 			h.serve("v1.1.0", buildN)
 			h.scm.cfg = tc.cfg
 			if code := h.run(h.server()); code != ExitRefused || !strings.Contains(h.err.String(), tc.want) {
@@ -335,7 +327,6 @@ func TestWinPreflight(t *testing.T) {
 	}
 	// Case and separators do not matter to NTFS.
 	h := newWinHarness(t, buildA)
-	h.enroll(false)
 	h.serve("v1.1.0", buildN)
 	h.scm.cfg.BinaryPathName = `"c:/program files/AGENTSMITH/agentsmith.EXE" agent run`
 	if code := h.run(h.server()); code != ExitOK {
@@ -345,7 +336,6 @@ func TestWinPreflight(t *testing.T) {
 
 func TestWinFlagRules(t *testing.T) {
 	h := newWinHarness(t, buildA)
-	h.enroll(false)
 	h.serve("v1.1.0", buildN)
 	if code := h.run(h.server(), "--user=builder"); code != ExitUsage {
 		t.Fatalf("--user: exit %d", code)
@@ -360,7 +350,6 @@ func TestWinFlagRules(t *testing.T) {
 
 func TestWinUntrustedLiveRefused(t *testing.T) {
 	h := newWinHarness(t, buildA)
-	h.enroll(false)
 	h.serve("v1.1.0", buildN)
 	h.dir.files[winLive].untrusted = true
 	if code := h.run(h.server()); code != ExitRefused || !strings.Contains(h.err.String(), "not trusted") {
@@ -375,7 +364,6 @@ func TestWinUntrustedLiveRefused(t *testing.T) {
 // a draining machine upgrades without --force (WinEnv has no way to run one).
 func TestWinDrainingNeedsNoProbe(t *testing.T) {
 	h := newWinHarness(t, buildA)
-	h.enroll(true)
 	h.serve("v1.1.0", buildN)
 	if code := h.run(h.server()); code != ExitOK {
 		t.Fatalf("exit %d: %s", code, h.err.String())
@@ -383,28 +371,41 @@ func TestWinDrainingNeedsNoProbe(t *testing.T) {
 	h.assertLayout(buildN, buildA)
 }
 
-// The download is never run, so its version is first known from agent.state
-// once SCM runs it: a build that reports another version than the manifest
-// is not confirmed, and the previous binary is restored and confirmed.
-func TestWinVersionMismatchAfterRestartRestores(t *testing.T) {
+// Confirmation is SCM and the process alone. A new agent that starts and
+// then exits within the settle window is not confirmed: the previous build is
+// restored and confirmed (exit 3), and the version record keeps the old one.
+func TestWinAgentExitingWithinSettleWindowRestores(t *testing.T) {
 	h := newWinHarness(t, buildA)
-	h.enroll(false)
-	other := winBuild("v1.2.0", true, false) // the manifest says v1.1.0
-	h.serve("v1.1.0", other)
+	flaky := append(winBuild("v1.1.0", true, false), " flaky"...)
+	h.serve("v1.1.0", flaky)
 	if code := h.run(h.server()); code != ExitRestored {
 		t.Fatalf("exit %d: %s%s", code, h.out.String(), h.err.String())
 	}
-	h.assertLayout(buildA, other)
-	if !strings.Contains(h.err.String(), "OLD version v1.0.0") {
-		t.Fatalf("output: %s", h.err.String())
+	h.assertLayout(buildA, flaky)
+	if !strings.Contains(h.out.String(), "stopped running within") || !strings.Contains(h.err.String(), "OLD version v1.0.0") {
+		t.Fatalf("output: %s%s", h.out.String(), h.err.String())
 	}
-	if h.dir.data(journalName) != nil {
-		t.Fatal("the confirmed restore left its journal")
-	}
-	if !slices.Equal(h.scm.ops, []string{"stop", "start", "stop", "start"}) {
-		t.Fatalf("SCM ops %q", h.scm.ops)
+	if h.dir.data(journalName) != nil || h.recorded(buildA) != "v1.0.0" {
+		t.Fatalf("journal %q, record for the restored build %q", h.dir.data(journalName), h.recorded(buildA))
 	}
 	h.assertRunnerUntouched()
+}
+
+// The new pid's image must hash to the new build: an image that cannot be
+// read is not a confirmation (fail closed), and the previous build returns.
+func TestWinUnreadableImageIsNotConfirmed(t *testing.T) {
+	h := newWinHarness(t, buildA)
+	h.serve("v1.1.0", buildN)
+	h.imageErr = true
+	if code := h.run(h.server()); code != ExitUnconfirmed {
+		t.Fatalf("exit %d: %s%s", code, h.out.String(), h.err.String())
+	}
+	// The restore's own restart cannot be confirmed either; the previous
+	// build is on disk and the journal is kept for the next run.
+	h.assertLayout(buildA, buildN)
+	if h.dir.data(journalName) == nil {
+		t.Fatal("an unconfirmed restore dropped its journal")
+	}
 }
 
 // The header of the download is read, not run: it must be a Windows
@@ -418,7 +419,6 @@ func TestWinDownloadMustBeAPEForThisArch(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newWinHarness(t, buildA)
-			h.enroll(false)
 			h.serve("v1.1.0", body)
 			if code := h.run(h.server()); code != ExitRefused || !strings.Contains(h.err.String(), "executable") {
 				t.Fatalf("exit %d: %s", code, h.err.String())
@@ -431,11 +431,10 @@ func TestWinDownloadMustBeAPEForThisArch(t *testing.T) {
 	}
 }
 
-// The downgrade rule takes the installed version from agent.state, written
-// by the running agent, not from running the installed binary.
-func TestWinDowngradeRuleUsesAgentState(t *testing.T) {
-	h := newWinHarness(t, buildA) // agent.state says v1.0.0
-	h.enroll(false)
+// The downgrade rule takes the installed version only from the admin-only
+// version record, by the live binary's digest, whatever the service's state.
+func TestWinDowngradeRuleUsesTheVersionRecord(t *testing.T) {
+	h := newWinHarness(t, buildA) // install recorded A as v1.0.0
 	h.serve("v0.9.0", buildB)
 	if code := h.run(h.server()); code != ExitRefused || !strings.Contains(h.err.String(), "older than the installed one (v1.0.0)") {
 		t.Fatalf("exit %d: %s", code, h.err.String())
@@ -447,9 +446,60 @@ func TestWinDowngradeRuleUsesAgentState(t *testing.T) {
 	h.assertLayout(buildB, buildA)
 }
 
+// The reviewer's case: the agent is stopped, v1.1.0 is installed (recorded
+// by the upgrade that confirmed it), and the server offers v1.0.0. Without
+// agent.state the record still knows the installed version: refused.
+func TestWinDowngradeRefusedWhileTheAgentIsStopped(t *testing.T) {
+	h := newWinHarness(t, buildA)
+	h.serve("v1.1.0", buildN)
+	if code := h.run(h.server()); code != ExitOK {
+		t.Fatalf("upgrade: exit %d: %s", code, h.err.String())
+	}
+	h.scm.mu.Lock()
+	h.scm.exitLocked() // an administrator stopped the service
+	h.scm.mu.Unlock()
+	h.serve("v1.0.0", buildA)
+	if code := h.run(h.server()); code != ExitRefused || !strings.Contains(h.err.String(), "older than the installed one (v1.1.0)") {
+		t.Fatalf("exit %d: %s%s", code, h.out.String(), h.err.String())
+	}
+	h.assertLayout(buildN, buildA)
+}
+
+// No record entry for the live digest: the version is unknown, said so, and
+// the rule fails closed unless --allow-downgrade is passed.
+func TestWinUnknownInstalledVersionFailsClosed(t *testing.T) {
+	h := newWinHarness(t, buildA)
+	delete(h.dir.files, winVersionsName) // placed by hand, or before the record existed
+	h.serve("v1.1.0", buildN)
+	if code := h.run(h.server(), "--check"); code != ExitOK || !strings.Contains(h.out.String(), "installed version is unknown") ||
+		!strings.Contains(h.out.String(), "would refuse") {
+		t.Fatalf("--check: exit %d: %s", code, h.out.String())
+	}
+	if code := h.run(h.server()); code != ExitRefused || !strings.Contains(h.err.String(), "installed version is unknown") ||
+		!strings.Contains(h.err.String(), "--allow-downgrade") {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	h.assertLayout(buildA, nil)
+	if code := h.run(h.server(), "--allow-downgrade"); code != ExitOK {
+		t.Fatalf("--allow-downgrade: exit %d: %s", code, h.err.String())
+	}
+	if h.recorded(buildN) != "v1.1.0" {
+		t.Fatal("the confirmed build was not recorded")
+	}
+}
+
+// A version record that another account could change is not trusted.
+func TestWinUntrustedVersionRecordIsIgnored(t *testing.T) {
+	h := newWinHarness(t, buildA)
+	h.dir.files[winVersionsName].untrusted = true
+	h.serve("v0.9.0", buildB)
+	if code := h.run(h.server()); code != ExitRefused || !strings.Contains(h.err.String(), "installed version is unknown") {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+}
+
 func TestWinUpToDate(t *testing.T) {
 	h := newWinHarness(t, buildN)
-	h.enroll(false)
 	h.serve("v1.1.0", buildN)
 	if code := h.run(h.server()); code != ExitOK || !strings.Contains(h.out.String(), "up to date") {
 		t.Fatalf("exit %d: %s%s", code, h.out.String(), h.err.String())
@@ -478,7 +528,6 @@ func TestWinNoService(t *testing.T) {
 
 func TestWinLockHeld(t *testing.T) {
 	h := newWinHarness(t, buildA)
-	h.enroll(false)
 	h.serve("v1.1.0", buildN)
 	h.dir.locked = true
 	if code := h.run(h.server()); code != ExitRefused || !strings.Contains(h.err.String(), "another agentsmith upgrade") {
@@ -509,7 +558,6 @@ func TestWinCrashAtEveryStep(t *testing.T) {
 		crashes := 0
 		for crashAt := 1; ; crashAt++ {
 			h := newWinHarness(t, sc.live)
-			h.enroll(false)
 			if sc.prev != nil {
 				h.dir.put(winPrev, sc.prev)
 			}
@@ -575,7 +623,6 @@ func TestWinCrashAtEveryStep(t *testing.T) {
 // instead of swapping the two binaries back.
 func TestWinInterruptedBeforeConfirmIsNotSwappedBack(t *testing.T) {
 	h := newWinHarness(t, buildN)
-	h.enroll(false)
 	h.dir.put(winPrev, buildA)
 	h.hook = func(step string) error {
 		if step == "swapped" {
@@ -609,7 +656,6 @@ func TestWinInterruptedBeforeConfirmIsNotSwappedBack(t *testing.T) {
 // confirms) is an entry uninstall removes.
 func TestWinUpgradeLeavesOnlyEntriesUninstallRemoves(t *testing.T) {
 	h := newWinHarness(t, buildA)
-	h.enroll(false)
 	h.serve("v1.1.0", buildN)
 	if code := h.run(h.server()); code != ExitOK {
 		t.Fatalf("exit %d: %s", code, h.err.String())
@@ -625,12 +671,265 @@ func TestWinUpgradeLeavesOnlyEntriesUninstallRemoves(t *testing.T) {
 	}
 }
 
+// crashAt makes the n-th hook step named step fail, once.
+func (h *winHarness) crashAt(step string, n int) {
+	seen := 0
+	h.hook = func(s string) error {
+		if s == step {
+			seen++
+			if seen == n {
+				return fmt.Errorf("crash at %s", s)
+			}
+		}
+		return nil
+	}
+}
+
+// Slot 1's B1 repro: N fails to start, the restore is interrupted after its
+// swap, and the next `upgrade` (the server still offering N) must finish the
+// restore (confirm A) and report it, never stage N again.
+func TestWinRecoveredRestoreIsFinishedNotSwappedBack(t *testing.T) {
+	h := newWinHarness(t, buildA)
+	broken := winBuild("v1.1.0", true, true)
+	h.serve("v1.1.0", broken)
+	h.crashAt("swapped", 2) // the first swapped is the replace, the second the restore
+	if code := h.run(h.server()); code != ExitUnconfirmed {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	h.hook = nil
+	h.assertLayout(buildA, broken)
+	log := len(h.dir.log)
+	if code := h.run(h.server()); code != ExitRestored || !strings.Contains(h.err.String(), "still offers the build that did not start") {
+		t.Fatalf("exit %d: %s%s", code, h.out.String(), h.err.String())
+	}
+	h.assertLayout(buildA, broken)
+	for _, l := range h.dir.log[log:] {
+		if strings.HasPrefix(l, "create <temp>") || strings.Contains(l, "rename agentsmith.exe") {
+			t.Fatalf("the failed build was staged or swapped again: %q", h.dir.log[log:])
+		}
+	}
+	if h.dir.data(journalName) != nil || h.scm.state != winRunning {
+		t.Fatalf("journal %q, service %v", h.dir.data(journalName), h.scm.state)
+	}
+}
+
+// The same for an interrupted rollback followed by `upgrade`: the rollback
+// is confirmed; the build it took off is reported, not reinstalled; another
+// build is a normal new decision.
+func TestWinRecoveredRollbackThenUpgrade(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		offer []byte
+		ver   string
+		code  int
+		live  []byte
+		prev  []byte
+	}{
+		{"offer is the rolled-back-from build", buildN, "v1.1.0", ExitRestored, buildA, buildN},
+		{"offer is another build", winBuild("v1.2.0", true, false), "v1.2.0", ExitOK, winBuild("v1.2.0", true, false), buildA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newWinHarness(t, buildN)
+			h.dir.put(winPrev, buildA)
+			h.recordVersion(buildA)
+			h.crashAt("swapped", 1)
+			if code := h.run("--rollback"); code != ExitUnconfirmed {
+				t.Fatalf("exit %d: %s", code, h.err.String())
+			}
+			h.hook = nil
+			h.serve(tc.ver, tc.offer)
+			if code := h.run(h.server()); code != tc.code {
+				t.Fatalf("exit %d: %s%s", code, h.out.String(), h.err.String())
+			}
+			h.assertLayout(tc.live, tc.prev)
+			if h.dir.data(journalName) != nil {
+				t.Fatal("journal left")
+			}
+		})
+	}
+}
+
+// Slot 1's B2 repro: a replace A→N is interrupted after its swap (N live and
+// unconfirmed, A prev), then the server offers M. N is finished first: when
+// it confirms, M is installed over a confirmed N; when it does not, A is
+// restored and M is not tried. A confirmed build is always on disk.
+func TestWinRecoveredReplaceIsFinishedBeforeANewOffer(t *testing.T) {
+	buildM := winBuild("v1.2.0", true, false)
+	t.Run("N confirms", func(t *testing.T) {
+		h := newWinHarness(t, buildA)
+		h.serve("v1.1.0", buildN)
+		h.crashAt("swapped", 1)
+		if code := h.run(h.server()); code != ExitUnconfirmed {
+			t.Fatalf("exit %d: %s", code, h.err.String())
+		}
+		h.hook = nil
+		h.assertLayout(buildN, buildA)
+		h.serve("v1.2.0", buildM)
+		if code := h.run(h.server()); code != ExitOK {
+			t.Fatalf("exit %d: %s%s", code, h.out.String(), h.err.String())
+		}
+		h.assertLayout(buildM, buildN)
+		if !strings.Contains(h.out.String(), "interrupted replace left") {
+			t.Fatalf("output: %s", h.out.String())
+		}
+	})
+	t.Run("N does not confirm", func(t *testing.T) {
+		h := newWinHarness(t, buildA)
+		broken := winBuild("v1.1.0", true, true)
+		h.serve("v1.1.0", broken)
+		h.crashAt("swapped", 1)
+		if code := h.run(h.server()); code != ExitUnconfirmed {
+			t.Fatalf("exit %d: %s", code, h.err.String())
+		}
+		h.hook = nil
+		h.serve("v1.2.0", buildM)
+		if code := h.run(h.server()); code != ExitRestored {
+			t.Fatalf("exit %d: %s%s", code, h.out.String(), h.err.String())
+		}
+		h.assertLayout(buildA, broken)
+		for _, n := range h.dir.names() {
+			if bytes.Equal(h.dir.data(n), buildM) {
+				t.Fatalf("M was staged before the recovered replace was finished: %q", h.dir.names())
+			}
+		}
+		if h.dir.data(journalName) != nil || h.scm.state != winRunning {
+			t.Fatalf("journal %q, service %v", h.dir.data(journalName), h.scm.state)
+		}
+	})
+}
+
+// A recovered replace followed by --rollback: N is finished (confirmed)
+// first, then the explicit rollback swaps back to A and confirms it.
+func TestWinRecoveredReplaceThenRollback(t *testing.T) {
+	h := newWinHarness(t, buildA)
+	h.serve("v1.1.0", buildN)
+	h.crashAt("swapped", 1)
+	if code := h.run(h.server()); code != ExitUnconfirmed {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	h.hook = nil
+	if code := h.run("--rollback"); code != ExitOK {
+		t.Fatalf("--rollback: exit %d: %s%s", code, h.out.String(), h.err.String())
+	}
+	h.assertLayout(buildA, buildN)
+	if h.dir.data(journalName) != nil || h.scm.state != winRunning {
+		t.Fatalf("journal %q, service %v", h.dir.data(journalName), h.scm.state)
+	}
+}
+
+// With no agent service, a recovered operation is finished on disk: the
+// files are settled and the build is confirmed by its digest.
+func TestWinRecoveredWithoutService(t *testing.T) {
+	h := newWinHarness(t, buildA)
+	h.noService = true
+	h.serve("v1.1.0", buildN)
+	h.crashAt("swapped", 1)
+	if code := h.run(h.server()); code != ExitUnconfirmed {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	h.hook = nil
+	if code := h.run(h.server()); code != ExitOK {
+		t.Fatalf("exit %d: %s%s", code, h.out.String(), h.err.String())
+	}
+	h.assertLayout(buildN, buildA)
+	if h.dir.data(journalName) != nil {
+		t.Fatal("journal left")
+	}
+}
+
+// Slot 1's B3 repro: Windows --check reads the journal and reports it; it
+// never renames or removes anything, at any crash point of any operation.
+func TestWinCheckNeverChangesTheDirectory(t *testing.T) {
+	broken := winBuild("v1.1.0", true, true)
+	for _, sc := range []struct {
+		name  string
+		live  []byte
+		prev  []byte
+		offer []byte
+		args  []string
+	}{
+		{"replace", buildA, nil, buildN, nil},
+		{"restore", buildA, nil, broken, nil},
+		{"rollback", buildN, buildA, nil, []string{"--rollback"}},
+	} {
+		for crash := 1; ; crash++ {
+			h := newWinHarness(t, sc.live)
+			if sc.prev != nil {
+				h.dir.put(winPrev, sc.prev)
+			}
+			if sc.offer != nil {
+				h.serve("v1.1.0", sc.offer)
+			} else {
+				h.serve("v1.1.0", buildN)
+			}
+			steps := 0
+			h.hook = func(string) error {
+				steps++
+				if steps == crash {
+					return errors.New("crash")
+				}
+				return nil
+			}
+			args := sc.args
+			if args == nil {
+				args = []string{h.server()}
+			}
+			h.run(args...)
+			h.hook = nil
+			if steps < crash {
+				break
+			}
+			before := map[string]string{}
+			for _, n := range h.dir.names() {
+				before[n] = sum(h.dir.data(n))
+			}
+			log, ops := len(h.dir.log), len(h.scm.ops)
+			if code := h.run(h.server(), "--check"); code != ExitOK {
+				t.Fatalf("%s crash %d: --check exit %d: %s", sc.name, crash, code, h.err.String())
+			}
+			after := map[string]string{}
+			for _, n := range h.dir.names() {
+				after[n] = sum(h.dir.data(n))
+			}
+			if !maps.Equal(before, after) || len(h.dir.log) != log || len(h.scm.ops) != ops {
+				t.Fatalf("%s crash %d: --check changed %q → %q (log %q, ops %q)", sc.name, crash, before, after, h.dir.log[log:], h.scm.ops[ops:])
+			}
+			if h.dir.data(journalName) != nil && !strings.Contains(h.out.String(), "is recorded") {
+				t.Fatalf("%s crash %d: --check did not report the recorded operation: %s", sc.name, crash, h.out.String())
+			}
+		}
+	}
+}
+
+// The elevated upgrade never reads anything in the agent home: agent.json and
+// agent.state belong to the service account (#232). WinEnv has no reader for
+// it, and the sources never name those files or the home.
+func TestWinUpgradeNeverTouchesAgentState(t *testing.T) {
+	for _, file := range []string{"win_flow.go", "win_windows.go", "win_swap.go", "win_acl.go"} {
+		src, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, banned := range []string{"agent.state", "agent.json", "AgentHome", "config.Load", "config.Home"} {
+			if bytes.Contains(src, []byte(banned)) {
+				t.Errorf("%s mentions %s", file, banned)
+			}
+		}
+	}
+	env := reflect.TypeOf(WinEnv{})
+	for i := range env.NumField() {
+		if f := env.Field(i); f.Type.Kind() == reflect.Func && f.Type.NumIn() >= 1 && f.Type.In(0).Kind() == reflect.String &&
+			f.Type.NumOut() >= 1 && f.Type.Out(0) == reflect.TypeOf([]byte(nil)) {
+			t.Errorf("WinEnv.%s can read a file by path", f.Name)
+		}
+	}
+}
+
 // A rename that fails before it happens (the journal is written, the name
 // is not moved) is also finished by the next run.
 func TestWinRenameFailureRecovers(t *testing.T) {
 	for n := 1; n <= 3; n++ {
 		h := newWinHarness(t, buildA)
-		h.enroll(false)
 		h.dir.put(winPrev, buildB)
 		h.serve("v1.1.0", buildN)
 		h.dir.failRename = n
@@ -764,49 +1063,5 @@ func TestWinSamePath(t *testing.T) {
 func TestManifestName(t *testing.T) {
 	if manifestName("windows", "arm64") != "agentsmith-windows-arm64.exe" || manifestName("linux", "amd64") != "agentsmith-linux-amd64" {
 		t.Fatal(manifestName("windows", "arm64"))
-	}
-}
-
-// The agent home comes from install.json, as `service install` writes it.
-func TestInstallRecordHome(t *testing.T) {
-	rec := func(role, home string) []byte {
-		return []byte(`{"agent":{"role":"` + role + `","name":"build-agent","sid":"S-1-5-21-1-2-3-1001"},"home":"` + strings.ReplaceAll(home, `\`, `\\`) + `","machine_id":{"volume":1,"high":0,"low":2}}`)
-	}
-	if got, err := installRecordHome(rec("agent", fakeHome)); err != nil || got != fakeHome {
-		t.Fatalf("home %q, %v", got, err)
-	}
-	if got, _ := installRecordHome(rec("agent", `D:\asdata\agent\`)); got != `D:\asdata\agent` {
-		t.Fatalf("trailing separator kept: %q", got)
-	}
-	for name, data := range map[string][]byte{
-		"other role":    rec("server", fakeHome),
-		"relative":      rec("agent", `agentsmith\agent`),
-		"UNC":           rec("agent", `\\build-1\share\agent`),
-		"device":        rec("agent", `\\?\C:\agent`),
-		"stream":        rec("agent", `C:\agent:hidden`),
-		"dot-dot":       rec("agent", `C:\ProgramData\..\Users\agent`),
-		"forward slash": rec("agent", `C:/ProgramData/agent`),
-		"empty":         rec("agent", ""),
-		"not JSON":      []byte("home=C:\\x"),
-		"too large":     append(rec("agent", fakeHome), make([]byte, maxInstallRecord)...),
-	} {
-		if got, err := installRecordHome(data); err == nil {
-			t.Errorf("%s: accepted %q", name, got)
-		}
-	}
-}
-
-// A record that fails its checks stops the run before anything changes.
-func TestWinAgentHomeRefused(t *testing.T) {
-	h := newWinHarness(t, buildA)
-	h.enroll(false)
-	h.serve("v1.1.0", buildN)
-	h.homeErr = errors.New("install.json is owned by S-1-5-21-1-2-3-1001, not by SYSTEM or Administrators")
-	if code := h.run(h.server()); code != ExitRefused || !strings.Contains(h.err.String(), "agent home") {
-		t.Fatalf("exit %d: %s", code, h.err.String())
-	}
-	h.assertLayout(buildA, nil)
-	if len(h.scm.ops) != 0 || len(h.dir.log) != 0 {
-		t.Fatalf("ops %q log %q", h.scm.ops, h.dir.log)
 	}
 }

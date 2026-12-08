@@ -71,12 +71,8 @@ func TestWinRealDefaults(t *testing.T) {
 	if _, err := env.Elevated(); err != nil {
 		t.Fatal(err)
 	}
-	// Without an install.json the home is the default; with one, its home.
-	home, err := agentHomeWin(env.ProgramData)
-	if err != nil {
-		t.Logf("install.json present and refused: %v", err)
-	} else if !winLocalAbs(home) {
-		t.Fatalf("agent home %q", home)
+	if env.ProcImageSum == nil || env.SettleTime <= 0 {
+		t.Fatal("the default environment cannot confirm a restart by image digest")
 	}
 }
 

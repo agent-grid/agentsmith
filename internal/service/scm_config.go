@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -121,6 +122,10 @@ const (
 	UpgradeJournalName   = ".agentsmith-upgrade.journal"
 	UpgradeTempPrefix    = ".agentsmith-upgrade-"
 	UpgradeJournalPrefix = ".agentsmith-journal-"
+	// UpgradeVersionsName is the admin-only {sha256 → version} record that
+	// elevated install and upgrade write, so the downgrade rule never needs
+	// the agent's own state.
+	UpgradeVersionsName = ".agentsmith-versions.json"
 )
 
 // InstallDirEntryOwned reports whether name is one of the installation
@@ -128,7 +133,7 @@ const (
 func InstallDirEntryOwned(name string) bool {
 	lower := strings.ToLower(name)
 	switch lower {
-	case WinBinaryName, WinPrevBinaryName, UpgradeLockName, UpgradeJournalName:
+	case WinBinaryName, WinPrevBinaryName, UpgradeLockName, UpgradeJournalName, strings.ToLower(UpgradeVersionsName):
 		return true
 	}
 	for _, prefix := range []string{UpgradeTempPrefix, UpgradeJournalPrefix} {
@@ -149,4 +154,60 @@ func checkInstallDirEntries(names []string) error {
 		}
 	}
 	return nil
+}
+
+// maxVersionRecord bounds the version record.
+const maxVersionRecord = 64 << 10
+
+type versionRecordFile struct {
+	Versions map[string]string `json:"versions"`
+}
+
+// ParseVersionRecord reads the version record: digests must be 64 lower-case
+// hex characters. The versions are checked by the reader.
+func ParseVersionRecord(data []byte) (map[string]string, error) {
+	if len(data) > maxVersionRecord {
+		return nil, errors.New("the version record is too large")
+	}
+	var rec versionRecordFile
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return nil, fmt.Errorf("the version record is unreadable: %w", err)
+	}
+	for sum := range rec.Versions {
+		if !isSHA256Hex(sum) {
+			return nil, errors.New("the version record names an invalid digest")
+		}
+	}
+	if rec.Versions == nil {
+		rec.Versions = map[string]string{}
+	}
+	return rec.Versions, nil
+}
+
+// VersionRecord is the record after sum → ver is added; old entries are kept
+// only for the digests in keep (the builds still at the binary or .prev).
+func VersionRecord(old map[string]string, keep map[string]bool, sum, ver string) ([]byte, error) {
+	if !isSHA256Hex(sum) || ver == "" {
+		return nil, errors.New("invalid version record entry")
+	}
+	out := map[string]string{}
+	for k, v := range old {
+		if keep[k] {
+			out[k] = v
+		}
+	}
+	out[sum] = ver
+	return json.Marshal(versionRecordFile{Versions: out})
+}
+
+func isSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
 }
