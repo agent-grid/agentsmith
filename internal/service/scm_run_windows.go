@@ -23,6 +23,9 @@ import (
 
 const scmJoinRunnerDisabled uint32 = 100
 
+// scmJoinEnrolledElsewhere: the agent is enrolled with another dashboard.
+const scmJoinEnrolledElsewhere uint32 = 101
+
 const bootstrapPipePrefix = `\\.\pipe\agentsmith-join-`
 
 type agentHandler struct {
@@ -97,6 +100,9 @@ func (h agentHandler) Execute(args []string, requests <-chan svc.ChangeRequest, 
 			}
 			if errors.Is(err, ErrWindowsManagedRunnersDisabled) {
 				return true, scmJoinRunnerDisabled
+			}
+			if errors.Is(err, ErrEnrolledElsewhere) {
+				return true, scmJoinEnrolledElsewhere
 			}
 			if code := cliutil.Code(err); code != 0 {
 				return true, uint32(code)
@@ -183,6 +189,9 @@ func enrollSCMAgent(service *mgr.Service, sid *windows.SID, origin string, allow
 	if status.Win32ExitCode == uint32(windows.ERROR_SERVICE_SPECIFIC_ERROR) {
 		if status.ServiceSpecificExitCode == scmJoinRunnerDisabled {
 			return ErrWindowsManagedRunnersDisabled
+		}
+		if status.ServiceSpecificExitCode == scmJoinEnrolledElsewhere {
+			return errors.New(windowsEnrolledElsewhere)
 		}
 		switch code := int(status.ServiceSpecificExitCode); code {
 		case cliutil.Usage:

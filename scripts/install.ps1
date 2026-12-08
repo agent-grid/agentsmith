@@ -116,8 +116,10 @@ function New-ProtectedStage([string]$Path) {
 # to the service account, and an elevated `join` (or `join --check`) is
 # refused. So an existing service is never classified here. With a join token
 # the enrollment goes to the agent itself (`service enroll agent`), whose own
-# join leaves an agent already enrolled with this dashboard unchanged and
-# refuses one enrolled elsewhere. Without a token only the binary is upgraded.
+# join leaves an agent already enrolled with this dashboard unchanged (it does
+# not upgrade the binary) and refuses one enrolled elsewhere. Without a token
+# only the binary is upgraded (Windows upgrade arrives with the next release;
+# until then that run refuses and changes nothing).
 function Get-ExistingInstallPlan([bool]$ServiceExists, [bool]$HasToken) {
     if (-not $ServiceExists) { return 'install' }
     if ($HasToken) { return 'enroll' }
@@ -220,8 +222,8 @@ function Install-Agent {
                     return $LASTEXITCODE
                 }
                 'enroll' {
-                    $step = 'stop the agent service for enrollment'
-                    Stop-Service -Name 'agentsmith-agent' -ErrorAction Stop
+                    # service enroll agent stops a running agent itself and
+                    # starts it again unchanged if enrollment fails.
                     $action = 'enroll'
                 }
             }

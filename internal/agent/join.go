@@ -167,7 +167,7 @@ func join(ctx context.Context, home string, args []string, std streams) error {
 		case EnrollUnverified:
 			return errors.New("this machine is enrolled with this server, but the server cannot check its credential (it predates the check); nothing changed. To enroll again under a new identity, run join with --re-enroll")
 		case EnrollOther:
-			return errors.New("this machine is enrolled with another server; nothing changed. To move it, run join with --re-enroll")
+			return fmt.Errorf("%w; nothing changed. To move it, run join with --re-enroll", service.ErrEnrolledElsewhere)
 		}
 	}
 

@@ -196,6 +196,8 @@ func JoinWindowsAgent(args []string) error {
 			transformed = append(transformed, "--join-token-file", args[i])
 		case "--allow-http":
 			transformed = append(transformed, args[i])
+		case "--re-enroll":
+			return cliutil.Usagef("%s", windowsEnrolledElsewhere)
 		default:
 			return cliutil.Usagef("unsupported Windows join option")
 		}
@@ -462,38 +464,56 @@ func configureSCMAgent(service *mgr.Service, settings scmAgentConfig) error {
 }
 
 func enrollAndStartSCMAgent(service *mgr.Service, sid *windows.SID, joinURL string, allowHTTP bool, token string) error {
-	status, err := service.Query()
+	return enrollAndStart(scmEnrollService{service}, func() error {
+		return enrollSCMAgent(service, sid, joinURL, allowHTTP, token)
+	})
+}
+
+// scmEnrollService drives the agent service for enrollAndStart.
+type scmEnrollService struct{ service *mgr.Service }
+
+func (s scmEnrollService) Running() (bool, error) {
+	status, err := s.service.Query()
+	if err != nil {
+		return false, err
+	}
+	return status.State != svc.Stopped, nil
+}
+
+func (s scmEnrollService) Stop() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	status, err := waitSCMAgent(ctx, s.service, func(st svc.Status) bool { return st.State != svc.StartPending })
 	if err != nil {
 		return err
 	}
-	if status.State != svc.Stopped {
-		return errors.New("stop the agent service before enrolling it")
+	if status.State != svc.Stopped && status.State != svc.StopPending {
+		if _, err := s.service.Control(svc.Stop); err != nil && !errors.Is(err, windows.ERROR_SERVICE_NOT_ACTIVE) {
+			return err
+		}
 	}
-	// A user-initiated enrollment attempt must not queue a recovery restart.
-	if err := service.SetRecoveryActionsOnNonCrashFailures(false); err != nil {
-		return err
-	}
-	enrollResult := enrollSCMAgent(service, sid, joinURL, allowHTTP, token)
-	recoveryErr := service.SetRecoveryActionsOnNonCrashFailures(true)
-	if enrollResult != nil && !errors.Is(enrollResult, ErrWindowsManagedRunnersDisabled) {
-		return enrollResult
-	}
-	if recoveryErr != nil {
-		return recoveryErr
-	}
-	if err := service.Start(); err != nil {
+	_, err = waitSCMAgent(ctx, s.service, func(st svc.Status) bool { return st.State == svc.Stopped })
+	return err
+}
+
+func (s scmEnrollService) Start() error {
+	if err := s.service.Start(); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	status, err = waitSCMAgent(ctx, service, func(s svc.Status) bool { return s.State == svc.Running || s.State == svc.Stopped })
+	status, err := waitSCMAgent(ctx, s.service, func(st svc.Status) bool { return st.State == svc.Running || st.State == svc.Stopped })
 	if err != nil {
 		return err
 	}
 	if status.State == svc.Stopped {
 		return fmt.Errorf("the agent service stopped during startup (Windows exit %d, agent exit %d)", status.Win32ExitCode, status.ServiceSpecificExitCode)
 	}
-	return enrollResult
+	return nil
+}
+
+func (s scmEnrollService) SetRecovery(on bool) error {
+	return s.service.SetRecoveryActionsOnNonCrashFailures(on)
 }
 
 func installedSCMBinary() (string, error) {

@@ -1298,7 +1298,16 @@ A privileged agent service discovers and reports, but it sends no managed-runner
   - **The execution policy** is never changed, and never bypassed on disk: the script runs as a string, which the policy does not govern. Nothing is written to a PowerShell profile.
   - **The token** comes from `-JoinTokenFile`, `AGENTSMITH_JOIN_TOKEN` or a prompt without echo, and reaches `join` on stdin only.
   - **Elevation:** it refuses a non-elevated session.
-  - **Already enrolled:** on a machine enrolled with that URL, it upgrades instead (§9.1).
+  - **A re-run never reads agent state.** The elevated script does not run `join` (an elevated `join` or `join --check` is refused: the agent home belongs to the service account). What it does depends only on the agent service and the token:
+
+    | `agentsmith-agent` service | Join token | The re-run |
+    |---|---|---|
+    | absent (first install, or the binary is present without a service) | given | `service install agent --join`; without a token it exits 2 |
+    | present | none | `agentsmith upgrade --server` only (no enrollment). Windows `agentsmith upgrade` arrives with the next release; until then this run refuses with one line and changes nothing |
+    | present | given | `service enroll agent --join`: the join runs as the agent account |
+
+  - **`service enroll agent`** (also what `join URL -` runs on Windows) stops a running agent service, enrolls, and starts it. An agent already enrolled with that dashboard is left unchanged, so a re-run with a token on an enrolled machine is a no-op enroll plus an agent restart; it does **not** upgrade the binary. If enrollment fails after it stopped a running agent, it starts the agent again unchanged and says so ("enrollment failed; the agent service was restarted unchanged"); if that restart fails too, both errors are reported. A service that was not running stays stopped.
+  - **Enrolled with another dashboard:** the enroll changes nothing and says so, and that Windows has no `--re-enroll` yet: to move the machine, run `service uninstall agent` from a copy of `agentsmith.exe`, then install again with the new dashboard's installer. `join … --re-enroll` gives the same message.
 
 **Upgrade (§9.1 on Windows).** `agentsmith upgrade` keeps its contract, with these rules:
 - **Elevation:** it runs elevated only, since the binary's directory is Administrators-only. Otherwise it exits 2 with the fix.

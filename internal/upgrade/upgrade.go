@@ -136,6 +136,10 @@ func (r *run) fail(code int, format string, a ...any) int {
 // Run performs `agentsmith upgrade` with opts against env.
 func Run(ctx context.Context, env *Env, opts Options) int {
 	r := &run{ctx: ctx, env: env, opts: opts}
+	if env.GOOS == "windows" {
+		// The Windows flow (SCM restart, rename swap) is not in this build.
+		return r.fail(ExitRefused, "agentsmith upgrade is not available on Windows yet; it arrives with the next release. Nothing changed")
+	}
 	if code, ok := r.locate(); !ok {
 		return code
 	}
