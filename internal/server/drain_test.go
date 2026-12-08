@@ -281,8 +281,12 @@ func TestDrainStreakRepeatDoesNotRefreshTheTime(t *testing.T) {
 	d := newDrainEnv(t)
 	rev := d.drain(api.UntilUndrain)
 	d.beat(report(rev, api.ReportDrained, bootA), nil, true)
-	d.beat(report(rev, api.ReportDrained, bootA), nil, true)
+	// The repeat must carry the very sent_at of the last counted scan. The
+	// env clock follows the wall clock, so a later d.now() is a newer scan
+	// whenever the round trip crosses a second boundary (#288).
+	d.advance(10 * time.Second)
 	last := d.now()
+	d.beatAt(last, report(rev, api.ReportDrained, bootA), nil, true)
 	if m := d.machine(); m.Drain.State != api.DrainDrained {
 		t.Fatalf("not drained: %+v", m.Drain)
 	}
