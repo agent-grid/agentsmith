@@ -22,12 +22,21 @@ const SEVERITY = [['fail', 'critical', 'critical'], ['warn', 'warning', 'warning
 
 // Whether the dismissed rows are listed: per page view, never stored.
 let showDismissed = false;
+// Where focus goes after a click redraws the page: data-keys to try in
+// order. The clicked button is often gone (its row moved), and the page's
+// own fallback would land on the h1.
+let pendingFocus = null;
+// Storage off or full: the state lives here until the page reloads.
+let mem = null;
 
 function empty() {
   return { dismissed: {}, collapsed: false };
 }
 
+const copy = st => JSON.parse(JSON.stringify(st));
+
 export function readState() {
+  if (mem) return copy(mem);
   try {
     const raw = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
     if (!raw || typeof raw !== 'object') return empty();
@@ -42,7 +51,36 @@ export function writeState(st) {
   try {
     if (!Object.keys(st.dismissed).length && !st.collapsed) localStorage.removeItem(STORE_KEY);
     else localStorage.setItem(STORE_KEY, JSON.stringify(st));
-  } catch { /* storage off: dismissals last until the next refresh */ }
+  } catch {
+    mem = copy(st); // storage off: kept for this page load
+  }
+}
+
+// Applies one change to the freshly read state (another tab may have
+// changed it since this section was drawn), saves it and redraws.
+function change(fn, focus, repaint) {
+  const st = readState();
+  fn(st);
+  writeState(st);
+  pendingFocus = focus;
+  if (repaint) repaint();
+}
+
+// The data-keys to focus after acting on row it in list (in order): the
+// next row's control, the previous one's, then the fallbacks.
+export function focusAfter(list, it, prefix, ...fallbacks) {
+  const i = list.indexOf(it);
+  const near = [list[i + 1], list[i - 1]].filter(x => x && x.key && !x.sticky).map(x => `${prefix}${x.key}`);
+  return [...near, ...fallbacks];
+}
+
+function findKey(node, key) {
+  if (node.getAttribute && node.getAttribute('data-key') === key) return node;
+  for (const c of node.children || []) {
+    const hit = findKey(c, key);
+    if (hit) return hit;
+  }
+  return null;
 }
 
 export const sigOf = it => String(it.sig ?? it.kind ?? '');
@@ -128,19 +166,20 @@ export function section(items, { repaint, now = Date.now() } = {}) {
   const st = readState();
   const { active, dismissed, changed } = reconcile(st, items, now);
   if (changed) writeState(st);
-  if (!active.length && !dismissed.length) return null;
+  if (!active.length && !dismissed.length) { pendingFocus = null; return null; }
   if (!dismissed.length) showDismissed = false;
-  const save = () => { writeState(st); if (repaint) repaint(); };
-  const onDismiss = it => { dismiss(st, [it]); save(); };
-  const onRestore = it => { restore(st, [it.key]); save(); };
   const dismissable = active.filter(it => it.key && !it.sticky);
+  const onDismiss = it => change(s => dismiss(s, [it]),
+    focusAfter(dismissable, it, 'warnings:dismiss:', 'warnings:toggle', 'warnings:show-dismissed'), repaint);
+  const onRestore = it => change(s => restore(s, [it.key]),
+    focusAfter(dismissed, it, 'warnings:restore:', 'warnings:show-dismissed', 'warnings:toggle'), repaint);
   const open = !st.collapsed && active.length > 0;
   const summary = severityWords(active);
 
   const toggle = active.length
     ? h('button', {
       type: 'button', class: 'warnings-toggle', 'data-key': 'warnings:toggle', 'aria-expanded': String(open),
-      'aria-controls': 'warnings-rows', onclick: () => { st.collapsed = open; save(); },
+      'aria-controls': open ? 'warnings-rows' : null, onclick: () => change(s => { s.collapsed = open; }, ['warnings:toggle'], repaint),
     }, h('span', { class: ['chev', open ? 'open' : null] }, lucide('chevron-right', { size: 14 })), `Warnings (${active.length})`)
     : h('span', { class: 'warnings-toggle' }, 'Warnings (0)');
   const head = h('div', { class: 'warnings-head' },
@@ -153,7 +192,7 @@ export function section(items, { repaint, now = Date.now() } = {}) {
     }, `${dismissed.length} dismissed · ${showDismissed ? 'Hide' : 'Show'}`) : null,
     open && dismissable.length > 1 ? h('button', {
       type: 'button', class: 'btn small ghost', 'data-key': 'warnings:dismiss-all',
-      onclick: () => { dismiss(st, dismissable); save(); },
+      onclick: () => change(s => dismiss(s, dismissable), ['warnings:show-dismissed', 'warnings:toggle'], repaint),
     }, 'Dismiss all') : null);
 
   const rows = open ? h('div', { id: 'warnings-rows', class: 'warnings-rows' }, active.map(it => row(it, { onDismiss, onRestore }))) : null;
@@ -162,10 +201,18 @@ export function section(items, { repaint, now = Date.now() } = {}) {
       dismissed.map(it => row(it, { dismissed: true, onDismiss, onRestore })),
       dismissed.length > 1 ? h('div', { class: 'warnings-restore-all' }, h('button', {
         type: 'button', class: 'btn small ghost', 'data-key': 'warnings:restore-all',
-        onclick: () => { restore(st, dismissed.map(it => it.key)); showDismissed = false; save(); },
+        onclick: () => { showDismissed = false; change(s => restore(s, dismissed.map(it => it.key)), ['warnings:toggle'], repaint); },
       }, 'Restore all')) : null)
     : null;
 
-  return h('section', { class: ['attention', 'warnings', `edge-${edge(active)}`, open ? null : 'closed'], 'aria-label': 'Warnings', 'data-scope': 'warnings' },
+  const sec = h('section', { class: ['attention', 'warnings', `edge-${edge(active)}`, open ? null : 'closed'], 'aria-label': 'Warnings', 'data-scope': 'warnings' },
     head, rows, gone);
+  if (pendingFocus) {
+    const el = pendingFocus.map(k => findKey(sec, k)).find(Boolean);
+    pendingFocus = null;
+    // After the page has restored its own focus (kit.restore runs right
+    // after view()).
+    if (el) queueMicrotask(() => { if (el.isConnected) el.focus(); });
+  }
+  return sec;
 }

@@ -459,7 +459,7 @@ tr.cap-fleet .cap-pool strong { font-weight: 600; }
 /* Overview Warnings (SPEC §7): the attention rows under a heading with a
    count and severity summary; the edge takes the worst active severity. */
 .attention.warnings.edge-fail { border-left-color: var(--as-fail); }
-.attention.warnings.edge-offline, .attention.warnings.edge-queued, .attention.warnings.edge-none { border-left-color: var(--as-border-strong); }
+.attention.warnings.edge-none { border-left-color: var(--as-border-strong); }
 .warnings-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 32px; }
 .warnings-head h2 { margin: 0; font-size: 13px; font-weight: 600; }
 .warnings-head .spacer { flex: 1; }
@@ -474,7 +474,7 @@ button.warnings-toggle:focus-visible { outline: 2px solid var(--as-text); outlin
 .warnings-rows { border-top: 1px solid var(--as-border); }
 .warnings .warn-dismiss { width: 26px; height: 26px; padding: 4px; }
 .warnings-dismissed { border-top: 1px dashed var(--as-border); }
-.attention-item.dismissed { opacity: .7; }
+.attention-item.dismissed .att-what, .attention-item.dismissed .att-meta { color: var(--as-text-muted); }
 .attention-item.dismissed .att-shape { color: var(--as-text-muted); }
 .warnings-restore-all { display: flex; justify-content: flex-end; padding: 4px 0; }
 @media (prefers-reduced-motion: reduce) { .warnings-toggle .chev { transition: none; } }

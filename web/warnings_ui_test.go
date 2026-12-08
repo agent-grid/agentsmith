@@ -32,6 +32,9 @@ const items = (over = {}) => [
   ...(over.extra || []),
 ].map(it => ({ ...it, ...(over[it.key] || {}) }));
 let t = 1_000_000;
+let focused = null;
+Node.prototype.focus = function () { focused = this.attrs["data-key"]; };
+const tick = () => new Promise(r => setTimeout(r, 0));
 
 let s = w.section(items(), { repaint, now: t });
 console.log("head: " + head(s));
@@ -42,7 +45,9 @@ console.log("dismiss label: " + byKey(s, "warnings:dismiss:github-sync-error").a
 click(byKey(s, "warnings:dismiss:github-sync-error"));
 console.log("stored: " + Object.keys(JSON.parse(local.get(w.STORE_KEY)).dismissed).join(","));
 s = w.section(items(), { repaint, now: t += 10e3 });
+await tick();
 console.log("after dismiss: " + head(s) + " | " + rows(s).join(","));
+console.log("focus after dismiss: " + focused);
 
 // The next poll changes the meta and the count text: still dismissed.
 click(byKey(s, "warnings:dismiss:queue:acme/web:self-hosted,linux"));
@@ -68,6 +73,8 @@ console.log("recurred: " + rows(s).join(","));
 // Dismiss all skips the sticky row; show and restore.
 click(byKey(s, "warnings:dismiss-all"));
 s = w.section(items(), { repaint, now: t += 10e3 });
+await tick();
+console.log("focus after dismiss all: " + focused);
 console.log("dismiss all: " + head(s) + " | " + rows(s).join(","));
 click(byKey(s, "warnings:show-dismissed"));
 s = w.section(items(), { repaint, now: t += 10e3 });
@@ -77,6 +84,8 @@ s = w.section(items(), { repaint, now: t += 10e3 });
 console.log("restored: " + rows(s).join(",") + " | " + gone(s).join(","));
 click(byKey(s, "warnings:restore-all"));
 s = w.section(items(), { repaint, now: t += 10e3 });
+await tick();
+console.log("focus after restore all: " + focused);
 console.log("restore all: " + head(s));
 
 // Collapse keeps the heading, count and summary; remembered.
@@ -95,6 +104,7 @@ console.log("nothing: " + w.section([], { repaint, now: t += 10e3 }));
 console.log("corrupt store: " + (local.set(w.STORE_KEY, "{oops"), rows(w.section(items(), { repaint, now: t })).length));
 console.log("repaints " + (paints > 0));
 `)
+
 	want := strings.Join([]string{
 		"head: Warnings (4) 2 critical · 2 warnings Dismiss all",
 		"rows: exposed:acme/web,queue:acme/web:self-hosted,linux,agent-drift,github-sync-error",
@@ -102,13 +112,16 @@ console.log("repaints " + (paints > 0));
 		"dismiss label: Dismiss: GitHub sync failing",
 		"stored: github-sync-error",
 		"after dismiss: Warnings (3) 1 critical · 2 warnings 1 dismissed · Show Dismiss all | exposed:acme/web,queue:acme/web:self-hosted,linux,agent-drift",
+		"focus after dismiss: warnings:dismiss:agent-drift",
 		"poll keeps it: exposed:acme/web,agent-drift",
 		"escalated: exposed:acme/web,queue:acme/web:self-hosted,linux,agent-drift",
 		"brief absence: exposed:acme/web,queue:acme/web:self-hosted,linux,agent-drift",
 		"recurred: exposed:acme/web,queue:acme/web:self-hosted,linux,agent-drift,github-sync-error",
+		"focus after dismiss all: warnings:show-dismissed",
 		"dismiss all: Warnings (1) 1 critical 3 dismissed · Show | exposed:acme/web",
 		"shown: queue:acme/web:self-hosted,linux,agent-drift,github-sync-error",
 		"restored: exposed:acme/web,agent-drift | queue:acme/web:self-hosted,linux,github-sync-error",
+		"focus after restore all: warnings:toggle",
 		"restore all: Warnings (4) 2 critical · 2 warnings Dismiss all",
 		"collapsed: false rows 0 | Warnings (4) 2 critical · 2 warnings",
 		"only dismissed: Warnings (0) none active 1 dismissed · Show",
@@ -142,5 +155,23 @@ console.log("overview status: " + l.status({}, sel, { groupNotice: false }));
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Storage off (private mode, full): dismissing still works for the page load.
+func TestWarningsStorageOff(t *testing.T) {
+	got := runJS(t, fakeDOM+`
+globalThis.localStorage = { getItem() { throw new Error("off"); }, setItem() { throw new Error("off"); }, removeItem() { throw new Error("off"); } };
+const w = await import("./js/warnings.js");
+const all = n => [n, ...(n.kids || []).flatMap(all)];
+const byKey = (root, k) => all(root).find(n => n.attrs && n.attrs["data-key"] === k);
+const items = [{ key: "a", kind: "warn", what: "A" }, { key: "b", kind: "fail", what: "B" }];
+let s = w.section(items, { repaint() {} });
+byKey(s, "warnings:dismiss:a").listeners.click[0]();
+s = w.section(items, { repaint() {} });
+console.log("dismissed kept: " + !byKey(s, "warnings:dismiss:a") + " " + !!byKey(s, "warnings:show-dismissed"));
+`)
+	if got != "dismissed kept: true true" {
+		t.Fatalf("got %q", got)
 	}
 }
