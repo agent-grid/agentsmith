@@ -45,7 +45,24 @@ type runnerGroupsInventory struct {
 	options []api.RunnerGroupOption
 	status  string
 	members map[string]map[int64]runnerGroupMember
+	// names: owner → runner name → GitHub runner id, -1 when two members
+	// share the name (never matched).
+	names   map[string]map[string]int64
 	watched map[string][]string
+}
+
+// member is the group membership of a fleet runner: by its GitHub runner id
+// when the agent reported one, else by its name in the owner, the rule
+// runnerMatchesJob uses for jobs. A reported id never falls back to the
+// name, so a name match can't override a conflicting id.
+func (g runnerGroupsInventory) member(owner string, id int64, name string) runnerGroupMember {
+	if id == 0 && name != "" {
+		id = g.names[owner][name]
+	}
+	if id <= 0 {
+		return runnerGroupMember{}
+	}
+	return g.members[owner][id]
 }
 
 func (s *Server) runnerGroupInventory(ctx context.Context, now time.Time) (runnerGroupsInventory, error) {
@@ -67,6 +84,7 @@ func (s *Server) runnerGroupInventory(ctx context.Context, now time.Time) (runne
 	}
 	out.watched = watch
 	out.members = make(map[string]map[int64]runnerGroupMember, len(stored))
+	out.names = make(map[string]map[string]int64, len(stored))
 	cred, err := s.pollingCredential(ctx)
 	if err != nil {
 		return out, err
@@ -86,13 +104,20 @@ func (s *Server) runnerGroupInventory(ctx context.Context, now time.Time) (runne
 		if current {
 			fresh++
 		}
-		members := make(map[int64]runnerGroupMember)
-		out.members[owner] = members
+		members, names := make(map[int64]runnerGroupMember), make(map[string]int64)
+		out.members[owner], out.names[owner] = members, names
 		for _, group := range snapshot.Groups {
 			key := runnerGroupKey(owner, group.ID)
 			out.options = append(out.options, api.RunnerGroupOption{Key: key, Owner: owner, ID: group.ID, Name: group.Name})
 			for id, labels := range group.Members {
 				members[id] = runnerGroupMember{key: key, repos: group.Repos, labels: labels, fresh: current}
+				if name := group.Names[id]; name != "" {
+					if _, dup := names[name]; dup {
+						names[name] = -1
+					} else {
+						names[name] = id
+					}
+				}
 			}
 		}
 	}

@@ -384,10 +384,33 @@ type Me struct {
 	Demo          bool   `json:"demo,omitempty"`
 }
 
+// OverviewRunnerScope: what the Overview's runner numbers cover under a
+// runner filter (SPEC.md §7.4).
+type OverviewRunnerScope struct {
+	Labels []string `json:"labels"`
+	// Groups are the selected runner groups, named when the inventory
+	// knows them (else Name is empty).
+	Groups []RunnerGroupOption `json:"groups"`
+	// GroupsStatus is the group inventory's: available, partial, stale or
+	// unavailable; empty without a group filter.
+	GroupsStatus string `json:"groups_status,omitempty"`
+	// Scoped: machines, runners, utilization, coverage and the runner and
+	// CPU series cover only the runners in scope and their machines, by the
+	// last verified membership. False when a selected group's owner has no
+	// verified inventory (GroupsStatus partial or unavailable): those
+	// numbers stay fleet-wide.
+	Scoped bool `json:"scoped"`
+	// SharedMachines host runners in scope and others. Samples are per
+	// machine, so their past runner counts are clipped to the runners in
+	// scope there now (current membership).
+	SharedMachines int `json:"shared_machines"`
+}
+
 // Counts: Online includes Busy (busy is a subset of online). In the
 // Overview, machines with a drain and their runners count as Draining and
-// nowhere else, so Total = Online + Offline + Draining. Elsewhere Draining is
-// 0 and Offline = Total − Online.
+// nowhere else, so Total = Online + Offline + Draining (under a runner
+// scope too, SPEC.md §7.4). Elsewhere Draining is 0 and Offline = Total −
+// Online.
 type Counts struct {
 	Total    int `json:"total"`
 	Online   int `json:"online"`
@@ -446,6 +469,9 @@ type Overview struct {
 	// MachineAlerts: machines under pressure or whose jobs got slow
 	// (SPEC.md §6 "Machine pressure"), worst first; fleet-wide.
 	MachineAlerts []MachineAlert `json:"machine_alerts"`
+	// RunnerScope is set while a runner filter (runner_labels,
+	// runner_groups) is on (SPEC.md §7.4).
+	RunnerScope *OverviewRunnerScope `json:"runner_scope,omitempty"`
 	// Repos is the project filter applied (SPEC §7.1), absent for all.
 	// FleetWide lists the fields the filter doesn't narrow.
 	Repos     []string `json:"repos,omitempty"`

@@ -12,6 +12,9 @@ type RunnerGroup struct {
 	Name    string
 	Repos   []string
 	Members map[int64][]string // nil labels are unreported; [] is verified empty
+	// Names are the members' runner names, for fleet runners whose agent
+	// reports no GitHub runner id. Absent in snapshots saved before #261.
+	Names map[int64]string `json:",omitempty"`
 }
 
 type RunnerGroupSnapshot struct {

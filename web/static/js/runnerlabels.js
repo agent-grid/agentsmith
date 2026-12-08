@@ -225,7 +225,8 @@ export function matchInventory(sel) {
   return sel.matching;
 }
 
-export function summary(sel, waiting) {
+// note: what the page's other figures cover (Overview: its runner scope).
+export function summary(sel, waiting, note = 'Other figures keep their project or fleet scope.') {
   if (!active(sel)) return null;
   const counts = matchInventory(sel);
   const groups = (waiting && waiting.groups || []).filter(g => requested(g.labels, sel.selected));
@@ -238,5 +239,5 @@ export function summary(sel, waiting) {
   }
   return panel('Matching runners now', h('div', null, h('div', null, result),
     waiting && sel.selected.length ? h('div', { class: 'small' }, `${fmtNum(jobs)} waiting ${jobs === 1 ? 'job requests' : 'jobs request'} all selected labels.`) : null,
-    h('div', { class: 'small muted' }, 'Other figures keep their project or fleet scope.')));
+    h('div', { class: 'small muted' }, note)));
 }

@@ -75,7 +75,7 @@ export async function load(ctx) {
   const sel = await projects.selection(ctx);
   const labelSel = labels.selection(ctx, sel.repos);
   const [ov, machines] = await Promise.all([
-    api.overview(ui.windowOf(ctx, '24h', OVERVIEW_WINDOWS), sel.repos),
+    api.overview(ui.windowOf(ctx, '24h', OVERVIEW_WINDOWS), sel.repos, labelSel.selected, labelSel.groups),
     api.machines().then(r => r.items || [], () => null),
   ]);
   // A machine with a drain has its own Draining row: its stopped runners
@@ -180,7 +180,9 @@ function attentionItems(d, machines, details, ls) {
   // runner can't take them. Severity like MCP: over 10 min a warning, over
   // 30 min critical.
   const plan = queueRowsPlan(d.waiting, Date.now(), WAIT_ALERT_S, MAX_GROUP_ROWS);
-  const filtered = !!(d.repos && d.repos.length);
+  // Idle runners are fleet-wide under a project filter and under a runner
+  // scope alike: the last line says so.
+  const filtered = !!(d.repos && d.repos.length) || !!d.runner_scope?.scoped;
   for (const { g, waitS } of plan.rows) {
     const [o, r] = g.repo.split('/');
     items.push({
@@ -296,6 +298,8 @@ function drainingRows(d, machines) {
 
 function liveRow(d, ls, fw = () => null) {
   const m = d.machines, r = d.runners;
+  // The waiting lines name fleet-wide runners: kept out of a scoped tile.
+  const w = d.runner_scope?.scoped ? null : d.waiting;
   const offlineChip = (n, what) => (n > 0 ? pill('offline', `${n} ${what} offline`) : null);
   const drainingChip = n => (n > 0 ? pill('running', `${n} draining`) : null);
   return kit.statRow({
@@ -310,8 +314,8 @@ function liveRow(d, ls, fw = () => null) {
         label: 'Busy runners', tag: fw(), value: r.busy, of: `of ${r.online} online`,
         sub: [offlineChip(r.offline, r.offline > 1 ? 'runners' : 'runner'), drainingChip(r.draining),
           r.reserved > 0 ? h('span', { class: 'stat-note', 'data-scope': 'runners-reserved' }, reservedWords(r.reserved, d.waiting && d.waiting.reserved_labels)) : null,
-          tileWords(d.waiting) ? h('span', { class: 'stat-note', 'data-scope': 'runners-free' }, tileWords(d.waiting)) : null,
-          tileIdleWords(d.waiting) ? h('span', { class: 'stat-note', 'data-scope': 'runners-idle-why' }, tileIdleWords(d.waiting)) : null],
+          tileWords(w) ? h('span', { class: 'stat-note', 'data-scope': 'runners-free' }, tileWords(w)) : null,
+          tileIdleWords(w) ? h('span', { class: 'stat-note', 'data-scope': 'runners-idle-why' }, tileIdleWords(w)) : null],
         meter: kit.gauge({ value: r.online ? (r.busy / r.online) * 100 : null, label: 'Busy runners, share of online' }),
         info: ['Runners running a job now, out of runners whose listener is up.',
           RESERVED_RULE,
@@ -584,12 +588,24 @@ function runnersChart(ctx, d, win, fw = () => null) {
   const bucket = durWords(stepS);
   const box = h('div');
   const fmtT = t => new Date(t).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
-  const filterNote = fw() ? h('span', { class: 'muted small', 'data-scope': 'chart-fleet-wide' }, 'Runners and CPU: ', projects.fleetWide(), ' · jobs: filtered') : null;
+  const rs = d.runner_scope;
+  let filterNote = null;
+  if (rs) {
+    const shared = rs.shared_machines;
+    filterNote = h('span', { class: 'muted small', 'data-scope': 'chart-runner-scope' }, 'Runners and CPU: ', fw(),
+      rs.scoped ? h('span', { title: 'Samples are per machine: past buckets count the machines hosting these runners now, clipped to how many of them each hosts.' },
+        ' · by current membership', shared ? ` · ${shared} machine${shared > 1 ? 's' : ''} also host${shared > 1 ? '' : 's'} other runners` : '') : null);
+  } else if (fw()) {
+    filterNote = h('span', { class: 'muted small', 'data-scope': 'chart-fleet-wide' }, 'Runners and CPU: ', projects.fleetWide(), ' · jobs: filtered');
+  }
   // Under the header, so the header (legend, View data) stays one line.
   const keptNote = short ? h('div', { class: 'muted small samples-kept-line', 'data-scope': 'chart-samples-7d' },
     `The last 7 days: ${SAMPLES_KEPT}.`) : null;
   const head = [h('h2', null, `Runners · ${words}`), filterNote,
     kit.infoTip([`Averages over ${bucket} buckets.`, 'Online: runners with a listener up. Busy: runners running a job.', 'Outside fleet (dashed): jobs running on any other provider, from GitHub job times.', 'Idle, can\'t take waiting jobs (hatched, over the online band): while jobs wait, idle runners that match none of them. Only the rest of the idle band is spare capacity for them.', 'Jobs waiting (lane below, its own scale): most jobs waiting for a runner at once, from queue samples.', 'Hatched: no data, not zero.'], { label: 'About the runners chart', key: 'runners-chart' })];
+  if (!has && noRunnersInScope(d)) {
+    return panelWith(head, null, kit.emptyState({ text: `No runners in ${scopeWords(d.runner_scope)}.`, inline: true }), true);
+  }
   if (!has) {
     const act = d.machines.total === 0
       ? { label: 'Add machine', href: ADD_MACHINE_HREF, icon: 'plus', small: true }
@@ -610,9 +626,10 @@ function runnersChart(ctx, d, win, fw = () => null) {
     { label: 'Jobs started', num: true, cell: p => String(p.jobs_started) },
     { label: 'Jobs waiting (most)', num: true, cell: p => (isNum(p.waiting_jobs) ? String(p.waiting_jobs) : kit.dash()) },
     { label: 'Longest wait', num: true, cell: p => (isNum(p.waiting_jobs) && p.waiting_jobs > 0 && isNum(p.waiting_oldest_s) ? fmtDur(p.waiting_oldest_s) : kit.dash()) },
-    { label: 'Idle, can\'t take them', num: true, cell: p => (isNum(p.waiting_jobs) && p.waiting_jobs > 0 && isNum(p.idle_cant_take) ? String(p.idle_cant_take) : kit.dash()) },
+    // Fleet-wide data only: left out under a runner scope (idle_cant_take is null).
+    d.runner_scope?.scoped ? null : { label: 'Idle, can\'t take them', num: true, cell: p => (isNum(p.waiting_jobs) && p.waiting_jobs > 0 && isNum(p.idle_cant_take) ? String(p.idle_cant_take) : kit.dash()) },
     { label: 'CPU', num: true, cell: p => (isNum(p.cpu_pct) ? fmtPct(p.cpu_pct, 0) : kit.dash()) },
-  ], { name: 'Runners chart', key: 'runners-chart' });
+  ].filter(Boolean), { name: 'Runners chart', key: 'runners-chart' });
   const tip = p => {
     const jobs = p.jobs_started ? `${p.jobs_started} job${p.jobs_started > 1 ? 's' : ''} started` : null;
     const outside = p.outside_busy_runners > 0 ? `outside fleet ${avgWords(p.outside_busy_runners)}` : null;
@@ -642,7 +659,9 @@ function runnersChart(ctx, d, win, fw = () => null) {
     label: `Busy and online fleet runners, busy runners outside the fleet, and jobs waiting for a runner, ${words}, ${bucket} buckets; hatched spans have no data`,
     tip,
   })));
-  const legendRow = legend([['online', 'Online'], ['busy', 'Busy'], ['idle', 'Idle'], ['cant', 'Idle, can\'t take waiting jobs'], ['outside', outsideLabel(outsideProviders(d))], ['waiting', 'Jobs waiting'], ['nodata', 'No data']]);
+  // Under a runner scope idle_cant_take is null (fleet-wide data only).
+  const cant = d.runner_scope?.scoped ? [] : [['cant', 'Idle, can\'t take waiting jobs']];
+  const legendRow = legend([['online', 'Online'], ['busy', 'Busy'], ['idle', 'Idle'], ...cant, ['outside', outsideLabel(outsideProviders(d))], ['waiting', 'Jobs waiting'], ['nodata', 'No data']]);
   const panel = panelWith(head, [legendRow, data.button], [keptNote, runnersSummary(sum, total, stepS, ws), box, data.box]);
   panel.draw = draw;
   return panel;
@@ -727,10 +746,36 @@ function recentTable(jobs) {
   ], jobs, { rowKey: j => `job:${j.id}` });
 }
 
+const SCOPE_STATUS = { partial: 'incomplete', stale: 'stale' };
+const scopeNames = rs => [...(rs.groups || []).map(g => g.name || g.key), ...(rs.labels || [])];
+// "self-hosted-ci", "ci · linux", or "3 filters".
+const scopeWords = rs => { const names = scopeNames(rs); return names.length > 2 ? `${names.length} filters` : names.join(' · '); };
+// A scoped Overview with no runner in scope: its own empty state, never the
+// empty fleet's "Add machine".
+const noRunnersInScope = d => !!d.runner_scope?.scoped && d.runners.total === 0;
+
+// The scope of the runner numbers under a runner filter: "in self-hosted-ci",
+// or "fleet-wide" when a selected group's membership is unknown.
+export function runnerScopeTag(rs) {
+  if (!rs) return null;
+  if (!rs.scoped) {
+    const why = rs.groups_status === 'partial' ? 'incomplete' : 'unavailable';
+    return h('span', { class: 'fleet-wide', 'data-scope': 'runner-scope', title: `Runner group inventory is ${why} for the selected groups, so these numbers are the whole fleet, not those groups.` },
+      `fleet-wide · groups ${why}`);
+  }
+  const names = scopeNames(rs);
+  const words = scopeWords(rs);
+  const status = SCOPE_STATUS[rs.groups_status];
+  return h('span', { class: 'fleet-wide', 'data-scope': 'runner-scope',
+    title: `Only runners in ${names.join(', ')} and the machines hosting them.${status ? ` Group membership is ${status}: the last verified membership is used.` : ''}` },
+  `in ${words}${status ? ` · ${status}` : ''}`);
+}
+
 export function view(ctx, data) {
   const { ov: d, machines, details, sel, labelSel } = data;
-  // Machine numbers can't be split by project: labelled while a filter is on.
-  const fw = () => (sel && sel.repos.length ? projects.fleetWide() : null);
+  // Machine numbers can't be split by project: labelled while a filter is
+  // on. A runner filter scopes them: the tag names the scope instead.
+  const fw = () => runnerScopeTag(d.runner_scope) || (sel && sel.repos.length ? projects.fleetWide() : null);
   const main = ctx.main;
   const win = d.window || ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS);
   const ls = liveState(d);
@@ -742,7 +787,8 @@ export function view(ctx, data) {
   // The runner group inventory notice is a Warnings row here.
   const labelStatus = labels.status(ctx, labelSel, { groupNotice: false });
   if (labelStatus) main.appendChild(labelStatus);
-  const matching = labels.summary(labelSel, d.waiting);
+  const matching = labels.summary(labelSel, d.waiting, d.runner_scope?.scoped
+    ? 'The machine, runner and utilization figures and the runners chart cover these runners; job figures keep their project or fleet scope.' : undefined);
   if (matching) main.appendChild(matching);
 
   // First run: nothing to show yet, so one line and the next step.
@@ -752,7 +798,7 @@ export function view(ctx, data) {
   const setup = setupChecklist(d.setup, { onDismiss: () => ctx.reload({ quiet: true, force: true }) });
   if (setup) main.appendChild(setup);
 
-  if (d.machines.total === 0 && !ls.live.length && !recent.length && !outsideProviders(d).length) {
+  if (d.machines.total === 0 && !d.runner_scope?.scoped && !ls.live.length && !recent.length && !outsideProviders(d).length) {
     // No Warnings section on this page: the inventory notice stays a line.
     const notice = labels.groupNoticeItem(labelSel);
     if (notice) main.appendChild(h('div', { class: 'statusline', role: 'status' }, notice.what));
@@ -764,7 +810,10 @@ export function view(ctx, data) {
 
   if (d.github.confirm_pending) main.appendChild(githubConfirmBanner());
   else if (!d.github.configured) main.appendChild(githubBanner());
-  if (d.machines.total === 0) {
+  if (noRunnersInScope(d)) {
+    main.appendChild(h('div', { class: 'statusline', 'data-scope': 'no-runners-in-scope' }, icon('offline'),
+      h('span', null, `No runners in ${scopeWords(d.runner_scope)}`)));
+  } else if (d.machines.total === 0) {
     main.appendChild(h('div', { class: 'statusline', 'data-scope': 'no-machines' }, icon('offline'), h('span', null, 'No machines yet'),
       h('span', { class: 'spacer' }), kit.action({ label: 'Add machine', href: ADD_MACHINE_HREF, icon: 'plus', small: true })));
   }
