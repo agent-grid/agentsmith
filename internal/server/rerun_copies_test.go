@@ -2,6 +2,7 @@ package server
 
 import (
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -132,7 +133,39 @@ func TestRerunCopiesCountOnce(t *testing.T) {
 			t.Errorf("repo stats = %+v, want 4 jobs and %v min", r.Stats, 680.0/60)
 		}
 	}
+	// queue_trend (14 days and more): today's fleet jobs are Test, E2E and
+	// its re-run; the copies neither start nor wait again.
+	var ov14 api.Overview
+	decodeEndpoint(t, request("/api/ui/overview?window=14d"), &ov14)
+	n, startedDays := 0, 0
+	for _, d := range ov14.QueueTrend {
+		n += d.N
+		startedDays += d.JobsStarted
+	}
+	if n != 3 || startedDays != 3 {
+		t.Errorf("queue_trend n %d, jobs_started %d; want 3 and 3", n, startedDays)
+	}
 	all := s.mustQuery(t, store.JobQuery{From: now.Add(-time.Hour), To: now, IncludeCopies: true})
+	// Benchmarks, handed the copies: two more passing runs of Test on
+	// build-1 make three real ones (enough for a cell); the copy of Test
+	// would make a fourth.
+	bench := slices.Clone(all)
+	for _, j := range all {
+		if j.ID == 1 {
+			for _, id := range []int64{21, 22} {
+				extra := j
+				extra.ID = id
+				bench = append(bench, extra)
+			}
+		}
+	}
+	b := analytics.Benchmarks(bench, "24h", "", "")
+	if len(b.Options) != 1 || b.Options[0].Jobs != 6 {
+		t.Errorf("benchmark options = %+v, want one workflow with 6 jobs (not the 2 copies)", b.Options)
+	}
+	if cell, ok := benchCell(b, "Test", "build-1"); !ok || cell.N != 3 {
+		t.Errorf("benchmark Test on build-1 = %+v, want n 3", cell)
+	}
 	if len(all) != 6 {
 		t.Fatalf("store has %d jobs, want 6", len(all))
 	}
@@ -188,6 +221,16 @@ func TestRerunCopiesCountOnce(t *testing.T) {
 	if row := job["job"].(map[string]any); row["copied"] != nil {
 		t.Errorf("get_job re-run = %v, want no copied", row)
 	}
+}
+
+func benchCell(b api.Benchmarks, job, machine string) (api.BenchmarkCell, bool) {
+	for _, r := range b.Rows {
+		if r.Job == job {
+			c, ok := r.Cells[machine]
+			return c, ok
+		}
+	}
+	return api.BenchmarkCell{}, false
 }
 
 func (s *Server) mustQuery(t *testing.T, q store.JobQuery) []store.JobRecord {

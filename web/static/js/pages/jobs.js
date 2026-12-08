@@ -206,7 +206,9 @@ function runnerHead() {
 const COPY_TIP = 'GitHub copied this finished job into a later attempt when the run was re-run. It did not run again, so it is not counted in minutes, durations, queue times or job counts.';
 
 export function copyTag(job) {
-  return job.copied ? h('span', { class: 'tag job-copy', title: COPY_TIP }, 'Re-run copy') : null;
+  if (!job.copied) return null;
+  return h('span', { class: 'row job-copy' }, h('span', { class: 'tag' }, 'Re-run copy'),
+    kit.infoTip(COPY_TIP, { label: 'About re-run copies', key: `jobs:copy:${job.id}` }));
 }
 
 function statusCopyCell(job) {

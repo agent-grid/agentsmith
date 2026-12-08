@@ -76,7 +76,7 @@ function winQS(ctx) {
   return w ? `?window=${enc(w)}` : '';
 }
 
-const PASS_TIP = ['Passed ÷ (passed + failed + timed out).', 'Cancelled and skipped jobs do not count.'];
+const PASS_TIP = ['Passed ÷ (passed + failed + timed out).', 'Cancelled and skipped jobs, and re-run copies, do not count.'];
 const QUEUE_TIP = '95th percentile of the time from GitHub creating a job to a runner starting it.';
 const TIME_TIP = ['Completed jobs only.', 'Median and 95th: one job\'s run time.', 'Runner min: all completed jobs added up.'];
 

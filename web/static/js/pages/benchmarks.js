@@ -82,7 +82,7 @@ function picker(ctx, b, options, win) {
     h('label', { for: 'bench-pick', class: 'muted small' }, 'Repository / workflow'),
     sel,
     cur ? h('span', { class: 'muted small' }, h('span', { class: 'mono' }, fmtNum(cur.jobs)), ` jobs in the ${WINDOW_WORDS[win] || win}`) : null,
-    cur ? kit.infoTip('Jobs of this workflow on the fleet and on providers outside it, any result except skipped. Durations use successful runs only.', { label: 'About the job count', key: 'bench:count' }) : null);
+    cur ? kit.infoTip('Jobs of this workflow on the fleet and on providers outside it, any result except skipped jobs and re-run copies (finished jobs GitHub copied into a re-run). Durations use successful runs only.', { label: 'About the job count', key: 'bench:count' }) : null);
 }
 
 // "+35%": how much slower this median is than the fastest one for the job.
