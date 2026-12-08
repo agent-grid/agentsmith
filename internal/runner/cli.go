@@ -28,6 +28,7 @@ func Main(args []string) error {
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
 		fmt.Println("usage: agentsmith runner list [--json] | add --repo o/r [--labels size-s] [--count N] [--no-default-labels] [--token - | --token-file F] [--json]")
 		fmt.Println("       agentsmith runner remove NAME [--token - | --token-file F] [--force] | observe ROOT --name NAME [--repo o/r | --repo o] [--id N]")
+		fmt.Println("       observe: give --repo (owner/repo or owner) for the runner's jobs to be attributed to this machine; --id alone is not enough")
 		return flag.ErrHelp
 	}
 	home, err := config.Home()
@@ -202,7 +203,7 @@ func splitLabels(raw string) []string {
 
 func observe(home string, args []string) error {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return cliutil.Usagef("usage: agentsmith runner observe ROOT --name NAME [--repo owner/repo | --repo owner] [--id GITHUB_RUNNER_ID]")
+		return cliutil.Usagef("usage: agentsmith runner observe ROOT --name NAME [--repo owner/repo | --repo owner] [--id GITHUB_RUNNER_ID]; give --repo for the runner's jobs to be attributed to this machine, --id alone is not enough")
 	}
 	flags := quietFlags("observe")
 	name := flags.String("name", "", "")
@@ -210,7 +211,7 @@ func observe(home string, args []string) error {
 	id := flags.Int64("id", 0, "")
 	if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || strings.TrimSpace(*name) == "" ||
 		*id < 0 || len(*name) > 256 || !validObserveScope(*repo) {
-		return cliutil.Usagef("observe requires --name NAME and an optional --repo owner/repo | --repo owner")
+		return cliutil.Usagef("observe requires --name NAME and an optional --repo owner/repo | --repo owner (needed for the runner's jobs to be attributed to this machine)")
 	}
 	root, err := filepath.Abs(args[0])
 	if err != nil {
@@ -233,7 +234,7 @@ func observe(home string, args []string) error {
 // validObserveScope accepts no scope, a repository runner's owner/repo, or an
 // organization (or user) runner's owner alone (SPEC.md §3.2).
 func validObserveScope(scope string) bool {
-	return scope == "" || len(scope) <= 256 && (validRepo(scope) || repoPart.MatchString(scope))
+	return scope == "" || (len(scope) <= 256 && (validRepo(scope) || repoPart.MatchString(scope)))
 }
 
 func quietFlags(name string) *flag.FlagSet {
