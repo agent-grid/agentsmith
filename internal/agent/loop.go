@@ -171,21 +171,7 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 	}
 	if beat.RunnersOK {
 		for _, r := range local {
-			state := r.RunnerState
-			if state.IdentitySource != api.RunnerIdentityService {
-				state.Name = wireString(state.Name)
-			} else if len(state.Name) > 256 || len(state.ServiceScopeHint) > 256 {
-				// The server refuses a heartbeat with a field over 256
-				// bytes, and a cut name would not be the exact name it
-				// resolves: send the runner without a service identity.
-				state.Name, state.IdentitySource, state.ServiceScopeHint = "", "", ""
-			}
-			state.Scope, state.Version = wireString(state.Scope), wireString(state.Version)
-			state.Labels = nil
-			for _, label := range r.Labels {
-				state.Labels = append(state.Labels, wireString(label))
-			}
-			beat.Runners = append(beat.Runners, state)
+			beat.Runners = append(beat.Runners, runnerForWire(r))
 		}
 		if data, err := json.Marshal(beat); err == nil && len(data) > 256<<10 {
 			log.Print("runner snapshot exceeds heartbeat size limit")
@@ -533,6 +519,25 @@ func hostForWire(host api.Host) api.Host {
 	host.Hostname, host.CPUModel = wireString(host.Hostname), wireString(host.CPUModel)
 	host.Kernel, host.AgentVersion = wireString(host.Kernel), wireString(host.AgentVersion)
 	return host
+}
+
+// runnerForWire bounds a runner's strings for the heartbeat. A service
+// identity is sent exactly or not at all: the server refuses a field over
+// 256 bytes, and a cut name would not be the exact name it resolves.
+func runnerForWire(r runner.Local) api.RunnerState {
+	state := r.RunnerState
+	if state.IdentitySource != api.RunnerIdentityService {
+		state.Name = wireString(state.Name)
+	} else if len(state.Name) > 256 || len(state.ServiceScopeHint) > 256 ||
+		!utf8.ValidString(state.Name) || !utf8.ValidString(state.ServiceScopeHint) {
+		state.Name, state.IdentitySource, state.ServiceScopeHint = "", "", ""
+	}
+	state.Scope, state.Version = wireString(state.Scope), wireString(state.Version)
+	state.Labels = nil
+	for _, label := range r.Labels {
+		state.Labels = append(state.Labels, wireString(label))
+	}
+	return state
 }
 
 func wireString(s string) string {
