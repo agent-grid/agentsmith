@@ -1262,11 +1262,11 @@ A privileged agent service discovers and reports, but it sends no managed-runner
 **Metrics (§3.3).**
 - **CPU:** from system times.
 - **Memory:** physical memory in use, `TotalPhys − AvailPhys` (`GlobalMemoryStatusEx`).
-- **Swap:** pagefile **use**: in-use pages × page size, summed over the pagefiles (`SystemPageFileInformation`), out of their allocated size. Never commit charge, so #204's `memory_pressure` (high memory **and** swap in use) does not fire on every busy Windows host.
+- **Swap:** pagefile **use**, from the `\Paging File(_Total)\% Usage` counter (gopsutil) applied to the pagefile size (commit limit − physical memory); 0 on a machine without a pagefile (§3.3). Never commit charge, so #204's `memory_pressure` (high memory **and** swap in use) does not fire on every busy Windows host.
 - **Disk:** total and used of the volume holding the agent home.
 - **Load:** Windows has no load average, so `load1`, `load5` and `load15` are null in every Windows sample.
   - The agent never sends a stand-in: gopsutil's emulated value averages the processor queue, which is a different quantity.
-  - Null is carried end to end: the `samples` columns, through migration v13, added by the Windows metrics PR (#231) after main's v12 (role labels), which rebuilds `samples` with `load1`, `load5` and `load15` nullable and copies every row, so old rows keep their values; the bucket reads, where an average over a bucket with no load is null and is scanned as null, never 0; the UI ("—", and "No load average on Windows" on the machine page) and MCP (`load1` is optional in `get_machine`'s series and left out when null, §5.5).
+  - Null is carried end to end: the `samples` columns, through migration v17, added by the Windows metrics PR (#231) after main's v16, which rebuilds `samples` with `load1`, `load5` and `load15` nullable and copies every row, so old rows keep their values; the bucket reads, where an average over a bucket with no load is null and is scanned as null, never 0; the UI ("No load on Windows" in the Machines CPU hover, the machine page's CPU tile and in place of its load chart, §7) and MCP (`load1` is optional in `get_machine`'s series and left out when null, §5.5).
   - Nothing else uses load. §6's metrics come from runner counts and job times, so utilization, capacity and attention are unchanged.
 - **`boot` (§3.4):** the first 12 hex of SHA-256 of the boot time from `SystemTimeOfDayInformation`, which is stable for one boot.
 
@@ -2175,7 +2175,7 @@ Run a repo on the fleet (§3.5) adds `Heartbeat.provision` (`ProvisionCapability
 
 **Windows (§3.6).** Contract changes, all in `internal/api`:
 - `Host.os` takes `windows`. MCP `list_machines` accepts `os: windows`, and pools named `windows` (§5.5) follow.
-- `Sample.load1`, `load5` and `load15` become nullable (`*float64`), and are null in every Windows sample. Migration v13, added by the Windows metrics PR (#231) after main's v12, rebuilds `samples` with those columns nullable, and old rows keep their values. The machine page's `SamplePt.load1` is null in a bucket with no load, and MCP `get_machine`'s output schema makes `load1` optional and leaves it out (§5.5).
+- `Sample.load1`, `load5` and `load15` become nullable (`*float64`), and are null in every Windows sample. Migration v17, added by the Windows metrics PR (#231) after main's v16, rebuilds `samples` with those columns nullable, and old rows keep their values. The machine page's `SamplePt.load1` is null in a bucket with no load, and MCP `get_machine`'s output schema makes `load1` optional and leaves it out (§5.5).
 - `RunnerState.exposed`: on Windows, for an observed runner, the fixed codes `write`, `credentials_read` and `unknown` (§3.6, `observed_runner_exposed`); absent elsewhere.
 - `Heartbeat.degraded`: on Windows, the fixed codes `admin_pipe_taken` and `runners_pipe_taken` (§3.6, control channels); absent elsewhere. The machine page shows "Degraded" with the fix.
 - **No protocol bump.** macOS and Linux agents keep sending numbers, and only a Windows agent sends null. A server that predates this release would read that null as 0, and it does not accept `windows` anyway: a Windows agent needs a server from the same release.
@@ -2831,7 +2831,7 @@ Dark, dense, numbers in a monospace face with tabular figures. The sidebar has a
 8. **Login.** Empty states say what to do next (no machines → the add-machine command; no token → where to paste it).
 
 Windows machines (§3.6):
-- **Machines:** they show a neutral Windows platform glyph (a plain window shape, never Microsoft's logo). Load reads "—", and the machine page's load chart reads "No load average on Windows".
+- **Machines:** they show a neutral Windows platform glyph (a plain window shape, never Microsoft's logo). Load reads "No load on Windows" in the CPU hover, and on the machine page in the CPU tile and in place of the load chart, never 0.
 - **Add machine:** a Windows choice shows the manual steps, with the manifest's exact `.exe` name, in place of the short link. It reads "Windows binaries missing from this dashboard: refresh dist" when `dist/` lacks them, and offers `install.ps1` once that exists.
 - **Commands:** every `sudo agentsmith …` the dashboard shows has an elevated-PowerShell form for a Windows machine. A privileged agent reads "Agent runs privileged, so it only watches runners", with the `service install` fix (§3.6).
 
