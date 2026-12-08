@@ -100,6 +100,11 @@ func TestRerunCopiesCountOnce(t *testing.T) {
 	if j.DurationMeanS == nil || !near(*j.DurationMeanS, 620.0/3) || j.DurationP50S == nil || *j.DurationP50S != 200 {
 		t.Errorf("durations = mean %v p50 %v, want %v and 200", j.DurationMeanS, j.DurationP50S, 620.0/3)
 	}
+	// p95 and p99 over 120, 200 and 300 s; with the Test copy (120 s) they
+	// would be 285 and 297.
+	if j.DurationP95S == nil || !near(*j.DurationP95S, 290) || j.DurationP99S == nil || !near(*j.DurationP99S, 298) {
+		t.Errorf("duration p95 %v p99 %v, want 290 and 298", j.DurationP95S, j.DurationP99S)
+	}
 	if j.QueueP50S == nil || *j.QueueP50S != 30 || j.QueueP99S == nil || *j.QueueP99S > 40 {
 		t.Errorf("queue = p50 %v p99 %v, want 30 and at most 40", j.QueueP50S, j.QueueP99S)
 	}
@@ -208,6 +213,9 @@ func TestRerunCopiesCountOnce(t *testing.T) {
 	sum := structured(t, callTool(t, s, "fleet_summary", map[string]any{"window": "24h"}))
 	if n := sum["jobs"].(map[string]any)["count"]; n != 3.0 {
 		t.Errorf("fleet_summary jobs.count = %v, want 3", n)
+	}
+	if p99 := sum["jobs"].(map[string]any)["duration_p99_s"]; p99 != 298.0 {
+		t.Errorf("fleet_summary jobs.duration_p99_s = %v, want 298", p99)
 	}
 	list := structured(t, callTool(t, s, "list_jobs", map[string]any{"window": "24h"}))
 	if items := list["items"].([]any); len(items) != 4 {
