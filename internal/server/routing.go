@@ -35,9 +35,12 @@ const (
 // routeRunner is one runner a machine reports, with its labels as GitHub
 // matches them.
 type routeRunner struct {
-	name     string
-	scope    string
-	org      bool // owner-scoped: an org runner (set by forRepo)
+	name  string
+	scope string
+	org   bool // owner-scoped: an org runner (set by forRepo)
+	// hinted: scope was resolved from a flattened Windows service hint
+	// (resolveHint), not reported as a registration.
+	hinted   bool
 	managed  bool
 	listener bool
 	busy     bool
@@ -76,8 +79,11 @@ func defaultRunnerLabels(h api.Host) []string {
 // loadFleet reads every live machine and its runners. A repo runner's
 // labels come from GitHub's runner list for that repo when it lists the
 // runner (read for ghRepos, or for every repo scope when ghRepos is nil);
-// otherwise the snapshot's plus the defaults. unplaced holds, per repo read,
-// the labels of GitHub-listed runners no machine reports.
+// an org runner's from its runner group membership (SPEC.md §7.3's
+// matcher), which GitHub's repo lists never include; otherwise the
+// snapshot's plus the defaults. A flattened Windows service scope is
+// resolved (resolveHint), never kept as a registration. unplaced holds, per
+// repo read, the labels of GitHub-listed runners no machine reports.
 func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachine, map[string][][]string, error) {
 	machines, err := s.Store.ListMachines(ctx)
 	if err != nil {
@@ -90,6 +96,29 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 	snap, err := s.Store.AllRunners(ctx)
 	if err != nil {
 		return nil, nil, err
+	}
+	now := s.Now()
+	groups, err := s.runnerGroupInventory(ctx, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	ids := make([]runnerIdentity, len(snap))
+	for i, r := range snap {
+		owner := r.Scope
+		if r.ServiceHint != "" {
+			owner = r.ServiceHint
+		}
+		ids[i] = runnerIdentity{owner: strings.ToLower(owner), name: r.Name}
+		if r.GitHubID != nil {
+			ids[i].id = *r.GitHubID
+		}
+	}
+	match := groups.matcher(ids)
+	hinted := make([]bool, len(snap))
+	for i := range snap {
+		if snap[i].ServiceHint != "" {
+			snap[i].Scope, hinted[i] = groups.resolveHint(snap[i].ServiceHint), true
+		}
 	}
 	if ghRepos == nil {
 		seen := map[string]bool{}
@@ -112,11 +141,10 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 		}
 		gh[strings.ToLower(repo)] = byName
 	}
-	byMachine := map[string][]store.RunnerRow{}
-	for _, r := range snap {
-		byMachine[r.MachineID] = append(byMachine[r.MachineID], r)
+	byMachine := map[string][]int{} // machine id → indexes in snap
+	for i, r := range snap {
+		byMachine[r.MachineID] = append(byMachine[r.MachineID], i)
 	}
-	now := s.Now()
 	placed := map[string]bool{} // repo + "\x00" + name
 	var out []routeMachine
 	for _, m := range machines {
@@ -126,7 +154,8 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 				return nil, nil, err
 			}
 		}
-		for _, r := range byMachine[m.ID] {
+		for _, i := range byMachine[m.ID] {
+			r := snap[i]
 			labels := append(defaultRunnerLabels(m.Host), r.Labels...)
 			scope, name := strings.ToLower(r.Scope), strings.ToLower(r.Name)
 			if g, ok := gh[scope][name]; ok {
@@ -134,9 +163,15 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 				if len(g.Labels) > 0 {
 					labels = g.Labels
 				}
+			} else if scope != "" && !strings.Contains(scope, "/") {
+				// An org runner: GitHub's labels for its group membership;
+				// without an inventory, today's labels.
+				if g := match.member(ids[i]); len(g.labels) > 0 {
+					labels = g.labels
+				}
 			}
 			rm.runners = append(rm.runners, routeRunner{name: r.Name, scope: r.Scope, managed: r.Managed,
-				listener: r.Listener, busy: r.Busy, labels: labels})
+				listener: r.Listener, busy: r.Busy, labels: labels, hinted: hinted[i]})
 		}
 		out = append(out, rm)
 	}

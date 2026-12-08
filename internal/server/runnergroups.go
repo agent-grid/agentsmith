@@ -65,6 +65,78 @@ func (g runnerGroupsInventory) member(owner string, id int64, name string) runne
 	return g.members[owner][id]
 }
 
+// runnerIdentity is a fleet runner as group matching sees it: its owner
+// (runnerOwner), reported GitHub runner id (0 when none) and name.
+type runnerIdentity struct {
+	owner string
+	id    int64
+	name  string
+}
+
+// groupMatcher is member with SPEC.md §7.3's ambiguity rules over one
+// fleet, the one matcher for group labels and the runner group filter.
+type groupMatcher struct {
+	groups    runnerGroupsInventory
+	claimed   map[string]bool
+	named     map[[2]string]int
+	flattened map[string]bool
+}
+
+// matcher prepares member for fleet. A name match stands for one GitHub
+// runner only when nothing else can be it: no fleet runner reported the
+// member's id, exactly one fleet runner without an id has that owner and
+// name (a re-registration can leave an old row with the same name), and
+// the owner is not also a watched repo's flattened systemd/service slug
+// (owner-repo), which a repo runner's identity would carry.
+func (g runnerGroupsInventory) matcher(fleet []runnerIdentity) groupMatcher {
+	m := groupMatcher{groups: g, claimed: map[string]bool{}, named: map[[2]string]int{}, flattened: map[string]bool{}}
+	for _, r := range fleet {
+		if r.id != 0 {
+			m.claimed[runnerGroupKey(r.owner, r.id)] = true
+		} else {
+			m.named[[2]string{r.owner, r.name}]++
+		}
+	}
+	for _, repos := range g.watched {
+		for _, repo := range repos {
+			m.flattened[strings.ReplaceAll(repo, "/", "-")] = true
+		}
+	}
+	return m
+}
+
+func (m groupMatcher) member(r runnerIdentity) runnerGroupMember {
+	member := m.groups.member(r.owner, r.id, r.name)
+	if r.id == 0 && member.key != "" && (m.claimed[runnerGroupKey(r.owner, m.groups.names[r.owner][r.name])] ||
+		m.named[[2]string{r.owner, r.name}] != 1 || m.flattened[r.owner]) {
+		return runnerGroupMember{}
+	}
+	return member
+}
+
+// resolveHint reads a flattened Windows service scope (`owner-repo`, never
+// a registration) the way job attribution does (unique_hints): a watched
+// owner's name stands for that owner; else the one watched repo that
+// flattens to it; else "", unknown.
+func (g runnerGroupsInventory) resolveHint(hint string) string {
+	hint = strings.ToLower(hint)
+	if _, ok := g.watched[hint]; ok {
+		return hint
+	}
+	repo := ""
+	for _, repos := range g.watched {
+		for _, r := range repos {
+			if strings.ReplaceAll(r, "/", "-") == hint {
+				if repo != "" {
+					return ""
+				}
+				repo = r
+			}
+		}
+	}
+	return repo
+}
+
 func (s *Server) runnerGroupInventory(ctx context.Context, now time.Time) (runnerGroupsInventory, error) {
 	out := runnerGroupsInventory{options: []api.RunnerGroupOption{}, status: "unavailable"}
 	if s.Cfg.Demo {
