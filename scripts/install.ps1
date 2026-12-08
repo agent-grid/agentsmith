@@ -26,8 +26,8 @@
 # Exit status: 0 done, 1 failed, 2 bad arguments. Enrollment exit codes
 # 3 (not configured), 4 (unreachable) and 5 (refused) pass through.
 #
-# GET /install.ps1 and /join/<code> replace line 2 only. This remains a comment so param()
-# is the first executable statement for both -File and an in-memory script.
+# GET /install.ps1 and /join/<code>.ps1 replace line 2 only. This remains a comment so
+# param() is the first executable statement for both -File and an in-memory script.
 
 [CmdletBinding(PositionalBinding = $false)]
 param(
@@ -71,12 +71,16 @@ function Get-InstallerSettings([string]$Source) {
         }
     }
     $uri = $null
-    if (-not [Uri]::TryCreate($base, [UriKind]::Absolute, [ref]$uri) -or
+    if ($base -notmatch '\Ahttps?://[^/]+/dl\z' -or
+        -not [Uri]::TryCreate($base, [UriKind]::Absolute, [ref]$uri) -or
         $uri.Scheme -notin @('https', 'http') -or -not $uri.Host -or $uri.UserInfo -or
         $uri.Query -or $uri.Fragment -or $uri.AbsolutePath -cne '/dl' -or $base -match '[\x00-\x20"\\?#]') {
         Fail-Usage 'use an HTTPS dashboard download URL ending in /dl'
     }
-    $origin = $uri.GetLeftPart([UriPartial]::Authority)
+    # The origin is the text before /dl exactly as the dashboard wrote it.
+    # [Uri] lower-cases the host, drops a default port and (on .NET Framework)
+    # expands an IPv6 literal, so its rendering is not compared or passed on.
+    $origin = $base.Substring(0, $base.Length - 3)
     if ($join -and $join -cne $origin) { Fail-Usage 'join preset must match the download origin' }
     if ($uri.Scheme -eq 'http' -and -not $http) {
         Fail-Usage 'plain HTTP requires -AllowHttp on an approved encrypted overlay'
@@ -168,7 +172,9 @@ function Assert-ProtectedInstallPath([string]$Path) {
         throw 'the installation path requires an Administrators-owned ACL'
     }
     foreach ($ace in $descriptor.DiscretionaryAcl) {
-        if ($ace.AceFlags -band [Security.AccessControl.AceFlags]::InheritOnly) { continue }
+        # As integers: Windows PowerShell 5.1 cannot -band a byte-backed enum
+        # ("Specified cast is not valid").
+        if ([int]$ace.AceFlags -band [int][Security.AccessControl.AceFlags]::InheritOnly) { continue }
         if ($ace.AceType -eq [Security.AccessControl.AceType]::AccessDenied) { continue }
         if ($ace.AceType -ne [Security.AccessControl.AceType]::AccessAllowed) {
             throw 'the installation path has an unsupported ACL entry'
@@ -189,7 +195,12 @@ function New-ProtectedStage([string]$Path) {
         $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, $rights, 'ContainerInherit,ObjectInherit', 'None', 'Allow')
         $acl.AddAccessRule($rule)
     }
-    $null = [IO.Directory]::CreateDirectory($Path, $acl)
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+        # PowerShell 7 (.NET) has no CreateDirectory(path, security) overload.
+        $null = [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($Path), $acl)
+    } else {
+        $null = [IO.Directory]::CreateDirectory($Path, $acl)
+    }
     Assert-ProtectedInstallPath $Path
 }
 
