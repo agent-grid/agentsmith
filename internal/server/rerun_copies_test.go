@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"testing"
@@ -248,4 +249,120 @@ func (s *Server) mustQuery(t *testing.T, q store.JobQuery) []store.JobRecord {
 		t.Fatal(err)
 	}
 	return jobs
+}
+
+// Copies don't weigh in the busiest job a repo's setup suggests. A third
+// attempt copies Test and Lint again: with copies they would have 3 rows
+// each against E2E's 2; without them E2E (2 runs) beats Test and Lint (1).
+func TestRerunCopiesBusiestJob(t *testing.T) {
+	s, now := rerunCopyFixture(t)
+	ctx := t.Context()
+	c1 := now.Add(-50 * time.Minute)
+	c3 := c1.Add(40 * time.Minute)
+	at := func(s int) *time.Time { v := c1.Add(time.Duration(s) * time.Second); return &v }
+	fleet := int64(100)
+	run := github.Run{ID: 10, Name: "Checks", Branch: "main", Event: "pull_request", Created: c1, Updated: c3.Add(5 * time.Minute),
+		Status: "completed", Conclusion: "success", Attempt: 3}
+	jobs := []github.Job{
+		{ID: 21, Attempt: 3, Name: "Test", Created: c3, Status: "completed", Conclusion: "success", RunnerID: &fleet,
+			RunnerName: "runner-1", Started: at(30), Completed: at(150)},
+		{ID: 22, Attempt: 3, Name: "Lint", Created: c3, Status: "completed", Conclusion: "success", RunnerID: &fleet,
+			RunnerName: "runner-1", Started: at(20), Completed: at(80)},
+	}
+	if err := s.Store.UpsertPollRun(ctx, "acme/web", run); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.SavePollJobs(ctx, "acme/web", run, jobs, now); err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.Store.BusiestJob(ctx, "acme/web", now.Add(-24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b == nil || b.Workflow != "Checks" || b.Job != "E2E" {
+		t.Fatalf("busiest = %+v, want Checks / E2E", b)
+	}
+}
+
+// A first-attempt job whose started_at GitHub reports before its created_at
+// (clock skew) is not a copy: it is counted and not marked. The attempt-2
+// copies of the fixture stay excluded and marked.
+func TestRerunCopyNeedsLaterAttempt(t *testing.T) {
+	s, now := rerunCopyFixture(t)
+	ctx := t.Context()
+	request := jobEndpointRequests(t, s)
+	c := now.Add(-10 * time.Minute)
+	started, completed := c.Add(-2*time.Second), c.Add(58*time.Second)
+	fleet := int64(100)
+	run := github.Run{ID: 30, Name: "Checks", Branch: "main", Event: "push", Created: c, Updated: c.Add(2 * time.Minute),
+		Status: "completed", Conclusion: "success", Attempt: 1}
+	skewed := github.Job{ID: 31, Attempt: 1, Name: "Build", Created: c, Status: "completed", Conclusion: "success",
+		RunnerID: &fleet, RunnerName: "runner-1", Started: &started, Completed: &completed}
+	if err := s.Store.UpsertPollRun(ctx, "acme/web", run); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.SavePollJobs(ctx, "acme/web", run, []github.Job{skewed}, now); err != nil {
+		t.Fatal(err)
+	}
+
+	var page api.List[api.Job]
+	decodeEndpoint(t, request("/api/ui/jobs?window=24h"), &page)
+	copied := map[int64]bool{}
+	for _, j := range page.Items {
+		copied[j.ID] = j.Copied
+	}
+	if c, ok := copied[31]; !ok || c {
+		t.Errorf("first-attempt job 31: listed %v copied %v, want listed and not copied", ok, c)
+	}
+	if !copied[11] || !copied[12] {
+		t.Errorf("attempt-2 copies 11 and 12 copied = %v and %v, want both", copied[11], copied[12])
+	}
+
+	// Fleet jobs: Test, E2E, its re-run and Build; never the copies.
+	var ov api.Overview
+	decodeEndpoint(t, request("/api/ui/overview?window=1h"), &ov)
+	if j := ov.Jobs; j.Count != 4 || !near(j.Minutes, 680.0/60) {
+		t.Errorf("jobs = count %d minutes %v, want 4 and %v", j.Count, j.Minutes, 680.0/60)
+	}
+}
+
+// The busiest job's labels and run link come from its latest real run, not
+// from a newer copy. Run 40 ran Deploy first; run 50 ran it later with new
+// labels; then run 40 was re-run, copying the old Deploy as the newest row.
+func TestRerunCopiesBusiestJobLatestRun(t *testing.T) {
+	s := jobTestServer(t, true)
+	ctx := t.Context()
+	now := s.Now()
+	at := func(t time.Time, s int) *time.Time { v := t.Add(time.Duration(s) * time.Second); return &v }
+	cA, cB, cCopy := now.Add(-3*time.Hour), now.Add(-2*time.Hour), now.Add(-1*time.Hour)
+	deploy := func(id int64, attempt int, created time.Time, started time.Time, labels []string) github.Job {
+		return github.Job{ID: id, Attempt: attempt, Name: "Deploy", Created: created, Status: "completed", Conclusion: "success",
+			Labels: labels, Started: at(started, 10), Completed: at(started, 70)}
+	}
+	for _, r := range []struct {
+		id      int64
+		attempt int
+		updated time.Time
+		job     github.Job
+	}{
+		{40, 1, cA, deploy(41, 1, cA, cA, []string{"self-hosted", "old"})},
+		{50, 1, cB, deploy(51, 1, cB, cB, []string{"self-hosted", "new"})},
+		{40, 2, cCopy, deploy(42, 2, cCopy, cA, []string{"self-hosted", "old"})},
+	} {
+		run := github.Run{ID: r.id, Name: "Ship", Branch: "main", Event: "push", Created: r.updated, Updated: r.updated.Add(5 * time.Minute),
+			Status: "completed", Conclusion: "success", Attempt: r.attempt, URL: fmt.Sprintf("https://github.com/acme/web/actions/runs/%d", r.id)}
+		if err := s.Store.UpsertPollRun(ctx, "acme/web", run); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Store.SavePollJobs(ctx, "acme/web", run, []github.Job{r.job}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := s.Store.BusiestJob(ctx, "acme/web", now.Add(-24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b == nil || b.Job != "Deploy" || b.URL != "https://github.com/acme/web/actions/runs/50" || !slices.Equal(b.Labels, []string{"self-hosted", "new"}) {
+		t.Fatalf("busiest = %+v, want Deploy from run 50 with labels [self-hosted new]", b)
+	}
 }
