@@ -10,7 +10,6 @@ import (
 	"unsafe"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
-	"github.com/agent-grid/agentsmith/internal/api"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -49,7 +48,8 @@ func callAdminService(req adminRequest) (adminReply, error) {
 		case errors.Is(err, windows.ERROR_FILE_NOT_FOUND):
 			return adminReply{}, errAdminServiceDown
 		case errors.Is(err, windows.ERROR_ACCESS_DENIED):
-			return adminReply{}, errAdminNotPermitted
+			// We are already elevated: the pipe's DACL is not the agent's.
+			return adminReply{}, errAdminServerIdent
 		case errors.Is(err, windows.ERROR_PIPE_BUSY) && time.Now().Before(deadline):
 			time.Sleep(100 * time.Millisecond)
 			continue
@@ -150,16 +150,19 @@ func ServeAdminPipe(ctx context.Context) error {
 		}
 	}
 	defer windows.CloseHandle(pipe)
-	list := func(ctx context.Context) ([]api.LocalRunner, error) {
-		runners, _, err := localRunners(ctx, home)
-		return runners, err
-	}
+	list := func(ctx context.Context) (runnerList, error) { return localRunners(ctx, home, ListProcesses) }
 	for {
 		if err := waitAdminClient(ctx, pipe); err != nil {
 			return nil
 		}
 		conn := &pipeConn{handle: pipe, deadline: time.Now().Add(adminConnTimeout)}
-		serveAdmin(conn, home, func() bool { return adminPipeClient(pipe) }, list, log.Printf)
+		if err := serveAdmin(conn, home, func() (bool, error) { return adminPipeClient(pipe) }, list, log.Printf); err != nil {
+			// This thread may still carry the client's token. Returning
+			// ends the goroutine with the thread locked, so Go discards
+			// it; the service starts a fresh server goroutine.
+			windows.DisconnectNamedPipe(pipe)
+			return err
+		}
 		conn.drain()
 		windows.DisconnectNamedPipe(pipe)
 	}
@@ -198,21 +201,21 @@ func waitAdminClient(ctx context.Context, pipe windows.Handle) error {
 
 // adminPipeClient reports whether the writer of the request just read is an
 // elevated administrator or SYSTEM. The client allows identification only,
-// enough to check its groups, never to act as it.
-func adminPipeClient(pipe windows.Handle) bool {
+// enough to check its groups, never to act as it. An error means
+// RevertToSelf failed: the thread stays locked, and the caller must end its
+// goroutine so Go discards that thread.
+func adminPipeClient(pipe windows.Handle) (bool, error) {
 	runtime.LockOSThread()
 	if ok, _, _ := procImpersonateNamedPipeClient.Call(uintptr(pipe)); ok == 0 {
 		runtime.UnlockOSThread()
-		return false
+		return false, nil
 	}
 	admin := impersonatedAdmin()
 	if windows.RevertToSelf() != nil {
-		// Leave the thread locked: Go discards it when this goroutine
-		// exits, so no work ever runs under the client's token.
-		return false
+		return false, errors.New("could not stop impersonating an admin pipe client")
 	}
 	runtime.UnlockOSThread()
-	return admin
+	return admin, nil
 }
 
 func impersonatedAdmin() bool {

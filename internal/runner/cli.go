@@ -45,8 +45,7 @@ func Main(args []string) error {
 		if flags.NArg() != 0 {
 			return cliutil.Usagef("usage: agentsmith runner list [--json]")
 		}
-		var runners []api.LocalRunner
-		var local []Local
+		var listed runnerList
 		if routed, err := adminRoute(); err != nil {
 			return err
 		} else if routed {
@@ -54,14 +53,17 @@ func Main(args []string) error {
 			if err != nil {
 				return err
 			}
-			runners, local = reply.Runners, fromAPI(reply.Runners)
-		} else if runners, local, err = localRunners(context.Background(), home); err != nil {
+			listed = runnerList{Runners: reply.Runners, Local: fromAPI(reply.Runners), NoDiscovery: reply.NoDiscovery}
+		} else if listed, err = localRunners(context.Background(), home, ListProcesses); err != nil {
 			return err
 		}
-		if *asJSON {
-			return cliutil.WriteJSON(os.Stdout, api.List[api.LocalRunner]{Items: runners})
+		if listed.NoDiscovery {
+			fmt.Fprintln(os.Stderr, noDiscoveryNote)
 		}
-		PrintTable(os.Stdout, home, local)
+		if *asJSON {
+			return cliutil.WriteJSON(os.Stdout, api.List[api.LocalRunner]{Items: listed.Runners})
+		}
+		PrintTable(os.Stdout, home, listed.Local)
 		return nil
 	case "observe":
 		return observe(home, args[1:])
@@ -228,7 +230,7 @@ func observe(home string, args []string) error {
 		if _, err := callAdminService(adminRequest{Op: adminObserve, Observe: &entry}); err != nil {
 			return err
 		}
-		fmt.Println("the agentsmith-agent service added the observe entry; the agent picks it up on its next discovery pass")
+		fmt.Println("the agentsmith-agent service stored the observe entry in agent.json; discovery uses it where discovery runs (on Windows, once Windows runner discovery is available)")
 		return nil
 	}
 	return applyObserve(home, entry)

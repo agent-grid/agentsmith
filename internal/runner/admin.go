@@ -15,6 +15,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
+	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 // The Windows admin path (SPEC.md §3.6): an elevated `runner observe` or
@@ -38,7 +39,12 @@ type adminReply struct {
 	OK      bool              `json:"ok"`
 	Error   string            `json:"error,omitempty"`
 	Runners []api.LocalRunner `json:"runners,omitempty"`
+	// NoDiscovery: the list comes from agent.json alone (no process data).
+	NoDiscovery bool `json:"no_discovery,omitempty"`
 }
+
+// noDiscoveryNote is printed (to stderr) with a list built without process data.
+const noDiscoveryNote = "process discovery unavailable on this platform; runners listed from agent.json only"
 
 var (
 	errAdminServiceDown  = errors.New("the agentsmith-agent service is not running; start the agentsmith-agent service, or run as the agent account")
@@ -70,13 +76,27 @@ func validateObserve(home string, entry config.Observed) error {
 	if !filepath.IsAbs(entry.Root) || filepath.Clean(entry.Root) != entry.Root {
 		return cliutil.Usagef("observe ROOT must be an absolute, clean path")
 	}
+	if !localRootForm(runtime.GOOS, entry.Root) {
+		return cliutil.Usagef(`observe ROOT must be a local drive path such as C:\runners\build-1 (no UNC or \\?\ or \\.\ paths)`)
+	}
 	// No existence check: observe exists for runners whose files the agent
-	// cannot read, often not even stat. The state-dir check is lexical for
-	// the same reason; only the agent's own home is resolved.
+	// cannot read, often not even stat. The state-dir check compares paths
+	// (the home as given and resolved) and is best-effort: an 8.3 short name
+	// or a junction can get past it. The entry only names a root.
 	if home != "" && (within(home, entry.Root) || within(physicalRoot(home), entry.Root)) {
 		return cliutil.Usagef("observe ROOT must not be inside the agent's state directory")
 	}
 	return nil
+}
+
+// localRootForm: on Windows a root is a drive-letter path. UNC (\\host\share),
+// \\?\ and \\.\ paths would have the agent reach SMB or device namespaces.
+func localRootForm(goos, root string) bool {
+	if goos != "windows" {
+		return true
+	}
+	letter := len(root) >= 3 && ('A' <= root[0]&^0x20 && root[0]&^0x20 <= 'Z')
+	return letter && root[1] == ':' && (root[2] == '\\' || root[2] == '/')
 }
 
 func within(parent, child string) bool {
@@ -107,25 +127,35 @@ func applyObserve(home string, entry config.Observed) error {
 
 // serveAdmin handles one connection: one bounded request, an admin check
 // on the client, one reply. Logs carry no paths or principals.
-func serveAdmin(conn io.ReadWriter, home string, isAdmin func() bool, list func(context.Context) ([]api.LocalRunner, error), logf func(string, ...any)) {
+//
+// isAdmin returns an error only when the caller's thread is unusable (it
+// could not stop impersonating); serveAdmin then refuses and returns it, and
+// the caller must stop serving on that goroutine.
+func serveAdmin(conn io.ReadWriter, home string, isAdmin func() (bool, error), list func(context.Context) (runnerList, error), logf func(string, ...any)) error {
 	reply := func(r adminReply) { _ = writeLine(conn, r) }
 	line, err := readLine(conn, maxAdminRequest)
 	if err != nil {
 		logf("admin request dropped: %s", adminReadReason(err))
 		reply(adminReply{Error: "incomplete or oversized request"})
-		return
+		return nil
 	}
-	if !isAdmin() {
+	admin, err := isAdmin()
+	if err != nil {
+		logf("admin request refused: could not check the client")
+		reply(adminReply{Error: "the agent could not check the client; retry"})
+		return err
+	}
+	if !admin {
 		logf("admin request refused: the client is not an administrator")
 		reply(adminReply{Error: errAdminNotPermitted.Error()})
-		return
+		return nil
 	}
 	var req adminRequest
 	decoder := json.NewDecoder(bytes.NewReader(line))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&req) != nil {
 		reply(adminReply{Error: "invalid request"})
-		return
+		return nil
 	}
 	switch {
 	case req.Op == adminObserve && req.Observe != nil:
@@ -135,20 +165,21 @@ func serveAdmin(conn io.ReadWriter, home string, isAdmin func() bool, list func(
 				logf("observe admin request failed to write agent state")
 			}
 			reply(adminReply{Error: err.Error()})
-			return
+			return nil
 		}
 		logf("observe entry added via admin request: name %q id %d", printable(req.Observe.Name), req.Observe.ID)
 		reply(adminReply{OK: true})
 	case req.Op == adminList && req.Observe == nil:
-		runners, err := list(context.Background())
+		listed, err := list(context.Background())
 		if err != nil {
 			reply(adminReply{Error: "the agent could not list its runners"})
-			return
+			return nil
 		}
-		reply(adminReply{OK: true, Runners: runners})
+		reply(adminReply{OK: true, Runners: listed.Runners, NoDiscovery: listed.NoDiscovery})
 	default:
 		reply(adminReply{Error: "invalid request"})
 	}
+	return nil
 }
 
 func adminReadReason(err error) string {
@@ -206,19 +237,27 @@ func readLine(r io.Reader, limit int) ([]byte, error) {
 	}
 }
 
-// localRunners is `runner list` as JSON, shared by the CLI and the agent's
-// admin path.
-func localRunners(ctx context.Context, home string) ([]api.LocalRunner, []Local, error) {
+type runnerList struct {
+	Runners     []api.LocalRunner
+	Local       []Local
+	NoDiscovery bool
+}
+
+// localRunners is `runner list`, shared by the CLI and the agent's admin
+// path. Where process listing is unsupported (Windows, until its discovery
+// lands) the list comes from agent.json alone and says so.
+func localRunners(ctx context.Context, home string, ps func(context.Context) ([]Process, error)) (runnerList, error) {
 	cfg, err := config.Load(home)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, nil, err
+		return runnerList{}, err
 	}
-	processes, err := ListProcesses(ctx)
-	if err != nil {
-		return nil, nil, errors.New("runner discovery failed: `ps` did not run; check that ps is on PATH")
+	processes, err := ps(ctx)
+	unsupported := errors.Is(err, platform.ErrNotOnWindows)
+	if err != nil && !unsupported {
+		return runnerList{}, errors.New("runner discovery failed: `ps` did not run; check that ps is on PATH")
 	}
 	local := Snapshot(home, cfg, processes)
-	return ToAPI(local), local, nil
+	return runnerList{Runners: ToAPI(local), Local: local, NoDiscovery: unsupported}, nil
 }
 
 // fromAPI turns the agent's reply back into rows for PrintTable.

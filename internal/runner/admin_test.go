@@ -17,6 +17,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
+	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 type adminFixture struct {
@@ -57,11 +58,13 @@ func (f *adminFixture) serve(t *testing.T, request string, admin bool) adminRepl
 		io.Reader
 		io.Writer
 	}{strings.NewReader(request), &out}
-	list := func(context.Context) ([]api.LocalRunner, error) {
-		return []api.LocalRunner{{Root: f.root, State: api.LocalOnline}}, nil
+	list := func(context.Context) (runnerList, error) {
+		return runnerList{Runners: []api.LocalRunner{{Root: f.root, State: api.LocalOnline}}}, nil
 	}
 	logf := func(format string, args ...any) { f.logs = append(f.logs, fmt.Sprintf(format, args...)) }
-	serveAdmin(conn, f.home, func() bool { return admin }, list, logf)
+	if err := serveAdmin(conn, f.home, func() (bool, error) { return admin, nil }, list, logf); err != nil {
+		t.Fatal(err)
+	}
 	var reply adminReply
 	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &reply); err != nil {
 		t.Fatalf("reply %q: %v", out.String(), err)
@@ -217,8 +220,11 @@ func TestAdminExchangeWithFakePipeServer(t *testing.T) {
 		defer client.Close()
 		go func() {
 			defer server.Close()
-			serveAdmin(server, f.home, func() bool { return true }, func(context.Context) ([]api.LocalRunner, error) {
-				return []api.LocalRunner{{Root: f.root, State: api.LocalOnline}}, nil
+			_ = serveAdmin(server, f.home, func() (bool, error) { return true, nil }, func(ctx context.Context) (runnerList, error) {
+				// The Windows shape: no process listing, config only.
+				return localRunners(ctx, f.home, func(context.Context) ([]Process, error) {
+					return nil, fmt.Errorf("listing processes is %w", platform.ErrNotOnWindows)
+				})
 			}, func(string, ...any) {})
 		}()
 		return exchangeAdmin(client, req)
@@ -227,8 +233,17 @@ func TestAdminExchangeWithFakePipeServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	reply, err := call(adminRequest{Op: adminList})
-	if err != nil || len(reply.Runners) != 1 || fromAPI(reply.Runners)[0].Root != f.root {
+	if err != nil || !reply.NoDiscovery || len(reply.Runners) != 2 {
 		t.Fatalf("list = %+v, %v", reply, err)
+	}
+	var listed *api.LocalRunner
+	for i := range reply.Runners {
+		if reply.Runners[i].Root == f.root {
+			listed = &reply.Runners[i]
+		}
+	}
+	if listed == nil || listed.Name != "build-1-release" || listed.GitHubRunnerID != 1234 || listed.State != api.LocalOffline {
+		t.Fatalf("observe entry not listed from agent.json: %+v", reply.Runners)
 	}
 	_, err = call(adminRequest{Op: adminObserve, Observe: &config.Observed{Root: "relative", Name: "x"}})
 	if cliutil.Code(err) != cliutil.Usage || !strings.Contains(err.Error(), "absolute") {
@@ -240,6 +255,55 @@ func TestAdminExchangeWithFakePipeServer(t *testing.T) {
 	go func() { _, _ = readLine(server, maxAdminRequest); server.Close() }()
 	if _, err := exchangeAdmin(client, adminRequest{Op: adminList}); err == nil || !strings.Contains(err.Error(), "did not reply") {
 		t.Fatalf("missing reply: %v", err)
+	}
+}
+
+// RevertToSelf failure: refuse, no work, and hand the error to the caller so
+// it ends the goroutine that holds the impersonating thread.
+func TestAdminUnusableThreadStopsServing(t *testing.T) {
+	f := newAdminFixture(t)
+	before := f.agentJSON(t)
+	var out bytes.Buffer
+	conn := struct {
+		io.Reader
+		io.Writer
+	}{strings.NewReader(observeRequest(config.Observed{Root: f.root, Name: "build-1"})), &out}
+	failed := errors.New("could not stop impersonating an admin pipe client")
+	err := serveAdmin(conn, f.home, func() (bool, error) { return true, failed }, nil, func(string, ...any) {})
+	if !errors.Is(err, failed) || !strings.Contains(out.String(), `"ok":false`) || !bytes.Equal(f.agentJSON(t), before) {
+		t.Fatalf("err = %v, reply = %q", err, out.String())
+	}
+}
+
+// A real ps failure is still an error; only "unsupported here" falls back.
+func TestLocalRunnersProcessErrors(t *testing.T) {
+	f := newAdminFixture(t)
+	if _, err := localRunners(context.Background(), f.home, func(context.Context) ([]Process, error) {
+		return nil, errors.New("exec: ps not found")
+	}); err == nil {
+		t.Fatal("a failed ps was hidden")
+	}
+}
+
+// On Windows a root is a drive-letter path; elsewhere any absolute path.
+func TestLocalRootForm(t *testing.T) {
+	for root, want := range map[string]bool{
+		`C:\runners\build-1-release`: true,
+		`d:/runners/build-1`:         true,
+		`\\host\share\runner`:        false,
+		`\\?\C:\runners\build-1`:     false,
+		`\\.\C:\runners`:             false,
+		`\\?\UNC\host\share`:         false,
+		`\runners`:                   false,
+		`C:`:                         false,
+		`1:\runners`:                 false,
+	} {
+		if got := localRootForm("windows", root); got != want {
+			t.Errorf("localRootForm(%q) = %v, want %v", root, got, want)
+		}
+	}
+	if !localRootForm("linux", "/home/runner/actions-runner") {
+		t.Error("non-Windows roots are not restricted")
 	}
 }
 

@@ -566,7 +566,7 @@ On Windows the agent's state belongs to the agent account, and an elevated promp
 & "$env:ProgramFiles\agentsmith\agentsmith.exe" runner list
 ```
 
-The root must be an existing directory outside the agent home. The agent picks the entry up on its next discovery pass. It never starts, stops or changes the observed runner or its service. With the service stopped the command fails with `start the agentsmith-agent service, or run as the agent account`. A non-elevated account other than the agent account is refused.
+The root must be a drive-letter path (no `\\server\share` or `\\?\` paths) outside the agent home. It does not have to exist, and the agent account does not have to be able to read it. The service stores the entry in `agent.json`; discovery uses it where discovery runs, which on Windows arrives with Windows runner discovery. Until then `runner list` shows the stored entries with the line `process discovery unavailable on this platform; runners listed from agent.json only`. The agent never starts, stops or changes the observed runner or its service. With the service stopped the command fails with `start the agentsmith-agent service, or run as the agent account`. A non-elevated account other than the agent account is refused.
 
 ## 7. Prove that a job runs on it [admin]
 

@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/redact"
@@ -35,11 +36,7 @@ func runSCMAgent(ctx context.Context, ready func(), run func(context.Context, fu
 	if admin != nil {
 		adminCtx, stopAdmin := context.WithCancel(ctx)
 		defer stopAdmin()
-		go func() {
-			if err := admin(adminCtx); err != nil && adminCtx.Err() == nil {
-				log.Print("admin pipe stopped: ", err)
-			}
-		}()
+		go superviseAdmin(adminCtx, admin, 10*time.Second, log.Print)
 	}
 	err = run(ctx, ready)
 	if err != nil {
