@@ -3,6 +3,7 @@ package upgrade
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,7 +43,28 @@ func winBuild(ver string, drain, broken bool) []byte {
 	if broken {
 		b += " broken"
 	}
-	return []byte(b)
+	return append(fakePE(0x8664), b...)
+}
+
+// fakePE is the smallest header checkPEHeader accepts: MZ, e_lfanew at
+// 0x3c, then "PE\0\0", the machine and an executable image.
+func fakePE(machine uint16) []byte {
+	h := make([]byte, 0x40+24)
+	h[0], h[1] = 'M', 'Z'
+	binary.LittleEndian.PutUint32(h[0x3c:], 0x40)
+	copy(h[0x40:], "PE\x00\x00")
+	binary.LittleEndian.PutUint16(h[0x44:], machine)
+	binary.LittleEndian.PutUint16(h[0x56:], 0x0002)
+	return h
+}
+
+// buildFields are the fields of a fake build after its PE header.
+func buildFields(data []byte) []string {
+	i := bytes.Index(data, []byte("agentsmith-build"))
+	if i < 0 {
+		return nil
+	}
+	return strings.Fields(string(data[i:]))
 }
 
 type fakeEntry struct {
@@ -314,7 +336,7 @@ func (s *fakeSCM) Start() error {
 	s.img[s.pid] = s.dir.files[winLive]
 	s.img[s.pid].running = true
 	s.dir.mu.Unlock()
-	ver := strings.Fields(string(live))[1]
+	ver := buildFields(live)[1]
 	st, _ := json.Marshal(map[string]any{"pid": s.pid, "version": ver})
 	s.files[winJoin(fakeHome, "agent.state")] = st
 	return nil
@@ -338,9 +360,8 @@ type winHarness struct {
 	body      []byte
 	hook      func(string) error
 	out, err  bytes.Buffer
-	versions  []string // RunBinary calls, by file
-	home      string   // the recorded agent home
-	homeErr   error    // install.json failed its checks
+	home      string // the recorded agent home
+	homeErr   error  // install.json failed its checks
 }
 
 func newWinHarness(t *testing.T, installed []byte) *winHarness {
@@ -414,22 +435,6 @@ func (h *winHarness) env() *WinEnv {
 				return b, nil
 			}
 			return nil, fs.ErrNotExist
-		},
-		RunBinary: func(_ context.Context, bin string, args []string) (string, error) {
-			name := bin[strings.LastIndex(bin, `\`)+1:]
-			h.versions = append(h.versions, short(name)+" "+strings.Join(args, " "))
-			data := h.dir.data(name)
-			f := strings.Fields(string(data))
-			if len(f) < 2 || f[0] != "agentsmith-build" {
-				return "", errors.New("did not run")
-			}
-			if len(args) == 2 && args[1] == "--features" {
-				if slices.Contains(f, "drain") {
-					return "features: drain\n", nil
-				}
-				return "features:\n", nil
-			}
-			return "agentsmith " + f[1] + "\n", nil
 		},
 		HTTP: httpClient,
 		Alive: func(pid int) bool {

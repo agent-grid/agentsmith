@@ -3,8 +3,6 @@
 package upgrade
 
 import (
-	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -12,11 +10,9 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"time"
 	"unsafe"
 
@@ -57,7 +53,6 @@ func DefaultWinEnv(stdout, stderr io.Writer) (*WinEnv, error) {
 		OpenService: openAgentService,
 		AgentHome:   func() (string, error) { return agentHomeWin(pd) },
 		ReadFile:    readNoReparse,
-		RunBinary:   runBinaryWin,
 		HTTP:        httpClient,
 		Alive:       aliveWin,
 		ProcExe:     procExeWin,
@@ -566,71 +561,6 @@ func (s *scmService) Close() error {
 // working directory the system root, no window, and a 10 s timeout. The
 // process is put in a job object that kills on close, so the whole tree ends
 // with it, and the wait for its stdout is bounded.
-func runBinaryWin(ctx context.Context, bin string, args []string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, runTimeout)
-	defer cancel()
-	sysRoot, err := windows.GetSystemWindowsDirectory()
-	if err != nil {
-		return "", err
-	}
-	job, err := windows.CreateJobObject(nil, nil)
-	if err != nil {
-		return "", err
-	}
-	defer windows.CloseHandle(job)
-	info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
-	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
-		uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
-		return "", err
-	}
-	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Env = []string{"SystemRoot=" + sysRoot, "LC_ALL=C"}
-	cmd.Dir = sysRoot
-	// The child is created suspended and runs its first instruction only
-	// once it is in the job, so nothing it starts can escape the timeout.
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW | windows.CREATE_SUSPENDED}
-	cmd.Cancel = func() error { return windows.TerminateJobObject(job, 1) }
-	cmd.WaitDelay = time.Second
-	var out bytes.Buffer
-	cmd.Stdout = &limitedWriter{w: &out, n: 4096}
-	if err := cmd.Start(); err != nil {
-		return "", fmt.Errorf("%s did not run", filepath.Base(bin))
-	}
-	if err := jobAndResume(job, cmd.Process.Pid); err != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		return "", fmt.Errorf("%s was not run: %v", filepath.Base(bin), err)
-	}
-	if err := cmd.Wait(); err != nil {
-		return "", fmt.Errorf("%s did not run", filepath.Base(bin))
-	}
-	return out.String(), nil
-}
-
-var ntResumeProcess = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtResumeProcess")
-
-// jobAndResume puts the suspended child in job and only then resumes it. A
-// child that cannot be put in the job is never resumed.
-func jobAndResume(job windows.Handle, pid int) error {
-	const processSuspendResume = 0x0800 // PROCESS_SUSPEND_RESUME
-	ph, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE|processSuspendResume, false, uint32(pid))
-	if err != nil {
-		return err
-	}
-	defer windows.CloseHandle(ph)
-	if err := windows.AssignProcessToJobObject(job, ph); err != nil {
-		return err
-	}
-	if err := ntResumeProcess.Find(); err != nil {
-		return err
-	}
-	if status, _, _ := ntResumeProcess.Call(uintptr(ph)); status != 0 {
-		return windows.NTStatus(status)
-	}
-	return nil
-}
-
 func aliveWin(pid int) bool {
 	if pid <= 0 {
 		return false

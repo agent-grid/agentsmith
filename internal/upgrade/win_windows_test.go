@@ -254,27 +254,6 @@ func TestWinRealReparsePointRefused(t *testing.T) {
 	}
 }
 
-func TestWinRealRunBinary(t *testing.T) {
-	cmdExe := filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe")
-	out, err := runBinaryWin(context.Background(), cmdExe, []string{"/c", "echo agentsmith v1.2.3"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if v, ok := parseVersionOutput(out); !ok || v != "v1.2.3" {
-		t.Fatalf("output %q", out)
-	}
-	old := runTimeout
-	runTimeout = time.Second
-	defer func() { runTimeout = old }()
-	start := time.Now()
-	if _, err := runBinaryWin(context.Background(), cmdExe, []string{"/c", "ping -n 30 127.0.0.1 >nul"}); err == nil {
-		t.Fatal("a run past the timeout succeeded")
-	}
-	if time.Since(start) > 10*time.Second {
-		t.Fatalf("the timeout took %s", time.Since(start))
-	}
-}
-
 func TestWinRealServiceAbsent(t *testing.T) {
 	s, err := openAgentService()
 	if err != nil {

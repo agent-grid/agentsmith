@@ -49,10 +49,6 @@ func TestWinUpgradeReplaceSequence(t *testing.T) {
 	if h.scm.state != winRunning || h.scm.pid == oldPID || h.scm.alive[oldPID] {
 		t.Fatalf("service %v pid %d (old %d)", h.scm.state, h.scm.pid, oldPID)
 	}
-	// The staged file's version ran before its DACL was released.
-	if !slices.Contains(h.versions, "<temp> version") {
-		t.Fatalf("the staged binary was not asked its version: %q", h.versions)
-	}
 	if h.dir.data(journalName) != nil || len(h.dir.names()) != 2 {
 		t.Fatalf("leftovers: %q", h.dir.names())
 	}
@@ -375,21 +371,80 @@ func TestWinUntrustedLiveRefused(t *testing.T) {
 	}
 }
 
-func TestWinDrainGuard(t *testing.T) {
+// No binary is run to ask about drain: every Windows build supports it, so
+// a draining machine upgrades without --force (WinEnv has no way to run one).
+func TestWinDrainingNeedsNoProbe(t *testing.T) {
 	h := newWinHarness(t, buildA)
 	h.enroll(true)
-	noDrain := winBuild("v1.1.0", false, false)
-	h.serve("v1.1.0", noDrain)
-	if code := h.run(h.server()); code != ExitRefused || !strings.Contains(h.err.String(), "draining") {
+	h.serve("v1.1.0", buildN)
+	if code := h.run(h.server()); code != ExitOK {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	h.assertLayout(buildN, buildA)
+}
+
+// The download is never run, so its version is first known from agent.state
+// once SCM runs it: a build that reports another version than the manifest
+// is not confirmed, and the previous binary is restored and confirmed.
+func TestWinVersionMismatchAfterRestartRestores(t *testing.T) {
+	h := newWinHarness(t, buildA)
+	h.enroll(false)
+	other := winBuild("v1.2.0", true, false) // the manifest says v1.1.0
+	h.serve("v1.1.0", other)
+	if code := h.run(h.server()); code != ExitRestored {
+		t.Fatalf("exit %d: %s%s", code, h.out.String(), h.err.String())
+	}
+	h.assertLayout(buildA, other)
+	if !strings.Contains(h.err.String(), "OLD version v1.0.0") {
+		t.Fatalf("output: %s", h.err.String())
+	}
+	if h.dir.data(journalName) != nil {
+		t.Fatal("the confirmed restore left its journal")
+	}
+	if !slices.Equal(h.scm.ops, []string{"stop", "start", "stop", "start"}) {
+		t.Fatalf("SCM ops %q", h.scm.ops)
+	}
+	h.assertRunnerUntouched()
+}
+
+// The header of the download is read, not run: it must be a Windows
+// executable for this machine's architecture, or nothing changes.
+func TestWinDownloadMustBeAPEForThisArch(t *testing.T) {
+	for name, body := range map[string][]byte{
+		"not a PE":  []byte("agentsmith-build v1.1.0 drain"),
+		"arm64 PE":  append(fakePE(0xaa64), "agentsmith-build v1.1.0 drain"...),
+		"truncated": fakePE(0x8664)[:0x30],
+		"PE offset": append(append([]byte{}, fakePE(0x8664)[:0x3c]...), 0xff, 0xff, 0, 0),
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newWinHarness(t, buildA)
+			h.enroll(false)
+			h.serve("v1.1.0", body)
+			if code := h.run(h.server()); code != ExitRefused || !strings.Contains(h.err.String(), "executable") {
+				t.Fatalf("exit %d: %s", code, h.err.String())
+			}
+			h.assertLayout(buildA, nil)
+			if left, _ := h.dir.List(tempPrefix); len(left) != 0 || len(h.scm.ops) != 0 {
+				t.Fatalf("left %q, ops %q", left, h.scm.ops)
+			}
+		})
+	}
+}
+
+// The downgrade rule takes the installed version from agent.state, written
+// by the running agent, not from running the installed binary.
+func TestWinDowngradeRuleUsesAgentState(t *testing.T) {
+	h := newWinHarness(t, buildA) // agent.state says v1.0.0
+	h.enroll(false)
+	h.serve("v0.9.0", buildB)
+	if code := h.run(h.server()); code != ExitRefused || !strings.Contains(h.err.String(), "older than the installed one (v1.0.0)") {
 		t.Fatalf("exit %d: %s", code, h.err.String())
 	}
 	h.assertLayout(buildA, nil)
-	if left, _ := h.dir.List(tempPrefix); len(left) != 0 || len(h.scm.ops) != 0 {
-		t.Fatalf("left %q, ops %q", left, h.scm.ops)
+	if code := h.run(h.server(), "--allow-downgrade"); code != ExitOK {
+		t.Fatalf("--allow-downgrade: exit %d: %s", code, h.err.String())
 	}
-	if code := h.run(h.server(), "--force"); code != ExitOK {
-		t.Fatalf("--force: exit %d: %s", code, h.err.String())
-	}
+	h.assertLayout(buildB, buildA)
 }
 
 func TestWinUpToDate(t *testing.T) {
