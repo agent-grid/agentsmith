@@ -472,6 +472,8 @@ What the code does, per [SPEC.md §3.4](../SPEC.md#34-draining-a-machine) ([#78]
 | End | Undrain on the dashboard, `agentsmith server undrain`, the next reboot with `--until reboot`, or `agentsmith agent undrain` on the machine |
 | Capacity | time inside a drain is left out of utilization, available minutes and coverage; job minutes still count |
 
+**Windows machines.** Add machine's Windows tab gives a PowerShell line for the same invitation as the macOS/Linux one: `/join/<code>.ps1` serves `install.ps1` with the same single-use code, expiry and Revoke. It fetches without redirects, runs only a complete HTTP 200 body, and prints one fixed line on failure that never repeats the command. An invitation that also creates a runner has no Windows command. See [Install from Add machine](setup.md#install-from-add-machine).
+
 ---
 
 ## 5. Security model in one picture
@@ -572,13 +574,3 @@ flowchart LR
 | Retention | raw samples 7 days | samples 7 days; runs, jobs, repos and machine rows are never cleaned up; logs are never rotated |
 | Constant-time comparisons | "Constant-time comparisons" | no `crypto/subtle`; session, join and agent tokens are matched by SHA-256 hash lookup in SQLite, and the password by bcrypt |
 | Version drift and agent upgrade | §5.4 and §9.1: protocol window, 426 `upgrade_required`, `agentsmith upgrade`, in-place installer upgrade | built (#77); the four live canary tests have not been run yet; see [Version drift](#4-multiple-machines) |
-
-### Windows join commands
-
-Machines > Add machine has **macOS/Linux** and **Windows** tabs sharing one invitation. On Windows, open Windows PowerShell with **Run as administrator**, then paste the copied command. PowerShell 5.1 is supported. **Show full command** offers the full installer command when a reverse proxy might log URLs.
-
-The Windows short form fetches /join/<code>.ps1 using a PowerShell 5.1-compatible HttpWebRequest wrapper with redirects disabled, a 10-second request timeout and a 30-second read timeout. It requires HTTP 200, buffers the complete body and checks Content-Length when supplied before invoking the script block. Plain HTTP disables the proxy. Errors use a fixed message without the token URL; the command never pipes a response into evaluation. It uses the same single-use token, expiry (15 minutes by default), and Revoke control as the macOS/Linux link. Fetching either script spends nothing; enrollment does. Switching tabs creates no new token. The full command uses the same checked fetch for /install.ps1 and supplies the token through the environment, restoring its previous value afterward; there is no -Join installer parameter. Use an enrollment-only token on Windows: the installer does not prepare managed-runner provisioning. A token with a runner spec can spend the token and enroll while leaving the runner uncreated (runner_error). Treat both commands as secrets.
-
-If Windows binaries, install.ps1, or a current verified installer are unavailable, the tab explains which release files to refresh in the dashboard's dist directory. Refresh files from the same release, including checksums.txt (or run make dist).
-
-PowerShell presets pin the origin, token and transport choice and reject conflicting overrides. Without a preset or supplied token, an interactive installer asks without echo; non-interactive use fails rather than prompting. Enrollment tokens are passed on stdin, never as process arguments.
