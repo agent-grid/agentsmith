@@ -151,7 +151,7 @@ Two kinds, never mixed up:
 
 The set of roots = roots seen in `ps` ∪ managed roots ∪ `observe` entries in `agent.json`. For each root, identity comes from, in order:
 1. `<root>/.runner` if readable: decode only `agentId`, `agentName`, `gitHubUrl` (tolerate a UTF-8 BOM and missing fields). Never open `.credentials*`, `.env`, `.path` or `_diag`.
-2. An `observe` entry (`agentsmith runner observe <root> --name NAME [--repo o/r] [--id GITHUB_RUNNER_ID]`), for runners owned by another OS user whose files the agent cannot read.
+2. An `observe` entry (`agentsmith runner observe <root> --name NAME [--repo o/r | --repo o] [--id GITHUB_RUNNER_ID]`), for runners owned by another OS user whose files the agent cannot read. The scope is `owner/repo` for a repository runner and `owner` alone for an organization (or user) runner, the same scope `.runner` yields; the entry's scope becomes the runner's `scope` unchanged. The GitHub runner id (`--id`) is the primary way a job is matched to the runner, the name the fallback. Only a full `owner/repo` scope narrows that match to the one repo; an `owner` scope (or none) does not narrow it.
 3. Linux only, best effort: a systemd unit named `actions.runner.<scope>.<name>.service` whose `WorkingDirectory` is the root.
 4. Otherwise the runner is reported with an empty name; the UI shows "unnamed runner" with a hint to map it.
 
@@ -2931,7 +2931,7 @@ agentsmith server api-token create --name NAME [--expires 90d|30d|365d] [--json]
 agentsmith agent [run]
 agentsmith agent undrain                                  # on the CI machine: back in service without the server
 agentsmith runner list [--json] | add --repo o/r [--labels as-<slug>,role] [--count N] [--token - | --token-file F] [--json]
-agentsmith runner remove NAME [--token - | --token-file F] [--force] | observe ROOT --name NAME [--repo o/r] [--id N]
+agentsmith runner remove NAME [--token - | --token-file F] [--force] | observe ROOT --name NAME [--repo o/r | --repo o] [--id N]
 agentsmith service install|uninstall|status server|agent [--user USER]
 agentsmith status [--json]
 agentsmith doctor [--json]
