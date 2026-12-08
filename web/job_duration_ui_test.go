@@ -3,9 +3,10 @@ package web
 import "testing"
 
 // The Overview's Fleet jobs tile shows success %, then the mean job duration
-// with the median beside it on its own line (Overview.jobs). With no
-// finished job both are the quiet dash, never 0; with no success % the
-// duration line still shows. The info tip says what is counted.
+// with the median beside it on its own line, and p95 and p99 on the line
+// below (Overview.jobs). With no finished job each is the quiet dash, never
+// 0; with no success % the duration lines still show. The info tip says what
+// is counted and what p95 and p99 mean.
 func TestOverviewJobsTileShowsDuration(t *testing.T) {
 	got := runJS(t, cardHarness+`
 const tile = main => {
@@ -24,13 +25,13 @@ async function jobs(over) {
   walk(t, n => { if (n.classList && n.classList.contains("stat-sub-line")) lines.push(n.textContent.replace(/\s+/g, " ").trim()); });
   return { lines, all: t.textContent };
 }
-const a = await jobs({ count: 212, success_pct: 96.1, duration_mean_s: 450, duration_p50_s: 310 });
-console.log(JSON.stringify(a.lines), /queue time is not included/.test(a.all), /left out of the success rate/.test(a.all), /Skipped jobs never ran/.test(a.all));
-const b = await jobs({ count: 3, success_pct: null, duration_mean_s: null, duration_p50_s: null });
+const a = await jobs({ count: 212, success_pct: 96.1, duration_mean_s: 450, duration_p50_s: 310, duration_p95_s: 1642, duration_p99_s: 2531 });
+console.log(JSON.stringify(a.lines), /queue time is not included/.test(a.all), /left out of the success rate/.test(a.all), /Skipped jobs never ran/.test(a.all), /95% and 99% of those jobs finished within/.test(a.all));
+const b = await jobs({ count: 3, success_pct: null, duration_mean_s: null, duration_p50_s: null, duration_p95_s: null, duration_p99_s: null });
 console.log(JSON.stringify(b.lines));
 process.exit(0);`)
-	want := `["96.1% success","Duration: avg 7m 30s · median 5m 10s"] true true true
-["Duration: avg – not available · median – not available"]`
+	want := `["96.1% success","Duration: avg 7m 30s · median 5m 10s","p95 27m 22s · p99 42m 11s"] true true true true
+["Duration: avg – not available · median – not available","p95 – not available · p99 – not available"]`
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
@@ -44,9 +45,10 @@ const main = new Node("main");
 const ctx = { main, query: new URLSearchParams("window=24h"), reload() {} };
 const d = await ov.load(ctx);
 const j = d.ov.jobs;
-console.log(typeof j.duration_mean_s === "number" && j.duration_mean_s > 0, typeof j.duration_p50_s === "number");
+console.log(typeof j.duration_mean_s === "number" && j.duration_mean_s > 0, typeof j.duration_p50_s === "number",
+  typeof j.duration_p99_s === "number" && j.duration_p99_s >= j.duration_p95_s);
 process.exit(0);`)
-	if got != "true true" {
+	if got != "true true true" {
 		t.Fatalf("got %q", got)
 	}
 }
