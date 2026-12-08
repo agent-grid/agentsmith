@@ -21,6 +21,15 @@ const liveJobHorizon = time.Hour
 // the starting point rotates each cycle.
 const openRunRefreshesPerRepo = 50
 
+// jobsRereadAfter bounds how long an open run GitHub shows unchanged
+// (same updated_at and run_attempt) confirms its stored jobs without its
+// jobs being read again (SPEC.md §3.1 "Open runs are re-read until final").
+// A run whose jobs wait for a runner can sit unchanged for an hour: reading
+// its jobs every cycle spent the hourly request budget, the budget paused
+// the poller, and once the last sync was stale every waiting job turned
+// unconfirmed and the queue read 0.
+const jobsRereadAfter = 5 * time.Minute
+
 // goneAfterNotFound is how many 404s in a row make a run gone, when the
 // repository itself still lists: with the retry delays (1, 5, 15 minutes)
 // the fourth comes about 21 minutes after the first.
@@ -568,6 +577,16 @@ func (p *pollCycle) syncRun(repo *repoCycle, work runPollWork) bool {
 		}
 		if err := st.UpsertPollRun(p.ctx, repo.name, run); err != nil {
 			return p.failRun(repo, work, "store workflow run", err)
+		}
+	}
+	if work.failures.Count == 0 {
+		confirmed, err := st.ConfirmUnchangedRunJobs(p.ctx, repo.name, run, p.now.Add(-jobsRereadAfter), p.now)
+		if err != nil {
+			return p.failRun(repo, work, "confirm workflow jobs", err)
+		}
+		if confirmed {
+			delete(repo.missing, work.run.ID)
+			return false
 		}
 	}
 	jobs, err := p.client.Jobs(p.ctx, repo.name, run.ID)

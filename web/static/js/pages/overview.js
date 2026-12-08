@@ -1,5 +1,6 @@
 // Overview: is the fleet healthy, how busy is it, are jobs waiting.
-// Layout: attention rows (only when something is wrong), a "Live now" tile
+// Layout: the Warnings section (only when something is wrong or was
+// dismissed; collapsible, each row dismissible), a "Live now" tile
 // row, a tile row for the picked window, the daily queue time (windows of
 // 14 days and more), the runners chart, the live jobs table and recent
 // completed jobs. Definitions sit behind InfoTips.
@@ -26,6 +27,7 @@ import { groupWords, reservedWords, RESERVED_RULE, fleetGroups, askWords, whyLin
 import { alertWords, alertKind } from '../pressure.js';
 import { consentLines } from '../consent.js';
 import { lucide } from '../icons/lucide.js';
+import * as warnings from '../warnings.js';
 import { trendSummary, trendChart, trendData, daysBeforeHistory, TREND_SERIES } from '../queuetrend.js';
 
 // The Overview's windows; the server says which it offers now (90d once job
@@ -124,7 +126,7 @@ function attentionItems(d, machines, details, ls) {
   }
   if (!machines && d.machines.offline > 0) {
     items.push({
-      key: 'machines-offline',
+      key: 'machines-offline', sig: `offline:${d.machines.offline}`,
       kind: 'offline', what: `${d.machines.offline} machine${d.machines.offline > 1 ? 's' : ''} offline`,
       action: { label: 'View machines', href: '#/machines', small: true },
     });
@@ -168,7 +170,7 @@ function attentionItems(d, machines, details, ls) {
     if (ag.behind) parts.push(`${ag.behind} agent${ag.behind > 1 ? 's' : ''} behind server`);
     if (ag.rejected) parts.push(`${ag.rejected} upgrade required`);
     items.push({
-      key: 'agent-drift',
+      key: 'agent-drift', sig: `${ag.rejected ? 'fail' : 'warn'}:${ag.behind || 0}:${ag.rejected || 0}`,
       kind: ag.rejected ? 'fail' : 'warn', what: parts.join(' · '),
       action: { label: 'View machines', href: '#/machines', small: true },
     });
@@ -235,18 +237,6 @@ function attentionItems(d, machines, details, ls) {
 
 function clock(t) {
   return new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
-}
-
-function attention(items) {
-  return h('section', { class: 'attention', 'aria-label': 'Needs attention' },
-    items.map(it => h('div', { class: 'attention-item', 'data-scope': it.key },
-      h('span', { class: ['att-shape', it.kind] }, icon(it.kind)),
-      h('span', { class: 'att-what' }, it.what),
-      it.meta ? h('span', { class: 'att-meta' }, it.meta) : null,
-      it.info ? kit.infoTip(it.info, { label: 'Details', key: it.key }) : null,
-      h('span', { class: 'spacer' }),
-      (it.actions || [it.action]).filter(Boolean).map(a => kit.action(a)),
-      it.detail ? h('div', { class: 'att-detail', 'data-scope': `${it.key}:why` }, it.detail.map(l => h('div', null, l))) : null)));
 }
 
 // GitHub sync status for the page header: one compact item, counters in the
@@ -794,7 +784,8 @@ export function view(ctx, data) {
   main.appendChild(ui.pageHead(ctx, 'Overview', projects.picker(ctx, sel), labels.picker(ctx, labelSel), labels.groupPicker(ctx, labelSel), syncStatus(d.github)));
   const filters = labels.chips(ctx, projects.chip(ctx, sel), labelSel);
   if (filters) main.appendChild(filters);
-  const labelStatus = labels.status(ctx, labelSel);
+  // The runner group inventory notice is a Warnings row here.
+  const labelStatus = labels.status(ctx, labelSel, { groupNotice: false });
   if (labelStatus) main.appendChild(labelStatus);
   const matching = labels.summary(labelSel, d.waiting, d.runner_scope?.scoped
     ? 'The machine, runner and utilization figures and the runners chart cover these runners; job figures keep their project or fleet scope.' : undefined);
@@ -808,6 +799,9 @@ export function view(ctx, data) {
   if (setup) main.appendChild(setup);
 
   if (d.machines.total === 0 && !d.runner_scope?.scoped && !ls.live.length && !recent.length && !outsideProviders(d).length) {
+    // No Warnings section on this page: the inventory notice stays a line.
+    const notice = labels.groupNoticeItem(labelSel);
+    if (notice) main.appendChild(h('div', { class: 'statusline', role: 'status' }, notice.what));
     main.appendChild(h('section', { class: 'panel' }, d.github.configured
       ? kit.emptyState({ text: 'No machines yet.', action: { label: 'Add machine', href: ADD_MACHINE_HREF, icon: 'plus', primary: true } })
       : kit.emptyState({ text: 'GitHub is not connected.', action: { label: 'Connect GitHub', href: CONNECT_HREF, icon: 'plug', primary: true } })));
@@ -824,9 +818,13 @@ export function view(ctx, data) {
       h('span', { class: 'spacer' }), kit.action({ label: 'Add machine', href: ADD_MACHINE_HREF, icon: 'plus', small: true })));
   }
 
-  // Exposed repos first: fork code may already reach these machines.
-  const items = [...exposureItems(d.exposed, { onDone: () => ctx.reload({ quiet: true, force: true }) }), ...attentionItems(d, machines, details, ls)];
-  if (items.length) main.appendChild(attention(items));
+  // Exposed repos first: fork code may already reach these machines. They
+  // can't be dismissed (the section still collapses).
+  const exposed = exposureItems(d.exposed, { onDone: () => ctx.reload({ quiet: true, force: true }) }).map(it => ({ ...it, sticky: true }));
+  const groupNotice = labels.groupNoticeItem(labelSel);
+  const items = [...exposed, ...attentionItems(d, machines, details, ls), ...(groupNotice ? [groupNotice] : [])];
+  const warn = warnings.section(items, { repaint: () => ctx.repaint() });
+  if (warn) main.appendChild(warn);
   const draining = drainingRows(d, machines);
   if (draining) main.appendChild(draining);
 

@@ -148,8 +148,8 @@ func (s *Store) SavePollJobs(ctx context.Context, repo string, run github.Run, j
 	if err := resolveWindowsServiceJobs(ctx, tx, now, windowsRunScope, run.ID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE runs SET jobs_synced_updated_at=?,jobs_synced_attempt=?
-		WHERE id=? AND updated_at=? AND run_attempt=?`, run.Updated.Unix(), attempt, run.ID, run.Updated.Unix(), attempt); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE runs SET jobs_synced_updated_at=?,jobs_synced_attempt=?,jobs_read_at=?
+		WHERE id=? AND updated_at=? AND run_attempt=?`, run.Updated.Unix(), attempt, now.Unix(), run.ID, run.Updated.Unix(), attempt); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM state WHERE key=?", JobRunFailureKey(run.ID)); err != nil {
@@ -158,7 +158,56 @@ func (s *Store) SavePollJobs(ctx context.Context, repo string, run github.Run, j
 	return tx.Commit()
 }
 
+// JobNotStarted reports a GitHub job status no runner has started yet.
+// GitHub sends started_at = created_at on such a job; it is not a start.
+func JobNotStarted(status string) bool {
+	switch status {
+	case "queued", "waiting", "pending", "requested":
+		return true
+	}
+	return false
+}
+
+// ConfirmUnchangedRunJobs is the poller's cheap confirmation of an open
+// run GitHub still shows unchanged (SPEC.md §3.1 "Open runs are re-read
+// until final"): when the stored run is still at run's updated_at, attempt
+// and status, its jobs were last read at exactly that updated_at and
+// attempt, and that read is no older than readSince, its open jobs that
+// read saw are confirmed at now without asking GitHub for them again. It
+// reports false, changing nothing, when any of that does not hold: the
+// caller reads the jobs instead.
+func (s *Store) ConfirmUnchangedRunJobs(ctx context.Context, repo string, run github.Run, readSince, now time.Time) (bool, error) {
+	if run.Status == "completed" {
+		return false, nil
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var readAt int64
+	err = tx.QueryRowContext(ctx, `SELECT jobs_read_at FROM runs WHERE id=? AND repo=? AND updated_at=? AND run_attempt=? AND status=?
+		AND jobs_synced_updated_at=updated_at AND jobs_synced_attempt=run_attempt AND jobs_read_at>=?`,
+		run.ID, strings.ToLower(repo), run.Updated.Unix(), max(run.Attempt, 1), run.Status, readSince.Unix()).Scan(&readAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// Only jobs that read returned (or a later confirmation kept): an open
+	// job GitHub left out of it stays as unconfirmed as it was.
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET synced_at=? WHERE run_id=? AND status<>'completed' AND synced_at>=?`,
+		now.Unix(), run.ID, readAt); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
 func upsertPollJob(ctx context.Context, tx *sql.Tx, repo string, run github.Run, job github.Job, attempt int, now time.Time) error {
+	if JobNotStarted(job.Status) {
+		job.Started = nil
+	}
 	missingAttempt := job.Attempt == 0
 	if missingAttempt {
 		job.Attempt = attempt
