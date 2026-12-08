@@ -3,7 +3,6 @@
 package upgrade
 
 import (
-	"context"
 	"errors"
 	"io"
 	"io/fs"
