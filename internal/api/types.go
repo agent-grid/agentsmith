@@ -1121,7 +1121,18 @@ type Job struct {
 	// ConfirmedAt is when the poller last read it, absent if never.
 	Unconfirmed bool       `json:"unconfirmed,omitempty"`
 	ConfirmedAt *time.Time `json:"confirmed_at,omitempty"`
+	// Copied marks a re-run copy: a finished job GitHub copied into a later
+	// attempt of its run when the run was re-run. It keeps the original's
+	// runner and times, so it started before it was created (started_at <
+	// created_at), and it never ran again. Copies are listed but left out of
+	// every statistic, like skipped jobs (SPEC.md §6 "Re-run copies").
+	Copied bool `json:"copied,omitempty"`
 }
+
+// Counted reports whether a job is in the statistics population: not
+// skipped and not a re-run copy (SPEC.md §6). The store's countedJob is the
+// same rule in SQL.
+func (j Job) Counted() bool { return j.Conclusion != "skipped" && !j.Copied }
 
 type RollupStats struct {
 	Runs       int      `json:"runs"`

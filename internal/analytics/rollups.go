@@ -47,7 +47,7 @@ func Repos(jobs []store.JobRecord, watched []string) []api.RepoRollup {
 		repos[repo] = &repoNode{group(), make(map[string]*workflowNode)}
 	}
 	for _, job := range jobs {
-		if job.Conclusion == "skipped" {
+		if !job.Counted() {
 			continue
 		}
 		r := repos[job.Repo]
@@ -124,7 +124,7 @@ func Benchmarks(jobs []store.JobRecord, window, repo, workflow string) api.Bench
 		if job.Provider == "" && job.RanOn == api.RanOnFleet {
 			job.Provider = api.ProviderFleet
 		}
-		if job.Provider == "" || job.Conclusion == "skipped" {
+		if job.Provider == "" || !job.Counted() {
 			continue
 		}
 		// Fleet columns are machines; outside the fleet, one per provider.

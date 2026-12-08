@@ -288,6 +288,9 @@ type JobRow struct {
 	// the last successful sync (SPEC.md §3.1 "Unconfirmed jobs").
 	Unconfirmed bool  `json:"unconfirmed,omitempty"`
 	ConfirmedAt *Time `json:"confirmed_at,omitempty"`
+	// Copied: a re-run copy GitHub made of a finished job (SPEC.md §6);
+	// only get_job can return one.
+	Copied bool `json:"copied,omitempty"`
 }
 
 // MachineDetail is get_machine's result.
@@ -442,6 +445,8 @@ var JobRowSchema = Obj(map[string]Schema{
 	"unconfirmed": Bool("An open job GitHub has not confirmed since the last successful sync (or GitHub is not syncing): " +
 		"its status may be out of date and it may have finished. Not counted as running or queued now."),
 	"confirmed_at": timeS("When GitHub last confirmed this open job's status."),
+	"copied": Bool("A re-run copy: GitHub copied this finished job into a later attempt of its run; it did not run again " +
+		"and no statistic counts it."),
 }, "id", "repo", "workflow", "name", "status", "created_at")
 
 // MachineDetailSchema is get_machine's outputSchema.

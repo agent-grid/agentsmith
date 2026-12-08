@@ -920,7 +920,8 @@ func (s *Store) RunnerJobsAround(ctx context.Context, machineID string, gid int6
 	} else {
 		query += ` AND j.status = 'in_progress'`
 	}
-	query += ` ORDER BY j.started_at DESC, j.id DESC LIMIT 10`
+	// A re-run copy repeats its original's times: the original is listed.
+	query += ` AND ` + notCopied("j.") + ` ORDER BY j.started_at DESC, j.id DESC LIMIT 10`
 	rules, err := s.ProviderRules(ctx)
 	if err != nil {
 		return nil, err
@@ -946,10 +947,10 @@ func (s *Store) RunnerJobsAround(ctx context.Context, machineID string, gid int6
 }
 
 // JobsStartedSince counts jobs GitHub shows starting on the machine at or
-// after t.
+// after t. A re-run copy repeats its original's start and is not counted.
 func (s *Store) JobsStartedSince(ctx context.Context, machineID string, t time.Time) (int, error) {
 	var n int
-	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE machine_id = ? AND started_at >= ?`, machineID, Unix(t)).Scan(&n)
+	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE machine_id = ? AND started_at >= ? AND `+notCopied(""), machineID, Unix(t)).Scan(&n)
 	return n, err
 }
 
