@@ -139,8 +139,20 @@ func windowsServiceIdentity(serviceName string) serviceIdentity {
 	if !isWindowsRunnerService(serviceName) {
 		return serviceIdentity{}
 	}
-	scope, name, ok := strings.Cut(serviceName[len(runnerServicePrefix):], ".")
-	if !ok || scope == "" || name == "" {
+	// The runner names its service actions.runner.<scope>.<runner name>,
+	// with the scope's "/" made "-". An owner has no dot, but a repository
+	// name may, and so may a runner name: the name is taken after the last
+	// dot, which is right for a repository with dots and a default runner
+	// name (the machine name, which has none). A runner name with a dot, or
+	// a name the runner cut to fit 80 characters, then matches no GitHub
+	// runner and its jobs stay unattributed (SPEC.md §3.2).
+	rest := serviceName[len(runnerServicePrefix):]
+	dot := strings.LastIndex(rest, ".")
+	if dot < 0 {
+		return serviceIdentity{}
+	}
+	scope, name := rest[:dot], rest[dot+1:]
+	if scope == "" || name == "" {
 		return serviceIdentity{}
 	}
 	return serviceIdentity{name: name, scopeHint: scope}

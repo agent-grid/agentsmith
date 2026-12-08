@@ -32,7 +32,7 @@ func TestWindowsServiceRunnerSnapshot(t *testing.T) {
 	services := []windowsRunnerService{
 		{name: "actions.runner.acme-web.alpha", root: alpha, pid: 10, queriedAt: 500},
 		{name: "actions.runner.acme-build.beta", root: beta, pid: 20, queriedAt: 500},
-		{name: "Actions.Runner.Acme-App-Web.Offline.V2", root: offline},
+		{name: "Actions.Runner.Acme-App.Web.Offline-V2", root: offline}, // acme/app.web
 	}
 	table := []windowsProcess{
 		{pid: 10, image: "RunnerService.exe", created: 100},
@@ -67,8 +67,8 @@ func TestWindowsServiceRunnerSnapshot(t *testing.T) {
 		t.Error("an observe entry without a service should remain offline")
 	}
 	if o := got[3]; o.Root != offline || o.Listener || o.Busy || o.Managed ||
-		o.Name != "Offline.V2" || o.Scope != "" || o.GitHubRunnerID != 0 ||
-		o.IdentitySource != api.RunnerIdentityService || o.ServiceScopeHint != "Acme-App-Web" {
+		o.Name != "Offline-V2" || o.Scope != "" || o.GitHubRunnerID != 0 ||
+		o.IdentitySource != api.RunnerIdentityService || o.ServiceScopeHint != "Acme-App.Web" {
 		t.Error("the stopped service should keep its exact name and publish only an opaque scope hint")
 	}
 	data, err := json.Marshal(got[3].RunnerState)
@@ -79,8 +79,8 @@ func TestWindowsServiceRunnerSnapshot(t *testing.T) {
 	if err := json.Unmarshal(data, &fields); err != nil {
 		t.Fatal(err)
 	}
-	if fields["identity_source"] != "service" || fields["service_scope_hint"] != "Acme-App-Web" ||
-		fields["name"] != "Offline.V2" || fields["scope"] != nil || fields["github_runner_id"] != nil {
+	if fields["identity_source"] != "service" || fields["service_scope_hint"] != "Acme-App.Web" ||
+		fields["name"] != "Offline-V2" || fields["scope"] != nil || fields["github_runner_id"] != nil {
 		t.Fatalf("unexpected service identity on the wire: %s", data)
 	}
 }
@@ -208,5 +208,25 @@ func TestWindowsDeniedServiceUsesImagePathWithoutServiceIdentity(t *testing.T) {
 	}
 	if Visible(scan, nil, nil) {
 		t.Error("a denied service query should limit visibility")
+	}
+}
+
+func TestWindowsServiceIdentityParsesFromTheEnds(t *testing.T) {
+	for _, tt := range []struct {
+		service, hint, name string
+	}{
+		{"actions.runner.acme-web.build-1", "acme-web", "build-1"},
+		{"actions.runner.acme-web.app.r1", "acme-web.app", "r1"}, // acme/web.app
+		{"ACTIONS.RUNNER.acme-site.github.io.WIN-BUILD", "acme-site.github.io", "WIN-BUILD"},
+		{"actions.runner.acme.r1", "acme", "r1"}, // an organization runner
+		{"actions.runner.acme-web", "", ""},
+		{"actions.runner.acme-web.", "", ""},
+		{"actions.runner..r1", "", ""},
+		{"actions.runnerx.acme-web.r1", "", ""},
+	} {
+		got := windowsServiceIdentity(tt.service)
+		if got.scopeHint != tt.hint || got.name != tt.name {
+			t.Errorf("%s: hint %q name %q, want %q %q", tt.service, got.scopeHint, got.name, tt.hint, tt.name)
+		}
 	}
 }
