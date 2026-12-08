@@ -497,7 +497,7 @@ func TestWinCrashAtEveryStep(t *testing.T) {
 				t.Fatalf("%s crash %d: recovering run exit %d: %s%s", sc.name, crashAt, after, h.out.String(), h.err.String())
 			}
 			if h.dir.data(journalName) != nil {
-				t.Fatalf("%s crash %d: journal left", sc.name, crashAt)
+				t.Fatalf("%s crash %d: journal left: %s%s", sc.name, crashAt, h.out.String(), h.err.String())
 			}
 			if sc.name != "restore" {
 				h.assertLayout(sc.wantLive, sc.wantPrev)
@@ -506,6 +506,40 @@ func TestWinCrashAtEveryStep(t *testing.T) {
 			}
 			h.assertRunnerUntouched()
 		}
+	}
+}
+
+// A run that stops after the swap but before SCM confirms the agent keeps the
+// operation recorded: a retried rollback restarts the rolled-back build
+// instead of swapping the two binaries back.
+func TestWinInterruptedBeforeConfirmIsNotSwappedBack(t *testing.T) {
+	h := newWinHarness(t, buildN)
+	h.enroll(false)
+	h.dir.put(winPrev, buildA)
+	h.hook = func(step string) error {
+		if step == "swapped" {
+			return errors.New("crash after the swap")
+		}
+		return nil
+	}
+	if code := h.run("--rollback"); code != ExitUnconfirmed {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	h.hook = nil
+	h.assertLayout(buildA, buildN)
+	if h.dir.data(journalName) == nil {
+		t.Fatal("the rollback was forgotten before SCM confirmed it")
+	}
+	ops := len(h.scm.ops)
+	if code := h.run("--rollback"); code != ExitOK {
+		t.Fatalf("retry exit %d: %s%s", code, h.out.String(), h.err.String())
+	}
+	h.assertLayout(buildA, buildN)
+	if !slices.Equal(h.scm.ops[ops:], []string{"stop", "start"}) || h.dir.data(journalName) != nil {
+		t.Fatalf("retry: SCM ops %q, journal %q", h.scm.ops[ops:], h.dir.data(journalName))
+	}
+	if !strings.Contains(h.out.String(), "not swapping again") {
+		t.Fatalf("output: %s", h.out.String())
 	}
 }
 

@@ -212,37 +212,39 @@ func winCleanup(d winDir, j *journal, state map[string]string) error {
 // without a journal, leftovers of a crashed run are removed where they can be
 // (they never hold the only copy of anything: the journal exists before the
 // first rename).
-func winRecover(d winDir, hook func(string) error) (string, error) {
+func winRecover(d winDir, hook func(string) error) (*journal, error) {
 	j, err := winReadJournal(d)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if j == nil {
 		names, err := d.List(tempPrefix)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		js, _ := d.List(journalTemp)
 		for _, n := range append(names, js...) {
 			_ = d.Remove(n)
 		}
-		return "", nil
+		return nil, nil
 	}
 	if err := winSettle(d, j, hook); err != nil {
-		return "", fmt.Errorf("an interrupted %s could not be finished: %w", j.Op, err)
+		return nil, fmt.Errorf("an interrupted %s could not be finished: %w", j.Op, err)
 	}
-	if err := d.Remove(journalName); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "", err
-	}
+	// The journal stays until SCM confirms the agent (winDone): a run that
+	// stops again before that must still see this operation.
 	others, _ := d.List(tempPrefix)
 	others = slices.DeleteFunc(others, func(n string) bool { return slices.Contains(j.Temps, n) })
 	for _, n := range others {
 		_ = d.Remove(n) // written before the journal (staging)
 	}
-	return j.Op, nil
+	return j, nil
 }
 
-// winSwap journals and performs one operation, then removes the journal.
+// winSwap journals and performs one operation. The journal is kept: the
+// operation is finished only when SCM has confirmed the agent it leaves on
+// disk (winDone). Until then a retry recovers it instead of deciding afresh,
+// so an interrupted rollback or restore is never swapped back.
 func winSwap(d winDir, j *journal, hook func(string) error) error {
 	if err := winJournalTemps(j); err != nil {
 		return err
@@ -259,6 +261,15 @@ func winSwap(d winDir, j *journal, hook func(string) error) error {
 	if err := winSettle(d, j, hook); err != nil {
 		return err
 	}
+	if hook != nil {
+		return hook("swapped")
+	}
+	return nil
+}
+
+// winDone ends the recorded operation once the binary it left at live is
+// confirmed (by SCM, or on disk when no service is installed).
+func winDone(d winDir) error {
 	if err := d.Remove(journalName); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}

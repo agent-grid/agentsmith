@@ -205,15 +205,16 @@ const winFixService = `agentsmith service install agent --user <agent-user>`
 
 // winRun is one upgrade or rollback on Windows.
 type winRun struct {
-	ctx       context.Context
-	env       *WinEnv
-	opts      Options
-	binary    string // <ProgramFiles>\agentsmith\agentsmith.exe
-	dir       winDir
-	svc       winService // nil: no agent service installed
-	home      string     // the agent home, for agent.json and agent.state
-	cfg       *config.Config
-	recovered string
+	ctx        context.Context
+	env        *WinEnv
+	opts       Options
+	binary     string // <ProgramFiles>\agentsmith\agentsmith.exe
+	dir        winDir
+	svc        winService // nil: no agent service installed
+	home       string     // the agent home, for agent.json and agent.state
+	cfg        *config.Config
+	recovered  string   // the op of recoveredJ, or empty
+	recoveredJ *journal // an operation a previous run did not confirm
 }
 
 func (r *winRun) say(format string, a ...any) {
@@ -268,11 +269,11 @@ func RunWindows(ctx context.Context, env *WinEnv, opts Options) int {
 	r.dir = dir
 
 	// An interrupted swap is finished first, before any decision.
-	if op, err := winRecover(dir, env.Hook); err != nil {
+	if j, err := winRecover(dir, env.Hook); err != nil {
 		return r.fail(ExitUnconfirmed, "%v; nothing else was changed", err)
-	} else if op != "" {
-		r.recovered = op
-		r.say("finished an interrupted %s", op)
+	} else if j != nil {
+		r.recovered, r.recoveredJ = j.Op, j
+		r.say("finished an interrupted %s", j.Op)
 	}
 	if err := r.trusted(winLive); err != nil {
 		return r.fail(ExitRefused, "%v", err)
@@ -585,10 +586,16 @@ func (r *winRun) source(o *offer) (io.ReadCloser, error) {
 // is replaced, and this run owns no backup.
 func (r *winRun) restartOnly(serverVersion string) int {
 	if r.svc == nil {
+		if err := winDone(r.dir); err != nil {
+			return r.fail(ExitUnconfirmed, "could not remove the finished upgrade journal: %v", err)
+		}
 		r.say("%s is already the server's build %s; no agent service is installed", r.binary, serverVersion)
 		return ExitOK
 	}
-	if st, err := r.svc.Status(); err == nil && st.State == winRunning && st.PID > 0 {
+	// After a recovered operation the running agent may still be the image
+	// from before the swap, renamed but reported under the live path: only a
+	// confirmed restart finishes that operation.
+	if st, err := r.svc.Status(); r.recovered == "" && err == nil && st.State == winRunning && st.PID > 0 {
 		if exe, ok := r.env.ProcExe(st.PID); ok && winSamePath(exe, r.binary) {
 			r.say("up to date: the agent already runs the server's build %s", serverVersion)
 			return ExitOK
@@ -606,6 +613,15 @@ func (r *winRun) restartOnly(serverVersion string) int {
 		return r.fail(ExitRefused, "cannot read %s", r.binary)
 	}
 	if code := r.restartAndConfirm(want, serverVersion); code != ExitOK {
+		// A recovered replace that does not confirm is restored, as the
+		// interrupted run would have done.
+		if j := r.recoveredJ; j != nil && j.Op == opReplace && j.Target == want && j.WantPrev != "" {
+			prevVersion, err := r.versionOf(winJoin(r.dir.Path(), winPrev))
+			if err != nil {
+				prevVersion = version.Invalid
+			}
+			return r.restore(want, j.WantPrev, prevVersion)
+		}
 		return r.fail(ExitUnconfirmed, "the agent did not confirm a restart; the binary was not touched (restart only)")
 	}
 	return ExitOK
@@ -614,6 +630,9 @@ func (r *winRun) restartOnly(serverVersion string) int {
 func (r *winRun) confirmDisk(want, note string) int {
 	if sum, err := r.dir.Hash(winLive); err != nil || sum != want {
 		return r.fail(ExitUnconfirmed, "%s does not have the expected SHA-256 after the swap", r.binary)
+	}
+	if err := winDone(r.dir); err != nil {
+		return r.fail(ExitUnconfirmed, "could not remove the finished upgrade journal: %v", err)
 	}
 	r.say("%s", note)
 	return ExitOK
@@ -725,6 +744,11 @@ func (r *winRun) restartAndConfirm(want, wantVersion string) int {
 			}
 			if exeOK && (!modern || r.agentStateMatches(st.PID, wantVersion)) {
 				if sum, err := r.dir.Hash(winLive); err == nil && sum == want {
+					// Confirmed: the recorded operation, if any, is done.
+					if err := winDone(r.dir); err != nil {
+						r.fail(ExitUnconfirmed, "the agent restarted, but the finished upgrade journal could not be removed: %v", err)
+						return ExitUnconfirmed
+					}
 					if !modern {
 						r.say("confirmed by SCM alone (the installed binary predates agent.state)")
 					}
