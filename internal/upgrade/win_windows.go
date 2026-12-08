@@ -587,7 +587,9 @@ func runBinaryWin(ctx context.Context, bin string, args []string) (string, error
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = []string{"SystemRoot=" + sysRoot, "LC_ALL=C"}
 	cmd.Dir = sysRoot
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
+	// The child is created suspended and runs its first instruction only
+	// once it is in the job, so nothing it starts can escape the timeout.
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW | windows.CREATE_SUSPENDED}
 	cmd.Cancel = func() error { return windows.TerminateJobObject(job, 1) }
 	cmd.WaitDelay = time.Second
 	var out bytes.Buffer
@@ -595,14 +597,38 @@ func runBinaryWin(ctx context.Context, bin string, args []string) (string, error
 	if err := cmd.Start(); err != nil {
 		return "", fmt.Errorf("%s did not run", filepath.Base(bin))
 	}
-	if ph, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid)); err == nil {
-		windows.AssignProcessToJobObject(job, ph)
-		windows.CloseHandle(ph)
+	if err := jobAndResume(job, cmd.Process.Pid); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return "", fmt.Errorf("%s was not run: %v", filepath.Base(bin), err)
 	}
 	if err := cmd.Wait(); err != nil {
 		return "", fmt.Errorf("%s did not run", filepath.Base(bin))
 	}
 	return out.String(), nil
+}
+
+var ntResumeProcess = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtResumeProcess")
+
+// jobAndResume puts the suspended child in job and only then resumes it. A
+// child that cannot be put in the job is never resumed.
+func jobAndResume(job windows.Handle, pid int) error {
+	const processSuspendResume = 0x0800 // PROCESS_SUSPEND_RESUME
+	ph, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE|processSuspendResume, false, uint32(pid))
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(ph)
+	if err := windows.AssignProcessToJobObject(job, ph); err != nil {
+		return err
+	}
+	if err := ntResumeProcess.Find(); err != nil {
+		return err
+	}
+	if status, _, _ := ntResumeProcess.Call(uintptr(ph)); status != 0 {
+		return windows.NTStatus(status)
+	}
+	return nil
 }
 
 func aliveWin(pid int) bool {
