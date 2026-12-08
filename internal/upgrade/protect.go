@@ -15,13 +15,15 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/platform"
+	"github.com/agent-grid/agentsmith/internal/service"
 )
 
 // Names in the binary's directory.
+// On Windows `service uninstall agent` removes these too (see service).
 const (
-	tempPrefix  = ".agentsmith-upgrade-"        // staged downloads and swap links
-	journalName = ".agentsmith-upgrade.journal" // durable swap phases (F4)
-	journalTemp = ".agentsmith-journal-"
+	tempPrefix  = service.UpgradeTempPrefix  // staged downloads and swap links
+	journalName = service.UpgradeJournalName // durable swap phases (F4)
+	journalTemp = service.UpgradeJournalPrefix
 )
 
 // protectedDir is the binary's directory, checked once and then used only

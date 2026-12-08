@@ -69,6 +69,14 @@ func uninstallSCMAgent(manager *mgr.Mgr) error {
 	if err := checkUninstallExecutable(executable, binary); err != nil {
 		return err
 	}
+	// The installation directory is checked and the upgrade lock taken
+	// before anything changes: no upgrade runs during uninstall, and a file
+	// that neither install nor upgrade created stops it here, not halfway.
+	binDir, err := lockRecordedBinaryDir(filepath.Dir(binary), record.BinDir)
+	if err != nil {
+		return fmt.Errorf("%w; nothing was removed", err)
+	}
+	defer binDir.close()
 	// An observed runner may have been moved onto the recorded account since
 	// install. Its logon rights, account and profile are then not ours to
 	// remove: stop before touching the service or anything else.
@@ -94,7 +102,7 @@ func uninstallSCMAgent(manager *mgr.Mgr) error {
 		removeAccount: func() error { return deleteRecordedSCMAccount(sid) },
 		removeProfile: func() error { return deleteSCMProfile(sid) },
 		removeHome:    func() error { return removeRecordedHome(machine, machinePath, record) },
-		removeBinary:  func() error { return removeRecordedBinaryDir(filepath.Dir(binary), record.BinDir) },
+		removeBinary:  binDir.remove,
 		finish:        func() error { return removeSCMInstallRecord(machineFile) },
 		profileBusy: func(err error) bool {
 			return errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION) ||
@@ -244,35 +252,111 @@ func removeRecordedHome(machine windows.Handle, machinePath string, record insta
 	return markSCMDeleted(h)
 }
 
-func removeRecordedBinaryDir(path string, id installFileID) error {
+// binaryDir is the recorded installation directory, held with the upgrade
+// lock. A nil binaryDir is a directory that is already gone.
+type binaryDir struct {
+	path string
+	dir  *os.File
+	lock windows.Handle
+}
+
+// lockRecordedBinaryDir opens the recorded installation directory, takes the
+// upgrade lock in it, and checks that every entry is one install or upgrade
+// creates. The lock is opened with delete access and without sharing delete,
+// so an upgrade cannot open it until uninstall ends.
+func lockRecordedBinaryDir(path string, id installFileID) (*binaryDir, error) {
 	h, err := checkedServiceDir(path, id, "")
 	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	d := &binaryDir{path: path, dir: os.NewFile(uintptr(h), path)}
+	sd, err := windows.SecurityDescriptorFromString("O:BAD:P(A;;FA;;;BA)(A;;FA;;;SY)")
+	if err != nil {
+		d.close()
+		return nil, err
+	}
+	lock, err := scopedSCMEntry(h, UpgradeLockName, windows.GENERIC_READ|windows.GENERIC_WRITE|windows.DELETE,
+		windows.FILE_OPEN_IF, false, sd)
+	if err != nil {
+		d.close()
+		if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+			return nil, errors.New("an agentsmith upgrade is running; wait for it to finish")
+		}
+		return nil, fmt.Errorf("cannot open the upgrade lock in %s: %w", path, err)
+	}
+	d.lock = lock
+	if err := inspectSCMFileACL(lock, adminOwnsSCMFile, adminOwnsSCMFile, fileMutation); err != nil {
+		d.close()
+		return nil, fmt.Errorf("the upgrade lock in %s: %w", path, err)
+	}
+	if err := windows.LockFileEx(lock, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, new(windows.Overlapped)); err != nil {
+		d.close()
+		return nil, errors.New("an agentsmith upgrade is running; wait for it to finish")
+	}
+	if _, err := d.entries(); err != nil {
+		d.close()
+		return nil, err
+	}
+	return d, nil
+}
+
+// entries lists the directory afresh: a new os.File on a duplicate of the
+// held handle restarts the scan, so the second listing sees what changed.
+func (d *binaryDir) entries() ([]string, error) {
+	var dup windows.Handle
+	process := windows.CurrentProcess()
+	if err := windows.DuplicateHandle(process, windows.Handle(d.dir.Fd()), process, &dup, 0, false, windows.DUPLICATE_SAME_ACCESS); err != nil {
+		return nil, err
+	}
+	listing := os.NewFile(uintptr(dup), d.path)
+	defer listing.Close()
+	names, err := listing.Readdirnames(-1)
+	if err != nil {
+		return nil, err
+	}
+	return names, checkInstallDirEntries(names)
+}
+
+// remove deletes the binaries, the journal and swap temps, then the lock it
+// holds, then the directory. It runs after the service has stopped, so no
+// image in the directory is still running.
+func (d *binaryDir) remove() error {
+	if d == nil {
 		return nil
 	}
+	names, err := d.entries()
 	if err != nil {
 		return err
 	}
-	dir := os.NewFile(uintptr(h), path)
-	defer dir.Close()
-	entries, err := dir.ReadDir(-1)
-	if err != nil {
+	h := windows.Handle(d.dir.Fd())
+	for _, name := range names {
+		if strings.EqualFold(name, UpgradeLockName) {
+			continue
+		}
+		if err := removeNamedSCMFile(h, name); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	if err := markSCMDeleted(d.lock); err != nil {
 		return err
 	}
-	// The original directory was recorded, but an administrator may have
-	// placed unrelated files in it later. Leave those entries alone.
-	for _, entry := range entries {
-		switch strings.ToLower(entry.Name()) {
-		case "agentsmith.exe":
-		default:
-			return fmt.Errorf("unowned installation directory entry %q", entry.Name())
-		}
-	}
-	for _, entry := range entries {
-		if err := removeNamedSCMFile(h, entry.Name()); err != nil {
-			return err
-		}
-	}
+	windows.CloseHandle(d.lock)
+	d.lock = 0
 	return markSCMDeleted(h)
+}
+
+func (d *binaryDir) close() {
+	if d == nil {
+		return
+	}
+	if d.lock != 0 {
+		windows.CloseHandle(d.lock)
+		d.lock = 0
+	}
+	d.dir.Close()
 }
 
 func removeNamedSCMFile(parent windows.Handle, name string) error {

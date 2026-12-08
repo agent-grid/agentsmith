@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
+	"github.com/agent-grid/agentsmith/internal/service"
 	"github.com/agent-grid/agentsmith/internal/version"
 )
 
@@ -43,11 +44,13 @@ import (
 // WinServiceName is the agent's service (SPEC.md §3.6, "The agent service").
 const WinServiceName = "agentsmith-agent"
 
-// Names in the binary's directory on Windows.
+// Names in the binary's directory on Windows. They are shared with
+// `service uninstall agent`, which removes exactly the entries install and
+// upgrade create.
 const (
-	winLive     = "agentsmith.exe"
-	winPrev     = "agentsmith.prev.exe"
-	winLockName = ".agentsmith-upgrade.lock"
+	winLive     = service.WinBinaryName
+	winPrev     = service.WinPrevBinaryName
+	winLockName = service.UpgradeLockName
 	winExeExt   = ".exe" // staged and held files keep it, so they can be run
 )
 

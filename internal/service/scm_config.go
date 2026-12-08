@@ -110,3 +110,43 @@ func checkUninstallExecutable(executable, installed string) error {
 	}
 	return nil
 }
+
+// Names in the Windows installation directory. install.ps1 puts the binary
+// there; `agentsmith upgrade` adds the previous binary, its lock, its journal
+// and the temp entries of a swap. Uninstall removes exactly these.
+const (
+	WinBinaryName        = "agentsmith.exe"
+	WinPrevBinaryName    = "agentsmith.prev.exe"
+	UpgradeLockName      = ".agentsmith-upgrade.lock"
+	UpgradeJournalName   = ".agentsmith-upgrade.journal"
+	UpgradeTempPrefix    = ".agentsmith-upgrade-"
+	UpgradeJournalPrefix = ".agentsmith-journal-"
+)
+
+// InstallDirEntryOwned reports whether name is one of the installation
+// directory entries that install or upgrade creates, compared as NTFS does.
+func InstallDirEntryOwned(name string) bool {
+	lower := strings.ToLower(name)
+	switch lower {
+	case WinBinaryName, WinPrevBinaryName, UpgradeLockName, UpgradeJournalName:
+		return true
+	}
+	for _, prefix := range []string{UpgradeTempPrefix, UpgradeJournalPrefix} {
+		if len(lower) > len(prefix) && strings.HasPrefix(lower, prefix) && !strings.ContainsAny(lower, `\/:`) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkInstallDirEntries returns an error naming the first entry that
+// neither install nor upgrade created: an administrator's own file there is
+// left alone, and so is the directory.
+func checkInstallDirEntries(names []string) error {
+	for _, name := range names {
+		if !InstallDirEntryOwned(name) {
+			return fmt.Errorf("unowned installation directory entry %q", name)
+		}
+	}
+	return nil
+}

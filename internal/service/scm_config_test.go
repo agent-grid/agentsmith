@@ -157,3 +157,21 @@ func TestUninstallRefusesTheInstalledExecutable(t *testing.T) {
 		})
 	}
 }
+
+// After install → upgrade the installation directory holds the previous
+// binary, the upgrade lock and possibly the journal and swap temps: all of
+// them are uninstall's to remove. Anything else stops uninstall.
+func TestInstallDirEntriesAfterUpgrade(t *testing.T) {
+	owned := []string{
+		"agentsmith.exe", "AgentSmith.EXE", "agentsmith.prev.exe", ".agentsmith-upgrade.lock",
+		".agentsmith-upgrade.journal", ".agentsmith-upgrade-0123abcd.exe", ".agentsmith-journal-0123abcd",
+	}
+	if err := checkInstallDirEntries(owned); err != nil {
+		t.Fatalf("an upgraded installation is refused: %v", err)
+	}
+	for _, name := range []string{"notes.txt", "agentsmith.old.exe", ".agentsmith-upgrade-", ".agentsmith-journal-", "agentsmith.exe:stream"} {
+		if err := checkInstallDirEntries(append(owned[:2:2], name)); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("entry %q was taken as uninstall's to remove: %v", name, err)
+		}
+	}
+}

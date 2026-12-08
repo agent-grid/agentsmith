@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/service"
 )
 
 var (
@@ -477,10 +479,14 @@ func TestWinCrashAtEveryStep(t *testing.T) {
 			if code != ExitUnconfirmed {
 				t.Fatalf("%s crash %d: exit %d: %s", sc.name, crashAt, code, h.err.String())
 			}
-			// Every binary is still somewhere in the directory.
+			// Every binary is still somewhere in the directory, and every
+			// entry left is one `service uninstall agent` removes.
 			all := map[string]bool{}
 			for _, n := range h.dir.names() {
 				all[sum(h.dir.data(n))] = true
+				if !service.InstallDirEntryOwned(n) {
+					t.Fatalf("%s crash %d left %q, which uninstall would refuse", sc.name, crashAt, n)
+				}
 			}
 			for _, b := range [][]byte{sc.live, sc.prev, sc.wantLive, sc.wantPrev} {
 				if b != nil && !all[sum(b)] && !(sc.name == "replace over prev" && sum(b) == sum(buildB)) {
@@ -540,6 +546,27 @@ func TestWinInterruptedBeforeConfirmIsNotSwappedBack(t *testing.T) {
 	}
 	if !strings.Contains(h.out.String(), "not swapping again") {
 		t.Fatalf("output: %s", h.out.String())
+	}
+}
+
+// install → upgrade → uninstall: everything an upgrade leaves in the binary
+// directory (the previous binary, the lock, a journal kept until SCM
+// confirms) is an entry uninstall removes.
+func TestWinUpgradeLeavesOnlyEntriesUninstallRemoves(t *testing.T) {
+	h := newWinHarness(t, buildA)
+	h.enroll(false)
+	h.serve("v1.1.0", buildN)
+	if code := h.run(h.server()); code != ExitOK {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	names := append(h.dir.names(), winLockName, journalName)
+	for _, n := range names {
+		if !service.InstallDirEntryOwned(n) {
+			t.Fatalf("upgrade leaves %q, which uninstall would refuse", n)
+		}
+	}
+	if !slices.Contains(names, winPrev) {
+		t.Fatalf("expected %s after an upgrade: %q", winPrev, names)
 	}
 }
 
