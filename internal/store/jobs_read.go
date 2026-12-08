@@ -235,6 +235,12 @@ func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobReco
 	if id.Valid {
 		job.RunnerID = &id.Int64
 	}
+	if JobNotStarted(job.Status) && started.Valid {
+		// GitHub's started_at = created_at on a waiting job is not a start
+		// (rows ingested before v16): no start, no queue time yet.
+		started.Valid = false
+		job.StartedAt = nil
+	}
 	if started.Valid && started.Int64 >= created {
 		queue := float64(started.Int64 - created)
 		job.QueueS = &queue

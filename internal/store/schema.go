@@ -388,4 +388,13 @@ CREATE TABLE github_runner_groups (
   groups_json      TEXT
 ) WITHOUT ROWID;
 `,
+	// v16 (SPEC.md §3.1): runs.jobs_read_at is when the poller last read a
+	// run's jobs from GitHub, so an open run GitHub shows unchanged can
+	// confirm its jobs without reading them again every cycle. GitHub sends
+	// started_at = created_at on a job no runner has started: never a start,
+	// so it is cleared on jobs still waiting.
+	`
+ALTER TABLE runs ADD COLUMN jobs_read_at INTEGER;
+UPDATE jobs SET started_at = NULL WHERE status IN ('queued', 'waiting', 'pending', 'requested');
+`,
 }
