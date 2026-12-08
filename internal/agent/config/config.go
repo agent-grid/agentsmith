@@ -8,11 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
-	"syscall"
-
-	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 const Removing = "removing"
@@ -63,60 +59,23 @@ type Observed struct {
 	ID   int64  `json:"github_runner_id,omitempty"`
 }
 
-func Home() (string, error) {
-	if path := os.Getenv("AGENTSMITH_HOME"); path != "" {
-		return filepath.Abs(path)
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".agentsmith"), nil
-}
-
-func EnsureHome(home string) error {
-	if err := MakePrivateDirs(home); err != nil {
-		return err
-	}
-	info, err := os.Lstat(home)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() || info.Mode().Perm() != 0700 {
-		return errors.New("agent home must be a directory with permissions 0700")
-	}
-	return nil
-}
-
-// MakePrivateDirs leaves existing parents alone and gives each new directory
-// mode 0700, even when the inherited umask masks owner permissions.
-func MakePrivateDirs(path string) error {
-	if info, err := os.Stat(path); err == nil && info.IsDir() {
-		return nil
-	}
-	parent := filepath.Dir(path)
-	if parent != path {
-		if err := MakePrivateDirs(parent); err != nil {
-			return err
-		}
-	}
-	if err := os.Mkdir(path, 0700); err != nil {
-		if info, statErr := os.Stat(path); errors.Is(err, os.ErrExist) && statErr == nil && info.IsDir() {
-			return nil
-		}
-		return err
-	}
-	return os.Chmod(path, 0700)
-}
-
 func Load(home string) (Config, error) {
 	cfg, _, err := LoadVersion(home)
 	return cfg, err
 }
 
 func LoadVersion(home string) (Config, os.FileInfo, error) {
+	dir, err := openStateDir(home, false)
+	if err != nil {
+		return Config{}, nil, err
+	}
+	defer dir.Close()
+	return dir.loadVersion()
+}
+
+func (dir *stateDir) loadVersion() (Config, os.FileInfo, error) {
 	var cfg Config
-	file, err := platform.OpenNoFollow(filepath.Join(home, "agent.json"), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	file, err := dir.openFile("agent.json")
 	if err != nil {
 		return cfg, nil, err
 	}
@@ -125,10 +84,10 @@ func LoadVersion(home string) (Config, os.FileInfo, error) {
 	if err != nil {
 		return cfg, nil, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() > 1<<20 {
-		return cfg, nil, errors.New("agent.json must be a regular file with permissions 0600 and at most 1 MiB")
+	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return cfg, nil, errors.New("agent.json must be a regular file of at most 1 MiB")
 	}
-	if err := SystemTrust().CheckInfo(file.Name(), info); err != nil {
+	if err := checkConfigFile(file.Name(), info); err != nil {
 		return cfg, nil, err
 	}
 	if err := json.NewDecoder(file).Decode(&cfg); err != nil {
@@ -152,56 +111,63 @@ func Update(home string, change func(*Config) error) error {
 }
 
 // Tx reads and writes agent.json while the config lock is held.
-type Tx struct{ home string }
+type Tx struct{ dir *stateDir }
 
 // Load reads agent.json.
-func (tx *Tx) Load() (Config, error) { return Load(tx.home) }
+func (tx *Tx) Load() (Config, error) {
+	cfg, _, err := tx.dir.loadVersion()
+	return cfg, err
+}
 
-// Save replaces agent.json atomically: a 0600 temp file, fsync, rename.
+// Save replaces agent.json atomically: a private temp file, fsync, rename.
 func (tx *Tx) Save(cfg Config) error {
-	file, err := os.CreateTemp(tx.home, ".agent-*.json")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	encoder := json.NewEncoder(file)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(cfg); err != nil {
-		file.Close()
-		return errors.New("could not encode agent.json")
-	}
-	if err := file.Sync(); err != nil {
-		file.Close()
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	return os.Rename(file.Name(), filepath.Join(tx.home, "agent.json"))
+	return tx.dir.replace("agent.json", ".agent-*.json", func(file *os.File) error {
+		encoder := json.NewEncoder(file)
+		encoder.SetIndent("", "  ")
+		if err := encoder.Encode(cfg); err != nil {
+			return errors.New("could not encode agent.json")
+		}
+		return nil
+	})
 }
 
 // Locked runs fn with the config lock (flock on .config.lock) held: the lock
 // that join, agent undrain, runner add and runner remove write under. A drain
 // stop takes it after the per-root lock, never the other way round.
 func Locked(home string, fn func(*Tx) error) error {
-	lock, err := Lock(home, "config", false)
+	dir, err := openStateDir(home, true)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.locked(fn)
+}
+
+func (dir *stateDir) locked(fn func(*Tx) error) error {
+	lock, err := dir.lock("config", false)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	return fn(&Tx{home: home})
+	return fn(&Tx{dir: dir})
 }
 
 // Lock releases the lock when its returned file is closed.
 func Lock(home, name string, nonblocking bool) (*os.File, error) {
-	if err := EnsureHome(home); err != nil {
-		return nil, err
-	}
-	file, err := platform.OpenNoFollow(filepath.Join(home, "."+name+".lock"), os.O_CREATE|os.O_RDWR|syscall.O_NONBLOCK, 0600)
+	dir, err := openStateDir(home, true)
 	if err != nil {
 		return nil, err
 	}
-	if err := platform.Lock(file, false, nonblocking); err != nil {
+	defer dir.Close()
+	return dir.lock(name, nonblocking)
+}
+
+func (dir *stateDir) lock(name string, nonblocking bool) (*os.File, error) {
+	file, err := dir.openLock("." + name + ".lock")
+	if err != nil {
+		return nil, err
+	}
+	if err := lockStateFile(file, nonblocking); err != nil {
 		file.Close()
 		return nil, fmt.Errorf("acquire %s lock: %w", name, err)
 	}

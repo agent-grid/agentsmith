@@ -5,11 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path/filepath"
-	"syscall"
 	"time"
-
-	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
 // Server states in agent.state (SPEC.md §9.1). StateStarting is written once
@@ -49,42 +45,44 @@ const stateFile = "agent.state"
 // maxStateSize bounds agent.state on read.
 const maxStateSize = 4 << 10
 
-// WriteState replaces agent.state atomically: a 0600 temp file in the home,
+// WriteState replaces agent.state atomically: a private temp file in the home,
 // fsync, rename.
 func WriteState(home string, state AgentState) error {
+	dir, err := openStateDir(home, false)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.writeState(state)
+}
+
+func (dir *stateDir) writeState(state AgentState) error {
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(home, ".agent-state-*")
-	if err != nil {
+	return dir.replace(stateFile, ".agent-state-*", func(file *os.File) error {
+		_, err := file.Write(append(data, '\n'))
 		return err
-	}
-	defer os.Remove(file.Name())
-	if err := file.Chmod(0600); err != nil {
-		file.Close()
-		return err
-	}
-	if _, err := file.Write(append(data, '\n')); err != nil {
-		file.Close()
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		file.Close()
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	return os.Rename(file.Name(), filepath.Join(home, stateFile))
+	})
 }
 
 // ReadState reads agent.state as untrusted input: no links followed, never
 // blocking on a FIFO, a regular file of at most 4 KiB. It returns the file's
-// owner so a privileged caller can require the service account.
+// Unix owner UID, or an unavailable UID on Windows after validating the
+// SID and DACL.
 func ReadState(home string) (AgentState, uint32, error) {
+	dir, err := openStateDir(home, false)
+	if err != nil {
+		return AgentState{}, 0, err
+	}
+	defer dir.Close()
+	return dir.readState()
+}
+
+func (dir *stateDir) readState() (AgentState, uint32, error) {
 	var state AgentState
-	file, err := platform.OpenNoFollow(filepath.Join(home, stateFile), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	file, err := dir.openFile(stateFile)
 	if err != nil {
 		return state, 0, err
 	}
@@ -93,9 +91,12 @@ func ReadState(home string) (AgentState, uint32, error) {
 	if err != nil {
 		return state, 0, err
 	}
-	uid, ok := platform.FileUID(info)
-	if !info.Mode().IsRegular() || !ok || info.Size() > maxStateSize {
+	if !info.Mode().IsRegular() || info.Size() > maxStateSize {
 		return state, 0, errors.New("agent.state must be a regular file of at most 4 KiB")
+	}
+	uid, err := stateOwner(file.Name(), info)
+	if err != nil {
+		return state, 0, err
 	}
 	if err := json.NewDecoder(io.LimitReader(file, maxStateSize)).Decode(&state); err != nil {
 		return AgentState{}, 0, errors.New("invalid agent.state")
