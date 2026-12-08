@@ -112,6 +112,18 @@ function New-ProtectedStage([string]$Path) {
     Assert-ProtectedInstallPath $Path
 }
 
+# An elevated prompt does not read the agent's state: the agent home belongs
+# to the service account, and an elevated `join` (or `join --check`) is
+# refused. So an existing service is never classified here. With a join token
+# the enrollment goes to the agent itself (`service enroll agent`), whose own
+# join leaves an agent already enrolled with this dashboard unchanged and
+# refuses one enrolled elsewhere. Without a token only the binary is upgraded.
+function Get-ExistingInstallPlan([bool]$ServiceExists, [bool]$HasToken) {
+    if (-not $ServiceExists) { return 'install' }
+    if ($HasToken) { return 'enroll' }
+    return 'upgrade'
+}
+
 function Quote-Argument([string]$Value) {
     # Quote for Windows CommandLineToArgvW, including trailing backslashes.
     $Value = [regex]::Replace($Value, '(\\*)"', '$1$1\"')
@@ -199,18 +211,19 @@ function Install-Agent {
             Assert-ProtectedInstallPath $install
             Assert-ProtectedInstallPath $executable
             $service = Get-Service -Name 'agentsmith-agent' -ErrorAction SilentlyContinue
-            if ($service) {
-                $step = 'check enrollment with the dashboard'
-                $state = & $executable join --check $origin @transportFlags
-                if ($LASTEXITCODE -ne 0) { return $LASTEXITCODE }
-                if ($state -ceq 'enrolled') {
+            $hasToken = [bool]$JoinTokenFile -or -not [string]::IsNullOrWhiteSpace($token)
+            switch (Get-ExistingInstallPlan ([bool]$service) $hasToken) {
+                'upgrade' {
+                    [Console]::WriteLine('No join token given: upgrading the installed agent only. To enroll it, run the installer again with a join token.')
+                    $step = 'upgrade the installed agent'
                     & $executable upgrade --server $origin @transportFlags | Out-Host
                     return $LASTEXITCODE
                 }
-                if ($state -cne 'none') {
-                    Fail-Usage 'the installed agent has an existing enrollment that needs manual repair'
+                'enroll' {
+                    $step = 'stop the agent service for enrollment'
+                    Stop-Service -Name 'agentsmith-agent' -ErrorAction Stop
+                    $action = 'enroll'
                 }
-                $action = 'enroll'
             }
         }
 
