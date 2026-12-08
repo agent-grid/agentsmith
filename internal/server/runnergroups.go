@@ -114,32 +114,6 @@ func (m groupMatcher) member(r runnerIdentity) runnerGroupMember {
 	return member
 }
 
-// resolveHint reads a flattened Windows service scope (`owner-repo`, never
-// a registration) the way job attribution does (unique_hints): a watched
-// owner's name stands for that owner, the one watched repo that flattens to
-// it for that repo (a candidate: loadFleet confirms it against GitHub's
-// runner list), and anything else, including a name that is both, is ""
-// (unknown).
-func (g runnerGroupsInventory) resolveHint(hint string) string {
-	hint = strings.ToLower(hint)
-	_, owner := g.watched[hint]
-	found := ""
-	if owner {
-		found = hint
-	}
-	for _, repos := range g.watched {
-		for _, r := range repos {
-			if strings.ReplaceAll(r, "/", "-") == hint {
-				if found != "" {
-					return ""
-				}
-				found = r
-			}
-		}
-	}
-	return found
-}
-
 func (s *Server) runnerGroupInventory(ctx context.Context, now time.Time) (runnerGroupsInventory, error) {
 	out := runnerGroupsInventory{options: []api.RunnerGroupOption{}, status: "unavailable"}
 	if s.Cfg.Demo {

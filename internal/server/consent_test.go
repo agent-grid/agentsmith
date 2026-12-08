@@ -359,3 +359,27 @@ func TestOneSuggestionEverywhereAndRolesFull(t *testing.T) {
 		t.Fatalf("409: %s", msg)
 	}
 }
+
+// Review round 2 on #275: a scope resolved from a flattened service hint is
+// a guess, so its machine is never suggested for consent (#205), even when
+// the resolved scope is a well-formed repo of the group's owner. The store
+// resolves hints only on Windows machines, which consent leaves out anyway;
+// this guards the rule itself.
+func TestConsentSkipsHintedRunner(t *testing.T) {
+	m := routeMachine{row: store.MachineRow{ID: "m1", DisplayName: "mini-1", Host: api.Host{OS: "darwin", Arch: "arm64", AgentVersion: api.Version}}, current: true,
+		runners: []routeRunner{{name: "r1", scope: "acme/web", listener: true, hinted: true}}}
+	calm := func(routeMachine) (pressureFacts, error) { return pressureFacts{codes: []string{}}, nil }
+	group := func() api.WaitingGroup {
+		return api.WaitingGroup{Repo: "acme/web", Cause: api.WaitingNoMatch, Labels: []string{"self-hosted", "macOS", "size-m"},
+			Ask: &api.WaitingAsk{OS: "macOS", Labels: []string{"size-m"}}}
+	}
+	ag := group()
+	if err := consentFor(&ag, []routeMachine{m}, nil, calm, okRole, nil); err != nil || ag.Consent != nil {
+		t.Fatalf("hinted runner: %v %+v", err, ag.Consent)
+	}
+	m.runners[0].hinted = false
+	ag = group()
+	if err := consentFor(&ag, []routeMachine{m}, nil, calm, okRole, nil); err != nil || len(ag.Consent) != 1 {
+		t.Fatalf("reported scope: %v %+v", err, ag.Consent)
+	}
+}

@@ -222,21 +222,42 @@ func TestWaitingFleetPagesSurviveBrokenAppRecord(t *testing.T) {
 	}
 }
 
-// A name that is both a watched owner and a watched repo's flattened slug
-// is ambiguous: unknown, never the owner.
-func TestResolveHint(t *testing.T) {
-	for _, c := range []struct {
-		watched map[string][]string
-		want    string
-	}{
-		{map[string][]string{"acme": {"acme/web"}}, "acme/web"},
-		{map[string][]string{"acme-web": {"acme-web/site"}}, "acme-web"},
-		{map[string][]string{"acme": {"acme/web"}, "acme-web": {"acme-web/site"}}, ""},
-		{map[string][]string{"acme": {"acme/web-x"}, "acme-web": nil}, "acme-web"},
-		{map[string][]string{"beta": {"beta/x"}}, ""},
-	} {
-		if got := (runnerGroupsInventory{watched: c.watched}).resolveHint("ACME-web"); got != c.want {
-			t.Errorf("%v: %q, want %q", c.watched, got, c.want)
+// Review round 2 on #275: routing uses the store's hint resolution, not a
+// weaker one. Two Windows machines reporting the same hinted name, or a
+// GitHub row 30 days old, give no certain runner.
+func TestWaitingServiceHintStrictResolution(t *testing.T) {
+	f := newOrgBusyFixture(t, true)
+	now := f.e.now()
+	if _, err := f.e.st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, workflow_name, name, status, created_at, labels_json, synced_at)
+		VALUES (790, 1, 'acme/web', 'CI', 'win', 'queued', ?, '["self-hosted","Windows"]', ?)`, now.Add(-5*time.Minute).Unix(), now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	ghRow := func(seen time.Time) {
+		t.Helper()
+		if _, err := f.e.st.DB.Exec(`INSERT OR REPLACE INTO gh_runners (repo, id, name, os, status, busy, labels_json, seen_at)
+			VALUES ('acme/web', 301, 'win-1-a', 'windows', 'online', 0, '["self-hosted","Windows","X64"]', ?)`, seen.Unix()); err != nil {
+			t.Fatal(err)
 		}
+	}
+	certain := func() int { t.Helper(); return waitGroup(t, f.e, "self-hosted", "Windows").Eligible }
+
+	ghRow(now.Add(-30 * 24 * time.Hour))
+	if n := certain(); n != 0 {
+		t.Fatalf("stale GitHub row: %d certain", n)
+	}
+	// A second Windows machine reports the same hinted name.
+	twin := f.e.mustEnroll()
+	h := testHost("win-2")
+	h.OS, h.Arch = "windows", "amd64"
+	if code, out := f.e.heartbeat(twin.AgentToken, api.Heartbeat{SentAt: now, Host: h, RunnersOK: true, Runners: []api.RunnerState{
+		{RootHash: "f00000000001", Name: "win-1-a", IdentitySource: "service", ServiceScopeHint: "acme-web", Listener: true}}}); code != http.StatusOK {
+		t.Fatalf("heartbeat: %d %s", code, out)
+	}
+	if n := certain(); n != 0 {
+		t.Fatalf("two machines, stale row: %d certain", n)
+	}
+	ghRow(now)
+	if n := certain(); n != 0 {
+		t.Fatalf("two machines, fresh row: %d certain", n)
 	}
 }

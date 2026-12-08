@@ -40,7 +40,7 @@ type routeRunner struct {
 	scope string
 	org   bool // owner-scoped: an org runner (set by forRepo)
 	// hinted: scope was resolved from a flattened Windows service hint
-	// (resolveHint), not reported as a registration.
+	// (ResolvedWindowsRunners), not reported as a registration.
 	hinted   bool
 	managed  bool
 	listener bool
@@ -83,7 +83,8 @@ func defaultRunnerLabels(h api.Host) []string {
 // an org runner's from its runner group membership (SPEC.md §7.3's
 // matcher), which GitHub's repo lists never include; otherwise the
 // snapshot's plus the defaults. A flattened Windows service scope is
-// resolved (resolveHint), never kept as a registration. unplaced holds, per
+// resolved by the store (ResolvedWindowsRunners), never kept as a
+// registration. unplaced holds, per
 // repo read, the labels of GitHub-listed runners no machine reports.
 func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachine, map[string][][]string, error) {
 	machines, err := s.Store.ListMachines(ctx)
@@ -118,10 +119,17 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 		}
 	}
 	match := groups.matcher(ids)
+	// A flattened Windows service hint is never a registration: its repo is
+	// the store's resolution (the Runner labels page's and job
+	// attribution's), else unknown.
+	resolved, err := s.Store.ResolvedWindowsRunners(ctx, now)
+	if err != nil {
+		return nil, nil, err
+	}
 	hinted := make([]bool, len(snap))
-	for i := range snap {
-		if snap[i].ServiceHint != "" {
-			snap[i].Scope, hinted[i] = groups.resolveHint(snap[i].ServiceHint), true
+	for i, r := range snap {
+		if r.ServiceHint != "" {
+			snap[i].Scope, hinted[i] = resolved[[2]string{r.MachineID, r.RootHash}], true
 		}
 	}
 	if ghRepos == nil {
@@ -133,7 +141,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 			}
 		}
 	}
-	// A hint's repo is read too, to confirm it (below).
+	// A resolved hint's repo is read too, for its labels.
 	for i, r := range snap {
 		if k := strings.ToLower(r.Scope); hinted[i] && strings.Contains(k, "/") && !slices.ContainsFunc(ghRepos, func(x string) bool { return strings.EqualFold(x, k) }) {
 			ghRepos = append(ghRepos, k)
@@ -150,16 +158,6 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 			byName[strings.ToLower(g.Name)] = g
 		}
 		gh[strings.ToLower(repo)] = byName
-	}
-	// A hint resolves to a repo only when GitHub's runner list for that repo
-	// names the runner, as on the Runner labels page; else the registration
-	// is unknown, never a certain runner.
-	for i, r := range snap {
-		if k := strings.ToLower(r.Scope); hinted[i] && strings.Contains(k, "/") {
-			if _, ok := gh[k][strings.ToLower(r.Name)]; !ok {
-				snap[i].Scope = ""
-			}
-		}
 	}
 	byMachine := map[string][]int{} // machine id → indexes in snap
 	for i, r := range snap {
