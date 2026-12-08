@@ -105,3 +105,36 @@ func TestSCMProfileRetryStopsWhenProfileUnloads(t *testing.T) {
 		t.Fatalf("got %d attempts and waits %v, want 4 attempts and %v", attempts, waits, want)
 	}
 }
+
+// A leftover that is not a busy profile (a foreign entry, a reparse point,
+// an ACL that fails the checks) is listed, keeps the record, and exits 1
+// without waiting or asking for a reboot.
+func TestSCMUninstallOtherLeftoverKeepsRecordAndExits1(t *testing.T) {
+	var calls []string
+	step := func(name string, err error) func() error {
+		return func() error {
+			calls = append(calls, name)
+			return err
+		}
+	}
+	cleanup := scmCleanup{
+		removeRights: step("rights", nil), removeAccount: step("account", nil), removeProfile: step("profile", nil),
+		removeHome:   step("home", errors.New(`unowned entry "notes.txt"`)),
+		removeBinary: step("binary", nil), finish: step("record", nil),
+		profileBusy: func(error) bool { return false },
+		now:         func() time.Time { return time.Unix(0, 0) },
+		wait:        func(time.Duration) { t.Fatal("waited without a busy profile") },
+	}
+	err := cleanup.run()
+	if cliutil.Code(err) != cliutil.Failure || strings.Contains(err.Error(), "Reboot") {
+		t.Fatalf("other leftover: %v (code %d)", err, cliutil.Code(err))
+	}
+	for _, want := range []string{"agent home", "notes.txt", "installation record", "agentsmith service uninstall agent"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q is missing %q", err, want)
+		}
+	}
+	if want := []string{"rights", "account", "profile", "home", "binary"}; !slices.Equal(calls, want) {
+		t.Fatalf("calls = %v, want %v (the record stays)", calls, want)
+	}
+}
