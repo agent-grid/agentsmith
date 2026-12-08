@@ -96,16 +96,34 @@ func TestWindowsTrustAncestorWalk(t *testing.T) {
 	}
 }
 
+// The create exception covers only directories above the tree (SPEC.md
+// §3.6). For the default home the tree is the machine directory,
+// %ProgramData%\agentsmith, so it is strict like the home below it; an
+// AGENTSMITH_HOME override is its own tree.
 func TestWindowsCreateExceptionLocation(t *testing.T) {
 	home := []string{`C:\`, `C:\ProgramData`, `C:\ProgramData\agentsmith`, `C:\ProgramData\agentsmith\agent`}
-	for _, path := range []string{`c:\`, home[1], home[2]} {
-		if !aboveWindowsHome(path, home) {
+	tree := windowsExceptionTree(home, false)
+	for _, path := range []string{`c:\`, home[1]} {
+		if !aboveWindowsHome(path, tree) {
 			t.Errorf("excluded ancestor %q", path)
 		}
 	}
-	for _, path := range []string{home[3], home[3] + `\cache`, `C:\Other`, `C:\programdata`, `D:\`} {
-		if aboveWindowsHome(path, home) {
+	for _, path := range []string{home[2], home[3], home[3] + `\cache`, `C:\Other`, `C:\programdata`, `D:\`} {
+		if aboveWindowsHome(path, tree) {
 			t.Errorf("allowed create exception outside the strict ancestry at %q", path)
+		}
+	}
+
+	override := []string{`C:\`, `C:\ProgramData`, `C:\ProgramData\custom-agent`}
+	tree = windowsExceptionTree(override, true)
+	for _, path := range []string{`C:\`, override[1]} {
+		if !aboveWindowsHome(path, tree) {
+			t.Errorf("override: excluded ancestor %q", path)
+		}
+	}
+	for _, path := range []string{override[2], override[2] + `\cache`} {
+		if aboveWindowsHome(path, tree) {
+			t.Errorf("override: allowed create exception at or below the home %q", path)
 		}
 	}
 }

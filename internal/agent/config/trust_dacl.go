@@ -86,10 +86,24 @@ func walkWindowsTrust(paths []string, agent string, inspect func(string, bool) (
 	return nil
 }
 
-// Compare subpaths exactly because Windows directories can opt into
-// case-sensitive lookup. The drive letter itself is case-insensitive.
-func aboveWindowsHome(path string, homePaths []string) bool {
-	for _, ancestor := range homePaths[:len(homePaths)-1] {
+// windowsExceptionTree returns the components of the tree whose strict
+// ancestors get the create exception (SPEC.md §3.6: never at or below the
+// tree's root). The default home's tree is the machine directory,
+// %ProgramData%\agentsmith, which holds provision.json beside agent\, so it is
+// checked strictly too. An AGENTSMITH_HOME override is its own tree.
+func windowsExceptionTree(homePaths []string, override bool) []string {
+	if override || len(homePaths) < 2 {
+		return homePaths
+	}
+	return homePaths[:len(homePaths)-1]
+}
+
+// aboveWindowsHome reports whether path is strictly above the tree's root,
+// the last of treePaths. Compare subpaths exactly because Windows
+// directories can opt into case-sensitive lookup. The drive letter itself is
+// case-insensitive.
+func aboveWindowsHome(path string, treePaths []string) bool {
+	for _, ancestor := range treePaths[:len(treePaths)-1] {
 		if strings.EqualFold(path[:2], ancestor[:2]) && path[2:] == ancestor[2:] {
 			return true
 		}

@@ -121,7 +121,8 @@ func windowsHomeAncestors() (func(string) bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	return func(path string) bool { return aboveWindowsHome(path, paths) }, nil
+	tree := windowsExceptionTree(paths, os.Getenv("AGENTSMITH_HOME") != "")
+	return func(path string) bool { return aboveWindowsHome(path, tree) }, nil
 }
 
 // Use ordinary drive-absolute paths. UNC, device and alternate stream
