@@ -330,6 +330,8 @@ type winHarness struct {
 	noService bool
 	opened    int // OpenService calls
 	killed    []int
+	openErr   error  // OpenProcess fails
+	afterOpen func() // runs between OpenProcess and SCM's second answer
 	now       time.Time
 	srv       *httptest.Server
 	manifest  api.Manifest
@@ -441,14 +443,15 @@ func (h *winHarness) env() *WinEnv {
 			p, ok := h.scm.exe[pid]
 			return p, ok
 		},
-		Terminate: func(pid int) error {
-			h.killed = append(h.killed, pid)
-			h.scm.mu.Lock()
-			defer h.scm.mu.Unlock()
-			if pid == h.scm.pid {
-				h.scm.exitLocked()
+		OpenProcess: func(pid int) (winProcess, error) {
+			if h.openErr != nil {
+				return nil, h.openErr
 			}
-			return nil
+			p := &fakeProc{h: h, pid: pid}
+			if h.afterOpen != nil {
+				h.afterOpen()
+			}
+			return p, nil
 		},
 		Hook:           func(step string) error { return h.callHook(step) },
 		Now:            func() time.Time { return h.now },
@@ -498,3 +501,29 @@ func (h *winHarness) assertRunnerUntouched() {
 		h.t.Fatalf("the runner process was touched: killed %v", h.killed)
 	}
 }
+
+// fakeProc is a process held by handle in the fake.
+type fakeProc struct {
+	h   *winHarness
+	pid int
+}
+
+func (p *fakeProc) Exited() bool {
+	p.h.scm.mu.Lock()
+	defer p.h.scm.mu.Unlock()
+	return !p.h.scm.alive[p.pid]
+}
+
+func (p *fakeProc) Terminate() error {
+	p.h.killed = append(p.h.killed, p.pid)
+	p.h.scm.mu.Lock()
+	defer p.h.scm.mu.Unlock()
+	if p.pid == p.h.scm.pid {
+		p.h.scm.exitLocked()
+	} else {
+		p.h.scm.alive[p.pid] = false
+	}
+	return nil
+}
+
+func (p *fakeProc) Close() {}

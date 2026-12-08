@@ -61,7 +61,7 @@ func DefaultWinEnv(stdout, stderr io.Writer) (*WinEnv, error) {
 		HTTP:        httpClient,
 		Alive:       aliveWin,
 		ProcExe:     procExeWin,
-		Terminate:   terminateWin,
+		OpenProcess: openProcessWin,
 		Now:         time.Now, Sleep: time.Sleep,
 		StopTimeout: 30 * time.Second, ConfirmTimeout: 60 * time.Second,
 		Out: stdout, Err: stderr,
@@ -633,11 +633,23 @@ func procExeWin(pid int) (string, bool) {
 	return windows.UTF16ToString(buf[:n]), true
 }
 
-func terminateWin(pid int) error {
-	h, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, uint32(pid))
+// winProc is a process held by handle: its pid cannot be reused while the
+// handle is open.
+type winProc struct{ h windows.Handle }
+
+func openProcessWin(pid int) (winProcess, error) {
+	h, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer windows.CloseHandle(h)
-	return windows.TerminateProcess(h, 1)
+	return &winProc{h: h}, nil
 }
+
+func (p *winProc) Exited() bool {
+	ev, err := windows.WaitForSingleObject(p.h, 0)
+	return err != nil || ev != uint32(windows.WAIT_TIMEOUT)
+}
+
+func (p *winProc) Terminate() error { return windows.TerminateProcess(p.h, 1) }
+
+func (p *winProc) Close() { windows.CloseHandle(p.h) }

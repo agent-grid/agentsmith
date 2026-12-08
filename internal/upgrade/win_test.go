@@ -274,6 +274,44 @@ func TestWinForcedStopEndsOnlyTheAgent(t *testing.T) {
 	h.assertRunnerUntouched()
 }
 
+// A hung stop is forced only through a handle that was pinned while SCM
+// still reported that pid for the service. When the pid cannot be pinned, or
+// SCM no longer reports it once the handle is open (the agent exited and the
+// number may now be someone else's), nothing is ended.
+func TestWinForcedStopNeedsAPinnedProcess(t *testing.T) {
+	for name, setup := range map[string]func(h *winHarness){
+		"open refused": func(h *winHarness) { h.openErr = errors.New("access denied") },
+		"pid moved on": func(h *winHarness) {
+			h.afterOpen = func() {
+				h.afterOpen = nil // only the first restart races
+				h.scm.mu.Lock()
+				defer h.scm.mu.Unlock()
+				h.scm.alive[h.scm.pid] = false
+				h.scm.pid = 999 // SCM no longer reports the pinned number
+				h.scm.alive[999] = true
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newWinHarness(t, buildA)
+			h.enroll(false)
+			h.serve("v1.1.0", buildN)
+			h.scm.stopHangs = true
+			agentPID := h.scm.pid
+			setup(h)
+			if code := h.run(h.server()); code == ExitOK {
+				t.Fatalf("a stop that could not be forced reported success: %s", h.out.String())
+			}
+			// Only a pid SCM reported while it was pinned may be ended
+			// (here: the restore's restart of pid 999, which SCM owns).
+			if slices.Contains(h.killed, agentPID) || h.openErr != nil && len(h.killed) != 0 {
+				t.Fatalf("ended %v without a pinned agent process (agent pid %d)", h.killed, agentPID)
+			}
+			h.assertRunnerUntouched()
+		})
+	}
+}
+
 func TestWinPreflight(t *testing.T) {
 	for name, tc := range map[string]struct {
 		cfg  winServiceConfig

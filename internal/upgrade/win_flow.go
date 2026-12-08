@@ -154,15 +154,25 @@ type WinEnv struct {
 	Alive     func(pid int) bool
 	// ProcExe is the image path of pid.
 	ProcExe func(pid int) (string, bool)
-	// Terminate ends one process: the agent's own, reported by SCM, when it
-	// did not stop in time. Never a runner.
-	Terminate      func(pid int) error
+	// OpenProcess opens pid for a later forced stop. While the handle is
+	// open Windows cannot reuse the pid, so what it ends is the process that
+	// was open, never a later one with the same number.
+	OpenProcess    func(pid int) (winProcess, error)
 	Hook           func(step string) error // crash injection in tests
 	Now            func() time.Time
 	Sleep          func(time.Duration)
 	StopTimeout    time.Duration
 	ConfirmTimeout time.Duration
 	Out, Err       io.Writer
+}
+
+// winProcess is one process, held by handle.
+type winProcess interface {
+	Exited() bool
+	// Terminate ends this process: the agent's own, when it did not stop in
+	// time. Never a runner.
+	Terminate() error
+	Close()
 }
 
 // winJoin joins Windows path parts with a backslash on every platform, so the
@@ -611,35 +621,57 @@ func (r *winRun) confirmDisk(want, note string) int {
 
 // restartService stops the agent service through SCM, waits until SCM
 // reports it stopped, and starts it. It controls the agentsmith-agent service
-// only. When the agent does not stop within StopTimeout, its own process (the
-// pid SCM reports for the service) is ended, as systemd and launchd force a
-// stop; runners are never signalled or ended.
-func (r *winRun) restartService() (oldPID int, forced bool, err error) {
+// only. When the agent does not stop within StopTimeout, its own process is
+// ended, as systemd and launchd force a stop; runners are never signalled or
+// ended. That process is pinned by handle before the stop, and only while SCM
+// still reports it as the service's process: a pid that cannot be pinned is
+// never ended, and neither is anything after the run was cancelled.
+// old, when not nil, is the pinned process; the caller closes it.
+func (r *winRun) restartService() (old winProcess, oldPID int, forced bool, err error) {
 	st, err := r.svc.Status()
 	if err != nil {
-		return 0, false, fmt.Errorf("could not query the %s service", WinServiceName)
+		return nil, 0, false, fmt.Errorf("could not query the %s service", WinServiceName)
 	}
 	oldPID = st.PID
 	if st.State != winStopped {
+		old = r.pinServiceProcess(st.PID)
 		if st.State != winStopPending {
 			if err := r.svc.Stop(); err != nil {
-				return oldPID, false, fmt.Errorf("could not stop the %s service", WinServiceName)
+				return old, oldPID, false, fmt.Errorf("could not stop the %s service", WinServiceName)
 			}
 		}
 		stopped := r.waitStopped(r.env.StopTimeout)
-		if !stopped && oldPID > 0 {
+		if !stopped && old != nil && r.ctx.Err() == nil && !old.Exited() {
 			forced = true
-			_ = r.env.Terminate(oldPID)
+			_ = old.Terminate()
 			stopped = r.waitStopped(10 * time.Second)
 		}
 		if !stopped {
-			return oldPID, forced, fmt.Errorf("the %s service did not stop", WinServiceName)
+			return old, oldPID, forced, fmt.Errorf("the %s service did not stop", WinServiceName)
 		}
 	}
 	if err := r.svc.Start(); err != nil {
-		return oldPID, forced, fmt.Errorf("could not start the %s service", WinServiceName)
+		return old, oldPID, forced, fmt.Errorf("could not start the %s service", WinServiceName)
 	}
-	return oldPID, forced, nil
+	return old, oldPID, forced, nil
+}
+
+// pinServiceProcess opens pid, then asks SCM again: the handle is kept only
+// when SCM still reports pid for the service and the process has not exited,
+// so the handle is the service's process and not a reuse of its number.
+func (r *winRun) pinServiceProcess(pid int) winProcess {
+	if pid <= 0 || r.env.OpenProcess == nil {
+		return nil
+	}
+	p, err := r.env.OpenProcess(pid)
+	if err != nil {
+		return nil
+	}
+	if st, err := r.svc.Status(); err != nil || st.PID != pid || st.State == winStopped || p.Exited() {
+		p.Close()
+		return nil
+	}
+	return p
 }
 
 func (r *winRun) waitStopped(timeout time.Duration) bool {
@@ -665,7 +697,16 @@ func (r *winRun) restartAndConfirm(want, wantVersion string) int {
 		r.fail(ExitUnconfirmed, "%v; the agent was not restarted", err)
 		return ExitUnconfirmed
 	}
-	oldPID, forced, err := r.restartService()
+	old, oldPID, forced, err := r.restartService()
+	if old != nil {
+		defer old.Close()
+	}
+	oldGone := func() bool {
+		if old != nil {
+			return old.Exited()
+		}
+		return oldPID <= 0 || !r.env.Alive(oldPID)
+	}
 	if forced {
 		r.say("the agent did not stop within %s; its process was ended (runners are not affected)", r.env.StopTimeout)
 	}
@@ -677,7 +718,7 @@ func (r *winRun) restartAndConfirm(want, wantVersion string) int {
 	deadline := r.env.Now().Add(r.env.ConfirmTimeout)
 	for {
 		st, err := r.svc.Status()
-		if err == nil && st.State == winRunning && st.PID > 0 && st.PID != oldPID && (oldPID <= 0 || !r.env.Alive(oldPID)) {
+		if err == nil && st.State == winRunning && st.PID > 0 && st.PID != oldPID && oldGone() {
 			exeOK := true
 			if exe, ok := r.env.ProcExe(st.PID); ok {
 				exeOK = winSamePath(exe, r.binary)

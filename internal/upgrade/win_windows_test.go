@@ -193,11 +193,19 @@ func TestWinRealRunningImage(t *testing.T) {
 	if exe, ok := procExeWin(cmd.Process.Pid); ok {
 		t.Logf("image path after the rename: %s", exe)
 	}
-	if err := terminateWin(cmd.Process.Pid); err != nil {
+	proc, err := openProcessWin(cmd.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proc.Close()
+	if proc.Exited() {
+		t.Fatal("the running helper reports exited")
+	}
+	if err := proc.Terminate(); err != nil {
 		t.Fatal(err)
 	}
 	cmd.Wait()
-	if aliveWin(cmd.Process.Pid) {
+	if !proc.Exited() || aliveWin(cmd.Process.Pid) {
 		t.Fatal("terminated helper still alive")
 	}
 }
