@@ -1133,8 +1133,8 @@ type Job struct {
 	// attempt of its run when the run was re-run. It keeps the original's
 	// runner and times, so it is a later attempt that started before it was
 	// created (run_attempt > 1 AND started_at < created_at), and it never ran
-	// again. Copies are listed but left out of
-	// every statistic, like skipped jobs (SPEC.md §6 "Re-run copies").
+	// again. Copies are listed but left out of every statistic, like skipped
+	// jobs (SPEC.md §6 "Re-run copies").
 	Copied bool `json:"copied,omitempty"`
 }
 

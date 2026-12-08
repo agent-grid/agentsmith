@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"testing"
@@ -322,5 +323,46 @@ func TestRerunCopyNeedsLaterAttempt(t *testing.T) {
 	decodeEndpoint(t, request("/api/ui/overview?window=1h"), &ov)
 	if j := ov.Jobs; j.Count != 4 || !near(j.Minutes, 680.0/60) {
 		t.Errorf("jobs = count %d minutes %v, want 4 and %v", j.Count, j.Minutes, 680.0/60)
+	}
+}
+
+// The busiest job's labels and run link come from its latest real run, not
+// from a newer copy. Run 40 ran Deploy first; run 50 ran it later with new
+// labels; then run 40 was re-run, copying the old Deploy as the newest row.
+func TestRerunCopiesBusiestJobLatestRun(t *testing.T) {
+	s := jobTestServer(t, true)
+	ctx := t.Context()
+	now := s.Now()
+	at := func(t time.Time, s int) *time.Time { v := t.Add(time.Duration(s) * time.Second); return &v }
+	cA, cB, cCopy := now.Add(-3*time.Hour), now.Add(-2*time.Hour), now.Add(-1*time.Hour)
+	deploy := func(id int64, attempt int, created time.Time, started time.Time, labels []string) github.Job {
+		return github.Job{ID: id, Attempt: attempt, Name: "Deploy", Created: created, Status: "completed", Conclusion: "success",
+			Labels: labels, Started: at(started, 10), Completed: at(started, 70)}
+	}
+	for _, r := range []struct {
+		id      int64
+		attempt int
+		updated time.Time
+		job     github.Job
+	}{
+		{40, 1, cA, deploy(41, 1, cA, cA, []string{"self-hosted", "old"})},
+		{50, 1, cB, deploy(51, 1, cB, cB, []string{"self-hosted", "new"})},
+		{40, 2, cCopy, deploy(42, 2, cCopy, cA, []string{"self-hosted", "old"})},
+	} {
+		run := github.Run{ID: r.id, Name: "Ship", Branch: "main", Event: "push", Created: r.updated, Updated: r.updated.Add(5 * time.Minute),
+			Status: "completed", Conclusion: "success", Attempt: r.attempt, URL: fmt.Sprintf("https://github.com/acme/web/actions/runs/%d", r.id)}
+		if err := s.Store.UpsertPollRun(ctx, "acme/web", run); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Store.SavePollJobs(ctx, "acme/web", run, []github.Job{r.job}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := s.Store.BusiestJob(ctx, "acme/web", now.Add(-24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b == nil || b.Job != "Deploy" || b.URL != "https://github.com/acme/web/actions/runs/50" || !slices.Equal(b.Labels, []string{"self-hosted", "new"}) {
+		t.Fatalf("busiest = %+v, want Deploy from run 50 with labels [self-hosted new]", b)
 	}
 }
