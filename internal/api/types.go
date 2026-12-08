@@ -1615,7 +1615,9 @@ type GitHubRepo struct {
 
 // GitHubRepoList answers GET /api/ui/github/repos (no-store). Error codes:
 // no_installations, incomplete, sso_required, forbidden, suspended,
-// rate_limited, reconnect_needed, not_connected, unavailable.
+// rate_limited, reconnect_needed, not_connected, unavailable. rate_limited
+// (GitHub's own limit) comes with the last complete listing as Items and
+// Incomplete set.
 type GitHubRepoList struct {
 	Items      []GitHubRepo `json:"items"`
 	Incomplete bool         `json:"incomplete,omitempty"`

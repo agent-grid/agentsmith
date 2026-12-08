@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/github"
@@ -12,6 +13,34 @@ import (
 
 const hourlyGitHubRequests = 1200
 const githubRateReserve = 1000
+
+// etagCacheBytes bounds the bodies kept for conditional GitHub reads.
+const etagCacheBytes = 32 << 20
+
+// budgetWindow is how long a request counts against the hourly budget.
+const budgetWindow = 61 * time.Minute
+
+// resumeHeadroom is how much of the hourly budget must have expired before a
+// budget pause ends: a quarter. Resuming as soon as one minute bucket expired
+// spent that bucket on a partial cycle and paused again (#263).
+func resumeHeadroom(limit int) int { return max(1, limit/4) }
+
+// pacedDelay spreads a cycle's requests at the sustainable rate (limit per
+// hour), so a busy queue slows the poller down well before the hard stop.
+// Requests GitHub answered 304 are not in spent; the poll interval still
+// applies to them.
+func pacedDelay(interval time.Duration, spent, limit int) time.Duration {
+	return max(interval, time.Duration(spent)*time.Hour/time.Duration(max(limit, 1)))
+}
+
+// optionalCap scales a per-cycle cap on optional work (open-run refreshes
+// outside the live listing, backfill) down linearly once half of the hourly
+// budget is in use, reaching floor at the limit, so the live part of a
+// cycle keeps fitting.
+func optionalCap(base, used, limit, floor int) int {
+	half := max(limit/2, 1)
+	return max(floor, base*min(half, max(limit-used, 0))/half)
+}
 
 type githubBudget struct {
 	Minutes           map[int64]int
@@ -21,6 +50,9 @@ type githubBudget struct {
 	RetryAt           time.Time
 	RetryReason       string
 	SecondaryFailures int
+	// PausedUntil holds a budget pause until resumeHeadroom requests have
+	// expired from the window, so one expired minute does not end it.
+	PausedUntil time.Time
 }
 
 type githubPause struct {
@@ -58,12 +90,24 @@ func (s *Server) editGitHubBudget(ctx context.Context, key string, edit func(*gi
 	return s.Store.PutState(ctx, key, budget)
 }
 
-func (s *Server) configureGitHubBudget(client *github.Client, key string, onRequest func()) {
+// configureGitHubBudget counts the client's requests against key's budget.
+// onRequest gets +1 for each request sent and -1 when GitHub answers 304
+// (not counted, SPEC.md §3.1). With pollBudget false (repo discovery) only
+// GitHub's own limits pause the client: Retry-After, a secondary-limit
+// backoff and the reserve; the requests still count for the poller.
+func (s *Server) configureGitHubBudget(client *github.Client, key string, pollBudget bool, onRequest func(int)) {
+	client.ETags, client.ETagKey = s.jobs.etags, key
 	client.BeforeRequest = func(ctx context.Context) error {
+		var pause *githubPause
 		err := s.editGitHubBudget(ctx, key, func(b *githubBudget) error {
 			now := s.Now().UTC()
-			if pause := b.pause(now, s.jobs.requestLimit); pause != nil {
-				return pause
+			pause = b.limitPause(now)
+			if pause == nil && pollBudget {
+				pause = b.pause(now, s.jobs.requestLimit)
+			}
+			if pause != nil {
+				// Save the pause (PausedUntil) without counting a request.
+				return nil
 			}
 			if b.Minutes == nil {
 				b.Minutes = make(map[int64]int)
@@ -77,14 +121,26 @@ func (s *Server) configureGitHubBudget(client *github.Client, key string, onRequ
 			}
 			return nil
 		})
-		if err == nil && onRequest != nil {
-			onRequest()
+		if err != nil {
+			return err
 		}
-		return err
+		if pause != nil {
+			return pause
+		}
+		if onRequest != nil {
+			onRequest(1)
+		}
+		return nil
 	}
 	client.AfterResponse = func(ctx context.Context, rate github.Rate, failure *github.HTTPError) error {
 		return s.editGitHubBudget(ctx, key, func(b *githubBudget) error {
 			now := s.Now().UTC()
+			if rate.NotModified {
+				b.refund(now)
+				if onRequest != nil {
+					onRequest(-1)
+				}
+			}
 			b.observeRate(now, rate)
 			if failure == nil {
 				return nil
@@ -128,7 +184,30 @@ func (b *githubBudget) observeRate(now time.Time, rate github.Rate) {
 	}
 }
 
-func (b *githubBudget) pause(now time.Time, limit int) *githubPause {
+// refund takes back a request GitHub answered 304: it was reserved before
+// sending but counts neither here nor against GitHub's primary limit.
+func (b *githubBudget) refund(now time.Time) {
+	minute := now.Truncate(time.Minute).Unix()
+	if b.Minutes[minute] == 0 {
+		// The request was reserved in an earlier minute: take the newest.
+		minute = 0
+		for m, n := range b.Minutes {
+			if n > 0 && m > minute {
+				minute = m
+			}
+		}
+	}
+	if b.Minutes[minute] > 0 {
+		b.Minutes[minute]--
+	}
+	if b.Remaining != nil {
+		*b.Remaining++
+	}
+}
+
+// limitPause is a pause GitHub asked for: Retry-After, a secondary-limit
+// backoff, or the primary limit down to the reserve until its reset.
+func (b *githubBudget) limitPause(now time.Time) *githubPause {
 	if b.RetryAt.After(now) {
 		return &githubPause{b.RetryAt, b.RetryReason}
 	}
@@ -138,23 +217,48 @@ func (b *githubBudget) pause(now time.Time, limit int) *githubPause {
 	if b.Remaining != nil && *b.Remaining <= githubRateReserve {
 		return &githubPause{b.Reset, "request budget reached (GitHub reserve)"}
 	}
+	return nil
+}
+
+// used is the number of requests counted in the rolling window.
+func (b *githubBudget) used(now time.Time) int {
 	count := 0
-	oldest := now
 	for minute, n := range b.Minutes {
-		start := time.Unix(minute, 0).UTC()
-		if !start.Add(61 * time.Minute).After(now) {
+		if !time.Unix(minute, 0).Add(budgetWindow).After(now) {
 			delete(b.Minutes, minute)
 			continue
 		}
 		count += n
-		if start.Before(oldest) {
-			oldest = start
+	}
+	return count
+}
+
+func (b *githubBudget) pause(now time.Time, limit int) *githubPause {
+	if pause := b.limitPause(now); pause != nil {
+		return pause
+	}
+	if b.PausedUntil.After(now) {
+		return &githubPause{b.PausedUntil, "request budget reached"}
+	}
+	count := b.used(now)
+	if count < limit {
+		return nil
+	}
+	// Resume once enough buckets expired to leave resumeHeadroom free.
+	need := count - limit + resumeHeadroom(limit)
+	minutes := make([]int64, 0, len(b.Minutes))
+	for minute := range b.Minutes {
+		minutes = append(minutes, minute)
+	}
+	slices.Sort(minutes)
+	for _, minute := range minutes {
+		need -= b.Minutes[minute]
+		b.PausedUntil = time.Unix(minute, 0).UTC().Add(budgetWindow)
+		if need <= 0 {
+			break
 		}
 	}
-	if count >= limit {
-		return &githubPause{oldest.Add(61 * time.Minute), "request budget reached"}
-	}
-	return nil
+	return &githubPause{b.PausedUntil, "request budget reached"}
 }
 
 func maxTime(a, b time.Time) time.Time {

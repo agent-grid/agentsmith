@@ -45,7 +45,7 @@ const REPO_ERRORS = {
   sso_required: 'An org needs SSO authorization for this app.',
   forbidden: 'GitHub refused the listing.',
   suspended: 'The installation is suspended.',
-  rate_limited: 'GitHub rate limit reached. Retry later.',
+  rate_limited: 'GitHub rate limit reached. The list may be incomplete; retry later.',
   reconnect_needed: 'Reconnect GitHub to list repos.',
   not_connected: 'Not connected.',
   unavailable: 'Could not reach GitHub.',

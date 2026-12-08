@@ -90,8 +90,13 @@ func (s *Server) refreshRunnerGroups(ctx context.Context, client *github.Client,
 		}
 		// A shared quota pause applies to all owners. The last complete
 		// snapshots for owners we didn't reach will age out normally.
-		budget, err := s.readGitHubBudget(ctx, cred.BudgetKey)
-		if err != nil || budget.pause(s.Now(), s.jobs.requestLimit) != nil {
+		// An edit, so a pause that starts here keeps its resume time.
+		var pause *githubPause
+		err = s.editGitHubBudget(ctx, cred.BudgetKey, func(b *githubBudget) error {
+			pause = b.pause(s.Now(), s.jobs.requestLimit)
+			return nil
+		})
+		if err != nil || pause != nil {
 			break
 		}
 	}

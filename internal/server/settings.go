@@ -325,6 +325,7 @@ func (s *Server) handleGitHubTokenPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Log.Info("github token set", "kind", key)
+	s.credentialChanged(key)
 	s.onSettingsChanged(r.Context())
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -350,6 +351,7 @@ func (s *Server) handleGitHubTokenDelete(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.Log.Info("github token removed", "kind", key)
+	s.credentialChanged(key)
 	s.onSettingsChanged(r.Context())
 	w.WriteHeader(http.StatusNoContent)
 }
