@@ -94,11 +94,11 @@ func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) 
 const jobsNotSkipped = "j.conclusion<>'skipped'"
 
 // notCopied is the SQL side of api.Job.Copied, negated: a re-run copy is a
-// finished job GitHub copied into a later attempt, keeping the original's
-// start, so it started before it was created (SPEC.md §6 "Re-run copies").
-// prefix is the table alias with its dot ("j."), or "".
+// finished job GitHub copied into a later attempt (run_attempt > 1), keeping
+// the original's start, so it started before it was created (SPEC.md §6
+// "Re-run copies"). prefix is the table alias with its dot ("j."), or "".
 func notCopied(prefix string) string {
-	return "(" + prefix + "started_at IS NULL OR " + prefix + "started_at>=" + prefix + "created_at)"
+	return "(" + prefix + "run_attempt<=1 OR " + prefix + "started_at IS NULL OR " + prefix + "started_at>=" + prefix + "created_at)"
 }
 
 // countedJob is the statistics population in SQL, the same rule as
@@ -109,9 +109,10 @@ func countedJob(prefix string) string {
 	return prefix + "conclusion<>'skipped' AND " + notCopied(prefix)
 }
 
-// isCopy is api.Job.Copied from a job's raw times: started before created.
-func isCopy(created int64, started sql.NullInt64) bool {
-	return started.Valid && started.Int64 < created
+// isCopy is api.Job.Copied from a job's row: a later attempt that started
+// before it was created. A first attempt is never a copy.
+func isCopy(attempt int, created int64, started sql.NullInt64) bool {
+	return attempt > 1 && started.Valid && started.Int64 < created
 }
 
 const jobStartWindow = " AND j.started_at>=? AND j.started_at<=?"
@@ -261,7 +262,7 @@ func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobReco
 		return job, err
 	}
 	job.CreatedAt, job.StartedAt, job.CompletedAt = Time(created), NullTime(started), NullTime(completed)
-	job.Copied = isCopy(created, started)
+	job.Copied = isCopy(job.RunAttempt, created, started)
 	if id.Valid {
 		job.RunnerID = &id.Int64
 	}
