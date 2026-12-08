@@ -565,7 +565,14 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 		s.Log.Info("provision token remembered")
 	}
 	out = api.JoinTokenResponse{ID: id, Token: tok, ExpiresAt: exp.UTC(), Command: joinCommand(s.Cfg.PublicURL, tok)}
-	out.Windows = s.windowsInstallState()
+	// The Windows installer enrolls without preparing a runner: with a runner
+	// spec the join would spend this token and leave the runner uncreated
+	// (SPEC.md §3.6), so no Windows command is offered for it.
+	if req.Runner != nil {
+		out.Windows = api.WindowsRunnerUnsupported
+	} else {
+		out.Windows = s.windowsInstallState()
+	}
 	if out.Windows == api.WindowsInstallOK {
 		out.PowerShellCommand = powerShellCommand(s.Cfg.PublicURL, tok, false)
 		if short {

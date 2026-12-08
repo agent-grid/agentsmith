@@ -69,6 +69,11 @@ type distState struct {
 	stamps    map[string]fileStamp
 	manifest  api.Manifest
 	have      bool
+
+	// hashes are the Windows binaries' digests for the Add machine dialog
+	// (hashDistCached), under their own lock.
+	hashMu sync.Mutex
+	hashes map[string]stampedHash
 }
 
 func newDistState() *distState {
@@ -124,14 +129,19 @@ func (s *Server) distStamps() map[string]fileStamp {
 	for _, n := range names {
 		var st fileStamp
 		if fi, err := os.Lstat(s.distDir() + "/" + n); err == nil {
-			st = fileStamp{ok: true, size: fi.Size(), mtime: fi.ModTime().UnixNano()}
-			if _, ino, ok := platform.FileID(fi); ok {
-				st.ino = ino
-			}
+			st = stampOf(fi)
 		}
 		out[n] = st
 	}
 	return out
+}
+
+func stampOf(fi os.FileInfo) fileStamp {
+	st := fileStamp{ok: true, size: fi.Size(), mtime: fi.ModTime().UnixNano()}
+	if _, ino, ok := platform.FileID(fi); ok {
+		st.ino = ino
+	}
+	return st
 }
 
 // hashPath hashes a regular file at an absolute path (the executable).

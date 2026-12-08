@@ -119,7 +119,7 @@ func (c *cli) tokenCreate(args []string) error {
 	count := fs.Int("runner-count", 1, "runners per machine (1–8)")
 	noDefault := fs.Bool("no-default-labels", false, "no longer supported: new runners keep GitHub's default labels")
 	short := fs.Bool("short", false, "a short join link instead: single use, 15m by default (max 1h); prints curl -fsS <url>/join/<code> | sh")
-	asJSON := fs.Bool("json", false, "print one JSON object {id, token, expires_at, command[, short_command]}")
+	asJSON := fs.Bool("json", false, "print one JSON object {id, token, expires_at, command, windows[, short_command, powershell_command, powershell_short_command]}")
 	if err := c.parse(fs, args); err != nil {
 		return err
 	}

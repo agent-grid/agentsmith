@@ -1927,23 +1927,33 @@ function githubRoute(method, p, body) {
   throw new ApiError(404, 'not_found', `No mock for ${route}.`);
 }
 
-// Join tokens made in this tab: id → { kind, expires, revoked, created }.
-// Mirror the server's PowerShell 5.1 checked-fetch wrapper. Download the entire
-// HTTP 200 body before invoking it; pipeline evaluation can run partial input.
-function mockPowerShellCommand(url, token, short) {
+// The server's pasted PowerShell line (powerShellCommand in
+// internal/server/join_powershell.go), character for character; a server test
+// compares the two. It reads the whole HTTP 200 body before invoking it, and a
+// failure prints one fixed line that never repeats the command.
+export function mockPowerShellCommand(url, token, short) {
+  const plain = url.startsWith('http://');
   const target = short ? url + '/join/' + token.slice(4) + '.ps1' : url + '/install.ps1';
-  let cmd = "& { $ErrorActionPreference='Stop'; try { $r=[Net.HttpWebRequest][Net.WebRequest]::Create('" + target + "'); $r.AllowAutoRedirect=$false; $r.Timeout=10000; $r.ReadWriteTimeout=30000; ";
-  if (url.startsWith('http://')) cmd += '$r.Proxy=$null; ';
-  cmd += "$p=$r.GetResponse(); try { if ([int]$p.StatusCode -ne 200) { throw 'HTTP status' }; $m=[IO.MemoryStream]::new(); try { $p.GetResponseStream().CopyTo($m); if ($p.ContentLength -ge 0 -and $m.Length -ne $p.ContentLength) { throw 'Incomplete download' }; $body=[Text.Encoding]::UTF8.GetString($m.ToArray()) } finally { $m.Dispose() } } finally { $p.Dispose() }; ";
+  const notServed = short
+    ? 'agentsmith: the join link was not served with HTTP 200; it may have expired, been used or been revoked'
+    : 'agentsmith: install.ps1 was not served with HTTP 200';
+  let cmd = "& { $ErrorActionPreference='Stop'; $body=$null; try { $r=[Net.HttpWebRequest][Net.WebRequest]::Create('" + target + "'); $r.AllowAutoRedirect=$false; $r.Timeout=10000; $r.ReadWriteTimeout=30000; ";
+  if (plain) cmd += '$r.Proxy=$null; ';
+  cmd += "$p=$r.GetResponse(); try { if ([int]$p.StatusCode -ne 200) { throw 'HTTP status' }; $m=[IO.MemoryStream]::new(); try { $p.GetResponseStream().CopyTo($m); if ($p.ContentLength -ge 0 -and $m.Length -ne $p.ContentLength) { throw 'Incomplete download' }; $body=[Text.Encoding]::UTF8.GetString($m.ToArray()) } finally { $m.Dispose() } } finally { $p.Dispose() } } "
+    + 'catch { $body=$null; $x=$_.Exception; while ($x -and $x -isnot [Net.WebException]) { $x=$x.InnerException }; '
+    + "if ($x -and -not $x.Response -and ([string]$x.Status -in 'ConnectFailure','NameResolutionFailure','Timeout' -or $x.GetBaseException() -is [Net.Sockets.SocketException])) { [Console]::Error.WriteLine('agentsmith: Can''t reach the dashboard at " + url + ". Is this machine on the same network (Tailscale)?') } "
+    + "else { [Console]::Error.WriteLine('" + notServed + "') }; $global:LASTEXITCODE=1 }; "
+    + 'if ($null -ne $body) { try { ';
   if (short) cmd += '& ([scriptblock]::Create($body))';
   else {
     cmd += "$old=$env:AGENTSMITH_JOIN_TOKEN; try { $env:AGENTSMITH_JOIN_TOKEN='" + token + "'; & ([scriptblock]::Create($body))";
-    if (url.startsWith('http://')) cmd += ' -AllowHttp';
+    if (plain) cmd += ' -AllowHttp';
     cmd += ' } finally { $env:AGENTSMITH_JOIN_TOKEN=$old }';
   }
-  return cmd + " } catch { Write-Error 'Agent Smith installation failed' } }";
+  return cmd + " } catch { [Console]::Error.WriteLine('agentsmith: installation failed'); $global:LASTEXITCODE=1 } } }";
 }
 
+// Join tokens made in this tab: id → { kind, expires, revoked, created }.
 const joinCodes = new Map();
 
 function joinToken(body) {
@@ -1985,6 +1995,8 @@ function joinToken(body) {
   const windowsURL = SCENARIO === 'tailnet' ? TAILNET_URL : PUBLIC_URL;
   const windowsStatus = new URLSearchParams(location.search).get('windows') || 'ok';
   out.windows = ['ok', 'binaries_missing', 'installer_missing', 'installer_outdated'].includes(windowsStatus) ? windowsStatus : 'ok';
+  // As the server: an invitation that creates a runner has no Windows command.
+  if (b.runner) out.windows = 'runner_unsupported';
   if (out.windows === 'ok') {
     out.powershell_command = mockPowerShellCommand(windowsURL, token, false);
     if (short) out.powershell_short_command = mockPowerShellCommand(windowsURL, token, true);

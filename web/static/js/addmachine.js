@@ -398,6 +398,7 @@ function platformCommandBox(res, req, windows) {
       binaries_missing: 'Windows binaries missing from this dashboard. Refresh dist with the Windows executables and checksums.txt from this release (or run make dist).',
       installer_missing: 'Windows installer missing from this dashboard. Copy install.ps1 and checksums.txt from this release into the server’s dist directory (or run make dist).',
       installer_outdated: 'Windows installer outdated or unverified. Refresh the server’s dist directory with install.ps1 and checksums.txt from this release (or run make dist).',
+      runner_unsupported: 'Windows cannot use this invitation: it also creates a runner, and the Windows installer would spend the invitation without creating one. Under Options, turn off “Also create a runner” and choose Replace command. Add the runner on the machine afterwards (setup guide, Windows).',
     };
     return h('p', { class: 'muted', role: 'status' }, reasons[res.windows] || 'Windows installation is unavailable on this dashboard. Update the server and refresh dist with this release’s files.');
   }
@@ -426,6 +427,7 @@ function tailnetSteps() {
     h('strong', null, 'Not on your tailnet yet?'),
     h('div', null, 'Linux: ', h('code', null, TAILNET_STEPS[0]), ', then ', h('code', null, TAILNET_STEPS[1]), ' (', ext('https://tailscale.com/kb/1031/install-linux', 'docs'), ')'),
     h('div', null, 'macOS: install the Tailscale app and sign in (', ext('https://tailscale.com/download/mac', 'download'), ')'),
+    h('div', null, 'Windows: install the Tailscale app and sign in (', ext('https://tailscale.com/download/windows', 'download'), ')'),
     'Then run the command below.',
   ];
 }

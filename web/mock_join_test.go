@@ -34,7 +34,10 @@ for (const command of [created.powershell_command, created.powershell_short_comm
     if (!command.includes(required)) throw new Error("Windows checked fetch missing: " + required);
   }
   if (command.includes(" -Join ") || command.includes("| iex")) throw new Error("Unsupported Windows invocation");
+  if (command.includes("Write-Error")) throw new Error("Write-Error prints the pasted command, with its code or token");
 }
+const withRunner = await handle("POST", "/api/ui/join-tokens", { kind: "short", ttl_minutes: 10, runner: { repo: "acme/web", count: 1, labels: ["ci"] } }, "fleet");
+if (withRunner.windows !== "runner_unsupported" || withRunner.powershell_command || withRunner.powershell_short_command || !withRunner.short_command) throw new Error("A runner invitation must have no Windows command");
 for (const status of ["binaries_missing", "installer_missing", "installer_outdated"]) {
   location.search = "?mock=empty&windows=" + status;
   const unavailable = await handle("POST", "/api/ui/join-tokens", { kind: "short" }, "empty");

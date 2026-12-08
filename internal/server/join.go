@@ -25,9 +25,11 @@ import (
 // the enroll transaction spends the code. Every invalid case is the same
 // 404; no redirects, ranges or 304s. The code never reaches a log.
 //
-// Windows (SPEC.md §3.6): `irm '<public_url>/join/<code>.ps1' … | iex`. The
-// same code with the .ps1 suffix serves install.ps1 with the same presets,
-// under every rule above. A code is not bound to an OS.
+// Windows (SPEC.md §3.6): the same code with the .ps1 suffix serves
+// install.ps1 with the same presets, under every rule above; the pasted line
+// is powerShellCommand (join_powershell.go). A code is not bound to an OS,
+// except that one carrying a runner spec is never served as .ps1: the
+// Windows installer cannot create its runner.
 
 const (
 	shortCodePrefix    = "asc_"
@@ -257,6 +259,11 @@ func (s *Server) joinScript(r *http.Request) ([]byte, bool) {
 	}
 	var out []byte
 	if windows {
+		// The Windows installer enrolls without preparing a runner, so this
+		// code would be spent and its runner never created (SPEC.md §3.6).
+		if jt.RunnerSpecJSON != "" {
+			return nil, false
+		}
 		b, err := s.joinPowerShellInstaller()
 		if err != nil {
 			return nil, false
@@ -300,24 +307,12 @@ func (s *Server) joinInstaller() ([]byte, error) {
 }
 
 // joinPowerShellInstaller is joinInstaller for dist/install.ps1: the level
-// marker says it reads the presets from line 2.
+// marker says it reads the presets from line 2, and it must be the file
+// checksums.txt lists.
 func (s *Server) joinPowerShellInstaller() ([]byte, error) {
-	b, err := s.readDistInstaller("install.ps1")
-	if err != nil {
-		return nil, err
-	}
-	if installerLevelOf(b) < joinScriptMinLevel {
-		return nil, errors.New("install.ps1 is older than the join link")
-	}
-	f, _, err := s.openDist("checksums.txt")
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	sums := parseChecksums(io.LimitReader(f, maxChecksumsBytes), []string{"install.ps1"})
-	got, _, err := hashReader(bytes.NewReader(b))
-	if err != nil || sums["install.ps1"] == "" || got != sums["install.ps1"] {
-		return nil, errors.New("install.ps1 checksum is missing or mismatched")
+	b, _, state := s.powerShellInstaller()
+	if state != "" {
+		return nil, errors.New("install.ps1 is missing, older than the join link or unverified")
 	}
 	return b, nil
 }

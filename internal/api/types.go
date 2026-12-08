@@ -1570,8 +1570,8 @@ type JoinTokenResponse struct {
 	// below are present only with WindowsInstallOK.
 	Windows string `json:"windows"`
 	// PowerShellCommand is the long line for an elevated Windows PowerShell:
-	// it fetches <public_url>/install.ps1 and hands it the token in
-	// AGENTSMITH_JOIN_TOKEN.
+	// it fetches <public_url>/install.ps1 without redirects and, after a
+	// complete HTTP 200, runs it with the token in AGENTSMITH_JOIN_TOKEN.
 	PowerShellCommand string `json:"powershell_command,omitempty"`
 	// PowerShellShortCommand (kind short only):
 	// Fetches <public_url>/join/<code>.ps1 without redirects and executes
@@ -1586,6 +1586,7 @@ const (
 	WindowsBinariesMissing   = "binaries_missing"   // dist/ has no agentsmith-windows-<arch>.exe listed in checksums.txt
 	WindowsInstallerMissing  = "installer_missing"  // dist/ has no install.ps1
 	WindowsInstallerOutdated = "installer_outdated" // dist/install.ps1 predates the join presets, or differs from checksums.txt
+	WindowsRunnerUnsupported = "runner_unsupported" // the token carries a runner spec, which the Windows installer cannot create
 )
 
 // ---------------------------------------------------------------------------
