@@ -62,7 +62,8 @@ That is an average of 5,847 a day over the last 7 full days, and 4,159 a day ove
 | 4-core prices, at the busiest day's rate (2026-12-08, 12,317 minutes) | $2,974 | $7,645 or $1,480 | $10,618 | $4,434 |
 | 2-core prices (lower bound), 20-day average | $359 | $4,042 or $391 | $4,402 | $749 |
 | 2-core prices (lower bound), last 7 days | $661 | $4,097 or $396 | $4,758 | $1,052 |
-| **What our fleet costs** (list price) | **$640** | **about $25** | **about $665** | **about $665** |
+| **What our fleet costs at list price** | **$640** | **$0 extra (already owned)** | **$640** | **$640** |
+| **What we actually pay today** (owned hardware + startup credits) | **$0** | **$0** | **$0** | **$0** |
 
 Before we built our fleet, we paid **over $1,000 a month** for CI on a hosted provider at 4 vCPU.
 
@@ -70,26 +71,29 @@ Before we built our fleet, we paid **over $1,000 a month** for CI on a hosted pr
 
 Our fleet is 3 cloud Linux VMs (8 vCPU / 32 GB each), 1 cloud Windows VM (4 vCPU / 16 GB) and 1 Mac mini (M4, 10 cores, 16 GB):
 
-- **Cloud VMs: $640 a month** at list price. We currently pay this with startup credits.
-- **Mac mini: about $25 a month.** That is its $599 list price spread over 24 months.
+- **Cloud VMs: $640 a month** at list price. Startup credits pay for them today, so we spend $0 on them for now.
+- **Mac mini: $0 extra.** We already owned it.
+
+Have spare hardware? Old laptops and desktops make great runners.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/benchmarks/fleet-cost-vs-hosted.dark.svg">
-  <img src="images/benchmarks/fleet-cost-vs-hosted.light.svg" alt="Bar chart per machine class, per month, over the last 7 days at GitHub 4-core prices: the rented cloud Linux and Windows VMs cost $640 for minutes worth $1,325; the owned Mac mini costs about $25 for minutes worth $793 at Linux 4-core rates or $4,097 at macOS rates.">
+  <img src="images/benchmarks/fleet-cost-vs-hosted.light.svg" alt="Bar chart per machine class, per month, over the last 7 days at GitHub 4-core prices: the rented cloud Linux and Windows VMs cost $640 for minutes worth $1,325; the Mac mini we already owned adds no cost and ran minutes worth $793 at Linux 4-core rates or $4,097 at macOS rates.">
 </picture>
 
 > 💡 **Tip:** startup cloud credit programs (Azure, AWS, Google Cloud) can cover cloud VMs at first; our cloud VMs run on credits today. Owned hardware is still the better long-term deal.
 
 **What this shows:**
 
-- **The whole fleet costs about $665 a month.** Over the last 7 days it ran minutes worth $2,105 a month at the conservative Linux 4-core rate, and $5,422 with each OS at its own rate. Before, we paid over $1,000 a month on a hosted provider.
-- **Owning hardware gives by far the best value.** The one Mac mini, about $25 a month, ran minutes worth $793 to $4,097 a month at hosted prices.
+- **We pay $0 a month for CI today,** and the fleet lists at $640 a month without credits. Over the last 7 days it ran minutes worth $2,105 a month at the conservative Linux 4-core rate, and $5,422 with each OS at its own rate. Before, we paid over $1,000 a month on a hosted provider.
+- **Owning hardware gives by far the best value.** The Mac mini we already owned added no cost and ran minutes worth $793 to $4,097 a month at hosted prices.
 
 **Caveats:**
 
-- **List prices.** The figures ignore the free minutes included with GitHub plans and any discount a large customer might get. Our cloud VMs are paid with credits today, but the table uses their list price.
+- **List prices.** The figures ignore the free minutes included with GitHub plans and any discount a large customer might get.
+- **Credits run out.** Our cloud VMs are paid with startup credits today, which is why we pay $0. When the credits end, they cost their $640 list price.
 - **Two ways to price macOS minutes.** Most minutes on our Mac ran general CI jobs that could have run on Linux. The Linux-rate column prices every minute at the Linux rate. The each-OS column is an upper bound.
-- **Mac mini amortised.** Its cost is the $599 list price spread over 24 months. Neither machine cost includes power, network or the time spent running the machines.
+- **What the costs leave out.** The Mac mini was already owned, so it counts as $0 extra. No figure includes power, network or the time spent running the machines.
 - **Two repositories.** Only the two repositories our dashboard watches are counted.
 - **Scaled to a month.** The 20-day and 7-day figures are daily averages times 30. CI load varies a lot from day to day (see the table above).
 
