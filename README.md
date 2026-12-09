@@ -13,7 +13,7 @@
 
 <p align="center"><strong>Run GitHub Actions on your own hardware.</strong></p>
 
-<p align="center">Hosted CI such as Blacksmith bills by the minute. Agent Smith is free: you already own the hardware.</p>
+<p align="center">Hosted CI bills by the minute. Agent Smith is free: you already own the hardware.</p>
 
 > **Status: v0, early.** It works on a real fleet. Expect rough edges, and changes to flags and the API between releases. Bug reports are welcome.
 
