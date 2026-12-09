@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -20,7 +21,7 @@ const (
 type HeartbeatResult struct {
 	SamplesStored   int
 	SnapshotApplied bool // false when runners_ok was false or the snapshot was stale
-	RunnersChanged  bool // a runner appeared or its name, scope or GitHub id changed
+	RunnersChanged  bool // a runner appeared or its identity changed
 	// Drain is the instruction for the reply (SPEC.md §3.4), after this
 	// heartbeat's effect on it (a reboot return).
 	Drain api.DrainOrder
@@ -209,16 +210,19 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 		}
 		_, err := tx.ExecContext(ctx,
 			`INSERT INTO runners (machine_id, root_hash, name, scope, github_runner_id, listener, busy, managed, failing,
-			   version, labels_json, first_seen_at, last_seen_at, drain, signalled_at, interrupted, identity_source, service_scope_hint)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			   version, labels_json, first_seen_at, last_seen_at, drain, signalled_at, interrupted, identity_source, service_scope_hint,
+			   exposed)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(machine_id, root_hash) DO UPDATE SET name = excluded.name, scope = excluded.scope,
 			   github_runner_id = excluded.github_runner_id, listener = excluded.listener, busy = excluded.busy,
 			   managed = excluded.managed, failing = excluded.failing, version = excluded.version,
 			   labels_json = excluded.labels_json, last_seen_at = excluded.last_seen_at, drain = excluded.drain,
 			   signalled_at = excluded.signalled_at, interrupted = excluded.interrupted,
-			   identity_source = excluded.identity_source, service_scope_hint = excluded.service_scope_hint`,
+			   identity_source = excluded.identity_source, service_scope_hint = excluded.service_scope_hint,
+			   exposed = excluded.exposed`,
 			machineID, r.RootHash, r.Name, r.Scope, gid, r.Listener, r.Busy, r.Managed, r.Failing,
-			r.Version, string(lj), Unix(now), Unix(now), r.Drain, nullTimePtr(r.SignalledAt), r.Interrupted, r.IdentitySource, r.ServiceScopeHint)
+			r.Version, string(lj), Unix(now), Unix(now), r.Drain, nullTimePtr(r.SignalledAt), r.Interrupted, r.IdentitySource, r.ServiceScopeHint,
+			exposedColumn(r))
 		if err != nil {
 			return false, err
 		}
@@ -232,6 +236,15 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 		}
 	}
 	return changed, retrySnapshotServiceJobs(ctx, tx, now, reports)
+}
+
+// exposedColumn stores an observed runner's exposure codes comma-joined;
+// a managed runner never carries them.
+func exposedColumn(r api.RunnerState) string {
+	if r.Managed {
+		return ""
+	}
+	return strings.Join(r.Exposed, ",")
 }
 
 func nullTimePtr(t *time.Time) any {

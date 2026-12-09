@@ -132,6 +132,7 @@ type RunnerState struct {
 	Listener         bool     `json:"listener"`                     // Runner.Listener process alive
 	Busy             bool     `json:"busy"`                         // Runner.Worker child alive
 	Managed          bool     `json:"managed"`                      // created by agentsmith
+	Exposed          []string `json:"exposed,omitempty"`            // observed Windows runner: Exposed* codes (SPEC.md §3.6)
 	Failing          bool     `json:"failing,omitempty"`            // keeper gave up restarting
 	Version          string   `json:"version,omitempty"`            // managed runners only
 	Labels           []string `json:"labels,omitempty"`             // managed runners only (agent knows what it set)
@@ -140,6 +141,21 @@ type RunnerState struct {
 	SignalledAt *time.Time `json:"signalled_at,omitempty"` // time of the stop reservation
 	Interrupted bool       `json:"interrupted,omitempty"`  // evidence of a job around that stop
 }
+
+// RunnerState.Exposed codes for an observed Windows runner (SPEC.md §3.6),
+// sent in this order. Any code means the runner is exposed.
+const (
+	ExposedWrite           = "write"            // a job could change what the runner runs
+	ExposedCredentialsRead = "credentials_read" // a job could read .credentials*
+	ExposedUnknown         = "unknown"          // a descriptor could not be read, or a reparse point
+)
+
+// Runner identity sources used by discovery.
+const (
+	RunnerIdentityConfig  = "config"
+	RunnerIdentityObserve = "observe"
+	RunnerIdentityService = "service"
+)
 
 // Runner drain states (RunnerState.Drain, DrainRunner.State).
 const (

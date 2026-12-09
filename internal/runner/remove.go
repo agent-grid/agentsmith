@@ -158,7 +158,7 @@ func (r removal) runnerActivity(ctx context.Context, root string) (listener, bus
 	key := physicalRoot(root)
 	listeners := make(map[int]bool)
 	for _, proc := range processes {
-		if physicalRoot(proc.Root) == key && !proc.Worker {
+		if physicalRoot(proc.Root) == key && !proc.Worker && !proc.registration {
 			listeners[proc.PID] = true
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -373,5 +374,72 @@ func TestAgentKeepsAStopUntilTheServerAcknowledgesIt(t *testing.T) {
 	a.tick(t.Context(), time.Now())
 	if got := stops(); len(got) != 0 {
 		t.Fatalf("an acknowledged stop of an old rev stayed: %+v", got)
+	}
+}
+
+func TestAgentIncompleteDiscoverySkipsManagementAndRunnerCounts(t *testing.T) {
+	d := newDrainServer(t)
+	d.set(api.DesiredDrain, 42)
+	a := drainLoop(t, d)
+	root := t.TempDir()
+	a.scan = func(context.Context) (runner.Scan, error) {
+		return runner.Scan{Incomplete: true, Processes: []runner.Process{{PID: 11, Root: root}}}, nil
+	}
+	now := time.Now()
+	a.tick(t.Context(), now)
+	a.tick(t.Context(), now.Add(time.Second))
+	if want := "heartbeat,heartbeat"; strings.Join(d.events, ",") != want {
+		t.Fatalf("events = %v, want only heartbeats", d.events)
+	}
+	for _, beat := range d.beats {
+		if beat.RunnersOK || len(beat.Runners) != 0 {
+			t.Fatal("partial inventory must not be sent as a runner snapshot")
+		}
+		for _, sample := range beat.Samples {
+			if sample.RunnersOnline != nil || sample.RunnersBusy != nil {
+				t.Fatal("runner counts from an incomplete scan must remain unknown")
+			}
+		}
+	}
+	if got := d.last().Drain; got == nil || !got.LimitedView || got.State != api.ReportDraining {
+		t.Fatal("the drain report should retain limited visibility")
+	}
+}
+
+// More runners than one heartbeat carries is a complete scan the server
+// cannot receive: the keeper still runs on the first and later ticks, and
+// the samples keep their runner counts; only the snapshot is withheld.
+func TestAgentOverHeartbeatRunnerCapKeepsLocalSupervision(t *testing.T) {
+	d := newDrainServer(t)
+	a := drainLoop(t, d)
+	base := t.TempDir()
+	var processes []runner.Process
+	for i := range 129 {
+		processes = append(processes, runner.Process{PID: 100 + i, Root: filepath.Join(base, fmt.Sprintf("runner-%03d", i))})
+	}
+	a.scan = func(context.Context) (runner.Scan, error) { return runner.Scan{Processes: processes}, nil }
+	now := time.Now()
+	a.tick(t.Context(), now)
+	if want := "heartbeat,keeper"; strings.Join(d.events, ",") != want {
+		t.Fatalf("first tick events = %v, want %s", d.events, want)
+	}
+	a.tick(t.Context(), now.Add(10*time.Second))
+	if want := "heartbeat,keeper,keeper,heartbeat"; strings.Join(d.events, ",") != want {
+		t.Fatalf("events = %v, want %s", d.events, want)
+	}
+	samples := 0
+	for _, beat := range d.beats {
+		if beat.RunnersOK || len(beat.Runners) != 0 {
+			t.Fatal("a snapshot over the heartbeat cap must not be sent")
+		}
+		for _, sample := range beat.Samples {
+			samples++
+			if sample.RunnersOnline == nil || *sample.RunnersOnline != 129 || sample.RunnersBusy == nil || *sample.RunnersBusy != 0 {
+				t.Fatalf("sample runner counts = %v/%v, want 129/0", sample.RunnersOnline, sample.RunnersBusy)
+			}
+		}
+	}
+	if samples == 0 {
+		t.Fatal("no samples were sent")
 	}
 }

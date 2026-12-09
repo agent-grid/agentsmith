@@ -2,7 +2,6 @@ package runner
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,14 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
-	"github.com/agent-grid/agentsmith/internal/platform"
 	"github.com/agent-grid/agentsmith/internal/runnername"
 )
 
@@ -27,6 +25,10 @@ type Process struct {
 	PPID   int
 	Root   string
 	Worker bool
+
+	// A Windows SCM registration carries fallback identity even without a listener.
+	registration bool
+	serviceName  string
 }
 
 type Local struct {
@@ -54,14 +56,6 @@ func ParsePS(data []byte) []Process {
 	return processes
 }
 
-func ListProcesses(ctx context.Context) ([]Process, error) {
-	out, err := platform.PSOutput(ctx, "-A", "-ww", "-o", "pid=,ppid=,user=,args=")
-	if err != nil {
-		return nil, err
-	}
-	return ParsePS(out), nil
-}
-
 // managedName: a managed runner's name, which is also its directory under
 // runners/. The old form is <host slug>-<4 hex>; new runners are
 // <os>-<arch>-<n> (runnername). Both stay valid, so runners created before
@@ -85,16 +79,32 @@ func ManagedRoot(home, name string) string {
 
 // physicalRoot is used for identity only. Operations keep the configured path.
 func physicalRoot(root string) string {
+	root = resolveRoot(root)
+	if runtime.GOOS != "windows" {
+		return root
+	}
+	root = strings.ToLower(root)
+	if unc, ok := strings.CutPrefix(root, `\\?\unc\`); ok {
+		return `\\` + unc
+	}
+	return strings.TrimPrefix(root, `\\?\`)
+}
+
+func resolveRoot(root string) string {
 	root = filepath.Clean(root)
 	if resolved, err := filepath.EvalSymlinks(root); err == nil {
 		return resolved
 	} else if !os.IsNotExist(err) || filepath.Dir(root) == root {
 		return root
 	}
-	return filepath.Join(physicalRoot(filepath.Dir(root)), filepath.Base(root))
+	return filepath.Join(resolveRoot(filepath.Dir(root)), filepath.Base(root))
 }
 
 func Snapshot(home string, cfg config.Config, processes []Process) []Local {
+	return snapshot(home, cfg, processes, observedRunnerACLCheck)
+}
+
+func snapshot(home string, cfg config.Config, processes []Process, inspectObserved func(string) []string) []Local {
 	byRoot := make(map[string]*Local)
 	rootInfo := func(root string) *Local {
 		key := physicalRoot(root)
@@ -109,6 +119,9 @@ func Snapshot(home string, cfg config.Config, processes []Process) []Local {
 		if filepath.IsAbs(observed.Root) {
 			local := rootInfo(filepath.Clean(observed.Root))
 			local.Name, local.Scope, local.GitHubRunnerID = observed.Name, observed.Repo, observed.ID
+			if observed.Name != "" || observed.Repo != "" || observed.ID != 0 {
+				local.IdentitySource = api.RunnerIdentityObserve
+			}
 		}
 	}
 	for _, managed := range cfg.Managed {
@@ -116,14 +129,24 @@ func Snapshot(home string, cfg config.Config, processes []Process) []Local {
 			local := rootInfo(root)
 			local.Root = root
 			local.Managed, local.Name, local.Scope = true, managed.Name, managed.Repo
+			local.IdentitySource = api.RunnerIdentityConfig
 			local.Labels, local.Version = managed.Labels, managed.Version
 			local.Removing = managed.State == config.Removing
 		}
 	}
+	serviceIdentities := make(map[*Local]serviceIdentity)
 	listeners := make(map[int]*Local)
 	for _, process := range processes {
 		if !process.Worker {
 			local := rootInfo(process.Root)
+			if process.registration {
+				if fallback := windowsServiceIdentity(process.serviceName); fallback.name != "" {
+					if _, exists := serviceIdentities[local]; !exists {
+						serviceIdentities[local] = fallback
+					}
+				}
+				continue
+			}
 			local.Listener = true
 			listeners[process.PID] = local
 		}
@@ -143,20 +166,34 @@ func Snapshot(home string, cfg config.Config, processes []Process) []Local {
 
 	wanted := make(map[string]bool)
 	for key, local := range byRoot {
-		identity, ok := readIdentity(local.Root)
-		if ok {
-			if identity.ID != 0 {
-				local.GitHubRunnerID = identity.ID
-			}
-			if identity.Name != "" {
-				local.Name = identity.Name
-			}
-			if identity.Scope != "" {
-				local.Scope = identity.Scope
-			}
+		var found identity
+		if !local.Managed && inspectObserved != nil {
+			local.Exposed = inspectObserved(local.Root)
+		} else {
+			found, _ = readIdentity(local.Root)
+		}
+		if found.ID != 0 || found.Name != "" || found.Scope != "" {
+			local.IdentitySource = api.RunnerIdentityConfig
+		}
+		if found.ID != 0 {
+			local.GitHubRunnerID = found.ID
+		}
+		if found.Name != "" {
+			local.Name = found.Name
+		}
+		if found.Scope != "" {
+			local.Scope = found.Scope
 		}
 		if local.Name == "" && !local.Managed {
-			wanted[key] = true
+			if fallback, ok := serviceIdentities[local]; ok {
+				local.Name = fallback.name
+				if local.IdentitySource == "" {
+					local.IdentitySource = api.RunnerIdentityService
+					local.ServiceScopeHint = fallback.scopeHint
+				}
+			} else {
+				wanted[key] = true
+			}
 		}
 	}
 	for root, identity := range systemdIdentities(wanted) {
@@ -181,7 +218,7 @@ type identity struct {
 }
 
 func readIdentity(root string) (identity, bool) {
-	file, err := platform.OpenNoFollow(filepath.Join(root, ".runner"), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	file, err := openRunnerIdentity(filepath.Join(root, ".runner"))
 	if err != nil {
 		return identity{}, false
 	}

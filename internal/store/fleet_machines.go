@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -188,7 +189,7 @@ func (s *Store) ListRunners(ctx context.Context, machineID string) ([]api.Runner
 	now := s.now()
 	rows, err := s.DB.QueryContext(ctx, windowsServiceRunners(windowsMachineScope)+`
 		SELECT r.root_hash, r.name, r.scope, r.github_runner_id, r.listener, r.busy, r.managed, r.failing,
-		       r.version, r.labels_json, r.last_seen_at, r.identity_source, r.service_scope_hint,
+		       r.version, r.labels_json, r.last_seen_at, r.identity_source, r.service_scope_hint, r.exposed,
 		       g.labels_json, g.status
 		FROM runners r
 		LEFT JOIN resolved w ON w.machine_id=r.machine_id AND w.root_hash=r.root_hash
@@ -206,11 +207,15 @@ func (s *Store) ListRunners(ctx context.Context, machineID string) ([]api.Runner
 		var labels string
 		var ghLabels, ghStatus sql.NullString
 		var seen int64
+		var exposed string
 		if err := rows.Scan(&r.RootHash, &r.Name, &r.Scope, &gid, &r.Listener, &r.Busy, &r.Managed, &r.Failing,
-			&r.Version, &labels, &seen, &r.IdentitySource, &r.ServiceScopeHint, &ghLabels, &ghStatus); err != nil {
+			&r.Version, &labels, &seen, &r.IdentitySource, &r.ServiceScopeHint, &exposed, &ghLabels, &ghStatus); err != nil {
 			return nil, err
 		}
 		r.GitHubRunnerID = gid.Int64
+		if exposed != "" {
+			r.Exposed = strings.Split(exposed, ",")
+		}
 		_ = json.Unmarshal([]byte(labels), &r.Labels)
 		if ghLabels.Valid {
 			_ = json.Unmarshal([]byte(ghLabels.String), &r.GitHubLabels)

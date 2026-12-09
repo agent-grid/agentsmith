@@ -421,4 +421,9 @@ INSERT INTO samples_v17 (machine_id, t, cpu_pct, load1, load5, load15, mem_used,
 DROP TABLE samples;
 ALTER TABLE samples_v17 RENAME TO samples;
 `,
+	// v18: an observed Windows runner's exposure codes (SPEC.md §3.6), from
+	// the last complete snapshot: comma-joined RunnerState.exposed, '' when clear.
+	`
+ALTER TABLE runners ADD COLUMN exposed TEXT NOT NULL DEFAULT '';
+`,
 }

@@ -19,6 +19,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/mcp"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -864,5 +865,131 @@ func TestEnrollRefusesOldRunnerLabels(t *testing.T) {
 	_ = e.st.DB.QueryRow(`SELECT COUNT(*) FROM machines`).Scan(&machines)
 	if machines != 0 || mints.Load() != 0 {
 		t.Fatalf("machines %d, mints %d", machines, mints.Load())
+	}
+}
+
+func TestHeartbeatObservedRunnerExposure(t *testing.T) {
+	e := newTestEnv(t)
+	enrolled := e.mustEnroll()
+	host := testHost("build-1")
+	host.OS = "windows"
+	runner := api.RunnerState{RootHash: "aaaaaaaaaaaa", Exposed: []string{api.ExposedWrite, api.ExposedUnknown}}
+	now := e.now()
+	send := func(complete bool, want ...string) {
+		t.Helper()
+		hb := api.Heartbeat{SentAt: now, Host: host, RunnersOK: complete, Runners: []api.RunnerState{runner}}
+		if status, body := e.heartbeat(enrolled.AgentToken, hb); status != http.StatusOK {
+			t.Fatalf("heartbeat: %d %s", status, body)
+		}
+		rows, err := e.st.ListRunners(t.Context(), enrolled.MachineID)
+		if err != nil || len(rows) != 1 || rows[0].RootHash != runner.RootHash || !slices.Equal(rows[0].Exposed, want) {
+			t.Fatalf("reported exposure did not persist as expected: %v, error = %v", rows, err)
+		}
+		now = now.Add(time.Second)
+	}
+	attention := func() []mcp.AttentionItem {
+		t.Helper()
+		att, err := e.srv.attention(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []mcp.AttentionItem
+		for _, it := range att.Items {
+			if it.Kind == mcp.KindObservedRunnerExposed {
+				out = append(out, it)
+			}
+		}
+		return out
+	}
+
+	send(true, api.ExposedWrite, api.ExposedUnknown)
+	items := attention()
+	if len(items) != 1 || items[0].Severity != mcp.SeverityWarning || items[0].Subject.Runner != runner.RootHash ||
+		items[0].Subject.Machine == nil || items[0].Subject.Machine.ID != enrolled.MachineID ||
+		!slices.Equal(items[0].Evidence.ExposedCodes, runner.Exposed) {
+		t.Fatalf("attention items = %+v", items)
+	}
+	runner.Exposed = nil
+	send(false, api.ExposedWrite, api.ExposedUnknown) // an incomplete snapshot keeps the last codes
+	send(true)                                        // a complete one clears them
+	if items := attention(); len(items) != 0 {
+		t.Fatalf("a cleared runner is still reported: %+v", items)
+	}
+
+	// Codes are fixed, distinct and ordered, for observed Windows runners only.
+	for _, bad := range []struct {
+		os      string
+		managed bool
+		codes   []string
+	}{
+		{"windows", false, []string{"readable"}},
+		{"windows", false, []string{api.ExposedUnknown, api.ExposedWrite}},
+		{"windows", false, []string{api.ExposedWrite, api.ExposedWrite}},
+		{"windows", true, []string{api.ExposedWrite}},
+		{"linux", false, []string{api.ExposedWrite}},
+	} {
+		h := testHost("build-1")
+		h.OS = bad.os
+		r := api.RunnerState{RootHash: "aaaaaaaaaaaa", Managed: bad.managed, Exposed: bad.codes}
+		hb := api.Heartbeat{SentAt: now, Host: h, RunnersOK: true, Runners: []api.RunnerState{r}}
+		if status, _ := e.heartbeat(enrolled.AgentToken, hb); status != http.StatusBadRequest {
+			t.Errorf("%+v accepted: %d", bad, status)
+		}
+		now = now.Add(time.Second)
+	}
+}
+
+func TestHeartbeatServiceIdentityIsOnlyAHint(t *testing.T) {
+	e := newTestEnv(t)
+	enrolled := e.mustEnroll()
+	now := e.now()
+	service := api.RunnerState{
+		RootHash: "aaaaaaaaaaaa", Name: "Build.V2", IdentitySource: api.RunnerIdentityService, ServiceScopeHint: "Acme-App-Web",
+	}
+	host := testHost("build-1")
+	host.OS = "windows"
+	send := func(runner api.RunnerState, wantStatus int) {
+		t.Helper()
+		hb := api.Heartbeat{SentAt: now, Host: host, RunnersOK: true, Runners: []api.RunnerState{runner}}
+		if status, body := e.heartbeat(enrolled.AgentToken, hb); status != wantStatus {
+			t.Fatalf("heartbeat: %d %s, want %d", status, body, wantStatus)
+		}
+		now = now.Add(time.Second)
+	}
+	read := func() api.Runner {
+		t.Helper()
+		rows, err := e.st.ListRunners(t.Context(), enrolled.MachineID)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("expected one runner, error = %v", err)
+		}
+		return rows[0]
+	}
+	send(service, http.StatusOK)
+	if row := read(); row.Scope != "" || row.GitHubRunnerID != 0 || row.Name != service.Name ||
+		row.IdentitySource != service.IdentitySource || row.ServiceScopeHint != service.ServiceScopeHint {
+		t.Fatal("the server should persist the exact hint and name without setting a canonical identity")
+	}
+	long := service
+	long.Name = strings.Repeat("界", 85) // 255 bytes, within the 256-byte field limit
+	send(long, http.StatusOK)
+	if row := read(); row.Name != long.Name {
+		t.Fatal("SCM identity should preserve the exact Unicode name")
+	}
+	long.Name += "界"
+	send(long, http.StatusBadRequest)
+	invalid := service
+	invalid.Scope = "Acme-App-Web"
+	send(invalid, http.StatusBadRequest)
+	invalid = service
+	invalid.GitHubRunnerID = 42
+	send(invalid, http.StatusBadRequest)
+
+	observed := service
+	observed.IdentitySource, observed.ServiceScopeHint = api.RunnerIdentityObserve, ""
+	observed.Scope, observed.GitHubRunnerID = "acme/app-web", 42
+	send(observed, http.StatusOK)
+	if row := read(); row.IdentitySource != observed.IdentitySource || row.ServiceScopeHint != "" ||
+		row.Scope != observed.Scope || row.GitHubRunnerID != observed.GitHubRunnerID {
+		t.Fatal("explicit observation should replace the service hint")
 	}
 }

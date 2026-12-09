@@ -133,7 +133,7 @@ func (k *Keeper) keepRunning(ctx context.Context, home string, r *Local, now tim
 	key := physicalRoot(r.Root)
 	processes, err := k.list(ctx)
 	if err != nil || slices.ContainsFunc(processes, func(p Process) bool {
-		return !p.Worker && physicalRoot(p.Root) == key
+		return !p.Worker && !p.registration && physicalRoot(p.Root) == key
 	}) {
 		return
 	}

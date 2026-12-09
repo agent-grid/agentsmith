@@ -116,16 +116,20 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 	a.ticked = true
 	if discoveryErr == nil {
 		local = runner.Snapshot(a.home, a.cfg, scan.Processes)
-		if !first {
-			a.keeper.Reconcile(probe, a.home, local)
-		}
 	} else {
 		log.Print("runner discovery failed")
 	}
-	runnersOK := discoveryErr == nil && len(local) <= 128
-	drained := runner.DrainResult{State: api.ReportDraining}
+	// complete gates local supervision, the sample's runner counts and the
+	// first-tick reload; runnersOK adds the heartbeat's 128-runner cap and
+	// gates only what is sent (SPEC.md §3.2).
+	complete := discoveryErr == nil && !scan.Incomplete
+	runnersOK := complete && len(local) <= 128
+	if complete && !first {
+		a.keeper.Reconcile(probe, a.home, local)
+	}
+	drained := runner.DrainResult{State: api.ReportDraining, LimitedView: scan.Incomplete}
 	switch {
-	case a.drainer != nil && discoveryErr == nil:
+	case a.drainer != nil && complete:
 		drained = a.drainer.Tick(probe, now, a.home, a.cfg, scan, local, runnersOK)
 		a.reload()
 	case a.drainer != nil:
@@ -135,7 +139,7 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 
 	sample, host, err := a.sample(probe, now)
 	if err == nil {
-		if discoveryErr == nil {
+		if complete {
 			online, busy := 0, 0
 			for _, r := range local {
 				if r.Listener {
@@ -167,13 +171,7 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 	}
 	if beat.RunnersOK {
 		for _, r := range local {
-			state := r.RunnerState
-			state.Name, state.Scope, state.Version = wireString(state.Name), wireString(state.Scope), wireString(state.Version)
-			state.Labels = nil
-			for _, label := range r.Labels {
-				state.Labels = append(state.Labels, wireString(label))
-			}
-			beat.Runners = append(beat.Runners, state)
+			beat.Runners = append(beat.Runners, runnerForWire(r))
 		}
 		if data, err := json.Marshal(beat); err == nil && len(data) > 256<<10 {
 			log.Print("runner snapshot exceeds heartbeat size limit")
@@ -186,10 +184,12 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 		allow = a.allowlist()
 		if allow != nil {
 			beat.Provision = a.prov.Capability(allow)
-			a.prov.Retry()
+			if !scan.Incomplete {
+				a.prov.Retry()
+			}
 		}
 	}
-	if result, ok := a.send(ctx, beat); ok && a.prov != nil {
+	if result, ok := a.send(ctx, beat); ok && a.prov != nil && !scan.Incomplete {
 		// Orders are taken only while this machine allows provisioning;
 		// without the allowlist they are ignored, not recorded.
 		if allow != nil {
@@ -198,7 +198,7 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 			a.warnProvision("provision orders ignored: provisioning is not enabled on this machine")
 		}
 	}
-	if first && discoveryErr == nil && ctx.Err() == nil {
+	if first && complete && ctx.Err() == nil {
 		// The answer to the first heartbeat (a drain requested while the
 		// machine was down) applies before anything starts.
 		a.reload()
@@ -519,6 +519,25 @@ func hostForWire(host api.Host) api.Host {
 	host.Hostname, host.CPUModel = wireString(host.Hostname), wireString(host.CPUModel)
 	host.Kernel, host.AgentVersion = wireString(host.Kernel), wireString(host.AgentVersion)
 	return host
+}
+
+// runnerForWire bounds a runner's strings for the heartbeat. A service
+// identity is sent exactly or not at all: the server refuses a field over
+// 256 bytes, and a cut name would not be the exact name it resolves.
+func runnerForWire(r runner.Local) api.RunnerState {
+	state := r.RunnerState
+	if state.IdentitySource != api.RunnerIdentityService {
+		state.Name = wireString(state.Name)
+	} else if len(state.Name) > 256 || len(state.ServiceScopeHint) > 256 ||
+		!utf8.ValidString(state.Name) || !utf8.ValidString(state.ServiceScopeHint) {
+		state.Name, state.IdentitySource, state.ServiceScopeHint = "", "", ""
+	}
+	state.Scope, state.Version = wireString(state.Scope), wireString(state.Version)
+	state.Labels = nil
+	for _, label := range r.Labels {
+		state.Labels = append(state.Labels, wireString(label))
+	}
+	return state
 }
 
 func wireString(s string) string {
