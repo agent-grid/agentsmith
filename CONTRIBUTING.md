@@ -14,7 +14,7 @@ Our CI runs on our own persistent, self-hosted machines, so it never runs code t
 
 - Do not approve workflow runs for a fork's pull request. An approved run executes the fork's own workflow files and scripts on our persistent self-hosted runners, guard or no guard.
 - Read the change, then push it again as a branch of this repository and open a pull request from that branch. CI runs there.
-- Keep the Actions settings listed in SPEC.md §11: approval required for all outside collaborators, the CI runner group serving no private repository, the release runner in its own group, and a read-only workflow token by default.
+- Keep the Actions settings listed in SPEC.md §11: approval required for all external contributors, no runner group that this repository can reach serving fork code, the release runner limited to the release workflow, and a read-only workflow token by default.
 
 Before you open a pull request, run the same gates locally:
 

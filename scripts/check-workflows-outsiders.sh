@@ -18,8 +18,9 @@
 #
 # This is defence in depth, not the boundary: a fork's pull request runs the
 # workflow files from its own branch, so it could drop the guard. The boundary
-# is the repository settings listed in SPEC.md §11 (fork pull request
-# workflows off). Set YQ to a yq binary to skip the download.
+# is the GitHub settings listed in SPEC.md §11 (fork-run approval and which
+# runner groups this repository can reach). Set YQ to a yq binary to skip the
+# download.
 # shellcheck disable=SC2016,SC2089,SC2090  # yq programs and the guard are literal text
 set -eu
 
