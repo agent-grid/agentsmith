@@ -71,6 +71,16 @@ func TestReservePauseProbesRateLimit(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// The status production showed: paused on the guessed hour, with this
+	// credential already the one polling (a new one would clear the error).
+	if err := s.Store.PutState(ctx, "github_poll_budget_key", cred.BudgetKey); err != nil {
+		t.Fatal(err)
+	}
+	guessed := now.Add(time.Hour)
+	if err := s.Store.PutState(ctx, "github_status", api.GitHubStatus{Configured: true, NextRetryAt: &guessed,
+		PauseReason: api.GitHubPauseReserve, LastError: "acme/web: request budget reached (GitHub reserve)" + pausedSuffix(&guessed)}); err != nil {
+		t.Fatal(err)
+	}
 	counts := func() (int, int) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -100,6 +110,10 @@ func TestReservePauseProbesRateLimit(t *testing.T) {
 	if status.PauseReason != api.GitHubPauseReserve || status.NextRetryAt == nil || !status.NextRetryAt.Equal(probeReset) ||
 		status.RateRemaining == nil || *status.RateRemaining != 70 || !strings.Contains(status.LastError, "GitHub reserve") {
 		t.Fatalf("still low: status %+v", status)
+	}
+	// The message names the resume time the probe found, not an old one.
+	if want := pausedSuffix(&probeReset); !strings.HasSuffix(status.LastError, want) {
+		t.Fatalf("still low: last_error %q, want it to end %q", status.LastError, want)
 	}
 	if delay != rateProbeEvery {
 		t.Fatalf("still low: wake in %v, want %v", delay, rateProbeEvery)

@@ -97,8 +97,19 @@ func TestRateReserveSecondaryBackoffAndTokenRotation(t *testing.T) {
 	s.Now = func() time.Time { return now }
 	var mu sync.Mutex
 	requests := make(map[string]int)
+	probes := make(map[string]int)
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := r.Header.Get("Authorization")
+		if r.URL.Path == "/rate_limit" {
+			// A reserve pause asks GitHub for its own count (#303): still at
+			// the reserve, same reset. Not a counted request.
+			mu.Lock()
+			probes[token]++
+			mu.Unlock()
+			testJSON(t, w, map[string]any{"resources": map[string]any{"core": map[string]any{
+				"limit": 5000, "remaining": 1000, "reset": start.Add(time.Hour).Unix()}}})
+			return
+		}
 		mu.Lock()
 		requests[token]++
 		mu.Unlock()
@@ -163,6 +174,10 @@ func TestRateReserveSecondaryBackoffAndTokenRotation(t *testing.T) {
 	defer mu.Unlock()
 	if requests["Bearer asa_TESTRESERVE"] != 1 || requests["Bearer asa_TESTSECONDARY"] != 2 || requests["Bearer asa_TESTTHIRD"] < 2 {
 		t.Fatal("rate pause didn't stop all requests or rotation didn't resume polling")
+	}
+	// Only the reserve pause probes; a secondary-limit backoff never does.
+	if probes["Bearer asa_TESTRESERVE"] != 1 || probes["Bearer asa_TESTSECONDARY"] != 0 || probes["Bearer asa_TESTTHIRD"] != 0 {
+		t.Fatalf("rate_limit probes %v, want one, during the reserve pause", probes)
 	}
 }
 

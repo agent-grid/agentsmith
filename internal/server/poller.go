@@ -130,12 +130,13 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 		}
 	}
 	if pause != nil {
-		status.NextRetryAt, status.RateRemaining, status.PauseReason = &pause.at, budget.Remaining, pause.kind
 		// An earlier pause's message (its resume time may have moved) is
-		// replaced; a real error from the last cycle is kept.
+		// replaced; a real error from the last cycle is kept. Compared with
+		// the stored resume time, before it is overwritten.
 		if status.LastError == "" || strings.HasSuffix(status.LastError, pausedSuffix(status.NextRetryAt)) {
 			status.LastError = pause.Error()
 		}
+		status.NextRetryAt, status.RateRemaining, status.PauseReason = &pause.at, budget.Remaining, pause.kind
 		return pause.wake(now, budget.RateProbedAt), s.Store.PutState(ctx, "github_status", status)
 	}
 	status.NextRetryAt, status.LastError, status.PauseReason = nil, "", ""
