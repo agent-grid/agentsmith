@@ -238,7 +238,7 @@ out=$(mktemp) &&
 rc=$?; rm -f "$out"; (exit "$rc")
 ```
 
-`token create` writes the token on line 1 and the install command on line 2 to stdout, which the block sends to the file. Only the expiry note reaches the terminal. `--json` prints `{"id", "token", "expires_at", "command"}`; that also holds the token, so capture it to a file the same way.
+`token create` writes the token on line 1 and the install command on line 2 to stdout, which the block sends to the file. Only the expiry note reaches the terminal. `--json` prints `{"id", "token", "expires_at", "command", "windows"}`, with `"short_command"` for `--short`. When `"windows"` is `"ok"` it also has `"powershell_command"` and, for `--short`, `"powershell_short_command"`: the lines for an elevated PowerShell on a Windows machine. Without `--json` only the macOS/Linux commands are printed. The object also holds the token, so capture it to a file the same way.
 
 For a person pasting on the machine instead, `agentsmith server token create --short` prints a short join code (`asc_…`, single use, 15 minutes) on line 1, the short command `curl -fsS [--noproxy '*'] <server-url>/join/<code> | sh` on line 2 and the full command on line 3. `agentsmith join` takes an `asc_` code like any join token.
 

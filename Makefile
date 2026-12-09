@@ -16,7 +16,7 @@ GO      ?= go
 # sha256sum on Linux, shasum -a 256 on macOS; both print "<hex>  <file>".
 SHA256 := $(shell command -v sha256sum >/dev/null 2>&1 && echo sha256sum || echo 'shasum -a 256')
 
-.PHONY: all build test lint dist notices clean install-test render-diagrams-test
+.PHONY: all build test lint dist notices clean install-test install-test-windows render-diagrams-test
 
 all: lint test build
 
@@ -54,6 +54,16 @@ dist:
 # Runs scripts/install_test.sh (needs python3; builds dist first).
 install-test: dist
 	sh scripts/install_test.sh
+
+# Runs scripts/install_test.ps1 on a Windows machine, in Windows PowerShell 5.1
+# and, when it is installed, PowerShell 7. It installs nothing and needs no
+# elevation. No CI lane runs it (our runners are POSIX): run it before changing
+# scripts/install.ps1 or the pasted PowerShell line.
+install-test-windows:
+	powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/install_test.ps1
+	@if command -v pwsh >/dev/null 2>&1; then \
+		pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/install_test.ps1; \
+	else echo "pwsh is not installed: the PowerShell 7 run was skipped"; fi
 
 # Runs scripts/render-diagrams_test.sh (fake mermaid-cli; needs rsync, perl).
 render-diagrams-test:

@@ -148,11 +148,11 @@ agentsmith server init --tailscale
 
 `--tailscale` binds the dashboard to this machine's Tailscale address only. For another private network use `--listen ADDR` and `--public-url URL`. Plain HTTP beyond loopback needs your explicit opt-in: `--tailscale` records it, and for another encrypted overlay you pass `--insecure-http`. Without that opt-in or TLS (`--tls-cert`, `--tls-key` on `agentsmith server`), `server init` and `server run` refuse: the dashboard does not start. Init prints the dashboard URL and the admin password, once.
 
-**4. Give the dashboard the files to serve.** The dashboard serves `/install.sh` and `/dl/*` from `<data-dir>/dist/`. The data directory is `~/.agentsmith/server` of the account that runs the dashboard (`/var/lib/agentsmith` when it runs as root), unless you passed `--data-dir`:
+**4. Give the dashboard the files to serve.** The dashboard serves `/install.sh`, `/install.ps1` and `/dl/*` from `<data-dir>/dist/`. The data directory is `~/.agentsmith/server` of the account that runs the dashboard (`/var/lib/agentsmith` when it runs as root), unless you passed `--data-dir`:
 
 ```sh
 mkdir -p ~/.agentsmith/server/dist
-cp dist/agentsmith-* dist/checksums.txt dist/install.sh ~/.agentsmith/server/dist/
+cp dist/agentsmith-* dist/checksums.txt dist/install.sh dist/install.ps1 ~/.agentsmith/server/dist/
 ```
 
 Do the same after each upgrade, so new machines get the current version.
@@ -257,7 +257,24 @@ Two failures look alike but are not:
 
 ## Install the Windows agent
 
+**Preview:** the Windows install path is not yet verified on a fresh machine ([#324](https://github.com/agent-grid/agentsmith/issues/324)).
+
 Use Windows 11 or Windows Server 2022 or later and an elevated 64-bit Windows PowerShell. Use your dashboard URL in place of `https://dash.example.com`. Its dist must contain `checksums.txt`, the Windows executables and, for the script path, `install.ps1`.
+
+### Install from Add machine
+
+Machines > Add machine has **macOS/Linux** and **Windows** tabs sharing one invitation: the same single-use code, expiry (15 minutes by default) and Revoke control. Switching tabs creates no new token. On the Windows machine, open PowerShell with **Run as administrator** and paste the copied command. Windows PowerShell 5.1 is enough; the installer is written for PowerShell 7 as well.
+
+- **The short command** fetches `/join/<code>.ps1` with redirects disabled and, for plain HTTP, no proxy. It runs the script only after an HTTP 200 with a complete body, read into memory first and never piped into evaluation. Fetching spends nothing; enrollment spends the code.
+- **Show full command** fetches `/install.ps1` the same way and hands it the token in `AGENTSMITH_JOIN_TOKEN`, restored afterwards. Use it when a reverse proxy might log URLs: the short command carries the code in its URL.
+- **When it fails,** it prints one line and installs nothing: `Can't reach the dashboard at …` (check the network, or Tailscale), `this machine does not trust the TLS certificate of …`, `the join link was not served as a complete HTTP 200 response (HTTP 404): it may have expired, been used or been revoked` (make a new command; another status is the dashboard's answer), or `installation failed`. The line never repeats the command, so it is safe to copy into a ticket. A session your organisation has restricted (constrained language mode) answers with one warning and fetches nothing: use an unrestricted elevated PowerShell.
+- **Already enrolled:** pasting again on a machine enrolled with this dashboard runs `service enroll agent`, which restarts the agent service and changes nothing else: it does not upgrade the binary, and the code stays unused. To upgrade, run the Windows upgrade command Machines shows for it. A machine enrolled with another dashboard is left unchanged, and the installer says so.
+- **No runner from the invitation.** The Windows installer does not prepare managed runners. For an invitation with **Also create a runner**, the Windows tab shows no command and says why. Make an invitation without a runner, then follow step 4 of the manual install below on the machine.
+- **Treat both commands as secrets** until the machine has joined. PowerShell saves each pasted line in its history file (`(Get-PSReadLineOption).HistorySavePath`). The command and the installer are written so that PowerShell does not copy them to its event log on its own; where your organisation has turned on script block logging or transcription, those record them, code included. A short code is dead once used or after its expiry. A long token (several uses, or longer than an hour) stays valid: revoke it in Add machine when you are done, and remove the line from the history file if others can read it.
+
+If the Windows executables, `install.ps1` or a verified current installer are missing, the tab says which release files to refresh in the dashboard's `dist` directory. Take them from the same release, `checksums.txt` included (or run `make dist`).
+
+Without a join-link preset or a supplied token, an interactive installer asks for the token without echo; a non-interactive one fails instead of prompting. The token reaches enrollment on stdin, never as a process argument.
 
 ### Manual first install
 
@@ -424,10 +441,10 @@ cd agentsmith
 make build      # bin/agentsmith
 make test       # go test -race ./...
 make lint       # gofmt and go vet
-make dist       # dist/: four standalone binaries, checksums.txt and install.sh
+make dist       # dist/: six standalone binaries, checksums.txt, install.sh and install.ps1
 ```
 
-`make dist` builds `agentsmith-<os>-<arch>` for darwin and linux on amd64 and arm64. Copy the files in `dist/` into the dashboard's `<data-dir>/dist/` (Full setup, step 4) and the dashboard serves them to new machines at `/install.sh` and `/dl`. Set the version with `make dist VERSION=v0.1.0`.
+`make dist` builds `agentsmith-<os>-<arch>` for darwin and linux, and `agentsmith-windows-<arch>.exe`, on amd64 and arm64. Copy the files in `dist/` into the dashboard's `<data-dir>/dist/` (Full setup, step 4) and the dashboard serves them to new machines at `/install.sh`, `/install.ps1` and `/dl`. On a Windows machine, `make install-test-windows` runs the PowerShell installer's checks without installing anything. Set the version with `make dist VERSION=v0.1.0`.
 
 The installer on its own:
 
@@ -451,4 +468,4 @@ It prints a one-time sign-in link (`<url>/__dev/signin?t=…`, on the loopback a
 
 ## Roadmap
 
-Not in v0, planned or under consideration: webhooks instead of polling; whole-org watch and org-scoped runners; ephemeral and just-in-time runners, and VM-per-job isolation; autoscaling; a Windows agent; alerts; a published Homebrew tap and apt repository; multiple users and SSO; automatic TLS; cache and artifact metrics; hardware cost inputs. See [SPEC.md](../SPEC.md) for the full list.
+Not in v0, planned or under consideration: webhooks instead of polling; whole-org watch and org-scoped runners; ephemeral and just-in-time runners, and VM-per-job isolation; autoscaling; alerts; a published Homebrew tap and apt repository; multiple users and SSO; automatic TLS; cache and artifact metrics; hardware cost inputs. See [SPEC.md](../SPEC.md) for the full list.

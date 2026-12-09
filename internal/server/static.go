@@ -3,7 +3,6 @@ package server
 import (
 	"bytes"
 	"errors"
-	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -117,16 +116,7 @@ func (s *Server) handleInstallScript(w http.ResponseWriter, r *http.Request) {
 		}
 		name, contentType, render = "install.ps1", "text/plain; charset=utf-8", renderPowerShellInstaller
 	}
-	f, _, err := s.openDist(name)
-	var b []byte
-	if err == nil {
-		const maxInstallerSize = 1 << 20
-		b, err = io.ReadAll(io.LimitReader(f, maxInstallerSize+1))
-		f.Close()
-		if err == nil && len(b) > maxInstallerSize {
-			err = errors.New("installer exceeds the size limit")
-		}
-	}
+	b, err := s.readDistInstaller(name)
 	if err != nil {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusNotFound)

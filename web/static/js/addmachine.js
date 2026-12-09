@@ -231,7 +231,10 @@ export function openAddMachine(ctx, { opener } = {}) {
         stop();
         words.replaceChildren(pill('offline', jc.state === 'expired' ? 'Command expired' : 'Revoked'));
         revoke.remove();
-        if (row === (current && current.row)) out.querySelectorAll('.copy-btn').forEach(b => { b.disabled = true; });
+        if (row === (current && current.row)) {
+          out.dataset.inactive = 'true';
+          out.querySelectorAll('.copy-btn').forEach(b => { b.disabled = true; });
+        }
         return;
       }
       words.replaceChildren(pill('running', 'Waiting for the machine…'));
@@ -261,6 +264,7 @@ export function openAddMachine(ctx, { opener } = {}) {
     return { id, row, stop, revoke: doRevoke, state: () => last };
   };
 
+  let commandPlatform = 0;
   const create = async req => {
     creating = true;
     gate();
@@ -280,7 +284,8 @@ export function openAddMachine(ctx, { opener } = {}) {
       // Replace: the old invitation stays visible, with its Revoke, until
       // its revoke succeeds. If it was used meanwhile, that machine joined.
       const old = current;
-      out.replaceChildren(commandBox(res, req));
+      out.dataset.inactive = 'false';
+      out.replaceChildren(commandBox(res, req, commandPlatform, index => { commandPlatform = index; }, () => out.dataset.inactive === 'true'));
       const copy = out.querySelector('.copy-btn');
       if (copy) copy.focus();
       current = res.id ? watchInvite(res.id, '') : null;
@@ -357,20 +362,74 @@ export function openAddMachine(ctx, { opener } = {}) {
 
 // The command with Copy and the one usage line; the long form behind
 // "Show full command" when there is a short one.
-function commandBox(res, req) {
-  const main = res.short_command || res.command;
-  const full = res.short_command
+function commandBox(res, req, platform, onSelect, isInactive) {
+  const panel = h('div', { role: 'tabpanel', id: 'am-platform-panel' });
+  const tabs = ['macOS/Linux', 'Windows'].map((label, index) => {
+    const b = h('button', { type: 'button', role: 'tab', 'aria-controls': 'am-platform-panel' }, label);
+    b.addEventListener('click', () => select(index));
+    b.addEventListener('keydown', e => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+      e.preventDefault();
+      const next = e.key === 'Home' ? 0 : e.key === 'End' ? 1 : 1 - index;
+      select(next);
+      tabs[next].focus();
+    });
+    return b;
+  });
+  const select = index => {
+    onSelect(index);
+    tabs.forEach((tab, i) => {
+      tab.setAttribute('aria-selected', String(i === index));
+      tab.tabIndex = i === index ? 0 : -1;
+      tab.classList.toggle('on', i === index);
+      tab.id = `am-platform-${i}`;
+    });
+    panel.setAttribute('aria-labelledby', tabs[index].id);
+    panel.replaceChildren(platformCommandBox(res, req, index === 1));
+    if (isInactive()) panel.querySelectorAll('.copy-btn').forEach(b => { b.disabled = true; });
+  };
+  select(platform);
+  return h('div', null, h('div', { class: 'seg am-platforms', role: 'tablist', 'aria-label': 'Machine operating system' }, tabs), panel);
+}
+
+// The Windows install path is a preview until a real elevated install on a
+// fresh machine is recorded (#324).
+export const WINDOWS_PREVIEW_ISSUE = 'https://github.com/agent-grid/agentsmith/issues/324';
+
+function windowsPreviewNote() {
+  return h('p', { class: 'small muted am-line', role: 'note' }, 'Preview: not yet verified on a fresh machine (',
+    h('a', { href: WINDOWS_PREVIEW_ISSUE, target: '_blank', rel: 'noopener noreferrer' }, '#324'), ').');
+}
+
+export function platformCommandBox(res, req, windows) {
+  if (windows && (res.windows !== 'ok' || !res.powershell_command)) {
+    const reasons = {
+      binaries_missing: 'Windows binaries missing from this dashboard. Refresh dist with the Windows executables and checksums.txt from this release (or run make dist).',
+      installer_missing: 'Windows installer missing from this dashboard. Copy install.ps1 and checksums.txt from this release into the server’s dist directory (or run make dist).',
+      installer_outdated: 'Windows installer outdated or unverified. Refresh the server’s dist directory with install.ps1 and checksums.txt from this release (or run make dist).',
+      runner_unsupported: 'Windows cannot use this invitation: it also creates a runner, and the Windows installer would spend the invitation without creating one. Under Options, turn off “Also create a runner” and choose Replace command. Add the runner on the machine afterwards (setup guide, Windows).',
+    };
+    return h('p', { class: 'muted', role: 'status' }, reasons[res.windows] || 'Windows installation is unavailable on this dashboard. Update the server and refresh dist with this release’s files.');
+  }
+  const command = windows ? res.powershell_command : res.command;
+  const short = windows ? res.powershell_short_command : res.short_command;
+  const main = short || command;
+  const full = short
     ? h('details', { class: 'facts am-full' }, h('summary', null, 'Show full command'),
-      kit.commandBox({ text: res.command, label: 'Copy the full command' }))
+      kit.commandBox({ text: command, label: 'Copy the full command' }))
     : null;
-  const title = res.fallback
+  const title = windows ? 'Run in an elevated Windows PowerShell (Run as administrator)' : res.fallback
     ? h('span', { class: 'row am-title' }, 'Full join command', h('span', { class: 'tag' }, 'Short link unavailable'),
       kit.infoTip(['The server\'s dist/install.sh is older than this agentsmith, so a short link would not work.',
         'Refresh dist: copy this release\'s files (or run make dist) into <data-dir>/dist.'], { label: 'Why no short link' }))
     : 'Run on the new machine';
   return h('div', { class: 'am-cmd' },
+    windows ? windowsPreviewNote() : null,
     kit.commandBox({ text: main, label: 'Copy command', id: 'jt-command', title }),
     h('div', { class: 'small muted am-line' }, usageLine(req.uses || 1, req.ttl_minutes || DEFAULT_TTL)),
+    // The visible start of the PowerShell line is the same for every
+    // invitation, so say what the whole line does.
+    windows ? h('div', { class: 'small muted am-line' }, 'Downloads the installer from this dashboard and runs it only after a complete download.') : null,
     full);
 }
 
@@ -381,6 +440,7 @@ function tailnetSteps() {
     h('strong', null, 'Not on your tailnet yet?'),
     h('div', null, 'Linux: ', h('code', null, TAILNET_STEPS[0]), ', then ', h('code', null, TAILNET_STEPS[1]), ' (', ext('https://tailscale.com/kb/1031/install-linux', 'docs'), ')'),
     h('div', null, 'macOS: install the Tailscale app and sign in (', ext('https://tailscale.com/download/mac', 'download'), ')'),
+    h('div', null, 'Windows: install the Tailscale app and sign in (', ext('https://tailscale.com/download/windows', 'download'), ')'),
     'Then run the command below.',
   ];
 }

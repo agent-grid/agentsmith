@@ -1,6 +1,6 @@
 #requires -Version 5.1
 # @@BASE_URL@@
-#
+# agentsmith-installer-level: 3
 # Agent Smith installer for Windows. Run from an elevated 64-bit PowerShell.
 # It downloads this machine's executable and checksums.txt from the dashboard,
 # verifies SHA-256, installs under Program Files, and enrolls as the service user.
@@ -14,21 +14,33 @@
 # Options:
 #   -JoinTokenFile FILE   use a private file owned by the current user
 #   -AllowHttp            permit plain HTTP on an approved encrypted overlay
+#   -NonInteractive       fail rather than prompt for a missing join token
 #
 # Environment:
 #   AGENTSMITH_BASE_URL   dashboard download URL ending in /dl for a raw script
 #   AGENTSMITH_JOIN_TOKEN join token if -JoinTokenFile is omitted
+#   AGENTSMITH_NONINTERACTIVE nonempty and not 0 disables token prompting
+#   When neither token source is supplied, prompt without echo after checking
+#   whether the machine is already enrolled.
 #
 # Exit status: 0 done, 1 failed, 2 bad arguments. Enrollment exit codes
 # 3 (not configured), 4 (unreachable) and 5 (refused) pass through.
 #
-# GET /install.ps1 replaces line 2 only. This remains a comment so param()
-# is the first executable statement for both -File and an in-memory script.
+# GET /install.ps1 and /join/<code>.ps1 replace line 2 only. This remains a comment so
+# param() is the first executable statement for both -File and an in-memory script.
+#
+# PowerShell writes a script to its event log, whole, when its text contains one
+# of a fixed list of API names, even in a comment; other accounts can read that
+# log, and line 2 can hold a join code. This file must contain none of those
+# names. TestPowerShellAvoidsLoggedWords (internal/server) holds the list.
+#
+# Messages go through $Host.UI so that ISE and remote sessions show them too.
 
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$JoinTokenFile,
-    [switch]$AllowHttp
+    [switch]$AllowHttp,
+    [switch]$NonInteractive
 )
 
 $ErrorActionPreference = 'Stop'
@@ -37,10 +49,89 @@ $fromFile = $MyInvocation.MyCommand.CommandType -eq 'ExternalScript'
 
 
 function Fail-Usage([string]$Message) {
-    [Console]::Error.WriteLine("agentsmith: $Message")
+    $Host.UI.WriteErrorLine("agentsmith: $Message")
     throw [System.Management.Automation.ErrorRecord]::new(
         [ArgumentException]::new('invalid installer input'), 'AgentSmithInstallerUsage',
         [System.Management.Automation.ErrorCategory]::InvalidArgument, $null)
+}
+
+function Get-InstallerSettings([string]$Source) {
+    $lines = $Source -split '\r?\n', 3
+    $base = $env:AGENTSMITH_BASE_URL
+    $token = $env:AGENTSMITH_JOIN_TOKEN
+    $http = [bool]$AllowHttp
+    $join = $null
+    if ($lines.Length -lt 2) { Fail-Usage 'missing installer preset line' }
+    $line = $lines[1]
+    if ($line -cne '# @@BASE_URL@@') {
+        $pattern = "\A# AGENTSMITH_BASE_URL='([^'\r\n]+)'(?:; as_preset_join='([^'\r\n]+)'(; as_preset_allow_http=1)?; as_preset_token='(asc_[a-z2-7]{16})')?\z"
+        if ($line -cnotmatch $pattern) { Fail-Usage 'invalid installer preset line' }
+        $base = $Matches[1]
+        if ($Matches[2]) {
+            $join = $Matches[2]
+            $http = [bool]$Matches[3]
+            $presetToken = $Matches[4]
+            if ($JoinTokenFile -or $env:AGENTSMITH_JOIN_TOKEN -or $AllowHttp) {
+                Fail-Usage 'join-link presets cannot be combined with token or transport options'
+            }
+            $token = $presetToken
+        }
+    }
+    $uri = $null
+    if ($base -notmatch '\Ahttps?://[^/]+/dl\z' -or
+        -not [Uri]::TryCreate($base, [UriKind]::Absolute, [ref]$uri) -or
+        $uri.Scheme -notin @('https', 'http') -or -not $uri.Host -or $uri.UserInfo -or
+        $uri.Query -or $uri.Fragment -or $uri.AbsolutePath -cne '/dl' -or $base -match '[\x00-\x20"\\?#]') {
+        Fail-Usage 'use an HTTPS dashboard download URL ending in /dl'
+    }
+    # The origin is the text before /dl exactly as the dashboard wrote it.
+    # [Uri] lower-cases the host, drops a default port and (on .NET Framework)
+    # expands an IPv6 literal, so its rendering is not compared or passed on.
+    $origin = $base.Substring(0, $base.Length - 3)
+    if ($join -and $join -cne $origin) { Fail-Usage 'join preset must match the download origin' }
+    if ($uri.Scheme -eq 'http' -and -not $http) {
+        Fail-Usage 'plain HTTP requires -AllowHttp on an approved encrypted overlay'
+    }
+    if ($JoinTokenFile -and $token) {
+        Fail-Usage 'supply the join token once, in -JoinTokenFile or AGENTSMITH_JOIN_TOKEN'
+    }
+    return @{ Uri = $uri; Origin = $origin; Token = $token; AllowHttp = $http }
+}
+
+function Test-TokenPromptAvailable(
+    [bool]$UserInteractive = [Environment]::UserInteractive,
+    [bool]$InputRedirected = [Console]::IsInputRedirected,
+    [string[]]$HostArguments = [Environment]::GetCommandLineArgs()
+) {
+    return $UserInteractive -and -not $InputRedirected -and
+        -not @($HostArguments | Where-Object { $_ -match '^-(noni|noninteractive)$' }).Count
+}
+
+function Read-JoinToken {
+    $canPrompt = $false
+    $environmentNonInteractive = $env:AGENTSMITH_NONINTERACTIVE -and $env:AGENTSMITH_NONINTERACTIVE -cne '0'
+    if (-not $NonInteractive -and -not $environmentNonInteractive) {
+        # Reading the console state can throw when the host has no console. Refuse
+        # prompting in that case as well as in redirected or unattended hosts.
+        try { $canPrompt = Test-TokenPromptAvailable } catch { $canPrompt = $false }
+    }
+    if (-not $canPrompt) {
+        Fail-Usage 'a join token is required; use -JoinTokenFile or AGENTSMITH_JOIN_TOKEN when prompting is unavailable'
+    }
+    try {
+        $secret = Read-Host -Prompt 'Join token' -AsSecureString
+    } catch [System.Management.Automation.PSInvalidOperationException] {
+        Fail-Usage 'the host cannot prompt for a join token; use -JoinTokenFile or AGENTSMITH_JOIN_TOKEN'
+    }
+    try {
+        # NetworkCredential reads the text back without the interop calls whose
+        # names PowerShell logs (see the note at the top of this file).
+        $value = [Net.NetworkCredential]::new('', $secret).Password
+        if ([string]::IsNullOrWhiteSpace($value)) { Fail-Usage 'a join token is required' }
+        return $value
+    } finally {
+        if ($secret) { $secret.Dispose() }
+    }
 }
 
 function Get-DistFile([Uri]$Uri, [string]$Destination, [long]$Limit) {
@@ -87,7 +178,9 @@ function Assert-ProtectedInstallPath([string]$Path) {
         throw 'the installation path requires an Administrators-owned ACL'
     }
     foreach ($ace in $descriptor.DiscretionaryAcl) {
-        if ($ace.AceFlags -band [Security.AccessControl.AceFlags]::InheritOnly) { continue }
+        # As integers: Windows PowerShell 5.1 cannot -band a byte-backed enum
+        # ("Specified cast is not valid").
+        if ([int]$ace.AceFlags -band [int][Security.AccessControl.AceFlags]::InheritOnly) { continue }
         if ($ace.AceType -eq [Security.AccessControl.AceType]::AccessDenied) { continue }
         if ($ace.AceType -ne [Security.AccessControl.AceType]::AccessAllowed) {
             throw 'the installation path has an unsupported ACL entry'
@@ -108,7 +201,12 @@ function New-ProtectedStage([string]$Path) {
         $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, $rights, 'ContainerInherit,ObjectInherit', 'None', 'Allow')
         $acl.AddAccessRule($rule)
     }
-    $null = [IO.Directory]::CreateDirectory($Path, $acl)
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+        # PowerShell 7 (.NET) has no CreateDirectory(path, security) overload.
+        $null = [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($Path), $acl)
+    } else {
+        $null = [IO.Directory]::CreateDirectory($Path, $acl)
+    }
     Assert-ProtectedInstallPath $Path
 }
 
@@ -159,6 +257,8 @@ function Invoke-Enrollment([string]$Executable, [string]$Action, [string]$Origin
 
 function Install-Agent {
     $stage = $null
+    $environmentToken = $null
+    $tokenTaken = $false
     $oldTLS = [Net.ServicePointManager]::SecurityProtocol
     $step = 'check the installation'
     try {
@@ -173,27 +273,18 @@ function Install-Agent {
             Fail-Usage 'run the installer from an elevated 64-bit PowerShell'
         }
 
-        $lines = $scriptSource -split '\r?\n', 3
-        $base = $env:AGENTSMITH_BASE_URL
-        if ($lines.Length -ge 2 -and $lines[1] -cmatch "^# AGENTSMITH_BASE_URL='([^']+)'$") {
-            $base = $Matches[1]
-        }
-        $uri = $null
-        if (-not [Uri]::TryCreate($base, [UriKind]::Absolute, [ref]$uri) -or
-            $uri.Scheme -notin @('https', 'http') -or -not $uri.Host -or $uri.UserInfo -or
-            $uri.Query -or $uri.Fragment -or $uri.AbsolutePath -cne '/dl' -or $base -match '[\x00-\x20"\\?#]') {
-            Fail-Usage 'use an HTTPS dashboard download URL ending in /dl'
-        }
-        if ($uri.Scheme -eq 'http' -and -not $AllowHttp) {
-            Fail-Usage 'plain HTTP requires -AllowHttp on an approved encrypted overlay'
-        }
-        $origin = $uri.GetLeftPart([UriPartial]::Authority)
+        $settings = Get-InstallerSettings $scriptSource
+        # Read once, then out of the environment until the end: the agent
+        # commands started below would inherit it. Enrollment gets it on stdin.
+        $environmentToken = $env:AGENTSMITH_JOIN_TOKEN
+        $env:AGENTSMITH_JOIN_TOKEN = $null
+        $tokenTaken = $true
+        $uri = $settings.Uri
+        $origin = $settings.Origin
+        $AllowHttp = $settings.AllowHttp
+        $token = $settings.Token
         $transportFlags = @()
         if ($uri.Scheme -eq 'http') { $transportFlags += '--allow-http' }
-        $token = $env:AGENTSMITH_JOIN_TOKEN
-        if ($JoinTokenFile -and $token) {
-            Fail-Usage 'supply the join token once, in -JoinTokenFile or AGENTSMITH_JOIN_TOKEN'
-        }
 
         if ($uri.Scheme -eq 'https') {
             $tls = [Net.SecurityProtocolType]::Tls12
@@ -230,7 +321,7 @@ function Install-Agent {
         }
 
         if (-not $JoinTokenFile -and [string]::IsNullOrWhiteSpace($token)) {
-            Fail-Usage 'give a join token in -JoinTokenFile or AGENTSMITH_JOIN_TOKEN'
+            $token = Read-JoinToken
         }
         if (-not (Test-Path -LiteralPath $install)) {
             $step = 'download and verify Agent Smith'
@@ -269,16 +360,17 @@ function Install-Agent {
         }
         $step = 'enroll as the service account'
         $exitCode = Invoke-Enrollment $executable $action $origin $token
-        if ($exitCode -eq 0) { [Console]::WriteLine('Agent Smith is enrolled and running.') }
+        if ($exitCode -eq 0) { $Host.UI.WriteLine('Agent Smith is enrolled and running.') }
         return $exitCode
     } catch {
         # Exceptions from the network, process creation and token path can
         # contain user-supplied values. Report only the stage that failed.
         if ($_.FullyQualifiedErrorId -eq 'AgentSmithInstallerUsage') { return 2 }
-        [Console]::Error.WriteLine("agentsmith: could not $step")
+        $Host.UI.WriteErrorLine("agentsmith: could not $step")
         return 1
     } finally {
         [Net.ServicePointManager]::SecurityProtocol = $oldTLS
+        if ($tokenTaken) { $env:AGENTSMITH_JOIN_TOKEN = $environmentToken }
         if ($stage -and [IO.Directory]::Exists($stage)) {
             try {
                 Assert-ProtectedInstallPath $stage
@@ -286,7 +378,7 @@ function Install-Agent {
                 [IO.File]::Delete((Join-Path $stage 'agentsmith.exe'))
                 [IO.Directory]::Delete($stage)
             } catch {
-                [Console]::Error.WriteLine('agentsmith: could not remove the installer staging directory')
+                $Host.UI.WriteErrorLine('agentsmith: could not remove the installer staging directory')
             }
         }
     }

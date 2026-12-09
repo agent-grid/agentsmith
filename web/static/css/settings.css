@@ -105,6 +105,7 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 
 /* Add machine dialog: command first, then status, then Options */
 .am-cmd { margin-top: 0; border-top: 0; padding-top: 0; }
+.am-platforms { margin-bottom: 10px; }
 .am-cmd .cmd pre { margin: 0; }
 .am-line { margin-top: 8px; }
 .am-status { margin: 12px 0 4px; min-height: 22px; gap: 10px; }

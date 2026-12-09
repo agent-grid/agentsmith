@@ -1565,7 +1565,29 @@ type JoinTokenResponse struct {
 	Command   string    `json:"command"` // the long one-line install-and-join command
 	// ShortCommand (kind short only): curl -fsS [--noproxy '*'] <public_url>/join/<code> | sh
 	ShortCommand string `json:"short_command,omitempty"`
+	// Windows says whether this dashboard can install a Windows machine
+	// (SPEC.md §3.6): one of the WindowsInstall values. The two commands
+	// below are present only with WindowsInstallOK.
+	Windows string `json:"windows"`
+	// PowerShellCommand is the long line for an elevated Windows PowerShell:
+	// it fetches <public_url>/install.ps1 without redirects and, after a
+	// complete HTTP 200, runs it with the token in AGENTSMITH_JOIN_TOKEN.
+	PowerShellCommand string `json:"powershell_command,omitempty"`
+	// PowerShellShortCommand (kind short only) fetches
+	// <public_url>/join/<code>.ps1 without redirects and runs it as one
+	// script block only after a complete HTTP 200 response.
+	PowerShellShortCommand string `json:"powershell_short_command,omitempty"`
 }
+
+// JoinTokenResponse.Windows: why a dashboard can or cannot offer the Windows
+// commands.
+const (
+	WindowsInstallOK         = "ok"
+	WindowsBinariesMissing   = "binaries_missing"   // dist/ has no agentsmith-windows-<arch>.exe listed in checksums.txt
+	WindowsInstallerMissing  = "installer_missing"  // dist/ has no install.ps1
+	WindowsInstallerOutdated = "installer_outdated" // dist/install.ps1 predates the join presets, or differs from checksums.txt
+	WindowsRunnerUnsupported = "runner_unsupported" // the token carries a runner spec, which the Windows installer cannot create
+)
 
 // ---------------------------------------------------------------------------
 // CLI --json output (SPEC.md §8). Each command prints one of these objects on

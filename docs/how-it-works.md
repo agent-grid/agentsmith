@@ -472,6 +472,8 @@ What the code does, per [SPEC.md §3.4](../SPEC.md#34-draining-a-machine) ([#78]
 | End | Undrain on the dashboard, `agentsmith server undrain`, the next reboot with `--until reboot`, or `agentsmith agent undrain` on the machine |
 | Capacity | time inside a drain is left out of utilization, available minutes and coverage; job minutes still count |
 
+**Windows machines.** Add machine's Windows tab gives a PowerShell line for the same invitation as the macOS/Linux one: `/join/<code>.ps1` serves `install.ps1` with the same single-use code, expiry and Revoke. It fetches without redirects, runs only a complete HTTP 200 body, and prints one fixed line on failure that never repeats the command. An invitation that also creates a runner has no Windows command. See [Install from Add machine](setup.md#install-from-add-machine).
+
 ---
 
 ## 5. Security model in one picture

@@ -538,12 +538,22 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 	var tok string
 	if short {
 		kind = store.JoinKindShort
-		tok, err = newShortCode()
-	} else {
-		tok, err = newToken("asj_")
 	}
-	if err != nil {
-		return out, err
+	// A token is random letters, and four of them can spell a name PowerShell
+	// logs (psLoggedWords): the pasted Windows line would then be written to
+	// the machine's event log with the token in it. Draw again.
+	for {
+		if short {
+			tok, err = newShortCode()
+		} else {
+			tok, err = newToken("asj_")
+		}
+		if err != nil {
+			return out, err
+		}
+		if psLoggedWord(tok) == "" {
+			break
+		}
 	}
 	now := s.Now()
 	exp := now.Add(time.Duration(ttl) * time.Minute)
@@ -565,6 +575,20 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 		s.Log.Info("provision token remembered")
 	}
 	out = api.JoinTokenResponse{ID: id, Token: tok, ExpiresAt: exp.UTC(), Command: joinCommand(s.Cfg.PublicURL, tok)}
+	// The Windows installer enrolls without preparing a runner: with a runner
+	// spec the join would spend this token and leave the runner uncreated
+	// (SPEC.md §3.6), so no Windows command is offered for it.
+	if req.Runner != nil {
+		out.Windows = api.WindowsRunnerUnsupported
+	} else {
+		out.Windows = s.windowsInstallState()
+	}
+	if out.Windows == api.WindowsInstallOK {
+		out.PowerShellCommand = powerShellCommand(s.Cfg.PublicURL, tok, false)
+		if short {
+			out.PowerShellShortCommand = powerShellCommand(s.Cfg.PublicURL, tok, true)
+		}
+	}
 	if short {
 		out.ShortCommand = shortJoinCommand(s.Cfg.PublicURL, tok)
 	}
