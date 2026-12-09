@@ -140,33 +140,63 @@ expect_pool() { # expect_pool ok|fail NAME LABELS [FILE]
 	expect_selector "$1" "$2" "{group: self-hosted-ci, labels: $3}" "${4:-w.yml}"
 }
 
-general_selector='{group: self-hosted-ci, labels: [general-ci]}'
+general_selector='{group: self-hosted-ci, labels: [general-ci, linux]}'
 expect ok general-test "jobs: {test: {runs-on: $general_selector}}" ci.yml
 expect ok general-callee-test "jobs: {test: {runs-on: $general_selector}}" ordinary-ci.yml
+expect ok general-label-case-order 'jobs:
+  test:
+    runs-on: {group: self-hosted-ci, labels: [Linux, GENERAL-CI]}' ordinary-ci.yml
 expect fail general-other-job "jobs: {policy: {runs-on: $general_selector}}" ordinary-ci.yml
 expect fail general-release "jobs: {test: {runs-on: $general_selector}}" release.yml
+expect fail general-without-linux 'jobs:
+  test:
+    runs-on: {group: self-hosted-ci, labels: [general-ci]}' ordinary-ci.yml
+expect fail general-without-linux-caller 'jobs:
+  test:
+    runs-on: {group: self-hosted-ci, labels: [general-ci]}' ci.yml
+expect fail general-posix-not-linux 'jobs:
+  test:
+    runs-on: {group: self-hosted-ci, labels: [general-ci, posix]}' ordinary-ci.yml
+expect fail general-linux-only 'jobs:
+  test:
+    runs-on: {group: self-hosted-ci, labels: [linux]}' ordinary-ci.yml
+expect fail general-duplicate-linux 'jobs:
+  test:
+    runs-on: {group: self-hosted-ci, labels: [linux, linux]}' ordinary-ci.yml
 expect fail general-extra-capability 'jobs:
   test:
-    runs-on: {group: self-hosted-ci, labels: [general-ci, posix]}' ci.yml
+    runs-on: {group: self-hosted-ci, labels: [general-ci, posix, linux]}' ci.yml
 expect fail general-missing-group 'jobs:
   test:
-    runs-on: [general-ci]' ci.yml
+    runs-on: [general-ci, linux]' ci.yml
 
-posix_selector='{group: self-hosted-ci, labels: [general-ci, posix]}'
+posix_selector='{group: self-hosted-ci, labels: [general-ci, posix, linux]}'
 expect ok posix-policy "jobs: {policy: {runs-on: $posix_selector}}" ordinary-ci.yml
 expect ok posix-snapshot "jobs: {release-snapshot: {runs-on: $posix_selector}}" ordinary-ci.yml
 expect ok posix-label-case-order 'jobs:
   policy:
-    runs-on: {group: self-hosted-ci, labels: [POSIX, General-CI]}' ordinary-ci.yml
+    runs-on: {group: self-hosted-ci, labels: [LINUX, POSIX, General-CI]}' ordinary-ci.yml
 expect fail posix-test "jobs: {test: {runs-on: $posix_selector}}" ordinary-ci.yml
 expect fail posix-other-file "jobs: {policy: {runs-on: $posix_selector}}" policy.yml
 expect fail posix-release "jobs: {release-snapshot: {runs-on: $posix_selector}}" release.yml
+expect fail posix-without-linux 'jobs:
+  policy:
+    runs-on: {group: self-hosted-ci, labels: [general-ci, posix]}' ordinary-ci.yml
+expect fail posix-snapshot-without-linux 'jobs:
+  release-snapshot:
+    runs-on: {group: self-hosted-ci, labels: [general-ci, posix]}' ordinary-ci.yml
 expect fail posix-missing-general 'jobs:
   policy:
-    runs-on: {group: self-hosted-ci, labels: [posix]}' ordinary-ci.yml
+    runs-on: {group: self-hosted-ci, labels: [posix, linux]}' ordinary-ci.yml
+expect fail posix-missing-posix 'jobs:
+  policy:
+    runs-on: {group: self-hosted-ci, labels: [general-ci, linux]}' ordinary-ci.yml
+expect fail posix-duplicate-label 'jobs:
+  policy:
+    runs-on: {group: self-hosted-ci, labels: [general-ci, linux, linux]}' ordinary-ci.yml
 expect fail posix-extra-label 'jobs:
   release-snapshot:
-    runs-on: {group: self-hosted-ci, labels: [general-ci, posix, windows]}' ordinary-ci.yml
+    runs-on: {group: self-hosted-ci, labels: [general-ci, posix, linux, windows]}' ordinary-ci.yml
 
 expect_pool ok pool '[self-hosted, linux, x64]'
 expect_selector fail old-group-name '{group: self-hosted-fleet, labels: [self-hosted, linux, x64]}'
