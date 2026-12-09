@@ -275,6 +275,43 @@ func TestAdminUnusableThreadStopsServing(t *testing.T) {
 	}
 }
 
+// The admin path accepts exactly the CLI's scopes (#278): owner/repo,
+// owner alone, or none; the validator is shared, this pins the wiring.
+func TestAdminObserveScopeMatchesCLI(t *testing.T) {
+	f := newAdminFixture(t)
+	for _, scope := range []string{"", "acme", "acme/web", "acme/web/extra", "/web", "acme/", "ac me", strings.Repeat("a", 257)} {
+		reply := f.serve(t, observeRequest(config.Observed{Root: f.root, Name: "build-1-release", Repo: scope}), true)
+		if reply.OK != validObserveScope(scope) {
+			t.Errorf("scope %q: admin ok = %v, CLI accepts = %v (%s)", scope, reply.OK, validObserveScope(scope), reply.Error)
+		}
+	}
+	if cfg, err := config.Load(f.home); err != nil || cfg.Observe[len(cfg.Observe)-1].Repo != "acme/web" {
+		t.Fatalf("entries = %+v, %v", cfg.Observe, err)
+	}
+}
+
+// Windows lists from agent.json when its service or process scan fails;
+// elsewhere only "unsupported here" falls back.
+func TestListFallback(t *testing.T) {
+	unsupported := fmt.Errorf("listing processes is %w", platform.ErrNotOnWindows)
+	incomplete := errors.New("Windows runner discovery is incomplete")
+	for _, c := range []struct {
+		goos string
+		err  error
+		want bool
+	}{
+		{"windows", nil, false},
+		{"windows", incomplete, true},
+		{"linux", unsupported, true},
+		{"linux", errors.New("exec: ps not found"), false},
+		{"darwin", nil, false},
+	} {
+		if got := listFallback(c.goos, c.err); got != c.want {
+			t.Errorf("listFallback(%s, %v) = %v, want %v", c.goos, c.err, got, c.want)
+		}
+	}
+}
+
 // A real ps failure is still an error; only "unsupported here" falls back.
 func TestLocalRunnersProcessErrors(t *testing.T) {
 	f := newAdminFixture(t)

@@ -215,22 +215,25 @@ func observe(home string, args []string) error {
 	name := flags.String("name", "", "")
 	repo := flags.String("repo", "", "")
 	id := flags.Int64("id", 0, "")
-	if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || strings.TrimSpace(*name) == "" ||
-		*id < 0 || len(*name) > 256 || !validObserveScope(*repo) {
+	if flags.Parse(args[1:]) != nil || flags.NArg() != 0 {
 		return cliutil.Usagef("observe requires --name NAME and an optional --repo owner/repo | --repo owner (needed for the runner's jobs to be attributed to this machine)")
 	}
 	root, err := filepath.Abs(args[0])
 	if err != nil {
 		return err
 	}
+	// The same validator runs here and, on the admin path, in the agent.
 	entry := config.Observed{Root: root, Name: *name, Repo: *repo, ID: *id}
+	if err := validateObserve(home, entry); err != nil {
+		return err
+	}
 	if routed, err := adminRoute(); err != nil {
 		return err
 	} else if routed {
 		if _, err := callAdminService(adminRequest{Op: adminObserve, Observe: &entry}); err != nil {
 			return err
 		}
-		fmt.Println("the agentsmith-agent service stored the observe entry in agent.json; discovery uses it where discovery runs (on Windows, once Windows runner discovery is available)")
+		fmt.Println("the agentsmith-agent service stored the observe entry in agent.json; the agent's runner discovery picks it up on its next tick")
 		return nil
 	}
 	return applyObserve(home, entry)

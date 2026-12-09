@@ -44,7 +44,7 @@ type adminReply struct {
 }
 
 // noDiscoveryNote is printed (to stderr) with a list built without process data.
-const noDiscoveryNote = "process discovery unavailable on this platform; runners listed from agent.json only"
+const noDiscoveryNote = "runner process discovery failed or is unavailable; runners listed from agent.json only"
 
 var (
 	errAdminServiceDown  = errors.New("the agentsmith-agent service is not running; start the agentsmith-agent service, or run as the agent account")
@@ -67,11 +67,11 @@ func checkAdminServer(serverPID, servicePID uint32, running bool, serverUser, ag
 	return nil
 }
 
-// validateObserve holds the observe rules for the CLI and the admin path.
+// validateObserve holds the observe rules for the CLI and the admin path:
+// the scope is validObserveScope's (owner/repo, owner, or none).
 func validateObserve(home string, entry config.Observed) error {
-	name, repo := entry.Name, entry.Repo
-	if strings.TrimSpace(name) == "" || len(name) > 256 || entry.ID < 0 || len(repo) > 256 || (repo != "" && !validRepo(repo)) {
-		return cliutil.Usagef("observe requires --name NAME, an optional --repo owner/repo and an --id of 0 or more")
+	if strings.TrimSpace(entry.Name) == "" || len(entry.Name) > 256 || entry.ID < 0 || !validObserveScope(entry.Repo) {
+		return cliutil.Usagef("observe requires --name NAME, an --id of 0 or more and an optional --repo owner/repo | --repo owner (needed for the runner's jobs to be attributed to this machine)")
 	}
 	if !filepath.IsAbs(entry.Root) || filepath.Clean(entry.Root) != entry.Root {
 		return cliutil.Usagef("observe ROOT must be an absolute, clean path")
@@ -244,20 +244,28 @@ type runnerList struct {
 }
 
 // localRunners is `runner list`, shared by the CLI and the agent's admin
-// path. Where process listing is unsupported (Windows, until its discovery
-// lands) the list comes from agent.json alone and says so.
+// path. When process listing is unsupported, or fails on Windows (an
+// incomplete service or process scan), the list comes from agent.json alone
+// and says so; elsewhere a failed ps stays an error.
 func localRunners(ctx context.Context, home string, ps func(context.Context) ([]Process, error)) (runnerList, error) {
 	cfg, err := config.Load(home)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return runnerList{}, err
 	}
 	processes, err := ps(ctx)
-	unsupported := errors.Is(err, platform.ErrNotOnWindows)
-	if err != nil && !unsupported {
+	fallback := listFallback(runtime.GOOS, err)
+	if err != nil && !fallback {
 		return runnerList{}, errors.New("runner discovery failed: `ps` did not run; check that ps is on PATH")
 	}
+	if fallback {
+		processes = nil
+	}
 	local := Snapshot(home, cfg, processes)
-	return runnerList{Runners: ToAPI(local), Local: local, NoDiscovery: unsupported}, nil
+	return runnerList{Runners: ToAPI(local), Local: local, NoDiscovery: fallback}, nil
+}
+
+func listFallback(goos string, err error) bool {
+	return err != nil && (goos == "windows" || errors.Is(err, platform.ErrNotOnWindows))
 }
 
 // fromAPI turns the agent's reply back into rows for PrintTable.
