@@ -13,7 +13,7 @@ Releases are built by [GoReleaser](https://goreleaser.com) from `.goreleaser.yam
 | `agentsmith_<version>_<os>_<arch>.tar.gz` (binary, LICENSE, THIRD_PARTY_NOTICES.md, README) | the Homebrew cask |
 | `.deb` and `.rpm` (binary at `/usr/bin/agentsmith`) | `dpkg -i` / `rpm -i`; they enable or start no service |
 
-**Licence files.** The `.tar.gz` and `.zip` archives carry `LICENSE`, `THIRD_PARTY_NOTICES.md` and `README.md`, and the `.deb` and `.rpm` install them under `/usr/share/doc/agentsmith/`. The standalone binaries and `.exe` files that the installers and `/dl` serve carry neither; the same files are in the repository and in each release's archives. `THIRD_PARTY_NOTICES.md` also covers the bundled web fonts (SIL Open Font License).
+**Licence files.** The `.tar.gz` and `.zip` archives carry `LICENSE`, `THIRD_PARTY_NOTICES.md` and `README.md`, and the `.deb` and `.rpm` install them under `/usr/share/doc/agentsmith/`. The standalone binaries and `.exe` files that the installers and `/dl` serve carry none of them; the same files are in the repository and in each release's archives. `THIRD_PARTY_NOTICES.md` also covers the bundled web fonts (SIL Open Font License).
 
 The version stamped into the binary (`agentsmith version`) is the `git describe` string (`v0.1.0` on a tag), the same one `make dist` uses for a clean checkout.
 
