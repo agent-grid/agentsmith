@@ -91,3 +91,31 @@ test('a <picture> outside docs/images, or without a dark source, is refused', ()
   assert.throws(() => pageFromDoc(pic('../brand/x.svg'), opts()), /under docs\/images/)
   assert.throws(() => pageFromDoc(pic('images/a.dark.svg', '(min-width: 1px)'), opts()), /dark <source/)
 })
+
+test('footnotes stay, angle-bracket and single-quoted targets are rewritten, inline code is left alone', () => {
+  const out = pageFromDoc("# T\n\np\n\n[^1]: See the setup guide.\n\n[r]: <setup.md>\n\n[a](agents.md 'Agents') and `[b](setup.md)`\n", opts())
+  assert.match(out, /\[\^1\]: See the setup guide\./)
+  assert.match(out, /\[r\]: <setup>/)
+  assert.match(out, /\[a\]\(agents 'Agents'\)/)
+  assert.match(out, /`\[b\]\(setup\.md\)`/)
+})
+
+test('a relative Markdown image is refused; an absolute one is kept', () => {
+  assert.throws(() => pageFromDoc('# T\n\np\n\n![shot](images/a.png)\n', opts()), /relative Markdown image/)
+  assert.match(pageFromDoc('# T\n\np\n\n![shot](https://example.com/a.png)\n', opts()), /!\[shot\]\(https:\/\/example\.com\/a\.png\)/)
+})
+
+test('a bold lead line names the diagram after it', () => {
+  const out = pageFromDoc('# T\n\np\n\n## 4. Machines\n\n**Joining a machine** (simplified)\n\n```mermaid\nflowchart LR\n```\n', opts(() => 'j'))
+  assert.match(out, /alt="Diagram 1: Joining a machine"/)
+})
+
+test('a bold lead line names only the diagram right after it', () => {
+  const out = pageFromDoc('# T\n\np\n\n## S\n\n**Note:** read this first.\n\nMore text.\n\n```mermaid\nflowchart LR\n```\n', opts(() => 'n'))
+  assert.match(out, /alt="Diagram 1: S"/)
+})
+
+test('inline code in the alt text does not hide a relative image; an absolute <url> image is kept', () => {
+  assert.throws(() => pageFromDoc('# T\n\np\n\n![`x`](images/a.png)\n', opts()), /relative Markdown image/)
+  assert.match(pageFromDoc('# T\n\np\n\n![a](<https://example.com/a.png>)\n', opts()), /example\.com\/a\.png/)
+})

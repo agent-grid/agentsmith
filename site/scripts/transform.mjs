@@ -60,11 +60,27 @@ export function rewriteLink(target, slug) {
 
 // Every link form the docs may use: inline [t](x) with or without a title,
 // reference definitions [r]: x, and HTML href="x".
+// Inline code spans are left as they are. A relative Markdown image is refused:
+// a GitHub page URL is no image, so use a <picture> or an absolute URL.
 export function rewriteLinks(line, slug) {
-  return line
-    .replace(/\]\(([^)\s]+)((?:\s+"[^"]*")?)\)/g, (_, t, title) => `](${rewriteLink(t, slug)}${title})`)
-    .replace(/^(\s{0,3}\[[^\]]+\]:\s*)(\S+)/, (_, lead, t) => `${lead}${rewriteLink(t, slug)}`)
-    .replace(/\bhref="([^"]+)"/g, (_, t) => `href="${rewriteLink(t, slug)}"`)
+  const definition = line.match(/^(\s{0,3}\[(?!\^)[^\]]+\]:\s*)(<[^>]*>|\S+)(.*)$/)
+  if (definition) {
+    const [, lead, raw, rest] = definition
+    const target = raw.startsWith('<') ? raw.slice(1, -1) : raw
+    const out = rewriteLink(target, slug)
+    return `${lead}${raw.startsWith('<') ? `<${out}>` : out}${rest}`
+  }
+  // Images are checked on the whole line, so inline code in the alt text can't hide one.
+  for (const [, raw] of line.matchAll(/!\[(?:`[^`]*`|[^\]])*\]\(\s*(<[^>]*>|[^)\s]+)/g)) {
+    const t = raw.startsWith('<') ? raw.slice(1, -1) : raw
+    if (!/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(t)) throw new Error(`${slug}.md: relative Markdown image ${t} can't be published; use a <picture> or an absolute URL`)
+  }
+  return line.split(/(`+[^`]*`+)/).map((part) => part.startsWith('`') ? part : part
+    .replace(/\]\((<[^>]*>|[^)\s]+)((?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?)\)/g, (_, raw, title) => {
+      const target = raw.startsWith('<') ? raw.slice(1, -1) : raw
+      return `](${rewriteLink(target, slug)}${title})`
+    })
+    .replace(/\bhref="([^"]+)"/g, (_, t) => `href="${rewriteLink(t, slug)}"`)).join('')
 }
 
 function escapeAttr(s) {
@@ -101,6 +117,7 @@ export function pageFromDoc(text, { slug, base, diagram, image = () => {}, descr
   let title = ''
   let description = given
   let heading = ''
+  let caption = ''
   let mermaid = null
   let fence = null
   let index = 0
@@ -118,7 +135,7 @@ export function pageFromDoc(text, { slug, base, diagram, image = () => {}, descr
     if (mermaid) {
       if (/^```\s*$/.test(line)) {
         const name = diagram(index, mermaid.join('\n'))
-        const alt = escapeAttr(`Diagram ${index + 1}: ${heading || title}`)
+        const alt = escapeAttr(`Diagram ${index + 1}: ${caption || heading || title}`)
         const src = (theme) => `${base}/diagrams/${name}.${theme}.svg`
         body.push(
           `<p class="diagram"><img class="diagram-light" src="${src('light')}" alt="${alt}" loading="lazy" decoding="async" />` +
@@ -173,11 +190,21 @@ export function pageFromDoc(text, { slug, base, diagram, image = () => {}, descr
         continue
       }
       heading = plain(h[2])
+      caption = ''
     } else if (line.trim() === '') {
       flushPara()
+    } else if (/^\*\*[^*]+\*\*/.test(line)) {
+      // A bold lead line ("**Topology**" or "**Joining a machine** (simplified)")
+      // names the diagram that follows it.
+      caption = plain(line.match(/^\*\*([^*]+)\*\*/)[1]).replace(/[.:]$/, '')
+      para.push(line)
     } else if (!/^(\s*[-*>|]|\s*\d+\.|<)/.test(line)) {
+      // Any other text between a bold lead line and a diagram means the lead
+      // line named that text, not the diagram.
+      caption = ''
       para.push(line)
     } else {
+      caption = ''
       flushPara()
     }
     body.push(rewriteLinks(line, slug))

@@ -67,7 +67,8 @@ for (const f of html) {
   // Relative links (the synced docs link to siblings by slug), resolved from the
   // URL a visitor sees: <base>/docs/<slug>, and <base> for the landing page.
   const page = name === '/index.html' ? base : `${base}${name.replace(/\.html$/, '')}`
-  for (const [, url] of s.matchAll(/\bhref="((?:\.\.?\/|[a-z0-9-]+(?=[/#"]))[^"]*)"/g)) {
+  // Every href that isn't absolute, root-relative, a fragment or a scheme.
+  for (const [, url] of s.matchAll(/\b(?:href|src)="(?![a-z][a-z0-9+.-]*:|\/|#)([^"]+)"/gi)) {
     const resolved = new URL(url, `https://x${page}`).pathname
     need(resolved.startsWith(`${base}/`) && exists(resolved), `broken relative link: ${url}`)
   }
@@ -82,7 +83,15 @@ const sitemap = existsSync(join(dist, 'sitemap-0.xml')) ? readFileSync(join(dist
 const locs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1])
 if (locs.length !== canonicals.size || locs.some((l) => !canonicals.has(l))) problems.push(`sitemap URLs ${locs.join(' ')} differ from the canonical URLs`)
 const landing = existsSync(join(dist, 'index.html')) ? readFileSync(join(dist, 'index.html'), 'utf8') : ''
-if (!landing.includes('"SoftwareApplication"')) problems.push('landing page has no SoftwareApplication JSON-LD')
+const ld = [...landing.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => {
+  try { return JSON.parse(m[1]) } catch (e) { problems.push(`landing page JSON-LD doesn't parse: ${e.message}`); return {} }
+})
+const nodes = ld.flatMap((d) => (d && typeof d === 'object' ? d['@graph'] ?? [d] : [])).filter((n) => n && typeof n === 'object')
+const app = nodes.find((n) => n['@type'] === 'SoftwareApplication')
+if (!app) problems.push('landing page has no SoftwareApplication JSON-LD')
+else for (const k of ['name', 'description', 'license', 'operatingSystem', 'url']) if (!app[k]) problems.push(`SoftwareApplication JSON-LD has no ${k}`)
+if (!nodes.some((n) => n['@type'] === 'Organization' && n.url === 'https://agentgrid.sh')) problems.push('landing page JSON-LD has no AgentGrid Organization')
+if (!nodes.some((n) => n['@type'] === 'SoftwareSourceCode' && n.codeRepository)) problems.push('landing page JSON-LD has no codeRepository')
 if (!/[Ss]ponsored by <a href="https:\/\/agentgrid\.sh">AgentGrid<\/a>/.test(landing)) problems.push('landing page has no "Sponsored by AgentGrid" link')
 for (const f of html) {
   if (!/Sponsored by <a href="https:\/\/agentgrid\.sh">AgentGrid<\/a>/.test(readFileSync(f, 'utf8'))) problems.push(`${f.slice(dist.length)}: no sponsor link in the footer`)
