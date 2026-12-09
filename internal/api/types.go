@@ -1285,6 +1285,106 @@ type Capacity struct {
 	FleetWide []string `json:"fleet_wide,omitempty"`
 	// Project is the selected repos' own demand, set only with a filter.
 	Project *CapacityProject `json:"project,omitempty"`
+	// Demand is how many fleet jobs arrive and how long they hold a runner,
+	// fleet-wide, over the effective window; absent when no fleet job
+	// started in or ran during it, so jobs can be 0 (SPEC.md §6 "Job
+	// demand").
+	Demand *JobDemand `json:"demand,omitempty"`
+}
+
+// JobDemand is Capacity.demand. Its population is fleet jobs (ran_on =
+// fleet: a runner picked them up), counted (not skipped, not a re-run
+// copy), that started. A job's size is its runner time, completed_at −
+// started_at: no per-job CPU or memory is recorded. Jobs, per_hour,
+// hour_of_week, duration, workflows and days count the jobs that started
+// in the window; concurrency counts every job running in it (SPEC.md §6).
+type JobDemand struct {
+	Jobs    int           `json:"jobs"` // started in the window
+	PerHour DemandPerHour `json:"per_hour"`
+	// HourOfWeek[d][h]: jobs started in the full UTC hour of weekday d
+	// (0 = Monday) and hour h; null where the window holds no full hour on
+	// that slot (not 0, an hour with no job). The window is at most 7 days,
+	// so a slot occurs at most once and a cell is one hour's count; were it
+	// to span a slot more than once, the count would be averaged.
+	HourOfWeek  [7][24]*float64   `json:"hour_of_week"`
+	Concurrency DemandConcurrency `json:"concurrency"`
+	Duration    DemandDuration    `json:"duration"`
+	Workflows   []DemandWorkflow  `json:"workflows"` // top 8 (repo, workflow) by runner time
+	Days        []DemandDay       `json:"days"`      // UTC dates, oldest first
+}
+
+// DemandPerHour: jobs started per full UTC hour of the window, empty hours
+// included. All null when the window holds no full hour.
+type DemandPerHour struct {
+	P50   *float64   `json:"p50"`
+	P90   *float64   `json:"p90"`
+	Max   *int       `json:"max"`
+	MaxAt *time.Time `json:"max_at"` // start of the first busiest hour; null when max is 0
+}
+
+// DemandConcurrency: fleet jobs running at the start of each minute of the
+// window. A job runs over [started_at, stop): stop is completed_at; for an
+// unconfirmed open job, confirmed_at (none: it never runs); a job GitHub no
+// longer has (completed without completed_at, "gone") never runs; for a job
+// still running, stop is just after the window's end, so it runs at its
+// last minute.
+// Jobs that started before the window count from its start.
+type DemandConcurrency struct {
+	P50 *float64 `json:"p50"`
+	P90 *float64 `json:"p90"`
+	P99 *float64 `json:"p99"`
+	Max int      `json:"max"`
+	// MinutesAt[n]: minutes with n jobs running, up to max; the last entry
+	// holds DemandConcurrencyCap or more.
+	MinutesAt []int `json:"minutes_at"`
+}
+
+// DemandConcurrencyCap is the last level of DemandConcurrency.MinutesAt.
+const DemandConcurrencyCap = 64
+
+// DemandDuration: runner time of completed jobs; running jobs are left out.
+type DemandDuration struct {
+	P50S    *float64         `json:"p50_s"`
+	P90S    *float64         `json:"p90_s"`
+	P99S    *float64         `json:"p99_s"`
+	Buckets []DurationBucket `json:"buckets"`
+}
+
+// DurationBucket holds the jobs above the previous edge and at most LeS
+// seconds (null: no upper edge), and their summed runner time.
+type DurationBucket struct {
+	LeS     *float64 `json:"le_s"`
+	Jobs    int      `json:"jobs"`
+	RunnerS float64  `json:"runner_s"`
+}
+
+// DemandDurationEdges are the DurationBucket upper edges, in seconds; a last
+// bucket without an edge follows.
+var DemandDurationEdges = []float64{60, 300, 600, 900, 1200, 1800, 3600}
+
+type DemandWorkflow struct {
+	Repo              string   `json:"repo"`
+	Workflow          string   `json:"workflow"`
+	Jobs              int      `json:"jobs"` // completed jobs
+	RunnerHoursPerDay float64  `json:"runner_hours_per_day"`
+	P50S              *float64 `json:"p50_s"`
+	P90S              *float64 `json:"p90_s"`
+	P99S              *float64 `json:"p99_s"`
+}
+
+// DemandDay: for each UTC date the window overlaps, jobs started on it and
+// the runner time fleet jobs ran on it inside the window (by the
+// DemandConcurrency rule: running jobs and jobs from before the window
+// count), against the online runner-hours machine samples saw that date
+// (null: no sample with runner counts covers it, drained-throughout samples
+// cover nothing; 0: samples saw no runner online). Partial: the window
+// covers only part of the date.
+type DemandDay struct {
+	Date        string   `json:"date"` // YYYY-MM-DD
+	Jobs        int      `json:"jobs"`
+	RunnerHours float64  `json:"runner_hours"`
+	SlotHours   *float64 `json:"slot_hours"`
+	Partial     bool     `json:"partial,omitempty"`
 }
 
 // CapacityProject is Capacity.project: the filtered repos' demand, shown

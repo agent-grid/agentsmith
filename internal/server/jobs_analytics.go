@@ -87,7 +87,7 @@ func (s *Server) capacity(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	out, err := s.computeCapacity(r.Context(), eff, ed, nil, repos...)
+	out, err := s.computeCapacity(r.Context(), eff, ed, nil, true, repos...)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -98,19 +98,31 @@ func (s *Server) capacity(w http.ResponseWriter, r *http.Request) {
 
 // computeCapacity is GET /api/ui/capacity for one window (at most 7 days).
 // target, when set, replaces the saved merges-a-day target for this answer
-// only (the MCP what-if); it is never saved.
+// only (the MCP what-if); it is never saved. demand computes
+// Capacity.demand; callers that don't read it pass false.
 //
 // repos, when set, is the project filter (SPEC §7.1). The answer is still
 // the fleet's, from all demand: load, headroom, the pools and the hints
 // don't move with a filter, so it never hides a capacity warning. Only
 // queue_by_labels narrows to those repos, and project gives their own
 // demand and their share of the fleet's.
-func (s *Server) computeCapacity(ctx context.Context, window string, d time.Duration, target *float64, repos ...string) (api.Capacity, error) {
+func (s *Server) computeCapacity(ctx context.Context, window string, d time.Duration, target *float64, demand bool, repos ...string) (api.Capacity, error) {
 	now := s.requestNow(ctx)
 	from := now.Add(-d)
 	jobs, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now})
 	if err != nil {
 		return api.Capacity{}, err
+	}
+	// Demand also counts fleet jobs created up to demandLookback before the
+	// window that were running when it opened or started in it (SPEC §6).
+	// Created-at seconds split exactly as the query above.
+	var earlier []store.JobRecord
+	if demand {
+		earlier, err = s.Store.QueryJobs(ctx, store.JobQuery{From: from.Add(-demandLookback), To: from.Add(-time.Second),
+			RanOn: api.RanOnFleet, RunningAfter: from})
+		if err != nil {
+			return api.Capacity{}, err
+		}
 	}
 	step(ctx, "cap_jobs")
 	samples, err := s.jobSamples(ctx, from, now)
@@ -149,7 +161,7 @@ func (s *Server) computeCapacity(ctx context.Context, window string, d time.Dura
 	}
 	in := analytics.CapacityInput{Window: window, JobWindow: d, Jobs: jobs,
 		Samples: samples, Machines: machines, Attempts: attempts, Merges: merges, Target: t,
-		End: now, Drains: intervals, Draining: draining}
+		End: now, Drains: intervals, Draining: draining, Earlier: earlier, NoDemand: !demand}
 	out := analytics.Capacity(in)
 	out.EffectiveWindow = window // callers set Window to the window asked for
 	step(ctx, "cap_model")
@@ -162,6 +174,7 @@ func (s *Server) computeCapacity(ctx context.Context, window string, d time.Dura
 
 	// The selected repos' demand against the same supply, for their share
 	// and their queue rows only.
+	in.NoDemand = true // demand is the fleet's, from the pass above
 	in.Jobs = slices.DeleteFunc(slices.Clone(jobs), func(j store.JobRecord) bool { return !slices.Contains(repos, strings.ToLower(j.Repo)) })
 	in.Attempts = slices.DeleteFunc(slices.Clone(attempts), func(a store.WorkflowAttempt) bool { return !slices.Contains(repos, strings.ToLower(a.Repo)) })
 	if in.Merges, err = s.Store.JobMergeCount(ctx, repos, from, now); err != nil {
@@ -187,5 +200,10 @@ func (s *Server) computeCapacity(ctx context.Context, window string, d time.Dura
 }
 
 // capacityFleetWide: the Capacity fields a project filter can't narrow
-// (SPEC §7.1): all of them but queue_by_labels and project.
-var capacityFleetWide = []string{"merges_per_day_target", "fleet", "pools", "wall_workflow", "wall_p95_s", "jobs_started", "hints"}
+// (SPEC §7.1): all of them but queue_by_labels and project. Demand is
+// always the full analytics answer's: the project pass's is dropped.
+// demandLookback: how far before a window Capacity.demand looks for jobs
+// still running when it opens, as the Overview's outside series does.
+const demandLookback = 72 * time.Hour
+
+var capacityFleetWide = []string{"merges_per_day_target", "fleet", "pools", "wall_workflow", "wall_p95_s", "jobs_started", "hints", "demand"}

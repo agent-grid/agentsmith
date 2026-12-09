@@ -12,6 +12,7 @@ import * as kit from '../kit/index.js';
 import { osIcon } from '../icons/platform.js';
 import { withIcon } from '../icons/lucide.js';
 import { githubReady, CONNECT_HREF, ADD_MACHINE_HREF } from '../ghstate.js';
+import { appendDemand } from './capacity_demand.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Capacity';
@@ -442,4 +443,5 @@ export function view(ctx, data) {
   main.appendChild(checks(c, win));
   main.appendChild(poolsTable(c));
   main.appendChild(queueTable(ctx, c, win, labelSel?.selected || []));
+  appendDemand(main, c, { win, words: WINDOW_WORDS[win] || win, right: fw(), onWider: () => ctx.setQuery({ window: '7d' }) });
 }

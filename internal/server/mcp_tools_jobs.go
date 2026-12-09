@@ -601,6 +601,20 @@ func mcpCapacityFleetWide(names []string) []string {
 	return out
 }
 
+// busiestSlot is the hour-of-week cell with the most jobs started, the
+// earliest on a tie; nil when no cell has any.
+func busiestSlot(d *api.JobDemand) *mcp.DemandSlot {
+	var out *mcp.DemandSlot
+	for day, hours := range d.HourOfWeek {
+		for hour, v := range hours {
+			if v != nil && *v > 0 && (out == nil || mcp.Dec(*v) > out.Jobs) {
+				out = &mcp.DemandSlot{Weekday: [7]string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}[day], Hour: hour, Jobs: mcp.Dec(*v)}
+			}
+		}
+	}
+	return out
+}
+
 // hintCode maps a capacity hint (fixed sentences in internal/analytics) to a
 // fixed code and its pool.
 func hintCode(text string) mcp.HintCode {
@@ -642,7 +656,7 @@ func (s *Server) toolCapacity(ctx context.Context, raw json.RawMessage) (any, in
 	}
 	window, d := windowOr(a.Window, "7d")
 	eff, ed := sampleSpan(window, d)
-	c, err := s.computeCapacity(ctx, eff, ed, a.Target, repos...)
+	c, err := s.computeCapacity(ctx, eff, ed, a.Target, true, repos...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -652,6 +666,12 @@ func (s *Server) toolCapacity(ctx context.Context, raw json.RawMessage) (any, in
 	if p := c.Project; p != nil {
 		out.Project = &mcp.CapacityProject{MergesPerDayObserved: mcp.Dec(p.MergesPerDayObserved), RunnerMinutesPerMerge: mcp.DecPtr(p.RunnerMinutesPerMerge),
 			RunnerMinutesPerDayUsed: mcp.Dec(p.RunnerMinutesPerDay), RunnerMinutesSharePct: mcp.PctPtr(p.SharePct), LoadPts: mcp.DecPtr(p.LoadPts)}
+	}
+	if d := c.Demand; d != nil {
+		out.Demand = &mcp.CapacityDemand{Jobs: d.Jobs,
+			JobsPerHourP50: mcp.DecPtr(d.PerHour.P50), JobsPerHourP90: mcp.DecPtr(d.PerHour.P90), JobsPerHourMax: d.PerHour.Max, BusiestSlot: busiestSlot(d),
+			ConcurrencyP50: mcp.DecPtr(d.Concurrency.P50), ConcurrencyP99: mcp.DecPtr(d.Concurrency.P99), ConcurrencyMax: d.Concurrency.Max,
+			DurationP50S: mcp.Seconds(d.Duration.P50S), DurationP90S: mcp.Seconds(d.Duration.P90S), DurationP99S: mcp.Seconds(d.Duration.P99S)}
 	}
 	for _, p := range c.Pools {
 		out.Pools = append(out.Pools, pool(p))

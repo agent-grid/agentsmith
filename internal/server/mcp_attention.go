@@ -277,7 +277,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 	step(ctx, "attn_queue")
 
 	// load_high
-	capa, err := s.computeCapacity(ctx, "7d", windows["7d"], nil)
+	capa, err := s.computeCapacity(ctx, "7d", windows["7d"], nil, false)
 	if err != nil {
 		return out, err
 	}
