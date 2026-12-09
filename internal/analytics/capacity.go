@@ -103,6 +103,7 @@ func Capacity(in CapacityInput) api.Capacity {
 	slices.SortFunc(out.Pools, func(a, b api.CapacityPool) int { return cmp.Compare(a.Name, b.Name) })
 	out.WallWorkflow, out.WallP95S = wallTime(in.Attempts)
 	out.QueueByLabels = labelQueues(in.Jobs)
+	out.Demand = Demand(in.Jobs, weights, in.End.Add(-in.JobWindow), in.End)
 	for _, p := range append([]api.CapacityPool{out.Fleet}, out.Pools...) {
 		if exceeds(p.LoadPct, 70) {
 			out.Hints = append(out.Hints, api.Hint{Level: "warn", Text: fmt.Sprintf("The %s pool exceeds 70%% estimated load at the target merge rate.", p.Name)})

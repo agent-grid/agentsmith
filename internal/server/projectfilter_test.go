@@ -330,7 +330,11 @@ func TestProjectFilterCapacityStaysFleetWide(t *testing.T) {
 		all.MergesPerDayTarget != web.MergesPerDayTarget {
 		t.Fatalf("a fleet-wide capacity number moved with the filter:\nall %+v\nweb %+v", all.Fleet, web.Fleet)
 	}
-	for _, f := range []string{"fleet", "pools", "hints", "merges_per_day_target"} {
+	// Demand (#302) is the fleet's too: the filtered repos' jobs are a third.
+	if all.Demand == nil || !reflect.DeepEqual(all.Demand, web.Demand) {
+		t.Fatalf("demand moved with the filter:\nall %+v\nweb %+v", all.Demand, web.Demand)
+	}
+	for _, f := range []string{"fleet", "pools", "hints", "merges_per_day_target", "demand"} {
 		if !slices.Contains(web.FleetWide, f) {
 			t.Errorf("fleet_wide %v lacks %s", web.FleetWide, f)
 		}

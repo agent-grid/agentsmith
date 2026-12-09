@@ -548,3 +548,98 @@ export function dataToggle(rows, cols, { label = 'View data', name = 'Chart', ke
   box.show = () => set(true);
   return { button, box };
 }
+
+// A bar with a rounded top, squared on the baseline.
+function barPath(x, y, w, hgt) {
+  const r = Math.min(2, w / 2, hgt);
+  return `M${x.toFixed(1)} ${(y + hgt).toFixed(1)}V${(y + r).toFixed(1)}Q${x.toFixed(1)} ${y.toFixed(1)} ${(x + r).toFixed(1)} ${y.toFixed(1)}`
+    + `H${(x + w - r).toFixed(1)}Q${(x + w).toFixed(1)} ${y.toFixed(1)} ${(x + w).toFixed(1)} ${(y + r).toFixed(1)}V${(y + hgt).toFixed(1)}Z`;
+}
+
+// Grouped bars over categories on one y scale (issue #302). cats: x labels;
+// series: [{cls, values}] (a value may be null: no bar). refX: {at, text},
+// a dashed reference line at a fractional category position (category i is
+// centred on i), labelled. onHover(i) gets the category for the tip line.
+export function barChart(container, cats, series, { height = 150, yFmt = v => String(Math.round(v)), label, onHover, refX } = {}) {
+  const width = Math.max(260, container.clientWidth || 400);
+  const left = 34, right = 6, top = refX ? 18 : 8, bottom = 20;
+  const plotW = width - left - right, plotH = height - top - bottom;
+  const svg = frame(width, height);
+  const vals = series.flatMap(sr => sr.values).filter(isNum);
+  const maxV = niceMax(Math.max(0.001, ...vals));
+  // Round ticks: a top of 2.5 or 5 × 10^k splits in five, else in four.
+  const m = maxV / Math.pow(10, Math.floor(Math.log10(maxV)));
+  yAxis(svg, maxV, left, top, plotH, width, yFmt, m === 2.5 || m === 5 ? 5 : 4);
+  const n = cats.length;
+  if (!n) return svg;
+  const bw = plotW / n;
+  const gap = bw >= 6 ? 2 : 0;
+  const inner = Math.max(1, (bw - gap * (series.length + 1)) / series.length);
+  const base = top + plotH;
+  series.forEach((sr, k) => sr.values.forEach((v, i) => {
+    if (!isNum(v) || v <= 0) return;
+    const hgt = Math.max(1, (Math.min(v, maxV) / maxV) * plotH);
+    svg.appendChild(s('path', { class: `bar ${sr.cls}`, d: barPath(left + i * bw + gap + k * (inner + gap), base - hgt, inner, hgt) }));
+  }));
+  // x labels: as many as fit without touching.
+  const longest = Math.max(...cats.map(c => String(c).length));
+  const every = Math.max(1, Math.ceil((longest * 6 + 8) / bw));
+  cats.forEach((c, i) => {
+    if (i % every) return;
+    svg.appendChild(s('text', { x: (left + (i + 0.5) * bw).toFixed(1), y: height - 5, 'text-anchor': 'middle' }, String(c)));
+  });
+  if (refX && isNum(refX.at)) {
+    const x = left + (Math.max(0, Math.min(n - 1, refX.at)) + 0.5) * bw;
+    svg.appendChild(s('line', { class: 'ref', x1: x.toFixed(1), x2: x.toFixed(1), y1: top - 4, y2: base }));
+    const anchor = x > left + plotW * 0.7 ? 'end' : 'start';
+    svg.appendChild(s('text', { class: 'ref-label', x: (x + (anchor === 'end' ? -4 : 4)).toFixed(1), y: top - 6, 'text-anchor': anchor }, refX.text));
+  }
+  if (onHover) {
+    const show = keyNav(svg, n, { label, onPoint: onHover, cursorAt: i => [left + i * bw, top, bw, plotH] });
+    cats.forEach((c, i) => {
+      const hit = s('rect', { x: (left + i * bw).toFixed(1), y: top, width: bw.toFixed(1), height: plotH, fill: 'transparent' });
+      hit.addEventListener('mouseenter', () => show(i));
+      svg.appendChild(hit);
+    });
+  }
+  return svg;
+}
+
+// Heatmap of rows × cols on one sequential hue (issue #302): a cell's
+// opacity rises with its value from a faint floor; 0 shows the empty track.
+// rows/cols: labels; grid[r][c]: numbers. onHover(r, c) for the tip line.
+export function heatmap(container, grid, { rows, cols, label, onHover, colEvery = 3 } = {}) {
+  const width = Math.max(260, container.clientWidth || 400);
+  const left = 34, right = 6, top = 4, bottom = 18, cellH = 18;
+  const height = top + rows.length * cellH + bottom;
+  const plotW = width - left - right;
+  const cw = plotW / cols.length;
+  const svg = frame(width, height);
+  const maxV = Math.max(0, ...grid.flat().filter(isNum));
+  rows.forEach((r, i) => svg.appendChild(s('text', { x: left - 6, y: (top + i * cellH + cellH / 2 + 3).toFixed(1), 'text-anchor': 'end' }, r)));
+  cols.forEach((c, j) => {
+    if (j % colEvery) return;
+    svg.appendChild(s('text', { x: (left + j * cw).toFixed(1), y: height - 5, 'text-anchor': 'start' }, c));
+  });
+  grid.forEach((row, i) => row.forEach((v, j) => {
+    const on = isNum(v) && v > 0 && maxV > 0;
+    svg.appendChild(s('rect', {
+      class: on ? 'heat' : 'heat-empty', x: (left + j * cw + 1).toFixed(1), y: top + i * cellH + 1,
+      width: Math.max(1, cw - 2).toFixed(1), height: cellH - 2, rx: 2,
+      'fill-opacity': on ? (0.15 + 0.85 * (v / maxV)).toFixed(2) : null,
+    }));
+  }));
+  if (onHover) {
+    const n = rows.length * cols.length;
+    const show = keyNav(svg, n, {
+      label, onPoint: k => onHover(Math.floor(k / cols.length), k % cols.length),
+      cursorAt: k => [left + (k % cols.length) * cw, top + Math.floor(k / cols.length) * cellH, cw, cellH],
+    });
+    grid.forEach((row, i) => row.forEach((v, j) => {
+      const hit = s('rect', { x: (left + j * cw).toFixed(1), y: top + i * cellH, width: cw.toFixed(1), height: cellH, fill: 'transparent' });
+      hit.addEventListener('mouseenter', () => show(i * cols.length + j));
+      svg.appendChild(hit);
+    }));
+  }
+  return svg;
+}

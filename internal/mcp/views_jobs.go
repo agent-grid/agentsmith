@@ -214,6 +214,24 @@ type Capacity struct {
 	Repos     []string         `json:"repos,omitempty"`
 	FleetWide []string         `json:"fleet_wide,omitempty"`
 	Project   *CapacityProject `json:"project,omitempty"`
+	// Demand is a short summary of the UI's Capacity.demand: jobs a
+	// runner picked up, sized by runner time. The hour-of-week grid, the
+	// histograms, workflows and days stay in the UI.
+	Demand *CapacityDemand `json:"demand,omitempty"`
+}
+
+// CapacityDemand is capacity's demand summary.
+type CapacityDemand struct {
+	Jobs           int    `json:"jobs"`
+	JobsPerHourP50 *Dec   `json:"jobs_per_hour_p50,omitempty"`
+	JobsPerHourP90 *Dec   `json:"jobs_per_hour_p90,omitempty"`
+	JobsPerHourMax int    `json:"jobs_per_hour_max"`
+	ConcurrencyP50 *Dec   `json:"concurrency_p50,omitempty"`
+	ConcurrencyP99 *Dec   `json:"concurrency_p99,omitempty"`
+	ConcurrencyMax int    `json:"concurrency_max"`
+	DurationP50S   *int64 `json:"duration_p50_s,omitempty"`
+	DurationP90S   *int64 `json:"duration_p90_s,omitempty"`
+	DurationP99S   *int64 `json:"duration_p99_s,omitempty"`
 }
 
 // CapacityProject is capacity's project: the filtered repos' own demand.
@@ -557,6 +575,12 @@ var CapacitySchema = Obj(map[string]Schema{
 		"runner_minutes_share_pct": Num("Their share of the fleet's runner minutes used."),
 		"load_pts":                 Num("Their part of fleet.load_pct."),
 	}, "merges_per_day_observed", "runner_minutes_per_day_used"),
+	"demand": Obj(map[string]Schema{
+		"jobs":              Int("Fleet jobs a runner picked up, started in the window (not skipped)."),
+		"jobs_per_hour_p50": Num("Over full UTC hours, empty ones included."), "jobs_per_hour_p90": Num(""), "jobs_per_hour_max": Int(""),
+		"concurrency_p50": Num("Fleet jobs running, per minute."), "concurrency_p99": Num(""), "concurrency_max": Int(""),
+		"duration_p50_s": Int("Runner time of completed jobs: no per-job CPU or memory is recorded."), "duration_p90_s": Int(""), "duration_p99_s": Int(""),
+	}, "jobs", "jobs_per_hour_max", "concurrency_max"),
 }, "as_of", "window", "effective_window", "target_merges_per_day", "fleet", "pools", "hints")
 
 // RecentFailuresSchema is recent_failures's outputSchema.

@@ -1,0 +1,148 @@
+// Capacity → Demand (issue #302, SPEC §6 job demand): how many fleet jobs
+// arrive and how long each holds a runner. Fleet-wide, like the forecast.
+// Every chart has a summary line with its numbers, a keyboard/hover tip and
+// a "View data" table, so no number depends on colour alone.
+import { h, fmtDur, fmtNum, isNum } from '../dom.js';
+import { barChart, heatmap, legend, chartSlot, dataToggle } from '../charts.js';
+import * as ui from '../ui.js';
+import * as kit from '../kit/index.js';
+
+const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const HOURS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'));
+const n1 = v => (isNum(v) ? fmtNum(v, Math.abs(v) >= 100 ? 0 : 1) : '–');
+const dur = v => (isNum(v) ? fmtDur(v) : '–');
+const pctOf = (v, total) => (total > 0 ? (100 * v) / total : 0);
+const mins = s => `${s / 60}m`;
+const hourOf = iso => {
+  const d = new Date(iso);
+  return `${DAYS[(d.getUTCDay() + 6) % 7]} ${d.toISOString().slice(5, 10)} ${HOURS[d.getUTCHours()]}:00 UTC`;
+};
+
+const DEFINITIONS = [
+  'Size is runner time per job (completed − started): Agent Smith records no per-job CPU or memory.',
+  'Fleet jobs only. Jobs no runner picked up are left out: GitHub stamps a start time on jobs cancelled while queued.',
+  'Running jobs count toward jobs running at once, not toward duration. Hours and weekdays are UTC.',
+];
+
+function summary(parts) {
+  return h('div', { class: 'chart-summary' }, parts.flatMap((p, i) => [i ? h('span', { class: 'sep' }, '·') : null, p]));
+}
+const fact = (label, value) => h('span', null, `${label} `, h('span', { class: 'mono' }, value));
+
+// One chart card: summary, chart, tip line and data table.
+function chartCard(title, { summaryLine, legendItems, rows, cols, render, tipFor }) {
+  const box = h('div');
+  const tip = h('div', { class: 'chart-tip', 'aria-live': 'polite' }, ' ');
+  const data = dataToggle(rows, cols, { name: title, key: `demand:${title}` });
+  const panel = ui.panel(title, [summaryLine, box, tip, data.box], { right: [legendItems ? legend(legendItems) : null, data.button] });
+  chartSlot(box, b => b.appendChild(render(b, (...args) => { tip.textContent = tipFor(...args); })));
+  return panel;
+}
+
+function statRow(d, win, right) {
+  const ph = d.per_hour;
+  const used = d.days.reduce((a, x) => a + x.runner_hours, 0);
+  return kit.statRow({
+    title: `Demand · ${win}`, right, info: DEFINITIONS,
+    tiles: [
+      kit.statTile({ label: 'Jobs/hour, median', value: n1(ph.p50), info: 'Fleet jobs started per full UTC hour, empty hours included.' }),
+      kit.statTile({ label: 'Jobs/hour, p90', value: n1(ph.p90), info: '9 hours in 10 start this many fleet jobs or fewer.' }),
+      kit.statTile({ label: 'Peak jobs/hour', value: String(ph.max), sub: ph.max_at ? h('span', { class: 'mono' }, hourOf(ph.max_at)) : null }),
+      kit.statTile({
+        label: 'Fleet jobs', value: fmtNum(d.jobs),
+        sub: [h('span', { class: 'mono' }, n1(used)), ' runner-hours used'],
+        info: 'Fleet jobs a runner picked up and started in the window.',
+      }),
+    ],
+  });
+}
+
+function heatCard(d) {
+  const g = d.hour_of_week;
+  const rows = DAYS.map((day, i) => ({ day, v: g[i] }));
+  return chartCard('Jobs started by hour and weekday', {
+    summaryLine: summary([h('span', null, 'Average jobs started in each UTC hour'), h('span', { class: 'muted' }, 'darker = more')]),
+    rows, cols: [{ label: 'Day', cell: r => r.day }, ...HOURS.map((hr, j) => ({ label: hr, num: true, cell: r => (r.v[j] ? n1(r.v[j]) : '0') }))],
+    render: (b, tip) => heatmap(b, g, { rows: DAYS, cols: HOURS, label: 'Average jobs started by UTC hour and weekday', onHover: tip }),
+    tipFor: (i, j) => `${DAYS[i]} ${HOURS[j]}:00–${HOURS[(j + 1) % 24]}:00 UTC  ${n1(g[i][j])} jobs started on average`,
+  });
+}
+
+function concurrencyCard(d, online) {
+  const c = d.concurrency;
+  const cap = c.minutes_at.length - 1 === 64;
+  // Levels run up to the runners online too, so the reference line fits.
+  const minutes = [...c.minutes_at];
+  while (!cap && isNum(online) && minutes.length - 1 < Math.min(64, Math.ceil(online))) minutes.push(0);
+  const total = minutes.reduce((a, v) => a + v, 0);
+  const pcts = minutes.map(v => pctOf(v, total));
+  const cats = minutes.map((_, i) => (cap && i === 64 ? '64+' : String(i)));
+  const ref = isNum(online) && online > 0 ? { at: online, text: `${n1(online)} runners online (avg)` } : null;
+  return chartCard('Jobs running at once', {
+    summaryLine: summary([fact('median', n1(c.p50)), fact('p90', n1(c.p90)), fact('p99', n1(c.p99)), fact('max', String(c.max))]),
+    legendItems: ref ? [['busy', '% of minutes'], ['ref', 'Runners online (avg)']] : null,
+    rows: cats.map((cat, i) => ({ cat, m: minutes[i], p: pcts[i] })),
+    cols: [{ label: 'Running', num: true, cell: r => r.cat }, { label: 'Minutes', num: true, cell: r => fmtNum(r.m) }, { label: '% of minutes', num: true, cell: r => `${n1(r.p)}%` }],
+    render: (b, tip) => barChart(b, cats, [{ cls: 'busy', values: pcts }], { yFmt: v => `${Math.round(v)}%`, label: 'Share of minutes by jobs running at once', refX: ref, onHover: tip }),
+    tipFor: i => `${cats[i]} running  ${n1(pcts[i])}% of minutes (${fmtNum(minutes[i])} min)`,
+  });
+}
+
+function durationCard(d) {
+  const b = d.duration.buckets;
+  const jobs = b.reduce((a, x) => a + x.jobs, 0), secs = b.reduce((a, x) => a + x.runner_s, 0);
+  const cats = b.map((x, i) => (x.le_s === null ? `>${mins(b[i - 1].le_s)}` : i === 0 ? `≤${mins(x.le_s)}` : `${b[i - 1].le_s / 60}–${mins(x.le_s)}`));
+  const pj = b.map(x => pctOf(x.jobs, jobs)), pt = b.map(x => pctOf(x.runner_s, secs));
+  return chartCard('Job duration', {
+    summaryLine: summary([fact('median', dur(d.duration.p50_s)), fact('p90', dur(d.duration.p90_s)), fact('p99', dur(d.duration.p99_s)), h('span', { class: 'muted' }, 'completed jobs')]),
+    legendItems: [['muted', '% of jobs'], ['busy', '% of runner time']],
+    rows: cats.map((cat, i) => ({ cat, i })),
+    cols: [{ label: 'Duration', cell: r => r.cat }, { label: 'Jobs', num: true, cell: r => fmtNum(b[r.i].jobs) }, { label: '% of jobs', num: true, cell: r => `${n1(pj[r.i])}%` },
+      { label: 'Runner-hours', num: true, cell: r => n1(b[r.i].runner_s / 3600) }, { label: '% of runner time', num: true, cell: r => `${n1(pt[r.i])}%` }],
+    render: (box, tip) => barChart(box, cats, [{ cls: 'muted', values: pj }, { cls: 'busy', values: pt }], { yFmt: v => `${Math.round(v)}%`, label: 'Share of jobs and of runner time by duration', onHover: tip }),
+    tipFor: i => `${cats[i]}  ${n1(pj[i])}% of jobs · ${n1(pt[i])}% of runner time`,
+  });
+}
+
+function daysCard(d) {
+  const days = d.days;
+  const cats = days.map(x => x.date.slice(5));
+  const used = days.reduce((a, x) => a + x.runner_hours, 0);
+  const slot = days.reduce((a, x) => a + (x.slot_hours || 0), 0);
+  return chartCard('Runner-hours per day', {
+    summaryLine: summary([fact('used', `${n1(used)} h`), fact('online', `${n1(slot)} h`), slot > 0 ? fact('share', `${n1(pctOf(used, slot))}%`) : null].filter(Boolean)),
+    legendItems: [['muted', 'Online runner-hours'], ['busy', 'Used by jobs']],
+    rows: days,
+    cols: [{ label: 'Date (UTC)', cell: x => x.date }, { label: 'Jobs', num: true, cell: x => fmtNum(x.jobs) },
+      { label: 'Used', num: true, cell: x => n1(x.runner_hours) }, { label: 'Online', num: true, cell: x => (isNum(x.slot_hours) ? n1(x.slot_hours) : kit.dash()) }],
+    render: (b, tip) => barChart(b, cats, [{ cls: 'muted', values: days.map(x => x.slot_hours) }, { cls: 'busy', values: days.map(x => x.runner_hours) }],
+      { yFmt: v => `${Math.round(v)}h`, label: 'Runner-hours used and online per day', onHover: tip }),
+    tipFor: i => `${days[i].date}  ${n1(days[i].runner_hours)} h used · ${isNum(days[i].slot_hours) ? `${n1(days[i].slot_hours)} h online` : 'no runner samples'} · ${fmtNum(days[i].jobs)} jobs`,
+  });
+}
+
+function workflowsTable(d) {
+  const num = v => h('span', { class: 'mono' }, v);
+  return ui.panel('Top workflows by runner time', ui.table([
+    { label: 'Workflow', cell: w => h('span', null, h('span', { class: 'muted' }, `${w.repo} · `), w.workflow) },
+    { label: 'Jobs', num: true, cell: w => num(fmtNum(w.jobs)) },
+    { label: 'Runner-h/day', num: true, cell: w => num(n1(w.runner_hours_per_day)) },
+    { label: 'Median', num: true, cell: w => num(dur(w.p50_s)) },
+    { label: 'p90', num: true, cell: w => num(dur(w.p90_s)) },
+    { label: 'p99', num: true, cell: w => num(dur(w.p99_s)) },
+  ], d.workflows), { flush: true });
+}
+
+// The section, or nothing when no fleet job started in the window.
+export function demandSection(c, win, right) {
+  const d = c.demand;
+  if (!d) return [];
+  const pair = (a, b) => h('div', { class: 'grid-even' }, a, b);
+  return [
+    statRow(d, win, right),
+    h('p', { class: 'demand-note' }, 'Size is runner time per job; no per-job CPU or memory is recorded. Jobs no runner picked up are left out.'),
+    pair(heatCard(d), concurrencyCard(d, c.fleet && c.fleet.runners_online_avg)),
+    pair(durationCard(d), daysCard(d)),
+    d.workflows.length ? workflowsTable(d) : null,
+  ];
+}

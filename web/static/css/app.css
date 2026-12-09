@@ -602,3 +602,19 @@ tr.not-serving:hover > td:not(.keep-contrast), tr.not-serving:focus-within > td:
 }
 
 .unreported-labels { overflow-wrap: anywhere; align-self: center; }
+
+/* Capacity demand (#302): bars, the reference line, the heatmap's one hue */
+.chart .bar.busy { fill: var(--as-chart-busy); }
+.chart .bar.muted { fill: var(--as-text-muted); }
+.chart .ref { stroke: var(--as-text); stroke-width: 1; stroke-dasharray: 3 3; }
+.chart text.ref-label { fill: var(--as-text-muted); font-family: var(--as-font-sans); font-size: 11px; }
+.chart .heat { fill: var(--as-chart-busy); }
+.chart .heat-empty { fill: var(--as-surface-3); opacity: 0.5; }
+.swatch.muted { background: var(--as-text-muted); }
+.swatch.ref { height: 0; border-radius: 0; border-top: 1px dashed var(--as-text); }
+.demand-note { color: var(--as-text-muted); font-size: 12px; margin: 0 0 8px; }
+@media (forced-colors: active) {
+  .chart .bar.busy, .chart .heat { fill: Highlight; }
+  .chart .bar.muted { fill: CanvasText; }
+  .chart .ref { stroke: CanvasText; }
+}

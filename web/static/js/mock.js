@@ -3,6 +3,7 @@
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
 import { WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, classify, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
+import { mockDemand } from './mock_demand.js';
 import { ApiError } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
 import { TS_SUFFIX } from './reach.js';
@@ -1725,9 +1726,14 @@ function capacityFor(q, mode, only) {
     hints,
   };
   if (critical) out.wall_workflow = critical;
+  // Fleet-wide: only the unfiltered answer carries it (capacity() keeps it).
+  if (!only) {
+    const demand = mockDemand(jobsInWindow(data, from, now), from, now, (t0, t1) => onlineAvg(data, t0, t1, null));
+    if (demand) out.demand = demand;
+  }
   return out;
 }
-const CAPACITY_FLEET_WIDE = ['merges_per_day_target', 'fleet', 'pools', 'wall_workflow', 'wall_p95_s', 'jobs_started', 'hints'];
+const CAPACITY_FLEET_WIDE = ['merges_per_day_target', 'fleet', 'pools', 'wall_workflow', 'wall_p95_s', 'jobs_started', 'hints', 'demand'];
 
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 

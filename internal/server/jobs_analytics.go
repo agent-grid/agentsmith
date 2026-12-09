@@ -187,5 +187,6 @@ func (s *Server) computeCapacity(ctx context.Context, window string, d time.Dura
 }
 
 // capacityFleetWide: the Capacity fields a project filter can't narrow
-// (SPEC §7.1): all of them but queue_by_labels and project.
-var capacityFleetWide = []string{"merges_per_day_target", "fleet", "pools", "wall_workflow", "wall_p95_s", "jobs_started", "hints"}
+// (SPEC §7.1): all of them but queue_by_labels and project. Demand is
+// always the full analytics answer's: the project pass's is dropped.
+var capacityFleetWide = []string{"merges_per_day_target", "fleet", "pools", "wall_workflow", "wall_p95_s", "jobs_started", "hints", "demand"}
