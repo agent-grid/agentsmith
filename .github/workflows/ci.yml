@@ -3,24 +3,11 @@ name: CI
 # Ordinary CI runs on general-ci and linux in the self-hosted-ci group. The policy
 # workflow enforces zero GitHub-hosted CI minutes; only release.yml runs on
 # GitHub-hosted ubuntu-latest.
-# Docs-only changes skip this workflow; the policy workflow still checks them.
 
 on:
   pull_request:
-    paths-ignore:
-      - "**/*.md"
-      - "docs/images/**"
-      - "brand/**"
-      - "LICENSE"
-      - "llms.txt"
   push:
     branches: [main]
-    paths-ignore:
-      - "**/*.md"
-      - "docs/images/**"
-      - "brand/**"
-      - "LICENSE"
-      - "llms.txt"
   workflow_dispatch:
 
 permissions:
