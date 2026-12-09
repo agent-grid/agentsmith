@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"io/fs"
 	"slices"
 	"strings"
 	"testing"
@@ -110,6 +111,18 @@ func TestWindowsJoinArgs(t *testing.T) {
 		{args: []string{"https://dash.example.com", "--join-token-file"}, err: "needs a private file"},
 		{args: []string{"https://dash.example.com", "-", "--re-enroll"}, err: "no --re-enroll"},
 		{args: []string{"https://dash.example.com", "asa_TESTTOKEN"}, err: "unsupported"},
+		// = and single-dash forms, as join takes them on macOS and Linux.
+		{args: []string{"https://dash.example.com", "--join-token-file=" + `C:\t\token`}, want: []string{"--join", "https://dash.example.com", "--join-token-file", `C:\t\token`}},
+		{args: []string{"https://dash.example.com", "--token-file=" + `C:\t\token`, "-allow-http"}, want: []string{"--join", "https://dash.example.com", "--join-token-file", `C:\t\token`, "--allow-http"}},
+		{args: []string{"https://dash.example.com", "-token-file", "f", "--allow-http=true"}, want: []string{"--join", "https://dash.example.com", "--join-token-file", "f", "--allow-http"}},
+		{args: []string{"https://dash.example.com", "-", "--allow-http=false"}, want: []string{"--join", "https://dash.example.com"}},
+		{args: []string{"https://dash.example.com", "--join-token-file="}, err: "needs a private file"},
+		{args: []string{"https://dash.example.com", "--allow-http=maybe", "-"}, err: "unsupported"},
+		// One token source, given once.
+		{args: []string{"https://dash.example.com", "--join-token-file", "a", "--token-file", "b"}, err: "once"},
+		{args: []string{"https://dash.example.com", "--join-token-file", "a", "--join-token-file=b"}, err: "once"},
+		{args: []string{"https://dash.example.com", "-", "-"}, err: "once"},
+		{args: []string{"https://dash.example.com", "--token-file=f", "-"}, err: "once"},
 	} {
 		got, err := windowsJoinArgs(tt.args)
 		if tt.err != "" {
@@ -123,6 +136,26 @@ func TestWindowsJoinArgs(t *testing.T) {
 		}
 		if err != nil || !slices.Equal(got, tt.want) {
 			t.Errorf("%q: %q, %v; want %q", tt.args, got, err, tt.want)
+		}
+	}
+}
+
+func TestWindowsJoinRefusals(t *testing.T) {
+	if err := windowsJoinNeedsElevation(true); err != nil {
+		t.Fatalf("elevated join refused: %v", err)
+	}
+	if err := windowsJoinNeedsElevation(false); cliutil.Code(err) != cliutil.Usage ||
+		!strings.Contains(err.Error(), "run join from an elevated PowerShell") {
+		t.Fatalf("non-elevated join: %v", err)
+	}
+	missing := scmTokenFileError(&fs.PathError{Op: "open", Path: "token", Err: fs.ErrNotExist})
+	if cliutil.Code(missing) != cliutil.Usage || missing.Error() != "the join-token file was not found" {
+		t.Fatalf("missing token file: %v", missing)
+	}
+	for _, err := range []error{fs.ErrPermission, errors.New("reparse point"), nil} {
+		got := scmTokenFileError(err)
+		if cliutil.Code(got) != cliutil.Usage || !strings.Contains(got.Error(), "icacls <file>") || strings.Contains(got.Error(), "%!") {
+			t.Fatalf("%v: %v", err, got)
 		}
 	}
 }

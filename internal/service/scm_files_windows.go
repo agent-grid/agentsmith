@@ -102,21 +102,18 @@ func checkSCMBinaryACL(path string) error {
 }
 
 func readSCMTokenFile(path string) (string, error) {
-	fail := func() error {
-		return cliutil.Usagef("%s", "the join-token file must be a private file on a local drive, owned by you, SYSTEM or Administrators; run icacls <file> /inheritance:r /grant:r \"%USERNAME%:F\" \"SYSTEM:F\" \"Administrators:F\" and retry")
-	}
 	full, err := filepath.Abs(path)
 	if err != nil || len(filepath.VolumeName(full)) != 2 || strings.Contains(full[2:], ":") {
-		return "", fail()
+		return "", scmTokenFileError(err)
 	}
 	parent, err := walkSCMDirectory(filepath.Dir(full), 0, nil)
 	if err != nil {
-		return "", fail()
+		return "", scmTokenFileError(err)
 	}
 	defer windows.CloseHandle(parent)
 	handle, err := openSCMEntry(parent, filepath.Base(full), windows.FILE_GENERIC_READ, windows.FILE_OPEN, false, nil, windows.FILE_SHARE_READ)
 	if err != nil {
-		return "", fail()
+		return "", scmTokenFileError(err)
 	}
 	file := os.NewFile(uintptr(handle), "private join-token file")
 	defer file.Close()

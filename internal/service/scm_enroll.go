@@ -3,6 +3,9 @@ package service
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"strconv"
+	"strings"
 
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 )
@@ -77,35 +80,90 @@ const windowsJoinUsage = "usage: agentsmith join URL - [--allow-http] | agentsmi
 
 // windowsJoinArgs maps the elevated Windows `join` arguments to those of
 // `service enroll agent`. The token file's spelling is --join-token-file;
-// --token-file is accepted as an alias for now. The token itself never
-// appears in the arguments.
+// --token-file is accepted as an alias for now. As with Go's flag package
+// (and join on macOS and Linux), a flag may start with - or --, and a value
+// may follow = or come as the next argument. The token comes once: on stdin
+// (-) or from one token-file option. The token itself never appears in the
+// arguments.
 func windowsJoinArgs(args []string) ([]string, error) {
 	if len(args) < 2 || args[0] == "" || args[0][0] == '-' {
 		return nil, cliutil.Usagef("%s", windowsJoinUsage)
 	}
 	out := []string{"--join", args[0]}
-	stdin, file := false, false
+	stdin, file, allowHTTP := false, "", false
 	for i := 1; i < len(args); i++ {
-		switch args[i] {
-		case "-":
-			stdin = true
-		case "--join-token-file", "--token-file":
-			if i+1 == len(args) {
-				return nil, cliutil.Usagef("%s needs a private file", args[i])
+		arg := args[i]
+		if arg == "-" {
+			if stdin {
+				return nil, cliutil.Usagef("give the join token once, on stdin (-) or with --join-token-file; %s", windowsJoinUsage)
 			}
-			i++
-			file = true
-			out = append(out, "--join-token-file", args[i])
-		case "--allow-http":
-			out = append(out, args[i])
-		case "--re-enroll":
+			stdin = true
+			continue
+		}
+		if len(arg) < 2 || arg[0] != '-' {
+			return nil, cliutil.Usagef("unsupported Windows join option; %s", windowsJoinUsage)
+		}
+		name, value, hasValue := strings.Cut(strings.TrimPrefix(arg[1:], "-"), "=")
+		switch name {
+		case "join-token-file", "token-file":
+			if !hasValue {
+				if i+1 == len(args) {
+					return nil, cliutil.Usagef("--%s needs a private file", name)
+				}
+				i++
+				value = args[i]
+			}
+			if value == "" {
+				return nil, cliutil.Usagef("--%s needs a private file", name)
+			}
+			if file != "" {
+				return nil, cliutil.Usagef("give the join-token file once; %s", windowsJoinUsage)
+			}
+			file = value
+		case "allow-http":
+			on := true
+			if hasValue {
+				b, err := strconv.ParseBool(value)
+				if err != nil {
+					return nil, cliutil.Usagef("unsupported Windows join option; %s", windowsJoinUsage)
+				}
+				on = b
+			}
+			allowHTTP = on
+		case "re-enroll":
 			return nil, cliutil.Usagef("%s", windowsEnrolledElsewhere)
 		default:
 			return nil, cliutil.Usagef("unsupported Windows join option; %s", windowsJoinUsage)
 		}
 	}
-	if stdin == file {
+	if stdin == (file != "") {
 		return nil, cliutil.Usagef("give the join token once, on stdin (-) or with --join-token-file; %s", windowsJoinUsage)
 	}
+	if file != "" {
+		out = append(out, "--join-token-file", file)
+	}
+	if allowHTTP {
+		out = append(out, "--allow-http")
+	}
 	return out, nil
+}
+
+// windowsJoinNeedsElevation is the refusal for a non-elevated Windows `join
+// URL`: it names the command the user typed, not service enroll agent.
+func windowsJoinNeedsElevation(elevated bool) error {
+	if elevated {
+		return nil
+	}
+	return cliutil.Usagef("run join from an elevated PowerShell: on Windows it runs service enroll agent, which enrols the agent service's account")
+}
+
+// scmTokenFileError is the refusal for a join-token file that could not be
+// opened or failed the private-file checks. A file that does not exist gets a
+// plain message; the private-file rule and its icacls fix are for the rest.
+// Neither names the path.
+func scmTokenFileError(err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return cliutil.Usagef("the join-token file was not found")
+	}
+	return cliutil.Usagef("%s", "the join-token file must be a private file on a local drive, owned by you, SYSTEM or Administrators; run icacls <file> /inheritance:r /grant:r \"%USERNAME%:F\" \"SYSTEM:F\" \"Administrators:F\" and retry")
 }
