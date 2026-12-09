@@ -27,7 +27,7 @@ Setup order matters. Some settings can only be applied once the repo is public, 
 
 ## 1. Trust model first
 
-Agent Smith runners run on the host, for trusted code. A job runs directly on the machine, with no VM, sandbox or container. That is deliberate: caches and toolchains stay warm between jobs, and jobs run without a VM layer.
+Agent Smith runners run on the host, for trusted code. A job runs directly on the machine, with no VM, sandbox or container. That is deliberate: caches and toolchains stay warm between jobs.
 
 The trade-off is isolation, which is why public repos need guardrails:
 
