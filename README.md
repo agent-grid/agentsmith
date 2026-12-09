@@ -2,11 +2,18 @@
   <img src="brand/hero.svg" alt="Agent Smith: classified compute, declassified costs" width="880">
 </p>
 
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/agent-grid/agentsmith" alt="License"></a>
+  <a href="https://github.com/agent-grid/agentsmith/releases/latest"><img src="https://img.shields.io/github/v/release/agent-grid/agentsmith" alt="Latest release"></a>
+  <a href="https://github.com/agent-grid/agentsmith/actions/workflows/ci.yml"><img src="https://github.com/agent-grid/agentsmith/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/agent-grid/agentsmith" alt="Go version"></a>
+</p>
+
 <p align="center"><strong>Run GitHub Actions on your own hardware.</strong></p>
 
 <p align="center">Hosted CI such as Blacksmith bills by the minute. Agent Smith is free: you already own the hardware.</p>
 
-> **Status: v0, early.** Agent Smith is young software: it works on a real fleet, but expect rough edges and changes to flags and the API between releases. Bug reports are welcome.
+> **Status: v0, early.** It works on a real fleet. Expect rough edges, and changes to flags and the API between releases. Bug reports are welcome.
 
 ## 🕶️ What it is
 
@@ -22,9 +29,8 @@ A runner is GitHub's program that picks up your CI jobs and runs them.
 
 ![Overview page: 7 of 7 machines online, busy runners, jobs, queue time and utilization over the last 24 hours](docs/images/dashboard-overview.png)
 
-Try it with fake data: run `agentsmith server run --demo`, open the URL it prints and sign in with `demo`.
-
-Ask your AI agent about the fleet: read-only MCP at `/mcp` ([docs/connect-an-agent.md](docs/connect-an-agent.md)).
+- **Try it with fake data:** run `agentsmith server run --demo`, open the URL it prints and sign in with `demo`.
+- **Ask your AI agent about the fleet:** read-only MCP at `/mcp` ([docs/connect-an-agent.md](docs/connect-an-agent.md)).
 
 ## ⚡ Quickstart
 
@@ -36,9 +42,7 @@ curl --proto '=https' -fsSL \
   | sh -s -- --server
 ```
 
-Prefer to build it yourself? [Install from source](docs/setup.md#install-from-source).
-
-The release archives and packages include `LICENSE` and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). The standalone `agentsmith-<os>-<arch>` binaries that `install.sh` downloads do not carry them; the same files are in the repository and in each release's archives.
+Prefer to build it yourself? [Build from source](#build-from-source).
 
 It checks the machine first (root or sudo, and [Tailscale](https://tailscale.com) connected) and says what to fix if something is missing. It ends with:
 
@@ -51,13 +55,34 @@ Done. The Agent Smith dashboard is running.
 Next: open the dashboard, sign in, and click Connect GitHub.
 ```
 
-The admin password is shown when it's created and again at the end; it isn't stored anywhere you can read it back, so save it.
+Save the admin password. It's shown when it's created and again at the end, and it isn't stored anywhere you can read it back.
 
 **2. Connect GitHub.** Open the dashboard, sign in, click **Connect GitHub** and tick your repos.
 
-**3. Add a machine.** Machines → **Add machine**, then paste the command it shows on the new machine. Give it a runner from the Overview's **Get started** list, or Repos → **Run this repo on my fleet**. Choose **Role label** `size-s` for the example below.
+**3. Add a machine.** Machines → **Add machine**, then paste the command it shows on the new machine.
 
-Windows install: preview, not yet verified on a fresh machine ([#324](https://github.com/agent-grid/agentsmith/issues/324)).
+- Give it a runner from the Overview's **Get started** list, or Repos → **Run this repo on my fleet**.
+- Choose **Role label** `size-s` for the example below.
+- Windows install: preview, not yet verified on a fresh machine ([#324](https://github.com/agent-grid/agentsmith/issues/324)).
+
+## 🤖 For AI agents
+
+<details>
+<summary>A prompt for your coding agent</summary>
+
+Give your agent a shell on the CI machine. Use an admin account, not the one that will run jobs. Then paste:
+
+```text
+Install Agent Smith on this machine and add it to my fleet at <dashboard-url>.
+Follow https://github.com/agent-grid/agentsmith/blob/main/docs/agents.md step by step.
+Put the runners in a dedicated OS account with no sudo and no GitHub login; only private or internal repos.
+Ask me for the repo, the runner label and the join token file; never put a token on a command line.
+```
+
+The [agent runbook](docs/agents.md) has every step. It also ships as a skill in [`skills/agentsmith-setup`](skills/agentsmith-setup/SKILL.md).
+[`llms.txt`](llms.txt) indexes the docs.
+
+</details>
 
 ## 🔁 Switch a workflow
 
@@ -70,22 +95,12 @@ Windows install: preview, not yet verified on a fresh machine ([#324](https://gi
 +    runs-on: [self-hosted, linux, x64, size-s]
 ```
 
-Every runner Agent Smith adds gets `self-hosted`, its OS and its CPU type, plus one role label, `ci` unless you pick another. A job runs on a runner that has all of its labels. Always include the role: a line of only the first three would also match a release runner of the same platform. The role doesn't keep other jobs off the runner: GitHub gives a runner every job whose labels it all carries, so a job asking for less, such as `[self-hosted, linux]`, lands there too, a release job written that way included. What keeps a repo's jobs off is what they ask for, plus repo scope, so check the repo's `runs-on: self-hosted` jobs before adding runners.
-
-For a separate lane, set another role under Add machine → Options → **Role label** (`ci` by default), for example `size-m`. Then use `runs-on: [self-hosted, linux, x64, size-m]`.
-
-## 🛠️ Build from source
-
-You need `git`, `make` and the Go version in [`go.mod`](go.mod). No C compiler: the binary is built without cgo.
-
-```sh
-git clone https://github.com/agent-grid/agentsmith && cd agentsmith
-make build          # bin/agentsmith for this machine
-make lint test      # gofmt, go vet, go test -race
-make dist           # standalone binaries for macOS, Linux and Windows, plus checksums.txt, in dist/
-```
-
-Or directly: `CGO_ENABLED=0 go build -o bin/agentsmith ./cmd/agentsmith`.
+- Every runner Agent Smith adds gets `self-hosted`, its OS, its CPU type, and one role label (`ci` unless you pick another).
+- A job runs on any runner that has all of its labels.
+- Always include the role. Without it, the line also matches a release runner of the same platform.
+- The role doesn't keep other jobs off a runner. A job that asks for less, such as `[self-hosted, linux]`, lands there too, a release job written that way included.
+- What keeps a repo's jobs off is what they ask for, plus repo scope. Check the repo's `runs-on: self-hosted` jobs before adding runners.
+- Want a separate lane? Set another role under Add machine → Options → **Role label** (`ci` by default), for example `size-m`. Then use `runs-on: [self-hosted, linux, x64, size-m]`.
 
 ## ✨ Features
 
@@ -114,32 +129,34 @@ The full model and its known limits: [Security model](docs/setup.md#security-mod
 - [SPEC](SPEC.md): scope, API and security model, in full.
 - [Full setup and reference](docs/setup.md): every step and flag, and the CLI.
 
-## 🤖 For AI agents
-
-<details>
-<summary>A prompt for your coding agent</summary>
-
-Give your agent a shell on the CI machine. Use an admin account, not the one that will run jobs. Then paste:
-
-```text
-Install Agent Smith on this machine and add it to my fleet at <dashboard-url>.
-Follow https://github.com/agent-grid/agentsmith/blob/main/docs/agents.md step by step.
-Put the runners in a dedicated OS account with no sudo and no GitHub login; only private or internal repos.
-Ask me for the repo, the runner label and the join token file; never put a token on a command line.
-```
-
-The [agent runbook](docs/agents.md) has every step. It also ships as a skill in [`skills/agentsmith-setup`](skills/agentsmith-setup/SKILL.md).
-[`llms.txt`](llms.txt) indexes the docs.
-
-</details>
-
 ## 🤝 Contributing and security
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md). To report a vulnerability, use the repository's **Security** tab → **Report a vulnerability**; details in [SECURITY.md](SECURITY.md).
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md).
+- To report a vulnerability, use the repository's **Security** tab → **Report a vulnerability**. Details are in [SECURITY.md](SECURITY.md).
+
+<a id="build-from-source"></a>
+
+## 🛠️ Build from source
+
+You need `git`, `make` and the Go version in [`go.mod`](go.mod). No C compiler: the binary is built without cgo.
+
+```sh
+git clone https://github.com/agent-grid/agentsmith && cd agentsmith
+make build          # bin/agentsmith for this machine
+make lint test      # gofmt, go vet, go test -race
+make dist           # dist/: binaries for macOS, Linux and Windows (amd64, arm64),
+                    # install.sh, install.ps1 and checksums.txt
+```
+
+Or directly: `CGO_ENABLED=0 go build -o bin/agentsmith ./cmd/agentsmith`.
+
+To install the dashboard from your build, see [Install from source](docs/setup.md#install-from-source).
 
 ---
 
 MIT. See [LICENSE](LICENSE); third-party licences are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Bundled fonts are under the [SIL Open Font License](web/static/brand/fonts).
+
+The release archives and packages include `LICENSE` and `THIRD_PARTY_NOTICES.md`. The standalone `agentsmith-<os>-<arch>` binaries that `install.sh` downloads don't carry them; the same files are in the repository and in each release's archives.
 
 Agent Smith is an independent open-source project, grown out of AgentGrid.
 It is not affiliated with GitHub, Blacksmith or any film studio.
