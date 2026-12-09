@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="330" viewBox="0 0 760 330" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="760" height="330" fill="#fcfcfb"/>
+<text x="24" y="34" font-size="17" font-weight="600" fill="#0b0b0b">Release snapshot build: warm cache vs cold start</text>
+<text x="24" y="56" font-size="13" fill="#52514e">agentsmith <tspan font-family="ui-monospace, Menlo, monospace">release-snapshot</tspan> job, run time excluding queue. Bar = median, line = p90.</text>
+<line x1="250.0" y1="86" x2="250.0" y2="230" stroke="#e4e3df" stroke-width="1"/>
+<text x="250.0" y="248" font-size="11" fill="#52514e" text-anchor="middle">0 min</text>
+<line x1="367.5" y1="86" x2="367.5" y2="230" stroke="#e4e3df" stroke-width="1"/>
+<text x="367.5" y="248" font-size="11" fill="#52514e" text-anchor="middle">1 min</text>
+<line x1="485.0" y1="86" x2="485.0" y2="230" stroke="#e4e3df" stroke-width="1"/>
+<text x="485.0" y="248" font-size="11" fill="#52514e" text-anchor="middle">2 min</text>
+<line x1="602.5" y1="86" x2="602.5" y2="230" stroke="#e4e3df" stroke-width="1"/>
+<text x="602.5" y="248" font-size="11" fill="#52514e" text-anchor="middle">3 min</text>
+<line x1="720.0" y1="86" x2="720.0" y2="230" stroke="#e4e3df" stroke-width="1"/>
+<text x="720.0" y="248" font-size="11" fill="#52514e" text-anchor="middle">4 min</text>
+<text x="236" y="101" font-size="13" font-weight="600" fill="#0b0b0b" text-anchor="end">GitHub-hosted</text>
+<text x="236" y="118" font-size="11.5" fill="#52514e" text-anchor="end">ubuntu-latest · 2 vCPU · cold start</text>
+<path d="M250,92 h352.4 a4,4 0 0 1 4,4 v14 a4,4 0 0 1 -4,4 h-352.4 z" fill="#2a78d6"/>
+<line x1="606.4" y1="103.0" x2="659.3" y2="103.0" stroke="#52514e" stroke-width="2"/>
+<line x1="659.3" y1="97.0" x2="659.3" y2="109.0" stroke="#52514e" stroke-width="2"/>
+<text x="667.3" y="107.5" font-size="12.5" font-weight="600" fill="#0b0b0b">3m 02s</text>
+<text x="250" y="130" font-size="11.5" fill="#52514e">median 3m 02s · p90 3m 29s · n=40 · 2026-11-22</text>
+<text x="236" y="175" font-size="13" font-weight="600" fill="#0b0b0b" text-anchor="end">Self-hosted fleet</text>
+<text x="236" y="192" font-size="11.5" fill="#52514e" text-anchor="end">Linux · 8 vCPU host · warm cache</text>
+<path d="M250,166 h48.9 a4,4 0 0 1 4,4 v14 a4,4 0 0 1 -4,4 h-48.9 z" fill="#2a78d6"/>
+<line x1="302.9" y1="177.0" x2="389.0" y2="177.0" stroke="#52514e" stroke-width="2"/>
+<line x1="389.0" y1="171.0" x2="389.0" y2="183.0" stroke="#52514e" stroke-width="2"/>
+<text x="397.0" y="181.5" font-size="12.5" font-weight="600" fill="#0b0b0b">27s</text>
+<text x="250" y="204" font-size="11.5" fill="#52514e">median 27s · p90 1m 11s · n=79 · 2026-12-04 to 12-09</text>
+<text x="24" y="300" font-size="11.5" fill="#52514e">Observed in normal CI, not a controlled benchmark: different dates and commits, and the hosted job started with empty Go caches</text>
+<text x="24" y="316" font-size="11.5" fill="#52514e">while persistent self-hosted runners keep them. The gap shows the value of a warm cache, not faster hardware.</text>
+</svg>

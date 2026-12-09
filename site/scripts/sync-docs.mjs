@@ -3,6 +3,7 @@
 //   src/content/docs/docs/<slug>.md   one page per doc, front matter added
 //   public/diagrams/                  how-it-works' committed SVGs, plus SVGs
 //                                     rendered here for other Mermaid blocks
+//   public/images/                    docs/images files a <picture> uses
 //   public/social-card.png, favicon   from brand/
 // The docs stay the single source; GitHub and the in-app docs read them as is.
 import { execFileSync } from 'node:child_process'
@@ -16,10 +17,12 @@ const root = dirname(site)
 const docs = join(root, 'docs')
 const outPages = join(site, 'src/content/docs/docs')
 const outDiagrams = join(site, 'public/diagrams')
+const outImages = join(site, 'public/images')
 const base = (process.env.DOCS_BASE ?? '/agentsmith').replace(/\/$/, '')
 
 rmSync(outPages, { recursive: true, force: true })
 rmSync(outDiagrams, { recursive: true, force: true })
+rmSync(outImages, { recursive: true, force: true })
 mkdirSync(outPages, { recursive: true })
 mkdirSync(outDiagrams, { recursive: true })
 
@@ -57,6 +60,10 @@ for (const page of PAGES) {
     slug: page.slug,
     base,
     description: page.description,
+    image: (path) => {
+      mkdirSync(dirname(join(site, 'public', path)), { recursive: true })
+      copyFileSync(join(docs, path), join(site, 'public', path))
+    },
     diagram: (index, source) => {
       if (page.slug === 'how-it-works') {
         const name = committed[index]

@@ -18,6 +18,14 @@
 
 > **Status: v0, early.** It works on a real fleet. Expect rough edges, and changes to flags and the API between releases. Bug reports are welcome.
 
+## 💡 Why we built this
+
+We were paying over $1,000 a month for CI. AI agents open pull requests around the clock, so CI costs climb without anyone noticing. Renting cloud VMs barely helped; owning hardware did.
+
+Over 20 days, our one Mac mini, about $25 a month spread over two years, ran CI minutes worth about $4,000 a month at GitHub-hosted macOS list prices (about $390 even at Linux rates). Our rented cloud VMs cost $640 a month for minutes worth about $360 hosted. [What we measured, and the caveats](docs/benchmarks.md#what-ci-would-cost-on-github-hosted-runners)
+
+> 💡 **Tip:** startup cloud credit programs (Azure, AWS, Google Cloud) can cover cloud VMs at first; ours run on credits today. Owned hardware is still the better long-term deal.
+
 ## 🕶️ What it is
 
 One open-source binary, `agentsmith`, puts runners on your machines and shows them all on one dashboard.
@@ -90,7 +98,7 @@ Give a machine a runner from the Overview's **Get started** list, or Repos → *
 
 ## ✨ Features
 
-- ⚡ **Warm and ready:** jobs run straight on your machines; caches and toolchains stay warm between jobs, with no VM boot.
+- ⚡ **Warm and ready:** jobs run straight on your machines; caches and toolchains stay warm between jobs, with no VM boot ([see what we measured](docs/benchmarks.md))
 - 🩺 **Fleet health:** machines online, busy or offline, with CPU, memory, load and disk.
 - 🏃 **Every runner:** on every machine, with live busy state.
 - 📋 **Jobs:** from your repos, with the machine that ran them, wait time and duration.
