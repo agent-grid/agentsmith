@@ -153,7 +153,11 @@ func ServeAdminPipe(ctx context.Context) error {
 	list := func(ctx context.Context) (runnerList, error) { return localRunners(ctx, home, ListProcesses) }
 	for {
 		if err := waitAdminClient(ctx, pipe); err != nil {
-			return nil
+			// Shutdown returns nil; any other failure is an error with the
+			// code only, so the service logs it and restarts the server.
+			var code windows.Errno
+			errors.As(err, &code)
+			return adminStop(ctx, uintptr(code))
 		}
 		conn := &pipeConn{handle: pipe, deadline: time.Now().Add(adminConnTimeout)}
 		if err := serveAdmin(conn, home, func() (bool, error) { return adminPipeClient(pipe) }, list, log.Printf); err != nil {

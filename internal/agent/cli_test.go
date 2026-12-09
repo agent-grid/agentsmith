@@ -567,3 +567,17 @@ func TestDoctorFixesAreShellSafe(t *testing.T) {
 		}
 	}
 }
+
+// Elevated status on Windows is refused before any agent state is read.
+func TestStatusRefusesElevated(t *testing.T) {
+	err := refuseElevatedStatus(func() (bool, error) { return true, nil })
+	if cliutil.Code(err) != cliutil.Usage || !strings.Contains(err.Error(), "agentsmith runner list") {
+		t.Fatalf("elevated: %v", err)
+	}
+	if err := refuseElevatedStatus(func() (bool, error) { return false, nil }); err != nil {
+		t.Fatalf("not elevated: %v", err)
+	}
+	if err := refuseElevatedStatus(func() (bool, error) { return false, errors.New("token unreadable") }); err == nil {
+		t.Fatal("an unreadable token was treated as not elevated")
+	}
+}

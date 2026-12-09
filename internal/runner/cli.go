@@ -53,7 +53,9 @@ func Main(args []string) error {
 			if err != nil {
 				return err
 			}
-			listed = runnerList{Runners: reply.Runners, Local: fromAPI(reply.Runners), NoDiscovery: reply.NoDiscovery}
+			// The agent read orders.json; this elevated process reads nothing
+			// from the agent home (SPEC §3.6).
+			listed = runnerList{Runners: reply.Runners, Local: fromAPI(reply.Runners), NoDiscovery: reply.NoDiscovery, Orders: reply.Orders}
 		} else if listed, err = localRunners(context.Background(), home, ListProcesses); err != nil {
 			return err
 		}
@@ -63,7 +65,7 @@ func Main(args []string) error {
 		if *asJSON {
 			return cliutil.WriteJSON(os.Stdout, api.List[api.LocalRunner]{Items: listed.Runners})
 		}
-		PrintTable(os.Stdout, home, listed.Local)
+		printTable(os.Stdout, listed.Local, listed.Orders)
 		return nil
 	case "observe":
 		return observe(home, args[1:])
@@ -216,7 +218,7 @@ func observe(home string, args []string) error {
 	repo := flags.String("repo", "", "")
 	id := flags.Int64("id", 0, "")
 	if flags.Parse(args[1:]) != nil || flags.NArg() != 0 {
-		return cliutil.Usagef("observe requires --name NAME and an optional --repo owner/repo | --repo owner (needed for the runner's jobs to be attributed to this machine)")
+		return cliutil.Usagef("observe requires --name NAME, an optional --id GITHUB_RUNNER_ID (0 or more) and an optional --repo owner/repo | --repo owner (needed for the runner's jobs to be attributed to this machine)")
 	}
 	root, err := filepath.Abs(args[0])
 	if err != nil {
@@ -254,15 +256,26 @@ func quietFlags(name string) *flag.FlagSet {
 // PrintTable prints the local runners; KIND reads "managed (order)" for a
 // runner a provision order created (SPEC.md §3.5).
 func PrintTable(out io.Writer, home string, local []Local) {
-	byOrder := map[string]bool{}
+	printTable(out, local, orderRunners(home))
+}
+
+// orderRunners names the runners a registered provision order created.
+func orderRunners(home string) []string {
+	var names []string
 	if records, err := provision.ReadRecords(home); err == nil {
 		for _, r := range records {
 			if r.Kind == api.ProvisionAdd && r.State == api.ProvisionRegistered {
-				for _, name := range r.RunnerNames {
-					byOrder[name] = true
-				}
+				names = append(names, r.RunnerNames...)
 			}
 		}
+	}
+	return names
+}
+
+func printTable(out io.Writer, local []Local, orders []string) {
+	byOrder := map[string]bool{}
+	for _, name := range orders {
+		byOrder[name] = true
 	}
 	table := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "NAME\tSCOPE\tKIND\tSTATE\tROOT")

@@ -172,11 +172,29 @@ func enrollError(server string, status int, err error) error {
 }
 
 func StatusMain(args []string) error {
+	if err := refuseElevatedStatus(config.ElevatedWindows); err != nil {
+		return err
+	}
 	home, err := config.Home()
 	if err != nil {
 		return err
 	}
 	return status(context.Background(), home, args, osStreams(), newClient(), runner.ListProcesses)
+}
+
+// refuseElevatedStatus: on Windows an elevated process never reads agent
+// state (agent.json, agent.state, provision-orders.json; SPEC §3.6). Refuse
+// before anything is read and point at the command that goes through the
+// agent service. ElevatedWindows is false on every other platform.
+func refuseElevatedStatus(elevated func() (bool, error)) error {
+	yes, err := elevated()
+	if err != nil {
+		return err
+	}
+	if yes {
+		return cliutil.Usagef("an elevated `agentsmith status` cannot read the agent's state on Windows; run `agentsmith runner list` from this prompt (the agent service answers it), or run status as the agent account")
+	}
+	return nil
 }
 
 func status(ctx context.Context, home string, args []string, std streams, c client, list func(context.Context) ([]runner.Process, error)) error {

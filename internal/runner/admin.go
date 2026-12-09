@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -41,6 +42,12 @@ type adminReply struct {
 	Runners []api.LocalRunner `json:"runners,omitempty"`
 	// NoDiscovery: the list comes from agent.json alone (no process data).
 	NoDiscovery bool `json:"no_discovery,omitempty"`
+	// Usage: the request itself was invalid (exit 2); other refusals and
+	// failures exit 1.
+	Usage bool `json:"usage,omitempty"`
+	// Orders names the runners a provision order created, read by the
+	// agent so the elevated CLI never reads the agent home itself.
+	Orders []string `json:"orders,omitempty"`
 }
 
 // noDiscoveryNote is printed (to stderr) with a list built without process data.
@@ -160,11 +167,12 @@ func serveAdmin(conn io.ReadWriter, home string, isAdmin func() (bool, error), l
 	switch {
 	case req.Op == adminObserve && req.Observe != nil:
 		if err := applyObserve(home, *req.Observe); err != nil {
-			if cliutil.Code(err) != cliutil.Usage {
+			usage := cliutil.Code(err) == cliutil.Usage
+			if !usage {
 				err = errors.New("the agent could not write agent.json; see the agent log")
 				logf("observe admin request failed to write agent state")
 			}
-			reply(adminReply{Error: err.Error()})
+			reply(adminReply{Error: err.Error(), Usage: usage})
 			return nil
 		}
 		logf("observe entry added via admin request: name %q id %d", printable(req.Observe.Name), req.Observe.ID)
@@ -175,7 +183,7 @@ func serveAdmin(conn io.ReadWriter, home string, isAdmin func() (bool, error), l
 			reply(adminReply{Error: "the agent could not list its runners"})
 			return nil
 		}
-		reply(adminReply{OK: true, Runners: listed.Runners, NoDiscovery: listed.NoDiscovery})
+		reply(adminReply{OK: true, Runners: listed.Runners, NoDiscovery: listed.NoDiscovery, Orders: listed.Orders})
 	default:
 		reply(adminReply{Error: "invalid request"})
 	}
@@ -203,7 +211,11 @@ func exchangeAdmin(conn io.ReadWriter, req adminRequest) (adminReply, error) {
 		return adminReply{}, errors.New("invalid reply from the agent service")
 	}
 	if !reply.OK {
-		return reply, cliutil.Wrap(cliutil.Usage, errors.New(printable(reply.Error)))
+		err := errors.New(printable(reply.Error))
+		if reply.Usage {
+			return reply, cliutil.Wrap(cliutil.Usage, err)
+		}
+		return reply, err
 	}
 	return reply, nil
 }
@@ -241,6 +253,7 @@ type runnerList struct {
 	Runners     []api.LocalRunner
 	Local       []Local
 	NoDiscovery bool
+	Orders      []string // runner names a provision order created (orders.json)
 }
 
 // localRunners is `runner list`, shared by the CLI and the agent's admin
@@ -252,7 +265,7 @@ func localRunners(ctx context.Context, home string, ps func(context.Context) ([]
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return runnerList{}, err
 	}
-	processes, err := ps(ctx)
+	processes, err := boundedList(ctx, ps, listTimeout)
 	fallback := listFallback(runtime.GOOS, err)
 	if err != nil && !fallback {
 		return runnerList{}, errors.New("runner discovery failed: `ps` did not run; check that ps is on PATH")
@@ -261,11 +274,52 @@ func localRunners(ctx context.Context, home string, ps func(context.Context) ([]
 		processes = nil
 	}
 	local := Snapshot(home, cfg, processes)
-	return runnerList{Runners: ToAPI(local), Local: local, NoDiscovery: fallback}, nil
+	// On the admin path this runs in the agent service, as the agent
+	// account: the only process that reads orders.json for the list.
+	return runnerList{Runners: ToAPI(local), Local: local, NoDiscovery: fallback, Orders: orderRunners(home)}, nil
+}
+
+// adminStop is what the pipe server returns when it stops accepting
+// connections: nil when ctx ended (shutdown), otherwise an error carrying the
+// Windows error code only, so superviseAdmin logs it and restarts the server.
+func adminStop(ctx context.Context, code uintptr) error {
+	if ctx.Err() != nil {
+		return nil
+	}
+	return fmt.Errorf("admin pipe stopped accepting connections (error %d)", code)
 }
 
 func listFallback(goos string, err error) bool {
-	return err != nil && (goos == "windows" || errors.Is(err, platform.ErrNotOnWindows))
+	return err != nil && (goos == "windows" || errors.Is(err, platform.ErrNotOnWindows) || errors.Is(err, errListTimeout))
+}
+
+// listTimeout bounds the process scan for `runner list`, as the agent loop
+// bounds its own (5 s). The admin pipe serves one client at a time, so a
+// slow scan must not hold it.
+var listTimeout = 5 * time.Second
+
+var errListTimeout = errors.New("runner process scan timed out")
+
+// boundedList runs ps with a deadline and stops waiting at the deadline even
+// if ps ignores ctx; its late result is dropped.
+func boundedList(ctx context.Context, ps func(context.Context) ([]Process, error), limit time.Duration) ([]Process, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	type result struct {
+		processes []Process
+		err       error
+	}
+	done := make(chan result, 1)
+	go func() {
+		processes, err := ps(ctx)
+		done <- result{processes, err}
+	}()
+	select {
+	case r := <-done:
+		return r.processes, r.err
+	case <-ctx.Done():
+		return nil, errListTimeout
+	}
 }
 
 // fromAPI turns the agent's reply back into rows for PrintTable.
