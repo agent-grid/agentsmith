@@ -24,7 +24,7 @@ A self-hosted runner runs whatever a workflow tells it to, as the runner's OS us
 | What it is | Your workstation, or an admin account on the CI machine that never runs jobs | A dedicated OS account on the CI machine, for example `ci-web` |
 | Holds | `gh` signed in with admin rights on the repo, `sudo`, the dashboard login | Only Agent Smith's own machine credential and the runners |
 | Never holds | | `gh` or PAT logins, SSH keys to other hosts, agent API keys, `sudo` rights, admin group membership |
-| Runs | repo checks, registration tokens, root installs, canary dispatch and checks, workflow PRs | `join`, `runner add`, `status`, `doctor`, `runner list` |
+| Runs | repo checks, registration tokens, root installs, runner checks, workflow PRs | `join`, `runner add`, `status`, `doctor`, `runner list` |
 
 Runner-account commands are marked **[runner]**. Run them in a shell of that account: log in as it, use `ssh -a ci-web@build-1` (no agent forwarding), or prefix them with `sudo -iu ci-web` from an admin account on the same machine. Admin-side commands are marked **[admin]**.
 
@@ -201,7 +201,7 @@ Stop here if the agent runs inside the runner account. Step 4 registers runners 
 
 1. **The agent** removes the credential files and keychain items it brought into this account, writes the remaining commands for the user (steps 3–6 of path B, with the real values filled in), and ends its session so its process exits.
 2. **The admin** finishes from a clean shell of the runner account: a fresh login, or `ssh -a ci-web@build-1` (no agent forwarding), with no agent running in it.
-3. Afterwards, an agent may continue from the admin side only: the canary (step 7) and `runs-on` (step 8).
+3. Afterwards, an agent may continue from the admin side only: the job check (step 7) and `runs-on` (step 8).
 
 **Binary paths.** Runner-account blocks from here on set `AS` to the binary: `/usr/local/bin/agentsmith` in path A, `$HOME/.local/bin/agentsmith` in path B. Keep the line for your path and delete the other.
 
@@ -211,8 +211,6 @@ Decide now whether the join should also create the runner:
 
 - **Join token with a runner (preferred).** The dashboard mints the GitHub registration token itself, so no GitHub credential comes near the CI machine. The repo must be on the dashboard's watch list, and the dashboard needs a provision token. Then [step 5](#5-add-a-runner) is not needed. (In the UI: Machines → Add machine → Options, tick "Also create a runner" with repo `acme/web`, and choose the role label `size-s`.)
 - **Join token without a runner.** For a machine that gets its runner later, from a registration token you mint on the admin side ([step 5](#5-add-a-runner)).
-
-For the targeted canary in [step 7](#7-prove-that-a-job-runs-on-it-admin), use a dedicated ordinary runner. Have the fleet owner assign a unique neutral `canary-*` role such as `canary-build-1`. Use that role in the runner creation examples in this step or step 5.
 
 On the dashboard host, as the account that owns the dashboard's data directory, create the token straight into a new `0600` file and check it was saved. The `server` commands find the data directory at `~/.agentsmith/server` (`/var/lib/agentsmith` as root, `$AGENTSMITH_HOME/server` when that is set); if the dashboard uses another directory, add `--data-dir DIR` to every `agentsmith server …` command, here and in [For the admin](#for-the-admin-set-up-the-dashboard-without-prompts). The token never appears in the output. Run **one** of these blocks, once: each run makes a new token. The block's exit status says whether it worked.
 
@@ -553,7 +551,7 @@ gh api --paginate "repos/$REPO/actions/runners" \
   --jq '.runners[] | {name, status, busy, labels: [.labels[].name]}'
 ```
 
-Expect your runner, named like `linux-x64-1`, with `"status": "online"`, the default GitHub platform labels, and its configured role. For the canary, verify that the dedicated ordinary runner is the only match for its `canary-*` label among repository-visible runners, including organization runners.
+Expect your runner, named like `linux-x64-1`, with `"status": "online"`, the default GitHub platform labels, and its configured role.
 
 ### Windows: name a runner this agent only watches [admin]
 
@@ -572,38 +570,11 @@ The root must be a drive-letter path (no `\\server\share` or `\\?\` paths) outsi
 
 ## 7. Prove that a job runs on it [admin]
 
-Agent Smith ships a canary workflow, [`.github/workflows/selfhosted-canary.yml`](../.github/workflows/selfhosted-canary.yml). It takes one required string input, `runner_label`, and targets literal `self-hosted` plus that exact label. It prints the OS, architecture, CPU count and memory, then `canary ok`. It uses no secrets and no token permissions. GitHub writes the runner name and machine name into its log, another reason to keep runners off public repos.
-
-1. Add the file to the repo's default branch through a pull request. GitHub offers `workflow_dispatch` only for workflows on the default branch. Ask first if the user has not asked you to change the repo.
-2. Use the unique label verified in step 6. Saved dispatches keep the same `runner_label` input. Supply the registered `canary-*` role, using only lowercase ASCII letters, digits, and hyphens when creating it. Labels containing privileged or quarantine terms are refused. Dispatch it, wait for that run and check its log.
-
-```sh
-REPO=acme/web
-LABEL=canary-build-1
-BRANCH=$(gh repo view "$REPO" --json defaultBranchRef --jq .defaultBranchRef.name) &&
-if RUN_ID=$(gh api -X POST "repos/$REPO/actions/workflows/selfhosted-canary.yml/dispatches" \
-     -f ref="$BRANCH" -f "inputs[runner_label]=$LABEL" -F return_run_details=true --jq '.workflow_run_id // empty'); then
-  if [ -n "$RUN_ID" ]; then
-    echo "run id: $RUN_ID"
-    gh run watch "$RUN_ID" --repo "$REPO" --exit-status &&
-      gh run view "$RUN_ID" --repo "$REPO" --log | grep 'canary ok'
-  else
-    echo "dispatched, but GitHub returned no run id: open the run you started in the Actions tab"; false
-  fi
-else
-  echo "dispatch failed: read the error above, and check the Actions tab before dispatching again"; false
-fi
-```
-
-- The dispatch API returns the new run's ID, and the block follows exactly that run.
-- If GitHub returns no ID (an older API answers 204 with no body), the run still started. The canary has no input unique to this dispatch, so another run cannot be told apart reliably. Open the Actions tab, pick the run you started (Self-hosted canary, triggered by you just now, with your label), and run `gh run watch <id> --repo acme/web --exit-status` on it.
-- If the dispatch failed, fix the error first. **Never dispatch again** without checking the Actions tab: a run may have started anyway.
-
-`gh run watch --exit-status` exits 0 when the run succeeded. Without `gh`, use the Actions tab: Self-hosted canary → Run workflow, with the label, then open that run. If the repo is on the watch list, the job also appears on the dashboard's Jobs page about a minute later, with this machine under "Ran on".
+Check that the machine shows Online on the dashboard's Machines page and picks up the next job that targets its labels (after step 8, the next run of the job you moved).
 
 ## 8. Switch `runs-on` [admin]
 
-Once the canary passes, move one real job over, by pull request:
+Once the machine is online, move one real job over, by pull request:
 
 ```yaml
 # before: GitHub-hosted

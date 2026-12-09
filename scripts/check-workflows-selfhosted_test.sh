@@ -162,7 +162,7 @@ expect fail dotfile-yaml 'jobs:
 
 expect_selector() { # expect_selector ok|fail NAME SELECTOR [FILE]
 	expect "$1" "$2" "jobs:
-  canary:
+  a:
     runs-on: $3" "${4:-w.yml}"
 }
 
@@ -263,20 +263,13 @@ expect_selector fail release-platform-alternate-file '[release-linux-x64]' relea
 expect_selector fail release-in-pool '[self-hosted, linux, x64, agentsmith-release]' release.yml
 expect_selector fail legacy-in-release '[self-hosted, agentsmith-ci]' release.yml
 
-expect_selector ok quarantine '[Quarantine-Build-1]' selfhosted-canary.yml
-expect_selector fail quarantine-elsewhere '[quarantine-build-1]'
-expect_selector fail quarantine-mixed '[self-hosted, linux, x64, quarantine-build-1]' selfhosted-canary.yml
-expect_selector fail quarantine-empty-name '[quarantine-]' selfhosted-canary.yml
-expect_selector fail quarantine-input '["quarantine-${{ inputs.runner_label }}"]' selfhosted-canary.yml
-
+# The self-hosted canary was removed: quarantine and dispatch-input selectors
+# are refused everywhere, a file named selfhosted-canary.yml included.
 targeted_selector='[Self-Hosted, "${{ inputs.runner_label }}"]'
-expect_selector ok canary-targeted "$targeted_selector" selfhosted-canary.yml
-expect_selector fail canary-targeted-elsewhere "$targeted_selector"
-expect fail canary-targeted-other-job "jobs:
-  other:
-    runs-on: $targeted_selector" selfhosted-canary.yml
-expect_selector fail canary-targeted-extra '[self-hosted, "${{ inputs.runner_label }}", linux]' selfhosted-canary.yml
-expect_selector fail canary-free-text '${{ fromJSON(inputs.pool) }}' selfhosted-canary.yml
+for file in selfhosted-canary.yml w.yml; do
+	expect_selector fail "quarantine-in-$file" '[Quarantine-Build-1]' "$file"
+	expect_selector fail "dispatch-label-in-$file" "$targeted_selector" "$file"
+done
 
 # The repo's own workflows must pass.
 if sh "$check" "$here/../.github/workflows" >/dev/null 2>&1; then
