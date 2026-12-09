@@ -1,8 +1,8 @@
 name: CI
 
 # All CI for this repository, on our self-hosted runners in the self-hosted-ci
-# group (zero GitHub-hosted CI minutes; only release.yml runs on GitHub-hosted
-# ubuntu-latest):
+# group (zero GitHub-hosted CI minutes; only release.yml and pages.yml run on
+# GitHub-hosted ubuntu-latest):
 #
 # - test: go mod verify, gofmt, vet, the race tests, every build target and
 #   the toolchain pin. Labels general-ci and linux.

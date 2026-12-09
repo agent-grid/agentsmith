@@ -1,0 +1,21 @@
+{
+  "name": "agentsmith-docs-site",
+  "private": true,
+  "type": "module",
+  "description": "The Agent Smith docs website. It renders ../docs/*.md; nothing under src/content/docs/docs is committed.",
+  "scripts": {
+    "sync": "node scripts/sync-docs.mjs",
+    "dev": "npm run sync && astro dev",
+    "build": "npm run sync && astro build && node scripts/check-dist.mjs",
+    "preview": "astro preview",
+    "test": "node --test scripts/*.test.mjs"
+  },
+  "dependencies": {
+    "@astrojs/sitemap": "3.7.7",
+    "@astrojs/starlight": "0.43.2",
+    "astro": "7.4.1"
+  },
+  "devDependencies": {
+    "@mermaid-js/mermaid-cli": "12.2.0"
+  }
+}

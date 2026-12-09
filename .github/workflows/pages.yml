@@ -1,0 +1,73 @@
+name: Pages
+
+# Builds the docs website (site/, which renders docs/*.md) and deploys it to
+# GitHub Pages on each push to main that touches the docs or the site. Nothing
+# runs for pull requests, so there are no PR deploys.
+# Like release.yml, it runs on GitHub-hosted ubuntu-latest: each job gets a
+# fresh VM, so nothing a PR or branch job left on our persistent self-hosted
+# runners can reach the job that holds the Pages deploy token.
+# scripts/check-workflows-selfhosted.sh allows ubuntu-latest in release.yml and
+# this file only. Only the deploy job can write to Pages.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "site/**"
+      - "brand/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+# One deploy at a time; a newer push waits rather than cancelling a deploy.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.23.2"
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - name: install
+        working-directory: site
+        run: npm ci
+      - name: test
+        working-directory: site
+        run: npm test
+      - name: build
+        working-directory: site
+        run: npm run build
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site/dist
+
+  deploy:
+    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -69,7 +69,7 @@ A lane is a set of runners with its own labels. Each lane is a pool that can que
 | Lane | Worth it when | How |
 |---|---|---|
 | **Size** (`size-s`, `size-m`) | Some jobs need far more CPU or memory than the rest, and you run them often | **Role label** `size-m` in **Add machine** (Options) or **Run this repo on my fleet**; `runs-on: [self-hosted, Linux, X64, size-m]` |
-| **macOS or Windows** | The job needs that OS (Xcode, Windows paths) | The same role on a machine of that OS; the OS label does the rest: `runs-on: [self-hosted, macOS, ARM64, ci]`. Windows managed runners are a preview ([#324](https://github.com/agent-grid/agentsmith/issues/324)) |
+| **macOS or Windows** | The job needs that OS (Xcode, Windows paths) | The same role on a machine of that OS; the OS label does the rest: `runs-on: [self-hosted, macOS, ARM64, ci]`. Windows is in preview ([#324](https://github.com/agent-grid/agentsmith/issues/324)), and Add machine can't create a runner there yet |
 | **GPU or other hardware** | Only some machines have the hardware | Role label `gpu`; `runs-on: [self-hosted, Linux, X64, gpu]` |
 | **Release** | Always keep releases separate | Not through Add machine: role labels refuse release words. Run releases on fresh VMs, such as GitHub-hosted runners (see Lessons) |
 
@@ -89,7 +89,7 @@ Each one: what happened, then what to do.
 - **Shared hosts saturate CPU and disk I/O.** In our fleet, three heavy JS jobs (type checks, bundlers, Storybook) on one 8-core host each took about twice as long as alone. Cap jobs per host (start at 1 per 4 cores for heavy jobs), or wrap the heaviest step in a host-wide lock so jobs take turns.
 - **Race tests are slow on small runners.** On 2-core runners, one Go package under `-race` took about 9.3 minutes, close to `go test`'s 10-minute default. Set an explicit `-timeout` (we use `25m`) inside a job timeout (`30m`), or use bigger runners for race tests.
 - **Persistent runners keep leftovers.** Files, caches, background processes and containers survive from one job to the next. Clean the work folder on a schedule and don't trust state between jobs. One-job (ephemeral) runners fix this; Agent Smith's are tracked in [#316](https://github.com/agent-grid/agentsmith/issues/316).
-- **Jobs share the runner's OS account.** A job can read and change anything that account can, including sibling runners and the agent's files (SPEC §4). Give that account no sudo and no credentials. Put work that must not mix on separate machines: runners of two OS accounts on one machine aren't supported yet ([#198](https://github.com/agent-grid/agentsmith/issues/198)).
+- **Jobs share the runner's OS account.** A job can read and change anything that account can, including sibling runners and, on macOS and Linux, the agent's files (SPEC §4). On Windows, jobs run in a separate, restricted account. Give that account no sudo and no credentials. Put work that must not mix on separate machines: runners of two OS accounts on one machine aren't supported yet ([#198](https://github.com/agent-grid/agentsmith/issues/198)).
 - **Run releases on fresh VMs, not shared persistent runners.** A release job holds signing and publishing secrets. On a host shared with pull-request jobs, an earlier job can leave something behind that reads them. Use a fresh VM per release job (GitHub-hosted, or a VM created for that job and deleted after), in its own runner group with no CI role.
 - **Public repositories bring untrusted code.**
   - Run CI only for pull requests from branches of the repository itself (a fork guard in every job).
@@ -98,7 +98,7 @@ Each one: what happened, then what to do.
   - See [CONTRIBUTING](../CONTRIBUTING.md).
 - **Size the pool from data, not from the daily average.**
   - Our fleet averaged under 40% load over a week and still saw p95 queue times near 25 minutes: bursts are what queue.
-  - On the **Capacity** page, size for the busy end of the jobs-running-at-once chart (about its p90–p99), not its average, and watch **queue p95**. Demand is fleet-wide, so this sizes a single-pool fleet best.
+  - On the **Capacity** page, size for the busy end of the jobs-running-at-once chart (the MCP `capacity` tool also gives its p99), not its average, and watch **queue p95**. Demand is fleet-wide, so this sizes a single-pool fleet best.
   - Add runners until p95 queue time is where you want it.
 - **Watch memory and disk.**
   - Agent Smith samples each machine every 10 s and flags `disk_full`, `memory_pressure` and `jobs_slow` on Overview and Machines.

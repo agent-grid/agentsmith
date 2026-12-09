@@ -1,0 +1,44 @@
+---
+title: Run GitHub Actions on your own hardware
+description: Agent Smith is one open-source binary that puts self-hosted GitHub Actions runners on your machines and shows them all on one dashboard. Free, MIT licensed.
+template: splash
+editUrl: false
+hero:
+  tagline: One open-source binary puts runners on your machines and shows them all on one dashboard. You pay for the machine, not per CI minute.
+head:
+  - tag: script
+    attrs:
+      type: application/ld+json
+    content: "{\"@context\": \"https://schema.org\", \"@graph\": [{\"@type\": \"Organization\", \"@id\": \"https://agentgrid.sh/#organization\", \"name\": \"AgentGrid\", \"url\": \"https://agentgrid.sh\"}, {\"@type\": \"SoftwareApplication\", \"@id\": \"https://agentgrid.sh/agentsmith#software\", \"name\": \"Agent Smith\", \"description\": \"Run GitHub Actions on your own hardware: one open-source binary puts self-hosted runners on your machines and shows them on one dashboard.\", \"applicationCategory\": \"DeveloperApplication\", \"operatingSystem\": \"macOS, Linux, Windows\", \"license\": \"https://opensource.org/licenses/MIT\", \"url\": \"https://agentgrid.sh/agentsmith\", \"downloadUrl\": \"https://github.com/agent-grid/agentsmith/releases/latest\", \"sameAs\": [\"https://github.com/agent-grid/agentsmith\"], \"offers\": {\"@type\": \"Offer\", \"price\": \"0\", \"priceCurrency\": \"USD\"}, \"sponsor\": {\"@id\": \"https://agentgrid.sh/#organization\"}}, {\"@type\": \"SoftwareSourceCode\", \"name\": \"Agent Smith source code\", \"codeRepository\": \"https://github.com/agent-grid/agentsmith\", \"programmingLanguage\": \"Go\", \"license\": \"https://opensource.org/licenses/MIT\", \"targetProduct\": {\"@id\": \"https://agentgrid.sh/agentsmith#software\"}}]}"
+---
+
+import { LinkButton } from '@astrojs/starlight/components'
+
+{/* The landing page is served at <base> with no trailing slash, so every link here is absolute. */}
+export const base = import.meta.env.BASE_URL.replace(/\/$/, '')
+
+<div class="landing-actions">
+  <LinkButton href={`${base}/docs/setup`} icon="right-arrow">Get started</LinkButton>
+  <LinkButton href={`${base}/docs/self-hosted-runners-in-5-minutes`} variant="minimal">New to runners?</LinkButton>
+  <LinkButton href="https://github.com/agent-grid/agentsmith" variant="minimal" icon="external">GitHub</LinkButton>
+</div>
+
+## Quickstart
+
+Install the dashboard on a Mac or Linux machine (needs root or sudo, and [Tailscale](https://tailscale.com)):
+
+```sh
+curl --proto '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh -s -- --server
+```
+
+Then open the dashboard, click **Connect GitHub**, and add machines from **Machines → Add machine**. <a href={`${base}/docs/setup`}>Full setup</a>.
+
+## Read next
+
+- <a href={`${base}/docs/self-hosted-runners-in-5-minutes`}>Self-hosted runners in 5 minutes</a>: what a runner is, labels, and security basics.
+- <a href={`${base}/docs/fleet-setup`}>Set up your runner fleet</a>: one pool, labels, and lessons learned.
+- <a href={`${base}/docs/how-it-works`}>How it works</a>: architecture, storage and security, in diagrams.
+- <a href={`${base}/docs/agents`}>Agent runbook</a>: add a machine step by step, written for AI agents.
+- <a href={`${base}/docs/connect-an-agent`}>Connect an AI agent</a>: ask your coding agent about the fleet over MCP.
+
+<p class="sponsor">Agent Smith is MIT licensed and sponsored by <a href="https://agentgrid.sh">AgentGrid</a>.</p>

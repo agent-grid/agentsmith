@@ -87,6 +87,29 @@ expect fail release-hosted-macos 'jobs:
 expect fail release-hosted-expression 'jobs:
   a:
     runs-on: ${{ inputs.os }}' release.yml
+# pages.yml, and only that file name, also runs on GitHub-hosted ubuntu-latest.
+expect ok pages-hosted 'jobs:
+  build:
+    runs-on: ubuntu-latest
+  deploy:
+    runs-on: ubuntu-latest' pages.yml
+expect fail pages-hosted-list 'jobs:
+  a:
+    runs-on: [ubuntu-latest]' pages.yml
+expect fail pages-hosted-other-image 'jobs:
+  a:
+    runs-on: ubuntu-24.04' pages.yml
+expect fail pages-hosted-macos 'jobs:
+  a:
+    runs-on: macos-latest' pages.yml
+expect fail pages-reusable 'jobs:
+  a:
+    uses: ./.github/workflows/other.yml' pages.yml
+for renamed in pages.yaml Pages.yml pages-v2.yml docs-pages.yml .pages.yml; do
+	expect fail "hosted-renamed-$renamed" 'jobs:
+  a:
+    runs-on: ubuntu-latest' "$renamed"
+done
 for other in ci.yml selfhosted-canary.yml w.yml; do
 	expect fail "hosted-in-$other" 'jobs:
   a:

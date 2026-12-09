@@ -3667,6 +3667,8 @@ scripts/install.sh · scripts/install.ps1 (§3.6) · Makefile · .goreleaser.yam
 .github/workflows/ci.yml   jobs test (gofmt, vet, test -race, 6-target build with windows, §3.6),
                            policy (workflow checks, gitleaks, docs tests), release-snapshot
 .github/workflows/release.yml  tagged releases on GitHub-hosted ubuntu-latest
+.github/workflows/pages.yml    the docs website (site/) on GitHub-hosted ubuntu-latest, main only
+site/                      the docs website: Astro Starlight rendering docs/*.md at build time
 ```
 
 **Drain (§3.4)** adds one additive migration, v3:

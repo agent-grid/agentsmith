@@ -3,10 +3,10 @@ name: Release
 # Builds and publishes a GitHub release with GoReleaser when a v* tag is
 # pushed. See packaging/README.md. Tests run in a read-only job; only the
 # publishing job can write, and no job persists a git credential.
-# The one workflow on GitHub-hosted runners: each job gets a fresh VM, so
-# nothing a PR or branch job left on our persistent self-hosted runners can
-# reach a release. scripts/check-workflows-selfhosted.sh allows ubuntu-latest
-# in this file only; every other workflow stays self-hosted.
+# On GitHub-hosted runners: each job gets a fresh VM, so nothing a PR or branch
+# job left on our persistent self-hosted runners can reach a release.
+# scripts/check-workflows-selfhosted.sh allows ubuntu-latest in this file and
+# pages.yml only; every other workflow stays self-hosted.
 
 on:
   push:

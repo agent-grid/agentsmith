@@ -3,6 +3,7 @@
 </p>
 
 <p align="center">
+  <a href="https://agent-grid.github.io/agentsmith/"><img src="https://img.shields.io/badge/docs-website-blue" alt="Docs"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/agent-grid/agentsmith" alt="License"></a>
   <a href="https://github.com/agent-grid/agentsmith/releases/latest"><img src="https://img.shields.io/github/v/release/agent-grid/agentsmith" alt="Latest release"></a>
   <a href="https://github.com/agent-grid/agentsmith/actions/workflows/ci.yml"><img src="https://github.com/agent-grid/agentsmith/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
@@ -106,12 +107,14 @@ The full model and its known limits: [Security model](docs/setup.md#security-mod
 
 ## 📚 Docs
 
-- [How it works](docs/how-it-works.md): architecture, storage and security, in diagrams.
-- [Agent runbook](docs/agents.md): add a machine step by step. Written for AI agents, fine for people.
-- [Self-hosted runners in 5 minutes](docs/self-hosted-runners-in-5-minutes.md): new to runners? Start here.
-- [Set up your runner fleet](docs/fleet-setup.md): one pool, labels, when to add a lane, and lessons learned.
+Read them on the website: **[agent-grid.github.io/agentsmith](https://agent-grid.github.io/agentsmith/)**. The pages are built from [`docs/`](docs/).
+
+- [How it works](https://agent-grid.github.io/agentsmith/docs/how-it-works/): architecture, storage and security, in diagrams.
+- [Agent runbook](https://agent-grid.github.io/agentsmith/docs/agents/): add a machine step by step. Written for AI agents, fine for people.
+- [Self-hosted runners in 5 minutes](https://agent-grid.github.io/agentsmith/docs/self-hosted-runners-in-5-minutes/): new to runners? Start here.
+- [Set up your runner fleet](https://agent-grid.github.io/agentsmith/docs/fleet-setup/): one pool, labels, when to add a lane, and lessons learned.
 - [SPEC](SPEC.md): scope, API and security model, in full.
-- [Full setup and reference](docs/setup.md): every step and flag, and the CLI.
+- [Full setup and reference](https://agent-grid.github.io/agentsmith/docs/setup/): every step and flag, and the CLI.
 
 ## 🤝 Contributing and security
 

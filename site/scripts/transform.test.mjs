@@ -1,0 +1,59 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { describe, pageFromDoc, plain, rewriteLink } from './transform.mjs'
+
+const opts = (diagram = () => 'x') => ({ slug: 'setup', base: '/agentsmith', diagram })
+
+test('title from the one h1, removed from the body; description from the first paragraph', () => {
+  const out = pageFromDoc('# Full **setup**\n\nInstall the [dashboard](how-it-works.md) on `build-1`.\n\n## Next\n\ntext\n', opts())
+  assert.match(out, /^---\ntitle: "Full setup"\ndescription: "Install the dashboard on build-1."\n/)
+  assert.doesNotMatch(out.split('---').slice(2).join('---'), /^# /m)
+  assert.match(out, /## Next/)
+})
+
+test('more than one h1, or none, is refused', () => {
+  assert.throws(() => pageFromDoc('# A\n\np\n\n# B\n', opts()), /more than one h1/)
+  assert.throws(() => pageFromDoc('## A\n\np\n', opts()), /no h1/)
+})
+
+test('a # line inside a code block is not a heading', () => {
+  const out = pageFromDoc('# T\n\np\n\n```sh\n# a comment\n```\n', opts())
+  assert.match(out, /# a comment/)
+})
+
+test('links: published docs become site pages, other repo files go to GitHub', () => {
+  assert.equal(rewriteLink('setup.md#full-setup', 'agents'), 'setup#full-setup')
+  assert.equal(rewriteLink('setup.md#x', 'setup'), '#x')
+  assert.equal(rewriteLink('../SPEC.md#34-draining-a-machine', 'setup'),
+    'https://github.com/agent-grid/agentsmith/blob/main/SPEC.md#34-draining-a-machine')
+  assert.equal(rewriteLink('../skills/agentsmith-setup/SKILL.md', 'agents'),
+    'https://github.com/agent-grid/agentsmith/blob/main/skills/agentsmith-setup/SKILL.md')
+  assert.equal(rewriteLink('https://example.com/a.md', 'setup'), 'https://example.com/a.md')
+  assert.equal(rewriteLink('#local', 'setup'), '#local')
+})
+
+test('links inside code blocks are left alone', () => {
+  const out = pageFromDoc('# T\n\np\n\n```md\n[a](setup.md)\n```\n', opts())
+  assert.match(out, /\[a\]\(setup\.md\)/)
+})
+
+test('a Mermaid block becomes a light and a dark image under the base, with alt text from its section', () => {
+  const seen = []
+  const out = pageFromDoc('# T\n\np\n\n## 2. Labels\n\n```mermaid\nflowchart LR\n  a --> b\n```\n',
+    opts((i, src) => { seen.push([i, src]); return 'labels' }))
+  assert.deepEqual(seen, [[0, 'flowchart LR\n  a --> b']])
+  assert.match(out, /<img class="diagram-light" src="\/agentsmith\/diagrams\/labels\.light\.svg" alt="Diagram: 2\. Labels"/)
+  assert.match(out, /<img class="diagram-dark" src="\/agentsmith\/diagrams\/labels\.dark\.svg" alt="Diagram: 2\. Labels"/)
+  assert.doesNotMatch(out, /```mermaid/)
+})
+
+test('descriptions stay under 160 characters', () => {
+  const long = 'word '.repeat(80)
+  assert.ok(describe(long).length <= 160)
+  assert.equal(plain('**a** `b` [c](d) _e_'), 'a b c e')
+})
+
+test('a lead-in ending in a colon is skipped; a given description wins', () => {
+  assert.match(pageFromDoc('# T\n\nUsed throughout:\n\nThe real summary.\n', opts()), /description: "The real summary."/)
+  assert.match(pageFromDoc('# T\n\nFirst.\n', { ...opts(), description: 'Given.' }), /description: "Given."/)
+})
