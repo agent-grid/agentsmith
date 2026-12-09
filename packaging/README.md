@@ -58,7 +58,7 @@ cp dist/agentsmith-* dist/checksums.txt dist/install.sh dist/install.ps1 ~/.agen
      https://github.com/agent-grid/agentsmith/releases/download/v0.1.0/install.sh | AGENTSMITH_VERSION=v0.1.0 sh
    ```
 
-CI builds a snapshot of every commit the same way and runs `sh scripts/check-release.sh dist` on it: the six raw binaries, the installers, their checksums, and an install through a local HTTP server.
+CI's `release-snapshot` job builds a snapshot the same way, on every push to `main` and on pull requests that touch the release or installer files, and runs `sh scripts/check-release.sh dist` on it: the six raw binaries, the installers, their checksums, and an install through a local HTTP server.
 
 To build the same artifacts locally without publishing:
 

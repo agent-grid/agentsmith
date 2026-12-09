@@ -87,7 +87,7 @@ expect fail release-hosted-macos 'jobs:
 expect fail release-hosted-expression 'jobs:
   a:
     runs-on: ${{ inputs.os }}' release.yml
-for other in ci.yml policy.yml release-check.yml ordinary-ci.yml selfhosted-canary.yml w.yml; do
+for other in ci.yml selfhosted-canary.yml w.yml; do
 	expect fail "hosted-in-$other" 'jobs:
   a:
     runs-on: ubuntu-latest' "$other"
@@ -103,25 +103,35 @@ expect fail release-runner-in-release 'jobs:
 expect fail release-runner-elsewhere 'jobs:
   a:
     runs-on: [self-hosted, agentsmith-release]'
-expect fail reusable 'jobs:
+# A reusable workflow call runs on whatever runner the called workflow picks,
+# so a job with `uses:` is refused in every workflow, guarded or not, local or
+# pinned to a full commit SHA, the release workflow included.
+for file in w.yml ci.yml release.yml; do
+	expect fail "reusable-local-in-$file" 'jobs:
   a:
-    uses: ./.github/workflows/other.yml'
-
-ordinary_call() {
-	printf 'jobs:\n  %s:\n    if: guarded\n    uses: %s\n    with:\n      lane: %s\n' "$1" "$2" "$3"
-}
-ordinary_pin=agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@5137c61f158475ef4e5c117dbefe2f387ee62709
-expect ok pinned-test "$(ordinary_call test "$ordinary_pin" test)" ci.yml
-expect ok pinned-policy "$(ordinary_call policy "$ordinary_pin" policy)" policy.yml
-expect ok pinned-snapshot "$(ordinary_call release-snapshot "$ordinary_pin" release-snapshot)" release-check.yml
-expect fail pinned-wrong-lane "$(ordinary_call test "$ordinary_pin" policy)" ci.yml
-expect fail pinned-wrong-file "$(ordinary_call test "$ordinary_pin" test)" release.yml
-expect fail pinned-wrong-job "$(ordinary_call other "$ordinary_pin" other)" ci.yml
-expect fail pinned-floating "$(ordinary_call test "${ordinary_pin%@*}@main" test)" ci.yml
-expect fail pinned-previous "$(ordinary_call policy "${ordinary_pin%@*}@c5536a5a71de0cbd2313c3e622792ea0b6635027" policy)" policy.yml
-expect fail pinned-posix-callee "$(ordinary_call test "${ordinary_pin%@*}@41ebfc1f512929c9ad0306c02590e8df1a8608a2" test)" ci.yml
-expect fail pinned-secrets "$(ordinary_call test "$ordinary_pin" test)
-    secrets: inherit" ci.yml
+    uses: ./.github/workflows/other.yml' "$file"
+	expect fail "reusable-pinned-in-$file" 'jobs:
+  test:
+    if: guarded
+    uses: acme/web/.github/workflows/ci.yml@0123456789abcdef0123456789abcdef01234567
+    with:
+      lane: test' "$file"
+done
+# The removed caller form: each job of ci.yml called the reviewed commit of
+# ordinary-ci.yml with its lane. It is refused now, even at that old pin.
+old_callee=agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@5137c61f158475ef4e5c117dbefe2f387ee62709
+for lane in test policy release-snapshot; do
+	expect fail "old-pinned-callee-$lane" "jobs:
+  $lane:
+    if: guarded
+    uses: $old_callee
+    with:
+      lane: $lane" ci.yml
+done
+expect fail reusable-with-runs-on 'jobs:
+  test:
+    runs-on: {group: self-hosted-ci, labels: [general-ci, linux]}
+    uses: ./.github/workflows/other.yml' ci.yml
 
 # Valid YAML forms that a line-based check would miss (review of #155).
 expect fail quoted-key 'jobs:
@@ -171,62 +181,74 @@ expect_pool() { # expect_pool ok|fail NAME LABELS [FILE]
 }
 
 general_selector='{group: self-hosted-ci, labels: [general-ci, linux]}'
+posix_selector='{group: self-hosted-ci, labels: [general-ci, posix, linux]}'
+# ci.yml: test on general-ci + linux, policy and release-snapshot on
+# general-ci + posix + linux. Exactly those labels, any order or case.
+expect ok ci-three-jobs "jobs:
+  test: {runs-on: $general_selector}
+  policy: {runs-on: $posix_selector}
+  release-snapshot: {runs-on: $posix_selector}" ci.yml
 expect ok general-test "jobs: {test: {runs-on: $general_selector}}" ci.yml
-expect ok general-callee-test "jobs: {test: {runs-on: $general_selector}}" ordinary-ci.yml
 expect ok general-label-case-order 'jobs:
   test:
-    runs-on: {group: self-hosted-ci, labels: [Linux, GENERAL-CI]}' ordinary-ci.yml
-expect fail general-other-job "jobs: {policy: {runs-on: $general_selector}}" ordinary-ci.yml
+    runs-on: {group: self-hosted-ci, labels: [Linux, GENERAL-CI]}' ci.yml
+expect fail general-other-job "jobs: {build: {runs-on: $general_selector}}" ci.yml
+expect fail general-policy-job "jobs: {policy: {runs-on: $general_selector}}" ci.yml
+expect fail general-other-file "jobs: {test: {runs-on: $general_selector}}" w.yml
 expect fail general-release "jobs: {test: {runs-on: $general_selector}}" release.yml
 expect fail general-without-linux 'jobs:
-  test:
-    runs-on: {group: self-hosted-ci, labels: [general-ci]}' ordinary-ci.yml
-expect fail general-without-linux-caller 'jobs:
   test:
     runs-on: {group: self-hosted-ci, labels: [general-ci]}' ci.yml
 expect fail general-posix-not-linux 'jobs:
   test:
-    runs-on: {group: self-hosted-ci, labels: [general-ci, posix]}' ordinary-ci.yml
+    runs-on: {group: self-hosted-ci, labels: [general-ci, posix]}' ci.yml
 expect fail general-linux-only 'jobs:
   test:
-    runs-on: {group: self-hosted-ci, labels: [linux]}' ordinary-ci.yml
+    runs-on: {group: self-hosted-ci, labels: [linux]}' ci.yml
 expect fail general-duplicate-linux 'jobs:
   test:
-    runs-on: {group: self-hosted-ci, labels: [linux, linux]}' ordinary-ci.yml
-expect fail general-extra-capability 'jobs:
-  test:
-    runs-on: {group: self-hosted-ci, labels: [general-ci, posix, linux]}' ci.yml
+    runs-on: {group: self-hosted-ci, labels: [linux, linux]}' ci.yml
+expect fail general-extra-capability "jobs: {test: {runs-on: $posix_selector}}" ci.yml
 expect fail general-missing-group 'jobs:
   test:
     runs-on: [general-ci, linux]' ci.yml
+expect fail general-wrong-group 'jobs:
+  test:
+    runs-on: {group: another-group, labels: [general-ci, linux]}' ci.yml
 
-posix_selector='{group: self-hosted-ci, labels: [general-ci, posix, linux]}'
-expect ok posix-policy "jobs: {policy: {runs-on: $posix_selector}}" ordinary-ci.yml
-expect ok posix-snapshot "jobs: {release-snapshot: {runs-on: $posix_selector}}" ordinary-ci.yml
+expect ok posix-policy "jobs: {policy: {runs-on: $posix_selector}}" ci.yml
+expect ok posix-snapshot "jobs: {release-snapshot: {runs-on: $posix_selector}}" ci.yml
 expect ok posix-label-case-order 'jobs:
   policy:
-    runs-on: {group: self-hosted-ci, labels: [LINUX, POSIX, General-CI]}' ordinary-ci.yml
-expect fail posix-test "jobs: {test: {runs-on: $posix_selector}}" ordinary-ci.yml
-expect fail posix-other-file "jobs: {policy: {runs-on: $posix_selector}}" policy.yml
+    runs-on: {group: self-hosted-ci, labels: [LINUX, POSIX, General-CI]}' ci.yml
+expect fail posix-other-job "jobs: {build: {runs-on: $posix_selector}}" ci.yml
+expect fail posix-other-file "jobs: {policy: {runs-on: $posix_selector}}" w.yml
 expect fail posix-release "jobs: {release-snapshot: {runs-on: $posix_selector}}" release.yml
 expect fail posix-without-linux 'jobs:
   policy:
-    runs-on: {group: self-hosted-ci, labels: [general-ci, posix]}' ordinary-ci.yml
+    runs-on: {group: self-hosted-ci, labels: [general-ci, posix]}' ci.yml
 expect fail posix-snapshot-without-linux 'jobs:
   release-snapshot:
-    runs-on: {group: self-hosted-ci, labels: [general-ci, posix]}' ordinary-ci.yml
+    runs-on: {group: self-hosted-ci, labels: [general-ci, posix]}' ci.yml
 expect fail posix-missing-general 'jobs:
   policy:
-    runs-on: {group: self-hosted-ci, labels: [posix, linux]}' ordinary-ci.yml
+    runs-on: {group: self-hosted-ci, labels: [posix, linux]}' ci.yml
 expect fail posix-missing-posix 'jobs:
   policy:
-    runs-on: {group: self-hosted-ci, labels: [general-ci, linux]}' ordinary-ci.yml
+    runs-on: {group: self-hosted-ci, labels: [general-ci, linux]}' ci.yml
 expect fail posix-duplicate-label 'jobs:
   policy:
-    runs-on: {group: self-hosted-ci, labels: [general-ci, linux, linux]}' ordinary-ci.yml
+    runs-on: {group: self-hosted-ci, labels: [general-ci, linux, linux]}' ci.yml
 expect fail posix-extra-label 'jobs:
   release-snapshot:
-    runs-on: {group: self-hosted-ci, labels: [general-ci, posix, linux, windows]}' ordinary-ci.yml
+    runs-on: {group: self-hosted-ci, labels: [general-ci, posix, linux, windows]}' ci.yml
+
+# The removed workflow files get no exemption: their old jobs and selectors
+# fail there like in any other file.
+for removed in ordinary-ci.yml policy.yml; do
+	expect fail "removed-$removed-policy" "jobs: {policy: {runs-on: $posix_selector}}" "$removed"
+	expect fail "removed-$removed-test" "jobs: {test: {runs-on: $general_selector}}" "$removed"
+done
 
 expect_pool ok pool '[self-hosted, linux, x64]'
 expect_selector fail old-group-name '{group: self-hosted-fleet, labels: [self-hosted, linux, x64]}'
@@ -258,7 +280,7 @@ expect_selector fail extra-group-key '{group: self-hosted-ci, labels: [self-host
 expect_selector fail release-legacy-case '[Self-Hosted, AgentSmith-Release]' release.yml
 expect_selector fail release-single '[agentsmith-release]' release.yml
 expect_selector fail release-platform '[Release-Linux-X64]' release.yml
-expect_selector fail release-platform-elsewhere '[Release-Linux-X64]' release-check.yml
+expect_selector fail release-platform-elsewhere '[Release-Linux-X64]' w.yml
 expect_selector fail release-platform-alternate-file '[release-linux-x64]' release.yaml
 expect_selector fail release-in-pool '[self-hosted, linux, x64, agentsmith-release]' release.yml
 expect_selector fail legacy-in-release '[self-hosted, agentsmith-ci]' release.yml

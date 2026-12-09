@@ -1,8 +1,25 @@
 name: CI
 
-# Ordinary CI runs on general-ci and linux in the self-hosted-ci group. The policy
-# workflow enforces zero GitHub-hosted CI minutes; only release.yml runs on
-# GitHub-hosted ubuntu-latest.
+# All CI for this repository, on our self-hosted runners in the self-hosted-ci
+# group (zero GitHub-hosted CI minutes; only release.yml runs on GitHub-hosted
+# ubuntu-latest):
+#
+# - test: go mod verify, gofmt, vet, the race tests, every build target and
+#   the toolchain pin. Labels general-ci and linux.
+# - policy: on every change, docs included: no GitHub-hosted runners in any
+#   workflow but release.yml, no CI for pull requests from outside this
+#   repository, no secrets in history, and the docs tests. Labels general-ci,
+#   posix and linux.
+# - release-snapshot: a GoReleaser snapshot of this commit (nothing published)
+#   must be a release the one-line install can use: the four binaries,
+#   checksums.txt listing them and install.sh, and an install from it that
+#   works. Runs on main and workflow_dispatch, and on pull requests only when
+#   the release or installer files change (otherwise it passes without doing
+#   anything, so it never leaves a pending check). Labels general-ci, posix
+#   and linux.
+#
+# The posix label keeps policy and release-snapshot, and linux keeps every
+# job, off the macOS runners that share general-ci.
 
 on:
   pull_request:
@@ -23,6 +40,144 @@ jobs:
   test:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    uses: agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@5137c61f158475ef4e5c117dbefe2f387ee62709
-    with:
-      lane: test
+    runs-on:
+      group: self-hosted-ci
+      labels: [general-ci, linux]
+    # At 2 vCPU, the server race tests can exceed Go's default 10-minute
+    # per-package limit. -timeout 25m leaves room within the 30-minute job.
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          clean: true
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+      - name: modules verified
+        run: go mod verify
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - name: vet
+        run: go vet ./...
+      - name: test
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -timeout 25m ./...
+      - name: build all targets
+        run: |
+          build_dir=$(mktemp -d)
+          trap 'rm -rf "$build_dir"' EXIT
+          for t in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
+            GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -o "$build_dir/agentsmith" ./cmd/agentsmith
+          done
+      - name: windows build and vet
+        run: |
+          for arch in amd64 arm64; do
+            GOOS=windows GOARCH=$arch CGO_ENABLED=0 go build ./...
+            GOOS=windows GOARCH=$arch CGO_ENABLED=0 go vet ./...
+          done
+      - name: toolchain pin script tests
+        run: sh scripts/check-go-toolchain_test.sh
+      - name: toolchain pin
+        run: |
+          build_dir=$(mktemp -d)
+          trap 'rm -rf "$build_dir"' EXIT
+          CGO_ENABLED=0 go build -o "$build_dir/agentsmith" ./cmd/agentsmith
+          sh scripts/check-go-toolchain.sh "$build_dir/agentsmith"
+
+  policy:
+    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on:
+      group: self-hosted-ci
+      labels: [general-ci, posix, linux]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          clean: true
+      - name: no GitHub-hosted runners
+        run: |
+          sh scripts/check-workflows-selfhosted_test.sh
+          sh scripts/check-workflows-selfhosted.sh
+      - name: no CI for outsiders
+        run: |
+          sh scripts/check-workflows-outsiders_test.sh
+          sh scripts/check-workflows-outsiders.sh
+      - name: gitleaks
+        run: |
+          sh scripts/ci-tool.sh gitleaks "$RUNNER_TEMP/bin"
+          # Scan only the history reachable from this commit, not every branch on the remote.
+          "$RUNNER_TEMP/bin/gitleaks" git --redact --verbose --log-opts="HEAD" .
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+      - name: docs tests
+        run: go test ./docs
+
+  release-snapshot:
+    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on:
+      group: self-hosted-ci
+      labels: [general-ci, posix, linux]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          clean: true
+      # On a pull request, run only when a release or installer file changed.
+      # The job itself always runs, so the check is never left pending.
+      - name: release files changed
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -eu
+          run=true
+          # A missing base commit (or no base at all) runs the snapshot.
+          if [ "$EVENT_NAME" = pull_request ] && [ -n "$BASE_SHA" ] \
+            && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            changed=$(git -c core.quotePath=false diff --name-only "$BASE_SHA" HEAD)
+            run=false
+            while IFS= read -r path; do
+              case "$path" in
+              .goreleaser.yaml | Makefile | packaging/* | scripts/install.sh | \
+                scripts/check-release.sh | scripts/ci-tool.sh | \
+                .github/workflows/ci.yml | .github/workflows/release.yml)
+                run=true
+                ;;
+              esac
+            done <<EOF
+          $changed
+          EOF
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "release-snapshot: run=$run"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.changes.outputs.run == 'true'
+        with:
+          go-version: "1.27.4"
+          cache: false
+      - name: goreleaser snapshot
+        if: steps.changes.outputs.run == 'true'
+        run: |
+          sh scripts/ci-tool.sh goreleaser "$RUNNER_TEMP/bin"
+          "$RUNNER_TEMP/bin/goreleaser" release --snapshot --clean --skip=publish
+      - name: release layout and install
+        if: steps.changes.outputs.run == 'true'
+        run: sh scripts/check-release.sh dist
+      - name: clean the workspace
+        if: always() && steps.changes.outputs.run == 'true'
+        run: rm -rf dist

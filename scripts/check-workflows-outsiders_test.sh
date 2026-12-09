@@ -170,39 +170,48 @@ jobs:
     uses: ./.github/workflows/other.yml"
 expect fail not-yaml 'on: [unclosed'
 
-# Only the staged ordinary callee can declare workflow_call, and its guard
-# cannot be replaced by the less restrictive caller guard.
-mkdir -p "$tmp/callee"
-ordinary="$here/../.github/workflows/ordinary-ci.yml"
-cp "$ordinary" "$tmp/callee/ordinary-ci.yml"
-sh "$check" "$tmp/callee" >/dev/null
-awk '{ print } /^on:$/ { print "  push:" }' "$ordinary" >"$tmp/callee/ordinary-ci.yml"
-if sh "$check" "$tmp/callee" >/dev/null 2>&1; then
-	echo "FAIL ordinary-ci accepted an additional push trigger"
-	fail=1
-fi
-sed 's/github.event.pull_request.head.repo.full_name == github.repository/true/' "$ordinary" >"$tmp/callee/ordinary-ci.yml"
-if sh "$check" "$tmp/callee" >/dev/null 2>&1; then
-	echo "FAIL ordinary-ci accepted a weaker PR guard"
-	fail=1
-fi
-
-# Check the exact caller/ref mapping and the job keys used by the host guard.
-for mutation in wrong-caller wrong-lane wrong-job weaker-base wrong-pr-ref wrong-base-ref missing-tag-dispatch; do
-	case "$mutation" in
-	wrong-caller) sed 's@/ci.yml@@g' "$ordinary" ;;
-	wrong-lane) sed "s/inputs.lane == 'test'/inputs.lane == 'policy'/" "$ordinary" ;;
-	wrong-job) sed 's/^  test:$/  ordinary:/' "$ordinary" ;;
-	weaker-base) sed 's/github.event.pull_request.base.repo.full_name == github.repository/true/' "$ordinary" ;;
-	wrong-pr-ref) sed 's@refs/pull/{0}/merge@refs/pull/{0}/head@' "$ordinary" ;;
-	wrong-base-ref) sed 's/github.event.pull_request.base.ref/github.event.pull_request.head.ref/' "$ordinary" ;;
-	missing-tag-dispatch) sed "s@ || startsWith(github.ref, 'refs/tags/')@@" "$ordinary" ;;
-	esac >"$tmp/callee/ordinary-ci.yml"
-	if sh "$check" "$tmp/callee" >/dev/null 2>&1; then
-		echo "FAIL ordinary-ci accepted $mutation"
-		fail=1
-	fi
+# workflow_call is refused everywhere: the ordinary-ci.yml callee that once
+# declared it was removed, and that file name gets no special case. Neither
+# its old lane guard nor the plain guard makes a callable workflow pass.
+ordinary_lane_guard='${{ github.repository == '\''agent-grid/agentsmith'\'' && inputs.lane == '\''test'\'' }}'
+for name in ordinary-ci.yml w.yml; do
+	for kind in guard lane-guard; do
+		if [ "$kind" = guard ]; then g=$guard; else g=$ordinary_lane_guard; fi
+		d="$tmp/callee-$kind-$name"
+		mkdir -p "$d"
+		cat >"$d/$name" <<EOF
+on:
+  workflow_call:
+    inputs:
+      lane:
+        type: string
+        required: true
+jobs:
+  test:
+    if: $g
+    runs-on: {group: self-hosted-ci, labels: [general-ci, linux]}
+EOF
+		if sh "$check" "$d" >/dev/null 2>&1; then
+			echo "FAIL workflow-call-$kind-in-$name: want fail, got ok"
+			fail=1
+		else
+			echo "ok   workflow-call-$kind-in-$name"
+		fi
+	done
 done
+# The old ordinary-ci.yml lane guard no longer stands in for GUARD.
+expect fail ordinary-lane-guard "on: push
+jobs:
+  test:
+    if: $ordinary_lane_guard
+    runs-on: {group: self-hosted-ci, labels: [general-ci, linux]}"
+expect fail workflow-call-in-map "on:
+  push:
+  workflow_call:
+jobs:
+  a:
+    if: $guard
+    runs-on: [self-hosted, agentsmith-ci]"
 
 # The self-hosted canary was removed: a file named selfhosted-canary.yml gets
 # no special case, so the old dispatch-only canary guard is refused there.
