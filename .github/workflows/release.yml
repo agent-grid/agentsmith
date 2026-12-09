@@ -53,10 +53,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           clean: true
-      # Publish only reviewed code: the tagged commit must be on main. A tag
-      # pushed on a branch commit would otherwise ship binaries and
-      # install.sh to every machine that installs or upgrades. fetch-depth: 0
-      # fetched every branch, so origin/main is here without credentials.
+      # The tagged commit must be on main, so a v* tag pushed on a branch
+      # commit by mistake does not ship binaries and install.sh to every
+      # machine that installs or upgrades. It is not the boundary against a
+      # hostile tagger: a tag push runs this file from the tagged commit,
+      # which could drop the step. The v* tag ruleset is that boundary.
+      # fetch-depth: 0 fetched every branch, so origin/main is here without
+      # credentials.
       - name: tag is on main
         run: |
           if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
