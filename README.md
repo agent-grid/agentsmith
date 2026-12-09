@@ -89,7 +89,7 @@ Give a machine a runner from the Overview's **Get started** list, or Repos → *
 
 ## ✨ Features
 
-- ⚡ **Bare-metal speed:** jobs run straight on your machines, with no VM or container overhead and warm caches between jobs on the same runner.
+- ⚡ **Warm and ready:** jobs run straight on your machines; caches and toolchains stay warm between jobs, with no VM boot.
 - 🩺 **Fleet health:** machines online, busy or offline, with CPU, memory, load and disk.
 - 🏃 **Every runner:** on every machine, with live busy state.
 - 📋 **Jobs:** from your repos, with the machine that ran them, wait time and duration.
@@ -102,7 +102,7 @@ Give a machine a runner from the Overview's **Get started** list, or Repos → *
 
 - 🌐 **Your network.** The dashboard listens on localhost unless you say otherwise. Keep it on a private network.
 - 🔐 **Encrypted traffic.** Beyond localhost it needs HTTPS, or a private encrypted network such as Tailscale.
-- 🛡️ **Public repos need care.** The flip side of bare-metal speed: no sandbox, so a runner runs any code a workflow gives it, including a fork's pull request on a public repo. The dashboard won't add runners to a public repo. Attaching your own? Skip fork pull requests in self-hosted jobs, require approval for all outside contributors, and never approve a fork's run ([fleet setup](docs/fleet-setup.md#4-lessons-learned)).
+- 🛡️ **Public repos need care.** The flip side of running straight on the host: no sandbox, so a runner runs any code a workflow gives it, including a fork's pull request on a public repo. The dashboard won't add runners to a public repo. Attaching your own? Skip fork pull requests in self-hosted jobs, require approval for all outside contributors, and never approve a fork's run ([public repos](docs/public-repos.md)).
 - 👤 **A separate account per repo.** Run each repo's runners under their own OS user, with no sudo.
 
 The full model and its known limits: [Security model](docs/setup.md#security-model).

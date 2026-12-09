@@ -95,7 +95,7 @@ Each one: what happened, then what to do.
   - Run CI only for pull requests from branches of the repository itself (a fork guard in every job).
   - Require approval for workflow runs from all outside contributors.
   - Never approve a fork's run on self-hosted runners.
-  - See [CONTRIBUTING](../CONTRIBUTING.md).
+  - See [Using self-hosted runners on a public repo](public-repos.md) for the settings, workflow rules and maintainer habit, and [CONTRIBUTING](../CONTRIBUTING.md).
 - **Size the pool from data, not from the daily average.**
   - Our fleet averaged under 40% load over a week and still saw p95 queue times near 25 minutes: bursts are what queue.
   - On the **Capacity** page, size for the busy end of the jobs-running-at-once chart (about its p90–p99), not its average, and watch **queue p95**. Demand is fleet-wide, so this sizes a single-pool fleet best.

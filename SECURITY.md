@@ -29,7 +29,7 @@ Problems in this repository's code and release artifacts, for example:
 
 These are documented limits of the design (see the [security model](docs/setup.md#security-model) and [SPEC.md §4](SPEC.md)):
 
-- A self-hosted runner runs whatever a workflow tells it to, as the runner's OS user. Attaching runners to public repositories that run pull requests from forks is unsupported.
+- A self-hosted runner runs whatever a workflow tells it to, as the runner's OS user. Attaching runners to public repositories that run pull requests from forks is unsupported, except as the hardened setup in [Using self-hosted runners on a public repo](docs/public-repos.md), which still carries the residual risk it describes.
 - Anything that needs an attacker who already controls the OS account that runs the dashboard or the agent.
 - Exposing the dashboard to an untrusted network or serving it over plain HTTP outside an encrypted private network, against the documentation.
 - The installer and `/dl/*` trust the same channel as the dashboard that serves them.
