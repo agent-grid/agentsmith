@@ -10,8 +10,10 @@ Releases are built by [GoReleaser](https://goreleaser.com) from `.goreleaser.yam
 | `agentsmith-windows-<arch>.exe` and `agentsmith_<version>_windows_<arch>.zip` for amd64 and arm64 | The dashboard serves the executables to Windows agents. The ZIP is for manual downloads. |
 | `checksums.txt` (`<sha256>  <file>` lines for every artifact) | The installers refuse to run an executable whose hash is missing or different |
 | `install.sh` and `install.ps1` | The dashboard serves each installer. `install.sh` also installs directly from GitHub once the repository is public. |
-| `agentsmith_<version>_<os>_<arch>.tar.gz` (binary, LICENSE, README) | the Homebrew cask |
+| `agentsmith_<version>_<os>_<arch>.tar.gz` (binary, LICENSE, THIRD_PARTY_NOTICES.md, README) | the Homebrew cask |
 | `.deb` and `.rpm` (binary at `/usr/bin/agentsmith`) | `dpkg -i` / `rpm -i`; they enable or start no service |
+
+**Licence files.** The `.tar.gz` and `.zip` archives carry `LICENSE`, `THIRD_PARTY_NOTICES.md` and `README.md`, and the `.deb` and `.rpm` install them under `/usr/share/doc/agentsmith/`. The standalone binaries and `.exe` files that the installers and `/dl` serve carry none of them; the same files are in the repository and in each release's archives. `THIRD_PARTY_NOTICES.md` also covers the bundled web fonts (SIL Open Font License).
 
 The version stamped into the binary (`agentsmith version`) is the `git describe` string (`v0.1.0` on a tag), the same one `make dist` uses for a clean checkout.
 
