@@ -96,4 +96,4 @@ Then:
 
 ## Before publishing .deb and .rpm
 
-`nfpms.maintainer` in `.goreleaser.yaml` is a placeholder (`maintainers@example.com`). Set a real project address before announcing the packages. A hosted apt or yum repository is out of scope for v0 (SPEC.md §12); attach the packages to the GitHub release and install them by file.
+`nfpms.maintainer` in `.goreleaser.yaml` is the project's public contact address. A hosted apt or yum repository is out of scope for v0 (SPEC.md §12); attach the packages to the GitHub release and install them by file.
