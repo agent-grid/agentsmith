@@ -47,6 +47,7 @@ archives:
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
       - LICENSE
+      - THIRD_PARTY_NOTICES.md
       - README.md
 
 checksum:
@@ -78,6 +79,8 @@ nfpms:
     contents:
       - src: LICENSE
         dst: /usr/share/doc/agentsmith/LICENSE
+      - src: THIRD_PARTY_NOTICES.md
+        dst: /usr/share/doc/agentsmith/THIRD_PARTY_NOTICES.md
       - src: README.md
         dst: /usr/share/doc/agentsmith/README.md
 

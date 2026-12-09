@@ -16,7 +16,7 @@ GO      ?= go
 # sha256sum on Linux, shasum -a 256 on macOS; both print "<hex>  <file>".
 SHA256 := $(shell command -v sha256sum >/dev/null 2>&1 && echo sha256sum || echo 'shasum -a 256')
 
-.PHONY: all build test lint dist clean install-test render-diagrams-test
+.PHONY: all build test lint dist notices clean install-test render-diagrams-test
 
 all: lint test build
 
@@ -29,6 +29,10 @@ test:
 lint:
 	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 	$(GO) vet ./...
+
+# Regenerates THIRD_PARTY_NOTICES.md after a dependency change.
+notices:
+	sh scripts/gen-third-party-notices.sh > THIRD_PARTY_NOTICES.md
 
 # umask 022: install.sh --server --from-dist refuses group-writable files
 # (Ubuntu's default umask is 002).
