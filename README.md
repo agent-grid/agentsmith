@@ -20,11 +20,14 @@
 
 ## 💡 Why we built this
 
-We were paying over $1,000 a month for CI. AI agents open pull requests around the clock, so CI costs climb without anyone noticing. Renting cloud VMs barely helped; owning hardware did.
-
-Over 20 days, our one Mac mini, about $25 a month spread over two years, ran CI minutes worth about $4,000 a month at GitHub-hosted macOS list prices (about $390 even at Linux rates). Our rented cloud VMs cost $640 a month for minutes worth about $360 hosted. [What we measured, and the caveats](docs/benchmarks.md#what-ci-would-cost-on-github-hosted-runners)
+- **We paid over $1,000 a month for CI** on 4-vCPU hosted runners.
+- **AI agents open pull requests around the clock,** so CI minutes climb without anyone noticing. We now run up to about 12,000 CI minutes a day.
+- **Our fleet costs about $665 a month at list price:** 3 cloud Linux VMs, 1 cloud Windows VM and 1 owned Mac mini. Over the last week it ran minutes worth $2,100+ a month at GitHub's 4-core list prices.
+- **The one Mac mini, about $25 a month, does the most.**
 
 > 💡 **Tip:** startup cloud credit programs (Azure, AWS, Google Cloud) can cover cloud VMs at first; ours run on credits today. Owned hardware is still the better long-term deal.
+
+[What we measured, and the caveats](docs/benchmarks.md)
 
 ## 🕶️ What it is
 

@@ -37,47 +37,60 @@ Run time excludes queue time. Only successful runs are counted, and re-run copie
 
 ## What CI would cost on GitHub-hosted runners
 
-Agent Smith records every job our runners take. Over 20.1 days (2026-11-19 to 2026-12-09) our own fleet ran 10,070 CI jobs. Skipped jobs and re-run copies are left out, and each job's minutes are rounded up the way GitHub bills them.
+Agent Smith records every job our runners take. We counted the minutes our own fleet ran and priced them at GitHub's published per-minute list prices. Skipped jobs and re-run copies are left out, and each job's minutes are rounded up the way GitHub bills them.
 
-| Runner OS | Jobs | Minutes (20.1 days) | GitHub-hosted list price per minute | Same minutes on GitHub-hosted | Per 30 days |
-|---|---|---|---|---|---|
-| Linux | 6,088 | 39,574 | $0.006 (Linux 2-core x64) | $237 | $355 |
-| Windows | 73 | 297 | $0.010 (Windows 2-core) | $3 | $4 |
-| macOS | 3,909 | 43,643 | $0.062 (macOS 3- or 4-core) | $2,706 | $4,042 |
-| **Total** | **10,070** | **83,514** | | **$2,946** | **$4,402** |
-| Every minute at the Linux rate | | 83,514 | $0.006 | $501 | **$749** |
+**How much CI we run.** The table shows billed minutes per day on our runners (raw runner-minutes in brackets):
 
-Prices are GitHub's published per-minute list prices for standard hosted runners, from [GitHub's Actions runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing), checked on 2026-12-09.
+| Day | Minutes |
+|---|---|
+| 2026-12-02 | 6,140 (5,670) |
+| 2026-12-03 | 5,609 (5,292) |
+| 2026-12-04 | 5,388 (5,064) |
+| 2026-12-05 (Saturday) | 3,120 (2,919) |
+| 2026-12-06 (Sunday) | 2,260 (2,112) |
+| 2026-12-07 | 6,096 (5,716) |
+| 2026-12-08 | 12,317 (11,495) |
+
+That is an average of 5,847 a day over the last 7 full days, and 4,150 a day over the 20.1 days of job records we have (2026-11-19 to 2026-12-09). The most recent full day ran 12,317.
+
+**Prices.** Our CI needed 4-vCPU runners on the hosted provider we used before, and our own runners each get roughly 2 to 4 vCPU. So the main comparison uses GitHub's 4-core prices for Linux ($0.012 per minute) and Windows ($0.022). macOS uses its standard rate ($0.062). The 2-core prices (Linux $0.006, Windows $0.010) give a lower bound. All prices are from [GitHub's Actions runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing), checked on 2026-12-09.
+
+| Per month | Cloud Linux + Windows VMs | Mac mini | Whole fleet, each OS at its rate | Whole fleet, every minute at the Linux rate |
+|---|---|---|---|---|
+| 4-core prices, 20-day average | $719 | $4,042 (macOS rate) or $782 (Linux 4-core rate) | $4,761 | $1,497 |
+| 4-core prices, last 7 days | $1,325 | $4,098 or $793 | $5,422 | $2,105 |
+| 4-core prices, at 2026-12-08's 12,317 a day | $3,061 | $7,645 or $1,480 | $10,706 | $4,434 |
+| 2-core prices (lower bound), 20-day average | $359 | $4,042 or $391 | $4,402 | $749 |
+| 2-core prices (lower bound), last 7 days | $661 | $4,098 or $397 | $4,759 | $1,052 |
+| **What we paid before**, on a hosted provider at 4 vCPU | | | **over $1,000** | |
+| **What our fleet costs** (list price) | **$640** | **about $25** | **about $665** | **about $665** |
 
 ### What the fleet costs
 
-Our fleet is 3 cloud Linux VMs (8 vCPU / 32 GB each), 1 cloud Windows VM (4 vCPU / 16 GB) and 1 Mac mini (M4, 10 cores, 16 GB). Each machine class compares with its own hosted-equivalent value like this:
+Our fleet is 3 cloud Linux VMs (8 vCPU / 32 GB each), 1 cloud Windows VM (4 vCPU / 16 GB) and 1 Mac mini (M4, 10 cores, 16 GB):
 
-| Machine class | Our monthly cost | Same minutes on GitHub-hosted, per month |
-|---|---|---|
-| 3 cloud Linux VMs + 1 cloud Windows VM (rented) | $640 (list price; we currently pay it with startup credits) | $359 |
-| 1 Mac mini (owned) | about $25 ($599 list price spread over 24 months) | $391 at Linux rates, $4,042 at macOS rates |
-| **Whole fleet** | **about $665** | **$749 at Linux rates, $4,402 at the rates for each OS** |
+- **Cloud VMs: $640 a month** at list price. We currently pay this with startup credits.
+- **Mac mini: about $25 a month.** That is its $599 list price spread over 24 months.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/benchmarks/fleet-cost-vs-hosted.dark.svg">
-  <img src="images/benchmarks/fleet-cost-vs-hosted.light.svg" alt="Bar chart per machine class, per month: the rented cloud Linux and Windows VMs cost $640 for minutes worth $359 on GitHub-hosted runners; the owned Mac mini costs about $25 for minutes worth $391 at Linux rates or $4,042 at macOS rates.">
+  <img src="images/benchmarks/fleet-cost-vs-hosted.light.svg" alt="Bar chart per machine class, per month, over the last 7 days at GitHub 4-core prices: the rented cloud Linux and Windows VMs cost $640 for minutes worth $1,325; the owned Mac mini costs about $25 for minutes worth $793 at Linux 4-core rates or $4,098 at macOS rates.">
 </picture>
 
 > 💡 **Tip:** startup cloud credit programs (Azure, AWS, Google Cloud) can cover cloud VMs at first; our cloud VMs run on credits today. Owned hardware is still the better long-term deal.
 
 **What this shows:**
 
-- **Renting cloud VMs didn't save money.** The cloud Linux and Windows VMs cost $640 a month at list price. At GitHub-hosted list prices, the minutes they ran would cost about $359.
-- **Owning hardware did.** The one Mac mini costs about $25 a month spread over two years. It ran minutes worth about $4,042 a month at GitHub's macOS rate, and about $391 even at the Linux rate.
+- **The whole fleet costs about $665 a month.** Over the last 7 days it ran minutes worth $2,105 a month at the conservative Linux 4-core rate, and $5,422 with each OS at its own rate. Before, we paid over $1,000 a month on a hosted provider.
+- **Owning hardware gives by far the best value.** The one Mac mini, about $25 a month, ran minutes worth $793 to $4,098 a month at hosted prices.
 
 **Caveats:**
 
-- **Two bounds, not one number.** Most minutes on our macOS runners were general CI jobs that could have run on Linux. So the conservative figure prices every minute at the Linux 2-core rate. The by-OS total is an upper bound.
-- **List prices.** The figures ignore the free minutes included with GitHub plans and any discount a large customer might get.
-- **Two-core equivalents.** Each minute is priced as a standard hosted runner minute. Our machines have more cores than a 2-core hosted runner, so some jobs would run longer, and cost more, on one.
-- **Scaled from 20 days.** The per-30-days column scales the observed 20.1 days.
-- **What the fleet cost includes.** The cloud VM cost is the list price; we currently pay it with credits. The Mac mini cost is its list price spread over 24 months. Neither includes power, network or the time spent running the machines.
+- **List prices.** The figures ignore the free minutes included with GitHub plans and any discount a large customer might get. Our cloud VMs are paid with credits today, but the table uses their list price.
+- **Two ways to price macOS minutes.** Most minutes on our Mac ran general CI jobs that could have run on Linux. The Linux-rate column prices every minute at the Linux rate. The each-OS column is an upper bound.
+- **Mac mini amortised.** Its cost is the $599 list price spread over 24 months. Neither machine cost includes power, network or the time spent running the machines.
+- **Two repositories.** Only the two repositories our dashboard watches are counted.
+- **Scaled to a month.** The 20-day and 7-day figures are daily averages times 30. CI load varies a lot from day to day (see the table above).
 
 ## Controlled benchmark: planned
 
