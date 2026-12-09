@@ -41,6 +41,9 @@ type adminReply struct {
 	Runners []api.LocalRunner `json:"runners,omitempty"`
 	// NoDiscovery: the list comes from agent.json alone (no process data).
 	NoDiscovery bool `json:"no_discovery,omitempty"`
+	// Orders names the runners a provision order created, read by the
+	// agent so the elevated CLI never reads the agent home itself.
+	Orders []string `json:"orders,omitempty"`
 }
 
 // noDiscoveryNote is printed (to stderr) with a list built without process data.
@@ -175,7 +178,7 @@ func serveAdmin(conn io.ReadWriter, home string, isAdmin func() (bool, error), l
 			reply(adminReply{Error: "the agent could not list its runners"})
 			return nil
 		}
-		reply(adminReply{OK: true, Runners: listed.Runners, NoDiscovery: listed.NoDiscovery})
+		reply(adminReply{OK: true, Runners: listed.Runners, NoDiscovery: listed.NoDiscovery, Orders: listed.Orders})
 	default:
 		reply(adminReply{Error: "invalid request"})
 	}
@@ -241,6 +244,7 @@ type runnerList struct {
 	Runners     []api.LocalRunner
 	Local       []Local
 	NoDiscovery bool
+	Orders      []string // runner names a provision order created (orders.json)
 }
 
 // localRunners is `runner list`, shared by the CLI and the agent's admin
@@ -261,7 +265,19 @@ func localRunners(ctx context.Context, home string, ps func(context.Context) ([]
 		processes = nil
 	}
 	local := Snapshot(home, cfg, processes)
-	return runnerList{Runners: ToAPI(local), Local: local, NoDiscovery: fallback}, nil
+	// On the admin path this runs in the agent service, as the agent
+	// account: the only process that reads orders.json for the list.
+	return runnerList{Runners: ToAPI(local), Local: local, NoDiscovery: fallback, Orders: orderRunners(home)}, nil
+}
+
+// adminStop is what the pipe server returns when it stops accepting
+// connections: nil when ctx ended (shutdown), otherwise an error carrying the
+// Windows error code only, so superviseAdmin logs it and restarts the server.
+func adminStop(ctx context.Context, code uintptr) error {
+	if ctx.Err() != nil {
+		return nil
+	}
+	return fmt.Errorf("admin pipe stopped accepting connections (error %d)", code)
 }
 
 func listFallback(goos string, err error) bool {

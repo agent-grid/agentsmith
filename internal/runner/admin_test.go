@@ -312,6 +312,39 @@ func TestListFallback(t *testing.T) {
 	}
 }
 
+// The pipe server stops cleanly on shutdown and with a code-only error
+// otherwise, which superviseAdmin restarts (TestSuperviseAdminRestartsAfterError).
+func TestAdminStop(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	err := adminStop(ctx, 232)
+	if err == nil || err.Error() != "admin pipe stopped accepting connections (error 232)" {
+		t.Fatalf("unexpected connect failure: %v", err)
+	}
+	cancel()
+	if err := adminStop(ctx, 0); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+}
+
+// "managed (order)" labels come from the agent's reply: the elevated CLI
+// renders them without reading the agent home.
+func TestAdminListCarriesOrderNames(t *testing.T) {
+	f := newAdminFixture(t)
+	orders := `[{"id":"o1","kind":"add","repo":"acme/web","state":"registered","runner_names":["linux-x64-1"],"at":"2026-01-01T00:00:00Z"}]`
+	if err := os.WriteFile(filepath.Join(f.home, "provision-orders.json"), []byte(orders), 0600); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := localRunners(context.Background(), f.home, func(context.Context) ([]Process, error) { return nil, nil })
+	if err != nil || len(listed.Orders) != 1 || listed.Orders[0] != "linux-x64-1" {
+		t.Fatalf("orders = %v, %v", listed.Orders, err)
+	}
+	var out bytes.Buffer
+	printTable(&out, []Local{{Root: "/runners/linux-x64-1", RunnerState: api.RunnerState{Name: "linux-x64-1", Managed: true}}}, listed.Orders)
+	if !strings.Contains(out.String(), "managed (order)") {
+		t.Fatalf("table = %q", out.String())
+	}
+}
+
 // A real ps failure is still an error; only "unsupported here" falls back.
 func TestLocalRunnersProcessErrors(t *testing.T) {
 	f := newAdminFixture(t)
