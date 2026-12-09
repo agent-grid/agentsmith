@@ -6,8 +6,9 @@
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
 # CI jobs may use Linux x64 in self-hosted-ci (optionally with one size)
-# or the legacy agentsmith-ci selector. Ordinary test uses general-ci.
-# Ordinary policy and release-snapshot may use general-ci with posix.
+# or the legacy agentsmith-ci selector. Ordinary test uses general-ci with
+# linux. Ordinary policy and release-snapshot use general-ci, posix and linux,
+# so none of them can land on the macOS runners that share general-ci.
 # Publishing jobs use dedicated release labels.
 # The canary can also use quarantine labels or the dispatch label checked by
 # check-workflows-outsiders.sh.
@@ -68,10 +69,13 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 				or (($release | not) and ($selector | type) == "!!map"
 					and ($selector | keys | length) == 2 and $selector.group == "self-hosted-ci"
 					and (
-						($general_test and $count == 1 and $labels[0] == "general-ci")
-						or ($posix_job and $count == 2
+						($general_test and $count == 2
 							and ($labels | any_c(. == "general-ci"))
-							and ($labels | any_c(. == "posix")))
+							and ($labels | any_c(. == "linux")))
+						or ($posix_job and $count == 3
+							and ($labels | any_c(. == "general-ci"))
+							and ($labels | any_c(. == "posix"))
+							and ($labels | any_c(. == "linux")))
 						or ($labels[0] == "self-hosted"
 							and ($labels | any_c(. == "linux"))
 							and ($labels | any_c(. == "x64"))
@@ -84,7 +88,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 			or (strenv(WORKFLOW_FILE) == "release-check.yml" and .key == "release-snapshot")) as $ordinary_caller
 		| .value as $job
 		| ($ordinary_caller
-			and ($job.uses == "agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@41ebfc1f512929c9ad0306c02590e8df1a8608a2")
+			and ($job.uses == "agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@5137c61f158475ef4e5c117dbefe2f387ee62709")
 			and (($job | keys | length) == 3) and ($job | has("if"))
 			and (($job.with | keys | length) == 1) and ($job.with.lane == .key)) as $valid_call
 		| select((if (.value | has("uses")) then $valid_call else $valid_list end) | not)
