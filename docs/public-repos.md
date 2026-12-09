@@ -27,7 +27,7 @@ Setup order matters. Some settings can only be applied once the repo is public, 
 
 ## 1. Trust model first
 
-Agent Smith runners run on the host, for trusted code. A job runs directly on the machine, with no VM, sandbox or container. That is deliberate: caches and toolchains stay warm between jobs, and there is no VM boot.
+Agent Smith runners run on the host, for trusted code. A job runs directly on the machine, with no VM, sandbox or container. That is deliberate: caches and toolchains stay warm between jobs, and jobs run without a VM layer.
 
 The trade-off is isolation, which is why public repos need guardrails:
 
@@ -41,7 +41,7 @@ On a public repo anyone can fork it and open a pull request, and a fork's pull r
 
 ## 2. GitHub settings
 
-Each setting: what it does, the `gh` command, and where it is in the UI. Commands are copy-paste with placeholders. `PUT` and `PATCH` calls need admin rights on the repo or org.
+Each setting: what it does, the `gh` command, and where it is in the UI. Commands are copy-paste with placeholders. Calls that change settings (`PUT`, `PATCH`, `POST`) need admin rights on the repo or org.
 
 ### 2.1 Runner group: "Allow public repositories"
 
@@ -78,7 +78,7 @@ gh api repos/ORG/REPO/actions/permissions/fork-pr-contributor-approval
 UI: **Settings → Actions → General → Fork pull request workflows from outside collaborators → Require approval for all external contributors** (on the repo, and under the organization's own **Settings → Actions → General**).
 
 - `approval_policy` is one of `first_time_contributors_new_to_github`, `first_time_contributors`, `all_external_contributors`. Only the last one is acceptable here; the other two let a repeat contributor's fork run start unapproved.
-- **The repo-level call returns `422` while the repo is private.** Set the org level before, and the repo level **immediately after going public**. Read it back to confirm.
+- **In our rollout the repo-level call returned `422` ("not allowed for private repositories") while the repo was private.** Set the org level before, and the repo level **immediately after going public**. Read it back to confirm.
 - A public repo can't turn fork workflows off. Every fork pull request queues its workflows, and only this approval policy holds them.
 
 ### 2.3 Workflow token: read-only, can't approve pull requests
@@ -99,7 +99,7 @@ Workflows then ask for more per job with `permissions:` (section 3).
 ### 2.4 Private vulnerability reporting, secret scanning, push protection
 
 ```sh
-# Private vulnerability reporting (read: GET returns {"enabled": true|false}; 404 while the repo is private).
+# Private vulnerability reporting (read: GET returns {"enabled": true|false}; in our rollout it returned 404 while the repo was private).
 gh api -X PUT repos/ORG/REPO/private-vulnerability-reporting
 gh api repos/ORG/REPO/private-vulnerability-reporting
 
@@ -229,7 +229,7 @@ This is **defence in depth, not the boundary.** See section 4.
 
 ### 3.2 Triggers: no `pull_request_target`, `workflow_run` or `issue_comment`
 
-- `pull_request_target`, `workflow_run`, `issue_comment` and `pull_request_review` run in the context of your repo (with its secrets and a write token), but can be fired by outsiders. Don't use them on a repo whose jobs reach self-hosted runners.
+- `pull_request_target`, `workflow_run` and `issue_comment` run in the context of your repo (with its secrets and a write token) but can be fired by outsiders. Don't use them on a repo whose jobs reach self-hosted runners. Agent Smith refuses every trigger outside its allowlist, `pull_request_review` and `workflow_call` included, to keep the rule simple.
 - Agent Smith's Policy job keeps a **trigger allowlist**: only `push`, `pull_request`, `workflow_dispatch` and `schedule`. Anything else, `workflow_call` included, fails the check. A reusable workflow (`uses:` in a job) is refused by the sibling check `check-workflows-selfhosted.sh`.
 
 ### 3.3 Least privilege, pinned actions, no stored credentials
@@ -247,7 +247,7 @@ steps:
 - Minimal `permissions:` at the top of each workflow. Only the job that publishes gets `contents: write`.
 - Pin every `uses:` to a **full commit SHA** with the version in a comment. To make GitHub enforce it, set **`sha_pinning_required`** on the org's Actions permissions, but first check every workflow in the org already pins, or its CI breaks:
   `gh api -X PUT orgs/ORG/actions/permissions -f enabled_repositories=all -f allowed_actions=all -F sha_pinning_required=true`
-  (adjust `enabled_repositories` and `allowed_actions` to what your org already uses; this call sets all of them).
+  This call sets all three fields: read `orgs/ORG/actions/permissions` first and send the values your org already uses for `enabled_repositories` and `allowed_actions`.
 - `persist-credentials: false` on `actions/checkout`, so the git token isn't left in `.git/config` for a later step or the next job on a persistent runner.
 
 ### 3.4 Release builds on fresh GitHub-hosted VMs
@@ -317,9 +317,9 @@ With all of the above, **one mistaken approval** still runs fork code on persist
 Hardening follow-ups, none built yet:
 
 - [#198](https://github.com/agent-grid/agentsmith/issues/198): a separate OS account per agent on one machine (for example per repo or trust level), with per-runner limits and temp dirs, so one trust level's jobs can't reach another's files or the agent's.
-- [#316](https://github.com/agent-grid/agentsmith/issues/316): managed ephemeral / just-in-time runners, a fresh runner in a new directory per job, so nothing carries over. This gives up the warm work directory and caches for those runners, so it fits lanes with higher risk better than the default fast lane.
+- [#316](https://github.com/agent-grid/agentsmith/issues/316): managed ephemeral / just-in-time runners, a fresh runner in a new directory per job, so nothing carries over. This gives up the warm work directory and caches for those runners, so it suits higher-risk lanes, where a clean start per job matters more than warm caches.
 
-Isolation per job (a VM) is out of scope of both issues. If it is ever built, it would be an **opt-in lane** for untrusted work, not the default: trusted jobs keep running straight on the host.
+Isolation per job (a VM) is out of scope of #316, and neither issue builds it. If it is ever built, it would be an **opt-in lane** for untrusted work, not the default: trusted jobs keep running straight on the host.
 
 Until then, if your risk tolerance is lower than ours, keep public repos on GitHub-hosted runners.
 
