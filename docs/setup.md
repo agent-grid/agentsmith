@@ -257,6 +257,8 @@ Two failures look alike but are not:
 
 ## Install the Windows agent
 
+**Preview:** the Windows install path is not yet verified on a fresh machine ([#324](https://github.com/agent-grid/agentsmith/issues/324)).
+
 Use Windows 11 or Windows Server 2022 or later and an elevated 64-bit Windows PowerShell. Use your dashboard URL in place of `https://dash.example.com`. Its dist must contain `checksums.txt`, the Windows executables and, for the script path, `install.ps1`.
 
 ### Install from Add machine

@@ -392,7 +392,16 @@ function commandBox(res, req, platform, onSelect, isInactive) {
   return h('div', null, h('div', { class: 'seg am-platforms', role: 'tablist', 'aria-label': 'Machine operating system' }, tabs), panel);
 }
 
-function platformCommandBox(res, req, windows) {
+// The Windows install path is a preview until a real elevated install on a
+// fresh machine is recorded (#324).
+export const WINDOWS_PREVIEW_ISSUE = 'https://github.com/agent-grid/agentsmith/issues/324';
+
+function windowsPreviewNote() {
+  return h('p', { class: 'small muted am-line', role: 'note' }, 'Preview: not yet verified on a fresh machine (',
+    h('a', { href: WINDOWS_PREVIEW_ISSUE, target: '_blank', rel: 'noopener noreferrer' }, '#324'), ').');
+}
+
+export function platformCommandBox(res, req, windows) {
   if (windows && (res.windows !== 'ok' || !res.powershell_command)) {
     const reasons = {
       binaries_missing: 'Windows binaries missing from this dashboard. Refresh dist with the Windows executables and checksums.txt from this release (or run make dist).',
@@ -415,6 +424,7 @@ function platformCommandBox(res, req, windows) {
         'Refresh dist: copy this release\'s files (or run make dist) into <data-dir>/dist.'], { label: 'Why no short link' }))
     : 'Run on the new machine';
   return h('div', { class: 'am-cmd' },
+    windows ? windowsPreviewNote() : null,
     kit.commandBox({ text: main, label: 'Copy command', id: 'jt-command', title }),
     h('div', { class: 'small muted am-line' }, usageLine(req.uses || 1, req.ttl_minutes || DEFAULT_TTL)),
     // The visible start of the PowerShell line is the same for every

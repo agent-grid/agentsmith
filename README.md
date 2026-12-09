@@ -57,6 +57,8 @@ The admin password is shown when it's created and again at the end; it isn't sto
 
 **3. Add a machine.** Machines → **Add machine**, then paste the command it shows on the new machine. Give it a runner from the Overview's **Get started** list, or Repos → **Run this repo on my fleet**. Choose **Role label** `size-s` for the example below.
 
+Windows install: preview, not yet verified on a fresh machine ([#324](https://github.com/agent-grid/agentsmith/issues/324)).
+
 ## 🔁 Switch a workflow
 
 `runs-on` is the line in a workflow file that picks where a job runs. Point it at your runners:
