@@ -50,7 +50,6 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| (if ($selector | type) == "!!map" then $selector.labels else $selector end) as $list
 		| [$list | select(type == "!!seq") | .[] | select(type == "!!str") | downcase] as $labels
 		| ($labels | length) as $count
-		| (strenv(WORKFLOW_FILE) == "release.yml") as $release
 		| (strenv(WORKFLOW_FILE) == "release.yml" or strenv(WORKFLOW_FILE) == "pages.yml") as $hosted_file
 		| (strenv(WORKFLOW_FILE) == "ci.yml" and .key == "test") as $general_test
 		| (strenv(WORKFLOW_FILE) == "ci.yml"
@@ -59,10 +58,10 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 			($list | type) == "!!seq" and ($list | length) == $count
 			and (
 				(($selector | type) == "!!seq" and (
-					(($release | not) and $count == 2
+					(($hosted_file | not) and $count == 2
 						and $labels[0] == "self-hosted" and $labels[1] == "agentsmith-ci")
 				))
-				or (($release | not) and ($selector | type) == "!!map"
+				or (($hosted_file | not) and ($selector | type) == "!!map"
 					and ($selector | keys | length) == 2 and $selector.group == "self-hosted-ci"
 					and (
 						($general_test and $count == 2

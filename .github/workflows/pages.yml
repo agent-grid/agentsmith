@@ -2,7 +2,7 @@ name: Pages
 
 # Builds the docs website (site/, which renders docs/*.md) and deploys it to
 # GitHub Pages on each push to main that touches the docs or the site. Nothing
-# runs for pull requests, so there are no PR deploys.
+# runs for pull requests, so there are no PR deploys, and only main deploys.
 # Like release.yml, it runs on GitHub-hosted ubuntu-latest: each job gets a
 # fresh VM, so nothing a PR or branch job left on our persistent self-hosted
 # runners can reach the job that holds the Pages deploy token.
@@ -16,6 +16,7 @@ on:
       - "docs/**"
       - "site/**"
       - "brand/**"
+      - "scripts/render-diagrams.sh"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -40,9 +41,10 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22.23.2"
-          cache: npm
-          cache-dependency-path: site/package-lock.json
+          node-version: "22.23.5"
+          # No cache: jobs on our persistent runners can write main's cache,
+          # so nothing they wrote reaches this build.
+          package-manager-cache: false
       - name: install
         working-directory: site
         run: npm ci
@@ -69,5 +71,8 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
+      # A manual run on another branch builds but never deploys. (The job's own
+      # if: must be exactly the outsiders guard, so the branch check sits here.)
       - id: deploy
+        if: github.ref == 'refs/heads/main'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

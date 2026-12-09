@@ -42,8 +42,8 @@ test('a Mermaid block becomes a light and a dark image under the base, with alt 
   const out = pageFromDoc('# T\n\np\n\n## 2. Labels\n\n```mermaid\nflowchart LR\n  a --> b\n```\n',
     opts((i, src) => { seen.push([i, src]); return 'labels' }))
   assert.deepEqual(seen, [[0, 'flowchart LR\n  a --> b']])
-  assert.match(out, /<img class="diagram-light" src="\/agentsmith\/diagrams\/labels\.light\.svg" alt="Diagram: 2\. Labels"/)
-  assert.match(out, /<img class="diagram-dark" src="\/agentsmith\/diagrams\/labels\.dark\.svg" alt="Diagram: 2\. Labels"/)
+  assert.match(out, /<img class="diagram-light" src="\/agentsmith\/diagrams\/labels\.light\.svg" alt="Diagram 1: 2\. Labels"/)
+  assert.match(out, /<img class="diagram-dark" src="\/agentsmith\/diagrams\/labels\.dark\.svg" alt="Diagram 1: 2\. Labels"/)
   assert.doesNotMatch(out, /```mermaid/)
 })
 
@@ -56,4 +56,21 @@ test('descriptions stay under 160 characters', () => {
 test('a lead-in ending in a colon is skipped; a given description wins', () => {
   assert.match(pageFromDoc('# T\n\nUsed throughout:\n\nThe real summary.\n', opts()), /description: "The real summary."/)
   assert.match(pageFromDoc('# T\n\nFirst.\n', { ...opts(), description: 'Given.' }), /description: "Given."/)
+})
+
+test('titled, reference and HTML links are rewritten too', () => {
+  const out = pageFromDoc('# T\n\np\n\n[a](setup.md "Setup") and <a href="agents.md#x">b</a>\n\n[ref]: ../SPEC.md\n', opts())
+  assert.match(out, /\[a\]\(setup "Setup"\)/)
+  assert.match(out, /href="agents#x"/)
+  assert.match(out, /\[ref\]: https:\/\/github\.com\/agent-grid\/agentsmith\/blob\/main\/SPEC\.md/)
+})
+
+test('a fence line with an info string does not close a code block', () => {
+  const out = pageFromDoc('# T\n\np\n\n````md\n```sh\n[a](setup.md)\n```\n````\n\n[b](setup.md)\n', opts())
+  assert.match(out, /\[a\]\(setup\.md\)/)
+  assert.match(out, /\[b\]\(setup\)/)
+})
+
+test('the edit link opens the GitHub editor', () => {
+  assert.match(pageFromDoc('# T\n\np\n', opts()), /editUrl: "https:\/\/github\.com\/agent-grid\/agentsmith\/edit\/main\/docs\/setup\.md"/)
 })

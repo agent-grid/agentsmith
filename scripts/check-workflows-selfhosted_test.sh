@@ -102,6 +102,16 @@ expect fail pages-hosted-other-image 'jobs:
 expect fail pages-hosted-macos 'jobs:
   a:
     runs-on: macos-latest' pages.yml
+# The deploy job holds the Pages token: pages.yml may not use our persistent runners.
+expect fail pages-selfhosted 'jobs:
+  deploy:
+    runs-on: [self-hosted, agentsmith-ci]' pages.yml
+expect fail pages-selfhosted-group 'jobs:
+  deploy:
+    runs-on: {group: self-hosted-ci, labels: [self-hosted, linux, x64]}' pages.yml
+expect fail release-selfhosted-group 'jobs:
+  a:
+    runs-on: {group: self-hosted-ci, labels: [self-hosted, linux, x64]}' release.yml
 expect fail pages-reusable 'jobs:
   a:
     uses: ./.github/workflows/other.yml' pages.yml

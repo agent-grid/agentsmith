@@ -57,6 +57,15 @@ export function rewriteLink(target, slug) {
   return `${REPO_URL}/${kind}/main/${resolved}${anchor}`
 }
 
+// Every link form the docs may use: inline [t](x) with or without a title,
+// reference definitions [r]: x, and HTML href="x".
+export function rewriteLinks(line, slug) {
+  return line
+    .replace(/\]\(([^)\s]+)((?:\s+"[^"]*")?)\)/g, (_, t, title) => `](${rewriteLink(t, slug)}${title})`)
+    .replace(/^(\s{0,3}\[[^\]]+\]:\s*)(\S+)/, (_, lead, t) => `${lead}${rewriteLink(t, slug)}`)
+    .replace(/\bhref="([^"]+)"/g, (_, t) => `href="${rewriteLink(t, slug)}"`)
+}
+
 function escapeAttr(s) {
   return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
 }
@@ -87,7 +96,7 @@ export function pageFromDoc(text, { slug, base, diagram, description: given = ''
     if (mermaid) {
       if (/^```\s*$/.test(line)) {
         const name = diagram(index, mermaid.join('\n'))
-        const alt = escapeAttr(`Diagram: ${heading || title}`)
+        const alt = escapeAttr(`Diagram ${index + 1}: ${heading || title}`)
         const src = (theme) => `${base}/diagrams/${name}.${theme}.svg`
         body.push(
           `<p class="diagram"><img class="diagram-light" src="${src('light')}" alt="${alt}" loading="lazy" decoding="async" />` +
@@ -100,7 +109,8 @@ export function pageFromDoc(text, { slug, base, diagram, description: given = ''
     }
     if (fence) {
       body.push(line)
-      if (line.startsWith(fence)) fence = null
+      // Only a bare fence (no info string) closes the block.
+      if (line.trim().startsWith(fence) && /^\s*(`{3,}|~{3,})\s*$/.test(line)) fence = null
       continue
     }
     if (/^```mermaid\s*$/.test(line)) {
@@ -108,7 +118,7 @@ export function pageFromDoc(text, { slug, base, diagram, description: given = ''
       mermaid = []
       continue
     }
-    const open = line.match(/^(`{3,}|~{3,})/)
+    const open = line.match(/^\s*(`{3,}|~{3,})/)
     if (open) {
       flushPara()
       fence = open[1]
@@ -131,14 +141,14 @@ export function pageFromDoc(text, { slug, base, diagram, description: given = ''
     } else {
       flushPara()
     }
-    body.push(line.replace(/\]\(([^)\s]+)\)/g, (_, t) => `](${rewriteLink(t, slug)})`))
+    body.push(rewriteLinks(line, slug))
   }
   flushPara()
   if (!title) throw new Error(`${slug}.md has no h1`)
   if (!description) throw new Error(`${slug}.md has no first paragraph to describe it`)
   while (body.length && body[0].trim() === '') body.shift()
 
-  const source = `${REPO_URL}/blob/main/docs/${slug}.md`
+  const source = `${REPO_URL}/edit/main/docs/${slug}.md`
   return [
     '---',
     `title: ${yamlString(title)}`,

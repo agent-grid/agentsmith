@@ -7,7 +7,12 @@ import { defineRouteMiddleware } from '@astrojs/starlight/route-data'
 const clean = (href: string) => href.replace(/\/index\.html$/, '').replace(/\.html$/, '')
 
 export const onRequest = defineRouteMiddleware((context) => {
-  for (const entry of context.locals.starlightRoute.head) {
+  const route = context.locals.starlightRoute
+  // The 404 page answers any missing URL, so it has no canonical URL of its own.
+  if (route.id === '404') {
+    route.head = route.head.filter((e) => !(e.tag === 'link' && e.attrs?.rel === 'canonical') && e.attrs?.property !== 'og:url')
+  }
+  for (const entry of route.head) {
     if (entry.tag === 'link' && entry.attrs?.rel === 'canonical' && typeof entry.attrs.href === 'string') {
       entry.attrs.href = clean(entry.attrs.href)
     }
