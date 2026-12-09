@@ -9,9 +9,13 @@ import * as kit from '../kit/index.js';
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const HOURS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'));
-// One number format for the whole section: whole numbers from 10 up, one
-// decimal below (8.0, 10, 11).
-const n1 = v => (isNum(v) ? fmtNum(v, Math.abs(v) >= 10 ? 0 : 1) : '–');
+// One number format for the whole section: rounded to one decimal, shown
+// without it when whole (8, 8.5, 10).
+const n1 = v => {
+  if (!isNum(v)) return '–';
+  const r = Math.round(v * 10) / 10;
+  return fmtNum(r, Number.isInteger(r) ? 0 : 1);
+};
 const dur = v => (isNum(v) ? fmtDur(v) : '–');
 const pctOf = (v, total) => (total > 0 ? (100 * v) / total : 0);
 const mins = s => `${s / 60}m`;
@@ -83,7 +87,7 @@ function concurrencyCard(d, online) {
   const cats = minutes.map((_, i) => (cap && i === 64 ? '64+' : String(i)));
   const ref = isNum(online) && online > 0 ? { at: online, text: `${n1(online)} runners online (avg)` } : null;
   return chartCard('Jobs running at once', {
-    summaryLine: summary([fact('median', n1(c.p50)), fact('p90', n1(c.p90)), fact('p99', n1(c.p99)), fact('max', String(c.max))]),
+    summaryLine: summary([fact('median', n1(c.p50)), fact('p90', n1(c.p90)), fact('p99', n1(c.p99)), fact('max', n1(c.max))]),
     legendItems: ref ? [['busy', '% of minutes'], ['ref', 'Runners online (avg)']] : null,
     rows: cats.map((cat, i) => ({ cat, m: minutes[i], p: pcts[i] })),
     cols: [{ label: 'Running', num: true, cell: r => r.cat }, { label: 'Minutes', num: true, cell: r => fmtNum(r.m) }, { label: '% of minutes', num: true, cell: r => `${n1(r.p)}%` }],
