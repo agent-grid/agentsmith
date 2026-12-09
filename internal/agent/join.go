@@ -39,13 +39,13 @@ const (
 // ~/.agentsmith.
 var FindHome = config.Home
 
-// windowsJoin selects the Windows form of join: the --join-token-file
-// spelling and its help. On Windows an elevated `join URL (- |
+// windowsJoin selects the Windows help. On Windows an elevated `join URL (- |
 // --join-token-file FILE)` never reaches this code: it runs `service enroll
 // agent` (service.JoinWindowsAgent), whose join runs here as the agent
-// account, writing the agent state through the verified handles of the
-// Windows trust walk (#232). An elevated `join --check` is refused before the
-// home is located (joinMain): run it as the agent account (SPEC.md §3.6).
+// account with the token on stdin (JoinService), writing the agent state
+// through the verified handles of the Windows trust walk (#232). Otherwise
+// this package serves join --check and the help on Windows; an elevated
+// join --check is refused before the home is located (joinMain).
 var windowsJoin = runtime.GOOS == "windows"
 
 const windowsJoinHelp = "On Windows, run `join URL (- | --join-token-file FILE)` from an elevated PowerShell: it runs `service enroll agent`, which performs the join as the agent account. Run `join --check` as the agent account, not elevated (SPEC §3.6).\n  The join token comes from stdin (-) or --join-token-file (a file only you, SYSTEM and Administrators can access)"
@@ -65,7 +65,7 @@ func joinMain(args []string, elevation func() (bool, error)) error {
 		return err
 	}
 	if elevated {
-		return cliutil.Usagef("Windows join is not yet supported elevated; run as the agent account, or retry after the service is installed with admin pipe support")
+		return cliutil.Usagef("elevated, join cannot read the agent home, which belongs to the agent service account: run join --check as that account, not elevated")
 	}
 	home, err := FindHome()
 	if err != nil {
@@ -100,9 +100,6 @@ func join(ctx context.Context, home string, args []string, std streams) error {
 	allowHTTP := flags.Bool("allow-http", false, "allow a plain http:// server on an encrypted overlay network")
 	name := flags.String("name", "", "display name of this machine")
 	tokenFile := flags.String("token-file", "", "read the join token from this file")
-	if windowsJoin {
-		flags.StringVar(tokenFile, "join-token-file", "", "read the join token from this file")
-	}
 	asJSON := flags.Bool("json", false, "print one JSON object; logs go to stderr")
 	reEnroll := flags.Bool("re-enroll", false, "enroll under a new identity even when already enrolled")
 	if err := cliutil.Parse(flags, args, std.stdout, std.stderr); err != nil {

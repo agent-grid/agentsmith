@@ -103,7 +103,7 @@ func checkSCMBinaryACL(path string) error {
 
 func readSCMTokenFile(path string) (string, error) {
 	fail := func() error {
-		return cliutil.Usagef("the join-token file must be a private local file owned by the caller; restrict its ACL to yourself, SYSTEM and Administrators using icacls")
+		return cliutil.Usagef("%s", "the join-token file must be a private file on a local drive, owned by you, SYSTEM or Administrators; run icacls <file> /inheritance:r /grant:r \"%USERNAME%:F\" \"SYSTEM:F\" \"Administrators:F\" and retry")
 	}
 	full, err := filepath.Abs(path)
 	if err != nil || len(filepath.VolumeName(full)) != 2 || strings.Contains(full[2:], ":") {

@@ -21,7 +21,7 @@ func TestJoinElevationRefusesBeforeFindingHome(t *testing.T) {
 	t.Cleanup(func() { FindHome = previous })
 
 	err := joinMain([]string{"https://example.com", "-"}, func() (bool, error) { return true, nil })
-	if err == nil || !strings.Contains(err.Error(), "not yet supported elevated") {
+	if err == nil || !strings.Contains(err.Error(), "not elevated") {
 		t.Fatalf("elevated join returned %v", err)
 	}
 	tokenErr := errors.New("token query failed")
