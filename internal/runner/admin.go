@@ -1,0 +1,278 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"github.com/agent-grid/agentsmith/internal/agent/config"
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/cliutil"
+	"github.com/agent-grid/agentsmith/internal/platform"
+)
+
+// The Windows admin path (SPEC.md §3.6): an elevated `runner observe` or
+// `runner list` cannot touch agent state, so it sends one request over a
+// local pipe to the running agent service, which acts as the agent account.
+// This file holds the platform-neutral protocol; admin_windows.go the pipe.
+
+const (
+	maxAdminRequest = 4 << 10
+	maxAdminReply   = 1 << 20
+	adminObserve    = "observe"
+	adminList       = "list"
+)
+
+type adminRequest struct {
+	Op      string           `json:"op"`
+	Observe *config.Observed `json:"observe,omitempty"`
+}
+
+type adminReply struct {
+	OK      bool              `json:"ok"`
+	Error   string            `json:"error,omitempty"`
+	Runners []api.LocalRunner `json:"runners,omitempty"`
+	// NoDiscovery: the list comes from agent.json alone (no process data).
+	NoDiscovery bool `json:"no_discovery,omitempty"`
+}
+
+// noDiscoveryNote is printed (to stderr) with a list built without process data.
+const noDiscoveryNote = "runner process discovery failed or is unavailable; runners listed from agent.json only"
+
+var (
+	errAdminServiceDown  = errors.New("the agentsmith-agent service is not running; start the agentsmith-agent service, or run as the agent account")
+	errAdminServerIdent  = errors.New("the admin pipe is not served by the agent service; nothing was sent")
+	errAdminTooLarge     = errors.New("admin request too large")
+	errAdminNotPermitted = errors.New("the agent refused the request: an elevated administrator or SYSTEM is required")
+)
+
+// checkAdminServer is the client's server check (SPEC.md §3.6): the pipe
+// server must be the process SCM reports for the running agent service,
+// running as the agent account. A squatter that took the name while the
+// service was down fails it, and the client sends nothing.
+func checkAdminServer(serverPID, servicePID uint32, running bool, serverUser, agentUser string) error {
+	if !running {
+		return errAdminServiceDown
+	}
+	if serverPID == 0 || serverPID != servicePID || serverUser == "" || serverUser != agentUser {
+		return errAdminServerIdent
+	}
+	return nil
+}
+
+// validateObserve holds the observe rules for the CLI and the admin path:
+// the scope is validObserveScope's (owner/repo, owner, or none).
+func validateObserve(home string, entry config.Observed) error {
+	if strings.TrimSpace(entry.Name) == "" || len(entry.Name) > 256 || entry.ID < 0 || !validObserveScope(entry.Repo) {
+		return cliutil.Usagef("observe requires --name NAME, an --id of 0 or more and an optional --repo owner/repo | --repo owner (needed for the runner's jobs to be attributed to this machine)")
+	}
+	if !filepath.IsAbs(entry.Root) || filepath.Clean(entry.Root) != entry.Root {
+		return cliutil.Usagef("observe ROOT must be an absolute, clean path")
+	}
+	if !localRootForm(runtime.GOOS, entry.Root) {
+		return cliutil.Usagef(`observe ROOT must be a local drive path such as C:\runners\build-1 (no UNC or \\?\ or \\.\ paths)`)
+	}
+	// No existence check: observe exists for runners whose files the agent
+	// cannot read, often not even stat. The state-dir check compares paths
+	// (the home as given and resolved) and is best-effort: an 8.3 short name
+	// or a junction can get past it. The entry only names a root.
+	if home != "" && (within(home, entry.Root) || within(physicalRoot(home), entry.Root)) {
+		return cliutil.Usagef("observe ROOT must not be inside the agent's state directory")
+	}
+	return nil
+}
+
+// localRootForm: on Windows a root is a drive-letter path. UNC (\\host\share),
+// \\?\ and \\.\ paths would have the agent reach SMB or device namespaces.
+func localRootForm(goos, root string) bool {
+	if goos != "windows" {
+		return true
+	}
+	letter := len(root) >= 3 && ('A' <= root[0]&^0x20 && root[0]&^0x20 <= 'Z')
+	return letter && root[1] == ':' && (root[2] == '\\' || root[2] == '/')
+}
+
+func within(parent, child string) bool {
+	if runtime.GOOS == "windows" {
+		parent, child = strings.ToLower(parent), strings.ToLower(child)
+	}
+	rel, err := filepath.Rel(parent, child)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+// applyObserve validates and writes one entry; the same root replaces.
+func applyObserve(home string, entry config.Observed) error {
+	if err := validateObserve(home, entry); err != nil {
+		return err
+	}
+	key := physicalRoot(entry.Root)
+	return config.Update(home, func(cfg *config.Config) error {
+		for i := range cfg.Observe {
+			if physicalRoot(cfg.Observe[i].Root) == key {
+				cfg.Observe[i] = entry
+				return nil
+			}
+		}
+		cfg.Observe = append(cfg.Observe, entry)
+		return nil
+	})
+}
+
+// serveAdmin handles one connection: one bounded request, an admin check
+// on the client, one reply. Logs carry no paths or principals.
+//
+// isAdmin returns an error only when the caller's thread is unusable (it
+// could not stop impersonating); serveAdmin then refuses and returns it, and
+// the caller must stop serving on that goroutine.
+func serveAdmin(conn io.ReadWriter, home string, isAdmin func() (bool, error), list func(context.Context) (runnerList, error), logf func(string, ...any)) error {
+	reply := func(r adminReply) { _ = writeLine(conn, r) }
+	line, err := readLine(conn, maxAdminRequest)
+	if err != nil {
+		logf("admin request dropped: %s", adminReadReason(err))
+		reply(adminReply{Error: "incomplete or oversized request"})
+		return nil
+	}
+	admin, err := isAdmin()
+	if err != nil {
+		logf("admin request refused: could not check the client")
+		reply(adminReply{Error: "the agent could not check the client; retry"})
+		return err
+	}
+	if !admin {
+		logf("admin request refused: the client is not an administrator")
+		reply(adminReply{Error: errAdminNotPermitted.Error()})
+		return nil
+	}
+	var req adminRequest
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&req) != nil {
+		reply(adminReply{Error: "invalid request"})
+		return nil
+	}
+	switch {
+	case req.Op == adminObserve && req.Observe != nil:
+		if err := applyObserve(home, *req.Observe); err != nil {
+			if cliutil.Code(err) != cliutil.Usage {
+				err = errors.New("the agent could not write agent.json; see the agent log")
+				logf("observe admin request failed to write agent state")
+			}
+			reply(adminReply{Error: err.Error()})
+			return nil
+		}
+		logf("observe entry added via admin request: name %q id %d", printable(req.Observe.Name), req.Observe.ID)
+		reply(adminReply{OK: true})
+	case req.Op == adminList && req.Observe == nil:
+		listed, err := list(context.Background())
+		if err != nil {
+			reply(adminReply{Error: "the agent could not list its runners"})
+			return nil
+		}
+		reply(adminReply{OK: true, Runners: listed.Runners, NoDiscovery: listed.NoDiscovery})
+	default:
+		reply(adminReply{Error: "invalid request"})
+	}
+	return nil
+}
+
+func adminReadReason(err error) string {
+	if errors.Is(err, errAdminTooLarge) {
+		return "oversized"
+	}
+	return "incomplete"
+}
+
+// exchangeAdmin is the client half: write one request, read one reply.
+func exchangeAdmin(conn io.ReadWriter, req adminRequest) (adminReply, error) {
+	if err := writeLine(conn, req); err != nil {
+		return adminReply{}, fmt.Errorf("send the admin request: %w", err)
+	}
+	line, err := readLine(conn, maxAdminReply)
+	if err != nil {
+		return adminReply{}, errors.New("the agent service did not reply; check the agent log")
+	}
+	var reply adminReply
+	if json.Unmarshal(line, &reply) != nil {
+		return adminReply{}, errors.New("invalid reply from the agent service")
+	}
+	if !reply.OK {
+		return reply, cliutil.Wrap(cliutil.Usage, errors.New(printable(reply.Error)))
+	}
+	return reply, nil
+}
+
+func writeLine(w io.Writer, v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(append(data, '\n'))
+	return err
+}
+
+// readLine reads up to the first newline, refusing more than limit bytes.
+// EOF or a read error before the newline is an incomplete request.
+func readLine(r io.Reader, limit int) ([]byte, error) {
+	var buf []byte
+	chunk := make([]byte, 4096)
+	for {
+		n, err := r.Read(chunk)
+		buf = append(buf, chunk[:n]...)
+		if i := bytes.IndexByte(buf, '\n'); i >= 0 && i <= limit {
+			return buf[:i], nil
+		}
+		if len(buf) > limit {
+			return nil, errAdminTooLarge
+		}
+		if err != nil {
+			return nil, io.ErrUnexpectedEOF
+		}
+	}
+}
+
+type runnerList struct {
+	Runners     []api.LocalRunner
+	Local       []Local
+	NoDiscovery bool
+}
+
+// localRunners is `runner list`, shared by the CLI and the agent's admin
+// path. When process listing is unsupported, or fails on Windows (an
+// incomplete service or process scan), the list comes from agent.json alone
+// and says so; elsewhere a failed ps stays an error.
+func localRunners(ctx context.Context, home string, ps func(context.Context) ([]Process, error)) (runnerList, error) {
+	cfg, err := config.Load(home)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return runnerList{}, err
+	}
+	processes, err := ps(ctx)
+	fallback := listFallback(runtime.GOOS, err)
+	if err != nil && !fallback {
+		return runnerList{}, errors.New("runner discovery failed: `ps` did not run; check that ps is on PATH")
+	}
+	if fallback {
+		processes = nil
+	}
+	local := Snapshot(home, cfg, processes)
+	return runnerList{Runners: ToAPI(local), Local: local, NoDiscovery: fallback}, nil
+}
+
+func listFallback(goos string, err error) bool {
+	return err != nil && (goos == "windows" || errors.Is(err, platform.ErrNotOnWindows))
+}
+
+// fromAPI turns the agent's reply back into rows for PrintTable.
+func fromAPI(runners []api.LocalRunner) []Local {
+	local := make([]Local, 0, len(runners))
+	for _, r := range runners {
+		local = append(local, Local{Root: r.Root, Removing: r.State == api.LocalRemoving, RunnerState: r.RunnerState})
+	}
+	return local
+}

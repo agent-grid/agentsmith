@@ -64,6 +64,10 @@ func windowsElevated(user string) (bool, error) {
 	return elevated != 0, nil
 }
 
+// InstalledWindowsAgentSID is the SID of the agent service's logon account,
+// which an elevated admin-pipe client requires of the pipe's server.
+func InstalledWindowsAgentSID() (string, error) { return installedWindowsAgentSID() }
+
 // TODO: Read the recorded agent SID from install.json once service install writes it (§3.6).
 func installedWindowsAgentSID() (string, error) {
 	scm, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
