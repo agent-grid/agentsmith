@@ -22,7 +22,7 @@
 
 - **We paid over $1,000 a month for CI** on 4-vCPU hosted runners.
 - **AI agents open pull requests around the clock,** so CI minutes climb without anyone noticing. We now run up to about 12,000 CI minutes a day.
-- **We pay $0 a month for CI today:** a Mac mini we already owned, plus 4 cloud VMs covered by startup credits. Without credits, those VMs would list at about $640 a month, still far below the $2.1–4.4K the same minutes cost on GitHub's 4-core runners.
+- **We pay $0 a month for CI today:** a Mac mini we already owned, plus 4 cloud VMs covered by startup credits. Without credits, those VMs would list at about $640 a month, still far below the $2.1–4.4K the same minutes cost at GitHub's Linux 4-core rate.
 - **A Mac mini we already owned does the most work, at no extra cost.**
 
 > 💡 **Tip:** startup cloud credit programs (Azure, AWS, Google Cloud) can cover cloud VMs at first; ours run on credits today. Owned hardware is still the better long-term deal.
