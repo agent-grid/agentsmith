@@ -1,6 +1,6 @@
 name: CI
 
-# Ordinary CI runs on general-ci in the self-hosted-ci group. The policy
+# Ordinary CI runs on general-ci and linux in the self-hosted-ci group. The policy
 # workflow enforces zero GitHub-hosted minutes, and releases use a dedicated
 # selector in release.yml.
 # Docs-only changes skip this workflow; the policy workflow still checks them.
@@ -36,6 +36,6 @@ jobs:
   test:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    uses: agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@41ebfc1f512929c9ad0306c02590e8df1a8608a2
+    uses: agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@5137c61f158475ef4e5c117dbefe2f387ee62709
     with:
       lane: test

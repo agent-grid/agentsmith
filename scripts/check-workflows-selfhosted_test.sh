@@ -81,7 +81,7 @@ expect fail reusable 'jobs:
 ordinary_call() {
 	printf 'jobs:\n  %s:\n    if: guarded\n    uses: %s\n    with:\n      lane: %s\n' "$1" "$2" "$3"
 }
-ordinary_pin=agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@41ebfc1f512929c9ad0306c02590e8df1a8608a2
+ordinary_pin=agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@5137c61f158475ef4e5c117dbefe2f387ee62709
 expect ok pinned-test "$(ordinary_call test "$ordinary_pin" test)" ci.yml
 expect ok pinned-policy "$(ordinary_call policy "$ordinary_pin" policy)" policy.yml
 expect ok pinned-snapshot "$(ordinary_call release-snapshot "$ordinary_pin" release-snapshot)" release-check.yml
@@ -90,6 +90,7 @@ expect fail pinned-wrong-file "$(ordinary_call test "$ordinary_pin" test)" relea
 expect fail pinned-wrong-job "$(ordinary_call other "$ordinary_pin" other)" ci.yml
 expect fail pinned-floating "$(ordinary_call test "${ordinary_pin%@*}@main" test)" ci.yml
 expect fail pinned-previous "$(ordinary_call policy "${ordinary_pin%@*}@c5536a5a71de0cbd2313c3e622792ea0b6635027" policy)" policy.yml
+expect fail pinned-posix-callee "$(ordinary_call test "${ordinary_pin%@*}@41ebfc1f512929c9ad0306c02590e8df1a8608a2" test)" ci.yml
 expect fail pinned-secrets "$(ordinary_call test "$ordinary_pin" test)
     secrets: inherit" ci.yml
 
