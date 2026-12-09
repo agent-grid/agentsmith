@@ -4,6 +4,14 @@ How to point self-hosted runners at a **public** repository without letting a st
 
 Placeholders: `ORG` (your organization), `REPO` (the public repository), `GROUP_ID` (the numeric id of the shared runner group), `acme/web` (an example private repo that shares the pool).
 
+**Agent Smith's default is private or internal repositories only.** The dashboard refuses to add managed runners to a public repo (the API answers `409 public_repo`; see [setup](setup.md#security-model)). This page is for when you deliberately attach runners to a public repo anyway, as the agentsmith repo does for its own CI. On a public repo, runners are attached by hand (`agentsmith runner add`, [agents runbook step 5](agents.md#5-add-a-runner)) or come from an org runner group that already allows public repos.
+
+Three controls are required, and this page covers all three:
+
+1. A **fork guard** (`if:`) on every self-hosted job ([3.1](#31-the-same-repo-fork-guard-on-every-self-hosted-job)).
+2. **Approval for all outside contributors.** GitHub's default covers only first-time contributors ([2.2](#22-fork-pull-request-approval-all-external-contributors)).
+3. **Never approving a fork's run** ([4](#4-the-maintainer-habit)).
+
 **If you can, run a public repo's CI on GitHub-hosted runners.** Everything below is the hardening for putting it on self-hosted runners anyway, and it still leaves a [residual risk](#6-residual-risk-and-roadmap). Agent Smith's default advice stays "private repositories only" ([setup](setup.md#security-model), [SECURITY.md](../SECURITY.md)); this page describes the deliberate exception.
 
 1. [Trust model first](#1-trust-model-first)
