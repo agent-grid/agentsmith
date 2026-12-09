@@ -362,3 +362,41 @@ func TestProjectFilterCapacityStaysFleetWide(t *testing.T) {
 		t.Fatalf("acme/web merges/day %.2f, fleet %.2f", web.Project.MergesPerDayObserved, all.Fleet.MergesPerDayObserved)
 	}
 }
+
+// Capacity.demand reads jobs created before the window that were still
+// running when it opened (SPEC §6 job demand, review of #306): they count
+// in concurrency from the window's start, not as jobs started in it.
+func TestCapacityDemandCountsJobsRunningAcrossTheWindowStart(t *testing.T) {
+	e := newTestEnv(t)
+	ms := e.seedFleet()
+	ctx := context.Background()
+	now := e.now()
+	add := func(id int64, created, started time.Time, completed *time.Time) {
+		run := github.Run{ID: id, Name: "Checks", Event: "pull_request", Branch: "f", SHA: fmt.Sprintf("%040x", id), Created: created, Updated: now, Status: "completed", Attempt: 1}
+		if err := e.st.UpsertPollRun(ctx, "acme/web", run); err != nil {
+			t.Fatal(err)
+		}
+		job := github.Job{ID: id * 10, Name: "Test", Created: created, Status: "completed", Conclusion: "success", Started: &started, Completed: completed, Labels: []string{"self-hosted", "linux"}}
+		if completed == nil {
+			job.Status, job.Conclusion = "in_progress", ""
+		}
+		if err := e.st.SavePollJobs(ctx, "acme/web", run, []github.Job{job}, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.st.DB.Exec(`UPDATE jobs SET machine_id=?, ran_on='fleet' WHERE id=?`, ms[0].MachineID, id*10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	early := now.Add(-2 * time.Hour)
+	done := now.Add(-30 * time.Minute) // 30 min into the 1h window
+	add(31, early, early.Add(time.Minute), &done)
+	add(32, early, early.Add(time.Minute), func() *time.Time { t := early.Add(10 * time.Minute); return &t }()) // ended before it
+	queuedLong := now.Add(-90 * time.Minute)
+	add(33, queuedLong, now.Add(-40*time.Minute), nil) // created before, started in it, running: overlaps job 31 for 10 min
+	e.login()
+	c := decode[api.Capacity](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/capacity?window=1h", nil))
+	d := c.Demand
+	if d == nil || d.Jobs != 1 || d.Concurrency.Max != 2 || len(d.Concurrency.MinutesAt) != 3 || d.Concurrency.MinutesAt[2] < 9 || d.Concurrency.MinutesAt[2] > 11 {
+		t.Fatalf("demand %+v", d)
+	}
+}

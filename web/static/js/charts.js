@@ -559,17 +559,20 @@ function barPath(x, y, w, hgt) {
 // Grouped bars over categories on one y scale (issue #302). cats: x labels;
 // series: [{cls, values}] (a value may be null: no bar). refX: {at, text},
 // a dashed reference line at a fractional category position (category i is
-// centred on i), labelled. onHover(i) gets the category for the tip line.
-export function barChart(container, cats, series, { height = 150, yFmt = v => String(Math.round(v)), label, onHover, refX } = {}) {
+// centred on i), labelled. faded[i]: draw category i's bars faded (a
+// partial period; the caller marks it in words too). onHover(i) gets the
+// category for the tip line.
+export function barChart(container, cats, series, { height = 150, yFmt = v => String(Math.round(v)), label, onHover, refX, faded = [] } = {}) {
   const width = Math.max(260, container.clientWidth || 400);
   const left = 34, right = 6, top = refX ? 18 : 8, bottom = 20;
   const plotW = width - left - right, plotH = height - top - bottom;
   const svg = frame(width, height);
   const vals = series.flatMap(sr => sr.values).filter(isNum);
   const maxV = niceMax(Math.max(0.001, ...vals));
-  // Round ticks: a top of 2.5 or 5 × 10^k splits in five, else in four.
-  const m = maxV / Math.pow(10, Math.floor(Math.log10(maxV)));
-  yAxis(svg, maxV, left, top, plotH, width, yFmt, m === 2.5 || m === 5 ? 5 : 4);
+  // Round ticks: a top of 2 × 10^k splits in four, any other (1, 2.5, 5)
+  // in five (10 → 2s, 250 → 50s).
+  const m = Math.round(maxV / Math.pow(10, Math.floor(Math.log10(maxV))) * 10) / 10;
+  yAxis(svg, maxV, left, top, plotH, width, yFmt, m === 2 ? 4 : 5);
   const n = cats.length;
   if (!n) return svg;
   const bw = plotW / n;
@@ -579,7 +582,7 @@ export function barChart(container, cats, series, { height = 150, yFmt = v => St
   series.forEach((sr, k) => sr.values.forEach((v, i) => {
     if (!isNum(v) || v <= 0) return;
     const hgt = Math.max(1, (Math.min(v, maxV) / maxV) * plotH);
-    svg.appendChild(s('path', { class: `bar ${sr.cls}`, d: barPath(left + i * bw + gap + k * (inner + gap), base - hgt, inner, hgt) }));
+    svg.appendChild(s('path', { class: `bar ${sr.cls}${faded[i] ? ' faded' : ''}`, d: barPath(left + i * bw + gap + k * (inner + gap), base - hgt, inner, hgt) }));
   }));
   // x labels: as many as fit without touching.
   const longest = Math.max(...cats.map(c => String(c).length));
@@ -606,7 +609,8 @@ export function barChart(container, cats, series, { height = 150, yFmt = v => St
 }
 
 // Heatmap of rows × cols on one sequential hue (issue #302): a cell's
-// opacity rises with its value from a faint floor; 0 shows the empty track.
+// opacity rises with its value from a faint floor; 0 shows the empty track;
+// null (no data) is a dashed outline with no fill.
 // The columns fill the container's width; rows are as tall as a column is
 // wide (14–22 px), so cells stay near square.
 // rows/cols: labels; grid[r][c]: numbers. onHover(r, c) for the tip line.
@@ -627,7 +631,7 @@ export function heatmap(container, grid, { rows, cols, label, onHover, colEvery 
   grid.forEach((row, i) => row.forEach((v, j) => {
     const on = isNum(v) && v > 0 && maxV > 0;
     svg.appendChild(s('rect', {
-      class: on ? 'heat' : 'heat-empty', x: (left + j * cw + 1).toFixed(1), y: top + i * cellH + 1,
+      class: on ? 'heat' : isNum(v) ? 'heat-empty' : 'heat-none', x: (left + j * cw + 1).toFixed(1), y: top + i * cellH + 1,
       width: Math.max(1, cw - 2).toFixed(1), height: cellH - 2, rx: 2,
       'fill-opacity': on ? (0.15 + 0.85 * (v / maxV)).toFixed(2) : null,
     }));

@@ -28,6 +28,10 @@ type JobQuery struct {
 	// it: the only ones the Overview's outside-the-fleet series can use
 	// from before its window (issue #189).
 	OutsideRunningAfter time.Time
+	// RunningAfter, when set, keeps only jobs that started and did not
+	// complete at or before it: with To before a window, the jobs created
+	// earlier that were still running when it opened or started in it.
+	RunningAfter time.Time
 	// IncludeCopies keeps re-run copies (api.Job.Copied): for the Jobs list
 	// and lookups of one job only. Every statistic reads without them
 	// (SPEC.md §6 "Re-run copies").
@@ -174,6 +178,10 @@ func queryJobs(ctx context.Context, db jobReader, q JobQuery, rules []api.Provid
 	if !q.OutsideRunningAfter.IsZero() {
 		query += " AND j.ran_on IN ('hosted','other') AND j.started_at IS NOT NULL AND (j.completed_at IS NULL OR j.completed_at>?)"
 		args = append(args, q.OutsideRunningAfter.Unix())
+	}
+	if !q.RunningAfter.IsZero() {
+		query += " AND j.started_at IS NOT NULL AND (j.completed_at IS NULL OR j.completed_at>?)"
+		args = append(args, q.RunningAfter.Unix())
 	}
 	if q.ActiveOnly {
 		query += " AND j.status IN ('in_progress','queued','waiting','pending','requested')"

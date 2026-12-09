@@ -1728,7 +1728,9 @@ function capacityFor(q, mode, only) {
   if (critical) out.wall_workflow = critical;
   // Fleet-wide: only the unfiltered answer carries it (capacity() keeps it).
   if (!only) {
-    const demand = mockDemand(jobsInWindow(data, from, now), from, now, (t0, t1) => onlineAvg(data, t0, t1, null));
+    // Jobs created up to 72 h earlier may still be running in the window,
+    // as the server reads them; samples start at DATA_START.
+    const demand = mockDemand(jobsInWindow(data, from - 72 * HOUR, now), from, now, (t0, t1) => (t1 <= DATA_START ? null : onlineAvg(data, t0, t1, null)));
     if (demand) out.demand = demand;
   }
   return out;

@@ -443,5 +443,5 @@ export function view(ctx, data) {
   main.appendChild(checks(c, win));
   main.appendChild(poolsTable(c));
   main.appendChild(queueTable(ctx, c, win, labelSel?.selected || []));
-  appendDemand(main, c, WINDOW_WORDS[win] || win, fw());
+  appendDemand(main, c, { win, words: WINDOW_WORDS[win] || win, right: fw(), onWider: () => ctx.setQuery({ window: '7d' }) });
 }

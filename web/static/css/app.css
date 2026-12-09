@@ -618,3 +618,8 @@ tr.not-serving:hover > td:not(.keep-contrast), tr.not-serving:focus-within > td:
   .chart .bar.muted { fill: CanvasText; }
   .chart .ref { stroke: CanvasText; }
 }
+.chart .bar.faded { opacity: 0.45; }
+.chart .heat-none { fill: none; stroke: var(--as-border-strong); stroke-width: 1; stroke-dasharray: 2 2; }
+.heat-key .heat-scale { display: inline-flex; gap: 2px; margin: 0 4px; vertical-align: middle; }
+.heat-key .heat-step { width: 10px; height: 10px; border-radius: 2px; background: var(--as-chart-busy); display: inline-block; }
+.swatch.nodata-cell { background: none; border: 1px dashed var(--as-border-strong); }

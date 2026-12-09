@@ -220,18 +220,28 @@ type Capacity struct {
 	Demand *CapacityDemand `json:"demand,omitempty"`
 }
 
-// CapacityDemand is capacity's demand summary.
+// CapacityDemand is capacity's demand summary. Jobs-per-hour fields are
+// absent when the window holds no full hour.
 type CapacityDemand struct {
-	Jobs           int    `json:"jobs"`
-	JobsPerHourP50 *Dec   `json:"jobs_per_hour_p50,omitempty"`
-	JobsPerHourP90 *Dec   `json:"jobs_per_hour_p90,omitempty"`
-	JobsPerHourMax int    `json:"jobs_per_hour_max"`
-	ConcurrencyP50 *Dec   `json:"concurrency_p50,omitempty"`
-	ConcurrencyP99 *Dec   `json:"concurrency_p99,omitempty"`
-	ConcurrencyMax int    `json:"concurrency_max"`
-	DurationP50S   *int64 `json:"duration_p50_s,omitempty"`
-	DurationP90S   *int64 `json:"duration_p90_s,omitempty"`
-	DurationP99S   *int64 `json:"duration_p99_s,omitempty"`
+	Jobs           int         `json:"jobs"`
+	JobsPerHourP50 *Dec        `json:"jobs_per_hour_p50,omitempty"`
+	JobsPerHourP90 *Dec        `json:"jobs_per_hour_p90,omitempty"`
+	JobsPerHourMax *int        `json:"jobs_per_hour_max,omitempty"`
+	BusiestSlot    *DemandSlot `json:"busiest_hour_of_week,omitempty"`
+	ConcurrencyP50 *Dec        `json:"concurrency_p50,omitempty"`
+	ConcurrencyP99 *Dec        `json:"concurrency_p99,omitempty"`
+	ConcurrencyMax int         `json:"concurrency_max"`
+	DurationP50S   *int64      `json:"duration_p50_s,omitempty"`
+	DurationP90S   *int64      `json:"duration_p90_s,omitempty"`
+	DurationP99S   *int64      `json:"duration_p99_s,omitempty"`
+}
+
+// DemandSlot is the UTC weekday and hour with the most jobs started on
+// average.
+type DemandSlot struct {
+	Weekday string `json:"weekday"` // Mon … Sun
+	Hour    int    `json:"hour"`
+	Jobs    Dec    `json:"jobs"`
 }
 
 // CapacityProject is capacity's project: the filtered repos' own demand.
@@ -577,10 +587,20 @@ var CapacitySchema = Obj(map[string]Schema{
 	}, "merges_per_day_observed", "runner_minutes_per_day_used"),
 	"demand": Obj(map[string]Schema{
 		"jobs":              Int("Fleet jobs a runner picked up, started in the window (not skipped)."),
-		"jobs_per_hour_p50": Num("Over full UTC hours, empty ones included."), "jobs_per_hour_p90": Num(""), "jobs_per_hour_max": Int(""),
-		"concurrency_p50": Num("Fleet jobs running, per minute."), "concurrency_p99": Num(""), "concurrency_max": Int(""),
-		"duration_p50_s": Int("Runner time of completed jobs: no per-job CPU or memory is recorded."), "duration_p90_s": Int(""), "duration_p99_s": Int(""),
-	}, "jobs", "jobs_per_hour_max", "concurrency_max"),
+		"jobs_per_hour_p50": Num("Median jobs started per full UTC hour, empty hours included; absent without a full hour."),
+		"jobs_per_hour_p90": Num("90th percentile of jobs started per full UTC hour."),
+		"jobs_per_hour_max": Int("Most jobs started in one full UTC hour."),
+		"busiest_hour_of_week": Obj(map[string]Schema{
+			"weekday": Enum("UTC weekday.", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"), "hour": Int("UTC hour, 0-23."),
+			"jobs": Num("Average jobs started in that hour; a single count under 7 days."),
+		}, "weekday", "hour", "jobs"),
+		"concurrency_p50": Num("Median fleet jobs running at the start of a minute."),
+		"concurrency_p99": Num("99th percentile of fleet jobs running at the start of a minute."),
+		"concurrency_max": Int("Most fleet jobs running at the start of one minute."),
+		"duration_p50_s":  Int("Median runner time of completed jobs: no per-job CPU or memory is recorded."),
+		"duration_p90_s":  Int("90th percentile runner time of completed jobs."),
+		"duration_p99_s":  Int("99th percentile runner time of completed jobs."),
+	}, "jobs", "concurrency_max"),
 }, "as_of", "window", "effective_window", "target_merges_per_day", "fleet", "pools", "hints")
 
 // RecentFailuresSchema is recent_failures's outputSchema.

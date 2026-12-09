@@ -9,103 +9,160 @@ import (
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
-// Demand is Capacity.demand over [from, end] (SPEC.md §6 "Job demand"):
-// fleet jobs a runner picked up, counted, with started_at in the window.
-// A job cancelled while queued can carry started_at but has no ran_on, so
-// it is left out. Running jobs count toward concurrency up to end, not
-// toward duration. samples give the online runner-hours per day. Nil when
-// no fleet job started in the window.
-func Demand(jobs []store.JobRecord, samples []WeightedSample, from, end time.Time) *api.JobDemand {
-	type run struct {
-		start, stop time.Time
-		duration    *float64
-		repo, wf    string
+// demandRun is one fleet job as Demand reads it. stop is where it stops
+// running, nil when it never counts as running (gone, or unconfirmed and
+// never confirmed); started: it started inside the window.
+type demandRun struct {
+	start    time.Time
+	stop     *time.Time
+	duration *float64
+	repo, wf string
+	started  bool
+}
+
+// runStop is where a job stops running (SPEC.md §6 job demand): its
+// completed_at; for an unconfirmed open job, confirmed_at, as far as GitHub
+// confirmed it (SPEC.md §3.1); nil for a job GitHub no longer has
+// (completed without completed_at) or one never confirmed; else, still
+// running, just after end, so it is running at end.
+func runStop(j store.JobRecord, end time.Time) *time.Time {
+	switch {
+	case j.CompletedAt != nil:
+		return j.CompletedAt
+	case j.Status == "completed":
+		return nil
+	case j.Unconfirmed:
+		if j.ConfirmedAt == nil || !j.ConfirmedAt.After(*j.StartedAt) {
+			return nil
+		}
+		return j.ConfirmedAt
 	}
-	var runs []run
+	t := end.Add(time.Nanosecond)
+	return &t
+}
+
+// Demand is Capacity.demand over [from, end] (SPEC.md §6 "Job demand"):
+// counted fleet jobs a runner picked up. A job cancelled while queued can
+// carry started_at but has no ran_on, so it is left out. Jobs, per_hour,
+// hour_of_week, duration, workflows and days read the jobs that started in
+// the window; concurrency reads every job running in it, so jobs may hold
+// ones created or started before from. samples give the online runner-hours
+// per day. Nil when no fleet job started or ran in the window.
+func Demand(jobs []store.JobRecord, samples []WeightedSample, from, end time.Time) *api.JobDemand {
+	var runs []demandRun
+	started := 0
 	for _, j := range jobs {
-		if !j.Counted() || j.RanOn != api.RanOnFleet || j.StartedAt == nil || j.StartedAt.Before(from) || j.StartedAt.After(end) {
+		if !j.Counted() || j.RanOn != api.RanOnFleet || j.StartedAt == nil || j.StartedAt.After(end) {
 			continue
 		}
-		// A running job is running at end too, so it stops just after.
-		r := run{start: *j.StartedAt, stop: end.Add(time.Nanosecond), repo: j.Repo, wf: j.Workflow}
+		r := demandRun{start: *j.StartedAt, stop: runStop(j, end), repo: j.Repo, wf: j.Workflow, started: !j.StartedAt.Before(from)}
 		if j.CompletedAt != nil {
-			r.stop, r.duration = *j.CompletedAt, j.DurationS
+			r.duration = j.DurationS
+		}
+		if !r.started && (r.stop == nil || !r.stop.After(from)) {
+			continue // ended before the window
+		}
+		if r.started {
+			started++
 		}
 		runs = append(runs, r)
 	}
 	if len(runs) == 0 {
 		return nil
 	}
-	out := &api.JobDemand{Jobs: len(runs), Workflows: []api.DemandWorkflow{}, Days: []api.DemandDay{}}
+	out := &api.JobDemand{Jobs: started, Workflows: []api.DemandWorkflow{}, Days: []api.DemandDay{}}
+	demandHours(out, runs, from, end)
+	demandConcurrency(out, runs, from, end)
+	demandDurations(out, runs, from, end)
+	demandDays(out, runs, samples, from, end)
+	return out
+}
 
-	// Jobs per full UTC hour, and per hour-of-week slot.
+// demandHours fills per_hour and hour_of_week from the full UTC hours of
+// the window; a partial first or last hour is left out.
+func demandHours(out *api.JobDemand, runs []demandRun, from, end time.Time) {
+	perHour := make(map[time.Time]int)
+	for _, r := range runs {
+		if r.started {
+			perHour[r.start.UTC().Truncate(time.Hour)]++
+		}
+	}
 	first := from.UTC().Truncate(time.Hour)
 	if first.Before(from) {
 		first = first.Add(time.Hour)
 	}
-	perHour := make(map[time.Time]int)
-	for _, r := range runs {
-		perHour[r.start.UTC().Truncate(time.Hour)]++
-	}
 	var hourly []float64
-	var slots [7][24]int
+	var sums [7][24]float64
+	var seen [7][24]int
 	for h := first; !h.Add(time.Hour).After(end); h = h.Add(time.Hour) {
 		n := perHour[h]
 		hourly = append(hourly, float64(n))
 		d := (int(h.Weekday()) + 6) % 7
-		slots[d][h.Hour()]++
-		out.HourOfWeek[d][h.Hour()] += float64(n)
-		if n > out.PerHour.Max {
-			at := h
-			out.PerHour.Max, out.PerHour.MaxAt = n, &at
+		sums[d][h.Hour()] += float64(n)
+		seen[d][h.Hour()]++
+		if out.PerHour.Max == nil || n > *out.PerHour.Max {
+			out.PerHour.Max = &n
+			if n > 0 {
+				at := h
+				out.PerHour.MaxAt = &at
+			}
 		}
 	}
-	for d := range slots {
-		for h, k := range slots[d] {
+	for d := range seen {
+		for h, k := range seen[d] {
 			if k > 0 {
-				out.HourOfWeek[d][h] /= float64(k)
+				v := sums[d][h] / float64(k)
+				out.HourOfWeek[d][h] = &v
 			}
 		}
 	}
 	out.PerHour.P50, out.PerHour.P90 = Percentile(hourly, .5), Percentile(hourly, .9)
+}
 
-	// Jobs running at the start of each minute: a difference array over
-	// minute indices, so it is linear in jobs plus minutes.
+// demandConcurrency counts the jobs running at the start of each minute of
+// the window with a difference array, linear in jobs plus minutes.
+func demandConcurrency(out *api.JobDemand, runs []demandRun, from, end time.Time) {
+	out.Concurrency.MinutesAt = []int{}
 	start := from.Truncate(time.Minute)
 	if start.Before(from) {
 		start = start.Add(time.Minute)
 	}
 	minutes := int(end.Sub(start)/time.Minute) + 1
-	if minutes > 0 {
-		index := func(t time.Time) int { // first minute at or after t
-			i := int((t.Sub(start) + time.Minute - 1) / time.Minute)
-			return max(0, min(minutes, i))
-		}
-		diff := make([]int, minutes+1)
-		for _, r := range runs {
-			lo, hi := index(r.start), index(r.stop)
-			if lo < hi {
-				diff[lo]++
-				diff[hi]--
-			}
-		}
-		levels := make([]float64, minutes)
-		hist := make([]int, api.DemandConcurrencyCap+1)
-		n := 0
-		for i := range levels {
-			n += diff[i]
-			levels[i] = float64(n)
-			out.Concurrency.Max = max(out.Concurrency.Max, n)
-			hist[min(n, api.DemandConcurrencyCap)]++
-		}
-		out.Concurrency.MinutesAt = hist[:min(out.Concurrency.Max, api.DemandConcurrencyCap)+1]
-		slices.Sort(levels)
-		out.Concurrency.P50 = SortedPercentile(levels, .5)
-		out.Concurrency.P90 = SortedPercentile(levels, .9)
-		out.Concurrency.P99 = SortedPercentile(levels, .99)
+	if minutes <= 0 {
+		return
 	}
+	index := func(t time.Time) int { // first minute at or after t
+		return max(0, min(minutes, int((t.Sub(start)+time.Minute-1)/time.Minute)))
+	}
+	diff := make([]int, minutes+1)
+	for _, r := range runs {
+		if r.stop == nil {
+			continue
+		}
+		if lo, hi := index(r.start), index(*r.stop); lo < hi {
+			diff[lo]++
+			diff[hi]--
+		}
+	}
+	levels := make([]float64, minutes)
+	hist := make([]int, api.DemandConcurrencyCap+1)
+	n := 0
+	for i := range levels {
+		n += diff[i]
+		levels[i] = float64(n)
+		out.Concurrency.Max = max(out.Concurrency.Max, n)
+		hist[min(n, api.DemandConcurrencyCap)]++
+	}
+	out.Concurrency.MinutesAt = hist[:min(out.Concurrency.Max, api.DemandConcurrencyCap)+1]
+	slices.Sort(levels)
+	out.Concurrency.P50 = SortedPercentile(levels, .5)
+	out.Concurrency.P90 = SortedPercentile(levels, .9)
+	out.Concurrency.P99 = SortedPercentile(levels, .99)
+}
 
-	// Duration: completed jobs only.
+// demandDurations fills duration and workflows from the completed jobs
+// that started in the window.
+func demandDurations(out *api.JobDemand, runs []demandRun, from, end time.Time) {
 	type group struct {
 		repo, wf string
 		values   []float64
@@ -117,20 +174,12 @@ func Demand(jobs []store.JobRecord, samples []WeightedSample, from, end time.Tim
 	for i := range api.DemandDurationEdges {
 		out.Duration.Buckets[i].LeS = &api.DemandDurationEdges[i]
 	}
-	day := func(t time.Time) string { return t.UTC().Format(time.DateOnly) }
-	days := make(map[string]*api.DemandDay)
-	for d := from.UTC().Truncate(24 * time.Hour); !d.After(end); d = d.Add(24 * time.Hour) {
-		days[day(d)] = &api.DemandDay{Date: day(d)}
-	}
 	for _, r := range runs {
-		dd := days[day(r.start)]
-		dd.Jobs++
-		if r.duration == nil {
+		if !r.started || r.duration == nil {
 			continue
 		}
 		s := *r.duration
 		durations = append(durations, s)
-		dd.RunnerHours += s / 3600
 		b := len(api.DemandDurationEdges)
 		for i, edge := range api.DemandDurationEdges {
 			if s <= edge {
@@ -165,22 +214,58 @@ func Demand(jobs []store.JobRecord, samples []WeightedSample, from, end time.Tim
 			RunnerHoursPerDay: g.seconds / 3600 / spanDays,
 			P50S:              Percentile(g.values, .5), P90S: Percentile(g.values, .9), P99S: Percentile(g.values, .99)})
 	}
+}
 
-	// Online runner-hours per day, from the window's clipped samples.
-	for _, s := range samples {
-		dd := days[day(s.T)]
-		if dd == nil || s.Online == nil || s.Busy == nil {
+// demandDays fills days: jobs started per UTC date, their runner time, and
+// the online runner-hours of the window's clipped samples. A sample covers
+// the RunnerSeconds before its time, so one that spans midnight is split
+// across both dates.
+func demandDays(out *api.JobDemand, runs []demandRun, samples []WeightedSample, from, end time.Time) {
+	const day = 24 * time.Hour
+	key := func(t time.Time) string { return t.UTC().Format(time.DateOnly) }
+	days := make(map[string]*api.DemandDay)
+	for d := from.UTC().Truncate(day); !d.After(end); d = d.Add(day) {
+		days[key(d)] = &api.DemandDay{Date: key(d), Partial: d.Before(from) || d.Add(day).After(end)}
+	}
+	for _, r := range runs {
+		if !r.started {
 			continue
 		}
-		v := float64(*s.Online) * s.RunnerSeconds / 3600
-		if dd.SlotHours != nil {
-			v += *dd.SlotHours
+		dd := days[key(r.start)]
+		dd.Jobs++
+		if r.duration != nil {
+			dd.RunnerHours += *r.duration / 3600
 		}
-		dd.SlotHours = &v
+	}
+	for _, s := range samples {
+		if s.Online == nil || s.Busy == nil {
+			continue
+		}
+		add := func(at time.Time, seconds float64) {
+			if dd := days[key(at)]; dd != nil {
+				v := float64(*s.Online) * seconds / 3600
+				if dd.SlotHours != nil {
+					v += *dd.SlotHours
+				}
+				dd.SlotHours = &v
+			}
+		}
+		hi := s.T.UTC()
+		lo := hi.Add(-time.Duration(s.RunnerSeconds * float64(time.Second)))
+		if !lo.Before(hi) {
+			add(hi, 0) // a sample with no span still says runners were sampled
+		}
+		for lo.Before(hi) {
+			cut := lo.Truncate(day).Add(day)
+			if cut.After(hi) {
+				cut = hi
+			}
+			add(lo, cut.Sub(lo).Seconds())
+			lo = cut
+		}
 	}
 	for _, dd := range days {
 		out.Days = append(out.Days, *dd)
 	}
 	slices.SortFunc(out.Days, func(a, b api.DemandDay) int { return cmp.Compare(a.Date, b.Date) })
-	return out
 }

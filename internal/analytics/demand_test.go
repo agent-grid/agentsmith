@@ -25,6 +25,14 @@ func demandJob(start time.Time, seconds float64) store.JobRecord {
 // Monday 2026-01-05 00:00 UTC.
 var demandMonday = time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
 
+func durationJobs(d *api.JobDemand) int {
+	n := 0
+	for _, b := range d.Duration.Buckets {
+		n += b.Jobs
+	}
+	return n
+}
+
 func TestDemandPopulation(t *testing.T) {
 	from, end := demandMonday, demandMonday.Add(2*time.Hour)
 	at := from.Add(10 * time.Minute)
@@ -36,48 +44,112 @@ func TestDemandPopulation(t *testing.T) {
 	copied.Copied = true
 	hosted := demandJob(at, 600)
 	hosted.RanOn = api.RanOnHosted
-	early := demandJob(from.Add(-time.Minute), 600)
+	endedBefore := demandJob(from.Add(-time.Hour), 600)
 	kept := demandJob(at, 120)
 	running := demandJob(end.Add(-30*time.Minute), -1)
 
 	tests := []struct {
-		name      string
-		jobs      []store.JobRecord
-		wantJobs  int
-		wantDurN  int
-		wantMaxCC int
+		name                 string
+		jobs                 []store.JobRecord
+		wantJobs, wantDurN   int
+		wantMaxCC            int
+		wantNil              bool
+		wantFirstMinutesOver int
 	}{
-		{"none left", []store.JobRecord{cancelledQueued, skipped, copied, hosted, early}, 0, 0, 0},
-		{"cancelled before pickup excluded", []store.JobRecord{cancelledQueued, kept}, 1, 1, 1},
-		{"skipped excluded", []store.JobRecord{skipped, kept}, 1, 1, 1},
-		{"running counts in concurrency, not duration", []store.JobRecord{kept, running}, 2, 1, 1},
+		{name: "none left", jobs: []store.JobRecord{cancelledQueued, skipped, copied, hosted, endedBefore}, wantNil: true},
+		{name: "cancelled before pickup excluded", jobs: []store.JobRecord{cancelledQueued, kept}, wantJobs: 1, wantDurN: 1, wantMaxCC: 1},
+		{name: "skipped excluded", jobs: []store.JobRecord{skipped, kept}, wantJobs: 1, wantDurN: 1, wantMaxCC: 1},
+		{name: "running counts in concurrency, not duration", jobs: []store.JobRecord{kept, running}, wantJobs: 2, wantDurN: 1, wantMaxCC: 1},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			d := Demand(tc.jobs, nil, from, end)
-			if tc.wantJobs == 0 {
+			if tc.wantNil {
 				if d != nil {
 					t.Fatalf("want nil, got %+v", d)
 				}
 				return
 			}
-			n := 0
-			for _, b := range d.Duration.Buckets {
-				n += b.Jobs
-			}
-			if d.Jobs != tc.wantJobs || n != tc.wantDurN || d.Concurrency.Max != tc.wantMaxCC {
-				t.Fatalf("jobs %d dur %d max %d, want %d %d %d", d.Jobs, n, d.Concurrency.Max, tc.wantJobs, tc.wantDurN, tc.wantMaxCC)
+			if d.Jobs != tc.wantJobs || durationJobs(d) != tc.wantDurN || d.Concurrency.Max != tc.wantMaxCC {
+				t.Fatalf("jobs %d dur %d max %d, want %d %d %d", d.Jobs, durationJobs(d), d.Concurrency.Max, tc.wantJobs, tc.wantDurN, tc.wantMaxCC)
 			}
 		})
 	}
 
 	// The running job holds a runner from its start to end, inclusive.
 	d := Demand([]store.JobRecord{running}, nil, from, end)
-	if got := d.Concurrency.MinutesAt; len(got) != 2 || got[1] != 31 || got[0] != 90 {
+	if got := d.Concurrency.MinutesAt; !slices.Equal(got, []int{90, 31}) {
 		t.Fatalf("minutes_at %v, want [90 31]", got)
 	}
 	if d.Duration.P50S != nil || len(d.Workflows) != 0 || d.Days[0].Jobs != 1 || d.Days[0].RunnerHours != 0 {
 		t.Fatalf("running job in duration: %+v", d)
+	}
+}
+
+// When a job without completed_at stops running (SPEC §6, §3.1).
+func TestDemandRunStop(t *testing.T) {
+	from, end := demandMonday, demandMonday.Add(time.Hour)
+	start := from.Add(10 * time.Minute)
+	confirmed := start.Add(20 * time.Minute)
+
+	unconfirmed := demandJob(start, -1)
+	unconfirmed.Unconfirmed, unconfirmed.ConfirmedAt = true, &confirmed
+	neverConfirmed := demandJob(start, -1)
+	neverConfirmed.Unconfirmed = true
+	gone := demandJob(start, -1) // MarkRunGone: completed, conclusion gone, no completed_at
+	gone.Status, gone.Conclusion = "completed", "gone"
+	running := demandJob(start, -1)
+
+	tests := []struct {
+		name        string
+		job         store.JobRecord
+		wantMinutes int // minutes counted as running
+	}{
+		{"unconfirmed runs to confirmed_at", unconfirmed, 20},
+		{"never confirmed is not running", neverConfirmed, 0},
+		{"gone is not running", gone, 0},
+		{"running runs to the window's end, inclusive", running, 51},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			d := Demand([]store.JobRecord{tc.job}, nil, from, end)
+			got := 0
+			if len(d.Concurrency.MinutesAt) > 1 {
+				got = d.Concurrency.MinutesAt[1]
+			}
+			// Each still counts as a job started, with no duration.
+			if got != tc.wantMinutes || d.Jobs != 1 || durationJobs(d) != 0 {
+				t.Fatalf("running minutes %d jobs %d durations %d, want %d 1 0", got, d.Jobs, durationJobs(d), tc.wantMinutes)
+			}
+		})
+	}
+}
+
+// Jobs running when the window opens count from its start, in concurrency
+// only; a job started at its first instant is a job started in it.
+func TestDemandWindowEdges(t *testing.T) {
+	from, end := demandMonday.Add(time.Hour), demandMonday.Add(2*time.Hour)
+	acrossStart := demandJob(from.Add(-20*time.Minute), 30*60) // runs 10 min into the window
+	endsAtStart := demandJob(from.Add(-20*time.Minute), 20*60) // completed_at == from
+	atStart := demandJob(from, 60)
+	runningAcross := demandJob(from.Add(-5*time.Hour), -1)
+
+	d := Demand([]store.JobRecord{acrossStart, endsAtStart}, nil, from, end)
+	if d == nil || d.Jobs != 0 || durationJobs(d) != 0 || d.Days[0].Jobs != 0 {
+		t.Fatalf("a job started before the window counted as started in it: %+v", d)
+	}
+	if d.Concurrency.Max != 1 || !slices.Equal(d.Concurrency.MinutesAt, []int{51, 10}) {
+		t.Fatalf("across the start: max %d minutes_at %v, want 1 [51 10]", d.Concurrency.Max, d.Concurrency.MinutesAt)
+	}
+	if Demand([]store.JobRecord{endsAtStart}, nil, from, end) != nil {
+		t.Fatal("a job that ended as the window opened is in it")
+	}
+	d = Demand([]store.JobRecord{atStart, runningAcross}, nil, from, end)
+	if d.Jobs != 1 || durationJobs(d) != 1 || *d.PerHour.Max != 1 || d.Concurrency.MinutesAt[2] != 1 || d.Concurrency.MinutesAt[1] != 60 {
+		t.Fatalf("edges: jobs %d max %v minutes_at %v", d.Jobs, *d.PerHour.Max, d.Concurrency.MinutesAt)
+	}
+	if Demand([]store.JobRecord{demandJob(end.Add(time.Second), 60)}, nil, from, end) != nil {
+		t.Fatal("a job started after the window is in it")
 	}
 }
 
@@ -111,26 +183,53 @@ func TestDemandHourOfWeekPartialWeeks(t *testing.T) {
 		demandJob(from.Add(6*24*time.Hour+23*time.Hour+59*time.Minute), 60), // Sun 23
 	}
 	d := Demand(jobs, nil, from, end)
-	if got := d.HourOfWeek[0][9]; got != 1.5 {
+	cell := func(day, hour int) float64 { return *d.HourOfWeek[day][hour] }
+	if got := cell(0, 9); got != 1.5 {
 		t.Errorf("Mon 09 = %v, want 1.5 (3 jobs over 2 Mondays)", got)
 	}
-	if got := d.HourOfWeek[4][15]; got != 1 {
+	if got := cell(4, 15); got != 1 {
 		t.Errorf("Fri 15 = %v, want 1 (one Friday)", got)
 	}
-	if got := d.HourOfWeek[6][23]; got != 1 {
+	if got := cell(6, 23); got != 1 {
 		t.Errorf("Sun 23 = %v, want 1", got)
 	}
-	if d.PerHour.Max != 2 || !d.PerHour.MaxAt.Equal(from.Add(9*time.Hour)) || *d.PerHour.P50 != 0 {
+	if got := cell(2, 3); got != 0 {
+		t.Errorf("Wed 03 = %v, want 0 (occurred, no jobs)", got)
+	}
+	if *d.PerHour.Max != 2 || !d.PerHour.MaxAt.Equal(from.Add(9*time.Hour)) || *d.PerHour.P50 != 0 {
 		t.Errorf("per_hour %+v", d.PerHour)
 	}
 	if len(d.Days) != 11 || d.Days[0].Date != "2026-01-05" || d.Days[0].Jobs != 2 || d.Days[0].SlotHours != nil {
 		t.Errorf("days %+v", d.Days)
 	}
 
-	// A window that starts mid-hour leaves its partial first hour out.
+	// A window that starts mid-hour leaves its partial first hour out, and
+	// slots it never covered are null, not 0.
 	d = Demand(jobs[:1], nil, from.Add(8*time.Hour+30*time.Minute), from.Add(10*time.Hour))
-	if len(d.HourOfWeek) != 7 || d.HourOfWeek[0][9] != 1 || d.HourOfWeek[0][8] != 0 || d.PerHour.Max != 1 {
-		t.Errorf("mid-hour window: %v %+v", d.HourOfWeek[0][8:10], d.PerHour)
+	if d.HourOfWeek[0][9] == nil || *d.HourOfWeek[0][9] != 1 || d.HourOfWeek[0][8] != nil || d.HourOfWeek[3][9] != nil || *d.PerHour.Max != 1 {
+		t.Errorf("mid-hour window: %v %v %+v", d.HourOfWeek[0][8], d.HourOfWeek[0][9], d.PerHour)
+	}
+}
+
+// A window with no full hour has no per-hour numbers: null, never 0.
+func TestDemandNoFullHour(t *testing.T) {
+	from := demandMonday.Add(10*time.Hour + 20*time.Minute)
+	d := Demand([]store.JobRecord{demandJob(from.Add(5*time.Minute), 60)}, nil, from, from.Add(time.Hour))
+	ph := d.PerHour
+	if d.Jobs != 1 || ph.P50 != nil || ph.P90 != nil || ph.Max != nil || ph.MaxAt != nil {
+		t.Fatalf("per_hour %+v, want all null", ph)
+	}
+	for day := range d.HourOfWeek {
+		for hour, v := range d.HourOfWeek[day] {
+			if v != nil {
+				t.Fatalf("hour_of_week[%d][%d] = %v, want null", day, hour, *v)
+			}
+		}
+	}
+	// Full hours with no job: max 0, and no busiest hour to point at.
+	d = Demand([]store.JobRecord{demandJob(demandMonday.Add(30*time.Minute), 60)}, nil, demandMonday.Add(20*time.Minute), demandMonday.Add(2*time.Hour+10*time.Minute))
+	if *d.PerHour.Max != 0 || d.PerHour.MaxAt != nil || d.Concurrency.MinutesAt == nil {
+		t.Fatalf("empty full hours: %+v", d.PerHour)
 	}
 }
 
@@ -164,16 +263,37 @@ func TestDemandDurationBuckets(t *testing.T) {
 	}
 }
 
-func TestDemandSlotHours(t *testing.T) {
-	from, end := demandMonday, demandMonday.Add(48*time.Hour)
-	online, busy := 4, 1
+func TestDemandDays(t *testing.T) {
+	from, end := demandMonday.Add(6*time.Hour), demandMonday.Add(48*time.Hour+6*time.Hour)
+	online, zero, busy := 4, 0, 1
+	sample := func(id string, t time.Time, on *int, seconds float64) WeightedSample {
+		return WeightedSample{JobSample: store.JobSample{MachineID: id, T: t, Online: on, Busy: &busy}, RunnerSeconds: seconds}
+	}
 	samples := []WeightedSample{
-		{JobSample: store.JobSample{MachineID: "build-1", T: from.Add(time.Hour), Online: &online, Busy: &busy}, RunnerSeconds: 1800},
-		{JobSample: store.JobSample{MachineID: "build-2", T: from.Add(2 * time.Hour), Online: &online, Busy: &busy}, RunnerSeconds: 900},
-		{JobSample: store.JobSample{MachineID: "build-1", T: from.Add(26 * time.Hour)}, RunnerSeconds: 900}, // no runner counts
+		sample("build-1", demandMonday.Add(7*time.Hour), &online, 1800),
+		sample("build-2", demandMonday.Add(8*time.Hour), &online, 900),
+		// Spans midnight: 15 min on Monday, 15 min on Tuesday.
+		sample("build-1", demandMonday.Add(24*time.Hour+15*time.Minute), &online, 1800),
+		// Wednesday: sampled, no runner online.
+		sample("build-1", demandMonday.Add(50*time.Hour), &zero, 1800),
+		// No runner counts: not a slot sample.
+		{JobSample: store.JobSample{MachineID: "build-2", T: demandMonday.Add(26 * time.Hour)}, RunnerSeconds: 900},
 	}
 	d := Demand([]store.JobRecord{demandJob(from.Add(time.Hour), 60)}, samples, from, end)
-	if d.Days[0].SlotHours == nil || *d.Days[0].SlotHours != 3 || d.Days[1].SlotHours != nil {
-		t.Fatalf("slot hours %+v / %+v", d.Days[0].SlotHours, d.Days[1].SlotHours)
+	if len(d.Days) != 3 || !d.Days[0].Partial || d.Days[1].Partial || !d.Days[2].Partial {
+		t.Fatalf("partial days: %+v", d.Days)
+	}
+	slot := func(i int) float64 {
+		if d.Days[i].SlotHours == nil {
+			return -1
+		}
+		return *d.Days[i].SlotHours
+	}
+	if slot(0) != 4 || slot(1) != 1 || slot(2) != 0 {
+		t.Fatalf("slot hours %v %v %v, want 4 (3 + 1 before midnight) 1 (after midnight) 0 (sampled, none online)", slot(0), slot(1), slot(2))
+	}
+	d = Demand([]store.JobRecord{demandJob(from.Add(time.Hour), 60)}, samples[4:], from, end)
+	if d.Days[1].SlotHours != nil {
+		t.Fatalf("no runner counts gave slot hours %v", *d.Days[1].SlotHours)
 	}
 }
