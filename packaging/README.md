@@ -1,6 +1,6 @@
 # Packaging and releases
 
-Releases are built by [GoReleaser](https://goreleaser.com) from `.goreleaser.yaml` and published by `.github/workflows/release.yml` when a `v*` tag is pushed. The workflow runs the tests in a read-only job; only the publishing job can write to the repository, and no job keeps a git credential on disk. Its actions are pinned to commit SHAs.
+Releases are built by [GoReleaser](https://goreleaser.com) from `.goreleaser.yaml` and published by `.github/workflows/release.yml` when a `v*` tag is pushed. Both jobs run on GitHub-hosted `ubuntu-latest`, a fresh VM each time; it is the one workflow not on our self-hosted runners. The workflow runs the tests in a read-only job; only the publishing job can write to the repository, it publishes only a tag whose commit is on `main`, and no job keeps a git credential on disk. Its actions are pinned to commit SHAs.
 
 ## What a release contains
 

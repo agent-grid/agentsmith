@@ -36,7 +36,7 @@ curl --proto '=https' -fsSL \
   | sh -s -- --server
 ```
 
-No release yet? [Install from source](docs/setup.md#install-from-source).
+Prefer to build it yourself? [Install from source](docs/setup.md#install-from-source).
 
 The release archives and packages include `LICENSE` and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). The standalone `agentsmith-<os>-<arch>` binaries that `install.sh` downloads do not carry them; the same files are in the repository and in each release's archives.
 

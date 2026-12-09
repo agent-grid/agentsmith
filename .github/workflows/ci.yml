@@ -1,8 +1,8 @@
 name: CI
 
 # Ordinary CI runs on general-ci and linux in the self-hosted-ci group. The policy
-# workflow enforces zero GitHub-hosted minutes, and releases use a dedicated
-# selector in release.yml.
+# workflow enforces zero GitHub-hosted CI minutes; only release.yml runs on
+# GitHub-hosted ubuntu-latest.
 # Docs-only changes skip this workflow; the policy workflow still checks them.
 
 on:

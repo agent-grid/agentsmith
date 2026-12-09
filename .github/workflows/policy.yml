@@ -1,7 +1,7 @@
 name: Policy
 
 # Runs on every change, docs included: no GitHub-hosted runners in any
-# workflow, no CI for pull requests from outside this repository, no secrets
+# workflow but release.yml, no CI for pull requests from outside this repository, no secrets
 # in history, and the docs tests. Self-hosted only.
 
 on:

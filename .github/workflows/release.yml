@@ -3,12 +3,10 @@ name: Release
 # Builds and publishes a GitHub release with GoReleaser when a v* tag is
 # pushed. See packaging/README.md. Tests run in a read-only job; only the
 # publishing job can write, and no job persists a git credential.
-# Self-hosted only, like every workflow here, but never on the shared CI
-# runners: a PR job could leave a poisoned toolchain, cache or config behind
-# on a persistent runner. Both jobs need a dedicated release runner (label
-# agentsmith-release) on its own machine and account where no PR or branch
-# job ever runs. Until one exists, a tag's release waits in the queue.
-# scripts/check-workflows-selfhosted.sh allows that label only in this file.
+# The one workflow on GitHub-hosted runners: each job gets a fresh VM, so
+# nothing a PR or branch job left on our persistent self-hosted runners can
+# reach a release. scripts/check-workflows-selfhosted.sh allows ubuntu-latest
+# in this file only; every other workflow stays self-hosted.
 
 on:
   push:
@@ -21,10 +19,9 @@ jobs:
   test:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: [self-hosted, agentsmith-release]
-    # 2-core self-hosted runners (CPUQuota 200%): internal/server takes about
-    # 9.3 min under -race there, close to go test's 10-minute per-package
-    # default; with #214's tests it goes over. -timeout 25m gives it room and
+    runs-on: ubuntu-latest
+    # internal/server can come close to go test's 10-minute per-package
+    # default under -race on a small runner. -timeout 25m gives it room and
     # still stops one hung package before it eats the whole 30 m job.
     timeout-minutes: 30
     steps:
@@ -43,7 +40,7 @@ jobs:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     needs: test
-    runs-on: [self-hosted, agentsmith-release]
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: write
