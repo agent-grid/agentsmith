@@ -6,15 +6,20 @@ Thank you for helping. Read [SPEC.md](SPEC.md) first: it is the source of truth 
 
 Our CI runs on our own persistent, self-hosted machines, so it never runs code that a maintainer has not read:
 
-- A pull request from a fork gets **no CI**. Every workflow job checks, before it starts, that the pull request's head repo is this repository, which only people with write access can push to (SPEC.md §11, "No CI for outsiders"). A fork's pull request brings its own copy of the workflow files and could drop that check, so the repository also requires a maintainer's approval before any fork workflow runs, and maintainers do not give it.
+- A pull request from a fork gets **no CI**. Every workflow job checks, before it starts, that the pull request's head repo is this repository, which only people with write access can push to (SPEC.md §11, "No CI for outsiders"). A fork's pull request brings its own copy of the workflow files and could drop that check, so the repository also requires a maintainer's approval before any fork workflow runs, and the runner groups admit only our pinned workflows: CI, which skips forks, and the release workflow on version tags (SPEC.md §11).
 - A maintainer reviews the change first. If it should go ahead, they push it again as a branch of this repository, with your commits and authorship kept, and open a pull request from that branch. CI runs there, and that pull request is the one that merges. Yours is closed with a link to it.
 - Changes to `.github/workflows` or `scripts/` from outside get extra care: they decide what runs on our machines.
 
 ### For maintainers
 
-- Do not approve workflow runs for a fork's pull request. An approved run executes the fork's own workflow files and scripts on our persistent self-hosted runners, guard or no guard.
-- Read the change, then push it again as a branch of this repository and open a pull request from that branch. CI runs there.
-- Keep the Actions settings listed in SPEC.md §11: approval required for all external contributors, no runner group that this repository can reach serving fork code, the release runner limited to the release workflow, and a read-only workflow token by default.
+With the settings in SPEC.md §11, approving a fork's workflow run gives it no self-hosted job, so there is no reason to approve one. The approval is the backstop if a setting lapses, and the rule for it is:
+
+- Read every changed line of every file before approving, and approve only the run for the commit you read. Any Go file CI compiles runs on the runner: `init()` in any package, `TestMain` and every `_test.go`, cgo (`import "C"`, `.c`, `.s`, `.syso`), and the `testdata/` and embedded files a test reads.
+- Don't approve a change that adds or changes a binary file, a new dependency or version in `go.mod`/`go.sum` (that code isn't in the diff), a new `uses:` action, or a tool checksum in `scripts/ci-tool.sh`.
+- A change to `.github/`, the `Makefile`, `scripts/`, `go.mod`/`go.sum`, or linter or scanner config needs a second maintainer's read as well.
+- Prefer the safe path: push the change again as a branch of this repository and let CI run there.
+- When in doubt, don't approve.
+- Keep the settings in SPEC.md §11: approval for all external contributors, no repository-level runners, ordinary CI's group restricted to the pinned callee, the release group restricted to `release.yml` on `v*` tags, every other runner group refusing public repositories, and a read-only workflow token by default.
 
 Before you open a pull request, run the same gates locally (`make lint test` does the same):
 
