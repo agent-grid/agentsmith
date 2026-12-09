@@ -9,6 +9,8 @@
   <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/agent-grid/agentsmith" alt="Go version"></a>
 </p>
 
+<p align="center">Built and sponsored by <a href="https://agentgrid.sh">AgentGrid</a></p>
+
 <p align="center"><strong>Run GitHub Actions on your own hardware.</strong></p>
 
 <p align="center">Hosted CI such as Blacksmith bills by the minute. Agent Smith is free: you already own the hardware.</p>
@@ -134,6 +136,10 @@ make dist           # dist/: binaries for macOS, Linux and Windows (amd64, arm64
 Or directly: `CGO_ENABLED=0 go build -o bin/agentsmith ./cmd/agentsmith`.
 
 To install the dashboard from your build, see [Install from source](docs/setup.md#install-from-source).
+
+## 💚 Sponsor
+
+Agent Smith is built and sponsored by [AgentGrid](https://agentgrid.sh).
 
 ---
 

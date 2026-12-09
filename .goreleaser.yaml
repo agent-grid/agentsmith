@@ -99,6 +99,7 @@ homebrew_casks:
 
 release:
   prerelease: auto
+  footer: "Sponsored by [AgentGrid](https://agentgrid.sh)"
   extra_files:
     - glob: ./scripts/install.sh
     - glob: ./scripts/install.ps1
