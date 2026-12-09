@@ -2750,7 +2750,7 @@ UI, and end to end:
 
 **Owner questions** (each with the recommended default):
 1. **Where and what to call it.** Default: a Settings card "Connect an agent", not "Agents", because "agent" already means the machine agent. The token is called "API token", `ask_`.
-2. **Scope of v1 tools.** Default: Michael's list, plus `list_repos` (so an agent can find repo and workflow names) and the `github_sync_stale` signal (stale data makes every other answer wrong).
+2. **Scope of v1 tools.** Default: the maintainer's list, plus `list_repos` (so an agent can find repo and workflow names) and the `github_sync_stale` signal (stale data makes every other answer wrong).
 3. **Token expiry.** Default: 90 days, with 30 days and 1 year offered. (The review removed "none".)
 4. **Password to create a token.** Default: yes. A password reset revokes every token (security review) and prints how many.
 5. **Demo mode.** Default: `/mcp` works there, on fake data, so people can try it; token creation is limited (security review).
