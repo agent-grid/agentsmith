@@ -725,11 +725,12 @@ func (s *Store) SetupFacts(ctx context.Context, watched []string) (SetupFacts, e
 	return f, nil
 }
 
-// BusiestJob returns repo's job with the most runs since since, with the
-// labels and run URL of its latest run, or nil.
+// BusiestJob returns repo's job with the most counted runs (not skipped, not
+// a re-run copy, SPEC.md §6) since since, with the labels and run URL of its
+// latest counted run, or nil.
 func (s *Store) BusiestJob(ctx context.Context, repo string, since time.Time) (*api.BusiestJob, error) {
 	var b api.BusiestJob
-	err := s.DB.QueryRowContext(ctx, `SELECT workflow_name, name FROM jobs WHERE repo = ? COLLATE NOCASE AND created_at >= ? AND `+notCopied("")+`
+	err := s.DB.QueryRowContext(ctx, `SELECT workflow_name, name FROM jobs WHERE repo = ? COLLATE NOCASE AND created_at >= ? AND `+countedJob("")+`
 		GROUP BY workflow_name, name ORDER BY COUNT(*) DESC, MAX(created_at) DESC LIMIT 1`, repo, Unix(since)).Scan(&b.Workflow, &b.Job)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -739,7 +740,7 @@ func (s *Store) BusiestJob(ctx context.Context, repo string, since time.Time) (*
 	}
 	var labels string
 	var runID int64
-	if err := s.DB.QueryRowContext(ctx, `SELECT labels_json, run_id FROM jobs WHERE repo = ? COLLATE NOCASE AND workflow_name = ? AND name = ? AND `+notCopied("")+`
+	if err := s.DB.QueryRowContext(ctx, `SELECT labels_json, run_id FROM jobs WHERE repo = ? COLLATE NOCASE AND workflow_name = ? AND name = ? AND `+countedJob("")+`
 		ORDER BY created_at DESC, id DESC LIMIT 1`, repo, b.Workflow, b.Job).Scan(&labels, &runID); err != nil {
 		return nil, err
 	}
