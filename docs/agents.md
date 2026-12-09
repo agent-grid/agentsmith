@@ -32,7 +32,7 @@ Runner-account commands are marked **[runner]**. Run them in a shell of that acc
 
 1. **Secrets never go in arguments.** Join tokens, registration tokens and passwords go on stdin (`-`), in a file you create with `umask 077`, or in an environment variable read from such a file. Never type a token into a command line, never `echo` it, never print it back to the user. Delete secret files once they are used.
 2. **Never sign `gh` in inside the runner account, and leave no agent credentials there.** Run GitHub admin steps on the admin side only. Prefer driving the runner account over `ssh -a` from the admin side. If you run inside it, stop at the [handoff](#handoff-agent-inside-the-runner-account) before anything registers or starts a runner.
-3. **Public repos need care.** Private or internal repos are the default. For a public repo, stop and ask the user, and go ahead only with all three in place: a fork guard on every self-hosted job (the job's `if:` skips pull requests from forks), approval required for workflow runs from outside contributors, and maintainers who never approve a fork's run. GitHub recommends against self-hosted runners on public repos, and the dashboard won't add runners to one.
+3. **Public repos need care.** Private or internal repos are the default. For a public repo, stop and ask the user, and go ahead only with all three in place: a fork guard on every self-hosted job (the job's `if:` skips pull requests from forks), approval required for workflow runs from all outside contributors, and maintainers who never approve a fork's run. GitHub recommends against self-hosted runners on public repos, and the dashboard won't add runners to one.
 4. **One runner account per repo or trust level.** Runners in one account can read and change each other's files.
 5. **Never add `--allow-http` on your own.** Plain `http://` is acceptable only over an encrypted overlay such as Tailscale or WireGuard. Ask the user to confirm the address is on one.
 6. **Do not touch runners you did not create.** Agent Smith lists them as `observed`. Leave them alone.
@@ -59,7 +59,7 @@ REPO=acme/web
 gh repo view "$REPO" --json visibility --jq .visibility    # PRIVATE or INTERNAL; PUBLIC: stop and ask
 ```
 
-- `PUBLIC`: stop and ask. Attach a self-hosted runner only if the user confirms the three controls in rule 3: a fork guard on every self-hosted job, approval for outside contributors, and never approving a fork's run. The dashboard won't add runners to a public repo, so use a join token without a runner and [step 5](#5-add-a-runner) (`runner add` with a registration token minted on the admin side).
+- `PUBLIC`: stop and ask. Attach a self-hosted runner only if the user confirms the three controls in rule 3: a fork guard on every self-hosted job, approval for all outside contributors, and never approving a fork's run. The dashboard won't add runners to a public repo, so use a join token without a runner and [step 5](#5-add-a-runner) (`runner add` with a registration token minted on the admin side).
 - `PRIVATE` or `INTERNAL`: open the repo's Settings → Actions → General. "Run workflows from fork pull requests" must be off, unless everyone with read access is trusted: forks of a private repo come from people with read access.
 - Everyone who can push to the repo, or edit its workflows, can run code on the runner. That includes code a workflow checks out, such as a fork's branch. Attach the runner only if you trust all of them.
 

@@ -58,7 +58,7 @@ Give your agent a shell on the CI machine. Use an admin account, not the one tha
 ```text
 Install Agent Smith on this machine and add it to my fleet at <dashboard-url>.
 Follow https://github.com/agent-grid/agentsmith/blob/main/docs/agents.md step by step.
-Put the runners in a dedicated OS account with no sudo and no GitHub login; for a public repo, ask me first: fork guard on every self-hosted job, approval for outside contributors, never approve a fork's run.
+Put the runners in a dedicated OS account with no sudo and no GitHub login; for a public repo, ask me first: fork guard on every self-hosted job, approval for all outside contributors, never approve a fork's run.
 Ask me for the repo, the runner label and the join token file; never put a token on a command line.
 ```
 
@@ -101,7 +101,7 @@ Give a machine a runner from the Overview's **Get started** list, or Repos → *
 
 - 🌐 **Your network.** The dashboard listens on localhost unless you say otherwise. Keep it on a private network.
 - 🔐 **Encrypted traffic.** Beyond localhost it needs HTTPS, or a private encrypted network such as Tailscale.
-- 🛡️ **Public repos need care.** A runner runs any code a workflow gives it, and on a public repo a fork's pull request can be that workflow. The dashboard won't add runners to a public repo. If you attach your own, skip fork pull requests in self-hosted jobs, require approval for outside contributors, and never approve a fork's run ([fleet setup](docs/fleet-setup.md#4-lessons-learned)).
+- 🛡️ **Public repos need care.** A runner runs any code a workflow gives it, and on a public repo a fork's pull request can be that workflow. The dashboard won't add runners to a public repo. If you attach your own, skip fork pull requests in self-hosted jobs, require approval for all outside contributors, and never approve a fork's run ([fleet setup](docs/fleet-setup.md#4-lessons-learned)).
 - 👤 **A separate account per repo.** Run each repo's runners under their own OS user, with no sudo.
 
 The full model and its known limits: [Security model](docs/setup.md#security-model).
