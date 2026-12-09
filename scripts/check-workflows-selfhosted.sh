@@ -1,9 +1,12 @@
 #!/bin/sh
 # check-workflows-selfhosted.sh [DIR]: fail if any workflow job could run on a
-# GitHub-hosted runner, except the release workflow. Agent Smith's own CI runs
-# on our self-hosted runners only (zero GitHub-hosted CI minutes). release.yml
-# (that exact file name) runs every job on the literal `ubuntu-latest`, so a
-# release never runs on a persistent runner that PR and branch jobs share.
+# GitHub-hosted runner, except the release and docs-site workflows. Agent
+# Smith's own CI runs on our self-hosted runners only (zero GitHub-hosted CI
+# minutes). release.yml (that exact file name) runs every job on the literal
+# `ubuntu-latest`, so a release never runs on a persistent runner that PR and
+# branch jobs share. pages.yml (that exact file name) does the same, so the
+# job that deploys the public docs site with a Pages token never runs on a
+# persistent runner either.
 #
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
@@ -11,8 +14,8 @@
 # legacy agentsmith-ci selector. In ci.yml, job test uses self-hosted-ci with
 # exactly general-ci and linux, and jobs policy and release-snapshot use
 # exactly general-ci, posix and linux, so none of them can land on the macOS
-# runners that share general-ci. Release jobs use ubuntu-latest, and only in
-# release.yml. GitHub matches labels case-insensitively. A reusable workflow
+# runners that share general-ci. Only release.yml and pages.yml use
+# ubuntu-latest. GitHub matches labels case-insensitively. A reusable workflow
 # call (a job with `uses:`) is refused in every workflow: it would run on
 # whatever runner the called workflow picks.
 #
@@ -47,7 +50,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| (if ($selector | type) == "!!map" then $selector.labels else $selector end) as $list
 		| [$list | select(type == "!!seq") | .[] | select(type == "!!str") | downcase] as $labels
 		| ($labels | length) as $count
-		| (strenv(WORKFLOW_FILE) == "release.yml") as $release
+		| (strenv(WORKFLOW_FILE) == "release.yml" or strenv(WORKFLOW_FILE) == "pages.yml") as $hosted_file
 		| (strenv(WORKFLOW_FILE) == "ci.yml" and .key == "test") as $general_test
 		| (strenv(WORKFLOW_FILE) == "ci.yml"
 			and (.key == "policy" or .key == "release-snapshot")) as $posix_job
@@ -55,10 +58,10 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 			($list | type) == "!!seq" and ($list | length) == $count
 			and (
 				(($selector | type) == "!!seq" and (
-					(($release | not) and $count == 2
+					(($hosted_file | not) and $count == 2
 						and $labels[0] == "self-hosted" and $labels[1] == "agentsmith-ci")
 				))
-				or (($release | not) and ($selector | type) == "!!map"
+				or (($hosted_file | not) and ($selector | type) == "!!map"
 					and ($selector | keys | length) == 2 and $selector.group == "self-hosted-ci"
 					and (
 						($general_test and $count == 2
@@ -75,7 +78,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 					)
 				))
 		) as $valid_list
-		| ($release and ($selector | type) == "!!str" and ($selector | downcase) == "ubuntu-latest") as $hosted_release
+		| ($hosted_file and ($selector | type) == "!!str" and ($selector | downcase) == "ubuntu-latest") as $hosted_release
 		| select(((.value | has("uses") | not) and ($valid_list or $hosted_release)) | not)
 		| .key' "$f" 2>&1); then
 		echo "$f: unable to check runs-on: $jobs" >&2
@@ -93,7 +96,7 @@ if [ "$found" = 0 ]; then
 	exit 2
 fi
 if [ "$bad" = 1 ]; then
-	echo "check-workflows-selfhosted: every job must run on our self-hosted runners (no GitHub-hosted minutes); only release.yml runs on ubuntu-latest." >&2
+	echo "check-workflows-selfhosted: every job must run on our self-hosted runners (no GitHub-hosted minutes); only release.yml and pages.yml run on ubuntu-latest." >&2
 	exit 1
 fi
 echo "check-workflows-selfhosted: ok"

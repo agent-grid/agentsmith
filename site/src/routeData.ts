@@ -1,0 +1,23 @@
+import { defineRouteMiddleware } from '@astrojs/starlight/route-data'
+
+// Pages are built as .html files (build.format 'preserve') so GitHub Pages serves
+// <base>/docs/<slug> with a 200 and never a slash redirect. Astro's page URL at
+// build time still ends in .html, so the canonical URL and og:url are cleaned
+// here: <base>/docs/setup.html -> <base>/docs/setup, <base>/index.html -> <base>.
+const clean = (href: string) => href.replace(/\/index\.html$/, '').replace(/\.html$/, '')
+
+export const onRequest = defineRouteMiddleware((context) => {
+  const route = context.locals.starlightRoute
+  // The 404 page answers any missing URL, so it has no canonical URL of its own.
+  if (route.id === '404') {
+    route.head = route.head.filter((e) => !(e.tag === 'link' && e.attrs?.rel === 'canonical') && e.attrs?.property !== 'og:url')
+  }
+  for (const entry of route.head) {
+    if (entry.tag === 'link' && entry.attrs?.rel === 'canonical' && typeof entry.attrs.href === 'string') {
+      entry.attrs.href = clean(entry.attrs.href)
+    }
+    if (entry.tag === 'meta' && entry.attrs?.property === 'og:url' && typeof entry.attrs.content === 'string') {
+      entry.attrs.content = clean(entry.attrs.content)
+    }
+  }
+})

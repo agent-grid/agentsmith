@@ -1,0 +1,12 @@
+/* Diagrams: a light and a dark image, switched with the site theme. */
+.diagram img { max-width: 100%; height: auto; border-radius: 0.5rem; }
+.diagram .diagram-dark { display: none; }
+:root[data-theme='dark'] .diagram .diagram-light { display: none; }
+:root[data-theme='dark'] .diagram .diagram-dark { display: inline; }
+
+.sponsor { margin-top: 1.5rem; font-size: var(--sl-text-sm); color: var(--sl-color-gray-3); text-align: center; }
+.sponsor a { color: inherit; }
+
+.landing-actions { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; }
+/* The splash hero leaves a tall gap above the actions that follow it. */
+.hero { padding-bottom: 1rem; }

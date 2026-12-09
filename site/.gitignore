@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.astro/
+.mermaid-tmp/
+# Written at build time by scripts/sync-docs.mjs from ../docs and ../brand.
+src/content/docs/docs/
+public/diagrams/
+public/social-card.png
+public/favicon.svg

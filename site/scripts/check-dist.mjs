@@ -1,0 +1,95 @@
+// After `astro build`: check every page in dist/ for what SEO and the
+// /agentsmith rewrite need. Fails the build on any miss.
+//   - one <h1>, a <title>, a meta description, a canonical URL on DOCS_SITE+DOCS_BASE
+//   - og:title, og:description, og:image and twitter:card
+//   - alt text on every <img>
+//   - every root-relative href/src stays under the base and exists in dist/
+//   - sitemap-index.xml, robots.txt and 404.html exist
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const site = dirname(dirname(fileURLToPath(import.meta.url)))
+const dist = join(site, 'dist')
+const origin = process.env.DOCS_SITE ?? 'https://agentgrid.sh'
+const base = (process.env.DOCS_BASE ?? '/agentsmith').replace(/\/$/, '')
+const problems = []
+
+function walk(dir) {
+  return readdirSync(dir).flatMap((f) => {
+    const p = join(dir, f)
+    return statSync(p).isDirectory() ? walk(p) : [p]
+  })
+}
+const files = walk(dist)
+const html = files.filter((f) => f.endsWith('.html'))
+
+const count = (s, re) => (s.match(re) || []).length
+const attr = (s, re) => (s.match(re) || [])[1]
+
+function exists(urlPath) {
+  const rel = decodeURIComponent(urlPath.split(/[?#]/)[0]).slice(base.length)
+  // As GitHub Pages serves it without a redirect: a file, or <path>.html. A
+  // folder would get a redirect (to github.io, through the rewrite), so it
+  // counts as broken, except the base itself, served by index.html.
+  if (rel === '' || rel === '/') return existsSync(join(dist, 'index.html'))
+  const p = join(dist, rel)
+  if (existsSync(p) && statSync(p).isFile()) return true
+  return existsSync(`${p}.html`)
+}
+
+for (const f of html) {
+  const name = f.slice(dist.length)
+  const s = readFileSync(f, 'utf8')
+  const need = (ok, what) => ok || problems.push(`${name}: ${what}`)
+  need(count(s, /<h1[\s>]/g) === 1, `${count(s, /<h1[\s>]/g)} h1 elements, want 1`)
+  need(/<title>[^<]{3,}<\/title>/.test(s), 'no <title>')
+  need(/<meta name="description" content="[^"]{20,}"/.test(s), 'no meta description')
+  for (const p of ['og:title', 'og:description', 'og:image']) need(s.includes(`property="${p}"`), `no ${p}`)
+  need(s.includes('name="twitter:card"'), 'no twitter:card')
+  if (name.endsWith('/404.html')) {
+    need(!s.includes('rel="canonical"'), 'the 404 page has a canonical URL')
+  } else {
+    const canonical = attr(s, /<link rel="canonical" href="([^"]+)"/)
+    need(canonical === `${origin}${base}` || canonical?.startsWith(`${origin}${base}/`), `canonical ${canonical} is not on ${origin}${base}`)
+    need(!canonical?.endsWith('/') && !canonical?.endsWith('.html'), `canonical ${canonical} must be a clean URL (no trailing slash, no .html)`)
+    need(attr(s, /<meta property="og:url" content="([^"]+)"/) === canonical, 'og:url differs from the canonical URL')
+  }
+  for (const img of s.match(/<img\b[^>]*>/g) || []) need(/\balt="[^"]+"/.test(img), `img without alt: ${img.slice(0, 80)}`)
+  // A link the sync failed to rewrite still points at a .md file.
+  for (const [, url] of s.matchAll(/\bhref="([^"]+)"/g)) {
+    need(!/^(?![a-z]+:)[^"]*\.md(#|$)/i.test(url), `unrewritten .md link: ${url}`)
+  }
+  for (const [, url] of s.matchAll(/\b(?:href|src)="(\/[^"/][^"]*)"/g)) {
+    need(url === base || url.startsWith(`${base}/`), `link outside the base: ${url}`)
+    if (url.startsWith(`${base}/`)) need(exists(url), `broken link: ${url}`)
+  }
+  // Relative links (the synced docs link to siblings by slug), resolved from the
+  // URL a visitor sees: <base>/docs/<slug>, and <base> for the landing page.
+  const page = name === '/index.html' ? base : `${base}${name.replace(/\.html$/, '')}`
+  for (const [, url] of s.matchAll(/\bhref="((?:\.\.?\/|[a-z0-9-]+(?=[/#"]))[^"]*)"/g)) {
+    const resolved = new URL(url, `https://x${page}`).pathname
+    need(resolved.startsWith(`${base}/`) && exists(resolved), `broken relative link: ${url}`)
+  }
+}
+for (const f of ['sitemap-index.xml', 'robots.txt', '404.html', 'index.html']) {
+  if (!existsSync(join(dist, f))) problems.push(`missing ${f}`)
+}
+const robots = existsSync(join(dist, 'robots.txt')) ? readFileSync(join(dist, 'robots.txt'), 'utf8') : ''
+if (!robots.includes(`Sitemap: ${origin}${base}/sitemap-index.xml`)) problems.push('robots.txt has no Sitemap line on the canonical host')
+const canonicals = new Set(html.filter((f) => !f.endsWith('/404.html')).map((f) => attr(readFileSync(f, 'utf8'), /<link rel="canonical" href="([^"]+)"/)).filter(Boolean))
+const sitemap = existsSync(join(dist, 'sitemap-0.xml')) ? readFileSync(join(dist, 'sitemap-0.xml'), 'utf8') : ''
+const locs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1])
+if (locs.length !== canonicals.size || locs.some((l) => !canonicals.has(l))) problems.push(`sitemap URLs ${locs.join(' ')} differ from the canonical URLs`)
+const landing = existsSync(join(dist, 'index.html')) ? readFileSync(join(dist, 'index.html'), 'utf8') : ''
+if (!landing.includes('"SoftwareApplication"')) problems.push('landing page has no SoftwareApplication JSON-LD')
+if (!/[Ss]ponsored by <a href="https:\/\/agentgrid\.sh">AgentGrid<\/a>/.test(landing)) problems.push('landing page has no "Sponsored by AgentGrid" link')
+for (const f of html) {
+  if (!/Sponsored by <a href="https:\/\/agentgrid\.sh">AgentGrid<\/a>/.test(readFileSync(f, 'utf8'))) problems.push(`${f.slice(dist.length)}: no sponsor link in the footer`)
+}
+
+if (problems.length) {
+  console.error(problems.map((p) => `check-dist: ${p}`).join('\n'))
+  process.exit(1)
+}
+console.log(`check-dist: ${html.length} pages ok`)
