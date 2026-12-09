@@ -510,8 +510,13 @@ func TestWindowsJoinHelp(t *testing.T) {
 			t.Errorf("Windows join help lacks %q: %q", want, out)
 		}
 	}
-	if strings.Contains(out, "AGENTSMITH_JOIN_TOKEN") {
-		t.Errorf("Windows join help names a token source the Windows join does not take: %q", out)
+	for _, refused := range []string{"[-]", "--name", "--re-enroll", "--json", "AGENTSMITH_JOIN_TOKEN"} {
+		if strings.Contains(out, refused) {
+			t.Errorf("Windows join help lists %q, which the Windows join refuses: %q", refused, out)
+		}
+	}
+	if !strings.Contains(out, "(- | --join-token-file FILE)") {
+		t.Errorf("Windows join help lacks the token-source choice: %q", out)
 	}
 }
 

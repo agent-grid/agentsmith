@@ -50,6 +50,11 @@ var windowsJoin = runtime.GOOS == "windows"
 
 const windowsJoinHelp = "On Windows, run `join URL (- | --join-token-file FILE)` from an elevated PowerShell: it runs `service enroll agent`, which performs the join as the agent account. Run `join --check` as the agent account, not elevated (SPEC §3.6).\n  The join token comes from stdin (-) or --join-token-file (a file only you, SYSTEM and Administrators can access)"
 
+// windowsJoinUsage lists only what the Windows join takes: an elevated
+// join URL goes to service enroll agent (service.windowsJoinArgs), which
+// refuses --name, --re-enroll, --json and a token both on stdin and in a file.
+const windowsJoinUsage = "usage: agentsmith join <server-url> (- | --join-token-file FILE) [--allow-http] | agentsmith join --check <server-url> [--allow-http]"
+
 const joinUsage = "usage: agentsmith join <server-url> [-] [--token-file FILE] [--allow-http] [--name NAME] [--re-enroll] [--json] | agentsmith join --check <server-url> [--allow-http]"
 
 func JoinMain(args []string) error {
@@ -77,7 +82,7 @@ func joinMain(args []string, elevation func() (bool, error)) error {
 func join(ctx context.Context, home string, args []string, std streams) error {
 	if isHelp(args) {
 		if windowsJoin {
-			fmt.Fprintln(std.stdout, strings.ReplaceAll(joinUsage, "--token-file", "--join-token-file")+"\n  "+windowsJoinHelp+".\n  --check prints none, other, enrolled, revoked or unverified and changes nothing.")
+			fmt.Fprintln(std.stdout, windowsJoinUsage+"\n  "+windowsJoinHelp+".\n  --check prints none, other, enrolled, revoked or unverified and changes nothing.")
 		} else {
 			fmt.Fprintln(std.stdout, joinUsage+"\n  The join token comes from stdin (-), --token-file (mode 0600) or AGENTSMITH_JOIN_TOKEN.\n  --check prints none, other, enrolled, revoked or unverified and changes nothing.")
 		}
