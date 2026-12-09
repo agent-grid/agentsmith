@@ -26,7 +26,7 @@ go test -race ./...
 
 ## Ground rules
 
-- **Stdlib first.** Agent Smith is one static binary built without cgo (`CGO_ENABLED=0`) for darwin, linux and windows. Do not add a dependency without agreeing it with a maintainer in an issue first, and check its licence is permissive and compatible with ours (MIT, BSD, ISC or Apache-2.0).
+- **Stdlib first.** Agent Smith is one static binary built without cgo (`CGO_ENABLED=0`) for darwin, linux and windows. Do not add a dependency without agreeing it with a maintainer in an issue first, and check its licence is permissive and compatible with ours (MIT, BSD, ISC or Apache-2.0). After changing dependencies, run `make notices` and commit the updated `THIRD_PARTY_NOTICES.md`.
 - **Contract changes.** `internal/api` is the JSON contract between the agent, the server and the web UI. A change there must update [SPEC.md](SPEC.md) and every consumer in the same pull request.
 - **Treat this repository as public.** Never put secrets, tokens, passwords, hostnames, IP addresses (including Tailscale `100.x` addresses and `*.ts.net` names), MAC addresses, real usernames, home directory paths or `.env` contents in code, tests, fixtures, docs, commit messages, pull request text or screenshots. Use obviously fake values: `example.com`, `build-1`, `acme/web`, `/home/runner`, `asa_TESTTOKEN`.
 - **Never log secrets.** Do not log tokens, the `Authorization` header or request bodies; route logs through `internal/redact`. Files that hold credentials are written `0600`, their directories `0700`.
