@@ -378,6 +378,8 @@ export function view(ctx, d) {
   main.appendChild(ui.pageHead(ctx, 'Jobs', projects.picker(ctx, d.sel), ui.windowPicker(ctx, d.window)));
   const filtered = projects.chip(ctx, d.sel);
   if (filtered) main.appendChild(filtered);
+  const stale = unconfirmedNote(d.items);
+  if (stale) main.appendChild(stale);
 
   if (!d.items.length && !any) {
     refocus = null; // no toolbar on this state
@@ -462,4 +464,19 @@ export function view(ctx, d) {
     }
   };
   paint();
+}
+
+// Open jobs GitHub has not confirmed since its last sync (SPEC.md §3.1): one
+// line over the table saying so, with the latest confirmation; the Overview
+// says why GitHub sync stopped (#303).
+function unconfirmedNote(items) {
+  const open = (items || []).filter(j => j.unconfirmed);
+  if (!open.length) return null;
+  const last = open.reduce((t, j) => (j.confirmed_at && (!t || j.confirmed_at > t) ? j.confirmed_at : t), '');
+  const when = last ? new Date(last).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+  return h('div', { class: 'statusline', role: 'status', 'data-scope': 'jobs-unconfirmed' },
+    pill('warn', `${open.length} open job${open.length === 1 ? '' : 's'} not confirmed`),
+    h('span', null, last ? ` GitHub has not confirmed them since ${when}; they may have finished.` : ' GitHub has never confirmed them.'),
+    h('span', { class: 'spacer' }),
+    kit.action({ label: 'Why? See Overview', href: '#/', small: true }));
 }

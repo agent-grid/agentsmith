@@ -223,9 +223,12 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		if status.LastError != "" {
 			code = syncErrorCode(status.LastError)
 		}
+		if status.PauseReason != "" {
+			code = mcp.SyncErrRateLimited
+		}
 		stale := status.LastSuccessAt == nil || now.Sub(*status.LastSuccessAt) >= attnSyncStale
 		if stale || code == mcp.SyncErrRateLimited || code == mcp.SyncErrPermission || code == mcp.SyncErrAuth {
-			ev := mcp.Evidence{SyncError: code}
+			ev := mcp.Evidence{SyncError: code, PauseReason: status.PauseReason}
 			summary := "GitHub has not been polled successfully yet; job numbers are empty or stale."
 			if status.LastSuccessAt != nil {
 				ev.SinceSuccessS = secondsSince(now, *status.LastSuccessAt)
@@ -233,6 +236,9 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			}
 			if code != "" {
 				summary += " The poller reports " + code + "."
+			}
+			if status.PauseReason != "" && status.NextRetryAt != nil {
+				summary += " " + pauseSentence(status.PauseReason, *status.NextRetryAt, status.RateRemaining)
 			}
 			add(mcp.AttentionItem{ID: mcp.KindGitHubSyncStale, Kind: mcp.KindGitHubSyncStale, Severity: mcp.SeverityWarning,
 				Since: mcp.TimePtr(status.LastSuccessAt), Summary: summary, Evidence: ev,
@@ -563,4 +569,24 @@ func mcpMachineAlert(a api.MachineAlert, runners int, now time.Time) mcp.Attenti
 		it.Evidence.Factor = mcp.PctPtr(a.Factor)
 	}
 	return it
+}
+
+// pauseSentence says why polling is paused and until when, in words the
+// dashboard uses too (SPEC.md §3.1 "Rate limits").
+func pauseSentence(reason string, until time.Time, remaining *int) string {
+	at := until.UTC().Format("15:04") + " UTC"
+	switch reason {
+	case api.GitHubPauseReserve:
+		left := ""
+		if remaining != nil {
+			left = fmt.Sprintf(" (%d left)", *remaining)
+		}
+		return "Polling is paused until " + at + ": GitHub's hourly request limit for the account Agent Smith uses is nearly used up" + left +
+			", and other tools signed in as that account share it."
+	case api.GitHubPauseBudget:
+		return "Polling is paused until " + at + ": Agent Smith used its own hourly GitHub request budget."
+	case api.GitHubPauseRetry:
+		return "Polling is paused until " + at + ": GitHub asked Agent Smith to wait (rate limited)."
+	}
+	return "Polling is paused until " + at + "."
 }

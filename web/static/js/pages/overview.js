@@ -28,6 +28,7 @@ import { alertWords, alertKind } from '../pressure.js';
 import { consentLines } from '../consent.js';
 import { lucide } from '../icons/lucide.js';
 import * as warnings from '../warnings.js';
+import { pauseBanner, pausedUntil, pauseWhy } from '../syncpause.js';
 import { trendSummary, trendChart, trendData, daysBeforeHistory, TREND_SERIES } from '../queuetrend.js';
 
 // The Overview's windows; the server says which it offers now (90d once job
@@ -224,7 +225,8 @@ function attentionItems(d, machines, details, ls) {
     });
   }
   const g = d.github;
-  if (g.configured && g.last_error) {
+  // A pause has its own banner above (pauseBanner), not a failure row.
+  if (g.configured && g.last_error && !pauseWhy(g)) {
     items.push({
       kind: 'fail', what: 'GitHub sync failing', key: 'github-sync-error',
       meta: g.next_retry_at ? `Retry ${clock(g.next_retry_at)}` : null,
@@ -250,7 +252,8 @@ function syncStatus(g) {
     g.next_retry_at ? ['Next retry', clock(g.next_retry_at)] : null,
   ]);
   let state;
-  if (g.last_error) state = pill('fail', 'GitHub sync failing');
+  if (pauseWhy(g)) state = pill('warn', pausedUntil(g), pauseWhy(g));
+  else if (g.last_error) state = pill('fail', 'GitHub sync failing');
   else if (g.next_retry_at) state = pill('warn', `GitHub sync paused until ${clock(g.next_retry_at)}`);
   else if (g.last_success_at) state = h('span', { class: 'pill pass' }, icon('pass'), h('span', { class: 'word' }, 'GitHub synced ', ago(g.last_success_at)));
   else state = pill('queued', 'GitHub not synced yet');
@@ -813,6 +816,8 @@ export function view(ctx, data) {
 
   if (d.github.confirm_pending) main.appendChild(githubConfirmBanner());
   else if (!d.github.configured) main.appendChild(githubBanner());
+  const paused = pauseBanner(d.github);
+  if (paused) main.appendChild(paused);
   if (noRunnersInScope(d)) {
     main.appendChild(h('div', { class: 'statusline', 'data-scope': 'no-runners-in-scope' }, icon('offline'),
       h('span', null, `No runners in ${scopeWords(d.runner_scope)}`)));
@@ -847,7 +852,7 @@ export function view(ctx, data) {
 
   // Live work is the primary table; it ignores the window.
   const liveHead = [h('h2', null, 'Live jobs'),
-    ls.live.length ? h('span', { class: 'muted small' }, `${liveCount(ls.running, ls.capped)} running · ${liveCount(ls.waiting.length, ls.capped)} waiting${ls.unconfirmed ? ` · ${ls.unconfirmed} not confirmed` : ''}${ls.capped ? ` · first ${LIVE_CAP} shown` : ''}`) : null];
+    ls.live.length ? h('span', { class: 'muted small' }, `${liveCount(ls.running, ls.capped)} running · ${liveCount(ls.waiting.length, ls.capped)} waiting${ls.unconfirmed ? ` · ${ls.unconfirmed} not confirmed${pauseWhy(d.github) ? ' (GitHub sync paused)' : ''}` : ''}${ls.capped ? ` · first ${LIVE_CAP} shown` : ''}`) : null];
   main.appendChild(panelWith(liveHead, null,
     ls.live.length ? liveTable(ls.live) : kit.emptyState({ text: 'Nothing running or waiting.', action: { label: 'View jobs', href: '#/jobs', small: true }, inline: true }),
     true));
