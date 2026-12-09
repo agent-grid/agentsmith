@@ -1,7 +1,9 @@
 #!/bin/sh
 # check-workflows-selfhosted.sh [DIR]: fail if any workflow job could run on a
-# GitHub-hosted runner. Agent Smith's own CI runs on our self-hosted runners
-# only (zero GitHub-hosted minutes).
+# GitHub-hosted runner, except the release workflow. Agent Smith's own CI runs
+# on our self-hosted runners only (zero GitHub-hosted CI minutes). release.yml
+# (that exact file name) runs every job on the literal `ubuntu-latest`, so a
+# release never runs on a persistent runner that PR and branch jobs share.
 #
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
@@ -9,7 +11,7 @@
 # or the legacy agentsmith-ci selector. Ordinary test uses general-ci with
 # linux. Ordinary policy and release-snapshot use general-ci, posix and linux,
 # so none of them can land on the macOS runners that share general-ci.
-# Publishing jobs use dedicated release labels.
+# Release jobs use ubuntu-latest, and only in release.yml.
 # The canary can also use quarantine labels or the dispatch label checked by
 # check-workflows-outsiders.sh.
 # GitHub matches labels case-insensitively. Only the three ordinary workflows
@@ -56,11 +58,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 			($list | type) == "!!seq" and ($list | length) == $count
 			and (
 				(($selector | type) == "!!seq" and (
-					($release and (
-						($count == 2 and $labels[0] == "self-hosted" and $labels[1] == "agentsmith-release")
-						or ($count == 1 and ($labels | any_c(test("^(agentsmith-release|release-[a-z0-9]+-[a-z0-9]+)$"))))
-					))
-					or ($canary and $count > 0 and ($labels | all_c(test("^quarantine-.+$") and (contains("${{") | not))))
+					($canary and $count > 0 and ($labels | all_c(test("^quarantine-.+$") and (contains("${{") | not))))
 					or ($canary and .key == "canary" and $count == 2
 						and $labels[0] == "self-hosted" and $list[1] == "${{ inputs.runner_label }}")
 					or (($release | not) and $count == 2
@@ -91,7 +89,8 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 			and ($job.uses == "agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@5137c61f158475ef4e5c117dbefe2f387ee62709")
 			and (($job | keys | length) == 3) and ($job | has("if"))
 			and (($job.with | keys | length) == 1) and ($job.with.lane == .key)) as $valid_call
-		| select((if (.value | has("uses")) then $valid_call else $valid_list end) | not)
+		| ($release and ($selector | type) == "!!str" and ($selector | downcase) == "ubuntu-latest") as $hosted_release
+		| select((if (.value | has("uses")) then $valid_call else ($valid_list or $hosted_release) end) | not)
 		| .key' "$f" 2>&1); then
 		echo "$f: unable to check runs-on: $jobs" >&2
 		bad=1
@@ -108,7 +107,7 @@ if [ "$found" = 0 ]; then
 	exit 2
 fi
 if [ "$bad" = 1 ]; then
-	echo "check-workflows-selfhosted: every job must run on our self-hosted runners (no GitHub-hosted minutes)." >&2
+	echo "check-workflows-selfhosted: every job must run on our self-hosted runners (no GitHub-hosted minutes); only release.yml runs on ubuntu-latest." >&2
 	exit 1
 fi
 echo "check-workflows-selfhosted: ok"

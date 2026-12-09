@@ -68,7 +68,36 @@ expect fail mixed-second-job 'jobs:
     runs-on: [self-hosted, agentsmith-ci]
   b:
     runs-on: ubuntu-latest'
-expect ok release-runner-in-release 'jobs:
+# release.yml, and only that file name, runs on GitHub-hosted ubuntu-latest.
+expect ok release-hosted 'jobs:
+  a:
+    runs-on: ubuntu-latest' release.yml
+expect ok release-hosted-case 'jobs:
+  a:
+    runs-on: Ubuntu-Latest' release.yml
+expect fail release-hosted-list 'jobs:
+  a:
+    runs-on: [ubuntu-latest]' release.yml
+expect fail release-hosted-other-image 'jobs:
+  a:
+    runs-on: ubuntu-24.04' release.yml
+expect fail release-hosted-macos 'jobs:
+  a:
+    runs-on: macos-latest' release.yml
+expect fail release-hosted-expression 'jobs:
+  a:
+    runs-on: ${{ inputs.os }}' release.yml
+for other in ci.yml policy.yml release-check.yml ordinary-ci.yml selfhosted-canary.yml w.yml; do
+	expect fail "hosted-in-$other" 'jobs:
+  a:
+    runs-on: ubuntu-latest' "$other"
+done
+for renamed in release.yaml Release.yml release-v2.yml my-release.yml .release.yml; do
+	expect fail "hosted-renamed-$renamed" 'jobs:
+  a:
+    runs-on: ubuntu-latest' "$renamed"
+done
+expect fail release-runner-in-release 'jobs:
   a:
     runs-on: [self-hosted, agentsmith-release]' release.yml
 expect fail release-runner-elsewhere 'jobs:
@@ -226,9 +255,9 @@ expect_selector fail wrong-group '{group: another-group, labels: [self-hosted, l
 expect_selector fail dynamic-group '{group: "${{ inputs.group }}", labels: [self-hosted, linux, x64]}'
 expect_selector fail extra-group-key '{group: self-hosted-ci, labels: [self-hosted, linux, x64], extra: true}'
 
-expect_selector ok release-legacy-case '[Self-Hosted, AgentSmith-Release]' release.yml
-expect_selector ok release-single '[agentsmith-release]' release.yml
-expect_selector ok release-platform '[Release-Linux-X64]' release.yml
+expect_selector fail release-legacy-case '[Self-Hosted, AgentSmith-Release]' release.yml
+expect_selector fail release-single '[agentsmith-release]' release.yml
+expect_selector fail release-platform '[Release-Linux-X64]' release.yml
 expect_selector fail release-platform-elsewhere '[Release-Linux-X64]' release-check.yml
 expect_selector fail release-platform-alternate-file '[release-linux-x64]' release.yaml
 expect_selector fail release-in-pool '[self-hosted, linux, x64, agentsmith-release]' release.yml
