@@ -58,7 +58,7 @@ Give your agent a shell on the CI machine. Use an admin account, not the one tha
 ```text
 Install Agent Smith on this machine and add it to my fleet at <dashboard-url>.
 Follow https://github.com/agent-grid/agentsmith/blob/main/docs/agents.md step by step.
-Put the runners in a dedicated OS account with no sudo and no GitHub login; only private or internal repos.
+Put the runners in a dedicated OS account with no sudo and no GitHub login; for a public repo, ask me first: fork guard on every self-hosted job, approval for all outside contributors, never approve a fork's run.
 Ask me for the repo, the runner label and the join token file; never put a token on a command line.
 ```
 
@@ -89,20 +89,21 @@ Give a machine a runner from the Overview's **Get started** list, or Repos → *
 
 ## ✨ Features
 
-- Fleet health: machines online, busy or offline, with CPU, memory, load and disk.
-- Every runner on every machine, with live busy state.
-- Jobs from your repos, with the machine that ran them, wait time and duration.
-- Benchmarks: the same job's median time on each machine.
-- Capacity: how many merges a day your fleet can keep up with.
-- Outside minutes: CI time that still ran on GitHub's hosted runners.
-- Runners you set up yourself show up too. Agent Smith never changes them.
+- ⚡ **Bare-metal speed:** jobs run straight on your machines, with no VM or container overhead and warm caches between jobs on the same runner.
+- 🩺 **Fleet health:** machines online, busy or offline, with CPU, memory, load and disk.
+- 🏃 **Every runner:** on every machine, with live busy state.
+- 📋 **Jobs:** from your repos, with the machine that ran them, wait time and duration.
+- ⏱️ **Benchmarks:** the same job's median time on each machine.
+- 📈 **Capacity:** how many merges a day your fleet can keep up with.
+- 💸 **Outside minutes:** CI time that still ran on GitHub's hosted runners.
+- 👀 **Your own runners:** runners you set up yourself show up too; Agent Smith never changes them.
 
 ## 🔒 Security
 
-- **Your network.** The dashboard listens on localhost unless you say otherwise. Keep it on a private network.
-- **Encrypted traffic.** Beyond localhost it needs HTTPS, or a private encrypted network such as Tailscale.
-- **Private repos only.** A runner runs any code a workflow gives it. On a public repo, a stranger's pull request can be that workflow.
-- **A separate account per repo.** Run each repo's runners under their own OS user, with no sudo.
+- 🌐 **Your network.** The dashboard listens on localhost unless you say otherwise. Keep it on a private network.
+- 🔐 **Encrypted traffic.** Beyond localhost it needs HTTPS, or a private encrypted network such as Tailscale.
+- 🛡️ **Public repos need care.** The flip side of bare-metal speed: no sandbox, so a runner runs any code a workflow gives it, including a fork's pull request on a public repo. The dashboard won't add runners to a public repo. Attaching your own? Skip fork pull requests in self-hosted jobs, require approval for all outside contributors, and never approve a fork's run ([fleet setup](docs/fleet-setup.md#4-lessons-learned)).
+- 👤 **A separate account per repo.** Run each repo's runners under their own OS user, with no sudo.
 
 The full model and its known limits: [Security model](docs/setup.md#security-model).
 
