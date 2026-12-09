@@ -7,13 +7,14 @@
 #
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
-# CI jobs may use Linux x64 in self-hosted-ci (optionally with one size)
-# or the legacy agentsmith-ci selector. Ordinary test uses general-ci with
-# linux. Ordinary policy and release-snapshot use general-ci, posix and linux,
-# so none of them can land on the macOS runners that share general-ci.
-# Release jobs use ubuntu-latest, and only in release.yml.
-# GitHub matches labels case-insensitively. Only the three ordinary workflows
-# may call the reviewed commit, with their matching lane and no secrets.
+# Jobs may use Linux x64 in self-hosted-ci (optionally with one size) or the
+# legacy agentsmith-ci selector. In ci.yml, job test uses self-hosted-ci with
+# exactly general-ci and linux, and jobs policy and release-snapshot use
+# exactly general-ci, posix and linux, so none of them can land on the macOS
+# runners that share general-ci. Release jobs use ubuntu-latest, and only in
+# release.yml. GitHub matches labels case-insensitively. A reusable workflow
+# call (a job with `uses:`) is refused in every workflow: it would run on
+# whatever runner the called workflow picks.
 #
 # This is a cost and hygiene guard, not a security boundary: a PR can edit
 # it. Set YQ to a yq binary to skip the download.
@@ -47,9 +48,8 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| [$list | select(type == "!!seq") | .[] | select(type == "!!str") | downcase] as $labels
 		| ($labels | length) as $count
 		| (strenv(WORKFLOW_FILE) == "release.yml") as $release
-		| ((strenv(WORKFLOW_FILE) == "ci.yml" or strenv(WORKFLOW_FILE) == "ordinary-ci.yml")
-			and .key == "test") as $general_test
-		| (strenv(WORKFLOW_FILE) == "ordinary-ci.yml"
+		| (strenv(WORKFLOW_FILE) == "ci.yml" and .key == "test") as $general_test
+		| (strenv(WORKFLOW_FILE) == "ci.yml"
 			and (.key == "policy" or .key == "release-snapshot")) as $posix_job
 		| (
 			($list | type) == "!!seq" and ($list | length) == $count
@@ -75,23 +75,15 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 					)
 				))
 		) as $valid_list
-		| ((strenv(WORKFLOW_FILE) == "ci.yml" and .key == "test")
-			or (strenv(WORKFLOW_FILE) == "policy.yml" and .key == "policy")
-			or (strenv(WORKFLOW_FILE) == "release-check.yml" and .key == "release-snapshot")) as $ordinary_caller
-		| .value as $job
-		| ($ordinary_caller
-			and ($job.uses == "agent-grid/agentsmith/.github/workflows/ordinary-ci.yml@5137c61f158475ef4e5c117dbefe2f387ee62709")
-			and (($job | keys | length) == 3) and ($job | has("if"))
-			and (($job.with | keys | length) == 1) and ($job.with.lane == .key)) as $valid_call
 		| ($release and ($selector | type) == "!!str" and ($selector | downcase) == "ubuntu-latest") as $hosted_release
-		| select((if (.value | has("uses")) then $valid_call else ($valid_list or $hosted_release) end) | not)
+		| select(((.value | has("uses") | not) and ($valid_list or $hosted_release)) | not)
 		| .key' "$f" 2>&1); then
 		echo "$f: unable to check runs-on: $jobs" >&2
 		bad=1
 		continue
 	fi
 	for j in $jobs; do
-		echo "$f: job $j must use an approved selector or the pinned ordinary workflow for this job" >&2
+		echo "$f: job $j must use an approved runs-on selector for this job (reusable workflow calls are refused)" >&2
 		bad=1
 	done
 done
