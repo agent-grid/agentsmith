@@ -34,36 +34,17 @@ A runner is GitHub's program that picks up your CI jobs and runs them.
 
 ## ⚡ Quickstart
 
-**1. Install the dashboard.** On a Mac or Linux machine, paste into a terminal:
+1. **Install the dashboard** on a Mac or Linux machine. It needs root or sudo, and [Tailscale](https://tailscale.com) connected; it checks both first and says what to fix.
 
-```sh
-curl --proto '=https' -fsSL \
-  https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh \
-  | sh -s -- --server
-```
+   ```sh
+   curl --proto '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh -s -- --server
+   ```
 
-Prefer to build it yourself? [Build from source](#build-from-source).
+   It prints the dashboard URL and the admin password. **Save the password:** it's shown only during the install and can't be read back later.
+2. **Connect GitHub:** open the dashboard, sign in, click **Connect GitHub** and tick your repos.
+3. **Add a machine:** Machines → **Add machine**, then paste the command it shows on the new machine. Windows is in preview, not yet verified on a fresh machine ([#324](https://github.com/agent-grid/agentsmith/issues/324)).
 
-It checks the machine first (root or sudo, and [Tailscale](https://tailscale.com) connected) and says what to fix if something is missing. It ends with:
-
-```text
-Done. The Agent Smith dashboard is running.
-
-  Dashboard:  http://dash.example.com:7878
-  Password:   (the admin password)
-
-Next: open the dashboard, sign in, and click Connect GitHub.
-```
-
-Save the admin password. It's shown when it's created and again at the end, and it isn't stored anywhere you can read it back.
-
-**2. Connect GitHub.** Open the dashboard, sign in, click **Connect GitHub** and tick your repos.
-
-**3. Add a machine.** Machines → **Add machine**, then paste the command it shows on the new machine.
-
-- Give it a runner from the Overview's **Get started** list, or Repos → **Run this repo on my fleet**.
-- Choose **Role label** `size-s` for the example below.
-- Windows install: preview, not yet verified on a fresh machine ([#324](https://github.com/agent-grid/agentsmith/issues/324)).
+Building from source instead? See [Build from source](#build-from-source).
 
 ## 🤖 For AI agents
 
@@ -85,6 +66,8 @@ The [agent runbook](docs/agents.md) has every step. It also ships as a skill in 
 </details>
 
 ## 🔁 Switch a workflow
+
+Give a machine a runner from the Overview's **Get started** list, or Repos → **Run this repo on my fleet**. Choose **Role label** `size-s` for the example below.
 
 `runs-on` is the line in a workflow file that picks where a job runs. Point it at your runners:
 
