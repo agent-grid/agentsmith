@@ -23,4 +23,3 @@ To add a machine to a fleet, follow docs/agents.md.
 
 - [SPEC.md](https://github.com/agent-grid/agentsmith/blob/main/SPEC.md): v0 specification: scope, API contract, metric definitions, security model
 - [Packaging](https://github.com/agent-grid/agentsmith/blob/main/packaging/README.md): release packaging
-- [Canary workflow](https://github.com/agent-grid/agentsmith/blob/main/.github/workflows/selfhosted-canary.yml): manual workflow for a dedicated ordinary runner with a unique `canary-*` label

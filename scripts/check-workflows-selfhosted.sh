@@ -12,8 +12,6 @@
 # linux. Ordinary policy and release-snapshot use general-ci, posix and linux,
 # so none of them can land on the macOS runners that share general-ci.
 # Release jobs use ubuntu-latest, and only in release.yml.
-# The canary can also use quarantine labels or the dispatch label checked by
-# check-workflows-outsiders.sh.
 # GitHub matches labels case-insensitively. Only the three ordinary workflows
 # may call the reviewed commit, with their matching lane and no secrets.
 #
@@ -49,7 +47,6 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| [$list | select(type == "!!seq") | .[] | select(type == "!!str") | downcase] as $labels
 		| ($labels | length) as $count
 		| (strenv(WORKFLOW_FILE) == "release.yml") as $release
-		| (strenv(WORKFLOW_FILE) == "selfhosted-canary.yml") as $canary
 		| ((strenv(WORKFLOW_FILE) == "ci.yml" or strenv(WORKFLOW_FILE) == "ordinary-ci.yml")
 			and .key == "test") as $general_test
 		| (strenv(WORKFLOW_FILE) == "ordinary-ci.yml"
@@ -58,10 +55,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 			($list | type) == "!!seq" and ($list | length) == $count
 			and (
 				(($selector | type) == "!!seq" and (
-					($canary and $count > 0 and ($labels | all_c(test("^quarantine-.+$") and (contains("${{") | not))))
-					or ($canary and .key == "canary" and $count == 2
-						and $labels[0] == "self-hosted" and $list[1] == "${{ inputs.runner_label }}")
-					or (($release | not) and $count == 2
+					(($release | not) and $count == 2
 						and $labels[0] == "self-hosted" and $labels[1] == "agentsmith-ci")
 				))
 				or (($release | not) and ($selector | type) == "!!map"

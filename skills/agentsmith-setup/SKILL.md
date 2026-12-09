@@ -15,7 +15,7 @@ This needs Agent Smith with non-interactive setup (`--json`, `--token-file`, `in
 
 ## Two places
 
-- **Admin side** (trusted): the user's workstation, or an admin account on the CI machine that runs no jobs. It holds `gh` with repo admin rights and passwordless or interactive `sudo` (interactive: sudo asks for a password and you have a terminal to type it). It runs the repo checks, the tokens, root installs, the canary and the workflow PRs. With neither, ask the user to run the `sudo` lines.
+- **Admin side** (trusted): the user's workstation, or an admin account on the CI machine that runs no jobs. It holds `gh` with repo admin rights and passwordless or interactive `sudo` (interactive: sudo asks for a password and you have a terminal to type it). It runs the repo checks, the tokens, root installs, the runner checks and the workflow PRs. With neither, ask the user to run the `sudo` lines.
 - **Runner account** (runs every CI job): a dedicated OS account such as `ci-web`, one per repo or trust level. It holds no `gh` or PAT login, no SSH keys to other hosts, no agent credentials, no sudo rules and no admin group. It runs `join`, `runner add`, `status` and `doctor`. From an admin account on the same machine, reach it with `sudo -iu ci-web`; from elsewhere, with `ssh -a ci-web@build-1` (no agent forwarding).
 
 ## Hard rules
@@ -337,25 +337,7 @@ If Linux says to run `installdependencies.sh`, install the libraries with the OS
 
 ## 6. Verify a job ran [admin]
 
-For this check, use a dedicated ordinary runner with a unique neutral role such as `canary-build-1` in the creation command in step 3 or 5. Have the fleet owner [verify exactly one match](../../docs/agents.md#6-check-the-runner), including organization runners. Add `.github/workflows/selfhosted-canary.yml` from the Agent Smith repo to the default branch of `acme/web` by PR (ask first). Saved dispatches still use `runner_label` and need a `canary-*` value without privileged or quarantine terms. Then dispatch it and follow exactly that run:
-
-```sh
-REPO=acme/web
-BRANCH=$(gh repo view "$REPO" --json defaultBranchRef --jq .defaultBranchRef.name) &&
-if RUN_ID=$(gh api -X POST "repos/$REPO/actions/workflows/selfhosted-canary.yml/dispatches" \
-     -f ref="$BRANCH" -f "inputs[runner_label]=canary-build-1" -F return_run_details=true --jq '.workflow_run_id // empty'); then
-  if [ -n "$RUN_ID" ]; then
-    gh run watch "$RUN_ID" --repo "$REPO" --exit-status &&
-      gh run view "$RUN_ID" --repo "$REPO" --log | grep 'canary ok'
-  else
-    echo "dispatched, but no run id returned: open the run you started in the Actions tab"; false
-  fi
-else
-  echo "dispatch failed: read the error, and check the Actions tab before dispatching again"; false
-fi
-```
-
-Never dispatch twice. If no ID came back, pick the run you started in the Actions tab and `gh run watch <id> --repo acme/web --exit-status` it. You are done when `gh run watch` exits 0 and the log shows `canary ok`.
+Check that the machine shows Online on the dashboard's Machines page and picks up the next job that targets its labels (after step 7, the next run of the job you moved).
 
 ## 7. Switch runs-on [admin]
 
