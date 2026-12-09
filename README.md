@@ -133,7 +133,7 @@ The [agent runbook](docs/agents.md) has every step. It also ships as a skill in 
 
 ## 🤝 Contributing and security
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). To report a vulnerability, use the repository's **Security** tab → **Report a vulnerability**; details in [SECURITY.md](SECURITY.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md). To report a vulnerability, use the repository's **Security** tab → **Report a vulnerability**; details in [SECURITY.md](SECURITY.md).
 
 ---
 

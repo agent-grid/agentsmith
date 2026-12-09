@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for helping. Read [SPEC.md](SPEC.md) first: it is the source of truth for scope, API and security model, and [AGENTS.md](AGENTS.md) lists the rules every change follows.
+Thank you for helping. Everyone who takes part follows our [Code of Conduct](CODE_OF_CONDUCT.md). Read [SPEC.md](SPEC.md) first: it is the source of truth for scope, API and security model, and [AGENTS.md](AGENTS.md) lists the rules every change follows.
 
 ## Pull requests from outside the project
 
