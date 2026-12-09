@@ -6,6 +6,8 @@
 
 <p align="center">Hosted CI such as Blacksmith bills by the minute. Agent Smith is free: you already own the hardware.</p>
 
+> **Status: v0, early.** Agent Smith is young software: it works on a real fleet, but expect rough edges and changes to flags and the API between releases. Bug reports are welcome.
+
 ## 🕶️ What it is
 
 One open-source binary, `agentsmith`, puts runners on your machines and shows them all on one dashboard.
@@ -68,6 +70,19 @@ Every runner Agent Smith adds gets `self-hosted`, its OS and its CPU type, plus 
 
 For a separate lane, set another role under Add machine → Options → **Role label** (`ci` by default), for example `size-m`. Then use `runs-on: [self-hosted, linux, x64, size-m]`.
 
+## 🛠️ Build from source
+
+You need `git`, `make` and the Go version in [`go.mod`](go.mod). No C compiler: the binary is built without cgo.
+
+```sh
+git clone https://github.com/agent-grid/agentsmith && cd agentsmith
+make build          # bin/agentsmith for this machine
+make lint test      # gofmt, go vet, go test -race
+make dist           # standalone binaries for macOS, Linux and Windows, plus checksums.txt, in dist/
+```
+
+Or directly: `CGO_ENABLED=0 go build -o bin/agentsmith ./cmd/agentsmith`.
+
 ## ✨ Features
 
 - Fleet health: machines online, busy or offline, with CPU, memory, load and disk.
@@ -113,6 +128,10 @@ The [agent runbook](docs/agents.md) has every step. It also ships as a skill in 
 [`llms.txt`](llms.txt) indexes the docs.
 
 </details>
+
+## 🤝 Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). To report a vulnerability, use the repository's **Security** tab → **Report a vulnerability**; details in [SECURITY.md](SECURITY.md).
 
 ---
 
