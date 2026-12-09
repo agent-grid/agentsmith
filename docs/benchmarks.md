@@ -25,7 +25,7 @@ Run time excludes queue time. Only successful runs are counted, and re-run copie
 **What this shows:**
 
 - **A warm cache is the big win.** A self-hosted runner keeps its Go build and module caches between jobs, while a fresh hosted VM starts with empty caches. For the release build that meant about 27 seconds instead of about 3 minutes.
-- **The test suite runs at roughly the same speed.** The closest runs in time, on GitHub-hosted 2 vCPU and on a self-hosted 8 vCPU VM, are within about 15% of each other. Our self-hosted Linux runners are slower here because they share their hosts with another team's CI.
+- **The test suite was not faster on self-hosted runners.** The closest runs in time, on GitHub-hosted 2 vCPU and on a self-hosted 8 vCPU VM, are close, with the VM about 13% slower at the median and 21% at p90. Our self-hosted Linux runners were slower still, likely because they share their hosts with another team's CI.
 
 **Caveats:**
 
@@ -51,19 +51,20 @@ Agent Smith records every job our runners take. We counted the minutes our own f
 | 2026-12-07 | 6,096 (5,716) |
 | 2026-12-08 | 12,317 (11,495) |
 
-That is an average of 5,847 a day over the last 7 full days, and 4,150 a day over the 20.1 days of job records we have (2026-11-19 to 2026-12-09). The most recent full day ran 12,317.
+That is an average of 5,847 a day over the last 7 full days, and 4,159 a day over the 20.1 days of job records we have (2026-11-19 to 2026-12-09). The most recent full day ran 12,317.
 
-**Prices.** Our CI needed 4-vCPU runners on the hosted provider we used before, and our own runners each get roughly 2 to 4 vCPU. So the main comparison uses GitHub's 4-core prices for Linux ($0.012 per minute) and Windows ($0.022). macOS uses its standard rate ($0.062). The 2-core prices (Linux $0.006, Windows $0.010) give a lower bound. All prices are from [GitHub's Actions runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing), checked on 2026-12-09.
+**Prices.** Our CI needed 4-vCPU runners on the hosted provider we used before. Our own runners land in the same range: each 8-vCPU Linux VM runs 2 to 4 runners at once, so a busy runner gets roughly 2 to 4 vCPU. So the main comparison uses GitHub's 4-core prices for Linux ($0.012 per minute) and Windows ($0.022). macOS uses its standard rate ($0.062). The 2-core prices (Linux $0.006, Windows $0.010) give a lower bound. All prices are from [GitHub's Actions runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing), checked on 2026-12-09. Each cell is rounded to the dollar on its own, so a total can differ from the sum of its parts by $1.
 
 | Per month | Cloud Linux + Windows VMs | Mac mini | Whole fleet, each OS at its rate | Whole fleet, every minute at the Linux rate |
 |---|---|---|---|---|
-| 4-core prices, 20-day average | $719 | $4,042 (macOS rate) or $782 (Linux 4-core rate) | $4,761 | $1,497 |
-| 4-core prices, last 7 days | $1,325 | $4,098 or $793 | $5,422 | $2,105 |
-| 4-core prices, at 2026-12-08's 12,317 a day | $3,061 | $7,645 or $1,480 | $10,706 | $4,434 |
+| 4-core prices, 20-day average | $719 | $4,042 (macOS rate) or $782 (Linux 4-core rate) | $4,762 | $1,497 |
+| 4-core prices, last 7 days | $1,325 | $4,097 or $793 | $5,422 | $2,105 |
+| 4-core prices, at the busiest day's rate (2026-12-08, 12,317 minutes) | $2,974 | $7,645 or $1,480 | $10,618 | $4,434 |
 | 2-core prices (lower bound), 20-day average | $359 | $4,042 or $391 | $4,402 | $749 |
-| 2-core prices (lower bound), last 7 days | $661 | $4,098 or $397 | $4,759 | $1,052 |
-| **What we paid before**, on a hosted provider at 4 vCPU | | | **over $1,000** | |
+| 2-core prices (lower bound), last 7 days | $661 | $4,097 or $396 | $4,758 | $1,052 |
 | **What our fleet costs** (list price) | **$640** | **about $25** | **about $665** | **about $665** |
+
+Before we built our fleet, we paid **over $1,000 a month** for CI on a hosted provider at 4 vCPU.
 
 ### What the fleet costs
 
@@ -74,7 +75,7 @@ Our fleet is 3 cloud Linux VMs (8 vCPU / 32 GB each), 1 cloud Windows VM (4 vCPU
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/benchmarks/fleet-cost-vs-hosted.dark.svg">
-  <img src="images/benchmarks/fleet-cost-vs-hosted.light.svg" alt="Bar chart per machine class, per month, over the last 7 days at GitHub 4-core prices: the rented cloud Linux and Windows VMs cost $640 for minutes worth $1,325; the owned Mac mini costs about $25 for minutes worth $793 at Linux 4-core rates or $4,098 at macOS rates.">
+  <img src="images/benchmarks/fleet-cost-vs-hosted.light.svg" alt="Bar chart per machine class, per month, over the last 7 days at GitHub 4-core prices: the rented cloud Linux and Windows VMs cost $640 for minutes worth $1,325; the owned Mac mini costs about $25 for minutes worth $793 at Linux 4-core rates or $4,097 at macOS rates.">
 </picture>
 
 > 💡 **Tip:** startup cloud credit programs (Azure, AWS, Google Cloud) can cover cloud VMs at first; our cloud VMs run on credits today. Owned hardware is still the better long-term deal.
@@ -82,7 +83,7 @@ Our fleet is 3 cloud Linux VMs (8 vCPU / 32 GB each), 1 cloud Windows VM (4 vCPU
 **What this shows:**
 
 - **The whole fleet costs about $665 a month.** Over the last 7 days it ran minutes worth $2,105 a month at the conservative Linux 4-core rate, and $5,422 with each OS at its own rate. Before, we paid over $1,000 a month on a hosted provider.
-- **Owning hardware gives by far the best value.** The one Mac mini, about $25 a month, ran minutes worth $793 to $4,098 a month at hosted prices.
+- **Owning hardware gives by far the best value.** The one Mac mini, about $25 a month, ran minutes worth $793 to $4,097 a month at hosted prices.
 
 **Caveats:**
 

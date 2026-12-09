@@ -22,7 +22,7 @@
 
 - **We paid over $1,000 a month for CI** on 4-vCPU hosted runners.
 - **AI agents open pull requests around the clock,** so CI minutes climb without anyone noticing. We now run up to about 12,000 CI minutes a day.
-- **Our fleet costs about $665 a month at list price:** 3 cloud Linux VMs, 1 cloud Windows VM and 1 owned Mac mini. Over the last week it ran minutes worth $2,100+ a month at GitHub's 4-core list prices.
+- **Our fleet costs about $665 a month at list price:** 3 cloud Linux VMs, 1 cloud Windows VM and 1 owned Mac mini. Over the last week it ran minutes worth $2,100+ a month even with every minute at GitHub's Linux 4-core list price.
 - **The one Mac mini, about $25 a month, does the most.**
 
 > 💡 **Tip:** startup cloud credit programs (Azure, AWS, Google Cloud) can cover cloud VMs at first; ours run on credits today. Owned hardware is still the better long-term deal.
@@ -101,7 +101,7 @@ Give a machine a runner from the Overview's **Get started** list, or Repos → *
 
 ## ✨ Features
 
-- ⚡ **Warm and ready:** jobs run straight on your machines; caches and toolchains stay warm between jobs, with no VM boot ([see what we measured](docs/benchmarks.md))
+- ⚡ **Warm and ready:** jobs run straight on your machines; caches and toolchains stay warm between jobs, with no VM boot ([see what we measured](docs/benchmarks.md)).
 - 🩺 **Fleet health:** machines online, busy or offline, with CPU, memory, load and disk.
 - 🏃 **Every runner:** on every machine, with live busy state.
 - 📋 **Jobs:** from your repos, with the machine that ran them, wait time and duration.
@@ -129,6 +129,7 @@ Read them on the website: **[agent-grid.github.io/agentsmith](https://agent-grid
 - [Set up your runner fleet](https://agent-grid.github.io/agentsmith/docs/fleet-setup): one pool, labels, when to add a lane, and lessons learned.
 - [SPEC](SPEC.md): scope, API and security model, in full.
 - [Full setup and reference](https://agent-grid.github.io/agentsmith/docs/setup): every step and flag, and the CLI.
+- [Benchmarks](https://agent-grid.github.io/agentsmith/docs/benchmarks): what we've measured so far, and what CI would cost on GitHub-hosted runners.
 
 ## 🤝 Contributing and security
 
