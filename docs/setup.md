@@ -268,7 +268,7 @@ Use Windows 11 or Windows Server 2022 or later and an elevated 64-bit Windows Po
 ```powershell
 $exe = Join-Path $env:ProgramFiles 'agentsmith\agentsmith.exe'
 & $exe service install agent --user ci-agent
-& $exe join 'https://dash.example.com' - --token-file '<private-token-file>'
+& $exe join 'https://dash.example.com' --join-token-file '<private-token-file>'
 & $exe service status agent
 ```
 

@@ -94,3 +94,35 @@ func TestEnrollRestartsARunningAgentWhenEnrollmentFails(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsJoinArgs(t *testing.T) {
+	for _, tt := range []struct {
+		args []string
+		want []string
+		err  string
+	}{
+		{args: []string{"https://dash.example.com", "-"}, want: []string{"--join", "https://dash.example.com"}},
+		{args: []string{"https://dash.example.com", "-", "--allow-http"}, want: []string{"--join", "https://dash.example.com", "--allow-http"}},
+		{args: []string{"https://dash.example.com", "--join-token-file", `C:\t\token`}, want: []string{"--join", "https://dash.example.com", "--join-token-file", `C:\t\token`}},
+		{args: []string{"https://dash.example.com", "--token-file", `C:\t\token`}, want: []string{"--join", "https://dash.example.com", "--join-token-file", `C:\t\token`}},
+		{args: []string{"https://dash.example.com", "-", "--join-token-file", "f"}, err: "once"},
+		{args: []string{"https://dash.example.com"}, err: "usage"},
+		{args: []string{"https://dash.example.com", "--join-token-file"}, err: "needs a private file"},
+		{args: []string{"https://dash.example.com", "-", "--re-enroll"}, err: "no --re-enroll"},
+		{args: []string{"https://dash.example.com", "asa_TESTTOKEN"}, err: "unsupported"},
+	} {
+		got, err := windowsJoinArgs(tt.args)
+		if tt.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tt.err) || cliutil.Code(err) != cliutil.Usage {
+				t.Errorf("%q: err %v, want %q", tt.args, err, tt.err)
+			}
+			if err != nil && strings.Contains(err.Error(), "asa_TESTTOKEN") {
+				t.Errorf("%q: the error echoes a token", tt.args)
+			}
+			continue
+		}
+		if err != nil || !slices.Equal(got, tt.want) {
+			t.Errorf("%q: %q, %v; want %q", tt.args, got, err, tt.want)
+		}
+	}
+}

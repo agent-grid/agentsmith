@@ -40,13 +40,15 @@ const (
 var FindHome = config.Home
 
 // windowsJoin selects the Windows form of join: the --join-token-file
-// spelling and its help. Run as the agent account and not elevated, join
-// writes the agent state through the verified handles of the Windows trust
-// walk; an elevated join is refused before the home is located (joinMain)
-// until the service routes it over the admin pipe (SPEC.md §3.6).
+// spelling and its help. On Windows an elevated `join URL (- |
+// --join-token-file FILE)` never reaches this code: it runs `service enroll
+// agent` (service.JoinWindowsAgent), whose join runs here as the agent
+// account, writing the agent state through the verified handles of the
+// Windows trust walk (#232). An elevated `join --check` is refused before the
+// home is located (joinMain): run it as the agent account (SPEC.md §3.6).
 var windowsJoin = runtime.GOOS == "windows"
 
-const windowsJoinHelp = "On Windows, run join as the agent account, not elevated (SPEC §3.6).\n  The join token comes from stdin (-), --join-token-file (a file only you, SYSTEM and Administrators can access) or AGENTSMITH_JOIN_TOKEN"
+const windowsJoinHelp = "On Windows, run `join URL (- | --join-token-file FILE)` from an elevated PowerShell: it runs `service enroll agent`, which performs the join as the agent account. Run `join --check` as the agent account, not elevated (SPEC §3.6).\n  The join token comes from stdin (-) or --join-token-file (a file only you, SYSTEM and Administrators can access)"
 
 const joinUsage = "usage: agentsmith join <server-url> [-] [--token-file FILE] [--allow-http] [--name NAME] [--re-enroll] [--json] | agentsmith join --check <server-url> [--allow-http]"
 

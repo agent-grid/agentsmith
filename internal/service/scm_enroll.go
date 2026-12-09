@@ -3,6 +3,8 @@ package service
 import (
 	"errors"
 	"fmt"
+
+	"github.com/agent-grid/agentsmith/internal/cliutil"
 )
 
 // ErrEnrolledElsewhere means the agent is already enrolled with another
@@ -69,4 +71,41 @@ func enrollAndStart(service scmEnrollControl, enroll func() error) error {
 		return err
 	}
 	return enrollResult
+}
+
+const windowsJoinUsage = "usage: agentsmith join URL - [--allow-http] | agentsmith join URL --join-token-file FILE [--allow-http]"
+
+// windowsJoinArgs maps the elevated Windows `join` arguments to those of
+// `service enroll agent`. The token file's spelling is --join-token-file;
+// --token-file is accepted as an alias for now. The token itself never
+// appears in the arguments.
+func windowsJoinArgs(args []string) ([]string, error) {
+	if len(args) < 2 || args[0] == "" || args[0][0] == '-' {
+		return nil, cliutil.Usagef("%s", windowsJoinUsage)
+	}
+	out := []string{"--join", args[0]}
+	stdin, file := false, false
+	for i := 1; i < len(args); i++ {
+		switch args[i] {
+		case "-":
+			stdin = true
+		case "--join-token-file", "--token-file":
+			if i+1 == len(args) {
+				return nil, cliutil.Usagef("%s needs a private file", args[i])
+			}
+			i++
+			file = true
+			out = append(out, "--join-token-file", args[i])
+		case "--allow-http":
+			out = append(out, args[i])
+		case "--re-enroll":
+			return nil, cliutil.Usagef("%s", windowsEnrolledElsewhere)
+		default:
+			return nil, cliutil.Usagef("unsupported Windows join option; %s", windowsJoinUsage)
+		}
+	}
+	if stdin == file {
+		return nil, cliutil.Usagef("give the join token once, on stdin (-) or with --join-token-file; %s", windowsJoinUsage)
+	}
+	return out, nil
 }

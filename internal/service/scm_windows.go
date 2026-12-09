@@ -181,26 +181,13 @@ func lockSCMInstaller() (func(), error) {
 
 // JoinWindowsAgent sends enrollment to the registered agent account through
 // the SCM bootstrap. It never writes agent state from the elevated CLI.
+// JoinWindowsAgent is the elevated `join URL (- | --join-token-file FILE)`
+// on Windows: it runs `service enroll agent`, whose join runs as the agent
+// account.
 func JoinWindowsAgent(args []string) error {
-	if len(args) < 2 || args[1] != "-" {
-		return cliutil.Usagef("usage: agentsmith join URL - [--allow-http] | agentsmith join URL - --token-file FILE")
-	}
-	transformed := []string{"--join", args[0]}
-	for i := 2; i < len(args); i++ {
-		switch args[i] {
-		case "--token-file":
-			if i+1 == len(args) {
-				return cliutil.Usagef("--token-file needs a private file")
-			}
-			i++
-			transformed = append(transformed, "--join-token-file", args[i])
-		case "--allow-http":
-			transformed = append(transformed, args[i])
-		case "--re-enroll":
-			return cliutil.Usagef("%s", windowsEnrolledElsewhere)
-		default:
-			return cliutil.Usagef("unsupported Windows join option")
-		}
+	transformed, err := windowsJoinArgs(args)
+	if err != nil {
+		return err
 	}
 	return windowsService("enroll", "agent", transformed)
 }
