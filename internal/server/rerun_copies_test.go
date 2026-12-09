@@ -366,3 +366,38 @@ func TestRerunCopiesBusiestJobLatestRun(t *testing.T) {
 		t.Fatalf("busiest = %+v, want Deploy from run 50 with labels [self-hosted new]", b)
 	}
 }
+
+// A skipped job never held a runner, so it doesn't weigh in the busiest job
+// either. report-failure is skipped in each of four runs; test runs in only
+// three of them but never skipped. With skipped rows report-failure (4 rows)
+// would beat test (3); counted, test wins.
+func TestBusiestJobSkipsSkipped(t *testing.T) {
+	s := jobTestServer(t, true)
+	ctx := t.Context()
+	now := s.Now()
+	at := func(t time.Time, s int) *time.Time { v := t.Add(time.Duration(s) * time.Second); return &v }
+	for i := range 4 {
+		c := now.Add(-time.Duration(4-i) * time.Hour)
+		run := github.Run{ID: int64(60 + i), Name: "CI", Branch: "main", Event: "pull_request", Created: c, Updated: c.Add(5 * time.Minute),
+			Status: "completed", Conclusion: "success", Attempt: 1}
+		jobs := []github.Job{{ID: int64(600 + 10*i), Attempt: 1, Name: "report-failure", Created: c, Status: "completed",
+			Conclusion: "skipped", Started: at(c, 0), Completed: at(c, 0)}}
+		if i > 0 {
+			jobs = append(jobs, github.Job{ID: int64(601 + 10*i), Attempt: 1, Name: "test", Created: c, Status: "completed",
+				Conclusion: "success", Labels: []string{"self-hosted"}, Started: at(c, 10), Completed: at(c, 70)})
+		}
+		if err := s.Store.UpsertPollRun(ctx, "acme/web", run); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Store.SavePollJobs(ctx, "acme/web", run, jobs, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := s.Store.BusiestJob(ctx, "acme/web", now.Add(-24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b == nil || b.Workflow != "CI" || b.Job != "test" {
+		t.Fatalf("busiest = %+v, want CI / test", b)
+	}
+}
