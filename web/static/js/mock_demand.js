@@ -54,6 +54,8 @@ export function mockDemand(jobs, from, now, online) {
     seen[wd][d.getUTCHours()]++;
     if (max === null || n > max) { max = n; maxAt = n > 0 ? d.toISOString() : null; }
   }
+  // One hour's count per slot (the window is at most 7 days); averaged
+  // only if a window ever spans a slot twice, as on the server.
   const grid = sums.map((row, d) => row.map((v, h) => (seen[d][h] ? v / seen[d][h] : null)));
   const [hp50, hp90] = pcts(hourly, 0.5, 0.9);
 
@@ -72,19 +74,31 @@ export function mockDemand(jobs, from, now, online) {
 
   const buckets = [...EDGES, null].map(le => ({ le_s: le, jobs: 0, runner_s: 0 }));
   const days = new Map();
-  for (let d = Math.floor(from / DAY) * DAY; d <= now; d += DAY) {
+  for (let d = Math.floor(from / DAY) * DAY; d < now; d += DAY) { // no date for a midnight end
     const day = { date: dateOf(d), jobs: 0, runner_hours: 0, slot_hours: null };
     if (d < from || d + DAY > now) day.partial = true;
     days.set(day.date, day);
   }
   const groups = new Map(), durations = [];
+  // Runner-hours used per date: each run's time inside the window, by the
+  // running rule, so running jobs and jobs from before the window count.
+  for (const r of runs) {
+    if (r.stop === null) continue;
+    let lo = Math.max(r.start, from);
+    const hi = Math.min(r.stop, now);
+    while (lo < hi) {
+      const cut = Math.min(hi, Math.floor(lo / DAY) * DAY + DAY);
+      const day = days.get(dateOf(lo));
+      if (day) day.runner_hours += (cut - lo) / HOUR;
+      lo = cut;
+    }
+  }
   for (const r of begun) {
     const day = days.get(dateOf(r.start));
-    day.jobs++;
+    if (day) day.jobs++;
     const s = r.j.completed_at ? r.j.duration_s : null;
     if (typeof s !== 'number') continue;
     durations.push(s);
-    day.runner_hours += s / 3600;
     const i = EDGES.findIndex(e => s <= e);
     const b = buckets[i < 0 ? EDGES.length : i];
     b.jobs++; b.runner_s += s;

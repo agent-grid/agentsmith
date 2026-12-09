@@ -28,7 +28,7 @@ const DEFINITIONS = [
   'Size is runner time per job (completed − started): Agent Smith records no per-job CPU or memory.',
   'Fleet jobs only. Jobs no runner picked up are left out: GitHub stamps a start time on jobs cancelled while queued.',
   'Jobs started in the window count in jobs/hour, duration and per day. Jobs running at once also counts jobs that started earlier and were still running.',
-  'A running job counts toward jobs running at once, not toward duration; one GitHub has not confirmed counts until it last confirmed it. Hours and weekdays are UTC.',
+  'A running job counts toward jobs running at once and runner-hours used, not toward duration; one GitHub has not confirmed counts until it last confirmed it. Hours and weekdays are UTC.',
 ];
 
 function summary(parts) {
@@ -71,31 +71,32 @@ function statRow(d, win, right) {
   });
 }
 
-// The heatmap's key: its scale with numbers (0 to the busiest cell, in
-// rising strength of the one hue) and the no-data swatch, so neither the
-// theme nor colour alone carries the reading.
+// The heatmap's key, so neither the theme nor colour alone carries the
+// reading: 0 is the grey track a 0-job cell uses, then the one hue rising
+// to the busiest cell, with numbers; and the dashed no-full-hour cell.
 function heatKey(maxV) {
   const steps = [0.15, 0.36, 0.58, 0.79, 1].map(o => h('i', { class: 'heat-step', style: `opacity:${o}` }));
   return h('span', { class: 'legend heat-key' },
-    maxV > 0 ? h('span', null, h('span', { class: 'mono' }, '0'), h('span', { class: 'heat-scale', 'aria-hidden': 'true' }, steps), h('span', { class: 'mono' }, n1(maxV)), ' jobs') : null,
-    h('span', null, h('i', { class: 'swatch nodata-cell' }), 'not in window'));
+    maxV > 0 ? h('span', null, h('span', { class: 'mono' }, '0'), h('span', { class: 'heat-scale', 'aria-hidden': 'true' }, h('i', { class: 'heat-zero' }), steps),
+      h('span', { class: 'mono' }, n1(maxV)), ' jobs') : null,
+    h('span', null, h('i', { class: 'swatch nodata-cell' }), 'no full hour'));
 }
 
-function heatCard(d, average) {
+// Jobs started in each UTC hour over (at most) one week: each cell is one
+// hour's count, never an average (SPEC §6).
+function heatCard(d) {
   const g = d.hour_of_week;
   const vals = g.flat().filter(isNum);
   const maxV = Math.max(0, ...vals);
-  const cell = v => (isNum(v) ? n1(v) : 'not in window');
-  const what = average ? 'Average jobs started in each UTC hour' : 'Jobs started in each UTC hour';
+  const what = 'Jobs started in each UTC hour (one week)';
   return chartCard('Jobs started by hour and weekday', {
-    summaryLine: summary([h('span', null, what), average ? null : h('span', { class: 'muted' }, 'under 7 days each cell is one hour\'s count, not an average'),
+    summaryLine: summary([h('span', null, what), h('span', { class: 'muted' }, 'each cell is one hour\'s count, not an average'),
       vals.length ? null : h('span', { class: 'muted' }, 'needs a full hour')].filter(Boolean)),
-    legendItems: null,
     extraRight: heatKey(maxV),
     rows: DAYS.map((day, i) => ({ day, v: g[i] })),
     cols: [{ label: 'Day', cell: r => r.day }, ...HOURS.map((hr, j) => ({ label: hr, num: true, cell: r => (isNum(r.v[j]) ? n1(r.v[j]) : kit.dash()) }))],
-    render: (b, tip) => heatmap(b, g, { rows: DAYS, cols: HOURS, label: `${what} by weekday`, onHover: tip }),
-    tipFor: (i, j) => `${DAYS[i]} ${HOURS[j]}:00–${HOURS[(j + 1) % 24]}:00 UTC  ${isNum(g[i][j]) ? `${n1(g[i][j])} jobs started${average ? ' on average' : ''}` : cell(g[i][j])}`,
+    render: (b, tip) => heatmap(b, g, { rows: DAYS, cols: HOURS, label: `${what}, by weekday`, onHover: tip }),
+    tipFor: (i, j) => `${DAYS[i]} ${HOURS[j]}:00–${HOURS[(j + 1) % 24]}:00 UTC  ${isNum(g[i][j]) ? `${n1(g[i][j])} jobs started` : 'no full hour in the window'}`,
   });
 }
 
@@ -180,7 +181,7 @@ export function appendDemand(main, c, { win, words, right, onWider }) {
     main.appendChild(ui.panel(`Demand · ${words}`, kit.emptyState({ text: `No fleet jobs in the ${words}.`, action: act, inline: true }), { right }));
     return;
   }
-  const cards = [heatCard(d, win === '7d'), concurrencyCard(d, c.fleet && c.fleet.runners_online_avg), durationCard(d), daysCard(d)];
+  const cards = [heatCard(d), concurrencyCard(d, c.fleet && c.fleet.runners_online_avg), durationCard(d), daysCard(d)];
   main.append(
     statRow(d, words, right),
     h('p', { class: 'demand-note' }, 'Size is runner time per job; no per-job CPU or memory is recorded. Jobs no runner picked up are left out.'),

@@ -81,8 +81,9 @@ func TestDemandPopulation(t *testing.T) {
 	if got := d.Concurrency.MinutesAt; !slices.Equal(got, []int{90, 31}) {
 		t.Fatalf("minutes_at %v, want [90 31]", got)
 	}
-	if d.Duration.P50S != nil || len(d.Workflows) != 0 || d.Days[0].Jobs != 1 || d.Days[0].RunnerHours != 0 {
-		t.Fatalf("running job in duration: %+v", d)
+	// Not in duration, but its 30 min so far are runner time used.
+	if d.Duration.P50S != nil || len(d.Workflows) != 0 || d.Days[0].Jobs != 1 || d.Days[0].RunnerHours != 0.5 {
+		t.Fatalf("running job: duration %v, days %+v", d.Duration.P50S, d.Days)
 	}
 }
 
@@ -199,7 +200,8 @@ func TestDemandHourOfWeekPartialWeeks(t *testing.T) {
 	if *d.PerHour.Max != 2 || !d.PerHour.MaxAt.Equal(from.Add(9*time.Hour)) || *d.PerHour.P50 != 0 {
 		t.Errorf("per_hour %+v", d.PerHour)
 	}
-	if len(d.Days) != 11 || d.Days[0].Date != "2026-01-05" || d.Days[0].Jobs != 2 || d.Days[0].SlotHours != nil {
+	// The window ends on midnight: no empty date for the instant it ends.
+	if len(d.Days) != 10 || d.Days[0].Date != "2026-01-05" || d.Days[9].Date != "2026-01-14" || d.Days[9].Partial || d.Days[0].Jobs != 2 || d.Days[0].SlotHours != nil {
 		t.Errorf("days %+v", d.Days)
 	}
 
@@ -278,6 +280,8 @@ func TestDemandDays(t *testing.T) {
 		sample("build-1", demandMonday.Add(50*time.Hour), &zero, 1800),
 		// No runner counts: not a slot sample.
 		{JobSample: store.JobSample{MachineID: "build-2", T: demandMonday.Add(26 * time.Hour)}, RunnerSeconds: 900},
+		// Drained throughout (no span): covers nothing.
+		sample("build-2", demandMonday.Add(27*time.Hour), &online, 0),
 	}
 	d := Demand([]store.JobRecord{demandJob(from.Add(time.Hour), 60)}, samples, from, end)
 	if len(d.Days) != 3 || !d.Days[0].Partial || d.Days[1].Partial || !d.Days[2].Partial {
@@ -294,6 +298,31 @@ func TestDemandDays(t *testing.T) {
 	}
 	d = Demand([]store.JobRecord{demandJob(from.Add(time.Hour), 60)}, samples[4:], from, end)
 	if d.Days[1].SlotHours != nil {
-		t.Fatalf("no runner counts gave slot hours %v", *d.Days[1].SlotHours)
+		t.Fatalf("no runner counts or a drained sample gave slot hours %v", *d.Days[1].SlotHours)
+	}
+}
+
+// days[].runner_hours is the time fleet jobs ran inside the window on each
+// date, by the running rule: running jobs and jobs from before the window
+// count, clipped; a gone or never-confirmed job adds nothing.
+func TestDemandDaysRunnerHours(t *testing.T) {
+	from, end := demandMonday.Add(23*time.Hour), demandMonday.Add(25*time.Hour) // Mon 23:00 to Tue 01:00
+	gone := demandJob(from.Add(10*time.Minute), -1)
+	gone.Status, gone.Conclusion = "completed", "gone"
+	jobs := []store.JobRecord{
+		demandJob(from.Add(-30*time.Minute), 3600), // 30 min inside, on Monday
+		demandJob(from.Add(45*time.Minute), 30*60), // 15 min Monday, 15 min Tuesday
+		demandJob(end.Add(-30*time.Minute), -1),    // running: 30 min on Tuesday
+		gone,
+	}
+	d := Demand(jobs, nil, from, end)
+	if len(d.Days) != 2 {
+		t.Fatalf("days %+v", d.Days)
+	}
+	if mon, tue := d.Days[0].RunnerHours, d.Days[1].RunnerHours; mon != 0.75 || tue != 0.75 {
+		t.Fatalf("runner hours Mon %v Tue %v, want 0.75 and 0.75", mon, tue)
+	}
+	if d.Days[0].Jobs != 2 || d.Days[1].Jobs != 1 || d.Jobs != 3 {
+		t.Fatalf("jobs started: %+v", d.Days)
 	}
 }

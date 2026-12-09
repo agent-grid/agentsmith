@@ -1271,7 +1271,8 @@ type Capacity struct {
 	Project *CapacityProject `json:"project,omitempty"`
 	// Demand is how many fleet jobs arrive and how long they hold a runner,
 	// fleet-wide, over the effective window; absent when no fleet job
-	// started in it (SPEC.md §6 "Job demand").
+	// started in or ran during it, so jobs can be 0 (SPEC.md §6 "Job
+	// demand").
 	Demand *JobDemand `json:"demand,omitempty"`
 }
 
@@ -1284,10 +1285,11 @@ type Capacity struct {
 type JobDemand struct {
 	Jobs    int           `json:"jobs"` // started in the window
 	PerHour DemandPerHour `json:"per_hour"`
-	// HourOfWeek[d][h]: average jobs started in UTC weekday d (0 = Monday)
-	// and hour h, over the full hours of the window that fall on that slot;
-	// null where none does (never occurred is not 0 jobs). Under 7 days a
-	// slot occurs at most once, so its value is that hour's count.
+	// HourOfWeek[d][h]: jobs started in the full UTC hour of weekday d
+	// (0 = Monday) and hour h; null where the window holds no full hour on
+	// that slot (not 0, an hour with no job). The window is at most 7 days,
+	// so a slot occurs at most once and a cell is one hour's count; were it
+	// to span a slot more than once, the count would be averaged.
 	HourOfWeek  [7][24]*float64   `json:"hour_of_week"`
 	Concurrency DemandConcurrency `json:"concurrency"`
 	Duration    DemandDuration    `json:"duration"`
@@ -1305,11 +1307,12 @@ type DemandPerHour struct {
 }
 
 // DemandConcurrency: fleet jobs running at the start of each minute of the
-// window, over [started_at, end): end is completed_at; for an unconfirmed
-// open job, confirmed_at (none: not counted); a job GitHub no longer has
-// (completed without completed_at, "gone") is not counted; a job still
-// running runs to the window's end, inclusive. Jobs that started before the
-// window count from its start.
+// window. A job runs over [started_at, stop): stop is completed_at; for an
+// unconfirmed open job, confirmed_at (none: it never runs); a job GitHub no
+// longer has (completed without completed_at, "gone") never runs; for a job
+// still running, stop is just after the window's end, so it runs at its
+// last minute.
+// Jobs that started before the window count from its start.
 type DemandConcurrency struct {
 	P50 *float64 `json:"p50"`
 	P90 *float64 `json:"p90"`
@@ -1353,10 +1356,13 @@ type DemandWorkflow struct {
 	P99S              *float64 `json:"p99_s"`
 }
 
-// DemandDay: jobs started on a UTC date and their runner time, against the
-// online runner-hours machine samples saw that date (null: no sample with
-// runner counts; 0: samples saw no runner online). Partial: the window
-// covers only part of the date (its first and last).
+// DemandDay: for each UTC date the window overlaps, jobs started on it and
+// the runner time fleet jobs ran on it inside the window (by the
+// DemandConcurrency rule: running jobs and jobs from before the window
+// count), against the online runner-hours machine samples saw that date
+// (null: no sample with runner counts covers it, drained-throughout samples
+// cover nothing; 0: samples saw no runner online). Partial: the window
+// covers only part of the date.
 type DemandDay struct {
 	Date        string   `json:"date"` // YYYY-MM-DD
 	Jobs        int      `json:"jobs"`

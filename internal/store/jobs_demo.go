@@ -402,6 +402,11 @@ func (s *Store) RefreshJobDemo(ctx context.Context, now time.Time) error {
 		return err
 	}
 	defer stmt.Close()
+	// Busy flags from the running jobs first, so each live sample's busy
+	// count, and the CPU that follows it, match the demo jobs.
+	if _, err := tx.ExecContext(ctx, demoBusySQL); err != nil {
+		return err
+	}
 	for i, m := range demoMachines {
 		if !m.online {
 			continue
@@ -417,8 +422,11 @@ func (s *Store) RefreshJobDemo(ctx context.Context, now time.Time) error {
 		if n == 0 {
 			continue
 		}
-		// Busy is rewritten from the running jobs by syncDemoBusy below.
-		if err := writeDemoSample(ctx, stmt, i, now, 0); err != nil {
+		var busy int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM runners WHERE machine_id=? AND busy`, m.name).Scan(&busy); err != nil {
+			return err
+		}
+		if err := writeDemoSample(ctx, stmt, i, now, min(busy, m.runners)); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE runners SET last_seen_at=? WHERE machine_id=?`, now.Unix(), m.name); err != nil {

@@ -216,32 +216,60 @@ func demandDurations(out *api.JobDemand, runs []demandRun, from, end time.Time) 
 	}
 }
 
-// demandDays fills days: jobs started per UTC date, their runner time, and
-// the online runner-hours of the window's clipped samples. A sample covers
-// the RunnerSeconds before its time, so one that spans midnight is split
-// across both dates.
+// eachDay calls fn with each UTC-day piece of [lo, hi): the piece's start
+// and its length in seconds.
+func eachDay(lo, hi time.Time, fn func(at time.Time, seconds float64)) {
+	for lo.Before(hi) {
+		cut := lo.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+		if cut.After(hi) {
+			cut = hi
+		}
+		fn(lo, cut.Sub(lo).Seconds())
+		lo = cut
+	}
+}
+
+// demandDays fills days for each UTC date that overlaps the window: jobs
+// started on it; runner_hours, the time fleet jobs ran on it inside the
+// window, by the running rule (so running jobs and jobs that started
+// before the window count, as in concurrency); and the online runner-hours
+// of the window's clipped samples. A sample covers the RunnerSeconds before
+// its time, split at midnight; one with no span (drained throughout, or
+// the window's first) covers nothing, so a date only such samples touch has
+// null slot_hours.
 func demandDays(out *api.JobDemand, runs []demandRun, samples []WeightedSample, from, end time.Time) {
 	const day = 24 * time.Hour
 	key := func(t time.Time) string { return t.UTC().Format(time.DateOnly) }
 	days := make(map[string]*api.DemandDay)
-	for d := from.UTC().Truncate(day); !d.After(end); d = d.Add(day) {
+	for d := from.UTC().Truncate(day); d.Before(end); d = d.Add(day) {
 		days[key(d)] = &api.DemandDay{Date: key(d), Partial: d.Before(from) || d.Add(day).After(end)}
 	}
 	for _, r := range runs {
-		if !r.started {
+		if dd := days[key(r.start)]; r.started && dd != nil {
+			dd.Jobs++
+		}
+		if r.stop == nil {
 			continue
 		}
-		dd := days[key(r.start)]
-		dd.Jobs++
-		if r.duration != nil {
-			dd.RunnerHours += *r.duration / 3600
+		lo, hi := r.start, *r.stop
+		if lo.Before(from) {
+			lo = from
 		}
+		if hi.After(end) {
+			hi = end
+		}
+		eachDay(lo, hi, func(at time.Time, seconds float64) {
+			if dd := days[key(at)]; dd != nil {
+				dd.RunnerHours += seconds / 3600
+			}
+		})
 	}
 	for _, s := range samples {
 		if s.Online == nil || s.Busy == nil {
 			continue
 		}
-		add := func(at time.Time, seconds float64) {
+		hi := s.T.UTC()
+		eachDay(hi.Add(-time.Duration(s.RunnerSeconds*float64(time.Second))), hi, func(at time.Time, seconds float64) {
 			if dd := days[key(at)]; dd != nil {
 				v := float64(*s.Online) * seconds / 3600
 				if dd.SlotHours != nil {
@@ -249,20 +277,7 @@ func demandDays(out *api.JobDemand, runs []demandRun, samples []WeightedSample, 
 				}
 				dd.SlotHours = &v
 			}
-		}
-		hi := s.T.UTC()
-		lo := hi.Add(-time.Duration(s.RunnerSeconds * float64(time.Second)))
-		if !lo.Before(hi) {
-			add(hi, 0) // a sample with no span still says runners were sampled
-		}
-		for lo.Before(hi) {
-			cut := lo.Truncate(day).Add(day)
-			if cut.After(hi) {
-				cut = hi
-			}
-			add(lo, cut.Sub(lo).Seconds())
-			lo = cut
-		}
+		})
 	}
 	for _, dd := range days {
 		out.Days = append(out.Days, *dd)

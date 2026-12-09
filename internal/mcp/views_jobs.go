@@ -236,8 +236,8 @@ type CapacityDemand struct {
 	DurationP99S   *int64      `json:"duration_p99_s,omitempty"`
 }
 
-// DemandSlot is the UTC weekday and hour with the most jobs started on
-// average.
+// DemandSlot is the UTC weekday and hour with the most jobs started:
+// one hour's count, since the window is at most 7 days.
 type DemandSlot struct {
 	Weekday string `json:"weekday"` // Mon … Sun
 	Hour    int    `json:"hour"`
@@ -592,7 +592,7 @@ var CapacitySchema = Obj(map[string]Schema{
 		"jobs_per_hour_max": Int("Most jobs started in one full UTC hour."),
 		"busiest_hour_of_week": Obj(map[string]Schema{
 			"weekday": Enum("UTC weekday.", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"), "hour": Int("UTC hour, 0-23."),
-			"jobs": Num("Average jobs started in that hour; a single count under 7 days."),
+			"jobs": Num("Jobs started in that one hour (the window is at most 7 days, so each weekday-hour occurs once)."),
 		}, "weekday", "hour", "jobs"),
 		"concurrency_p50": Num("Median fleet jobs running at the start of a minute."),
 		"concurrency_p99": Num("99th percentile of fleet jobs running at the start of a minute."),
