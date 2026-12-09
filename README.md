@@ -150,6 +150,8 @@ make dist           # dist/: binaries for macOS, Linux and Windows (amd64, arm64
 
 Or directly: `CGO_ENABLED=0 go build -o bin/agentsmith ./cmd/agentsmith`.
 
+To install the dashboard from your build, see [Install from source](docs/setup.md#install-from-source).
+
 ---
 
 MIT. See [LICENSE](LICENSE); third-party licences are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Bundled fonts are under the [SIL Open Font License](web/static/brand/fonts).
