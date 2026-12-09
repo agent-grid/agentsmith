@@ -20,7 +20,7 @@ builds:
     # version `make dist` stamps for a clean checkout.
     ldflags:
       - -s -w -X github.com/agent-grid/agentsmith/internal/api.Version={{ .Summary }}
-    goos: [darwin, linux]
+    goos: [darwin, linux, windows]
     goarch: [amd64, arm64]
     # Fails the release before anything is published when a binary was built
     # with a Go toolchain older than the pin in go.mod.
@@ -41,6 +41,9 @@ archives:
   - id: tarballs
     ids: [agentsmith]
     formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
       - LICENSE
@@ -48,11 +51,12 @@ archives:
 
 checksum:
   # "<sha256>  <file>" lines, the format install.sh verifies against. Covers
-  # every artifact, plus install.sh, which is attached as a release extra.
+  # every artifact, plus the release installers.
   name_template: checksums.txt
   algorithm: sha256
   extra_files:
     - glob: ./scripts/install.sh
+    - glob: ./scripts/install.ps1
 
 nfpms:
   - id: packages
@@ -95,6 +99,7 @@ release:
   prerelease: auto
   extra_files:
     - glob: ./scripts/install.sh
+    - glob: ./scripts/install.ps1
 
 changelog:
   use: git

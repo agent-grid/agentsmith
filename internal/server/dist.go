@@ -21,12 +21,19 @@ import (
 	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
-// distTargets are the four binaries a dist/ can hold, in manifest order.
+// distTargets are the six binaries a dist/ can hold, in manifest order.
 var distTargets = []struct{ os, arch string }{
 	{"darwin", "amd64"}, {"darwin", "arm64"}, {"linux", "amd64"}, {"linux", "arm64"},
+	{"windows", "amd64"}, {"windows", "arm64"},
 }
 
-func binaryName(goos, goarch string) string { return "agentsmith-" + goos + "-" + goarch }
+func binaryName(goos, goarch string) string {
+	name := "agentsmith-" + goos + "-" + goarch
+	if goos == "windows" {
+		name += ".exe"
+	}
+	return name
+}
 
 // installerLevelRE is the installer-level marker line; level 2 adds
 // --upgrade. It must appear in the first installerMarkerLines lines.
@@ -220,17 +227,25 @@ func (s *Server) buildManifest(selfSHA, ownTarget string) api.Manifest {
 	var files []api.ManifestFile
 	for _, t := range distTargets {
 		name := binaryName(t.os, t.arch)
+		// The Windows binaries were added after the Unix release format
+		// was fixed, and the server never runs on Windows. A Windows binary
+		// that cannot be verified is left out of the manifest, so Windows
+		// installs and upgrades refuse it, but it does not withdraw the
+		// verified Unix binaries that Unix upgrades depend on.
+		isolated := t.os == "windows"
 		sum, size, ok := s.hashDist(name)
 		if !ok {
 			// An absent target is left out; a present file that cannot be
 			// read under the /dl rules is not servable either.
-			if _, err := os.Lstat(s.distDir() + "/" + name); err == nil {
+			if _, err := os.Lstat(s.distDir() + "/" + name); err == nil && !isolated {
 				consistent = false
 			}
 			continue
 		}
 		if sums[name] == "" || sums[name] != sum {
-			consistent = false
+			if !isolated {
+				consistent = false
+			}
 			continue
 		}
 		files = append(files, api.ManifestFile{Name: name, SHA256: sum, Size: size})
@@ -297,7 +312,7 @@ func (s *Server) release() api.Release {
 	for _, f := range m.Files {
 		rest := strings.TrimPrefix(f.Name, "agentsmith-")
 		goos, goarch, _ := strings.Cut(rest, "-")
-		out.Targets = append(out.Targets, goos+"/"+goarch)
+		out.Targets = append(out.Targets, goos+"/"+strings.TrimSuffix(goarch, ".exe"))
 	}
 	if m.Dist == api.DistCurrent && m.Installer == api.InstallerOK && safeForQuotes(s.Cfg.PublicURL) {
 		out.UpgradeCommand = upgradeCommand(s.Cfg.PublicURL)

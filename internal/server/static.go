@@ -22,8 +22,8 @@ import (
 const baseURLMarker = "@@BASE_URL@@"
 
 // distNameRE is what /dl serves from <data-dir>/dist, exactly as `make dist`
-// writes it: the four binaries, checksums.txt and the raw install.sh.
-var distNameRE = regexp.MustCompile(`^(agentsmith-(darwin|linux)-(amd64|arm64)|checksums\.txt|install\.sh)$`)
+// writes it: the six binaries, checksums.txt and the raw installers.
+var distNameRE = regexp.MustCompile(`^(agentsmith-(darwin|linux)-(amd64|arm64)|agentsmith-windows-(amd64|arm64)\.exe|checksums\.txt|install\.(sh|ps1))$`)
 
 // uiFS is the embedded UI rooted at web/static.
 var uiFS = func() fs.FS {
@@ -93,33 +93,59 @@ func renderInstallScript(script []byte, publicURL string) ([]byte, error) {
 	return bytes.Join(lines, []byte("\n")), nil
 }
 
-// handleInstallScript: GET /install.sh.
+// renderPowerShellInstaller keeps line 2 a comment so the param block
+// remains the first executable statement when PowerShell runs the file.
+func renderPowerShellInstaller(script []byte, publicURL string) ([]byte, error) {
+	if strings.ContainsAny(publicURL, "'\\\n\r") {
+		return nil, errUnsafePublicURL
+	}
+	lines := bytes.SplitN(script, []byte("\n"), 3)
+	if len(lines) != 3 || strings.TrimSuffix(string(lines[1]), "\r") != "# "+baseURLMarker {
+		return nil, errors.New("missing line 2 installer marker")
+	}
+	lines[1] = []byte("# AGENTSMITH_BASE_URL='" + publicURL + "/dl'")
+	return bytes.Join(lines, []byte("\n")), nil
+}
+
+// handleInstallScript: GET /install.sh or /install.ps1.
 func (s *Server) handleInstallScript(w http.ResponseWriter, r *http.Request) {
-	f, _, err := s.openDist("install.sh")
+	name, contentType, render := "install.sh", "text/x-shellscript; charset=utf-8", renderInstallScript
+	if r.URL.Path == "/install.ps1" {
+		if s.Cfg.plainHTTPPublic() && !s.Cfg.PlainHTTPOK {
+			http.Error(w, "install.ps1 requires HTTPS or an approved encrypted overlay", http.StatusForbidden)
+			return
+		}
+		name, contentType, render = "install.ps1", "text/plain; charset=utf-8", renderPowerShellInstaller
+	}
+	f, _, err := s.openDist(name)
 	var b []byte
 	if err == nil {
-		b, err = io.ReadAll(io.LimitReader(f, 1<<20))
+		const maxInstallerSize = 1 << 20
+		b, err = io.ReadAll(io.LimitReader(f, maxInstallerSize+1))
 		f.Close()
+		if err == nil && len(b) > maxInstallerSize {
+			err = errors.New("installer exceeds the size limit")
+		}
 	}
 	if err != nil {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte("install.sh is not available on this server yet.\n" +
+		_, _ = w.Write([]byte(name + " is not available on this server yet.\n" +
 			"On the server: run `make dist` (or unpack a release) and copy dist/ into the server's data dir as dist/.\n"))
 		return
 	}
-	script, err := renderInstallScript(b, s.Cfg.PublicURL)
+	script, err := render(b, s.Cfg.PublicURL)
 	if err != nil {
-		s.Log.Error("refusing to serve install.sh", "err", err)
-		http.Error(w, "install.sh is not served: the server's public_url is not safe to embed in a shell script; fix it in server.json", http.StatusInternalServerError)
+		s.Log.Error("refusing to serve installer", "name", name, "err", err)
+		http.Error(w, name+" is not served: check the installer and the server's public_url", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
+	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "no-cache")
-	http.ServeContent(w, r, "install.sh", time.Time{}, bytes.NewReader(script))
+	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(script))
 }
 
-// handleDownload: GET /dl/{name}. Only the four binaries and checksums.txt.
+// handleDownload: GET /dl/{name}. Binaries, checksums and raw installers.
 func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !distNameRE.MatchString(name) {
@@ -134,7 +160,7 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 	ct := "application/octet-stream"
 	switch name {
-	case "checksums.txt":
+	case "checksums.txt", "install.ps1":
 		ct = "text/plain; charset=utf-8"
 	case "install.sh":
 		ct = "text/x-shellscript; charset=utf-8"

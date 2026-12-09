@@ -1390,6 +1390,7 @@ upgrade_agent() {
 server_account=agentsmith-server
 server_home_default=/var/lib/agentsmith-server
 dist_files="agentsmith-darwin-amd64 agentsmith-darwin-arm64 agentsmith-linux-amd64 agentsmith-linux-arm64 checksums.txt install.sh"
+windows_dist_files="agentsmith-windows-amd64.exe agentsmith-windows-arm64.exe install.ps1"
 
 # dist_entry_ok PATH: owned by root or $invoker, not writable by group or
 # others (sticky gives no exemption), and no ACL entry that lets another
@@ -2181,7 +2182,16 @@ main() {
 
 	if [ "$mode" = server ]; then
 		# The rest of the release, for the machines that join, checked the
-		# same way, all before anything on this machine changes.
+		# same way, all before anything on this machine changes. Older
+		# releases can omit the Windows files. Validate any listed asset.
+		for f in $windows_dist_files; do
+			if awk -v name="$f" '$2 == name || $2 == "*" name { found = 1 } END { exit !found }' "$tmp_dir/checksums.txt"; then
+				if [ -n "$from_dist" ]; then
+					dist_entry_ok "$from_dist/$f" || die "--from-dist: unsafe Windows distribution file $f"
+				fi
+				dist_files="$dist_files $f"
+			fi
+		done
 		for f in $dist_files; do
 			case "$f" in
 			"$asset" | checksums.txt) ;;

@@ -19,6 +19,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/platform"
 	"github.com/agent-grid/agentsmith/internal/runner"
+	"github.com/agent-grid/agentsmith/internal/service"
 	"github.com/agent-grid/agentsmith/internal/stats"
 )
 
@@ -39,13 +40,15 @@ const (
 var FindHome = config.Home
 
 // windowsJoin selects the Windows form of join: the --join-token-file
-// spelling and its help. Run as the agent account and not elevated, join
-// writes the agent state through the verified handles of the Windows trust
-// walk; an elevated join is refused before the home is located (joinMain)
-// until the service routes it over the admin pipe (SPEC.md §3.6).
+// spelling and its help. On Windows an elevated `join URL (- |
+// --join-token-file FILE)` never reaches this code: it runs `service enroll
+// agent` (service.JoinWindowsAgent), whose join runs here as the agent
+// account, writing the agent state through the verified handles of the
+// Windows trust walk (#232). An elevated `join --check` is refused before the
+// home is located (joinMain): run it as the agent account (SPEC.md §3.6).
 var windowsJoin = runtime.GOOS == "windows"
 
-const windowsJoinHelp = "On Windows, run join as the agent account, not elevated (SPEC §3.6).\n  The join token comes from stdin (-), --join-token-file (a file only you, SYSTEM and Administrators can access) or AGENTSMITH_JOIN_TOKEN"
+const windowsJoinHelp = "On Windows, run `join URL (- | --join-token-file FILE)` from an elevated PowerShell: it runs `service enroll agent`, which performs the join as the agent account. Run `join --check` as the agent account, not elevated (SPEC §3.6).\n  The join token comes from stdin (-) or --join-token-file (a file only you, SYSTEM and Administrators can access)"
 
 const joinUsage = "usage: agentsmith join <server-url> [-] [--token-file FILE] [--allow-http] [--name NAME] [--re-enroll] [--json] | agentsmith join --check <server-url> [--allow-http]"
 
@@ -166,7 +169,7 @@ func join(ctx context.Context, home string, args []string, std streams) error {
 		case EnrollUnverified:
 			return errors.New("this machine is enrolled with this server, but the server cannot check its credential (it predates the check); nothing changed. To enroll again under a new identity, run join with --re-enroll")
 		case EnrollOther:
-			return errors.New("this machine is enrolled with another server; nothing changed. To move it, run join with --re-enroll")
+			return fmt.Errorf("%w; nothing changed. To move it, run join with --re-enroll", service.ErrEnrolledElsewhere)
 		}
 	}
 
@@ -232,7 +235,9 @@ func join(ctx context.Context, home string, args []string, std streams) error {
 	var runnerErr error
 	if response.Provision != nil {
 		p := response.Provision
-		if !p.ExpiresAt.IsZero() && time.Now().After(p.ExpiresAt) {
+		if std.observeOnly {
+			runnerErr = service.ErrWindowsManagedRunnersDisabled
+		} else if !p.ExpiresAt.IsZero() && time.Now().After(p.ExpiresAt) {
 			runnerErr = errors.New("enrolled, but the runner registration token expired; add the runner with `agentsmith runner add --repo " + p.Repo + " --token -`")
 		} else {
 			result.Runners, runnerErr = runner.Add(ctx, home, p.RunnerSpec, nil, p.RegistrationToken, "", log)
