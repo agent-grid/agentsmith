@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -342,6 +343,48 @@ func TestAdminListCarriesOrderNames(t *testing.T) {
 	printTable(&out, []Local{{Root: "/runners/linux-x64-1", RunnerState: api.RunnerState{Name: "linux-x64-1", Managed: true}}}, listed.Orders)
 	if !strings.Contains(out.String(), "managed (order)") {
 		t.Fatalf("table = %q", out.String())
+	}
+}
+
+// A slow scan (one that ignores ctx, too) falls back to agent.json after
+// the bound instead of holding the one-client pipe.
+func TestAdminListBoundedScan(t *testing.T) {
+	f := newAdminFixture(t)
+	defer func(old time.Duration) { listTimeout = old }(listTimeout)
+	listTimeout = 50 * time.Millisecond
+	release := make(chan struct{})
+	defer close(release)
+	start := time.Now()
+	listed, err := localRunners(context.Background(), f.home, func(context.Context) ([]Process, error) {
+		<-release
+		return nil, nil
+	})
+	if err != nil || !listed.NoDiscovery || len(listed.Runners) != 1 || time.Since(start) > 5*time.Second {
+		t.Fatalf("listed = %+v, %v after %v", listed, err, time.Since(start))
+	}
+}
+
+// Invalid input exits 2; a refusal or an agent-side failure exits 1.
+func TestAdminReplyExitCodes(t *testing.T) {
+	for _, c := range []struct {
+		reply adminReply
+		code  int
+	}{
+		{adminReply{Error: "observe ROOT must be an absolute, clean path", Usage: true}, cliutil.Usage},
+		{adminReply{Error: errAdminNotPermitted.Error()}, cliutil.Failure},
+		{adminReply{Error: "the agent could not list its runners"}, cliutil.Failure},
+	} {
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			_, _ = readLine(server, maxAdminRequest)
+			_ = writeLine(server, c.reply)
+		}()
+		_, err := exchangeAdmin(client, adminRequest{Op: adminList})
+		client.Close()
+		if cliutil.Code(err) != c.code {
+			t.Errorf("%q: exit %d, want %d", c.reply.Error, cliutil.Code(err), c.code)
+		}
 	}
 }
 
