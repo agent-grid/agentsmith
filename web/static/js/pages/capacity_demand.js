@@ -9,7 +9,9 @@ import * as kit from '../kit/index.js';
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const HOURS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'));
-const n1 = v => (isNum(v) ? fmtNum(v, Math.abs(v) >= 100 ? 0 : 1) : '–');
+// One number format for the whole section: whole numbers from 10 up, one
+// decimal below (8.0, 10, 11).
+const n1 = v => (isNum(v) ? fmtNum(v, Math.abs(v) >= 10 ? 0 : 1) : '–');
 const dur = v => (isNum(v) ? fmtDur(v) : '–');
 const pctOf = (v, total) => (total > 0 ? (100 * v) / total : 0);
 const mins = s => `${s / 60}m`;
@@ -29,13 +31,15 @@ function summary(parts) {
 }
 const fact = (label, value) => h('span', null, `${label} `, h('span', { class: 'mono' }, value));
 
-// One chart card: summary, chart, tip line and data table.
+// One chart card: summary, chart, tip line and data table. panel.draw()
+// renders the chart once the card is in the page, so it measures the card's
+// real width (as Overview's charts do); a resize redraws it (chartSlot).
 function chartCard(title, { summaryLine, legendItems, rows, cols, render, tipFor }) {
   const box = h('div');
   const tip = h('div', { class: 'chart-tip', 'aria-live': 'polite' }, ' ');
   const data = dataToggle(rows, cols, { name: title, key: `demand:${title}` });
   const panel = ui.panel(title, [summaryLine, box, tip, data.box], { right: [legendItems ? legend(legendItems) : null, data.button] });
-  chartSlot(box, b => b.appendChild(render(b, (...args) => { tip.textContent = tipFor(...args); })));
+  panel.draw = () => chartSlot(box, b => b.appendChild(render(b, (...args) => { tip.textContent = tipFor(...args); })));
   return panel;
 }
 
@@ -47,7 +51,7 @@ function statRow(d, win, right) {
     tiles: [
       kit.statTile({ label: 'Jobs/hour, median', value: n1(ph.p50), info: 'Fleet jobs started per full UTC hour, empty hours included.' }),
       kit.statTile({ label: 'Jobs/hour, p90', value: n1(ph.p90), info: '9 hours in 10 start this many fleet jobs or fewer.' }),
-      kit.statTile({ label: 'Peak jobs/hour', value: String(ph.max), sub: ph.max_at ? h('span', { class: 'mono' }, hourOf(ph.max_at)) : null }),
+      kit.statTile({ label: 'Peak jobs/hour', value: n1(ph.max), sub: ph.max_at ? h('span', { class: 'mono' }, hourOf(ph.max_at)) : null }),
       kit.statTile({
         label: 'Fleet jobs', value: fmtNum(d.jobs),
         sub: [h('span', { class: 'mono' }, n1(used)), ' runner-hours used'],
@@ -133,16 +137,17 @@ function workflowsTable(d) {
   ], d.workflows), { flush: true });
 }
 
-// The section, or nothing when no fleet job started in the window.
-export function demandSection(c, win, right) {
+// Appends the section to main, then draws its charts at their real width.
+// Nothing when no fleet job started in the window.
+export function appendDemand(main, c, win, right) {
   const d = c.demand;
-  if (!d) return [];
-  const pair = (a, b) => h('div', { class: 'grid-even' }, a, b);
-  return [
+  if (!d) return;
+  const cards = [heatCard(d), concurrencyCard(d, c.fleet && c.fleet.runners_online_avg), durationCard(d), daysCard(d)];
+  main.append(
     statRow(d, win, right),
     h('p', { class: 'demand-note' }, 'Size is runner time per job; no per-job CPU or memory is recorded. Jobs no runner picked up are left out.'),
-    pair(heatCard(d), concurrencyCard(d, c.fleet && c.fleet.runners_online_avg)),
-    pair(durationCard(d), daysCard(d)),
-    d.workflows.length ? workflowsTable(d) : null,
-  ];
+    h('div', { class: 'grid-even' }, cards[0], cards[1]),
+    h('div', { class: 'grid-even' }, cards[2], cards[3]));
+  if (d.workflows.length) main.appendChild(workflowsTable(d));
+  for (const card of cards) card.draw();
 }

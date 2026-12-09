@@ -607,13 +607,16 @@ export function barChart(container, cats, series, { height = 150, yFmt = v => St
 
 // Heatmap of rows × cols on one sequential hue (issue #302): a cell's
 // opacity rises with its value from a faint floor; 0 shows the empty track.
+// The columns fill the container's width; rows are as tall as a column is
+// wide (14–22 px), so cells stay near square.
 // rows/cols: labels; grid[r][c]: numbers. onHover(r, c) for the tip line.
 export function heatmap(container, grid, { rows, cols, label, onHover, colEvery = 3 } = {}) {
   const width = Math.max(260, container.clientWidth || 400);
-  const left = 34, right = 6, top = 4, bottom = 18, cellH = 18;
-  const height = top + rows.length * cellH + bottom;
+  const left = 34, right = 6, top = 4, bottom = 18;
   const plotW = width - left - right;
   const cw = plotW / cols.length;
+  const cellH = Math.max(14, Math.min(22, cw));
+  const height = top + rows.length * cellH + bottom;
   const svg = frame(width, height);
   const maxV = Math.max(0, ...grid.flat().filter(isNum));
   rows.forEach((r, i) => svg.appendChild(s('text', { x: left - 6, y: (top + i * cellH + cellH / 2 + 3).toFixed(1), 'text-anchor': 'end' }, r)));
