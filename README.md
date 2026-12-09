@@ -139,15 +139,8 @@ Or directly: `CGO_ENABLED=0 go build -o bin/agentsmith ./cmd/agentsmith`.
 
 To install the dashboard from your build, see [Install from source](docs/setup.md#install-from-source).
 
-## 💚 Sponsor
-
-Agent Smith is built and sponsored by [AgentGrid](https://agentgrid.sh).
-
 ---
 
-MIT. See [LICENSE](LICENSE); third-party licences are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Bundled fonts are under the [SIL Open Font License](web/static/brand/fonts).
+**License:** MIT, see [LICENSE](LICENSE). Third-party licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-The release archives and packages include `LICENSE` and `THIRD_PARTY_NOTICES.md`. The standalone `agentsmith-<os>-<arch>` binaries that `install.sh` downloads don't carry them; the same files are in the repository and in each release's archives.
-
-Agent Smith is an independent open-source project, grown out of AgentGrid.
-It is not affiliated with GitHub, Blacksmith or any film studio.
+Built and sponsored by [AgentGrid](https://agentgrid.sh). GitHub and GitHub Actions are trademarks of GitHub, Inc.; Agent Smith isn't affiliated with GitHub.
