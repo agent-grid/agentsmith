@@ -15,6 +15,7 @@ export const PAGES = [
   { slug: 'how-it-works', description: 'How Agent Smith works, in diagrams: the dashboard, the agent on each machine, heartbeats, storage and the security model.' },
   { slug: 'agents' },
   { slug: 'connect-an-agent' },
+  { slug: 'benchmarks', description: 'What we have measured so far comparing CI run times on self-hosted runners with GitHub-hosted runners, with the method and caveats.' },
 ]
 const SLUGS = new Set(PAGES.map((p) => p.slug))
 
@@ -75,7 +76,27 @@ function escapeAttr(s) {
 // paragraph), the body without that h1 (Starlight renders the title as the
 // page's only h1), links rewritten, and each Mermaid block replaced by a light
 // and a dark image that switch with the theme.
-export function pageFromDoc(text, { slug, base, diagram, description: given = '' }) {
+// A <picture> whose dark <source> and light <img> point into docs/images
+// becomes the same light/dark image pair as a diagram, so it follows the
+// site's theme toggle (GitHub shows the <picture> itself). image(path) is told
+// each docs/images path so the build can copy it.
+export function themedPicture(block, { base, image }) {
+  const attr = (tag, name) => (block.match(new RegExp(`<${tag}\\b[^>]*\\b${name}="([^"]*)"`, 'i')) || [])[1]
+  const dark = attr('source', 'srcset')
+  const light = attr('img', 'src')
+  const alt = attr('img', 'alt') ?? ''
+  if (!/prefers-color-scheme:\s*dark/.test(block) || !dark || !light) throw new Error('a <picture> needs a dark <source srcset> and an <img src>')
+  const src = (path) => {
+    const resolved = posix.normalize(posix.join('docs', path))
+    if (!resolved.startsWith('docs/images/')) throw new Error(`a <picture> image must be under docs/images: ${path}`)
+    image(resolved.slice('docs/'.length))
+    return `${base}/${resolved.slice('docs/'.length)}`
+  }
+  return `<p class="diagram"><img class="diagram-light" src="${src(light)}" alt="${escapeAttr(alt)}" loading="lazy" decoding="async" />` +
+    `<img class="diagram-dark" src="${src(dark)}" alt="${escapeAttr(alt)}" loading="lazy" decoding="async" /></p>`
+}
+
+export function pageFromDoc(text, { slug, base, diagram, image = () => {}, description: given = '' }) {
   const lines = text.replace(/\r\n/g, '\n').split('\n')
   let title = ''
   let description = given
@@ -83,6 +104,7 @@ export function pageFromDoc(text, { slug, base, diagram, description: given = ''
   let mermaid = null
   let fence = null
   let index = 0
+  let picture = null
   const body = []
   let para = []
 
@@ -111,6 +133,23 @@ export function pageFromDoc(text, { slug, base, diagram, description: given = ''
       body.push(line)
       // Only a bare fence (no info string) closes the block.
       if (line.trim().startsWith(fence) && /^\s*(`{3,}|~{3,})\s*$/.test(line)) fence = null
+      continue
+    }
+    if (picture) {
+      picture.push(line)
+      if (/<\/picture>/i.test(line)) {
+        body.push(themedPicture(picture.join('\n'), { base, image }))
+        picture = null
+      }
+      continue
+    }
+    if (/^\s*<picture\b/i.test(line)) {
+      flushPara()
+      picture = [line]
+      if (/<\/picture>/i.test(line)) {
+        body.push(themedPicture(line, { base, image }))
+        picture = null
+      }
       continue
     }
     if (/^```mermaid\s*$/.test(line)) {

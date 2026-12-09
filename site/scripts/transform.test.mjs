@@ -74,3 +74,20 @@ test('a fence line with an info string does not close a code block', () => {
 test('the edit link opens the GitHub editor', () => {
   assert.match(pageFromDoc('# T\n\np\n', opts()), /editUrl: "https:\/\/github\.com\/agent-grid\/agentsmith\/edit\/main\/docs\/setup\.md"/)
 })
+
+test('a light/dark <picture> becomes the themed image pair under the base, and its files are reported', () => {
+  const seen = []
+  const doc = '# T\n\np\n\n<picture>\n  <source media="(prefers-color-scheme: dark)" srcset="images/b/c.dark.svg">\n  <img src="images/b/c.light.svg" alt="A chart">\n</picture>\n'
+  const out = pageFromDoc(doc, { ...opts(), image: (p) => seen.push(p) })
+  assert.deepEqual(seen, ['images/b/c.light.svg', 'images/b/c.dark.svg'])
+  assert.match(out, /<img class="diagram-light" src="\/agentsmith\/images\/b\/c\.light\.svg" alt="A chart"/)
+  assert.match(out, /<img class="diagram-dark" src="\/agentsmith\/images\/b\/c\.dark\.svg" alt="A chart"/)
+  assert.doesNotMatch(out, /<picture|<source/)
+})
+
+test('a <picture> outside docs/images, or without a dark source, is refused', () => {
+  const pic = (src, media = '(prefers-color-scheme: dark)') =>
+    `# T\n\n<picture>\n<source media="${media}" srcset="${src}">\n<img src="images/a.svg" alt="x">\n</picture>\n`
+  assert.throws(() => pageFromDoc(pic('../brand/x.svg'), opts()), /under docs\/images/)
+  assert.throws(() => pageFromDoc(pic('images/a.dark.svg', '(min-width: 1px)'), opts()), /dark <source/)
+})

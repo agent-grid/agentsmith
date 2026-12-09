@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="380" viewBox="0 0 760 380" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="760" height="380" fill="#fcfcfb"/>
+<text x="24" y="34" font-size="17" font-weight="600" fill="#0b0b0b">What our CI machines cost vs what their minutes would cost hosted</text>
+<text x="24" y="56" font-size="13" fill="#52514e">Per month. Hosted value = the minutes each class ran, at GitHub-hosted 4-core list prices.</text>
+<rect x="24" y="72" width="12" height="12" rx="2" fill="#eb6834"/>
+<text x="42" y="82" font-size="12.5" fill="#0b0b0b">Our monthly cost</text>
+<rect x="165.2" y="72" width="12" height="12" rx="2" fill="#2a78d6"/>
+<text x="183.2" y="82" font-size="12.5" fill="#0b0b0b">Same minutes on GitHub-hosted</text>
+<line x1="210.0" y1="102" x2="210.0" y2="284" stroke="#e4e3df"/>
+<text x="210.0" y="300" font-size="11" fill="#52514e" text-anchor="middle">$0</text>
+<line x1="325.6" y1="102" x2="325.6" y2="284" stroke="#e4e3df"/>
+<text x="325.6" y="300" font-size="11" fill="#52514e" text-anchor="middle">$1,000</text>
+<line x1="441.1" y1="102" x2="441.1" y2="284" stroke="#e4e3df"/>
+<text x="441.1" y="300" font-size="11" fill="#52514e" text-anchor="middle">$2,000</text>
+<line x1="556.7" y1="102" x2="556.7" y2="284" stroke="#e4e3df"/>
+<text x="556.7" y="300" font-size="11" fill="#52514e" text-anchor="middle">$3,000</text>
+<line x1="672.2" y1="102" x2="672.2" y2="284" stroke="#e4e3df"/>
+<text x="672.2" y="300" font-size="11" fill="#52514e" text-anchor="middle">$4,000</text>
+<text x="196" y="126" font-size="13" font-weight="600" fill="#0b0b0b" text-anchor="end">3 cloud Linux VMs</text>
+<text x="196" y="143" font-size="11.5" fill="#52514e" text-anchor="end">+ 1 cloud Windows VM, rented</text>
+<path d="M210,110 h71.0 a3,3 0 0 1 3,3 v12 a3,3 0 0 1 -3,3 h-71.0 z" fill="#eb6834"/>
+<text x="292.0" y="123.5" font-size="12.5" font-weight="600" fill="#0b0b0b">$640</text>
+<path d="M210,132 h150.1 a3,3 0 0 1 3,3 v12 a3,3 0 0 1 -3,3 h-150.1 z" fill="#2a78d6"/>
+<text x="371.1" y="145.5" font-size="12.5" font-weight="600" fill="#0b0b0b">$1,325</text>
+<text x="196" y="222" font-size="13" font-weight="600" fill="#0b0b0b" text-anchor="end">1 Mac mini</text>
+<text x="196" y="239" font-size="11.5" fill="#52514e" text-anchor="end">owned, $599 over 24 months</text>
+<path d="M210,206 h0.0 a3,3 0 0 1 3,3 v12 a3,3 0 0 1 -3,3 h-0.0 z" fill="#eb6834"/>
+<text x="220.9" y="219.5" font-size="12.5" font-weight="600" fill="#0b0b0b">$25</text>
+<rect x="301.6" y="228.75" width="381.8" height="16.5" rx="3" fill="#2a78d6" fill-opacity="0.22" stroke="#2a78d6" stroke-width="1.5" stroke-dasharray="4 3"/>
+<path d="M210,228 h88.6 a3,3 0 0 1 3,3 v12 a3,3 0 0 1 -3,3 h-88.6 z" fill="#2a78d6"/>
+<text x="309.6" y="241.5" font-size="12.5" fill="#0b0b0b"><tspan font-weight="600">$793</tspan><tspan fill="#52514e"> at Linux 4-core rates</tspan></text>
+<text x="677.4" y="262" font-size="12.5" fill="#0b0b0b" text-anchor="end"><tspan font-weight="600">$4,097</tspan><tspan fill="#52514e"> at macOS rates</tspan></text>
+<text x="24" y="350" font-size="11.5" fill="#52514e">Minutes: average of the last 7 full days (2026-12-02 to 12-08) times 30. GitHub list prices, before included minutes</text>
+<text x="24" y="366" font-size="11.5" fill="#52514e">or discounts. Machine costs are list prices; the Mac mini price is spread over 24 months.</text>
+</svg>

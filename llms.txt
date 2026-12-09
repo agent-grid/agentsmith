@@ -15,6 +15,7 @@ To add a machine to a fleet, follow docs/agents.md.
 - [Connect an agent](https://github.com/agent-grid/agentsmith/blob/main/docs/connect-an-agent.md): let an AI agent (Claude Code, Codex, AgentGrid) read the fleet over read-only MCP: create an API token, `agentsmith mcp login`, add the `agentsmith mcp` stdio bridge, the tools, example prompts, revoking, untrusted names
 - [Using self-hosted runners on a public repo](https://github.com/agent-grid/agentsmith/blob/main/docs/public-repos.md): the trust model (running on the host for trusted code: warm caches, no VM boot), the GitHub settings with `gh` commands (fork approval, runner group, rulesets, release environment), workflow rules, the maintainer habit for fork PRs, and residual risk
 - [How Agent Smith works](https://github.com/agent-grid/agentsmith/blob/main/docs/how-it-works.md): architecture, processes, stats, storage, multi-machine flow and security, in diagrams
+- [Benchmarks](https://github.com/agent-grid/agentsmith/blob/main/docs/benchmarks.md): measured CI run times on self-hosted vs GitHub-hosted runners (warm cache vs cold start), and what our fleet's CI minutes would cost at GitHub-hosted list prices, with method and caveats
 
 ## Skills
 
