@@ -22,10 +22,12 @@
 
 - **We paid over $1,000 a month for CI** on 4-vCPU hosted runners.
 - **AI agents open pull requests around the clock,** so CI minutes climb without anyone noticing. We now run up to about 12,000 CI minutes a day.
-- **Our fleet costs about $665 a month at list price:** 3 cloud Linux VMs, 1 cloud Windows VM and 1 owned Mac mini. Over the last week it ran minutes worth $2,100+ a month even with every minute at GitHub's Linux 4-core list price.
-- **The one Mac mini, about $25 a month, does the most.**
+- **We pay $0 a month for CI today:** a Mac mini we already owned, plus 4 cloud VMs covered by startup credits. Without credits, those VMs would list at about $640 a month, still far below the $2.1–4.4K the same minutes cost on GitHub's 4-core runners.
+- **A Mac mini we already owned does the most work, at no extra cost.**
 
 > 💡 **Tip:** startup cloud credit programs (Azure, AWS, Google Cloud) can cover cloud VMs at first; ours run on credits today. Owned hardware is still the better long-term deal.
+
+**What's next:** more Mac minis. Owned hardware is the cheapest way to absorb CI peaks and cut queue time.
 
 [What we measured, and the caveats](docs/benchmarks.md)
 
