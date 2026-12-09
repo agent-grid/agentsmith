@@ -69,3 +69,14 @@ func TestRunExitCodesAndErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsUsageDescribesTheBuiltJoin(t *testing.T) {
+	u := usageFor("windows")
+	if !strings.Contains(u, "agentsmith join <server-url> (- | --join-token-file F) [--allow-http]   # elevated: runs service enroll agent") ||
+		strings.Contains(u, "AGENTSMITH_JOIN_TOKEN") || !strings.Contains(u, "service install|enroll|uninstall|status agent") {
+		t.Fatalf("Windows usage:\n%s", u)
+	}
+	if usageFor("linux") != usage {
+		t.Fatal("the Unix usage changed")
+	}
+}

@@ -3,16 +3,28 @@ package cliutil
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 
 	"github.com/agent-grid/agentsmith/internal/platform"
 	"golang.org/x/sys/windows"
 )
 
+// windowsSecretFix is the icacls line a refused secret file gets (SPEC.md
+// §3.6, Secret files). It never names the path, which may be a secret.
+const windowsSecretFix = `; run icacls <file> /inheritance:r /grant:r "%USERNAME%:F" "SYSTEM:F" "Administrators:F" and retry`
+
+func secretFileRefusal(err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return Usagef("cannot read the secret file: %v", err)
+	}
+	return Usagef("cannot read the secret file: %v%s", err, windowsSecretFix)
+}
+
 func openSecretFile(path string) (*os.File, error) {
 	handle, err := platform.OpenWindowsPrivateObject(path, false)
 	if err != nil {
-		return nil, Usagef("cannot read the secret file: %v", err)
+		return nil, secretFileRefusal(err)
 	}
 	return os.NewFile(uintptr(handle), path), nil
 }
@@ -21,7 +33,7 @@ func openSecretFile(path string) (*os.File, error) {
 // relative to a verified directory. The caller retains the handle.
 func ReadWindowsSecretFileHandle(f *os.File, limit int64) (string, error) {
 	if err := platform.CheckWindowsPrivateFile(windows.Handle(f.Fd())); err != nil {
-		return "", Usagef("cannot read the secret file: %v", err)
+		return "", secretFileRefusal(err)
 	}
 	return readSecretContents(f, limit)
 }

@@ -117,9 +117,6 @@ func TestJoinExitCodes(t *testing.T) {
 		{"stdin token", []string{ok.URL, "-"}, testJoinToken + "\n", false, cliutil.OK},
 		{"token file", []string{ok.URL, "--token-file", tokenFile}, "", false, cliutil.OK},
 	}
-	if runtime.GOOS == "windows" {
-		cases = append(cases, joinCase{"join token file", []string{ok.URL, "--join-token-file", tokenFile}, "", false, cliutil.OK})
-	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			home := filepath.Join(t.TempDir(), "agent")
@@ -497,32 +494,29 @@ func TestJoinHelpAndLooseTokenFile(t *testing.T) {
 	}
 }
 
-// The Windows form of join (run as the agent account, not elevated) takes
-// the token from --join-token-file, says so in its help, and enrols; an
-// elevated join is refused earlier, in joinMain.
-func TestWindowsJoinTokenFileEnrols(t *testing.T) {
+// On Windows, join URL runs service enroll agent (cmd/agentsmith); the help
+// served here says so and names the Windows token sources only.
+func TestWindowsJoinHelp(t *testing.T) {
 	saved := windowsJoin
 	windowsJoin = true
 	t.Cleanup(func() { windowsJoin = saved })
-	t.Setenv("AGENTSMITH_JOIN_TOKEN", "")
-
 	help := pipedStreams("")
-	if err := join(t.Context(), "", []string{"-h"}, help.streams); cliutil.Code(err) != cliutil.OK ||
-		!strings.Contains(help.out.String(), "not elevated") || !strings.Contains(help.out.String(), "--join-token-file") {
-		t.Fatalf("join -h: %v %q", err, help.out)
+	if err := join(t.Context(), "", []string{"-h"}, help.streams); cliutil.Code(err) != cliutil.OK {
+		t.Fatalf("join -h: %v", err)
 	}
-	srv := fakeServer(t, http.StatusOK, http.StatusOK, nil)
-	tokenFile := filepath.Join(t.TempDir(), "token")
-	if err := cliutil.WriteSecretFile(tokenFile, testJoinToken); err != nil {
-		t.Fatal(err)
+	out := help.out.String()
+	for _, want := range []string{"service enroll agent", "elevated", "--join-token-file", "join --check"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("Windows join help lacks %q: %q", want, out)
+		}
 	}
-	home := testAgentHome(t)
-	s := pipedStreams("")
-	if err := join(t.Context(), home, []string{srv.URL, "--join-token-file", tokenFile}, s.streams); err != nil {
-		t.Fatalf("join --join-token-file: %v", err)
+	for _, refused := range []string{"[-]", "--name", "--re-enroll", "--json", "AGENTSMITH_JOIN_TOKEN"} {
+		if strings.Contains(out, refused) {
+			t.Errorf("Windows join help lists %q, which the Windows join refuses: %q", refused, out)
+		}
 	}
-	if cfg, err := config.Load(home); err != nil || cfg.MachineID == "" || cfg.AgentToken == "" {
-		t.Fatalf("not enrolled: %+v %v", cfg, err)
+	if !strings.Contains(out, "(- | --join-token-file FILE)") {
+		t.Errorf("Windows join help lacks the token-source choice: %q", out)
 	}
 }
 

@@ -113,8 +113,9 @@ function New-ProtectedStage([string]$Path) {
 }
 
 # An elevated prompt does not read the agent's state: the agent home belongs
-# to the service account, and an elevated `join` (or `join --check`) is
-# refused. So an existing service is never classified here. With a join token
+# to the service account, and an elevated `join --check` is refused (an
+# elevated `join URL` runs `service enroll agent` instead). So an existing
+# service is never classified here. With a join token
 # the enrollment goes to the agent itself (`service enroll agent`), whose own
 # join leaves an agent already enrolled with this dashboard unchanged (it does
 # not upgrade the binary) and refuses one enrolled elsewhere. Without a token

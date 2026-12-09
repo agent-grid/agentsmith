@@ -54,8 +54,10 @@ stdin or by file.
 
 func usageFor(goos string) string {
 	if goos == "windows" {
-		return strings.Replace(usage, "agentsmith service install|uninstall|status server|agent",
+		u := strings.Replace(usage, "agentsmith service install|uninstall|status server|agent",
 			"agentsmith service install|enroll|uninstall|status agent", 1)
+		return strings.Replace(u, "agentsmith join <server-url> [-] [--token-file F] [--json] [--re-enroll]   # token: stdin, file or AGENTSMITH_JOIN_TOKEN",
+			"agentsmith join <server-url> (- | --join-token-file F) [--allow-http]   # elevated: runs service enroll agent", 1)
 	}
 	return usage
 }

@@ -1,15 +1,12 @@
 package service
 
 import (
-	"bytes"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"unsafe"
 
-	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"golang.org/x/sys/windows"
 )
@@ -105,44 +102,20 @@ func checkSCMBinaryACL(path string) error {
 }
 
 func readSCMTokenFile(path string) (string, error) {
-	fail := func() error {
-		return cliutil.Usagef("the join-token file must be a private local file owned by the caller; restrict its ACL to yourself, SYSTEM and Administrators using icacls")
-	}
 	full, err := filepath.Abs(path)
 	if err != nil || len(filepath.VolumeName(full)) != 2 || strings.Contains(full[2:], ":") {
-		return "", fail()
+		return "", scmTokenFileError(err)
 	}
 	parent, err := walkSCMDirectory(filepath.Dir(full), 0, nil)
 	if err != nil {
-		return "", fail()
+		return "", scmTokenFileError(err)
 	}
 	defer windows.CloseHandle(parent)
-	handle, err := scopedSCMEntry(parent, filepath.Base(full), windows.FILE_GENERIC_READ, windows.FILE_OPEN, false, nil)
+	handle, err := openSCMEntry(parent, filepath.Base(full), windows.FILE_GENERIC_READ, windows.FILE_OPEN, false, nil, windows.FILE_SHARE_READ)
 	if err != nil {
-		return "", fail()
+		return "", scmTokenFileError(err)
 	}
 	file := os.NewFile(uintptr(handle), "private join-token file")
 	defer file.Close()
-	caller, err := windows.GetCurrentProcessToken().GetTokenUser()
-	if err != nil {
-		return "", fail()
-	}
-	who := caller.User.Sid.String()
-	if err := inspectSCMFileACL(handle, func(owner string) bool { return who == owner },
-		func(sid string) bool { return sid == who || sid == adminSID || sid == systemSID }, ^uint32(0)); err != nil {
-		return "", fail()
-	}
-	secret, err := io.ReadAll(io.LimitReader(file, 4097))
-	if err != nil {
-		return "", errors.New("could not read the private join-token file")
-	}
-	defer clear(secret)
-	if len(secret) > 4096 {
-		return "", cliutil.Usagef("join-token file exceeds 4096 bytes")
-	}
-	token, err := config.ReadToken(bytes.NewReader(secret))
-	if err != nil {
-		return "", cliutil.Wrap(cliutil.Usage, err)
-	}
-	return token, nil
+	return cliutil.ReadWindowsSecretFileHandle(file, 4096)
 }

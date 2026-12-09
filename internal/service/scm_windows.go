@@ -189,6 +189,9 @@ func JoinWindowsAgent(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := windowsJoinNeedsElevation(windows.GetCurrentProcessToken().IsElevated()); err != nil {
+		return err
+	}
 	return windowsService("enroll", "agent", transformed)
 }
 

@@ -54,7 +54,7 @@ func TestWindowsSecretFileDACL(t *testing.T) {
 		nil, nil, dacl, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadSecretFile(path, 64); Code(err) != Usage || !strings.Contains(err.Error(), "DACL") || strings.Contains(err.Error(), path) {
+	if _, err := ReadSecretFile(path, 64); Code(err) != Usage || !strings.Contains(err.Error(), "DACL") || !strings.Contains(err.Error(), "icacls <file>") || strings.Contains(err.Error(), path) {
 		t.Fatalf("expected a path-free DACL refusal: %v", err)
 	}
 }
