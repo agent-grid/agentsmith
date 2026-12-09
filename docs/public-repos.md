@@ -27,9 +27,9 @@ Setup order matters. Some settings can only be applied once the repo is public, 
 
 ## 1. Trust model first
 
-Agent Smith runners trade isolation for speed: **bare-metal speed for trusted code.** A job runs directly on the host, with no VM, sandbox or container. That is deliberate. There is no VM boot, toolchains and caches stay warm, and a job gets the full speed of the machine.
+Agent Smith runners run on the host, for trusted code. A job runs directly on the machine, with no VM, sandbox or container. That is deliberate: caches and toolchains stay warm between jobs, and there is no VM boot.
 
-The same design is why public repos need guardrails:
+The trade-off is isolation, which is why public repos need guardrails:
 
 - **No sandbox.** A job is a normal process on the host.
 - **Runners persist.** Files, caches, background processes and containers survive from one job to the next. That is what keeps caches warm, and it means a bad job's leftovers reach the next one.
@@ -319,7 +319,7 @@ Hardening follow-ups, none built yet:
 - [#198](https://github.com/agent-grid/agentsmith/issues/198): a separate OS account per agent on one machine (for example per repo or trust level), with per-runner limits and temp dirs, so one trust level's jobs can't reach another's files or the agent's.
 - [#316](https://github.com/agent-grid/agentsmith/issues/316): managed ephemeral / just-in-time runners, a fresh runner in a new directory per job, so nothing carries over. This gives up the warm work directory and caches for those runners, so it fits lanes with higher risk better than the default fast lane.
 
-Isolation per job (a VM) is out of scope of both issues. If it is ever built, it would be an **opt-in lane** for untrusted work, not the default: trusted jobs keep running bare-metal.
+Isolation per job (a VM) is out of scope of both issues. If it is ever built, it would be an **opt-in lane** for untrusted work, not the default: trusted jobs keep running straight on the host.
 
 Until then, if your risk tolerance is lower than ours, keep public repos on GitHub-hosted runners.
 
