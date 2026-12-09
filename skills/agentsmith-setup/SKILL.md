@@ -22,7 +22,7 @@ This needs Agent Smith with non-interactive setup (`--json`, `--token-file`, `in
 
 - **Secrets never go in arguments or output.** Tokens and passwords go on stdin (`-`), in a file created under `umask 077`, or in an environment variable read from such a file. Never echo or print them, never repeat them to the user, and delete the files after use.
 - **Never sign `gh` in inside the runner account.** Leave no agent credentials there either. Drive it over `ssh -a` from the admin side; if you run inside it, hand off before step 4 (see Handoff).
-- **Private or internal repos only:** `gh repo view acme/web --json visibility --jq .visibility` must print `PRIVATE` or `INTERNAL`. For `PUBLIC`, stop and ask. Fork-PR workflows must be off unless everyone with read access is trusted.
+- **Public repos need care:** `gh repo view acme/web --json visibility --jq .visibility` should print `PRIVATE` or `INTERNAL`. For `PUBLIC`, stop and ask, and go ahead only with a fork guard on every self-hosted job, approval for outside contributors, and maintainers who never approve a fork's run (the dashboard won't add runners to a public repo). In a private repo, fork-PR workflows must be off unless everyone with read access is trusted.
 - **The runner account has no sudo rights:** the admin runs `sudo -l -U ci-web`, which must list no rules, and checks `id -Gn ci-web` shows no admin group. If the account already existed, the admin must confirm it has no other administrative rights.
 - **Never add `--allow-http` on your own.** Ask the user to confirm the `http://` address is on Tailscale, WireGuard or another encrypted overlay.
 - **Never touch runners Agent Smith did not create** (`KIND observed`).
@@ -32,7 +32,7 @@ This needs Agent Smith with non-interactive setup (`--json`, `--token-file`, `in
 ## 1. Repo check [admin]
 
 ```sh
-gh repo view acme/web --json visibility --jq .visibility    # PRIVATE or INTERNAL, else stop
+gh repo view acme/web --json visibility --jq .visibility    # PRIVATE or INTERNAL; PUBLIC: stop and ask
 ```
 
 ## 2. Runner account and binary

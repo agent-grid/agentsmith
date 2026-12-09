@@ -58,7 +58,7 @@ Give your agent a shell on the CI machine. Use an admin account, not the one tha
 ```text
 Install Agent Smith on this machine and add it to my fleet at <dashboard-url>.
 Follow https://github.com/agent-grid/agentsmith/blob/main/docs/agents.md step by step.
-Put the runners in a dedicated OS account with no sudo and no GitHub login; only private or internal repos.
+Put the runners in a dedicated OS account with no sudo and no GitHub login; for a public repo, ask me first: fork guard on every self-hosted job, approval for outside contributors, never approve a fork's run.
 Ask me for the repo, the runner label and the join token file; never put a token on a command line.
 ```
 
