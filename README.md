@@ -89,20 +89,20 @@ Give a machine a runner from the Overview's **Get started** list, or Repos → *
 
 ## ✨ Features
 
-- Fleet health: machines online, busy or offline, with CPU, memory, load and disk.
-- Every runner on every machine, with live busy state.
-- Jobs from your repos, with the machine that ran them, wait time and duration.
-- Benchmarks: the same job's median time on each machine.
-- Capacity: how many merges a day your fleet can keep up with.
-- Outside minutes: CI time that still ran on GitHub's hosted runners.
-- Runners you set up yourself show up too. Agent Smith never changes them.
+- 🩺 **Fleet health:** machines online, busy or offline, with CPU, memory, load and disk.
+- 🏃 **Every runner:** on every machine, with live busy state.
+- 📋 **Jobs:** from your repos, with the machine that ran them, wait time and duration.
+- ⏱️ **Benchmarks:** the same job's median time on each machine.
+- 📈 **Capacity:** how many merges a day your fleet can keep up with.
+- 💸 **Outside minutes:** CI time that still ran on GitHub's hosted runners.
+- 👀 **Your own runners:** runners you set up yourself show up too; Agent Smith never changes them.
 
 ## 🔒 Security
 
-- **Your network.** The dashboard listens on localhost unless you say otherwise. Keep it on a private network.
-- **Encrypted traffic.** Beyond localhost it needs HTTPS, or a private encrypted network such as Tailscale.
-- **Private repos only.** A runner runs any code a workflow gives it. On a public repo, a stranger's pull request can be that workflow.
-- **A separate account per repo.** Run each repo's runners under their own OS user, with no sudo.
+- 🌐 **Your network.** The dashboard listens on localhost unless you say otherwise. Keep it on a private network.
+- 🔐 **Encrypted traffic.** Beyond localhost it needs HTTPS, or a private encrypted network such as Tailscale.
+- 🛡️ **Public repos need care.** A runner runs any code a workflow gives it, and on a public repo a fork's pull request can be that workflow. The dashboard won't add runners to a public repo. If you attach your own, skip fork pull requests in self-hosted jobs, require approval for outside contributors, and never approve a fork's run ([fleet setup](docs/fleet-setup.md#4-lessons-learned)).
+- 👤 **A separate account per repo.** Run each repo's runners under their own OS user, with no sudo.
 
 The full model and its known limits: [Security model](docs/setup.md#security-model).
 
