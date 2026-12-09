@@ -856,7 +856,23 @@ type GitHubStatus struct {
 	Connection    string     `json:"connection,omitempty"` // GitHubConnection.State when an app connection exists
 	// ConfirmPending: see GitHubConnection.ConfirmPending (Overview only).
 	ConfirmPending bool `json:"confirm_pending,omitempty"`
+	// PauseReason says why polling is paused until NextRetryAt (SPEC.md
+	// §3.1 "Rate limits"); empty when it is not paused.
+	PauseReason string `json:"pause_reason,omitempty"`
 }
+
+// GitHubStatus.PauseReason values.
+const (
+	// GitHubPauseReserve: GitHub's own count of requests left for the
+	// credential's identity is down to the reserve. Its limit is shared with
+	// every other tool using that identity.
+	GitHubPauseReserve = "github_reserve"
+	// GitHubPauseBudget: Agent Smith's own hourly request budget is used up.
+	GitHubPauseBudget = "budget"
+	// GitHubPauseRetry: GitHub asked to wait (Retry-After or a secondary
+	// rate limit).
+	GitHubPauseRetry = "github_retry"
+)
 
 // Machine status values.
 const (

@@ -370,7 +370,8 @@ func (c *Client) attempt(ctx context.Context, method string, u *url.URL, dst any
 		}
 		entry.key = c.ETagKey + "\x00" + u.String()
 	}
-	if c.BeforeRequest != nil {
+	free := ctx.Value(freeRequest{}) != nil
+	if c.BeforeRequest != nil && !free {
 		if err := c.BeforeRequest(ctx); err != nil {
 			return nil, err
 		}
@@ -398,7 +399,7 @@ func (c *Client) attempt(ctx context.Context, method string, u *url.URL, dst any
 			failure.RateLimitedBody = strings.Contains(strings.ToLower(string(prefix)), "rate limit")
 		}
 	}
-	if c.AfterResponse != nil {
+	if c.AfterResponse != nil && !free {
 		if err := c.AfterResponse(ctx, rate, failure); err != nil {
 			return nil, err
 		}
@@ -458,4 +459,40 @@ func (c *Client) nextLink(u *url.URL, headers ...string) (*url.URL, error) {
 		}
 	}
 	return nil, nil
+}
+
+// freeRequest marks a request GitHub does not count against the primary
+// rate limit (GET /rate_limit): the budget hooks skip it, so it works while
+// the budget is paused.
+type freeRequest struct{}
+
+// CoreRate is GitHub's own view of the core rate limit of the client's
+// identity, from GET /rate_limit. GitHub does not count this request against
+// that limit, and it bypasses BeforeRequest and AfterResponse.
+type CoreRate struct {
+	Limit, Remaining int
+	Reset            time.Time
+}
+
+func (c *Client) RateLimit(ctx context.Context) (CoreRate, error) {
+	u := *c.base
+	u.Path = strings.TrimRight(u.Path, "/") + "/rate_limit"
+	u.RawPath, u.RawQuery = "", ""
+	var body struct {
+		Resources struct {
+			Core *struct {
+				Limit     int   `json:"limit"`
+				Remaining int   `json:"remaining"`
+				Reset     int64 `json:"reset"`
+			} `json:"core"`
+		} `json:"resources"`
+	}
+	if _, err := c.request(context.WithValue(ctx, freeRequest{}, true), "GET", &u, &body); err != nil {
+		return CoreRate{}, err
+	}
+	core := body.Resources.Core
+	if core == nil || core.Remaining < 0 || core.Reset <= 0 {
+		return CoreRate{}, ErrDecode
+	}
+	return CoreRate{Limit: core.Limit, Remaining: core.Remaining, Reset: time.Unix(core.Reset, 0).UTC()}, nil
 }

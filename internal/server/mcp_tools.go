@@ -229,6 +229,10 @@ func mcpSync(g api.GitHubStatus, now time.Time) mcp.SyncState {
 	if g.LastError != "" {
 		out.Error = syncErrorCode(g.LastError)
 	}
+	if g.PauseReason != "" {
+		// Every pause is a rate limit, GitHub's or Agent Smith's own.
+		out.Error, out.PauseReason = mcp.SyncErrRateLimited, g.PauseReason
+	}
 	out.OK = g.Configured && out.Error == "" && g.LastSuccessAt != nil && now.Sub(*g.LastSuccessAt) < syncStaleAfter
 	return out
 }

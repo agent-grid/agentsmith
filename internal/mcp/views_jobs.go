@@ -342,11 +342,12 @@ type Evidence struct {
 	Rejected        string   `json:"rejected,omitempty"`
 	SinceSuccessS   *int64   `json:"since_success_s,omitempty"`
 	SyncError       string   `json:"sync_error,omitempty"`
-	Exposure        string   `json:"exposure,omitempty"`  // repo_exposed: public | fork_pr | unknown
-	ExposedCodes    []string `json:"exposed,omitempty"`   // observed_runner_exposed: write | credentials_read | unknown
-	MemPct          *Pct     `json:"mem_pct,omitempty"`   // memory_pressure, agent-reported
-	SwapUsed        *int64   `json:"swap_used,omitempty"` // memory_pressure, bytes, agent-reported
-	P50S            *int64   `json:"p50_s,omitempty"`     // jobs_slow: last 6 h
+	PauseReason     string   `json:"pause_reason,omitempty"` // github_sync_stale: api.GitHubPause*
+	Exposure        string   `json:"exposure,omitempty"`     // repo_exposed: public | fork_pr | unknown
+	ExposedCodes    []string `json:"exposed,omitempty"`      // observed_runner_exposed: write | credentials_read | unknown
+	MemPct          *Pct     `json:"mem_pct,omitempty"`      // memory_pressure, agent-reported
+	SwapUsed        *int64   `json:"swap_used,omitempty"`    // memory_pressure, bytes, agent-reported
+	P50S            *int64   `json:"p50_s,omitempty"`        // jobs_slow: last 6 h
 	BaselineP50S    *int64   `json:"baseline_p50_s,omitempty"`
 	Factor          *Pct     `json:"factor,omitempty"` // jobs_slow: p50 ÷ baseline
 	RunnersAffected int      `json:"affected"`
@@ -620,7 +621,7 @@ var AttentionSchema = Obj(map[string]Schema{
 			"mem_pct": Num("memory_pressure: agent-reported."), "swap_used": Int("memory_pressure: bytes, agent-reported."),
 			"p50_s":          Int("jobs_slow: p50 job duration on the machine over the last 6 h, from GitHub's job records."),
 			"baseline_p50_s": Int("jobs_slow: p50 over the 7 days before."), "factor": Num("jobs_slow: p50 ÷ baseline."), "server_version": Str(""), "rejected": Str(""),
-			"since_success_s": Int(""), "sync_error": Str(""), "exposure": Enum("repo_exposed: why.", "public", "fork_pr", "unknown"),
+			"since_success_s": Int(""), "sync_error": Str(""), "pause_reason": Enum("github_sync_stale: why polling is paused.", "github_reserve", "budget", "github_retry"), "exposure": Enum("repo_exposed: why.", "public", "fork_pr", "unknown"),
 			"exposed":  Arr(Enum("", "write", "credentials_read", "unknown"), "observed_runner_exposed: the runner's fixed codes."),
 			"affected": Int("Runners, jobs or machines affected."),
 			"cause":    Enum("Waiting item: why its jobs wait.", WaitCauses...),

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -121,14 +122,23 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	}); err != nil {
 		return delay, err
 	}
+	if pause != nil && pause.kind == api.GitHubPauseReserve && !now.Before(budget.RateProbedAt.Add(rateProbeEvery)) {
+		// Ask GitHub for its own count and reset instead of waiting out a
+		// guessed one (#303); the request is not counted by GitHub.
+		if pause, budget, err = s.probeGitHubRate(ctx, cred, key, now); err != nil {
+			return delay, err
+		}
+	}
 	if pause != nil {
-		status.NextRetryAt, status.RateRemaining = &pause.at, budget.Remaining
-		if status.LastError == "" {
+		status.NextRetryAt, status.RateRemaining, status.PauseReason = &pause.at, budget.Remaining, pause.kind
+		// An earlier pause's message (its resume time may have moved) is
+		// replaced; a real error from the last cycle is kept.
+		if status.LastError == "" || strings.HasSuffix(status.LastError, pausedSuffix(status.NextRetryAt)) {
 			status.LastError = pause.Error()
 		}
-		return max(time.Second, pause.at.Sub(now)), s.Store.PutState(ctx, "github_status", status)
+		return pause.wake(now, budget.RateProbedAt), s.Store.PutState(ctx, "github_status", status)
 	}
-	status.NextRetryAt, status.LastError = nil, ""
+	status.NextRetryAt, status.LastError, status.PauseReason = nil, "", ""
 	used := budget.used(now)
 	cycle := pollCycle{server: s, ctx: ctx, now: now, status: status, budgetKey: key,
 		openRunCap:  optionalCap(openRunRefreshesPerRepo, used, s.jobs.requestLimit, 1),
@@ -152,11 +162,11 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	}
 	cycle.status.RateRemaining = budget.Remaining
 	if pause != nil {
-		cycle.status.NextRetryAt = &pause.at
+		cycle.status.NextRetryAt, cycle.status.PauseReason = &pause.at, pause.kind
 		if cycle.status.LastError == "" {
 			cycle.status.LastError = pause.Error()
 		}
-		delay = max(time.Second, pause.at.Sub(s.Now()))
+		delay = pause.wake(s.Now().UTC(), budget.RateProbedAt)
 	} else if cycle.status.LastError == "" && budget.SecondaryFailures > 0 {
 		if err := s.editGitHubBudget(ctx, key, func(b *githubBudget) error { b.SecondaryFailures = 0; return nil }); err != nil {
 			return delay, err
@@ -351,6 +361,14 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 			p.record(repo.name, "clear run access status", st.SaveRepoPoll(p.ctx, repo.name, p.now, ""))
 		}
 	}
+}
+
+// pausedSuffix ends githubPause.Error() for a pause until at.
+func pausedSuffix(at *time.Time) string {
+	if at == nil {
+		return "\x00"
+	}
+	return ", resuming at " + at.UTC().Format(time.RFC3339)
 }
 
 func listingKey(repo string) string { return "github_run_listing/" + repo }
@@ -660,7 +678,7 @@ func (p *pollCycle) record(repo, operation string, err error) bool {
 		category = failure.Error()
 		if _, throttled := failure.RetryAt(p.now); throttled {
 			if budget, err := p.server.readGitHubBudget(p.ctx, p.budgetKey); err == nil {
-				pause = &githubPause{budget.RetryAt, budget.RetryReason}
+				pause = &githubPause{budget.RetryAt, budget.RetryReason, api.GitHubPauseRetry}
 				p.status.LastError = fmt.Sprintf("%s: %s: %s", repo, operation, pause)
 				p.status.NextRetryAt = &pause.at
 			}

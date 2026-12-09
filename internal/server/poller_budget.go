@@ -8,11 +8,17 @@ import (
 	"slices"
 	"time"
 
+	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
 )
 
 const hourlyGitHubRequests = 1200
 const githubRateReserve = 1000
+
+// rateProbeEvery is how often a reserve pause asks GitHub for its own count
+// and reset (GET /rate_limit, not counted by GitHub), so the poller resumes
+// on GitHub's real reset rather than a guess (#303).
+const rateProbeEvery = 5 * time.Minute
 
 // etagCacheBytes bounds the bodies kept for conditional GitHub reads.
 const etagCacheBytes = 32 << 20
@@ -53,11 +59,14 @@ type githubBudget struct {
 	// PausedUntil holds a budget pause until resumeHeadroom requests have
 	// expired from the window, so one expired minute does not end it.
 	PausedUntil time.Time
+	// RateProbedAt is when a reserve pause last read GET /rate_limit.
+	RateProbedAt time.Time
 }
 
 type githubPause struct {
 	at     time.Time
 	reason string
+	kind   string // api.GitHubPause*
 }
 
 func (p *githubPause) Error() string {
@@ -209,13 +218,13 @@ func (b *githubBudget) refund(now time.Time) {
 // backoff, or the primary limit down to the reserve until its reset.
 func (b *githubBudget) limitPause(now time.Time) *githubPause {
 	if b.RetryAt.After(now) {
-		return &githubPause{b.RetryAt, b.RetryReason}
+		return &githubPause{b.RetryAt, b.RetryReason, api.GitHubPauseRetry}
 	}
 	if !b.Reset.After(now) {
 		b.Remaining = nil
 	}
 	if b.Remaining != nil && *b.Remaining <= githubRateReserve {
-		return &githubPause{b.Reset, "request budget reached (GitHub reserve)"}
+		return &githubPause{b.Reset, "request budget reached (GitHub reserve)", api.GitHubPauseReserve}
 	}
 	return nil
 }
@@ -238,7 +247,7 @@ func (b *githubBudget) pause(now time.Time, limit int) *githubPause {
 		return pause
 	}
 	if b.PausedUntil.After(now) {
-		return &githubPause{b.PausedUntil, "request budget reached"}
+		return &githubPause{b.PausedUntil, "request budget reached", api.GitHubPauseBudget}
 	}
 	count := b.used(now)
 	if count < limit {
@@ -258,7 +267,29 @@ func (b *githubBudget) pause(now time.Time, limit int) *githubPause {
 			break
 		}
 	}
-	return &githubPause{b.PausedUntil, "request budget reached"}
+	return &githubPause{b.PausedUntil, "request budget reached", api.GitHubPauseBudget}
+}
+
+// observeProbe stores GitHub's own count and reset from GET /rate_limit. It
+// is authoritative: unlike a response header it replaces the low-water mark,
+// since no request is in flight while the poller is paused.
+func (b *githubBudget) observeProbe(now time.Time, core github.CoreRate) {
+	b.RateProbedAt = now
+	if !core.Reset.After(now) {
+		return
+	}
+	remaining := core.Remaining
+	b.Remaining, b.Reset, b.ResetFromHeader = &remaining, core.Reset, true
+}
+
+// wake is when the poller should look again during pause: at its end, or
+// sooner for a reserve pause, to probe GitHub's count again.
+func (p *githubPause) wake(now time.Time, probedAt time.Time) time.Duration {
+	d := p.at.Sub(now)
+	if p.kind == api.GitHubPauseReserve {
+		d = min(d, max(probedAt.Add(rateProbeEvery).Sub(now), time.Second))
+	}
+	return max(time.Second, d)
 }
 
 func maxTime(a, b time.Time) time.Time {
@@ -266,4 +297,32 @@ func maxTime(a, b time.Time) time.Time {
 		return b
 	}
 	return a
+}
+
+// probeGitHubRate reads GitHub's own count and reset for the credential's
+// identity (GET /rate_limit) during a reserve pause, stores them and returns
+// the pause they leave, if any. A failed probe keeps the pause it had and
+// waits rateProbeEvery before the next one.
+func (s *Server) probeGitHubRate(ctx context.Context, cred pollCredential, key string, now time.Time) (*githubPause, githubBudget, error) {
+	var core github.CoreRate
+	client, err := s.newGitHubClient(cred, nil)
+	if err == nil {
+		core, err = client.RateLimit(ctx)
+	}
+	probed := err == nil
+	if err != nil && ctx.Err() != nil {
+		return nil, githubBudget{}, ctx.Err()
+	}
+	var pause *githubPause
+	var budget githubBudget
+	err = s.editGitHubBudget(ctx, key, func(b *githubBudget) error {
+		if probed {
+			b.observeProbe(now, core)
+		} else {
+			b.RateProbedAt = now
+		}
+		pause, budget = b.pause(now, s.jobs.requestLimit), *b
+		return nil
+	})
+	return pause, budget, err
 }
