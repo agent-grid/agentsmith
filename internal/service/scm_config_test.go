@@ -157,3 +157,45 @@ func TestUninstallRefusesTheInstalledExecutable(t *testing.T) {
 		})
 	}
 }
+
+// After install → upgrade the installation directory holds the previous
+// binary, the upgrade lock and possibly the journal and swap temps: all of
+// them are uninstall's to remove. Anything else stops uninstall.
+func TestInstallDirEntriesAfterUpgrade(t *testing.T) {
+	owned := []string{
+		"agentsmith.exe", "AgentSmith.EXE", "agentsmith.prev.exe", ".agentsmith-upgrade.lock",
+		".agentsmith-upgrade.journal", ".agentsmith-upgrade-0123abcd.exe", ".agentsmith-journal-0123abcd",
+		".agentsmith-versions.json",
+	}
+	if err := checkInstallDirEntries(owned); err != nil {
+		t.Fatalf("an upgraded installation is refused: %v", err)
+	}
+	for _, name := range []string{"notes.txt", "agentsmith.old.exe", ".agentsmith-upgrade-", ".agentsmith-journal-", "agentsmith.exe:stream"} {
+		if err := checkInstallDirEntries(append(owned[:2:2], name)); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("entry %q was taken as uninstall's to remove: %v", name, err)
+		}
+	}
+}
+
+func TestVersionRecord(t *testing.T) {
+	a, b, c := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	data, err := VersionRecord(map[string]string{a: "v1.0.0", b: "v0.9.0"}, map[string]bool{a: true}, c, "v1.1.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := ParseVersionRecord(data)
+	if err != nil || len(rec) != 2 || rec[a] != "v1.0.0" || rec[c] != "v1.1.0" {
+		t.Fatalf("record %v, %v (b must be dropped)", rec, err)
+	}
+	for _, bad := range []string{`{"versions":{"ABC":"v1"}}`, `{"versions":{"` + strings.Repeat("A", 64) + `":"v1"}}`, `not json`} {
+		if _, err := ParseVersionRecord([]byte(bad)); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	if _, err := ParseVersionRecord([]byte(strings.Repeat(" ", maxVersionRecord+1))); err == nil {
+		t.Error("accepted an oversized record")
+	}
+	if _, err := VersionRecord(nil, nil, "short", "v1"); err == nil {
+		t.Error("recorded an invalid digest")
+	}
+}

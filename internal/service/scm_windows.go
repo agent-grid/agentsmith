@@ -5,6 +5,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/version"
 	"io"
 	"net/url"
 	"os"
@@ -278,6 +280,15 @@ func installSCMAgent(manager *mgr.Mgr, account, joinURL string, allowHTTP bool, 
 		return err
 	}
 	defer service.Close()
+	// The version record lets an elevated upgrade apply the downgrade rule
+	// without reading the agent's own state. Without it, upgrade treats the
+	// installed version as unknown and fails closed, so a failure here is
+	// reported and the install goes on.
+	if ver := version.Untrusted(api.Version); ver != version.Invalid {
+		if err := recordInstalledVersion(binary, ver); err != nil {
+			fmt.Fprintf(os.Stderr, "agentsmith: warning: could not write the version record (%v); upgrade will need --allow-downgrade once\n", err)
+		}
+	}
 	if joinURL == "" {
 		fmt.Printf("Installed %s. Run agentsmith join to enroll it.\n", scmAgent)
 		return nil

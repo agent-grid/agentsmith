@@ -310,12 +310,17 @@ func (s *Server) release() api.Release {
 	out := api.Release{Version: m.Version, ProtocolVersion: m.ProtocolVersion, ProtocolMin: m.ProtocolMin,
 		Dist: m.Dist, Installer: m.Installer, Targets: []string{}}
 	for _, f := range m.Files {
-		rest := strings.TrimPrefix(f.Name, "agentsmith-")
+		rest := strings.TrimSuffix(strings.TrimPrefix(f.Name, "agentsmith-"), ".exe")
 		goos, goarch, _ := strings.Cut(rest, "-")
 		out.Targets = append(out.Targets, goos+"/"+strings.TrimSuffix(goarch, ".exe"))
 	}
 	if m.Dist == api.DistCurrent && m.Installer == api.InstallerOK && safeForQuotes(s.Cfg.PublicURL) {
 		out.UpgradeCommand = upgradeCommand(s.Cfg.PublicURL)
+	}
+	// The Windows line needs no install.sh: the agent's own upgrade fetches
+	// and verifies the binary.
+	if m.Dist == api.DistCurrent {
+		out.UpgradeCommandWindows = upgradeCommandWindows(s.Cfg.PublicURL)
 	}
 	return out
 }

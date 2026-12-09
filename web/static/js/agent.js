@@ -53,19 +53,39 @@ export function refusedTimes(m) {
 
 const target = m => `${(m.host && m.host.os) || '?'}/${(m.host && m.host.arch) || '?'}`;
 const distReady = rel => rel && rel.dist === 'current' && rel.installer === 'ok';
+const isWindows = m => ((m.host && m.host.os) || '').toLowerCase() === 'windows';
 
-// What fixes this machine: { command } when the installer line works for it,
+// What fixes this machine: { command } when the upgrade line works for it,
 // { text } when it cannot, null when nothing is needed or the release is
-// unknown. agent_too_new: the installer would refuse the downgrade.
+// unknown. agent_too_new: the installer would refuse the downgrade. A
+// Windows machine gets the elevated PowerShell line (SPEC.md §3.6), which
+// needs no install.sh.
 export function remedyFor(m, rel) {
   const r = rejectionOf(m);
   if (r && r.reason === 'agent_too_new') return { text: downgradeText() };
   if (!r && !isBehind(m)) return null;
   if (!rel) return null;
+  return isWindows(m) ? windowsRemedy([m], rel) : unixRemedy([m], rel);
+}
+
+// The installer line for macOS and Linux machines.
+function unixRemedy(ms, rel) {
   if (!distReady(rel)) return { text: distText(rel) };
-  if (!hasTarget(m, rel)) return { text: [`No ${target(m)} build in `, code('<data-dir>/dist')] };
+  if (!ms.some(m => hasTarget(m, rel))) {
+    return { text: ms.length === 1 ? [`No ${target(ms[0])} build in `, code('<data-dir>/dist')] : ['No matching build in ', code('<data-dir>/dist')] };
+  }
   if (!rel.upgrade_command) return { text: noCommandText() };
   return { command: rel.upgrade_command };
+}
+
+// The elevated PowerShell line for Windows machines.
+function windowsRemedy(ms, rel) {
+  if (!rel || rel.dist !== 'current') return { text: distText(rel) };
+  if (!ms.some(m => hasTarget(m, rel))) {
+    return { text: ms.length === 1 ? [`No ${target(ms[0])} build in `, code('<data-dir>/dist')] : ['No matching Windows build in ', code('<data-dir>/dist')] };
+  }
+  if (!rel.upgrade_command_windows) return { text: noCommandText() };
+  return { command: rel.upgrade_command_windows, note: 'On Windows, in PowerShell run as administrator:' };
 }
 
 const hasTarget = (m, rel) => (rel.targets || []).includes(target(m));
@@ -92,19 +112,22 @@ export function distText(rel) {
   return ['Copy the release into ', code('<data-dir>/dist')];
 }
 
-// The banner's remedy. The installer line is offered only when at least one
+// The banner's remedy. The upgrade line is offered only when at least one
 // machine can use it: behind or refused as too old, with its target in the
 // release. Machines that are only too new get the downgrade line instead.
+// With Windows machines among them, the Windows line comes as well
+// ({ parts }), or alone when every such machine runs Windows.
 export function fleetRemedy(items, rel) {
   const fixable = items.filter(m => isBehind(m) || (isRefused(m) && rejectionOf(m).reason === 'agent_too_old'));
   if (!fixable.length) {
     return items.some(m => isRefused(m) && rejectionOf(m).reason === 'agent_too_new') ? { text: downgradeText() } : null;
   }
   if (!rel) return null;
-  if (!distReady(rel)) return { text: distText(rel) };
-  if (!fixable.some(m => hasTarget(m, rel))) return { text: ['No matching build in ', code('<data-dir>/dist')] };
-  if (!rel.upgrade_command) return { text: noCommandText() };
-  return { command: rel.upgrade_command };
+  const win = fixable.filter(isWindows);
+  const unix = fixable.filter(m => !isWindows(m));
+  if (!win.length) return unixRemedy(unix, rel);
+  if (!unix.length) return windowsRemedy(win, rel);
+  return { parts: [unixRemedy(unix, rel), windowsRemedy(win, rel)] };
 }
 
 // The command with a copy button (the kit's, as for the join command).
@@ -114,6 +137,8 @@ export function commandBox(command, id) {
 
 export function remedyNode(rem, id) {
   if (!rem) return null;
+  if (rem.parts) return h('div', { class: 'remedy-parts' }, rem.parts.map((p, i) => remedyNode(p, i ? `${id}-windows` : id)));
+  if (rem.command && rem.note) return h('div', null, h('div', { class: 'remedy-line small' }, rem.note), commandBox(rem.command, id));
   if (rem.command) return commandBox(rem.command, id);
   return h('div', { class: 'remedy-line small' }, rem.text);
 }

@@ -1123,6 +1123,7 @@ function release() {
     dist: 'current', installer: 'ok',
     targets: ['darwin/amd64', 'darwin/arm64', 'linux/amd64', 'linux/arm64'],
     upgrade_command: SCENARIO === 'nocmd' ? '' : UPGRADE_COMMAND,
+    upgrade_command_windows: SCENARIO === 'nocmd' ? '' : `& "$env:ProgramFiles\\agentsmith\\agentsmith.exe" upgrade --server '${PUBLIC_URL}'`,
   };
 }
 

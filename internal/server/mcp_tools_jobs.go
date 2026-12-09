@@ -893,7 +893,7 @@ func (s *Server) toolVersionDrift(ctx context.Context, raw json.RawMessage) (any
 	}
 	out := mcp.VersionDrift{AsOf: mcp.Time(s.mcpNow()), Agents: []mcp.AgentRow{},
 		Server: mcp.ServerRelease{Version: rel.Version, ProtocolVersion: rel.ProtocolVersion, ProtocolMin: rel.ProtocolMin, Dist: rel.Dist}}
-	behind := false
+	behind, behindWindows := false, false
 	for _, r := range rows {
 		info := s.agentInfo(r)
 		row := mcp.AgentRow{Machine: mcp.MachineRef{ID: r.ID, Name: mcp.Clean(r.DisplayName)},
@@ -901,7 +901,9 @@ func (s *Server) toolVersionDrift(ctx context.Context, raw json.RawMessage) (any
 		if info.Rejected != nil {
 			row.Rejected = info.Rejected.Reason
 		}
-		behind = behind || info.Drift == api.DriftBehind || info.Rejected != nil
+		needsUpgrade := info.Drift == api.DriftBehind || info.Rejected != nil
+		behind = behind || needsUpgrade
+		behindWindows = behindWindows || (needsUpgrade && strings.EqualFold(r.Host.OS, "windows"))
 		out.Agents = append(out.Agents, row)
 	}
 	// Never a download piped into a shell: the agent's own upgrade command,
@@ -914,6 +916,9 @@ func (s *Server) toolVersionDrift(ctx context.Context, raw json.RawMessage) (any
 			dash = "<dashboard-url>"
 		}
 		out.Upgrade = "On each machine that is behind, run: agentsmith upgrade --server " + dash
+		if behindWindows {
+			out.Upgrade += " (on Windows, from an elevated PowerShell)"
+		}
 	}
 	// Agents needing action first, so a cut to 64 KiB keeps them.
 	needs := func(a mcp.AgentRow) int {

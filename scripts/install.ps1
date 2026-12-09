@@ -119,8 +119,7 @@ function New-ProtectedStage([string]$Path) {
 # the enrollment goes to the agent itself (`service enroll agent`), whose own
 # join leaves an agent already enrolled with this dashboard unchanged (it does
 # not upgrade the binary) and refuses one enrolled elsewhere. Without a token
-# only the binary is upgraded (Windows upgrade arrives with the next release;
-# until then that run refuses and changes nothing).
+# only the binary is upgraded (elevated `agentsmith upgrade --server`).
 function Get-ExistingInstallPlan([bool]$ServiceExists, [bool]$HasToken) {
     if (-not $ServiceExists) { return 'install' }
     if ($HasToken) { return 'enroll' }

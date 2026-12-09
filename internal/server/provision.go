@@ -308,13 +308,13 @@ func (s *Server) eligibility(ctx context.Context, repo string) ([]provMachine, e
 			// allowlist would not help, running as a user would.
 			pm.Reason, pm.Fix = reasonRoot, rootFixCommand
 		case !f.Advertised && version.Compare(m.Host.AgentVersion, api.Version) == version.Older:
-			pm.Reason, pm.Fix = reasonTooOld, upgradeCommand(s.Cfg.PublicURL)
+			pm.Reason, pm.Fix = reasonTooOld, upgradeCommandFor(s.Cfg.PublicURL, m.Host.OS)
 		case !f.Advertised:
 			pm.Reason, pm.Fix = reasonProvOff, allowFix
 		case f.Roles == nil:
 			// An agent from before role labels refuses every order that
 			// carries one: it needs an upgrade first.
-			pm.Reason, pm.Fix = reasonTooOld, upgradeCommand(s.Cfg.PublicURL)
+			pm.Reason, pm.Fix = reasonTooOld, upgradeCommandFor(s.Cfg.PublicURL, m.Host.OS)
 		case allowEntry(f.Allow, repo) == "":
 			pm.Reason, pm.Fix = reasonNotAllowed, allowFix
 		case m.Host.RunsAsRoot:

@@ -2,6 +2,8 @@ package service
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -233,8 +235,14 @@ func writeInstallRecord(machine windows.Handle, record installRecord) error {
 }
 
 func renameSCMEntry(handle windows.Handle, name string) error {
+	return renameSCMEntryWith(handle, name, false)
+}
+
+// renameSCMEntryWith renames handle within its parent; replace lets it take
+// the place of an existing entry of that name.
+func renameSCMEntryWith(handle windows.Handle, name string, replace bool) error {
 	type renameInfo struct {
-		replace uint32 // disabled: the destination must not exist
+		replace uint32 // 0: the destination must not exist
 		root    windows.Handle
 		length  uint32
 		name    uint16
@@ -249,6 +257,9 @@ func renameSCMEntry(handle windows.Handle, name string) error {
 	buf := make([]byte, size)
 	data := (*renameInfo)(unsafe.Pointer(&buf[0]))
 	// A simple name and a null RootDirectory mean the handle's own parent.
+	if replace {
+		data.replace = 1
+	}
 	data.length = uint32(len(u16) * 2)
 	copy(unsafe.Slice(&data.name, len(u16)), u16)
 	return windows.NtSetInformationFile(handle, new(windows.IO_STATUS_BLOCK), &buf[0], uint32(size), windows.FileRenameInformation)
@@ -343,5 +354,78 @@ func checkRecordedSCMPaths(record installRecord, binary string) error {
 		}
 		windows.CloseHandle(h)
 	}
+	return nil
+}
+
+// recordInstalledVersion writes the build service install registers into the
+// installation directory's version record, {sha256 → version}, so an elevated
+// upgrade knows the installed version without the agent's own state. The
+// record is admin-only (owner Administrators, protected DACL for SYSTEM and
+// Administrators), written to a new entry and renamed over the old record.
+func recordInstalledVersion(binary, ver string) error {
+	f, err := os.Open(binary)
+	if err != nil {
+		return err
+	}
+	h := sha256.New()
+	_, err = io.Copy(h, io.LimitReader(f, 256<<20))
+	f.Close()
+	if err != nil {
+		return err
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	dir, err := openSCMDirectoryFor(filepath.Dir(binary), windows.FILE_LIST_DIRECTORY|0x2 /* FILE_ADD_FILE */, adminOwnsSCMFile, true)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(dir)
+	old := map[string]string{}
+	if rh, err := scopedSCMEntry(dir, UpgradeVersionsName, windows.FILE_GENERIC_READ, windows.FILE_OPEN, false, nil); err == nil {
+		existing := os.NewFile(uintptr(rh), UpgradeVersionsName)
+		if inspectSCMFileACL(rh, adminOwnsSCMFile, adminOwnsSCMFile, fileMutation) == nil {
+			if data, err := io.ReadAll(io.LimitReader(existing, maxVersionRecord+1)); err == nil {
+				if rec, err := ParseVersionRecord(data); err == nil {
+					old = rec
+				}
+			}
+		}
+		existing.Close()
+	}
+	keep := map[string]bool{}
+	for k := range old {
+		if len(keep) < 8 {
+			keep[k] = true
+		}
+	}
+	content, err := VersionRecord(old, keep, sum, ver)
+	if err != nil {
+		return err
+	}
+	sd, err := windows.SecurityDescriptorFromString("O:BAD:P(A;;FA;;;BA)(A;;FA;;;SY)")
+	if err != nil {
+		return err
+	}
+	handle, err := scopedSCMEntry(dir, UpgradeJournalPrefix+rand.Text(), windows.FILE_GENERIC_WRITE|windows.DELETE, windows.FILE_CREATE, false, sd)
+	if err != nil {
+		return err
+	}
+	file := os.NewFile(uintptr(handle), UpgradeVersionsName)
+	defer file.Close()
+	complete := false
+	defer func() {
+		if !complete {
+			_ = markSCMDeleted(handle)
+		}
+	}()
+	if _, err := file.Write(content); err != nil {
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		return err
+	}
+	if err := renameSCMEntryWith(handle, UpgradeVersionsName, true); err != nil {
+		return err
+	}
+	complete = true
 	return nil
 }

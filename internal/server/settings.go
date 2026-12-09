@@ -588,6 +588,37 @@ func upgradeCommand(publicURL string) string {
 	return installerCommand(publicURL, cmdUpgrade, "")
 }
 
+// upgradeCommandWindows is the line that upgrades the agent on a Windows
+// machine (SPEC.md §3.6, "Upgrade"), pasted into an elevated PowerShell:
+// `agentsmith upgrade` itself, which verifies what it downloads, until an
+// `install.ps1 -Upgrade` exists. The URL is single-quoted, which in
+// PowerShell leaves only quote characters special; it is empty when
+// public_url holds anything but printable ASCII or a quote (PowerShell also
+// reads typographic quotes as quotes).
+func upgradeCommandWindows(publicURL string) string {
+	if !safeForQuotes(publicURL) {
+		return ""
+	}
+	for i := 0; i < len(publicURL); i++ {
+		if c := publicURL[i]; c < 0x21 || c > 0x7e || c == '"' || c == '`' {
+			return ""
+		}
+	}
+	cmd := `& "$env:ProgramFiles\agentsmith\agentsmith.exe" upgrade --server '` + publicURL + `'`
+	if strings.HasPrefix(publicURL, "http://") {
+		cmd += " --allow-http"
+	}
+	return cmd
+}
+
+// upgradeCommandFor is the upgrade line for a machine of goos.
+func upgradeCommandFor(publicURL, goos string) string {
+	if strings.EqualFold(goos, "windows") {
+		return upgradeCommandWindows(publicURL)
+	}
+	return upgradeCommand(publicURL)
+}
+
 type installerCmd int
 
 const (
