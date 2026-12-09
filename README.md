@@ -109,6 +109,7 @@ The full model and its known limits: [Security model](docs/setup.md#security-mod
 - [How it works](docs/how-it-works.md): architecture, storage and security, in diagrams.
 - [Agent runbook](docs/agents.md): add a machine step by step. Written for AI agents, fine for people.
 - [Self-hosted runners in 5 minutes](docs/self-hosted-runners-in-5-minutes.md): new to runners? Start here.
+- [Set up your runner fleet](docs/fleet-setup.md): one pool, labels, when to add a lane, and lessons learned.
 - [SPEC](SPEC.md): scope, API and security model, in full.
 - [Full setup and reference](docs/setup.md): every step and flag, and the CLI.
 
