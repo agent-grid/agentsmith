@@ -36,6 +36,8 @@ curl --proto '=https' -fsSL \
 
 No release yet? [Install from source](docs/setup.md#install-from-source).
 
+The release archives and packages include `LICENSE` and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). The standalone `agentsmith-<os>-<arch>` binaries that `install.sh` downloads do not carry them; the same files are in the repository and in each release's archives.
+
 It checks the machine first (root or sudo, and [Tailscale](https://tailscale.com) connected) and says what to fix if something is missing. It ends with:
 
 ```text
@@ -116,7 +118,7 @@ The [agent runbook](docs/agents.md) has every step. It also ships as a skill in 
 
 ---
 
-Apache-2.0. See [LICENSE](LICENSE). Bundled fonts are under the [SIL Open Font License](web/static/brand/fonts).
+MIT. See [LICENSE](LICENSE); third-party licences are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Bundled fonts are under the [SIL Open Font License](web/static/brand/fonts).
 
 Agent Smith is an independent open-source project, grown out of AgentGrid.
 It is not affiliated with GitHub, Blacksmith or any film studio.

@@ -70,7 +70,7 @@ nfpms:
       Run GitHub Actions CI on your own hardware.
       One binary: a fleet dashboard and a per-machine agent that supervises
       self-hosted runners. No service is enabled or started on install.
-    license: Apache-2.0
+    license: MIT
     section: devel
     priority: optional
     formats: [deb, rpm]
@@ -87,7 +87,7 @@ homebrew_casks:
     binaries: [agentsmith]
     homepage: https://github.com/agent-grid/agentsmith
     description: Run GitHub Actions CI on your own hardware
-    license: Apache-2.0
+    license: MIT
     repository:
       owner: agent-grid
       name: homebrew-tap
