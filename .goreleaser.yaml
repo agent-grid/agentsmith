@@ -65,8 +65,7 @@ nfpms:
     package_name: agentsmith
     file_name_template: "{{ .ConventionalFileName }}"
     homepage: https://github.com/agent-grid/agentsmith
-    # Placeholder: set a real maintainer address before publishing packages.
-    maintainer: Agent Smith maintainers <maintainers@example.com>
+    maintainer: Agent Smith maintainers <michael@agentgrid.sh>
     description: |-
       Run GitHub Actions CI on your own hardware.
       One binary: a fleet dashboard and a per-machine agent that supervises
