@@ -48,7 +48,7 @@ jobs:
           cache: cold
           run: ${{ matrix.run }}
           persistent: "false"
-          seed: ${{ matrix.run == fromJSON(inputs.runs)[0] }}
+          seed: ${{ matrix.run == fromJSON(inputs.runs || '[1,2,3,4,5]')[0] }}
 
   warm:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
