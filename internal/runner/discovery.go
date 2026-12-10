@@ -29,6 +29,9 @@ type Process struct {
 	// A Windows SCM registration carries fallback identity even without a listener.
 	registration bool
 	serviceName  string
+	// unknownKey is a non-path identity; never probe it or treat it as managed.
+	unknownKey string
+	created    int64 // retained locally for future teardown verification
 }
 
 type Local struct {
@@ -138,7 +141,18 @@ func snapshot(home string, cfg config.Config, processes []Process, inspectObserv
 	listeners := make(map[int]*Local)
 	for _, process := range processes {
 		if !process.Worker {
-			local := rootInfo(process.Root)
+			var local *Local
+			if process.unknownKey != "" {
+				key := "\x00windows-observed:" + process.unknownKey
+				local = byRoot[key]
+				if local == nil {
+					digest := sha256.Sum256([]byte(key))
+					local = &Local{RunnerState: api.RunnerState{RootHash: hex.EncodeToString(digest[:6]), Exposed: []string{api.ExposedUnknown}}}
+					byRoot[key] = local
+				}
+			} else {
+				local = rootInfo(process.Root)
+			}
 			if process.registration {
 				if fallback := windowsServiceIdentity(process.serviceName); fallback.name != "" {
 					if _, exists := serviceIdentities[local]; !exists {
@@ -167,7 +181,9 @@ func snapshot(home string, cfg config.Config, processes []Process, inspectObserv
 	wanted := make(map[string]bool)
 	for key, local := range byRoot {
 		var found identity
-		if !local.Managed && inspectObserved != nil {
+		if local.Root == "" {
+			// Synthetic sightings have no directory or identity file to inspect.
+		} else if !local.Managed && inspectObserved != nil {
 			local.Exposed = inspectObserved(local.Root)
 		} else {
 			found, _ = readIdentity(local.Root)
@@ -192,7 +208,9 @@ func snapshot(home string, cfg config.Config, processes []Process, inspectObserv
 					local.ServiceScopeHint = fallback.scopeHint
 				}
 			} else {
-				wanted[key] = true
+				if local.Root != "" {
+					wanted[key] = true
+				}
 			}
 		}
 	}

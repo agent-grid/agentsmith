@@ -902,7 +902,8 @@ func TestHeartbeatObservedRunnerExposure(t *testing.T) {
 		return out
 	}
 
-	send(true, api.ExposedWrite, api.ExposedUnknown)
+	runner.Exposed = []string{api.ExposedUnknown}
+	send(true, api.ExposedUnknown)
 	items := attention()
 	if len(items) != 1 || items[0].Severity != mcp.SeverityWarning || items[0].Subject.Runner != runner.RootHash ||
 		items[0].Subject.Machine == nil || items[0].Subject.Machine.ID != enrolled.MachineID ||
@@ -910,8 +911,8 @@ func TestHeartbeatObservedRunnerExposure(t *testing.T) {
 		t.Fatalf("attention items = %+v", items)
 	}
 	runner.Exposed = nil
-	send(false, api.ExposedWrite, api.ExposedUnknown) // an incomplete snapshot keeps the last codes
-	send(true)                                        // a complete one clears them
+	send(false, api.ExposedUnknown) // an incomplete snapshot keeps the last codes
+	send(true)                      // a complete one clears them
 	if items := attention(); len(items) != 0 {
 		t.Fatalf("a cleared runner is still reported: %+v", items)
 	}

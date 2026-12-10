@@ -138,15 +138,12 @@ func TestWindowsRunnerRejectsUnverifiedAncestry(t *testing.T) {
 				services = []windowsRunnerService{tt.service}
 			}
 			scan := matchWindowsRunners(tt.table, services)
-			if !scan.Incomplete || Visible(scan, nil, nil) {
-				t.Error("unmatched runner processes should report limited visibility")
-			}
-			if len(scan.Processes) != len(services) {
-				t.Fatal("unverified trees should contribute only their SCM registrations")
+			if scan.Incomplete || !Visible(scan, nil, nil) {
+				t.Fatal("odd sightings must be complete")
 			}
 			for _, p := range scan.Processes {
-				if p.PID != 0 || !p.registration {
-					t.Error("unverified process was attributed to a service")
+				if p.Root != "" && !p.registration {
+					t.Fatal("unverified ancestry attributed to root")
 				}
 			}
 		})
@@ -203,11 +200,11 @@ func TestWindowsDeniedServiceUsesImagePathWithoutServiceIdentity(t *testing.T) {
 		{pid: 12, ppid: 11, image: "Runner.Worker.exe", root: root, created: 21},
 	}, []windowsRunnerService{{name: "actions.runner.acme-web.build", restricted: true}})
 	got := Snapshot(root, config.Config{}, scan.Processes)
-	if len(got) != 1 || got[0].Root != root || !got[0].Listener || !got[0].Busy || got[0].Name != "" || got[0].Managed {
+	if len(got) != 3 || got[2].Root != root || !got[2].Listener || !got[2].Busy || got[2].Name != "" || got[2].Managed {
 		t.Fatal("the known image path should report an unnamed observed runner")
 	}
-	if Visible(scan, nil, nil) {
-		t.Error("a denied service query should limit visibility")
+	if !Visible(scan, nil, nil) {
+		t.Error("a denied service query should remain complete")
 	}
 }
 
@@ -228,5 +225,83 @@ func TestWindowsServiceIdentityParsesFromTheEnds(t *testing.T) {
 		if got.scopeHint != tt.hint || got.name != tt.name {
 			t.Errorf("%s: hint %q name %q, want %q %q", tt.service, got.scopeHint, got.name, tt.hint, tt.name)
 		}
+	}
+}
+
+// Every fallback coexists with known observed and managed roots. Synthetic
+// identities survive process replacement, without borrowing either root.
+func TestWindowsFlaggedSightings(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		processes []windowsProcess
+		services  []windowsRunnerService
+		listening bool
+	}{
+		{"unreadable listener", []windowsProcess{{pid: 30, image: "Runner.Listener.exe", created: 30}}, nil, true},
+		{"outside bin listener", []windowsProcess{{pid: 30, image: "Runner.Listener.exe", imageRead: true, created: 30}}, nil, true},
+		{"stopped odd service", nil, []windowsRunnerService{{name: "actions.runner.acme-web.odd"}}, false},
+		{"running odd service", nil, []windowsRunnerService{{name: "actions.runner.acme-web.odd", pid: 30}}, true},
+		{"denied service", nil, []windowsRunnerService{{name: "actions.runner.acme-web.odd", restricted: true}}, true},
+		{"unlisted host", []windowsProcess{{pid: 30, image: "RunnerService.exe", created: 30}}, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			observed := filepath.Join(home, "observed")
+			managed := ManagedRoot(home, "windows-x64-1")
+			cfg := config.Config{Managed: []config.Managed{{Name: "windows-x64-1"}}}
+			var previous string
+			for tick := 0; tick < 2; tick++ {
+				table := []windowsProcess{{pid: 10, root: observed, image: "Runner.Listener.exe", created: 10}, {pid: 20, root: managed, image: "Runner.Listener.exe", created: 20}}
+				for _, p := range tc.processes {
+					p.pid += tick
+					p.created += int64(tick)
+					table = append(table, p)
+				}
+				scan := matchWindowsRunners(table, tc.services)
+				if scan.Incomplete || !Visible(scan, nil, nil) {
+					t.Fatal("fallback limited the scan")
+				}
+				got := snapshot(home, cfg, scan.Processes, func(root string) []string {
+					if root == "" {
+						t.Fatal("probed unknown root")
+					}
+					return nil
+				})
+				if len(got) != 3 {
+					t.Fatalf("got %d runners", len(got))
+				}
+				var flagged *Local
+				for i := range got {
+					if len(got[i].Exposed) != 0 {
+						flagged = &got[i]
+					}
+				}
+				if flagged == nil || flagged.Managed || flagged.Root != "" || flagged.Listener != tc.listening || len(flagged.Exposed) != 1 || flagged.Exposed[0] != api.ExposedUnknown {
+					t.Fatalf("bad fallback: %+v", flagged)
+				}
+				if previous != "" && flagged.RootHash != previous {
+					t.Fatal("identity changed across ticks")
+				}
+				previous = flagged.RootHash
+				for _, r := range got {
+					if r.Root != "" && r.RootHash == previous {
+						t.Fatal("identity collided with real root")
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestWindowsUnknownListenerWorker(t *testing.T) {
+	table := []windowsProcess{{pid: 10, image: "Runner.Listener.exe", created: 10}, {pid: 11, ppid: 10, image: "Runner.Worker.exe", created: 20}}
+	scan := matchWindowsRunners(table, nil)
+	got := snapshot(t.TempDir(), config.Config{}, scan.Processes, nil)
+	if scan.Incomplete || len(got) != 1 || !got[0].Busy || !got[0].Listener {
+		t.Fatal("unknown listener lost its worker")
+	}
+	scan = matchWindowsRunners(table[1:], nil)
+	if !scan.Incomplete {
+		t.Fatal("stray worker must leave scan incomplete")
 	}
 }

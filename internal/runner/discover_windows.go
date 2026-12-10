@@ -69,15 +69,14 @@ func listWindowsRunnerServices(ctx context.Context) ([]windowsRunnerService, err
 			if _, logged := deniedRunnerServices.LoadOrStore(strings.ToLower(name), struct{}{}); !logged {
 				log.Print("Windows runner service query denied")
 			}
-			services = append(services, windowsRunnerService{restricted: true})
+			services = append(services, windowsRunnerService{name: name, restricted: true})
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("query Windows runner service: %w", err)
+			services = append(services, windowsRunnerService{name: name, restricted: true})
+			continue
 		}
-		if service.root != "" {
-			services = append(services, service)
-		}
+		services = append(services, service)
 	}
 	return services, ctx.Err()
 }
@@ -104,9 +103,7 @@ func queryWindowsRunnerService(manager windows.Handle, name string) (windowsRunn
 		return windowsRunnerService{}, err
 	}
 	root := windowsServiceRoot(cfg.BinaryPathName)
-	if root == "" {
-		return windowsRunnerService{}, nil
-	}
+
 	record := windowsRunnerService{name: name, root: root, queriedAt: int64(now.HighDateTime)<<32 | int64(now.LowDateTime)}
 	switch status.State {
 	case svc.Running, svc.PausePending, svc.Paused, svc.ContinuePending:

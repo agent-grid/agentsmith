@@ -85,8 +85,9 @@ func readWindowsRunnerProcesses(ctx context.Context) ([]windowsProcess, error) {
 		if drives == nil {
 			drives = windowsDriveDevices()
 		}
+		p.imageRead = true
 		p.root = windowsRunnerRoot(windowsDrivePath(path, drives), p.image)
-		identified = identified || p.root != ""
+		identified = true
 	}
 	if !identified {
 		return table, nil
@@ -100,7 +101,7 @@ func readWindowsRunnerProcesses(ctx context.Context) ([]windowsProcess, error) {
 	}
 	identifiedProcesses := make(map[int]windowsProcess)
 	for _, p := range table {
-		if p.root != "" && p.created > 0 {
+		if p.imageRead && p.created > 0 {
 			identifiedProcesses[p.pid] = p
 		}
 	}
@@ -108,6 +109,7 @@ func readWindowsRunnerProcesses(ctx context.Context) ([]windowsProcess, error) {
 		p := &current[i]
 		if known, ok := identifiedProcesses[p.pid]; ok && known.created == p.created {
 			p.root = known.root
+			p.imageRead = true
 		}
 	}
 	return current, nil

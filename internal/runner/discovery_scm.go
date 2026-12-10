@@ -14,6 +14,7 @@ type windowsProcess struct {
 	pid, ppid int
 	image     string
 	root      string // from the kernel image path, when available
+	imageRead bool   // distinguish an odd path from an unreadable one
 	created   int64  // Windows FILETIME ticks
 }
 
@@ -47,11 +48,12 @@ func matchWindowsRunners(table []windowsProcess, services []windowsRunnerService
 	scan := Scan{windowsVisible: true}
 	serviceRoots := make(map[int]string)
 	for _, service := range services {
-		if service.restricted {
-			scan.Incomplete = true
+		if !isWindowsRunnerService(service.name) {
 			continue
 		}
-		if service.root == "" || !isWindowsRunnerService(service.name) {
+		if service.restricted || service.root == "" {
+			// Unknown status may be running: conservatively block drain readiness.
+			scan.Processes = append(scan.Processes, Process{unknownKey: "service:" + strings.ToLower(service.name), serviceName: service.name, registration: service.pid == 0 && !service.restricted, PID: service.pid})
 			continue
 		}
 		scan.Processes = append(scan.Processes, Process{Root: service.root, registration: true, serviceName: service.name})
@@ -60,13 +62,11 @@ func matchWindowsRunners(table []windowsProcess, services []windowsRunnerService
 			continue
 		}
 		if host.created <= 0 || host.created > service.queriedAt || !strings.EqualFold(host.image, runnerServiceImage) {
-			scan.Incomplete = true
 			continue
 		}
 		if _, duplicate := serviceRoots[host.pid]; duplicate {
 			// A PID claimed by multiple services cannot establish a root.
 			serviceRoots[host.pid] = ""
-			scan.Incomplete = true
 		} else {
 			serviceRoots[host.pid] = service.root
 		}
@@ -75,24 +75,22 @@ func matchWindowsRunners(table []windowsProcess, services []windowsRunnerService
 	listenerRoots := make(map[int]string)
 	for _, p := range table {
 		if strings.EqualFold(p.image, runnerServiceImage) && serviceRoots[p.pid] == "" {
-			// SCM can silently omit a service whose status ACL denies us.
-			scan.Incomplete = true
-			if p.root != "" {
-				scan.Processes = append(scan.Processes, Process{Root: p.root, registration: true})
-			}
+			// Never attribute an unverified service host to a managed root.
+			scan.Processes = append(scan.Processes, Process{PID: p.pid, PPID: p.ppid, unknownKey: "service-hosts", created: p.created})
 		}
 		if !strings.EqualFold(p.image, "Runner.Listener.exe") {
 			continue
 		}
 		root := p.root
-		if root == "" {
+		if root == "" && !p.imageRead {
 			root = windowsAncestorRoot(p, byPID, serviceRoots)
 		}
 		if root != "" {
 			listenerRoots[p.pid] = root
 			scan.Processes = append(scan.Processes, Process{PID: p.pid, PPID: p.ppid, Root: root})
 		} else {
-			scan.Incomplete = true
+			listenerRoots[p.pid] = "unknown"
+			scan.Processes = append(scan.Processes, Process{PID: p.pid, PPID: p.ppid, unknownKey: "listeners", created: p.created})
 		}
 	}
 	for _, p := range table {
