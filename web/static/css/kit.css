@@ -37,8 +37,10 @@
 /* Stat tiles */
 .stat-row { margin-bottom: 14px; }
 .stat-row-head { display: flex; align-items: center; gap: 6px; min-height: 26px; margin-bottom: 6px; }
-.stat-row-head h2 { margin: 0; font-size: 12px; font-weight: 600; color: var(--as-text-muted); text-transform: uppercase; letter-spacing: 0.06em; }
+.stat-row-head h2 { margin: 0; font-size: 13px; font-weight: 600; color: var(--as-text-muted); text-transform: uppercase; letter-spacing: 0.06em; }
 .stat-row-head .spacer { flex: 1; }
+.stat-row-head .row-note { color: var(--as-text-muted); font-size: 13px; margin-left: 6px; }
+.stat-row-head .row-note .fleet-wide { margin-left: 2px; }
 .stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 @media (max-width: 900px) { .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .stat {
@@ -46,34 +48,59 @@
   background: var(--as-surface); border: 1px solid var(--as-border); border-radius: var(--as-radius);
   padding: 12px 14px;
 }
-.stat-label { display: flex; align-items: center; gap: 4px; min-height: 18px; color: var(--as-text-muted); font-size: 12px; white-space: nowrap; overflow: hidden; }
+.stat-label { display: flex; align-items: center; gap: 4px; min-height: 20px; color: var(--as-text); font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; }
 .stat-label > span:first-child { overflow: hidden; text-overflow: ellipsis; }
 .stat-main { display: flex; align-items: baseline; gap: 8px; margin-top: 4px; min-width: 0; }
 .stat-value {
-  font-family: var(--as-font-mono); font-variant-numeric: tabular-nums; font-size: 24px; font-weight: 500;
+  font-family: var(--as-font-mono); font-variant-numeric: tabular-nums; font-size: 28px; font-weight: 500;
   line-height: 1.15; letter-spacing: -0.01em; white-space: nowrap; color: var(--as-text);
 }
 a.stat-value { border-bottom: 0; }
 a.stat-value:hover { color: var(--as-link); }
 .stat-unit { font-size: 14px; color: var(--as-text-muted); margin-left: 2px; }
 .stat-of { font-size: 13px; color: var(--as-text-muted); letter-spacing: 0; }
-.stat-value .na { font-size: 22px; }
+.stat-value .na { font-size: 26px; }
 .stat-delta { font-family: var(--as-font-mono); font-size: 11px; border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); padding: 0 5px; color: var(--as-text-muted); }
 .stat-delta.good { color: var(--as-pass); }
 .stat-delta.bad { color: var(--as-fail); }
 .stat-main .flag { margin-left: 0; align-self: center; }
+/* The plain sentence under the number: body size, full contrast. A warning
+   or failure gets a status edge; the sentence says the problem in words,
+   so the edge's colour is never the only signal. */
+.stat-say { margin: 6px 0 0; font-size: 14px; line-height: 1.4; color: var(--as-text); text-wrap: pretty; }
+.stat-say .mono { font-size: 13.5px; }
+.stat-say.warn, .stat-say.fail { padding-left: 8px; border-left: 3px solid var(--as-warn); }
+.stat-say.fail { border-left-color: var(--as-fail); }
 .stat-sub {
-  min-height: 17px; margin-top: 4px; color: var(--as-text-muted); font-size: 12px;
+  margin-top: 6px; color: var(--as-text-muted); font-size: 13px;
   display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: center;
 }
+.stat-sub:empty { display: none; }
+/* Detail behind a "Details" toggle (kit.fold): closed until asked for. */
+.fold { margin-top: 6px; min-width: 0; }
+.fold-toggle {
+  display: inline-flex; align-items: center; gap: 4px; padding: 3px 0; border: 0; background: none; cursor: pointer;
+  font: inherit; font-size: 13px; color: var(--as-text-muted);
+}
+.fold-label { text-decoration: underline; text-decoration-color: var(--as-border-strong); text-underline-offset: 3px; }
+.fold-toggle:hover { color: var(--as-text); }
+.fold-toggle:hover .fold-label { text-decoration-color: currentColor; }
+.fold-toggle:focus-visible { outline: none; box-shadow: var(--as-focus); border-radius: var(--as-radius-sm); }
+.fold-chev { display: inline-block; width: 8px; text-align: center; }
+.fold-toggle[aria-expanded="true"] .fold-chev { transform: rotate(90deg); }
+.fold-body { margin-top: 4px; line-height: 1.5; }
+.fold-body[hidden] { display: none; }
+.fold-body .stat-note { flex: 0 0 100%; }
 .stat-sub .mono, .stat-sub .num { color: var(--as-text); }
-/* A sub line that must stay one line (Overview Fleet minutes): its end is
-   cut with an ellipsis; the title holds the whole sentence. */
+/* A sub line that stays one line where it is not folded: its end is cut
+   with an ellipsis; the title holds the whole sentence. Behind Details
+   (Overview Fleet minutes) it wraps instead. */
 .stat-sub .fm-line { flex: 1 1 auto; min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* Two short lines in one sub (Overview queue tile: p95, then p99), set
-   tight so the tile is no taller than its row's others (113 px at 1280). */
+/* Short lines in one sub, each on its own line (Overview queue tile: p95,
+   then p99). */
 .stat-sub:has(> .stat-sub-line) { row-gap: 0; }
-.stat-sub .stat-sub-line { flex: 0 0 100%; line-height: 15px; }
+.stat-sub .stat-sub-line { flex: 0 0 100%; line-height: 1.5; }
+.fold-body .fm-line { white-space: normal; }
 .stat-meter { margin-top: auto; padding-top: 10px; }
 
 /* Gauge with a threshold marker */

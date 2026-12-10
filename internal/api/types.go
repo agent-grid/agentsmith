@@ -1235,13 +1235,16 @@ type Benchmarks struct {
 	Rows     []BenchmarkRow `json:"rows"`
 }
 
-// MachineRef is a Benchmarks column: a fleet machine, or a provider outside
-// the fleet with ID "provider:<provider>" and its display name.
+// MachineRef is a Benchmarks column: a fleet machine, or a runner group
+// outside the fleet (SPEC.md §6 "Benchmark"): ID "provider:<provider>:<key>"
+// with the key (runs-on labels, or a runner name) as DisplayName, or
+// "provider:<provider>" with the provider's name when there is no key.
 type MachineRef struct {
-	ID          string `json:"id"`
-	DisplayName string `json:"display_name"`
-	OS          string `json:"os,omitempty"`
-	Provider    string `json:"provider,omitempty"` // Provider*; set on Benchmarks columns
+	ID           string `json:"id"`
+	DisplayName  string `json:"display_name"`
+	OS           string `json:"os,omitempty"`
+	Provider     string `json:"provider,omitempty"`      // Provider*; set on Benchmarks columns
+	ProviderName string `json:"provider_name,omitempty"` // the provider's display name; outside the fleet only
 }
 
 type BenchOption struct {

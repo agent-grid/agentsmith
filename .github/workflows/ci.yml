@@ -1,13 +1,12 @@
 name: CI
 
-# All CI for this repository, on our self-hosted runners in the self-hosted-ci
-# group (zero GitHub-hosted CI minutes; only release.yml and pages.yml run on
-# GitHub-hosted ubuntu-latest):
+# Ordinary CI runs on our self-hosted runners in the self-hosted-ci group.
+# Releases, Pages and manual benchmarks have their own runner selectors.
 #
 # - test: go mod verify, gofmt, vet, the race tests, every build target and
 #   the toolchain pin. Labels general-ci and linux.
-# - policy: on every change, docs included: no GitHub-hosted runners in any
-#   workflow but release.yml, no CI for pull requests from outside this
+# - policy: on every change, docs included: check runner selectors and the
+#   hosted allowlist, no CI for pull requests from outside this
 #   repository, no secrets in history, and the docs tests. Labels general-ci,
 #   posix and linux.
 # - release-snapshot: a GoReleaser snapshot of this commit (nothing published)

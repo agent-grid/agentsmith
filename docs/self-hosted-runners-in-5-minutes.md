@@ -1,24 +1,25 @@
 # Self-hosted runners in 5 minutes
 
-GitHub Actions explained in diagrams, for anyone about to run CI on their own machines. Read the diagrams; the text only fills gaps.
+GitHub Actions on your own machines, explained in diagrams. Read the pictures; the text only fills gaps.
 
-Placeholders: machines `build-1` and `mac-1`, repositories `acme/web` and `acme/api`.
+<p class="demo-video" align="center">
+  <a href="https://youtu.be/e0W4xRaoQG8" aria-label="▶ Watch the demo (5 min)"><img src="images/demo-video.jpg" width="640" height="360" alt="Agent Smith demo video (YouTube)"><br><span>▶ Watch the demo (5 min)</span></a>
+</p>
 
-1. [What a runner is](#1-what-a-runner-is)
-2. [Labels and `runs-on`](#2-labels-and-runs-on)
-3. [Repo runners and org runners](#3-repo-runners-and-org-runners)
-4. [Several repos on one machine](#4-several-repos-on-one-machine)
-5. [Registration tokens](#5-registration-tokens)
-6. [Persistent and ephemeral runners](#6-persistent-and-ephemeral-runners)
-7. [Before and after: the workflow YAML](#7-before-and-after-the-workflow-yaml)
-8. [Security basics](#8-security-basics)
-9. [Where Agent Smith fits](#9-where-agent-smith-fits)
+**From nothing to a running job**
 
----
+```mermaid
+flowchart LR
+  S["1. Install the dashboard"] --> J["2. Join a machine"] --> R["3. Add a runner"] --> W["4. Jobs that ask for<br/>its labels run on it"]
+```
 
-## 1. What a runner is
+The commands are in [Full setup](setup.md). This page is the why.
 
-A runner is GitHub's own program (`actions/runner`) running on a machine. It asks GitHub for work, runs one job at a time, and reports back.
+Placeholders: machines `build-1` and `mac-1`, repos `acme/web` and `acme/api`.
+
+## 🏃&nbsp;1. What a runner is
+
+A runner is GitHub's own program (`actions/runner`) on a machine. It asks GitHub for work, runs one job at a time, and reports back.
 
 ```mermaid
 sequenceDiagram
@@ -36,13 +37,13 @@ sequenceDiagram
   GH-->>Dev: check passes or fails
 ```
 
-- The runner only connects **out** to GitHub. The machine needs no open port.
-- One runner runs one job at a time. Want 4 parallel jobs on a machine? Run 4 runners on it.
-- A GitHub-hosted runner is the same program on a fresh VM that GitHub throws away after the job, billed per minute.
+- **Outbound only.** The machine needs no open port.
+- **One job at a time.** Want 4 parallel jobs? Run 4 runners.
+- **GitHub-hosted is the same program** on a throwaway VM, billed per minute.
 
-## 2. Labels and `runs-on`
+## 🔖&nbsp;2. Labels and `runs-on`
 
-Every runner carries labels. A job's `runs-on` lists labels. The job goes to an idle runner that has **all** of them.
+A job's `runs-on` lists labels. The job goes to an idle runner that has **all** of them.
 
 ```mermaid
 flowchart LR
@@ -59,15 +60,26 @@ flowchart LR
   J3 -. "waits in the queue" .-> R3
 ```
 
-- Default labels, added by GitHub: `self-hosted`, the OS (`linux`, `macOS`, `windows`) and the architecture (`x64`, `ARM`, `ARM64`).
-- Agent Smith names new runners for what they are, `<os>-<arch>-<n>` (`linux-arm64-3`), keeps the default labels and adds one role label, `ci` unless you pick another (`--labels size-m`). A job asks for a platform and a role: `runs-on: [self-hosted, Linux, ARM64, size-s]`.
-- Always include the role: `[self-hosted, Linux, ARM64]` alone would also match a release runner of that platform. Never name a label after a machine or a repo.
-- The role protects in one direction only: a job asking for it can't land on runners without it, but a job asking for less, such as `[self-hosted, linux]`, can land on these runners too. What keeps a repo's jobs off them is what those jobs ask for, plus repo scope.
-- A job whose labels match no online runner waits in the queue (for up to 24 hours), then fails.
+| Label | Values | Added by |
+|---|---|---|
+| Self-hosted | `self-hosted` | GitHub |
+| OS | `linux`, `macOS`, `windows` | GitHub |
+| Architecture | `x64`, `ARM`, `ARM64` | GitHub |
+| Role | `ci`, or your pick (`--labels size-m`) | Agent Smith |
 
-## 3. Repo runners and org runners
+- **Runner names** say what they are: `<os>-<arch>-<n>`, such as `linux-arm64-3`.
+- **Ask for a platform and a role:** `runs-on: [self-hosted, Linux, ARM64, size-s]`.
+- **Never** name a label after a machine or a repo.
+- **No match online?** The job waits up to 24 hours, then fails.
 
-A runner is registered at one level, and only workflows at that level can use it.
+> [!WARNING]
+> **Always include the role.** `[self-hosted, Linux, ARM64]` alone also matches a release runner of that platform.
+>
+> **The role protects one way only.** A job asking for it can't land on runners without it. A job asking for less, such as `[self-hosted, linux]`, can still land on these runners. Only what a job asks for, plus repo scope, keeps it off them.
+
+## 🏢&nbsp;3. Repo runners and org runners
+
+A runner is registered at one level. Only workflows at that level can use it.
 
 ```mermaid
 flowchart LR
@@ -83,14 +95,14 @@ flowchart LR
 
 | | Repo runner | Org runner |
 |---|---|---|
-| Who can use it | Workflows in that one repo | Every repo in the org, or those its runner group allows |
-| Who can register it | Repo admins | Org owners |
+| Used by | That one repo | Every repo in the org, or those its runner group allows |
+| Registered by | Repo admins | Org owners |
 | Good for | Isolating one repo's jobs | A shared pool |
 | In Agent Smith v0 | Yes: `agentsmith runner add --repo acme/web` | Not yet (on the roadmap) |
 
-## 4. Several repos on one machine
+## 💻&nbsp;4. Several repos on one machine
 
-A repo runner serves one repo. To serve two repos from one machine, run one runner per repo. Put repos with different trust levels under different OS accounts, because runners in one account can read and change each other's files.
+A repo runner serves one repo. Two repos on one machine means one runner per repo.
 
 ```mermaid
 flowchart TB
@@ -108,13 +120,16 @@ flowchart TB
   B1 --> GA["acme/api jobs"]
 ```
 
-- Two runners for `acme/web` means two of its jobs run at once.
-- Size by cores and RAM: a runner that compiles wants at least one core and a few GB of RAM to itself.
-- Agent Smith: one agent per OS account. Run `agentsmith join` and `agentsmith runner add` as each account.
+- **Parallel jobs:** two runners for `acme/web` run two of its jobs at once.
+- **Sizing:** a runner that compiles wants at least one core and a few GB of RAM to itself.
+- **Agent Smith:** one agent per OS account. Run `agentsmith join` and `agentsmith runner add` as each account.
 
-## 5. Registration tokens
+> [!WARNING]
+> Repos with different trust levels go under different OS accounts. Runners in one account can read and change each other's files.
 
-Registering a runner takes a short-lived **registration token**. After that, the runner has its own long-lived credentials, and the token is useless.
+## 🔑&nbsp;5. Registration tokens
+
+Registering a runner takes a short-lived **registration token**. After that the runner has its own credentials, and the token is useless.
 
 ```mermaid
 sequenceDiagram
@@ -135,14 +150,15 @@ sequenceDiagram
 
 | Token | Who makes it | Lifetime | Used for |
 |---|---|---|---|
-| Personal access token (PAT) or `gh` login | You | Weeks to months | Minting registration tokens (needs repo `Administration: write`) |
+| PAT or `gh` login | You | Weeks to months | Minting registration tokens (needs repo `Administration: write`) |
 | Registration token | GitHub, on request | 1 hour | Registering one or more runners |
 | Removal token | GitHub, on request | 1 hour | Unregistering a runner cleanly |
 | Runner credentials | GitHub, at registration | Until the runner is removed | The runner's own long polls |
 
-Treat all of them as secrets: pass them on stdin or from a `0600` file, never on the command line, where they land in shell history and process lists.
+> [!CAUTION]
+> All four are secrets. Pass them on stdin or from a `0600` file, never on the command line: there they land in shell history and process lists.
 
-## 6. Persistent and ephemeral runners
+## 🔄&nbsp;6. Persistent and ephemeral runners
 
 ```mermaid
 flowchart LR
@@ -162,16 +178,17 @@ flowchart LR
 | | Persistent | Ephemeral |
 |---|---|---|
 | Lifetime | Many jobs | One job |
-| Left behind between jobs | Files in the work directory, caches, background processes | Nothing, if the machine or VM is wiped too |
+| Left between jobs | Work-directory files, caches, background processes | Nothing, if the machine or VM is wiped too |
 | Speed | Fast: warm caches, no setup | Slower: a fresh start each time, unless you pre-warm images |
 | Needs | Nothing extra | Something to make new runners on demand |
 | In Agent Smith v0 | Yes | Not yet (on the roadmap) |
 
-Persistent runners are fine for private repos where everyone who can push is trusted. One job can see what the previous job left.
+> [!WARNING]
+> On a persistent runner, one job can see what the previous job left. Fine for private repos where everyone who can push is trusted, and only there.
 
-## 7. Before and after: the workflow YAML
+## 📝&nbsp;7. Before and after: the workflow YAML
 
-Before, on a GitHub-hosted runner, billed per minute:
+**Before:** a GitHub-hosted runner, billed per minute.
 
 ```yaml
 jobs:
@@ -185,7 +202,7 @@ jobs:
       - run: npm ci && npm test
 ```
 
-After, on your own Linux x64 runners after choosing `size-s` as their role:
+**After:** your own Linux x64 runners, with `size-s` as their role.
 
 ```yaml
 jobs:
@@ -199,7 +216,7 @@ jobs:
       - run: npm ci && npm test
 ```
 
-Or on runners you gave another role, such as `size-m`:
+Or runners you gave another role, such as `size-m`:
 
 ```yaml
     runs-on: [self-hosted, linux, x64, size-m]
@@ -212,13 +229,14 @@ flowchart LR
   Y -->|"[self-hosted, linux, x64, size-m]"| F["only those runners with the size-m role"]
 ```
 
-- Only `runs-on` changes. Steps stay the same.
-- Your machines lack the hosted image's preinstalled tools. Keep `actions/setup-*` steps, or install toolchains once.
-- Move one job first, watch it pass, then move the rest.
+- **Only `runs-on` changes.** Steps stay the same.
+- **Tools:** your machines lack the hosted image's preinstalled tools. Keep the `actions/setup-*` steps, or install toolchains once.
+- **Move one job first.** Watch it pass, then move the rest.
 
-## 8. Security basics
+## 🔒&nbsp;8. Security basics
 
-A self-hosted runner runs whatever a workflow says, as the runner's OS user. Anyone who can change a workflow in the repo, or the code it runs, can run code on your machine.
+> [!CAUTION]
+> A runner runs whatever a workflow says, as the runner's OS user. Anyone who can change a workflow in the repo, or the code it runs, can run code on your machine.
 
 ```mermaid
 flowchart TB
@@ -236,15 +254,15 @@ flowchart TB
   NET --> OK
 ```
 
-1. **Private or internal repos only.** A public repo cannot switch off workflows for fork pull requests; approval only adds a click before a stranger's code runs on your machine. GitHub recommends self-hosted runners only for private repos.
-2. **Trust every workflow author and the code they run.** That includes code a workflow checks out from a fork. In a private repo, leave "Run workflows from fork pull requests" off unless everyone with read access is trusted.
-3. **One dedicated OS account per repo or trust level.** Runners in one account can read and rewrite each other's files. Give that account no sudo, no `gh` or PAT login, no SSH keys and no other credentials: every job can read them. Do admin work (registration tokens, `gh`) from a different account or machine.
-4. **Plain HTTP only over an encrypted overlay.** Agent Smith's dashboard and installer may use `http://` only on Tailscale, WireGuard or similar; otherwise use HTTPS.
+1. **Private or internal repos only.** A public repo cannot switch off workflows for fork pull requests. Approval only adds a click before a stranger's code runs on your machine. GitHub recommends self-hosted runners only for private repos.
+2. **Trust every workflow author and the code they run,** including code checked out from a fork. In a private repo, leave "Run workflows from fork pull requests" off unless everyone with read access is trusted.
+3. **One dedicated OS account per repo or trust level.** Give it no sudo, no `gh` or PAT login, no SSH keys, no other credentials: every job can read them. Do admin work (registration tokens, `gh`) from another account or machine.
+4. **Plain HTTP only over an encrypted overlay.** The dashboard and installer may use `http://` only on Tailscale, WireGuard or similar. Otherwise use HTTPS.
 5. **Keep the dashboard under its own account,** one that no CI job runs as.
 
-More detail: [Securing runners (coming in #82)](https://github.com/agent-grid/agentsmith/issues/82), the [security model](setup.md#security-model), and the [security picture in How it works](how-it-works.md#5-security-model-in-one-picture).
+More: [Securing runners (coming in #82)](https://github.com/agent-grid/agentsmith/issues/82), the [security model](setup.md#security-model), the [security picture](how-it-works.md#5-security-model-in-one-picture).
 
-## 9. Where Agent Smith fits
+## 🧭&nbsp;9. Where Agent Smith fits
 
 GitHub's runner runs the jobs. Agent Smith installs runners, keeps them alive and shows whether the fleet keeps up.
 
@@ -262,4 +280,4 @@ flowchart LR
   DS -- "polls jobs and runners" --> GH
 ```
 
-Next: [the agent runbook](agents.md) adds a machine end to end; [How Agent Smith works](how-it-works.md) has the details.
+**Next:** [the agent runbook](agents.md) adds a machine end to end. [How Agent Smith works](how-it-works.md) has the details.

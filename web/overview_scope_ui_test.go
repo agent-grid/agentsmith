@@ -5,9 +5,10 @@ import (
 	"testing"
 )
 
-// #261: under a runner filter the Overview's runner cards, utilization and
-// the runners chart name the scope instead of "fleet-wide", and say so when
-// the group inventory is unavailable and the numbers stay fleet-wide.
+// #261: under a runner filter the Overview's Live now row (once, in its
+// heading, for its machine and runner cards), utilization and the runners
+// chart name the scope instead of "fleet-wide", and say so when the group
+// inventory is unavailable and the numbers stay fleet-wide.
 func TestOverviewRunnerScopeTags(t *testing.T) {
 	got := runJS(t, cardHarness+`
 const text = (main, scope) => {
@@ -28,7 +29,9 @@ async function scoped(rs, repos) {
   d.ov.utilization_pct = 14;
   if (repos) { d.sel.repos = repos; d.ov.repos = repos; }
   ov.view(ctx, d);
-  return [text(main, "tile:Busy runners"), text(main, "tile:Machines online"), text(main, "tile:Fleet utilization"),
+  let liveHead = "";
+  walk(main, n => { if (n.attrs && n.attrs["data-scope"] === "row:Live now") liveHead = n.kids[0].textContent.replace(/\s+/g, " ").trim(); });
+  return ["head: " + liveHead, text(main, "tile:Busy runners"), text(main, "tile:Machines online"), text(main, "tile:Fleet utilization"),
     text(main, "chart-runner-scope") || text(main, "chart-fleet-wide"), text(main, "runners-summary"),
     "idle why tagged: " + (() => { let why = null; walk(main, n => { if (!why && n.attrs && /^queue:.*:why$/.test(n.attrs["data-scope"] || "")) why = n; });
       return !why ? "no row" : has(why, n => n.classList && n.classList.contains("fleet-wide")) ? "yes" : "no"; })(),
@@ -49,7 +52,7 @@ process.exit(0);`)
 		t.Fatalf("output:\n%s", got)
 	}
 	ci, stale, unavailable, unscoped := parts[0], parts[1], parts[2], parts[3]
-	for _, want := range []string{"in self-hosted-ci 4 of 10 online", "in self-hosted-ci 3 of 3", "in self-hosted-ci 14 %", "Runners and CPU: in self-hosted-ci · by current membership · 1 machine also hosts other runners", "peak 10 of 10",
+	for _, want := range []string{"head: Live now Machines and runners: in self-hosted-ci\n", "in self-hosted-ci 14 %", "Runners and CPU: in self-hosted-ci · by current membership · 1 machine also hosts other runners", "peak 10 of 10",
 		// Fleet-wide waiting data stays out of the scoped card and chart.
 		"waiting lines: none", "cant legend: none", "idle why tagged: yes"} {
 		if !strings.Contains(ci, want) {
@@ -62,7 +65,11 @@ process.exit(0);`)
 	if !strings.Contains(stale, "in self-hosted-ci · stale") || strings.Contains(stale, "other runners") {
 		t.Errorf("stale membership:\n%s", stale)
 	}
-	if !strings.Contains(unavailable, "fleet-wide · groups unavailable 4 of 10 online") || strings.Contains(unavailable, "by current membership") {
+	// Said once for the row, never again on its cards.
+	if strings.Contains(ci, "in self-hosted-ci 4 of 10 online") || strings.Contains(ci, "in self-hosted-ci 3 of 3") {
+		t.Errorf("scope repeated on the Live now cards:\n%s", ci)
+	}
+	if !strings.Contains(unavailable, "head: Live now Machines and runners: fleet-wide · groups unavailable\n") || strings.Contains(unavailable, "by current membership") {
 		t.Errorf("unavailable inventory:\n%s", unavailable)
 	}
 	// Unscoped and fleet-wide pages keep the waiting lines and the band.

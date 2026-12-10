@@ -1,45 +1,92 @@
 # Benchmarks
 
-How fast is CI on self-hosted runners compared with GitHub-hosted ones? This page records what we have measured so far and how we measured it. It shows every number as observed, including the ones that aren't flattering.
+How fast is CI across runners, and what would it cost?
 
-## What we've measured so far
+## Controlled benchmark
 
-These numbers come from our own CI, not from a controlled benchmark. Agent Smith records every job's queue time and run time. We picked the jobs that ran both on GitHub-hosted runners and on our own self-hosted runners.
+We ran three workloads with Go 1.27.4 on December 10, 2026. The Agent Smith source and release configuration match commit `f6ee003`. The benchmark commits change workflow and measurement files. Hugo uses its pinned `v0.172.0` source.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/benchmarks/release-snapshot-warm-vs-cold.dark.svg">
-  <img src="images/benchmarks/release-snapshot-warm-vs-cold.light.svg" alt="Bar chart, warm cache vs cold start: the release-snapshot job takes a median of 3m 02s on a GitHub-hosted 2 vCPU runner with a cold start (n=40) and 27s on a self-hosted runner with a warm cache (n=79).">
+Cold runs start with empty Go module and build caches. Warm GitHub-hosted runs restore both from the cold seed through Actions Cache. Warm self-hosted runs keep both on disk. We aimed for five successful runs per cell. The bars show the median and the whiskers show nearest-rank p90. On narrow screens, scroll the charts horizontally to see every label. With five or fewer samples, p90 is the slowest observation.
+
+### Release snapshot
+
+Every measured job ran GoReleaser's snapshot build and verified its output. Job time runs from runner start to completion, excluding queue time. On shared Azure Linux a warm build took **25 seconds** at the median. A cold build took **1 minute 48 seconds**.
+
+<picture data-scroll>
+  <source media="(prefers-color-scheme: dark)" srcset="images/benchmarks/controlled-release.dark.svg">
+  <img src="images/benchmarks/controlled-release.light.svg" alt="Release snapshot job time by runner and cache state. Warm medians were 25 seconds on shared Azure Linux and 27 seconds on GitHub-hosted Linux.">
 </picture>
 
-| Job | Runner | Runs (n) | Median | p90 | When |
-|---|---|---|---|---|---|
-| `release-snapshot` (cross-compile release binaries) | GitHub-hosted `ubuntu-latest`, 2 vCPU / 8 GB, cold start | 40 | 3m 02s | 3m 29s | 2026-11-22 |
-| `release-snapshot` | Self-hosted Linux, warm cache | 79 | 27s | 1m 11s | 2026-12-04 to 12-09 |
-| `test` (`go test -race ./...`) | GitHub-hosted `ubuntu-latest`, 2 vCPU / 8 GB | 217 | 3m 19s | 4m 41s | 2026-11-20 to 11-22 |
-| `test` | Self-hosted 8 vCPU VM | 101 | 3m 45s | 5m 41s | 2026-11-22 to 11-30 |
-| `test` | Self-hosted Apple M4 | 23 | 3m 33s | 4m 09s | 2026-12-04 to 12-09 |
-| `test` | Self-hosted Linux, shared with other CI | 106 | 5m 45s | 8m 32s | 2026-12-04 to 12-09 |
+| Runner | Cache | Median | p90 | n | UTC dates | Cost/run |
+|---|---|---:|---:|---:|---|---:|
+| GitHub-hosted, Ubuntu x64 · 4 vCPU · 16 GB | cold | 2m 06s | 2m 52s | 5 | 2026-12-10 | $0.036 list |
+| GitHub-hosted, Ubuntu x64 · 4 vCPU · 16 GB | warm | 27s | 37s | 5 | 2026-12-10 | $0.012 list |
+| Self-hosted Azure, Linux x64 · 8 vCPU host · 32 GB | cold | 1m 48s | 3m 38s | 5 | 2026-12-10 | $0.007 est. |
+| Self-hosted Azure, Linux x64 · 8 vCPU host · 32 GB | warm | 25s | 31s | 3 | 2026-12-10 | $0.002 est. |
+| Self-hosted Mac mini, macOS arm64 · 10 cores · 16 GB | cold | 45s | 56s | 5 | 2026-12-10 | $0 extra |
+| Self-hosted Mac mini, macOS arm64 · 10 cores · 16 GB | warm | 53s | 1m 04s | 5 | 2026-12-10 | $0 extra |
 
-Run time excludes queue time. Only successful runs are counted, and re-run copies of finished jobs are left out.
+**Caveat.** The warm Azure cell uses three pre-seeded jobs. Two assignments to runners without the seed stopped before building. The Azure hosts were shared. On the macOS arm64 Mac mini, three of five warm jobs spent 33–34s seeding the local cache inside the job. The GoReleaser workload itself fell from 32.3s cold to 5.6s warm at the median. The two jobs that started with a pre-seeded cache finished in 16s and 32s.
 
-**What this shows:**
+The earlier chart compared different source dates, hardware and cache states. In a separate audit of 33 recent successful self-hosted release-snapshot jobs in this repository, **14 of 33 (42%) skipped GoReleaser** and 19 did a full build. That sample cannot establish the no-op share of the earlier chart's 79 jobs.
 
-- **A warm cache is the big win.** A self-hosted runner keeps its Go build and module caches between jobs, while a fresh hosted VM starts with empty caches. For the release build that meant about 27 seconds instead of about 3 minutes.
-- **The test suite was not faster on self-hosted runners.** The closest runs in time, on GitHub-hosted 2 vCPU and on a self-hosted 8 vCPU VM, are close, with the VM about 13% slower at the median and 21% at p90. Our self-hosted Linux runners were slower still, likely because they share their hosts with another team's CI.
+### Go race tests
 
-**Caveats:**
+Timed region includes cache restore where applicable and runs `CGO_ENABLED=1 go test -race -count=1 -timeout 25m ./...`. Checkout, tool setup and persistent cache seeding are outside this timer.
 
-- **Normal CI, not a controlled benchmark.** These are ordinary runs on different dates. The hosted runs come from before we moved our CI to self-hosted runners.
-- **Different commits.** The test suite grew between the hosted runs (November) and the later self-hosted runs (December). The release job also changed when it moved into our shared CI workflow.
-- **Warm cache, not hardware.** The release-build gap comes from caches that persist on self-hosted runners. It does not mean the hardware is faster.
-- **Shared hosts.** Our self-hosted Linux runners run alongside another team's CI, so their run times include contention for CPU.
-- **Queue time differs too.** Hosted runners started within seconds. Our shared self-hosted capacity sometimes queued jobs for minutes.
+<picture data-scroll>
+  <source media="(prefers-color-scheme: dark)" srcset="images/benchmarks/controlled-test.dark.svg">
+  <img src="images/benchmarks/controlled-test.light.svg" alt="Go race tests by runner and cache state, with median, p90 and sample count.">
+</picture>
 
-## What CI would cost on GitHub-hosted runners
+| Runner | Cache | Median | p90 | n | UTC dates | Cost/run |
+|---|---|---:|---:|---:|---|---:|
+| GitHub-hosted, Ubuntu x64 · 4 vCPU · 16 GB | cold | 5m 14s | 6m 20s | 5 | 2026-12-10 | $0.072 list |
+| GitHub-hosted, Ubuntu x64 · 4 vCPU · 16 GB | warm | 4m 20s | 5m 18s | 5 | 2026-12-10 | $0.060 list |
+| Self-hosted Azure, Linux x64 · 8 vCPU host · 32 GB | cold | 5m 42s | 7m 04s | 5 | 2026-12-10 | $0.022 est. |
+| Self-hosted Azure, Linux x64 · 8 vCPU host · 32 GB | warm | 4m 45s | 5m 00s | 5 | 2026-12-10 | $0.039 est. |
+| Self-hosted Mac mini, macOS arm64 · 10 cores · 16 GB | cold | 2m 36s | 2m 37s | 5 | 2026-12-10 | $0 extra |
+| Self-hosted Mac mini, macOS arm64 · 10 cores · 16 GB | warm | 2m 18s | 2m 24s | 5 | 2026-12-10 | $0 extra |
 
-Agent Smith records every job our runners take. We counted the minutes our own fleet ran and priced them at GitHub's published per-minute list prices. Skipped jobs and re-run copies are left out, and each job's minutes are rounded up the way GitHub bills them.
+**Caveat.** One GitHub-hosted warm test and three Mac cold tests initially failed in the UI test suite. Their successful retries supply the missing samples. The Azure VMs were shared. Four Azure warm jobs ran a cache-seeding race-test pass before the timer started. Across all five samples per cell, the full-job median was 10m 41s warm versus 6m 01s cold, giving estimated costs of $0.039 and $0.022. The 4m 45s warm workload median excludes seeding.
 
-**How much CI we run.** The table shows billed minutes per day on our runners (raw runner-minutes in brackets):
+### Hugo build
+
+Timed region includes cache restore where applicable and runs `CGO_ENABLED=0 go build -trimpath`. The Hugo checkout and tool setup are outside the timer. The warm build still writes a binary from cached build output. Azure’s 0.3s warm median measures that cached build command. The full job took 1m 08s at the median.
+
+<picture data-scroll>
+  <source media="(prefers-color-scheme: dark)" srcset="images/benchmarks/controlled-hugo.dark.svg">
+  <img src="images/benchmarks/controlled-hugo.light.svg" alt="Hugo build by runner and cache state. The Azure warm median was 0.3 seconds for the cached build command and 1 minute 8 seconds for the full job.">
+</picture>
+
+| Runner | Cache | Median | p90 | n | UTC dates | Cost/run |
+|---|---|---:|---:|---:|---|---:|
+| GitHub-hosted, Ubuntu x64 · 4 vCPU · 16 GB | cold | 1m 22s | 1m 26s | 5 | 2026-12-10 | $0.024 list |
+| GitHub-hosted, Ubuntu x64 · 4 vCPU · 16 GB | warm | 10s | 13s | 5 | 2026-12-10 | $0.012 list |
+| Self-hosted Azure, Linux x64 · 8 vCPU host · 32 GB | cold | 1m 00s | 2m 03s | 5 | 2026-12-10 | $0.005 est. |
+| Self-hosted Azure, Linux x64 · 8 vCPU host · 32 GB | warm | 0.3s | 3s | 5 | 2026-12-10 | $0.004 est. |
+| Self-hosted Mac mini, macOS arm64 · 10 cores · 16 GB | cold | 29s | 34s | 5 | 2026-12-10 | $0 extra |
+| Self-hosted Mac mini, macOS arm64 · 10 cores · 16 GB | warm | 1s | 1s | 5 | 2026-12-10 | $0 extra |
+
+**Caveat.** The warm hosted timer includes restoring its cache over the network. Self-hosted runners read theirs from local disk.
+
+### How we priced the runs
+
+The cost column is the median cost per successful job, using full job time even where the chart times a shorter region. Public-repo GitHub standard runner jobs cost us $0. For comparison we show GitHub's paid 4-core Linux rate of $0.012 per whole billed minute, rounded up per job and before included minutes. [GitHub Actions runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing), checked December 10, 2026.
+
+The Azure illustration allocates $160 per month to one VM by splitting the fleet's $640 list price evenly across its four rented VMs. It divides by 43,800 minutes at full utilization and charges a job for the whole VM during its slot. Credits cover current Azure charges. The already-owned Mac mini adds $0 in hardware spend per job. These estimates omit electricity and maintenance.
+
+The Azure VM's 8 vCPU and 32 GB are shared host capacity. With two to four active slots that would be roughly 2–4 vCPU and 8–16 GB per slot under equal contention. Each benchmark workflow used one self-hosted job at a time. Other CI could still use the same host. The Blacksmith 2-vCPU probe never acquired a runner. The 4-vCPU workflow was not run.
+
+Reproduce the 18 rows from the [88 sanitized samples](https://github.com/agent-grid/agentsmith/blob/main/docs/benchmark-samples.json) with `python3 -I scripts/bench-summary.py --samples docs/benchmark-samples.json`. This cohort selects the three pre-seeded Azure warm release jobs.
+
+The [manual benchmark workflows](https://github.com/agent-grid/agentsmith/tree/main/.github/workflows) upload one JSON result per successful job. Use the Actions job start and completion timestamps for full job time. For hosted runs, the first selected cold replicate saves its cache. A warm job requires its own workload’s seed.
+
+## 🔖&nbsp;What CI would cost on GitHub-hosted runners
+
+We counted the minutes our fleet ran and priced them at GitHub's per-minute list prices. Skipped jobs and re-run copies are left out. Each job's minutes are rounded up, the way GitHub bills them.
+
+**How much CI we run.** Billed minutes per day on our runners (raw runner-minutes in brackets):
 
 | Day | Minutes |
 |---|---|
@@ -51,9 +98,25 @@ Agent Smith records every job our runners take. We counted the minutes our own f
 | 2026-12-07 | 6,096 (5,716) |
 | 2026-12-08 | 12,317 (11,495) |
 
-That is an average of 5,847 a day over the last 7 full days, and 4,159 a day over the 20.1 days of job records we have (2026-11-19 to 2026-12-09). The most recent full day ran 12,317.
+| Period | Billed minutes per day |
+|---|---|
+| Last 7 full days | 5,847 |
+| All 20.1 days of job records (2026-11-19 to 2026-12-09) | 4,159 |
+| Most recent full day | 12,317 |
 
-**Prices.** Our CI needed 4-vCPU runners on the hosted provider we used before. Our own runners land in the same range: each 8-vCPU Linux VM runs 2 to 4 runners at once, so a busy runner gets roughly 2 to 4 vCPU. So the main comparison uses GitHub's 4-core prices for Linux ($0.012 per minute) and Windows ($0.022). macOS uses its standard rate ($0.062). The 2-core prices (Linux $0.006, Windows $0.010) give a lower bound. All prices are from [GitHub's Actions runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing), checked on 2026-12-09. Each cell is rounded to the dollar on its own, so a total can differ from the sum of its parts by $1.
+**Prices.** From [GitHub's Actions runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing), checked on 2026-12-09:
+
+| Runner | Per minute | Used as |
+|---|---|---|
+| Linux, 4-core | $0.012 | main comparison |
+| Windows, 4-core | $0.022 | main comparison |
+| macOS, standard | $0.062 | macOS rate |
+| Linux, 2-core | $0.006 | lower bound |
+| Windows, 2-core | $0.010 | lower bound |
+
+Why 4-core: our CI needed 4-vCPU runners on the hosted provider we used before, and our own runners land in the same range. Each 8-vCPU Linux VM runs 2 to 4 runners at once.
+
+Each cell is rounded to the dollar on its own, so a total can differ from the sum of its parts by $1.
 
 | Per month | Cloud Linux + Windows VMs | Mac mini | Whole fleet, each OS at its rate | Whole fleet, every minute at the Linux rate |
 |---|---|---|---|---|
@@ -69,34 +132,29 @@ Before we built our fleet, we paid **over $1,000 a month** for CI on a hosted pr
 
 ### What the fleet costs
 
-Our fleet is 3 cloud Linux VMs (8 vCPU / 32 GB each), 1 cloud Windows VM (4 vCPU / 16 GB) and 1 Mac mini (M4, 10 cores, 16 GB):
+The fleet: 3 cloud Linux VMs (8 vCPU / 32 GB each), 1 cloud Windows VM (4 vCPU / 16 GB) and 1 Mac mini (M4, 10 cores, 16 GB).
 
-- **Cloud VMs: $640 a month** at list price. Startup credits pay for them today, so we spend $0 on them for now.
+- **Cloud VMs: $640 a month** at list price. Startup credits pay for them today, so we spend $0 for now.
 - **Mac mini: $0 extra.** We already owned it.
-
-Have spare hardware? Old laptops and desktops make great runners.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/benchmarks/fleet-cost-vs-hosted.dark.svg">
   <img src="images/benchmarks/fleet-cost-vs-hosted.light.svg" alt="Bar chart per machine class, per month, over the last 7 days at GitHub 4-core prices: the rented cloud Linux and Windows VMs cost $640 for minutes worth $1,325; the Mac mini we already owned adds no cost and ran minutes worth $793 at Linux 4-core rates or $4,097 at macOS rates.">
 </picture>
 
-> 💡 **Tip:** startup cloud credit programs (Azure, AWS, Google Cloud) can cover cloud VMs at first; our cloud VMs run on credits today. Owned hardware is still the better long-term deal.
+> [!TIP]
+> Startup cloud credit programs (Azure, AWS, Google Cloud) can cover cloud VMs at first. Owned hardware is still the better long-term deal: old laptops and desktops make good runners.
 
-**What this shows:**
+**What this shows**
 
-- **We pay $0 a month for CI today,** and the fleet lists at $640 a month without credits. Over the last 7 days it ran minutes worth $2,105 a month at the conservative Linux 4-core rate, and $5,422 with each OS at its own rate. Before, we paid over $1,000 a month on a hosted provider.
-- **Owning hardware gives by far the best value.** The Mac mini we already owned added no cost and ran minutes worth $793 to $4,097 a month at hosted prices.
+- **We pay $0 a month for CI today.** Over the last 7 days the fleet ran minutes worth $2,105 a month at the conservative Linux 4-core rate, and $5,422 with each OS at its own rate.
+- **Owned hardware is by far the best value.** The Mac mini ran minutes worth $793 to $4,097 a month at hosted prices.
 
-**Caveats:**
+**Caveats**
 
-- **List prices.** The figures ignore the free minutes included with GitHub plans and any discount a large customer might get.
-- **Credits run out.** Our cloud VMs are paid with startup credits today, which is why we pay $0. When the credits end, they cost their $640 list price.
-- **Two ways to price macOS minutes.** Most minutes on our Mac ran general CI jobs that could have run on Linux. The Linux-rate column prices every minute at the Linux rate. The each-OS column is an upper bound.
-- **What the costs leave out.** The Mac mini was already owned, so it counts as $0 extra. No figure includes power, network or the time spent running the machines.
-- **Two repositories.** Only the two repositories our dashboard watches are counted.
-- **Scaled to a month.** The 20-day and 7-day figures are daily averages times 30. CI load varies a lot from day to day (see the table above).
-
-## Controlled benchmark: planned
-
-We plan a controlled benchmark: the same pinned commits of well-known open-source projects, run back to back on each runner type, cold and warm, with repeated runs and published method. We'll add the results here.
+- **List prices.** No free plan minutes, no volume discount.
+- **Credits run out.** When they end, the cloud VMs cost their $640 list price.
+- **Two ways to price macOS minutes.** Most minutes on our Mac ran general CI jobs that could have run on Linux. The Linux-rate column prices every minute at the Linux rate; the each-OS column is an upper bound.
+- **Left out.** Power, network and the time spent running the machines.
+- **Two repositories.** Only the two our dashboard watches are counted.
+- **Scaled to a month.** The 20-day and 7-day figures are daily averages times 30. CI load varies a lot from day to day.
