@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf16"
 )
 
 const (
@@ -133,6 +134,8 @@ func TestCheckJobToken(t *testing.T) {
 		"service SID enabled":    func(v *tokenView) { v.groups[2].attributes = 0xE },
 		"logon SID enabled":      func(v *tokenView) { v.groups[3].attributes = 0xC0000007 },
 		"deny-only yet enabled":  func(v *tokenView) { v.groups[1].attributes = 0x14 },
+		// Merely disabled: a job can enable such a group again in its own token.
+		"SERVICE only disabled":  func(v *tokenView) { v.groups[1].attributes = 0x0 },
 		"another service's SID":  func(v *tokenView) { v.groups = append(v.groups, tokenGroup{"S-1-5-80-9-9-9-9-9", 0x7}) },
 		"Administrators enabled": func(v *tokenView) { v.groups = append(v.groups, tokenGroup{"S-1-5-32-544", 0x7}) },
 		"Backup Operators":       func(v *tokenView) { v.groups = append(v.groups, tokenGroup{"S-1-5-32-551", 0x7}) },
@@ -212,22 +215,31 @@ func TestJobHandles(t *testing.T) {
 	}
 }
 
-// startJobProcess holds two inheritable handle copies while it runs. They
-// stay out of every other child only because each process start in this
-// module passes a handle list: Go's own StartProcess always does, and
-// startJobProcess does. A direct call to the Windows API anywhere else could
-// pass them on, so a new one fails here until it is looked at and listed.
-// This reads the module's own source only: a dependency that starts a
-// process directly is not seen.
-func TestNoOtherDirectProcessStart(t *testing.T) {
+func TestJobEnvironment(t *testing.T) {
+	block, err := jobEnvironment([]string{"A=B", "=C:=C:\\x"})
+	if want := utf16.Encode([]rune("A=B\x00=C:=C:\\x\x00\x00\x00")); err != nil || !slices.Equal(block, want) {
+		t.Fatalf("block = %v, %v", block, err)
+	}
+	// No entries: an empty environment, as a valid block.
+	if block, err := jobEnvironment(nil); err != nil || !slices.Equal(block, []uint16{0, 0}) {
+		t.Fatalf("empty block = %v, %v", block, err)
+	}
+	// Each of these would end the block early or is not a variable at all.
+	for _, entry := range []string{"", "A", "=", "=B", "A=\x00", "A\x00=B"} {
+		if _, err := jobEnvironment([]string{"A=B", entry, "C=D"}); !errors.Is(err, errJobEnvironment) {
+			t.Errorf("entry %q = %v", entry, err)
+		}
+	}
+}
+
+// moduleSource calls visit with every non-test Go file of this module,
+// whatever its build tags, by its path from the module root.
+func moduleSource(t *testing.T, visit func(file string, source []byte)) {
+	t.Helper()
 	root := filepath.Join("..", "..")
 	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
 		t.Fatalf("the module root is not two directories up: %v", err)
 	}
-	const apis = `(CreateProcess|ShellExecute|WinExec|NtCreateUserProcess|RtlCreateUserProcess)`
-	direct := regexp.MustCompile(`\b` + apis + `\w*\(|NewProc\("` + apis)
-	// Each file here starts processes with an explicit handle list.
-	listed := map[string]bool{"internal/runner/jobtoken_windows.go": false}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -245,26 +257,60 @@ func TestNoOtherDirectProcessStart(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if !direct.Match(source) {
-			return nil
-		}
 		file, err := filepath.Rel(root, path)
 		if err != nil {
 			return err
 		}
-		file = filepath.ToSlash(file)
-		if _, ok := listed[file]; !ok {
-			t.Errorf("%s starts a process through the Windows API directly: give it a handle list and list it here, or go through os/exec", file)
-		}
-		listed[file] = true
+		visit(filepath.ToSlash(file), source)
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for file, seen := range listed {
-		if !seen {
-			t.Errorf("%s no longer starts a process directly: the scan has gone blind or the list is stale", file)
+}
+
+// startJobProcess holds two inheritable handle copies while it starts a
+// process. They stay out of every other child only because each process start
+// in this module passes a handle list: Go's own StartProcess always does, and
+// startJobProcess does. A direct call to the Windows API anywhere else could
+// pass them on, so a new one fails here until it is looked at and listed.
+// This reads the module's own source only: a dependency that starts a
+// process directly is not seen.
+func TestNoOtherDirectProcessStart(t *testing.T) {
+	const apis = `(CreateProcess|ShellExecute|WinExec|NtCreateUserProcess|RtlCreateUserProcess)`
+	direct := regexp.MustCompile(`\b` + apis + `\w*\(|NewProc\("` + apis)
+	// The one direct call in the module, which passes an explicit handle
+	// list. A second call fails here, in that file like in any other.
+	allowed := map[string][]string{"internal/runner/jobtoken_windows.go": {"CreateProcessAsUser("}}
+	seen := 0
+	moduleSource(t, func(file string, source []byte) {
+		found := direct.FindAllString(string(source), -1)
+		if !slices.Equal(found, allowed[file]) {
+			t.Errorf("%s starts a process through the Windows API directly (%q, allowed there: %q): give the call a handle list and list it here, or go through os/exec", file, found, allowed[file])
 		}
+		seen += len(found)
+	})
+	if seen != 1 {
+		t.Errorf("found %d direct process starts, want the one in startJobProcess: the scan has gone blind or the list is stale", seen)
+	}
+}
+
+// deriveJobToken takes the check of the source token as a parameter, for
+// the tests of a machine without the service. Shipped code must reach it
+// only through newJobToken, which passes checkRunnerHost: any other call
+// could pass a check that lets every process through.
+func TestJobTokenSourceCheckHasOneCaller(t *testing.T) {
+	call := regexp.MustCompile(`\bderiveJobToken\(`)
+	var callers []string
+	moduleSource(t, func(file string, source []byte) {
+		for _, line := range strings.Split(string(source), "\n") {
+			if call.MatchString(line) && !strings.HasPrefix(line, "func deriveJobToken(") {
+				callers = append(callers, file+": "+strings.TrimSpace(line))
+			}
+		}
+	})
+	want := "internal/runner/jobtoken_windows.go: return deriveJobToken(func(source tokenView, label string) error { return checkRunnerHost(source, label, hostSID) })"
+	if !slices.Equal(callers, []string{want}) {
+		t.Errorf("deriveJobToken is called outside tests by %q, want only newJobToken's call:\n%s", callers, want)
 	}
 }

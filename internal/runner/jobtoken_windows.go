@@ -2,6 +2,7 @@ package runner
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"unsafe"
 
@@ -15,6 +16,14 @@ var (
 	procLookupPrivilegeNameW  = windows.NewLazySystemDLL("advapi32.dll").NewProc("LookupPrivilegeNameW")
 )
 
+// jobtoken.go restates these Windows values so that Linux CI can test the
+// rules. One that differs from x/sys's fails the Windows build here.
+var _ = [1]struct{}{}[(groupEnabled^windows.SE_GROUP_ENABLED)|(groupDenyOnly^windows.SE_GROUP_USE_FOR_DENY_ONLY)|(groupLogonID^windows.SE_GROUP_LOGON_ID)|(fileTypeDisk^windows.FILE_TYPE_DISK)|(fileTypeChar^windows.FILE_TYPE_CHAR)]
+
+// during names the step a Windows call failed in. errors.Is still finds the
+// Windows error.
+func during(step string, err error) error { return fmt.Errorf("job token: %s: %w", step, err) }
+
 // tokenInformation reads one information class into a buffer large enough
 // for the fixed part of any class, so a short answer is still a whole struct.
 func tokenInformation(t windows.Token, class uint32) ([]byte, error) {
@@ -24,7 +33,7 @@ func tokenInformation(t windows.Token, class uint32) ([]byte, error) {
 	}
 	buf := make([]byte, max(n, 64))
 	if err := windows.GetTokenInformation(t, class, &buf[0], n, &n); err != nil {
-		return nil, err
+		return nil, during("read token information", err)
 	}
 	return buf, nil
 }
@@ -34,7 +43,7 @@ func readToken(t windows.Token) (tokenView, error) {
 	var view tokenView
 	groups, err := t.GetTokenGroups()
 	if err != nil {
-		return view, err
+		return view, during("read the token's groups", err)
 	}
 	for _, g := range groups.AllGroups() {
 		sid := g.Sid.String()
@@ -51,7 +60,7 @@ func readToken(t windows.Token) (tokenView, error) {
 		name := make([]uint16, 64)
 		n := uint32(len(name))
 		if ok, _, err := procLookupPrivilegeNameW.Call(0, uintptr(unsafe.Pointer(&p.Luid)), uintptr(unsafe.Pointer(&name[0])), uintptr(unsafe.Pointer(&n))); ok == 0 {
-			return view, err
+			return view, during("name a privilege of the token", err)
 		}
 		view.privileges = append(view.privileges, windows.UTF16ToString(name))
 	}
@@ -91,7 +100,7 @@ func deriveJobToken(checkSource func(source tokenView, label string) error) (win
 	var source windows.Token
 	access := uint32(windows.TOKEN_DUPLICATE | windows.TOKEN_ASSIGN_PRIMARY | windows.TOKEN_QUERY | windows.TOKEN_ADJUST_DEFAULT | windows.READ_CONTROL)
 	if err := windows.OpenProcessToken(windows.CurrentProcess(), access, &source); err != nil {
-		return 0, err
+		return 0, during("open own token", err)
 	}
 	defer source.Close()
 	view, err := readToken(source)
@@ -100,7 +109,7 @@ func deriveJobToken(checkSource func(source tokenView, label string) error) (win
 	}
 	label, err := windows.GetSecurityInfo(windows.Handle(source), windows.SE_KERNEL_OBJECT, windows.LABEL_SECURITY_INFORMATION)
 	if err != nil {
-		return 0, err
+		return 0, during("read the label of own token", err)
 	}
 	if err := checkSource(view, label.String()); err != nil {
 		return 0, err
@@ -112,18 +121,20 @@ func deriveJobToken(checkSource func(source tokenView, label string) error) (win
 	sids := make([]windows.SIDAndAttributes, len(deny))
 	for i, sid := range deny {
 		if sids[i].Sid, err = windows.StringToSid(sid); err != nil {
-			return 0, err
+			return 0, during("convert the SID "+sid, err)
 		}
 	}
 	var token windows.Token
 	ok, _, err := procCreateRestrictedToken.Call(uintptr(source), disableMaxPrivilege, uintptr(len(sids)), uintptr(unsafe.Pointer(unsafe.SliceData(sids))), 0, 0, 0, 0, uintptr(unsafe.Pointer(&token)))
 	if ok == 0 {
-		return 0, err
+		return 0, during("CreateRestrictedToken", err)
 	}
 	medium, err := windows.CreateWellKnownSid(windows.WinMediumLabelSid)
 	if err == nil {
 		label := windows.Tokenmandatorylabel{Label: windows.SIDAndAttributes{Sid: medium, Attributes: windows.SE_GROUP_INTEGRITY}}
-		err = windows.SetTokenInformation(token, windows.TokenIntegrityLevel, (*byte)(unsafe.Pointer(&label)), label.Size())
+		if err = windows.SetTokenInformation(token, windows.TokenIntegrityLevel, (*byte)(unsafe.Pointer(&label)), label.Size()); err != nil {
+			err = during("set Medium integrity on the token", err)
+		}
 	}
 	if err == nil {
 		view, err = readToken(token)
@@ -141,9 +152,10 @@ func deriveJobToken(checkSource func(source tokenView, label string) error) (win
 // startJobProcess starts exe under the job token with NUL as stdin and the
 // log file as stdout and stderr. Those two are the only handles the process
 // inherits, whatever else in this process is inheritable, and it gets them
-// with the least access: read for NUL, append for the log. Every return
-// closes the two temporary copies it made. The caller closes the returned
-// process and thread handles.
+// with the least access: read for NUL, append for the log. env is the whole
+// environment: nil gives the process an empty one, not this process's.
+// Every return closes the two temporary copies it made. The caller closes
+// the returned process and thread handles.
 func startJobProcess(token windows.Token, exe, commandLine string, env []string, flags uint32, nul, log windows.Handle) (windows.ProcessInformation, error) {
 	var started windows.ProcessInformation
 	if !filepath.IsAbs(exe) {
@@ -154,9 +166,9 @@ func startJobProcess(token windows.Token, exe, commandLine string, env []string,
 	if err := jobHandles(uintptr(nul), uintptr(log)); err != nil {
 		return started, err
 	}
-	// A handle list takes inheritable handles, so for the length of this
-	// call the process holds two inheritable copies. No other process start
-	// can pass them on, and no lock is needed for that:
+	// A handle list takes inheritable handles, so from the type check below
+	// to the return the process holds two inheritable copies. No other
+	// process start can pass them on, and no lock is needed for that:
 	//   - Go's StartProcess (os/exec, os.StartProcess) passes its own handle
 	//     list on Windows whenever it lets a child inherit anything;
 	//   - a second startJobProcess running at the same time passes its own
@@ -169,14 +181,16 @@ func startJobProcess(token windows.Token, exe, commandLine string, env []string,
 	var copies [2]windows.Handle
 	var types [2]uint32
 	for i, source := range [2]struct {
+		name   string
 		handle windows.Handle
 		access uint32
 	}{
-		{nul, windows.FILE_READ_DATA | windows.FILE_READ_ATTRIBUTES | windows.SYNCHRONIZE},
-		{log, windows.FILE_APPEND_DATA | windows.FILE_READ_ATTRIBUTES | windows.SYNCHRONIZE},
+		{"NUL", nul, windows.FILE_READ_DATA | windows.FILE_READ_ATTRIBUTES | windows.SYNCHRONIZE},
+		{"the log file", log, windows.FILE_APPEND_DATA | windows.FILE_READ_ATTRIBUTES | windows.SYNCHRONIZE},
 	} {
-		if err := windows.DuplicateHandle(self, source.handle, self, &copies[i], source.access, true, 0); err != nil {
-			return started, err
+		// Not inheritable yet: what this is a copy of is not known.
+		if err := windows.DuplicateHandle(self, source.handle, self, &copies[i], source.access, false, 0); err != nil {
+			return started, during("duplicate the handle of "+source.name, err)
 		}
 		defer windows.CloseHandle(copies[i])
 		types[i], _ = windows.GetFileType(copies[i]) // 0, unknown, for anything that is not a file
@@ -185,13 +199,20 @@ func startJobProcess(token windows.Token, exe, commandLine string, env []string,
 	if err != nil {
 		return started, err
 	}
+	// Only a read handle on a character device and an append handle on a
+	// disk file are ever inheritable here.
+	for _, h := range copies {
+		if err := windows.SetHandleInformation(h, windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT); err != nil {
+			return started, during("make a handle copy inheritable", err)
+		}
+	}
 	attributes, err := windows.NewProcThreadAttributeList(1)
 	if err != nil {
-		return started, err
+		return started, during("allocate the attribute list", err)
 	}
 	defer attributes.Delete()
 	if err := attributes.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&stdio.inherit[0]), uintptr(len(stdio.inherit))*unsafe.Sizeof(stdio.inherit[0])); err != nil {
-		return started, err
+		return started, during("set the handle list", err)
 	}
 	startup := windows.StartupInfoEx{ProcThreadAttributeList: attributes.List()}
 	startup.Cb = uint32(unsafe.Sizeof(startup))
@@ -199,22 +220,19 @@ func startJobProcess(token windows.Token, exe, commandLine string, env []string,
 	startup.StdInput, startup.StdOutput, startup.StdErr = windows.Handle(stdio.stdin), windows.Handle(stdio.stdout), windows.Handle(stdio.stderr)
 	program, err := windows.UTF16PtrFromString(exe)
 	if err != nil {
-		return started, err
+		return started, during("convert the program path", err)
 	}
 	line, err := windows.UTF16PtrFromString(commandLine)
 	if err != nil {
+		return started, during("convert the command line", err)
+	}
+	block, err := jobEnvironment(env)
+	if err != nil {
 		return started, err
 	}
-	var block []uint16 // each KEY=value ends in NUL, and one more NUL ends the block
-	for _, entry := range env {
-		units, err := windows.UTF16FromString(entry)
-		if err != nil {
-			return started, err
-		}
-		block = append(block, units...)
-	}
-	block = append(block, 0, 0)
 	flags |= windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_UNICODE_ENVIRONMENT
-	err = windows.CreateProcessAsUser(token, program, line, nil, nil, true, flags, &block[0], nil, &startup.StartupInfo, &started)
-	return started, err
+	if err := windows.CreateProcessAsUser(token, program, line, nil, nil, true, flags, &block[0], nil, &startup.StartupInfo, &started); err != nil {
+		return windows.ProcessInformation{}, during("CreateProcessAsUser", err)
+	}
+	return started, nil
 }

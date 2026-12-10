@@ -80,7 +80,9 @@ func (g tokenGroup) serviceOnly(keepLogonSID bool) bool {
 }
 
 // privilegedGroups are the groups SPEC §3.6 refuses for a service account
-// (The accounts, Refusals). No job may hold one of them enabled.
+// (The accounts, Refusals). No job may hold one of them enabled. The same
+// list is in internal/service/scm_account_windows.go, which refuses such an
+// account at install: change both together.
 var privilegedGroups = []string{
 	"S-1-5-32-544", // Administrators
 	"S-1-5-32-551", // Backup Operators
@@ -214,4 +216,24 @@ func jobStdioFor(nul, log uintptr, nulType, logType uint32) (jobStdio, error) {
 		return jobStdio{}, errJobHandles
 	}
 	return jobStdio{stdin: nul, stdout: log, stderr: log, inherit: []uintptr{nul, log}}, nil
+}
+
+var errJobEnvironment = errors.New("job token: an environment entry is not NAME=value")
+
+// jobEnvironment builds the environment block of a process started under
+// the job token: each entry, then a NUL, and one more NUL after the last. An
+// entry that is empty or holds a NUL would end the block early and drop the
+// entries after it, so it is refused, as is one without a name and a value.
+// No entries give an empty environment, never the host's.
+func jobEnvironment(env []string) ([]uint16, error) {
+	var block []uint16
+	for _, entry := range env {
+		// The name may start with "=": Windows keeps each drive's current
+		// directory in a variable named like "=C:".
+		if len(entry) < 2 || !strings.Contains(entry[1:], "=") || strings.ContainsRune(entry, 0) {
+			return nil, errJobEnvironment
+		}
+		block = append(append(block, utf16.Encode([]rune(entry))...), 0)
+	}
+	return append(block, 0, 0), nil // two, so that no entries are a valid block too
 }

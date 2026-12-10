@@ -27,7 +27,9 @@ const (
 // The test starts this binary again under the job token. That process
 // reports on itself here and exits before any test runs.
 func init() {
-	if spec := os.Getenv(jobTokenChild); spec != "" {
+	if spec := os.Getenv(jobTokenChild); spec == "exit" {
+		os.Exit(0)
+	} else if spec != "" {
 		os.Exit(jobTokenChildReport(spec))
 	}
 }
@@ -129,8 +131,11 @@ func jobTokenChildReport(spec string) int {
 		}
 		report("parent process "+right.name, !right.closed || errors.Is(err, windows.ERROR_ACCESS_DENIED), err)
 	}
+	// The parent grants its own user everything through the DACL, and the
+	// level does not refuse this right. Without it no token right below is
+	// tried, so a refusal here is a failure, not something to report.
 	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, parent)
-	report("parent process PROCESS_QUERY_LIMITED_INFORMATION", true, err)
+	report("parent process PROCESS_QUERY_LIMITED_INFORMATION", err == nil, err)
 	if err == nil {
 		defer windows.CloseHandle(process)
 		for _, right := range parentTokenRights {
@@ -208,7 +213,7 @@ func TestWindowsJobToken(t *testing.T) {
 	}
 	defer token.Close()
 	grantUserOwnObjects(t)
-	t.Run("a failed start leaves no handle behind", func(t *testing.T) { failedJobStarts(t, token) })
+	t.Run("no start leaves a handle behind", func(t *testing.T) { failedJobStarts(t, token) })
 	t.Run("the token alone", func(t *testing.T) { runJobTokenChild(t, token, false) })
 
 	// A stand-in for service lockdown (a later PR), which labels the host's
@@ -252,8 +257,9 @@ func TestWindowsJobToken(t *testing.T) {
 var procGetProcessHandleCount = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetProcessHandleCount")
 
 // failedJobStarts takes each failure exit of startJobProcess that a caller
-// can provoke, many times over, and checks that the process ends up with no
-// more open handles: a copy left open would add one per call.
+// can provoke, and then a start that succeeds, many times over, and checks
+// that the process ends up with no more open handles: a copy left open
+// would add one per call.
 func failedJobStarts(t *testing.T, token windows.Token) {
 	open := func(name string, flag int) windows.Handle {
 		f, err := os.OpenFile(name, flag, 0o600)
@@ -299,7 +305,8 @@ func failedJobStarts(t *testing.T, token windows.Token) {
 		// Both copies exist and one is not what it stands for.
 		{"a disk file as NUL", exe, env, logReadOnly, log, errJobHandles},
 		{"NUL as the log file", exe, env, nul, nulReadWrite, errJobHandles},
-		{"a NUL inside the environment", exe, []string{"A=\x00"}, nul, log, syscall.EINVAL},
+		{"a NUL inside the environment", exe, []string{"A=\x00"}, nul, log, errJobEnvironment},
+		{"an empty environment entry", exe, []string{"A=B", "", "C=D"}, nul, log, errJobEnvironment},
 		{"a program that does not exist", filepath.Join(t.TempDir(), "missing.exe"), env, nul, log, windows.ERROR_FILE_NOT_FOUND},
 	} {
 		before := handles()
@@ -319,6 +326,20 @@ func failedJobStarts(t *testing.T, token windows.Token) {
 		if grew := int64(handles()) - int64(before); grew >= rounds {
 			t.Errorf("%s: %d failed starts left %d more handles open", c.name, rounds, grew)
 		}
+	}
+	// A start that succeeds closes its two copies as well.
+	before := handles()
+	for range rounds {
+		started, err := startJobProcess(token, exe, syscall.EscapeArg(exe), append(os.Environ(), jobTokenChild+"=exit"), 0, nul, log)
+		if err != nil {
+			t.Fatalf("a start that should succeed: %v", err)
+		}
+		windows.WaitForSingleObject(started.Process, 60_000)
+		windows.CloseHandle(started.Thread)
+		windows.CloseHandle(started.Process)
+	}
+	if grew := int64(handles()) - int64(before); grew >= rounds {
+		t.Errorf("%d successful starts left %d more handles open", rounds, grew)
 	}
 }
 
