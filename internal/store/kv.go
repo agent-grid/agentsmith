@@ -80,6 +80,32 @@ func (s *Store) PutState(ctx context.Context, key string, v any) error {
 	return s.putJSON(ctx, "state", key, v)
 }
 
+// ReplaceState writes a piece of server state and, in the same transaction,
+// deletes the state row old (unless old is empty or key itself).
+func (s *Store) ReplaceState(ctx context.Context, key string, v any, old string) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO state (key, value_json, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+		key, string(raw), time.Now().Unix()); err != nil {
+		return err
+	}
+	if old != "" && old != key {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM state WHERE key = ?`, old); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // GetSecret returns a secret value. Never log the result.
 func (s *Store) GetSecret(ctx context.Context, key string) (value string, found bool, err error) {
 	err = s.DB.QueryRowContext(ctx, `SELECT value FROM secrets WHERE key = ?`, key).Scan(&value)

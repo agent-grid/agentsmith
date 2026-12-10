@@ -98,3 +98,36 @@ func testOpenFilePermissionsAndReopen(t *testing.T, name string) {
 		t.Fatalf("state did not persist: found=%v v=%v err=%v", found, v, err)
 	}
 }
+
+func TestReplaceStateDeletesOld(t *testing.T) {
+	s, err := Open(Memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	if err := s.PutState(ctx, "old", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceState(ctx, "ptr", "new", "old"); err != nil {
+		t.Fatal(err)
+	}
+	var v int
+	if found, err := s.GetState(ctx, "old", &v); err != nil || found {
+		t.Fatalf("old row: found=%v err=%v", found, err)
+	}
+	var ptr string
+	if found, err := s.GetState(ctx, "ptr", &ptr); err != nil || !found || ptr != "new" {
+		t.Fatalf("ptr = %q, found=%v err=%v", ptr, found, err)
+	}
+	// Empty or self as old deletes nothing.
+	if err := s.ReplaceState(ctx, "ptr", "again", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceState(ctx, "ptr", "self", "ptr"); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := s.GetState(ctx, "ptr", &ptr); err != nil || !found || ptr != "self" {
+		t.Fatalf("ptr = %q, found=%v err=%v", ptr, found, err)
+	}
+}
