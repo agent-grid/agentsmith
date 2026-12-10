@@ -19,6 +19,13 @@
 # call (a job with `uses:`) is refused in every workflow: it would run on
 # whatever runner the called workflow picks.
 #
+# The benchmark workflows are the other exception, each that exact file and
+# its one runner only: bench-github-hosted.yml on ubuntu-latest,
+# bench-blacksmith-2vcpu.yml and bench-blacksmith-4vcpu.yml on their
+# Blacksmith label, and bench-self-hosted.yml on the posix selector. They run
+# on workflow_dispatch and pushes to the bench-run branch only
+# (docs/benchmarks.md, "Controlled benchmark").
+#
 # This is a cost and hygiene guard, not a security boundary: a PR can edit
 # it. Set YQ to a yq binary to skip the download.
 set -eu
@@ -52,8 +59,9 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| ($labels | length) as $count
 		| (strenv(WORKFLOW_FILE) == "release.yml" or strenv(WORKFLOW_FILE) == "pages.yml") as $hosted_file
 		| (strenv(WORKFLOW_FILE) == "ci.yml" and .key == "test") as $general_test
-		| (strenv(WORKFLOW_FILE) == "ci.yml"
-			and (.key == "policy" or .key == "release-snapshot")) as $posix_job
+		| ((strenv(WORKFLOW_FILE) == "ci.yml"
+			and (.key == "policy" or .key == "release-snapshot"))
+			or strenv(WORKFLOW_FILE) == "bench-self-hosted.yml") as $posix_job
 		| (
 			($list | type) == "!!seq" and ($list | length) == $count
 			and (
@@ -79,7 +87,12 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 				))
 		) as $valid_list
 		| ($hosted_file and ($selector | type) == "!!str" and ($selector | downcase) == "ubuntu-latest") as $hosted_release
-		| select(((.value | has("uses") | not) and ($valid_list or $hosted_release)) | not)
+		| (($selector | type) == "!!str" and (
+			(strenv(WORKFLOW_FILE) == "bench-github-hosted.yml" and ($selector | downcase) == "ubuntu-latest")
+			or (strenv(WORKFLOW_FILE) == "bench-blacksmith-2vcpu.yml" and ($selector | downcase) == "blacksmith-2vcpu-ubuntu-2404")
+			or (strenv(WORKFLOW_FILE) == "bench-blacksmith-4vcpu.yml" and ($selector | downcase) == "blacksmith-4vcpu-ubuntu-2404")
+		)) as $bench_hosted
+		| select(((.value | has("uses") | not) and ($valid_list or $hosted_release or $bench_hosted)) | not)
 		| .key' "$f" 2>&1); then
 		echo "$f: unable to check runs-on: $jobs" >&2
 		bad=1
