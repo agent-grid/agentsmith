@@ -407,7 +407,7 @@ export function platformCommandBox(res, req, windows) {
       binaries_missing: 'Windows binaries missing from this dashboard. Refresh dist with the Windows executables and checksums.txt from this release (or run make dist).',
       installer_missing: 'Windows installer missing from this dashboard. Copy install.ps1 and checksums.txt from this release into the server’s dist directory (or run make dist).',
       installer_outdated: 'Windows installer outdated or unverified. Refresh the server’s dist directory with install.ps1 and checksums.txt from this release (or run make dist).',
-      runner_unsupported: 'Windows cannot use this invitation: it also creates a runner, and the Windows installer would spend the invitation without creating one. Under Options, turn off “Also create a runner” and choose Replace command. Add the runner on the machine afterwards (setup guide, Windows).',
+      runner_unsupported: 'Windows cannot use this invitation: it also creates a runner, and the Windows installer would spend the invitation without creating one. Under Options, turn off “Also create a runner” and choose Replace command. Windows is watch-only for now: Agent Smith can’t create runners there yet (#227).',
     };
     return h('p', { class: 'muted', role: 'status' }, reasons[res.windows] || 'Windows installation is unavailable on this dashboard. Update the server and refresh dist with this release’s files.');
   }

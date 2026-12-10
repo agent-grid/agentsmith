@@ -24,7 +24,7 @@ const win = { state: "unsupported", allow: [], repo: "acme/web", allow_command: 
 const boxes = n => (function all(x) { return [x, ...(x.kids || []).flatMap(all)]; })(n).filter(x => x.tag === "pre");
 const lines = c.consentLines({ repo: "acme/web", consent: [{ machine_id: "m1", machine: "win-1", reason: "windows_unsupported", role: "size-s", command: "sudo agentsmith agent provision allow acme/web --labels size-s" }] });
 console.log([c.ordersShort(win), c.ordersWords(win), c.ordersSentence(win), c.ordersHelp(win).length, c.ordersHelp(win, { id: "x", lead: false }).length,
-  f.reasonText({ reason: "windows_unsupported", fix: "sudo agentsmith agent provision allow acme/web" }),
+  f.reasonText({ reason: "windows_unsupported", fix: "sudo agentsmith agent provision allow acme/web" }), f.reasonText({ reason: "os" }),
   lines.length, lines.map(n => n.textContent).join(" | "), lines.flatMap(boxes).length].join("\n"));
 process.exit(0);`)
 	want := strings.Join([]string{
@@ -32,7 +32,7 @@ process.exit(0);`)
 		"Watch only: Agent Smith can't create runners on Windows yet",
 		"Watch only: Agent Smith can't create runners on Windows yet. It shows the runners already on this machine.",
 		"0", "0",
-		"Runners on Windows aren't available yet",
+		"Runners on Windows aren't available yet", "This OS is not supported",
 		"1", "win-1 can't host size-s runners for acme/web: runners on Windows aren't available yet.", "0",
 	}, "\n")
 	if got != want {

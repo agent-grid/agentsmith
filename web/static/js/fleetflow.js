@@ -60,7 +60,7 @@ export function reasonText(m, now = Date.now()) {
     case 'root': return 'Agent runs as root, so it only watches runners';
     case 'draining': return 'Draining: undrain to add runners';
     case 'windows_unsupported': return "Runners on Windows aren't available yet";
-    case 'os': return 'Windows is not supported';
+    case 'os': return 'This OS is not supported';
     case 'runner_limit': return 'At the 16-runner limit';
     case 'in_progress': return 'A request is already in progress';
     default: return '';
