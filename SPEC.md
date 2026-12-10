@@ -1457,6 +1457,7 @@ A privileged agent service discovers and reports, but it sends no managed-runner
   - **A command** is shown only on such a machine.
   - **Run this repo on my fleet:** the machine is not eligible while admission is closed, and the reason is shown.
 - **Stage 3, when v1 opens (not yet built: #227).** The preview flag is gone, and every unprivileged Windows agent reports its admission reason (the allowlist, above). A Windows agent too old for this stage reads "Upgrade the agent first", with the Windows upgrade line (Upgrade).
+  - **A machine with an observed runner (not yet built: #227, PR 17).** In v1 it shows the reason `observed_runner_present` in its fixed words and no `allow` command, since first enable would refuse it. That holds before first enable too, when the agent's reported reason is still `managed_disabled`: the server sees the observed runner in the machine's own runner snapshot.
 - **Commands (stage 3; not yet built: #227):** wherever it shows a `sudo agentsmith …` command (consent, the allowlist and role commands, the fleet flow's fixes), it shows the elevated PowerShell form, labelled "in an elevated PowerShell": `& "$env:ProgramFiles\agentsmith\agentsmith.exe" agent provision allow acme/web`. On a Windows machine without managed runners yet, one clause sits beside it: "The first time, this also creates a local runner account (`agentsmith-runner` unless `--runner-user` names another) and the `agentsmith-runners` service." The command is built from validated parts only (owner, repo, role labels), never from text an agent reported.
 - **A privileged agent (stage 3; not yet built: #227):** in place of "Agent runs as root, so it only watches runners", the line reads "Agent runs privileged, so it only watches runners", with the fix `& "$env:ProgramFiles\agentsmith\agentsmith.exe" service install agent --user <agent-user>`.
 - **The glyph:** a neutral Windows platform glyph (a plain window shape), never Microsoft's logo (§7).
@@ -1533,7 +1534,7 @@ A privileged agent service discovers and reports, but it sends no managed-runner
   8. The private console, the launcher and Ctrl-C.
      - **8a.** A command to remove an observe entry, on all platforms (§3.2).
      - **8b.** Discovery gaps the no-co-location rule relies on: an unknown listener, and a listed runner service with no derivable root, are each one flagged observed runner.
-  9. The Windows allowlist, read by the services' per-service SIDs from the start.
+  9. The Windows allowlist, read by the services' per-service SIDs from the start. Open item: PR 9 decides how an installed agent service gains its per-service SID.
   10. First enable: the runner account, directories and record, with the per-service SID grants and the Windows version floor.
   11. The runner host service and the runners pipe, with service lockdown and "a privileged runner host starts nothing".
   12. Add.
