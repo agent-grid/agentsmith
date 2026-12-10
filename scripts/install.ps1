@@ -363,6 +363,15 @@ function Install-Agent {
             }
         }
 
+        if (-not (Test-Path -LiteralPath $install) -and (Test-Path -LiteralPath $machine)) {
+            # An uninstall that could not finish keeps its installation record
+            # (while Windows holds the removed account's profile, say), and
+            # service install agent refuses until it is gone. So nothing is
+            # placed: a new directory here would not be the recorded one, and
+            # the uninstall that is still due would refuse it.
+            $Host.UI.WriteErrorLine('agentsmith: an earlier Agent Smith installation is not fully removed. Run agentsmith service uninstall agent once more from a copy of agentsmith.exe (after a restart of Windows, if it reported the profile in use), then run this command again')
+            return 1
+        }
         if (-not $JoinTokenFile -and [string]::IsNullOrWhiteSpace($token)) {
             $token = Read-JoinToken
         }

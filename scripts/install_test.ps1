@@ -314,6 +314,17 @@ Assert ($capturedSettings.Token -ceq 'asc_testtesttesttest') 'captured source pr
         $files[$joinLink] = $usable
         Assert ($null -eq (Get-JoinCodeRefusal $public 'asc_testtesttesttest')) 'a usable join code was refused'
 
+        # An uninstall that could not finish (Windows still holds the removed
+        # account's profile) keeps its record in the machine directory, and its
+        # installation directory is gone. Everything a first install needs is
+        # served here, yet nothing is placed: a new directory would not be the
+        # recorded one, and the uninstall still due would refuse it.
+        $null = [IO.Directory]::CreateDirectory($testMachine)
+        $script:enrolled = $null
+        Assert ((Install-Agent) -eq 1 -and -not $enrolled) 'an install went on beside an earlier installation that is not fully removed'
+        Assert (-not (Test-Path -LiteralPath $installed) -and (& $leftovers) -eq 0) 'an install beside an unfinished uninstall placed files'
+        [IO.Directory]::Delete($testMachine)
+
         # A first install whose enrollment fails all the same (a long token, or a
         # code that died after the check): service install agent undoes what it
         # created, and the installer removes the directory it placed.

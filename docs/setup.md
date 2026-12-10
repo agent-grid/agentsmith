@@ -357,7 +357,7 @@ $exe = Join-Path $env:ProgramFiles 'agentsmith\agentsmith.exe'
 
 1. Copy `agentsmith.exe` out of the installation directory: uninstall refuses to run from inside it.
 2. Run `agentsmith service uninstall agent` from the copy in an elevated PowerShell.
-3. Keep the copy until it finishes.
+3. Keep the copy until the command exits 0: after exit 8, the run after the restart needs it.
 
 It also removes what `agentsmith upgrade` leaves there (`agentsmith.prev.exe`, the upgrade lock and journal). It changes nothing while an upgrade is running, or when the directory holds a file it didn't create.
 
