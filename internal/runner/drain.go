@@ -304,7 +304,7 @@ func (d *Drainer) Tick(ctx context.Context, now time.Time, home string, cfg conf
 		}
 		if !ours {
 			r.Drain = notOurs(r, launcher)
-			if r.Drain == api.RunnerJob && r.Managed {
+			if (r.Drain == api.RunnerJob && r.Managed) || (r.Root == "" && r.Listener) {
 				draining = true
 			}
 			continue
@@ -381,7 +381,7 @@ func (d *Drainer) Tick(ctx context.Context, now time.Time, home string, cfg conf
 		}
 	}
 	for _, r := range local {
-		if r.Managed && r.Drain != api.RunnerStopped {
+		if (r.Managed && r.Drain != api.RunnerStopped) || (r.Root == "" && r.Listener) {
 			clean = false
 		}
 	}
