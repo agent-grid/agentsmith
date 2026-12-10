@@ -305,3 +305,59 @@ func TestWindowsUnknownListenerWorker(t *testing.T) {
 		t.Fatal("stray worker must leave scan incomplete")
 	}
 }
+
+func TestWindowsFlaggedIdentityNamespace(t *testing.T) {
+	home := t.TempDir()
+	processes := []Process{
+		{PID: 10, unknownKey: "listeners", created: 10},
+		{PID: 11, unknownKey: "listeners", created: 20},
+		{PID: 12, unknownKey: "service-hosts", created: 30},
+		{unknownKey: "service:actions.runner.acme-web.odd", registration: true},
+		{Root: filepath.Join(home, "listeners")},
+	}
+	got := snapshot(home, config.Config{}, processes, func(string) []string { return nil })
+	if len(got) != 4 {
+		t.Fatalf("expected aggregation plus separate namespaces, got %d", len(got))
+	}
+	hashes := make(map[string]bool)
+	for _, local := range got {
+		if hashes[local.RootHash] {
+			t.Fatal("identity namespace collision")
+		}
+		hashes[local.RootHash] = true
+		data, err := json.Marshal(local.RunnerState)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(data, &fields); err != nil {
+			t.Fatal(err)
+		}
+		for _, forbidden := range []string{"root", "pid", "ppid", "created", "unknownKey", "serviceName"} {
+			if _, found := fields[forbidden]; found {
+				t.Fatalf("local evidence leaked: %s", forbidden)
+			}
+		}
+	}
+}
+
+func TestWindowsOddImageDoesNotBorrowServiceRoot(t *testing.T) {
+	root := t.TempDir()
+	table := []windowsProcess{
+		{pid: 10, image: runnerServiceImage, created: 10},
+		{pid: 11, ppid: 10, image: "Runner.Listener.exe", imageRead: true, created: 20},
+	}
+	scan := matchWindowsRunners(table, []windowsRunnerService{{name: "actions.runner.acme-web.build", root: root, pid: 10, queriedAt: 15}})
+	got := snapshot(root, config.Config{}, scan.Processes, func(string) []string { return nil })
+	if scan.Incomplete || len(got) != 2 {
+		t.Fatalf("bad scan: %+v", scan)
+	}
+	for _, r := range got {
+		if r.Root == root && r.Listener {
+			t.Fatal("odd image borrowed the service root")
+		}
+		if r.Root == "" && (!r.Listener || len(r.Exposed) != 1) {
+			t.Fatal("odd image not flagged")
+		}
+	}
+}
