@@ -557,7 +557,12 @@ func TestMCPJobFindings(t *testing.T) {
 		st, done := now.Add(-time.Duration(60+i)*time.Minute), now.Add(-time.Duration(55+i)*time.Minute)
 		seedRun(t, s, "acme/hosted", github.Run{ID: int64(90 + i), Name: "Hosted", Event: "push", Created: st, Updated: done, Status: "completed", Attempt: 1},
 			github.Job{ID: int64(900 + i), Name: "lint", Created: st, Started: &st, Completed: &done, Status: "completed", Conclusion: "success",
-				RunnerName: "GitHub Actions 1", RunnerGroup: "GitHub Actions"})
+				RunnerName: "GitHub Actions 1", RunnerGroup: "GitHub Actions", Labels: []string{"Ubuntu-Latest"}})
+		// An unmanaged self-hosted runner whose name carries an invisible
+		// character and a control byte: both are cleaned from id and name.
+		seedRun(t, s, "acme/hosted", github.Run{ID: int64(95 + i), Name: "Hosted", Event: "push", Created: st, Updated: done, Status: "completed", Attempt: 1},
+			github.Job{ID: int64(950 + i), Name: "lint", Created: st, Started: &st, Completed: &done, Status: "completed", Conclusion: "success",
+				RunnerName: "ci\u200b-runner\x07", RunnerGroup: "Default", Labels: []string{"self-hosted", "linux"}})
 	}
 	b := structured(t, callTool(t, s, "benchmarks", map[string]any{"repo": "acme/hosted", "workflow": "Hosted"}))
 	all, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-30 * 24 * time.Hour), To: now})
@@ -567,6 +572,16 @@ func TestMCPJobFindings(t *testing.T) {
 	dash := analytics.Benchmarks(all, "30d", "acme/hosted", "Hosted")
 	if len(items(b, "rows")) != len(dash.Rows) {
 		t.Fatalf("benchmarks rows %d, dashboard %d", len(items(b, "rows")), len(dash.Rows))
+	}
+	// External columns are named "<provider> · <key>", id and name cleaned.
+	got := map[string]string{}
+	for _, c := range items(items(b, "rows")[0].(map[string]any), "cells") {
+		m := c.(map[string]any)["machine"].(map[string]any)
+		got[m["id"].(string)] = m["name"].(string)
+	}
+	want := map[string]string{"provider:github:ubuntu-latest": "GitHub-hosted · ubuntu-latest", "provider:other:ci-runner": "Other · ci-runner"}
+	if len(got) != len(want) || got["provider:github:ubuntu-latest"] != want["provider:github:ubuntu-latest"] || got["provider:other:ci-runner"] != want["provider:other:ci-runner"] {
+		t.Fatalf("benchmarks columns %q, want %q", got, want)
 	}
 }
 

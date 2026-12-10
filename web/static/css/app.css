@@ -415,6 +415,9 @@ tr.cap-fleet .cap-pool strong { font-weight: 600; }
   font-family: var(--as-font-mono); font-size: 10.5px; color: var(--as-text-muted);
   border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); padding: 0 4px; line-height: 16px;
 }
+.bench-ext-head { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.bench-ext-head .tag { margin-left: 6px; }
+.bench .bench-ext-start { border-left: 1px solid var(--as-border); }
 .bench-badge.fast { color: var(--as-pass); border-color: color-mix(in srgb, var(--as-pass) 45%, transparent); }
 
 /* Settings → GitHub panel */
