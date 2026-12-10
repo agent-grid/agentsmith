@@ -164,8 +164,12 @@ nav.sidebar a[aria-current='page']:focus {
 .sponsor a { color: inherit; }
 
 /* The demo video: a thumbnail that links to YouTube, so the page loads nothing from a third party. */
-.demo-video, .sl-markdown-content p[align='center'] { text-align: center; }
-.demo-video img, .sl-markdown-content p[align='center'] img { max-width: 100%; height: auto; border-radius: 6px; border: 1px solid var(--as-border); }
+.demo-video { text-align: center; }
+.demo-video a { display: inline-block; max-width: 100%; border-radius: 6px; }
+.demo-video a:focus-visible { outline: 2px solid var(--as-accent); outline-offset: 3px; }
+.demo-video img { display: block; max-width: 100%; height: auto; border-radius: 6px; border: 1px solid var(--as-border); }
+.demo-video br { display: none; }
+.demo-video span { display: grid; place-items: center; min-height: 44px; }
 
 .landing-actions { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; }
 /* The splash hero leaves a tall gap above the actions that follow it. */

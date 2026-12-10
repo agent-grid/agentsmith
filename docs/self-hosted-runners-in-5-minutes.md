@@ -2,9 +2,8 @@
 
 GitHub Actions on your own machines, explained in diagrams. Read the pictures; the text only fills gaps.
 
-<p align="center">
-  <a href="https://youtu.be/e0W4xRaoQG8"><img src="images/demo-video.jpg" width="640" alt="Agent Smith demo video (YouTube)"></a><br>
-  <a href="https://youtu.be/e0W4xRaoQG8">▶ Watch the demo (5 min)</a>
+<p class="demo-video" align="center">
+  <a href="https://youtu.be/e0W4xRaoQG8" aria-label="▶ Watch the demo (5 min)"><img src="images/demo-video.jpg" width="640" height="360" alt="Agent Smith demo video (YouTube)"><br><span>▶ Watch the demo (5 min)</span></a>
 </p>
 
 **From nothing to a running job**

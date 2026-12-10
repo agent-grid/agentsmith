@@ -44,8 +44,7 @@ A runner is GitHub's program that picks up your CI jobs and runs them.
 ## 🎥 Demo Video
 
 <p align="center">
-  <a href="https://youtu.be/e0W4xRaoQG8"><img src="docs/images/demo-video.jpg" width="640" alt="Agent Smith demo video (YouTube)"></a><br>
-  <a href="https://youtu.be/e0W4xRaoQG8">▶ Watch the demo (5 min)</a>
+  <a href="https://youtu.be/e0W4xRaoQG8" aria-label="▶ Watch the demo (5 min)"><img src="docs/images/demo-video.jpg" width="640" alt="Agent Smith demo video (YouTube)"><br>▶ Watch the demo (5 min)</a>
 </p>
 
 ## 📊 Dashboard

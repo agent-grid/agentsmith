@@ -96,18 +96,21 @@ const ASIDES = {
 }
 const ALERT = /^> ?\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/
 
-// An HTML <img> in a doc (outside a <picture>) that points into docs/images is
-// published under the base, like a <picture>'s images; image(path) is told so
-// the build copies the file. Any other relative src would be a broken image.
+// A standalone <img> tag must fit on one line and use a single- or double-quoted
+// src. Publish docs/images under the base and tell image(path) to copy the file.
+// <picture> blocks are handled separately.
 export function rewriteImages(line, { slug, base, image }) {
+  const tag = /<img(?=[ \t\f])(?:[^"'<>\r\n]|"[^"\r\n]*"|'[^'\r\n]*')*>/gi
+  const source = /^(<img(?:[^"'<>]|"[^"]*"|'[^']*')*?\ssrc\s*=\s*)(["'])(.*?)\2/i
   return line.split(/(`+[^`]*`+)/).map((part) => part.startsWith('`') ? part : part
-    .replace(/(<img\b[^>]*?\bsrc=")([^"]+)(")/gi, (all, lead, src, tail) => {
+    .replace(tag, (img) => img.replace(source, (all, lead, quote, src) => {
+      if (!src) return all
       if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(src)) return all
       const resolved = posix.normalize(posix.join('docs', src))
       if (!resolved.startsWith('docs/images/')) throw new Error(`${slug}.md: <img src="${src}"> must point into docs/images or be an absolute URL`)
       image(resolved.slice('docs/'.length))
-      return `${lead}${base}/${resolved.slice('docs/'.length)}${tail}`
-    })).join('')
+      return `${lead}${quote}${base}/${resolved.slice('docs/'.length)}${quote}`
+    }))).join('')
 }
 
 function escapeAttr(s) {
@@ -152,6 +155,7 @@ export function pageFromDoc(text, { slug, base, diagram, image = () => {}, descr
   let aside = false
   const body = []
   let para = []
+  const rewriteLine = (line) => rewriteImages(rewriteLinks(line, slug), { slug, base, image })
 
   const flushPara = () => {
     // A lead-in that ends in a colon introduces a list or table; it is no summary.
@@ -182,7 +186,7 @@ export function pageFromDoc(text, { slug, base, diagram, image = () => {}, descr
     }
     if (aside) {
       if (/^>/.test(line)) {
-        body.push(rewriteLinks(line.replace(/^> ?/, ''), slug))
+        body.push(rewriteLine(line.replace(/^> ?/, '')))
         continue
       }
       // The first line that is no quote ends the alert.
@@ -253,7 +257,7 @@ export function pageFromDoc(text, { slug, base, diagram, image = () => {}, descr
       caption = ''
       flushPara()
     }
-    body.push(rewriteImages(rewriteLinks(line, slug), { slug, base, image }))
+    body.push(rewriteLine(line))
   }
   if (aside) body.push(':::')
   flushPara()
