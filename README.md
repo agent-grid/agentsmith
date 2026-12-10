@@ -41,6 +41,10 @@ A runner is GitHub's program that picks up your CI jobs and runs them.
 - **A flat cost.** You pay for the machine, not per CI minute. More jobs cost nothing extra.
 - **One dashboard.** Every machine, runner and job in one place, with wait times and spare capacity.
 
+## 🎥 Demo Video
+
+[![AgentSmith Demo](https://img.youtube.com/vi/e0W4xRaoQG8/maxresdefault.jpg)](https://youtu.be/e0W4xRaoQG8)
+
 ## 📊 Dashboard
 
 ![Overview page: 7 of 7 machines online, busy runners, jobs, queue time and utilization over the last 24 hours](docs/images/dashboard-overview.png)
