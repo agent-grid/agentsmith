@@ -243,6 +243,32 @@ export function causeText(g) {
   return c ? c[0].toUpperCase() + c.slice(1) : (() => { const m = matchWords(g); return m[0].toUpperCase() + m.slice(1); })();
 }
 
+// One plain sentence for why a group waits, with no runner or label names
+// (those are in whyLines, behind the row's toggle): "Every runner that can
+// take them is busy."
+export function plainWhy(g) {
+  if (!g) return null;
+  const them = g.jobs === 1 ? 'it' : 'them';
+  if (g.cause === 'saturated') {
+    const hot = (g.matching || []).filter(m => (m.pressure || []).length);
+    const all = (g.matching || []).length;
+    if (hot.length === 1 && all === 1) return `The machine that can take ${them} is ${pressureWords(hot[0])}.`;
+    return `${hot.length === all ? 'The machines' : 'Some of the machines'} that can take ${them} are short of disk or memory, or overloaded.`;
+  }
+  if (g.cause === 'idle_match') return `A runner that can take ${them} is free: GitHub should start one soon.`;
+  const one = g.jobs === 1;
+  if (g.cause === 'hosted') return `${one ? 'It asks' : 'They ask'} for GitHub-hosted runners: none of your runners takes ${them}.`;
+  if (g.cause === 'labels_unknown') return `${one ? 'Its' : 'Their'} labels are not known yet.`;
+  const ms = g.matching || [];
+  const n = ms.reduce((a, m) => a + m.runners, 0), busy = ms.reduce((a, m) => a + m.busy, 0);
+  if (!n) {
+    return g.possible ? `No runner is sure to take ${them}: ${plural(g.possible, 'org runner', 'org runners')} might.`
+      : `No online runner can take ${them}.`;
+  }
+  if (busy === n) return n === 1 ? `The one runner that can take ${them} is busy.` : `Every runner that can take ${them} is busy (${n} of ${n}).`;
+  return `${plural(n - busy, 'runner', 'runners')} that can take ${them} ${n - busy === 1 ? 'is' : 'are'} free: GitHub should start one soon.`;
+}
+
 // The detail lines of one group: the match (with the cause) and the idle.
 export function whyLines(g) {
   const cause = causeWords(g);

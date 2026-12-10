@@ -111,8 +111,6 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 .am-status { margin: 12px 0 4px; min-height: 22px; gap: 10px; }
 .am-options { margin: 10px 0 0; }
 .am-options form { padding: 8px 0 0 16px; }
-.am-full { margin: 8px 0 0; }
-.am-full .cmd { margin-top: 6px; }
 
 /* Connect GitHub: the code, large, beside the one button */
 .gh-connect { display: flex; flex-direction: column; gap: 8px; }

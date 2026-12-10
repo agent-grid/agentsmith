@@ -68,7 +68,7 @@ expect fail mixed-second-job 'jobs:
     runs-on: [self-hosted, agentsmith-ci]
   b:
     runs-on: ubuntu-latest'
-# release.yml, and only that file name, runs on GitHub-hosted ubuntu-latest.
+# The release exception matches exactly release.yml on ubuntu-latest.
 expect ok release-hosted 'jobs:
   a:
     runs-on: ubuntu-latest' release.yml
@@ -87,7 +87,7 @@ expect fail release-hosted-macos 'jobs:
 expect fail release-hosted-expression 'jobs:
   a:
     runs-on: ${{ inputs.os }}' release.yml
-# pages.yml, and only that file name, also runs on GitHub-hosted ubuntu-latest.
+# The Pages exception matches exactly pages.yml on ubuntu-latest.
 expect ok pages-hosted 'jobs:
   build:
     runs-on: ubuntu-latest
@@ -325,6 +325,49 @@ for file in selfhosted-canary.yml w.yml; do
 	expect_selector fail "quarantine-in-$file" '[Quarantine-Build-1]' "$file"
 	expect_selector fail "dispatch-label-in-$file" "$targeted_selector" "$file"
 done
+
+# Benchmark workflows: each file allows its own runner only.
+expect ok bench-hosted 'on: workflow_dispatch
+jobs: {a: {runs-on: ubuntu-latest}}' bench-github-hosted.yml
+expect fail bench-hosted-blacksmith 'on: workflow_dispatch
+jobs: {a: {runs-on: blacksmith-2vcpu-ubuntu-2404}}' bench-github-hosted.yml
+expect fail bench-hosted-list 'on: workflow_dispatch
+jobs: {a: {runs-on: [ubuntu-latest]}}' bench-github-hosted.yml
+expect fail bench-hosted-uses 'on: workflow_dispatch
+jobs: {a: {runs-on: ubuntu-latest, uses: ./x.yml}}' bench-github-hosted.yml
+expect ok bench-blacksmith-2 'on: workflow_dispatch
+jobs: {a: {runs-on: blacksmith-2vcpu-ubuntu-2404}}' bench-blacksmith-2vcpu.yml
+expect fail bench-blacksmith-2-wrong-size 'on: workflow_dispatch
+jobs: {a: {runs-on: blacksmith-4vcpu-ubuntu-2404}}' bench-blacksmith-2vcpu.yml
+expect fail bench-blacksmith-2-ubuntu 'on: workflow_dispatch
+jobs: {a: {runs-on: ubuntu-latest}}' bench-blacksmith-2vcpu.yml
+expect ok bench-blacksmith-4 'on: workflow_dispatch
+jobs: {a: {runs-on: blacksmith-4vcpu-ubuntu-2404}}' bench-blacksmith-4vcpu.yml
+expect fail bench-blacksmith-elsewhere 'on: workflow_dispatch
+jobs: {a: {runs-on: blacksmith-4vcpu-ubuntu-2404}}' ci.yml
+expect fail bench-other-file 'on: workflow_dispatch
+jobs: {a: {runs-on: ubuntu-latest}}' bench-other.yml
+expect ok bench-self-hosted "on: workflow_dispatch
+jobs: {cold: {runs-on: $posix_selector}}" bench-self-hosted.yml
+expect ok bench-macos 'on: workflow_dispatch
+jobs: {a: {runs-on: {group: self-hosted-ci, labels: [general-ci, macos, arm64]}}}' bench-self-hosted-macos.yml
+expect fail bench-macos-elsewhere 'on: workflow_dispatch
+jobs: {a: {runs-on: {group: self-hosted-ci, labels: [general-ci, macos, arm64]}}}' ci.yml
+expect fail bench-macos-extra 'on: workflow_dispatch
+jobs: {a: {runs-on: {group: self-hosted-ci, labels: [general-ci, macos, arm64, x]}}}' bench-self-hosted-macos.yml
+expect fail bench-macos-ubuntu 'on: workflow_dispatch
+jobs: {a: {runs-on: ubuntu-latest}}' bench-self-hosted-macos.yml
+expect fail bench-self-hosted-ubuntu 'on: workflow_dispatch
+jobs: {a: {runs-on: ubuntu-latest}}' bench-self-hosted.yml
+
+expect fail bench-push 'on: [workflow_dispatch, push]
+jobs: {a: {runs-on: ubuntu-latest}}' bench-github-hosted.yml
+expect fail bench-pr 'on: {workflow_dispatch: {}, pull_request: {}}
+jobs: {a: {runs-on: blacksmith-2vcpu-ubuntu-2404}}' bench-blacksmith-2vcpu.yml
+expect fail bench-legacy-selector 'on: workflow_dispatch
+jobs: {a: {runs-on: [self-hosted, agentsmith-ci]}}' bench-github-hosted.yml
+expect fail bench-wrong-self-hosted-pool 'on: workflow_dispatch
+jobs: {a: {runs-on: {group: self-hosted-ci, labels: [self-hosted, linux, x64]}}}' bench-self-hosted-macos.yml
 
 # The repo's own workflows must pass.
 if sh "$check" "$here/../.github/workflows" >/dev/null 2>&1; then
