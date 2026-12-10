@@ -1328,9 +1328,9 @@ A privileged agent service discovers and reports, but it sends no managed-runner
 **Managed runners.**
 - **The runner host never runs anything from a job-writable place under its own token.** Every process it starts from the runners or work directories gets the job token (below). Registration and deregistration run only from the host’s protected registration tree, with the same restricted configuration token and environment.
 - **Adding one.** A provision `add`, `runner add` through `agentsmith-admin`, or a join token's runner spec all become an `add` that the agent sends to the runner host. The host:
-  1. **Downloads** `actions-runner-win-{x64|arm64}-<ver>.zip` into its cache, in its own directory. It opens the file once, with `FILE_SHARE_READ` only, checks the asset's `digest` through that handle, and extracts from the same handle, never opening it again by path. As §3.2: no digest and no `--sha256` means stop.
-  2. **Extracts** it into a new staging directory under its own directory, which carries the High `NO_WRITE_UP` label. It uses `archive/zip`, under `archive.go`'s rules plus Windows ones:
-     - no absolute or drive-letter paths, and no `..`;
+  1. **Downloads** `actions-runner-win-{x64|arm64}-<ver>.zip` into its cache, in its own directory. It opens the file once, with `FILE_SHARE_READ` only, checks the asset's `digest` through that handle, and extracts from the same handle, never opening it again by path. As §3.2: no digest and no `--sha256` means stop. (Built as a building block with no caller yet, #372: the open, the digest check and the read through that one handle. Not yet built: #227, the download and the cache.)
+  2. **Extracts** it into a new staging directory under its own directory, which carries the High `NO_WRITE_UP` label. It checks every entry before it writes anything, creates the directory and everything in it new, and removes what it wrote when it fails. (Built as the same building block, #372: the extraction and its rules. Not yet built: #227, the staging directory and its label.) It uses `archive/zip`, under `archive.go`'s rules plus Windows ones:
+     - no absolute or drive-letter paths, no backslash, and no `..`;
      - no `:`, which would name an alternate data stream;
      - no reserved device names (`CON`, `NUL`, `COM1`…) and no trailing dots or spaces;
      - names unique case-insensitively, and no link entries;
