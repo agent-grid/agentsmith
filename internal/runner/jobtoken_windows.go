@@ -3,7 +3,6 @@ package runner
 import (
 	"errors"
 	"path/filepath"
-	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -121,17 +120,24 @@ func newJobToken(hostSID string) (windows.Token, error) {
 
 // startJobProcess starts exe under the job token with NUL as stdin and the
 // log file as stdout and stderr. Those two are the only handles the process
-// inherits, whatever else in this process is inheritable. The caller closes
-// the returned process and thread handles.
+// inherits, whatever else in this process is inheritable. Every return
+// closes the two temporary copies it made. The caller closes the returned
+// process and thread handles.
 func startJobProcess(token windows.Token, exe, commandLine string, env []string, flags uint32, nul, log windows.Handle) (windows.ProcessInformation, error) {
 	var started windows.ProcessInformation
 	if !filepath.IsAbs(exe) {
 		return started, errors.New("job token: the program to start needs an absolute path")
 	}
-	// The inheritable copies live only for this call, and ForkLock keeps
-	// every other process start in this program from inheriting them.
-	syscall.ForkLock.Lock()
-	defer syscall.ForkLock.Unlock()
+	// A handle list takes inheritable handles, so for the length of this
+	// call the process holds two inheritable copies. No other process start
+	// can pass them on, and no lock is needed for that:
+	//   - Go's StartProcess (os/exec, os.StartProcess) passes its own handle
+	//     list on Windows whenever it lets a child inherit anything;
+	//   - a second startJobProcess running at the same time passes its own
+	//     list, which holds its own copies only;
+	//   - nothing else in this module calls CreateProcess* directly, which
+	//     TestNoOtherDirectProcessStart checks.
+	// syscall.ForkLock would add nothing: Go does not use it on Windows.
 	self := windows.CurrentProcess()
 	var copies [2]windows.Handle
 	for i, h := range [2]windows.Handle{nul, log} {

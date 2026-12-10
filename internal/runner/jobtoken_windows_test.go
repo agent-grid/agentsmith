@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -143,6 +144,7 @@ func TestWindowsJobToken(t *testing.T) {
 		t.Fatalf("derive the job token: %v", err)
 	}
 	defer token.Close()
+	t.Run("a failed start leaves no handle behind", func(t *testing.T) { failedJobStarts(t, token) })
 	t.Run("the token alone", func(t *testing.T) { runJobTokenChild(t, token, false) })
 
 	// A stand-in for service lockdown (a later PR), which labels the host's
@@ -165,6 +167,68 @@ func TestWindowsJobToken(t *testing.T) {
 		t.Fatalf("label own token: %v", err)
 	}
 	t.Run("with the lockdown label on the parent's token", func(t *testing.T) { runJobTokenChild(t, token, true) })
+}
+
+var procGetProcessHandleCount = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetProcessHandleCount")
+
+// failedJobStarts takes each failure exit of startJobProcess that a caller
+// can provoke, many times over, and checks that the process ends up with no
+// more open handles: a copy left open would add one per call.
+func failedJobStarts(t *testing.T, token windows.Token) {
+	log, err := os.Create(filepath.Join(t.TempDir(), "job.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	nul, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nul.Close()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	handles := func() uint32 {
+		var n uint32
+		if ok, _, err := procGetProcessHandleCount.Call(uintptr(windows.CurrentProcess()), uintptr(unsafe.Pointer(&n))); ok == 0 {
+			t.Fatalf("count own handles: %v", err)
+		}
+		return n
+	}
+	nulHandle, logHandle, env := windows.Handle(nul.Fd()), windows.Handle(log.Fd()), []string{"A=B"}
+	const rounds = 64
+	for _, c := range []struct {
+		name     string
+		exe      string
+		env      []string
+		nul, log windows.Handle
+		want     error // nil: any error
+	}{
+		{"a relative program path", filepath.Base(exe), env, nulHandle, logHandle, nil},
+		{"NUL cannot be duplicated", exe, env, 0, logHandle, windows.ERROR_INVALID_HANDLE},
+		{"the log file cannot be duplicated", exe, env, nulHandle, 0, windows.ERROR_INVALID_HANDLE},
+		{"a NUL inside the environment", exe, []string{"A=\x00"}, nulHandle, logHandle, syscall.EINVAL},
+		{"a program that does not exist", filepath.Join(t.TempDir(), "missing.exe"), env, nulHandle, logHandle, windows.ERROR_FILE_NOT_FOUND},
+	} {
+		before := handles()
+		for range rounds {
+			started, err := startJobProcess(token, c.exe, syscall.EscapeArg(c.exe), c.env, 0, c.nul, c.log)
+			if err == nil {
+				windows.TerminateProcess(started.Process, 3)
+				t.Fatalf("%s: a process started", c.name)
+			}
+			if c.want != nil && !errors.Is(err, c.want) {
+				t.Fatalf("%s: %v, want %v", c.name, err, c.want)
+			}
+			if started != (windows.ProcessInformation{}) {
+				t.Fatalf("%s: a failed start returned handles: %+v", c.name, started)
+			}
+		}
+		if grew := int64(handles()) - int64(before); grew >= rounds {
+			t.Errorf("%s: %d failed starts left %d more handles open", c.name, rounds, grew)
+		}
+	}
 }
 
 // runJobTokenChild starts this binary under the job token, while this
