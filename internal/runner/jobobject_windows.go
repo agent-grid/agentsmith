@@ -3,6 +3,7 @@ package runner
 import (
 	"errors"
 	"fmt"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -23,8 +24,8 @@ func jobObjectNamePtr(rootHash string) (*uint16, error) {
 }
 
 // createJobObject creates the runner's job object as a new object, with its
-// security set in the same call. A name that is already taken is refused,
-// whoever holds it. The caller closes the handle.
+// security set in the same call. A name that is already taken is refused
+// with errJobObjectTaken, whoever holds it. The caller closes the handle.
 func createJobObject(rootHash string, trust jobTrust) (windows.Handle, error) {
 	name, err := jobObjectNamePtr(rootHash)
 	if err != nil {
@@ -36,17 +37,19 @@ func createJobObject(rootHash string, trust jobTrust) (windows.Handle, error) {
 	}
 	attributes := windows.SecurityAttributes{SecurityDescriptor: sd}
 	attributes.Length = uint32(unsafe.Sizeof(attributes))
-	// For a taken name Windows returns a handle to the existing object and
-	// ERROR_ALREADY_EXISTS, and applies none of the security above. Call
-	// returns the handle and the error of that same call.
+	// For a taken name Windows applies none of the security above. It opens
+	// the existing object with every right and returns that handle with
+	// ERROR_ALREADY_EXISTS, or, where the object does not grant every right
+	// (ours grants that to nobody), fails with ERROR_ACCESS_DENIED. jobCreated
+	// refuses both. Call returns the handle and the error of that same call.
 	h, _, last := procCreateJobObjectW.Call(uintptr(unsafe.Pointer(&attributes)), uintptr(unsafe.Pointer(name)))
-	if h == 0 {
-		return 0, last
-	}
 	job := windows.Handle(h)
-	if last == windows.ERROR_ALREADY_EXISTS {
-		windows.CloseHandle(job)
-		return 0, fmt.Errorf("job object: the name is taken: %w", last)
+	code, _ := last.(syscall.Errno)
+	if err := jobCreated(h, uint32(code)); err != nil {
+		if job != 0 {
+			windows.CloseHandle(job)
+		}
+		return 0, fmt.Errorf("%w: %w", err, last)
 	}
 	if err := verifyJobObject(job, rootHash, trust); err != nil {
 		windows.CloseHandle(job)
@@ -88,7 +91,11 @@ func verifyJobObject(job windows.Handle, rootHash string, trust jobTrust) error 
 	if err != nil {
 		return err
 	}
-	return checkJobObject(kernelName, sd.String(), rootHash, trust)
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return err
+	}
+	return checkJobObject(kernelName, owner.String(), sd.String(), rootHash, trust)
 }
 
 // jobObjectMembers lists every process in the job, or fails.

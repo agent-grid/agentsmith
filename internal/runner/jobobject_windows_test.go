@@ -27,7 +27,9 @@ const (
 )
 
 // The test starts this binary again, as a member of the job and as a
-// job-like process. Those run here and exit before any test does.
+// job-like process. Those run here, from init, and exit before TestMain:
+// its setup creates a private home directory (main_isolation_test.go),
+// which a helper process neither needs nor, at Medium, should be given.
 func init() {
 	if spec := os.Getenv(jobObjectChild); spec == "member" {
 		bufio.NewReader(os.Stdin).ReadByte() // lives until the test closes its stdin
@@ -45,11 +47,11 @@ var jobObjectTestRestrict = windows.NewLazySystemDLL("advapi32.dll").NewProc("Cr
 // that name with the label it can set, until its stdin closes.
 func jobObjectSquatter(spec string) int {
 	parts := strings.Split(spec, ",")
-	if len(parts) != 3 {
+	if len(parts) != 4 {
 		fmt.Println("FAIL child arguments")
 		return 2
 	}
-	ours, vacant, trust := parts[0], parts[1], jobTrust{owner: parts[2], service: jobTestServiceSID}
+	ours, vacant, other, trust := parts[0], parts[1], parts[2], jobTrust{owner: parts[3], service: jobTestServiceSID}
 	failed := false
 	report := func(what string, held bool, err error) {
 		verdict := "ok  "
@@ -92,9 +94,21 @@ func jobObjectSquatter(spec string) int {
 	}
 	attributes := windows.SecurityAttributes{SecurityDescriptor: sd}
 	attributes.Length = uint32(unsafe.Sizeof(attributes))
-	squat, _ := jobObjectNamePtr(vacant)
+	squat, err := jobObjectNamePtr(vacant)
+	if err != nil {
+		fmt.Println("FAIL", err)
+		return 2
+	}
 	held, _, last := procCreateJobObjectW.Call(uintptr(unsafe.Pointer(&attributes)), uintptr(unsafe.Pointer(squat)))
 	report("squat on that name with a Medium label", held != 0 && last != windows.ERROR_ALREADY_EXISTS, last)
+	// And on a third reserved name with an object that is not a job.
+	event, err := jobObjectName(other)
+	if err != nil {
+		fmt.Println("FAIL", err)
+		return 2
+	}
+	_, err = windows.CreateEvent(nil, 0, 0, windows.StringToUTF16Ptr(event))
+	report("squat on a third name with an event", err == nil, err)
 	fmt.Println("squatting")
 	bufio.NewReader(os.Stdin).ReadByte()
 	if failed {
@@ -145,19 +159,38 @@ func TestWindowsJobObject(t *testing.T) {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	check(err, "read the token user")
 	trust := jobTrust{owner: user.User.Sid.String(), service: jobTestServiceSID}
-	var nonce [12]byte
+	var nonce [24]byte
 	rand.Read(nonce[:])
-	hash, vacant := hex.EncodeToString(nonce[:6]), hex.EncodeToString(nonce[6:])
+	hash, vacant := hex.EncodeToString(nonce[:6]), hex.EncodeToString(nonce[6:12])
+	other, free := hex.EncodeToString(nonce[12:18]), hex.EncodeToString(nonce[18:])
+	// taken requires the one refusal a taken name gets and records which
+	// answer Windows gave for it: that is a fact of the machine, not assumed.
+	taken := func(name, what string) {
+		t.Helper()
+		h, err := createJobObject(name, trust)
+		if err == nil {
+			windows.CloseHandle(h)
+		}
+		if h != 0 || !errors.Is(err, errJobObjectTaken) {
+			t.Fatalf("creating over %s: handle %#x, %v", what, h, err)
+		}
+		t.Logf("creating over %s: %v", what, err)
+	}
 	exe, err := os.Executable()
 	check(err, "find the test binary")
 
 	// New only, no limits, and the security it was given.
 	job, err := createJobObject(hash, trust)
 	check(err, "create the job object")
-	if again, err := createJobObject(hash, trust); !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-		t.Fatalf("creating the same job object again: handle %#x, %v", again, err)
+	taken(hash, "our own job object")
+	if h, err := openJobObject(free, trust); err == nil {
+		windows.CloseHandle(h)
+		t.Fatal("a job object was opened under a name nobody holds")
+	} else {
+		t.Logf("opening a vacant name: %v", err)
 	}
 	var limits windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	limits.BasicLimitInformation.LimitFlags = ^uint32(0) // so that zero below was written by Windows
 	check(windows.QueryInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits)), nil), "query the job's limits")
 	if flags := limits.BasicLimitInformation.LimitFlags; flags != 0 {
 		t.Fatalf("the job has limit flags %#x: no kill-on-close and no breakaway means none", flags)
@@ -193,7 +226,7 @@ func TestWindowsJobObject(t *testing.T) {
 	// A job-like process gets nothing from our object, cannot make one that
 	// passes for ours, and what it can make under a reserved name is refused.
 	squatter := exec.Command(exe)
-	squatter.Env = append(os.Environ(), jobObjectChild+"="+hash+","+vacant+","+trust.owner)
+	squatter.Env = append(os.Environ(), jobObjectChild+"="+strings.Join([]string{hash, vacant, other, trust.owner}, ","))
 	squatter.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(jobLikeToken(t))}
 	squatterStdin, err := squatter.StdinPipe()
 	check(err, "pipe to the job-like process")
@@ -210,10 +243,14 @@ func TestWindowsJobObject(t *testing.T) {
 			windows.CloseHandle(h)
 			t.Error("a squatter's job object was trusted")
 		}
-		t.Logf("opening the squatter's object: %v", err)
-		if h, err = createJobObject(vacant, trust); !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-			t.Errorf("creating over the squatter's object: handle %#x, %v", h, err)
+		t.Logf("opening the squatter's job object: %v", err)
+		taken(vacant, "the squatter's job object")
+		if h, err = openJobObject(other, trust); err == nil {
+			windows.CloseHandle(h)
+			t.Error("an event was opened as a job object")
 		}
+		t.Logf("opening the squatter's event: %v", err)
+		taken(other, "the squatter's event")
 	}
 	squatterStdin.Close()
 	if err := squatter.Wait(); err != nil || !squatting {

@@ -23,6 +23,26 @@ func TestJobObjectName(t *testing.T) {
 	}
 }
 
+func TestJobCreated(t *testing.T) {
+	if err := jobCreated(0x40, 0); err != nil {
+		t.Fatalf("a new object: %v", err)
+	}
+	// A taken name, each way CreateJobObjectW reports one: an existing job
+	// object it could open (a handle comes back), one it could not, and an
+	// object of another type.
+	for _, taken := range [][2]uintptr{{0x40, winAlreadyExists}, {0, winAlreadyExists}, {0, winAccessDenied}, {0, winInvalidHandle}} {
+		if err := jobCreated(taken[0], uint32(taken[1])); !errors.Is(err, errJobObjectTaken) {
+			t.Errorf("handle %#x with Windows error %d = %v", taken[0], taken[1], err)
+		}
+	}
+	// Any other failure is a failure, and not that one.
+	for _, code := range []uint32{0, 2, 8, 1314} {
+		if err := jobCreated(0, code); err == nil || errors.Is(err, errJobObjectTaken) {
+			t.Errorf("no handle with Windows error %d = %v", code, err)
+		}
+	}
+}
+
 func TestCheckJobObject(t *testing.T) {
 	const hash = "0123456789ab"
 	const kernelName = `\BaseNamedObjects\agentsmith-` + hash
@@ -37,13 +57,23 @@ func TestCheckJobObject(t *testing.T) {
 		"O:" + jobTestOwnerSID + "D:PAI(A;;RCLC;;;BA)(A;;0x13003f;;;" + jobTestServiceSID + ")(D;;WOWD;;;OW)S:(ML;;NW;;;S-1-16-12288)",
 	}
 	for _, sddl := range accepted {
-		if err := checkJobObject(kernelName, sddl, hash, trust); err != nil {
+		if err := checkJobObject(kernelName, jobTestOwnerSID, sddl, hash, trust); err != nil {
 			t.Fatalf("%s: %v", sddl, err)
 		}
 	}
+	// The owner is judged by the SID read from the object, never by the text:
+	// Windows writes some accounts there as aliases, and an alias must not
+	// refuse our own object nor pass for another's.
+	aliased := strings.Replace(windowsForm, "O:"+jobTestOwnerSID, "O:LA", 1)
+	if err := checkJobObject(kernelName, jobTestOwnerSID, aliased, hash, trust); err != nil {
+		t.Errorf("our owner written as an alias: %v", err)
+	}
+	for _, owner := range []string{"", "S-1-5-21-1-2-3-1002", "S-1-5-32-544", "LA"} {
+		if err := checkJobObject(kernelName, owner, windowsForm, hash, trust); err == nil {
+			t.Errorf("owner %q accepted", owner)
+		}
+	}
 	refused := map[string]string{
-		"another owner":          strings.Replace(windowsForm, jobTestOwnerSID, "S-1-5-21-1-2-3-1002", 1),
-		"owner by alias":         strings.Replace(windowsForm, "O:"+jobTestOwnerSID, "O:BA", 1),
 		"no owner":               strings.TrimPrefix(windowsForm, "O:"+jobTestOwnerSID),
 		"a group too":            strings.Replace(windowsForm, "D:P", "G:BAD:P", 1),
 		"DACL not protected":     strings.Replace(windowsForm, "D:P", "D:", 1),
@@ -74,17 +104,17 @@ func TestCheckJobObject(t *testing.T) {
 		"empty":                  "",
 	}
 	for name, sddl := range refused {
-		if err := checkJobObject(kernelName, sddl, hash, trust); err == nil {
+		if err := checkJobObject(kernelName, jobTestOwnerSID, sddl, hash, trust); err == nil {
 			t.Errorf("%s: accepted %s", name, sddl)
 		}
 	}
 	// A symbolic link under the reserved name opens some other job object.
 	for _, other := range []string{`\BaseNamedObjects\agentsmith-ba9876543210`, `\Sessions\1\BaseNamedObjects\agentsmith-` + hash, ""} {
-		if err := checkJobObject(other, windowsForm, hash, trust); err == nil {
+		if err := checkJobObject(other, jobTestOwnerSID, windowsForm, hash, trust); err == nil {
 			t.Errorf("accepted an object named %q", other)
 		}
 	}
-	if err := checkJobObject(kernelName, windowsForm, "0123456789AB", trust); err == nil {
+	if err := checkJobObject(kernelName, jobTestOwnerSID, windowsForm, "0123456789AB", trust); err == nil {
 		t.Error("accepted a root hash that is not lowercase hex")
 	}
 }

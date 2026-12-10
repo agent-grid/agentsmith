@@ -67,6 +67,30 @@ func (t jobTrust) sddl() string {
 	return s + "S:" + jobObjectLabel.String()
 }
 
+var errJobObjectTaken = errors.New("job object: the name is taken")
+
+// What CreateJobObjectW answers for a name that is taken. It does not fail
+// for an existing job object: it opens it, asking for every right.
+const (
+	winAccessDenied  = 5   // a job object that does not grant the caller every right, which ours grants nobody
+	winInvalidHandle = 6   // an object of another type
+	winAlreadyExists = 183 // a job object that does: the handle returned is to it, not to a new one
+)
+
+// jobCreated reads the answer of CreateJobObjectW, a handle and an error
+// code, and is nil only for a new object. Every answer for a taken name is
+// the same refusal, errJobObjectTaken, whoever holds the name. Access denied
+// can also mean this process may not create the name at all: refused too.
+func jobCreated(handle uintptr, code uint32) error {
+	switch {
+	case code == winAlreadyExists, handle == 0 && (code == winAccessDenied || code == winInvalidHandle):
+		return fmt.Errorf("%w (Windows error %d)", errJobObjectTaken, code)
+	case handle == 0:
+		return fmt.Errorf("job object: not created (Windows error %d)", code)
+	}
+	return nil
+}
+
 func jobObjectName(rootHash string) (string, error) {
 	if len(rootHash) != 12 || strings.Trim(rootHash, "0123456789abcdef") != "" {
 		return "", errors.New("job object: the root hash is not 12 lowercase hex digits")
@@ -76,21 +100,23 @@ func jobObjectName(rootHash string) (string, error) {
 
 // checkJobObject refuses a job object that is not the one createJobObject
 // makes for this root hash and trust. kernelName is its name as the kernel
-// reports it: an alias under the reserved name leads elsewhere. sddl is its
-// owner, DACL and mandatory label as read from the object. They are compared
-// entry by entry, not as text: Windows writes the entries and their rights
+// reports it: an alias under the reserved name leads elsewhere. owner is its
+// owner's SID; the owner in sddl is not read, since Windows writes some
+// accounts there as aliases. sddl is its owner, DACL and mandatory label as
+// read from the object. The DACL and label are compared entry by entry, not
+// as text: Windows writes the entries and their rights
 // in its own order and adds the auto-inherited flag, and none of that may
 // refuse our own object. The DACL must be protected and hold exactly our
 // entries; none of them allows a right another denies, so their order
 // changes nothing.
-func checkJobObject(kernelName, sddl, rootHash string, t jobTrust) error {
+func checkJobObject(kernelName, owner, sddl, rootHash string, t jobTrust) error {
 	if _, err := jobObjectName(rootHash); err != nil {
 		return err
 	}
 	if kernelName != jobObjectKernelPath+rootHash {
 		return errors.New("job object: the name leads to another object")
 	}
-	owner, rest, hasDACL := strings.Cut(strings.TrimPrefix(sddl, "O:"), "D:")
+	_, rest, hasDACL := strings.Cut(strings.TrimPrefix(sddl, "O:"), "D:")
 	dacl, label, hasLabel := strings.Cut(rest, "S:")
 	if !strings.HasPrefix(sddl, "O:") || !hasDACL || owner != t.owner {
 		return errors.New("job object: unexpected owner")
