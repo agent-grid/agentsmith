@@ -21,6 +21,7 @@ type windowsProcess struct {
 type windowsRunnerService struct {
 	name, root string
 	pid        int   // zero when the service state does not provide a valid PID
+	active     bool  // any status other than confirmed stopped
 	restricted bool  // this service could not be queried
 	queriedAt  int64 // FILETIME immediately before the SCM status query
 }
@@ -53,7 +54,7 @@ func matchWindowsRunners(table []windowsProcess, services []windowsRunnerService
 		}
 		if service.restricted || service.root == "" {
 			// Unknown status may be running: conservatively block drain readiness.
-			scan.Processes = append(scan.Processes, Process{unknownKey: "service:" + strings.ToLower(service.name), serviceName: service.name, registration: service.pid == 0 && !service.restricted, PID: service.pid})
+			scan.Processes = append(scan.Processes, Process{unknownKey: "service:" + strings.ToLower(service.name), serviceName: service.name, registration: service.pid == 0 && !service.active && !service.restricted, PID: service.pid})
 			continue
 		}
 		scan.Processes = append(scan.Processes, Process{Root: service.root, registration: true, serviceName: service.name})
@@ -87,10 +88,10 @@ func matchWindowsRunners(table []windowsProcess, services []windowsRunnerService
 		}
 		if root != "" {
 			listenerRoots[p.pid] = root
-			scan.Processes = append(scan.Processes, Process{PID: p.pid, PPID: p.ppid, Root: root})
+			scan.Processes = append(scan.Processes, Process{PID: p.pid, PPID: p.ppid, Root: root, created: p.created, imageUnreadable: !p.imageRead})
 		} else {
 			listenerRoots[p.pid] = "unknown"
-			scan.Processes = append(scan.Processes, Process{PID: p.pid, PPID: p.ppid, unknownKey: "listeners", created: p.created})
+			scan.Processes = append(scan.Processes, Process{PID: p.pid, PPID: p.ppid, unknownKey: "listeners", created: p.created, imageUnreadable: !p.imageRead})
 		}
 	}
 	for _, p := range table {

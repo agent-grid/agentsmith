@@ -241,6 +241,7 @@ func TestWindowsFlaggedSightings(t *testing.T) {
 		{"outside bin listener", []windowsProcess{{pid: 30, image: "Runner.Listener.exe", imageRead: true, created: 30}}, nil, true},
 		{"stopped odd service", nil, []windowsRunnerService{{name: "actions.runner.acme-web.odd"}}, false},
 		{"running odd service", nil, []windowsRunnerService{{name: "actions.runner.acme-web.odd", pid: 30}}, true},
+		{"pending service", nil, []windowsRunnerService{{name: "actions.runner.acme-web.odd", active: true}}, true},
 		{"denied service", nil, []windowsRunnerService{{name: "actions.runner.acme-web.odd", restricted: true}}, true},
 		{"unlisted host", []windowsProcess{{pid: 30, image: "RunnerService.exe", created: 30}}, nil, true},
 	} {

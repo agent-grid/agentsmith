@@ -30,8 +30,9 @@ type Process struct {
 	registration bool
 	serviceName  string
 	// unknownKey is a non-path identity; never probe it or treat it as managed.
-	unknownKey string
-	created    int64 // retained locally for future teardown verification
+	unknownKey      string
+	created         int64 // retained locally for future teardown verification
+	imageUnreadable bool  // an ancestry match is not image evidence for teardown
 }
 
 type Local struct {
