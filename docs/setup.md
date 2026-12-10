@@ -359,7 +359,11 @@ $exe = Join-Path $env:ProgramFiles 'agentsmith\agentsmith.exe'
 2. Run `agentsmith service uninstall agent` from the copy in an elevated PowerShell.
 3. Keep the copy until it finishes.
 
-It also removes what `agentsmith upgrade` leaves there (`agentsmith.prev.exe`, the upgrade lock and journal). It changes nothing while an upgrade is running, or when the directory holds a file it didn't create. Exit 8: Windows still has the account's profile loaded after two minutes of retries. Reboot and run it again from the copy.
+It also removes what `agentsmith upgrade` leaves there (`agentsmith.prev.exe`, the upgrade lock and journal). It changes nothing while an upgrade is running, or when the directory holds a file it didn't create.
+
+- **Exit 0:** nothing is left.
+- **Exit 8:** the agent is uninstalled, with one leftover. Windows still had the removed account's profile in use after 30 seconds, so the profile folder (named in the message) and the installation record stay. Restart Windows and run the command once more from the copy: it removes both and exits 0. Until then `service install agent` refuses.
+- **Exit 1:** something else could not be removed. The message lists each item with its reason.
 
 ### Install with PowerShell
 

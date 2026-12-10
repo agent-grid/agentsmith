@@ -104,14 +104,54 @@ func uninstallSCMAgent(manager *mgr.Mgr) error {
 		removeHome:    func() error { return removeRecordedHome(machine, machinePath, record) },
 		removeBinary:  binDir.remove,
 		finish:        func() error { return removeSCMInstallRecord(machineFile) },
+		profileLoaded: func() (bool, error) { return scmProfileLoaded(sid) },
 		profileBusy: func(err error) bool {
 			return errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION) ||
 				errors.Is(err, windows.ERROR_BUSY)
 		},
-		now:  time.Now,
-		wait: time.Sleep,
+		profile: scmProfileFolder(sid),
+		now:     time.Now,
+		wait:    time.Sleep,
 	}
 	return cleanup.run()
+}
+
+const scmProfileList = `SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\`
+
+// scmProfileLoaded reports whether Windows has the account's registry hive,
+// or its classes hive, loaded. It reads the system's list of loaded hives and
+// never opens the hive: an open key in it is what keeps a hive from unloading.
+func scmProfileLoaded(sid *windows.SID) (bool, error) {
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Control\hivelist`, registry.QUERY_VALUE)
+	if err != nil {
+		return false, err
+	}
+	defer key.Close()
+	for _, hive := range []string{sid.String(), sid.String() + "_Classes"} {
+		_, _, err := key.GetValue(`\REGISTRY\USER\`+hive, nil)
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, registry.ErrNotExist) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+// scmProfileFolder is the profile folder Windows registered for the account,
+// for the operator's message only; nothing is opened by this path.
+func scmProfileFolder(sid *windows.SID) string {
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, scmProfileList+sid.String(), registry.QUERY_VALUE)
+	if err != nil {
+		return ""
+	}
+	defer key.Close()
+	folder, _, err := key.GetStringValue("ProfileImagePath")
+	if err != nil {
+		return ""
+	}
+	return folder
 }
 
 func removeSCMInstallRecord(machine *os.File) error {
@@ -246,7 +286,7 @@ func removeRecordedHome(machine windows.Handle, machinePath string, record insta
 	if err := inspectSCMFileACL(h, allowed, allowed, fileMutation); err != nil {
 		return err
 	}
-	if err := removeSCMState(home, record.Agent.SID, 0); err != nil {
+	if err := removeSCMState(home, record.Agent.SID); err != nil {
 		return err
 	}
 	return markSCMDeleted(h)
@@ -377,8 +417,7 @@ func deleteSCMProfile(sid *windows.SID) error {
 	// Check only the profile registration under HKLM and close it before
 	// asking Windows to delete the profile. Leave the user's hive unopened
 	// so the User Profile Service can unload it asynchronously.
-	key, err := registry.OpenKey(registry.LOCAL_MACHINE,
-		`SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\`+sid.String(), registry.QUERY_VALUE)
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, scmProfileList+sid.String(), registry.QUERY_VALUE)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

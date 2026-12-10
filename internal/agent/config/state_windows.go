@@ -170,16 +170,57 @@ func windowsFileError(err error) error {
 	return err
 }
 
+// newPrivateWindows creates name with the agent home's protected DACL: the
+// agent, SYSTEM and Administrators. A directory's entries are inheritable, so
+// whatever is created in it later has them too.
 func newPrivateWindows(parent *os.File, name string, directory bool, access uint32, identity windowsStateIdentity) (*os.File, error) {
-	sd, err := platform.WindowsPrivateSecurity(identity.owner, identity.agent)
+	security, options := platform.WindowsPrivateSecurity, uint32(windows.FILE_NON_DIRECTORY_FILE)
+	if directory {
+		security, options = platform.WindowsPrivateDirSecurity, windows.FILE_DIRECTORY_FILE
+	}
+	sd, err := security(identity.owner, identity.agent)
 	if err != nil {
 		return nil, err
 	}
-	options := uint32(windows.FILE_NON_DIRECTORY_FILE)
-	if directory {
-		options = windows.FILE_DIRECTORY_FILE
-	}
 	return openRelativeWindows(parent, name, access, windows.FILE_CREATE, options, sd)
+}
+
+// OpenPrivateAppend opens path for appending. A new file gets the agent
+// home's protected DACL at creation, whatever its directory's entries are; an
+// existing one keeps its own. The directory is reached through verified
+// handles and the file is never opened through a reparse point.
+func OpenPrivateAppend(path string) (*os.File, error) {
+	identity, err := directWindowsStateIdentity()
+	if err != nil {
+		return nil, err
+	}
+	dir, err := walkWindowsHandles(filepath.Dir(path), identity, windowsWalk{directory: true})
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	return openPrivateAppendIn(dir, filepath.Base(path), identity)
+}
+
+func openPrivateAppendIn(dir *os.File, name string, identity windowsStateIdentity) (*os.File, error) {
+	// Append access alone: every write lands at the end of the file.
+	const access = windows.FILE_APPEND_DATA | windowsMetadataAccess
+	file, err := newPrivateWindows(dir, name, false, access, identity)
+	if errors.Is(err, fs.ErrExist) {
+		file, err = openRelativeWindows(dir, name, access, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE, nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	entry, err := inspectWindowsHandle(file, false, nil, windowsACLPolicy{agent: identity.agent})
+	if err == nil && (entry.reparse || entry.dir || entry.writeGrant != "" || !windowsTrustedSID(entry.owner, identity.agent)) {
+		err = errors.New("expected a regular file that only the agent, SYSTEM and Administrators own and can write")
+	}
+	if err != nil {
+		file.Close()
+		return nil, &os.PathError{Op: "open", Path: filepath.Join(dir.Name(), name), Err: err}
+	}
+	return file, nil
 }
 
 func (dir *stateDir) replace(name, pattern string, write func(*os.File) error) error {

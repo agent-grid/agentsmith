@@ -8,20 +8,34 @@ import (
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 )
 
+// scmProfileBusyExit: the agent is uninstalled, and the one thing left is the
+// removed account's profile, which Windows still has in use.
 const scmProfileBusyExit = 8
 
 const (
-	scmProfileRetryWindow = 2 * time.Minute
-	scmProfileFirstDelay  = 500 * time.Millisecond
-	scmProfileMaxDelay    = 10 * time.Second
+	// scmProfileWindow bounds the whole wait for the account's profile: for
+	// Windows to unload its registry hive once the service process has gone,
+	// and for a file in the profile that something still has open.
+	scmProfileWindow     = 30 * time.Second
+	scmProfileFirstDelay = 250 * time.Millisecond
+	scmProfileMaxDelay   = 2 * time.Second
 )
+
+const scmUninstallAgain = "run `agentsmith service uninstall agent` once more from a copy of agentsmith.exe"
 
 type scmCleanup struct {
 	removeRights, removeAccount, removeProfile func() error
 	removeHome, removeBinary, finish           func() error
-	profileBusy                                func(error) bool
-	now                                        func() time.Time
-	wait                                       func(time.Duration)
+	// profileLoaded reports whether Windows still has the account's registry
+	// hive loaded. While it has, the profile cannot be deleted, and trying
+	// only deletes part of it.
+	profileLoaded func() (bool, error)
+	// profileBusy reports a removal that failed because a file is in use.
+	profileBusy func(error) bool
+	// profile is the profile folder, for the message; it may be empty.
+	profile string
+	now     func() time.Time
+	wait    func(time.Duration)
 }
 
 func (c scmCleanup) run() error {
@@ -32,29 +46,64 @@ func (c scmCleanup) run() error {
 		}
 	}
 	do("service account rights", c.removeRights)
+	// The hive is given its time to unload while the account still exists,
+	// and the profile is touched only after the account is gone: by then no
+	// process can run as it and change the profile under the removal.
+	deadline := c.now().Add(scmProfileWindow)
+	busy := c.waitProfileUnloaded(deadline)
 	do("service account", c.removeAccount)
-
-	profileErr := c.retryProfileRemoval()
-	if profileErr != nil {
-		left = append(left, fmt.Sprintf("service account profile (%v)", profileErr))
+	if !busy {
+		switch err := c.retryProfileRemoval(deadline); {
+		case err == nil:
+		case c.profileBusy(err):
+			busy = true
+		default:
+			left = append(left, fmt.Sprintf("service account profile (%v)", err))
+		}
 	}
 	do("agent home", c.removeHome)
 	do("installation directory", c.removeBinary)
-	if len(left) == 0 {
-		return c.finish()
-	}
 
-	left = append(left, "installation record and its parent directory")
-	retry := "run `agentsmith service uninstall agent` again using a verified copy of agentsmith.exe"
-	message := "Windows agent uninstall left " + strings.Join(left, ", ")
-	if c.profileBusy(profileErr) {
-		return cliutil.Errorf(scmProfileBusyExit, "%s. Reboot, then %s.", message, retry)
+	inUse := "Windows still has the removed service account's profile in use"
+	if c.profile != "" {
+		inUse += " (" + c.profile + ")"
 	}
-	return fmt.Errorf("%s. Resolve the reported errors, then %s.", message, retry)
+	switch {
+	case len(left) == 0 && !busy:
+		return c.finish()
+	case len(left) == 0:
+		// The record names the profile by SID, so it stays for the run that
+		// removes the profile.
+		return cliutil.Errorf(scmProfileBusyExit, "the agent is uninstalled, with one leftover: %s. Restart Windows, then %s: "+
+			"it removes the profile and the installation record, which is kept until then because it names that profile.", inUse, scmUninstallAgain)
+	}
+	if busy {
+		left = append(left, "service account profile ("+inUse+"; a restart of Windows frees it)")
+	}
+	left = append(left, "installation record and its parent directory")
+	return fmt.Errorf("Windows agent uninstall left %s. Resolve the reported errors, then %s.", strings.Join(left, ", "), scmUninstallAgain)
 }
 
-func (c scmCleanup) retryProfileRemoval() error {
-	deadline := c.now().Add(scmProfileRetryWindow)
+// waitProfileUnloaded waits, until the deadline, for Windows to unload the
+// account's registry hive, and reports whether it is still loaded. A state
+// that cannot be read counts as unloaded: the removal then says what it finds.
+func (c scmCleanup) waitProfileUnloaded(deadline time.Time) bool {
+	delay := scmProfileFirstDelay
+	for {
+		loaded, err := c.profileLoaded()
+		if err != nil || !loaded {
+			return false
+		}
+		remaining := deadline.Sub(c.now())
+		if remaining <= 0 {
+			return true
+		}
+		c.wait(min(delay, remaining))
+		delay = min(2*delay, scmProfileMaxDelay)
+	}
+}
+
+func (c scmCleanup) retryProfileRemoval(deadline time.Time) error {
 	delay := scmProfileFirstDelay
 	for {
 		err := c.removeProfile()
