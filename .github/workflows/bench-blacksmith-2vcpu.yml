@@ -1,8 +1,7 @@
 name: Bench (Blacksmith 2 vCPU)
 
 # Controlled CI benchmark, Blacksmith 2 vCPU cell (docs/benchmarks.md, "Controlled
-# benchmark"). Manual only: workflow_dispatch, plus pushes to the bench-run
-# branch while a benchmark is being run. Never runs on main or pull requests.
+# benchmark"). Manual dispatch only.
 # scripts/check-workflows-selfhosted.sh allows this file's runner and no other.
 # Each job times one workload, cold (empty Go caches) or warm, and uploads the
 # result as a JSON artifact.
@@ -16,8 +15,6 @@ on:
       runs:
         description: JSON list of run numbers per cell
         default: '[1,2,3,4,5]'
-  push:
-    branches: [bench-run]
 
 permissions:
   contents: read

@@ -327,22 +327,47 @@ for file in selfhosted-canary.yml w.yml; do
 done
 
 # Benchmark workflows: each file allows its own runner only.
-expect ok bench-hosted 'jobs: {a: {runs-on: ubuntu-latest}}' bench-github-hosted.yml
-expect fail bench-hosted-blacksmith 'jobs: {a: {runs-on: blacksmith-2vcpu-ubuntu-2404}}' bench-github-hosted.yml
-expect fail bench-hosted-list 'jobs: {a: {runs-on: [ubuntu-latest]}}' bench-github-hosted.yml
-expect fail bench-hosted-uses 'jobs: {a: {runs-on: ubuntu-latest, uses: ./x.yml}}' bench-github-hosted.yml
-expect ok bench-blacksmith-2 'jobs: {a: {runs-on: blacksmith-2vcpu-ubuntu-2404}}' bench-blacksmith-2vcpu.yml
-expect fail bench-blacksmith-2-wrong-size 'jobs: {a: {runs-on: blacksmith-4vcpu-ubuntu-2404}}' bench-blacksmith-2vcpu.yml
-expect fail bench-blacksmith-2-ubuntu 'jobs: {a: {runs-on: ubuntu-latest}}' bench-blacksmith-2vcpu.yml
-expect ok bench-blacksmith-4 'jobs: {a: {runs-on: blacksmith-4vcpu-ubuntu-2404}}' bench-blacksmith-4vcpu.yml
-expect fail bench-blacksmith-elsewhere 'jobs: {a: {runs-on: blacksmith-4vcpu-ubuntu-2404}}' ci.yml
-expect fail bench-other-file 'jobs: {a: {runs-on: ubuntu-latest}}' bench-other.yml
-expect ok bench-self-hosted "jobs: {cold: {runs-on: $posix_selector}}" bench-self-hosted.yml
-expect ok bench-macos 'jobs: {a: {runs-on: {group: self-hosted-ci, labels: [general-ci, macos, arm64]}}}' bench-self-hosted-macos.yml
-expect fail bench-macos-elsewhere 'jobs: {a: {runs-on: {group: self-hosted-ci, labels: [general-ci, macos, arm64]}}}' ci.yml
-expect fail bench-macos-extra 'jobs: {a: {runs-on: {group: self-hosted-ci, labels: [general-ci, macos, arm64, x]}}}' bench-self-hosted-macos.yml
-expect fail bench-macos-ubuntu 'jobs: {a: {runs-on: ubuntu-latest}}' bench-self-hosted-macos.yml
-expect fail bench-self-hosted-ubuntu 'jobs: {a: {runs-on: ubuntu-latest}}' bench-self-hosted.yml
+expect ok bench-hosted 'on: workflow_dispatch
+jobs: {a: {runs-on: ubuntu-latest}}' bench-github-hosted.yml
+expect fail bench-hosted-blacksmith 'on: workflow_dispatch
+jobs: {a: {runs-on: blacksmith-2vcpu-ubuntu-2404}}' bench-github-hosted.yml
+expect fail bench-hosted-list 'on: workflow_dispatch
+jobs: {a: {runs-on: [ubuntu-latest]}}' bench-github-hosted.yml
+expect fail bench-hosted-uses 'on: workflow_dispatch
+jobs: {a: {runs-on: ubuntu-latest, uses: ./x.yml}}' bench-github-hosted.yml
+expect ok bench-blacksmith-2 'on: workflow_dispatch
+jobs: {a: {runs-on: blacksmith-2vcpu-ubuntu-2404}}' bench-blacksmith-2vcpu.yml
+expect fail bench-blacksmith-2-wrong-size 'on: workflow_dispatch
+jobs: {a: {runs-on: blacksmith-4vcpu-ubuntu-2404}}' bench-blacksmith-2vcpu.yml
+expect fail bench-blacksmith-2-ubuntu 'on: workflow_dispatch
+jobs: {a: {runs-on: ubuntu-latest}}' bench-blacksmith-2vcpu.yml
+expect ok bench-blacksmith-4 'on: workflow_dispatch
+jobs: {a: {runs-on: blacksmith-4vcpu-ubuntu-2404}}' bench-blacksmith-4vcpu.yml
+expect fail bench-blacksmith-elsewhere 'on: workflow_dispatch
+jobs: {a: {runs-on: blacksmith-4vcpu-ubuntu-2404}}' ci.yml
+expect fail bench-other-file 'on: workflow_dispatch
+jobs: {a: {runs-on: ubuntu-latest}}' bench-other.yml
+expect ok bench-self-hosted "on: workflow_dispatch
+jobs: {cold: {runs-on: $posix_selector}}" bench-self-hosted.yml
+expect ok bench-macos 'on: workflow_dispatch
+jobs: {a: {runs-on: {group: self-hosted-ci, labels: [general-ci, macos, arm64]}}}' bench-self-hosted-macos.yml
+expect fail bench-macos-elsewhere 'on: workflow_dispatch
+jobs: {a: {runs-on: {group: self-hosted-ci, labels: [general-ci, macos, arm64]}}}' ci.yml
+expect fail bench-macos-extra 'on: workflow_dispatch
+jobs: {a: {runs-on: {group: self-hosted-ci, labels: [general-ci, macos, arm64, x]}}}' bench-self-hosted-macos.yml
+expect fail bench-macos-ubuntu 'on: workflow_dispatch
+jobs: {a: {runs-on: ubuntu-latest}}' bench-self-hosted-macos.yml
+expect fail bench-self-hosted-ubuntu 'on: workflow_dispatch
+jobs: {a: {runs-on: ubuntu-latest}}' bench-self-hosted.yml
+
+expect fail bench-push 'on: [workflow_dispatch, push]
+jobs: {a: {runs-on: ubuntu-latest}}' bench-github-hosted.yml
+expect fail bench-pr 'on: {workflow_dispatch: {}, pull_request: {}}
+jobs: {a: {runs-on: blacksmith-2vcpu-ubuntu-2404}}' bench-blacksmith-2vcpu.yml
+expect fail bench-legacy-selector 'on: workflow_dispatch
+jobs: {a: {runs-on: [self-hosted, agentsmith-ci]}}' bench-github-hosted.yml
+expect fail bench-wrong-self-hosted-pool 'on: workflow_dispatch
+jobs: {a: {runs-on: {group: self-hosted-ci, labels: [self-hosted, linux, x64]}}}' bench-self-hosted-macos.yml
 
 # The repo's own workflows must pass.
 if sh "$check" "$here/../.github/workflows" >/dev/null 2>&1; then

@@ -63,9 +63,8 @@ def main():
             "nproc": sorted({r["nproc"] for r in rs}),
             "mem_gb": sorted({r["mem_gb"] for r in rs if r["mem_gb"]}),
             "load_before_max": max((r["load_before"] or 0) for r in rs),
-            "runners": len({r["runner_name"] for r in rs}),
             "cpu": sorted({r["cpu_model"] or "?" for r in rs}),
-            "cost_per_run": (round(math.ceil(med / 60) * price[prov], 4)
+            "cost_per_run": (round(statistics.median(math.ceil(s / 60) for s in secs) * price[prov], 4)
                              if prov in price else None),
             "first": min(r["finished_at"] for r in rs),
             "last": max(r["finished_at"] for r in rs),

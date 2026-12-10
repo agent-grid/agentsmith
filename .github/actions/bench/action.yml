@@ -107,8 +107,14 @@ runs:
         SHA: ${{ github.sha }}
       run: |
         set -euo pipefail
+        echo "CACHE_PRIMED_IN_JOB=false" >> "$GITHUB_ENV"
         if [ ! -f "$BENCH_ROOT/primed-$SHA" ]; then
-          bash "$RUNNER_TEMP/bench-workload.sh"
+          echo "CACHE_PRIMED_IN_JOB=true" >> "$GITHUB_ENV"
+          if [ "$WORKLOAD" = test ]; then
+            CGO_ENABLED=1 go test -race -run '^$' -count=1 -timeout 25m ./...
+          else
+            bash "$RUNNER_TEMP/bench-workload.sh"
+          fi
           touch "$BENCH_ROOT/primed-$SHA"
         fi
 
@@ -187,13 +193,13 @@ runs:
             "restore_seconds": round(t1 - t0, 2),
             "workload_seconds": round(t2 - t1, 2),
             "cache_hit": os.environ.get("CACHE_HIT") or None,
+            "cache_primed_in_job": os.environ.get("CACHE_PRIMED_IN_JOB") == "true",
             "nproc": os.cpu_count(),
             "sched_cpus": len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
             "mem_gb": round(mem_kb / 1048576, 1) if mem_kb else None,
             "cpu_model": cpu,
             "load_before": load("bench-load0"),
             "load_after": load("bench-load1"),
-            "runner_name": os.environ.get("RUNNER_NAME"),
             "sha": os.environ["GITHUB_SHA"],
             "run_id": os.environ["GITHUB_RUN_ID"],
             "finished_at": int(t2),

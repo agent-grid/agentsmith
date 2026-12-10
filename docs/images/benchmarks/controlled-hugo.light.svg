@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="464" viewBox="0 0 680 464" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Hugo build by runner and cache state</title>
+<rect width="680" height="464" fill="#fcfcfb"/>
+<text x="20" y="28" font-size="17" fill="#0b0b0b" text-anchor="start" font-weight="600">Hugo build</text>
+<text x="20" y="49" font-size="12" fill="#52514e" text-anchor="start" font-weight="400">Workload time including cache restore, excluding queue and setup. Bar = median, whisker = p90.</text>
+<path d="M246.00 66V419" stroke="#e4e3df"/>
+<text x="246.00" y="442" font-size="11" fill="#52514e" text-anchor="middle" font-weight="400">0</text>
+<path d="M325.80 66V419" stroke="#e4e3df"/>
+<text x="325.80" y="442" font-size="11" fill="#52514e" text-anchor="middle" font-weight="400">30s</text>
+<path d="M405.60 66V419" stroke="#e4e3df"/>
+<text x="405.60" y="442" font-size="11" fill="#52514e" text-anchor="middle" font-weight="400">1m</text>
+<path d="M485.40 66V419" stroke="#e4e3df"/>
+<text x="485.40" y="442" font-size="11" fill="#52514e" text-anchor="middle" font-weight="400">1m 30s</text>
+<path d="M565.20 66V419" stroke="#e4e3df"/>
+<text x="565.20" y="442" font-size="11" fill="#52514e" text-anchor="middle" font-weight="400">2m</text>
+<path d="M645.00 66V419" stroke="#e4e3df"/>
+<text x="645.00" y="442" font-size="11" fill="#52514e" text-anchor="middle" font-weight="400">2m 30s</text>
+<text x="232" y="85" font-size="13" fill="#0b0b0b" text-anchor="end" font-weight="600">GitHub-hosted</text>
+<text x="232" y="101" font-size="11" fill="#52514e" text-anchor="end" font-weight="400">Ubuntu x64 · 4 vCPU · 16 GB · cold</text>
+<rect x="246" y="73" width="217.75" height="19" rx="2" fill="#2a78d6"/>
+<path d="M463.75 82H474.31m0 -5v10" fill="none" stroke="#52514e" stroke-width="1.5"/>
+<text x="246" y="109" font-size="11" fill="#52514e" text-anchor="start" font-weight="400">1m 22s median · 1m 26s p90 · n=5 · 2026-12-10 · $0.024 list</text>
+<text x="232" y="142" font-size="13" fill="#0b0b0b" text-anchor="end" font-weight="600">GitHub-hosted</text>
+<text x="232" y="158" font-size="11" fill="#52514e" text-anchor="end" font-weight="400">Ubuntu x64 · 4 vCPU · 16 GB · warm</text>
+<rect x="246" y="130" width="27.61" height="19" rx="2" fill="#2a78d6"/>
+<path d="M273.61 139H280.02m0 -5v10" fill="none" stroke="#52514e" stroke-width="1.5"/>
+<text x="246" y="166" font-size="11" fill="#52514e" text-anchor="start" font-weight="400">10s median · 13s p90 · n=5 · 2026-12-10 · $0.012 list</text>
+<text x="232" y="199" font-size="13" fill="#0b0b0b" text-anchor="end" font-weight="600">Self-hosted Azure</text>
+<text x="232" y="215" font-size="11" fill="#52514e" text-anchor="end" font-weight="400">Linux x64 · 8 vCPU host · 32 GB · cold</text>
+<rect x="246" y="187" width="158.67" height="19" rx="2" fill="#2a78d6"/>
+<path d="M404.67 196H573.55m0 -5v10" fill="none" stroke="#52514e" stroke-width="1.5"/>
+<text x="246" y="223" font-size="11" fill="#52514e" text-anchor="start" font-weight="400">1m 00s median · 2m 03s p90 · n=5 · 2026-12-10 · $0.005 est.</text>
+<text x="232" y="256" font-size="13" fill="#0b0b0b" text-anchor="end" font-weight="600">Self-hosted Azure</text>
+<text x="232" y="272" font-size="11" fill="#52514e" text-anchor="end" font-weight="400">Linux x64 · 8 vCPU host · 32 GB · warm</text>
+<rect x="246" y="244" width="1.00" height="19" rx="2" fill="#2a78d6"/>
+<path d="M246.69 253H252.84m0 -5v10" fill="none" stroke="#52514e" stroke-width="1.5"/>
+<text x="246" y="280" font-size="11" fill="#52514e" text-anchor="start" font-weight="400">0.3s median · 3s p90 · n=5 · 2026-12-10 · $0.004 est.</text>
+<text x="232" y="313" font-size="13" fill="#0b0b0b" text-anchor="end" font-weight="600">Self-hosted Mac mini</text>
+<text x="232" y="329" font-size="11" fill="#52514e" text-anchor="end" font-weight="400">macOS arm64 · 10 cores · 16 GB · cold</text>
+<rect x="246" y="301" width="78.18" height="19" rx="2" fill="#2a78d6"/>
+<path d="M324.18 310H336.23m0 -5v10" fill="none" stroke="#52514e" stroke-width="1.5"/>
+<text x="246" y="337" font-size="11" fill="#52514e" text-anchor="start" font-weight="400">29s median · 34s p90 · n=5 · 2026-12-10 · $0 extra</text>
+<text x="232" y="370" font-size="13" fill="#0b0b0b" text-anchor="end" font-weight="600">Self-hosted Mac mini</text>
+<text x="232" y="386" font-size="11" fill="#52514e" text-anchor="end" font-weight="400">macOS arm64 · 10 cores · 16 GB · warm</text>
+<rect x="246" y="358" width="2.98" height="19" rx="2" fill="#2a78d6"/>
+<path d="M248.98 367H249.32m0 -5v10" fill="none" stroke="#52514e" stroke-width="1.5"/>
+<text x="246" y="394" font-size="11" fill="#52514e" text-anchor="start" font-weight="400">1s median · 1s p90 · n=5 · 2026-12-10 · $0 extra</text>
+</svg>
