@@ -200,7 +200,7 @@ const WORKFLOWS = {
       { name: 'lint', kind: 'linux', base: 70, stage: 1 },
       { name: 'unit (linux)', kind: 'linux', base: 290, stage: 1, alt: 'blacksmith' },
       { name: 'unit (macos)', kind: 'mac', base: 340, stage: 1 },
-      { name: 'build', kind: 'linux', base: 230, stage: 2 },
+      { name: 'build', kind: 'linux', base: 230, stage: 2, alt: 'github' },
       { name: 'e2e (safari)', kind: 'mac', base: 560, stage: 2, skipOnPR: 0.15 },
     ],
     Deploy: [
@@ -233,6 +233,7 @@ const runnerFree = new Map(); // runner name → ms when free
 
 // Mock runners outside the fleet, shaped like GitHub's jobs API reports them.
 const PROVIDER_RUNNERS = {
+  github: { label: 'ubuntu-latest', group: 'GitHub Actions', perf: 1.45 },
   blacksmith: { label: 'blacksmith-4vcpu-ubuntu-2404', group: 'blacksmith scale sets - blacksmith-4vcpu-ubuntu-2404', perf: 0.85 },
   depot: { label: 'depot-ubuntu-24.04-4', group: 'Default', perf: 0.9 },
   'github-larger': { label: 'macos-14-large', group: 'GitHub Actions', perf: 1.2 },
@@ -296,8 +297,10 @@ function simulateRun(repo, workflow, at, event, branch, sha) {
           start = Math.max(start, (runnerFree.get(runner.name) || 0) + between(1, 4) * S);
         }
       } else if (d.kind === 'hosted') {
-        labels = ['ubuntu-latest'];
-        perf = 1.45;
+        // Two GitHub-hosted images, so Benchmarks has one column for each.
+        const arm = job.id % 3 === 0;
+        labels = [arm ? 'ubuntu-24.04-arm' : 'ubuntu-latest'];
+        perf = arm ? 1.3 : 1.45;
         start = created + between(4, 25) * S;
       } else {
         labels = ['self-hosted', 'staging'];
@@ -418,13 +421,14 @@ function jobAt(j, now) {
   } else if (j.kind === 'provider') {
     const p = PROVIDER_RUNNERS[j.provider];
     out.runner_id = 700000 + (j.id % 5000);
-    out.runner_name = j.provider === 'github-larger' ? `GitHub Actions ${(j.id % 90) + 10}` : `${p.label}-${(j.id % 46656).toString(36)}`;
+    out.runner_name = p.group === 'GitHub Actions' ? `GitHub Actions ${(j.id % 90) + 10}` : `${p.label}-${(j.id % 46656).toString(36)}`;
     out.runner_group = p.group;
     out.ran_on = p.group === 'GitHub Actions' ? 'hosted' : 'other';
     out.provider = j.provider;
   } else if (j.kind === 'other') {
-    out.runner_id = 4401;
-    out.runner_name = 'staging-runner-1';
+    // Two self-hosted runners outside the fleet, one column each.
+    out.runner_id = 4401 + (j.id % 2);
+    out.runner_name = `staging-runner-${(j.id % 2) + 1}`;
     out.runner_group = 'Default';
     out.ran_on = 'other';
     out.provider = 'other';
@@ -1545,9 +1549,24 @@ function benchmarks(q, mode) {
   const win = windowOf(q, '7d');
   const now = Date.now();
   const data = scenarioData(mode);
-  // Columns: fleet machines, and one per provider outside the fleet
-  // ("provider:<id>"), like the server (SPEC.md §3.1.1).
-  const col = j => (j.provider === 'fleet' ? j.machine_id : `provider:${j.provider}`);
+  // Columns: fleet machines, and outside the fleet one per runs-on label
+  // set of a hosted service, one per runner name of an unmanaged
+  // self-hosted runner (other), one per user rule; like the server
+  // (SPEC.md §6 "Benchmark").
+  const extKey = j => {
+    if (j.provider.startsWith('custom:')) return '';
+    if (j.provider === 'other') return (j.runner_name || '').trim();
+    return [...new Set((j.labels || []).map(l => l.trim().toLowerCase()).filter(l => l && l !== 'self-hosted'))].sort().join(' ');
+  };
+  const extCols = new Map();
+  const col = j => {
+    if (j.provider === 'fleet') return j.machine_id;
+    const key = extKey(j);
+    const name = PROVIDER_NAMES[j.provider] || j.provider.replace(/^custom:/, '');
+    const id = key ? `provider:${j.provider}:${key}` : `provider:${j.provider}`;
+    extCols.set(id, { id, display_name: key || name, provider: j.provider, provider_name: name });
+    return id;
+  };
   // repo= is the page's pick; with repos= it must be one of them.
   const only = repoFilter(new URLSearchParams({ repos: q.get('repos') || '' }));
   if (only && q.get('repo') && !only.has(q.get('repo').toLowerCase())) throw new ApiError(400, 'bad_request', 'repo must be one of repos');
@@ -1601,9 +1620,11 @@ function benchmarks(q, mode) {
   const machines = data.machines.filter(m => machineSet.has(m.id))
     .sort((a, b) => a.display_name.localeCompare(b.display_name))
     .map(m => ({ id: m.id, display_name: m.display_name, os: m.host.os, provider: 'fleet' }))
-    .concat([...PROVIDER_ORDER.slice(0, -1), ...[...machineSet].filter(id => id.startsWith('provider:custom:')).map(id => id.slice(9)).sort(), 'other']
-      .filter(p => machineSet.has(`provider:${p}`))
-      .map(p => ({ id: `provider:${p}`, display_name: PROVIDER_NAMES[p] || p.replace(/^custom:/, ''), provider: p })));
+    .concat([...extCols.values()].filter(c => machineSet.has(c.id)).sort((a, b) => {
+      const order = p => (PROVIDER_ORDER.includes(p) ? PROVIDER_ORDER.indexOf(p) * 2 : PROVIDER_ORDER.length * 2 - 3);
+      return order(a.provider) - order(b.provider) || a.provider_name.localeCompare(b.provider_name) ||
+        a.display_name.localeCompare(b.display_name) || a.id.localeCompare(b.id);
+    }));
   return { window: win, repo, workflow, options: pairs, machines, rows };
 }
 

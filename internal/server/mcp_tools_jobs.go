@@ -539,7 +539,11 @@ func (s *Server) toolBenchmarks(ctx context.Context, raw json.RawMessage) (any, 
 	b := analytics.Benchmarks(jobs, window, strings.ToLower(a.Repo), a.Workflow)
 	names := map[string]string{}
 	for _, m := range b.Machines {
-		names[m.ID] = mcp.Clean(m.DisplayName)
+		name := m.DisplayName
+		if m.ProviderName != "" && m.ProviderName != m.DisplayName {
+			name = m.ProviderName + " · " + m.DisplayName
+		}
+		names[m.ID] = mcp.Clean(name)
 	}
 	out := mcp.Benchmarks{AsOf: mcp.Time(s.mcpNow()), Window: window, Repo: mcp.Clean(b.Repo), Workflow: mcp.Clean(b.Workflow), Rows: []mcp.BenchRow{}}
 	for _, r := range b.Rows {
