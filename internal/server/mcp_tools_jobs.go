@@ -539,7 +539,11 @@ func (s *Server) toolBenchmarks(ctx context.Context, raw json.RawMessage) (any, 
 	b := analytics.Benchmarks(jobs, window, strings.ToLower(a.Repo), a.Workflow)
 	names := map[string]string{}
 	for _, m := range b.Machines {
-		names[m.ID] = mcp.Clean(m.DisplayName)
+		name := m.DisplayName
+		if m.ProviderName != "" && m.ProviderName != m.DisplayName {
+			name = m.ProviderName + " · " + m.DisplayName
+		}
+		names[m.ID] = mcp.Clean(name)
 	}
 	out := mcp.Benchmarks{AsOf: mcp.Time(s.mcpNow()), Window: window, Repo: mcp.Clean(b.Repo), Workflow: mcp.Clean(b.Workflow), Rows: []mcp.BenchRow{}}
 	for _, r := range b.Rows {
@@ -550,7 +554,10 @@ func (s *Server) toolBenchmarks(ctx context.Context, raw json.RawMessage) (any, 
 				continue
 			}
 			row.Cells = append(row.Cells, mcp.BenchCell{
-				Machine: mcp.MachineRef{ID: m.ID, Name: names[m.ID]}, N: c.N,
+				// An external id carries runner names and runs-on labels,
+				// which anyone who registers a runner or edits a workflow
+				// controls, so it is cleaned like the name.
+				Machine: mcp.MachineRef{ID: mcp.Clean(m.ID), Name: names[m.ID]}, N: c.N,
 				P50S: int64(math.Round(c.P50S)), P90S: int64(math.Round(c.P90S)),
 				SuccessPct: mcp.PctPtr(c.SuccessPct), Ratio: mcp.DecPtr(c.Ratio), Fastest: r.Fastest == m.ID,
 			})
