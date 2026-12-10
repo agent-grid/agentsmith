@@ -73,7 +73,7 @@ A runner is GitHub's program that picks up your CI jobs and runs them.
 
    It prints the dashboard URL and the admin password. **Save the password:** it's shown only during the install and can't be read back later.
 2. **Connect GitHub:** open the dashboard, sign in, click **Connect GitHub** and tick your repos.
-3. **Add a machine:** Machines → **Add machine**, then paste the command it shows on the new machine. Windows is in preview, not yet verified on a fresh machine ([#324](https://github.com/agent-grid/agentsmith/issues/324)).
+3. **Add a machine:** Machines → **Add machine**, then paste the command it shows on the new machine. Windows is in preview, not yet verified on a fresh machine ([#324](https://github.com/agent-grid/agentsmith/issues/324)). Windows is watch-only for now: Agent Smith shows the runners already on the machine and can't create its own yet ([#227](https://github.com/agent-grid/agentsmith/issues/227)).
 
 Building from source instead? See [Build from source](#build-from-source).
 

@@ -194,6 +194,7 @@ func allowEntry(allow []string, repo string) string {
 // Eligibility reasons (api.ProvisionMachine.Reason), in check order.
 const (
 	reasonOffline    = "offline"
+	reasonWindows    = "windows_unsupported"
 	reasonTooOld     = "agent_too_old"
 	reasonProvOff    = "provision_off"
 	reasonNotAllowed = "repo_not_allowed"
@@ -206,6 +207,15 @@ const (
 	trustOtherOwner  = "other_owner"
 	rootFixCommand   = "sudo agentsmith service install agent --user USER"
 )
+
+// windowsUnsupported is the fleet list's sentence for a Windows machine and
+// the refusal of an order for one: a constant, never agent text.
+const windowsUnsupported = "Runners on Windows aren't available yet"
+
+// windowsHost reports a Windows machine. It is watch-only until managed
+// runners exist there (SPEC.md §3.6, #227): no runner orders, no consent
+// suggestion and no on-machine command, whatever its agent advertises.
+func windowsHost(m store.MachineRow) bool { return strings.EqualFold(m.Host.OS, "windows") }
 
 // provMachine is one machine's eligibility plus what submit needs.
 type provMachine struct {
@@ -303,6 +313,8 @@ func (s *Server) eligibility(ctx context.Context, repo string) ([]provMachine, e
 		switch {
 		case !m.Current(now):
 			pm.Reason, pm.OfflineSince = reasonOffline, m.LastSeenAt
+		case windowsHost(m):
+			pm.Reason = reasonWindows // no fix: nothing to run on the machine yet
 		case !f.Advertised && m.Host.RunsAsRoot:
 			// A root agent takes no orders and so advertises none: the
 			// allowlist would not help, running as a user would.
@@ -561,6 +573,9 @@ func (s *Server) createProvision(ctx context.Context, repo string, req api.Provi
 		}
 		if c.Count < 1 || c.Count > provMaxPerOrder {
 			return zero, provErr(http.StatusBadRequest, "bad_request", "Choose 1 to %d runners per machine.", provMaxPerOrder)
+		}
+		if m.Reason == reasonWindows {
+			return zero, provErr(http.StatusConflict, "ineligible", "%s can't take runners: %s.", m.Name, windowsUnsupported)
 		}
 		if !m.Eligible {
 			return zero, provErr(http.StatusConflict, "ineligible", "%s can't take runners now (%s).", m.Name, m.Reason)

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -42,12 +43,24 @@ func isHelp(args []string) bool {
 	return len(args) == 1 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help")
 }
 
+// helpLines is `agentsmith agent -h`. Windows is watch-only until managed
+// runners exist there (SPEC.md §3.6), so it has no allow or deny line.
+func helpLines(goos string) []string {
+	lines := []string{
+		"usage: agentsmith agent [run]   # run the agent in the foreground (the service does this)",
+		"       agentsmith agent undrain # back in service without the server",
+	}
+	if goos != "windows" {
+		lines = append(lines, "       sudo agentsmith agent provision allow|deny OWNER|OWNER/REPO   # runner orders this machine accepts")
+	}
+	return append(lines, "       agentsmith agent provision list")
+}
+
 func Main(args []string) error {
 	if isHelp(args) {
-		fmt.Println("usage: agentsmith agent [run]   # run the agent in the foreground (the service does this)")
-		fmt.Println("       agentsmith agent undrain # back in service without the server")
-		fmt.Println("       sudo agentsmith agent provision allow|deny OWNER|OWNER/REPO   # runner orders this machine accepts")
-		fmt.Println("       agentsmith agent provision list")
+		for _, line := range helpLines(runtime.GOOS) {
+			fmt.Println(line)
+		}
 		return flag.ErrHelp
 	}
 	if len(args) > 0 && args[0] == "provision" {
