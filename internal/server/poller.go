@@ -109,7 +109,11 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	if previous != key {
 		s.jobs.etags.Clear()
 		status.NextRetryAt, status.RateRemaining, status.LastError = nil, nil, ""
-		if err := s.Store.PutState(ctx, "github_poll_budget_key", key); err != nil {
+		// The replaced credential's budget row is never read again (#44).
+		s.jobs.budgetMu.Lock()
+		err := s.Store.ReplaceState(ctx, "github_poll_budget_key", key, previous)
+		s.jobs.budgetMu.Unlock()
+		if err != nil {
 			return delay, err
 		}
 	}
