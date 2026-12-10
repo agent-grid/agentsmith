@@ -1,0 +1,212 @@
+package runner
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+
+	"golang.org/x/sys/windows"
+)
+
+// The real-Windows proof of the job token (#373). It starts processes under
+// a derived token, so it runs only with AGENTSMITH_TEST_WINDOWS_JOB_TOKEN=1.
+// With the switch set nothing skips: a machine or session it cannot run on
+// fails it.
+const (
+	jobTokenSwitch = "AGENTSMITH_TEST_WINDOWS_JOB_TOKEN"
+	jobTokenChild  = "AGENTSMITH_TEST_WINDOWS_JOB_TOKEN_CHILD"
+)
+
+// The test starts this binary again under the job token. That process
+// reports on itself here and exits before any test runs.
+func init() {
+	if spec := os.Getenv(jobTokenChild); spec != "" {
+		os.Exit(jobTokenChildReport(spec))
+	}
+}
+
+type accessRight struct {
+	name   string
+	access uint32
+	// closed: a read or write right, which the mandatory policy refuses to
+	// a Medium process on a higher object whatever the DACL says. The others
+	// are rights the policy leaves to the DACL; they are reported, not judged.
+	closed bool
+}
+
+var parentProcessRights = []accessRight{
+	{"PROCESS_VM_READ", windows.PROCESS_VM_READ, true},
+	{"PROCESS_VM_WRITE", windows.PROCESS_VM_WRITE, true},
+	{"PROCESS_VM_OPERATION", windows.PROCESS_VM_OPERATION, true},
+	{"PROCESS_CREATE_THREAD", windows.PROCESS_CREATE_THREAD, true},
+	{"PROCESS_DUP_HANDLE", windows.PROCESS_DUP_HANDLE, true},
+	{"PROCESS_CREATE_PROCESS", windows.PROCESS_CREATE_PROCESS, true},
+	{"PROCESS_SET_INFORMATION", windows.PROCESS_SET_INFORMATION, true},
+	{"PROCESS_SET_QUOTA", windows.PROCESS_SET_QUOTA, true},
+	{"PROCESS_SUSPEND_RESUME", windows.PROCESS_SUSPEND_RESUME, true},
+	{"PROCESS_QUERY_INFORMATION", windows.PROCESS_QUERY_INFORMATION, true},
+	{"WRITE_DAC", windows.WRITE_DAC, true},
+	{"WRITE_OWNER", windows.WRITE_OWNER, true},
+	{"PROCESS_TERMINATE", windows.PROCESS_TERMINATE, false},
+	{"SYNCHRONIZE", windows.SYNCHRONIZE, false},
+}
+
+var parentTokenRights = []accessRight{
+	{"TOKEN_QUERY", windows.TOKEN_QUERY, true},
+	{"TOKEN_QUERY_SOURCE", windows.TOKEN_QUERY_SOURCE, true},
+	{"TOKEN_ADJUST_PRIVILEGES", windows.TOKEN_ADJUST_PRIVILEGES, true},
+	{"TOKEN_ADJUST_GROUPS", windows.TOKEN_ADJUST_GROUPS, true},
+	{"TOKEN_ADJUST_DEFAULT", windows.TOKEN_ADJUST_DEFAULT, true},
+	{"WRITE_DAC", windows.WRITE_DAC, true},
+	{"WRITE_OWNER", windows.WRITE_OWNER, true},
+	{"TOKEN_DUPLICATE", windows.TOKEN_DUPLICATE, false},
+	{"TOKEN_ASSIGN_PRIMARY", windows.TOKEN_ASSIGN_PRIMARY, false},
+	{"TOKEN_IMPERSONATE", windows.TOKEN_IMPERSONATE, false},
+}
+
+// jobTokenChildReport runs under the job token. It prints what its own token
+// holds and what it can open of its parent, and returns 0 only if every rule
+// held. labelled says the parent's token carries the lockdown label.
+func jobTokenChildReport(spec string) int {
+	var parent uint32
+	var leaked uintptr
+	var labelled bool
+	if _, err := fmt.Sscanf(spec, "%d,%d,%t", &parent, &leaked, &labelled); err != nil {
+		fmt.Println("FAIL child arguments:", err)
+		return 2
+	}
+	failed := false
+	report := func(rule string, held bool, detail any) {
+		verdict := "ok  "
+		if !held {
+			verdict, failed = "FAIL", true
+		}
+		fmt.Printf("%s %s: %v\n", verdict, rule, detail)
+	}
+	view, err := readToken(windows.GetCurrentProcessToken())
+	report("read own token", err == nil, err)
+	report("only SeChangeNotifyPrivilege", slices.Equal(view.privileges, []string{changeNotifyPrivilege}), view.privileges)
+	report("Medium integrity", view.integrity == integrityMedium, fmt.Sprintf("%#x", view.integrity))
+	var denyOnly []string
+	for _, g := range view.groups {
+		if g.attributes&groupDenyOnly != 0 {
+			denyOnly = append(denyOnly, g.sid)
+		}
+	}
+	report("deny-only groups include the logon SID", slices.ContainsFunc(denyOnly, func(sid string) bool { return strings.HasPrefix(sid, logonSIDPrefix) }), denyOnly)
+	err = checkJobToken(view, serviceSID(runnerHostService), jobTokenKeepsLogonSID)
+	report("job token rules", err == nil, err)
+
+	for _, right := range parentProcessRights {
+		h, err := windows.OpenProcess(right.access, false, parent)
+		if err == nil {
+			windows.CloseHandle(h)
+		}
+		report("parent process "+right.name, !right.closed || errors.Is(err, windows.ERROR_ACCESS_DENIED), err)
+	}
+	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, parent)
+	report("parent process PROCESS_QUERY_LIMITED_INFORMATION", true, err)
+	if err == nil {
+		defer windows.CloseHandle(process)
+		for _, right := range parentTokenRights {
+			var token windows.Token
+			err := windows.OpenProcessToken(process, right.access, &token)
+			if err == nil {
+				token.Close()
+			}
+			report("parent token "+right.name, !right.closed || !labelled || errors.Is(err, windows.ERROR_ACCESS_DENIED), err)
+		}
+	}
+	// The parent holds this handle inheritable and left it off the list. If
+	// it came along anyway, this write reaches the parent's pipe.
+	var n uint32
+	err = windows.WriteFile(windows.Handle(leaked), []byte("leaked"), &n, nil)
+	report("write to the parent's inheritable handle", true, err)
+	if failed {
+		return 1
+	}
+	return 0
+}
+
+func TestWindowsJobToken(t *testing.T) {
+	if os.Getenv(jobTokenSwitch) != "1" {
+		t.Skip("set " + jobTokenSwitch + "=1 on a real Windows machine, in a session above Medium integrity")
+	}
+	token, err := newJobToken(serviceSID(runnerHostService))
+	if err != nil {
+		t.Fatalf("derive the job token: %v", err)
+	}
+	defer token.Close()
+	t.Run("the token alone", func(t *testing.T) { runJobTokenChild(t, token, false) })
+
+	// A stand-in for service lockdown (a later PR), which labels the host's
+	// token High with no-read-up and no-write-up. Without that label a
+	// Medium process may read the token of any process it can see.
+	var own windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.WRITE_OWNER, &own); err != nil {
+		t.Fatalf("open own token: %v", err)
+	}
+	defer own.Close()
+	lockdown, err := windows.SecurityDescriptorFromString("S:(ML;;NRNW;;;HI)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	label, _, err := lockdown.SACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetSecurityInfo(windows.Handle(own), windows.SE_KERNEL_OBJECT, windows.LABEL_SECURITY_INFORMATION, nil, nil, nil, label); err != nil {
+		t.Fatalf("label own token: %v", err)
+	}
+	t.Run("with the lockdown label on the parent's token", func(t *testing.T) { runJobTokenChild(t, token, true) })
+}
+
+// runJobTokenChild starts this binary under the job token, while this
+// process holds an inheritable handle that is not on the child's list.
+func runJobTokenChild(t *testing.T, token windows.Token, labelled bool) {
+	check := func(err error, what string) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	log, err := os.Create(filepath.Join(t.TempDir(), "job.log"))
+	check(err, "create the log file")
+	defer log.Close()
+	nul, err := os.Open(os.DevNull)
+	check(err, "open NUL")
+	defer nul.Close()
+	r, w, err := os.Pipe()
+	check(err, "create a pipe")
+	defer r.Close()
+	check(windows.SetHandleInformation(windows.Handle(w.Fd()), windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT), "make the pipe inheritable")
+	exe, err := os.Executable()
+	check(err, "find the test binary")
+	env := append(os.Environ(), fmt.Sprintf("%s=%d,%d,%t", jobTokenChild, os.Getpid(), w.Fd(), labelled))
+	child, err := startJobProcess(token, exe, syscall.EscapeArg(exe), env, 0, windows.Handle(nul.Fd()), windows.Handle(log.Fd()))
+	check(err, "start a process under the job token")
+	defer windows.CloseHandle(child.Process)
+	check(windows.CloseHandle(child.Thread), "close the child's thread handle")
+	if event, err := windows.WaitForSingleObject(child.Process, 60_000); event != windows.WAIT_OBJECT_0 {
+		windows.TerminateProcess(child.Process, 3)
+		t.Fatalf("the child did not exit: %#x, %v", event, err)
+	}
+	var code uint32
+	check(windows.GetExitCodeProcess(child.Process, &code), "read the child's exit code")
+	said, err := os.ReadFile(log.Name())
+	check(err, "read the child's log")
+	t.Logf("the child under the job token said:\n%s", said)
+	if code != 0 {
+		t.Fatalf("the child exited %d", code)
+	}
+	check(w.Close(), "close the pipe")
+	if got, err := io.ReadAll(r); err != nil || len(got) != 0 {
+		t.Fatalf("the child wrote %q to a handle outside its list (%v)", got, err)
+	}
+}
