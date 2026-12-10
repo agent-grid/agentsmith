@@ -1,5 +1,161 @@
-/* Diagrams: a light and a dark image, switched with the site theme. */
-.diagram img { max-width: 100%; height: auto; border-radius: 0.5rem; }
+/* The Agent Smith brand kit (brand/BRAND.md, brand/tokens.css) mapped onto
+   Starlight's theme variables. Starlight's :root is the dark theme; light is
+   :root[data-theme='light']. scripts/theme.test.mjs checks that the colours
+   here are the ones in brand/tokens.css.
+   The fonts are the bundled OFL files the dashboard uses
+   (web/static/brand/fonts.css, loaded from astro.config.mjs). */
+
+:root {
+  /* Night File */
+  --as-bg: #121418;
+  --as-surface: #1A1D23;
+  --as-sunken: #0D0F12;
+  --as-border: #2A2F38;
+  --as-border-strong: #3B414C;
+  --as-text: #ECEEF1;
+  --as-muted: #9AA0AA;
+  --as-mark: #F6F7F8;
+  --as-accent: #8C9BFF;
+  --as-pass: #3CCB95;
+  --as-fail: #FF6E6E;
+  --as-running: #C79BFF;
+  --as-queued: #8FB0D0;
+  --as-warn: #DDBE45;
+
+  --sl-color-white: var(--as-mark);
+  --sl-color-gray-1: var(--as-text);
+  --sl-color-gray-2: #C9CDD4;
+  --sl-color-gray-3: var(--as-muted);
+  --sl-color-gray-4: #5B616C;
+  --sl-color-gray-5: var(--as-border);
+  --sl-color-gray-6: var(--as-surface);
+  --sl-color-black: var(--as-bg);
+
+  --sl-color-accent-low: #1C2350;
+  --sl-color-accent: #5468F2;
+  --sl-color-accent-high: var(--as-accent);
+
+  /* Asides take the job-status colours: no orange anywhere. */
+  --sl-color-blue-low: #18222C;
+  --sl-color-blue: var(--as-queued);
+  --sl-color-blue-high: #C8D9EA;
+  --sl-color-purple-low: #241B38;
+  --sl-color-purple: var(--as-running);
+  --sl-color-purple-high: #E3CEFF;
+  --sl-color-orange-low: #2A2510;
+  --sl-color-orange: var(--as-warn);
+  --sl-color-orange-high: #F0DE94;
+  --sl-color-red-low: #33181B;
+  --sl-color-red: var(--as-fail);
+  --sl-color-red-high: #FFB8B8;
+  --sl-color-green-low: #10281E;
+  --sl-color-green: var(--as-pass);
+  --sl-color-green-high: #A3EACD;
+
+  --sl-color-text: var(--as-text);
+  --sl-color-bg-inline-code: var(--as-sunken);
+  --sl-color-hairline-light: var(--as-border);
+  --sl-color-hairline: var(--as-border);
+
+  --sl-font: 'IBM Plex Sans';
+  --sl-font-mono: 'IBM Plex Mono';
+  --as-font-display: 'Bricolage Grotesque', 'IBM Plex Sans Condensed', system-ui, sans-serif;
+}
+
+:root[data-theme='light'] {
+  /* Document */
+  --as-bg: #F6F7F8;
+  --as-surface: #FFFFFF;
+  --as-sunken: #ECEEF1;
+  --as-border: #D5D9DF;
+  --as-border-strong: #B4BAC3;
+  --as-text: #0B0C0E;
+  --as-muted: #555A63;
+  --as-mark: #0B0C0E;
+  --as-accent: #2B45F0;
+  --as-pass: #0B7A55;
+  --as-fail: #C0263F;
+  --as-running: #6B3FD0;
+  --as-queued: #3F6587;
+  --as-warn: #866A00;
+
+  --sl-color-white: var(--as-mark);
+  --sl-color-gray-1: #17191D;
+  --sl-color-gray-2: #2A2D33;
+  --sl-color-gray-3: var(--as-muted);
+  --sl-color-gray-4: #6A6F78;
+  --sl-color-gray-5: var(--as-border-strong);
+  --sl-color-gray-6: var(--as-border);
+  --sl-color-gray-7: var(--as-sunken);
+  --sl-color-black: var(--as-bg);
+
+  --sl-color-accent-low: #E1E5FF;
+  --sl-color-accent: var(--as-accent);
+  --sl-color-accent-high: #1B2CA8;
+
+  --sl-color-blue-low: #E3EBF2;
+  --sl-color-blue: var(--as-queued);
+  --sl-color-blue-high: #26415A;
+  --sl-color-purple-low: #ECE5FA;
+  --sl-color-purple: var(--as-running);
+  --sl-color-purple-high: #40207F;
+  --sl-color-orange-low: #F5EFD6;
+  --sl-color-orange: var(--as-warn);
+  --sl-color-orange-high: #4D3D00;
+  --sl-color-red-low: #FBE4E7;
+  --sl-color-red: var(--as-fail);
+  --sl-color-red-high: #7A1223;
+  --sl-color-green-low: #DFF2EA;
+  --sl-color-green: var(--as-pass);
+  --sl-color-green-high: #06482F;
+
+  --sl-color-text: var(--as-text);
+  --sl-color-bg-nav: var(--as-surface);
+  --sl-color-bg-sidebar: var(--as-bg);
+  --sl-color-bg-inline-code: var(--as-sunken);
+  --sl-color-hairline-light: var(--as-border);
+  --sl-color-hairline: var(--as-border);
+}
+
+/* Display type is for big headings only; everything else is IBM Plex Sans. */
+h1,
+.sl-markdown-content h2 {
+  font-family: var(--as-font-display);
+  /* Condensed (wdth 75). The bundled @font-face declares no width range, so
+     the axis is set directly. */
+  font-variation-settings: 'wdth' 75;
+  font-weight: 700;
+  letter-spacing: 0.005em;
+}
+
+/* The accent is for links and focus only. The current page in the sidebar and
+   the primary button use the mark's colour instead. */
+nav.sidebar a[aria-current='page'],
+nav.sidebar a[aria-current='page']:hover,
+nav.sidebar a[aria-current='page']:focus {
+  color: var(--as-text);
+  background-color: var(--as-sunken);
+  box-shadow: inset 2px 0 0 var(--as-mark);
+}
+.sl-link-button.primary {
+  color: var(--as-bg);
+  background: var(--as-mark);
+  border-color: var(--as-mark);
+}
+:focus-visible { outline-color: var(--as-accent); }
+
+/* The compact lockup, at least 16px tall (BRAND.md). */
+.site-title img { height: 2.5rem; width: auto; }
+
+.sl-markdown-content code:not(pre code) { border: 1px solid var(--as-border); border-radius: 3px; }
+.sl-markdown-content table { font-size: var(--sl-text-sm); }
+.sl-markdown-content th { background: var(--as-sunken); text-align: start; }
+.starlight-aside { border-radius: 6px; }
+
+/* Diagrams: a light and a dark image, switched with the site theme. They sit
+   on a card (--as-surface is the diagrams' own background). */
+.diagram { background: var(--as-surface); border: 1px solid var(--as-border); border-radius: 6px; padding: 0.75rem; text-align: center; overflow-x: auto; }
+.diagram img { max-width: 100%; height: auto; }
 .diagram .diagram-dark { display: none; }
 :root[data-theme='dark'] .diagram .diagram-light { display: none; }
 :root[data-theme='dark'] .diagram .diagram-dark { display: inline; }

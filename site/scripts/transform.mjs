@@ -29,6 +29,7 @@ export function plain(md) {
     .replace(/`([^`]*)`/g, '$1')
     .replace(/(\*\*|__|\*|_)(\S[^*_]*?)\1/g, '$2')
     .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -83,6 +84,18 @@ export function rewriteLinks(line, slug) {
     .replace(/\bhref="([^"]+)"/g, (_, t) => `href="${rewriteLink(t, slug)}"`)).join('')
 }
 
+// A GitHub alert ("> [!WARNING]" and the quoted lines after it) becomes a
+// Starlight aside, so one source reads as a callout on GitHub and on the site.
+// Top level only: an alert inside a list is left as a plain quote.
+const ASIDES = {
+  NOTE: 'note',
+  TIP: 'tip',
+  IMPORTANT: 'note[Important]',
+  WARNING: 'caution[Warning]',
+  CAUTION: 'danger[Caution]',
+}
+const ALERT = /^> ?\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/
+
 function escapeAttr(s) {
   return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
 }
@@ -122,6 +135,7 @@ export function pageFromDoc(text, { slug, base, diagram, image = () => {}, descr
   let fence = null
   let index = 0
   let picture = null
+  let aside = false
   const body = []
   let para = []
 
@@ -150,6 +164,24 @@ export function pageFromDoc(text, { slug, base, diagram, image = () => {}, descr
       body.push(line)
       // Only a bare fence (no info string) closes the block.
       if (line.trim().startsWith(fence) && /^\s*(`{3,}|~{3,})\s*$/.test(line)) fence = null
+      continue
+    }
+    if (aside) {
+      if (/^>/.test(line)) {
+        body.push(rewriteLinks(line.replace(/^> ?/, ''), slug))
+        continue
+      }
+      // The first line that is no quote ends the alert.
+      body.push(':::')
+      if (line.trim() !== '') body.push('')
+      aside = false
+    }
+    if (ALERT.test(line)) {
+      flushPara()
+      caption = ''
+      if (body.length && body[body.length - 1].trim() !== '') body.push('')
+      body.push(`:::${ASIDES[line.match(ALERT)[1]]}`)
+      aside = true
       continue
     }
     if (picture) {
@@ -209,6 +241,7 @@ export function pageFromDoc(text, { slug, base, diagram, image = () => {}, descr
     }
     body.push(rewriteLinks(line, slug))
   }
+  if (aside) body.push(':::')
   flushPara()
   if (!title) throw new Error(`${slug}.md has no h1`)
   if (!description) throw new Error(`${slug}.md has no first paragraph to describe it`)

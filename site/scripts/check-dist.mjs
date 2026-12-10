@@ -1,7 +1,8 @@
 // After `astro build`: check every page in dist/ for what SEO and the
 // /agentsmith rewrite need. Fails the build on any miss.
 //   - one <h1>, a <title>, a meta description, a canonical URL on DOCS_SITE+DOCS_BASE
-//   - og:title, og:description, og:image and twitter:card
+//   - og:title, og:description and twitter:card; og:image and twitter:image are the
+//     brand social card at its absolute URL on DOCS_SITE, 1280x640, with alt text
 //   - alt text on every <img>
 //   - every root-relative href/src stays under the base and exists in dist/
 //   - sitemap-index.xml, robots.txt and 404.html exist
@@ -13,6 +14,7 @@ const site = dirname(dirname(fileURLToPath(import.meta.url)))
 const dist = join(site, 'dist')
 const origin = process.env.DOCS_SITE ?? 'https://agentgrid.sh'
 const base = (process.env.DOCS_BASE ?? '/agentsmith').replace(/\/$/, '')
+const card = `${origin}${base}/social-card.png`
 const problems = []
 
 function walk(dir) {
@@ -46,7 +48,13 @@ for (const f of html) {
   need(/<title>[^<]{3,}<\/title>/.test(s), 'no <title>')
   need(/<meta name="description" content="[^"]{20,}"/.test(s), 'no meta description')
   for (const p of ['og:title', 'og:description', 'og:image']) need(s.includes(`property="${p}"`), `no ${p}`)
-  need(s.includes('name="twitter:card"'), 'no twitter:card')
+  need(s.includes('name="twitter:card" content="summary_large_image"'), 'no summary_large_image twitter:card')
+  // Scrapers need an absolute URL; the card is the one in brand/.
+  for (const re of [/<meta property="og:image" content="([^"]+)"/, /<meta name="twitter:image" content="([^"]+)"/]) {
+    need(attr(s, re) === card, `${re.source.match(/(og|twitter):image/)[0]} is ${attr(s, re)}, want ${card}`)
+  }
+  need(/<meta property="og:image:width" content="1280"/.test(s) && /<meta property="og:image:height" content="640"/.test(s), 'og:image has no 1280x640 size')
+  need(/<meta property="og:image:alt" content="[^"]{10,}"/.test(s) && /<meta name="twitter:image:alt" content="[^"]{10,}"/.test(s), 'social image has no alt text')
   if (name.endsWith('/404.html')) {
     need(!s.includes('rel="canonical"'), 'the 404 page has a canonical URL')
   } else {
@@ -73,7 +81,7 @@ for (const f of html) {
     need(resolved.startsWith(`${base}/`) && exists(resolved), `broken relative link: ${url}`)
   }
 }
-for (const f of ['sitemap-index.xml', 'robots.txt', '404.html', 'index.html']) {
+for (const f of ['sitemap-index.xml', 'robots.txt', '404.html', 'index.html', 'social-card.png', 'favicon.svg', 'favicon.ico', 'apple-touch-icon.png']) {
   if (!existsSync(join(dist, f))) problems.push(`missing ${f}`)
 }
 const robots = existsSync(join(dist, 'robots.txt')) ? readFileSync(join(dist, 'robots.txt'), 'utf8') : ''
@@ -82,6 +90,12 @@ const canonicals = new Set(html.filter((f) => !f.endsWith('/404.html')).map((f) 
 const sitemap = existsSync(join(dist, 'sitemap-0.xml')) ? readFileSync(join(dist, 'sitemap-0.xml'), 'utf8') : ''
 const locs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1])
 if (locs.length !== canonicals.size || locs.some((l) => !canonicals.has(l))) problems.push(`sitemap URLs ${locs.join(' ')} differ from the canonical URLs`)
+// The card is brand/social-card.png itself, a 1280x640 PNG (width and height sit at bytes 16-23).
+if (existsSync(join(dist, 'social-card.png'))) {
+  const png = readFileSync(join(dist, 'social-card.png'))
+  if (!png.equals(readFileSync(join(dirname(site), 'brand/social-card.png')))) problems.push('social-card.png is not brand/social-card.png')
+  if (png.readUInt32BE(16) !== 1280 || png.readUInt32BE(20) !== 640) problems.push(`social-card.png is ${png.readUInt32BE(16)}x${png.readUInt32BE(20)}, want 1280x640`)
+}
 const landing = existsSync(join(dist, 'index.html')) ? readFileSync(join(dist, 'index.html'), 'utf8') : ''
 const ld = [...landing.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => {
   try { return JSON.parse(m[1]) } catch (e) { problems.push(`landing page JSON-LD doesn't parse: ${e.message}`); return {} }
