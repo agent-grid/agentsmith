@@ -1186,3 +1186,44 @@ func TestDrainDiscoveredObservedRunnerKeepsItsRootThroughTheGap(t *testing.T) {
 		t.Fatalf("in the gap: %+v signals %v", res, f.signals)
 	}
 }
+
+func TestDrainFlaggedWindowsSightingsAreNeverOurs(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		service   windowsRunnerService
+		processes []windowsProcess
+		listening bool
+	}{
+		{name: "running service", service: windowsRunnerService{name: "actions.runner.acme-web.odd", pid: 30}, listening: true},
+		{name: "query denied", service: windowsRunnerService{name: "actions.runner.acme-web.odd", restricted: true}, listening: true},
+		{name: "stopped service", service: windowsRunnerService{name: "actions.runner.acme-web.odd"}},
+		{name: "unknown listener", processes: []windowsProcess{{pid: 30, image: "Runner.Listener.exe", created: 10}}, listening: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDrainFixture(t)
+			f.drain(100)
+			var services []windowsRunnerService
+			if tc.service.name != "" {
+				services = append(services, tc.service)
+			}
+			f.procs = matchWindowsRunners(tc.processes, services).Processes
+			for i := 0; i < 6; i++ {
+				result, local := f.tick()
+				if len(f.signals) != 0 {
+					t.Fatal("flagged runner signalled")
+				}
+				for _, r := range local {
+					if r.Managed {
+						t.Fatal("flagged runner managed")
+					}
+					if tc.listening && r.Drain != api.RunnerListening {
+						t.Fatalf("drain state %s", r.Drain)
+					}
+				}
+				if tc.listening && result.State != api.ReportDraining {
+					t.Fatalf("ready with unknown listener: %s", result.State)
+				}
+			}
+		})
+	}
+}

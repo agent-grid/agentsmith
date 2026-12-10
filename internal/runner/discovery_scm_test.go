@@ -247,8 +247,8 @@ func TestWindowsFlaggedSightings(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			observed := filepath.Join(home, "observed")
-			managed := ManagedRoot(home, "windows-x64-1")
-			cfg := config.Config{Managed: []config.Managed{{Name: "windows-x64-1"}}}
+			managed := ManagedRoot(home, "build-1-abcd")
+			cfg := config.Config{Managed: []config.Managed{{Name: "build-1-abcd"}}}
 			var previous string
 			for tick := 0; tick < 2; tick++ {
 				table := []windowsProcess{{pid: 10, root: observed, image: "Runner.Listener.exe", created: 10}, {pid: 20, root: managed, image: "Runner.Listener.exe", created: 20}}
