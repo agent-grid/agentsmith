@@ -13,6 +13,7 @@ head:
 ---
 
 import { CardGrid, LinkButton, LinkCard, Steps } from '@astrojs/starlight/components'
+import demoVideo from '../../../../docs/images/demo-video.jpg'
 
 {/* The landing page is served at <base> with no trailing slash, so every link here is absolute. */}
 export const base = import.meta.env.BASE_URL.replace(/\/$/, '')
@@ -22,6 +23,11 @@ export const base = import.meta.env.BASE_URL.replace(/\/$/, '')
   <LinkButton href={`${base}/docs/self-hosted-runners-in-5-minutes`} variant="minimal">New to runners?</LinkButton>
   <LinkButton href="https://github.com/agent-grid/agentsmith" variant="minimal" icon="external">GitHub</LinkButton>
 </div>
+
+<p class="demo-video">
+  <a href="https://youtu.be/e0W4xRaoQG8"><img src={demoVideo.src} width="640" height="360" alt="Agent Smith demo video (YouTube)" /></a><br />
+  <a href="https://youtu.be/e0W4xRaoQG8">▶ Watch the demo (5 min)</a>
+</p>
 
 ## 🚀&nbsp;Quickstart
 

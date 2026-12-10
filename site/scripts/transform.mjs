@@ -96,6 +96,20 @@ const ASIDES = {
 }
 const ALERT = /^> ?\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/
 
+// An HTML <img> in a doc (outside a <picture>) that points into docs/images is
+// published under the base, like a <picture>'s images; image(path) is told so
+// the build copies the file. Any other relative src would be a broken image.
+export function rewriteImages(line, { slug, base, image }) {
+  return line.split(/(`+[^`]*`+)/).map((part) => part.startsWith('`') ? part : part
+    .replace(/(<img\b[^>]*?\bsrc=")([^"]+)(")/gi, (all, lead, src, tail) => {
+      if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(src)) return all
+      const resolved = posix.normalize(posix.join('docs', src))
+      if (!resolved.startsWith('docs/images/')) throw new Error(`${slug}.md: <img src="${src}"> must point into docs/images or be an absolute URL`)
+      image(resolved.slice('docs/'.length))
+      return `${lead}${base}/${resolved.slice('docs/'.length)}${tail}`
+    })).join('')
+}
+
 function escapeAttr(s) {
   return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
 }
@@ -239,7 +253,7 @@ export function pageFromDoc(text, { slug, base, diagram, image = () => {}, descr
       caption = ''
       flushPara()
     }
-    body.push(rewriteLinks(line, slug))
+    body.push(rewriteImages(rewriteLinks(line, slug), { slug, base, image }))
   }
   if (aside) body.push(':::')
   flushPara()

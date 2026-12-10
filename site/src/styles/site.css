@@ -163,6 +163,10 @@ nav.sidebar a[aria-current='page']:focus {
 .sponsor { margin-top: 1.5rem; font-size: var(--sl-text-sm); color: var(--sl-color-gray-3); text-align: center; }
 .sponsor a { color: inherit; }
 
+/* The demo video: a thumbnail that links to YouTube, so the page loads nothing from a third party. */
+.demo-video, .sl-markdown-content p[align='center'] { text-align: center; }
+.demo-video img, .sl-markdown-content p[align='center'] img { max-width: 100%; height: auto; border-radius: 6px; border: 1px solid var(--as-border); }
+
 .landing-actions { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; }
 /* The splash hero leaves a tall gap above the actions that follow it. */
 .hero { padding-bottom: 1rem; }

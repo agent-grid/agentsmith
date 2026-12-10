@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { describe, pageFromDoc, plain, rewriteLink } from './transform.mjs'
+import { describe, pageFromDoc, plain, rewriteImages, rewriteLink } from './transform.mjs'
 
 const opts = (diagram = () => 'x') => ({ slug: 'setup', base: '/agentsmith', diagram })
 
@@ -164,4 +164,16 @@ test('docs and landing page headings: an emoji only as one code point followed b
       assert.match(h[1], /^\p{Extended_Pictographic}&nbsp;[^\s\p{Extended_Pictographic}][^\p{Extended_Pictographic}]*$/u, `${file}: "${h[1]}" must be one emoji, then &nbsp;, then the heading`)
     }
   }
+})
+
+test('an HTML img into docs/images is published under the base and copied; other relative images are refused', () => {
+  const copied = []
+  const out = pageFromDoc('# T\n\np\n\n<p align="center">\n  <a href="https://youtu.be/x"><img src="images/demo-video.jpg" width="640" alt="Demo"></a>\n</p>\n',
+    { ...opts(), image: (p) => copied.push(p) })
+  assert.match(out, /<a href="https:\/\/youtu\.be\/x"><img src="\/agentsmith\/images\/demo-video\.jpg" width="640" alt="Demo"><\/a>/)
+  assert.deepEqual(copied, ['images/demo-video.jpg'])
+  const o = { slug: 'setup', base: '/agentsmith', image: () => {} }
+  assert.equal(rewriteImages('<img src="https://example.com/a.png" alt="a">', o), '<img src="https://example.com/a.png" alt="a">')
+  assert.equal(rewriteImages('`<img src="x.png">`', o), '`<img src="x.png">`')
+  assert.throws(() => rewriteImages('<img src="../brand/mark.svg" alt="m">', o), /must point into docs\/images/)
 })
