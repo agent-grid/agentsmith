@@ -259,6 +259,8 @@ Two failures look alike but are not:
 
 **Preview:** the Windows install path is not yet verified on a fresh machine ([#324](https://github.com/agent-grid/agentsmith/issues/324)).
 
+Windows is watch-only for now: Agent Smith shows the runners already on the machine and can't create its own yet ([#227](https://github.com/agent-grid/agentsmith/issues/227)). The dashboard says so on the machine and offers no command for it, and `agent provision allow|deny`, `runner add` and `runner remove` answer with one line and exit 2 there.
+
 Use Windows 11 or Windows Server 2022 or later and an elevated 64-bit Windows PowerShell. Use your dashboard URL in place of `https://dash.example.com`. Its dist must contain `checksums.txt`, the Windows executables and, for the script path, `install.ps1`.
 
 ### Install from Add machine
@@ -269,7 +271,7 @@ Machines > Add machine has **macOS/Linux** and **Windows** tabs sharing one invi
 - **Show full command** fetches `/install.ps1` the same way and hands it the token in `AGENTSMITH_JOIN_TOKEN`, restored afterwards. Use it when a reverse proxy might log URLs: the short command carries the code in its URL.
 - **When it fails,** it prints one line and installs nothing: `Can't reach the dashboard at …` (check the network, or Tailscale), `this machine does not trust the TLS certificate of …`, `the join link was not served as a complete HTTP 200 response (HTTP 404): it may have expired, been used or been revoked` (make a new command; another status is the dashboard's answer), or `installation failed`. The line never repeats the command, so it is safe to copy into a ticket. A session your organisation has restricted (constrained language mode) answers with one warning and fetches nothing: use an unrestricted elevated PowerShell.
 - **Already enrolled:** pasting again on a machine enrolled with this dashboard runs `service enroll agent`, which restarts the agent service and changes nothing else: it does not upgrade the binary, and the code stays unused. To upgrade, run the Windows upgrade command Machines shows for it. A machine enrolled with another dashboard is left unchanged, and the installer says so.
-- **No runner from the invitation.** The Windows installer does not prepare managed runners. For an invitation with **Also create a runner**, the Windows tab shows no command and says why. Make an invitation without a runner, then follow step 4 of the manual install below on the machine.
+- **No runner from the invitation.** The Windows installer does not prepare managed runners. For an invitation with **Also create a runner**, the Windows tab shows no command and says why. Make an invitation without a runner: the machine joins watch-only (above).
 - **Treat both commands as secrets** until the machine has joined. PowerShell saves each pasted line in its history file (`(Get-PSReadLineOption).HistorySavePath`). The command and the installer are written so that PowerShell does not copy them to its event log on its own; where your organisation has turned on script block logging or transcription, those record them, code included. A short code is dead once used or after its expiry. A long token (several uses, or longer than an hour) stays valid: revoke it in Add machine when you are done, and remove the line from the history file if others can read it.
 
 If the Windows executables, `install.ps1` or a verified current installer are missing, the tab says which release files to refresh in the dashboard's `dist` directory. Take them from the same release, `checksums.txt` included (or run `make dist`).
