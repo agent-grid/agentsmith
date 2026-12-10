@@ -85,6 +85,13 @@ test('a light/dark <picture> becomes the themed image pair under the base, and i
   assert.doesNotMatch(out, /<picture|<source/)
 })
 
+test('scrollable chart remains keyboard-focusable after picture conversion', () => {
+  const doc = '# T\n\nBenchmarks.\n\n<picture data-scroll>\n<source media="(prefers-color-scheme: dark)" srcset="images/b.dark.svg">\n<img src="images/b.light.svg" alt="Benchmark">\n</picture>\n'
+  const out = pageFromDoc(doc, opts())
+  assert.match(out, /class="diagram diagram-scroll" tabindex="0" role="region"/)
+  assert.match(out, /class="diagram-light".*alt="Benchmark"/)
+})
+
 test('a <picture> outside docs/images, or without a dark source, is refused', () => {
   const pic = (src, media = '(prefers-color-scheme: dark)') =>
     `# T\n\n<picture>\n<source media="${media}" srcset="${src}">\n<img src="images/a.svg" alt="x">\n</picture>\n`
@@ -118,4 +125,50 @@ test('a bold lead line names only the diagram right after it', () => {
 test('inline code in the alt text does not hide a relative image; an absolute <url> image is kept', () => {
   assert.throws(() => pageFromDoc('# T\n\np\n\n![`x`](images/a.png)\n', opts()), /relative Markdown image/)
   assert.match(pageFromDoc('# T\n\np\n\n![a](<https://example.com/a.png>)\n', opts()), /example\.com\/a\.png/)
+})
+
+test('a GitHub alert becomes a Starlight aside, links rewritten, and is no description', () => {
+  const out = pageFromDoc('# T\n\n> [!WARNING]\n> Private repos only. See the [model](setup.md#security-model).\n>\n> Second line.\n\nThe summary.\n\n> [!TIP]\n> Last.\n', opts())
+  assert.match(out, /\n:::caution\[Warning\]\nPrivate repos only\. See the \[model\]\(#security-model\)\.\n\nSecond line\.\n:::\n\nThe summary\.\n/)
+  assert.match(out, /\n:::tip\nLast\.\n:::\n/)
+  assert.match(out, /description: "The summary\."/)
+  for (const [kind, aside] of [['NOTE', 'note'], ['IMPORTANT', 'note[Important]'], ['CAUTION', 'danger[Caution]']]) {
+    assert.ok(pageFromDoc(`# T\n\np\n\n> [!${kind}]\n> x\n\nend\n`, opts()).includes(`\n:::${aside}\nx\n:::\n\nend`), kind)
+  }
+})
+
+test('an alert that text follows directly still closes; a plain quote and an alert in a code block stay as they are', () => {
+  assert.match(pageFromDoc('# T\n\np\n\n> [!NOTE]\n> x\nnext\n', opts()), /:::note\nx\n:::\n\nnext/)
+  assert.match(pageFromDoc('# T\n\np\n\n> just a quote\n', opts()), /\n> just a quote\n/)
+  assert.match(pageFromDoc('# T\n\np\n\n```md\n> [!NOTE]\n> x\n```\n', opts()), /```md\n> \[!NOTE\]\n> x\n```/)
+})
+
+test('an emoji heading written with &nbsp; keeps its words in alt text', () => {
+  assert.equal(plain('🔒&nbsp;Security model'), '🔒 Security model')
+  const out = pageFromDoc('# T\n\np\n\n## 🔒&nbsp;Security model\n\n```mermaid\nflowchart LR\n  A --> B\n```\n', opts())
+  assert.match(out, /## 🔒&nbsp;Security model/)
+  assert.match(out, /alt="Diagram 1: 🔒 Security model"/)
+})
+
+// A heading's anchor must not change when it gains an emoji: install.sh, the
+// README and outside links point at these anchors. GitHub and the site both
+// drop an emoji and a non-breaking space from the anchor, but keep a plain
+// space (as a leading "-") and a variation selector or joiner (invisible).
+test('docs and landing page headings: an emoji only as one code point followed by &nbsp;', async () => {
+  const { readdirSync, readFileSync } = await import('node:fs')
+  const dir = new URL('../../docs/', import.meta.url)
+  const landing = new URL('../src/content/docs/index.mdx', import.meta.url)
+  for (const file of [...readdirSync(dir).filter((f) => f.endsWith('.md')), landing]) {
+    let fence = null
+    for (const line of readFileSync(new URL(file, dir), 'utf8').split('\n')) {
+      const open = line.match(/^\s*(`{3,}|~{3,})/)
+      if (open) { fence = fence ? (line.trim().startsWith(fence) && /^\s*(`{3,}|~{3,})\s*$/.test(line) ? null : fence) : open[1]; continue }
+      const h = !fence && line.match(/^#{1,6}\s+(.*)$/)
+      if (!h) continue
+      assert.doesNotMatch(h[1], /[️‍]/, `${file}: "${h[1]}" has a variation selector or joiner, which stays in the anchor`)
+      const emoji = [...h[1].matchAll(/\p{Extended_Pictographic}/gu)]
+      if (!emoji.length) continue
+      assert.match(h[1], /^\p{Extended_Pictographic}&nbsp;[^\s\p{Extended_Pictographic}][^\p{Extended_Pictographic}]*$/u, `${file}: "${h[1]}" must be one emoji, then &nbsp;, then the heading`)
+    }
+  }
 })

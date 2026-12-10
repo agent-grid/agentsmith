@@ -30,7 +30,8 @@ expect() { # expect ok|fail NAME YAML
 }
 
 guard='${{ github.event_name != '\''pull_request'\'' || github.event.pull_request.head.repo.full_name == github.repository }}'
-# A guard that differs in any way fails. The earlier form that also required
+# Only the same-repo guard and its cancellation-aware form pass. The earlier
+# form that also required
 # author_association OWNER, MEMBER or COLLABORATOR is refused: GitHub reports
 # an org member with private membership as CONTRIBUTOR, so it skipped the
 # owner's own pull requests (#216).
@@ -56,6 +57,16 @@ jobs:
     if: >-
       $guard
     runs-on: [self-hosted, agentsmith-ci]"
+expect ok pr-cancel-aware-guard "on: pull_request
+jobs:
+  a:
+    if: \${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-latest"
+expect fail pr-cancel-without-fork-guard 'on: pull_request
+jobs:
+  a:
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest'
 expect fail pr-unguarded 'on: pull_request
 jobs:
   a:

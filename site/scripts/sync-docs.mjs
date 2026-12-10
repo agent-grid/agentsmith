@@ -4,7 +4,8 @@
 //   public/diagrams/                  how-it-works' committed SVGs, plus SVGs
 //                                     rendered here for other Mermaid blocks
 //   public/images/                    docs/images files a <picture> uses
-//   public/social-card.png, favicon   from brand/
+//   public/docs/images/demo-video.jpg the guide's GitHub-relative video poster
+//   public/social-card.png, favicons  from brand/
 // The docs stay the single source; GitHub and the in-app docs read them as is.
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -83,8 +84,14 @@ for (const page of PAGES) {
   writeFileSync(join(outPages, `${page.slug}.md`), out)
 }
 
-for (const [from, to] of [['brand/social-card.png', 'social-card.png'], ['brand/favicon.svg', 'favicon.svg']]) {
-  copyFileSync(join(root, from), join(site, 'public', to))
+for (const file of ['social-card.png', 'favicon.svg', 'favicon.ico', 'apple-touch-icon.png']) {
+  copyFileSync(join(root, 'brand', file), join(site, 'public', file))
 }
+// The guide is served at <base>/docs/<slug>, so its GitHub-relative poster
+// resolves under <base>/docs/images on the site too.
+const demoPoster = 'docs/images/demo-video.jpg'
+const publishedPoster = join(site, 'public', demoPoster)
+mkdirSync(dirname(publishedPoster), { recursive: true })
+copyFileSync(join(root, demoPoster), publishedPoster)
 if (!existsSync(join(outPages, 'setup.md'))) throw new Error('sync wrote no pages')
 console.log(`sync-docs: ${PAGES.length} pages from docs/ (links to other repo files go to ${REPO_URL})`)

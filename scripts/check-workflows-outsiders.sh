@@ -9,7 +9,7 @@
 # issue_comment, workflow_call and the rest are refused. Every job in every
 # workflow, whatever its runs-on (a label list, a runner group map, an
 # expression) and reusable workflow calls included, must carry exactly the
-# job-level `if:` below (GUARD). GUARD lets push, workflow_dispatch and
+# job-level guard below. The cancellation-aware form keeps the same fork check. GUARD lets push, workflow_dispatch and
 # schedule through, and a pull request only when its head branch is in this
 # repository. Only someone with write access can push
 # a branch here, so that proves an insider; an outsider's pull request always
@@ -26,7 +26,8 @@ set -eu
 
 # Keep in step with every guarded job in .github/workflows.
 GUARD="\${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}"
-export GUARD
+GUARD_WITH_CANCEL="\${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}"
+export GUARD GUARD_WITH_CANCEL
 
 dir=${1:-.github/workflows}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -70,7 +71,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 	done
 	# Every job, whatever its runner: a runs-on group map, an expression or
 	# a reusable workflow call can land on a self-hosted runner too.
-	jobs=$("$yq" -r '(.jobs // {}) | to_entries | .[] | select(.value.if != strenv(GUARD)) | .key' "$f")
+	jobs=$("$yq" -r '(.jobs // {}) | to_entries | .[] | select(.value.if != strenv(GUARD) and .value.if != strenv(GUARD_WITH_CANCEL)) | .key' "$f")
 	for j in $jobs; do
 		echo "$f: job $j lacks the outsider guard (see scripts/check-workflows-outsiders.sh)" >&2
 		bad=1
