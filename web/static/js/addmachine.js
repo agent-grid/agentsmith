@@ -412,8 +412,9 @@ export function platformCommandBox(res, req, windows) {
   }
   // One command only: the short link, or the full command when the
   // invitation has no short link (a long token, or the installer fallback).
-  // The full command of a short invitation is on the CLI: line 3 of
-  // `agentsmith server token create --short`.
+  // The full command of a short invitation is on the CLI:
+  // `agentsmith server token create --short` prints the macOS/Linux one on
+  // line 3, and `--json` returns the Windows one as `powershell_command`.
   const main = windows ? res.powershell_short_command || res.powershell_command : res.short_command || res.command;
   const title = windows ? 'Run in an elevated Windows PowerShell (Run as administrator)' : res.fallback
     ? h('span', { class: 'row am-title' }, 'Full join command', h('span', { class: 'tag' }, 'Short link unavailable'),
