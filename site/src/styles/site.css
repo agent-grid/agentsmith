@@ -121,9 +121,9 @@
 h1,
 .sl-markdown-content h2 {
   font-family: var(--as-font-display);
-  /* Condensed (wdth 75). The bundled @font-face declares no width range, so
-     the axis is set directly. */
-  font-variation-settings: 'wdth' 75;
+  /* As on the dashboard. The bundled file has a weight axis only, so the
+     width stays normal until a file with the wdth axis is bundled. */
+  font-stretch: 75%;
   font-weight: 700;
   letter-spacing: 0.005em;
 }
