@@ -229,7 +229,7 @@ func unobserve(home string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := validateObserve("", config.Observed{Root: root, Name: "unobserve"}); err != nil {
+	if err := validateObserveRoot("", root); err != nil {
 		return err
 	}
 	routed, err := adminRoute()
@@ -238,7 +238,10 @@ func unobserve(home string, args []string) error {
 	}
 	fmt.Println(unobserveNotice)
 	if routed {
-		_, err := callAdminService(adminRequest{Op: adminUnobserve, Root: root})
+		reply, err := callAdminService(adminRequest{Op: adminUnobserve, Root: root})
+		if err == nil && reply.Removed != nil {
+			fmt.Printf("observe entry removed: name %q id %d\n", printable(reply.Removed.Name), reply.Removed.ID)
+		}
 		return err
 	}
 	removed, err := applyUnobserve(home, root)

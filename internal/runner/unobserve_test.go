@@ -1,11 +1,14 @@
 package runner
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
+	"io"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -13,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
@@ -31,7 +35,7 @@ func TestUnobserveRemoval(t *testing.T) {
 				var err error
 				root, err = filepath.Rel(cwd, root)
 				if err != nil {
-					t.Fatal(err)
+					t.Skip("relative path crosses volumes")
 				}
 			case "symlink":
 				root = filepath.Join(filepath.Dir(f.root), "alias")
@@ -56,22 +60,14 @@ func TestUnobserveRemoval(t *testing.T) {
 			}
 			before, _ := config.Load(f.home)
 			info, _ := os.Stat(filepath.Join(f.home, "agent.json"))
-			// CLI normalization is shared with observe; agent validation requires clean absolute roots.
-			root, err := filepath.Abs(root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			removed, err := applyUnobserve(f.home, root)
-			if err != nil || removed != entry {
-				t.Fatalf("removed = %+v, %v", removed, err)
-			}
+			testUnobserveCLIAction(t, f, root)
 			after, err := config.Load(f.home)
 			before.Observe = before.Observe[:1]
 			if err != nil || !reflect.DeepEqual(before, after) {
 				t.Fatalf("other state changed: %v", err)
 			}
 			next, _ := os.Stat(filepath.Join(f.home, "agent.json"))
-			if next.Mode().Perm() != 0600 || !sameOwner(info, next) {
+			if (runtime.GOOS != "windows" && next.Mode().Perm() != 0600) || !sameOwner(info, next) {
 				t.Fatal("mode or owner changed")
 			}
 			if _, err := os.Stat(f.root); err != nil {
@@ -119,20 +115,31 @@ func TestAdminUnobserve(t *testing.T) {
 		b, _ := json.Marshal(adminRequest{Op: adminUnobserve, Root: root})
 		return string(b) + "\n"
 	}
+	managed := ManagedRoot(f.home, "build-2-abcd")
+	if err := config.Update(f.home, func(c *config.Config) error { c.Managed = []config.Managed{{Name: "build-2-abcd"}}; return nil }); err != nil {
+		t.Fatal(err)
+	}
 	before := f.agentJSON(t)
 	for _, tc := range []struct {
 		request string
 		admin   bool
+		want    string
+		code    int
 	}{
-		{request(seed), false},
-		{request("relative"), true},
-		{request(f.root), true},
-		{"{\"op\":\"unobserve\"}\n", true},
-		{"{\"op\":\"unobserve\",\"root\":\"x\",\"observe\":{}}\n", true},
+		{request(seed), false, errAdminNotPermitted.Error(), 1},
+		{request("relative"), true, "runner ROOT must be an absolute, clean path", 2},
+		{request(f.root), true, errObserveMissing.Error(), 1},
+		{request(managed), true, errObserveManaged.Error(), 1},
+		{"{\"op\":\"unobserve\"}\n", true, "invalid request", 1},
+		{adminRequestLine(adminRequest{Op: adminUnobserve, Root: seed, Observe: &config.Observed{}}), true, "invalid request", 1},
+		{adminRequestLine(adminRequest{Op: adminObserve, Root: seed, Observe: &config.Observed{Root: f.root, Name: "build-1"}}), true, "invalid request", 1},
+		{adminRequestLine(adminRequest{Op: adminList, Root: seed}), true, "invalid request", 1},
 	} {
-		if reply := f.serve(t, tc.request, tc.admin); reply.OK {
-			t.Fatal("invalid request accepted")
+		reply := f.serve(t, tc.request, tc.admin)
+		if reply.OK || reply.Error != tc.want || reply.Usage != (tc.code == 2) {
+			t.Fatalf("reply = %+v; want %s exit %d", reply, tc.want, tc.code)
 		}
+
 		if !bytes.Equal(before, f.agentJSON(t)) {
 			t.Fatal("refusal changed state")
 		}
@@ -145,7 +152,7 @@ func TestAdminUnobserve(t *testing.T) {
 	}()
 	reply, err := exchangeAdmin(client, adminRequest{Op: adminUnobserve, Root: seed})
 	client.Close()
-	if err != nil || !reply.OK {
+	if err != nil || !reply.OK || reply.Removed == nil || reply.Removed.Name != "seed" || reply.Removed.ID != 0 {
 		t.Fatalf("exchange = %+v, %v", reply, err)
 	}
 	if err := <-done; err != nil {
@@ -174,8 +181,19 @@ func TestUnobserveCLI(t *testing.T) {
 			t.Fatalf("invalid arguments: %v", err)
 		}
 	}
-	if err := unobserve(f.home, []string{"--help"}); !errors.Is(err, flag.ErrHelp) {
+	r, w, err := os.Pipe()
+	if err != nil {
 		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = w
+	err = unobserve(f.home, []string{"--help"})
+	os.Stdout = old
+	w.Close()
+	out, _ := io.ReadAll(r)
+	r.Close()
+	if !errors.Is(err, flag.ErrHelp) || !strings.Contains(string(out), unobserveNotice) {
+		t.Fatalf("help = %q, %v", out, err)
 	}
 }
 
@@ -192,5 +210,109 @@ func TestAdminUnobserveWriteFailure(t *testing.T) {
 	}
 	if string(f.agentJSON(t)) != "invalid" {
 		t.Fatal("failed update changed state")
+	}
+}
+
+func adminRequestLine(req adminRequest) string { b, _ := json.Marshal(req); return string(b) + "\n" }
+
+// Holding the config lock makes the output order observable without a timing race.
+func testUnobserveCLIAction(t *testing.T, f *adminFixture, root string) {
+	t.Helper()
+	lock, err := config.Lock(f.home, "config", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	stdout := os.Stdout
+	os.Stdout = w
+	defer func() { os.Stdout = stdout }()
+	var logs bytes.Buffer
+	oldLog, oldFlags := log.Writer(), log.Flags()
+	log.SetOutput(&logs)
+	log.SetFlags(0)
+	defer func() { log.SetOutput(oldLog); log.SetFlags(oldFlags) }()
+	before := f.agentJSON(t)
+	done := make(chan error, 1)
+	go func() { done <- unobserve(f.home, []string{root}) }()
+	line := make(chan string, 1)
+	go func() { text, _ := bufio.NewReader(r).ReadString('\n'); line <- text }()
+	select {
+	case text := <-line:
+		if text != unobserveNotice+"\n" {
+			t.Errorf("notice = %q", text)
+		}
+		if !bytes.Equal(before, f.agentJSON(t)) {
+			t.Error("removal preceded warning")
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("warning was not printed before locked update")
+	}
+	lock.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if logs.String() != "observe entry removed: name \"build-1\" id 1234\n" {
+		t.Fatalf("log = %q", logs.String())
+	}
+	if err := unobserve(f.home, []string{root}); cliutil.Code(err) != 1 || !errors.Is(err, errObserveMissing) {
+		t.Fatalf("repeat exit: %v", err)
+	}
+}
+
+type failedAdminReply struct{ io.Reader }
+
+func (failedAdminReply) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestAdminUnobserveLostReply(t *testing.T) {
+	f := newAdminFixture(t)
+	root := filepath.Dir(f.root)
+	request := adminRequestLine(adminRequest{Op: adminUnobserve, Root: root})
+	if err := serveAdmin(failedAdminReply{strings.NewReader(request)}, f.home, func() (bool, error) { return true, nil }, nil, func(string, ...any) {}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(f.home)
+	if err != nil || len(cfg.Observe) != 0 {
+		t.Fatal("lost reply rolled back removal")
+	}
+	reply := f.serve(t, request, true)
+	if reply.OK || reply.Usage || reply.Error != errObserveMissing.Error() {
+		t.Fatalf("retry = %+v", reply)
+	}
+}
+
+func TestUnobserveAmbiguousRoots(t *testing.T) {
+	f := newAdminFixture(t)
+	aliases := []string{filepath.Join(filepath.Dir(f.root), "alias-1"), filepath.Join(filepath.Dir(f.root), "alias-2")}
+	for _, alias := range aliases {
+		if err := os.Symlink(f.root, alias); err != nil {
+			t.Skip("symlink unavailable")
+		}
+	}
+	if err := config.Update(f.home, func(c *config.Config) error {
+		c.Observe = []config.Observed{{Root: aliases[0], Name: "first"}, {Root: aliases[1], Name: "second"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := f.agentJSON(t)
+	if _, err := applyUnobserve(f.home, f.root); !errors.Is(err, errObserveAmbiguous) {
+		t.Fatalf("ambiguous = %v", err)
+	}
+	if !bytes.Equal(before, f.agentJSON(t)) {
+		t.Fatal("ambiguous request changed state")
+	}
+	removed, err := applyUnobserve(f.home, aliases[1])
+	if err != nil || removed.Name != "second" {
+		t.Fatalf("exact = %+v, %v", removed, err)
+	}
+	cfg, err := config.Load(f.home)
+	if err != nil || len(cfg.Observe) != 1 || cfg.Observe[0].Name != "first" {
+		t.Fatal("wrong entry removed")
 	}
 }

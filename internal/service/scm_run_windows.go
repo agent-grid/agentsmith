@@ -35,7 +35,7 @@ type agentHandler struct {
 }
 
 // RunAgentService runs the agent under SCM. admin serves elevated
-// `runner observe` and `runner list` requests (SPEC.md §3.6) while it runs.
+// `runner observe`, `runner unobserve` and `runner list` requests (SPEC.md §3.6) while it runs.
 func RunAgentService(run func(context.Context, func()) error, join func(context.Context, string, bool, io.Reader) error, admin func(context.Context) error) error {
 	isService, err := svc.IsWindowsService()
 	if err != nil {
