@@ -90,7 +90,13 @@ func removeSCMInstallation(manager *mgr.Mgr, withBinary bool) error {
 		// before anything changes: no upgrade runs during uninstall, and a file
 		// that neither install nor upgrade created stops it here, not halfway.
 		binDir, err = lockRecordedBinaryDir(filepath.Dir(binary), record.BinDir)
-		if err != nil {
+		switch {
+		case scmForeignBinaryDir(err, errors.Is(accountErr, accountMissing)):
+			// Another directory took the recorded one's place after an
+			// earlier run removed it. The record does not name it, so it is
+			// neither locked nor removed: binDir stays nil.
+			fmt.Fprintf(os.Stderr, "agentsmith: note: %s\n", scmForeignBinaryDirNote(filepath.Dir(binary)))
+		case err != nil:
 			return fmt.Errorf("%w; nothing was removed", err)
 		}
 		defer binDir.close()

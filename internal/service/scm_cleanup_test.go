@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -216,4 +217,63 @@ func TestSCMFirstInstallRollsBackWhenEnrollmentFails(t *testing.T) {
 		!strings.Contains(other.Error(), "notes.txt") {
 		t.Errorf("rollback with another leftover: exit %d: %v", cliutil.Code(other), other)
 	}
+}
+
+// Found on a real machine: after an uninstall that kept its record (the
+// profile in use), an executable placed again in a new installation directory
+// made the uninstall still due refuse. That directory is not the recorded
+// one. With the recorded account already gone, uninstall leaves it alone,
+// says so, and finishes; it never removes what the record does not name. In
+// every other case a directory that cannot be locked still stops uninstall
+// before anything changes.
+func TestSCMUninstallLeavesADirectoryTheRecordDoesNotName(t *testing.T) {
+	const dir = `C:\Program Files\agentsmith`
+	foreign := fmt.Errorf("%w: %s", errSCMDirNotRecorded, dir)
+	for _, c := range []struct {
+		name        string
+		err         error
+		accountGone bool
+		want        bool
+	}{
+		{"another directory, the account already removed", foreign, true, true},
+		{"another directory, the account still there", foreign, false, false},
+		{"an upgrade is running", errors.New("an agentsmith upgrade is running; wait for it to finish"), true, false},
+		{"a directory that could not be identified", fmt.Errorf("cannot identify the directory %s: %w", dir, errors.New("access is denied")), true, false},
+		{"an entry neither install nor upgrade created", errors.New(`unowned installation directory entry "notes.txt"`), true, false},
+		{"the recorded directory", nil, true, false},
+	} {
+		if got := scmForeignBinaryDir(c.err, c.accountGone); got != c.want {
+			t.Errorf("%s: goes on without the directory = %v, want %v", c.name, got, c.want)
+		}
+	}
+	if foreign.Error() != "directory no longer matches the installation record: "+dir {
+		t.Errorf("the refusal while the account exists changed: %q", foreign)
+	}
+	note := scmForeignBinaryDirNote(dir)
+	for _, want := range []string{dir, "not the directory this installation recorded", "leaves it as it is"} {
+		if !strings.Contains(note, want) {
+			t.Errorf("note %q is missing %q", note, want)
+		}
+	}
+
+	// With the directory left alone, the rest of the uninstall is the usual
+	// one: here the run after the restart, which removes the profile and the
+	// record.
+	f := newFakeSCMCleanup()
+	var nothing *fakeBinaryDir
+	f.removeBinary = nothing.remove
+	if err := f.run(); err != nil || f.calls[len(f.calls)-1] != "record" {
+		t.Fatalf("uninstall beside a directory it leaves alone: %v, calls %v", err, f.calls)
+	}
+}
+
+// fakeBinaryDir stands in for the held installation directory: as there, a
+// nil one has nothing to remove.
+type fakeBinaryDir struct{}
+
+func (d *fakeBinaryDir) remove() error {
+	if d == nil {
+		return nil
+	}
+	return errors.New("removed a directory the record does not name")
 }

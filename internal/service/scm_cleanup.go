@@ -133,6 +133,26 @@ func (c scmCleanup) retryProfileRemoval(deadline time.Time) error {
 	}
 }
 
+// errSCMDirNotRecorded: the directory at a recorded path was opened and is
+// not the recorded one (another file ID).
+var errSCMDirNotRecorded = errors.New("directory no longer matches the installation record")
+
+// scmForeignBinaryDir reports whether uninstall goes on without the
+// installation directory. An earlier run already removed the recorded account,
+// and with it the recorded directory; what is at that path now is another
+// directory (an executable placed again, by hand or by an installer), which
+// the record does not name. Uninstall leaves it exactly as it is, says so,
+// and finishes with the profile and the record. While the account exists, a
+// directory that does not match still stops uninstall before anything changes,
+// and so does every other failure to open or lock the directory.
+func scmForeignBinaryDir(lockErr error, accountGone bool) bool {
+	return accountGone && errors.Is(lockErr, errSCMDirNotRecorded)
+}
+
+func scmForeignBinaryDirNote(dir string) string {
+	return dir + " is not the directory this installation recorded, so uninstall leaves it as it is; remove it yourself if it is not wanted"
+}
+
 // scmInstallRollsBack reports whether an install is undone: this run created
 // the installation (account, directories, record, service) and its enrollment
 // failed, so the machine would be left with an agent that reports to no

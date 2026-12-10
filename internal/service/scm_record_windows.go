@@ -339,9 +339,15 @@ func checkedServiceDir(path string, want installFileID, sid string) (windows.Han
 		return 0, err
 	}
 	got, err := scmEntryID(h, true)
-	if err != nil || got != want {
+	if err != nil {
 		windows.CloseHandle(h)
-		return 0, fmt.Errorf("directory no longer matches the installation record: %s", path)
+		return 0, fmt.Errorf("cannot identify the directory %s: %w", path, err)
+	}
+	if got != want {
+		// Read from the open handle: this is another directory, not one
+		// whose identity could not be established.
+		windows.CloseHandle(h)
+		return 0, fmt.Errorf("%w: %s", errSCMDirNotRecorded, path)
 	}
 	return h, nil
 }
