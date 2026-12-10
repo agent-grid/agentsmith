@@ -12,7 +12,12 @@
 //     of        denominator after the value: 'of 8 online'.
 //     delta     optional chip { text, tone: 'good' | 'bad' | 'neutral' }.
 //     flag      optional Node after the value (e.g. ui.flag('warn', why)).
+//     say       one plain sentence under the value saying what the number
+//               means and whether it is fine: string | Node | Array, or
+//               { text, tone: 'ok' | 'warn' | 'fail' }.
 //     sub       one short line under the value: string | Node | Array.
+//     more      detail kept behind a "Details" toggle (fold): breakdowns,
+//               percentiles, names. Same shape as sub.
 //     info      definition for an InfoTip next to the label.
 //     infoLabel the InfoTip's accessible name (default 'About <label>').
 //     meter     a gauge() or stackBar() pinned to the tile's bottom edge.
@@ -20,7 +25,13 @@
 //     href      makes the whole value a link to a filtered view; its
 //               accessible name is '<label>: <value>'.
 //
-//   statRow({ title, info, right, tiles, label })      → <section class="stat-row">
+//   fold({ key, label, body })                         → <div class="fold">
+//     A "Details" toggle with its body under it, closed by default. key
+//     keeps it open across an auto-refresh re-render (for this page load).
+//
+//   statRow({ title, info, note, right, tiles, label }) → <section class="stat-row">
+//     note      a short word after the title for what all tiles share
+//               (e.g. the 'fleet-wide' tag), said once instead of per tile.
 //     One row of four tiles that share one time scope, named by title
 //     ('Live now', 'Last 24h'). right holds the row's own control (e.g. the
 //     window picker). Tiles keep the same label/value/sub/meter positions at
@@ -33,7 +44,33 @@ function missing(v) {
   return v === null || v === undefined || v === '' || (typeof v === 'number' && !Number.isFinite(v));
 }
 
-export function statTile({ id, label, value, unit, of, delta, flag, sub, info, infoLabel, meter, href, hrefNote, title, tag } = {}) {
+// Folds the reader opened, by key: a refresh redraws the page, and what was
+// open stays open.
+const openFolds = new Set();
+
+// Whether x holds anything to draw (h() drops null, false and undefined).
+function hasContent(x) {
+  if (Array.isArray(x)) return x.some(hasContent);
+  return !(x === null || x === undefined || x === false || x === '');
+}
+
+export function fold({ key, label = 'Details', body, cls } = {}) {
+  if (!hasContent(body)) return null;
+  const open = openFolds.has(key);
+  const box = h('div', { class: ['fold-body', cls || null] }, body);
+  box.hidden = !open;
+  const btn = h('button', { type: 'button', class: 'fold-toggle', 'aria-expanded': String(open) },
+    h('span', { class: 'fold-chev', 'aria-hidden': 'true' }, '›'), label);
+  btn.addEventListener('click', () => {
+    const now = box.hidden;
+    box.hidden = !now;
+    btn.setAttribute('aria-expanded', String(now));
+    if (now) openFolds.add(key); else openFolds.delete(key);
+  });
+  return h('div', { class: 'fold' }, btn, box);
+}
+
+export function statTile({ id, label, value, unit, of, delta, flag, say, sub, more, info, infoLabel, meter, href, hrefNote, title, tag } = {}) {
   const none = missing(value);
   const valueKids = none ? [dash()] : [
     isNum(value) ? String(value) : value,
@@ -51,6 +88,9 @@ export function statTile({ id, label, value, unit, of, delta, flag, sub, info, i
     big.setAttribute('aria-label', `${label}: ${big.textContent.replace(/\s+/g, ' ').trim()}${hrefNote ? ` (${hrefNote})` : ''}`);
     if (hrefNote) big.setAttribute('title', hrefNote);
   }
+  const toned = say && typeof say === 'object' && !Array.isArray(say) && !(say instanceof Node);
+  const sayText = toned ? say.text : say;
+  const sayTone = toned ? say.tone : null;
   return h('div', { class: 'stat', title: title || null, 'data-scope': `tile:${id || label}` },
     h('div', { class: 'stat-label' }, h('span', null, label),
       info ? infoTip(info, { label: infoLabel || `About ${String(label).toLowerCase()}`, key: `tile:${id || label}` }) : null,
@@ -58,15 +98,18 @@ export function statTile({ id, label, value, unit, of, delta, flag, sub, info, i
     h('div', { class: 'stat-main' }, big,
       delta ? h('span', { class: ['stat-delta', delta.tone || 'neutral'] }, delta.text) : null,
       flag || null),
+    hasContent(say) ? h('p', { class: ['stat-say', sayTone || null] }, sayText) : null,
     h('div', { class: 'stat-sub' }, sub === undefined || sub === null ? null : sub),
+    fold({ key: `tile:${id || label}`, body: more, cls: 'stat-sub' }),
     meter ? h('div', { class: 'stat-meter' }, meter) : null);
 }
 
-export function statRow({ title, info, right, tiles, label } = {}) {
+export function statRow({ title, info, note, right, tiles, label } = {}) {
   return h('section', { class: 'stat-row', 'aria-label': label || title || null, 'data-scope': `row:${title || label || ''}` },
     title || right ? h('div', { class: 'stat-row-head' },
       title ? h('h2', null, title) : null,
       info ? infoTip(info, { label: `About ${String(title).toLowerCase()}`, key: `row:${title}` }) : null,
+      note || null,
       h('span', { class: 'spacer' }),
       right || null) : null,
     h('div', { class: 'stat-grid' }, tiles));

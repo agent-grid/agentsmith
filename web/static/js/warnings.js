@@ -158,7 +158,11 @@ function row(it, { dismissed, onDismiss, onRestore }) {
     h('span', { class: 'spacer' }),
     (it.actions || [it.action]).filter(Boolean).map(a => kit.action(a)),
     control,
-    it.detail && !dismissed ? h('div', { class: 'att-detail', 'data-scope': `${it.key}:why` }, it.detail.map(l => h('div', null, l))) : null);
+    // detail: the plain lines under the row. more: the rest (names, labels,
+    // each idle runner's reason) behind a "Why" toggle.
+    (it.detail || it.more) && !dismissed ? h('div', { class: 'att-detail', 'data-scope': `${it.key}:why` },
+      (it.detail || []).map(l => h('div', null, l)),
+      kit.fold({ key: `warn:${it.key}`, label: it.moreLabel || 'Details', body: (it.more || []).map(l => h('div', null, l)) })) : null);
 }
 
 // The Warnings section, or null with nothing active and nothing dismissed.
