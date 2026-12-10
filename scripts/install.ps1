@@ -224,6 +224,47 @@ function Get-ExistingInstallPlan([bool]$ServiceExists, [bool]$HasToken) {
     return 'upgrade'
 }
 
+# A join code (not a long token) can be checked without spending it: its join
+# link answers 200 while the code is usable, and 404 once it has expired, been
+# used or been revoked. Returns the line to print, or nothing for a usable code.
+function Get-JoinCodeRefusal([string]$Origin, [string]$Code) {
+    $request = [Net.HttpWebRequest][Net.WebRequest]::Create([Uri]"$Origin/join/$($Code.Substring(4)).ps1")
+    $request.Method = 'HEAD'
+    $request.AllowAutoRedirect = $false
+    $request.Timeout = 10000
+    if ($Origin -like 'http://*') { $request.Proxy = $null }
+    $status = 0
+    try {
+        $response = $request.GetResponse()
+        try { $status = [int]$response.StatusCode } finally { $response.Dispose() }
+    } catch {
+        $web = $_.Exception
+        while ($web -and $web -isnot [Net.WebException]) { $web = $web.InnerException }
+        if (-not $web -or -not $web.Response) { throw }
+        $status = [int]$web.Response.StatusCode
+    }
+    if ($status -eq 200) { return }
+    $line = "agentsmith: the join link was not served as a complete HTTP 200 response (HTTP $status)"
+    if ($status -eq 404) { $line += ': it may have expired, been used or been revoked' }
+    return $line
+}
+
+# After a first install that did not enroll, `service install agent` removes
+# the account, the service and the state it created. What is left is the
+# directory this script placed: the executable and the version record that
+# command wrote beside it. Anything else in there stops the removal.
+function Remove-PlacedInstall([string]$Path) {
+    try {
+        Assert-ProtectedInstallPath $Path
+        foreach ($name in @('agentsmith.exe', '.agentsmith-versions.json')) {
+            [IO.File]::Delete((Join-Path $Path $name))
+        }
+        [IO.Directory]::Delete($Path)
+    } catch {
+        $Host.UI.WriteErrorLine('agentsmith: could not remove the installation directory this run created')
+    }
+}
+
 function Quote-Argument([string]$Value) {
     # Quote for Windows CommandLineToArgvW, including trailing backslashes.
     $Value = [regex]::Replace($Value, '(\\*)"', '$1$1\"')
@@ -297,9 +338,11 @@ function Install-Agent {
         if (-not $programFiles -or ([IO.File]::GetAttributes($programFiles) -band [IO.FileAttributes]::ReparsePoint)) {
             throw 'Program Files must be a real system directory'
         }
+        $machine = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)) 'agentsmith'
         $install = Join-Path $programFiles 'agentsmith'
         $executable = Join-Path $install 'agentsmith.exe'
         $action = 'install'
+        $placed = $false
         if (Test-Path -LiteralPath $install) {
             Assert-ProtectedInstallPath $install
             Assert-ProtectedInstallPath $executable
@@ -322,6 +365,16 @@ function Install-Agent {
 
         if (-not $JoinTokenFile -and [string]::IsNullOrWhiteSpace($token)) {
             $token = Read-JoinToken
+        }
+        if ($action -eq 'install' -and $token -cmatch '\Aasc_[a-z2-7]{16}\z') {
+            # Before anything is created: a dead code would otherwise be found
+            # only at enrollment, once the account and the service exist.
+            $step = 'check the join code with the dashboard'
+            $refusal = Get-JoinCodeRefusal $origin $token
+            if ($refusal) {
+                $Host.UI.WriteErrorLine($refusal)
+                return 1
+            }
         }
         if (-not (Test-Path -LiteralPath $install)) {
             $step = 'download and verify Agent Smith'
@@ -357,10 +410,20 @@ function Install-Agent {
             Assert-ProtectedInstallPath $binary
             [IO.Directory]::Move($stage, $install)
             $stage = $null
+            $placed = $true
         }
         $step = 'enroll as the service account'
         $exitCode = Invoke-Enrollment $executable $action $origin $token
-        if ($exitCode -eq 0) { $Host.UI.WriteLine('Agent Smith is enrolled and running.') }
+        if ($exitCode -eq 0) {
+            $Host.UI.WriteLine('Agent Smith is enrolled and running.')
+        } elseif ($placed -and -not (Test-Path -LiteralPath $machine) -and
+            -not (Get-Service -Name 'agentsmith-agent' -ErrorAction SilentlyContinue)) {
+            # The failed first install was undone and left no record: the
+            # executable goes too. While a record remains, so does the
+            # executable, which the next uninstall run needs.
+            $step = 'remove the installation directory'
+            Remove-PlacedInstall $install
+        }
         return $exitCode
     } catch {
         # Exceptions from the network, process creation and token path can

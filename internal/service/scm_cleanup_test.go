@@ -164,3 +164,43 @@ func TestSCMUninstallUnreadableHiveStateTriesTheRemoval(t *testing.T) {
 		t.Fatalf("unreadable hive state: %v, calls %v, waited %v", err, f.calls, f.waited)
 	}
 }
+
+// #366: a first install whose enrollment fails is undone, and keeps the
+// enrollment's exit code. An installation that was there before the run, an
+// install without enrollment, and a machine that enrolled without its runner
+// are not.
+func TestSCMFirstInstallRollsBackWhenEnrollmentFails(t *testing.T) {
+	refused := cliutil.Errorf(cliutil.AuthRefused, "the agent could not enroll; check the dashboard connection and join token")
+	for _, c := range []struct {
+		name    string
+		created bool
+		err     error
+		want    bool
+	}{
+		{"first install, token refused", true, refused, true},
+		{"first install, dashboard unreachable", true, cliutil.Errorf(cliutil.Unreachable, "unreachable"), true},
+		{"first install, enrolled", true, nil, false},
+		{"first install, enrolled without its runner", true, ErrWindowsManagedRunnersDisabled, false},
+		{"existing installation, token refused", false, refused, false},
+	} {
+		if got := scmInstallRollsBack(c.created, c.err); got != c.want {
+			t.Errorf("%s: rolls back = %v, want %v", c.name, got, c.want)
+		}
+	}
+
+	clean := scmRolledBack(refused, nil)
+	if cliutil.Code(clean) != cliutil.AuthRefused || !strings.HasSuffix(clean.Error(), "; nothing was installed") {
+		t.Errorf("clean rollback: exit %d: %v", cliutil.Code(clean), clean)
+	}
+	f := newFakeSCMCleanup()
+	f.hiveFrees = -1
+	partial := scmRolledBack(refused, f.run())
+	if cliutil.Code(partial) != cliutil.AuthRefused {
+		t.Errorf("rollback with a busy profile: exit %d, want the enrollment's", cliutil.Code(partial))
+	}
+	for _, want := range []string{"could not enroll", "undone, except", "profile in use", "Restart Windows"} {
+		if !strings.Contains(partial.Error(), want) {
+			t.Errorf("rollback message %q is missing %q", partial, want)
+		}
+	}
+}

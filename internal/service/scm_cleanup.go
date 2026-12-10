@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -117,4 +118,24 @@ func (c scmCleanup) retryProfileRemoval(deadline time.Time) error {
 		c.wait(min(delay, remaining))
 		delay = min(2*delay, scmProfileMaxDelay)
 	}
+}
+
+// scmInstallRollsBack reports whether an install is undone: this run created
+// the installation (account, directories, record, service) and its enrollment
+// failed, so the machine would be left with an agent that reports to no
+// dashboard (#366). Enrolled without the runner the token asked for is an
+// enrolled machine. An installation that existed before this run is never
+// rolled back.
+func scmInstallRollsBack(created bool, enrollErr error) bool {
+	return created && enrollErr != nil && !errors.Is(enrollErr, ErrWindowsManagedRunnersDisabled)
+}
+
+// scmRolledBack is the result of a first install whose enrollment failed and
+// was undone: the enrollment error and its exit code, and what, if anything,
+// the rollback could not remove.
+func scmRolledBack(cause, rollback error) error {
+	if rollback == nil {
+		return fmt.Errorf("%w; nothing was installed", cause)
+	}
+	return fmt.Errorf("%w; this first install was undone, except: %v", cause, rollback)
 }

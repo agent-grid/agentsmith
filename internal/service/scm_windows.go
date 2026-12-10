@@ -299,7 +299,11 @@ func installSCMAgent(manager *mgr.Mgr, account, joinURL string, allowHTTP bool, 
 		fmt.Printf("Installed %s. Run agentsmith join to enroll it.\n", scmAgent)
 		return nil
 	}
-	return enrollAndStartSCMAgent(service, sid, joinURL, allowHTTP, token)
+	err = enrollAndStartSCMAgent(service, sid, joinURL, allowHTTP, token)
+	if scmInstallRollsBack(machineErr != nil, err) {
+		return rollbackSCMInstall(manager, err)
+	}
+	return err
 }
 
 func scmMachinePath() (string, error) {
