@@ -163,6 +163,15 @@ nav.sidebar a[aria-current='page']:focus {
 .sponsor { margin-top: 1.5rem; font-size: var(--sl-text-sm); color: var(--sl-color-gray-3); text-align: center; }
 .sponsor a { color: inherit; }
 
+/* The demo starts as a local thumbnail and loads the player on activation. */
+.demo-video { text-align: center; }
+.demo-video a { display: inline-block; max-width: 100%; border-radius: 6px; }
+.demo-video a:focus-visible { outline: 2px solid var(--as-text); outline-offset: 3px; }
+.demo-video img { display: block; max-width: 100%; height: auto; border-radius: 6px; border: 1px solid var(--as-border); }
+.demo-video br { display: none; }
+.demo-video span { display: grid; place-items: center; min-height: 44px; }
+.demo-video iframe { display: block; width: min(100%, 640px); min-height: 200px; aspect-ratio: 16 / 9; margin-inline: auto; border: 0; border-radius: 6px; }
+
 .landing-actions { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; }
 /* The splash hero leaves a tall gap above the actions that follow it. */
 .hero { padding-bottom: 1rem; }
