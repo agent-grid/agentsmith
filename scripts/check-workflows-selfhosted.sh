@@ -1,8 +1,7 @@
 #!/bin/sh
-# check-workflows-selfhosted.sh [DIR]: fail if any workflow job could run on a
-# GitHub-hosted runner, except the release and docs-site workflows. Agent
-# Smith's own CI runs on our self-hosted runners only (zero GitHub-hosted CI
-# minutes). release.yml (that exact file name) runs every job on the literal
+# check-workflows-selfhosted.sh [DIR]: enforce the runner allowlist. Ordinary
+# CI uses self-hosted runners. Release, Pages and manual benchmarks have fixed
+# selectors. release.yml (that exact file name) runs every job on the literal
 # `ubuntu-latest`, so a release never runs on a persistent runner that PR and
 # branch jobs share. pages.yml (that exact file name) does the same, so the
 # job that deploys the public docs site with a Pages token never runs on a
@@ -14,12 +13,11 @@
 # legacy agentsmith-ci selector. In ci.yml, job test uses self-hosted-ci with
 # exactly general-ci and linux, and jobs policy and release-snapshot use
 # exactly general-ci, posix and linux, so none of them can land on the macOS
-# runners that share general-ci. Only release.yml and pages.yml use
-# ubuntu-latest. GitHub matches labels case-insensitively. A reusable workflow
-# call (a job with `uses:`) is refused in every workflow: it would run on
-# whatever runner the called workflow picks.
+# runners that share general-ci. GitHub matches labels case-insensitively.
+# Reusable workflow calls (jobs with `uses:`) are refused because they route
+# through selectors in the called workflow.
 #
-# The benchmark workflows are the other exception, each that exact file and
+# The benchmark workflows have a separate allowlist, each that exact file and
 # its one runner only: bench-github-hosted.yml on ubuntu-latest,
 # bench-blacksmith-2vcpu.yml and bench-blacksmith-4vcpu.yml on their
 # Blacksmith label, bench-self-hosted.yml on the posix selector, and

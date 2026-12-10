@@ -71,8 +71,8 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      # A manual run on another branch builds but never deploys. (The job's own
-      # if: must be exactly the outsiders guard, so the branch check sits here.)
+      # A manual run on another branch builds but never deploys.
+      # The job-level if checks the PR origin. This step checks the branch.
       - id: deploy
         if: github.ref == 'refs/heads/main'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -30,7 +30,8 @@ expect() { # expect ok|fail NAME YAML
 }
 
 guard='${{ github.event_name != '\''pull_request'\'' || github.event.pull_request.head.repo.full_name == github.repository }}'
-# A guard that differs in any way fails. The earlier form that also required
+# Only the same-repo guard and its cancellation-aware form pass. The earlier
+# form that also required
 # author_association OWNER, MEMBER or COLLABORATOR is refused: GitHub reports
 # an org member with private membership as CONTRIBUTOR, so it skipped the
 # owner's own pull requests (#216).

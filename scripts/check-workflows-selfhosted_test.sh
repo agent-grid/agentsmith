@@ -68,7 +68,7 @@ expect fail mixed-second-job 'jobs:
     runs-on: [self-hosted, agentsmith-ci]
   b:
     runs-on: ubuntu-latest'
-# release.yml, and only that file name, runs on GitHub-hosted ubuntu-latest.
+# The release exception matches exactly release.yml on ubuntu-latest.
 expect ok release-hosted 'jobs:
   a:
     runs-on: ubuntu-latest' release.yml
@@ -87,7 +87,7 @@ expect fail release-hosted-macos 'jobs:
 expect fail release-hosted-expression 'jobs:
   a:
     runs-on: ${{ inputs.os }}' release.yml
-# pages.yml, and only that file name, also runs on GitHub-hosted ubuntu-latest.
+# The Pages exception matches exactly pages.yml on ubuntu-latest.
 expect ok pages-hosted 'jobs:
   build:
     runs-on: ubuntu-latest

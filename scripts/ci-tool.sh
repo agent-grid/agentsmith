@@ -1,7 +1,7 @@
 #!/bin/sh
 # ci-tool.sh TOOL DESTDIR: download a pinned CI tool for this runner,
 # check it against a SHA-256 pinned here, and unpack its binary into DESTDIR.
-# Used by the workflows, which run on our own self-hosted runners only.
+# Used by self-hosted CI and the manual benchmark workflows.
 # To bump a tool, change its version and both checksums from the release's
 # own checksums file.
 set -eu
