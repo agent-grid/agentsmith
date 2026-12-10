@@ -6,13 +6,13 @@ How fast is CI across runners, and what would it cost?
 
 We ran three workloads with Go 1.27.4 on December 10, 2026. The Agent Smith source and release configuration match commit `f6ee003`. The benchmark commits change workflow and measurement files. Hugo uses its pinned `v0.172.0` source.
 
-Cold runs start with empty Go module and build caches. Warm GitHub-hosted runs restore both from the cold seed through Actions Cache. Warm self-hosted runs keep both on disk. We aimed for five successful runs per cell. The bars show the median and the whiskers show nearest-rank p90. With five or fewer samples, p90 is the slowest observation.
+Cold runs start with empty Go module and build caches. Warm GitHub-hosted runs restore both from the cold seed through Actions Cache. Warm self-hosted runs keep both on disk. We aimed for five successful runs per cell. The bars show the median and the whiskers show nearest-rank p90. On narrow screens, scroll the charts horizontally to see every label. With five or fewer samples, p90 is the slowest observation.
 
 ### Release snapshot
 
 Every measured job ran GoReleaser's snapshot build and verified its output. Job time runs from runner start to completion, excluding queue time. On shared Azure Linux a warm build took **25 seconds** at the median. A cold build took **1 minute 48 seconds**.
 
-<picture>
+<picture data-scroll>
   <source media="(prefers-color-scheme: dark)" srcset="images/benchmarks/controlled-release.dark.svg">
   <img src="images/benchmarks/controlled-release.light.svg" alt="Release snapshot job time by runner and cache state. Warm medians were 25 seconds on shared Azure Linux and 27 seconds on GitHub-hosted Linux.">
 </picture>
@@ -34,7 +34,7 @@ The earlier chart compared different source dates, hardware and cache states. In
 
 Timed region includes cache restore where applicable and runs `CGO_ENABLED=1 go test -race -count=1 -timeout 25m ./...`. Checkout, tool setup and persistent cache seeding are outside this timer.
 
-<picture>
+<picture data-scroll>
   <source media="(prefers-color-scheme: dark)" srcset="images/benchmarks/controlled-test.dark.svg">
   <img src="images/benchmarks/controlled-test.light.svg" alt="Go race tests by runner and cache state, with median, p90 and sample count.">
 </picture>
@@ -54,7 +54,7 @@ Timed region includes cache restore where applicable and runs `CGO_ENABLED=1 go 
 
 Timed region includes cache restore where applicable and runs `CGO_ENABLED=0 go build -trimpath`. The Hugo checkout and tool setup are outside the timer. The warm build still produces a binary using cached compilation outputs.
 
-<picture>
+<picture data-scroll>
   <source media="(prefers-color-scheme: dark)" srcset="images/benchmarks/controlled-hugo.dark.svg">
   <img src="images/benchmarks/controlled-hugo.light.svg" alt="Hugo build by runner and cache state, with median, p90 and sample count.">
 </picture>
@@ -76,9 +76,11 @@ The cost column is the median cost per successful job, using full job time even 
 
 The Azure illustration allocates $160 per month to one VM by splitting the fleet's $640 list price evenly across its four rented VMs. It divides by 43,800 minutes at full utilization and charges a job for the whole VM during its slot. Credits cover current Azure charges. The already-owned Mac mini adds $0 in hardware spend per job. These estimates omit electricity and maintenance.
 
-The Azure VM's 8 vCPU and 32 GB are shared host capacity. With two to four active slots that would be roughly 2–4 vCPU and 8–16 GB per slot under equal contention. Each benchmark workflow used one self-hosted job at a time. Other CI could still use the same host. Blacksmith's probe never acquired a runner.
+The Azure VM's 8 vCPU and 32 GB are shared host capacity. With two to four active slots that would be roughly 2–4 vCPU and 8–16 GB per slot under equal contention. Each benchmark workflow used one self-hosted job at a time. Other CI could still use the same host. The Blacksmith 2-vCPU probe never acquired a runner. The 4-vCPU workflow was not run.
 
-The [manual benchmark workflows](https://github.com/agent-grid/agentsmith/tree/main/.github/workflows) upload one JSON result per successful job. Use the Actions job start and completion timestamps for full job time.
+Reproduce the 18 rows from the [88 sanitized samples](https://github.com/agent-grid/agentsmith/blob/main/docs/benchmark-samples.json) with `python3 -I scripts/bench-summary.py --samples docs/benchmark-samples.json`. This cohort selects the three pre-seeded Azure warm release jobs.
+
+The [manual benchmark workflows](https://github.com/agent-grid/agentsmith/tree/main/.github/workflows) upload one JSON result per successful job. Use the Actions job start and completion timestamps for full job time. For hosted runs, the first selected cold replicate saves its cache. A warm job requires its own workload’s seed.
 
 ## 🔖&nbsp;What CI would cost on GitHub-hosted runners
 

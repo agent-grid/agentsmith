@@ -48,10 +48,11 @@ jobs:
           cache: cold
           run: ${{ matrix.run }}
           persistent: "false"
+          seed: ${{ matrix.run == fromJSON(inputs.runs)[0] }}
 
   warm:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     needs: cold
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 30

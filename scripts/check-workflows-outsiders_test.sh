@@ -56,6 +56,16 @@ jobs:
     if: >-
       $guard
     runs-on: [self-hosted, agentsmith-ci]"
+expect ok pr-cancel-aware-guard "on: pull_request
+jobs:
+  a:
+    if: \${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-latest"
+expect fail pr-cancel-without-fork-guard 'on: pull_request
+jobs:
+  a:
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest'
 expect fail pr-unguarded 'on: pull_request
 jobs:
   a:

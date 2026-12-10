@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
-"""bench-summary.py DIR...: summarise bench-*.yml results.
+"""Summarize a published sample cohort or raw benchmark artifacts.
 
-Reads every result.json under the given directories (from
-`gh run download <run-id> -D DIR`) and prints one Markdown row per
-provider × workload × cache cell: n, median, p90 (nearest rank), the
-spread of vCPU and memory seen, and the median cost per run at the
-per-minute price given with --price provider=USD (billed minutes are
-whole minutes per job, rounded up, as GitHub and Blacksmith bill them;
-the timed region is a lower bound on the billed job).
-
+Use --samples docs/benchmark-samples.json to reproduce the published cells.
+Directory inputs (from gh run download) report the timed workload and a
+lower bound on billed cost because result.json is recorded before job exit.
 Run with python3 -I. Standard library only.
 """
 import argparse
@@ -36,42 +31,69 @@ def p90(xs):
 
 
 def fmt(s):
+    if s < 1:
+        return f"{s:.1f}s"
     s = round(s)
     return f"{s // 60}m {s % 60:02d}s" if s >= 60 else f"{s}s"
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("dirs", nargs="+")
+    ap.add_argument("dirs", nargs="*")
+    ap.add_argument("--samples", type=argparse.FileType("r"), help="sanitized cohort with full job times")
     ap.add_argument("--price", action="append", default=[],
                     help="provider=USD per minute, e.g. blacksmith-2vcpu=0.004")
     ap.add_argument("--json", action="store_true", help="print cells as JSON")
     a = ap.parse_args()
+    if bool(a.dirs) == bool(a.samples):
+        ap.error("supply artifact directories or --samples, separately")
     price = {k: float(v) for k, v in (p.split("=", 1) for p in a.price)}
     cells = {}
-    for r in load(a.dirs):
-        cells.setdefault((r["provider"], r["workload"], r["cache"]), []).append(r)
+    samples = json.load(a.samples) if a.samples else load(a.dirs)
+    if a.samples:
+        price.setdefault("github-hosted", 0.012)
+    seen = set()
+    for r in samples:
+        cell = r["provider"], r["workload"], r["cache"]
+        sample = (*cell, r["replicate"]) if a.samples else (*cell, r["run_id"], r["run"])
+        if sample in seen:
+            ap.error(f"duplicate benchmark sample: {sample}")
+        seen.add(sample)
+        cells.setdefault(cell, []).append(r)
     rows = []
     for (prov, wl, cache), rs in sorted(cells.items()):
-        secs = [r["seconds"] for r in rs]
-        med = statistics.median(secs)
+        if a.samples:
+            secs = [r["job_seconds" if wl == "release" else "workload_seconds"] for r in rs]
+            job_secs = [r["job_seconds"] for r in rs]
+            vcpu_field, ram_field = "vcpus_or_cores", "ram_gib"
+            dates = [r["date_utc"] for r in rs]
+        else:
+            secs = job_secs = [r["seconds"] for r in rs]
+            vcpu_field, ram_field = "nproc", "mem_gb"
+            dates = [r["finished_at"] for r in rs]
+
+        cost = None
+        if prov in price:
+            cost = statistics.median(math.ceil(s / 60) for s in job_secs) * price[prov]
+        elif a.samples and prov == "self-hosted":
+            cost = statistics.median(job_secs) * 160 / (43800 * 60)
+        elif a.samples and prov == "self-hosted-macos":
+            cost = 0
+
         rows.append({
             "provider": prov, "workload": wl, "cache": cache, "n": len(rs),
-            "median_s": round(med, 1), "p90_s": round(p90(secs), 1),
-            "min_s": round(min(secs), 1), "max_s": round(max(secs), 1),
-            "restore_median_s": round(statistics.median(r["restore_seconds"] for r in rs), 1),
-            "nproc": sorted({r["nproc"] for r in rs}),
-            "mem_gb": sorted({r["mem_gb"] for r in rs if r["mem_gb"]}),
-            "load_before_max": max((r["load_before"] or 0) for r in rs),
-            "cpu": sorted({r["cpu_model"] or "?" for r in rs}),
-            "cost_per_run": (round(statistics.median(math.ceil(s / 60) for s in secs) * price[prov], 4)
-                             if prov in price else None),
-            "first": min(r["finished_at"] for r in rs),
-            "last": max(r["finished_at"] for r in rs),
+            "median_s": round(statistics.median(secs), 2), "p90_s": round(p90(secs), 2),
+            "min_s": min(secs), "max_s": max(secs),
+            "nproc": sorted({r[vcpu_field] for r in rs}),
+            "mem_gb": sorted({r[ram_field] for r in rs if r[ram_field]}),
+            "cost_per_run": round(cost, 6) if cost is not None else None,
+            "first": min(dates), "last": max(dates),
         })
     if a.json:
         json.dump(rows, sys.stdout, indent=1)
         return
+    if not a.samples:
+        print("Workload time only. Cost is a lower bound on the full job.")
     print("| Provider | Workload | Cache | n | Median | p90 | vCPU | RAM GB | Cost/run |")
     print("|---|---|---|---|---|---|---|---|---|")
     for r in rows:

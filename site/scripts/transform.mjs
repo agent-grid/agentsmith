@@ -121,7 +121,10 @@ export function themedPicture(block, { base, image }) {
     image(resolved.slice('docs/'.length))
     return `${base}/${resolved.slice('docs/'.length)}`
   }
-  return `<p class="diagram"><img class="diagram-light" src="${src(light)}" alt="${escapeAttr(alt)}" loading="lazy" decoding="async" />` +
+  const frame = /^<picture\s+data-scroll>/.test(block)
+    ? 'class="diagram diagram-scroll" tabindex="0" role="region" aria-label="Scrollable chart"'
+    : 'class="diagram"'
+  return `<p ${frame}><img class="diagram-light" src="${src(light)}" alt="${escapeAttr(alt)}" loading="lazy" decoding="async" />` +
     `<img class="diagram-dark" src="${src(dark)}" alt="${escapeAttr(alt)}" loading="lazy" decoding="async" /></p>`
 }
 

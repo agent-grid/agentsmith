@@ -36,9 +36,9 @@
   <img src="docs/images/benchmarks/controlled-release.light.svg" alt="Release snapshot job time by runner and cache state. Warm medians were 25 seconds on shared Azure Linux and 27 seconds on GitHub-hosted Linux.">
 </picture>
 
-Cold and warm builds used the same sources. Azure shared its host with other CI, and the Mac mini runs macOS arm64.
+Cold and warm builds used the same sources. Azure Linux took **25 seconds warm** at the median, and GitHub-hosted Linux took **27 seconds warm**. Azure shared its host with other CI, and the Mac mini runs macOS arm64.
 
-[See the benchmark method, Go race tests and Hugo results](docs/benchmarks.md)
+[Open the full-size chart](docs/images/benchmarks/controlled-release.light.svg) · [See the benchmark method, Go race tests and Hugo results](docs/benchmarks.md)
 
 ## 🕶️ What it is
 
