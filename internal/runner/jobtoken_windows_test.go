@@ -58,12 +58,15 @@ var parentProcessRights = []accessRight{
 	{"SYNCHRONIZE", windows.SYNCHRONIZE, false},
 }
 
+// The run decides where TOKEN_DUPLICATE belongs: it is reported, not judged,
+// until a real machine has shown whether the label refuses it.
 var parentTokenRights = []accessRight{
 	{"TOKEN_QUERY", windows.TOKEN_QUERY, true},
 	{"TOKEN_QUERY_SOURCE", windows.TOKEN_QUERY_SOURCE, true},
 	{"TOKEN_ADJUST_PRIVILEGES", windows.TOKEN_ADJUST_PRIVILEGES, true},
 	{"TOKEN_ADJUST_GROUPS", windows.TOKEN_ADJUST_GROUPS, true},
 	{"TOKEN_ADJUST_DEFAULT", windows.TOKEN_ADJUST_DEFAULT, true},
+	{"TOKEN_ADJUST_SESSIONID", windows.TOKEN_ADJUST_SESSIONID, true},
 	{"WRITE_DAC", windows.WRITE_DAC, true},
 	{"WRITE_OWNER", windows.WRITE_OWNER, true},
 	{"TOKEN_DUPLICATE", windows.TOKEN_DUPLICATE, false},
@@ -101,8 +104,20 @@ func jobTokenChildReport(spec string) int {
 		}
 	}
 	report("deny-only groups include the logon SID", slices.ContainsFunc(denyOnly, func(sid string) bool { return strings.HasPrefix(sid, logonSIDPrefix) }), denyOnly)
-	err = checkJobToken(view, serviceSID(runnerHostService), jobTokenKeepsLogonSID)
+	err = checkJobToken(view, jobTokenKeepsLogonSID)
 	report("job token rules", err == nil, err)
+	// The read above went through a pseudo-handle, which skips the access
+	// check. Tools open their own token and process, so report that too.
+	var own windows.Token
+	if err = windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY, &own); err == nil {
+		own.Close()
+	}
+	report("open own token with TOKEN_QUERY", true, err)
+	self, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(os.Getpid()))
+	if err == nil {
+		windows.CloseHandle(self)
+	}
+	report("open own process by pid", true, err)
 
 	for _, right := range parentProcessRights {
 		h, err := windows.OpenProcess(right.access, false, parent)
@@ -135,11 +150,26 @@ func jobTokenChildReport(spec string) int {
 	return 0
 }
 
+// standInJobToken is for tests only: the job token of a session that is not
+// the runner host service. An administrator's session holds neither SERVICE
+// nor a per-service SID and its token carries no lockdown label, so
+// newJobToken refuses it. This leaves out that one check. The derivation and
+// the check of the derived token are the production ones.
+func standInJobToken() (windows.Token, error) {
+	return deriveJobToken(func(tokenView, string) error { return nil })
+}
+
 func TestWindowsJobToken(t *testing.T) {
 	if os.Getenv(jobTokenSwitch) != "1" {
 		t.Skip("set " + jobTokenSwitch + "=1 on a real Windows machine, in a session above Medium integrity")
 	}
-	token, err := newJobToken(serviceSID(runnerHostService))
+	if token, err := newJobToken(); err == nil {
+		token.Close()
+		t.Fatal("newJobToken derived a token in a session that is not the runner host service")
+	} else {
+		t.Logf("newJobToken in this session: %v", err)
+	}
+	token, err := standInJobToken()
 	if err != nil {
 		t.Fatalf("derive the job token: %v", err)
 	}
@@ -149,22 +179,38 @@ func TestWindowsJobToken(t *testing.T) {
 
 	// A stand-in for service lockdown (a later PR), which labels the host's
 	// token High with no-read-up and no-write-up. Without that label a
-	// Medium process may read the token of any process it can see.
+	// Medium process may read the token of any process it can see, and
+	// newJobToken refuses to derive from it.
 	var own windows.Token
-	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.WRITE_OWNER, &own); err != nil {
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.WRITE_OWNER|windows.READ_CONTROL, &own); err != nil {
 		t.Fatalf("open own token: %v", err)
 	}
 	defer own.Close()
+	label := func() string {
+		sd, err := windows.GetSecurityInfo(windows.Handle(own), windows.SE_KERNEL_OBJECT, windows.LABEL_SECURITY_INFORMATION)
+		if err != nil {
+			t.Fatalf("read own token's label: %v", err)
+		}
+		return sd.String()
+	}
+	before := label()
+	if checkRunnerHost(hostTokenView(), before, testHostSID) == nil {
+		t.Fatalf("this session's token counts as locked down before the stand-in: %s", before)
+	}
 	lockdown, err := windows.SecurityDescriptorFromString("S:(ML;;NRNW;;;HI)")
 	if err != nil {
 		t.Fatal(err)
 	}
-	label, _, err := lockdown.SACL()
+	sacl, _, err := lockdown.SACL()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := windows.SetSecurityInfo(windows.Handle(own), windows.SE_KERNEL_OBJECT, windows.LABEL_SECURITY_INFORMATION, nil, nil, nil, label); err != nil {
+	if err := windows.SetSecurityInfo(windows.Handle(own), windows.SE_KERNEL_OBJECT, windows.LABEL_SECURITY_INFORMATION, nil, nil, nil, sacl); err != nil {
 		t.Fatalf("label own token: %v", err)
+	}
+	t.Logf("own token's label: %s before, %s with the stand-in", before, label())
+	if err := checkRunnerHost(hostTokenView(), label(), testHostSID); err != nil {
+		t.Fatalf("the stand-in label is not read back as lockdown: %v", err)
 	}
 	t.Run("with the lockdown label on the parent's token", func(t *testing.T) { runJobTokenChild(t, token, true) })
 }
@@ -175,16 +221,17 @@ var procGetProcessHandleCount = windows.NewLazySystemDLL("kernel32.dll").NewProc
 // can provoke, many times over, and checks that the process ends up with no
 // more open handles: a copy left open would add one per call.
 func failedJobStarts(t *testing.T, token windows.Token) {
-	log, err := os.Create(filepath.Join(t.TempDir(), "job.log"))
-	if err != nil {
-		t.Fatal(err)
+	open := func(name string, flag int) windows.Handle {
+		f, err := os.OpenFile(name, flag, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+		return windows.Handle(f.Fd())
 	}
-	defer log.Close()
-	nul, err := os.Open(os.DevNull)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer nul.Close()
+	logPath := filepath.Join(t.TempDir(), "job.log")
+	log, logReadOnly := open(logPath, os.O_RDWR|os.O_CREATE), open(logPath, os.O_RDONLY)
+	nul, nulWriteOnly, nulReadWrite := open(os.DevNull, os.O_RDONLY), open(os.DevNull, os.O_WRONLY), open(os.DevNull, os.O_RDWR)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -196,7 +243,7 @@ func failedJobStarts(t *testing.T, token windows.Token) {
 		}
 		return n
 	}
-	nulHandle, logHandle, env := windows.Handle(nul.Fd()), windows.Handle(log.Fd()), []string{"A=B"}
+	env := []string{"A=B"}
 	const rounds = 64
 	for _, c := range []struct {
 		name     string
@@ -205,11 +252,21 @@ func failedJobStarts(t *testing.T, token windows.Token) {
 		nul, log windows.Handle
 		want     error // nil: any error
 	}{
-		{"a relative program path", filepath.Base(exe), env, nulHandle, logHandle, nil},
-		{"NUL cannot be duplicated", exe, env, 0, logHandle, windows.ERROR_INVALID_HANDLE},
-		{"the log file cannot be duplicated", exe, env, nulHandle, 0, windows.ERROR_INVALID_HANDLE},
-		{"a NUL inside the environment", exe, []string{"A=\x00"}, nulHandle, logHandle, syscall.EINVAL},
-		{"a program that does not exist", filepath.Join(t.TempDir(), "missing.exe"), env, nulHandle, logHandle, windows.ERROR_FILE_NOT_FOUND},
+		{"a relative program path", filepath.Base(exe), env, nul, log, nil},
+		// Refused as given, before anything is duplicated.
+		{"a failed open as NUL", exe, env, windows.InvalidHandle, log, errJobHandles},
+		{"a failed open as the log file", exe, env, nul, windows.InvalidHandle, errJobHandles},
+		{"this thread as the log file", exe, env, nul, ^windows.Handle(1), errJobHandles},
+		{"no handle as NUL", exe, env, 0, log, errJobHandles},
+		// The copies ask for the least access, so these cannot be duplicated:
+		// the first before any copy exists, the second with one copy held.
+		{"NUL without read access", exe, env, nulWriteOnly, log, windows.ERROR_ACCESS_DENIED},
+		{"a log file without append access", exe, env, nul, logReadOnly, windows.ERROR_ACCESS_DENIED},
+		// Both copies exist and one is not what it stands for.
+		{"a disk file as NUL", exe, env, logReadOnly, log, errJobHandles},
+		{"NUL as the log file", exe, env, nul, nulReadWrite, errJobHandles},
+		{"a NUL inside the environment", exe, []string{"A=\x00"}, nul, log, syscall.EINVAL},
+		{"a program that does not exist", filepath.Join(t.TempDir(), "missing.exe"), env, nul, log, windows.ERROR_FILE_NOT_FOUND},
 	} {
 		before := handles()
 		for range rounds {

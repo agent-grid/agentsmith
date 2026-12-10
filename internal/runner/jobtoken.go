@@ -19,6 +19,7 @@ import (
 const (
 	runnerHostService     = "agentsmith-runners"
 	serviceGroupSID       = "S-1-5-6" // SERVICE: every process a service starts holds it
+	serviceSIDPrefix      = "S-1-5-80-"
 	logonSIDPrefix        = "S-1-5-5-"
 	changeNotifyPrivilege = "SeChangeNotifyPrivilege"
 	integrityMedium       = 0x2000
@@ -62,36 +63,65 @@ func serviceSID(name string) string {
 	return sid
 }
 
-// serviceOnly reports whether a group identifies the service, not the
-// account: SERVICE, the runner host's per-service SID, and the service's
+func (g tokenGroup) logonSID() bool {
+	return g.attributes&groupLogonID == groupLogonID || strings.HasPrefix(g.sid, logonSIDPrefix)
+}
+
+// serviceOnly reports whether a group identifies a service, not the account:
+// SERVICE, every per-service SID (S-1-5-80-*, whichever service it names, so
+// that no caller has to say which one is the host's), and the service's
 // logon SID unless the fallback keeps it.
-func (g tokenGroup) serviceOnly(hostSID string, keepLogonSID bool) bool {
-	if g.attributes&groupLogonID == groupLogonID || strings.HasPrefix(g.sid, logonSIDPrefix) {
+func (g tokenGroup) serviceOnly(keepLogonSID bool) bool {
+	if g.logonSID() {
 		return !keepLogonSID
 	}
-	return g.sid == serviceGroupSID || g.sid == hostSID
+	return g.sid == serviceGroupSID || strings.HasPrefix(g.sid, serviceSIDPrefix)
 }
 
 // jobTokenDenyOnly lists the source token's groups that the job token holds
-// deny-only, so that no ACE meant for the service matches a job. The source
+// deny-only, so that no ACE meant for a service matches a job. The source
 // must be above Medium: the job token's level is strictly below it.
-func jobTokenDenyOnly(source tokenView, hostSID string, keepLogonSID bool) ([]string, error) {
+func jobTokenDenyOnly(source tokenView, keepLogonSID bool) ([]string, error) {
 	if source.integrity <= integrityMedium {
 		return nil, errors.New("job token: the source token is not above Medium integrity")
 	}
 	var deny []string
 	for _, g := range source.groups {
-		if g.serviceOnly(hostSID, keepLogonSID) {
+		if g.serviceOnly(keepLogonSID) {
 			deny = append(deny, g.sid)
 		}
 	}
 	return deny, nil
 }
 
+// checkRunnerHost refuses a source token that is not a locked-down runner
+// host's own. A service's token holds SERVICE, its per-service SID and a
+// logon SID: one without them is some other process, and deriving from it
+// would return a token on which the deny-only rule did nothing. label is the
+// mandatory label of the token object in SDDL, which must be the one service
+// lockdown sets (High, no-read-up, no-write-up): the job token is only as
+// good as that. Without it a job could open the host's token and take back
+// what the job token gave up.
+func checkRunnerHost(source tokenView, label, hostSID string) error {
+	var service, host, logon bool
+	for _, g := range source.groups {
+		service, host, logon = service || g.sid == serviceGroupSID, host || g.sid == hostSID, logon || g.logonSID()
+	}
+	if !service || !host || !logon {
+		return errors.New("job token: the source token is not the runner host service's: it lacks SERVICE, the service SID or a logon SID")
+	}
+	rights, isLabel := strings.CutPrefix(label, "S:(ML;;")
+	rights, isHigh := strings.CutSuffix(rights, ";;;HI)")
+	if !isLabel || !isHigh || (rights != "NRNW" && rights != "NWNR") {
+		return errors.New("job token: the runner host's token is not locked down: no High label with no-read-up and no-write-up")
+	}
+	return nil
+}
+
 // checkJobToken refuses a token that breaks a rule of the job token: a level
 // other than Medium, any privilege but SeChangeNotifyPrivilege, or a
 // service-only group that is still enabled.
-func checkJobToken(t tokenView, hostSID string, keepLogonSID bool) error {
+func checkJobToken(t tokenView, keepLogonSID bool) error {
 	if t.integrity != integrityMedium {
 		return fmt.Errorf("job token: integrity level %#x is not Medium", t.integrity)
 	}
@@ -101,7 +131,7 @@ func checkJobToken(t tokenView, hostSID string, keepLogonSID bool) error {
 		}
 	}
 	for _, g := range t.groups {
-		if g.serviceOnly(hostSID, keepLogonSID) && g.attributes&(groupEnabled|groupDenyOnly) != groupDenyOnly {
+		if g.serviceOnly(keepLogonSID) && g.attributes&(groupEnabled|groupDenyOnly) != groupDenyOnly {
 			return fmt.Errorf("job token: %s is not deny-only", g.sid)
 		}
 	}
@@ -126,12 +156,33 @@ type jobStdio struct {
 	inherit               []uintptr
 }
 
-// jobHandles gives a job NUL as stdin and the runner's log file as stdout
-// and stderr, and lets it inherit those two handles and nothing else.
-func jobHandles(nul, log uintptr) (jobStdio, error) {
-	const invalid = ^uintptr(0)
-	if nul == 0 || log == 0 || nul == invalid || log == invalid || nul == log {
-		return jobStdio{}, errors.New("job token: stdio needs NUL and the log file as two open handles")
+const (
+	fileTypeDisk = 1 // FILE_TYPE_DISK
+	fileTypeChar = 2 // FILE_TYPE_CHAR
+)
+
+var errJobHandles = errors.New("job token: stdio needs NUL and the log file, as two open file handles")
+
+// jobHandles judges the two handles a caller offers for a job's stdio, as
+// given and before anything is done with them. 0 is no handle. A negative
+// value is a pseudo-handle: -1 is what a failed open returns and also means
+// "this process", -2 "this thread", and duplicating one makes a real handle
+// to the host with every right, which the job would then inherit.
+func jobHandles(nul, log uintptr) error {
+	if int(nul) <= 0 || int(log) <= 0 || nul == log {
+		return errJobHandles
+	}
+	return nil
+}
+
+// jobStdioFor gives a job the copy of NUL as stdin and the copy of the log
+// file as stdout and stderr, and lets it inherit those two and nothing else.
+// The copies must be what they stand for, a character device and a disk
+// file, so that no process, thread, token or pipe is ever on the list,
+// whatever value the caller passed.
+func jobStdioFor(nul, log uintptr, nulType, logType uint32) (jobStdio, error) {
+	if err := jobHandles(nul, log); err != nil || nulType != fileTypeChar || logType != fileTypeDisk {
+		return jobStdio{}, errJobHandles
 	}
 	return jobStdio{stdin: nul, stdout: log, stderr: log, inherit: []uintptr{nul, log}}, nil
 }

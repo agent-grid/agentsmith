@@ -1,7 +1,9 @@
 package runner
 
 import (
+	"errors"
 	"io/fs"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -39,18 +41,22 @@ func TestServiceSIDMatchesWindows(t *testing.T) {
 }
 
 func TestJobTokenDenyOnlyGroups(t *testing.T) {
-	deny, err := jobTokenDenyOnly(hostTokenView(), testHostSID, false)
-	if err != nil || !slices.Equal(deny, []string{serviceGroupSID, testHostSID, testLogonSID}) {
+	// Every per-service SID goes, not only the host's: nobody has to say
+	// which one that is.
+	view := hostTokenView()
+	view.groups = append(view.groups, tokenGroup{"S-1-5-80-0", 0x7})
+	deny, err := jobTokenDenyOnly(view, false)
+	if err != nil || !slices.Equal(deny, []string{serviceGroupSID, testHostSID, testLogonSID, "S-1-5-80-0"}) {
 		t.Fatalf("deny-only groups = %v, %v", deny, err)
 	}
 	// The fallback keeps the logon SID enabled, and only that.
-	deny, err = jobTokenDenyOnly(hostTokenView(), testHostSID, true)
+	deny, err = jobTokenDenyOnly(hostTokenView(), true)
 	if err != nil || !slices.Equal(deny, []string{serviceGroupSID, testHostSID}) {
 		t.Fatalf("deny-only groups with the logon SID kept = %v, %v", deny, err)
 	}
 	// A logon SID counts by its attribute or by its form.
 	for _, g := range []tokenGroup{{"S-1-5-5-0-7", 0x7}, {"S-1-2-3", groupLogonID}} {
-		if !g.serviceOnly(testHostSID, false) || g.serviceOnly(testHostSID, true) {
+		if !g.serviceOnly(false) || g.serviceOnly(true) {
 			t.Errorf("%v is not treated as a logon SID", g)
 		}
 	}
@@ -58,8 +64,37 @@ func TestJobTokenDenyOnlyGroups(t *testing.T) {
 	for _, level := range []uint32{0x1000, 0x2000} {
 		view := hostTokenView()
 		view.integrity = level
-		if _, err := jobTokenDenyOnly(view, testHostSID, false); err == nil {
+		if _, err := jobTokenDenyOnly(view, false); err == nil {
 			t.Errorf("a source at integrity %#x was accepted", level)
+		}
+	}
+}
+
+func TestCheckRunnerHost(t *testing.T) {
+	for _, label := range []string{"S:(ML;;NRNW;;;HI)", "S:(ML;;NWNR;;;HI)"} {
+		if err := checkRunnerHost(hostTokenView(), label, testHostSID); err != nil {
+			t.Fatalf("a locked-down runner host with label %s: %v", label, err)
+		}
+	}
+	// What Windows gives a token by default is not lockdown, nor is any
+	// label below High or without both policies.
+	for _, label := range []string{"", "S:(ML;;NW;;;HI)", "S:(ML;;NR;;;HI)", "S:(ML;;NRNW;;;ME)", "S:(ML;;NRNW;;;SI)", "S:(ML;;NRNWNX;;;HI)", "S:AI(ML;;NRNW;;;HI)", "D:(A;;GA;;;WD)S:(ML;;NRNW;;;HI)", "S:(ML;;NRNW;;;HI)(ML;;NW;;;ME)"} {
+		if err := checkRunnerHost(hostTokenView(), label, testHostSID); err == nil {
+			t.Errorf("label %q accepted as lockdown", label)
+		}
+	}
+	// A token that is not the runner host service's own: an administrator's
+	// session, another service, or a wrong idea of the host's SID.
+	for missing, sid := range map[string]string{"SERVICE": serviceGroupSID, "the service SID": testHostSID, "a logon SID": testLogonSID} {
+		view := hostTokenView()
+		view.groups = slices.DeleteFunc(view.groups, func(g tokenGroup) bool { return g.sid == sid })
+		if err := checkRunnerHost(view, "S:(ML;;NRNW;;;HI)", testHostSID); err == nil {
+			t.Errorf("a source without %s was accepted", missing)
+		}
+	}
+	for _, hostSID := range []string{"", "S-1-5-80-9-9-9-9-9"} {
+		if err := checkRunnerHost(hostTokenView(), "S:(ML;;NRNW;;;HI)", hostSID); err == nil {
+			t.Errorf("host SID %q accepted for a token that does not hold it", hostSID)
 		}
 	}
 }
@@ -74,10 +109,10 @@ func TestCheckJobToken(t *testing.T) {
 			},
 		}
 	}
-	if err := checkJobToken(good(), testHostSID, false); err != nil {
+	if err := checkJobToken(good(), false); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkJobToken(tokenView{integrity: integrityMedium}, testHostSID, false); err != nil {
+	if err := checkJobToken(tokenView{integrity: integrityMedium}, false); err != nil {
 		t.Fatalf("a token with no privilege at all: %v", err)
 	}
 	for name, change := range map[string]func(*tokenView){
@@ -88,21 +123,22 @@ func TestCheckJobToken(t *testing.T) {
 		"service SID enabled":    func(v *tokenView) { v.groups[2].attributes = 0xE },
 		"logon SID enabled":      func(v *tokenView) { v.groups[3].attributes = 0xC0000007 },
 		"deny-only yet enabled":  func(v *tokenView) { v.groups[1].attributes = 0x14 },
+		"another service's SID":  func(v *tokenView) { v.groups = append(v.groups, tokenGroup{"S-1-5-80-9-9-9-9-9", 0x7}) },
 	} {
 		view := good()
 		change(&view)
-		if err := checkJobToken(view, testHostSID, false); err == nil {
+		if err := checkJobToken(view, false); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
 	// With the fallback on, an enabled logon SID is the one thing that changes.
 	view := good()
 	view.groups[3].attributes = 0xC0000007
-	if err := checkJobToken(view, testHostSID, true); err != nil {
+	if err := checkJobToken(view, true); err != nil {
 		t.Errorf("logon SID kept: %v", err)
 	}
 	view.groups[1].attributes = 0x7
-	if err := checkJobToken(view, testHostSID, true); err == nil {
+	if err := checkJobToken(view, true); err == nil {
 		t.Error("the fallback let SERVICE stay enabled")
 	}
 	if jobTokenKeepsLogonSID {
@@ -124,28 +160,53 @@ func TestIntegrityRID(t *testing.T) {
 }
 
 func TestJobHandles(t *testing.T) {
-	stdio, err := jobHandles(0x40, 0x44)
-	if err != nil || stdio.stdin != 0x40 || stdio.stdout != 0x44 || stdio.stderr != 0x44 || !slices.Equal(stdio.inherit, []uintptr{0x40, 0x44}) {
-		t.Fatalf("jobHandles = %+v, %v", stdio, err)
+	if err := jobHandles(0x40, 0x44); err != nil {
+		t.Fatal(err)
 	}
-	for _, pair := range [][2]uintptr{{0, 0x44}, {0x40, 0}, {^uintptr(0), 0x44}, {0x40, ^uintptr(0)}, {0x40, 0x40}} {
-		if _, err := jobHandles(pair[0], pair[1]); err == nil {
-			t.Errorf("jobHandles(%#x, %#x) accepted", pair[0], pair[1])
+	// As a caller passes them: no handle, and the pseudo-handles. -1 is a
+	// failed open and also "this process", -2 "this thread", -4 to -6 this
+	// process's and thread's tokens. Then the same handle twice.
+	for _, bad := range []uintptr{0, ^uintptr(0), ^uintptr(1), ^uintptr(3), ^uintptr(4), ^uintptr(5), 1 << (bits.UintSize - 1)} {
+		for _, pair := range [][2]uintptr{{bad, 0x44}, {0x40, bad}} {
+			if err := jobHandles(pair[0], pair[1]); !errors.Is(err, errJobHandles) {
+				t.Errorf("jobHandles(%#x, %#x) = %v", pair[0], pair[1], err)
+			}
 		}
+	}
+	if err := jobHandles(0x40, 0x40); !errors.Is(err, errJobHandles) {
+		t.Errorf("jobHandles with one handle for both = %v", err)
+	}
+
+	stdio, err := jobStdioFor(0x40, 0x44, fileTypeChar, fileTypeDisk)
+	if err != nil || stdio.stdin != 0x40 || stdio.stdout != 0x44 || stdio.stderr != 0x44 || !slices.Equal(stdio.inherit, []uintptr{0x40, 0x44}) {
+		t.Fatalf("jobStdioFor = %+v, %v", stdio, err)
+	}
+	// 0 is what Windows reports for a process, a thread or a token, and 3
+	// for a pipe. Neither may stand in for NUL or the log file.
+	for _, types := range [][2]uint32{{0, fileTypeDisk}, {fileTypeChar, 0}, {fileTypeDisk, fileTypeDisk}, {fileTypeChar, fileTypeChar}, {fileTypeDisk, fileTypeChar}, {3, fileTypeDisk}, {fileTypeChar, 3}} {
+		if _, err := jobStdioFor(0x40, 0x44, types[0], types[1]); !errors.Is(err, errJobHandles) {
+			t.Errorf("jobStdioFor with file types %v = %v", types, err)
+		}
+	}
+	if _, err := jobStdioFor(0x40, ^uintptr(0), fileTypeChar, fileTypeDisk); !errors.Is(err, errJobHandles) {
+		t.Errorf("jobStdioFor with a pseudo-handle = %v", err)
 	}
 }
 
 // startJobProcess holds two inheritable handle copies while it runs. They
 // stay out of every other child only because each process start in this
 // module passes a handle list: Go's own StartProcess always does, and
-// startJobProcess does. A direct CreateProcess* call anywhere else could
+// startJobProcess does. A direct call to the Windows API anywhere else could
 // pass them on, so a new one fails here until it is looked at and listed.
+// This reads the module's own source only: a dependency that starts a
+// process directly is not seen.
 func TestNoOtherDirectProcessStart(t *testing.T) {
 	root := filepath.Join("..", "..")
 	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
 		t.Fatalf("the module root is not two directories up: %v", err)
 	}
-	direct := regexp.MustCompile(`\bCreateProcess\w*\(|NewProc\("CreateProcess`)
+	const apis = `(CreateProcess|ShellExecute|WinExec|NtCreateUserProcess|RtlCreateUserProcess)`
+	direct := regexp.MustCompile(`\b` + apis + `\w*\(|NewProc\("` + apis)
 	// Each file here starts processes with an explicit handle list.
 	listed := map[string]bool{"internal/runner/jobtoken_windows.go": false}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
@@ -174,7 +235,7 @@ func TestNoOtherDirectProcessStart(t *testing.T) {
 		}
 		file = filepath.ToSlash(file)
 		if _, ok := listed[file]; !ok {
-			t.Errorf("%s calls CreateProcess* directly: give it a handle list and list it here, or go through os/exec", file)
+			t.Errorf("%s starts a process through the Windows API directly: give it a handle list and list it here, or go through os/exec", file)
 		}
 		listed[file] = true
 		return nil
@@ -184,7 +245,7 @@ func TestNoOtherDirectProcessStart(t *testing.T) {
 	}
 	for file, seen := range listed {
 		if !seen {
-			t.Errorf("%s no longer calls CreateProcess*: the scan has gone blind or the list is stale", file)
+			t.Errorf("%s no longer starts a process directly: the scan has gone blind or the list is stale", file)
 		}
 	}
 }

@@ -68,15 +68,28 @@ func readToken(t windows.Token) (tokenView, error) {
 	return view, err
 }
 
-// newJobToken derives the job token from this process's own token: no
+// newJobToken derives the job token from the runner host's own token: no
 // privilege but SeChangeNotifyPrivilege, the service-only groups deny-only,
 // and Medium integrity set on the token itself. It returns the token only
 // after reading those back from it. The caller closes it.
-func newJobToken(hostSID string) (windows.Token, error) {
+//
+// The token is only as good as the host's lockdown (SPEC §3.6, Service
+// identity and lockdown). A job runs as the host's own account, so the
+// DACLs and labels on the host's process and token are what keep it out, and
+// this refuses a process that is not the runner host service or whose token
+// does not carry the lockdown label. The rest of lockdown is the host's.
+func newJobToken() (windows.Token, error) {
+	hostSID := serviceSID(runnerHostService)
+	return deriveJobToken(func(source tokenView, label string) error { return checkRunnerHost(source, label, hostSID) })
+}
+
+// deriveJobToken is newJobToken with the test of the source token as a
+// parameter. Tests on a machine without the service pass their own.
+func deriveJobToken(checkSource func(source tokenView, label string) error) (windows.Token, error) {
 	// CreateRestrictedToken gives the new handle the access of its source:
 	// enough to set the level and to start a process, and no more.
 	var source windows.Token
-	access := uint32(windows.TOKEN_DUPLICATE | windows.TOKEN_ASSIGN_PRIMARY | windows.TOKEN_QUERY | windows.TOKEN_ADJUST_DEFAULT)
+	access := uint32(windows.TOKEN_DUPLICATE | windows.TOKEN_ASSIGN_PRIMARY | windows.TOKEN_QUERY | windows.TOKEN_ADJUST_DEFAULT | windows.READ_CONTROL)
 	if err := windows.OpenProcessToken(windows.CurrentProcess(), access, &source); err != nil {
 		return 0, err
 	}
@@ -85,7 +98,14 @@ func newJobToken(hostSID string) (windows.Token, error) {
 	if err != nil {
 		return 0, err
 	}
-	deny, err := jobTokenDenyOnly(view, hostSID, jobTokenKeepsLogonSID)
+	label, err := windows.GetSecurityInfo(windows.Handle(source), windows.SE_KERNEL_OBJECT, windows.LABEL_SECURITY_INFORMATION)
+	if err != nil {
+		return 0, err
+	}
+	if err := checkSource(view, label.String()); err != nil {
+		return 0, err
+	}
+	deny, err := jobTokenDenyOnly(view, jobTokenKeepsLogonSID)
 	if err != nil {
 		return 0, err
 	}
@@ -109,7 +129,7 @@ func newJobToken(hostSID string) (windows.Token, error) {
 		view, err = readToken(token)
 	}
 	if err == nil {
-		err = checkJobToken(view, hostSID, jobTokenKeepsLogonSID)
+		err = checkJobToken(view, jobTokenKeepsLogonSID)
 	}
 	if err != nil {
 		token.Close()
@@ -120,13 +140,19 @@ func newJobToken(hostSID string) (windows.Token, error) {
 
 // startJobProcess starts exe under the job token with NUL as stdin and the
 // log file as stdout and stderr. Those two are the only handles the process
-// inherits, whatever else in this process is inheritable. Every return
+// inherits, whatever else in this process is inheritable, and it gets them
+// with the least access: read for NUL, append for the log. Every return
 // closes the two temporary copies it made. The caller closes the returned
 // process and thread handles.
 func startJobProcess(token windows.Token, exe, commandLine string, env []string, flags uint32, nul, log windows.Handle) (windows.ProcessInformation, error) {
 	var started windows.ProcessInformation
 	if !filepath.IsAbs(exe) {
 		return started, errors.New("job token: the program to start needs an absolute path")
+	}
+	// Before anything is duplicated: DuplicateHandle turns a pseudo-handle
+	// into a real handle to this process or thread.
+	if err := jobHandles(uintptr(nul), uintptr(log)); err != nil {
+		return started, err
 	}
 	// A handle list takes inheritable handles, so for the length of this
 	// call the process holds two inheritable copies. No other process start
@@ -135,18 +161,27 @@ func startJobProcess(token windows.Token, exe, commandLine string, env []string,
 	//     list on Windows whenever it lets a child inherit anything;
 	//   - a second startJobProcess running at the same time passes its own
 	//     list, which holds its own copies only;
-	//   - nothing else in this module calls CreateProcess* directly, which
-	//     TestNoOtherDirectProcessStart checks.
+	//   - nothing else in this module starts a process through the Windows
+	//     API directly, which TestNoOtherDirectProcessStart checks. It reads
+	//     this module only, not its dependencies.
 	// syscall.ForkLock would add nothing: Go does not use it on Windows.
 	self := windows.CurrentProcess()
 	var copies [2]windows.Handle
-	for i, h := range [2]windows.Handle{nul, log} {
-		if err := windows.DuplicateHandle(self, h, self, &copies[i], 0, true, windows.DUPLICATE_SAME_ACCESS); err != nil {
+	var types [2]uint32
+	for i, source := range [2]struct {
+		handle windows.Handle
+		access uint32
+	}{
+		{nul, windows.FILE_READ_DATA | windows.FILE_READ_ATTRIBUTES | windows.SYNCHRONIZE},
+		{log, windows.FILE_APPEND_DATA | windows.FILE_READ_ATTRIBUTES | windows.SYNCHRONIZE},
+	} {
+		if err := windows.DuplicateHandle(self, source.handle, self, &copies[i], source.access, true, 0); err != nil {
 			return started, err
 		}
 		defer windows.CloseHandle(copies[i])
+		types[i], _ = windows.GetFileType(copies[i]) // 0, unknown, for anything that is not a file
 	}
-	stdio, err := jobHandles(uintptr(copies[0]), uintptr(copies[1]))
+	stdio, err := jobStdioFor(uintptr(copies[0]), uintptr(copies[1]), types[0], types[1])
 	if err != nil {
 		return started, err
 	}
