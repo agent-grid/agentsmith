@@ -688,11 +688,14 @@ export function setupChecklist(s, { onDismiss } = {}) {
   });
   return h('section', { class: 'panel setup-list', 'data-scope': 'setup', 'aria-label': 'Get started' },
     h('div', { class: 'panel-head row' }, h('h2', null, 'Get started'), h('span', { class: 'spacer', style: 'flex:1' }), dismiss),
-    h('ol', { class: 'setup-steps' }, steps.map(x => h('li', { class: x.done ? 'done' : null },
-      x.done ? lucide('check', { size: 14 }) : h('span', { class: 'setup-dot', 'aria-hidden': 'true' }),
-      ' ',
-      x.done ? h('span', { class: 'muted' }, x.text) : x === next ? h('a', { href: x.href }, h('strong', null, x.text)) : h('span', null, x.text),
-      !x.done && x.hint && x === next ? h('span', { class: 'small muted' }, ` · ${x.hint}`) : null))));
+    // Like every other Overview card, the content sits in .panel-body. Each
+    // step is a mark (check or empty dot) and one run of text, so a long hint
+    // wraps under its own label, not in a column beside it.
+    h('div', { class: 'panel-body' }, h('ol', { class: 'setup-steps' }, steps.map(x => h('li', { class: x.done ? 'done' : null },
+      h('span', { class: 'setup-mark', 'aria-hidden': 'true' }, x.done ? lucide('check', { size: 14 }) : h('span', { class: 'setup-dot' })),
+      h('span', { class: 'setup-text' },
+        x.done ? h('span', { class: 'muted' }, x.text) : x === next ? h('a', { href: x.href }, h('strong', null, x.text)) : h('span', null, x.text),
+        !x.done && x.hint && x === next ? h('span', { class: 'small muted' }, ` · ${x.hint}`) : null))))));
 }
 
 export const repoFleetHref = repo => {

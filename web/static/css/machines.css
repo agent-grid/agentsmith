@@ -177,9 +177,13 @@ tr.row-new > td { animation: row-new 4s ease-out; }
 .fleet-first { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 .fleet-status + .fleet-lines { margin: 8px 0 12px; }
 .msg.warn { color: var(--as-text); }
-.setup-list .panel-head { gap: 8px; margin-bottom: 8px; }
-.setup-list .panel-head h2 { margin: 0; }
-.setup-steps li { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+/* Get started (Overview): the list sits in .panel-body like every other card.
+   The mark is one line tall (the zero-width space), so the check or dot
+   centres on the label's first line when the text wraps. */
+.setup-steps li { display: flex; align-items: flex-start; gap: 6px; font-size: 13px; }
+.setup-mark { display: inline-flex; align-items: center; flex: none; }
+.setup-mark::before { content: "\200b"; }
+.setup-text { min-width: 0; }
 .setup-steps li.done svg { color: var(--as-pass); }
 .setup-dot { display: inline-block; width: 10px; height: 10px; margin: 2px; border: 1.5px solid var(--as-border-strong); border-radius: 50%; }
 .fleet-request { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 14px; padding: 10px 12px; border: 1px solid var(--as-border); border-radius: 6px; }
