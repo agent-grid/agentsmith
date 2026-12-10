@@ -1,51 +1,43 @@
 # Using self-hosted runners on a public repo
 
-How to point self-hosted runners at a **public** repository without letting a stranger's code onto them. This is what we did to open-source Agent Smith itself on a shared runner pool, written so you can repeat it.
+How to point self-hosted runners at a public repository without letting a stranger's code onto them.
 
-Placeholders: `ORG` (your organization), `REPO` (the public repository), `GROUP_ID` (the numeric id of the shared runner group), `acme/web` (an example private repo that shares the pool).
+Placeholders: `ORG` (your organization), `REPO` (the public repository), `GROUP_ID` (the numeric id of the shared runner group).
 
-**Agent Smith's default is private or internal repositories only.** The dashboard refuses to add managed runners to a public repo (the API answers `409 public_repo`; see [setup](setup.md#security-model)). This page is for when you deliberately attach runners to a public repo anyway, as the agentsmith repo does for its own CI. On a public repo, runners are attached by hand (`agentsmith runner add`, [agents runbook step 5](agents.md#5-add-a-runner)) or come from an org runner group that already allows public repos.
+> [!WARNING]
+> **Agent Smith's default is private or internal repositories only** ([setup](setup.md#security-model), [SECURITY.md](../SECURITY.md)). **If you can, run a public repo's CI on GitHub-hosted runners.** This page hardens the deliberate exception, and a [residual risk](#6-residual-risk-and-roadmap) remains.
 
-Three controls are required, and this page covers all three:
+The dashboard refuses to add managed runners to a public repo (`409 public_repo`). Attach them by hand (`agentsmith runner add`, [agents runbook step 5](agents.md#5-add-a-runner)) or through an org runner group that allows public repos.
+
+Three controls are required:
 
 1. A **fork guard** (`if:`) on every self-hosted job ([3.1](#31-the-same-repo-fork-guard-on-every-self-hosted-job)).
-2. **Approval for all outside contributors.** GitHub's default covers only first-time contributors ([2.2](#22-fork-pull-request-approval-all-external-contributors)).
+2. **Approval for all outside contributors**, not only first-time ones ([2.2](#22-fork-pull-request-approval-all-external-contributors)).
 3. **Never approving a fork's run** ([4](#4-the-maintainer-habit)).
 
-**If you can, run a public repo's CI on GitHub-hosted runners.** Everything below is the hardening for putting it on self-hosted runners anyway, and it still leaves a [residual risk](#6-residual-risk-and-roadmap). Agent Smith's default advice stays "private repositories only" ([setup](setup.md#security-model), [SECURITY.md](../SECURITY.md)); this page describes the deliberate exception.
-
-1. [Trust model first](#1-trust-model-first)
-2. [GitHub settings](#2-github-settings)
-3. [Workflow rules](#3-workflow-rules)
-4. [The maintainer habit](#4-the-maintainer-habit)
-5. [Optional extra lock: a workflow allowlist](#5-optional-extra-lock-a-workflow-allowlist)
-6. [Residual risk and roadmap](#6-residual-risk-and-roadmap)
-
-Setup order matters. Some settings can only be applied once the repo is public, so each one below says when it works. The order we used is in [the checklist at the end](#checklist-in-order).
+Some settings apply only once the repo is public; the order is in [the checklist at the end](#checklist-in-order).
 
 ---
 
-## 1. Trust model first
+## 🧭&nbsp;1. Trust model first
 
-Agent Smith runners run on the host, for trusted code. A job runs directly on the machine, with no VM, sandbox or container. That is deliberate: caches and toolchains stay warm between jobs.
-
-The trade-off is isolation, which is why public repos need guardrails:
+Agent Smith runners run jobs straight on the host, for trusted code:
 
 - **No sandbox.** A job is a normal process on the host.
-- **Runners persist.** Files, caches, background processes and containers survive from one job to the next. That is what keeps caches warm, and it means a bad job's leftovers reach the next one.
-- **Jobs share the agent's OS account.** A job can read and change anything that account can, including sibling runners and the agent's credential file (SPEC §4). Per-account separation is [#198](https://github.com/agent-grid/agentsmith/issues/198); fresh runners per job are [#316](https://github.com/agent-grid/agentsmith/issues/316). Neither is built.
+- **Runners persist.** Files, caches, background processes and containers survive from one job to the next.
+- **Jobs share the agent's OS account.** A job can read and change anything that account can, including sibling runners and the agent's credential file (SPEC §4).
 
-So a stranger's code must **never** reach these machines. On a shared pool they may also build your private repos, so one bad run is not limited to the public repo.
+So a stranger's code must **never** reach these machines.
 
-On a public repo anyone can fork it and open a pull request, and a fork's pull request runs the workflow files **from the fork**. That is why most of this page is GitHub settings, not YAML: the YAML is the attacker's to edit.
+A fork's pull request runs the workflow files **from the fork**. So most of this page is GitHub settings, not YAML: the YAML is the attacker's to edit.
 
-## 2. GitHub settings
+## 🔧&nbsp;2. GitHub settings
 
-Each setting: what it does, the `gh` command, and where it is in the UI. Commands are copy-paste with placeholders. Calls that change settings (`PUT`, `PATCH`, `POST`) need admin rights on the repo or org.
+Calls that change settings (`PUT`, `PATCH`, `POST`) need admin rights on the repo or org.
 
 ### 2.1 Runner group: "Allow public repositories"
 
-Runner groups refuse public repos by default. Allow it **only** on the group the public repo's CI uses, and keep it off on every other group the repo can reach (Default included, and any group with a test machine or a release runner).
+Allow it **only** on the group the public repo's CI uses. Keep it off on every other group the repo can reach: Default included, and any group with a test machine or a release runner.
 
 ```sh
 # Find the group id.
@@ -58,12 +50,12 @@ gh api -X PATCH orgs/ORG/actions/runner-groups/GROUP_ID -F allows_public_reposit
 UI: **Organization → Settings → Actions → Runner groups → the group → Allow public repositories**.
 
 - Do this **after** the repo is public and after 2.2. Until fork approval is set, a public repo can queue fork runs on the group.
-- If the group has a workflow allowlist (section 5), read its `selected_workflows` first and check it afterwards. In our rollout the PATCH cleared the list and we had to restore it.
-- Also check that **no repository-level runners** are registered on the public repo (**Repo → Settings → Actions → Runners**). Those sit outside every runner group.
+- If the group has a workflow allowlist (section 5), read `selected_workflows` first and check it afterwards: the PATCH cleared ours.
+- Check that **no repository-level runners** are registered on the public repo (**Repo → Settings → Actions → Runners**). They sit outside every runner group.
 
 ### 2.2 Fork pull request approval: all external contributors
 
-This is the one setting that holds back a fork's workflow run. Set it at the **organization and the repo**.
+The one setting that holds back a fork's workflow run. Set it at the **organization and the repo**.
 
 ```sh
 # Organization.
@@ -75,11 +67,11 @@ gh api -X PUT repos/ORG/REPO/actions/permissions/fork-pr-contributor-approval -f
 gh api repos/ORG/REPO/actions/permissions/fork-pr-contributor-approval
 ```
 
-UI: **Settings → Actions → General → Fork pull request workflows from outside collaborators → Require approval for all external contributors** (on the repo, and under the organization's own **Settings → Actions → General**).
+UI: **Settings → Actions → General → Fork pull request workflows from outside collaborators → Require approval for all external contributors**, on the repo and on the organization.
 
-- `approval_policy` is one of `first_time_contributors_new_to_github`, `first_time_contributors`, `all_external_contributors`. Only the last one is acceptable here; the other two let a repeat contributor's fork run start unapproved.
-- **In our rollout the repo-level call returned `422` ("not allowed for private repositories") while the repo was private.** Set the org level before, and the repo level **immediately after going public**. Read it back to confirm.
-- A public repo can't turn fork workflows off. Every fork pull request queues its workflows, and only this approval policy holds them.
+- Only `all_external_contributors` is acceptable. `first_time_contributors_new_to_github` and `first_time_contributors` let a repeat contributor's fork run start unapproved.
+- **While the repo was private, the repo-level call returned `422` ("not allowed for private repositories").** Set the org level before, and the repo level **immediately after going public**. Read it back.
+- A public repo can't turn fork workflows off: only this policy holds them.
 
 ### 2.3 Workflow token: read-only, can't approve pull requests
 
@@ -93,8 +85,6 @@ gh api repos/ORG/REPO/actions/permissions/workflow
 ```
 
 UI: **Settings → Actions → General → Workflow permissions → Read repository contents and packages permissions**, with **Allow GitHub Actions to create and approve pull requests** unticked.
-
-Workflows then ask for more per job with `permissions:` (section 3).
 
 ### 2.4 Private vulnerability reporting, secret scanning, push protection
 
@@ -112,15 +102,15 @@ EOF
 gh api -X PUT repos/ORG/REPO/vulnerability-alerts
 ```
 
-UI: **Settings → Advanced Security** (named **Code security** on some plans): **Private vulnerability reporting**, **Secret Protection** (secret scanning and push protection), **Dependabot alerts**.
+UI: **Settings → Advanced Security** (**Code security** on some plans): **Private vulnerability reporting**, **Secret Protection**, **Dependabot alerts**.
 
-- On a private repo these depend on your plan, so **turn them on right after the repo goes public**, where they are available for free.
-- Private vulnerability reporting is what [SECURITY.md](../SECURITY.md) tells reporters to use, so it has to be on before you announce anything.
-- Also run a secret scan over the **whole history**, every branch and pull request ref, before flipping: a public repo publishes all of it.
+- **Turn them on right after the repo goes public**, where they are free. On a private repo they depend on your plan.
+- [SECURITY.md](../SECURITY.md) sends reporters to private vulnerability reporting, so it must be on before you announce anything.
+- Before the flip, run a secret scan over the **whole history**, every branch and pull request ref.
 
 ### 2.5 A ruleset for `main`
 
-Require a pull request, require the CI checks, keep history linear and squash only.
+Require a pull request and the CI checks, keep history linear, squash only.
 
 ```sh
 gh api -X POST repos/ORG/REPO/rulesets --input - <<'EOF'
@@ -154,10 +144,10 @@ gh api -X PATCH repos/ORG/REPO -F allow_squash_merge=true -F allow_merge_commit=
 
 UI: **Settings → Rules → Rulesets → New ruleset → New branch ruleset**, target the default branch.
 
-- `context` is the **job name** of the check (`test`, `policy` in Agent Smith's `ci.yml`). Use the names your own checks report.
-- `actor_id: 5` is the built-in **Admin** repository role; drop `bypass_actors` if you want no bypass at all. Your review count is yours to choose (we use 0 for a small team and rely on the checks).
-- Rulesets are available on public repos on every plan; on private repos they depend on your plan, so this is another one to set after the flip.
-- Optionally lock any branch your CI reads workflow files from with a second ruleset, so nobody can swap them after review.
+- `context` is the check's **job name** (`test`, `policy` in Agent Smith's `ci.yml`). Use your own.
+- `actor_id: 5` is the built-in **Admin** repository role; drop `bypass_actors` for no bypass.
+- On private repos rulesets depend on your plan, so set this after the flip.
+- Optionally lock any branch your CI reads workflow files from with a second ruleset.
 
 ### 2.6 A ruleset for `v*` tags (admins only)
 
@@ -178,11 +168,11 @@ EOF
 
 UI: **Settings → Rules → Rulesets → New ruleset → New tag ruleset**, target `v*`, restrict creations, updates and deletions, and add **Admin** to the bypass list.
 
-This is the real boundary for "who can release". The `tag is on main` step in `release.yml` is a safety net against a mistaken tag, not a defence: a tag push runs the workflow file from the tagged commit, and a hostile tagger could drop that step.
+This is the real boundary for "who can release". The `tag is on main` step in `release.yml` only catches a mistaken tag: a tag push runs the workflow file from the tagged commit.
 
 ### 2.7 A `release` environment: required reviewer, deployment policy
 
-Put publishing secrets behind an environment, so a job gets them only after a named person approves and only from allowed refs.
+A job gets publishing secrets only after a named person approves, and only from allowed refs.
 
 ```sh
 # USER_ID: gh api users/LOGIN --jq .id
@@ -198,13 +188,13 @@ gh api repos/ORG/REPO/environments/release --jq '{protection_rules,deployment_br
 
 UI: **Settings → Environments → New environment → `release`**: tick **Required reviewers**, and under **Deployment branches and tags** choose **Selected branches and tags**, then add `main` (branch) and `v*` (tag).
 
-- Required reviewers on an environment may need the repo to be **public**, depending on your plan (on a private repo they need a paid plan). That is why this step comes after the flip.
-- `prevent_self_review: false` is right when the only reviewer is also the person who pushes the tags; with a second maintainer, set it `true`.
-- Secrets go in with `gh secret set NAME --env release -R ORG/REPO`, and the job that needs one gets `environment: release`. Agent Smith has none yet: its workflows use only the built-in `GITHUB_TOKEN`.
+- On a private repo, required reviewers need a paid plan, so this step comes after the flip.
+- `prevent_self_review: false` fits a sole reviewer who also pushes the tags; with a second maintainer, set it `true`.
+- Secrets go in with `gh secret set NAME --env release -R ORG/REPO`, and the job that needs one gets `environment: release`.
 
-## 3. Workflow rules
+## 🚦&nbsp;3. Workflow rules
 
-Settings are the boundary. These rules keep honest workflows from widening it, and Agent Smith's `policy` job enforces the first two on every change (`scripts/check-workflows-outsiders.sh`, with tests).
+Settings are the boundary. These rules keep honest workflows from widening it. Agent Smith's `policy` job enforces the first two (`scripts/check-workflows-outsiders.sh`).
 
 ### 3.1 The same-repo fork guard on every self-hosted job
 
@@ -220,17 +210,17 @@ jobs:
 ```
 
 - `push`, `workflow_dispatch` and `schedule` run as usual. A pull request runs only when its head repo is **this** repo.
-- Only someone with write access can push a branch here, so a same-repo head proves an insider; a stranger's pull request always comes from a fork. Dependabot's pull requests come from a branch here too.
-- We don't use `author_association`: GitHub reports an org member with private membership as `CONTRIBUTOR`, which skipped the owner's own pull requests.
-- Put it on **every** job, whatever its `runs-on` (labels, a group, an expression), reusable-workflow calls included. Agent Smith's check refuses a job without exactly this string.
-- A skipped job never asks for a runner, so it doesn't queue.
+- Only someone with write access can push a branch here; a stranger's pull request always comes from a fork. Dependabot's come from a branch here.
+- Don't use `author_association`: GitHub reports an org member with private membership as `CONTRIBUTOR`.
+- Put it on **every** job, whatever its `runs-on`, reusable-workflow calls included.
 
 This is **defence in depth, not the boundary.** See section 4.
 
 ### 3.2 Triggers: no `pull_request_target`, `workflow_run` or `issue_comment`
 
-- `pull_request_target`, `workflow_run` and `issue_comment` run in the context of your repo (with its secrets and a write token) but can be fired by outsiders. Don't use them on a repo whose jobs reach self-hosted runners. Agent Smith refuses every trigger outside its allowlist, `pull_request_review` and `workflow_call` included, to keep the rule simple.
-- Agent Smith's Policy job keeps a **trigger allowlist**: only `push`, `pull_request`, `workflow_dispatch` and `schedule`. Anything else, `workflow_call` included, fails the check. A reusable workflow (`uses:` in a job) is refused by the sibling check `check-workflows-selfhosted.sh`.
+- `pull_request_target`, `workflow_run` and `issue_comment` run with your repo's secrets and a write token, but outsiders can fire them. Don't use them on a repo whose jobs reach self-hosted runners.
+- Agent Smith allows only `push`, `pull_request`, `workflow_dispatch` and `schedule`. Anything else fails the check, `pull_request_review` and `workflow_call` included.
+- The sibling check `check-workflows-selfhosted.sh` refuses reusable workflows (`uses:` in a job).
 
 ### 3.3 Least privilege, pinned actions, no stored credentials
 
@@ -245,22 +235,36 @@ steps:
 ```
 
 - Minimal `permissions:` at the top of each workflow. Only the job that publishes gets `contents: write`.
-- Pin every `uses:` to a **full commit SHA** with the version in a comment. To make GitHub enforce it, set **`sha_pinning_required`** on the org's Actions permissions, but first check every workflow in the org already pins, or its CI breaks:
+- Pin every `uses:` to a **full commit SHA**, version in a comment. To make GitHub enforce it, set **`sha_pinning_required`**, after checking that every workflow in the org already pins:
   `gh api -X PUT orgs/ORG/actions/permissions -f enabled_repositories=all -f allowed_actions=all -F sha_pinning_required=true`
-  This call sets all three fields: read `orgs/ORG/actions/permissions` first and send the values your org already uses for `enabled_repositories` and `allowed_actions`.
-- `persist-credentials: false` on `actions/checkout`, so the git token isn't left in `.git/config` for a later step or the next job on a persistent runner.
+  The call sets all three fields: read `orgs/ORG/actions/permissions` first and send your org's current `enabled_repositories` and `allowed_actions`.
+- `persist-credentials: false` on `actions/checkout`, so the git token isn't left in `.git/config` for the next job on a persistent runner.
 
 ### 3.4 Release builds on fresh GitHub-hosted VMs
 
-`release.yml` runs every job on `ubuntu-latest`, never on a self-hosted runner. Each job gets a fresh VM, so nothing a pull request or branch job left on a persistent runner can reach a release. `check-workflows-selfhosted.sh` allows GitHub-hosted runners in that file only, and refuses them anywhere else (that part is a cost rule, not a security one). Release jobs also carry the fork guard from 3.1.
+`release.yml` runs every job on `ubuntu-latest`, a fresh VM per job, so nothing left on a persistent runner can reach a release. `check-workflows-selfhosted.sh` allows GitHub-hosted runners in that file and `pages.yml` only. Release jobs also carry the fork guard from 3.1.
 
-## 4. The maintainer habit
+## 🔒&nbsp;4. The maintainer habit
 
-**Never click "Approve and run" on a fork pull request.** A fork can edit its own copy of the workflow file, drop the `if:` guard and name any runner group or label the repo can reach. Once you approve, that edited workflow runs on your persistent machines, guard or no guard. Only the approval setting (2.2) stands between the fork and the runners, so the habit matters as much as the setting.
+> [!CAUTION]
+> **Never click "Approve and run" on a fork pull request.**
+
+A fork can edit its own workflow file, drop the `if:` guard and name any runner group or label the repo can reach. Once you approve, that workflow runs on your persistent machines. Only the approval setting (2.2) stands in between.
+
+**What happens to a fork pull request**
+
+```mermaid
+flowchart LR
+  F[Fork pull request] --> A{Run approved?}
+  A -->|No| P["Checks stay pending<br/>nothing runs"]
+  A -->|"Yes: never do this"| R["Fork's workflow runs<br/>on your runners"]
+  F --> M["Maintainer reads the diff,<br/>pushes it as a same-repo branch"]
+  M --> C[CI runs under the fork guard]
+```
 
 To get CI on an outside contribution:
 
-1. **Read the whole diff**, including `.github/`, build files, `go.mod`, scripts and test data. Anything the build compiles or runs counts, not just what looks like code.
+1. **Read the whole diff**, including `.github/`, build files, `go.mod`, scripts and test data: anything the build compiles or runs.
 2. **Push the commits to a branch in your repo**, keeping the author's commits, and open a pull request from it:
 
    ```sh
@@ -269,14 +273,14 @@ To get CI on an outside contribution:
    gh pr create -R ORG/REPO --head outside/FORK_PR_NUMBER --title "..." --body "Re-push of #FORK_PR_NUMBER after review"
    ```
 
-   CI now runs as your code, from a same-repo branch, under the normal guard. Close the original with a link.
-3. If a fork run is **ever approved by mistake**, cancel it at once (`gh run cancel RUN_ID -R ORG/REPO`, or **Actions → the run → Cancel workflow**). A job may have started before the cancel landed: treat any runner that took one as compromised. Drain it, rotate the credentials on it and rebuild it.
+   Close the original with a link.
+3. If a fork run is **ever approved by mistake**, cancel it at once (`gh run cancel RUN_ID -R ORG/REPO`, or **Actions → the run → Cancel workflow**). Treat any runner that took a job as compromised: drain it, rotate the credentials on it and rebuild it.
 
-An unapproved fork pull request just keeps **pending checks** ("Waiting for approval"). Nothing runs, and a required check stays pending, so the pull request can't merge until you re-push it. Tell contributors this in your CONTRIBUTING; see Agent Smith's [for maintainers](../CONTRIBUTING.md#for-maintainers) section for wording.
+An unapproved fork pull request shows "Waiting for approval" and can't merge until you re-push it. Say so in your CONTRIBUTING; Agent Smith's [for maintainers](../CONTRIBUTING.md#for-maintainers) section has wording.
 
-## 5. Optional extra lock: a workflow allowlist
+## 🔑&nbsp;5. Optional extra lock: a workflow allowlist
 
-A runner group can accept only named workflows. Even a fork's edited workflow then can't use the group unless the file at that ref is on the list.
+A runner group can accept only named workflows. A fork's edited workflow then can't use the group, unless the file at that ref is on the list.
 
 ```sh
 # Read what is there first.
@@ -291,43 +295,41 @@ EOF
 
 UI: **Organization → Settings → Actions → Runner groups → the group → Workflow access → Selected workflows**.
 
-Each entry is `OWNER/REPO/.github/workflows/FILE@REF`, and GitHub requires a ref, tag or full SHA.
+Each entry is `OWNER/REPO/.github/workflows/FILE@REF`; the ref is required (ref, tag or full SHA).
 
-**When it's practical**
+It suits a group that serves one project, with a few workflow files pinned to a **commit SHA** (keep that commit reachable from a branch) and changed rarely. It does not suit a shared pool whose repos call reusable workflows by local path (`./.github/...`) or change workflows often. Don't pin to `@refs/heads/main`: a pull request run's ref is `refs/pull/N/merge`, so your own pull request runs are blocked. Branch pins fail the same way for every other branch.
 
-- A few workflow files, called from a small number of repos.
-- Entries pinned to a **commit SHA** and changed rarely. Keep that commit reachable from a branch, so it isn't garbage-collected.
-- A group that serves one project.
+We don't enforce one on our shared pool. If you do, a later `PATCH` (such as 2.1) can clear `selected_workflows`: read it back.
 
-**When it isn't**
+## 🩺&nbsp;6. Residual risk and roadmap
 
-- A shared pool whose other repos call reusable workflows by local path (`./.github/...`) and change often. Every change means editing the org-level list.
-- Many workflows, or workflows you change daily.
-- Pinning to `@refs/heads/main`: a **pull request** run's ref is `refs/pull/N/merge`, so your own pull request runs won't match and are blocked. Branch pins fail the same way for every other branch.
+**One mistaken approval** still runs fork code on persistent machines that may also build private repos. Nothing inside the machine contains it: the job can read the agent's credential and sibling runners' files, and leaves what it likes for the next job.
 
-We chose **not** to enforce an allowlist on our shared pool: the upkeep wasn't worth it next to the approval setting and the maintainer habit. If you turn it on, remember a later `PATCH` (such as 2.1) can clear `selected_workflows`; read it back.
+Not built yet:
 
-## 6. Residual risk and roadmap
+- [#198](https://github.com/agent-grid/agentsmith/issues/198): a separate OS account per agent (per repo or trust level), with per-runner limits and temp dirs.
+- [#316](https://github.com/agent-grid/agentsmith/issues/316): ephemeral runners, a fresh one per job, for higher-risk lanes. No warm caches there.
 
-With all of the above, **one mistaken approval** still runs fork code on persistent machines that may also build private repos. The design gives nothing inside the machine to contain it:
+Neither builds per-job isolation (a VM).
 
-- The job runs as the agent's OS account and can read its credential and sibling runners' files.
-- The runner keeps whatever the job leaves for the next job.
+> [!NOTE]
+> A public repo's logs are public, and GitHub's "Set up job" step prints the runner name and machine name. Use neutral runner names (`build-1`) and a service account name you don't mind showing.
 
-Hardening follow-ups, none built yet:
+## 📋&nbsp;Checklist, in order
 
-- [#198](https://github.com/agent-grid/agentsmith/issues/198): a separate OS account per agent on one machine (for example per repo or trust level), with per-runner limits and temp dirs, so one trust level's jobs can't reach another's files or the agent's.
-- [#316](https://github.com/agent-grid/agentsmith/issues/316): managed ephemeral / just-in-time runners, a fresh runner in a new directory per job, so nothing carries over. This gives up the warm work directory and caches for those runners, so it suits higher-risk lanes, where a clean start per job matters more than warm caches.
-
-Isolation per job (a VM) is out of scope of #316, and neither issue builds it. If it is ever built, it would be an **opt-in lane** for untrusted work, not the default: trusted jobs keep running straight on the host.
-
-Until then, if your risk tolerance is lower than ours, keep public repos on GitHub-hosted runners.
-
-Also note that a public repo's logs are public, and GitHub's "Set up job" step prints the runner name and machine name. Give runners that serve a public repo neutral names (`build-1`) and a service account name you don't mind showing.
-
-## Checklist, in order
-
-1. **Before the flip (repo still private).** Org fork approval = all external contributors; read-only workflow token (org and repo); no repo-level runners; every group except the shared CI group refuses public repos; clean history and issue/PR text of secrets and internal names; make sure every self-hosted job has the guard.
+1. **Before the flip (repo still private).**
+   - Org fork approval = all external contributors.
+   - Read-only workflow token (org and repo).
+   - No repo-level runners.
+   - Every group except the shared CI group refuses public repos.
+   - History and issue/PR text clean of secrets and internal names.
+   - Every self-hosted job has the guard.
 2. **Make the repo public.**
-3. **Right after:** repo-level fork approval (2.2) → allow public repos on the CI group (2.1) → re-run CI on `main` and confirm the jobs land → private vulnerability reporting, secret scanning, push protection, Dependabot alerts (2.4) → rulesets (2.5, 2.6) → `release` environment (2.7).
+3. **Right after**, in this order:
+   1. Repo-level fork approval (2.2).
+   2. Allow public repos on the CI group (2.1).
+   3. Re-run CI on `main` and confirm the jobs land.
+   4. Private vulnerability reporting, secret scanning, push protection, Dependabot alerts (2.4).
+   5. Rulesets (2.5, 2.6).
+   6. `release` environment (2.7).
 4. **Forever:** the maintainer habit (section 4).

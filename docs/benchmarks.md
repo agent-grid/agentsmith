@@ -1,10 +1,10 @@
 # Benchmarks
 
-How fast is CI on self-hosted runners compared with GitHub-hosted ones? This page records what we have measured so far and how we measured it. It shows every number as observed, including the ones that aren't flattering.
+How fast is CI on self-hosted runners compared with GitHub-hosted ones, and what would it cost? Every number as observed, flattering or not.
 
-## What we've measured so far
+## 📊&nbsp;What we've measured so far
 
-These numbers come from our own CI, not from a controlled benchmark. Agent Smith records every job's queue time and run time. We picked the jobs that ran both on GitHub-hosted runners and on our own self-hosted runners.
+Numbers from our own CI, not a controlled benchmark: the jobs that ran on both GitHub-hosted and our own runners.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/benchmarks/release-snapshot-warm-vs-cold.dark.svg">
@@ -20,26 +20,24 @@ These numbers come from our own CI, not from a controlled benchmark. Agent Smith
 | `test` | Self-hosted Apple M4 | 23 | 3m 33s | 4m 09s | 2026-12-04 to 12-09 |
 | `test` | Self-hosted Linux, shared with other CI | 106 | 5m 45s | 8m 32s | 2026-12-04 to 12-09 |
 
-Run time excludes queue time. Only successful runs are counted, and re-run copies of finished jobs are left out.
+Run time excludes queue time. Successful runs only. Re-run copies are left out.
 
-**What this shows:**
+**What this shows**
 
-- **A warm cache is the big win.** A self-hosted runner keeps its Go build and module caches between jobs, while a fresh hosted VM starts with empty caches. For the release build that meant about 27 seconds instead of about 3 minutes.
-- **The test suite was not faster on self-hosted runners.** The closest runs in time, on GitHub-hosted 2 vCPU and on a self-hosted 8 vCPU VM, are close, with the VM about 13% slower at the median and 21% at p90. Our self-hosted Linux runners were slower still, likely because they share their hosts with another team's CI.
+- **A warm cache is the big win.** A self-hosted runner keeps its Go build and module caches between jobs; a fresh hosted VM starts empty. The release build took about 27 seconds instead of about 3 minutes. That is caching, not faster hardware.
+- **The test suite was not faster.** The runs closest in time are close: the self-hosted 8 vCPU VM was about 13% slower than GitHub-hosted 2 vCPU at the median, 21% at p90. Our shared Linux runners were slower still, likely from CPU contention with another team's CI on the same hosts.
 
-**Caveats:**
+**Caveats**
 
-- **Normal CI, not a controlled benchmark.** These are ordinary runs on different dates. The hosted runs come from before we moved our CI to self-hosted runners.
-- **Different commits.** The test suite grew between the hosted runs (November) and the later self-hosted runs (December). The release job also changed when it moved into our shared CI workflow.
-- **Warm cache, not hardware.** The release-build gap comes from caches that persist on self-hosted runners. It does not mean the hardware is faster.
-- **Shared hosts.** Our self-hosted Linux runners run alongside another team's CI, so their run times include contention for CPU.
+- **Not a controlled benchmark.** Ordinary runs on different dates. The hosted runs predate our move to self-hosted runners.
+- **Different commits.** The test suite grew between the hosted runs (November) and the self-hosted runs (December). The release job changed when it moved into our shared CI workflow.
 - **Queue time differs too.** Hosted runners started within seconds. Our shared self-hosted capacity sometimes queued jobs for minutes.
 
-## What CI would cost on GitHub-hosted runners
+## 🔖&nbsp;What CI would cost on GitHub-hosted runners
 
-Agent Smith records every job our runners take. We counted the minutes our own fleet ran and priced them at GitHub's published per-minute list prices. Skipped jobs and re-run copies are left out, and each job's minutes are rounded up the way GitHub bills them.
+We counted the minutes our fleet ran and priced them at GitHub's per-minute list prices. Skipped jobs and re-run copies are left out. Each job's minutes are rounded up, the way GitHub bills them.
 
-**How much CI we run.** The table shows billed minutes per day on our runners (raw runner-minutes in brackets):
+**How much CI we run.** Billed minutes per day on our runners (raw runner-minutes in brackets):
 
 | Day | Minutes |
 |---|---|
@@ -51,9 +49,25 @@ Agent Smith records every job our runners take. We counted the minutes our own f
 | 2026-12-07 | 6,096 (5,716) |
 | 2026-12-08 | 12,317 (11,495) |
 
-That is an average of 5,847 a day over the last 7 full days, and 4,159 a day over the 20.1 days of job records we have (2026-11-19 to 2026-12-09). The most recent full day ran 12,317.
+| Period | Billed minutes per day |
+|---|---|
+| Last 7 full days | 5,847 |
+| All 20.1 days of job records (2026-11-19 to 2026-12-09) | 4,159 |
+| Most recent full day | 12,317 |
 
-**Prices.** Our CI needed 4-vCPU runners on the hosted provider we used before. Our own runners land in the same range: each 8-vCPU Linux VM runs 2 to 4 runners at once, so a busy runner gets roughly 2 to 4 vCPU. So the main comparison uses GitHub's 4-core prices for Linux ($0.012 per minute) and Windows ($0.022). macOS uses its standard rate ($0.062). The 2-core prices (Linux $0.006, Windows $0.010) give a lower bound. All prices are from [GitHub's Actions runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing), checked on 2026-12-09. Each cell is rounded to the dollar on its own, so a total can differ from the sum of its parts by $1.
+**Prices.** From [GitHub's Actions runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing), checked on 2026-12-09:
+
+| Runner | Per minute | Used as |
+|---|---|---|
+| Linux, 4-core | $0.012 | main comparison |
+| Windows, 4-core | $0.022 | main comparison |
+| macOS, standard | $0.062 | macOS rate |
+| Linux, 2-core | $0.006 | lower bound |
+| Windows, 2-core | $0.010 | lower bound |
+
+Why 4-core: our CI needed 4-vCPU runners on the hosted provider we used before, and our own runners land in the same range. Each 8-vCPU Linux VM runs 2 to 4 runners at once.
+
+Each cell is rounded to the dollar on its own, so a total can differ from the sum of its parts by $1.
 
 | Per month | Cloud Linux + Windows VMs | Mac mini | Whole fleet, each OS at its rate | Whole fleet, every minute at the Linux rate |
 |---|---|---|---|---|
@@ -69,34 +83,33 @@ Before we built our fleet, we paid **over $1,000 a month** for CI on a hosted pr
 
 ### What the fleet costs
 
-Our fleet is 3 cloud Linux VMs (8 vCPU / 32 GB each), 1 cloud Windows VM (4 vCPU / 16 GB) and 1 Mac mini (M4, 10 cores, 16 GB):
+The fleet: 3 cloud Linux VMs (8 vCPU / 32 GB each), 1 cloud Windows VM (4 vCPU / 16 GB) and 1 Mac mini (M4, 10 cores, 16 GB).
 
-- **Cloud VMs: $640 a month** at list price. Startup credits pay for them today, so we spend $0 on them for now.
+- **Cloud VMs: $640 a month** at list price. Startup credits pay for them today, so we spend $0 for now.
 - **Mac mini: $0 extra.** We already owned it.
-
-Have spare hardware? Old laptops and desktops make great runners.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/benchmarks/fleet-cost-vs-hosted.dark.svg">
   <img src="images/benchmarks/fleet-cost-vs-hosted.light.svg" alt="Bar chart per machine class, per month, over the last 7 days at GitHub 4-core prices: the rented cloud Linux and Windows VMs cost $640 for minutes worth $1,325; the Mac mini we already owned adds no cost and ran minutes worth $793 at Linux 4-core rates or $4,097 at macOS rates.">
 </picture>
 
-> 💡 **Tip:** startup cloud credit programs (Azure, AWS, Google Cloud) can cover cloud VMs at first; our cloud VMs run on credits today. Owned hardware is still the better long-term deal.
+> [!TIP]
+> Startup cloud credit programs (Azure, AWS, Google Cloud) can cover cloud VMs at first. Owned hardware is still the better long-term deal: old laptops and desktops make good runners.
 
-**What this shows:**
+**What this shows**
 
-- **We pay $0 a month for CI today,** and the fleet lists at $640 a month without credits. Over the last 7 days it ran minutes worth $2,105 a month at the conservative Linux 4-core rate, and $5,422 with each OS at its own rate. Before, we paid over $1,000 a month on a hosted provider.
-- **Owning hardware gives by far the best value.** The Mac mini we already owned added no cost and ran minutes worth $793 to $4,097 a month at hosted prices.
+- **We pay $0 a month for CI today.** Over the last 7 days the fleet ran minutes worth $2,105 a month at the conservative Linux 4-core rate, and $5,422 with each OS at its own rate.
+- **Owned hardware is by far the best value.** The Mac mini ran minutes worth $793 to $4,097 a month at hosted prices.
 
-**Caveats:**
+**Caveats**
 
-- **List prices.** The figures ignore the free minutes included with GitHub plans and any discount a large customer might get.
-- **Credits run out.** Our cloud VMs are paid with startup credits today, which is why we pay $0. When the credits end, they cost their $640 list price.
-- **Two ways to price macOS minutes.** Most minutes on our Mac ran general CI jobs that could have run on Linux. The Linux-rate column prices every minute at the Linux rate. The each-OS column is an upper bound.
-- **What the costs leave out.** The Mac mini was already owned, so it counts as $0 extra. No figure includes power, network or the time spent running the machines.
-- **Two repositories.** Only the two repositories our dashboard watches are counted.
-- **Scaled to a month.** The 20-day and 7-day figures are daily averages times 30. CI load varies a lot from day to day (see the table above).
+- **List prices.** No free plan minutes, no volume discount.
+- **Credits run out.** When they end, the cloud VMs cost their $640 list price.
+- **Two ways to price macOS minutes.** Most minutes on our Mac ran general CI jobs that could have run on Linux. The Linux-rate column prices every minute at the Linux rate; the each-OS column is an upper bound.
+- **Left out.** Power, network and the time spent running the machines.
+- **Two repositories.** Only the two our dashboard watches are counted.
+- **Scaled to a month.** The 20-day and 7-day figures are daily averages times 30. CI load varies a lot from day to day.
 
-## Controlled benchmark: planned
+## 🧪&nbsp;Controlled benchmark: planned
 
-We plan a controlled benchmark: the same pinned commits of well-known open-source projects, run back to back on each runner type, cold and warm, with repeated runs and published method. We'll add the results here.
+Same pinned commits of well-known open-source projects, run back to back on each runner type, cold and warm, with repeated runs and a published method. Results will land here.
