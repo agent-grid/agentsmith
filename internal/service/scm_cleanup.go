@@ -65,24 +65,37 @@ func (c scmCleanup) run() error {
 	do("agent home", c.removeHome)
 	do("installation directory", c.removeBinary)
 
-	inUse := "Windows still has the removed service account's profile in use"
-	if c.profile != "" {
-		inUse += " (" + c.profile + ")"
-	}
+	inUse := scmProfileInUse("removed service account", c.profile)
 	switch {
 	case len(left) == 0 && !busy:
 		return c.finish()
 	case len(left) == 0:
-		// The record names the profile by SID, so it stays for the run that
-		// removes the profile.
-		return cliutil.Errorf(scmProfileBusyExit, "the agent is uninstalled, with one leftover: %s. Restart Windows, then %s: "+
-			"it removes the profile and the installation record, which is kept until then because it names that profile.", inUse, scmUninstallAgain)
+		return &cliutil.Error{Code: scmProfileBusyExit, Err: scmProfileLeft{folder: c.profile}}
 	}
 	if busy {
 		left = append(left, "service account profile ("+inUse+"; a restart of Windows frees it)")
 	}
 	left = append(left, "installation record and its parent directory")
 	return fmt.Errorf("Windows agent uninstall left %s. Resolve the reported errors, then %s.", strings.Join(left, ", "), scmUninstallAgain)
+}
+
+func scmProfileInUse(account, folder string) string {
+	inUse := "Windows still has the " + account + "'s profile in use"
+	if folder != "" {
+		inUse += " (" + folder + ")"
+	}
+	return inUse
+}
+
+// scmProfileLeft is a removal that finished except for the account's
+// profile, which Windows still has in use. The record names the profile by
+// SID, so it stays for the run that removes the profile.
+type scmProfileLeft struct{ folder string }
+
+func (e scmProfileLeft) Error() string {
+	return "the agent is uninstalled, with one leftover: " + scmProfileInUse("removed service account", e.folder) +
+		". Restart Windows, then " + scmUninstallAgain +
+		": it removes the profile and the installation record, which is kept until then because it names that profile."
 }
 
 // waitProfileUnloaded waits, until the deadline, for Windows to unload the
@@ -134,8 +147,14 @@ func scmInstallRollsBack(created bool, enrollErr error) bool {
 // was undone: the enrollment error and its exit code, and what, if anything,
 // the rollback could not remove.
 func scmRolledBack(cause, rollback error) error {
-	if rollback == nil {
+	var profile scmProfileLeft
+	switch {
+	case rollback == nil:
 		return fmt.Errorf("%w; nothing was installed", cause)
+	case errors.As(rollback, &profile):
+		return fmt.Errorf("%w; the install was undone, except that %s. Before installing again, restart Windows and run "+
+			"`agentsmith service uninstall agent` from a copy of agentsmith.exe: it removes that profile and the installation record kept for it",
+			cause, scmProfileInUse("new service account", profile.folder))
 	}
-	return fmt.Errorf("%w; this first install was undone, except: %v", cause, rollback)
+	return fmt.Errorf("%w; the install was undone, except: %v", cause, rollback)
 }

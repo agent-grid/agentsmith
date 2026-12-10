@@ -198,9 +198,22 @@ func TestSCMFirstInstallRollsBackWhenEnrollmentFails(t *testing.T) {
 	if cliutil.Code(partial) != cliutil.AuthRefused {
 		t.Errorf("rollback with a busy profile: exit %d, want the enrollment's", cliutil.Code(partial))
 	}
-	for _, want := range []string{"could not enroll", "undone, except", "profile in use", "Restart Windows"} {
+	// In install's own words: nothing here was "uninstalled".
+	for _, want := range []string{"could not enroll", "the install was undone, except that Windows still has the new service account's profile in use",
+		`C:\Users\agentsmith`, "Before installing again, restart Windows", "agentsmith service uninstall agent"} {
 		if !strings.Contains(partial.Error(), want) {
 			t.Errorf("rollback message %q is missing %q", partial, want)
 		}
+	}
+	if strings.Contains(partial.Error(), "uninstalled") || strings.Contains(partial.Error(), "once more") {
+		t.Errorf("rollback message %q reads like an uninstall", partial)
+	}
+
+	f = newFakeSCMCleanup()
+	f.homeErr = errors.New(`left service data entry "notes.txt": unexpected file owner`)
+	other := scmRolledBack(refused, f.run())
+	if cliutil.Code(other) != cliutil.AuthRefused || !strings.Contains(other.Error(), "the install was undone, except: ") ||
+		!strings.Contains(other.Error(), "notes.txt") {
+		t.Errorf("rollback with another leftover: exit %d: %v", cliutil.Code(other), other)
 	}
 }
