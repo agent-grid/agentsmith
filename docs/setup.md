@@ -260,7 +260,7 @@ The code in the link is the join token:
 - It works only for that dashboard: the script refuses `--join`, `--upgrade`, `--join-token-file`, `--allow-http` and `AGENTSMITH_JOIN_TOKEN` with exit 2.
 - "Short link off": the server's `dist/install.sh` is older than the binary. Refresh `dist/`.
 
-A reverse proxy, CDN or `tailscale serve` in front of the dashboard may log full URLs. There, use **Show full command**, which keeps the token out of the URL:
+A reverse proxy, CDN or `tailscale serve` in front of the dashboard may log full URLs. There, use the full command, which keeps the token out of the URL. The dialog shows it for a token with several uses or a lifetime over an hour, and in the "Short link off" case. For a short link, run `agentsmith server token create --short` on the dashboard's machine: it prints the code on line 1, the short command on line 2 and the full command on line 3:
 
 ```sh
 # https:// dashboard
@@ -329,7 +329,7 @@ Use Windows 11 or Windows Server 2022 or later and an elevated 64-bit Windows Po
 
 The **Windows** tab of Add machine shares the invitation with **macOS/Linux**: the same single-use code, expiry (15 minutes by default) and Revoke control. Open PowerShell with **Run as administrator** and paste the command.
 
-- **Short command** (`/join/<code>.ps1`) and **Show full command** (`/install.ps1`, token in `AGENTSMITH_JOIN_TOKEN`) work as in step 7: fetched with redirects disabled, without a proxy for plain HTTP, and run only after a complete HTTP 200.
+- **Short command** (`/join/<code>.ps1`) and **full command** (`/install.ps1`, token in `AGENTSMITH_JOIN_TOKEN`) work as in step 7: fetched with redirects disabled, without a proxy for plain HTTP, and run only after a complete HTTP 200. The dialog shows the full command in place of the short one for a token with several uses or a lifetime over an hour, and when the server's `dist/install.sh` is older than short links. For a short link, `agentsmith server token create --short --json` on the dashboard's machine returns it as `powershell_command`.
 - **On failure** it prints one line and installs nothing. The line never repeats the command, so it is safe to paste into a ticket. The lines: `Can't reach the dashboard at …` (check the network, or Tailscale), `this machine does not trust the TLS certificate of …`, `the join link was not served as a complete HTTP 200 response (HTTP 404)` (the link expired, was used or was revoked: make a new command), or `installation failed`. Constrained language mode fetches nothing: use an unrestricted elevated PowerShell.
 - **Already enrolled:** pasting again only restarts the agent service. It does not upgrade (use the Windows upgrade command Machines shows), and the code stays unused. A machine enrolled with another dashboard is left unchanged.
 - **No runner from the invitation:** with **Also create a runner** the tab shows no command. Make an invitation without a runner, then follow step 4 of the manual install below.

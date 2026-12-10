@@ -1,9 +1,9 @@
 // Add machine: a focused dialog on Machines (SPEC §7). Opening it creates a
 // short join link at once (single use, 15 minutes), shows
 // `curl -fsS … /join/<code> | sh` with Copy, and watches the code: "<name>
-// joined from <ip>". The long command sits behind "Show full command";
-// expiry, uses and runner creation behind "Options". More than one use or
-// more than an hour makes a long (asj_) token instead.
+// joined from <ip>". Expiry, uses and runner creation sit behind "Options".
+// More than one use or more than an hour makes a long (asj_) token instead,
+// and then the one command shown is the full command.
 //
 //   openAddMachine(ctx, { opener }) → the open <dialog>
 //     opener  the control focus returns to on close
@@ -360,8 +360,7 @@ export function openAddMachine(ctx, { opener } = {}) {
   return d;
 }
 
-// The command with Copy and the one usage line; the long form behind
-// "Show full command" when there is a short one.
+// The command with Copy and the one usage line, per platform tab.
 function commandBox(res, req, platform, onSelect, isInactive) {
   const panel = h('div', { role: 'tabpanel', id: 'am-platform-panel' });
   const tabs = ['macOS/Linux', 'Windows'].map((label, index) => {
@@ -411,13 +410,12 @@ export function platformCommandBox(res, req, windows) {
     };
     return h('p', { class: 'muted', role: 'status' }, reasons[res.windows] || 'Windows installation is unavailable on this dashboard. Update the server and refresh dist with this release’s files.');
   }
-  const command = windows ? res.powershell_command : res.command;
-  const short = windows ? res.powershell_short_command : res.short_command;
-  const main = short || command;
-  const full = short
-    ? h('details', { class: 'facts am-full' }, h('summary', null, 'Show full command'),
-      kit.commandBox({ text: command, label: 'Copy the full command' }))
-    : null;
+  // One command only: the short link, or the full command when the
+  // invitation has no short link (a long token, or the installer fallback).
+  // The full command of a short invitation is on the CLI:
+  // `agentsmith server token create --short` prints the macOS/Linux one on
+  // line 3, and `--json` returns the Windows one as `powershell_command`.
+  const main = windows ? res.powershell_short_command || res.powershell_command : res.short_command || res.command;
   const title = windows ? 'Run in an elevated Windows PowerShell (Run as administrator)' : res.fallback
     ? h('span', { class: 'row am-title' }, 'Full join command', h('span', { class: 'tag' }, 'Short link unavailable'),
       kit.infoTip(['The server\'s dist/install.sh is older than this agentsmith, so a short link would not work.',
@@ -429,8 +427,7 @@ export function platformCommandBox(res, req, windows) {
     h('div', { class: 'small muted am-line' }, usageLine(req.uses || 1, req.ttl_minutes || DEFAULT_TTL)),
     // The visible start of the PowerShell line is the same for every
     // invitation, so say what the whole line does.
-    windows ? h('div', { class: 'small muted am-line' }, 'Downloads the installer from this dashboard and runs it only after a complete download.') : null,
-    full);
+    windows ? h('div', { class: 'small muted am-line' }, 'Downloads the installer from this dashboard and runs it only after a complete download.') : null);
 }
 
 // The tailnet steps, by platform, for the info button beside the address.
