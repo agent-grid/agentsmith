@@ -115,8 +115,8 @@ runs:
     - name: start clock
       shell: bash
       run: |
-        date +%s.%N > "$RUNNER_TEMP/bench-t0"
-        cut -d' ' -f1 /proc/loadavg > "$RUNNER_TEMP/bench-load0" 2>/dev/null || echo null > "$RUNNER_TEMP/bench-load0"
+        python3 -c "import time; print(time.time())" > "$RUNNER_TEMP/bench-t0"
+        { cut -d" " -f1 /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg 2>/dev/null | tr -d "{}" | cut -d" " -f2 || echo null; } > "$RUNNER_TEMP/bench-load0"
 
     - name: restore cache
       id: restore
@@ -134,10 +134,10 @@ runs:
       env:
         WORKLOAD: ${{ inputs.workload }}
       run: |
-        date +%s.%N > "$RUNNER_TEMP/bench-t1"
+        python3 -c "import time; print(time.time())" > "$RUNNER_TEMP/bench-t1"
         bash "$RUNNER_TEMP/bench-workload.sh"
-        date +%s.%N > "$RUNNER_TEMP/bench-t2"
-        cut -d' ' -f1 /proc/loadavg > "$RUNNER_TEMP/bench-load1" 2>/dev/null || echo null > "$RUNNER_TEMP/bench-load1"
+        python3 -c "import time; print(time.time())" > "$RUNNER_TEMP/bench-t2"
+        { cut -d" " -f1 /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg 2>/dev/null | tr -d "{}" | cut -d" " -f2 || echo null; } > "$RUNNER_TEMP/bench-load1"
 
     - name: record
       shell: bash
@@ -157,21 +157,26 @@ runs:
         def load(n):
             v = open(os.path.join(os.environ["RUNNER_TEMP"], n)).read().strip()
             return None if v == "null" else float(v)
+        import subprocess
+        def sysctl(k):
+            try:
+                return subprocess.run(["sysctl", "-n", k], capture_output=True, text=True).stdout.strip() or None
+            except OSError:
+                return None
         mem_kb = None
+        cpu = None
         try:
             for line in open("/proc/meminfo"):
                 if line.startswith("MemTotal:"):
                     mem_kb = int(line.split()[1])
-        except OSError:
-            pass
-        cpu = None
-        try:
             for line in open("/proc/cpuinfo"):
                 if line.startswith("model name"):
                     cpu = line.split(":", 1)[1].strip()
                     break
         except OSError:
-            pass
+            m = sysctl("hw.memsize")
+            mem_kb = int(m) // 1024 if m else None
+            cpu = sysctl("machdep.cpu.brand_string")
         t0, t1, t2 = t("bench-t0"), t("bench-t1"), t("bench-t2")
         r = {
             "provider": os.environ["PROVIDER"],
@@ -183,7 +188,7 @@ runs:
             "workload_seconds": round(t2 - t1, 2),
             "cache_hit": os.environ.get("CACHE_HIT") or None,
             "nproc": os.cpu_count(),
-            "sched_cpus": len(os.sched_getaffinity(0)),
+            "sched_cpus": len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
             "mem_gb": round(mem_kb / 1048576, 1) if mem_kb else None,
             "cpu_model": cpu,
             "load_before": load("bench-load0"),

@@ -22,7 +22,8 @@
 # The benchmark workflows are the other exception, each that exact file and
 # its one runner only: bench-github-hosted.yml on ubuntu-latest,
 # bench-blacksmith-2vcpu.yml and bench-blacksmith-4vcpu.yml on their
-# Blacksmith label, and bench-self-hosted.yml on the posix selector. They run
+# Blacksmith label, bench-self-hosted.yml on the posix selector, and
+# bench-self-hosted-macos.yml on self-hosted-ci with general-ci, macos, arm64. They run
 # on workflow_dispatch and pushes to the bench-run branch only
 # (docs/benchmarks.md, "Controlled benchmark").
 #
@@ -75,6 +76,10 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 						($general_test and $count == 2
 							and ($labels | any_c(. == "general-ci"))
 							and ($labels | any_c(. == "linux")))
+						or (strenv(WORKFLOW_FILE) == "bench-self-hosted-macos.yml" and $count == 3
+							and ($labels | any_c(. == "general-ci"))
+							and ($labels | any_c(. == "macos"))
+							and ($labels | any_c(. == "arm64")))
 						or ($posix_job and $count == 3
 							and ($labels | any_c(. == "general-ci"))
 							and ($labels | any_c(. == "posix"))

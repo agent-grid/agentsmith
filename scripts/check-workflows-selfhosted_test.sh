@@ -338,6 +338,10 @@ expect ok bench-blacksmith-4 'jobs: {a: {runs-on: blacksmith-4vcpu-ubuntu-2404}}
 expect fail bench-blacksmith-elsewhere 'jobs: {a: {runs-on: blacksmith-4vcpu-ubuntu-2404}}' ci.yml
 expect fail bench-other-file 'jobs: {a: {runs-on: ubuntu-latest}}' bench-other.yml
 expect ok bench-self-hosted "jobs: {cold: {runs-on: $posix_selector}}" bench-self-hosted.yml
+expect ok bench-macos 'jobs: {a: {runs-on: {group: self-hosted-ci, labels: [general-ci, macos, arm64]}}}' bench-self-hosted-macos.yml
+expect fail bench-macos-elsewhere 'jobs: {a: {runs-on: {group: self-hosted-ci, labels: [general-ci, macos, arm64]}}}' ci.yml
+expect fail bench-macos-extra 'jobs: {a: {runs-on: {group: self-hosted-ci, labels: [general-ci, macos, arm64, x]}}}' bench-self-hosted-macos.yml
+expect fail bench-macos-ubuntu 'jobs: {a: {runs-on: ubuntu-latest}}' bench-self-hosted-macos.yml
 expect fail bench-self-hosted-ubuntu 'jobs: {a: {runs-on: ubuntu-latest}}' bench-self-hosted.yml
 
 # The repo's own workflows must pass.
