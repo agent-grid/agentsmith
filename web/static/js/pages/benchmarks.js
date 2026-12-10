@@ -1,8 +1,7 @@
 // Benchmarks: the same job on different fleet machines and on providers
-// outside the fleet (SPEC.md §3.1.1), median duration and queue time side by
-// side.
-// The picker sits above the matrix; the comparison method, 90th percentile
-// and run counts sit behind InfoTips.
+// outside the fleet (SPEC.md §3.1.1), median duration side by side.
+// The picker sits above the matrix; the comparison method, 90th percentile,
+// median queue time and run counts sit behind InfoTips.
 import { h, fmtDur, fmtPct, fmtNum, isNum, osLabel } from '../dom.js';
 import { api } from '../api.js';
 import * as ui from '../ui.js';
@@ -49,7 +48,7 @@ function pageTitle() {
     h('h1', null, 'Benchmarks'),
     h('span', { class: 'tag' }, 'Successful runs'),
     kit.infoTip([
-      'Each cell is the median duration of one job on one fleet machine or one provider outside the fleet, with its median queue time.',
+      'Each cell is the median duration of one job on one fleet machine or one provider outside the fleet. Its details hold the 90th percentile, run count and median queue time.',
       `Duration counts successful runs only, and a column needs at least ${MIN_RUNS} of them for a cell. Queue time counts every run.`,
       'Runs differ in commit and cache state, so compare medians over many runs, not single jobs.',
     ], { label: 'How runners are compared', key: 'bench:method' }));
@@ -110,7 +109,6 @@ function cell(r, m) {
   ]), { label: `${r.job} on ${m.display_name}: details`, key: `bench:${r.job}:${m.id}` });
   return h('td', { class: ['num', fastest ? 'fastest' : null] },
     h('span', { class: 'bench-cell' }, h('span', { class: 'bench-p50' }, fmtDur(c.p50_s)),
-      h('span', { class: 'bench-queue muted small', title: 'Median queue time' }, `queue ${isNum(c.queue_p50_s) ? fmtDur(c.queue_p50_s) : '–'}`),
       badge, tip));
 }
 
@@ -142,7 +140,7 @@ export function view(ctx, b) {
 
   const machines = b.machines || [];
   const rows = b.rows || [];
-  const head = h('div', { class: 'panel-head' }, h('h2', null, 'Median duration and queue time by runner'));
+  const head = h('div', { class: 'panel-head' }, h('h2', null, 'Median duration by runner'));
   if (!rows.length || !machines.length) {
     main.appendChild(h('section', { class: 'panel' }, head, kit.emptyState({
       text: `Need ${MIN_RUNS} successful runs per machine or provider.`, inline: true,

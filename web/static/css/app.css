@@ -122,9 +122,9 @@ table.t a:hover, .crumbs a:hover { color: var(--as-link); border-bottom-color: v
 .att-shape.offline { color: var(--as-offline); }
 .att-shape.queued { color: var(--as-queued); }
 .att-shape.warn { color: var(--as-warn); }
-.att-what { display: inline-flex; align-items: center; gap: 4px; }
+.att-what { display: inline-flex; align-items: center; gap: 4px; font-size: 14px; }
 .att-what strong { font-weight: 600; }
-.att-meta { color: var(--as-text-muted); font-family: var(--as-font-mono); font-size: 12px; }
+.att-meta { color: var(--as-text-muted); font-family: var(--as-font-mono); font-size: 13px; }
 .attention .btn { padding: 3px 10px; }
 .page-head .sync { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
 .page-head .sync .word { color: var(--as-text-muted); }
@@ -246,7 +246,7 @@ table.t .pbar { width: 44px; }
 .swatch.cant { background: repeating-linear-gradient(-45deg, var(--as-queued) 0 1.5px, var(--as-chart-online) 1.5px 4px); border: 1px solid var(--as-border-strong); }
 .swatch.waiting { background: var(--as-queued); }
 .swatch.nodata { background: repeating-linear-gradient(45deg, color-mix(in srgb, var(--as-muted) 55%, transparent) 0 1.5px, var(--as-sunken) 1.5px 4px); border: 1px solid var(--as-border); }
-.chart-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 8px; color: var(--as-text-muted); font-size: 12px; }
+.chart-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 8px; color: var(--as-text-muted); font-size: 13px; }
 .chart-summary .mono { color: var(--as-text); }
 .chart-summary .sep { color: var(--as-text-faint); }
 @media (forced-colors: active) {
@@ -411,7 +411,6 @@ tr.cap-fleet .cap-pool strong { font-weight: 600; }
 .bench-pick select { min-width: 240px; }
 .bench-cell { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .bench-p50 { font-family: var(--as-font-mono); font-variant-numeric: tabular-nums; font-size: 13.5px; font-weight: 500; }
-.bench-queue { font-family: var(--as-font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .bench-badge {
   font-family: var(--as-font-mono); font-size: 10.5px; color: var(--as-text-muted);
   border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); padding: 0 4px; line-height: 16px;
@@ -471,7 +470,7 @@ span.warnings-toggle { cursor: default; color: var(--as-text-muted); }
 button.warnings-toggle:hover { background: var(--as-surface-2); }
 .warnings-toggle .chev { display: inline-flex; color: var(--as-text-muted); transition: transform .12s ease; }
 .warnings-toggle .chev.open { transform: rotate(90deg); }
-.warnings-sum { color: var(--as-text-muted); font-size: 12px; }
+.warnings-sum { color: var(--as-text-muted); font-size: 13px; }
 .warnings-rows { border-top: 1px solid var(--as-border); }
 .warnings .btn.warn-dismiss { width: 28px; height: 28px; padding: 4px; }
 .warnings-dismissed { border-top: 1px dashed var(--as-border); }
@@ -530,7 +529,7 @@ button.warnings-toggle:hover { background: var(--as-surface-2); }
 .proj-gone { margin: -6px 0 10px; }
 .proj-chip .proj-gone { margin: 0 0 6px; flex-basis: 100%; }
 .fleet-wide {
-  display: inline-block; margin-left: 6px; padding: 0 5px; font-size: 11px; line-height: 16px; font-weight: 400;
+  display: inline-block; margin-left: 6px; padding: 0 6px; font-size: 12px; line-height: 18px; font-weight: 400; text-transform: none; letter-spacing: 0;
   color: var(--as-text-muted); border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); white-space: nowrap;
 }
 /* Machines with a project filter: rows that serve none of the repos */
@@ -542,7 +541,10 @@ tr.not-serving:hover > td:not(.keep-contrast), tr.not-serving:focus-within > td:
 .att-why { color: var(--as-text-muted); }
 .chart-summary-part { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 /* Why a waiting group waits (#187): its match and idle lines under the row. */
-.att-detail { flex-basis: 100%; margin: -2px 0 2px 26px; color: var(--as-text-muted); font-size: 12px; line-height: 1.45; }
+.att-detail { flex-basis: 100%; margin: -2px 0 4px 26px; color: var(--as-text-muted); font-size: 13px; line-height: 1.5; }
+/* The one plain sentence under a waiting row: body size, full contrast. */
+.att-detail .att-plain { color: var(--as-text); font-size: 14px; }
+.att-detail .fold { margin-top: 2px; }
 
 /* Overview, longer windows (SPEC §7): the job-history note, the 7-day
    sample label and the daily queue time chart. */

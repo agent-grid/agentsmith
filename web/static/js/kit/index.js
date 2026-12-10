@@ -7,8 +7,9 @@
 //   errorState({ what, err, retry })       "Couldn't load X." + Retry; details in an InfoTip
 //   notFoundState({ text, action })        missing item/route + a way back
 //   isNotFound(err), errorTip(err), action(spec), dash()
-//   statTile({ label, value, unit, of, sub, delta, flag, info, meter, href })
-//   statRow({ title, info, right, tiles }) four tiles sharing one time scope
+//   statTile({ label, value, unit, of, say, sub, more, delta, flag, info, meter, href })
+//   statRow({ title, info, note, right, tiles })  four tiles sharing one time scope
+//   fold({ key, label, body })             detail behind a "Details" toggle
 //   gauge({ value, max, threshold, label, format, tone, scale })
 //   snapshot(root) / restore(root, st)     keep open tips, data tables, focus
 //                                          and chart cursor across a refresh
@@ -20,6 +21,6 @@
 export { infoTip, tipFacts, closeInfoTips, openInfoTip } from './infotip.js';
 export { snapshot, restore } from './preserve.js';
 export { emptyState, errorState, notFoundState, isNotFound, errorTip, errorFacts, action, dash } from './states.js';
-export { statTile, statRow } from './stat.js';
+export { statTile, statRow, fold } from './stat.js';
 export { gauge, stackBar } from './gauge.js';
 export { copyButton, commandBox } from './copybox.js';
