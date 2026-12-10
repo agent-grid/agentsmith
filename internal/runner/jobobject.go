@@ -13,6 +13,12 @@ import (
 // its member list is trusted, and what counts as a complete member list. The
 // Windows calls are in jobobject_windows.go. Nothing outside tests calls
 // either yet (#376).
+//
+// A job object's name lives only as long as a handle to the object is open,
+// whatever processes are in the job. Once the last handle closes, the name
+// is vacant and anyone may take it, while the members run on in an object
+// nobody can reach by name. Keeping a handle open for as long as a runner
+// lives is the custodian's part (a later PR), not this file's.
 
 const (
 	jobObjectNamespace  = `Global\agentsmith-`
@@ -34,16 +40,17 @@ type sddlACE struct {
 
 func (a sddlACE) String() string { return fmt.Sprintf("(%s;;%#x;;;%s)", a.kind, a.mask, a.sid) }
 
-// jobObjectLabel is a High mandatory label with no-write-up only, so an
-// administrator can still read the object. It is what tells our object from
-// a squatter's: a job, at Medium, can take a vacant name and copy the owner
+// jobObjectLabel is a High mandatory label with no-write-up and no-read-up,
+// as on the services' own objects: an administrator, at High, can still read
+// the object, and a job is refused a query by the label as well as by the
+// DACL. It is what tells our object from a squatter's: a job, at Medium, can take a vacant name and copy the owner
 // and the DACL, but Windows refuses it a label above its own level.
 //
 // The SPEC asks for a System label. Windows refuses that to a caller at
 // High without SeRelabelPrivilege, which the runner host does not hold, so
 // High is the strictest label the host can set. The design assumes the host
 // runs at High.
-var jobObjectLabel = sddlACE{"ML", 0x1, "S-1-16-12288"}
+var jobObjectLabel = sddlACE{"ML", 0x3, "S-1-16-12288"}
 
 // dacl is the whole DACL: the service SID manages the job, Administrators
 // may query it and read its security, and nobody else gets anything. The
@@ -67,7 +74,10 @@ func (t jobTrust) sddl() string {
 	return s + "S:" + jobObjectLabel.String()
 }
 
-var errJobObjectTaken = errors.New("job object: the name is taken")
+var (
+	errJobObjectTaken = errors.New("job object: the name is taken")
+	errJobNameNotAJob = errors.New("job object: the name is held by an object that is not a job object")
+)
 
 // What CreateJobObjectW answers for a name that is taken. It does not fail
 // for an existing job object: it opens it, asking for every right.
@@ -78,13 +88,18 @@ const (
 )
 
 // jobCreated reads the answer of CreateJobObjectW, a handle and an error
-// code, and is nil only for a new object. Every answer for a taken name is
-// the same refusal, errJobObjectTaken, whoever holds the name. Access denied
-// can also mean this process may not create the name at all: refused too.
+// code, and is nil only for a new object. A job object under the name is
+// one refusal, errJobObjectTaken, whichever of the two answers Windows
+// gives: a caller must never take "already exists" alone for it, since our
+// own object answers "access denied". Access denied can also mean this
+// process may not create the name at all: refused too. Another kind of
+// object under the name is errJobNameNotAJob.
 func jobCreated(handle uintptr, code uint32) error {
 	switch {
-	case code == winAlreadyExists, handle == 0 && (code == winAccessDenied || code == winInvalidHandle):
+	case code == winAlreadyExists, handle == 0 && code == winAccessDenied:
 		return fmt.Errorf("%w (Windows error %d)", errJobObjectTaken, code)
+	case handle == 0 && code == winInvalidHandle:
+		return fmt.Errorf("%w (Windows error %d)", errJobNameNotAJob, code)
 	case handle == 0:
 		return fmt.Errorf("job object: not created (Windows error %d)", code)
 	}
@@ -146,7 +161,7 @@ func sameACEs(a, b []sddlACE) bool {
 // full is refused, never half-read.
 var (
 	sddlSIDs   = map[string]string{"OW": "S-1-3-4", "BA": "S-1-5-32-544", "HI": "S-1-16-12288"}
-	sddlRights = map[string]uint32{"RC": 0x20000, "WD": 0x40000, "WO": 0x80000, "LC": 0x4, "NW": 0x1}
+	sddlRights = map[string]uint32{"RC": 0x20000, "WD": 0x40000, "WO": 0x80000, "LC": 0x4, "NW": 0x1, "NR": 0x2}
 )
 
 // parseSDDLACL reads one ACL in SDDL: its flags, then its entries, which

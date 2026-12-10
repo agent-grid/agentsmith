@@ -27,17 +27,21 @@ func TestJobCreated(t *testing.T) {
 	if err := jobCreated(0x40, 0); err != nil {
 		t.Fatalf("a new object: %v", err)
 	}
-	// A taken name, each way CreateJobObjectW reports one: an existing job
-	// object it could open (a handle comes back), one it could not, and an
-	// object of another type.
-	for _, taken := range [][2]uintptr{{0x40, winAlreadyExists}, {0, winAlreadyExists}, {0, winAccessDenied}, {0, winInvalidHandle}} {
+	// A job object under the name, each way CreateJobObjectW reports one:
+	// it could open the object (a handle comes back), or it could not, which
+	// is what our own object answers.
+	for _, taken := range [][2]uintptr{{0x40, winAlreadyExists}, {0, winAlreadyExists}, {0, winAccessDenied}} {
 		if err := jobCreated(taken[0], uint32(taken[1])); !errors.Is(err, errJobObjectTaken) {
 			t.Errorf("handle %#x with Windows error %d = %v", taken[0], taken[1], err)
 		}
 	}
-	// Any other failure is a failure, and not that one.
+	// Another kind of object under the name is its own refusal.
+	if err := jobCreated(0, winInvalidHandle); !errors.Is(err, errJobNameNotAJob) || errors.Is(err, errJobObjectTaken) {
+		t.Errorf("an event under the name = %v", err)
+	}
+	// Any other failure is a failure, and neither of those.
 	for _, code := range []uint32{0, 2, 8, 1314} {
-		if err := jobCreated(0, code); err == nil || errors.Is(err, errJobObjectTaken) {
+		if err := jobCreated(0, code); err == nil || errors.Is(err, errJobObjectTaken) || errors.Is(err, errJobNameNotAJob) {
 			t.Errorf("no handle with Windows error %d = %v", code, err)
 		}
 	}
@@ -47,14 +51,16 @@ func TestCheckJobObject(t *testing.T) {
 	const hash = "0123456789ab"
 	const kernelName = `\BaseNamedObjects\agentsmith-` + hash
 	trust := jobTrust{owner: jobTestOwnerSID, service: jobTestServiceSID}
-	// As Windows 11 wrote the descriptor back on a real machine (its own
-	// order of rights, aliases, the auto-inherited flag on the label), as
-	// createJobObject writes it, and with the entries in another order.
-	windowsForm := "O:" + jobTestOwnerSID + "D:P(D;;WDWO;;;OW)(A;;0x13003f;;;" + jobTestServiceSID + ")(A;;LCRC;;;BA)S:AI(ML;;NW;;;HI)"
+	// As Windows 11 wrote a descriptor of ours back on a real machine (its
+	// own order of rights, aliases, the auto-inherited flag on the label),
+	// as createJobObject writes it, and with entries and rights in another
+	// order. The label there was no-write-up only; with no-read-up Windows
+	// may write the two in either order.
+	windowsForm := "O:" + jobTestOwnerSID + "D:P(D;;WDWO;;;OW)(A;;0x13003f;;;" + jobTestServiceSID + ")(A;;LCRC;;;BA)S:AI(ML;;NWNR;;;HI)"
 	accepted := []string{
 		windowsForm,
 		trust.sddl(),
-		"O:" + jobTestOwnerSID + "D:PAI(A;;RCLC;;;BA)(A;;0x13003f;;;" + jobTestServiceSID + ")(D;;WOWD;;;OW)S:(ML;;NW;;;S-1-16-12288)",
+		"O:" + jobTestOwnerSID + "D:PAI(A;;RCLC;;;BA)(A;;0x13003f;;;" + jobTestServiceSID + ")(D;;WOWD;;;OW)S:(ML;;NRNW;;;S-1-16-12288)",
 	}
 	for _, sddl := range accepted {
 		if err := checkJobObject(kernelName, jobTestOwnerSID, sddl, hash, trust); err != nil {
@@ -78,8 +84,8 @@ func TestCheckJobObject(t *testing.T) {
 		"a group too":            strings.Replace(windowsForm, "D:P", "G:BAD:P", 1),
 		"DACL not protected":     strings.Replace(windowsForm, "D:P", "D:", 1),
 		"DACL inherited only":    strings.Replace(windowsForm, "D:P", "D:AI", 1),
-		"no DACL":                "O:" + jobTestOwnerSID + "S:AI(ML;;NW;;;HI)",
-		"empty DACL":             "O:" + jobTestOwnerSID + "D:PS:AI(ML;;NW;;;HI)",
+		"no DACL":                "O:" + jobTestOwnerSID + "S:AI(ML;;NWNR;;;HI)",
+		"empty DACL":             "O:" + jobTestOwnerSID + "D:PS:AI(ML;;NWNR;;;HI)",
 		"owner rights kept":      strings.Replace(windowsForm, "(D;;WDWO;;;OW)", "", 1),
 		"owner rights allowed":   strings.Replace(windowsForm, "(D;;WDWO;;;OW)", "(A;;WDWO;;;OW)", 1),
 		"another service SID":    strings.Replace(windowsForm, jobTestServiceSID, "S-1-5-80-9-9-9-9-9", 1),
@@ -90,13 +96,14 @@ func TestCheckJobObject(t *testing.T) {
 		"an entry twice":         strings.Replace(windowsForm, "S:", "(A;;LCRC;;;BA)S:", 1),
 		"inheritable entry":      strings.Replace(windowsForm, "(A;;LCRC;;;BA)", "(A;OICI;LCRC;;;BA)", 1),
 		"unknown right":          strings.Replace(windowsForm, "LCRC", "LCRCXX", 1),
-		"no label":               strings.TrimSuffix(windowsForm, "S:AI(ML;;NW;;;HI)"),
-		"empty label":            strings.TrimSuffix(windowsForm, "(ML;;NW;;;HI)"),
+		"no label":               strings.TrimSuffix(windowsForm, "S:AI(ML;;NWNR;;;HI)"),
+		"empty label":            strings.TrimSuffix(windowsForm, "(ML;;NWNR;;;HI)"),
 		"Medium label":           strings.Replace(windowsForm, ";HI)", ";ME)", 1),
 		"Low label":              strings.Replace(windowsForm, ";HI)", ";LW)", 1),
 		"System label":           strings.Replace(windowsForm, ";HI)", ";SI)", 1),
-		"label without no-write": strings.Replace(windowsForm, "NW", "NR", 1),
-		"label with no-read":     strings.Replace(windowsForm, "NW", "NRNW", 1),
+		"label without no-write": strings.Replace(windowsForm, "NWNR", "NR", 1),
+		"label without no-read":  strings.Replace(windowsForm, "NWNR", "NW", 1),
+		"label with no-execute":  strings.Replace(windowsForm, "NWNR", "NWNRNX", 1),
 		"two labels":             windowsForm + "(ML;;NW;;;ME)",
 		"an audit entry":         windowsForm + "(AU;SA;LCRC;;;WD)",
 		"unknown label flag":     strings.Replace(windowsForm, "S:AI", "S:P", 1),

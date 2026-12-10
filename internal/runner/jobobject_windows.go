@@ -24,8 +24,11 @@ func jobObjectNamePtr(rootHash string) (*uint16, error) {
 }
 
 // createJobObject creates the runner's job object as a new object, with its
-// security set in the same call. A name that is already taken is refused
-// with errJobObjectTaken, whoever holds it. The caller closes the handle.
+// security set in the same call. A name that is already taken is refused,
+// whoever holds it: with errJobObjectTaken for a job object, ours included,
+// and errJobNameNotAJob for anything else. The name lasts only while a
+// handle to the object is open, so the caller keeps this one, or another,
+// for as long as the runner lives. The caller closes the handle.
 func createJobObject(rootHash string, trust jobTrust) (windows.Handle, error) {
 	name, err := jobObjectNamePtr(rootHash)
 	if err != nil {
@@ -51,6 +54,9 @@ func createJobObject(rootHash string, trust jobTrust) (windows.Handle, error) {
 		}
 		return 0, fmt.Errorf("%w: %w", err, last)
 	}
+	// Not a spare check. A symbolic link under the reserved name that leads
+	// to a vacant name makes Windows create our object there, as new and
+	// without an error. Only the name read back through the handle shows it.
 	if err := verifyJobObject(job, rootHash, trust); err != nil {
 		windows.CloseHandle(job)
 		return 0, err
@@ -61,8 +67,11 @@ func createJobObject(rootHash string, trust jobTrust) (windows.Handle, error) {
 // openJobObject opens a runner's existing job object for its member list. It
 // is trusted only after its name, owner, DACL and label are read through the
 // handle now held, so nothing can swap the object between the check and its
-// use. OpenJobObjectW itself fails for a name that is not a job object. The
-// caller closes the handle.
+// use. OpenJobObjectW itself fails for a name that is not a job object, and
+// for a name no handle keeps alive, whatever still runs in that job. The
+// handle can query and nothing more. A handle that manages the job must be
+// made from this one (DuplicateHandle), never by opening the name again:
+// that would be an object nobody checked. The caller closes the handle.
 func openJobObject(rootHash string, trust jobTrust) (windows.Handle, error) {
 	name, err := jobObjectNamePtr(rootHash)
 	if err != nil {
@@ -98,11 +107,19 @@ func verifyJobObject(job windows.Handle, rootHash string, trust jobTrust) error 
 	return checkJobObject(kernelName, owner.String(), sd.String(), rootHash, trust)
 }
 
-// jobObjectMembers lists every process in the job, or fails.
+// jobObjectMembers lists every process in the job, or fails. The list is
+// true for the moment it was read: only an empty one stays true, and only
+// while nobody but the host can assign a process to the job.
 func jobObjectMembers(job windows.Handle) ([]uintptr, error) {
+	return completeJobList(jobObjectMemberQuery(job))
+}
+
+// jobObjectMemberQuery asks Windows once, with room for capacity pids, and
+// returns how many processes the job has and the pids that fitted.
+func jobObjectMemberQuery(job windows.Handle) func(capacity int) (uint32, []uintptr, error) {
 	// JOBOBJECT_BASIC_PROCESS_ID_LIST: two DWORD counts, then the pids.
 	const header = 8 / unsafe.Sizeof(uintptr(0))
-	return completeJobList(func(capacity int) (uint32, []uintptr, error) {
+	return func(capacity int) (uint32, []uintptr, error) {
 		buf := make([]uintptr, int(header)+capacity)
 		err := windows.QueryInformationJobObject(job, windows.JobObjectBasicProcessIdList, uintptr(unsafe.Pointer(&buf[0])), uint32(uintptr(len(buf))*unsafe.Sizeof(buf[0])), nil)
 		if err != nil && err != windows.ERROR_MORE_DATA {
@@ -112,6 +129,11 @@ func jobObjectMembers(job windows.Handle) ([]uintptr, error) {
 		if int64(counts[1]) > int64(capacity) {
 			return 0, nil, errors.New("job object: the member list overran its buffer")
 		}
+		// Truncated, by Windows' own word, yet the counts agree: they were not
+		// written. Never read that as a whole list, least of all an empty one.
+		if err == windows.ERROR_MORE_DATA && counts[0] == counts[1] {
+			return 0, nil, errors.New("job object: the member list is truncated without a count")
+		}
 		return counts[0], buf[header : int(header)+int(counts[1])], nil
-	})
+	}
 }

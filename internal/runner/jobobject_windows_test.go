@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"unsafe"
@@ -146,6 +148,92 @@ func jobLikeToken(t *testing.T) windows.Token {
 	return token
 }
 
+// ordinaryMember starts this binary as a plain child, which lives until
+// stop is called or the test ends.
+func ordinaryMember(t *testing.T, exe string) (pid uint32, stop func()) {
+	t.Helper()
+	member := exec.Command(exe)
+	member.Env = append(os.Environ(), jobObjectChild+"=member")
+	stdin, err := member.StdinPipe()
+	if err == nil {
+		err = member.Start()
+	}
+	if err != nil {
+		t.Fatalf("start a member: %v", err)
+	}
+	var once sync.Once
+	stop = func() { once.Do(func() { stdin.Close(); member.Wait() }) }
+	t.Cleanup(stop)
+	return uint32(member.Process.Pid), stop
+}
+
+// assign puts a process in a job through the creator's handle.
+func assign(t *testing.T, job windows.Handle, pid uint32) {
+	t.Helper()
+	process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, pid)
+	if err == nil {
+		err = windows.AssignProcessToJobObject(job, process)
+		windows.CloseHandle(process)
+	}
+	if err != nil {
+		t.Fatalf("assign pid %d to the job: %v", pid, err)
+	}
+}
+
+// checkMembers requires each of want in the job's list, and nothing else
+// there but a console host: a child that gets a hidden console of its own
+// brings its conhost.exe into the job with it.
+func checkMembers(t *testing.T, job windows.Handle, want ...uint32) {
+	t.Helper()
+	members, err := jobObjectMembers(job)
+	if err != nil {
+		t.Fatalf("list the job's members: %v", err)
+	}
+	for _, pid := range want {
+		if !slices.Contains(members, uintptr(pid)) {
+			t.Fatalf("pid %d is not in the member list %v", pid, members)
+		}
+	}
+	for _, pid := range members {
+		if slices.Contains(want, uint32(pid)) {
+			continue
+		}
+		image := make([]uint16, 1024)
+		n := uint32(len(image))
+		process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+		if err == nil {
+			err = windows.QueryFullProcessImageName(process, 0, &image[0], &n)
+			windows.CloseHandle(process)
+		}
+		if name := filepath.Base(windows.UTF16ToString(image)); err != nil || !strings.EqualFold(name, "conhost.exe") {
+			t.Fatalf("pid %d (%q, %v) is in the job: want only %v and their console hosts", pid, name, err, want)
+		}
+	}
+	t.Logf("job members %v: %v and console hosts only", members, want)
+}
+
+var jobObjectTestLink = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtCreateSymbolicLinkObject")
+
+// linkJobName makes one reserved name a symbolic link to another.
+func linkJobName(from, to string) (windows.Handle, error) {
+	name, err := windows.NewNTUnicodeString(jobObjectKernelPath + from)
+	if err != nil {
+		return 0, err
+	}
+	target, err := windows.NewNTUnicodeString(jobObjectKernelPath + to)
+	if err != nil {
+		return 0, err
+	}
+	attributes := windows.OBJECT_ATTRIBUTES{ObjectName: name}
+	attributes.Length = uint32(unsafe.Sizeof(attributes))
+	var link windows.Handle
+	const symbolicLinkAllAccess = 0xF0001
+	if status, _, _ := jobObjectTestLink.Call(uintptr(unsafe.Pointer(&link)), symbolicLinkAllAccess, uintptr(unsafe.Pointer(&attributes)), uintptr(unsafe.Pointer(target))); status != 0 {
+		return 0, windows.NTStatus(status)
+	}
+	return link, nil
+}
+
 func TestWindowsJobObject(t *testing.T) {
 	if os.Getenv(jobObjectSwitch) != "1" {
 		t.Skip("set " + jobObjectSwitch + "=1 on a real Windows machine, in a session at High integrity")
@@ -156,33 +244,47 @@ func TestWindowsJobObject(t *testing.T) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
+	// Where this ran: the level, the session and the build decide what the
+	// results below mean.
+	var session, n uint32
+	check(windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &session), "read the session")
+	windows.GetTokenInformation(windows.GetCurrentProcessToken(), windows.TokenIntegrityLevel, nil, 0, &n)
+	level := make([]byte, max(n, 64))
+	check(windows.GetTokenInformation(windows.GetCurrentProcessToken(), windows.TokenIntegrityLevel, &level[0], uint32(len(level)), &n), "read the integrity level")
+	major, minor, build := windows.RtlGetNtVersionNumbers()
+	t.Logf("session %d, integrity %s, Windows %d.%d.%d", session, (*windows.Tokenmandatorylabel)(unsafe.Pointer(&level[0])).Label.Sid.String(), major, minor, build)
+
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	check(err, "read the token user")
 	trust := jobTrust{owner: user.User.Sid.String(), service: jobTestServiceSID}
-	var nonce [24]byte
+	var nonce [48]byte
 	rand.Read(nonce[:])
-	hash, vacant := hex.EncodeToString(nonce[:6]), hex.EncodeToString(nonce[6:12])
-	other, free := hex.EncodeToString(nonce[12:18]), hex.EncodeToString(nonce[18:])
-	// taken requires the one refusal a taken name gets and records which
-	// answer Windows gave for it: that is a fact of the machine, not assumed.
-	taken := func(name, what string) {
+	var names [8]string
+	for i := range names {
+		names[i] = hex.EncodeToString(nonce[6*i : 6*i+6])
+	}
+	hash, vacant, other, free, generous, orphan, link, target := names[0], names[1], names[2], names[3], names[4], names[5], names[6], names[7]
+	exe, err := os.Executable()
+	check(err, "find the test binary")
+	// refused requires that a create gives no handle and the refusal that
+	// is due, and records which answer Windows gave for it: that is a fact
+	// of the machine, not assumed.
+	refused := func(name, what string, want error) {
 		t.Helper()
 		h, err := createJobObject(name, trust)
 		if err == nil {
 			windows.CloseHandle(h)
 		}
-		if h != 0 || !errors.Is(err, errJobObjectTaken) {
-			t.Fatalf("creating over %s: handle %#x, %v", what, h, err)
+		if h != 0 || !errors.Is(err, want) {
+			t.Fatalf("creating over %s: handle %#x, %v; want %v", what, h, err, want)
 		}
 		t.Logf("creating over %s: %v", what, err)
 	}
-	exe, err := os.Executable()
-	check(err, "find the test binary")
 
 	// New only, no limits, and the security it was given.
 	job, err := createJobObject(hash, trust)
 	check(err, "create the job object")
-	taken(hash, "our own job object")
+	refused(hash, "our own job object", errJobObjectTaken)
 	if h, err := openJobObject(free, trust); err == nil {
 		windows.CloseHandle(h)
 		t.Fatal("a job object was opened under a name nobody holds")
@@ -195,29 +297,45 @@ func TestWindowsJobObject(t *testing.T) {
 	if flags := limits.BasicLimitInformation.LimitFlags; flags != 0 {
 		t.Fatalf("the job has limit flags %#x: no kill-on-close and no breakaway means none", flags)
 	}
+	// This process owns the object and is at its level, so the label plays
+	// no part: OWNER RIGHTS alone refuses the owner the DACL.
+	name, err := jobObjectNamePtr(hash)
+	check(err, "name the job object")
+	if h, _, err := procOpenJobObjectW.Call(windows.WRITE_DAC, 0, uintptr(unsafe.Pointer(name))); h != 0 || !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		t.Fatalf("the owner opening its object with WRITE_DAC: handle %#x, %v", h, err)
+	}
+	// A job object that grants the caller everything is the one case where
+	// Windows hands back a handle to the existing object. It is closed.
+	name, err = jobObjectNamePtr(generous)
+	check(err, "name a job object")
+	open, _, last := procCreateJobObjectW.Call(0, uintptr(unsafe.Pointer(name)))
+	if open == 0 {
+		t.Fatalf("create a job object with default security: %v", last)
+	}
+	refused(generous, "a job object that grants us everything", errJobObjectTaken)
+	windows.CloseHandle(windows.Handle(open))
 
-	// An ordinary child is its one member. The job outlives its creator's
-	// handle while that member lives, and is trusted again only through
-	// the checked open.
-	member := exec.Command(exe)
-	member.Env = append(os.Environ(), jobObjectChild+"=member")
-	memberStdin, err := member.StdinPipe()
-	check(err, "pipe to the member")
-	check(member.Start(), "start the member")
-	defer member.Wait()
-	defer memberStdin.Close()
-	process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(member.Process.Pid))
-	check(err, "open the member")
-	err = windows.AssignProcessToJobObject(job, process)
-	windows.CloseHandle(process)
-	check(err, "assign the member to the job")
+	// Two ordinary children are its members. The name lives only while a
+	// handle is open, so a second handle is held, as the custodian will,
+	// before the creator's is closed. The object is trusted again only
+	// through the checked open.
+	first, stopFirst := ordinaryMember(t, exe)
+	second, stopSecond := ordinaryMember(t, exe)
+	assign(t, job, first)
+	assign(t, job, second)
+	keeper, err := openJobObject(hash, trust)
+	check(err, "open a second handle")
+	defer windows.CloseHandle(keeper)
 	check(windows.CloseHandle(job), "close the creator's handle")
 	job, err = openJobObject(hash, trust)
 	check(err, "reopen the job object")
 	defer windows.CloseHandle(job)
-	members, err := jobObjectMembers(job)
-	if err != nil || !slices.Equal(members, []uintptr{uintptr(member.Process.Pid)}) {
-		t.Fatalf("job members = %v, %v; want only pid %d", members, err, member.Process.Pid)
+	checkMembers(t, job, first, second)
+	// The real kernel on a buffer that is too small: more processes than
+	// pids, which completeJobList answers by asking again.
+	assigned, fitted, err := jobObjectMemberQuery(job)(1)
+	if err != nil || assigned < 2 || len(fitted) != 1 {
+		t.Fatalf("a member list with room for one pid: %d assigned, %v, %v", assigned, fitted, err)
 	}
 	sd, err := windows.GetSecurityInfo(job, windows.SE_KERNEL_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.LABEL_SECURITY_INFORMATION)
 	check(err, "read the job object's security")
@@ -244,22 +362,58 @@ func TestWindowsJobObject(t *testing.T) {
 			t.Error("a squatter's job object was trusted")
 		}
 		t.Logf("opening the squatter's job object: %v", err)
-		taken(vacant, "the squatter's job object")
+		refused(vacant, "the squatter's job object", errJobObjectTaken)
 		if h, err = openJobObject(other, trust); err == nil {
 			windows.CloseHandle(h)
 			t.Error("an event was opened as a job object")
 		}
 		t.Logf("opening the squatter's event: %v", err)
-		taken(other, "the squatter's event")
+		refused(other, "the squatter's event", errJobNameNotAJob)
 	}
 	squatterStdin.Close()
 	if err := squatter.Wait(); err != nil || !squatting {
 		t.Fatalf("the job-like process: %v (reached the squat: %v)", err, squatting)
 	}
 
-	memberStdin.Close()
-	check(member.Wait(), "the member's exit")
+	stopFirst()
+	stopSecond()
 	if members, err := jobObjectMembers(job); err != nil || len(members) != 0 {
-		t.Fatalf("job members after the member exited = %v, %v", members, err)
+		t.Fatalf("job members after both exited = %v, %v", members, err)
 	}
+
+	// The other half of the name's lifetime: with no handle open the name
+	// is vacant, though a member still runs, and anyone may take it.
+	lost, err := createJobObject(orphan, trust)
+	check(err, "create a second job object")
+	third, _ := ordinaryMember(t, exe)
+	assign(t, lost, third)
+	check(windows.CloseHandle(lost), "close its only handle")
+	if h, err := openJobObject(orphan, trust); err == nil {
+		windows.CloseHandle(h)
+		t.Fatal("a job object was opened by name with no handle left open")
+	} else {
+		t.Logf("opening a job object nobody holds, its member alive: %v", err)
+	}
+	retaken, err := createJobObject(orphan, trust)
+	check(err, "take the name of a job object nobody holds")
+	if members, err := jobObjectMembers(retaken); err != nil || len(members) != 0 {
+		t.Fatalf("the object now under that name has members %v, %v: it is not a new one", members, err)
+	}
+	windows.CloseHandle(retaken)
+
+	// A link under a reserved name that leads to a vacant one: Windows
+	// creates our object at the far end, and only the name read back shows it.
+	if session != 0 {
+		t.Logf("session %d is not session 0: a link under a reserved name was not tried", session)
+		return
+	}
+	alias, err := linkJobName(link, target)
+	check(err, "make a reserved name a link")
+	defer windows.CloseHandle(alias)
+	h, err := createJobObject(link, trust)
+	if err == nil {
+		windows.CloseHandle(h)
+		t.Fatal("a job object created through a link was trusted")
+	}
+	t.Logf("creating through a link to a vacant name: %v", err)
 }
