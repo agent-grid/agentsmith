@@ -29,9 +29,11 @@ const (
 	maxAdminReply   = 1 << 20
 	adminObserve    = "observe"
 	adminList       = "list"
+	adminUnobserve  = "unobserve"
 )
 
 type adminRequest struct {
+	Root    string           `json:"root,omitempty"`
 	Op      string           `json:"op"`
 	Observe *config.Observed `json:"observe,omitempty"`
 }
@@ -132,6 +134,37 @@ func applyObserve(home string, entry config.Observed) error {
 	})
 }
 
+var (
+	errObserveMissing = errors.New("no observe entry matches that root")
+	errObserveManaged = errors.New("that root is a managed runner; use runner remove")
+)
+
+// applyUnobserve checks managed roots and removes one entry under the config
+// lock. Root resolution is identity-only, as in applyObserve.
+func applyUnobserve(home, root string) (config.Observed, error) {
+	var removed config.Observed
+	if err := validateObserve("", config.Observed{Root: root, Name: "unobserve"}); err != nil {
+		return removed, err
+	}
+	key := physicalRoot(root)
+	err := config.Update(home, func(cfg *config.Config) error {
+		for _, m := range cfg.Managed {
+			if managed := ManagedRoot(home, m.Name); managed != "" && physicalRoot(managed) == key {
+				return errObserveManaged
+			}
+		}
+		for i, entry := range cfg.Observe {
+			if physicalRoot(entry.Root) == key {
+				removed = entry
+				cfg.Observe = append(cfg.Observe[:i], cfg.Observe[i+1:]...)
+				return nil
+			}
+		}
+		return errObserveMissing
+	})
+	return removed, err
+}
+
 // serveAdmin handles one connection: one bounded request, an admin check
 // on the client, one reply. Logs carry no paths or principals.
 //
@@ -165,7 +198,7 @@ func serveAdmin(conn io.ReadWriter, home string, isAdmin func() (bool, error), l
 		return nil
 	}
 	switch {
-	case req.Op == adminObserve && req.Observe != nil:
+	case req.Op == adminObserve && req.Observe != nil && req.Root == "":
 		if err := applyObserve(home, *req.Observe); err != nil {
 			usage := cliutil.Code(err) == cliutil.Usage
 			if !usage {
@@ -177,7 +210,20 @@ func serveAdmin(conn io.ReadWriter, home string, isAdmin func() (bool, error), l
 		}
 		logf("observe entry added via admin request: name %q id %d", printable(req.Observe.Name), req.Observe.ID)
 		reply(adminReply{OK: true})
-	case req.Op == adminList && req.Observe == nil:
+	case req.Op == adminUnobserve && req.Observe == nil && req.Root != "":
+		removed, err := applyUnobserve(home, req.Root)
+		if err != nil {
+			usage := cliutil.Code(err) == cliutil.Usage
+			if !usage && !errors.Is(err, errObserveMissing) && !errors.Is(err, errObserveManaged) {
+				err = errors.New("the agent could not write agent.json; see the agent log")
+				logf("unobserve admin request failed to write agent state")
+			}
+			reply(adminReply{Error: err.Error(), Usage: usage})
+			return nil
+		}
+		logf("observe entry removed: name %q id %d", printable(removed.Name), removed.ID)
+		reply(adminReply{OK: true})
+	case req.Op == adminList && req.Observe == nil && req.Root == "":
 		listed, err := list(context.Background())
 		if err != nil {
 			reply(adminReply{Error: "the agent could not list its runners"})

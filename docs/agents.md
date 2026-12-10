@@ -569,6 +569,8 @@ On Windows an elevated prompt cannot write the agent's state. From an elevated P
 & "$env:ProgramFiles\agentsmith\agentsmith.exe" runner list
 ```
 
+To remove one entry, run `agentsmith runner unobserve ROOT` as the agent account on macOS or Linux, or from elevated PowerShell on Windows. It matches roots like `observe` and removes only that entry, leaving the runner and its directory alone. A managed root is refused: use `runner remove` for managed runners. No match exits 1. Before acting (and in `--help`), the command says that removing the entry can reopen managed admission; keep the entry if a runner is still installed there. There is no prompt.
+
 - The root must be a drive-letter path (no `\\server\share` or `\\?\` paths) outside the agent home. It need not exist.
 - The agent never starts, stops or changes the observed runner.
 - If the runner scan fails, `runner list` adds `runner process discovery failed or is unavailable; runners listed from agent.json only`.
