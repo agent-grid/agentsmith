@@ -4,6 +4,7 @@ const thumbnail = document.querySelector(`.demo-video a[href="${watchUrl}"]`)
 thumbnail?.addEventListener('click', (event) => {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   if (!thumbnail.querySelector('img')) return
+  if (thumbnail.getBoundingClientRect().width < 200) return
 
   event.preventDefault()
   const player = document.createElement('iframe')

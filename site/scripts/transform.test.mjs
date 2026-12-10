@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { describe, pageFromDoc, plain, rewriteImages, rewriteLink } from './transform.mjs'
+import { describe, pageFromDoc, plain, rewriteLink } from './transform.mjs'
 
 const opts = (diagram = () => 'x') => ({ slug: 'setup', base: '/agentsmith', diagram })
 
@@ -164,42 +164,4 @@ test('docs and landing page headings: an emoji only as one code point followed b
       assert.match(h[1], /^\p{Extended_Pictographic}&nbsp;[^\s\p{Extended_Pictographic}][^\p{Extended_Pictographic}]*$/u, `${file}: "${h[1]}" must be one emoji, then &nbsp;, then the heading`)
     }
   }
-})
-
-test('an HTML img into docs/images is published under the base and copied; other relative images are refused', () => {
-  const copied = []
-  const out = pageFromDoc(`# T
-
-p
-
-<p align="center">
-  <a href="https://youtu.be/x"><img src="images/demo-video.jpg" width="640" alt="Demo"></a>
-</p>
-
-> [!NOTE]
-> <img data-src="placeholder.jpg" title='Example: src="sample.jpg"' src = 'images/alert.jpg'>
-`,
-    { ...opts(), image: (p) => copied.push(p) })
-  assert.match(out, /<a href="https:\/\/youtu\.be\/x"><img src="\/agentsmith\/images\/demo-video\.jpg" width="640" alt="Demo"><\/a>/)
-  assert.ok(out.includes(":::note\n<img data-src=\"placeholder.jpg\" title='Example: src=\"sample.jpg\"' src = '/agentsmith/images/alert.jpg'>\n:::"))
-  assert.deepEqual(copied, ['images/demo-video.jpg', 'images/alert.jpg'])
-  const o = { slug: 'setup', base: '/agentsmith', image: () => {} }
-  assert.equal(rewriteImages('<img src = "images/a.png">', o), '<img src = "/agentsmith/images/a.png">')
-  assert.equal(rewriteImages('<img data-src="placeholder.jpg">', o), '<img data-src="placeholder.jpg">')
-  assert.equal(rewriteImages('<img alt="A `code` example" src="images/a.png">', o), '<img alt="A `code` example" src="/agentsmith/images/a.png">')
-  assert.equal(rewriteImages('<img\n src="images/a.png">', o), '<img\n src="images/a.png">')
-  assert.equal(rewriteImages('<img src="https://example.com/a.png" alt="a">', o), '<img src="https://example.com/a.png" alt="a">')
-  assert.equal(rewriteImages('`<img src="x.png">`', o), '`<img src="x.png">`')
-  assert.throws(() => rewriteImages('<img src="../brand/mark.svg" alt="m">', o), /must point into docs\/images/)
-})
-
-test('HTML examples inside alert fences stay literal', () => {
-  const copied = []
-  const out = pageFromDoc([
-    '# T', '', 'An intro.', '', '> [!NOTE]', '> ```html',
-    '> <img src="example.png">', '> ```',
-    '> <img src="images/guide.png" alt="Guide">', '',
-  ].join('\n'), { ...opts(), image: (p) => copied.push(p) })
-  assert.ok(out.includes('```html\n<img src="example.png">\n```'))
-  assert.deepEqual(copied, ['images/guide.png'])
 })

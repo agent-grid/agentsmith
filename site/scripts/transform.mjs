@@ -95,23 +95,6 @@ const ASIDES = {
   CAUTION: 'danger[Caution]',
 }
 const ALERT = /^> ?\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/
-const openingFence = /^\s*(`{3,}|~{3,})/
-const closesFence = (line, fence) => line.trim().startsWith(fence) && /^\s*(`{3,}|~{3,})\s*$/.test(line)
-
-// A standalone <img> tag must fit on one line and use a single- or double-quoted
-// src. Publish docs/images under the base and tell image(path) to copy the file.
-// <picture> blocks are handled separately.
-export function rewriteImages(line, { slug, base, image }) {
-  const token = /`+[^`]*`+|<img(?=[ \t\f])(?:[^"'<>\r\n]|"[^"\r\n]*"|'[^'\r\n]*')*>/gi
-  const source = /^(<img(?:[^"'<>]|"[^"]*"|'[^']*')*?\ssrc\s*=\s*)(["'])(.*?)\2/i
-  return line.replace(token, (part) => part.replace(source, (all, lead, quote, src) => {
-    if (!src || /^([a-z][a-z0-9+.-]*:|\/\/)/i.test(src)) return all
-    const resolved = posix.normalize(posix.join('docs', src))
-    if (!resolved.startsWith('docs/images/')) throw new Error(`${slug}.md: <img src="${src}"> must point into docs/images or be an absolute URL`)
-    image(resolved.slice('docs/'.length))
-    return `${lead}${quote}${base}/${resolved.slice('docs/'.length)}${quote}`
-  }))
-}
 
 function escapeAttr(s) {
   return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
@@ -155,7 +138,6 @@ export function pageFromDoc(text, { slug, base, diagram, image = () => {}, descr
   let aside = false
   const body = []
   let para = []
-  const rewriteLine = (line) => rewriteImages(rewriteLinks(line, slug), { slug, base, image })
 
   const flushPara = () => {
     // A lead-in that ends in a colon introduces a list or table; it is no summary.
@@ -178,25 +160,21 @@ export function pageFromDoc(text, { slug, base, diagram, image = () => {}, descr
       } else mermaid.push(line)
       continue
     }
+    if (fence) {
+      body.push(line)
+      // Only a bare fence (no info string) closes the block.
+      if (line.trim().startsWith(fence) && /^\s*(`{3,}|~{3,})\s*$/.test(line)) fence = null
+      continue
+    }
     if (aside) {
       if (/^>/.test(line)) {
-        const quote = line.replace(/^> ?/, '')
-        const open = quote.match(openingFence)
-        body.push(fence || open ? quote : rewriteLine(quote))
-        if (fence && closesFence(quote, fence)) fence = null
-        else if (!fence && open) fence = open[1]
+        body.push(rewriteLinks(line.replace(/^> ?/, ''), slug))
         continue
       }
       // The first line that is no quote ends the alert.
       body.push(':::')
       if (line.trim() !== '') body.push('')
       aside = false
-      fence = null
-    }
-    if (fence) {
-      body.push(line)
-      if (closesFence(line, fence)) fence = null
-      continue
     }
     if (ALERT.test(line)) {
       flushPara()
@@ -228,7 +206,7 @@ export function pageFromDoc(text, { slug, base, diagram, image = () => {}, descr
       mermaid = []
       continue
     }
-    const open = line.match(openingFence)
+    const open = line.match(/^\s*(`{3,}|~{3,})/)
     if (open) {
       flushPara()
       fence = open[1]
@@ -261,7 +239,7 @@ export function pageFromDoc(text, { slug, base, diagram, image = () => {}, descr
       caption = ''
       flushPara()
     }
-    body.push(rewriteLine(line))
+    body.push(rewriteLinks(line, slug))
   }
   if (aside) body.push(':::')
   flushPara()

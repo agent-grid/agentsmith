@@ -47,6 +47,9 @@ for (const f of html) {
   const demoPage = name === '/index.html' || name === '/docs/self-hosted-runners-in-5-minutes.html'
   need(s.includes(`src="${base}/demo-video.js"`) === demoPage, 'unexpected demo player script placement')
   need(!/<iframe\b[^>]*youtube/i.test(s), 'YouTube must load only after video activation')
+  if (name === '/docs/self-hosted-runners-in-5-minutes.html') {
+    need(s.includes('src="images/demo-video.jpg"'), 'missing local demo poster')
+  }
   need(count(s, /<h1[\s>]/g) === 1, `${count(s, /<h1[\s>]/g)} h1 elements, want 1`)
   need(/<title>[^<]{3,}<\/title>/.test(s), 'no <title>')
   need(/<meta name="description" content="[^"]{20,}"/.test(s), 'no meta description')
