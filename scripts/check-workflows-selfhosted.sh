@@ -1,8 +1,7 @@
 #!/bin/sh
-# check-workflows-selfhosted.sh [DIR]: fail if any workflow job could run on a
-# GitHub-hosted runner, except the release and docs-site workflows. Agent
-# Smith's own CI runs on our self-hosted runners only (zero GitHub-hosted CI
-# minutes). release.yml (that exact file name) runs every job on the literal
+# check-workflows-selfhosted.sh [DIR]: enforce the runner allowlist. Ordinary
+# CI uses self-hosted runners. Release, Pages and manual benchmarks have fixed
+# selectors. release.yml (that exact file name) runs every job on the literal
 # `ubuntu-latest`, so a release never runs on a persistent runner that PR and
 # branch jobs share. pages.yml (that exact file name) does the same, so the
 # job that deploys the public docs site with a Pages token never runs on a
@@ -14,10 +13,16 @@
 # legacy agentsmith-ci selector. In ci.yml, job test uses self-hosted-ci with
 # exactly general-ci and linux, and jobs policy and release-snapshot use
 # exactly general-ci, posix and linux, so none of them can land on the macOS
-# runners that share general-ci. Only release.yml and pages.yml use
-# ubuntu-latest. GitHub matches labels case-insensitively. A reusable workflow
-# call (a job with `uses:`) is refused in every workflow: it would run on
-# whatever runner the called workflow picks.
+# runners that share general-ci. GitHub matches labels case-insensitively.
+# Reusable workflow calls (jobs with `uses:`) are refused because they route
+# through selectors in the called workflow.
+#
+# The benchmark workflows have a separate allowlist, each that exact file and
+# its one runner only: bench-github-hosted.yml on ubuntu-latest,
+# bench-blacksmith-2vcpu.yml and bench-blacksmith-4vcpu.yml on their
+# Blacksmith label, bench-self-hosted.yml on the posix selector, and
+# bench-self-hosted-macos.yml on self-hosted-ci with general-ci, macos, arm64. They run
+# on workflow_dispatch only (docs/benchmarks.md, "Controlled benchmark").
 #
 # This is a cost and hygiene guard, not a security boundary: a PR can edit
 # it. Set YQ to a yq binary to skip the download.
@@ -41,10 +46,28 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 	[ -f "$f" ] || continue
 	found=1
 	workflow=${f##*/}
+	benchmark=false
+	case "$workflow" in
+		bench-github-hosted.yml | bench-blacksmith-2vcpu.yml | bench-blacksmith-4vcpu.yml | bench-self-hosted.yml | bench-self-hosted-macos.yml)
+			benchmark=true
+			# shellcheck disable=SC2016  # Variables belong to yq.
+			if ! events=$("$yq" -r '
+				.on as $trigger
+				| ($trigger | tag) as $type
+				| (if $type == "!!map" then ($trigger | keys)
+					elif $type == "!!seq" then $trigger
+					else [$trigger] end)
+				| .[]
+			' "$f" 2>/dev/null) || [ "$events" != workflow_dispatch ]; then
+				echo "$f: benchmark workflows must run on workflow_dispatch only" >&2
+				bad=1
+			fi
+			;;
+	esac
 	# Convert only literal string labels. Check the length below so that
 	# a selector containing a non-string value cannot pass after filtering.
 	# shellcheck disable=SC2016  # yq variables and the Actions expression marker are literal
-	if ! jobs=$(WORKFLOW_FILE="$workflow" "$yq" -r '
+	if ! jobs=$(WORKFLOW_FILE="$workflow" BENCHMARK="$benchmark" "$yq" -r '
 		(.jobs // {}) | to_entries | .[]
 		| .value["runs-on"] as $selector
 		| (if ($selector | type) == "!!map" then $selector.labels else $selector end) as $list
@@ -52,13 +75,15 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| ($labels | length) as $count
 		| (strenv(WORKFLOW_FILE) == "release.yml" or strenv(WORKFLOW_FILE) == "pages.yml") as $hosted_file
 		| (strenv(WORKFLOW_FILE) == "ci.yml" and .key == "test") as $general_test
-		| (strenv(WORKFLOW_FILE) == "ci.yml"
-			and (.key == "policy" or .key == "release-snapshot")) as $posix_job
+		| (strenv(BENCHMARK) == "true") as $bench
+		| ((strenv(WORKFLOW_FILE) == "ci.yml"
+			and (.key == "policy" or .key == "release-snapshot"))
+			or strenv(WORKFLOW_FILE) == "bench-self-hosted.yml") as $posix_job
 		| (
 			($list | type) == "!!seq" and ($list | length) == $count
 			and (
 				(($selector | type) == "!!seq" and (
-					(($hosted_file | not) and $count == 2
+					(($hosted_file | not) and ($bench | not) and $count == 2
 						and $labels[0] == "self-hosted" and $labels[1] == "agentsmith-ci")
 				))
 				or (($hosted_file | not) and ($selector | type) == "!!map"
@@ -67,11 +92,15 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 						($general_test and $count == 2
 							and ($labels | any_c(. == "general-ci"))
 							and ($labels | any_c(. == "linux")))
+						or (strenv(WORKFLOW_FILE) == "bench-self-hosted-macos.yml" and $count == 3
+							and ($labels | any_c(. == "general-ci"))
+							and ($labels | any_c(. == "macos"))
+							and ($labels | any_c(. == "arm64")))
 						or ($posix_job and $count == 3
 							and ($labels | any_c(. == "general-ci"))
 							and ($labels | any_c(. == "posix"))
 							and ($labels | any_c(. == "linux")))
-						or ($labels[0] == "self-hosted"
+						or (($bench | not) and $labels[0] == "self-hosted"
 							and ($labels | any_c(. == "linux"))
 							and ($labels | any_c(. == "x64"))
 							and ($count == 3 or ($count == 4 and ($labels | any_c(test("^size-[sml]$"))))))
@@ -79,7 +108,12 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 				))
 		) as $valid_list
 		| ($hosted_file and ($selector | type) == "!!str" and ($selector | downcase) == "ubuntu-latest") as $hosted_release
-		| select(((.value | has("uses") | not) and ($valid_list or $hosted_release)) | not)
+		| (($selector | type) == "!!str" and (
+			(strenv(WORKFLOW_FILE) == "bench-github-hosted.yml" and ($selector | downcase) == "ubuntu-latest")
+			or (strenv(WORKFLOW_FILE) == "bench-blacksmith-2vcpu.yml" and ($selector | downcase) == "blacksmith-2vcpu-ubuntu-2404")
+			or (strenv(WORKFLOW_FILE) == "bench-blacksmith-4vcpu.yml" and ($selector | downcase) == "blacksmith-4vcpu-ubuntu-2404")
+		)) as $bench_hosted
+		| select(((.value | has("uses") | not) and ($valid_list or $hosted_release or $bench_hosted)) | not)
 		| .key' "$f" 2>&1); then
 		echo "$f: unable to check runs-on: $jobs" >&2
 		bad=1
@@ -96,7 +130,7 @@ if [ "$found" = 0 ]; then
 	exit 2
 fi
 if [ "$bad" = 1 ]; then
-	echo "check-workflows-selfhosted: every job must run on our self-hosted runners (no GitHub-hosted minutes); only release.yml and pages.yml run on ubuntu-latest." >&2
+	echo "check-workflows-selfhosted: every job must run on our self-hosted runners (no ordinary GitHub-hosted minutes); only release.yml, pages.yml and manual hosted benchmarks are exempt." >&2
 	exit 1
 fi
 echo "check-workflows-selfhosted: ok"

@@ -85,6 +85,13 @@ test('a light/dark <picture> becomes the themed image pair under the base, and i
   assert.doesNotMatch(out, /<picture|<source/)
 })
 
+test('scrollable chart remains keyboard-focusable after picture conversion', () => {
+  const doc = '# T\n\nBenchmarks.\n\n<picture data-scroll>\n<source media="(prefers-color-scheme: dark)" srcset="images/b.dark.svg">\n<img src="images/b.light.svg" alt="Benchmark">\n</picture>\n'
+  const out = pageFromDoc(doc, opts())
+  assert.match(out, /class="diagram diagram-scroll" tabindex="0" role="region"/)
+  assert.match(out, /class="diagram-light".*alt="Benchmark"/)
+})
+
 test('a <picture> outside docs/images, or without a dark source, is refused', () => {
   const pic = (src, media = '(prefers-color-scheme: dark)') =>
     `# T\n\n<picture>\n<source media="${media}" srcset="${src}">\n<img src="images/a.svg" alt="x">\n</picture>\n`

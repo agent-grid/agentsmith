@@ -1,37 +1,86 @@
 # Benchmarks
 
-How fast is CI on self-hosted runners compared with GitHub-hosted ones, and what would it cost? Every number as observed, flattering or not.
+How fast is CI across runners, and what would it cost?
 
-## 📊&nbsp;What we've measured so far
+## Controlled benchmark
 
-Numbers from our own CI, not a controlled benchmark: the jobs that ran on both GitHub-hosted and our own runners.
+We ran three workloads with Go 1.27.4 on December 10, 2026. The Agent Smith source and release configuration match commit `f6ee003`. The benchmark commits change workflow and measurement files. Hugo uses its pinned `v0.172.0` source.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/benchmarks/release-snapshot-warm-vs-cold.dark.svg">
-  <img src="images/benchmarks/release-snapshot-warm-vs-cold.light.svg" alt="Bar chart, warm cache vs cold start: the release-snapshot job takes a median of 3m 02s on a GitHub-hosted 2 vCPU runner with a cold start (n=40) and 27s on a self-hosted runner with a warm cache (n=79).">
+Cold runs start with empty Go module and build caches. Warm GitHub-hosted runs restore both from the cold seed through Actions Cache. Warm self-hosted runs keep both on disk. We aimed for five successful runs per cell. The bars show the median and the whiskers show nearest-rank p90. On narrow screens, scroll the charts horizontally to see every label. With five or fewer samples, p90 is the slowest observation.
+
+### Release snapshot
+
+Every measured job ran GoReleaser's snapshot build and verified its output. Job time runs from runner start to completion, excluding queue time. On shared Azure Linux a warm build took **25 seconds** at the median. A cold build took **1 minute 48 seconds**.
+
+<picture data-scroll>
+  <source media="(prefers-color-scheme: dark)" srcset="images/benchmarks/controlled-release.dark.svg">
+  <img src="images/benchmarks/controlled-release.light.svg" alt="Release snapshot job time by runner and cache state. Warm medians were 25 seconds on shared Azure Linux and 27 seconds on GitHub-hosted Linux.">
 </picture>
 
-| Job | Runner | Runs (n) | Median | p90 | When |
-|---|---|---|---|---|---|
-| `release-snapshot` (cross-compile release binaries) | GitHub-hosted `ubuntu-latest`, 2 vCPU / 8 GB, cold start | 40 | 3m 02s | 3m 29s | 2026-11-22 |
-| `release-snapshot` | Self-hosted Linux, warm cache | 79 | 27s | 1m 11s | 2026-12-04 to 12-09 |
-| `test` (`go test -race ./...`) | GitHub-hosted `ubuntu-latest`, 2 vCPU / 8 GB | 217 | 3m 19s | 4m 41s | 2026-11-20 to 11-22 |
-| `test` | Self-hosted 8 vCPU VM | 101 | 3m 45s | 5m 41s | 2026-11-22 to 11-30 |
-| `test` | Self-hosted Apple M4 | 23 | 3m 33s | 4m 09s | 2026-12-04 to 12-09 |
-| `test` | Self-hosted Linux, shared with other CI | 106 | 5m 45s | 8m 32s | 2026-12-04 to 12-09 |
+| Runner | Cache | Median | p90 | n | UTC dates | Cost/run |
+|---|---|---:|---:|---:|---|---:|
+| GitHub-hosted, Ubuntu x64 · 4 vCPU · 16 GB | cold | 2m 06s | 2m 52s | 5 | 2026-12-10 | $0.036 list |
+| GitHub-hosted, Ubuntu x64 · 4 vCPU · 16 GB | warm | 27s | 37s | 5 | 2026-12-10 | $0.012 list |
+| Self-hosted Azure, Linux x64 · 8 vCPU host · 32 GB | cold | 1m 48s | 3m 38s | 5 | 2026-12-10 | $0.007 est. |
+| Self-hosted Azure, Linux x64 · 8 vCPU host · 32 GB | warm | 25s | 31s | 3 | 2026-12-10 | $0.002 est. |
+| Self-hosted Mac mini, macOS arm64 · 10 cores · 16 GB | cold | 45s | 56s | 5 | 2026-12-10 | $0 extra |
+| Self-hosted Mac mini, macOS arm64 · 10 cores · 16 GB | warm | 53s | 1m 04s | 5 | 2026-12-10 | $0 extra |
 
-Run time excludes queue time. Successful runs only. Re-run copies are left out.
+**Caveat.** The warm Azure cell uses three pre-seeded jobs. Two assignments to runners without the seed stopped before building. The Azure hosts were shared. The Mac mini runs macOS arm64 and its warm jobs include any in-job cache seeding.
 
-**What this shows**
+The earlier chart compared different source dates, hardware and cache states. In a separate audit of 33 recent successful self-hosted release-snapshot jobs in this repository, **14 of 33 (42%) skipped GoReleaser** and 19 did a full build. That sample cannot establish the no-op share of the earlier chart's 79 jobs.
 
-- **A warm cache is the big win.** A self-hosted runner keeps its Go build and module caches between jobs; a fresh hosted VM starts empty. The release build took about 27 seconds instead of about 3 minutes. That is caching, not faster hardware.
-- **The test suite was not faster.** The runs closest in time are close: the self-hosted 8 vCPU VM was about 13% slower than GitHub-hosted 2 vCPU at the median, 21% at p90. Our shared Linux runners were slower still, likely from CPU contention with another team's CI on the same hosts.
+### Go race tests
 
-**Caveats**
+Timed region includes cache restore where applicable and runs `CGO_ENABLED=1 go test -race -count=1 -timeout 25m ./...`. Checkout, tool setup and persistent cache seeding are outside this timer.
 
-- **Not a controlled benchmark.** Ordinary runs on different dates. The hosted runs predate our move to self-hosted runners.
-- **Different commits.** The test suite grew between the hosted runs (November) and the self-hosted runs (December). The release job changed when it moved into our shared CI workflow.
-- **Queue time differs too.** Hosted runners started within seconds. Our shared self-hosted capacity sometimes queued jobs for minutes.
+<picture data-scroll>
+  <source media="(prefers-color-scheme: dark)" srcset="images/benchmarks/controlled-test.dark.svg">
+  <img src="images/benchmarks/controlled-test.light.svg" alt="Go race tests by runner and cache state, with median, p90 and sample count.">
+</picture>
+
+| Runner | Cache | Median | p90 | n | UTC dates | Cost/run |
+|---|---|---:|---:|---:|---|---:|
+| GitHub-hosted, Ubuntu x64 · 4 vCPU · 16 GB | cold | 5m 14s | 6m 20s | 5 | 2026-12-10 | $0.072 list |
+| GitHub-hosted, Ubuntu x64 · 4 vCPU · 16 GB | warm | 4m 20s | 5m 18s | 5 | 2026-12-10 | $0.060 list |
+| Self-hosted Azure, Linux x64 · 8 vCPU host · 32 GB | cold | 5m 42s | 7m 04s | 5 | 2026-12-10 | $0.022 est. |
+| Self-hosted Azure, Linux x64 · 8 vCPU host · 32 GB | warm | 4m 45s | 5m 00s | 5 | 2026-12-10 | $0.039 est. |
+| Self-hosted Mac mini, macOS arm64 · 10 cores · 16 GB | cold | 2m 36s | 2m 37s | 5 | 2026-12-10 | $0 extra |
+| Self-hosted Mac mini, macOS arm64 · 10 cores · 16 GB | warm | 2m 18s | 2m 24s | 5 | 2026-12-10 | $0 extra |
+
+**Caveat.** One GitHub-hosted warm test and three Mac cold tests initially failed in the UI test suite. Their successful retries supply the missing samples. The Azure VMs were shared.
+
+### Hugo build
+
+Timed region includes cache restore where applicable and runs `CGO_ENABLED=0 go build -trimpath`. The Hugo checkout and tool setup are outside the timer. The warm build still produces a binary using cached compilation outputs.
+
+<picture data-scroll>
+  <source media="(prefers-color-scheme: dark)" srcset="images/benchmarks/controlled-hugo.dark.svg">
+  <img src="images/benchmarks/controlled-hugo.light.svg" alt="Hugo build by runner and cache state, with median, p90 and sample count.">
+</picture>
+
+| Runner | Cache | Median | p90 | n | UTC dates | Cost/run |
+|---|---|---:|---:|---:|---|---:|
+| GitHub-hosted, Ubuntu x64 · 4 vCPU · 16 GB | cold | 1m 22s | 1m 26s | 5 | 2026-12-10 | $0.024 list |
+| GitHub-hosted, Ubuntu x64 · 4 vCPU · 16 GB | warm | 10s | 13s | 5 | 2026-12-10 | $0.012 list |
+| Self-hosted Azure, Linux x64 · 8 vCPU host · 32 GB | cold | 1m 00s | 2m 03s | 5 | 2026-12-10 | $0.005 est. |
+| Self-hosted Azure, Linux x64 · 8 vCPU host · 32 GB | warm | 0.3s | 3s | 5 | 2026-12-10 | $0.004 est. |
+| Self-hosted Mac mini, macOS arm64 · 10 cores · 16 GB | cold | 29s | 34s | 5 | 2026-12-10 | $0 extra |
+| Self-hosted Mac mini, macOS arm64 · 10 cores · 16 GB | warm | 1s | 1s | 5 | 2026-12-10 | $0 extra |
+
+**Caveat.** The warm hosted timer includes restoring its cache over the network. Self-hosted runners read theirs from local disk.
+
+### How we priced the runs
+
+The cost column is the median cost per successful job, using full job time even where the chart times a shorter region. Public-repo GitHub standard runner jobs cost us $0. For comparison we show GitHub's paid 4-core Linux rate of $0.012 per whole billed minute, rounded up per job and before included minutes. [GitHub Actions runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing), checked December 10, 2026.
+
+The Azure illustration allocates $160 per month to one VM by splitting the fleet's $640 list price evenly across its four rented VMs. It divides by 43,800 minutes at full utilization and charges a job for the whole VM during its slot. Credits cover current Azure charges. The already-owned Mac mini adds $0 in hardware spend per job. These estimates omit electricity and maintenance.
+
+The Azure VM's 8 vCPU and 32 GB are shared host capacity. With two to four active slots that would be roughly 2–4 vCPU and 8–16 GB per slot under equal contention. Each benchmark workflow used one self-hosted job at a time. Other CI could still use the same host. The Blacksmith 2-vCPU probe never acquired a runner. The 4-vCPU workflow was not run.
+
+Reproduce the 18 rows from the [88 sanitized samples](https://github.com/agent-grid/agentsmith/blob/main/docs/benchmark-samples.json) with `python3 -I scripts/bench-summary.py --samples docs/benchmark-samples.json`. This cohort selects the three pre-seeded Azure warm release jobs.
+
+The [manual benchmark workflows](https://github.com/agent-grid/agentsmith/tree/main/.github/workflows) upload one JSON result per successful job. Use the Actions job start and completion timestamps for full job time. For hosted runs, the first selected cold replicate saves its cache. A warm job requires its own workload’s seed.
 
 ## 🔖&nbsp;What CI would cost on GitHub-hosted runners
 
@@ -109,7 +158,3 @@ The fleet: 3 cloud Linux VMs (8 vCPU / 32 GB each), 1 cloud Windows VM (4 vCPU /
 - **Left out.** Power, network and the time spent running the machines.
 - **Two repositories.** Only the two our dashboard watches are counted.
 - **Scaled to a month.** The 20-day and 7-day figures are daily averages times 30. CI load varies a lot from day to day.
-
-## 🧪&nbsp;Controlled benchmark: planned
-
-Same pinned commits of well-known open-source projects, run back to back on each runner type, cold and warm, with repeated runs and a published method. Results will land here.

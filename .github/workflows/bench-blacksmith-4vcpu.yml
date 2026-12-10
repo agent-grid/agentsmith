@@ -1,0 +1,77 @@
+name: Bench (Blacksmith 4 vCPU)
+
+# Controlled CI benchmark, Blacksmith 4 vCPU cell (docs/benchmarks.md, "Controlled
+# benchmark"). Manual dispatch only.
+# scripts/check-workflows-selfhosted.sh allows this file's runner and no other.
+# Each job times one workload, cold (empty Go caches) or warm, and uploads the
+# result as a JSON artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      workloads:
+        description: JSON list of workloads (release, test, hugo)
+        default: '["release","test","hugo"]'
+      runs:
+        description: JSON list of run numbers per cell
+        default: '[1,2,3,4,5]'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-blacksmith-4vcpu
+  cancel-in-progress: false
+
+jobs:
+  cold:
+    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        workload: ${{ fromJSON(inputs.workloads || '["release","test","hugo"]') }}
+        run: ${{ fromJSON(inputs.runs || '[1,2,3,4,5]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          clean: true
+      - uses: ./.github/actions/bench
+        with:
+          provider: blacksmith-4vcpu
+          workload: ${{ matrix.workload }}
+          cache: cold
+          run: ${{ matrix.run }}
+          persistent: "false"
+          seed: ${{ matrix.run == fromJSON(inputs.runs || '[1,2,3,4,5]')[0] }}
+
+  warm:
+    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    needs: cold
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        workload: ${{ fromJSON(inputs.workloads || '["release","test","hugo"]') }}
+        run: ${{ fromJSON(inputs.runs || '[1,2,3,4,5]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          clean: true
+      - uses: ./.github/actions/bench
+        with:
+          provider: blacksmith-4vcpu
+          workload: ${{ matrix.workload }}
+          cache: warm
+          run: ${{ matrix.run }}
+          persistent: "false"
