@@ -1622,8 +1622,10 @@ function benchmarks(q, mode) {
     .map(m => ({ id: m.id, display_name: m.display_name, os: m.host.os, provider: 'fleet' }))
     .concat([...extCols.values()].filter(c => machineSet.has(c.id)).sort((a, b) => {
       const order = p => (PROVIDER_ORDER.includes(p) ? PROVIDER_ORDER.indexOf(p) * 2 : PROVIDER_ORDER.length * 2 - 3);
-      return order(a.provider) - order(b.provider) || a.provider_name.localeCompare(b.provider_name) ||
-        a.display_name.localeCompare(b.display_name) || a.id.localeCompare(b.id);
+      // Code-unit order, like the server's cmp.Compare on strings.
+      const byte = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
+      return order(a.provider) - order(b.provider) || byte(a.provider_name, b.provider_name) ||
+        byte(a.display_name, b.display_name) || byte(a.id, b.id);
     }));
   return { window: win, repo, workflow, options: pairs, machines, rows };
 }

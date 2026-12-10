@@ -554,7 +554,10 @@ func (s *Server) toolBenchmarks(ctx context.Context, raw json.RawMessage) (any, 
 				continue
 			}
 			row.Cells = append(row.Cells, mcp.BenchCell{
-				Machine: mcp.MachineRef{ID: m.ID, Name: names[m.ID]}, N: c.N,
+				// An external id carries runner names and runs-on labels,
+				// which anyone who registers a runner or edits a workflow
+				// controls, so it is cleaned like the name.
+				Machine: mcp.MachineRef{ID: mcp.Clean(m.ID), Name: names[m.ID]}, N: c.N,
 				P50S: int64(math.Round(c.P50S)), P90S: int64(math.Round(c.P90S)),
 				SuccessPct: mcp.PctPtr(c.SuccessPct), Ratio: mcp.DecPtr(c.Ratio), Fastest: r.Fastest == m.ID,
 			})

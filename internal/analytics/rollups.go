@@ -248,6 +248,8 @@ func externalColumn(job api.Job) api.MachineRef {
 	switch {
 	case strings.HasPrefix(job.Provider, api.ProviderCustomPrefix):
 	case job.Provider == api.ProviderOther:
+		// A runner name keeps its case, as GitHub shows it; labels are
+		// case-insensitive in runs-on, so they are lower-cased.
 		key = strings.TrimSpace(job.RunnerName)
 	default:
 		labels := make([]string, 0, len(job.Labels))
