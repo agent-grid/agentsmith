@@ -7,8 +7,8 @@
 //   errorState({ what, err, retry })       "Couldn't load X." + Retry; details in an InfoTip
 //   notFoundState({ text, action })        missing item/route + a way back
 //   isNotFound(err), errorTip(err), action(spec), dash()
-//   statTile({ label, value, unit, of, sub, delta, flag, info, meter, href })
-//   statRow({ title, info, right, tiles }) four tiles sharing one time scope
+//   statTile({ label, value, unit, of, say, sub, more, delta, flag, info, meter, href })
+//   statRow({ title, info, note, right, tiles })  four tiles sharing one time scope
 //   fold({ key, label, body })             detail behind a "Details" toggle
 //   gauge({ value, max, threshold, label, format, tone, scale })
 //   snapshot(root) / restore(root, st)     keep open tips, data tables, focus

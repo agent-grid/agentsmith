@@ -251,17 +251,18 @@ export function plainWhy(g) {
   const them = g.jobs === 1 ? 'it' : 'them';
   if (g.cause === 'saturated') {
     const hot = (g.matching || []).filter(m => (m.pressure || []).length);
-    return hot.length === 1 && (g.matching || []).length === 1
-      ? `The machine that can take ${them} is ${pressureWords(hot[0])}.`
-      : `The machines that can take ${them} are under pressure.`;
+    const all = (g.matching || []).length;
+    if (hot.length === 1 && all === 1) return `The machine that can take ${them} is ${pressureWords(hot[0])}.`;
+    return `${hot.length === all ? 'The machines' : 'Some of the machines'} that can take ${them} are short of disk or memory, or overloaded.`;
   }
   if (g.cause === 'idle_match') return `A runner that can take ${them} is free: GitHub should start one soon.`;
-  if (g.cause === 'hosted') return 'They ask for GitHub-hosted runners: none of your runners takes them.';
-  if (g.cause === 'labels_unknown') return 'Their labels are not known yet.';
+  const one = g.jobs === 1;
+  if (g.cause === 'hosted') return `${one ? 'It asks' : 'They ask'} for GitHub-hosted runners: none of your runners takes ${them}.`;
+  if (g.cause === 'labels_unknown') return `${one ? 'Its' : 'Their'} labels are not known yet.`;
   const ms = g.matching || [];
   const n = ms.reduce((a, m) => a + m.runners, 0), busy = ms.reduce((a, m) => a + m.busy, 0);
   if (!n) {
-    return g.possible ? `No runner is sure to take ${them}: ${plural(g.possible, 'shared runner', 'shared runners')} might.`
+    return g.possible ? `No runner is sure to take ${them}: ${plural(g.possible, 'org runner', 'org runners')} might.`
       : `No online runner can take ${them}.`;
   }
   if (busy === n) return n === 1 ? `The one runner that can take ${them} is busy.` : `Every runner that can take ${them} is busy (${n} of ${n}).`;

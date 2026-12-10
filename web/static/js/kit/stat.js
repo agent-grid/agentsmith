@@ -14,7 +14,9 @@
 //     flag      optional Node after the value (e.g. ui.flag('warn', why)).
 //     say       one plain sentence under the value saying what the number
 //               means and whether it is fine: string | Node | Array, or
-//               { text, tone: 'ok' | 'warn' | 'fail' }.
+//               { text, tone: 'ok' | 'warn' | 'fail' }. warn and fail get
+//               a status edge; the sentence itself must say the problem
+//               in words. ok has no decoration.
 //     sub       one short line under the value: string | Node | Array.
 //     more      detail kept behind a "Details" toggle (fold): breakdowns,
 //               percentiles, names. Same shape as sub.
@@ -27,11 +29,14 @@
 //
 //   fold({ key, label, body })                         → <div class="fold">
 //     A "Details" toggle with its body under it, closed by default. key
-//     keeps it open across an auto-refresh re-render (for this page load).
+//     (required) keeps it open across an auto-refresh re-render, for this
+//     page load. about names what the detail is of, for the button's
+//     accessible name ("Details: Busy runners"), so toggles read apart.
 //
 //   statRow({ title, info, note, right, tiles, label }) → <section class="stat-row">
-//     note      a short word after the title for what all tiles share
-//               (e.g. the 'fleet-wide' tag), said once instead of per tile.
+//     note      a short note after the title, said once instead of per
+//               tile; it must name the tiles it is about when it is not all
+//               of them ('Machines and runners: fleet-wide').
 //     One row of four tiles that share one time scope, named by title
 //     ('Live now', 'Last 24h'). right holds the row's own control (e.g. the
 //     window picker). Tiles keep the same label/value/sub/meter positions at
@@ -54,13 +59,13 @@ function hasContent(x) {
   return !(x === null || x === undefined || x === false || x === '');
 }
 
-export function fold({ key, label = 'Details', body, cls } = {}) {
-  if (!hasContent(body)) return null;
+export function fold({ key, label = 'Details', about, body, cls } = {}) {
+  if (!key || !hasContent(body)) return null;
   const open = openFolds.has(key);
   const box = h('div', { class: ['fold-body', cls || null] }, body);
   box.hidden = !open;
-  const btn = h('button', { type: 'button', class: 'fold-toggle', 'aria-expanded': String(open) },
-    h('span', { class: 'fold-chev', 'aria-hidden': 'true' }, '›'), label);
+  const btn = h('button', { type: 'button', class: 'fold-toggle', 'aria-expanded': String(open), 'aria-label': about ? `${label}: ${about}` : null },
+    h('span', { class: 'fold-chev', 'aria-hidden': 'true' }, '›'), h('span', { class: 'fold-label' }, label));
   btn.addEventListener('click', () => {
     const now = box.hidden;
     box.hidden = !now;
@@ -100,7 +105,7 @@ export function statTile({ id, label, value, unit, of, delta, flag, say, sub, mo
       flag || null),
     hasContent(say) ? h('p', { class: ['stat-say', sayTone || null] }, sayText) : null,
     h('div', { class: 'stat-sub' }, sub === undefined || sub === null ? null : sub),
-    fold({ key: `tile:${id || label}`, body: more, cls: 'stat-sub' }),
+    fold({ key: `tile:${id || label}`, about: String(label), body: more, cls: 'stat-sub' }),
     meter ? h('div', { class: 'stat-meter' }, meter) : null);
 }
 

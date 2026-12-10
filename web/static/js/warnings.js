@@ -162,7 +162,7 @@ function row(it, { dismissed, onDismiss, onRestore }) {
     // each idle runner's reason) behind a "Why" toggle.
     (it.detail || it.more) && !dismissed ? h('div', { class: 'att-detail', 'data-scope': `${it.key}:why` },
       (it.detail || []).map(l => h('div', null, l)),
-      kit.fold({ key: `warn:${it.key}`, label: it.moreLabel || 'Details', body: (it.more || []).map(l => h('div', null, l)) })) : null);
+      kit.fold({ key: `warn:${it.key}`, label: it.moreLabel || 'Details', about: label, body: (it.more || []).map(l => h('div', null, l)) })) : null);
 }
 
 // The Warnings section, or null with nothing active and nothing dismissed.

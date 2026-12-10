@@ -23,7 +23,7 @@ import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from '../ghstate.js';
 import { providerName, topProviderName, outsideLabel } from '../providers.js';
 import { setupChecklist, exposureItems } from '../fleetflow.js';
 import { groupWords, reservedWords, RESERVED_RULE, fleetGroups, askWords, whyLines, waitKind,
-  tileWords, tileIdleWords, causeText, queueRowsPlan, plainWhy, WAIT_WARN_S } from '../waiting.js';
+  tileWords, tileIdleWords, causeText, queueRowsPlan, plainWhy, reservedMatchWords, WAIT_WARN_S } from '../waiting.js';
 import { alertWords, alertKind } from '../pressure.js';
 import { consentLines } from '../consent.js';
 import { lucide } from '../icons/lucide.js';
@@ -59,6 +59,8 @@ const MAX_GROUP_ROWS = 3;
 const LIVE_CAP = 200;
 // Fleet utilization above this is where jobs start to queue (SPEC §6).
 const UTIL_THRESHOLD = 70;
+// "1 in 20 waits longer than X" (the 95th percentile) needs this many jobs.
+const TAIL_MIN_JOBS = 20;
 // Telemetry coverage below this gets a "low" flag.
 const LOW_COVERAGE = 80;
 
@@ -194,12 +196,16 @@ function attentionItems(d, machines, details, ls) {
       // sit behind the "Why" toggle.
       what: [h('strong', null, `${g.jobs} job${g.jobs > 1 ? 's' : ''} waiting`), ` · ${g.repo}`],
       meta: `Oldest ${fmtDur(waitS)}`,
-      detail: [h('span', { class: 'att-plain', 'data-scope': 'waiting-plain' }, plainWhy(g)), ...consentLines(g)],
+      // A match on a release-only runner stays on the row: it must never
+      // read as all is well (SPEC §7).
+      detail: [h('span', { class: 'att-plain', 'data-scope': 'waiting-plain' }, plainWhy(g)),
+        reservedMatchWords(g) ? h('span', { 'data-scope': 'waiting-reserved' }, `${reservedMatchWords(g)}.`) : null,
+        ...consentLines(g)].filter(Boolean),
       moreLabel: 'Why',
       // Under a project filter the idle runners are fleet-wide, like the
       // Busy runners card: the last line says so.
       more: [['They need: ', h('span', { class: 'mono' }, askWords(g))],
-        ...whyLines(g).map((l, i, all) => (filtered && (g.idle || []).length && i === all.length - 1 ? [l, ' ', projects.fleetWide()] : l))],
+        ...whyLines(g).filter(l => l !== reservedMatchWords(g)).map((l, i, all) => (filtered && (g.idle || []).length && i === all.length - 1 ? [l, ' ', projects.fleetWide()] : l))],
       info: [kit.tipFacts([['Labels', h('span', { class: 'mono' }, (g.labels || []).join(', '))], ['Why', causeText(g)]]),
         (g.matching || []).some(m => (m.pressure || []).length) ? 'Disk, memory, swap and load are agent-reported: the machine sends them.' : null].filter(Boolean),
       actions: [
@@ -312,27 +318,37 @@ function liveRow(d, ls, fw = () => null) {
   const drainingChip = n => (n > 0 ? pill('running', `${n} draining`) : null);
   const idle = Math.max(0, r.online - r.busy);
   const g0 = fleetGroups(w)[0];
+  const oldestKind = waitKind(ls.oldest);
+  // A long wait is said in words, never by the edge's colour alone.
+  const longWait = { warn: ': a long wait.', fail: ': far too long.' }[oldestKind] || '.';
+  let machinesSay = null;
+  if (m.offline > 0) machinesSay = { text: `${m.offline} ${m.offline === 1 ? 'machine is' : 'machines are'} offline.`, tone: 'warn' };
+  else if (m.total > 0 && !m.draining) machinesSay = { text: m.total === 1 ? 'Your machine is up.' : 'All machines are up.', tone: 'ok' };
   // One plain sentence per tile: what the number means, and whether it is
   // fine. Names, labels and breakdowns sit behind each tile's Details.
   let runnersSay;
   if (!r.total) runnersSay = null;
   else if (!r.online) runnersSay = { text: 'No runner is online.', tone: 'warn' };
-  else if (g0) runnersSay = { text: `Jobs are waiting. ${plainWhy(g0)}`, tone: g0.cause === 'idle_match' ? null : 'warn' };
+  // The same severity as the Waiting card and the warning row: a warning
+  // only once the oldest job has waited past the warning mark.
+  else if (g0) runnersSay = { text: `Jobs are waiting. ${plainWhy(g0)}`, tone: g0.cause === 'idle_match' || oldestKind === 'queued' ? null : oldestKind };
   else if (!idle) runnersSay = 'Every runner is busy.';
   else runnersSay = { text: `${idle} ${idle === 1 ? 'runner is' : 'runners are'} idle.`, tone: 'ok' };
-  const oldestKind = waitKind(ls.oldest);
   let runningSay = null;
-  if (!ls.running) runningSay = 'Nothing is running.';
+  // A capped live list holds lower bounds: no sentence states them as exact.
+  if (ls.capped) runningSay = null;
+  else if (!ls.running) runningSay = 'Nothing is running.';
   else if (!ls.capped && ls.onFleet === ls.running) runningSay = ls.running === 1 ? 'It runs on your own runners.' : 'All on your own runners.';
   else if (!ls.capped) runningSay = `${ls.onFleet} on your own runners, ${ls.running - ls.onFleet} elsewhere.`;
   return kit.statRow({
     title: 'Live now',
-    // Said once for the row, not on every tile.
-    note: fw(),
+    // Said once for the row, not on every tile, and naming the two tiles
+    // it is about: Waiting and Running keep the project filter.
+    note: fw() ? h('span', { class: 'row-note', 'data-scope': 'live-scope' }, 'Machines and runners: ', fw()) : null,
     tiles: [
       kit.statTile({
         label: 'Machines online', value: m.online, of: `of ${m.total}`, href: '#/machines',
-        say: m.total > 0 && !m.offline && !m.draining ? { text: m.total === 1 ? 'Your machine is up.' : 'All machines are up.', tone: 'ok' } : null,
+        say: machinesSay,
         sub: [offlineChip(m.offline, m.offline > 1 ? 'machines' : 'machine'), drainingChip(m.draining)],
         info: ['Online: a heartbeat in the last 30 s.', 'Draining machines are counted only as draining.'],
       }),
@@ -352,15 +368,15 @@ function liveRow(d, ls, fw = () => null) {
         label: 'Waiting for a runner', value: liveCount(ls.waiting.length, ls.capped),
         href: ls.allQueued ? QUEUE_HREF : null,
         say: ls.waiting.length
-          ? { text: ['The oldest has waited ', h('span', { class: 'mono' }, fmtDur(ls.oldest)), '.'], tone: oldestKind === 'queued' ? null : oldestKind }
-          : { text: 'No job is waiting.', tone: 'ok' },
+          ? { text: ['The oldest has waited ', h('span', { class: 'mono' }, fmtDur(ls.oldest)), longWait], tone: oldestKind === 'queued' ? null : oldestKind }
+          : ls.capped ? null : { text: 'No job is waiting.', tone: 'ok' },
         info: ['Jobs created in the last 72 h that no runner has started yet.',
           'A job waits until a runner whose labels include all of its labels is idle; other idle runners can\'t take it.'],
       }),
       kit.statTile({
         label: 'Running', value: liveCount(ls.running, ls.capped),
         say: runningSay,
-        sub: ls.running && ls.capped ? [h('span', { class: 'mono' }, String(ls.onFleet)), ' on the fleet'] : null,
+        sub: ls.running && ls.capped ? [h('span', { class: 'mono' }, String(ls.onFleet)), ' on your own runners'] : null,
         info: 'Jobs in progress on any runner: the fleet or any provider outside it.',
       }),
     ],
@@ -488,28 +504,40 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
       isNum(j.duration_p50_s) ? ['A typical job takes ', mono(fmtDur(j.duration_p50_s)), '.'] : null];
   }
   let queueSay;
-  if (!isNum(j.queue_p50_s)) queueSay = 'No job has started in this window yet.';
+  if (!isNum(j.queue_p50_s)) queueSay = 'No job has started on your runners in this window yet.';
   else {
+    // "1 in 20" is the 95th percentile in plain words: only said with at
+    // least 20 jobs, or it is not true. The slow tail is said in words,
+    // never by the edge's colour alone.
+    const tail = isNum(j.queue_p95_s) && j.count >= TAIL_MIN_JOBS;
+    const slowTail = tail && j.queue_p95_s > WAIT_WARN_S;
     queueSay = {
       text: ['Half of the jobs get a runner within ', mono(fmtDur(j.queue_p50_s)), '.',
-        isNum(j.queue_p95_s) ? [' 1 in 20 waits longer than ', mono(fmtDur(j.queue_p95_s)), '.'] : null],
-      tone: isNum(j.queue_p95_s) && j.queue_p95_s > WAIT_WARN_S ? 'warn' : null,
+        tail ? [' 1\u00a0in\u00a020 waits longer than ', mono(fmtDur(j.queue_p95_s)), slowTail ? ': a long wait.' : '.'] : null],
+      tone: slowTail ? 'warn' : null,
     };
   }
   let utilSay;
   if (!isNum(util)) utilSay = 'No runner data in this window.';
   else if (utilHot) utilSay = { text: `Runners are close to full: above ${UTIL_THRESHOLD}%, jobs start to queue.`, tone: 'warn' };
+  // Jobs waiting now for runners that can't take them is not spare
+  // capacity (SPEC §7), whatever the window's average says.
+  else if (fleetGroups(d.waiting).some(g => g.cause !== 'idle_match')) utilSay = 'Not full on average, yet jobs are waiting now: see Busy runners.';
   else utilSay = { text: 'Runners have spare capacity.', tone: 'ok' };
-  if (lowCov) {
+  if (lowCov && isNum(util)) {
     utilSay = { text: [utilSay.text || utilSay, ' Based on partial data: machines reported ', mono(fmtPct(d.coverage_pct, 0)), ' of the time.'], tone: 'warn' };
   }
   let minutesSay = null;
   if (totalS > 0) {
     const fleetPct = (fleetS / totalS) * 100;
-    if (!outsideS) minutesSay = { text: 'All CI time ran on your own runners.', tone: 'ok' };
-    else if (mostlyOutside) minutesSay = { text: ['Most CI time (', mono(share), ') ran outside your runners', top ? `, mostly on ${top}` : '', '.'], tone: 'warn' };
-    else if (fleetPct >= 99.5) minutesSay = { text: 'Nearly all CI time ran on your own runners.', tone: 'ok' };
-    else minutesSay = { text: [mono(fmtPct(fleetPct, 0)), ' of CI time ran on your own runners.'], tone: 'ok' };
+    // Under a project filter the sentence says whose CI time it is.
+    const repos = Array.isArray(d.repos) ? d.repos : [];
+    const whose = repos.length === 1 ? `${repos[0]}'s CI time` : repos.length > 1 ? 'the selected projects\' CI time' : 'CI time';
+    const Whose = whose === 'CI time' ? 'CI time' : `of ${whose}`;
+    if (!outsideS) minutesSay = { text: `All ${Whose} ran on your own runners.`, tone: 'ok' };
+    else if (mostlyOutside) minutesSay = { text: [`Most ${Whose} (`, mono(share), ') ran outside your runners', top ? `, mostly on ${top}` : '', '.'], tone: 'warn' };
+    else if (fleetPct >= 99.5) minutesSay = { text: `Nearly all ${Whose} ran on your own runners.`, tone: 'ok' };
+    else minutesSay = { text: [mono(fmtPct(fleetPct, 0)), ` of ${whose} ran on your own runners.`], tone: 'ok' };
   }
   return kit.statRow({
     title: WINDOW_WORDS[win] || win,

@@ -122,7 +122,7 @@ table.t a:hover, .crumbs a:hover { color: var(--as-link); border-bottom-color: v
 .att-shape.offline { color: var(--as-offline); }
 .att-shape.queued { color: var(--as-queued); }
 .att-shape.warn { color: var(--as-warn); }
-.att-what { display: inline-flex; align-items: center; gap: 4px; }
+.att-what { display: inline-flex; align-items: center; gap: 4px; font-size: 14px; }
 .att-what strong { font-weight: 600; }
 .att-meta { color: var(--as-text-muted); font-family: var(--as-font-mono); font-size: 13px; }
 .attention .btn { padding: 3px 10px; }
@@ -545,7 +545,6 @@ tr.not-serving:hover > td:not(.keep-contrast), tr.not-serving:focus-within > td:
 /* The one plain sentence under a waiting row: body size, full contrast. */
 .att-detail .att-plain { color: var(--as-text); font-size: 14px; }
 .att-detail .fold { margin-top: 2px; }
-.att-what { font-size: 14px; }
 
 /* Overview, longer windows (SPEC §7): the job-history note, the 7-day
    sample label and the daily queue time chart. */
