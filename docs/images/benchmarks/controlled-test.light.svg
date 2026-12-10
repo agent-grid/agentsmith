@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="680" height="464" viewBox="0 0 680 464" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="505" viewBox="0 0 680 505" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
 <title>Go race tests by runner and cache state</title>
-<rect width="680" height="464" fill="#fcfcfb"/>
+<rect width="680" height="505" fill="#fcfcfb"/>
 <text x="20" y="28" font-size="17" fill="#0b0b0b" text-anchor="start" font-weight="600">Go race tests</text>
 <text x="20" y="49" font-size="12" fill="#52514e" text-anchor="start" font-weight="400">Workload time including cache restore, excluding queue and setup. Bar = median, whisker = p90.</text>
 <path d="M246.00 66V419" stroke="#e4e3df"/>
@@ -43,4 +43,6 @@
 <rect x="246" y="358" width="114.60" height="19" rx="2" fill="#2a78d6"/>
 <path d="M360.60 367H366.00m0 -5v10" fill="none" stroke="#52514e" stroke-width="1.5"/>
 <text x="246" y="394" font-size="11" fill="#52514e" text-anchor="start" font-weight="400">2m 18s median · 2m 24s p90 · n=5 · 2026-12-10 · $0 extra</text>
+<text x="20" y="466" font-size="12" fill="#52514e">Azure warm: 4 of 5 jobs seeded the local cache before the workload timer.</text>
+<text x="20" y="484" font-size="12" fill="#52514e">Cost uses full job time. Azure: 6m 01s cold, 10m 41s warm at the median.</text>
 </svg>

@@ -26,7 +26,7 @@ Every measured job ran GoReleaser's snapshot build and verified its output. Job 
 | Self-hosted Mac mini, macOS arm64 · 10 cores · 16 GB | cold | 45s | 56s | 5 | 2026-12-10 | $0 extra |
 | Self-hosted Mac mini, macOS arm64 · 10 cores · 16 GB | warm | 53s | 1m 04s | 5 | 2026-12-10 | $0 extra |
 
-**Caveat.** The warm Azure cell uses three pre-seeded jobs. Two assignments to runners without the seed stopped before building. The Azure hosts were shared. The Mac mini runs macOS arm64 and its warm jobs include any in-job cache seeding.
+**Caveat.** The warm Azure cell uses three pre-seeded jobs. Two assignments to runners without the seed stopped before building. The Azure hosts were shared. On the macOS arm64 Mac mini, three of five warm jobs spent 33–34s seeding the local cache inside the job. The GoReleaser workload itself fell from 32.3s cold to 5.6s warm at the median. The two jobs that started with a pre-seeded cache finished in 16s and 32s.
 
 The earlier chart compared different source dates, hardware and cache states. In a separate audit of 33 recent successful self-hosted release-snapshot jobs in this repository, **14 of 33 (42%) skipped GoReleaser** and 19 did a full build. That sample cannot establish the no-op share of the earlier chart's 79 jobs.
 
@@ -48,15 +48,15 @@ Timed region includes cache restore where applicable and runs `CGO_ENABLED=1 go 
 | Self-hosted Mac mini, macOS arm64 · 10 cores · 16 GB | cold | 2m 36s | 2m 37s | 5 | 2026-12-10 | $0 extra |
 | Self-hosted Mac mini, macOS arm64 · 10 cores · 16 GB | warm | 2m 18s | 2m 24s | 5 | 2026-12-10 | $0 extra |
 
-**Caveat.** One GitHub-hosted warm test and three Mac cold tests initially failed in the UI test suite. Their successful retries supply the missing samples. The Azure VMs were shared.
+**Caveat.** One GitHub-hosted warm test and three Mac cold tests initially failed in the UI test suite. Their successful retries supply the missing samples. The Azure VMs were shared. Four Azure warm jobs ran a cache-seeding race-test pass before the timer started. Across all five samples per cell, the full-job median was 10m 41s warm versus 6m 01s cold, giving estimated costs of $0.039 and $0.022. The 4m 45s warm workload median excludes seeding.
 
 ### Hugo build
 
-Timed region includes cache restore where applicable and runs `CGO_ENABLED=0 go build -trimpath`. The Hugo checkout and tool setup are outside the timer. The warm build still produces a binary using cached compilation outputs.
+Timed region includes cache restore where applicable and runs `CGO_ENABLED=0 go build -trimpath`. The Hugo checkout and tool setup are outside the timer. The warm build still writes a binary from cached build output. Azure’s 0.3s warm median measures that cached build command. The full job took 1m 08s at the median.
 
 <picture data-scroll>
   <source media="(prefers-color-scheme: dark)" srcset="images/benchmarks/controlled-hugo.dark.svg">
-  <img src="images/benchmarks/controlled-hugo.light.svg" alt="Hugo build by runner and cache state, with median, p90 and sample count.">
+  <img src="images/benchmarks/controlled-hugo.light.svg" alt="Hugo build by runner and cache state. The Azure warm median was 0.3 seconds for the cached build command and 1 minute 8 seconds for the full job.">
 </picture>
 
 | Runner | Cache | Median | p90 | n | UTC dates | Cost/run |

@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="680" height="464" viewBox="0 0 680 464" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="505" viewBox="0 0 680 505" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
 <title>Hugo build by runner and cache state</title>
-<rect width="680" height="464" fill="#fcfcfb"/>
+<rect width="680" height="505" fill="#fcfcfb"/>
 <text x="20" y="28" font-size="17" fill="#0b0b0b" text-anchor="start" font-weight="600">Hugo build</text>
 <text x="20" y="49" font-size="12" fill="#52514e" text-anchor="start" font-weight="400">Workload time including cache restore, excluding queue and setup. Bar = median, whisker = p90.</text>
 <path d="M246.00 66V419" stroke="#e4e3df"/>
@@ -45,4 +45,6 @@
 <rect x="246" y="358" width="2.98" height="19" rx="2" fill="#2a78d6"/>
 <path d="M248.98 367H249.32m0 -5v10" fill="none" stroke="#52514e" stroke-width="1.5"/>
 <text x="246" y="394" font-size="11" fill="#52514e" text-anchor="start" font-weight="400">1s median · 1s p90 · n=5 · 2026-12-10 · $0 extra</text>
+<text x="20" y="466" font-size="12" fill="#52514e">Azure warm: the cached build command wrote a binary in 0.3s at the median.</text>
+<text x="20" y="484" font-size="12" fill="#52514e">The full Azure warm job took 1m 08s at the median.</text>
 </svg>

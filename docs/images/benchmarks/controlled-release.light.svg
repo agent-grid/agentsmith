@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="680" height="464" viewBox="0 0 680 464" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="505" viewBox="0 0 680 505" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
 <title>Release snapshot by runner and cache state</title>
-<rect width="680" height="464" fill="#fcfcfb"/>
+<rect width="680" height="505" fill="#fcfcfb"/>
 <text x="20" y="28" font-size="17" fill="#0b0b0b" text-anchor="start" font-weight="600">Release snapshot</text>
 <text x="20" y="49" font-size="12" fill="#52514e" text-anchor="start" font-weight="400">Full job time excluding queue. Bar = median, whisker = p90.</text>
 <path d="M246.00 66V419" stroke="#e4e3df"/>
@@ -43,4 +43,6 @@
 <rect x="246" y="358" width="88.11" height="19" rx="2" fill="#2a78d6"/>
 <path d="M334.11 367H352.40m0 -5v10" fill="none" stroke="#52514e" stroke-width="1.5"/>
 <text x="246" y="394" font-size="11" fill="#52514e" text-anchor="start" font-weight="400">53s median · 1m 04s p90 · n=5 · 2026-12-10 · $0 extra</text>
+<text x="20" y="466" font-size="12" fill="#52514e">Mac mini warm: 3 of 5 jobs seeded the local cache inside the job.</text>
+<text x="20" y="484" font-size="12" fill="#52514e">GoReleaser workload median: 32.3s cold, 5.6s warm.</text>
 </svg>
