@@ -12,7 +12,7 @@ import (
 // writing, and until this handle closes nobody can open the file for writing,
 // rename it or delete it. extractRunnerZIP reads the digest and the entries
 // through this handle (SPEC §3.6, "Adding one", step 1).
-func openRunnerZIP(name string) (*os.File, error) {
+func openRunnerZIP(name string) (*runnerZIP, error) {
 	namePtr, err := windows.UTF16PtrFromString(name)
 	if err != nil {
 		return nil, err
@@ -28,5 +28,5 @@ func openRunnerZIP(name string) (*os.File, error) {
 		windows.CloseHandle(handle)
 		return nil, errors.New("runner archive is not a regular file")
 	}
-	return os.NewFile(uintptr(handle), name), nil
+	return &runnerZIP{os.NewFile(uintptr(handle), name)}, nil
 }

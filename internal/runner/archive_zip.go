@@ -13,13 +13,21 @@ import (
 	"strings"
 )
 
-// extractRunnerZIP checks an open runner ZIP against its SHA-256 digest and
+// runnerZIP is a runner archive held open against writers. Only openRunnerZIP
+// makes one, so extractRunnerZIP cannot be handed a file opened another way.
+type runnerZIP struct{ file *os.File }
+
+func (z *runnerZIP) Close() error { return z.file.Close() }
+
+// extractRunnerZIP checks a held runner ZIP against its SHA-256 digest and
 // extracts it into destination, which it creates and which must not exist
-// (SPEC §3.6, "Adding one", steps 1 and 2). The archive is the handle from
-// openRunnerZIP: the digest and the extraction both read through it, and the
-// file is never opened again by path. Every entry is checked before anything
-// is written, and a failed extraction removes what it wrote.
-func extractRunnerZIP(archive *os.File, digest []byte, destination string) (err error) {
+// (SPEC §3.6, "Adding one", steps 1 and 2). The digest and the extraction
+// both read through the one handle, and the file is never opened again by
+// path. Every entry is checked before anything is written. A failed
+// extraction removes the tree, or its error names the partial tree it could
+// not remove; a panic or a kill leaves the tree behind.
+func extractRunnerZIP(held *runnerZIP, digest []byte, destination string) (err error) {
+	archive := held.file
 	if len(digest) != sha256.Size {
 		return errors.New("runner archive needs a SHA-256 digest")
 	}
@@ -204,11 +212,17 @@ func writeZIPFile(root *os.Root, name string, f *zip.File) error {
 	if err != nil {
 		return err
 	}
-	// The caps were checked against the declared sizes, so never write more
-	// than an entry declares: one byte past it is enough to catch a lie.
-	written, err := io.Copy(out, io.LimitReader(in, int64(f.UncompressedSize64)+1))
-	if err == nil && uint64(written) != f.UncompressedSize64 {
+	return errors.Join(copyZIPEntry(out, in, f.UncompressedSize64), out.Close())
+}
+
+// copyZIPEntry copies exactly the declared number of bytes. The caps were
+// checked against the declared sizes, so the write holds to them itself
+// rather than trust the reader to: it takes at most one byte past the
+// declared size, which is enough to catch a lie.
+func copyZIPEntry(out io.Writer, in io.Reader, declared uint64) error {
+	written, err := io.Copy(out, io.LimitReader(in, int64(declared)+1))
+	if err == nil && uint64(written) != declared {
 		err = errors.New("not its declared size")
 	}
-	return errors.Join(err, out.Close())
+	return err
 }

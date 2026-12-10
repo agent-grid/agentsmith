@@ -75,18 +75,20 @@ func makeZIP(t *testing.T, entries []zipEntry) (string, []byte) {
 // Windows the opener must refuse, and the test opens the file itself.
 func extractZIP(t *testing.T, archive string, digest []byte, destination string) error {
 	t.Helper()
-	file, err := openRunnerZIP(archive)
+	held, err := openRunnerZIP(archive)
 	if runtime.GOOS != "windows" {
 		if err == nil {
 			t.Fatal("openRunnerZIP did not fail closed off Windows")
 		}
+		var file *os.File
 		file, err = os.Open(archive)
+		held = &runnerZIP{file}
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
-	return extractRunnerZIP(file, digest, destination)
+	defer held.Close()
+	return extractRunnerZIP(held, digest, destination)
 }
 
 func TestRunnerZIPExtracts(t *testing.T) {
@@ -162,8 +164,9 @@ func TestRunnerZIPRefusals(t *testing.T) {
 		// The header says 4 bytes; the data inflates to a megabyte. A good
 		// entry comes first, so this also shows a failed extraction leaves nothing.
 		{"more bytes than declared", []zipEntry{{name: "ok", body: "ok"}, {name: "bomb", body: strings.Repeat("0", 1<<20), declared: 4}}, "bomb"},
+		{"fewer bytes than declared", []zipEntry{{name: "ok", body: "ok"}, {name: "short", body: "abc", declared: 1 << 20}}, "short"},
 	}
-	for _, device := range []string{"CON", "PRN", "AUX", "NUL", "COM1", "COM9", "COM²", "LPT1", "LPT9", "CONIN$", "CONOUT$"} {
+	for _, device := range []string{"CON", "PRN", "AUX", "NUL", "COM0", "COM1", "COM9", "COM¹", "COM²", "COM³", "LPT0", "LPT1", "LPT9", "LPT¹", "LPT²", "LPT³", "CONIN$", "CONOUT$"} {
 		for _, name := range []string{device, strings.ToLower(device) + ".txt", device + " .tar.gz", "bin/" + device + "/tool"} {
 			cases = append(cases, refusal{"device " + name, zipFiles(name), "reserved device name"})
 		}
@@ -238,5 +241,27 @@ func TestRunnerZIPCreatesNew(t *testing.T) {
 	}
 	if err := makeZIPDirs(root, "bin/sub", make(map[string]bool)); err == nil {
 		t.Fatal("reused a directory the extraction did not create")
+	}
+}
+
+// The write holds to the declared size itself, whatever the reader allows:
+// one byte more or one byte fewer is an error, and at most one byte past
+// the declared size is ever written.
+func TestRunnerZIPCopyIsBounded(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		supplied int
+		ok       bool
+	}{{"exact", 8, true}, {"one byte over", 9, false}, {"far over", 1 << 16, false}, {"one byte under", 7, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			err := copyZIPEntry(&out, strings.NewReader(strings.Repeat("x", tc.supplied)), 8)
+			if (err == nil) != tc.ok {
+				t.Fatalf("copying %d bytes into a declared 8 returned %v", tc.supplied, err)
+			}
+			if out.Len() > 9 || (tc.ok && out.String() != "xxxxxxxx") {
+				t.Fatalf("wrote %d bytes for a declared 8", out.Len())
+			}
+		})
 	}
 }
