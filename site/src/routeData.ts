@@ -8,6 +8,11 @@ const clean = (href: string) => href.replace(/\/index\.html$/, '').replace(/\.ht
 
 export const onRequest = defineRouteMiddleware((context) => {
   const route = context.locals.starlightRoute
+  const base = import.meta.env.BASE_URL.replace(/\/$/, '')
+  const path = clean(context.url.pathname).replace(/\/$/, '')
+  if (path === base || path === `${base}/docs/self-hosted-runners-in-5-minutes`) {
+    route.head.push({ tag: 'script', attrs: { type: 'module', src: `${base}/demo-video.js` } })
+  }
   // The 404 page answers any missing URL, so it has no canonical URL of its own.
   if (route.id === '404') {
     route.head = route.head.filter((e) => !(e.tag === 'link' && e.attrs?.rel === 'canonical') && e.attrs?.property !== 'og:url')
