@@ -147,10 +147,11 @@ test('an emoji heading written with &nbsp; keeps its words in alt text', () => {
 // README and outside links point at these anchors. GitHub and the site both
 // drop an emoji and a non-breaking space from the anchor, but keep a plain
 // space (as a leading "-") and a variation selector or joiner (invisible).
-test('docs headings: an emoji only as one code point followed by &nbsp;', async () => {
+test('docs and landing page headings: an emoji only as one code point followed by &nbsp;', async () => {
   const { readdirSync, readFileSync } = await import('node:fs')
   const dir = new URL('../../docs/', import.meta.url)
-  for (const file of readdirSync(dir).filter((f) => f.endsWith('.md'))) {
+  const landing = new URL('../src/content/docs/index.mdx', import.meta.url)
+  for (const file of [...readdirSync(dir).filter((f) => f.endsWith('.md')), landing]) {
     let fence = null
     for (const line of readFileSync(new URL(file, dir), 'utf8').split('\n')) {
       const open = line.match(/^\s*(`{3,}|~{3,})/)

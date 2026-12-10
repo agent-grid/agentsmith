@@ -49,7 +49,7 @@ We counted the minutes our fleet ran and priced them at GitHub's per-minute list
 | 2026-12-07 | 6,096 (5,716) |
 | 2026-12-08 | 12,317 (11,495) |
 
-| Period | Average per day |
+| Period | Billed minutes per day |
 |---|---|
 | Last 7 full days | 5,847 |
 | All 20.1 days of job records (2026-11-19 to 2026-12-09) | 4,159 |

@@ -242,7 +242,7 @@ steps:
 
 ### 3.4 Release builds on fresh GitHub-hosted VMs
 
-`release.yml` runs every job on `ubuntu-latest`, a fresh VM per job, so nothing left on a persistent runner can reach a release. `check-workflows-selfhosted.sh` allows GitHub-hosted runners in that file only. Release jobs also carry the fork guard from 3.1.
+`release.yml` runs every job on `ubuntu-latest`, a fresh VM per job, so nothing left on a persistent runner can reach a release. `check-workflows-selfhosted.sh` allows GitHub-hosted runners in that file and `pages.yml` only. Release jobs also carry the fork guard from 3.1.
 
 ## 🔒&nbsp;4. The maintainer habit
 
@@ -257,7 +257,7 @@ A fork can edit its own workflow file, drop the `if:` guard and name any runner 
 flowchart LR
   F[Fork pull request] --> A{Run approved?}
   A -->|No| P["Checks stay pending<br/>nothing runs"]
-  A -->|Yes| R["Fork's workflow runs<br/>on your runners"]
+  A -->|"Yes: never do this"| R["Fork's workflow runs<br/>on your runners"]
   F --> M["Maintainer reads the diff,<br/>pushes it as a same-repo branch"]
   M --> C[CI runs under the fork guard]
 ```
@@ -280,7 +280,7 @@ An unapproved fork pull request shows "Waiting for approval" and can't merge unt
 
 ## 🔑&nbsp;5. Optional extra lock: a workflow allowlist
 
-A runner group can accept only named workflows. A fork's edited workflow then can't use the group.
+A runner group can accept only named workflows. A fork's edited workflow then can't use the group, unless the file at that ref is on the list.
 
 ```sh
 # Read what is there first.
@@ -297,7 +297,7 @@ UI: **Organization → Settings → Actions → Runner groups → the group → 
 
 Each entry is `OWNER/REPO/.github/workflows/FILE@REF`; the ref is required (ref, tag or full SHA).
 
-It suits a group that serves one project, with a few workflow files pinned to a **commit SHA** (keep that commit reachable from a branch) and changed rarely. It does not suit a shared pool whose repos call reusable workflows by local path (`./.github/...`) or change workflows often. Don't pin to `@refs/heads/main`: a pull request run's ref is `refs/pull/N/merge`, so your own pull request runs are blocked.
+It suits a group that serves one project, with a few workflow files pinned to a **commit SHA** (keep that commit reachable from a branch) and changed rarely. It does not suit a shared pool whose repos call reusable workflows by local path (`./.github/...`) or change workflows often. Don't pin to `@refs/heads/main`: a pull request run's ref is `refs/pull/N/merge`, so your own pull request runs are blocked. Branch pins fail the same way for every other branch.
 
 We don't enforce one on our shared pool. If you do, a later `PATCH` (such as 2.1) can clear `selected_workflows`: read it back.
 

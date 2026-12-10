@@ -30,7 +30,7 @@ Commands are marked **[admin]** or **[runner]**. Run **[runner]** commands as th
 
 1. **Secrets never go in arguments.** Join tokens, registration tokens and passwords go on stdin (`-`), in a file created under `umask 077`, or in an environment variable read from such a file. Never type, `echo` or print one. Delete secret files once used.
 2. **Never sign `gh` in inside the runner account, and leave no agent credentials there.** GitHub admin steps run on the admin side only. If you run inside it, stop at the [handoff](#handoff-agent-inside-the-runner-account) before anything registers or starts a runner.
-3. **Public repos: stop and ask the user.** Go ahead only with all three in place: a fork guard on every self-hosted job, approval required for all outside contributors, and maintainers who never approve a fork's run ([public repos](public-repos.md)). The dashboard won't add runners to one.
+3. **Public repos: stop and ask the user.** Go ahead only with all three in place: a fork guard on every self-hosted job (its `if:` skips pull requests from forks), approval required for all outside contributors, and maintainers who never approve a fork's run ([public repos](public-repos.md)). The dashboard won't add runners to one.
 4. **One runner account per repo or trust level.** Runners in one account can change each other's files.
 5. **Never add `--allow-http` on your own.** Plain `http://` is acceptable only over an encrypted overlay such as Tailscale or WireGuard. Ask the user to confirm.
 6. **Do not touch runners you did not create.** Agent Smith lists them as `observed`.
@@ -59,7 +59,7 @@ gh repo view "$REPO" --json visibility --jq .visibility    # PRIVATE or INTERNAL
 
 - `PUBLIC`: stop and ask ([rule 3](#rules-for-the-agent)). If the user confirms all three controls, use a join token without a runner and [step 5](#5-add-a-runner).
 - `PRIVATE` or `INTERNAL`: under Settings → Actions → General, "Run workflows from fork pull requests" must be off, unless everyone with read access is trusted.
-- Everyone who can push to the repo or edit its workflows can run code on the runner. Attach it only if you trust all of them.
+- Everyone who can push to the repo or edit its workflows can run code on the runner. That includes code a workflow checks out, such as a fork's branch. Attach it only if you trust all of them.
 
 ## 💻&nbsp;2. Set up the runner account
 
@@ -195,7 +195,7 @@ The agent then runs as a user service. On Linux it stops at logout until the adm
 
 ### Handoff: agent inside the runner account
 
-> [!IMPORTANT]
+> [!WARNING]
 > Stop here if the agent runs inside the runner account. Step 4 starts runners, a job can arrive at once, and the agent's process still holds its credentials.
 
 1. **The agent** removes the credential files and keychain items it brought into this account, writes the remaining commands for the user (steps 3–6 of path B, real values filled in), and ends its session.
@@ -288,7 +288,7 @@ AGENT_HOME="${AGENTSMITH_HOME:-$HOME/.agentsmith}"    # the same agent home as t
 mv "$AGENT_HOME/agent.json" "$AGENT_HOME/agent.json.old"
 ```
 
-Run the check again; it must print `ok`. Once the new join works, delete the old file; it holds the revoked credential:
+Run the check again; it must print `ok`. Once the new join works, delete the old file, in the same account; it holds the revoked credential:
 
 ```sh
 AGENT_HOME="${AGENTSMITH_HOME:-$HOME/.agentsmith}"
@@ -523,7 +523,7 @@ AS=/usr/local/bin/agentsmith            # path B: AS="$HOME/.local/bin/agentsmit
 ```
 
 - The runner is named `<os>-<arch>-<n>` (`linux-x64-1`) and carries GitHub's default labels (`self-hosted`, OS, architecture) plus its one role label. Jobs that ask for less than the role, such as `runs-on: self-hosted` alone, can land on it too: check the repo for such jobs first, release and deploy jobs above all. `--no-default-labels` and machine- or repo-named labels are refused.
-- `--labels` sets the role (`ci` when omitted) plus any `as-<slug>` rule labels.
+- `--labels` sets the role (`ci` when omitted) plus any `as-<slug>` rule labels: lower case, 2–32 characters, no release-lane word.
 - `--count N` (1–8) adds several runners. Each wants a CPU core and a few GB of RAM.
 - `--json` prints `{"runners": [{"name", "repo", "labels", "version"}]}`; runner output then goes to stderr.
 
@@ -600,6 +600,8 @@ jobs:
 - A separate lane uses another role, `[self-hosted, Linux, X64, size-m]`, on runners added with `--labels size-m`.
 - Self-hosted machines lack the hosted images' preinstalled tools: keep `actions/setup-*` steps, or install toolchains once.
 
+Watch the PR's checks. A job that stays queued means no online runner has all of its labels.
+
 ## 📝&nbsp;Exit codes and errors
 
 An error is one line on stderr, `agentsmith: error: …`, ending with the next step.
@@ -608,7 +610,7 @@ An error is one line on stderr, `agentsmith: error: …`, ending with the next s
 |---:|---|
 | 0 | Success (also `-h`). |
 | 1 | Any other failure. Read the error line. |
-| 2 | Usage: unknown command or flag, an unexpected, missing or conflicting argument, or a secret missing, empty, readable by others or offered on a terminal. Nothing changed. Pipe the secret in or use a `0600` file. |
+| 2 | Usage: unknown command or flag, an unexpected, missing or conflicting argument, or a secret missing, empty, readable by others or offered on a terminal. Nothing changed. Fix the command; pipe the secret in or use a `0600` file. |
 | 3 | Not enrolled (for `server` commands: no `server.json`). Run `join` (or `server init`). |
 | 4 | `join` or `status` could not reach the dashboard. Check `/healthz` and the network. |
 | 5 | The dashboard refused the join token (HTTP 401 or 403 on join). Get a new one. |
@@ -637,7 +639,9 @@ Start with `/usr/local/bin/agentsmith doctor` as the runner account (path B: `~/
 
 | Message or symptom | Fix |
 |---|---|
-| `--join needs a join token` (installer), `join token required` (exit 2) | Pass `--token-file ~/.agentsmith-join-token` (installer: `--join-token-file`), pipe it to `-`, or set `AGENTSMITH_JOIN_TOKEN`. |
+| `enrolled, but runner provisioning failed` (`runner_error` in `join --json`) | Keep the enrollment; install the service (step 4), then add the runner in step 5. Do not join again. |
+| `run sudo ./bin/installdependencies.sh` (Linux) | Install the missing libraries with the OS package manager on the admin side (step 5), not with that script. |
+| `--join needs a join token` (installer), `join token required` (exit 2) | Pass `--token-file ~/.agentsmith-join-token` (installer: `--join-token-file`), pipe it to `-`, or set `AGENTSMITH_JOIN_TOKEN` from a `0600` file. |
 | `token on stdin is empty`, `the secret file is empty`, `the secret file is accessible to group or others` (exit 2); installer: `the --join-token-file file is accessible to group or others`, `--join-token-file must name a regular file you own` | The token file must be non-empty, `0600` and owned by this account: `chmod 600` it, or copy it into this account's home as a new file under `umask 077`. |
 | `` `join URL -` reads the token from stdin, which is a terminal `` (exit 2) | Nothing was piped in. Use `--token-file`. |
 | `unexpected extra argument` (exit 2) | Remove it; never pass a token as an argument. |

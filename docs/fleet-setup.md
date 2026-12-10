@@ -71,15 +71,15 @@ A lane is a set of runners with its own labels. Each can queue while another sit
 
 Not worth a lane: a repository, a team, a merely slow job (add machines instead), or "to be safe".
 
-To add a lane: allow the role on each machine (command above), then put it in `runs-on`.
+To add a lane: allow the role on each machine (command above, keeping the roles it already has), then put it in `runs-on`.
 
 ## 🩺&nbsp;4. Lessons learned
 
 - **Shared hosts saturate CPU and disk I/O.** Three heavy JS jobs on one 8-core host each took about twice as long as alone. Cap jobs per host (start at 1 per 4 cores), or put the heaviest step behind a host-wide lock.
 - **Race tests are slow on small runners.** On 2 cores, one Go package under `-race` took about 9.3 minutes; `go test` defaults to 10. Set `-timeout` (we use `25m`) inside a job timeout (`30m`), or use bigger runners.
 - **Persistent runners keep leftovers.** Files, caches, processes and containers survive between jobs. Clean the work folder on a schedule. Ephemeral runners: [#316](https://github.com/agent-grid/agentsmith/issues/316).
-- **Jobs share the runner's OS account.** A job can read and change anything that account can, sibling runners and (on macOS and Linux) the agent's files included (SPEC §4). Give it no sudo and no credentials. Put work that must not mix on separate machines: two OS accounts per machine aren't supported yet ([#198](https://github.com/agent-grid/agentsmith/issues/198)).
+- **Jobs share the runner's OS account.** A job can read and change anything that account can, sibling runners and (on macOS and Linux) the agent's files included (SPEC §4). On Windows, jobs run in a separate, restricted account. Give it no sudo and no credentials. Put work that must not mix on separate machines: two OS accounts per machine aren't supported yet ([#198](https://github.com/agent-grid/agentsmith/issues/198)).
 - **Run releases on fresh VMs, not shared persistent runners.** A release job holds signing and publishing secrets, and an earlier pull-request job on the same host can leave something behind that reads them. Use a fresh VM per release job (GitHub-hosted, or created and deleted for it), in its own runner group with no CI role.
-- **Public repositories bring untrusted code.** Never approve a fork's run on self-hosted runners. The controls: [Using self-hosted runners on a public repo](public-repos.md) and [CONTRIBUTING](../CONTRIBUTING.md).
+- **Public repositories bring untrusted code.** All three controls are required: a fork guard in every job, approval required for all outside contributors, and never approving a fork's run on self-hosted runners. Details: [Using self-hosted runners on a public repo](public-repos.md) and [CONTRIBUTING](../CONTRIBUTING.md).
 - **Size the pool from bursts, not the daily average.** Our fleet averaged under 40% load over a week with p95 queue times near 25 minutes. On **Capacity**, size for the busy end of the jobs-running-at-once chart (the MCP `capacity` tool gives its p99) and add runners until **queue p95** is where you want it.
 - **Watch memory and disk.** Agent Smith samples each machine every 10 s and flags `disk_full`, `memory_pressure` and `jobs_slow`. It does not measure memory per job: sample it in a job step. Prune caches, images and old work folders.

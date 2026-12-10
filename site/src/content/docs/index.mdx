@@ -23,14 +23,16 @@ export const base = import.meta.env.BASE_URL.replace(/\/$/, '')
   <LinkButton href="https://github.com/agent-grid/agentsmith" variant="minimal" icon="external">GitHub</LinkButton>
 </div>
 
-## 🚀 Quickstart
+## 🚀&nbsp;Quickstart
 
 <Steps>
 
 1. **Install the dashboard** on a Mac or Linux machine. Needs root or sudo, and [Tailscale](https://tailscale.com).
 
    ```sh
-   curl --proto '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh -s -- --server
+   curl --proto '=https' -fsSL \
+     https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh \
+     | sh -s -- --server
    ```
 
 2. **Connect GitHub.** Open the dashboard and click **Connect GitHub**.
@@ -41,7 +43,7 @@ export const base = import.meta.env.BASE_URL.replace(/\/$/, '')
 
 Every step and flag: <a href={`${base}/docs/setup`}>Full setup</a>.
 
-## 🧭 Read next
+## 🧭&nbsp;Read next
 
 <CardGrid>
   <LinkCard title="🏃 Self-hosted runners in 5 minutes" href={`${base}/docs/self-hosted-runners-in-5-minutes`} description="What a runner is, labels, and security basics." />

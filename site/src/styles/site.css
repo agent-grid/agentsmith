@@ -32,7 +32,7 @@
   --sl-color-black: var(--as-bg);
 
   --sl-color-accent-low: #1C2350;
-  --sl-color-accent: #5468F2;
+  --sl-color-accent: var(--as-accent);
   --sl-color-accent-high: var(--as-accent);
 
   /* Asides take the job-status colours: no orange anywhere. */

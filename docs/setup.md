@@ -104,7 +104,7 @@ Next: open the dashboard, sign in, and click Connect GitHub.
 > [!IMPORTANT]
 > Save the admin password. It can't be read back later.
 
-The installer checks all of this first. If something is missing, it stops before downloading, with one line saying how to fix it:
+The installer checks the requirements above first. If something is missing, it stops before downloading, with one line saying how to fix it:
 
 ```text
 agentsmith: error: Tailscale is installed but not connected. Nothing was downloaded.
@@ -202,12 +202,10 @@ Open the URL `server init` printed (such as `http://dashboard.example.com:7878`)
 - Or store one ahead: pipe it to `agentsmith server github set-token --provision`.
 - A remembered token shows as "Can create runners" on the GitHub card. **Forget** there (asks for the admin password), or `agentsmith server github clear-token --provision` (or `--poll`) on the host, removes it. Delete it on GitHub too to revoke it.
 
-**Your own GitHub App.**
-
 > [!WARNING]
-> Whoever owns an app registration can, by creating a private key, act as any of its installations within the granted read permissions. Install it with "Only select repositories".
+> The shared Agent Smith CI app: whoever owns an app registration can, by creating a private key, act as any of its installations within the granted read permissions. Install the shared app with "Only select repositories".
 
-If your org does not accept that trust, register your own app (device flow on, user-token expiration on, no webhook, no callback URL). Then one of:
+**Your own GitHub App.** If your org does not accept that trust in the shared app, register your own app (device flow on, user-token expiration on, no webhook, no callback URL). Then one of:
 
 - GitHub card's ⋯ menu → **Use your own GitHub App**: paste its Client ID and connect.
 - Set `github_app_client_id` and `github_app_slug` in `<data-dir>/server.json` and restart. This wins over the others.
@@ -278,7 +276,7 @@ The agent is a system service when the binary is in a root-owned directory (`/us
 > [!WARNING]
 > The pasted command leaves the join token in your shell history. A short code is dead once used or expired; the full command's token is single-use and lasts an hour by default.
 
-To keep it out of history, remove only `AGENTSMITH_JOIN_TOKEN=asj_...` from the full command (keep `--allow-http`). The installer then asks for the token without echo:
+To keep it out of history, remove only `AGENTSMITH_JOIN_TOKEN=asj_...` from the full command (keep `--allow-http` if it is there). The installer then asks for the token without echo:
 
 ```sh
 as_sh=$(curl -fsS --proto '=https' -L --max-redirs 0 -w '%{http_code}' '<server-url>/install.sh') && case $as_sh in *200) printf '%s\n' "${as_sh%200}" | sh -s -- --join '<server-url>';; *) echo 'agentsmith: install.sh was not served with HTTP 200' >&2; false;; esac
@@ -305,7 +303,7 @@ sudo agentsmith agent provision deny acme/web
 
 **What it allows, and how to undo it.**
 
-- `allow acme/web --labels size-s`: the dashboard may add runners for `acme/web` only, with the role `size-s`. `--labels` lists every role the repo accepts (`ci` if omitted). Nothing else is allowed.
+- `allow acme/web --labels size-s`: the dashboard may add runners for `acme/web` only, with the role `size-s`. `--labels` lists every role the repo accepts (`ci` if omitted) and replaces the earlier list, so include the roles you want to keep. Nothing else is allowed.
 - `deny` takes it back. Runners already added stay.
 - Without the allowlist the agent takes no orders, and a root agent never does. Machines shows "Watch only: this machine doesn't accept new runners from the dashboard".
 - While joining: add `--provision-allow acme/web` (comma-separated) to the install command. New entries accept `ci` only.
@@ -315,7 +313,7 @@ sudo agentsmith agent provision deny acme/web
 
 Two failures look alike but are not:
 
-- **The dashboard cannot get a registration token** (none stored, no `Administration: write` on the repo, or the repo is no longer watched). The machine does not join and the code is not spent: fix the token and run the same command again.
+- **The dashboard cannot get a registration token** (none stored, no `Administration: write` on the repo, or the repo is no longer watched). The machine does not join and the code is not spent: fix the token and run the same command again before the code expires, or make a new one.
 - **The runner fails to set up after the machine enrolled.** The agent service is installed and the installer exits non-zero: add the runner with the command above.
 
 **9. Check that it takes a job.** The machine shows Online on Machines and picks up the next job that targets its labels.
@@ -333,7 +331,7 @@ The **Windows** tab of Add machine shares the invitation with **macOS/Linux**: t
 
 - **Short command** (`/join/<code>.ps1`) and **Show full command** (`/install.ps1`, token in `AGENTSMITH_JOIN_TOKEN`) work as in step 7: fetched with redirects disabled, without a proxy for plain HTTP, and run only after a complete HTTP 200.
 - **On failure** it prints one line and installs nothing. The line never repeats the command, so it is safe to paste into a ticket. The lines: `Can't reach the dashboard at …` (check the network, or Tailscale), `this machine does not trust the TLS certificate of …`, `the join link was not served as a complete HTTP 200 response (HTTP 404)` (the link expired, was used or was revoked: make a new command), or `installation failed`. Constrained language mode fetches nothing: use an unrestricted elevated PowerShell.
-- **Already enrolled:** pasting again only restarts the agent service. It does not upgrade (use the Windows upgrade command Machines shows), and the code stays unused.
+- **Already enrolled:** pasting again only restarts the agent service. It does not upgrade (use the Windows upgrade command Machines shows), and the code stays unused. A machine enrolled with another dashboard is left unchanged.
 - **No runner from the invitation:** with **Also create a runner** the tab shows no command. Make an invitation without a runner, then follow step 4 of the manual install below.
 - **No token supplied:** an interactive installer asks for it without echo; a non-interactive one fails. The token reaches enrollment on stdin, never as a process argument.
 
@@ -462,7 +460,7 @@ Known limits:
 
 - A self-hosted runner runs whatever a workflow tells it to, as the runner's OS user. Treat CI machines as able to run code from anyone who can push to the repos they serve.
 - Plain HTTP is acceptable only over an encrypted overlay network. `/install.sh` and `/dl/*` are unauthenticated and exactly as trustworthy as the network path to the dashboard.
-- Installing or upgrading an agent from the dashboard (its command, or `agentsmith upgrade`) trusts the server: whoever controls the server host or its `dist/` decides what the agent runs. `agentsmith upgrade --sha256 HEX`, with a digest read from the release's `checksums.txt` somewhere else, is the one check that does not depend on the server.
+- Installing or upgrading an agent from the dashboard (its command, or `agentsmith upgrade`) trusts the server: whoever controls the server host or its `dist/` decides what the agent runs. `agentsmith upgrade --sha256 HEX`, with a digest read from the release's `checksums.txt` somewhere else, is the one check that does not depend on the server. Releases are not signed yet.
 
 ## 🧰&nbsp;CLI reference
 
