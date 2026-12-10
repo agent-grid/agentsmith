@@ -198,7 +198,7 @@ Settings are the boundary. These rules keep honest workflows from widening it. A
 
 ### 3.1 The same-repo fork guard on every self-hosted job
 
-Every job that can land on a self-hosted runner carries this job-level `if:`, exactly:
+Every job carries the same-repo check in its job-level `if:`:
 
 ```yaml
 jobs:
@@ -212,7 +212,7 @@ jobs:
 - `push`, `workflow_dispatch` and `schedule` run as usual. A pull request runs only when its head repo is **this** repo.
 - Only someone with write access can push a branch here; a stranger's pull request always comes from a fork. Dependabot's come from a branch here.
 - Don't use `author_association`: GitHub reports an org member with private membership as `CONTRIBUTOR`.
-- Put it on **every** job, whatever its `runs-on`, reusable-workflow calls included.
+- Put it on **every** job, whatever its `runs-on`, reusable-workflow calls included. The checker also accepts `!cancelled() && (…)` with the same guard inside the parentheses so a dependent benchmark job can run after a failure.
 
 This is **defence in depth, not the boundary.** See section 4.
 
@@ -242,7 +242,7 @@ steps:
 
 ### 3.4 Release builds on fresh GitHub-hosted VMs
 
-`release.yml` runs every job on `ubuntu-latest`, a fresh VM per job, so nothing left on a persistent runner can reach a release. `check-workflows-selfhosted.sh` allows GitHub-hosted runners in that file and `pages.yml` only. Release jobs also carry the fork guard from 3.1.
+`release.yml` runs every job on `ubuntu-latest`, a fresh VM per job, so nothing left on a persistent runner can reach a release. `check-workflows-selfhosted.sh` allows GitHub-hosted runners for releases, Pages and the manual GitHub-hosted benchmark. It also pins the two manual Blacksmith benchmark workflows to their respective runner sizes. Release and benchmark jobs carry the fork guard from 3.1.
 
 ## 🔒&nbsp;4. The maintainer habit
 
