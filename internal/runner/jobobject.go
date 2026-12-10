@@ -12,7 +12,7 @@ import (
 // security it is created with, the check an existing object must pass before
 // its member list is trusted, and what counts as a complete member list. The
 // Windows calls are in jobobject_windows.go. Nothing outside tests calls
-// either yet (#373).
+// either yet (#376).
 
 const (
 	jobObjectNamespace  = `Global\agentsmith-`
@@ -34,11 +34,16 @@ type sddlACE struct {
 
 func (a sddlACE) String() string { return fmt.Sprintf("(%s;;%#x;;;%s)", a.kind, a.mask, a.sid) }
 
-// jobObjectLabel is a System mandatory label with no-write-up only, so a
-// High administrator can still read the object. A job cannot give an object
-// a label above its own Medium level, which is what tells a squatter's
-// object from ours: an owner and a DACL it could copy.
-var jobObjectLabel = sddlACE{"ML", 0x1, "S-1-16-16384"}
+// jobObjectLabel is a High mandatory label with no-write-up only, so an
+// administrator can still read the object. It is what tells our object from
+// a squatter's: a job, at Medium, can take a vacant name and copy the owner
+// and the DACL, but Windows refuses it a label above its own level.
+//
+// The SPEC asks for a System label. Windows refuses that to a caller at
+// High without SeRelabelPrivilege, which the runner host does not hold, so
+// High is the strictest label the host can set. The design assumes the host
+// runs at High.
+var jobObjectLabel = sddlACE{"ML", 0x1, "S-1-16-12288"}
 
 // dacl is the whole DACL: the service SID manages the job, Administrators
 // may query it and read its security, and nobody else gets anything. The
@@ -69,10 +74,15 @@ func jobObjectName(rootHash string) (string, error) {
 	return jobObjectNamespace + rootHash, nil
 }
 
-// checkJobObject refuses a job object that is not exactly the one
-// createJobObject makes for this root hash and trust: its name as the kernel
-// reports it (an alias under the reserved name leads elsewhere), and its
-// owner, protected DACL and mandatory label in SDDL as read from the object.
+// checkJobObject refuses a job object that is not the one createJobObject
+// makes for this root hash and trust. kernelName is its name as the kernel
+// reports it: an alias under the reserved name leads elsewhere. sddl is its
+// owner, DACL and mandatory label as read from the object. They are compared
+// entry by entry, not as text: Windows writes the entries and their rights
+// in its own order and adds the auto-inherited flag, and none of that may
+// refuse our own object. The DACL must be protected and hold exactly our
+// entries; none of them allows a right another denies, so their order
+// changes nothing.
 func checkJobObject(kernelName, sddl, rootHash string, t jobTrust) error {
 	if _, err := jobObjectName(rootHash); err != nil {
 		return err
@@ -85,33 +95,47 @@ func checkJobObject(kernelName, sddl, rootHash string, t jobTrust) error {
 	if !strings.HasPrefix(sddl, "O:") || !hasDACL || owner != t.owner {
 		return errors.New("job object: unexpected owner")
 	}
-	aces, err := parseSDDLACL(strings.TrimPrefix(dacl, "P"))
-	if err != nil || !strings.HasPrefix(dacl, "P") || !slices.Equal(aces, t.dacl()) {
+	flags, aces, err := parseSDDLACL(dacl)
+	if err != nil || (flags != "P" && flags != "PAI") || !sameACEs(aces, t.dacl()) {
 		return errors.New("job object: unexpected DACL")
 	}
-	if aces, err = parseSDDLACL(label); err != nil || !hasLabel || !slices.Equal(aces, []sddlACE{jobObjectLabel}) {
+	flags, aces, err = parseSDDLACL(label)
+	if err != nil || !hasLabel || (flags != "" && flags != "AI") || !sameACEs(aces, []sddlACE{jobObjectLabel}) {
 		return errors.New("job object: unexpected mandatory label")
 	}
 	return nil
+}
+
+// sameACEs reports whether two ACLs hold the same entries, in any order.
+func sameACEs(a, b []sddlACE) bool {
+	order := func(x, y sddlACE) int { return strings.Compare(x.String(), y.String()) }
+	a, b = slices.Clone(a), slices.Clone(b)
+	slices.SortFunc(a, order)
+	slices.SortFunc(b, order)
+	return slices.Equal(a, b)
 }
 
 // The aliases Windows writes for the SIDs and rights in the job object's
 // descriptor. parseSDDLACL knows no others: a descriptor it cannot read in
 // full is refused, never half-read.
 var (
-	sddlSIDs   = map[string]string{"OW": "S-1-3-4", "BA": "S-1-5-32-544", "SI": "S-1-16-16384"}
+	sddlSIDs   = map[string]string{"OW": "S-1-3-4", "BA": "S-1-5-32-544", "HI": "S-1-16-12288"}
 	sddlRights = map[string]uint32{"RC": 0x20000, "WD": 0x40000, "WO": 0x80000, "LC": 0x4, "NW": 0x1}
 )
 
-// parseSDDLACL reads the entries of one ACL in SDDL: no ACL flags, and no
-// ACE flags or object types, which a job object's entries never carry.
-func parseSDDLACL(acl string) ([]sddlACE, error) {
-	var aces []sddlACE
+// parseSDDLACL reads one ACL in SDDL: its flags, then its entries, which
+// carry no ACE flags and no object types, as a job object's never do.
+func parseSDDLACL(acl string) (flags string, aces []sddlACE, err error) {
+	if i := strings.IndexByte(acl, '('); i >= 0 {
+		flags, acl = acl[:i], acl[i:]
+	} else {
+		flags, acl = acl, ""
+	}
 	for acl != "" {
 		body, rest, closed := strings.Cut(acl, ")")
 		fields := strings.Split(strings.TrimPrefix(body, "("), ";")
 		if !closed || !strings.HasPrefix(body, "(") || len(fields) != 6 || fields[1] != "" || fields[3] != "" || fields[4] != "" {
-			return nil, errors.New("job object: unsupported ACE")
+			return "", nil, errors.New("job object: unsupported ACE")
 		}
 		ace := sddlACE{kind: fields[0], sid: fields[5]}
 		if full, ok := sddlSIDs[ace.sid]; ok {
@@ -121,7 +145,7 @@ func parseSDDLACL(acl string) ([]sddlACE, error) {
 		if hex, ok := strings.CutPrefix(rights, "0x"); ok {
 			mask, err := strconv.ParseUint(hex, 16, 32)
 			if err != nil {
-				return nil, err
+				return "", nil, err
 			}
 			ace.mask, rights = uint32(mask), ""
 		}
@@ -129,11 +153,11 @@ func parseSDDLACL(acl string) ([]sddlACE, error) {
 			ace.mask |= sddlRights[rights[:2]]
 		}
 		if rights != "" {
-			return nil, errors.New("job object: unsupported access right")
+			return "", nil, errors.New("job object: unsupported access right")
 		}
 		aces, acl = append(aces, ace), rest
 	}
-	return aces, nil
+	return flags, aces, nil
 }
 
 // completeJobList asks for a job's member pids until one answer holds all of

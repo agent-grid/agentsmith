@@ -27,42 +27,51 @@ func TestCheckJobObject(t *testing.T) {
 	const hash = "0123456789ab"
 	const kernelName = `\BaseNamedObjects\agentsmith-` + hash
 	trust := jobTrust{owner: jobTestOwnerSID, service: jobTestServiceSID}
-	// As Windows 11 writes the descriptor back (aliases and all), and as
-	// createJobObject writes it.
-	windowsForm := "O:" + jobTestOwnerSID + "D:P(D;;WDWO;;;OW)(A;;0x13003f;;;" + jobTestServiceSID + ")(A;;RCLC;;;BA)S:(ML;;NW;;;SI)"
-	for _, sddl := range []string{windowsForm, trust.sddl()} {
+	// As Windows 11 wrote the descriptor back on a real machine (its own
+	// order of rights, aliases, the auto-inherited flag on the label), as
+	// createJobObject writes it, and with the entries in another order.
+	windowsForm := "O:" + jobTestOwnerSID + "D:P(D;;WDWO;;;OW)(A;;0x13003f;;;" + jobTestServiceSID + ")(A;;LCRC;;;BA)S:AI(ML;;NW;;;HI)"
+	accepted := []string{
+		windowsForm,
+		trust.sddl(),
+		"O:" + jobTestOwnerSID + "D:PAI(A;;RCLC;;;BA)(A;;0x13003f;;;" + jobTestServiceSID + ")(D;;WOWD;;;OW)S:(ML;;NW;;;S-1-16-12288)",
+	}
+	for _, sddl := range accepted {
 		if err := checkJobObject(kernelName, sddl, hash, trust); err != nil {
 			t.Fatalf("%s: %v", sddl, err)
 		}
 	}
 	refused := map[string]string{
-		"another owner":            strings.Replace(windowsForm, jobTestOwnerSID, "S-1-5-21-1-2-3-1002", 1),
-		"owner by alias":           strings.Replace(windowsForm, "O:"+jobTestOwnerSID, "O:BA", 1),
-		"no owner":                 strings.TrimPrefix(windowsForm, "O:"+jobTestOwnerSID),
-		"a group too":              strings.Replace(windowsForm, "D:P", "G:BAD:P", 1),
-		"DACL not protected":       strings.Replace(windowsForm, "D:P", "D:", 1),
-		"DACL auto-inherited":      strings.Replace(windowsForm, "D:P", "D:PAI", 1),
-		"no DACL":                  "O:" + jobTestOwnerSID + "S:(ML;;NW;;;SI)",
-		"empty DACL":               "O:" + jobTestOwnerSID + "D:PS:(ML;;NW;;;SI)",
-		"owner rights kept":        strings.Replace(windowsForm, "(D;;WDWO;;;OW)", "", 1),
-		"another service SID":      strings.Replace(windowsForm, jobTestServiceSID, "S-1-5-80-9-9-9-9-9", 1),
-		"service may write DACL":   strings.Replace(windowsForm, "0x13003f", "0x1f003f", 1),
-		"Administrators manage":    strings.Replace(windowsForm, "RCLC", "0x1f003f", 1),
-		"Everyone may query":       strings.Replace(windowsForm, "S:", "(A;;RCLC;;;WD)S:", 1),
-		"the runner account too":   strings.Replace(windowsForm, "S:", "(A;;RCLC;;;"+jobTestOwnerSID+")S:", 1),
-		"entries in another order": "O:" + jobTestOwnerSID + "D:P(A;;0x13003f;;;" + jobTestServiceSID + ")(D;;WDWO;;;OW)(A;;RCLC;;;BA)S:(ML;;NW;;;SI)",
-		"inheritable entry":        strings.Replace(windowsForm, "(A;;RCLC;;;BA)", "(A;OICI;RCLC;;;BA)", 1),
-		"unknown right":            strings.Replace(windowsForm, "RCLC", "RCLCXX", 1),
-		"no label":                 strings.TrimSuffix(windowsForm, "S:(ML;;NW;;;SI)"),
-		"empty label":              strings.TrimSuffix(windowsForm, "(ML;;NW;;;SI)"),
-		"Medium label":             strings.Replace(windowsForm, ";SI)", ";ME)", 1),
-		"High label":               strings.Replace(windowsForm, ";SI)", ";HI)", 1),
-		"label without no-write":   strings.Replace(windowsForm, "NW", "NR", 1),
-		"label with no-read":       strings.Replace(windowsForm, "NW", "NRNW", 1),
-		"two labels":               windowsForm + "(ML;;NW;;;ME)",
-		"an audit entry":           windowsForm + "(AU;SA;RCLC;;;WD)",
-		"unclosed entry":           strings.TrimSuffix(windowsForm, ")"),
-		"empty":                    "",
+		"another owner":          strings.Replace(windowsForm, jobTestOwnerSID, "S-1-5-21-1-2-3-1002", 1),
+		"owner by alias":         strings.Replace(windowsForm, "O:"+jobTestOwnerSID, "O:BA", 1),
+		"no owner":               strings.TrimPrefix(windowsForm, "O:"+jobTestOwnerSID),
+		"a group too":            strings.Replace(windowsForm, "D:P", "G:BAD:P", 1),
+		"DACL not protected":     strings.Replace(windowsForm, "D:P", "D:", 1),
+		"DACL inherited only":    strings.Replace(windowsForm, "D:P", "D:AI", 1),
+		"no DACL":                "O:" + jobTestOwnerSID + "S:AI(ML;;NW;;;HI)",
+		"empty DACL":             "O:" + jobTestOwnerSID + "D:PS:AI(ML;;NW;;;HI)",
+		"owner rights kept":      strings.Replace(windowsForm, "(D;;WDWO;;;OW)", "", 1),
+		"owner rights allowed":   strings.Replace(windowsForm, "(D;;WDWO;;;OW)", "(A;;WDWO;;;OW)", 1),
+		"another service SID":    strings.Replace(windowsForm, jobTestServiceSID, "S-1-5-80-9-9-9-9-9", 1),
+		"service may write DACL": strings.Replace(windowsForm, "0x13003f", "0x1f003f", 1),
+		"Administrators manage":  strings.Replace(windowsForm, "LCRC", "0x1f003f", 1),
+		"Everyone may query":     strings.Replace(windowsForm, "S:", "(A;;LCRC;;;WD)S:", 1),
+		"the runner account too": strings.Replace(windowsForm, "S:", "(A;;LCRC;;;"+jobTestOwnerSID+")S:", 1),
+		"an entry twice":         strings.Replace(windowsForm, "S:", "(A;;LCRC;;;BA)S:", 1),
+		"inheritable entry":      strings.Replace(windowsForm, "(A;;LCRC;;;BA)", "(A;OICI;LCRC;;;BA)", 1),
+		"unknown right":          strings.Replace(windowsForm, "LCRC", "LCRCXX", 1),
+		"no label":               strings.TrimSuffix(windowsForm, "S:AI(ML;;NW;;;HI)"),
+		"empty label":            strings.TrimSuffix(windowsForm, "(ML;;NW;;;HI)"),
+		"Medium label":           strings.Replace(windowsForm, ";HI)", ";ME)", 1),
+		"Low label":              strings.Replace(windowsForm, ";HI)", ";LW)", 1),
+		"System label":           strings.Replace(windowsForm, ";HI)", ";SI)", 1),
+		"label without no-write": strings.Replace(windowsForm, "NW", "NR", 1),
+		"label with no-read":     strings.Replace(windowsForm, "NW", "NRNW", 1),
+		"two labels":             windowsForm + "(ML;;NW;;;ME)",
+		"an audit entry":         windowsForm + "(AU;SA;LCRC;;;WD)",
+		"unknown label flag":     strings.Replace(windowsForm, "S:AI", "S:P", 1),
+		"unclosed entry":         strings.TrimSuffix(windowsForm, ")"),
+		"empty":                  "",
 	}
 	for name, sddl := range refused {
 		if err := checkJobObject(kernelName, sddl, hash, trust); err == nil {
