@@ -364,7 +364,7 @@ It also removes what `agentsmith upgrade` leaves there (`agentsmith.prev.exe`, t
 - **Exit 0:** nothing is left.
 - **Exit 8:** the agent is uninstalled, with one leftover. Windows still had the removed account's profile in use after 30 seconds, so the profile folder (named in the message) and the installation record stay. Restart Windows and run the command once more from the copy: it removes both and exits 0. Until then `service install agent` refuses.
 - **Exit 1:** something else could not be removed. The message lists each item with its reason.
-- **A directory it leaves alone:** if an executable was placed in `%ProgramFiles%gentsmith` again after a run that exited 8, the next run does not remove that directory: it is not the one the installation recorded. The command says so in one line and finishes; delete the directory yourself if you don't want it.
+- **A directory it leaves alone:** if an executable was placed in `%ProgramFiles%\agentsmith` again after a run that exited 8, the next run does not remove that directory: it is not the one the installation recorded. The command says so in one line and finishes; delete the directory yourself if you don't want it.
 
 ### Install with PowerShell
 
