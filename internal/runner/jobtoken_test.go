@@ -42,11 +42,12 @@ func TestServiceSIDMatchesWindows(t *testing.T) {
 
 func TestJobTokenDenyOnlyGroups(t *testing.T) {
 	// Every per-service SID goes, not only the host's: nobody has to say
-	// which one that is.
+	// which one that is. A privileged group goes too, should the source hold one.
 	view := hostTokenView()
 	view.groups = append(view.groups, tokenGroup{"S-1-5-80-0", 0x7})
+	view.groups = append(view.groups, tokenGroup{"S-1-5-32-544", 0xF})
 	deny, err := jobTokenDenyOnly(view, false)
-	if err != nil || !slices.Equal(deny, []string{serviceGroupSID, testHostSID, testLogonSID, "S-1-5-80-0"}) {
+	if err != nil || !slices.Equal(deny, []string{serviceGroupSID, testHostSID, testLogonSID, "S-1-5-80-0", "S-1-5-32-544"}) {
 		t.Fatalf("deny-only groups = %v, %v", deny, err)
 	}
 	// The fallback keeps the logon SID enabled, and only that.
@@ -71,14 +72,14 @@ func TestJobTokenDenyOnlyGroups(t *testing.T) {
 }
 
 func TestCheckRunnerHost(t *testing.T) {
-	for _, label := range []string{"S:(ML;;NRNW;;;HI)", "S:(ML;;NWNR;;;HI)"} {
+	for _, label := range []string{"S:(ML;;NRNW;;;HI)", "S:(ML;;NWNR;;;HI)", "S:AI(ML;;NRNW;;;HI)"} {
 		if err := checkRunnerHost(hostTokenView(), label, testHostSID); err != nil {
 			t.Fatalf("a locked-down runner host with label %s: %v", label, err)
 		}
 	}
 	// What Windows gives a token by default is not lockdown, nor is any
 	// label below High or without both policies.
-	for _, label := range []string{"", "S:(ML;;NW;;;HI)", "S:(ML;;NR;;;HI)", "S:(ML;;NRNW;;;ME)", "S:(ML;;NRNW;;;SI)", "S:(ML;;NRNWNX;;;HI)", "S:AI(ML;;NRNW;;;HI)", "D:(A;;GA;;;WD)S:(ML;;NRNW;;;HI)", "S:(ML;;NRNW;;;HI)(ML;;NW;;;ME)"} {
+	for _, label := range []string{"", "S:(ML;;NW;;;HI)", "S:(ML;;NR;;;HI)", "S:(ML;;NRNW;;;ME)", "S:(ML;;NRNW;;;SI)", "S:(ML;;NRNWNX;;;HI)", "S:AI(ML;;NW;;;HI)", "S:AIAI(ML;;NRNW;;;HI)", "D:(A;;GA;;;WD)S:(ML;;NRNW;;;HI)", "S:(ML;;NRNW;;;HI)(ML;;NW;;;ME)"} {
 		if err := checkRunnerHost(hostTokenView(), label, testHostSID); err == nil {
 			t.Errorf("label %q accepted as lockdown", label)
 		}
@@ -90,6 +91,15 @@ func TestCheckRunnerHost(t *testing.T) {
 		view.groups = slices.DeleteFunc(view.groups, func(g tokenGroup) bool { return g.sid == sid })
 		if err := checkRunnerHost(view, "S:(ML;;NRNW;;;HI)", testHostSID); err == nil {
 			t.Errorf("a source without %s was accepted", missing)
+		}
+	}
+	// A privileged runner host starts nothing: Administrators or another
+	// group on the refusal list, enabled or deny-only.
+	for _, g := range []tokenGroup{{"S-1-5-32-544", 0x7}, {"S-1-5-32-544", 0x10}, {"S-1-5-32-551", 0x7}, {"S-1-5-32-556", 0x7}} {
+		view := hostTokenView()
+		view.groups = append(view.groups, g)
+		if err := checkRunnerHost(view, "S:(ML;;NRNW;;;HI)", testHostSID); err == nil {
+			t.Errorf("a source holding %v was accepted", g)
 		}
 	}
 	for _, hostSID := range []string{"", "S-1-5-80-9-9-9-9-9"} {
@@ -124,12 +134,21 @@ func TestCheckJobToken(t *testing.T) {
 		"logon SID enabled":      func(v *tokenView) { v.groups[3].attributes = 0xC0000007 },
 		"deny-only yet enabled":  func(v *tokenView) { v.groups[1].attributes = 0x14 },
 		"another service's SID":  func(v *tokenView) { v.groups = append(v.groups, tokenGroup{"S-1-5-80-9-9-9-9-9", 0x7}) },
+		"Administrators enabled": func(v *tokenView) { v.groups = append(v.groups, tokenGroup{"S-1-5-32-544", 0x7}) },
+		"Backup Operators":       func(v *tokenView) { v.groups = append(v.groups, tokenGroup{"S-1-5-32-551", 0x7}) },
 	} {
 		view := good()
 		change(&view)
 		if err := checkJobToken(view, false); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+	// Deny-only, a privileged group grants nothing: the test path on an
+	// administrator's session ends up with this.
+	admin := good()
+	admin.groups = append(admin.groups, tokenGroup{"S-1-5-32-544", 0x10})
+	if err := checkJobToken(admin, false); err != nil {
+		t.Errorf("Administrators deny-only: %v", err)
 	}
 	// With the fallback on, an enabled logon SID is the one thing that changes.
 	view := good()

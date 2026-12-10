@@ -104,6 +104,9 @@ func jobTokenChildReport(spec string) int {
 		}
 	}
 	report("deny-only groups include the logon SID", slices.ContainsFunc(denyOnly, func(sid string) bool { return strings.HasPrefix(sid, logonSIDPrefix) }), denyOnly)
+	report("no privileged group enabled", !slices.ContainsFunc(view.groups, func(g tokenGroup) bool {
+		return slices.Contains(privilegedGroups, g.sid) && g.attributes&groupEnabled != 0
+	}), "Administrators deny-only: "+fmt.Sprint(slices.Contains(denyOnly, "S-1-5-32-544")))
 	err = checkJobToken(view, jobTokenKeepsLogonSID)
 	report("job token rules", err == nil, err)
 	// The read above went through a pseudo-handle, which skips the access
@@ -159,6 +162,36 @@ func standInJobToken() (windows.Token, error) {
 	return deriveJobToken(func(tokenView, string) error { return nil })
 }
 
+// grantUserOwnObjects makes this process and its token grant their own user
+// everything through the DACL, as an unlocked runner host's do: a job runs as
+// the host's own account. An administrator's objects grant Administrators
+// instead, which the job token holds deny-only. With the user granted, only
+// the job's integrity level refuses what the child is refused.
+func grantUserOwnObjects(t *testing.T) {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:(A;;GA;;;" + user.User.Sid.String() + ")(A;;GA;;;SY)(A;;GA;;;BA)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var own windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.WRITE_DAC, &own); err != nil {
+		t.Fatal(err)
+	}
+	defer own.Close()
+	for _, object := range []windows.Handle{windows.CurrentProcess(), windows.Handle(own)} {
+		if err := windows.SetSecurityInfo(object, windows.SE_KERNEL_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+			t.Fatalf("grant the user this process and its token: %v", err)
+		}
+	}
+}
+
 func TestWindowsJobToken(t *testing.T) {
 	if os.Getenv(jobTokenSwitch) != "1" {
 		t.Skip("set " + jobTokenSwitch + "=1 on a real Windows machine, in a session above Medium integrity")
@@ -174,6 +207,7 @@ func TestWindowsJobToken(t *testing.T) {
 		t.Fatalf("derive the job token: %v", err)
 	}
 	defer token.Close()
+	grantUserOwnObjects(t)
 	t.Run("a failed start leaves no handle behind", func(t *testing.T) { failedJobStarts(t, token) })
 	t.Run("the token alone", func(t *testing.T) { runJobTokenChild(t, token, false) })
 

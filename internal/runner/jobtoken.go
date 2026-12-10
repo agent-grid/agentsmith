@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -78,16 +79,38 @@ func (g tokenGroup) serviceOnly(keepLogonSID bool) bool {
 	return g.sid == serviceGroupSID || strings.HasPrefix(g.sid, serviceSIDPrefix)
 }
 
+// privilegedGroups are the groups SPEC §3.6 refuses for a service account
+// (The accounts, Refusals). No job may hold one of them enabled.
+var privilegedGroups = []string{
+	"S-1-5-32-544", // Administrators
+	"S-1-5-32-551", // Backup Operators
+	"S-1-5-32-549", // Server Operators
+	"S-1-5-32-548", // Account Operators
+	"S-1-5-32-550", // Print Operators
+	"S-1-5-32-578", // Hyper-V Administrators
+	"S-1-5-32-555", // Remote Desktop Users
+	"S-1-5-32-580", // Remote Management Users
+	"S-1-5-32-556", // Network Configuration Operators
+}
+
+// notForJobs reports whether a job must hold a group deny-only or not at all.
+func (g tokenGroup) notForJobs(keepLogonSID bool) bool {
+	return g.serviceOnly(keepLogonSID) || slices.Contains(privilegedGroups, g.sid)
+}
+
 // jobTokenDenyOnly lists the source token's groups that the job token holds
-// deny-only, so that no ACE meant for a service matches a job. The source
-// must be above Medium: the job token's level is strictly below it.
+// deny-only, so that no ACE meant for a service matches a job. A privileged
+// group is on the list too, though a runner host never holds one
+// (checkRunnerHost): whatever the source, the derived token has none enabled.
+// The source must be above Medium: the job token's level is strictly below
+// it.
 func jobTokenDenyOnly(source tokenView, keepLogonSID bool) ([]string, error) {
 	if source.integrity <= integrityMedium {
 		return nil, errors.New("job token: the source token is not above Medium integrity")
 	}
 	var deny []string
 	for _, g := range source.groups {
-		if g.serviceOnly(keepLogonSID) {
+		if g.notForJobs(keepLogonSID) {
 			deny = append(deny, g.sid)
 		}
 	}
@@ -101,16 +124,22 @@ func jobTokenDenyOnly(source tokenView, keepLogonSID bool) ([]string, error) {
 // mandatory label of the token object in SDDL, which must be the one service
 // lockdown sets (High, no-read-up, no-write-up): the job token is only as
 // good as that. Without it a job could open the host's token and take back
-// what the job token gave up.
+// what the job token gave up. A source that holds a privileged group, in any
+// state, is refused as well: a privileged runner host starts nothing.
 func checkRunnerHost(source tokenView, label, hostSID string) error {
 	var service, host, logon bool
 	for _, g := range source.groups {
 		service, host, logon = service || g.sid == serviceGroupSID, host || g.sid == hostSID, logon || g.logonSID()
+		if slices.Contains(privilegedGroups, g.sid) {
+			return fmt.Errorf("job token: the source token holds the privileged group %s", g.sid)
+		}
 	}
 	if !service || !host || !logon {
 		return errors.New("job token: the source token is not the runner host service's: it lacks SERVICE, the service SID or a logon SID")
 	}
-	rights, isLabel := strings.CutPrefix(label, "S:(ML;;")
+	// Windows writes the label of a kernel object as S:AI(ML;;…): the flag
+	// says the SACL went through inheritance, and changes nothing.
+	rights, isLabel := strings.CutPrefix(strings.Replace(label, "S:AI(", "S:(", 1), "S:(ML;;")
 	rights, isHigh := strings.CutSuffix(rights, ";;;HI)")
 	if !isLabel || !isHigh || (rights != "NRNW" && rights != "NWNR") {
 		return errors.New("job token: the runner host's token is not locked down: no High label with no-read-up and no-write-up")
@@ -120,7 +149,7 @@ func checkRunnerHost(source tokenView, label, hostSID string) error {
 
 // checkJobToken refuses a token that breaks a rule of the job token: a level
 // other than Medium, any privilege but SeChangeNotifyPrivilege, or a
-// service-only group that is still enabled.
+// service-only or privileged group that is still enabled.
 func checkJobToken(t tokenView, keepLogonSID bool) error {
 	if t.integrity != integrityMedium {
 		return fmt.Errorf("job token: integrity level %#x is not Medium", t.integrity)
@@ -131,7 +160,7 @@ func checkJobToken(t tokenView, keepLogonSID bool) error {
 		}
 	}
 	for _, g := range t.groups {
-		if g.serviceOnly(keepLogonSID) && g.attributes&(groupEnabled|groupDenyOnly) != groupDenyOnly {
+		if g.notForJobs(keepLogonSID) && g.attributes&(groupEnabled|groupDenyOnly) != groupDenyOnly {
 			return fmt.Errorf("job token: %s is not deny-only", g.sid)
 		}
 	}
