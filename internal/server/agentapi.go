@@ -315,6 +315,12 @@ func sanitizeSample(sm api.Sample) api.Sample {
 // When runners_ok is false the runner list is ignored entirely (only its
 // length is bounded), so it can never reject the samples.
 func validateHeartbeat(hb *api.Heartbeat) error {
+	if !api.ValidDegraded(hb.Degraded) {
+		return errors.New("invalid degraded codes")
+	}
+	if hb.Provision != nil && !api.ValidAdmissionClosed(hb.Provision.AdmissionClosed) {
+		return errors.New("invalid admission closed reason")
+	}
 	if len(hb.Samples) > maxSamples {
 		return fmt.Errorf("at most %d samples per heartbeat", maxSamples)
 	}

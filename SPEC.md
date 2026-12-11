@@ -799,7 +799,7 @@ Eligibility uses the effective allowlist on the latest accepted heartbeat. Prese
 | Agent online in the last 2 minutes | "Offline since 14:02" |
 | Not a Windows machine, until managed runners exist there (§3.6, #227) | "Runners on Windows aren't available yet" (`windows_unsupported`), with no fix. The machine is listed and can't be selected, whatever its agent advertises |
 | The agent supports provisioning (it sends `provision` in its heartbeat) | "Agent too old: upgrade to v0.N" with the upgrade command (§9.1) |
-| Windows managed admission open (§3.6; not yet built: #227, PR 5 for the reason and its veto, PR 15 for orders, PR 17 for every Windows machine) | While closed, show the reason the agent reports, in fixed words, and hold new orders. The agent reports one reason, the first that applies in §3.6's order, and nothing else decides which is shown. In v1 one of them is `observed_runner_present`: the machine has a runner Agent Smith only watches, and the fix is to remove that runner first |
+| Windows managed admission open (§3.6; built: #390 for the reason and its veto, PR 15 for orders, PR 17 for every Windows machine) | While closed, show the reason the agent reports, in fixed words, and hold new orders. The agent reports one reason, the first that applies in §3.6's order, and nothing else decides which is shown. In v1 one of them is `observed_runner_present`: the machine has a runner Agent Smith only watches, and the fix is to remove that runner first |
 | Provisioning enabled on the machine, allowing the repo or its owner | "Provisioning not enabled here", or "`acme/web` not allowed here", with `sudo agentsmith agent provision allow acme/web --labels <size>` |
 | Not running as root (`host.runs_as_root` false) | "Agent runs as root, so it only watches runners", with the fix `service install agent --user USER` |
 | Not draining and not drained (§3.4) | "Draining: undrain to add runners" |
@@ -915,7 +915,7 @@ GitHub sends a job to a runner whose labels include **all** of the job's `runs-o
 type ProvisionCapability struct {
 	Allow   []string          `json:"allow"`             // the allowlist ("owner" or "owner/repo"), as read from local policy after the Windows admission check (§3.6; that check is not yet built: #227, PR 9)
 	Roles   map[string][]string `json:"roles,omitempty"` // per Allow entry, the role labels it accepts from orders ("ci" when it names none); absent from agents before role labels
-	AdmissionClosed string    `json:"admission_closed,omitempty"` // Windows refusal reason (§3.6), absent when open; not yet built: #227, PR 5
+	AdmissionClosed string    `json:"admission_closed,omitempty"` // Windows refusal reason (§3.6), absent when open; built: #390
 	Reports []ProvisionReport `json:"reports"`           // [] when there is nothing to report
 }
 
@@ -955,7 +955,7 @@ type ProvisionOrder struct {
   - **On restart:** undelivered orders become `expired`. A delivered but unreported order stays `waiting` without its token until a report or its expiry.
   - **Reports:** it accepts a report only for an order of that machine. A late report for an `expired` order is still recorded.
   - **Delivery:** it sends an order only when the machine's reported `allow` names the repo or its owner. A failing allowlist, root or transport check holds the order (it waits, then expires). A drain refuses it (`refused`, "Draining"), and a revoke cancels it; both drop its token at once.
-  - **Eligibility detail:** "Agent too old" is told apart from "Provisioning not enabled here" by version: an agent that sends no `provision` and whose version is behind the server's is too old. A Windows closed-admission reason takes precedence over the generic allowlist fix (not yet built: #227, PR 5). A root agent sends no `provision`, so it shows the root line, not the allowlist fix.
+  - **Eligibility detail:** "Agent too old" is told apart from "Provisioning not enabled here" by version: an agent that sends no `provision` and whose version is behind the server's is too old. A Windows closed-admission reason takes precedence over the generic allowlist fix (built: #390). A root agent sends no `provision`, so it shows the root line, not the allowlist fix.
   - **Repo checks:** a failed read of the fork-PR policy stops the request, like a refusal; it is never read as "off".
   - **Remember** stores the token only once the request row exists, so a request refused at the last step stores nothing.
 
@@ -963,7 +963,7 @@ type ProvisionOrder struct {
 
 | Method | Path | Request → Response |
 |---|---|---|
-| GET | `/api/ui/repos/{owner}/{repo}/runners` | `RepoRunners`: `watched`, `runners` (machine, name, managed, status, busy, labels), `machines` (`{id, name, os, arch, eligible, default, reason, fix, offline_since, other_repos, trust_warning, managed_runners}`; `reason` is a fixed code: `offline`, `windows_unsupported` (a Windows machine, checked right after `offline`; never a `fix`), `agent_too_old`, `provision_off`, `repo_not_allowed`, `root`, `draining`, `os`, `runner_limit`, `in_progress`, and, once managed runners exist on Windows (not yet built: #227, PR 5), the fixed `admission_closed` reasons in §3.6; `trust_warning` is `same_owner` or `other_owner`), `last_fleet_job_at`, `credential` (`provision` \| `none`), `requests` (the repo's undismissed `ProvisionRequestState`s of the last 7 days) |
+| GET | `/api/ui/repos/{owner}/{repo}/runners` | `RepoRunners`: `watched`, `runners` (machine, name, managed, status, busy, labels), `machines` (`{id, name, os, arch, eligible, default, reason, fix, offline_since, other_repos, trust_warning, managed_runners}`; `reason` is a fixed code: `offline`, `windows_unsupported` (a Windows machine, checked right after `offline`; never a `fix`), `agent_too_old`, `provision_off`, `repo_not_allowed`, `root`, `draining`, `os`, `runner_limit`, `in_progress`, and, once managed runners exist on Windows (built: #390), the fixed `admission_closed` reasons in §3.6; `trust_warning` is `same_owner` or `other_owner`), `last_fleet_job_at`, `credential` (`provision` \| `none`), `requests` (the repo's undismissed `ProvisionRequestState`s of the last 7 days) |
 | POST | `/api/ui/repos/{owner}/{repo}/provision` | `ProvisionRequest` `{machines: [{machine_id, count, ack_trust?}], token?, remember?, password?, label?}` (`label`: the runners' role, §3.2, `ci` when absent; a refused one is 400 `bad_label`, one a chosen machine doesn't accept 409 `role_not_allowed`; a chosen Windows machine is 409 `ineligible`, "build-1 can't take runners: Runners on Windows aren't available yet."; `ack_release_jobs`: required when release-lane jobs could run on the new runners, else 409 `release_jobs`; all before anything is minted) → 202 `ProvisionRequestState`. `token` is write-only, never echoed or logged; `password` is required with `remember` |
 | GET | `/api/ui/provision-requests/{id}` | `ProvisionRequestState`: `{id, repo, created_at, created_by, labels, runs_on: [string] (the capability line per OS/arch pool, §3.5 step 7), open, machines: [{machine_id, name, os, arch, count, state, runner_names, error, updated_at, expires_at}], first_job?: {job_id, name, machine, machine_id, started_at, duration_s?, url}, dismissed_at?}` |
 | DELETE | `/api/ui/provision-requests/{id}` | Cancels undelivered orders and drops their tokens. Delivered ones run on. A request with nothing left open is also dismissed from the repo page. 204 |
@@ -1527,7 +1527,7 @@ A privileged agent service discovers and reports, but it sends no managed-runner
   - **A command** is shown only on such a machine.
   - **Run this repo on my fleet:** the machine is not eligible while admission is closed, and the reason is shown.
 - **Stage 3, when v1 opens (not yet built: #227, PR 17).** The preview flag is gone, and every unprivileged Windows agent reports its admission reason (the allowlist, above). A Windows agent too old for this stage reads "Upgrade the agent first", with the Windows upgrade line (Upgrade).
-  - **One rule decides the words (not yet built: #227, PR 5).** The dashboard shows the reason the agent reports, the first that applies in the `admission_closed` order (the allowlist, above). Nothing else decides it: the server never picks another reason from the runner snapshot or from anything else it knows.
+  - **One rule decides the words (built: #390).** The dashboard shows the reason the agent reports, the first that applies in the `admission_closed` order (the allowlist, above). Nothing else decides it: the server never picks another reason from the runner snapshot or from anything else it knows.
   - **A machine with an observed runner, before first enable (not yet built: #227, PR 17; the refusal in PR 10).** It reports `managed_disabled` like any machine that has not enabled managed runners, and shows those words and the `allow` command. First enable is what refuses, in one line, with the fix: remove the observed runner first (`observed_runner_present`, above). The machine page lists the machine's runners, the observed one among them, so the operator can see why before trying. After enable, a machine on which an observed runner appears reports `observed_runner_present`, and shows those words with that same fix.
 - **Commands (stage 3; not yet built: #227, PR 17):** wherever it shows a `sudo agentsmith …` command (consent, the allowlist and role commands, the fleet flow's fixes), it shows the elevated PowerShell form, labelled "in an elevated PowerShell": `& "$env:ProgramFiles\agentsmith\agentsmith.exe" agent provision allow acme/web`. On a Windows machine without managed runners yet, one clause sits beside it: "The first time, this also creates a local runner account (`agentsmith-runner` unless `--runner-user` names another) and the `agentsmith-runners` service." The command is built from validated parts only (owner, repo, role labels), never from text an agent reported.
 - **A privileged agent (stage 3; not yet built: #227, PR 17 for the line, PR 11 for the agent that reports it):** in place of "Agent runs as root, so it only watches runners", the line reads "Agent runs privileged, so it only watches runners", with the fix `& "$env:ProgramFiles\agentsmith\agentsmith.exe" service install agent --user <agent-user>`.
@@ -3022,6 +3022,19 @@ UI, and end to end:
 
 ## 7. Dashboard
 
+Fixed admission words (#390), shared by machine rows, machine pages and fleet eligibility:
+
+- `admin_pipe_taken`: Runner orders paused: the admin control pipe is taken by another process.
+- `runners_pipe_taken`: Runner orders paused: the runners control pipe is taken by another process.
+- `install_state_unknown`: Runner orders paused: the managed runner installation state is unknown.
+- `teardown_in_progress`: Runner orders paused: managed runners are being removed.
+- `enable_pending`: Runner orders paused: enabling managed runners is not complete.
+- `managed_disabled`: Runner orders paused: managed runners are disabled on this machine.
+- `host_unavailable`: Runner orders paused: the runner host is unavailable.
+- `observed_runner_present`: Runner orders paused: remove observed runners before enabling managed runners.
+- `observed_runner_exposed`: Runner orders paused: an observed runner is exposed to managed jobs.
+- `discovery_incomplete`: Runner orders paused: runner discovery is incomplete.
+
 Dark, dense, numbers in a monospace face with tabular figures. The sidebar has a light / dark / system theme switch (system, the default, follows the OS; the choice is remembered in the browser). Icons are a vendored subset of Lucide (ISC), drawn inline with `currentColor`; machines show a neutral platform glyph (not a vendor logo) beside their OS. Neutral greys, one accent variable, status colours as variables (pass, fail, running, queued, warn, offline); every status also has a shape or a word, never colour alone. Left nav: Overview · Machines · Jobs · Repos · Benchmarks · Capacity · Settings.
 
 **Readable at a glance (Overview).** Each card leads with its number and one plain sentence at body size and full contrast that says what the number means and whether it is fine ("All machines are up.", "Half of the jobs get a runner within 34s. 1 in 20 waits longer than 10m 10s.", "Runners have spare capacity.", "97% of CI time ran on your own runners."); a sentence that reports a problem carries a status edge. Runner names, label lists, percentiles, telemetry coverage and the outside-fleet split sit behind the card's **Details** toggle, closed by default; one the reader opened stays open across the auto-refresh. Offline and draining counts stay on the card. A sentence is never stated past its data: "1 in 20 waits longer than X" (the 95th percentile) needs at least 20 jobs; a capped live list (200+) gets no "No job is waiting."; and Fleet utilization says "Not full on average, yet jobs are waiting now: see Busy runners." instead of "spare capacity" while self-hosted jobs wait for a runner that can take them. The Busy runners sentence takes the wait's severity (neutral up to 10 minutes, a warning past it, critical past 30), like the Waiting card and the row. A problem is said in the sentence's words ("2 machines are offline.", "… 1 in 20 waits longer than 10m 10s: a long wait."), never by the edge's colour alone. Where the sections below quote a card's lines, those lines are behind its Details toggle.
@@ -3925,3 +3938,5 @@ Webhooks · whole-org watch and org-scoped runners · adopting or restarting run
 3. **Agent:** stats, discovery, heartbeat, join, runner add/remove/observe, keeper, `service`, `status`.
 4. **Packaging and docs:** `install.sh`, Makefile, GoReleaser, README.
 5. Security review, deploy, VM acceptance.
+
+<!-- Admission contract shipped in #390; agent reporting remains PR 9. -->

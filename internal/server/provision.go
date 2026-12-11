@@ -313,7 +313,9 @@ func (s *Server) eligibility(ctx context.Context, repo string) ([]provMachine, e
 		switch {
 		case !m.Current(now):
 			pm.Reason, pm.OfflineSince = reasonOffline, m.LastSeenAt
-		case windowsHost(m):
+		case f.AdmissionClosed != "":
+			pm.Reason = f.AdmissionClosed
+		case windowsHost(m) && !f.Advertised:
 			pm.Reason = reasonWindows // no fix: nothing to run on the machine yet
 		case !f.Advertised && m.Host.RunsAsRoot:
 			// A root agent takes no orders and so advertises none: the
@@ -1233,7 +1235,7 @@ func (s *Server) provisionHeartbeat(ctx context.Context, machineID string, c *ap
 			}
 			continue
 		}
-		if allowEntry(c.Allow, o.Repo) == "" || m.Host.RunsAsRoot || s.Cfg.transportRefused() {
+		if c.AdmissionClosed != "" || f.AdmissionClosed != "" || allowEntry(c.Allow, o.Repo) == "" || m.Host.RunsAsRoot || s.Cfg.transportRefused() {
 			continue // held: it waits until it can be delivered or expires
 		}
 		if tok, ok := s.prov.token(o.ID); ok {

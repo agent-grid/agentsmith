@@ -1,3 +1,4 @@
+import { ADMISSION_WORDS, admissionWords } from './admission.js';
 // "Run this repo on my fleet" (SPEC.md §3.5): the repo status line, the
 // dialog (step 0 allow provisioning, choose machines, the one token prompt,
 // live status per machine), "Make it run" (the runs-on line, before/after,
@@ -52,6 +53,7 @@ export function tokenLink(repo, remember = false) {
 // One line per ineligible machine, its reason in words (SPEC.md §3.5
 // "Eligibility"). fix is the command, when there is one.
 export function reasonText(m, now = Date.now()) {
+  if (Object.hasOwn(ADMISSION_WORDS, m.reason)) return admissionWords(m.reason);
   switch (m.reason) {
     case 'offline': return m.offline_since ? `Offline since ${clock(m.offline_since, now)}` : 'Offline';
     case 'agent_too_old': return 'Agent too old: upgrade it to add runners';
@@ -408,7 +410,7 @@ export function openRunOnFleet(ctx, repo, { opener, role } = {}) {
       // A provision command from the server is checked again before Copy.
       const fix = m.fix && m.fix.startsWith('sudo agentsmith agent provision') ? safeProvisionCommand(m.fix) : m.fix;
       // A Windows machine has no command yet: never a fix line, whatever came.
-      if (m.fix && !allow && m.reason !== 'windows_unsupported') lines.push(commandOrInvalid(fix, { label: 'Copy', id: `fix-${m.id}` }));
+      if (m.fix && !allow && m.reason !== 'windows_unsupported' && !Object.hasOwn(ADMISSION_WORDS, m.reason)) lines.push(commandOrInvalid(fix, { label: 'Copy', id: `fix-${m.id}` }));
       if (m.reason === 'root') lines.push(h('div', { class: 'small muted' }, 'Replace USER with the account that should own the runners.'));
     } else if (m.trust_warning === 'same_owner') {
       lines.push(h('div', { class: 'small' }, trustText(m)));

@@ -248,7 +248,7 @@ function ordersPanel(m) {
   const o = m.runner_orders;
   if (!o) return null;
   return ui.panel('Runner orders', h('div', { class: 'orders-body', 'data-scope': 'runner-orders' },
-    h('p', null, ordersSentence(o)), ordersHelp(o, { id: 'machine-orders', lead: false, pool: poolLabels(m.host) })));
+    h('p', null, ordersSentence(o)), (o.degraded || []).length ? h('p', { class: 'small msg warn' }, "Degraded: a control pipe is taken by another process; stop the runner host's jobs, or reboot") : null, ordersHelp(o, { id: 'machine-orders', lead: false, pool: poolLabels(m.host) })));
 }
 
 function runnersPanel(m) {

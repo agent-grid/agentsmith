@@ -862,6 +862,7 @@ function overview(q, mode) {
 const MOCK_ORDERS = { 'm-7f3a1c20': { 'acme/api': ['size-s'] } };
 function runnerOrdersOf(data, m, now) {
   // As the server: a Windows machine is watch-only, with no command.
+  if (m.host.os === 'windows' && ['managed_disabled', 'observed_runner_present', 'admin_pipe_taken'].includes(new URLSearchParams(location.search).get('admission'))) return { state: 'closed', admission_closed: new URLSearchParams(location.search).get('admission'), degraded: new URLSearchParams(location.search).get('admission') === 'admin_pipe_taken' ? ['admin_pipe_taken'] : [], allow: [] };
   if (m.host.os === 'windows') return { state: 'unsupported', allow: [], allow_command: '' };
   const allow = MOCK_ORDERS[m.id] || {};
   const scopes = data.runners.filter(r => runnerMachine(r) === m && /^[^/]+\/[^/]+$/.test(r.scope || '')).map(r => r.scope);

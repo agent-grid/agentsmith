@@ -199,6 +199,8 @@ type DrainState struct {
 
 // MachineRow is one machine, compact.
 type MachineRow struct {
+	AdmissionClosed   string      `json:"admission_closed,omitempty"`
+	Degraded          []string    `json:"degraded,omitempty"`
 	ID                string      `json:"id"`
 	Name              string      `json:"name"`
 	OS                string      `json:"os"`

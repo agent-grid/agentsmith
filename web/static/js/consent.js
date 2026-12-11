@@ -1,6 +1,7 @@
 // Runner-order consent, made visible (#192, SPEC.md §3.5, §7). The consent
 // is an on-machine root command; these only say where it stands and show
 // the exact command (repo form, never the owner form) and how to undo it.
+import { admissionWords } from './admission.js';
 import { h } from './dom.js';
 import * as kit from './kit/index.js';
 import { INVALID_ENTRY, safeProvisionCommand, provisionDeny, validRepo, provisionSizeTemplate, SIZE_HINT, suggestedSize } from './labels.js';
@@ -33,6 +34,7 @@ const box = (cmd, opts) => (checked(cmd) ? kit.commandBox({ ...opts, text: cmd }
 
 // The Machines row shows the full watch-only state and summarizes enabled entries.
 export function ordersShort(o) {
+  if (o?.admission_closed) return admissionWords(o.admission_closed);
   if (!o) return '';
   if (o.state !== 'on') return ordersWords(o);
   const n = (o.allow || []).length;
@@ -41,6 +43,7 @@ export function ordersShort(o) {
 
 // ordersSentence is the machine page's first line, a full sentence.
 export function ordersSentence(o) {
+  if (o?.admission_closed) return admissionWords(o.admission_closed);
   if (!o) return '';
   switch (o.state) {
     case 'on':
@@ -60,6 +63,7 @@ export function ordersSentence(o) {
 // this machine doesn't accept new runners from the dashboard", "Accepts new
 // runners from the dashboard for acme/web: roles size-s, size-m".
 export function ordersWords(o) {
+  if (o?.admission_closed) return admissionWords(o.admission_closed);
   if (!o) return '';
   switch (o.state) {
     case 'on':
@@ -83,7 +87,7 @@ export function ordersWords(o) {
 // (the machine page), so it isn't said twice. pool: the machine's pool
 // labels (poolLabels), named beside the <size> placeholder.
 export function ordersHelp(o, { id, lead = true, pool = [] } = {}) {
-  if (!o || o.state === 'root' || o.state === 'too_old' || o.state === 'unsupported') return [];
+  if (!o || o.admission_closed || o.state === 'closed' || o.state === 'root' || o.state === 'too_old' || o.state === 'unsupported') return [];
   if (o.invalid) return [h('p', { class: 'small msg warn' }, `This ${INVALID_ENTRY}, so no command is shown. Check the allowlist on the machine: agentsmith agent provision list.`)];
   if (o.roles_full) return [h('p', { class: 'small msg warn' }, `This machine already has the maximum of 8 roles for ${o.repo}, so it can't also take ${o.role}: remove one on the machine first.`)];
   if (o.state === 'on' && (!o.repo || !o.allow_command)) {

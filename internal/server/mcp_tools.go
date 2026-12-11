@@ -305,6 +305,10 @@ func machineRow(m api.Machine, runners []api.Runner) mcp.MachineRow {
 			row.Runners.Failing++
 		}
 	}
+	if m.RunnerOrders != nil {
+		row.AdmissionClosed = m.RunnerOrders.AdmissionClosed
+		row.Degraded = m.RunnerOrders.Degraded
+	}
 	if m.Agent.Rejected != nil {
 		row.Agent.Rejected = m.Agent.Rejected.Reason
 	}
