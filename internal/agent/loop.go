@@ -94,6 +94,9 @@ type agentLoop struct {
 	// read and provWarned the last problem logged.
 	loadAllow  func() ([]string, error)
 	provWarned string
+
+	// nil reads the live platform state; tests can model name loss/recovery.
+	adminPipeTaken func() bool
 }
 
 // refusedBackoff is how often a refused agent sends a heartbeat.
@@ -165,6 +168,13 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 		RunnersOK: runnersOK,
 		Runners:   make([]api.RunnerState, 0),
 		Drain:     a.drainReport(drained),
+	}
+	pipeTaken := a.adminPipeTaken
+	if pipeTaken == nil {
+		pipeTaken = runner.AdminPipeTakenForReport
+	}
+	if pipeTaken() {
+		beat.Degraded = []string{api.AdmissionAdminPipeTaken}
 	}
 	if beat.Samples == nil {
 		beat.Samples = []api.Sample{}
