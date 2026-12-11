@@ -2,7 +2,11 @@ package runner
 
 import (
 	"context"
+	"errors"
+	"log"
 	"strings"
+	"sync"
+	"syscall"
 )
 
 const (
@@ -14,12 +18,14 @@ type windowsProcess struct {
 	pid, ppid int
 	image     string
 	root      string // from the kernel image path, when available
+	imageRead bool   // distinguish an odd path from an unreadable one
 	created   int64  // Windows FILETIME ticks
 }
 
 type windowsRunnerService struct {
 	name, root string
 	pid        int   // zero when the service state does not provide a valid PID
+	active     bool  // any status other than confirmed stopped
 	restricted bool  // this service could not be queried
 	queriedAt  int64 // FILETIME immediately before the SCM status query
 }
@@ -45,54 +51,65 @@ func matchWindowsRunners(table []windowsProcess, services []windowsRunnerService
 	}
 
 	scan := Scan{windowsVisible: true}
-	serviceRoots := make(map[int]string)
+	// Verified association keys may be filesystem roots or synthetic service identities.
+	serviceKeys := make(map[int]string)
 	for _, service := range services {
+		if !isWindowsRunnerService(service.name) {
+			continue
+		}
+		root := service.root
+		if service.restricted || root == "" {
+			// Keep service identity even when its status or root is unknown.
+			key := "service:" + strings.ToLower(service.name)
+			root = unknownRootPrefix + key
+			scan.Processes = append(scan.Processes, Process{unknownKey: key, serviceName: service.name, registration: true})
+			if service.pid != 0 || service.active || service.restricted {
+				scan.Processes = append(scan.Processes, Process{unknownKey: key})
+			}
+		} else {
+			scan.Processes = append(scan.Processes, Process{Root: root, registration: true, serviceName: service.name})
+		}
 		if service.restricted {
-			scan.Incomplete = true
 			continue
 		}
-		if service.root == "" || !isWindowsRunnerService(service.name) {
-			continue
-		}
-		scan.Processes = append(scan.Processes, Process{Root: service.root, registration: true, serviceName: service.name})
 		host := byPID[service.pid]
 		if service.pid == 0 {
 			continue
 		}
 		if host.created <= 0 || host.created > service.queriedAt || !strings.EqualFold(host.image, runnerServiceImage) {
-			scan.Incomplete = true
 			continue
 		}
-		if _, duplicate := serviceRoots[host.pid]; duplicate {
+		if _, duplicate := serviceKeys[host.pid]; duplicate {
 			// A PID claimed by multiple services cannot establish a root.
-			serviceRoots[host.pid] = ""
-			scan.Incomplete = true
+			serviceKeys[host.pid] = ""
 		} else {
-			serviceRoots[host.pid] = service.root
+			serviceKeys[host.pid] = root
 		}
 	}
 
 	listenerRoots := make(map[int]string)
 	for _, p := range table {
-		if strings.EqualFold(p.image, runnerServiceImage) && serviceRoots[p.pid] == "" {
-			// SCM can silently omit a service whose status ACL denies us.
-			scan.Incomplete = true
-			if p.root != "" {
-				scan.Processes = append(scan.Processes, Process{Root: p.root, registration: true})
-			}
+		if strings.EqualFold(p.image, runnerServiceImage) && serviceKeys[p.pid] == "" {
+			// Never attribute an unverified service host to a managed root.
+			scan.Processes = append(scan.Processes, Process{PID: p.pid, PPID: p.ppid, unknownKey: "service-hosts", created: p.created})
 		}
 		if !strings.EqualFold(p.image, "Runner.Listener.exe") {
 			continue
 		}
 		root := p.root
-		if root == "" {
-			root = windowsAncestorRoot(p, byPID, serviceRoots)
+		if root == "" && !p.imageRead {
+			root = windowsAncestorRoot(p, byPID, serviceKeys)
 		}
 		if root != "" {
 			listenerRoots[p.pid] = root
-			scan.Processes = append(scan.Processes, Process{PID: p.pid, PPID: p.ppid, Root: root})
+			key := ""
+			if !KnownRoot(root) {
+				key = strings.TrimPrefix(root, unknownRootPrefix)
+			}
+			scan.Processes = append(scan.Processes, Process{PID: p.pid, PPID: p.ppid, Root: root, unknownKey: key, created: p.created, imageUnreadable: !p.imageRead})
 		} else {
-			scan.Incomplete = true
+			listenerRoots[p.pid] = unknownRootPrefix + "listeners"
+			scan.Processes = append(scan.Processes, Process{PID: p.pid, PPID: p.ppid, unknownKey: "listeners", created: p.created, imageUnreadable: !p.imageRead})
 		}
 	}
 	for _, p := range table {
@@ -103,6 +120,11 @@ func matchWindowsRunners(table []windowsProcess, services []windowsRunnerService
 			scan.Processes = append(scan.Processes, Process{PID: p.pid, PPID: p.ppid, Root: root, Worker: true})
 		} else {
 			scan.Incomplete = true
+		}
+	}
+	for i := range scan.Processes {
+		if key := scan.Processes[i].unknownKey; key != "" {
+			scan.Processes[i].Root = unknownRootPrefix + key
 		}
 	}
 	return scan
@@ -160,4 +182,14 @@ func windowsServiceIdentity(serviceName string) serviceIdentity {
 
 func isWindowsRunnerService(name string) bool {
 	return len(name) > len(runnerServicePrefix) && strings.EqualFold(name[:len(runnerServicePrefix)], runnerServicePrefix)
+}
+
+var runnerServiceQueryErrors sync.Map
+
+func logRunnerServiceQueryError(err error) {
+	var code syscall.Errno
+	_ = errors.As(err, &code)
+	if _, logged := runnerServiceQueryErrors.LoadOrStore(code, struct{}{}); !logged {
+		log.Printf("Windows runner service query failed (error code %d)", uint32(code))
+	}
 }
