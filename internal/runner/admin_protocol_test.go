@@ -174,3 +174,44 @@ func TestWriterAlwaysReverts(t *testing.T) {
 		}
 	}
 }
+
+func TestChallengeIsConnectionBoundAndSingleUse(t *testing.T) {
+	var previous string
+	for session := 0; session < 2; session++ {
+		client, server := net.Pipe()
+		client.SetDeadline(time.Now().Add(time.Second))
+		server.SetDeadline(time.Now().Add(time.Second))
+		done := make(chan int, 1)
+		go func() {
+			defer server.Close()
+			work := 0
+			_ = serveAdmin(server, "", adminWriterFunc(func() (string, error) { return "user/logon", nil }), func(context.Context) (runnerList, error) { work++; return runnerList{}, nil }, func(string, ...any) {})
+			done <- work
+		}()
+		_ = writeLine(client, adminHello{Type: "hello"})
+		line, _ := readLine(client, maxAdminRequest)
+		var ready adminReady
+		if decodeAdmin(line, &ready) != nil || ready.Challenge == previous {
+			t.Fatal("challenge not fresh")
+		}
+		challenge := ready.Challenge
+		if session == 1 {
+			challenge = previous
+		}
+		_ = writeLine(client, adminRequest{Op: adminList, Challenge: challenge})
+		_, err := readLine(client, maxAdminReply)
+		if (err == nil) != (session == 0) {
+			t.Fatal("challenge acceptance", err)
+		}
+		if session == 0 {
+			if writeLine(client, adminRequest{Op: adminList, Challenge: challenge}) == nil {
+				t.Fatal("second operation accepted")
+			}
+		}
+		if got := <-done; got != 1-session {
+			t.Fatal("dispatch count", got)
+		}
+		previous = ready.Challenge
+		client.Close()
+	}
+}
