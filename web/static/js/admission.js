@@ -11,4 +11,4 @@ export const ADMISSION_WORDS = {
   "observed_runner_exposed": "Runner orders paused: an observed runner is exposed to managed jobs",
   "discovery_incomplete": "Runner orders paused: runner discovery is incomplete"
 };
-export function admissionWords(code) { return ADMISSION_WORDS[code] || "Runner orders paused on this machine"; }
+export function admissionWords(code) { return Object.hasOwn(ADMISSION_WORDS, code) ? ADMISSION_WORDS[code] : "Runner orders paused on this machine"; }
