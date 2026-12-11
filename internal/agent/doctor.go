@@ -46,6 +46,9 @@ type doctor struct {
 	alive          func(context.Context, string) (bool, error)
 	github         func(context.Context) (int, error)
 	now            func() time.Time
+
+	remoteAgentChecks func() (api.DoctorReport, error)
+	readOnlyServer    bool
 }
 
 func DoctorMain(args []string) error {
@@ -65,6 +68,9 @@ func DoctorMain(args []string) error {
 		service:      func(ctx context.Context) service.Probe { return service.ProbeService(ctx, "agent") },
 		agentRunning: agentLockHeld, client: newClient(), host: stats.Host,
 		list: runner.ListProcesses, alive: runner.ManagedAlive, github: probeGitHub, now: time.Now,
+	}
+	if elevated {
+		d.remoteAgentChecks = runner.DoctorViaAdminPipe
 	}
 	return d.main(context.Background(), args, osStreams())
 }
@@ -129,9 +135,14 @@ func (d doctor) run(ctx context.Context) api.DoctorReport {
 	var out checks
 	d.checkBinary(&out)
 	if d.skipAgentState {
-		out.add("install.config", api.CheckWarn, "agent config, server connection and configured runner checks skipped while elevated",
-			"run doctor as the agent account to check its connection")
 		d.checkService(ctx, &out)
+		if d.remoteAgentChecks == nil {
+			out.add("agent.pipe", api.CheckFail, "agent doctor checks are unavailable", "start the agentsmith-agent service and retry from a local elevated prompt")
+		} else if report, err := d.remoteAgentChecks(); err != nil {
+			out.add("agent.pipe", api.CheckFail, err.Error(), "start the agentsmith-agent service and retry from a local elevated prompt")
+		} else {
+			out = append(out, report.Checks...)
+		}
 	} else {
 		cfg, enrolled := d.checkInstall(&out)
 		d.checkService(ctx, &out)
@@ -203,10 +214,14 @@ func (d doctor) checkInstall(out *checks) (config.Config, bool) {
 	case !fi.IsDir():
 		out.add("install.home", api.CheckFail, d.home+" is not a directory", "move it aside, then enroll again with `agentsmith join`")
 		return config.Config{}, false
-	case fi.Mode().Perm() != 0o700:
+	case runtime.GOOS != "windows" && fi.Mode().Perm() != 0o700:
 		out.add("install.home", api.CheckFail, fmt.Sprintf("%s has mode %04o, want 0700", d.home, fi.Mode().Perm()), "chmod 700 "+cliutil.ShellQuote(d.home))
 	default:
-		out.add("install.home", api.CheckOK, d.home+" (0700)", "")
+		message := d.home + " (0700)"
+		if runtime.GOOS == "windows" {
+			message = d.home + " (Windows protection checked when loading agent config)"
+		}
+		out.add("install.home", api.CheckOK, message, "")
 	}
 
 	cfg, err := config.Load(d.home)
@@ -216,6 +231,10 @@ func (d doctor) checkInstall(out *checks) (config.Config, bool) {
 		return cfg, false
 	case err != nil:
 		file := filepath.Join(d.home, "agent.json")
+		if d.readOnlyServer {
+			out.add("install.config", api.CheckFail, "agent config is unreadable or invalid", "check agent state protection or enroll again")
+			return config.Config{}, false
+		}
 		out.add("install.config", api.CheckFail, file+": "+err.Error(), "chmod 600 "+cliutil.ShellQuote(file)+" (or enroll again with `agentsmith join`)")
 		return cfg, false
 	}
@@ -280,18 +299,25 @@ func (d doctor) checkServer(ctx context.Context, out *checks, cfg config.Config)
 
 	// A normal heartbeat: real host facts, no samples, and runners_ok=false so
 	// the server keeps the runner set the agent last reported.
-	beat := api.Heartbeat{SentAt: d.now().UTC(), Host: hostForWire(d.host(ctx)), Samples: []api.Sample{}, Runners: []api.RunnerState{}}
-	var reply api.HeartbeatResponse
-	status, err := d.client.request(ctx, base, "/api/agent/v1/heartbeat", cfg.AgentToken, beat, &reply)
+	var status int
+	requestName := "heartbeat"
+	if d.readOnlyServer {
+		requestName = "credential check"
+		status, err = d.client.request(ctx, base, "/api/agent/v1/credential", cfg.AgentToken, nil, nil)
+	} else {
+		beat := api.Heartbeat{SentAt: d.now().UTC(), Host: hostForWire(d.host(ctx)), Samples: []api.Sample{}, Runners: []api.RunnerState{}}
+		var reply api.HeartbeatResponse
+		status, err = d.client.request(ctx, base, "/api/agent/v1/heartbeat", cfg.AgentToken, beat, &reply)
+	}
 	switch {
 	case err == nil:
 		out.add("server.auth", api.CheckOK, "the server accepted this machine's credential (machine "+cfg.MachineID+")", "")
 	case status == http.StatusUnauthorized:
 		out.add("server.auth", api.CheckFail, "the server refused this machine's credential (revoked or unknown)", joinHintFix)
 	case status == 0:
-		out.add("server.auth", api.CheckFail, "the heartbeat did not reach the server", "check the network path to "+base.Host+" and retry")
+		out.add("server.auth", api.CheckFail, "the "+requestName+" did not reach the server", "check the network path to "+base.Host+" and retry")
 	default:
-		out.add("server.auth", api.CheckFail, fmt.Sprintf("the server answered the heartbeat with HTTP %d", status), "check the server log on its host")
+		out.add("server.auth", api.CheckFail, fmt.Sprintf("the server answered the %s with HTTP %d", requestName, status), "check the server log on its host")
 	}
 }
 

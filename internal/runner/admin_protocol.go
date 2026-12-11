@@ -50,6 +50,15 @@ type adminReady struct {
 func cleanAdminReply(reply *adminReply) {
 	reply.Type = adminConsoleText(reply.Type)
 	reply.Error = adminConsoleText(reply.Error)
+	if reply.Doctor != nil {
+		for i := range reply.Doctor.Checks {
+			c := &reply.Doctor.Checks[i]
+			c.Name = adminConsoleText(c.Name)
+			c.Status = adminConsoleText(c.Status)
+			c.Message = adminConsoleText(c.Message)
+			c.Fix = adminConsoleText(c.Fix)
+		}
+	}
 	if reply.Removed != nil {
 		reply.Removed.Name = adminConsoleText(reply.Removed.Name)
 	}
@@ -91,7 +100,7 @@ func decodeAdmin(line []byte, dst any) error {
 	return nil
 }
 
-func serveAdmin(conn io.ReadWriter, home string, writer adminWriter, list func(context.Context) (runnerList, error), logf func(string, ...any)) error {
+func serveAdmin(conn io.ReadWriter, home string, writer adminWriter, list func(context.Context) (runnerList, error), logf func(string, ...any), doctor ...AdminDoctor) error {
 	line, err := readLine(conn, maxAdminRequest)
 	if err != nil {
 		return errAdminDrop
@@ -137,7 +146,7 @@ func serveAdmin(conn io.ReadWriter, home string, writer adminWriter, list func(c
 		return errAdminDrop
 	}
 	// There is no receive loop: this consumes the connection's only challenge.
-	return dispatchAdmin(conn, home, req, list, logf)
+	return dispatchAdmin(conn, home, req, list, logf, doctor...)
 }
 
 // verify pins and checks the server before either client write.

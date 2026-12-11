@@ -140,7 +140,7 @@ func adminServiceProcess() (uint32, bool, error) {
 // ServeAdminPipe answers admin requests until ctx ends. It runs only inside
 // the SCM agent service, as the agent account. One instance, reused for
 // each connection, so the name is never released while the agent runs.
-func ServeAdminPipe(ctx context.Context) error {
+func ServeAdminPipe(ctx context.Context, doctor AdminDoctor) error {
 	home, err := config.Home()
 	if err != nil {
 		return err
@@ -192,7 +192,7 @@ func ServeAdminPipe(ctx context.Context) error {
 		}
 		conn := &pipeConn{handle: pipe, deadline: time.Now().Add(adminConnTimeout)}
 		runtime.LockOSThread()
-		if err := serveAdmin(conn, home, checkedAdminWriter{windowsAdminWriter{pipe: pipe}}, list, log.Printf); err != nil {
+		if err := serveAdmin(conn, home, checkedAdminWriter{windowsAdminWriter{pipe: pipe}}, list, log.Printf, doctor); err != nil {
 			if errors.Is(err, errAdminDrop) {
 				runtime.UnlockOSThread()
 				windows.DisconnectNamedPipe(pipe)

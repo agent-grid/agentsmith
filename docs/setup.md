@@ -355,6 +355,10 @@ $exe = Join-Path $env:ProgramFiles 'agentsmith\agentsmith.exe'
 
 `ci-agent` stands for a new local account: the first command creates it and its protected state under `%ProgramData%\agentsmith`. For plain HTTP on an approved encrypted overlay, add `--allow-http` to the `join` line.
 
+### Diagnose a Windows agent
+
+Run `agentsmith doctor` or `agentsmith doctor --json` from a local elevated prompt. The CLI checks the binary, service and GitHub connection; the agent service checks its protected config, server credential and runners over the admin pipe. These service-side checks send no heartbeat and change no runner or admission state. A failed check, including unavailable or refused pipe access, exits 6 without an elevated read of the agent home. A remote network logon cannot use the admin pipe; run the command on the machine itself.
+
 ### Uninstall on Windows
 
 1. Copy `agentsmith.exe` out of the installation directory: uninstall refuses to run from inside it.
