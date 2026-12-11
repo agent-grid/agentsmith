@@ -23,6 +23,7 @@ const (
 	SettingBackfillHours = "backfill_hours"        // int
 	SettingMergesTarget  = "merges_per_day_target" // float64
 	SettingProviderRules = "provider_rules"        // []api.ProviderRule
+	SettingMCPOperate    = "mcp_operate"           // bool, defaults to false
 	SettingAdminPassword = "admin_password_bcrypt" // string (a hash, not a secret value)
 	// SettingGitHubAppCandidate is a GitHub App Client ID pasted in Settings
 	// and not yet connected (public identifiers only, never a secret).
@@ -129,6 +130,9 @@ func (s *Store) Settings(ctx context.Context) (api.Settings, error) {
 		return out, err
 	}
 	out.ProviderRules = rules
+	if out.MCPOperate, err = s.MCPOperateEnabled(ctx); err != nil {
+		return out, err
+	}
 	if out.WatchedRepos == nil {
 		out.WatchedRepos = []string{}
 	}

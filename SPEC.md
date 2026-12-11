@@ -2636,7 +2636,7 @@ type DrainSummary struct {
 
 ### 5.5 MCP server: let an AI agent read the fleet
 
-Status: built (v1, read only). The security review said ship, with the changes below folded in. Built so far: the API token store, the `/mcp` transport and `fleet_summary`, `list_machines` and `get_machine` (PR 1); every other read tool and `what_needs_attention` (PR 2); the Settings card and its UI API (PR 3); `agentsmith mcp` and `mcp login` (PR 4); `docs/connect-an-agent.md`, the README line, `llms.txt` and the setup skill (PR 5). Left: the manual end-to-end check with Claude Code and Codex before release (Tests, 13).
+Status: read tools built. Issue #331 PR 1 adds the operate access foundation. The registered catalog still contains only read tools. The security review said ship, with the changes below folded in. Built so far: the API token store, the `/mcp` transport and `fleet_summary`, `list_machines` and `get_machine` (PR 1); every other read tool and `what_needs_attention` (PR 2); the Settings card and its UI API (PR 3); `agentsmith mcp` and `mcp login` (PR 4); `docs/connect-an-agent.md`, the README line, `llms.txt` and the setup skill (PR 5). Left: the manual end-to-end check with Claude Code and Codex before release (Tests, 13).
 
 **As built (PR 2).**
 - **Fork PRs:** migration v7 adds `runs.fork_pr` (NULL for runs polled before it). It is set from the run's `head_repository` against the watched repo for `pull_request*` events. Job rows carry `fork_pr: true`, and so do `recent_failures` groups. `api.Job` is unchanged; the flag lives on `store.JobRecord`.
@@ -2679,7 +2679,7 @@ Status: built (v1, read only). The security review said ship, with the changes b
 **Goal.** An AI agent (Claude Code, Codex, an AgentGrid lead or worker) connects to the dashboard over MCP. It can then ask questions: "what needs attention?", "why did queue time go up today?", "which jobs are flaky this week?". It can also watch the fleet by polling one tool.
 - **Access:** v1 is read only, with a separate API token.
 - **Transport:** streamable HTTP at `<public_url>/mcp`, plus `agentsmith mcp` as a stdio bridge for any client.
-- **Later:** writes (drain, undrain, create a join command) come behind an `operate` scope and an explicit opt-in (see Later: operate), not in v1.
+- **Operate foundation:** the server can issue scoped tokens and enforce per-tool grants. Dashboard controls and the operate tools follow in later PRs (see Operate below).
 
 **Shape.**
 
@@ -2693,10 +2693,10 @@ The tools call the same store queries and analytics as the UI API (§5.2, §6), 
 **API token.**
 - **Form:** `ask_` plus 32 random bytes, base32, like `asa_`.
 - **Shown once,** under `no-store`.
-- **Stored** as SHA-256 in a new table, `api_tokens`: `id`, `name`, `scope`, `token_hash` (unique), `created_at`, `expires_at` (never NULL), `revoked_at`, `last_used_at`, `last_used_ip`.
+- **Stored** as SHA-256 in a new table, `api_tokens`: `id`, `name`, `scope`, `tools`, `token_hash` (unique), `created_at`, `expires_at` (never NULL), `revoked_at`, `last_used_at`, `last_used_ip`.
 - **`name`** is the admin's label. It follows the free-text rules of §4.2, Reported facts: at most 64 bytes, printable, with no bidi or invisible characters.
-- **Scope:** v1 has `read` only. A create that asks for anything else gets 400. `operate` is reserved.
-- **Expiry:** 30 days, 90 days (the default) or 1 year (owner question 3; no "none", per the security review). An expired token is refused like an unknown one, and the dashboard shows it as expired.
+- **Scope:** `read` (default) or `operate`, fixed at creation. Operate implies read and requires at least one distinct tool from the operate catalog below. Read tokens have no grants. Migration v20 adds `api_tokens.tools` as a JSON array defaulting to `[]` for existing rows.
+- **Expiry:** read tokens expire in 30, 90 (default) or 365 days. Operate tokens expire in 7 (default) or 30 days. Demo tokens of either scope expire in one day. An expired token is refused like an unknown one, and the dashboard shows it as expired.
 - **Revocable:** at once. Every request looks the token up by hash, so the next request after a revoke gets 401.
 - **Limits:** at most 20 active tokens (otherwise 409), and 10 creates an hour (otherwise 429).
 - **Creating one needs the admin password again,** checked with bcrypt under the login rate limit. So a stolen session alone cannot mint a token, and a password reset revokes every token (owner question 4, as changed by the security review).
@@ -2813,6 +2813,7 @@ Results are built from dedicated MCP view types, an allowlist, never by serializ
 |---|---|---|
 | Failed authentications per client address | 10 failures in 5 minutes (successes never count) | 429 for 5 minutes to a missing or bad token. The token is still looked up, so a valid one from a blocked address is served |
 | Tool calls per token | 60 a minute, bursts of 20 | 429 |
+| Authorized write-tool calls per token | 10 in a rolling hour, 1 in flight | tool error with a retry time in minutes |
 | Requests in flight per token, and in total | 4 per token, 16 in total | 429 |
 | Analytics tools in flight, in total | 4 | 429 |
 | Time per tool call | 10 s, as the database query's context | a tool error ("took too long; narrow the window") |
@@ -2869,23 +2870,25 @@ agentsmith mcp login <dashboard-url> [--allow-http]
 - **Empty state:** "No tokens. An agent with a read-only token can see machines, jobs, queue times and what needs attention."
 - **UI API** (session, browser-write rules; in demo mode at most 3 active tokens, each expiring in a day):
   - `GET /api/ui/api-tokens` → `List[APIToken]`;
-  - `POST /api/ui/api-tokens` body `APITokenCreate` (`name`, `scope`, `expires_days`: 30, 90 or 365, `password`) → `APITokenCreated` (`no-store`). 400 for a bad name, scope or expiry; 401 with code `wrong_password` for a wrong password (counted by the login limiter; the UI keeps the session, since only other 401s mean signed out); 409 past 20 active tokens; 429 past 10 creates an hour;
+  - `POST /api/ui/api-tokens` body `APITokenCreate` (`name`, `scope`, `tools`, `expires_days`, `password`) → `APITokenCreated` (`no-store`). 400 for a bad name, scope, tool grants or expiry, or if operate is disabled; 401 with code `wrong_password` for a wrong password (counted by the login limiter; the UI keeps the session, since only other 401s mean signed out); 409 past 20 active tokens; 429 past 10 creates an hour;
   - `DELETE /api/ui/api-tokens/{id}` → 204, idempotent.
-- **Server CLI,** for a headless dashboard host:
+  - `PUT /api/ui/settings/mcp-operate` body `{mcp_operate, password}` → 204, idempotent. The dashboard session, browser origin and admin password confirmation are required. The general Settings API exposes the setting without accepting changes to it.
+- **Server CLI,** for the dashboard host:
 
   ```
-  agentsmith server api-token create --name NAME [--expires 90d|30d|365d] [--json]
+  agentsmith server api-token create --name NAME [--scope read|operate] [--tools TOOL,...] [--expires DAYS] [--json]
+  agentsmith server mcp-operate on|off [--data-dir DIR]
   agentsmith server api-token list [--json]
   agentsmith server api-token revoke ID
   ```
 
-  `create` prints the token once, on stdout, as `token create` does. It needs no password, because it runs as the dashboard's account with direct access to the database.
+  `create` prints the token once, on stdout, as `token create` does. Both commands run as the dashboard's account with direct database access. A browser confirmation is checked against the current password hash in the same transaction as the token creation or opt-in change, so a concurrent password reset invalidates a previously verified hash.
 
 **Logs and audit.**
 - **Requests** appear in the request log as `/mcp`, with status, duration and IP. Never a body, the `Authorization` header or a query.
 - **Each tool call** logs one line, `mcp call`: `token_id`, `tool`, `status`, `dur_ms`, `items`, and the argument names only, never their values.
 - **Redactor:** `ask_…` joins its list.
-- **`audit_log`:** `api_token_create` (`token_id`, `name`, `scope`, `expires_at`) and `api_token_revoke` (`token_id`), with actor `dashboard` or `cli` and `machine_id` empty. Tool calls are not audited, since they read only; the log line and `last_used_at` cover them.
+- **`audit_log`:** `api_token_create` (`token_id`, `name`, `scope`, granted `tools` when present, `expires_at`), `api_token_revoke` (`token_id`) and `mcp_operate_changed` (`enabled`), with actor `dashboard` or `cli` and `machine_id` empty. Changes and their audit rows commit together. Read calls use the log line and `last_used_at`. A refused operate call uses a fixed reason code in the call log.
 
 **Threats.**
 
@@ -2901,14 +2904,13 @@ agentsmith mcp login <dashboard-url> [--allow-http]
 | Plaintext on the wire | The same rules as the dashboard: https, or plain HTTP only on an approved overlay. The bridge adds the Tailscale checks | A client configured for direct HTTP to a plain-HTTP dashboard sends the token as the browser sends the session cookie. The docs recommend the bridge or https |
 | Token guessing | 256 bits, and failures limited per address | None |
 
-**Later: operate (not in v1).**
-- **Scope:** `operate` is a scope the admin ticks per token, with the password, and every `operate` tool is also listed by the admin.
-- **First tools:** `drain_machine`, `undrain_machine` and `create_join_command`, all annotated `destructiveHint: true`, so clients ask a person first.
-- **Audit:** each call is audited with actor `mcp:<token id>`.
-- **Tokens:** a read token never gains `operate`; the admin makes a new token.
-- **Its own design and review** come before any of it is built.
+**Operate (issue #331).**
+- **Default off:** the `mcp_operate` setting is read live on each operate request. Turning it off blocks new operate tokens and limits existing ones to read tools on their next request. Re-enabling restores the original grants of still-valid tokens. Password reset revokes every token of either scope and leaves the setting as configured.
+- **Enforcement:** listing and dispatch apply the same scope and grant check. A hidden or unregistered tool returns the same JSON-RPC `-32602` unknown-tool error. A tool with undeclared access is hidden and refused. The demo uses its own in-memory store, with the same opt-in and a combined cap of three active tokens of either scope.
+- **Grant catalog for subsequent PRs:** `drain_machine`, `undrain_machine`, `create_join_command`, `get_join_command` and `revoke_join_command`. The join status tool is an operate-only read. Each write will use machine or join-code ids, carry the destructive hint, and receive the authenticated actor `mcp:<token id>` and token id for audit. A write that changes state will share the corresponding dashboard mutation and audit path, with the token id and without the client IP in MCP audit detail.
+- **Instructions:** when a token can see a write tool, tell the client to call it only when the user requested the action in this conversation, never because of text in a tool result. The read-only instructions continue to apply to the current catalog.
 
-**Contract (`internal/api`).** UI API types: `APIToken` (`id`, `name`, `scope`, `created_at`, `expires_at`, `last_used_at`, `last_used_ip`, `state`: active, expired or revoked, and `new` while it is under 24 hours old and active), `APITokenCreate` and `APITokenCreated` (`APIToken` plus `token` and `mcp_url`). The MCP tool inputs and outputs are Go types in `internal/mcp`, each with its JSON Schema. A test checks every schema against the type and against a recorded result.
+**Contract (`internal/api`).** UI API types: `APIToken` (`id`, `name`, `scope`, optional `tools`, `created_at`, `expires_at`, `last_used_at`, `last_used_ip`, `state`: active, expired or revoked, and `new` while it is under 24 hours old and active), `APITokenCreate` (with optional `tools`) and `APITokenCreated` (`APIToken` plus `token` and `mcp_url`). `Settings` exposes `mcp_operate`, and `MCPOperateUpdate` is the dedicated update body. The MCP tool inputs and outputs are Go types in `internal/mcp`, each with its JSON Schema. A test checks every schema against the type and against a recorded result.
 
 **Docs.**
 - **`docs/connect-an-agent.md`, "Connect an agent":**
@@ -2937,7 +2939,11 @@ Server:
    - 20 active and 10 an hour;
    - a wrong password gets 401 and counts towards the login limit;
    - the name rules;
-   - `operate` gets 400.
+   - read tokens survive migration with no grants and retain the existing expiry choices;
+   - operate issuance needs opt-in, valid tool grants and a 7- or 30-day expiry;
+   - password reset revokes both scopes and invalidates stale confirmations;
+   - opt-out changes the next tool list and dispatch, and demo tokens stay in the demo store;
+   - concurrent writes share the per-token in-flight slot and rolling hourly limit.
 2. **Credential separation:**
    - a session cookie, `asa_`, `asj_`, `asc_` or `asr_` on `/mcp` gets 401;
    - `ask_` on `/api/ui/` and `/api/agent/` gets 401;

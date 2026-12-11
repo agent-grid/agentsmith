@@ -1,7 +1,7 @@
 package server
 
 // UI API for MCP API tokens (SPEC.md §5.5): the Settings card "Connect an
-// agent" lists, creates and revokes read-only tokens.
+// agent" lists, creates and revokes MCP tokens.
 
 import (
 	"errors"
@@ -20,6 +20,7 @@ import (
 const apiTokenNewFor = 24 * time.Hour
 
 func (s *Server) initAPITokenUI() {
+	s.mux.HandleFunc("PUT /api/ui/settings/mcp-operate", s.requireSession(s.handleMCPOperateUpdate))
 	s.mux.HandleFunc("GET /api/ui/api-tokens", s.requireSession(s.handleAPITokenList))
 	s.mux.HandleFunc("POST /api/ui/api-tokens", s.requireSession(s.handleAPITokenCreate))
 	s.mux.HandleFunc("DELETE /api/ui/api-tokens/{id}", s.requireSession(s.handleAPITokenRevoke))
@@ -27,7 +28,7 @@ func (s *Server) initAPITokenUI() {
 
 func apiTokenView(t store.APITokenRow, now time.Time) api.APIToken {
 	return api.APIToken{
-		ID: t.ID, Name: t.Name, Scope: t.Scope, CreatedAt: t.CreatedAt, ExpiresAt: t.ExpiresAt,
+		ID: t.ID, Name: t.Name, Scope: t.Scope, Tools: t.Tools, CreatedAt: t.CreatedAt, ExpiresAt: t.ExpiresAt,
 		LastUsedAt: t.LastUsedAt, LastUsedIP: t.LastUsedIP, State: apiTokenState(t, now),
 		New: t.RevokedAt == nil && now.Sub(t.CreatedAt) < apiTokenNewFor,
 	}
@@ -55,16 +56,24 @@ func (s *Server) handleAPITokenList(w http.ResponseWriter, r *http.Request) {
 // session alone cannot mint a token.
 func (s *Server) handleAPITokenCreate(w http.ResponseWriter, r *http.Request) {
 	var req api.APITokenCreate
-	if !s.passwordConfirmed(w, r, &req, func() string { return req.Password }, "api token create") {
+	hash := s.confirmedPasswordHash(w, r, func() bool { return readObject(w, r, &req, maxJSONBody) },
+		func() string { return req.Password }, "api token create")
+	if hash == "" {
 		return
 	}
-	row, tok, err := s.createAPIToken(r.Context(), req.Name, req.Scope, req.ExpiresDays, store.ActorDashboard)
+	row, tok, err := s.createAPIToken(r.Context(), req, store.ActorDashboard, hash)
 	var ie *apiTokenInputError
 	switch {
 	case errors.As(err, &ie):
 		badRequest(w, "%s", ie.msg)
 		return
-	case errors.Is(err, store.ErrTooManyAPITokens), errors.Is(err, errDemoTokenLimit):
+	case errors.Is(err, store.ErrMCPOperateDisabled):
+		badRequest(w, "MCP operate is disabled.")
+		return
+	case errors.Is(err, store.ErrPasswordChanged):
+		writeError(w, http.StatusUnauthorized, "unauthorized", "The admin password changed; sign in again.")
+		return
+	case errors.Is(err, store.ErrTooManyAPITokens):
 		writeError(w, http.StatusConflict, "conflict", "Too many active tokens; revoke one first.")
 		return
 	case errors.Is(err, store.ErrAPITokenRate):
@@ -94,6 +103,28 @@ func (s *Server) handleAPITokenRevoke(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Server) handleMCPOperateUpdate(w http.ResponseWriter, r *http.Request) {
+	var req api.MCPOperateUpdate
+	hash := s.confirmedPasswordHash(w, r, func() bool { return readObject(w, r, &req, maxJSONBody) },
+		func() string { return req.Password }, "mcp operate update")
+	if hash == "" {
+		return
+	}
+	if req.Enabled == nil {
+		badRequest(w, "mcp_operate must be a boolean")
+		return
+	}
+	err := s.Store.SetMCPOperate(r.Context(), *req.Enabled, store.ActorDashboard, hash, s.Now())
+	switch {
+	case errors.Is(err, store.ErrPasswordChanged):
+		writeError(w, http.StatusUnauthorized, "unauthorized", "The admin password changed; sign in again.")
+	case err != nil:
+		s.internalError(w, r, err)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
 // passwordConfirmed reads the JSON body into req and checks the admin
 // password it carries (password(req)), with the login rate limit. It
 // answers the request itself and returns false on any failure.
@@ -104,22 +135,27 @@ func (s *Server) passwordConfirmed(w http.ResponseWriter, r *http.Request, req a
 // checkPassword is passwordConfirmed for a body already read: read (which
 // may be nil) runs under the login limiter before the check.
 func (s *Server) checkPassword(w http.ResponseWriter, r *http.Request, read func() bool, password func() string, what string) bool {
+	return s.confirmedPasswordHash(w, r, read, password, what) != ""
+}
+
+// confirmedPasswordHash returns the verified hash for a transactional recheck.
+func (s *Server) confirmedPasswordHash(w http.ResponseWriter, r *http.Request, read func() bool, password func() string, what string) string {
 	ip, now := clientIP(r), s.Now()
 	ok, retry := s.fleet.logins.admit(ip, now)
 	if !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many wrong passwords; try again later")
-		return false
+		return ""
 	}
 	failed := false
 	defer func() { s.fleet.logins.done(ip, failed, s.Now()) }()
 	if read != nil && !read() {
-		return false
+		return ""
 	}
 	hash, found, err := s.Store.AdminPasswordHash(r.Context())
 	if err != nil {
 		s.internalError(w, r, err)
-		return false
+		return ""
 	}
 	pw := password()
 	match := false
@@ -132,7 +168,7 @@ func (s *Server) checkPassword(w http.ResponseWriter, r *http.Request, read func
 		failed = true
 		s.Log.Warn(what+": wrong password", "ip", ip)
 		writeError(w, http.StatusUnauthorized, "wrong_password", "Wrong admin password.")
-		return false
+		return ""
 	}
-	return true
+	return hash
 }

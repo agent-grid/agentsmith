@@ -45,9 +45,10 @@ func (s *Server) mcpTools() []mcp.Tool {
 func (s *Server) mcpFleetTools() []mcp.Tool {
 	return []mcp.Tool{
 		{
-			Name:  "fleet_summary",
-			Title: "Fleet summary",
-			Heavy: true, // it counts what_needs_attention
+			Access: mcp.ReadTool,
+			Name:   "fleet_summary",
+			Title:  "Fleet summary",
+			Heavy:  true, // it counts what_needs_attention
 			Description: "Machines and runners by state, jobs in the window with success rate, utilization, queue p50/p95/p99, " +
 				"hosted minutes, agent drift, draining machines and the GitHub sync state. Start here.",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
@@ -60,6 +61,7 @@ func (s *Server) mcpFleetTools() []mcp.Tool {
 			Call:         s.toolFleetSummary,
 		},
 		{
+			Access:      mcp.ReadTool,
 			Name:        "list_machines",
 			Title:       "List machines",
 			Description: "One compact row per machine: status, runners, latest CPU, memory and disk, 24 h utilization, agent version and drain.",
@@ -73,8 +75,9 @@ func (s *Server) mcpFleetTools() []mcp.Tool {
 			Call:         s.toolListMachines,
 		},
 		{
-			Name:  "get_machine",
-			Title: "Get machine",
+			Access: mcp.ReadTool,
+			Name:   "get_machine",
+			Title:  "Get machine",
 			Description: "One machine: its row, host facts, a bucketed series of CPU, memory, disk, load and busy runners, " +
 				"its runners and its last 5 jobs. Name it by id or exact display name.",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{

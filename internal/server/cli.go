@@ -20,7 +20,8 @@ const serverUsage = `Usage:
   agentsmith server [run] [--data-dir DIR] [--listen ADDR] [--tls-cert F --tls-key F] [--demo] [--debug]
   agentsmith server passwd [--data-dir DIR] [--password-stdin | --password-file FILE]
   agentsmith server token create [--short] [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels size-s --runner-count N --no-default-labels] [--json]
-  agentsmith server api-token create --name NAME [--expires 30d|90d|365d] [--json] | list [--json] | revoke ID   # MCP, read only
+  agentsmith server api-token create --name NAME [--scope read|operate] [--tools TOOL,...] [--expires DAYS] [--json] | list [--json] | revoke ID
+  agentsmith server mcp-operate on|off [--data-dir DIR]
   agentsmith server github set-token [--provision] [--token-file FILE]   # else the token on stdin
   agentsmith server watch add|remove|list [owner/repo]
   agentsmith server doctor [--data-dir DIR] [--json]
@@ -79,6 +80,8 @@ func (c *cli) main(args []string) error {
 		return c.tokenCreate(args[2:])
 	case "api-token":
 		return c.apiTokenCmd(args[1:])
+	case "mcp-operate":
+		return c.mcpOperateCmd(args[1:])
 	case "github":
 		if len(args) >= 2 && args[1] == "clear-token" {
 			return c.githubClearToken(args[2:])

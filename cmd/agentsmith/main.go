@@ -30,7 +30,8 @@ Usage:
   agentsmith server init [--tailscale | --listen ADDR] [--password-stdin | --password-file F] [--json]
   agentsmith server [run] [--listen ADDR] [--tls-cert F --tls-key F]
   agentsmith server passwd | token create [--json] | github set-token | doctor [--json]
-  agentsmith server api-token create --name NAME [--expires 90d] | list | revoke ID   # read-only MCP tokens
+  agentsmith server api-token create --name NAME [--scope read|operate] [--tools TOOL,...] [--expires DAYS] | list | revoke ID
+  agentsmith server mcp-operate on|off
   agentsmith server drain <machine> --until reboot|undrain [--wait] [--timeout 30m] | undrain <machine>
   agentsmith join <server-url> [-] [--token-file F] [--json] [--re-enroll]   # token: stdin, file or AGENTSMITH_JOIN_TOKEN
   agentsmith join --check <server-url> [--allow-http]
