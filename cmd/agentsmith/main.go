@@ -62,6 +62,31 @@ func usageFor(goos string) string {
 	return usage
 }
 
+// windowsWatchOnly is the one line the managed-runner commands print on
+// Windows until managed runners exist there (SPEC.md §3.6, §8).
+const windowsWatchOnly = "managed runners are not available on Windows yet: this machine is watch-only (see https://github.com/agent-grid/agentsmith/issues/227)"
+
+// watchOnly refuses, on Windows, the commands that change the runner-order
+// allowlist or create or remove a managed runner: a usage error (exit 2)
+// with windowsWatchOnly, before anything is read or changed. `agent
+// provision list` and every other command pass, as does every other OS.
+func watchOnly(goos, cmd string, args []string) error {
+	if goos != "windows" || len(args) == 0 {
+		return nil
+	}
+	refused := false
+	switch cmd {
+	case "agent":
+		refused = args[0] == "provision" && (len(args) < 2 || args[1] != "list")
+	case "runner", "runners":
+		refused = args[0] == "add" || args[0] == "remove"
+	}
+	if !refused {
+		return nil
+	}
+	return cliutil.Usagef("%s", windowsWatchOnly)
+}
+
 func main() {
 	agent.FindHome = agentHome
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -86,13 +111,17 @@ func run(argv []string, stdout, stderr io.Writer) int {
 	case "mcp":
 		err = mcpbridge.Main(args, mcpbridge.OSEnv())
 	case "agent":
-		err = runAgent(args)
+		if err = watchOnly(runtime.GOOS, cmd, args); err == nil {
+			err = runAgent(args)
+		}
 	case "status":
 		err = agent.StatusMain(args)
 	case "doctor":
 		err = agent.DoctorMain(args)
 	case "runner", "runners":
-		err = runner.Main(args)
+		if err = watchOnly(runtime.GOOS, cmd, args); err == nil {
+			err = runner.Main(args)
+		}
 	case "service":
 		err = service.Main(args)
 	case "upgrade":

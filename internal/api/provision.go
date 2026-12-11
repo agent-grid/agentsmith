@@ -47,11 +47,13 @@ type ProvisionMachine struct {
 	// merge with another owner (SPEC.md §3.5 step 2).
 	Default bool `json:"default"`
 	// Reason is the first failing eligibility check, as a fixed code:
-	// offline | agent_too_old | provision_off | repo_not_allowed | root |
-	// draining | os | runner_limit | in_progress. "" when eligible.
+	// offline | windows_unsupported | agent_too_old | provision_off |
+	// repo_not_allowed | root | draining | os | runner_limit | in_progress.
+	// "" when eligible.
 	Reason string `json:"reason,omitempty"`
 	// Fix is a command for Reason, when available. An allow command uses
 	// <size> to mark the role the owner must choose before running it.
+	// Never set with windows_unsupported.
 	Fix string `json:"fix,omitempty"`
 	// OfflineSince is set with reason offline.
 	OfflineSince *time.Time `json:"offline_since,omitempty"`

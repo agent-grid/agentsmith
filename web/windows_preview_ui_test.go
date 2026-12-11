@@ -7,7 +7,8 @@ import (
 )
 
 // The Windows tab of Add machine labels the install path a preview, linking
-// #324, above the command; the runner-invitation refusal keeps its text.
+// #324, above the command; the runner-invitation refusal says Windows is
+// watch-only and never tells the user to add the runner afterwards (#350).
 func TestWindowsTabPreviewLabel(t *testing.T) {
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
@@ -32,11 +33,12 @@ const [note] = notes(win);
 console.log("windows", note ? text(note) : "none", note ? links(note).join(",") : "");
 console.log("unix", notes(am.platformCommandBox(res, req, false)).length);
 const runner = am.platformCommandBox({ windows: "runner_unsupported" }, req, true);
-console.log("runner", text(runner).startsWith("Windows cannot use this invitation: it also creates a runner"));
+console.log("runner", text(runner).startsWith("Windows cannot use this invitation: it also creates a runner"),
+  text(runner).endsWith("Windows is watch-only for now: Agent Smith can’t create runners there yet (#227)."), /add the runner|afterwards|setup guide/i.test(text(runner)));
 process.exit(0);`)
 	want := "windows Preview: not yet verified on a fresh machine (#324). https://github.com/agent-grid/agentsmith/issues/324\n" +
 		"unix 0\n" +
-		"runner true"
+		"runner true true false"
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
