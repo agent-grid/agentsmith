@@ -76,7 +76,23 @@ func TestClientIdentityFailureSendsNothing(t *testing.T) {
 	for _, reason := range []string{"dead PID", "wrong SID", "SCM PID", "SCM read", "missing install record", "untrusted install record"} {
 		t.Run(reason, func(t *testing.T) {
 			var conn bytes.Buffer
-			_, err := exchangeAdmin(&conn, adminRequest{Op: adminList}, func() error { return errors.New(reason) })
+			verify := func() error {
+				return authenticateAdminServer(func() (adminServerSnapshot, error) {
+					s := adminServerSnapshot{alive: true, running: true, serverPID: 42, servicePID: 42, serverUser: "agent", agentUser: "agent"}
+					switch reason {
+					case "dead PID":
+						s.alive = false
+					case "wrong SID":
+						s.serverUser = "other"
+					case "SCM PID":
+						s.servicePID = 43
+					default:
+						return adminServerSnapshot{}, errors.New(reason)
+					}
+					return s, nil
+				})
+			}
+			_, err := exchangeAdmin(&conn, adminRequest{Op: adminList}, verify)
 			if !errors.Is(err, errAdminServerIdent) || conn.Len() != 0 {
 				t.Fatalf("sent to untrusted peer: %v", err)
 			}

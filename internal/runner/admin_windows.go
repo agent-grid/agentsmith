@@ -86,16 +86,19 @@ func callAdminService(req adminRequest) (adminReply, error) {
 		return adminReply{}, errAdminServerIdent
 	}
 	verify := func() error {
-		state, err := windows.WaitForSingleObject(process, 0)
-		if err != nil || state != uint32(windows.WAIT_TIMEOUT) {
-			return errAdminServerIdent
-		}
-		pid, running, err := adminServiceProcess()
-		if err != nil || !running || pid != serverPID || processUser(process) != agentUser {
-			return errAdminServerIdent
-		}
-		return nil
+		return authenticateAdminServer(func() (adminServerSnapshot, error) {
+			state, err := windows.WaitForSingleObject(process, 0)
+			if err != nil {
+				return adminServerSnapshot{}, err
+			}
+			pid, running, err := adminServiceProcess()
+			if err != nil {
+				return adminServerSnapshot{}, err
+			}
+			return adminServerSnapshot{alive: state == uint32(windows.WAIT_TIMEOUT), running: running, serverPID: serverPID, servicePID: pid, serverUser: processUser(process), agentUser: agentUser}, nil
+		})
 	}
+
 	return exchangeAdmin(&pipeConn{handle: pipe, deadline: deadline}, req, verify)
 }
 

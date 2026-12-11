@@ -21,6 +21,20 @@ type adminWriterFunc func() (string, error)
 
 func (f adminWriterFunc) Check() (string, error) { return f() }
 
+type adminServerSnapshot struct {
+	alive, running        bool
+	serverPID, servicePID uint32
+	serverUser, agentUser string
+}
+
+func authenticateAdminServer(read func() (adminServerSnapshot, error)) error {
+	s, err := read()
+	if err != nil || !s.alive {
+		return errAdminServerIdent
+	}
+	return checkAdminServer(s.serverPID, s.servicePID, s.running, s.serverUser, s.agentUser)
+}
+
 type adminHello struct {
 	Type string `json:"type"`
 }
