@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
+	"unicode"
 
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 )
@@ -30,26 +32,26 @@ type adminReady struct {
 // Apply the same bound and console cleaning to every agent-written string,
 // including fields only emitted by --json.
 func cleanAdminReply(reply *adminReply) {
-	reply.Error = printable(reply.Error)
+	reply.Error = adminConsoleText(reply.Error)
 	for i := range reply.Orders {
-		reply.Orders[i] = printable(reply.Orders[i])
+		reply.Orders[i] = adminConsoleText(reply.Orders[i])
 	}
 	for i := range reply.Runners {
 		r := &reply.Runners[i]
-		r.Root = printable(r.Root)
-		r.State = printable(r.State)
-		r.Name = printable(r.Name)
-		r.Scope = printable(r.Scope)
-		r.RootHash = printable(r.RootHash)
-		r.IdentitySource = printable(r.IdentitySource)
-		r.ServiceScopeHint = printable(r.ServiceScopeHint)
-		r.Version = printable(r.Version)
-		r.Drain = printable(r.Drain)
+		r.Root = adminConsoleText(r.Root)
+		r.State = adminConsoleText(r.State)
+		r.Name = adminConsoleText(r.Name)
+		r.Scope = adminConsoleText(r.Scope)
+		r.RootHash = adminConsoleText(r.RootHash)
+		r.IdentitySource = adminConsoleText(r.IdentitySource)
+		r.ServiceScopeHint = adminConsoleText(r.ServiceScopeHint)
+		r.Version = adminConsoleText(r.Version)
+		r.Drain = adminConsoleText(r.Drain)
 		for j := range r.Labels {
-			r.Labels[j] = printable(r.Labels[j])
+			r.Labels[j] = adminConsoleText(r.Labels[j])
 		}
 		for j := range r.Exposed {
-			r.Exposed[j] = printable(r.Exposed[j])
+			r.Exposed[j] = adminConsoleText(r.Exposed[j])
 		}
 	}
 }
@@ -225,3 +227,17 @@ func (w checkedAdminWriter) Check() (string, error) {
 }
 
 var errAdminDrop = errors.New("admin session dropped")
+
+// Bound and clean every string crossing from the agent into an elevated
+// console, without changing the direct macOS/Linux command output.
+func adminConsoleText(s string) string {
+	if len(s) > 1024 {
+		s = s[:1024]
+	}
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || !unicode.IsPrint(r) {
+			return ' '
+		}
+		return r
+	}, s)
+}

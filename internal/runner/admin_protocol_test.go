@@ -86,10 +86,10 @@ func TestClientIdentityFailureSendsNothing(t *testing.T) {
 
 func TestAdminConsoleCleaning(t *testing.T) {
 	s := strings.Repeat("x", 2048) + "\x1b\a\n"
-	if len(printable(s)) > 1024 {
+	if len(adminConsoleText(s)) > 1024 {
 		t.Fatal("unbounded output")
 	}
-	if strings.ContainsAny(printable("\x1b]52;clipboard\a\n\r\t"), "\x1b\a\n\r\t") {
+	if strings.ContainsAny(adminConsoleText("\x1b]52;clipboard\a\n\r\t"), "\x1b\a\n\r\t") {
 		t.Fatal("console controls survived")
 	}
 }
