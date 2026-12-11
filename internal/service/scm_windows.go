@@ -222,6 +222,12 @@ func installSCMAgent(manager *mgr.Mgr, account, joinURL string, allowHTTP bool, 
 		if err != nil {
 			return fmt.Errorf("verify the existing Agent Smith machine directory: %w", err)
 		}
+		if _, err := localAccountSID(record.Agent.Name); errors.Is(err, accountMissing) {
+			// An uninstall that had to leave the account's profile keeps
+			// the record, which names that profile, for its next run.
+			return errors.New("an earlier Agent Smith installation is not fully removed; " + scmUninstallAgain +
+				" (after a restart of Windows, if it reported the profile in use), then install again")
+		}
 		if accountErr != nil || !record.Agent.matches(account, sid.String()) {
 			return errors.New("the local account does not match install.json; existing accounts are not taken over")
 		}
