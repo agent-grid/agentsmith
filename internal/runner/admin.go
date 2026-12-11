@@ -287,6 +287,7 @@ func boundedList(ctx context.Context, ps func(context.Context) ([]Process, error
 	done := make(chan result, 1)
 	go func() {
 		processes, err := ps(ctx)
+		<-scanSlot
 		done <- result{processes, err}
 	}()
 	select {
