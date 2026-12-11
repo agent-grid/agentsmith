@@ -1,11 +1,18 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
@@ -142,7 +149,7 @@ func TestWindowsRunnerRejectsUnverifiedAncestry(t *testing.T) {
 				t.Fatal("odd sightings must be complete")
 			}
 			for _, p := range scan.Processes {
-				if p.Root != "" && !p.registration {
+				if KnownRoot(p.Root) && !p.registration {
 					t.Fatal("unverified ancestry attributed to root")
 				}
 			}
@@ -240,7 +247,7 @@ func TestWindowsFlaggedSightings(t *testing.T) {
 		{"unreadable listener", []windowsProcess{{pid: 30, image: "Runner.Listener.exe", created: 30}}, nil, true},
 		{"outside bin listener", []windowsProcess{{pid: 30, image: "Runner.Listener.exe", imageRead: true, created: 30}}, nil, true},
 		{"stopped odd service", nil, []windowsRunnerService{{name: "actions.runner.acme-web.odd"}}, false},
-		{"running odd service", nil, []windowsRunnerService{{name: "actions.runner.acme-web.odd", pid: 30}}, true},
+		{"running odd service", []windowsProcess{{pid: 30, image: runnerServiceImage, created: 30}}, []windowsRunnerService{{name: "actions.runner.acme-web.odd", pid: 30}}, true},
 		{"pending service", nil, []windowsRunnerService{{name: "actions.runner.acme-web.odd", active: true}}, true},
 		{"denied service", nil, []windowsRunnerService{{name: "actions.runner.acme-web.odd", restricted: true}}, true},
 		{"unlisted host", []windowsProcess{{pid: 30, image: "RunnerService.exe", created: 30}}, nil, true},
@@ -263,21 +270,28 @@ func TestWindowsFlaggedSightings(t *testing.T) {
 					t.Fatal("fallback limited the scan")
 				}
 				got := snapshot(home, cfg, scan.Processes, func(root string) []string {
-					if root == "" {
+					if !KnownRoot(root) {
 						t.Fatal("probed unknown root")
 					}
 					return nil
 				})
-				if len(got) != 3 {
+				wantCount := 3
+				if tc.name == "running odd service" {
+					wantCount++
+				}
+				if len(got) != wantCount {
 					t.Fatalf("got %d runners", len(got))
 				}
 				var flagged *Local
 				for i := range got {
 					if len(got[i].Exposed) != 0 {
+						if got[i].Root == unknownRootPrefix+"service-hosts" && tc.name == "running odd service" {
+							continue
+						}
 						flagged = &got[i]
 					}
 				}
-				if flagged == nil || flagged.Managed || flagged.Root != "" || flagged.Listener != tc.listening || len(flagged.Exposed) != 1 || flagged.Exposed[0] != api.ExposedUnknown {
+				if flagged == nil || flagged.Managed || KnownRoot(flagged.Root) || flagged.Listener != tc.listening || len(flagged.Exposed) != 1 || flagged.Exposed[0] != api.ExposedUnknown {
 					t.Fatalf("bad fallback: %+v", flagged)
 				}
 				if previous != "" && flagged.RootHash != previous {
@@ -285,7 +299,7 @@ func TestWindowsFlaggedSightings(t *testing.T) {
 				}
 				previous = flagged.RootHash
 				for _, r := range got {
-					if r.Root != "" && r.RootHash == previous {
+					if KnownRoot(r.Root) && r.RootHash == previous {
 						t.Fatal("identity collided with real root")
 					}
 				}
@@ -326,19 +340,7 @@ func TestWindowsFlaggedIdentityNamespace(t *testing.T) {
 			t.Fatal("identity namespace collision")
 		}
 		hashes[local.RootHash] = true
-		data, err := json.Marshal(local.RunnerState)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var fields map[string]any
-		if err := json.Unmarshal(data, &fields); err != nil {
-			t.Fatal(err)
-		}
-		for _, forbidden := range []string{"root", "pid", "ppid", "created", "unknownKey", "serviceName"} {
-			if _, found := fields[forbidden]; found {
-				t.Fatalf("local evidence leaked: %s", forbidden)
-			}
-		}
+
 	}
 }
 
@@ -357,8 +359,106 @@ func TestWindowsOddImageDoesNotBorrowServiceRoot(t *testing.T) {
 		if r.Root == root && r.Listener {
 			t.Fatal("odd image borrowed the service root")
 		}
-		if r.Root == "" && (!r.Listener || len(r.Exposed) != 1) {
+		if !KnownRoot(r.Root) && (!r.Listener || len(r.Exposed) != 1) {
 			t.Fatal("odd image not flagged")
 		}
+	}
+}
+
+func TestWindowsFlaggedServiceWireIdentity(t *testing.T) {
+	var previous string
+	for _, state := range []windowsRunnerService{
+		{name: "actions.runner.acme-web.odd"},
+		{name: "ACTIONS.RUNNER.acme-web.odd", pid: 30},
+		{name: "actions.runner.acme-web.odd", active: true},
+		{name: "actions.runner.acme-web.odd", restricted: true},
+	} {
+		scan := matchWindowsRunners(nil, []windowsRunnerService{state})
+		got := snapshot(t.TempDir(), config.Config{}, scan.Processes, nil)
+		if len(got) != 1 {
+			t.Fatalf("got %+v", got)
+		}
+		r := got[0]
+		if previous != "" && previous != r.RootHash {
+			t.Fatal("state changed identity")
+		}
+		previous = r.RootHash
+		data, err := json.Marshal(r.RunnerState)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(data, &fields); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{"identity_source": "service", "service_scope_hint": "acme-web", "root_hash": r.RootHash, "name": "odd", "listener": state.pid != 0 || state.active || state.restricted, "busy": false, "managed": false, "exposed": []any{"unknown"}}
+		if !reflect.DeepEqual(fields, want) {
+			t.Fatalf("wire snapshot %s, want %+v", data, want)
+		}
+	}
+}
+
+func TestWindowsUnknownMarkersAndEvidence(t *testing.T) {
+	scan := matchWindowsRunners([]windowsProcess{{pid: 10, image: "Runner.Listener.exe", created: 100}, {pid: 11, ppid: 10, image: "Runner.Worker.exe", created: 200}}, nil)
+	if len(scan.Processes) != 2 {
+		t.Fatal("lost sightings")
+	}
+	for _, p := range scan.Processes {
+		if KnownRoot(p.Root) || !strings.ContainsRune(p.Root, 0) || physicalRoot(p.Root) != p.Root || resolveRoot(p.Root) != p.Root {
+			t.Fatal("marker resolved as a path")
+		}
+	}
+	p := scan.Processes[0]
+	if p.PID != 10 || p.created != 100 || !p.imageUnreadable {
+		t.Fatal("lost teardown evidence")
+	}
+	got := Snapshot(t.TempDir(), config.Config{}, scan.Processes)
+	if len(got) != 1 || !got[0].Busy {
+		t.Fatal("worker lost unknown identity")
+	}
+	var out bytes.Buffer
+	printTable(&out, got, nil)
+	if !strings.Contains(out.String(), "observed (flagged)") || !strings.Contains(out.String(), "(unknown root)") || strings.ContainsRune(out.String(), 0) {
+		t.Fatalf("bad list: %s", out.String())
+	}
+}
+
+func TestWindowsQueryErrorLogging(t *testing.T) {
+	var out bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&out)
+	defer log.SetOutput(old)
+	runnerServiceQueryErrors = sync.Map{}
+	for _, code := range []syscall.Errno{5, 5, 87, 87} {
+		logRunnerServiceQueryError(fmt.Errorf("private service path: %w", code))
+	}
+	if strings.Count(out.String(), "error code 5") != 1 || strings.Count(out.String(), "error code 87") != 1 || strings.Contains(out.String(), "private") {
+		t.Fatalf("unsafe or duplicate diagnostic: %s", out.String())
+	}
+}
+
+func TestWindowsDuplicateServicePIDCannotIdentifyListener(t *testing.T) {
+	root := t.TempDir()
+	scan := matchWindowsRunners([]windowsProcess{{pid: 10, image: runnerServiceImage, created: 10}, {pid: 11, ppid: 10, image: "Runner.Listener.exe", created: 20}}, []windowsRunnerService{
+		{name: "actions.runner.acme-web.a", root: root, pid: 10, queriedAt: 15},
+		{name: "actions.runner.acme-web.b", root: root, pid: 10, queriedAt: 15},
+	})
+	if scan.Incomplete {
+		t.Fatal("duplicate PID made scan incomplete")
+	}
+	var hosts, listeners int
+	for _, p := range scan.Processes {
+		if !p.registration && KnownRoot(p.Root) {
+			t.Fatal("ambiguous service PID conferred a root")
+		}
+		if p.unknownKey == "service-hosts" {
+			hosts++
+		}
+		if p.unknownKey == "listeners" {
+			listeners++
+		}
+	}
+	if hosts != 1 || listeners != 1 {
+		t.Fatal("ambiguous sightings were not flagged")
 	}
 }

@@ -81,8 +81,17 @@ func ManagedRoot(home, name string) string {
 	return filepath.Join(home, "runners", name)
 }
 
+const unknownRootPrefix = "\x00windows-observed:"
+
+// KnownRoot reports whether discovery has a filesystem path for this runner.
+// Synthetic observed identities contain NUL and must never reach path operations.
+func KnownRoot(root string) bool { return root != "" && !strings.ContainsRune(root, 0) }
+
 // physicalRoot is used for identity only. Operations keep the configured path.
 func physicalRoot(root string) string {
+	if !KnownRoot(root) {
+		return root
+	}
 	root = resolveRoot(root)
 	if runtime.GOOS != "windows" {
 		return root
@@ -95,6 +104,9 @@ func physicalRoot(root string) string {
 }
 
 func resolveRoot(root string) string {
+	if !KnownRoot(root) {
+		return root
+	}
 	root = filepath.Clean(root)
 	if resolved, err := filepath.EvalSymlinks(root); err == nil {
 		return resolved
@@ -144,22 +156,22 @@ func snapshot(home string, cfg config.Config, processes []Process, inspectObserv
 		if !process.Worker {
 			var local *Local
 			if process.unknownKey != "" {
-				key := "\x00windows-observed:" + process.unknownKey
+				key := unknownRootPrefix + process.unknownKey
 				local = byRoot[key]
 				if local == nil {
 					digest := sha256.Sum256([]byte(key))
-					local = &Local{RunnerState: api.RunnerState{RootHash: hex.EncodeToString(digest[:6]), Exposed: []string{api.ExposedUnknown}}}
+					local = &Local{Root: key, RunnerState: api.RunnerState{RootHash: hex.EncodeToString(digest[:6]), Exposed: []string{api.ExposedUnknown}}}
 					byRoot[key] = local
 				}
 			} else {
 				local = rootInfo(process.Root)
 			}
-			if process.registration {
-				if fallback := windowsServiceIdentity(process.serviceName); fallback.name != "" {
-					if _, exists := serviceIdentities[local]; !exists {
-						serviceIdentities[local] = fallback
-					}
+			if fallback := windowsServiceIdentity(process.serviceName); fallback.name != "" {
+				if _, exists := serviceIdentities[local]; !exists {
+					serviceIdentities[local] = fallback
 				}
+			}
+			if process.registration {
 				continue
 			}
 			local.Listener = true
@@ -182,7 +194,7 @@ func snapshot(home string, cfg config.Config, processes []Process, inspectObserv
 	wanted := make(map[string]bool)
 	for key, local := range byRoot {
 		var found identity
-		if local.Root == "" {
+		if !KnownRoot(local.Root) {
 			// Synthetic sightings have no directory or identity file to inspect.
 		} else if !local.Managed && inspectObserved != nil {
 			local.Exposed = inspectObserved(local.Root)
@@ -209,7 +221,7 @@ func snapshot(home string, cfg config.Config, processes []Process, inspectObserv
 					local.ServiceScopeHint = fallback.scopeHint
 				}
 			} else {
-				if local.Root != "" {
+				if KnownRoot(local.Root) {
 					wanted[key] = true
 				}
 			}
@@ -226,7 +238,12 @@ func snapshot(home string, cfg config.Config, processes []Process, inspectObserv
 	for _, local := range byRoot {
 		out = append(out, *local)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Root < out[j].Root })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Root == out[j].Root {
+			return out[i].RootHash < out[j].RootHash
+		}
+		return out[i].Root < out[j].Root
+	})
 	return out
 }
 

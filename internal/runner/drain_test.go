@@ -1194,8 +1194,9 @@ func TestDrainFlaggedWindowsSightingsAreNeverOurs(t *testing.T) {
 		processes []windowsProcess
 		listening bool
 	}{
-		{name: "running service", service: windowsRunnerService{name: "actions.runner.acme-web.odd", pid: 30}, listening: true},
+		{name: "running service", service: windowsRunnerService{name: "actions.runner.acme-web.odd", pid: 30}, processes: []windowsProcess{{pid: 30, image: runnerServiceImage, created: 10}}, listening: true},
 		{name: "query denied", service: windowsRunnerService{name: "actions.runner.acme-web.odd", restricted: true}, listening: true},
+		{name: "unlisted host", processes: []windowsProcess{{pid: 30, image: runnerServiceImage, created: 10}}, listening: true},
 		{name: "stopped service", service: windowsRunnerService{name: "actions.runner.acme-web.odd"}},
 		{name: "unknown listener", processes: []windowsProcess{{pid: 30, image: "Runner.Listener.exe", created: 10}}, listening: true},
 	} {
@@ -1207,7 +1208,7 @@ func TestDrainFlaggedWindowsSightingsAreNeverOurs(t *testing.T) {
 				services = append(services, tc.service)
 			}
 			f.procs = matchWindowsRunners(tc.processes, services).Processes
-			for i := 0; i < 6; i++ {
+			for i := 0; i < 9; i++ {
 				result, local := f.tick()
 				if len(f.signals) != 0 {
 					t.Fatal("flagged runner signalled")
@@ -1220,8 +1221,8 @@ func TestDrainFlaggedWindowsSightingsAreNeverOurs(t *testing.T) {
 						t.Fatalf("drain state %s", r.Drain)
 					}
 				}
-				if tc.listening && result.State != api.ReportDraining {
-					t.Fatalf("ready with unknown listener: %s", result.State)
+				if i >= 7 && result.State != api.ReportDrained {
+					t.Fatalf("observed sighting held drain: %s", result.State)
 				}
 			}
 		})

@@ -907,6 +907,7 @@ func TestHeartbeatObservedRunnerExposure(t *testing.T) {
 		return out
 	}
 
+	send(true, api.ExposedWrite, api.ExposedUnknown)
 	runner.Exposed = []string{api.ExposedUnknown}
 	send(true, api.ExposedUnknown) // older agent, current server
 	protocol = api.ProtocolVersion

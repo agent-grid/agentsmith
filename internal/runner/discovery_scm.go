@@ -2,7 +2,11 @@ package runner
 
 import (
 	"context"
+	"errors"
+	"log"
 	"strings"
+	"sync"
+	"syscall"
 )
 
 const (
@@ -53,8 +57,12 @@ func matchWindowsRunners(table []windowsProcess, services []windowsRunnerService
 			continue
 		}
 		if service.restricted || service.root == "" {
-			// Unknown status may be running: conservatively block drain readiness.
-			scan.Processes = append(scan.Processes, Process{unknownKey: "service:" + strings.ToLower(service.name), serviceName: service.name, registration: service.pid == 0 && !service.active && !service.restricted, PID: service.pid})
+			// Keep service identity even when its status or root is unknown.
+			key := "service:" + strings.ToLower(service.name)
+			scan.Processes = append(scan.Processes, Process{unknownKey: key, serviceName: service.name, registration: true})
+			if service.pid != 0 || service.active || service.restricted {
+				scan.Processes = append(scan.Processes, Process{unknownKey: key})
+			}
 			continue
 		}
 		scan.Processes = append(scan.Processes, Process{Root: service.root, registration: true, serviceName: service.name})
@@ -90,7 +98,7 @@ func matchWindowsRunners(table []windowsProcess, services []windowsRunnerService
 			listenerRoots[p.pid] = root
 			scan.Processes = append(scan.Processes, Process{PID: p.pid, PPID: p.ppid, Root: root, created: p.created, imageUnreadable: !p.imageRead})
 		} else {
-			listenerRoots[p.pid] = "unknown"
+			listenerRoots[p.pid] = unknownRootPrefix + "listeners"
 			scan.Processes = append(scan.Processes, Process{PID: p.pid, PPID: p.ppid, unknownKey: "listeners", created: p.created, imageUnreadable: !p.imageRead})
 		}
 	}
@@ -102,6 +110,11 @@ func matchWindowsRunners(table []windowsProcess, services []windowsRunnerService
 			scan.Processes = append(scan.Processes, Process{PID: p.pid, PPID: p.ppid, Root: root, Worker: true})
 		} else {
 			scan.Incomplete = true
+		}
+	}
+	for i := range scan.Processes {
+		if key := scan.Processes[i].unknownKey; key != "" {
+			scan.Processes[i].Root = unknownRootPrefix + key
 		}
 	}
 	return scan
@@ -159,4 +172,14 @@ func windowsServiceIdentity(serviceName string) serviceIdentity {
 
 func isWindowsRunnerService(name string) bool {
 	return len(name) > len(runnerServicePrefix) && strings.EqualFold(name[:len(runnerServicePrefix)], runnerServicePrefix)
+}
+
+var runnerServiceQueryErrors sync.Map
+
+func logRunnerServiceQueryError(err error) {
+	var code syscall.Errno
+	_ = errors.As(err, &code)
+	if _, logged := runnerServiceQueryErrors.LoadOrStore(code, struct{}{}); !logged {
+		log.Printf("Windows runner service query failed (error code %d)", uint32(code))
+	}
 }
