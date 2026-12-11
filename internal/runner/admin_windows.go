@@ -129,7 +129,9 @@ func adminServiceProcess() (uint32, bool, error) {
 	var status windows.SERVICE_STATUS_PROCESS
 	var needed uint32
 	err = windows.QueryServiceStatusEx(handle, windows.SC_STATUS_PROCESS_INFO, (*byte)(unsafe.Pointer(&status)), uint32(unsafe.Sizeof(status)), &needed)
-	if err != nil || needed != uint32(unsafe.Sizeof(status)) {
+	// Success fills this fixed-size structure. pcbBytesNeeded is defined only
+	// on ERROR_INSUFFICIENT_BUFFER; it is not a byte count on success.
+	if err != nil {
 		return 0, false, errors.New("could not read complete service status")
 	}
 	return status.ProcessId, status.CurrentState == windows.SERVICE_RUNNING && status.ServiceType == windows.SERVICE_WIN32_OWN_PROCESS, nil
