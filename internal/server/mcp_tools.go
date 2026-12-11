@@ -277,6 +277,10 @@ func (s *Server) mcpMachines(ctx context.Context) ([]mcpMachine, error) {
 	if err != nil {
 		return nil, err
 	}
+	facts, err := s.Store.ProvisionFacts(ctx)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]mcpMachine, 0, len(rows))
 	for _, r := range rows {
 		m, err := s.buildMachine(ctx, r, counts[r.ID], now)
@@ -287,6 +291,7 @@ func (s *Server) mcpMachines(ctx context.Context) ([]mcpMachine, error) {
 		if err != nil {
 			return nil, err
 		}
+		m.RunnerOrders = runnerOrders(r, facts[r.ID], "", "")
 		out = append(out, mcpMachine{m: m, runners: runners, row: machineRow(m, runners)})
 	}
 	return out, nil

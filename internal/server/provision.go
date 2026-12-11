@@ -1235,7 +1235,7 @@ func (s *Server) provisionHeartbeat(ctx context.Context, machineID string, c *ap
 			}
 			continue
 		}
-		if c.AdmissionClosed != "" || f.AdmissionClosed != "" || allowEntry(c.Allow, o.Repo) == "" || m.Host.RunsAsRoot || s.Cfg.transportRefused() {
+		if c.AdmissionClosed != "" || f.AdmissionClosed != "" || !f.Advertised || allowEntry(f.Allow, o.Repo) == "" || allowEntry(c.Allow, o.Repo) == "" || m.Host.RunsAsRoot || s.Cfg.transportRefused() {
 			continue // held: it waits until it can be delivered or expires
 		}
 		if tok, ok := s.prov.token(o.ID); ok {

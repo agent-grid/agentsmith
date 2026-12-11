@@ -33,7 +33,7 @@ function machineLines(mode, repo) {
       { ...base(MACHINES[1]), reason: 'provision_off', fix: allowFix },
       { ...base(MACHINES[2]), reason: 'repo_not_allowed', fix: allowFix, other_repos: ['acme/api'], trust_warning: 'same_owner' },
       { ...base(MACHINES[3]), reason: 'offline', offline_since: iso(now - 3 * 3600e3) },
-      { ...base(WINDOWS), reason: 'windows_unsupported' },
+      { ...base(WINDOWS), reason: ['managed_disabled', 'observed_runner_present', 'admin_pipe_taken'].includes(new URLSearchParams(location.search).get('admission')) ? new URLSearchParams(location.search).get('admission') : 'windows_unsupported' },
     ];
   }
   const busy = st.request && st.request.open;
@@ -42,7 +42,7 @@ function machineLines(mode, repo) {
     { ...base(MACHINES[1]), eligible: true, default: true, other_repos: ['acme/api'], trust_warning: 'same_owner', managed_runners: 1 },
     { ...base(MACHINES[2]), eligible: true, default: false, other_repos: ['other-org/site'], trust_warning: 'other_owner', managed_runners: 2 },
     { ...base(MACHINES[3]), reason: 'root', fix: 'sudo agentsmith service install agent --user USER' },
-    { ...base(WINDOWS), reason: 'windows_unsupported' },
+    { ...base(WINDOWS), reason: ['managed_disabled', 'observed_runner_present', 'admin_pipe_taken'].includes(new URLSearchParams(location.search).get('admission')) ? new URLSearchParams(location.search).get('admission') : 'windows_unsupported' },
   ];
 }
 

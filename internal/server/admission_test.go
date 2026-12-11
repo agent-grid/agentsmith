@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/store"
 	"net/http"
@@ -80,5 +81,45 @@ func TestAdmissionIngestBounds(t *testing.T) {
 	}
 	if runnerOrders(store.MachineRow{}, store.ProvisionFact{AdmissionClosed: "future"}, "", "").AllowCommand != "" {
 		t.Fatal("unknown opened")
+	}
+}
+
+func TestAdmissionWithholdsOrdersAndAcceptsFinalReports(t *testing.T) {
+	e := newTestEnv(t)
+	e.freeze()
+	e.watch("acme/web")
+	er := e.mustEnroll()
+	e.login()
+	e.provBeat(er.AgentToken, []string{"acme/web"})
+	e.fakeProvisionGitHub(&fakeGitHubRepo{visibility: "private"})
+	st := decode[api.ProvisionRequestState](t, e.mustStatus(http.StatusAccepted, "POST", "/api/ui/repos/acme/web/provision", api.ProvisionRequest{Token: testPasted, Machines: []api.ProvisionChoice{{MachineID: er.MachineID, Count: 1}}}))
+	hb := api.Heartbeat{Host: testHost("build-1"), SentAt: e.now(), RunnersOK: true, Provision: &api.ProvisionCapability{Allow: []string{"acme/web"}, Roles: defaultRoles([]string{"acme/web"}), AdmissionClosed: "managed_disabled"}}
+	if out := e.heartbeatOrders(er.AgentToken, hb); len(out) != 0 {
+		t.Fatal("closed delivered credential")
+	}
+	// An older open request racing the newer stored closure cannot deliver.
+	open := *hb.Provision
+	open.AdmissionClosed = ""
+	if out, err := e.srv.provisionHeartbeat(context.Background(), er.MachineID, &open); err != nil || len(out) != 0 {
+		t.Fatalf("race: %v %+v", err, out)
+	}
+	held := decode[api.ProvisionRequestState](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/provision-requests/"+st.ID, nil))
+	if held.Machines[0].State != api.ProvisionWaiting {
+		t.Fatal("closure acknowledged work")
+	}
+	hb.Provision.AdmissionClosed = ""
+	orders := e.heartbeatOrders(er.AgentToken, hb)
+	if len(orders) != 1 || orders[0].RegistrationToken == "" {
+		t.Fatal("not delivered after reopening")
+	}
+	hb.Provision.Reports = []api.ProvisionReport{{ID: orders[0].ID, State: api.ProvisionAccepted}}
+	e.heartbeatOrders(er.AgentToken, hb)
+	hb.Provision.AdmissionClosed = "managed_disabled"
+	hb.Provision.Reports = []api.ProvisionReport{{ID: orders[0].ID, State: api.ProvisionFailed, Error: "interrupted"}}
+	e.heartbeatOrders(er.AgentToken, hb)
+	e.heartbeatOrders(er.AgentToken, hb)
+	final := decode[api.ProvisionRequestState](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/provision-requests/"+st.ID, nil))
+	if final.Machines[0].State != api.ProvisionFailed {
+		t.Fatal("final report lost")
 	}
 }
