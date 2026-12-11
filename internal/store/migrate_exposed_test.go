@@ -38,12 +38,12 @@ func hasColumn(t *testing.T, s *Store, table, column string) bool {
 	return false
 }
 
-// The exposure column is the last migration, after v17 (nullable load
+// The exposure column is migration v18, after v17 (nullable load
 // averages), and applies in order both to a fresh database and to one
 // already at v17, keeping that database's runner rows.
 func TestMigrateExposedAfterV17(t *testing.T) {
-	if len(migrations) != exposedMigration || !strings.Contains(migrations[exposedMigration-1], "ADD COLUMN exposed ") {
-		t.Fatalf("runners.exposed must be migration v%d, the last of %d", exposedMigration, len(migrations))
+	if len(migrations) < exposedMigration || !strings.Contains(migrations[exposedMigration-1], "ADD COLUMN exposed ") {
+		t.Fatalf("runners.exposed must be migration v%d, among %d", exposedMigration, len(migrations))
 	}
 	if !strings.Contains(migrations[exposedMigration-2], "samples_v17") {
 		t.Fatal("v17 must be the samples rebuild for nullable load averages")
@@ -54,7 +54,7 @@ func TestMigrateExposedAfterV17(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v := schemaVersion(t, fresh); v != exposedMigration || !hasColumn(t, fresh, "runners", "exposed") {
+	if v := schemaVersion(t, fresh); v != len(migrations) || !hasColumn(t, fresh, "runners", "exposed") {
 		t.Fatalf("fresh database at v%d", v)
 	}
 	fresh.Close()
@@ -85,7 +85,7 @@ func TestMigrateExposedAfterV17(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if v := schemaVersion(t, s); v != exposedMigration || !hasColumn(t, s, "runners", "exposed") {
+		if v := schemaVersion(t, s); v != len(migrations) || !hasColumn(t, s, "runners", "exposed") {
 			t.Fatalf("migrated database at v%d", v)
 		}
 		runners, err := s.ListRunners(ctx, "m_1")
