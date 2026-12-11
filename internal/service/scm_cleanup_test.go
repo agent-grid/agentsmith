@@ -17,10 +17,21 @@ import (
 type fakeSCMCleanup struct {
 	scmCleanup
 	calls     []string
+	waits     []time.Duration
 	waited    time.Duration
 	hiveFrees time.Duration
 	fileFrees time.Duration
-	homeErr   error
+	// stateErr: reading the hive's state fails from stateFails on.
+	stateErr   error
+	stateFails time.Duration
+	// accountAt is the clock when the account was deleted.
+	accountAt  time.Duration
+	accountErr error
+	profileErr error
+	homeErr    error
+	// touchedLoaded: the profile removal was called while the hive was
+	// loaded or its state unknown, which must never happen.
+	touchedLoaded bool
 }
 
 var errFakeInUse = errors.New("a file is in use")
@@ -36,23 +47,61 @@ func newFakeSCMCleanup() *fakeSCMCleanup {
 			return nil
 		}
 	}
+	loaded := func() (bool, error) {
+		if f.stateErr != nil && f.waited >= f.stateFails {
+			return false, f.stateErr
+		}
+		return f.hiveFrees < 0 || f.waited < f.hiveFrees, nil
+	}
 	f.scmCleanup = scmCleanup{
-		removeRights: step("rights", nil), removeAccount: step("account", nil),
+		removeRights: step("rights", nil),
+		removeAccount: func() error {
+			f.calls = append(f.calls, "account")
+			f.accountAt = f.waited
+			return f.accountErr
+		},
 		removeHome: step("home", &f.homeErr), removeBinary: step("binary", nil), finish: step("record", nil),
 		removeProfile: func() error {
 			f.calls = append(f.calls, "profile")
+			if on, err := loaded(); on || err != nil {
+				f.touchedLoaded = true
+			}
+			if f.profileErr != nil {
+				return f.profileErr
+			}
 			if f.waited < f.fileFrees {
 				return errFakeInUse
 			}
 			return nil
 		},
-		profileLoaded: func() (bool, error) { return f.hiveFrees < 0 || f.waited < f.hiveFrees, nil },
+		profileLoaded: loaded,
 		profileBusy:   func(err error) bool { return errors.Is(err, errFakeInUse) },
 		profile:       `C:\Users\agentsmith`,
 		now:           func() time.Time { return time.Unix(0, 0).Add(f.waited) },
-		wait:          func(d time.Duration) { f.waited += d },
+		wait: func(d time.Duration) {
+			f.waits = append(f.waits, d)
+			f.waited += d
+		},
 	}
 	return f
+}
+
+// check fails the test when a loaded profile was passed to the removal.
+func (f *fakeSCMCleanup) check(t *testing.T) {
+	t.Helper()
+	if f.touchedLoaded {
+		t.Errorf("the profile removal was called while the hive was loaded or its state unknown; calls %v", f.calls)
+	}
+}
+
+func (f *fakeSCMCleanup) count(call string) int {
+	n := 0
+	for _, c := range f.calls {
+		if c == call {
+			n++
+		}
+	}
+	return n
 }
 
 // #365, cause 2: Windows keeps the removed account's registry hive loaded.
@@ -63,6 +112,7 @@ func TestSCMUninstallWithABusyProfileLeavesOnlyTheProfile(t *testing.T) {
 	f := newFakeSCMCleanup()
 	f.hiveFrees = -1
 	err := f.run()
+	f.check(t)
 	if cliutil.Code(err) != scmProfileBusyExit || f.waited != scmProfileWindow {
 		t.Fatalf("busy profile: exit %d after %v: %v", cliutil.Code(err), f.waited, err)
 	}
@@ -77,12 +127,23 @@ func TestSCMUninstallWithABusyProfileLeavesOnlyTheProfile(t *testing.T) {
 	if strings.Count(err.Error(), "profile in use") != 1 || strings.Contains(err.Error(), "uninstall left") {
 		t.Errorf("the leftover is not listed once, as the only one: %q", err)
 	}
+	// The wait backs off from a quarter of a second to two seconds and ends
+	// exactly at the bound.
+	want := []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time.Second}
+	for range 14 {
+		want = append(want, 2*time.Second)
+	}
+	want = append(want, 250*time.Millisecond)
+	if !slices.Equal(f.waits, want) {
+		t.Errorf("waits = %v, want %v", f.waits, want)
+	}
 
 	// After the restart the hive is not loaded.
 	f.hiveFrees, f.calls, f.waited = 0, nil, 0
 	if err := f.run(); err != nil {
 		t.Fatal(err)
 	}
+	f.check(t)
 	if want := []string{"rights", "account", "profile", "home", "binary", "record"}; !slices.Equal(f.calls, want) || f.waited != 0 {
 		t.Fatalf("second run = %v after %v, want %v without waiting", f.calls, f.waited, want)
 	}
@@ -97,11 +158,15 @@ func TestSCMUninstallWaitsForTheProfileToUnload(t *testing.T) {
 	if err := f.run(); err != nil {
 		t.Fatal(err)
 	}
+	f.check(t)
 	if want := []string{"rights", "account", "profile", "home", "binary", "record"}; !slices.Equal(f.calls, want) {
 		t.Fatalf("calls = %v, want %v", f.calls, want)
 	}
 	if f.waited < f.hiveFrees || f.waited >= scmProfileWindow {
 		t.Fatalf("waited %v for a hive that unloads after %v", f.waited, f.hiveFrees)
+	}
+	if f.accountAt < f.hiveFrees {
+		t.Fatalf("the account was deleted after %v, before the hive unloaded at %v", f.accountAt, f.hiveFrees)
 	}
 }
 
@@ -113,12 +178,32 @@ func TestSCMUninstallRetriesAProfileFileInUse(t *testing.T) {
 	if err := f.run(); err != nil || f.calls[len(f.calls)-1] != "record" {
 		t.Fatalf("a file that frees after %v: %v, calls %v", f.fileFrees, err, f.calls)
 	}
+	f.check(t)
 
 	f = newFakeSCMCleanup()
 	f.hiveFrees, f.fileFrees = 20*time.Second, time.Hour
 	err := f.run()
+	f.check(t)
 	if cliutil.Code(err) != scmProfileBusyExit || f.waited != scmProfileWindow || slices.Contains(f.calls, "record") {
 		t.Fatalf("a file that stays open: exit %d after %v, calls %v: %v", cliutil.Code(err), f.waited, f.calls, err)
+	}
+}
+
+// The hive's state is read again before every attempt: a profile that is
+// loaded again between two attempts (a file was in use, and meanwhile
+// something loaded the hive) is not passed to the removal a second time.
+func TestSCMUninstallReadsTheHiveBeforeEveryAttempt(t *testing.T) {
+	f := newFakeSCMCleanup()
+	f.fileFrees = time.Hour
+	reads := 0
+	f.profileLoaded = func() (bool, error) {
+		reads++
+		return reads > 2, nil // unloaded for the wait and the first attempt, then loaded
+	}
+	err := f.run()
+	if cliutil.Code(err) != scmProfileBusyExit || f.count("profile") != 1 || reads != 3 {
+		t.Fatalf("exit %d, %d removal attempts after %d reads of the hive's state, want exit 8, one attempt, three reads: %v",
+			cliutil.Code(err), f.count("profile"), reads, err)
 	}
 }
 
@@ -130,6 +215,7 @@ func TestSCMUninstallOtherLeftoverKeepsRecordAndExits1(t *testing.T) {
 	f := newFakeSCMCleanup()
 	f.homeErr = errors.New(`left service data entry "notes.txt": unexpected file owner`)
 	err := f.run()
+	f.check(t)
 	if cliutil.Code(err) != cliutil.Failure || strings.Contains(err.Error(), "Restart") || f.waited != 0 {
 		t.Fatalf("other leftover: %v (code %d, waited %v)", err, cliutil.Code(err), f.waited)
 	}
@@ -145,6 +231,7 @@ func TestSCMUninstallOtherLeftoverKeepsRecordAndExits1(t *testing.T) {
 	f = newFakeSCMCleanup()
 	f.hiveFrees, f.homeErr = -1, errors.New(`left service data entry "notes.txt": unexpected file owner`)
 	err = f.run()
+	f.check(t)
 	if cliutil.Code(err) != cliutil.Failure {
 		t.Fatalf("two leftovers: exit %d: %v", cliutil.Code(err), err)
 	}
@@ -155,12 +242,86 @@ func TestSCMUninstallOtherLeftoverKeepsRecordAndExits1(t *testing.T) {
 	}
 }
 
-// A hive state that cannot be read does not block the uninstall: the removal
-// is tried and reports what it finds.
-func TestSCMUninstallUnreadableHiveStateTriesTheRemoval(t *testing.T) {
+// A hive state that cannot be read counts as loaded: the profile is never
+// passed to the removal, everything else is removed, the record stays, and
+// the read error is reported with exit 1 (a restart is not known to help).
+// The same holds when the state stops being readable between two attempts.
+func TestSCMUninstallUnreadableHiveStateLeavesTheProfile(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		stateFails time.Duration
+		fileFrees  time.Duration
+		waited     time.Duration
+		attempts   int
+	}{
+		{"never readable", 0, 0, scmProfileWindow, 0},
+		{"unreadable before the second attempt", 250 * time.Millisecond, time.Hour, 250 * time.Millisecond, 1},
+	} {
+		f := newFakeSCMCleanup()
+		f.stateErr, f.stateFails, f.fileFrees = errors.New("registry unavailable"), c.stateFails, c.fileFrees
+		err := f.run()
+		f.check(t)
+		if cliutil.Code(err) != cliutil.Failure || f.waited != c.waited || f.count("profile") != c.attempts || f.count("record") != 0 {
+			t.Errorf("%s: exit %d after %v, calls %v: %v", c.name, cliutil.Code(err), f.waited, f.calls, err)
+			continue
+		}
+		for _, want := range []string{"service account profile", "could not be read", "registry unavailable", "installation record"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: error %q is missing %q", c.name, err, want)
+			}
+		}
+		if f.count("home") != 1 || f.count("binary") != 1 {
+			t.Errorf("%s: the rest was not removed: calls %v", c.name, f.calls)
+		}
+	}
+}
+
+// When the account cannot be deleted, the profile is not touched: something
+// could still log on as the account. Both are listed, exit 1.
+func TestSCMUninstallKeepsTheProfileWhenTheAccountStays(t *testing.T) {
 	f := newFakeSCMCleanup()
-	f.profileLoaded = func() (bool, error) { return false, errors.New("registry unavailable") }
-	if err := f.run(); err != nil || !slices.Contains(f.calls, "profile") || f.waited != 0 {
-		t.Fatalf("unreadable hive state: %v, calls %v, waited %v", err, f.calls, f.waited)
+	f.accountErr = errors.New("the account no longer matches the recorded SID")
+	err := f.run()
+	f.check(t)
+	if cliutil.Code(err) != cliutil.Failure || f.count("profile") != 0 || f.count("record") != 0 {
+		t.Fatalf("exit %d, calls %v: %v", cliutil.Code(err), f.calls, err)
+	}
+	for _, want := range []string{"service account (the account no longer matches", "service account profile (not touched: the account could not be deleted)"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q is missing %q", err, want)
+		}
+	}
+}
+
+// A profile removal that fails for a reason other than a file in use is not
+// retried: it is listed with its reason, the record stays, exit 1.
+func TestSCMUninstallListsAProfileRemovalThatFails(t *testing.T) {
+	f := newFakeSCMCleanup()
+	f.profileErr = errors.New("the profile cannot be deleted")
+	err := f.run()
+	f.check(t)
+	if cliutil.Code(err) != cliutil.Failure || f.waited != 0 {
+		t.Fatalf("exit %d after %v: %v", cliutil.Code(err), f.waited, err)
+	}
+	if want := []string{"rights", "account", "profile", "home", "binary"}; !slices.Equal(f.calls, want) {
+		t.Fatalf("calls = %v, want %v: one attempt, the rest removed, the record kept", f.calls, want)
+	}
+	if !strings.Contains(err.Error(), "service account profile (the profile cannot be deleted)") || strings.Contains(err.Error(), "Restart") {
+		t.Errorf("error %q does not list the profile with its reason", err)
+	}
+}
+
+// A failure that makes every further step unsafe (the backup and restore
+// privileges could not be disabled again) stops uninstall where it is: the
+// installation directory and the record are not touched.
+func TestSCMUninstallStopsWhenAStepSaysSo(t *testing.T) {
+	f := newFakeSCMCleanup()
+	f.homeErr = errors.Join(errors.New(`left service data entry "agent.log"`), errSCMStopUninstall)
+	err := f.run()
+	if cliutil.Code(err) != cliutil.Failure || !strings.Contains(err.Error(), "stopped and removed nothing further") || !strings.Contains(err.Error(), "agent.log") {
+		t.Fatalf("exit %d: %v", cliutil.Code(err), err)
+	}
+	if want := []string{"rights", "account", "profile", "home"}; !slices.Equal(f.calls, want) {
+		t.Fatalf("calls = %v, want %v: nothing after the step that stopped", f.calls, want)
 	}
 }

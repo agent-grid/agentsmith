@@ -125,3 +125,59 @@ func TestWindowsServiceFilesKeepTheHomeDACL(t *testing.T) {
 		t.Fatalf("a directory with inheritable entries is refused as private state: %v %q", err, entry.writeGrant)
 	}
 }
+
+// A log an earlier build left behind was created under the service token's
+// default DACL: not protected, the account and SYSTEM in full, the logon
+// session to read, no Administrators. An upgraded agent appends to it and
+// leaves its owner and DACL exactly as they are.
+func TestWindowsAppendsToALogAnEarlierBuildLeft(t *testing.T) {
+	agent, err := windowsAgentSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := windowsStateIdentity{agent: agent, owner: agent}
+	parent := windowsTestDirectory(t, t.TempDir())
+	oldSD, err := platform.WindowsPrivateSecurity(agent, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs, err := openRelativeWindows(parent, "logs", windowsMetadataAccess|windows.FILE_TRAVERSE, windows.FILE_CREATE, windows.FILE_DIRECTORY_FILE, oldSD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logs.Close()
+	path := filepath.Join(logs.Name(), "agent.log")
+	// As the earlier build did: an ordinary create in a directory without
+	// inheritable entries, so the file takes this token's default DACL.
+	if err := os.WriteFile(path, []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sddl := func() string {
+		t.Helper()
+		sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sd.String()
+	}
+	before := sddl()
+	if _, protected := windowsTestGrants(t, path); protected {
+		t.Fatalf("the fixture is not an earlier build's log: its DACL is protected (%s)", before)
+	}
+	file, err := openPrivateAppendIn(logs, "agent.log", identity)
+	if err != nil {
+		t.Fatalf("append to the earlier build's log (%s): %v", before, err)
+	}
+	if _, err := file.WriteString("new\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "old\nnew\n" {
+		t.Fatalf("the log holds %q (%v), want the old entry and the new one", got, err)
+	}
+	if after := sddl(); after != before {
+		t.Fatalf("the log's owner or DACL changed:\n before %s\n after  %s", before, after)
+	}
+}
