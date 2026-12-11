@@ -1,0 +1,157 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"github.com/agent-grid/agentsmith/internal/cliutil"
+	"io"
+)
+
+// Check identifies the last frame's writer and reverts before returning.
+// An error means the OS thread is unusable: the caller must end it locked.
+type adminWriter interface{ Check() (string, error) }
+type adminWriterFunc func() (string, error)
+
+func (f adminWriterFunc) Check() (string, error) { return f() }
+
+type adminHello struct {
+	Type string `json:"type"`
+}
+type adminReady struct {
+	Type      string `json:"type"`
+	Challenge string `json:"challenge"`
+}
+
+// Apply the same bound and console cleaning to every agent-written string,
+// including fields only emitted by --json.
+func cleanAdminReply(reply *adminReply) {
+	reply.Error = printable(reply.Error)
+	for i := range reply.Orders {
+		reply.Orders[i] = printable(reply.Orders[i])
+	}
+	for i := range reply.Runners {
+		r := &reply.Runners[i]
+		r.Root = printable(r.Root)
+		r.State = printable(r.State)
+		r.Name = printable(r.Name)
+		r.Scope = printable(r.Scope)
+		r.RootHash = printable(r.RootHash)
+		r.IdentitySource = printable(r.IdentitySource)
+		r.ServiceScopeHint = printable(r.ServiceScopeHint)
+		r.Version = printable(r.Version)
+		r.Drain = printable(r.Drain)
+		for j := range r.Labels {
+			r.Labels[j] = printable(r.Labels[j])
+		}
+		for j := range r.Exposed {
+			r.Exposed[j] = printable(r.Exposed[j])
+		}
+	}
+}
+
+func decodeAdmin(line []byte, dst any) error {
+	d := json.NewDecoder(bytes.NewReader(line))
+	d.DisallowUnknownFields()
+	if err := d.Decode(dst); err != nil {
+		return err
+	}
+	if d.Decode(new(any)) != io.EOF {
+		return errors.New("invalid frame")
+	}
+	return nil
+}
+
+func serveAdmin(conn io.ReadWriter, home string, writer adminWriter, list func(context.Context) (runnerList, error), logf func(string, ...any)) error {
+	line, err := readLine(conn, maxAdminRequest)
+	if err != nil {
+		return nil
+	}
+	identity, err := writer.Check()
+	if err != nil {
+		return err
+	}
+	if identity == "" {
+		return nil
+	}
+	var hello adminHello
+	if decodeAdmin(line, &hello) != nil || hello.Type != "hello" {
+		return nil
+	}
+	if q, ok := conn.(interface{ queued() bool }); ok && q.queued() {
+		return nil
+	}
+	var nonce [32]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return nil
+	}
+	challenge := hex.EncodeToString(nonce[:])
+	if writeLine(conn, adminReady{Type: "ready", Challenge: challenge}) != nil {
+		return nil
+	}
+	line, err = readLine(conn, maxAdminRequest)
+	if err != nil {
+		return nil
+	}
+	next, err := writer.Check()
+	if err != nil {
+		return err
+	}
+	if next != identity {
+		return nil
+	}
+	var req adminRequest
+	if decodeAdmin(line, &req) != nil || req.Challenge != challenge {
+		return nil
+	}
+	// There is no receive loop: this consumes the connection's only challenge.
+	return dispatchAdmin(conn, home, req, list, logf)
+}
+
+// verify pins and checks the server before either client write.
+func exchangeAdmin(conn io.ReadWriter, req adminRequest, verify ...func() error) (adminReply, error) {
+	check := func() error {
+		if len(verify) != 0 {
+			return verify[0]()
+		}
+		return nil
+	}
+	if check() != nil {
+		return adminReply{}, errAdminServerIdent
+	}
+	if writeLine(conn, adminHello{Type: "hello"}) != nil {
+		return adminReply{}, errors.New("the agent service did not reply; check the agent log")
+	}
+	line, err := readLine(conn, maxAdminRequest)
+	var ready adminReady
+	if err != nil || decodeAdmin(line, &ready) != nil || ready.Type != "ready" || len(ready.Challenge) != 64 {
+		return adminReply{}, errors.New("the agent service did not reply with ready; retry after restarting the service")
+	}
+	if _, err := hex.DecodeString(ready.Challenge); err != nil {
+		return adminReply{}, errors.New("invalid ready from the agent service")
+	}
+	if check() != nil {
+		return adminReply{}, errAdminServerIdent
+	}
+	req.Challenge = ready.Challenge
+	if writeLine(conn, req) != nil {
+		return adminReply{}, errors.New("could not send the admin request")
+	}
+	line, err = readLine(conn, maxAdminReply)
+	var reply adminReply
+	if err != nil || decodeAdmin(line, &reply) != nil || reply.Type != "result" || reply.ExitCode < 0 || reply.ExitCode > 2 || reply.OK != (reply.ExitCode == 0) {
+		return adminReply{}, errors.New("invalid result from the agent service")
+	}
+	cleanAdminReply(&reply)
+	if reply.ExitCode != 0 {
+		err := errors.New(reply.Error)
+		if reply.ExitCode == 2 {
+			return reply, cliutil.Wrap(cliutil.Usage, err)
+		}
+		return reply, err
+	}
+	return reply, nil
+}

@@ -25,21 +25,24 @@ import (
 // This file holds the platform-neutral protocol; admin_windows.go the pipe.
 
 const (
-	maxAdminRequest = 4 << 10
+	maxAdminRequest = 64 << 10
 	maxAdminReply   = 1 << 20
 	adminObserve    = "observe"
 	adminList       = "list"
 )
 
 type adminRequest struct {
-	Op      string           `json:"op"`
-	Observe *config.Observed `json:"observe,omitempty"`
+	Challenge string           `json:"challenge,omitempty"`
+	Op        string           `json:"op"`
+	Observe   *config.Observed `json:"observe,omitempty"`
 }
 
 type adminReply struct {
-	OK      bool              `json:"ok"`
-	Error   string            `json:"error,omitempty"`
-	Runners []api.LocalRunner `json:"runners,omitempty"`
+	Type     string            `json:"type"`
+	ExitCode int               `json:"exit_code"`
+	OK       bool              `json:"ok"`
+	Error    string            `json:"error,omitempty"`
+	Runners  []api.LocalRunner `json:"runners,omitempty"`
 	// NoDiscovery: the list comes from agent.json alone (no process data).
 	NoDiscovery bool `json:"no_discovery,omitempty"`
 	// Usage: the request itself was invalid (exit 2); other refusals and
@@ -66,7 +69,7 @@ var (
 // service was down fails it, and the client sends nothing.
 func checkAdminServer(serverPID, servicePID uint32, running bool, serverUser, agentUser string) error {
 	if !running {
-		return errAdminServiceDown
+		return errAdminServerIdent
 	}
 	if serverPID == 0 || serverPID != servicePID || serverUser == "" || serverUser != agentUser {
 		return errAdminServerIdent
@@ -132,37 +135,17 @@ func applyObserve(home string, entry config.Observed) error {
 	})
 }
 
-// serveAdmin handles one connection: one bounded request, an admin check
-// on the client, one reply. Logs carry no paths or principals.
-//
-// isAdmin returns an error only when the caller's thread is unusable (it
-// could not stop impersonating); serveAdmin then refuses and returns it, and
-// the caller must stop serving on that goroutine.
-func serveAdmin(conn io.ReadWriter, home string, isAdmin func() (bool, error), list func(context.Context) (runnerList, error), logf func(string, ...any)) error {
-	reply := func(r adminReply) { _ = writeLine(conn, r) }
-	line, err := readLine(conn, maxAdminRequest)
-	if err != nil {
-		logf("admin request dropped: %s", adminReadReason(err))
-		reply(adminReply{Error: "incomplete or oversized request"})
-		return nil
-	}
-	admin, err := isAdmin()
-	if err != nil {
-		logf("admin request refused: could not check the client")
-		reply(adminReply{Error: "the agent could not check the client; retry"})
-		return err
-	}
-	if !admin {
-		logf("admin request refused: the client is not an administrator")
-		reply(adminReply{Error: errAdminNotPermitted.Error()})
-		return nil
-	}
-	var req adminRequest
-	decoder := json.NewDecoder(bytes.NewReader(line))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&req) != nil {
-		reply(adminReply{Error: "invalid request"})
-		return nil
+// dispatchAdmin runs only after the protocol has authenticated the operation writer.
+func dispatchAdmin(conn io.ReadWriter, home string, req adminRequest, list func(context.Context) (runnerList, error), logf func(string, ...any)) error {
+	reply := func(r adminReply) {
+		r.Type = "result"
+		if !r.OK {
+			r.ExitCode = 1
+			if r.Usage {
+				r.ExitCode = 2
+			}
+		}
+		_ = writeLine(conn, r)
 	}
 	switch {
 	case req.Op == adminObserve && req.Observe != nil:
@@ -197,29 +180,6 @@ func adminReadReason(err error) string {
 	return "incomplete"
 }
 
-// exchangeAdmin is the client half: write one request, read one reply.
-func exchangeAdmin(conn io.ReadWriter, req adminRequest) (adminReply, error) {
-	if err := writeLine(conn, req); err != nil {
-		return adminReply{}, fmt.Errorf("send the admin request: %w", err)
-	}
-	line, err := readLine(conn, maxAdminReply)
-	if err != nil {
-		return adminReply{}, errors.New("the agent service did not reply; check the agent log")
-	}
-	var reply adminReply
-	if json.Unmarshal(line, &reply) != nil {
-		return adminReply{}, errors.New("invalid reply from the agent service")
-	}
-	if !reply.OK {
-		err := errors.New(printable(reply.Error))
-		if reply.Usage {
-			return reply, cliutil.Wrap(cliutil.Usage, err)
-		}
-		return reply, err
-	}
-	return reply, nil
-}
-
 func writeLine(w io.Writer, v any) error {
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -233,7 +193,7 @@ func writeLine(w io.Writer, v any) error {
 // EOF or a read error before the newline is an incomplete request.
 func readLine(r io.Reader, limit int) ([]byte, error) {
 	var buf []byte
-	chunk := make([]byte, 4096)
+	chunk := make([]byte, 1)
 	for {
 		n, err := r.Read(chunk)
 		buf = append(buf, chunk[:n]...)
@@ -298,11 +258,18 @@ func listFallback(goos string, err error) bool {
 // slow scan must not hold it.
 var listTimeout = 5 * time.Second
 
+var scanSlot = make(chan struct{}, 1)
+
 var errListTimeout = errors.New("runner process scan timed out")
 
 // boundedList runs ps with a deadline and stops waiting at the deadline even
 // if ps ignores ctx; its late result is dropped.
 func boundedList(ctx context.Context, ps func(context.Context) ([]Process, error), limit time.Duration) ([]Process, error) {
+	select {
+	case scanSlot <- struct{}{}:
+	default:
+		return nil, errListTimeout
+	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	type result struct {

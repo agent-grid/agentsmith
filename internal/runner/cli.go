@@ -297,8 +297,11 @@ func printTable(out io.Writer, local []Local, orders []string) {
 }
 
 func printable(s string) string {
+	if len(s) > 1024 {
+		s = s[:1024]
+	}
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || !unicode.IsPrint(r) {
 			return ' '
 		}
 		return r

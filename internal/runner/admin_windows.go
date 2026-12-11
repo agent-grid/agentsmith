@@ -9,10 +9,13 @@ import (
 	"time"
 	"unsafe"
 
+	"fmt"
 	"github.com/agent-grid/agentsmith/internal/agent/config"
+	"github.com/agent-grid/agentsmith/internal/service"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
+	"sync/atomic"
 )
 
 const (
@@ -72,18 +75,29 @@ func callAdminService(req adminRequest) (adminReply, error) {
 	if err != nil {
 		return adminReply{}, errAdminServiceDown
 	}
-	agentUser, err := config.InstalledWindowsAgentSID()
+	agentUser, err := service.InstalledAgentSID()
 	if err != nil {
 		return adminReply{}, errAdminServiceDown
 	}
 	if err := checkAdminServer(serverPID, servicePID, running, serverUser, agentUser); err != nil {
-		return adminReply{}, err
+		return adminReply{}, errAdminServerIdent
 	}
 	mode := uint32(windows.PIPE_READMODE_BYTE | windows.PIPE_NOWAIT)
 	if err := windows.SetNamedPipeHandleState(pipe, &mode, nil, nil); err != nil {
 		return adminReply{}, err
 	}
-	return exchangeAdmin(&pipeConn{handle: pipe, deadline: deadline}, req)
+	verify := func() error {
+		var code uint32
+		if windows.GetExitCodeProcess(process, &code) != nil || code != 259 {
+			return errAdminServerIdent
+		}
+		pid, running, err := adminServiceProcess()
+		if err != nil || !running || pid != serverPID || processUser(process) != agentUser {
+			return errAdminServerIdent
+		}
+		return nil
+	}
+	return exchangeAdmin(&pipeConn{handle: pipe, deadline: deadline}, req, verify)
 }
 
 func processUser(process windows.Handle) string {
@@ -115,7 +129,7 @@ func adminServiceProcess() (uint32, bool, error) {
 	if err != nil {
 		return 0, false, err
 	}
-	return status.ProcessId, status.State == svc.Running, nil
+	return status.ProcessId, status.State == svc.Running && status.ServiceType == windows.SERVICE_WIN32_OWN_PROCESS, nil
 }
 
 // ServeAdminPipe answers admin requests until ctx ends. It runs only inside
@@ -129,7 +143,7 @@ func ServeAdminPipe(ctx context.Context) error {
 	// SYSTEM and Administrators only; NETWORK denied (with
 	// PIPE_REJECT_REMOTE_CLIENTS). A filtered admin token holds
 	// Administrators deny-only, so only an elevated prompt opens it.
-	sd, err := windows.SecurityDescriptorFromString("D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;BA)")
+	sd, err := windows.SecurityDescriptorFromString("D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;BA)S:(ML;;NWNR;;;HI)")
 	if err != nil {
 		return err
 	}
@@ -160,13 +174,15 @@ func ServeAdminPipe(ctx context.Context) error {
 			return adminStop(ctx, uintptr(code))
 		}
 		conn := &pipeConn{handle: pipe, deadline: time.Now().Add(adminConnTimeout)}
-		if err := serveAdmin(conn, home, func() (bool, error) { return adminPipeClient(pipe) }, list, log.Printf); err != nil {
+		runtime.LockOSThread()
+		if err := serveAdmin(conn, home, adminWriterFunc(func() (string, error) { return adminPipeClient(pipe) }), list, log.Printf); err != nil {
 			// This thread may still carry the client's token. Returning
 			// ends the goroutine with the thread locked, so Go discards
 			// it; the service starts a fresh server goroutine.
 			windows.DisconnectNamedPipe(pipe)
 			return err
 		}
+		runtime.UnlockOSThread()
 		conn.drain()
 		windows.DisconnectNamedPipe(pipe)
 	}
@@ -214,9 +230,33 @@ func adminPipeClient(pipe windows.Handle) (bool, error) {
 		runtime.UnlockOSThread()
 		return false, nil
 	}
-	admin := impersonatedAdmin()
+	identity := ""
+	if impersonatedAdmin() {
+		var token windows.Token
+		if windows.OpenThreadToken(windows.CurrentThread(), windows.TOKEN_QUERY, true, &token) == nil {
+			user, e1 := token.GetTokenUser()
+			var stats struct {
+				TokenID          windows.LUID
+				AuthenticationID windows.LUID
+				Expiration       int64
+				TokenType        uint32
+				Impersonation    uint32
+				DynamicCharged   uint32
+				DynamicAvailable uint32
+				GroupCount       uint32
+				PrivilegeCount   uint32
+				ModifiedID       windows.LUID
+			}
+			var size uint32
+			e2 := windows.GetTokenInformation(token, windows.TokenStatistics, (*byte)(unsafe.Pointer(&stats)), uint32(unsafe.Sizeof(stats)), &size)
+			if e1 == nil && e2 == nil && user.User.Sid != nil {
+				identity = fmt.Sprintf("%s/%d/%d", user.User.Sid.String(), stats.AuthenticationID.HighPart, stats.AuthenticationID.LowPart)
+			}
+			token.Close()
+		}
+	}
 	if windows.RevertToSelf() != nil {
-		return false, errors.New("could not stop impersonating an admin pipe client")
+		return "", errors.New("could not stop impersonating an admin pipe client")
 	}
 	runtime.UnlockOSThread()
 	return admin, nil
@@ -252,6 +292,9 @@ type pipeConn struct {
 
 func (c *pipeConn) Read(p []byte) (int, error) {
 	for {
+		if time.Now().After(c.deadline) {
+			return 0, errAdminTimeout
+		}
 		var n uint32
 		err := windows.ReadFile(c.handle, p, &n, nil)
 		switch {
@@ -271,6 +314,9 @@ func (c *pipeConn) Read(p []byte) (int, error) {
 func (c *pipeConn) Write(p []byte) (int, error) {
 	written := 0
 	for written < len(p) {
+		if time.Now().After(c.deadline) {
+			return written, errAdminTimeout
+		}
 		var n uint32
 		err := windows.WriteFile(c.handle, p[written:], &n, nil)
 		written += int(n)
@@ -303,4 +349,17 @@ func (c *pipeConn) drain() {
 			return
 		}
 	}
+}
+
+// AdminPipeTakenForReport is the state hook for Heartbeat.degraded (PR 5).
+var adminPipeTaken atomic.Bool
+
+func AdminPipeTakenForReport() bool { return adminPipeTaken.Load() }
+
+// queued rejects read-ahead: a client must wait for ready before sending data.
+func (c *pipeConn) queued() bool {
+	var available uint32
+	proc := windows.NewLazySystemDLL("kernel32.dll").NewProc("PeekNamedPipe")
+	ok, _, _ := proc.Call(uintptr(c.handle), 0, 0, 0, uintptr(unsafe.Pointer(&available)), 0)
+	return ok == 0 || available != 0
 }

@@ -429,3 +429,25 @@ func recordInstalledVersion(binary, ver string) error {
 	complete = true
 	return nil
 }
+
+// InstalledAgentSID reads only the installer's protected, trust-walked record.
+func InstalledAgentSID() (string, error) {
+	path, err := scmMachinePath()
+	if err != nil {
+		return "", err
+	}
+	machine, err := openSCMDirectory(path, windows.FILE_LIST_DIRECTORY, installOwnsSCMFile)
+	if err != nil {
+		return "", err
+	}
+	defer windows.CloseHandle(machine)
+	record, err := loadInstallRecord(machine)
+	if err != nil {
+		return "", err
+	}
+	sid, err := windows.StringToSid(record.Agent.SID)
+	if err != nil || sid == nil || !sid.IsValid() {
+		return "", errors.New("invalid installed agent SID")
+	}
+	return sid.String(), nil
+}

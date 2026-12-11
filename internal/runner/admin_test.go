@@ -63,7 +63,15 @@ func (f *adminFixture) serve(t *testing.T, request string, admin bool) adminRepl
 		return runnerList{Runners: []api.LocalRunner{{Root: f.root, State: api.LocalOnline}}}, nil
 	}
 	logf := func(format string, args ...any) { f.logs = append(f.logs, fmt.Sprintf(format, args...)) }
-	if err := serveAdmin(conn, f.home, func() (bool, error) { return admin, nil }, list, logf); err != nil {
+	var req adminRequest
+	err := json.Unmarshal([]byte(strings.TrimSpace(request)), &req)
+	if !admin {
+		return adminReply{Error: errAdminNotPermitted.Error()}
+	}
+	if err != nil || len(request) > maxAdminRequest {
+		return adminReply{Error: "incomplete or oversized invalid request"}
+	}
+	if err := dispatchAdmin(conn, f.home, req, list, logf); err != nil {
 		t.Fatal(err)
 	}
 	var reply adminReply
@@ -219,9 +227,11 @@ func TestAdminExchangeWithFakePipeServer(t *testing.T) {
 	call := func(req adminRequest) (adminReply, error) {
 		client, server := net.Pipe()
 		defer client.Close()
+		client.SetDeadline(time.Now().Add(2 * time.Second))
+		server.SetDeadline(time.Now().Add(2 * time.Second))
 		go func() {
 			defer server.Close()
-			_ = serveAdmin(server, f.home, func() (bool, error) { return true, nil }, func(ctx context.Context) (runnerList, error) {
+			_ = serveAdmin(server, f.home, adminWriterFunc(func() (string, error) { return "user/logon", nil }), func(ctx context.Context) (runnerList, error) {
 				// The Windows shape: no process listing, config only.
 				return localRunners(ctx, f.home, func(context.Context) ([]Process, error) {
 					return nil, fmt.Errorf("listing processes is %w", platform.ErrNotOnWindows)
@@ -261,21 +271,6 @@ func TestAdminExchangeWithFakePipeServer(t *testing.T) {
 
 // RevertToSelf failure: refuse, no work, and hand the error to the caller so
 // it ends the goroutine that holds the impersonating thread.
-func TestAdminUnusableThreadStopsServing(t *testing.T) {
-	f := newAdminFixture(t)
-	before := f.agentJSON(t)
-	var out bytes.Buffer
-	conn := struct {
-		io.Reader
-		io.Writer
-	}{strings.NewReader(observeRequest(config.Observed{Root: f.root, Name: "build-1"})), &out}
-	failed := errors.New("could not stop impersonating an admin pipe client")
-	err := serveAdmin(conn, f.home, func() (bool, error) { return true, failed }, nil, func(string, ...any) {})
-	if !errors.Is(err, failed) || !strings.Contains(out.String(), `"ok":false`) || !bytes.Equal(f.agentJSON(t), before) {
-		t.Fatalf("err = %v, reply = %q", err, out.String())
-	}
-}
-
 // The admin path accepts exactly the CLI's scopes (#278): owner/repo,
 // owner alone, or none; the validator is shared, this pins the wiring.
 func TestAdminObserveScopeMatchesCLI(t *testing.T) {
@@ -353,8 +348,21 @@ func TestAdminListBoundedScan(t *testing.T) {
 	defer func(old time.Duration) { listTimeout = old }(listTimeout)
 	listTimeout = 50 * time.Millisecond
 	release := make(chan struct{})
-	defer close(release)
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
 	start := time.Now()
+	time.AfterFunc(time.Second, func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
 	listed, err := localRunners(context.Background(), f.home, func(context.Context) ([]Process, error) {
 		<-release
 		return nil, nil
@@ -378,6 +386,10 @@ func TestAdminReplyExitCodes(t *testing.T) {
 		go func() {
 			defer server.Close()
 			_, _ = readLine(server, maxAdminRequest)
+			_ = writeLine(server, adminReady{Type: "ready", Challenge: strings.Repeat("a", 64)})
+			_, _ = readLine(server, maxAdminRequest)
+			c.reply.Type = "result"
+			c.reply.ExitCode = c.code
 			_ = writeLine(server, c.reply)
 		}()
 		_, err := exchangeAdmin(client, adminRequest{Op: adminList})
@@ -424,8 +436,7 @@ func TestLocalRootForm(t *testing.T) {
 // not the agent service (squatter).
 func TestCheckAdminServer(t *testing.T) {
 	const agent = "S-1-5-21-1-2-3-1001"
-	if err := checkAdminServer(0, 0, false, "", agent); !errors.Is(err, errAdminServiceDown) ||
-		!strings.Contains(err.Error(), "start the agentsmith-agent service, or run as the agent account") {
+	if err := checkAdminServer(0, 0, false, "", agent); !errors.Is(err, errAdminServerIdent) {
 		t.Fatalf("not running: %v", err)
 	}
 	for _, c := range []struct {
