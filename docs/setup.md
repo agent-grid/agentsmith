@@ -488,7 +488,7 @@ agentsmith join --check <server-url> [--allow-http]
 agentsmith mcp <dashboard-url> [--token-file F] [--allow-http] | mcp login <dashboard-url> [--allow-http]
 agentsmith agent [run]
 sudo agentsmith agent provision allow|deny OWNER|OWNER/REPO; agentsmith agent provision list
-agentsmith runner list [--json] | add … [--json] | remove NAME | observe ROOT --name NAME [--repo o/r] [--id N]
+agentsmith runner list [--json] | add … [--json] | remove NAME | unobserve ROOT | observe ROOT --name NAME [--repo o/r] [--id N]
 agentsmith service install|uninstall|status server|agent [--user USER]
 agentsmith status [--json]
 agentsmith doctor [--json]
@@ -514,6 +514,7 @@ agentsmith version [--features]
 | `runner add --repo o/r [--labels size-s] [--count N] [--token -]` | Downloads, verifies and registers a managed runner named `<os>-<arch>-<n>`, with GitHub's default labels. Refuses to run as root. |
 | `runner remove NAME [--token -] [--force]` | Stops, unregisters (with a removal token) and deletes a managed runner. Refuses while it is busy unless `--force`. |
 | `runner observe ROOT --name NAME [--repo o/r] [--id N]` | Names a runner the agent cannot identify on its own; `--id` is its GitHub runner id. |
+| `runner unobserve ROOT` | Removes one observe entry, leaving the runner and its files alone. Keep the entry while the runner's folder exists; remove the folder first. |
 | `service install\|uninstall\|status server\|agent [--user USER]` | Manages the launchd or systemd service. As root: a system service running as `USER`; otherwise a per-user service. |
 | `status` | Shows enrollment, dashboard reachability, the agent's state (`agent.state`) and runners. |
 | `doctor` | Checks install, service, server connectivity and credential, runners and GitHub reachability; prints a fix for each problem. Read-only. |

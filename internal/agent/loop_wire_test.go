@@ -1,12 +1,59 @@
 package agent
 
 import (
+	"encoding/json"
+	"net/http"
+	"reflect"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/runner"
 )
+
+func TestAdminPipeTakenHeartbeat(t *testing.T) {
+	srv := newFakeHandshakeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSONReply(w, 200, api.HeartbeatResponse{})
+	})
+	home := enrolledHandshakeHome(t, srv.URL)
+	ticks := 0
+	a := testLoop(t, home, &ticks)
+	taken := false
+	a.adminPipeTaken = func() bool { return taken }
+	now := time.Now()
+	for i, state := range []bool{false, true, true, false} {
+		taken = state
+		a.tick(t.Context(), now)
+		now = now.Add(time.Minute)
+		srv.mu.Lock()
+		bodies := srv.bodies["/api/agent/v1/heartbeat"]
+		if len(bodies) != i+1 {
+			srv.mu.Unlock()
+			t.Fatalf("heartbeat count %d, want %d", len(bodies), i+1)
+		}
+		body := bodies[i]
+		srv.mu.Unlock()
+		var got map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(body), &got); err != nil {
+			t.Fatal(err)
+		}
+		if state {
+			if string(got["degraded"]) != `["admin_pipe_taken"]` {
+				t.Fatalf("taken pipe report: %s", body)
+			}
+		} else if _, exists := got["degraded"]; exists {
+			t.Fatalf("healthy/recovered heartbeat retained degraded: %s", body)
+		}
+	}
+}
+
+func TestAdminPipeTakenPlatformDefault(t *testing.T) {
+	if runtime.GOOS != "windows" && runner.AdminPipeTakenForReport() {
+		t.Fatal("non-Windows platform reported an admin pipe")
+	}
+}
 
 func TestRunnerForWireSendsServiceIdentityExactlyOrNotAtAll(t *testing.T) {
 	service := func(name, hint string) runner.Local {
@@ -32,5 +79,26 @@ func TestRunnerForWireSendsServiceIdentityExactlyOrNotAtAll(t *testing.T) {
 		IdentitySource: api.RunnerIdentityConfig}}
 	if got := runnerForWire(config); len(got.Name) != 256 || got.IdentitySource != api.RunnerIdentityConfig {
 		t.Fatalf("a configured name is cut to 256 bytes: %d %q", len(got.Name), got.IdentitySource)
+	}
+}
+
+func TestFlaggedServiceHeartbeatWireIdentity(t *testing.T) {
+	for _, listening := range []bool{false, true} {
+		// Same service snapshot contract asserted by the runner package, passed
+		// through the heartbeat's actual bounds/identity conversion here.
+		local := runner.Local{Root: "\x00windows-observed:service:actions.runner.acme-web.odd", RunnerState: api.RunnerState{
+			RootHash: "aaaaaaaaaaaa", Name: "odd", IdentitySource: api.RunnerIdentityService, ServiceScopeHint: "acme-web", Listener: listening, Exposed: []string{api.ExposedUnknown}}}
+		data, err := json.Marshal(runnerForWire(local))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{"root_hash": "aaaaaaaaaaaa", "name": "odd", "identity_source": "service", "service_scope_hint": "acme-web", "listener": listening, "busy": false, "managed": false, "exposed": []any{"unknown"}}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("heartbeat runner JSON %s", data)
+		}
 	}
 }

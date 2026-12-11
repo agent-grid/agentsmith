@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -21,7 +22,7 @@ import (
 )
 
 func Main(args []string) error {
-	usage := cliutil.Usagef("usage: agentsmith runner list|observe|add|remove; run `agentsmith help`")
+	usage := cliutil.Usagef("usage: agentsmith runner list|observe|unobserve|add|remove; run `agentsmith help`")
 	if len(args) == 0 {
 		return usage
 	}
@@ -29,6 +30,8 @@ func Main(args []string) error {
 		fmt.Println("usage: agentsmith runner list [--json] | add --repo o/r [--labels size-s] [--count N] [--no-default-labels] [--token - | --token-file F] [--json]")
 		fmt.Println("       agentsmith runner remove NAME [--token - | --token-file F] [--force] | observe ROOT --name NAME [--repo o/r | --repo o] [--id N]")
 		fmt.Println("       observe: give --repo (owner/repo or owner) for the runner's jobs to be attributed to this machine; --id alone is not enough")
+		fmt.Println("       agentsmith runner unobserve ROOT")
+		fmt.Println("       unobserve: " + unobserveNotice)
 		return flag.ErrHelp
 	}
 	home, err := config.Home()
@@ -69,6 +72,8 @@ func Main(args []string) error {
 		return nil
 	case "observe":
 		return observe(home, args[1:])
+	case "unobserve":
+		return unobserve(home, args[1:])
 	case "add":
 		flags := quietFlags("runner add")
 		repo := flags.String("repo", "", "GitHub repository owner/repo")
@@ -180,7 +185,11 @@ func ToAPI(local []Local) []api.LocalRunner {
 	for _, r := range local {
 		state := r.RunnerState
 		state.Name, state.Scope = printable(state.Name), printable(state.Scope)
-		out = append(out, api.LocalRunner{RunnerState: state, State: localState(r), Root: r.Root})
+		root := r.Root
+		if !KnownRoot(root) {
+			root = ""
+		}
+		out = append(out, api.LocalRunner{RunnerState: state, State: localState(r), Root: root})
 	}
 	return out
 }
@@ -207,6 +216,43 @@ func splitLabels(raw string) []string {
 		}
 	}
 	return labels
+}
+
+const unobserveNotice = "removing the entry makes Agent Smith stop treating that folder as an observed runner and can reopen managed admission; remove the runner's folder first and keep the entry while the folder exists"
+
+func unobserve(home string, args []string) error {
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		fmt.Println("usage: agentsmith runner unobserve ROOT")
+		fmt.Println(unobserveNotice)
+		return flag.ErrHelp
+	}
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+		return cliutil.Usagef("usage: agentsmith runner unobserve ROOT")
+	}
+	root, err := filepath.Abs(args[0])
+	if err != nil {
+		return err
+	}
+	if err := validateObserveRoot("", root); err != nil {
+		return err
+	}
+	routed, err := adminRoute()
+	if err != nil {
+		return err
+	}
+	fmt.Println(unobserveNotice)
+	if routed {
+		reply, err := callAdminService(adminRequest{Op: adminUnobserve, Root: root})
+		if err == nil && reply.Removed != nil {
+			fmt.Printf("observe entry removed: name %q id %d\n", printable(reply.Removed.Name), reply.Removed.ID)
+		}
+		return err
+	}
+	removed, err := applyUnobserve(home, root)
+	if err == nil {
+		log.Printf("observe entry removed: name %q id %d", printable(removed.Name), removed.ID)
+	}
+	return err
 }
 
 func observe(home string, args []string) error {
@@ -291,7 +337,12 @@ func printTable(out io.Writer, local []Local, orders []string) {
 				kind = "managed (order)"
 			}
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", printable(name), printable(r.Scope), kind, state, printable(r.Root))
+		root := r.Root
+		if !KnownRoot(root) {
+			root = "(unknown root)"
+			kind = "observed (flagged)"
+		}
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", printable(name), printable(r.Scope), kind, state, printable(root))
 	}
 	_ = table.Flush()
 }

@@ -75,8 +75,10 @@ type ProvisionOrderRow struct {
 // ProvisionFact is what eligibility needs from a machine row beyond
 // MachineRow.
 type ProvisionFact struct {
-	Advertised bool     // the last heartbeat carried Heartbeat.provision
-	Allow      []string // its allowlist
+	AdmissionClosed string
+	Degraded        []string
+	Advertised      bool     // the last heartbeat carried Heartbeat.provision
+	Allow           []string // its allowlist
 	// Roles: the role labels it accepts per allow entry; nil when the agent
 	// predates role labels.
 	Roles    map[string][]string
@@ -108,7 +110,15 @@ func auditProvision(ctx context.Context, tx *sql.Tx, now time.Time, actor, actio
 	return err
 }
 
-func storeProvisionAllow(ctx context.Context, tx *sql.Tx, machineID string, now time.Time, c *api.ProvisionCapability) error {
+func storeProvisionAllow(ctx context.Context, tx *sql.Tx, machineID string, now time.Time, c *api.ProvisionCapability, degraded []string) error {
+	closed := ""
+	if c != nil {
+		closed = c.AdmissionClosed
+	}
+	d, err := json.Marshal(degraded)
+	if err != nil {
+		return err
+	}
 	var v, roles any // NULL
 	if c != nil {
 		allow := c.Allow
@@ -128,25 +138,26 @@ func storeProvisionAllow(ctx context.Context, tx *sql.Tx, machineID string, now 
 			roles = string(raw)
 		}
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE machines SET provision_allow_json = ?, provision_roles_json = ? WHERE id = ? AND last_seen_at = ?`, v, roles, machineID, Unix(now))
+	_, err = tx.ExecContext(ctx, `UPDATE machines SET provision_allow_json = ?, provision_roles_json = ?, admission_closed = ?, degraded_json = ? WHERE id = ? AND heartbeat_received_ns = ?`, v, roles, closed, string(d), machineID, now.UnixNano())
 	return err
 }
 
 // ProvisionFacts returns each live machine's provision facts.
 func (s *Store) ProvisionFacts(ctx context.Context) (map[string]ProvisionFact, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id, provision_allow_json, provision_roles_json, drain_desired FROM machines WHERE revoked_at IS NULL`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, provision_allow_json, provision_roles_json, drain_desired, admission_closed, degraded_json FROM machines WHERE revoked_at IS NULL`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := map[string]ProvisionFact{}
 	for rows.Next() {
-		var id, desired string
+		var id, desired, closed, degraded string
 		var allow, roles sql.NullString
-		if err := rows.Scan(&id, &allow, &roles, &desired); err != nil {
+		if err := rows.Scan(&id, &allow, &roles, &desired, &closed, &degraded); err != nil {
 			return nil, err
 		}
-		f := ProvisionFact{Draining: desired == "drain"}
+		f := ProvisionFact{Draining: desired == "drain", AdmissionClosed: closed}
+		_ = json.Unmarshal([]byte(degraded), &f.Degraded)
 		if allow.Valid {
 			f.Advertised = true
 			_ = json.Unmarshal([]byte(allow.String), &f.Allow)
@@ -706,7 +717,7 @@ func (s *Store) SetupFacts(ctx context.Context, watched []string) (SetupFacts, e
 		return f, err
 	}
 	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM machines WHERE revoked_at IS NULL
-		AND provision_allow_json IS NOT NULL AND provision_allow_json <> '[]'`).Scan(&n); err != nil {
+		AND lower(os) <> 'windows' AND admission_closed = '' AND provision_allow_json IS NOT NULL AND provision_allow_json <> '[]'`).Scan(&n); err != nil {
 		return f, err
 	}
 	f.ProvisionAllowed = n > 0
