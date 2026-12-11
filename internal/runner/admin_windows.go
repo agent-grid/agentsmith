@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -82,7 +83,7 @@ func callAdminService(req adminRequest) (adminReply, error) {
 	if err := checkAdminServer(serverPID, servicePID, running, serverUser, agentUser); err != nil {
 		return adminReply{}, errAdminServerIdent
 	}
-	mode := uint32(windows.PIPE_READMODE_BYTE | windows.PIPE_NOWAIT)
+	mode := uint32(windows.PIPE_READMODE_MESSAGE | windows.PIPE_NOWAIT)
 	if err := windows.SetNamedPipeHandleState(pipe, &mode, nil, nil); err != nil {
 		return adminReply{}, err
 	}
@@ -194,7 +195,7 @@ func createAdminPipe(sa *windows.SecurityAttributes) (windows.Handle, error) {
 		return 0, err
 	}
 	return windows.CreateNamedPipe(name, windows.PIPE_ACCESS_DUPLEX|windows.FILE_FLAG_FIRST_PIPE_INSTANCE,
-		windows.PIPE_TYPE_BYTE|windows.PIPE_NOWAIT|windows.PIPE_REJECT_REMOTE_CLIENTS, 1, maxAdminReply, maxAdminRequest, 0, sa)
+		windows.PIPE_TYPE_MESSAGE|windows.PIPE_READMODE_MESSAGE|windows.PIPE_NOWAIT|windows.PIPE_REJECT_REMOTE_CLIENTS, 1, maxAdminReply, maxAdminRequest, 0, sa)
 }
 
 func waitAdminClient(ctx context.Context, pipe windows.Handle) error {
@@ -298,6 +299,8 @@ func (c *pipeConn) Read(p []byte) (int, error) {
 		var n uint32
 		err := windows.ReadFile(c.handle, p, &n, nil)
 		switch {
+		case errors.Is(err, windows.ERROR_MORE_DATA):
+			return 0, errAdminTooLarge
 		case n > 0:
 			return int(n), nil
 		case errors.Is(err, windows.ERROR_BROKEN_PIPE), errors.Is(err, windows.ERROR_PIPE_NOT_CONNECTED):
@@ -362,4 +365,18 @@ func (c *pipeConn) queued() bool {
 	proc := windows.NewLazySystemDLL("kernel32.dll").NewProc("PeekNamedPipe")
 	ok, _, _ := proc.Call(uintptr(c.handle), 0, 0, 0, uintptr(unsafe.Pointer(&available)), 0)
 	return ok == 0 || available != 0
+}
+
+// Each frame is exactly one pipe message. Never concatenate messages before
+// checking their writer: impersonation identifies only the last one read.
+func (c *pipeConn) readAdminFrame(limit int) ([]byte, error) {
+	buf := make([]byte, limit+1)
+	n, err := c.Read(buf)
+	if err != nil {
+		return nil, err
+	}
+	if n == 0 || n > limit || buf[n-1] != '\n' || bytes.IndexByte(buf[:n-1], '\n') >= 0 {
+		return nil, errAdminTooLarge
+	}
+	return buf[:n-1], nil
 }

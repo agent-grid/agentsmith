@@ -192,6 +192,9 @@ func writeLine(w io.Writer, v any) error {
 // readLine reads up to the first newline, refusing more than limit bytes.
 // EOF or a read error before the newline is an incomplete request.
 func readLine(r io.Reader, limit int) ([]byte, error) {
+	if framed, ok := r.(interface{ readAdminFrame(int) ([]byte, error) }); ok {
+		return framed.readAdminFrame(limit)
+	}
 	var buf []byte
 	chunk := make([]byte, 1)
 	for {
