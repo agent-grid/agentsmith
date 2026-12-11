@@ -565,6 +565,8 @@ On Windows an elevated prompt cannot write the agent's state. From an elevated P
 & "$env:ProgramFiles\agentsmith\agentsmith.exe" runner observe C:\runners\build-1-release --name build-1-release --repo acme/web --id 1234
 # [admin] an organization runner: --repo with the owner alone (needed for job attribution)
 & "$env:ProgramFiles\agentsmith\agentsmith.exe" runner observe C:\runners\build-2 --name build-2 --repo acme
+# [admin] keep the entry while its runner's folder exists; remove the folder first
+& "$env:ProgramFiles\agentsmith\agentsmith.exe" runner unobserve C:\runners\build-2
 # [admin] read-only, answered by the agent service
 & "$env:ProgramFiles\agentsmith\agentsmith.exe" runner list
 ```
@@ -573,6 +575,8 @@ On Windows an elevated prompt cannot write the agent's state. From an elevated P
 - The agent never starts, stops or changes the observed runner.
 - If the runner scan fails, `runner list` adds `runner process discovery failed or is unavailable; runners listed from agent.json only`.
 - Service stopped: `start the agentsmith-agent service, or run as the agent account`. A non-elevated account other than the agent account is refused.
+
+To remove one entry, run `agentsmith runner unobserve ROOT` as the agent account on macOS or Linux, or from elevated PowerShell on Windows. It matches roots like `observe` and removes only that entry, leaving the runner and its directory alone. A managed root is refused: use `runner remove` for managed runners. No match exits 1. Before acting (and in `--help`), the command says that removing the entry can reopen managed admission (not yet built: #227); remove the runner's folder first and keep the entry while the folder exists. There is no prompt.
 
 ## 🧪&nbsp;7. Prove that a job runs on it [admin]
 

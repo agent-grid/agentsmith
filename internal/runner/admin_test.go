@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -93,7 +94,7 @@ func TestAdminObserveWritesAgentState(t *testing.T) {
 		t.Fatalf("observe entries = %+v, %v", cfg.Observe, err)
 	}
 	after, err := os.Stat(filepath.Join(f.home, "agent.json"))
-	if err != nil || after.Mode().Perm() != 0600 || !sameOwner(before, after) {
+	if err != nil || (runtime.GOOS != "windows" && after.Mode().Perm() != 0600) || !sameOwner(before, after) {
 		t.Fatal("agent.json lost its private mode or owner")
 	}
 	if len(f.logs) != 2 || f.logs[1] != `observe entry added via admin request: name "build-1-release" id 1235` {
@@ -370,7 +371,7 @@ func TestAdminReplyExitCodes(t *testing.T) {
 		reply adminReply
 		code  int
 	}{
-		{adminReply{Error: "observe ROOT must be an absolute, clean path", Usage: true}, cliutil.Usage},
+		{adminReply{Error: "runner ROOT must be an absolute, clean path", Usage: true}, cliutil.Usage},
 		{adminReply{Error: errAdminNotPermitted.Error()}, cliutil.Failure},
 		{adminReply{Error: "the agent could not list its runners"}, cliutil.Failure},
 	} {
