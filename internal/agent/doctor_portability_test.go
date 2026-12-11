@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -18,6 +19,12 @@ func TestDoctorReportsUnsupportedDiscovery(t *testing.T) {
 	}}
 	var out checks
 	d.checkRunners(t.Context(), &out, config.Config{})
+	if runtime.GOOS == "windows" {
+		if len(out) != 1 || out[0].Name != "runners.discovery" || out[0].Status != api.CheckFail || out[0].Message != "runner discovery is unavailable" || out[0].Fix == "" {
+			t.Fatalf("unexpected Windows diagnostic: %+v", out)
+		}
+		return
+	}
 	if len(out) != 1 || out[0].Name != "runners.discovery" || out[0].Status != api.CheckFail ||
 		!strings.Contains(out[0].Message, "not supported on Windows") || out[0].Fix != "" {
 		t.Fatalf("unexpected discovery diagnostic: %+v", out)

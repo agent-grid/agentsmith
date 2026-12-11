@@ -138,7 +138,7 @@ func TestDoctorOversizedResult(t *testing.T) {
 		checks := make([]api.DoctorCheck, maxDoctorChecks)
 		for i := range checks {
 			text := strings.Repeat(`"`, 1024)
-			checks[i] = api.DoctorCheck{Name: text, Status: api.CheckWarn, Message: text, Fix: text}
+			checks[i] = api.DoctorCheck{Name: "runner:" + text, Status: api.CheckWarn, Message: text, Fix: text}
 		}
 		return api.DoctorReport{Checks: checks}
 	}

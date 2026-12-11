@@ -357,7 +357,7 @@ $exe = Join-Path $env:ProgramFiles 'agentsmith\agentsmith.exe'
 
 ### Diagnose a Windows agent
 
-Run `agentsmith doctor` or `agentsmith doctor --json` from a local elevated prompt. The CLI checks the binary, service and GitHub connection; the agent service checks its protected config, server credential and runners over the admin pipe. These service-side checks send no heartbeat and change no runner or admission state. A failed check, including unavailable or refused pipe access, exits 6 without an elevated read of the agent home. A remote network logon cannot use the admin pipe; run the command on the machine itself.
+Run `agentsmith doctor` or `agentsmith doctor --json` from a local elevated prompt. The CLI checks the binary, service and GitHub connection; the agent service checks its protected config, server credential and runners over the admin pipe. These service-side checks send no heartbeat and change no runner or admission state. Diagnostics can show the server URL, machine ID, home path and runner roots, never credentials. Guidance for the remote checks is fixed text supplied by the CLI. A timed-out check can keep the single worker occupied until it finishes or the agent service restarts. A failed check, including unavailable or refused pipe access, exits 6 without an elevated read of the agent home. A remote network logon cannot use the admin pipe; run the command on the machine itself.
 
 ### Uninstall on Windows
 
