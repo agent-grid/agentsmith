@@ -175,7 +175,10 @@ func snapshot(home string, cfg config.Config, processes []Process, inspectObserv
 				continue
 			}
 			local.Listener = true
-			listeners[process.PID] = local
+			// PID-less service sightings describe state only; nothing may rely on listeners[0].
+			if process.PID != 0 {
+				listeners[process.PID] = local
+			}
 		}
 	}
 	for _, process := range processes {

@@ -247,7 +247,7 @@ func TestWindowsFlaggedSightings(t *testing.T) {
 		{"unreadable listener", []windowsProcess{{pid: 30, image: "Runner.Listener.exe", created: 30}}, nil, true},
 		{"outside bin listener", []windowsProcess{{pid: 30, image: "Runner.Listener.exe", imageRead: true, created: 30}}, nil, true},
 		{"stopped odd service", nil, []windowsRunnerService{{name: "actions.runner.acme-web.odd"}}, false},
-		{"running odd service", []windowsProcess{{pid: 30, image: runnerServiceImage, created: 30}}, []windowsRunnerService{{name: "actions.runner.acme-web.odd", pid: 30}}, true},
+		{"running odd service", []windowsProcess{{pid: 30, image: runnerServiceImage, created: 30}}, []windowsRunnerService{{name: "actions.runner.acme-web.odd", pid: 30, queriedAt: 100}}, true},
 		{"pending service", nil, []windowsRunnerService{{name: "actions.runner.acme-web.odd", active: true}}, true},
 		{"denied service", nil, []windowsRunnerService{{name: "actions.runner.acme-web.odd", restricted: true}}, true},
 		{"unlisted host", []windowsProcess{{pid: 30, image: "RunnerService.exe", created: 30}}, nil, true},
@@ -261,7 +261,9 @@ func TestWindowsFlaggedSightings(t *testing.T) {
 			for tick := 0; tick < 2; tick++ {
 				table := []windowsProcess{{pid: 10, root: observed, image: "Runner.Listener.exe", created: 10}, {pid: 20, root: managed, image: "Runner.Listener.exe", created: 20}}
 				for _, p := range tc.processes {
-					p.pid += tick
+					if tc.name != "running odd service" {
+						p.pid += tick
+					}
 					p.created += int64(tick)
 					table = append(table, p)
 				}
@@ -276,9 +278,6 @@ func TestWindowsFlaggedSightings(t *testing.T) {
 					return nil
 				})
 				wantCount := 3
-				if tc.name == "running odd service" {
-					wantCount++
-				}
 				if len(got) != wantCount {
 					t.Fatalf("got %d runners", len(got))
 				}
@@ -365,7 +364,7 @@ func TestWindowsOddImageDoesNotBorrowServiceRoot(t *testing.T) {
 	}
 }
 
-func TestWindowsFlaggedServiceWireIdentity(t *testing.T) {
+func TestWindowsFlaggedServiceSnapshotIdentity(t *testing.T) {
 	var previous string
 	for _, state := range []windowsRunnerService{
 		{name: "actions.runner.acme-web.odd"},
@@ -460,5 +459,38 @@ func TestWindowsDuplicateServicePIDCannotIdentifyListener(t *testing.T) {
 	}
 	if hosts != 1 || listeners != 1 {
 		t.Fatal("ambiguous sightings were not flagged")
+	}
+}
+
+func TestWindowsRootlessServiceAssociation(t *testing.T) {
+	service := windowsRunnerService{name: "actions.runner.acme-web.odd", pid: 30, queriedAt: 100}
+	host := windowsProcess{pid: 30, image: runnerServiceImage, created: 30}
+	child := windowsProcess{pid: 31, ppid: 30, image: "Runner.Listener.exe", created: 40}
+	for _, tc := range []struct {
+		name     string
+		services []windowsRunnerService
+		table    []windowsProcess
+		count    int
+	}{
+		{"stopped", []windowsRunnerService{{name: service.name}}, nil, 1},
+		{"verified host", []windowsRunnerService{service}, []windowsProcess{host}, 1},
+		{"unreadable child", []windowsRunnerService{service}, []windowsProcess{host, child}, 1},
+		{"wrong PID", []windowsRunnerService{service}, []windowsProcess{{pid: 32, image: runnerServiceImage, created: 30}}, 2},
+		{"reused PID", []windowsRunnerService{service}, []windowsProcess{{pid: 30, image: runnerServiceImage, created: 101}}, 2},
+		{"two services", []windowsRunnerService{service, {name: "actions.runner.acme-web.other", pid: 50, queriedAt: 100}}, []windowsProcess{host, child, {pid: 50, image: runnerServiceImage, created: 20}, {pid: 51, ppid: 50, image: "Runner.Listener.exe", created: 40}}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scan := matchWindowsRunners(tc.table, tc.services)
+			got := Snapshot(t.TempDir(), config.Config{}, scan.Processes)
+			if scan.Incomplete || len(got) != tc.count {
+				t.Fatalf("expected %d rows on complete scan, got %+v", tc.count, got)
+			}
+			if tc.count == 1 && (got[0].Name != "odd" || len(got[0].Exposed) != 1) {
+				t.Fatal("lost flagged service identity")
+			}
+			if tc.name == "unreadable child" && !got[0].Listener {
+				t.Fatal("child not attributed")
+			}
+		})
 	}
 }

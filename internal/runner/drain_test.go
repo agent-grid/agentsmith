@@ -1228,3 +1228,26 @@ func TestDrainFlaggedWindowsSightingsAreNeverOurs(t *testing.T) {
 		})
 	}
 }
+
+// Empty roots also arrive through local API conversion. This must detect the
+// old empty-root readiness guards even though discovery now uses NUL markers.
+func TestDrainFlaggedEmptyRootDoesNotHoldReadiness(t *testing.T) {
+	f := newDrainFixture(t)
+	f.drain(100)
+	cfg, err := config.Load(f.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 9; i++ {
+		local := []Local{{RunnerState: api.RunnerState{RootHash: "aaaaaaaaaaaa", Listener: true, Exposed: []string{api.ExposedUnknown}}}}
+		scan := Scan{windowsVisible: true, Processes: []Process{{PID: 9000}}}
+		result := f.d.Tick(t.Context(), f.now, f.home, cfg, scan, local, true)
+		if i >= 7 && result.State != api.ReportDrained {
+			t.Fatalf("empty-root observed runner held drain: %s", result.State)
+		}
+		if len(f.signals) != 0 {
+			t.Fatal("observed runner signalled")
+		}
+		f.now = f.now.Add(10 * time.Second)
+	}
+}
