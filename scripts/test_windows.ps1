@@ -307,7 +307,11 @@ function Invoke-WindowsTests([hashtable]$Config) {
             if (-not $directory.PSIsContainer -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'invalid_context' }
             $entry.inventory_command = '[' + $entry.artifact + '] -test.list=^Test'
             $list = Invoke-BoundedTest $file.FullName '-test.list=^Test' ([Math]::Min(30, $Config.TimeoutSec)) @{} $directory.FullName
-            if ($list.exit -ne 0) { $entry.native_exit = $list.exit; $result.exit = $list.exit; throw 'inventory_failed' }
+            if ($list.exit -ne 0) {
+                $entry.native_exit = $(if ($list.ContainsKey('native_exit')) { $list.native_exit } else { $list.exit })
+                $result.exit = $list.exit
+                throw 'inventory_failed'
+            }
             $names = @($list.text -split '\r?\n' | Where-Object { $_ -match '\ATest[A-Za-z0-9_]+\z' })
             if (-not $names.Count) { throw 'no_tests' }
             $required = @($Config.RequireTest | Where-Object { $_ -cin $names })

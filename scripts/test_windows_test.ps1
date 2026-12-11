@@ -23,10 +23,14 @@ try {
         LockOwner = 'PR 399'; TimeoutSec = 5; RequireTest = @(); TestEnvironment = @{} }
     $script:names = "TestOrdinary`nTestWindowsJobToken`n"
     $script:output = "=== RUN   TestOrdinary`n--- PASS: TestOrdinary (0.01s)`nPASS`n"
-    $script:nativeExit = 0; $script:inventoryExit = 0; $script:nativeReason = ''; $script:commands = @()
+    $script:nativeExit = 0; $script:inventoryExit = 0; $script:inventoryNativeExit = $null; $script:nativeReason = ''; $script:commands = @()
     function Invoke-BoundedTest($File, $Arguments, $Seconds, $Environment, $Directory) {
         $script:commands += @{ args = $Arguments; environment = $Environment; directory = $Directory }
-        if ($Arguments -like '-test.list=*') { return @{ exit = $script:inventoryExit; reason = ''; text = $script:names } }
+        if ($Arguments -like '-test.list=*') {
+            $r = @{ exit = $script:inventoryExit; reason = ''; text = $script:names }
+            if ($null -ne $script:inventoryNativeExit) { $r.native_exit = $script:inventoryNativeExit }
+            return $r
+        }
         return @{ exit = $script:nativeExit; reason = $script:nativeReason; text = $script:output }
     }
     $r = Invoke-WindowsTests $config
@@ -68,6 +72,10 @@ try {
     $script:inventoryExit = 124
     $r = Invoke-WindowsTests $config
     Assert ($r.exit -eq 124 -and $r.artifacts[0].native_exit -eq 124) 'inventory timeout passed'
+    $script:inventoryNativeExit = 0
+    $r = Invoke-WindowsTests $config
+    Assert ($r.exit -eq 124 -and $r.artifacts[0].native_exit -eq 0) 'inventory lost exited root status on descendant timeout'
+    $script:inventoryNativeExit = $null
     $script:inventoryExit = 0
     $script:nativeExit = 0; $script:nativeReason = ''
     $r = Invoke-WindowsTests $config
