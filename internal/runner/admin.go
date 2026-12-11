@@ -26,7 +26,7 @@ import (
 
 const (
 	maxAdminRequest = 64 << 10
-	maxAdminReply   = 1 << 20
+	maxAdminReply   = 64 << 10
 	adminObserve    = "observe"
 	adminList       = "list"
 )
@@ -145,7 +145,9 @@ func dispatchAdmin(conn io.ReadWriter, home string, req adminRequest, list func(
 				r.ExitCode = 2
 			}
 		}
-		_ = writeLine(conn, r)
+		if err := writeLine(conn, r); err != nil {
+			_ = writeLine(conn, adminReply{Type: "result", ExitCode: 1, Error: "the agent could not return the result"})
+		}
 	}
 	switch {
 	case req.Op == adminObserve && req.Observe != nil:
@@ -184,6 +186,9 @@ func writeLine(w io.Writer, v any) error {
 	data, err := json.Marshal(v)
 	if err != nil {
 		return err
+	}
+	if len(data) >= maxAdminReply {
+		return errAdminTooLarge
 	}
 	_, err = w.Write(append(data, '\n'))
 	return err
