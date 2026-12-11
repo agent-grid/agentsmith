@@ -30,6 +30,7 @@ const (
 	adminObserve    = "observe"
 	adminList       = "list"
 	adminUnobserve  = "unobserve"
+	adminDoctor     = "doctor"
 )
 
 type adminRequest struct {
@@ -49,6 +50,7 @@ type adminReply struct {
 	ExitCode int               `json:"exit_code"`
 	OK       bool              `json:"ok"`
 	Removed  *adminRemoved     `json:"removed,omitempty"`
+	Doctor   *api.DoctorReport `json:"doctor,omitempty"`
 	Error    string            `json:"error,omitempty"`
 	Runners  []api.LocalRunner `json:"runners,omitempty"`
 	// NoDiscovery: the list comes from agent.json alone (no process data).
@@ -207,7 +209,7 @@ func applyUnobserve(home, root string) (config.Observed, error) {
 }
 
 // dispatchAdmin runs only after the protocol has authenticated the operation writer.
-func dispatchAdmin(conn io.ReadWriter, home string, req adminRequest, list func(context.Context) (runnerList, error), logf func(string, ...any)) error {
+func dispatchAdmin(conn io.ReadWriter, home string, req adminRequest, list func(context.Context) (runnerList, error), logf func(string, ...any), doctor ...AdminDoctor) error {
 	reply := func(r adminReply) {
 		r.Type = "result"
 		if !r.OK {
@@ -221,6 +223,19 @@ func dispatchAdmin(conn io.ReadWriter, home string, req adminRequest, list func(
 		}
 	}
 	switch {
+	case req.Op == adminDoctor && req.Observe == nil && req.Root == "":
+		if len(doctor) != 1 || doctor[0] == nil {
+			reply(adminReply{Error: "agent doctor checks are unavailable"})
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		report, err := runAdminDoctor(ctx, home, doctor[0])
+		if err != nil {
+			reply(adminReply{Error: err.Error()})
+			return nil
+		}
+		reply(adminReply{OK: true, Doctor: &report})
 	case req.Op == adminObserve && req.Observe != nil && req.Root == "":
 		if err := applyObserve(home, *req.Observe); err != nil {
 			usage := cliutil.Code(err) == cliutil.Usage

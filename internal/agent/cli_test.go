@@ -520,8 +520,8 @@ func TestWindowsJoinHelp(t *testing.T) {
 	}
 }
 
-// Fix lines are shell commands: process-derived paths are quoted, and a
-// managed runner is named by its configured name, not by its .runner file.
+// Unix commands quote process-derived paths and use the configured runner
+// name. Windows guidance is fixed and contains neither state-derived value.
 func TestDoctorFixesAreShellSafe(t *testing.T) {
 	srv := fakeServer(t, http.StatusOK, http.StatusOK, nil)
 	home := enrolledHome(t, srv.URL)
@@ -541,6 +541,9 @@ func TestDoctorFixesAreShellSafe(t *testing.T) {
 		t.Fatal(err)
 	}
 	observed := "/srv/other user/$(touch pwned)/actions-runner"
+	if runtime.GOOS == "windows" {
+		observed = filepath.Join(t.TempDir(), "other user", "$(TEST)", "actions-runner")
+	}
 	d := fakeDoctor(t, home)
 	d.list = func(context.Context) ([]runner.Process, error) {
 		return []runner.Process{{PID: 300, Root: observed}}, nil
@@ -555,11 +558,23 @@ func TestDoctorFixesAreShellSafe(t *testing.T) {
 			observedFix = c.Fix
 		}
 	}
-	if managedFix != "finish it: agentsmith runner remove build-1-aaaa" {
-		t.Errorf("managed fix = %q", managedFix)
-	}
-	if !strings.Contains(observedFix, "runner observe '"+observed+"' --name") {
-		t.Errorf("observed fix not quoted: %q", observedFix)
+	if runtime.GOOS == "windows" {
+		const guidance = "inspect runner services and processes on this machine; use agentsmith runner list for details"
+		if managedFix != guidance || observedFix != guidance {
+			t.Errorf("Windows guidance: managed=%q observed=%q", managedFix, observedFix)
+		}
+		for _, c := range report.Checks {
+			if strings.Contains(c.Fix, observed) || strings.Contains(c.Fix, root) || strings.Contains(c.Fix, "build-1-aaaa") {
+				t.Errorf("%s fix contains state-derived arguments: %q", c.Name, c.Fix)
+			}
+		}
+	} else {
+		if managedFix != "finish it: agentsmith runner remove build-1-aaaa" {
+			t.Errorf("managed fix = %q", managedFix)
+		}
+		if !strings.Contains(observedFix, "runner observe '"+observed+"' --name") {
+			t.Errorf("observed fix not quoted: %q", observedFix)
+		}
 	}
 	for _, c := range report.Checks {
 		if strings.Contains(c.Fix, "x; touch pwned") {
