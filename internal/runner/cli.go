@@ -185,7 +185,11 @@ func ToAPI(local []Local) []api.LocalRunner {
 	for _, r := range local {
 		state := r.RunnerState
 		state.Name, state.Scope = printable(state.Name), printable(state.Scope)
-		out = append(out, api.LocalRunner{RunnerState: state, State: localState(r), Root: r.Root})
+		root := r.Root
+		if !KnownRoot(root) {
+			root = ""
+		}
+		out = append(out, api.LocalRunner{RunnerState: state, State: localState(r), Root: root})
 	}
 	return out
 }
@@ -333,7 +337,12 @@ func printTable(out io.Writer, local []Local, orders []string) {
 				kind = "managed (order)"
 			}
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", printable(name), printable(r.Scope), kind, state, printable(r.Root))
+		root := r.Root
+		if !KnownRoot(root) {
+			root = "(unknown root)"
+			kind = "observed (flagged)"
+		}
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", printable(name), printable(r.Scope), kind, state, printable(root))
 	}
 	_ = table.Flush()
 }

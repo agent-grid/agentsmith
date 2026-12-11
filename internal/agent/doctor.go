@@ -334,6 +334,11 @@ func (d doctor) checkRunners(ctx context.Context, out *checks, cfg config.Config
 // observedRunner reports a runner the agent did not create. Never touches it.
 func (d doctor) observedRunner(out *checks, check string, r runner.Local) {
 	state := runner.ToAPI([]runner.Local{r})[0].State
+	if !runner.KnownRoot(r.Root) {
+		out.add(check, api.CheckWarn, "flagged observed runner (read-only), "+state+", root unknown",
+			"inspect runner services and processes on this machine; restore a readable runner image path or service configuration")
+		return
+	}
 	if r.Name == "" {
 		out.add(check, api.CheckWarn, "observed (read-only), "+state+", name unknown",
 			"map it: agentsmith runner observe "+cliutil.ShellQuote(r.Root)+" --name NAME [--repo owner/repo]")

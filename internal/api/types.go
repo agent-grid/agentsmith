@@ -170,6 +170,7 @@ const (
 
 // Heartbeat is POSTed every 10 s with Authorization: Bearer asa_….
 type Heartbeat struct {
+	Degraded        []string      `json:"degraded,omitempty"`
 	ProtocolVersion int           `json:"protocol_version"` // frozen: top-level integer in every request body
 	SentAt          time.Time     `json:"sent_at"`          // a runner snapshot older than the stored one is ignored
 	Host            Host          `json:"host"`
@@ -208,6 +209,7 @@ type HeartbeatResponse struct {
 
 // ProvisionCapability is Heartbeat.provision (SPEC.md §3.5).
 type ProvisionCapability struct {
+	AdmissionClosed string `json:"admission_closed,omitempty"`
 	// Allow is the machine's allowlist, "owner" or "owner/repo", as read
 	// from the root-owned file. The server sends an order only for a repo
 	// it names; the agent checks again.
@@ -944,7 +946,9 @@ const (
 // RunnerOrders is a machine's consent to runner orders (Machine.runner_orders).
 // The consent stays an on-machine root command; the dashboard only shows it.
 type RunnerOrders struct {
-	State string `json:"state"` // RunnerOrders*
+	AdmissionClosed string   `json:"admission_closed,omitempty"`
+	Degraded        []string `json:"degraded,omitempty"`
+	State           string   `json:"state"` // RunnerOrders*
 	// Allow: the allowlist entries and the role labels each accepts.
 	Allow []RunnerOrderEntry `json:"allow"`
 	// AllowCommand: sudo agentsmith agent provision allow OWNER/REPO
