@@ -350,7 +350,16 @@ func TestAdminListBoundedScan(t *testing.T) {
 	release := make(chan struct{})
 	var once sync.Once
 	releaseScan := func() { once.Do(func() { close(release) }) }
-	defer releaseScan()
+	defer func() {
+		releaseScan()
+		until := time.Now().Add(time.Second)
+		for len(scanSlot) != 0 && time.Now().Before(until) {
+			time.Sleep(time.Millisecond)
+		}
+		if len(scanSlot) != 0 {
+			t.Error("scan failed to release its slot")
+		}
+	}()
 	start := time.Now()
 	timer := time.AfterFunc(time.Second, releaseScan)
 	defer timer.Stop()
