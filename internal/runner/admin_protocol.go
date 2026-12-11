@@ -72,47 +72,47 @@ func decodeAdmin(line []byte, dst any) error {
 func serveAdmin(conn io.ReadWriter, home string, writer adminWriter, list func(context.Context) (runnerList, error), logf func(string, ...any)) error {
 	line, err := readLine(conn, maxAdminRequest)
 	if err != nil {
-		return nil
+		return errAdminDrop
 	}
 	identity, err := writer.Check()
 	if err != nil {
 		return err
 	}
 	if identity == "" {
-		return nil
+		return errAdminDrop
 	}
 	var hello adminHello
 	if decodeAdmin(line, &hello) != nil || hello.Type != "hello" {
-		return nil
+		return errAdminDrop
 	}
 	if q, ok := conn.(interface{ queued() bool }); ok && q.queued() {
-		return nil
+		return errAdminDrop
 	}
 	var nonce [32]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
-		return nil
+		return errAdminDrop
 	}
 	challenge := hex.EncodeToString(nonce[:])
 	if writeLine(conn, adminReady{Type: "ready", Challenge: challenge}) != nil {
-		return nil
+		return errAdminDrop
 	}
 	line, err = readLine(conn, maxAdminRequest)
 	if err != nil {
-		return nil
+		return errAdminDrop
 	}
 	next, err := writer.Check()
 	if err != nil {
 		return err
 	}
 	if next != identity {
-		return nil
+		return errAdminDrop
 	}
 	var req adminRequest
 	if decodeAdmin(line, &req) != nil || req.Challenge != challenge {
-		return nil
+		return errAdminDrop
 	}
 	if q, ok := conn.(interface{ queued() bool }); ok && q.queued() {
-		return nil
+		return errAdminDrop
 	}
 	// There is no receive loop: this consumes the connection's only challenge.
 	return dispatchAdmin(conn, home, req, list, logf)
@@ -223,3 +223,5 @@ func (w checkedAdminWriter) Check() (string, error) {
 	}
 	return identity, nil
 }
+
+var errAdminDrop = errors.New("admin session dropped")

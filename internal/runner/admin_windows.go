@@ -149,11 +149,19 @@ func ServeAdminPipe(ctx context.Context) error {
 	}
 	sa := &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
 	var pipe windows.Handle
-	for logged := false; ; logged = true {
+	for {
 		if pipe, err = createAdminPipe(sa); err == nil {
+			if adminPipeTaken.Swap(false) {
+				log.Print("admin pipe name is available; serving")
+			}
 			break
 		}
-		if !logged {
+		if !errors.Is(err, windows.ERROR_ACCESS_DENIED) && !errors.Is(err, windows.ERROR_PIPE_BUSY) {
+			var code windows.Errno
+			errors.As(err, &code)
+			return adminStop(ctx, uintptr(code))
+		}
+		if !adminPipeTaken.Swap(true) {
 			// FILE_FLAG_FIRST_PIPE_INSTANCE: someone else holds the name.
 			log.Print("admin pipe name is taken by another process; retrying every 10 s")
 		}
@@ -176,6 +184,11 @@ func ServeAdminPipe(ctx context.Context) error {
 		conn := &pipeConn{handle: pipe, deadline: time.Now().Add(adminConnTimeout)}
 		runtime.LockOSThread()
 		if err := serveAdmin(conn, home, checkedAdminWriter{windowsAdminWriter{pipe: pipe}}, list, log.Printf); err != nil {
+			if errors.Is(err, errAdminDrop) {
+				runtime.UnlockOSThread()
+				windows.DisconnectNamedPipe(pipe)
+				continue
+			}
 			// This thread may still carry the client's token. Returning
 			// ends the goroutine with the thread locked, so Go discards
 			// it; the service starts a fresh server goroutine.

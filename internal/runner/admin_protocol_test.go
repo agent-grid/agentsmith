@@ -102,7 +102,7 @@ func TestProtocolRejectsPipeline(t *testing.T) {
 	conn := &queuedAdminConn{}
 	_ = writeLine(conn, adminHello{Type: "hello"})
 	err := serveAdmin(conn, "", adminWriterFunc(func() (string, error) { return "user/logon", nil }), nil, func(string, ...any) {})
-	if err != nil || conn.Len() != 0 {
+	if !errors.Is(err, errAdminDrop) || conn.Len() != 0 {
 		t.Fatal("pipelined client received ready", err)
 	}
 }
