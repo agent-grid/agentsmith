@@ -34,7 +34,7 @@ const box = (cmd, opts) => (checked(cmd) ? kit.commandBox({ ...opts, text: cmd }
 
 // The Machines row shows the full watch-only state and summarizes enabled entries.
 export function ordersShort(o) {
-  if (o?.admission_closed) return admissionWords(o.admission_closed);
+  if (o?.admission_closed) return admissionWords(o.admission_closed, 'short');
   if (!o) return '';
   if (o.state !== 'on') return ordersWords(o);
   const n = (o.allow || []).length;
@@ -156,4 +156,11 @@ export function consentLines(g, max = 2) {
     if (link) lines.push(link);
   }
   return lines;
+}
+
+// A pipe refusal already names the cause; the warning carries only the fix.
+export function degradedWords(o) {
+  if (!(o?.degraded || []).length) return '';
+  const pipe = ['admin_pipe_taken', 'runners_pipe_taken'].includes(o.admission_closed);
+  return (pipe ? 'Degraded: ' : 'Degraded: a control pipe is taken by another process; ') + "stop the runner host's jobs, or reboot";
 }

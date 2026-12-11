@@ -43,9 +43,9 @@ const placeholderAllow = "sudo agentsmith agent provision allow OWNER/REPO --lab
 // command adds ("" for the <size> placeholder).
 func runnerOrders(m store.MachineRow, f store.ProvisionFact, repo, role string) *api.RunnerOrders {
 	if f.AdmissionClosed != "" {
-		return &api.RunnerOrders{State: "closed", AdmissionClosed: f.AdmissionClosed, Degraded: f.Degraded, Allow: []api.RunnerOrderEntry{}}
+		return &api.RunnerOrders{State: api.RunnerOrdersUnsupported, AdmissionClosed: f.AdmissionClosed, Degraded: f.Degraded, Allow: []api.RunnerOrderEntry{}}
 	}
-	if windowsHost(m) && !f.Advertised {
+	if windowsHost(m) {
 		return &api.RunnerOrders{State: api.RunnerOrdersUnsupported, Degraded: f.Degraded, Allow: []api.RunnerOrderEntry{}}
 	}
 	out := &api.RunnerOrders{Degraded: f.Degraded, Allow: []api.RunnerOrderEntry{}, Repo: repo}

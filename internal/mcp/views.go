@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/base64"
+	"github.com/agent-grid/agentsmith/internal/api"
 	"strconv"
 	"strings"
 )
@@ -416,8 +417,8 @@ var FleetSummarySchema = Obj(map[string]Schema{
 
 // MachineRowSchema is one list_machines item.
 var MachineRowSchema = Obj(map[string]Schema{
-	"admission_closed": Str("Fixed admission refusal code; absent when open."),
-	"degraded":         Arr(Enum("Control pipe condition.", "admin_pipe_taken", "runners_pipe_taken"), "Agent-reported control pipe conditions."),
+	"admission_closed": Enum("Fixed admission refusal code; absent when open.", api.AdmissionAdminPipeTaken, api.AdmissionRunnersPipeTaken, api.AdmissionInstallStateUnknown, api.AdmissionTeardownInProgress, api.AdmissionEnablePending, api.AdmissionManagedDisabled, api.AdmissionHostUnavailable, api.AdmissionObservedRunnerPresent, api.AdmissionObservedRunnerExposed, api.AdmissionDiscoveryIncomplete),
+	"degraded":         Arr(Enum("Control pipe condition.", api.AdmissionAdminPipeTaken, api.AdmissionRunnersPipeTaken), "Agent-reported control pipe conditions."),
 	"id":               Str("Machine id (m_…)."),
 	"name":             Untrusted("Display name."),
 	"os":               Str(""),

@@ -315,7 +315,7 @@ func (s *Server) eligibility(ctx context.Context, repo string) ([]provMachine, e
 			pm.Reason, pm.OfflineSince = reasonOffline, m.LastSeenAt
 		case f.AdmissionClosed != "":
 			pm.Reason = f.AdmissionClosed
-		case windowsHost(m) && !f.Advertised:
+		case windowsHost(m):
 			pm.Reason = reasonWindows // no fix: nothing to run on the machine yet
 		case !f.Advertised && m.Host.RunsAsRoot:
 			// A root agent takes no orders and so advertises none: the
@@ -576,7 +576,10 @@ func (s *Server) createProvision(ctx context.Context, repo string, req api.Provi
 		if c.Count < 1 || c.Count > provMaxPerOrder {
 			return zero, provErr(http.StatusBadRequest, "bad_request", "Choose 1 to %d runners per machine.", provMaxPerOrder)
 		}
-		if m.Reason == reasonWindows {
+		if m.Reason != "" && api.ValidAdmissionClosed(m.Reason) {
+			return zero, provErr(http.StatusConflict, "ineligible", "%s can't take runners: %s.", m.Name, admissionWords(m.Reason))
+		}
+		if windowsHost(m.row) {
 			return zero, provErr(http.StatusConflict, "ineligible", "%s can't take runners: %s.", m.Name, windowsUnsupported)
 		}
 		if !m.Eligible {
@@ -1235,7 +1238,7 @@ func (s *Server) provisionHeartbeat(ctx context.Context, machineID string, c *ap
 			}
 			continue
 		}
-		if c.AdmissionClosed != "" || f.AdmissionClosed != "" || !f.Advertised || allowEntry(f.Allow, o.Repo) == "" || allowEntry(c.Allow, o.Repo) == "" || m.Host.RunsAsRoot || s.Cfg.transportRefused() {
+		if windowsHost(m) || c.AdmissionClosed != "" || f.AdmissionClosed != "" || !f.Advertised || allowEntry(f.Allow, o.Repo) == "" || allowEntry(c.Allow, o.Repo) == "" || m.Host.RunsAsRoot || s.Cfg.transportRefused() {
 			continue // held: it waits until it can be delivered or expires
 		}
 		if tok, ok := s.prov.token(o.ID); ok {

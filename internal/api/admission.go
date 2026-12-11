@@ -1,9 +1,23 @@
 package api
 
+// Admission refusal codes, in precedence order (SPEC section 3.6).
+const (
+	AdmissionAdminPipeTaken        = "admin_pipe_taken"
+	AdmissionRunnersPipeTaken      = "runners_pipe_taken"
+	AdmissionInstallStateUnknown   = "install_state_unknown"
+	AdmissionTeardownInProgress    = "teardown_in_progress"
+	AdmissionEnablePending         = "enable_pending"
+	AdmissionManagedDisabled       = "managed_disabled"
+	AdmissionHostUnavailable       = "host_unavailable"
+	AdmissionObservedRunnerPresent = "observed_runner_present"
+	AdmissionObservedRunnerExposed = "observed_runner_exposed"
+	AdmissionDiscoveryIncomplete   = "discovery_incomplete"
+)
+
 // ValidAdmissionClosed accepts the fixed refusal codes in SPEC section 3.6.
 func ValidAdmissionClosed(code string) bool {
 	switch code {
-	case "", "admin_pipe_taken", "runners_pipe_taken", "install_state_unknown", "teardown_in_progress", "enable_pending", "managed_disabled", "host_unavailable", "observed_runner_present", "observed_runner_exposed", "discovery_incomplete":
+	case "", AdmissionAdminPipeTaken, AdmissionRunnersPipeTaken, AdmissionInstallStateUnknown, AdmissionTeardownInProgress, AdmissionEnablePending, AdmissionManagedDisabled, AdmissionHostUnavailable, AdmissionObservedRunnerPresent, AdmissionObservedRunnerExposed, AdmissionDiscoveryIncomplete:
 		return true
 	}
 	return false
@@ -16,7 +30,7 @@ func ValidDegraded(codes []string) bool {
 	}
 	seen := map[string]bool{}
 	for _, c := range codes {
-		if (c != "admin_pipe_taken" && c != "runners_pipe_taken") || seen[c] {
+		if (c != AdmissionAdminPipeTaken && c != AdmissionRunnersPipeTaken) || seen[c] {
 			return false
 		}
 		seen[c] = true

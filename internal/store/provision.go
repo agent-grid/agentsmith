@@ -717,7 +717,7 @@ func (s *Store) SetupFacts(ctx context.Context, watched []string) (SetupFacts, e
 		return f, err
 	}
 	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM machines WHERE revoked_at IS NULL
-		AND admission_closed = '' AND provision_allow_json IS NOT NULL AND provision_allow_json <> '[]'`).Scan(&n); err != nil {
+		AND lower(os) <> 'windows' AND admission_closed = '' AND provision_allow_json IS NOT NULL AND provision_allow_json <> '[]'`).Scan(&n); err != nil {
 		return f, err
 	}
 	f.ProvisionAllowed = n > 0

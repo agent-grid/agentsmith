@@ -41,7 +41,7 @@ func TestRunnerOrdersWindowsUnsupportedUnixUnchanged(t *testing.T) {
 		for _, goos := range []string{"windows", "Windows", "WINDOWS"} {
 			for _, agent := range []string{api.Version, "v0.0.1"} { // v0.0.1: an older agent
 				for _, target := range [][2]string{{"", ""}, {"acme/web", "size-m"}} {
-					if got := runnerOrders(row(goos, agent, tc.root), tc.fact, target[0], target[1]); !tc.fact.Advertised && !reflect.DeepEqual(got, windowsOrders) {
+					if got := runnerOrders(row(goos, agent, tc.root), tc.fact, target[0], target[1]); !reflect.DeepEqual(got, windowsOrders) {
 						t.Errorf("%s on %s (agent %s, repo %q): %+v", tc.name, goos, agent, target[0], got)
 					}
 				}
@@ -141,7 +141,7 @@ func TestWindowsFleetListAndOrders(t *testing.T) {
 	}
 	all := func(root bool, prov *api.ProvisionCapability) {
 		t.Helper()
-		beat(win, "windows", root, nil)
+		beat(win, "windows", root, prov)
 		beat(lin, "linux", root, prov)
 		beat(mac, "darwin", root, prov)
 	}

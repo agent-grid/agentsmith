@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 var admissionReasons = strings.Fields("admin_pipe_taken runners_pipe_taken install_state_unknown teardown_in_progress enable_pending managed_disabled host_unavailable observed_runner_present observed_runner_exposed discovery_incomplete")
@@ -20,7 +21,7 @@ func TestAdmissionTransitions(t *testing.T) {
 			er := e.mustEnroll()
 			e.login()
 			h := testHost("win-test-1")
-			h.OS = "windows"
+			h.OS = "linux"
 			p := &api.ProvisionCapability{Allow: []string{"acme/web"}, Roles: defaultRoles([]string{"acme/web"}), AdmissionClosed: reason}
 			hb := api.Heartbeat{SentAt: e.now(), Host: h, RunnersOK: true, Provision: p, Degraded: []string{"admin_pipe_taken"}}
 			if code, out := e.heartbeat(er.AgentToken, hb); code != http.StatusOK {
@@ -58,7 +59,7 @@ func TestAdmissionTransitions(t *testing.T) {
 			hb.Provision = nil
 			e.heartbeatOrders(er.AgentToken, hb)
 			d = decode[api.MachineDetail](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines/"+er.MachineID, nil))
-			if d.Machine.RunnerOrders.State != api.RunnerOrdersUnsupported || len(d.Machine.RunnerOrders.Degraded) != 0 {
+			if d.Machine.RunnerOrders.State != api.RunnerOrdersOff || len(d.Machine.RunnerOrders.Degraded) != 0 {
 				t.Fatal("legacy or clearing")
 			}
 		})
@@ -112,6 +113,11 @@ func TestAdmissionWithholdsOrdersAndAcceptsFinalReports(t *testing.T) {
 		t.Fatal("closure acknowledged work")
 	}
 	hb.Provision.AdmissionClosed = ""
+	hb.Host.OS = "windows"
+	if orders := e.heartbeatOrders(er.AgentToken, hb); len(orders) != 0 {
+		t.Fatal("OS change delivered Windows credential")
+	}
+	hb.Host.OS = "linux"
 	orders := e.heartbeatOrders(er.AgentToken, hb)
 	if len(orders) != 1 || orders[0].RegistrationToken == "" {
 		t.Fatal("not delivered after reopening")
@@ -145,6 +151,105 @@ func TestAdmissionSuppressesConsent(t *testing.T) {
 					t.Fatalf("closed consent %s", reason)
 				}
 			}
+		}
+	}
+}
+
+func TestWindowsAdmissionNeverOrders(t *testing.T) {
+	e := newTestEnv(t)
+	e.freeze()
+	e.watch("acme/web")
+	er := e.mustEnroll()
+	e.login()
+	gh := &fakeGitHubRepo{visibility: "private"}
+	e.fakeProvisionGitHub(gh)
+	h := testHost("win-test-1")
+	h.OS = "windows"
+	p := &api.ProvisionCapability{Allow: []string{"acme/web"}, Roles: defaultRoles([]string{"acme/web"})}
+	hb := api.Heartbeat{Host: h, SentAt: e.now(), RunnersOK: true, Provision: p}
+	for _, reason := range append([]string{""}, admissionReasons...) {
+		p.AdmissionClosed = reason
+		if orders := e.heartbeatOrders(er.AgentToken, hb); len(orders) != 0 {
+			t.Fatalf("Windows delivered: %+v", orders)
+		}
+		m := machineLine(t, e.repoRunners(), er.MachineID)
+		want := reason
+		if want == "" {
+			want = reasonWindows
+		}
+		if m.Eligible || m.Default || m.Reason != want || m.Fix != "" {
+			t.Fatalf("%s: %+v", reason, m)
+		}
+		d := decode[api.MachineDetail](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines/"+er.MachineID, nil))
+		o := d.Machine.RunnerOrders
+		if o.State != api.RunnerOrdersUnsupported || o.AdmissionClosed != reason || o.AllowCommand != "" || len(o.DenyCommands) != 0 || len(o.Allow) != 0 {
+			t.Fatalf("orders: %+v", o)
+		}
+		out := e.mustStatus(http.StatusConflict, "POST", "/api/ui/repos/acme/web/provision", api.ProvisionRequest{Token: testPasted, Machines: []api.ProvisionChoice{{MachineID: er.MachineID, Count: 1}}})
+		if reason != "" && (!strings.Contains(string(out), admissionWords(reason)) || strings.Contains(string(out), reason)) {
+			t.Fatalf("raw refusal: %s", out)
+		}
+		p.AdmissionClosed = ""
+		e.heartbeatOrders(er.AgentToken, hb)
+		if m := machineLine(t, e.repoRunners(), er.MachineID); m.Eligible || m.Default || m.Reason != reasonWindows {
+			t.Fatalf("cleared reopened Windows: %+v", m)
+		}
+	}
+	if gh.mints.Load() != 0 || gh.reads.Load() != 0 {
+		t.Fatal("Windows reached GitHub")
+	}
+	var n int
+	if err := e.st.DB.QueryRow("SELECT COUNT(*) FROM provision_orders").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("orders stored: %d %v", n, err)
+	}
+	f, err := e.st.SetupFacts(context.Background(), []string{"acme/web"})
+	if err != nil || f.ProvisionAllowed {
+		t.Fatalf("Windows setup eligibility: %+v %v", f, err)
+	}
+}
+
+func TestAdmissionFactsIgnoreOlderReceiptInSameSecond(t *testing.T) {
+	e := newTestEnv(t)
+	e.freeze()
+	er := e.mustEnroll()
+	ctx := context.Background()
+	at := e.now().Truncate(time.Second).Add(time.Second)
+	hb := api.Heartbeat{Host: testHost("build-1"), SentAt: at, Provision: &api.ProvisionCapability{Allow: []string{"acme/web"}, AdmissionClosed: api.AdmissionManagedDisabled}, Degraded: []string{api.AdmissionAdminPipeTaken}}
+	if _, err := e.st.ApplyHeartbeat(ctx, er.MachineID, at.Add(200*time.Millisecond), hb); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []*api.ProvisionCapability{nil, {Allow: []string{"acme/web"}}} {
+		hb.Provision = p
+		hb.Degraded = nil
+		if _, err := e.st.ApplyHeartbeat(ctx, er.MachineID, at.Add(100*time.Millisecond), hb); err != nil {
+			t.Fatal(err)
+		}
+		facts, err := e.st.ProvisionFacts(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := facts[er.MachineID]
+		if f.AdmissionClosed != api.AdmissionManagedDisabled || len(f.Degraded) != 1 || !f.Advertised {
+			t.Fatalf("stale overwrite: %+v", f)
+		}
+	}
+	if _, err := e.st.ApplyHeartbeat(ctx, er.MachineID, at.Add(300*time.Millisecond), hb); err != nil {
+		t.Fatal(err)
+	}
+	facts, err := e.st.ProvisionFacts(ctx)
+	if err != nil || facts[er.MachineID].AdmissionClosed != "" || len(facts[er.MachineID].Degraded) != 0 {
+		t.Fatalf("new receipt failed: %+v %v", facts, err)
+	}
+}
+
+func TestAdmissionWordTableMatchesContract(t *testing.T) {
+	if len(admissionWordTable) != len(admissionReasons) {
+		t.Fatal("word table size")
+	}
+	for _, code := range admissionReasons {
+		word, ok := admissionWordTable[code]
+		if !ok || !api.ValidAdmissionClosed(code) || word.Short == "" || word.Full == "" {
+			t.Fatalf("word table missing %s", code)
 		}
 	}
 }
