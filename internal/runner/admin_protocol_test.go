@@ -11,12 +11,15 @@ import (
 )
 
 func TestProtocolRefusesFrames(t *testing.T) {
-	for _, scenario := range []string{"old", "repeat hello", "missing challenge", "wrong challenge", "changed writer", "failed revert", "oversized", "partial", "unknown"} {
+	for _, scenario := range []string{"old", "non-admin", "unknown field", "repeat hello", "missing challenge", "wrong challenge", "changed writer", "failed revert", "oversized", "partial", "unknown"} {
 		t.Run(scenario, func(t *testing.T) {
 			client, server := net.Pipe()
 			defer client.Close()
-			client.SetDeadline(time.Now().Add(time.Second))
-			server.SetDeadline(time.Now().Add(100 * time.Millisecond))
+			client.SetDeadline(time.Now().Add(2 * time.Second))
+			server.SetDeadline(time.Now().Add(2 * time.Second))
+			if scenario == "partial" {
+				server.SetDeadline(time.Now().Add(100 * time.Millisecond))
+			}
 			calls, work := 0, false
 			failed := errors.New("revert failed")
 			done := make(chan error, 1)
@@ -24,6 +27,9 @@ func TestProtocolRefusesFrames(t *testing.T) {
 				defer server.Close()
 				done <- serveAdmin(server, "", adminWriterFunc(func() (string, error) {
 					calls++
+					if scenario == "non-admin" {
+						return "", nil
+					}
 					if calls == 2 && scenario == "failed revert" {
 						return "", failed
 					}
@@ -35,6 +41,10 @@ func TestProtocolRefusesFrames(t *testing.T) {
 			}()
 			if scenario == "old" {
 				_ = writeLine(client, adminRequest{Op: adminList})
+			} else if scenario == "non-admin" {
+				_ = writeLine(client, adminHello{Type: "hello"})
+			} else if scenario == "unknown field" {
+				_, _ = client.Write([]byte("{\"type\":\"hello\",\"extra\":true}\n"))
 			} else if scenario == "partial" {
 				_, _ = client.Write([]byte(`{"type":`))
 			} else if scenario == "oversized" {
@@ -73,12 +83,12 @@ func TestProtocolRefusesFrames(t *testing.T) {
 }
 
 func TestClientIdentityFailureSendsNothing(t *testing.T) {
-	for _, reason := range []string{"dead PID", "wrong SID", "SCM PID", "SCM read", "missing install record", "untrusted install record"} {
+	for _, reason := range []string{"dead PID", "wrong SID", "SCM PID", "SCM read"} {
 		t.Run(reason, func(t *testing.T) {
 			var conn bytes.Buffer
 			verify := func() error {
 				return authenticateAdminServer(func() (adminServerSnapshot, error) {
-					s := adminServerSnapshot{alive: true, running: true, serverPID: 42, servicePID: 42, serverUser: "agent", agentUser: "agent"}
+					s := adminServerSnapshot{alive: true, running: true, serverPID: 42, servicePID: 42, serverUser: "agent", agentUser: "agent", pipe: adminPipeSecurity{owner: "agent", label: adminHighLabel, policy: adminLabelPolicy}}
 					switch reason {
 					case "dead PID":
 						s.alive = false
@@ -107,6 +117,18 @@ func TestAdminConsoleCleaning(t *testing.T) {
 	}
 	if strings.ContainsAny(adminConsoleText("\x1b]52;clipboard\a\n\r\t"), "\x1b\a\n\r\t") {
 		t.Fatal("console controls survived")
+	}
+}
+
+func TestAdminFrameReaderLimits(t *testing.T) {
+	for _, extra := range []int{0, 1} {
+		line, err := readLine(strings.NewReader(strings.Repeat("x", maxAdminRequest+extra)+"\n"), maxAdminRequest)
+		if extra == 0 && (err != nil || len(line) != maxAdminRequest) {
+			t.Fatal("limit-sized frame refused", err)
+		}
+		if extra == 1 && !errors.Is(err, errAdminTooLarge) {
+			t.Fatal("oversized frame was not bounded", err)
+		}
 	}
 }
 

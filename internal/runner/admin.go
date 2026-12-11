@@ -57,11 +57,10 @@ type adminReply struct {
 const noDiscoveryNote = "runner process discovery failed or is unavailable; runners listed from agent.json only"
 
 var (
-	errAdminServiceDown  = errors.New("the agentsmith-agent service is not running; start the agentsmith-agent service, or run as the agent account")
-	errAdminServerIdent  = errors.New("the admin pipe is not served by the agent service; nothing was sent")
-	errAdminOpenDenied   = errors.New("access to the admin pipe was denied; run from an elevated administrator prompt on the machine itself, not a remote session")
-	errAdminTooLarge     = errors.New("admin request too large")
-	errAdminNotPermitted = errors.New("the agent refused the request: an elevated administrator or SYSTEM is required")
+	errAdminServiceDown = errors.New("the agentsmith-agent service is not running; start the agentsmith-agent service, or run as the agent account")
+	errAdminServerIdent = errors.New("the admin pipe is not served by the agent service; nothing was sent")
+	errAdminOpenDenied  = errors.New("access to the admin pipe was denied; run from an elevated administrator prompt on the machine itself, not a remote session")
+	errAdminTooLarge    = errors.New("admin request too large")
 )
 
 // adminOpenError maps an opening failure before any server check or write.
@@ -189,13 +188,6 @@ func dispatchAdmin(conn io.ReadWriter, home string, req adminRequest, list func(
 		reply(adminReply{Error: "invalid request"})
 	}
 	return nil
-}
-
-func adminReadReason(err error) string {
-	if errors.Is(err, errAdminTooLarge) {
-		return "oversized"
-	}
-	return "incomplete"
 }
 
 func writeLine(w io.Writer, v any) error {

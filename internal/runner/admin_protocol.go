@@ -10,6 +10,7 @@ import (
 	"io"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 )
@@ -25,11 +26,12 @@ type adminServerSnapshot struct {
 	alive, running        bool
 	serverPID, servicePID uint32
 	serverUser, agentUser string
+	pipe                  adminPipeSecurity
 }
 
 func authenticateAdminServer(read func() (adminServerSnapshot, error)) error {
 	s, err := read()
-	if err != nil || !s.alive {
+	if err != nil || !s.alive || s.agentUser == "" || s.pipe.owner != s.agentUser || !s.pipe.highReadWrite() {
 		return errAdminServerIdent
 	}
 	return checkAdminServer(s.serverPID, s.servicePID, s.running, s.serverUser, s.agentUser)
@@ -46,6 +48,7 @@ type adminReady struct {
 // Apply the same bound and console cleaning to every agent-written string,
 // including fields only emitted by --json.
 func cleanAdminReply(reply *adminReply) {
+	reply.Type = adminConsoleText(reply.Type)
 	reply.Error = adminConsoleText(reply.Error)
 	for i := range reply.Orders {
 		reply.Orders[i] = adminConsoleText(reply.Orders[i])
@@ -151,7 +154,7 @@ func exchangeAdmin(conn io.ReadWriter, req adminRequest, verify ...func() error)
 	line, err := readLine(conn, maxAdminRequest)
 	var ready adminReady
 	if err != nil || decodeAdmin(line, &ready) != nil || ready.Type != "ready" || len(ready.Challenge) != 64 {
-		return adminReply{}, errors.New("the agent service did not reply with ready; retry after restarting the service")
+		return adminReply{}, errors.New("the agent service did not reply with ready; check the local elevation and client/service versions")
 	}
 	if _, err := hex.DecodeString(ready.Challenge); err != nil {
 		return adminReply{}, errors.New("invalid ready from the agent service")
@@ -245,13 +248,15 @@ var errAdminDrop = errors.New("admin session dropped")
 // Bound and clean every string crossing from the agent into an elevated
 // console, without changing the direct macOS/Linux command output.
 func adminConsoleText(s string) string {
-	if len(s) > 1024 {
-		s = s[:1024]
-	}
-	return strings.Map(func(r rune) rune {
+	var clean strings.Builder
+	for _, r := range s {
 		if unicode.IsControl(r) || !unicode.IsPrint(r) {
-			return ' '
+			r = ' '
 		}
-		return r
-	}, s)
+		if clean.Len()+utf8.RuneLen(r) > 1024 {
+			break
+		}
+		clean.WriteRune(r)
+	}
+	return clean.String()
 }

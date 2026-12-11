@@ -26,6 +26,7 @@ const (
 var errAdminTimeout = errors.New("admin pipe timed out")
 
 var procImpersonateNamedPipeClient = windows.NewLazySystemDLL("advapi32.dll").NewProc("ImpersonateNamedPipeClient")
+var procPeekNamedPipe = windows.NewLazySystemDLL("kernel32.dll").NewProc("PeekNamedPipe")
 
 func adminRoute() (bool, error) { return config.ElevatedWindows() }
 
@@ -57,7 +58,8 @@ func callAdminService(req adminRequest) (adminReply, error) {
 	if err := windows.GetNamedPipeServerProcessId(pipe, &serverPID); err != nil {
 		return adminReply{}, errAdminServerIdent
 	}
-	// Holding a handle pins the PID for the rest of the exchange.
+	// This pins the current process at that PID, not the pipe's creator.
+	// The object owner and label below authenticate the pipe independently.
 	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, serverPID)
 	if err != nil {
 		return adminReply{}, errAdminServerIdent
@@ -81,6 +83,10 @@ func callAdminService(req adminRequest) (adminReply, error) {
 	}
 	verify := func() error {
 		return authenticateAdminServer(func() (adminServerSnapshot, error) {
+			security, err := readAdminPipeSecurity(pipe)
+			if err != nil {
+				return adminServerSnapshot{}, err
+			}
 			state, err := windows.WaitForSingleObject(process, 0)
 			if err != nil {
 				return adminServerSnapshot{}, err
@@ -89,7 +95,7 @@ func callAdminService(req adminRequest) (adminReply, error) {
 			if err != nil {
 				return adminServerSnapshot{}, err
 			}
-			return adminServerSnapshot{alive: state == uint32(windows.WAIT_TIMEOUT), running: running, serverPID: serverPID, servicePID: pid, serverUser: processUser(process), agentUser: agentUser}, nil
+			return adminServerSnapshot{alive: state == uint32(windows.WAIT_TIMEOUT), running: running, serverPID: serverPID, servicePID: pid, serverUser: processUser(process), agentUser: agentUser, pipe: security}, nil
 		})
 	}
 
@@ -150,6 +156,10 @@ func ServeAdminPipe(ctx context.Context) error {
 	var pipe windows.Handle
 	for {
 		if pipe, err = createAdminPipe(sa); err == nil {
+			if err := checkCreatedAdminPipe(func() (adminPipeSecurity, error) { return readAdminPipeSecurity(pipe) }); err != nil {
+				windows.CloseHandle(pipe)
+				return err
+			}
 			if adminPipeTaken.Swap(false) {
 				log.Print("admin pipe name is available; serving")
 			}
@@ -373,8 +383,7 @@ func AdminPipeTakenForReport() bool { return adminPipeTaken.Load() }
 // queued rejects read-ahead: a client must wait for ready before sending data.
 func (c *pipeConn) queued() bool {
 	var available uint32
-	proc := windows.NewLazySystemDLL("kernel32.dll").NewProc("PeekNamedPipe")
-	ok, _, _ := proc.Call(uintptr(c.handle), 0, 0, 0, uintptr(unsafe.Pointer(&available)), 0)
+	ok, _, _ := procPeekNamedPipe.Call(uintptr(c.handle), 0, 0, 0, uintptr(unsafe.Pointer(&available)), 0)
 	return ok == 0 || available != 0
 }
 
