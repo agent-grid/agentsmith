@@ -327,32 +327,67 @@ func TestSCMUninstallStopsWhenAStepSaysSo(t *testing.T) {
 	}
 }
 
-// #366: a first install whose enrollment fails is undone, and keeps the
-// enrollment's exit code. An installation that was there before the run, an
-// install without enrollment, and a machine that enrolled without its runner
-// are not.
+// #366: a first install whose enrollment does not succeed is undone, and
+// keeps the enrollment's exit code. An installation that was there before
+// the run is not, nor an install without enrollment, nor a machine whose
+// enrollment succeeded, whatever failed after it.
 func TestSCMFirstInstallRollsBackWhenEnrollmentFails(t *testing.T) {
 	refused := cliutil.Errorf(cliutil.AuthRefused, "the agent could not enroll; check the dashboard connection and join token")
+	unreachable := cliutil.Errorf(cliutil.Unreachable, "the agent could not enroll; check the dashboard connection and join token")
 	for _, c := range []struct {
-		name    string
-		created bool
-		err     error
-		want    bool
+		name              string
+		created, enrolled bool
+		err               error
+		want              bool
 	}{
-		{"first install, token refused", true, refused, true},
-		{"first install, dashboard unreachable", true, cliutil.Errorf(cliutil.Unreachable, "unreachable"), true},
-		{"first install, enrolled", true, nil, false},
-		{"first install, enrolled without its runner", true, ErrWindowsManagedRunnersDisabled, false},
-		{"existing installation, token refused", false, refused, false},
+		{"first install, token refused", true, false, refused, true},
+		{"first install, dashboard unreachable", true, false, unreachable, true},
+		{"first install, the token never reached the agent", true, false, scmJoinNotSent(errors.New("the agent stopped before it could receive the join token")), true},
+		{"first install, enrolled", true, true, nil, false},
+		{"first install, enrolled without its runner", true, true, ErrWindowsManagedRunnersDisabled, false},
+		{"first install, enrolled, the service did not start", true, true, scmEnrolledBut(nil, errors.New("the agent service stopped during startup")), false},
+		{"first install, enrolled without its runner, the service did not start", true, true, scmEnrolledBut(ErrWindowsManagedRunnersDisabled, errors.New("start refused")), false},
+		{"existing installation, token refused", false, false, refused, false},
 	} {
-		if got := scmInstallRollsBack(c.created, c.err); got != c.want {
+		if got := scmInstallRollsBack(c.created, c.enrolled, c.err); got != c.want {
 			t.Errorf("%s: rolls back = %v, want %v", c.name, got, c.want)
 		}
 	}
 
+	// What the line may say about the dashboard. A refusal the dashboard
+	// answered, or a token that never left this machine, leaves it as it
+	// was. Anything else may follow an enrollment the dashboard accepted: a
+	// request that timed out, a credential that could not be saved.
+	const look = "The dashboard may have accepted this machine before the failure"
+	for _, c := range []struct {
+		name      string
+		err       error
+		untouched bool
+	}{
+		{"refused by the dashboard", refused, true},
+		{"never sent", scmJoinNotSent(errors.New("could not transfer the join token")), true},
+		{"unreachable or timed out", unreachable, false},
+		{"not configured", cliutil.Errorf(cliutil.NotConfigured, "the agent could not enroll"), false},
+		{"the agent refused the input", cliutil.Usagef("the agent refused the enrollment input"), false},
+		{"another failure", errors.New("enrollment failed; retry with service enroll agent after checking the dashboard"), false},
+	} {
+		if got := scmDashboardUntouched(c.err); got != c.untouched {
+			t.Errorf("%s: dashboard known untouched = %v, want %v", c.name, got, c.untouched)
+		}
+		for what, rollback := range map[string]error{"clean": nil, "another leftover": errors.New("left the agent home")} {
+			if line := scmRolledBack(c.err, rollback).Error(); strings.Contains(line, look) == c.untouched {
+				t.Errorf("%s, %s rollback: %q", c.name, what, line)
+			}
+		}
+	}
+
 	clean := scmRolledBack(refused, nil)
-	if cliutil.Code(clean) != cliutil.AuthRefused || !strings.HasSuffix(clean.Error(), "; nothing was installed") {
+	if cliutil.Code(clean) != cliutil.AuthRefused ||
+		!strings.HasSuffix(clean.Error(), "; the install was undone: the account, the service and the agent data it created are removed, and the executable stays where it was placed") {
 		t.Errorf("clean rollback: exit %d: %v", cliutil.Code(clean), clean)
+	}
+	if strings.Contains(clean.Error(), "nothing was installed") {
+		t.Errorf("a clean rollback claims more than this command knows: %q", clean)
 	}
 	f := newFakeSCMCleanup()
 	f.hiveFrees = -1

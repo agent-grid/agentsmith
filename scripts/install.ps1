@@ -241,7 +241,7 @@ function Get-JoinCodeRefusal([string]$Origin, [string]$Code) {
         $web = $_.Exception
         while ($web -and $web -isnot [Net.WebException]) { $web = $web.InnerException }
         if (-not $web -or -not $web.Response) { throw }
-        $status = [int]$web.Response.StatusCode
+        try { $status = [int]$web.Response.StatusCode } finally { $web.Response.Dispose() }
     }
     if ($status -eq 200) { return }
     $line = "agentsmith: the join link was not served as a complete HTTP 200 response (HTTP $status)"
@@ -250,9 +250,10 @@ function Get-JoinCodeRefusal([string]$Origin, [string]$Code) {
 }
 
 # After a first install that did not enroll, `service install agent` removes
-# the account, the service and the state it created. What is left is the
-# directory this script placed: the executable and the version record that
-# command wrote beside it. Anything else in there stops the removal.
+# the account, the service and the state it created, and says the executable
+# stays where it was placed. What is left is the directory this script
+# placed: the executable and the version record that command wrote beside
+# it. Anything else in there stops the removal. One line says how it ended.
 function Remove-PlacedInstall([string]$Path) {
     try {
         Assert-ProtectedInstallPath $Path
@@ -260,6 +261,7 @@ function Remove-PlacedInstall([string]$Path) {
             [IO.File]::Delete((Join-Path $Path $name))
         }
         [IO.Directory]::Delete($Path)
+        $Host.UI.WriteErrorLine('agentsmith: the executable this run placed was removed too; nothing of this install is left on this machine')
     } catch {
         $Host.UI.WriteErrorLine('agentsmith: could not remove the installation directory this run created')
     }

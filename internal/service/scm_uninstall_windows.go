@@ -82,6 +82,12 @@ func removeSCMInstallation(manager *mgr.Mgr, withBinary bool) error {
 	if err != nil {
 		return err
 	}
+	// A rollback takes no upgrade lock and does not look at the installation
+	// directory: it runs inside service install agent, which holds the
+	// installer mutex (lockSCMInstaller), the service it registered a moment
+	// ago has never been confirmed running, and the rollback removes nothing
+	// in that directory. An upgrade started meanwhile works on the
+	// executable only, which stays.
 	var binDir *binaryDir // nil: nothing to lock or remove
 	if withBinary {
 		executable, err := os.Executable()

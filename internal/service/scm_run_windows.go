@@ -155,22 +155,25 @@ func (h agentHandler) bootstrap(ctx context.Context, pipeName, origin string, al
 	return h.join(ctx, origin, allowHTTP, strings.NewReader(token+"\n"))
 }
 
+// enrollSCMAgent hands the join token to the agent service and reports how
+// its enrollment ended. An error from before the token reached the agent is
+// marked scmJoinNotSent: the dashboard cannot have seen that attempt.
 func enrollSCMAgent(service *mgr.Service, sid *windows.SID, origin string, allowHTTP bool, token string) error {
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
-		return err
+		return scmJoinNotSent(err)
 	}
 	pipeName := bootstrapPipePrefix + hex.EncodeToString(nonce[:])
 	name, _ := windows.UTF16PtrFromString(pipeName)
 	sd, err := windows.SecurityDescriptorFromString("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;" + sid.String() + ")")
 	if err != nil {
-		return err
+		return scmJoinNotSent(err)
 	}
 	sa := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
 	pipe, err := windows.CreateNamedPipe(name, windows.PIPE_ACCESS_DUPLEX|windows.FILE_FLAG_FIRST_PIPE_INSTANCE,
 		windows.PIPE_TYPE_BYTE|windows.PIPE_NOWAIT|windows.PIPE_REJECT_REMOTE_CLIENTS, 1, 4096, 0, 0, &sa)
 	if err != nil {
-		return err
+		return scmJoinNotSent(err)
 	}
 	defer windows.CloseHandle(pipe)
 	transport := "https"
@@ -178,12 +181,12 @@ func enrollSCMAgent(service *mgr.Service, sid *windows.SID, origin string, allow
 		transport = "allow-http"
 	}
 	if err := service.Start(pipeName, origin, transport); err != nil {
-		return err
+		return scmJoinNotSent(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	if err := sendEnrollmentToken(ctx, service, pipe, token); err != nil {
-		return err
+		return scmJoinNotSent(err)
 	}
 	status, err := waitSCMAgent(ctx, service, func(s svc.Status) bool { return s.State == svc.Stopped })
 	if err != nil {

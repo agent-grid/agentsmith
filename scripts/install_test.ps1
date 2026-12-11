@@ -314,6 +314,22 @@ Assert ($capturedSettings.Token -ceq 'asc_testtesttesttest') 'captured source pr
         $files[$joinLink] = $usable
         Assert ($null -eq (Get-JoinCodeRefusal $public 'asc_testtesttesttest')) 'a usable join code was refused'
 
+        # The check gets no answer at all (nothing listens there): the install
+        # stops before it creates anything, without saying the code is dead.
+        $closed = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $closed.Start()
+        $silent = "http://127.0.0.1:$($closed.LocalEndpoint.Port)"
+        $closed.Stop()
+        $threw = $false
+        try { $null = Get-JoinCodeRefusal $silent 'asc_testtesttesttest' } catch { $threw = $true }
+        Assert $threw 'a check that got no answer was taken for an answer'
+        $answered = $scriptSource
+        $scriptSource = $scriptSource.Replace($public, $silent)
+        $script:enrolled = $null
+        Assert ((Install-Agent) -eq 1 -and -not $enrolled) 'a first install went on although the check of the join code got no answer'
+        Assert (-not (Test-Path -LiteralPath $installed) -and (& $leftovers) -eq 0) 'a check that got no answer left files behind'
+        $scriptSource = $answered
+
         # An uninstall that could not finish (Windows still holds the removed
         # account's profile) keeps its record in the machine directory, and its
         # installation directory is gone. Everything a first install needs is

@@ -210,28 +210,40 @@ func scmForeignBinaryDirNote(dir string) string {
 
 // scmInstallRollsBack reports whether an install is undone: this run created
 // the installation (account, directories, record, service) and its enrollment
-// failed, so the machine would be left with an agent that reports to no
-// dashboard (#366). Enrolled without the runner the token asked for is an
-// enrolled machine. An installation that existed before this run is never
-// rolled back.
-func scmInstallRollsBack(created bool, enrollErr error) bool {
-	return created && enrollErr != nil && !errors.Is(enrollErr, ErrWindowsManagedRunnersDisabled)
+// did not succeed, so the machine would be left with an agent that reports to
+// no dashboard (#366). An installation that existed before this run is never
+// rolled back. Nor is one whose enrollment succeeded, whatever failed after
+// it (the runner the token asked for, the service's recovery setting, the
+// service's start): the dashboard has accepted that machine and spent the
+// join code, and the account holds the credential it issued.
+func scmInstallRollsBack(created, enrolled bool, err error) bool {
+	return created && !enrolled && err != nil
 }
 
 // scmRolledBack is the result of a first install whose enrollment failed and
 // was undone: the enrollment error and its exit code, and what, if anything,
 // the rollback could not remove.
+//
+// The line never says the dashboard is as it was unless that is known
+// (scmDashboardUntouched): otherwise it tells the operator to look.
 func scmRolledBack(cause, rollback error) error {
+	dashboard := ""
+	if !scmDashboardUntouched(cause) {
+		dashboard = ". The dashboard may have accepted this machine before the failure: if Machines lists it, disconnect it there, and use a new command"
+	}
 	var profile scmProfileLeft
 	switch {
 	case rollback == nil:
-		return fmt.Errorf("%w; nothing was installed", cause)
+		// The executable is not this command's: install.ps1 removes the one
+		// it placed; one placed by hand stays.
+		return fmt.Errorf("%w; the install was undone: the account, the service and the agent data it created are removed, "+
+			"and the executable stays where it was placed%s", cause, dashboard)
 	case errors.As(rollback, &profile):
 		return fmt.Errorf("%w; the install was undone, except that %s. Before installing again, restart Windows and run "+
-			"`agentsmith service uninstall agent` from a copy of agentsmith.exe: it removes that profile and the installation record kept for it",
-			cause, scmProfileInUse("new service account", profile.folder))
+			"`agentsmith service uninstall agent` from a copy of agentsmith.exe: it removes that profile and the installation record kept for it%s",
+			cause, scmProfileInUse("new service account", profile.folder), dashboard)
 	}
 	// Anything else, also a removal that did not start at all: say only that
 	// the undo is incomplete, and let the removal's own words say how far.
-	return fmt.Errorf("%w; the install could not be fully undone: %v", cause, rollback)
+	return fmt.Errorf("%w; the install could not be fully undone: %v%s", cause, rollback, dashboard)
 }

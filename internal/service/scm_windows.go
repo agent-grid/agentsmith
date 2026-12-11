@@ -149,7 +149,8 @@ func windowsService(action, role string, args []string) error {
 			return err
 		}
 		defer service.Close()
-		return enrollAndStartSCMAgent(service, sid, *joinURL, *allowHTTP, token)
+		_, err = enrollAndStartSCMAgent(service, sid, *joinURL, *allowHTTP, token)
+		return err
 	}
 	return installSCMAgent(manager, *account, *joinURL, *allowHTTP, token)
 }
@@ -299,9 +300,14 @@ func installSCMAgent(manager *mgr.Mgr, account, joinURL string, allowHTTP bool, 
 		fmt.Printf("Installed %s. Run agentsmith join to enroll it.\n", scmAgent)
 		return nil
 	}
-	err = enrollAndStartSCMAgent(service, sid, joinURL, allowHTTP, token)
-	if scmInstallRollsBack(machineErr != nil, err) {
+	enrolled, err := enrollAndStartSCMAgent(service, sid, joinURL, allowHTTP, token)
+	if scmInstallRollsBack(machineErr != nil, enrolled, err) {
 		return rollbackSCMInstall(manager, err)
+	}
+	if enrolled && err != nil && !errors.Is(err, ErrWindowsManagedRunnersDisabled) {
+		// Enrolled, then a later step failed: the account, the credential
+		// and the service stay.
+		return fmt.Errorf("%w; the installation was kept: once the cause is fixed, start the %s service", err, scmAgent)
 	}
 	return err
 }
@@ -474,7 +480,7 @@ func configureSCMAgent(service *mgr.Service, settings scmAgentConfig) error {
 	return service.SetRecoveryActionsOnNonCrashFailures(true)
 }
 
-func enrollAndStartSCMAgent(service *mgr.Service, sid *windows.SID, joinURL string, allowHTTP bool, token string) error {
+func enrollAndStartSCMAgent(service *mgr.Service, sid *windows.SID, joinURL string, allowHTTP bool, token string) (enrolled bool, err error) {
 	return enrollAndStart(scmEnrollService{service}, func() error {
 		return enrollSCMAgent(service, sid, joinURL, allowHTTP, token)
 	})
