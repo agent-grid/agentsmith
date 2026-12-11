@@ -63,10 +63,10 @@ func holdsBackupPrivileges(t *testing.T) bool {
 	return held
 }
 
-// A remote session starts a process with both privileges enabled; an
-// elevated prompt starts it with both disabled. Either way uninstall begins
-// by disabling both in its own process, and the backup open leaves both
-// disabled, also when one was enabled before the call.
+// A process can start with both privileges enabled (measured in an SSH
+// session) or with both disabled. The test logs which it found. Either way
+// uninstall begins by disabling both in its own process, and the backup open
+// leaves both disabled, also when one was enabled before the call.
 func TestSCMBackupPrivilegesOnARealToken(t *testing.T) {
 	for _, name := range scmBackupPrivileges {
 		on, err := scmPrivilegeEnabled(name)
@@ -209,19 +209,25 @@ func TestSCMHomeRemovalLeavesAFileSealedByAdministrators(t *testing.T) {
 }
 
 // An elevated token that does not hold the two privileges leaves a file that
-// Administrators cannot open, and names it. The privileges are removed from
-// this process for good, so the test runs only when asked to, alone.
+// Administrators cannot open, and names it. On the way there the token holds
+// only one of the two: the backup open then enables that one alone, and both
+// still read disabled after it. The privileges are removed from this process
+// for good, so the test runs only when asked to, alone.
 func TestSCMHomeRemovalWithoutTheBackupPrivileges(t *testing.T) {
 	dir, owner := sealedFixture(t)
 	if os.Getenv("AGENTSMITH_TEST_DROP_PRIVILEGES") != "1" {
 		t.Skip("removes the backup and restore privileges from this process: run it alone with AGENTSMITH_TEST_DROP_PRIVILEGES=1")
+	}
+	if err := scmProcessPrivileges.startDisabled(scmBackupPrivileges); err != nil {
+		t.Fatal(err)
 	}
 	var token windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, &token); err != nil {
 		t.Fatal(err)
 	}
 	defer token.Close()
-	for _, name := range scmBackupPrivileges {
+	remove := func(name string) {
+		t.Helper()
 		const removed = 0x4 // SE_PRIVILEGE_REMOVED
 		drop := windows.Tokenprivileges{PrivilegeCount: 1}
 		drop.Privileges[0].Attributes = removed
@@ -236,6 +242,25 @@ func TestSCMHomeRemovalWithoutTheBackupPrivileges(t *testing.T) {
 			t.Fatalf("remove %s from the token: %v", name, err)
 		}
 	}
+
+	// Only one of the two is held: the backup open is a partial enable.
+	remove("SeRestorePrivilege")
+	parent, err := openSCMFile(dir, windows.FILE_LIST_DIRECTORY, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	partial, err := openSCMEntryBackup(parent, "sealed.log", windows.DELETE, false)
+	if err == nil {
+		windows.CloseHandle(partial)
+	}
+	windows.CloseHandle(parent)
+	t.Logf("backup open of the sealed file with the backup privilege only: %v", err)
+	if errors.Is(err, errSCMStopUninstall) {
+		t.Errorf("a backup open with one privilege held stopped uninstall: %v", err)
+	}
+	backupPrivilegesDisabled(t, "after a backup open with one of the two privileges held")
+
+	remove("SeBackupPrivilege")
 	if holdsBackupPrivileges(t) {
 		t.Fatal("the privileges are still held after removing them")
 	}

@@ -10,9 +10,11 @@ import (
 // semantics.
 var scmBackupPrivileges = []string{"SeBackupPrivilege", "SeRestorePrivilege"}
 
-// scmPrivilegeToken is the privileges of this process's own token. Every
-// process has its own token, so a change here reaches neither the shell that
-// started the command nor anything else, and needs no undoing at exit.
+// scmPrivilegeToken is the privileges in the token this process opens from
+// itself (OpenProcessToken on the current process). The rules below leave
+// the two privileges disabled in it and undo nothing at exit: the process
+// ends with the command. What the shell that started the command then shows
+// for its own privileges was not measured.
 type scmPrivilegeToken struct {
 	// enabled reports whether the privilege is enabled. One the token does
 	// not hold is not.
@@ -49,12 +51,14 @@ func (t scmPrivilegeToken) disableAll(names []string) error {
 	return errors.New(strings.Join(problems, "; "))
 }
 
-// startDisabled runs before uninstall opens anything. An elevated prompt
-// holds the two privileges disabled, but a remote session (SSH, PowerShell
-// remoting) starts every process with them enabled, and then each open that
-// asks for backup semantics, which is how Windows opens any directory, would
-// pass whatever a DACL says, for the whole run. So both are disabled here,
-// in this process only, and read back. If either cannot be shown disabled,
+// startDisabled runs before uninstall opens anything. An administrator's
+// token holds the two privileges, and they are not always disabled when the
+// command starts: in an SSH session on Windows 11 both were measured enabled
+// (`whoami /priv`). PowerShell remoting is a network logon too and may do
+// the same; that was not checked. With them enabled, each open that asks for
+// backup semantics, which is how Windows opens any directory, would pass
+// whatever a DACL says, for the whole run. So both are disabled here, in
+// this process's token, and read back. If either cannot be shown disabled,
 // uninstall does not start.
 func (t scmPrivilegeToken) startDisabled(names []string) error {
 	if err := t.disableAll(names); err != nil {

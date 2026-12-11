@@ -63,10 +63,10 @@ func (f *fakePrivileges) enabledNow() []string {
 	return names
 }
 
-// A remote session starts the command with the backup and restore privileges
-// already enabled. Uninstall disables both in its own process before it opens
-// anything, whichever was enabled, and does not start when it cannot show
-// both disabled.
+// The command can start with the backup and restore privileges already
+// enabled (measured in an SSH session). Uninstall disables both in its own
+// process before it opens anything, whichever was enabled, and does not
+// start when it cannot show both disabled.
 func TestSCMUninstallStartsWithTheBackupPrivilegesDisabled(t *testing.T) {
 	for _, enabled := range [][]string{nil, {"SeBackupPrivilege"}, {"SeRestorePrivilege"}, {"SeBackupPrivilege", "SeRestorePrivilege"}} {
 		f := newFakePrivileges(enabled...)
@@ -81,7 +81,7 @@ func TestSCMUninstallStartsWithTheBackupPrivilegesDisabled(t *testing.T) {
 		err := f.token().startDisabled(scmBackupPrivileges)
 		if err == nil || !strings.Contains(err.Error(), name+" is still enabled") || !strings.Contains(err.Error(), "did not start and nothing was removed") ||
 			!strings.Contains(err.Error(), "Run as administrator") {
-			t.Errorf("%s cannot be disabled: %v", name, err)
+			t.Fatalf("%s cannot be disabled: %v", name, err)
 		}
 		if other := scmBackupPrivileges[0]; other != name && strings.Contains(err.Error(), other) {
 			t.Errorf("the refusal names %s, which was disabled: %v", other, err)
