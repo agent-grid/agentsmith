@@ -14,8 +14,6 @@ import (
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/service"
 	"golang.org/x/sys/windows"
-	"golang.org/x/sys/windows/svc"
-	"golang.org/x/sys/windows/svc/mgr"
 	"sync/atomic"
 )
 
@@ -85,7 +83,7 @@ func callAdminService(req adminRequest) (adminReply, error) {
 	}
 	mode := uint32(windows.PIPE_READMODE_MESSAGE | windows.PIPE_NOWAIT)
 	if err := windows.SetNamedPipeHandleState(pipe, &mode, nil, nil); err != nil {
-		return adminReply{}, err
+		return adminReply{}, errAdminServerIdent
 	}
 	verify := func() error {
 		var code uint32
@@ -124,13 +122,14 @@ func adminServiceProcess() (uint32, bool, error) {
 	if err != nil {
 		return 0, false, err
 	}
-	service := &mgr.Service{Handle: handle}
-	defer service.Close()
-	status, err := service.Query()
-	if err != nil {
-		return 0, false, err
+	defer windows.CloseServiceHandle(handle)
+	var status windows.SERVICE_STATUS_PROCESS
+	var needed uint32
+	err = windows.QueryServiceStatusEx(handle, windows.SC_STATUS_PROCESS_INFO, (*byte)(unsafe.Pointer(&status)), uint32(unsafe.Sizeof(status)), &needed)
+	if err != nil || needed != uint32(unsafe.Sizeof(status)) {
+		return 0, false, errors.New("could not read complete service status")
 	}
-	return status.ProcessId, status.State == svc.Running && status.ServiceType == windows.SERVICE_WIN32_OWN_PROCESS, nil
+	return status.ProcessId, status.CurrentState == windows.SERVICE_RUNNING && status.ServiceType == windows.SERVICE_WIN32_OWN_PROCESS, nil
 }
 
 // ServeAdminPipe answers admin requests until ctx ends. It runs only inside
