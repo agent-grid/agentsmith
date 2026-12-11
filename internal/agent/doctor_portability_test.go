@@ -14,20 +14,23 @@ import (
 )
 
 func TestDoctorReportsUnsupportedDiscovery(t *testing.T) {
-	d := doctor{list: func(context.Context) ([]runner.Process, error) {
-		return nil, fmt.Errorf("list processes: %w", platform.ErrNotOnWindows)
-	}}
-	var out checks
-	d.checkRunners(t.Context(), &out, config.Config{})
-	if runtime.GOOS == "windows" {
-		if len(out) != 1 || out[0].Name != "runners.discovery" || out[0].Status != api.CheckFail || out[0].Message != "runner discovery is unavailable" || out[0].Fix == "" {
-			t.Fatalf("unexpected Windows diagnostic: %+v", out)
-		}
-		return
-	}
-	if len(out) != 1 || out[0].Name != "runners.discovery" || out[0].Status != api.CheckFail ||
-		!strings.Contains(out[0].Message, "not supported on Windows") || out[0].Fix != "" {
-		t.Fatalf("unexpected discovery diagnostic: %+v", out)
+	for _, servicePath := range []bool{false, true} {
+		t.Run(fmt.Sprintf("service=%v", servicePath), func(t *testing.T) {
+			d := doctor{readOnlyServer: servicePath, list: func(context.Context) ([]runner.Process, error) {
+				return nil, fmt.Errorf("list processes: %w", platform.ErrNotOnWindows)
+			}}
+			var out checks
+			d.checkRunners(t.Context(), &out, config.Config{})
+			message := "runner discovery is not supported on Windows yet"
+			fix := ""
+			if runtime.GOOS == "windows" || servicePath {
+				message = "runner discovery is unavailable"
+				fix = "inspect runner services and processes on this machine; retry later"
+			}
+			if len(out) != 1 || out[0].Name != "runners.discovery" || out[0].Status != api.CheckFail || out[0].Message != message || out[0].Fix != fix {
+				t.Fatalf("unexpected platform diagnostic: %+v; want %q / %q", out, message, fix)
+			}
+		})
 	}
 }
 
