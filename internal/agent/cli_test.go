@@ -581,3 +581,22 @@ func TestStatusRefusesElevated(t *testing.T) {
 		t.Fatal("an unreadable token was treated as not elevated")
 	}
 }
+
+// `agentsmith agent -h`: Windows is watch-only (SPEC.md §3.6, #350), so its
+// help has no sudo line; macOS and Linux print the same four lines as before.
+func TestAgentHelpLines(t *testing.T) {
+	unix := "usage: agentsmith agent [run]   # run the agent in the foreground (the service does this)\n" +
+		"       agentsmith agent undrain # back in service without the server\n" +
+		"       sudo agentsmith agent provision allow|deny OWNER|OWNER/REPO   # runner orders this machine accepts\n" +
+		"       agentsmith agent provision list"
+	for _, goos := range []string{"linux", "darwin"} {
+		if got := strings.Join(helpLines(goos), "\n"); got != unix {
+			t.Errorf("%s help changed:\n%s", goos, got)
+		}
+	}
+	win := strings.Join(helpLines("windows"), "\n")
+	if strings.Contains(win, "sudo") || strings.Contains(win, "allow") || len(helpLines("windows")) != 3 ||
+		!strings.HasSuffix(win, "\n       agentsmith agent provision list") {
+		t.Errorf("Windows help:\n%s", win)
+	}
+}

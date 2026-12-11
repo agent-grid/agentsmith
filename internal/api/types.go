@@ -935,6 +935,10 @@ const (
 	RunnerOrdersOff    = "off"     // no allowlist: the machine takes no orders
 	RunnerOrdersRoot   = "root"    // the agent runs as root: it only watches runners
 	RunnerOrdersTooOld = "too_old" // the agent predates runner orders or role labels
+	// RunnerOrdersUnsupported: Agent Smith can't create runners on this
+	// machine's OS yet (Windows, SPEC.md §3.6). Allow is empty and there is
+	// no allow or deny command, whatever the agent advertised.
+	RunnerOrdersUnsupported = "unsupported"
 )
 
 // RunnerOrders is a machine's consent to runner orders (Machine.runner_orders).

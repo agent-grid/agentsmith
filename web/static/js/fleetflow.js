@@ -59,7 +59,8 @@ export function reasonText(m, now = Date.now()) {
     case 'repo_not_allowed': return 'This repo is not allowed here';
     case 'root': return 'Agent runs as root, so it only watches runners';
     case 'draining': return 'Draining: undrain to add runners';
-    case 'os': return 'Windows is not supported';
+    case 'windows_unsupported': return "Runners on Windows aren't available yet";
+    case 'os': return 'This OS is not supported';
     case 'runner_limit': return 'At the 16-runner limit';
     case 'in_progress': return 'A request is already in progress';
     default: return '';
@@ -406,7 +407,8 @@ export function openRunOnFleet(ctx, repo, { opener, role } = {}) {
       const allow = m.reason === 'provision_off' || m.reason === 'repo_not_allowed';
       // A provision command from the server is checked again before Copy.
       const fix = m.fix && m.fix.startsWith('sudo agentsmith agent provision') ? safeProvisionCommand(m.fix) : m.fix;
-      if (m.fix && !allow) lines.push(commandOrInvalid(fix, { label: 'Copy', id: `fix-${m.id}` }));
+      // A Windows machine has no command yet: never a fix line, whatever came.
+      if (m.fix && !allow && m.reason !== 'windows_unsupported') lines.push(commandOrInvalid(fix, { label: 'Copy', id: `fix-${m.id}` }));
       if (m.reason === 'root') lines.push(h('div', { class: 'small muted' }, 'Replace USER with the account that should own the runners.'));
     } else if (m.trust_warning === 'same_owner') {
       lines.push(h('div', { class: 'small' }, trustText(m)));
@@ -688,11 +690,14 @@ export function setupChecklist(s, { onDismiss } = {}) {
   });
   return h('section', { class: 'panel setup-list', 'data-scope': 'setup', 'aria-label': 'Get started' },
     h('div', { class: 'panel-head row' }, h('h2', null, 'Get started'), h('span', { class: 'spacer', style: 'flex:1' }), dismiss),
-    h('ol', { class: 'setup-steps' }, steps.map(x => h('li', { class: x.done ? 'done' : null },
-      x.done ? lucide('check', { size: 14 }) : h('span', { class: 'setup-dot', 'aria-hidden': 'true' }),
-      ' ',
-      x.done ? h('span', { class: 'muted' }, x.text) : x === next ? h('a', { href: x.href }, h('strong', null, x.text)) : h('span', null, x.text),
-      !x.done && x.hint && x === next ? h('span', { class: 'small muted' }, ` · ${x.hint}`) : null))));
+    // Like every other Overview card, the content sits in .panel-body. Each
+    // step is a mark (check or empty dot) and one run of text, so a long hint
+    // wraps under its own label, not in a column beside it.
+    h('div', { class: 'panel-body' }, h('ol', { class: 'setup-steps' }, steps.map(x => h('li', { class: x.done ? 'done' : null },
+      h('span', { class: 'setup-mark', 'aria-hidden': 'true' }, x.done ? lucide('check', { size: 14 }) : h('span', { class: 'setup-dot' })),
+      h('span', { class: 'setup-text' },
+        x.done ? h('span', { class: 'muted' }, x.text) : x === next ? h('a', { href: x.href }, h('strong', null, x.text)) : h('span', null, x.text),
+        !x.done && x.hint && x === next ? h('span', { class: 'small muted' }, ` · ${x.hint}`) : null))))));
 }
 
 export const repoFleetHref = repo => {

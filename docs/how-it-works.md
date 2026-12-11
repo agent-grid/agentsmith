@@ -348,7 +348,7 @@ The server generates the install command. Copy it from Machines → Add machine;
 | Form | Command | Notes |
 |---|---|---|
 | Short join link (default) | `curl -fsS --connect-timeout 10 [-x ''] <server-url>/join/<code> \| sh` | The code is a single-use join token, valid 15 minutes. The served script is `install.sh` with the dashboard URL and the code baked into line 2. Fetching it spends nothing. |
-| Long form | behind "Show full command"; shown instead when the server's `dist/install.sh` is older | Fetches the whole script into a variable and runs it only after a final HTTP 200, with `-L --max-redirs 0` and, over HTTPS, `--proto '=https'`. |
+| Long form | shown instead for a token with several uses or a lifetime over an hour, and when the server's `dist/install.sh` is older | Fetches the whole script into a variable and runs it only after a final HTTP 200, with `-L --max-redirs 0` and, over HTTPS, `--proto '=https'`. For a short link, `agentsmith server token create --short` prints it on line 3. |
 
 - Over plain HTTP the link bypasses proxies (`-x ''`).
 - Every form fails within 10 seconds when the dashboard cannot be reached (`--connect-timeout 10`). No form follows a redirect.
