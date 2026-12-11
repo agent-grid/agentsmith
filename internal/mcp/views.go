@@ -416,12 +416,14 @@ var FleetSummarySchema = Obj(map[string]Schema{
 
 // MachineRowSchema is one list_machines item.
 var MachineRowSchema = Obj(map[string]Schema{
-	"id":           Str("Machine id (m_…)."),
-	"name":         Untrusted("Display name."),
-	"os":           Str(""),
-	"arch":         Str(""),
-	"status":       Enum("", "online", "busy", "offline"),
-	"last_seen_at": timeS(""),
+	"admission_closed": Str("Fixed admission refusal code; absent when open."),
+	"degraded":         Arr(Enum("Control pipe condition.", "admin_pipe_taken", "runners_pipe_taken"), "Agent-reported control pipe conditions."),
+	"id":               Str("Machine id (m_…)."),
+	"name":             Untrusted("Display name."),
+	"os":               Str(""),
+	"arch":             Str(""),
+	"status":           Enum("", "online", "busy", "offline"),
+	"last_seen_at":     timeS(""),
 	"runners": Obj(map[string]Schema{
 		"online": Int(""), "busy": Int(""), "total": Int(""), "failing": Int(""),
 	}, "online", "busy", "total", "failing"),
