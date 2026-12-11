@@ -97,32 +97,50 @@ func jobTokenChildReport(spec string) int {
 	}
 	view, err := readToken(windows.GetCurrentProcessToken())
 	report("read own token", err == nil, err)
-	report("only SeChangeNotifyPrivilege", slices.Equal(view.privileges, []string{changeNotifyPrivilege}), view.privileges)
-	report("Medium integrity", view.integrity == integrityMedium, fmt.Sprintf("%#x", view.integrity))
-	var denyOnly []string
-	for _, g := range view.groups {
-		if g.attributes&groupDenyOnly != 0 {
-			denyOnly = append(denyOnly, g.sid)
+	if err == nil {
+		report("only SeChangeNotifyPrivilege", slices.Equal(view.privileges, []string{changeNotifyPrivilege}), view.privileges)
+		report("Medium integrity", view.integrity == integrityMedium, fmt.Sprintf("%#x", view.integrity))
+		var denyOnly []string
+		for _, g := range view.groups {
+			if g.attributes&groupDenyOnly != 0 {
+				denyOnly = append(denyOnly, g.sid)
+			}
 		}
+		report("deny-only groups include the logon SID", slices.ContainsFunc(denyOnly, func(sid string) bool { return strings.HasPrefix(sid, logonSIDPrefix) }), denyOnly)
+		report("no privileged group enabled", !slices.ContainsFunc(view.groups, func(g tokenGroup) bool {
+			return slices.Contains(privilegedGroups, g.sid) && g.attributes&groupEnabled != 0
+		}), "Administrators deny-only: "+fmt.Sprint(slices.Contains(denyOnly, "S-1-5-32-544")))
+		err = checkJobToken(view, jobTokenKeepsLogonSID)
+		report("job token rules", err == nil, err)
+	} else {
+		fmt.Println("token metadata unavailable after read failure; no privilege or integrity verdict")
 	}
-	report("deny-only groups include the logon SID", slices.ContainsFunc(denyOnly, func(sid string) bool { return strings.HasPrefix(sid, logonSIDPrefix) }), denyOnly)
-	report("no privileged group enabled", !slices.ContainsFunc(view.groups, func(g tokenGroup) bool {
-		return slices.Contains(privilegedGroups, g.sid) && g.attributes&groupEnabled != 0
-	}), "Administrators deny-only: "+fmt.Sprint(slices.Contains(denyOnly, "S-1-5-32-544")))
-	err = checkJobToken(view, jobTokenKeepsLogonSID)
-	report("job token rules", err == nil, err)
+	err = checkJobDefaultDACL(windows.GetCurrentProcessToken())
+	report("own token default DACL is user and SYSTEM only", err == nil, err)
 	// The read above went through a pseudo-handle, which skips the access
 	// check. Tools open their own token and process, so report that too.
 	var own windows.Token
 	if err = windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY, &own); err == nil {
+		queried, readErr := readToken(own)
+		report("read own token through TOKEN_QUERY", readErr == nil, readErr)
+		if readErr == nil {
+			report("queried token privileges and integrity", slices.Equal(queried.privileges, []string{changeNotifyPrivilege}) && queried.integrity == integrityMedium, fmt.Sprintf("%v, %#x", queried.privileges, queried.integrity))
+		}
+		held, rawErr := tokenInformation(own, windows.TokenPrivileges)
+		report("read raw privilege metadata", rawErr == nil, rawErr)
+		if rawErr == nil {
+			for _, p := range (*windows.Tokenprivileges)(unsafe.Pointer(&held[0])).AllPrivileges() {
+				fmt.Printf("raw privilege LUID high=%d low=%d attributes=%#x\n", p.Luid.HighPart, p.Luid.LowPart, p.Attributes)
+			}
+		}
 		own.Close()
 	}
-	report("open own token with TOKEN_QUERY", true, err)
+	report("open own token with TOKEN_QUERY", err == nil, err)
 	self, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(os.Getpid()))
 	if err == nil {
 		windows.CloseHandle(self)
 	}
-	report("open own process by pid", true, err)
+	report("open own process by pid", err == nil, err)
 
 	for _, right := range parentProcessRights {
 		h, err := windows.OpenProcess(right.access, false, parent)
@@ -212,6 +230,7 @@ func TestWindowsJobToken(t *testing.T) {
 		t.Fatalf("derive the job token: %v", err)
 	}
 	defer token.Close()
+	t.Run("default DACL does not inherit the host's", func(t *testing.T) { testJobDefaultDACL(t) })
 	grantUserOwnObjects(t)
 	t.Run("no start leaves a handle behind", func(t *testing.T) { failedJobStarts(t, token) })
 	t.Run("the token alone", func(t *testing.T) { runJobTokenChild(t, token, false) })
@@ -361,6 +380,7 @@ func runJobTokenChild(t *testing.T, token windows.Token, labelled bool) {
 	r, w, err := os.Pipe()
 	check(err, "create a pipe")
 	defer r.Close()
+	defer w.Close()
 	check(windows.SetHandleInformation(windows.Handle(w.Fd()), windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT), "make the pipe inheritable")
 	exe, err := os.Executable()
 	check(err, "find the test binary")
@@ -378,11 +398,91 @@ func runJobTokenChild(t *testing.T, token windows.Token, labelled bool) {
 	said, err := os.ReadFile(log.Name())
 	check(err, "read the child's log")
 	t.Logf("the child under the job token said:\n%s", said)
-	if code != 0 {
-		t.Fatalf("the child exited %d", code)
-	}
 	check(w.Close(), "close the pipe")
 	if got, err := io.ReadAll(r); err != nil || len(got) != 0 {
 		t.Fatalf("the child wrote %q to a handle outside its list (%v)", got, err)
 	}
+	if code != 0 {
+		t.Fatalf("the child exited %d", code)
+	}
+}
+
+// A real host will remove the user/logon SID from its own default DACL.
+// Poison this test process's default that way before deriving, restore it
+// afterward, and require the production derivation to replace the copy.
+func testJobDefaultDACL(t *testing.T) {
+	var source windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY|windows.TOKEN_ADJUST_DEFAULT, &source); err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	original, err := tokenInformation(source, windows.TokenDefaultDacl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := func(info *jobTokenDefaultDACL) error {
+		return windows.SetTokenInformation(source, windows.TokenDefaultDacl, (*byte)(unsafe.Pointer(info)), uint32(unsafe.Sizeof(*info)))
+	}
+	defer func() {
+		if err := set((*jobTokenDefaultDACL)(unsafe.Pointer(&original[0]))); err != nil {
+			t.Errorf("restore the source default DACL: %v", err)
+		}
+	}()
+	sd, err := windows.SecurityDescriptorFromString("D:(A;;GA;;;SY)(A;;GA;;;" + testHostSID + ")")
+	if err != nil {
+		t.Fatal(err)
+	}
+	acl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := set(&jobTokenDefaultDACL{acl}); err != nil {
+		t.Fatal(err)
+	}
+	token, err := standInJobToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer token.Close()
+	if err := checkJobDefaultDACL(token); err != nil {
+		t.Fatalf("derived token kept the host-only defaults: %v", err)
+	}
+	user, err := token.GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	userSID := user.User.Sid.String()
+	// Fail closed on every class of inherited or permissive default.
+	for _, c := range []struct {
+		name string
+		sddl string
+	}{
+		{"host only", "D:(A;;GA;;;SY)(A;;GA;;;" + testHostSID + ")"},
+		{"extra trustee", "D:(A;;GA;;;SY)(A;;GA;;;" + userSID + ")(A;;GA;;;WD)"},
+		{"duplicate trustee", "D:(A;;GA;;;SY)(A;;GA;;;SY)"},
+		{"read only", "D:(A;;GA;;;SY)(A;;GR;;;" + userSID + ")"},
+		{"inherited entry", "D:(A;;GA;;;SY)(A;ID;GA;;;" + userSID + ")"},
+		{"deny entry", "D:(A;;GA;;;SY)(D;;GA;;;" + userSID + ")"},
+		{"empty", "D:"},
+		{"null", "D:NO_ACCESS_CONTROL"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			sd, err := windows.SecurityDescriptorFromString(c.sddl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			acl, _, err := sd.DACL()
+			if err != nil {
+				t.Fatal(err)
+			}
+			info := jobTokenDefaultDACL{acl}
+			if err := windows.SetTokenInformation(token, windows.TokenDefaultDacl, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+				t.Fatal(err)
+			}
+			if err := checkJobDefaultDACL(token); err == nil {
+				t.Fatal("invalid job default DACL accepted")
+			}
+		})
+	}
+	t.Log("host-only default replaced; tampered job default refused")
 }

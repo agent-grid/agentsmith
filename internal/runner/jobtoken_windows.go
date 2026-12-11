@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"unsafe"
 
+	"github.com/agent-grid/agentsmith/internal/platform"
 	"golang.org/x/sys/windows"
 )
 
@@ -77,6 +79,83 @@ func readToken(t windows.Token) (tokenView, error) {
 	return view, err
 }
 
+// TOKEN_DEFAULT_DACL contains one pointer, including on Windows/arm64.
+type jobTokenDefaultDACL struct{ DACL *windows.ACL }
+
+// A restricted token copies the source's default DACL unchanged. The host's
+// DACL grants service-only SIDs, which a job holds deny-only: carrying that
+// DACL into the job prevents it from opening its own process and token.
+// Change only the derived token's defaults, never the host's object DACLs.
+func setJobDefaultDACL(token windows.Token) error {
+	sd, err := jobTokenSecurity(token)
+	if err != nil {
+		return err
+	}
+	acl, _, err := sd.DACL()
+	if err != nil {
+		return during("read the job default DACL", err)
+	}
+	info := jobTokenDefaultDACL{acl}
+	err = windows.SetTokenInformation(token, windows.TokenDefaultDacl, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)))
+	runtime.KeepAlive(sd)
+	if err != nil {
+		return during("set the job default DACL", err)
+	}
+	return checkJobDefaultDACL(token)
+}
+
+func jobTokenSecurity(token windows.Token) (*windows.SECURITY_DESCRIPTOR, error) {
+	user, err := token.GetTokenUser()
+	if err != nil {
+		return nil, during("read the job token user", err)
+	}
+	sddl := "D:(A;;GA;;;SY)"
+	if !user.User.Sid.IsWellKnown(windows.WinLocalSystemSid) {
+		sddl += "(A;;GA;;;" + user.User.Sid.String() + ")"
+	}
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		return nil, during("build the job token DACL", err)
+	}
+	return sd, nil
+}
+
+// Read back the actual default DACL. Reject null, extra, duplicate, deny,
+// inherited or partial-access entries rather than trusting the set call.
+func checkJobDefaultDACL(token windows.Token) error {
+	buf, err := tokenInformation(token, windows.TokenDefaultDacl)
+	if err != nil {
+		return err
+	}
+	acl := (*jobTokenDefaultDACL)(unsafe.Pointer(&buf[0])).DACL
+	err = checkJobDACL(token, acl, windows.GENERIC_ALL)
+	runtime.KeepAlive(buf)
+	return err
+}
+
+func checkJobDACL(token windows.Token, acl *windows.ACL, fullAccess uint32) error {
+	user, err := token.GetTokenUser()
+	if err != nil {
+		return during("read the job token user", err)
+	}
+	want := map[string]bool{"S-1-5-18": true, user.User.Sid.String(): true}
+	bad := errors.New("job token: unexpected job DACL")
+	if acl == nil || int(acl.AceCount) != len(want) {
+		return bad
+	}
+	for i := uint32(0); i < uint32(acl.AceCount); i++ {
+		sid, kind, flags, mask, err := platform.WindowsBasicACE(acl, i)
+		if err != nil {
+			return during("read a job default DACL entry", err)
+		}
+		if !want[sid] || kind != windows.ACCESS_ALLOWED_ACE_TYPE || flags != 0 || mask != fullAccess {
+			return bad
+		}
+		delete(want, sid)
+	}
+	return nil
+}
+
 // newJobToken derives the job token from the runner host's own token: no
 // privilege but SeChangeNotifyPrivilege, the service-only groups deny-only,
 // and Medium integrity set on the token itself. It returns the token only
@@ -124,16 +203,46 @@ func deriveJobToken(checkSource func(source tokenView, label string) error) (win
 			return 0, during("convert the SID "+sid, err)
 		}
 	}
-	var token windows.Token
-	ok, _, err := procCreateRestrictedToken.Call(uintptr(source), disableMaxPrivilege, uintptr(len(sids)), uintptr(unsafe.Pointer(unsafe.SliceData(sids))), 0, 0, 0, 0, uintptr(unsafe.Pointer(&token)))
+	var restricted windows.Token
+	ok, _, err := procCreateRestrictedToken.Call(uintptr(source), disableMaxPrivilege, uintptr(len(sids)), uintptr(unsafe.Pointer(unsafe.SliceData(sids))), 0, 0, 0, 0, uintptr(unsafe.Pointer(&restricted)))
 	if ok == 0 {
 		return 0, during("CreateRestrictedToken", err)
+	}
+	defer restricted.Close()
+	// The token object's DACL and its default DACL are different things.
+	// Make the final token object with job permissions too, without asking
+	// for WRITE_DAC on the locked-down host token or changing that object.
+	sd, err := jobTokenSecurity(restricted)
+	if err != nil {
+		return 0, err
+	}
+	attributes := windows.SecurityAttributes{SecurityDescriptor: sd}
+	attributes.Length = uint32(unsafe.Sizeof(attributes))
+	var token windows.Token
+	err = windows.DuplicateTokenEx(restricted, access, &attributes, windows.SecurityImpersonation, windows.TokenPrimary, &token)
+	runtime.KeepAlive(sd)
+	if err != nil {
+		return 0, during("duplicate the job token with its own DACL", err)
 	}
 	medium, err := windows.CreateWellKnownSid(windows.WinMediumLabelSid)
 	if err == nil {
 		label := windows.Tokenmandatorylabel{Label: windows.SIDAndAttributes{Sid: medium, Attributes: windows.SE_GROUP_INTEGRITY}}
 		if err = windows.SetTokenInformation(token, windows.TokenIntegrityLevel, (*byte)(unsafe.Pointer(&label)), label.Size()); err != nil {
 			err = during("set Medium integrity on the token", err)
+		}
+	}
+	if err == nil {
+		err = setJobDefaultDACL(token)
+	}
+	if err == nil {
+		var security *windows.SECURITY_DESCRIPTOR
+		security, err = windows.GetSecurityInfo(windows.Handle(token), windows.SE_KERNEL_OBJECT, windows.DACL_SECURITY_INFORMATION)
+		if err == nil {
+			var acl *windows.ACL
+			acl, _, err = security.DACL()
+			if err == nil {
+				err = checkJobDACL(token, acl, windows.TOKEN_ALL_ACCESS)
+			}
 		}
 	}
 	if err == nil {
