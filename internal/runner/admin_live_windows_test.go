@@ -2,6 +2,7 @@ package runner
 
 import (
 	"flag"
+	"os"
 	"runtime"
 	"testing"
 	"time"
@@ -26,6 +27,11 @@ func TestAdminLiveChangedWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer linked.Close()
+	var writer windows.Token
+	if err := windows.DuplicateTokenEx(linked, windows.TOKEN_QUERY|windows.TOKEN_IMPERSONATE, nil, windows.SecurityImpersonation, windows.TokenImpersonation, &writer); err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
 	pipe, err := windows.CreateFile(windows.StringToUTF16Ptr(adminPipeName), windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION|windows.SECURITY_CONTEXT_TRACKING, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -46,14 +52,14 @@ func TestAdminLiveChangedWriter(t *testing.T) {
 	}
 	// Dynamic tracking makes the operation's writer differ from hello's.
 	set := windows.NewLazySystemDLL("advapi32.dll").NewProc("SetThreadToken")
-	ok, _, err := set.Call(0, uintptr(linked))
+	ok, _, err := set.Call(0, uintptr(writer))
 	if ok == 0 {
 		t.Fatal(err)
 	}
 	writeErr := writeLine(conn, adminRequest{Op: adminList, Challenge: ready.Challenge})
 	if windows.RevertToSelf() != nil {
 		// Never let testing recover this thread into its worker pool.
-		windows.TerminateProcess(windows.CurrentProcess(), 1)
+		os.Exit(1)
 	}
 	if writeErr != nil {
 		t.Fatal(writeErr)
