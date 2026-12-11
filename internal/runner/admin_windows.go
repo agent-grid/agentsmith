@@ -343,12 +343,14 @@ func (c *pipeConn) wait() error {
 // drain waits for the client to close so DisconnectNamedPipe does not
 // discard the reply before the client has read it.
 func (c *pipeConn) drain() {
-	buf := make([]byte, 512)
-	for {
-		if _, err := c.Read(buf); err != nil {
+	// Wait for disconnect without reading another client message. A queued
+	// second operation ends the session; it is never consumed as a frame.
+	for !c.queued() {
+		if c.wait() != nil {
 			return
 		}
 	}
+
 }
 
 // AdminPipeTakenForReport is the state hook for Heartbeat.degraded (PR 5).
