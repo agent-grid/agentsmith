@@ -1,12 +1,19 @@
 package web
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestAdmissionFixedWords(t *testing.T) {
-	got := runJS(t, `const a=await import("./js/admission.js");
+	dir := t.TempDir()
+	dom := filepath.Join(dir, "dom.mjs")
+	if err := os.WriteFile(dom, []byte(fakeDOM), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got := runJS(t, `await import("`+filepath.ToSlash(dom)+`"); const a=await import("./js/admission.js");
 const c=await import("./js/consent.js");
 const f=await import("./js/fleetflow.js");
 for(const [reason,words] of Object.entries(a.ADMISSION_WORDS)) {
