@@ -3938,5 +3938,3 @@ Webhooks · whole-org watch and org-scoped runners · adopting or restarting run
 3. **Agent:** stats, discovery, heartbeat, join, runner add/remove/observe, keeper, `service`, `status`.
 4. **Packaging and docs:** `install.sh`, Makefile, GoReleaser, README.
 5. Security review, deploy, VM acceptance.
-
-

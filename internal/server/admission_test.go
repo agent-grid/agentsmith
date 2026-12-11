@@ -35,6 +35,10 @@ func TestAdmissionTransitions(t *testing.T) {
 			if o.AdmissionClosed != reason || len(o.Degraded) != 1 || o.AllowCommand != "" {
 				t.Fatalf("orders: %+v", o)
 			}
+			all, err := e.srv.mcpMachines(context.Background())
+			if err != nil || len(all) != 1 || all[0].row.AdmissionClosed != reason {
+				t.Fatalf("MCP machine list: %v %+v", err, all)
+			}
 			mr := machineRow(d.Machine, nil)
 			if mr.AdmissionClosed != reason {
 				t.Fatal("MCP lost reason")
@@ -121,5 +125,26 @@ func TestAdmissionWithholdsOrdersAndAcceptsFinalReports(t *testing.T) {
 	final := decode[api.ProvisionRequestState](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/provision-requests/"+st.ID, nil))
 	if final.Machines[0].State != api.ProvisionFailed {
 		t.Fatal("final report lost")
+	}
+}
+
+func TestAdmissionSuppressesConsent(t *testing.T) {
+	f := newWaitingFixtureWithRole(t, "size-m")
+	e := f.e
+	er := e.mustEnroll()
+	h := testHost("build-1")
+	h.OS = "darwin"
+	h.Arch = "arm64"
+	for _, reason := range admissionReasons {
+		hb := api.Heartbeat{Host: h, SentAt: e.now(), RunnersOK: true, Provision: &api.ProvisionCapability{AdmissionClosed: reason, Allow: []string{"acme/web"}, Roles: map[string][]string{"acme/web": {"size-s"}}}}
+		e.heartbeatOrders(er.AgentToken, hb)
+		ov := decode[api.Overview](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
+		for _, g := range ov.Waiting.Groups {
+			for _, c := range g.Consent {
+				if c.MachineID == er.MachineID {
+					t.Fatalf("closed consent %s", reason)
+				}
+			}
+		}
 	}
 }
