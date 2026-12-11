@@ -203,3 +203,23 @@ func uniqueAdminJSON(d *json.Decoder) error {
 	_, err = d.Token()
 	return err
 }
+
+// The OS boundary keeps the revert ordering testable on every platform.
+// The pipe server owns the OS-thread lock across reads and these calls.
+type adminImpersonation interface {
+	Impersonate() bool
+	Identity() string
+	Revert() error
+}
+type checkedAdminWriter struct{ os adminImpersonation }
+
+func (w checkedAdminWriter) Check() (string, error) {
+	identity := ""
+	if w.os.Impersonate() {
+		identity = w.os.Identity()
+	}
+	if w.os.Revert() != nil {
+		return "", errors.New("could not stop impersonating an admin pipe client")
+	}
+	return identity, nil
+}

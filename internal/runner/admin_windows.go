@@ -4,17 +4,17 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"runtime"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
-	"fmt"
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/service"
 	"golang.org/x/sys/windows"
-	"sync/atomic"
 )
 
 const (
@@ -175,7 +175,7 @@ func ServeAdminPipe(ctx context.Context) error {
 		}
 		conn := &pipeConn{handle: pipe, deadline: time.Now().Add(adminConnTimeout)}
 		runtime.LockOSThread()
-		if err := serveAdmin(conn, home, adminWriterFunc(func() (string, error) { return adminPipeClient(pipe) }), list, log.Printf); err != nil {
+		if err := serveAdmin(conn, home, checkedAdminWriter{windowsAdminWriter{pipe: pipe}}, list, log.Printf); err != nil {
 			// This thread may still carry the client's token. Returning
 			// ends the goroutine with the thread locked, so Go discards
 			// it; the service starts a fresh server goroutine.
@@ -224,12 +224,14 @@ func waitAdminClient(ctx context.Context, pipe windows.Handle) error {
 // enough to check its groups, never to act as it. An error means
 // RevertToSelf failed: the thread stays locked, and the caller must end its
 // goroutine so Go discards that thread.
-func adminPipeClient(pipe windows.Handle) (bool, error) {
-	runtime.LockOSThread()
-	if ok, _, _ := procImpersonateNamedPipeClient.Call(uintptr(pipe)); ok == 0 {
-		runtime.UnlockOSThread()
-		return false, nil
-	}
+type windowsAdminWriter struct{ pipe windows.Handle }
+
+func (w windowsAdminWriter) Impersonate() bool {
+	ok, _, _ := procImpersonateNamedPipeClient.Call(uintptr(w.pipe))
+	return ok != 0
+}
+func (windowsAdminWriter) Revert() error { return windows.RevertToSelf() }
+func (windowsAdminWriter) Identity() string {
 	identity := ""
 	if impersonatedAdmin() {
 		var token windows.Token
@@ -255,11 +257,7 @@ func adminPipeClient(pipe windows.Handle) (bool, error) {
 			token.Close()
 		}
 	}
-	if windows.RevertToSelf() != nil {
-		return "", errors.New("could not stop impersonating an admin pipe client")
-	}
-	runtime.UnlockOSThread()
-	return admin, nil
+	return identity
 }
 
 func impersonatedAdmin() bool {

@@ -141,3 +141,36 @@ func TestDuplicateFrameFields(t *testing.T) {
 		}
 	}
 }
+
+type fakeAdminOS struct {
+	impersonate bool
+	identity    string
+	revert      error
+	calls       []string
+}
+
+func (f *fakeAdminOS) Impersonate() bool {
+	f.calls = append(f.calls, "impersonate")
+	return f.impersonate
+}
+func (f *fakeAdminOS) Identity() string { f.calls = append(f.calls, "identity"); return f.identity }
+func (f *fakeAdminOS) Revert() error    { f.calls = append(f.calls, "revert"); return f.revert }
+
+func TestWriterAlwaysReverts(t *testing.T) {
+	for _, ok := range []bool{false, true} {
+		for _, fail := range []bool{false, true} {
+			os := &fakeAdminOS{impersonate: ok, identity: "user/logon"}
+			if fail {
+				os.revert = errors.New("failed")
+			}
+			identity, err := (checkedAdminWriter{os}).Check()
+			want := "impersonate,revert"
+			if ok {
+				want = "impersonate,identity,revert"
+			}
+			if strings.Join(os.calls, ",") != want || (err != nil) != fail || ((!ok || fail) && identity != "") {
+				t.Fatalf("writer: %+v, %q, %v", os, identity, err)
+			}
+		}
+	}
+}
