@@ -52,8 +52,8 @@ func (f *adminFixture) agentJSON(t *testing.T) []byte {
 	return data
 }
 
-// serve runs one request through serveAdmin and returns the reply.
-func (f *adminFixture) serve(t *testing.T, request string, admin bool) adminReply {
+// serveDispatch exercises operation validation after protocol authentication.
+func (f *adminFixture) serveDispatch(t *testing.T, request string) adminReply {
 	t.Helper()
 	var out bytes.Buffer
 	conn := struct {
@@ -64,7 +64,12 @@ func (f *adminFixture) serve(t *testing.T, request string, admin bool) adminRepl
 		return runnerList{Runners: []api.LocalRunner{{Root: f.root, State: api.LocalOnline}}}, nil
 	}
 	logf := func(format string, args ...any) { f.logs = append(f.logs, fmt.Sprintf(format, args...)) }
-	if err := serveAdmin(conn, f.home, func() (bool, error) { return admin, nil }, list, logf); err != nil {
+	var req adminRequest
+	err := decodeAdmin([]byte(strings.TrimSpace(request)), &req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dispatchAdmin(conn, f.home, req, list, logf); err != nil {
 		t.Fatal(err)
 	}
 	var reply adminReply
@@ -84,7 +89,7 @@ func TestAdminObserveWritesAgentState(t *testing.T) {
 	f := newAdminFixture(t)
 	before, _ := os.Stat(filepath.Join(f.home, "agent.json"))
 	for _, id := range []int64{1234, 1235} { // the same root replaces
-		reply := f.serve(t, observeRequest(config.Observed{Root: f.root, Name: "build-1-release", Repo: "acme/web", ID: id}), true)
+		reply := f.serveDispatch(t, observeRequest(config.Observed{Root: f.root, Name: "build-1-release", Repo: "acme/web", ID: id}))
 		if !reply.OK {
 			t.Fatalf("valid request refused: %s", reply.Error)
 		}
@@ -107,8 +112,7 @@ func TestAdminObserveWritesAgentState(t *testing.T) {
 	}
 }
 
-// States: non-admin client, invalid request, oversized and incomplete
-// requests → error reply and agent.json untouched.
+// Invalid operation arguments → error reply and agent.json untouched.
 func TestAdminRefusalsLeaveStateUnchanged(t *testing.T) {
 	f := newAdminFixture(t)
 	valid := config.Observed{Root: f.root, Name: "build-1-release", ID: 1234}
@@ -119,27 +123,22 @@ func TestAdminRefusalsLeaveStateUnchanged(t *testing.T) {
 	}
 	cases := []struct {
 		name, request string
-		admin         bool
 		want          string
 	}{
-		{"non-admin client", observeRequest(valid), false, "elevated administrator or SYSTEM"},
-		{"relative root", with(func(e *config.Observed) { e.Root = "runners/build-1" }), true, "absolute"},
-		{"unclean root", with(func(e *config.Observed) { e.Root = f.root + "/../build-1-release" }), true, "absolute, clean"},
-		{"root is the state dir", with(func(e *config.Observed) { e.Root = f.home }), true, "state directory"},
-		{"root inside state dir, absent", with(func(e *config.Observed) { e.Root = filepath.Join(f.home, "runners", "x") }), true, "state directory"},
-		{"empty name", with(func(e *config.Observed) { e.Name = " " }), true, "--name"},
-		{"long name", with(func(e *config.Observed) { e.Name = strings.Repeat("n", 257) }), true, "--name"},
-		{"negative id", with(func(e *config.Observed) { e.ID = -1 }), true, "--id"},
-		{"bad scope", with(func(e *config.Observed) { e.Repo = "acme/web/extra" }), true, "--repo"},
-		{"unknown op", `{"op":"remove"}` + "\n", true, "invalid request"},
-		{"observe without entry", `{"op":"observe"}` + "\n", true, "invalid request"},
-		{"unknown field", `{"op":"list","user":"x"}` + "\n", true, "invalid request"},
-		{"oversized", `{"op":"observe","pad":"` + strings.Repeat("x", maxAdminRequest) + `"}` + "\n", true, "oversized"},
-		{"client disconnected mid-request", observeRequest(valid)[:20], true, "incomplete"},
+		{"relative root", with(func(e *config.Observed) { e.Root = "runners/build-1" }), "absolute"},
+		{"unclean root", with(func(e *config.Observed) { e.Root = f.root + "/../build-1-release" }), "absolute, clean"},
+		{"root is the state dir", with(func(e *config.Observed) { e.Root = f.home }), "state directory"},
+		{"root inside state dir, absent", with(func(e *config.Observed) { e.Root = filepath.Join(f.home, "runners", "x") }), "state directory"},
+		{"empty name", with(func(e *config.Observed) { e.Name = " " }), "--name"},
+		{"long name", with(func(e *config.Observed) { e.Name = strings.Repeat("n", 257) }), "--name"},
+		{"negative id", with(func(e *config.Observed) { e.ID = -1 }), "--id"},
+		{"bad scope", with(func(e *config.Observed) { e.Repo = "acme/web/extra" }), "--repo"},
+		{"unknown op", `{"op":"remove"}` + "\n", "invalid request"},
+		{"observe without entry", `{"op":"observe"}` + "\n", "invalid request"},
 	}
 	before := f.agentJSON(t)
 	for _, c := range cases {
-		reply := f.serve(t, c.request, c.admin)
+		reply := f.serveDispatch(t, c.request)
 		if reply.OK || !strings.Contains(reply.Error, c.want) {
 			t.Errorf("%s: reply = %+v, want error containing %q", c.name, reply, c.want)
 		}
@@ -176,7 +175,7 @@ func TestObserveAcceptsUnreadableRoot(t *testing.T) {
 	}
 	absent := filepath.Join(f.root, "not-yet")
 	for _, r := range []string{root, absent} {
-		if reply := f.serve(t, observeRequest(config.Observed{Root: r, Name: "build-1"}), true); !reply.OK {
+		if reply := f.serveDispatch(t, observeRequest(config.Observed{Root: r, Name: "build-1"})); !reply.OK {
 			t.Fatalf("%s refused: %s", filepath.Base(r), reply.Error)
 		}
 	}
@@ -220,9 +219,11 @@ func TestAdminExchangeWithFakePipeServer(t *testing.T) {
 	call := func(req adminRequest) (adminReply, error) {
 		client, server := net.Pipe()
 		defer client.Close()
+		client.SetDeadline(time.Now().Add(2 * time.Second))
+		server.SetDeadline(time.Now().Add(2 * time.Second))
 		go func() {
 			defer server.Close()
-			_ = serveAdmin(server, f.home, func() (bool, error) { return true, nil }, func(ctx context.Context) (runnerList, error) {
+			_ = serveAdmin(server, f.home, adminWriterFunc(func() (string, error) { return "user/logon", nil }), func(ctx context.Context) (runnerList, error) {
 				// The Windows shape: no process listing, config only.
 				return localRunners(ctx, f.home, func(context.Context) ([]Process, error) {
 					return nil, fmt.Errorf("listing processes is %w", platform.ErrNotOnWindows)
@@ -262,27 +263,12 @@ func TestAdminExchangeWithFakePipeServer(t *testing.T) {
 
 // RevertToSelf failure: refuse, no work, and hand the error to the caller so
 // it ends the goroutine that holds the impersonating thread.
-func TestAdminUnusableThreadStopsServing(t *testing.T) {
-	f := newAdminFixture(t)
-	before := f.agentJSON(t)
-	var out bytes.Buffer
-	conn := struct {
-		io.Reader
-		io.Writer
-	}{strings.NewReader(observeRequest(config.Observed{Root: f.root, Name: "build-1"})), &out}
-	failed := errors.New("could not stop impersonating an admin pipe client")
-	err := serveAdmin(conn, f.home, func() (bool, error) { return true, failed }, nil, func(string, ...any) {})
-	if !errors.Is(err, failed) || !strings.Contains(out.String(), `"ok":false`) || !bytes.Equal(f.agentJSON(t), before) {
-		t.Fatalf("err = %v, reply = %q", err, out.String())
-	}
-}
-
 // The admin path accepts exactly the CLI's scopes (#278): owner/repo,
 // owner alone, or none; the validator is shared, this pins the wiring.
 func TestAdminObserveScopeMatchesCLI(t *testing.T) {
 	f := newAdminFixture(t)
 	for _, scope := range []string{"", "acme", "acme/web", "acme/web/extra", "/web", "acme/", "ac me", strings.Repeat("a", 257)} {
-		reply := f.serve(t, observeRequest(config.Observed{Root: f.root, Name: "build-1-release", Repo: scope}), true)
+		reply := f.serveDispatch(t, observeRequest(config.Observed{Root: f.root, Name: "build-1-release", Repo: scope}))
 		if reply.OK != validObserveScope(scope) {
 			t.Errorf("scope %q: admin ok = %v, CLI accepts = %v (%s)", scope, reply.OK, validObserveScope(scope), reply.Error)
 		}
@@ -354,13 +340,26 @@ func TestAdminListBoundedScan(t *testing.T) {
 	defer func(old time.Duration) { listTimeout = old }(listTimeout)
 	listTimeout = 50 * time.Millisecond
 	release := make(chan struct{})
-	defer close(release)
+	var once sync.Once
+	releaseScan := func() { once.Do(func() { close(release) }) }
+	defer func() {
+		releaseScan()
+		until := time.Now().Add(time.Second)
+		for len(scanSlot) != 0 && time.Now().Before(until) {
+			time.Sleep(time.Millisecond)
+		}
+		if len(scanSlot) != 0 {
+			t.Error("scan failed to release its slot")
+		}
+	}()
 	start := time.Now()
+	timer := time.AfterFunc(time.Second, releaseScan)
+	defer timer.Stop()
 	listed, err := localRunners(context.Background(), f.home, func(context.Context) ([]Process, error) {
 		<-release
 		return nil, nil
 	})
-	if err != nil || !listed.NoDiscovery || len(listed.Runners) != 1 || time.Since(start) > 5*time.Second {
+	if err != nil || !listed.NoDiscovery || len(listed.Runners) != 1 || time.Since(start) > 500*time.Millisecond {
 		t.Fatalf("listed = %+v, %v after %v", listed, err, time.Since(start))
 	}
 }
@@ -371,14 +370,18 @@ func TestAdminReplyExitCodes(t *testing.T) {
 		reply adminReply
 		code  int
 	}{
-		{adminReply{Error: "runner ROOT must be an absolute, clean path", Usage: true}, cliutil.Usage},
-		{adminReply{Error: errAdminNotPermitted.Error()}, cliutil.Failure},
+		{adminReply{Error: "observe ROOT must be an absolute, clean path", Usage: true}, cliutil.Usage},
+		{adminReply{Error: "the agent refused the request"}, cliutil.Failure},
 		{adminReply{Error: "the agent could not list its runners"}, cliutil.Failure},
 	} {
 		client, server := net.Pipe()
 		go func() {
 			defer server.Close()
 			_, _ = readLine(server, maxAdminRequest)
+			_ = writeLine(server, adminReady{Type: "ready", Challenge: strings.Repeat("a", 64)})
+			_, _ = readLine(server, maxAdminRequest)
+			c.reply.Type = "result"
+			c.reply.ExitCode = c.code
 			_ = writeLine(server, c.reply)
 		}()
 		_, err := exchangeAdmin(client, adminRequest{Op: adminList})
@@ -425,8 +428,7 @@ func TestLocalRootForm(t *testing.T) {
 // not the agent service (squatter).
 func TestCheckAdminServer(t *testing.T) {
 	const agent = "S-1-5-21-1-2-3-1001"
-	if err := checkAdminServer(0, 0, false, "", agent); !errors.Is(err, errAdminServiceDown) ||
-		!strings.Contains(err.Error(), "start the agentsmith-agent service, or run as the agent account") {
+	if err := checkAdminServer(0, 0, false, "", agent); !errors.Is(err, errAdminServerIdent) {
 		t.Fatalf("not running: %v", err)
 	}
 	for _, c := range []struct {
@@ -444,6 +446,32 @@ func TestCheckAdminServer(t *testing.T) {
 	}
 	if err := checkAdminServer(1000, 1000, true, agent, agent); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAdminOpenErrorMapping(t *testing.T) {
+	// A fake opener fails before a handle exists: this is not evidence of a
+	// failed server check. Wrapped permission errors cover adapter boundaries.
+	for _, denied := range []error{os.ErrPermission, fmt.Errorf("open: %w", os.ErrPermission)} {
+		err := adminOpenError(denied)
+		if !errors.Is(err, errAdminOpenDenied) || errors.Is(err, errAdminServerIdent) {
+			t.Fatalf("open denied mapped to server authentication: %v", err)
+		}
+		if err.Error() != "access to the admin pipe was denied; run from an elevated administrator prompt on the machine itself, not a remote session" {
+			t.Fatalf("caller guidance = %q", err)
+		}
+	}
+	if !errors.Is(adminOpenError(os.ErrNotExist), errAdminServiceDown) {
+		t.Fatal("missing pipe lost its service-start guidance")
+	}
+	if err := adminOpenError(errors.New("fake open failure")); err.Error() != "could not open the agent's admin pipe" {
+		t.Fatalf("unexpected opening error: %v", err)
+	}
+	if adminOpenError(nil) != nil {
+		t.Fatal("successful open became a failure")
+	}
+	if !errors.Is(checkAdminServer(42, 43, true, "agent", "agent"), errAdminServerIdent) {
+		t.Fatal("server mismatch lost its distinct identity error")
 	}
 }
 

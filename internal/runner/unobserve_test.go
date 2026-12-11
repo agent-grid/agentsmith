@@ -122,20 +122,18 @@ func TestAdminUnobserve(t *testing.T) {
 	before := f.agentJSON(t)
 	for _, tc := range []struct {
 		request string
-		admin   bool
 		want    string
 		code    int
 	}{
-		{request(seed), false, errAdminNotPermitted.Error(), 1},
-		{request("relative"), true, "runner ROOT must be an absolute, clean path", 2},
-		{request(f.root), true, errObserveMissing.Error(), 1},
-		{request(managed), true, errObserveManaged.Error(), 1},
-		{"{\"op\":\"unobserve\"}\n", true, "invalid request", 1},
-		{adminRequestLine(adminRequest{Op: adminUnobserve, Root: seed, Observe: &config.Observed{}}), true, "invalid request", 1},
-		{adminRequestLine(adminRequest{Op: adminObserve, Root: seed, Observe: &config.Observed{Root: f.root, Name: "build-1"}}), true, "invalid request", 1},
-		{adminRequestLine(adminRequest{Op: adminList, Root: seed}), true, "invalid request", 1},
+		{request("relative"), "runner ROOT must be an absolute, clean path", 2},
+		{request(f.root), errObserveMissing.Error(), 1},
+		{request(managed), errObserveManaged.Error(), 1},
+		{"{\"op\":\"unobserve\"}\n", "invalid request", 1},
+		{adminRequestLine(adminRequest{Op: adminUnobserve, Root: seed, Observe: &config.Observed{}}), "invalid request", 1},
+		{adminRequestLine(adminRequest{Op: adminObserve, Root: seed, Observe: &config.Observed{Root: f.root, Name: "build-1"}}), "invalid request", 1},
+		{adminRequestLine(adminRequest{Op: adminList, Root: seed}), "invalid request", 1},
 	} {
-		reply := f.serve(t, tc.request, tc.admin)
+		reply := f.serveDispatch(t, tc.request)
 		if reply.OK || reply.Error != tc.want || reply.Usage != (tc.code == 2) {
 			t.Fatalf("reply = %+v; want %s exit %d", reply, tc.want, tc.code)
 		}
@@ -145,10 +143,12 @@ func TestAdminUnobserve(t *testing.T) {
 		}
 	}
 	client, server := net.Pipe()
+	client.SetDeadline(time.Now().Add(2 * time.Second))
+	server.SetDeadline(time.Now().Add(2 * time.Second))
 	done := make(chan error, 1)
 	go func() {
 		defer server.Close()
-		done <- serveAdmin(server, f.home, func() (bool, error) { return true, nil }, func(context.Context) (runnerList, error) { return runnerList{}, nil }, func(format string, args ...any) {})
+		done <- serveAdmin(server, f.home, adminWriterFunc(func() (string, error) { return "user/logon", nil }), func(context.Context) (runnerList, error) { return runnerList{}, nil }, func(format string, args ...any) {})
 	}()
 	reply, err := exchangeAdmin(client, adminRequest{Op: adminUnobserve, Root: seed})
 	client.Close()
@@ -166,7 +166,7 @@ func TestAdminUnobserve(t *testing.T) {
 	if err := applyObserve(f.home, config.Observed{Root: seed, Name: "build-1", ID: 1234}); err != nil {
 		t.Fatal(err)
 	}
-	if reply := f.serve(t, request(seed), true); !reply.OK {
+	if reply := f.serveDispatch(t, request(seed)); !reply.OK {
 		t.Fatal(reply.Error)
 	}
 	if got := f.logs[len(f.logs)-1]; got != `observe entry removed: name "build-1" id 1234` {
@@ -207,7 +207,7 @@ func TestAdminUnobserveWriteFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := json.Marshal(adminRequest{Op: adminUnobserve, Root: f.root})
-	reply := f.serve(t, string(b)+"\n", true)
+	reply := f.serveDispatch(t, string(b)+"\n")
 	if reply.OK || reply.Usage || reply.Error != "the agent could not write agent.json; see the agent log" {
 		t.Fatalf("reply = %+v", reply)
 	}
@@ -276,14 +276,14 @@ func TestAdminUnobserveLostReply(t *testing.T) {
 	f := newAdminFixture(t)
 	root := filepath.Dir(f.root)
 	request := adminRequestLine(adminRequest{Op: adminUnobserve, Root: root})
-	if err := serveAdmin(failedAdminReply{strings.NewReader(request)}, f.home, func() (bool, error) { return true, nil }, nil, func(string, ...any) {}); err != nil {
+	if err := dispatchAdmin(failedAdminReply{strings.NewReader(request)}, f.home, adminRequest{Op: adminUnobserve, Root: root}, nil, func(string, ...any) {}); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.Load(f.home)
 	if err != nil || len(cfg.Observe) != 0 {
 		t.Fatal("lost reply rolled back removal")
 	}
-	reply := f.serve(t, request, true)
+	reply := f.serveDispatch(t, request)
 	if reply.OK || reply.Usage || reply.Error != errObserveMissing.Error() {
 		t.Fatalf("retry = %+v", reply)
 	}
