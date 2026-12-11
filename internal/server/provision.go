@@ -313,6 +313,8 @@ func (s *Server) eligibility(ctx context.Context, repo string) ([]provMachine, e
 		switch {
 		case !m.Current(now):
 			pm.Reason, pm.OfflineSince = reasonOffline, m.LastSeenAt
+		case f.AdmissionClosed != "":
+			pm.Reason = f.AdmissionClosed
 		case windowsHost(m):
 			pm.Reason = reasonWindows // no fix: nothing to run on the machine yet
 		case !f.Advertised && m.Host.RunsAsRoot:
@@ -574,7 +576,10 @@ func (s *Server) createProvision(ctx context.Context, repo string, req api.Provi
 		if c.Count < 1 || c.Count > provMaxPerOrder {
 			return zero, provErr(http.StatusBadRequest, "bad_request", "Choose 1 to %d runners per machine.", provMaxPerOrder)
 		}
-		if m.Reason == reasonWindows {
+		if m.Reason != "" && api.ValidAdmissionClosed(m.Reason) {
+			return zero, provErr(http.StatusConflict, "ineligible", "%s can't take runners: %s.", m.Name, admissionWords(m.Reason))
+		}
+		if windowsHost(m.row) {
 			return zero, provErr(http.StatusConflict, "ineligible", "%s can't take runners: %s.", m.Name, windowsUnsupported)
 		}
 		if !m.Eligible {
@@ -1216,7 +1221,9 @@ func (s *Server) provisionHeartbeat(ctx context.Context, machineID string, c *ap
 		po := api.ProvisionOrder{ID: o.ID, Kind: o.Kind, Repo: o.Repo, Count: o.Count, Labels: o.Labels, RunnerIndexes: o.RunnerIndexes,
 			RunnerName: o.RunnerName, ExpiresAt: o.ExpiresAt.UTC()}
 		if o.State != api.ProvisionWaiting || o.ReportedAt != nil {
-			out = append(out, po) // the agent has it: id only, until a final report
+			if !windowsHost(m) {
+				out = append(out, po) // the agent has it: id only, until a final report
+			}
 			continue
 		}
 		if !now.Before(o.ExpiresAt) {
@@ -1233,7 +1240,7 @@ func (s *Server) provisionHeartbeat(ctx context.Context, machineID string, c *ap
 			}
 			continue
 		}
-		if allowEntry(c.Allow, o.Repo) == "" || m.Host.RunsAsRoot || s.Cfg.transportRefused() {
+		if windowsHost(m) || c.AdmissionClosed != "" || f.AdmissionClosed != "" || !f.Advertised || allowEntry(f.Allow, o.Repo) == "" || allowEntry(c.Allow, o.Repo) == "" || m.Host.RunsAsRoot || s.Cfg.transportRefused() {
 			continue // held: it waits until it can be delivered or expires
 		}
 		if tok, ok := s.prov.token(o.ID); ok {
