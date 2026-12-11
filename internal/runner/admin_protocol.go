@@ -111,6 +111,9 @@ func serveAdmin(conn io.ReadWriter, home string, writer adminWriter, list func(c
 	if decodeAdmin(line, &req) != nil || req.Challenge != challenge {
 		return nil
 	}
+	if q, ok := conn.(interface{ queued() bool }); ok && q.queued() {
+		return nil
+	}
 	// There is no receive loop: this consumes the connection's only challenge.
 	return dispatchAdmin(conn, home, req, list, logf)
 }

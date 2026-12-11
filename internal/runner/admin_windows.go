@@ -64,7 +64,7 @@ func callAdminService(req adminRequest) (adminReply, error) {
 		return adminReply{}, errAdminServerIdent
 	}
 	// Holding a handle pins the PID for the rest of the exchange.
-	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, serverPID)
+	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, serverPID)
 	if err != nil {
 		return adminReply{}, errAdminServerIdent
 	}
@@ -72,11 +72,11 @@ func callAdminService(req adminRequest) (adminReply, error) {
 	serverUser := processUser(process)
 	servicePID, running, err := adminServiceProcess()
 	if err != nil {
-		return adminReply{}, errAdminServiceDown
+		return adminReply{}, errAdminServerIdent
 	}
 	agentUser, err := service.InstalledAgentSID()
 	if err != nil {
-		return adminReply{}, errAdminServiceDown
+		return adminReply{}, errAdminServerIdent
 	}
 	if err := checkAdminServer(serverPID, servicePID, running, serverUser, agentUser); err != nil {
 		return adminReply{}, errAdminServerIdent
@@ -86,8 +86,8 @@ func callAdminService(req adminRequest) (adminReply, error) {
 		return adminReply{}, errAdminServerIdent
 	}
 	verify := func() error {
-		var code uint32
-		if windows.GetExitCodeProcess(process, &code) != nil || code != 259 {
+		state, err := windows.WaitForSingleObject(process, 0)
+		if err != nil || state != uint32(windows.WAIT_TIMEOUT) {
 			return errAdminServerIdent
 		}
 		pid, running, err := adminServiceProcess()

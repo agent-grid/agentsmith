@@ -93,3 +93,51 @@ func TestAdminConsoleCleaning(t *testing.T) {
 		t.Fatal("console controls survived")
 	}
 }
+
+type queuedAdminConn struct{ bytes.Buffer }
+
+func (*queuedAdminConn) queued() bool { return true }
+
+func TestProtocolRejectsPipeline(t *testing.T) {
+	conn := &queuedAdminConn{}
+	_ = writeLine(conn, adminHello{Type: "hello"})
+	err := serveAdmin(conn, "", adminWriterFunc(func() (string, error) { return "user/logon", nil }), nil, func(string, ...any) {})
+	if err != nil || conn.Len() != 0 {
+		t.Fatal("pipelined client received ready", err)
+	}
+}
+
+func TestClientRechecksBeforeOperation(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	client.SetDeadline(time.Now().Add(time.Second))
+	server.SetDeadline(time.Now().Add(time.Second))
+	done := make(chan int, 1)
+	go func() {
+		defer server.Close()
+		_, _ = readLine(server, maxAdminRequest)
+		_ = writeLine(server, adminReady{Type: "ready", Challenge: strings.Repeat("a", 64)})
+		line, _ := readLine(server, maxAdminRequest)
+		done <- len(line)
+	}()
+	checks := 0
+	_, err := exchangeAdmin(client, adminRequest{Op: adminList}, func() error {
+		checks++
+		if checks == 2 {
+			return errors.New("service restarted")
+		}
+		return nil
+	})
+	client.Close()
+	if !errors.Is(err, errAdminServerIdent) || checks != 2 || <-done != 0 {
+		t.Fatal("operation sent after restart", err)
+	}
+}
+
+func TestDuplicateFrameFields(t *testing.T) {
+	for _, line := range []string{`{"type":"hello","type":"hello"}`, `{"op":"list","observe":{"name":"a","name":"b"}}`, `{"type":"hello"} {}`} {
+		if decodeAdmin([]byte(line), new(adminRequest)) == nil {
+			t.Fatal("accepted ambiguous frame")
+		}
+	}
+}
