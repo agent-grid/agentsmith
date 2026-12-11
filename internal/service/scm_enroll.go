@@ -39,14 +39,22 @@ type scmEnrollControl interface {
 // failed re-enroll never leaves a healthy agent stopped. A service that was
 // not running stays stopped on failure: an agent that is not enrolled would
 // only fail to start.
-func enrollAndStart(service scmEnrollControl, enroll func() error) error {
+//
+// enrolled reports whether the enrollment itself succeeded: the agent
+// answered that it enrolled and saved its credential (also when it could not
+// create the runner the token asked for). It is true even when a later step
+// fails: turning the service's restart on failure back on, or starting the
+// service. Those errors say so ("the machine is enrolled, but …"), and a
+// caller must not undo an installation because of them: the dashboard has
+// accepted the machine and spent the join code.
+func enrollAndStart(service scmEnrollControl, enroll func() error) (enrolled bool, err error) {
 	running, err := service.Running()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if running {
 		if err := service.Stop(); err != nil {
-			return fmt.Errorf("stop the agent service for enrollment: %w", err)
+			return false, fmt.Errorf("stop the agent service for enrollment: %w", err)
 		}
 	}
 	failed := func(cause error) error {
@@ -60,20 +68,64 @@ func enrollAndStart(service scmEnrollControl, enroll func() error) error {
 	}
 	// A user-initiated enrollment attempt must not queue a recovery restart.
 	if err := service.SetRecovery(false); err != nil {
-		return failed(err)
+		// Nothing was sent to the dashboard yet.
+		return false, scmJoinNotSent(failed(err))
 	}
 	enrollResult := enroll()
 	recoveryErr := service.SetRecovery(true)
 	if enrollResult != nil && !errors.Is(enrollResult, ErrWindowsManagedRunnersDisabled) {
-		return failed(enrollResult)
+		return false, failed(enrollResult)
 	}
+	// From here on the machine is enrolled. enrollResult is nil, or the
+	// sentinel for "enrolled, without the runner": it stays visible to
+	// errors.Is whatever follows.
 	if recoveryErr != nil {
-		return failed(recoveryErr)
+		err := fmt.Errorf("its service's restart on failure could not be turned back on: %w", recoveryErr)
+		if running {
+			if startErr := service.Start(); startErr != nil {
+				err = fmt.Errorf("%w; and the agent service was stopped for enrollment and could not be restarted: %v", err, startErr)
+			}
+		}
+		return true, scmEnrolledBut(enrollResult, err)
 	}
 	if err := service.Start(); err != nil {
-		return err
+		return true, scmEnrolledBut(enrollResult, err)
 	}
-	return enrollResult
+	return true, enrollResult
+}
+
+// scmEnrolledBut is the error for a step that failed after a successful
+// enrollment.
+func scmEnrolledBut(enrollResult, err error) error {
+	if enrollResult != nil {
+		return fmt.Errorf("%w; and %w", enrollResult, err)
+	}
+	return fmt.Errorf("the machine is enrolled, but %w", err)
+}
+
+// scmJoinNotSentError marks an enrollment that failed before the join token
+// left this machine's elevated command: the dashboard cannot have seen it.
+type scmJoinNotSentError struct{ err error }
+
+func (e *scmJoinNotSentError) Error() string { return e.err.Error() }
+func (e *scmJoinNotSentError) Unwrap() error { return e.err }
+
+func scmJoinNotSent(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &scmJoinNotSentError{err}
+}
+
+// scmDashboardUntouched reports whether a failed enrollment is known to have
+// left the dashboard as it was: the token was never sent, or the dashboard
+// answered and refused it. Every other failure is ambiguous: a request that
+// timed out, or a credential that could not be saved, may follow an
+// enrollment the dashboard accepted, and then it lists a machine that will
+// never report and the join code is spent.
+func scmDashboardUntouched(enrollErr error) bool {
+	var notSent *scmJoinNotSentError
+	return errors.As(enrollErr, &notSent) || cliutil.Code(enrollErr) == cliutil.AuthRefused
 }
 
 const windowsJoinUsage = "usage: agentsmith join URL - [--allow-http] | agentsmith join URL --join-token-file FILE [--allow-http]"

@@ -103,24 +103,37 @@ func (c scmCleanup) run() error {
 	}
 	do("installation directory", c.removeBinary)
 
-	inUse := "Windows still has the removed service account's profile in use"
-	if c.profile != "" {
-		inUse += " (" + c.profile + ")"
-	}
+	inUse := scmProfileInUse("removed service account", c.profile)
 	switch {
 	case len(left) == 0 && !busy:
 		return c.finish()
 	case len(left) == 0:
-		// The record names the profile by SID, so it stays for the run that
-		// removes the profile.
-		return cliutil.Errorf(scmProfileBusyExit, "the agent is uninstalled, with one leftover: %s. Restart Windows, then %s: "+
-			"it removes the profile and the installation record, which is kept until then because it names that profile.", inUse, scmUninstallAgain)
+		return &cliutil.Error{Code: scmProfileBusyExit, Err: scmProfileLeft{folder: c.profile}}
 	}
 	if busy {
 		left = append(left, "service account profile ("+inUse+"; a restart of Windows frees it)")
 	}
 	left = append(left, "installation record and its parent directory")
 	return fmt.Errorf("Windows agent uninstall left %s. Resolve the reported errors, then %s.", strings.Join(left, ", "), scmUninstallAgain)
+}
+
+func scmProfileInUse(account, folder string) string {
+	inUse := "Windows still has the " + account + "'s profile in use"
+	if folder != "" {
+		inUse += " (" + folder + ")"
+	}
+	return inUse
+}
+
+// scmProfileLeft is a removal that finished except for the account's
+// profile, which Windows still has in use. The record names the profile by
+// SID, so it stays for the run that removes the profile.
+type scmProfileLeft struct{ folder string }
+
+func (e scmProfileLeft) Error() string {
+	return "the agent is uninstalled, with one leftover: " + scmProfileInUse("removed service account", e.folder) +
+		". Restart Windows, then " + scmUninstallAgain +
+		": it removes the profile and the installation record, which is kept until then because it names that profile."
 }
 
 func scmProfileStateUnknown(err error) error {
@@ -173,4 +186,64 @@ func (c scmCleanup) removeUnloadedProfile(deadline time.Time) (inUse bool, err e
 		c.wait(min(delay, remaining))
 		delay = min(2*delay, scmProfileMaxDelay)
 	}
+}
+
+// errSCMDirNotRecorded: the directory at a recorded path was opened and is
+// not the recorded one (another file ID).
+var errSCMDirNotRecorded = errors.New("directory no longer matches the installation record")
+
+// scmForeignBinaryDir reports whether uninstall goes on without the
+// installation directory. An earlier run already removed the recorded account,
+// and with it the recorded directory; what is at that path now is another
+// directory (an executable placed again, by hand or by an installer), which
+// the record does not name. Uninstall leaves it exactly as it is, says so,
+// and finishes with the profile and the record. While the account exists, a
+// directory that does not match still stops uninstall before anything changes,
+// and so does every other failure to open or lock the directory.
+func scmForeignBinaryDir(lockErr error, accountGone bool) bool {
+	return accountGone && errors.Is(lockErr, errSCMDirNotRecorded)
+}
+
+func scmForeignBinaryDirNote(dir string) string {
+	return dir + " is not the directory this installation recorded, so uninstall leaves it as it is; remove it yourself if it is not wanted"
+}
+
+// scmInstallRollsBack reports whether an install is undone: this run created
+// the installation (account, directories, record, service) and its enrollment
+// did not succeed, so the machine would be left with an agent that reports to
+// no dashboard (#366). An installation that existed before this run is never
+// rolled back. Nor is one whose enrollment succeeded, whatever failed after
+// it (the runner the token asked for, the service's recovery setting, the
+// service's start): the dashboard has accepted that machine and spent the
+// join code, and the account holds the credential it issued.
+func scmInstallRollsBack(created, enrolled bool, err error) bool {
+	return created && !enrolled && err != nil
+}
+
+// scmRolledBack is the result of a first install whose enrollment failed and
+// was undone: the enrollment error and its exit code, and what, if anything,
+// the rollback could not remove.
+//
+// The line never says the dashboard is as it was unless that is known
+// (scmDashboardUntouched): otherwise it tells the operator to look.
+func scmRolledBack(cause, rollback error) error {
+	dashboard := ""
+	if !scmDashboardUntouched(cause) {
+		dashboard = ". The dashboard may have accepted this machine before the failure: if Machines lists it, disconnect it there, and use a new command"
+	}
+	var profile scmProfileLeft
+	switch {
+	case rollback == nil:
+		// The executable is not this command's: install.ps1 removes the one
+		// it placed; one placed by hand stays.
+		return fmt.Errorf("%w; the install was undone: the account, the service and the agent data it created are removed, "+
+			"and the executable stays where it was placed%s", cause, dashboard)
+	case errors.As(rollback, &profile):
+		return fmt.Errorf("%w; the install was undone, except that %s. Before installing again, restart Windows and run "+
+			"`agentsmith service uninstall agent` from a copy of agentsmith.exe: it removes that profile and the installation record kept for it%s",
+			cause, scmProfileInUse("new service account", profile.folder), dashboard)
+	}
+	// Anything else, also a removal that did not start at all: say only that
+	// the undo is incomplete, and let the removal's own words say how far.
+	return fmt.Errorf("%w; the install could not be fully undone: %v%s", cause, rollback, dashboard)
 }

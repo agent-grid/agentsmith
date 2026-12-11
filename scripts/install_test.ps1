@@ -8,7 +8,8 @@ $ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, 
 if ($parseErrors.Count) { throw 'installer syntax errors' }
 if (($source -split '\r?\n')[2] -cne '# agentsmith-installer-level: 3') { throw 'missing level 3 marker' }
 foreach ($name in @('Fail-Usage', 'Get-InstallerSettings', 'Test-TokenPromptAvailable', 'Read-JoinToken',
-        'Assert-ProtectedInstallPath', 'New-ProtectedStage')) {
+        'Assert-ProtectedInstallPath', 'New-ProtectedStage', 'Get-ExistingInstallPlan', 'Get-JoinCodeRefusal',
+        'Remove-PlacedInstall')) {
     $node = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
     . ([scriptblock]::Create($node.Extent.Text))
 }
@@ -221,8 +222,8 @@ Assert ($capturedSettings.Token -ceq 'asc_testtesttesttest') 'captured source pr
 
     # Install-Agent with the platform checks cut out: the elevation check and the
     # well-known SIDs (the test's stand-ins above remain in scope), and Program
-    # Files, which becomes $testProgramFiles. Calls of the installed executable
-    # become Invoke-TestAgent.
+    # Files and the machine directory, which become $testProgramFiles and
+    # $testMachine. Calls of the installed executable become Invoke-TestAgent.
     $node = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Install-Agent' }, $true)
     $flow = $node.Extent.Text
     $start = $flow.IndexOf('        $admins =')
@@ -230,7 +231,7 @@ Assert ($capturedSettings.Token -ceq 'asc_testtesttesttest') 'captured source pr
     $flow = $flow.Remove($start, $end - $start)
     $start = $flow.IndexOf('        $programFiles =')
     $end = $flow.IndexOf('        $install =')
-    $flow = $flow.Remove($start, $end - $start).Insert($start, "        `$programFiles = `$testProgramFiles`n")
+    $flow = $flow.Remove($start, $end - $start).Insert($start, "        `$programFiles = `$testProgramFiles`n        `$machine = `$testMachine`n")
     $flow = $flow.Replace('& $executable', 'Invoke-TestAgent')
     . ([scriptblock]::Create($flow))
 
@@ -281,6 +282,7 @@ Assert ($capturedSettings.Token -ceq 'asc_testtesttesttest') 'captured source pr
     $null = $server.BeginInvoke()
     $testProgramFiles = Join-Path ([IO.Path]::GetTempPath()) ('agentsmith-install-test-' + [Guid]::NewGuid().ToString('N'))
     $installed = Join-Path $testProgramFiles 'agentsmith'
+    $testMachine = $testProgramFiles + '-machine'
     $public = "http://127.0.0.1:$($listener.LocalEndpoint.Port)"
     try {
         New-ProtectedStage $testProgramFiles
@@ -292,6 +294,79 @@ Assert ($capturedSettings.Token -ceq 'asc_testtesttesttest') 'captured source pr
         }
         $scriptSource = "#requires -Version 5.1`n# AGENTSMITH_BASE_URL='$public/dl'; as_preset_join='$public'; as_preset_allow_http=1; as_preset_token='asc_testtesttesttest'`n"
         $leftovers = { @(Get-ChildItem -LiteralPath $testProgramFiles -Force | Where-Object { $_.Name -ne 'agentsmith' }).Count }
+        $good = @{ '/dl/checksums.txt' = [Text.Encoding]::ASCII.GetBytes("$sha  $asset`n"); "/dl/$asset" = $payload }
+
+        # A join code the dashboard no longer accepts (expired, used or revoked: its
+        # join link answers 404) stops a first install before anything is created,
+        # with the line the short command prints (#366).
+        $joinLink = '/join/testtesttesttest.ps1'
+        $usable = [Text.Encoding]::ASCII.GetBytes('# install.ps1')
+        $gone = 'agentsmith: the join link was not served as a complete HTTP 200 response (HTTP 404): it may have expired, been used or been revoked'
+        $files.Clear()
+        foreach ($key in $good.Keys) { $files[$key] = $good[$key] }
+        $script:enrolled = $null
+        Assert ((Get-JoinCodeRefusal $public 'asc_testtesttesttest') -ceq $gone) 'a dead join code did not get the short command''s line'
+        Assert ((Install-Agent) -eq 1 -and -not $enrolled) 'a first install went on with a dead join code'
+        Assert (-not (Test-Path -LiteralPath $installed) -and (& $leftovers) -eq 0) 'a dead join code left files behind'
+        $files[$joinLink] = @{ Status = '429 Too Many Requests'; Body = [byte[]]@(35) }
+        Assert ((Get-JoinCodeRefusal $public 'asc_testtesttesttest') -ceq 'agentsmith: the join link was not served as a complete HTTP 200 response (HTTP 429)') 'a refused check was not reported'
+        Assert ((Install-Agent) -eq 1 -and -not $enrolled -and -not (Test-Path -LiteralPath $installed)) 'a first install went on after a refused check'
+        $files[$joinLink] = $usable
+        Assert ($null -eq (Get-JoinCodeRefusal $public 'asc_testtesttesttest')) 'a usable join code was refused'
+
+        # The check gets no answer at all (nothing listens there): the install
+        # stops before it creates anything, without saying the code is dead.
+        $closed = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $closed.Start()
+        $silent = "http://127.0.0.1:$($closed.LocalEndpoint.Port)"
+        $closed.Stop()
+        $threw = $false
+        try { $null = Get-JoinCodeRefusal $silent 'asc_testtesttesttest' } catch { $threw = $true }
+        Assert $threw 'a check that got no answer was taken for an answer'
+        $answered = $scriptSource
+        $scriptSource = $scriptSource.Replace($public, $silent)
+        $script:enrolled = $null
+        Assert ((Install-Agent) -eq 1 -and -not $enrolled) 'a first install went on although the check of the join code got no answer'
+        Assert (-not (Test-Path -LiteralPath $installed) -and (& $leftovers) -eq 0) 'a check that got no answer left files behind'
+        $scriptSource = $answered
+
+        # An uninstall that could not finish (Windows still holds the removed
+        # account's profile) keeps its record in the machine directory, and its
+        # installation directory is gone. Everything a first install needs is
+        # served here, yet nothing is placed: a new directory would not be the
+        # recorded one, and the uninstall still due would refuse it.
+        $null = [IO.Directory]::CreateDirectory($testMachine)
+        $script:enrolled = $null
+        Assert ((Install-Agent) -eq 1 -and -not $enrolled) 'an install went on beside an earlier installation that is not fully removed'
+        Assert (-not (Test-Path -LiteralPath $installed) -and (& $leftovers) -eq 0) 'an install beside an unfinished uninstall placed files'
+        [IO.Directory]::Delete($testMachine)
+
+        # A first install whose enrollment fails all the same (a long token, or a
+        # code that died after the check): service install agent undoes what it
+        # created, and the installer removes the directory it placed.
+        function Invoke-Enrollment {
+            param($Executable, $Action, $Origin, $Token)
+            # As service install agent: the version record beside the executable,
+            # then no enrollment; a record stays only if its rollback was incomplete.
+            [IO.File]::WriteAllText((Join-Path ([IO.Path]::GetDirectoryName($Executable)) '.agentsmith-versions.json'), '{}')
+            if ($script:recordLeft) { $null = [IO.Directory]::CreateDirectory($testMachine) }
+            return 5
+        }
+        $script:recordLeft = $false
+        Assert ((Install-Agent) -eq 5) 'a refused enrollment lost its exit code'
+        Assert (-not (Test-Path -LiteralPath $installed) -and (& $leftovers) -eq 0) 'a first install that did not enroll left its executable behind'
+        $kept = Join-Path $installed 'agentsmith.exe'
+        $script:recordLeft = $true
+        Assert ((Install-Agent) -eq 5 -and (Test-Path -LiteralPath $kept)) 'the executable was removed while an installation record remains'
+        [IO.Directory]::Delete($testMachine)
+        $script:recordLeft = $false
+        Assert ((Install-Agent) -eq 5 -and (Test-Path -LiteralPath $kept)) 'an executable placed by an earlier run was removed'
+        [IO.Directory]::Delete($installed, $true)
+        function Invoke-Enrollment {
+            param($Executable, $Action, $Origin, $Token)
+            $script:enrolled = @{ Executable = $Executable; Action = $Action; Origin = $Origin; Token = $Token }
+            return 0
+        }
 
         # Refused downloads leave nothing behind and never reach enrollment.
         $bad = [byte[]]($payload + 1)
@@ -315,6 +390,7 @@ Assert ($capturedSettings.Token -ceq 'asc_testtesttesttest') 'captured source pr
                 if ($value -is [string]) { $value = [Text.Encoding]::ASCII.GetBytes($value) }
                 if ($value -is [hashtable]) { $files[$key] = $value } else { $files[$key] = [byte[]]$value }
             }
+            $files[$joinLink] = $usable
             $script:enrolled = $null
             Assert ((Install-Agent) -eq 1 -and -not $enrolled) "install continued after $($case.Name)"
             Assert (-not (Test-Path -LiteralPath $installed) -and (& $leftovers) -eq 0) "files left behind after $($case.Name)"
@@ -322,8 +398,8 @@ Assert ($capturedSettings.Token -ceq 'asc_testtesttesttest') 'captured source pr
 
         # The real thing: verified, owned, moved into place, then enrollment with the preset.
         $files.Clear()
-        $files['/dl/checksums.txt'] = [Text.Encoding]::ASCII.GetBytes("$sha  $asset`n")
-        $files["/dl/$asset"] = $payload
+        foreach ($key in $good.Keys) { $files[$key] = $good[$key] }
+        $files[$joinLink] = $usable
         Assert ((Install-Agent) -eq 0) 'first install failed'
         $placed = Join-Path $installed 'agentsmith.exe'
         Assert ($enrolled.Action -eq 'install' -and $enrolled.Executable -ceq $placed -and $enrolled.Origin -ceq $public -and
@@ -334,54 +410,74 @@ Assert ($capturedSettings.Token -ceq 'asc_testtesttesttest') 'captured source pr
         Assert-ProtectedInstallPath $placed
         $script:checks++
 
-        # Pasted again with the service present: enrollment check, then upgrade; nothing is downloaded.
+        # Pasted again with the service present and a join code: the enrollment goes
+        # to the agent itself (service enroll agent), which leaves an agent already
+        # enrolled with this dashboard unchanged and restarts it. It is not an
+        # upgrade: nothing is downloaded, and the elevated script runs neither
+        # join --check nor upgrade. The code is not checked first either, since an
+        # enrolled agent needs no usable code (the dashboard serves nothing here).
         function Get-Service { return 'test service' }
         function Invoke-TestAgent {
             $global:LASTEXITCODE = 0
             $script:agentCalls += , @($args)
-            if ($args[0] -eq 'join') { return 'enrolled' }
         }
         $files.Clear()
         $script:agentCalls = @()
         $script:enrolled = $null
-        Assert ((Install-Agent) -eq 0 -and -not $enrolled) 'an enrolled machine was enrolled again'
-        Assert ($agentCalls.Count -eq 2 -and ($agentCalls[0] -join ' ') -ceq "join --check $public --allow-http" -and
-            ($agentCalls[1] -join ' ') -ceq "upgrade --server $public --allow-http") 're-run did not check enrollment and upgrade'
+        Assert ((Install-Agent) -eq 0) 're-run on an installed machine failed'
+        Assert ($enrolled.Action -eq 'enroll' -and $enrolled.Executable -ceq $placed -and $enrolled.Origin -ceq $public -and
+            $enrolled.Token -ceq 'asc_testtesttesttest') 're-run with a join code did not go to service enroll agent'
+        Assert ($agentCalls.Count -eq 0) 're-run with a join code ran join --check or upgrade from the elevated prompt'
+        Assert (@(Get-ChildItem -LiteralPath $installed -Force).Count -eq 1 -and (& $leftovers) -eq 0) 're-run downloaded or left something'
+
+        # Pasted again without a token: the binary is upgraded and nothing is enrolled.
+        $scriptSource = "#requires -Version 5.1`n# AGENTSMITH_BASE_URL='$public/dl'`n"
+        $AllowHttp = $true
+        $script:enrolled = $null
+        Assert ((Install-Agent) -eq 0 -and -not $enrolled) 're-run without a token enrolled'
+        Assert ($agentCalls.Count -eq 1 -and ($agentCalls[0] -join ' ') -ceq "upgrade --server $public --allow-http") 're-run without a token did not upgrade only'
+        $AllowHttp = $false
     } finally {
         $listener.Stop()
         $server.Stop()
         $server.Dispose()
-        if ([IO.Directory]::Exists($testProgramFiles)) { [IO.Directory]::Delete($testProgramFiles, $true) }
+        foreach ($dir in @($testProgramFiles, $testMachine)) {
+            if ([IO.Directory]::Exists($dir)) { [IO.Directory]::Delete($dir, $true) }
+        }
     }
 
-    # The enrollment decision flow with every machine-facing operation replaced.
-    # No downloads, process launches or service changes.
+    # The decision flow with every machine-facing operation replaced: no
+    # downloads, process launches or service changes. The elevated script never
+    # reads agent state, so what it does depends on the service and the token only.
     $testProgramFiles = 'TestDrive:'
+    $testMachine = 'TestDrive:/machine'
     function Join-Path { param($Path, $ChildPath) "$Path/$ChildPath" }
     function Test-Path { return $true }
     function Assert-ProtectedInstallPath {}
-    function Get-Service { return 'test service' }
     function Invoke-TestAgent {
         $global:LASTEXITCODE = 0
         if ($env:AGENTSMITH_JOIN_TOKEN) { $script:agentSawToken = $true }
-        if ($args[0] -eq 'join') { return $script:testState }
         if ($args[0] -eq 'upgrade') { $script:upgraded = $true; return }
         throw 'unexpected agent operation'
     }
     function Invoke-Enrollment {
         param($Executable, $Action, $Origin, $Token)
-        Assert ($Action -eq 'enroll' -and $Token -ceq 'asj_TESTTOKEN') 'enrollment inputs changed'
+        if ($env:AGENTSMITH_JOIN_TOKEN) { $script:agentSawToken = $true }
+        Assert ($Token -ceq 'asj_TESTTOKEN') 'enrollment inputs changed'
+        $script:enrollAction = $Action
         return 0
     }
     $scriptSource = "#requires -Version 5.1`n# AGENTSMITH_BASE_URL='https://example.com/dl'`n"
     $script:promptCount = 0
     $script:upgraded = $false
-    $script:testState = 'enrolled'
     $env:AGENTSMITH_NONINTERACTIVE = '1'
     $NonInteractive = $true
     $script:promptAvailable = $false
-    Assert ((Install-Agent) -eq 0 -and $upgraded -and $promptCount -eq 0) 'enrolled machine prompted instead of upgrading'
-    $script:testState = 'none'
+    # The service is there and no token is given: upgrade only, never a prompt.
+    function Get-Service { return 'test service' }
+    Assert ((Install-Agent) -eq 0 -and $upgraded -and $promptCount -eq 0) 'an installed machine without a token prompted instead of upgrading'
+    # No service: a first install, which needs a token and asks only where it can.
+    function Get-Service { }
     Assert ((Install-Agent) -eq 2 -and $promptCount -eq 0) 'noninteractive enrollment prompted'
     $NonInteractive = $false
     $env:AGENTSMITH_NONINTERACTIVE = $null
@@ -395,17 +491,20 @@ Assert ($capturedSettings.Token -ceq 'asc_testtesttesttest') 'captured source pr
     $script:hostError = $false
     $script:promptCount = 0
     $script:promptValue = 'asj_TESTTOKEN'
-    Assert ((Install-Agent) -eq 0 -and $promptCount -eq 1) 'missing token did not prompt after check'
+    Assert ((Install-Agent) -eq 0 -and $promptCount -eq 1 -and $enrollAction -eq 'install') 'a first install without a token did not prompt for one'
     $env:AGENTSMITH_JOIN_TOKEN = 'asj_TESTTOKEN'
     $NonInteractive = $true
     $env:AGENTSMITH_NONINTERACTIVE = '1'
     $script:promptAvailable = $false
     $script:agentSawToken = $false
-    Assert ((Install-Agent) -eq 0 -and $promptCount -eq 1) 'existing token prompted'
+    Assert ((Install-Agent) -eq 0 -and $promptCount -eq 1 -and $enrollAction -eq 'install') 'existing token prompted'
     Assert (-not $agentSawToken) 'the agent commands inherited the join token from the environment'
     Assert ($env:AGENTSMITH_JOIN_TOKEN -ceq 'asj_TESTTOKEN') 'the caller lost its AGENTSMITH_JOIN_TOKEN'
-    $script:testState = 'enrolled'
-    Assert ((Install-Agent) -eq 0 -and -not $agentSawToken -and $env:AGENTSMITH_JOIN_TOKEN -ceq 'asj_TESTTOKEN') 'upgrade inherited the join token'
+    # The service is there and a token is given: service enroll agent, no upgrade.
+    function Get-Service { return 'test service' }
+    $script:upgraded = $false
+    Assert ((Install-Agent) -eq 0 -and $enrollAction -eq 'enroll' -and -not $upgraded) 're-run with a token did not enroll through the agent service'
+    Assert (-not $agentSawToken -and $env:AGENTSMITH_JOIN_TOKEN -ceq 'asj_TESTTOKEN') 're-run inherited or lost the join token'
     Write-Output "PASS: $checks installer checks on PowerShell $($PSVersionTable.PSVersion) (no installation performed)"
 } finally {
     $env:AGENTSMITH_BASE_URL = $savedBase

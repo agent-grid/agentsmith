@@ -174,3 +174,9 @@ func TestSCMBackupPrivilegesAreDisabledAfterTheOneOpen(t *testing.T) {
 		t.Errorf("privileges not held: %v, enabled during the open %v", err, during)
 	}
 }
+
+// stuckToken is the token of f in which name cannot be disabled.
+func (f *fakePrivileges) stuckToken(name string) scmPrivilegeToken {
+	f.stuck[name] = true
+	return f.token()
+}

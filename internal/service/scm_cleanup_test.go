@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -324,4 +325,159 @@ func TestSCMUninstallStopsWhenAStepSaysSo(t *testing.T) {
 	if want := []string{"rights", "account", "profile", "home"}; !slices.Equal(f.calls, want) {
 		t.Fatalf("calls = %v, want %v: nothing after the step that stopped", f.calls, want)
 	}
+}
+
+// #366: a first install whose enrollment does not succeed is undone, and
+// keeps the enrollment's exit code. An installation that was there before
+// the run is not, nor an install without enrollment, nor a machine whose
+// enrollment succeeded, whatever failed after it.
+func TestSCMFirstInstallRollsBackWhenEnrollmentFails(t *testing.T) {
+	refused := cliutil.Errorf(cliutil.AuthRefused, "the agent could not enroll; check the dashboard connection and join token")
+	unreachable := cliutil.Errorf(cliutil.Unreachable, "the agent could not enroll; check the dashboard connection and join token")
+	for _, c := range []struct {
+		name              string
+		created, enrolled bool
+		err               error
+		want              bool
+	}{
+		{"first install, token refused", true, false, refused, true},
+		{"first install, dashboard unreachable", true, false, unreachable, true},
+		{"first install, the token never reached the agent", true, false, scmJoinNotSent(errors.New("the agent stopped before it could receive the join token")), true},
+		{"first install, enrolled", true, true, nil, false},
+		{"first install, enrolled without its runner", true, true, ErrWindowsManagedRunnersDisabled, false},
+		{"first install, enrolled, the service did not start", true, true, scmEnrolledBut(nil, errors.New("the agent service stopped during startup")), false},
+		{"first install, enrolled without its runner, the service did not start", true, true, scmEnrolledBut(ErrWindowsManagedRunnersDisabled, errors.New("start refused")), false},
+		{"existing installation, token refused", false, false, refused, false},
+	} {
+		if got := scmInstallRollsBack(c.created, c.enrolled, c.err); got != c.want {
+			t.Errorf("%s: rolls back = %v, want %v", c.name, got, c.want)
+		}
+	}
+
+	// What the line may say about the dashboard. A refusal the dashboard
+	// answered, or a token that never left this machine, leaves it as it
+	// was. Anything else may follow an enrollment the dashboard accepted: a
+	// request that timed out, a credential that could not be saved.
+	const look = "The dashboard may have accepted this machine before the failure"
+	for _, c := range []struct {
+		name      string
+		err       error
+		untouched bool
+	}{
+		{"refused by the dashboard", refused, true},
+		{"never sent", scmJoinNotSent(errors.New("could not transfer the join token")), true},
+		{"unreachable or timed out", unreachable, false},
+		{"not configured", cliutil.Errorf(cliutil.NotConfigured, "the agent could not enroll"), false},
+		{"the agent refused the input", cliutil.Usagef("the agent refused the enrollment input"), false},
+		{"another failure", errors.New("enrollment failed; retry with service enroll agent after checking the dashboard"), false},
+	} {
+		if got := scmDashboardUntouched(c.err); got != c.untouched {
+			t.Errorf("%s: dashboard known untouched = %v, want %v", c.name, got, c.untouched)
+		}
+		for what, rollback := range map[string]error{"clean": nil, "another leftover": errors.New("left the agent home")} {
+			if line := scmRolledBack(c.err, rollback).Error(); strings.Contains(line, look) == c.untouched {
+				t.Errorf("%s, %s rollback: %q", c.name, what, line)
+			}
+		}
+	}
+
+	clean := scmRolledBack(refused, nil)
+	if cliutil.Code(clean) != cliutil.AuthRefused ||
+		!strings.HasSuffix(clean.Error(), "; the install was undone: the account, the service and the agent data it created are removed, and the executable stays where it was placed") {
+		t.Errorf("clean rollback: exit %d: %v", cliutil.Code(clean), clean)
+	}
+	if strings.Contains(clean.Error(), "nothing was installed") {
+		t.Errorf("a clean rollback claims more than this command knows: %q", clean)
+	}
+	f := newFakeSCMCleanup()
+	f.hiveFrees = -1
+	partial := scmRolledBack(refused, f.run())
+	if cliutil.Code(partial) != cliutil.AuthRefused {
+		t.Errorf("rollback with a busy profile: exit %d, want the enrollment's", cliutil.Code(partial))
+	}
+	// In install's own words: nothing here was "uninstalled".
+	for _, want := range []string{"could not enroll", "the install was undone, except that Windows still has the new service account's profile in use",
+		`C:\Users\agentsmith`, "Before installing again, restart Windows", "agentsmith service uninstall agent"} {
+		if !strings.Contains(partial.Error(), want) {
+			t.Errorf("rollback message %q is missing %q", partial, want)
+		}
+	}
+	if strings.Contains(partial.Error(), "uninstalled") || strings.Contains(partial.Error(), "once more") {
+		t.Errorf("rollback message %q reads like an uninstall", partial)
+	}
+
+	f = newFakeSCMCleanup()
+	f.homeErr = errors.New(`left service data entry "notes.txt": unexpected file owner`)
+	other := scmRolledBack(refused, f.run())
+	if cliutil.Code(other) != cliutil.AuthRefused || !strings.Contains(other.Error(), "the install could not be fully undone: ") ||
+		!strings.Contains(other.Error(), "notes.txt") {
+		t.Errorf("rollback with another leftover: exit %d: %v", cliutil.Code(other), other)
+	}
+
+	// The removal did not start (the two privileges could not be shown
+	// disabled): nothing was undone, and the line does not say it was.
+	notStarted := scmRolledBack(refused, newFakePrivileges("SeBackupPrivilege").stuckToken("SeBackupPrivilege").startDisabled(scmBackupPrivileges))
+	if cliutil.Code(notStarted) != cliutil.AuthRefused || strings.Contains(notStarted.Error(), "was undone") ||
+		!strings.Contains(notStarted.Error(), "could not be fully undone: uninstall did not start and nothing was removed") {
+		t.Errorf("rollback that did not start: exit %d: %v", cliutil.Code(notStarted), notStarted)
+	}
+}
+
+// Found on a real machine: after an uninstall that kept its record (the
+// profile in use), an executable placed again in a new installation directory
+// made the uninstall still due refuse. That directory is not the recorded
+// one. With the recorded account already gone, uninstall leaves it alone,
+// says so, and finishes; it never removes what the record does not name. In
+// every other case a directory that cannot be locked still stops uninstall
+// before anything changes.
+func TestSCMUninstallLeavesADirectoryTheRecordDoesNotName(t *testing.T) {
+	const dir = `C:\Program Files\agentsmith`
+	foreign := fmt.Errorf("%w: %s", errSCMDirNotRecorded, dir)
+	for _, c := range []struct {
+		name        string
+		err         error
+		accountGone bool
+		want        bool
+	}{
+		{"another directory, the account already removed", foreign, true, true},
+		{"another directory, the account still there", foreign, false, false},
+		{"an upgrade is running", errors.New("an agentsmith upgrade is running; wait for it to finish"), true, false},
+		{"a directory that could not be identified", fmt.Errorf("cannot identify the directory %s: %w", dir, errors.New("access is denied")), true, false},
+		{"an entry neither install nor upgrade created", errors.New(`unowned installation directory entry "notes.txt"`), true, false},
+		{"the recorded directory", nil, true, false},
+	} {
+		if got := scmForeignBinaryDir(c.err, c.accountGone); got != c.want {
+			t.Errorf("%s: goes on without the directory = %v, want %v", c.name, got, c.want)
+		}
+	}
+	if foreign.Error() != "directory no longer matches the installation record: "+dir {
+		t.Errorf("the refusal while the account exists changed: %q", foreign)
+	}
+	note := scmForeignBinaryDirNote(dir)
+	for _, want := range []string{dir, "not the directory this installation recorded", "leaves it as it is"} {
+		if !strings.Contains(note, want) {
+			t.Errorf("note %q is missing %q", note, want)
+		}
+	}
+
+	// With the directory left alone, the rest of the uninstall is the usual
+	// one: here the run after the restart, which removes the profile and the
+	// record.
+	f := newFakeSCMCleanup()
+	var nothing *fakeBinaryDir
+	f.removeBinary = nothing.remove
+	if err := f.run(); err != nil || f.calls[len(f.calls)-1] != "record" {
+		t.Fatalf("uninstall beside a directory it leaves alone: %v, calls %v", err, f.calls)
+	}
+}
+
+// fakeBinaryDir stands in for the held installation directory: as there, a
+// nil one has nothing to remove.
+type fakeBinaryDir struct{}
+
+func (d *fakeBinaryDir) remove() error {
+	if d == nil {
+		return nil
+	}
+	return errors.New("removed a directory the record does not name")
 }
