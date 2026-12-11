@@ -374,9 +374,17 @@ func TestSCMFirstInstallRollsBackWhenEnrollmentFails(t *testing.T) {
 	f = newFakeSCMCleanup()
 	f.homeErr = errors.New(`left service data entry "notes.txt": unexpected file owner`)
 	other := scmRolledBack(refused, f.run())
-	if cliutil.Code(other) != cliutil.AuthRefused || !strings.Contains(other.Error(), "the install was undone, except: ") ||
+	if cliutil.Code(other) != cliutil.AuthRefused || !strings.Contains(other.Error(), "the install could not be fully undone: ") ||
 		!strings.Contains(other.Error(), "notes.txt") {
 		t.Errorf("rollback with another leftover: exit %d: %v", cliutil.Code(other), other)
+	}
+
+	// The removal did not start (the two privileges could not be shown
+	// disabled): nothing was undone, and the line does not say it was.
+	notStarted := scmRolledBack(refused, newFakePrivileges("SeBackupPrivilege").stuckToken("SeBackupPrivilege").startDisabled(scmBackupPrivileges))
+	if cliutil.Code(notStarted) != cliutil.AuthRefused || strings.Contains(notStarted.Error(), "was undone") ||
+		!strings.Contains(notStarted.Error(), "could not be fully undone: uninstall did not start and nothing was removed") {
+		t.Errorf("rollback that did not start: exit %d: %v", cliutil.Code(notStarted), notStarted)
 	}
 }
 

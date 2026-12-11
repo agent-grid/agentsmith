@@ -231,5 +231,7 @@ func scmRolledBack(cause, rollback error) error {
 			"`agentsmith service uninstall agent` from a copy of agentsmith.exe: it removes that profile and the installation record kept for it",
 			cause, scmProfileInUse("new service account", profile.folder))
 	}
-	return fmt.Errorf("%w; the install was undone, except: %v", cause, rollback)
+	// Anything else, also a removal that did not start at all: say only that
+	// the undo is incomplete, and let the removal's own words say how far.
+	return fmt.Errorf("%w; the install could not be fully undone: %v", cause, rollback)
 }
