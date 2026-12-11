@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -32,5 +34,26 @@ func TestRunnerForWireSendsServiceIdentityExactlyOrNotAtAll(t *testing.T) {
 		IdentitySource: api.RunnerIdentityConfig}}
 	if got := runnerForWire(config); len(got.Name) != 256 || got.IdentitySource != api.RunnerIdentityConfig {
 		t.Fatalf("a configured name is cut to 256 bytes: %d %q", len(got.Name), got.IdentitySource)
+	}
+}
+
+func TestFlaggedServiceHeartbeatWireIdentity(t *testing.T) {
+	for _, listening := range []bool{false, true} {
+		// Same service snapshot contract asserted by the runner package, passed
+		// through the heartbeat's actual bounds/identity conversion here.
+		local := runner.Local{Root: "\x00windows-observed:service:actions.runner.acme-web.odd", RunnerState: api.RunnerState{
+			RootHash: "aaaaaaaaaaaa", Name: "odd", IdentitySource: api.RunnerIdentityService, ServiceScopeHint: "acme-web", Listener: listening, Exposed: []string{api.ExposedUnknown}}}
+		data, err := json.Marshal(runnerForWire(local))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{"root_hash": "aaaaaaaaaaaa", "name": "odd", "identity_source": "service", "service_scope_hint": "acme-web", "listener": listening, "busy": false, "managed": false, "exposed": []any{"unknown"}}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("heartbeat runner JSON %s", data)
+		}
 	}
 }
