@@ -131,9 +131,11 @@ func checkJobObject(kernelName, owner, sddl, rootHash string, t jobTrust) error 
 	if kernelName != jobObjectKernelPath+rootHash {
 		return errors.New("job object: the name leads to another object")
 	}
-	_, rest, hasDACL := strings.Cut(strings.TrimPrefix(sddl, "O:"), "D:")
+	owned, rest, hasDACL := strings.Cut(strings.TrimPrefix(sddl, "O:"), "D:")
 	dacl, label, hasLabel := strings.Cut(rest, "S:")
-	if !strings.HasPrefix(sddl, "O:") || !hasDACL || owner != t.owner {
+	// The owner as text is not compared, but it must be the owner alone:
+	// a colon there would be another section, a group, slipping through.
+	if !strings.HasPrefix(sddl, "O:") || !hasDACL || strings.Contains(owned, ":") || owner != t.owner {
 		return errors.New("job object: unexpected owner")
 	}
 	flags, aces, err := parseSDDLACL(dacl)
