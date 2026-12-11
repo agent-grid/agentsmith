@@ -24,8 +24,37 @@ type fakeNode struct {
 const (
 	fakeAgentSID   = "S-1-5-21-1-2-3-1001"
 	fakeForeignSID = "S-1-5-21-1-2-3-1002"
-	fakeAdminSID   = "S-1-5-32-544"
+	fakeAdminSID   = adminSID
 )
+
+// The owner rule uninstall applies to an entry of the agent home: the
+// ordinary owners for an ordinary open, the recorded agent account alone
+// behind backup semantics. removeSCMState and the fake tree both call it.
+func TestSCMHomeEntryOwnerRule(t *testing.T) {
+	for _, c := range []struct {
+		name, owner      string
+		ordinary, backup bool
+	}{
+		{"the recorded agent account", fakeAgentSID, true, true},
+		{"Administrators", adminSID, true, false},
+		{"SYSTEM", systemSID, true, false},
+		{"TrustedInstaller", trustedInstallerSID, true, false},
+		{"another local account", fakeForeignSID, false, false},
+		{"Users", "S-1-5-32-545", false, false},
+		{"Everyone", "S-1-1-0", false, false},
+		{"no owner", "", false, false},
+	} {
+		if got := scmHomeEntryOwner(c.owner, fakeAgentSID, false); got != c.ordinary {
+			t.Errorf("%s, ordinary open: allowed = %v, want %v", c.name, got, c.ordinary)
+		}
+		if got := scmHomeEntryOwner(c.owner, fakeAgentSID, true); got != c.backup {
+			t.Errorf("%s, backup semantics: allowed = %v, want %v", c.name, got, c.backup)
+		}
+	}
+	if scmHomeEntryOwner("", "", true) || scmHomeEntryOwner("", "", false) {
+		t.Error("an empty recorded SID matches an entry without an owner")
+	}
+}
 
 var errFakeDenied = errors.New("access is denied")
 
@@ -80,7 +109,8 @@ func (f *fakeTree) tree() scmTree[*fakeNode] {
 			return node, nil
 		},
 		check: func(node *fakeNode, backup bool) error {
-			if node.owner == fakeAgentSID || (!backup && node.owner == fakeAdminSID) {
+			// The production rule itself, as removeSCMState applies it.
+			if scmHomeEntryOwner(node.owner, fakeAgentSID, backup) {
 				return nil
 			}
 			return errors.New("unexpected file owner")

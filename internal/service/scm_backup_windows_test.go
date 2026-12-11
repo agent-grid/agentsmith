@@ -10,16 +10,21 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// These two tests need an elevated process and a fixture an elevated shell
-// prepares, because a file that shuts Administrators out cannot be made, or
-// cleaned up, without changing owners:
+// Tests of the backup-semantics open on a real token. They need an elevated
+// process. Those that use files need a fixture an elevated shell prepares,
+// because a file that shuts Administrators out cannot be made, or cleaned
+// up, without changing owners:
 //
 //	AGENTSMITH_TEST_SEALED  a directory holding sealed.log and agent.log, each
 //	                        owned by AGENTSMITH_TEST_OWNER with a protected
 //	                        DACL for SYSTEM and that owner only
 //	AGENTSMITH_TEST_OWNER   that owner's SID, standing in for the agent account
+//	AGENTSMITH_TEST_SEALED_BY_ADMINS
+//	                        a directory holding one file owned by
+//	                        Administrators with a protected DACL for SYSTEM
+//	                        only (optional)
 //
-// Without them they skip.
+// Without what they need they skip.
 func sealedFixture(t *testing.T) (dir, owner string) {
 	t.Helper()
 	dir, owner = os.Getenv("AGENTSMITH_TEST_SEALED"), os.Getenv("AGENTSMITH_TEST_OWNER")
@@ -39,10 +44,93 @@ func backupPrivilegesDisabled(t *testing.T, when string) {
 	}
 }
 
+// holdsBackupPrivileges reports whether this process can enable both
+// privileges at all (an elevated administrator can), leaving them disabled.
+func holdsBackupPrivileges(t *testing.T) bool {
+	t.Helper()
+	held := true
+	for _, name := range scmBackupPrivileges {
+		if err := setSCMPrivilege(name, true); err != nil {
+			t.Fatal(err)
+		}
+		if on, err := scmPrivilegeEnabled(name); err != nil || !on {
+			held = false
+		}
+		if err := setSCMPrivilege(name, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return held
+}
+
+// A remote session starts a process with both privileges enabled; an
+// elevated prompt starts it with both disabled. Either way uninstall begins
+// by disabling both in its own process, and the backup open leaves both
+// disabled, also when one was enabled before the call.
+func TestSCMBackupPrivilegesOnARealToken(t *testing.T) {
+	for _, name := range scmBackupPrivileges {
+		on, err := scmPrivilegeEnabled(name)
+		t.Logf("at the start of this process: %s enabled = %v (%v)", name, on, err)
+	}
+	if err := scmProcessPrivileges.startDisabled(scmBackupPrivileges); err != nil {
+		t.Fatal(err)
+	}
+	backupPrivilegesDisabled(t, "after the start rule")
+	if !holdsBackupPrivileges(t) {
+		t.Skip("this token does not hold the backup and restore privileges: run elevated")
+	}
+	backupPrivilegesDisabled(t, "after probing")
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "plain.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := openSCMFile(dir, windows.FILE_LIST_DIRECTORY, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(parent)
+
+	for _, before := range [][]string{{"SeBackupPrivilege"}, {"SeRestorePrivilege"}, scmBackupPrivileges} {
+		// The start rule, with these already enabled.
+		for _, name := range before {
+			if err := setSCMPrivilege(name, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := scmProcessPrivileges.startDisabled(scmBackupPrivileges); err != nil {
+			t.Errorf("start with %v enabled: %v", before, err)
+		}
+		backupPrivilegesDisabled(t, "after the start rule with "+strings.Join(before, " and ")+" enabled")
+
+		// The backup open itself, entered with these already enabled, for an
+		// open that succeeds and one that fails.
+		for _, entry := range []string{"plain.txt", "missing.txt"} {
+			for _, name := range before {
+				if err := setSCMPrivilege(name, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h, err := openSCMEntryBackup(parent, entry, windows.DELETE, false)
+			if err == nil {
+				windows.CloseHandle(h)
+			}
+			if (err == nil) != (entry == "plain.txt") || errors.Is(err, errSCMStopUninstall) {
+				t.Errorf("backup open of %s with %v enabled before: %v", entry, before, err)
+			}
+			backupPrivilegesDisabled(t, "after a backup open of "+entry+" entered with "+strings.Join(before, " and ")+" enabled")
+		}
+	}
+}
+
 // The backup and restore privileges are enabled for the one open and read
-// "disabled" again afterwards, when the open succeeds and when it fails.
+// "disabled" again afterwards, when the open succeeds and when it fails, on
+// a file that Administrators cannot open the ordinary way.
 func TestSCMBackupOpenLeavesThePrivilegesDisabled(t *testing.T) {
 	dir, owner := sealedFixture(t)
+	if err := scmProcessPrivileges.startDisabled(scmBackupPrivileges); err != nil {
+		t.Fatal(err)
+	}
 	parent, err := openSCMFile(dir, windows.FILE_LIST_DIRECTORY, true)
 	if err != nil {
 		t.Fatal(err)
@@ -63,8 +151,10 @@ func TestSCMBackupOpenLeavesThePrivilegesDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("backup open of the sealed file: %v (is this process elevated?)", err)
 	}
-	agentOwns := func(sid string) bool { return sid == owner }
-	trusted := func(sid string) bool { return sid == owner || adminOwnsSCMFile(sid) }
+	// The checks uninstall applies behind backup semantics, with the
+	// production owner rule.
+	agentOwns := func(sid string) bool { return scmHomeEntryOwner(sid, owner, true) }
+	trusted := func(sid string) bool { return scmHomeEntryOwner(sid, owner, false) }
 	if err := inspectSCMFileACL(h, agentOwns, trusted, fileMutation); err != nil {
 		t.Errorf("the sealed file fails the checks uninstall applies: %v", err)
 	}
@@ -83,6 +173,39 @@ func TestSCMBackupOpenLeavesThePrivilegesDisabled(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(dir, "sealed.log")); err != nil {
 		t.Errorf("the sealed file is gone: %v", err)
 	}
+}
+
+// A file that Administrators own and that shuts Administrators out is
+// opened with backup semantics, fails the production owner rule, and stays.
+func TestSCMHomeRemovalLeavesAFileSealedByAdministrators(t *testing.T) {
+	_, owner := sealedFixture(t)
+	dir := os.Getenv("AGENTSMITH_TEST_SEALED_BY_ADMINS")
+	if dir == "" {
+		t.Skip("needs AGENTSMITH_TEST_SEALED_BY_ADMINS")
+	}
+	before, err := os.ReadDir(dir)
+	if err != nil || len(before) == 0 {
+		t.Fatalf("the fixture directory: %v, %d entries", err, len(before))
+	}
+	if err := scmProcessPrivileges.startDisabled(scmBackupPrivileges); err != nil {
+		t.Fatal(err)
+	}
+	h, err := openSCMFile(dir, windows.FILE_LIST_DIRECTORY, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := os.NewFile(uintptr(h), dir)
+	defer home.Close()
+	err = removeSCMState(home, owner)
+	if err == nil || !strings.Contains(err.Error(), "left service data entry") || !strings.Contains(err.Error(), "unexpected file owner") {
+		t.Fatalf("removal: %v, want the entry left for its owner", err)
+	}
+	t.Logf("uninstall would report: %v", err)
+	after, err := os.ReadDir(dir)
+	if err != nil || len(after) != len(before) {
+		t.Errorf("the directory held %d entries, now %d (%v)", len(before), len(after), err)
+	}
+	backupPrivilegesDisabled(t, "after the removal")
 }
 
 // An elevated token that does not hold the two privileges leaves a file that
@@ -112,6 +235,9 @@ func TestSCMHomeRemovalWithoutTheBackupPrivileges(t *testing.T) {
 		if err := windows.AdjustTokenPrivileges(token, false, &drop, 0, nil, nil); err != nil {
 			t.Fatalf("remove %s from the token: %v", name, err)
 		}
+	}
+	if holdsBackupPrivileges(t) {
+		t.Fatal("the privileges are still held after removing them")
 	}
 
 	h, err := openSCMFile(dir, windows.FILE_LIST_DIRECTORY, true)

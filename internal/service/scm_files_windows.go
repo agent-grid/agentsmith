@@ -12,11 +12,8 @@ import (
 )
 
 const (
-	fileDeleteChild     = 0x40
-	adminSID            = "S-1-5-32-544"
-	systemSID           = "S-1-5-18"
-	trustedInstallerSID = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
-	fileMutation        = windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA | windows.FILE_WRITE_EA |
+	fileDeleteChild = 0x40
+	fileMutation    = windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA | windows.FILE_WRITE_EA |
 		windows.FILE_WRITE_ATTRIBUTES | fileDeleteChild | windows.DELETE |
 		windows.WRITE_DAC | windows.WRITE_OWNER | windows.ACCESS_SYSTEM_SECURITY | windows.MAXIMUM_ALLOWED |
 		windows.GENERIC_WRITE | windows.GENERIC_ALL
@@ -78,10 +75,6 @@ func inspectSCMFileACL(handle windows.Handle, ownerAllowed, accessAllowed func(s
 		}
 	}
 	return nil
-}
-
-func adminOwnsSCMFile(sid string) bool {
-	return sid == adminSID || sid == systemSID || sid == trustedInstallerSID
 }
 
 func checkSCMBinaryACL(path string) error {
