@@ -38,7 +38,7 @@ Usage:
   agentsmith mcp login <dashboard-url> [--allow-http]              # store a read-only API token for it
   agentsmith agent [run]
   agentsmith agent undrain                      # on the CI machine: back in service without the server
-  agentsmith runner list [--json] | add [--json] | remove | observe
+  agentsmith runner list [--json] | add [--json] | remove | observe | unobserve ROOT
   agentsmith service install|uninstall|status server|agent
   agentsmith status [--json]
   agentsmith doctor [--json]

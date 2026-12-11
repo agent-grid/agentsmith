@@ -50,6 +50,9 @@ type adminReady struct {
 func cleanAdminReply(reply *adminReply) {
 	reply.Type = adminConsoleText(reply.Type)
 	reply.Error = adminConsoleText(reply.Error)
+	if reply.Removed != nil {
+		reply.Removed.Name = adminConsoleText(reply.Removed.Name)
+	}
 	for i := range reply.Orders {
 		reply.Orders[i] = adminConsoleText(reply.Orders[i])
 	}

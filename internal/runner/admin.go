@@ -20,8 +20,8 @@ import (
 )
 
 // The Windows admin path (SPEC.md §3.6): an elevated `runner observe` or
-// `runner list` cannot touch agent state, so it sends one request over a
-// local pipe to the running agent service, which acts as the agent account.
+// `runner unobserve` or `runner list` cannot touch agent state, so it sends
+// one request over a local pipe to the agent service, as the agent account.
 // This file holds the platform-neutral protocol; admin_windows.go the pipe.
 
 const (
@@ -29,18 +29,26 @@ const (
 	maxAdminReply   = 64 << 10
 	adminObserve    = "observe"
 	adminList       = "list"
+	adminUnobserve  = "unobserve"
 )
 
 type adminRequest struct {
 	Challenge string           `json:"challenge,omitempty"`
+	Root      string           `json:"root,omitempty"`
 	Op        string           `json:"op"`
 	Observe   *config.Observed `json:"observe,omitempty"`
+}
+
+type adminRemoved struct {
+	Name string `json:"name"`
+	ID   int64  `json:"github_runner_id"`
 }
 
 type adminReply struct {
 	Type     string            `json:"type"`
 	ExitCode int               `json:"exit_code"`
 	OK       bool              `json:"ok"`
+	Removed  *adminRemoved     `json:"removed,omitempty"`
 	Error    string            `json:"error,omitempty"`
 	Runners  []api.LocalRunner `json:"runners,omitempty"`
 	// NoDiscovery: the list comes from agent.json alone (no process data).
@@ -98,18 +106,22 @@ func validateObserve(home string, entry config.Observed) error {
 	if strings.TrimSpace(entry.Name) == "" || len(entry.Name) > 256 || entry.ID < 0 || !validObserveScope(entry.Repo) {
 		return cliutil.Usagef("observe requires --name NAME, an --id of 0 or more and an optional --repo owner/repo | --repo owner (needed for the runner's jobs to be attributed to this machine)")
 	}
-	if !filepath.IsAbs(entry.Root) || filepath.Clean(entry.Root) != entry.Root {
-		return cliutil.Usagef("observe ROOT must be an absolute, clean path")
+	return validateObserveRoot(home, entry.Root)
+}
+
+func validateObserveRoot(home, root string) error {
+	if !filepath.IsAbs(root) || filepath.Clean(root) != root {
+		return cliutil.Usagef("runner ROOT must be an absolute, clean path")
 	}
-	if !localRootForm(runtime.GOOS, entry.Root) {
-		return cliutil.Usagef(`observe ROOT must be a local drive path such as C:\runners\build-1 (no UNC or \\?\ or \\.\ paths)`)
+	if !localRootForm(runtime.GOOS, root) {
+		return cliutil.Usagef(`runner ROOT must be a local drive path such as C:\runners\build-1 (no UNC or \\?\ or \\.\ paths)`)
 	}
 	// No existence check: observe exists for runners whose files the agent
 	// cannot read, often not even stat. The state-dir check compares paths
 	// (the home as given and resolved) and is best-effort: an 8.3 short name
 	// or a junction can get past it. The entry only names a root.
-	if home != "" && (within(home, entry.Root) || within(physicalRoot(home), entry.Root)) {
-		return cliutil.Usagef("observe ROOT must not be inside the agent's state directory")
+	if home != "" && (within(home, root) || within(physicalRoot(home), root)) {
+		return cliutil.Usagef("runner ROOT must not be inside the agent's state directory")
 	}
 	return nil
 }
@@ -150,6 +162,50 @@ func applyObserve(home string, entry config.Observed) error {
 	})
 }
 
+var (
+	errObserveMissing   = errors.New("no observe entry matches that root")
+	errObserveAmbiguous = errors.New("more than one observe entry matches that root; use the exact stored root")
+	errObserveManaged   = errors.New("that root is a managed runner; use runner remove")
+)
+
+// applyUnobserve checks managed roots and removes one entry under the config
+// lock. Root resolution is identity-only, as in applyObserve.
+func applyUnobserve(home, root string) (config.Observed, error) {
+	var removed config.Observed
+	if err := validateObserveRoot("", root); err != nil {
+		return removed, err
+	}
+	key := physicalRoot(root)
+	err := config.Update(home, func(cfg *config.Config) error {
+		for _, m := range cfg.Managed {
+			if managed := ManagedRoot(home, m.Name); managed != "" && physicalRoot(managed) == key {
+				return errObserveManaged
+			}
+		}
+		index, matches := -1, 0
+		for i, entry := range cfg.Observe {
+			if entry.Root == root {
+				index, matches = i, 1
+				break
+			}
+			if physicalRoot(entry.Root) == key {
+				index = i
+				matches++
+			}
+		}
+		if matches == 0 {
+			return errObserveMissing
+		}
+		if matches > 1 {
+			return errObserveAmbiguous
+		}
+		removed = cfg.Observe[index]
+		cfg.Observe = append(cfg.Observe[:index], cfg.Observe[index+1:]...)
+		return nil
+	})
+	return removed, err
+}
+
 // dispatchAdmin runs only after the protocol has authenticated the operation writer.
 func dispatchAdmin(conn io.ReadWriter, home string, req adminRequest, list func(context.Context) (runnerList, error), logf func(string, ...any)) error {
 	reply := func(r adminReply) {
@@ -165,7 +221,7 @@ func dispatchAdmin(conn io.ReadWriter, home string, req adminRequest, list func(
 		}
 	}
 	switch {
-	case req.Op == adminObserve && req.Observe != nil:
+	case req.Op == adminObserve && req.Observe != nil && req.Root == "":
 		if err := applyObserve(home, *req.Observe); err != nil {
 			usage := cliutil.Code(err) == cliutil.Usage
 			if !usage {
@@ -177,7 +233,20 @@ func dispatchAdmin(conn io.ReadWriter, home string, req adminRequest, list func(
 		}
 		logf("observe entry added via admin request: name %q id %d", printable(req.Observe.Name), req.Observe.ID)
 		reply(adminReply{OK: true})
-	case req.Op == adminList && req.Observe == nil:
+	case req.Op == adminUnobserve && req.Observe == nil && req.Root != "":
+		removed, err := applyUnobserve(home, req.Root)
+		if err != nil {
+			usage := cliutil.Code(err) == cliutil.Usage
+			if !usage && !errors.Is(err, errObserveMissing) && !errors.Is(err, errObserveManaged) && !errors.Is(err, errObserveAmbiguous) {
+				err = errors.New("the agent could not write agent.json; see the agent log")
+				logf("unobserve admin request failed to write agent state")
+			}
+			reply(adminReply{Error: err.Error(), Usage: usage})
+			return nil
+		}
+		logf("observe entry removed: name %q id %d", printable(removed.Name), removed.ID)
+		reply(adminReply{OK: true, Removed: &adminRemoved{Name: removed.Name, ID: removed.ID}})
+	case req.Op == adminList && req.Observe == nil && req.Root == "":
 		listed, err := list(context.Background())
 		if err != nil {
 			reply(adminReply{Error: "the agent could not list its runners"})

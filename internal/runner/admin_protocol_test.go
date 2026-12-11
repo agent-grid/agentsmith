@@ -5,10 +5,96 @@ import (
 	"context"
 	"errors"
 	"net"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestUnobserveProtocol(t *testing.T) {
+	for _, scenario := range []string{"success", "missing challenge", "wrong challenge", "reused challenge", "changed writer", "unknown field", "duplicate root"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newAdminFixture(t)
+			before := f.agentJSON(t)
+			start := func() (net.Conn, <-chan error) {
+				client, server := net.Pipe()
+				t.Cleanup(func() { client.Close() })
+				client.SetDeadline(time.Now().Add(2 * time.Second))
+				server.SetDeadline(time.Now().Add(2 * time.Second))
+				done := make(chan error, 1)
+				calls := 0
+				go func() {
+					defer server.Close()
+					done <- serveAdmin(server, f.home, adminWriterFunc(func() (string, error) {
+						calls++
+						if calls == 2 && scenario == "changed writer" {
+							return "other/logon", nil
+						}
+						return "user/logon", nil
+					}), nil, func(string, ...any) {})
+				}()
+				return client, done
+			}
+			hello := func(client net.Conn) string {
+				t.Helper()
+				if err := writeLine(client, adminHello{Type: "hello"}); err != nil {
+					t.Fatal(err)
+				}
+				line, err := readLine(client, maxAdminReply)
+				var ready adminReady
+				if err != nil || decodeAdmin(line, &ready) != nil || ready.Type != "ready" {
+					t.Fatal("missing ready", err)
+				}
+				return ready.Challenge
+			}
+			var previous string
+			if scenario == "reused challenge" {
+				client, done := start()
+				previous = hello(client)
+				client.Close()
+				<-done
+			}
+			client, done := start()
+			challenge := hello(client)
+			switch scenario {
+			case "missing challenge":
+				challenge = ""
+			case "wrong challenge":
+				challenge = strings.Repeat("0", 64)
+			case "reused challenge":
+				if challenge == previous {
+					t.Fatal("challenge repeated")
+				}
+				challenge = previous
+			}
+			req := adminRequest{Op: adminUnobserve, Root: filepath.Dir(f.root), Challenge: challenge}
+			if scenario == "unknown field" || scenario == "duplicate root" {
+				line := strings.TrimSuffix(adminRequestLine(req), "}\n")
+				if scenario == "unknown field" {
+					line += `,"extra":true}` + "\n"
+				} else {
+					line += `,"root":"other"}` + "\n"
+				}
+				_, _ = client.Write([]byte(line))
+			} else {
+				_ = writeLine(client, req)
+			}
+			line, readErr := readLine(client, maxAdminReply)
+			serveErr := <-done
+			if scenario == "success" {
+				var reply adminReply
+				if readErr != nil || serveErr != nil || decodeAdmin(line, &reply) != nil || !reply.OK || reply.Type != "result" || reply.ExitCode != 0 || reply.Removed == nil || reply.Removed.Name != "seed" {
+					t.Fatalf("unobserve result %s: %v, %v", line, readErr, serveErr)
+				}
+				if bytes.Equal(before, f.agentJSON(t)) {
+					t.Fatal("success did not remove entry")
+				}
+			} else if readErr == nil || !errors.Is(serveErr, errAdminDrop) || !bytes.Equal(before, f.agentJSON(t)) {
+				t.Fatalf("refused frame dispatched or replied: %s, %v, %v", line, readErr, serveErr)
+			}
+		})
+	}
+}
 
 func TestProtocolRefusesFrames(t *testing.T) {
 	for _, scenario := range []string{"old", "non-admin", "unknown field", "repeat hello", "missing challenge", "wrong challenge", "changed writer", "failed revert", "oversized", "partial", "unknown"} {
