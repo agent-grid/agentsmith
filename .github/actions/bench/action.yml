@@ -1,0 +1,242 @@
+name: CI benchmark run
+description: >
+  Times one benchmark workload on this runner, cold or warm, and uploads the
+  result as a JSON artifact. Used by the bench-*.yml workflows only. See
+  docs/benchmarks.md, "Controlled benchmark", for the method.
+
+inputs:
+  provider:
+    description: Short provider name for the result, e.g. github-hosted.
+    required: true
+  workload:
+    description: release | test | hugo
+    required: true
+  cache:
+    description: cold | warm
+    required: true
+  run:
+    description: Run number within the cell.
+    required: true
+  seed:
+    description: Save this cold sample as the cache seed for its workload.
+    default: "false"
+  persistent:
+    description: >
+      "true" on a self-hosted runner: warm means the runner's own persistent
+      cache on disk. "false" on a fresh VM: warm means actions/cache restored
+      from the first requested cold sample of the same workflow run.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: "1.27.4"
+        cache: false
+
+    # Everything the workload needs except Go's caches is fetched here,
+    # before the clock starts: tool downloads and the Hugo checkout are the
+    # same on every runner and are not what this benchmark measures.
+    - name: prepare
+      shell: bash
+      env:
+        WORKLOAD: ${{ inputs.workload }}
+        CACHE: ${{ inputs.cache }}
+        PERSISTENT: ${{ inputs.persistent }}
+      run: |
+        set -euo pipefail
+        case "$WORKLOAD" in
+        release)
+          sh scripts/ci-tool.sh goreleaser "$RUNNER_TEMP/bin"
+          ;;
+        hugo)
+          rm -rf "$RUNNER_TEMP/hugo"
+          git clone -q --depth 1 --branch v0.172.0 https://github.com/gohugoio/hugo "$RUNNER_TEMP/hugo"
+          test "$(git -C "$RUNNER_TEMP/hugo" rev-parse HEAD)" = 86b371b00c938f08539384d15142eac4078b58c5
+          ;;
+        test) ;;
+        *) echo "bench: unknown workload $WORKLOAD" >&2; exit 2 ;;
+        esac
+        if [ "$PERSISTENT" = true ] && [ "$CACHE" = warm ]; then
+          root="$HOME/.cache/agentsmith-bench/$WORKLOAD"
+        else
+          root="$RUNNER_TEMP/bench-cache"
+          chmod -R u+w "$root" 2>/dev/null || true
+          rm -rf "$root"
+        fi
+        mkdir -p "$root/build" "$root/mod"
+        {
+          echo "BENCH_ROOT=$root"
+          echo "GOCACHE=$root/build"
+          echo "GOMODCACHE=$root/mod"
+          echo "GOFLAGS=-modcacherw"
+          echo "GOTOOLCHAIN=local"
+        } >> "$GITHUB_ENV"
+
+    - name: workload script
+      shell: bash
+      env:
+        WORKLOAD: ${{ inputs.workload }}
+      run: |
+        set -euo pipefail
+        cat > "$RUNNER_TEMP/bench-workload.sh" <<'EOF'
+        set -euo pipefail
+        case "$WORKLOAD" in
+        release)
+          rm -rf dist
+          "$RUNNER_TEMP/bin/goreleaser" release --snapshot --clean --skip=publish
+          sh scripts/check-release.sh dist
+          rm -rf dist
+          ;;
+        test)
+          # -count=1: no cached test results, so warm measures the build
+          # cache, not skipped tests.
+          CGO_ENABLED=1 go test -race -count=1 -timeout 25m ./...
+          ;;
+        hugo)
+          (cd "$RUNNER_TEMP/hugo" && CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/hugo-bin" .)
+          ;;
+        esac
+        EOF
+
+    # Self-hosted warm: prime the persistent cache for this commit once, off
+    # the clock, the way a runner that already ran this job would be.
+    - name: prime persistent cache
+      if: inputs.persistent == 'true' && inputs.cache == 'warm'
+      shell: bash
+      env:
+        WORKLOAD: ${{ inputs.workload }}
+        SHA: ${{ github.sha }}
+      run: |
+        set -euo pipefail
+        echo "CACHE_PRIMED_IN_JOB=false" >> "$GITHUB_ENV"
+        if [ ! -f "$BENCH_ROOT/primed-$SHA" ]; then
+          echo "CACHE_PRIMED_IN_JOB=true" >> "$GITHUB_ENV"
+          if [ "$WORKLOAD" = test ]; then
+            CGO_ENABLED=1 go test -race -run '^$' -count=1 -timeout 25m ./...
+          else
+            bash "$RUNNER_TEMP/bench-workload.sh"
+          fi
+          touch "$BENCH_ROOT/primed-$SHA"
+        fi
+
+    - name: start clock
+      shell: bash
+      run: |
+        python3 -c "import time; print(time.time())" > "$RUNNER_TEMP/bench-t0"
+        { cut -d" " -f1 /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg 2>/dev/null | tr -d "{}" | cut -d" " -f2 || echo null; } > "$RUNNER_TEMP/bench-load0"
+
+    - name: restore cache
+      id: restore
+      if: inputs.persistent != 'true' && inputs.cache == 'warm'
+      uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+      with:
+        path: |
+          ${{ env.GOCACHE }}
+          ${{ env.GOMODCACHE }}
+        key: bench-${{ inputs.provider }}-${{ inputs.workload }}-${{ github.sha }}-${{ github.run_id }}
+        fail-on-cache-miss: true
+
+    - name: workload
+      shell: bash
+      env:
+        WORKLOAD: ${{ inputs.workload }}
+      run: |
+        python3 -c "import time; print(time.time())" > "$RUNNER_TEMP/bench-t1"
+        bash "$RUNNER_TEMP/bench-workload.sh"
+        python3 -c "import time; print(time.time())" > "$RUNNER_TEMP/bench-t2"
+        { cut -d" " -f1 /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg 2>/dev/null | tr -d "{}" | cut -d" " -f2 || echo null; } > "$RUNNER_TEMP/bench-load1"
+
+    - name: record
+      shell: bash
+      env:
+        PROVIDER: ${{ inputs.provider }}
+        WORKLOAD: ${{ inputs.workload }}
+        CACHE: ${{ inputs.cache }}
+        RUN: ${{ inputs.run }}
+        CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/bench-out"
+        out="$RUNNER_TEMP/bench-out/result.json"
+        python3 -I - "$out" <<'EOF'
+        import json, os, sys
+        t = lambda n: float(open(os.path.join(os.environ["RUNNER_TEMP"], n)).read())
+        def load(n):
+            v = open(os.path.join(os.environ["RUNNER_TEMP"], n)).read().strip()
+            return None if v == "null" else float(v)
+        import subprocess
+        def sysctl(k):
+            try:
+                return subprocess.run(["sysctl", "-n", k], capture_output=True, text=True).stdout.strip() or None
+            except OSError:
+                return None
+        mem_kb = None
+        cpu = None
+        try:
+            for line in open("/proc/meminfo"):
+                if line.startswith("MemTotal:"):
+                    mem_kb = int(line.split()[1])
+            for line in open("/proc/cpuinfo"):
+                if line.startswith("model name"):
+                    cpu = line.split(":", 1)[1].strip()
+                    break
+        except OSError:
+            m = sysctl("hw.memsize")
+            mem_kb = int(m) // 1024 if m else None
+            cpu = sysctl("machdep.cpu.brand_string")
+        t0, t1, t2 = t("bench-t0"), t("bench-t1"), t("bench-t2")
+        r = {
+            "provider": os.environ["PROVIDER"],
+            "workload": os.environ["WORKLOAD"],
+            "cache": os.environ["CACHE"],
+            "run": int(os.environ["RUN"]),
+            "seconds": round(t2 - t0, 2),
+            "restore_seconds": round(t1 - t0, 2),
+            "workload_seconds": round(t2 - t1, 2),
+            "cache_hit": os.environ.get("CACHE_HIT") or None,
+            "cache_primed_in_job": os.environ.get("CACHE_PRIMED_IN_JOB") == "true",
+            "nproc": os.cpu_count(),
+            "sched_cpus": len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
+            "mem_gb": round(mem_kb / 1048576, 1) if mem_kb else None,
+            "cpu_model": cpu,
+            "load_before": load("bench-load0"),
+            "load_after": load("bench-load1"),
+            "sha": os.environ["GITHUB_SHA"],
+            "run_id": os.environ["GITHUB_RUN_ID"],
+            "finished_at": int(t2),
+        }
+        json.dump(r, open(sys.argv[1], "w"), indent=1)
+        print(json.dumps(r))
+        EOF
+        jq -r '"| \(.provider) | \(.workload) | \(.cache) | \(.run) | \(.seconds)s | \(.nproc) vCPU |"' "$out" >> "$GITHUB_STEP_SUMMARY"
+
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: bench-${{ inputs.provider }}-${{ inputs.workload }}-${{ inputs.cache }}-${{ inputs.run }}
+        path: ${{ runner.temp }}/bench-out/result.json
+        retention-days: 30
+
+    # The first requested cold sample seeds the cache for its workload.
+    - name: save cache
+      if: inputs.persistent != 'true' && inputs.cache == 'cold' && inputs.seed == 'true'
+      uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+      with:
+        path: |
+          ${{ env.GOCACHE }}
+          ${{ env.GOMODCACHE }}
+        key: bench-${{ inputs.provider }}-${{ inputs.workload }}-${{ github.sha }}-${{ github.run_id }}
+
+    - name: clean up
+      if: always()
+      shell: bash
+      env:
+        CACHE: ${{ inputs.cache }}
+        PERSISTENT: ${{ inputs.persistent }}
+      run: |
+        rm -rf dist "$RUNNER_TEMP/hugo" "$RUNNER_TEMP/hugo-bin" "$RUNNER_TEMP/bench-out"
+        if [ ! "$PERSISTENT" = true ] || [ ! "$CACHE" = warm ]; then
+          chmod -R u+w "$RUNNER_TEMP/bench-cache" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/bench-cache"
+        fi
