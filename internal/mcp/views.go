@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/base64"
+	"github.com/agent-grid/agentsmith/internal/api"
 	"strconv"
 	"strings"
 )
@@ -199,6 +200,8 @@ type DrainState struct {
 
 // MachineRow is one machine, compact.
 type MachineRow struct {
+	AdmissionClosed   string      `json:"admission_closed,omitempty"`
+	Degraded          []string    `json:"degraded,omitempty"`
 	ID                string      `json:"id"`
 	Name              string      `json:"name"`
 	OS                string      `json:"os"`
@@ -414,12 +417,14 @@ var FleetSummarySchema = Obj(map[string]Schema{
 
 // MachineRowSchema is one list_machines item.
 var MachineRowSchema = Obj(map[string]Schema{
-	"id":           Str("Machine id (m_…)."),
-	"name":         Untrusted("Display name."),
-	"os":           Str(""),
-	"arch":         Str(""),
-	"status":       Enum("", "online", "busy", "offline"),
-	"last_seen_at": timeS(""),
+	"admission_closed": Enum("Fixed admission refusal code; absent when open.", api.AdmissionAdminPipeTaken, api.AdmissionRunnersPipeTaken, api.AdmissionInstallStateUnknown, api.AdmissionTeardownInProgress, api.AdmissionEnablePending, api.AdmissionManagedDisabled, api.AdmissionHostUnavailable, api.AdmissionObservedRunnerPresent, api.AdmissionObservedRunnerExposed, api.AdmissionDiscoveryIncomplete),
+	"degraded":         Arr(Enum("Control pipe condition.", api.AdmissionAdminPipeTaken, api.AdmissionRunnersPipeTaken), "Agent-reported control pipe conditions."),
+	"id":               Str("Machine id (m_…)."),
+	"name":             Untrusted("Display name."),
+	"os":               Str(""),
+	"arch":             Str(""),
+	"status":           Enum("", "online", "busy", "offline"),
+	"last_seen_at":     timeS(""),
 	"runners": Obj(map[string]Schema{
 		"online": Int(""), "busy": Int(""), "total": Int(""), "failing": Int(""),
 	}, "online", "busy", "total", "failing"),
