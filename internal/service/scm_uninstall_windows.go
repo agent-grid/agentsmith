@@ -35,6 +35,11 @@ func removeSCMInstallation(manager *mgr.Mgr, withBinary bool) error {
 	if err := checkLocalSAM(); err != nil {
 		return err
 	}
+	// Before the first open: the backup and restore privileges are disabled
+	// in this process, whatever the session started it with.
+	if err := scmProcessPrivileges.startDisabled(scmBackupPrivileges); err != nil {
+		return err
+	}
 	machinePath, err := scmMachinePath()
 	if err != nil {
 		return err

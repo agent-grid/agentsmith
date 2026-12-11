@@ -41,92 +41,61 @@ func openSCMEntry(parent windows.Handle, name string, access, disposition uint32
 	return openSCMEntryOptions(parent, name, access, disposition, dir, sd, share, 0)
 }
 
-// scmBackupPrivileges are the two privileges behind backup and restore
-// semantics.
-var scmBackupPrivileges = []string{"SeBackupPrivilege", "SeRestorePrivilege"}
-
 // openSCMEntryBackup opens an existing entry with backup and restore
 // semantics: the access asked for is granted to a holder of those two
-// privileges whatever the entry's DACL says, and nothing on disk changes. An
-// elevated administrator holds both, disabled. They are enabled for this one
-// handle-relative open and disabled again before it returns: left enabled,
-// they would widen every other open in the process that asks for backup
-// semantics, which is how Windows opens any directory.
+// privileges whatever the entry's DACL says, and nothing on disk changes.
+// Uninstall starts with both disabled (startDisabled). They are enabled for
+// this one handle-relative open and disabled again before it returns: left
+// enabled, they would widen every other open in the process that asks for
+// backup semantics, which is how Windows opens any directory.
 //
 // The privileges are enabled in the process token, not a thread's. That is
-// safe here: uninstall runs on one goroutine, whose OS thread
-// lockSCMInstaller has locked, so between enabling and disabling them the
-// process makes exactly one open, the one below. If they cannot be disabled
-// again, that no longer holds for what follows: the handle is closed and
-// uninstall stops (errSCMStopUninstall).
-func openSCMEntryBackup(parent windows.Handle, name string, access uint32, dir bool) (h windows.Handle, err error) {
-	restore, err := enableSCMPrivileges(scmBackupPrivileges...)
+// safe here: uninstall is one goroutine on the OS thread lockSCMInstaller
+// has locked, and the Go runtime's other threads open no files, so between
+// enabling and disabling them the process makes exactly one open, the one
+// below. If both cannot be shown disabled again, that no longer holds for
+// what follows: the handle is closed and uninstall stops
+// (errSCMStopUninstall).
+func openSCMEntryBackup(parent windows.Handle, name string, access uint32, dir bool) (windows.Handle, error) {
+	var h windows.Handle
+	err := scmProcessPrivileges.withEnabled(scmBackupPrivileges, func() (err error) {
+		const backupIntent = 0x4000 // FILE_OPEN_FOR_BACKUP_INTENT
+		h, err = openSCMEntryOptions(parent, name, access, windows.FILE_OPEN, dir, nil, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, backupIntent)
+		return err
+	})
 	if err != nil {
+		if h != 0 {
+			windows.CloseHandle(h)
+		}
 		return 0, err
 	}
-	defer func() {
-		if restoreErr := restore(); restoreErr != nil {
-			if err == nil {
-				windows.CloseHandle(h)
-			}
-			h, err = 0, fmt.Errorf("%w: the backup and restore privileges could not be disabled again: %v", errSCMStopUninstall, restoreErr)
-		}
-	}()
-	const backupIntent = 0x4000 // FILE_OPEN_FOR_BACKUP_INTENT
-	return openSCMEntryOptions(parent, name, access, windows.FILE_OPEN, dir, nil, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, backupIntent)
+	return h, nil
 }
 
-// enableSCMPrivileges enables the named privileges in the process token and
-// returns the function that disables the ones it enabled. That function
-// reads the token back: it fails unless each of them is disabled again.
-func enableSCMPrivileges(names ...string) (func() error, error) {
+// scmProcessPrivileges is this process's token.
+var scmProcessPrivileges = scmPrivilegeToken{enabled: scmPrivilegeEnabled, set: setSCMPrivilege}
+
+// setSCMPrivilege enables or disables the named privilege in the process
+// token. For a privilege the token does not hold, Windows changes nothing
+// and reports success.
+func setSCMPrivilege(name string, on bool) error {
 	var token windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, &token); err != nil {
-		return nil, err
+		return err
 	}
-	var changed []windows.Tokenprivileges
-	var enabled []string
-	restore := func() error {
-		var failed error
-		for _, previous := range changed {
-			failed = errors.Join(failed, windows.AdjustTokenPrivileges(token, false, &previous, 0, nil, nil))
-		}
-		token.Close()
-		for _, name := range enabled {
-			on, err := scmPrivilegeEnabled(name)
-			if err == nil && on {
-				err = fmt.Errorf("%s is still enabled", name)
-			}
-			failed = errors.Join(failed, err)
-		}
-		return failed
+	defer token.Close()
+	privilege, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return err
 	}
-	for _, name := range names {
-		wanted := windows.Tokenprivileges{PrivilegeCount: 1}
-		wanted.Privileges[0].Attributes = windows.SE_PRIVILEGE_ENABLED
-		privilege, err := windows.UTF16PtrFromString(name)
-		if err == nil {
-			err = windows.LookupPrivilegeValue(nil, privilege, &wanted.Privileges[0].Luid)
-		}
-		var previous windows.Tokenprivileges
-		var size uint32
-		if err == nil {
-			// A privilege the token does not hold is not an error here: the
-			// open that needed it is then refused like any other.
-			err = windows.AdjustTokenPrivileges(token, false, &wanted, uint32(unsafe.Sizeof(previous)), &previous, &size)
-		}
-		if err != nil {
-			if restoreErr := restore(); restoreErr != nil {
-				return nil, fmt.Errorf("%w: %v; the backup and restore privileges could not be disabled again: %v", errSCMStopUninstall, err, restoreErr)
-			}
-			return nil, err
-		}
-		if previous.PrivilegeCount == 1 {
-			changed = append(changed, previous)
-			enabled = append(enabled, name)
-		}
+	change := windows.Tokenprivileges{PrivilegeCount: 1}
+	if err := windows.LookupPrivilegeValue(nil, privilege, &change.Privileges[0].Luid); err != nil {
+		return err
 	}
-	return restore, nil
+	if on {
+		change.Privileges[0].Attributes = windows.SE_PRIVILEGE_ENABLED
+	}
+	return windows.AdjustTokenPrivileges(token, false, &change, 0, nil, nil)
 }
 
 // scmPrivilegeEnabled reports whether the named privilege is enabled in the
@@ -424,13 +393,9 @@ func checkedServiceDir(path string, want installFileID, sid string) (windows.Han
 // violation is left for the operator. Nothing is opened by a resolved path,
 // re-ACLed or given a new owner.
 func removeSCMState(home *os.File, sid string) error {
-	allowed := func(owner string) bool { return owner == sid || adminOwnsSCMFile(owner) }
-	// With backup semantics only the case they exist for passes: an entry the
-	// agent account itself owns and whose DACL leaves Administrators out.
-	// Without this, an entry owned by SYSTEM, Administrators or
-	// TrustedInstaller that shuts Administrators out on purpose would be
-	// opened and deleted too.
-	agentOwns := func(owner string) bool { return owner == sid }
+	// Who may hold a write grant on an entry: the same accounts that may own
+	// one opened the ordinary way.
+	trusted := func(account string) bool { return scmHomeEntryOwner(account, sid, false) }
 	tree := scmTree[*os.File]{
 		read: func(dir *os.File) ([]scmTreeEntry, error) {
 			entries, err := dir.ReadDir(128)
@@ -468,11 +433,8 @@ func removeSCMState(home *os.File, sid string) error {
 			return os.NewFile(uintptr(h), name), nil
 		},
 		check: func(entry *os.File, backup bool) error {
-			owner := allowed
-			if backup {
-				owner = agentOwns
-			}
-			return inspectSCMFileACL(windows.Handle(entry.Fd()), owner, allowed, fileMutation)
+			owner := func(account string) bool { return scmHomeEntryOwner(account, sid, backup) }
+			return inspectSCMFileACL(windows.Handle(entry.Fd()), owner, trusted, fileMutation)
 		},
 		remove: func(entry *os.File) error { return markSCMDeleted(windows.Handle(entry.Fd())) },
 		close:  func(entry *os.File) { entry.Close() },

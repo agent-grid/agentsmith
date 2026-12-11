@@ -16,6 +16,33 @@ type scmTreeEntry struct {
 	reparse bool
 }
 
+const (
+	adminSID            = "S-1-5-32-544"
+	systemSID           = "S-1-5-18"
+	trustedInstallerSID = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+)
+
+func adminOwnsSCMFile(sid string) bool {
+	return sid == adminSID || sid == systemSID || sid == trustedInstallerSID
+}
+
+// scmHomeEntryOwner reports whether uninstall may remove an entry of the
+// agent home that has this owner. Opened the ordinary way: the recorded
+// agent account, SYSTEM, Administrators or TrustedInstaller. Opened with
+// backup semantics, which pass whatever the DACL says: the recorded agent
+// account only. That is the case they exist for (a file the service created
+// under its token's default DACL); an entry another of those owners sealed
+// against Administrators stays.
+func scmHomeEntryOwner(owner, agentSID string, backup bool) bool {
+	if owner == "" || agentSID == "" {
+		return false
+	}
+	if backup {
+		return owner == agentSID
+	}
+	return owner == agentSID || adminOwnsSCMFile(owner)
+}
+
 // errSCMReparseOrLinked is the refusal for an entry that is a reparse point
 // or has more than one hard link.
 var errSCMReparseOrLinked = errors.New("reparse points and multiply linked files are forbidden")

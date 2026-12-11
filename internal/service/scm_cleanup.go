@@ -60,8 +60,10 @@ func (c scmCleanup) run() error {
 	// The profile is deleted only when two things hold.
 	//
 	// Windows reports its hive unloaded. The state is read again before every
-	// attempt, and a state that cannot be read counts as loaded. The account
-	// can log on only as the service, and Windows keeps a service account's
+	// attempt, and a state that cannot be read counts as loaded. On a stock
+	// machine the account can log on only as the service (install denies it
+	// interactive, remote and network logon; it has no batch-logon right and
+	// nobody knows its password), and Windows keeps a service account's
 	// profile loaded from the service's first start until the next restart
 	// (seen on Windows 11, #365). So an unloaded hive means the service has
 	// not run since the restart, and nothing it started can still be running.
@@ -70,6 +72,12 @@ func (c scmCleanup) run() error {
 	//
 	// And the account is gone, so nothing can log on as it afterwards. The
 	// hive is given its time to unload before the account is deleted.
+	//
+	// Not done here: a scan for processes still running as the account
+	// before a delete in the same boot. On a Windows that unloads the hive
+	// while such a process lives, the scan would be defence in depth against
+	// a Windows bug in the profile delete itself (following a link placed
+	// during the delete). It belongs with the Windows Server pass.
 	deadline := c.now().Add(scmProfileWindow)
 	loaded, stateErr := c.waitProfileUnloaded(deadline)
 	accountErr := do("service account", c.removeAccount)
