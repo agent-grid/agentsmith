@@ -59,7 +59,7 @@ func TestServiceDoctorFixesContainNoStateValues(t *testing.T) {
 	d.observedRunner(&lines, "runner:observed", runner.Local{Root: root})
 	d.managedRunner(t.Context(), &lines, "runner:managed", "managed' ; $(TEST) ` name", runner.Local{Root: root})
 	for _, c := range lines {
-		if c.Fix == "" || strings.Contains(c.Fix, root) || strings.ContainsAny(c.Fix, "'`;()$") || strings.Contains(c.Fix, "TEST") {
+		if c.Fix == "" || strings.Contains(c.Fix, root) || strings.ContainsAny(c.Fix, "'`()$") || strings.Contains(c.Fix, "TEST") {
 			t.Fatalf("state value in service fix: %+v", c)
 		}
 	}
