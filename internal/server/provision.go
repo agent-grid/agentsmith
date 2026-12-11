@@ -1221,7 +1221,9 @@ func (s *Server) provisionHeartbeat(ctx context.Context, machineID string, c *ap
 		po := api.ProvisionOrder{ID: o.ID, Kind: o.Kind, Repo: o.Repo, Count: o.Count, Labels: o.Labels, RunnerIndexes: o.RunnerIndexes,
 			RunnerName: o.RunnerName, ExpiresAt: o.ExpiresAt.UTC()}
 		if o.State != api.ProvisionWaiting || o.ReportedAt != nil {
-			out = append(out, po) // the agent has it: id only, until a final report
+			if !windowsHost(m) {
+				out = append(out, po) // the agent has it: id only, until a final report
+			}
 			continue
 		}
 		if !now.Before(o.ExpiresAt) {

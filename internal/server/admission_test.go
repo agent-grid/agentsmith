@@ -123,7 +123,10 @@ func TestAdmissionWithholdsOrdersAndAcceptsFinalReports(t *testing.T) {
 		t.Fatal("not delivered after reopening")
 	}
 	hb.Provision.Reports = []api.ProvisionReport{{ID: orders[0].ID, State: api.ProvisionAccepted}}
-	e.heartbeatOrders(er.AgentToken, hb)
+	hb.Host.OS = "windows"
+	if orders := e.heartbeatOrders(er.AgentToken, hb); len(orders) != 0 {
+		t.Fatal("accepted order delivered to Windows")
+	}
 	hb.Provision.AdmissionClosed = "managed_disabled"
 	hb.Provision.Reports = []api.ProvisionReport{{ID: orders[0].ID, State: api.ProvisionFailed, Error: "interrupted"}}
 	e.heartbeatOrders(er.AgentToken, hb)
