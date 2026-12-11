@@ -6,11 +6,19 @@ import (
 	"io"
 )
 
-// scmTreeEntry is one name in a directory of the tree being removed.
+// scmTreeEntry is one name in a directory of the tree being removed, as the
+// directory's own listing describes it.
 type scmTreeEntry struct {
 	name string
 	dir  bool
+	// reparse: the listing says the entry is a reparse point (a junction, a
+	// symbolic link, a mount point).
+	reparse bool
 }
+
+// errSCMReparseOrLinked is the refusal for an entry that is a reparse point
+// or has more than one hard link.
+var errSCMReparseOrLinked = errors.New("reparse points and multiply linked files are forbidden")
 
 // scmTree removes the agent home during an elevated uninstall. The tree is
 // writable by the agent account, so every step goes through a handle
@@ -27,8 +35,10 @@ type scmTree[H any] struct {
 	// access to a holder of the backup and restore privileges whatever the
 	// entry's DACL says. The open changes nothing on disk.
 	open func(dir H, name string, isDir, backup bool) (H, error)
-	// check verifies the owner and the DACL of the open entry.
-	check  func(H) error
+	// check verifies the owner and the DACL of the open entry. backup says
+	// the entry was opened with backup semantics, where only an entry the
+	// agent account itself owns passes.
+	check  func(h H, backup bool) error
 	remove func(H) error
 	close  func(H)
 	// denied reports an open refused by the entry's DACL.
@@ -56,8 +66,15 @@ func (t scmTree[H]) removeAll(dir H, depth int) error {
 }
 
 func (t scmTree[H]) removeEntry(dir H, entry scmTreeEntry, depth int) error {
+	if entry.reparse {
+		// Refused from the listing alone: it is never opened, with or
+		// without backup semantics. An entry that becomes a reparse point
+		// after the listing is refused on its handle by open.
+		return errSCMReparseOrLinked
+	}
 	h, err := t.open(dir, entry.name, entry.dir, false)
-	if err != nil && t.denied(err) {
+	backup := err != nil && t.denied(err)
+	if backup {
 		// A file the service created under its token's default DACL has no
 		// entry for Administrators (#365). Backup semantics open it without
 		// taking ownership or changing that DACL; the checks below still
@@ -68,7 +85,7 @@ func (t scmTree[H]) removeEntry(dir H, entry scmTreeEntry, depth int) error {
 		return err
 	}
 	defer t.close(h)
-	if err := t.check(h); err != nil {
+	if err := t.check(h, backup); err != nil {
 		return err
 	}
 	if entry.dir {

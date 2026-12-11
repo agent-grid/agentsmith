@@ -17,6 +17,9 @@ const MACHINES = [
   { id: 'm-3c4d5e6f', name: 'box-1', os: 'linux', arch: 'amd64' },
   { id: 'm-4d5e6f70', name: 'box-2', os: 'linux', arch: 'amd64' },
 ];
+// A Windows machine is listed in every scenario, never eligible and with no
+// fix (SPEC.md §3.6): Agent Smith can't create runners there yet.
+const WINDOWS = { id: 'm-5e6f7081', name: 'win-1', os: 'windows', arch: 'amd64' };
 
 const st = { request: null, polls: 0 };
 
@@ -30,6 +33,7 @@ function machineLines(mode, repo) {
       { ...base(MACHINES[1]), reason: 'provision_off', fix: allowFix },
       { ...base(MACHINES[2]), reason: 'repo_not_allowed', fix: allowFix, other_repos: ['acme/api'], trust_warning: 'same_owner' },
       { ...base(MACHINES[3]), reason: 'offline', offline_since: iso(now - 3 * 3600e3) },
+      { ...base(WINDOWS), reason: 'windows_unsupported' },
     ];
   }
   const busy = st.request && st.request.open;
@@ -38,6 +42,7 @@ function machineLines(mode, repo) {
     { ...base(MACHINES[1]), eligible: true, default: true, other_repos: ['acme/api'], trust_warning: 'same_owner', managed_runners: 1 },
     { ...base(MACHINES[2]), eligible: true, default: false, other_repos: ['other-org/site'], trust_warning: 'other_owner', managed_runners: 2 },
     { ...base(MACHINES[3]), reason: 'root', fix: 'sudo agentsmith service install agent --user USER' },
+    { ...base(WINDOWS), reason: 'windows_unsupported' },
   ];
 }
 

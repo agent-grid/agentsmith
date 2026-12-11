@@ -57,6 +57,7 @@ Role rules:
 - Not a machine name, a watched repository's owner or name, or a label a reserved runner uses.
 - No release-lane word: release, sign, deploy, publish, ship, prod, upload, promote, notarize. That alone doesn't keep a release job off CI runners: only its `runs-on` does.
 - A machine accepts only the roles its owner allowed: `sudo agentsmith agent provision allow acme/web --labels ci,size-m`. `--labels` replaces the repo's list, so name every role you use.
+- Windows is watch-only for now: Agent Smith shows the runners already on the machine and can't create its own yet ([#227](https://github.com/agent-grid/agentsmith/issues/227)).
 
 ## 🚦&nbsp;3. When you need more than one lane
 

@@ -8,6 +8,9 @@ import { INVALID_ENTRY, safeProvisionCommand, provisionDeny, validRepo, provisio
 const SIZE = SIZE_HINT;
 const PLACEHOLDER_ALLOW = `sudo agentsmith agent provision allow OWNER/REPO --labels ${SIZE}`;
 const PLACEHOLDER_DENY = 'sudo agentsmith agent provision deny OWNER/REPO';
+// A Windows machine (runner_orders.state unsupported, SPEC.md §3.6): the
+// row and the machine page say this and show no command.
+const WINDOWS_WATCH_ONLY = "Watch only: Agent Smith can't create runners on Windows yet";
 // checked: a server-sent provision command, re-checked (the placeholders
 // are constants), else ''.
 function checked(cmd) {
@@ -46,6 +49,8 @@ export function ordersSentence(o) {
       return "Watch only: this machine's agent runs as root, so it doesn't accept new runners from the dashboard.";
     case 'too_old':
       return ordersWords(o) + '.';
+    case 'unsupported':
+      return `${WINDOWS_WATCH_ONLY}. It shows the runners already on this machine.`;
     default:
       return "Watch only: this machine doesn't accept new runners from the dashboard yet. A person at the machine has to allow it first.";
   }
@@ -63,18 +68,22 @@ export function ordersWords(o) {
       return "Watch only: the agent runs as root, so it doesn't accept new runners from the dashboard";
     case 'too_old':
       return 'Watch only: upgrade the agent before it can accept new runners from the dashboard';
+    case 'unsupported':
+      return WINDOWS_WATCH_ONLY;
     default:
       return "Watch only: this machine doesn't accept new runners from the dashboard";
   }
 }
 
 // ordersHelp is the detail: what the command allows, the command with
-// Copy, and the ones that undo it. Nothing for a root or too-old agent.
+// Copy, and the ones that undo it. Nothing for a root or too-old agent, or
+// for a Windows machine (unsupported): no command exists there, so none is
+// shown whatever else the object carries.
 // lead: false where a sentence above already says what the command is for
 // (the machine page), so it isn't said twice. pool: the machine's pool
 // labels (poolLabels), named beside the <size> placeholder.
 export function ordersHelp(o, { id, lead = true, pool = [] } = {}) {
-  if (!o || o.state === 'root' || o.state === 'too_old') return [];
+  if (!o || o.state === 'root' || o.state === 'too_old' || o.state === 'unsupported') return [];
   if (o.invalid) return [h('p', { class: 'small msg warn' }, `This ${INVALID_ENTRY}, so no command is shown. Check the allowlist on the machine: agentsmith agent provision list.`)];
   if (o.roles_full) return [h('p', { class: 'small msg warn' }, `This machine already has the maximum of 8 roles for ${o.repo}, so it can't also take ${o.role}: remove one on the machine first.`)];
   if (o.state === 'on' && (!o.repo || !o.allow_command)) {
@@ -101,6 +110,9 @@ export function ordersHelp(o, { id, lead = true, pool = [] } = {}) {
   return [h('div', { class: 'orders-help' }, out)];
 }
 
+// Reasons that come with words only. The server never suggests a Windows
+// machine; if one arrives all the same, it gets no command and no link.
+const NO_COMMAND = new Set(['roles_full', 'windows_unsupported']);
 const CONSENT_REASON = {
   provision_off: 'takes no runner orders yet',
   repo_not_allowed: "doesn't take runner orders for this repo yet",
@@ -108,6 +120,7 @@ const CONSENT_REASON = {
 
 // consentWords: one machine that could host a waiting group's runners.
 export function consentWords(c, repo) {
+  if (c.reason === 'windows_unsupported') return `${c.machine} can't host ${c.role} runners for ${repo}: runners on Windows aren't available yet.`;
   if (c.reason === 'roles_full') return `${c.machine} is idle and could host ${c.role} runners for ${repo}, but it already has the maximum of 8 roles for this repo: remove one on ${c.machine} first.`;
   const why = CONSENT_REASON[c.reason] || `doesn't take the role ${c.role} for this repo yet`;
   return `${c.machine} is idle and could host ${c.role} runners for ${repo}, but it ${why}. On ${c.machine}, as root:`;
@@ -131,8 +144,8 @@ export function consentLines(g, max = 2) {
   const shown = (g.consent || []).filter(c => suggestedSize(c.role)).slice(0, max);
   const lines = shown.map((c, i) =>
     h('div', { class: 'consent-line' }, h('span', { class: 'small' }, consentWords(c, g.repo)),
-      c.reason === 'roles_full' ? null : box(c.command, { label: `Copy the allow command for ${c.machine}`, id: `consent-${c.machine_id}-${i}` })));
-  const fix = shown.find(c => c.reason !== 'roles_full');
+      NO_COMMAND.has(c.reason) ? null : box(c.command, { label: `Copy the allow command for ${c.machine}`, id: `consent-${c.machine_id}-${i}` })));
+  const fix = shown.find(c => !NO_COMMAND.has(c.reason));
   if (fix) {
     const link = addRunnersLink(g.repo, fix.role);
     if (link) lines.push(link);

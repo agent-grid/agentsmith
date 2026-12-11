@@ -260,7 +260,7 @@ The code in the link is the join token:
 - It works only for that dashboard: the script refuses `--join`, `--upgrade`, `--join-token-file`, `--allow-http` and `AGENTSMITH_JOIN_TOKEN` with exit 2.
 - "Short link off": the server's `dist/install.sh` is older than the binary. Refresh `dist/`.
 
-A reverse proxy, CDN or `tailscale serve` in front of the dashboard may log full URLs. There, use **Show full command**, which keeps the token out of the URL:
+A reverse proxy, CDN or `tailscale serve` in front of the dashboard may log full URLs. There, use the full command, which keeps the token out of the URL. The dialog shows it for a token with several uses or a lifetime over an hour, and in the "Short link off" case. For a short link, run `agentsmith server token create --short` on the dashboard's machine: it prints the code on line 1, the short command on line 2 and the full command on line 3:
 
 ```sh
 # https:// dashboard
@@ -323,16 +323,18 @@ Two failures look alike but are not:
 > [!NOTE]
 > **Preview:** the Windows install path is not yet verified on a fresh machine ([#324](https://github.com/agent-grid/agentsmith/issues/324)).
 
+Windows is watch-only for now: Agent Smith shows the runners already on the machine and can't create its own yet ([#227](https://github.com/agent-grid/agentsmith/issues/227)). The dashboard says so on the machine and offers no command for it, and `agent provision allow|deny`, `runner add` and `runner remove` answer with one line and exit 2 there.
+
 Use Windows 11 or Windows Server 2022 or later and an elevated 64-bit Windows PowerShell (5.1 is enough; 7 works). Examples use `https://dash.example.com`. The dashboard's dist must hold `checksums.txt`, the Windows executables and, for the script path, `install.ps1`, all from one release (or `make dist`); the Windows tab says which are missing.
 
 ### Install from Add machine
 
 The **Windows** tab of Add machine shares the invitation with **macOS/Linux**: the same single-use code, expiry (15 minutes by default) and Revoke control. Open PowerShell with **Run as administrator** and paste the command.
 
-- **Short command** (`/join/<code>.ps1`) and **Show full command** (`/install.ps1`, token in `AGENTSMITH_JOIN_TOKEN`) work as in step 7: fetched with redirects disabled, without a proxy for plain HTTP, and run only after a complete HTTP 200.
-- **On failure** it prints one line and installs nothing. The line never repeats the command, so it is safe to paste into a ticket. The lines: `Can't reach the dashboard at …` (check the network, or Tailscale), `this machine does not trust the TLS certificate of …`, `the join link was not served as a complete HTTP 200 response (HTTP 404)` (the link expired, was used or was revoked: make a new command), or `installation failed`. The full command checks a join code the same way before it installs anything. If a first install still cannot enroll (`the agent could not enroll; …; nothing was installed`), the account, the service and the files it had created are removed again. Constrained language mode fetches nothing: use an unrestricted elevated PowerShell.
+- **Short command** (`/join/<code>.ps1`) and **full command** (`/install.ps1`, token in `AGENTSMITH_JOIN_TOKEN`) work as in step 7: fetched with redirects disabled, without a proxy for plain HTTP, and run only after a complete HTTP 200. The dialog shows the full command in place of the short one for a token with several uses or a lifetime over an hour, and when the server's `dist/install.sh` is older than short links. For a short link, `agentsmith server token create --short --json` on the dashboard's machine returns it as `powershell_command`.
+- **On failure** it prints one line and installs nothing. The line never repeats the command, so it is safe to paste into a ticket. The lines: `Can't reach the dashboard at …` (check the network, or Tailscale), `this machine does not trust the TLS certificate of …`, `the join link was not served as a complete HTTP 200 response (HTTP 404)` (the link expired, was used or was revoked: make a new command), or `installation failed`. The full command checks a join code the same way before it installs anything. If a first install still cannot enroll (`the agent could not enroll; …`), the account, the service and the files it had created are removed again, except the new account's profile folder, which Windows holds until a restart: the line says what to run then. Constrained language mode fetches nothing: use an unrestricted elevated PowerShell.
 - **Already enrolled:** pasting again only restarts the agent service. It does not upgrade (use the Windows upgrade command Machines shows), and the code stays unused. A machine enrolled with another dashboard is left unchanged.
-- **No runner from the invitation:** with **Also create a runner** the tab shows no command. Make an invitation without a runner, then follow step 4 of the manual install below.
+- **No runner from the invitation:** with **Also create a runner** the tab shows no command. Make an invitation without a runner: the machine joins watch-only (above).
 - **No token supplied:** an interactive installer asks for it without echo; a non-interactive one fails. The token reaches enrollment on stdin, never as a process argument.
 
 > [!WARNING]
@@ -356,13 +358,15 @@ $exe = Join-Path $env:ProgramFiles 'agentsmith\agentsmith.exe'
 ### Uninstall on Windows
 
 1. Copy `agentsmith.exe` out of the installation directory: uninstall refuses to run from inside it.
-2. Run `agentsmith service uninstall agent` from the copy in an elevated PowerShell.
-3. Keep the copy until the command exits 0: after exit 8, the run after the restart needs it.
+2. Run `agentsmith service uninstall agent` from the copy in an elevated PowerShell. It removes the service, the account, the agent's data and the installation directory, and normally exits 8 after about 30 seconds: Windows keeps a service account's profile in use until the next restart, so the profile folder stays for now.
+3. Restart Windows.
+4. Run `agentsmith service uninstall agent` from the copy once more. It removes the profile folder and the installation record and exits 0.
+5. Keep the copy until that run has exited 0. Only then can the agent be installed again: until then `service install agent` refuses, and the pasted install command stops before it places anything.
 
 It also removes what `agentsmith upgrade` leaves there (`agentsmith.prev.exe`, the upgrade lock and journal). It changes nothing while an upgrade is running, or when the directory holds a file it didn't create.
 
-- **Exit 0:** nothing is left.
-- **Exit 8:** the agent is uninstalled, with one leftover. Windows still had the removed account's profile in use after 30 seconds, so the profile folder (named in the message) and the installation record stay. Restart Windows and run the command once more from the copy: it removes both and exits 0. Until then `service install agent` refuses.
+- **Exit 0:** nothing is left. The first run ends this way only when the agent has not run since the last restart.
+- **Exit 8:** the agent is uninstalled, with one leftover: the removed account's profile folder (named in the message), which Windows still has in use. The installation record stays with it. This is the normal result of the first run; go on with steps 3 and 4.
 - **Exit 1:** something else could not be removed. The message lists each item with its reason.
 - **A directory it leaves alone:** if an executable was placed in `%ProgramFiles%\agentsmith` again after a run that exited 8, the next run does not remove that directory: it is not the one the installation recorded. The command says so in one line and finishes; delete the directory yourself if you don't want it.
 
