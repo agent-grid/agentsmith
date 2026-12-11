@@ -3022,7 +3022,7 @@ UI, and end to end:
 
 ## 7. Dashboard
 
-Fixed admission words (#390): the single table has short and full columns. Every short row reads "Runner orders paused" in the Machines list; machine pages and fleet eligibility use the full words below. Pipe refusals name the cause once; their Degraded warning carries only "stop the runner host's jobs, or reboot". Other degraded states keep the full fixed cause and fix from ?3.6.
+Fixed admission words (#390): the single table has short and full columns. Every short row reads "Runner orders paused" in the Machines list; machine pages and fleet eligibility use the full words below. Pipe refusals name the cause once; their Degraded warning carries only "stop the runner host's jobs, or reboot". Other degraded states keep the full fixed cause and fix from §3.6.
 
 - `admin_pipe_taken`: Runner orders paused: the admin control pipe is taken by another process.
 - `runners_pipe_taken`: Runner orders paused: the runners control pipe is taken by another process.
