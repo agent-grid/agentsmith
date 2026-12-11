@@ -64,7 +64,7 @@ func (f *adminFixture) serve(t *testing.T, request string, admin bool) adminRepl
 	}
 	logf := func(format string, args ...any) { f.logs = append(f.logs, fmt.Sprintf(format, args...)) }
 	var req adminRequest
-	err := json.Unmarshal([]byte(strings.TrimSpace(request)), &req)
+	err := decodeAdmin([]byte(strings.TrimSpace(request)), &req)
 	if !admin {
 		return adminReply{Error: errAdminNotPermitted.Error()}
 	}
@@ -348,26 +348,17 @@ func TestAdminListBoundedScan(t *testing.T) {
 	defer func(old time.Duration) { listTimeout = old }(listTimeout)
 	listTimeout = 50 * time.Millisecond
 	release := make(chan struct{})
-	defer func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-	}()
+	var once sync.Once
+	releaseScan := func() { once.Do(func() { close(release) }) }
+	defer releaseScan()
 	start := time.Now()
-	time.AfterFunc(time.Second, func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-	})
+	timer := time.AfterFunc(time.Second, releaseScan)
+	defer timer.Stop()
 	listed, err := localRunners(context.Background(), f.home, func(context.Context) ([]Process, error) {
 		<-release
 		return nil, nil
 	})
-	if err != nil || !listed.NoDiscovery || len(listed.Runners) != 1 || time.Since(start) > 5*time.Second {
+	if err != nil || !listed.NoDiscovery || len(listed.Runners) != 1 || time.Since(start) > 500*time.Millisecond {
 		t.Fatalf("listed = %+v, %v after %v", listed, err, time.Since(start))
 	}
 }

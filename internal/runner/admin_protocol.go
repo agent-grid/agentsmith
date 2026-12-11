@@ -7,8 +7,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"io"
+
+	"github.com/agent-grid/agentsmith/internal/cliutil"
 )
 
 // Check identifies the last frame's writer and reverts before returning.
@@ -54,6 +55,9 @@ func cleanAdminReply(reply *adminReply) {
 }
 
 func decodeAdmin(line []byte, dst any) error {
+	if err := uniqueAdminJSON(json.NewDecoder(bytes.NewReader(line))); err != nil {
+		return err
+	}
 	d := json.NewDecoder(bytes.NewReader(line))
 	d.DisallowUnknownFields()
 	if err := d.Decode(dst); err != nil {
@@ -154,4 +158,45 @@ func exchangeAdmin(conn io.ReadWriter, req adminRequest, verify ...func() error)
 		return reply, err
 	}
 	return reply, nil
+}
+
+// Reject duplicate keys at every nesting depth, rather than accepting the
+// last spelling of a security-sensitive field as encoding/json normally does.
+func uniqueAdminJSON(d *json.Decoder) error {
+	token, err := d.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := map[string]bool{}
+		for d.More() {
+			key, err := d.Token()
+			if err != nil {
+				return err
+			}
+			name, ok := key.(string)
+			if !ok || seen[name] {
+				return errors.New("duplicate frame field")
+			}
+			seen[name] = true
+			if err := uniqueAdminJSON(d); err != nil {
+				return err
+			}
+		}
+	case '[':
+		for d.More() {
+			if err := uniqueAdminJSON(d); err != nil {
+				return err
+			}
+		}
+	default:
+		return errors.New("invalid frame")
+	}
+	_, err = d.Token()
+	return err
 }
