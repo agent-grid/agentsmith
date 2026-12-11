@@ -59,9 +59,25 @@ const noDiscoveryNote = "runner process discovery failed or is unavailable; runn
 var (
 	errAdminServiceDown  = errors.New("the agentsmith-agent service is not running; start the agentsmith-agent service, or run as the agent account")
 	errAdminServerIdent  = errors.New("the admin pipe is not served by the agent service; nothing was sent")
+	errAdminOpenDenied   = errors.New("access to the admin pipe was denied; run from an elevated administrator prompt on the machine itself, not a remote session")
 	errAdminTooLarge     = errors.New("admin request too large")
 	errAdminNotPermitted = errors.New("the agent refused the request: an elevated administrator or SYSTEM is required")
 )
+
+// adminOpenError maps an opening failure before any server check or write.
+// os.ErrPermission also matches Win32 ERROR_ACCESS_DENIED on Windows.
+func adminOpenError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, os.ErrPermission):
+		return errAdminOpenDenied
+	case errors.Is(err, os.ErrNotExist):
+		return errAdminServiceDown
+	default:
+		return errors.New("could not open the agent's admin pipe")
+	}
+}
 
 // checkAdminServer is the client's server check (SPEC.md §3.6): the pipe
 // server must be the process SCM reports for the running agent service,

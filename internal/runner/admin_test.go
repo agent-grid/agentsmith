@@ -457,6 +457,32 @@ func TestCheckAdminServer(t *testing.T) {
 	}
 }
 
+func TestAdminOpenErrorMapping(t *testing.T) {
+	// A fake opener fails before a handle exists: this is not evidence of a
+	// failed server check. Wrapped permission errors cover adapter boundaries.
+	for _, denied := range []error{os.ErrPermission, fmt.Errorf("open: %w", os.ErrPermission)} {
+		err := adminOpenError(denied)
+		if !errors.Is(err, errAdminOpenDenied) || errors.Is(err, errAdminServerIdent) {
+			t.Fatalf("open denied mapped to server authentication: %v", err)
+		}
+		if err.Error() != "access to the admin pipe was denied; run from an elevated administrator prompt on the machine itself, not a remote session" {
+			t.Fatalf("caller guidance = %q", err)
+		}
+	}
+	if !errors.Is(adminOpenError(os.ErrNotExist), errAdminServiceDown) {
+		t.Fatal("missing pipe lost its service-start guidance")
+	}
+	if err := adminOpenError(errors.New("fake open failure")); err.Error() != "could not open the agent's admin pipe" {
+		t.Fatalf("unexpected opening error: %v", err)
+	}
+	if adminOpenError(nil) != nil {
+		t.Fatal("successful open became a failure")
+	}
+	if !errors.Is(checkAdminServer(42, 43, true, "agent", "agent"), errAdminServerIdent) {
+		t.Fatal("server mismatch lost its distinct identity error")
+	}
+}
+
 func TestWithin(t *testing.T) {
 	parent := filepath.Join(string(filepath.Separator), "state")
 	for child, want := range map[string]bool{

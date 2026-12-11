@@ -46,17 +46,11 @@ func callAdminService(req adminRequest) (adminReply, error) {
 		if err == nil {
 			break
 		}
-		switch {
-		case errors.Is(err, windows.ERROR_FILE_NOT_FOUND):
-			return adminReply{}, errAdminServiceDown
-		case errors.Is(err, windows.ERROR_ACCESS_DENIED):
-			// We are already elevated: the pipe's DACL is not the agent's.
-			return adminReply{}, errAdminServerIdent
-		case errors.Is(err, windows.ERROR_PIPE_BUSY) && time.Now().Before(deadline):
+		if errors.Is(err, windows.ERROR_PIPE_BUSY) && time.Now().Before(deadline) {
 			time.Sleep(100 * time.Millisecond)
 			continue
 		}
-		return adminReply{}, errors.New("could not open the agent's admin pipe")
+		return adminReply{}, adminOpenError(err)
 	}
 	defer windows.CloseHandle(pipe)
 	var serverPID uint32
