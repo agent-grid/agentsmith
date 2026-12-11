@@ -44,8 +44,8 @@ type adminRemoved struct {
 }
 
 type adminReply struct {
-	Removed *adminRemoved     `json:"removed,omitempty"`
 	OK      bool              `json:"ok"`
+	Removed *adminRemoved     `json:"removed,omitempty"`
 	Error   string            `json:"error,omitempty"`
 	Runners []api.LocalRunner `json:"runners,omitempty"`
 	// NoDiscovery: the list comes from agent.json alone (no process data).

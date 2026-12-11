@@ -175,6 +175,9 @@ func TestAdminUnobserve(t *testing.T) {
 }
 
 func TestUnobserveCLI(t *testing.T) {
+	if unobserveNotice != "removing the entry makes Agent Smith stop treating that folder as an observed runner and can reopen managed admission; remove the runner's folder first and keep the entry while the folder exists" {
+		t.Fatal("folder-first notice changed")
+	}
 	f := newAdminFixture(t)
 	for _, args := range [][]string{nil, {"--bad"}, {f.root, "extra"}} {
 		if err := unobserve(f.home, args); cliutil.Code(err) != cliutil.Usage {

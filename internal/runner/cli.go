@@ -214,7 +214,7 @@ func splitLabels(raw string) []string {
 	return labels
 }
 
-const unobserveNotice = "removing the entry makes Agent Smith stop treating that folder as an observed runner and can reopen managed admission; if a runner is still installed there, keep the entry"
+const unobserveNotice = "removing the entry makes Agent Smith stop treating that folder as an observed runner and can reopen managed admission; remove the runner's folder first and keep the entry while the folder exists"
 
 func unobserve(home string, args []string) error {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {

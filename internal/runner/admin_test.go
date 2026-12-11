@@ -371,7 +371,7 @@ func TestAdminReplyExitCodes(t *testing.T) {
 		reply adminReply
 		code  int
 	}{
-		{adminReply{Error: "observe ROOT must be an absolute, clean path", Usage: true}, cliutil.Usage},
+		{adminReply{Error: "runner ROOT must be an absolute, clean path", Usage: true}, cliutil.Usage},
 		{adminReply{Error: errAdminNotPermitted.Error()}, cliutil.Failure},
 		{adminReply{Error: "the agent could not list its runners"}, cliutil.Failure},
 	} {
