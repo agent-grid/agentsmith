@@ -16,14 +16,14 @@
       <text y="22" font-size="15" fill="#b1bac4">Self-hosted Linux x64</text>
       <rect x="196" y="-12" width="324" height="32" rx="5" fill="#39d5a3"/>
       <text x="534" y="11" font-size="20" font-weight="bold">1m 48s</text>
-      <text x="817" y="11" text-anchor="end" font-size="18" fill="#39d5a3">1.17× as fast</text>
+      <text x="817" y="11" text-anchor="end" font-size="18" fill="#39d5a3">17% faster</text>
     </g>
     <g transform="translate(10 250)">
       <text font-size="20" font-weight="bold">Mac mini</text>
       <text y="22" font-size="15" fill="#b1bac4">Self-hosted macOS arm64</text>
       <rect x="196" y="-12" width="135" height="32" rx="5" fill="#39d5a3"/>
       <text x="345" y="11" font-size="20" font-weight="bold">45s</text>
-      <text x="817" y="11" text-anchor="end" font-size="18" fill="#39d5a3">2.80× as fast</text>
+      <text x="817" y="11" text-anchor="end" font-size="18" fill="#39d5a3">180% faster</text>
     </g>
   </g>
 </svg>

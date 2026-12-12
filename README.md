@@ -35,7 +35,7 @@ The same GitHub Actions release job finished **81 seconds sooner** on a self-hos
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmarks/release-cold.dark.svg">
-  <img src="docs/images/benchmarks/release-cold.light.svg" alt="Cold release job medians over five runs each. GitHub-hosted Linux took 2m 06s, self-hosted Azure Linux 1m 48s (1.17× as fast), and a self-hosted Mac mini 45s (2.80× as fast).">
+  <img src="docs/images/benchmarks/release-cold.light.svg" alt="Cold release job medians over five runs each. GitHub-hosted Linux took 2m 06s, self-hosted Azure Linux 1m 48s (17% faster), and a self-hosted Mac mini 45s (180% faster).">
 </picture>
 
 With warm caches, Azure and GitHub-hosted Linux were much closer at **25s** and **27s**. [See the full results, cache details, Go race tests and Hugo builds](docs/benchmarks.md).
