@@ -31,14 +31,14 @@
 
 ## CI benchmarks
 
+The same GitHub Actions release job finished **81 seconds sooner** on a self-hosted Mac mini and **18 seconds sooner** on a shared Azure VM than on GitHub-hosted Linux.
+
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmarks/controlled-release.dark.svg">
-  <img src="docs/images/benchmarks/controlled-release.light.svg" alt="Release snapshot job time by runner and cache state. Warm medians were 25 seconds on shared Azure Linux and 27 seconds on GitHub-hosted Linux.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmarks/release-cold.dark.svg">
+  <img src="docs/images/benchmarks/release-cold.light.svg" alt="Cold release job medians over five runs each, excluding queue time. GitHub-hosted Linux took 2m 06s, self-hosted Azure Linux 1m 48s (1.17× as fast), and a self-hosted Mac mini 45s (2.80× as fast).">
 </picture>
 
-Cold and warm builds used the same sources. Azure Linux took **25 seconds warm** at the median, and GitHub-hosted Linux took **27 seconds warm**. Azure shared its host with other CI, and the Mac mini runs macOS arm64.
-
-[Open the full-size chart](docs/images/benchmarks/controlled-release.light.svg) · [See the benchmark method, Go race tests and Hugo results](docs/benchmarks.md)
+With warm caches, Azure and GitHub-hosted Linux were much closer at **25s** and **27s**. [See the full results, cache details, Go race tests and Hugo builds](docs/benchmarks.md).
 
 ## 🕶️ What it is
 
