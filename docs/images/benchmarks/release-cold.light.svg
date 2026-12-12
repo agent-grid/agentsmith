@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="840" height="292" viewBox="0 0 840 292" role="img" aria-labelledby="title desc">
   <title id="title">Release snapshot with a cold cache</title>
-  <desc id="desc">Median job time excluding queue time. GitHub-hosted Linux took 126 seconds, Azure Linux 108 seconds and Mac mini 45 seconds.</desc>
+  <desc id="desc">Median job time. GitHub-hosted Linux took 126 seconds, Azure Linux 108 seconds and Mac mini 45 seconds.</desc>
   <g font-family="Arial, sans-serif" fill="#1f2328">
     <text x="10" y="30" font-size="24" font-weight="bold">Cold release build</text>
-    <text x="10" y="57" font-size="17" fill="#59636e">Median of 5 jobs per runner · Queue time excluded · Shorter is faster</text>
+    <text x="10" y="57" font-size="17" fill="#59636e">Median of 5 jobs per runner · Shorter is faster</text>
     <g transform="translate(10 100)">
       <text font-size="20" font-weight="bold">GitHub-hosted</text>
       <text y="22" font-size="15" fill="#59636e">Ubuntu x64</text>
