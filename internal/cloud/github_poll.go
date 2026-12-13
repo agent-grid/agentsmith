@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"sync"
 	"time"
 )
 
@@ -72,31 +73,65 @@ func (s *Server) pollGitHub(ctx context.Context) error {
 	if err = rows.Err(); err != nil {
 		return err
 	}
-	var result error
+	// The scheduler makes exactly one pass per tick. Bound concurrency across
+	// installations so a slow workspace does not serialize unrelated owners.
+	return pollWorkspaces(ctx, pending, s.pollInstallation)
+}
+
+func pollWorkspaces(ctx context.Context, pending [][2]string, poll func(context.Context, string, string) error) error {
+	var workers sync.WaitGroup
+	work := make(chan [2]string)
+	failed := make(chan error, 1)
+	for range min(8, len(pending)) {
+		workers.Go(func() {
+			for p := range work {
+				if err := poll(ctx, p[0], p[1]); err != nil {
+					select {
+					case failed <- err:
+					default:
+					}
+				}
+			}
+		})
+	}
+dispatch:
 	for _, p := range pending {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		a, e := s.ghLink(ctx, p[0], p[1])
-		if errors.Is(e, sql.ErrNoRows) {
-			continue
-		}
-		if e == nil {
-			e = s.ghPollWorkspace(ctx, a)
-		}
-		if e != nil {
-			result = ghUnavailable
-			// Persist retry hints and exponential fallback across restarts.
-			_, err = s.DB.ExecContext(ctx, `UPDATE gh_links SET retry=max(?,?+min(900,60 << min(failures,4))),failures=failures+1
-    WHERE workspace=? AND revision=?`, ghReason(e).retry, s.Now().Unix(), a.workspace, a.revision)
-		} else {
-			_, err = s.DB.ExecContext(ctx, "UPDATE gh_links SET retry=0,failures=0 WHERE workspace=? AND revision=?", a.workspace, a.revision)
-		}
-		if err != nil {
-			return err
+		select {
+		case work <- p:
+		case <-ctx.Done():
+			break dispatch
 		}
 	}
-	return result
+	close(work)
+	workers.Wait()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case err := <-failed:
+		return err
+	default:
+		return nil
+	}
+}
+
+func (s *Server) pollInstallation(ctx context.Context, wid, owner string) error {
+	a, e := s.ghLink(ctx, wid, owner)
+	if errors.Is(e, sql.ErrNoRows) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	var err error
+	if e = s.ghPollWorkspace(ctx, a); e != nil {
+		// Persist retry hints and exponential fallback across restarts.
+		_, err = s.DB.ExecContext(ctx, `UPDATE gh_links SET retry=max(?,?+min(900,60 << min(failures,4))),failures=failures+1
+    WHERE workspace=? AND revision=?`, ghReason(e).retry, s.Now().Unix(), a.workspace, a.revision)
+	} else {
+		_, err = s.DB.ExecContext(ctx, "UPDATE gh_links SET retry=0,failures=0 WHERE workspace=? AND revision=?", a.workspace, a.revision)
+	}
+	return errors.Join(err, e)
 }
 
 func (s *Server) ghPollWorkspace(ctx context.Context, a ghAccess) error {

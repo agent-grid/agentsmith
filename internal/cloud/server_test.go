@@ -220,3 +220,31 @@ func TestCloudRejectsAmbiguousRequestBody(t *testing.T) {
 		}
 	}
 }
+
+func TestCloudPollIsolation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	items := [][2]string{{"first", "owner"}, {"second", "other"}}
+	done := make(chan struct{})
+	failure := errors.New("first sync failed")
+	err := pollWorkspaces(ctx, items, func(ctx context.Context, wid, uid string) error {
+		switch [2]string{wid, uid} {
+		case items[0]:
+			select {
+			case <-done:
+				return failure
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		case items[1]:
+			close(done)
+			return nil
+		default:
+			t.Error("wrong workspace owner")
+			return nil
+		}
+	})
+	if !errors.Is(err, failure) {
+		t.Fatal("independent workspace blocked or failure not reported")
+	}
+}

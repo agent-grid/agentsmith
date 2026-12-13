@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/agent-grid/agentsmith/internal/platform"
 )
@@ -99,7 +100,11 @@ func loadConfig(path string) (Config, error) {
 	if _, port, e := net.SplitHostPort(f.Listen); e != nil || port == "" {
 		return Config{}, errConfig
 	}
-	if f.GoogleClientID == "" || f.GitHubClientID == "" || f.AppClientID == "" || f.AppClientID == f.GitHubClientID || f.AppSlug == "" || f.AppID == "" {
+	appID, err := strconv.ParseUint(f.AppID, 10, 63)
+	if err != nil || appID == 0 || strconv.FormatUint(appID, 10) != f.AppID || !ghSlug.MatchString(f.AppSlug) {
+		return Config{}, errConfig
+	}
+	if f.GoogleClientID == "" || f.GitHubClientID == "" || f.AppClientID == "" || f.AppClientID == f.GitHubClientID {
 		return Config{}, errConfig
 	}
 	c := Config{Origin: f.Origin, Listen: f.Listen, DataDir: f.DataDir, GoogleClientID: f.GoogleClientID, GitHubClientID: f.GitHubClientID, AppClientID: f.AppClientID, AppID: f.AppID, AppSlug: f.AppSlug}
@@ -110,7 +115,18 @@ func loadConfig(path string) (Config, error) {
 		}
 		*dest = string(v)
 	}
-	if len(c.WebhookSecret) < 32 || c.AppClientSecret == c.GitHubClientSecret {
+	// A missing or malformed key must fail startup, before we signal readiness.
+	if _, err := (&Server{Config: c, Now: time.Now}).ghJWT(); err != nil {
+		return Config{}, errConfig
+	}
+	seen := make(map[string]bool)
+	for _, value := range []string{c.GitHubClientSecret, c.GoogleClientSecret, c.AppClientSecret, c.WebhookSecret, c.AppPrivateKey} {
+		if seen[value] {
+			return Config{}, errConfig
+		}
+		seen[value] = true
+	}
+	if len(c.WebhookSecret) < 32 {
 		return Config{}, errConfig
 	}
 	return c, nil

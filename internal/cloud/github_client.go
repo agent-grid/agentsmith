@@ -337,6 +337,9 @@ func (s *Server) ghJWT() (string, error) {
 			return "", ghUnavailable
 		}
 	}
+	if key.N.BitLen() < 2048 {
+		return "", ghUnavailable
+	}
 	now := s.Now().Unix()
 	claims, _ := json.Marshal(map[string]any{"iss": s.Config.AppClientID, "iat": now - 60, "exp": now + 480})
 	encode := base64.RawURLEncoding.EncodeToString
