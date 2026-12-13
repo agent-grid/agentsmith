@@ -1,0 +1,416 @@
+// From the repository root: node scripts/cloud-ui.mjs [--browser=...] [--case=...]
+// Use only invented data. No live server, OAuth, GitHub or credentials.
+import assert from 'node:assert/strict';
+import { browser } from './cloud-ui-browser.mjs';
+
+const wid = 'a'.repeat(32);
+const shared = 'b'.repeat(32);
+const uid = 'c'.repeat(32);
+const device = 'd'.repeat(32);
+const personal = 'e'.repeat(32);
+const viewer = 'f'.repeat(32);
+const at = Math.floor(Date.now() / 1000);
+const repo = 'acme/web';
+const account = { id: uid, fresh: true, providers: ['google'], sessions: [
+  { id: 'current', current: true, created_at: at - 120, expires_at: at + 600 },
+  { id: 'other', current: false, created_at: at - 600, expires_at: at + 600 },
+] };
+const ws = { id: wid, name: 'Build team', role: 'owner' };
+const team = { id: shared, name: 'Viewer team', role: 'viewer' };
+const build = { id: device, alias: 'build-1', mode: 'ci', os: 'linux', arch: 'amd64',
+  cpu_pct: 23, mem_pct: 77, disk_pct: 56, last_seen: at - 5, online: true, busy: true,
+  discovery: 'known', runner_count: 1, busy_count: 1, runners: [{ repo, id: 42, busy: true }] };
+const laptop = { id: personal, alias: 'personal-1', mode: 'personal', os: 'darwin', arch: 'arm64',
+  cpu_pct: null, mem_pct: 64, disk_pct: 31, last_seen: at - 900, online: false, busy: null,
+  discovery: 'unknown', runner_count: null, busy_count: null, runners: [] };
+const samples = Array.from({ length: 300 }, (_, i) => ({
+  at: at - i * 60, cpu_pct: i === 1 ? null : i % 40, mem_pct: 33, disk_pct: null,
+}));
+const github = {
+  connected: true, stale: false, last_sync: at - 55, error: '',
+  repos: [{ id: 1, name: repo, enabled: true }, { id: 2, name: 'acme/api', enabled: false }],
+  jobs: [
+    { id: 10, repo, status: 'queued', queued_at: at - 100, started_at: at - 100, url: 'javascript:void(0)' },
+    { id: 11, repo, status: 'in_progress', queued_at: at - 120, started_at: at - 90, runner_id: 42 },
+    { id: 12, repo: 'acme/api', status: 'completed', conclusion: 'success', queued_at: at - 180,
+      started_at: at - 165, completed_at: at - 120, runner_id: 42, url: 'https://github.com/acme/api/actions/runs/1' },
+  ],
+};
+const prefix = '/api/workspaces/';
+let state;
+function reset() {
+  state = structuredClone({ loggedIn: true, account, workspaces: [ws, team], devices: [build, laptop], github,
+    invites: [], members: [{ id: uid, role: 'owner' }, { id: viewer, role: 'viewer' }], calls: [] });
+}
+
+function route(method, path, body, params, headers) {
+  const { account, workspaces, devices, github, members, invites, calls } = state;
+  const ok = json => ({ json });
+  const error = (status, error) => ({ status, json: { error } });
+  const after = url => ({ status: 303, headers: { Location: url } });
+  if (path === '/login/oauth/authorize') {
+    state.github.connected = true;
+    return after('https://example.com/?github=connected');
+  }
+  if (path.startsWith('/auth/')) {
+    const intent = params.get('intent');
+    if (intent === 'link') account.providers.push('github');
+    if (intent === 'reauth') account.fresh = true;
+    state.loggedIn = true;
+    return after('/');
+  }
+  if (method !== 'GET') {
+    assert.equal(headers['Content-Type'] || headers['content-type'], 'application/json');
+    calls.push(method + ' ' + path);
+  }
+  if (path === '/api/recovery') {
+    if (body.code !== 'TEST_RECOVERY') return error(401, 'invalid_code');
+    state.loggedIn = true;
+    return ok();
+  }
+  if (!state.loggedIn) return error(401, 'unauthorized');
+  if (path === '/api/account' && method === 'GET') return ok(account);
+  if (path === '/api/account' || path === '/api/logout') {
+    state.loggedIn = false;
+    return ok();
+  }
+  if (path === '/api/recovery/codes') return ok({ codes: ['TEST_BACKUP', 'TEST_SPARE'] });
+  if (path === '/api/identities/github') {
+    account.providers = ['google'];
+    return ok();
+  }
+  if (path === '/api/sessions/other') {
+    account.sessions.pop();
+    return ok();
+  }
+  if (path === '/api/workspaces' && method === 'GET') return ok({ workspaces });
+  if (path === '/api/workspaces') {
+    const entry = { ...ws, id: '1'.repeat(32), name: body.name };
+    workspaces.push(entry);
+    return ok({ id: entry.id });
+  }
+  if (path === '/api/invites/accept') {
+    assert(body.code === 'TEST_INVITE');
+    workspaces.push(team);
+    return ok({ id: shared });
+  }
+
+  const [id, ...parts] = path.slice(prefix.length).split('/');
+  const suffix = parts.join('/');
+  const viewing = id === shared;
+  if (viewing) assert(!['members', 'invites', 'export', 'github/repos'].includes(suffix));
+  if (!workspaces.some(w => w.id === id)) return error(404, 'not_found');
+  if (state.fail === suffix) return error(503, 'internal');
+  if (suffix === 'members') return ok({ members, invites });
+  if (suffix === 'invites') {
+    invites.push({ id: 'invite', expires_at: at + 300 });
+    return ok({ code: 'TEST_INVITE', expires_at: at + 300 });
+  }
+  if (suffix === 'invites/invite') { invites.pop(); return ok(); }
+  if (suffix === 'members/' + viewer) { members.pop(); return ok(); }
+  if (!suffix || suffix === 'members/' + uid) {
+    state.workspaces = workspaces.filter(w => w.id !== id);
+    return ok();
+  }
+  if (suffix === 'export') { state.exported = true; return ok({ devices }); }
+  if (suffix === 'devices') return ok({ devices: viewing ? devices.map(d => ({ ...d, runners: [] })) : devices });
+  if (suffix.startsWith('devices/')) {
+    const selected = devices.find(d => d.id === parts[1]);
+    if (method === 'DELETE') {
+      devices.splice(devices.indexOf(selected), 1);
+      return ok();
+    }
+    return ok({ device: selected, samples });
+  }
+  if (suffix.startsWith('pair/')) {
+    if (body.code !== 'TESTPAIRCODE') return error(404, 'not_found');
+    if (suffix === 'pair/lookup') return ok({ ...build, match: '012345' });
+    if (suffix === 'pair/approve') {
+      assert(body.match === '012345');
+      devices.push(build);
+    }
+    return ok();
+  }
+  if (suffix === 'github' && method === 'GET') return ok(github);
+  if (suffix === 'github/connect') return state.allowGithub
+    ? ok({ url: 'https://github.com/login/oauth/authorize' }) : error(403, 'approval_pending');
+  if (suffix === 'github/repos') {
+    assert.deepEqual(body.ids, [1, 2]);
+    github.repos[1].enabled = true;
+    return ok();
+  }
+  if (suffix === 'github') { github.connected = false; github.jobs = []; return ok(); }
+  throw Error('Unexpected test request');
+}
+
+await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, download }) => {
+  const q = JSON.stringify;
+  const found = text => 'document.body?.innerText.includes(' + q(text) + ')';
+  const see = text => wait(found(text), text);
+  const gone = text => wait('!(' + found(text) + ')', 'dismissal');
+  const click = async (text, selector = 'button,a,summary') => {
+    const expression = '[...document.querySelectorAll(' + q(selector) + ')]' +
+      '.find(e => e.innerText.trim() === ' + q(text) + ' && e.offsetWidth && !e.disabled && !e.closest("[inert]"))';
+    await wait(expression + ' != null', 'control ' + text);
+    await evaluate(expression + '.click()');
+  };
+  const action = text => click(text, 'dialog[open] button');
+  const change = async (selector, value) => {
+    const el = 'document.querySelector(' + q(selector) + ')';
+    await wait(el + ' != null', selector);
+    await evaluate('(()=>{const e=' + el + '; e.value=' + q(value) +
+      '; for(const type of ["input","change"])e.dispatchEvent(new Event(type,{bubbles:true}))})()');
+  };
+  const check = async expr => assert(await evaluate(expr), 'Failed UI check: ' + expr);
+  const page = (section, id = wid) => go('/#/' + id + '/' + section);
+  const layout = async label => {
+    await evaluate('document.fonts.ready.then(()=>true)');
+    await check('document.documentElement.scrollWidth <= innerWidth');
+    await check('[...document.querySelectorAll(".badge")].every(e => e.offsetHeight < 24)');
+    await check('[...document.querySelectorAll("button,nav a,.button,h1,dialog,.panel,.stat")].every(e => e.scrollWidth <= e.clientWidth + 1)');
+    if (process.argv.includes('--capture=' + label)) console.log('PNG:' + await screenshot());
+  };
+  const test = async (name, run) => {
+    const only = process.argv.find(arg => arg.startsWith('--case='));
+    if (only && only !== '--case=' + name) return;
+    reset();
+    await viewport(1366);
+    await go('/?test=' + name);
+    await see('build-1');
+    await run();
+    console.log('Passed ' + name);
+  };
+
+  await test('fleet', async () => {
+    await see('Unattributed');
+    await layout('overview');
+    await check('document.querySelectorAll("table a[href*=device]").length === 3');
+    await check('!document.querySelector("a[href^=javascript]")');
+    await click('Jobs');
+    await see('Job history');
+    await see('45s');
+    await change('[aria-label="Job state"]', 'queue');
+    await gone('Job 11');
+    await change('[aria-label="Job state"]', 'all');
+    await see('Job 11');
+    state.devices.push({ ...build, id: '2'.repeat(32), alias: 'build-2' });
+    state.github.stale = true;
+    state.github.error = 'rate_limited';
+    await click('Refresh');
+    await see('Ambiguous');
+    await see('limited requests');
+    await viewport(360);
+    await layout('queue');
+    await click('Devices');
+    await click('build-1');
+    await see('Resource history');
+    await change('[aria-label="History interval"]', '3600');
+    await click('Latest readings · up to 60 samples');
+    await check('document.querySelectorAll("details tbody tr").length > 50');
+    await see('No readings in this interval');
+    await layout('detail');
+    await click('Revoke device');
+    await action('Revoke device');
+    await see('Device revoked.');
+    await gone('build-1');
+    await viewport(320);
+    await layout('smallest');
+  });
+
+
+  await test('pair', async () => {
+    state.devices = [];
+    await viewport(390);
+    await click('Refresh');
+    await see('No devices yet');
+    await click('Add device');
+    await see('Pair from the device');
+    await gone('Local directory');
+    await layout('setup');
+    await change('[placeholder="12 characters"]', 'BADTESTCODEA');
+    await click('Look up device');
+    await see('invalid, expired or already used');
+    await click('Install or upgrade the signed release');
+    await change('[placeholder="vX.Y.Z"]', 'v1.2.3');
+    await see('python3 -I scripts/cloud-install.py v1.2.3');
+    await change('[aria-label="Operating system"]', 'windows');
+    await see('py -3 -I scripts/cloud-install.py v1.2.3');
+    await change('[aria-label="Reporting mode"]', 'ci');
+    await change('[placeholder="acme/web"]', repo);
+    await change('[placeholder="42"]', '42');
+    await change('.mapping input[spellcheck=false]', 'C:\\runner');
+    await see("--runner 'acme/web:42=C:\\runner'");
+    await layout('mapping');
+    await change('.mapping input[spellcheck=false]', "C:\\runner'&");
+    await gone('--runner');
+    await change('[placeholder="12 characters"]', 'testpaircode');
+    await click('Look up device');
+    await see('012345');
+    await check('document.querySelector("dialog button[type=submit]").disabled');
+    await action('Deny');
+    await see('Pairing denied.');
+    await change('[placeholder="12 characters"]', 'TESTPAIRCODE');
+    await click('Look up device');
+    await see('012345');
+    await evaluate('document.querySelector("dialog input").click()');
+    await action('Approve device');
+    await see('Confirm on the device');
+    await action('View devices');
+    await see('All devices');
+    await see('build-1');
+  });
+
+  await test('account', async () => {
+    await click('Sign out');
+    await see('Continue with Google');
+    await viewport(375);
+    await layout('login');
+    await key('Tab', 9);
+    await check('document.activeElement.matches("a.button")');
+    await key('Enter', 13);
+    await see('build-1');
+    state.account.fresh = false;
+    await click('Account');
+    await see('Verification required');
+    await click('Generate codes');
+    await click('Verify with Google');
+    await see('Recently verified');
+    state.account.fresh = false;
+    await click('Link GitHub');
+    await click('Verify with Google');
+    await see('Recently verified');
+    await gone('Verify with Google');
+    await click('Link GitHub');
+    await see('Unlink GitHub');
+    await click('Unlink GitHub');
+    await action('Unlink GitHub');
+    await see('GitHub unlinked.');
+    await click('Generate codes');
+    await action('Generate codes');
+    await see('TEST_BACKUP');
+    await action('I’ve saved my codes');
+    await see('Recovery codes updated.');
+    await click('Revoke session');
+    await action('Revoke session');
+    await see('Session revoked.');
+    await click('Sign out');
+    await click('Use a recovery code');
+    await change('input[type=password]', 'TEST_RECOVERY');
+    await click('Recover account');
+    await see('Account security');
+    await click('Delete account');
+    await change('dialog input', 'DELETE');
+    await action('Delete account');
+    await see('Account deleted.');
+    await go('/?auth=cancelled');
+    await see('Sign-in cancelled');
+  });
+
+  await test('team', async () => {
+    await click('Workspaces');
+    await click('Invite viewer');
+    await see('TEST_INVITE');
+    await action('Done');
+    await click('Revoke invitation');
+    await action('Revoke invitation');
+    await see('No outstanding invitations.');
+    await click('Remove viewer');
+    await action('Remove viewer');
+    await gone('Remove viewer');
+    await click('Export JSON');
+    await wait('!document.querySelector("[inert]")', 'export completion');
+    assert(state.exported);
+    await change('[aria-label=Workspace]', shared);
+    await see('build-1');
+    assert.equal(download(), 'agentsmith-history.json');
+    await gone('Add device');
+    await click('Workspaces');
+    await click('Leave workspace');
+    await action('Leave workspace');
+    await see('You left the workspace.');
+    await click('Join workspace');
+    await change('dialog input', 'TEST_INVITE');
+    await action('Join workspace');
+    await see('Joined as a viewer.');
+    await click('Workspaces');
+    await click('Create workspace');
+    await change('dialog input', 'New team');
+    await action('Create workspace');
+    await see('Workspace created.');
+    await click('Workspaces');
+    await click('Delete workspace');
+    await change('dialog input', 'New team');
+    await action('Delete workspace');
+    await see('Workspace deleted.');
+    await viewport(320);
+    await layout('team');
+  });
+
+  await test('github', async () => {
+    await click('GitHub');
+    await see('Save repositories');
+    await evaluate('document.querySelectorAll(".choice input")[1].click()');
+    await click('Save repositories');
+    await see('Repository selection saved.');
+    await page('github', shared);
+    await see('your own GitHub account');
+    await gone('Save repositories');
+    await click('Disconnect GitHub');
+    await see('Other members keep their connections.');
+    await action('Disconnect GitHub');
+    await see('GitHub disconnected.');
+    await click('Connect GitHub');
+    await see('awaiting organization approval');
+    state.allowGithub = true;
+    await click('Connect GitHub');
+    await see('GitHub connected.');
+    await check('location.hash === "#/' + shared + '/github"');
+    await go('/?github=saml_required');
+    await see('organization’s SSO');
+    await check('!location.search');
+  });
+
+  await test('errors', async () => {
+    await evaluate('document.querySelector("[aria-label=Light]").click()');
+    await check('document.documentElement.dataset.theme === "light"');
+    await layout('light');
+    state.fail = 'devices';
+    await click('Devices');
+    await see('temporarily unavailable');
+    state.fail = null;
+    state.devices[0].alias = '<img src=x>' + 'a'.repeat(50);
+    await click('Retry');
+    await see('<img src=x>');
+    await check('!document.querySelector("td img")');
+    for (const width of [1440, 1024, 981, 820, 761, 540, 414, 390, 360, 320]) {
+      await viewport(width);
+      await layout('edge');
+    }
+    state.loggedIn = false;
+    await click('Refresh');
+    await see('Your session ended');
+    await gone('personal-1');
+  });
+
+  await test('access', async () => {
+    state.workspaces = [];
+    await click('Devices');
+    await see('No workspaces yet');
+    await gone('Add device');
+    await click('Join workspace');
+    await change('dialog input', 'TEST_INVITE');
+    await action('Join workspace');
+    await see('Joined as a viewer.');
+    await page('setup', shared);
+    await see('personal-1');
+    await gone('Pair from the device');
+    await check('!document.querySelector("a[href$=setup]")');
+    await click('Devices');
+    await see('All devices');
+    state.workspaces = [];
+    await click('Refresh');
+    await see('Workspace access changed.');
+    await gone('personal-1');
+    await see('No workspaces yet');
+  });
+});

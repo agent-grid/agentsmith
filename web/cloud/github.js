@@ -1,0 +1,188 @@
+import {
+  h, div, muted, mono, row, section, panel, actions, button, submit, form, alert,
+  empty, confirmAction, status, table, link, select, ago, count, duration, now, stat,
+} from './ui.js';
+
+const messages = new Map([
+  ['approval_pending', 'Installation is awaiting organization approval. Reconnect after approval.'],
+  ['invalid_state', 'The GitHub request expired or was already used. Connect again.'],
+  ['reauth_required', 'Verify your identity and connect GitHub again.'],
+  ['saml_required', 'Sign in through your organization’s SSO, then reconnect GitHub.'],
+  ['admin_required', 'Have an organization administrator authorize the installation.'],
+  ['selected_required', 'Choose “Only select repositories” when installing the app.'],
+  ['permission_denied', 'GitHub access was denied. Check repository permissions.'],
+  ['installation_unavailable', 'Check the installation and reconnect GitHub.'],
+  ['already_bound', 'This installation is already bound. Use the existing workspace or disconnect it there first.'],
+  ['rate_limited', 'GitHub has limited requests. Sync will retry later.'],
+  ['github_unavailable', 'GitHub is temporarily unavailable. Try again later.'],
+]);
+
+export function githubError(code) {
+  return messages.get(code) || 'GitHub could not verify access. Check the installation and try again.';
+}
+
+export function syncInfo(ctx, gh) {
+  if (!gh) return alert('GitHub data is unavailable.', button('Retry', ctx.refresh));
+  const warning = gh.error || gh.stale;
+  return div('stack',
+    warning && alert([gh.stale && gh.last_sync > 0 && 'Showing the last known job states. ',
+      gh.error ? githubError(gh.error) : 'GitHub sync is delayed.']),
+    div('actions', status(gh.connected ? 'GitHub connected' : 'GitHub disconnected',
+      warning ? 'warn' : gh.connected ? 'pass' : 'offline'),
+    gh.connected && muted('Last sync · ', ago(gh.last_sync)),
+    ctx.page !== 'github' && link(gh.connected ? 'Repositories' : 'Connect GitHub', ctx.href('github'))),
+    gh.jobs?.length >= 250 && muted('Counts and history cover the latest 250 visible jobs.'));
+}
+
+function connect(ctx) {
+  ctx.fresh(() => ctx.mutate('POST', ctx.path + '/github/connect', {}, result => {
+    if (!/^https:\/\/github\.com\/(?:apps\/[^/?#]+\/installations\/new|login\/oauth\/authorize)(?:[?#]|$)/.test(result.url)) {
+      throw new Error('Invalid authorization destination');
+    }
+    ctx.remember();
+    location.assign(result.url);
+  }));
+}
+
+function repositoryPicker(ctx, repos) {
+  const checks = repos.map(repo => h('input', { type: 'checkbox', checked: repo.enabled }));
+  const summary = h('span', { class: 'muted', role: 'status' });
+  const save = submit('Save repositories');
+  function update() {
+    summary.textContent = checks.filter(c => c.checked).length + ' of ' + checks.length + ' selected';
+    save.disabled = !repos.some((repo, i) => repo.enabled !== checks[i].checked);
+  }
+  const choices = repos.map((repo, i) => h('label', { class: 'choice' }, checks[i], mono(repo.name)));
+  const search = h('input', { type: 'search', placeholder: 'Filter repositories', 'aria-label': 'Filter repositories',
+    oninput() {
+      const term = search.value.trim().toLowerCase();
+      choices.forEach((choice, i) => { choice.hidden = !repos[i].name.toLowerCase().includes(term); });
+    },
+  });
+  checks.forEach(c => { c.onchange = update; });
+  update();
+  return form(() => ctx.fresh(() => {
+    const ids = repos.filter((_, i) => checks[i].checked).map(repo => repo.id);
+    const persist = () => ctx.mutate('POST', ctx.path + '/github/repos', { ids }, 'Repository selection saved.');
+    const removed = repos.filter((repo, i) => repo.enabled && !checks[i].checked);
+    if (!removed.length) return persist();
+    confirmAction('Stop tracking', ['Remove ', removed.length === 1 ? 'one repository' : removed.length + ' repositories',
+      ' from the workspace? This affects everyone.'], persist);
+  }), search, div('choices', choices), actions(save, summary));
+}
+
+export function githubPage(ctx, gh) {
+  const { owner } = ctx;
+  const repos = gh.repos || [];
+  const connected = gh.connected;
+  const disconnect = () => ctx.fresh(() => confirmAction('Disconnect GitHub',
+    owner ? 'Remove the installation connection for this entire workspace. All viewers will lose access to its jobs.' :
+      'Remove your own GitHub grant. Other members keep their connections.',
+    () => ctx.mutate('DELETE', ctx.path + '/github', {}, 'GitHub disconnected.')));
+  return [
+    section('GitHub App', panel(syncInfo(ctx, gh),
+      owner ? 'Choose one personal account or organization. Install the read-only app on selected repositories, then choose which to track here.' :
+        'Once the owner has connected the app, authorize your own GitHub account to see jobs you have permission to read.',
+      muted('The app reads Actions and repository metadata. This connection is separate from signing in.'),
+      actions(button(connected ? 'Reconnect GitHub' : 'Connect GitHub', () => connect(ctx), 'primary', 'plug'),
+        (connected || gh.error) && button('Disconnect GitHub', disconnect, 'danger')),
+      connected && owner && muted('To switch installations, disconnect this one first.'))),
+    connected && section('Repositories', !repos.length ?
+      empty('No available repositories', 'Check your installation and repository access in GitHub.') :
+      owner ? panel(repositoryPicker(ctx, repos)) :
+        repos.filter(r => r.enabled).map(repo => row(mono(repo.name), 'Tracking'))),
+  ];
+}
+
+// A registration is scoped to the repo. Never guess from the alias or prefer
+// an online machine when more than one device claims the same registration.
+export function registrationIndex(devices) {
+  const index = new Map();
+  for (const device of devices) {
+    if (device.mode !== 'ci' || device.discovery !== 'known') continue;
+    for (const runner of device.runners || []) {
+      if (!Number.isSafeInteger(runner.id) || runner.id <= 0) continue;
+      const key = runner.repo.toLowerCase() + ':' + runner.id;
+      index.set(key, index.has(key) ? null : device);
+    }
+  }
+  return job => Number.isSafeInteger(job.runner_id) && job.runner_id > 0 ?
+    index.get(job.repo.toLowerCase() + ':' + job.runner_id) : undefined;
+}
+
+const queueStates = new Set(['queued', 'waiting', 'pending', 'requested']);
+export const queued = j => queueStates.has(j.status);
+export const running = j => j.status === 'in_progress';
+export const jobsOf = gh => [...(gh?.jobs || [])].sort((a, b) => b.queued_at - a.queued_at);
+
+function jobStatus(job) {
+  if (queued(job)) return status('Queued', 'queued');
+  if (running(job)) return status('Running', 'running');
+  const result = job.conclusion || job.status;
+  const tone = result === 'success' ? 'pass' : ['failure', 'timed_out'].includes(result) ? 'fail' : 'offline';
+  return status(result.replaceAll('_', ' '), tone);
+}
+
+function jobLink(job) {
+  const name = 'Job ' + job.id;
+  if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+/.test(job.url)) return name;
+  return h('a', { href: job.url, target: '_blank', rel: 'noopener noreferrer' }, name, ' ↗');
+}
+
+function elapsed(start, end) {
+  return start > 0 && end >= start ? duration(end - start) : '—';
+}
+
+export function jobTable(ctx, gh, jobs, devices) {
+  const match = registrationIndex(devices);
+  const current = gh.stale || gh.error ? gh.last_sync : now();
+  const columns = ['Repository', 'State', 'Queued', 'Wait', 'Duration', 'Device'];
+  return table('Jobs', columns, jobs.map(job => {
+    const device = match(job);
+    const assignment = device ? link(device.alias, ctx.href('device/' + device.id)) :
+      device === null ? 'Ambiguous' : queued(job) ? 'Waiting' : 'Unattributed';
+    return [
+      [h('strong', {}, job.repo), div('secondary', jobLink(job))], jobStatus(job), ago(job.queued_at),
+      mono(elapsed(job.queued_at, queued(job) ? current : job.started_at)),
+      mono(queued(job) ? '—' : elapsed(job.started_at, running(job) ? current : job.completed_at)),
+      [assignment, job.runner_id > 0 && div('secondary', 'Runner ', mono(job.runner_id))],
+    ];
+  }));
+}
+
+export function jobsPage(ctx, gh, devices) {
+  const jobs = jobsOf(gh);
+  const waiting = jobs.filter(queued).reverse();
+  const oldest = waiting.find(j => j.queued_at > 0);
+  const current = gh.stale || gh.error ? gh.last_sync : now();
+  const filters = ctx.filters;
+  const matching = jobs.filter(job => !filters.repo || filters.repo === job.repo);
+  const kinds = new Map([
+    ['all', ['All jobs', matching]],
+    ['queue', ['Queue', matching.filter(queued).reverse()]],
+    ['running', ['Running', matching.filter(running)]],
+    ['done', ['Completed', matching.filter(j => j.status === 'completed')]],
+  ]);
+  const change = key => value => {
+    filters[key] = value;
+    ctx.redraw();
+  };
+  const rows = kinds.get(filters.kind)[1];
+  const repos = new Set(jobs.map(j => j.repo));
+  if (filters.repo) repos.add(filters.repo);
+  return [
+    syncInfo(ctx, gh),
+    gh.connected && div('stats three',
+      stat('In queue', waiting.length, 'Across visible repositories'),
+      stat('Longest wait', oldest ? elapsed(oldest.queued_at, current) : '—', oldest?.repo || 'No timed waits'),
+      stat('Running', jobs.filter(running).length, gh.stale ? 'At last sync' : 'In progress')),
+    section('Job history',
+      div('tools', select('Job state', [...kinds].map(([key, [title]]) => [key, title]), filters.kind, change('kind')),
+        select('Repository', [['', 'All repositories'], ...[...repos].sort().map(r => [r, r])], filters.repo, change('repo')),
+        muted(count(rows.length, 'job'))),
+      rows.length ? jobTable(ctx, gh, rows, devices) :
+        empty('No matching jobs', gh.connected ? 'Check filters, repository selection and sync status.' :
+          'Connect your GitHub account to see Actions jobs.', link('GitHub settings', ctx.href('github'))),
+      panel(muted('Attribution requires one visible device with a matching repository and runner ID. Times exclude unknown starts.'))),
+  ];
+}

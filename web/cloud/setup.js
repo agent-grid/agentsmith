@@ -1,0 +1,167 @@
+import {
+  h, div, actions, form, field, button, submit, copyBox, dialog, muted, mono, select,
+  panel, row, section, alert, link,
+} from './ui.js';
+
+const guide = 'https://github.com/agent-grid/agentsmith/blob/main/docs/cloud-install.md';
+const command = (os, action) => (os === 'windows' ? '.\\agentsmith.exe' : './agentsmith') + ' report ' + action;
+const aliasPattern = /^[a-zA-Z0-9][a-zA-Z0-9._ -]{0,63}$/;
+const repoPattern = /^[a-z0-9][a-z0-9-]{0,38}\/(?!\.{1,2}$)[\w.-]{1,100}$/i;
+const longIdentifier = /[\w-]{43,}/;
+
+// Keep local runner paths on this page. Only generate literal arguments that
+// can be safely quoted in both PowerShell and POSIX shells.
+function pairBuilder(os) {
+  const alias = h('input', { value: 'build-1', maxlength: 64, autocomplete: 'off' });
+  const mode = select('Reporting mode', [['personal', 'Personal'], ['ci', 'CI']], 'personal', update);
+  const output = div('stack');
+  const runners = div('stack');
+  const mappings = [];
+  const advanced = div('stack', muted('Use the GitHub runner ID and absolute installation directory. Paths stay in this browser.'),
+    runners, actions(button('Add runner', addRunner, '', 'plus')));
+
+  function addRunner() {
+    const repo = h('input', { placeholder: 'acme/web', autocomplete: 'off' });
+    const id = h('input', { placeholder: '42', inputmode: 'numeric', autocomplete: 'off' });
+    const path = h('input', { autocomplete: 'off', spellcheck: 'false' });
+    const mapping = { repo, id, path };
+    mappings.push(mapping);
+    const entry = div('mapping', field('Repository', repo), field('Runner ID', id),
+      field('Local directory', path), button('Remove', () => {
+        mappings.splice(mappings.indexOf(mapping), 1);
+        entry.remove();
+        update();
+      }));
+    runners.append(entry);
+    update();
+  }
+
+  function update() {
+    const ci = mode.value === 'ci';
+    advanced.hidden = !ci;
+    const windows = os.value === 'windows';
+    for (const { path } of mappings) path.placeholder = windows ? 'C:\\runner' : '/opt/runner';
+    const name = alias.value.trim();
+    if (!aliasPattern.test(name) || longIdentifier.test(name)) {
+      output.replaceChildren(muted('Start with a letter or number. Use letters, numbers, spaces, dots, underscores or dashes.'));
+      return;
+    }
+    const args = [command(os.value, 'pair'), '--origin', location.origin, '--alias', "'" + name + "'", '--mode', mode.value];
+    const seen = new Set();
+    const roots = new Set();
+    for (const { repo, id, path } of ci ? mappings : []) {
+      const key = repo.value + ':' + id.value;
+      const root = path.value.trim();
+      const rootKey = windows ? root.toLowerCase() : root;
+      const absolute = windows ? /^[a-z]:\\[\w .\\-]+$/i : /^\/[\w ./-]+$/;
+      if (!repoPattern.test(repo.value) || longIdentifier.test(repo.value) ||
+          !/^[1-9]\d*$/.test(id.value) || !Number.isSafeInteger(Number(id.value)) ||
+          !absolute.test(root) || /[\\/](?:\.{1,2})?(?:[\\/]|$)/.test(root) ||
+          seen.has(key.toLowerCase()) || roots.has(rootKey)) {
+        output.replaceChildren(muted('Use a unique owner/repository and numeric ID, plus a unique absolute directory for the selected system. For special characters, build the command in your terminal.'));
+        return;
+      }
+      seen.add(key.toLowerCase());
+      roots.add(rootKey);
+      args.push('--runner', "'" + key + '=' + root + "'");
+    }
+    const box = copyBox(args.join(' '), 'Copy command');
+    if (ci && !mappings.length) box.prepend(muted('No runner mappings selected. Only resource usage will be visible.'));
+    output.replaceChildren(box);
+  }
+  addRunner();
+  const content = div('stack',
+    div('columns', field('Alias', alias, 'Choose a neutral label.'), field('Mode', mode, 'CI adds runner activity.')),
+    advanced, output);
+  content.addEventListener('input', update);
+  os.addEventListener('change', update);
+  return content;
+}
+
+function review(ctx, code, result) {
+  const { alias, os, arch, mode, match } = result;
+  const approve = submit('Approve device');
+  approve.disabled = true;
+  const check = h('input', { type: 'checkbox', required: true,
+    onchange: () => { approve.disabled = !check.checked; } });
+  const deny = () => ctx.fresh(() => ctx.mutate('POST', ctx.path + '/pair/deny', { code }, 'Pairing denied.'));
+  dialog('Check the match', row(alias, [os, ' · ', arch, ' · ', mode]),
+    div('match', mono(match)), 'Compare all six digits with the terminal on the device you are adding.',
+    form(() => {
+      if (check.checked) ctx.fresh(() => ctx.mutate('POST', ctx.path + '/pair/approve', { code, match },
+        () => approved(ctx, os)));
+    }, h('label', { class: 'choice' }, check, 'The digits match and I started this request.'),
+    actions(button('Deny', deny, 'danger'), approve)));
+}
+
+function approved(ctx, os) {
+  dialog('Confirm on the device', 'Check the workspace name and ID in the terminal.',
+    row(ctx.ws.name, mono(ctx.ws.id)),
+    'If both match, type “yes” there. Then start reporting and leave it running.',
+    copyBox(command(os, 'run')), button('View devices', () => ctx.reload('Pairing approved.', ctx.href('devices')), 'primary'));
+}
+
+function lookup(ctx) {
+  const input = h('input', { required: true, autocomplete: 'off', spellcheck: 'false',
+    autocapitalize: 'characters', placeholder: '12 characters', class: 'mono',
+    oninput: () => input.setCustomValidity('') });
+  return form(() => {
+    const code = input.value.trim().toUpperCase();
+    if (!/^[A-Z2-7]{12}$/.test(code)) {
+      input.setCustomValidity('Enter the 12 letters and digits from the pairing command.');
+      input.reportValidity();
+      return;
+    }
+    ctx.fresh(() => ctx.mutate('POST', ctx.path + '/pair/lookup', { code }, data => {
+      input.value = '';
+      review(ctx, code, data);
+    }));
+  }, field('Pairing code', input, 'Valid for 10 minutes. Keep the terminal open.'),
+  actions(submit('Look up device')));
+}
+
+function install(os) {
+  const output = div('stack');
+  const tag = h('input', { placeholder: 'vX.Y.Z', autocomplete: 'off', spellcheck: 'false' });
+  function update() {
+    const version = tag.value.trim();
+    const python = os.value === 'windows' ? 'py -3' : 'python3';
+    output.replaceChildren(/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)
+      ? copyBox(python + ' -I scripts/cloud-install.py ' + version)
+      : muted('Enter the exact stable tag to see the verification command.'));
+  }
+  tag.addEventListener('input', update);
+  os.addEventListener('change', update);
+  update();
+  return h('details', {}, h('summary', {}, 'Install or upgrade the signed release'),
+    div('stack', 'Start in a trusted, reviewed Agent Smith checkout. Use Python 3.10 or newer and a current GitHub CLI signed in with access to releases and attestations.',
+      h('a', { href: guide, target: '_blank', rel: 'noopener noreferrer' }, 'Read the independent installation guide ↗'),
+      field('Approved release tag', tag, 'Obtain the exact version independently from your administrator or a trusted release announcement.'),
+      output, alert('The installer checks GitHub attestations and rejects downgrades. Stop on any error. Never run an unverified download.')));
+}
+
+export function setupPage(ctx) {
+  const os = select('Operating system', [['posix', 'Linux or macOS'], ['windows', 'Windows PowerShell']], 'posix', () => {});
+  const step = action => {
+    const box = div('stack');
+    const update = () => box.replaceChildren(copyBox(command(os.value, action)));
+    os.addEventListener('change', update);
+    update();
+    return box;
+  };
+  return [
+    section('1 · Pair from the device', panel('Use a regular, non-administrator terminal.',
+      field('Operating system', os), install(os),
+      'After verification, change to the installation directory printed by the installer. Run the pairing command there.',
+      pairBuilder(os), muted('Personal mode shares the alias, platform and resource usage. The reporter cannot receive commands.'))),
+    section('2 · Review the request', panel(row(ctx.ws.name, mono(ctx.ws.id)), lookup(ctx))),
+    section('3 · Start reporting', panel(
+      'After approval, confirm this workspace in the terminal. Run the following command as the same user.',
+      step('run'), link('Check for a heartbeat', ctx.href('devices')))),
+    section('Troubleshooting', panel(
+      'If a code has expired or was denied, start pairing again. Check the local connection with',
+      step('status'),
+      'To pair again, revoke the old device in Cloud. Stop reporting and clear the local pairing before starting over.',
+      step('forget'))),
+  ];
+}
