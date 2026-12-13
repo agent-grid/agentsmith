@@ -38,6 +38,7 @@ export function login(brand, message, done) {
     muted('Your first sign-in creates a private workspace. You can add devices and invite viewers there.'),
     message && alert(message),
     [...providers].map(([key, name]) => identityLink(key, 'login', 'Continue with ' + name)),
+    muted('Google shares your account ID and email. We keep the ID and discard the email. GitHub sign-in grants no repository access.'),
     h('details', {}, h('summary', {}, 'Use a recovery code'), recovery(done))));
 }
 
@@ -146,7 +147,7 @@ function members(ctx, data) {
     confirmAction(label, detail, () => ctx.mutate('DELETE', ctx.path + path, {}, 'Access updated.'))));
   const invites = data.invites || [];
   return [
-    section('Members', row('Share this workspace', 'Viewers can see device metrics, runners and jobs.',
+    section('Members', row('Share this workspace', 'Viewers see device metrics and runner counts. To see jobs and runner details, they must connect GitHub and have repository access.',
       button('Invite viewer', () => invite(ctx), 'primary', 'plus')),
     data.members.map(m => row(mono(m.id), m.id === ctx.account.id ? 'You' : null,
       tag(m.role), m.role === 'viewer' && remove('Remove viewer',
