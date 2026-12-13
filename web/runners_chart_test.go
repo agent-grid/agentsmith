@@ -1,9 +1,12 @@
 package web
 
 import (
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -28,6 +31,16 @@ func runJS(t *testing.T, src string) string {
 	}
 	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"type": "module"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	// Node interprets a Windows drive letter in an absolute import as
+	// a URL scheme. Encode the temporary module path as a file URL,
+	// including any spaces or fragment characters in the temp directory.
+	if runtime.GOOS == "windows" {
+		absolute := regexp.MustCompile(`import\("([a-zA-Z]:/[^"]+)"\)`)
+		src = absolute.ReplaceAllStringFunc(src, func(call string) string {
+			file := absolute.FindStringSubmatch(call)[1]
+			return `import("` + (&url.URL{Scheme: "file", Path: "/" + file}).String() + `")`
+		})
 	}
 	script := filepath.Join(dir, "check.mjs")
 	if err := os.WriteFile(script, []byte(src), 0o600); err != nil {
