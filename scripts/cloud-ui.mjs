@@ -43,7 +43,7 @@ function reset() {
     invites: [], members: [{ id: uid, role: 'owner' }, { id: viewer, role: 'viewer' }], calls: [] });
 }
 
-function route(method, path, body, params, headers) {
+async function route(method, path, body, params, headers) {
   const { account, workspaces, devices, github, members, invites, calls } = state;
   const ok = json => ({ json });
   const error = (status, error) => ({ status, json: { error } });
@@ -100,6 +100,7 @@ function route(method, path, body, params, headers) {
   const viewing = id === shared;
   if (viewing) assert(!['members', 'invites', 'export', 'github/repos'].includes(suffix));
   if (!workspaces.some(w => w.id === id)) return error(404, 'not_found');
+  if (suffix === 'devices' && state.holdDevices) await state.holdDevices;
   if (state.fail === suffix) return error(503, 'internal');
   if (suffix === 'members') return ok({ members, invites });
   if (suffix === 'invites') {
@@ -223,6 +224,7 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await viewport(390);
     await click('Refresh');
     await see('No devices yet');
+    await layout('empty');
     await click('Add device');
     await see('Pair from the device');
     await gone('Local directory');
@@ -375,8 +377,20 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await check('document.documentElement.dataset.theme === "light"');
     await layout('light');
     state.fail = 'devices';
-    await click('Devices');
+    // Keep the fetch pending until the loading state has been inspected.
+    let release;
+    state.holdDevices = new Promise(resolve => { release = resolve; });
+    try {
+      await click('Devices');
+      await wait('document.querySelector("main p[role=status]") != null', 'loading state');
+      await gone('build-1');
+      await layout('loading');
+    } finally {
+      release();
+      state.holdDevices = null;
+    }
     await see('temporarily unavailable');
+    await layout('error');
     state.fail = null;
     state.devices[0].alias = '<img src=x>' + 'a'.repeat(50);
     await click('Retry');
