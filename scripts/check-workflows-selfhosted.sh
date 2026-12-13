@@ -10,8 +10,8 @@
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
 # Jobs may use Linux x64 in self-hosted-ci (optionally with one size) or the
-# legacy agentsmith-ci selector. In ci.yml, job test uses self-hosted-ci with
-# exactly general-ci and linux, and jobs policy and release-snapshot use
+# legacy agentsmith-ci selector. In ci.yml, the Go lanes and their required
+# test check use exactly general-ci and linux, and policy and release-snapshot use
 # exactly general-ci, posix and linux, so none of them can land on the macOS
 # runners that share general-ci. GitHub matches labels case-insensitively.
 # Reusable workflow calls (jobs with `uses:`) are refused because they route
@@ -74,7 +74,8 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| [$list | select(type == "!!seq") | .[] | select(type == "!!str") | downcase] as $labels
 		| ($labels | length) as $count
 		| (strenv(WORKFLOW_FILE) == "release.yml" or strenv(WORKFLOW_FILE) == "pages.yml") as $hosted_file
-		| (strenv(WORKFLOW_FILE) == "ci.yml" and .key == "test") as $general_test
+		| (strenv(WORKFLOW_FILE) == "ci.yml" and
+			(.key == "go-checks" or .key == "race-server-first" or .key == "race-server-rest" or .key == "test")) as $general_test
 		| (strenv(BENCHMARK) == "true") as $bench
 		| ((strenv(WORKFLOW_FILE) == "ci.yml"
 			and (.key == "policy" or .key == "release-snapshot"))

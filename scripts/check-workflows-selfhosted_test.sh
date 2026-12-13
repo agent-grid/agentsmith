@@ -215,13 +215,22 @@ expect_pool() { # expect_pool ok|fail NAME LABELS [FILE]
 
 general_selector='{group: self-hosted-ci, labels: [general-ci, linux]}'
 posix_selector='{group: self-hosted-ci, labels: [general-ci, posix, linux]}'
-# ci.yml: test on general-ci + linux, policy and release-snapshot on
+# ci.yml: Go lanes and test on general-ci + linux, policy and release-snapshot on
 # general-ci + posix + linux. Exactly those labels, any order or case.
-expect ok ci-three-jobs "jobs:
+expect ok ci-jobs "jobs:
+  go-checks: {runs-on: $general_selector}
+  race-server-first: {runs-on: $general_selector}
+  race-server-rest: {runs-on: $general_selector}
   test: {runs-on: $general_selector}
   policy: {runs-on: $posix_selector}
   release-snapshot: {runs-on: $posix_selector}" ci.yml
-expect ok general-test "jobs: {test: {runs-on: $general_selector}}" ci.yml
+for job in go-checks race-server-first race-server-rest test; do
+	expect ok "general-$job" "jobs: {$job: {runs-on: $general_selector}}" ci.yml
+	expect fail "other-file-$job" "jobs: {$job: {runs-on: $general_selector}}" ci.yaml
+	expect fail "posix-$job" "jobs: {$job: {runs-on: $posix_selector}}" ci.yml
+	expect fail "missing-linux-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [general-ci]}}}" ci.yml
+done
+expect fail general-other-shard "jobs: {race-server-extra: {runs-on: $general_selector}}" ci.yml
 expect ok general-label-case-order 'jobs:
   test:
     runs-on: {group: self-hosted-ci, labels: [Linux, GENERAL-CI]}' ci.yml
