@@ -16,7 +16,9 @@ import (
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
+	"github.com/agent-grid/agentsmith/internal/cloud"
 	"github.com/agent-grid/agentsmith/internal/mcpbridge"
+	"github.com/agent-grid/agentsmith/internal/reporter"
 	"github.com/agent-grid/agentsmith/internal/runner"
 	"github.com/agent-grid/agentsmith/internal/server"
 	"github.com/agent-grid/agentsmith/internal/service"
@@ -27,6 +29,9 @@ import (
 const usage = `agentsmith — run CI on your own hardware
 
 Usage:
+  agentsmith cloud serve --config FILE | backup | restore | history
+  agentsmith report pair --origin URL --alias NAME --mode personal|ci [--runner SPEC]
+  agentsmith report run | status | forget
   agentsmith server init [--tailscale | --listen ADDR] [--password-stdin | --password-file F] [--json]
   agentsmith server [run] [--listen ADDR] [--tls-cert F --tls-key F]
   agentsmith server passwd | token create [--json] | github set-token | doctor [--json]
@@ -100,6 +105,10 @@ func run(argv []string, stdout, stderr io.Writer) int {
 	cmd, args := argv[0], argv[1:]
 	var err error
 	switch cmd {
+	case "cloud":
+		err = cloud.Main(args)
+	case "report":
+		err = reporter.Main(args)
 	case "server":
 		if runtime.GOOS == "windows" {
 			err = cliutil.Usagef("run the dashboard on macOS or Linux; Windows supports the agent")

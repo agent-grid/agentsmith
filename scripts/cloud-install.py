@@ -1,0 +1,232 @@
+"""Install one explicitly chosen, attested Agent Smith release for this user."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+
+
+REPO = "agent-grid/agentsmith"
+WORKFLOW = f"https://github.com/{REPO}/.github/workflows/release.yml"
+PREDICATE = "https://slsa.dev/provenance/v1"
+ISSUER = "https://token.actions.githubusercontent.com"
+
+
+class Refusal(Exception):
+    """An error safe to show without echoing inputs, paths or CLI output."""
+
+
+def version(tag):
+    if not re.fullmatch(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", tag):
+        raise Refusal("choose an exact stable release tag (vMAJOR.MINOR.PATCH)")
+    # Numeric ordering, even for components larger than a machine integer.
+    return tuple((len(part), part) for part in tag[1:].split("."))
+
+
+def asset_name(system, machine):
+    os_name = system.lower()
+    arch = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64",
+            "arm64": "arm64"}.get(machine.lower())
+    if not arch or os_name not in ("darwin", "linux", "windows"):
+        raise Refusal("expected macOS, Linux or Windows on amd64 or arm64")
+    suffix = ".exe" if os_name == "windows" else ""
+    return f"agentsmith-{os_name}-{arch}{suffix}"
+
+
+def gh(*args, stdout=subprocess.PIPE):
+    # Do not invoke a shell, prompt for authentication, or relay raw output.
+    try:
+        return subprocess.run(
+            ["gh", *args], stdin=subprocess.DEVNULL, stdout=stdout,
+            stderr=subprocess.DEVNULL, check=True, timeout=300,
+        ).stdout
+    except FileNotFoundError:
+        raise Refusal("install the GitHub CLI (gh) first") from None
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        operation = "download" if args[0] == "release" else "attestation verification"
+        raise Refusal(f"GitHub {operation} failed. Check gh, access and release tag") from None
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as binary:
+        for chunk in iter(lambda: binary.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def private_file(path, flags):
+    # A shared-group umask must not make new files group-writable.
+    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
+
+
+def signed_digest(output, name):
+    # gh authenticates the digest. A multi-subject attestation can include
+    # another platform's digest, so also bind it to its *signed* asset name.
+    try:
+        results = json.loads(output)
+        if not isinstance(results, list) or not results:
+            raise ValueError
+        digests = set()
+        for result in results:
+            statement = result["verificationResult"]["statement"]
+            if statement["predicateType"] != PREDICATE:
+                raise ValueError
+            subjects = statement["subject"]
+            if not isinstance(subjects, list):
+                raise ValueError
+            matches = [s for s in subjects if s["name"] == name]
+            if len(matches) != 1:
+                raise ValueError
+            digest = matches[0]["digest"]["sha256"]
+            if not re.fullmatch("[a-f0-9]{64}", digest):
+                raise ValueError
+            digests.add(digest)
+        if len(digests) != 1:
+            raise ValueError
+        return digests.pop()
+    except (ValueError, KeyError, TypeError):
+        raise Refusal("missing or ambiguous signed subject for this platform") from None
+
+
+def fetch(tag, staged):
+    # Direct the exact asset to a private file we created. No archive
+    # extraction, download-provided path, latest lookup or install script.
+    with open(staged, "xb", opener=private_file) as binary:
+        gh("release", "download", tag, "--repo", f"github.com/{REPO}",
+           "--pattern", staged.name, "--output", "-", stdout=binary)
+    if staged.stat().st_size == 0:
+        raise Refusal("empty release asset")
+    ref = f"refs/tags/{tag}"
+    output = gh(
+        "attestation", "verify", str(staged), "--hostname", "github.com",
+        "--repo", REPO, "--cert-identity", f"{WORKFLOW}@{ref}",
+        "--cert-oidc-issuer", ISSUER, "--source-ref", ref,
+        "--deny-self-hosted-runners", "--predicate-type", PREDICATE,
+        "--digest-alg", "sha256", "--format", "json",
+    )
+    return signed_digest(output, staged.name)
+
+
+def metadata(path, *, directory=False):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    expected = stat.S_ISDIR if directory else stat.S_ISREG
+    if (not expected(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or (not directory and info.st_nlink != 1)):
+        raise Refusal("unexpected file type or link in install directory")
+    if os.name == "posix":
+        forbidden = 0o077 if directory else 0o022
+        if info.st_uid != os.geteuid() or info.st_mode & forbidden:
+            raise Refusal("install directory or file has unsafe ownership or permissions")
+    return info
+
+
+def lock(file):
+    # Locks are released by the OS even on process termination. Never unlink
+    # the lock file, which could let another installer lock a different inode.
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise Refusal("cannot lock install directory. Check for another install") from None
+
+
+def check_floor(receipt, target, tag):
+    installed = metadata(target)
+    info = metadata(receipt)
+    if not info:
+        if installed:
+            raise Refusal("existing binary without release record. Refusing to overwrite")
+        return None
+    try:
+        record = receipt.read_text(encoding="ascii")
+        match = re.fullmatch(r"(\S+) ([a-f0-9]{64})\n", record)
+        if not match:
+            raise ValueError
+        previous, digest = match.groups()
+        floor = version(previous)
+    except (Refusal, ValueError):
+        raise Refusal("invalid local release record") from None
+    if version(tag) < floor:
+        raise Refusal("downgrade refused. Select the installed release or a newer tag")
+    return digest if previous == tag else None
+
+
+def sync_directory(root):
+    if os.name == "posix":
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def install(root, tag):
+    version(tag)
+    name = asset_name(platform.system(), platform.machine())
+    target = root / ("agentsmith.exe" if name.endswith(".exe") else "agentsmith")
+    receipt = root / "release.txt"
+    mutex = root / "install.lock"
+    root.mkdir(mode=0o700, exist_ok=True)
+    metadata(root, directory=True)
+    metadata(mutex)
+    with open(mutex, "a+b", opener=private_file) as file:
+        lock(file)
+        pinned = check_floor(receipt, target, tag)
+        with tempfile.TemporaryDirectory(dir=root) as temp:
+            staged = Path(temp) / name
+            digest = fetch(tag, staged)
+            if pinned and digest != pinned:
+                raise Refusal("release changed under the same tag")
+            if not metadata(staged) or sha256(staged) != digest:
+                raise Refusal("binary does not match this platform's signed digest")
+            if os.name == "posix":
+                staged.chmod(0o700)
+            with staged.open("r+b") as binary:
+                os.fsync(binary.fileno())
+
+            # Commit the high-water mark first. Even after an interrupted
+            # replacement, only identical bytes or a newer tag can be installed.
+            record = Path(temp) / receipt.name
+            with open(record, "x", encoding="ascii", newline="\n", opener=private_file) as out:
+                out.write(f"{tag} {digest}\n")
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(record, receipt)
+            sync_directory(root)
+            os.replace(staged, target)
+            sync_directory(root)
+    return target.name
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit("usage: cloud-install.py vMAJOR.MINOR.PATCH")
+    if sys.version_info < (3, 10) or not sys.flags.isolated:
+        sys.exit("use Python 3.10 or later with -I (isolated mode)")
+    try:
+        name = install(Path.home() / ".agentsmith-cloud", sys.argv[1])
+    except Refusal as exc:
+        sys.exit(f"cloud-install: {exc}")
+    except (OSError, RuntimeError):
+        sys.exit("cloud-install: local file operation failed. Check permissions, "
+                 "space and running processes, then retry the same tag")
+    print(f"Verified and installed {sys.argv[1]} as ~/.agentsmith-cloud/{name}")
+
+
+if __name__ == "__main__":
+    main()
