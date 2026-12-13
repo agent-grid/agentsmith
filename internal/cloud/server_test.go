@@ -181,3 +181,42 @@ func TestCloudOriginAndLimits(t *testing.T) {
 		t.Fatal("wrong limit window")
 	}
 }
+
+func TestCloudExportImportBoundary(t *testing.T) {
+	f := newDeviceFixture(t)
+	_, viewer, viewerCookie := f.owner()
+	f.exec("INSERT INTO members(workspace_id,user_id,role) VALUES(?,?,'viewer')", f.wid, viewer)
+	device := f.pair("personal")
+	f.post(deviceBeatPath, device.Token, map[string]any{"sent_at": f.now.Unix(), "cpu_pct": 21, "discovery": "unknown"}, 200, nil)
+	export := f.ws("/export")
+	f.check(f.request("GET", export, viewerCookie, nil), 403, nil)
+	owner := f.request("GET", export, f.cookie, nil)
+	f.check(owner, 200, nil)
+	if owner.Header().Get("Content-Disposition") == "" {
+		t.Fatal("missing download disposition")
+	}
+	for _, value := range []string{device.Token, digest(device.Token), f.cookie, viewer, viewerCookie, digest(f.cookie)} {
+		if strings.Contains(owner.Body.String(), value) {
+			t.Fatal("credential or membership metadata appeared in export")
+		}
+	}
+	var snapshot historyExport
+	if !decodeHistory(owner.Body.Bytes(), &snapshot) || len(snapshot.Devices) != 1 || len(snapshot.Devices[0].Samples) != 1 || snapshot.Devices[0].ID != device.DeviceID {
+		t.Fatal("live export not consumable by offline reader")
+	}
+	f.now = f.now.Add(11 * time.Minute)
+	f.check(f.request("GET", export, f.cookie, nil), 403, nil)
+	if err := f.s.maintenance(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCloudRejectsAmbiguousRequestBody(t *testing.T) {
+	for _, body := range []string{"{} {}", "{\"extra\":true}", strings.Repeat(" ", 256<<10) + "{}"} {
+		req := httptest.NewRequest("POST", "https://example.com/api/logout", strings.NewReader(body))
+		w := httptest.NewRecorder()
+		if decode(w, req, &struct{}{}) || w.Code != 400 {
+			t.Fatal("accepted invalid body")
+		}
+	}
+}
