@@ -1,0 +1,17 @@
+FROM golang:1.27.4 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download && go mod verify
+COPY . .
+RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o /out/agentsmith ./cmd/agentsmith \
+    && install -d -m 0700 /out/data
+
+FROM scratch
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=build /out/agentsmith /agentsmith
+COPY --from=build --chown=65532:65532 /out/data /var/lib/agentsmith-cloud
+USER 65532:65532
+VOLUME ["/var/lib/agentsmith-cloud"]
+EXPOSE 7878
+ENTRYPOINT ["/agentsmith", "cloud"]
+CMD ["serve", "--config", "/etc/agentsmith-cloud/config.json"]
