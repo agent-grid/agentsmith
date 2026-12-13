@@ -212,7 +212,7 @@ jobs:
 - `push`, `workflow_dispatch` and `schedule` run as usual. A pull request runs only when its head repo is **this** repo.
 - Only someone with write access can push a branch here; a stranger's pull request always comes from a fork. Dependabot's come from a branch here.
 - Don't use `author_association`: GitHub reports an org member with private membership as `CONTRIBUTOR`.
-- Put it on **every** job, whatever its `runs-on`, reusable-workflow calls included. The checker also accepts `!cancelled() && (…)` with the same guard inside the parentheses so a dependent benchmark job can run after a failure.
+- Put it on **every** job, whatever its `runs-on`, reusable-workflow calls included. The checker also accepts `!cancelled() && (…)` with the same guard inside the parentheses so a dependent benchmark job can run after a failure. Only the required `test` job in `ci.yml` may use `always() && (…)` with the same guard. It checks all three Go job results even if a job failed, was skipped or was cancelled.
 
 This is **defence in depth, not the boundary.** See section 4.
 
