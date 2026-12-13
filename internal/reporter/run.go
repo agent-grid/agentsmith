@@ -1,0 +1,60 @@
+package reporter
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+)
+
+const interval = 15 * time.Second
+
+// Send only fresh samples. No backlog survives a network outage or sleep.
+// Never retry the same timestamp, even after a local clock adjustment.
+func (c *cli) run(ctx context.Context, cfg config) error {
+	var last int64
+	base := 2 * interval
+	failing := false
+	for ctx.Err() == nil {
+		h := c.sample(ctx, cfg)
+		if ctx.Err() != nil {
+			return nil
+		}
+		var err error
+		if h.SentAt <= last {
+			err = failure{reason: errors.New("device clock moved backwards; check time synchronization")}
+		} else {
+			last = h.SentAt
+			err = c.post(ctx, cfg.Origin, "heartbeat", cfg.Token, h, &struct{}{})
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		delay := interval
+		if err != nil {
+			var retry bool
+			delay, retry = retryDelay(err, base)
+			if !retry {
+				return err
+			}
+			if !failing {
+				fmt.Fprintln(c.out, "Reporting paused, retrying:", err)
+			}
+			failing = true
+			base = min(maxDelay, base*2)
+		} else {
+			if failing {
+				fmt.Fprintln(c.out, "Reporting resumed.")
+			}
+			base = 2 * interval
+			failing = false
+		}
+		if err := c.wait(ctx, delay); err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return nil
+			}
+			return err
+		}
+	}
+	return nil
+}
