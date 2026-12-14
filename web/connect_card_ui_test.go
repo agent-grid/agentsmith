@@ -33,6 +33,7 @@ globalThis.events = [];
 globalThis.dispatchEvent = e => { events.push(e.type); return true; };
 globalThis.TextEncoder = TextEncoder;
 const { api } = await import("./js/api.js");
+const { makeStore } = await import("./js/settingsstore.js");
 const { connectCard, snippets } = await import("./js/pages/connect.js");
 const ctx = { reload() {}, query: new URLSearchParams() };
 ` + body + `
@@ -55,10 +56,10 @@ process.exit(0);
 // agent can do; demo mode says its limits.
 func TestConnectCardRenders(t *testing.T) {
 	out := runConnectJS(t, `
-const card = connectCard(ctx, { public_url: "https://dash.example.com" });
+const card = connectCard(ctx, makeStore({ public_url: "https://dash.example.com" }));
 await card.loaded;
 console.log(card.textContent.replace(/\s+/g, " ").trim());
-const demo = connectCard(ctx, { public_url: "https://dash.example.com" }, { demo: true });
+const demo = connectCard(ctx, makeStore({ public_url: "https://dash.example.com" }), { demo: true });
 console.log("DEMO:" + demo.textContent.includes("Demo mode: at most 3 tokens"));
 `)
 	for _, want := range []string{
@@ -136,7 +137,7 @@ function choose(scope) {
 func TestConnectOperateToggle(t *testing.T) {
 	runConnectJS(t, operateDOM+`
 const st = await api.settings();
-const card = connectCard(ctx, st);
+const card = connectCard(ctx, makeStore(st));
 document.body.appendChild(card);
 await card.loaded;
 const toggle = byId("ca-operate");
@@ -171,6 +172,68 @@ for (const enable of [true, false]) {
 assert.equal(text(toggle), "Enable operate");
 assert.deepEqual(changes, [true, true, false, false]);
 assert.deepEqual(events, []);
+`)
+}
+
+// A repository save returns the server's current opt-in, which can change
+// elsewhere before the click or while the password dialog is open.
+func TestConnectOperateSettingsRefresh(t *testing.T) {
+	runConnectJS(t, operateDOM+`
+sessionStorage.setItem("agentsmith.mock.gh", "token");
+const { view } = await import("./js/pages/settings.js");
+const st = await api.settings();
+const writes = [];
+api.setMCPOperate = async enabled => { writes.push(enabled); };
+let saves = 0;
+async function refresh(enabled) {
+  api.saveSettings = async req => ({ ...req, mcp_operate: enabled });
+  const repo = byId("repo-add");
+  repo.value = "acme/project-" + ++saves;
+  await submit(repo.parent);
+  assert.equal(st.mcp_operate, enabled);
+}
+function checkCard(enabled) {
+  assert.equal(text(byId("ca-operate")), enabled ? "Disable operate" : "Enable operate");
+  assert.ok(text(byId("connect-agent")).includes(enabled ? "Operate is on" : "Operate is off"));
+  fire(byId("ca-create"), "click");
+  assert.equal(!!input("operate").disabled, !enabled);
+  assert.ok(input("read").checked && grants().hidden);
+  assert.equal(expiry().value, "90");
+  byId("ca-dialog").close();
+}
+for (const enable of [true, false]) {
+  document.body.replaceChildren();
+  st.mcp_operate = enable;
+  view({ ...ctx, main: document.body }, st);
+  await byId("connect-agent").loaded;
+  await refresh(!enable);
+  checkCard(!enable);
+  const pending = byId("ca-operate").listeners.click[0]();
+  const label = enable ? "Enable operate" : "Disable operate";
+  assert.ok(button(confirm(), label));
+  await refresh(enable);
+  assert.notEqual(text(byId("ca-operate")), label);
+  assert.ok(button(confirm(), label));
+  await attempt("right");
+  await pending;
+  assert.equal(writes.at(-1), enable);
+  checkCard(enable);
+}
+assert.deepEqual(writes, [true, false]);
+
+// A refresh updates the next form without resetting an open draft.
+await refresh(true);
+fire(byId("ca-create"), "click");
+byId("ca-name").value = "build-1";
+choose("operate");
+input("get_join_command").checked = true;
+expiry().value = "30";
+await refresh(false);
+assert.equal(byId("ca-name").value, "build-1");
+assert.ok(input("operate").checked && input("get_join_command").checked);
+assert.equal(expiry().value, "30");
+byId("ca-dialog").close();
+checkCard(false);
 `)
 }
 
@@ -269,7 +332,7 @@ api.apiTokens = async () => ({ items: [
   { ...row, id: "cli", name: "cli-agent", scope: "operate", tools: ["drain_machine", "get_join_command"] },
   { ...row, id: "expired", name: "past-agent", state: "expired", scope: "operate", tools: ["undrain_machine"] },
 ] });
-const card = connectCard(ctx, { public_url: "https://dash.example.com" });
+const card = connectCard(ctx, makeStore({ public_url: "https://dash.example.com" }));
 await card.loaded;
 const access = id => find(card, n => n.attrs["data-scope"] === "token:" + id).children[1];
 assert.equal(text(access("old")), "Read only");

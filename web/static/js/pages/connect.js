@@ -95,41 +95,42 @@ function tokenTable(list, reload, msg) {
     h('tbody', null, rows)));
 }
 
-function operateButton(ctx, st, lead) {
-  const button = h('button', { class: 'btn small', type: 'button', id: 'ca-operate' });
+function operateButton(ctx, store, lead) {
+  const button = store.button(h('button', { class: 'btn small', type: 'button', id: 'ca-operate' }));
+  const label = enable => enable ? 'Enable operate' : 'Disable operate';
   function update() {
-    button.textContent = st.mcp_operate ? 'Disable operate' : 'Enable operate';
-    lead.textContent = st.mcp_operate
+    button.textContent = label(!store.st.mcp_operate);
+    lead.textContent = store.st.mcp_operate
       ? 'Operate is on. You can save grants now. Only read tools are available over MCP today.'
       : 'Operate is off. All MCP tokens are limited to read access.';
   }
   update();
-  button.addEventListener('click', async () => {
-    const enable = !st.mcp_operate;
-    const confirmed = await confirmPassword({
-      ctx, opener: button, confirmLabel: button.textContent,
+  store.onChange(update);
+  button.addEventListener('click', () => {
+    // A settings refresh can repaint the card while confirmation is open.
+    // Keep the dialog and every attempt bound to the action the admin saw.
+    const enable = !store.st.mcp_operate;
+    return confirmPassword({
+      ctx, opener: button, confirmLabel: label(enable),
       detail: enable
         ? 'Allow new operate tokens and restore the grants on existing valid tokens. Only read tools are available today.'
         : 'Block new operate tokens. Existing tokens keep read access on their next request. Enabling operate again restores their grants.',
       why: 'Asked again because this affects all operate tokens.',
-      action: password => api.setMCPOperate(enable, password),
+      action: password => store.setMCPOperate(enable, password),
     });
-    if (!confirmed) return;
-    st.mcp_operate = enable;
-    update();
   });
   return button;
 }
 
-// connectCard is the Settings card. st holds public_url and mcp_operate.
+// connectCard shares the Settings store with the GitHub card.
 // create: a name to open the Create token form with at once (the
 // ?mock=createtoken state). created: a created token to open the dialog's
 // Created view with at once (the ?mock=created state).
-export function connectCard(ctx, st, { demo = false, create = '', created = null } = {}) {
+export function connectCard(ctx, store, { demo = false, create = '', created = null } = {}) {
   const body = h('div', { class: 'ca-panel' });
   const lead = h('p', { class: 'panel-lead', 'aria-live': 'polite' });
   const msg = msgEl();
-  const url = dashboardURL(st);
+  const url = dashboardURL(store.st);
   // Secondary: Settings keeps one primary button per state (Connect GitHub).
   const createBtn = h('button', { class: 'btn', type: 'button', id: 'ca-create' }, withIcon('plus', 'Create token'));
   const list = h('div', { class: 'ca-list' }, kit.dash());
@@ -145,7 +146,7 @@ export function connectCard(ctx, st, { demo = false, create = '', created = null
       list.replaceChildren(kit.errorState({ what: 'the tokens', err, retry: reload, inline: true }));
     }
   };
-  const open = preset => openCreate(ctx, { url, demo, opener: createBtn, onCreated: reload, canOperate: st.mcp_operate, ...preset });
+  const open = preset => openCreate(ctx, { url, demo, opener: createBtn, onCreated: reload, canOperate: store.st.mcp_operate, ...preset });
   createBtn.addEventListener('click', () => open());
   if (create || created) requestAnimationFrame(() => open({ name: create, created }));
 
@@ -161,7 +162,7 @@ export function connectCard(ctx, st, { demo = false, create = '', created = null
     connectSetup(url, { primary: false, card: true })].filter(Boolean));
   const loaded = reload();
   const section = h('section', { class: 'panel', id: 'connect-agent', 'data-scope': 'panel:Connect an agent' },
-    h('div', { class: 'panel-head' }, h('h2', null, 'Connect an agent'), h('span', { class: 'spacer' }), operateButton(ctx, st, lead)),
+    h('div', { class: 'panel-head' }, h('h2', null, 'Connect an agent'), h('span', { class: 'spacer' }), operateButton(ctx, store, lead)),
     h('div', { class: 'panel-body' }, body));
   // Resolves once the first token list (or its error) has rendered; tests
   // await it instead of guessing a delay (#147).

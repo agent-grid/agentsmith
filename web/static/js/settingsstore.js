@@ -5,7 +5,7 @@
 import { api } from './api.js';
 import { mergeWatch } from './ticks.js';
 
-// One current settings object for the page. Writes go through write(): one
+// One current settings object for the page. Full saves and opt-in changes run one
 // at a time (every save button is disabled while one is in flight), and the
 // saved result is what every part repaints from.
 export function makeStore(st) {
@@ -41,6 +41,14 @@ export function makeStore(st) {
     },
     async write(patch) {
       return serial(async () => Object.assign(st, await api.saveSettings({ ...st, ...patch })));
+    },
+    // A full Settings save also returns mcp_operate. Serialize both paths
+    // so an older response cannot undo a confirmed change in the UI.
+    async setMCPOperate(enabled, password) {
+      return serial(async () => {
+        await api.setMCPOperate(enabled, password);
+        st.mcp_operate = enabled;
+      });
     },
     // rules: the whole provider rule list, PATCH {provider_rules}. Held by
     // the same one-at-a-time guard as write() for the whole request, so an
