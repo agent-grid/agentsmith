@@ -2,7 +2,7 @@
   "name": "agentsmith-docs-site",
   "private": true,
   "type": "module",
-  "description": "The Agent Smith docs website. It renders ../docs/*.md; nothing under src/content/docs/docs is committed.",
+  "description": "The AgentSmith docs website. It renders ../docs/*.md; nothing under src/content/docs/docs is committed.",
   "engines": {
     "node": ">=22.23.4"
   },

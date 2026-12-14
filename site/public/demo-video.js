@@ -8,7 +8,7 @@ thumbnail?.addEventListener('click', (event) => {
 
   event.preventDefault()
   const player = document.createElement('iframe')
-  player.title = 'Agent Smith demo video (YouTube)'
+  player.title = 'AgentSmith demo video (YouTube)'
   player.referrerPolicy = 'strict-origin-when-cross-origin'
   player.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen'
   player.allowFullscreen = true

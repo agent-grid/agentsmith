@@ -3,7 +3,7 @@
 GitHub Actions on your own machines, explained in diagrams. Read the pictures; the text only fills gaps.
 
 <p class="demo-video" align="center">
-  <a href="https://youtu.be/e0W4xRaoQG8" aria-label="▶ Watch the demo (5 min)"><img src="images/demo-video.jpg" width="640" height="360" alt="Agent Smith demo video (YouTube)"><br><span>▶ Watch the demo (5 min)</span></a>
+  <a href="https://youtu.be/e0W4xRaoQG8" aria-label="▶ Watch the demo (5 min)"><img src="images/demo-video.jpg" width="640" height="360" alt="AgentSmith demo video (YouTube)"><br><span>▶ Watch the demo (5 min)</span></a>
 </p>
 
 **From nothing to a running job**
@@ -65,7 +65,7 @@ flowchart LR
 | Self-hosted | `self-hosted` | GitHub |
 | OS | `linux`, `macOS`, `windows` | GitHub |
 | Architecture | `x64`, `ARM`, `ARM64` | GitHub |
-| Role | `ci`, or your pick (`--labels size-m`) | Agent Smith |
+| Role | `ci`, or your pick (`--labels size-m`) | AgentSmith |
 
 - **Runner names** say what they are: `<os>-<arch>-<n>`, such as `linux-arm64-3`.
 - **Ask for a platform and a role:** `runs-on: [self-hosted, Linux, ARM64, size-s]`.
@@ -98,7 +98,7 @@ flowchart LR
 | Used by | That one repo | Every repo in the org, or those its runner group allows |
 | Registered by | Repo admins | Org owners |
 | Good for | Isolating one repo's jobs | A shared pool |
-| In Agent Smith v0 | Yes: `agentsmith runner add --repo acme/web` | Not yet (on the roadmap) |
+| In AgentSmith v0 | Yes: `agentsmith runner add --repo acme/web` | Not yet (on the roadmap) |
 
 ## 💻&nbsp;4. Several repos on one machine
 
@@ -122,7 +122,7 @@ flowchart TB
 
 - **Parallel jobs:** two runners for `acme/web` run two of its jobs at once.
 - **Sizing:** a runner that compiles wants at least one core and a few GB of RAM to itself.
-- **Agent Smith:** one agent per OS account. Run `agentsmith join` and `agentsmith runner add` as each account.
+- **AgentSmith:** one agent per OS account. Run `agentsmith join` and `agentsmith runner add` as each account.
 
 > [!WARNING]
 > Repos with different trust levels go under different OS accounts. Runners in one account can read and change each other's files.
@@ -162,7 +162,7 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-  subgraph P["persistent: Agent Smith v0"]
+  subgraph P["persistent: AgentSmith v0"]
     direction LR
     P1["register once"] --> P2["take a job"] --> P3["run it"]
     P3 -- "next job" --> P2
@@ -181,7 +181,7 @@ flowchart LR
 | Left between jobs | Work-directory files, caches, background processes | Nothing, if the machine or VM is wiped too |
 | Speed | Fast: warm caches, no setup | Slower: a fresh start each time, unless you pre-warm images |
 | Needs | Nothing extra | Something to make new runners on demand |
-| In Agent Smith v0 | Yes | Not yet (on the roadmap) |
+| In AgentSmith v0 | Yes | Not yet (on the roadmap) |
 
 > [!WARNING]
 > On a persistent runner, one job can see what the previous job left. Fine for private repos where everyone who can push is trusted, and only there.
@@ -262,9 +262,9 @@ flowchart TB
 
 More: [Securing runners (coming in #82)](https://github.com/agent-grid/agentsmith/issues/82), the [security model](setup.md#security-model), the [security picture](how-it-works.md#5-security-model-in-one-picture).
 
-## 🧭&nbsp;9. Where Agent Smith fits
+## 🧭&nbsp;9. Where AgentSmith fits
 
-GitHub's runner runs the jobs. Agent Smith installs runners, keeps them alive and shows whether the fleet keeps up.
+GitHub's runner runs the jobs. AgentSmith installs runners, keeps them alive and shows whether the fleet keeps up.
 
 ```mermaid
 flowchart LR
@@ -280,4 +280,4 @@ flowchart LR
   DS -- "polls jobs and runners" --> GH
 ```
 
-**Next:** [the agent runbook](agents.md) adds a machine end to end. [How Agent Smith works](how-it-works.md) has the details.
+**Next:** [the agent runbook](agents.md) adds a machine end to end. [How AgentSmith works](how-it-works.md) has the details.

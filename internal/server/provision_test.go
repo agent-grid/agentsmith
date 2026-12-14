@@ -610,7 +610,7 @@ func TestProvisionExtraLabel(t *testing.T) {
 		"self-hosted": "default", "linux": "default", "x64": "default", "arm64": "default",
 		"build-1": "machine's name", // display name and hostname of the enrolled machine
 		"web":     "repository's name", "billing": "repository's name", "acme": "repository's name",
-		"mac-mini": "reserved runner", "as-gpu": "set by Agent Smith itself",
+		"mac-mini": "reserved runner", "as-gpu": "set by AgentSmith itself",
 		"prod-ci": "word", "ios-release": "word", "notarize": "word", "ship-it": "word",
 	} {
 		resp, out := e.do("POST", "/api/ui/repos/acme/web/provision", req(label))

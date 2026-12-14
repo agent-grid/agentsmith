@@ -2,7 +2,7 @@
 
 Every step, flag and caveat: the cost math, the full dashboard setup, the security model, the CLI and building from source.
 
-Short version: [README](../README.md). New to self-hosted runners: [Self-hosted runners in 5 minutes](self-hosted-runners-in-5-minutes.md). How the pieces fit: [How Agent Smith works](how-it-works.md).
+Short version: [README](../README.md). New to self-hosted runners: [Self-hosted runners in 5 minutes](self-hosted-runners-in-5-minutes.md). How the pieces fit: [How AgentSmith works](how-it-works.md).
 
 ## 🧭&nbsp;What it is
 
@@ -83,7 +83,7 @@ curl --proto '=https' -fsSL -o install.sh https://github.com/agent-grid/agentsmi
 **What it prints.**
 
 ```text
-Agent Smith: setting up the dashboard on this machine
+AgentSmith: setting up the dashboard on this machine
 
 [1/7] Checking this machine
 [2/7] Downloading and verifying the release
@@ -93,7 +93,7 @@ Agent Smith: setting up the dashboard on this machine
 [6/7] Staging the release files new machines install from
 [7/7] Starting the dashboard service
 
-Done. The Agent Smith dashboard is running.
+Done. The AgentSmith dashboard is running.
 
   Dashboard:  http://dash.example.com:7878
   Password:   (the admin password)
@@ -323,7 +323,7 @@ Two failures look alike but are not:
 > [!NOTE]
 > **Preview:** the Windows install path is not yet verified on a fresh machine ([#324](https://github.com/agent-grid/agentsmith/issues/324)).
 
-Windows is watch-only for now: Agent Smith shows the runners already on the machine and can't create its own yet ([#227](https://github.com/agent-grid/agentsmith/issues/227)). The dashboard says so on the machine and offers no command for it, and `agent provision allow|deny`, `runner add` and `runner remove` answer with one line and exit 2 there.
+Windows is watch-only for now: AgentSmith shows the runners already on the machine and can't create its own yet ([#227](https://github.com/agent-grid/agentsmith/issues/227)). The dashboard says so on the machine and offers no command for it, and `agent provision allow|deny`, `runner add` and `runner remove` answer with one line and exit 2 there.
 
 Use Windows 11 or Windows Server 2022 or later and an elevated 64-bit Windows PowerShell (5.1 is enough; 7 works). Examples use `https://dash.example.com`. The dashboard's dist must hold `checksums.txt`, the Windows executables and, for the script path, `install.ps1`, all from one release (or `make dist`); the Windows tab says which are missing.
 
@@ -433,7 +433,7 @@ Self-hosted machines lack the hosted images' tools: use `actions/setup-*` steps,
 
 ## 🔍&nbsp;Existing runners
 
-- **Observed:** runners Agent Smith did not create. The agent shows them with live busy state. It never starts, stops, reconfigures or removes them, or reads their credentials.
+- **Observed:** runners AgentSmith did not create. The agent shows them with live busy state. It never starts, stops, reconfigures or removes them, or reads their credentials.
 - **Managed:** created with `agentsmith runner add` or a join token with a runner spec. The agent keeps their listener running; its own restart never kills a running job.
 
 For a runner owned by another OS user whose files the agent cannot read: `agentsmith runner observe ROOT --name NAME [--repo o/r] [--id N]`.
@@ -446,11 +446,11 @@ For a runner owned by another OS user whose files the agent cannot read: `agents
 - **Benchmarks** shows how many successful runs had a recorded duration for each job and runner. With at least 3 such runs, you can compare medians and see the p90, median queue time and ratio to the fastest in the details. Choose **Scheduled runs only** to keep just jobs triggered by a GitHub schedule. For example, this separates nightly full Storybook sweeps from pushes that check only changed stories. Choose **All runs** to clear the filter, even if no results match.
 - **Capacity (an estimate)**: merges per day, runner minutes per merge and available per day, load at a target merge rate, headroom in merges per day before load reaches 70 %, peak-hour utilization, and workflow wall time p95 for your busiest pull request workflow. Merges per day counts distinct commits pushed to each watched repo's default branch, direct pushes included.
 - **Fleet minutes**: job minutes that ran on your fleet, beside the minutes outside it and their share.
-- **Hosted and other minutes**: the minutes outside it. "Hosted" is a heuristic (GitHub's default hosted runner group; larger hosted runners in custom groups can be missed). "Other" is unclassified, such as a runner Agent Smith does not see.
+- **Hosted and other minutes**: the minutes outside it. "Hosted" is a heuristic (GitHub's default hosted runner group; larger hosted runners in custom groups can be missed). "Other" is unclassified, such as a runner AgentSmith does not see.
 
 ## 🔒&nbsp;Security model
 
-The dashboard is meant for a private network: Tailscale, WireGuard or a trusted LAN (a trusted LAN needs TLS). Picture: [How Agent Smith works](how-it-works.md#5-security-model-in-one-picture).
+The dashboard is meant for a private network: Tailscale, WireGuard or a trusted LAN (a trusted LAN needs TLS). Picture: [How AgentSmith works](how-it-works.md#5-security-model-in-one-picture).
 
 > [!WARNING]
 > Never attach runners to public repos that run workflows from fork pull requests, unless you set up the three controls in [Using self-hosted runners on a public repo](public-repos.md) and accept the residual risk it describes.
@@ -463,7 +463,7 @@ The dashboard is meant for a private network: Tailscale, WireGuard or a trusted 
 - **GitHub tokens** live only in the server's database (a `0600` file in a `0700` directory). No API returns them; Settings shows only whether each is configured. Use the two least-privilege tokens from step 6. Runner registration tokens reach `config.sh` through its environment and are never logged or stored.
 - **Separate OS accounts.**
   - Run the dashboard under an account no CI job runs as, or a job could read its database. Keep its binary, data directory and service files unwritable by any account that runs CI jobs.
-  - The agent and its managed runners share one OS account and one trust domain: a job can read and rewrite the agent's config and interfere with sibling runners. From Agent Smith it gains only forged heartbeats for that machine. Give that account no sudo.
+  - The agent and its managed runners share one OS account and one trust domain: a job can read and rewrite the agent's config and interfere with sibling runners. From AgentSmith it gains only forged heartbeats for that machine. Give that account no sudo.
   - A root agent only observes runners and never starts managed ones.
   - The agent refuses to start when its home, or any directory above it, is owned by another account or writable by group or others (so not under `/tmp`).
 - **AI agents over MCP** get read-only API tokens (`ask_…`): shown once, stored as a hash, expiring (30, 90 or 365 days), revocable at once, revoked by a password reset, accepted only on `/mcp`. Creating one needs the admin password again. A token in an agent's config or environment is readable by that agent's tools; the `agentsmith mcp` bridge keeps it in a `0600` file instead. See docs/connect-an-agent.md.

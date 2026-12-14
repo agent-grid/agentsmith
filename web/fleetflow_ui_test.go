@@ -303,7 +303,7 @@ process.exit(0);`)
 		"production=refused", "ship-it=refused", "upload=refused", "promote=refused", "notarize=refused", "linux=refused", "arm64=refused",
 		"self-hosted=refused", "as-gpu=refused", "agentsmith=refused",
 		"[self-hosted, Linux, ARM64, overflow-ci]", "[self-hosted, macOS, X64, ci]",
-		"Labels starting with as- and the label agentsmith are set by Agent Smith itself; pick a role label such as size-s.",
+		"Labels starting with as- and the label agentsmith are set by AgentSmith itself; pick a role label such as size-s.",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

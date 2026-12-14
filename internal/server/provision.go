@@ -725,7 +725,7 @@ func (s *Server) provisionMint(ctx context.Context, token, repo string, n int) (
 	}
 	if !info.Private || strings.EqualFold(info.Visibility, "public") {
 		return nil, nil, nil, provErr(http.StatusConflict, "public_repo",
-			"%s is public: a pull request from a fork could run its code on your machines, so Agent Smith doesn't add self-hosted runners to public repos.", repo)
+			"%s is public: a pull request from a fork could run its code on your machines, so AgentSmith doesn't add self-hosted runners to public repos.", repo)
 	}
 	policy, err := client.ForkPRPolicy(ctx, repo)
 	if err != nil {

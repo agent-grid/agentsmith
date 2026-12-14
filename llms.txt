@@ -1,8 +1,8 @@
-# Agent Smith
+# AgentSmith
 
-> Agent Smith runs GitHub Actions on your own hardware. One open-source Go binary, `agentsmith`, supervises GitHub Actions self-hosted runners on macOS and Linux machines (`agentsmith agent`) and hosts a fleet dashboard on one of them (`agentsmith server`) showing machines, runners, jobs, utilization, queue time, benchmarks and capacity.
+> AgentSmith runs GitHub Actions on your own hardware. One open-source Go binary, `agentsmith`, supervises GitHub Actions self-hosted runners on macOS and Linux machines (`agentsmith agent`) and hosts a fleet dashboard on one of them (`agentsmith server`) showing machines, runners, jobs, utilization, queue time, benchmarks and capacity.
 
-GitHub's own runner executes the jobs; Agent Smith installs and keeps managed runners alive, observes runners it did not create without touching them, and reports to a dashboard meant for a private network (Tailscale, WireGuard or a trusted LAN with TLS). Secrets go on stdin or in a file, never as command-line arguments. Attach self-hosted runners only to private repositories whose workflow authors and code you trust, in a dedicated OS account per repo or trust level with no sudo and no GitHub login.
+GitHub's own runner executes the jobs; AgentSmith installs and keeps managed runners alive, observes runners it did not create without touching them, and reports to a dashboard meant for a private network (Tailscale, WireGuard or a trusted LAN with TLS). Secrets go on stdin or in a file, never as command-line arguments. Attach self-hosted runners only to private repositories whose workflow authors and code you trust, in a dedicated OS account per repo or trust level with no sudo and no GitHub login.
 
 To add a machine to a fleet, follow docs/agents.md.
 
@@ -14,7 +14,7 @@ To add a machine to a fleet, follow docs/agents.md.
 - [Full setup and reference](https://github.com/agent-grid/agentsmith/blob/main/docs/setup.md): every setup step, GitHub connection, security model and known limits, CLI reference, building from source
 - [Connect an agent](https://github.com/agent-grid/agentsmith/blob/main/docs/connect-an-agent.md): let an AI agent (Claude Code, Codex, AgentGrid) read the fleet over read-only MCP: create an API token, `agentsmith mcp login`, add the `agentsmith mcp` stdio bridge, the tools, example prompts, revoking, untrusted names
 - [Using self-hosted runners on a public repo](https://github.com/agent-grid/agentsmith/blob/main/docs/public-repos.md): the trust model (running on the host for trusted code: warm caches, no VM boot), the GitHub settings with `gh` commands (fork approval, runner group, rulesets, release environment), workflow rules, the maintainer habit for fork PRs, and residual risk
-- [How Agent Smith works](https://github.com/agent-grid/agentsmith/blob/main/docs/how-it-works.md): architecture, processes, stats, storage, multi-machine flow and security, in diagrams
+- [How AgentSmith works](https://github.com/agent-grid/agentsmith/blob/main/docs/how-it-works.md): architecture, processes, stats, storage, multi-machine flow and security, in diagrams
 - [Benchmarks](https://github.com/agent-grid/agentsmith/blob/main/docs/benchmarks.md): measured CI run times on self-hosted vs GitHub-hosted runners (warm cache vs cold start), and what our fleet's CI minutes would cost at GitHub-hosted list prices, with method and caveats
 
 ## Skills
