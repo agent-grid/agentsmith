@@ -96,7 +96,7 @@ api.retryGitHubSync = async () => {
 };
 `, `
 await settle();
-assert.match(text(), /Agent Smith used its own hourly GitHub request budget/);
+assert.match(text(), /AgentSmith used its own hourly GitHub request budget/);
 assert.doesNotMatch(text(), /dedicated GitHub account/);
 click("Retry sync");
 await settle();
@@ -104,7 +104,7 @@ assert.match(text(), /paused until 02:07.*Wait a minute/);
 status = { ...paused, pause_reason: "github_retry" };
 click("Retry sync");
 await settle();
-assert.match(text(), /GitHub asked Agent Smith to wait/);
+assert.match(text(), /GitHub asked AgentSmith to wait/);
 assert.doesNotMatch(text(), /Wait a minute|own hourly/);
 status = { ...healthy, last_error: "failed" };
 click("Retry sync");
@@ -334,7 +334,7 @@ assert.equal(posts, 1);
 assert.equal(reads, 6);
 assert.equal(button("Retry sync"), retry);
 assert.ok(!retry.disabled);
-assert.match(text(), /paused until 02:07.*GitHub asked Agent Smith to wait/);
+assert.match(text(), /paused until 02:07.*GitHub asked AgentSmith to wait/);
 assert.doesNotMatch(text(), /70 requests/);
 `)
 }

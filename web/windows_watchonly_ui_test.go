@@ -28,9 +28,9 @@ console.log([c.ordersShort(win), c.ordersWords(win), c.ordersSentence(win), c.or
   lines.length, lines.map(n => n.textContent).join(" | "), lines.flatMap(boxes).length].join("\n"));
 process.exit(0);`)
 	want := strings.Join([]string{
-		"Watch only: Agent Smith can't create runners on Windows yet",
-		"Watch only: Agent Smith can't create runners on Windows yet",
-		"Watch only: Agent Smith can't create runners on Windows yet. It shows the runners already on this machine.",
+		"Watch only: AgentSmith can't create runners on Windows yet",
+		"Watch only: AgentSmith can't create runners on Windows yet",
+		"Watch only: AgentSmith can't create runners on Windows yet. It shows the runners already on this machine.",
 		"0", "0",
 		"Runners on Windows aren't available yet", "This OS is not supported",
 		"1", "win-1 can't host size-s runners for acme/web: runners on Windows aren't available yet.", "0",
@@ -89,9 +89,9 @@ console.log("unix row", /sudo agentsmith agent provision allow /.test(scoped(mai
 process.exit(0);`)
 	want := strings.Join([]string{
 		`api {"state":"unsupported","allow":[],"allow_command":""} off true`,
-		`page {"text":"Watch only: Agent Smith can't create runners on Windows yet. It shows the runners already on this machine.","boxes":0,"command":false}`,
+		`page {"text":"Watch only: AgentSmith can't create runners on Windows yet. It shows the runners already on this machine.","boxes":0,"command":false}`,
 		`unix page true`,
-		`row {"text":"Watch only: Agent Smith can't create runners on Windows yet","boxes":0,"command":false}`,
+		`row {"text":"Watch only: AgentSmith can't create runners on Windows yet","boxes":0,"command":false}`,
 		`unix row true`,
 	}, "\n")
 	if got != want {

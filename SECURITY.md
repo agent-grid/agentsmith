@@ -8,11 +8,11 @@ Use GitHub's private vulnerability reporting: open the repository's **Security**
 
 Include, where you can: what the problem is, the version (`agentsmith version`) or commit, steps to reproduce, and what an attacker gains. Do not include real tokens, hostnames or other people's data; use placeholders.
 
-You can expect an acknowledgement within a few working days. Agent Smith is a small, early project, so we cannot promise a fixed fix time. We will tell you what we decide, and credit you in the release notes if you want that.
+You can expect an acknowledgement within a few working days. AgentSmith is a small, early project, so we cannot promise a fixed fix time. We will tell you what we decide, and credit you in the release notes if you want that.
 
 ## Supported versions
 
-Agent Smith is v0 and moving fast. Only the latest release and `main` receive security fixes. Please reproduce on the latest release before reporting.
+AgentSmith is v0 and moving fast. Only the latest release and `main` receive security fixes. Please reproduce on the latest release before reporting.
 
 ## What is in scope
 
@@ -33,7 +33,7 @@ These are documented limits of the design (see the [security model](docs/setup.m
 - Anything that needs an attacker who already controls the OS account that runs the dashboard or the agent.
 - Exposing the dashboard to an untrusted network or serving it over plain HTTP outside an encrypted private network, against the documentation.
 - The installer and `/dl/*` trust the same channel as the dashboard that serves them.
-- Findings in third-party dependencies with no demonstrated impact on Agent Smith. Report those upstream.
+- Findings in third-party dependencies with no demonstrated impact on AgentSmith. Report those upstream.
 - Denial of service from someone who already holds a valid admin session.
 
 If you are unsure whether something is in scope, report it anyway.

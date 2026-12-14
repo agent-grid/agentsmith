@@ -34,7 +34,7 @@ console.log("windows", note ? text(note) : "none", note ? links(note).join(",") 
 console.log("unix", notes(am.platformCommandBox(res, req, false)).length);
 const runner = am.platformCommandBox({ windows: "runner_unsupported" }, req, true);
 console.log("runner", text(runner).startsWith("Windows cannot use this invitation: it also creates a runner"),
-  text(runner).endsWith("Windows is watch-only for now: Agent Smith can’t create runners there yet (#227)."), /add the runner|afterwards|setup guide/i.test(text(runner)));
+  text(runner).endsWith("Windows is watch-only for now: AgentSmith can’t create runners there yet (#227)."), /add the runner|afterwards|setup guide/i.test(text(runner)));
 process.exit(0);`)
 	want := "windows Preview: not yet verified on a fresh machine (#324). https://github.com/agent-grid/agentsmith/issues/324\n" +
 		"unix 0\n" +

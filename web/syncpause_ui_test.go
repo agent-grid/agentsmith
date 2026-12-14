@@ -31,8 +31,8 @@ out.push(sp.pauseWhy({ ...g, pause_reason: "github_retry" }));
 console.log(out.join(" | "));
 process.exit(0);`)
 	for _, want := range []string{
-		"GitHub sync paused until 02:07 · The GitHub account Agent Smith uses has 70 requests left this hour; other tools signed in as that account share its limit. Last sync 00:50; open jobs show as not confirmed until it resumes.",
-		"| null | null | Agent Smith used its own hourly GitHub request budget. | GitHub asked Agent Smith to wait (rate limited).",
+		"GitHub sync paused until 02:07 · The GitHub account AgentSmith uses has 70 requests left this hour; other tools signed in as that account share its limit. Last sync 00:50; open jobs show as not confirmed until it resumes.",
+		"| null | null | AgentSmith used its own hourly GitHub request budget. | GitHub asked AgentSmith to wait (rate limited).",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("got\n%s\nwant it to contain\n%s", got, want)

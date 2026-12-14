@@ -33,11 +33,11 @@ const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const APP_URL_RE = /^https:\/\/github\.com\/(?:apps|settings\/apps|organizations\/[A-Za-z0-9-]+\/settings\/apps)\/[a-z0-9-]+\/?$/;
 
 // B4: one warning line when an installation grants more than read on
-// Actions, Administration and Metadata. Agent Smith still only reads.
+// Actions, Administration and Metadata. AgentSmith still only reads.
 function permWarning(extra) {
   if (!extra || !extra.length) return null;
-  return h('div', { class: 'row gh-line gh-perm-warn' }, pill('warn', 'This app can do more than Agent Smith needs'),
-    kit.infoTip(['Granted beyond read-only:', h('span', { class: 'mono' }, extra.join(', ')), 'Agent Smith calls only read endpoints. Reduce the app\'s permissions on GitHub.'], { label: 'Extra permissions' }));
+  return h('div', { class: 'row gh-line gh-perm-warn' }, pill('warn', 'This app can do more than AgentSmith needs'),
+    kit.infoTip(['Granted beyond read-only:', h('span', { class: 'mono' }, extra.join(', ')), 'AgentSmith calls only read endpoints. Reduce the app\'s permissions on GitHub.'], { label: 'Extra permissions' }));
 }
 
 const SOURCE_WORD = { app: 'GitHub App', poll_token: 'Poll token', provision_token: 'Provision token', none: 'None' };
@@ -74,7 +74,7 @@ function line(...kids) {
 // Said once, before authorization: the account is chosen on GitHub next.
 function accountHint() {
   return h('div', { class: 'small muted' },
-    'We recommend a dedicated GitHub account for Agent Smith. Other tools signed in to the same account share its hourly request limit.');
+    'We recommend a dedicated GitHub account for AgentSmith. Other tools signed in to the same account share its hourly request limit.');
 }
 
 const spacer = () => h('span', { class: 'spacer', style: 'flex:1' });

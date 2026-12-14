@@ -40,7 +40,7 @@ export function releaseWord(l) {
 export function roleError(l) {
   if (!l) return '';
   if (!/^[a-z][a-z0-9-]{1,31}$/.test(l)) return 'A role label is 2 to 32 characters: a lower-case letter, then lower-case letters, digits or -.';
-  if (/^as-/.test(l) || l === 'agentsmith') return 'Labels starting with as- and the label agentsmith are set by Agent Smith itself; pick a role label such as size-s.';
+  if (/^as-/.test(l) || l === 'agentsmith') return 'Labels starting with as- and the label agentsmith are set by AgentSmith itself; pick a role label such as size-s.';
   if (DEFAULT_LABELS.has(l)) return `${l} is one of GitHub's default labels, which every runner already has.`;
   const w = releaseWord(l);
   if (w) return `A role label may not use the word "${w}": release, signing, shipping, upload and deploy jobs never run on shared runners.`;

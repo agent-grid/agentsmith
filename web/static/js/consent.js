@@ -11,7 +11,7 @@ const PLACEHOLDER_ALLOW = `sudo agentsmith agent provision allow OWNER/REPO --la
 const PLACEHOLDER_DENY = 'sudo agentsmith agent provision deny OWNER/REPO';
 // A Windows machine (runner_orders.state unsupported, SPEC.md §3.6): the
 // row and the machine page say this and show no command.
-const WINDOWS_WATCH_ONLY = "Watch only: Agent Smith can't create runners on Windows yet";
+const WINDOWS_WATCH_ONLY = "Watch only: AgentSmith can't create runners on Windows yet";
 // checked: a server-sent provision command, re-checked (the placeholders
 // are constants), else ''.
 function checked(cmd) {

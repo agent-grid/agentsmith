@@ -25,7 +25,7 @@ const hourOf = iso => {
 };
 
 const DEFINITIONS = [
-  'Size is runner time per job (completed − started): Agent Smith records no per-job CPU or memory.',
+  'Size is runner time per job (completed − started): AgentSmith records no per-job CPU or memory.',
   'Fleet jobs only. Jobs no runner picked up are left out: GitHub stamps a start time on jobs cancelled while queued.',
   'Jobs started in the window count in jobs/hour, duration and per day. Jobs running at once also counts jobs that started earlier and were still running.',
   'A running job counts toward jobs running at once and runner-hours used, not toward duration; one GitHub has not confirmed counts until it last confirmed it. Hours and weekdays are UTC.',

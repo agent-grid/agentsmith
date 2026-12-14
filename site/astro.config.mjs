@@ -1,4 +1,4 @@
-// The Agent Smith docs site. It is built for its final home,
+// The AgentSmith docs site. It is built for its final home,
 // https://agentgrid.sh/agentsmith, which agentgrid.sh's host serves through a
 // rewrite to the GitHub Pages copy (same base path on both sides). Every page's
 // canonical URL is the agentgrid.sh one, even on github.io.
@@ -13,7 +13,7 @@ const site = process.env.DOCS_SITE ?? 'https://agentgrid.sh'
 const base = (process.env.DOCS_BASE ?? '/agentsmith').replace(/\/$/, '')
 // brand/social-card.png, 1280x640: the same card as the repository's social preview.
 const socialImage = `${site}${base}/social-card.png`
-const socialAlt = 'Agent Smith: no more $1k/mo CI bills. Run on your hardware. Free and open source forever by design.'
+const socialAlt = 'AgentSmith: no more $1k/mo CI bills. Run on your hardware. Free and open source forever by design.'
 
 export default defineConfig({
   site,
@@ -28,11 +28,11 @@ export default defineConfig({
     // Sitemap URLs match the canonical ones: <base>, not <base>/.
     sitemap({ serialize: (item) => ({ ...item, url: item.url.replace(/\/$/, '') }) }),
     starlight({
-      title: 'Agent Smith',
+      title: 'AgentSmith',
       description: 'Run GitHub Actions on your own hardware: one open-source binary puts self-hosted runners on your machines and shows them on one dashboard.',
       favicon: '/favicon.svg',
       // The compact lockup carries the name, so it replaces the text title.
-      logo: { light: '../brand/wordmark-compact-light.svg', dark: '../brand/wordmark-compact-dark.svg', alt: 'Agent Smith', replacesTitle: true },
+      logo: { light: '../brand/wordmark-compact-light.svg', dark: '../brand/wordmark-compact-dark.svg', alt: 'AgentSmith', replacesTitle: true },
       social: [{ icon: 'github', label: 'GitHub', href: REPO_URL }],
       editLink: { baseUrl: `${REPO_URL}/edit/main/` },
       lastUpdated: false,
