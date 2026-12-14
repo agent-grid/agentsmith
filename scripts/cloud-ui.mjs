@@ -38,9 +38,11 @@ const github = {
 };
 const prefix = '/api/workspaces/';
 let state;
-function reset() {
-  state = structuredClone({ loggedIn: true, account, workspaces: [ws, team], devices: [build, laptop], github,
+function reset(hosted) {
+  state = structuredClone({ loggedIn: true, hosted, account, workspaces: [ws, team], devices: [build, laptop], github,
     invites: [], members: [{ id: uid, role: 'owner' }, { id: viewer, role: 'viewer' }], calls: [] });
+  state.discovery = { json: { providers: hosted ? ['agentgrid'] : ['google', 'github'] } };
+  if (hosted) state.account.providers = ['agentgrid'];
 }
 
 async function route(method, path, body, params, headers) {
@@ -48,12 +50,25 @@ async function route(method, path, body, params, headers) {
   const ok = json => ({ json });
   const error = (status, error) => ({ status, json: { error } });
   const after = url => ({ status: 303, headers: { Location: url } });
+  if (path === '/api/auth/providers') {
+    assert.equal(method, 'GET');
+    return state.discovery;
+  }
+  if (state.hosted) assert(!/^\/api\/(recovery|identities)/.test(path));
   if (path === '/login/oauth/authorize') {
     state.github.connected = true;
     return after('https://example.com/?github=connected');
   }
   if (path.startsWith('/auth/')) {
     const intent = params.get('intent');
+    assert.equal(method, 'GET');
+    if (state.hosted) {
+      assert.equal(path, '/auth/agentgrid/start');
+      assert.equal(intent, state.loggedIn ? 'reauth' : 'login');
+    } else {
+      assert.match(path, /^\/auth\/(google|github)\/start$/);
+    }
+    if (intent === 'reauth' && state.cancelVerification) return after('/?auth=cancelled');
     if (intent === 'link') account.providers.push('github');
     if (intent === 'reauth') account.fresh = true;
     state.loggedIn = true;
@@ -70,6 +85,7 @@ async function route(method, path, body, params, headers) {
   }
   if (!state.loggedIn) return error(401, 'unauthorized');
   if (path === '/api/account' && method === 'GET') return ok(account);
+  if (path === '/api/account' && !account.fresh) return error(403, 'reauth_required');
   if (path === '/api/account' || path === '/api/logout') {
     state.loggedIn = false;
     return ok();
@@ -174,7 +190,7 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
   const test = async (name, run) => {
     const only = process.argv.find(arg => arg.startsWith('--case='));
     if (only && only !== '--case=' + name) return;
-    reset();
+    reset(name === 'agentgrid' || name === 'providers');
     await viewport(1366);
     await go('/?test=' + name);
     await see('build-1');
@@ -267,6 +283,8 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
   await test('account', async () => {
     await click('Sign out');
     await see('Continue with Google');
+    await see('Continue with GitHub');
+    await gone('AgentGrid');
     await check('document.title === "AgentSmith Cloud"');
     await viewport(375);
     await layout('login');
@@ -278,6 +296,7 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await click('Account');
     await see('Verification required');
     await click('Generate codes');
+    await gone('Verify with GitHub');
     await click('Verify with Google');
     await see('Recently verified');
     state.account.fresh = false;
@@ -309,6 +328,126 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await see('Account deleted.');
     await go('/?auth=cancelled');
     await see('Sign-in cancelled');
+  });
+
+  // Inspect the DOM, including collapsed or hidden controls.
+  const onlyShared = async intent => {
+    const links = await evaluate('[...document.querySelectorAll(\'a[href^="/auth/"]\')].map(a => a.getAttribute("href"))');
+    assert.deepEqual(links, intent ? ['/auth/agentgrid/start?intent=' + intent] : []);
+    await check('!document.querySelector("input[type=password],input[type=email]")');
+    assert.doesNotMatch(await evaluate('document.body.textContent'),
+      /Google|email|(?:un)?link (?:GitHub|AgentGrid)|linked account|recovery code|generate codes|recover account|(?:continue|verify) with GitHub/i);
+  };
+
+  await test('agentgrid', async () => {
+    await click('Sign out');
+    await see('Your AgentGrid session is unchanged.');
+    await see('Continue with AgentGrid');
+    await see('read-only GitHub App');
+    await see('account recovery');
+    await onlyShared('login');
+    await layout('shared-login');
+    await viewport(320, 568);
+    await layout('shared-login-mobile');
+    await key('Tab', 9);
+    await check('document.activeElement.matches("a.primary:focus-visible")');
+    await key('Enter', 13);
+    await see('build-1');
+    state.account.fresh = false;
+    await click('GitHub');
+    await see('AgentGrid sign-in grants no repository access.');
+    await see('Save repositories');
+    state.cancelVerification = true;
+    await click('Reconnect GitHub');
+    await see('Verify with AgentGrid');
+    await onlyShared('reauth');
+    await click('Verify with AgentGrid');
+    await see('Sign-in cancelled');
+    await check('location.hash === "#/' + wid + '/github" && !location.search');
+    assert.deepEqual(state.calls, ['POST /api/logout']);
+    state.cancelVerification = false;
+    await click('Account');
+    await see('Verification required');
+    await see('Signing out ends only this Cloud session');
+    await see('Your shared AgentGrid account stays intact.');
+    await onlyShared();
+    await layout('shared-account-mobile');
+    await click('Delete Cloud account');
+    await see('Verify with AgentGrid');
+    await see('confirm your identity in AgentGrid');
+    await see('repeat the action');
+    await onlyShared('reauth');
+    await check('document.querySelector("dialog[open]").contains(document.activeElement)');
+    await layout('shared-verify');
+    await key('Tab', 9);
+    await check('document.activeElement.matches("dialog a.primary")');
+    await key('Enter', 13);
+    await see('Recently verified');
+    await check('location.hash === "#/account" && !document.querySelector("dialog[open]")');
+    assert.deepEqual(state.calls, ['POST /api/logout']);
+    await viewport(1366);
+    await evaluate('document.querySelector("[aria-label=Dark]").click()');
+    await layout('shared-account-dark');
+    await click('Revoke session');
+    await action('Revoke session');
+    await see('Session revoked.');
+    // Freshness expires while the dialog is open. Verification must neither
+    // replay the DELETE nor restore the typed confirmation.
+    await click('Delete Cloud account');
+    await check('document.querySelector("dialog").innerText.includes("Your shared AgentGrid account stays intact.")');
+    await check('document.querySelector("dialog button[type=submit]").disabled');
+    state.account.fresh = false;
+    await change('dialog input', 'DELETE');
+    await action('Delete Cloud account');
+    await see('Verify with AgentGrid');
+    await onlyShared('reauth');
+    await click('Verify with AgentGrid');
+    await see('Recently verified');
+    await onlyShared();
+    await click('Delete Cloud account');
+    await check('document.querySelector("dialog input").value === ""');
+    await change('dialog input', 'DELETE');
+    await action('Delete Cloud account');
+    await see('Cloud account deleted. Your AgentGrid account is unchanged.');
+    await onlyShared('login');
+    assert.deepEqual(state.calls, ['POST /api/logout', 'DELETE /api/sessions/other',
+      'DELETE /api/account', 'DELETE /api/account']);
+    await go('/?auth=conflict&error=TEST_UNTRUSTED');
+    await see('Try again with the account');
+    await gone('TEST_UNTRUSTED');
+    await check('!location.search');
+    await onlyShared('login');
+  });
+
+  await test('providers', async () => {
+    state.account.providers = ['agentgrid', 'google'];
+    await click('Account');
+    await see('Sign-in options unavailable');
+    await onlyShared();
+    await gone('Verify identity');
+    await gone('Delete Cloud account');
+    await viewport(320);
+    await layout('providers-unavailable');
+    state.discovery = { status: 503, json: { error: 'TEST_UNTRUSTED' } };
+    await click('Sign out');
+    await wait('document.querySelector(".login") && !document.body.innerText.includes("Sign out")', 'signed out');
+    await see('Sign-in options unavailable');
+    await gone('TEST_UNTRUSTED');
+    await onlyShared();
+    for (const json of [{}, { providers: 'agentgrid' }, { providers: [] }, { providers: ['github'] },
+      { providers: ['agentgrid', 'agentgrid'] }, { providers: ['google', 'github', 'agentgrid'] },
+      { providers: ['TEST_UNTRUSTED'] }, { providers: ['google', 'google'] }]) {
+      state.discovery = { json };
+      await click('Retry');
+      await see('Sign-in options unavailable');
+      await gone('TEST_UNTRUSTED');
+      await onlyShared();
+    }
+    state.discovery = { json: { providers: ['agentgrid'] } };
+    await click('Retry');
+    await see('Continue with AgentGrid');
+    await onlyShared('login');
+    assert.deepEqual(state.calls, ['POST /api/logout']);
   });
 
   await test('team', async () => {

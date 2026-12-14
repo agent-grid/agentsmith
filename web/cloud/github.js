@@ -83,7 +83,9 @@ export function githubPage(ctx, gh) {
     section('GitHub App', panel(syncInfo(ctx, gh),
       owner ? 'Choose one personal account or organization. Install the read-only app on selected repositories, then choose which to track here.' :
         'Once the owner has connected the app, authorize your own GitHub account to see jobs you have permission to read.',
-      muted('The app reads Actions and repository metadata. This connection is separate from signing in.'),
+      muted('The app has read-only access to Actions and repository metadata. ',
+        ctx.authMode === 'agentgrid' ? 'AgentGrid sign-in grants no repository access.' :
+          'This connection is separate from signing in.'),
       actions(button(connected ? 'Reconnect GitHub' : 'Connect GitHub', () => connect(ctx), 'primary', 'plug'),
         (connected || gh.error) && button('Disconnect GitHub', disconnect, 'danger')),
       connected && owner && muted('To switch installations, disconnect this one first.'))),

@@ -2,7 +2,7 @@ import {
   h, div, icon, button, select, link, tag, alert, notify,
   api, problem, closeDialog, now,
 } from './ui.js';
-import { accountPage, login, reauth, teamPage } from './account.js';
+import { accountPage, authMode, authUnavailable, login, reauth, teamPage } from './account.js';
 import { devicePage, devicesPage, overview } from './fleet.js';
 import { githubError, githubPage, jobsPage } from './github.js';
 import { setupPage } from './setup.js';
@@ -73,12 +73,25 @@ function reset() {
   app.inert = false;
 }
 
-function logout(message) {
+function beginPage() {
   reset();
+  app.replaceChildren(h('p', { class: 'center', role: 'status' }, 'Opening dashboard…'));
+  const ctx = { controller: new AbortController(), active: () => current === ctx };
+  current = ctx;
+  return ctx;
+}
+
+async function logout(message) {
+  const ctx = beginPage();
   returnRoute();
   history.replaceState(null, '', '/');
   document.title = name;
-  app.replaceChildren(login(brand(), message, () => openPage('Recovered. Check your sign-in methods.', '#/account')));
+  const mode = await authMode(ctx.controller.signal);
+  if (!ctx.active()) return;
+  app.replaceChildren(mode ?
+    login(brand(), mode, message, () => openPage('Recovered. Check your sign-in methods.', '#/account')) :
+    authUnavailable(brand(), () => openPage(null, null, message)));
+  app.querySelector('h1').focus();
 }
 
 function route(workspaces) {
@@ -117,7 +130,6 @@ function shell(ctx) {
   ctx.updated = h('span', { class: 'updated', role: 'status' });
   ctx.refreshButton = button('Refresh', ctx.refresh, '', 'refresh-cw');
   ctx.content = div('stack');
-  ctx.problem = div('problem');
   ctx.content.append(h('p', { role: 'status' }, 'Loading…'));
   const add = owner && ['overview', 'devices'].includes(page);
   app.replaceChildren(div('shell', side, h('main', {},
@@ -183,6 +195,8 @@ async function checkSession(ctx) {
     const account = await api('account', 'GET', {}, ctx.controller.signal);
     if (!ctx.active()) return;
     if (account.id !== ctx.account.id) return openPage('Your account changed.');
+    if (JSON.stringify(account.providers) !== JSON.stringify(ctx.account.providers) ||
+        (ctx.page === 'account' && ctx.account.fresh !== account.fresh)) return openPage();
     ctx.account.fresh = account.fresh;
     if (ctx.ws) {
       const list = await api('workspaces', 'GET', {}, ctx.controller.signal);
@@ -254,7 +268,11 @@ async function mutate(ctx, method, path, body, done) {
     else openPage(done);
   } catch (error) {
     if (!ctx.active()) return;
-    if (error.code === 'reauth_required' || error.code === 'fresh_required') return reauth(ctx);
+    if (ctx.authMode && (error.code === 'reauth_required' || error.code === 'fresh_required')) {
+      ctx.account.fresh = false;
+      if (ctx.page === 'account') ctx.redraw();
+      return reauth(ctx);
+    }
     if (error.status === 401) return logout('Your session ended. Sign in again.');
     if (path.includes('/pair/') && [404, 410].includes(error.status)) {
       where.replaceChildren(alert('This code is invalid, expired or already used. Start pairing again.'));
@@ -275,15 +293,24 @@ async function mutate(ctx, method, path, body, done) {
 }
 
 async function openPage(message, hash, callback) {
-  reset();
+  const ctx = beginPage();
   if (hash) history.replaceState(null, '', '/' + hash);
-  app.replaceChildren(div('center', 'Opening dashboard…'));
-  const ctx = { controller: new AbortController(), active: () => current === ctx };
-  current = ctx;
   try {
     const read = path => api(path, 'GET', {}, ctx.controller.signal);
     const account = await read('account');
     if (!ctx.active()) return;
+    ctx.problem = div('problem');
+    ctx.mutate = (...args) => mutate(ctx, ...args);
+    ctx.signout = () => ctx.mutate('POST', 'logout', {}, () => logout(
+      ctx.authMode === 'agentgrid' ? 'Signed out of Cloud. Your AgentGrid session is unchanged.' : null));
+    ctx.authMode = await authMode(ctx.controller.signal, account);
+    if (!ctx.active()) return;
+    if (!ctx.authMode) {
+      document.title = name;
+      app.replaceChildren(authUnavailable(brand(), () => openPage(), ctx.signout, ctx.problem));
+      app.querySelector('h1').focus();
+      return;
+    }
     const workspaces = (await read('workspaces')).workspaces || [];
     if (!ctx.active()) return;
     Object.assign(ctx, route(workspaces), { account, workspaces });
@@ -294,11 +321,9 @@ async function openPage(message, hash, callback) {
     ctx.reload = openPage;
     ctx.remember = remember;
     ctx.logout = logout;
-    ctx.fresh = fn => account.fresh ? fn() : reauth(ctx);
-    ctx.signout = () => ctx.mutate('POST', 'logout', {}, () => logout());
+    ctx.fresh = fn => account.fresh === true ? fn() : reauth(ctx);
     ctx.refresh = () => refresh(ctx);
     ctx.redraw = () => render(ctx);
-    ctx.mutate = (...args) => mutate(ctx, ...args);
     if (ctx.ws) history.replaceState(null, '', '/' + ctx.href(ctx.id ? 'device/' + ctx.id : ctx.page));
     shell(ctx);
     if (message) notify(message);
@@ -332,8 +357,8 @@ function start() {
       ['invalid', 'This sign-in request expired or was already used. Start again.'],
       ['cancelled', 'Sign-in cancelled. You can try again when ready.'],
       ['failed', 'The provider could not verify your sign-in. Try again later.'],
-      ['conflict', 'This identity belongs to a different account or is already linked.'],
-      ['reauth', 'Verification expired. Verify your identity again before linking a provider.'],
+      ['conflict', 'That identity can’t be used here. Try again with the account you used to sign in.'],
+      ['reauth', 'Verification expired. Verify your identity and try again.'],
     ]).get(auth) || 'Sign-in could not be completed. Start again with your provider.';
   }
   const hash = location.hash || route;

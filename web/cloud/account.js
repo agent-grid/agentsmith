@@ -4,10 +4,27 @@ import {
   status, icon,
 } from './ui.js';
 
-const providers = new Map([['google', 'Google'], ['github', 'GitHub']]);
+const direct = new Map([['google', 'Google'], ['github', 'GitHub']]);
+
+// Discovery selects a complete flow. Never infer the mode from a session,
+// callback parameter or a failed request, or use response data as a URL.
+export async function authMode(signal, account) {
+  const info = await api('auth/providers', 'GET', {}, signal).catch(() => null);
+  const keys = info?.providers;
+  if (!Array.isArray(keys) || Object.keys(info).length !== 1) return null;
+  if (account !== undefined) {
+    const linked = account?.providers;
+    if (!Array.isArray(linked) || !linked.length || new Set(linked).size !== linked.length ||
+        !linked.every(key => keys.includes(key))) return null;
+  }
+  if (keys.length === 1 && keys[0] === 'agentgrid') return 'agentgrid';
+  if (keys.length === direct.size && [...direct.keys()].every(key => keys.includes(key))) return 'direct';
+  return null;
+}
 
 function identityLink(provider, intent, label, ctx) {
-  const a = h('a', { class: 'button', onclick: () => ctx?.remember() }, label, icon('arrow-right'));
+  const a = h('a', { class: provider === 'agentgrid' ? 'button primary' : 'button',
+    onclick: () => ctx?.remember() }, label, icon('arrow-right'));
   a.href = '/auth/' + provider + '/start?intent=' + intent;
   return a;
 }
@@ -32,20 +49,40 @@ function recovery(done) {
   }, field('Recovery code', input, 'Each code works once. Recovery ends all existing sessions.'), action, error);
 }
 
-export function login(brand, message, done) {
-  return h('main', { class: 'center' }, div('login stack',
-    brand, h('h1', {}, 'Sign in to your dashboard'),
-    muted('Your first sign-in creates a private workspace. You can add devices and invite viewers there.'),
-    message && alert(message),
-    [...providers].map(([key, name]) => identityLink(key, 'login', 'Continue with ' + name)),
-    muted('Google shares your account ID and email. We keep the ID and discard the email. GitHub sign-in grants no repository access.'),
-    h('details', {}, h('summary', {}, 'Use a recovery code'), recovery(done))));
+export function authUnavailable(brand, retry, signout, problem) {
+  return h('main', { class: 'center' }, div('login stack', brand,
+    h('h1', { tabindex: '-1' }, 'Sign-in options unavailable'),
+    h('p', { role: 'alert', class: 'muted' }, 'Cloud couldn’t verify the sign-in settings. Try again in a moment.'),
+    button('Retry', retry, 'primary', 'refresh-cw'),
+    signout && button('Sign out', signout), problem));
+}
+
+export function login(brand, mode, message, done) {
+  const shared = mode === 'agentgrid';
+  return h('main', { class: 'center' }, div('login stack', brand,
+    h('h1', { tabindex: '-1' }, 'Sign in to your dashboard'),
+    muted('Your first sign-in creates a private workspace for your devices and team.'),
+    message && h('p', { role: 'status', class: 'login-message' }, message),
+    shared && identityLink('agentgrid', 'login', 'Continue with AgentGrid'),
+    shared && div('login-notes',
+      div('', icon('log-in'), muted('Use your shared AgentGrid account for sign-in and account recovery.')),
+      div('', icon('folder-git-2'), muted('To see Actions jobs, connect the read-only GitHub App separately after sign-in.'))),
+    mode === 'direct' && [
+      [...direct].map(([key, name]) => identityLink(key, 'login', 'Continue with ' + name)),
+      muted('Google shares your account ID and email. We keep the ID and discard the email. GitHub sign-in grants no repository access.'),
+      h('details', {}, h('summary', {}, 'Use a recovery code'), recovery(done)),
+    ]));
 }
 
 export function reauth(ctx) {
-  dialog('Verify your identity', 'Sign in again with a linked account. When you return, repeat the action to confirm it.',
-    ctx.account.providers.map(key => providers.has(key) &&
-      identityLink(key, 'reauth', 'Verify with ' + providers.get(key), ctx)));
+  const shared = ctx.authMode === 'agentgrid';
+  dialog('Verify your identity',
+    shared ? 'Sign in again and confirm your identity in AgentGrid. Use the same account you used for Cloud.' :
+      'Sign in again with a linked account.',
+    muted('When you return, repeat the action to confirm it.'),
+    shared && identityLink('agentgrid', 'reauth', 'Verify with AgentGrid', ctx),
+    ctx.authMode === 'direct' && ctx.account.providers.map(key =>
+      identityLink(key, 'reauth', 'Verify with ' + direct.get(key), ctx)));
 }
 
 function identities(ctx) {
@@ -55,13 +92,13 @@ function identities(ctx) {
   function linkAccount(key) {
     ctx.mutate('GET', 'account', {}, account => {
       if (account.id !== ctx.account.id) return ctx.reload('Your account changed.');
-      if (!account.fresh) return reauth(ctx);
+      if (account.fresh !== true) return reauth(ctx);
       ctx.remember();
       location.assign('/auth/' + key + '/start?intent=link');
     });
   }
   return section('Sign-in methods',
-    [...providers].map(([key, name]) => {
+    [...direct].map(([key, name]) => {
       if (!keys.includes(key)) {
         return row(name, 'Available for sign-in', button('Link ' + name, () => linkAccount(key)));
       }
@@ -87,29 +124,39 @@ function recoveryCodes(ctx) {
 }
 
 function sessions(ctx) {
-  return section('Sessions', ctx.account.sessions.map(session =>
-    row([session.current ? tag('This session') : 'Other session', ' · ', date(session.created_at)],
-      'Expires ' + date(session.expires_at),
-      session.current ? button('Sign out', ctx.signout) :
-        button('Revoke session', () => confirmAction('Revoke session',
-          'End the session started ' + date(session.created_at) + '?',
-          () => ctx.mutate('DELETE', 'sessions/' + session.id, {}, 'Session revoked.'))))));
+  const shared = ctx.authMode === 'agentgrid';
+  return section(shared ? 'Cloud sessions' : 'Sessions',
+    shared && panel(muted('Signing out ends only this Cloud session. Your AgentGrid session is unchanged.')),
+    ctx.account.sessions.map(session =>
+      row([session.current ? tag('This session') : 'Other session', ' · ', date(session.created_at)],
+        'Expires ' + date(session.expires_at),
+        session.current ? button('Sign out', ctx.signout) :
+          button('Revoke session', () => confirmAction('Revoke session',
+            'End the session started ' + date(session.created_at) + '?',
+            () => ctx.mutate('DELETE', 'sessions/' + session.id, {}, 'Session revoked.'))))));
 }
 
 export function accountPage(ctx) {
+  const shared = ctx.authMode === 'agentgrid';
   const owned = ctx.workspaces.filter(w => w.role === 'owner');
-  const erase = () => ctx.fresh(() => confirmAction('Delete account',
-    div('stack', 'Permanently remove your account and all workspaces you own. Their viewers will lose access.',
+  const label = shared ? 'Delete Cloud account' : 'Delete account';
+  const scope = shared ? 'This deletes your Cloud account and all data in workspaces you own. Your shared AgentGrid account stays intact.' :
+    'This deletes your account and every workspace you own.';
+  const erase = () => ctx.fresh(() => confirmAction(label,
+    div('stack', scope, 'This is permanent. You’ll leave any other workspaces. Viewers will lose access to workspaces you own.',
       owned.length > 0 && h('ul', {}, owned.map(w => h('li', {}, w.name))),
       'Export any data you need from each workspace first.'),
-    () => ctx.mutate('DELETE', 'account', {}, () => ctx.logout('Account deleted.')), 'DELETE'));
+    () => ctx.mutate('DELETE', 'account', {}, () => ctx.logout(shared ?
+      'Cloud account deleted. Your AgentGrid account is unchanged.' : 'Account deleted.')), 'DELETE'));
   return [
-    section('Account security', row(mono(ctx.account.id),
-      ctx.account.fresh ? status('Recently verified', 'pass') : 'Verification required for sensitive actions',
-      button('Verify identity', () => reauth(ctx)))),
-    identities(ctx), recoveryCodes(ctx), sessions(ctx),
-    section('Delete account', row('Remove your account', 'This also deletes every workspace you own.',
-      button('Delete account', erase, 'danger'))),
+    section('Account security',
+      shared && row('AgentGrid', 'Manage sign-in and recovery in AgentGrid. Connect the read-only GitHub App separately to view Actions jobs.'),
+      row(shared ? ['Cloud ID · ', mono(ctx.account.id)] : mono(ctx.account.id),
+        ctx.account.fresh === true ? status('Recently verified', 'pass') : 'Verification required for sensitive actions',
+        button('Verify identity', () => reauth(ctx)))),
+    ctx.authMode === 'direct' && [identities(ctx), recoveryCodes(ctx)],
+    sessions(ctx),
+    section(label, row('Permanent removal', scope, button(label, erase, 'danger'))),
   ];
 }
 

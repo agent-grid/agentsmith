@@ -1,6 +1,18 @@
 # GitHub Actions in AgentSmith Cloud
 
-Cloud uses a dedicated GitHub App to read jobs from selected repositories. The GitHub sign-in client and the private AgentSmith server have separate credentials. Signing in to Cloud grants no repository access.
+Signing in to AgentSmith Cloud grants no repository access. To see Actions jobs, connect a separate read-only GitHub App to the workspace. The private AgentSmith server uses its own credentials.
+
+## Sign in and verify your identity
+
+On hosted Cloud, choose **Continue with AgentGrid**. Your first sign-in creates a private workspace. AgentGrid manages your identity and account recovery. If you lose access, recover your account in AgentGrid. Cloud offers no local recovery codes or additional sign-in methods in this mode.
+
+For sensitive actions, choose **Verify with AgentGrid** and actively confirm your identity with the same account in AgentGrid. Return to Cloud in the same tab and repeat the action. Cloud never submits the original action automatically. You can also start verification from **Account → Verify identity**.
+
+Under **Account → Cloud sessions**, revoke another Cloud session or sign out of this one. Signing out leaves your AgentGrid session active. On a shared device, sign out of AgentGrid separately. **Delete Cloud account** permanently removes your Cloud account, memberships and the data in every workspace you own. Export any history you need first. Your shared AgentGrid identity remains intact.
+
+Legacy installations with direct sign-in offer **Continue with Google** and **Continue with GitHub**. Manage linked sign-in methods and recovery codes under **Account**. The GitHub sign-in client is separate from the GitHub App below, even if you use the same GitHub account for both.
+
+Cloud reads `GET /api/auth/providers` before offering sign-in options. If you see **Sign-in options unavailable**, retry. If it persists, ask the operator to check that the endpoint returns only the configured set (`["agentgrid"]` or `["google","github"]` in the `providers` field) and that your account uses that mode.
 
 ## Register the App
 

@@ -142,9 +142,15 @@ main { padding: 20px 28px 48px; max-width: 1680px; min-width: 0; }
 main > .attention { margin-bottom: 12px; }
 header { gap: 12px; margin-bottom: 16px; }
 .center { display: grid; place-items: center; min-height: 100dvh; padding: 16px; max-width: none; }
-.login { width: min(384px, 100%); padding: 26px; gap: 16px; }
+.login { width: min(404px, 100%); padding: 28px; gap: 16px; border-radius: var(--as-radius-lg); }
 .login .brand { margin-bottom: 8px; }
-.login .button { justify-content: space-between; padding: 10px 14px; font-size: 14px; }
+.login h1 { font-size: 24px; }
+.login .button { justify-content: space-between; padding: 10px 14px; font-size: 14px; min-height: 44px; }
+.login-message { background: var(--as-sunken); padding: 10px 12px; border-radius: var(--as-radius); }
+.login-notes { display: grid; gap: 12px; padding-top: 16px; border-top: 1px solid var(--as-border); }
+.login-notes > div { display: flex; gap: 10px; }
+.login-notes .ico { margin-top: 2px; color: var(--as-muted); }
+.login-notes .muted { min-width: 0; }
 .login details { padding-top: 12px; border-top: 1px solid var(--as-border); }
 
 /* Forms and dialogs */
