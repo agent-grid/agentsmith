@@ -44,6 +44,7 @@
 .adv-note { margin-top: 8px; }
 .gh-repos-head { justify-content: space-between; }
 .gh-repo-err { margin-top: 6px; }
+.gh-repo-limited { margin: 2px 0 6px; }
 .gh-watch { margin-top: 10px; }
 .gh-watch .list-edit { margin: 0; }
 
