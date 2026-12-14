@@ -23,7 +23,7 @@ func TestCloudDashboardAssets(t *testing.T) {
 		if rec.Code != 200 || !strings.HasPrefix(rec.Header().Get("Content-Type"), want) || rec.Body.Len() == 0 {
 			t.Errorf("missing asset or incorrect MIME type for %s", urlPath)
 		}
-		if urlPath == "/" && !strings.Contains(rec.Body.String(), "Agent Smith Cloud") {
+		if urlPath == "/" && !strings.Contains(rec.Body.String(), "<title>AgentSmith Cloud</title>") {
 			t.Error("unexpected landing page")
 		}
 	}

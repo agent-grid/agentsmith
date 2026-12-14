@@ -134,7 +134,7 @@ function install(os) {
   os.addEventListener('change', update);
   update();
   return h('details', {}, h('summary', {}, 'Install or upgrade the signed release'),
-    div('stack', 'Start in a trusted, reviewed Agent Smith checkout. Use Python 3.10 or newer and a current GitHub CLI signed in with access to releases and attestations.',
+    div('stack', 'Start in a trusted, reviewed AgentSmith checkout. Use Python 3.10 or newer and a current GitHub CLI signed in with access to releases and attestations.',
       h('a', { href: guide, target: '_blank', rel: 'noopener noreferrer' }, 'Read the independent installation guide ↗'),
       field('Approved release tag', tag, 'Obtain the exact version independently from your administrator or a trusted release announcement.'),
       output, alert('The installer checks GitHub attestations and rejects downgrades. Stop on any error. Never run an unverified download.')));

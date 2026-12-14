@@ -178,6 +178,8 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await viewport(1366);
     await go('/?test=' + name);
     await see('build-1');
+    await check('document.title.endsWith("AgentSmith Cloud")');
+    await check('document.querySelector(".brand strong").textContent === "AgentSmith"');
     await run();
     console.log('Passed ' + name);
   };
@@ -265,6 +267,7 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
   await test('account', async () => {
     await click('Sign out');
     await see('Continue with Google');
+    await check('document.title === "AgentSmith Cloud"');
     await viewport(375);
     await layout('login');
     await key('Tab', 9);

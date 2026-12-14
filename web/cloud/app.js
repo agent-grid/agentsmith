@@ -18,7 +18,7 @@ const pages = new Map([
 ]);
 const titles = new Map([['device', 'Device details'], ['setup', 'Add device']]);
 const livePages = new Set(['overview', 'devices', 'device', 'jobs']);
-const name = 'Agent Smith Cloud';
+const name = 'AgentSmith Cloud';
 let current;
 let refreshTimer;
 let expiryTimer;
@@ -60,7 +60,7 @@ function themeSwitch() {
 
 function brand() {
   return div('brand', h('img', { src: '/brand/favicon.svg', width: 26, height: 26, alt: '' }),
-    h('strong', {}, 'Agent Smith'), tag('Cloud'));
+    h('strong', {}, 'AgentSmith'), tag('Cloud'));
 }
 
 function reset() {
