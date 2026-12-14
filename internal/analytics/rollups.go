@@ -109,6 +109,7 @@ func Repos(jobs []store.JobRecord, watched []string) []api.RepoRollup {
 }
 
 func Benchmarks(jobs []store.JobRecord, window, repo, workflow string) api.Benchmarks {
+	const minRuns = 3
 	type pair struct{ repo, workflow string }
 	type cell struct {
 		pop       Population
@@ -167,7 +168,7 @@ func Benchmarks(jobs []store.JobRecord, window, repo, workflow string) api.Bench
 		enough := false
 		for _, row := range d.jobs {
 			for _, c := range row {
-				enough = enough || len(c.durations) >= 3
+				enough = enough || len(c.durations) >= minRuns
 			}
 		}
 		if enough {
@@ -193,7 +194,7 @@ func Benchmarks(jobs []store.JobRecord, window, repo, workflow string) api.Bench
 		row := api.BenchmarkRow{Job: name, Cells: make(map[string]api.BenchmarkCell)}
 		var fastest float64
 		for id, c := range cells {
-			if len(c.durations) < 3 {
+			if len(c.durations) < minRuns {
 				continue
 			}
 			p50 := *Percentile(c.durations, .50)
@@ -215,6 +216,18 @@ func Benchmarks(jobs []store.JobRecord, window, repo, workflow string) api.Bench
 			}
 		}
 		out.Rows = append(out.Rows, row)
+	}
+	// Only send small samples at intersections of qualifying rows and columns.
+	for i := range out.Rows {
+		row := &out.Rows[i]
+		for id, c := range d.jobs[row.Job] {
+			if n := len(c.durations); used[id] && n > 0 && n < minRuns {
+				if row.UnderThreshold == nil {
+					row.UnderThreshold = make(map[string]int)
+				}
+				row.UnderThreshold[id] = n
+			}
+		}
 	}
 	for id := range used {
 		out.Machines = append(out.Machines, machines[id])

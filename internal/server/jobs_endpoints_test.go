@@ -4,8 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -183,6 +185,81 @@ func TestJobsDashboardContract(t *testing.T) {
 	if len(repos.Items) != 2 || repos.Items[0].Repo != "acme/api" || repos.Items[0].Stats != (api.RollupStats{}) ||
 		repos.Items[0].Workflows == nil || len(repos.Items[0].Workflows) != 0 {
 		t.Fatalf("watched repo without jobs = %+v", repos.Items)
+	}
+}
+
+func TestBenchmarksScheduledRunsAndCounts(t *testing.T) {
+	s := jobTestServer(t, true)
+	start := s.Now().Add(-time.Hour).Unix()
+	add := func(repo, workflow, event, job, machine, conclusion string, n, seconds int) {
+		t.Helper()
+		for range n {
+			if _, err := s.Store.DB.ExecContext(t.Context(), `INSERT INTO jobs(run_id,repo,workflow_name,event,name,machine_id,
+				ran_on,status,conclusion,created_at,started_at,completed_at) VALUES (1,?,?,?,?,?,'fleet','completed',?,?,?,?)`,
+				repo, workflow, event, job, machine, conclusion, start-5, start, start+int64(seconds)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// The fast changed-story checks outnumber the full sweeps on the same runner.
+	add("acme/web", "Checks", "push", "Storybook", "build-1", "success", 4, 2)
+	add("acme/web", "Checks", "Schedule", "Storybook", "build-1", "success", 1, 2)
+	add("acme/web", "Checks", "schedule", "Storybook", "build-1", "success", 3, 120)
+	add("acme/web", "Checks", "schedule", "Storybook", "build-2", "success", 1, 1)
+	add("acme/web", "Checks", "schedule", "Storybook", "build-3", "success", 2, 1)
+	add("acme/web", "Checks", "push", "Storybook", "build-3", "success", 1, 1)
+	add("acme/web", "Checks", "schedule", "Storybook", "build-4", "failure", 1, 1)
+	add("acme/web", "Checks", "schedule", "Storybook", "build-4", "success", 1, -1)
+	// Lint qualifies those three columns. Smoke and build-5 never qualify.
+	for _, machine := range []string{"build-2", "build-3", "build-4"} {
+		add("acme/web", "Checks", "schedule", "Lint", machine, "success", 3, 10)
+	}
+	add("acme/web", "Checks", "schedule", "Smoke", "build-1", "success", 1, 1)
+	add("acme/web", "Checks", "schedule", "Storybook", "build-5", "success", 1, 1)
+	add("acme/web", "Other", "schedule", "Test", "build-1", "success", 3, 30)
+	add("acme/api", "Build", "push", "Test", "build-1", "success", 30, 10)
+
+	request := jobEndpointRequests(t, s)
+	get := func(query string) api.Benchmarks {
+		t.Helper()
+		var b api.Benchmarks
+		decodeEndpoint(t, request("/api/ui/benchmarks"+query), &b)
+		return b
+	}
+	if all := get(""); all.Repo != "acme/api" || all.Workflow != "Build" || len(all.Options) != 3 {
+		t.Fatalf("all runs picked %s/%s from %+v", all.Repo, all.Workflow, all.Options)
+	}
+	all := get("?repo=acme/web&workflow=Checks")
+	if c, ok := benchCell(all, "Storybook", "build-1"); !ok || c.N != 8 || c.P50S != 2 {
+		t.Fatalf("all Storybook runs = %+v", c)
+	}
+	if c, ok := benchCell(all, "Storybook", "build-3"); !ok || c.N != 3 {
+		t.Fatalf("push should qualify build-3 for all runs: %+v", c)
+	}
+	b := get("?scheduled=1")
+	want := []api.BenchOption{
+		{Repo: "acme/web", Workflow: "Checks", Jobs: 19},
+		{Repo: "acme/web", Workflow: "Other", Jobs: 3},
+	}
+	if b.Repo != "acme/web" || b.Workflow != "Checks" || !slices.Equal(b.Options, want) {
+		t.Fatalf("scheduled runs picked %s/%s from %+v", b.Repo, b.Workflow, b.Options)
+	}
+	if len(b.Machines) != 4 || len(b.Rows) != 2 || b.Rows[1].Job != "Storybook" {
+		t.Fatalf("scheduled matrix = %+v", b)
+	}
+	row := b.Rows[1]
+	c := row.Cells["build-1"]
+	if len(row.Cells) != 1 || c.N != 3 || c.P50S != 120 || row.Fastest != "build-1" || c.Ratio == nil || *c.Ratio != 1 {
+		t.Fatalf("scheduled Storybook durations = %+v", row)
+	}
+	if !maps.Equal(row.UnderThreshold, map[string]int{"build-2": 1, "build-3": 2}) {
+		t.Fatalf("under-threshold counts = %v, want 1 and 2 with zero implicit", row.UnderThreshold)
+	}
+	if other := get("?scheduled=1&repo=acme/web&workflow=Other"); len(other.Rows) != 1 || other.Rows[0].Job != "Test" {
+		t.Fatalf("explicit workflow = %+v", other)
+	}
+	if empty := get("?scheduled=1&repo=acme/api&workflow=Build"); len(empty.Rows) != 0 || len(empty.Machines) != 0 {
+		t.Fatalf("push-only pair has scheduled results = %+v", empty)
 	}
 }
 
