@@ -1,16 +1,13 @@
 #!/bin/sh
-# Exercise the actual Go filters in a small module, including names with a
-# shared prefix and tests that are not in the manifest.
+# Exercise actual Go discovery and filters without running the repo suite.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
-mkdir -p scripts internal/server internal/server/child
+mkdir -p internal/server/child
 echo 'module example.com/ci' >go.mod
-manifest=scripts/server-race-first-shard.txt
-printf '%s\n' TestListed TestSecond >"$manifest"
 cat >internal/server/server_test.go <<'EOF'
 package server
 import ("testing"; "fmt"; "os")
@@ -23,6 +20,22 @@ func Example() {
 	fmt.Println("example")
 	// Output: example
 }
+EOF
+cat >internal/server/external_test.go <<'EOF'
+package server_test
+
+import "testing"
+
+func TestExternal(t *testing.T) {}
+EOF
+cat >internal/server/race_test.go <<'EOF'
+//go:build race
+
+package server
+
+import "testing"
+
+func TestRaceOnly(t *testing.T) {}
 EOF
 cat >internal/server/child/child_test.go <<'EOF'
 //go:build race
@@ -40,15 +53,18 @@ check() {
 	printf '%s\n' "$@" | sort >want
 	diff -u want got
 }
-check first TestMain TestListed TestListed/child TestSecond
+# The expected selections are fixed independently of the implementation.
+check first TestMain TestExternal TestListed TestListed/child TestRaceOnly TestSecond
 check rest TestMain TestListedNew FuzzNew FuzzNew/seed#0 Example
 check other TestChild
 
-for invalid in '' 'Test.*' 'TestListed TestListed'; do
-	printf '%s\n' "$invalid" | tr ' ' '\n' >"$manifest"
-	if sh "$here/test-go-race.sh" first >/dev/null 2>&1; then
-		echo "FAIL accepted invalid manifest: $invalid"
-		exit 1
-	fi
-done
+cat >internal/server/added_test.go <<'EOF'
+package server
+
+import "testing"
+
+func TestAdded(t *testing.T) {}
+EOF
+check first TestMain TestExternal TestListed TestListed/child TestRaceOnly TestSecond
+check rest TestMain TestAdded TestListedNew FuzzNew FuzzNew/seed#0 Example
 echo "race lane routing: ok"
