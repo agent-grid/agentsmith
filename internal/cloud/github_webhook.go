@@ -20,6 +20,8 @@ import (
 // Only remember successful deliveries so a failed purge can be redelivered.
 var ghDeliveryLock sync.Mutex
 
+const pressureDeliveries = 4096
+
 type ghEvent struct {
 	Action       string
 	Installation ghInstallation
@@ -71,6 +73,13 @@ func (s *Server) ghWebhook(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid_delivery")
 		return
 	}
+	// A notification which can never withdraw access needs no replay
+	// receipt. In particular, additions must not displace removals.
+	if event != "github_app_authorization" && !body.withdrawInstallation() &&
+		!(event == "installation_repositories" && body.Action == "removed") {
+		send(w, 200, struct{}{})
+		return
+	}
 	// GitHub signs the bytes only, not the headers. Also deduplicate by the
 	// signed payload, so replacing a delivery ID cannot replay an old removal.
 	ctx := r.Context()
@@ -83,7 +92,7 @@ func (s *Server) ghWebhook(w http.ResponseWriter, r *http.Request) {
 	if err == nil && seen == 0 {
 		err = s.ghEvent(ctx, event, body)
 		if err == nil {
-			_, err = s.DB.ExecContext(ctx, `INSERT INTO gh_deliveries(delivery,body,received) VALUES(?,?,?)`, id, fingerprint, s.Now().Unix())
+			err = s.rememberDelivery(ctx, id, fingerprint)
 		}
 	}
 	if err != nil {
@@ -91,6 +100,36 @@ func (s *Server) ghWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	send(w, 200, struct{}{})
+}
+
+// Called under ghDeliveryLock only after applying the withdrawal. Polling
+// (and thus ordinary 30-day receipt cleanup) can be paused under pressure.
+// Recycle the oldest receipt atomically instead of refusing a new removal.
+func (s *Server) rememberDelivery(ctx context.Context, id, fingerprint string) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if s.pressure.storageFull.Load() {
+		_, err = tx.ExecContext(ctx, `DELETE FROM gh_deliveries WHERE rowid=(
+ SELECT rowid FROM gh_deliveries ORDER BY received,rowid LIMIT 1)
+ AND EXISTS(SELECT 1 FROM gh_deliveries LIMIT 1 OFFSET ?)`, pressureDeliveries-1)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO gh_deliveries(delivery,body,received) VALUES(?,?,?)", id, fingerprint, s.Now().Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (body ghEvent) withdrawInstallation() bool {
+	i := body.Installation
+	return body.Action == "deleted" || body.Action == "suspend" || i.Suspended != nil ||
+		(i.Selection != "" && i.Selection != "selected") || body.Selection == "all" ||
+		(i.Permissions != nil && !ghReadOnly(i.Permissions)) || body.Action == "new_permissions_accepted" && !ghReadOnly(i.Permissions)
 }
 
 func (s *Server) ghEvent(ctx context.Context, event string, body ghEvent) error {
@@ -129,9 +168,7 @@ func (s *Server) ghEvent(ctx context.Context, event string, body ghEvent) error 
 	if err != nil {
 		return err
 	}
-	if body.Action == "deleted" || body.Action == "suspend" || i.Suspended != nil ||
-		(i.Selection != "" && i.Selection != "selected") || body.Selection == "all" ||
-		(i.Permissions != nil && !ghReadOnly(i.Permissions)) || body.Action == "new_permissions_accepted" && !ghReadOnly(i.Permissions) {
+	if body.withdrawInstallation() {
 		return s.ghRevoke(ctx, wid, owner, generation)
 	}
 	// Webhooks may withdraw access but never grant it, including unsuspend,

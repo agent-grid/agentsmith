@@ -92,7 +92,7 @@ func (s *authRouter) authStart(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "internal")
 		return
 	}
-	var sessionID any
+	var sessionID string
 	switch intent {
 	case "login":
 		if err == nil {
@@ -130,12 +130,11 @@ func (s *authRouter) authStart(w http.ResponseWriter, r *http.Request) {
 	// No pending login needs a server-side plaintext secret. The browser
 	// holds the PKCE verifier in a short-lived HttpOnly cookie.
 	state, verifier := secret(), secret()
-	if _, err = s.DB.ExecContext(ctx, `DELETE FROM auth_challenges WHERE expires_at<=?`, now.Unix()); err == nil {
-		_, err = s.DB.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at<=?`, now.Unix())
-	}
-	if err == nil {
-		_, err = s.DB.ExecContext(ctx, `INSERT INTO auth_challenges(state_hash,browser_hash,provider,intent,session_id,expires_at)
-            VALUES(?,?,?,?,?,?)`, s.Config.authHash(state), digest(verifier), p.name, intent, sessionID, now.Add(authFlowLifetime).Unix())
+	err = s.saveChallenge(ctx, now, p.name, intent, sessionID, s.Config.authHash(state), digest(verifier))
+	if errors.Is(err, errCloudFull) {
+		w.Header().Set("Retry-After", "30")
+		fail(w, 503, "capacity")
+		return
 	}
 	if err != nil {
 		fail(w, 500, "internal")
@@ -204,6 +203,17 @@ func (s *authRouter) authCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clearAuthCookie(w, authFlowCookie)
+	// Failed or denied exchanges cannot be retried. Release their receipts
+	// promptly as well as retaining the expiry sweep for interrupted calls.
+	finalized := false
+	defer func() {
+		if finalized {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Second)
+		defer cancel()
+		_, _ = s.DB.ExecContext(ctx, "DELETE FROM auth_challenges WHERE state_hash=? AND consumed=1", f.stateHash)
+	}()
 	a, ok := s.flowSession(f, s.DB, r, now)
 	if !ok || (p.name == "agentgrid" && (f.intent != "login" && f.intent != "reauth" ||
 		q.Has("iss") && (len(q["iss"]) != 1 || q.Get("iss") != s.Config.AgentGridIssuer))) {
@@ -249,6 +259,7 @@ func (s *authRouter) authCallback(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		redirect("failed")
 	default:
+		finalized = true
 		setAuthCookie(w, authCookie, token, lifetime)
 		redirect("")
 	}
@@ -295,8 +306,15 @@ func (s *Server) finishAuth(r *http.Request, f authFlow, provider, subject strin
 			if err := ensureWorkspace(ctx, tx, userID, now.Unix()); err != nil {
 				return "", 0, err
 			}
+		} else if s.pressure.storageFull.Load() {
+			if err := makeSessionRoom(ctx, tx, userID); err != nil {
+				return "", 0, err
+			}
 		}
 	case "link":
+		if s.pressure.storageFull.Load() {
+			return "", 0, errCloudFull
+		}
 		// No merging, provider replacement, or implicit elevation from
 		// authenticating with an identity that wasn't previously trusted.
 		if userID != "" {
