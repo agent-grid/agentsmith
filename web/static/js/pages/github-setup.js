@@ -110,7 +110,7 @@ export function setupStep({ st, back, connect, saved }) {
     h('ol', { class: 'gh-steps' },
       step(1, 'Create the GitHub app', !!cand, [
         'A private app on your account or organization: Actions, Administration and Metadata read only.',
-        'No webhook, no callback URL. Agent Smith never sees a key or secret: don\'t generate a private key or client secret, and the app can stay without either.',
+        'No webhook, no callback URL. AgentSmith never sees a key or secret: don\'t generate a private key or client secret, and the app can stay without either.',
         'Create it under the organization that owns the repos: a private app installs only on its owner.',
       ],
       h('div', { class: 'row' }, create,

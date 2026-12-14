@@ -42,7 +42,7 @@ export function tokenLink(repo, remember = false) {
   if (name.length > 40) name = name.slice(0, 40);
   const q = new URLSearchParams({
     name,
-    description: `Agent Smith: register self-hosted runners for ${repo} (Administration: write on this one repo).`,
+    description: `AgentSmith: register self-hosted runners for ${repo} (Administration: write on this one repo).`,
     target_name: owner,
     expires_in: remember ? '30' : '1',
     administration: 'write',
@@ -372,7 +372,7 @@ export function openRunOnFleet(ctx, repo, { opener, role } = {}) {
     const needAllow = machines.filter(m => m.reason === 'provision_off' || m.reason === 'repo_not_allowed');
     form.step0.replaceChildren(...(needAllow.length ? [h('section', { class: 'fleet-step', 'aria-label': 'Allow provisioning' },
       h('h3', null, 'Step 0 · Allow provisioning on the machine'),
-      h('p', { class: 'small' }, `Run this once on each machine below. Agent Smith can only add runners for repos the machine allows; the dashboard can't change that list.`),
+      h('p', { class: 'small' }, `Run this once on each machine below. AgentSmith can only add runners for repos the machine allows; the dashboard can't change that list.`),
       commandOrInvalid(allowCommand(repo), { label: 'Copy command', id: 'fleet-allow' }),
       h('p', { class: 'small muted' }, 'Replace <size> with size-s or size-m. Enter the same label when adding the runners.'),
       h('p', { class: 'small muted' }, `Still needed on: ${needAllow.map(m => m.name).join(', ')}. They turn eligible on their next heartbeat.`))] : []));

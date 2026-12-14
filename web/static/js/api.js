@@ -133,7 +133,8 @@ export const api = {
   undrainMachine: id => call('DELETE', `/api/ui/machines/${enc(id)}/drain`, {}),
   jobs: params => call('GET', `/api/ui/jobs${qs(params)}`),
   repos: (window, repos = []) => call('GET', `/api/ui/repos${qs({ window, repos: repos.join(',') })}`),
-  benchmarks: (repo, workflow, window, repos = []) => call('GET', `/api/ui/benchmarks${qs({ repo, workflow, window, repos: repos.join(',') })}`),
+  benchmarks: (repo, workflow, window, repos = [], scheduled = false) =>
+    call('GET', `/api/ui/benchmarks${qs({ repo, workflow, window, repos: repos.join(','), scheduled: scheduled ? 1 : null })}`),
   capacity: (window, repos = []) => call('GET', `/api/ui/capacity${qs({ window, repos: repos.join(',') })}`),
   // Routing (SPEC.md §3.5): where a repo's jobs can run, and why a job
   // landed where it did.
@@ -164,6 +165,8 @@ export const api = {
   // flowId: the flow_id shown with the staged identity; a stale one is 409.
   githubDeviceConfirm: flowId => call('POST', '/api/ui/github/device/confirm', { flow_id: flowId }),
   githubRepos: () => call('GET', '/api/ui/github/repos'),
+  githubSync: () => call('GET', '/api/ui/github/sync'),
+  retryGitHubSync: () => call('POST', '/api/ui/github/sync', {}),
   githubConnection: () => call('GET', '/api/ui/github/connection'),
   githubDisconnect: () => call('DELETE', '/api/ui/github/connection', {}),
   // body: { client_id } or { app_url } (SPEC §4.1, Set up GitHub)

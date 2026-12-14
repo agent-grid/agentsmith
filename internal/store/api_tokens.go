@@ -6,15 +6,17 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 )
 
 // API tokens (ask_) let an AI agent read the fleet over MCP (SPEC.md §5.5).
 // Only the SHA-256 hex of a token is stored.
 
-// API token scopes. v1 issues read only; operate is reserved.
+// API token scopes. Operate includes read.
 const (
-	APIScopeRead = "read"
+	APIScopeRead    = "read"
+	APIScopeOperate = "operate"
 )
 
 // API token limits (SPEC.md §5.5).
@@ -27,15 +29,17 @@ const (
 
 // Audit actions for API tokens.
 const (
-	AuditAPITokenCreate = "api_token_create"
-	AuditAPITokenRevoke = "api_token_revoke"
+	AuditAPITokenCreate    = "api_token_create"
+	AuditAPITokenRevoke    = "api_token_revoke"
+	AuditMCPOperateChanged = "mcp_operate_changed"
 )
 
 var (
 	// ErrTooManyAPITokens: MaxActiveAPITokens are active already.
 	ErrTooManyAPITokens = errors.New("too many active API tokens")
 	// ErrAPITokenRate: MaxAPITokensPerHour were created in the last hour.
-	ErrAPITokenRate = errors.New("too many API tokens created in the last hour")
+	ErrAPITokenRate       = errors.New("too many API tokens created in the last hour")
+	ErrMCPOperateDisabled = errors.New("MCP operate is disabled")
 )
 
 // APITokenRow is one api_tokens row, without its hash.
@@ -43,6 +47,7 @@ type APITokenRow struct {
 	ID         string
 	Name       string
 	Scope      string
+	Tools      []string
 	CreatedAt  time.Time
 	ExpiresAt  time.Time
 	RevokedAt  *time.Time
@@ -56,14 +61,15 @@ func (t APITokenRow) Active(now time.Time) bool {
 }
 
 type apiTokenAudit struct {
-	TokenID   string `json:"token_id"`
-	Name      string `json:"name,omitempty"`
-	Scope     string `json:"scope,omitempty"`
-	ExpiresAt int64  `json:"expires_at,omitempty"`
-	Reason    string `json:"reason,omitempty"` // password_reset when a reset revoked it
+	TokenID   string   `json:"token_id"`
+	Name      string   `json:"name,omitempty"`
+	Scope     string   `json:"scope,omitempty"`
+	Tools     []string `json:"tools,omitempty"`
+	ExpiresAt int64    `json:"expires_at,omitempty"`
+	Reason    string   `json:"reason,omitempty"` // password_reset when a reset revoked it
 }
 
-func auditAPIToken(ctx context.Context, tx *sql.Tx, now time.Time, actor, action string, d apiTokenAudit) error {
+func auditMCPAccess(ctx context.Context, tx *sql.Tx, now time.Time, actor, action string, d any) error {
 	raw, err := json.Marshal(d)
 	if err != nil {
 		return err
@@ -73,14 +79,34 @@ func auditAPIToken(ctx context.Context, tx *sql.Tx, now time.Time, actor, action
 	return err
 }
 
-// CreateAPIToken stores a new token by its hash, enforcing the active and
-// hourly limits inside the transaction, and audits it.
+// CreateAPIToken stores a token created by a trusted local caller.
 func (s *Store) CreateAPIToken(ctx context.Context, row APITokenRow, hash, actor string) error {
+	return s.CreateAPITokenWithPolicy(ctx, row, hash, actor, "", MaxActiveAPITokens)
+}
+
+// CreateAPITokenWithPolicy checks authorization and limits in the same
+// transaction that inserts the token and its audit row. A nonempty
+// passwordHash binds a browser confirmation to the current password.
+func (s *Store) CreateAPITokenWithPolicy(ctx context.Context, row APITokenRow, hash, actor, passwordHash string, maxActive int) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if passwordHash != "" {
+		if err := checkPasswordHashTx(ctx, tx, passwordHash); err != nil {
+			return err
+		}
+	}
+	if row.Scope == APIScopeOperate {
+		enabled, err := mcpOperateEnabled(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !enabled {
+			return ErrMCPOperateDisabled
+		}
+	}
 	now := row.CreatedAt
 	var active, recent int
 	if err := tx.QueryRowContext(ctx, `SELECT
@@ -89,37 +115,45 @@ func (s *Store) CreateAPIToken(ctx context.Context, row APITokenRow, hash, actor
 		FROM api_tokens`, Unix(now), Unix(now.Add(-time.Hour))).Scan(&active, &recent); err != nil {
 		return err
 	}
-	if active >= MaxActiveAPITokens {
+	if active >= maxActive {
 		return ErrTooManyAPITokens
 	}
 	if recent >= MaxAPITokensPerHour {
 		return ErrAPITokenRate
 	}
+	tools := []byte("[]")
+	if len(row.Tools) > 0 {
+		tools, err = json.Marshal(row.Tools)
+		if err != nil {
+			return err
+		}
+	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO api_tokens (id, name, scope, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		row.ID, row.Name, row.Scope, hash, Unix(now), Unix(row.ExpiresAt)); err != nil {
+		`INSERT INTO api_tokens (id, name, scope, token_hash, created_at, expires_at, tools) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		row.ID, row.Name, row.Scope, hash, Unix(now), Unix(row.ExpiresAt), string(tools)); err != nil {
 		return err
 	}
-	if err := auditAPIToken(ctx, tx, now, actor, AuditAPITokenCreate, apiTokenAudit{
-		TokenID: row.ID, Name: row.Name, Scope: row.Scope, ExpiresAt: Unix(row.ExpiresAt),
+	if err := auditMCPAccess(ctx, tx, now, actor, AuditAPITokenCreate, apiTokenAudit{
+		TokenID: row.ID, Name: row.Name, Scope: row.Scope, Tools: row.Tools, ExpiresAt: Unix(row.ExpiresAt),
 	}); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-const apiTokenCols = `id, name, scope, created_at, expires_at, revoked_at, last_used_at, last_used_ip`
+const apiTokenCols = `id, name, scope, created_at, expires_at, revoked_at, last_used_at, last_used_ip, tools`
 
-func scanAPIToken(sc interface{ Scan(...any) error }) (APITokenRow, error) {
+func scanAPIToken(sc interface{ Scan(...any) error }, prefix ...any) (APITokenRow, error) {
 	var t APITokenRow
 	var created, expires int64
 	var revoked, used sql.NullInt64
-	if err := sc.Scan(&t.ID, &t.Name, &t.Scope, &created, &expires, &revoked, &used, &t.LastUsedIP); err != nil {
+	var tools string
+	if err := sc.Scan(append(prefix, &t.ID, &t.Name, &t.Scope, &created, &expires, &revoked, &used, &t.LastUsedIP, &tools)...); err != nil {
 		return t, err
 	}
 	t.CreatedAt, t.ExpiresAt = Time(created), Time(expires)
 	t.RevokedAt, t.LastUsedAt = NullTime(revoked), NullTime(used)
-	return t, nil
+	return t, json.Unmarshal([]byte(tools), &t.Tools)
 }
 
 // APITokenByHash returns the token with this hash when it is active at now;
@@ -127,22 +161,14 @@ func scanAPIToken(sc interface{ Scan(...any) error }) (APITokenRow, error) {
 func (s *Store) APITokenByHash(ctx context.Context, hash string, now time.Time) (APITokenRow, bool, error) {
 	var stored string
 	row := s.DB.QueryRowContext(ctx, `SELECT token_hash, `+apiTokenCols+` FROM api_tokens WHERE token_hash = ?`, hash)
-	var t APITokenRow
-	var created, expires int64
-	var revoked, used sql.NullInt64
-	err := row.Scan(&stored, &t.ID, &t.Name, &t.Scope, &created, &expires, &revoked, &used, &t.LastUsedIP)
+	t, err := scanAPIToken(row, &stored)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, false, nil
 	}
 	if err != nil {
 		return t, false, err
 	}
-	if subtle.ConstantTimeCompare([]byte(stored), []byte(hash)) != 1 {
-		return APITokenRow{}, false, nil
-	}
-	t.CreatedAt, t.ExpiresAt = Time(created), Time(expires)
-	t.RevokedAt, t.LastUsedAt = NullTime(revoked), NullTime(used)
-	if !t.Active(now) {
+	if subtle.ConstantTimeCompare([]byte(stored), []byte(hash)) != 1 || !t.Active(now) {
 		return APITokenRow{}, false, nil
 	}
 	return t, true, nil
@@ -179,7 +205,7 @@ func (s *Store) RevokeAPIToken(ctx context.Context, id string, now time.Time, ac
 		return err
 	}
 	if n, _ := res.RowsAffected(); n > 0 {
-		if err := auditAPIToken(ctx, tx, now, actor, AuditAPITokenRevoke, apiTokenAudit{TokenID: id}); err != nil {
+		if err := auditMCPAccess(ctx, tx, now, actor, AuditAPITokenRevoke, apiTokenAudit{TokenID: id}); err != nil {
 			return err
 		}
 	}
@@ -218,11 +244,51 @@ func revokeAllAPITokensTx(ctx context.Context, tx *sql.Tx, now time.Time) (int, 
 		if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET revoked_at = ? WHERE id = ?`, Unix(now), id); err != nil {
 			return 0, err
 		}
-		if err := auditAPIToken(ctx, tx, now, ActorCLI, AuditAPITokenRevoke, apiTokenAudit{TokenID: id, Reason: "password_reset"}); err != nil {
+		if err := auditMCPAccess(ctx, tx, now, ActorCLI, AuditAPITokenRevoke, apiTokenAudit{TokenID: id, Reason: "password_reset"}); err != nil {
 			return 0, err
 		}
 	}
 	return len(ids), nil
+}
+
+// MCPOperateEnabled reads the current opt-in, including changes from the CLI.
+func (s *Store) MCPOperateEnabled(ctx context.Context) (bool, error) {
+	return mcpOperateEnabled(ctx, s.DB)
+}
+
+func mcpOperateEnabled(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) (bool, error) {
+	var enabled bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM settings WHERE key = ? AND value_json = 'true')`,
+		SettingMCPOperate).Scan(&enabled)
+	return enabled, err
+}
+
+// SetMCPOperate persists and audits an opt-in change. Browser callers pass
+// the password hash they verified. The local CLI has direct database access.
+func (s *Store) SetMCPOperate(ctx context.Context, enabled bool, actor, passwordHash string, now time.Time) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if passwordHash != "" {
+		if err := checkPasswordHashTx(ctx, tx, passwordHash); err != nil {
+			return err
+		}
+	}
+	current, err := mcpOperateEnabled(ctx, tx)
+	if err != nil || current == enabled {
+		return err
+	}
+	if err := putSettingTx(ctx, tx, SettingMCPOperate, []byte(strconv.FormatBool(enabled))); err != nil {
+		return err
+	}
+	if err := auditMCPAccess(ctx, tx, now, actor, AuditMCPOperateChanged, map[string]bool{"enabled": enabled}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // APITokenAudit returns the API token rows of audit_log, oldest first.

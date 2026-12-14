@@ -18,7 +18,7 @@ import (
 // apiToken mints a read token directly, as the server CLI does.
 func (e *testEnv) apiToken(name string) (store.APITokenRow, string) {
 	e.t.Helper()
-	row, tok, err := e.srv.createAPIToken(context.Background(), name, store.APIScopeRead, 90, store.ActorCLI)
+	row, tok, err := e.srv.createAPIToken(context.Background(), api.APITokenCreate{Name: name, Scope: store.APIScopeRead, ExpiresDays: 90}, store.ActorCLI, "")
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -213,12 +213,12 @@ func TestMCPTokenLifecycle(t *testing.T) {
 		{"", "read", 90}, {strings.Repeat("n", 65), "read", 90}, {"bidi‮", "read", 90},
 		{"ok", "operate", 90}, {"ok", "read", 7}, {"ok", "read", -1},
 	} {
-		if _, _, err := e.srv.createAPIToken(context.Background(), tc.name, tc.scope, tc.days, store.ActorCLI); err == nil {
+		if _, _, err := e.srv.createAPIToken(context.Background(), api.APITokenCreate{Name: tc.name, Scope: tc.scope, ExpiresDays: tc.days}, store.ActorCLI, ""); err == nil {
 			t.Errorf("accepted %+v", tc)
 		}
 	}
 	// 0 days means the default (90), never "no expiry".
-	r, _, err := e.srv.createAPIToken(context.Background(), "default", "", 0, store.ActorCLI)
+	r, _, err := e.srv.createAPIToken(context.Background(), api.APITokenCreate{Name: "default"}, store.ActorCLI, "")
 	if err != nil || r.ExpiresAt.Sub(r.CreatedAt) != 90*24*time.Hour {
 		t.Fatalf("default expiry: %v %v", r.ExpiresAt.Sub(r.CreatedAt), err)
 	}

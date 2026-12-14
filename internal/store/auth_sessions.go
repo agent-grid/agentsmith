@@ -17,9 +17,9 @@ func (s *Store) CreateSession(ctx context.Context, hash string, now, expires tim
 	return err
 }
 
-// ErrPasswordChanged means the admin password hash changed after a login
-// verified the password, so that login gets no session.
-var ErrPasswordChanged = errors.New("admin password changed during login")
+// ErrPasswordChanged means the admin password hash changed after password
+// verification.
+var ErrPasswordChanged = errors.New("admin password changed during confirmation")
 
 // CreateLoginSession stores a session for a login that verified the password
 // against passwordHash. The bcrypt comparison stays outside the transaction;
@@ -35,8 +35,21 @@ func (s *Store) CreateLoginSession(ctx context.Context, passwordHash, hash strin
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := checkPasswordHashTx(ctx, tx, passwordHash); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO sessions (hash, created_at, expires_at) VALUES (?, ?, ?)`,
+		hash, Unix(now), Unix(expires)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// checkPasswordHashTx ties a password-confirmed action to the verified hash.
+func checkPasswordHashTx(ctx context.Context, tx *sql.Tx, passwordHash string) error {
 	var raw string
-	err = tx.QueryRowContext(ctx, `SELECT value_json FROM settings WHERE key = ?`, SettingAdminPassword).Scan(&raw)
+	err := tx.QueryRowContext(ctx, `SELECT value_json FROM settings WHERE key = ?`, SettingAdminPassword).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrPasswordChanged
 	}
@@ -50,12 +63,7 @@ func (s *Store) CreateLoginSession(ctx context.Context, passwordHash, hash strin
 	if subtle.ConstantTimeCompare([]byte(current), []byte(passwordHash)) != 1 {
 		return ErrPasswordChanged
 	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO sessions (hash, created_at, expires_at) VALUES (?, ?, ?)`,
-		hash, Unix(now), Unix(expires)); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return nil
 }
 
 // SessionValid reports whether a session with this hash exists and has not

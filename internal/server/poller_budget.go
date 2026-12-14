@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -151,23 +152,26 @@ func (s *Server) configureGitHubBudget(client *github.Client, key string, pollBu
 				}
 			}
 			b.observeRate(now, rate)
-			if failure == nil {
-				return nil
-			}
-			retry, ok := failure.RetryAt(now)
-			if !ok {
-				return nil
-			}
-			if failure.RetryAfter == "" && (failure.Remaining == nil || *failure.Remaining > 0 || !failure.Reset.After(now)) {
-				b.SecondaryFailures = min(b.SecondaryFailures+1, 5)
-				backoff := min(15*time.Minute, time.Minute<<uint(b.SecondaryFailures-1))
-				retry = maxTime(retry, now.Add(backoff))
-			}
-			if retry.After(b.RetryAt) {
-				b.RetryAt, b.RetryReason = retry, failure.Error()+" rate limit reached"
+			if failure != nil {
+				b.observeFailure(now, failure)
 			}
 			return nil
 		})
+	}
+}
+
+func (b *githubBudget) observeFailure(now time.Time, failure *github.HTTPError) {
+	retry, ok := failure.RetryAt(now)
+	if !ok {
+		return
+	}
+	if failure.RetryAfter == "" && (failure.Remaining == nil || *failure.Remaining > 0 || !failure.Reset.After(now)) {
+		b.SecondaryFailures = min(b.SecondaryFailures+1, 5)
+		backoff := min(15*time.Minute, time.Minute<<uint(b.SecondaryFailures-1))
+		retry = maxTime(retry, now.Add(backoff))
+	}
+	if retry.After(b.RetryAt) {
+		b.RetryAt, b.RetryReason = retry, failure.Error()+" rate limit reached"
 	}
 }
 
@@ -310,6 +314,8 @@ func (s *Server) probeGitHubRate(ctx context.Context, cred pollCredential, key s
 		core, err = client.RateLimit(ctx)
 	}
 	probed := err == nil
+	var failure *github.HTTPError
+	errors.As(err, &failure)
 	if err != nil && ctx.Err() != nil {
 		return nil, githubBudget{}, ctx.Err()
 	}
@@ -320,6 +326,10 @@ func (s *Server) probeGitHubRate(ctx context.Context, cred pollCredential, key s
 			b.observeProbe(now, core)
 		} else {
 			b.RateProbedAt = now
+			// Free requests still respect GitHub's secondary limits.
+			if failure != nil {
+				b.observeFailure(s.Now().UTC(), failure)
+			}
 		}
 		pause, budget = b.pause(now, s.jobs.requestLimit), *b
 		return nil

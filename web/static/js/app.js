@@ -103,7 +103,7 @@ function shell(navKey) {
     logout,
     outMsg);
   const side = h('aside', { class: 'side' },
-    h('a', { class: 'brand', href: '#/overview', 'aria-label': 'Agent Smith, overview' }, wordmark()),
+    h('a', { class: 'brand', href: '#/overview', 'aria-label': 'AgentSmith, overview' }, wordmark()),
     h('nav', { class: 'nav', 'aria-label': 'Main' }, NAV.map(([k, label, ico]) => h('a', {
       href: `#/${k}`, class: k === navKey ? 'active' : null, 'aria-current': k === navKey ? 'page' : null,
     }, lucide(ico), h('span', null, label)))),
@@ -174,7 +174,7 @@ async function route() {
   const r = resolve(parsed);
   if (r.key === 'notfound') {
     const main = shell(null);
-    document.title = 'Not found · Agent Smith';
+    document.title = 'Not found · AgentSmith';
     main.appendChild(kit.notFoundState());
     current = null;
     return;
@@ -272,7 +272,7 @@ async function route() {
     },
   };
   current = { key: r.key, page: mod, ctx };
-  if (mod.title) document.title = `${mod.title(ctx)} · Agent Smith`;
+  if (mod.title) document.title = `${mod.title(ctx)} · AgentSmith`;
   await ctx.reload();
   if (my === seq) schedule();
 }

@@ -192,7 +192,7 @@ func TestInstallationPermissionWarning(t *testing.T) {
 	if got := e.ghConn().ExtraPermissions; !reflect.DeepEqual(got, want) {
 		t.Fatalf("connection warning %v, want %v", got, want)
 	}
-	if !strings.Contains(logs.String(), "can do more than Agent Smith needs") || strings.Contains(logs.String(), "<b>") {
+	if !strings.Contains(logs.String(), "can do more than AgentSmith needs") || strings.Contains(logs.String(), "<b>") {
 		t.Fatalf("log: %s", logs.String())
 	}
 }
