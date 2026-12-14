@@ -87,6 +87,9 @@ func (s *Server) accountPlan(w http.ResponseWriter, r *http.Request) {
 	})
 	if ok {
 		p.UpgradeURL = s.upgradeURL()
+		if p.Plan == "pro" && s.Config.agentGridMode() {
+			p.UpgradeURL = s.Config.AgentGridIssuer + "/account/billing"
+		}
 		send(w, 200, p)
 	}
 }

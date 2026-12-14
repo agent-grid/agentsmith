@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -110,5 +111,44 @@ func TestEntitlementInvalidResponses(t *testing.T) {
 	}
 	for _, session := range []*http.Cookie{a, b} {
 		f.request(401, "GET", "/api/account", "", session)
+	}
+}
+
+func TestEntitlementSharedUpgrade(t *testing.T) {
+	for _, existing := range []bool{true, false} {
+		f := setupOIDC(t)
+		session := f.login()
+		plan := "free"
+		if existing {
+			plan = "pro"
+		}
+		calls := 0
+		f.mockPlans(f.sub, func() (int, string) {
+			calls++
+			return 200, authTestJSON(t, map[string]any{"plan": plan, "checkedAt": f.now.Unix()})
+		})
+		read := func(method, path string, want string, limit int, destination string) {
+			t.Helper()
+			w := f.request(200, method, path, "{}", session)
+			var got accountPlan
+			if w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Used != 0 || got.Plan != want ||
+				!got.Verified || got.Limit != limit || got.UpgradeURL != f.s.Config.AgentGridIssuer+destination {
+				t.Fatal("unexpected shared allowance or action")
+			}
+		}
+		if existing {
+			read("GET", "/api/plan", "pro", 25, "/account/billing")
+		} else {
+			read("GET", "/api/plan", "free", 3, "/pricing")
+			f.request(400, "POST", "/api/plan/refresh", `{"plan":"pro"}`, session)
+			plan = "pro"
+			read("GET", "/api/plan?plan=pro", "free", 3, "/pricing")
+			read("POST", "/api/plan/refresh", "pro", 25, "/account/billing")
+		}
+		plan = "free"
+		read("POST", "/api/plan/refresh", "free", 3, "/pricing")
+		if existing && calls != 2 || !existing && calls != 3 {
+			t.Fatal("refresh did not consult shared entitlement")
+		}
 	}
 }

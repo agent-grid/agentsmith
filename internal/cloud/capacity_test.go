@@ -104,6 +104,13 @@ func TestCapacityOwnerCanDelete(t *testing.T) {
 	f.s.pressure.storageFull.Store(true)
 	f.s.Config.TXBudgetBytes = 31 * 24
 	f.s.accountTX(f.now, 100)
+	f.request(http.StatusOK, "GET", "/api/workspaces", "", session)
+	f.request(http.StatusServiceUnavailable, "GET", "/", "")
+	var wid string
+	if err := f.s.DB.QueryRow("SELECT id FROM workspaces LIMIT 1").Scan(&wid); err != nil {
+		t.Fatal("workspace missing")
+	}
+	f.request(http.StatusOK, "GET", "/api/workspaces/"+wid+"/devices", "", session)
 	f.request(http.StatusOK, "DELETE", "/api/account", "{}", session)
 	f.request(http.StatusUnauthorized, "GET", "/api/account", "", session)
 }

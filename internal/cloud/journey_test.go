@@ -20,10 +20,19 @@ func TestCloudSelfServiceJourney(t *testing.T) {
 
 func TestCloudAgentGridJourney(t *testing.T) {
 	f := setupOIDC(t)
+	subject := f.sub
 	owner := f.login()
 	f.sub = "second-owner"
 	other := f.login()
+	calls := 0
+	f.mockPlans(subject, func() (int, string) {
+		calls++
+		return 200, authTestJSON(t, map[string]any{"plan": "free", "checkedAt": f.now.Unix()})
+	})
 	checkSelfServiceJourney(t, f.authFixture, owner, other)
+	if calls != 2 {
+		t.Fatal("approval and confirmation require independent live plan checks")
+	}
 }
 
 func checkSelfServiceJourney(t *testing.T, f *authFixture, owner, other *http.Cookie) {

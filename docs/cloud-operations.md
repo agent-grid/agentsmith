@@ -121,11 +121,11 @@ Register these paths under the configured origin.
 Use AgentGrid for login. Give the separate GitHub App read-only Actions
 and Metadata access to selected repositories. Enable redirect on update
 and leave the request for user authorization during installation off.
-Allow outbound HTTPS only as needed for AgentGrid and GitHub.
+Use a confidential AgentGrid client with openid only. Verify grant creation and the plan endpoint in SPEC.md §14 before opening ingress. Check upgrade and management links with the same account. Investigate client rejection warnings without logging request details. Allow outbound HTTPS only as needed for AgentGrid and GitHub.
 
 ## Capacity and upgrades
 
-The two budgets cover the whole service. There is no per-customer cap.
+The two budgets cover the whole service. Device allowances apply separately across each owner’s workspaces.
 See [Cloud capacity](cloud-capacity.md) for accounting and enforcement.
 Plan for a heartbeat per active device about every 15 seconds and up to
 10,080 minute samples per device over seven days. Measure database,
@@ -215,9 +215,9 @@ too. Never include scratch files in replication to archive storage.
 
 ```sh
 agentsmith cloud backup --data-dir /data/private \
-  --out /backup/cloud/snapshot.ascb --key-file /run/offline/cloud-key
+  --out /backup/cloud/snapshot.ascb --storage-budget-bytes 900000000 --key-file /run/offline/cloud-key
 agentsmith cloud backup --verify /backup/cloud/snapshot.ascb \
-  --key-file /run/offline/cloud-key
+  --storage-budget-bytes 900000000 --key-file /run/offline/cloud-key
 ```
 
 A zero exit status indicates success. Backup holds the same exclusive
@@ -246,7 +246,7 @@ Verify again after copying offsite. Test a restore periodically.
 
 ```sh
 agentsmith cloud restore --in /backup/cloud/snapshot.ascb \
-  --key-file /run/offline/cloud-key --current-dir /data/private \
+  --storage-budget-bytes 900000000 --key-file /run/offline/cloud-key --current-dir /data/private \
   --data-dir /recovered/private
 ```
 

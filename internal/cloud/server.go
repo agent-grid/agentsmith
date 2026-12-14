@@ -70,6 +70,7 @@ func (s *Server) Handler() http.Handler {
 	s.authRoutes(m)
 	s.teamRoutes(m)
 	s.deviceRoutes(m)
+	s.planRoutes(m)
 	s.githubRoutes(m)
 	m.HandleFunc("GET /api/workspaces/{wid}/export", s.export)
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })

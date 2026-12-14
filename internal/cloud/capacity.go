@@ -136,5 +136,16 @@ func (s *Server) overloaded(r *http.Request) bool {
 	if s.pressure.storageFull.Load() && (r.Method == http.MethodPost || path == ghCallback || path == "/connect/github/setup") {
 		return true
 	}
-	return !s.accountTX(s.Now(), 0)
+	if s.accountTX(s.Now(), 0) {
+		return false
+	}
+	// A signed-in owner must still be able to open the removal controls.
+	// Do not exempt anonymous asset traffic, history exports or job polling.
+	if r.Method == http.MethodGet && (path == "/" || strings.HasSuffix(path, ".js") || strings.HasSuffix(path, ".css") ||
+		strings.HasPrefix(path, "/brand/") || strings.HasPrefix(path, "/api/workspaces/") &&
+		(strings.HasSuffix(path, "/members") || strings.HasSuffix(path, "/devices") || strings.Contains(path, "/devices/"))) {
+		_, ok := s.user(r)
+		return !ok
+	}
+	return true
 }
