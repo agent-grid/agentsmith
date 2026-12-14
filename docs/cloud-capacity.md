@@ -24,6 +24,17 @@ helps keep authentication, revocation, webhook processing and deletion
 available. Measurements cannot guarantee free disk space. Concurrent
 writes, in-flight work and files outside this directory may exceed it.
 
+The service checks workspace creation in the same transaction that records
+ownership. Each owner can create five in a rolling minute and 30 in a
+rolling day. Both include the initial workspace. Deletion does not undo a
+creation. Check the Retry-After header on a 429 response. The windows
+apply equally to Free and Pro. They do not constrain the total number of
+workspaces or membership in other workspaces. Viewing an unconnected
+empty fleet uses temporary read-only storage. The first enrollment or
+GitHub link can allocate persistent storage. Monitor aggregate growth
+and registrations as many independent accounts can still exhaust the
+shared volume.
+
 Alert well before the next backup could fail. For offline backup, verify
 and restore, supply `--storage-budget-bytes` explicitly. The preflight
 reserves three times the combined source and input archive sizes plus
