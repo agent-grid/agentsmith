@@ -15,6 +15,28 @@ func TestCloudSelfServiceJourney(t *testing.T) {
 	f := setupAuth(t)
 	owner := f.authorize("google", "login", nil)
 	other := f.authorize("github", "login", nil)
+	checkSelfServiceJourney(t, f, owner, other)
+}
+
+func TestCloudAgentGridJourney(t *testing.T) {
+	f := setupOIDC(t)
+	subject := f.sub
+	owner := f.login()
+	f.sub = "second-owner"
+	other := f.login()
+	calls := 0
+	f.mockPlans(subject, func() (int, string) {
+		calls++
+		return 200, authTestJSON(t, map[string]any{"plan": "free", "checkedAt": f.now.Unix()})
+	})
+	checkSelfServiceJourney(t, f.authFixture, owner, other)
+	if calls != 2 {
+		t.Fatal("approval and confirmation require independent live plan checks")
+	}
+}
+
+func checkSelfServiceJourney(t *testing.T, f *authFixture, owner, other *http.Cookie) {
+	t.Helper()
 	workspace := func(session *http.Cookie) string {
 		t.Helper()
 		res := f.request(200, "GET", "/api/workspaces", "", session)

@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"errors"
 	"flag"
@@ -117,6 +118,7 @@ func operations(args []string) error {
 	}
 	fs := flag.NewFlagSet("cloud", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	budget := fs.Int64("storage-budget-bytes", 0, "")
 	keyFile := fs.String("key-file", "", "")
 	data := fs.String("data-dir", "", "")
 	var out, verify, in, current string
@@ -130,7 +132,7 @@ func operations(args []string) error {
 	default:
 		return errOpsUsage
 	}
-	if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || *keyFile == "" {
+	if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || *keyFile == "" || *budget < 0 {
 		return errOpsUsage
 	}
 	for _, path := range []string{*keyFile, *data, out, verify, in, current} {
@@ -157,10 +159,13 @@ func operations(args []string) error {
 		return err
 	}
 	if verify != "" {
+		if err := checkOfflineBudget(*budget, "", verify); err != nil {
+			return err
+		}
 		return verifyBackup(verify, key)
 	}
 	if in != "" {
-		return restoreBackup(in, *data, current, key)
+		return restoreBackup(in, *data, current, key, *budget)
 	}
 	if !opsPrivateDir(*data) {
 		return errDataLock
@@ -170,6 +175,9 @@ func operations(args []string) error {
 		return err
 	}
 	defer unlock()
+	if err := checkOfflineBudget(*budget, *data, ""); err != nil {
+		return err
+	}
 	return writeBackup(*data, out, key)
 }
 
@@ -234,7 +242,7 @@ func verifyBackup(in string, key []byte) error {
 	return nil
 }
 
-func restoreBackup(in, dir, current string, key []byte) error {
+func restoreBackup(in, dir, current string, key []byte, budget int64) error {
 	if !opsPrivateDir(current) {
 		return errRecovery
 	}
@@ -243,6 +251,9 @@ func restoreBackup(in, dir, current string, key []byte) error {
 		return err
 	}
 	defer release()
+	if err := checkOfflineBudget(budget, current, in); err != nil {
+		return err
+	}
 	unlock, err := lockData(dir)
 	if err != nil {
 		return err
@@ -286,6 +297,36 @@ func restoreBackup(in, dir, current string, key []byte) error {
 	}
 	if syncOpsDir(dir) != nil || os.Remove(stage) != nil || syncOpsDir(dir) != nil {
 		return errOutput
+	}
+	return nil
+}
+
+var errOfflineCapacity = errors.New("insufficient cloud maintenance budget or unavailable usage estimate")
+
+// Conservatively budget the source, an independent snapshot and an encrypted
+// or decrypted copy, plus journal headroom. Count input archives separately.
+// Operators also check actual free space and unrelated volume usage.
+func checkOfflineBudget(budget int64, source, archive string) error {
+	if budget == 0 {
+		return nil
+	}
+	var used int64
+	if source != "" {
+		n, err := dataBytes(context.Background(), source)
+		if err != nil {
+			return errOfflineCapacity
+		}
+		used = n
+	}
+	if archive != "" {
+		info, err := os.Lstat(archive)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > budget-used {
+			return errOfflineCapacity
+		}
+		used += info.Size()
+	}
+	if budget < 16<<20 || used > (budget-(16<<20))/3 {
+		return errOfflineCapacity
 	}
 	return nil
 }

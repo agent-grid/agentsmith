@@ -1,25 +1,29 @@
 package cloud
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"io"
 	"mime"
-	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 type Server struct {
-	Config Config
-	DB     *sql.DB
-	Now    func() time.Time
-	Client *http.Client
-	locks  [256]sync.Mutex
-	limits limiter
+	Config       Config
+	DB           *sql.DB
+	Now          func() time.Time
+	Client       *http.Client
+	locks        [256]sync.Mutex
+	limits       limiter
+	pressure     capacity
+	plans        entitlementCache
+	planResolver func(context.Context, string, bool) (bool, bool, bool)
 }
 
 func send(w http.ResponseWriter, status int, value any) {
@@ -61,53 +65,12 @@ func (s *Server) access(r *http.Request, ownerOnly bool) (string, string, bool) 
 	return uid, wid, true
 }
 
-// Source addresses are never persisted. Ignore forwarding headers: the
-// ingress must also rate limit the original peer before forwarding traffic.
-type limiter struct {
-	mu     sync.Mutex
-	until  time.Time
-	counts map[string]int
-}
-
-func (l *limiter) allow(r *http.Request, now time.Time) bool {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	route := r.URL.Path
-	var category string
-	var max int
-	switch {
-	case route == "/api/recovery":
-		category, max = "recover", 30
-	case strings.HasPrefix(route, "/auth/"):
-		category, max = "login", 600
-	case route == "/report/v1/start":
-		category, max = "start", 120
-	case strings.Contains(route, "/pair/") || route == "/api/invites/accept":
-		category, max = "pair", 300
-	default:
-		return true
-	}
-	key := category + "/" + host
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if !now.Before(l.until) {
-		l.counts = make(map[string]int)
-		l.until = now.Add(time.Minute)
-	}
-	if l.counts[key] >= max || len(l.counts) >= 16384 && l.counts[key] == 0 {
-		return false
-	}
-	l.counts[key]++
-	return true
-}
-
 func (s *Server) Handler() http.Handler {
 	m := http.NewServeMux()
 	s.authRoutes(m)
 	s.teamRoutes(m)
 	s.deviceRoutes(m)
+	s.planRoutes(m)
 	s.githubRoutes(m)
 	m.HandleFunc("GET /api/workspaces/{wid}/export", s.export)
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
@@ -120,7 +83,9 @@ func (s *Server) Handler() http.Handler {
 	})
 	mountDashboard(m)
 	origin, _ := url.Parse(s.Config.Origin)
-	slots := make(chan struct{}, 256)
+	slots := make(chan struct{}, 48)
+	exports := make(chan struct{}, 1)
+	webhooks := make(chan struct{}, 1)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; connect-src 'self'; img-src 'self' data:")
@@ -139,6 +104,26 @@ func (s *Server) Handler() http.Handler {
 			fail(w, 400, "invalid_request")
 			return
 		}
+		source, valid := requestSource(r, s.Config.RailwayIngress)
+		if !valid {
+			fail(w, 400, "invalid_ingress")
+			return
+		}
+		if retry := s.limits.allow(source, path, s.Now()); retry > 0 {
+			h.Set("Retry-After", strconv.Itoa(int(retry/time.Second)))
+			fail(w, 429, "rate_limited")
+			return
+		}
+		if s.overloaded(r) {
+			h.Set("Retry-After", "30")
+			fail(w, 503, "capacity")
+			return
+		}
+		if s.Config.TXBudgetBytes > 0 {
+			metered := &countedResponse{ResponseWriter: w}
+			defer func() { s.accountTX(s.Now(), metered.bytes+512) }()
+			w = metered
+		}
 		if r.Method == http.MethodHead && !strings.HasPrefix(path, "/assets/") {
 			fail(w, 405, "method_not_allowed")
 			return
@@ -156,11 +141,6 @@ func (s *Server) Handler() http.Handler {
 				return
 			}
 		}
-		if !s.limits.allow(r, s.Now()) {
-			h.Set("Retry-After", "60")
-			fail(w, 429, "rate_limited")
-			return
-		}
 		select {
 		case slots <- struct{}{}:
 			defer func() { <-slots }()
@@ -168,11 +148,31 @@ func (s *Server) Handler() http.Handler {
 			fail(w, 503, "busy")
 			return
 		}
+		if strings.HasSuffix(path, "/export") {
+			select {
+			case exports <- struct{}{}:
+				defer func() { <-exports }()
+			default:
+				fail(w, 503, "busy")
+				return
+			}
+		}
 		limit := int64(2 << 20)
 		if path == "/connect/github/webhook" {
+			select {
+			case webhooks <- struct{}{}:
+				defer func() { <-webhooks }()
+			default:
+				fail(w, 503, "busy")
+				return
+			}
 			limit = 25 << 20
 		}
+		if r.ContentLength > limit {
+			fail(w, 413, "payload_too_large")
+			return
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
-		m.ServeHTTP(w, r)
+		m.ServeHTTP(w, s.bindAuthRequest(r))
 	})
 }

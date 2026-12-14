@@ -19,6 +19,10 @@ import (
 // Only callers below choose endpoints. No redirects, cookie jar, provider
 // error strings or response bodies escape this boundary.
 func (s *Server) authJSON(ctx context.Context, endpoint string, form url.Values, bearer string, dst any) bool {
+	return s.authRequest(ctx, endpoint, form, bearer, nil, dst)
+}
+
+func (s *Server) authRequest(ctx context.Context, endpoint string, form url.Values, bearer string, basic *authProvider, dst any) bool {
 	method := http.MethodGet
 	var body io.Reader
 	if form != nil {
@@ -35,6 +39,10 @@ func (s *Server) authJSON(ctx context.Context, endpoint string, form url.Values,
 	}
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	if basic != nil {
+		// RFC 6749 section 2.3.1 form-encodes both components first.
+		req.SetBasicAuth(url.QueryEscape(basic.clientID), url.QueryEscape(basic.clientSecret))
 	}
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if s.Client != nil {
@@ -100,6 +108,9 @@ func (s *Server) authSubject(ctx context.Context, p authProvider, code, verifier
 		}
 		return s.googleSubject(ctx, reply.IDToken, p.clientID, authNonce(verifier))
 	}
+	if p.name != "github" {
+		return "", false
+	}
 	// GitHub can reuse earlier scopes even when no scope was requested.
 	// Check the grant before making any authenticated API call.
 	var reply struct {
@@ -122,8 +133,8 @@ func (s *Server) authSubject(ctx context.Context, p authProvider, code, verifier
 }
 
 func authJWTPart(part string, dst any) bool {
-	data, err := base64.RawURLEncoding.Strict().DecodeString(part)
-	return err == nil && authObject(data, dst)
+	data, ok := oidcDecode(part)
+	return ok && authObject(data, dst)
 }
 
 // Use only Google's pinned JWKS endpoint, never a URL or key from the JWT.

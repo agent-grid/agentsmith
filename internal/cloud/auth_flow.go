@@ -11,6 +11,13 @@ import (
 	"time"
 )
 
+// Metadata and public keys belong to one configured relying party. A new
+// handler (including a restart with a new issuer) starts with empty caches.
+type authRouter struct {
+	*Server
+	oidc oidcCache
+}
+
 type authProvider struct {
 	name, clientID, clientSecret  string
 	authorize, exchange, callback string
@@ -18,7 +25,14 @@ type authProvider struct {
 
 func (s *Server) authProvider(name string) (authProvider, bool) {
 	p := authProvider{name: name, callback: s.Config.Origin + "/auth/" + name + "/callback"}
+	if !s.Config.validLogin() || s.Config.agentGridMode() != (name == "agentgrid") {
+		return p, false
+	}
 	switch name {
+	case "agentgrid":
+		p.clientID, p.clientSecret = s.Config.AgentGridClientID, s.Config.AgentGridClientSecret
+		p.authorize = s.Config.AgentGridIssuer + oidcAuthorize
+		p.exchange = s.Config.AgentGridIssuer + oidcToken
 	case "google":
 		p.clientID, p.clientSecret = s.Config.GoogleClientID, s.Config.GoogleClientSecret
 		p.authorize = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -27,13 +41,10 @@ func (s *Server) authProvider(name string) (authProvider, bool) {
 		p.clientID, p.clientSecret = s.Config.GitHubClientID, s.Config.GitHubClientSecret
 		p.authorize = "https://github.com/login/oauth/authorize"
 		p.exchange = "https://github.com/login/oauth/access_token"
-		if p.clientID == s.Config.AppClientID {
-			return p, false
-		}
 	default:
 		return p, false
 	}
-	return p, p.clientID != "" && p.clientSecret != ""
+	return p, true
 }
 
 func authChallenge(verifier string) string {
@@ -48,7 +59,8 @@ func authNonce(verifier string) string {
 // An ambient cookie alone must not let another site initiate a link. In
 // particular, a Lax cookie is sent even for cross-site top-level navigation.
 func (s *Server) authSameOrigin(r *http.Request) bool {
-	if origin := r.Header.Get("Origin"); origin != "" && origin != s.Config.Origin {
+	if len(r.Header.Values("Origin")) > 1 || len(r.Header.Values("Sec-Fetch-Site")) > 1 ||
+		(len(r.Header.Values("Origin")) == 1 && r.Header.Get("Origin") != s.Config.Origin) {
 		return false
 	}
 	if site := r.Header.Get("Sec-Fetch-Site"); site != "" {
@@ -58,7 +70,7 @@ func (s *Server) authSameOrigin(r *http.Request) bool {
 	return r.Header.Get("Origin") == s.Config.Origin || (err == nil && u.Scheme+"://"+u.Host == s.Config.Origin)
 }
 
-func (s *Server) authStart(w http.ResponseWriter, r *http.Request) {
+func (s *authRouter) authStart(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.authProvider(r.PathValue("provider"))
 	if !ok {
 		fail(w, 404, "not_found")
@@ -70,8 +82,12 @@ func (s *Server) authStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	intent := q.Get("intent")
+	if intent == "link" && p.name == "agentgrid" {
+		fail(w, 400, "invalid_intent")
+		return
+	}
 	now := s.Now()
-	a, err := authLookup(s.DB, r, now.Unix())
+	a, err := s.authLookup(s.DB, r, now.Unix())
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		fail(w, 500, "internal")
 		return
@@ -102,6 +118,15 @@ func (s *Server) authStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	if p.name == "agentgrid" {
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		if !s.discover(ctx) {
+			fail(w, 503, "auth_unavailable")
+			return
+		}
+		now = s.Now()
+	}
 	// No pending login needs a server-side plaintext secret. The browser
 	// holds the PKCE verifier in a short-lived HttpOnly cookie.
 	state, verifier := secret(), secret()
@@ -110,7 +135,7 @@ func (s *Server) authStart(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		_, err = s.DB.ExecContext(ctx, `INSERT INTO auth_challenges(state_hash,browser_hash,provider,intent,session_id,expires_at)
-            VALUES(?,?,?,?,?,?)`, digest(state), digest(verifier), p.name, intent, sessionID, now.Add(authFlowLifetime).Unix())
+            VALUES(?,?,?,?,?,?)`, s.Config.authHash(state), digest(verifier), p.name, intent, sessionID, now.Add(authFlowLifetime).Unix())
 	}
 	if err != nil {
 		fail(w, 500, "internal")
@@ -119,11 +144,20 @@ func (s *Server) authStart(w http.ResponseWriter, r *http.Request) {
 	params := url.Values{
 		"client_id": {p.clientID}, "redirect_uri": {p.callback}, "response_type": {"code"},
 		"state": {state}, "code_challenge": {authChallenge(verifier)}, "code_challenge_method": {"S256"},
-		"prompt": {"select_account"},
 	}
-	if p.name == "google" {
+	switch p.name {
+	case "agentgrid":
+		params.Set("scope", "openid")
+		params.Set("nonce", oidcNonce(verifier))
+		if intent == "reauth" {
+			params.Set("prompt", "login")
+		}
+	case "google":
+		params.Set("prompt", "select_account")
 		params.Set("scope", "openid email")
 		params.Set("nonce", authNonce(verifier))
+	case "github":
+		params.Set("prompt", "select_account")
 	}
 	setAuthCookie(w, authFlowCookie, verifier, authFlowLifetime)
 	http.Redirect(w, r, p.authorize+"?"+params.Encode(), http.StatusFound)
@@ -131,17 +165,18 @@ func (s *Server) authStart(w http.ResponseWriter, r *http.Request) {
 
 type authFlow struct {
 	stateHash, intent, sessionID string
+	expiresAt                    int64
 }
 
-func (f authFlow) session(q authQuerier, r *http.Request, now int64) (authSession, bool) {
-	a, err := authLookup(q, r, now)
+func (s *Server) flowSession(f authFlow, q authQuerier, r *http.Request, now int64) (authSession, bool) {
+	a, err := s.authLookup(q, r, now)
 	if f.intent == "login" {
 		return a, errors.Is(err, sql.ErrNoRows) && f.sessionID == ""
 	}
 	return a, err == nil && a.ID == f.sessionID
 }
 
-func (s *Server) authCallback(w http.ResponseWriter, r *http.Request) {
+func (s *authRouter) authCallback(w http.ResponseWriter, r *http.Request) {
 	// Never reflect codes, upstream diagnostics, or arbitrary return URLs.
 	redirect := func(reason string) {
 		path := "/"
@@ -160,17 +195,18 @@ func (s *Server) authCallback(w http.ResponseWriter, r *http.Request) {
 	// Atomically claim even a denial. Keep the row until finalization so
 	// session revocation and unlink can fence an exchange in progress.
 	now := s.Now().Unix()
-	f := authFlow{stateHash: digest(q.Get("state"))}
+	f := authFlow{stateHash: s.Config.authHash(q.Get("state"))}
 	err = s.DB.QueryRowContext(r.Context(), `UPDATE auth_challenges SET consumed=1
         WHERE state_hash=? AND browser_hash=? AND provider=? AND expires_at>? AND consumed=0
-        RETURNING intent,coalesce(session_id,'')`, f.stateHash, digest(verifier), p.name, now).Scan(&f.intent, &f.sessionID)
+        RETURNING intent,coalesce(session_id,''),expires_at`, f.stateHash, digest(verifier), p.name, now).Scan(&f.intent, &f.sessionID, &f.expiresAt)
 	if err != nil {
 		redirect("invalid")
 		return
 	}
 	clearAuthCookie(w, authFlowCookie)
-	a, ok := f.session(s.DB, r, now)
-	if !ok {
+	a, ok := s.flowSession(f, s.DB, r, now)
+	if !ok || (p.name == "agentgrid" && (f.intent != "login" && f.intent != "reauth" ||
+		q.Has("iss") && (len(q["iss"]) != 1 || q.Get("iss") != s.Config.AgentGridIssuer))) {
 		redirect("invalid")
 		return
 	}
@@ -189,13 +225,23 @@ func (s *Server) authCallback(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	subject, ok := s.authSubject(ctx, p, q.Get("code"), verifier)
+	var subject string
+	var authenticated int64
+	if p.name == "agentgrid" {
+		subject, authenticated, ok = s.agentGridSubject(ctx, p, q.Get("code"), verifier, f)
+	} else {
+		subject, ok = s.authSubject(ctx, p, q.Get("code"), verifier)
+		authenticated = s.Now().Unix()
+	}
 	if !ok {
 		redirect("failed")
 		return
 	}
-	token, lifetime, err := s.finishAuth(r, f, p.name, subject)
+	token, lifetime, err := s.finishAuth(r, f, p.name, subject, authenticated)
 	switch {
+	case errors.Is(err, errCloudFull):
+		w.Header().Set("Retry-After", "30")
+		fail(w, 503, "capacity")
 	case errors.Is(err, errIdentityConflict):
 		redirect("conflict")
 	case errors.Is(err, sql.ErrNoRows):
@@ -210,7 +256,7 @@ func (s *Server) authCallback(w http.ResponseWriter, r *http.Request) {
 
 var errIdentityConflict = errors.New("identity conflict")
 
-func (s *Server) finishAuth(r *http.Request, f authFlow, provider, subject string) (string, time.Duration, error) {
+func (s *Server) finishAuth(r *http.Request, f authFlow, provider, subject string, authenticated int64) (string, time.Duration, error) {
 	ctx := r.Context()
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -222,7 +268,7 @@ func (s *Server) finishAuth(r *http.Request, f authFlow, provider, subject strin
 	if err := tx.QueryRowContext(ctx, `DELETE FROM auth_challenges WHERE state_hash=? AND consumed=1 AND expires_at>? RETURNING 1`, f.stateHash, now.Unix()).Scan(&claimed); err != nil {
 		return "", 0, err
 	}
-	a, ok := f.session(tx, r, now.Unix())
+	a, ok := s.flowSession(f, tx, r, now.Unix())
 	if !ok || (f.intent == "link" && !a.fresh(now.Unix())) {
 		return "", 0, sql.ErrNoRows
 	}
@@ -232,10 +278,13 @@ func (s *Server) finishAuth(r *http.Request, f authFlow, provider, subject strin
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", 0, err
 	}
-	authenticated, expires := now.Unix(), now.Add(authLifetime).Unix()
+	expires := now.Add(authLifetime).Unix()
 	switch f.intent {
 	case "login":
 		if errors.Is(err, sql.ErrNoRows) {
+			if s.pressure.storageFull.Load() {
+				return "", 0, errCloudFull
+			}
 			userID = randomID()
 			if _, err := tx.ExecContext(ctx, `INSERT INTO users(id,created_at) VALUES(?,?)`, userID, now.Unix()); err != nil {
 				return "", 0, err
@@ -271,7 +320,7 @@ func (s *Server) finishAuth(r *http.Request, f authFlow, provider, subject strin
 			return "", 0, err
 		}
 	}
-	token, err := newAuthSession(ctx, tx, userID, now.Unix(), expires, authenticated)
+	token, err := s.Config.newAuthSession(ctx, tx, userID, now.Unix(), expires, authenticated)
 	if err != nil {
 		return "", 0, err
 	}
