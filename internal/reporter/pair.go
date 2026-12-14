@@ -73,6 +73,9 @@ func (c *cli) pair(ctx context.Context, s *store, cfg config) error {
 	var confirmed api.ReportConfirmResponse
 	// Never replay a confirmation. A timeout might have consumed the ticket.
 	err = c.post(ctx, cfg.Origin, "confirm", proof, api.ReportConfirm{Ticket: approval.Ticket}, &confirmed)
+	if errors.Is(err, errDeviceLimit) {
+		return errDeviceLimit
+	}
 	if err != nil || !idPattern.MatchString(confirmed.DeviceID) || !validSecret(confirmed.Token) {
 		return errors.New("pairing confirmation uncertain; revoke any new device in Cloud before pairing again")
 	}

@@ -15,10 +15,11 @@ import (
 )
 
 var (
-	errProtocol = errors.New("unexpected Cloud response; check the origin and reporter version")
-	errConnect  = errors.New("could not reach Cloud securely; check the origin, certificate and network")
-	errRevoked  = errors.New("Cloud rejected the device credential; check revocation and pair again")
-	errExpired  = errors.New("pairing expired or already used; start a new pairing")
+	errDeviceLimit = errors.New("workspace owner reached the device limit. Free a slot or check the plan in Cloud, then pair again")
+	errProtocol    = errors.New("unexpected Cloud response; check the origin and reporter version")
+	errConnect     = errors.New("could not reach Cloud securely; check the origin, certificate and network")
+	errRevoked     = errors.New("Cloud rejected the device credential; check revocation and pair again")
+	errExpired     = errors.New("pairing expired or already used; start a new pairing")
 )
 
 type failure struct {
@@ -127,6 +128,15 @@ func (c *cli) post(ctx context.Context, origin, endpoint, bearer string, payload
 		}
 		return errExpired
 	case http.StatusConflict:
+		if endpoint == "confirm" {
+			var reply struct {
+				Error string `json:"error"`
+			}
+			b, err := io.ReadAll(io.LimitReader(resp.Body, 257))
+			if err == nil && len(b) <= 256 && strictObject(b, &reply) && reply.Error == "device_limit" {
+				return errDeviceLimit
+			}
+		}
 		if endpoint != "heartbeat" {
 			return errExpired
 		}
