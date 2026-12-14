@@ -58,14 +58,30 @@ const (
 )
 
 func (s *Server) authRoutes(m *http.ServeMux) {
-	m.HandleFunc("GET /auth/{provider}/start", s.authStart)
-	m.HandleFunc("GET /auth/{provider}/callback", s.authCallback)
+	login := &authRouter{Server: s}
+	m.HandleFunc("GET /api/auth/providers", s.authProviders)
+	m.HandleFunc("GET /auth/{provider}/start", login.authStart)
+	m.HandleFunc("GET /auth/{provider}/callback", login.authCallback)
 	m.HandleFunc("POST /api/logout", s.authLogout)
 	m.HandleFunc("GET /api/account", s.authAccount)
 	m.HandleFunc("DELETE /api/sessions/{id}", s.authRevoke)
-	m.HandleFunc("DELETE /api/identities/{provider}", s.authUnlink)
-	m.HandleFunc("POST /api/recovery/codes", s.authCodes)
-	m.HandleFunc("POST /api/recovery", s.authRecover)
+	if !s.Config.agentGridMode() {
+		m.HandleFunc("DELETE /api/identities/{provider}", s.authUnlink)
+		m.HandleFunc("POST /api/recovery/codes", s.authCodes)
+		m.HandleFunc("POST /api/recovery", s.authRecover)
+	}
+}
+
+func (s *Server) authProviders(w http.ResponseWriter, r *http.Request) {
+	if !s.Config.validLogin() {
+		fail(w, 503, "auth_unavailable")
+		return
+	}
+	providers := []string{"google", "github"}
+	if s.Config.agentGridMode() {
+		providers = []string{"agentgrid"}
+	}
+	send(w, 200, map[string][]string{"providers": providers})
 }
 
 // Lax lets the provider's top-level GET callback present the initiating
@@ -97,41 +113,74 @@ type authSession struct {
 }
 
 func (a authSession) fresh(now int64) bool {
-	return now >= a.authenticatedAt && now-a.authenticatedAt < int64(authFreshness/time.Second) && now < a.ExpiresAt
+	return a.authenticatedAt > 0 && now >= a.authenticatedAt && now-a.authenticatedAt < int64(authFreshness/time.Second) && now < a.ExpiresAt
 }
 
 type authQuerier interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
+// Bind both sessions and challenges to this deployment without changing
+// the control schema. Direct-mode hashes retain their original format.
+func (c Config) authPrefix() string {
+	if !c.agentGridMode() {
+		return ""
+	}
+	return "agentgrid:" + digest(c.Origin+"\x00"+c.AgentGridIssuer+"\x00"+c.AgentGridClientID) + ":"
+}
+
+func (c Config) authHash(value string) string {
+	return c.authPrefix() + digest(value)
+}
+
+type authPrefixKey struct{}
+
+// The GitHub App also reads the session in its own transactions.
+func (s *Server) bindAuthRequest(r *http.Request) *http.Request {
+	prefix := s.Config.authPrefix()
+	if bound, _ := r.Context().Value(authPrefixKey{}).(string); bound == prefix {
+		return r
+	}
+	return r.WithContext(context.WithValue(r.Context(), authPrefixKey{}, prefix))
+}
+
+func (s *Server) authLookup(q authQuerier, r *http.Request, now int64) (authSession, error) {
+	return authLookup(q, s.bindAuthRequest(r), now)
+}
+
 func authLookup(q authQuerier, r *http.Request, now int64) (a authSession, err error) {
+	prefix, _ := r.Context().Value(authPrefixKey{}).(string)
 	token := authCookieValue(r, authCookie)
 	if token == "" {
 		return a, sql.ErrNoRows
 	}
 	err = q.QueryRowContext(r.Context(), `SELECT id,user_id,created_at,expires_at,authenticated_at FROM sessions
-        WHERE token_hash=? AND expires_at>?`, digest(token), now).
+        WHERE token_hash=? AND expires_at>? AND created_at<=?`, prefix+digest(token), now, now).
 		Scan(&a.ID, &a.userID, &a.CreatedAt, &a.ExpiresAt, &a.authenticatedAt)
 	return a, err
 }
 
 func (s *Server) user(r *http.Request) (string, bool) {
-	a, err := authLookup(s.DB, r, s.Now().Unix())
+	a, err := s.authLookup(s.DB, r, s.Now().Unix())
 	return a.userID, err == nil
 }
 
 func (s *Server) fresh(r *http.Request) bool {
 	now := s.Now().Unix()
-	a, err := authLookup(s.DB, r, now)
+	a, err := s.authLookup(s.DB, r, now)
 	return err == nil && a.fresh(now)
 }
 
 // The public session ID is only a revocation handle. The independent bearer
 // value goes to the browser after commit, and never into a JSON response.
 func newAuthSession(ctx context.Context, tx *sql.Tx, userID string, now, expires, authenticated int64) (string, error) {
+	return Config{}.newAuthSession(ctx, tx, userID, now, expires, authenticated)
+}
+
+func (c Config) newAuthSession(ctx context.Context, tx *sql.Tx, userID string, now, expires, authenticated int64) (string, error) {
 	token := secret()
 	_, err := tx.ExecContext(ctx, `INSERT INTO sessions(id,user_id,token_hash,created_at,expires_at,authenticated_at)
-        VALUES(?,?,?,?,?,?)`, randomID(), userID, digest(token), now, expires, authenticated)
+        VALUES(?,?,?,?,?,?)`, randomID(), userID, c.authHash(token), now, expires, authenticated)
 	return token, err
 }
 
@@ -145,7 +194,7 @@ func (s *Server) authTransaction(w http.ResponseWriter, r *http.Request, require
 	}
 	defer tx.Rollback()
 	now := s.Now().Unix()
-	a, err := authLookup(tx, r, now)
+	a, err := s.authLookup(tx, r, now)
 	if errors.Is(err, sql.ErrNoRows) {
 		fail(w, 401, "unauthorized")
 		return false
