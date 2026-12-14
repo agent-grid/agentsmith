@@ -1,6 +1,6 @@
-# GitHub Actions in Agent Smith Cloud
+# GitHub Actions in AgentSmith Cloud
 
-Cloud uses a dedicated GitHub App to read jobs from selected repositories. The GitHub sign-in client and the private Agent Smith server have separate credentials. Signing in to Cloud grants no repository access.
+Cloud uses a dedicated GitHub App to read jobs from selected repositories. The GitHub sign-in client and the private AgentSmith server have separate credentials. Signing in to Cloud grants no repository access.
 
 ## Register the App
 

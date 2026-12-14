@@ -1,7 +1,7 @@
-# Install the verified Agent Smith Cloud reporter
+# Install the verified AgentSmith Cloud reporter
 
-Use this path for a personal device or a CI machine that reports to Agent Smith
-Cloud. It installs the standalone Agent Smith binary in a separate directory for
+Use this path for a personal device or a CI machine that reports to
+AgentSmith Cloud. It installs the standalone AgentSmith binary in a separate directory for
 the current user. It leaves PATH, services, existing agents and runners alone.
 Pairing and reporting are separate commands.
 

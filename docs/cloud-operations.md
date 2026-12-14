@@ -1,4 +1,4 @@
-# Operating Agent Smith Cloud
+# Operating AgentSmith Cloud
 
 Run one `agentsmith cloud serve --config /etc/agentsmith-cloud/config.json`
 process on Linux. This service has its own database, login and device reporting

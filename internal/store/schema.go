@@ -431,4 +431,8 @@ ALTER TABLE runners ADD COLUMN exposed TEXT NOT NULL DEFAULT '';
 ALTER TABLE machines ADD COLUMN admission_closed TEXT NOT NULL DEFAULT '';
 ALTER TABLE machines ADD COLUMN degraded_json TEXT NOT NULL DEFAULT '[]';
 `,
+	// v20: MCP operate grants. Existing read tokens have no grants.
+	`
+ALTER TABLE api_tokens ADD COLUMN tools TEXT NOT NULL DEFAULT '[]';
+`,
 }

@@ -54,7 +54,7 @@ process.exit(0);`)
 		"Waited 6m 00s: the runners that can take it were busy (approximate, from machine samples).",
 		"Ran on GitHub-hosted: its labels match no fleet runner.",
 		"Ran on an observed runner ci-old on mac-1.",
-		"Not picked up by a runner Agent Smith can see.",
+		"Not picked up by a runner AgentSmith can see.",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

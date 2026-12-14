@@ -146,7 +146,7 @@ func (s *Server) discoverRepos(ctx context.Context) api.GitHubRepoList {
 	s.gh.extraPerms = map[string][]string{c.ConnectionID: out.ExtraPermissions}
 	s.gh.permMu.Unlock()
 	if len(out.ExtraPermissions) > 0 {
-		s.Log.Warn("the GitHub App can do more than Agent Smith needs", "permissions", strings.Join(out.ExtraPermissions, ","))
+		s.Log.Warn("the GitHub App can do more than AgentSmith needs", "permissions", strings.Join(out.ExtraPermissions, ","))
 	}
 	seen := map[int64]bool{}
 	suspended := 0

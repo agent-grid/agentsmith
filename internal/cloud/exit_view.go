@@ -27,7 +27,7 @@ var historyTemplate = template.Must(template.New("history").Funcs(template.FuncM
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Agent Smith · Offline history</title>
+<title>AgentSmith Cloud · Offline history</title>
 <style>
 body{margin:0 auto;padding:2rem 4%;max-width:78rem;font:1rem/1.5 system-ui,sans-serif;color:#172c38;background:#f6f8fa}
 header{border-top:4px solid #126854;padding-top:1rem}
@@ -45,7 +45,7 @@ tr:nth-child(even){background:#f6f8fa}
 </style>
 </head>
 <body>
-<header><strong>Agent Smith · Offline history</strong>
+<header><strong>AgentSmith Cloud · Offline history</strong>
 <h1><bdi>{{.Workspace}}</bdi></h1>
 <p>Exported {{utc .ExportedAt}} UTC · {{len .Devices}} devices · {{len .Repos}} repositories · {{len .Jobs}} jobs</p>
 <p>This snapshot does not update. All times are UTC. A dash (—) means unavailable.</p>

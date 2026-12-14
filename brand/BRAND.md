@@ -6,7 +6,7 @@ One shape: a black slab whose top edge dips toward the nose like a stern brow, w
 The big lockup is the same object, scaled: each lens is stretched to hold one word, and AGENT and SMITH are knocked out of the slab, so the name wears the shades.
 
 ### The three references
-- **Blacksmith (the joke).** Agent Smith is the open-source Blacksmith you run on your own hardware. The only factual claim we make about them is that Blacksmith bills by the minute. Keep it witty and never mean, and never use their marks, colours or forge imagery.
+- **Hosted CI (the comparison).** Agent Smith is CI on hardware you already own. The comparison is with per-minute hosted CI in general: don't name the hosted-CI providers we compare with (GitHub Actions, the platform we run on, is fine), and the only claim we make is that hosted CI bills by the minute. Keep it witty and never mean, and never use another brand's marks, colours or imagery.
 - **AgentGrid (the lineage).** "Agent" comes from AgentGrid, the agent tool Agent Smith grew out of. Say so in the README hero and the About text.
 - **The Matrix (the nod).** The shades do this work alone. No film stills, logos, typefaces, green code rain or quotes, and no "Matrix" in the repo description or metadata.
 
@@ -89,10 +89,10 @@ Always pair the tagline with the plain product line: **Run GitHub Actions on you
 Repo description (no film wording): *Open-source CI on your own hardware: supervise GitHub Actions self-hosted runners from one fleet dashboard. Classified compute, declassified costs.*
 
 ## Voice
-Dry, clipped and need-to-know, like a dossier with jokes in the margins. Say the plain fact first and put the wit second. Never let a joke hide an error. Punch at the per-minute meter, not at people. The one Blacksmith fact we use is that they bill by the minute.
+Dry, clipped and need-to-know, like a dossier with jokes in the margins. Say the plain fact first and put the wit second. Never let a joke hide an error. Punch at the per-minute meter, not at people. The one fact we use about hosted CI is that it bills by the minute.
 
 **README**
-- Agent Smith is the open-source Blacksmith: Blacksmith bills by the minute; Agent Smith bills you [REDACTED]. It is zero.
+- Hosted CI bills by the minute; Agent Smith bills you [REDACTED]. It is zero.
 - Grown out of AgentGrid for teams whose agents merge a hundred PRs a day, and whose invoices noticed.
 - One binary. Your Mac minis. Your VPS boxes. No meter running.
 
@@ -113,7 +113,7 @@ Dry, clipped and need-to-know, like a dossier with jokes in the margins. Say the
 - [ ] No real usernames or home paths: use `/home/runner`.
 - [ ] Repos are placeholders such as `acme/web`.
 - [ ] No tokens or secrets, even fake-looking ones beyond `asa_TESTTOKEN`.
-- [ ] The only Blacksmith claim is per-minute billing. No Blacksmith marks, colours, anvils, hammers or forge imagery.
+- [ ] No hosted-CI provider names in copy; the only hosted-CI claim is per-minute billing. No other brand's marks, colours or imagery.
 - [ ] No Matrix stills, logos, typefaces, green code rain, actor likeness or quotes, and no "Matrix" in repo metadata.
 - [ ] Fonts are OFL (Bricolage Grotesque, IBM Plex Sans, IBM Plex Mono), and lockup lettering is outlined.
 - [ ] SVGs validate with `xmllint --noout` and contain no raster images, embedded fonts or filters.

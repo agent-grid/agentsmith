@@ -15,6 +15,7 @@ const (
 	CallBurst        = 20              // the bucket's size
 	InflightPerToken = 4
 	InflightTotal    = 16
+	WritesPerHour    = 10
 	// HeavyTotal caps analytics tools (benchmarks, capacity, flaky jobs,
 	// queue times) across all tokens: they scan many rows.
 	HeavyTotal = 4
@@ -27,6 +28,7 @@ type Limits struct {
 	fails    map[string]*failState
 	buckets  map[string]*bucket
 	inflight map[string]int
+	writes   map[string]*writeState
 	total    int
 	heavy    chan struct{}
 }
@@ -34,6 +36,11 @@ type Limits struct {
 type failState struct {
 	at           []time.Time // failures in the window, oldest first
 	blockedUntil time.Time
+}
+
+type writeState struct {
+	at   []time.Time
+	busy bool
 }
 
 type bucket struct {
@@ -47,6 +54,7 @@ func NewLimits() *Limits {
 		fails:    map[string]*failState{},
 		buckets:  map[string]*bucket{},
 		inflight: map[string]int{},
+		writes:   map[string]*writeState{},
 		heavy:    make(chan struct{}, HeavyTotal),
 	}
 }
@@ -173,6 +181,40 @@ func (l *Limits) AcquireHeavy() (release func(), ok bool) {
 	}
 }
 
+// AcquireWrite reserves the token's only write slot and charges one call
+// against its rolling hourly limit. Refusals do not consume the budget.
+func (l *Limits) AcquireWrite(tokenID string, now time.Time) (release func(), retry time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	st := l.writes[tokenID]
+	if st == nil {
+		st = &writeState{}
+		l.writes[tokenID] = st
+	}
+	if st.busy {
+		return nil, time.Minute
+	}
+	if n := len(st.at); n > 0 && now.Before(st.at[n-1]) {
+		now = st.at[n-1]
+	}
+	for len(st.at) > 0 && now.Sub(st.at[0]) >= time.Hour {
+		st.at = st.at[1:]
+	}
+	if len(st.at) >= WritesPerHour {
+		return nil, st.at[0].Add(time.Hour).Sub(now)
+	}
+	st.at = append(st.at, now)
+	st.busy = true
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			st.busy = false
+		})
+	}, 0
+}
+
 // Sweep forgets idle state (called by the server's janitor).
 func (l *Limits) Sweep(now time.Time) {
 	l.mu.Lock()
@@ -183,6 +225,11 @@ func (l *Limits) Sweep(now time.Time) {
 	for k, b := range l.buckets {
 		if now.Sub(b.at) > time.Minute {
 			delete(l.buckets, k)
+		}
+	}
+	for k, st := range l.writes {
+		if !st.busy && now.Sub(st.at[len(st.at)-1]) >= time.Hour {
+			delete(l.writes, k)
 		}
 	}
 }

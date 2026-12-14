@@ -1,4 +1,4 @@
-# Report a device to Agent Smith Cloud
+# Report a device to AgentSmith Cloud
 
 Use `agentsmith report` to share a device's resource use with one workspace.
 Start with **personal** for a laptop or desktop. Choose **ci** to include
@@ -11,26 +11,14 @@ requests. It accepts no commands, starts no listener and never manages runners.
    channel. Replace `https://example.com` below. Omit any trailing slash or path.
    Open this address yourself in a browser and sign in as a workspace owner,
    or arrange for an owner to approve the pairing while you compare the details.
-2. From the [Agent Smith releases](https://github.com/agent-grid/agentsmith/releases),
-   pick a specific version with `report` support. Download the binary for your
-   OS and CPU and the same release's `checksums.txt`. Use `amd64` for x64 and
-   `arm64` for ARM64. Verify the exact file **before** running it. Examples for
-   three different downloads follow.
-
-   | System | Compute the SHA-256 digest |
-   | --- | --- |
-   | Linux | `sha256sum agentsmith-linux-amd64` |
-   | macOS | `shasum -a 256 agentsmith-darwin-arm64` |
-   | Windows PowerShell | `Get-FileHash -Algorithm SHA256 .\agentsmith-windows-amd64.exe` |
-
-   Compare every digit with the entry for that filename. Stop on a mismatch,
-   missing entry or duplicate. Trust the release source independently of
-   the dashboard. A checksum from the same download source alone cannot
-   authenticate that source.
-3. Keep the verified binary as `agentsmith` (Windows `agentsmith.exe`) in
-   a stable directory only you or trusted administrators can change. Make
-   it executable on Unix. The examples assume it is on your trusted command
-   path. Run `agentsmith report --help` to check the installation.
+2. Follow the [verified installation guide](cloud-install.md) with an exact
+   release tag from a trusted source. The installer verifies the signed
+   attestation for the chosen platform and release. Stop on any error.
+3. Use the verified binary in the installation directory. The examples use
+   `agentsmith` as shorthand for `~/.agentsmith-cloud/agentsmith` on Linux and
+   macOS or `& ~/.agentsmith-cloud/agentsmith.exe` in Windows PowerShell.
+   The installer leaves your command path unchanged. Check the installation
+   with `report --help` before pairing.
 4. Use an ordinary account without elevation. On CI hosts use a dedicated
    reporter account separate from runner and job accounts. Keep its profile,
    executable, command path and startup configuration out of job-writable
@@ -116,7 +104,7 @@ Create the parent directories if needed. Use an absolute executable path.
 
 ```ini
 [Unit]
-Description=Agent Smith Cloud reporter
+Description=AgentSmith Cloud reporter
 
 [Service]
 ExecStart=/opt/agentsmith/bin/agentsmith report run
@@ -168,7 +156,8 @@ and delete only that plist.
 
 ### Windows with Task Scheduler
 
-1. As the paired user, choose **Create Task**. Name it **Agent Smith Report**.
+1. As the paired user, choose **Create Task**. Use the task name
+   `Agent Smith Report` and the description **AgentSmith Cloud reporter**.
    Select **Run only when user is logged on**. Leave **Run with highest
    privileges** unchecked.
 2. Add an **At log on** trigger for that specific account. For the action,
@@ -178,7 +167,7 @@ and delete only that plist.
    a new instance**. Review battery conditions on a laptop. Save, choose
    **Run**, and verify a recent observation on the dashboard.
 
-To remove it, disable, end and delete only **Agent Smith Report**.
+To remove it, disable, end and delete only `Agent Smith Report`.
 
 ## Disconnect, change selections or switch workspaces
 
@@ -197,4 +186,4 @@ log or support bundle. The empty lock file can remain after forgetting.
 If storage checks fail, stop the reporter and check ownership, permissions,
 links and local filesystem support. Revoke the device before recovering
 damaged state. The reporter never imports or modifies a self-hosted
-Agent Smith installation.
+AgentSmith installation.

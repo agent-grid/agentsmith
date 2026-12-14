@@ -307,7 +307,7 @@ function jobsPanel(m, win) {
 export function view(ctx, m) {
   const main = ctx.main;
   const win = m.window || ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS);
-  document.title = `${m.display_name} · Agent Smith`;
+  document.title = `${m.display_name} · AgentSmith`;
   for (const el of header(ctx, m, win)) main.appendChild(el);
   const drainLine = drainBox(m);
   if (drainLine) main.appendChild(drainLine);
@@ -377,7 +377,7 @@ function renameDialog(ctx, m) {
       if (ctx.data) ctx.data.display_name = shown;
       const h1 = ctx.main.querySelector('[data-crumb-current]');
       if (h1) h1.textContent = shown;
-      document.title = `${shown} · Agent Smith`;
+      document.title = `${shown} · AgentSmith`;
       d.close();
     } catch (err) {
       msg.className = 'msg err'; msg.textContent = err.message;

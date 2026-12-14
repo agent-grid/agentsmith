@@ -23,7 +23,7 @@ const SECTIONS = [
       tip: [
         'The agent only makes outbound calls: heartbeats to the server. It has no listening port.',
         'Job data never comes from agents: the server polls GitHub, then matches jobs to machines.',
-        'Runners talk to GitHub themselves; Agent Smith is never in the job path.',
+        'Runners talk to GitHub themselves; AgentSmith is never in the job path.',
       ],
     },
   ]],
@@ -112,7 +112,7 @@ const SECTIONS = [
       caption: 'Who holds which credential, and what each one can reach.',
       tip: [
         'Agent account = runner account = one trust domain: a job there can rewrite agent.json.',
-        'From Agent Smith itself, a job gains at most forged heartbeats for its own machine.',
+        'From AgentSmith itself, a job gains at most forged heartbeats for its own machine.',
         'Never attach runners to public repos that run workflows on fork PRs.',
       ],
     },

@@ -47,7 +47,8 @@ const (
 
 func (s *Server) mcpAttentionTool() mcp.Tool {
 	return mcp.Tool{
-		Name: "what_needs_attention", Title: "What needs attention", Heavy: true,
+		Access: mcp.ReadTool,
+		Name:   "what_needs_attention", Title: "What needs attention", Heavy: true,
 		Description: "A ranked list of problems that are true now: offline machines, failing runners, rising queues, high load, agents behind, full disks, a stale GitHub sync and exposed observed Windows runners. " +
 			"Each item has a stable id, a severity, the subject, the numbers and the next tool to call. Poll at most once a minute; ok is true when the list is empty.",
 		InputSchema: mcp.Obj(nil), OutputSchema: mcp.AttentionSchema,

@@ -60,6 +60,7 @@ func TestHistoryOffline(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
+		"<title>AgentSmith Cloud · Offline history</title>",
 		"default-src 'none'", "Build &amp; &lt;script&gt;alert(1)&lt;/script&gt;",
 		"2023-11-14 22:13:20 UTC", "build-1", "CPU 0.0%", "Memory 12.5%", "Disk —",
 		"Busy runners 1 of 2", "Metric samples (2)", "100.0%", "31.5%", "build-2",

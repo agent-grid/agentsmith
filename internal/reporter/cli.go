@@ -1,4 +1,4 @@
-// Package reporter implements the outbound-only Agent Smith Cloud client.
+// Package reporter implements the outbound-only AgentSmith Cloud client.
 // It does not load, enroll or change a self-hosted agent or runner.
 package reporter
 

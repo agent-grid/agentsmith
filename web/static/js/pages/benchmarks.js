@@ -3,7 +3,7 @@
 // image or other hosted label set, one per unmanaged self-hosted runner,
 // marked External. Median duration side by side.
 // The picker sits above the matrix; the comparison method, 90th percentile,
-// median queue time and run counts sit behind InfoTips.
+// and median queue time sit behind InfoTips.
 import { h, fmtDur, fmtPct, fmtNum, isNum, osLabel } from '../dom.js';
 import { api } from '../api.js';
 import * as ui from '../ui.js';
@@ -15,7 +15,7 @@ import { osIcon } from '../icons/platform.js';
 export const refreshMs = 30000;
 export const title = () => 'Benchmarks';
 
-// A machine needs this many successful runs of a job for a cell.
+// A machine needs this many successful timed runs of a job for a median.
 const MIN_RUNS = 3;
 const WINDOW_WORDS = { '1h': 'last hour', '24h': 'last 24h', '7d': 'last 7 days', '14d': 'last 14 days', '30d': 'last 30 days' };
 
@@ -41,8 +41,9 @@ export async function load(ctx) {
       replaceCurrent(ctx.nav, history.state, qs ? `${base}?${qs}` : base);
     }
   }
-  const out = await api.benchmarks(repo, workflow, ui.windowOf(ctx, '7d'), sel.repos);
-  return { ...out, sel };
+  const scheduled = ctx.query.get('scheduled') === '1';
+  const out = await api.benchmarks(repo, workflow, ui.windowOf(ctx, '7d'), sel.repos, scheduled);
+  return { ...out, sel, scheduled };
 }
 
 function pageTitle() {
@@ -50,10 +51,10 @@ function pageTitle() {
     h('h1', null, 'Benchmarks'),
     h('span', { class: 'tag' }, 'Successful runs'),
     kit.infoTip([
-      'Each cell is the median duration of one job on one fleet machine or one external runner. Its details hold the 90th percentile, run count and median queue time.',
-      'External columns ran outside the fleet: one per GitHub-hosted image (its runs-on labels, such as ubuntu-latest), one per other hosted service image, and one per self-hosted runner Agent Smith sees but does not manage.',
+      'Each cell counts successful runs with a recorded duration for one job on one runner. Its details include the 90th percentile and median queue time.',
+      'External columns ran outside the fleet: one per GitHub-hosted image (its runs-on labels, such as ubuntu-latest), one per other hosted service image, and one per self-hosted runner AgentSmith sees but does not manage.',
       `Self-hosted runners that get a new name for every job rarely reach ${MIN_RUNS} runs each, so they don't show. A provider rule in Settings groups them into one column.`,
-      `Duration counts successful runs only, and a column needs at least ${MIN_RUNS} of them for a cell. Queue time counts every run.`,
+      `Medians and speed comparisons need at least ${MIN_RUNS} successful timed runs. Median queue time includes all outcomes.`,
       'Runs differ in commit and cache state, so compare medians over many runs, not single jobs.',
     ], { label: 'How runners are compared', key: 'bench:method' }));
 }
@@ -72,18 +73,34 @@ function widerAction(ctx, win, fallback) {
   return w ? { label: `View ${WINDOW_LABEL[w] || w}`, onClick: () => ctx.setQuery({ window: w }) } : fallback;
 }
 
+function eventFilter(ctx, scheduled) {
+  const button = (only, label) => h('button', {
+    type: 'button', class: scheduled === only ? 'on' : null, 'aria-pressed': String(scheduled === only),
+    'data-key': only ? 'bench:scheduled' : 'bench:all', onclick: () => ctx.setQuery({ scheduled: only ? '1' : null }),
+  }, label);
+  return h('div', { class: 'bench-events' },
+    h('div', { class: 'seg', role: 'group', 'aria-label': 'Workflow trigger' },
+      button(false, 'All runs'), button(true, 'Scheduled runs only')),
+    kit.infoTip('This filter keeps only jobs triggered by a GitHub schedule. For example, it separates full scheduled Storybook sweeps from faster pushes that check only changed stories.',
+      { label: 'About scheduled runs', key: 'bench:trigger' }));
+}
+
 function picker(ctx, b, options, win) {
+  const cur = options.find(o => o.repo === b.repo && o.workflow === b.workflow);
+  const pick = [b.repo, b.workflow].filter(Boolean).join(' · ');
   const key = o => `${o.repo}\u0000${o.workflow}`;
-  const sel = h('select', { id: 'bench-pick' },
+  const sel = h('select', { id: 'bench-pick', disabled: !options.length },
+    !cur && pick ? h('option', { selected: true, disabled: true }, `${pick} (no results)`) : null,
     options.map(o => h('option', { value: key(o), selected: o.repo === b.repo && o.workflow === b.workflow }, `${o.repo} · ${o.workflow}`)));
   sel.addEventListener('change', () => {
     const [repo, workflow] = sel.value.split('\u0000');
     ctx.setQuery({ repo, workflow });
   });
-  const cur = options.find(o => o.repo === b.repo && o.workflow === b.workflow);
+  const showPick = options.length || pick;
   return h('div', { class: 'bench-pick' },
-    h('label', { for: 'bench-pick', class: 'muted small' }, 'Repository / workflow'),
-    sel,
+    showPick ? h('label', { for: 'bench-pick', class: 'muted small' }, 'Repository / workflow') : null,
+    showPick ? sel : null,
+    eventFilter(ctx, b.scheduled),
     cur ? h('span', { class: 'muted small' }, h('span', { class: 'mono' }, fmtNum(cur.jobs)), ` jobs in the ${WINDOW_WORDS[win] || win}`) : null,
     cur ? kit.infoTip('Jobs of this workflow on the fleet and on external runners, any result except skipped jobs and re-run copies (finished jobs GitHub copied into a re-run). Durations use successful runs only.', { label: 'About the job count', key: 'bench:count' }) : null);
 }
@@ -98,13 +115,14 @@ function slower(r, c) {
 
 function cell(r, m, edge) {
   const c = (r.cells || {})[m.id];
-  if (!c) return h('td', { class: ['num', 'bench-none', edge] }, h('span', { class: 'faint small' }, `<${MIN_RUNS} runs`));
+  const n = c?.n ?? r.under_threshold?.[m.id] ?? 0;
+  const count = h('div', { class: 'muted small' }, `${fmtNum(n)} ${n === 1 ? 'run' : 'runs'}`);
+  if (!c) return h('td', { class: ['num', 'bench-none', edge] }, count);
   const fastest = r.fastest === m.id;
   const badge = fastest
     ? h('span', { class: 'bench-badge fast' }, 'Fastest')
     : slower(r, c) === null ? null : h('span', { class: 'bench-badge' }, slower(r, c));
   const tip = kit.infoTip(kit.tipFacts([
-    ['Runs', String(c.n)],
     ['Median', fmtDur(c.p50_s)],
     ['90th percentile', fmtDur(c.p90_s)],
     ['Median queue', isNum(c.queue_p50_s) ? fmtDur(c.queue_p50_s) : kit.dash()],
@@ -113,7 +131,7 @@ function cell(r, m, edge) {
   ]), { label: `${r.job} on ${columnName(m)}: details`, key: `bench:${r.job}:${m.id}` });
   return h('td', { class: ['num', fastest ? 'fastest' : null, edge] },
     h('span', { class: 'bench-cell' }, h('span', { class: 'bench-p50' }, fmtDur(c.p50_s)),
-      badge, tip));
+      badge, tip), count);
 }
 
 const external = m => !!m.provider && m.provider !== 'fleet';
@@ -147,6 +165,7 @@ export function view(ctx, b) {
   if (filtered) main.appendChild(filtered);
 
   const options = b.options || [];
+  main.appendChild(picker(ctx, b, options, win));
   if (!options.length) {
     main.appendChild(h('section', { class: 'panel' }, kit.emptyState({
       text: `Need ${MIN_RUNS} successful runs per machine or external runner.`,
@@ -154,8 +173,6 @@ export function view(ctx, b) {
     })));
     return;
   }
-
-  main.appendChild(picker(ctx, b, options, win));
 
   const machines = b.machines || [];
   const rows = b.rows || [];

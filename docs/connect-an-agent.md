@@ -2,7 +2,7 @@
 
 Let an AI agent (Claude Code, Codex, an AgentGrid lead or worker) read your fleet over [MCP](https://modelcontextprotocol.io), read only, with its own token.
 
-- **Read only.** An agent can look at the fleet. It can never drain, revoke, rename or change anything.
+- **Read only.** The current MCP tools let an agent look at the fleet.
 - **Its own token.** An **API token** (`ask_…`), separate from your admin password and the machines' credentials.
 
 Examples use `https://dash.example.com`. Use your dashboard's address as it appears in your browser.
@@ -44,6 +44,21 @@ No browser on the dashboard host? This prints the token once, on stdout:
 ```sh
 agentsmith server api-token create --name claude-laptop --expires 90d
 ```
+
+### Operate token setup
+
+Read tokens remain the default. The operate access controls can store grants for future tools. The current MCP catalog still offers read tools only, including to an operate token.
+
+On the dashboard host, the account that owns the data directory can opt in and create an operate token:
+
+```sh
+agentsmith server mcp-operate on
+agentsmith server api-token create --name fleet-agent --scope operate --tools drain_machine --expires 7d
+```
+
+Select the tool names explicitly. Operate tokens expire in 7 days by default, with a 30-day option. The host commands use direct access to the dashboard database. API requests from the browser still need an admin password confirmation to change the opt-in or create a token.
+
+Run `agentsmith server mcp-operate off` to turn off operate access for every existing token on its next request. Those tokens retain read access until they expire or are revoked. Turning operate back on restores their original grants. Resetting the admin password revokes every API token.
 
 ## 📦&nbsp;2. Save the token where the agent runs
 
@@ -146,7 +161,7 @@ Repo, branch, workflow, job, runner and machine names come from GitHub and your 
 - marks jobs from a fork's pull request with `fork_pr`,
 - tells the agent to treat these names as data.
 
-Agent Smith's tools cannot change anything, so misleading text cannot act through them. An agent that also has a shell or other tools may still be misled by what it reads. Give an agent that watches the fleet only the tools it needs.
+AgentSmith's tools cannot change anything, so misleading text cannot act through them. An agent that also has a shell or other tools may still be misled by what it reads. Give an agent that watches the fleet only the tools it needs.
 
 ## 🚦&nbsp;Limits
 

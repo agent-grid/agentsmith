@@ -866,6 +866,13 @@ type GitHubStatus struct {
 	PauseReason string `json:"pause_reason,omitempty"`
 }
 
+// GitHubSync is the Settings view of GitHubStatus. RetryPending includes
+// both a queued manual retry and the cycle servicing it.
+type GitHubSync struct {
+	GitHubStatus
+	RetryPending bool `json:"retry_pending,omitempty"`
+}
+
 // GitHubStatus.PauseReason values.
 const (
 	// GitHubPauseReserve: GitHub's own count of requests left for the
@@ -1258,9 +1265,10 @@ type BenchOption struct {
 }
 
 type BenchmarkRow struct {
-	Job     string                   `json:"job"`
-	Cells   map[string]BenchmarkCell `json:"cells"`             // keyed by machine id; machines with n < 3 are absent
-	Fastest string                   `json:"fastest,omitempty"` // machine id with the lowest p50
+	Job            string                   `json:"job"`
+	Cells          map[string]BenchmarkCell `json:"cells"`                     // keyed by machine id; machines with n < 3 are absent
+	UnderThreshold map[string]int           `json:"under_threshold,omitempty"` // 1 or 2 timed successes; absent from both maps means 0
+	Fastest        string                   `json:"fastest,omitempty"`         // machine id with the lowest p50
 }
 
 type BenchmarkCell struct {
@@ -1448,6 +1456,7 @@ type Settings struct {
 	MergesPerDayTarget float64           `json:"merges_per_day_target"` // 0 = use observed
 	GitHubTokenSet     bool              `json:"github_token_set"`      // read-only
 	ProvisionTokenSet  bool              `json:"provision_token_set"`   // read-only; optional second token used only to register runners
+	MCPOperate         bool              `json:"mcp_operate"`           // read-only in the general Settings API
 	PublicURL          string            `json:"public_url"`            // read-only
 	GitHubApp          *GitHubConnection `json:"github_app,omitempty"`  // read-only; the app connection and effective sources
 	ProviderRules      []ProviderRule    `json:"provider_rules"`        // user-defined, checked before the maintained mapping
@@ -1535,7 +1544,8 @@ type JoinCode struct {
 type APIToken struct {
 	ID         string     `json:"id"` // "tk_…"
 	Name       string     `json:"name"`
-	Scope      string     `json:"scope"` // "read"
+	Scope      string     `json:"scope"`           // "read" or "operate"
+	Tools      []string   `json:"tools,omitempty"` // explicitly granted operate tools
 	CreatedAt  time.Time  `json:"created_at"`
 	ExpiresAt  time.Time  `json:"expires_at"`
 	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
@@ -1551,14 +1561,21 @@ const (
 	APITokenRevoked = "revoked"
 )
 
-// APITokenCreate is POST /api/ui/api-tokens. ExpiresDays is 30, 90 or 365
-// (0 means 90); there is no "never". Password is the admin password, checked
-// again under the login limit.
+// MCPOperateUpdate is PUT /api/ui/settings/mcp-operate.
+type MCPOperateUpdate struct {
+	Enabled  *bool  `json:"mcp_operate"`
+	Password string `json:"password"`
+}
+
+// APITokenCreate is POST /api/ui/api-tokens. Read tokens expire in 30, 90
+// (default) or 365 days. Operate tokens expire in 7 (default) or 30 days.
+// Password is checked again under the login limit.
 type APITokenCreate struct {
-	Name        string `json:"name"`
-	Scope       string `json:"scope,omitempty"` // "read"; anything else is 400
-	ExpiresDays int    `json:"expires_days,omitempty"`
-	Password    string `json:"password"`
+	Name        string   `json:"name"`
+	Scope       string   `json:"scope,omitempty"` // defaults to "read"
+	Tools       []string `json:"tools,omitempty"`
+	ExpiresDays int      `json:"expires_days,omitempty"`
+	Password    string   `json:"password"`
 }
 
 // APITokenCreated is shown once, with Cache-Control: no-store.

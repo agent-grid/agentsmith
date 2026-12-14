@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="brand/hero.svg" alt="Agent Smith: classified compute, declassified costs" width="880">
+  <img src="brand/hero.svg" alt="AgentSmith: classified compute, declassified costs" width="880">
 </p>
 
 <p align="center">
@@ -14,7 +14,7 @@
 
 <p align="center"><strong>Run GitHub Actions on your own hardware.</strong></p>
 
-<p align="center">Hosted CI bills by the minute. Agent Smith is free: you already own the hardware.</p>
+<p align="center">Hosted CI bills by the minute. AgentSmith is free: you already own the hardware.</p>
 
 > **Status: v0, early.** It works on a real fleet. Expect rough edges, and changes to flags and the API between releases. Bug reports are welcome.
 
@@ -53,7 +53,7 @@ A runner is GitHub's program that picks up your CI jobs and runs them.
 ## 🎥 Demo Video
 
 <p align="center">
-  <a href="https://youtu.be/e0W4xRaoQG8" aria-label="▶ Watch the demo (5 min)"><img src="docs/images/demo-video.jpg" width="640" alt="Agent Smith demo video (YouTube)"><br>▶ Watch the demo (5 min)</a>
+  <a href="https://youtu.be/e0W4xRaoQG8" aria-label="▶ Watch the demo (5 min)"><img src="docs/images/demo-video.jpg" width="640" alt="AgentSmith demo video (YouTube)"><br>▶ Watch the demo (5 min)</a>
 </p>
 
 ## 📊 Dashboard
@@ -65,7 +65,7 @@ A runner is GitHub's program that picks up your CI jobs and runs them.
 
 ## ⚡ Quickstart
 
-1. **Install the dashboard** on a Mac or Linux machine. It needs root or sudo, and [Tailscale](https://tailscale.com) connected; it checks both first and says what to fix.
+1. **Install the dashboard** on a Mac or Linux machine. It needs root or sudo, and [Tailscale](https://tailscale.com) connected; it checks both first and says what to fix. No Tailscale? Give the dashboard [another address or HTTPS](docs/setup.md#another-address-or-https).
 
    ```sh
    curl --proto '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh -s -- --server
@@ -73,7 +73,7 @@ A runner is GitHub's program that picks up your CI jobs and runs them.
 
    It prints the dashboard URL and the admin password. **Save the password:** it's shown only during the install and can't be read back later.
 2. **Connect GitHub:** open the dashboard, sign in, click **Connect GitHub** and tick your repos.
-3. **Add a machine:** Machines → **Add machine**, then paste the command it shows on the new machine. Windows is in preview, not yet verified on a fresh machine ([#324](https://github.com/agent-grid/agentsmith/issues/324)). Windows is watch-only for now: Agent Smith shows the runners already on the machine and can't create its own yet ([#227](https://github.com/agent-grid/agentsmith/issues/227)).
+3. **Add a machine:** Machines → **Add machine**, then paste the command it shows on the new machine. Windows is in preview, not yet verified on a fresh machine ([#324](https://github.com/agent-grid/agentsmith/issues/324)). Windows is watch-only for now: AgentSmith shows the runners already on the machine and can't create its own yet ([#227](https://github.com/agent-grid/agentsmith/issues/227)).
 
 Building from source instead? See [Build from source](#build-from-source).
 
@@ -85,7 +85,7 @@ Building from source instead? See [Build from source](#build-from-source).
 Give your agent a shell on the CI machine. Use an admin account, not the one that will run jobs. Then paste:
 
 ```text
-Install Agent Smith on this machine and add it to my fleet at <dashboard-url>.
+Install AgentSmith on this machine and add it to my fleet at <dashboard-url>.
 Follow https://github.com/agent-grid/agentsmith/blob/main/docs/agents.md step by step.
 Put the runners in a dedicated OS account with no sudo and no GitHub login; for a public repo, ask me first: fork guard on every self-hosted job, approval for all outside contributors, never approve a fork's run.
 Ask me for the repo, the runner label and the join token file; never put a token on a command line.
@@ -109,7 +109,7 @@ Give a machine a runner from the Overview's **Get started** list, or Repos → *
 +    runs-on: [self-hosted, linux, x64, size-s]
 ```
 
-- Every runner Agent Smith adds gets `self-hosted`, its OS, its CPU type, and one role label (`ci` unless you pick another).
+- Every runner AgentSmith adds gets `self-hosted`, its OS, its CPU type, and one role label (`ci` unless you pick another).
 - A job runs on any runner that has all of its labels.
 - Always include the role. Without it, the line also matches a release runner of the same platform.
 - The role doesn't keep other jobs off a runner. A job that asks for less, such as `[self-hosted, linux]`, lands there too, a release job written that way included.
@@ -125,7 +125,7 @@ Give a machine a runner from the Overview's **Get started** list, or Repos → *
 - ⏱️ **Benchmarks:** the same job's median time on each machine.
 - 📈 **Capacity:** how many merges a day your fleet can keep up with.
 - 💸 **Outside minutes:** CI time that still ran on GitHub's hosted runners.
-- 👀 **Your own runners:** runners you set up yourself show up too; Agent Smith never changes them.
+- 👀 **Your own runners:** runners you set up yourself show up too; AgentSmith never changes them.
 
 ## 🔒 Security
 
@@ -175,4 +175,4 @@ To install the dashboard from your build, see [Install from source](docs/setup.m
 
 **License:** MIT, see [LICENSE](LICENSE). Third-party licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Built and sponsored by [AgentGrid](https://agentgrid.sh). GitHub and GitHub Actions are trademarks of GitHub, Inc.; Agent Smith isn't affiliated with GitHub.
+Built and sponsored by [AgentGrid](https://agentgrid.sh). GitHub and GitHub Actions are trademarks of GitHub, Inc.; AgentSmith isn't affiliated with GitHub.

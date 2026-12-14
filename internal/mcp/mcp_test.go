@@ -27,7 +27,8 @@ func testServer(t *testing.T) (*Server, *bytes.Buffer) {
 		Name: "agentsmith", Version: "test", Limits: NewLimits(), Log: func() *slog.Logger { return lg },
 		Tools: []Tool{
 			{
-				Name: "echo", InputSchema: Obj(map[string]Schema{"n": Int("").With("minimum", 0, "maximum", 5)}),
+				Access: ReadTool,
+				Name:   "echo", InputSchema: Obj(map[string]Schema{"n": Int("").With("minimum", 0, "maximum", 5)}),
 				OutputSchema: Obj(map[string]Schema{"n": Int("")}, "n"),
 				Call: func(ctx context.Context, raw json.RawMessage) (any, int, error) {
 					var a echoArgs
@@ -36,20 +37,23 @@ func testServer(t *testing.T) (*Server, *bytes.Buffer) {
 				},
 			},
 			{
-				Name: "fails", InputSchema: Obj(nil), OutputSchema: Obj(nil),
+				Access: ReadTool,
+				Name:   "fails", InputSchema: Obj(nil), OutputSchema: Obj(nil),
 				Call: func(ctx context.Context, raw json.RawMessage) (any, int, error) {
 					return nil, 0, Errorf("unknown machine 'x'; call list_machines")
 				},
 			},
 			{
-				Name: "slow", InputSchema: Obj(nil), OutputSchema: Obj(nil),
+				Access: ReadTool,
+				Name:   "slow", InputSchema: Obj(nil), OutputSchema: Obj(nil),
 				Call: func(ctx context.Context, raw json.RawMessage) (any, int, error) {
 					<-ctx.Done() // stands in for a cancelled database query
 					return nil, 0, ctx.Err()
 				},
 			},
 			{
-				Name: "huge", InputSchema: Obj(nil), OutputSchema: Obj(nil),
+				Access: ReadTool,
+				Name:   "huge", InputSchema: Obj(nil), OutputSchema: Obj(nil),
 				Call: func(ctx context.Context, raw json.RawMessage) (any, int, error) {
 					return map[string]string{"x": strings.Repeat("a", MaxResult)}, 1, nil
 				},
@@ -75,7 +79,7 @@ func post(t *testing.T, s *Server, body string, headers map[string]string) resp 
 	}
 	w := httptest.NewRecorder()
 	if CheckRequest(w, r) {
-		s.Serve(w, r, "tk_test")
+		s.Serve(w, r, Principal{TokenID: "tk_test"})
 	}
 	out := resp{status: w.Code, header: w.Header(), raw: w.Body.String()}
 	if w.Body.Len() > 0 {
@@ -299,7 +303,7 @@ func TestRequestChecks(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		if CheckRequest(w, r) {
-			s.Serve(w, r, "tk_test")
+			s.Serve(w, r, Principal{TokenID: "tk_test"})
 		}
 		if w.Code != tc.status {
 			t.Errorf("%s: %d, want %d: %s", tc.name, w.Code, tc.status, w.Body)
@@ -646,7 +650,7 @@ func (l *bigList) Cut() bool {
 // next_cursor, not as an error.
 func TestOversizedPageIsCut(t *testing.T) {
 	s, _ := testServer(t)
-	s.Tools = append(s.Tools, Tool{Name: "pages", InputSchema: Obj(nil), OutputSchema: Obj(nil),
+	s.Tools = append(s.Tools, Tool{Access: ReadTool, Name: "pages", InputSchema: Obj(nil), OutputSchema: Obj(nil),
 		Call: func(ctx context.Context, raw json.RawMessage) (any, int, error) {
 			l := &bigList{}
 			for range 100 {
