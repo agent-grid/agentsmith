@@ -220,7 +220,7 @@ func join(ctx context.Context, home string, args []string, std streams) error {
 		return enrollError(base.String(), status, err)
 	}
 	if response.MachineID == "" || response.AgentToken == "" {
-		return errors.New("incomplete enrollment response; check that the URL points at an Agent Smith server")
+		return errors.New("incomplete enrollment response; check that the URL points at an AgentSmith server")
 	}
 	err = config.Update(home, func(cfg *config.Config) error {
 		cfg.ServerURL, cfg.AllowHTTP, cfg.DisplayName = base.String(), *allowHTTP, *name

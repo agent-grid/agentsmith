@@ -476,7 +476,7 @@ const (
 	KindAgentBehind     = "agent_behind"
 	KindDiskFull        = "disk_full"
 	KindGitHubSyncStale = "github_sync_stale"
-	// KindRepoExposed: a repo with runners Agent Smith's orders created is
+	// KindRepoExposed: a repo with runners AgentSmith's orders created is
 	// public, runs fork pull request workflows, or could not be checked
 	// (SPEC.md §3.5).
 	KindRepoExposed = "repo_exposed"

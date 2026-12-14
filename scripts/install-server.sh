@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds Agent Smith from this checkout and sets up the dashboard on this
+# Builds AgentSmith from this checkout and sets up the dashboard on this
 # machine: build, install the binary, create the dashboard once, stage the
 # release files new machines download, and run it as a service.
 #
@@ -108,7 +108,7 @@ if [ -f "$data_dir/server.json" ]; then
 	url=$(sed -n 's/.*"public_url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$data_dir/server.json" | head -n 1)
 fi
 echo
-echo "Agent Smith dashboard: ${url:-the URL server init printed above}"
+echo "AgentSmith dashboard: ${url:-the URL server init printed above}"
 if [ "$first_run" -eq 1 ]; then
 	echo "First login: the admin password server init printed above (shown once)."
 else

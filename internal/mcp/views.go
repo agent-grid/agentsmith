@@ -365,7 +365,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"mostly_outside": Bool("More than half the runner seconds ran outside the fleet (integer comparison; exactly half is not). The Overview card's warning."),
 		"outside_pct":    Num("Share of runner minutes outside the fleet, from the unrounded minutes (not outside ÷ total of the rounded ones). Absent with no minutes."),
 	}, "fleet", "outside", "total"),
-	"other_minutes": Int("Minutes on runners Agent Smith cannot see."),
+	"other_minutes": Int("Minutes on runners AgentSmith cannot see."),
 	"agents": Obj(map[string]Schema{
 		"behind": Int(""), "ahead": Int(""), "rejected": Int(""),
 	}, "behind", "ahead", "rejected"),
@@ -377,7 +377,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"configured": Bool(""), "ok": Bool(""),
 		"last_success_at": timeS(""), "next_retry_at": timeS(""),
 		"error": Enum("Fixed error code.", SyncErrRateLimited, SyncErrPermission, SyncErrAuth, SyncErrNetwork, SyncErrOther),
-		"pause_reason": Enum("Why polling waits until next_retry_at: github_reserve (GitHub's count for this identity, shared with every tool using it, is down to Agent Smith's reserve), budget (Agent Smith's own hourly budget), github_retry (GitHub asked to wait).",
+		"pause_reason": Enum("Why polling waits until next_retry_at: github_reserve (GitHub's count for this identity, shared with every tool using it, is down to AgentSmith's reserve), budget (AgentSmith's own hourly budget), github_retry (GitHub asked to wait).",
 			"github_reserve", "budget", "github_retry"),
 	}, "configured", "ok"),
 	"server_version":  Str(""),

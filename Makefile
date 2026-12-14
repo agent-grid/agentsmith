@@ -1,4 +1,4 @@
-# Agent Smith build targets. See SPEC.md §9.
+# AgentSmith build targets. See SPEC.md §9.
 #
 #   make build   bin/agentsmith for this machine
 #   make test    go test -race ./...
