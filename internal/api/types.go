@@ -866,6 +866,13 @@ type GitHubStatus struct {
 	PauseReason string `json:"pause_reason,omitempty"`
 }
 
+// GitHubSync is the Settings view of GitHubStatus. RetryPending includes
+// both a queued manual retry and the cycle servicing it.
+type GitHubSync struct {
+	GitHubStatus
+	RetryPending bool `json:"retry_pending,omitempty"`
+}
+
 // GitHubStatus.PauseReason values.
 const (
 	// GitHubPauseReserve: GitHub's own count of requests left for the

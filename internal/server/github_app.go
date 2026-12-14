@@ -125,6 +125,8 @@ func (s *Server) initGitHubApp() {
 	m.HandleFunc("DELETE /api/ui/github/device", s.requireGitHub(s.handleDeviceCancel))
 	m.HandleFunc("POST /api/ui/github/device/confirm", s.requireGitHub(s.handleDeviceConfirm))
 	m.HandleFunc("GET /api/ui/github/repos", s.requireGitHub(s.handleGitHubRepos))
+	m.HandleFunc("GET /api/ui/github/sync", s.requireGitHub(s.handleGitHubSync))
+	m.HandleFunc("POST /api/ui/github/sync", s.requireGitHub(s.handleGitHubRetry))
 	m.HandleFunc("GET /api/ui/github/connection", s.requireGitHub(s.handleConnectionGet))
 	m.HandleFunc("DELETE /api/ui/github/connection", s.requireGitHub(s.handleConnectionDelete))
 	m.HandleFunc("PUT /api/ui/github/app", s.requireGitHub(s.handleAppPut))
