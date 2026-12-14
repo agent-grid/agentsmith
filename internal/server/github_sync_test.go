@@ -275,6 +275,9 @@ func TestGitHubSyncRetryWakesSleepingLoop(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+	// On a slow machine the first cycle may still be finishing here, and
+	// the retry is then queued behind it. Either way only Retry can cause
+	// the second listing: the poll interval is far longer than this test.
 	select {
 	case <-listed:
 		t.Fatal("loop polled again without a retry")
@@ -318,10 +321,15 @@ func TestGitHubSyncIdentityChange(t *testing.T) {
 	if st := e.syncStatus(); st.RetryPending || st.PauseReason != "" {
 		t.Fatalf("new identity shows the old retry or pause: %+v", st)
 	}
+	// The new identity is in its own reserve pause, probed just now. Only a
+	// manual retry may probe again this early, and this retry was not its.
+	if err := e.st.PutState(t.Context(), budgetKey("asa_OTHERTOKEN"), b); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := e.srv.pollCycle(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if st := e.syncStatus(); probes.Load() != 0 || e.srv.jobs.retry.pending() != "" || st.LastSuccessAt == nil || st.PauseReason != "" {
+	if st := e.syncStatus(); probes.Load() != 0 || e.srv.jobs.retry.pending() != "" || st.LastSuccessAt != nil || st.PauseReason != api.GitHubPauseReserve {
 		t.Fatalf("after cycle: %+v, probes %d, pending %q", st, probes.Load(), e.srv.jobs.retry.pending())
 	}
 	resp, _ := e.do("POST", syncPath, nil)
