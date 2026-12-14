@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"io"
@@ -14,13 +15,15 @@ import (
 )
 
 type Server struct {
-	Config   Config
-	DB       *sql.DB
-	Now      func() time.Time
-	Client   *http.Client
-	locks    [256]sync.Mutex
-	limits   limiter
-	pressure capacity
+	Config       Config
+	DB           *sql.DB
+	Now          func() time.Time
+	Client       *http.Client
+	locks        [256]sync.Mutex
+	limits       limiter
+	pressure     capacity
+	plans        entitlementCache
+	planResolver func(context.Context, string, bool) (bool, bool, bool)
 }
 
 func send(w http.ResponseWriter, status int, value any) {

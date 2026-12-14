@@ -82,6 +82,8 @@ func (l *limiter) allow(source, path string, now time.Time) time.Duration {
 	var category string
 	var perSource, total int
 	switch {
+	case path == "/api/plan/refresh" || path == "/report/v1/confirm":
+		category, perSource, total = "plan", 120, 2400
 	case path == "/api/recovery":
 		category, perSource, total = "recover", 30, 600
 	case strings.HasPrefix(path, "/auth/") || path == "/connect/github/callback" || path == "/connect/github/setup":

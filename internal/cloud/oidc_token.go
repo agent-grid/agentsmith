@@ -65,6 +65,6 @@ func (s *authRouter) verifyIDToken(ctx context.Context, token, nonce string, f a
 	}
 	// A newly issued token from an existing SSO login carries the original
 	// authentication time. Never substitute the token or session issue time.
-	// The separator cannot occur in either the canonical origin or subject.
-	return digest(s.Config.AgentGridIssuer + "\x00" + sub), authenticated, true
+	// Retain the verified immutable subject for server-side plan checks.
+	return digest(s.Config.AgentGridIssuer) + ":" + sub, authenticated, true
 }

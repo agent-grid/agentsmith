@@ -150,6 +150,9 @@ func (s *Server) background(ctx context.Context) {
 			}
 			next = s.Now().Add(time.Hour)
 		}
+		if s.plans.clientError.Swap(false) {
+			logger.Warn("cloud plan client rejected by issuer")
+		}
 		if s.pressure.storageFull.Load() || !s.accountTX(s.Now(), 0) {
 			logger.Warn("cloud capacity limited")
 		} else if err := s.pollGitHub(ctx); err != nil && ctx.Err() == nil {
