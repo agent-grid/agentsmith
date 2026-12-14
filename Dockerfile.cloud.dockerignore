@@ -3,6 +3,8 @@
 !go.mod
 !go.sum
 !cmd/agentsmith/*.go
+!cmd/cloud-bootstrap/*.go
+!cmd/cloud-bootstrap/internal/startup/*.go
 !internal/**/*.go
 !docs/embed.go
 !docs/diagrams/*.svg
@@ -15,4 +17,8 @@
 **/.credentials*
 **/*.pem
 **/*.key
+**/*.p12
+**/*.pfx
+**/config.json
+**/secrets
 **/*.db*
