@@ -81,30 +81,45 @@ function pairBuilder(os) {
 function review(ctx, code, result) {
   const { alias, os, arch, mode, match } = result;
   const approve = submit('Approve device');
-  approve.disabled = true;
-  const check = h('input', { type: 'checkbox', required: true,
-    onchange: () => { approve.disabled = !check.checked; } });
+  const hint = h('span', { id: 'approval-hint', role: 'status', class: 'muted' });
+  approve.setAttribute('aria-describedby', hint.id);
+  const check = h('input', { type: 'checkbox', required: true, onchange: update });
+  function update() {
+    approve.disabled = !check.checked || !ctx.canPair;
+    hint.textContent = ctx.pairReason;
+  }
+  ctx.updateReview = update;
+  update();
   const deny = () => ctx.fresh(() => ctx.mutate('POST', ctx.path + '/pair/deny', { code }, 'Pairing denied.'));
-  dialog('Check the match', row(alias, [os, ' · ', arch, ' · ', mode]),
+  const dlg = dialog('Check the match', row(alias, [os, ' · ', arch, ' · ', mode]),
     div('match', mono(match)), 'Compare all six digits with the terminal on the device you are adding.',
     form(() => {
       if (check.checked && ctx.canPair) ctx.fresh(() => ctx.mutate('POST', ctx.path + '/pair/approve', { code, match },
         () => approved(ctx, os)));
     }, h('label', { class: 'choice' }, check, 'The digits match and I started this request.'),
-    actions(button('Deny', deny, 'danger'), approve)));
+    hint, actions(button('Deny', deny, 'danger'), approve)));
+  dlg.addEventListener('close', () => {
+    if (ctx.updateReview === update) delete ctx.updateReview;
+  });
 }
 
 function approved(ctx, os) {
   dialog('Confirm on the device', 'Check the workspace name and ID in the terminal.',
     row(ctx.ws.name, mono(ctx.ws.id)),
     'If both match, type “yes” there. Then start reporting and leave it running.',
-    ctx.authMode === 'agentgrid' && muted('The device limit is checked again at confirmation. If the terminal reports that you’re at the limit, refresh your plan and free up space before pairing again.'),
+    muted('The device limit is checked again at confirmation. If the terminal reports that you’re at the limit, refresh your plan and free up space before pairing again.'),
     copyBox(command(os, 'run')), button('View devices', () => ctx.reload('Pairing approved.', ctx.href('devices')), 'primary'));
 }
 
 function lookup(ctx) {
-  ctx.lookupButton = submit('Look up device');
-  ctx.lookupButton.disabled = !ctx.canPair;
+  const lookupButton = submit('Look up device');
+  const hint = h('span', { id: 'lookup-hint', role: 'status', class: 'muted' });
+  lookupButton.setAttribute('aria-describedby', hint.id);
+  ctx.updateLookup = () => {
+    lookupButton.disabled = !ctx.canPair;
+    hint.textContent = ctx.pairReason;
+  };
+  ctx.updateLookup();
   const input = h('input', { required: true, autocomplete: 'off', spellcheck: 'false',
     autocapitalize: 'characters', placeholder: '12 characters', class: 'mono',
     oninput: () => input.setCustomValidity('') });
@@ -121,7 +136,7 @@ function lookup(ctx) {
       review(ctx, code, data);
     }));
   }, field('Pairing code', input, 'Valid for 10 minutes. Keep the terminal open.'),
-  actions(ctx.lookupButton));
+  actions(lookupButton, hint));
 }
 
 function install(os) {

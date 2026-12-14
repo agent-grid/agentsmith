@@ -27,6 +27,7 @@ strong { font-weight: 600; }
   font-variant-numeric: tabular-nums;
 }
 code { white-space: pre-wrap; user-select: all; }
+code .flag { white-space: nowrap; }
 a { color: var(--as-accent); text-decoration: none; }
 a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .muted, .secondary, .updated { color: var(--as-muted); }
@@ -293,7 +294,6 @@ td .mono, time { font-size: 12px; }
   td::before { content: attr(data-label); color: var(--as-muted); font-size: 12px; }
   .meter svg { width: 60px; }
   .stat .meter svg { width: 100%; }
-  .stat .meter .mono { display: none; }
   .value { min-width: 0; }
   input:not([type=checkbox]), select { font-size: 16px; }
   button, select, .button, input { min-height: 40px; }

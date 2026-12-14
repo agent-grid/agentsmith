@@ -1,6 +1,6 @@
 import {
   h, div, icon, button, select, link, tag, alert, notify,
-  api, problem, closeDialog, now,
+  api, problem, closeDialog, now, sessionEnded, count,
 } from './ui.js';
 import { accountPage, authMode, authUnavailable, login, planPanel, reauth, teamPage } from './account.js';
 import { devicePage, devicesPage, overview } from './fleet.js';
@@ -45,7 +45,7 @@ function themeSwitch() {
   group.setAttribute('aria-label', 'Appearance');
   for (const [value, glyph] of [['Light', 'sun'], ['Dark', 'moon'], ['System', 'monitor']]) {
     const mode = value.toLowerCase();
-    group.append(h('button', { title: value, 'aria-label': value,
+    group.append(h('button', { type: 'button', title: value, 'aria-label': value,
       'aria-pressed': String((document.documentElement.dataset.theme || 'system') === mode),
       onclick() {
         document.documentElement.dataset.theme = mode;
@@ -81,22 +81,25 @@ function beginPage() {
   return ctx;
 }
 
-async function logout(message) {
+async function logout(message, resumeAccount = false) {
   const ctx = beginPage();
   returnRoute();
+  // A signed-out Account deep link can survive login. The new session must
+  // resolve the workspace and role again. Never resume on denial or sign-out.
+  if (resumeAccount && /^#\/[a-f0-9]{32}\/account$/.test(location.hash)) remember();
   history.replaceState(null, '', '/');
   document.title = name;
   const mode = await authMode(ctx.controller.signal);
   if (!ctx.active()) return;
   app.replaceChildren(mode ?
-    login(brand(), mode, message, () => openPage('Recovered. Check your sign-in methods.', '#/account')) :
+    login(brand(), mode, message, () => openPage('Recovered. Check your sign-in methods.', returnRoute() || '#/account')) :
     authUnavailable(brand(), () => openPage(null, null, message)));
   app.querySelector('h1').focus();
 }
 
 function route(workspaces) {
   const [, wid, section, id] = location.hash.split('/');
-  if (wid === 'account') return { page: 'account' };
+  if (wid === 'account') return { ws: workspaces[0], page: 'account' };
   if (!workspaces.length) return { page: 'workspaces' };
   if (!wid || wid === 'workspaces') {
     return { ws: workspaces[0], page: wid ? 'workspaces' : 'overview' };
@@ -120,8 +123,8 @@ function shell(ctx) {
   const nav = h('nav', { 'aria-label': 'Dashboard' },
     [...pages].map(([key, [label, glyph]]) => {
       if (!ws && !['account', 'workspaces'].includes(key) && !workspaces.length) return null;
-      const address = key === 'account' ? '#/account' : ws ? href(key) :
-        key === 'workspaces' ? '#/workspaces' : '#/' + workspaces[0].id + '/' + key;
+      const address = ws ? href(key) : key === 'account' || key === 'workspaces' ?
+        '#/' + key : '#/' + workspaces[0].id + '/' + key;
       return h('a', { href: address, 'aria-current': selected === key ? 'page' : null }, icon(glyph), label);
     }));
   const side = h('aside', {}, brand(), workspace && div('switcher', workspace, ws && tag(ws.role)),
@@ -132,8 +135,7 @@ function shell(ctx) {
   ctx.content = div('stack');
   ctx.content.append(h('p', { role: 'status' }, 'Loading…'));
   const add = owner && ['overview', 'devices'].includes(page);
-  const plan = ctx.authMode === 'agentgrid' && (add || page === 'account' || page === 'setup');
-  ctx.canPair = ctx.authMode === 'direct';
+  const plan = add || page === 'account' || page === 'setup';
   app.replaceChildren(div('shell', side, h('main', {},
     h('header', {}, heading, livePages.has(page) && ctx.updated,
       livePages.has(page) && ctx.refreshButton, add && link('Add device', href('setup'), 'button primary')),
@@ -162,7 +164,7 @@ async function load(ctx) {
     default: {
       const [data, gh, detail] = await Promise.all([
         get('devices'), get('github').catch(error => {
-          if (ctx.page === 'jobs' || error.status === 401) throw error;
+          if (ctx.page === 'jobs' || sessionEnded(error)) throw error;
           return null;
         }),
         ctx.id && get('devices/' + ctx.id),
@@ -181,10 +183,18 @@ function render(ctx) {
   const nodes = ctx.view().flat(Infinity).filter(Boolean);
   ctx.content.replaceChildren(...nodes);
   if (readings) ctx.content.querySelector('details')?.setAttribute('open', '');
-  if (focus.matches('select') && !focus.isConnected) {
+  if (focus?.matches('select') && !focus.isConnected) {
     for (const select of ctx.content.querySelectorAll('select')) {
       if (select.ariaLabel === focus.ariaLabel) select.focus({ preventScroll: true });
     }
+  }
+}
+
+function scheduleExpiry(account) {
+  clearTimeout(expiryTimer);
+  const expires = account.sessions?.find(s => s.current)?.expires_at;
+  if (expires > now()) {
+    expiryTimer = setTimeout(() => openPage(), Math.min(2147483647, (expires - now() + 1) * 1000));
   }
 }
 
@@ -197,16 +207,23 @@ async function checkSession(ctx) {
     const account = await api('account', 'GET', {}, ctx.controller.signal);
     if (!ctx.active()) return;
     if (account.id !== ctx.account.id) return openPage('Your account changed.');
-    if (JSON.stringify(account.providers) !== JSON.stringify(ctx.account.providers) ||
-        (ctx.page === 'account' && ctx.account.fresh !== account.fresh)) return openPage();
-    ctx.account.fresh = account.fresh;
+    if (JSON.stringify(account.providers) !== JSON.stringify(ctx.account.providers)) return openPage();
+    // Keep the plan panel and its in-flight return check alive. Only the
+    // account content needs redrawing. Still check workspace revocation.
+    const changed = ctx.account.fresh !== account.fresh ||
+      JSON.stringify(ctx.account.sessions) !== JSON.stringify(account.sessions);
+    ctx.account = account;
+    if (changed) {
+      scheduleExpiry(account);
+      if (ctx.page === 'account' && ctx.view) ctx.redraw();
+    }
     if (ctx.ws) {
       const list = await api('workspaces', 'GET', {}, ctx.controller.signal);
       const ws = list.workspaces?.find(item => item.id === ctx.ws.id);
       if (ctx.active() && ws?.role !== ctx.ws.role) openPage('Workspace access changed.', '#/workspaces');
     }
   } catch (error) {
-    if (ctx.active() && error.status === 401) logout('Your session ended. Sign in again.');
+    if (ctx.active() && sessionEnded(error)) logout('Your session ended. Sign in again.');
   }
 }
 
@@ -217,21 +234,27 @@ async function refresh(ctx, automatic = false) {
   ctx.loading = true;
   if (ctx.view && live) ctx.readPlan?.();
   ctx.refreshButton.disabled = true;
-  ctx.updated.textContent = 'Loading…';
+  ctx.updated.setAttribute('aria-live', automatic ? 'off' : 'polite');
+  if (!automatic) ctx.updated.textContent = 'Loading…';
   try {
     const view = await load(ctx);
     if (!ctx.active() || ctx.busy) return;
     ctx.view = view;
+    ctx.asOf = now();
+    ctx.stamp = new Date(ctx.asOf * 1000).toLocaleString();
     ctx.problem.replaceChildren();
     render(ctx);
-    ctx.updated.textContent = 'Updated ' + new Date().toLocaleTimeString();
+    ctx.updated.textContent = 'Updated ' + ctx.stamp;
   } catch (error) {
     if (!ctx.active() || ctx.busy) return;
-    if (error.status === 401) return logout('Your session ended. Sign in again.');
-    if (!automatic || [403, 404].includes(error.status)) ctx.content.replaceChildren();
+    if (sessionEnded(error)) return logout('Your session ended. Sign in again.');
+    if (!automatic || [403, 404].includes(error.status)) {
+      ctx.content.replaceChildren();
+      ctx.view = null;
+    }
     if ([403, 404].includes(error.status)) checkSession(ctx);
-    ctx.updated.textContent = 'Update failed';
-    problem(ctx.problem, error, ctx.refresh);
+    ctx.updated.textContent = ctx.view ? 'Update failed · Showing data as of ' + ctx.stamp : 'Update failed';
+    problem(ctx.problem, error, ctx.refresh, !automatic);
   } finally {
     ctx.loading = false;
     ctx.refreshButton.disabled = false;
@@ -240,17 +263,25 @@ async function refresh(ctx, automatic = false) {
 }
 
 // GitHub reads can revalidate permissions upstream. Do not poll in background
-// tabs or replace a focused link, a dialog or an in-progress filter change.
+// tabs or replace a focused link or dialog. render restores a focused filter.
 function schedule(ctx) {
   refreshTimer = setTimeout(() => {
     if (!ctx.active()) return;
+    const focus = document.activeElement;
     if (document.hidden || ctx.busy || document.querySelector('dialog[open]') ||
-        ctx.content.contains(document.activeElement) || !getSelection().isCollapsed) {
+        (ctx.content.contains(focus) && !focus.matches('select')) || !getSelection().isCollapsed) {
       schedule(ctx);
     } else {
       refresh(ctx, true);
     }
   }, 60000);
+}
+
+function workspaceRateMessage(seconds) {
+  const delay = !seconds ? '' : seconds % 3600 === 0 ? count(seconds / 3600, 'hour') :
+    seconds >= 60 ? count(Math.ceil(seconds / 60), 'minute') : count(seconds, 'second');
+  return 'Workspace creation is limited to 5 per minute and 30 per day for your account. ' +
+    (delay ? 'Try again in ' + delay + '.' : 'Try again later.');
 }
 
 async function mutate(ctx, method, path, body, done) {
@@ -276,20 +307,25 @@ async function mutate(ctx, method, path, body, done) {
       if (ctx.page === 'account') ctx.redraw();
       return reauth(ctx);
     }
-    if (error.status === 401) return logout('Your session ended. Sign in again.');
-    if (ctx.readPlan && error.status === 409 && error.code === 'device_limit' && path.includes('/pair/')) {
+    if (sessionEnded(error)) return logout('Your session ended. Sign in again.');
+    if (error.status === 409 && error.code === 'device_limit' && path.includes('/pair/')) {
       closeDialog();
       ctx.limitWarning = alert('Pairing stopped at the device limit. Check your plan and start a new pairing after you have space.');
       ctx.problem.replaceChildren(ctx.limitWarning);
       ctx.problem.scrollIntoView({ block: 'nearest' });
-      ctx.readPlan();
+      ctx.readPlan?.();
       return;
     }
-    if (path.includes('/pair/') && [404, 410].includes(error.status)) {
+    if (path === 'workspaces' && error.status === 429) {
+      where.replaceChildren(alert(workspaceRateMessage(error.retryAfter)));
+    } else if (dialog && path === 'workspaces' && error.code === 'invalid_name') {
+      dialog.querySelector('input').value = '';
+      where.replaceChildren(alert(error.message));
+    } else if (path.includes('/pair/') && [404, 410].includes(error.status)) {
       where.replaceChildren(alert('This code is invalid, expired or already used. Start pairing again.'));
     } else if (path === 'invites/accept' && error.status === 404) {
       where.replaceChildren(alert('This invitation is invalid, expired or already used. Ask the owner for a new one.'));
-    } else if (path.includes('/github') && error.code && error.code !== 'selection_changed') {
+    } else if (path.includes('/github') && error.code && !['selection_changed', 'internal', 'forbidden', 'invalid_request'].includes(error.code)) {
       where.replaceChildren(alert(githubError(error.code)));
     } else {
       problem(where, error);
@@ -332,22 +368,23 @@ async function openPage(message, hash, callback) {
     ctx.reload = openPage;
     ctx.remember = remember;
     ctx.logout = logout;
-    ctx.fresh = fn => account.fresh === true ? fn() : reauth(ctx);
+    ctx.fresh = fn => ctx.account.fresh === true ? fn() : reauth(ctx);
     ctx.refresh = () => refresh(ctx);
     ctx.redraw = () => render(ctx);
     if (ctx.ws) history.replaceState(null, '', '/' + ctx.href(ctx.id ? 'device/' + ctx.id : ctx.page));
     shell(ctx);
     if (message) notify(message);
-    if (ctx.unavailable) ctx.content.before(alert('That workspace is no longer available. Choose another workspace.'));
-    if (callback) ctx.content.before(alert(callback));
-    const expires = account.sessions?.find(s => s.current)?.expires_at;
-    if (expires > now()) {
-      expiryTimer = setTimeout(() => openPage(), Math.min(2147483647, (expires - now() + 1) * 1000));
+    for (const warning of [ctx.unavailable && 'That workspace is no longer available. Choose another workspace.', callback]) {
+      if (!warning) continue;
+      const banner = alert(warning);
+      banner.setAttribute('role', 'alert');
+      ctx.content.before(banner);
     }
+    scheduleExpiry(account);
     await refresh(ctx);
   } catch (error) {
     if (!ctx.active()) return;
-    if (error.status === 401) return logout(callback);
+    if (sessionEnded(error)) return logout(callback, error.status === 401);
     problem(app, error, () => openPage());
   }
 }

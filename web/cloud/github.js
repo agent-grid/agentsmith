@@ -1,6 +1,6 @@
 import {
   h, div, muted, mono, row, section, panel, actions, button, submit, form, alert,
-  empty, confirmAction, status, table, link, select, ago, count, duration, now, stat,
+  empty, confirmAction, status, table, link, select, ago, count, duration, stat,
 } from './ui.js';
 
 const messages = new Map([
@@ -25,11 +25,11 @@ export function syncInfo(ctx, gh) {
   if (!gh) return alert('GitHub data is unavailable.', button('Retry', ctx.refresh));
   const warning = gh.error || gh.stale;
   return div('stack',
-    warning && alert([gh.stale && gh.last_sync > 0 && 'Showing the last known job states. ',
+    warning && alert([gh.last_sync > 0 && 'Showing the last known job states. ',
       gh.error ? githubError(gh.error) : 'GitHub sync is delayed.']),
     div('actions', status(gh.connected ? 'GitHub connected' : 'GitHub disconnected',
       warning ? 'warn' : gh.connected ? 'pass' : 'offline'),
-    gh.connected && muted('Last sync · ', ago(gh.last_sync)),
+    gh.connected && muted('Last sync · ', ago(gh.last_sync, ctx.asOf)),
     ctx.page !== 'github' && link(gh.connected ? 'Repositories' : 'Connect GitHub', ctx.href('github'))),
     gh.jobs?.length >= 250 && muted('Counts and history cover the latest 250 visible jobs.'));
 }
@@ -120,9 +120,9 @@ export const jobsOf = gh => [...(gh?.jobs || [])].sort((a, b) => b.queued_at - a
 function jobStatus(job) {
   if (queued(job)) return status('Queued', 'queued');
   if (running(job)) return status('Running', 'running');
-  const result = job.conclusion || job.status;
+  const result = job.conclusion || job.status || 'unknown';
   const tone = result === 'success' ? 'pass' : ['failure', 'timed_out'].includes(result) ? 'fail' : 'offline';
-  return status(result.replaceAll('_', ' '), tone);
+  return status(result[0].toUpperCase() + result.slice(1).replaceAll('_', ' '), tone);
 }
 
 function jobLink(job) {
@@ -137,14 +137,14 @@ function elapsed(start, end) {
 
 export function jobTable(ctx, gh, jobs, devices) {
   const match = registrationIndex(devices);
-  const current = gh.stale || gh.error ? gh.last_sync : now();
+  const current = gh.stale || gh.error ? gh.last_sync : ctx.asOf;
   const columns = ['Repository', 'State', 'Queued', 'Wait', 'Duration', 'Device'];
   return table('Jobs', columns, jobs.map(job => {
     const device = match(job);
     const assignment = device ? link(device.alias, ctx.href('device/' + device.id)) :
       device === null ? 'Ambiguous' : queued(job) ? 'Waiting' : 'Unattributed';
     return [
-      [h('strong', {}, job.repo), div('secondary', jobLink(job))], jobStatus(job), ago(job.queued_at),
+      [h('strong', {}, job.repo), div('secondary', jobLink(job))], jobStatus(job), ago(job.queued_at, ctx.asOf),
       mono(elapsed(job.queued_at, queued(job) ? current : job.started_at)),
       mono(queued(job) ? '—' : elapsed(job.started_at, running(job) ? current : job.completed_at)),
       [assignment, job.runner_id > 0 && div('secondary', 'Runner ', mono(job.runner_id))],
@@ -156,7 +156,8 @@ export function jobsPage(ctx, gh, devices) {
   const jobs = jobsOf(gh);
   const waiting = jobs.filter(queued).reverse();
   const oldest = waiting.find(j => j.queued_at > 0);
-  const current = gh.stale || gh.error ? gh.last_sync : now();
+  const stale = gh.stale || gh.error;
+  const current = stale ? gh.last_sync : ctx.asOf;
   const filters = ctx.filters;
   const matching = jobs.filter(job => !filters.repo || filters.repo === job.repo);
   const kinds = new Map([
@@ -175,9 +176,9 @@ export function jobsPage(ctx, gh, devices) {
   return [
     syncInfo(ctx, gh),
     gh.connected && div('stats three',
-      stat('In queue', waiting.length, 'Across visible repositories'),
+      stat('In queue', waiting.length, stale ? 'At last sync' : 'Across visible repositories'),
       stat('Longest wait', oldest ? elapsed(oldest.queued_at, current) : '—', oldest?.repo || 'No timed waits'),
-      stat('Running', jobs.filter(running).length, gh.stale ? 'At last sync' : 'In progress')),
+      stat('Running', jobs.filter(running).length, stale ? 'At last sync' : 'In progress')),
     section('Job history',
       div('tools', select('Job state', [...kinds].map(([key, [title]]) => [key, title]), filters.kind, change('kind')),
         select('Repository', [['', 'All repositories'], ...[...repos].sort().map(r => [r, r])], filters.repo, change('repo')),
