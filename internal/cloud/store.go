@@ -106,7 +106,16 @@ func openControl(ctx context.Context, dir string) (*sql.DB, error) {
 	if err := privateDir(filepath.Join(dir, "fleets")); err != nil {
 		return nil, err
 	}
-	return database(ctx, filepath.Join(dir, "control.db"), authSchema+";"+teamSchema+";"+deviceSchema+";"+githubSchema)
+	db, err := database(ctx, filepath.Join(dir, "control.db"), authSchema+";"+teamSchema+";"+deviceSchema+";"+githubSchema)
+	if err != nil {
+		return nil, err
+	}
+	// Existing control databases also need bounded per-owner lookups.
+	if _, err := db.ExecContext(ctx, workspaceCreationIndex); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
 }
 
 // Never form a path from a tenant-supplied name. Bound the number of live
@@ -123,8 +132,7 @@ func (s *Server) fleet(ctx context.Context, id string, fn func(*sql.DB) error) e
 	if err := s.DB.QueryRowContext(ctx, "SELECT 1 FROM workspaces WHERE id=? AND deleted_at IS NULL", id).Scan(&exists); err != nil {
 		return errWorkspace
 	}
-	dir := filepath.Join(s.Config.DataDir, "fleets")
-	db, err := database(ctx, filepath.Join(dir, id+".db"), deviceFleetSchema+";"+githubFleetSchema)
+	db, err := s.openFleet(ctx, id)
 	if err != nil {
 		return err
 	}
