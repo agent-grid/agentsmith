@@ -237,3 +237,175 @@ func TestGitHubSyncBlocked(t *testing.T) {
 		t.Fatalf("no watched repos: %+v %v", st, err)
 	}
 }
+
+// The loop is asleep between cycles. Retry wakes it for a real poll long
+// before the poll interval would.
+func TestGitHubSyncRetryWakesSleepingLoop(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+	e.freeze()
+	listed := make(chan struct{}, 4)
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/acme/web/actions/runs" {
+			listed <- struct{}{}
+		}
+		fmt.Fprint(w, `{"default_branch":"main","workflow_runs":[],"total_count":0,"runners":[]}`)
+	}))
+	defer fake.Close()
+	configurePollTest(t, e.srv, fake.URL, "asa_TESTTOKEN", []string{"acme/web"})
+	if err := e.st.PutSetting(t.Context(), store.SettingBackfillHours, 1); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	e.srv.startJobs(ctx)
+	defer func() { cancel(); e.srv.Wait() }()
+	waitListing := func(what string) {
+		t.Helper()
+		select {
+		case <-listed:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s did not list runs", what)
+		}
+	}
+	waitListing("first cycle")
+	deadline := time.Now().Add(5 * time.Second)
+	for e.syncStatus().LastSuccessAt == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("first cycle never finished")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case <-listed:
+		t.Fatal("loop polled again without a retry")
+	case <-time.After(50 * time.Millisecond):
+	}
+	e.mustStatus(http.StatusAccepted, "POST", syncPath, nil)
+	waitListing("retry")
+	for e.syncStatus().RetryPending {
+		if time.Now().After(deadline) {
+			t.Fatal("retry never completed")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// A retry belongs to the connection it was requested for. Another identity
+// is refused while it is pending. The next cycle clears it without probing
+// for either identity, and the cooldown still applies.
+func TestGitHubSyncIdentityChange(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+	e.freeze()
+	now := e.now()
+	var probes atomic.Int32
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/rate_limit" {
+			probes.Add(1)
+		}
+		fmt.Fprint(w, `{"default_branch":"main","workflow_runs":[],"total_count":0,"runners":[]}`)
+	}))
+	defer fake.Close()
+	configurePollTest(t, e.srv, fake.URL, "asa_TESTTOKEN", []string{"acme/web"})
+	left := 70
+	b := githubBudget{Remaining: &left, Reset: now.Add(time.Hour), RateProbedAt: now}
+	if err := e.st.PutState(t.Context(), budgetKey("asa_TESTTOKEN"), b); err != nil {
+		t.Fatal(err)
+	}
+	e.mustStatus(http.StatusAccepted, "POST", syncPath, nil)
+	configurePollTest(t, e.srv, fake.URL, "asa_OTHERTOKEN", []string{"acme/web"})
+	e.mustStatus(http.StatusConflict, "POST", syncPath, nil)
+	if st := e.syncStatus(); st.RetryPending || st.PauseReason != "" {
+		t.Fatalf("new identity shows the old retry or pause: %+v", st)
+	}
+	if _, err := e.srv.pollCycle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if st := e.syncStatus(); probes.Load() != 0 || e.srv.jobs.retry.pending() != "" || st.LastSuccessAt == nil || st.PauseReason != "" {
+		t.Fatalf("after cycle: %+v, probes %d, pending %q", st, probes.Load(), e.srv.jobs.retry.pending())
+	}
+	resp, _ := e.do("POST", syncPath, nil)
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("cooldown after identity change: HTTP %d", resp.StatusCode)
+	}
+	e.advance(syncRetryInterval)
+	e.mustStatus(http.StatusAccepted, "POST", syncPath, nil)
+}
+
+// An app connection that needs reconnecting cannot be retried.
+func TestGitHubSyncReconnectNeeded(t *testing.T) {
+	e, f, _ := newGHEnv(t)
+	e.connect(f)
+	e.expireAccess()
+	f.mu.Lock()
+	f.refreshOK = false
+	f.mu.Unlock()
+	if _, err := e.srv.appToken(t.Context()); err != errAppReconnect {
+		t.Fatalf("rejected refresh: %v", err)
+	}
+	// Connecting woke the poller. Only a wake from the refused retry counts.
+	select {
+	case <-e.srv.jobs.wake:
+	default:
+	}
+	before := f.apiCalls.Load()
+	e.mustStatus(http.StatusConflict, "POST", syncPath, nil)
+	if st := e.syncStatus(); st.Configured || st.RetryPending || len(e.srv.jobs.wake) != 0 || f.apiCalls.Load() != before {
+		t.Fatalf("broken connection: %+v, wake %d", st, len(e.srv.jobs.wake))
+	}
+}
+
+// A cycle that fails before reaching GitHub still ends the retry, so the
+// button is not stuck on pending. The cooldown runs from acceptance.
+func TestGitHubSyncRetryFailedCycle(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+	e.freeze()
+	configurePollTest(t, e.srv, "http://127.0.0.1:0", "asa_TESTTOKEN", []string{"acme/web"})
+	e.mustStatus(http.StatusAccepted, "POST", syncPath, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := e.srv.pollCycle(ctx); err == nil {
+		t.Fatal("cycle with a cancelled context succeeded")
+	}
+	if e.syncStatus().RetryPending {
+		t.Fatal("failed cycle left the retry pending")
+	}
+	resp, _ := e.do("POST", syncPath, nil)
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") != "30" {
+		t.Fatalf("cooldown: HTTP %d, Retry-After %q", resp.StatusCode, resp.Header.Get("Retry-After"))
+	}
+}
+
+// Before the first repository is watched there is nothing to sync. A retry
+// without a reserve pause sends nothing, and a GitHub backoff keeps its
+// deadline.
+func TestGitHubSyncRetryNoWatchedRepos(t *testing.T) {
+	for name, backoff := range map[string]bool{"no pause": false, "github backoff": true} {
+		t.Run(name, func(t *testing.T) {
+			e := newTestEnv(t)
+			e.login()
+			e.freeze()
+			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("request to %s", r.URL.Path)
+			}))
+			defer fake.Close()
+			configurePollTest(t, e.srv, fake.URL, "asa_TESTTOKEN", nil)
+			until := e.now().Add(time.Hour)
+			if backoff {
+				if err := e.st.PutState(t.Context(), budgetKey("asa_TESTTOKEN"), githubBudget{RetryAt: until}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.mustStatus(http.StatusAccepted, "POST", syncPath, nil)
+			if _, err := e.srv.pollCycle(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			st := e.syncStatus()
+			if st.RetryPending || st.LastSuccessAt != nil || (st.PauseReason == api.GitHubPauseRetry) != backoff ||
+				(backoff && (st.NextRetryAt == nil || !st.NextRetryAt.Equal(until))) || (!backoff && st.NextRetryAt != nil) {
+				t.Fatalf("result: %+v", st)
+			}
+		})
+	}
+}
