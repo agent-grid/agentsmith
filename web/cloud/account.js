@@ -1,7 +1,7 @@
 import {
   h, div, actions, row, section, panel, api, button, submit, form, field, secretField,
   muted, mono, date, tag, dialog, confirmAction, copyBox, alert, empty,
-  status, icon, notify,
+  status, icon,
 } from './ui.js';
 
 const direct = new Map([['google', 'Google'], ['github', 'GitHub']]);
@@ -209,7 +209,7 @@ export function planPanel(ctx) {
       const data = await api(recheck ? 'plan/refresh' : 'plan', recheck ? 'POST' : 'GET', {}, signal);
       if (ctx.active() && id === request) {
         show(data);
-        if (recheck && validPlan(data) && data.verified) notify('Plan refreshed.');
+        if (recheck && validPlan(data) && data.verified) info.append(div('secondary', 'Plan refreshed.'));
       }
     } catch (error) {
       if (!ctx.active()) return;

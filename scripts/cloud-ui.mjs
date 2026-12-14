@@ -471,6 +471,11 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await check('document.querySelector(".plan a").rel === "noopener noreferrer"');
     await check('document.querySelector(".plan a").target === "_blank"');
     assert.deepEqual(state.calls, ['POST /api/plan/refresh']);
+    await check('document.querySelector(".plan [role=status]").innerText.includes("Plan refreshed.")');
+    await check('(()=>{const a=document.querySelector(".plan a");a.scrollIntoView({block:"center"});' +
+      'const b=a.getBoundingClientRect();return a.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))})()');
+    await viewport(360, 820);
+    await evaluate('window.scrollTo(0, 0)');
     await layout('plan-pro-full');
     await click('Manage AgentGrid Pro');
     state.plan.used = 23;
