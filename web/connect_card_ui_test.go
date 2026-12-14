@@ -114,3 +114,167 @@ console.log("TOKEN:" + created.token.slice(0, 4) + ":" + created.scope + ":" + c
 		t.Fatalf("create: %s", out)
 	}
 }
+
+// Await the event handlers themselves. The confirm dialog stays open on
+// errors, and its caller only settles on success or cancellation.
+const operateDOM = confirmDOM + `
+const { default: assert } = await import("node:assert/strict");
+const { openCreate } = await import("./js/pages/connect.js");
+const submit = d => byTag(d, "form").listeners.submit[0]({ preventDefault() {} });
+const confirm = () => byId("confirm-password");
+const attempt = password => { pwInput().value = password; return submit(confirm()); };
+const cancel = () => fire(button(confirm(), "Cancel"), "click");
+const input = value => find(byId("ca-dialog"), n => n.tag === "input" && n.value === value);
+const grants = () => find(byId("ca-dialog"), n => n.classList.contains("ca-grants"));
+const expiry = () => byId("ca-expiry");
+function choose(scope) {
+  for (const value of ["read", "operate"]) input(value).checked = scope === value;
+  fire(input(scope), "change");
+}
+`
+
+func TestConnectOperateToggle(t *testing.T) {
+	runConnectJS(t, operateDOM+`
+const st = await api.settings();
+const card = connectCard(ctx, st);
+document.body.appendChild(card);
+await card.loaded;
+const toggle = byId("ca-operate");
+const start = () => toggle.listeners.click[0]();
+const changes = [];
+const update = api.setMCPOperate;
+api.setMCPOperate = (enabled, pw) => { changes.push(enabled); return update(enabled, pw); };
+for (const enable of [true, false]) {
+  const label = enable ? "Enable operate" : "Disable operate";
+  assert.equal(text(toggle), label);
+  fire(byId("ca-create"), "click");
+  assert.ok(input("read").checked && grants().hidden);
+  assert.equal(!!input("operate").disabled, enable);
+  byId("ca-dialog").close();
+  const pending = start();
+  assert.ok(button(confirm(), label));
+  await attempt("wrong");
+  assert.equal(pwInput().value, "");
+  assert.match(text(confirm()), /Wrong admin password/);
+  assert.equal(text(toggle), label);
+  assert.equal((await api.settings()).mcp_operate, !enable);
+  cancel();
+  await pending;
+  assert.equal(text(toggle), label);
+  const retry = start();
+  await attempt("right");
+  await retry;
+  assert.equal((await api.settings()).mcp_operate, enable);
+  assert.equal(st.mcp_operate, enable);
+  assert.ok(text(card).includes(enable ? "Operate is on" : "Operate is off"));
+}
+assert.equal(text(toggle), "Enable operate");
+assert.deepEqual(changes, [true, true, false, false]);
+assert.deepEqual(events, []);
+`)
+}
+
+func TestConnectOperateGrants(t *testing.T) {
+	runConnectJS(t, operateDOM+`
+await api.setMCPOperate(true, "right");
+const tools = ["drain_machine", "undrain_machine", "create_join_command", "get_join_command", "revoke_join_command"];
+const requests = [];
+const create = api.createAPIToken;
+api.createAPIToken = ({ password, ...req }) => { requests.push(req); return create({ ...req, password }); };
+const open = () => openCreate(ctx, { canOperate: true, name: "build-1", url: "https://dash.example.com" });
+const form = open();
+assert.ok(input("read").checked && grants().hidden);
+assert.deepEqual(expiry().children.map(o => o.value), ["30", "90", "365"]);
+assert.equal(expiry().value, "90");
+choose("operate");
+assert.ok(!grants().hidden && tools.every(tool => !input(tool).checked));
+assert.deepEqual(expiry().children.map(o => o.value), ["7", "30"]);
+assert.equal(expiry().value, "7");
+await submit(form);
+assert.ok(!confirm() && text(form).includes("Choose at least one tool"));
+assert.equal(requests.length, 0);
+input("drain_machine").checked = true;
+input("get_join_command").checked = true;
+expiry().value = "30";
+const pending = submit(form);
+assert.match(text(confirm()), /drain_machine, get_join_command/);
+await attempt("wrong");
+assert.equal(pwInput().value, "");
+assert.match(text(confirm()), /Wrong admin password/);
+cancel();
+await pending;
+assert.ok(input("drain_machine").checked && input("get_join_command").checked);
+assert.equal(expiry().value, "30");
+assert.equal(byId("ca-name").value, "build-1");
+const retry = submit(form);
+await attempt("right");
+await retry;
+assert.deepEqual(requests.at(-1), { name: "build-1", scope: "operate", tools: ["drain_machine", "get_join_command"], expires_days: 30 });
+assert.match(text(find(form, n => n.classList.contains("ca-token-head"))), /Operate/);
+form.close();
+
+for (const tool of tools) {
+  const d = open();
+  choose("operate");
+  input(tool).checked = true;
+  const done = submit(d);
+  await attempt("right");
+  await done;
+  assert.deepEqual(requests.at(-1), { name: "build-1", scope: "operate", tools: [tool], expires_days: 7 });
+  d.close();
+}
+const d = open();
+choose("operate");
+input("revoke_join_command").checked = true;
+choose("read");
+assert.ok(grants().hidden && !input("revoke_join_command").checked);
+assert.equal(expiry().value, "90");
+const done = submit(d);
+await attempt("right");
+await done;
+assert.deepEqual(requests.at(-1), { name: "build-1", scope: "read", expires_days: 90 });
+assert.deepEqual(events, []);
+`)
+}
+
+func TestConnectOperateStaleSettingAndDemo(t *testing.T) {
+	runConnectJS(t, operateDOM+`
+sessionStorage.setItem("agentsmith.mock.gh", "demo");
+await api.setMCPOperate(true, "right");
+const d = openCreate(ctx, { canOperate: true, demo: true, name: "build-1", url: "https://dash.example.com" });
+assert.ok(expiry().disabled && text(expiry()) === "1 day (demo)");
+choose("operate");
+assert.ok(expiry().disabled && text(expiry()) === "1 day (demo)");
+input("get_join_command").checked = true;
+const done = submit(d);
+await api.setMCPOperate(false, "right");
+await attempt("right");
+assert.match(text(confirm()), /MCP operate is disabled/);
+assert.ok(!(await api.apiTokens()).items.some(t => t.name === "build-1"));
+await api.setMCPOperate(true, "right");
+await attempt("right");
+await done;
+const row = (await api.apiTokens()).items[0];
+assert.equal(row.scope, "operate");
+assert.deepEqual(row.tools, ["get_join_command"]);
+assert.equal(Date.parse(row.expires_at) - Date.parse(row.created_at), 86400000);
+`)
+}
+
+func TestConnectStoredScopesWhenDisabled(t *testing.T) {
+	runConnectJS(t, operateDOM+`
+const row = { state: "active", created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 864e5).toISOString() };
+api.apiTokens = async () => ({ items: [
+  { ...row, id: "old", name: "old-agent" },
+  { ...row, id: "cli", name: "cli-agent", scope: "operate", tools: ["drain_machine", "get_join_command"] },
+  { ...row, id: "expired", name: "past-agent", state: "expired", scope: "operate", tools: ["undrain_machine"] },
+] });
+const card = connectCard(ctx, { public_url: "https://dash.example.com" });
+await card.loaded;
+const access = id => find(card, n => n.attrs["data-scope"] === "token:" + id).children[1];
+assert.equal(text(access("old")), "Read only");
+assert.equal(text(access("cli")), "Operate drain_machine get_join_command");
+assert.ok(find(access("cli"), n => n.classList.contains("warn")));
+assert.equal(text(access("expired")), "Operate undrain_machine");
+`)
+}

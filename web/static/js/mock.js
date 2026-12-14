@@ -5,7 +5,7 @@ import { mockAdmission } from './admission.js';
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
 import { WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, classify, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
-import { ApiError } from './api.js';
+import { ApiError, OPERATE_TOOLS } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
 import { TS_SUFFIX } from './reach.js';
 
@@ -470,6 +470,7 @@ const state = {
     provider_rules: [],
     github_token_set: true,
     provision_token_set: false,
+    mcp_operate: false,
     public_url: PUBLIC_URL,
   },
 };
@@ -2080,7 +2081,8 @@ const apiTokens = [
 function apiTokenView(t) {
   const now = Date.now();
   const state = t.revoked_at ? 'revoked' : new Date(t.expires_at).getTime() <= now ? 'expired' : 'active';
-  const out = { id: t.id, name: t.name, scope: 'read', created_at: t.created_at, expires_at: t.expires_at, state };
+  const out = { id: t.id, name: t.name, scope: t.scope || 'read', created_at: t.created_at, expires_at: t.expires_at, state };
+  if (t.tools) out.tools = [...t.tools];
   if (t.last_used_at) out.last_used_at = t.last_used_at;
   if (state === 'active' && now - new Date(t.created_at).getTime() < 24 * HOUR) out.new = true;
   return out;
@@ -2088,15 +2090,24 @@ function apiTokenView(t) {
 
 function createAPIToken(b) {
   b = b || {};
-  if (b.password === 'wrong') throw new ApiError(401, 'wrong_password', 'Wrong admin password.');
+  if (!b.password || b.password === 'wrong') throw new ApiError(401, 'wrong_password', 'Wrong admin password.');
   const name = String(b.name || '').trim();
   if (!name || name.length > 64) throw new ApiError(400, 'bad_request', 'name must be 1-64 bytes');
-  if (b.scope && b.scope !== 'read') throw new ApiError(400, 'bad_request', 'scope must be read; operate is not available yet');
-  const days = b.expires_days || 90;
-  if (![30, 90, 365].includes(days)) throw new ApiError(400, 'bad_request', 'expiry must be 30, 90 or 365 days');
-  if (apiTokens.filter(t => apiTokenView(t).state === 'active').length >= 20) throw new ApiError(409, 'conflict', 'Too many active tokens; revoke one first.');
-  const t = { id: 'tk_' + Math.random().toString(16).slice(2, 18).padEnd(16, '0'), name,
-    created_at: new Date().toISOString(), expires_at: new Date(Date.now() + days * 24 * HOUR).toISOString() };
+  const scope = b.scope || 'read', tools = b.tools || [];
+  const operate = scope === 'operate';
+  if (operate) {
+    if (!state.cur.mcp_operate) throw new ApiError(400, 'bad_request', 'MCP operate is disabled.');
+    if (!tools.length || new Set(tools).size !== tools.length || tools.some(t => !OPERATE_TOOLS.includes(t))) {
+      throw new ApiError(400, 'bad_request', 'Choose at least one distinct operate tool.');
+    }
+  } else if (scope !== 'read' || tools.length) throw new ApiError(400, 'bad_request', 'Invalid token scope or grants.');
+  const days = b.expires_days || (operate ? 7 : 90);
+  if (!(operate ? [7, 30] : [30, 90, 365]).includes(days)) throw new ApiError(400, 'bad_request', 'Invalid token expiry.');
+  const demo = gh.conn === 'demo_disabled';
+  if (apiTokens.filter(t => apiTokenView(t).state === 'active').length >= (demo ? 3 : 20)) throw new ApiError(409, 'conflict', 'Too many active tokens; revoke one first.');
+  const t = { id: 'tk_' + Math.random().toString(16).slice(2, 18).padEnd(16, '0'), name, scope,
+    created_at: new Date().toISOString(), expires_at: new Date(Date.now() + (demo ? 1 : days) * DAY).toISOString() };
+  if (operate) t.tools = [...tools];
   apiTokens.unshift(t);
   return { ...apiTokenView(t), token: 'ask_MOCKTOKENNOTREAL', mcp_url: PUBLIC_URL + '/mcp' };
 }
@@ -2223,6 +2234,12 @@ export async function handle(method, path, body, mode) {
       if (!body || !body.password || body.password === 'wrong') throw new ApiError(401, 'wrong_password', 'Wrong admin password.');
       state.cur[field] = false;
     }
+    return null;
+  }
+  if (route === 'PUT /api/ui/settings/mcp-operate') {
+    if (!body || !body.password || body.password === 'wrong') throw new ApiError(401, 'wrong_password', 'Wrong admin password.');
+    if (typeof body.mcp_operate !== 'boolean') throw new ApiError(400, 'bad_request', 'mcp_operate must be a boolean');
+    state.cur.mcp_operate = body.mcp_operate;
     return null;
   }
   if (route === 'GET /api/ui/api-tokens') return { items: apiTokens.map(apiTokenView) };

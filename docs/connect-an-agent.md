@@ -1,6 +1,6 @@
 # Connect an agent
 
-Let an AI agent (Claude Code, Codex, an AgentGrid lead or worker) read your fleet over [MCP](https://modelcontextprotocol.io), read only, with its own token.
+Let an AI agent (Claude Code, Codex, an AgentGrid lead or worker) read your fleet over [MCP](https://modelcontextprotocol.io) with its own token.
 
 - **Read only.** The current MCP tools let an agent look at the fleet.
 - **Its own token.** An **API token** (`ask_…`), separate from your admin password and the machines' credentials.
@@ -28,15 +28,15 @@ flowchart LR
 | `recent_failures`, `flaky_jobs` | What failed, whether a re-run passed, which jobs flip on the same commit, and on which machines |
 | `version_drift` | Which agents are behind the dashboard |
 
-An agent never sees a token, a password, an IP address, a file path or your GitHub identity.
+These tools never return a token, a password, an IP address, a file path or your GitHub identity.
 
 ## 🔑&nbsp;1. Create a token
 
 In the dashboard: **Settings → Connect an agent → Create token**.
 
 1. Name it after the agent or machine that will use it (`claude-laptop`).
-2. Choose when it expires: 30 days, 90 days (the default) or 1 year. Every token expires.
-3. Enter the admin password: a signed-in browser alone cannot create a token.
+2. Keep **Read only** and choose 30 days, 90 days (the default) or 1 year.
+3. Click **Create**. In **Confirm it's you**, enter the admin password and click **Create token**.
 4. Copy the token. **It is shown once.** Store it like a password.
 
 No browser on the dashboard host? This prints the token once, on stdout:
@@ -45,9 +45,24 @@ No browser on the dashboard host? This prints the token once, on stdout:
 agentsmith server api-token create --name claude-laptop --expires 90d
 ```
 
-### Operate token setup
+### Optional operate access
 
-Read tokens remain the default. The operate access controls can store grants for future tools. The current MCP catalog still offers read tools only, including to an operate token.
+**Only read tools are available today.** You can save grants for future tools now. As those tools become available, an agent may be able to change the fleet. Check your MCP client's approval settings before granting access. The client decides whether to ask you before each action.
+
+1. In **Settings → Connect an agent**, click **Enable operate** and confirm with the admin password. This setting applies to the whole dashboard. Existing read tokens stay read-only.
+2. Click **Create token**, name it and select **Read and operate**. Choose at least one tool. All five start unchecked.
+3. Choose **7 days** (the default) or **30 days**. In demo mode, every token expires in one day.
+4. Click **Create**, review the grants and confirm with the admin password again. Copy the token while it is visible. The card shows **Operate** and the granted tool names.
+
+| Grant | What it will allow |
+|---|---|
+| `drain_machine` | Drain a machine |
+| `undrain_machine` | End a drain started over MCP |
+| `create_join_command` | Create a single-use command to add a machine |
+| `get_join_command` | Check a join command's status |
+| `revoke_join_command` | Revoke a join command |
+
+To pause these grants, click **Disable operate** and confirm with the admin password. This blocks new operate tokens and limits existing ones to read access on their next request. The card still shows each token's stored grants. Enabling operate again restores them for valid tokens. To permanently remove access for one token, revoke it.
 
 On the dashboard host, the account that owns the data directory can opt in and create an operate token:
 
@@ -56,9 +71,7 @@ agentsmith server mcp-operate on
 agentsmith server api-token create --name fleet-agent --scope operate --tools drain_machine --expires 7d
 ```
 
-Select the tool names explicitly. Operate tokens expire in 7 days by default, with a 30-day option. The host commands use direct access to the dashboard database. API requests from the browser still need an admin password confirmation to change the opt-in or create a token.
-
-Run `agentsmith server mcp-operate off` to turn off operate access for every existing token on its next request. Those tokens retain read access until they expire or are revoked. Turning operate back on restores their original grants. Resetting the admin password revokes every API token.
+Use a comma-separated list for multiple grants. Run `agentsmith server mcp-operate off` to disable operate from the host.
 
 ## 📦&nbsp;2. Save the token where the agent runs
 
