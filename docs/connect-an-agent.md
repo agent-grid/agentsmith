@@ -161,7 +161,7 @@ Repo, branch, workflow, job, runner and machine names come from GitHub and your 
 - marks jobs from a fork's pull request with `fork_pr`,
 - tells the agent to treat these names as data.
 
-Agent Smith's tools cannot change anything, so misleading text cannot act through them. An agent that also has a shell or other tools may still be misled by what it reads. Give an agent that watches the fleet only the tools it needs.
+AgentSmith's tools cannot change anything, so misleading text cannot act through them. An agent that also has a shell or other tools may still be misled by what it reads. Give an agent that watches the fleet only the tools it needs.
 
 ## 🚦&nbsp;Limits
 

@@ -1,13 +1,13 @@
 ---
 name: agentsmith-setup
-description: Install Agent Smith on a macOS or Linux machine, join it to a fleet dashboard, add a GitHub Actions self-hosted runner for a private repository in a dedicated OS account, prove a job runs on it, switch a workflow's runs-on, troubleshoot, and monitor the fleet over read-only MCP. Use when asked to "add this machine to my fleet", "install agentsmith", "set up a self-hosted runner with Agent Smith", or to debug an Agent Smith machine or runner.
+description: Install AgentSmith on a macOS or Linux machine, join it to a fleet dashboard, add a GitHub Actions self-hosted runner for a private repository in a dedicated OS account, prove a job runs on it, switch a workflow's runs-on, troubleshoot, and monitor the fleet over read-only MCP. Use when asked to "add this machine to my fleet", "install agentsmith", "set up a self-hosted runner with AgentSmith", or to debug an AgentSmith machine or runner.
 ---
 
-# Agent Smith setup
+# AgentSmith setup
 
-Adds a CI machine to an Agent Smith fleet and gives it a GitHub Actions runner. The full runbook, with every error message, is [docs/agents.md](https://github.com/agent-grid/agentsmith/blob/main/docs/agents.md). Background: [Self-hosted runners in 5 minutes](https://github.com/agent-grid/agentsmith/blob/main/docs/self-hosted-runners-in-5-minutes.md).
+Adds a CI machine to an AgentSmith fleet and gives it a GitHub Actions runner. The full runbook, with every error message, is [docs/agents.md](https://github.com/agent-grid/agentsmith/blob/main/docs/agents.md). Background: [Self-hosted runners in 5 minutes](https://github.com/agent-grid/agentsmith/blob/main/docs/self-hosted-runners-in-5-minutes.md).
 
-This needs Agent Smith with non-interactive setup (`--json`, `--token-file`, `install.sh --non-interactive`, `doctor`), on main since [#97](https://github.com/agent-grid/agentsmith/pull/97). The dashboard serves the installer and binary from its `dist/`; if a flag is rejected as unknown, ask the admin to update those files. Every block sets its own variables and calls the binary by absolute path, so each runs in a fresh shell. Replace the placeholders (`dashboard.example.com`, `acme/web`, `ci`, `ci-web`, `build-1`) in each block. Every block runs in `sh`, `bash` and `zsh`. Where two blocks do the same thing (HTTPS or plain HTTP, path A or path B), run only the one that fits; where a block has two `AS=` lines, keep one.
+This needs AgentSmith with non-interactive setup (`--json`, `--token-file`, `install.sh --non-interactive`, `doctor`), on main since [#97](https://github.com/agent-grid/agentsmith/pull/97). The dashboard serves the installer and binary from its `dist/`; if a flag is rejected as unknown, ask the admin to update those files. Every block sets its own variables and calls the binary by absolute path, so each runs in a fresh shell. Replace the placeholders (`dashboard.example.com`, `acme/web`, `ci`, `ci-web`, `build-1`) in each block. Every block runs in `sh`, `bash` and `zsh`. Where two blocks do the same thing (HTTPS or plain HTTP, path A or path B), run only the one that fits; where a block has two `AS=` lines, keep one.
 
 **Routes.** Full setup: steps 1–7. **Enrollment only** (the machine joins with no runner yet, for example before a GitHub token exists): the inputs, step 2, step 4 and its check; the admin makes a join token "without a runner" (step 3). Skip step 5 and everything after it.
 
@@ -25,7 +25,7 @@ This needs Agent Smith with non-interactive setup (`--json`, `--token-file`, `in
 - **Public repos need care:** `gh repo view acme/web --json visibility --jq .visibility` should print `PRIVATE` or `INTERNAL`. For `PUBLIC`, stop and ask, and go ahead only with a fork guard on every self-hosted job, approval for all outside contributors, and maintainers who never approve a fork's run (the dashboard won't add runners to a public repo). In a private repo, fork-PR workflows must be off unless everyone with read access is trusted.
 - **The runner account has no sudo rights:** the admin runs `sudo -l -U ci-web`, which must list no rules, and checks `id -Gn ci-web` shows no admin group. If the account already existed, the admin must confirm it has no other administrative rights.
 - **Never add `--allow-http` on your own.** Ask the user to confirm the `http://` address is on Tailscale, WireGuard or another encrypted overlay.
-- **Never touch runners Agent Smith did not create** (`KIND observed`).
+- **Never touch runners AgentSmith did not create** (`KIND observed`).
 - **Change workflows by pull request.**
 - **Stop and ask** for missing tokens, MFA, a public repo, or a choice of account.
 

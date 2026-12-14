@@ -4,7 +4,7 @@ How fast is CI across runners, and what would it cost?
 
 ## Controlled benchmark
 
-We ran three workloads with Go 1.27.4 on December 10, 2026. The Agent Smith source and release configuration match commit `f6ee003`. The benchmark commits change workflow and measurement files. Hugo uses its pinned `v0.172.0` source.
+We ran three workloads with Go 1.27.4 on December 10, 2026. The AgentSmith source and release configuration match commit `f6ee003`. The benchmark commits change workflow and measurement files. Hugo uses its pinned `v0.172.0` source.
 
 Cold runs start with empty Go module and build caches. Warm GitHub-hosted runs restore both from the cold seed through Actions Cache. Warm self-hosted runs keep both on disk. We aimed for five successful runs per cell. The bars show the median and the whiskers show nearest-rank p90. On narrow screens, scroll the charts horizontally to see every label. With five or fewer samples, p90 is the slowest observation.
 

@@ -14,11 +14,11 @@ export function pauseWhy(g) {
   if (!g || !g.configured || !g.pause_reason) return null;
   switch (g.pause_reason) {
     case 'github_reserve':
-      return `The GitHub account Agent Smith uses has ${isNum(g.rate_remaining) ? fmtNum(g.rate_remaining) : 'few'} requests left this hour; other tools signed in as that account share its limit.`;
+      return `The GitHub account AgentSmith uses has ${isNum(g.rate_remaining) ? fmtNum(g.rate_remaining) : 'few'} requests left this hour; other tools signed in as that account share its limit.`;
     case 'budget':
-      return 'Agent Smith used its own hourly GitHub request budget.';
+      return 'AgentSmith used its own hourly GitHub request budget.';
     case 'github_retry':
-      return 'GitHub asked Agent Smith to wait (rate limited).';
+      return 'GitHub asked AgentSmith to wait (rate limited).';
   }
   return null;
 }
