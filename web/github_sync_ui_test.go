@@ -189,19 +189,25 @@ func TestGitHubSyncResumesWhileOpen(t *testing.T) {
 	runCardWithAPI(t, "connected", syncCardJS+`
 let check, delay, status = { ...paused, next_retry_at: new Date(Date.now() + 5000).toISOString() };
 api.githubSync = async () => status;
-api.githubRepos = async () => ++lists === 1 ? { items: [], error: "rate_limited" } : { items: [{ full_name: "acme/web" }] };
+let finish;
+api.githubRepos = async () => ++lists === 1 ? { items: [], error: "rate_limited" } : new Promise(resolve => { finish = resolve; });
 globalThis.setTimeout = (fn, ms) => { check = fn; delay = ms; };
 `, `
 await settle();
-assert.match(text(), /GitHub sync paused until/);
+assert.match(text(), /GitHub sync paused until.*rate limit blocked the repository list/);
 assert.ok(delay > 0 && delay <= 6000);
 status = healthy;
 check();
 await settle();
-assert.equal(posts, 0);
+// The sync line is current while the list is still loading.
 assert.equal(lists, 2);
+assert.match(text(), /Synced/);
+assert.doesNotMatch(text(), /paused|Retry/);
+finish({ items: [{ full_name: "acme/web" }] });
+await settle();
+assert.equal(posts, 0);
 assert.match(text(), /Synced .*acme\/web/);
-assert.doesNotMatch(text(), /paused|Retry sync/);
+assert.doesNotMatch(text(), /paused|Retry|rate limit/);
 `)
 }
 
@@ -209,9 +215,8 @@ func TestGitHubSyncRetryFailed(t *testing.T) {
 	runCardWithAPI(t, "token", syncCardJS+`
 let status = paused;
 api.githubSync = async () => status;
-api.retryGitHubSync = async () => {
-  if (++posts === 1) throw Object.assign(new Error("bad gateway"), { status: 502 });
-};
+let refuse = Object.assign(new Error("bad gateway"), { status: 502 });
+api.retryGitHubSync = async () => { posts++; if (refuse) throw refuse; };
 `, `
 await settle();
 click("Retry sync");
@@ -220,11 +225,142 @@ await settle();
 assert.match(text(), /paused until 02:07.*70 requests left.*Could not retry GitHub sync\./);
 assert.doesNotMatch(text(), /bad gateway/);
 assert.ok(!button("Retry sync").disabled);
+// A refusal the server words for the operator is shown as it is.
+refuse = Object.assign(new Error("Connect GitHub before retrying sync."), { status: 409 });
+click("Retry sync");
+await settle();
+assert.match(text(), /paused until 02:07.*Connect GitHub before retrying sync\./);
+assert.doesNotMatch(text(), /Could not retry/);
+refuse = null;
 status = healthy;
 click("Retry sync");
 await settle();
-assert.equal(posts, 2);
+assert.equal(posts, 3);
 assert.match(text(), /Synced/);
-assert.doesNotMatch(text(), /Could not retry|Retry sync/);
+assert.doesNotMatch(text(), /Could not retry|Retry/);
+`)
+}
+
+// A rate-limited repository list is not a sync problem: the sync line stays
+// quiet and the list's own Retry reloads the list without posting a retry.
+func TestGitHubSyncListLimitedWhileSynced(t *testing.T) {
+	for _, items := range []string{`[{ full_name: "acme/web" }]`, `[]`} {
+		runCardWithAPI(t, "connected", syncCardJS+`
+const cached = `+items+`;
+api.githubSync = async () => healthy;
+api.githubRepos = async () => ++lists < 3 ? { items: cached, error: "rate_limited" } : { items: [{ full_name: "acme/web" }] };
+`, `
+const notice = cached.length ? /Showing cached repositories\./ : /GitHub’s rate limit blocked the repository list\./;
+const sync = () => all(card).find(n => n.attrs["data-scope"] === "gh-sync");
+for (const loads of [1, 2]) {
+  await settle();
+  assert.match(text(), /Synced/);
+  assert.match(text(), notice);
+  assert.doesNotMatch(text(), /Retry sync|paused|Not syncing/);
+  assert.ok(!sync().classList.contains("gh-sync-alert"));
+  assert.equal(buttons().filter(b => /Retry/.test(b.textContent)).length, 1);
+  assert.equal(!!all(card).find(n => n.value === "acme/web"), cached.length > 0);
+  assert.equal(lists, loads);
+  click("Retry"); // Still limited the first time.
+}
+await settle();
+assert.equal(lists, 3);
+assert.equal(posts, 0);
+assert.match(text(), /Synced .*acme\/web/);
+assert.doesNotMatch(text(), /Retry|cached|rate limit/);
+`)
+	}
+}
+
+// While the sync itself needs a retry, Retry sync is the one retry on the
+// card, for every pause reason and a failed sync, cached list or not.
+func TestGitHubSyncOneRetryWhilePaused(t *testing.T) {
+	for _, status := range []string{
+		`{ ...paused, pause_reason: "github_reserve" }`,
+		`{ ...paused, pause_reason: "budget" }`,
+		`{ ...paused, pause_reason: "github_retry" }`,
+		`{ ...healthy, last_error: "failed" }`,
+	} {
+		for _, items := range []string{`[{ full_name: "acme/web" }]`, `[]`} {
+			runCardWithAPI(t, "connected", syncCardJS+`
+api.githubSync = async () => (`+status+`);
+api.githubRepos = async () => { lists++; return { items: `+items+`, error: "rate_limited" }; };
+globalThis.setTimeout = () => {};
+`, `
+await settle();
+assert.match(text(), /paused until 02:07|Not syncing since/);
+assert.match(text(), /Showing cached repositories|rate limit blocked the repository list/);
+assert.deepEqual(buttons().filter(b => /Retry/.test(b.textContent)).map(b => b.textContent.trim()), ["Retry sync"]);
+click("Retry sync");
+await settle();
+assert.equal(posts, 1);
+assert.equal(lists, 2); // Retry sync reloads the limited list too.
+assert.deepEqual(buttons().filter(b => /Retry/.test(b.textContent)).map(b => b.textContent.trim()), ["Retry sync"]);
+`)
+		}
+	}
+}
+
+// Pending, then still paused: the same button and the same words stay in
+// place while the card polls, and Retry sync comes back with the new reason.
+func TestGitHubSyncPendingStillPaused(t *testing.T) {
+	runCardWithAPI(t, "token", syncCardJS+`
+let poll, reads = 0, status = paused;
+api.githubSync = async () => { reads++; return status; };
+globalThis.setTimeout = fn => { poll = fn; };
+`, `
+await settle();
+const retry = button("Retry sync");
+const sync = all(card).find(n => n.attrs["data-scope"] === "gh-sync");
+const words = sync.kids[0];
+assert.equal(words.attrs.role, "status");
+assert.ok(!sync.attrs.role && !all(words).includes(retry)); // The button is outside the live region.
+const said = words.kids[0];
+status = { ...paused, retry_pending: true };
+click("Retry sync");
+await settle();
+for (let i = 0; i < 3; i++) {
+  assert.equal(button("Retrying…"), retry); // Same node: focus is kept.
+  assert.ok(retry.disabled);
+  assert.equal(words.kids[0], said); // Unchanged words are not rewritten.
+  assert.equal(sync.kids.filter(k => k === retry).length, 1);
+  poll();
+  await settle();
+}
+status = { ...paused, pause_reason: "github_retry", retry_pending: false };
+poll();
+await settle();
+assert.equal(posts, 1);
+assert.equal(reads, 6);
+assert.equal(button("Retry sync"), retry);
+assert.ok(!retry.disabled);
+assert.match(text(), /paused until 02:07.*GitHub asked Agent Smith to wait/);
+assert.doesNotMatch(text(), /70 requests/);
+`)
+}
+
+// A retry that never finishes stops being polled after two minutes.
+func TestGitHubSyncPendingPollIsBounded(t *testing.T) {
+	runCardWithAPI(t, "token", syncCardJS+`
+let poll, reads = 0, status = { ...paused, retry_pending: true };
+api.githubSync = async () => { reads++; return status; };
+globalThis.setTimeout = fn => { poll = fn; };
+`, `
+for (let i = 0; i < 200; i++) {
+  await settle();
+  const next = poll;
+  poll = null;
+  if (!next) break;
+  next();
+}
+assert.equal(reads, 121);
+assert.equal(posts, 0);
+assert.match(text(), /paused until 02:07.*The retry is taking longer than expected\./);
+status = healthy;
+click("Check status");
+await settle();
+assert.equal(posts, 0);
+assert.match(text(), /Synced/);
+assert.doesNotMatch(text(), /Retry|Check status|longer/);
 `)
 }

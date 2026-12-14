@@ -22,6 +22,8 @@ import { pauseWhy, pausedUntil } from '../syncpause.js';
 import { copyNow } from '../opengh.js';
 import { rowSaver } from '../ticks.js';
 
+// One status read a second while a retry is pending, for two minutes at most.
+const PENDING_POLLS = 120;
 const DEVICE_URL = 'https://github.com/login/device';
 const REVOKE_URL = 'https://github.com/settings/apps/authorizations';
 const INSTALLS_URL = 'https://github.com/settings/installations';
@@ -475,30 +477,42 @@ export function githubCard(ctx, store, adv) {
   // Two quiet status lines while connected: GitHub sync, and whether Add
   // machine can create runners without asking for a token.
   function statusLines() {
-    const sync = h('span', { class: 'small muted', 'data-scope': 'gh-sync', role: 'status' }, 'Sync: checking…');
+    // The words are a live region of their own, rewritten only when they
+    // change, so a poll does not announce them again. The button stays the
+    // same node beside them, so it keeps keyboard focus across repaints.
+    const detail = h('span', { role: 'status' }, 'Sync: checking…');
+    const sync = h('span', { class: 'small muted', 'data-scope': 'gh-sync' }, detail);
     const retry = h('button', { class: 'btn small', type: 'button' }, 'Retry sync');
-    let status, reloadLimited, recheck, seq = 0;
+    let status, list, recheck, seq = 0, said = null, retryShown = false;
     // Keep the refresh due across a failed status read. Check status must
     // finish the same retry without posting another one.
-    let busy = false, refreshDue = false, readingFailed = false;
+    let busy = false, refreshDue = false, needsCheck = false;
     function paint(error = '') {
       const why = pauseWhy(status);
       const title = syncWords(status, Date.now());
-      const detail = h('span', null, why ? h('strong', null, title) : title, why);
-      if (error) detail.append(' ', h('span', { class: 'msg err' }, error));
-      const canRetry = status?.configured && (why || status.last_error || status.next_retry_at || reloadLimited);
-      const showAction = busy || readingFailed || !!canRetry;
-      sync.classList.toggle('gh-sync-alert', showAction);
-      sync.textContent = '';
-      sync.append(detail);
-      if (showAction) {
-        retry.disabled = busy;
-        retry.textContent = busy ? 'Retrying…' : readingFailed ? 'Check status' : 'Retry sync';
-        sync.append(retry);
+      const words = `${title}\n${why || ''}\n${error}`;
+      if (words !== said) {
+        said = words;
+        detail.textContent = '';
+        if (why) detail.append(h('strong', null, title), why); else detail.append(title);
+        if (error) detail.append(' ', h('span', { class: 'msg err' }, error));
       }
+      // Retry sync is for the sync alone: a pause, a failed sync or a status
+      // that could not be read. A rate-limited repository list is not one.
+      const canRetry = status?.configured && (why || status.last_error || status.next_retry_at);
+      const showAction = busy || needsCheck || !!canRetry;
+      sync.classList.toggle('gh-sync-alert', showAction);
+      retry.disabled = busy;
+      const label = busy ? 'Retrying…' : needsCheck ? 'Check status' : 'Retry sync';
+      if (retry.textContent !== label) retry.textContent = label;
+      if (showAction && !retryShown) sync.append(retry);
+      if (!showAction && retryShown) retry.remove();
+      retryShown = showAction;
+      // The list offers its own Retry only while the sync line asks for nothing.
+      if (list) list.offer(!!status && !showAction);
       // Settings has no page refresh. Re-read local status while paused so
       // the reset or an early recovery can clear the warning in an open tab.
-      if (why && !busy && !readingFailed) {
+      if (why && !busy && !needsCheck) {
         const until = Date.parse(status.next_retry_at) - Date.now();
         const delay = until > 0 ? Math.min(until + 1000, 60000) : 60000;
         recheck = setTimeout(() => { if (sync.isConnected) check(); }, delay);
@@ -518,33 +532,44 @@ export function githubCard(ctx, store, adv) {
         try { await api.retryGitHubSync(); } catch (err) {
           if (!current()) return;
           busy = false;
-          paint(err.status === 429 ? err.message : 'Could not retry GitHub sync.');
+          // The server words its refusals for the operator (cooldown, not
+          // connected, development mode). Anything else gets one plain line.
+          paint([403, 409, 429].includes(err.status) && err.message ? err.message : 'Could not retry GitHub sync.');
           return;
         }
         if (!current()) return;
         refreshDue = true;
       }
-      for (;;) {
+      for (let polls = 0; ;) {
         let g;
         try { g = await api.githubSync(); } catch {
           if (!current()) return;
           busy = false;
-          readingFailed = true;
+          needsCheck = true;
           paint('Could not check GitHub sync.');
           return;
         }
         if (!current()) return;
         if (pauseWhy(status) && !pauseWhy(g)) refreshDue = true;
         status = g;
-        readingFailed = false;
+        needsCheck = false;
         if (g.retry_pending) {
+          // The server bounds a retry. Stop asking after two minutes anyway.
+          if (++polls > PENDING_POLLS) {
+            busy = false;
+            needsCheck = true;
+            paint('The retry is taking longer than expected.');
+            return;
+          }
           busy = refreshDue = true;
           paint();
           await new Promise(resolve => setTimeout(resolve, 1000));
-        } else if (refreshDue && reloadLimited && g.configured) {
-          busy = true;
+        } else if (refreshDue && list && g.configured) {
+          // Say where the sync stands before the list comes back.
           refreshDue = false;
-          await reloadLimited();
+          busy = !!pauseWhy(g);
+          paint();
+          await list.reload();
         } else {
           busy = refreshDue = false;
           paint();
@@ -554,9 +579,9 @@ export function githubCard(ctx, store, adv) {
       }
     }
     retry.addEventListener('click', () => {
-      if (retry.disabled || !retry.isConnected) return;
+      if (retry.disabled || !retryShown || !sync.isConnected) return;
       retry.disabled = true;
-      check(!readingFailed);
+      check(!needsCheck);
     });
     check();
     const runners = h('span', { class: 'small muted', 'data-scope': 'gh-runners' }, runnersWords(st));
@@ -568,8 +593,9 @@ export function githubCard(ctx, store, adv) {
     }
     return {
       el: h('div', { class: 'gh-status' }, sync, runners),
-      listed(reload) {
-        reloadLimited = reload;
+      // limited: null, or the rate-limited list's { reload, offer(on) }.
+      listed(limited) {
+        list = limited;
         if (!busy) check();
       },
     };
@@ -659,8 +685,24 @@ export function githubCard(ctx, store, adv) {
       const warn = wrap.querySelector('.gh-perm-warn');
       const pw = permWarning(res.extra_permissions) || h('span', { class: 'gh-perm-warn hidden' });
       if (warn) warn.replaceWith(pw); else wrap.prepend(pw);
+      let limited = null;
       if (res.error === 'rate_limited') {
-        notice.append(h('span', { class: 'small muted' }, shown.length ? 'Showing cached repositories.' : 'GitHub’s rate limit blocked the repository list.'));
+        // This Retry only reloads the list. The sync line shows it while it
+        // has no Retry sync of its own, which reloads the list too.
+        const again = h('button', { class: 'btn small', type: 'button' }, withIcon('refresh-cw', 'Retry'));
+        again.addEventListener('click', load);
+        const row = h('div', { class: 'row gh-repo-limited' },
+          h('span', { class: 'small muted' }, shown.length ? 'Showing cached repositories.' : 'GitHub’s rate limit blocked the repository list.'));
+        let offered = false;
+        limited = {
+          reload: load,
+          offer(on) {
+            if (on === offered) return;
+            offered = on;
+            if (on) row.append(again); else again.remove();
+          },
+        };
+        notice.append(row);
       } else if (res.error === 'no_installations') {
         notice.append(installRow(res.install_url, load));
       } else if (res.error) {
@@ -674,7 +716,7 @@ export function githubCard(ctx, store, adv) {
       if (!shown.length && !res.error) list.append(kit.emptyState({ text: 'No repositories.', inline: true }));
       paintCount();
       if (wrap.dataset.focus && boxes.length) { delete wrap.dataset.focus; boxes[0].cb.focus(); }
-      sync.listed(res.error === 'rate_limited' ? load : null);
+      sync.listed(limited);
     };
     store.onChange(paintCount);
     load();

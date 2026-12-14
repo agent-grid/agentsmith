@@ -1824,6 +1824,8 @@ function getSettings() {
 //   connected       an app connection, no poll token
 //   paused          shared account near its limit, recovered on retry
 //   cooldown        the same pause; Retry sync is refused for a few seconds (429)
+//   listlimited     synced, but the repository list is rate-limited: cached repos
+//   listempty       the same with nothing cached
 //   noinstall       connected, but the app is installed on no repo yet
 //   savefail        connected; every tick fails to save (the tick reverts)
 //   own             a Client ID pasted from the ⋯ menu (confirm the account)
@@ -1844,10 +1846,10 @@ const gh = (() => {
     if (q.has('gh')) sessionStorage.setItem(GH_KEY, q.get('gh'));
     start = sessionStorage.getItem(GH_KEY) || start;
   } catch { /* default */ }
-  const conn = { runners: 'connected', connected: 'connected', wide: 'connected', noinstall: 'connected', savefail: 'connected', connected_own: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
+  const conn = { runners: 'connected', connected: 'connected', listlimited: 'connected', listempty: 'connected', wide: 'connected', noinstall: 'connected', savefail: 'connected', connected_own: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
   // candidate: a pasted Client ID not yet connected; uiApp: the connected
   // dashboard-created app ({client_id, slug}).
-  const s = { conn, flow: null, repoError: '', candidate: null, uiApp: null, wide: start === 'wide', noinstall: start === 'noinstall', savefail: start === 'savefail' };
+  const s = { conn, flow: null, repoError: '', candidate: null, uiApp: null, wide: start === 'wide', listLimited: start === 'listlimited' ? 'cached' : start === 'listempty' ? 'empty' : '', noinstall: start === 'noinstall', savefail: start === 'savefail' };
   if (start === 'candidate' || start === 'own' || start === 'ownconfirm' || start === 'connected_own') s.candidate = { client_id: 'Iv23liMOCKAPP001' };
   // These start without a poll token, so the card shows the app path alone.
   if (start === 'paused' || start === 'cooldown') {
@@ -1857,7 +1859,7 @@ const gh = (() => {
     s.pauseUntil = Date.now() + 20 * MIN;
   }
   if (start === 'runners') state.settings.provision_token_set = true;
-  if (['runners', 'not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'wide', 'noinstall', 'savefail', 'own', 'ownconfirm', 'midflow', 'connected_own'].includes(start)) state.settings.github_token_set = false;
+  if (['runners', 'not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'listlimited', 'listempty', 'wide', 'noinstall', 'savefail', 'own', 'ownconfirm', 'midflow', 'connected_own'].includes(start)) state.settings.github_token_set = false;
   if (start === 'midflow') s.flow = { state: 'pending', started: Date.now() + 14e3, expires: Date.now() + 15 * 60e3, id: mockFlowId() };
   if (start === 'ownconfirm') s.flow = { state: 'awaiting_confirmation', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId(), candidate: true };
   if (start === 'pending' || start === 'confirm') s.flow = { state: start === 'confirm' ? 'awaiting_confirmation' : 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId() };
@@ -1950,6 +1952,7 @@ function githubRoute(method, p, body) {
     if (gh.noinstall) return { items: [], error: 'no_installations', install_url: 'https://github.com/apps/agent-smith-ci/installations/new' };
     const out = { items: GH_REPOS, install_url: 'https://github.com/apps/agent-smith-ci/installations/new' };
     if (gh.pauseUntil > Date.now()) Object.assign(out, { error: 'rate_limited', incomplete: true });
+    if (gh.listLimited) Object.assign(out, { error: 'rate_limited', incomplete: true }, gh.listLimited === 'empty' ? { items: [] } : null);
     if (gh.wide) out.extra_permissions = ['administration:write'];
     return out;
   }
