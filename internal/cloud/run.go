@@ -43,10 +43,16 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	var err error
 	snapshot.GitHub, err = s.githubExport(ctx, uid, wid)
 	if err != nil {
-		fail(w, 503, "github_unavailable")
-		return
+		// A failed GitHub proof must never expose cached repository data
+		// or prevent an owner from taking their independent fleet history.
+		var provider ghError
+		if !errors.As(err, &provider) {
+			fail(w, 503, "export_unavailable")
+			return
+		}
+		snapshot.GitHub = ghUnproven(provider)
 	}
-	if u, id, ok := s.access(r, true); !ok || u != uid || id != wid {
+	if u, id, ok := s.access(r, true); !ok || u != uid || id != wid || !s.fresh(r) {
 		fail(w, 403, "access_denied")
 		return
 	}

@@ -33,6 +33,9 @@ type ghFixture struct {
 	browser                                                                 map[string]string
 	admin, org, viewerAccess, saml, overprivileged, all, throttle, failPage bool
 	status                                                                  string
+	refreshLost, refreshUsed                                                bool
+	proofStatus                                                             int
+	onProof                                                                 func()
 	exchanges, refreshes, calls, jobCalls                                   int
 }
 
@@ -97,16 +100,36 @@ func (f *ghFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 			who = "VIEWER"
 		}
 		if r.PostForm.Get("grant_type") == "refresh_token" {
-			if r.PostForm.Get("refresh_token") != "TEST_REFRESH_OWNER" {
+			switch r.PostForm.Get("refresh_token") {
+			case "TEST_REFRESH_OWNER":
+				who = "RENEWED"
+			case "TEST_REFRESH_VIEWER":
+				who = "VIEWER"
+			default:
 				t.Fatal("wrong refresh context")
 			}
-			who = "RENEWED"
 			f.refreshes++
+			if f.refreshLost {
+				f.refreshLost, f.refreshUsed = false, true
+				return nil, io.ErrUnexpectedEOF
+			}
+			if f.refreshUsed {
+				body = `{"error":"bad_refresh_token"}`
+				break
+			}
 		} else if r.PostForm.Get("code_verifier") == "" || r.PostForm.Get("redirect_uri") != f.s.Config.Origin+ghCallback {
 			t.Fatal("missing PKCE")
 		}
 		body = fmt.Sprintf(`{"access_token":"TEST_%s","expires_in":3600,"refresh_token":"TEST_REFRESH_%s"}`, who, who)
 	case "/user":
+		if f.onProof != nil {
+			f.onProof()
+		}
+		if f.proofStatus != 0 {
+			res.StatusCode = f.proofStatus
+			body = `{"message":"TEST_PRIVATE"}`
+			break
+		}
 		if viewer {
 			body = `{"id":12,"type":"User"}`
 		} else if auth == "Bearer TEST_OWNER" || auth == "Bearer TEST_RENEWED" {
@@ -251,6 +274,15 @@ func (f *ghFixture) start(member string) *url.URL {
 	return u
 }
 
+func (f *ghFixture) invalidReturn(member, path string) {
+	f.t.Helper()
+	before, cookie := f.exchanges, f.browser[member]
+	w := f.request(member, "GET", path, "", 303)
+	if w.Header().Get("Location") != "/?github=invalid_state" || f.exchanges != before || f.browser[member] != cookie {
+		f.t.Fatal("invalid return was reflected, exchanged or disrupted the active flow")
+	}
+}
+
 func (f *ghFixture) connect(member, via, want string) {
 	f.t.Helper()
 	u := f.start(member)
@@ -269,7 +301,7 @@ func (f *ghFixture) connect(member, via, want string) {
 			f.t.Fatal("state not rotated")
 		}
 		u = next
-		f.request(member, "GET", path, "", 403)
+		f.invalidReturn(member, path)
 	}
 	hash := sha256.Sum256([]byte(f.browser[member]))
 	if u.Path != "/login/oauth/authorize" || u.Query().Get("code_challenge") != base64.RawURLEncoding.EncodeToString(hash[:]) {
@@ -284,7 +316,7 @@ func (f *ghFixture) connect(member, via, want string) {
 	if w.Header().Get("Location") != "/?github="+want {
 		f.t.Fatalf("unexpected authorization outcome, expected %s", want)
 	}
-	f.request(member, "GET", path, "", 403)
+	f.invalidReturn(member, path)
 }
 
 func (f *ghFixture) get(member string) ghView {
@@ -330,7 +362,7 @@ func TestCloudGitHubInstallReturnAndBinding(t *testing.T) {
 	u := f.start(f.owner)
 	path := via + "?state=" + u.Query().Get("state")
 	f.browser[f.viewer] = f.browser[f.owner]
-	f.request(f.viewer, "GET", path+"&installation_id=42", "", 403)
+	f.invalidReturn(f.viewer, path+"&installation_id=42")
 	pending := f.request(f.owner, "GET", path+"&setup_action=request", "", 303)
 	if f.exchanges != 0 || pending.Header().Get("Location") != "/?github=approval_pending" {
 		t.Fatal("exchanged pending request")
@@ -513,6 +545,7 @@ func TestCloudGitHubWebhookLifecycle(t *testing.T) {
 }
 func TestCloudGitHubRejectsSpoofedOrInterruptedSetup(t *testing.T) {
 	f := newGHFixture(t)
+	f.invalidReturn(f.owner, ghCallback+"?code=TEST_UNTRUSTED")
 	setup := "/connect/github/setup?installation_id=88&state="
 	u := f.start(f.owner)
 	w := f.request(f.owner, "GET", setup+u.Query().Get("state"), "", 303)
@@ -527,10 +560,10 @@ func TestCloudGitHubRejectsSpoofedOrInterruptedSetup(t *testing.T) {
 	}
 	u = f.start(f.owner)
 	f.request(f.owner, "DELETE", "", "{}", 200)
-	f.request(f.owner, "GET", setup+u.Query().Get("state"), "", 403)
+	f.invalidReturn(f.owner, setup+u.Query().Get("state"))
 	u = f.start(f.owner)
 	f.now = f.now.Add(11 * time.Minute)
-	f.request(f.owner, "GET", setup+u.Query().Get("state"), "", 403)
+	f.invalidReturn(f.owner, setup+u.Query().Get("state"))
 }
 
 func TestCloudGitHubMembershipAndExport(t *testing.T) {
@@ -563,7 +596,18 @@ func TestCloudGitHubMembershipAndExport(t *testing.T) {
 	}
 	f.request(f.owner, "POST", "/repos", `{"ids":[]}`, 200)
 	f.empty()
-	f.exec("DELETE FROM workspaces WHERE id=?", f.wid)
+	f.start(f.owner) // An outstanding flow must also be removed.
+	tx, err := f.s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := teamTombstone(ctx, tx, f.wid, f.owner, f.now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
 	for _, table := range []string{"gh_grants", "gh_links", "gh_budget", "gh_flows"} {
 		var n int
 		if err := f.s.DB.QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil || n != 0 {
@@ -588,4 +632,171 @@ func TestCloudGitHubPollBudget(t *testing.T) {
 	if len(f.get(f.owner).Jobs) != 1 {
 		t.Fatal("poll failed to resume after budget reset")
 	}
+}
+
+func (f *ghFixture) export(member string, want int) historyExport {
+	f.t.Helper()
+	r := httptest.NewRequest("GET", f.s.Config.Origin+"/api/workspaces/"+f.wid+"/export", nil)
+	r.AddCookie(&http.Cookie{Name: authCookie, Value: member})
+	w := httptest.NewRecorder()
+	f.h.ServeHTTP(w, r)
+	if w.Code != want {
+		f.t.Fatalf("export status %d, want %d", w.Code, want)
+	}
+	var h historyExport
+	if want == 200 && !decodeHistory(w.Body.Bytes(), &h) {
+		f.t.Fatal("export cannot be read offline")
+	}
+	if !h.Connected && (h.LastSync != 0 || len(h.Jobs)+len(h.Repos) != 0 ||
+		strings.Contains(w.Body.String(), "acme/web") || strings.Contains(w.Body.String(), "TEST_")) {
+		f.t.Fatal("export exposed private GitHub data")
+	}
+	return h
+}
+
+func TestCloudGitHubAmbiguousRefresh(t *testing.T) {
+	f := newGHFixture(t)
+	ctx := t.Context()
+	f.connect(f.owner, ghCallback, "connected")
+	f.selectRepo()
+	f.poll()
+	prior, err := f.s.ghLink(ctx, f.wid, f.owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(time.Hour)
+	f.exec("UPDATE sessions SET authenticated_at=?", f.now.Unix())
+	f.connect(f.viewer, "", "connected")
+	f.refreshLost = true
+	if v := f.get(f.owner); !v.Stale || v.Connected || v.Error != "github_unavailable" || len(v.Repos)+len(v.Jobs) != 0 {
+		t.Fatal("lost response must hide private results")
+	}
+	if f.s.ghCurrent(ctx, prior) {
+		t.Fatal("in-flight proof survived an ambiguous refresh")
+	}
+	f.now = f.now.Add(time.Minute)
+	for _, member := range []string{f.owner, f.viewer} {
+		v := f.get(member)
+		if v.Connected || !v.Stale || v.Error != "reauth_required" || len(v.Repos)+len(v.Jobs) != 0 ||
+			f.s.githubAuthorized(ctx, member, f.wid) || len(f.s.githubRepos(ctx, member, f.wid)) != 0 {
+			t.Fatal("unproven owner grant exposed data")
+		}
+	}
+	if f.s.ghCurrent(ctx, prior) {
+		t.Fatal("stale proof still usable")
+	}
+	if h := f.export(f.owner, 200); h.Connected || !h.Stale || h.Problem != "reauth_required" {
+		t.Fatal("unavailable GitHub history must be explicit")
+	}
+	before := f.calls
+	f.poll()
+	if f.calls != before || f.refreshes != 2 {
+		t.Fatal("retried a rejected single-use credential")
+	}
+	f.refreshUsed = false
+	f.connect(f.owner, "", "connected")
+	if v := f.get(f.owner); !v.Connected || len(v.Repos) != 1 || !v.Repos[0].Enabled || len(v.Jobs) != 1 || v.Jobs[0].ID != 99 {
+		t.Fatal("reauthorization lost selection or history")
+	}
+	if f.s.ghCurrent(ctx, prior) {
+		t.Fatal("old proof revived after reauthorization")
+	}
+}
+
+func TestCloudGitHubStaleViewer(t *testing.T) {
+	f := newGHFixture(t)
+	f.connect(f.owner, ghCallback, "connected")
+	f.selectRepo()
+	f.poll()
+	f.connect(f.viewer, "", "connected")
+	f.now = f.now.Add(time.Hour)
+	f.exec("UPDATE sessions SET authenticated_at=?", f.now.Unix())
+	f.refreshUsed = true
+	if v := f.get(f.viewer); !v.Stale || v.Error != "reauth_required" || len(v.Repos)+len(v.Jobs) > 0 {
+		t.Fatal("stale viewer saw private results")
+	}
+	f.refreshUsed = false
+	if v := f.get(f.owner); !v.Connected || len(v.Jobs) != 1 {
+		t.Fatal("viewer refresh failure affected the owner")
+	}
+	f.connect(f.viewer, "", "connected")
+	if v := f.get(f.viewer); !v.Connected || len(v.Jobs) != 1 {
+		t.Fatal("viewer could not reauthorize")
+	}
+}
+
+func TestCloudGitHubRevocationWhileStale(t *testing.T) {
+	for _, action := range []string{"disconnect", "revoked", "suspend", "deleted"} {
+		t.Run(action, func(t *testing.T) {
+			f := newGHFixture(t)
+			f.connect(f.owner, ghCallback, "connected")
+			f.selectRepo()
+			f.poll()
+			// The process stopped after exchanging the old refresh token.
+			f.refreshUsed = true
+			f.now = f.now.Add(time.Hour)
+			f.exec("UPDATE sessions SET authenticated_at=?", f.now.Unix())
+			if v := f.get(f.owner); !v.Stale || v.Error != "reauth_required" {
+				t.Fatal("expected stale grant")
+			}
+			if _, err := f.s.ghLink(t.Context(), f.wid, f.owner); err != nil {
+				t.Fatal("lost installation binding")
+			}
+			switch action {
+			case "disconnect":
+				f.request(f.owner, "DELETE", "", "{}", 200)
+			case "revoked":
+				f.hook("github_app_authorization", action, `{"action":"revoked","sender":{"id":11}}`, false)
+			default:
+				f.hook("installation", action, fmt.Sprintf(`{"action":%q,"installation":{"id":42,"app_id":123}}`, action), false)
+			}
+			f.empty()
+			if v := f.get(f.owner); v.Connected || v.Stale || v.Error != "" {
+				t.Fatal("stale binding survived revocation")
+			}
+		})
+	}
+}
+
+func TestCloudGitHubFleetOnlyExport(t *testing.T) {
+	f := newGHFixture(t)
+	ctx := t.Context()
+	f.connect(f.owner, ghCallback, "connected")
+	f.selectRepo()
+	f.poll()
+	if err := f.s.fleet(ctx, f.wid, func(db *sql.DB) error {
+		id := randomID()
+		now := f.now.Unix()
+		if _, err := db.Exec(`INSERT INTO devices(id,alias,mode,os,arch,last_seen,discovery,runners)
+ VALUES(?,'build-1','ci','linux','amd64',?,'known','[{"repo":"acme/web","id":123}]')`, id, now); err != nil {
+			return err
+		}
+		_, err := db.Exec("INSERT INTO device_samples(device_id,minute,at,cpu_pct) VALUES(?,?,?,21)", id, now/60, now)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.export(f.viewer, 403)
+	for _, tc := range []struct {
+		status int
+		code   string
+	}{{502, "github_unavailable"}, {429, "rate_limited"}} {
+		f.proofStatus = tc.status
+		h := f.export(f.owner, 200)
+		if h.Connected || !h.Stale || h.Problem != tc.code || len(h.Devices) != 1 ||
+			h.Devices[0].Alias != "build-1" || len(h.Devices[0].Samples) != 1 {
+			t.Fatal("missing fleet history or GitHub availability status")
+		}
+	}
+	f.now = f.now.Add(2 * time.Minute)
+	f.proofStatus = 0
+	if h := f.export(f.owner, 200); !h.Connected || len(h.Repos) != 1 || len(h.Jobs) != 1 {
+		t.Fatal("outage lost authorized history")
+	}
+	f.proofStatus = 502
+	f.onProof = func() { f.now = f.now.Add(11 * time.Minute) }
+	f.export(f.owner, 403)
+	f.onProof = func() { f.exec("DELETE FROM sessions") }
+	f.exec("UPDATE sessions SET authenticated_at=?", f.now.Unix())
+	f.export(f.owner, 403)
 }
