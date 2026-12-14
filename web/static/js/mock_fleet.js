@@ -19,7 +19,7 @@ const MACHINES = [
   { id: 'm-4d5e6f70', name: 'box-2', os: 'linux', arch: 'amd64' },
 ];
 // A Windows machine is listed in every scenario, never eligible and with no
-// fix (SPEC.md §3.6): Agent Smith can't create runners there yet.
+// fix (SPEC.md §3.6): AgentSmith can't create runners there yet.
 const WINDOWS = { id: 'm-5e6f7081', name: 'win-1', os: 'windows', arch: 'amd64' };
 
 const st = { request: null, polls: 0 };
@@ -167,7 +167,7 @@ export function handleFleet(method, p, body, mode, q) {
     if (m[3] === 'provision' && method === 'POST') {
       if (!body || !(body.machines || []).length) throw new ApiError(400, 'bad_request', 'Choose between 1 and 50 machines.');
       if (!body.token) throw new ApiError(400, 'token_required', `Paste a GitHub token for ${repo}.`);
-      if (body.token === 'public') throw new ApiError(409, 'public_repo', `${repo} is public: a pull request from a fork could run its code on your machines, so Agent Smith doesn't add self-hosted runners to public repos.`);
+      if (body.token === 'public') throw new ApiError(409, 'public_repo', `${repo} is public: a pull request from a fork could run its code on your machines, so AgentSmith doesn't add self-hosted runners to public repos.`);
       if (body.remember && (!body.password || body.password === 'wrong')) throw new ApiError(401, 'wrong_password', 'Wrong admin password.');
       const label = body.label || 'ci';
       if ((!/^[a-z][a-z0-9-]{1,31}$/.test(label) || !!releaseLane(label) || ['self-hosted', 'linux', 'macos', 'x64', 'arm64'].includes(label) ||

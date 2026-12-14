@@ -10,9 +10,9 @@ export const REPO_URL = 'https://github.com/agent-grid/agentsmith'
 // so a page's URL is <base>/docs/<slug> and never changes with its title.
 export const PAGES = [
   { slug: 'self-hosted-runners-in-5-minutes' },
-  { slug: 'setup', description: 'Full setup and reference for Agent Smith: install the dashboard, connect GitHub, add machines, the security model and every CLI command.' },
+  { slug: 'setup', description: 'Full setup and reference for AgentSmith: install the dashboard, connect GitHub, add machines, the security model and every CLI command.' },
   { slug: 'fleet-setup' },
-  { slug: 'how-it-works', description: 'How Agent Smith works, in diagrams: the dashboard, the agent on each machine, heartbeats, storage and the security model.' },
+  { slug: 'how-it-works', description: 'How AgentSmith works, in diagrams: the dashboard, the agent on each machine, heartbeats, storage and the security model.' },
   { slug: 'agents' },
   { slug: 'connect-an-agent' },
   { slug: 'benchmarks', description: 'What we have measured so far comparing CI run times on self-hosted runners with GitHub-hosted runners, with the method and caveats.' },

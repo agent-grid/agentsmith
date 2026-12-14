@@ -169,6 +169,8 @@ export const api = {
   // flowId: the flow_id shown with the staged identity; a stale one is 409.
   githubDeviceConfirm: flowId => call('POST', '/api/ui/github/device/confirm', { flow_id: flowId }),
   githubRepos: () => call('GET', '/api/ui/github/repos'),
+  githubSync: () => call('GET', '/api/ui/github/sync'),
+  retryGitHubSync: () => call('POST', '/api/ui/github/sync', {}),
   githubConnection: () => call('GET', '/api/ui/github/connection'),
   githubDisconnect: () => call('DELETE', '/api/ui/github/connection', {}),
   // body: { client_id } or { app_url } (SPEC §4.1, Set up GitHub)

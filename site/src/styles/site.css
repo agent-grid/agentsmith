@@ -1,4 +1,4 @@
-/* The Agent Smith brand kit (brand/BRAND.md, brand/tokens.css) mapped onto
+/* The AgentSmith brand kit (brand/BRAND.md, brand/tokens.css) mapped onto
    Starlight's theme variables. Starlight's :root is the dark theme; light is
    :root[data-theme='light']. scripts/theme.test.mjs checks that the colours
    here are the ones in brand/tokens.css.

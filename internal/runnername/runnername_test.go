@@ -80,7 +80,7 @@ func TestRoleLabel(t *testing.T) {
 		"prod1", "ship2", "sign2", "promote2", "prd", "prd-ci", "prodmac", "shipios", "signmac", "productionmac", "prdlinux",
 		// defaults
 		"self-hosted", "linux", "macos", "windows", "x64", "arm64", "arm",
-		// set by Agent Smith itself
+		// set by AgentSmith itself
 		"as-gpu", "agentsmith",
 	} {
 		if RoleLabel(bad) == nil {

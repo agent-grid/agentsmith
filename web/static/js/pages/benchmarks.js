@@ -52,7 +52,7 @@ function pageTitle() {
     h('span', { class: 'tag' }, 'Successful runs'),
     kit.infoTip([
       'Each cell counts successful runs with a recorded duration for one job on one runner. Its details include the 90th percentile and median queue time.',
-      'External columns ran outside the fleet: one per GitHub-hosted image (its runs-on labels, such as ubuntu-latest), one per other hosted service image, and one per self-hosted runner Agent Smith sees but does not manage.',
+      'External columns ran outside the fleet: one per GitHub-hosted image (its runs-on labels, such as ubuntu-latest), one per other hosted service image, and one per self-hosted runner AgentSmith sees but does not manage.',
       `Self-hosted runners that get a new name for every job rarely reach ${MIN_RUNS} runs each, so they don't show. A provider rule in Settings groups them into one column.`,
       `Medians and speed comparisons need at least ${MIN_RUNS} successful timed runs. Median queue time includes all outcomes.`,
       'Runs differ in commit and cache state, so compare medians over many runs, not single jobs.',
