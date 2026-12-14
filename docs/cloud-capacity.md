@@ -12,7 +12,8 @@ too, including connection limits and timeouts. Rate-limited requests return
 429. Capacity pressure returns 503 with a 30-second retry hint.
 Reporters should back off and send fresh readings after recovery.
 Repository refresh pauses during pressure. Existing devices and jobs
-retain their normal lifecycle. No records are evicted to meet a budget.
+retain their normal lifecycle. The service preserves fleet history and
+limits growth of temporary authentication and webhook records.
 
 ## Storage
 
@@ -34,6 +35,43 @@ empty fleet uses temporary read-only storage. The first enrollment or
 GitHub link can allocate persistent storage. Monitor aggregate growth
 and registrations as many independent accounts can still exhaust the
 shared volume.
+
+### Control operations under storage pressure
+
+New accounts and identity links pause. Existing accounts can still sign
+in, verify again, sign out, revoke access and delete data. Direct recovery
+continues to replace all sessions for the recovered account. The following
+limits apply while the storage alarm is active.
+
+| Record | Reserve | Behavior when full |
+| --- | ---: | --- |
+| Pending sign-ins | 1,024 per service | Replace the oldest unclaimed sign-in |
+| Pending fresh verifications | 256 per service | Replace the oldest unclaimed verification, with one pending per session |
+| Sessions | 2 per existing account | A successful sign-in replaces that account’s oldest session |
+| GitHub webhook receipts | 4,096 per service | Apply the withdrawal before replacing the oldest receipt |
+
+These are thresholds for new writes. Larger sets already present when
+pressure starts rotate one record at a time. No bulk eviction runs.
+Challenges expire after ten minutes. Anonymous starts cannot consume
+the verification reserve. A callback already exchanging a code keeps
+its claimed record until completion or expiry. If an older pending
+request was displaced, restart sign-in or verification. Verification
+rotates the initiating session and retains its original expiry.
+
+Only signed lifecycle notifications capable of withdrawing access
+need replay receipts. Failed withdrawals remain eligible for redelivery.
+While polling is paused, the usual 30-day receipt cleanup can also pause.
+Rotation can shorten replay protection under sustained removal traffic.
+A signed event repeated after its receipt rotates out can withdraw
+access again. It cannot grant access. Monitor failed deliveries, retry
+them and verify repository selection after recovery.
+
+These limits bound record growth. SQLite indexes and journals still
+require free space. Keep the storage reserve available even during
+recovery. A full filesystem can prevent a control transaction from
+committing.
+
+### Backup and recovery
 
 Alert well before the next backup could fail. For offline backup, verify
 and restore, supply `--storage-budget-bytes` explicitly. The preflight
