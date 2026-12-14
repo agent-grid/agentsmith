@@ -800,3 +800,44 @@ func TestCloudGitHubFleetOnlyExport(t *testing.T) {
 	f.exec("UPDATE sessions SET authenticated_at=?", f.now.Unix())
 	f.export(f.owner, 403)
 }
+
+func TestCloudGitHubRetentionDuringBackoff(t *testing.T) {
+	f := newGHFixture(t)
+	ctx := t.Context()
+	f.connect(f.owner, "/connect/github/setup", "connected")
+	f.selectRepo()
+	f.poll()
+	now := f.s.Now().Unix()
+	if _, err := f.s.DB.Exec("UPDATE gh_links SET retry=?", now+86400); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.fleet(ctx, f.wid, func(db *sql.DB) error {
+		if _, err := db.Exec("UPDATE gh_runs SET open=0,updated=?", now-31*86400); err != nil {
+			return err
+		}
+		var count int
+		if err := db.QueryRow("SELECT count(*) FROM gh_jobs").Scan(&count); err != nil || count == 0 {
+			t.Fatal("missing fixture jobs")
+		}
+		_, err := db.Exec("INSERT INTO gh_runs VALUES(7,800,?,1,1),(7,801,?,1,0)", now-31*86400, now)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.s.pressure.storageFull.Store(true)
+	if err := f.s.maintenance(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.fleet(ctx, f.wid, func(db *sql.DB) error {
+		var jobs, runs int
+		if err := db.QueryRow("SELECT (SELECT count(*) FROM gh_jobs),count(*) FROM gh_runs").Scan(&jobs, &runs); err != nil {
+			return err
+		}
+		if jobs != 0 || runs != 2 {
+			t.Fatal("expired jobs retained or active runs deleted")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

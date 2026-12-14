@@ -182,6 +182,21 @@ func TestDevicePendingDeniedAndExpired(t *testing.T) {
 	}
 }
 
+func TestDevicePreviewBindsWorkspace(t *testing.T) {
+	f := newDeviceFixture(t)
+	other, _, cookie := f.owner()
+	_, start := f.start("personal")
+	req := api.ReportPoll{Code: start.Code}
+	path := "/api/workspaces/" + other + "/pair/"
+	f.post(path+"deny", cookie, req, 404, nil)
+	f.post(f.ws("/pair/lookup"), f.cookie, req, 200, nil)
+	f.post(f.ws("/pair/lookup"), f.cookie, req, 200, nil)
+	f.post(path+"lookup", cookie, req, 404, nil)
+	f.post(path+"deny", cookie, req, 404, nil)
+	f.post(path+"approve", cookie, deviceApproveBody(start), 404, nil)
+	f.post(f.ws("/pair/approve"), f.cookie, deviceApproveBody(start), 200, nil)
+}
+
 func TestDeviceCompetingWorkspacesAndSingleConfirmation(t *testing.T) {
 	f := newDeviceFixture(t)
 	other, _, cookie := f.owner()
