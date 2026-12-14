@@ -69,10 +69,10 @@ function line(...kids) {
   return h('div', { class: 'row gh-line' }, ...kids);
 }
 
-function accountHint(token = false) {
+// Said once, before authorization: the account is chosen on GitHub next.
+function accountHint() {
   return h('div', { class: 'small muted' },
-    token ? 'We recommend a token from a dedicated GitHub account.' : 'We recommend a dedicated GitHub account for Agent Smith.',
-    ' Other tools signed in to the same account share its hourly request limit.');
+    'We recommend a dedicated GitHub account for Agent Smith. Other tools signed in to the same account share its hourly request limit.');
 }
 
 const spacer = () => h('span', { class: 'spacer', style: 'flex:1' });
@@ -240,7 +240,6 @@ export function githubCard(ctx, store, adv) {
       body.append(
         line(pill('pass', 'Connected with a token'), spacer(), upgrade),
         msg,
-        accountHint(true),
         statusLines().el,
         h('div', { class: 'row gh-repos-head' }, h('span', { class: 'flabel' }, 'Repositories')),
         watchList(store, { editable: true }),
@@ -262,7 +261,7 @@ export function githubCard(ctx, store, adv) {
 
   function paintSetup() {
     fresh();
-    body.append(accountHint(), setupStep({
+    body.append(setupStep({
       st,
       back: () => { paintIdle(''); const b = body.querySelector('#gh-connect'); if (b) b.focus(); },
       connect: startFlow,
@@ -325,7 +324,6 @@ export function githubCard(ctx, store, adv) {
     });
     body.append(
       h('div', { class: 'gh-connect' },
-        accountHint(),
         h('div', { class: 'row gh-code-row' }, code, go),
         h('p', { class: 'gh-hint' }, 'Paste the code on GitHub, then come back here.'),
         h('p', { class: 'gh-phish small' }, 'Only use a code you started here, never one someone sent you.'),
@@ -495,7 +493,7 @@ export function githubCard(ctx, store, adv) {
       sync.append(detail);
       if (showAction) {
         retry.disabled = busy;
-        retry.textContent = busy ? 'Retrying sync…' : readingFailed ? 'Check status' : 'Retry sync';
+        retry.textContent = busy ? 'Retrying…' : readingFailed ? 'Check status' : 'Retry sync';
         sync.append(retry);
       }
       // Settings has no page refresh. Re-read local status while paused so

@@ -1823,6 +1823,7 @@ function getSettings() {
 //                   "approves" 20 s after load)
 //   connected       an app connection, no poll token
 //   paused          shared account near its limit, recovered on retry
+//   cooldown        the same pause; Retry sync is refused for a few seconds (429)
 //   noinstall       connected, but the app is installed on no repo yet
 //   savefail        connected; every tick fails to save (the tick reverts)
 //   own             a Client ID pasted from the ⋯ menu (confirm the account)
@@ -1849,7 +1850,8 @@ const gh = (() => {
   const s = { conn, flow: null, repoError: '', candidate: null, uiApp: null, wide: start === 'wide', noinstall: start === 'noinstall', savefail: start === 'savefail' };
   if (start === 'candidate' || start === 'own' || start === 'ownconfirm' || start === 'connected_own') s.candidate = { client_id: 'Iv23liMOCKAPP001' };
   // These start without a poll token, so the card shows the app path alone.
-  if (start === 'paused') {
+  if (start === 'paused' || start === 'cooldown') {
+    s.cooldown = start === 'cooldown';
     state.settings.github_token_set = false;
     s.conn = 'connected';
     s.pauseUntil = Date.now() + 20 * MIN;
@@ -1954,6 +1956,7 @@ function githubRoute(method, p, body) {
   if (route === 'GET /api/ui/github/connection') return ghConnection();
   if (route === 'GET /api/ui/github/sync') return githubStatus(Date.now());
   if (route === 'POST /api/ui/github/sync') {
+    if (gh.cooldown) throw new ApiError(429, 'rate_limited', 'Try again in 8 seconds.');
     if (gh.pauseUntil && !gh.retrying) {
       gh.retrying = true;
       setTimeout(() => { gh.pauseUntil = 0; gh.retrying = false; }, 1000);

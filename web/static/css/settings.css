@@ -208,7 +208,8 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 }
 .gh-sync-alert > span { flex: 1 1 360px; }
 .gh-sync-alert strong { display: block; color: var(--as-warn); font-size: 13px; margin-bottom: 2px; }
-.gh-sync-alert .btn { min-height: 32px; }
+/* One width for Retry sync, Retrying… and Check status: the text beside it must not reflow on click. */
+.gh-sync-alert .btn { min-height: 32px; min-width: 96px; justify-content: center; }
 @media (max-width: 560px) {
   .gh-sync-alert .btn { min-height: 44px; }
 }

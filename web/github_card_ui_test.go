@@ -142,7 +142,7 @@ func TestConnectShowsOpenLinkAfterClick(t *testing.T) {
 	out := runCardFlowJS(t)
 	parts := strings.Split(out, "\n")
 	if len(parts) != 2 || strings.Contains(parts[0], "Open github.com/login/device") ||
-		!strings.Contains(parts[0], "dedicated GitHub account") || !strings.Contains(parts[0], "Only use a code you started here") ||
+		strings.Contains(parts[0], "dedicated GitHub account") || !strings.Contains(parts[0], "Only use a code you started here") ||
 		!strings.Contains(parts[1], "Didn't open? Open github.com/login/device") || !strings.Contains(parts[1], "WDJB-MJHT") {
 		t.Fatalf("before/after click:\n%s", out)
 	}

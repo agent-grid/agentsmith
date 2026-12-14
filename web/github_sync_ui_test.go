@@ -24,8 +24,10 @@ func TestGitHubSyncAccountHint(t *testing.T) {
 		runCardWithAPI(t, state, syncCardJS, `
 assert.match(text(), /dedicated GitHub account.*share its hourly request limit/);
 if (st.github_app.state === "not_configured") {
+  // Said once, before authorization. The steps that follow do not repeat it.
   click("Connect GitHub");
-  assert.match(text(), /dedicated GitHub account.*Create app on GitHub/);
+  assert.match(text(), /Create app on GitHub/);
+  assert.doesNotMatch(text(), /dedicated GitHub account/);
 }`)
 	}
 }
@@ -63,7 +65,7 @@ retry.listeners.click[0](); // A repeated event cannot queue another poll.
 await settle();
 assert.equal(posts, 1);
 assert.equal(lists, 1);
-assert.ok(button("Retrying sync…").disabled);
+assert.ok(button("Retrying…").disabled);
 poll();
 await settle();
 assert.equal(lists, 2);
@@ -94,7 +96,8 @@ api.retryGitHubSync = async () => {
 };
 `, `
 await settle();
-assert.match(text(), /token from a dedicated GitHub account.*Agent Smith used its own hourly GitHub request budget/);
+assert.match(text(), /Agent Smith used its own hourly GitHub request budget/);
+assert.doesNotMatch(text(), /dedicated GitHub account/);
 click("Retry sync");
 await settle();
 assert.match(text(), /paused until 02:07.*Wait a minute/);
@@ -172,7 +175,7 @@ api.githubSync = async () => { reads++; return { ...paused, retry_pending: true 
 globalThis.setTimeout = fn => { poll = fn; };
 `, `
 await settle();
-assert.ok(button("Retrying sync…").disabled);
+assert.ok(button("Retrying…").disabled);
 const sync = all(card).find(n => n.attrs["data-scope"] === "gh-sync");
 Object.defineProperty(sync, "isConnected", { value: false });
 poll();
@@ -199,5 +202,29 @@ assert.equal(posts, 0);
 assert.equal(lists, 2);
 assert.match(text(), /Synced .*acme\/web/);
 assert.doesNotMatch(text(), /paused|Retry sync/);
+`)
+}
+
+func TestGitHubSyncRetryFailed(t *testing.T) {
+	runCardWithAPI(t, "token", syncCardJS+`
+let status = paused;
+api.githubSync = async () => status;
+api.retryGitHubSync = async () => {
+  if (++posts === 1) throw Object.assign(new Error("bad gateway"), { status: 502 });
+};
+`, `
+await settle();
+click("Retry sync");
+await settle();
+// The pause stays explained and the server's wording is not shown.
+assert.match(text(), /paused until 02:07.*70 requests left.*Could not retry GitHub sync\./);
+assert.doesNotMatch(text(), /bad gateway/);
+assert.ok(!button("Retry sync").disabled);
+status = healthy;
+click("Retry sync");
+await settle();
+assert.equal(posts, 2);
+assert.match(text(), /Synced/);
+assert.doesNotMatch(text(), /Could not retry|Retry sync/);
 `)
 }
