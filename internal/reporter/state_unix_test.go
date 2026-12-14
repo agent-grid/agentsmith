@@ -48,3 +48,17 @@ func TestReporterModesAndLinks(t *testing.T) {
 		t.Fatal("symlink directory accepted")
 	}
 }
+
+func TestReporterRequiresPrivateParent(t *testing.T) {
+	parent := t.TempDir()
+	if err := os.Chmod(parent, 0770); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(parent, "report")
+	if _, err := privateDir(path, true); !errors.Is(err, errState) {
+		t.Fatal("accepted shared parent")
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("created state before trust check")
+	}
+}
