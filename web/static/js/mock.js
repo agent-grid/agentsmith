@@ -717,7 +717,7 @@ function me() {
   return { authenticated: true, version: SERVER_VERSION, public_url: PUBLIC_URL };
 }
 
-function githubStatus(mode, now) {
+function githubStatus(now) {
   const f = typeof gh !== 'undefined' && gh.flow;
   const confirmPending = !!(f && f.candidate && f.state === 'awaiting_confirmation');
   if (confirmPending && !(state.cur === state.settings && gh.conn === 'connected')) {
@@ -725,6 +725,13 @@ function githubStatus(mode, now) {
   }
   if (!state.cur.github_token_set && !(state.cur === state.settings && gh.conn === 'connected')) {
     return { configured: false, watched_repos: state.cur.watched_repos.length };
+  }
+  if (gh.pauseUntil > now && gh.conn === 'connected') {
+    return {
+      configured: true, watched_repos: state.cur.watched_repos.length,
+      last_success_at: iso(now - 40 * MIN), next_retry_at: iso(gh.pauseUntil),
+      pause_reason: 'github_reserve', rate_remaining: 70, retry_pending: !!gh.retrying,
+    };
   }
   return {
     configured: true,
@@ -841,7 +848,7 @@ function overview(q, mode) {
     running: live,
     recent,
     timeseries: series.map(p => ({ t: iso(p.bt), jobs_started: p.started, busy_runners: p.busy === null ? null : Math.round(p.busy * 100) / 100, online_runners: p.online === null ? null : round1(p.online), cpu_pct: p.cpu, outside_busy_runners: p.outside, ...p.queue })),
-    github: githubStatus(mode, now),
+    github: githubStatus(now),
     ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE } : {}),
     agents: agentCounts(machines, now),
     draining: machines.filter(hasDrain).map(m => drainSummary(m, drainView(data, m, now)))
@@ -1803,6 +1810,7 @@ function getSettings() {
 //   midflow         reloaded mid-flow: the code screen comes back (GitHub
 //                   "approves" 20 s after load)
 //   connected       an app connection, no poll token
+//   paused          shared account near its limit, recovered on retry
 //   noinstall       connected, but the app is installed on no repo yet
 //   savefail        connected; every tick fails to save (the tick reverts)
 //   own             a Client ID pasted from the ⋯ menu (confirm the account)
@@ -1829,6 +1837,11 @@ const gh = (() => {
   const s = { conn, flow: null, repoError: '', candidate: null, uiApp: null, wide: start === 'wide', noinstall: start === 'noinstall', savefail: start === 'savefail' };
   if (start === 'candidate' || start === 'own' || start === 'ownconfirm' || start === 'connected_own') s.candidate = { client_id: 'Iv23liMOCKAPP001' };
   // These start without a poll token, so the card shows the app path alone.
+  if (start === 'paused') {
+    state.settings.github_token_set = false;
+    s.conn = 'connected';
+    s.pauseUntil = Date.now() + 20 * MIN;
+  }
   if (start === 'runners') state.settings.provision_token_set = true;
   if (['runners', 'not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'wide', 'noinstall', 'savefail', 'own', 'ownconfirm', 'midflow', 'connected_own'].includes(start)) state.settings.github_token_set = false;
   if (start === 'midflow') s.flow = { state: 'pending', started: Date.now() + 14e3, expires: Date.now() + 15 * 60e3, id: mockFlowId() };
@@ -1922,10 +1935,19 @@ function githubRoute(method, p, body) {
     }
     if (gh.noinstall) return { items: [], error: 'no_installations', install_url: 'https://github.com/apps/agent-smith-ci/installations/new' };
     const out = { items: GH_REPOS, install_url: 'https://github.com/apps/agent-smith-ci/installations/new' };
+    if (gh.pauseUntil > Date.now()) Object.assign(out, { error: 'rate_limited', incomplete: true });
     if (gh.wide) out.extra_permissions = ['administration:write'];
     return out;
   }
   if (route === 'GET /api/ui/github/connection') return ghConnection();
+  if (route === 'GET /api/ui/github/sync') return githubStatus(Date.now());
+  if (route === 'POST /api/ui/github/sync') {
+    if (gh.pauseUntil && !gh.retrying) {
+      gh.retrying = true;
+      setTimeout(() => { gh.pauseUntil = 0; gh.retrying = false; }, 1000);
+    }
+    return null;
+  }
   if (route === 'PUT /api/ui/github/app') {
     const b = body || {};
     if (b.client_id && !b.app_url) {
