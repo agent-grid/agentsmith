@@ -137,7 +137,7 @@ func checkWithDashboard(o opts, env Env, tok string) error {
 	case resp.StatusCode == http.StatusUnauthorized:
 		return cliutil.Errorf(cliutil.AuthRefused, "the dashboard refused this token (unknown, expired or revoked); nothing was saved")
 	case resp.StatusCode == http.StatusNotFound:
-		return cliutil.Errorf(cliutil.Unreachable, "no MCP endpoint at %s/mcp; is this an Agent Smith dashboard of a version with MCP?", o.url)
+		return cliutil.Errorf(cliutil.Unreachable, "no MCP endpoint at %s/mcp; is this an AgentSmith dashboard of a version with MCP?", o.url)
 	case resp.StatusCode != http.StatusOK:
 		return fmt.Errorf("the dashboard answered HTTP %d; nothing was saved", resp.StatusCode)
 	}

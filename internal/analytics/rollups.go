@@ -252,7 +252,7 @@ func Benchmarks(jobs []store.JobRecord, window, repo, workflow string) api.Bench
 // (SPEC.md §6 "Benchmark"). A hosted service (GitHub-hosted, GitHub larger
 // runners, a recognised third-party service) gets one column per runs-on
 // label set, so each image and size is its own comparison point; a
-// self-hosted runner Agent Smith observes but does not manage (other) gets
+// self-hosted runner AgentSmith observes but does not manage (other) gets
 // one per runner name; a user rule (custom:<name>) is one group. Without a
 // key the column is the provider's.
 func externalColumn(job api.Job) api.MachineRef {

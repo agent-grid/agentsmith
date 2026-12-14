@@ -173,7 +173,7 @@ func lockSCMInstaller() (func(), error) {
 	if err != nil || (result != windows.WAIT_OBJECT_0 && result != windows.WAIT_ABANDONED) {
 		runtime.UnlockOSThread()
 		windows.CloseHandle(handle)
-		return nil, errors.New("another Agent Smith service operation is in progress")
+		return nil, errors.New("another AgentSmith service operation is in progress")
 	}
 	return func() {
 		windows.ReleaseMutex(handle)
@@ -212,7 +212,7 @@ func installSCMAgent(manager *mgr.Mgr, account, joinURL string, allowHTTP bool, 
 	}
 	machineDir, machineErr := openSCMDirectory(machine, windows.FILE_LIST_DIRECTORY, installOwnsSCMFile)
 	if machineErr != nil && !errors.Is(machineErr, os.ErrNotExist) {
-		return fmt.Errorf("open Agent Smith machine directory: %w", machineErr)
+		return fmt.Errorf("open AgentSmith machine directory: %w", machineErr)
 	}
 
 	sid, accountErr := localAccountSID(account)
@@ -221,12 +221,12 @@ func installSCMAgent(manager *mgr.Mgr, account, joinURL string, allowHTTP bool, 
 		defer windows.CloseHandle(machineDir)
 		record, err := loadInstallRecord(machineDir)
 		if err != nil {
-			return fmt.Errorf("verify the existing Agent Smith machine directory: %w", err)
+			return fmt.Errorf("verify the existing AgentSmith machine directory: %w", err)
 		}
 		if _, err := localAccountSID(record.Agent.Name); errors.Is(err, accountMissing) {
 			// An uninstall that had to leave the account's profile keeps
 			// the record, which names that profile, for its next run.
-			return errors.New("an earlier Agent Smith installation is not fully removed; " + scmUninstallAgain +
+			return errors.New("an earlier AgentSmith installation is not fully removed; " + scmUninstallAgain +
 				" (after a restart of Windows, if it reported the profile in use), then install again")
 		}
 		if accountErr != nil || !record.Agent.matches(account, sid.String()) {
@@ -254,14 +254,14 @@ func installSCMAgent(manager *mgr.Mgr, account, joinURL string, allowHTTP bool, 
 			if err := verifySCMAccount(manager, account, sid); err != nil {
 				return err
 			}
-			return errors.New("the local account already exists and was not created by Agent Smith; choose another name")
+			return errors.New("the local account already exists and was not created by AgentSmith; choose another name")
 		}
 		if !errors.Is(accountErr, accountMissing) {
 			return accountErr
 		}
 		if service, err := manager.OpenService(scmAgent); err == nil {
 			service.Close()
-			return errors.New("an agent service exists without an Agent Smith installation record")
+			return errors.New("an agent service exists without an AgentSmith installation record")
 		} else if !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
 			return err
 		}

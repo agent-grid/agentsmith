@@ -256,9 +256,9 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 	}
 	for _, e := range exposed {
 		fresh(mcp.KindRepoExposed, e.CheckedAt)
-		sev, summary := mcp.SeverityCritical, fmt.Sprintf("A repo with runners created by Agent Smith on %d machines is public or runs fork pull request workflows: fork code can reach those machines. Drain them.", len(e.Machines))
+		sev, summary := mcp.SeverityCritical, fmt.Sprintf("A repo with runners created by AgentSmith on %d machines is public or runs fork pull request workflows: fork code can reach those machines. Drain them.", len(e.Machines))
 		if e.State == api.ExposureUnknown {
-			sev, summary = mcp.SeverityWarning, fmt.Sprintf("A repo with runners created by Agent Smith on %d machines could not be confirmed private without fork pull request workflows.", len(e.Machines))
+			sev, summary = mcp.SeverityWarning, fmt.Sprintf("A repo with runners created by AgentSmith on %d machines could not be confirmed private without fork pull request workflows.", len(e.Machines))
 		}
 		next := mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}
 		if len(e.Machines) > 0 {
@@ -582,12 +582,12 @@ func pauseSentence(reason string, until time.Time, remaining *int) string {
 		if remaining != nil {
 			left = fmt.Sprintf(" (%d left)", *remaining)
 		}
-		return "Polling is paused until " + at + ": GitHub's hourly request limit for the account Agent Smith uses is nearly used up" + left +
+		return "Polling is paused until " + at + ": GitHub's hourly request limit for the account AgentSmith uses is nearly used up" + left +
 			", and other tools signed in as that account share it."
 	case api.GitHubPauseBudget:
-		return "Polling is paused until " + at + ": Agent Smith used its own hourly GitHub request budget."
+		return "Polling is paused until " + at + ": AgentSmith used its own hourly GitHub request budget."
 	case api.GitHubPauseRetry:
-		return "Polling is paused until " + at + ": GitHub asked Agent Smith to wait (rate limited)."
+		return "Polling is paused until " + at + ": GitHub asked AgentSmith to wait (rate limited)."
 	}
 	return "Polling is paused until " + at + "."
 }
