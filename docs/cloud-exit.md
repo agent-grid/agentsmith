@@ -1,4 +1,4 @@
-# Move from Agent Smith Cloud to a self-hosted dashboard
+# Move from AgentSmith Cloud to a self-hosted dashboard
 
 Keep your existing history as a private, searchable HTML file. The self-hosted dashboard starts collecting its own data when you connect GitHub and enroll machines. The history command runs offline and leaves the dashboard database, agents, and runners untouched.
 
@@ -6,7 +6,7 @@ Keep your existing history as a private, searchable HTML file. The self-hosted d
 
 1. Sign in to Cloud as the workspace owner. Check the selected workspace, devices, GitHub repositories and last sync. Resolve any missing access or stale sync before taking your final snapshot. The export includes only retained data and repositories you can still access.
 2. Go to **Workspaces → Export JSON**. Verify your identity again if prompted. Save the download as `agentsmith-workspace.json` in a private local directory. Use a separate directory for each workspace. On Linux or macOS use mode `0700` for the directory and `0600` for the JSON. On Windows use a private folder on a local fixed drive.
-3. In that directory, run the following command with a verified Agent Smith release that includes Cloud history support.
+3. In that directory, run the following command with a verified AgentSmith release that includes Cloud history support.
 
 ```sh
 agentsmith cloud history --file agentsmith-workspace.json --out history.html

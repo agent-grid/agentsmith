@@ -3994,7 +3994,7 @@ Webhooks · whole-org watch and org-scoped runners · adopting or restarting run
 4. **Packaging and docs:** `install.sh`, Makefile, GoReleaser, README.
 5. Security review, deploy, VM acceptance.
 
-## 14. Agent Smith Cloud
+## 14. AgentSmith Cloud
 
 Cloud is an additional operating mode. Sections 1–13 still describe the private server and agent. Neither needs a Cloud account, Cloud network access or changes to its GitHub integration. Cloud is a self-service product. There is no payment, waitlist, invitation to sign up, seat cap or device cap. Team invitations grant access only to a particular workspace.
 

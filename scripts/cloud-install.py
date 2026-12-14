@@ -1,4 +1,4 @@
-"""Install one explicitly chosen, attested Agent Smith release for this user."""
+"""Install one explicitly chosen, attested AgentSmith release for this user."""
 
 import hashlib
 import json
