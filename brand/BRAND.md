@@ -6,7 +6,7 @@ One shape: a black slab whose top edge dips toward the nose like a stern brow, w
 The big lockup is the same object, scaled: each lens is stretched to hold one word, and AGENT and SMITH are knocked out of the slab, so the name wears the shades.
 
 ### The three references
-- **Hosted CI (the comparison).** Agent Smith is CI on hardware you already own. The comparison is with per-minute hosted CI in general: don't name a hosted-CI provider in copy, and the only claim we make is that hosted CI bills by the minute. Keep it witty and never mean, and never use another brand's marks, colours or imagery.
+- **Hosted CI (the comparison).** Agent Smith is CI on hardware you already own. The comparison is with per-minute hosted CI in general: don't name the hosted-CI providers we compare with (GitHub Actions, the platform we run on, is fine), and the only claim we make is that hosted CI bills by the minute. Keep it witty and never mean, and never use another brand's marks, colours or imagery.
 - **AgentGrid (the lineage).** "Agent" comes from AgentGrid, the agent tool Agent Smith grew out of. Say so in the README hero and the About text.
 - **The Matrix (the nod).** The shades do this work alone. No film stills, logos, typefaces, green code rain or quotes, and no "Matrix" in the repo description or metadata.
 
