@@ -1,6 +1,6 @@
 package server
 
-// The MCP endpoint (SPEC.md §5.5): POST /mcp with a read-only API token
+// The MCP endpoint (SPEC.md §5.5): POST /mcp with an API token
 // (ask_). The protocol lives in internal/mcp; this file authenticates the
 // request, applies the HTTP-level checks and limits, and owns the token
 // lifecycle. The tools are in mcp_tools.go.
@@ -9,9 +9,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,21 +24,11 @@ import (
 // apiTokenPrefix marks an MCP API token.
 const apiTokenPrefix = "ask_"
 
-// API token expiries offered (days). There is no "never": the longest is a
-// year (security review of §5.5).
-var apiTokenExpiries = []int{30, 90, 365}
-
-// Demo mode limits on API tokens.
+// Demo tokens live for one day, with at most three active at once.
 const (
 	demoMaxAPITokens = 3
 	demoAPITokenTTL  = 24 * time.Hour
-)
-
-var errDemoTokenLimit = errors.New("demo mode allows 3 active API tokens")
-
-const (
-	defaultAPITokenDays = 90
-	maxAPITokenName     = 64
+	maxAPITokenName  = 64
 )
 
 // mcpState is the MCP server and its limiters.
@@ -110,7 +100,16 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	if err := s.Store.TouchAPIToken(r.Context(), tok.ID, now, clientIP(r)); err != nil {
 		s.Log.Warn("api token last_used_at not recorded", "token_id", tok.ID, "err", err)
 	}
-	s.mcp.srv.Serve(w, r, tok.ID)
+	principal := mcp.Principal{TokenID: tok.ID}
+	if tok.Scope == store.APIScopeOperate && len(tok.Tools) > 0 {
+		enabled, err := s.Store.MCPOperateEnabled(r.Context())
+		if err != nil {
+			s.Log.Warn("mcp operate setting lookup failed", "err", err)
+		} else if enabled {
+			principal.OperateTools = tok.Tools
+		}
+	}
+	s.mcp.srv.Serve(w, r, principal)
 }
 
 // mcpToken authenticates the request by its bearer API token. Only ask_
@@ -131,7 +130,7 @@ func (s *Server) mcpToken(r *http.Request, now time.Time) (store.APITokenRow, bo
 		s.Log.Error("api token lookup failed", "err", err)
 		return store.APITokenRow{}, false
 	}
-	return row, ok && row.Scope == store.APIScopeRead
+	return row, ok && (row.Scope == store.APIScopeRead || row.Scope == store.APIScopeOperate)
 }
 
 func writeMCPError(w http.ResponseWriter, status int, msg string) {
@@ -159,28 +158,45 @@ func checkAPITokenName(name string) (string, error) {
 	return name, nil
 }
 
-// createAPIToken validates and stores a new read token and returns its row
-// and the token, which is shown once and never stored.
-func (s *Server) createAPIToken(ctx context.Context, name, scope string, days int, actor string) (store.APITokenRow, string, error) {
-	name, err := checkAPITokenName(name)
+// createAPIToken validates and stores a new token. The bearer is shown once
+// and only its hash is stored.
+func (s *Server) createAPIToken(ctx context.Context, req api.APITokenCreate, actor, passwordHash string) (store.APITokenRow, string, error) {
+	name, err := checkAPITokenName(req.Name)
 	if err != nil {
 		return store.APITokenRow{}, "", err
 	}
+	scope, days := req.Scope, req.ExpiresDays
 	if scope == "" {
 		scope = store.APIScopeRead
 	}
-	if scope != store.APIScopeRead {
-		return store.APITokenRow{}, "", &apiTokenInputError{"scope must be read; operate is not available yet"}
-	}
-	if days == 0 {
-		days = defaultAPITokenDays
-	}
-	valid := false
-	for _, d := range apiTokenExpiries {
-		valid = valid || d == days
-	}
-	if !valid {
-		return store.APITokenRow{}, "", &apiTokenInputError{"expiry must be 30, 90 or 365 days"}
+	switch scope {
+	case store.APIScopeRead:
+		if len(req.Tools) != 0 {
+			return store.APITokenRow{}, "", &apiTokenInputError{"read tokens cannot grant operate tools"}
+		}
+		if days == 0 {
+			days = 90
+		}
+		if days != 30 && days != 90 && days != 365 {
+			return store.APITokenRow{}, "", &apiTokenInputError{"read token expiry must be 30, 90 or 365 days"}
+		}
+	case store.APIScopeOperate:
+		if days == 0 {
+			days = 7
+		}
+		if days != 7 && days != 30 {
+			return store.APITokenRow{}, "", &apiTokenInputError{"operate token expiry must be 7 or 30 days"}
+		}
+		if len(req.Tools) == 0 {
+			return store.APITokenRow{}, "", &apiTokenInputError{"operate tokens must grant at least one tool"}
+		}
+		for i, tool := range req.Tools {
+			if !mcp.IsOperateTool(tool) || slices.Contains(req.Tools[:i], tool) {
+				return store.APITokenRow{}, "", &apiTokenInputError{"tools must be distinct operate tool names"}
+			}
+		}
+	default:
+		return store.APITokenRow{}, "", &apiTokenInputError{"scope must be read or operate"}
 	}
 	tok, err := newToken(apiTokenPrefix)
 	if err != nil {
@@ -192,28 +208,15 @@ func (s *Server) createAPIToken(ctx context.Context, name, scope string, days in
 	}
 	now := s.Now().UTC().Truncate(time.Second)
 	row := store.APITokenRow{
-		ID: "tk_" + hex.EncodeToString(b), Name: name, Scope: scope,
+		ID: "tk_" + hex.EncodeToString(b), Name: name, Scope: scope, Tools: req.Tools,
 		CreatedAt: now, ExpiresAt: now.Add(time.Duration(days) * 24 * time.Hour),
 	}
+	maxActive := store.MaxActiveAPITokens
 	if s.Cfg.Demo {
-		// Demo mode serves fake data on loopback with a known password:
-		// tokens there are few and short-lived (security review of §5.5).
-		rows, err := s.Store.ListAPITokens(ctx)
-		if err != nil {
-			return store.APITokenRow{}, "", err
-		}
-		active := 0
-		for _, t := range rows {
-			if t.Active(now) {
-				active++
-			}
-		}
-		if active >= demoMaxAPITokens {
-			return store.APITokenRow{}, "", errDemoTokenLimit
-		}
+		maxActive = demoMaxAPITokens
 		row.ExpiresAt = now.Add(demoAPITokenTTL)
 	}
-	if err := s.Store.CreateAPIToken(ctx, row, hashToken(tok), actor); err != nil {
+	if err := s.Store.CreateAPITokenWithPolicy(ctx, row, hashToken(tok), actor, passwordHash, maxActive); err != nil {
 		return store.APITokenRow{}, "", err
 	}
 	s.Log.Info("api token created", "token_id", row.ID, "scope", scope, "expires_days", days, "actor", actor)

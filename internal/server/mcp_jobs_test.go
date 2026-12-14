@@ -27,7 +27,7 @@ func callTool(t *testing.T, s *Server, name string, args map[string]any) map[str
 	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(string(b)))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
-	s.mcp.srv.Serve(w, r, "tk_test")
+	s.mcp.srv.Serve(w, r, mcp.Principal{TokenID: "tk_test"})
 	var env struct {
 		Result map[string]any `json:"result"`
 		Error  map[string]any `json:"error"`
@@ -748,6 +748,6 @@ func callToolRaw(s *Server, name string, args map[string]any) string {
 	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(string(b)))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
-	s.mcp.srv.Serve(w, r, "tk_test")
+	s.mcp.srv.Serve(w, r, mcp.Principal{TokenID: "tk_test"})
 	return w.Body.String()
 }
