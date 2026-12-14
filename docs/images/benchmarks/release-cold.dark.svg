@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="292" viewBox="0 0 840 292" role="img" aria-labelledby="title desc">
+  <title id="title">Release snapshot with a cold cache</title>
+  <desc id="desc">Median job time. GitHub-hosted Linux took 126 seconds, Azure Linux 108 seconds and Mac mini 45 seconds.</desc>
+  <g font-family="Arial, sans-serif" fill="#f0f6fc">
+    <text x="10" y="30" font-size="24" font-weight="bold">Cold release build</text>
+    <text x="10" y="57" font-size="17" fill="#b1bac4">Median of 5 jobs per runner · Shorter is faster</text>
+    <g transform="translate(10 100)">
+      <text font-size="20" font-weight="bold">GitHub-hosted</text>
+      <text y="22" font-size="15" fill="#b1bac4">Ubuntu x64</text>
+      <rect x="196" y="-12" width="378" height="32" rx="5" fill="#9198a1"/>
+      <text x="588" y="11" font-size="20" font-weight="bold">2m 06s</text>
+      <text x="817" y="11" text-anchor="end" font-size="18" fill="#b1bac4">Baseline</text>
+    </g>
+    <g transform="translate(10 175)">
+      <text font-size="20" font-weight="bold">Azure VM</text>
+      <text y="22" font-size="15" fill="#b1bac4">Self-hosted Linux x64</text>
+      <rect x="196" y="-12" width="324" height="32" rx="5" fill="#39d5a3"/>
+      <text x="534" y="11" font-size="20" font-weight="bold">1m 48s</text>
+      <text x="817" y="11" text-anchor="end" font-size="18" fill="#39d5a3">17% faster</text>
+    </g>
+    <g transform="translate(10 250)">
+      <text font-size="20" font-weight="bold">Mac mini</text>
+      <text y="22" font-size="15" fill="#b1bac4">Self-hosted macOS arm64</text>
+      <rect x="196" y="-12" width="135" height="32" rx="5" fill="#39d5a3"/>
+      <text x="345" y="11" font-size="20" font-weight="bold">45s</text>
+      <text x="817" y="11" text-anchor="end" font-size="18" fill="#39d5a3">180% faster</text>
+    </g>
+  </g>
+</svg>

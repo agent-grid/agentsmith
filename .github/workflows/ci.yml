@@ -3,8 +3,10 @@ name: CI
 # Ordinary CI runs on our self-hosted runners in the self-hosted-ci group.
 # Releases, Pages and manual benchmarks have their own runner selectors.
 #
-# - test: go mod verify, gofmt, vet, the race tests, every build target and
-#   the toolchain pin. Labels general-ci and linux.
+# - go-checks: go mod verify, gofmt, vet, race tests outside internal/server,
+#   every build target and the toolchain pin.
+# - race-server-first and race-server-rest: complementary server race tests.
+# - test: the required check for all three jobs. All four use general-ci and linux.
 # - policy: on every change, docs included: check runner selectors and the
 #   hosted allowlist, no CI for pull requests from outside this
 #   repository, no secrets in history, and the docs tests. Labels general-ci,
@@ -36,24 +38,24 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
+  go-checks:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
       group: self-hosted-ci
       labels: [general-ci, linux]
-    # At 2 vCPU, the server race tests can exceed Go's default 10-minute
-    # per-package limit. -timeout 25m leaves room within the 30-minute job.
     timeout-minutes: 30
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           clean: true
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - &setup-go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.4"
           cache: false
@@ -63,10 +65,12 @@ jobs:
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - name: vet
         run: go vet ./...
-      - name: test
+      - name: race lane routing tests
+        run: sh scripts/test-go-race_test.sh
+      - name: race tests outside internal/server
         env:
           CGO_ENABLED: "1"
-        run: go test -race -timeout 25m ./...
+        run: sh scripts/test-go-race.sh other
       - name: build all targets
         run: |
           build_dir=$(mktemp -d)
@@ -88,6 +92,52 @@ jobs:
           trap 'rm -rf "$build_dir"' EXIT
           CGO_ENABLED=0 go build -o "$build_dir/agentsmith" ./cmd/agentsmith
           sh scripts/check-go-toolchain.sh "$build_dir/agentsmith"
+
+  race-server-first:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on:
+      group: self-hosted-ci
+      labels: [general-ci, linux]
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *setup-go
+      - run: sh scripts/test-go-race.sh first
+        env:
+          CGO_ENABLED: "1"
+
+  race-server-rest:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on:
+      group: self-hosted-ci
+      labels: [general-ci, linux]
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *setup-go
+      - run: sh scripts/test-go-race.sh rest
+        env:
+          CGO_ENABLED: "1"
+
+  # Keep the required check running even if a dependency failed or was skipped.
+  test:
+    needs: [go-checks, race-server-first, race-server-rest]
+    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on:
+      group: self-hosted-ci
+      labels: [general-ci, linux]
+    timeout-minutes: 2
+    steps:
+      - name: require every lane to succeed
+        if: always()
+        env:
+          CHECKS: ${{ needs.go-checks.result }}
+          FIRST: ${{ needs.race-server-first.result }}
+          REST: ${{ needs.race-server-rest.result }}
+        run: |
+          test "$CHECKS" = success &&
+          test "$FIRST" = success &&
+          test "$REST" = success
 
   policy:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
