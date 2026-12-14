@@ -37,17 +37,72 @@ discard current authority, recovery copies or history to clear an alert.
 ## Transfer
 
 Set `CLOUD_TX_BUDGET_BYTES` to 60000000000 initially. The service refills
-a shared allowance at that rate over 31 days and permits one hour of burst
-traffic. Each metered response costs its payload plus 512 estimated bytes.
-In-flight work can take the allowance below zero. A restart resets the
-burst. Sign-out, revocation, deletion, authentication and access to signed-in
-removal controls remain available. Under sustained pressure a signed-out
-owner can start at `/auth/agentgrid/start?intent=login`.
+that many estimated response bytes over 31 days, with one hour of burst
+capacity. Four independent pools keep public requests and dashboard
+downloads from consuming the reserves for reporting and removal.
 
-This estimate excludes protocol overhead beyond the allowance, upstream
-API traffic, probes and early rejections. Monitor actual provider transfer,
-forecast through month end, and alert at 50%, 75% and 90% of the approved
-budget or earlier on unusual growth. Apply upstream traffic controls and
-reduce optional refreshes before exhaustion. Record aggregate counters
-only. Rehearse pressure and recovery with synthetic traffic. Check that
-a signed-in owner can still revoke a device and delete an account.
+| Pool | Share | Traffic |
+| --- | ---: | --- |
+| Public | 15% | Anonymous assets, pairing protocol, invalid sessions and invalid reporter credentials |
+| Dashboard | 40% | Other signed-in traffic including repository reads and history exports |
+| Removal controls | 20% | Signed-in dashboard assets, account, workspaces, members and device reads |
+| Reporting | 25% | Heartbeats with a live device credential and workspace owner |
+
+Within each pool, any one source and any one authenticated account may
+each spend up to a quarter of the pool's rate and burst. Both checks must
+pass. Railway uses the validated client address. Other deployments use
+the peer address. IPv6 addresses share a source by /64. Sessions across
+workspaces share an account allowance. Verified devices share their
+owner's reporting allowance. There is no plan-dependent transfer policy.
+
+Each admitted request reserves 512 bytes for headers. At completion the
+service counts the response body bytes written. An in-flight response
+can exceed the remaining allowance. The source and account each absorb
+up to one hour of debt. The shared pool takes at most their remaining
+positive allowance, with at most one minute of aggregate debt. Responses
+already in progress finish. A depleted bucket pauses new requests in
+its scope until it has positive credit again. The retry hint is not a
+promise that capacity will have returned. Repository polling checks the
+dashboard pool. Restarting resets the in-memory counters and bursts.
+
+Each pool tracks at most 16,384 combined source and account keys. At
+capacity it refuses new keys while continuing to serve known keys with
+credit. On traffic, at most once a minute, it reclaims fully replenished
+keys with no responses outstanding. Never log these keys.
+
+Authentication, provider discovery, direct-mode recovery, sign-out,
+pairing denial, deletion, revocation and webhook delivery bypass transfer
+accounting. The handlers still enforce their normal authentication and
+signature checks. Even when the removal-control reads are throttled,
+the revocation and deletion endpoints remain reachable. Under public
+asset pressure a signed-out owner can start shared sign-in at
+`/auth/agentgrid/start?intent=login`.
+
+### Reporting load
+
+At one heartbeat every 15 seconds, each continuously connected device
+sends about 240 reports per hour. A successful empty JSON reply costs
+about 515 estimated bytes, or 123,600 bytes per device per hour. Allow
+for failures and retries. Each accepted heartbeat also opens and closes
+the workspace SQLite database, checks the schema and writes a transaction
+with full synchronization. The minute sample is updated even within the
+same minute. At steady state this means about 5,760 fleet database opens
+per device per day, plus control lookups for metering and authorization.
+Measure disk latency, lock contention and CPU with concurrent heartbeats
+and dashboard reads before estimating supported fleet size.
+
+### Limits of the estimate
+
+Shared proxies and networks can throttle unrelated users behind the same
+source. Many sources or accounts can exhaust a pool or its key table.
+Ingress rate limits, concurrent handler slots, CPU, database locks and
+network capacity remain shared. A slow request or a flood can still
+delay control actions or valid webhook delivery. Large in-flight
+responses, repeated restarts, exempt traffic, early rejections, probes,
+upstream API calls and protocol overhead can make actual transfer exceed
+the estimate. Keep edge rate, connection, response and timeout controls
+in place. Monitor actual provider transfer, forecast through month end
+and alert at 50%, 75% and 90% of the approved budget or earlier on unusual
+growth. Reduce optional refreshes before exhaustion. Record aggregate
+counters only. Rehearse pressure and recovery with synthetic traffic,
+including independent accounts, device revocation and account deletion.

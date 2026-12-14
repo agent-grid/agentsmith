@@ -13,12 +13,11 @@ import (
 )
 
 // Pressure is shared across workspaces. The server never deletes data to
-// create space. Keep capacity checks away from the per-request SQLite path.
+// create space. Keep disk scans away from the per-request SQLite path.
 type capacity struct {
 	storageFull atomic.Bool
 	txMu        sync.Mutex
-	updated     time.Time
-	available   float64
+	tx          [txClasses]txPool
 }
 
 var errCloudFull = errors.New("cloud capacity reached")
@@ -90,27 +89,157 @@ func (s *Server) monitorStorage(ctx context.Context, done chan<- struct{}) {
 	}
 }
 
-// A 31-day rate with a one-hour burst, not a billing counter. Account for
-// writes already in flight as debt instead of truncating a response after
-// state has changed. Restarting the process replenishes one burst only.
+// Keep independent reserves for verified reports and the reads needed for
+// removal. Anonymous traffic, including forged sessions, gets only the public
+// pool. These are operational weights, independent of the account's plan.
+type txClass int
+
+const (
+	txPublic txClass = iota
+	txDashboard
+	txRemoval
+	txHeartbeat
+	txClasses
+	txKeys    = 16384
+	txHeaders = 512
+)
+
+var txPercent = [txClasses]int{txPublic: 15, txDashboard: 40, txRemoval: 20, txHeartbeat: 25}
+
+type txBucket struct {
+	updated   time.Time
+	available float64
+	inFlight  int
+}
+
+func (b *txBucket) refill(now time.Time, burst float64) {
+	if b.updated.IsZero() {
+		b.available = burst
+		b.updated = now
+	} else if now.After(b.updated) {
+		b.available = min(burst, b.available+float64(now.Sub(b.updated))/float64(time.Hour)*burst)
+		b.updated = now
+	}
+}
+
+type txPool struct {
+	shared txBucket
+	actors map[string]*txBucket
+	sweep  time.Time
+}
+
+func (p *txPool) prune(now time.Time, actorBurst float64) {
+	if p.actors == nil {
+		p.actors = make(map[string]*txBucket)
+	}
+	if now.Before(p.sweep) {
+		return
+	}
+	p.sweep = now.Add(time.Minute)
+	// Reclaim one-off sources as soon as their burst has replenished.
+	// A bucket at maximum debt needs at most two idle hours.
+	for key, b := range p.actors {
+		if b.inFlight == 0 && b.available+now.Sub(b.updated).Hours()*actorBurst >= actorBurst {
+			delete(p.actors, key)
+		}
+	}
+}
+
+// A transfer holds the original buckets through completion. No lock is
+// held during session lookup, handler execution or response writes.
+type transfer struct {
+	pool            *txPool
+	source, account *txBucket
+	burst           float64
+}
+
+func (s *Server) txBurst(class txClass) float64 {
+	return float64(s.Config.TXBudgetBytes) / float64(budgetPeriod/time.Hour) * float64(txPercent[class]) / 100
+}
+
+// The background repository poller checks dashboard pressure only.
 func (s *Server) accountTX(now time.Time, cost int64) bool {
-	budget := s.Config.TXBudgetBytes
-	if budget <= 0 {
+	if s.Config.TXBudgetBytes <= 0 {
 		return true
 	}
 	c := &s.pressure
 	c.txMu.Lock()
 	defer c.txMu.Unlock()
-	burst := float64(budget) / float64(budgetPeriod/time.Hour)
-	if c.updated.IsZero() {
-		c.available = burst
-		c.updated = now
-	} else if now.After(c.updated) {
-		c.available = min(burst, c.available+float64(now.Sub(c.updated))*float64(budget)/float64(budgetPeriod))
-		c.updated = now
+	t := transfer{pool: &c.tx[txDashboard], burst: s.txBurst(txDashboard)}
+	t.charge(now, cost)
+	return t.pool.shared.available > 0
+}
+
+func (s *Server) beginTX(now time.Time, class txClass, source, uid string) (transfer, bool) {
+	c := &s.pressure
+	c.txMu.Lock()
+	defer c.txMu.Unlock()
+	p := &c.tx[class]
+	burst := s.txBurst(class)
+	p.shared.refill(now, burst)
+	if p.shared.available <= 0 {
+		return transfer{}, false
 	}
-	c.available -= float64(cost)
-	return c.available > 0
+	p.prune(now, burst/4)
+	srcKey, userKey := "s:"+source, "u:"+uid
+	t := transfer{pool: p, burst: burst, source: p.actors[srcKey]}
+	if uid != "" {
+		t.account = p.actors[userKey]
+	}
+	// Reject before allocating either key. Rotating addresses on an empty
+	// account (or sessions behind one empty source) cannot fill the table.
+	missing := 0
+	if t.source == nil {
+		missing++
+	}
+	if uid != "" && t.account == nil {
+		missing++
+	}
+	if len(p.actors)+missing > txKeys {
+		return transfer{}, false
+	}
+	for _, b := range []*txBucket{t.source, t.account} {
+		if b != nil {
+			b.refill(now, burst/4)
+			if b.available <= 0 {
+				return transfer{}, false
+			}
+		}
+	}
+	if t.source == nil {
+		t.source = &txBucket{}
+		p.actors[srcKey] = t.source
+	}
+	if uid != "" && t.account == nil {
+		t.account = &txBucket{}
+		p.actors[userKey] = t.account
+	}
+	t.source.inFlight++
+	if t.account != nil {
+		t.account.inFlight++
+	}
+	// Reserve the header estimate before dispatch, including for concurrent
+	// requests whose response sizes are not yet known.
+	t.charge(now, txHeaders)
+	return t, true
+}
+
+// Charge the full response to both actors, up to an hour of debt. Only
+// their remaining allowance can be spent from the pool. Even concurrent
+// oversized exports cannot debit another tenant's share. Never truncate
+// a response after a mutation has committed.
+func (t transfer) charge(now time.Time, cost int64) {
+	shared := &t.pool.shared
+	shared.refill(now, t.burst)
+	debit := float64(cost)
+	for _, b := range []*txBucket{t.source, t.account} {
+		if b != nil {
+			b.refill(now, t.burst/4)
+			debit = min(debit, max(0, b.available))
+			b.available = max(-t.burst/4, b.available-float64(cost))
+		}
+	}
+	shared.available = max(-t.burst/60, shared.available-debit)
 }
 
 type countedResponse struct {
@@ -124,28 +253,67 @@ func (w *countedResponse) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func (s *Server) overloaded(r *http.Request) bool {
+func (s *Server) finishTX(t transfer, cost int64) {
+	now := s.Now()
+	s.pressure.txMu.Lock()
+	defer s.pressure.txMu.Unlock()
+	t.charge(now, cost)
+	t.source.inFlight--
+	if t.account != nil {
+		t.account.inFlight--
+	}
+}
+
+// Essential, small control responses never incur debt against ordinary
+// traffic. Ingress limits and all handler authorization checks still apply.
+func protectedTX(r *http.Request) bool {
 	path := r.URL.Path
-	// These routes must remain usable for sign-out, revocation and deletion,
-	// even when reporting, enrollment and sync are paused.
-	if r.Method == http.MethodDelete || path == "/api/logout" || path == "/connect/github/webhook" ||
-		strings.HasSuffix(path, "/pair/deny") || strings.HasPrefix(path, "/auth/") ||
-		path == "/api/account" || path == "/api/auth/providers" || path == "/api/workspaces" && r.Method == http.MethodGet {
-		return false
-	}
-	if s.pressure.storageFull.Load() && (r.Method == http.MethodPost || path == ghCallback || path == "/connect/github/setup") {
+	switch r.Method {
+	case http.MethodDelete:
 		return true
+	case http.MethodPost:
+		return path == "/api/logout" || path == "/api/recovery" || path == "/connect/github/webhook" || strings.HasSuffix(path, "/pair/deny")
+	case http.MethodGet:
+		return strings.HasPrefix(path, "/auth/") || path == "/api/auth/providers"
 	}
-	if s.accountTX(s.Now(), 0) {
-		return false
+	return false
+}
+
+func (s *Server) storageBlocked(r *http.Request) bool {
+	path := r.URL.Path
+	return s.pressure.storageFull.Load() && (r.Method == http.MethodPost || path == ghCallback || path == "/connect/github/setup") && !protectedTX(r)
+}
+
+// Use server-verified identity only. A session cookie must never select a
+// reporting budget. This lookup grants no access: handlers reauthenticate
+// and recheck authorization, including after waiting for a fleet lock.
+func (s *Server) txIdentity(r *http.Request) (txClass, string) {
+	path := r.URL.Path
+	if strings.HasPrefix(path, "/report/v1/") {
+		if r.Method == http.MethodPost && path == "/report/v1/heartbeat" {
+			value, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if ok && len(r.Header.Values("Authorization")) == 1 && validDeviceSecret(value) {
+				var uid string
+				err := s.DB.QueryRowContext(r.Context(), `SELECT m.user_id FROM device_credentials c
+ JOIN workspaces w ON w.id=c.workspace_id AND w.deleted_at IS NULL
+ JOIN members m ON m.workspace_id=c.workspace_id AND m.role='owner'
+ WHERE c.token_hash=?`, digest(value)).Scan(&uid)
+				if err == nil {
+					return txHeartbeat, uid
+				}
+			}
+		}
+		return txPublic, ""
 	}
-	// A signed-in owner must still be able to open the removal controls.
-	// Do not exempt anonymous asset traffic, history exports or job polling.
-	if r.Method == http.MethodGet && (path == "/" || strings.HasSuffix(path, ".js") || strings.HasSuffix(path, ".css") ||
+	uid, ok := s.user(r)
+	if !ok {
+		return txPublic, ""
+	}
+	if r.Method == http.MethodGet && (path == "/api/account" || path == "/api/workspaces" ||
+		path == "/" || strings.HasSuffix(path, ".js") || strings.HasSuffix(path, ".css") ||
 		strings.HasPrefix(path, "/brand/") || strings.HasPrefix(path, "/api/workspaces/") &&
 		(strings.HasSuffix(path, "/members") || strings.HasSuffix(path, "/devices") || strings.Contains(path, "/devices/"))) {
-		_, ok := s.user(r)
-		return !ok
+		return txRemoval, uid
 	}
-	return true
+	return txDashboard, uid
 }
