@@ -10,5 +10,5 @@
 
 <p align="center">
   Grown out of <strong>AgentGrid</strong>, the agent tool, for teams whose agents merge a hundred PRs a day.<br>
-  Think of it as the open-source Blacksmith: Blacksmith bills by the minute; Agent Smith bills you <code>[REDACTED]</code>. It is zero.
+  Hosted CI bills by the minute; Agent Smith bills you <code>[REDACTED]</code>. It is zero.
 </p>
