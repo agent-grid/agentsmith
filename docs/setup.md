@@ -187,14 +187,18 @@ sudo agentsmith service install server --user "$USER"
 
 Open the URL `server init` printed (such as `http://dashboard.example.com:7878`) and log in.
 
-**6. Connect GitHub.** Settings → **Connect GitHub**. The binary ships with the shared "Agent Smith CI" app, read-only (Actions, Administration and Metadata: read):
+**6. Connect GitHub.** We recommend a dedicated GitHub account with access only to the repositories you want to watch. The app acts as the account that approves the code. Other apps, scripts and command-line tools signed in to that account share its hourly request limit. Creating another token for the same account still shares that limit.
+
+In Settings, click **Connect GitHub**. The built-in Agent Smith CI app requests read access to Actions, Administration and Metadata.
 
 1. Click **Copy code and open GitHub**.
-2. Paste the code on GitHub and approve.
+2. Check that you’re signed in to the intended account on GitHub, then paste the code and approve.
 3. Tick the repos to watch; each tick saves at once.
 
 > [!WARNING]
 > Enter only a code you just requested on your own dashboard, never one someone sends you.
+
+If sync pauses, the GitHub card shows the reason and the next retry time in your local time zone. **Retry sync** asks the poller to check again now. It can resume early if the account’s quota has recovered. GitHub’s required wait times and Agent Smith’s own request budget still apply.
 
 **Let the dashboard create runners.** The app never registers runners. That takes a token with **Administration: write** on the repo (for org runners, **Self-hosted runners: write**).
 
@@ -215,8 +219,8 @@ Disconnect removes only the dashboard's connection: also revoke the grant under 
 
 **Tokens instead of an app.** Command line only; the card then reads "Connected with a token". Least privilege takes two fine-grained tokens:
 
-- a **poll token**: `Actions: read` on watched repos, plus `Administration: read` for runner labels;
-- an optional **provision token**: `Administration: write` on only the repos where the dashboard may register runners.
+- Give the **poll token** from the dedicated account `Actions: read` on watched repos and `Administration: read` for runner labels.
+- Give the optional **provision token** `Administration: write` only on repos where the dashboard may register runners.
 
 Pipe them in on the dashboard host (write-only):
 

@@ -202,6 +202,16 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 
 /* GitHub card: quiet status lines, the ⋯ menu */
 .gh-status { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 4px 0 8px; }
+.gh-sync-alert {
+  display: flex; flex: 1 0 100%; flex-wrap: wrap; gap: 8px 14px; align-items: center;
+  border-left: 3px solid var(--as-warn); padding: 4px 0 4px 10px; margin-bottom: 4px;
+}
+.gh-sync-alert > span { flex: 1 1 360px; }
+.gh-sync-alert strong { display: block; color: var(--as-warn); font-size: 13px; margin-bottom: 2px; }
+.gh-sync-alert .btn { min-height: 32px; }
+@media (max-width: 560px) {
+  .gh-sync-alert .btn { min-height: 44px; }
+}
 #github .panel-head .menu { position: relative; }
 #github .panel-head .menu-pop { right: 0; left: auto; }
 #own-app form p { margin: 0 0 12px; }

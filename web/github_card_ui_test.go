@@ -78,6 +78,12 @@ console.log(flat(card));`)
 
 func runCardScript(t *testing.T, ghState, tail string) string {
 	t.Helper()
+	return runCardWithAPI(t, ghState, "", tail)
+}
+
+// Install overrides before the card starts discovery and reads sync status.
+func runCardWithAPI(t *testing.T, ghState, setup, tail string) string {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")
@@ -101,6 +107,7 @@ const listeners = [];
 const store = { st, button: b => b, onChange: f => listeners.push(f), busy: false,
   write: async () => st, watch: async () => true };
 const ctx = { reload() {}, query: new URLSearchParams() };
+` + setup + `
 const card = githubCard(ctx, store, { open() {} });
 ` + tail + `
 process.exit(0);
@@ -135,6 +142,7 @@ func TestConnectShowsOpenLinkAfterClick(t *testing.T) {
 	out := runCardFlowJS(t)
 	parts := strings.Split(out, "\n")
 	if len(parts) != 2 || strings.Contains(parts[0], "Open github.com/login/device") ||
+		!strings.Contains(parts[0], "dedicated GitHub account") || !strings.Contains(parts[0], "Only use a code you started here") ||
 		!strings.Contains(parts[1], "Didn't open? Open github.com/login/device") || !strings.Contains(parts[1], "WDJB-MJHT") {
 		t.Fatalf("before/after click:\n%s", out)
 	}
