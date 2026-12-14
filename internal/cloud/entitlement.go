@@ -8,7 +8,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -103,7 +102,7 @@ func (s *Server) lookupEntitlement(ctx context.Context, sub string) (pro bool, c
 	if err != nil {
 		return
 	}
-	req.SetBasicAuth(url.QueryEscape(c.AgentGridClientID), url.QueryEscape(c.AgentGridClientSecret))
+	req.SetBasicAuth(c.AgentGridClientID, c.AgentGridClientSecret)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Cache-Control", "no-store")

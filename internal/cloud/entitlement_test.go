@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +16,7 @@ func (f *oidcFixture) mockPlans(sub string, reply func() (int, string)) {
 		c := f.s.Config
 		_, bounded := r.Context().Deadline()
 		body, err := io.ReadAll(r.Body)
-		if !ok || !bounded || id != url.QueryEscape(c.AgentGridClientID) || secret != url.QueryEscape(c.AgentGridClientSecret) ||
+		if !ok || !bounded || id != c.AgentGridClientID || secret != c.AgentGridClientSecret ||
 			r.Method != "POST" || r.URL.String() != c.AgentGridIssuer+"/api/v1/agentsmith/plan" ||
 			r.Header.Get("Cookie") != "" || r.Header.Get("Cache-Control") != "no-store" || r.Header.Get("Content-Type") != "application/json" ||
 			err != nil || string(body) != authTestJSON(f.t, map[string]string{"sub": sub}) {

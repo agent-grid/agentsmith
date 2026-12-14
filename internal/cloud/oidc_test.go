@@ -112,7 +112,7 @@ func (f *oidcFixture) respond(r *http.Request) *http.Response {
 	case c.AgentGridIssuer + "/api/auth/oauth2/token":
 		f.exchanges++
 		id, secret, ok := r.BasicAuth()
-		if r.Method != "POST" || !ok || id != url.QueryEscape(c.AgentGridClientID) || secret != url.QueryEscape(c.AgentGridClientSecret) ||
+		if r.Method != "POST" || !ok || id != c.AgentGridClientID || secret != c.AgentGridClientSecret ||
 			r.ParseForm() != nil || len(r.PostForm) != 4 || r.PostForm.Get("grant_type") != "authorization_code" ||
 			r.PostForm.Get("code") != "TESTCODE" || r.PostForm.Get("redirect_uri") != f.params.Get("redirect_uri") ||
 			authChallenge(r.PostForm.Get("code_verifier")) != f.params.Get("code_challenge") {

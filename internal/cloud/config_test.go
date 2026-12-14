@@ -63,6 +63,9 @@ func TestCloudLoginConfig(t *testing.T) {
 		}
 	}
 	reject(base)
+	badClient := maps.Clone(oidc)
+	badClient["agentgrid_client_id"] = "example:invalid"
+	reject(badClient)
 	for field, value := range oidc {
 		if !strings.HasPrefix(field, "agentgrid_") {
 			continue
