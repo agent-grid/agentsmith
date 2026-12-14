@@ -41,8 +41,8 @@ func (s *Server) authRequest(ctx context.Context, endpoint string, form url.Valu
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 	if basic != nil {
-		// RFC 6749 section 2.3.1 form-encodes both components first.
-		req.SetBasicAuth(url.QueryEscape(basic.clientID), url.QueryEscape(basic.clientSecret))
+		// AgentGrid decodes both confidential endpoints as literal HTTP Basic.
+		req.SetBasicAuth(basic.clientID, basic.clientSecret)
 	}
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if s.Client != nil {

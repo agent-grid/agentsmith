@@ -75,7 +75,7 @@ func (c Config) agentGridMode() bool {
 func (c Config) validLogin() bool {
 	if c.agentGridMode() {
 		return validOrigin(c.AgentGridIssuer) && validOrigin(c.Origin) &&
-			c.AgentGridClientID != "" && strings.TrimSpace(c.AgentGridClientID) == c.AgentGridClientID &&
+			c.AgentGridClientID != "" && !strings.Contains(c.AgentGridClientID, ":") && strings.TrimSpace(c.AgentGridClientID) == c.AgentGridClientID &&
 			c.AgentGridClientID != c.AppClientID && strings.TrimSpace(c.AgentGridClientSecret) != "" &&
 			c.GoogleClientID == "" && c.GoogleClientSecret == "" && c.GitHubClientID == "" && c.GitHubClientSecret == ""
 	}
