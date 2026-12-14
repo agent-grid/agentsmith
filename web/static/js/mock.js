@@ -331,6 +331,8 @@ function diurnal(ms) {
   const events = [];
   for (const [repo, perDay] of [['acme/web', [13, 19]], ['acme/api', [7, 11]]]) {
     for (let d = HISTORY_DAYS; d >= 0; d--) {
+      const nightly = T0 - d * DAY - 6 * HOUR;
+      if (nightly > DATA_START) events.push({ repo, at: nightly, event: 'schedule', branch: 'main', sha: hex(40) });
       // The merge rate grows over the history: agents merge more every day.
       const ramp = 0.35 + 0.65 * (1 - d / HISTORY_DAYS);
       const merges = Math.round(between(perDay[0], perDay[1]) * ramp);
@@ -1574,31 +1576,35 @@ function benchmarks(q, mode) {
   // repo= is the page's pick; with repos= it must be one of them.
   const only = repoFilter(new URLSearchParams({ repos: q.get('repos') || '' }));
   if (only && q.get('repo') && !only.has(q.get('repo').toLowerCase())) throw new ApiError(400, 'bad_request', 'repo must be one of repos');
+  const scheduled = q.get('scheduled') === '1';
   const all = jobsInWindow(data, now - WIN[win] * S, now)
-    .filter(j => j.provider && (j.provider !== 'fleet' || j.machine_id) && j.status === 'completed' && inFilter(only, j.repo))
+    .filter(j => !scheduled || j.event === 'schedule')
+    .filter(j => j.provider && (j.provider !== 'fleet' || j.machine_id) && !j.copied && j.conclusion !== 'skipped' && inFilter(only, j.repo))
     .map(j => ({ ...j, col: col(j) }));
-  const ok = all.filter(j => j.conclusion === 'success');
+  const ok = all.filter(j => j.conclusion === 'success' && Number.isFinite(j.duration_s));
   // Options: pairs where at least one job has 3+ successful runs on a machine.
   const qualifying = new Set([...groupBy(ok, j => `${j.repo}\u0000${j.workflow}\u0000${j.name}\u0000${j.col}`)]
     .filter(([, js]) => js.length >= 3).map(([k]) => k.split('\u0000').slice(0, 2).join('\u0000')));
-  // Like the server: the count is jobs of the pair, any result but skipped.
-  const counted = all.filter(j => j.conclusion !== 'skipped');
-  const pairs = [...groupBy(counted, j => `${j.repo}\u0000${j.workflow}`)].filter(([k]) => qualifying.has(k)).map(([k, js]) => {
+  const pairs = [...groupBy(all, j => `${j.repo}\u0000${j.workflow}`)].filter(([k]) => qualifying.has(k)).map(([k, js]) => {
     const [repo, workflow] = k.split('\u0000');
     return { repo, workflow, jobs: js.length };
-  }).sort((a, b) => b.jobs - a.jobs);
+  }).sort((a, b) => a.repo.localeCompare(b.repo) || a.workflow.localeCompare(b.workflow));
   let repo = q.get('repo') || '';
   let workflow = q.get('workflow') || '';
-  if (!repo || !workflow) {
-    if (pairs.length) { repo = pairs[0].repo; workflow = pairs[0].workflow; }
-  }
+  const best = pairs.filter(o => (!repo || repo === o.repo) && (!workflow || workflow === o.workflow))
+    .sort((a, b) => b.jobs - a.jobs)[0];
+  if (best) ({ repo, workflow } = best);
   const sel = ok.filter(j => j.repo === repo && j.workflow === workflow);
   const allSel = all.filter(j => j.repo === repo && j.workflow === workflow);
   const machineSet = new Set();
   const rows = [...groupBy(sel, j => j.name)].map(([job, js]) => {
     const cells = {};
+    const under = {};
     for (const [mid, mj] of groupBy(js, j => j.col)) {
-      if (mj.length < 3) continue;
+      if (mj.length < 3) {
+        under[mid] = mj.length;
+        continue;
+      }
       const durs = mj.map(j => j.duration_s);
       cells[mid] = {
         n: mj.length,
@@ -1617,10 +1623,16 @@ function benchmarks(q, mode) {
       const min = cells[fastest].p50_s;
       for (const id of ids) cells[id].ratio = min > 0 ? Math.round((cells[id].p50_s / min) * 100) / 100 : null;
     }
-    const row = { job, cells };
+    const row = { job, cells, under_threshold: under };
     if (fastest) row.fastest = fastest;
     return row;
   }).filter(r => Object.keys(r.cells).length > 0).sort((a, b) => a.job.localeCompare(b.job));
+  for (const row of rows) {
+    for (const id of Object.keys(row.under_threshold)) {
+      if (!machineSet.has(id)) delete row.under_threshold[id];
+    }
+    if (!Object.keys(row.under_threshold).length) delete row.under_threshold;
+  }
   const machines = data.machines.filter(m => machineSet.has(m.id))
     .sort((a, b) => a.display_name.localeCompare(b.display_name))
     .map(m => ({ id: m.id, display_name: m.display_name, os: m.host.os, provider: 'fleet' }))

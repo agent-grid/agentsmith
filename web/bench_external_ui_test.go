@@ -2,6 +2,44 @@ package web
 
 import "testing"
 
+func TestBenchmarksScheduledPickerAndSampleSizes(t *testing.T) {
+	got := runJS(t, cardHarness+`
+const bm = await import("./js/pages/benchmarks.js");
+async function renderBench(qs, override = {}) {
+  const main = new Node("main"), buttons = {}, cells = [];
+  let change, pick;
+  const ctx = { main, query: new URLSearchParams(qs), setQuery(q) { change = q; }, nav: 0 };
+  const b = await bm.load(ctx);
+  bm.view(ctx, { ...b, ...override });
+  walk(main, n => {
+    if (n.tag === "button") buttons[n.textContent] = n;
+    if (n.tag === "td" && n.classList.contains("num")) cells.push(n.textContent);
+    if (n.attrs.id === "bench-pick") pick = n;
+  });
+  return { b, pick, buttons, cells, click(label) { buttons[label].listeners.click[0](); return change; } };
+}
+const all = await renderBench("repo=acme/web&workflow=CI&window=30d");
+const only = await renderBench("repo=acme/web&scheduled=1&window=30d");
+const jobs = b => b.options.find(o => o.repo === b.repo && o.workflow === b.workflow).jobs;
+console.log(all.click("Scheduled runs only").scheduled, only.buttons["Scheduled runs only"].attrs["aria-pressed"],
+  only.b.repo, only.b.workflow, jobs(only.b) < jobs(all.b), only.b.rows.length > 0);
+const missing = await renderBench("repo=acme/web&workflow=Deploy&scheduled=1&window=30d");
+console.log(missing.b.rows.length, missing.pick.kids[0].selected, missing.pick.kids[0].textContent,
+  missing.click("All runs").scheduled === null);
+const empty = await renderBench("window=1h&scheduled=1");
+console.log(empty.b.options.length, empty.click("All runs").scheduled === null);
+const matrix = await renderBench("window=30d", {
+  machines: ["a", "b", "c", "d"].map(id => ({ id, display_name: id })),
+  rows: [{ job: "check", under_threshold: { b: 1, c: 2 }, cells: { d: { n: 3, p50_s: 15, p90_s: 17 } }, fastest: "d" }],
+});
+console.log(...matrix.cells.slice(0, 3), matrix.cells[3].includes("3 runs"), matrix.cells[3].includes("15s"));
+process.exit(0);`)
+	want := "1 true acme/web CI true true\n0 true acme/web · Deploy (no results) true\n0 true\n0 runs 1 run 2 runs true true"
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
 // Benchmarks compares fleet machines with external runners on the same
 // job: one column per GitHub-hosted image and per unmanaged self-hosted
 // runner, tagged External, after the fleet with a divider (#357).

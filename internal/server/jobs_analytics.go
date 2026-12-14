@@ -67,7 +67,11 @@ func (s *Server) benchmarks(w http.ResponseWriter, r *http.Request) {
 		repos = nil // repo= alone picks; it doesn't narrow the choices
 	}
 	now := s.Now().UTC()
-	jobs, err := s.Store.QueryJobs(r.Context(), store.JobQuery{From: now.Add(-d), To: now, Repos: repos})
+	query := store.JobQuery{From: now.Add(-d), To: now, Repos: repos}
+	if params.Get("scheduled") == "1" {
+		query.Event = "schedule"
+	}
+	jobs, err := s.Store.QueryJobs(r.Context(), query)
 	if err != nil {
 		s.internalError(w, r, err)
 		return

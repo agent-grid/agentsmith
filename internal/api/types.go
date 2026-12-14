@@ -1258,9 +1258,10 @@ type BenchOption struct {
 }
 
 type BenchmarkRow struct {
-	Job     string                   `json:"job"`
-	Cells   map[string]BenchmarkCell `json:"cells"`             // keyed by machine id; machines with n < 3 are absent
-	Fastest string                   `json:"fastest,omitempty"` // machine id with the lowest p50
+	Job            string                   `json:"job"`
+	Cells          map[string]BenchmarkCell `json:"cells"`                     // keyed by machine id; machines with n < 3 are absent
+	UnderThreshold map[string]int           `json:"under_threshold,omitempty"` // 1 or 2 timed successes; absent from both maps means 0
+	Fastest        string                   `json:"fastest,omitempty"`         // machine id with the lowest p50
 }
 
 type BenchmarkCell struct {

@@ -133,7 +133,8 @@ export const api = {
   undrainMachine: id => call('DELETE', `/api/ui/machines/${enc(id)}/drain`, {}),
   jobs: params => call('GET', `/api/ui/jobs${qs(params)}`),
   repos: (window, repos = []) => call('GET', `/api/ui/repos${qs({ window, repos: repos.join(',') })}`),
-  benchmarks: (repo, workflow, window, repos = []) => call('GET', `/api/ui/benchmarks${qs({ repo, workflow, window, repos: repos.join(',') })}`),
+  benchmarks: (repo, workflow, window, repos = [], scheduled = false) =>
+    call('GET', `/api/ui/benchmarks${qs({ repo, workflow, window, repos: repos.join(','), scheduled: scheduled ? 1 : null })}`),
   capacity: (window, repos = []) => call('GET', `/api/ui/capacity${qs({ window, repos: repos.join(',') })}`),
   // Routing (SPEC.md §3.5): where a repo's jobs can run, and why a job
   // landed where it did.
