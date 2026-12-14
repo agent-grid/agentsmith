@@ -124,12 +124,19 @@ function recoveryCodes(ctx) {
       'This invalidates all previous recovery codes. Have a secure place ready to store the new set.', generate)))));
 }
 
-// Require a known public destination. Never forward identity, state, return
-// routes or credentials from either this page or the API response.
+// The same-origin plan API supplies the configured issuer. Comparing the
+// original string with origin + path excludes userinfo, query, fragment
+// and noncanonical forms that the URL parser would silently normalize.
 function planURL(data) {
   const path = data.plan === 'free' ? '/pricing' : '/account/billing';
-  const expected = 'https://agentgrid.sh' + path;
-  return data.upgrade_url === expected ? expected : '';
+  try {
+    const url = new URL(data.upgrade_url);
+    if (url.protocol !== 'https:' || url.port === '0') return '';
+    const expected = url.origin + path;
+    return data.upgrade_url === expected ? expected : '';
+  } catch {
+    return '';
+  }
 }
 
 function validPlan(data) {
@@ -205,9 +212,11 @@ export function planPanel(ctx) {
         if (recheck && validPlan(data) && data.verified) notify('Plan refreshed.');
       }
     } catch (error) {
-      if (!ctx.active() || id !== request) return;
-      if (error.status === 401) return ctx.logout('Your session ended. Sign in again.');
-      show(null);
+      if (!ctx.active()) return;
+      if (error.status === 401 || (error.status === 403 && error.code === 'account_denied')) {
+        return ctx.logout('Your session ended. Sign in again.');
+      }
+      if (id === request) show(null);
     } finally {
       if (id === request) {
         refresh.disabled = false;

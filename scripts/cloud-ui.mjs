@@ -37,7 +37,7 @@ const github = {
   ],
 };
 const prefix = '/api/workspaces/';
-const issuer = 'https://agentgrid.sh';
+const issuer = 'https://id.example.com';
 const pricing = issuer + '/pricing';
 const manage = issuer + '/account/billing';
 const free = { plan: 'free', limit: 3, used: 2, verified: true, upgrade_url: pricing };
@@ -99,7 +99,7 @@ async function route(method, path, body, params, headers) {
     assert.deepEqual(body, {});
     assert.equal(method, path === '/api/plan' ? 'GET' : 'POST');
     if (method === 'GET') state.planReads++;
-    if (state.planFailure) return error(state.planFailure, 'TEST_UNTRUSTED');
+    if (state.planFailure) return error(state.planFailure, state.planError || 'TEST_UNTRUSTED');
     return ok(state.plan);
   }
   if (path === '/api/account' && method === 'GET') return ok(account);
@@ -569,15 +569,22 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
   await test('plan-trust', async () => {
     await click('Add device');
     await see('2 of 3 devices');
-    for (const upgrade_url of ['', 'javascript:void(0)', 'https://example.com/pricing', manage,
-      pricing.replace('https:', 'http:'), pricing + '?code=TEST', pricing + '#TEST',
-      pricing.replace('://', '://fake@'), pricing.replace('/pricing', '.example.com/pricing'),
-      pricing + '?return=TEST', issuer + '/other', issuer + ':8000/pricing']) {
+    for (const upgrade_url of ['', 'javascript:void(0)', '/pricing', '//id.example.com/pricing', manage,
+      pricing.replace('https:', 'http:'), pricing + '?code=TEST', pricing + '#TEST', pricing + '?', pricing + '#',
+      pricing.replace('://', '://fake@'), pricing.replace('://', '://:fake@'), pricing.replace('://', '://@'),
+      pricing + '?return=TEST', issuer + '/other', pricing + '/', issuer + '/other/../pricing',
+      issuer + '/%70ricing', ' ' + pricing, 'https://ID.example.com/pricing',
+      ...['0', '443', '08443', '65536', 'bad'].map(port => issuer + ':' + port + '/pricing')]) {
       state.plan = { ...free, upgrade_url };
       await click('Refresh plan');
       await wait('!document.querySelector(".plan [href]") && !document.querySelector(".plan button").disabled', 'safe plan link');
       await gone('Upgrade to AgentGrid Pro');
     }
+    const alternate = 'https://login.example.com:8443/pricing';
+    state.plan = { ...free, upgrade_url: alternate };
+    await click('Refresh plan');
+    await see('Upgrade to AgentGrid Pro');
+    await check('document.querySelector(".plan a").href === ' + q(alternate));
     state.plan = { ...pro, upgrade_url: pricing };
     await click('Refresh plan');
     await see('2 of 25 devices');
@@ -599,6 +606,37 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await click('Refresh plan');
     await see('Your session ended');
     await gone('2 of 3 devices');
+  });
+
+  await test('plan-denied', async () => {
+    await see('2 of 3 devices');
+    state.planFailure = 403;
+    await click('Refresh plan');
+    await see('Plan unavailable');
+    await click('build-1');
+    await see('Revoke device');
+    await click('All devices');
+    await see('Plan unavailable');
+    state.planError = 'account_denied';
+    await click('Refresh plan');
+    await see('Your session ended');
+    await see('Continue with AgentGrid');
+    await gone('build-1');
+    await check('!document.querySelector(".shell, .plan, dialog") && !location.hash');
+
+    // An ordinary GET can also discover a revoked account after a
+    // successful session check. Discard the fleet even if its API succeeds.
+    state.planFailure = null;
+    await go('/?test=plan-reopened');
+    await see('build-1');
+    await see('2 of 3 devices');
+    state.planFailure = 403;
+    await click('Refresh');
+    await see('Your session ended');
+    await gone('2 of 3 devices');
+    await gone('build-1');
+    await gone('personal-1');
+    await check('!document.querySelector(".shell, .plan, dialog") && !location.hash');
   });
 
   await test('providers', async () => {
