@@ -1959,7 +1959,7 @@ function githubRoute(method, p, body) {
   if (route === 'GET /api/ui/github/connection') return ghConnection();
   if (route === 'GET /api/ui/github/sync') return githubStatus(Date.now());
   if (route === 'POST /api/ui/github/sync') {
-    if (gh.cooldown) throw new ApiError(429, 'rate_limited', 'Try again in 8 seconds.');
+    if (gh.cooldown && Date.now() < (gh.cooldownUntil ||= Date.now() + 8000)) throw new ApiError(429, 'rate_limited', 'Try again in 8 seconds.');
     if (gh.pauseUntil && !gh.retrying) {
       gh.retrying = true;
       setTimeout(() => { gh.pauseUntil = 0; gh.retrying = false; }, 1000);

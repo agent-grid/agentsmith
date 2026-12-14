@@ -22,8 +22,8 @@ import { pauseWhy, pausedUntil } from '../syncpause.js';
 import { copyNow } from '../opengh.js';
 import { rowSaver } from '../ticks.js';
 
-// One status read a second while a retry is pending, for two minutes at most.
-const PENDING_POLLS = 120;
+// A pending retry is polled once a second, for two minutes at most.
+const PENDING_MS = 120000;
 const DEVICE_URL = 'https://github.com/login/device';
 const REVOKE_URL = 'https://github.com/settings/apps/authorizations';
 const INSTALLS_URL = 'https://github.com/settings/installations';
@@ -484,10 +484,13 @@ export function githubCard(ctx, store, adv) {
     const sync = h('span', { class: 'small muted', 'data-scope': 'gh-sync' }, detail);
     const retry = h('button', { class: 'btn small', type: 'button' }, 'Retry sync');
     let status, list, recheck, seq = 0, said = null, retryShown = false;
+    // refusal: why the last retry was not accepted, kept while it applies.
+    // refocus: the retry button had focus when it was clicked.
+    let refusal = '', refocus = false;
     // Keep the refresh due across a failed status read. Check status must
     // finish the same retry without posting another one.
     let busy = false, refreshDue = false, needsCheck = false;
-    function paint(error = '') {
+    function paint(error = refusal) {
       const why = pauseWhy(status);
       const title = syncWords(status, Date.now());
       const words = `${title}\n${why || ''}\n${error}`;
@@ -508,6 +511,12 @@ export function githubCard(ctx, store, adv) {
       if (showAction && !retryShown) sync.append(retry);
       if (!showAction && retryShown) retry.remove();
       retryShown = showAction;
+      // A disabled button loses focus. Give it back when the retry ends,
+      // unless the user has moved on.
+      if (refocus && !busy) {
+        refocus = false;
+        if (retryShown) focusIfIdle(retry);
+      }
       // The list offers its own Retry only while the sync line asks for nothing.
       if (list) list.offer(!!status && !showAction);
       // Settings has no page refresh. Re-read local status while paused so
@@ -515,7 +524,7 @@ export function githubCard(ctx, store, adv) {
       if (why && !busy && !needsCheck) {
         const until = Date.parse(status.next_retry_at) - Date.now();
         const delay = until > 0 ? Math.min(until + 1000, 60000) : 60000;
-        recheck = setTimeout(() => { if (sync.isConnected) check(); }, delay);
+        recheck = setTimeout(() => { if (sync.isConnected) { refusal = ''; check(); } }, delay);
       }
     }
 
@@ -528,19 +537,21 @@ export function githubCard(ctx, store, adv) {
       const current = () => mine === seq && sync.isConnected;
       if (manual) {
         busy = true;
+        refusal = '';
         paint();
         try { await api.retryGitHubSync(); } catch (err) {
           if (!current()) return;
           busy = false;
           // The server words its refusals for the operator (cooldown, not
           // connected, development mode). Anything else gets one plain line.
-          paint([403, 409, 429].includes(err.status) && err.message ? err.message : 'Could not retry GitHub sync.');
+          refusal = [403, 409, 429].includes(err.status) && err.message ? err.message : 'Could not retry GitHub sync.';
+          paint();
           return;
         }
         if (!current()) return;
         refreshDue = true;
       }
-      for (let polls = 0; ;) {
+      for (const deadline = Date.now() + PENDING_MS; ;) {
         let g;
         try { g = await api.githubSync(); } catch {
           if (!current()) return;
@@ -553,9 +564,10 @@ export function githubCard(ctx, store, adv) {
         if (pauseWhy(status) && !pauseWhy(g)) refreshDue = true;
         status = g;
         needsCheck = false;
+        if (!pauseWhy(g) && !g.last_error) refusal = '';
         if (g.retry_pending) {
           // The server bounds a retry. Stop asking after two minutes anyway.
-          if (++polls > PENDING_POLLS) {
+          if (Date.now() >= deadline) {
             busy = false;
             needsCheck = true;
             paint('The retry is taking longer than expected.');
@@ -571,7 +583,9 @@ export function githubCard(ctx, store, adv) {
           paint();
           await list.reload();
         } else {
-          busy = refreshDue = false;
+          busy = false;
+          // Until the first list answers, a refresh that is due stays due.
+          if (list !== undefined) refreshDue = false;
           paint();
           return;
         }
@@ -580,6 +594,7 @@ export function githubCard(ctx, store, adv) {
     }
     retry.addEventListener('click', () => {
       if (retry.disabled || !retryShown || !sync.isConnected) return;
+      refocus = document.activeElement === retry;
       retry.disabled = true;
       check(!needsCheck);
     });
@@ -672,10 +687,16 @@ export function githubCard(ctx, store, adv) {
       if (res.items?.length || !['rate_limited', 'unavailable'].includes(res.error)) shown = res.items || [];
       boxes = shown.map(r => {
         const old = existing.get(r.full_name);
-        if (old && old.private === r.private) return old;
+        // Same control and save queue; only its visibility tag can change.
+        if (old) {
+          old.tag.textContent = r.private ? 'private' : '';
+          old.tag.classList.toggle('hidden', !r.private);
+          return old;
+        }
         const cb = h('input', { type: 'checkbox', value: r.full_name, checked: watched.has(r.full_name.toLowerCase()) });
         const note = h('span', { class: 'gh-repo-note small' });
-        const b = { cb, note, private: r.private, row: h('label', { class: 'gh-repo' }, cb, h('span', { class: 'gh-repo-name' }, r.full_name), r.private ? h('span', { class: 'faint small' }, 'private') : null, note) };
+        const tag = h('span', { class: ['faint small', r.private ? null : 'hidden'] }, r.private ? 'private' : '');
+        const b = { cb, note, tag, row: h('label', { class: 'gh-repo' }, cb, h('span', { class: 'gh-repo-name' }, r.full_name), tag, note) };
         const tick = tickFor(b);
         cb.addEventListener('change', tick);
         return b;

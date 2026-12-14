@@ -187,16 +187,23 @@ assert.equal(posts, 0);
 
 func TestGitHubSyncResumesWhileOpen(t *testing.T) {
 	runCardWithAPI(t, "connected", syncCardJS+`
-let check, delay, status = { ...paused, next_retry_at: new Date(Date.now() + 5000).toISOString() };
+let status = { ...paused, next_retry_at: new Date(Date.now() + 5000).toISOString() };
+// Every scheduled recheck that was not cleared: two at once would both fire.
+const timers = new Map();
+let ids = 0;
 api.githubSync = async () => status;
 let finish;
 api.githubRepos = async () => ++lists === 1 ? { items: [], error: "rate_limited" } : new Promise(resolve => { finish = resolve; });
-globalThis.setTimeout = (fn, ms) => { check = fn; delay = ms; };
+globalThis.setTimeout = (fn, ms) => { timers.set(++ids, { fn, ms }); return ids; };
+globalThis.clearTimeout = id => { timers.delete(id); };
 `, `
 await settle();
 assert.match(text(), /GitHub sync paused until.*rate limit blocked the repository list/);
+assert.equal(timers.size, 1);
+const [[id, { fn: check, ms: delay }]] = timers;
 assert.ok(delay > 0 && delay <= 6000);
 status = healthy;
+timers.delete(id);
 check();
 await settle();
 // The sync line is current while the list is still loading.
@@ -206,6 +213,7 @@ assert.doesNotMatch(text(), /paused|Retry/);
 finish({ items: [{ full_name: "acme/web" }] });
 await settle();
 assert.equal(posts, 0);
+assert.equal(timers.size, 0);
 assert.match(text(), /Synced .*acme\/web/);
 assert.doesNotMatch(text(), /paused|Retry|rate limit/);
 `)
@@ -231,11 +239,16 @@ click("Retry sync");
 await settle();
 assert.match(text(), /paused until 02:07.*Connect GitHub before retrying sync\./);
 assert.doesNotMatch(text(), /Could not retry/);
+refuse = Object.assign(new Error("GitHub polling is disabled in development mode."), { status: 403 });
+click("Retry sync");
+await settle();
+assert.match(text(), /paused until 02:07.*GitHub polling is disabled in development mode\./);
+assert.doesNotMatch(text(), /Could not retry|Connect GitHub before/);
 refuse = null;
 status = healthy;
 click("Retry sync");
 await settle();
-assert.equal(posts, 3);
+assert.equal(posts, 4);
 assert.match(text(), /Synced/);
 assert.doesNotMatch(text(), /Could not retry|Retry/);
 `)
@@ -317,10 +330,16 @@ assert.equal(words.attrs.role, "status");
 assert.ok(!sync.attrs.role && !all(words).includes(retry)); // The button is outside the live region.
 const said = words.kids[0];
 status = { ...paused, retry_pending: true };
+// A browser moves focus to the body when the focused button is disabled.
+let focused = 0;
+retry.focus = () => { focused++; };
+document.activeElement = retry;
 click("Retry sync");
+document.activeElement = document.body;
 await settle();
 for (let i = 0; i < 3; i++) {
-  assert.equal(button("Retrying…"), retry); // Same node: focus is kept.
+  assert.equal(button("Retrying…"), retry); // The same node, not a rebuilt one.
+  assert.equal(focused, 0);
   assert.ok(retry.disabled);
   assert.equal(words.kids[0], said); // Unchanged words are not rewritten.
   assert.equal(sync.kids.filter(k => k === retry).length, 1);
@@ -334,16 +353,21 @@ assert.equal(posts, 1);
 assert.equal(reads, 6);
 assert.equal(button("Retry sync"), retry);
 assert.ok(!retry.disabled);
+assert.equal(focused, 1); // Focus goes back to the button when the retry ends.
 assert.match(text(), /paused until 02:07.*GitHub asked AgentSmith to wait/);
 assert.doesNotMatch(text(), /70 requests/);
 `)
 }
 
-// A retry that never finishes stops being polled after two minutes.
+// A retry that never finishes stops being polled two minutes after the
+// card started waiting, however long each read takes.
 func TestGitHubSyncPendingPollIsBounded(t *testing.T) {
 	runCardWithAPI(t, "token", syncCardJS+`
 let poll, reads = 0, status = { ...paused, retry_pending: true };
-api.githubSync = async () => { reads++; return status; };
+const start = Date.now();
+let now = start;
+Date.now = () => now;
+api.githubSync = async () => { reads++; now += 500; return status; }; // Each read takes half a second.
 globalThis.setTimeout = fn => { poll = fn; };
 `, `
 for (let i = 0; i < 200; i++) {
@@ -351,9 +375,12 @@ for (let i = 0; i < 200; i++) {
   const next = poll;
   poll = null;
   if (!next) break;
+  assert.ok(now - start < 120000 && button("Retrying…").disabled);
+  now += 1000;
   next();
 }
-assert.equal(reads, 121);
+assert.equal(reads, 81); // 80 polls of 1.5 s, not 120 reads.
+assert.ok(now - start >= 120000 && now - start < 122000);
 assert.equal(posts, 0);
 assert.match(text(), /paused until 02:07.*The retry is taking longer than expected\./);
 status = healthy;
@@ -362,5 +389,79 @@ await settle();
 assert.equal(posts, 0);
 assert.match(text(), /Synced/);
 assert.doesNotMatch(text(), /Retry|Check status|longer/);
+`)
+}
+
+// The first repository list can answer after the retry has finished. A
+// limited one is still refreshed once, without a second click.
+func TestGitHubSyncLateLimitedListAfterRetry(t *testing.T) {
+	runCardWithAPI(t, "connected", syncCardJS+`
+let first, status = paused;
+api.githubSync = async () => status;
+api.githubRepos = async () => ++lists === 1 ? new Promise(resolve => { first = resolve; }) : { items: [{ full_name: "acme/docs" }] };
+globalThis.setTimeout = () => {};
+`, `
+await settle();
+status = healthy;
+click("Retry sync");
+await settle();
+assert.equal(posts, 1);
+assert.equal(lists, 1);
+assert.match(text(), /Synced/);
+first({ items: [{ full_name: "acme/web" }], error: "rate_limited" });
+await settle();
+assert.equal(lists, 2); // The deferred refresh, once.
+assert.equal(posts, 1);
+assert.match(text(), /Synced .*acme\/docs/);
+assert.doesNotMatch(text(), /Retry|cached|rate limit/);
+`)
+}
+
+// A list that answers after a refused retry does not erase the refusal.
+func TestGitHubSyncLateListKeepsRefusal(t *testing.T) {
+	runCardWithAPI(t, "connected", syncCardJS+`
+let first;
+api.githubSync = async () => paused;
+api.githubRepos = async () => { lists++; return new Promise(resolve => { first = resolve; }); };
+api.retryGitHubSync = async () => { posts++; throw Object.assign(new Error("Try again in 8 seconds."), { status: 429 }); };
+globalThis.setTimeout = () => {};
+`, `
+await settle();
+click("Retry sync");
+await settle();
+assert.match(text(), /paused until 02:07.*Try again in 8 seconds\./);
+first({ items: [{ full_name: "acme/web" }], error: "rate_limited" });
+await settle();
+assert.match(text(), /paused until 02:07.*Try again in 8 seconds\..*Showing cached repositories/);
+assert.equal(posts, 1);
+assert.equal(lists, 1);
+assert.ok(!button("Retry sync").disabled);
+`)
+}
+
+// A repo whose visibility changed keeps its checkbox and its pending save.
+func TestGitHubSyncVisibilityChangeKeepsTick(t *testing.T) {
+	runCardWithAPI(t, "connected", syncCardJS+`
+st.watched_repos = [];
+let save;
+store.watch = name => new Promise(resolve => { save = () => { st.watched_repos = [name]; resolve(); }; });
+api.githubSync = async () => healthy;
+api.githubRepos = async () => ++lists === 1 ? { items: [{ full_name: "acme/web", private: false }], error: "rate_limited" }
+  : { items: [{ full_name: "acme/web", private: true }] };
+`, `
+await settle();
+const box = () => all(card).find(n => n.value === "acme/web");
+const first = box();
+assert.doesNotMatch(text(), /private/);
+first.checked = true;
+const saving = first.listeners.change[0]();
+click("Retry");
+await settle();
+assert.equal(box(), first);
+assert.match(text(), /acme\/web private/);
+save();
+await saving;
+assert.ok(box().checked);
+assert.match(text(), /1 of 1 watched/);
 `)
 }
