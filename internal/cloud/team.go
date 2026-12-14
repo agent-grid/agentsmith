@@ -4,10 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/agent-grid/agentsmith/internal/redact"
 )
 
 const teamSchema = `
@@ -145,6 +149,10 @@ func (s *Server) teamWorkspaces(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// Keep in sync with the reporter's secretLike check on the pairing
+// confirmation prompt. A match anywhere in the name prevents enrollment.
+var workspaceSecretLike = regexp.MustCompile(`[a-zA-Z0-9_-]{43,}`)
+
 func (s *Server) teamCreate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name string `json:"name"`
@@ -153,16 +161,29 @@ func (s *Server) teamCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimSpace(body.Name)
-	if name == "" || utf8.RuneCountInString(name) > 80 || strings.IndexFunc(name, func(c rune) bool {
+	if name == "" || utf8.RuneCountInString(name) > 80 || workspaceSecretLike.MatchString(name) ||
+		redact.String(name) != name || strings.IndexFunc(name, func(c rune) bool {
 		return !unicode.IsPrint(c)
 	}) >= 0 {
 		fail(w, 400, "invalid_name")
 		return
 	}
 	wid := randomID()
+	var retry int64
 	if s.authTransaction(w, r, false, func(tx *sql.Tx, a authSession) error {
-		return createWorkspace(r.Context(), tx, wid, name, a.userID, s.Now().Unix())
+		now := s.Now().Unix()
+		var err error
+		retry, err = workspaceRetry(r.Context(), tx, a.userID, now)
+		if err != nil || retry > 0 {
+			return err
+		}
+		return createWorkspace(r.Context(), tx, wid, name, a.userID, now)
 	}) {
+		if retry > 0 {
+			w.Header().Set("Retry-After", strconv.FormatInt(retry, 10))
+			fail(w, http.StatusTooManyRequests, "rate_limited")
+			return
+		}
 		send(w, 200, map[string]string{"id": wid})
 	}
 }

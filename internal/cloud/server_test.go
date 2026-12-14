@@ -81,6 +81,7 @@ func TestCloudFleetIsolationAndTombstone(t *testing.T) {
 		if _, err := s.DB.Exec("INSERT INTO workspaces(id,name,created_at) VALUES(?,?,?)", id, "example", s.Now().Unix()); err != nil {
 			t.Fatal(err)
 		}
+		seedStoredFleet(t, s, id)
 		if err := s.fleet(ctx, id, func(db *sql.DB) error {
 			_, err := db.Exec("CREATE TABLE marker(id TEXT NOT NULL)")
 			if err != nil {
