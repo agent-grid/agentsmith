@@ -2,7 +2,7 @@ import {
   h, div, icon, button, select, link, tag, alert, notify,
   api, problem, closeDialog, now,
 } from './ui.js';
-import { accountPage, authMode, authUnavailable, login, reauth, teamPage } from './account.js';
+import { accountPage, authMode, authUnavailable, login, planPanel, reauth, teamPage } from './account.js';
 import { devicePage, devicesPage, overview } from './fleet.js';
 import { githubError, githubPage, jobsPage } from './github.js';
 import { setupPage } from './setup.js';
@@ -132,10 +132,12 @@ function shell(ctx) {
   ctx.content = div('stack');
   ctx.content.append(h('p', { role: 'status' }, 'Loading…'));
   const add = owner && ['overview', 'devices'].includes(page);
+  const plan = ctx.authMode === 'agentgrid' && (add || page === 'account' || page === 'setup');
+  ctx.canPair = ctx.authMode === 'direct';
   app.replaceChildren(div('shell', side, h('main', {},
     h('header', {}, heading, livePages.has(page) && ctx.updated,
       livePages.has(page) && ctx.refreshButton, add && link('Add device', href('setup'), 'button primary')),
-    ctx.problem, ctx.content)));
+    ctx.problem, plan && planPanel(ctx), ctx.content)));
   heading.focus({ preventScroll: true });
   window.scrollTo(0, 0);
 }
@@ -213,6 +215,7 @@ async function refresh(ctx, automatic = false) {
   const live = livePages.has(ctx.page);
   clearTimeout(refreshTimer);
   ctx.loading = true;
+  if (ctx.view && live) ctx.readPlan?.();
   ctx.refreshButton.disabled = true;
   ctx.updated.textContent = 'Loading…';
   try {
@@ -274,6 +277,14 @@ async function mutate(ctx, method, path, body, done) {
       return reauth(ctx);
     }
     if (error.status === 401) return logout('Your session ended. Sign in again.');
+    if (ctx.readPlan && error.status === 409 && error.code === 'device_limit' && path.includes('/pair/')) {
+      closeDialog();
+      ctx.limitWarning = alert('Pairing stopped at the device limit. Check your plan and start a new pairing after you have space.');
+      ctx.problem.replaceChildren(ctx.limitWarning);
+      ctx.problem.scrollIntoView({ block: 'nearest' });
+      ctx.readPlan();
+      return;
+    }
     if (path.includes('/pair/') && [404, 410].includes(error.status)) {
       where.replaceChildren(alert('This code is invalid, expired or already used. Start pairing again.'));
     } else if (path === 'invites/accept' && error.status === 404) {

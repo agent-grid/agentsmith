@@ -74,6 +74,11 @@ a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .attention .grow { flex-basis: 120px; }
 .attention .ico { color: var(--as-warn); }
 .problem { margin-bottom: 12px; }
+.plan { margin-bottom: 12px; }
+.plan .grow { display: grid; gap: 4px; }
+.plan meter { width: 80px; height: 12px; }
+.plan meter::-webkit-meter-bar { border: 0; background: var(--as-sunken); }
+.plan meter::-webkit-meter-optimum-value { background: var(--as-running); }
 #notice {
   position: fixed;
   bottom: 18px;

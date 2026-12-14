@@ -1,7 +1,7 @@
 import {
   h, div, actions, row, section, panel, api, button, submit, form, field, secretField,
   muted, mono, date, tag, dialog, confirmAction, copyBox, alert, empty,
-  status, icon,
+  status, icon, notify,
 } from './ui.js';
 
 const direct = new Map([['google', 'Google'], ['github', 'GitHub']]);
@@ -65,7 +65,8 @@ export function login(brand, mode, message, done) {
     message && h('p', { role: 'status', class: 'login-message' }, message),
     shared && identityLink('agentgrid', 'login', 'Continue with AgentGrid'),
     shared && div('login-notes',
-      div('', icon('log-in'), muted('Use your shared AgentGrid account for sign-in and account recovery.')),
+      div('', icon('log-in'), muted('Use AgentGrid for sign-in and account recovery. Signing in grants no access to your desktop or repositories.')),
+      div('', icon('server'), muted('Free includes 3 devices per account, with no trial required. AgentGrid Pro includes 25. One Pro plan covers both AgentGrid desktop and AgentSmith Cloud.')),
       div('', icon('folder-git-2'), muted('To see Actions jobs, connect the read-only GitHub App separately after sign-in.'))),
     mode === 'direct' && [
       [...direct].map(([key, name]) => identityLink(key, 'login', 'Continue with ' + name)),
@@ -121,6 +122,111 @@ function recoveryCodes(ctx) {
     'Use a code if you lose access to your sign-in methods.',
     button('Generate codes', () => ctx.fresh(() => confirmAction('Generate codes',
       'This invalidates all previous recovery codes. Have a secure place ready to store the new set.', generate)))));
+}
+
+// Require a known public destination. Never forward identity, state, return
+// routes or credentials from either this page or the API response.
+function planURL(data) {
+  const path = data.plan === 'free' ? '/pricing' : '/account/billing';
+  const expected = 'https://agentgrid.sh' + path;
+  return data.upgrade_url === expected ? expected : '';
+}
+
+function validPlan(data) {
+  return (data?.plan === 'free' || data?.plan === 'pro') &&
+    data.limit === (data.plan === 'free' ? 3 : 25) &&
+    Number.isSafeInteger(data.used) && data.used >= 0 &&
+    typeof data.verified === 'boolean' && (data.verified || data.plan === 'free') &&
+    typeof data.upgrade_url === 'string';
+}
+
+// Keep this independent of fleet refreshes. A failed plan check must never
+// hide existing devices or replace an in-progress pairing form.
+export function planPanel(ctx) {
+  const { signal } = ctx.controller;
+  const info = h('div', { class: 'grow', role: 'status' }, 'Checking your plan…');
+  const refresh = button('Refresh plan', () => check(true), '', 'refresh-cw');
+  const action = h('a', { target: '_blank', rel: 'noopener noreferrer',
+    hidden: true, onclick: () => { returning = true; } });
+  const panel = h('section', { class: 'panel plan', 'aria-label': 'Your plan' },
+    div('item', info, actions(action, refresh)));
+  let returning = false;
+  let request = 0;
+
+  function show(data) {
+    const valid = validPlan(data);
+    ctx.canPair = valid && data.used < data.limit;
+    if (ctx.lookupButton) ctx.lookupButton.disabled = !ctx.canPair;
+    if (ctx.canPair) ctx.limitWarning?.remove();
+    const url = valid && planURL(data);
+    action.hidden = !url;
+    if (url) {
+      action.className = data.plan === 'free' ? 'button primary' : 'button';
+      action.href = url;
+      action.replaceChildren(data.plan === 'free' ? 'Upgrade to AgentGrid Pro' : 'Manage AgentGrid Pro', icon('arrow-right'));
+    } else {
+      action.removeAttribute('href');
+      action.replaceChildren();
+    }
+    if (!valid) {
+      info.replaceChildren(h('strong', {}, 'Plan unavailable'),
+        div('muted', 'Refresh your plan before adding a device. You can still view and remove devices.'));
+      return;
+    }
+    const { used, limit, verified } = data;
+    const title = data.plan === 'free' ? 'Free' : 'AgentGrid Pro';
+    const message = used > limit ? 'Over the device limit. Your existing devices are kept.' :
+      used === limit ? 'Device limit reached.' : '';
+    info.replaceChildren(div('actions', h('strong', {}, title), mono(used + ' of ' + limit + ' devices'),
+      h('meter', { min: 0, max: limit, value: Math.min(used, limit), 'aria-hidden': true })),
+    div('muted', 'Across all workspaces you own, including offline devices.'));
+    if (!verified) info.append(div('warn', 'Pro status unverified. The Free limit applies until you refresh.'));
+    if (message) {
+      const needed = used - limit + 1;
+      info.append(div('', h('strong', { class: 'warn' }, message),
+        ' To add another device, remove ' + needed + (needed === 1 ? ' device' : ' devices'),
+        url && limit === 3 && used < 25 ? ' or upgrade to Pro for 25 devices.' : '.'));
+    }
+    if (ctx.page === 'account') info.append(div('secondary',
+      'Free covers 3 devices and Pro covers 25. Upgrade in either product to get Pro in both AgentGrid desktop and AgentSmith Cloud. No separate purchase or trial required.'));
+    if (url) info.append(div('secondary', 'Use the same AgentGrid account in the new tab. We’ll check your plan when you return.'));
+  }
+
+  async function check(recheck) {
+    const id = ++request;
+    if (ctx.lookupButton) ctx.lookupButton.disabled = true;
+    ctx.canPair = false;
+    refresh.disabled = true;
+    panel.setAttribute('aria-busy', 'true');
+    try {
+      const data = await api(recheck ? 'plan/refresh' : 'plan', recheck ? 'POST' : 'GET', {}, signal);
+      if (ctx.active() && id === request) {
+        show(data);
+        if (recheck && validPlan(data) && data.verified) notify('Plan refreshed.');
+      }
+    } catch (error) {
+      if (!ctx.active() || id !== request) return;
+      if (error.status === 401) return ctx.logout('Your session ended. Sign in again.');
+      show(null);
+    } finally {
+      if (id === request) {
+        refresh.disabled = false;
+        panel.removeAttribute('aria-busy');
+      }
+    }
+  }
+
+  function onReturn() {
+    if (returning && !document.hidden && ctx.active()) {
+      returning = false;
+      check(true);
+    }
+  }
+  window.addEventListener('focus', onReturn, { signal });
+  document.addEventListener('visibilitychange', onReturn, { signal });
+  ctx.readPlan = () => { if (!refresh.disabled) check(false); };
+  ctx.readPlan();
+  return panel;
 }
 
 function sessions(ctx) {

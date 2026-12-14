@@ -88,7 +88,7 @@ function review(ctx, code, result) {
   dialog('Check the match', row(alias, [os, ' · ', arch, ' · ', mode]),
     div('match', mono(match)), 'Compare all six digits with the terminal on the device you are adding.',
     form(() => {
-      if (check.checked) ctx.fresh(() => ctx.mutate('POST', ctx.path + '/pair/approve', { code, match },
+      if (check.checked && ctx.canPair) ctx.fresh(() => ctx.mutate('POST', ctx.path + '/pair/approve', { code, match },
         () => approved(ctx, os)));
     }, h('label', { class: 'choice' }, check, 'The digits match and I started this request.'),
     actions(button('Deny', deny, 'danger'), approve)));
@@ -98,14 +98,18 @@ function approved(ctx, os) {
   dialog('Confirm on the device', 'Check the workspace name and ID in the terminal.',
     row(ctx.ws.name, mono(ctx.ws.id)),
     'If both match, type “yes” there. Then start reporting and leave it running.',
+    ctx.authMode === 'agentgrid' && muted('The device limit is checked again at confirmation. If the terminal reports that you’re at the limit, refresh your plan and free up space before pairing again.'),
     copyBox(command(os, 'run')), button('View devices', () => ctx.reload('Pairing approved.', ctx.href('devices')), 'primary'));
 }
 
 function lookup(ctx) {
+  ctx.lookupButton = submit('Look up device');
+  ctx.lookupButton.disabled = !ctx.canPair;
   const input = h('input', { required: true, autocomplete: 'off', spellcheck: 'false',
     autocapitalize: 'characters', placeholder: '12 characters', class: 'mono',
     oninput: () => input.setCustomValidity('') });
   return form(() => {
+    if (!ctx.canPair) return;
     const code = input.value.trim().toUpperCase();
     if (!/^[A-Z2-7]{12}$/.test(code)) {
       input.setCustomValidity('Enter the 12 letters and digits from the pairing command.');
@@ -117,7 +121,7 @@ function lookup(ctx) {
       review(ctx, code, data);
     }));
   }, field('Pairing code', input, 'Valid for 10 minutes. Keep the terminal open.'),
-  actions(submit('Look up device')));
+  actions(ctx.lookupButton));
 }
 
 function install(os) {
