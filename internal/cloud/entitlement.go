@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -22,11 +24,11 @@ type entitlementCache struct {
 }
 
 type entitlementSlot struct {
-	once    sync.Once
-	gate    chan struct{}
-	uid     string
-	checked int64
-	pro     bool
+	once          sync.Once
+	gate          chan struct{}
+	uid, sessions string
+	checked       int64
+	pro           bool
 }
 
 func (s *Server) upgradeURL() string {
@@ -59,10 +61,21 @@ func (s *Server) resolvePlan(ctx context.Context, uid string, force bool) (pro, 
 		return false, false, false
 	}
 
-	var subject string
-	err := s.DB.QueryRowContext(lookup, "SELECT subject FROM identities WHERE user_id=? AND provider='agentgrid'", uid).Scan(&subject)
+	// Capture non-secret session handles before the external request. Sign-in
+	// can replace the grant and issue a session within the same second, so
+	// created_at alone cannot fence late denials or invalidate old cache hits.
+	var subject, handles string
+	prefix := s.Config.authPrefix()
+	err := s.DB.QueryRowContext(lookup, `SELECT subject,
+ (SELECT json_group_array(id ORDER BY id) FROM sessions
+  WHERE user_id=i.user_id AND expires_at>? AND substr(token_hash,1,length(?))=?)
+ FROM identities i WHERE user_id=? AND provider='agentgrid'`, s.Now().Unix(), prefix, prefix, uid).Scan(&subject, &handles)
+	if err != nil {
+		slot.uid = ""
+		return false, false, errors.Is(err, sql.ErrNoRows)
+	}
 	sub, ok := strings.CutPrefix(subject, digest(s.Config.AgentGridIssuer)+":")
-	if err != nil || !ok || sub == "" || len(sub) > 255 {
+	if !ok || sub == "" || len(sub) > 255 {
 		return false, false, true
 	}
 	for _, c := range sub {
@@ -71,27 +84,29 @@ func (s *Server) resolvePlan(ctx context.Context, uid string, force bool) (pro, 
 		}
 	}
 	now := s.Now().Unix()
-	if !force && slot.uid == uid && now >= slot.checked && now-slot.checked < 300 {
+	snapshot := digest(handles)
+	if !force && slot.uid == uid && slot.sessions == snapshot && now >= slot.checked && now-slot.checked < 300 {
 		return slot.pro, true, false
 	}
 	slot.uid = ""
+	started := now
 	pro, checked, revoked := s.lookupEntitlement(lookup, sub)
 	if revoked {
 		// A disconnected browser must not interrupt revocation. Preserve devices
 		// and history. A new verified login can establish a fresh grant.
 		cleanup, finish := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer finish()
-		if _, err := s.DB.ExecContext(cleanup, "DELETE FROM sessions WHERE user_id=?", uid); err != nil {
+		if _, err := s.DB.ExecContext(cleanup, "DELETE FROM sessions WHERE user_id=? AND id IN (SELECT value FROM json_each(?))", uid, handles); err != nil {
 			s.plans.clientError.Store(true)
 		}
 		return false, false, true
 	}
 	now = s.Now().Unix()
-	// Even a forced call must not consume a replayed, cached or future reply.
-	if checked <= 0 || checked > now || now-checked > 10 || lookup.Err() != nil {
+	// Bound the issuer timestamp to this lookup, allowing two seconds of clock skew.
+	if checked <= 0 || checked > now+2 || checked < started-2 || lookup.Err() != nil {
 		return false, false, false
 	}
-	slot.uid, slot.checked, slot.pro = uid, checked, pro
+	slot.uid, slot.sessions, slot.checked, slot.pro = uid, snapshot, min(now, checked), pro
 	return pro, true, false
 }
 
@@ -123,8 +138,12 @@ func (s *Server) lookupEntitlement(ctx context.Context, sub string) (pro bool, c
 	default:
 		return
 	}
-	typ, _, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
-	if err != nil || typ != "application/json" {
+	if len(res.Header.Values("Content-Type")) != 1 || len(res.Header.Values("Cache-Control")) != 1 ||
+		!strings.EqualFold(strings.TrimSpace(res.Header.Get("Cache-Control")), "no-store") {
+		return
+	}
+	typ, params, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
+	if err != nil || typ != "application/json" || len(params) != 0 && (len(params) != 1 || !strings.EqualFold(params["charset"], "utf-8")) {
 		return
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, 4097))
@@ -133,7 +152,7 @@ func (s *Server) lookupEntitlement(ctx context.Context, sub string) (pro bool, c
 		return
 	}
 	if res.StatusCode == 404 {
-		return false, 0, len(reply) == 1 && reply.str("error") == "not_found"
+		return false, 0, len(reply) == 2 && reply.str("error") == "not_found" && reply.str("code") == "agentsmith_grant_not_found"
 	}
 	plan := reply.str("plan")
 	if len(reply) != 2 || (plan != "free" && plan != "pro") {
