@@ -37,10 +37,21 @@ const github = {
   ],
 };
 const prefix = '/api/workspaces/';
+const issuer = 'https://id.example.com';
+const pricing = issuer + '/pricing';
+const manage = issuer + '/account/billing';
+const free = { plan: 'free', limit: 3, used: 2, verified: true, upgrade_url: pricing };
+const pro = { ...free, plan: 'pro', limit: 25, upgrade_url: manage };
 let state;
-function reset() {
-  state = structuredClone({ loggedIn: true, account, workspaces: [ws, team], devices: [build, laptop], github,
+function reset(hosted) {
+  state = structuredClone({ loggedIn: true, hosted, account, workspaces: [ws, team], devices: [build, laptop], github,
     invites: [], members: [{ id: uid, role: 'owner' }, { id: viewer, role: 'viewer' }], calls: [] });
+  state.discovery = { json: { providers: hosted ? ['agentgrid'] : ['google', 'github'] } };
+  if (hosted) {
+    state.account.providers = ['agentgrid'];
+    state.plan = { ...free };
+    state.planReads = 0;
+  }
 }
 
 async function route(method, path, body, params, headers) {
@@ -48,12 +59,25 @@ async function route(method, path, body, params, headers) {
   const ok = json => ({ json });
   const error = (status, error) => ({ status, json: { error } });
   const after = url => ({ status: 303, headers: { Location: url } });
+  if (path === '/api/auth/providers') {
+    assert.equal(method, 'GET');
+    return state.discovery;
+  }
+  if (state.hosted) assert(!/^\/api\/(recovery|identities)/.test(path));
   if (path === '/login/oauth/authorize') {
     state.github.connected = true;
     return after('https://example.com/?github=connected');
   }
   if (path.startsWith('/auth/')) {
     const intent = params.get('intent');
+    assert.equal(method, 'GET');
+    if (state.hosted) {
+      assert.equal(path, '/auth/agentgrid/start');
+      assert.equal(intent, state.loggedIn ? 'reauth' : 'login');
+    } else {
+      assert.match(path, /^\/auth\/(google|github)\/start$/);
+    }
+    if (intent === 'reauth' && state.cancelVerification) return after('/?auth=cancelled');
     if (intent === 'link') account.providers.push('github');
     if (intent === 'reauth') account.fresh = true;
     state.loggedIn = true;
@@ -69,7 +93,17 @@ async function route(method, path, body, params, headers) {
     return ok();
   }
   if (!state.loggedIn) return error(401, 'unauthorized');
+  if (path === '/api/plan' || path === '/api/plan/refresh') {
+    assert(state.hosted);
+    assert.equal(params.size, 0);
+    assert.deepEqual(body, {});
+    assert.equal(method, path === '/api/plan' ? 'GET' : 'POST');
+    if (method === 'GET') state.planReads++;
+    if (state.planFailure) return error(state.planFailure, state.planError || 'TEST_UNTRUSTED');
+    return ok(state.plan);
+  }
   if (path === '/api/account' && method === 'GET') return ok(account);
+  if (path === '/api/account' && !account.fresh) return error(403, 'reauth_required');
   if (path === '/api/account' || path === '/api/logout') {
     state.loggedIn = false;
     return ok();
@@ -118,6 +152,8 @@ async function route(method, path, body, params, headers) {
   if (suffix.startsWith('devices/')) {
     const selected = devices.find(d => d.id === parts[1]);
     if (method === 'DELETE') {
+      assert(!viewing);
+      if (state.hosted) state.plan.used--;
       devices.splice(devices.indexOf(selected), 1);
       return ok();
     }
@@ -128,6 +164,7 @@ async function route(method, path, body, params, headers) {
     if (suffix === 'pair/lookup') return ok({ ...build, match: '012345' });
     if (suffix === 'pair/approve') {
       assert(body.match === '012345');
+      if (state.hosted && state.plan.used >= state.plan.limit) return error(409, 'device_limit');
       devices.push(build);
     }
     return ok();
@@ -174,7 +211,7 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
   const test = async (name, run) => {
     const only = process.argv.find(arg => arg.startsWith('--case='));
     if (only && only !== '--case=' + name) return;
-    reset();
+    reset(name === 'agentgrid' || name === 'providers' || name.startsWith('plan'));
     await viewport(1366);
     await go('/?test=' + name);
     await see('build-1');
@@ -267,6 +304,8 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
   await test('account', async () => {
     await click('Sign out');
     await see('Continue with Google');
+    await see('Continue with GitHub');
+    await gone('AgentGrid');
     await check('document.title === "AgentSmith Cloud"');
     await viewport(375);
     await layout('login');
@@ -278,6 +317,7 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await click('Account');
     await see('Verification required');
     await click('Generate codes');
+    await gone('Verify with GitHub');
     await click('Verify with Google');
     await see('Recently verified');
     state.account.fresh = false;
@@ -309,6 +349,325 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await see('Account deleted.');
     await go('/?auth=cancelled');
     await see('Sign-in cancelled');
+  });
+
+  // Inspect the DOM, including collapsed or hidden controls.
+  const onlyShared = async intent => {
+    const links = await evaluate('[...document.querySelectorAll(\'a[href^="/auth/"]\')].map(a => a.getAttribute("href"))');
+    assert.deepEqual(links, intent ? ['/auth/agentgrid/start?intent=' + intent] : []);
+    await check('!document.querySelector("input[type=password],input[type=email]")');
+    assert.doesNotMatch(await evaluate('document.body.textContent'),
+      /Google|email|(?:un)?link (?:GitHub|AgentGrid)|linked account|recovery code|generate codes|recover account|(?:continue|verify) with GitHub/i);
+  };
+
+  await test('agentgrid', async () => {
+    await click('Sign out');
+    await see('Your AgentGrid session is unchanged.');
+    await see('Continue with AgentGrid');
+    await see('read-only GitHub App');
+    await see('account recovery');
+    await see('Signing in grants no access to your desktop or repositories.');
+    await see('Free includes 3 devices per account, with no trial required.');
+    await see('AgentGrid Pro includes 25.');
+    await onlyShared('login');
+    await layout('shared-login');
+    await viewport(320, 568);
+    await layout('shared-login-mobile');
+    await key('Tab', 9);
+    await check('document.activeElement.matches("a.primary:focus-visible")');
+    await key('Enter', 13);
+    await see('build-1');
+    state.account.fresh = false;
+    await click('GitHub');
+    await see('AgentGrid sign-in grants no repository access.');
+    await see('Save repositories');
+    state.cancelVerification = true;
+    await click('Reconnect GitHub');
+    await see('Verify with AgentGrid');
+    await onlyShared('reauth');
+    await click('Verify with AgentGrid');
+    await see('Sign-in cancelled');
+    await check('location.hash === "#/' + wid + '/github" && !location.search');
+    assert.deepEqual(state.calls, ['POST /api/logout']);
+    state.cancelVerification = false;
+    await click('Account');
+    await see('Verification required');
+    await see('Signing out ends only this Cloud session');
+    await see('Your shared AgentGrid account stays intact.');
+    await onlyShared();
+    await layout('shared-account-mobile');
+    await click('Delete Cloud account');
+    await see('Verify with AgentGrid');
+    await see('confirm your identity in AgentGrid');
+    await see('repeat the action');
+    await onlyShared('reauth');
+    await check('document.querySelector("dialog[open]").contains(document.activeElement)');
+    await layout('shared-verify');
+    await key('Tab', 9);
+    await check('document.activeElement.matches("dialog a.primary")');
+    await key('Enter', 13);
+    await see('Recently verified');
+    await check('location.hash === "#/account" && !document.querySelector("dialog[open]")');
+    assert.deepEqual(state.calls, ['POST /api/logout']);
+    await viewport(1366);
+    await evaluate('document.querySelector("[aria-label=Dark]").click()');
+    await layout('shared-account-dark');
+    await click('Revoke session');
+    await action('Revoke session');
+    await see('Session revoked.');
+    // Freshness expires while the dialog is open. Verification must neither
+    // replay the DELETE nor restore the typed confirmation.
+    await click('Delete Cloud account');
+    await check('document.querySelector("dialog").innerText.includes("Your shared AgentGrid account stays intact.")');
+    await check('document.querySelector("dialog button[type=submit]").disabled');
+    state.account.fresh = false;
+    await change('dialog input', 'DELETE');
+    await action('Delete Cloud account');
+    await see('Verify with AgentGrid');
+    await onlyShared('reauth');
+    await click('Verify with AgentGrid');
+    await see('Recently verified');
+    await onlyShared();
+    await click('Delete Cloud account');
+    await check('document.querySelector("dialog input").value === ""');
+    await change('dialog input', 'DELETE');
+    await action('Delete Cloud account');
+    await see('Cloud account deleted. Your AgentGrid account is unchanged.');
+    await onlyShared('login');
+    assert.deepEqual(state.calls, ['POST /api/logout', 'DELETE /api/sessions/other',
+      'DELETE /api/account', 'DELETE /api/account']);
+    await go('/?auth=conflict&error=TEST_UNTRUSTED');
+    await see('Try again with the account');
+    await gone('TEST_UNTRUSTED');
+    await check('!location.search');
+    await onlyShared('login');
+  });
+
+  await test('plan', async () => {
+    await see('2 of 3 devices');
+    await see('Across all workspaces you own, including offline devices.');
+    await check('document.querySelector(".plan strong").textContent === "Free"');
+    await check('document.querySelector(".plan a").href === ' + q(pricing));
+    await see('Use the same AgentGrid account');
+    await check('document.querySelector(".plan a").rel === "noopener noreferrer"');
+    await check('document.querySelector(".plan a").target === "_blank"');
+    await layout('plan-free');
+    await click('Account');
+    await see('Upgrade in either product');
+    await viewport(320, 568);
+    await layout('plan-account-mobile');
+    // Prevent any actual new tab or provider navigation. Return events often
+    // arrive in pairs, and only one recheck should reach the API.
+    await evaluate('document.addEventListener("click", e => { if (e.target.closest(".plan a")) e.preventDefault(); }, true)');
+    await click('Upgrade to AgentGrid Pro');
+    assert.deepEqual(state.calls, []);
+    state.plan = { ...pro, used: 25 };
+    await evaluate('window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange"))');
+    await see('25 of 25 devices');
+    await see('Device limit reached.');
+    await gone('Upgrade to AgentGrid Pro');
+    await see('Manage AgentGrid Pro');
+    await check('document.querySelector(".plan a").href === ' + q(manage));
+    await check('document.querySelector(".plan a").rel === "noopener noreferrer"');
+    await check('document.querySelector(".plan a").target === "_blank"');
+    assert.deepEqual(state.calls, ['POST /api/plan/refresh']);
+    await layout('plan-pro-full');
+    await click('Manage AgentGrid Pro');
+    state.plan.used = 23;
+    await evaluate('document.dispatchEvent(new Event("visibilitychange")); window.dispatchEvent(new Event("focus"))');
+    await see('23 of 25 devices');
+    assert.deepEqual(state.calls, ['POST /api/plan/refresh', 'POST /api/plan/refresh']);
+    state.plan.used = 24;
+    await click('Refresh plan');
+    await see('24 of 25 devices');
+    await gone('Device limit reached.');
+    assert.deepEqual(state.calls, Array(3).fill('POST /api/plan/refresh'));
+    const reads = state.planReads;
+    await page('devices', shared);
+    await see('All devices');
+    await check('!document.querySelector(".plan")');
+    assert.equal(state.planReads, reads);
+    await gone('Add device');
+    await click('Account');
+    await see('24 of 25 devices');
+  });
+
+  await test('plan-limit', async () => {
+    state.plan.used = 3;
+    await click('Add device');
+    await see('3 of 3 devices');
+    await see('Device limit reached.');
+    await check('document.querySelector("form button[type=submit]").disabled');
+    await viewport(360);
+    await layout('plan-at-limit');
+    state.plan.used = 2;
+    await click('Refresh plan');
+    await see('2 of 3 devices');
+    await change('[placeholder="12 characters"]', 'TESTPAIRCODE');
+    await click('Look up device');
+    await see('012345');
+    // A different workspace filled the last slot while this dialog was open.
+    state.plan.used = 3;
+    await evaluate('document.querySelector("dialog input").click()');
+    await action('Approve device');
+    await see('Pairing stopped at the device limit');
+    await see('3 of 3 devices');
+    await check('!document.querySelector("dialog[open]")');
+    await check('document.querySelector("form button[type=submit]").disabled');
+    assert.equal(state.devices.length, 2);
+    state.plan = { ...pro, used: 25 };
+    await click('Refresh plan');
+    await see('25 of 25 devices');
+    await check('document.querySelector("form button[type=submit]").disabled');
+    await gone('upgrade to Pro for 25 devices');
+    state.plan = { ...pro, used: 24 };
+    await click('Refresh plan');
+    await see('24 of 25 devices');
+    await gone('Pairing stopped at the device limit');
+    await change('[placeholder="12 characters"]', 'TESTPAIRCODE');
+    await click('Look up device');
+    await see('012345');
+    await evaluate('document.querySelector("dialog input").click()');
+    await action('Approve device');
+    await see('checked again at confirmation');
+  });
+
+  await test('plan-downgrade', async () => {
+    state.plan = { ...pro, used: 5 };
+    await click('Devices');
+    await see('5 of 25 devices');
+    state.plan = { ...free, used: 5 };
+    await click('Refresh plan');
+    await see('Over the device limit');
+    await see('5 of 3 devices');
+    await see('Your existing devices are kept.');
+    await see('remove 3 devices');
+    await see('personal-1');
+    await see('build-1');
+    for (const width of [1366, 981, 760, 390, 320]) {
+      await viewport(width);
+      await layout('plan-downgrade');
+    }
+    await click('personal-1');
+    await click('Revoke device');
+    await action('Revoke device');
+    await see('4 of 3 devices');
+    await gone('personal-1');
+    await see('build-1');
+    assert.equal(state.devices.length, 1);
+    state.planFailure = 503;
+    await click('Refresh plan');
+    await see('Plan unavailable');
+    await gone('TEST_UNTRUSTED');
+    await click('build-1');
+    await click('Revoke device');
+    await action('Revoke device');
+    await see('No devices yet');
+    assert.equal(state.devices.length, 0);
+  });
+
+  await test('plan-trust', async () => {
+    await click('Add device');
+    await see('2 of 3 devices');
+    for (const upgrade_url of ['', 'javascript:void(0)', '/pricing', '//id.example.com/pricing', manage,
+      pricing.replace('https:', 'http:'), pricing + '?code=TEST', pricing + '#TEST', pricing + '?', pricing + '#',
+      pricing.replace('://', '://fake@'), pricing.replace('://', '://:fake@'), pricing.replace('://', '://@'),
+      pricing + '?return=TEST', issuer + '/other', pricing + '/', issuer + '/other/../pricing',
+      issuer + '/%70ricing', ' ' + pricing, 'https://ID.example.com/pricing',
+      ...['0', '443', '08443', '65536', 'bad'].map(port => issuer + ':' + port + '/pricing')]) {
+      state.plan = { ...free, upgrade_url };
+      await click('Refresh plan');
+      await wait('!document.querySelector(".plan [href]") && !document.querySelector(".plan button").disabled', 'safe plan link');
+      await gone('Upgrade to AgentGrid Pro');
+    }
+    const alternate = 'https://login.example.com:8443/pricing';
+    state.plan = { ...free, upgrade_url: alternate };
+    await click('Refresh plan');
+    await see('Upgrade to AgentGrid Pro');
+    await check('document.querySelector(".plan a").href === ' + q(alternate));
+    state.plan = { ...pro, upgrade_url: pricing };
+    await click('Refresh plan');
+    await see('2 of 25 devices');
+    await check('!document.querySelector(".plan [href]")');
+    for (const invalid of [{ ...pro, verified: false }, { ...free, limit: 25 },
+      { ...free, used: -1 }, { ...free, used: 1.5 }, { ...free, plan: 'TEST_UNTRUSTED' }]) {
+      state.plan = invalid;
+      await click('Refresh plan');
+      await see('Plan unavailable');
+      await gone('TEST_UNTRUSTED');
+      await check('document.querySelector("form button[type=submit]").disabled');
+    }
+    state.plan = { ...free, verified: false };
+    await click('Refresh plan');
+    await see('Pro status unverified');
+    await see('2 of 3 devices');
+    await check('!document.querySelector("form button[type=submit]").disabled');
+    state.planFailure = 401;
+    await click('Refresh plan');
+    await see('Your session ended');
+    await gone('2 of 3 devices');
+  });
+
+  await test('plan-denied', async () => {
+    await see('2 of 3 devices');
+    state.planFailure = 403;
+    await click('Refresh plan');
+    await see('Plan unavailable');
+    await click('build-1');
+    await see('Revoke device');
+    await click('All devices');
+    await see('Plan unavailable');
+    state.planError = 'account_denied';
+    await click('Refresh plan');
+    await see('Your session ended');
+    await see('Continue with AgentGrid');
+    await gone('build-1');
+    await check('!document.querySelector(".shell, .plan, dialog") && !location.hash');
+
+    // An ordinary GET can also discover a revoked account after a
+    // successful session check. Discard the fleet even if its API succeeds.
+    state.planFailure = null;
+    await go('/?test=plan-reopened');
+    await see('build-1');
+    await see('2 of 3 devices');
+    state.planFailure = 403;
+    await click('Refresh');
+    await see('Your session ended');
+    await gone('2 of 3 devices');
+    await gone('build-1');
+    await gone('personal-1');
+    await check('!document.querySelector(".shell, .plan, dialog") && !location.hash');
+  });
+
+  await test('providers', async () => {
+    state.account.providers = ['agentgrid', 'google'];
+    await click('Account');
+    await see('Sign-in options unavailable');
+    await onlyShared();
+    await gone('Verify identity');
+    await gone('Delete Cloud account');
+    await viewport(320);
+    await layout('providers-unavailable');
+    state.discovery = { status: 503, json: { error: 'TEST_UNTRUSTED' } };
+    await click('Sign out');
+    await wait('document.querySelector(".login") && !document.body.innerText.includes("Sign out")', 'signed out');
+    await see('Sign-in options unavailable');
+    await gone('TEST_UNTRUSTED');
+    await onlyShared();
+    for (const json of [{}, { providers: 'agentgrid' }, { providers: [] }, { providers: ['github'] },
+      { providers: ['agentgrid', 'agentgrid'] }, { providers: ['google', 'github', 'agentgrid'] },
+      { providers: ['TEST_UNTRUSTED'] }, { providers: ['google', 'google'] }]) {
+      state.discovery = { json };
+      await click('Retry');
+      await see('Sign-in options unavailable');
+      await gone('TEST_UNTRUSTED');
+      await onlyShared();
+    }
+    state.discovery = { json: { providers: ['agentgrid'] } };
+    await click('Retry');
+    await see('Continue with AgentGrid');
+    await onlyShared('login');
+    assert.deepEqual(state.calls, ['POST /api/logout']);
   });
 
   await test('team', async () => {

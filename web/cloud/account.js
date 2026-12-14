@@ -1,13 +1,30 @@
 import {
   h, div, actions, row, section, panel, api, button, submit, form, field, secretField,
   muted, mono, date, tag, dialog, confirmAction, copyBox, alert, empty,
-  status, icon,
+  status, icon, notify,
 } from './ui.js';
 
-const providers = new Map([['google', 'Google'], ['github', 'GitHub']]);
+const direct = new Map([['google', 'Google'], ['github', 'GitHub']]);
+
+// Discovery selects a complete flow. Never infer the mode from a session,
+// callback parameter or a failed request, or use response data as a URL.
+export async function authMode(signal, account) {
+  const info = await api('auth/providers', 'GET', {}, signal).catch(() => null);
+  const keys = info?.providers;
+  if (!Array.isArray(keys) || Object.keys(info).length !== 1) return null;
+  if (account !== undefined) {
+    const linked = account?.providers;
+    if (!Array.isArray(linked) || !linked.length || new Set(linked).size !== linked.length ||
+        !linked.every(key => keys.includes(key))) return null;
+  }
+  if (keys.length === 1 && keys[0] === 'agentgrid') return 'agentgrid';
+  if (keys.length === direct.size && [...direct.keys()].every(key => keys.includes(key))) return 'direct';
+  return null;
+}
 
 function identityLink(provider, intent, label, ctx) {
-  const a = h('a', { class: 'button', onclick: () => ctx?.remember() }, label, icon('arrow-right'));
+  const a = h('a', { class: provider === 'agentgrid' ? 'button primary' : 'button',
+    onclick: () => ctx?.remember() }, label, icon('arrow-right'));
   a.href = '/auth/' + provider + '/start?intent=' + intent;
   return a;
 }
@@ -32,20 +49,41 @@ function recovery(done) {
   }, field('Recovery code', input, 'Each code works once. Recovery ends all existing sessions.'), action, error);
 }
 
-export function login(brand, message, done) {
-  return h('main', { class: 'center' }, div('login stack',
-    brand, h('h1', {}, 'Sign in to your dashboard'),
-    muted('Your first sign-in creates a private workspace. You can add devices and invite viewers there.'),
-    message && alert(message),
-    [...providers].map(([key, name]) => identityLink(key, 'login', 'Continue with ' + name)),
-    muted('Google shares your account ID and email. We keep the ID and discard the email. GitHub sign-in grants no repository access.'),
-    h('details', {}, h('summary', {}, 'Use a recovery code'), recovery(done))));
+export function authUnavailable(brand, retry, signout, problem) {
+  return h('main', { class: 'center' }, div('login stack', brand,
+    h('h1', { tabindex: '-1' }, 'Sign-in options unavailable'),
+    h('p', { role: 'alert', class: 'muted' }, 'Cloud couldn’t verify the sign-in settings. Try again in a moment.'),
+    button('Retry', retry, 'primary', 'refresh-cw'),
+    signout && button('Sign out', signout), problem));
+}
+
+export function login(brand, mode, message, done) {
+  const shared = mode === 'agentgrid';
+  return h('main', { class: 'center' }, div('login stack', brand,
+    h('h1', { tabindex: '-1' }, 'Sign in to your dashboard'),
+    muted('Your first sign-in creates a private workspace for your devices and team.'),
+    message && h('p', { role: 'status', class: 'login-message' }, message),
+    shared && identityLink('agentgrid', 'login', 'Continue with AgentGrid'),
+    shared && div('login-notes',
+      div('', icon('log-in'), muted('Use AgentGrid for sign-in and account recovery. Signing in grants no access to your desktop or repositories.')),
+      div('', icon('server'), muted('Free includes 3 devices per account, with no trial required. AgentGrid Pro includes 25. One Pro plan covers both AgentGrid desktop and AgentSmith Cloud.')),
+      div('', icon('folder-git-2'), muted('To see Actions jobs, connect the read-only GitHub App separately after sign-in.'))),
+    mode === 'direct' && [
+      [...direct].map(([key, name]) => identityLink(key, 'login', 'Continue with ' + name)),
+      muted('Google shares your account ID and email. We keep the ID and discard the email. GitHub sign-in grants no repository access.'),
+      h('details', {}, h('summary', {}, 'Use a recovery code'), recovery(done)),
+    ]));
 }
 
 export function reauth(ctx) {
-  dialog('Verify your identity', 'Sign in again with a linked account. When you return, repeat the action to confirm it.',
-    ctx.account.providers.map(key => providers.has(key) &&
-      identityLink(key, 'reauth', 'Verify with ' + providers.get(key), ctx)));
+  const shared = ctx.authMode === 'agentgrid';
+  dialog('Verify your identity',
+    shared ? 'Sign in again and confirm your identity in AgentGrid. Use the same account you used for Cloud.' :
+      'Sign in again with a linked account.',
+    muted('When you return, repeat the action to confirm it.'),
+    shared && identityLink('agentgrid', 'reauth', 'Verify with AgentGrid', ctx),
+    ctx.authMode === 'direct' && ctx.account.providers.map(key =>
+      identityLink(key, 'reauth', 'Verify with ' + direct.get(key), ctx)));
 }
 
 function identities(ctx) {
@@ -55,13 +93,13 @@ function identities(ctx) {
   function linkAccount(key) {
     ctx.mutate('GET', 'account', {}, account => {
       if (account.id !== ctx.account.id) return ctx.reload('Your account changed.');
-      if (!account.fresh) return reauth(ctx);
+      if (account.fresh !== true) return reauth(ctx);
       ctx.remember();
       location.assign('/auth/' + key + '/start?intent=link');
     });
   }
   return section('Sign-in methods',
-    [...providers].map(([key, name]) => {
+    [...direct].map(([key, name]) => {
       if (!keys.includes(key)) {
         return row(name, 'Available for sign-in', button('Link ' + name, () => linkAccount(key)));
       }
@@ -86,30 +124,154 @@ function recoveryCodes(ctx) {
       'This invalidates all previous recovery codes. Have a secure place ready to store the new set.', generate)))));
 }
 
+// The same-origin plan API supplies the configured issuer. Comparing the
+// original string with origin + path excludes userinfo, query, fragment
+// and noncanonical forms that the URL parser would silently normalize.
+function planURL(data) {
+  const path = data.plan === 'free' ? '/pricing' : '/account/billing';
+  try {
+    const url = new URL(data.upgrade_url);
+    if (url.protocol !== 'https:' || url.port === '0') return '';
+    const expected = url.origin + path;
+    return data.upgrade_url === expected ? expected : '';
+  } catch {
+    return '';
+  }
+}
+
+function validPlan(data) {
+  return (data?.plan === 'free' || data?.plan === 'pro') &&
+    data.limit === (data.plan === 'free' ? 3 : 25) &&
+    Number.isSafeInteger(data.used) && data.used >= 0 &&
+    typeof data.verified === 'boolean' && (data.verified || data.plan === 'free') &&
+    typeof data.upgrade_url === 'string';
+}
+
+// Keep this independent of fleet refreshes. A failed plan check must never
+// hide existing devices or replace an in-progress pairing form.
+export function planPanel(ctx) {
+  const { signal } = ctx.controller;
+  const info = h('div', { class: 'grow', role: 'status' }, 'Checking your plan…');
+  const refresh = button('Refresh plan', () => check(true), '', 'refresh-cw');
+  const action = h('a', { target: '_blank', rel: 'noopener noreferrer',
+    hidden: true, onclick: () => { returning = true; } });
+  const panel = h('section', { class: 'panel plan', 'aria-label': 'Your plan' },
+    div('item', info, actions(action, refresh)));
+  let returning = false;
+  let request = 0;
+
+  function show(data) {
+    const valid = validPlan(data);
+    ctx.canPair = valid && data.used < data.limit;
+    if (ctx.lookupButton) ctx.lookupButton.disabled = !ctx.canPair;
+    if (ctx.canPair) ctx.limitWarning?.remove();
+    const url = valid && planURL(data);
+    action.hidden = !url;
+    if (url) {
+      action.className = data.plan === 'free' ? 'button primary' : 'button';
+      action.href = url;
+      action.replaceChildren(data.plan === 'free' ? 'Upgrade to AgentGrid Pro' : 'Manage AgentGrid Pro', icon('arrow-right'));
+    } else {
+      action.removeAttribute('href');
+      action.replaceChildren();
+    }
+    if (!valid) {
+      info.replaceChildren(h('strong', {}, 'Plan unavailable'),
+        div('muted', 'Refresh your plan before adding a device. You can still view and remove devices.'));
+      return;
+    }
+    const { used, limit, verified } = data;
+    const title = data.plan === 'free' ? 'Free' : 'AgentGrid Pro';
+    const message = used > limit ? 'Over the device limit. Your existing devices are kept.' :
+      used === limit ? 'Device limit reached.' : '';
+    info.replaceChildren(div('actions', h('strong', {}, title), mono(used + ' of ' + limit + ' devices'),
+      h('meter', { min: 0, max: limit, value: Math.min(used, limit), 'aria-hidden': true })),
+    div('muted', 'Across all workspaces you own, including offline devices.'));
+    if (!verified) info.append(div('warn', 'Pro status unverified. The Free limit applies until you refresh.'));
+    if (message) {
+      const needed = used - limit + 1;
+      info.append(div('', h('strong', { class: 'warn' }, message),
+        ' To add another device, remove ' + needed + (needed === 1 ? ' device' : ' devices'),
+        url && limit === 3 && used < 25 ? ' or upgrade to Pro for 25 devices.' : '.'));
+    }
+    if (ctx.page === 'account') info.append(div('secondary',
+      'Free covers 3 devices and Pro covers 25. Upgrade in either product to get Pro in both AgentGrid desktop and AgentSmith Cloud. No separate purchase or trial required.'));
+    if (url) info.append(div('secondary', 'Use the same AgentGrid account in the new tab. We’ll check your plan when you return.'));
+  }
+
+  async function check(recheck) {
+    const id = ++request;
+    if (ctx.lookupButton) ctx.lookupButton.disabled = true;
+    ctx.canPair = false;
+    refresh.disabled = true;
+    panel.setAttribute('aria-busy', 'true');
+    try {
+      const data = await api(recheck ? 'plan/refresh' : 'plan', recheck ? 'POST' : 'GET', {}, signal);
+      if (ctx.active() && id === request) {
+        show(data);
+        if (recheck && validPlan(data) && data.verified) notify('Plan refreshed.');
+      }
+    } catch (error) {
+      if (!ctx.active()) return;
+      if (error.status === 401 || (error.status === 403 && error.code === 'account_denied')) {
+        return ctx.logout('Your session ended. Sign in again.');
+      }
+      if (id === request) show(null);
+    } finally {
+      if (id === request) {
+        refresh.disabled = false;
+        panel.removeAttribute('aria-busy');
+      }
+    }
+  }
+
+  function onReturn() {
+    if (returning && !document.hidden && ctx.active()) {
+      returning = false;
+      check(true);
+    }
+  }
+  window.addEventListener('focus', onReturn, { signal });
+  document.addEventListener('visibilitychange', onReturn, { signal });
+  ctx.readPlan = () => { if (!refresh.disabled) check(false); };
+  ctx.readPlan();
+  return panel;
+}
+
 function sessions(ctx) {
-  return section('Sessions', ctx.account.sessions.map(session =>
-    row([session.current ? tag('This session') : 'Other session', ' · ', date(session.created_at)],
-      'Expires ' + date(session.expires_at),
-      session.current ? button('Sign out', ctx.signout) :
-        button('Revoke session', () => confirmAction('Revoke session',
-          'End the session started ' + date(session.created_at) + '?',
-          () => ctx.mutate('DELETE', 'sessions/' + session.id, {}, 'Session revoked.'))))));
+  const shared = ctx.authMode === 'agentgrid';
+  return section(shared ? 'Cloud sessions' : 'Sessions',
+    shared && panel(muted('Signing out ends only this Cloud session. Your AgentGrid session is unchanged.')),
+    ctx.account.sessions.map(session =>
+      row([session.current ? tag('This session') : 'Other session', ' · ', date(session.created_at)],
+        'Expires ' + date(session.expires_at),
+        session.current ? button('Sign out', ctx.signout) :
+          button('Revoke session', () => confirmAction('Revoke session',
+            'End the session started ' + date(session.created_at) + '?',
+            () => ctx.mutate('DELETE', 'sessions/' + session.id, {}, 'Session revoked.'))))));
 }
 
 export function accountPage(ctx) {
+  const shared = ctx.authMode === 'agentgrid';
   const owned = ctx.workspaces.filter(w => w.role === 'owner');
-  const erase = () => ctx.fresh(() => confirmAction('Delete account',
-    div('stack', 'Permanently remove your account and all workspaces you own. Their viewers will lose access.',
+  const label = shared ? 'Delete Cloud account' : 'Delete account';
+  const scope = shared ? 'This deletes your Cloud account and all data in workspaces you own. Your shared AgentGrid account stays intact.' :
+    'This deletes your account and every workspace you own.';
+  const erase = () => ctx.fresh(() => confirmAction(label,
+    div('stack', scope, 'This is permanent. You’ll leave any other workspaces. Viewers will lose access to workspaces you own.',
       owned.length > 0 && h('ul', {}, owned.map(w => h('li', {}, w.name))),
       'Export any data you need from each workspace first.'),
-    () => ctx.mutate('DELETE', 'account', {}, () => ctx.logout('Account deleted.')), 'DELETE'));
+    () => ctx.mutate('DELETE', 'account', {}, () => ctx.logout(shared ?
+      'Cloud account deleted. Your AgentGrid account is unchanged.' : 'Account deleted.')), 'DELETE'));
   return [
-    section('Account security', row(mono(ctx.account.id),
-      ctx.account.fresh ? status('Recently verified', 'pass') : 'Verification required for sensitive actions',
-      button('Verify identity', () => reauth(ctx)))),
-    identities(ctx), recoveryCodes(ctx), sessions(ctx),
-    section('Delete account', row('Remove your account', 'This also deletes every workspace you own.',
-      button('Delete account', erase, 'danger'))),
+    section('Account security',
+      shared && row('AgentGrid', 'Manage sign-in and recovery in AgentGrid. Connect the read-only GitHub App separately to view Actions jobs.'),
+      row(shared ? ['Cloud ID · ', mono(ctx.account.id)] : mono(ctx.account.id),
+        ctx.account.fresh === true ? status('Recently verified', 'pass') : 'Verification required for sensitive actions',
+        button('Verify identity', () => reauth(ctx)))),
+    ctx.authMode === 'direct' && [identities(ctx), recoveryCodes(ctx)],
+    sessions(ctx),
+    section(label, row('Permanent removal', scope, button(label, erase, 'danger'))),
   ];
 }
 
