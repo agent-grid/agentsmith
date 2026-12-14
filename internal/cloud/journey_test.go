@@ -15,6 +15,19 @@ func TestCloudSelfServiceJourney(t *testing.T) {
 	f := setupAuth(t)
 	owner := f.authorize("google", "login", nil)
 	other := f.authorize("github", "login", nil)
+	checkSelfServiceJourney(t, f, owner, other)
+}
+
+func TestCloudAgentGridJourney(t *testing.T) {
+	f := setupOIDC(t)
+	owner := f.login()
+	f.sub = "second-owner"
+	other := f.login()
+	checkSelfServiceJourney(t, f.authFixture, owner, other)
+}
+
+func checkSelfServiceJourney(t *testing.T, f *authFixture, owner, other *http.Cookie) {
+	t.Helper()
 	workspace := func(session *http.Cookie) string {
 		t.Helper()
 		res := f.request(200, "GET", "/api/workspaces", "", session)

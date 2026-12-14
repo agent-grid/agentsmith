@@ -30,6 +30,7 @@ func TestCloudLoginConfig(t *testing.T) {
 	}
 	base := map[string]any{
 		"origin": "https://example.com", "listen": ":8080", "data_dir": filepath.Join(t.TempDir(), "storage"),
+		"storage_budget_bytes": 900000000, "tx_budget_bytes": 60000000000,
 		"railway_ingress": true, "app_id": "123", "app_client_id": "example-app", "app_slug": "example",
 		"app_client_secret_file": "app", "app_private_key_file": "key", "webhook_secret_file": "hook",
 	}
@@ -48,7 +49,7 @@ func TestCloudLoginConfig(t *testing.T) {
 	c, err := resolve(oidc)
 	if err != nil || c.AgentGridIssuer != oidc["agentgrid_issuer"] || c.AgentGridClientID != oidc["agentgrid_client_id"] ||
 		c.AgentGridClientSecret != "TEST_LOGIN" || c.GitHubClientSecret != "" || c.GoogleClientSecret != "" ||
-		c.AppClientSecret != "TEST_APP" || !c.RailwayIngress {
+		c.AppClientSecret != "TEST_APP" || !c.RailwayIngress || c.StorageBudgetBytes != 900000000 || c.TXBudgetBytes != 60000000000 {
 		t.Fatal("invalid OIDC configuration")
 	}
 	c, err = resolve(direct)
@@ -87,6 +88,7 @@ func TestCloudLoginConfig(t *testing.T) {
 		reject(bad)
 	}
 	for field, value := range map[string]any{
+		"storage_budget_bytes": -1, "tx_budget_bytes": 0,
 		"agentgrid_client_secret_file": "app", "agentgrid_client_id": "example-app",
 		"agentgrid_client_secret": "TESTONLY", "origin": "http://example.com", "app_private_key_file": "missing",
 	} {

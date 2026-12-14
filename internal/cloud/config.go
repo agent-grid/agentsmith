@@ -21,6 +21,7 @@ import (
 
 // Config contains resolved values. It must never be serialized or logged.
 type Config struct {
+	StorageBudgetBytes, TXBudgetBytes                                          int64
 	Origin, Listen, DataDir                                                    string
 	RailwayIngress                                                             bool
 	AgentGridIssuer, AgentGridClientID, AgentGridClientSecret                  string
@@ -30,6 +31,8 @@ type Config struct {
 }
 
 type fileConfig struct {
+	StorageBudgetBytes    int64  `json:"storage_budget_bytes"`
+	TXBudgetBytes         int64  `json:"tx_budget_bytes"`
 	Origin                string `json:"origin"`
 	Listen                string `json:"listen"`
 	DataDir               string `json:"data_dir"`
@@ -133,7 +136,11 @@ func resolveConfig(b []byte, readSecret func(string) ([]byte, error)) (Config, e
 	if f.AppClientID == "" {
 		return Config{}, errConfig
 	}
+	if f.StorageBudgetBytes < 0 || f.TXBudgetBytes < 0 || f.RailwayIngress && (f.StorageBudgetBytes == 0 || f.TXBudgetBytes == 0) {
+		return Config{}, errConfig
+	}
 	c := Config{
+		StorageBudgetBytes: f.StorageBudgetBytes, TXBudgetBytes: f.TXBudgetBytes,
 		Origin: f.Origin, Listen: f.Listen, DataDir: f.DataDir, RailwayIngress: f.RailwayIngress,
 		AgentGridIssuer: f.AgentGridIssuer, AgentGridClientID: f.AgentGridClientID,
 		GoogleClientID: f.GoogleClientID, GitHubClientID: f.GitHubClientID,

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -83,6 +84,11 @@ func Main(args []string) error {
 }
 
 func serve(ctx context.Context, c Config) error {
+	if c.RailwayIngress {
+		// Leave room for native resources and the OS in the small service tier.
+		previous := debug.SetMemoryLimit(320 << 20)
+		defer debug.SetMemoryLimit(previous)
+	}
 	if err := privateDir(c.DataDir); err != nil {
 		return errConfig
 	}
@@ -103,9 +109,12 @@ func serve(ctx context.Context, c Config) error {
 	if err := s.sweep(ctx); err != nil {
 		return errors.New("cloud storage cleanup failed")
 	}
+	s.measureStorage(ctx)
 	srv := &http.Server{Addr: c.Listen, Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10, ErrorLog: log.New(io.Discard, "", 0)}
 	lifecycle, cancel := context.WithCancel(ctx)
 	defer cancel()
+	sampled := make(chan struct{})
+	go s.monitorStorage(lifecycle, sampled)
 	done := make(chan struct{})
 	go func() { defer close(done); s.background(lifecycle) }()
 	serverErr := make(chan error, 1)
@@ -125,6 +134,7 @@ func serve(ctx context.Context, c Config) error {
 	}
 	cancel()
 	<-done
+	<-sampled
 	return result
 }
 
@@ -140,7 +150,9 @@ func (s *Server) background(ctx context.Context) {
 			}
 			next = s.Now().Add(time.Hour)
 		}
-		if err := s.pollGitHub(ctx); err != nil && ctx.Err() == nil {
+		if s.pressure.storageFull.Load() || !s.accountTX(s.Now(), 0) {
+			logger.Warn("cloud capacity limited")
+		} else if err := s.pollGitHub(ctx); err != nil && ctx.Err() == nil {
 			logger.Warn("cloud repository refresh incomplete")
 		}
 		select {

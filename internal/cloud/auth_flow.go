@@ -239,6 +239,9 @@ func (s *authRouter) authCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	token, lifetime, err := s.finishAuth(r, f, p.name, subject, authenticated)
 	switch {
+	case errors.Is(err, errCloudFull):
+		w.Header().Set("Retry-After", "30")
+		fail(w, 503, "capacity")
 	case errors.Is(err, errIdentityConflict):
 		redirect("conflict")
 	case errors.Is(err, sql.ErrNoRows):
@@ -279,6 +282,9 @@ func (s *Server) finishAuth(r *http.Request, f authFlow, provider, subject strin
 	switch f.intent {
 	case "login":
 		if errors.Is(err, sql.ErrNoRows) {
+			if s.pressure.storageFull.Load() {
+				return "", 0, errCloudFull
+			}
 			userID = randomID()
 			if _, err := tx.ExecContext(ctx, `INSERT INTO users(id,created_at) VALUES(?,?)`, userID, now.Unix()); err != nil {
 				return "", 0, err
