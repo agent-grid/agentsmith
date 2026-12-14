@@ -71,6 +71,38 @@ func TestCloudRailwayIngress(t *testing.T) {
 	check(r, 413)
 }
 
+func TestCloudIngressTransferIsolation(t *testing.T) {
+	s := testServer(t)
+	s.Config.RailwayIngress = true
+	s.Config.TXBudgetBytes = 31 * 24 * 8192
+	now := s.Now()
+	s.Now = func() time.Time { return now }
+	h := s.Handler()
+	for i, want := range []int{401, 503, 401} {
+		r := httptest.NewRequest("GET", s.Config.Origin+"/api/account", nil)
+		host, _, _ := net.SplitHostPort(r.RemoteAddr)
+		addr := netip.MustParseAddr(host)
+		if i == 2 {
+			addr = addr.Next()
+		}
+		r.Header.Set("X-Real-IP", addr.String())
+		r.Header.Set("X-Forwarded-Host", r.Host)
+		r.Header.Set("X-Forwarded-Proto", "https")
+		r.Header.Set("X-Forwarded-For", strings.Repeat("x", i+1))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("transfer request %d returned %d, want %d", i, w.Code, want)
+		}
+	}
+	var first [16]byte
+	first[0] = 0x20
+	addr := netip.AddrFrom16(first)
+	if sourceKey(addr) != sourceKey(addr.Next()) {
+		t.Fatal("IPv6 rotation bypassed source limit")
+	}
+}
+
 func TestCloudRateIsolation(t *testing.T) {
 	now := time.Now()
 	var l limiter

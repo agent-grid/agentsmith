@@ -114,15 +114,10 @@ func (s *Server) Handler() http.Handler {
 			fail(w, 429, "rate_limited")
 			return
 		}
-		if s.overloaded(r) {
+		if s.storageBlocked(r) {
 			h.Set("Retry-After", "30")
 			fail(w, 503, "capacity")
 			return
-		}
-		if s.Config.TXBudgetBytes > 0 {
-			metered := &countedResponse{ResponseWriter: w}
-			defer func() { s.accountTX(s.Now(), metered.bytes+512) }()
-			w = metered
 		}
 		if r.Method == http.MethodHead && !strings.HasPrefix(path, "/assets/") {
 			fail(w, 405, "method_not_allowed")
@@ -171,6 +166,18 @@ func (s *Server) Handler() http.Handler {
 		if r.ContentLength > limit {
 			fail(w, 413, "payload_too_large")
 			return
+		}
+		if s.Config.TXBudgetBytes > 0 && !protectedTX(r) {
+			class, uid := s.txIdentity(r)
+			transfer, ok := s.beginTX(s.Now(), class, source, uid)
+			if !ok {
+				h.Set("Retry-After", "30")
+				fail(w, 503, "capacity")
+				return
+			}
+			metered := &countedResponse{ResponseWriter: w}
+			defer func() { s.finishTX(transfer, metered.bytes) }()
+			w = metered
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		m.ServeHTTP(w, s.bindAuthRequest(r))
