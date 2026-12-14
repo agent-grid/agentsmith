@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/redact"
@@ -178,23 +179,19 @@ func (s *Server) deviceDecision(approve bool) http.HandlerFunc {
 			return
 		}
 		ctx, wid := r.Context(), r.PathValue("wid")
+		if approve {
+			s.approveDevice(w, r, wid, pairCodeHash(req.Code), req.Match)
+			return
+		}
 		ok := s.authTransaction(w, r, true, func(tx *sql.Tx, a authSession) error {
 			if err := deviceOwner(ctx, tx, a.userID, wid); err != nil {
 				return err
 			}
-			var res sql.Result
-			var err error
-			if approve {
-				res, err = tx.ExecContext(ctx, `UPDATE device_pairs SET state='approved',workspace_id=?,approved_by=?
-     WHERE state='pending' AND code_hash=? AND match_code=? AND expires_at>?`,
-					wid, a.userID, pairCodeHash(req.Code), req.Match, s.Now().Unix())
-			} else {
-				// An approval can be withdrawn until confirmation, only by its tenant.
-				res, err = tx.ExecContext(ctx, `UPDATE device_pairs SET state='denied',ticket_hash=NULL,
+			// An approval can be withdrawn until confirmation, only by its tenant.
+			res, err := tx.ExecContext(ctx, `UPDATE device_pairs SET state='denied',ticket_hash=NULL,
      alias='',mode='',os='',arch='',match_code=''
      WHERE (state='pending' OR (state='approved' AND workspace_id=?))
      AND code_hash=? AND expires_at>?`, wid, pairCodeHash(req.Code), s.Now().Unix())
-			}
 			if err != nil {
 				return err
 			}
@@ -209,6 +206,67 @@ func (s *Server) deviceDecision(approve bool) http.HandlerFunc {
 	}
 }
 
+// The six-digit match is consumed on approval. Reuse that field for the
+// non-secret session handle, tagged so pre-upgrade approvals fail closed
+// without a schema change. Revoking the approving session cancels the grant.
+func (s *Server) approvalPrefix() string {
+	return "session:" + s.Config.authPrefix()
+}
+
+func (s *Server) approveDevice(w http.ResponseWriter, r *http.Request, wid, code, match string) {
+	ctx := r.Context()
+	check := func(tx *sql.Tx, a authSession) error {
+		if err := deviceOwner(ctx, tx, a.userID, wid); err != nil {
+			return err
+		}
+		var one int
+		return tx.QueryRowContext(ctx, `SELECT 1 FROM device_pairs
+ WHERE state='pending' AND code_hash=? AND match_code=? AND expires_at>?`,
+			code, match, s.Now().Unix()).Scan(&one)
+	}
+	var before authSession
+	if !s.authTransaction(w, r, true, func(tx *sql.Tx, a authSession) error {
+		before = a
+		return check(tx, a)
+	}) {
+		return
+	}
+	plan, err := s.currentPlan(ctx, before.userID, true)
+	if err != nil {
+		deviceError(w, err)
+		return
+	}
+	var full bool
+	ok := s.authTransaction(w, r, true, func(tx *sql.Tx, a authSession) error {
+		if a.ID != before.ID || a.userID != before.userID {
+			return sql.ErrNoRows
+		}
+		if err := check(tx, a); err != nil {
+			return err
+		}
+		used, err := planUsage(ctx, tx, a.userID)
+		if err != nil {
+			return err
+		}
+		if used >= plan.Limit {
+			full = true
+			return nil
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE device_pairs SET state='approved',
+ workspace_id=?,approved_by=?,match_code=? WHERE code_hash=?`,
+			wid, a.userID, s.approvalPrefix()+a.ID, code)
+		return err
+	})
+	if !ok {
+		return
+	}
+	if full {
+		deviceError(w, errDeviceLimit)
+		return
+	}
+	send(w, 200, struct{}{})
+}
+
 var (
 	errDeviceAuth    = errors.New("invalid device credential")
 	errDeviceExpired = errors.New("pairing unavailable")
@@ -218,6 +276,10 @@ var (
 
 func deviceError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, errDeviceLimit):
+		fail(w, 409, "device_limit")
+	case errors.Is(err, errPlanDenied):
+		fail(w, 403, "account_denied")
 	case errors.Is(err, errDeviceAuth):
 		fail(w, 401, "unauthorized")
 	case errors.Is(err, errDeviceExpired):
@@ -271,8 +333,7 @@ func (s *Server) pollPair(ctx context.Context, code, proof string) (out api.Repo
 	if out.State == "approved" {
 		err = tx.QueryRowContext(ctx, `SELECT w.id,w.name FROM device_pairs p
    JOIN workspaces w ON w.id=p.workspace_id
-   JOIN members m ON m.workspace_id=w.id AND m.user_id=p.approved_by
-   WHERE p.code_hash=? AND w.deleted_at IS NULL AND m.role='owner'`, code).Scan(&out.WorkspaceID, &out.Workspace)
+   WHERE p.code_hash=? AND `+liveApproval, code, s.approvalPrefix(), s.Now().Unix()).Scan(&out.WorkspaceID, &out.Workspace)
 		if errors.Is(err, sql.ErrNoRows) {
 			return out, errDeviceExpired
 		}
@@ -288,6 +349,15 @@ func (s *Server) pollPair(ctx context.Context, code, proof string) (out api.Repo
 	return out, tx.Commit()
 }
 
+// The approver must still own the live workspace and the exact session
+// that made the decision must still exist, including after plan resolution.
+const liveApproval = `EXISTS (
+ SELECT 1 FROM members m JOIN workspaces live ON live.id=m.workspace_id
+ JOIN sessions a ON a.user_id=m.user_id
+ WHERE m.workspace_id=p.workspace_id AND live.deleted_at IS NULL
+ AND m.user_id=p.approved_by AND m.role='owner'
+ AND p.match_code=?||a.id AND a.expires_at>?)`
+
 func (s *Server) deviceConfirm(w http.ResponseWriter, r *http.Request) {
 	proof, ok := deviceBearer(w, r)
 	if !ok {
@@ -302,20 +372,30 @@ func (s *Server) deviceConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, ticket := r.Context(), digest(req.Ticket)
-	var wid string
-	err := s.DB.QueryRowContext(ctx, `SELECT workspace_id FROM device_pairs
- WHERE state='approved' AND proof_hash=? AND ticket_hash=?`, proof, ticket).Scan(&wid)
+	var wid, owner string
+	var live bool
+	now := s.Now().Unix()
+	err := s.DB.QueryRowContext(ctx, `SELECT workspace_id,approved_by,expires_at>? AND `+liveApproval+`
+ FROM device_pairs p WHERE state='approved' AND proof_hash=? AND ticket_hash=?`,
+		now, s.approvalPrefix(), now, proof, ticket).Scan(&wid, &owner, &live)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = errDeviceAuth
+	} else if err == nil && !live {
+		err = errDeviceExpired
 	}
 	if err != nil {
 		deviceError(w, err)
 		return
 	}
 
+	plan, err := s.currentPlan(ctx, owner, true)
+	if err != nil {
+		deviceError(w, err)
+		return
+	}
 	out := api.ReportConfirmResponse{DeviceID: randomID(), Token: secret()}
 	err = s.fleet(ctx, wid, func(db *sql.DB) error {
-		return s.activateDevice(ctx, db, wid, proof, ticket, out)
+		return s.activateDevice(ctx, db, wid, owner, proof, ticket, plan.Limit, out)
 	})
 	if err != nil {
 		deviceError(w, err)
@@ -324,22 +404,20 @@ func (s *Server) deviceConfirm(w http.ResponseWriter, r *http.Request) {
 	send(w, 200, out)
 }
 
-// Consume the ticket and persist the credential in one control transaction.
-// The fleet lock spans both stores. A crash between commits can only leave
-// an undelivered hash. A heartbeat must also find an existing fleet device
-// and can never create one. Daily cleanup removes orphaned hashes.
-func (s *Server) activateDevice(ctx context.Context, db *sql.DB, wid, proof, ticket string, out api.ReportConfirmResponse) error {
+// The fleet lock is per workspace. Only the immediate control transaction
+// serializes admission across different workspaces owned by this account.
+func (s *Server) activateDevice(ctx context.Context, db *sql.DB, wid, owner, proof, ticket string, limit int, out api.ReportConfirmResponse) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	var info devicePreview
-	err = tx.QueryRowContext(ctx, `UPDATE device_pairs SET state='consumed',ticket_hash=NULL
- WHERE state='approved' AND workspace_id=? AND proof_hash=? AND ticket_hash=? AND expires_at>?
- AND EXISTS(SELECT 1 FROM members m JOIN workspaces w ON m.workspace_id=w.id
- WHERE w.id=? AND w.deleted_at IS NULL AND m.user_id=device_pairs.approved_by AND m.role='owner')
- RETURNING alias,mode,os,arch`, wid, proof, ticket, s.Now().Unix(), wid).Scan(&info.Alias, &info.Mode, &info.OS, &info.Arch)
+	now := s.Now().Unix()
+	err = tx.QueryRowContext(ctx, `UPDATE device_pairs AS p SET state='consumed',ticket_hash=NULL
+ WHERE state='approved' AND workspace_id=? AND approved_by=? AND proof_hash=? AND ticket_hash=? AND expires_at>?
+ AND `+liveApproval+` RETURNING alias,mode,os,arch`, wid, owner, proof, ticket, now, s.approvalPrefix(), now).
+		Scan(&info.Alias, &info.Mode, &info.OS, &info.Arch)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errDeviceExpired
 	}
@@ -352,14 +430,38 @@ func (s *Server) activateDevice(ctx context.Context, db *sql.DB, wid, proof, tic
 		WHERE proof_hash=?`, proof); err != nil {
 		return err
 	}
+	used, err := planUsage(ctx, tx, owner)
+	if err != nil {
+		return err
+	}
+	if used >= limit {
+		// A losing confirmation is terminal. Freeing a slot later cannot
+		// turn this same ticket into a working credential.
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		return errDeviceLimit
+	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO device_credentials(device_id,workspace_id,token_hash)
  VALUES(?,?,?)`, out.DeviceID, wid, digest(out.Token)); err != nil {
 		return err
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
 	_, err = db.ExecContext(ctx, `INSERT INTO devices(id,alias,mode,os,arch) VALUES(?,?,?,?,?)`,
 		out.DeviceID, info.Alias, info.Mode, info.OS, info.Arch)
-	return err
+	if err != nil {
+		// Keep only a disabled receipt for the existing orphan sweep. No
+		// live credential or quota charge can survive a failed fleet insert.
+		if _, updateErr := tx.ExecContext(ctx, `UPDATE device_credentials
+ SET token_hash='disabled:' || device_id WHERE device_id=?`, out.DeviceID); updateErr != nil {
+			return updateErr
+		}
+		return errors.Join(err, tx.Commit())
+	}
+	if err := tx.Commit(); err != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_, removeErr := db.ExecContext(cleanup, "DELETE FROM devices WHERE id=?", out.DeviceID)
+		return errors.Join(err, removeErr)
+	}
+	return nil
 }
