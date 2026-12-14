@@ -65,7 +65,7 @@ A runner is GitHub's program that picks up your CI jobs and runs them.
 
 ## ⚡ Quickstart
 
-1. **Install the dashboard** on a Mac or Linux machine. It needs root or sudo, and [Tailscale](https://tailscale.com) connected; it checks both first and says what to fix.
+1. **Install the dashboard** on a Mac or Linux machine. It needs root or sudo, and [Tailscale](https://tailscale.com) connected; it checks both first and says what to fix. No Tailscale? Give the dashboard [another address or HTTPS](docs/setup.md#another-address-or-https).
 
    ```sh
    curl --proto '=https' -fsSL https://github.com/agent-grid/agentsmith/releases/latest/download/install.sh | sh -s -- --server
