@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { extname, join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { setTimeout as pause } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 
@@ -27,7 +28,7 @@ function staticFile(path) {
 export async function browser(route, run) {
   const executable = process.argv.find(arg => arg.startsWith('--browser='))?.slice(10) || paths.find(p => existsSync(p));
   assert(executable, 'Supply a Chromium executable with --browser=...');
-  const profile = mkdtempSync(join(process.cwd(), '.cloud-ui-test-'));
+  const profile = mkdtempSync(join(tmpdir(), 'agentsmith-cloud-ui-'));
   const child = spawn(executable, [
     '--headless', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
     '--disable-sync', '--disable-component-update', '--disable-extensions', '--disable-gpu',
