@@ -34,7 +34,7 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.fleet(ctx, wid, func(db *sql.DB) error {
 		var err error
-		snapshot.Fleet, err = deviceSnapshot(ctx, db)
+		snapshot.Fleet, err = deviceSnapshot(ctx, db, snapshot.ExportedAt)
 		return err
 	}); err != nil {
 		fail(w, 503, "export_unavailable")

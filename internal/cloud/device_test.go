@@ -437,7 +437,7 @@ func TestDeviceHistoryAndPrivacy(t *testing.T) {
 		t.Fatal("expected latest per minute and aggregate")
 	}
 	err := f.s.fleet(t.Context(), f.wid, func(db *sql.DB) error {
-		out, err := deviceSnapshot(t.Context(), db)
+		out, err := deviceSnapshot(t.Context(), db, f.s.Now().Unix())
 		if err != nil {
 			return err
 		}
