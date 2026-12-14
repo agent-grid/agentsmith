@@ -113,7 +113,7 @@ Dry, clipped and need-to-know, like a dossier with jokes in the margins. Say the
 - [ ] No real usernames or home paths: use `/home/runner`.
 - [ ] Repos are placeholders such as `acme/web`.
 - [ ] No tokens or secrets, even fake-looking ones beyond `asa_TESTTOKEN`.
-- [ ] No provider names in copy; the only hosted-CI claim is per-minute billing. No other brand's marks, colours or imagery.
+- [ ] No hosted-CI provider names in copy; the only hosted-CI claim is per-minute billing. No other brand's marks, colours or imagery.
 - [ ] No Matrix stills, logos, typefaces, green code rain, actor likeness or quotes, and no "Matrix" in repo metadata.
 - [ ] Fonts are OFL (Bricolage Grotesque, IBM Plex Sans, IBM Plex Mono), and lockup lettering is outlined.
 - [ ] SVGs validate with `xmllint --noout` and contain no raster images, embedded fonts or filters.
