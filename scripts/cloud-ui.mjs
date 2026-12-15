@@ -1399,6 +1399,48 @@ await browser(route, async ({ evaluate, wait, viewport, key, hover, go, otherTab
     assert.deepEqual(state.calls, []);
   });
 
+  await test('unknown-scope', async () => {
+    await click('Account');
+    await see('Account security');
+    state.workspaces.push({ id: viewer, name: 'Other team', role: 'unknown' });
+    await click('Delete account');
+    await see('Could not verify the workspace list');
+    await check('!document.querySelector("dialog[open]")');
+    state.workspaces.pop();
+    const original = state.github.repos;
+    for (const entry of [{ enabled: null }, { id: 1 }, { id: 2 ** 53 }, { name: '' }, { name: repo }]) {
+      state.github.repos = [original[0], { ...original[1], ...entry }];
+      await click('GitHub');
+      await see('Could not verify repository selection');
+      await check('!document.querySelector(".choice, input[type=search]")');
+      await gone('Disconnect GitHub');
+      await click('Account');
+      await see('Account security');
+    }
+    assert.equal(state.calls.length, 0);
+  });
+
+  await test('named-history', async () => {
+    await viewport(360);
+    state.github.repos[1].enabled = true;
+    await click('GitHub');
+    await see('Save repositories');
+    await evaluate('document.querySelectorAll(".choice input").forEach(c => c.click())');
+    await change('input[type=search]', 'api');
+    await click('Save repositories');
+    await see('Stop tracking 2 repositories?');
+    const listed = '[...document.querySelectorAll("dialog li")].map(e => e.textContent).join(",")';
+    await check(listed + ' === "acme/web,acme/api"');
+    await see('Repositories outside this list keep their history');
+    await layout('named-history');
+    await action('Cancel');
+    await click('Disconnect GitHub');
+    await see('Disconnect GitHub?');
+    await check('document.querySelector("dialog").innerText.includes("Build team")');
+    await see('including repositories you cannot see');
+    assert.equal(state.calls.length, 0);
+  });
+
   await test('github-history', async () => {
     state.github.repos[1].enabled = true;
     await click('GitHub');

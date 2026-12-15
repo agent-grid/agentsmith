@@ -37,7 +37,7 @@ export const status = (label, tone = 'offline') =>
   h('span', { class: 'state ' + tone }, h('i', { 'aria-hidden': 'true' }), label);
 export const count = (n, unit) => n + ' ' + unit + (n === 1 ? '' : 's');
 export const now = () => Math.floor(Date.now() / 1000);
-export const validVersion = value => typeof value === 'string' && value.length > 0;
+export const validVersion = value => typeof value === 'string' && value.trim().length > 0;
 
 export function duration(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return '—';

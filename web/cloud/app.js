@@ -2,7 +2,7 @@ import {
   h, div, icon, button, select, link, tag, alert, notify,
   api, problem, closeDialog, now, sessionEnded, count, uncertain,
 } from './ui.js';
-import { accountPage, authMode, authUnavailable, login, planPanel, reauth, teamPage } from './account.js';
+import { accountPage, authMode, authUnavailable, login, planPanel, reauth, teamPage, validInventory } from './account.js';
 import { devicePage, devicesPage, overview } from './fleet.js';
 import { connect, githubError, githubPage, jobsPage } from './github.js';
 import { setupPage } from './setup.js';
@@ -306,6 +306,7 @@ async function checkSession(ctx, afterDenial = false) {
     if (ctx.ws || ctx.page === 'account') {
       const list = await read('workspaces');
       if (!current()) return;
+      if (!validInventory(list.workspaces)) return openPage();
       if (ctx.page === 'account' && list.deletion_version !== ctx.deletionVersion) {
         return scopeChanged();
       }
@@ -530,8 +531,12 @@ async function openPage(message, hash, callback) {
       return;
     }
     const list = await read('workspaces');
-    const workspaces = list.workspaces || [];
+    const workspaces = list.workspaces;
     if (!ctx.active()) return;
+    if (!validInventory(workspaces)) {
+      app.replaceChildren(alert('Could not verify the workspace list.', button('Retry', () => openPage(null, null, callback))));
+      return;
+    }
     Object.assign(ctx, route(workspaces), { account, workspaces });
     ctx.deletionVersion = list.deletion_version;
     ctx.selectionChanged = selectionChanged;

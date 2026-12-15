@@ -275,6 +275,13 @@ function sessions(ctx) {
             () => ctx.mutate('DELETE', 'sessions/' + session.id, {}, 'Session revoked.'))))));
 }
 
+export function validInventory(workspaces) {
+  return Array.isArray(workspaces) && workspaces.every(w =>
+    typeof w?.id === 'string' && /^[a-f0-9]{32}$/.test(w.id) &&
+    typeof w.name === 'string' && w.name.trim() && ['owner', 'viewer'].includes(w.role)) &&
+    new Set(workspaces.map(w => w.id)).size === workspaces.length;
+}
+
 export function accountPage(ctx) {
   const shared = ctx.authMode === 'agentgrid';
   const label = shared ? 'Delete Cloud account' : 'Delete account';
@@ -282,7 +289,7 @@ export function accountPage(ctx) {
     'This deletes your account and every workspace you own.';
   const erase = () => ctx.fresh(() => ctx.mutate('GET', 'workspaces', {}, list => {
     const { workspaces, deletion_version } = list;
-    if (!Array.isArray(workspaces) || !validVersion(deletion_version)) {
+    if (!validInventory(workspaces) || !validVersion(deletion_version)) {
       ctx.problem.replaceChildren(alert('Could not verify the workspace list. Try again before deleting your account.'));
       ctx.problem.scrollIntoView({ block: 'nearest' });
       return;

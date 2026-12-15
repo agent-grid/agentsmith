@@ -44,6 +44,21 @@ export function connect(ctx) {
   }));
 }
 
+function validChoices(repos) {
+  if (!Array.isArray(repos)) return false;
+  const ids = new Set();
+  const names = new Set();
+  for (const repo of repos) {
+    if (!Number.isSafeInteger(repo?.id) || repo.id <= 0 || ids.has(repo.id) ||
+        typeof repo.enabled !== 'boolean' || typeof repo.name !== 'string' ||
+        !/^[a-z0-9][\w-]*\/(?!\.{1,2}$)[\w.-]+$/i.test(repo.name) ||
+        names.has(repo.name.toLowerCase())) return false;
+    ids.add(repo.id);
+    names.add(repo.name.toLowerCase());
+  }
+  return true;
+}
+
 function repositoryPicker(ctx, repos, selection_version, verify) {
   const checks = repos.map(repo => h('input', { type: 'checkbox', checked: repo.enabled }));
   const summary = h('span', { class: 'muted', role: 'status' });
@@ -67,15 +82,22 @@ function repositoryPicker(ctx, repos, selection_version, verify) {
     const removed = repos.filter((repo, i) => repo.enabled && !checks[i].checked);
     if (!removed.length) return persist();
     const single = removed.length === 1;
-    verify(() => confirmAction('Stop tracking', ['Stop tracking ', single ? mono(removed[0].name) : removed.length + ' repositories',
-      '? This permanently deletes ', single ? 'its' : 'their', ' job history for everyone in this workspace.'], persist));
+    verify(() => confirmAction('Stop tracking', div('stack',
+      h('p', {}, 'Stop tracking ', single ? mono(removed[0].name) : removed.length + ' repositories',
+        '? This permanently deletes ', single ? 'its' : 'their', ' job history for everyone in this workspace.'),
+      !single && h('ul', { class: 'scope' }, removed.map(repo => h('li', {}, mono(repo.name)))),
+      muted('Repositories outside this list keep their history.')), persist));
   }), search, div('choices', choices), actions(save, summary));
 }
 
 export function githubPage(ctx, gh) {
   const { owner } = ctx;
-  const repos = (gh.repos || []).filter(repo => owner || repo.enabled);
   const { connected, selection_version } = gh;
+  if (typeof connected !== 'boolean' || !validChoices(gh.repos)) {
+    ctx.checkSelection = () => ctx.selectionChanged();
+    return [alert('Could not verify repository selection. Refresh before changing it.', button('Retry', ctx.refresh))];
+  }
+  const repos = gh.repos.filter(repo => owner || repo.enabled);
   const editable = !owner || validVersion(selection_version);
   ctx.checkSelection = current => {
     if (current.selection_version === selection_version && current.connected === connected &&
@@ -90,7 +112,7 @@ export function githubPage(ctx, gh) {
     });
   };
   const disconnect = () => ctx.fresh(() => verify(() => confirmAction('Disconnect GitHub',
-    owner ? 'This disconnects the installation for all members and permanently deletes all GitHub job history in this workspace.' :
+    owner ? ['Disconnect ', h('strong', {}, ctx.ws.name), ' for all members? This permanently deletes all GitHub job history in this workspace, including repositories you cannot see.'] :
       'Remove your own GitHub grant. Other members keep their connections. Workspace job history is preserved.',
     () => ctx.mutate('DELETE', ctx.path + '/github', owner ? { selection_version } : {}, 'GitHub disconnected.'))));
   return [
