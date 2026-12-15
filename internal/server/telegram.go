@@ -25,12 +25,14 @@ const (
 )
 
 type telegramState struct {
-	syncMu      sync.Mutex // serializes Store reads -> Notifier.UpdateConfig
+	syncMu      sync.Mutex // serializes Store reads -> Notifier/Poller UpdateConfig
 	mu          sync.Mutex
 	baseURL     string
 	httpClient  *http.Client
+	pollClient  *http.Client
 	minInterval time.Duration
 	notifier    *telegram.Notifier
+	poller      *telegram.Poller
 	closed      bool
 	lastTestAt  time.Time
 	settings    *api.TelegramSettings
@@ -69,8 +71,13 @@ func (s *Server) closeTelegram() {
 	s.tg.mu.Lock()
 	s.tg.closed = true
 	n := s.tg.notifier
+	p := s.tg.poller
 	s.tg.notifier = nil
+	s.tg.poller = nil
 	s.tg.mu.Unlock()
+	if p != nil {
+		p.Close()
+	}
 	if n != nil {
 		n.Close()
 	}
@@ -93,8 +100,40 @@ func (ts *telegramState) notifierFor(log *slog.Logger) *telegram.Notifier {
 	return ts.notifier
 }
 
+func (ts *telegramState) pollerFor(s *Server, create bool) *telegram.Poller {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if ts.closed {
+		return nil
+	}
+	if ts.poller == nil {
+		if !create {
+			return nil
+		}
+		client := ts.pollClient
+		if client == nil {
+			client = ts.httpClient
+		}
+		ts.poller = telegram.NewPoller(telegram.PollerOptions{
+			BaseURL:    ts.baseURL,
+			HTTPClient: client,
+			Now:        s.Now,
+			Logger:     s.Log,
+			Handler:    s.handleTelegramCommand,
+			Reply: func(ctx context.Context, text string) error {
+				n := ts.notifierFor(s.Log)
+				if n == nil {
+					return telegram.ErrClosed
+				}
+				return n.SendSync(ctx, text)
+			},
+		})
+	}
+	return ts.poller
+}
+
 // syncTelegramConfig reads the stored Telegram settings and bot token, caches
-// the settings snapshot in memory, and pushes them to the active Notifier.
+// the settings snapshot in memory, and pushes them to the active Notifier and Poller.
 func (s *Server) syncTelegramConfig(ctx context.Context) error {
 	if s.tg == nil || s.Store == nil {
 		return nil
@@ -113,6 +152,10 @@ func (s *Server) syncTelegramConfig(ctx context.Context) error {
 	if !found {
 		tok = ""
 	}
+	var tg api.TelegramSettings
+	if st.Telegram != nil {
+		tg = *st.Telegram
+	}
 
 	s.tg.mu.Lock()
 	if st.Telegram != nil {
@@ -123,7 +166,7 @@ func (s *Server) syncTelegramConfig(ctx context.Context) error {
 	}
 	closed := s.tg.closed
 	n := s.tg.notifier
-	if !closed && n == nil && st.Telegram != nil && st.Telegram.Enabled && tok != "" {
+	if !closed && n == nil && st.Telegram != nil && (tg.Enabled || tg.CommandsEnabled) && tok != "" {
 		n = telegram.NewNotifier(telegram.Options{
 			BaseURL:     s.tg.baseURL,
 			HTTPClient:  s.tg.httpClient,
@@ -135,7 +178,11 @@ func (s *Server) syncTelegramConfig(ctx context.Context) error {
 	s.tg.mu.Unlock()
 
 	if n != nil && st.Telegram != nil {
-		n.UpdateConfig(tok, st.Telegram.ChatID, st.Telegram.Enabled)
+		n.UpdateConfig(tok, tg.ChatID, tg.Enabled)
+	}
+	pollEnabled := tg.Enabled && tg.CommandsEnabled && tok != "" && strings.TrimSpace(tg.ChatID) != ""
+	if p := s.tg.pollerFor(s, pollEnabled); p != nil {
+		p.UpdateConfig(tok, tg.ChatID, pollEnabled)
 	}
 	return nil
 }
