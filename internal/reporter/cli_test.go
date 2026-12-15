@@ -167,7 +167,7 @@ func TestReporterLifecycle(t *testing.T) {
 }
 
 func TestReporterConsent(t *testing.T) {
-	for _, tc := range []string{"denied", "expired", "wrong ID", "blank", "no", "rejected confirmation", "reflected proof", "bad code"} {
+	for _, tc := range []string{"denied", "expired", "wrong ID", "blank", "no", "device limit", "ambiguous conflict", "rejected confirmation", "reflected proof", "bad code"} {
 		t.Run(tc, func(t *testing.T) {
 			c, _ := mockCLI(t)
 			if tc == "blank" {
@@ -202,15 +202,26 @@ func TestReporterConsent(t *testing.T) {
 					return reportResponse(200, reply)
 				case "/report/v1/confirm":
 					confirms++
+					if tc == "device limit" {
+						return reportResponse(409, map[string]string{"error": "device_limit"})
+					}
+					if tc == "ambiguous conflict" {
+						return reportResponse(409, map[string]string{"error": "device_limit", "extra": "untrusted"})
+					}
 					return reportResponse(503, nil)
 				}
 				t.Fatal("unexpected request")
 				return nil, nil
 			})
-			if c.execute(t.Context(), pairArgs("personal")) == nil {
+			err := c.execute(t.Context(), pairArgs("personal"))
+			if err == nil {
 				t.Fatal("unsafe pairing accepted")
 			}
-			if tc == "rejected confirmation" && confirms != 1 || tc != "rejected confirmation" && confirms != 0 {
+			if tc == "device limit" && !strings.Contains(err.Error(), "device limit") || tc == "ambiguous conflict" && !strings.Contains(err.Error(), "uncertain") {
+				t.Fatal("wrong confirmation recovery")
+			}
+			attempted := tc == "rejected confirmation" || tc == "device limit" || tc == "ambiguous conflict"
+			if attempted && confirms != 1 || !attempted && confirms != 0 {
 				t.Fatal("unexpected confirmation count")
 			}
 			if _, err := os.Stat(filepath.Join(c.dir, credentialFile)); !errors.Is(err, os.ErrNotExist) {

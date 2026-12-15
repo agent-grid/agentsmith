@@ -123,6 +123,11 @@ func (s *Server) pollInstallation(ctx context.Context, wid, owner string) error 
 	if e != nil {
 		return e
 	}
+	// A retired owner credential requires interactive authorization. The
+	// next successful bind resets the installation's retry state.
+	if a.needsReauth {
+		return nil
+	}
 	var err error
 	if e = s.ghPollWorkspace(ctx, a); e != nil {
 		// Persist retry hints and exponential fallback across restarts.

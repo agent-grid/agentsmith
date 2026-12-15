@@ -1,5 +1,6 @@
 """Install one explicitly chosen, attested AgentSmith release for this user."""
 
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -20,6 +21,152 @@ ISSUER = "https://token.actions.githubusercontent.com"
 
 class Refusal(Exception):
     """An error safe to show without echoing inputs, paths or CLI output."""
+
+
+if os.name == "nt":
+    import ctypes as ct
+    import msvcrt
+    import struct
+    from ctypes.wintypes import BOOL, DWORD, HANDLE, LPCWSTR, LPVOID, WORD, FILETIME
+
+    kernel = ct.WinDLL("kernel32", winmode=0x800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
+    security = ct.WinDLL("advapi32", winmode=0x800)
+
+    def api(dll, name, result, *args):
+        return ct.WINFUNCTYPE(result, *args, use_last_error=True)((name, dll))
+
+    # Explicit pointer-sized handles on both amd64 and arm64. Security
+    # descriptors and SID strings returned by Windows belong to LocalFree.
+    close = api(kernel, "CloseHandle", BOOL, HANDLE)
+    free = api(kernel, "LocalFree", LPVOID, LPVOID)
+    open_token = api(security, "OpenProcessToken", BOOL, HANDLE, DWORD, LPVOID)
+    token_info = api(security, "GetTokenInformation", BOOL, HANDLE, DWORD, LPVOID, DWORD, LPVOID)
+    sid_string = api(security, "ConvertSidToStringSidW", BOOL, LPVOID, LPVOID)
+    get_security = api(security, "GetSecurityInfo", DWORD, HANDLE, DWORD, DWORD,
+                       LPVOID, LPVOID, LPVOID, LPVOID, LPVOID)
+    valid_acl = api(security, "IsValidAcl", BOOL, LPVOID)
+    valid_sid = api(security, "IsValidSid", BOOL, LPVOID)
+    get_ace = api(security, "GetAce", BOOL, LPVOID, DWORD, LPVOID)
+    drive_type = api(kernel, "GetDriveTypeW", DWORD, LPCWSTR)
+    volume_info = api(kernel, "GetVolumeInformationW", BOOL, LPCWSTR, LPVOID, DWORD,
+                      LPVOID, LPVOID, LPVOID, LPVOID, DWORD)
+    open_object = api(kernel, "CreateFileW", HANDLE, LPCWSTR, DWORD, DWORD, LPVOID, DWORD, DWORD, HANDLE)
+    file_info = api(kernel, "GetFileInformationByHandle", BOOL, HANDLE, LPVOID)
+    from_sddl = api(security, "ConvertStringSecurityDescriptorToSecurityDescriptorW",
+                    BOOL, LPCWSTR, DWORD, LPVOID, LPVOID)
+    create_dir = api(kernel, "CreateDirectoryW", BOOL, LPCWSTR, LPVOID)
+
+    class FileInfo(ct.Structure):  # BY_HANDLE_FILE_INFORMATION
+        _fields_ = [("attributes", DWORD), ("times", FILETIME * 3),
+                    ("volume", DWORD), ("size", DWORD * 2), ("links", DWORD),
+                    ("index", DWORD * 2)]
+
+    class SecurityAttributes(ct.Structure):
+        _fields_ = [("length", DWORD), ("descriptor", LPVOID), ("inherit", BOOL)]
+
+    def require(ok):
+        if not ok:
+            raise Refusal("cannot establish safe Windows ownership and permissions")
+
+    def sid(pointer):
+        text = LPVOID()
+        require(pointer and valid_sid(pointer) and sid_string(pointer, ct.byref(text)))
+        try:
+            return ct.wstring_at(text)
+        finally:
+            free(text)
+
+    def process_user():
+        token, size = HANDLE(), DWORD()
+        require(open_token(-1, 8, ct.byref(token)))  # Current process, TOKEN_QUERY
+        try:
+            buf = ct.create_string_buffer(128)  # TOKEN_USER and maximum SID
+            require(token_info(token, 1, buf, len(buf), ct.byref(size)))
+            return sid(LPVOID.from_buffer(buf).value)
+        finally:
+            close(token)
+
+    def check_acl(owner, acl, scope):
+        trusted = {process_user(), "S-1-5-18", "S-1-5-32-544"}  # user, SYSTEM, Administrators
+        if scope == "ancestor":
+            trusted.add("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")  # TrustedInstaller
+        require(sid(owner) in trusted and acl and valid_acl(acl))
+        # Python's Windows mkdir(0700) uses OWNER RIGHTS. This ACE refers
+        # to the object owner just checked, never an independent account.
+        trusted.add("S-1-3-4")
+        # FILE_GENERIC_READ | FILE_GENERIC_EXECUTE plus their generic forms.
+        # Above the home, permit creation of unrelated siblings on the drive.
+        allowed = 0 if scope == "private" else 0xA01200A9
+        if scope == "ancestor":
+            allowed |= 0x6
+        for index in range(WORD.from_address(acl + 4).value):  # ACL.AceCount
+            entry = LPVOID()
+            require(get_ace(acl, index, ct.byref(entry)) and entry.value)
+            kind, flags, size = struct.unpack("<BBH", ct.string_at(entry, 4))  # ACE_HEADER
+            require(kind in (0, 1) and not flags & ~0x1f)  # basic allow or deny
+            if kind == 1 or (scope == "ancestor" and flags & 0x08):
+                continue
+            # Inherit-only grants matter on the home and private directories:
+            # the next object we create could inherit them. Never skip inherited ACEs.
+            # A basic ACE is a four-byte header, a mask and exactly one SID.
+            # Bound the SID by its subauthority count before passing it to Windows.
+            require(size >= 16)
+            trustee_ptr = entry.value + 8
+            count = ct.c_ubyte.from_address(trustee_ptr + 1).value
+            require(size == 16 + 4 * count)
+            mask = DWORD.from_address(entry.value + 4).value
+            trustee = sid(trustee_ptr)
+            if flags & 0x08 and trustee == "S-1-3-0":  # CREATOR OWNER
+                continue
+            require(trustee in trusted or not mask & ~allowed)
+
+    def check_handle(handle, directory=False, scope="private"):
+        info = FileInfo()
+        require(file_info(handle, ct.byref(info)))
+        if (info.attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or bool(info.attributes & stat.FILE_ATTRIBUTE_DIRECTORY) != directory
+                or not directory and info.links != 1):
+            raise Refusal("unexpected file type or link in install directory")
+        owner, acl, descriptor = LPVOID(), LPVOID(), LPVOID()
+        # SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+        require(get_security(handle, 1, 5, ct.byref(owner), None, ct.byref(acl),
+                             None, ct.byref(descriptor)) == 0)
+        try:
+            check_acl(owner.value, acl.value, scope)
+        finally:
+            free(descriptor)
+
+    def pin(path, guards, directory=False, scope="private"):
+        # READ_CONTROL | FILE_READ_ATTRIBUTES, share read/write but not delete.
+        # BACKUP_SEMANTICS permits directories. OPEN_REPARSE_POINT never follows
+        # the final component. Check each parent before opening its child.
+        handle = open_object(str(path), 0x20080, 3, None, 3, 0x02200000, None)
+        require(handle != HANDLE(-1).value)
+        guards.callback(close, handle)
+        check_handle(handle, directory, scope)
+        return handle
+
+    def windows_root(root, guards):
+        require(re.fullmatch(r"[A-Za-z]:\\", root.anchor) and len(root.parts) >= 3
+                and all(":" not in part and not part.endswith((".", " ")) for part in root.parts[1:]))
+        flags = DWORD()
+        require(drive_type(root.anchor) == 3 and
+                volume_info(root.anchor, None, 0, None, None, ct.byref(flags), None, 0)
+                and flags.value & 8)  # DRIVE_FIXED, FILE_PERSISTENT_ACLS
+        for parent in reversed(root.parents):
+            pin(parent, guards, True, "home" if parent == root.parent else "ancestor")
+
+        # Python before 3.13 ignores 0700 on Windows. Set a protected,
+        # inheritable DACL at creation. Never repair an existing directory.
+        descriptor = LPVOID()
+        dacl = f"D:P(A;OICI;FA;;;{process_user()})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+        require(from_sddl(dacl, 1, ct.byref(descriptor), None))
+        try:
+            attrs = SecurityAttributes(ct.sizeof(SecurityAttributes), descriptor, False)
+            require(create_dir(str(root), ct.byref(attrs)) or ct.get_last_error() == 183)  # already exists
+        finally:
+            free(descriptor)
+        return pin(root, guards, True)
 
 
 def version(tag):
@@ -63,7 +210,14 @@ def sha256(path):
 
 def private_file(path, flags):
     # A shared-group umask must not make new files group-writable.
-    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    fd = os.open(path, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    if os.name == "nt":
+        try:
+            check_handle(msvcrt.get_osfhandle(fd))
+        except BaseException:
+            os.close(fd)
+            raise
+    return fd
 
 
 def signed_digest(output, name):
@@ -101,7 +255,7 @@ def fetch(tag, staged):
     with open(staged, "xb", opener=private_file) as binary:
         gh("release", "download", tag, "--repo", f"github.com/{REPO}",
            "--pattern", staged.name, "--output", "-", stdout=binary)
-    if staged.stat().st_size == 0:
+    if not metadata(staged) or staged.stat().st_size == 0:
         raise Refusal("empty release asset")
     ref = f"refs/tags/{tag}"
     output = gh(
@@ -124,6 +278,9 @@ def metadata(path, *, directory=False):
             or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
             or (not directory and info.st_nlink != 1)):
         raise Refusal("unexpected file type or link in install directory")
+    if os.name == "nt":
+        with ExitStack() as guards:
+            pin(path, guards, directory)
     if os.name == "posix":
         forbidden = 0o077 if directory else 0o022
         if info.st_uid != os.geteuid() or info.st_mode & forbidden:
@@ -136,7 +293,6 @@ def lock(file):
     # the lock file, which could let another installer lock a different inode.
     try:
         if os.name == "nt":
-            import msvcrt
             msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
         else:
             import fcntl
@@ -181,15 +337,26 @@ def install(root, tag):
     target = root / ("agentsmith.exe" if name.endswith(".exe") else "agentsmith")
     receipt = root / "release.txt"
     mutex = root / "install.lock"
-    root.mkdir(mode=0o700, exist_ok=True)
-    metadata(root, directory=True)
-    metadata(mutex)
-    with open(mutex, "a+b", opener=private_file) as file:
+    with ExitStack() as guards:
+        if os.name == "nt":
+            root_handle = windows_root(root, guards)
+        else:
+            root.mkdir(mode=0o700, exist_ok=True)
+            metadata(root, directory=True)
+        metadata(mutex)
+        file = guards.enter_context(open(mutex, "a+b", opener=private_file))
         lock(file)
         pinned = check_floor(receipt, target, tag)
-        with tempfile.TemporaryDirectory(dir=root) as temp:
+        with tempfile.TemporaryDirectory(dir=root) as temp, ExitStack() as stage:
+            if os.name == "nt":
+                temp_handle = pin(Path(temp), stage, True)
             staged = Path(temp) / name
             digest = fetch(tag, staged)
+            if os.name == "nt":
+                # Recheck the pinned directories after external commands,
+                # before hashing or creating the replacement release record.
+                check_handle(root_handle, directory=True)
+                check_handle(temp_handle, directory=True)
             if pinned and digest != pinned:
                 raise Refusal("release changed under the same tag")
             if not metadata(staged) or sha256(staged) != digest:
@@ -206,10 +373,14 @@ def install(root, tag):
                 out.write(f"{tag} {digest}\n")
                 out.flush()
                 os.fsync(out.fileno())
+            if os.name == "nt":
+                require(metadata(record) and metadata(staged))
             os.replace(record, receipt)
             sync_directory(root)
             os.replace(staged, target)
             sync_directory(root)
+            if os.name == "nt":
+                require(metadata(receipt) and metadata(target))
     return target.name
 
 

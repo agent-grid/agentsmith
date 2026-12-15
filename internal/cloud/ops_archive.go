@@ -33,6 +33,8 @@ type archiveStream struct {
 func newArchive(f *os.File, key []byte, writing bool) (*archiveStream, error) {
 	var salt [32]byte
 	if writing {
+		// crypto/rand.Read fills the buffer or terminates the process.
+		// Never substitute a fallback salt when restarting the nonce counter.
 		rand.Read(salt[:])
 		if _, err := io.WriteString(f, archiveMagic); err != nil {
 			return nil, err

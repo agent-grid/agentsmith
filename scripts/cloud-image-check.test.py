@@ -61,8 +61,9 @@ class ImageCheck(unittest.TestCase):
         if args[0] == "git":
             if args[1] == "rev-parse":
                 return result(HEAD.encode() if args[2] == "HEAD" else b"")
-            if args[1] == "archive":
-                self.assertEqual(args[2:], ("--format=tar", HEAD))
+            if args[1] == "-c":
+                self.assertEqual(args[2:], ("core.autocrlf=false", "archive", "--format=tar", HEAD))
+                return result(self.tar)
             return result(self.git[args[1]])
         self.assertEqual(args[0], "docker")
         if args[1] == "stop":
@@ -139,7 +140,7 @@ class ImageCheck(unittest.TestCase):
             with self.subTest(key=key), patch.dict(self.git, {key: value}):
                 with self.assertRaises(check["Refusal"]):
                     check["check"](revision)
-                self.assertTrue(all(a[0] == "git" and a[1] != "archive" for a in self.calls))
+                self.assertTrue(all(a[0] == "git" and "archive" not in a for a in self.calls))
 
     def test_timeout(self):
         self.fault = "timeout"

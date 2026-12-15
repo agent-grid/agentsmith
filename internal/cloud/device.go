@@ -237,7 +237,8 @@ func (s *Server) purgeDevices(ctx context.Context) error {
 		return err
 	}
 	// Close the cursor before entering fleet: control uses one connection.
-	rows, err := s.DB.QueryContext(ctx, "SELECT DISTINCT workspace_id FROM device_credentials")
+	rows, err := s.DB.QueryContext(ctx, `SELECT workspace_id FROM device_credentials
+ UNION SELECT workspace FROM gh_links`)
 	if err != nil {
 		return err
 	}
@@ -251,7 +252,9 @@ func (s *Server) purgeDevices(ctx context.Context) error {
 			return err
 		}
 		err := s.fleet(ctx, wid, func(db *sql.DB) error {
-			return s.purgeDeviceFleet(ctx, db, wid, now-deviceRetention)
+			// Retention must also run when repository polling is suspended.
+			_, purgeErr := db.ExecContext(ctx, "DELETE FROM gh_runs WHERE open=0 AND updated<?", now-30*86400)
+			return errors.Join(purgeErr, s.purgeDeviceFleet(ctx, db, wid, now-deviceRetention))
 		})
 		if err != nil && !errors.Is(err, errWorkspace) && first == nil {
 			first = err

@@ -54,7 +54,7 @@ func (s *authRouter) verifyIDToken(ctx context.Context, token, nonce string, f a
 		nonce == "" || claims.str("nonce") != nonce || sub == "" || len(sub) > 255 ||
 		now < start || now >= f.expiresAt || iat == 0 || iat < start-60 || iat > now+60 ||
 		exp <= now || exp <= iat || (claims["nbf"] != nil && (nbf == 0 || nbf > now)) ||
-		authenticated == 0 || authenticated > iat || authenticated > now ||
+		authenticated == 0 || authenticated > iat || authenticated > now+2 ||
 		(f.intent == "reauth" && authenticated < start) {
 		return "", 0, false
 	}
@@ -66,5 +66,5 @@ func (s *authRouter) verifyIDToken(ctx context.Context, token, nonce string, f a
 	// A newly issued token from an existing SSO login carries the original
 	// authentication time. Never substitute the token or session issue time.
 	// Retain the verified immutable subject for server-side plan checks.
-	return digest(s.Config.AgentGridIssuer) + ":" + sub, authenticated, true
+	return digest(s.Config.AgentGridIssuer) + ":" + sub, min(authenticated, now), true
 }

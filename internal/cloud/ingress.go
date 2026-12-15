@@ -16,7 +16,10 @@ func requestSource(r *http.Request, railway bool) (string, bool) {
 	if !railway {
 		host, _, err := net.SplitHostPort(r.RemoteAddr)
 		if err != nil {
-			return r.RemoteAddr, true
+			host = r.RemoteAddr
+		}
+		if addr, err := netip.ParseAddr(host); err == nil {
+			return sourceKey(addr), true
 		}
 		return host, true
 	}
@@ -38,11 +41,17 @@ func requestSource(r *http.Request, railway bool) (string, bool) {
 	if !source.IsGlobalUnicast() || source.IsPrivate() {
 		return "", false
 	}
+	return sourceKey(source), true
+}
+
+// Use the same network boundary for request rate and metered bytes.
+func sourceKey(source netip.Addr) string {
+	source = source.Unmap()
 	// Rotating IPv6 interface identifiers share a single source budget.
 	if source.Is6() {
-		return netip.PrefixFrom(source, 64).Masked().String(), true
+		return netip.PrefixFrom(source, 64).Masked().String()
 	}
-	return source.String(), true
+	return source.String()
 }
 
 // All counters are in memory. Never record request URLs, client addresses or

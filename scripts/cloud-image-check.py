@@ -58,7 +58,7 @@ def check(reviewed):
                 run("git", "status", "--porcelain=v1", "--untracked-files=all")):
             raise Refusal("Use the root of a clean cloud-ui checkout at the reviewed commit.")
 
-        archive = run("git", "archive", "--format=tar", reviewed)
+        archive = run("git", "-c", "core.autocrlf=false", "archive", "--format=tar", reviewed)
         with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
             for name in ("Dockerfile.cloud", "Dockerfile.cloud.dockerignore",
                          "cmd/cloud-bootstrap/main_linux.go", "web/cloud/app.js"):

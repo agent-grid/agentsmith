@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	account "github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/platform"
 	"golang.org/x/sys/unix"
 )
@@ -36,6 +37,11 @@ func privateDir(path string, create bool) (*os.File, error) {
 	defer parent.Close()
 	info, err := parent.Stat()
 	if err != nil || info.Mode().Perm()&0022 != 0 || !owned(info) {
+		return nil, errState
+	}
+	// A writable home ACL permits replacing the private directory itself.
+	// Reuse the system ACL parser, including standard deny-only entries.
+	if runtime.GOOS == "darwin" && account.SystemTrust().CheckInfo(filepath.Dir(path), info) != nil {
 		return nil, errState
 	}
 	name := filepath.Base(path)

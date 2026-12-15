@@ -3,7 +3,12 @@
 Use `agentsmith report` to share a device's resource use with one workspace.
 Start with **personal** for a laptop or desktop. Choose **ci** to include
 specific existing GitHub Actions runners. The reporter makes outbound HTTPS
-requests. It accepts no commands, starts no listener and never manages runners.
+requests directly. It does not use environment proxy settings. Allow direct
+HTTPS egress to the configured origin. It accepts no commands, starts no listener and never manages runners.
+
+If the last slot is taken before confirmation, check the owner’s plan or
+revoke an unused device, then start a new pairing. If confirmation is
+uncertain, inspect the workspace and revoke any new credential first.
 
 ## Before you pair
 
