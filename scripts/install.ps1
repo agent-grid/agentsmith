@@ -1,7 +1,7 @@
 #requires -Version 5.1
 # @@BASE_URL@@
 # agentsmith-installer-level: 3
-# Agent Smith installer for Windows. Run from an elevated 64-bit PowerShell.
+# AgentSmith installer for Windows. Run from an elevated 64-bit PowerShell.
 # It downloads this machine's executable and checksums.txt from the dashboard,
 # verifies SHA-256, installs under Program Files, and enrolls as the service user.
 #
@@ -371,7 +371,7 @@ function Install-Agent {
             # service install agent refuses until it is gone. So nothing is
             # placed: a new directory here would not be the recorded one, and
             # the uninstall that is still due would refuse it.
-            $Host.UI.WriteErrorLine('agentsmith: an earlier Agent Smith installation is not fully removed. Run agentsmith service uninstall agent once more from a copy of agentsmith.exe (after a restart of Windows, if it reported the profile in use), then run this command again')
+            $Host.UI.WriteErrorLine('agentsmith: an earlier AgentSmith installation is not fully removed. Run agentsmith service uninstall agent once more from a copy of agentsmith.exe (after a restart of Windows, if it reported the profile in use), then run this command again')
             return 1
         }
         if (-not $JoinTokenFile -and [string]::IsNullOrWhiteSpace($token)) {
@@ -388,7 +388,7 @@ function Install-Agent {
             }
         }
         if (-not (Test-Path -LiteralPath $install)) {
-            $step = 'download and verify Agent Smith'
+            $step = 'download and verify AgentSmith'
             $cpu = @(Get-CimInstance -ClassName Win32_Processor)[0].Architecture
             $arch = switch ($cpu) {
                 9 { 'amd64' }
@@ -426,7 +426,7 @@ function Install-Agent {
         $step = 'enroll as the service account'
         $exitCode = Invoke-Enrollment $executable $action $origin $token
         if ($exitCode -eq 0) {
-            $Host.UI.WriteLine('Agent Smith is enrolled and running.')
+            $Host.UI.WriteLine('AgentSmith is enrolled and running.')
         } elseif ($placed -and -not (Test-Path -LiteralPath $machine) -and
             -not (Get-Service -Name 'agentsmith-agent' -ErrorAction SilentlyContinue)) {
             # The failed first install was undone and left no record: the

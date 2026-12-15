@@ -154,7 +154,7 @@ type ProvisionFirstJob struct {
 	URL       string    `json:"url,omitempty"`
 }
 
-// Repo exposure states (RepoExposure.State): a repo where Agent Smith's
+// Repo exposure states (RepoExposure.State): a repo where AgentSmith's
 // orders registered runners turned public, enabled fork pull request
 // workflows, or could not be read (SPEC.md §3.5 "Limits → Repos").
 const (
