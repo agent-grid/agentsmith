@@ -67,6 +67,34 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest'
 
+release_test="\${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}"
+release_publish="\${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish }}"
+pages_build="\${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}"
+pages_deploy="\${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy)) }}"
+expect ok release-main-dispatch "on: workflow_dispatch
+jobs:
+  test: {if: \"$release_test\"}
+  release: {if: \"$release_publish\"}" release.yml
+expect ok pages-main-push-or-dispatch "on: [push, workflow_dispatch]
+jobs:
+  build: {if: \"$pages_build\"}
+  deploy: {if: \"$pages_deploy\"}" pages.yml
+expect fail release-without-publish-input "on: workflow_dispatch
+jobs:
+  release: {if: \"$release_test\"}" release.yml
+expect fail pages-without-deploy-input "on: workflow_dispatch
+jobs:
+  deploy: {if: \"$pages_build\"}" pages.yml
+expect fail release-same-repo-pr "on: pull_request
+jobs:
+  release: {if: \"$guard\"}" release.yml
+expect fail pages-same-repo-pr "on: pull_request
+jobs:
+  deploy: {if: \"$guard\"}" pages.yml
+expect fail publisher-guard-in-other-workflow "on: workflow_dispatch
+jobs:
+  test: {if: \"$release_test\"}" other.yml
+
 always_guard="\${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}"
 aggregate="on: pull_request
 jobs:

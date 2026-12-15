@@ -151,7 +151,7 @@ UI: **Settings → Rules → Rulesets → New ruleset → New branch ruleset**, 
 
 ### 2.6 A ruleset for `v*` tags (admins only)
 
-A tag push starts the release workflow, so who may create a `v*` tag decides who can publish.
+An operator dispatches the release workflow on main with an annotated, protected `v*` tag and its expected commit.
 
 ```sh
 gh api -X POST repos/ORG/REPO/rulesets --input - <<'EOF'
@@ -168,7 +168,7 @@ EOF
 
 UI: **Settings → Rules → Rulesets → New ruleset → New tag ruleset**, target `v*`, restrict creations, updates and deletions, and add **Admin** to the bypass list.
 
-This is the real boundary for "who can release". The `tag is on main` step in `release.yml` only catches a mistaken tag: a tag push runs the workflow file from the tagged commit.
+Keep the release tag ruleset and restrict release workflow access. The main workflow independently verifies that the tag points to the supplied commit on main before checks or publication.
 
 ### 2.7 A `release` environment: required reviewer, deployment policy
 
@@ -240,9 +240,9 @@ steps:
   The call sets all three fields: read `orgs/ORG/actions/permissions` first and send your org's current `enabled_repositories` and `allowed_actions`.
 - `persist-credentials: false` on `actions/checkout`, so the git token isn't left in `.git/config` for the next job on a persistent runner.
 
-### 3.4 Release builds on fresh GitHub-hosted VMs
+### 3.4 Dedicated release and Pages runners
 
-`release.yml` runs every job on `ubuntu-latest`, a fresh VM per job, so nothing left on a persistent runner can reach a release. `check-workflows-selfhosted.sh` allows GitHub-hosted runners for releases, Pages and the manual GitHub-hosted benchmark. It also pins the two manual Blacksmith benchmark workflows to their respective runner sizes. Release and benchmark jobs carry the fork guard from 3.1.
+The `agentsmith-release` group is private-only. Its Linux build and publish registrations use separate OS users, reject jobs outside the publisher allowlist at startup, and wipe work, temp and caches after each job. These are interim controls on a shared kernel. A move to public requires publisher runners that can accept public repository jobs under the isolation policy in [SPEC](../SPEC.md). The repository guard forbids every GitHub-hosted selector.
 
 ## 🔒&nbsp;4. The maintainer habit
 
