@@ -24,12 +24,27 @@ const (
 )
 
 type oidcCache struct {
-	mu                              sync.Mutex
+	once                            sync.Once
+	gate                            chan struct{}
 	issuer                          string
 	discoveredUntil, retryDiscovery time.Time
 	keys                            map[string]ed25519.PublicKey
 	keysUntil, retryKeys            time.Time
 }
+
+// Serialize cache fills without holding canceled requests behind a slow issuer.
+// The handler has one immutable issuer and each request has its own deadline.
+func (c *oidcCache) acquire(ctx context.Context) bool {
+	c.once.Do(func() { c.gate = make(chan struct{}, 1) })
+	select {
+	case <-ctx.Done():
+		return false
+	case c.gate <- struct{}{}:
+		return true
+	}
+}
+
+func (c *oidcCache) release() { <-c.gate }
 
 // Decode only exact, case-sensitive member names. authObject additionally
 // rejects repeated names before encoding/json can silently replace them.
@@ -50,8 +65,10 @@ func (o oidcObject) supports(field, value string) bool {
 
 func (s *authRouter) discover(ctx context.Context) bool {
 	c := &s.oidc
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if !c.acquire(ctx) {
+		return false
+	}
+	defer c.release()
 	now, issuer := s.Now(), s.Config.AgentGridIssuer
 	if c.issuer != issuer {
 		c.issuer, c.keys = issuer, nil
@@ -63,7 +80,6 @@ func (s *authRouter) discover(ctx context.Context) bool {
 	if now.Before(c.retryDiscovery) || ctx.Err() != nil {
 		return false
 	}
-	c.retryDiscovery = now.Add(oidcRetry)
 	var d oidcObject
 	if !s.authJSON(ctx, issuer+oidcDiscovery, nil, "", &d) ||
 		d.str("issuer") != issuer || d.str("authorization_endpoint") != issuer+oidcAuthorize ||
@@ -74,6 +90,7 @@ func (s *authRouter) discover(ctx context.Context) bool {
 		!d.supports("code_challenge_methods_supported", "S256") ||
 		!d.supports("scopes_supported", "openid") ||
 		(d["grant_types_supported"] != nil && !d.supports("grant_types_supported", "authorization_code")) {
+		c.retryDiscovery = s.Now().Add(oidcRetry)
 		return false
 	}
 	c.discoveredUntil = now.Add(oidcTTL)
@@ -116,8 +133,10 @@ func (s *authRouter) signingKeys(ctx context.Context) map[string]ed25519.PublicK
 // Serialize fetches, throttle subsequent misses and never use expired keys.
 func (s *authRouter) verifySignature(ctx context.Context, kid, input string, sig []byte) bool {
 	c := &s.oidc
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if !c.acquire(ctx) {
+		return false
+	}
+	defer c.release()
 	now := s.Now()
 	verify := func() bool {
 		key := c.keys[kid]
@@ -130,8 +149,8 @@ func (s *authRouter) verifySignature(ctx context.Context, kid, input string, sig
 	if now.Before(c.retryKeys) || ctx.Err() != nil {
 		return false
 	}
-	c.retryKeys = now.Add(oidcRetry)
 	keys := s.signingKeys(ctx)
+	c.retryKeys = s.Now().Add(oidcRetry)
 	if keys == nil {
 		return false
 	}
