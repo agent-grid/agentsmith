@@ -142,6 +142,11 @@ const errors = {
 export const sessionEnded = error =>
   error.status === 401 || (error.status === 403 && error.code === 'account_denied');
 
+// Only an explicit rejection rules out a commit. This includes treating
+// unreadable success responses and gateway timeouts as uncertain.
+export const uncertain = error =>
+  !(error.status >= 400 && error.status < 500 && error.status !== 408);
+
 export class APIError extends Error {
   constructor(status, code, retryAfter) {
     const message = Object.hasOwn(errors, code) ? errors[code] : ({
@@ -179,7 +184,7 @@ export async function api(path, method = 'GET', body = {}, signal, expectedAccou
     // don't round large IDs or increase the file size through pretty printing.
     if (response.ok && path.endsWith('/export')) return await response.blob();
     const data = response.status === 204 ? {} : await response.json();
-    if (response.ok) return data;
+    if (response.ok && data && typeof data === 'object' && !Array.isArray(data)) return data;
     throw new APIError(response.status, data?.error, response.headers.get('Retry-After'));
   } catch (error) {
     if (error instanceof APIError || signal?.aborted) throw error;

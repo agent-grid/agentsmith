@@ -1,7 +1,7 @@
 import {
   h, div, actions, row, section, panel, api, button, submit, form, field, secretField,
   muted, mono, date, tag, dialog, confirmAction, copyBox, alert, empty,
-  status, icon, validVersion,
+  status, icon, validVersion, uncertain, sessionEnded,
 } from './ui.js';
 
 const direct = new Map([['google', 'Google'], ['github', 'GitHub']]);
@@ -33,17 +33,31 @@ function recovery(done) {
   const input = secretField();
   const action = submit('Recover account');
   const error = div('problem');
+  async function check() {
+    error.replaceChildren();
+    try {
+      await api('account');
+      if (input.isConnected) done(true);
+    } catch (failure) {
+      if (sessionEnded(failure)) {
+        error.replaceChildren(alert('Recovery failed. The code may have been used. Check your sign-in methods before using another code.'));
+        action.disabled = false;
+      } else {
+        error.replaceChildren(alert('Could not verify the recovery result.', button('Check sign-in', check)));
+      }
+    }
+  }
   return form(async () => {
     if (action.disabled) return;
     action.disabled = true;
     error.replaceChildren();
     try {
       await api('recovery', 'POST', { code: input.value.trim() });
-      done();
-    } catch {
-      error.replaceChildren(alert('Recovery failed. Check your connection and use an unused recovery code.'));
-    } finally {
+      if (input.isConnected) done();
+    } catch (failure) {
       input.value = '';
+      if (uncertain(failure)) return check();
+      error.replaceChildren(alert('Recovery failed. Check your connection and use an unused recovery code.'));
       action.disabled = false;
     }
   }, field('Recovery code', input, 'Each code works once. Recovery ends all existing sessions.'), action, error);

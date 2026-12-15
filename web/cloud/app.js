@@ -1,6 +1,6 @@
 import {
   h, div, icon, button, select, link, tag, alert, notify,
-  api, problem, closeDialog, now, sessionEnded, count,
+  api, problem, closeDialog, now, sessionEnded, count, uncertain,
 } from './ui.js';
 import { accountPage, authMode, authUnavailable, login, planPanel, reauth, teamPage } from './account.js';
 import { devicePage, devicesPage, overview } from './fleet.js';
@@ -100,7 +100,8 @@ async function logout(message, resumeAccount = false) {
   ctx.signedOut = true;
   ctx.pending = pending;
   app.replaceChildren(mode ?
-    login(brand(), mode, message, () => openPage('Recovered. Check your sign-in methods.', returnRoute() || '#/account')) :
+    login(brand(), mode, message, unknown => openPage(unknown ? null : 'Recovered. Check your sign-in methods.',
+      returnRoute() || '#/account', unknown && 'Cloud could not confirm recovery. Check your sign-in methods and sessions.')) :
     authUnavailable(brand(), () => openPage(null, pending, message)));
   app.querySelector('h1').focus();
 }
@@ -399,6 +400,17 @@ function workspaceRateMessage(seconds) {
     (delay ? 'Try again in ' + delay + '.' : 'Try again later.');
 }
 
+// Leave the old page (including every captured version, form and submit
+// handler) before offering a new decision. Retry only the authoritative reads.
+function reconcile(ctx, path) {
+  const detail = path === 'account' ? 'Account deletion may have completed. Check your account before taking further action.' :
+    path === 'recovery/codes' ? 'Previous codes may no longer work. Generate a new set and save it securely.' :
+      path.endsWith('/invites') ? 'Check outstanding invitations. Revoke any unused invitation before creating another.' :
+        'Review the current state before making another change.';
+  const route = path.startsWith(ctx.path + '/devices/') ? ctx.href('devices') : null;
+  return openPage(null, route, 'Cloud could not confirm the result. ' + detail);
+}
+
 async function mutate(ctx, method, path, body, done) {
   if (ctx.busy || !ctx.active()) return;
   ctx.check++;
@@ -426,6 +438,12 @@ async function mutate(ctx, method, path, body, done) {
       if (ctx.owner && path === ctx.path) return openPage('Workspace deleted. Storage cleanup is pending.', '#/workspaces');
     }
     if (sessionFailure(error)) return;
+    if (method !== 'GET' && uncertain(error) && !path.includes('/pair/')) {
+      if (path !== 'logout') return reconcile(ctx, path);
+      await checkSession(ctx, true);
+      if (!ctx.active()) return;
+      return problem(where, error);
+    }
     if (ctx.page === 'github' && path.startsWith(ctx.path + '/github') &&
         (method === 'GET' || [403, 404].includes(error.status))) {
       clearView(ctx);
@@ -545,7 +563,7 @@ async function openPage(message, hash, callback) {
       return problem(app, error, () => openPage());
     }
     if (sessionEnded(error)) return logout(callback, error.status === 401);
-    problem(app, error, () => openPage());
+    problem(app, error, () => openPage(null, null, callback));
   }
 }
 

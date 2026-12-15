@@ -704,6 +704,88 @@ await browser(route, async ({ evaluate, wait, viewport, key, hover, go, otherTab
     await see('build-1');
   }, background);
 
+  const lose = (method, suffix, replace = { lost: true }) => intercept(method, suffix, replace).release();
+  const reconciled = async () => {
+    await see('could not confirm');
+    await check('!document.querySelector("dialog[open]")');
+  };
+
+  await test('uncertain-account', async () => {
+    await click('Account');
+    await click('Delete account');
+    await change('dialog input', 'DELETE');
+    const first = intercept('DELETE', '/api/account', { status: 503, json: { error: 'internal' } });
+    try {
+      await action('Delete account');
+      await first.started();
+      state.loggedIn = true; // Simulate a rollback and failed inventory refresh.
+      state.scopeOffline = true;
+    } finally {
+      first.release();
+    }
+    await see('temporarily unavailable');
+    await check('!document.querySelector("dialog[open]")');
+    state.scopeOffline = false;
+    await click('Retry');
+    await reconciled();
+    await click('Delete account');
+    await see('Delete account?');
+    await check('document.querySelector("dialog input").value === "" && document.querySelector("dialog [type=submit]").disabled');
+    assert.equal(writes('/api/account'), 1);
+    await change('dialog input', 'DELETE');
+    lose('DELETE', '/api/account');
+    await action('Delete account');
+    await see('Continue with Google');
+    await reconciled();
+    await gone('Account deleted.');
+    assert.equal(writes('/api/account'), 2);
+  });
+
+  await test('uncertain-github', async () => {
+    await click('GitHub');
+    await see('Save repositories');
+    await evaluate('document.querySelector(".choice input").click()');
+    await click('Save repositories');
+    lose('POST', '/github/repos');
+    await action('Stop tracking');
+    await reconciled();
+    await see('0 of 2 selected');
+    await check('document.querySelector("form [type=submit]").disabled');
+    await click('Disconnect GitHub');
+    lose('DELETE', '/github', { data: '{' });
+    await action('Disconnect GitHub');
+    await see('GitHub disconnected');
+    await reconciled();
+    await noPrivateRows();
+    assert.equal(writes('/github/repos'), 1);
+    assert.equal(writes('/github'), 1);
+  });
+
+  await test('uncertain-revoke', async () => {
+    await click('build-1');
+    await click('Revoke device');
+    lose('DELETE', '/devices/' + build.id);
+    await action('Revoke device');
+    await reconciled();
+    await see('All devices');
+    await gone('build-1');
+    await click('Account');
+    await click('Revoke session');
+    lose('DELETE', '/sessions/other', { status: 500, json: { error: 'internal' } });
+    await action('Revoke session');
+    await reconciled();
+    await see('Account security');
+    await check('document.body.textContent.includes("This session") && !document.body.textContent.includes("Other session")');
+    await click('Workspaces');
+    await click('Create workspace');
+    await change('dialog input', 'Second team');
+    lose('POST', '/api/workspaces');
+    await action('Create workspace');
+    await reconciled();
+    await see('Second team');
+    assert.equal(state.calls.length, 3);
+  });
+
   await test('account-scope', async () => {
     await click('Account');
     await see('Account security');
@@ -1564,6 +1646,17 @@ await browser(route, async ({ evaluate, wait, viewport, key, hover, go, otherTab
     await see('Your AgentGrid account is unchanged.');
     await check('!document.querySelector(".shell,dialog[open]")');
     assert(!state.loggedIn);
+  });
+
+  await test('uncertain-recovery', async () => {
+    await click('Sign out');
+    await click('Use a recovery code');
+    await change('input[type=password]', 'TEST_RECOVERY');
+    lose('POST', '/api/recovery');
+    await click('Recover account');
+    await see('Account security');
+    await reconciled();
+    assert.equal(writes('/api/recovery'), 1);
   });
 
   await test('recovery-retry', async () => {
