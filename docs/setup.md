@@ -470,7 +470,7 @@ The dashboard is meant for a private network: Tailscale, WireGuard or a trusted 
   - The agent and its managed runners share one OS account and one trust domain: a job can read and rewrite the agent's config and interfere with sibling runners. From AgentSmith it gains only forged heartbeats for that machine. Give that account no sudo.
   - A root agent only observes runners and never starts managed ones.
   - The agent refuses to start when its home, or any directory above it, is owned by another account or writable by group or others (so not under `/tmp`).
-- **AI agents over MCP** get read-only API tokens (`ask_…`): shown once, stored as a hash, expiring (30, 90 or 365 days), revocable at once, revoked by a password reset, accepted only on `/mcp`. Creating one needs the admin password again. A token in an agent's config or environment is readable by that agent's tools; the `agentsmith mcp` bridge keeps it in a `0600` file instead. See docs/connect-an-agent.md.
+- **AI agents over MCP** use API tokens (`ask_…`) accepted only on `/mcp`. Read access is the default (30, 90 or 365 days). With operate enabled, an admin can grant drain or undrain for 7 or 30 days. The dashboard asks for the admin password again to create a token. Tokens are shown once, stored as hashes, revocable at once and revoked by a password reset. A token in an agent's config or environment is readable by that agent's tools; the `agentsmith mcp` bridge keeps it in a `0600` file instead. See docs/connect-an-agent.md.
 - **One account per repo.** Put managed runners for different repos under separate OS accounts or machines; runners sharing an account can tamper with each other.
 
 Known limits:
@@ -510,12 +510,12 @@ agentsmith version [--features]
 | `server [run]` | Runs the dashboard. `--demo`: an in-memory database with fake machines and jobs. |
 | `server passwd` | Resets the admin password; same `--password-*` flags as init. |
 | `server token create` | Creates a join token, optionally with a runner spec. `--short` makes a short join link. |
-| `server api-token create\|list\|revoke` | Read-only API tokens for AI agents over MCP (docs/connect-an-agent.md). `create` prints the token once. `server passwd` revokes them all. |
+| `server api-token create\|list\|revoke` | Scoped API tokens for AI agents over MCP (docs/connect-an-agent.md). `create` prints the token once. `server passwd` revokes them all. |
 | `server github set-token [--provision]` | Stores the poll token, or with `--provision` the provision token. |
 | `server watch add\|remove\|list` | Manages the watched `owner/repo`s. |
 | `server doctor` | Checks config, data dir modes, listen/TLS policy, health, GitHub token and `dist/`. Read-only. |
 | `join` | Enrolls this machine. The token comes from stdin (`-`), `--token-file` or `AGENTSMITH_JOIN_TOKEN`. Already enrolled with that dashboard, it changes nothing; `--re-enroll` makes a new identity. `--check` only prints `none`, `enrolled`, `revoked`, `unverified` or `other`. |
-| `mcp` | Stdio bridge from an AI agent's MCP client to the dashboard's read-only `/mcp`. The token comes from `--token-file`, `AGENTSMITH_MCP_TOKEN` or the file `mcp login` saved (`0600`, tied to that dashboard). |
+| `mcp` | Stdio bridge from an AI agent's MCP client to the dashboard's `/mcp`. The token comes from `--token-file`, `AGENTSMITH_MCP_TOKEN` or the file `mcp login` saved (`0600`, tied to that dashboard). |
 | `agent [run]` | Runs the agent: stats, runner discovery, heartbeats, managed-runner keeper. |
 | `agent provision allow\|deny OWNER\|OWNER/REPO`, `agent provision list` | The root-owned allowlist of repos (or whole owners) whose runner orders this machine accepts (SPEC.md §3.5). `allow` and `deny` need root. |
 | `runner list` | Lists the runners on this machine. |

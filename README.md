@@ -70,7 +70,7 @@ A runner is GitHub's program that picks up your CI jobs and runs them.
 ![Overview page: 7 of 7 machines online, busy runners, jobs, queue time and utilization over the last 24 hours](docs/images/dashboard-overview.png)
 
 - **Try it with fake data:** run `agentsmith server run --demo`, open the URL it prints and sign in with `demo`.
-- **Ask your AI agent about the fleet:** read-only MCP at `/mcp` ([docs/connect-an-agent.md](docs/connect-an-agent.md)).
+- **Ask your AI agent about the fleet:** MCP at `/mcp` is read-only by default ([docs/connect-an-agent.md](docs/connect-an-agent.md)).
 
 ## ⚡ Quickstart
 

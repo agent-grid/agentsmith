@@ -15,8 +15,7 @@
 # Reusable workflow calls (jobs with `uses:`) are refused because they route
 # through selectors in the called workflow.
 #
-# The Linux fleet benchmark shares the heavy selector. The two Blacksmith
-# benchmarks have fixed selectors. Benchmark workflows are manual only.
+# The manual Linux fleet benchmark shares the heavy selector.
 #
 # This is a cost and hygiene guard, not a security boundary: a PR can edit
 # it. Set YQ to a yq binary to skip the download.
@@ -77,11 +76,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 			and (($heavy and $labels[0] == "agentsmith-linux")
 				or ($light and $labels[0] == "agentsmith-light"))) as $dedicated
 		| ($hosted_file and ($selector | type) == "!!str" and ($selector | downcase) == "ubuntu-latest") as $hosted_release
-		| (($selector | type) == "!!str" and (
-			(strenv(WORKFLOW_FILE) == "bench-blacksmith-2vcpu.yml" and ($selector | downcase) == "blacksmith-2vcpu-ubuntu-2404")
-			or (strenv(WORKFLOW_FILE) == "bench-blacksmith-4vcpu.yml" and ($selector | downcase) == "blacksmith-4vcpu-ubuntu-2404")
-		)) as $bench_hosted
-		| select(((.value | has("uses") | not) and ($dedicated or $hosted_release or $bench_hosted)) | not)
+		| select(((.value | has("uses") | not) and ($dedicated or $hosted_release)) | not)
 		| .key' "$f" 2>&1); then
 		echo "$f: unable to check runs-on: $jobs" >&2
 		bad=1

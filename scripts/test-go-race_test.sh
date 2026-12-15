@@ -9,8 +9,9 @@ trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
 mkdir -p internal/server/child scripts
 cp "$here/test-go-race.sh" "$here/server-race-shards.go" "$here/race-test-timings.go" scripts/
+# Fill third and rest past the Go-check allowance so TestListed lands first.
 cat >scripts/server-race-weights.json <<'EOF'
-{"weights_ms":{"TestListed":70000,"TestSecond":80000,"FuzzNew":90000,"Example":5000}}
+{"weights_ms":{"TestListed":70000,"TestSecond":100000,"FuzzNew":110000,"Example":5000}}
 EOF
 echo 'module example.com/ci' >go.mod
 cat >internal/server/server_test.go <<'EOF'
