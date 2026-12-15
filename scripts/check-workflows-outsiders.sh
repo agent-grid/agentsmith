@@ -10,7 +10,8 @@
 # workflow, whatever its runs-on (a label list, a runner group map, an
 # expression) and reusable workflow calls included, must carry exactly the
 # job-level guard below. Only the required ci.yml test job may use always()
-# with the same fork check. GUARD lets push, workflow_dispatch and
+# with the same fork check. The three race jobs may add the docs-only condition.
+# GUARD lets push, workflow_dispatch and
 # schedule through, and a pull request only when its head branch is in this
 # repository. Only someone with write access can push
 # a branch here, so that proves an insider; an outsider's pull request always
@@ -29,7 +30,8 @@ set -eu
 GUARD="\${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}"
 GUARD_WITH_CANCEL="\${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}"
 GUARD_WITH_ALWAYS="\${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}"
-export GUARD GUARD_WITH_CANCEL GUARD_WITH_ALWAYS
+GUARD_WITH_PATHS="\${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') }}"
+export GUARD GUARD_WITH_CANCEL GUARD_WITH_ALWAYS GUARD_WITH_PATHS
 
 dir=${1:-.github/workflows}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -78,6 +80,9 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| select(.value.if != strenv(GUARD) and .value.if != strenv(GUARD_WITH_CANCEL))
 		| select((strenv(WORKFLOW_FILE) == "ci.yml" and .key == "test"
 			and .value.if == strenv(GUARD_WITH_ALWAYS)) | not)
+		| select((strenv(WORKFLOW_FILE) == "ci.yml"
+			and (.key == "race-server-first" or .key == "race-server-rest" or .key == "race-server-third")
+			and .value.if == strenv(GUARD_WITH_PATHS)) | not)
 		| .key' "$f")
 	for j in $jobs; do
 		echo "$f: job $j lacks the outsider guard (see scripts/check-workflows-outsiders.sh)" >&2

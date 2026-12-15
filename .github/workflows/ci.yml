@@ -2,17 +2,19 @@ name: CI
 
 # Ordinary CI runs on our self-hosted runners in the agentsmith-ci group.
 # Releases, Pages and manual benchmarks have their own runner selectors.
+# Docs-only pull requests use the light jobs. Main and manual runs use all jobs.
 #
+# - changes: classify the checked-out pull request diff.
 # - race-server-first: Go checks, cross-builds, non-server race tests and the
 #   first duration-weighted server race lane.
 # - race-server-rest: the release snapshot when applicable and another
 #   duration-weighted server race lane.
 # - race-server-third: the remaining duration-weighted server race lane.
 # - policy: workflow policy, gitleaks and docs tests.
-# - test: the required check for all three heavy jobs and policy.
+# - test: the required check for classification, policy and the three heavy jobs.
 #
-# All heavy jobs require the Linux-only agentsmith-linux label. Only policy and the
-# required gate use agentsmith-light, a fleet-managed Linux-only label.
+# Heavy jobs use agentsmith-linux. The classifier, policy and required gate
+# use agentsmith-light. Both labels are Linux-only.
 
 on:
   pull_request:
@@ -30,9 +32,60 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on:
+      group: agentsmith-ci
+      labels: [agentsmith-light]
+    timeout-minutes: 2
+    outputs:
+      docs_only: ${{ steps.paths.outputs.docs_only }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+          clean: true
+      - name: Detect docs-only changes
+        id: paths
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          docs_only=false
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+             [[ "$(git rev-parse --verify HEAD^1 2>/dev/null)" == "$BASE_SHA" ]]; then
+            paths=$(mktemp)
+            trap 'rm -f "$paths"' EXIT
+            # Compare the actual PR merge checkout to its base. Include both
+            # sides of renames and handle unusual filenames without quoting.
+            if git diff --no-renames --ignore-submodules=none --name-only -z "$BASE_SHA" HEAD -- >"$paths" &&
+               [[ -s "$paths" ]]; then
+              docs_only=true
+              shopt -s nocasematch
+              while IFS= read -r -d '' path; do
+                case "$path" in
+                  .github/*|*/.github/*|*/workflows/*|scripts/*|internal/*|web/*|docs/diagrams/*|*.go|go.mod|*/go.mod|go.sum|*/go.sum|go.work|*/go.work|go.work.sum|*/go.work.sum|*.yaml|*.yml)
+                    docs_only=false
+                    break
+                    ;;
+                  docs/*|site/*|*.md|brand/*.svg|brand/*.png|brand/*.jpg|brand/*.jpeg|brand/*.webp|brand/*.ico|brand/*.css)
+                    ;;
+                  *)
+                    docs_only=false
+                    break
+                    ;;
+                esac
+              done <"$paths"
+            fi
+          fi
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+
   race-server-first:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: changes
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') }}
     runs-on:
       group: agentsmith-ci
       labels: [agentsmith-linux]
@@ -101,7 +154,8 @@ jobs:
 
   race-server-rest:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: changes
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') }}
     runs-on:
       group: agentsmith-ci
       labels: [agentsmith-linux]
@@ -167,7 +221,8 @@ jobs:
           if-no-files-found: ignore
 
   race-server-third:
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: changes
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') }}
     runs-on:
       group: agentsmith-ci
       labels: [agentsmith-linux]
@@ -189,25 +244,35 @@ jobs:
 
   # Keep the required check running even if a dependency failed or was skipped.
   test:
-    needs: [race-server-first, race-server-rest, race-server-third, policy]
+    needs: [changes, race-server-first, race-server-rest, race-server-third, policy]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on:
       group: agentsmith-ci
       labels: [agentsmith-light]
     timeout-minutes: 2
     steps:
-      - name: require every lane to succeed
+      - name: Require policy and the expected race lane outcomes
         if: always()
         env:
+          CLASSIFICATION: ${{ needs.changes.result }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           FIRST: ${{ needs.race-server-first.result }}
           REST: ${{ needs.race-server-rest.result }}
           THIRD: ${{ needs.race-server-third.result }}
           POLICY: ${{ needs.policy.result }}
         run: |
-          test "$FIRST" = success &&
-          test "$REST" = success &&
-          test "$THIRD" = success &&
+          set -eu
+          test "$CLASSIFICATION" = success
           test "$POLICY" = success
+          expected=success
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$DOCS_ONLY" = true ]; then
+            expected=skipped
+          else
+            test "$DOCS_ONLY" = false
+          fi
+          test "$FIRST" = "$expected" &&
+          test "$REST" = "$expected" &&
+          test "$THIRD" = "$expected"
 
   policy:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
