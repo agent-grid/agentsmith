@@ -339,13 +339,13 @@ expect fail bench-hosted-list 'on: workflow_dispatch
 jobs: {a: {runs-on: [ubuntu-latest]}}' bench-github-hosted.yml
 expect fail bench-hosted-uses 'on: workflow_dispatch
 jobs: {a: {runs-on: ubuntu-latest, uses: ./x.yml}}' bench-github-hosted.yml
-expect ok bench-blacksmith-2 'on: workflow_dispatch
+expect fail retired-blacksmith-2 'on: workflow_dispatch
 jobs: {a: {runs-on: blacksmith-2vcpu-ubuntu-2404}}' bench-blacksmith-2vcpu.yml
 expect fail bench-blacksmith-2-wrong-size 'on: workflow_dispatch
 jobs: {a: {runs-on: blacksmith-4vcpu-ubuntu-2404}}' bench-blacksmith-2vcpu.yml
 expect fail bench-blacksmith-2-ubuntu 'on: workflow_dispatch
 jobs: {a: {runs-on: ubuntu-latest}}' bench-blacksmith-2vcpu.yml
-expect ok bench-blacksmith-4 'on: workflow_dispatch
+expect fail retired-blacksmith-4 'on: workflow_dispatch
 jobs: {a: {runs-on: blacksmith-4vcpu-ubuntu-2404}}' bench-blacksmith-4vcpu.yml
 expect fail bench-blacksmith-elsewhere 'on: workflow_dispatch
 jobs: {a: {runs-on: blacksmith-4vcpu-ubuntu-2404}}' ci.yml
@@ -367,11 +367,11 @@ expect fail bench-self-hosted-ubuntu 'on: workflow_dispatch
 jobs: {a: {runs-on: ubuntu-latest}}' bench-self-hosted.yml
 
 expect fail bench-push 'on: [workflow_dispatch, push]
-jobs: {a: {runs-on: blacksmith-4vcpu-ubuntu-2404}}' bench-blacksmith-4vcpu.yml
+jobs: {benchmark: {runs-on: {group: self-hosted-ci, labels: [general-ci, posix, linux]}}}' bench-self-hosted.yml
 expect fail bench-pr 'on: {workflow_dispatch: {}, pull_request: {}}
-jobs: {a: {runs-on: blacksmith-2vcpu-ubuntu-2404}}' bench-blacksmith-2vcpu.yml
+jobs: {benchmark: {runs-on: {group: self-hosted-ci, labels: [general-ci, posix, linux]}}}' bench-self-hosted.yml
 expect fail bench-legacy-selector 'on: workflow_dispatch
-jobs: {a: {runs-on: [self-hosted, agentsmith-ci]}}' bench-blacksmith-2vcpu.yml
+jobs: {benchmark: {runs-on: [self-hosted, agentsmith-ci]}}' bench-self-hosted.yml
 expect fail bench-wrong-self-hosted-pool 'on: workflow_dispatch
 jobs: {a: {runs-on: {group: self-hosted-ci, labels: [self-hosted, linux, x64]}}}' bench-self-hosted-macos.yml
 
