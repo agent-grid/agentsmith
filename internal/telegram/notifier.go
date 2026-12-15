@@ -47,9 +47,11 @@ var htmlEscaper = strings.NewReplacer(
 	"&", "&amp;",
 	"<", "&lt;",
 	">", "&gt;",
+	`"`, "&quot;",
 )
 
-// HTMLEscape escapes &, <, and > for Telegram's HTML parse_mode.
+// HTMLEscape escapes &, <, >, and " for Telegram's HTML parse_mode,
+// including attribute values such as <a href="...">.
 func HTMLEscape(s string) string {
 	return htmlEscaper.Replace(s)
 }
@@ -73,8 +75,8 @@ func Truncate(s string, limit int) string {
 }
 
 // FitMessage ensures text fits within TelegramTextLimit characters without
-// cutting inside an HTML <tag>, closing any unclosed tags and appending
-// "\n… (message shortened)" when truncation is required.
+// cutting inside an HTML <tag> or &entity;, closing any unclosed tags and
+// appending "\n… (message shortened)" when truncation is required.
 func FitMessage(text string) string {
 	if len(text) <= TelegramTextLimit || utf8.RuneCountInString(text) <= TelegramTextLimit {
 		return text
@@ -85,7 +87,7 @@ func FitMessage(text string) string {
 		return Truncate(shortenedSuffix, TelegramTextLimit)
 	}
 
-	prefix := trimIncompleteTag(Truncate(text, budget))
+	prefix := trimIncompleteHTML(Truncate(text, budget))
 	closers := closingTagsFor(prefix)
 
 	for closers != "" {
@@ -97,16 +99,20 @@ func FitMessage(text string) string {
 		if nextBudget <= 0 {
 			return shortenedSuffix
 		}
-		trimmed := trimIncompleteTag(Truncate(prefix, nextBudget))
+		trimmed := trimIncompleteHTML(Truncate(prefix, nextBudget))
 		if len(trimmed) == len(prefix) {
-			// Force progress if trimIncompleteTag did not shrink prefix.
-			trimmed = trimIncompleteTag(Truncate(prefix, utf8.RuneCountInString(prefix)-1))
+			// Force progress if trimIncompleteHTML did not shrink prefix.
+			trimmed = trimIncompleteHTML(Truncate(prefix, utf8.RuneCountInString(prefix)-1))
 		}
 		prefix = trimmed
 		closers = closingTagsFor(prefix)
 	}
 
 	return prefix + closers + shortenedSuffix
+}
+
+func trimIncompleteHTML(s string) string {
+	return trimIncompleteEntity(trimIncompleteTag(s))
 }
 
 func trimIncompleteTag(s string) string {
@@ -116,6 +122,32 @@ func trimIncompleteTag(s string) string {
 		return s[:lastOpen]
 	}
 	return s
+}
+
+func trimIncompleteEntity(s string) string {
+	lastAmp := strings.LastIndexByte(s, '&')
+	if lastAmp < 0 {
+		return s
+	}
+	// Do not touch '&' inside an already-closed tag (e.g. a URL attribute).
+	if lastClose := strings.LastIndexByte(s, '>'); lastAmp < lastClose {
+		return s
+	}
+	if lastSemi := strings.LastIndexByte(s, ';'); lastSemi > lastAmp {
+		return s
+	}
+	tail := s[lastAmp+1:]
+	if len(tail) > 12 {
+		return s
+	}
+	for i := 0; i < len(tail); i++ {
+		c := tail[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && !(i == 0 && c == '#') {
+			return s
+		}
+	}
+	return s[:lastAmp]
 }
 
 func closingTagsFor(s string) string {
@@ -249,7 +281,7 @@ type Notifier struct {
 	stopFunc context.CancelFunc
 	doneCh   chan struct{}
 
-	sendMu   sync.Mutex
+	sendSem  chan struct{}
 	lastSend time.Time
 	sleepFn  func(context.Context, time.Duration) error
 }
@@ -294,6 +326,7 @@ func NewNotifier(opts Options) *Notifier {
 		stopCtx:     stopCtx,
 		stopFunc:    stopFunc,
 		doneCh:      make(chan struct{}),
+		sendSem:     make(chan struct{}, 1),
 		sleepFn:     sleepWithContext,
 	}
 
@@ -435,8 +468,23 @@ func (n *Notifier) configSnapshot() (token, chatID string, enabled, closed bool)
 }
 
 func (n *Notifier) deliver(ctx context.Context, text string, failSilent bool) error {
-	n.sendMu.Lock()
-	defer n.sendMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		if n.stopCtx.Err() != nil {
+			return ErrClosed
+		}
+		return err
+	}
+	select {
+	case n.sendSem <- struct{}{}:
+		defer func() { <-n.sendSem }()
+	case <-ctx.Done():
+		if n.stopCtx.Err() != nil {
+			return ErrClosed
+		}
+		return ctx.Err()
+	case <-n.stopCtx.Done():
+		return ErrClosed
+	}
 
 	token, chatID, enabled, closed := n.configSnapshot()
 	if closed {
@@ -458,6 +506,9 @@ func (n *Notifier) deliver(ctx context.Context, text string, failSilent bool) er
 	if n.minInterval > 0 && !n.lastSend.IsZero() {
 		if wait := n.minInterval - time.Since(n.lastSend); wait > 0 {
 			if err := n.sleepFn(ctx, wait); err != nil {
+				if n.stopCtx.Err() != nil {
+					return ErrClosed
+				}
 				return err
 			}
 		}
@@ -484,9 +535,13 @@ func (n *Notifier) deliver(ctx context.Context, text string, failSilent bool) er
 	err := n.postWithRetry(ctx, token, chatID, FitMessage(text))
 	n.lastSend = time.Now()
 
-	// Do not record shutdown cancellation as a failed delivery attempt.
+	// Do not record shutdown or caller cancellation as a failed delivery attempt.
 	if err != nil && n.stopCtx.Err() != nil {
 		return ErrClosed
+	}
+	if err != nil && errors.Is(ctx.Err(), context.Canceled) {
+		scrubbedMsg := ScrubToken(err.Error(), token)
+		return fmt.Errorf("%s: %w", scrubbedMsg, ctx.Err())
 	}
 
 	res := &DeliveryResult{

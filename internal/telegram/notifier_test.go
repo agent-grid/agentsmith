@@ -17,7 +17,7 @@ import (
 
 func TestHTMLEscape(t *testing.T) {
 	in := `<b>a & b</b> <script> "quoted" 'single'`
-	want := `&lt;b&gt;a &amp; b&lt;/b&gt; &lt;script&gt; "quoted" 'single'`
+	want := `&lt;b&gt;a &amp; b&lt;/b&gt; &lt;script&gt; &quot;quoted&quot; 'single'`
 	if got := HTMLEscape(in); got != want {
 		t.Fatalf("HTMLEscape(%q) = %q, want %q", in, got, want)
 	}
@@ -86,6 +86,58 @@ func TestFitMessage(t *testing.T) {
 	}
 	if !strings.HasSuffix(gotCutClose, "</b>"+shortenedSuffix) {
 		t.Fatalf("expected clean </b> before suffix, got tail %q", gotCutClose[len(gotCutClose)-40:])
+	}
+}
+
+func TestFitMessageEntityBoundary(t *testing.T) {
+	budget := TelegramTextLimit - utf8.RuneCountInString(shortenedSuffix)
+	entities := []string{"&amp;", "&lt;", "&gt;", "&quot;"}
+
+	for _, ent := range entities {
+		for offset := 0; offset <= len(ent)+1; offset++ {
+			pad := strings.Repeat("a", budget-offset)
+			msg := pad + strings.Repeat(ent, 10)
+			got := FitMessage(msg)
+			if utf8.RuneCountInString(got) > TelegramTextLimit {
+				t.Fatalf("%s offset=%d exceeded limit: %d", ent, offset, utf8.RuneCountInString(got))
+			}
+			if !strings.HasSuffix(got, shortenedSuffix) {
+				t.Fatalf("%s offset=%d missing shortened suffix", ent, offset)
+			}
+			body := strings.TrimSuffix(got, shortenedSuffix)
+			if lastAmp := strings.LastIndexByte(body, '&'); lastAmp >= 0 {
+				if lastSemi := strings.LastIndexByte(body, ';'); lastSemi < lastAmp {
+					t.Fatalf("%s offset=%d left incomplete entity %q", ent, offset, body[lastAmp:])
+				}
+			}
+		}
+	}
+
+	// Sweeping inside paired tags where closing-tag adjustment triggers a second truncation.
+	for offset := 0; offset <= 10; offset++ {
+		pad := strings.Repeat("b", budget-offset)
+		msg := "<b>" + pad + HTMLEscape(`&<>""&<>`) + "</b>"
+		got := FitMessage(msg)
+		if utf8.RuneCountInString(got) > TelegramTextLimit {
+			t.Fatalf("paired offset=%d exceeded limit: %d", offset, utf8.RuneCountInString(got))
+		}
+		if !strings.HasSuffix(got, "</b>"+shortenedSuffix) {
+			t.Fatalf("paired offset=%d missing closing tag: %q", offset, got[len(got)-35:])
+		}
+		body := strings.TrimSuffix(got, "</b>"+shortenedSuffix)
+		if lastAmp := strings.LastIndexByte(body, '&'); lastAmp >= 0 {
+			if lastSemi := strings.LastIndexByte(body, ';'); lastSemi < lastAmp {
+				t.Fatalf("paired offset=%d left incomplete entity %q", offset, body[lastAmp:])
+			}
+		}
+	}
+
+	// An '&' inside a closed <a href="..."> tag must not be stripped when cutting later text.
+	linkPrefix := `<a href="https://example.com?a=1&b=2">ok</a> `
+	withLink := linkPrefix + strings.Repeat("x", TelegramTextLimit)
+	gotLink := FitMessage(withLink)
+	if !strings.HasPrefix(gotLink, linkPrefix) {
+		t.Fatalf("FitMessage altered valid link prefix: %q", gotLink[:len(linkPrefix)+10])
 	}
 }
 
@@ -477,5 +529,86 @@ func TestGracefulClose(t *testing.T) {
 	n.Send("after-close")
 	if err := n.SendSync(context.Background(), "after-close"); !errors.Is(err, ErrClosed) {
 		t.Fatalf("SendSync after Close = %v, want ErrClosed", err)
+	}
+}
+
+func TestSendSyncRespectsContext(t *testing.T) {
+	requestStarted := make(chan struct{})
+	release := make(chan struct{})
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-requestStarted:
+		default:
+			close(requestStarted)
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	n := NewNotifier(Options{
+		Token:       "123456:TESTTOKEN_fake_bot_secret",
+		ChatID:      "-1001",
+		Enabled:     true,
+		BaseURL:     srv.URL,
+		MinInterval: -1,
+	})
+	defer n.Close()
+
+	// Pre-cancelled caller context returns context.Canceled immediately without sending or updating LastResult.
+	preCanceled, cancelPre := context.WithCancel(context.Background())
+	cancelPre()
+	if err := n.SendSync(preCanceled, "never-sent"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("SendSync(preCanceled) = %v, want context.Canceled", err)
+	}
+	if hits.Load() != 0 || n.LastResult() != nil {
+		t.Fatalf("pre-cancelled SendSync sent request or recorded LastResult: hits=%d last=%+v", hits.Load(), n.LastResult())
+	}
+
+	// Block the worker inside an in-flight HTTP request so sendSem is held.
+	n.Send("blocking-worker-request")
+	select {
+	case <-requestStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not start blocking request")
+	}
+
+	// SendSync with a short deadline must return context.DeadlineExceeded promptly
+	// instead of waiting for the worker's delivery to finish.
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := n.SendSync(ctx, "waiting-for-sem")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("SendSync(timeout) = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("SendSync(timeout) took %v, expected prompt return", elapsed)
+	}
+	if last := n.LastResult(); last != nil {
+		t.Fatalf("timed-out SendSync waiting on semaphore recorded LastResult: %+v", last)
+	}
+
+	// Close while another SendSync is waiting on sendSem must return ErrClosed promptly.
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- n.SendSync(context.Background(), "waiting-on-close")
+	}()
+	time.Sleep(30 * time.Millisecond)
+	n.Close()
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, ErrClosed) {
+			t.Fatalf("SendSync during Close = %v, want ErrClosed", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("SendSync did not unblock on Close")
 	}
 }
