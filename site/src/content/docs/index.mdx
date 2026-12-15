@@ -14,6 +14,8 @@ head:
 
 import { CardGrid, LinkButton, LinkCard, Steps } from '@astrojs/starlight/components'
 import demoVideo from '../../../../docs/images/demo-video.jpg'
+import overviewLight from '../../../../docs/images/landing-overview-light.webp'
+import overviewDark from '../../../../docs/images/landing-overview-dark.webp'
 
 {/* The landing page is served at <base> with no trailing slash, so every link here is absolute. */}
 export const base = import.meta.env.BASE_URL.replace(/\/$/, '')
@@ -47,6 +49,12 @@ export const base = import.meta.env.BASE_URL.replace(/\/$/, '')
 </Steps>
 
 Every step and flag: <a href={`${base}/docs/setup`}>Full setup</a>.
+
+<figure class="landing-shot">
+  <img class="dark:sl-hidden" src={overviewLight.src} width="1600" height="1169" loading="lazy" decoding="async" alt="The AgentSmith dashboard: every machine, runner and job in your fleet" />
+  <img class="light:sl-hidden" src={overviewDark.src} width="1600" height="1169" loading="lazy" decoding="async" alt="The AgentSmith dashboard: every machine, runner and job in your fleet" />
+  <figcaption>Your fleet, live: machines, runners, jobs and wait times. (Sample data.)</figcaption>
+</figure>
 
 ## 🧭&nbsp;Read next
 
