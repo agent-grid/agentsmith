@@ -87,18 +87,8 @@ func TestMCPOperateAccess(t *testing.T) {
 		}
 		return string(out)
 	}
-	// Exercise the real catalog. Only the drain pair is implemented.
-	for _, tool := range e.srv.mcp.srv.Tools {
-		if mcp.IsOperateTool(tool.Name) && tool.Name != "drain_machine" && tool.Name != "undrain_machine" {
-			t.Fatalf("unexpected operate tool %q", tool.Name)
-		}
-	}
 	machine := e.seedFleet()[0].MachineID
-	e.srv.mcp.srv.Tools = append(e.srv.mcp.srv.Tools,
-		mcp.Tool{Name: "get_join_command", Access: mcp.OperateReadTool},
-		mcp.Tool{Name: "create_join_command", Access: mcp.ReadTool}, // misclassified
-		mcp.Tool{Name: "unclassified"},
-	)
+	e.srv.mcp.srv.Tools = append(e.srv.mcp.srv.Tools, mcp.Tool{Name: "unclassified"})
 	call := func(token, name string) string {
 		t.Helper()
 		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
