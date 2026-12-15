@@ -83,7 +83,8 @@ func (s *Server) Handler() http.Handler {
 	})
 	mountDashboard(m)
 	origin, _ := url.Parse(s.Config.Origin)
-	slots := make(chan struct{}, 48)
+	general := make(chan struct{}, 46)
+	removals := make(chan struct{}, 2)
 	exports := make(chan struct{}, 1)
 	webhooks := make(chan struct{}, 1)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -109,7 +110,8 @@ func (s *Server) Handler() http.Handler {
 			fail(w, 400, "invalid_ingress")
 			return
 		}
-		if retry := s.limits.allow(source, path, s.Now()); retry > 0 {
+		removal := removalRequest(r)
+		if retry := s.limits.admit(source, path, s.Now(), removal); retry > 0 {
 			h.Set("Retry-After", strconv.Itoa(int(retry/time.Second)))
 			fail(w, 429, "rate_limited")
 			return
@@ -135,6 +137,10 @@ func (s *Server) Handler() http.Handler {
 				fail(w, 415, "json_required")
 				return
 			}
+		}
+		slots := general
+		if removal {
+			slots = removals
 		}
 		select {
 		case slots <- struct{}{}:
@@ -179,7 +185,25 @@ func (s *Server) Handler() http.Handler {
 			defer func() { s.finishTX(transfer, metered.bytes) }()
 			w = metered
 		}
+		r = s.bindAuthRequest(r)
+		// Another tab can replace the browser's session after this tab
+		// renders a confirmation. The header can only veto a request.
+		if accounts, present := r.Header["X-Cloud-Account"]; present && strings.HasPrefix(path, "/api/") {
+			account, err := authLookup(s.DB, r, s.Now().Unix())
+			if err != nil && err != sql.ErrNoRows {
+				fail(w, 503, "unavailable")
+				return
+			}
+			if err != nil {
+				fail(w, 401, "unauthorized")
+				return
+			}
+			if len(accounts) != 1 || accounts[0] == "" || accounts[0] != account.userID {
+				fail(w, 403, "account_changed")
+				return
+			}
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
-		m.ServeHTTP(w, s.bindAuthRequest(r))
+		m.ServeHTTP(w, r)
 	})
 }

@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -430,9 +431,13 @@ func TestCloudGitHubGrantsRefreshAndViewer(t *testing.T) {
 		t.Fatal("grant not encrypted")
 	}
 	f.exec("UPDATE gh_grants SET subject=77")
-	if f.get(f.owner).Connected {
+	if v := f.get(f.owner); v.Connected || v.Error != "reauth_required" || len(v.Jobs)+len(v.Repos) != 0 {
 		t.Fatal("rebound ciphertext accepted")
 	}
+	// A local proof failure only hides the history. Explicit owner
+	// disconnection must still remove it without relying on that proof.
+	f.exec("UPDATE sessions SET authenticated_at=?", f.now.Unix())
+	f.request(f.owner, "DELETE", "", "{}", 200)
 	f.empty()
 }
 
@@ -839,5 +844,36 @@ func TestCloudGitHubRetentionDuringBackoff(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCloudGitHubKeyChangePreservesHistory(t *testing.T) {
+	f := newGHFixture(t)
+	f.connect(f.owner, ghCallback, "connected")
+	f.selectRepo()
+	f.poll()
+	f.connect(f.viewer, "", "connected")
+	// A different serialized key makes prior ciphertext unreadable locally.
+	// It says nothing about the provider's installation or user permissions.
+	original := f.s.Config.AppPrivateKey
+	f.s.Config.AppPrivateKey += "\n"
+	before := f.calls
+	if err := f.s.pollGitHub(t.Context()); !errors.Is(err, ghReauth) {
+		t.Fatal("local key failure treated as permission denial")
+	}
+	for _, member := range []string{f.owner, f.viewer} {
+		v := f.get(member)
+		if v.Connected || !v.Stale || v.Error != "reauth_required" || len(v.Repos)+len(v.Jobs) != 0 {
+			t.Fatal("local key change must preserve binding and hide results")
+		}
+	}
+	if f.calls != before {
+		t.Fatal("sent unverified credentials upstream")
+	}
+	f.s.Config.AppPrivateKey = original
+	for _, member := range []string{f.owner, f.viewer} {
+		if v := f.get(member); !v.Connected || len(v.Jobs) != 1 || len(v.Repos) != 1 || !v.Repos[0].Enabled {
+			t.Fatal("local key change deleted repository selection or history")
+		}
 	}
 }

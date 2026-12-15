@@ -107,29 +107,42 @@ func TestCloudRateIsolation(t *testing.T) {
 	now := time.Now()
 	var l limiter
 	for source := range 4 {
-		for range 128 {
-			if l.allow(string(rune('a'+source)), "/report/v1/heartbeat", now) != 0 {
+		for range 120 {
+			if l.admit(string(rune('a'+source)), "/report/v1/heartbeat", now, false) != 0 {
 				t.Fatal("unrelated source throttled")
 			}
 		}
-		if l.allow(string(rune('a'+source)), "/api/account", now) != time.Second {
+		if l.admit(string(rune('a'+source)), "/api/account", now, false) != time.Second {
 			t.Fatal("source budget not enforced")
 		}
 	}
-	if l.allow("new", "/api/account", now) != time.Second || l.allow("new", "/api/account", now.Add(time.Second)) != 0 {
+	if l.admit("new", "/api/account", now, false) != time.Second {
 		t.Fatal("aggregate limit or reset failed")
+	}
+	for source := range 4 {
+		for range 8 {
+			if l.admit(string(rune('a'+source)), "/api/account", now, true) != 0 {
+				t.Fatal("general traffic consumed the removal reserve")
+			}
+		}
+	}
+	if l.admit("new", "/api/logout", now, true) != time.Second {
+		t.Fatal("unbounded removal reserve")
+	}
+	if l.admit("new", "/api/account", now.Add(time.Second), false) != 0 || l.admit("new", "/api/logout", now.Add(time.Second), true) != 0 {
+		t.Fatal("rate windows did not reset")
 	}
 	var auth limiter
 	for source := range 20 {
 		for range 120 {
-			if auth.allow(string(rune('a'+source)), "/auth/agentgrid/start", now.Add(time.Duration(source)*time.Second)) != 0 {
+			if auth.admit(string(rune('a'+source)), "/auth/agentgrid/start", now.Add(time.Duration(source)*time.Second), false) != 0 {
 				t.Fatal("premature login throttle")
 			}
 		}
 	}
-	if auth.allow("new", "/auth/agentgrid/callback", now.Add(30*time.Second)) != time.Minute ||
-		auth.allow("new", "/report/v1/heartbeat", now.Add(30*time.Second)) != 0 ||
-		auth.allow("new", "/auth/agentgrid/start", now.Add(time.Minute)) != 0 {
+	if auth.admit("new", "/auth/agentgrid/callback", now.Add(30*time.Second), false) != time.Minute ||
+		auth.admit("new", "/report/v1/heartbeat", now.Add(30*time.Second), false) != 0 ||
+		auth.admit("new", "/auth/agentgrid/start", now.Add(time.Minute), false) != 0 {
 		t.Fatal("login limit blocked reporting or failed to reset")
 	}
 }
@@ -140,15 +153,15 @@ func TestCloudIngressUsesTrustedSource(t *testing.T) {
 	now := time.Now()
 	s.Now = func() time.Time { return now }
 	h := s.Handler()
-	for i := range 130 {
+	for i := range 122 {
 		r := httptest.NewRequest("GET", s.Config.Origin+"/api/account", nil)
 		host, _, _ := net.SplitHostPort(r.RemoteAddr)
 		src := netip.MustParseAddr(host)
 		want := http.StatusUnauthorized
-		if i == 128 {
+		if i == 120 {
 			want = http.StatusTooManyRequests
 		}
-		if i == 129 {
+		if i == 121 {
 			src = src.Next()
 		}
 		r.Header.Set("X-Real-IP", src.String())
@@ -161,4 +174,14 @@ func TestCloudIngressUsesTrustedSource(t *testing.T) {
 			t.Fatalf("request %d returned %d", i, w.Code)
 		}
 	}
+}
+
+func TestCloudRemovalReserve(t *testing.T) {
+	f := newDeviceFixture(t)
+	paired := f.pair("personal")
+	for range 120 {
+		f.request("GET", "/api/account", f.cookie, nil)
+	}
+	f.check(f.request("GET", "/api/account", f.cookie, nil), 429, nil)
+	f.check(f.request("DELETE", f.ws("/devices/"+paired.DeviceID), f.cookie, nil), 200, nil)
 }

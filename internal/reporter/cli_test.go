@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"io"
 	"net/http"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/runner"
 )
 
@@ -231,6 +233,43 @@ func TestReporterConsent(t *testing.T) {
 	}
 }
 
+func TestReporterCLIHelpAndUsage(t *testing.T) {
+	c, out := mockCLI(t)
+	for _, args := range [][]string{
+		nil, {"pair"}, {"run"}, {"status"}, {"forget"}, {"pair", "--origin"}, pairArgs("personal"),
+	} {
+		for _, h := range []string{"-h", "--help"} {
+			out.Reset()
+			err := c.execute(t.Context(), append(args, h))
+			if !errors.Is(err, flag.ErrHelp) || cliutil.Code(err) != cliutil.OK || !strings.Contains(out.String(), "agentsmith report") {
+				t.Fatal("expected help before accessing state")
+			}
+		}
+	}
+	out.Reset()
+	for _, args := range [][]string{
+		nil, {"private-value"}, {"pair"}, {"run", "--private-value"}, {"status", "private-value"},
+		{"forget", "--private-value"}, {"pair", "--runner=private-value"}, {"pair", "--alias"},
+		append(pairArgs("personal"), "--alias", "private-value"), pairArgs("private-value"),
+	} {
+		err := c.execute(t.Context(), args)
+		if cliutil.Code(err) != cliutil.Usage || strings.Contains(err.Error(), "private-value") || out.Len() != 0 {
+			t.Fatal("expected a safe usage error without output")
+		}
+	}
+	if _, err := os.Stat(c.dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("help or invalid arguments created reporter state")
+	}
+	root := t.TempDir()
+	args := append(pairArgs("ci")[1:], "--runner", "acme/web:1="+filepath.Join(root, "one"), "--runner=acme/web:2="+filepath.Join(root, "two"))
+	if cfg, err := parsePair(args, out); err != nil || len(cfg.Runners) != 2 {
+		t.Fatal("expected both explicit runner selections")
+	}
+	if err := c.execute(t.Context(), []string{"run"}); cliutil.Code(err) != cliutil.Failure || !errors.Is(err, errUnpaired) {
+		t.Fatal("an unpaired reporter is an operational failure")
+	}
+}
+
 func TestReporterInput(t *testing.T) {
 	c, out := mockCLI(t)
 	root := filepath.Join(t.TempDir(), "runner")
@@ -257,7 +296,7 @@ func TestReporterInput(t *testing.T) {
 		append(pairArgs("personal"), "--alias", "asa_TESTTOKEN"),
 	} {
 		err := c.execute(t.Context(), args)
-		if err == nil || strings.Contains(err.Error()+out.String(), "private-value") {
+		if cliutil.Code(err) != cliutil.Usage || strings.Contains(err.Error()+out.String(), "private-value") {
 			t.Fatal("unsafe arguments or output")
 		}
 	}

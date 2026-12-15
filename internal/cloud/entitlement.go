@@ -19,8 +19,9 @@ import (
 // Fixed-size, direct-mapped display cache. A collision costs a lookup.
 // A slot serializes lookups so a late response cannot replace a newer one.
 type entitlementCache struct {
-	slots       [1024]entitlementSlot
-	clientError atomic.Bool
+	slots           [1024]entitlementSlot
+	clientError     atomic.Bool
+	revocationError atomic.Bool
 }
 
 type entitlementSlot struct {
@@ -97,7 +98,7 @@ func (s *Server) resolvePlan(ctx context.Context, uid string, force bool) (pro, 
 		cleanup, finish := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer finish()
 		if _, err := s.DB.ExecContext(cleanup, "DELETE FROM sessions WHERE user_id=? AND id IN (SELECT value FROM json_each(?))", uid, handles); err != nil {
-			s.plans.clientError.Store(true)
+			s.plans.revocationError.Store(true)
 		}
 		return false, false, true
 	}

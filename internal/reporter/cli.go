@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/redact"
 	"github.com/agent-grid/agentsmith/internal/runner"
 )
@@ -69,46 +70,40 @@ func sleep(ctx context.Context, d time.Duration) error {
 // Main accepts the arguments after "agentsmith report".
 func Main(args []string) error {
 	c := newCLI()
-	if len(args) == 0 || help(args) {
-		return c.execute(context.Background(), args)
-	}
-	dir, err := stateDirectory()
-	if err != nil {
-		return err
-	}
-	c.dir = dir
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
 	defer c.client.CloseIdleConnections()
-	return c.execute(ctx, args)
-}
-
-func help(args []string) bool {
-	if len(args) == 2 && args[0] == "pair" {
-		args = args[1:]
-	}
-	return len(args) == 1 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h")
+	return c.execute(context.Background(), args)
 }
 
 func (c *cli) execute(ctx context.Context, args []string) error {
-	if help(args) {
-		_, err := fmt.Fprintln(c.out, usage)
-		return err
-	}
-	if len(args) == 0 || (args[0] != "pair" && len(args) != 1) {
-		return errors.New(usage)
+	if len(args) == 0 {
+		return cliutil.Usagef("usage: %s", usage)
 	}
 	var cfg config
 	switch args[0] {
 	case "pair":
 		var err error
-		cfg, err = parsePair(args[1:])
+		cfg, err = parsePair(args[1:], c.out)
 		if err != nil {
 			return err
 		}
 	case "run", "status", "forget":
+		if len(args) > 1 {
+			return cliutil.HelpOrUsage(args[1:], c.out, os.Stderr, usage)
+		}
 	default:
-		return errors.New(usage)
+		return cliutil.HelpOrUsage(args, c.out, os.Stderr, usage)
+	}
+	// Validate the entire command before checking the local account or
+	// looking up the reporter directory, including on Windows.
+	if c.dir == "" {
+		dir, err := stateDirectory()
+		if err != nil {
+			return err
+		}
+		c.dir = dir
+		var cancel context.CancelFunc
+		ctx, cancel = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer cancel()
 	}
 	store, err := openStore(c.dir, args[0] == "pair")
 	if err != nil {
@@ -206,11 +201,9 @@ func (cfg config) validateOptions() error {
 	return validateSelections(cfg.Runners)
 }
 
-func parsePair(args []string) (config, error) {
+func parsePair(args []string, out io.Writer) (config, error) {
 	var cfg config
 	fs := flag.NewFlagSet("report pair", flag.ContinueOnError)
-	// Never reflect an invalid argument, which could be a credential or local path.
-	fs.SetOutput(io.Discard)
 	fs.StringVar(&cfg.Origin, "origin", "", "")
 	fs.StringVar(&cfg.Mode, "mode", "", "")
 	fs.StringVar(&cfg.Alias, "alias", "", "")
@@ -221,11 +214,14 @@ func parsePair(args []string) (config, error) {
 		}
 		return err
 	})
-	if fs.Parse(args) != nil || fs.NArg() != 0 {
-		return config{}, errors.New(usage)
+	if err := cliutil.ParseOptions(fs, args, out, os.Stderr, usage, "runner"); err != nil {
+		return config{}, err
+	}
+	if err := cfg.validateOptions(); err != nil {
+		return config{}, cliutil.Wrap(cliutil.Usage, err)
 	}
 	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
 		return config{}, errors.New("reporting requires amd64 or arm64")
 	}
-	return cfg, cfg.validateOptions()
+	return cfg, nil
 }

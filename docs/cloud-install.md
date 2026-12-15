@@ -9,9 +9,12 @@ Pairing and reporting are separate commands.
 
 - Use a normal user account with a private home directory on a local disk.
   Keep other users and untrusted jobs out of this account and its tools.
-  Do not elevate the installer.
+  Do not elevate the installer. On Linux and macOS use a real home directory
+  owned by your account. Its parents must be trusted. The installer rejects
+  writable shared paths, redirected homes and unexpected macOS ACLs.
 - Install Python 3.10 or newer and a current [GitHub CLI](https://cli.github.com/)
-  from trusted sources. Sign in to GitHub.com with `gh auth login` if needed.
+  from trusted sources. Keep the native `gh` executable in a trusted absolute
+  PATH directory outside the working directory. Sign in to GitHub.com with `gh auth login` if needed.
   The CLI needs read access to the repository, release assets and attestations.
   The installer needs network access to GitHub and the verifier's trust services.
 - Start in a trusted, reviewed checkout of

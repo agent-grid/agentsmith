@@ -38,26 +38,42 @@ func digest(v string) string {
 }
 
 func privateDir(dir string) error {
+	if !trustedParent(dir) {
+		return errConfig
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
 	st, err := os.Lstat(dir)
-	if err != nil || !st.IsDir() || runtime.GOOS != "windows" && st.Mode().Perm()&0077 != 0 {
+	if err != nil || !st.IsDir() || !privateObject(dir, st) {
 		return errConfig
 	}
 	return nil
 }
 
 func database(ctx context.Context, path, schema string) (*sql.DB, error) {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0600)
-	if err != nil {
+	if !opsPrivateDir(filepath.Dir(path)) {
+		return nil, errConfig
+	}
+	// Create only a new file. Never open a preexisting path for writing before
+	// validating it and all journal files, including during crash recovery.
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		for _, suffix := range sqliteFiles[1:] {
+			if _, err := os.Lstat(path + suffix); !errors.Is(err, os.ErrNotExist) {
+				return nil, errConfig
+			}
+		}
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+		if err != nil {
+			return nil, err
+		}
+		if err = f.Close(); err != nil {
+			return nil, err
+		}
+	} else if err != nil {
 		return nil, err
 	}
-	if err := f.Close(); err != nil {
-		return nil, err
-	}
-	st, err := os.Lstat(path)
-	if err != nil || !st.Mode().IsRegular() || runtime.GOOS != "windows" && st.Mode().Perm()&0077 != 0 {
+	if checkDBFiles(path) != nil {
 		return nil, errConfig
 	}
 	abs, err := filepath.Abs(path)
@@ -130,7 +146,10 @@ func (s *Server) fleet(ctx context.Context, id string, fn func(*sql.DB) error) e
 	defer shard.Unlock()
 	var exists int
 	if err := s.DB.QueryRowContext(ctx, "SELECT 1 FROM workspaces WHERE id=? AND deleted_at IS NULL", id).Scan(&exists); err != nil {
-		return errWorkspace
+		if errors.Is(err, sql.ErrNoRows) {
+			return errWorkspace
+		}
+		return err
 	}
 	db, err := s.openFleet(ctx, id)
 	if err != nil {

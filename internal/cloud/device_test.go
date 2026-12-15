@@ -2,8 +2,10 @@ package cloud
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -546,5 +548,15 @@ func TestDeviceInterruptedActivation(t *testing.T) {
 	var count int
 	if err := f.s.DB.QueryRow("SELECT count(*) FROM device_credentials").Scan(&count); err != nil || count != 0 {
 		t.Fatal("orphan credential retained")
+	}
+}
+
+func TestDeviceControlErrorIsNotRevocation(t *testing.T) {
+	f := newDeviceFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := f.s.fleet(ctx, f.wid, func(*sql.DB) error { t.Fatal("entered fleet on failed check"); return nil })
+	if !errors.Is(err, context.Canceled) || errors.Is(err, errWorkspace) {
+		t.Fatal("control lookup failure treated as workspace removal")
 	}
 }

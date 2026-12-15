@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"flag"
 	"io"
 	"log"
 	"log/slog"
@@ -22,7 +23,11 @@ import (
 
 func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	uid, wid, ok := s.access(r, true)
-	if !ok || !s.fresh(r) {
+	if !ok {
+		fail(w, 403, "forbidden")
+		return
+	}
+	if !s.fresh(r) {
 		fail(w, 403, "reauth_required")
 		return
 	}
@@ -60,27 +65,36 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	send(w, 200, snapshot)
 }
 
+const serveUsage = "agentsmith cloud serve --config FILE"
+const cloudUsage = serveUsage + "\n" + backupUsage + "\n" + restoreUsage + "\n" + historyUsage
+
 func Main(args []string) error {
-	usage := cliutil.Usagef("usage: agentsmith cloud serve --config FILE | backup | restore | history")
-	if len(args) == 0 {
-		return usage
-	}
-	switch args[0] {
-	case "history":
-		return history(args[1:])
-	case "backup", "restore":
-		return operations(args)
-	case "serve":
-		if len(args) != 3 || args[1] != "--config" {
-			return usage
+	if len(args) > 0 {
+		switch args[0] {
+		case "history":
+			return history(args[1:])
+		case "backup", "restore":
+			return operations(args)
+		case "serve":
+			return serveCommand(args[1:])
 		}
-	default:
-		return usage
+	}
+	return cliutil.HelpOrUsage(args, os.Stdout, os.Stderr, cloudUsage)
+}
+
+func serveCommand(args []string) error {
+	fs := flag.NewFlagSet("cloud serve", flag.ContinueOnError)
+	path := fs.String("config", "", "service configuration")
+	if err := cliutil.ParseOptions(fs, args, os.Stdout, os.Stderr, serveUsage); err != nil {
+		return err
+	}
+	if *path == "" {
+		return cliutil.Usagef("usage: %s", serveUsage)
 	}
 	if runtime.GOOS == "windows" {
 		return cliutil.Usagef("run the hosted service on Linux or macOS")
 	}
-	c, err := loadConfig(args[2])
+	c, err := loadConfig(*path)
 	if err != nil {
 		return errConfig
 	}
@@ -153,8 +167,13 @@ func (s *Server) background(ctx context.Context) {
 		if !s.Now().Before(next) {
 			if err := s.maintenance(ctx); err != nil {
 				logger.Warn("cloud maintenance incomplete")
+				next = s.Now().Add(time.Minute)
+			} else {
+				next = s.Now().Add(time.Hour)
 			}
-			next = s.Now().Add(time.Hour)
+		}
+		if s.plans.revocationError.Swap(false) {
+			logger.Warn("cloud session revocation incomplete")
 		}
 		if s.plans.clientError.Swap(false) {
 			logger.Warn("cloud plan client rejected by issuer")
@@ -183,8 +202,5 @@ func (s *Server) maintenance(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := s.sweep(ctx); err != nil {
-		return err
-	}
-	return errors.Join(s.purgeDevices(ctx), s.purgeTeams(ctx))
+	return errors.Join(s.sweep(ctx), s.purgeDevices(ctx), s.purgeTeams(ctx))
 }

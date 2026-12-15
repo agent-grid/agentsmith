@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 
 	account "github.com/agent-grid/agentsmith/internal/agent/config"
+	"github.com/agent-grid/agentsmith/internal/cloudpath"
 	"github.com/agent-grid/agentsmith/internal/platform"
 	"golang.org/x/sys/windows"
 )
@@ -24,6 +25,9 @@ func stateDirectory() (string, error) {
 // platform walks local fixed drives by handle, rejecting reparse points
 // in every component, foreign owners, extra grants and linked files.
 func privateDir(path string, create bool) (*os.File, error) {
+	if !cloudpath.Parents(path) {
+		return nil, errState
+	}
 	if create {
 		if err := platform.CreateWindowsPrivateDir(path); err != nil && !os.IsExist(err) {
 			return nil, err

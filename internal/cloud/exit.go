@@ -17,6 +17,7 @@ import (
 )
 
 const (
+	historyUsage     = "agentsmith cloud history --file FILE --out NEW.html"
 	historyMaxInput  = 32 << 20
 	historyMaxOutput = 96 << 20
 )
@@ -27,11 +28,11 @@ func history(args []string) error {
 	fs := flag.NewFlagSet("agentsmith cloud history", flag.ContinueOnError)
 	file := fs.String("file", "", "workspace export (JSON)")
 	out := fs.String("out", "", "new offline history file (.html)")
-	if err := cliutil.Parse(fs, args, os.Stdout, os.Stderr); err != nil {
+	if err := cliutil.ParseOptions(fs, args, os.Stdout, os.Stderr, historyUsage); err != nil {
 		return err
 	}
-	if fs.NArg() != 0 || fs.NFlag() != 2 || *file == "" || !strings.EqualFold(filepath.Ext(*out), ".html") {
-		return cliutil.Usagef("usage: agentsmith cloud history --file FILE --out NEW.html")
+	if *file == "" || !strings.EqualFold(filepath.Ext(*out), ".html") {
+		return cliutil.Usagef("usage: %s", historyUsage)
 	}
 
 	data, err := readHistory(*file)

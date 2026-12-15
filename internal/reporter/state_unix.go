@@ -14,6 +14,7 @@ import (
 	"time"
 
 	account "github.com/agent-grid/agentsmith/internal/agent/config"
+	"github.com/agent-grid/agentsmith/internal/cloudpath"
 	"github.com/agent-grid/agentsmith/internal/platform"
 	"golang.org/x/sys/unix"
 )
@@ -30,6 +31,9 @@ func stateDirectory() (string, error) {
 }
 
 func privateDir(path string, create bool) (*os.File, error) {
+	if !cloudpath.Parents(path) {
+		return nil, errState
+	}
 	parent, err := platform.OpenDirNoFollow(filepath.Dir(path))
 	if err != nil {
 		return nil, err

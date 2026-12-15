@@ -177,12 +177,12 @@ func TestCloudOriginAndLimits(t *testing.T) {
 	r := httptest.NewRequest("POST", "https://example.com/api/recovery", nil)
 	now := time.Now()
 	for i := 0; i < 30; i++ {
-		if l.allow(r.RemoteAddr, r.URL.Path, now) != 0 {
+		if l.admit(r.RemoteAddr, r.URL.Path, now, false) != 0 {
 			t.Fatal("limited too early")
 		}
 	}
 	r.Header.Set("X-Forwarded-For", "example.com")
-	if l.allow(r.RemoteAddr, r.URL.Path, now) != time.Minute || l.allow(r.RemoteAddr, r.URL.Path, now.Add(time.Minute)) != 0 {
+	if l.admit(r.RemoteAddr, r.URL.Path, now, false) != time.Minute || l.admit(r.RemoteAddr, r.URL.Path, now.Add(time.Minute), false) != 0 {
 		t.Fatal("wrong limit window")
 	}
 }

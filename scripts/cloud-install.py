@@ -186,11 +186,40 @@ def asset_name(system, machine):
     return f"agentsmith-{os_name}-{arch}{suffix}"
 
 
+def require_user():
+    if os.name == "nt":
+        token, size, elevated = HANDLE(), DWORD(), DWORD()
+        require(open_token(-1, 8, ct.byref(token)))
+        try:
+            require(token_info(token, 20, ct.byref(elevated), ct.sizeof(elevated), ct.byref(size)))
+            privileged = bool(elevated.value)
+        finally:
+            close(token)
+    else:
+        privileged = os.geteuid() == 0 or os.getuid() != os.geteuid()
+    if privileged:
+        raise Refusal("run the installer as a normal user without elevation")
+
+
+def github_cli():
+    # Never let implicit current-directory lookup or a command shim supply
+    # the verifier. Like Python itself the user's toolchain must be trusted.
+    name = "gh.exe" if os.name == "nt" else "gh"
+    for entry in os.get_exec_path():
+        folder = Path(entry)
+        if not folder.is_absolute() or folder.resolve() == Path.cwd().resolve():
+            continue
+        candidate = folder / name
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    raise Refusal("install the GitHub CLI (gh) in a trusted absolute PATH directory")
+
+
 def gh(*args, stdout=subprocess.PIPE):
     # Do not invoke a shell, prompt for authentication, or relay raw output.
     try:
         return subprocess.run(
-            ["gh", *args], stdin=subprocess.DEVNULL, stdout=stdout,
+            [github_cli(), *args], stdin=subprocess.DEVNULL, stdout=stdout,
             stderr=subprocess.DEVNULL, check=True, timeout=300,
         ).stdout
     except FileNotFoundError:
@@ -200,17 +229,70 @@ def gh(*args, stdout=subprocess.PIPE):
         raise Refusal(f"GitHub {operation} failed. Check gh, access and release tag") from None
 
 
-def sha256(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as binary:
-        for chunk in iter(lambda: binary.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+# Keep this call independent of the gh transport (also in offline tests).
+run_acl = subprocess.run
+
+
+def acl_listing(path):
+    try:
+        return run_acl(
+            ["/bin/ls", "-ldeq", str(path)], env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"},
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=5, check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        raise Refusal("cannot verify directory or file ACL") from None
+
+
+def check_acl_posix(path, *, parent=False):
+    # Linux POSIX ACL masks are reflected by the group mode bits. Darwin
+    # extended ACLs are independent. Permit the default home deletion guard.
+    if sys.platform == "darwin":
+        lines = acl_listing(path).splitlines()
+        if not lines or not lines[0] or any(
+                not parent or not re.fullmatch(rb"\s*\d+: group:everyone deny delete", line)
+                for line in lines[1:]):
+            raise Refusal("unexpected extended ACL in install path")
+
+
+def check_parents(root):
+    if not root.is_absolute() or len(root.parts) < 3 or ".." in root.parts or os.getuid() != os.geteuid():
+        raise Refusal("expected an absolute user install path")
+    chain = []
+    for path in reversed(root.parents):
+        info = path.lstat()
+        home = path == root.parent
+        # A root-owned sticky temporary ancestor protects existing children.
+        sticky = not home and info.st_uid == 0 and info.st_mode & stat.S_ISVTX
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.geteuid())
+                or (home and info.st_uid != os.geteuid())
+                or (info.st_mode & 0o022 and not sticky)):
+            raise Refusal("unsafe install parent ownership or permissions")
+        check_acl_posix(path, parent=True)
+        chain.append((info.st_dev, info.st_ino))
+    return chain
+
+
+def pin_directory(path, guards):
+    metadata(path, directory=True)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    guards.callback(os.close, fd)
+    info = os.fstat(fd)
+    same_object(path, info, directory=True)
+    return info
+
+
+def same_object(path, expected, *, directory=False):
+    info = metadata(path, directory=directory)
+    if info is None or not os.path.samestat(expected, info):
+        raise Refusal("install path changed during verification")
 
 
 def private_file(path, flags):
     # A shared-group umask must not make new files group-writable.
-    fd = os.open(path, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    if os.name == "posix":
+        flags |= os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open(path, flags, 0o600)
     if os.name == "nt":
         try:
             check_handle(msvcrt.get_osfhandle(fd))
@@ -249,13 +331,16 @@ def signed_digest(output, name):
         raise Refusal("missing or ambiguous signed subject for this platform") from None
 
 
-def fetch(tag, staged):
+def fetch(tag, staged, recheck):
     # Direct the exact asset to a private file we created. No archive
     # extraction, download-provided path, latest lookup or install script.
     with open(staged, "xb", opener=private_file) as binary:
+        original = os.fstat(binary.fileno())
         gh("release", "download", tag, "--repo", f"github.com/{REPO}",
            "--pattern", staged.name, "--output", "-", stdout=binary)
-    if not metadata(staged) or staged.stat().st_size == 0:
+    recheck()
+    same_object(staged, original)
+    if staged.stat().st_size == 0:
         raise Refusal("empty release asset")
     ref = f"refs/tags/{tag}"
     output = gh(
@@ -265,7 +350,9 @@ def fetch(tag, staged):
         "--deny-self-hosted-runners", "--predicate-type", PREDICATE,
         "--digest-alg", "sha256", "--format", "json",
     )
-    return signed_digest(output, staged.name)
+    recheck()
+    same_object(staged, original)
+    return signed_digest(output, staged.name), original
 
 
 def metadata(path, *, directory=False):
@@ -282,7 +369,8 @@ def metadata(path, *, directory=False):
         with ExitStack() as guards:
             pin(path, guards, directory)
     if os.name == "posix":
-        forbidden = 0o077 if directory else 0o022
+        check_acl_posix(path)
+        forbidden = 0o7077
         if info.st_uid != os.geteuid() or info.st_mode & forbidden:
             raise Refusal("install directory or file has unsafe ownership or permissions")
     return info
@@ -309,7 +397,11 @@ def check_floor(receipt, target, tag):
             raise Refusal("existing binary without release record. Refusing to overwrite")
         return None
     try:
-        record = receipt.read_text(encoding="ascii")
+        with open(receipt, "r", encoding="ascii", opener=private_file) as source:
+            same_object(receipt, os.fstat(source.fileno()))
+            record = source.read(4097)
+            if len(record) > 4096:
+                raise ValueError
         match = re.fullmatch(r"(\S+) ([a-f0-9]{64})\n", record)
         if not match:
             raise ValueError
@@ -324,7 +416,7 @@ def check_floor(receipt, target, tag):
 
 def sync_directory(root):
     if os.name == "posix":
-        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             os.fsync(fd)
         finally:
@@ -341,29 +433,45 @@ def install(root, tag):
         if os.name == "nt":
             root_handle = windows_root(root, guards)
         else:
+            parents = check_parents(root)
             root.mkdir(mode=0o700, exist_ok=True)
-            metadata(root, directory=True)
+            root_info = pin_directory(root, guards)
         metadata(mutex)
         file = guards.enter_context(open(mutex, "a+b", opener=private_file))
         lock(file)
+        lock_info = os.fstat(file.fileno())
+        same_object(mutex, lock_info)
         pinned = check_floor(receipt, target, tag)
         with tempfile.TemporaryDirectory(dir=root) as temp, ExitStack() as stage:
             if os.name == "nt":
                 temp_handle = pin(Path(temp), stage, True)
+            else:
+                temp_info = pin_directory(Path(temp), stage)
+
+            def recheck():
+                if os.name == "nt":
+                    check_handle(root_handle, directory=True)
+                    check_handle(temp_handle, directory=True)
+                else:
+                    if check_parents(root) != parents:
+                        raise Refusal("install parent changed during verification")
+                    same_object(root, root_info, directory=True)
+                    same_object(Path(temp), temp_info, directory=True)
+                same_object(mutex, lock_info)
+
             staged = Path(temp) / name
-            digest = fetch(tag, staged)
-            if os.name == "nt":
-                # Recheck the pinned directories after external commands,
-                # before hashing or creating the replacement release record.
-                check_handle(root_handle, directory=True)
-                check_handle(temp_handle, directory=True)
+            digest, original = fetch(tag, staged, recheck)
             if pinned and digest != pinned:
                 raise Refusal("release changed under the same tag")
-            if not metadata(staged) or sha256(staged) != digest:
-                raise Refusal("binary does not match this platform's signed digest")
-            if os.name == "posix":
-                staged.chmod(0o700)
-            with staged.open("r+b") as binary:
+            with open(staged, "r+b", opener=private_file) as binary:
+                same_object(staged, os.fstat(binary.fileno()))
+                hashed = hashlib.sha256()
+                for chunk in iter(lambda: binary.read(1024 * 1024), b""):
+                    hashed.update(chunk)
+                if hashed.hexdigest() != digest:
+                    raise Refusal("binary does not match this platform's signed digest")
+                if os.name == "posix":
+                    os.fchmod(binary.fileno(), 0o700)
                 os.fsync(binary.fileno())
 
             # Commit the high-water mark first. Even after an interrupted
@@ -373,14 +481,19 @@ def install(root, tag):
                 out.write(f"{tag} {digest}\n")
                 out.flush()
                 os.fsync(out.fileno())
-            if os.name == "nt":
-                require(metadata(record) and metadata(staged))
+                written = os.fstat(out.fileno())
+            recheck()
+            same_object(record, written)
+            same_object(staged, original)
+            if check_floor(receipt, target, tag) != pinned:
+                raise Refusal("local release record changed during verification")
             os.replace(record, receipt)
             sync_directory(root)
+            same_object(receipt, written)
+            same_object(staged, original)
             os.replace(staged, target)
             sync_directory(root)
-            if os.name == "nt":
-                require(metadata(receipt) and metadata(target))
+            same_object(target, original)
     return target.name
 
 
@@ -390,6 +503,7 @@ def main():
     if sys.version_info < (3, 10) or not sys.flags.isolated:
         sys.exit("use Python 3.10 or later with -I (isolated mode)")
     try:
+        require_user()
         name = install(Path.home() / ".agentsmith-cloud", sys.argv[1])
     except Refusal as exc:
         sys.exit(f"cloud-install: {exc}")

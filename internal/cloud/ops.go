@@ -13,11 +13,17 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
+const (
+	backupUsage  = "agentsmith cloud backup (--data-dir DIR --out FILE | --verify FILE) --key-file FILE [--storage-budget-bytes N]"
+	restoreUsage = "agentsmith cloud restore --in FILE --data-dir EMPTY_DIR --current-dir DIR --key-file FILE [--storage-budget-bytes N]"
+)
+
 var (
-	errOpsUsage    = errors.New("usage: cloud backup (--data-dir DIR --out FILE | --verify FILE) --key-file FILE | cloud restore --in FILE --data-dir EMPTY_DIR --current-dir DIR --key-file FILE")
+	errOpsUsage    = cliutil.Usagef("usage: %s | %s", backupUsage, restoreUsage)
 	errOpsFile     = errors.New("use private regular files in private directories and a 32-byte hex backup key")
 	errDataLock    = errors.New("cloud data directory is busy, unsafe or has an interrupted restore")
 	errDestination = errors.New("restore needs a fresh empty private directory")
@@ -40,6 +46,9 @@ func lockData(dir string) (func(), error) {
 	if strings.HasPrefix(filepath.Base(dir), restorePrefix) || strings.HasPrefix(filepath.Base(dir), verifyPrefix) {
 		return nil, errDataLock
 	}
+	if !trustedParent(dir) {
+		return nil, errDataLock
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, errDataLock
 	}
@@ -49,7 +58,7 @@ func lockData(dir string) (func(), error) {
 	}
 	unlock := func() { _ = f.Close() }
 	st, err := f.Stat()
-	if err != nil || st.Mode().Perm()&0077 != 0 || platform.Lock(f, false, true) != nil {
+	if err != nil || !privateObject(dir, st) || platform.Lock(f, false, true) != nil {
 		unlock()
 		return nil, errDataLock
 	}
@@ -70,7 +79,7 @@ func lockData(dir string) (func(), error) {
 
 func opsPrivateDir(path string) bool {
 	st, err := os.Lstat(path)
-	return err == nil && st.IsDir() && st.Mode().Perm()&0077 == 0
+	return err == nil && st.IsDir() && trustedParent(path) && privateObject(path, st)
 }
 
 func opsInput(path string) (*os.File, error) {
@@ -82,7 +91,7 @@ func opsInput(path string) (*os.File, error) {
 		return nil, errOpsFile
 	}
 	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
+	if err != nil || !st.Mode().IsRegular() || !privateObject(path, st) {
 		_ = f.Close()
 		return nil, errOpsFile
 	}
@@ -117,22 +126,29 @@ func operations(args []string) error {
 		return errOpsUsage
 	}
 	fs := flag.NewFlagSet("cloud", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
 	budget := fs.Int64("storage-budget-bytes", 0, "")
 	keyFile := fs.String("key-file", "", "")
 	data := fs.String("data-dir", "", "")
-	var out, verify, in, current string
+	var usage, out, verify, in, current string
 	switch args[0] {
 	case "backup":
+		usage = backupUsage
 		fs.StringVar(&out, "out", "", "")
 		fs.StringVar(&verify, "verify", "", "")
 	case "restore":
+		usage = restoreUsage
 		fs.StringVar(&in, "in", "", "")
 		fs.StringVar(&current, "current-dir", "", "")
 	default:
 		return errOpsUsage
 	}
-	if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || *keyFile == "" || *budget < 0 {
+	if err := cliutil.ParseOptions(fs, args[1:], os.Stdout, os.Stderr, usage); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return err
+		}
+		return errOpsUsage
+	}
+	if *keyFile == "" || *budget < 0 {
 		return errOpsUsage
 	}
 	for _, path := range []string{*keyFile, *data, out, verify, in, current} {
@@ -232,7 +248,11 @@ func verifyBackup(in string, key []byte) error {
 	if err != nil {
 		return errOutput
 	}
-	err = unpackBackup(f, key, stage)
+	if opsPrivateDir(stage) {
+		err = unpackBackup(f, key, stage)
+	} else {
+		err = errOpsFile
+	}
 	if os.RemoveAll(stage) != nil {
 		return errors.New("cannot clean up private cloud verification files")
 	}
@@ -278,7 +298,7 @@ func restoreBackup(in, dir, current string, key []byte, budget int64) error {
 			_ = os.RemoveAll(stage)
 		}
 	}()
-	if unpackBackup(f, key, stage) != nil {
+	if !opsPrivateDir(stage) || unpackBackup(f, key, stage) != nil {
 		return errArchive
 	}
 	if reconcileBackup(stage, current) != nil {
