@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"sync"
 )
 
 const (
@@ -43,6 +44,76 @@ func (s *Server) currentPlan(ctx context.Context, uid string, force bool) (accou
 		p.Plan, p.Limit = "pro", proDeviceLimit
 	}
 	return p, nil
+}
+
+// Keep a fence only while this owner has outstanding admissions. Unlike a
+// display cache slot, it cannot be evicted by an unrelated account. A later
+// Pro lookup never upgrades an earlier Free or unverified decision.
+type planWindow struct {
+	refs         int // guarded by entitlementCache.mu
+	mu           sync.Mutex
+	free, denied uint64
+}
+
+type deviceAdmission struct {
+	window       *planWindow
+	free, denied uint64
+	limit        int
+}
+
+func (c *entitlementCache) watch(uid string) (deviceAdmission, func()) {
+	c.mu.Lock()
+	if c.pending == nil {
+		c.pending = make(map[string]*planWindow)
+	}
+	p := c.pending[uid]
+	if p == nil {
+		p = &planWindow{}
+		c.pending[uid] = p
+	}
+	p.refs++
+	c.mu.Unlock()
+
+	p.mu.Lock()
+	a := deviceAdmission{window: p, free: p.free, denied: p.denied}
+	p.mu.Unlock()
+	return a, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		p.refs--
+		if p.refs == 0 {
+			delete(c.pending, uid)
+		}
+	}
+}
+
+func (c *entitlementCache) restrict(uid string, denied bool) {
+	c.mu.Lock()
+	p := c.pending[uid]
+	c.mu.Unlock()
+	if p != nil {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.free++
+		if denied {
+			p.denied++
+		}
+	}
+}
+
+// Order the final control write against restrictions, never against a
+// network request, a fleet lock acquisition or a different account.
+func (a deviceAdmission) commit(write func(limit int) error) error {
+	p := a.window
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.denied != a.denied {
+		return errPlanDenied
+	}
+	if p.free != a.free {
+		a.limit = freeDeviceLimit
+	}
+	return write(a.limit)
 }
 
 // Count active credentials, not heartbeats. The unique owner index makes

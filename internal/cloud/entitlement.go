@@ -22,6 +22,8 @@ type entitlementCache struct {
 	slots           [1024]entitlementSlot
 	clientError     atomic.Bool
 	revocationError atomic.Bool
+	mu              sync.Mutex
+	pending         map[string]*planWindow
 }
 
 type entitlementSlot struct {
@@ -40,6 +42,17 @@ func (s *Server) upgradeURL() string {
 }
 
 func (s *Server) resolvePlan(ctx context.Context, uid string, force bool) (pro, verified, denied bool) {
+	// Publish a restriction before releasing the lookup gate. An admission
+	// may still be waiting on a different workspace after its own lookup.
+	var gate chan struct{}
+	defer func() {
+		if denied || !verified || !pro {
+			s.plans.restrict(uid, denied)
+		}
+		if gate != nil {
+			<-gate
+		}
+	}()
 	if s.planResolver != nil {
 		return s.planResolver(ctx, uid, force)
 	}
@@ -57,7 +70,7 @@ func (s *Server) resolvePlan(ctx context.Context, uid string, force bool) (pro, 
 	defer cancel()
 	select {
 	case slot.gate <- struct{}{}:
-		defer func() { <-slot.gate }()
+		gate = slot.gate
 	case <-lookup.Done():
 		return false, false, false
 	}
