@@ -125,7 +125,7 @@ func (ts *telegramState) pollerFor(s *Server, create bool) *telegram.Poller {
 				if n == nil {
 					return telegram.ErrClosed
 				}
-				return n.SendSync(ctx, text)
+				return n.ReplySync(ctx, text)
 			},
 		})
 	}
@@ -180,7 +180,7 @@ func (s *Server) syncTelegramConfig(ctx context.Context) error {
 	if n != nil && st.Telegram != nil {
 		n.UpdateConfig(tok, tg.ChatID, tg.Enabled)
 	}
-	pollEnabled := tg.Enabled && tg.CommandsEnabled && tok != "" && strings.TrimSpace(tg.ChatID) != ""
+	pollEnabled := tg.CommandsEnabled && tok != "" && strings.TrimSpace(tg.ChatID) != ""
 	if p := s.tg.pollerFor(s, pollEnabled); p != nil {
 		p.UpdateConfig(tok, tg.ChatID, pollEnabled)
 	}

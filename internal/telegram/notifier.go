@@ -396,6 +396,17 @@ func (n *Notifier) Send(text string) {
 // SendSync delivers text synchronously using ctx (for example, from a test-message
 // endpoint) and returns a token-scrubbed error on failure.
 func (n *Notifier) SendSync(ctx context.Context, text string) error {
+	return n.sendSync(ctx, text, false)
+}
+
+// ReplySync delivers a bot command reply synchronously using ctx even when
+// outbound notifications (enabled) are turned off, while preserving rate
+// limiting, HTML fitting, and token scrubbing.
+func (n *Notifier) ReplySync(ctx context.Context, text string) error {
+	return n.sendSync(ctx, text, true)
+}
+
+func (n *Notifier) sendSync(ctx context.Context, text string, allowWhenDisabled bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -412,7 +423,7 @@ func (n *Notifier) SendSync(ctx context.Context, text string) error {
 	stop := context.AfterFunc(n.stopCtx, cancel)
 	defer stop()
 
-	return n.deliver(reqCtx, text, false)
+	return n.deliver(reqCtx, text, false, allowWhenDisabled)
 }
 
 // Close stops the background worker, cancels any in-flight sleeps or requests,
@@ -434,7 +445,7 @@ func (n *Notifier) worker() {
 	for {
 		text, ok := n.popNext()
 		if ok {
-			if err := n.deliver(n.stopCtx, text, true); err != nil && n.logger != nil {
+			if err := n.deliver(n.stopCtx, text, true, false); err != nil && n.logger != nil {
 				n.logger.Warn("telegram notification failed", "error", err.Error())
 			}
 			continue
@@ -467,7 +478,7 @@ func (n *Notifier) configSnapshot() (token, chatID string, enabled, closed bool)
 	return n.token, n.chatID, n.enabled, n.closed
 }
 
-func (n *Notifier) deliver(ctx context.Context, text string, failSilent bool) error {
+func (n *Notifier) deliver(ctx context.Context, text string, failSilent, allowWhenDisabled bool) error {
 	if err := ctx.Err(); err != nil {
 		if n.stopCtx.Err() != nil {
 			return ErrClosed
@@ -490,7 +501,7 @@ func (n *Notifier) deliver(ctx context.Context, text string, failSilent bool) er
 	if closed {
 		return ErrClosed
 	}
-	if !enabled {
+	if !enabled && !allowWhenDisabled {
 		if failSilent {
 			return nil
 		}
@@ -519,7 +530,7 @@ func (n *Notifier) deliver(ctx context.Context, text string, failSilent bool) er
 	if closed {
 		return ErrClosed
 	}
-	if !enabled {
+	if !enabled && !allowWhenDisabled {
 		if failSilent {
 			return nil
 		}

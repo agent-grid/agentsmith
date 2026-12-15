@@ -196,9 +196,24 @@ func TestDisabledNoOp(t *testing.T) {
 	if err := n.SendSync(context.Background(), "missing chat id"); !errors.Is(err, ErrNotConfigured) {
 		t.Fatalf("SendSync unconfigured err = %v, want ErrNotConfigured", err)
 	}
+	if err := n.ReplySync(context.Background(), "missing chat id"); !errors.Is(err, ErrNotConfigured) {
+		t.Fatalf("ReplySync unconfigured err = %v, want ErrNotConfigured", err)
+	}
 	time.Sleep(30 * time.Millisecond)
 	if hits.Load() != 0 {
 		t.Fatalf("expected 0 HTTP requests when unconfigured, got %d", hits.Load())
+	}
+
+	// ReplySync succeeds even when Enabled is false, provided token and chatID are configured.
+	n.UpdateConfig("123456:TESTTOKEN_fake_bot_secret", "-100123456", false)
+	if err := n.SendSync(context.Background(), "still disabled"); !errors.Is(err, ErrDisabled) {
+		t.Fatalf("SendSync disabled err = %v, want ErrDisabled", err)
+	}
+	if err := n.ReplySync(context.Background(), "command reply"); err != nil {
+		t.Fatalf("ReplySync while disabled returned error: %v", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 HTTP request from ReplySync, got %d", hits.Load())
 	}
 }
 

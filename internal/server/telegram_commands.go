@@ -441,11 +441,19 @@ type ciRunSummary struct {
 }
 
 func (s *Server) recentCIRuns(ctx context.Context, repoSubstr string, limit int) ([]ciRunSummary, error) {
-	rows, err := s.Store.DB.QueryContext(ctx,
-		`SELECT repo, workflow_name, head_branch, status, conclusion, created_at, run_started_at, updated_at
-		 FROM runs
-		 ORDER BY created_at DESC, id DESC
-		 LIMIT 100`)
+	query := `SELECT repo, workflow_name, head_branch, status, conclusion, created_at, run_started_at, updated_at FROM runs`
+	var args []any
+	if repoSubstr != "" {
+		query += ` WHERE instr(lower(repo), ?) > 0`
+		args = append(args, repoSubstr)
+	}
+	query += ` ORDER BY created_at DESC, id DESC LIMIT ?`
+	if limit <= 0 {
+		limit = telegramMaxCIMatches
+	}
+	args = append(args, limit)
+
+	rows, err := s.Store.DB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -459,16 +467,10 @@ func (s *Server) recentCIRuns(ctx context.Context, repoSubstr string, limit int)
 		if err := rows.Scan(&r.repo, &r.workflow, &r.branch, &r.status, &r.conclusion, &created, &started, &updated); err != nil {
 			return nil, err
 		}
-		if repoSubstr != "" && !strings.Contains(strings.ToLower(r.repo), repoSubstr) {
-			continue
-		}
 		r.createdAt = store.Time(created)
 		r.updatedAt = store.Time(updated)
 		r.startedAt = store.NullTime(started)
 		out = append(out, r)
-		if limit > 0 && len(out) >= limit {
-			break
-		}
 	}
 	return out, rows.Err()
 }

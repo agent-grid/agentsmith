@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/telegram"
 )
 
 type fakeTelegramUpdate struct {
@@ -571,4 +573,75 @@ func TestTelegramPollerDynamicLifecycle(t *testing.T) {
 	e.mustStatus(http.StatusNoContent, "DELETE", "/api/ui/settings/telegram-token", api.ClearTokenRequest{Password: testPassword})
 	cancel()
 	e.srv.Wait()
+}
+
+func TestTelegramCommandsWorkWithOutboundDisabled(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+
+	const botToken = "555666777:TESTTELEGRAMTOKEN_cmd_only"
+	const chatID = "-100555666"
+
+	sentCh := make(chan string, 2)
+	var pollHits atomic.Int32
+	fakeTG := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/getUpdates"):
+			if pollHits.Add(1) == 1 {
+				_, _ = w.Write([]byte(`{"ok":true,"result":[{"update_id":1,"message":{"message_id":1,"chat":{"id":-100555666},"text":"/status"}}]}`))
+				return
+			}
+			<-r.Context().Done()
+		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+			var body struct {
+				ChatID string `json:"chat_id"`
+				Text   string `json:"text"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.ChatID != chatID {
+				t.Errorf("sendMessage chat_id = %q, want %q", body.ChatID, chatID)
+			}
+			sentCh <- body.Text
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}
+	}))
+	defer fakeTG.Close()
+
+	e.srv.tg.baseURL = fakeTG.URL
+	e.srv.tg.minInterval = -1
+
+	// Configure commands_enabled=true with enabled=false (outbound alerts off).
+	e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{
+		Telegram: &api.TelegramSettings{
+			Enabled:         false,
+			ChatID:          chatID,
+			CommandsEnabled: true,
+			CIGranularity:   api.TelegramCIGranularityRun,
+		},
+	})
+	e.mustStatus(http.StatusNoContent, "PUT", "/api/ui/settings/telegram-token", api.SetTokenRequest{Token: botToken})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	e.srv.startTelegram(ctx)
+	t.Cleanup(func() {
+		cancel()
+		e.srv.Wait()
+	})
+
+	select {
+	case msg := <-sentCh:
+		if !strings.Contains(msg, "Fleet status") {
+			t.Fatalf("unexpected /status reply: %s", msg)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for /status reply when outbound enabled=false")
+	}
+
+	// Outbound notifications and test endpoint must remain disabled.
+	if err := e.srv.tg.notifierFor(e.srv.Log).SendSync(t.Context(), "outbound"); !errors.Is(err, telegram.ErrDisabled) {
+		t.Fatalf("SendSync with enabled=false got %v, want ErrDisabled", err)
+	}
+	e.mustStatus(http.StatusConflict, "POST", "/api/ui/settings/telegram-test", struct{}{})
 }
