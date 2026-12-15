@@ -10,6 +10,15 @@
   <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/agent-grid/agentsmith" alt="Go version"></a>
 </p>
 
+<p align="center">
+  <a href="https://www.producthunt.com/products/agentsmith?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-agentsmith">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1361860&amp;theme=dark">
+      <img src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1361860&amp;theme=light" alt="AgentSmith - Run GitHub Actions on your own hardware. $0 per minute. | Product Hunt" width="250" height="54">
+    </picture>
+  </a>
+</p>
+
 <p align="center">Built and sponsored by <a href="https://agentgrid.sh">AgentGrid</a></p>
 
 <p align="center"><strong>Run GitHub Actions on your own hardware.</strong></p>
