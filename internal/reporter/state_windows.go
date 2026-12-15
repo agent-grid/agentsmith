@@ -62,3 +62,16 @@ func (s *store) removeCredential() error {
 	// The verified directory handle disallows delete sharing while in use.
 	return os.Remove(filepath.Join(s.path, credentialFile))
 }
+
+func (s *store) unlinkBound(name string) error { return os.Remove(filepath.Join(s.path, name)) }
+func (s *store) replaceBound() error {
+	source, err := windows.UTF16PtrFromString(filepath.Join(s.path, pendingFile))
+	if err != nil {
+		return err
+	}
+	target, err := windows.UTF16PtrFromString(filepath.Join(s.path, deliveryFile))
+	if err != nil {
+		return err
+	}
+	return windows.MoveFileEx(source, target, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+}

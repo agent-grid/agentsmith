@@ -150,7 +150,7 @@ func (c *cli) execute(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return c.run(ctx, cfg)
+	return c.run(ctx, cfg, store)
 }
 
 var (

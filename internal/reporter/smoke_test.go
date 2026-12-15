@@ -446,13 +446,12 @@ func TestCloudSmokeLifecycle(t *testing.T) {
 				t.Fatal("expected three advancing heartbeats")
 			}
 
-			// A new dispatcher in the same second sends a duplicate. The
-			// peer returns 409. Recovery requires resampling after backoff.
+			// A fresh process in the same second must wait locally for a new sample.
 			out, err := h.execute(2, "run")
 			retry := h.snapshot()
-			if err != nil || retry.conflicts != 1 || retry.accepted != 4 || !retry.lastSeen.After(first.lastSeen) ||
+			if err != nil || retry.conflicts != 0 || retry.attempts != first.attempts+1 || retry.accepted != 4 || !retry.lastSeen.After(first.lastSeen) ||
 				!strings.Contains(out, "paused") || !strings.Contains(out, "resumed") {
-				t.Fatal("failed to recover from a replayed heartbeat")
+				t.Fatal("failed to prevent a replay after restart")
 			}
 
 			// Change the reading during the gap to catch a queued or cached

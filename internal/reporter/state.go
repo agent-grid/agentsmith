@@ -125,14 +125,16 @@ func (s *store) save(cfg config) error {
 func (s *store) forget() error {
 	// Also allow forgetting a damaged file after an interrupted write.
 	f, err := s.open(credentialFile)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
+	if err == nil {
+		if f.Close() != nil || s.removeCredential() != nil {
+			return errState
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return errState
 	}
-	if f.Close() != nil || s.removeCredential() != nil {
-		return errState
+	// Never forget a live pairing's delivery bound before its credential.
+	if err := s.discardBound(pendingFile); err != nil {
+		return err
 	}
-	return nil
+	return s.discardBound(deliveryFile)
 }

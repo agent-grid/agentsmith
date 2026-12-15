@@ -89,3 +89,12 @@ func (s *store) create(name string) (*os.File, error) {
 func (s *store) removeCredential() error {
 	return unix.Unlinkat(int(s.dir.Fd()), credentialFile, 0)
 }
+
+func (s *store) unlinkBound(name string) error { return unix.Unlinkat(int(s.dir.Fd()), name, 0) }
+func (s *store) replaceBound() error {
+	fd := int(s.dir.Fd())
+	if err := unix.Renameat(fd, pendingFile, fd, deliveryFile); err != nil {
+		return err
+	}
+	return s.dir.Sync()
+}

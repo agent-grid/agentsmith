@@ -32,7 +32,7 @@ func TestReporterRefusesRedirects(t *testing.T) {
 	c.client = server.Client()
 	cfg := pairedConfig()
 	cfg.Origin = server.URL
-	if err := c.run(t.Context(), cfg); !errors.Is(err, errProtocol) || calls.Load() != 1 {
+	if err := c.run(t.Context(), cfg, testDeliveryStore(t, c)); !errors.Is(err, errProtocol) || calls.Load() != 1 {
 		t.Fatal("redirect not refused")
 	}
 }
@@ -48,7 +48,7 @@ func TestReporterRejectsInstructions(t *testing.T) {
 		c.client.Transport = reportTransport(func(r *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(data))}, nil
 		})
-		if err := c.run(t.Context(), pairedConfig()); !errors.Is(err, errProtocol) || strings.Contains(err.Error()+out.String(), data) {
+		if err := c.run(t.Context(), pairedConfig(), testDeliveryStore(t, c)); !errors.Is(err, errProtocol) || strings.Contains(err.Error()+out.String(), data) {
 			t.Fatal("unsafe reply handling")
 		}
 	}
@@ -86,7 +86,7 @@ func TestReporterBackoff(t *testing.T) {
 			return reportResponse(403, nil)
 		}
 	})
-	if err := c.run(t.Context(), pairedConfig()); !errors.Is(err, errRevoked) || len(delays) != 6 {
+	if err := c.run(t.Context(), pairedConfig(), testDeliveryStore(t, c)); !errors.Is(err, errRevoked) || len(delays) != 6 {
 		t.Fatal("wrong termination")
 	}
 	for i, base := range []time.Duration{2 * interval, 4 * interval, maxDelay, 16 * interval, interval, 2 * interval} {
@@ -118,7 +118,7 @@ func TestReporterClockRollback(t *testing.T) {
 		}
 		return nil
 	}
-	if err := c.run(t.Context(), pairedConfig()); err != nil || calls != 1 {
+	if err := c.run(t.Context(), pairedConfig(), testDeliveryStore(t, c)); err != nil || calls != 1 {
 		t.Fatal("repeated timestamp sent")
 	}
 }
@@ -170,7 +170,7 @@ func TestReporterClockCorrection(t *testing.T) {
 			if tc.rejected {
 				want = []int64{0, 3600, 15, 3615}
 			}
-			if err := c.run(t.Context(), pairedConfig()); err != nil || !slices.Equal(sent, want) {
+			if err := c.run(t.Context(), pairedConfig(), testDeliveryStore(t, c)); err != nil || !slices.Equal(sent, want) {
 				t.Fatalf("sent offsets %v, want %v", sent, want)
 			}
 		})
