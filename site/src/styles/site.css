@@ -177,3 +177,8 @@ nav.sidebar a[aria-current='page']:focus {
 .landing-actions { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; }
 /* The splash hero leaves a tall gap above the actions that follow it. */
 .hero { padding-bottom: 1rem; }
+
+/* The announcement banner (Starlight's `banner` frontmatter). Neutral, per
+   the brand kit: the accent is for links and focus only, never a fill. */
+.sl-banner { background: var(--as-sunken); color: var(--as-text); border-bottom: 1px solid var(--as-border); }
+.sl-banner a { color: var(--as-accent); }
