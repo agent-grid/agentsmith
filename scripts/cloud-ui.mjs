@@ -880,6 +880,92 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await layout('team');
   });
 
+  await test('github-filters', async () => {
+    const selector = '[aria-label=Repository]';
+    const selected = 'document.querySelector("[aria-label=Repository]").value';
+    const resetFilter = async () => {
+      await check(selected + ' === ""');
+      await check('!document.querySelector("[aria-label=Repository]").textContent.includes(' + q(repo) + ')');
+    };
+    state.github.repos[1].enabled = true;
+    const connected = state.github;
+    await page('jobs', shared);
+    await see('Job 12');
+    await change(selector, repo);
+    await gone('Job 12');
+    // A still-visible repository survives refresh, even with a changed job list.
+    connected.jobs[0].id = 30;
+    await click('Refresh');
+    await see('Job 30');
+    await check(selected + ' === ' + q(repo));
+    for (const next of [
+      { ...connected, repos: connected.repos.slice(1), jobs: connected.jobs.slice(2) },
+      { connected: false, error: 'permission_denied', stale: true, repos: [], jobs: [] },
+      // A disconnected response must not expose even a leftover job list.
+      { ...connected, connected: false },
+    ]) {
+      state.github = next;
+      await click('Refresh');
+      await gone('Job 30');
+      await resetFilter();
+      if (next.connected) await see('Job 12');
+      else await see('GitHub disconnected');
+      // Restoring access must not reactivate a previously cleared selection.
+      state.github = connected;
+      await click('Refresh');
+      await see('Job 30');
+      await see('Job 12');
+      await check(selected + ' === ""');
+      await change(selector, repo);
+      await gone('Job 12');
+    }
+  });
+
+  await test('github-viewer', async () => {
+    state.github.jobs = [];
+    for (const item of state.github.repos) item.enabled = false;
+    await page('github', shared);
+    await see('your own GitHub account');
+    await check(found('No available repositories'));
+    await gone(repo);
+    await gone('acme/api');
+    await gone('Save repositories');
+    await click('Disconnect GitHub');
+    await see('Other members keep their connections.');
+    await check(found('Workspace job history is preserved.'));
+    await action('Cancel');
+    assert.deepEqual(state.calls, []);
+  });
+
+  await test('github-history', async () => {
+    state.github.repos[1].enabled = true;
+    await click('GitHub');
+    await see('Save repositories');
+    await evaluate('document.querySelector(".choice input").click()');
+    await click('Save repositories');
+    await see('Stop tracking?');
+    await check(found('permanently deletes its job history for everyone in this workspace'));
+    await check('document.querySelector("dialog").innerText.includes(' + q(repo) + ')');
+    await action('Cancel');
+    await evaluate('document.querySelectorAll(".choice input")[1].click()');
+    await click('Save repositories');
+    await see('Stop tracking 2 repositories?');
+    await check(found('permanently deletes their job history for everyone in this workspace'));
+    await action('Cancel');
+    await click('Disconnect GitHub');
+    await see('Disconnect GitHub?');
+    await check(found('permanently deletes all GitHub job history in this workspace'));
+    await action('Cancel');
+    await click('Devices');
+    await click('build-1');
+    await click('Revoke device');
+    await see('Revoke device?');
+    await check(found('permanently deletes its resource history'));
+    await check(found('Local runners will keep working.'));
+    await action('Cancel');
+    assert.deepEqual(state.calls, []);
+  });
+
   await test('github', async () => {
     await click('GitHub');
     await see('Save repositories');
