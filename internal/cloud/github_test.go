@@ -35,6 +35,7 @@ type ghFixture struct {
 	admin, org, viewerAccess, saml, overprivileged, all, throttle, failPage bool
 	status                                                                  string
 	refreshLost, refreshUsed                                                bool
+	hideRepo                                                                bool
 	proofStatus                                                             int
 	onProof                                                                 func()
 	exchanges, refreshes, calls, jobCalls                                   int
@@ -178,7 +179,7 @@ func (f *ghFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 			next()
 			break
 		}
-		if viewer && !f.viewerAccess {
+		if f.hideRepo || viewer && !f.viewerAccess {
 			break
 		}
 		id := 11
@@ -331,7 +332,8 @@ func (f *ghFixture) get(member string) ghView {
 }
 
 func (f *ghFixture) selectRepo() {
-	f.request(f.owner, "POST", "/repos", `{"ids":[7]}`, 200)
+	f.t.Helper()
+	f.request(f.owner, "POST", "/repos", ghSelectionBody(f.selectionVersion(f.owner), 7), 200)
 }
 
 func (f *ghFixture) poll() {
@@ -403,7 +405,7 @@ func TestCloudGitHubGrantsRefreshAndViewer(t *testing.T) {
 	f := newGHFixture(t)
 	ctx := t.Context()
 	f.connect(f.owner, "/connect/github/setup", "connected")
-	f.request(f.owner, "POST", "/repos", `{"ids":[8]}`, 400)
+	f.request(f.owner, "POST", "/repos", ghSelectionBody(f.selectionVersion(f.owner), 8), 400)
 	f.selectRepo()
 	f.poll()
 	if v := f.get(f.viewer); v.Connected || len(v.Jobs)+len(v.Repos) != 0 {
@@ -437,7 +439,7 @@ func TestCloudGitHubGrantsRefreshAndViewer(t *testing.T) {
 	// A local proof failure only hides the history. Explicit owner
 	// disconnection must still remove it without relying on that proof.
 	f.exec("UPDATE sessions SET authenticated_at=?", f.now.Unix())
-	f.request(f.owner, "DELETE", "", "{}", 200)
+	f.request(f.owner, "DELETE", "", ghDisconnectBody(f.selectionVersion(f.owner)), 200)
 	f.empty()
 }
 
@@ -481,7 +483,7 @@ func TestCloudGitHubJobsAndThrottle(t *testing.T) {
 	if v = f.get(f.owner); v.Stale || v.Jobs[0].Completed-v.Jobs[0].Started != 120 || v.Jobs[0].Conclusion != "success" {
 		t.Fatal("completed timing")
 	}
-	f.request(f.owner, "DELETE", "", "{}", 200)
+	f.request(f.owner, "DELETE", "", ghDisconnectBody(v.SelectionVersion), 200)
 	f.empty()
 	if f.get(f.owner).Connected {
 		t.Fatal("still connected")
@@ -599,7 +601,7 @@ func TestCloudGitHubMembershipAndExport(t *testing.T) {
 	if f.get(f.viewer).Connected {
 		t.Fatal("grant survived membership removal")
 	}
-	f.request(f.owner, "POST", "/repos", `{"ids":[]}`, 200)
+	f.request(f.owner, "POST", "/repos", ghSelectionBody(f.selectionVersion(f.owner)), 200)
 	f.empty()
 	f.start(f.owner) // An outstanding flow must also be removed.
 	tx, err := f.s.DB.BeginTx(ctx, nil)
@@ -749,7 +751,7 @@ func TestCloudGitHubRevocationWhileStale(t *testing.T) {
 			}
 			switch action {
 			case "disconnect":
-				f.request(f.owner, "DELETE", "", "{}", 200)
+				f.request(f.owner, "DELETE", "", ghDisconnectBody(f.selectionVersion(f.owner)), 200)
 			case "revoked":
 				f.hook("github_app_authorization", action, `{"action":"revoked","sender":{"id":11}}`, false)
 			default:
