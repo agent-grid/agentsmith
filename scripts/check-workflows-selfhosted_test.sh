@@ -213,9 +213,9 @@ expect_pool() { # expect_pool ok|fail NAME LABELS [FILE]
 	expect_selector "$1" "$2" "{group: self-hosted-ci, labels: $3}" "${4:-w.yml}"
 }
 
-general_selector='{group: self-hosted-ci, labels: [agentsmith-linux, linux]}'
-light_selector='{group: self-hosted-ci, labels: [agentsmith-light]}'
-snapshot_selector='{group: self-hosted-ci, labels: [agentsmith-linux, posix, linux]}'
+general_selector='{group: agentsmith-ci-dedicated, labels: [agentsmith-linux, linux]}'
+light_selector='{group: agentsmith-ci-dedicated, labels: [agentsmith-light]}'
+snapshot_selector='{group: agentsmith-ci-dedicated, labels: [agentsmith-linux, posix, linux]}'
 expect ok ci-jobs "jobs:
   race-server-first: {runs-on: $general_selector}
   race-server-rest: {runs-on: $snapshot_selector}
@@ -226,12 +226,12 @@ for job in race-server-first race-server-third; do
 	expect ok "general-$job" "jobs: {$job: {runs-on: $general_selector}}" ci.yml
 	expect fail "other-file-$job" "jobs: {$job: {runs-on: $general_selector}}" ci.yaml
 	expect fail "light-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yml
-	expect fail "missing-linux-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [agentsmith-linux]}}}" ci.yml
+	expect fail "missing-linux-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci-dedicated, labels: [agentsmith-linux]}}}" ci.yml
 done
 expect fail general-other-shard "jobs: {race-server-extra: {runs-on: $general_selector}}" ci.yml
 expect ok general-label-case-order 'jobs:
   race-server-first:
-    runs-on: {group: self-hosted-ci, labels: [Linux, AGENTSMITH-LINUX]}' ci.yml
+    runs-on: {group: agentsmith-ci-dedicated, labels: [Linux, AGENTSMITH-LINUX]}' ci.yml
 expect fail general-missing-group 'jobs:
   race-server-first:
     runs-on: [agentsmith-linux, linux]' ci.yml
@@ -242,20 +242,21 @@ for job in test policy; do
 	expect ok "light-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yml
 	expect fail "reserved-$job" "jobs: {$job: {runs-on: $general_selector}}" ci.yml
 	expect fail "other-file-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yaml
-	expect fail "light-macos-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [agentsmith-light, macOS]}}}" ci.yml
-	expect fail "light-posix-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [agentsmith-light, linux, posix]}}}" ci.yml
+	expect fail "old-light-group-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [agentsmith-light]}}}" ci.yml
+	expect fail "light-macos-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci-dedicated, labels: [agentsmith-light, macOS]}}}" ci.yml
+	expect fail "light-posix-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci-dedicated, labels: [agentsmith-light, linux, posix]}}}" ci.yml
 done
 expect ok light-label-case 'jobs:
   test:
-    runs-on: {group: self-hosted-ci, labels: [AGENTSMITH-LIGHT]}' ci.yml
+    runs-on: {group: agentsmith-ci-dedicated, labels: [AGENTSMITH-LIGHT]}' ci.yml
 expect fail light-other-job "jobs: {build: {runs-on: $light_selector}}" ci.yml
 expect fail light-release "jobs: {race-server-rest: {runs-on: $light_selector}}" release.yml
 expect fail light-linux-only 'jobs:
   test:
-    runs-on: {group: self-hosted-ci, labels: [linux]}' ci.yml
+    runs-on: {group: agentsmith-ci-dedicated, labels: [linux]}' ci.yml
 expect fail light-duplicate-label 'jobs:
   policy:
-    runs-on: {group: self-hosted-ci, labels: [agentsmith-light, AGENTSMITH-LIGHT]}' ci.yml
+    runs-on: {group: agentsmith-ci-dedicated, labels: [agentsmith-light, AGENTSMITH-LIGHT]}' ci.yml
 expect fail light-missing-group 'jobs:
   test:
     runs-on: [agentsmith-light]' ci.yml
@@ -268,16 +269,17 @@ expect fail snapshot-light "jobs: {race-server-rest: {runs-on: $light_selector}}
 expect fail snapshot-missing-posix "jobs: {race-server-rest: {runs-on: $general_selector}}" ci.yml
 expect fail snapshot-macos 'jobs:
   race-server-rest:
-    runs-on: {group: self-hosted-ci, labels: [agentsmith-linux, posix, macOS]}' ci.yml
+    runs-on: {group: agentsmith-ci-dedicated, labels: [agentsmith-linux, posix, macOS]}' ci.yml
 expect fail snapshot-other-file "jobs: {race-server-rest: {runs-on: $snapshot_selector}}" ci.yaml
 expect fail snapshot-other-job "jobs: {race-server-first: {runs-on: $snapshot_selector}}" ci.yml
 
 # The ordinary jobs cannot fall back to the shared or legacy pools.
 for job in race-server-first race-server-rest race-server-third test policy; do
-	expect fail "old-general-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [general-ci, linux]}}}" ci.yml
-	expect fail "old-posix-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [general-ci, posix, linux]}}}" ci.yml
+	expect fail "old-general-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci-dedicated, labels: [general-ci, linux]}}}" ci.yml
+	expect fail "old-posix-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci-dedicated, labels: [general-ci, posix, linux]}}}" ci.yml
 	expect fail "legacy-$job" "jobs: {$job: {runs-on: [self-hosted, agentsmith-ci]}}" ci.yml
-	expect fail "shared-pool-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [self-hosted, linux, x64]}}}" ci.yml
+	expect fail "old-ci-group-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [agentsmith-linux, linux]}}}" ci.yml
+	expect fail "shared-pool-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci-dedicated, labels: [self-hosted, linux, x64]}}}" ci.yml
 done
 
 # The removed workflow files get no exemption: their old jobs and selectors
@@ -351,11 +353,11 @@ expect fail bench-blacksmith-elsewhere 'on: workflow_dispatch
 jobs: {a: {runs-on: blacksmith-4vcpu-ubuntu-2404}}' ci.yml
 expect fail bench-other-file 'on: workflow_dispatch
 jobs: {a: {runs-on: ubuntu-latest}}' bench-other.yml
-expect ok bench-self-hosted "on: workflow_dispatch
+expect fail retired-bench-self-hosted "on: workflow_dispatch
 jobs: {cold: {runs-on: {group: self-hosted-ci, labels: [general-ci, posix, linux]}}}" bench-self-hosted.yml
 expect fail bench-linux-reserved "on: workflow_dispatch
 jobs: {cold: {runs-on: $light_selector}}" bench-self-hosted.yml
-expect ok bench-macos 'on: workflow_dispatch
+expect fail retired-bench-macos 'on: workflow_dispatch
 jobs: {a: {runs-on: {group: self-hosted-ci, labels: [general-ci, macos, arm64]}}}' bench-self-hosted-macos.yml
 expect fail bench-macos-elsewhere 'on: workflow_dispatch
 jobs: {a: {runs-on: {group: self-hosted-ci, labels: [general-ci, macos, arm64]}}}' ci.yml

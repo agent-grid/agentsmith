@@ -10,7 +10,8 @@
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
 # Jobs may use Linux x64 in self-hosted-ci (optionally with one size) or the
-# legacy agentsmith-ci selector. In ci.yml, the three race lanes use
+# legacy agentsmith-ci selector. In ci.yml, the dedicated agentsmith-ci-dedicated
+# group is required. The three race lanes use
 # agentsmith-linux and linux. The lane with the release snapshot also requires
 # posix. The test gate and
 # policy use only the Linux-only agentsmith-light label. Labels match
@@ -21,8 +22,7 @@
 # The benchmark workflows have a separate allowlist, each that exact file and
 # its one runner only: bench-github-hosted.yml on ubuntu-latest,
 # bench-blacksmith-2vcpu.yml and bench-blacksmith-4vcpu.yml on their
-# Blacksmith label, bench-self-hosted.yml on general-ci, posix, linux, and
-# bench-self-hosted-macos.yml on self-hosted-ci with general-ci, macos, arm64. They run
+# Blacksmith label. They run
 # on workflow_dispatch only (docs/benchmarks.md, "Controlled benchmark").
 #
 # This is a cost and hygiene guard, not a security boundary: a PR can edit
@@ -49,7 +49,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 	workflow=${f##*/}
 	benchmark=false
 	case "$workflow" in
-		bench-github-hosted.yml | bench-blacksmith-2vcpu.yml | bench-blacksmith-4vcpu.yml | bench-self-hosted.yml | bench-self-hosted-macos.yml)
+		bench-*.yml | bench-*.yaml)
 			benchmark=true
 			# shellcheck disable=SC2016  # Variables belong to yq.
 			if ! events=$("$yq" -r '
@@ -90,7 +90,9 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 						and $labels[0] == "self-hosted" and $labels[1] == "agentsmith-ci")
 				))
 				or (($hosted_file | not) and ($selector | type) == "!!map"
-					and ($selector | keys | length) == 2 and $selector.group == "self-hosted-ci"
+					and ($selector | keys | length) == 2
+					and (($ci_job and $selector.group == "agentsmith-ci-dedicated")
+						or (($ci_job | not) and $selector.group == "self-hosted-ci"))
 					and (
 						($ci_go and $count == 2
 							and ($labels | any_c(. == "agentsmith-linux"))
@@ -100,14 +102,6 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 							and ($labels | any_c(. == "agentsmith-linux"))
 							and ($labels | any_c(. == "linux"))
 							and ($labels | any_c(. == "posix")))
-						or (strenv(WORKFLOW_FILE) == "bench-self-hosted-macos.yml" and $count == 3
-							and ($labels | any_c(. == "general-ci"))
-							and ($labels | any_c(. == "macos"))
-							and ($labels | any_c(. == "arm64")))
-						or (strenv(WORKFLOW_FILE) == "bench-self-hosted.yml" and $count == 3
-							and ($labels | any_c(. == "general-ci"))
-							and ($labels | any_c(. == "posix"))
-							and ($labels | any_c(. == "linux")))
 						or (($bench | not) and ($ci_job | not) and $labels[0] == "self-hosted"
 							and ($labels | any_c(. == "linux"))
 							and ($labels | any_c(. == "x64"))

@@ -1,6 +1,6 @@
 name: CI
 
-# Ordinary CI runs on our self-hosted runners in the self-hosted-ci group.
+# Ordinary CI runs on our self-hosted runners in the agentsmith-ci-dedicated group.
 # Releases, Pages and manual benchmarks have their own runner selectors.
 #
 # - race-server-first: Go checks, cross-builds, non-server race tests and the
@@ -34,7 +34,7 @@ jobs:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
-      group: self-hosted-ci
+      group: agentsmith-ci-dedicated
       labels: [agentsmith-linux, linux]
     timeout-minutes: 30
     defaults:
@@ -103,7 +103,7 @@ jobs:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
-      group: self-hosted-ci
+      group: agentsmith-ci-dedicated
       labels: [agentsmith-linux, posix, linux]
     timeout-minutes: 30
     steps:
@@ -169,7 +169,7 @@ jobs:
   race-server-third:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
-      group: self-hosted-ci
+      group: agentsmith-ci-dedicated
       labels: [agentsmith-linux, linux]
     timeout-minutes: 30
     steps:
@@ -192,7 +192,7 @@ jobs:
     needs: [race-server-first, race-server-rest, race-server-third, policy]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on:
-      group: self-hosted-ci
+      group: agentsmith-ci-dedicated
       labels: [agentsmith-light]
     timeout-minutes: 2
     steps:
@@ -213,7 +213,7 @@ jobs:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
-      group: self-hosted-ci
+      group: agentsmith-ci-dedicated
       labels: [agentsmith-light]
     timeout-minutes: 10
     steps:
