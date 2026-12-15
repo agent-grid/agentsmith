@@ -25,6 +25,12 @@ func (s *Store) ReplaceSettings(ctx context.Context, in api.Settings) error {
 		{SettingBackfillHours, in.BackfillHours},
 		{SettingMergesTarget, in.MergesPerDayTarget},
 	}
+	if in.Telegram != nil {
+		values = append(values, struct {
+			key string
+			v   any
+		}{SettingTelegram, normalizeTelegramForStore(*in.Telegram)})
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
