@@ -20,12 +20,24 @@ Run the browser pass on the reviewed revision. The ordinary repository
 workflow checks embedded assets and route boundaries. It does not run
 the Chromium scenarios.
 
+Use `--case=plan-sizes` to exercise mobile and desktop layouts in both
+themes, including hover and keyboard focus. The `errors` case holds the
+loading state for five seconds. A misspelled case must fail. All data
+and endpoint responses come from `scripts/cloud-ui-fixture.mjs`.
+
 ## What to check
 
 - Sign in through AgentGrid, verify again for a sensitive action, cancel
   and sign out. Check the separate direct login view with its own fixture.
 - Switch workspaces, open account settings and return to the same team.
   Check owner actions, viewer restrictions and removal during a request.
+- Switch accounts with an open confirmation. The old page cannot act as
+  the new account. A committed deletion with pending cleanup clears the
+  view, including when a viewer loses access during a request.
+- Check withdrawal before terminal confirmation and exercise the race
+  where the last slot disappears or the device already confirmed.
+- Clear the repository filter when access is lost. Check that reconnecting
+  never restores an unauthorized name.
 - Pair only after matching the displayed details. Exercise limit races,
   plan refresh on return, downgrade and loss of the account grant.
 - Exercise startup, populated and empty lists, queue filters, background

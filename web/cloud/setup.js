@@ -191,10 +191,10 @@ export function setupPage(ctx) {
     section('3 · Start reporting', panel(
       'After approval, confirm this workspace in the terminal. Run the following command as the same user.',
       step('run'), link('Check for a heartbeat', ctx.href('devices')))),
-    section('Troubleshooting', panel(
+    panel(h('details', {}, h('summary', {}, 'Troubleshooting'), div('stack',
       'If a code has expired or was denied, start pairing again. Check the local connection with',
       step('status'),
       'To pair again, revoke the old device in Cloud. Stop reporting and clear the local pairing before starting over.',
-      step('forget'))),
+      step('forget')))),
   ];
 }
