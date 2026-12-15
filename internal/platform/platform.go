@@ -1,6 +1,6 @@
 // Package platform holds the file and process calls that differ between
 // Unix and Windows. On darwin and linux each function is exactly the call it
-// replaced. On Windows, what Agent Smith does not support yet fails closed
+// replaced. On Windows, what AgentSmith does not support yet fails closed
 // with ErrNotOnWindows: it never falls back to a weaker check (a plain open
 // for a no-follow open, a missing owner for an owner check).
 package platform
