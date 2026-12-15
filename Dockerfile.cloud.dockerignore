@@ -6,6 +6,7 @@
 !cmd/cloud-bootstrap/*.go
 !cmd/cloud-bootstrap/internal/startup/*.go
 !internal/**/*.go
+!internal/cloud/historyview/report.html
 !docs/embed.go
 !docs/diagrams/*.svg
 !web/*.go
