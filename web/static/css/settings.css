@@ -300,3 +300,5 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 .tg-events-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 6px 12px; }
 .tg-actions { gap: 8px; flex-wrap: wrap; align-items: center; }
 .tg-actions .msg { min-height: 0; }
+.tg-setup { margin-top: 6px; }
+.tg-setup-steps { margin: 6px 0 4px; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; line-height: 1.45; }

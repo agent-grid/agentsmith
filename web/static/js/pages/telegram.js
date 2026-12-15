@@ -256,6 +256,16 @@ export function telegramCard(ctx, stOrStore) {
     }
   });
 
+  const setupGuide = h('details', { class: 'facts tg-setup', id: 'tg-setup-guide' },
+    h('summary', null, 'How to get a bot token and chat ID'),
+    h('ol', { class: 'tg-setup-steps small muted' },
+      h('li', null, 'Message ', h('code', null, '@BotFather'), ' in Telegram, run ', h('code', null, '/newbot'), ', copy the bot token, and click ', h('strong', null, 'Save token'), '.'),
+      h('li', null, 'Open your new bot in Telegram and send ', h('code', null, '/start'), ' (or add it to a group/channel).'),
+      h('li', null, 'Get your Chat ID from ', h('code', null, '@userinfobot'), ' or by checking ', h('code', null, 'getUpdates'), ' after messaging the bot (group/channel IDs are negative, e.g. ', h('code', null, '-1001234567890'), ').'),
+      h('li', null, 'Enter the Chat ID, enable notifications and/or bot commands, click ', h('strong', null, 'Save settings'), ', then ', h('strong', null, 'Send test message'), '.'),
+    ),
+  );
+
   const body = h('div', { class: 'tg-panel' },
     demo ? h('p', { class: 'small muted' }, 'Demo mode: Telegram notifications are disabled.') : null,
     h('div', { class: 'field tg-token-field' },
@@ -265,6 +275,7 @@ export function telegramCard(ctx, stOrStore) {
       ),
       h('div', { class: 'row tg-token-row' }, tokenInput, saveTokenBtn, clearTokenBtn),
       tokenMsg,
+      setupGuide,
     ),
     form,
   );
