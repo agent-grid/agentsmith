@@ -98,8 +98,8 @@ export async function browser(route, run) {
     if (result.exceptionDetails) throw Error('Browser evaluation failed');
     return result.result.value;
   }
-  async function wait(expression, description) {
-    const deadline = Date.now() + 4000;
+  async function wait(expression, description, timeout = 4000) {
+    const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
       if (await evaluate(expression)) return;
       await pause(20);

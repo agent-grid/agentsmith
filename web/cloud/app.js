@@ -86,14 +86,15 @@ async function logout(message, resumeAccount = false) {
   returnRoute();
   // A signed-out Account deep link can survive login. The new session must
   // resolve the workspace and role again. Never resume on denial or sign-out.
-  if (resumeAccount && /^#\/[a-f0-9]{32}\/account$/.test(location.hash)) remember();
+  const pending = resumeAccount && /^#\/[a-f0-9]{32}\/account$/.test(location.hash) ? location.hash : null;
+  if (pending) remember();
   history.replaceState(null, '', '/');
   document.title = name;
   const mode = await authMode(ctx.controller.signal);
   if (!ctx.active()) return;
   app.replaceChildren(mode ?
     login(brand(), mode, message, () => openPage('Recovered. Check your sign-in methods.', returnRoute() || '#/account')) :
-    authUnavailable(brand(), () => openPage(null, null, message)));
+    authUnavailable(brand(), () => openPage(null, pending, message)));
   app.querySelector('h1').focus();
 }
 
@@ -145,7 +146,7 @@ function shell(ctx) {
 }
 
 async function load(ctx) {
-  const get = suffix => api(ctx.path + '/' + suffix, 'GET', {}, ctx.controller.signal);
+  const get = suffix => api(ctx.path + '/' + suffix, 'GET', {}, ctx.controller.signal, ctx.account.id);
   switch (ctx.page) {
     case 'account': return () => accountPage(ctx);
     case 'setup': return () => setupPage(ctx);
@@ -184,8 +185,12 @@ function render(ctx) {
   ctx.content.replaceChildren(...nodes);
   if (readings) ctx.content.querySelector('details')?.setAttribute('open', '');
   if (focus?.matches('select') && !focus.isConnected) {
+    const label = focus.getAttribute('aria-label');
     for (const select of ctx.content.querySelectorAll('select')) {
-      if (select.ariaLabel === focus.ariaLabel) select.focus({ preventScroll: true });
+      if (label && select.getAttribute('aria-label') === label) {
+        select.focus({ preventScroll: true });
+        break;
+      }
     }
   }
 }
@@ -201,8 +206,8 @@ function scheduleExpiry(account) {
 // Workspace endpoints deliberately use 403/404 for some lost sessions.
 // Check the account separately so a revoked session returns to login and
 // a removed membership cannot leave a previous workspace on screen.
-async function checkSession(ctx) {
-  if (!ctx?.account || ctx.busy) return;
+async function checkSession(ctx, afterDenial = false) {
+  if (!ctx?.account || (ctx.busy && !afterDenial)) return;
   try {
     const account = await api('account', 'GET', {}, ctx.controller.signal);
     if (!ctx.active()) return;
@@ -218,12 +223,14 @@ async function checkSession(ctx) {
       if (ctx.page === 'account' && ctx.view) ctx.redraw();
     }
     if (ctx.ws) {
-      const list = await api('workspaces', 'GET', {}, ctx.controller.signal);
+      const list = await api('workspaces', 'GET', {}, ctx.controller.signal, ctx.account.id);
       const ws = list.workspaces?.find(item => item.id === ctx.ws.id);
       if (ctx.active() && ws?.role !== ctx.ws.role) openPage('Workspace access changed.', '#/workspaces');
     }
   } catch (error) {
-    if (ctx.active() && sessionEnded(error)) logout('Your session ended. Sign in again.');
+    if (!ctx.active()) return;
+    if (sessionEnded(error)) return logout('Your session ended. Sign in again.');
+    if (afterDenial) return openPage('Check your workspace access.', '#/workspaces');
   }
 }
 
@@ -235,10 +242,15 @@ async function refresh(ctx, automatic = false) {
   if (ctx.view && live) ctx.readPlan?.();
   ctx.refreshButton.disabled = true;
   ctx.updated.setAttribute('aria-live', automatic ? 'off' : 'polite');
+  const previous = ctx.updated.textContent;
   if (!automatic) ctx.updated.textContent = 'Loading…';
   try {
     const view = await load(ctx);
-    if (!ctx.active() || ctx.busy) return;
+    if (!ctx.active()) return;
+    if (ctx.busy || (automatic && paused(ctx))) {
+      ctx.updated.textContent = previous;
+      return;
+    }
     ctx.view = view;
     ctx.asOf = now();
     ctx.stamp = new Date(ctx.asOf * 1000).toLocaleString();
@@ -246,8 +258,12 @@ async function refresh(ctx, automatic = false) {
     render(ctx);
     ctx.updated.textContent = 'Updated ' + ctx.stamp;
   } catch (error) {
-    if (!ctx.active() || ctx.busy) return;
+    if (!ctx.active()) return;
     if (sessionEnded(error)) return logout('Your session ended. Sign in again.');
+    if (ctx.busy) {
+      ctx.updated.textContent = previous;
+      return;
+    }
     if (!automatic || [403, 404].includes(error.status)) {
       ctx.content.replaceChildren();
       ctx.view = null;
@@ -264,12 +280,16 @@ async function refresh(ctx, automatic = false) {
 
 // GitHub reads can revalidate permissions upstream. Do not poll in background
 // tabs or replace a focused link or dialog. render restores a focused filter.
+function paused(ctx) {
+  const focus = document.activeElement;
+  return document.hidden || ctx.busy || document.querySelector('dialog[open]') ||
+    (ctx.content.contains(focus) && !focus.matches('select')) || !getSelection().isCollapsed;
+}
+
 function schedule(ctx) {
   refreshTimer = setTimeout(() => {
     if (!ctx.active()) return;
-    const focus = document.activeElement;
-    if (document.hidden || ctx.busy || document.querySelector('dialog[open]') ||
-        (ctx.content.contains(focus) && !focus.matches('select')) || !getSelection().isCollapsed) {
+    if (paused(ctx)) {
       schedule(ctx);
     } else {
       refresh(ctx, true);
@@ -296,18 +316,29 @@ async function mutate(ctx, method, path, body, done) {
   const preventClose = e => e.preventDefault();
   dialog?.addEventListener('cancel', preventClose);
   try {
-    const result = await api(path, method, body, ctx.controller.signal);
+    const result = await api(path, method, body, ctx.controller.signal, ctx.account.id);
     if (!ctx.active()) return;
     if (typeof done === 'function') done(result);
     else openPage(done);
   } catch (error) {
     if (!ctx.active()) return;
+    if (error.status === 403 && error.code === 'account_changed') return openPage('Your account changed.', '#/account');
+    if (error.status === 500 && error.code === 'cleanup_pending' && method === 'DELETE') {
+      if (path === 'account') return logout('Cloud account deleted. Storage cleanup is pending.' +
+        (ctx.authMode === 'agentgrid' ? ' Your AgentGrid account is unchanged.' : ''));
+      if (ctx.owner && path === ctx.path) return openPage('Workspace deleted. Storage cleanup is pending.', '#/workspaces');
+    }
     if (ctx.authMode && (error.code === 'reauth_required' || error.code === 'fresh_required')) {
       ctx.account.fresh = false;
       if (ctx.page === 'account') ctx.redraw();
       return reauth(ctx);
     }
     if (sessionEnded(error)) return logout('Your session ended. Sign in again.');
+    if (error.status === 403 || error.status === 404) {
+      // Object-level denials can also mean the workspace or session disappeared.
+      await checkSession(ctx, true);
+      if (!ctx.active()) return;
+    }
     if (error.status === 409 && error.code === 'device_limit' && path.includes('/pair/')) {
       closeDialog();
       ctx.limitWarning = alert('Pairing stopped at the device limit. Check your plan and start a new pairing after you have space.');
@@ -343,9 +374,10 @@ async function openPage(message, hash, callback) {
   const ctx = beginPage();
   if (hash) history.replaceState(null, '', '/' + hash);
   try {
-    const read = path => api(path, 'GET', {}, ctx.controller.signal);
+    const read = path => api(path, 'GET', {}, ctx.controller.signal, ctx.account?.id);
     const account = await read('account');
     if (!ctx.active()) return;
+    ctx.account = account;
     ctx.problem = div('problem');
     ctx.mutate = (...args) => mutate(ctx, ...args);
     ctx.signout = () => ctx.mutate('POST', 'logout', {}, () => logout(

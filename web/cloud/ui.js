@@ -136,7 +136,7 @@ const errors = {
 };
 
 export const sessionEnded = error =>
-  error.status === 401 || (error.status === 403 && error.code === 'account_denied');
+  error.status === 401 || (error.status === 403 && ['account_denied', 'account_changed'].includes(error.code));
 
 export class APIError extends Error {
   constructor(status, code, retryAfter) {
@@ -158,11 +158,15 @@ export class APIError extends Error {
   }
 }
 
-export async function api(path, method = 'GET', body = {}, signal) {
+export async function api(path, method = 'GET', body = {}, signal, expectedAccount) {
   const options = { method, signal, credentials: 'same-origin', redirect: 'error', cache: 'no-store' };
   if (method !== 'GET') {
     options.headers = { 'Content-Type': 'application/json' };
     options.body = JSON.stringify(body);
+  }
+  if (expectedAccount) {
+    options.headers ||= {};
+    options.headers['X-Cloud-Account'] = expectedAccount;
   }
   let response;
   try {

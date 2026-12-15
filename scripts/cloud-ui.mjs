@@ -81,12 +81,19 @@ async function route(method, path, body, params, headers) {
     state.loggedIn = true;
     return after('/');
   }
+  if (path.startsWith('/api/') && path !== '/api/recovery') {
+    const expected = headers['X-Cloud-Account'] || headers['x-cloud-account'];
+    if (method !== 'GET' || path !== '/api/account') assert(expected, 'missing account precondition');
+    if (expected && expected !== account.id) return error(403, 'account_changed');
+  }
   if (method !== 'GET') {
     assert.equal(headers['Content-Type'] || headers['content-type'], 'application/json');
     calls.push(method + ' ' + path);
   }
   if (path === '/api/recovery') {
-    if (body.code !== 'TEST_RECOVERY') return error(401, 'invalid_code');
+    if (state.recoveryOffline) return error(503, 'internal');
+    if (body.code !== 'TEST_RECOVERY' || state.consumed) return error(401, 'invalid_code');
+    state.consumed = true;
     state.loggedIn = true;
     return ok();
   }
@@ -102,8 +109,13 @@ async function route(method, path, body, params, headers) {
   }
   if (path === '/api/account' && method === 'GET') return ok(account);
   if (path === '/api/account' && !account.fresh) return error(403, 'reauth_required');
+  if (path === '/api/logout' && state.holdLogout) {
+    await state.holdLogout;
+    return error(503, 'internal');
+  }
   if (path === '/api/account' || path === '/api/logout') {
     state.loggedIn = false;
+    if (state.cleanup && path === '/api/account') return error(500, 'cleanup_pending');
     return ok();
   }
   if (path === '/api/recovery/codes') return ok({ codes: ['TEST_BACKUP', 'TEST_SPARE'] });
@@ -144,6 +156,7 @@ async function route(method, path, body, params, headers) {
   if (suffix === 'members/' + viewer) { members.pop(); return ok(); }
   if (!suffix || suffix === 'members/' + uid) {
     state.workspaces = workspaces.filter(w => w.id !== id);
+    if (state.cleanup && !suffix) return error(500, 'cleanup_pending');
     return ok();
   }
   if (suffix === 'export') { state.exported = true; return ok({ devices }); }
@@ -209,6 +222,11 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await check('document.documentElement.scrollWidth <= innerWidth');
     await check('[...document.querySelectorAll(".badge")].every(e => e.offsetHeight < 24)');
     await check('[...document.querySelectorAll("button,nav a,.button,h1,dialog,.panel,.stat")].every(e => e.scrollWidth <= e.clientWidth + 1)');
+    // A dialog title can wrap, but the close control must stay beside it.
+    await check('[...document.querySelectorAll("dialog[open] > .item")].every(row => {' +
+      'const title = row.querySelector("h2").getBoundingClientRect();' +
+      'const close = row.querySelector("button").getBoundingClientRect();' +
+      'return close.left >= title.right && close.top < title.bottom && title.top < close.bottom; })');
     if (process.argv.includes('--capture=' + label)) console.log('PNG:' + await screenshot());
   };
   const test = async (name, run) => {
@@ -250,6 +268,7 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await see('Resource history');
     await viewport(1366);
     await layout('detail-wide');
+    await check('[...document.querySelectorAll(".stat .meter svg")].every(e => e.clientWidth === e.parentElement.clientWidth)');
     await check('[...document.querySelectorAll(".stats .stat")].every(e => !e.querySelector(".sub .mono, .sub .muted"))');
     await viewport(360);
     await change('[aria-label="History interval"]', '3600');
@@ -584,7 +603,11 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
 
   await test('plan-signin', async () => {
     state.loggedIn = false;
+    state.discovery = { status: 503, json: { error: 'TEST_UNTRUSTED' } };
     await go('/?test=signin#/' + shared + '/account');
+    await see('Sign-in options unavailable');
+    state.discovery = { json: { providers: ['agentgrid'] } };
+    await click('Retry');
     await see('Continue with AgentGrid');
     await click('Continue with AgentGrid');
     await wait('document.querySelector(".switcher .badge")', 'signed-in workspace');
@@ -725,6 +748,9 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await click('Refresh plan');
     await see('Plan unavailable');
     await gone('TEST_UNTRUSTED');
+    if (process.argv.includes('--capture=plan-unavailable')) {
+      await wait('!document.getElementById("notice").textContent', 'notice dismissal', 6500);
+    }
     await layout('plan-unavailable');
     await click('build-1');
     await click('Revoke device');
@@ -887,9 +913,12 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await evaluate('document.querySelectorAll(".choice input")[1].click()');
     await click('Save repositories');
     await see('Repository selection saved.');
+    state.github.repos.forEach(r => { r.enabled = false; });
     await page('github', shared);
     await see('your own GitHub account');
     await gone('Save repositories');
+    await check(found('No available repositories'));
+    await gone('acme/api');
     await click('Disconnect GitHub');
     await see('Other members keep their connections.');
     await action('Disconnect GitHub');
@@ -940,11 +969,11 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await see('Job history');
     await evaluate('document.querySelector("[aria-label=\'Job state\']").focus()');
     await change('[aria-label="Job state"]', 'queue');
-    await check('document.activeElement.ariaLabel === "Job state"');
+    await check('document.activeElement.getAttribute("aria-label") === "Job state"');
     state.github.jobs[0].id = 30;
     await poll();
     await check(found('Job 30'));
-    await check('document.activeElement.ariaLabel === "Job state" && document.activeElement.value === "queue"');
+    await check('document.activeElement.getAttribute("aria-label") === "Job state" && document.activeElement.value === "queue"');
     const snapshot = await evaluate('document.querySelector(".updated").innerText.replace(/^Updated /, "")');
     const values = 'document.querySelector("table tbody").innerText';
     const before = await evaluate(values);
@@ -981,7 +1010,7 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await evaluate('document.querySelector("main select").focus()');
     await poll();
     await check(found('build-2'));
-    await check('document.activeElement.ariaLabel === "History interval" && document.activeElement.value === "3600"');
+    await check('document.activeElement.getAttribute("aria-label") === "History interval" && document.activeElement.value === "3600"');
     await click('Devices');
     await see('build-2');
     await evaluate('document.querySelector("table a").focus()');
@@ -1056,6 +1085,107 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await change('dialog input', 'New team');
     await action('Create workspace');
     await see('Workspace created.');
+  });
+
+  await test('account-switch', async () => {
+    await click('Account');
+    await click('Delete account');
+    await change('dialog input', 'DELETE');
+    state.account.id = viewer;
+    await action('Delete account');
+    await see('Your account changed.');
+    await check('!document.querySelector("dialog[open]")');
+    assert(state.loggedIn && !state.calls.includes('DELETE /api/account'));
+  });
+
+  await test('mutation-denial', async () => {
+    await page('workspaces', shared);
+    await click('Leave workspace');
+    state.workspaces = [ws];
+    await action('Leave workspace');
+    await see('Workspace access changed.');
+    await gone('Viewer team');
+    await check('!document.querySelector("dialog[open]")');
+  });
+
+  await test('plan-cleanup', async () => {
+    state.cleanup = true;
+    await click('Workspaces');
+    await click('Delete workspace');
+    await change('dialog input', ws.name);
+    await action('Delete workspace');
+    await see('Workspace deleted. Storage cleanup is pending.');
+    await gone(ws.name);
+    await click('Account');
+    await click('Delete Cloud account');
+    await change('dialog input', 'DELETE');
+    await action('Delete Cloud account');
+    await see('Cloud account deleted. Storage cleanup is pending.');
+    await see('Your AgentGrid account is unchanged.');
+    await check('!document.querySelector(".shell,dialog[open]")');
+    assert(!state.loggedIn);
+  });
+
+  await test('recovery-retry', async () => {
+    await click('Sign out');
+    await click('Use a recovery code');
+    for (const attempt of ['invalid', 'offline', 'used']) {
+      state.recoveryOffline = attempt === 'offline';
+      state.consumed = attempt === 'used';
+      await change('input[type=password]', attempt === 'invalid' ? 'BAD_TEST' : 'TEST_RECOVERY');
+      await click('Recover account');
+      await wait('document.querySelector("input[type=password]").value === ""', 'clear failed code');
+      await see('Recovery failed.');
+      assert(!state.loggedIn);
+    }
+  });
+
+  await test('poll-focus', async () => {
+    await installClock();
+    await click('Devices');
+    await see('All devices');
+    let finish;
+    state.holdDevices = new Promise(resolve => { finish = resolve; });
+    try {
+      state.devices[0].alias = 'build-3';
+      await evaluate('fireTimer(true)');
+      await wait('document.querySelector("header button").disabled', 'poll started');
+      await evaluate('document.querySelector("table a").focus()');
+      finish();
+      await wait('hasTimer(true)', 'poll rescheduled');
+      await check(found('build-1'));
+      await check('document.activeElement === document.querySelector("table a")');
+      await evaluate('document.activeElement.blur()');
+      await poll();
+      await see('build-3');
+    } finally {
+      finish();
+      state.holdDevices = null;
+    }
+  });
+
+  await test('refresh-interrupted', async () => {
+    const prior = await evaluate('document.querySelector(".updated").textContent');
+    assert.match(prior, /^Updated /);
+    let finishRefresh, finishLogout;
+    state.holdDevices = new Promise(resolve => { finishRefresh = resolve; });
+    state.holdLogout = new Promise(resolve => { finishLogout = resolve; });
+    try {
+      await click('Refresh');
+      await wait('document.querySelector(".updated").textContent.startsWith("Loading")', 'manual refresh');
+      await click('Sign out');
+      await wait('document.querySelector("#app[inert]")', 'mutation in progress');
+      finishRefresh();
+      await wait('!document.querySelector("header button").disabled', 'refresh interrupted');
+      finishLogout();
+      await see('temporarily unavailable');
+      await check('document.querySelector(".updated").textContent === ' + q(prior));
+    } finally {
+      finishRefresh();
+      finishLogout();
+      state.holdDevices = null;
+      state.holdLogout = null;
+    }
   });
 
   await test('errors', async () => {

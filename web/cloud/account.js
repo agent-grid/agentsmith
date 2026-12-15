@@ -216,7 +216,7 @@ export function planPanel(ctx) {
     refresh.disabled = true;
     panel.setAttribute('aria-busy', 'true');
     try {
-      const data = await api(recheck ? 'plan/refresh' : 'plan', recheck ? 'POST' : 'GET', {}, signal);
+      const data = await api(recheck ? 'plan/refresh' : 'plan', recheck ? 'POST' : 'GET', {}, signal, ctx.account.id);
       if (ctx.active() && id === request) {
         const verified = show(data);
         if (recheck && verified) info.append(div('secondary', 'Plan refreshed.'));
