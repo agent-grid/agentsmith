@@ -13,6 +13,10 @@ export const onRequest = defineRouteMiddleware((context) => {
   if (path === base || path === `${base}/docs/self-hosted-runners-in-5-minutes`) {
     route.head.push({ tag: 'script', attrs: { type: 'module', src: `${base}/demo-video.js` } })
   }
+  // The Product Hunt launch banner on the landing page counts down (public/ph-banner.js).
+  if (path === base) {
+    route.head.push({ tag: 'script', attrs: { type: 'module', src: `${base}/ph-banner.js` } })
+  }
   // The 404 page answers any missing URL, so it has no canonical URL of its own.
   if (route.id === '404') {
     route.head = route.head.filter((e) => !(e.tag === 'link' && e.attrs?.rel === 'canonical') && e.attrs?.property !== 'og:url')

@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 const hourlyGitHubRequests = 1200
@@ -74,9 +76,35 @@ func (p *githubPause) Error() string {
 	return fmt.Sprintf("%s, resuming at %s", p.reason, p.at.UTC().Format(time.RFC3339))
 }
 
+// budgetKeyPrefix starts the state key of every budget row (budgetKey,
+// appBudgetKey).
+const budgetKeyPrefix = "github_budget/"
+
 func budgetKey(token string) string {
 	hash := sha256.Sum256([]byte(token))
-	return "github_budget/" + hex.EncodeToString(hash[:])
+	return budgetKeyPrefix + hex.EncodeToString(hash[:])
+}
+
+// retiredBudgetKey returns previous when the poller may delete that budget
+// row, and "" when the row must stay. A stored token keeps its row, because
+// its requests still read GitHub's limits (Retry-After, the secondary-limit
+// backoff, the reserve) from it: the provision token when polling just moved
+// off the same token, and the poll token kept while an app connection polls.
+// A key that is not a budget key is never deleted.
+func (s *Server) retiredBudgetKey(ctx context.Context, previous string) (string, error) {
+	if !strings.HasPrefix(previous, budgetKeyPrefix) {
+		return "", nil
+	}
+	for _, secret := range []string{store.SecretGitHubToken, store.SecretGitHubProvisionToken} {
+		token, _, err := s.Store.GetSecret(ctx, secret)
+		if err != nil {
+			return "", err
+		}
+		if token != "" && budgetKey(token) == previous {
+			return "", nil
+		}
+	}
+	return previous, nil
 }
 
 func (s *Server) readGitHubBudget(ctx context.Context, key string) (githubBudget, error) {

@@ -435,4 +435,26 @@ ALTER TABLE machines ADD COLUMN degraded_json TEXT NOT NULL DEFAULT '[]';
 	`
 ALTER TABLE api_tokens ADD COLUMN tools TEXT NOT NULL DEFAULT '[]';
 `,
+	// v21: retain the dashboard's existing rowids, but never reuse an id
+	// after cleanup. A delayed revoke must not target a later invitation.
+	`
+CREATE TABLE join_tokens_v21 (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  hash             TEXT NOT NULL UNIQUE,
+  created_at       INTEGER NOT NULL,
+  expires_at       INTEGER NOT NULL,
+  uses_left        INTEGER NOT NULL,
+  runner_spec_json TEXT NOT NULL DEFAULT '',
+  kind             TEXT NOT NULL DEFAULT 'long',
+  revoked          INTEGER NOT NULL DEFAULT 0,
+  used_by          TEXT NOT NULL DEFAULT '',
+  used_ip          TEXT NOT NULL DEFAULT '',
+  used_at          INTEGER,
+  mcp_token_id     TEXT NOT NULL DEFAULT ''
+);
+INSERT INTO join_tokens_v21 (id, hash, created_at, expires_at, uses_left, runner_spec_json, kind, revoked, used_by, used_ip, used_at)
+  SELECT rowid, hash, created_at, expires_at, uses_left, runner_spec_json, kind, revoked, used_by, used_ip, used_at FROM join_tokens;
+DROP TABLE join_tokens;
+ALTER TABLE join_tokens_v21 RENAME TO join_tokens;
+`,
 }

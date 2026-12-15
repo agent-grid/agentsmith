@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -24,8 +25,9 @@ const (
 	RebootSilence = 30 * time.Second
 	// ReadyFresh is how recent the last clean scan must be for "drained".
 	ReadyFresh = 30 * time.Second
-	// DrainStartsPerHour limits dashboard drain starts per machine.
+	// DrainStartsPerHour limits dashboard and MCP drain starts per machine.
 	DrainStartsPerHour = 6
+	MCPDrainCap        = 2
 )
 
 // Report flag bits (machines.drain_reported_flags).
@@ -73,10 +75,13 @@ const (
 var (
 	// ErrNotDrained: a revoke without force of a machine that is not drained
 	// by the one rule.
-	ErrNotDrained = errors.New("machine is not drained")
+	ErrNotDrained  = errors.New("machine is not drained")
+	ErrDrainOwner  = errors.New("drain was not started over MCP")
+	ErrDrainCap    = errors.New("fleet drain limit reached")
+	ErrLastServing = errors.New("no other serving machine in this pool")
 )
 
-// RateLimitError is a refused dashboard drain start.
+// RateLimitError is a refused dashboard or MCP drain start.
 type RateLimitError struct{ RetryAfter time.Duration }
 
 func (e *RateLimitError) Error() string {
@@ -592,7 +597,7 @@ func recordReportedStops(ctx context.Context, tx *sql.Tx, id string, now time.Ti
 // DrainActor says who writes and from where. IP is recorded for the
 // dashboard only: the socket peer, never a forwarded header.
 type DrainActor struct {
-	Actor string // ActorDashboard | ActorCLI
+	Actor string // ActorDashboard | ActorCLI | mcp:<token id>
 	IP    string
 }
 
@@ -602,7 +607,18 @@ type DrainChange struct {
 	Rev    int64
 }
 
+// The actor comes from the authenticated request. The original requester
+// stays on the machine across until changes, even after audit retention.
+func mcpTokenID(actor string) string {
+	id, ok := strings.CutPrefix(actor, "mcp:")
+	if !ok {
+		return ""
+	}
+	return id
+}
+
 type auditDetail struct {
+	TokenID string `json:"token_id,omitempty"`
 	Until   string `json:"until,omitempty"`
 	Forced  bool   `json:"forced,omitempty"`
 	State   string `json:"state,omitempty"`
@@ -618,6 +634,7 @@ type auditDetail struct {
 const ActionMachineRename = "machine_rename"
 
 func audit(ctx context.Context, tx *sql.Tx, now time.Time, actor, action, id string, detail auditDetail) error {
+	detail.TokenID = mcpTokenID(actor)
 	if actor != ActorDashboard {
 		detail.IP = ""
 	}
@@ -656,6 +673,31 @@ func liveDrainTx(ctx context.Context, tx *sql.Tx, id string) (DrainRow, error) {
 	return d, nil
 }
 
+// checkMCPDrainStart runs inside SetDrain's immediate write transaction.
+// Count other live intents, including pending and offline drains, regardless
+// of actor. A returning peer cannot cover the pool until it applies serve.
+// Exclude the target itself even when reissuing after a local override.
+func checkMCPDrainStart(ctx context.Context, tx *sql.Tx, id string, now time.Time) error {
+	var draining, peers int
+	err := tx.QueryRowContext(ctx, `SELECT
+		COUNT(CASE WHEN m.drain_desired = 'drain' THEN 1 END),
+		COUNT(CASE WHEN m.os = target.os AND m.arch = target.arch
+			AND m.drain_desired = 'serve' AND `+CurrentSQL+`
+			AND (m.drain_capable = 0 OR m.drain_rev = 0 OR m.drain_reported_rev = m.drain_rev)
+			THEN 1 END)
+		FROM machines target JOIN machines m ON m.id <> target.id
+		WHERE target.id = ? AND m.revoked_at IS NULL`, Unix(now.Add(-OnlineAfter)), id).Scan(&draining, &peers)
+	switch {
+	case err != nil:
+		return err
+	case draining >= MCPDrainCap:
+		return ErrDrainCap
+	case peers == 0:
+		return ErrLastServing
+	}
+	return nil
+}
+
 // SetDrain is PUT drain and `server drain`: it starts a drain (a new rev and
 // history row), changes until of the current one, or issues a new rev after a
 // local undrain. limit applies the dashboard's start limit, counted from the
@@ -675,10 +717,15 @@ func (s *Store) SetDrain(ctx context.Context, id, until string, by DrainActor, n
 		return DrainChange{}, err
 	}
 	overridden := d.Draining() && d.Applied() && d.Override && d.ReportedState == api.ReportServing
+	if d.Draining() && !overridden && d.Until == until {
+		return DrainChange{Rev: d.Rev}, nil
+	}
+	operate := mcpTokenID(by.Actor) != ""
+	// Changing an admin drain to reboot could indirectly undrain it.
+	if operate && d.Draining() && mcpTokenID(d.RequestedBy) == "" {
+		return DrainChange{}, ErrDrainOwner
+	}
 	if d.Draining() && !overridden {
-		if d.Until == until {
-			return DrainChange{Rev: d.Rev}, nil
-		}
 		// A change of until keeps the rev; the agent never learns it.
 		q := `UPDATE machines SET drain_until = ?, drain_until_changed_at = ? WHERE id = ?`
 		args := []any{until, Unix(now), id}
@@ -702,7 +749,12 @@ func (s *Store) SetDrain(ctx context.Context, id, until string, by DrainActor, n
 		}
 		return DrainChange{Action: ActionUntilChanged, Rev: d.Rev}, tx.Commit()
 	}
-	if limit {
+	if operate {
+		if err := checkMCPDrainStart(ctx, tx, id, now); err != nil {
+			return DrainChange{}, err
+		}
+	}
+	if limit || operate {
 		var n int
 		var oldest sql.NullInt64
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), MIN(at) FROM audit_log WHERE machine_id = ? AND action = ? AND at > ?`,
@@ -750,6 +802,9 @@ func (s *Store) Undrain(ctx context.Context, id string, by DrainActor, now time.
 	}
 	if !d.Draining() {
 		return DrainChange{Rev: d.Rev}, nil
+	}
+	if mcpTokenID(by.Actor) != "" && mcpTokenID(d.RequestedBy) == "" {
+		return DrainChange{}, ErrDrainOwner
 	}
 	rev := newRev(d.Rev, now)
 	if err := setIntent(ctx, tx, id, d, api.DesiredServe, "", rev, now); err != nil {

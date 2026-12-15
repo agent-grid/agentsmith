@@ -5,7 +5,7 @@
 //                                     rendered here for other Mermaid blocks
 //   public/images/                    docs/images files a <picture> uses
 //   public/docs/images/demo-video.jpg the guide's GitHub-relative video poster
-//   public/social-card.png, favicons  from brand/
+//   public/social-card-v2.jpg, social-card.png, favicons  from brand/
 // The docs stay the single source; GitHub and the in-app docs read them as is.
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -84,7 +84,7 @@ for (const page of PAGES) {
   writeFileSync(join(outPages, `${page.slug}.md`), out)
 }
 
-for (const file of ['social-card.png', 'favicon.svg', 'favicon.ico', 'apple-touch-icon.png']) {
+for (const file of ['social-card-v2.jpg', 'social-card.png', 'favicon.svg', 'favicon.ico', 'apple-touch-icon.png']) {
   copyFileSync(join(root, 'brand', file), join(site, 'public', file))
 }
 // The guide is served at <base>/docs/<slug>, so its GitHub-relative poster

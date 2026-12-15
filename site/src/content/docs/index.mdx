@@ -2,6 +2,9 @@
 title: Run GitHub Actions on your own hardware
 description: AgentSmith is one open-source binary that puts self-hosted GitHub Actions runners on your machines and shows them all on one dashboard. Free, MIT licensed.
 template: splash
+banner:
+  content: |
+    🚀 <a id="ph-banner" href="https://www.producthunt.com/posts/agentsmith">AgentSmith on Product Hunt →</a>
 editUrl: false
 hero:
   tagline: One open-source binary puts runners on your machines and shows them all on one dashboard. You pay for the machine, not per CI minute.
@@ -14,6 +17,8 @@ head:
 
 import { CardGrid, LinkButton, LinkCard, Steps } from '@astrojs/starlight/components'
 import demoVideo from '../../../../docs/images/demo-video.jpg'
+import overviewLight from '../../../../docs/images/landing-overview-light.webp'
+import overviewDark from '../../../../docs/images/landing-overview-dark.webp'
 
 {/* The landing page is served at <base> with no trailing slash, so every link here is absolute. */}
 export const base = import.meta.env.BASE_URL.replace(/\/$/, '')
@@ -23,6 +28,14 @@ export const base = import.meta.env.BASE_URL.replace(/\/$/, '')
   <LinkButton href={`${base}/docs/self-hosted-runners-in-5-minutes`} variant="minimal">New to runners?</LinkButton>
   <LinkButton href="https://github.com/agent-grid/agentsmith" variant="minimal" icon="external">GitHub</LinkButton>
 </div>
+
+{/* Product Hunt's own badge, for the launch. Starlight's theme classes show the dark image on the dark theme and the light one otherwise. Remove it with the banner. */}
+<p class="ph-badge">
+  <a href="https://www.producthunt.com/products/agentsmith?embed=true&utm_source=badge-featured&utm_medium=badge&utm_campaign=badge-agentsmith" aria-label="AgentSmith on Product Hunt">
+    <img class="light:sl-hidden" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1361860&theme=dark" width="250" height="54" alt="AgentSmith - Run GitHub Actions on your own hardware. $0 per minute. | Product Hunt" />
+    <img class="dark:sl-hidden" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1361860&theme=light" width="250" height="54" alt="AgentSmith - Run GitHub Actions on your own hardware. $0 per minute. | Product Hunt" />
+  </a>
+</p>
 
 <p class="demo-video">
   <a href="https://youtu.be/e0W4xRaoQG8" aria-label="▶ Watch the demo (5 min)"><img src={demoVideo.src} width="640" height="360" alt="AgentSmith demo video (YouTube)" /><span>▶ Watch the demo (5 min)</span></a>
@@ -47,6 +60,12 @@ export const base = import.meta.env.BASE_URL.replace(/\/$/, '')
 </Steps>
 
 Every step and flag: <a href={`${base}/docs/setup`}>Full setup</a>.
+
+<figure class="landing-shot">
+  <img class="dark:sl-hidden" src={overviewLight.src} width="1600" height="1169" loading="lazy" decoding="async" alt="The AgentSmith dashboard: every machine, runner and job in your fleet" />
+  <img class="light:sl-hidden" src={overviewDark.src} width="1600" height="1169" loading="lazy" decoding="async" alt="The AgentSmith dashboard: every machine, runner and job in your fleet" />
+  <figcaption>Your fleet, live: machines, runners, jobs and wait times. (Sample data.)</figcaption>
+</figure>
 
 ## 🧭&nbsp;Read next
 
