@@ -20,11 +20,23 @@ rest)  filter=-skip ;;
 	;;
 esac
 
-# Match whole top-level tests, keeping their subtests together. The manifest
-# balances race time. New tests, fuzz seeds and examples run in the complement.
-pattern=$(awk '
-	!/^Test[A-Za-z0-9_]+$/ || seen[$0]++ { print "invalid or duplicate test: " $0 > "/dev/stderr"; exit 1 }
-	{ printf "%s%s", (NR == 1 ? "^(" : "|"), $0 }
-	END { if (NR == 0) exit 1; print ")$" }
-' scripts/server-race-first-shard.txt)
-exec go test -race -timeout 25m "$filter" "$pattern" ./internal/server
+# Discover the actual race-enabled suite, including external-package tests.
+# Hash whole names to keep subtests together and avoid changing a test's
+# lane when unrelated tests are added. Use one pattern and its complement.
+listed=$(go test -race -list '^(Test|Fuzz|Example)' ./internal/server)
+names=$(printf '%s\n' "$listed" | awk '/^(Test|Fuzz|Example)[[:alnum:]_]*$/')
+pattern=
+while IFS= read -r name; do
+	[ -n "$name" ] || continue
+	checksum=$(printf '%s' "$name" | cksum)
+	if [ "$((${checksum%% *} % 2))" -eq 0 ]; then
+		pattern="${pattern:+$pattern|}$name"
+	fi
+done <<EOF
+$names
+EOF
+if [ -z "$pattern" ]; then
+	echo "could not identify the first server race shard" >&2
+	exit 1
+fi
+exec go test -race -timeout 25m "$filter" "^($pattern)$" ./internal/server
