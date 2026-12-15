@@ -427,6 +427,48 @@ await browser(route, async ({ evaluate, wait, viewport, key, hover, go, otherTab
     await check('!JSON.stringify([document.body.innerHTML, location.href, history.state, localStorage, sessionStorage]).includes("TESTPAIRCODE")');
   };
 
+  await test('pair-rejected', async () => {
+    await beginApproval();
+    await otherTab(async () => {
+      await page('setup');
+      await change('[placeholder="12 characters"]', state.pair.code);
+      await click('Look up device');
+      await action('Deny');
+      await see('Pairing denied.');
+    }, true);
+    await action('Approve device');
+    await see('Approval rejected');
+    await gone('Approve device');
+    await gone('Approval unconfirmed');
+    await gone('Withdraw approval');
+    await codeCleared();
+    assert.equal(writes('/pair/approve'), 1);
+    assert.equal(writes('/pair/deny'), 1);
+  });
+
+  await test('pair-deny-lost', async () => {
+    await beginApproval();
+    state.loseWithdrawal = true;
+    await action('Deny');
+    await see('Denial unconfirmed');
+    await gone('Approve device');
+    await gone('012345');
+    await codeCleared();
+    assert.equal(writes('/pair/approve'), 0);
+    assert.equal(writes('/pair/deny'), 1);
+    assert.equal(state.pair.status, 'denied');
+  });
+
+  await test('withdraw-lost', async () => {
+    await approvePair();
+    state.loseWithdrawal = true;
+    await unavailableWithdrawal();
+    await gone('Retry withdrawal');
+    await codeCleared();
+    assert.equal(writes('/pair/deny'), 1);
+    assert.equal(state.pair.status, 'denied');
+  });
+
   await test('pair-lost', async () => {
     state.loseApproval = true;
     await beginApproval();
@@ -932,6 +974,43 @@ await browser(route, async ({ evaluate, wait, viewport, key, hover, go, otherTab
     await see('1 of 3 devices');
     // The fixture records writes only after the account precondition passes.
     assert.equal(writes('/plan/refresh'), 0);
+  });
+
+  await test('session-tabs', async () => {
+    await click('Account');
+    await click('Delete account');
+    await change('dialog input', 'DELETE');
+    // Keep all three pages alive while the current session rotates twice.
+    const renew = async () => {
+      await page('account');
+      await click('Verify identity');
+      await click('Verify with Google');
+      await gone('Verify with Google');
+      await see('Account security');
+    };
+    await otherTab(async () => {
+      await renew();
+      await click('Revoke session');
+      await see('Revoke session?');
+      await otherTab(renew);
+      await see('Your Cloud session changed');
+      await check('!document.querySelector("dialog[open]")');
+    });
+    await see('Your Cloud session changed');
+    await check('!document.querySelector("dialog[open]")');
+    assert.equal(state.calls.length, 0);
+    await click('Overview');
+    await approvePair();
+    await otherTab(renew);
+    await see('Enter the pairing code again');
+    await codeCleared();
+    await change('[placeholder="12 characters"]', state.pair.code);
+    await click('Look up device');
+    await see('Already approved');
+    await action('Withdraw approval');
+    await see('Approval withdrawn.');
+    assert.equal(writes('/pair/approve'), 1);
+    assert.equal(writes('/pair/deny'), 1);
   });
 
   await test('login-tabs', async () => {

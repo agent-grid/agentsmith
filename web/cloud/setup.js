@@ -1,6 +1,6 @@
 import {
   h, div, actions, form, field, button, submit, copyBox, dialog, muted, mono, select,
-  panel, row, section, alert, link,
+  panel, row, section, alert, link, uncertain,
 } from './ui.js';
 
 const guide = 'https://github.com/agent-grid/agentsmith/blob/main/docs/cloud-install.md';
@@ -91,16 +91,22 @@ function review(ctx, code, result) {
   }
   ctx.updateReview = update;
   update();
-  const deny = () => ctx.fresh(() => ctx.mutate('POST', ctx.path + '/pair/deny', { code }, 'Pairing denied.'));
+  const deny = () => ctx.fresh(async () => {
+    const error = await ctx.mutate('POST', ctx.path + '/pair/deny', { code }, 'Pairing denied.');
+    if (!error || !ctx.active() || !dlg.open) return;
+    dialog(uncertain(error) ? 'Denial unconfirmed' : 'Denial rejected',
+      'Stop pairing in the terminal. Enter the code again to check its status. If pairing finished, revoke the device in Devices.');
+  });
   const dlg = dialog('Check the match', row(alias, [os, ' · ', arch, ' · ', mode]),
     div('match', mono(match)), 'Compare all six digits with the terminal on the device you are adding.',
     form(() => {
       if (check.checked && ctx.canPair) ctx.fresh(async () => {
-        await ctx.mutate('POST', ctx.path + '/pair/approve', { code, match },
+        const error = await ctx.mutate('POST', ctx.path + '/pair/approve', { code, match },
           () => approval(ctx, code, result, 'new'));
-        // A lost response may hide a committed approval. Never leave a
-        // replay button behind. Respect a new verification or limit dialog.
-        if (ctx.active() && dlg.open) approval(ctx, code, result, 'uncertain');
+        if (!error || !ctx.active() || !dlg.open) return;
+        if (uncertain(error)) return approval(ctx, code, result, 'uncertain');
+        dialog('Approval rejected', 'Cloud rejected this request. Do not confirm in the terminal. ' +
+          'Enter the code again to check for another approval or start a new pairing.');
       });
     }, h('label', { class: 'choice' }, check, 'The digits match and I started this request.'),
     hint, actions(button('Deny', deny, 'danger'), approve)));
@@ -112,16 +118,26 @@ function review(ctx, code, result) {
 function approval(ctx, code, { alias, os, arch, mode }, state) {
   // Only this dialog holds the code. Cloud cannot observe the terminal's result here.
   let dlg;
-  const controls = label => actions(button(label, withdraw, 'danger'),
+  const controls = label => actions(label && button(label, withdraw, 'danger'),
     button('View devices', () => ctx.reload(null, ctx.href('devices')), 'primary'));
   const withdraw = () => ctx.fresh(async () => {
-    await ctx.mutate('POST', ctx.path + '/pair/deny', { code }, 'Approval withdrawn.');
-    // Success navigates away. A failed request can race confirmation or expiry.
-    if (!ctx.active() || !dlg.open) return;
+    const error = await ctx.mutate('POST', ctx.path + '/pair/deny', { code }, 'Approval withdrawn.');
+    if (!error || !ctx.active() || !dlg.open) return;
+    // Inspect this already bound code only. Never resend a decision. A
+    // matching live approval is required before offering another withdrawal.
+    let approved = false;
+    if (uncertain(error)) {
+      await ctx.mutate('POST', ctx.path + '/pair/lookup', { code }, current => {
+        approved = current.approved === true && current.alias === alias && current.mode === mode &&
+          current.os === os && current.arch === arch;
+      });
+      if (!ctx.active() || !dlg.open) return;
+    }
     dlg = dialog('Withdrawal unconfirmed',
       'Stop pairing in the terminal. The code may have expired, another device may have taken the last slot, or this device may already be paired.',
-      h('p', {}, 'Check Devices and revoke the device if it paired. If the terminal still asks for confirmation, retry withdrawal.'),
-      controls('Retry withdrawal'));
+      h('p', {}, 'Check Devices and revoke the device if it paired. ', approved ?
+        'Cloud still shows this approval. You can retry withdrawal.' : 'Enter the code again to check its status.'),
+      controls(approved && 'Retry withdrawal'));
   });
   if (state === 'uncertain') {
     dlg = dialog('Approval unconfirmed',

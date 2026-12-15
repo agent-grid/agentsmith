@@ -292,7 +292,9 @@ async function checkSession(ctx, afterDenial = false) {
     if (!current()) return;
     if (account.id !== ctx.account.id) return openPage(accountChanged);
     const session = a => a.sessions?.find(s => s.current)?.id;
-    if (session(account) !== session(ctx.account)) return openPage('Your Cloud session changed. Review the current page.');
+    if (session(account) !== session(ctx.account)) return openPage(null, null, ctx.page === 'setup' ?
+      'Your Cloud session changed. Enter the pairing code again to check or withdraw an approval. Check Devices if pairing finished.' :
+      'Your Cloud session changed. Review the current page.');
     if (JSON.stringify(account.providers) !== JSON.stringify(ctx.account.providers)) return openPage();
     // Keep the plan panel and its in-flight return check alive. Only the
     // account content needs redrawing. Still check workspace revocation.
@@ -482,6 +484,7 @@ async function mutate(ctx, method, path, body, done) {
       ctx.readPlan?.();
       return;
     }
+    if (path.endsWith('/pair/approve') || path.endsWith('/pair/deny')) return error;
     if (path === 'workspaces' && error.status === 429) {
       where.replaceChildren(alert(workspaceRateMessage(error.retryAfter)));
     } else if (dialog && path === 'workspaces' && error.code === 'invalid_name') {

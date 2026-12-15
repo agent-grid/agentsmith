@@ -113,7 +113,10 @@ async function respond(method, path, body, params, headers) {
     }
     if (intent === 'reauth' && state.cancelVerification) return after('/?auth=cancelled');
     if (intent === 'link') account.providers.push('github');
-    if (intent === 'reauth') account.fresh = true;
+    if (intent === 'reauth') {
+      account.fresh = true;
+      account.sessions.find(s => s.current).id += '-renewed';
+    }
     state.loggedIn = true;
     return after('/');
   }
