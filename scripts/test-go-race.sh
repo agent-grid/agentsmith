@@ -12,34 +12,18 @@ other)
 	# shellcheck disable=SC2086
 	exec go test -race -timeout 25m $others
 	;;
-first) filter=-run ;;
-rest)  filter=-skip ;;
+first|rest|third) lane=$1 ;;
 *)
-	echo "usage: $0 other|first|rest" >&2
+	echo "usage: $0 other|first|rest|third" >&2
 	exit 2
 	;;
 esac
 
-# Discover the actual race-enabled suite, including external-package tests.
-# Hash whole names to keep subtests together and avoid changing a test's
-# lane when unrelated tests are added. Use one pattern and its complement.
+here=$(cd "$(dirname "$0")" && pwd)
 listed=$(go test -race -list '^(Test|Fuzz|Example)' ./internal/server)
-names=$(printf '%s\n' "$listed" | awk '/^(Test|Fuzz|Example)[[:alnum:]_]*$/')
-pattern=
-while IFS= read -r name; do
-	[ -n "$name" ] || continue
-	checksum=$(printf '%s' "$name" | cksum)
-	if [ "$((${checksum%% *} % 2))" -eq 0 ]; then
-		pattern="${pattern:+$pattern|}$name"
-	fi
-done <<EOF
-$names
-EOF
-if [ -z "$pattern" ]; then
-	echo "could not identify the first server race shard" >&2
-	exit 1
-fi
-set -- -race -timeout 25m "$filter" "^($pattern)$" ./internal/server
+pattern=$(printf '%s\n' "$listed" |
+	go run "$here/server-race-shards.go" "$here/server-race-weights.json" "$lane")
+set -- -race -timeout 25m -run "$pattern" ./internal/server
 if [ -z "${AGENTSMITH_RACE_TIMINGS:-}" ]; then
 	exec go test "$@"
 fi

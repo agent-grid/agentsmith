@@ -215,14 +215,14 @@ expect_pool() { # expect_pool ok|fail NAME LABELS [FILE]
 
 general_selector='{group: self-hosted-ci, labels: [agentsmith-linux, linux]}'
 light_selector='{group: self-hosted-ci, labels: [agentsmith-light]}'
+snapshot_selector='{group: self-hosted-ci, labels: [agentsmith-linux, posix, linux]}'
 expect ok ci-jobs "jobs:
-  go-checks: {runs-on: $general_selector}
   race-server-first: {runs-on: $general_selector}
-  race-server-rest: {runs-on: $general_selector}
+  race-server-rest: {runs-on: $snapshot_selector}
+  race-server-third: {runs-on: $general_selector}
   test: {runs-on: $light_selector}
-  policy: {runs-on: $light_selector}
-  release-snapshot: {runs-on: $light_selector}" ci.yml
-for job in go-checks race-server-first race-server-rest; do
+  policy: {runs-on: $light_selector}" ci.yml
+for job in race-server-first race-server-third; do
 	expect ok "general-$job" "jobs: {$job: {runs-on: $general_selector}}" ci.yml
 	expect fail "other-file-$job" "jobs: {$job: {runs-on: $general_selector}}" ci.yaml
 	expect fail "light-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yml
@@ -230,7 +230,7 @@ for job in go-checks race-server-first race-server-rest; do
 done
 expect fail general-other-shard "jobs: {race-server-extra: {runs-on: $general_selector}}" ci.yml
 expect ok general-label-case-order 'jobs:
-  go-checks:
+  race-server-first:
     runs-on: {group: self-hosted-ci, labels: [Linux, AGENTSMITH-LINUX]}' ci.yml
 expect fail general-missing-group 'jobs:
   race-server-first:
@@ -238,7 +238,7 @@ expect fail general-missing-group 'jobs:
 
 # The fleet assigns agentsmith-light only to Linux. Only these three jobs may
 # select it, and extra labels, including macOS and POSIX, are rejected.
-for job in test policy release-snapshot; do
+for job in test policy; do
 	expect ok "light-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yml
 	expect fail "reserved-$job" "jobs: {$job: {runs-on: $general_selector}}" ci.yml
 	expect fail "other-file-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yaml
@@ -249,7 +249,7 @@ expect ok light-label-case 'jobs:
   test:
     runs-on: {group: self-hosted-ci, labels: [AGENTSMITH-LIGHT]}' ci.yml
 expect fail light-other-job "jobs: {build: {runs-on: $light_selector}}" ci.yml
-expect fail light-release "jobs: {release-snapshot: {runs-on: $light_selector}}" release.yml
+expect fail light-release "jobs: {race-server-rest: {runs-on: $light_selector}}" release.yml
 expect fail light-linux-only 'jobs:
   test:
     runs-on: {group: self-hosted-ci, labels: [linux]}' ci.yml
@@ -263,8 +263,17 @@ expect fail light-wrong-group 'jobs:
   test:
     runs-on: {group: another-group, labels: [agentsmith-light]}' ci.yml
 
-# The six ordinary jobs cannot fall back to the shared or legacy pools.
-for job in go-checks race-server-first race-server-rest test policy release-snapshot; do
+expect ok snapshot-heavy "jobs: {race-server-rest: {runs-on: $snapshot_selector}}" ci.yml
+expect fail snapshot-light "jobs: {race-server-rest: {runs-on: $light_selector}}" ci.yml
+expect fail snapshot-missing-posix "jobs: {race-server-rest: {runs-on: $general_selector}}" ci.yml
+expect fail snapshot-macos 'jobs:
+  race-server-rest:
+    runs-on: {group: self-hosted-ci, labels: [agentsmith-linux, posix, macOS]}' ci.yml
+expect fail snapshot-other-file "jobs: {race-server-rest: {runs-on: $snapshot_selector}}" ci.yaml
+expect fail snapshot-other-job "jobs: {race-server-first: {runs-on: $snapshot_selector}}" ci.yml
+
+# The ordinary jobs cannot fall back to the shared or legacy pools.
+for job in race-server-first race-server-rest race-server-third test policy; do
 	expect fail "old-general-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [general-ci, linux]}}}" ci.yml
 	expect fail "old-posix-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [general-ci, posix, linux]}}}" ci.yml
 	expect fail "legacy-$job" "jobs: {$job: {runs-on: [self-hosted, agentsmith-ci]}}" ci.yml
