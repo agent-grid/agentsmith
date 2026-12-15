@@ -286,6 +286,7 @@ async function checkSession(ctx, afterDenial = false) {
     return;
   }
   if (!ctx.account || !ctx.workspaces) return;
+  ctx.checking = true;
   try {
     const read = path => api(path, 'GET', {}, ctx.controller.signal, ctx.account.id);
     const account = await read('account');
@@ -330,6 +331,8 @@ async function checkSession(ctx, afterDenial = false) {
     if (ctx.page === 'account') closeDialog();
     if (ctx.page === 'github') clearView(ctx);
     ctx.problem.replaceChildren(alert('Could not verify current access.', button('Retry', () => openPage())));
+  } finally {
+    if (current()) ctx.checking = false;
   }
 }
 
@@ -418,12 +421,17 @@ function reconcile(ctx, path) {
 
 async function mutate(ctx, method, path, body, done) {
   if (ctx.busy || !ctx.active()) return;
-  ctx.check++;
   const dialog = document.querySelector('dialog[open]');
   const scope = dialog || app;
   const restore = rememberFocus(scope);
   const where = dialog?.querySelector('.problem') || ctx.problem;
   where.replaceChildren();
+  if (ctx.checking) {
+    const notice = alert('Checking your Cloud session. Review the result before trying again.');
+    where.append(notice);
+    notice.scrollIntoView({ block: 'nearest' });
+    return;
+  }
   ctx.busy = true;
   scope.inert = true;
   scope.setAttribute('aria-busy', 'true');

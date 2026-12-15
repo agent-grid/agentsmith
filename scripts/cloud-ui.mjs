@@ -1033,6 +1033,31 @@ await browser(route, async ({ evaluate, wait, viewport, key, hover, go, otherTab
     assert.equal(writes('/plan/refresh'), 0);
   });
 
+  await test('session-overlap', async () => {
+    await click('Account');
+    await click('Delete account');
+    await change('dialog input', 'DELETE');
+    let held;
+    try {
+      await otherTab(async () => {
+        await page('account');
+        await click('Verify identity');
+        await click('Verify with Google');
+        await gone('Verify with Google');
+        await see('Account security');
+        held = intercept('GET', '/api/account');
+      });
+      await held.started();
+      await action('Delete account');
+      await see('Checking your Cloud session');
+    } finally {
+      held?.release();
+    }
+    await see('Your Cloud session changed');
+    await check('!document.querySelector("dialog[open]")');
+    assert.equal(writes('/api/account'), 0);
+  });
+
   await test('session-tabs', async () => {
     await click('Account');
     await click('Delete account');
