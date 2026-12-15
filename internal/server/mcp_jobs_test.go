@@ -20,14 +20,19 @@ import (
 // callTool runs one tool in process (authentication is tested elsewhere)
 // and returns the result, checking structured results against the
 // outputSchema.
-func callTool(t *testing.T, s *Server, name string, args map[string]any, grants ...string) map[string]any {
+func callTool(t *testing.T, s *Server, name string, args map[string]any) map[string]any {
+	t.Helper()
+	return callToolAs(t, s, mcp.Principal{TokenID: "tk_test"}, name, args)
+}
+
+func callToolAs(t *testing.T, s *Server, principal mcp.Principal, name string, args map[string]any) map[string]any {
 	t.Helper()
 	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
 		"params": map[string]any{"name": name, "arguments": args}})
 	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(string(b)))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
-	s.mcp.srv.Serve(w, r, mcp.Principal{TokenID: "tk_test", OperateTools: grants})
+	s.mcp.srv.Serve(w, r, principal)
 	var env struct {
 		Result map[string]any `json:"result"`
 		Error  map[string]any `json:"error"`
@@ -161,9 +166,11 @@ func TestMCPToolsOnDemo(t *testing.T) {
 	if fmt.Sprint(ids(att)) != fmt.Sprint(ids(again)) {
 		t.Fatalf("order changed: %v vs %v", ids(att), ids(again))
 	}
-	// Demo fixtures have opaque ids of their own. Use only a private copy.
-	for _, name := range []string{"drain_machine", "undrain_machine"} {
-		res := structured(t, callTool(t, s, name, map[string]any{"machine": "box-2"}, name))
+	// The fixed-clock reads use the read token's entire burst. Exercise both
+	// writes with a separate operate token and the demo's own machine id.
+	operator := mcp.Principal{TokenID: "tk_operator", OperateTools: []string{"drain_machine", "undrain_machine"}}
+	for _, name := range operator.OperateTools {
+		res := structured(t, callToolAs(t, s, operator, name, map[string]any{"machine": "box-2"}))
 		if res["changed"] != true {
 			t.Fatalf("demo %s had no effect", name)
 		}
