@@ -163,7 +163,7 @@ for lane in test policy release-snapshot; do
 done
 expect fail reusable-with-runs-on 'jobs:
   test:
-    runs-on: {group: self-hosted-ci, labels: [agentsmith-light, linux]}
+    runs-on: {group: self-hosted-ci, labels: [agentsmith-light]}
     uses: ./.github/workflows/other.yml' ci.yml
 
 # Valid YAML forms that a line-based check would miss (review of #155).
@@ -214,83 +214,54 @@ expect_pool() { # expect_pool ok|fail NAME LABELS [FILE]
 }
 
 general_selector='{group: self-hosted-ci, labels: [agentsmith-linux, linux]}'
-light_selector='{group: self-hosted-ci, labels: [agentsmith-light, linux]}'
-posix_selector='{group: self-hosted-ci, labels: [agentsmith-light, posix, linux]}'
-# ci.yml requires agentsmith-linux for the three Go lanes and agentsmith-light
-# for the three light jobs. All require linux, and policy and snapshot also
-# require posix. Labels may appear in any order or case.
+light_selector='{group: self-hosted-ci, labels: [agentsmith-light]}'
 expect ok ci-jobs "jobs:
   go-checks: {runs-on: $general_selector}
   race-server-first: {runs-on: $general_selector}
   race-server-rest: {runs-on: $general_selector}
   test: {runs-on: $light_selector}
-  policy: {runs-on: $posix_selector}
-  release-snapshot: {runs-on: $posix_selector}" ci.yml
+  policy: {runs-on: $light_selector}
+  release-snapshot: {runs-on: $light_selector}" ci.yml
 for job in go-checks race-server-first race-server-rest; do
 	expect ok "general-$job" "jobs: {$job: {runs-on: $general_selector}}" ci.yml
 	expect fail "other-file-$job" "jobs: {$job: {runs-on: $general_selector}}" ci.yaml
 	expect fail "light-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yml
-	expect fail "posix-$job" "jobs: {$job: {runs-on: $posix_selector}}" ci.yml
 	expect fail "missing-linux-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [agentsmith-linux]}}}" ci.yml
 done
 expect fail general-other-shard "jobs: {race-server-extra: {runs-on: $general_selector}}" ci.yml
-expect ok light-label-case-order 'jobs:
+expect ok general-label-case-order 'jobs:
+  go-checks:
+    runs-on: {group: self-hosted-ci, labels: [Linux, AGENTSMITH-LINUX]}' ci.yml
+expect fail general-missing-group 'jobs:
+  race-server-first:
+    runs-on: [agentsmith-linux, linux]' ci.yml
+
+# The fleet assigns agentsmith-light only to Linux. Only these three jobs may
+# select it, and extra labels, including macOS and POSIX, are rejected.
+for job in test policy release-snapshot; do
+	expect ok "light-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yml
+	expect fail "reserved-$job" "jobs: {$job: {runs-on: $general_selector}}" ci.yml
+	expect fail "other-file-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yaml
+	expect fail "light-macos-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [agentsmith-light, macOS]}}}" ci.yml
+	expect fail "light-posix-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [agentsmith-light, linux, posix]}}}" ci.yml
+done
+expect ok light-label-case 'jobs:
   test:
-    runs-on: {group: self-hosted-ci, labels: [Linux, AGENTSMITH-LIGHT]}' ci.yml
+    runs-on: {group: self-hosted-ci, labels: [AGENTSMITH-LIGHT]}' ci.yml
 expect fail light-other-job "jobs: {build: {runs-on: $light_selector}}" ci.yml
-expect fail light-policy-job "jobs: {policy: {runs-on: $light_selector}}" ci.yml
-expect fail light-other-file "jobs: {test: {runs-on: $light_selector}}" w.yml
-expect fail light-release "jobs: {test: {runs-on: $light_selector}}" release.yml
-expect fail light-without-linux 'jobs:
-  test:
-    runs-on: {group: self-hosted-ci, labels: [agentsmith-light]}' ci.yml
-expect fail light-posix-not-linux 'jobs:
-  test:
-    runs-on: {group: self-hosted-ci, labels: [agentsmith-light, posix]}' ci.yml
+expect fail light-release "jobs: {release-snapshot: {runs-on: $light_selector}}" release.yml
 expect fail light-linux-only 'jobs:
   test:
     runs-on: {group: self-hosted-ci, labels: [linux]}' ci.yml
-expect fail light-duplicate-linux 'jobs:
-  test:
-    runs-on: {group: self-hosted-ci, labels: [linux, linux]}' ci.yml
-expect fail light-extra-capability "jobs: {test: {runs-on: $posix_selector}}" ci.yml
+expect fail light-duplicate-label 'jobs:
+  policy:
+    runs-on: {group: self-hosted-ci, labels: [agentsmith-light, AGENTSMITH-LIGHT]}' ci.yml
 expect fail light-missing-group 'jobs:
   test:
-    runs-on: [agentsmith-light, linux]' ci.yml
+    runs-on: [agentsmith-light]' ci.yml
 expect fail light-wrong-group 'jobs:
   test:
-    runs-on: {group: another-group, labels: [agentsmith-light, linux]}' ci.yml
-
-expect fail gate-on-go-pool "jobs: {test: {runs-on: $general_selector}}" ci.yml
-for job in policy release-snapshot; do
-	expect fail "reserved-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [agentsmith-linux, posix, linux]}}}" ci.yml
-done
-expect ok posix-policy "jobs: {policy: {runs-on: $posix_selector}}" ci.yml
-expect ok posix-snapshot "jobs: {release-snapshot: {runs-on: $posix_selector}}" ci.yml
-expect ok posix-label-case-order 'jobs:
-  policy:
-    runs-on: {group: self-hosted-ci, labels: [LINUX, POSIX, AgentSmith-Light]}' ci.yml
-expect fail posix-other-job "jobs: {build: {runs-on: $posix_selector}}" ci.yml
-expect fail posix-other-file "jobs: {policy: {runs-on: $posix_selector}}" w.yml
-expect fail posix-release "jobs: {release-snapshot: {runs-on: $posix_selector}}" release.yml
-expect fail posix-without-linux 'jobs:
-  policy:
-    runs-on: {group: self-hosted-ci, labels: [agentsmith-light, posix]}' ci.yml
-expect fail posix-snapshot-without-linux 'jobs:
-  release-snapshot:
-    runs-on: {group: self-hosted-ci, labels: [agentsmith-light, posix]}' ci.yml
-expect fail posix-missing-general 'jobs:
-  policy:
-    runs-on: {group: self-hosted-ci, labels: [posix, linux]}' ci.yml
-expect fail posix-missing-posix 'jobs:
-  policy:
-    runs-on: {group: self-hosted-ci, labels: [agentsmith-light, linux]}' ci.yml
-expect fail posix-duplicate-label 'jobs:
-  policy:
-    runs-on: {group: self-hosted-ci, labels: [agentsmith-light, linux, linux]}' ci.yml
-expect fail posix-extra-label 'jobs:
-  release-snapshot:
-    runs-on: {group: self-hosted-ci, labels: [agentsmith-light, posix, linux, windows]}' ci.yml
+    runs-on: {group: another-group, labels: [agentsmith-light]}' ci.yml
 
 # The six ordinary jobs cannot fall back to the shared or legacy pools.
 for job in go-checks race-server-first race-server-rest test policy release-snapshot; do
@@ -303,7 +274,7 @@ done
 # The removed workflow files get no exemption: their old jobs and selectors
 # fail there like in any other file.
 for removed in ordinary-ci.yml policy.yml; do
-	expect fail "removed-$removed-policy" "jobs: {policy: {runs-on: $posix_selector}}" "$removed"
+	expect fail "removed-$removed-policy" "jobs: {policy: {runs-on: $light_selector}}" "$removed"
 	expect fail "removed-$removed-test" "jobs: {test: {runs-on: $light_selector}}" "$removed"
 done
 
@@ -374,7 +345,7 @@ jobs: {a: {runs-on: ubuntu-latest}}' bench-other.yml
 expect ok bench-self-hosted "on: workflow_dispatch
 jobs: {cold: {runs-on: {group: self-hosted-ci, labels: [general-ci, posix, linux]}}}" bench-self-hosted.yml
 expect fail bench-linux-reserved "on: workflow_dispatch
-jobs: {cold: {runs-on: $posix_selector}}" bench-self-hosted.yml
+jobs: {cold: {runs-on: $light_selector}}" bench-self-hosted.yml
 expect ok bench-macos 'on: workflow_dispatch
 jobs: {a: {runs-on: {group: self-hosted-ci, labels: [general-ci, macos, arm64]}}}' bench-self-hosted-macos.yml
 expect fail bench-macos-elsewhere 'on: workflow_dispatch
