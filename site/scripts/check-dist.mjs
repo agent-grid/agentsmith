@@ -47,6 +47,13 @@ for (const f of html) {
   const demoPage = name === '/index.html' || name === '/docs/self-hosted-runners-in-5-minutes.html'
   need(s.includes(`src="${base}/demo-video.js"`) === demoPage, 'unexpected demo player script placement')
   need(!/<iframe\b[^>]*youtube/i.test(s), 'YouTube must load only after video activation')
+  // Previous / Next under a page name the page they open by its title, never
+  // by its short sidebar label.
+  for (const [, href, label] of s.matchAll(/<a href="([^"]+)" rel="(?:prev|next)"[^>]*>[\s\S]*?<span class="link-title"[^>]*>([^<]*)<\/span>/g)) {
+    const target = join(dist, `${href.slice(base.length) || '/index'}.html`)
+    const h1 = existsSync(target) ? attr(readFileSync(target, 'utf8'), /<h1[^>]*>([^<]*)<\/h1>/) : undefined
+    need(h1 !== undefined && label === h1, `pagination link to ${href} reads "${label}", want the page title "${h1}"`)
+  }
   // The Product Hunt banner and its countdown script are on the landing page only,
   // and the banner has a text that stands without the script.
   const landingPage = name === '/index.html'
