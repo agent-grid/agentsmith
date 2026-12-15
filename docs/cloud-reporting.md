@@ -161,6 +161,11 @@ and delete only that plist.
 
 ### Windows with Task Scheduler
 
+The reporter checks the local application data directory and its ancestors
+before creating any state. Use a private account directory on a local disk.
+For offline tests, use a private temporary directory with trusted parents too.
+A shared writable ancestor can cause a safe refusal. Do not weaken its ACL.
+
 1. As the paired user, choose **Create Task**. Use the task name
    `Agent Smith Report` and the description **AgentSmith Cloud reporter**.
    Select **Run only when user is logged on**. Leave **Run with highest

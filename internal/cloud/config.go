@@ -88,7 +88,7 @@ func protectedFile(path string) ([]byte, error) {
 		return nil, errConfig
 	}
 	st, err := os.Lstat(filepath.Dir(path))
-	if err != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 {
+	if err != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 || !trustedParent(path) || !privateObject(filepath.Dir(path), st) {
 		return nil, errConfig
 	}
 	st, err = os.Lstat(path)
@@ -101,7 +101,7 @@ func protectedFile(path string) ([]byte, error) {
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !os.SameFile(info, st) || info.Mode().Perm()&0077 != 0 {
+	if err != nil || !os.SameFile(info, st) || info.Mode().Perm()&0077 != 0 || !privateObject(path, info) {
 		return nil, errConfig
 	}
 	b, err := io.ReadAll(io.LimitReader(f, 65537))

@@ -14,15 +14,17 @@ import (
 
 var archiveWorkspaceID = regexp.MustCompile("^[a-f0-9]{32}$")
 
+var sqliteFiles = [...]string{"", "-wal", "-shm", "-journal"}
+
 // Check the SQLite sidecars as well as the main file before SQLite can
 // access them. Only the service account may write in these directories.
 func checkDBFiles(path string) error {
-	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+	for _, suffix := range sqliteFiles {
 		st, err := os.Lstat(path + suffix)
 		if suffix != "" && errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if err != nil || !st.Mode().IsRegular() || runtime.GOOS != "windows" && st.Mode().Perm()&0077 != 0 {
+		if err != nil || !st.Mode().IsRegular() || !privateObject(path+suffix, st) {
 			return errSnapshot
 		}
 	}

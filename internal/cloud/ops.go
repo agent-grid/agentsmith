@@ -46,6 +46,9 @@ func lockData(dir string) (func(), error) {
 	if strings.HasPrefix(filepath.Base(dir), restorePrefix) || strings.HasPrefix(filepath.Base(dir), verifyPrefix) {
 		return nil, errDataLock
 	}
+	if !trustedParent(dir) {
+		return nil, errDataLock
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, errDataLock
 	}
@@ -55,7 +58,7 @@ func lockData(dir string) (func(), error) {
 	}
 	unlock := func() { _ = f.Close() }
 	st, err := f.Stat()
-	if err != nil || st.Mode().Perm()&0077 != 0 || platform.Lock(f, false, true) != nil {
+	if err != nil || !privateObject(dir, st) || platform.Lock(f, false, true) != nil {
 		unlock()
 		return nil, errDataLock
 	}
@@ -76,7 +79,7 @@ func lockData(dir string) (func(), error) {
 
 func opsPrivateDir(path string) bool {
 	st, err := os.Lstat(path)
-	return err == nil && st.IsDir() && st.Mode().Perm()&0077 == 0
+	return err == nil && st.IsDir() && trustedParent(path) && privateObject(path, st)
 }
 
 func opsInput(path string) (*os.File, error) {
@@ -88,7 +91,7 @@ func opsInput(path string) (*os.File, error) {
 		return nil, errOpsFile
 	}
 	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
+	if err != nil || !st.Mode().IsRegular() || !privateObject(path, st) {
 		_ = f.Close()
 		return nil, errOpsFile
 	}
@@ -245,7 +248,11 @@ func verifyBackup(in string, key []byte) error {
 	if err != nil {
 		return errOutput
 	}
-	err = unpackBackup(f, key, stage)
+	if opsPrivateDir(stage) {
+		err = unpackBackup(f, key, stage)
+	} else {
+		err = errOpsFile
+	}
 	if os.RemoveAll(stage) != nil {
 		return errors.New("cannot clean up private cloud verification files")
 	}
@@ -291,7 +298,7 @@ func restoreBackup(in, dir, current string, key []byte, budget int64) error {
 			_ = os.RemoveAll(stage)
 		}
 	}()
-	if unpackBackup(f, key, stage) != nil {
+	if !opsPrivateDir(stage) || unpackBackup(f, key, stage) != nil {
 		return errArchive
 	}
 	if reconcileBackup(stage, current) != nil {
