@@ -731,6 +731,9 @@ await browser(route, async ({ evaluate, wait, viewport, key, hover, go, otherTab
     await see('Reconnect GitHub');
     await noPrivateRows();
     await check('!document.querySelector("dialog[open],input[type=search],.choice")');
+    await viewport(360);
+    await check('new Set([...document.querySelectorAll(".attention button")].map(b => b.offsetTop)).size === 1');
+    await layout('provider-reauth');
     assert.equal(writes('/github/repos'), 1);
     state.githubFailure = null;
     await page('overview');
@@ -892,6 +895,9 @@ await browser(route, async ({ evaluate, wait, viewport, key, hover, go, otherTab
     await reconciled();
     await see('0 of 2 selected');
     await check('document.querySelector("form [type=submit]").disabled');
+    await viewport(390, 940);
+    await evaluate('document.querySelector("[aria-label=Light]").click()');
+    await layout('selection-reconciled');
     await click('Disconnect GitHub');
     lose('DELETE', '/github', { data: '{' });
     await action('Disconnect GitHub');

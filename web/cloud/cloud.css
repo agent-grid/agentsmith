@@ -138,6 +138,7 @@ nav a[aria-current] { border-color: var(--as-text); font-weight: 500; }
 .foot { margin-top: auto; display: grid; gap: 10px; justify-items: start; padding: 16px 16px 0; }
 .themes { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--as-border); border-radius: var(--as-radius); }
 .themes button { min-height: 26px; padding: 4px 7px; border: 0; border-radius: var(--as-radius-sm); }
+.themes button:focus-visible { z-index: 1; }
 main { padding: 20px 28px 48px; max-width: 1680px; min-width: 0; }
 main > .attention { margin-bottom: 12px; }
 header { gap: 12px; margin-bottom: 16px; }

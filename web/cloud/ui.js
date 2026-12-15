@@ -30,7 +30,8 @@ export const panel = (...children) => div('pad stack', children);
 export const empty = (title, detail, ...controls) =>
   div('empty', h('strong', {}, title), div('muted', detail), controls.length && controls.some(Boolean) ? actions(controls) : null);
 export const alert = (text, ...controls) =>
-  h('div', { class: 'attention', role: 'alert' }, icon('circle-alert'), div('grow', text), controls);
+  h('div', { class: 'attention', role: 'alert' }, icon('circle-alert'), div('grow', text),
+    controls.length > 1 ? actions(controls) : controls);
 export const stat = (label, value, sub) =>
   div('stat', muted(label), div('figure', value), div('sub', sub));
 export const status = (label, tone = 'offline') =>
