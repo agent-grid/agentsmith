@@ -50,6 +50,17 @@ function reset(hosted) {
   if (hosted) state.account.providers = ['agentgrid'];
   state.plan = { ...free, upgrade_url: hosted ? pricing : '' };
   state.planReads = 0;
+  state.pair = { code: 'TESTPAIRCODE', status: 'pending' };
+}
+
+// Only the terminal can confirm. Even a lost slot consumes the approval.
+function confirmPair() {
+  if (state.pair.status !== 'approved') return 'expired';
+  state.pair.status = 'consumed';
+  if (state.plan.used >= state.plan.limit) return 'device_limit';
+  state.devices.push(build);
+  state.plan.used++;
+  return 'confirmed';
 }
 
 async function route(method, path, body, params, headers) {
@@ -159,8 +170,21 @@ async function route(method, path, body, params, headers) {
     return ok({ device: selected, samples });
   }
   if (suffix.startsWith('pair/')) {
-    if (body.code !== 'TESTPAIRCODE') return error(404, 'not_found');
-    if (suffix === 'pair/lookup') return ok({ ...build, match: '012345' });
+    const pair = state.pair;
+    assert.equal(method, 'POST');
+    assert.equal(id, wid);
+    assert.equal(params.size, 0);
+    if (body.code !== pair.code || !['pending', 'approved'].includes(pair.status)) return error(404, 'not_found');
+    if (suffix === 'pair/deny') {
+      assert.deepEqual(body, { code: pair.code });
+      pair.status = 'denied';
+      return ok();
+    }
+    if (pair.status !== 'pending') return error(404, 'not_found');
+    if (suffix === 'pair/lookup') {
+      const { alias, os, arch, mode } = build;
+      return ok({ alias, os, arch, mode, match: '012345' });
+    }
     if (suffix === 'pair/approve') {
       assert(body.match === '012345');
       if (state.approvalDenied) {
@@ -168,9 +192,9 @@ async function route(method, path, body, params, headers) {
         return error(403, 'account_denied');
       }
       if (state.plan.used >= state.plan.limit) return error(409, 'device_limit');
-      devices.push(build);
+      pair.status = 'approved';
+      return ok();
     }
-    return ok();
   }
   if (suffix === 'github' && method === 'GET') return ok(github);
   if (suffix === 'github/connect') return state.allowGithub
@@ -301,12 +325,20 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await layout('match');
     await action('Deny');
     await see('Pairing denied.');
-    await change('[placeholder="12 characters"]', 'TESTPAIRCODE');
+    assert.equal(state.pair.status, 'denied');
+    state.pair = { code: 'TESTNEXTCODE', status: 'pending' };
+    await change('[placeholder="12 characters"]', state.pair.code);
     await click('Look up device');
     await see('012345');
     await evaluate('document.querySelector("dialog input").click()');
     await action('Approve device');
     await see('Confirm on the device');
+    await layout('approved');
+    assert.equal(state.devices.length, 0);
+    assert.equal(state.plan.used, 0);
+    assert.equal(confirmPair(), 'confirmed');
+    assert.equal(confirmPair(), 'expired');
+    assert.equal(state.plan.used, 1);
     await action('View devices');
     await see('All devices');
     await see('build-1');
@@ -461,6 +493,90 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await see('012345');
     await evaluate('document.querySelector("dialog input").click()');
   };
+
+  const approvePair = async () => {
+    state.devices = [laptop];
+    state.plan.used = 1;
+    await beginApproval();
+    await action('Approve device');
+    await see('Withdraw approval');
+    await check('document.querySelector(\'[placeholder="12 characters"]\').value === ""');
+    await check('!JSON.stringify([document.body.innerHTML, location.href, history.state, localStorage, sessionStorage]).includes("TESTPAIRCODE")');
+    assert.equal(state.pair.status, 'approved');
+    assert.equal(state.devices.length, 1);
+    assert.equal(state.plan.used, 1);
+  };
+
+  await test('pair-withdraw', async () => {
+    await approvePair();
+    await action('Withdraw approval');
+    await see('Approval withdrawn.');
+    await gone('Confirm on the device');
+    assert.equal(state.pair.status, 'denied');
+    assert.equal(confirmPair(), 'expired');
+    assert.equal(state.devices.length, 1);
+    assert.equal(state.plan.used, 1);
+  });
+
+  await test('pair-close', async () => {
+    await approvePair();
+    await see('Closing this dialog won’t cancel pairing');
+    await key('Escape', 27);
+    await wait('!document.querySelector("dialog")', 'approval dialog removal');
+    assert(!state.calls.some(path => path.endsWith('/pair/deny')));
+    assert.equal(confirmPair(), 'confirmed');
+  });
+
+  const unavailableWithdrawal = async () => {
+    await action('Withdraw approval');
+    await see('Withdrawal unconfirmed');
+    await see('revoke the device');
+    await gone('Approval withdrawn.');
+    await gone('type “yes”');
+  };
+
+  await test('pair-expired', async () => {
+    await approvePair();
+    state.pair.status = 'expired';
+    assert.equal(confirmPair(), 'expired');
+    await unavailableWithdrawal();
+    await see('code may have expired');
+    assert.equal(state.devices.length, 1);
+  });
+
+  await test('pair-lost-slot', async () => {
+    await approvePair();
+    state.plan.used = state.plan.limit;
+    assert.equal(confirmPair(), 'device_limit');
+    await see('free a slot and pair again');
+    await unavailableWithdrawal();
+    state.plan.used--;
+    assert.equal(confirmPair(), 'expired');
+    assert.equal(state.devices.length, 1);
+  });
+
+  await test('pair-confirmed', async () => {
+    await approvePair();
+    assert.equal(confirmPair(), 'confirmed');
+    await unavailableWithdrawal();
+    await action('View devices');
+    await see('All devices');
+    await see('build-1');
+    await gone('Pairing approved.');
+    assert.equal(state.plan.used, 2);
+  });
+
+  await test('pair-retry', async () => {
+    await viewport(320);
+    await approvePair();
+    state.fail = 'pair/deny';
+    await unavailableWithdrawal();
+    await layout('withdraw-retry');
+    state.fail = null;
+    await action('Retry withdrawal');
+    await see('Approval withdrawn.');
+    assert.equal(state.pair.status, 'denied');
+  });
 
   await test('plan-approval-denied', async () => {
     await beginApproval();
