@@ -13,7 +13,8 @@ name: CI
 # - policy: workflow policy, gitleaks and docs tests.
 # - test: the required check for classification, policy and the three heavy jobs.
 #
-# Heavy jobs use agentsmith-linux. The classifier, policy and required gate
+# Heavy jobs use agentsmith-linux. Keep Go concurrency at three on shared
+# Linux hosts. The classifier, policy and required gate
 # use agentsmith-light. Both labels are Linux-only.
 
 on:
@@ -89,6 +90,8 @@ jobs:
     runs-on:
       group: agentsmith-ci
       labels: [agentsmith-linux]
+    env:
+      GOMAXPROCS: "3"
     timeout-minutes: 30
     defaults:
       run:
@@ -117,6 +120,8 @@ jobs:
       - name: race tests outside internal/server
         env:
           CGO_ENABLED: "1"
+          # Each test binary inherits GOMAXPROCS. Run one package at a time.
+          GOFLAGS: "-p=1"
         run: sh scripts/test-go-race.sh other
       - name: build all targets
         run: |
@@ -159,6 +164,8 @@ jobs:
     runs-on:
       group: agentsmith-ci
       labels: [agentsmith-linux]
+    env:
+      GOMAXPROCS: "3"
     timeout-minutes: 30
     steps:
       - id: checkout
@@ -226,6 +233,8 @@ jobs:
     runs-on:
       group: agentsmith-ci
       labels: [agentsmith-linux]
+    env:
+      GOMAXPROCS: "3"
     timeout-minutes: 30
     steps:
       - *checkout
