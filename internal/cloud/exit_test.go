@@ -38,6 +38,15 @@ const historyEmpty = `{"version":1,"workspace":"Lab","exported_at":1700000000,"f
 func historyFiles(t *testing.T, input string) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
+	if runtime.GOOS != "windows" {
+		// TempDir's numbered child uses the process umask. Give the
+		// fixture a private directory and a physical path on macOS.
+		var err error
+		dir, err = filepath.EvalSymlinks(dir)
+		if err != nil || os.Chmod(dir, 0700) != nil {
+			t.Fatal("cannot prepare private fixture directory")
+		}
+	}
 	src := filepath.Join(dir, "export.json")
 	if err := os.WriteFile(src, []byte(input), 0600); err != nil {
 		t.Fatal(err)
@@ -195,6 +204,32 @@ func TestHistoryNoOverwrite(t *testing.T) {
 	}
 	if _, err := readHistory(srcLink); err == nil {
 		t.Fatal("followed input symlink")
+	}
+}
+
+func TestHistoryPrivatePublication(t *testing.T) {
+	src, out := historyFiles(t, historyEmpty)
+	dir := filepath.Dir(out)
+	t.Chdir(dir)
+	if os.Link(src, out) != nil {
+		t.Fatal("fixture hard link")
+	}
+	if history([]string{"--file", src, "--out", filepath.Base(out)}) == nil {
+		t.Fatal("accepted existing hard link")
+	}
+	if b, err := os.ReadFile(out); err != nil || string(b) != historyEmpty {
+		t.Fatal("modified linked export")
+	}
+	if err := history([]string{"--file", src, "--out", "new.html"}); err != nil {
+		t.Fatal("refused private relative output")
+	}
+	info, err := os.Lstat("new.html")
+	if err != nil || !info.Mode().IsRegular() || !privateObject("new.html", info) ||
+		(runtime.GOOS != "windows" && info.Mode().Perm() != 0600) {
+		t.Fatal("expected one private report with a single link")
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 3 {
+		t.Fatal("unexpected files after publication")
 	}
 }
 

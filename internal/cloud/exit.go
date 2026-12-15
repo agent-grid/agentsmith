@@ -43,13 +43,12 @@ func history(args []string) error {
 	if !decodeHistory(data, &snapshot) {
 		return errors.New("invalid or unsupported history export (expected version 1)")
 	}
-	page := historyPage{limit: historyMaxOutput - 1} // WriteSecretFile appends a newline.
+	page := historyPage{limit: historyMaxOutput - 1} // Reserve the final newline.
 	if err := historyTemplate.Execute(&page, snapshot); err != nil {
 		return errors.New("cannot render history within the 96 MiB page size limit")
 	}
-	// WriteSecretFile creates with O_EXCL and 0600 (a protected DACL
-	// on Windows), syncs and cleans up an incomplete write.
-	if err := cliutil.WriteSecretFile(*out, page.String()); err != nil {
+	path, err := filepath.Abs(*out)
+	if err != nil || !writeHistory(path, page.String()) {
 		return errors.New("cannot save history: choose a new .html file in a writable private directory")
 	}
 	return nil
