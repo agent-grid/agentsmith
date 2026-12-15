@@ -1,0 +1,11 @@
+---
+// The CI cost calculator on its own page, <base>/calculator. Not linked from
+// the landing page or the sidebar yet.
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro'
+import CostCalculator from '../components/CostCalculator.astro'
+---
+
+<StarlightPage frontmatter={{ title: 'What would your CI cost?', description: 'Compare your GitHub-hosted Actions bill with a self-hosted runner fleet sized by the Erlang C queueing formula.', tableOfContents: false, editUrl: false, pagefind: false }}>
+  <p>Put in your CI minutes to see the GitHub-hosted bill. Add your job duration and jobs per month, and the calculator works out how many self-hosted runners keep queue times within your wait targets, using the Erlang C formula, and what those machines cost.</p>
+  <CostCalculator />
+</StarlightPage>
