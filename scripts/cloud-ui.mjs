@@ -840,6 +840,20 @@ await browser(route, async ({ evaluate, wait, viewport, key, hover, go, otherTab
     assert.equal(writes('/api/account'), 2);
   });
 
+  await test('disconnect-capacity', async () => {
+    Object.assign(state.github, { connected: false, error: 'capacity', stale: true, last_sync: 0, repos: [], jobs: [] });
+    await click('GitHub');
+    await see('Disconnect GitHub');
+    await gone('GitHub disconnected');
+    await gone('Connect GitHub');
+    await see('Only disconnect is available');
+    await click('Disconnect GitHub');
+    await see('including repositories you cannot see');
+    await action('Disconnect GitHub');
+    await see('GitHub disconnected.');
+    assert.equal(writes('/github'), 1);
+  });
+
   await test('uncertain-github', async () => {
     await click('GitHub');
     await see('Save repositories');

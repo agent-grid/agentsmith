@@ -4,6 +4,7 @@ import {
 } from './ui.js';
 
 const messages = new Map([
+  ['capacity', 'Cloud is at capacity. Only disconnect is available until service resumes.'],
   ['approval_pending', 'Installation is awaiting organization approval. Reconnect after approval.'],
   ['invalid_state', 'The GitHub request expired or was already used. Connect again.'],
   ['reauth_required', 'GitHub authorization expired. Reconnect GitHub to restore repository access.'],
@@ -24,13 +25,14 @@ export function githubError(code) {
 export function syncInfo(ctx, gh) {
   if (!gh) return alert('GitHub data is unavailable.', button('Retry', ctx.refresh));
   const warning = gh.error || gh.stale;
+  const limited = gh.error === 'capacity';
   return div('stack',
     warning && alert([gh.last_sync > 0 && 'Showing the last known job states. ',
       gh.error ? githubError(gh.error) : 'GitHub sync is delayed.']),
-    div('actions', status(gh.connected ? 'GitHub connected' : 'GitHub disconnected',
+    div('actions', status(limited ? 'GitHub access limited' : gh.connected ? 'GitHub connected' : 'GitHub disconnected',
       warning ? 'warn' : gh.connected ? 'pass' : 'offline'),
     gh.connected && muted('Last sync · ', ago(gh.last_sync, ctx.asOf)),
-    ctx.page !== 'github' && link(gh.connected ? 'Repositories' : 'Connect GitHub', ctx.href('github'))),
+    ctx.page !== 'github' && link(limited ? 'GitHub settings' : gh.connected ? 'Repositories' : 'Connect GitHub', ctx.href('github'))),
     gh.jobs?.length >= 250 && muted('Counts and history cover the latest 250 visible jobs.'));
 }
 
@@ -122,7 +124,7 @@ export function githubPage(ctx, gh) {
       muted('Read-only access to Actions and repository metadata. ',
         ctx.authMode === 'agentgrid' ? 'AgentGrid sign-in grants no repository access.' :
           'This connection is separate from signing in.'),
-      actions(button(connected ? 'Reconnect GitHub' : 'Connect GitHub', () => connect(ctx), 'primary', 'plug'),
+      actions(gh.error !== 'capacity' && button(connected ? 'Reconnect GitHub' : 'Connect GitHub', () => connect(ctx), 'primary', 'plug'),
         editable && (connected || gh.error) && button('Disconnect GitHub', disconnect, 'danger')),
       !editable && (connected || gh.error) && alert('Could not verify repository selection. Refresh before changing it.',
         button('Retry', ctx.refresh)),
