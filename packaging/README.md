@@ -1,6 +1,6 @@
 # Packaging and releases
 
-Releases are built by [GoReleaser](https://goreleaser.com) from `.goreleaser.yaml` and published by `.github/workflows/release.yml` when a `v*` tag is pushed. Both jobs run on GitHub-hosted `ubuntu-latest`, a fresh VM each time; the docs website and selected manual benchmark workflows also use hosted runners. The workflow runs the tests in a read-only job; only the publishing job can write to the repository, it publishes only a tag whose commit is on `main`, and no job keeps a git credential on disk. Its actions are pinned to commit SHAs.
+Releases are built by [GoReleaser](https://goreleaser.com) from `.goreleaser.yaml`. A protected `v*` tag dispatches `release.yml` on main. Tests run on the dedicated read-only build registration. Only the separate publishing job can write to the repository.
 
 ## What a release contains
 
@@ -44,7 +44,7 @@ cp dist/agentsmith-* dist/checksums.txt dist/install.sh dist/install.ps1 ~/.agen
    ```
 
    `releases/latest` (the README's one-line install) skips pre-releases, so the first tag must be a release such as `v0.1.0`, not an `-rc`.
-3. The Release workflow runs the tests, then GoReleaser builds everything and creates the GitHub release with the artifacts above. Tags with a pre-release suffix (`v0.2.0-rc.1`) are marked as pre-releases.
+3. The protected-tag dispatcher starts Release on main. If dispatch fails, an operator can run Release on `main` with `release_tag`, the full peeled `release_commit`, and `publish` enabled. Leave `publish` disabled for a read-only test and GoReleaser snapshot validation. The Release workflow runs the tests, then GoReleaser builds everything and creates the GitHub release with the artifacts above. Tags with a pre-release suffix (`v0.2.0-rc.1`) are marked as pre-releases.
 4. Check the exact tag you cut, not "latest" (which skips pre-releases). Download it as above, verify it, and install from it on a scratch machine through a local server:
 
    ```sh

@@ -68,11 +68,11 @@ expect fail mixed-second-job 'jobs:
     runs-on: [self-hosted, agentsmith-ci]
   b:
     runs-on: ubuntu-latest'
-# The release exception matches exactly release.yml on ubuntu-latest.
-expect ok release-hosted 'jobs:
+# Reject each hosted image family even in the publisher workflows.
+expect fail release-hosted 'jobs:
   a:
     runs-on: ubuntu-latest' release.yml
-expect ok release-hosted-case 'jobs:
+expect fail release-hosted-case 'jobs:
   a:
     runs-on: Ubuntu-Latest' release.yml
 expect fail release-hosted-list 'jobs:
@@ -87,8 +87,7 @@ expect fail release-hosted-macos 'jobs:
 expect fail release-hosted-expression 'jobs:
   a:
     runs-on: ${{ inputs.os }}' release.yml
-# The Pages exception matches exactly pages.yml on ubuntu-latest.
-expect ok pages-hosted 'jobs:
+expect fail pages-hosted 'jobs:
   build:
     runs-on: ubuntu-latest
   deploy:
@@ -102,6 +101,29 @@ expect fail pages-hosted-other-image 'jobs:
 expect fail pages-hosted-macos 'jobs:
   a:
     runs-on: macos-latest' pages.yml
+for workflow in release.yml pages.yml; do
+	expect fail "windows-$workflow" 'jobs: {deploy: {runs-on: windows-latest}}' "$workflow"
+	if [ "$workflow" = release.yml ]; then
+		build=test
+		publish=release
+	else
+		build=build
+		publish=deploy
+	fi
+	expect ok "publisher-$workflow" "jobs:
+  $build: {runs-on: {group: agentsmith-release, labels: [agentsmith-release-build]}}
+  $publish: {runs-on: {group: agentsmith-release, labels: [agentsmith-release-publish]}}" "$workflow"
+	expect fail "publish-on-build-$workflow" "jobs:
+  $publish: {runs-on: {group: agentsmith-release, labels: [agentsmith-release-build]}}" "$workflow"
+	expect fail "build-on-publish-$workflow" "jobs:
+  $build: {runs-on: {group: agentsmith-release, labels: [agentsmith-release-publish]}}" "$workflow"
+	expect fail "extra-label-$workflow" "jobs:
+  $build: {runs-on: {group: agentsmith-release, labels: [agentsmith-release-build, ubuntu-latest]}}" "$workflow"
+	expect fail "no-group-$workflow" "jobs:
+  $publish: {runs-on: [agentsmith-release-publish]}" "$workflow"
+	expect fail "other-file-$workflow" "jobs:
+  $publish: {runs-on: {group: agentsmith-release, labels: [agentsmith-release-publish]}}" other.yml
+done
 # The deploy job holds the Pages token: pages.yml may not use our persistent runners.
 expect fail pages-selfhosted 'jobs:
   deploy:

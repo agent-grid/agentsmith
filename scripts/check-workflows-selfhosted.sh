@@ -1,11 +1,8 @@
 #!/bin/sh
 # check-workflows-selfhosted.sh [DIR]: enforce the runner allowlist. Ordinary
 # CI uses self-hosted runners. Release, Pages and manual benchmarks have fixed
-# selectors. release.yml (that exact file name) runs every job on the literal
-# `ubuntu-latest`, so a release never runs on a persistent runner that PR and
-# branch jobs share. pages.yml (that exact file name) does the same, so the
-# job that deploys the public docs site with a Pages token never runs on a
-# persistent runner either.
+# selectors. Publisher jobs use their own group with separate build and publish
+# registrations. No job can select a GitHub-hosted runner.
 #
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
@@ -73,7 +70,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| (if ($selector | type) == "!!map" then $selector.labels else $selector end) as $list
 		| [$list | select(type == "!!seq") | .[] | select(type == "!!str") | downcase] as $labels
 		| ($labels | length) as $count
-		| (strenv(WORKFLOW_FILE) == "release.yml" or strenv(WORKFLOW_FILE) == "pages.yml") as $hosted_file
+		| (strenv(WORKFLOW_FILE) == "release.yml" or strenv(WORKFLOW_FILE) == "pages.yml") as $publisher_file
 		| (strenv(WORKFLOW_FILE) == "ci.yml" and
 			(.key == "race-server-first" or .key == "race-server-third")) as $ci_go
 		| (strenv(BENCHMARK) == "true") as $bench
@@ -85,10 +82,10 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 			($list | type) == "!!seq" and ($list | length) == $count
 			and (
 				(($selector | type) == "!!seq" and (
-					(($hosted_file | not) and ($bench | not) and ($ci_job | not) and $count == 2
+					(($publisher_file | not) and ($bench | not) and ($ci_job | not) and $count == 2
 						and $labels[0] == "self-hosted" and $labels[1] == "agentsmith-ci")
 				))
-				or (($hosted_file | not) and ($selector | type) == "!!map"
+				or (($publisher_file | not) and ($selector | type) == "!!map"
 					and ($selector | keys | length) == 2 and $selector.group == "self-hosted-ci"
 					and (
 						($ci_go and $count == 2
@@ -114,12 +111,21 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 					)
 				))
 		) as $valid_list
-		| ($hosted_file and ($selector | type) == "!!str" and ($selector | downcase) == "ubuntu-latest") as $hosted_release
+		| (($selector | type) == "!!map" and ($selector | keys | length) == 2
+			and $selector.group == "agentsmith-release" and ($list | type) == "!!seq"
+			and ($list | length) == 1 and $count == 1 and (
+				(((strenv(WORKFLOW_FILE) == "release.yml" and .key == "test")
+					or (strenv(WORKFLOW_FILE) == "pages.yml" and .key == "build"))
+					and $labels[0] == "agentsmith-release-build")
+				or (((strenv(WORKFLOW_FILE) == "release.yml" and .key == "release")
+					or (strenv(WORKFLOW_FILE) == "pages.yml" and .key == "deploy"))
+					and $labels[0] == "agentsmith-release-publish")
+			)) as $publisher
 		| (($selector | type) == "!!str" and (
 			(strenv(WORKFLOW_FILE) == "bench-blacksmith-2vcpu.yml" and ($selector | downcase) == "blacksmith-2vcpu-ubuntu-2404")
 			or (strenv(WORKFLOW_FILE) == "bench-blacksmith-4vcpu.yml" and ($selector | downcase) == "blacksmith-4vcpu-ubuntu-2404")
-		)) as $bench_hosted
-		| select(((.value | has("uses") | not) and ($valid_list or $hosted_release or $bench_hosted)) | not)
+		)) as $blacksmith
+		| select(((.value | has("uses") | not) and ($valid_list or $publisher or $blacksmith)) | not)
 		| .key' "$f" 2>&1); then
 		echo "$f: unable to check runs-on: $jobs" >&2
 		bad=1
@@ -136,7 +142,7 @@ if [ "$found" = 0 ]; then
 	exit 2
 fi
 if [ "$bad" = 1 ]; then
-	echo "check-workflows-selfhosted: every job must run on our self-hosted runners (no ordinary GitHub-hosted minutes); only release.yml and pages.yml may use GitHub-hosted runners." >&2
+	echo "check-workflows-selfhosted: GitHub-hosted runners are forbidden."
 	exit 1
 fi
 echo "check-workflows-selfhosted: ok"

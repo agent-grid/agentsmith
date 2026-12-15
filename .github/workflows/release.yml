@@ -1,74 +1,99 @@
 name: Release
 
-# Builds and publishes a GitHub release with GoReleaser when a v* tag is
-# pushed. See packaging/README.md. Tests run in a read-only job; only the
-# publishing job can write, and no job persists a git credential.
-# On GitHub-hosted runners: each job gets a fresh VM, so nothing a PR or branch
-# job left on our persistent self-hosted runners can reach a release.
-# scripts/check-workflows-selfhosted.sh pins this workflow to ubuntu-latest.
-
+# The protected-tag dispatcher (or an operator) dispatches main with the
+# expected tag and commit. The runner's job-start guard admits only this
+# workflow on main. The test job can validate a snapshot without write access.
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Protected v* tag (leave empty to validate this main commit)
+        type: string
+      release_commit:
+        description: Expected full commit SHA for the tag
+        type: string
+      publish:
+        description: Publish a verified tag
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ inputs.release_tag || github.sha }}
+  cancel-in-progress: false
+
 jobs:
   test:
-    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: ubuntu-latest
-    # internal/server can come close to go test's 10-minute per-package
-    # default under -race on a small runner. -timeout 25m gives it room and
-    # still stops one hung package before it eats the whole 30 m job.
-    timeout-minutes: 30
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+    runs-on:
+      group: agentsmith-release
+      labels: [agentsmith-release-build]
+    # Keep the existing 25-minute per-package race-test limit.
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
           clean: true
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - &verify_ref
+        name: Verify release source
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_COMMIT: ${{ inputs.release_commit }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          if [[ "$PUBLISH" == false && -z "$RELEASE_TAG" && -z "$RELEASE_COMMIT" ]]; then
+            exit 0
+          fi
+          if [[ "$RELEASE_TAG" != v* || ! "$RELEASE_COMMIT" =~ ^[0-9a-f]{40}$ ]] ||
+             ! git check-ref-format "refs/tags/$RELEASE_TAG"; then
+            echo "Specify a v* tag and its full commit SHA." >&2
+            exit 1
+          fi
+          tagged_sha=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
+          if [[ "$tagged_sha" != "$RELEASE_COMMIT" ]] ||
+             ! git merge-base --is-ancestor "$tagged_sha" "$GITHUB_SHA"; then
+            echo "The tag must resolve to the expected commit on this run's main history." >&2
+            exit 1
+          fi
+          git checkout --detach "$tagged_sha"
+      - &setup_go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.4"
           cache: false
       - name: test
         run: go test -race -timeout 25m ./...
+      - name: Validate nonpublishing release snapshot
+        if: ${{ !inputs.publish }}
+        run: |
+          sh scripts/ci-tool.sh goreleaser "$RUNNER_TEMP/bin"
+          "$RUNNER_TEMP/bin/goreleaser" release --snapshot --clean --skip=publish
+          sh scripts/check-release.sh dist
 
   release:
-    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish }}
     needs: test
-    runs-on: ubuntu-latest
+    runs-on:
+      group: agentsmith-release
+      labels: [agentsmith-release-publish]
     timeout-minutes: 20
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-          clean: true
-      # The tagged commit must be on main, so a v* tag pushed on a branch
-      # commit by mistake does not ship binaries and install.sh to every
-      # machine that installs or upgrades. It is not the boundary against a
-      # hostile tagger: a tag push runs this file from the tagged commit,
-      # which could drop the step. The v* tag ruleset is that boundary.
-      # fetch-depth: 0 fetched every branch, so origin/main is here without
-      # credentials.
-      - name: tag is on main
-        run: |
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
-            echo "release: $GITHUB_REF_NAME is not on main; refusing to publish." >&2
-            exit 1
-          fi
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: "1.27.4"
-          cache: false
+      - *checkout
+      - *verify_ref
+      - *setup_go
       - name: goreleaser release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GORELEASER_CURRENT_TAG: ${{ inputs.release_tag }}
         run: |
           sh scripts/ci-tool.sh goreleaser "$RUNNER_TEMP/bin"
           "$RUNNER_TEMP/bin/goreleaser" release --clean

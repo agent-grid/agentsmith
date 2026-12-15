@@ -9,7 +9,7 @@
 # issue_comment, workflow_call and the rest are refused. Every job in every
 # workflow, whatever its runs-on (a label list, a runner group map, an
 # expression) and reusable workflow calls included, must carry exactly the
-# job-level guard below. Only the required ci.yml test job may use always()
+# job-level guard below, except publishers which permit trusted main events only. Only the required ci.yml test job may use always()
 # with the same fork check. GUARD lets push, workflow_dispatch and
 # schedule through, and a pull request only when its head branch is in this
 # repository. Only someone with write access can push
@@ -29,6 +29,11 @@ set -eu
 GUARD="\${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}"
 GUARD_WITH_CANCEL="\${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}"
 GUARD_WITH_ALWAYS="\${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}"
+RELEASE_TEST="\${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}"
+RELEASE_PUBLISH="\${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish }}"
+PAGES_BUILD="\${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}"
+PAGES_DEPLOY="\${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy)) }}"
+export RELEASE_TEST RELEASE_PUBLISH PAGES_BUILD PAGES_DEPLOY
 export GUARD GUARD_WITH_CANCEL GUARD_WITH_ALWAYS
 
 dir=${1:-.github/workflows}
@@ -75,9 +80,19 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 	# a reusable workflow call can land on a self-hosted runner too.
 	jobs=$(WORKFLOW_FILE="${f##*/}" "$yq" -r '
 		(.jobs // {}) | to_entries | .[]
-		| select(.value.if != strenv(GUARD) and .value.if != strenv(GUARD_WITH_CANCEL))
-		| select((strenv(WORKFLOW_FILE) == "ci.yml" and .key == "test"
-			and .value.if == strenv(GUARD_WITH_ALWAYS)) | not)
+		| strenv(WORKFLOW_FILE) as $file
+		| select((
+			($file == "release.yml" and (
+				(.key == "test" and .value.if == strenv(RELEASE_TEST))
+				or (.key == "release" and .value.if == strenv(RELEASE_PUBLISH))))
+			or ($file == "pages.yml" and (
+				(.key == "build" and .value.if == strenv(PAGES_BUILD))
+				or (.key == "deploy" and .value.if == strenv(PAGES_DEPLOY))))
+			or ($file != "release.yml" and $file != "pages.yml" and (
+				.value.if == strenv(GUARD) or .value.if == strenv(GUARD_WITH_CANCEL)
+				or ($file == "ci.yml" and .key == "test"
+					and .value.if == strenv(GUARD_WITH_ALWAYS))))
+		) | not)
 		| .key' "$f")
 	for j in $jobs; do
 		echo "$f: job $j lacks the outsider guard (see scripts/check-workflows-outsiders.sh)" >&2
