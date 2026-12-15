@@ -94,18 +94,21 @@ if ! ALWAYS_GUARD="$always_guard" "$YQ" -e '
 	.jobs.test as $job | $job.steps[0].env as $env
 	| [
 		($job.if == strenv(ALWAYS_GUARD)),
-		(($job.needs | join(" ")) == "go-checks race-server-first race-server-rest"),
+		(($job.needs | join(" ")) == "go-checks race-server-first race-server-rest race-server-third policy release-snapshot"),
 		(($job.steps | length) == 1),
 		($job.steps[0].if == "always()"),
 		($env.CHECKS == "${{ needs.go-checks.result }}"),
 		($env.FIRST == "${{ needs.race-server-first.result }}"),
-		($env.REST == "${{ needs.race-server-rest.result }}")
+		($env.REST == "${{ needs.race-server-rest.result }}"),
+		($env.THIRD == "${{ needs.race-server-third.result }}"),
+		($env.POLICY == "${{ needs.policy.result }}"),
+		($env.SNAPSHOT == "${{ needs.release-snapshot.result }}")
 	] | all
 ' "$ci" >/dev/null; then
 	echo "FAIL required test dependencies or guard"
 	fail=1
 fi
-for mapping in go-checks:other race-server-first:first race-server-rest:rest; do
+for mapping in go-checks:other race-server-first:first race-server-rest:rest race-server-third:third; do
 	job=${mapping%:*}
 	lane=${mapping#*:}
 	if ! JOB="$job" LANE="$lane" "$YQ" -e '
@@ -117,9 +120,9 @@ for mapping in go-checks:other race-server-first:first race-server-rest:rest; do
 	fi
 done
 run=$("$YQ" -r '.jobs.test.steps[0].run' "$ci")
-for lane in CHECKS FIRST REST; do
+for lane in CHECKS FIRST REST THIRD POLICY SNAPSHOT; do
 	for result in success failure skipped cancelled ''; do
-		if env CHECKS=success FIRST=success REST=success "$lane=$result" sh -ec "$run"; then got=success; else got=failure; fi
+		if env CHECKS=success FIRST=success REST=success THIRD=success POLICY=success SNAPSHOT=success "$lane=$result" sh -ec "$run"; then got=success; else got=failure; fi
 		if [ "$result" = success ]; then want=success; else want=failure; fi
 		if [ "$got" != "$want" ]; then
 			echo "FAIL required test with $lane=$result: want $want, got $got"

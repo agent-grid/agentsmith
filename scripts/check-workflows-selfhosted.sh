@@ -74,7 +74,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| ($labels | length) as $count
 		| (strenv(WORKFLOW_FILE) == "release.yml" or strenv(WORKFLOW_FILE) == "pages.yml") as $hosted_file
 		| (strenv(WORKFLOW_FILE) == "ci.yml" and
-			(.key == "go-checks" or .key == "race-server-first" or .key == "race-server-rest")) as $ci_go
+			(.key == "go-checks" or .key == "race-server-first" or .key == "race-server-rest" or .key == "race-server-third")) as $ci_go
 		| (strenv(BENCHMARK) == "true") as $bench
 		| (strenv(WORKFLOW_FILE) == "ci.yml"
 			and (.key == "test" or .key == "policy" or .key == "release-snapshot")) as $ci_light

@@ -219,10 +219,11 @@ expect ok ci-jobs "jobs:
   go-checks: {runs-on: $general_selector}
   race-server-first: {runs-on: $general_selector}
   race-server-rest: {runs-on: $general_selector}
+  race-server-third: {runs-on: $general_selector}
   test: {runs-on: $light_selector}
   policy: {runs-on: $light_selector}
   release-snapshot: {runs-on: $light_selector}" ci.yml
-for job in go-checks race-server-first race-server-rest; do
+for job in go-checks race-server-first race-server-rest race-server-third; do
 	expect ok "general-$job" "jobs: {$job: {runs-on: $general_selector}}" ci.yml
 	expect fail "other-file-$job" "jobs: {$job: {runs-on: $general_selector}}" ci.yaml
 	expect fail "light-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yml
@@ -263,8 +264,8 @@ expect fail light-wrong-group 'jobs:
   test:
     runs-on: {group: another-group, labels: [agentsmith-light]}' ci.yml
 
-# The six ordinary jobs cannot fall back to the shared or legacy pools.
-for job in go-checks race-server-first race-server-rest test policy release-snapshot; do
+# The ordinary jobs cannot fall back to the shared or legacy pools.
+for job in go-checks race-server-first race-server-rest race-server-third test policy release-snapshot; do
 	expect fail "old-general-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [general-ci, linux]}}}" ci.yml
 	expect fail "old-posix-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [general-ci, posix, linux]}}}" ci.yml
 	expect fail "legacy-$job" "jobs: {$job: {runs-on: [self-hosted, agentsmith-ci]}}" ci.yml

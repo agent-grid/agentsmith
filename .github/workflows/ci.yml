@@ -5,8 +5,9 @@ name: CI
 #
 # - go-checks: go mod verify, gofmt, vet, race tests outside internal/server,
 #   every build target and the toolchain pin.
-# - race-server-first and race-server-rest: complementary server race tests.
-# - test: the required check for all three Go jobs. The Go jobs use
+# - race-server-first, race-server-rest and race-server-third: duration-weighted
+#   server race tests, with each top-level test assigned to one job.
+# - test: the required check for the Go jobs, policy and release snapshot. The Go jobs use
 #   agentsmith-linux and linux. The required check uses agentsmith-light.
 # - policy: on every change, docs included: check runner selectors and the
 #   hosted allowlist, no CI for pull requests from outside this
@@ -134,9 +135,30 @@ jobs:
           path: ${{ runner.temp }}/server-race-rest-${{ github.run_id }}-${{ github.run_attempt }}.json
           if-no-files-found: ignore
 
+  race-server-third:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on:
+      group: self-hosted-ci
+      labels: [agentsmith-linux, linux]
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *setup-go
+      - run: sh scripts/test-go-race.sh third
+        env:
+          CGO_ENABLED: "1"
+          AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-third-${{ github.run_id }}-${{ github.run_attempt }}.json
+      - name: Upload third shard timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: server-race-third-timings-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/server-race-third-${{ github.run_id }}-${{ github.run_attempt }}.json
+          if-no-files-found: ignore
+
   # Keep the required check running even if a dependency failed or was skipped.
   test:
-    needs: [go-checks, race-server-first, race-server-rest]
+    needs: [go-checks, race-server-first, race-server-rest, race-server-third, policy, release-snapshot]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on:
       group: self-hosted-ci
@@ -149,10 +171,16 @@ jobs:
           CHECKS: ${{ needs.go-checks.result }}
           FIRST: ${{ needs.race-server-first.result }}
           REST: ${{ needs.race-server-rest.result }}
+          THIRD: ${{ needs.race-server-third.result }}
+          POLICY: ${{ needs.policy.result }}
+          SNAPSHOT: ${{ needs.release-snapshot.result }}
         run: |
           test "$CHECKS" = success &&
           test "$FIRST" = success &&
-          test "$REST" = success
+          test "$REST" = success &&
+          test "$THIRD" = success &&
+          test "$POLICY" = success &&
+          test "$SNAPSHOT" = success
 
   policy:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
