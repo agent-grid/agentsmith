@@ -47,7 +47,7 @@ const (
 )
 
 var (
-	// Agent Smith and GitHub credentials, as internal/redact knows them.
+	// AgentSmith and GitHub credentials, as internal/redact knows them.
 	knownTokenRE = regexp.MustCompile(`(?i)\b(asj_|asa_|ask_|asc_|asr_|gh[pousr]_|github_pat_)[A-Za-z0-9_]{4,}`)
 	// key=value or key: value where the key names a secret.
 	secretKVRE = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|bearer|authorization)(\s*[=:]\s*|\s+)\S+`)

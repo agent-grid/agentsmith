@@ -372,7 +372,7 @@ func (c *cli) init(args []string) error {
 		}
 		return cliutil.WriteJSON(c.stdout, res)
 	}
-	fmt.Fprintf(c.stdout, "Agent Smith server initialised in %s\n\n", cfg.DataDir)
+	fmt.Fprintf(c.stdout, "AgentSmith server initialised in %s\n\n", cfg.DataDir)
 	fmt.Fprintf(c.stdout, "  URL:       %s\n", cfg.PublicURL)
 	fmt.Fprintf(c.stdout, "  Listen:    %s\n", cfg.Listen)
 	switch {

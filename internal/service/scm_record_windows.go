@@ -279,7 +279,7 @@ func loadInstallRecord(machine windows.Handle) (installRecord, error) {
 	}
 	info, err := file.Stat()
 	if err != nil || info.Size() > 4096 {
-		return installRecord{}, errors.New("invalid Agent Smith installation record size")
+		return installRecord{}, errors.New("invalid AgentSmith installation record size")
 	}
 	body, err := io.ReadAll(io.LimitReader(file, 4097))
 	if err != nil {
@@ -287,11 +287,11 @@ func loadInstallRecord(machine windows.Handle) (installRecord, error) {
 	}
 	var record installRecord
 	if len(body) > 4096 || json.Unmarshal(body, &record) != nil || !accountName.MatchString(record.Agent.Name) || record.Agent.Role != "agent" {
-		return installRecord{}, errors.New("invalid Agent Smith installation record")
+		return installRecord{}, errors.New("invalid AgentSmith installation record")
 	}
 	want, err := scmEntryID(machine, true)
 	if err != nil || record.Machine != want {
-		return installRecord{}, errors.New("the machine directory does not match the Agent Smith installation record")
+		return installRecord{}, errors.New("the machine directory does not match the AgentSmith installation record")
 	}
 	return record, nil
 }
