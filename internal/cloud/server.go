@@ -179,7 +179,21 @@ func (s *Server) Handler() http.Handler {
 			defer func() { s.finishTX(transfer, metered.bytes) }()
 			w = metered
 		}
+		r = s.bindAuthRequest(r)
+		// Another tab can replace the browser's session after this tab
+		// renders a confirmation. The header can only veto a request.
+		if accounts, present := r.Header["X-Cloud-Account"]; present && strings.HasPrefix(path, "/api/") {
+			uid, ok := s.user(r)
+			if !ok {
+				fail(w, 401, "unauthorized")
+				return
+			}
+			if len(accounts) != 1 || accounts[0] == "" || accounts[0] != uid {
+				fail(w, 403, "account_changed")
+				return
+			}
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
-		m.ServeHTTP(w, s.bindAuthRequest(r))
+		m.ServeHTTP(w, r)
 	})
 }
