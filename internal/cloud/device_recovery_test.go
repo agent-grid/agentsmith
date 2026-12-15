@@ -40,10 +40,11 @@ func TestDeviceRestartReconcilesBothDatabases(t *testing.T) {
 	history := f.pair("personal")
 	removed := f.pair("personal")
 	// Simulate an interrupted publication or rolled-back revocation,
-	// a disabled restore, and a legacy deletion before control commit.
+	// a disabled restore, and a committed revocation before cleanup.
 	deviceFleetExec(t, f, "INSERT INTO device_changes VALUES(?)", valid.DeviceID)
 	f.exec("UPDATE device_credentials SET token_hash='disabled:'||device_id WHERE device_id=?", history.DeviceID)
-	deviceFleetExec(t, f, "DELETE FROM devices WHERE id=?", removed.DeviceID)
+	deviceFleetExec(t, f, "INSERT INTO device_changes VALUES(?)", removed.DeviceID)
+	f.exec("DELETE FROM device_credentials WHERE device_id=?", removed.DeviceID)
 	// Place an unlinked legacy fleet after the first page of empty workspaces.
 	empty := extraWorkspace(f)
 	for range 64 {
@@ -57,6 +58,7 @@ func TestDeviceRestartReconcilesBothDatabases(t *testing.T) {
 	f.wid = legacy
 	orphan := randomID()
 	deviceFleetExec(t, f, "INSERT INTO devices(id,alias,mode,os,arch) VALUES(?,'build-1','ci','linux','amd64')", orphan)
+	deviceFleetExec(t, f, "CREATE TABLE device_changes(device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE); INSERT INTO device_changes VALUES(?)", orphan)
 	for range 2 {
 		if err := f.s.reconcileDevices(t.Context()); err != nil {
 			t.Fatal("restart reconciliation failed")
@@ -156,6 +158,12 @@ func TestDeviceGrantRevalidatesAfterStaging(t *testing.T) {
 				t.Fatal("stale approval activated")
 			}
 			f.post(deviceConfirmPath, proof, confirm, 401, nil)
+			if change == "owner" {
+				if f.s.reconcileDevices(ctx) == nil {
+					t.Fatal("reconciled ownerless workspace")
+				}
+				f.exec("INSERT INTO members VALUES(?,?,'owner')", f.wid, f.uid)
+			}
 			if err := f.s.reconcileDevices(ctx); err != nil {
 				t.Fatal("restart reconciliation failed")
 			}
@@ -225,6 +233,7 @@ func TestDeviceInterruptedLastRemoval(t *testing.T) {
 	device := f.pair("personal")
 	f.post(deviceBeatPath, device.Token, api.ReportHeartbeat{SentAt: f.now.Unix(), Discovery: "unknown"}, 200, nil)
 	// Simulate a crash after the control commit and before physical removal.
+	deviceFleetExec(t, f, "INSERT INTO device_changes VALUES(?)", device.DeviceID)
 	f.exec("DELETE FROM device_credentials")
 	f.exec("DELETE FROM device_pairs")
 	var list deviceList

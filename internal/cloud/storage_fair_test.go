@@ -15,7 +15,11 @@ import (
 // Tests for existing, disconnected or restored fleets must supply one.
 func seedStoredFleet(t *testing.T, s *Server, id string) {
 	t.Helper()
-	db, err := database(t.Context(), fleetDBPath(s.Config.DataDir, id), fleetSchema)
+	var owner string
+	if err := s.DB.QueryRow("SELECT coalesce(min(user_id),?) FROM members WHERE workspace_id=? AND role='owner'", id, id).Scan(&owner); err != nil {
+		t.Fatal("seed fleet owner")
+	}
+	db, err := database(t.Context(), fleetDBPath(s.Config.DataDir, id), boundSchema(id, owner))
 	if err != nil || db.Close() != nil {
 		t.Fatal("seed existing fleet")
 	}

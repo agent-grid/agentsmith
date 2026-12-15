@@ -52,26 +52,15 @@ func privateDir(dir string) error {
 }
 
 func database(ctx context.Context, path, schema string) (*sql.DB, error) {
-	if !opsPrivateDir(filepath.Dir(path)) {
+	if schema == "" || !opsPrivateDir(filepath.Dir(path)) {
 		return nil, errConfig
 	}
 	// Create only a new file. Never open a preexisting path for writing before
 	// validating it and all journal files, including during crash recovery.
-	created := false
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-		for _, suffix := range sqliteFiles[1:] {
-			if _, err := os.Lstat(path + suffix); !errors.Is(err, os.ErrNotExist) {
-				return nil, errConfig
-			}
-		}
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-		if err != nil {
+		if err := initializeDB(ctx, path, schema); err != nil {
 			return nil, err
 		}
-		if err = f.Close(); err != nil {
-			return nil, err
-		}
-		created = true
 	} else if err != nil {
 		return nil, err
 	}
@@ -94,21 +83,10 @@ func database(ctx context.Context, path, schema string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	tx, err := db.BeginTx(ctx, nil)
-	if err == nil {
-		var version int
-		err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)
-		if err == nil && !created && version != 1 {
-			err = errSnapshot
-		}
-		if err == nil && created {
-			_, err = tx.ExecContext(ctx, schema+"; PRAGMA user_version=1;")
-		}
-		if err == nil {
-			err = tx.Commit()
-		} else {
-			_ = tx.Rollback()
-		}
+	var version int
+	err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)
+	if err == nil && version != 1 {
+		err = errSnapshot
 	}
 	if err != nil {
 		_ = db.Close()
@@ -130,19 +108,28 @@ func openControl(ctx context.Context, dir string) (*sql.DB, error) {
 	if err != nil || interrupted(dir, entries) {
 		return nil, errDataLock
 	}
-	if len(entries) == 0 {
-		if err := privateDir(filepath.Join(dir, "fleets")); err != nil {
+	if !firstControl(dir, entries) {
+		all, err := inspectControl(ctx, dir, false)
+		if err != nil {
 			return nil, err
 		}
-	} else if _, err := inspectControl(ctx, dir, false); err != nil {
-		return nil, err
+		if err := migrateBindings(ctx, dir, all); err != nil {
+			return nil, err
+		}
+		for id, state := range all {
+			if state.initializing {
+				if err := initializeDB(ctx, fleetDBPath(dir, id), boundSchema(id, state.owner)); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	db, err := database(ctx, filepath.Join(dir, "control.db"), controlSchema)
 	if err != nil {
 		return nil, err
 	}
 	// Existing control databases also need bounded per-owner lookups.
-	if _, err := db.ExecContext(ctx, workspaceCreationIndex); err != nil {
+	if _, err := db.ExecContext(ctx, workspaceCreationIndex+";"+ghChangeSchema); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -171,6 +158,9 @@ func (s *Server) fleet(ctx context.Context, id string, fn func(*sql.DB) error) e
 		return err
 	}
 	defer db.Close()
+	if err := s.ghFinalize(ctx, db, id); err != nil {
+		return err
+	}
 	return fn(db)
 }
 
@@ -193,6 +183,9 @@ func (s *Server) destroyFleet(ctx context.Context, id string) error {
 	if !opsPrivateDir(filepath.Dir(path)) {
 		return errConfig
 	}
+	if _, err := os.Lstat(path + ".init"); !errors.Is(err, os.ErrNotExist) {
+		return errSnapshot
+	}
 	// A retry after the tombstone was retired is a no-op only if every
 	// file is already gone. Validate the whole set before removing any.
 	var remove []string
@@ -206,9 +199,22 @@ func (s *Server) destroyFleet(ctx context.Context, id string) error {
 		}
 		remove = append(remove, path+suffix)
 	}
-	for i := len(remove) - 1; i >= 0; i-- {
-		if err := os.Remove(remove[i]); err != nil && !os.IsNotExist(err) {
+	if len(remove) > 0 && remove[0] == path {
+		if err := inspectSource(path, func(db *sql.DB) error { return checkBinding(ctx, db, id, "") }); err != nil {
 			return err
+		}
+	}
+	// A migrated binding may exist only in the WAL. Persist the main
+	// unlink first so a crash cannot leave an unbound main file. The
+	// explicit tombstone still covers any remaining sidecars on retry.
+	for i, file := range remove {
+		if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if i == 0 && file == path && len(remove) > 1 && runtime.GOOS != "windows" {
+			if err := syncOpsDir(filepath.Dir(path)); err != nil {
+				return err
+			}
 		}
 	}
 	// Persist removal before teamDestroy retires the control tombstone.

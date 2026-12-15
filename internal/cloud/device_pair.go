@@ -143,45 +143,60 @@ func pairCodeHash(raw string) string {
 }
 
 func (s *Server) deviceLookup(w http.ResponseWriter, r *http.Request) {
+	s.lookupDevice(w, r, s.pressure.storageFull.Load())
+}
+
+func (s *Server) lookupDevice(w http.ResponseWriter, r *http.Request, withdrawalOnly bool) {
 	var req api.ReportPoll
 	if !decode(w, r, &req) {
 		return
 	}
 	var out devicePreview
+	var unavailable bool
 	ok := s.authTransaction(w, r, false, func(tx *sql.Tx, a authSession) error {
 		ctx, wid := r.Context(), r.PathValue("wid")
 		if err := deviceOwner(ctx, tx, a.userID, wid); err != nil {
 			return err
 		}
 		code, now := pairCodeHash(req.Code), s.Now().Unix()
-		// The local start has no tenant. Bind the code at the first preview
-		// so a different workspace cannot read, approve or cancel it later.
-		err := tx.QueryRowContext(ctx, `UPDATE device_pairs SET workspace_id=?
+		// Never bind a pending code or expose its match digits under pressure.
+		withdrawalOnly = withdrawalOnly || s.pressure.storageFull.Load()
+		if !withdrawalOnly {
+			// Bind at first preview so no other workspace can use this code.
+			err := tx.QueryRowContext(ctx, `UPDATE device_pairs SET workspace_id=?
 			WHERE code_hash=? AND state='pending' AND expires_at>?
 			AND (workspace_id IS NULL OR workspace_id=?)
 			RETURNING alias,mode,os,arch,match_code`, wid, code, now, wid).
-			Scan(&out.Alias, &out.Mode, &out.OS, &out.Arch, &out.Match)
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
+				Scan(&out.Alias, &out.Mode, &out.OS, &out.Arch, &out.Match)
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
 		}
 		// Reauthentication rotates sessions. Only the original owner can
 		// rediscover an approval to withdraw it. Never return match_code
 		// (now a session handle) or rebind the reporter's authority.
 		out.Approved = true
-		return tx.QueryRowContext(ctx, `SELECT alias,mode,os,arch FROM device_pairs
+		err := tx.QueryRowContext(ctx, `SELECT alias,mode,os,arch FROM device_pairs
  WHERE code_hash=? AND state='approved' AND expires_at>? AND workspace_id=? AND approved_by=?`,
 			code, now, wid, a.userID).Scan(&out.Alias, &out.Mode, &out.OS, &out.Arch)
+		if withdrawalOnly && errors.Is(err, sql.ErrNoRows) {
+			unavailable = true
+			return nil
+		}
+		return err
 	})
-	if ok {
+	if ok && unavailable {
+		removalUnavailable(w)
+	} else if ok {
 		send(w, 200, out)
 	}
 }
 
 // Recheck membership within the same transaction as the mutation, even
 // when an earlier check authorized entry into a workspace.
-func deviceOwner(ctx context.Context, tx *sql.Tx, uid, wid string) error {
+func deviceOwner(ctx context.Context, q authQuerier, uid, wid string) error {
 	var one int
-	return tx.QueryRowContext(ctx, `SELECT 1 FROM members m JOIN workspaces w ON w.id=m.workspace_id
+	return q.QueryRowContext(ctx, `SELECT 1 FROM members m JOIN workspaces w ON w.id=m.workspace_id
  WHERE w.id=? AND w.deleted_at IS NULL AND m.user_id=? AND m.role='owner'`, wid, uid).Scan(&one)
 }
 
@@ -248,40 +263,49 @@ func (s *Server) approveDevice(w http.ResponseWriter, r *http.Request, wid, code
 	}) {
 		return
 	}
+	admission, done := s.plans.watch(before.userID)
+	defer done()
 	plan, err := s.currentPlan(ctx, before.userID, true)
 	if err != nil {
 		deviceError(w, err)
 		return
 	}
-	var full bool
-	ok := s.authTransaction(w, r, true, func(tx *sql.Tx, a authSession) error {
-		if a.ID != before.ID || a.userID != before.userID {
-			return sql.ErrNoRows
-		}
-		if err := check(tx, a); err != nil {
-			return err
-		}
-		used, err := planUsage(ctx, tx, a.userID)
-		if err != nil {
-			return err
-		}
-		if used >= plan.Limit {
-			full = true
-			return nil
-		}
-		_, err = tx.ExecContext(ctx, `UPDATE device_pairs SET state='approved',
+	admission.limit = plan.Limit
+	var ok bool
+	err = admission.commit(func(limit int) error {
+		var full bool
+		ok = s.authTransaction(w, r, true, func(tx *sql.Tx, a authSession) error {
+			if a.ID != before.ID || a.userID != before.userID {
+				return sql.ErrNoRows
+			}
+			if err := check(tx, a); err != nil {
+				return err
+			}
+			used, err := planUsage(ctx, tx, a.userID)
+			if err != nil {
+				return err
+			}
+			if used >= limit {
+				full = true
+				return nil
+			}
+			_, err = tx.ExecContext(ctx, `UPDATE device_pairs SET state='approved',
  workspace_id=?,approved_by=?,match_code=? WHERE code_hash=?`,
-			wid, a.userID, s.approvalPrefix()+a.ID, code)
-		return err
+				wid, a.userID, s.approvalPrefix()+a.ID, code)
+			return err
+		})
+		if full && ok {
+			return errDeviceLimit
+		}
+		return nil
 	})
-	if !ok {
+	if err != nil {
+		deviceError(w, err)
 		return
 	}
-	if full {
-		deviceError(w, errDeviceLimit)
-		return
+	if ok {
+		send(w, 200, struct{}{})
 	}
-	send(w, 200, struct{}{})
 }
 
 var (
@@ -405,14 +429,17 @@ func (s *Server) deviceConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	admission, done := s.plans.watch(owner)
+	defer done()
 	plan, err := s.currentPlan(ctx, owner, true)
 	if err != nil {
 		deviceError(w, err)
 		return
 	}
+	admission.limit = plan.Limit
 	out := api.ReportConfirmResponse{DeviceID: randomID(), Token: secret()}
 	err = s.fleet(ctx, wid, func(db *sql.DB) error {
-		return s.activateDevice(ctx, db, wid, owner, proof, ticket, plan.Limit, out)
+		return s.activateDevice(ctx, db, wid, owner, proof, ticket, admission, out)
 	})
 	if err != nil {
 		deviceError(w, err)
@@ -448,7 +475,7 @@ func (s *Server) consumeDeviceTicket(ctx context.Context, wid, owner, proof, tic
 	return tx.Commit()
 }
 
-func (s *Server) activateDevice(ctx context.Context, db *sql.DB, wid, owner, proof, ticket string, limit int, out api.ReportConfirmResponse) error {
+func (s *Server) activateDevice(ctx context.Context, db *sql.DB, wid, owner, proof, ticket string, admission deviceAdmission, out api.ReportConfirmResponse) error {
 	var info devicePreview
 	if err := s.consumeDeviceTicket(ctx, wid, owner, proof, ticket, &info); err != nil {
 		return err
@@ -464,7 +491,10 @@ func (s *Server) activateDevice(ctx context.Context, db *sql.DB, wid, owner, pro
  VALUES(?,?,?)`, out.DeviceID, wid, "disabled:"+out.DeviceID)
 		return errors.Join(err, receiptErr)
 	}
-	if err := s.grantDevice(ctx, wid, owner, proof, limit, out); err != nil {
+	err := admission.commit(func(limit int) error {
+		return s.grantDevice(ctx, wid, owner, proof, limit, out)
+	})
+	if err != nil {
 		// A commit error alone cannot establish which side survived.
 		return errors.Join(err, s.finishDeviceChange(ctx, db, wid, out.DeviceID))
 	}

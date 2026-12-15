@@ -1,7 +1,8 @@
 package api
 
 // CloudExport is a portable history snapshot. Fleet and GitHub use the
-// dashboard's report projections, never a raw database or issuer credentials.
+// dashboard's report projections with authority checked at serialization.
+// Provider outages allow fleet-only downloads without any repository data.
 type CloudExport struct {
 	Version    int    `json:"version"`
 	Workspace  string `json:"workspace"`
@@ -28,7 +29,8 @@ type CloudDeleteAccount struct {
 }
 
 // CloudSelectRepos replaces the watched set only for the displayed owner
-// selection. An explicit empty list clears it. A missing list is invalid.
+// selection. An empty list clears visible watches only. Hidden watches stay
+// intact. A missing list is invalid.
 type CloudSelectRepos struct {
 	IDs     []int64 `json:"ids"`
 	Version string  `json:"selection_version"`

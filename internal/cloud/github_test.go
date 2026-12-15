@@ -73,6 +73,7 @@ func (f *ghFixture) workspace() {
 	f.exec("INSERT INTO workspaces(id,name,created_at) VALUES(?,?,?)", f.wid, "example", f.now.Unix())
 	for member, role := range map[string]string{f.owner: "owner", f.viewer: "viewer"} {
 		f.exec("INSERT OR IGNORE INTO users(id,created_at) VALUES(?,?)", member, f.now.Unix())
+		f.exec("INSERT OR IGNORE INTO identities VALUES('google',?,?)", member, member)
 		f.exec("INSERT INTO members(workspace_id,user_id,role) VALUES(?,?,?)", f.wid, member, role)
 		f.exec(`INSERT OR IGNORE INTO sessions(id,user_id,token_hash,created_at,expires_at,authenticated_at) VALUES(?,?,?,?,?,?)`,
 			randomID(), member, digest(member), f.now.Unix(), f.now.Unix()+86400, f.now.Unix())
@@ -492,12 +493,19 @@ func TestCloudGitHubJobsAndThrottle(t *testing.T) {
 
 func (f *ghFixture) hook(event, id, payload string, tamper bool) {
 	f.t.Helper()
-	mac := hmac.New(sha256.New, []byte(f.s.Config.WebhookSecret))
-	mac.Write([]byte(payload))
 	want := 200
 	if tamper {
-		payload += " "
 		want = 401
+	}
+	f.hookStatus(event, id, payload, want)
+}
+
+func (f *ghFixture) hookStatus(event, id, payload string, want int) {
+	f.t.Helper()
+	mac := hmac.New(sha256.New, []byte(f.s.Config.WebhookSecret))
+	mac.Write([]byte(payload))
+	if want == 401 {
+		payload += " "
 	}
 	r := httptest.NewRequest("POST", f.s.Config.Origin+"/connect/github/webhook", strings.NewReader(payload))
 	r.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
@@ -767,22 +775,10 @@ func TestCloudGitHubRevocationWhileStale(t *testing.T) {
 
 func TestCloudGitHubFleetOnlyExport(t *testing.T) {
 	f := newGHFixture(t)
-	ctx := t.Context()
 	f.connect(f.owner, ghCallback, "connected")
 	f.selectRepo()
 	f.poll()
-	if err := f.s.fleet(ctx, f.wid, func(db *sql.DB) error {
-		id := randomID()
-		now := f.now.Unix()
-		if _, err := db.Exec(`INSERT INTO devices(id,alias,mode,os,arch,last_seen,discovery,runners)
- VALUES(?,'build-1','ci','linux','amd64',?,'known','[{"repo":"acme/web","id":123}]')`, id, now); err != nil {
-			return err
-		}
-		_, err := db.Exec("INSERT INTO device_samples(device_id,minute,at,cpu_pct) VALUES(?,?,?,21)", id, now/60, now)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	exportDevice(t, f, "build-1")
 	f.export(f.viewer, 403)
 	for _, tc := range []struct {
 		status int

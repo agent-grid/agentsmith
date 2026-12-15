@@ -45,6 +45,7 @@ func (f *deviceFixture) owner() (wid, uid, cookie string) {
 	wid, uid, cookie = randomID(), randomID(), secret()
 	at := f.now.Unix()
 	f.exec("INSERT INTO users(id,created_at) VALUES(?,?)", uid, at)
+	f.exec("INSERT INTO identities VALUES('google',?,?)", uid, uid)
 	f.exec("INSERT INTO workspaces(id,name,created_at) VALUES(?,?,?)", wid, "Example", at)
 	f.exec("INSERT INTO members(workspace_id,user_id,role) VALUES(?,?,'owner')", wid, uid)
 	f.exec("INSERT INTO sessions(id,user_id,token_hash,created_at,expires_at,authenticated_at) VALUES(?,?,?,?,?,?)",

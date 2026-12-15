@@ -97,6 +97,22 @@ var (
 func historyTime(t int64) bool { return t >= 0 && t <= 253402300799 } // through 9999 UTC
 func historyID(id int64) bool  { return id > 0 && id <= 1<<53-1 }
 
+// Zero denotes an unknown time, even for a completed job. Compare the
+// remaining events in order, including queue to completion without a start.
+func (j historyJob) validTimes() bool {
+	var previous int64
+	for _, at := range [...]int64{j.Queued, j.Started, j.Completed} {
+		if at == 0 {
+			continue
+		}
+		if !historyTime(at) || at < previous {
+			return false
+		}
+		previous = at
+	}
+	return true
+}
+
 func historyPercentages(values ...*float64) bool {
 	for _, p := range values {
 		if p != nil && (*p < 0 || *p > 100) {
@@ -165,7 +181,7 @@ func (h *historyExport) valid() bool {
 		if !repos[j.Repo] || !historyID(j.ID) || jobs[key] ||
 			(j.RunnerID != 0 && !historyID(j.RunnerID)) || !historyCode.MatchString(j.Status) ||
 			(j.Conclusion != "" && !historyCode.MatchString(j.Conclusion)) ||
-			!historyTime(j.Queued) || !historyTime(j.Started) || !historyTime(j.Completed) {
+			!j.validTimes() {
 			return false
 		}
 		jobs[key] = true

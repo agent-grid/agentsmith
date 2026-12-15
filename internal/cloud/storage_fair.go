@@ -49,21 +49,36 @@ func (s *Server) openFleet(ctx context.Context, id string) (*sql.DB, error) {
 		if !st.Mode().IsRegular() {
 			return nil, errConfig
 		}
-		return database(ctx, path, fleetSchema)
+		db, err := database(ctx, path, fleetSchema)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkBinding(ctx, db, id, ""); err != nil {
+			db.Close()
+			return nil, err
+		}
+		return db, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	var writable bool
+	var writable, registered bool
 	err := s.DB.QueryRowContext(ctx, `SELECT
  EXISTS(SELECT 1 FROM device_pairs WHERE workspace_id=? AND state='approved'
         AND ticket_hash IS NOT NULL AND expires_at>?)
- OR EXISTS(SELECT 1 FROM device_credentials WHERE workspace_id=?)
- OR EXISTS(SELECT 1 FROM gh_links WHERE workspace=?)`, id, s.Now().Unix(), id, id).Scan(&writable)
+ OR EXISTS(SELECT 1 FROM gh_links WHERE workspace=?),
+ EXISTS(SELECT 1 FROM device_credentials WHERE workspace_id=?)`, id, s.Now().Unix(), id, id).Scan(&writable, &registered)
 	if err != nil {
 		return nil, err
 	}
+	if registered {
+		return nil, errSnapshot
+	}
 	if writable {
-		return database(ctx, path, fleetSchema)
+		var owner string
+		if err := s.DB.QueryRowContext(ctx, "SELECT min(user_id) FROM members WHERE workspace_id=? AND role='owner' HAVING count(*)=1", id).Scan(&owner); err != nil {
+			return nil, err
+		}
+		return database(ctx, path, boundSchema(id, owner))
 	}
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {

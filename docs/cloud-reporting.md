@@ -187,11 +187,16 @@ credential and selections. Forgetting alone cannot revoke a copied
 credential. If a device is lost, revoke it from another trusted device.
 To change the origin, alias, mode or selected runners, pair again.
 
-The reporter keeps a separate `device.json` and an empty coordination file
+The reporter stores `device.json`, an empty coordination file and a private
+`delivery` timestamp
 in `~/.agentsmith-report` on Unix (directory `0700`, files `0600`) or
 `AgentSmithReport` under the Windows account's local application data
 directory (private ACL for the account, SYSTEM and Administrators).
-Keep these files local. Never copy them into a machine image, workspace,
+Before sending, the reporter durably records the timestamp without storing
+any metrics. A lost response or restart cannot replay it. Only a definitive
+clock rejection permits reverting to the previous bound. After a clock
+rollback it waits for a newer reading. Forgetting the credential also
+removes this timestamp. Keep these files local. Never copy them into a machine image, workspace,
 log or support bundle. The empty lock file can remain after forgetting.
 If storage checks fail, stop the reporter and check ownership, permissions,
 links and local filesystem support. Revoke the device before recovering
