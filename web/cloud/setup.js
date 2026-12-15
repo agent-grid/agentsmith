@@ -95,7 +95,7 @@ function review(ctx, code, result) {
     div('match', mono(match)), 'Compare all six digits with the terminal on the device you are adding.',
     form(() => {
       if (check.checked && ctx.canPair) ctx.fresh(() => ctx.mutate('POST', ctx.path + '/pair/approve', { code, match },
-        () => approved(ctx, os)));
+        () => approved(ctx, code, os)));
     }, h('label', { class: 'choice' }, check, 'The digits match and I started this request.'),
     hint, actions(button('Deny', deny, 'danger'), approve)));
   dlg.addEventListener('close', () => {
@@ -103,12 +103,26 @@ function review(ctx, code, result) {
   });
 }
 
-function approved(ctx, os) {
-  dialog('Confirm on the device', 'Check the workspace name and ID in the terminal.',
+function approved(ctx, code, os) {
+  // Only this dialog holds the code. Cloud cannot observe the terminal's result here.
+  const controls = label => actions(button(label, withdraw, 'danger'),
+    button('View devices', () => ctx.reload(null, ctx.href('devices')), 'primary'));
+  const withdraw = () => ctx.fresh(async () => {
+    await ctx.mutate('POST', ctx.path + '/pair/deny', { code }, 'Approval withdrawn.');
+    // Success navigates away. A failed request can race confirmation or expiry.
+    if (!ctx.active() || !dlg.open) return;
+    dlg = dialog('Withdrawal unconfirmed',
+      'Stop pairing in the terminal. The code may have expired, another device may have taken the last slot, or this device may already be paired.',
+      'Check Devices and revoke the device if it paired. If the terminal still asks for confirmation, retry withdrawal.',
+      controls('Retry withdrawal'));
+  });
+  let dlg = dialog('Confirm on the device', 'Check the workspace name and ID in the terminal.',
     row(ctx.ws.name, mono(ctx.ws.id)),
-    'If both match, type “yes” there. Then start reporting and leave it running.',
-    muted('The device limit is checked again at confirmation. If the terminal reports that you’re at the limit, refresh your plan and free up space before pairing again.'),
-    copyBox(command(os, 'run')), button('View devices', () => ctx.reload('Pairing approved.', ctx.href('devices')), 'primary'));
+    'If both match, type “yes” there. Once confirmed, start reporting and leave it running.',
+    copyBox(command(os, 'run')),
+    muted('The device limit is checked again at confirmation. If you hit the limit, free a slot and pair again. If the code expires, start a new pairing.'),
+    'You can withdraw approval here until the device confirms. Closing this dialog won’t cancel pairing. To remove a confirmed device, revoke it in Devices.',
+    controls('Withdraw approval'));
 }
 
 function lookup(ctx) {
