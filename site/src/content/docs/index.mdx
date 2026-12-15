@@ -45,13 +45,13 @@ export const base = import.meta.env.BASE_URL.replace(/\/$/, '')
 
 ## 💸&nbsp;Why
 
-Same release job, same commit: **45s** on a Mac mini we already owned, against **2m 06s** on GitHub-hosted Linux.
+Same release job, same source code: **45s** on a Mac mini we already owned, against **2m 06s** on GitHub-hosted Linux.
 
 {/* The README's chart. Starlight's theme classes show the dark SVG on the dark theme and the light one otherwise. */}
 <figure class="landing-chart">
   <img class="dark:sl-hidden" src={coldLight} width="840" height="292" loading="lazy" decoding="async" alt="Cold release job medians over five runs each. GitHub-hosted Linux took 2m 06s, self-hosted Azure Linux 1m 48s (17% faster), and a self-hosted Mac mini 45s (180% faster)." />
   <img class="light:sl-hidden" src={coldDark} width="840" height="292" loading="lazy" decoding="async" alt="Cold release job medians over five runs each. GitHub-hosted Linux took 2m 06s, self-hosted Azure Linux 1m 48s (17% faster), and a self-hosted Mac mini 45s (180% faster)." />
-  <figcaption>Cold-cache medians over five runs each, queue time excluded. With warm caches the gap closes: GitHub-hosted Linux took 27s. <a href={`${base}/docs/benchmarks`}>Full results and caveats</a>.</figcaption>
+  <figcaption>Cold-cache medians over five runs each, queue time excluded. With warm caches GitHub-hosted Linux was faster: 27s against 53s on the Mac mini, where three of five warm jobs spent about 33s seeding its cache. <a href={`${base}/docs/benchmarks`}>Full results and caveats</a>.</figcaption>
 </figure>
 
 ## 🚀&nbsp;Quickstart
