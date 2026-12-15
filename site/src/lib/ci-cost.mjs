@@ -67,14 +67,27 @@ export function meanWait(n, a, h) {
   return (erlangC(n, a) * h) / (n - a)
 }
 
-// Peak-hour arrival rate in jobs per minute: the jobs that run in busy hours,
-// spread over the busy hours of the month, times how much busier the busiest
-// hour is than an average busy hour.
+// Hours in an average month (365 × 24 ÷ 12).
+export const HOURS_PER_MONTH = 730
+
+// Peak-hour arrival rate in jobs per minute. The busy-hour jobs are spread
+// over the busy hours of the month, times how much busier the busiest hour is
+// than an average busy hour (at least 1). The other jobs are spread over the
+// remaining hours, and the result is whichever rate is higher, so a low busy
+// share can never size a fleet below the off-hours load.
 export function peakArrivalsPerMinute({ jobsPerMonth, busyDays, busyHours, busyShare, peakFactor }) {
-  const hours = busyDays * busyHours
+  const hours = Math.min(busyDays * busyHours, HOURS_PER_MONTH)
   if (!(jobsPerMonth > 0) || !(hours > 0)) return 0
-  return (jobsPerMonth * busyShare * peakFactor) / hours / 60
+  const offHours = HOURS_PER_MONTH - hours
+  // With no hours left over, every job runs in a busy hour.
+  const share = offHours > 0 ? Math.min(Math.max(busyShare, 0), 1) : 1
+  const busyRate = (jobsPerMonth * share * Math.max(peakFactor, 1)) / hours
+  const offRate = offHours > 0 ? (jobsPerMonth * (1 - share)) / offHours : 0
+  return Math.max(busyRate, offRate) / 60
 }
+
+// Erlang C values near a target can land a hair above it from rounding alone.
+const TOLERANCE = 1e-9
 
 // The smallest number of runners at which a job waits with probability at
 // most maxWaitProb and the mean wait is at most maxMeanWait minutes.
@@ -84,7 +97,7 @@ export function sizeRunners({ arrivalsPerMinute, durationMinutes, maxWaitProb, m
   for (let n = Math.max(1, Math.floor(a) + 1); n <= limit; n++) {
     const p = erlangC(n, a)
     const w = meanWait(n, a, durationMinutes)
-    if (p <= maxWaitProb && w <= maxMeanWait) {
+    if (p <= maxWaitProb + TOLERANCE && w <= maxMeanWait + TOLERANCE) {
       return { runners: n, load: a, waitProb: p, meanWait: w, utilisation: a / n }
     }
   }

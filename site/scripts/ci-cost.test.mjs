@@ -57,6 +57,14 @@ test('mean wait is C·h/(n − a)', () => {
   assert.equal(meanWait(3, 0, 6), 0)
 })
 
+test('a target met exactly is met, despite rounding', () => {
+  // Both targets set to the exact values at 9 runners for 5 Erlangs.
+  const p = erlangC(9, 5)
+  const w = meanWait(9, 5, 5)
+  const r = sizeRunners({ arrivalsPerMinute: 1, durationMinutes: 5, maxWaitProb: Number((p * 100).toPrecision(15)) / 100, maxMeanWait: Number(w.toPrecision(15)) })
+  assert.equal(r.runners, 9)
+})
+
 test('sizing picks the smallest runner count that meets both targets', () => {
   // 1 job a minute, 5 minutes each: 5 Erlangs.
   const r = sizeRunners({ arrivalsPerMinute: 1, durationMinutes: 5, maxWaitProb: 0.1, maxMeanWait: 1 })
@@ -76,6 +84,16 @@ test('peak arrivals spread working-hour jobs over working hours', () => {
   close(peakArrivalsPerMinute({ jobsPerMonth: 13200, busyDays: 22, busyHours: 10, busyShare: 1, peakFactor: 1 }), 1, 1e-12, 'flat')
   close(peakArrivalsPerMinute({ jobsPerMonth: 13200, busyDays: 22, busyHours: 10, busyShare: 0.8, peakFactor: 2 }), 1.6, 1e-12, 'peak')
   assert.equal(peakArrivalsPerMinute({ jobsPerMonth: 100, busyDays: 0, busyHours: 10, busyShare: 1, peakFactor: 1 }), 0)
+  // A low busy share: the 90% of jobs outside the 220 busy hours set the rate.
+  close(peakArrivalsPerMinute({ jobsPerMonth: 13200, busyDays: 22, busyHours: 10, busyShare: 0.1, peakFactor: 2 }), (13200 * 0.9) / 510 / 60, 1e-12, 'off-hours')
+  // The fleet always covers the monthly average load.
+  for (const busyShare of [0, 0.05, 0.3, 0.8, 1]) {
+    const perMin = peakArrivalsPerMinute({ jobsPerMonth: 13200, busyDays: 22, busyHours: 10, busyShare, peakFactor: 1 })
+    assert.ok(perMin >= 13200 / 730 / 60 - 1e-12, `share ${busyShare}`)
+  }
+  // Busy hours covering the whole month put every job in them; peak factor is at least 1.
+  close(peakArrivalsPerMinute({ jobsPerMonth: 43800, busyDays: 31, busyHours: 24, busyShare: 0.5, peakFactor: 1 }), 1, 1e-12, 'all hours busy')
+  close(peakArrivalsPerMinute({ jobsPerMonth: 13200, busyDays: 22, busyHours: 10, busyShare: 1, peakFactor: 0.5 }), 1, 1e-12, 'peak factor floor')
 })
 
 test('self-hosted cost rounds machines up', () => {
@@ -103,7 +121,7 @@ test('presets: the agent-heavy default matches our fleet and the small cases sta
   assert.ok(tiny.savings < 0, `savings ${tiny.savings}`)
   // A zero that sizing depends on is invalid input, never "0 runners, save 100%".
   const base = { minutes: 50000, runner: 'linux-4', duration: 6, busyDays: 22, busyHours: 10, busyShare: 0.8, peakFactor: 1.5, maxWaitProb: 0.1, maxMeanWait: 1, machineMonthly: 75, runnersPerMachine: 3 }
-  for (const k of ['duration', 'busyDays', 'busyHours', 'busyShare', 'peakFactor']) {
+  for (const k of ['duration', 'busyDays', 'busyHours']) {
     const r = scenario({ ...base, [k]: 0 })
     assert.ok(r.invalid && r.sizing === null, `${k} = 0`)
   }
