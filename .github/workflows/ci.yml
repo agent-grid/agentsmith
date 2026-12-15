@@ -6,21 +6,22 @@ name: CI
 # - go-checks: go mod verify, gofmt, vet, race tests outside internal/server,
 #   every build target and the toolchain pin.
 # - race-server-first and race-server-rest: complementary server race tests.
-# - test: the required check for all three jobs. All four use agentsmith-linux and linux.
+# - test: the required check for all three Go jobs. The Go jobs use
+#   agentsmith-linux and linux. The required check uses agentsmith-light and linux.
 # - policy: on every change, docs included: check runner selectors and the
 #   hosted allowlist, no CI for pull requests from outside this
-#   repository, no secrets in history, and the docs tests. Labels agentsmith-linux,
+#   repository, no secrets in history, and the docs tests. Labels agentsmith-light,
 #   posix and linux.
 # - release-snapshot: a GoReleaser snapshot of this commit (nothing published)
 #   must be a release the one-line install can use: the four binaries,
 #   checksums.txt listing them and install.sh, and an install from it that
 #   works. Runs on main and workflow_dispatch, and on pull requests only when
 #   the release or installer files change (otherwise it passes without doing
-#   anything, so it never leaves a pending check). Labels agentsmith-linux, posix
+#   anything, so it never leaves a pending check). Labels agentsmith-light, posix
 #   and linux.
 #
-# The custom label selects the Agent Smith pool. Every job also requires
-# linux to exclude macOS, and policy and release-snapshot require posix.
+# The light lane keeps short jobs from taking slots from the Go jobs.
+# Every job requires linux, and policy and release-snapshot also require posix.
 
 on:
   pull_request:
@@ -125,7 +126,7 @@ jobs:
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on:
       group: self-hosted-ci
-      labels: [agentsmith-linux, linux]
+      labels: [agentsmith-light, linux]
     timeout-minutes: 2
     steps:
       - name: require every lane to succeed
@@ -144,7 +145,7 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
       group: self-hosted-ci
-      labels: [agentsmith-linux, posix, linux]
+      labels: [agentsmith-light, posix, linux]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -177,7 +178,7 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
       group: self-hosted-ci
-      labels: [agentsmith-linux, posix, linux]
+      labels: [agentsmith-light, posix, linux]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

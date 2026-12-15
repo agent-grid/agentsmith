@@ -10,9 +10,10 @@
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
 # Jobs may use Linux x64 in self-hosted-ci (optionally with one size) or the
-# legacy agentsmith-ci selector. In ci.yml, the Go lanes and their required
-# test check use exactly agentsmith-linux and linux. Policy and release-snapshot
-# also require posix. GitHub matches labels case-insensitively.
+# legacy agentsmith-ci selector. In ci.yml, the Go lanes use agentsmith-linux
+# and linux. The test gate, policy and release-snapshot use agentsmith-light
+# and linux. Policy and release-snapshot also require posix. Labels match
+# case-insensitively.
 # Reusable workflow calls (jobs with `uses:`) are refused because they route
 # through selectors in the called workflow.
 #
@@ -74,25 +75,27 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| ($labels | length) as $count
 		| (strenv(WORKFLOW_FILE) == "release.yml" or strenv(WORKFLOW_FILE) == "pages.yml") as $hosted_file
 		| (strenv(WORKFLOW_FILE) == "ci.yml" and
-			(.key == "go-checks" or .key == "race-server-first" or .key == "race-server-rest" or .key == "test")) as $ci_go
+			(.key == "go-checks" or .key == "race-server-first" or .key == "race-server-rest")) as $ci_go
+		| (strenv(WORKFLOW_FILE) == "ci.yml" and .key == "test") as $ci_gate
 		| (strenv(BENCHMARK) == "true") as $bench
 		| (strenv(WORKFLOW_FILE) == "ci.yml"
 			and (.key == "policy" or .key == "release-snapshot")) as $ci_posix
+		| ($ci_go or $ci_gate or $ci_posix) as $ci_job
 		| (
 			($list | type) == "!!seq" and ($list | length) == $count
 			and (
 				(($selector | type) == "!!seq" and (
-					(($hosted_file | not) and ($bench | not) and ($ci_go | not) and ($ci_posix | not) and $count == 2
+					(($hosted_file | not) and ($bench | not) and ($ci_job | not) and $count == 2
 						and $labels[0] == "self-hosted" and $labels[1] == "agentsmith-ci")
 				))
 				or (($hosted_file | not) and ($selector | type) == "!!map"
 					and ($selector | keys | length) == 2 and $selector.group == "self-hosted-ci"
 					and (
-						(($ci_go or $ci_posix)
-							and ($labels | any_c(. == "agentsmith-linux"))
-							and ($labels | any_c(. == "linux"))
-							and (($ci_go and $count == 2)
-								or ($ci_posix and $count == 3 and ($labels | any_c(. == "posix")))))
+						($ci_job and ($labels | any_c(. == "linux"))
+							and (($ci_go and $count == 2 and ($labels | any_c(. == "agentsmith-linux")))
+								or (($ci_gate or $ci_posix) and ($labels | any_c(. == "agentsmith-light"))
+									and (($ci_gate and $count == 2)
+										or ($ci_posix and $count == 3 and ($labels | any_c(. == "posix")))))))
 						or (strenv(WORKFLOW_FILE) == "bench-self-hosted-macos.yml" and $count == 3
 							and ($labels | any_c(. == "general-ci"))
 							and ($labels | any_c(. == "macos"))
@@ -101,7 +104,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 							and ($labels | any_c(. == "general-ci"))
 							and ($labels | any_c(. == "posix"))
 							and ($labels | any_c(. == "linux")))
-						or (($bench | not) and ($ci_go | not) and ($ci_posix | not) and $labels[0] == "self-hosted"
+						or (($bench | not) and ($ci_job | not) and $labels[0] == "self-hosted"
 							and ($labels | any_c(. == "linux"))
 							and ($labels | any_c(. == "x64"))
 							and ($count == 3 or ($count == 4 and ($labels | any_c(test("^size-[sml]$"))))))
