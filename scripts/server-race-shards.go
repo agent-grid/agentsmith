@@ -136,8 +136,9 @@ func partition(input io.Reader, weights map[string]int) ([]weightedTests, error)
 	})
 	// Reserve measured incremental work before assigning server tests.
 	// The first lane shares setup with the Go checks; the second shares it
-	// with the release snapshot. Values are milliseconds.
-	shards := []weightedTests{{weight: 90_000}, {weight: 22_000}, {}}
+	// with the release snapshot. The 103s Go allowance comes from the #440 CI
+	// run; the snapshot keeps its 22s allowance. Values are milliseconds.
+	shards := []weightedTests{{weight: 103_000}, {weight: 22_000}, {}}
 	for _, tests := range known {
 		best := 0
 		for i := 1; i < len(shards); i++ {
