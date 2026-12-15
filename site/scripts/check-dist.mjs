@@ -47,6 +47,11 @@ for (const f of html) {
   const demoPage = name === '/index.html' || name === '/docs/self-hosted-runners-in-5-minutes.html'
   need(s.includes(`src="${base}/demo-video.js"`) === demoPage, 'unexpected demo player script placement')
   need(!/<iframe\b[^>]*youtube/i.test(s), 'YouTube must load only after video activation')
+  // The Product Hunt banner and its countdown script are on the landing page only,
+  // and the banner has a text that stands without the script.
+  const landingPage = name === '/index.html'
+  need(s.includes(`src="${base}/ph-banner.js"`) === landingPage, 'unexpected Product Hunt banner script placement')
+  need(/<a id="ph-banner" href="https:\/\/www\.producthunt\.com\/posts\/agentsmith">AgentSmith on Product Hunt →<\/a>/.test(s) === landingPage, 'unexpected Product Hunt banner')
   if (name === '/docs/self-hosted-runners-in-5-minutes.html') {
     need(s.includes('src="images/demo-video.jpg"'), 'missing local demo poster')
   }
