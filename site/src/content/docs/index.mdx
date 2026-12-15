@@ -27,6 +27,14 @@ export const base = import.meta.env.BASE_URL.replace(/\/$/, '')
   <LinkButton href="https://github.com/agent-grid/agentsmith" variant="minimal" icon="external">GitHub</LinkButton>
 </div>
 
+{/* Product Hunt's own badge, for the launch. Starlight's theme classes show the dark image on the dark theme and the light one otherwise. Remove it with the banner. */}
+<p class="ph-badge">
+  <a href="https://www.producthunt.com/products/agentsmith?embed=true&utm_source=badge-featured&utm_medium=badge&utm_campaign=badge-agentsmith" aria-label="AgentSmith on Product Hunt">
+    <img class="light:sl-hidden" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1361860&theme=dark" width="250" height="54" alt="AgentSmith - Run GitHub Actions on your own hardware. $0 per minute. | Product Hunt" />
+    <img class="dark:sl-hidden" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1361860&theme=light" width="250" height="54" alt="AgentSmith - Run GitHub Actions on your own hardware. $0 per minute. | Product Hunt" />
+  </a>
+</p>
+
 <p class="demo-video">
   <a href="https://youtu.be/e0W4xRaoQG8" aria-label="▶ Watch the demo (5 min)"><img src={demoVideo.src} width="640" height="360" alt="AgentSmith demo video (YouTube)" /><span>▶ Watch the demo (5 min)</span></a>
 </p>

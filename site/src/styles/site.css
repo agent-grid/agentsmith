@@ -182,3 +182,10 @@ nav.sidebar a[aria-current='page']:focus {
    the brand kit: the accent is for links and focus only, never a fill. */
 .sl-banner { background: var(--as-sunken); color: var(--as-text); border-bottom: 1px solid var(--as-border); }
 .sl-banner a { color: var(--as-accent); }
+
+/* The Product Hunt badge on the landing page, under the hero buttons. */
+.ph-badge { margin-top: 1.5rem; }
+.ph-badge a { display: inline-block; border-radius: 6px; }
+.ph-badge a:focus-visible { outline: 2px solid var(--as-text); outline-offset: 3px; }
+/* No display here: Starlight's light:sl-hidden and dark:sl-hidden pick the image. */
+.ph-badge img { height: auto; max-width: 100%; vertical-align: middle; margin: 0; }
