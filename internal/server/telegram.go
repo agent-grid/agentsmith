@@ -119,6 +119,7 @@ func (ts *telegramState) pollerFor(s *Server, create bool) *telegram.Poller {
 			HTTPClient: client,
 			Now:        s.Now,
 			Logger:     s.Log,
+			Commands:   telegram.DefaultBotCommands(),
 			Handler:    s.handleTelegramCommand,
 			Reply: func(ctx context.Context, text string) error {
 				n := ts.notifierFor(s.Log)

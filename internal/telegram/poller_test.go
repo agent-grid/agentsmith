@@ -3,6 +3,7 @@ package telegram
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -414,4 +415,72 @@ func TestPollerUpdateConfigAndCleanShutdown(t *testing.T) {
 		t.Fatalf("transport error leaked token: %s", buf.String())
 	}
 	_ = io.Discard
+}
+
+func TestPollerSyncsBotCommands(t *testing.T) {
+	const token = "123456:TESTTOKEN_CMD"
+	var mu sync.Mutex
+	var gotCommands []BotCommand
+	setCalls := 0
+	polled := make(chan struct{}, 4)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/bot" + token + "/setMyCommands":
+			var body struct {
+				Commands []BotCommand `json:"commands"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode setMyCommands: %v", err)
+			}
+			mu.Lock()
+			setCalls++
+			gotCommands = body.Commands
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+		case "/bot" + token + "/getUpdates":
+			select {
+			case polled <- struct{}{}:
+			default:
+			}
+			_, _ = w.Write([]byte(`{"ok":true,"result":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	p := NewPoller(PollerOptions{
+		Token:       token,
+		ChatID:      "987654321",
+		Enabled:     true,
+		BaseURL:     srv.URL,
+		PollTimeout: time.Second,
+		MinBackoff:  5 * time.Millisecond,
+		Commands:    DefaultBotCommands(),
+	})
+	defer p.Close()
+
+	select {
+	case <-polled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("poller did not start")
+	}
+
+	mu.Lock()
+	calls := setCalls
+	cmds := append([]BotCommand(nil), gotCommands...)
+	mu.Unlock()
+
+	if calls != 1 {
+		t.Fatalf("setMyCommands calls = %d, want 1", calls)
+	}
+	want := map[string]bool{"status": true, "machines": true, "ci": true, "alerts": true}
+	for _, c := range cmds {
+		delete(want, c.Command)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing expected bot commands: %v (got %+v)", want, cmds)
+	}
 }

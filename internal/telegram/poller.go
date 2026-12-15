@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,6 +32,27 @@ const (
 // suffix stripped (for example, "/status").
 type CommandHandler func(ctx context.Context, cmd, args string) string
 
+// BotCommand represents a Telegram Bot API BotCommand entry for setMyCommands.
+type BotCommand struct {
+	Command     string `json:"command"`
+	Description string `json:"description"`
+}
+
+// DefaultBotCommands returns the AgentSmith bot commands registered with
+// Telegram's setMyCommands menu when command polling is enabled.
+func DefaultBotCommands() []BotCommand {
+	return []BotCommand{
+		{Command: "status", Description: "Fleet overview (machines, jobs, GitHub sync)"},
+		{Command: "machines", Description: "Per-machine CPU, load, memory, and disk"},
+		{Command: "load", Description: "Alias for /machines"},
+		{Command: "runners", Description: "Managed and observed runners"},
+		{Command: "ci", Description: "Active and recent CI runs and jobs"},
+		{Command: "runs", Description: "Alias for /ci"},
+		{Command: "alerts", Description: "Current offline and pressure alerts"},
+		{Command: "help", Description: "List available commands"},
+	}
+}
+
 // PollerOptions configures a Poller.
 type PollerOptions struct {
 	Token         string
@@ -42,6 +64,7 @@ type PollerOptions struct {
 	MinBackoff    time.Duration // <=0 defaults to 1s
 	MaxBackoff    time.Duration // <=0 defaults to 60s
 	MaxMessageAge time.Duration // 0 defaults to 5m; <0 disables stale-message filtering
+	Commands      []BotCommand  // optional bot commands to register via setMyCommands
 	Now           func() time.Time
 	Logger        *slog.Logger
 	Handler       CommandHandler
@@ -63,6 +86,7 @@ type Poller struct {
 	handler       CommandHandler
 	replyFn       func(ctx context.Context, text string) error
 	sleepFn       func(context.Context, time.Duration) error
+	commands      []BotCommand
 
 	mu         sync.Mutex
 	token      string
@@ -156,6 +180,8 @@ func NewPoller(opts PollerOptions) *Poller {
 
 	stopCtx, stopFunc := context.WithCancel(context.Background())
 
+	commands := append([]BotCommand(nil), opts.Commands...)
+
 	p := &Poller{
 		baseURL:       baseURL,
 		httpClient:    client,
@@ -168,6 +194,7 @@ func NewPoller(opts PollerOptions) *Poller {
 		handler:       opts.Handler,
 		replyFn:       opts.Reply,
 		sleepFn:       sleepWithContext,
+		commands:      commands,
 		token:         strings.TrimSpace(opts.Token),
 		chatID:        strings.TrimSpace(opts.ChatID),
 		enabled:       opts.Enabled,
@@ -236,6 +263,7 @@ func (p *Poller) Close() {
 func (p *Poller) worker() {
 	defer close(p.doneCh)
 	failures := 0
+	commandsSyncedForToken := ""
 
 	for {
 		token, chatID, enabled, offset, closed := p.snapshot()
@@ -255,6 +283,16 @@ func (p *Poller) worker() {
 		pollCtx, ok := p.beginPoll(token, chatID)
 		if !ok {
 			continue
+		}
+
+		if len(p.commands) > 0 && commandsSyncedForToken != token {
+			if err := p.syncBotCommands(pollCtx, token); err != nil {
+				if pollCtx.Err() == nil && p.logger != nil {
+					p.logger.Warn("telegram setMyCommands failed", "error", ScrubToken(err.Error(), token))
+				}
+			} else {
+				commandsSyncedForToken = token
+			}
 		}
 
 		updates, retryAfter, err := p.fetchUpdates(pollCtx, token, offset)
@@ -470,4 +508,31 @@ func ParseCommand(text string) (cmd, args string, ok bool) {
 	}
 
 	return "/" + strings.ToLower(firstWord), args, true
+}
+
+func (p *Poller) syncBotCommands(ctx context.Context, token string) error {
+	body, err := json.Marshal(struct {
+		Commands []BotCommand `json:"commands"`
+	}{Commands: p.commands})
+	if err != nil {
+		return err
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	endpoint := fmt.Sprintf("%s/bot%s/setMyCommands", p.baseURL, url.PathEscape(token))
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("telegram setMyCommands HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return nil
 }
