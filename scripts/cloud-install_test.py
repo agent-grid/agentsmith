@@ -70,6 +70,25 @@ class Fixture(unittest.TestCase):
 
 
 class ReleaseTests(Fixture):
+    def test_verifier_search(self):
+        name = "gh.exe" if os.name == "nt" else "gh"
+        candidate = self.work / name
+        candidate.write_bytes(b"fixture")
+        candidate.chmod(0o700)
+        with patch.object(os, "get_exec_path", return_value=["", ".", str(Path.cwd())]):
+            with self.assertRaises(installer.Refusal):
+                installer.github_cli()
+        with patch.object(os, "get_exec_path", return_value=[str(self.work)]):
+            # The synthetic scratch filesystem may be mounted noexec.
+            with patch.object(os, "access", return_value=True):
+                self.assertEqual(installer.github_cli(), str(candidate))
+
+    @unittest.skipUnless(os.name == "posix", "POSIX privileges")
+    def test_no_elevation(self):
+        with patch.object(os, "geteuid", return_value=0):
+            with self.assertRaises(installer.Refusal):
+                installer.require_user()
+
     def test_exact_subjects(self):
         subjects = self.prepare()
         expected = dict(self.assets)
@@ -121,6 +140,7 @@ class InstallTests(Fixture):
         self.target = self.root / "agentsmith"
         self.output = None
         self.fail = None
+        self.resolver = self.mock(installer, "github_cli", return_value="gh")
         self.run = self.mock(subprocess, "run", side_effect=self.fake_gh)
         self.system = self.mock(installer.platform, "system", return_value="Linux")
         self.machine = self.mock(installer.platform, "machine", return_value="x86_64")
@@ -445,6 +465,77 @@ class InstallTests(Fixture):
                 self.install()
         self.assertFalse(self.root.exists())
         self.run.assert_not_called()
+
+    @unittest.skipUnless(os.name == "posix", "POSIX directories")
+    def test_home_boundary(self):
+        home = self.work / "home"
+        home.mkdir(mode=0o700)
+        self.root = home / "install"
+        home.chmod(0o770)
+        with self.assertRaises(installer.Refusal):
+            self.install()
+        self.assertFalse(self.root.exists())
+        home.rmdir()
+        home.symlink_to(self.dist)
+        with self.assertRaises(installer.Refusal):
+            self.install()
+        self.assertFalse(self.root.exists())
+        self.run.assert_not_called()
+
+    @unittest.skipUnless(os.name == "posix", "POSIX directories")
+    def test_recheck_after_external_commands(self):
+        for step, change in (("release", "home"), ("release", "temp"),
+                             ("attestation", "lock"), ("attestation", "stage")):
+            def change_state(args, **kwargs):
+                result = self.fake_gh(args, **kwargs)
+                if args[1] == step:
+                    if change == "home":
+                        self.work.chmod(0o770)
+                    elif change == "temp":
+                        Path(kwargs["stdout"].name).parent.chmod(0o755)
+                    else:
+                        path = self.root / "install.lock" if change == "lock" else Path(args[3])
+                        replacement = path.with_suffix(".new")
+                        replacement.write_bytes(path.read_bytes())
+                        replacement.chmod(0o600)
+                        os.replace(replacement, path)
+                return result
+
+            with self.subTest(change=change):
+                self.run.reset_mock()
+                self.run.side_effect = change_state
+                try:
+                    self.assert_rejected()
+                    self.assertEqual(self.run.call_count, 1 if step == "release" else 2)
+                finally:
+                    self.work.chmod(0o700)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX directories")
+    def test_private_install_files(self):
+        self.install()
+        self.run.reset_mock()
+        for path in (self.root / "install.lock", self.receipt, self.target):
+            with self.subTest(path=path.name):
+                mode = stat.S_IMODE(path.stat().st_mode)
+                path.chmod(mode | 0o040)
+                with self.assertRaises(installer.Refusal):
+                    self.install()
+                path.chmod(mode)
+        self.run.assert_not_called()
+
+    @unittest.skipUnless(os.name == "posix", "POSIX directories")
+    def test_darwin_acl(self):
+        with patch.object(installer.sys, "platform", "darwin"), \
+                patch.object(installer, "acl_listing") as listing:
+            listing.return_value = b"directory\n 0: group:everyone deny delete\n"
+            installer.check_acl_posix(self.work, parent=True)
+            for output in (b"", b"directory\n 0: user:example allow add_file\n", b"file\nunknown\n"):
+                listing.return_value = output
+                with self.assertRaises(installer.Refusal):
+                    installer.check_acl_posix(self.work, parent=True)
+            listing.return_value = b"file\n 0: group:everyone deny delete\n"
+            with self.assertRaises(installer.Refusal):
+                installer.check_acl_posix(self.work)
 
     def test_refuse_hard_links(self):
         self.root.mkdir(mode=0o700)
