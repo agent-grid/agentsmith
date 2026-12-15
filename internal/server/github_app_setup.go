@@ -187,7 +187,7 @@ func installedSlug(insts []github.Installation) string {
 }
 
 // extraPermissions lists, sorted, every installation permission beyond
-// the read permissions Agent Smith uses, as "name:access". Names
+// the read permissions AgentSmith uses, as "name:access". Names
 // that are not plain identifiers read "other".
 func extraPermissions(insts []github.Installation) []string {
 	set := map[string]bool{}

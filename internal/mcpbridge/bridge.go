@@ -199,7 +199,7 @@ func resolveToken(o opts, env Env) (string, error) {
 
 func checkToken(tok string) (string, error) {
 	if !strings.HasPrefix(tok, "ask_") || len(tok) < 32 || len(tok) > 128 || strings.ContainsAny(tok, " \t\r\n") {
-		return "", cliutil.Usagef("that is not an Agent Smith API token (ask_…); create one under Settings → Connect an agent")
+		return "", cliutil.Usagef("that is not an AgentSmith API token (ask_…); create one under Settings → Connect an agent")
 	}
 	return tok, nil
 }

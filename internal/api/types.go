@@ -482,7 +482,7 @@ type Overview struct {
 	Agents        AgentCounts   `json:"agents"` // drift and refusals; revoked machines left out
 	// Draining lists every machine with a drain, by name (SPEC.md §3.4).
 	Draining []DrainSummary `json:"draining"`
-	// Exposed lists repos with runners Agent Smith's orders created that
+	// Exposed lists repos with runners AgentSmith's orders created that
 	// turned public, run fork pull request workflows, or could not be
 	// checked (SPEC.md §3.5); the dashboard offers to drain their machines.
 	Exposed []RepoExposure `json:"exposed"`
@@ -879,7 +879,7 @@ const (
 	// credential's identity is down to the reserve. Its limit is shared with
 	// every other tool using that identity.
 	GitHubPauseReserve = "github_reserve"
-	// GitHubPauseBudget: Agent Smith's own hourly request budget is used up.
+	// GitHubPauseBudget: AgentSmith's own hourly request budget is used up.
 	GitHubPauseBudget = "budget"
 	// GitHubPauseRetry: GitHub asked to wait (Retry-After or a secondary
 	// rate limit).
@@ -944,7 +944,7 @@ const (
 	RunnerOrdersOff    = "off"     // no allowlist: the machine takes no orders
 	RunnerOrdersRoot   = "root"    // the agent runs as root: it only watches runners
 	RunnerOrdersTooOld = "too_old" // the agent predates runner orders or role labels
-	// RunnerOrdersUnsupported: Agent Smith can't create runners on this
+	// RunnerOrdersUnsupported: AgentSmith can't create runners on this
 	// machine's OS yet (Windows, SPEC.md §3.6). Allow is empty and there is
 	// no allow or deny command, whatever the agent advertised.
 	RunnerOrdersUnsupported = "unsupported"
@@ -1778,7 +1778,7 @@ type GitHubConnection struct {
 	Candidate      *GitHubAppCandidate `json:"candidate,omitempty"`
 	// ExtraPermissions lists installation permissions beyond Actions,
 	// Administration and Metadata read ("administration:write"), from the
-	// last repo discovery. Agent Smith still calls only read endpoints.
+	// last repo discovery. AgentSmith still calls only read endpoints.
 	ExtraPermissions []string `json:"extra_permissions,omitempty"`
 	// ConfirmPending: GitHub approved a connection with your own app, and it
 	// waits for a person to confirm the account in Settings. Not connected

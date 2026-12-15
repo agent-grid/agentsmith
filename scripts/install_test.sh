@@ -180,7 +180,7 @@ server)
 		done
 		mkdir -p "${d:?}"
 		printf '{\n  "public_url": "http://dashboard.example.com:7878"\n}\n' >"$d/server.json"
-		echo "Agent Smith server initialised in $d"
+		echo "AgentSmith server initialised in $d"
 		echo
 		echo "  Password:  FAKEPASSWORDNOTREAL"
 		echo
@@ -1420,7 +1420,7 @@ for sh in $shells; do
 			inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" \
 				AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_JOIN_TOKEN="$token" FAKE_SUDO=deny -- --join "$url" "$@"
 			check "root join ($how): the dashboard's own account is refused" eval '[ "$rc" != 0 ] &&
-				has "$out" "runs an Agent Smith dashboard" && nothing_installed "$dir" && [ ! -s "$log" ]'
+				has "$out" "runs an AgentSmith dashboard" && nothing_installed "$dir" && [ ! -s "$log" ]'
 		done
 		set --
 

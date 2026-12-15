@@ -1,6 +1,6 @@
-# Agent Smith — agent instructions
+# AgentSmith — agent instructions
 
-Agent Smith is one Go binary (`agentsmith`) with a fleet dashboard (`server`) and a per-machine agent that supervises GitHub Actions self-hosted runners. **Read SPEC.md first**; it is the source of truth for scope, API and security model.
+AgentSmith is one Go binary (`agentsmith`) with a fleet dashboard (`server`) and a per-machine agent that supervises GitHub Actions self-hosted runners. **Read SPEC.md first**; it is the source of truth for scope, API and security model.
 
 ## Treat this repo as public — hard rule
 

@@ -44,6 +44,7 @@
 .adv-note { margin-top: 8px; }
 .gh-repos-head { justify-content: space-between; }
 .gh-repo-err { margin-top: 6px; }
+.gh-repo-limited { margin: 2px 0 6px; }
 .gh-watch { margin-top: 10px; }
 .gh-watch .list-edit { margin: 0; }
 
@@ -216,6 +217,17 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 
 /* GitHub card: quiet status lines, the ⋯ menu */
 .gh-status { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 4px 0 8px; }
+.gh-sync-alert {
+  display: flex; flex: 1 0 100%; flex-wrap: wrap; gap: 8px 14px; align-items: center;
+  border-left: 3px solid var(--as-warn); padding: 4px 0 4px 10px; margin-bottom: 4px;
+}
+.gh-sync-alert > span { flex: 1 1 360px; }
+.gh-sync-alert strong { display: block; color: var(--as-warn); font-size: 13px; margin-bottom: 2px; }
+/* One width for Retry sync, Retrying… and Check status: the text beside it must not reflow on click. */
+.gh-sync-alert .btn { min-height: 32px; min-width: 96px; justify-content: center; }
+@media (max-width: 560px) {
+  .gh-sync-alert .btn { min-height: 44px; }
+}
 #github .panel-head .menu { position: relative; }
 #github .panel-head .menu-pop { right: 0; left: auto; }
 #own-app form p { margin: 0 0 12px; }
